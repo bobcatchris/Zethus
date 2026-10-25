@@ -1,0 +1,264 @@
+import { create } from "zustand";
+import type { TelemetryPacket } from "@/types/zethus";
+
+// Decline HMR so socket-store edits reload cleanly instead of leaving the
+// React tree subscribed to a stale store instance (see useLayoutStore.ts).
+if (import.meta.hot) {
+  (import.meta.hot as { decline?: () => void }).decline?.();
+}
+
+/**
+ * Zethus Core live socket client (PRD §6.2 — `/ws/live`).
+ *
+ * Transport contract:
+ * - Text frames: JSON telemetry packets (`event: "step_progress"` etc.).
+ *   Field names are normalized from the PRD wire format (`eta_seconds`) into
+ *   the shared `TelemetryPacket` contract (`eta_s`).
+ * - Binary frames: latent preview images with an 8-byte header
+ *   ([0..3] job hash u32 · [4..5] step u16 · [6..7] frame idx u16, little
+ *   endian) followed by WebP bytes. Frames are parked on `latentFrame` with a
+ *   monotonically increasing `frameVersion` so the Studio Canvas can
+ *   subscribe without re-rendering telemetry consumers.
+ *
+ * The socket auto-reconnects with capped exponential backoff until
+ * `disconnect()` is called explicitly.
+ */
+
+export type ConnectionState = "connecting" | "open" | "closed" | "error";
+
+export interface LatentFrame {
+  jobIdHash: number;
+  step: number;
+  frameIdx: number;
+  blob: Blob;
+}
+
+/**
+ * Terminal job lifecycle outcome (``job_completed`` / ``job_failed``), kept
+ * raw because the normalized TelemetryPacket contract has no media fields.
+ * `videoUrl` is read from the top-level ``video_url`` or ``result.video_url``
+ * (the worker nests pipeline artifacts in ``result``). `version` is a
+ * monotonic bump so effects can depend on the outcome object identity.
+ */
+export interface JobOutcome {
+  jobId: string;
+  event: "job_completed" | "job_failed";
+  videoUrl: string | null;
+  error: string | null;
+  version: number;
+}
+
+/** Rolling iteration-time history (s/it) feeding the HUD sparkline. */
+export const MAX_STEP_HISTORY = 240;
+
+interface ZethusState {
+  connection: ConnectionState;
+  telemetry: TelemetryPacket | null;
+  stepTimes: number[];
+  teacacheSkips: number;
+  latentFrame: LatentFrame | null;
+  frameVersion: number;
+  jobOutcome: JobOutcome | null;
+  connect: () => void;
+  disconnect: () => void;
+  ingestPacket: (packet: TelemetryPacket) => void;
+  ingestFrame: (frame: LatentFrame) => void;
+  recordJobOutcome: (raw: Record<string, unknown>) => void;
+  setConnection: (state: ConnectionState) => void;
+}
+
+export function resolveWebSocketUrl(): string {
+  const envUrl = import.meta.env.VITE_ZETHUS_WS_URL;
+  if (envUrl) return envUrl;
+  if (typeof window === "undefined") return "ws://127.0.0.1:31100/ws/live";
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${proto}//${window.location.host}/ws/live`;
+}
+
+const num = (v: unknown): number =>
+  typeof v === "number" && Number.isFinite(v) ? v : 0;
+
+/** Normalize a raw JSON wire packet into the TelemetryPacket contract. */
+export function normalizeTelemetryPacket(raw: Record<string, unknown>): TelemetryPacket {
+  const event = typeof raw.event === "string" ? raw.event : "";
+  const status = raw.status ?? (event === "step_progress" ? "denoising" : "idle");
+  return {
+    job_id: typeof raw.job_id === "string" ? raw.job_id : "",
+    status: status as TelemetryPacket["status"],
+    step: num(raw.step),
+    total_steps: num(raw.total_steps),
+    step_time_s: num(raw.step_time_s),
+    denoise_elapsed_s: num(raw.denoise_elapsed_s),
+    eta_s: num(raw.eta_s !== undefined ? raw.eta_s : raw.eta_seconds),
+    tflops_sustained: num(raw.tflops_sustained),
+    teacache_skipped: raw.teacache_skipped === true,
+    vram_dedicated_mb: num(raw.vram_dedicated_mb),
+    vram_shared_mb: num(raw.vram_shared_mb),
+    cu_occupancy_pct: num(raw.cu_occupancy_pct),
+    gpu_temp_c: num(raw.gpu_temp_c),
+  };
+}
+
+/** Decode an 8-byte latent preview header + WebP payload (PRD §6.2). */
+export function decodeLatentFrame(data: ArrayBuffer): LatentFrame | null {
+  if (data.byteLength <= 8) return null;
+  const view = new DataView(data);
+  return {
+    jobIdHash: view.getUint32(0, true),
+    step: view.getUint16(4, true),
+    frameIdx: view.getUint16(6, true),
+    blob: new Blob([data.slice(8)], { type: "image/webp" }),
+  };
+}
+
+// Socket lifecycle lives outside reactive state to avoid re-render churn.
+let socket: WebSocket | null = null;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectAttempts = 0;
+let manualClose = false;
+let lastStep = -1;
+
+const RECONNECT_BASE_MS = 1000;
+const RECONNECT_MAX_MS = 15000;
+
+export const useZethusStore = create<ZethusState>()((set, get) => ({
+  connection: "closed",
+  telemetry: null,
+  stepTimes: [],
+  teacacheSkips: 0,
+  latentFrame: null,
+  frameVersion: 0,
+  jobOutcome: null,
+
+  connect: () => {
+    if (
+      typeof window === "undefined" ||
+      (socket !== null && socket.readyState <= WebSocket.OPEN)
+    ) {
+      return; // already connecting or open
+    }
+    manualClose = false;
+    set({ connection: "connecting" });
+
+    const ws = new WebSocket(resolveWebSocketUrl());
+    ws.binaryType = "arraybuffer";
+    socket = ws;
+
+    ws.onopen = () => {
+      reconnectAttempts = 0;
+      if (socket === ws) set({ connection: "open" });
+    };
+
+    ws.onmessage = (event: MessageEvent) => {
+      if (typeof event.data === "string") {
+        try {
+          const raw = JSON.parse(event.data) as Record<string, unknown>;
+          if (raw.event === "job_completed" || raw.event === "job_failed") {
+            get().recordJobOutcome(raw);
+          }
+          get().ingestPacket(normalizeTelemetryPacket(raw));
+        } catch {
+          /* malformed JSON — ignore the frame */
+        }
+        return;
+      }
+      const frame =
+        event.data instanceof ArrayBuffer
+          ? decodeLatentFrame(event.data)
+          : null;
+      if (frame) get().ingestFrame(frame);
+    };
+
+    ws.onclose = () => {
+      if (socket === ws) socket = null;
+      if (manualClose) {
+        set({ connection: "closed" });
+        return;
+      }
+      set({ connection: "closed" });
+      scheduleReconnect();
+    };
+
+    ws.onerror = () => {
+      if (socket === ws) set({ connection: "error" });
+      // onclose fires after onerror; reconnection is driven there.
+    };
+  },
+
+  disconnect: () => {
+    manualClose = true;
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    reconnectAttempts = 0;
+    if (socket !== null) {
+      socket.close();
+      socket = null;
+    }
+    set({ connection: "closed" });
+  },
+
+  ingestPacket: (packet) => {
+    const patch: Partial<TelemetryPacket> = { ...packet };
+    if (patch.job_id === "" && get().telemetry) {
+      patch.job_id = get().telemetry?.job_id ?? "";
+    }
+
+    // One history sample per completed step keeps the sparkline honest even
+    // if the backend pushes multiple packets per step.
+    let stepTimes = get().stepTimes;
+    let teacacheSkips = get().teacacheSkips;
+    if (packet.step !== lastStep) {
+      lastStep = packet.step;
+      if (packet.step_time_s > 0) {
+        stepTimes = [...stepTimes, packet.step_time_s].slice(-MAX_STEP_HISTORY);
+      }
+      if (packet.teacache_skipped) teacacheSkips += 1;
+    }
+
+    set({ telemetry: patch as TelemetryPacket, stepTimes, teacacheSkips });
+  },
+
+  ingestFrame: (frame) => {
+    set((state) => ({
+      latentFrame: frame,
+      frameVersion: state.frameVersion + 1,
+    }));
+  },
+
+  recordJobOutcome: (raw) => {
+    const result =
+      typeof raw.result === "object" && raw.result !== null
+        ? (raw.result as Record<string, unknown>)
+        : {};
+    const videoUrlRaw = raw.video_url ?? result.video_url;
+    set((state) => ({
+      jobOutcome: {
+        jobId: typeof raw.job_id === "string" ? raw.job_id : "",
+        event: raw.event === "job_failed" ? "job_failed" : "job_completed",
+        videoUrl:
+          typeof videoUrlRaw === "string" && videoUrlRaw.length > 0
+            ? videoUrlRaw
+            : null,
+        error: typeof raw.error === "string" ? raw.error : null,
+        version: (state.jobOutcome?.version ?? 0) + 1,
+      },
+    }));
+  },
+
+  setConnection: (next) => set({ connection: next }),
+}));
+
+function scheduleReconnect() {
+  if (reconnectTimer !== null || manualClose) return;
+  const delay = Math.min(
+    RECONNECT_BASE_MS * 2 ** reconnectAttempts,
+    RECONNECT_MAX_MS
+  );
+  reconnectAttempts += 1;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    useZethusStore.getState().connect();
+  }, delay);
+}

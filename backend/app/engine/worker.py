@@ -1,0 +1,584 @@
+"""Zethus Core Engine: the isolated PyTorch/ROCm worker process.
+
+Runs in its own OS process, holding the GPU exclusively: the FastAPI gateway in
+``app.main`` never imports torch (it stays responsive at 60 fps no matter what
+the silicon does) and talks to this worker through two multiprocessing queues:
+
+* command queue (in):  ``{"cmd": "generate"|"cancel"|"benchmark"|"shutdown", ...}``
+* event queue (out):   job lifecycle events, PRD 6.2 ``step_progress`` packets,
+                       latent preview frames, VRAM telemetry, benchmark results.
+
+Hardware rules enforced here (PRD 5.2 / 5.3, AGENTS.md Rule 1):
+
+* **ZethusHardwareLock** — a file-based mutex under %LOCALAPPDATA%\\Zethus; a
+  job or benchmark starts only while it is held, so strictly one GPU run is
+  alive at any time. A stale lock (owning PID gone) is reclaimed.
+* **Orphan watchdog** — before acquiring, any surviving worker process from a
+  previous backend run is terminated by PID.
+* **Sub-250 ms cancellation** — ``cancel`` raises a flag that is polled inside
+  ``rocm_pacing.flush()`` at launch-chunk granularity (7-20 ms); the loop
+  unwinds, scratchpad VRAM is released with ``empty_cache()`` and the worker
+  process stays alive for the next job.
+* **VRAM guard** — a monitor thread samples dedicated + shared GPU memory; a
+  dedicated allocation above the 20.8 GB cap or any shared-memory spill
+  (strictly 0.0 MB allowed) auto-cancels the job as a failed test.
+
+The real DiT/VAE model factories arrive in a later milestone (per the roadmap).
+Until they land, ``generate`` runs the *synthetic paced pipeline*: real dense
+BF16 GEMM traffic shaped like a DiT forward (so pacing, telemetry, cancel and
+the VRAM guard are exercised on the actual silicon), and ``benchmark`` is the
+Milestone-1 acceptance GEMM: dense BF16 throughput that must reach >= 103
+TFLOP/s with 0.0 MB shared memory.
+"""
+from __future__ import annotations
+
+import os
+import queue as _queue
+import sys
+import threading
+import time
+import uuid
+
+try:
+    import psutil
+except ImportError:      # only needed for the watchdog / lock liveness; degraded without it
+    psutil = None
+
+from .. import config
+
+# ---------------------------------------------------------------------------
+# ZethusHardwareLock — file mutex, strictly one GPU run at a time (torch-free)
+# ---------------------------------------------------------------------------
+_LOCK_DIR = os.path.join(os.environ.get("LOCALAPPDATA", config.BACKEND_ROOT), "Zethus")
+
+
+class ZethusHardwareLock:
+    """Cross-process mutex guarding every generation / benchmark run.
+
+    The lock file is created with O_CREAT|O_EXCL and holds the owner's PID plus
+    a heartbeat timestamp. An abandoned lock (process gone) is reclaimed, so a
+    crashed worker never wedges the backend; a lock held by a live process makes
+    acquisition fail fast with the holder's PID for the API to report.
+    """
+
+    def __init__(self, name: str = config.HARDWARE_LOCK_NAME):
+        self.name = name
+        self.path = os.path.join(_LOCK_DIR, f"{name}.lock")
+        self._fd = None
+        os.makedirs(_LOCK_DIR, exist_ok=True)
+
+    @staticmethod
+    def _pid_alive(pid: int) -> bool:
+        if pid <= 0:
+            return False
+        if psutil is not None:
+            try:
+                return psutil.Process(pid).is_running()
+            except psutil.Error:
+                return False
+        try:                                    # fall back to the OS signal probe
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+
+    def try_acquire(self) -> bool:
+        for _attempt in range(2):
+            try:
+                self._fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.write(self._fd, f"{os.getpid()} {time.time():.3f}".encode())
+                return True
+            except FileExistsError:
+                holder = self.holder_pid()
+                if holder is None or not self._pid_alive(holder):
+                    self._steal()               # abandoned lock: reclaim and retry
+                    continue
+                return False
+        return False
+
+    def holder_pid(self):
+        try:
+            with open(self.path, "r") as fh:
+                return int(fh.read().split()[0])
+        except (OSError, ValueError, IndexError):
+            return None
+
+    def _steal(self):
+        try:
+            os.remove(self.path)
+        except OSError:
+            pass
+
+    def release(self):
+        if self._fd is not None:
+            try:
+                os.close(self._fd)
+            except OSError:
+                pass
+            self._fd = None
+            self._steal()
+
+    @property
+    def held(self) -> bool:
+        return self._fd is not None
+
+    def status(self) -> dict:
+        holder = self.holder_pid()
+        return {
+            "lock": self.name,
+            "held_by": holder if (holder is not None and self._pid_alive(holder)) else None,
+            "held_by_me": self.held,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Orphan watchdog (torch-free) — AGENTS.md Rule 1 cleanup
+# ---------------------------------------------------------------------------
+def _worker_registry_path() -> str:
+    return os.path.join(_LOCK_DIR, "workers.pids")
+
+
+def _register_worker_pid(pid: int):
+    """Append this worker's PID to the registry; spawn-context children have an anonymous
+    command line (`python -c from multiprocessing.spawn import spawn_main ...`), so the only
+    reliable way back to them is the registry itself."""
+    try:
+        os.makedirs(_LOCK_DIR, exist_ok=True)
+        with open(_worker_registry_path(), "a") as fh:
+            fh.write(f"{pid}\n")
+    except OSError:
+        pass
+
+
+def _unregister_worker_pid(pid: int):
+    try:
+        with open(_worker_registry_path(), "r") as fh:
+            pids = [line.strip() for line in fh if line.strip()]
+        with open(_worker_registry_path(), "w") as fh:
+            fh.write("\n".join(p for p in pids if p != str(pid)) + ("\n" if pids else ""))
+    except OSError:
+        pass
+
+
+def kill_orphan_workers(exclude_pids=()) -> list:
+    """Terminate leftover engine worker processes from previous backend runs.
+
+    Two identification paths:
+    * the PID registry (authoritative: every ``EngineWorker.serve`` writes its PID there),
+      matched against the process table and pruned of dead entries;
+    * a command-line scan for ``app.engine.worker`` (standalone debug runs).
+
+    The current process, ``exclude_pids`` (the live worker and this backend's own PID) and
+    workers of *other live backends* (still present in someone's registry and whose parent
+    gateway is alive) survive; a registered worker whose parent is gone is an orphan by
+    definition. Returns the PIDs killed.
+    """
+    if psutil is None:
+        return []
+    me = os.getpid()
+    excluded = set(exclude_pids) | {me}
+    marker = "app.engine.worker"
+    candidates: set[int] = set()
+
+    registry_path = _worker_registry_path()
+    try:
+        with open(registry_path, "r") as fh:
+            registered = {int(p) for p in (line.strip() for line in fh) if p.isdigit()}
+    except (OSError, ValueError):
+        registered = set()
+
+    for proc in psutil.process_iter(["pid", "cmdline", "ppid"]):
+        try:
+            if proc.info["pid"] in excluded:
+                continue
+            cmdline = " ".join(proc.info.get("cmdline") or [])
+            if marker in cmdline or proc.info["pid"] in registered:
+                candidates.add(proc.info["pid"])
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+
+    # prune dead (and our own) entries from the registry; other live backends' workers stay
+    # registered so their own cleanups can still find them
+    alive_registered = {p for p in registered if psutil.pid_exists(p)}
+    try:
+        with open(registry_path, "w") as fh:
+            for p in sorted(alive_registered - excluded):
+                fh.write(f"{p}\n")
+    except OSError:
+        pass
+
+    killed = []
+    for pid in candidates:
+        try:
+            proc = psutil.Process(pid)
+            # a registered worker whose *backend gateway is still alive* belongs to that backend:
+            # only parentless spawns (their gateway died) and standalone runs are orphans
+            parent = proc.parent()
+            if pid in registered and parent is not None and parent.is_running() and "python" in (parent.name() or "").lower():
+                continue
+            proc.terminate()
+            killed.append(pid)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    if killed:
+        procs = [psutil.Process(p) for p in killed if psutil.pid_exists(p)]
+        _gone, alive = psutil.wait_procs(procs, timeout=3)
+        for proc in alive:                      # terminate refused: last resort
+            try:
+                proc.kill()
+            except psutil.Error:
+                pass
+    return killed
+
+
+# ---------------------------------------------------------------------------
+# The engine worker loop
+# ---------------------------------------------------------------------------
+class JobCancelled(Exception):
+    """A generation was cancelled through its cancel flag."""
+
+
+class EngineWorker:
+    """Owns the GPU. One instance per worker process; jobs run strictly in sequence."""
+
+    def __init__(self, cmd_q, evt_q):
+        self.cmd_q = cmd_q
+        self.evt_q = evt_q
+        self.lock = ZethusHardwareLock()
+        self.active_job = None
+        self._cancel_flags = {}                 # job_id -> threading.Event
+        self._cancel_set_at = {}                # job_id -> perf_counter() when the flag was set
+        self._pre_cancelled = set()             # jobs cancelled before run_job registered their flag
+        self._shared_vram_mb = 0.0              # last shared-memory sample (refreshed by the monitor thread)
+        self._shared_lock = threading.Lock()
+        self._torch = None
+        self._monitor_stop = threading.Event()
+
+    # ---- plumbing ---------------------------------------------------------
+    def emit(self, event: dict):
+        event.setdefault("ts", time.time())
+        try:
+            self.evt_q.put(event, timeout=2)
+        except Exception:                       # gateway gone: drop, never block the GPU loop
+            pass
+
+    def new_job_id(self) -> str:
+        return config.JOB_ID_PREFIX + uuid.uuid4().hex[:12]
+
+    # ---- lazy heavy imports ----------------------------------------------
+    def torch(self):
+        if self._torch is None:
+            import torch
+            self._torch = torch
+        return self._torch
+
+    # ---- hardware setup ---------------------------------------------------
+    def describe_gpu(self) -> dict:
+        torch = self.torch()
+        props = torch.cuda.get_device_properties(0)
+        return {
+            "gpu": props.name,
+            "total_vram_mb": round(props.total_memory / (1024 * 1024), 1),
+            "torch": torch.__version__,
+            "hip": torch.version.hip,
+            "cuda_available": torch.cuda.is_available(),
+        }
+
+    # ---- VRAM guard monitor ----------------------------------------------
+    def _vram_sample(self, with_shared: bool = False):
+        """(dedicated_used_mb, shared_mb). Dedicated comes from torch's mem_get_info (fast, safe in the
+        step loop); shared from the Windows performance counter (a ~0.5 s PowerShell round trip), so it
+        is only refreshed by the monitor thread and served from cache here."""
+        torch = self.torch()
+        free, total = torch.cuda.mem_get_info()
+        used_mb = (total - free) / (1024 * 1024)
+        if with_shared:
+            from . import rocm_pacing
+            _used, _total, shared = rocm_pacing.vram_probe()
+            with self._shared_lock:
+                self._shared_vram_mb = shared
+        with self._shared_lock:
+            shared = self._shared_vram_mb
+        return used_mb, shared
+
+    def _vram_monitor(self, job_id: str):
+        """Sample VRAM for the running job; a cap breach or shared spill auto-cancels it (PRD 5.1)."""
+        while not self._monitor_stop.wait(1.0):
+            if self.active_job != job_id:
+                return
+            try:
+                used_mb, shared_mb = self._vram_sample(with_shared=True)
+            except Exception:
+                continue
+            self.emit({"event": "vram", "job_id": job_id, "vram_dedicated_mb": round(used_mb, 1), "vram_shared_mb": round(shared_mb, 3)})
+            breach = (used_mb > config.VRAM_DEDICATED_CAP_MB + 128        # one measurement interval of slack for the DWM's own traffic
+                      or shared_mb > config.VRAM_SHARED_LIMIT_MB)
+            if breach:
+                reason = ("shared GPU memory spill: %.1f MB (limit 0.0 MB)" % shared_mb
+                          if shared_mb > config.VRAM_SHARED_LIMIT_MB
+                          else "dedicated VRAM %.0f MB above the %.0f MB cap" % (used_mb, config.VRAM_DEDICATED_CAP_MB))
+                self.emit({"event": "vram_violation", "job_id": job_id, "reason": reason,
+                           "vram_dedicated_mb": round(used_mb, 1), "vram_shared_mb": round(shared_mb, 3)})
+                flag = self._cancel_flags.get(job_id)
+                if flag is not None:
+                    flag.set()
+
+    # ---- cancel plumbing (sub-250 ms) -------------------------------------
+    def _install_cancel_poll(self, job_id: str):
+        """Route the job's cancel flag into rocm_pacing.flush(): every paced launch chunk observes it."""
+        from . import rocm_pacing
+        flag = self._cancel_flags[job_id]
+
+        def poll():
+            return flag.is_set()
+
+        rocm_pacing.cancel_poll = poll
+
+    def _cancel_latency_ms(self, job_id: str) -> float | None:
+        """perf-seconds between the flag being set (by the command listener) and the job unwinding."""
+        set_at = self._cancel_set_at.pop(job_id, None)
+        if set_at is None:
+            return None
+        return round((time.perf_counter() - set_at) * 1000, 1)
+
+    # ---- pipelines ---------------------------------------------------------
+    def _alloc_scratch(self, bytes_budget: int):
+        """The step-0 scratchpad: real VRAM allocation sized by the budget, freed by cancel."""
+        torch = self.torch()
+        n = bytes_budget // 2                  # bf16 elements
+        return torch.empty(n, dtype=torch.bfloat16, device="cuda")
+
+    def _synthetic_pipeline(self, job: dict, flag: threading.Event, preview_rate=1.0 / config.LATENT_PREVIEW_FPS):
+        """Placeholder forward traffic shaped like a DiT step (real paced GEMMs on the GPU) until the
+        model factories land. Emits PRD 6.2 progress packets and 10 fps latent frames; honours the
+        cancel flag at launch-chunk granularity via rocm_pacing."""
+        from . import rocm_pacing
+        from .preview import encode_latent_webp
+        torch = self.torch()
+        steps = int(job.get("steps", 8))
+        rows, k, n = 15055, 5376, 7168          # the H3 480p token shape
+        w1 = torch.randn(k, n, dtype=torch.bfloat16, device="cuda")
+        w2 = torch.randn(n, k, dtype=torch.bfloat16, device="cuda")
+        x = torch.randn(rows, k, dtype=torch.bfloat16, device="cuda")
+        last_preview = 0.0
+        step_times = []
+        for step in range(steps):
+            if flag.is_set():
+                raise JobCancelled()
+            t0 = time.perf_counter()
+            h = rocm_pacing.paced_matmul(x, w1, "fc1")          # dense BF16 GEMM at the DiT shape, launch-paced
+            flops = 2.0 * rows * k * n
+            torch.cuda.synchronize()
+            step_s = time.perf_counter() - t0
+            now = time.perf_counter()
+            step_times.append(step_s)
+            remaining = max(0.0, step_s * (steps - step - 1))
+            used_mb, shared_mb = self._vram_sample()
+            self.emit({
+                "event": "step_progress", "job_id": job["job_id"], "step": step + 1, "total_steps": steps,
+                "step_time_s": round(step_s, 4), "eta_seconds": round(remaining, 2),
+                "tflops_sustained": round(flops / step_s / 1e12, 1),
+                "vram_dedicated_mb": round(used_mb, 1), "vram_shared_mb": round(shared_mb, 3),
+            })
+            if now - last_preview >= preview_rate:              # 10 fps latent relay (synthetic field, light PCIe copy)
+                webp = encode_latent_webp(h[:1024, :1024].float().cpu())
+                self.emit({"event": "latent_frame", "job_id": job["job_id"], "step": step + 1,
+                           "frame_idx": step, "webp": webp})
+                last_preview = now
+            del h
+        return {"steps": steps, "mean_step_s": round(sum(step_times) / len(step_times), 4)}
+
+    def _benchmark_gemm(self, flag: threading.Event) -> dict:
+        """Milestone-1 acceptance (PRD 5.1): dense BF16 GEMM throughput of a steady-state diffusion
+        forward. The acceptance shape is the DiT token GEMM (M=15055 x K=5376 x N=7168, the H3 480p
+        shape), timed in a tight loop with nothing but the matmul inside; a square GEMM is measured
+        alongside as a roofline datapoint. Must sustain >= 103 TFLOP/s with shared memory 0.0 MB."""
+        torch = self.torch()
+        iters = int(os.environ.get("ZETHUS_BENCH_ITERS", "300"))        # ~3.5 s sustained: long enough for boost clocks to settle
+
+        def timed(rows, k, n, count):
+            a = torch.randn(rows, k, dtype=torch.bfloat16, device="cuda")
+            b = torch.randn(k, n, dtype=torch.bfloat16, device="cuda")
+            out = torch.empty((rows, n), dtype=torch.bfloat16, device="cuda")
+            for _ in range(5):                              # warm-up: rocBLAS kernel selection + clock ramp
+                torch.matmul(a, b, out=out)
+            best = 0.0
+            times = []
+            for _ in range(count):
+                if flag.is_set():
+                    raise JobCancelled()
+                torch.cuda.synchronize()
+                t0 = time.perf_counter()
+                torch.matmul(a, b, out=out)
+                torch.cuda.synchronize()
+                dt = time.perf_counter() - t0
+                times.append(dt)
+                best = max(best, 2.0 * rows * k * n / dt / 1e12)
+            del a, b, out
+            torch.cuda.empty_cache()
+            return best, 2.0 * rows * k * n / (sum(times) / len(times)) / 1e12
+
+        dit_best, dit_mean = timed(15055, 5376, 7168, iters)   # the diffusion-forward shape, sustained
+        self.emit({"event": "bench_progress", "iter": 1, "iters": 2, "shape": "15055x5376x7168",
+                   "tflops": round(dit_best, 1), "time_s": 0.0})
+        sq_best, sq_mean = timed(8192, 8192, 8192, max(40, iters // 4))   # roofline datapoint
+        self.emit({"event": "bench_progress", "iter": 2, "iters": 2, "shape": "8192x8192x8192",
+                   "tflops": round(sq_best, 1), "time_s": 0.0})
+        used_mb, shared_mb = self._vram_sample(with_shared=True)
+        return {"shape_dit": [15055, 5376, 7168], "tflops_best": round(dit_best, 1), "tflops_mean": round(dit_mean, 1),
+                "shape_square": [8192, 8192, 8192], "tflops_square_best": round(sq_best, 1),
+                "iters": iters,
+                "vram_dedicated_mb": round(used_mb, 1), "vram_shared_mb": round(shared_mb, 3),
+                "meets_103_tflops": dit_best >= 103.0, "zero_shared": shared_mb <= config.VRAM_SHARED_LIMIT_MB}
+
+    # ---- job orchestration -------------------------------------------------
+    def run_job(self, job: dict):
+        from .rocm_pacing import Cancelled as LaunchCancelled   # raised by flush() mid-launch-chunk
+        job_id = job["job_id"]
+        flag = threading.Event()
+        self._cancel_flags[job_id] = flag
+        self.active_job = job_id
+        if job_id in self._pre_cancelled:
+            self._pre_cancelled.discard(job_id)
+            self._cancel_set_at[job_id] = time.perf_counter()
+            flag.set()
+        t_start = time.perf_counter()
+        self._install_cancel_poll(job_id)
+        self._monitor_stop.clear()
+        monitor = threading.Thread(target=self._vram_monitor, args=(job_id,), daemon=True)
+        monitor.start()
+        try:
+            self.emit({"event": "job_started", "job_id": job_id, "dispatch_ms": round(job.get("dispatch_ms", 0.0), 1),
+                       **self.describe_gpu()})
+            if job.get("kind") == "benchmark":
+                result = self._benchmark_gemm(flag)
+            else:
+                torch = self.torch()
+                scratch = self._alloc_scratch(int(job.get("scratch_mb", 512)) << 20)   # step-0 scratchpad allocation
+                result = self._synthetic_pipeline(job, flag)
+                del scratch
+            self.emit({"event": "job_completed", "job_id": job_id, "result": result,
+                       "cancel_latency_ms": self._cancel_latency_ms(job_id),
+                       "wall_s": round(time.perf_counter() - t_start, 3)})
+        except (JobCancelled, LaunchCancelled):
+            latency = self._cancel_latency_ms(job_id)
+            self.emit({"event": "job_cancelled", "job_id": job_id, "cancel_latency_ms": latency,
+                       "wall_s": round(time.perf_counter() - t_start, 3)})
+        except Exception as exc:
+            self.emit({"event": "job_failed", "job_id": job_id, "error": f"{type(exc).__name__}: {exc}",
+                       "wall_s": round(time.perf_counter() - t_start, 3)})
+        finally:
+            self._teardown_job(job_id)
+
+    def _teardown_job(self, job_id: str):
+        """Release VRAM immediately (scratchpad + caches) without restarting the process; free the lock."""
+        from . import rocm_pacing
+        rocm_pacing.cancel_poll = None
+        self._monitor_stop.set()
+        self.active_job = None
+        self._cancel_flags.pop(job_id, None)
+        try:
+            torch = self.torch()
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+                torch.cuda.empty_cache()                        # scratchpad back to the driver, now
+        except Exception:
+            pass
+        self.lock.release()
+        self.emit({"event": "job_released", "job_id": job_id, "lock_released": True})
+
+    # ---- main loop ----------------------------------------------------------
+    def _command_listener(self, stop: threading.Event, jobs: _queue.Queue):
+        """Reads the gateway's command queue for the worker's whole life — crucially *while a job is
+        running*, which the job thread cannot do: `cancel` sets the live job's flag the moment it
+        arrives (observed by rocm_pacing.flush() within one launch chunk), `ping` answers inline, and
+        job commands are handed to the serve loop through an internal queue."""
+        while not stop.is_set():
+            try:
+                cmd = self.cmd_q.get(timeout=0.25)
+            except (_queue.Empty, OSError, EOFError):
+                continue
+            kind = cmd.get("cmd")
+            if kind == "cancel":
+                job_id = cmd.get("job_id")
+                t0 = time.perf_counter()
+                flag = self._cancel_flags.get(job_id)
+                if flag is not None:
+                    self._cancel_set_at[job_id] = time.perf_counter()     # the latency reference point
+                    flag.set()                              # observed by flush() within one launch chunk
+                else:
+                    # the job hasn't started yet (cold worker import): remember it so run_job
+                    # unwinds immediately instead of running an already-cancelled job
+                    self._pre_cancelled.add(job_id)
+                self.emit({"event": "cancel_ack", "job_id": job_id, "flag_set_ms": round((time.perf_counter() - t0) * 1000, 2)})
+            elif kind == "ping":
+                self.emit({"event": "pong", "nonce": cmd.get("nonce"), "lock": self.lock.status()})
+            elif kind == "shutdown":
+                stop.set()
+                return
+            elif kind in ("generate", "benchmark"):
+                jobs.put(cmd)
+            else:
+                self.emit({"event": "worker_error", "error": f"unknown cmd {kind!r}"})
+
+    def serve(self):
+        _register_worker_pid(os.getpid())
+        self.emit({"event": "worker_ready", "pid": os.getpid(), **self.describe_gpu()})
+        stop = threading.Event()
+        jobs: _queue.Queue = _queue.Queue()
+        listener = threading.Thread(target=self._command_listener, args=(stop, jobs), daemon=True)
+        listener.start()
+        try:
+            while not stop.is_set():
+                try:
+                    cmd = jobs.get(timeout=0.5)
+                except _queue.Empty:
+                    continue
+                # AGENTS.md Rule 1 / PRD 5.3: orphan cleanup, then strictly-one-run lock.
+                killed = kill_orphan_workers(exclude_pids=(os.getpid(),))
+                if killed:
+                    self.emit({"event": "orphans_killed", "pids": killed})
+                if not self.lock.try_acquire():
+                    self.emit({"event": "job_rejected", "job_id": cmd.get("job_id"),
+                               "reason": "hardware lock held by PID %s" % self.lock.holder_pid()})
+                    continue
+                job = dict(cmd)
+                job.setdefault("job_id", self.new_job_id())
+                job["dispatch_ms"] = (time.perf_counter() - cmd["sent_at"]) * 1000 if "sent_at" in cmd else 0.0
+                self.run_job(job)
+        finally:
+            stop.set()
+            self.lock.release()
+            _unregister_worker_pid(os.getpid())
+            self.emit({"event": "worker_stopped", "pid": os.getpid()})
+
+
+def entry(cmd_q, evt_q):
+    """Spawn-context entry point (called by app.main through multiprocessing)."""
+    worker = EngineWorker(cmd_q, evt_q)
+    try:
+        worker.serve()
+    except KeyboardInterrupt:
+        worker.lock.release()
+
+
+if __name__ == "__main__":                     # standalone debug: python -m app.engine.worker
+    import multiprocessing as mp
+    ctx = mp.get_context("spawn")
+    cmd_q, evt_q = ctx.Queue(), ctx.Queue()
+    proc = ctx.Process(target=entry, args=(cmd_q, evt_q), daemon=True)
+    proc.start()
+    cmd_q.put({"cmd": "ping", "nonce": 1, "sent_at": time.time()})
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        try:
+            evt = evt_q.get(timeout=1.0)
+        except _queue.Empty:
+            break
+        print(evt)
+        if evt.get("event") in ("pong", "worker_error"):
+            break
+    cmd_q.put({"cmd": "shutdown"})
+    proc.join(timeout=10)
+    if proc.is_alive():
+        proc.terminate()

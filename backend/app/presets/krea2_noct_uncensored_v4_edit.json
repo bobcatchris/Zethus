@@ -1,0 +1,30 @@
+{
+    "model": {
+        "name": "Krea 2 Noct Identity Edit v1.2",
+        "architecture": "krea2_turbo_edit",
+        "description": "Identity-preserving image editing on the uncensored Noct V4 photoreal merge (Krea 2 Turbo base, int8_convrot), using the Identity Edit v1.2 LoRA and the Qwen3-VL vision encoder. Up to two Reference Images can be provided. Prefer Identity Edit v2 for new work; keep v1.2 for images tuned with the older adapter.",
+        "recommended_settings": {
+            "summary": "Flash attention · Profile 4 · Identity Edit LoRA 1.0 · 8 steps · CFG 0 · 1024x1024",
+            "details": [
+                "**Attention:** `flash`. `auto` resolves to Sage on ROCm, which measured 3-6x slower than Flash.",
+                "**Offload profile:** 4 (24 GB AMD); profile 3 saturates VRAM and stalls the desktop.",
+                "**Sampler:** 8 steps at CFG 0; the Identity Edit v1.2 LoRA is preloaded at strength 1.",
+                "**Inputs:** one or two Reference Images (`K` = main subject/scene, `I` = people/objects). State the change and what must be preserved.",
+                "**Resolution:** 1024x1024."
+            ]
+        },
+        "URLs": "krea2_noct_uncensored_v4",
+        "loras": ["https://huggingface.co/DeepBeepMeep/krea-2/resolve/main/krea2_identity_edit_v1_2.safetensors"],
+        "loras_multipliers": [1]
+    },
+    "prompt": "Change the sweater color to dark green and keep the camera angle, lighting and surroundings unchanged.",
+    "negative_prompt": "",
+    "video_prompt_type": "KI",
+    "model_mode": 0,
+    "batch_size": 1,
+    "num_inference_steps": 8,
+    "guidance_scale": 0,
+    "override_attention": "flash",
+    "override_profile": 4,
+    "resolution": "1024x1024"
+}

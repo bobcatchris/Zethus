@@ -1,0 +1,20 @@
+# Zethus Core Engine dependencies.
+#
+# The RX 7900 XTX host runs a ROCm torch build (torch 2.12 / HIP 7.2.0) that is
+# NOT pip-installable from PyPI on Windows: run-backend.bat points PYTHONPATH at
+# the existing G:\1ai\Wan2GP\wan2gp-env interpreter, where all of the pins below
+# are already satisfied. This file documents the API surface and drives fresh
+# installs on machines with a stock torch.
+fastapi>=0.115
+uvicorn[standard]>=0.30
+websockets>=12.0
+pydantic>=2.7
+# silicon stack (must be a ROCm/HIP build: torch.version.hip == 7.2.0)
+torch>=2.4
+safetensors>=0.4
+triton>=3.0
+numpy>=1.26
+Pillow>=10.0
+psutil>=5.9
+accelerate>=0.30
+optimum-quanto>=0.2.0

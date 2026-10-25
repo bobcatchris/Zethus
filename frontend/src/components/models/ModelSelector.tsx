@@ -1,0 +1,227 @@
+// Dynamic Model Selector — replaces the hardcoded preset cards.
+//
+// Lists every checkpoint the gateway discovers under ckpts/ (GET /api/v1/models),
+// grouped by family (Wan 2.2 / 2.1, MiniMax H3, LTX-Video 2.5 / 2.3, Krea Noct,
+// Qwen Image 2.1, ...) with quantization tags and on-disk sizes. Selecting a
+// row updates the model store, which drives GenerationParams.model_id app-wide.
+import { useEffect, useMemo, useState } from "react";
+import { Check, RefreshCw, Search, Boxes, CircleAlert } from "lucide-react";
+import {
+  groupModels,
+  quantLabelOf,
+  useModelStore,
+} from "@/store/useModelStore";
+import type { ModelInfo } from "@/types/zethus";
+import { cn } from "@/lib/utils";
+
+/** Rotating telemetry accents for family headers. */
+const GROUP_ACCENTS = [
+  "text-telemetry-cyan",
+  "text-telemetry-emerald",
+  "text-telemetry-violet",
+  "text-telemetry-amber",
+];
+
+function ModelRow({
+  model,
+  selected,
+  onSelect,
+}: {
+  model: ModelInfo;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      onClick={onSelect}
+      title={model.relative_path}
+      className={cn(
+        "group flex w-full cursor-pointer items-center gap-2 rounded-md border px-2 py-1.5 text-left transition-colors",
+        selected
+          ? "border-telemetry-cyan/60 bg-telemetry-cyan/5"
+          : "border-transparent hover:bg-secondary/50"
+      )}
+    >
+      <span
+        className={cn(
+          "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border",
+          selected
+            ? "border-telemetry-cyan bg-telemetry-cyan/20 text-telemetry-cyan"
+            : "border-border text-transparent group-hover:border-primary/40"
+        )}
+      >
+        <Check className="h-2.5 w-2.5" />
+      </span>
+      <span
+        className={cn(
+          "min-w-0 flex-1 truncate font-mono text-[11px]",
+          selected ? "text-foreground" : "text-muted-foreground group-hover:text-foreground"
+        )}
+      >
+        {model.model_id}
+      </span>
+      <span className="shrink-0 rounded border border-border/60 bg-secondary px-1 py-px font-mono text-[9px] text-muted-foreground">
+        {quantLabelOf(model)}
+      </span>
+      <span className="w-12 shrink-0 text-right font-mono text-[9px] text-muted-foreground">
+        {model.size_gb >= 10
+          ? `${model.size_gb.toFixed(0)} GB`
+          : `${model.size_gb.toFixed(1)} GB`}
+      </span>
+    </button>
+  );
+}
+
+export interface ModelSelectorProps {
+  /** Fetch the catalogue on mount (default true; skip when a parent already did). */
+  fetchOnMount?: boolean;
+  className?: string;
+}
+
+export function ModelSelector({ fetchOnMount = true, className }: ModelSelectorProps) {
+  const models = useModelStore((s) => s.models);
+  const status = useModelStore((s) => s.status);
+  const error = useModelStore((s) => s.error);
+  const ckptsDir = useModelStore((s) => s.ckptsDir);
+  const selectedModelId = useModelStore((s) => s.selectedModelId);
+  const fetchModels = useModelStore((s) => s.fetchModels);
+  const selectModel = useModelStore((s) => s.selectModel);
+
+  const [query, setQuery] = useState("");
+
+  useEffect(() => {
+    if (fetchOnMount && status === "idle") void fetchModels();
+  }, [fetchOnMount, status, fetchModels]);
+
+  const selectedModel = models.find((m) => m.model_id === selectedModelId) ?? null;
+
+  const groups = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const filtered = q
+      ? models.filter((m) =>
+          [m.model_id, m.file, m.family, m.quant, m.relative_path]
+            .join(" ")
+            .toLowerCase()
+            .includes(q)
+        )
+      : models;
+    return groupModels(filtered);
+  }, [models, query]);
+
+  return (
+    <div className={cn("space-y-2", className)}>
+      {/* Current selection summary */}
+      <div className="flex items-center gap-2 rounded-md border border-border bg-secondary/40 px-2.5 py-2">
+        <Boxes className="h-3.5 w-3.5 shrink-0 text-primary" />
+        <span className="w-14 shrink-0 text-[9px] font-semibold uppercase tracking-widest text-muted-foreground">
+          Active
+        </span>
+        {selectedModel ? (
+          <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+            {selectedModel.model_id}
+          </span>
+        ) : (
+          <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+            {status === "loading" ? "scanning ckpts/..." : "no checkpoint selected"}
+          </span>
+        )}
+      </div>
+
+      {/* Search */}
+      <div className="flex items-center gap-2 rounded-md border border-border bg-secondary/40 px-2 py-1.5 focus-within:border-primary/50">
+        <Search className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Filter checkpoints..."
+          aria-label="Filter model checkpoints"
+          className="w-full bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground/60"
+        />
+        <button
+          type="button"
+          onClick={() => void fetchModels()}
+          disabled={status === "loading"}
+          title="Rescan ckpts/ directory"
+          className="shrink-0 cursor-pointer text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
+        >
+          <RefreshCw className={cn("h-3.5 w-3.5", status === "loading" && "animate-spin")} />
+        </button>
+      </div>
+
+      {/* Catalogue */}
+      {status === "error" ? (
+        <div className="flex flex-col items-center gap-1.5 rounded-md border border-border p-4 text-center">
+          <CircleAlert className="h-4 w-4 text-telemetry-amber" />
+          <p className="text-[11px] text-muted-foreground">
+            Gateway unreachable — {error}
+          </p>
+          <button
+            type="button"
+            onClick={() => void fetchModels()}
+            className="cursor-pointer rounded border border-border bg-secondary px-2 py-1 text-[10px] font-semibold text-muted-foreground transition-colors hover:text-foreground"
+          >
+            RETRY
+          </button>
+        </div>
+      ) : models.length === 0 && status === "ready" ? (
+        <div className="flex flex-col items-center gap-1.5 rounded-md border border-dashed border-border p-4 text-center">
+          <Boxes className="h-4 w-4 text-muted-foreground/50" />
+          <p className="text-[11px] text-muted-foreground">
+            No checkpoints found. Drop .safetensors / .gguf files into ckpts/ and rescan.
+          </p>
+          {ckptsDir && (
+            <p className="break-all font-mono text-[9px] text-muted-foreground/70">
+              {ckptsDir}
+            </p>
+          )}
+        </div>
+      ) : status === "loading" && models.length === 0 ? (
+        <div className="flex items-center justify-center gap-2 rounded-md border border-dashed border-border p-4">
+          <RefreshCw className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
+          <span className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+            Scanning checkpoints
+          </span>
+        </div>
+      ) : (
+        <div className="max-h-72 space-y-2.5 overflow-y-auto pr-1">
+          {groups.map((group, gi) => (
+            <div key={group.label}>
+              <div className="mb-1 flex items-center gap-2">
+                <span
+                  className={cn(
+                    "text-[9px] font-semibold uppercase tracking-widest",
+                    GROUP_ACCENTS[gi % GROUP_ACCENTS.length]
+                  )}
+                >
+                  {group.label}
+                </span>
+                <span className="h-px flex-1 bg-border/60" />
+                <span className="font-mono text-[9px] text-muted-foreground">
+                  {group.models.length}
+                </span>
+              </div>
+              <div className="space-y-0.5">
+                {group.models.map((model) => (
+                  <ModelRow
+                    key={model.model_id}
+                    model={model}
+                    selected={model.model_id === selectedModelId}
+                    onSelect={() => selectModel(model.model_id)}
+                  />
+                ))}
+              </div>
+            </div>
+          ))}
+          {groups.length === 0 && (
+            <p className="py-3 text-center text-[11px] text-muted-foreground">
+              No checkpoints match this filter.
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

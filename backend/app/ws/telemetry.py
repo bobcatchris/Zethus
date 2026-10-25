@@ -1,0 +1,194 @@
+"""Zethus WebSocket hub: JSON telemetry broadcast + 10 fps binary latent relay.
+
+Two packet classes flow over ``/ws/live`` (PRD 6.2):
+
+* **Text frames** — JSON telemetry: ``step_progress`` packets (step timing, ETA,
+  TFLOP/s, VRAM), job lifecycle events (``job_started`` / ``job_cancelled`` /
+  ``job_completed`` / ``job_failed``), VRAM guard samples and benchmark
+  progress.
+* **Binary frames** — latent preview images with the 8-byte header:
+  ``[0..3]`` job_id hash (uint32 LE, CRC32), ``[4..5]`` step (uint16 LE),
+  ``[6..7]`` frame index within the video sequence (uint16 LE), followed by
+  256x256 WebP (quality 75) bytes.
+
+The hub is fed by the engine worker's multiprocessing event queue (see
+``app.engine.worker``); ``TelemetryHub.pump`` bridges that blocking queue into
+per-client asyncio queues. Per-client queues are bounded and drop-oldest, so a
+stalled Studio tab can never back-pressure the GPU side.
+
+Torch-free: the worker hands over detached CPU tensors / bytes only.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import queue as _queue
+import time
+
+from fastapi import WebSocket
+
+from .. import config
+from ..engine.preview import encode_latent_webp, frame_packet, job_id_hash   # shared framing, torch/fastapi-free
+
+__all__ = ["TelemetryHub", "encode_latent_webp", "frame_packet", "job_id_hash"]
+
+_TIMEOUT = object()          # queue.get timeout: keep pumping, the worker is just quiet
+
+# Progress-relevant events are forwarded verbatim to Studio; this is also the
+# allow-list for what a client may see before any job starts.
+_TELEMETRY_EVENTS = frozenset({
+    "worker_ready", "worker_stopping", "worker_stopped", "worker_error",
+    "job_started", "job_completed", "job_failed", "job_cancelled", "job_rejected", "job_released",
+    "step_progress", "vram", "vram_violation", "bench_progress", "pong", "orphans_killed", "cancel_ack",
+})
+
+
+class TelemetryHub:
+    """Fan-out of worker events to every connected Studio WebSocket."""
+
+    def __init__(self, max_queue: int = 128):
+        self._clients: dict[WebSocket, asyncio.Queue] = {}
+        self._max_queue = max_queue
+        self.state: dict = {"worker": None, "last_vram": None, "last_job": None}
+        self.job_status: dict[str, dict] = {}          # job_id -> latest lifecycle record
+        self._pending_cancel_acks: dict[str, asyncio.Future] = {}
+        self.event_tap = None                          # optional callback(evt) invoked on every worker event
+
+    # ---- client registry ---------------------------------------------------
+    async def connect(self, ws: WebSocket):
+        await ws.accept()
+        q: asyncio.Queue = asyncio.Queue(maxsize=self._max_queue)
+        self._clients[ws] = q
+        # bring the new client up to date with the cached snapshot
+        snapshot = {"event": "snapshot", "worker": self.state["worker"], "vram": self.state["last_vram"],
+                    "jobs": list(self.job_status.values())[-8:]}
+        await self._send_json(ws, snapshot)
+        return q
+
+    def disconnect(self, ws: WebSocket):
+        self._clients.pop(ws, None)
+
+    # ---- outbound ----------------------------------------------------------
+    async def _send_json(self, ws: WebSocket, payload: dict):
+        try:
+            await ws.send_text(json.dumps(payload, default=str))
+        except Exception:
+            self.disconnect(ws)
+
+    def _enqueue(self, ws: WebSocket, item):
+        q = self._clients.get(ws)
+        if q is None:
+            return
+        try:
+            q.put_nowait(item)
+        except asyncio.QueueFull:                       # slow client: drop the oldest, keep the freshest
+            try:
+                q.get_nowait()
+                q.put_nowait(item)
+            except (asyncio.QueueEmpty, asyncio.QueueFull):
+                pass
+
+    async def broadcast_json(self, payload: dict):
+        for ws in list(self._clients):
+            self._enqueue(ws, ("text", payload))
+
+    async def broadcast_frame(self, job_id: str, step: int, frame_idx: int, webp: bytes):
+        packet = frame_packet(job_id, step, frame_idx, webp)
+        for ws in list(self._clients):
+            self._enqueue(ws, ("bytes", packet))
+
+    async def client_loop(self, ws: WebSocket, q: asyncio.Queue):
+        """Drain one client's outbound queue onto its socket."""
+        while True:
+            kind, payload = await q.get()
+            if kind == "text":
+                await self._send_json(ws, payload)
+            else:
+                try:
+                    await ws.send_bytes(payload)
+                except Exception:
+                    self.disconnect(ws)
+                    return
+
+    # ---- worker event bridge ----------------------------------------------
+    def _record(self, evt: dict):
+        """Maintain the hub's cached state from worker lifecycle events."""
+        kind = evt.get("event")
+        if kind == "worker_ready":
+            self.state["worker"] = evt
+        elif kind in ("vram", "step_progress") and "vram_dedicated_mb" in evt:
+            self.state["last_vram"] = {"vram_dedicated_mb": evt.get("vram_dedicated_mb"),
+                                       "vram_shared_mb": evt.get("vram_shared_mb"), "ts": evt.get("ts")}
+        if "job_id" in evt:
+            job_id = evt["job_id"]
+            record = self.job_status.setdefault(job_id, {"job_id": job_id})
+            if kind in ("job_started", "step_progress", "job_completed", "job_cancelled", "job_failed", "job_rejected"):
+                record.update({"status": {"job_started": "running", "step_progress": "running",
+                                          "job_completed": "completed", "job_cancelled": "cancelled",
+                                          "job_failed": "failed", "job_rejected": "rejected"}[kind],
+                               "event": kind, "ts": evt.get("ts")})
+                if kind == "job_completed":
+                    record["result"] = evt.get("result")
+                if kind == "job_cancelled":
+                    record["cancel_latency_ms"] = evt.get("cancel_latency_ms")
+                self.state["last_job"] = record
+        ack = self._pending_cancel_acks.pop(evt.get("job_id"), None) if kind == "cancel_ack" else None
+        if ack is not None and not ack.done():
+            ack.set_result(evt)
+    async def ingest(self, evt: dict):
+        """One worker event -> state cache + fan-out (JSON telemetry or binary latent frame)."""
+        if self.event_tap is not None:
+            try:
+                self.event_tap(evt)
+            except Exception:
+                pass                                    # a gateway-side tap must never stall the GPU event stream
+        self._record(evt)
+        kind = evt.get("event")
+        if kind == "latent_frame":
+            await self.broadcast_frame(evt["job_id"], evt.get("step", 0), evt.get("frame_idx", 0), evt["webp"])
+            return
+        if kind in _TELEMETRY_EVENTS:
+            await self.broadcast_json(evt)
+
+    async def pump(self, mp_evt_q, loop: asyncio.AbstractEventLoop | None = None):
+        """Bridge the worker's blocking multiprocessing queue into the asyncio hub.
+
+        Runs for the lifetime of the backend; a dead worker process ends the
+        pump with a terminal ``worker_gone`` telemetry event.
+        """
+        loop = loop or asyncio.get_running_loop()
+        while True:
+            evt = await loop.run_in_executor(None, self._q_get, mp_evt_q)
+            if evt is None:
+                await self.broadcast_json({"event": "worker_gone", "ts": time.time()})
+                return
+            if evt is _TIMEOUT:
+                continue
+            await self.ingest(evt)
+
+    @staticmethod
+    def _q_get(q, timeout: float = 1.0):
+        try:
+            return q.get(timeout=timeout)
+        except _queue.Empty:
+            return _TIMEOUT                            # worker quiet: keep pumping
+        except Exception:
+            return None                                # queue broken / interpreter shutting down
+
+    # ---- request/response helpers -------------------------------------------
+    def prepare_cancel_ack(self, job_id: str) -> asyncio.Future:
+        """Register the waiter for a job's ``cancel_ack`` *before* the cancel command is sent (the
+        pump can deliver the ack the moment the command leaves)."""
+        fut = asyncio.get_running_loop().create_future()
+        self._pending_cancel_acks[job_id] = fut
+        return fut
+
+    async def await_cancel_ack(self, fut: asyncio.Future, timeout: float = 1.0) -> dict | None:
+        try:
+            return await asyncio.wait_for(fut, timeout)
+        except asyncio.TimeoutError:
+            return None
+
+    async def wait_cancel_ack(self, job_id: str, timeout: float = 1.0) -> dict | None:
+        fut = self.prepare_cancel_ack(job_id)
+        return await self.await_cancel_ack(fut, timeout)

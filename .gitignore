@@ -1,0 +1,74 @@
+# ==============================================================================
+# Project Zethus - Global Git Ignore
+# ==============================================================================
+
+# --- Checkpoints & Model Weights (150 GB+ local assets) -----------------------
+ckpts/*
+!ckpts/README.md
+*.safetensors
+*.gguf
+*.bin
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.pkl
+
+# --- Generated Output Media ---------------------------------------------------
+outputs/*
+!outputs/videos/.gitkeep
+*.mp4
+*.webm
+*.avi
+*.mov
+*.mkv
+
+# --- Node / Frontend ----------------------------------------------------------
+node_modules/
+frontend/node_modules/
+dist/
+frontend/dist/
+.vite/
+frontend/.vite/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# --- Python & Runtime Caches --------------------------------------------------
+__pycache__/
+*/__pycache__/
+*/*/__pycache__/
+*/*/*/__pycache__/
+*.py[cod]
+*$py.class
+*.pyd.old
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# --- Environment & Credentials ------------------------------------------------
+.env
+.env.*
+!.env.example
+*.local
+
+# --- Hardware Locks & Logs ----------------------------------------------------
+*.lock
+*.pids
+logs/
+backend/logs/
+*.log
+
+# --- OS & Editor Metadata -----------------------------------------------------
+Thumbs.db
+Desktop.ini
+.DS_Store
+.idea/
+.vscode/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates

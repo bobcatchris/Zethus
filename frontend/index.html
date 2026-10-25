@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Zethus Studio — professional generative video & audio workstation for the AMD Radeon RX 7900 XTX." />
+    <title>Zethus Studio</title>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+
+    <!-- Pre-hydration theme bootstrap: resolves the persisted Zustand theme
+         ("zethus-theme-storage") or the OS preference and applies the `dark`
+         class before first paint, so Cinema Obsidian never flashes white. -->
+    <script>
+      (function () {
+        var theme = "dark"; // Cinema Obsidian is the default
+        try {
+          var raw = localStorage.getItem("zethus-theme-storage");
+          if (raw) {
+            var stored = JSON.parse(raw);
+            var pref = stored && stored.state ? stored.state.theme : null;
+            if (pref === "light" || pref === "dark" || pref === "system") {
+              theme = pref;
+            }
+          }
+        } catch (e) {
+          /* corrupted storage — fall back to default */
+        }
+        var dark =
+          theme === "dark" ||
+          (theme === "system" &&
+            window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.classList.toggle("dark", dark);
+        document.documentElement.style.colorScheme = dark ? "dark" : "light";
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

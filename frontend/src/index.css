@@ -1,0 +1,154 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  /* LIGHT MODE: Clean Editorial Slate & Studio Zinc */
+  :root {
+    --background: 210 40% 98%;          /* #f8fafc - Crisp studio daylight */
+    --foreground: 222 47% 11%;          /* #0f172a - High-contrast charcoal text */
+
+    --card: 0 0% 100%;                  /* #ffffff - Pure white elevated panels */
+    --card-foreground: 222 47% 11%;     /* #0f172a */
+
+    --popover: 0 0% 100%;               /* #ffffff */
+    --popover-foreground: 222 47% 11%;  /* #0f172a */
+
+    --primary: 199 89% 48%;             /* #0ea5e9 - Vivid studio cyan */
+    --primary-foreground: 0 0% 100%;    /* #ffffff */
+
+    --secondary: 210 40% 96%;           /* #f1f5f9 - Subtle control wells */
+    --secondary-foreground: 222 47% 11%;
+
+    --muted: 210 40% 96%;               /* #f1f5f9 */
+    --muted-foreground: 215 16% 47%;    /* #64748b - Refined secondary labels */
+
+    --accent: 158 64% 52%;              /* #10b981 - Safe emerald */
+    --accent-foreground: 0 0% 100%;
+
+    --destructive: 0 84% 60%;           /* #ef4444 */
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 214 32% 91%;              /* #e2e8f0 - Crisp hairline dividers */
+    --input: 214 32% 91%;
+    --ring: 199 89% 48%;
+    --radius: 0.5rem;
+
+    /* Semantic Studio Variables (Light) */
+    --studio-950: #f8fafc;
+    --studio-900: #ffffff;
+    --studio-850: #f1f5f9;
+    --studio-800: #e2e8f0;
+    --studio-700: #cbd5e1;
+
+    /* Colorist Canvas Matte: Always glare-free even in bright UI */
+    --canvas-matte: #121316;
+    --canvas-border: #cbd5e1;
+
+    /* Telemetry HUD Badges (Light-Adapted Ink Tones) */
+    --hud-safe-bg: #ecfdf5;
+    --hud-safe-text: #065f46;
+    --hud-safe-border: #a7f3d0;
+
+    --hud-compute-bg: #ecfeff;
+    --hud-compute-text: #155e75;
+    --hud-compute-border: #a5f3fc;
+
+    --hud-warning-bg: #fffbeb;
+    --hud-warning-text: #92400e;
+    --hud-warning-border: #fde68a;
+
+    --hud-alarm-bg: #fef2f2;
+    --hud-alarm-text: #991b1b;
+    --hud-alarm-border: #fecaca;
+  }
+
+  /* DARK MODE: Cinema Obsidian & Neon Telemetry */
+  .dark {
+    --background: 224 25% 5%;           /* #0a0b0e - Obsidian canvas */
+    --foreground: 210 20% 98%;          /* #f8fafc */
+
+    --card: 224 20% 8%;                 /* #111318 - Matte dark panel */
+    --card-foreground: 210 20% 98%;     /* #f8fafc */
+
+    --popover: 224 20% 8%;              /* #111318 */
+    --popover-foreground: 210 20% 98%;  /* #f8fafc */
+
+    --primary: 189 94% 43%;             /* #06b6d4 - Electric cyan */
+    --primary-foreground: 224 25% 5%;   /* #0a0b0e */
+
+    --secondary: 224 16% 14%;           /* #161922 - Control well */
+    --secondary-foreground: 210 20% 98%;
+
+    --muted: 224 16% 14%;               /* #161922 */
+    --muted-foreground: 217 10% 60%;    /* #94a3b8 */
+
+    --accent: 160 84% 39%;              /* #10b981 - Neon emerald */
+    --accent-foreground: 224 25% 5%;
+
+    --destructive: 0 84% 60%;           /* #ef4444 */
+    --destructive-foreground: 210 20% 98%;
+
+    --border: 224 16% 16%;              /* #1c202c - Subtle border */
+    --input: 224 16% 16%;
+    --ring: 189 94% 43%;
+
+    /* Semantic Studio Variables (Dark) */
+    --studio-950: #0a0b0e;
+    --studio-900: #111318;
+    --studio-850: #161922;
+    --studio-800: #1c202c;
+    --studio-700: #282e3f;
+
+    /* Colorist Canvas Matte: Deep Black Frame */
+    --canvas-matte: #050507;
+    --canvas-border: #1c202c;
+
+    /* Telemetry HUD Badges (Dark Neon Glow) */
+    --hud-safe-bg: rgba(16, 185, 129, 0.12);
+    --hud-safe-text: #34d399;
+    --hud-safe-border: rgba(16, 185, 129, 0.35);
+
+    --hud-compute-bg: rgba(6, 182, 212, 0.12);
+    --hud-compute-text: #38bdf8;
+    --hud-compute-border: rgba(6, 182, 212, 0.35);
+
+    --hud-warning-bg: rgba(245, 158, 11, 0.15);
+    --hud-warning-text: #fbbf24;
+    --hud-warning-border: rgba(245, 158, 11, 0.40);
+
+    --hud-alarm-bg: rgba(239, 68, 68, 0.18);
+    --hud-alarm-text: #f87171;
+    --hud-alarm-border: rgba(239, 68, 68, 0.45);
+  }
+
+  * {
+    @apply border-border;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+  }
+}
+
+/* Custom Scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: var(--studio-950);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--studio-800);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--studio-700);
+}
