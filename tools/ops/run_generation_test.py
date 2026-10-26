@@ -7,8 +7,14 @@ produced clip and writes a JSON proof receipt to S:\\Zethus\\outputs\\receipts\\
     python tools\\ops\\run_generation_test.py --model ltx-2.5-22b-distilled_diffusion_model_int8_convrot ^
         --resolution 640x384 --frames 17 --steps 8 --seed 1234
 
+    --image START.png sends the picture as ``image_b64`` (the field the studio's Animate sends); the receipt
+    records its name, size and sha256 instead of the bytes.
+
 Rule 1 (one GPU process at a time) is enforced up front: the driver refuses to dispatch while the
 gateway reports an active job.  VRAM law: peak dedicated <= the gateway's cap, shared == 0.0 MB.
+The receipt's ``vram.shared_timeline`` reads the engine process's raw shared figure against the pinned
+host memory it holds (memory-manager locks + the framework's pinned allocator): the difference is the
+runtime floor (about 80-125 MB), so the rest of the raw figure is staging memory, not paged allocations.
 
 Exit code: 0 every check passed | 1 a check failed | 2 the job did not complete | 3 gateway not ready.
 """
@@ -16,6 +22,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
+import hashlib
 import json
 import os
 import re
@@ -245,19 +253,40 @@ def adapter_counters() -> dict:
 
 
 def summarise_vram(events: list, job_id: str) -> dict:
-    ded, shr, proc, system = [], [], [], []
+    ded, shr, proc, system, pinned, rest = [], [], [], [], [], []
+    timeline, phases, last_raw, t0 = [], [], None, None
     for e in events:
-        if e.get("job_id") == job_id and "vram_dedicated_mb" in e:
+        if e.get("job_id") != job_id:
+            continue
+        t0 = e["_t"] if t0 is None else t0
+        if e.get("event") == "step_progress":                        # name each phase where it starts
+            label = [e.get("status"), e.get("phase")]
+            if not phases or phases[-1][1:] != label:
+                phases.append([round(e["_t"] - t0, 1), *label])
+        if "vram_dedicated_mb" in e:
             ded.append(float(e["vram_dedicated_mb"]))
             shr.append(float(e.get("vram_shared_mb") or 0.0))
+            held = (e.get("vram_pinned_registered_mb") or 0.0) + (e.get("vram_pinned_allocator_mb") or 0.0)
             if "vram_shared_process_mb" in e:
                 proc.append(float(e["vram_shared_process_mb"]))
+                raw = round(proc[-1], 1)
+                pinned.append(held)
+                rest.append(raw - held)                              # shared memory that no pinned host allocation accounts for
+                if last_raw is None or abs(raw - last_raw) >= 8.0:   # keep the moments the raw figure moves
+                    timeline.append([round(e["_t"] - t0, 1), round(ded[-1], 1), round(shr[-1], 1), raw, round(held, 1),
+                                     round(raw - held, 1)])
+                    last_raw = raw
             if "vram_shared_system_mb" in e:
                 system.append(float(e["vram_shared_system_mb"]))
     return {"samples": len(ded), "peak_dedicated_mb": max(ded) if ded else None,
             "peak_shared_spill_mb": max(shr) if shr else None,
             "peak_shared_process_mb": max(proc) if proc else None,
-            "peak_shared_system_mb": max(system) if system else None}
+            "peak_shared_system_mb": max(system) if system else None,
+            "peak_pinned_held_mb": max(pinned) if pinned else None, "peak_shared_unaccounted_mb": max(rest) if rest else None,
+            # [seconds since the job's first event, adapter dedicated MB, spill MB, the engine process's raw shared MB, pinned host memory
+            # held (memory-manager locks + the framework's pinned allocator), raw minus held], one row each time the raw figure moves by
+            # 8 MB or more; and where each progress phase began
+            "shared_timeline": timeline[:200], "phases": phases}
 
 
 # -------------------------------------------------------------------------------- the run
@@ -298,6 +327,13 @@ async def run(args) -> int:
         payload["rgba"] = True
     if args.prompt_enhancer:
         payload["prompt_enhancer"] = args.prompt_enhancer
+    # what the receipt and the console show of the request: the start picture is named, never embedded
+    shown = dict(payload)
+    if args.image:
+        picture = Path(args.image)
+        raw = picture.read_bytes()
+        payload["image_b64"] = base64.b64encode(raw).decode("ascii")     # the same field the studio's Animate sends
+        shown = {**payload, "image_b64": f"<{picture.name}: {len(raw)} bytes, sha256 {hashlib.sha256(raw).hexdigest()[:12]}>"}
     tag = args.tag or re.sub(r"[^A-Za-z0-9._-]+", "_", f"{args.model}_{args.resolution}_{args.frames or 'auto'}f")
 
     events: list = []
@@ -317,11 +353,11 @@ async def run(args) -> int:
         stop.set()
         return 3
     job_id = json.loads(body)["job_id"]
-    print(f"[dispatch] job {job_id}: {payload}")
+    print(f"[dispatch] job {job_id}: {shown}")
 
     # ---- follow the job
     terminal = None
-    last_print, seen_steps = 0.0, 0
+    last_print, seen_steps, last_label = 0.0, 0, None
     cancel = {"at": None, "http": None, "body": None, "trigger": None}
     cancel_status, _, cancel_step = args.cancel_at.partition(":")
     while time.time() - t_dispatch < args.timeout:
@@ -335,6 +371,10 @@ async def run(args) -> int:
             break
         steps = [e for e in mine if e["event"] == "step_progress"]
         for e in steps[seen_steps:]:
+            label = (e.get("status"), e.get("phase"))
+            if label != last_label:                       # name each phase once, where it starts
+                print(f"  -- {label[0]}: {label[1]}")
+                last_label = label
             print(f"  step {e.get('step')}/{e.get('total_steps')}  {e.get('step_time_s')} s  "
                   f"vram {e.get('vram_dedicated_mb')} MB  shared {e.get('vram_shared_mb')} MB")
         seen_steps = len(steps)
@@ -383,7 +423,7 @@ async def run(args) -> int:
         "receipt": "zethus.generation-proof/v1",
         "created": datetime.now().isoformat(timespec="seconds"),
         "base": base, "gpu": health.get("gpu"), "torch": health.get("torch"), "rocm_hip": health.get("rocm_hip"),
-        "request": payload, "job_id": job_id,
+        "request": shown, "job_id": job_id,
         "outcome": terminal["event"] if terminal else "timeout",
         "error": (terminal or {}).get("error"),
         "timing": {
@@ -568,6 +608,8 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=1234)
     ap.add_argument("--cfg", type=float, default=None)
     ap.add_argument("--format", default="h264", choices=("h264", "prores"))
+    ap.add_argument("--image", default="", metavar="PATH",
+                    help="start picture (PNG, JPEG or WebP) sent as image_b64, like the studio's Animate; the receipt names it, never embeds it")
     ap.add_argument("--rgba", action="store_true", help="image models: ask for a transparent background and verify the alpha channel")
     ap.add_argument("--prompt-enhancer", default="", choices=("", "T"), help="image models: Prompt+ rewrite of the text prompt")
     ap.add_argument("--cancel-at", default="", metavar="STATUS:STEP",
