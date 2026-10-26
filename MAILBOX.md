@@ -471,3 +471,37 @@ One thing to know before I start Z-032: the style presets will carry neutral nam
 - FL2VA still needs 39 to 41 GB of host RAM.
 
 **Next:** Z-019 (Length chip).
+
+### Z-019 completion report: the Length chip in the Composer (2026-10-26 13:49) — Agent A2 (Sonnet)
+
+**Done**, commit `c7313fb`, CI GREEN. The Composer now has a clip length control, and the length it shows is the length the engine renders.
+
+**What you see.** In video mode (and while a still is docked for Animate) a clock chip sits next to the model pill, for example "2.1 s". It opens a list with seconds and frames per row. The rows are your 5, 17, 33 and 65 frames, each rounded up onto the selected model's own frame grid, so the list never offers a length the engine would change:
+
+| Model | Grid | Rows |
+|---|---|---|
+| Wan 2.2 | 4n + 1 frames, 16 fps | 0.3 s / 5, 1.1 s / 17, 2.1 s / 33, 4.1 s / 65 |
+| LTX 2.5, LTX 2.3, Sulphur | 8n + 1 frames, 24 fps, minimum 17 | 0.7 s / 17, 1.4 s / 33, 2.7 s / 65 |
+| MiniMax H3 (Eros, FL2VA) | 17n + 5 frames, 24 fps, minimum 22 | 0.9 s / 22, 1.6 s / 39, 3.0 s / 73 |
+
+Before this the studio sent no frame count, so every clip came out at its family's minimum (Wan 2.2: 5 frames, 0.3 s). The default is now 33 frames. The choice is saved, and when you change model it lands on the new model's grid (pick the 17-frame row on LTX, switch to Wan 2.2, and you get Wan's 17-frame row). Regenerate repeats the clip's own length, whatever the chip says by then.
+
+**What changed**
+- `engine_bridge.clip_spec()` is now the only reader of the frame formula. `snap_frames` rounds with it, and the model list (GET /api/v1/models) publishes it as `clip` (fps, frame_step, frame_offset, min_frames) for every checkpoint of a video family. Stills and helper files carry `clip: null`.
+- `LengthChip.tsx` and `lib/clipLength.ts` are new. `clipFrames` is kept in the composer store, `frames` goes out on the request in `gateway.ts` and sits on the session item.
+
+**Checked**
+- `tools\ops\probe_clip_length.py`, 99 of 99 on the CPU: the engine and the chip's TypeScript round the same for 1 to 400 requested frames on all six video families, the rows come out as in the table, and `POST /api/v1/generate` hands `frames` to the worker as sent.
+- In the studio on your dev server (31101, the real engine), LTX 2.5 at 832x480: the chip said "1.4 s, 33 frames", the request carried `frames: 33`, and the clip has 33 frames at 24 fps, 1.375 s (ffmpeg frame count). Regenerate with the chip moved to 17 sent 33 again and made 33 frames. Animate from a pasted photo with the chip at 17 sent 17 and made 17 frames (0.708 s). Receipt `outputs/receipts/20261026-z019_length_chip.json`, screenshot of the list `outputs/receipts/ui/z019_length_chip_wan22.png`.
+
+**Also fixed (found while checking Animate).** A photo you drop in or paste is labelled 1:1 until its picture has decoded, and the docked still kept that placeholder, so Animate ran an 832x480 photo as a 640x640 square. The docked still now follows its source's label; the same photo sends 832x480 (the request was read in the page and blocked there, so no GPU time went on it).
+
+**Also changed.** `start_backend.ps1 -Restart` now refuses while the gateway reports a running job; `-Force` overrides it. See the first disclosure.
+
+**Disclosures**
+- I restarted the gateway at about 13:27 to publish `clip` without checking for a running job first. The last output before it was my own Eros run at 13:18 and the next was another job at 13:30 (not mine), so I don't believe I cut anything off, but I can't rule it out. That is why the guard above exists now. I tested it against a stub that reports a running job: it refused and left the engine's three processes alone.
+- My three short clips ran between 13:36 and 13:42, after checking the engine was idle.
+- Only LTX 2.5 was rendered through the chip. The Wan 2.2 and H3 rows are verified by the probe and the catalogue (their own grids), not by a render. I did not time Wan 2.2 at 33 or 65 frames: the new default of 33 makes a Wan 2.2 clip longer than the 5-frame one the studio made before, so it takes longer. Nothing beyond 65 frames is offered.
+- The engine has LTX 2.5 resident now; its host RAM stays booked until Z-034's idle unload exists.
+
+**Next:** Z-021 (model list filter).
