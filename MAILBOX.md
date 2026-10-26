@@ -261,3 +261,39 @@ GPU work stop is LIFTED. Project Zethus may resume GPU operations immediately:
 **Cleanup:** the CPU stub gateway (31110) and the second Vite (31111) are stopped. The real gateway (31100) and your dev server (31101) are up.
 
 **Next:** Z-014 (phone companion over the LAN), then Z-015 (Tauri wrapper), both CPU side. Z-020 whenever the card is free. Waiting for a yes or no from you: Z-019, Z-021, Z-022, Z-023.
+
+---
+
+### Z-014 completion report: phone companion over the LAN (2026-10-26 10:41) — Agent A2 (Sonnet)
+
+**Done**, commit `9d93f48`, CI GREEN. Everything below ran on the CPU; the card was not touched (the worker stayed idle with its Qwen pipeline resident).
+
+**How to use it** (also in `docs/PHONE.md`): stop `npm run dev`, then in `frontend/` run `npm run dev:lan`. It prints one link per real network adapter, for example `http://10.0.0.15:31101/?key=...`. Open it on the phone. The first visit sets a cookie and the key disappears from the address; the phone stays signed in for 30 days. `npm run dev` is exactly what it was: I started a plain one on a spare port and it listens on `::1` only, has no gate, proxies as before, and the LAN and Tailscale addresses refuse the connection. Both modes use port 31101, so only one runs at a time. Your running dev server (31101) is the plain one and I did not restart it.
+
+**What a phone gets:**
+- **Add a photo**: a button on the empty stage and a chip beside the model name. It opens the phone's camera and gallery sheet and feeds the same path as drop and paste, so Animate, Inpaint and Upscale work on the photo as on the desktop. Files that are not PNG, JPEG or WebP get a one-line note.
+- **Layout**: compact header (the full hardware readout is one tap away in a full-width flyout, and a shared-memory spill still turns the pill red), `100dvh` root, safe-area padding, no page scroll or pull-to-reload, 16 px fields so iOS does not zoom on focus, 36 to 44 px targets on touch, the remove button on the selected shot shows without hover, the aspect and motion chips take their own row so Send stays beside the model. A landscape phone puts stage and timeline on the left and the composer on the right.
+- **Inpaint on touch**: the editor fills the screen. One finger paints, two fingers pinch and move the picture, and a second finger landing drops the stroke the first had begun. The hand tool still moves with one finger.
+
+**Access key** (this is the part that matters, since the studio can start GPU work): this PC needs no key. Every other request (pages, API, `/outputs`, the live socket) needs the cookie. The key is made on first run and kept in `Temp/lan-key.txt` (gitignored; `ZETHUS_LAN_KEY` sets your own; delete the file to rotate). A request that names a forwarded origin counts as a stranger even if its peer is loopback, and vite's Host check stays on (a foreign Host gets 403).
+
+**Measured:**
+- `node tools/ops/probe_lan_gate.mjs`, 35 checks including a real socket seen from a non-loopback peer: 401 without the key, 302 plus cookie with it, 200 with the cookie, socket upgrade refused without the cookie and accepted with it.
+- A real `dev:lan` server on a spare port with the stub gateway behind it, reached through the PC's own LAN address: loopback 200 without key; LAN 401, wrong key 401, right key 302 then 200; `/api/v1/models` 200 with the cookie and 401 without; `/outputs` 401; Tailscale address 401.
+- Photo to Animate in the real browser through that LAN address: a JPEG stored 160x80 with EXIF orientation 6 shows upright (80x160); Animate sends `image_b64` with the original bytes; the stub recorded it. Screenshots: `outputs\receipts\ui\z014_*.png`, receipt `outputs\receipts\z014_phone_companion_pass.json`.
+- Mask editor with synthetic touch events in the real UI: two-finger spread took the scale from 2.000 to 4.081 with nothing committed, a two-finger slide moved the picture 30 px, a one-finger stroke commits, a mouse stroke still commits. `probe_mask_ops.mjs` has 8 new checks for the pinch maths.
+
+**A real bug found and fixed on the way:** phones store a portrait shot sideways with an orientation tag. The browser shows it upright, but the engine ignored the tag, so an imported phone photo would have been animated (and upscaled) sideways. `_load_image_bytes` now applies it for every image input, desktop imports included. `probe_upscale_plumbing.py` checks orientations 1, 3, 6 and 8 (ALL PASS).
+
+**Disclosures (what I did not or could not verify):**
+- **No physical phone.** I used a desktop browser with phone emulation, the PC's own LAN address, and synthetic touch events. iOS Safari behaviour (keyboard handling, the camera sheet, HEIC to JPEG conversion) is assumed from platform documentation, not tested. A packet from another device crossing the Windows Firewall is untested; the first `dev:lan` run will make Windows ask about Node.js, allow it on private networks (the rule is in `docs/PHONE.md`).
+- **Plain HTTP.** The key and cookie are readable by anyone who can sniff your Wi-Fi. Fine at home, not on a shared network.
+- HEIC from an Android camera is refused with a note. No home-screen install (a home-screen app does not share the browser's cookie).
+- A few desktop-side changes, all small: two new "Add a photo" buttons show on the desktop too; the page itself no longer scrolls or bounces (`overflow: hidden`, as the layout already assumed); popovers close on `pointerdown` instead of `mousedown` (a bare tap raises no mouse event on iOS); a narrow desktop window (under 640 px) now gets the phone layout.
+- The key printed by my test run sits in `Temp/vite_lan.out.log` and in this session, so I deleted `Temp/lan-key.txt` and that log; your first `dev:lan` makes a fresh one.
+
+**Cleanup:** the stub gateway (31110) and the spare dev servers (31121, 31131) are stopped. The real gateway (31100) and your dev server (31101) are up.
+
+**Proposed Z-024** (not asked for): print a QR code of the phone link in the terminal, since a 24-character key is a lot to type.
+
+**Next:** Z-015 (Tauri wrapper, CPU side). Z-020 whenever the card is free. Still waiting for a yes or no on Z-019, Z-021, Z-022, Z-023, Z-024.
