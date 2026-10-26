@@ -98,5 +98,62 @@ check("no zoom for a zero-size box", dev.developScale(10, 0) === 1);
 const zoom = dev.developScale(dev.developBlur(0, side), side);
 check("zoom pushes the blur fringe out of the box (2.4 radii over the side)", near(zoom, 1 + (side * 0.035 * 2.4) / side), `got ${zoom}`);
 
+// --- progress across a job's phases (what the real engine reports; the stub gateway replays it) ----
+const sample = (status, step, totalSteps) => ({ status, step, totalSteps });
+let state = dev.DEVELOP_IDLE;
+const feed = (jobKey, s) => { state = dev.advanceDevelop(state, jobKey, s); return state.progress; };
+
+check("idle: no job, no progress", dev.advanceDevelop(dev.DEVELOP_IDLE, null, null) === dev.DEVELOP_IDLE);
+check("a job with no sample yet starts at 0", feed("a", null) === 0);
+check("loading layers do not move the curve (7/24)", feed("a", sample("loading", 7, 24)) === 0);
+check("loading all layers does not either (24/24)", feed("a", sample("loading", 24, 24)) === 0);
+check("denoising 2/8 = 0.25", near(feed("a", sample("denoising", 2, 8)), 0.25));
+check("denoising 6/8 = 0.75", near(feed("a", sample("denoising", 6, 8)), 0.75));
+check("a second pass restarting at 1/3 does not rewind", near(feed("a", sample("denoising", 1, 3)), 0.75));
+check("second pass 3/3 finishes the curve (1)", near(feed("a", sample("denoising", 3, 3)), 1));
+check("decoding tiles (2/9) hold the finished picture", near(feed("a", sample("decoding_vae", 2, 9)), 1));
+check("a late loading event cannot rewind either", near(feed("a", sample("loading", 1, 24)), 1));
+
+const idleState = state;
+check("same sample again returns the same state object (no render loop)", dev.advanceDevelop(state, "a", sample("decoding_vae", 9, 9)) === idleState);
+check("a new job restarts from 0", feed("b", sample("loading", 3, 24)) === 0);
+check("the new job develops from its own steps", near(feed("b", sample("denoising", 1, 4)), 0.25));
+check("a zero total is ignored", near(feed("b", sample("denoising", 5, 0)), 0.25));
+check("overshoot clamps at 1", near(feed("b", sample("denoising", 9, 4)), 1));
+check("the job ending resets to idle", dev.advanceDevelop(state, null, null) === dev.DEVELOP_IDLE);
+
+// A whole real-looking job, step by step: the develop blur must never come back up.
+{
+  const phases = [
+    ...Array.from({ length: 24 }, (_, i) => sample("loading", i + 1, 24)),
+    ...Array.from({ length: 8 }, (_, i) => sample("denoising", i + 1, 8)),
+    ...Array.from({ length: 3 }, (_, i) => sample("denoising", i + 1, 3)),
+    ...Array.from({ length: 9 }, (_, i) => sample("decoding_vae", i + 1, 9)),
+  ];
+  let s = dev.DEVELOP_IDLE;
+  let last = Infinity;
+  let rose = false;
+  for (const p of phases) {
+    s = dev.advanceDevelop(s, "job", p);
+    const b = dev.developBlur(s.progress, side);
+    if (b > last + 1e-12) rose = true;
+    last = b;
+  }
+  check("blur over a 24-layer load, 8+3 steps and 9 decode tiles never rises", !rose);
+  check("and ends fully sharp", last === 0);
+}
+
+check("item progress: a step ahead is applied", dev.isFurtherAlong({ step: 2, totalSteps: 8 }, { step: 3, totalSteps: 8 }));
+check("item progress: the same step is applied", dev.isFurtherAlong({ step: 3, totalSteps: 8 }, { step: 3, totalSteps: 8 }));
+check("item progress: a restarted second pass (1/3 after 8/8) is refused", !dev.isFurtherAlong({ step: 8, totalSteps: 8 }, { step: 1, totalSteps: 3 }));
+check("item progress: second pass catching up (3/3 after 8/8) is applied", dev.isFurtherAlong({ step: 8, totalSteps: 8 }, { step: 3, totalSteps: 3 }));
+check("item progress: a fresh item (no step yet) always takes the first sample", dev.isFurtherAlong({ totalSteps: 8 }, { step: 1, totalSteps: 8 }));
+check("item progress: unknown total takes the sample", dev.isFurtherAlong({}, { step: 1, totalSteps: 8 }));
+
+check("counter: loading reads 'Loading 7/24'", dev.counterLabel("loading", 7, 24) === "Loading 7/24");
+check("counter: denoising reads 'Step 3/8'", dev.counterLabel("denoising", 3, 8) === "Step 3/8");
+check("counter: decoding reads 'Decoding 2/9'", dev.counterLabel("decoding_vae", 2, 9) === "Decoding 2/9");
+check("counter: no total yet reads just the phase", dev.counterLabel("loading", 0, 0) === "Loading");
+
 console.log(failures === 0 ? "\nALL PASS" : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);

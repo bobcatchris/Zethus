@@ -33,3 +33,60 @@ export function developScale(blurPx: number, shortSide: number): number {
   if (!(shortSide > 0) || !(blurPx > 0)) return 1;
   return 1 + (blurPx * 2.4) / shortSide;
 }
+
+/**
+ * What the sharpening reads from one telemetry sample. A job reports in units of its own phase:
+ * text-encoder layers while loading, denoising steps, then VAE tiles while decoding, and a model with
+ * a second pass counts its steps again from 1. Only the denoising steps say how developed the picture is.
+ */
+export interface DevelopSample {
+  status: string;
+  step: number;
+  totalSteps: number;
+}
+
+export interface DevelopState {
+  /** The job the progress belongs to; null while nothing renders. */
+  jobKey: string | null;
+  progress: number;
+}
+
+export const DEVELOP_IDLE: DevelopState = { jobKey: null, progress: 0 };
+
+/**
+ * The next develop state. Progress follows the denoising steps, ignores every other phase, never moves
+ * backwards inside a job (a second pass or a decode restarts its counter), and restarts for a new job.
+ * Returns `state` itself when nothing changed, so it can drive a render-time state update.
+ */
+export function advanceDevelop(
+  state: DevelopState,
+  jobKey: string | null,
+  sample: DevelopSample | null
+): DevelopState {
+  if (jobKey === null) return state.jobKey === null && state.progress === 0 ? state : DEVELOP_IDLE;
+  const current = state.jobKey === jobKey ? state : { jobKey, progress: 0 };
+  const reading =
+    sample !== null && sample.status === "denoising" && sample.totalSteps > 0
+      ? clamp01(sample.step / sample.totalSteps)
+      : 0;
+  return reading > current.progress ? { jobKey, progress: reading } : current;
+}
+
+/**
+ * True when `next` is as far along as `previous` (as a share of its own total), so a restarted
+ * counter (a second pass) never rewinds an item's progress. Unknown previous progress always yields.
+ */
+export function isFurtherAlong(
+  previous: { step?: number; totalSteps?: number },
+  next: { step: number; totalSteps: number }
+): boolean {
+  const previousTotal = previous.totalSteps ?? 0;
+  if (!(previousTotal > 0) || !(next.totalSteps > 0)) return true;
+  return next.step * previousTotal >= (previous.step ?? 0) * next.totalSteps;
+}
+
+/** The step counter's wording for the phase it counts: "Loading 7/24", "Step 3/8", "Decoding 2/9". */
+export function counterLabel(status: string, step: number, totalSteps: number): string {
+  const unit = status === "loading" ? "Loading" : status === "decoding_vae" ? "Decoding" : "Step";
+  return totalSteps > 0 ? `${unit} ${step}/${totalSteps}` : unit;
+}

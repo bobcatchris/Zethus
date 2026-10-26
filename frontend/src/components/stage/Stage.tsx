@@ -23,7 +23,9 @@ import {
   resolutionForAspect,
   UPSCALE_LIMIT,
 } from "@/lib/gateway";
+import { counterLabel, type DevelopSample } from "@/lib/develop";
 import { scaleShape } from "@/lib/imageShape";
+import { useDevelopProgress } from "@/lib/useDevelopProgress";
 import { useFit } from "@/lib/useFit";
 import { useComposerStore } from "@/store/useComposerStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
@@ -321,12 +323,15 @@ export function Stage({ className }: { className?: string }) {
   const step = live ? telemetry!.step : (activeItem?.step ?? 0);
   const totalSteps = live ? telemetry!.total_steps : (activeItem?.totalSteps ?? 0);
   const stepTime = live ? telemetry!.step_time_s : 0;
-  const progressPct =
-    live && totalSteps > 0
-      ? Math.min(100, (step / totalSteps) * 100)
-      : totalSteps > 0 && generating
-        ? Math.min(100, ((activeItem?.step ?? 0) / totalSteps) * 100)
-        : 0;
+  // How developed the picture is follows the denoising steps alone, and only ever forward: loading
+  // counts text-encoder layers, decoding counts VAE tiles, a second pass restarts its counter.
+  const developSample: DevelopSample | null = live
+    ? { status: telemetry!.status, step, totalSteps }
+    : generating && totalSteps > 0
+      ? { status: "denoising", step, totalSteps }
+      : null;
+  const developProgress = useDevelopProgress(generating ? activeId : null, developSample);
+  const progressPct = developProgress * 100;
 
   const hasMedia = !!activeItem?.url;
   const canAnimate = activeItem?.type === "image" && hasMedia;
@@ -377,7 +382,7 @@ export function Stage({ className }: { className?: string }) {
               <LatentHero
                 key={activeItem.id}
                 posterUrl={activeItem.thumbnailUrl || undefined}
-                progress={generating ? progressPct / 100 : 1}
+                progress={generating ? developProgress : 1}
                 quiet={!generating}
               />
             )}
@@ -436,10 +441,12 @@ export function Stage({ className }: { className?: string }) {
           LIVE
         </span>
       )}
-      {generating && totalSteps > 0 && (
+      {generating && (totalSteps > 0 || live) && (
         <span className="pointer-events-none absolute right-8 top-4 z-10 rounded-full border border-white/10 bg-black/50 px-2.5 py-1 font-mono text-[10px] font-semibold tabular-nums tracking-wider text-white/85 backdrop-blur-md">
-          Step {step}/{totalSteps}
-          {stepTime > 0 ? ` · ${stepTime.toFixed(2)} s/it` : ""}
+          {counterLabel(live ? telemetry!.status : "denoising", step, totalSteps)}
+          {live && telemetry!.status === "denoising" && stepTime > 0
+            ? ` · ${stepTime.toFixed(2)} s/it`
+            : ""}
         </span>
       )}
 

@@ -8,10 +8,12 @@ It stands in for the gateway on port 31100 (where the Vite dev server proxies):
                            so the enabled paths can be tried (--no-demo hides it)
 * POST /api/v1/generate    validated with the gateway's own GenerateRequest and its 501 refusal for
                            checkpoints without a pipeline; answers {"job_id", "status": "queued"}
-* WS   /ws/live            scripted job: job_started -> latent frames (binary, the real 8-byte header
-                           + WebP, 10 fps, blocky and noisy early, clean late; --no-latents withholds
-                           them, --load-ms delays the start) interleaved with step_progress x steps
-                           -> job_completed
+* WS   /ws/live            scripted job: job_started -> loading layers (24, status "loading") -> latent
+                           frames (binary, the real 8-byte header + WebP, 10 fps, blocky and noisy early,
+                           clean late; --no-latents withholds them, --load-ms delays the start)
+                           interleaved with step_progress x steps, in --passes passes (default 2: the
+                           second restarts its counter) -> VAE tiles (9, status "decoding_vae")
+                           -> job_completed. --no-phases drops everything but the denoising steps.
 * GET  /outputs/stub/...   the fabricated result: a PNG at the requested WxH for image checkpoints
                            (RGBA with a transparent background when rgba is requested), a short test
                            clip for video checkpoints
@@ -57,7 +59,12 @@ app = FastAPI(title="Zethus UI stub gateway")
 clients: set[WebSocket] = set()
 recorded: list[dict] = []
 active: dict = {"job": None}
-settings = {"step_s": 0.3, "demo": True, "latents": True, "load_s": 0.0}
+settings = {"step_s": 0.3, "demo": True, "latents": True, "load_s": 0.0, "passes": 2, "phases": True}
+
+# The unit counts the real engine reports around the denoising steps: the text encoder streams in as
+# 24 layers, the VAE decodes the clip in 9 tiles. Both count from 1 and must not move the develop curve.
+LOAD_LAYERS, LOAD_LAYER_S = 24, 0.04
+DECODE_TILES, DECODE_TILE_S = 9, 0.06
 
 # Synthetic checkpoints (never on disk) so the enabled paths can be exercised: every real image
 # checkpoint is still "pending", so Prompt+ and RGBA would otherwise only ever show disabled.
@@ -168,26 +175,47 @@ def fabricate(job_id: str, kind: str | None, req) -> dict:
             "width": width, "height": height}
 
 
+async def emit_progress(job_id: str, step: int, total: int, status: str, phase: str, pass_no: int,
+                        step_s: float) -> None:
+    """One step_progress event, shaped like the engine bridge's (status names what the counter counts)."""
+    await broadcast({"event": "step_progress", "job_id": job_id, "step": step, "total_steps": total,
+                     "step_time_s": step_s, "eta_seconds": round((total - step) * step_s, 2),
+                     "tflops_sustained": 0.0, "vram_dedicated_mb": 0.0, "vram_shared_mb": 0.0,
+                     "status": status, "phase": phase, "pass_no": pass_no})
+
+
 async def run_job(job_id: str, req, kind: str | None) -> None:
     try:
         await asyncio.sleep(0.2 + settings["load_s"])           # --load-ms: a slow model load, no frames yet
         await broadcast({"event": "job_started", "job_id": job_id, "kind": "generate"})
-        total = max(1, req.steps)
         step_s = settings["step_s"]
+        if settings["phases"]:
+            # What the real engine reports before the first step: the text encoder streams in layer by layer.
+            for layer in range(1, LOAD_LAYERS + 1):
+                await asyncio.sleep(LOAD_LAYER_S)
+                await emit_progress(job_id, layer, LOAD_LAYERS, "loading", "Text encoder layers", -1, LOAD_LAYER_S)
+        base_total = max(1, req.steps)
         scene, rng, frame_idx = preview_scene(*parse_resolution(req.resolution)), np.random.default_rng(7), 0
-        for step in range(1, total + 1):
-            # latent frames at the relay's 10 fps inside each step, converging on the scene
-            subs = max(1, round(step_s * config.LATENT_PREVIEW_FPS)) if settings["latents"] else 1
-            for i in range(subs):
-                await asyncio.sleep(step_s / subs)
-                if settings["latents"]:
-                    progress = ((step - 1) + (i + 1) / subs) / total
-                    webp = await asyncio.to_thread(preview_webp, scene, progress, rng)
-                    await broadcast_bytes(frame_packet(job_id, step, frame_idx, webp))
-                    frame_idx += 1
-            await broadcast({"event": "step_progress", "job_id": job_id, "step": step, "total_steps": total,
-                             "step_time_s": step_s, "eta_seconds": round((total - step) * step_s, 2),
-                             "tflops_sustained": 0.0, "vram_dedicated_mb": 0.0, "vram_shared_mb": 0.0})
+        for pass_no in range(settings["passes"]):
+            # A second pass (two-stage models) refines the same picture and counts its own steps from 1.
+            total = base_total if pass_no == 0 else max(2, base_total // 3)
+            for step in range(1, total + 1):
+                # latent frames at the relay's 10 fps inside each step, converging on the scene
+                subs = max(1, round(step_s * config.LATENT_PREVIEW_FPS)) if settings["latents"] else 1
+                for i in range(subs):
+                    await asyncio.sleep(step_s / subs)
+                    if settings["latents"]:
+                        share = ((step - 1) + (i + 1) / subs) / total
+                        progress = share if pass_no == 0 else 0.9 + 0.1 * share
+                        webp = await asyncio.to_thread(preview_webp, scene, progress, rng)
+                        await broadcast_bytes(frame_packet(job_id, step, frame_idx, webp))
+                        frame_idx += 1
+                await emit_progress(job_id, step, total, "denoising", "Denoising", pass_no, step_s)
+        if settings["phases"]:
+            # then the VAE decodes tile by tile, counting from 1 again
+            for tile in range(1, DECODE_TILES + 1):
+                await asyncio.sleep(DECODE_TILE_S)
+                await emit_progress(job_id, tile, DECODE_TILES, "decoding_vae", "VAE tiles", -1, DECODE_TILE_S)
         result = await asyncio.to_thread(fabricate, job_id, kind, req)
         await broadcast({"event": "job_completed", "job_id": job_id, "result": result})
     except Exception as exc:                           # a stub failure must still release the lock
@@ -247,11 +275,17 @@ def main() -> None:
     parser.add_argument("--no-demo", action="store_true", help="list only the real catalogue (no demo_* checkpoint)")
     parser.add_argument("--no-latents", action="store_true", help="send no latent preview frames (placeholder path)")
     parser.add_argument("--load-ms", type=int, default=0, help="extra delay before the first step (model load)")
+    parser.add_argument("--passes", type=int, default=2,
+                        help="denoising passes (2 = a two-stage model whose second pass counts its steps again from 1)")
+    parser.add_argument("--no-phases", action="store_true",
+                        help="report denoising steps only (no loading layers, no VAE tiles)")
     args = parser.parse_args()
     settings["step_s"] = args.step_ms / 1000.0
     settings["demo"] = not args.no_demo
     settings["latents"] = not args.no_latents
     settings["load_s"] = args.load_ms / 1000.0
+    settings["passes"] = max(1, args.passes)
+    settings["phases"] = not args.no_phases
     print(f"UI stub gateway on http://127.0.0.1:{args.port}  (no GPU, no worker, no torch)", flush=True)
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
 

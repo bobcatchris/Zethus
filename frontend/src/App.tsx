@@ -14,6 +14,7 @@ import {
   getActiveJobLink,
   USE_MOCK_TELEMETRY,
 } from "@/lib/gateway";
+import { isFurtherAlong } from "@/lib/develop";
 import { useModelStore } from "@/store/useModelStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import {
@@ -79,13 +80,15 @@ export default function App() {
     ) {
       return;
     }
+    // Only denoising steps are an item's progress: loading counts text-encoder layers, decoding counts
+    // VAE tiles, and a second pass restarts the counter. None of them may rewind it.
+    if (telemetry.status !== "denoising" || telemetry.total_steps <= 0) return;
     const store = useStudioStore.getState();
     const running = store.items.find((i) => i.status === "generating");
     if (!running) return;
-    store.updateItem(running.id, {
-      step: telemetry.step,
-      totalSteps: telemetry.total_steps,
-    });
+    const next = { step: telemetry.step, totalSteps: telemetry.total_steps };
+    if (!isFurtherAlong(running, next)) return;
+    store.updateItem(running.id, next);
   }, [telemetry]);
 
   // Terminal job outcome -> complete or fail the generating item. When the

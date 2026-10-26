@@ -108,6 +108,7 @@ export function TopBar() {
       <div className="flex items-center gap-2">
         <HardwareStatusPill
           isGenerating={isGenerating}
+          phase={telemetry?.status}
           currentStep={telemetry?.step ?? 0}
           totalSteps={telemetry?.total_steps ?? 0}
           stepTime={telemetry?.step_time_s ?? 0}

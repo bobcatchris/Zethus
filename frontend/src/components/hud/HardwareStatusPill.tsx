@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Activity, ShieldCheck } from "lucide-react";
+import { counterLabel } from "@/lib/develop";
 import { cn } from "@/lib/utils";
 
 /**
@@ -12,6 +13,7 @@ import { cn } from "@/lib/utils";
 
 export function HardwareStatusPill({
   isGenerating,
+  phase = "denoising",
   currentStep,
   totalSteps,
   stepTime,
@@ -20,6 +22,8 @@ export function HardwareStatusPill({
   tflops,
 }: {
   isGenerating: boolean;
+  /** Telemetry phase: names what the counter counts (layers while loading, tiles while decoding). */
+  phase?: string;
   currentStep: number;
   totalSteps: number;
   stepTime: number;
@@ -68,10 +72,16 @@ export function HardwareStatusPill({
         />
 
         {isGenerating ? (
-          <span>
-            STEP {currentStep}/{totalSteps} · {stepTime.toFixed(2)}s/it ·{" "}
-            {tflops.toFixed(0)} TFLOP/s
-          </span>
+          phase === "denoising" ? (
+            <span>
+              {counterLabel(phase, currentStep, totalSteps).toUpperCase()} ·{" "}
+              {stepTime.toFixed(2)}s/it
+              {/* the engine reports no throughput for some pipelines: say nothing rather than 0 */}
+              {tflops > 0 ? ` · ${tflops.toFixed(0)} TFLOP/s` : ""}
+            </span>
+          ) : (
+            <span>{counterLabel(phase, currentStep, totalSteps).toUpperCase()}</span>
+          )
         ) : (
           <span>
             RX 7900 XTX | {sharedVramMb.toFixed(1)} MB Shared | {vramGb} / 20.8 GB
