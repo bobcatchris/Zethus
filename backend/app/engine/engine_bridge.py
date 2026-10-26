@@ -118,10 +118,30 @@ def prepare_environment() -> dict:
         # "flash" on ROCm resolves to the WMMA HIP kernel through triton_attention / rocm_tuning
         offload.shared_state["_attention"] = "flash"
         offload.shared_state["_attention_fallback"] = "flash"
+        _configure_file_locator()
         _configure_kernels()
         _modules.update({"offload": offload, "quant_router": quant_router})
         _prepared = True
         return _modules
+
+
+def checkpoint_search_roots() -> list[str]:
+    """Where the engine looks for weights it names by relative path (tokenizers, VAEs, upscalers):
+    the workspace weight store first, then the engine's own flat ``ckpts`` tree."""
+    roots: list[str] = []
+    for root in (config.CKPTS_DIR, config.REFERENCE_ENGINE_ROOT / "ckpts"):
+        text = str(root)
+        if text not in roots:
+            roots.append(text)
+    return roots
+
+
+def _configure_file_locator() -> None:
+    """The engine resolves many files by a relative name through its own locator, whose default search
+    path is ``ckpts`` and ``.`` under the process's working directory (the backend folder here), so
+    ``umt5-xxl/tokenizer_config.json`` and friends were never found. Hand it both weight stores."""
+    from shared.utils import files_locator
+    files_locator.set_checkpoints_paths(checkpoint_search_roots())
 
 
 kernels_in_use: dict = {}
@@ -475,6 +495,8 @@ def _load_wan22(load_note) -> dict:
         "vace_class": False, "bernini_class": False, "shotplan": False, "scial2": False,
         "animate2": False, "riflex": True, "device_explicit": True, "no_steps_skipping": True,
         "text_encoder_folder": "umt5-xxl",
+        # the engine names this config relative to its own root; the worker runs from the backend folder
+        "config_file": str(config.REFERENCE_ENGINE_ROOT / "models" / "wan" / "configs" / "i2v_2_2.json"),
     })
     load_note("wan22: umt5-xxl text encoder")
     pipeline = WanAny2V(
@@ -860,6 +882,16 @@ def _to_frame_list(result_x) -> list:
     raise ValueError(f"unrecognised output tensor shape {arr.shape}")
 
 
+def fill_conditioning_frame(frames: list) -> list:
+    """Wan 2.2 is an image-to-video checkpoint. With no start image the pipeline conditions the first
+    frame on an all-zero picture, so a text-only clip opens on one black frame (measured: mean luma
+    0.1 against about 48 for every other frame). The second frame is the first real picture; repeat
+    it at the front. The frame count stays the same."""
+    if len(frames) < 2:
+        return list(frames)
+    return [frames[1], *frames[1:]]
+
+
 def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
     """Run one generation on a loaded family handle.
 
@@ -872,6 +904,9 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
     spec = FAMILY_SPECS[handle["family"]]
     defaults = spec["gen_defaults"]
     pipeline = handle["pipeline"]
+    # The pipelines read ``_interrupt`` in their loops, but only the reference orchestrator ever
+    # initializes it (False before each run), so a freshly loaded pipeline has no such attribute.
+    (pipeline.pipeline if handle["family"] == "krea_noct" else pipeline)._interrupt = False
     prompt = job.get("prompt") or ""
     negative = job.get("negative_prompt") or ""
     steps = int(job.get("steps") or spec["steps"])
@@ -947,7 +982,13 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
     try:
         if family == "wan22":
             start = _image_tensor(image, width, height, frame=True) if image is not None else None
+            # no adapters are attached here, but the pipeline indexes the multiplier schedule the
+            # orchestrator would have built for them; the engine's own parser gives the empty one
+            from shared.utils.loras_mutipliers import parse_loras_multipliers
+            _nums, loras_slists, _error = parse_loras_multipliers("", 0, steps, nb_phases=defaults["guide_phases"],
+                                                                  model_switch_phase=1)
             result = pipeline.generate(
+                loras_slists=loras_slists,
                 input_prompt=prompt, n_prompt=negative,
                 input_video=start,
                 width=width, height=height, frame_num=snap_frames(family, frames_requested),
@@ -956,11 +997,17 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
                 guide2_scale=defaults["guide2_scale"], switch_threshold=defaults["switch_threshold"],
                 guide_phases=defaults["guide_phases"], model_switch_phase=1, seed=seed,
                 callback=callback, offloadobj=handle["offloadobj"], fps=int(spec["fps"]),
+                # the orchestrator's UI header hook, called when the high/low expert schedule has phases;
+                # the phase label already reaches the progress events through `denoising_extra`
+                set_header_text=lambda _text: None,
             )
             if result is None:
                 raise GenerationCancelled()
             x = result.get("x") if isinstance(result, dict) else result
-            return {"frames": _to_frame_list(x), "fps": spec["fps"], "audio": None,
+            frames = _to_frame_list(x)
+            if image is None:
+                frames = fill_conditioning_frame(frames)
+            return {"frames": frames, "fps": spec["fps"], "audio": None,
                     "audio_sample_rate": None, "family": family, "seed": seed,
                     "width": width, "height": height}
         if family in ("h3_eros", "h3_fl2va"):
