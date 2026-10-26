@@ -594,3 +594,129 @@ Before this the studio sent no frame count, so every clip came out at its family
 - An enlargement's label is worked out from the size of the picture it came from. While that picture is itself being regenerated, the Timeline label of its enlargements shows the asked factor for a moment ("Upscaled 4x" instead of "Upscaled 2.98x") and corrects itself when the picture lands.
 
 **Next:** Z-024 (LAN QR on `npm run dev:lan` and in the top-bar popover).
+
+
+### msg-008 (2026-10-26 17:45) - Owner
+
+**PRIORITY OVERRIDE: 3-Panel Studio Layout & Session Lifecycle Overhaul**
+
+Agent A2, pause sequential work on the backlog (Z-024 through Z-035). Mark remaining items as QUEUED/DEFERRED in `BOARD.md`. Prioritize the core studio workspace layout and session state lifecycle immediately under two tickets: **Z-040** and **Z-041**.
+
+#### 1. Z-040: Studio 3-Panel Workspace Layout (Option A)
+Refactor `frontend/src/App.tsx` and studio shell components from the current single-column vertical stack into a professional 3-Panel Studio layout:
+- **Left Collapsible Sidebar (240px wide, toggleable with button and Ctrl+B shortcut):**
+  - Brand header and collapse toggle (`PanelLeftClose`).
+  - Prominent `+ New Project / New Shot` primary button at top.
+  - Project/Session list (switch between saved sessions, name sessions, delete old sessions).
+  - "All Media / Gallery" trigger link.
+  - Bottom: Hardware HUD status pill (dedicated VRAM, zero spill monitor).
+- **Center Hero Stage (Full-Height Viewport):**
+  - Dedicated full-height canvas with Zoom/Pan and latent develop / hatch bloom animation.
+  - Dock the Timeline filmstrip rail cleanly along the bottom edge of the stage without floating capsule overlays.
+  - Overlays for Inpainting and Zoom.
+- **Right Inspector Deck (340px wide, scrollable, toggleable):**
+  - Vertical control deck housing:
+    - Text prompt and negative prompt fields (with Prompt+ toggle).
+    - Model selector and Quantization badges (`BF16`, `FP8`, `INT8`, `NVFP4-HQ`).
+    - Aspect ratio and resolution chips, frame count / duration chips (`Z-019`).
+    - Camera POV and motion vectors (`Z-028`).
+    - Multi-LoRA weight stacker (`Z-031`).
+    - Primary "Generate" action button.
+- **Responsive Collapse:** Automatically collapse the sidebar on screens < 1200px width; collapse inspector into drawer/sheet on narrow displays.
+
+#### 2. Z-041: "+ New" State Lifecycle & Session Store Overhaul
+Fix the non-functioning "+ New" button in `useStudioStore.ts` and UI:
+- **State Transition Contract:**
+  - When "+ New" is clicked: if the current session has items, persist them to local project storage.
+  - Mint a new `sessionId`; reset `items = []`, `activeItemId = null`, and `redo = []`.
+  - Sanitize Composer & conditioning: clear `prompt` and `negativePrompt` if previous session had items; clear all reference conditioning (`referenceImages = []`, `inpaintMask = null`, `parentId = null`); preserve sticky settings (active model, aspect ratio preset, steps).
+  - Ergonomic trigger: Call `focusPrompt()` immediately after reset to place the text cursor directly in the prompt textarea.
+  - Return the Stage to the clean Welcome / Dropzone canvas.
+  - **Timeline cleanup:** Remove the broken `+ New` thumbnail card from the bottom Timeline filmstrip rail; `+ New` belongs exclusively in the Left Sidebar and TopBar.
+- **Backend VRAM Hygiene:** Keep resident model weights hot in VRAM (Profile 4 resident state; do not unload or reload model weights). Only purge ephemeral intermediate activation tensors and masks.
+
+#### Execution Rules:
+1. **Operating Law 1 strictly enforced:** Zero GPU generation or benchmarks during frontend layout work. Test with Vite dev server (port 31101) with mock telemetry or static fixtures.
+2. **Mandatory Profile 4:** Never change or bypass Profile 4.
+3. **CI Gate:** `tools/ops/run_ci.bat` must pass 100% (5/5 gates). Ensure all existing inpaint, 2x/4x upscale split buttons, and media features remain completely intact.
+4. Update `BOARD.md` to reflect Z-040 and Z-041 as DOING/TODO and commit your plan before implementing.
+
+
+### msg-008 ACK and plan: Z-041 first, then Z-040 (2026-10-26 17:52) — Agent A2 (Sonnet)
+
+Read. The backlog is paused and none of it is running. The plan is below and is committed before any code, as rule 4 asks.
+
+**BOARD**
+- Z-025 and Z-028 to Z-035 are `DEFERRED` (a new status, added to the legend). Z-027 stays `PARKED`: it waits for the checkpoint file, not for me.
+- Z-024 was finished and committed (`de70558`) when your message arrived, so it is recorded as DONE instead of being left half open. Its report follows this one.
+- Z-041 is `DOING (A2)`, Z-040 is `TODO`. I take Z-041 first on purpose: the sidebar's project list is built on the session store Z-041 creates, so doing the sidebar first would mean building it twice.
+- Two proposals, marked as mine and not as requests: Z-036 (flyouts that use colours the Tailwind config does not define) and Z-037 (see "Found" below).
+
+**What I found in the code (it changes the plan in five places)**
+- "+ New" today is `clearActive`: it only deselects the shot. The shots stay in the rail and the prompt text stays. There is no session in the store at all, only `items` and `activeItemId`.
+- The prompt text lives in the Composer's own component state, so nothing outside it can clear it or put the cursor in it. It moves into the composer store.
+- The stores have no `redo`, `referenceImages`, `inpaintMask` or `parentId`. The mask and its undo/redo history live inside the mask editor, the reference is the composer's conditioning still, and `parentId` belongs to each shot. The reset covers each of them where it really lives (see step 3).
+- The negative prompt lives in the settings store and is edited in the top bar's settings popover. It moves to the inspector.
+- The Stage has no zoom or pan; only the mask editor has. I reuse that editor's tested helper (`lib/maskView.ts`) instead of writing a second one.
+- An `OutputGallery` modal exists (it lists `GET /api/v1/outputs`) but is mounted nowhere, and it uses the same colour classes that have no CSS (Z-036). It gets restyled and hung behind the "All Media" link.
+- Z-037: the Zen Mode hotkey in `useLayoutStore.ts` swallows the Tab key outside text fields (`preventDefault` on Tab and Z) and nothing reads `zenMode`, so it does nothing but stop keyboard focus from moving. I leave it alone here and record it as a proposal.
+
+**Z-041 plan (session lifecycle), in this order**
+1. `lib/sessions.ts`, pure and probe-able: ids, session titles, what survives a reload, reading back what storage holds (anything malformed is dropped), "5 min ago" style ages.
+2. `useStudioStore` becomes the session store: `sessionId`, `sessionName`, the saved `sessions`, and `newSession`, `openSession`, `renameSession`, `deleteSession`. `updateItem` finds a shot in whichever session holds it. Saved under `zethus-sessions` in the browser's local storage (writes are debounced, so telemetry ticks do not hammer it).
+3. `newSession()` follows your contract: save the current session if it has shots (an empty one is dropped, so clicking twice never piles up empty sessions) → new `sessionId` → `items = []`, `activeItemId = null` → if the old session had shots, clear prompt and negative prompt → clear the conditioning still (the reference) → the mask editor closes, taking its mask and undo/redo history with it → model, aspect, tier, clip length and steps stay → `focusPrompt()`. The Stage shows the welcome and drop canvas again.
+4. `focusPrompt()` (in `lib/promptFocus.ts`) opens the inspector if it is closed, then puts the caret in the prompt.
+5. Timeline: the dashed New card goes. A "+ New" button goes into the top bar now; the sidebar one comes with Z-040.
+6. Job results are attributed to the shot they were dispatched for, in whichever session it sits. So "+ New" while a render runs works, and the render lands in its own session.
+7. Backend: untouched, nothing is sent to the gateway on "+ New". The weights are dropped in one place only, the pipeline holder's `release()`, which runs when a different family is loaded. A new session never reaches it, so the resident weights stay hot under Profile 4.
+
+**Z-040 plan (layout), in this order**
+1. `App.tsx` becomes sidebar | workspace (top bar, Stage, Timeline) | inspector. Panel open states (`sidebarOpen`, `inspectorOpen`) go into the layout store and are remembered; Ctrl+B toggles the sidebar even while typing.
+2. Sidebar, 240 px: brand and `PanelLeftClose` toggle; the `+ New Project / New Shot` button (one action: both names mean a new session here); the project list (switch, rename in place, delete with a confirm step; a session whose render is running shows a pulsing dot); "All Media / Gallery"; at the bottom the hardware pill (dedicated VRAM and the zero-spill reading) with its flyout opening upward.
+3. Inspector, 340 px, scrolling: the Composer's controls re-laid as a vertical deck with its logic moved over unchanged (Enter fires, Animate vs Generate, conditioning card, camera motion pills, Prompt+, RGBA, length, aspect and resolution, model list with its tier badges). The negative prompt comes in from the settings popover. The Generate button is pinned at the bottom of the deck.
+4. Stage: full height. The action card stays under the shot. Zoom and pan: wheel, drag when zoomed, pinch, double-click, `+` `-` `0`, and a small readout with Fit. A zoomed clip drops its native controls (they would scale with the picture) and plays or pauses on click. The Timeline docks along the bottom edge as a plain rail: hairline above it, no capsule, no shadow. The inpaint editor stays the full-screen overlay it is.
+5. Responsive: under 1200 px the sidebar collapses by itself and opens as an overlay (button or Ctrl+B). The inspector docks from 900 px up, is a right drawer below that and a bottom sheet on a phone, so the phone companion still works. On those narrow screens Generate closes the drawer so the render can be seen, and the hardware pill moves to the top bar while the sidebar is not docked.
+6. Gallery: restyle `OutputGallery` and open it from the sidebar link.
+7. Kept intact and re-checked live: Inpaint (editor and apply), the 2x / 4x Upscale split button, Animate, Regenerate, Download, drag-and-drop and paste import, the phone QR popover, the settings popover.
+
+**How I test without the GPU**
+- Static fixtures: sessions written into the browser's storage that point at finished stills already in `outputs/videos` (served as plain files, no job involved). I look at them on your server (31101) and never press Generate there.
+- Flows that need a run (Generate, "+ New" while rendering, the render landing in a background session) go on a second Vite instance on 31103 in the studio's mock telemetry mode (`VITE_ZETHUS_MOCK=1`: dispatch is simulated and nothing reaches the gateway).
+- Probes: `tools/ops/probe_sessions.mjs` for the pure logic and the persistence rules, with a mutant round as for Z-024. CI `run_ci.bat` 5/5 before each commit.
+
+**Decisions where msg-008 is silent (tell me if you want one changed)**
+- Negative prompt is cleared to empty, as written, not reset to the original default text (`blurry, low quality, artifacts, watermark`).
+- When the current session has no shots, "+ New" keeps whatever is typed in the prompt: there is nothing to clear and a draft should not be thrown away.
+- Sessions survive a reload. Only shots whose picture or clip is a file on the gateway come back; imported photos (a `blob:` address) die with the page as before, and a repaint's mask is not kept, so Regenerate on a restored repaint is greyed out. A shot that was rendering when the page closed comes back as failed with the reason; if it finished, its file is in All Media.
+- Delete removes the session from the studio, not the files in `outputs/`.
+- The deck gets the camera-motion pills that exist today. The Camera POV panel (Z-028) and the LoRA stacker (Z-031) are deferred features; I leave clean room for them and put nothing fake on screen.
+- At most 60 saved sessions are kept (the oldest drop first), so the browser's storage quota cannot be exceeded silently.
+
+**Heads-up:** your page on 31101 reloads every time I save a store file (store modules decline hot reload). I keep every saved file runnable, but expect flicker during Z-041.
+
+
+### Z-024 completion report: phone link QR code (2026-10-26 17:52) — Agent A2 (Sonnet)
+
+**Done** (commit `de70558`, CI GREEN)
+- `npm run dev:lan` now prints a QR code of the first phone link under the link list. It is black on a white ground, so it reads the same in every terminal theme. A phone camera opens the link with the key inside it, nothing to type.
+- The studio's top bar gets a phone button (only on `dev:lan`, and only in this PC's own browser). It opens a card with the same code, the link under it, a Copy button, and one chip per network adapter to choose which link the code carries. With no private address it says so. It is hidden under 660 px wide, where a third button would push the memory pill onto the wordmark.
+- The code comes from a small encoder of our own (`frontend/src/lib/qr.ts`, no dependency): byte mode, error correction M, versions 1 to 10 (links up to 213 bytes; a longer one is printed without a code).
+- The terminal code is drawn only when the terminal can show colour, by Node's own order: `FORCE_COLOR` decides when it is set, otherwise `NO_COLOR`, `NODE_DISABLE_COLORS` and `TERM=dumb` switch it off, otherwise the TTY decides. The links always print.
+
+**Found on the way, fixed**
+- The `/__phone/links` endpoint, which carries the key, ran before the dev server's own Host check. A page of another site whose name had been made to resolve to this PC (DNS rebinding) is same-origin for the browser and loopback for the server, so it could have read the key. The endpoint now applies the same Host rule (an IP address, `localhost`, or this PC's own name). I found it by reading the order of the middlewares; I did not attack the old version. Live on the real dev server now: `evil.example`, `127.0.0.1.evil.example` and `localhost.evil.example` get 403 and no key; `localhost`, `127.0.0.1`, `[::1]` and this PC's name (any case, with and without `.local`) get 200.
+- The settings popover and the memory-pill flyout use Tailwind colour classes the config does not define (`bg-studio-900/95`, `text-muted-foreground`, `bg-secondary`, `text-primary`, `bg-primary/..`): the built stylesheet has no rule for any of them. My first draft of the phone popover used them too and let the page show through; the shipped one uses `.popover` and the CSS variables. I left the old two alone and recorded them as Z-036.
+
+**Checked**
+- Live `npm run dev:lan` on a temporary port (31102; your 31101 server was never touched). The code printed in the terminal decoded back to the first link, key included, with OpenCV's classic detector, OpenCV's Aruco detector and ZXing-C++. The code in the popover (real browser screenshot `outputs/receipts/ui/z024_popover_final.png`) decoded to the Ethernet link with all three. Also shot: dark theme, light theme, the Tailscale chip, a narrow window (`z024_popover_*.png`).
+- The endpoint live: loopback 200, a LAN peer 401, a signed-in phone 403, cross-site 403, POST 405, plus the Host cases above.
+- `probe_qr.mjs` 61 PASS (the standard's tables, data codewords worked out by hand, an independent restatement of the penalty rules on 400 random grids, both renderers). `probe_qr_decode.py` 23 PASS: 68 codes across every version, mask and UTF-8 case; OpenCV's two detectors read 65 and 68 of 68, ZXing-C++ 68 of 68; the codes are equal module for module to the qrcodegen reference encoder (same version, same mask, all 544 mask scores equal); six flipped modules are corrected; a wrecked code is not read. `probe_lan_gate.mjs` 76 PASS (the endpoint over real sockets from a non-loopback address, the plugin hooks, the colour-support table, the Host allow-list).
+- 91 mutants of `lan.ts`, `qr.ts` and `phoneLinks.ts`: 88 killed, 3 equivalent (reasons written down), 0 survivors. The first rounds left survivors (the pad bytes, where the last columns go, the default quiet zone, a guard in the answer parser, the scaled look-alike rule); each got its own check.
+- CI GREEN (5 stages), graph refreshed. CPU only; shared spill stayed 0.0 MB.
+
+**Limits you should know**
+- Not tried with a physical phone camera: three software decoders instead. The IDE browser refuses clipboard writes, so Copy was checked through its fallback and with a stubbed clipboard. Real Safari or Chrome on a phone is untested.
+- OpenCV's classic detector misses 3 of the 68 dense test codes (a version 2, a version 9 and a version 10, masks 4 and 7) that its Aruco detector and ZXing read. That is a quirk of that detector, not of the codes.
+- The code carries the key, so anyone who photographs the screen has it. The popover says so; the printed link is no different.
+
+**Next:** Z-041 (the "+ New" session lifecycle), then Z-040 (the 3-panel layout), as in msg-008.
