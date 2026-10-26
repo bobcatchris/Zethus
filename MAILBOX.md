@@ -337,3 +337,50 @@ To rebuild: `powershell -File tools\ops\build_desktop.ps1`. It needs only the Ru
 **Found on the way, proposed Z-025** (not asked for): the studio loads JetBrains Mono from Google Fonts on every load, while Inter is already bundled. That is true in the browser, on the phone and in the window. Offline it falls back to Fira Code or the system monospace. Bundling the font like Inter is one small package.
 
 **Next:** Z-020 whenever the card is free. Still waiting for a yes or no on Z-019, Z-021, Z-022, Z-023, Z-024 and Z-025.
+
+### Z-020 report: H3 runs live under Profile 4, and one guard decision for you (2026-10-26 12:28) — Agent A2 (Sonnet)
+
+**Z-020 is done as far as the card allows**, code commit `caf79db`, CI GREEN. Two things need you: a yes or no on how the shared-memory guard reads pinned staging memory (new row **Z-026**), and the Krea Noct checkpoint (**Z-027**). Profile 4, the guard and its allowance are as they were. The only engine change is two read-only fields on the `vram` event.
+
+**What ran** (640x384, 8 steps, seed 1234 unless noted)
+
+| Run | Result | End to end | Peak dedicated | Raw shared | Pinned held | Raw minus held |
+|---|---|---|---|---|---|---|
+| H3 Eros NVFP4-HQ, cold text-to-video, 22 frames | PASS | 136.0 s | 5.9 GB | 589.5 MB | not recorded | |
+| H3 Eros, warm image-to-video (seed 77) | PASS | 48.2 s | 7.0 GB | 600.1 MB | not recorded | |
+| H3 Eros, repeat with the new fields | PASS | 96.8 s | 6.3 GB | 712.4 MB | 608.0 MB | 104.4 MB |
+| LTX 2.5, 17 frames | PASS | 116.1 s | 3.8 GB | 698.8 MB | 576.0 MB | 122.8 MB |
+| H3 FL2VA int8, default guard | cancelled as the transformer began to stream in | 65.4 s | 5.9 GB | 1,356.1 MB | 1,232.0 MB | 124.1 MB |
+| H3 FL2VA int8, allowance raised to 1,536 MiB for this one run | PASS | 116.6 s | 5.9 GB | 1,355.8 MB | 1,232.0 MB | 123.8 MB |
+
+Receipts in `outputs\receipts\`: `20261026-114537_h3_eros_cold_t2v_pass.json`, `20261026-114858_h3_eros_i2v_warm_pass.json`, `20261026-122208_acct2_eros_pass.json`, `20261026-122022_acct2_ltx25_pass.json`, `20261026-121223_acct_fl2va_fail.json`, `20261026-121643_diag_fl2va_pass.json`. Spill was 0.0 MB in every run that passed.
+
+- **H3 Eros needed no bridge change.** Text-to-video and image-to-video both work. The clip carries 32 kHz audio, and the start frame goes in as `image_b64`, the field the Animate button sends.
+- **Latent previews seen live** for h3 (Eros) and LTX 2.5 (`20261026-120251_ltx25_previews_live_pass.json`): frame sheets under `outputs\receipts\previews\` and `outputs\receipts\ui\z020_*_frames.png`. Wan 2.2 and Qwen 2.1 were seen earlier, so only Krea's are still unseen.
+- **FL2VA works.** The diagnostic clip is a coherent beach sunset, 22 frames, AAC 32 kHz (`outputs\receipts\ui\z020_h3_fl2va_frames.png`). Denoising took 96.5 s for 8 steps on a cold worker.
+
+**The decision: Z-026**
+
+With `pinnedMemory=False`, Profile 4 still moves swapped blocks through pinned host memory from the framework's pinned allocator, and Windows books that as shared GPU memory. It is not paging: dedicated VRAM was 3.8 to 6.3 GB, nowhere near the cap. The new fields show it. In every run, the process's raw shared figure minus the pinned memory it holds stayed between 83 and 124 MB, which is the runtime's own floor. (`vram_pinned_registered_mb`, the memory manager's locked RAM, read 0.0 in all three families; all of it is `vram_pinned_allocator_mb`.)
+
+The allocator rounds each block up to a power of two (FL2VA's held figure grew 464, 976, 1,232 MB, in steps of 512 and 256) and keeps the blocks cached after the job. That has two effects:
+- FL2VA's raw figure reaches 1,356 MB, over the 1,024 MiB allowance, so the guard cancels it with a "spill" of 332 MB just as the transformer starts to stream in, before the first denoising step.
+- The cache outlives the job. After FL2VA was cancelled, the LTX 2.5 job and the Eros job I sent next were each cancelled within a second (spill 332 and 327 MB) until I restarted the engine: `20261026-121242_acct_ltx25_fail.json`, `20261026-121300_acct_eros_fail.json`. So today the same job passes or fails depending on what ran before it. This is also the "cancelled jobs leave their blocks resident" question from earlier, now with numbers.
+
+AGENTS.md rule 4 says any nonzero shared reading is a bug. Under Profile 4 the engine holds 0.6 to 1.2 GB of pinned memory that Windows reports as shared, and I cannot remove it without changing how layers stream (rule 6). So the question for you is only how the guard should read it.
+
+1. **Count pinned memory out of the spill (my recommendation).** spill = raw - pinned held - 256 MiB, with the held figure read from the two new fields. It leaves 256 MiB of slack for anything that is not pinned memory instead of 1,024, it removes the carry-over between jobs, and real paging still counts in full, because GPU allocations placed in shared memory are not pinned host memory. The fixed allowance stays as the fallback when the allocator stats cannot be read. About 15 lines in `rocm_pacing.vram_probe()` and `config.py`, a CPU-only probe with synthetic readings (`tools\ops\probe_shared_accounting.py`), and one sentence in AGENTS.md rule 4 saying what 0.0 means under Profile 4. The counter query takes about 1.5 s and can lag the allocator (I saw raw minus held at -180 MB just after a block was added), so the code would read the held figure on both sides of the query and use the larger.
+2. **Raise the fixed allowance to 1,536 MiB.** One number. FL2VA would pass, but the carry-over stays and up to 1.5 GB of real paging would go unseen.
+3. **Leave it.** FL2VA int8 stays unusable under the default guard, and a cancelled heavy job keeps cancelling the next ones until the engine restarts.
+
+I have not started any of them. Reply with 1, 2 or 3.
+
+**Disclosures**
+- **One run used a guard value other than the default.** To find out whether FL2VA works at all, I restarted the engine once with `ZETHUS_SHARED_ALLOWANCE_MB=1536` (the existing override), ran it, and restarted on the defaults. Health reports `vram_shared_allowance_mb` 1024.0 again. What I went on: dedicated VRAM at 5.9 GB and only 124 MB of shared memory that no pinned allocation explains. If you want me to ask first for any change to that number, even for a test, say so.
+- **FL2VA is heavy on the host.** In the earlier attempts its worker held 39 to 41.5 GB of RAM (the 31.7 GB transformer is memory-mapped, plus the 14.6 GB text encoder) and free RAM fell under 1 GB while Windows trimmed other working sets. Nothing crashed, but close large programs before using it. I did not measure host RAM during the last, full run.
+- I think the pinned memory is the memory manager's staging slots (it grows when the first transformer blocks stream in), but I have not traced each allocation.
+- **Krea Noct was not run:** the engine wants `KreaNoct_V4_int8_convrot.safetensors` and no file with that name, or any `krea` or `noct` name, exists in `S:\Zethus\ckpts` or the engine's `ckpts`. Its previews and Prompt+ wait for it.
+- `tools\ops\run_generation_test.py` has a new `--image` option and the receipts carry a `shared_timeline` with the raw figure beside the pinned memory held. Nothing else in `tools\` changed.
+- The engine is up on the defaults and idle (Profile 4, shared limit 0.0, allowance 1,024 MiB, nothing resident). Your dev server on 31101 was not touched.
+
+**Next:** nothing is left for the card. Waiting for a yes or no on Z-019, Z-021, Z-022, Z-023, Z-024, Z-025 and Z-026, and for the Krea checkpoint (Z-027).
