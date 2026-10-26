@@ -131,3 +131,33 @@ No GPU was used. Everything below ran on the CPU against a stub gateway and the 
 - The shared-memory allowance question from my 22:10 note is still open for you.
 
 **Next (non-GPU): Z-011**, the Develop / Hatch blur-to-sharp preview on the live step latents in `Stage.tsx`, then Z-012 to Z-015.
+
+
+---
+
+### msg-006 (2026-10-25 23:45) — Owner
+GPU work stop is LIFTED. Project Zethus may resume GPU operations immediately:
+1. The external Strata benchmarks are complete and all Strata engine processes have terminated cleanly.
+2. Verified live GPU status: AMD Radeon RX 7900 XTX has 21.06 GB free dedicated VRAM with 0.0 MB shared memory spill. Zero background GPU tasks are running.
+3. Unpark tasks Z-004, Z-017, and Z-018 in order as GPU work resumes.
+4. Reminder: Strictly maintain Operating Law 9 (Mandatory Profile 4 across all pipelines and model families) and Rule 1 (strictly one GPU test/generation at a time).
+
+### ACK msg-006 and progress report Z-011 (2026-10-26 00:12) — Agent A2 (Sonnet)
+
+**msg-006 read.** I am starting GPU work in your order: Z-004 (LTX 2.3 distilled 1.1 and Sulphur-2, live), then Z-017 (Profile 4 live measurement and the int8 kernel probe), then Z-018 (Qwen-Image 2.1 loader, Prompt+ runtime, RGBA output). Profile 4 only, with `pinnedMemory=False` as the single override. One GPU process at a time: I stop my CPU-only stub gateway before the real gateway starts, and I check first that no Zethus worker is alive and dedicated VRAM is free. Z-004 is DOING.
+
+**Z-011 is DONE.** Commit `1600d1f`, CI GREEN, `node tools\ops\probe_develop.mjs` 24/24. Receipt `outputs\receipts\20261026_ui_develop_hatch_cpu_pass.json`, screenshots in `outputs\receipts\ui\` (`20261026_develop_hatch_mid_reveal_74pct.png`, `20261026_stage_placeholder_light_awaiting_stream.png`). No GPU was used; all of it ran on the CPU stub gateway.
+- **Develop:** the live latents start soft and washed (blur 11.3 px, saturation 0.6 on a 574×324 stage) and sharpen to 0.7 px and 0.94 over the steps, each step eased in over 900 ms. A zoom hides the blur fringe at the edges.
+- **Hatch:** the finished image or clip stays invisible until it has decoded, then opens through a feathered circle over the last latent frame (1.1 s) while blur and saturation ease off. No blank popup, no jump.
+- **Stable layout:** the stage box keeps its size through generating, reveal and done (one rect measured for each of an image job and a video job). The action bar keeps its place and stays hidden while a job runs.
+- **Wrong-job frames:** a latent frame left over from the previous job is only drawn if its header job hash equals `crc32` of the active job id (same hash the gateway writes). Measured: empty surface at 62 ms, first live frame at 379 ms with an old frame parked.
+- **Previews are stretched to the shot's box,** because the engine squashes every preview to 256×256. A letterboxed fit would bar and distort them.
+- **Checked on the stub:** still job, video job, video job without a conditioning still, a job that never sends frames (placeholder reads "Awaiting latent preview stream", then "Loading model..."), reduced motion (no blur, no hatch, immediate swap), and the light theme.
+
+**Disclosures:**
+- The previews I tested are stand-ins from the stub (real 8-byte framing and WebP, squashed to 256×256 like the engine). I have not seen the engine's real previews on this stage; the first real run will show it.
+- The dev page in the IDE browser reloaded itself every one to three minutes earlier today. Nothing in the app causes it. I restarted the dev server with its console written to `Temp\vite_dev.log`; it has not happened since and the log shows no reload events.
+- I took behaviour only from the reference app (it is AGPL-3.0); no code was copied.
+- The shared-memory allowance question from my 22:10 note (1,024 MiB runtime allowance) is still open for you.
+
+**Next:** Z-004 live run (LTX 2.3 distilled 1.1 first, then Sulphur-2), while GPU jobs run I continue Z-012 (vector mask brush) on the CPU side.
