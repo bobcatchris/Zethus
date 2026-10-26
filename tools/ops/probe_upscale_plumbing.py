@@ -7,8 +7,11 @@
      when the source stops part-way, as a cancelled job does.
   C  picture decoding: plain base64, the browser's ``data:`` URL, transparency kept on request.
   D  the engine's fast-upscale job (``_upscale_fast``) end to end on the CPU with a real copy of the
-     weights: a still at 4x and at 2x, transparency, the size limit, cancellation, progress events, a
-     clip. The memory-profile load (GPU) is covered by ``probe_mosr.py gpu``.
+     weights: a still at 4x and at 2x, transparency, the size limit (and the factor the credit line
+     reports when the limit cut it short), cancellation, progress events, a clip. The memory-profile load
+     (GPU) is covered by ``probe_mosr.py gpu``.
+  E  the Stage's 2x / 4x menu: the sizes it promises (frontend/src/lib/upscaleChoice.ts, run under node)
+     against the engine's ``fit_scale`` for about 2,500 (shape, factor) pairs.
 
     python tools/ops/probe_upscale_plumbing.py
 """
@@ -16,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import re
 import shutil
 import subprocess
@@ -239,6 +243,7 @@ expect2 = exporter.resize_frame(reference4, 88, 72)
 check(gen["frames"][0].shape == (72, 88, 3) and np.array_equal(gen["frames"][0], expect2), "scale 2 is the 4x result reduced with Lanczos",
       str(gen["frames"][0].shape))
 check(gen["width"] == 88 and gen["height"] == 72 and gen["scale"] == 2.0, "the descriptor reports the real size and scale")
+check(gen["note"].startswith("Upscaled 2x with "), "the credit says 2x when 2x was made", gen["note"])
 
 alpha = (np.linspace(0, 255, 36 * 44).reshape(36, 44)).astype(np.uint8)
 gen = run({"mode": "fast4x", "image_b64": png_b64(np.dstack([rgb, alpha]))})
@@ -252,6 +257,8 @@ wide = (rng.random((10, 2100, 3)) * 255).astype(np.uint8)
 gen = run({"mode": "fast4x", "image_b64": png_b64(wide)})
 check(gen["frames"][0].shape[1] == 8192 and gen["width"] == 8192 and gen["frames"][0].shape[0] == gen["height"],
       "a 4x request is held to 8192 px on the longest edge", f"{gen['width']}x{gen['height']}")
+check(gen["scale"] == 3.9 and gen["note"].startswith("Upscaled 3.9x with "),
+      "and the descriptor and the credit line say the factor that was made (3.9x), not the 4x asked for", f"{gen['scale']}  {gen['note'][:40]}")
 steps = [(e["step"], e["total_steps"]) for e in events if e["event"] == "step_progress"]
 check(len(steps) == mosr.tile_count(2100, 10) and steps[-1][0] == steps[-1][1], "a wide still reports each tile", f"{len(steps)} tiles")
 try:
@@ -305,6 +312,33 @@ except eb.GenerationCancelled:
     check(True, "a clip cancelled part-way stops")
 check({p.name for p in config.OUTPUTS_DIR.iterdir()} == before, "and leaves no half-written file")
 flag.clear()
+
+# -- E. the studio's size preview against the engine ----------------------------------------------------
+print("== E: the Stage's sizes (frontend/src/lib/upscaleChoice.ts) against fit_scale ==")
+node = shutil.which("node")
+if node is None:
+    check(False, "node is available to run the studio's size table")
+else:
+    table = subprocess.run([node, str(ROOT / "tools" / "ops" / "probe_upscale_choice.mjs"), "--table"], capture_output=True, text=True,
+                           encoding="utf-8", cwd=str(ROOT))
+    check(table.returncode == 0, "the studio's size table builds", table.stderr.strip()[-300:])
+    rows = json.loads(table.stdout) if table.returncode == 0 else []
+    wrong, refused_rows, grown = [], 0, 0
+    for width, height, scale, out_w, out_h in rows:
+        try:
+            engine = mosr.fit_scale(width, height, scale, mosr.MAX_OUTPUT_EDGE)
+        except ValueError:
+            engine = None
+        if engine is None:
+            refused_rows += 1
+        else:
+            grown += 1
+        if (None if engine is None else list(engine)) != (None if out_w is None else [out_w, out_h]):
+            wrong.append((width, height, scale, engine, (out_w, out_h)))
+    check(len(rows) > 2000 and not wrong, f"the studio's size is the engine's size for all {len(rows)} (shape, factor) pairs",
+          str(wrong[:3]))
+    check(refused_rows > 50 and grown > 1000, "the table holds both kinds: pictures that grow and pictures at the limit",
+          f"{grown} grow, {refused_rows} at the limit")
 
 shutil.rmtree(WORK, ignore_errors=True)
 print(f"\n{'ALL PASS' if failures == 0 else str(failures) + ' FAILED'}")

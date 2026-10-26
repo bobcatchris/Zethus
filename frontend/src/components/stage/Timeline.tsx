@@ -3,6 +3,7 @@ import { Film, Image as ImageIcon, Plus, X } from "lucide-react";
 import { useStudioStore, type StudioItem } from "@/store/useStudioStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { CAMERA_MOTION_LABELS } from "@/types/canvas";
+import { longestEdge, upscaleLabel } from "@/lib/upscaleChoice";
 import { cn } from "@/lib/utils";
 
 /**
@@ -82,10 +83,18 @@ function TimelineFrame({
     });
   }, [active]);
 
+  // An enlargement names its factor, and the one that was made when the size limit cut it short.
+  const source = useStudioStore((s) =>
+    item.action === "upscale" ? s.items.find((i) => i.id === item.parentId) : undefined
+  );
   const generating = item.status === "generating";
   const motionLabel =
     item.action === "upscale"
-      ? "Upscaled"
+      ? upscaleLabel(
+          item.scale,
+          longestEdge(source),
+          item.status === "completed" ? longestEdge(item) : undefined
+        )
       : item.action === "inpaint"
         ? "Repainted"
         : item.cameraMotion

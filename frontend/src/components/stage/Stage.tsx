@@ -13,12 +13,12 @@ import {
   Download,
   ImagePlus,
   RefreshCw,
-  Wand2,
 } from "lucide-react";
 import { requestInpaintEditor } from "@/components/inpaint/InpaintEditor";
 import { AddPhotoButton } from "./AddPhotoButton";
 import { HeroMedia } from "./HeroMedia";
 import { LatentHero } from "./LatentHero";
+import { UpscaleButton } from "./UpscaleButton";
 import {
   dispatchGenerate,
   dispatchUpscale,
@@ -28,6 +28,7 @@ import {
 } from "@/lib/gateway";
 import { counterLabel, type DevelopSample } from "@/lib/develop";
 import { noticeLabel } from "@/lib/jobFeatures";
+import { longestEdge, upscaleLabel } from "@/lib/upscaleChoice";
 import { useDevelopProgress } from "@/lib/useDevelopProgress";
 import { useFit } from "@/lib/useFit";
 import { useComposerStore } from "@/store/useComposerStore";
@@ -183,14 +184,17 @@ export function Stage({ className }: { className?: string }) {
     [setConditioning]
   );
 
-  /** Enlarge `source` into the item `itemId` with the fast sharp upscaler (4x for a still, 2x for a clip). The
-   *  picture itself is enlarged, not redrawn, so skin texture and lettering carry over. The item holds the
-   *  source's proportions until the finished job reports its real size. */
+  /** Enlarge `source` into the item `itemId` with the fast sharp upscaler (`scale` times for a still, 2x for a
+   *  clip). The picture itself is enlarged, not redrawn, so skin texture and lettering carry over. The item
+   *  holds the source's proportions until the finished job reports its real size, and the factor it was asked
+   *  for, which Regenerate repeats. */
   const runUpscale = useCallback(
-    (itemId: string, source: StudioItem) => {
+    (itemId: string, source: StudioItem, scale: number) => {
       const shape = shapeOfItem(source);
+      const factor = source.type === "video" ? FAST_UPSCALE_SCALE.video : scale;
       updateItem(itemId, {
         action: "upscale",
+        scale: factor,
         status: "generating",
         failure: undefined,
         step: 0,
@@ -199,19 +203,19 @@ export function Stage({ className }: { className?: string }) {
         ...(source.type === "image" ? { width: shape.width, height: shape.height } : {}),
         ...(source.modelId ? { modelId: source.modelId } : {}),
       });
-      void dispatchUpscale({ sourceUrl: source.url, kind: source.type, itemId }).then((ok) => {
+      void dispatchUpscale({ sourceUrl: source.url, kind: source.type, scale: factor, itemId }).then((ok) => {
         if (!ok) useStudioStore.getState().updateItem(itemId, { status: "error" });
       });
     },
     [updateItem]
   );
 
-  /** Upscale: a new branch of this item holds the enlargement. */
+  /** Upscale: a new branch of this item holds the enlargement, `scale` times its size. */
   const handleUpscale = useCallback(
-    (item: StudioItem) => {
+    (item: StudioItem, scale: number) => {
       if (!item.url) return;
       const branch = createBranchFromActive(item.type);
-      if (branch) runUpscale(branch.id, item);
+      if (branch) runUpscale(branch.id, item, scale);
     },
     [createBranchFromActive, runUpscale]
   );
@@ -223,7 +227,7 @@ export function Stage({ className }: { className?: string }) {
     (item: StudioItem) => {
       if (item.action === "upscale") {
         const source = useStudioStore.getState().items.find((i) => i.id === item.parentId);
-        if (source?.url) runUpscale(item.id, source);
+        if (source?.url) runUpscale(item.id, source, item.scale ?? FAST_UPSCALE_SCALE[source.type]);
         return;
       }
       const seed = randomSeed();
@@ -404,7 +408,6 @@ export function Stage({ className }: { className?: string }) {
   // A result already at the upscaler's largest size cannot grow (an import's real size is unknown, so it is let through).
   const atUpscaleLimit =
     !!activeItem && !!media && Math.max(media.width, media.height) >= FAST_UPSCALE_EDGE[activeItem.type];
-  const canUpscale = hasMedia && !atUpscaleLimit;
   // An enlargement is repeated from the shot it came from; without that shot there is nothing to repeat.
   const isUpscale = activeItem?.action === "upscale";
   // A repaint can only be repeated from the picture and mask it was made from.
@@ -418,7 +421,11 @@ export function Stage({ className }: { className?: string }) {
   const modeLabel = !activeItem
     ? null
     : activeItem.action === "upscale"
-      ? "Upscaled"
+      ? upscaleLabel(
+          activeItem.scale,
+          longestEdge(upscaleSource),
+          activeItem.status === "completed" ? longestEdge(activeItem) : undefined
+        )
       : activeItem.action === "inpaint"
         ? "Repainted"
         : activeItem.type === "image"
@@ -587,22 +594,13 @@ export function Stage({ className }: { className?: string }) {
               <Brush className="size-4" />
               <span className="act-label">Inpaint</span>
             </button>
-            <button
-              type="button"
-              onClick={() => handleUpscale(activeItem)}
-              disabled={!canUpscale}
-              title={
-                !hasMedia
-                  ? "Complete a render first"
-                  : atUpscaleLimit
-                    ? "Already at the largest size the upscaler makes"
-                    : `Upscale ${FAST_UPSCALE_SCALE[activeItem.type]}x, sharp and fast: the picture is enlarged, not redrawn`
-              }
-              className="act"
-            >
-              <Wand2 className="size-4" />
-              <span className="act-label">Upscale</span>
-            </button>
+            <UpscaleButton
+              kind={activeItem.type}
+              size={activeItem.width && activeItem.height ? { width: activeItem.width, height: activeItem.height } : null}
+              hasMedia={hasMedia}
+              atLimit={atUpscaleLimit}
+              onUpscale={(scale) => handleUpscale(activeItem, scale)}
+            />
             <button
               type="button"
               onClick={() => handleRegenerate(activeItem)}

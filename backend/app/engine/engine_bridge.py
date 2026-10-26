@@ -1514,6 +1514,7 @@ def _upscale_fast(job: dict, cancel_flag, emit, vram_sample, decode_frames) -> d
         fps, limit = float(job.get("fps") or 24.0), mosr.MAX_VIDEO_EDGE
     height, width = sources[0][0].shape[:2]
     out_width, out_height = mosr.fit_scale(width, height, scale, limit)    # also refuses a picture already at the limit
+    scale = round(max(out_width, out_height) / max(width, height), 2)      # what the limit left of the factor asked for
 
     handle = _UPSCALE_CACHE.get("handle")
     if handle is None or "mosr" not in handle.get("pipe", {}):

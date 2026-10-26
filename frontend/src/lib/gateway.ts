@@ -206,8 +206,9 @@ async function postJob(
 }
 
 /**
- * Size multiple of the Upscale action by media: a still gets the network's full 4x; a clip 2x, since
- * every frame is a picture of that size and the file has to be encoded and played back.
+ * Size multiple of the Upscale action by media when none is chosen: a still gets the network's full 4x; a clip
+ * 2x, since every frame is a picture of that size and the file has to be encoded and played back. A still can
+ * be asked for a smaller factor (`lib/upscaleChoice.ts`); a clip is always 2x.
  */
 export const FAST_UPSCALE_SCALE = { image: 4, video: 2 } as const;
 
@@ -222,6 +223,8 @@ export interface UpscaleCall {
   /** Still or clip to upscale: a gateway path (/outputs/...), or a blob/data URL for an imported still. */
   sourceUrl: string;
   kind: "image" | "video";
+  /** Size multiple of a still (2 or 4); a clip is always enlarged 2x. Unset: `FAST_UPSCALE_SCALE`. */
+  scale?: number;
   /** Session item this job belongs to (drives telemetry attribution). */
   itemId?: string;
 }
@@ -235,7 +238,7 @@ export async function dispatchUpscale(call: UpscaleCall): Promise<boolean> {
   if (USE_MOCK_TELEMETRY) return true;
   const body: Record<string, unknown> = {
     mode: "fast4x",
-    scale: FAST_UPSCALE_SCALE[call.kind],
+    scale: call.kind === "video" ? FAST_UPSCALE_SCALE.video : (call.scale ?? FAST_UPSCALE_SCALE.image),
   };
   if (call.kind === "video") {
     body.input_url = call.sourceUrl;

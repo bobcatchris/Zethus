@@ -505,13 +505,41 @@
     cursor: default;
   }
 
+  /* Upscale on a still: the button and the caret that opens its sizes sit together as one control */
+  .act-split {
+    position: relative;
+    display: inline-flex;
+    gap: 1px;
+  }
+
+  .act-split .act-main {
+    padding-right: 8px;
+    border-radius: 11px 5px 5px 11px;
+  }
+
+  .act.act-caret {
+    width: 22px;
+    padding: 0;
+    justify-content: center;
+    border-radius: 5px 11px 11px 5px;
+  }
+
+  .act-scale {
+    font-size: 11px;
+    color: var(--text-3);
+  }
+
   @container stage (max-width: 600px) {
     .act {
       width: 34px;
       padding: 0;
       justify-content: center;
     }
-    .act-label {
+    .act-split .act-main {
+      padding: 0;
+    }
+    .act-label,
+    .act-scale {
       display: none;
     }
   }
@@ -1527,6 +1555,10 @@
     .act {
       height: 40px;
       min-width: 40px;
+    }
+
+    .act.act-caret {
+      min-width: 28px;
     }
 
     .send {

@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { DEFAULT_STILL_SCALE, isStillScale, type StillScale } from "@/lib/upscaleChoice";
 
 // Decline HMR so store edits reload cleanly (see useLayoutStore.ts).
 if (import.meta.hot) {
@@ -17,10 +18,13 @@ interface SettingsState {
   cfgScale: number;
   teacacheEnabled: boolean;
   negativePrompt: string;
+  /** Factor the Stage's Upscale button runs on a still (the last one picked from its menu). */
+  upscaleScale: StillScale;
   setSteps: (steps: number) => void;
   setCfgScale: (cfg: number) => void;
   setTeacacheEnabled: (enabled: boolean) => void;
   setNegativePrompt: (value: string) => void;
+  setUpscaleScale: (scale: StillScale) => void;
 }
 
 export const useSettingsStore = create<SettingsState>()(
@@ -30,11 +34,24 @@ export const useSettingsStore = create<SettingsState>()(
       cfgScale: 1,
       teacacheEnabled: false,
       negativePrompt: DEFAULT_NEGATIVE_PROMPT,
+      upscaleScale: DEFAULT_STILL_SCALE,
       setSteps: (steps) => set({ steps }),
       setCfgScale: (cfgScale) => set({ cfgScale }),
       setTeacacheEnabled: (teacacheEnabled) => set({ teacacheEnabled }),
       setNegativePrompt: (negativePrompt) => set({ negativePrompt }),
+      setUpscaleScale: (upscaleScale) => set({ upscaleScale }),
     }),
-    { name: "zethus-settings" }
+    {
+      name: "zethus-settings",
+      // A stored factor this build does not offer (an edited or an older value) falls back to the default.
+      merge: (stored, current) => {
+        const saved = (stored ?? {}) as Partial<SettingsState>;
+        return {
+          ...current,
+          ...saved,
+          upscaleScale: isStillScale(saved.upscaleScale) ? saved.upscaleScale : current.upscaleScale,
+        };
+      },
+    }
   )
 );

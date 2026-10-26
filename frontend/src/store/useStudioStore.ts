@@ -48,6 +48,8 @@ export interface StudioItem {
    *  repaint of `parentId`'s picture (see `inpaint`): its size is that picture's, and Regenerate redraws the
    *  same painted area again under a new seed. */
   action?: "upscale" | "inpaint";
+  /** The factor an enlargement was asked for (2 or 4 for a still, 2 for a clip), so Regenerate repeats it. */
+  scale?: number;
   /** What a repaint was made from: the picture that was painted over and the mask painted on it
    *  (a PNG data URL, white = redraw). Kept so Regenerate can repeat the repaint. */
   inpaint?: { baseUrl: string; maskPng: string };
