@@ -1,5 +1,7 @@
 // Compact 44px studio strip: the Zethus Studio mark on the left, the live
-// hardware status pill and a settings popover on the right. The popover owns
+// hardware status pill and a settings popover on the right (in the dev
+// server's LAN mode, a phone button between them shows the QR code that opens
+// the studio on a phone). The popover owns
 // the persisted generation defaults (steps, guidance, telemetry cache, the
 // negative prompt) and the color theme — everything the Composer dispatch
 // reads at generate time.
@@ -7,6 +9,7 @@ import { useEffect, useRef, useState } from "react";
 import { Aperture, Settings2 } from "lucide-react";
 import { HardwareStatusPill } from "@/components/hud/HardwareStatusPill";
 import { ThemeToggle } from "@/components/common/ThemeToggle";
+import { PhoneAccess } from "@/components/shell/PhoneAccess";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useZethusStore } from "@/store/useZethusStore";
 import { cn } from "@/lib/utils";
@@ -118,6 +121,8 @@ export function TopBar() {
           sharedVramMb={telemetry?.vram_shared_mb ?? 0}
           tflops={telemetry?.tflops_sustained ?? 0}
         />
+
+        <PhoneAccess />
 
         <div ref={settingsRef} className="relative">
           <button

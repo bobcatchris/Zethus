@@ -10,6 +10,9 @@
 //
 // The key is read from ZETHUS_LAN_KEY, else from a small file under Temp/ (created on the first run, so the
 // phone's saved link survives a restart of the dev server). Nothing here runs outside LAN mode.
+//
+// Getting the link onto the phone: the terminal prints the links with a QR code of the first one, and the
+// studio's top bar (on this machine only) reads the same links from /__phone/links to show the code too.
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { EventEmitter } from "node:events";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -18,6 +21,8 @@ import { hostname, networkInterfaces } from "node:os";
 import path from "node:path";
 import type { Duplex } from "node:stream";
 import type { Plugin } from "vite";
+import { PHONE_LINKS_PATH, type PhoneLink } from "./src/lib/phoneLinks";
+import { encodeQr, qrTerminalLines } from "./src/lib/qr";
 
 /** The cookie that carries the access key after a phone has opened the link once. */
 export const LAN_COOKIE = "zethus_lan";
@@ -191,28 +196,145 @@ export function ownHostNames(): string[] {
   return name ? [name, `${name}.local`] : [];
 }
 
-/** The vite plugin: gate every request and socket, and print the phone links under the server's own URLs. */
-export function lanAccess(options: { key: string; port: number }): Plugin {
+/** The links a phone opens: one per reachable adapter, each ending in the access key. */
+export function phoneLinks(key: string, port: number, addresses: LanAddress[] = lanAddresses()): PhoneLink[] {
+  return addresses.map(({ name, address }) => ({ name, url: `http://${address}:${port}/?key=${key}` }));
+}
+
+/**
+ * A request the studio's own page made. A browser marks a fetch that comes from another site (`Sec-Fetch-Site`)
+ * and names the origin of a cross-origin one, so a page on another local port cannot read what is answered here.
+ */
+export function isSameOriginRequest(req: Requestish): boolean {
+  const site = req.headers["sec-fetch-site"];
+  if (site !== undefined && site !== "same-origin" && site !== "none") return false;
+  const origin = req.headers.origin;
+  if (origin !== undefined) {
+    try {
+      return new URL(origin).host === req.headers.host;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Whether a Host header names this machine the way the dev server itself accepts it: an IP address (with or
+ * without a port, IPv6 in brackets), `localhost` and its subdomains, or one of `names`. The dev server's own
+ * check runs after this plugin's middlewares, so the phone links ask for it themselves. A page of another site
+ * that was made to resolve to this machine (DNS rebinding) carries its own name in Host and is refused.
+ */
+export function isAllowedHost(host: string | undefined, names: string[] = ownHostNames()): boolean {
+  const match = /^(\[[0-9A-Fa-f:.]+\]|[^\s:[\]\/@?#]+)(?::\d{1,5})?$/.exec(host ?? "");
+  if (!match) return false;
+  const name = match[1].toLowerCase();
+  if (name.startsWith("[") || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(name)) return true;
+  if (name === "localhost" || name.endsWith(".localhost")) return true;
+  return names.some((own) => own.toLowerCase() === name);
+}
+
+/**
+ * Answers the phone links (with the key in them) as JSON on `PHONE_LINKS_PATH`, to the page this machine's
+ * own browser opened and to nobody else: a phone that signed in with the key is refused too, and so is a page
+ * of another site that reached this machine under a name of its own (`names` are this machine's own names).
+ */
+export function phoneLinksMiddleware(
+  key: string,
+  port: number,
+  addresses: () => LanAddress[] = lanAddresses,
+  names: () => string[] = ownHostNames
+) {
+  return (req: IncomingMessage, res: ServerResponse, next: () => void): void => {
+    let pathname: string;
+    try {
+      pathname = new URL(req.url ?? "/", "http://studio.invalid").pathname;
+    } catch {
+      next();
+      return;
+    }
+    if (pathname !== PHONE_LINKS_PATH) {
+      next();
+      return;
+    }
+    res.setHeader("Cache-Control", "no-store");
+    if (req.method !== "GET") {
+      res.statusCode = 405;
+      res.setHeader("Allow", "GET");
+      res.end();
+      return;
+    }
+    if (!isLocalRequest(req) || !isSameOriginRequest(req) || !isAllowedHost(req.headers.host, names())) {
+      res.statusCode = 403;
+      res.setHeader("Content-Type", "text/plain; charset=utf-8");
+      res.end("The phone links are shown on the machine the studio runs on.\n");
+      return;
+    }
+    res.statusCode = 200;
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.end(JSON.stringify({ links: phoneLinks(key, port, addresses()) }));
+  };
+}
+
+/**
+ * Whether the terminal can show a QR code as black and white blocks. That needs colour: the dark modules are
+ * black on a bright white ground, so the code reads the same in every theme (without colour its polarity would
+ * follow the terminal's theme). Same order as Node's own colour detection: FORCE_COLOR decides when it is set
+ * ("", 1, true, 2 and 3 force colour on; anything else, 0 and false included, forces it off); otherwise
+ * NO_COLOR, NODE_DISABLE_COLORS (when not empty) or TERM=dumb switch it off, and a terminal switches it on.
+ * Without colour only the links are printed.
+ */
+export function canDrawQr(env: NodeJS.ProcessEnv = process.env, isTTY: boolean = process.stdout.isTTY === true): boolean {
+  if (env.FORCE_COLOR !== undefined) return ["", "1", "true", "2", "3"].includes(env.FORCE_COLOR);
+  if (env.NO_COLOR || env.NODE_DISABLE_COLORS) return false;
+  if (env.TERM === "dumb") return false;
+  return isTTY;
+}
+
+/** The QR code of `url` as lines for a terminal; none when the link is too long for one. */
+export function terminalQr(url: string): string[] {
+  try {
+    return qrTerminalLines(encodeQr(url));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The vite plugin: gate every request and socket, answer the phone links to this machine, and print the phone
+ * links (and a QR code of the first) under the server's own URLs. `qr` overrides whether the code is printed.
+ */
+export function lanAccess(options: { key: string; port: number; qr?: boolean }): Plugin {
   return {
     name: "zethus-lan-access",
     apply: "serve",
     configureServer(server) {
-      // registered directly (not returned), so it runs before vite's own middlewares and the proxy
+      // registered directly (not returned), so they run before vite's own middlewares and the proxy
       server.middlewares.use(gateMiddleware(options.key));
+      server.middlewares.use(phoneLinksMiddleware(options.key, options.port));
       if (server.httpServer) guardUpgrades(server.httpServer, options.key);
 
       const printUrls = server.printUrls.bind(server);
       server.printUrls = () => {
         printUrls();
         const log = (line: string) => server.config.logger.info(line);
-        const addresses = lanAddresses();
+        const links = phoneLinks(options.key, options.port);
         log("");
         log("  Phone companion (LAN mode)");
-        if (addresses.length === 0) {
+        if (links.length === 0) {
           log("  No private network address found. Connect this PC to the phone's Wi-Fi or LAN.");
         }
-        for (const { name, address } of addresses) {
-          log(`  ->  http://${address}:${options.port}/?key=${options.key}   (${name})`);
+        for (const { name, url } of links) {
+          log(`  ->  ${url}   (${name})`);
+        }
+        const code = links.length > 0 && (options.qr ?? canDrawQr()) ? terminalQr(links[0].url) : [];
+        if (code.length > 0) {
+          log("");
+          log(`  Scan this with the phone's camera${links.length > 1 ? ` (${links[0].name})` : ""}:`);
+          log("");
+          for (const line of code) log(`  ${line}`);
+          log("");
+          log("  The studio's top bar has the same code behind its phone button.");
         }
         log("  This PC needs no key. A phone opens its link once and the browser remembers it.");
         log("  If the phone cannot connect, allow Node.js on private networks in Windows Firewall.");
