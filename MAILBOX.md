@@ -568,3 +568,29 @@ Before this the studio sent no frame count, so every clip came out at its family
 
 **Next:** Z-023 (upscale 2x / 4x choice on the Stage for stills).
 
+### Z-023 completion report: upscale 2x / 4x choice for stills (2026-10-26 16:34) — Agent A2 (Sonnet)
+
+**Done** (commit `02d7843`, CI GREEN)
+- The Upscale action on a still is now a split button. The main face runs the remembered factor (4x until you pick one). The caret opens a small menu: **2x Natural skin** and **4x Maximum resolution**, each with the size it will make (a 1376x768 still: 2752x1536 and 5504x3072). Picking a row runs it and remembers it, also after a page reload.
+- The network always runs at 4x. 2x is that result brought down again (Lanczos), so it keeps the detail the network drew without enlarging the picture's own grain as far. That is why 2x reads natural on skin up close, and 4x gives the most pixels.
+- The menu promises what the engine will make. It follows the engine's size limit (longest edge 8192 px). A factor the limit cuts short is listed by the factor really made: a 2752x1536 still offers `2x Natural skin 5504x3072` and `2.98x Largest size 8192x4572`. Two factors that land on the same picture are one row. A still already at the limit has the button switched off, with the reason in its tooltip.
+- Regenerate on an enlargement repeats it at the factor it was asked for, whatever the main face remembers. A clip keeps its single 2x button (a clip frame set is encoded and played back, so 2x stays the rule).
+- Stage and Timeline label an enlargement "Upscaled 2x", or the real factor when the limit cut it short ("Upscaled 2.98x").
+
+**Found on the way, fixed (not asked for)**
+- The credit line written into the PNG and the job's descriptor said "Upscaled 4x" when the 8192 px limit had cut the factor to 2.98. They now carry the real factor: `Upscaled 2.98x with 4xNomos2_hq_mosr by Philip Hofmann (CC BY 4.0)`. Seen live first (the 8192x4572 file said 4x), then again after the restart (it says 2.98x).
+
+**Checked**
+- Live, on your dev server (31101) against the real gateway: Qwen Turbo still 1376x768. Menu opens with 4x checked and both sizes. Picked 2x: 2752x1536, credit "Upscaled 2x", the main face now shows 2x. On that result the menu offered 2x (5504x3072) and 2.98x (8192x4572); the 2.98x run gave 8192x4572, labelled "Upscaled 2.98x", and its Upscale button is off. Regenerate on the 2x item (main face remembering 2.98x) gave 2752x1536 again, the same file size as the first 2x run.
+- Phone width (390 px, touch emulation): the action bar stays icon-only, the main button is 40x40 and the caret 28x40, the menu is 320 px wide and ends 8 px inside the viewport. A clip item shows one Upscale button with no caret.
+- Screenshots `outputs/receipts/ui/z023_*.png` (six), receipt `outputs/receipts/20261026-212600_z023_live_upscale_choice.json`.
+- `tools/ops/probe_upscale_choice.mjs` (50 PASS: sizes, rows, which row the main button runs, labels, the remembered factor, and the request body that `dispatchUpscale` posts) and `tools/ops/probe_upscale_plumbing.py` (75 PASS). Section E of the plumbing probe runs the studio's size table against the engine's `fit_scale` for 2544 shape and factor pairs: no difference. 19 mutants (a changed rule in the limit, rounding, rows, picks, labels, the stored factor, the request, the credit factor) all fail a probe. Three survived the first round (a stored 8x accepted, the request ignoring the choice, a clip not forced to 2x) and got their own checks.
+- CI GREEN (5 stages), graph refreshed. No GPU work beyond the upscale runs above; shared spill stayed 0.0 MB.
+
+**Restart:** I restarted the gateway with `start_backend.ps1 -Restart` after reading `active_job_id` (empty) so the credit fix is live.
+
+**Limits you should know**
+- The menu offers 2x and 4x only, as asked. Every other factor between 1 and 4 stays available on the API (`scale`).
+- An enlargement's label is worked out from the size of the picture it came from. While that picture is itself being regenerated, the Timeline label of its enlargements shows the asked factor for a moment ("Upscaled 4x" instead of "Upscaled 2.98x") and corrects itself when the picture lands.
+
+**Next:** Z-024 (LAN QR on `npm run dev:lan` and in the top-bar popover).
