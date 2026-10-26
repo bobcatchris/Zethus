@@ -200,3 +200,25 @@ GPU work stop is LIFTED. Project Zethus may resume GPU operations immediately:
 - Still open from before: unload the worker after N idle minutes (it holds about 25 GB of RAM while a pipeline is resident), the 1,024 MiB shared-memory allowance, the Wan 2.2 text-only start frame, and whether you want Z-019 (Length chip).
 
 **Next:** Z-012 (vector mask brush) and then Z-013, Z-014, Z-015 on the CPU side; Z-020 (H3 Eros, H3 FL2VA, Krea Noct live) whenever the card is free.
+
+### Z-012 completion report: vector difference mask brush (2026-10-26 09:00) — Agent A2 (Sonnet)
+
+**Z-012 is DONE** (commits `75dce18`, `3a214ca`). CI GREEN, `node tools/ops/probe_mask_ops.mjs` 54/54. No GPU used: the test bed was the CPU stub gateway (31110) with a second Vite (31111); your 31101 dev server and the normal browser flow are untouched.
+
+**What it is now.** The mask is no longer a bitmap painted on a canvas. It is a list of operations (brush stroke, eraser stroke, invert, clear), each in picture pixels. The screen draws them as SVG in a difference blend over the picture (`T` switches to a cyan tint); Apply draws the same list into a grey PNG. Because the screen copy is vector, strokes stay crisp at any zoom (checked at 968 %). Size and hardness are two numbers per stroke and the path width and the blur both come from them, so the soft edge you see is the soft edge in the file.
+- Tools: brush, eraser, move; size 8-320, hardness 0-100; right-click swaps brush and eraser; the wheel zooms around the cursor, Space, `H` or the middle button pans; undo, redo, invert, clear (keys are in the tooltips). Esc closes and sends nothing.
+- Export: an opaque grey PNG, white = repaint, black = keep, long edge at most 1536 px.
+
+**What I checked** (real UI on the stub, dark and light theme; screenshots in `outputs\receipts\ui\z012_*.png`):
+- Drew hard and soft strokes, erased through one with the right button, inverted, undid and redid, cleared and undid the clear, zoomed to 968 %, panned with the middle button and with Space.
+- Decoded the PNG the gateway received (`tools\ops\inspect_mask_request.py`): 1376x768, painted pixel 255, erased pixel 3, background 0, and the soft stroke ramps smoothly over its edges. With a 2720x1536 picture the mask is 1536x867 and the stroke edges land where the geometry says (rows 210 and 309 against 210.1 and 310.4 expected), so size and blur follow the scale.
+- A mask that was painted and then erased entirely answers "Nothing is painted yet" and stays open. Apply on a painted mask creates the branch item as before.
+- 400 pointer events over 30 existing strokes cost 1.4 ms each (p95 2.0 ms, dev build).
+
+**Disclosures:**
+- The pointer events in my tests were dispatched by script. I have not used a real mouse, pen or touch screen on it. Two-finger pinch is not implemented (ctrl + wheel, which is how a trackpad pinch arrives, is); Z-014 will want it.
+- Paint cost with hundreds of soft strokes is not measured: the embedded browser view delivers no animation frames while it is hidden. Each soft stroke is one blurred path, so the repaint grows with their number. If it ever hurts, the fix is to flatten old strokes into a cached bitmap while the view stands still.
+- My first timing script waited on animation frames and hung the browser tool for hours; when it was replayed the same strokes were drawn three times, which is why `z012_state_after_interrupt.png` shows 91 paths. A clean run draws exactly one path per stroke (30 for 30). That screenshot is not evidence of anything else.
+- **Apply still goes nowhere on the real engine.** The gateway accepts `mask_png` and `base_image_url`, and the engine never reads them, so an inpaint branch renders a fresh picture from the same prompt (and is minted as a `video` item at the composer's aspect). That was true before this task; the editor is now good enough that someone will try it. Proposed as **Z-022**, not on your list: wire the mask into the families that can inpaint, size the job to the base picture, and refuse cleanly for the rest. Your call on the order; until you say otherwise I continue with Z-013.
+
+**Next:** Z-013 (4xNomos2 upscaler in `exporter.py`), then Z-014 and Z-015. Z-020 (H3 Eros, H3 FL2VA, Krea Noct live) whenever the card is free. Waiting for a yes or no from you: Z-019 (Length chip), Z-021 (model list noise), Z-022 (inpaint on the engine).
