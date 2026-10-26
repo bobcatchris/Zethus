@@ -120,6 +120,8 @@ export default function App() {
         step: item.totalSteps ?? item.step,
         ...(mediaUrl !== null ? { url: mediaUrl } : {}),
         ...(jobOutcome.image ? { type: "image" } : {}),
+        // an upscale reports the size it really made (the gateway holds it to its limit)
+        ...(jobOutcome.upscaledSize ?? {}),
         // set outright, so a render that wrote no prompt never keeps the previous run's
         promptUsed: jobOutcome.features?.promptUsed ?? undefined,
         notes:

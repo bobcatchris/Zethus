@@ -2,7 +2,9 @@
 // assembled from the studio settings (steps, guidance, inference cache,
 // negative prompt) and the selected checkpoint, then POSTed to
 // /api/v1/generate. Composer, Stage actions, and the shell's inpaint apply
-// all funnel through here so the wire contract exists exactly once.
+// all funnel through here so the wire contract exists exactly once. The
+// Stage's Upscale action posts to /api/v1/upscale from here as well and
+// shares the same job linkage.
 //
 // The endpoint answers {"job_id", "status": "queued"} and holds a strict
 // single-job lock (409 while one runs). The accepted job id is kept in a
@@ -17,9 +19,6 @@ import { useSettingsStore } from "@/store/useSettingsStore";
 /** Dev-only telemetry simulator flag (mirrors the shell's USE_MOCK). */
 export const USE_MOCK_TELEMETRY =
   import.meta.env.DEV && import.meta.env.VITE_ZETHUS_MOCK === "1";
-
-/** Longest edge for the Upscale action (px) — 2x capped to a sane ceiling. */
-export const UPSCALE_LIMIT = 2048;
 
 export interface Resolution {
   width: number;
@@ -150,23 +149,71 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
     }
   }
 
+  return postJob("/api/v1/generate", body, call.itemId);
+}
+
+/** POST one job and link the accepted job id to its session item. False = refused or unreachable. */
+async function postJob(
+  path: string,
+  body: Record<string, unknown>,
+  itemId: string | undefined
+): Promise<boolean> {
   try {
-    const res = await fetch("/api/v1/generate", {
+    const res = await fetch(path, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
     if (!res.ok) return false; // 409 single-job lock, 503 worker down, ...
     const data = (await res.json().catch(() => ({}))) as { job_id?: unknown };
-    if (
-      call.itemId &&
-      typeof data.job_id === "string" &&
-      data.job_id.length > 0
-    ) {
-      activeJob = { jobId: data.job_id, itemId: call.itemId };
+    if (itemId && typeof data.job_id === "string" && data.job_id.length > 0) {
+      activeJob = { jobId: data.job_id, itemId };
     }
     return true;
   } catch {
     return false; // gateway unreachable — caller flags the item
   }
+}
+
+/**
+ * Size multiple of the Upscale action by media: a still gets the network's full 4x; a clip 2x, since
+ * every frame is a picture of that size and the file has to be encoded and played back.
+ */
+export const FAST_UPSCALE_SCALE = { image: 4, video: 2 } as const;
+
+/**
+ * Longest edge (px) the fast upscaler will make, per media. The gateway holds every result to it and refuses
+ * a picture that is already there, so the Stage turns Upscale off at the limit instead of sending the request.
+ * Mirrors engine/mosr.py (MAX_OUTPUT_EDGE, MAX_VIDEO_EDGE); tools/ops/probe_upscale_plumbing.py checks they agree.
+ */
+export const FAST_UPSCALE_EDGE = { image: 8192, video: 4096 } as const;
+
+export interface UpscaleCall {
+  /** Still or clip to upscale: a gateway path (/outputs/...), or a blob/data URL for an imported still. */
+  sourceUrl: string;
+  kind: "image" | "video";
+  /** Session item this job belongs to (drives telemetry attribution). */
+  itemId?: string;
+}
+
+/**
+ * Dispatch the fast upscale (POST /api/v1/upscale). A still travels with the request (path, or the
+ * picture itself for an import); a clip is named, the gateway reads it from its outputs. The result
+ * size is the gateway's call: it holds the longest edge to its limit and reports the real size back.
+ */
+export async function dispatchUpscale(call: UpscaleCall): Promise<boolean> {
+  if (USE_MOCK_TELEMETRY) return true;
+  const body: Record<string, unknown> = {
+    mode: "fast4x",
+    scale: FAST_UPSCALE_SCALE[call.kind],
+  };
+  if (call.kind === "video") {
+    body.input_url = call.sourceUrl;
+  } else {
+    const sendable = await toSendableImage(call.sourceUrl);
+    if (!sendable) return false;
+    if (sendable.startsWith("data:")) body.image_b64 = sendable;
+    else body.image_path = sendable;
+  }
+  return postJob("/api/v1/upscale", body, call.itemId);
 }

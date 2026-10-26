@@ -51,6 +51,8 @@ export interface JobOutcome {
   image: boolean;
   /** What the job did with Prompt+ and RGBA (stills); null when it reported nothing. */
   features: JobFeatures | null;
+  /** Pixel size of an upscale result (the gateway holds it to its limit, so the shell asks it); null for other jobs. */
+  upscaledSize: { width: number; height: number } | null;
   error: string | null;
   version: number;
 }
@@ -304,6 +306,10 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
         : null;
     const codecRaw = raw.codec ?? result.codec;
     const codec = typeof codecRaw === "string" ? codecRaw : "";
+    const width = Number(result.width);
+    const height = Number(result.height);
+    const upscaledSize =
+      result.mode === "fast4x" && width > 0 && height > 0 ? { width, height } : null;
     set((state) => ({
       jobOutcome: {
         jobId: typeof raw.job_id === "string" ? raw.job_id : "",
@@ -312,6 +318,7 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
         imageUrl,
         image: codec === "png" || (videoUrl === null && imageUrl !== null),
         features: parseJobFeatures(raw.features ?? result.features),
+        upscaledSize,
         error: typeof raw.error === "string" ? raw.error : null,
         version: (state.jobOutcome?.version ?? 0) + 1,
       },

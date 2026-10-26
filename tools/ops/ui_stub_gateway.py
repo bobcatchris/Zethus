@@ -17,6 +17,9 @@ It stands in for the gateway on port 31100 (where the Vite dev server proxies):
                            A still job that asks for Prompt+ writes first (status "enhancing", tokens against
                            the 768 limit) and reports the rewrite in result.features; --prompt-plus-fails
                            reports the engine's "could not run" note instead.
+* POST /api/v1/upscale     the gateway's own request planning (mode, scale, input checks); fast4x is answered
+                           with step_progress (tiles of a still, frames of a clip) and a Lanczos-resized PNG
+                           or mp4 at the asked size (the real size limits apply)
 * GET  /outputs/stub/...   the fabricated result: a PNG at the requested WxH for image checkpoints
                            (RGBA with a transparent background when rgba is requested), a short test
                            clip for video checkpoints
@@ -31,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import io
 import json
 import shutil
@@ -50,6 +54,7 @@ from PIL import Image, ImageDraw, ImageFont           # noqa: E402
 
 from app import config                                # noqa: E402
 from app import main as gateway                       # noqa: E402  real request model + catalogue
+from app.engine import exporter                       # noqa: E402  clip probing/decoding (torch-free)
 from app.engine.preview import frame_packet           # noqa: E402  the real 8-byte-header framing
 
 assert "torch" not in sys.modules, "the stub must stay GPU-free"
@@ -267,6 +272,110 @@ async def generate(req: gateway.GenerateRequest):
     recorded.append({"job_id": job_id, **req.model_dump()})
     asyncio.create_task(run_job(job_id, req, entry["kind"] if entry else None))
     return {"job_id": job_id, "status": "queued"}
+
+
+UPSCALE_TILE_CORE = 576          # the real fast upscaler's tile (640) minus its two 32 px margins
+UPSCALE_TILE_S = 0.15
+UPSCALE_FRAME_S = 0.05
+finished: dict[str, dict] = {}
+
+
+def load_upscale_input(req, image_path: str | None) -> Image.Image:
+    """The picture a fast4x request names: inline (base64 or data URL), a stub output, or a file under outputs/."""
+    if req.image_b64:
+        payload = req.image_b64.split(",", 1)[1] if req.image_b64.startswith("data:") else req.image_b64
+        return Image.open(io.BytesIO(base64.b64decode(payload)))
+    source = image_path or ""
+    if source.startswith("/outputs/stub/"):
+        return Image.open(OUT_DIR / source[len("/outputs/stub/"):])
+    if source.startswith("/outputs/"):
+        return Image.open(config.OUTPUTS_ROOT / source[len("/outputs/"):])
+    return Image.open(source)
+
+
+def stub_clip_path(url: str | None) -> str | None:
+    """The stub keeps its clips in its own folder, which the gateway's planning does not look in: give it a path."""
+    if url and url.startswith("/outputs/stub/"):
+        path = (OUT_DIR / url[len("/outputs/stub/"):]).resolve()
+        if OUT_DIR.resolve() in path.parents and path.is_file():
+            return str(path)
+    return None
+
+
+def upscale_clip(source: str, out_path: Path, scale: float) -> tuple[int, int, int, float]:
+    """Resize a stub clip with ffmpeg (Lanczos stands in for the network): ``(width, height, frames, fps)`` of the result."""
+    shape = exporter.probe_video(Path(source))
+    frames = sum(1 for _ in exporter.decode_video_frames(Path(source)))
+    scale = min(scale, 4096 / max(shape["width"], shape["height"]))   # engine/mosr.MAX_VIDEO_EDGE
+    if scale <= 1.0:
+        raise ValueError("the picture is already at the size limit (4096 px on the longest edge)")
+    out_w, out_h = max(2, round(shape["width"] * scale) // 2 * 2), max(2, round(shape["height"] * scale) // 2 * 2)
+    subprocess.run([FFMPEG, "-y", "-loglevel", "error", "-i", source, "-vf", f"scale={out_w}:{out_h}:flags=lanczos",
+                    "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path)], check=True, capture_output=True)
+    return out_w, out_h, frames, shape["fps"] or 12.0
+
+
+async def run_upscale(job_id: str, req, image_path: str | None, clip_path: str | None = None) -> None:
+    """A fast4x job as the worker reports it: tiles (a still) or frames (a clip) counted as steps, then a PNG or an
+    mp4 at the asked size (Lanczos stands in for the network; the size rules, progress and result shape are the real ones)."""
+    try:
+        await asyncio.sleep(0.2 + settings["load_s"])
+        await broadcast({"event": "job_started", "job_id": job_id, "kind": "upscale"})
+        if clip_path is not None:
+            name = f"{job_id}.mp4"
+            out_w, out_h, frames, fps = await asyncio.to_thread(upscale_clip, clip_path, OUT_DIR / name, req.scale or 4.0)
+            for frame in range(1, frames + 1):
+                await asyncio.sleep(UPSCALE_FRAME_S)
+                await emit_progress(job_id, frame, frames, "denoising", "Upscaling", 0, UPSCALE_FRAME_S)
+            result = {"video_url": f"/outputs/stub/{name}", "codec": "h264", "frames": frames, "fps": fps,
+                      "width": out_w, "height": out_h, "mode": "fast4x", "scale": req.scale or 4.0, "family": "fast_4x_upscale"}
+            finished[job_id] = {"result": result}
+            await broadcast({"event": "job_completed", "job_id": job_id, "result": result})
+            return
+        image = await asyncio.to_thread(load_upscale_input, req, image_path)
+        width, height = image.size
+        scale = min(req.scale or 4.0, 8192 / max(width, height))      # engine/mosr.fit_scale
+        if scale <= 1.0:
+            raise ValueError("the picture is already at the size limit (8192 px on the longest edge)")
+        out_w, out_h = max(1, round(width * scale)), max(1, round(height * scale))
+        tiles = -(-width // UPSCALE_TILE_CORE) * -(-height // UPSCALE_TILE_CORE)
+        for tile in range(1, tiles + 1):
+            await asyncio.sleep(UPSCALE_TILE_S)
+            await emit_progress(job_id, tile, tiles, "denoising", "Upscaling", 0, UPSCALE_TILE_S)
+        name = f"{job_id}.png"
+        await asyncio.to_thread(lambda: image.convert("RGBA" if "A" in image.getbands() else "RGB")
+                                .resize((out_w, out_h), Image.LANCZOS).save(OUT_DIR / name, "PNG", compress_level=1))
+        result = {"image_url": f"/outputs/stub/{name}", "video_url": f"/outputs/stub/{name}", "codec": "png", "frames": 1,
+                  "fps": 0.0, "width": out_w, "height": out_h, "mode": "fast4x", "scale": req.scale or 4.0,
+                  "family": "fast_4x_upscale"}
+        finished[job_id] = {"result": result}
+        await broadcast({"event": "job_completed", "job_id": job_id, "result": result})
+    except Exception as exc:                           # a stub failure must still release the lock
+        await broadcast({"event": "job_failed", "job_id": job_id, "error": f"{type(exc).__name__}: {exc}"})
+    finally:
+        active["job"] = None
+
+
+@app.post("/api/v1/upscale")
+async def upscale(req: gateway.UpscaleRequest):
+    """The gateway's own request model and planning (422/404 answers included); fast4x stills and mp4 clips only."""
+    local = stub_clip_path(req.input_url)
+    if local:
+        req = req.model_copy(update={"input_url": local})
+    input_path, image_path = gateway.plan_upscale(req, finished.get(req.job_id) if req.job_id else None)
+    if req.mode != "fast4x" or (input_path is not None and (FFMPEG is None or not input_path.lower().endswith(".mp4"))):
+        raise HTTPException(status_code=501, detail="the stub fabricates fast4x stills and mp4 clips only")
+    if active["job"] is not None:
+        raise HTTPException(status_code=409, detail=f"a job is already running ({active['job']})")
+    job_id = "stub_up_" + uuid.uuid4().hex[:8]
+    active["job"] = job_id
+    shown = req.model_dump()
+    if shown.get("image_b64"):
+        shown["image_b64"] = f"<{len(shown['image_b64'])} chars>"
+    shown["source_job_id"] = shown.pop("job_id")               # the request's own job_id names the job it enlarges
+    recorded.append({"job_id": job_id, "endpoint": "upscale", **shown, "image_path": image_path})
+    asyncio.create_task(run_upscale(job_id, req, image_path, input_path))
+    return {"job_id": job_id, "status": "queued", "mode": req.mode}
 
 
 @app.get("/__stub/requests")

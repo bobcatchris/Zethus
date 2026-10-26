@@ -39,8 +39,11 @@ export interface StudioItem {
   /** What the job had to say about the optional features it was asked for. */
   notes?: string[];
   cameraMotion?: string;
-  /** Item this one was branched from (animate / inpaint / continue). */
+  /** Item this one was branched from (animate / inpaint / continue / upscale). */
   parentId?: string;
+  /** Set on an enlargement of `parentId`: its size is the enlarged picture's (never a shape to render at),
+   *  and Regenerate repeats the enlargement instead of rendering from the prompt. */
+  action?: "upscale";
   status: "idle" | "generating" | "completed" | "error";
   step?: number;
   totalSteps?: number;

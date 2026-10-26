@@ -20,11 +20,12 @@ import { HeroMedia } from "./HeroMedia";
 import { LatentHero } from "./LatentHero";
 import {
   dispatchGenerate,
+  dispatchUpscale,
+  FAST_UPSCALE_EDGE,
+  FAST_UPSCALE_SCALE,
   resolutionForAspect,
-  UPSCALE_LIMIT,
 } from "@/lib/gateway";
 import { counterLabel, type DevelopSample } from "@/lib/develop";
-import { scaleShape } from "@/lib/imageShape";
 import { noticeLabel } from "@/lib/jobFeatures";
 import { useDevelopProgress } from "@/lib/useDevelopProgress";
 import { useFit } from "@/lib/useFit";
@@ -181,37 +182,47 @@ export function Stage({ className }: { className?: string }) {
     [setConditioning]
   );
 
-  /** Upscale: derive a 2x-resolution variation conditioned on this item. */
-  const handleUpscale = useCallback(
-    (item: StudioItem) => {
-      // 2x with the longest side held to the limit, proportions intact
-      const resolution = scaleShape(shapeOfItem(item), 2, UPSCALE_LIMIT);
-      const branch = createBranchFromActive(item.type, "static");
-      if (!branch) return;
-      updateItem(branch.id, {
+  /** Enlarge `source` into the item `itemId` with the fast sharp upscaler (4x for a still, 2x for a clip). The
+   *  picture itself is enlarged, not redrawn, so skin texture and lettering carry over. The item holds the
+   *  source's proportions until the finished job reports its real size. */
+  const runUpscale = useCallback(
+    (itemId: string, source: StudioItem) => {
+      const shape = shapeOfItem(source);
+      updateItem(itemId, {
+        action: "upscale",
         status: "generating",
         step: 0,
-        totalSteps: steps,
-        thumbnailUrl: item.url,
-        ...(item.type === "image"
-          ? { width: resolution.width, height: resolution.height }
-          : {}),
-        ...(item.modelId ? { modelId: item.modelId } : {}),
+        totalSteps: 0,
+        thumbnailUrl: source.type === "image" ? source.url : source.thumbnailUrl || source.url,
+        ...(source.type === "image" ? { width: shape.width, height: shape.height } : {}),
+        ...(source.modelId ? { modelId: source.modelId } : {}),
       });
-      runDispatch(branch.id, {
-        prompt: item.prompt,
-        resolution: `${resolution.width}x${resolution.height}`,
-        seed: branch.seed,
-        imageStartUrl: item.url,
-        ...(item.modelId ? { modelId: item.modelId } : {}),
+      void dispatchUpscale({ sourceUrl: source.url, kind: source.type, itemId }).then((ok) => {
+        if (!ok) useStudioStore.getState().updateItem(itemId, { status: "error" });
       });
     },
-    [createBranchFromActive, updateItem, runDispatch, steps]
+    [updateItem]
   );
 
-  /** Regenerate: identical prompt and configuration under a randomized seed. */
+  /** Upscale: a new branch of this item holds the enlargement. */
+  const handleUpscale = useCallback(
+    (item: StudioItem) => {
+      if (!item.url) return;
+      const branch = createBranchFromActive(item.type);
+      if (branch) runUpscale(branch.id, item);
+    },
+    [createBranchFromActive, runUpscale]
+  );
+
+  /** Regenerate: identical prompt and configuration under a randomized seed. An enlargement has no prompt
+   *  to render from (and a size no model renders at): it repeats the upscale of its source instead. */
   const handleRegenerate = useCallback(
     (item: StudioItem) => {
+      if (item.action === "upscale") {
+        const source = useStudioStore.getState().items.find((i) => i.id === item.parentId);
+        if (source?.url) runUpscale(item.id, source);
+        return;
+      }
       const seed = randomSeed();
       updateItem(item.id, {
         status: "generating",
@@ -234,7 +245,7 @@ export function Stage({ className }: { className?: string }) {
         ...(item.rgba ? { rgba: true } : {}),
       });
     },
-    [updateItem, runDispatch, steps]
+    [updateItem, runDispatch, runUpscale, steps]
   );
 
   // Clipboard paste ingestion (Ctrl+V) — appends image items to the session.
@@ -363,18 +374,29 @@ export function Stage({ className }: { className?: string }) {
 
   const hasMedia = !!activeItem?.url;
   const canAnimate = activeItem?.type === "image" && hasMedia;
+  // A result already at the upscaler's largest size cannot grow (an import's real size is unknown, so it is let through).
+  const atUpscaleLimit =
+    !!activeItem && !!media && Math.max(media.width, media.height) >= FAST_UPSCALE_EDGE[activeItem.type];
+  const canUpscale = hasMedia && !atUpscaleLimit;
+  // An enlargement is repeated from the shot it came from; without that shot there is nothing to repeat.
+  const isUpscale = activeItem?.action === "upscale";
+  const upscaleSource = useStudioStore((s) =>
+    activeItem?.action === "upscale" ? s.items.find((i) => i.id === activeItem.parentId) : undefined
+  );
   // The bar keeps its place while a render runs (hidden, not removed), so the media box
   // never resizes when the result lands.
   const showBar = !!activeItem;
-  const modeLabel = activeItem
-    ? activeItem.type === "image"
-      ? "Still"
-      : activeItem.cameraMotion
-        ? CAMERA_MOTION_LABELS[
-            activeItem.cameraMotion as keyof typeof CAMERA_MOTION_LABELS
-          ]
-        : "Clip"
-    : null;
+  const modeLabel = !activeItem
+    ? null
+    : activeItem.action === "upscale"
+      ? "Upscaled"
+      : activeItem.type === "image"
+        ? "Still"
+        : activeItem.cameraMotion
+          ? CAMERA_MOTION_LABELS[
+              activeItem.cameraMotion as keyof typeof CAMERA_MOTION_LABELS
+            ]
+          : "Clip";
   const notice = activeItem
     ? noticeLabel(!!activeItem.promptEnhancer, activeItem.promptUsed, activeItem.notes)
     : null;
@@ -432,9 +454,11 @@ export function Stage({ className }: { className?: string }) {
         <div className="stage-frame">
           <div className="failed">
             <AlertTriangle className="size-5 text-telemetry-crimson" />
-            <strong>Render failed</strong>
+            <strong>{isUpscale ? "Upscale failed" : "Render failed"}</strong>
             <p className="text-xs">
-              The engine rejected this shot. Adjust the prompt and regenerate.
+              {isUpscale
+                ? "The engine could not enlarge this shot. It may already be as large as the upscaler goes. Regenerate repeats the upscale."
+                : "The engine rejected this shot. Adjust the prompt and regenerate."}
             </p>
           </div>
         </div>
@@ -531,8 +555,14 @@ export function Stage({ className }: { className?: string }) {
             <button
               type="button"
               onClick={() => handleUpscale(activeItem)}
-              disabled={!hasMedia}
-              title={hasMedia ? "Upscale 2x at higher resolution" : "Complete a render first"}
+              disabled={!canUpscale}
+              title={
+                !hasMedia
+                  ? "Complete a render first"
+                  : atUpscaleLimit
+                    ? "Already at the largest size the upscaler makes"
+                    : `Upscale ${FAST_UPSCALE_SCALE[activeItem.type]}x, sharp and fast: the picture is enlarged, not redrawn`
+              }
               className="act"
             >
               <Wand2 className="size-4" />
@@ -541,7 +571,14 @@ export function Stage({ className }: { className?: string }) {
             <button
               type="button"
               onClick={() => handleRegenerate(activeItem)}
-              title="Regenerate this shot with the current prompt"
+              disabled={isUpscale && !upscaleSource?.url}
+              title={
+                isUpscale
+                  ? upscaleSource?.url
+                    ? "Repeat the upscale of the shot it came from"
+                    : "The shot this was enlarged from is gone"
+                  : "Regenerate this shot with the current prompt"
+              }
               className="act"
             >
               <RefreshCw className="size-4" />

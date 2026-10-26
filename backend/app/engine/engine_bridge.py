@@ -856,18 +856,24 @@ def snap_frames(family: str, requested: int | None) -> int:
     return max(minimum, offset + coef * steps)
 
 
-def _load_image_bytes(image_b64: str | None, image_path: str | None):
-    """Decode an optional conditioning image into a PIL image (RGB)."""
+def _load_image_bytes(image_b64: str | None, image_path: str | None, keep_alpha: bool = False):
+    """Decode an optional conditioning image into a PIL image (RGB; RGBA when ``keep_alpha`` and the
+    picture has transparency). ``image_b64`` is plain base64 or a ``data:...;base64,`` URL, which is
+    what the browser produces for a dropped file."""
     from PIL import Image
+    image = None
     if image_b64:
-        raw = base64.b64decode(image_b64)
-        return Image.open(io.BytesIO(raw)).convert("RGB")
-    if image_path:
+        payload = image_b64.split(",", 1)[1] if image_b64.startswith("data:") else image_b64
+        image = Image.open(io.BytesIO(base64.b64decode(payload)))
+    elif image_path:
         source = image_path
         if source.startswith("/outputs/"):
             source = str(config.OUTPUTS_ROOT / source[len("/outputs/"):])
-        return Image.open(source).convert("RGB")
-    return None
+        image = Image.open(source)
+    if image is None:
+        return None
+    transparent = image.mode in ("RGBA", "LA") or (image.mode == "P" and "transparency" in image.info)
+    return image.convert("RGBA" if keep_alpha and transparent else "RGB")
 
 
 def _image_tensor(image, width: int, height: int, frame: bool):
@@ -1374,16 +1380,112 @@ def _load_wan_upscale_vae(load_note) -> dict:
     return handle
 
 
+def _load_mosr(load_note) -> dict:
+    """The fast 4x upscaler: a 17 MB network, loaded through the engine's one memory profile."""
+    from . import mosr
+    load_note("upscaler: fast 4x network")
+    try:
+        path = _ck(mosr.WEIGHTS_FILE)
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(f"{exc}. Fetch it once with tools/ops/fetch_mosr.py") from None
+    model = mosr.load_weights(mosr.build_network(), path)
+    handle = {"pipe": {"mosr": model}, "device": "cuda"}
+    handle["offloadobj"] = _profile_pipe(handle["pipe"])
+    _UPSCALE_CACHE["handle"] = handle
+    return handle
+
+
+MOSR_CLIP_INPUT_BYTES = 2 << 30         # decoded input frames of a clip are held in memory: 2 GiB of RGB at most
+
+
+def _upscale_fast(job: dict, cancel_flag, emit, vram_sample, decode_frames) -> dict:
+    """Fast 4x upscale of a still or of every frame of a clip, resampled to the requested ``scale``.
+
+    A still comes back as one frame with ``fps`` 0.0 (the exporter writes a PNG and keeps transparency:
+    the colour planes are upscaled by the network, the alpha plane by Lanczos). A clip comes back as a
+    generator, so the exporter encodes it frame by frame and a long result is never held in memory."""
+    import numpy as np
+    from . import exporter, mosr
+    job_id = job["job_id"]
+
+    def note(message: str) -> None:
+        emit({"event": "model_load", "job_id": job_id, "phase": message})
+
+    def stop_if_cancelled() -> None:
+        if cancel_flag is not None and cancel_flag.is_set():
+            raise GenerationCancelled()
+
+    scale = float(job.get("scale") or mosr.SCALE)
+    image = _load_image_bytes(job.get("image_b64"), job.get("image_path"), keep_alpha=True)
+    if image is not None:
+        rgba = np.asarray(image)
+        alpha = rgba[..., 3] if rgba.shape[2] == 4 and int(rgba[..., 3].min()) < 255 else None
+        sources, fps, limit = [(np.ascontiguousarray(rgba[..., :3]), alpha)], 0.0, mosr.MAX_OUTPUT_EDGE
+    else:
+        sources = [(frame, None) for frame in decode_frames()]
+        if not sources:
+            raise ValueError("no input frames to upscale")
+        if sum(frame.nbytes for frame, _ in sources) > MOSR_CLIP_INPUT_BYTES:
+            raise ValueError("the clip is too long for the fast upscaler at this size: trim it first")
+        fps, limit = float(job.get("fps") or 24.0), mosr.MAX_VIDEO_EDGE
+    height, width = sources[0][0].shape[:2]
+    out_width, out_height = mosr.fit_scale(width, height, scale, limit)    # also refuses a picture already at the limit
+
+    handle = _UPSCALE_CACHE.get("handle")
+    if handle is None or "mosr" not in handle.get("pipe", {}):
+        _release_upscale_cache()
+        handle = _load_mosr(note)
+    model, device = handle["pipe"]["mosr"], handle.get("device", "cuda")
+    dtype = next(model.parameters()).dtype
+
+    still = image is not None
+    total = mosr.tile_count(width, height) if still else len(sources)     # progress: tiles of a still, frames of a clip
+    started = time.perf_counter()
+    frames_done = 0
+
+    def tell(step: int) -> None:
+        try:
+            used_mb, shared_mb = vram_sample()
+        except Exception:
+            used_mb, shared_mb = 0.0, 0.0
+        per_step = (time.perf_counter() - started) / step
+        emit({"event": "step_progress", "job_id": job_id, "step": step, "total_steps": total,
+              "step_time_s": round(per_step, 3), "eta_seconds": round(per_step * (total - step), 2),
+              "vram_dedicated_mb": round(used_mb, 1), "vram_shared_mb": round(shared_mb, 3)})
+
+    def on_tile(done: int, tiles: int) -> None:
+        nonlocal frames_done
+        if still:
+            tell(done)
+        elif done == tiles:
+            frames_done += 1
+            tell(frames_done)
+
+    def one(rgb, plane):
+        big = mosr.upscale_array(model, rgb, device=device, dtype=dtype, check=stop_if_cancelled, progress=on_tile)
+        big = exporter.resize_frame(big, out_width, out_height)
+        if plane is not None:
+            big = np.dstack([big, exporter.resize_frame(plane, out_width, out_height)])
+        return big
+
+    frames = [one(*sources[0])] if still else (one(*source) for source in sources)
+    return {"frames": frames, "fps": fps, "audio": None, "audio_sample_rate": None,
+            "family": "fast_4x_upscale", "width": out_width, "height": out_height, "scale": scale, "note": mosr.credit(scale)}
+
+
 def _snap_to_ltx_frames(count: int) -> int:
     """The LTX VAE encodes 1 + 8k frames; trim the tail of longer inputs."""
     return max(1, (count - 1) // 8 * 8 + 1)
 
 
 def upscale(job: dict, cancel_flag, emit, vram_sample, decode_frames) -> dict:
-    """Spatial x2 (LTX latent upsampler), temporal x2 (LTX temporal upsampler) or
-    image x2 (Wan VAE upscale2x image-only). Returns the same descriptor as
-    :func:`generate`; ``decode_frames`` supplies the input video's frames."""
+    """Spatial x2 (LTX latent upsampler), temporal x2 (LTX temporal upsampler), image x2 (Wan VAE
+    upscale2x image-only) or fast x4 (``fast4x``: a still or a clip through the fast super-resolution
+    network). Returns the same descriptor as :func:`generate`; ``decode_frames`` supplies the input
+    video's frames."""
     prepare_environment()
+    if job.get("mode") == "fast4x":
+        return _upscale_fast(job, cancel_flag, emit, vram_sample, decode_frames)
     import numpy as np
     import torch
     from models.ltx2.ltx_core.model.upsampler.model import upsample_video

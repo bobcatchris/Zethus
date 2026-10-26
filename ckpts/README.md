@@ -71,7 +71,43 @@ ckpts/
     pose/
     mask/
     rembg/
+  upscalers/
+    4xNomos2_hq_mosr.safetensors        # the fast 4x upscaler (17 MB); fetched by tools/ops/fetch_mosr.py
 ```
+
+## Fast upscaler weights (`upscalers/4xNomos2_hq_mosr.safetensors`)
+
+The Stage's **Upscale** action (`POST /api/v1/upscale`, mode `fast4x`) enlarges a still 4x and a clip 2x with
+a 17 MB super-resolution network instead of rendering the picture again: skin texture and lettering are kept,
+not redrawn. Fetch the file once (the script checks the download against a pinned SHA-256 and the tensors
+against the network's layout):
+
+```powershell
+python tools/ops/fetch_mosr.py
+```
+
+| | |
+| --- | --- |
+| Weights | `4xNomos2_hq_mosr` by Philip Hofmann (Phhofm), trained on the Nomos2 dataset |
+| Weights licence | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) - attribution required |
+| Architecture | MoSR by umzi2, built on the neosr framework - Apache-2.0 (the network is re-implemented in `backend/app/engine/mosr.py`) |
+| Source | `https://github.com/Phhofm/models/releases/tag/4xNomos2_hq_mosr` |
+| Changes made | the container was converted from `.pth` to `.safetensors`; the tensors are the author's, unchanged (`tools/ops/fetch_mosr.py` records the licence, source and source hash in the file header) |
+
+Every file the action writes carries the credit line: `Upscaled 4x with 4xNomos2_hq_mosr by Philip Hofmann
+(CC BY 4.0)` (PNG `Comment` text chunk, MP4 `comment` tag).
+
+What to expect (measured, see `outputs/receipts/mosr/`):
+
+- Type and cut-out edges gain the most: lettering at 14 px and taller in the source comes back clean, and
+  sharper than a bicubic or Lanczos enlargement. Lettering under about 10 px in the source is not recoverable;
+  the network invents plausible but wrong glyphs there.
+- Photographic content comes back sharper with more fine texture than the generated source, and scores lower
+  than a bicubic enlargement on pixel-fidelity metrics (PSNR/SSIM): it adds detail rather than reproducing the
+  soft source. Near-white and near-black areas are pushed toward pure white and black.
+- Results are held to 8192 px (stills) / 4096 px (clips) on the longest edge; a smaller factor is the 4x
+  result reduced with Lanczos. Transparency is kept: the colour planes are enlarged by the network, the alpha
+  plane by Lanczos.
 
 ## Presets
 Model generation presets are stored as JSON files under `backend/app/presets/`.

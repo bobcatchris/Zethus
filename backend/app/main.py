@@ -45,7 +45,7 @@ if _BACKEND_ROOT not in sys.path:
 
 # checkpoints that are auxiliary assets rather than generative models
 _AUX_MARKERS = ("vae", "wav2vec", "upscale", "align", "clip", "tokenizer", "embeddings", "depth", "det_",
-                "_sr4x")                      # 4x super-resolution checkpoints are post-processors, not render targets
+                "_sr4x", "mosr")              # 4x super-resolution checkpoints are post-processors, not render targets
 
 _QUANT_PATTERNS = (
     ("NVFP4-HQ", ("nvfp4",)),
@@ -144,13 +144,16 @@ class GenerateRequest(BaseModel):
 
 
 class UpscaleRequest(BaseModel):
-    mode: str = Field("spatial", description="spatial (LTX latent 2x) | temporal (LTX temporal 2x) | image2x (Wan VAE)")
-    job_id: str | None = Field(None, description="use this job's output video as the input")
-    input_url: str | None = Field(None, description="input video /outputs/... URL (or an absolute path)")
-    image_b64: str | None = None
-    image_path: str | None = None
-    fps: float | None = 24.0   # output fps for the re-encoded video
+    mode: str = Field("spatial", description="spatial (LTX latent 2x) | temporal (LTX temporal 2x) | image2x (Wan VAE) | "
+                                             "fast4x (fast sharp 4x for a still or a clip)")
+    job_id: str | None = Field(None, description="use this job's output (video, or a still for fast4x) as the input")
+    input_url: str | None = Field(None, description="input /outputs/... URL (or an absolute path): a video, or a picture for fast4x")
+    image_b64: str | None = Field(None, description="fast4x / image2x: the picture, base64 or a data URL")
+    image_path: str | None = Field(None, description="fast4x / image2x: the picture as a path or /outputs/... URL")
+    fps: float | None = Field(None, description="output fps of a re-encoded video (default: 24, or the clip's own for fast4x)")
     format: str = "h264"
+    scale: float | None = Field(None, description="fast4x only: result size as a multiple of the input, above 1 and at most 4 "
+                                                  "(default 4). The result is held to the size limit on its longest edge.")
 
 
 class CancelRequest(BaseModel):
@@ -372,33 +375,45 @@ async def generate(req: GenerateRequest):
     return {"job_id": job_id, "status": "queued"}
 
 
-@app.post("/api/v1/upscale")
-async def upscale(req: UpscaleRequest):
-    """Spatial/temporal video upscaling (LTX latent upsamplers) or image 2x (Wan VAE).
-    Dispatches through the same one-job-at-a-time engine worker as generate."""
-    from .engine import engine_bridge
-    if req.mode not in ("spatial", "temporal", "image2x"):
-        raise HTTPException(status_code=422, detail="mode must be spatial, temporal or image2x")
+def plan_upscale(req: UpscaleRequest, finished_job: dict | None = None) -> tuple[str | None, str | None]:
+    """Check an upscale request and resolve what it works on: ``(input_path, image_path)``.
+
+    ``input_path`` is a video file for the clip modes, ``image_path`` the picture of a still (a request
+    that carries ``image_b64`` has neither). ``finished_job`` is the telemetry record of ``req.job_id``.
+    Raises the HTTP error the endpoint answers with; no worker is involved, so it runs anywhere."""
+    import pathlib
+    if req.mode not in ("spatial", "temporal", "image2x", "fast4x"):
+        raise HTTPException(status_code=422, detail="mode must be spatial, temporal, image2x or fast4x")
     if req.mode == "image2x" and not (req.image_b64 or req.image_path):
         raise HTTPException(status_code=422, detail="image2x requires image_b64 or image_path")
-    input_path = None
-    if req.mode != "image2x":
-        if req.job_id:
-            record = state.hub.job_status.get(req.job_id)
-            url = (record or {}).get("result", {}) or {}
-            input_path = url.get("video_url") or url.get("output_file")
-            if not input_path:
-                raise HTTPException(status_code=404, detail=f"job {req.job_id} has no output video yet")
-        elif req.input_url:
-            input_path = req.input_url
-        else:
-            raise HTTPException(status_code=422, detail="spatial/temporal upscale requires job_id or input_url")
-        resolved = input_path if not input_path.startswith("/outputs/") else \
-            str(config.OUTPUTS_ROOT / input_path[len("/outputs/"):])
-        import pathlib
-        if not pathlib.Path(resolved).is_file():
-            raise HTTPException(status_code=404, detail=f"input video not found: {input_path}")
-        input_path = resolved
+    if req.mode == "fast4x" and req.scale is not None and not 1.0 < req.scale <= config.FAST_UPSCALE_MAX_SCALE:
+        raise HTTPException(status_code=422, detail=f"scale must be above 1 and at most {config.FAST_UPSCALE_MAX_SCALE:g}")
+    if req.mode == "image2x" or (req.mode == "fast4x" and (req.image_b64 or req.image_path)):
+        return None, req.image_path                             # a still travels in the request itself
+    if req.job_id:
+        result = (finished_job or {}).get("result", {}) or {}
+        named = result.get("video_url") or result.get("output_file")
+        if not named:
+            raise HTTPException(status_code=404, detail=f"job {req.job_id} has no output yet")
+    elif req.input_url:
+        named = req.input_url
+    else:
+        raise HTTPException(status_code=422, detail=(
+            "fast4x requires image_b64, image_path, job_id or input_url" if req.mode == "fast4x"
+            else "spatial/temporal upscale requires job_id or input_url"))
+    resolved = named if not named.startswith("/outputs/") else str(config.OUTPUTS_ROOT / named[len("/outputs/"):])
+    if not pathlib.Path(resolved).is_file():
+        raise HTTPException(status_code=404, detail=f"input not found: {named}")
+    if req.mode == "fast4x" and pathlib.Path(resolved).suffix.lower() in config.PICTURE_SUFFIXES:
+        return None, resolved                                   # the named file is a picture: a still
+    return resolved, None
+
+
+@app.post("/api/v1/upscale")
+async def upscale(req: UpscaleRequest):
+    """Spatial/temporal video upscaling (LTX latent upsamplers), image 2x (Wan VAE) or the fast sharp 4x
+    (``fast4x``) of a still or a clip. Dispatches through the same one-job-at-a-time engine worker as generate."""
+    input_path, image_path = plan_upscale(req, state.hub.job_status.get(req.job_id) if req.job_id else None)
     if not await state.ensure_worker():
         raise HTTPException(status_code=503, detail="engine worker unavailable")
     if state.active_job_id is not None:
@@ -408,7 +423,7 @@ async def upscale(req: UpscaleRequest):
     state.active_job_id = job_id
     state.cmd_q.put({"cmd": "upscale", "kind": "upscale", "sent_at": time.perf_counter(), "job_id": job_id,
                      "mode": req.mode, "input_path": input_path, "image_b64": req.image_b64,
-                     "image_path": req.image_path, "fps": req.fps, "format": req.format})
+                     "image_path": image_path, "fps": req.fps, "format": req.format, "scale": req.scale})
     return {"job_id": job_id, "status": "queued", "mode": req.mode}
 
 

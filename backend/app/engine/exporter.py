@@ -32,6 +32,12 @@ _FFMPEG_CANDIDATES = (
 )
 
 
+# PNG level for results that are tens of megapixels (the 4x upscaler). Measured on an 8192 x 8192 result:
+# level 1 = 163 MB in 2.4 s, level 3 = 116 MB in 3.7 s, level 6 (the library default) = 116 MB in 4.4 s,
+# level 9 = 114 MB in 16.4 s. Level 3 keeps almost all of the size win of the default at 84 % of its time.
+QUICK_PNG_LEVEL = 3
+
+
 def find_ffmpeg() -> str:
     override = os.environ.get("ZETHUS_FFMPEG")
     if override and Path(override).is_file():
@@ -60,20 +66,25 @@ def output_name(job_id: str, suffix: str) -> str:
     return f"{stamp}_{safe_job}.{suffix}"
 
 
-def _video_args(codec: str, fps: float, width: int, height: int, out_path: Path) -> list[str]:
+def _video_args(codec: str, fps: float, width: int, height: int, out_path: Path, comment: str | None = None) -> list[str]:
     common = ["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}",
               "-r", f"{fps:g}", "-i", "-"]
+    tag = ["-metadata", f"comment={comment}"] if comment else []
     if codec == "prores":
         if out_path.suffix.lower() != ".mov":
             out_path = out_path.with_suffix(".mov")
-        return common + ["-c:v", "prores_ks", "-profile:v", "2", "-pix_fmt", "yuv422p10le",
-                         "-y", str(out_path)]
+        return common + ["-c:v", "prores_ks", "-profile:v", "2", "-pix_fmt", "yuv422p10le"] + tag + \
+            ["-y", str(out_path)]
     return common + ["-c:v", "libx264", "-preset", "medium", "-crf", "18",
-                     "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-y", str(out_path)]
+                     "-pix_fmt", "yuv420p", "-movflags", "+faststart"] + tag + ["-y", str(out_path)]
 
 
-def encode_video(frames, out_path: Path, fps: float, codec: str = "h264") -> dict:
+def encode_video(frames, out_path: Path, fps: float, codec: str = "h264", comment: str | None = None) -> dict:
     """Encode an iterable of (H, W, 3) uint8 frames into a video file.
+
+    The frames are consumed one at a time, so a generator keeps only one frame in memory. If the
+    source raises part-way (a cancelled job), the encoder is stopped and no half-written file is left.
+    ``comment`` is stored in the container's comment tag.
 
     Returns ``{"file", "bytes", "frames", "width", "height", "fps", "codec"}``.
     """
@@ -85,7 +96,7 @@ def encode_video(frames, out_path: Path, fps: float, codec: str = "h264") -> dic
         raise ValueError("no frames to encode")
     height, width = first.shape[:2]
     args = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin"] + \
-        _video_args(codec, fps, width, height, out_path)
+        _video_args(codec, fps, width, height, out_path, comment)
     proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     count = 0
     try:
@@ -99,6 +110,11 @@ def encode_video(frames, out_path: Path, fps: float, codec: str = "h264") -> dic
         proc.stdin.close()
     except BrokenPipeError:
         pass
+    except BaseException:
+        proc.kill()
+        proc.wait(timeout=30)
+        (out_path.with_suffix(".mov") if codec == "prores" else out_path).unlink(missing_ok=True)
+        raise
     stderr = proc.stderr.read().decode("utf-8", "replace") if proc.stderr else ""
     code = proc.wait(timeout=120)
     if code != 0:
@@ -107,13 +123,33 @@ def encode_video(frames, out_path: Path, fps: float, codec: str = "h264") -> dic
             "width": width, "height": height, "fps": float(fps), "codec": codec}
 
 
-def encode_still(frame, out_path: Path) -> dict:
-    """Write a single uint8 frame as PNG: (H, W, 3) RGB, or (H, W, 4) RGBA with its alpha channel kept."""
-    from PIL import Image
+def encode_still(frame, out_path: Path, *, compress_level: int | None = None, text: dict | None = None) -> dict:
+    """Write a single uint8 frame as PNG: (H, W, 3) RGB, or (H, W, 4) RGBA with its alpha channel kept.
+
+    ``compress_level`` (zlib 0-9, the library default when None) trades file size for write time: a 4x
+    upscale is tens of megapixels, where the default level costs seconds. ``text`` becomes PNG text
+    chunks (provenance and credits)."""
+    from PIL import Image, PngImagePlugin
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    Image.fromarray(frame).save(out_path, format="PNG")
+    options: dict = {}
+    if compress_level is not None:
+        options["compress_level"] = int(compress_level)
+    if text:
+        chunks = PngImagePlugin.PngInfo()
+        for key, value in text.items():
+            chunks.add_text(key, value)
+        options["pnginfo"] = chunks
+    Image.fromarray(frame).save(out_path, format="PNG", **options)
     return {"file": str(out_path), "bytes": out_path.stat().st_size, "frames": 1,
             "width": frame.shape[1], "height": frame.shape[0], "fps": 0.0, "codec": "png"}
+
+
+def resize_frame(frame, width: int, height: int):
+    """Resample an (H, W, 3|4) uint8 frame to ``width`` x ``height`` with Lanczos (sharp when reducing)."""
+    from PIL import Image
+    if frame.shape[1] == width and frame.shape[0] == height:
+        return frame
+    return np.asarray(Image.fromarray(frame).resize((width, height), Image.LANCZOS))
 
 
 def write_wav(audio: np.ndarray, sample_rate: int, out_path: Path) -> None:
@@ -153,15 +189,22 @@ def mux_audio(video_path: Path, wav_path: Path, out_path: Path) -> Path:
     return out_path
 
 
-def decode_video_frames(path: Path, max_frames: int | None = None):
-    """Yield (H, W, 3) uint8 frames of an existing video file via ffmpeg rawvideo pipe."""
-    ffmpeg = find_ffmpeg()
-    probe = subprocess.run([ffmpeg, "-hide_banner", "-i", str(path)], capture_output=True, text=True)
+def probe_video(path: Path) -> dict:
+    """``{"width", "height", "fps"}`` of an existing video file (fps is None when the container does not say)."""
     import re
+    probe = subprocess.run([find_ffmpeg(), "-hide_banner", "-i", str(path)], capture_output=True, text=True)
     match = re.search(r"Video: .*?, (\d+)x(\d+)", probe.stderr)
     if not match:
         raise RuntimeError(f"cannot probe video {path}")
-    height, width = int(match.group(2)), int(match.group(1))
+    rate = re.search(r"([\d.]+) fps", probe.stderr)
+    return {"width": int(match.group(1)), "height": int(match.group(2)), "fps": float(rate.group(1)) if rate else None}
+
+
+def decode_video_frames(path: Path, max_frames: int | None = None):
+    """Yield (H, W, 3) uint8 frames of an existing video file via ffmpeg rawvideo pipe."""
+    ffmpeg = find_ffmpeg()
+    shape = probe_video(path)
+    height, width = shape["height"], shape["width"]
     args = [ffmpeg, "-hide_banner", "-loglevel", "error", "-i", str(path),
             "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
     proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -179,15 +222,23 @@ def decode_video_frames(path: Path, max_frames: int | None = None):
         proc.wait(timeout=30)
 
 
-def finalize(job_id: str, frames, fps: float, codec: str, audio=None, sample_rate=None) -> dict:
+def finalize(job_id: str, frames, fps: float, codec: str, audio=None, sample_rate=None, *,
+            png_level: int | None = None, note: str | None = None) -> dict:
     """Full artifact path: name the file, encode, mux audio, return the output descriptor.
-    ``fps <= 0`` marks a still-image result (written as PNG whatever the requested codec)."""
-    frames = list(frames)
+    ``fps <= 0`` marks a still-image result (written as PNG whatever the requested codec).
+
+    ``frames`` may be a generator: a clip is encoded frame by frame without being held in memory.
+    ``png_level`` is the PNG compression level of a still; ``note`` is credit/provenance text stored in
+    the file (PNG text chunk, video comment tag)."""
     if fps and float(fps) > 0.0:
         name = output_name(job_id, "mov" if codec == "prores" else "mp4")
-        info = encode_video(frames, config.OUTPUTS_DIR / name, float(fps), codec)
+        info = encode_video(frames, config.OUTPUTS_DIR / name, float(fps), codec, comment=note)
     else:
-        info = encode_still(frames[0], config.OUTPUTS_DIR / output_name(job_id, "png"))
+        first = next(iter(frames), None)
+        if first is None:
+            raise ValueError("no frames to encode")
+        info = encode_still(first, config.OUTPUTS_DIR / output_name(job_id, "png"), compress_level=png_level,
+                            text={"Software": "Zethus", "Comment": note} if note else None)
     if audio is not None and len(audio):
         wav = config.OUTPUTS_DIR / (Path(info["file"]).stem + ".wav")
         write_wav(audio, sample_rate or 48000, wav)

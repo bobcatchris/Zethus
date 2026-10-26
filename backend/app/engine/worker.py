@@ -462,23 +462,31 @@ class EngineWorker:
         from . import exporter
         job_id = job["job_id"]
         mode = job.get("mode", "spatial")
-        if mode not in ("spatial", "temporal", "image2x"):
+        if mode not in ("spatial", "temporal", "image2x", "fast4x"):
             raise ValueError(f"unknown upscale mode {mode!r}")
         input_path = job.get("input_path")
         def decode_frames():
             return exporter.decode_video_frames(_resolve_outputs_path(input_path))
-        gen = engine_bridge.upscale({"job_id": job_id, "mode": mode, "fps": job.get("fps"),
+        fps = job.get("fps")
+        if mode == "fast4x" and not fps and input_path:
+            fps = exporter.probe_video(_resolve_outputs_path(input_path))["fps"]      # a clip keeps its own frame rate
+        gen = engine_bridge.upscale({"job_id": job_id, "mode": mode, "fps": fps,
+                                     "scale": job.get("scale"),
                                      "image_b64": job.get("image_b64"),
                                      "image_path": job.get("image_path")},
                                     flag, self.emit, self._vram_sample, decode_frames)
         codec = job.get("format") if job.get("format") in ("h264", "prores") else "h264"
-        info = exporter.finalize(job_id, gen["frames"], gen["fps"], codec)
+        # a fast-x4 still is tens of megapixels, so it is written at the quick PNG level (see exporter for the
+        # measured size/time trade); the note carries the credit of the weights that did the work
+        info = exporter.finalize(job_id, gen["frames"], gen["fps"], codec,
+                                 png_level=exporter.QUICK_PNG_LEVEL if mode == "fast4x" else None,
+                                 note=gen.get("note"))
         return {"family": gen["family"], "mode": mode, "frames": info["frames"], "fps": gen["fps"],
                 "width": info["width"], "height": info["height"], "codec": info["codec"],
                 "duration_s": info["duration_s"], "input": input_path or job.get("image_path"),
                 "output_file": info["file"], "video_url": info["url"],
                 "image_url": info["url"] if info["codec"] == "png" else None,
-                "file_size_bytes": info["bytes"]}
+                "file_size_bytes": info["bytes"], "scale": gen.get("scale"), "credit": gen.get("note")}
 
     def _benchmark_gemm(self, flag: threading.Event) -> dict:
         """Milestone-1 acceptance (PRD 5.1): dense BF16 GEMM throughput of a steady-state diffusion

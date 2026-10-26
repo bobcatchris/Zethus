@@ -68,6 +68,12 @@ VRAM_SHARED_RUNTIME_ALLOWANCE_MB = float(os.environ.get("ZETHUS_SHARED_ALLOWANCE
 # engine_bridge._profile_pipe; tools/ops/ci_check.py fails the build if anything else tunes the profile.
 MEMORY_PROFILE = 4
 
+# --- Fast upscaler (POST /api/v1/upscale, mode "fast4x") -------------------------------------------
+# The network is fixed at 4x (engine/mosr.SCALE); a request may ask for less. Kept here so the gateway,
+# which never imports torch, can refuse a bad request before a job exists.
+FAST_UPSCALE_MAX_SCALE = 4.0
+PICTURE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")      # files fast4x treats as a still rather than a clip
+
 # --- IPC / process guarding (PRD 5.2 / 5.3) -------------------------------------------------------
 HARDWARE_LOCK_NAME = os.environ.get("ZETHUS_HWLOCK_NAME", "ZethusHardwareLock")
 CANCEL_FLAG_SUFFIX = ".cancel"          # cancel flag file appended to a job's event dir
