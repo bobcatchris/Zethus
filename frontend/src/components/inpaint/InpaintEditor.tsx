@@ -473,7 +473,10 @@ function MaskEditorPanel({
       }
     };
     const onKeyUp = (event: KeyboardEvent) => {
-      if (event.code === "Space") setSpace(false);
+      if (event.code !== "Space") return;
+      // a focused button must not take the release of the pan key as a click
+      if (!isTyping(event.target)) event.preventDefault();
+      setSpace(false);
     };
     const onBlur = () => setSpace(false);
     window.addEventListener("keydown", onKeyDown);
