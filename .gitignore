@@ -77,6 +77,13 @@ Desktop.ini
 #     nothing lands on C:, mirroring S:/game) ------------------------------------
 Temp/
 
+# --- Optional desktop window (src-tauri/, docs/DESKTOP.md): the built exe and generated schemas
+desktop/
+src-tauri/target/
+src-tauri/gen/
+# the exe is an application, so its lock file is kept (pins the exact crates a build uses); *.lock above hides it
+!src-tauri/Cargo.lock
+
 # --- Graphify code/docs knowledge graph (see docs/GRAPHIFY.md for refresh) -----
 graphify-out/
 graph-vault/

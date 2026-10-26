@@ -1,0 +1,40 @@
+# Zethus Studio desktop window (Z-015). Optional: nothing in the browser workflow depends on this folder.
+#
+# Build:  powershell -File tools\ops\build_desktop.ps1      (see docs/DESKTOP.md)
+# It is its own workspace on purpose, so cargo never looks above this folder, and every build artifact is
+# sent to S:\Zethus\Temp by the build script (CARGO_TARGET_DIR / CARGO_HOME), never to the system drive.
+
+[package]
+name = "zethus-studio"
+version = "0.1.0"
+description = "Zethus Studio: the studio in its own window, starting and stopping the local engine"
+edition = "2021"
+rust-version = "1.77"
+publish = false
+
+[[bin]]
+name = "zethus-studio"
+path = "src/main.rs"
+
+[features]
+# Set by the build script for a release exe: the window then opens its bundled start page instead of the
+# dev server address. `cargo run` without it opens the dev server (npm run dev) in the window.
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-dialog = "2"
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]

@@ -477,3 +477,22 @@ async def ws_live(ws: WebSocket):
     finally:
         pump_forward.cancel()
         state.hub.disconnect(ws)
+
+
+class StudioFiles(StaticFiles):
+    """The built studio. A rebuild renames every hashed file, so the entry page is always revalidated (a
+    stale copy would point at files that no longer exist) while the hashed assets never change."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        if response.status_code in (200, 304):
+            response.headers["Cache-Control"] = ("public, max-age=31536000, immutable"
+                                                 if path.replace("\\", "/").startswith("assets/") else "no-cache")
+        return response
+
+
+# The studio itself on the API's own port (the desktop window opens it; see src-tauri/). Registered last, so
+# every API route, /outputs and the live socket above keep precedence. Off unless ZETHUS_SERVE_STUDIO=1:
+# the browser workflow (dev server + proxy) is unchanged.
+if config.SERVE_STUDIO and (config.STUDIO_DIST / "index.html").is_file():
+    app.mount("/", StudioFiles(directory=str(config.STUDIO_DIST), html=True), name="studio")

@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Zethus Studio</title>
+    <!-- The window's start page. It is bundled into the exe and shown while the engine is found or started;
+         the window then moves on to the studio. It needs nothing from the network and no script access to the
+         app: the exe pushes the current line into window.zethusStatus / window.zethusFail. -->
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0a0b0e;
+        --tile: #111318;
+        --line: #282e3f;
+        --text: #f4f6f8;
+        --muted: #98a1ae;
+        --primary: #07b6d5;
+        --warn: #f59e0b;
+      }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); }
+      body {
+        display: flex; align-items: center; justify-content: center;
+        font: 14px/1.5 Inter, "Segoe UI", system-ui, sans-serif;
+        -webkit-font-smoothing: antialiased; user-select: none; cursor: default;
+      }
+      main { width: min(30rem, 100% - 3rem); text-align: center; }
+      .mark {
+        display: inline-flex; width: 3.5rem; height: 3.5rem; align-items: center; justify-content: center;
+        border-radius: 0.9rem; background: rgb(7 182 213 / 0.14); color: var(--primary);
+      }
+      .mark svg { width: 1.9rem; height: 1.9rem; animation: turn 9s linear infinite; }
+      h1 { margin: 1.1rem 0 0; font-size: 1.05rem; font-weight: 700; letter-spacing: 0.18em; }
+      h1 span { margin-left: 0.45rem; font-weight: 400; letter-spacing: 0; color: var(--muted); }
+      #status { margin: 1.6rem 0 0; min-height: 3rem; color: var(--text); }
+      .bar { height: 2px; margin: 1.1rem auto 0; width: 12rem; overflow: hidden; border-radius: 1px; background: var(--line); }
+      .bar i { display: block; height: 100%; width: 40%; background: var(--primary); animation: slide 1.6s ease-in-out infinite; }
+      #clock { margin: 0.7rem 0 0; min-height: 1.2rem; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+      #detail {
+        margin: 1.2rem 0 0; padding: 0.8rem 1rem; max-height: 11rem; overflow: auto; text-align: left;
+        border: 1px solid var(--line); border-radius: 0.6rem; background: var(--tile); color: var(--muted);
+        font: 12px/1.5 "JetBrains Mono", Consolas, monospace; white-space: pre-wrap; word-break: break-word; user-select: text;
+      }
+      body.failed #status { color: var(--warn); }
+      body.failed .bar, body.failed .mark svg { animation: none; }
+      body.failed .bar i { width: 0; }
+      @keyframes slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(250%); } }
+      @keyframes turn { to { transform: rotate(360deg); } }
+      @media (prefers-reduced-motion: reduce) {
+        .mark svg, .bar i { animation: none; }
+        .bar i { width: 100%; opacity: 0.5; }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="10" />
+          <path d="m14.31 8 5.74 9.94" />
+          <path d="M9.69 8h11.48" />
+          <path d="m7.38 12 5.74-9.94" />
+          <path d="M9.69 16 3.95 6.06" />
+          <path d="M14.31 16H2.83" />
+          <path d="m16.62 12-5.74 9.94" />
+        </svg>
+      </div>
+      <h1>ZETHUS<span>Studio</span></h1>
+      <p id="status" role="status" aria-live="polite">Starting</p>
+      <div class="bar" aria-hidden="true"><i></i></div>
+      <p id="clock"></p>
+      <pre id="detail" hidden></pre>
+    </main>
+    <script>
+      (function () {
+        var statusEl = document.getElementById("status");
+        var clockEl = document.getElementById("clock");
+        var detailEl = document.getElementById("detail");
+        var started = Date.now();
+        var failed = false;
+
+        // the exe repeats the current line until it moves on, so a line sent before this script ran still arrives
+        window.zethusStatus = function (text) {
+          if (!failed) statusEl.textContent = text;
+        };
+        window.zethusFail = function (title, detail) {
+          failed = true;
+          document.body.classList.add("failed");
+          statusEl.textContent = title;
+          clockEl.textContent = "";
+          detailEl.textContent = detail || "";
+          detailEl.hidden = !detail;
+        };
+
+        setInterval(function () {
+          if (failed) return;
+          var s = Math.floor((Date.now() - started) / 1000);
+          clockEl.textContent = s >= 6 ? s + " s" : "";
+        }, 500);
+      })();
+    </script>
+  </body>
+</html>

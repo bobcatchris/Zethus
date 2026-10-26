@@ -90,6 +90,11 @@ API_PORT = int(os.environ.get("ZETHUS_PORT", "31100"))
 WS_PATH = "/ws/live"
 # Studio dev server lives on engine port + 1 (31101) — see frontend/vite.config.ts.
 CORS_ORIGINS = [o for o in os.environ.get("ZETHUS_CORS_ORIGINS", "http://localhost:31101,http://127.0.0.1:31101").split(",") if o]
+# Optional: the gateway also serves the built studio (frontend/dist) on its own port, same origin as the API.
+# Only the desktop window (src-tauri/) needs it; the browser workflow goes through the dev server and its
+# proxy, so this stays off unless ZETHUS_SERVE_STUDIO=1 and that workflow is untouched.
+SERVE_STUDIO = os.environ.get("ZETHUS_SERVE_STUDIO", "") == "1"
+STUDIO_DIST = WORKSPACE_ROOT / "frontend" / "dist"
 
 # --- Telemetry --------------------------------------------------------------------------------------
 LATENT_PREVIEW_FPS = 10                 # binary WebP frames per second over /ws/live

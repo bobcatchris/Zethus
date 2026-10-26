@@ -6,6 +6,10 @@ Verifies:
 3. Brand purity scan (checks for banned vendor/external tool strings in production files).
 4. Memory profile lock (owner rule, MAILBOX msg-004): the engine runs on memory Profile 4 as shipped,
    with ``pinnedMemory=False`` as the only override. Static scan, no GPU, no torch.
+5. Desktop wrapper isolation (Z-015): the optional window in src-tauri/ must not touch the browser
+   workflow. The studio sources and the dev scripts do not know it exists, the gateway serves the studio
+   only when asked, the wrapper never restarts a running engine (Rule 1) and its build stays on S:.
+   Static scan, no cargo needed. Passes trivially when src-tauri/ is absent.
 
 Brand purity scope: Python, TypeScript, HTML, CSS and JSON under backend/app and frontend/src.
 Two kinds of line are deliberately not violations:
@@ -15,6 +19,7 @@ Two kinds of line are deliberately not violations:
   third-party files. Their licenses require the notice to stay in the source file, so the scan
   reports them as notes instead of failing, and prints every one so a reviewer can audit them.
 """
+import json
 import os
 import py_compile
 import re
@@ -53,7 +58,7 @@ def log(msg, ok=True):
 
 
 def check_frontend():
-    print("\n--- [1/4] Frontend Build & Typecheck ---")
+    print("\n--- [1/5] Frontend Build & Typecheck ---")
     try:
         res = subprocess.run(
             ["npm.cmd", "run", "build"],
@@ -78,7 +83,7 @@ def check_frontend():
 
 
 def check_backend():
-    print("\n--- [2/4] Backend Syntax & Compilation ---")
+    print("\n--- [2/5] Backend Syntax & Compilation ---")
     failed = False
     py_files = list((BACKEND / "app").rglob("*.py"))
     for py in py_files:
@@ -94,7 +99,7 @@ def check_backend():
 
 
 def check_brand_purity():
-    print("\n--- [3/4] Brand Purity Scan ---")
+    print("\n--- [3/5] Brand Purity Scan ---")
     violations = []
     notices = []
     scan_roots = [BACKEND / "app", FRONTEND / "src"]
@@ -141,7 +146,7 @@ PROFILE_TUNING_KNOBS = (
 
 
 def check_memory_profile():
-    print("\n--- [4/4] Memory Profile Lock (Profile 4 only) ---")
+    print("\n--- [4/5] Memory Profile Lock (Profile 4 only) ---")
     app = BACKEND / "app"
     knobs = "|".join(PROFILE_TUNING_KNOBS)
     knob_use = re.compile(rf"(?:\b(?:{knobs})\s*=(?!=)|[\"'](?:{knobs})[\"']\s*:)")
@@ -179,14 +184,74 @@ def check_memory_profile():
     return True
 
 
+def check_desktop_isolation():
+    """Z-015: the optional desktop window (src-tauri/) must stay optional: nothing in the browser workflow
+    may depend on it or know about it."""
+    print("\n--- [5/5] Desktop Wrapper Isolation (src-tauri/ is optional) ---")
+    tauri = ROOT / "src-tauri"
+    if not tauri.is_dir():
+        log("No desktop wrapper present (src-tauri/ is optional); nothing to isolate.")
+        return True
+    problems = []
+
+    # 1. the studio and its dev scripts do not know the wrapper exists
+    pkg = json.loads((FRONTEND / "package.json").read_text(encoding="utf-8"))
+    for section in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "scripts"):
+        if "tauri" in json.dumps(pkg.get(section, {})).lower():
+            problems.append(f"frontend/package.json: {section} mentions the desktop wrapper (npm run dev must not depend on it)")
+    for path in [FRONTEND / "vite.config.ts", FRONTEND / "lan.ts", FRONTEND / "index.html", *sorted((FRONTEND / "src").rglob("*"))]:
+        if path.is_file() and path.suffix in (".ts", ".tsx", ".css", ".html") and "tauri" in path.read_text(encoding="utf-8", errors="ignore").lower():
+            problems.append(f"{path.relative_to(ROOT)}: the studio must not reference the desktop wrapper")
+
+    # 2. the gateway serves the studio only when asked, and the mount comes after every route
+    config_text = (BACKEND / "app" / "config.py").read_text(encoding="utf-8")
+    main_text = (BACKEND / "app" / "main.py").read_text(encoding="utf-8")
+    if not re.search(r'^SERVE_STUDIO\s*=\s*os\.environ\.get\("ZETHUS_SERVE_STUDIO",\s*""\)\s*==\s*"1"', config_text, re.M):
+        problems.append('backend/app/config.py: SERVE_STUDIO must be off unless ZETHUS_SERVE_STUDIO == "1"')
+    mount = re.search(r'^if config\.SERVE_STUDIO\b.*\n\s+app\.mount\("/",', main_text, re.M)
+    if not mount:
+        problems.append("backend/app/main.py: the studio mount must sit behind `if config.SERVE_STUDIO`")
+    elif any(token in main_text[mount.end():] for token in ("@app.get(", "@app.post(", "@app.websocket(", "@app.api_route(")):
+        problems.append("backend/app/main.py: the studio mount must be registered after every route (it matches everything)")
+
+    # 3. the wrapper never restarts a running engine (Rule 1) and no page gets a native capability
+    for rs in sorted((tauri / "src").glob("*.rs")):
+        if re.search(r'"\s*-Restart\b', rs.read_text(encoding="utf-8")):  # a literal that starts with the flag
+            problems.append(f"{rs.relative_to(ROOT)}: the wrapper must never pass -Restart (it may only start an engine when none is running)")
+    conf = json.loads((tauri / "tauri.conf.json").read_text(encoding="utf-8"))
+    if conf.get("app", {}).get("windows"):
+        problems.append("src-tauri/tauri.conf.json: app.windows must stay empty (the window is created in main.rs with its profile on S:)")
+    if conf.get("bundle", {}).get("active"):
+        problems.append("src-tauri/tauri.conf.json: bundle.active must stay false (installer tools would download to the system drive)")
+    capabilities = tauri / "capabilities"
+    if capabilities.is_dir():
+        for cap in sorted(capabilities.glob("*.json")):
+            if "remote" in cap.read_text(encoding="utf-8").lower():
+                problems.append(f"{cap.relative_to(ROOT)}: no capability may be granted to a remote page (the studio)")
+
+    # 4. the build keeps every artifact on S: (AGENTS.md section 2)
+    build = (ROOT / "tools" / "ops" / "build_desktop.ps1").read_text(encoding="utf-8")
+    for pin in ("CARGO_HOME", "CARGO_TARGET_DIR", "NPM_CONFIG_CACHE", "TEMP"):
+        if not re.search(rf"\$env:{pin}\s*=\s*", build):
+            problems.append(f"tools/ops/build_desktop.ps1: {pin} must be pinned under Temp (nothing on the system drive)")
+
+    if problems:
+        for item in problems:
+            log(item, ok=False)
+        return False
+    log("Desktop wrapper isolation passed (the studio, dev scripts and engine defaults do not depend on src-tauri/).")
+    return True
+
+
 def main():
     print(f"=== Project Zethus Local CI Gate: {ROOT} ===")
     f_ok = check_frontend()
     b_ok = check_backend()
     p_ok = check_brand_purity()
     m_ok = check_memory_profile()
+    d_ok = check_desktop_isolation()
     print("\n==========================================")
-    if f_ok and b_ok and p_ok and m_ok:
+    if f_ok and b_ok and p_ok and m_ok and d_ok:
         print("[VERDICT: GREEN] All local CI checks passed.")
         sys.exit(0)
     else:
