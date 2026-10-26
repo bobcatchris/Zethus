@@ -409,6 +409,24 @@
     white-space: nowrap;
   }
 
+  .stage-meta button.mode {
+    background: transparent;
+    font-family: inherit;
+    cursor: pointer;
+    transition: color 0.15s ease, border-color 0.15s ease;
+  }
+
+  .stage-meta button.mode:hover {
+    color: var(--text);
+    border-color: var(--text-3);
+  }
+
+  .stage-meta .mode.note {
+    border-style: dashed;
+    color: var(--text-3);
+    cursor: help;
+  }
+
   .stage-meta .stage-prompt {
     flex: 0 1 auto;
     min-width: 0;

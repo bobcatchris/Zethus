@@ -26,6 +26,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import zlib
 from datetime import datetime
 from pathlib import Path
 
@@ -123,6 +124,82 @@ def probe_media(ffmpeg: str, path: Path) -> dict:
     return media
 
 
+def probe_image(path: Path) -> dict:
+    """Facts about a still: format, size, alpha coverage and tonal spread."""
+    import numpy as np
+    from PIL import Image
+    with Image.open(path) as im:
+        im.load()
+        facts: dict = {"format": im.format, "mode": im.mode, "width": im.width, "height": im.height}
+        if "A" in im.getbands():
+            alpha = np.asarray(im.getchannel("A"))
+            facts.update(alpha_min=int(alpha.min()), alpha_max=int(alpha.max()),
+                         transparent_fraction=round(float((alpha < 16).mean()), 4),
+                         opaque_fraction=round(float((alpha > 240).mean()), 4))
+        luma = np.asarray(im.convert("L"), dtype=np.float32)
+    facts.update(mean_luma=round(float(luma.mean()), 2), std_luma=round(float(luma.std()), 2))
+    return facts
+
+
+def alpha_on_checker(path: Path, target: Path) -> str:
+    """Composite an RGBA still over a grey checkerboard so the transparency can be judged by eye."""
+    import numpy as np
+    from PIL import Image
+    with Image.open(path) as im:
+        rgba = im.convert("RGBA")
+    yy, xx = np.mgrid[0:rgba.height, 0:rgba.width]
+    light = (((yy // 32) + (xx // 32)) % 2 == 0)[..., None]
+    ground = np.where(light, np.uint8(205), np.uint8(130)) * np.ones((1, 1, 3), dtype=np.uint8)
+    canvas = Image.fromarray(ground.astype(np.uint8)).convert("RGBA")
+    canvas.alpha_composite(rgba)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    canvas.convert("RGB").save(target)
+    return str(target)
+
+
+def save_previews(packets: list[bytes], directory: Path, label: str) -> dict:
+    """Write one job's latent preview frames and a contact sheet; say whether they carry colour and
+    spatial structure (a preview that is grey noise reads as a smoothness near 1.1, a picture well under 0.5)."""
+    import io
+    import numpy as np
+    from PIL import Image, ImageDraw
+    directory.mkdir(parents=True, exist_ok=True)
+    decoded = []
+    for n, packet in enumerate(packets):
+        step, _idx = struct.unpack("<HH", packet[4:8])
+        (directory / f"{n:03d}_step{step:03d}.webp").write_bytes(packet[8:])
+        decoded.append((step, Image.open(io.BytesIO(packet[8:])).convert("RGB")))
+    report: dict = {"count": len(decoded), "dir": str(directory), "sheet": None}
+    if not decoded:
+        return report
+
+    def measures(image) -> dict:
+        arr = np.asarray(image, dtype=np.float32)
+        luma = arr.mean(axis=2)
+        spread = float(luma.std()) or 1.0
+        return {"chroma": float((np.abs(arr[..., 0] - arr[..., 1]) + np.abs(arr[..., 1] - arr[..., 2])).mean() / 2.0),
+                "smooth_h": float(np.abs(np.diff(luma, axis=1)).mean() / spread),
+                "smooth_v": float(np.abs(np.diff(luma, axis=0)).mean() / spread)}
+
+    final = measures(decoded[-1][1])
+    report["last_frame"] = {key: round(value, 3) for key, value in final.items()}
+    report["max_chroma"] = round(max(measures(img)["chroma"] for _s, img in decoded), 3)
+    pick = sorted({round(i * (len(decoded) - 1) / max(1, min(11, len(decoded) - 1))) for i in range(min(12, len(decoded)))})
+    cell, cols = 256, 4
+    rows = (len(pick) + cols - 1) // cols
+    sheet = Image.new("RGB", (cols * cell, rows * cell), (16, 16, 20))
+    draw = ImageDraw.Draw(sheet)
+    for slot, index in enumerate(pick):
+        step, image = decoded[index]
+        x, y = (slot % cols) * cell, (slot // cols) * cell
+        sheet.paste(image.resize((cell, cell)), (x, y))
+        draw.text((x + 6, y + 4), f"step {step}", fill=(255, 255, 0))
+    sheet_path = directory / f"{label}_sheet.png"
+    sheet.save(sheet_path)
+    report["sheet"] = str(sheet_path)
+    return report
+
+
 # -------------------------------------------------------------------------------- telemetry
 async def collect(ws_url: str, events: list, ready: asyncio.Event, stop: asyncio.Event) -> None:
     """Append every JSON telemetry event (stamped with arrival time) until `stop`; reconnect on drops."""
@@ -140,7 +217,7 @@ async def collect(ws_url: str, events: list, ready: asyncio.Event, stop: asyncio
                         continue
                     now = time.time()
                     if isinstance(msg, bytes):
-                        events.append({"event": "latent_frame_bytes", "bytes": len(msg), "_t": now})
+                        events.append({"event": "latent_frame_bytes", "bytes": len(msg), "data": msg, "_t": now})
                         continue
                     evt = json.loads(msg)
                     evt["_t"] = now
@@ -217,6 +294,11 @@ async def run(args) -> int:
         payload["frames"] = args.frames
     if args.cfg is not None:
         payload["cfg"] = args.cfg
+    if args.rgba:
+        payload["rgba"] = True
+    if args.prompt_enhancer:
+        payload["prompt_enhancer"] = args.prompt_enhancer
+    tag = args.tag or re.sub(r"[^A-Za-z0-9._-]+", "_", f"{args.model}_{args.resolution}_{args.frames or 'auto'}f")
 
     events: list = []
     ready, stop = asyncio.Event(), asyncio.Event()
@@ -240,6 +322,8 @@ async def run(args) -> int:
     # ---- follow the job
     terminal = None
     last_print, seen_steps = 0.0, 0
+    cancel = {"at": None, "http": None, "body": None, "trigger": None}
+    cancel_status, _, cancel_step = args.cancel_at.partition(":")
     while time.time() - t_dispatch < args.timeout:
         await asyncio.sleep(0.5)
         mine = [e for e in events if e.get("job_id") == job_id]
@@ -254,6 +338,14 @@ async def run(args) -> int:
             print(f"  step {e.get('step')}/{e.get('total_steps')}  {e.get('step_time_s')} s  "
                   f"vram {e.get('vram_dedicated_mb')} MB  shared {e.get('vram_shared_mb')} MB")
         seen_steps = len(steps)
+        if cancel_status and cancel["at"] is None:
+            hit = next((e for e in steps if e.get("status") == cancel_status
+                        and int(e.get("step") or 0) >= int(cancel_step or 1)), None)
+            if hit:
+                cancel["at"], cancel["trigger"] = time.time(), {k: hit.get(k) for k in ("status", "step", "total_steps", "phase")}
+                cancel["http"], _h, raw = http("POST", f"{base}/api/v1/cancel", {"job_id": job_id})
+                cancel["body"] = raw.decode("utf-8", "replace")[:300]
+                print(f"  [cancel] sent at t+{cancel['at'] - t_dispatch:.1f}s on {cancel['trigger']}: HTTP {cancel['http']} {cancel['body']}")
         if time.time() - last_print > 20:
             vr = [e for e in mine if "vram_dedicated_mb" in e]
             tail = f"vram {vr[-1]['vram_dedicated_mb']} MB shared {vr[-1].get('vram_shared_mb')} MB" if vr else "no vram sample yet"
@@ -279,6 +371,12 @@ async def run(args) -> int:
     mine = [e for e in events if e.get("job_id") == job_id]
     vram = summarise_vram(events, job_id)
     post = adapter_counters()
+    previews = None
+    if args.save_previews:
+        wanted = zlib.crc32(job_id.encode()) & 0xFFFFFFFF
+        packets = [e["data"] for e in events if e["event"] == "latent_frame_bytes" and len(e["data"]) > 8
+                   and struct.unpack("<I", e["data"][:4])[0] == wanted]
+        previews = save_previews(packets, OUTPUTS / "receipts" / "previews" / tag, tag)
     started = next((e for e in mine if e["event"] == "job_started"), None)
     steps = [e for e in mine if e["event"] == "step_progress"]
     receipt: dict = {
@@ -312,8 +410,20 @@ async def run(args) -> int:
     def check(name: str, ok: bool, detail: str = "") -> None:
         checks.append((name, bool(ok), detail))
 
-    check("job completed", terminal is not None and terminal["event"] == "job_completed",
-          receipt["outcome"] if not terminal or terminal["event"] != "job_completed" else "")
+    if args.cancel_at:
+        landed = (terminal or {}).get("_t")
+        lag = round(landed - cancel["at"], 2) if landed and cancel["at"] else None
+        receipt["cancel"] = {"requested": args.cancel_at, "trigger": cancel["trigger"], "http": cancel["http"],
+                             "response": cancel["body"], "seconds_to_terminal_event": lag}
+        check("cancel fired on the requested progress event", cancel["at"] is not None,
+              f"wanted {args.cancel_at} | fired on {cancel['trigger']}")
+        check("job ended as cancelled", terminal is not None and terminal["event"] == "job_cancelled", receipt["outcome"])
+        check("cancel landed within 30 s", lag is not None and lag <= 30.0, f"{lag} s from the request to the terminal event")
+        check("no clip was produced", not (((terminal or {}).get("result") or {}).get("output_file")),
+              str(((terminal or {}).get("result") or {}).get("output_file")))
+    else:
+        check("job completed", terminal is not None and terminal["event"] == "job_completed",
+              receipt["outcome"] if not terminal or terminal["event"] != "job_completed" else "")
     result = (terminal or {}).get("result") or {}
     receipt["result"] = result
     check("vram sampled during the job", vram["samples"] > 0, f"{vram['samples']} samples")
@@ -334,7 +444,25 @@ async def run(args) -> int:
               f"{out_file} ({out_file.stat().st_size if out_file.is_file() else 0} bytes)")
         in_videos = (OUTPUTS / "videos").resolve() in out_file.resolve().parents if out_file.exists() else False
         check("clip under outputs\\videos", in_videos, str(out_file))
-        if out_file.is_file():
+        still = out_file.suffix.lower() in (".png", ".webp", ".jpg", ".jpeg")
+        if still and out_file.is_file():
+            facts = probe_image(out_file)
+            receipt["media"] = facts
+            check("image decodes as a PNG", facts["format"] == "PNG", json.dumps(facts))
+            check("image size matches the engine report",
+                  (facts["width"], facts["height"]) == (result.get("width"), result.get("height")),
+                  f"file {facts['width']}x{facts['height']} | engine {result.get('width')}x{result.get('height')} | requested {args.resolution}")
+            check("image has tonal content (not flat)", facts["std_luma"] > 3.0, f"luma std {facts['std_luma']}")
+            if args.rgba:
+                proof = alpha_on_checker(out_file, OUTPUTS / "receipts" / "previews" / tag / f"{tag}_alpha_on_checker.png") \
+                    if facts["mode"] == "RGBA" else None
+                receipt["alpha_proof"] = proof
+                check("RGBA: transparent background and an opaque subject",
+                      facts["mode"] == "RGBA" and facts.get("transparent_fraction", 0.0) > 0.02 and facts.get("opaque_fraction", 0.0) > 0.02,
+                      f"mode {facts['mode']} | transparent {facts.get('transparent_fraction')} | opaque {facts.get('opaque_fraction')} | on a checkerboard: {proof}")
+            else:
+                check("opaque RGB output when RGBA was not requested", facts["mode"] in ("RGB", "L"), f"mode {facts['mode']}")
+        elif out_file.is_file():
             ffmpeg = find_ffmpeg()
             if ffmpeg:
                 media = probe_media(ffmpeg, out_file)
@@ -382,6 +510,23 @@ async def run(args) -> int:
                           f"GET {st_full} | Range {st_rng} {hd_rng.get('content-range')} body {len(body_rng)}")
                 except Exception as exc:                            # noqa: BLE001
                     check(f"{label}: GET 200 + Range 206", False, f"{type(exc).__name__}: {exc}")
+    features = result.get("features") or {}
+    if terminal and terminal["event"] == "job_completed":
+        if args.rgba:
+            check("RGBA reported as applied", bool(features.get("rgba_applied")), json.dumps(features)[:300])
+        if args.prompt_enhancer:
+            used = features.get("prompt_used") or ""
+            check("Prompt+ reported as applied with a rewritten prompt",
+                  bool(features.get("prompt_enhancer_applied")) and bool(used) and used.strip() != args.prompt.strip(),
+                  f"applied {features.get('prompt_enhancer_applied')} | notes {features.get('notes')}")
+    if previews is not None:
+        receipt["previews"] = previews
+        check("latent previews arrived", previews["count"] >= 1, f"{previews['count']} frames in {previews['dir']}")
+        if previews["count"]:
+            last = previews["last_frame"]
+            check("latent previews carry colour", previews["max_chroma"] > 6.0, f"max chroma {previews['max_chroma']}")
+            check("latent previews are spatial (not scrambled)", max(last["smooth_h"], last["smooth_v"]) < 0.75,
+                  f"neighbour contrast h {last['smooth_h']} v {last['smooth_v']} (noise is about 1.1) | sheet {previews['sheet']}")
     receipt["checks"] = [{"name": n, "ok": ok, "detail": d} for n, ok, d in checks]
     receipt["verdict"] = "PASS" if checks and all(ok for _n, ok, _d in checks) else "FAIL"
 
@@ -398,12 +543,13 @@ async def run(args) -> int:
         print(f"  error: {receipt['error']}")
     receipts_dir = OUTPUTS / "receipts"
     receipts_dir.mkdir(parents=True, exist_ok=True)
-    tag = args.tag or re.sub(r"[^A-Za-z0-9._-]+", "_", f"{args.model}_{args.resolution}_{args.frames or 'auto'}f")
+    if features.get("prompt_used") and args.prompt_enhancer:
+        print(f"  Prompt+ wrote ({features.get('prompt_enhancer_seconds')} s): {features['prompt_used']}")
     path = receipts_dir / f"{datetime.now():%Y%m%d-%H%M%S}_{tag}_{receipt['verdict'].lower()}.json"
     path.write_text(json.dumps(receipt, indent=2, default=str), encoding="utf-8")
     print(f"  receipt: {path}")
     print(f"[VERDICT: {receipt['verdict']}]")
-    if receipt["outcome"] != "job_completed":
+    if receipt["outcome"] != "job_completed" and not args.cancel_at:
         return 2
     return 0 if receipt["verdict"] == "PASS" else 1
 
@@ -422,6 +568,13 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=1234)
     ap.add_argument("--cfg", type=float, default=None)
     ap.add_argument("--format", default="h264", choices=("h264", "prores"))
+    ap.add_argument("--rgba", action="store_true", help="image models: ask for a transparent background and verify the alpha channel")
+    ap.add_argument("--prompt-enhancer", default="", choices=("", "T"), help="image models: Prompt+ rewrite of the text prompt")
+    ap.add_argument("--cancel-at", default="", metavar="STATUS:STEP",
+                    help="cancel once a progress event with this status reaches this step (enhancing:20, denoising:3, loading:2) "
+                         "and verify the job ends as cancelled")
+    ap.add_argument("--save-previews", action="store_true",
+                    help="keep the binary latent previews under outputs/receipts/previews/<tag>/ with a contact sheet, and check they carry colour and structure")
     ap.add_argument("--expect-audio", action="store_true", help="fail unless the clip carries an audio track")
     ap.add_argument("--timeout", type=float, default=2700.0, help="seconds from dispatch to a terminal event")
     ap.add_argument("--wait-ready", type=float, default=240.0, help="seconds to wait for the gateway + worker")

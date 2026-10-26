@@ -108,7 +108,7 @@ def encode_video(frames, out_path: Path, fps: float, codec: str = "h264") -> dic
 
 
 def encode_still(frame, out_path: Path) -> dict:
-    """Write a single (H, W, 3) uint8 frame as PNG."""
+    """Write a single uint8 frame as PNG: (H, W, 3) RGB, or (H, W, 4) RGBA with its alpha channel kept."""
     from PIL import Image
     out_path.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(frame).save(out_path, format="PNG")

@@ -69,6 +69,7 @@ export function TopBar() {
 
   const isGenerating =
     telemetry?.status === "loading" ||
+    telemetry?.status === "enhancing" ||
     telemetry?.status === "denoising" ||
     telemetry?.status === "decoding_vae";
 

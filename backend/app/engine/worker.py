@@ -450,7 +450,7 @@ class EngineWorker:
             "output_file": info["file"], "video_url": info["url"],
             "image_url": info["url"] if info["codec"] == "png" else None,
             "file_size_bytes": info["bytes"],
-            "features": engine_bridge.feature_outcome(family, job),     # Prompt+ / RGBA: applied or reported back
+            "features": engine_bridge.feature_outcome(family, job, gen),   # Prompt+ / RGBA: applied or reported back
             # diagnostics: the quantized-linear kernels that ran this job, and which modules had a
             # mismatched float dtype cast at their boundary
             "kernels": dict(engine_bridge.kernels_in_use),

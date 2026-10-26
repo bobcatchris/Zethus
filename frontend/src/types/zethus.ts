@@ -21,7 +21,7 @@ export interface GenerationParams {
 
 export interface TelemetryPacket {
   job_id: string;
-  status: "idle" | "loading" | "denoising" | "decoding_vae" | "complete" | "error";
+  status: "idle" | "loading" | "enhancing" | "denoising" | "decoding_vae" | "complete" | "error";
   step: number;
   total_steps: number;
   step_time_s: number;

@@ -2,6 +2,7 @@
 //   frontend/src/lib/crc32.ts    must equal the gateway's job hash (binascii.crc32) bit for bit,
 //                                or the stale-frame guard in LatentHero would drop live frames
 //   frontend/src/lib/develop.ts  the sharpening curve (blur, saturation, zoom)
+//   frontend/src/lib/jobFeatures.ts  what a still job reports about Prompt+ and RGBA, and the chip wording
 //
 //   node tools/ops/probe_develop.mjs
 import { createRequire } from "node:module";
@@ -31,6 +32,7 @@ async function load(name) {
 
 const { crc32 } = await load("crc32");
 const dev = await load("develop");
+const jf = await load("jobFeatures");
 
 let failures = 0;
 function check(name, ok, detail = "") {
@@ -105,6 +107,7 @@ const feed = (jobKey, s) => { state = dev.advanceDevelop(state, jobKey, s); retu
 
 check("idle: no job, no progress", dev.advanceDevelop(dev.DEVELOP_IDLE, null, null) === dev.DEVELOP_IDLE);
 check("a job with no sample yet starts at 0", feed("a", null) === 0);
+check("Prompt+ tokens do not move the curve (200/768)", feed("a", sample("enhancing", 200, 768)) === 0);
 check("loading layers do not move the curve (7/24)", feed("a", sample("loading", 7, 24)) === 0);
 check("loading all layers does not either (24/24)", feed("a", sample("loading", 24, 24)) === 0);
 check("denoising 2/8 = 0.25", near(feed("a", sample("denoising", 2, 8)), 0.25));
@@ -125,6 +128,7 @@ check("the job ending resets to idle", dev.advanceDevelop(state, null, null) ===
 // A whole real-looking job, step by step: the develop blur must never come back up.
 {
   const phases = [
+    ...Array.from({ length: 12 }, (_, i) => sample("enhancing", (i + 1) * 20, 768)),
     ...Array.from({ length: 24 }, (_, i) => sample("loading", i + 1, 24)),
     ...Array.from({ length: 8 }, (_, i) => sample("denoising", i + 1, 8)),
     ...Array.from({ length: 3 }, (_, i) => sample("denoising", i + 1, 3)),
@@ -139,7 +143,7 @@ check("the job ending resets to idle", dev.advanceDevelop(state, null, null) ===
     if (b > last + 1e-12) rose = true;
     last = b;
   }
-  check("blur over a 24-layer load, 8+3 steps and 9 decode tiles never rises", !rose);
+  check("blur over a Prompt+ rewrite, a 24-layer load, 8+3 steps and 9 decode tiles never rises", !rose);
   check("and ends fully sharp", last === 0);
 }
 
@@ -154,6 +158,36 @@ check("counter: loading reads 'Loading 7/24'", dev.counterLabel("loading", 7, 24
 check("counter: denoising reads 'Step 3/8'", dev.counterLabel("denoising", 3, 8) === "Step 3/8");
 check("counter: decoding reads 'Decoding 2/9'", dev.counterLabel("decoding_vae", 2, 9) === "Decoding 2/9");
 check("counter: no total yet reads just the phase", dev.counterLabel("loading", 0, 0) === "Loading");
+check("counter: Prompt+ reads 'Writing prompt', not a token fraction that stops short",
+  dev.counterLabel("enhancing", 190, 768) === "Writing prompt" && dev.counterLabel("enhancing", 0, 0) === "Writing prompt");
+
+// --- job features: the terminal event's result.features, as the engine bridge writes it --------------
+const wire = {
+  prompt_enhancer_applied: true, rgba_applied: true, prompt_used: "  A long rewrite.  ",
+  prompt_enhancer_seconds: 12.1, notes: [],
+};
+const parsed = jf.parseJobFeatures(wire);
+check("features: the wire object maps field for field (prompt trimmed)",
+  parsed && parsed.promptEnhancerApplied === true && parsed.rgbaApplied === true
+    && parsed.promptUsed === "A long rewrite." && parsed.notes.length === 0, JSON.stringify(parsed));
+check("features: nothing reported (a clip, a failed job) is null",
+  jf.parseJobFeatures(undefined) === null && jf.parseJobFeatures(null) === null && jf.parseJobFeatures("x") === null);
+const skipped = jf.parseJobFeatures({
+  prompt_enhancer_applied: false, rgba_applied: false,
+  notes: ["Prompt+ could not run (the language model could not be loaded); the original prompt was used", "", 7, null],
+});
+check("features: a skipped Prompt+ keeps its reason, drops empty and non-text notes",
+  skipped && skipped.promptUsed === null && skipped.notes.length === 1 && skipped.notes[0].startsWith("Prompt+ could not run"),
+  JSON.stringify(skipped));
+check("features: a blank rewrite is no rewrite", jf.parseJobFeatures({ prompt_used: "   " }).promptUsed === null);
+check("features: missing fields read as not applied, no notes",
+  (() => { const f = jf.parseJobFeatures({}); return !f.promptEnhancerApplied && !f.rgbaApplied && f.notes.length === 0; })());
+check("chip: no notes, no chip", jf.noticeLabel(true, "text", []) === null && jf.noticeLabel(false, undefined, undefined) === null);
+check("chip: Prompt+ asked for and not written reads 'Prompt+ skipped'",
+  jf.noticeLabel(true, undefined, ["Prompt+ could not run (x); the original prompt was used"]) === "Prompt+ skipped");
+check("chip: any other note reads 'Note'",
+  jf.noticeLabel(false, undefined, ["RGBA is not available for wan22 yet; the output is opaque"]) === "Note"
+    && jf.noticeLabel(true, "A rewrite.", ["RGBA is not available"]) === "Note");
 
 console.log(failures === 0 ? "\nALL PASS" : `\n${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);

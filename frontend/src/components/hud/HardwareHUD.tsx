@@ -35,6 +35,10 @@ const STATUS_META: Record<TelemetryPacket["status"], { label: string; cls: strin
     label: "LOADING WEIGHTS",
     cls: "bg-[var(--hud-compute-bg)] text-[var(--hud-compute-text)] border-[var(--hud-compute-border)]",
   },
+  enhancing: {
+    label: "WRITING PROMPT",
+    cls: "bg-[var(--hud-compute-bg)] text-[var(--hud-compute-text)] border-[var(--hud-compute-border)] animate-pulse-subtle",
+  },
   denoising: {
     label: "DENOISING",
     cls: "bg-[var(--hud-compute-bg)] text-[var(--hud-compute-text)] border-[var(--hud-compute-border)] animate-pulse-subtle",

@@ -36,7 +36,8 @@ export function developScale(blurPx: number, shortSide: number): number {
 
 /**
  * What the sharpening reads from one telemetry sample. A job reports in units of its own phase:
- * text-encoder layers while loading, denoising steps, then VAE tiles while decoding, and a model with
+ * Prompt+ tokens while it writes, text-encoder layers while loading, denoising steps, then VAE tiles
+ * while decoding, and a model with
  * a second pass counts its steps again from 1. Only the denoising steps say how developed the picture is.
  */
 export interface DevelopSample {
@@ -85,8 +86,13 @@ export function isFurtherAlong(
   return next.step * previousTotal >= (previous.step ?? 0) * next.totalSteps;
 }
 
-/** The step counter's wording for the phase it counts: "Loading 7/24", "Step 3/8", "Decoding 2/9". */
+/**
+ * The step counter's wording for the phase it counts: "Loading 7/24", "Step 3/8", "Decoding 2/9".
+ * Prompt+ counts tokens against the most it may write, which is rarely reached, so it reads as a plain
+ * "Writing prompt" rather than a fraction that stops short.
+ */
 export function counterLabel(status: string, step: number, totalSteps: number): string {
+  if (status === "enhancing") return "Writing prompt";
   const unit = status === "loading" ? "Loading" : status === "decoding_vae" ? "Decoding" : "Step";
   return totalSteps > 0 ? `${unit} ${step}/${totalSteps}` : unit;
 }

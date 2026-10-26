@@ -25,6 +25,7 @@ import {
 } from "@/lib/gateway";
 import { counterLabel, type DevelopSample } from "@/lib/develop";
 import { scaleShape } from "@/lib/imageShape";
+import { noticeLabel } from "@/lib/jobFeatures";
 import { useDevelopProgress } from "@/lib/useDevelopProgress";
 import { useFit } from "@/lib/useFit";
 import { useComposerStore } from "@/store/useComposerStore";
@@ -40,7 +41,7 @@ import { cn } from "@/lib/utils";
 import { dragHasFiles, ingestImageBatch, isAcceptedImageFile } from "./ingest";
 
 /** Phases during which the running job owns the hero stage. */
-const RUNNING_PHASES = new Set(["loading", "denoising", "decoding_vae"]);
+const RUNNING_PHASES = new Set(["loading", "enhancing", "denoising", "decoding_vae"]);
 
 /** Pixel shape of an item: the exact one a still was rendered at, else its aspect preset's. */
 function shapeOfItem(item: StudioItem): { width: number; height: number } {
@@ -59,6 +60,31 @@ function downloadStem(item: StudioItem): string {
     .trim()
     .replace(/\s+/g, "_");
   return stem.slice(0, 40) || "shot";
+}
+
+/** The prompt Prompt+ wrote for a shot: its full text on hover, copied to the clipboard on click. */
+function PromptPlusChip({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1600);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  return (
+    <button
+      type="button"
+      className="mode"
+      title={`Prompt+ wrote this prompt (click to copy):\n\n${text}`}
+      onClick={() => {
+        void navigator.clipboard?.writeText(text).then(
+          () => setCopied(true),
+          () => undefined
+        );
+      }}
+    >
+      {copied ? "Copied" : "Prompt+"}
+    </button>
+  );
 }
 
 /**
@@ -193,6 +219,8 @@ export function Stage({ className }: { className?: string }) {
         totalSteps: steps,
         thumbnailUrl: item.url,
         seed,
+        promptUsed: undefined, // what the last run wrote and said belongs to that run alone
+        notes: undefined,
       });
       // a still repeats at the exact shape it rendered at, on the model that made it
       runDispatch(item.id, {
@@ -347,6 +375,9 @@ export function Stage({ className }: { className?: string }) {
           ]
         : "Clip"
     : null;
+  const notice = activeItem
+    ? noticeLabel(!!activeItem.promptEnhancer, activeItem.promptUsed, activeItem.notes)
+    : null;
 
   return (
     <section
@@ -459,6 +490,12 @@ export function Stage({ className }: { className?: string }) {
           <div className="stage-meta">
             <span className="ver">#{itemIndex + 1}</span>
             {modeLabel && <span className="mode">{modeLabel}</span>}
+            {activeItem.promptUsed && <PromptPlusChip text={activeItem.promptUsed} />}
+            {notice && (
+              <span className="mode note" title={(activeItem.notes ?? []).join("\n")}>
+                {notice}
+              </span>
+            )}
             <span className="stage-prompt" title={activeItem.prompt}>
               {activeItem.prompt || "Untitled shot"}
             </span>

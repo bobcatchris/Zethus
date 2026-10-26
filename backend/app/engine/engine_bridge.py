@@ -1,8 +1,8 @@
 """Project Zethus Engine Bridge: real model factories for the engine worker.
 
 Executes generative diffusion pipelines for Wan 2.2 i2v 14B, MiniMax H3 FL2VA /
-10Eros NVFP4, LTX-Video 2.5 distilled 22B, and Krea Noct V4 under Zethus' hardware
-isolation and memory protection rules:
+10Eros NVFP4, LTX-Video 2.3 / 2.5 distilled 22B, Krea Noct V4 and Qwen Image 2.1 (Turbo and
+base, with Prompt+ and RGBA output) under Zethus' hardware isolation and memory protection rules:
 
 * Dedicated VRAM capped strictly at 20.8 GB (21,280 MB), Shared Memory strictly 0.0 MB.
 * Fused RDNA3 kernels (hip_flash, nvfp4_kmajor, wmma) bound to execution graphs.
@@ -234,6 +234,8 @@ def _ck(name: str) -> str:
                             f"or the engine weight store)")
 
 
+QWEN21_ENCODER = "Qwen3-VL-8B-Instruct/Qwen3-VL-8B-Instruct_bf16.safetensors"   # shared by both Qwen Image 2.1 checkpoints
+
 FAMILY_SPECS: dict[str, dict] = {
     "wan22": {
         "label": "Wan 2.2 Image2Video 14B (high+low quanto int8)",
@@ -388,6 +390,38 @@ FAMILY_SPECS: dict[str, dict] = {
         # Prompt+ would reuse the model's own Qwen3-VL encoder as the rewriter; not wired yet.
         "features": {"prompt_enhancer": "pending"},
     },
+    # Qwen Image 2.1: one 7B transformer in two checkpoints (the 8-step distilled one and the 40-step base),
+    # a shared Qwen3-VL-8B text encoder and a 64-channel VAE that can decode an alpha channel.
+    "qwen21_turbo": {
+        "label": "Qwen Image 2.1 Turbo 7B (int8 ConvRot, 8 steps)",
+        "matches": ("qwen-image-2.1-turbo-int8-convrot",),
+        "kind": "image",
+        "fps": 0.0,
+        "steps": 8,
+        "size_snap": 32,
+        "frame_formula": None,
+        "files": {
+            "transformer": "qwen-image-2.1-turbo-int8-convrot.safetensors",
+            "text_encoder": QWEN21_ENCODER,
+        },
+        "gen_defaults": {"solver": "qwen21_turbo", "guide_scale": 1.0},
+        "features": {"prompt_enhancer": "ready", "rgba": "ready"},
+    },
+    "qwen21_base": {
+        "label": "Qwen Image 2.1 7B (int8 ConvRot, 40 steps)",
+        "matches": ("qwen_image_21_7b_int8_convrot",),
+        "kind": "image",
+        "fps": 0.0,
+        "steps": 40,
+        "size_snap": 32,
+        "frame_formula": None,
+        "files": {
+            "transformer": "qwen_image_21_7B_int8_convrot.safetensors",
+            "text_encoder": QWEN21_ENCODER,
+        },
+        "gen_defaults": {"solver": "default", "guide_scale": 4.0},
+        "features": {"prompt_enhancer": "ready", "rgba": "ready"},
+    },
 }
 
 
@@ -438,18 +472,24 @@ def describe_model(model_id: str, folder: str) -> dict:
     return {"kind": None, "engine_family": None, "runnable": False, "features": dict(_FEATURES_NONE)}
 
 
-def feature_outcome(family: str, job: dict) -> dict:
+def feature_outcome(family: str, job: dict, gen: dict | None = None) -> dict:
     """What happened to the optional Composer features a job asked for (Prompt+, RGBA).
 
-    Nothing is applied yet: the families that can run today have no rewriter or alpha path wired, so a
-    request is reported back instead of being silently dropped. Flip the flags here when a path lands.
+    A family that implements a feature reports it in its generation result (``rgba_applied``,
+    ``prompt_enhancer_applied``, ``prompt_used``, ``notes``). A request nothing honoured is reported back
+    with a note instead of being silently dropped.
     """
-    notes = []
-    if job.get("prompt_enhancer"):
+    gen = gen or {}
+    notes = list(gen.get("notes") or [])
+    prompt_done, rgba_done = bool(gen.get("prompt_enhancer_applied")), bool(gen.get("rgba_applied"))
+    if job.get("prompt_enhancer") and not prompt_done and not notes:
         notes.append(f"Prompt+ ({job['prompt_enhancer']}) is not available for {family} yet; the original prompt was used")
-    if job.get("rgba"):
+    if job.get("rgba") and not rgba_done:
         notes.append(f"RGBA is not available for {family} yet; the output is opaque")
-    return {"prompt_enhancer_applied": False, "rgba_applied": False, "notes": notes}
+    outcome = {"prompt_enhancer_applied": prompt_done, "rgba_applied": rgba_done, "notes": notes}
+    if prompt_done:
+        outcome.update(prompt_used=gen.get("prompt_used"), prompt_enhancer_seconds=gen.get("prompt_enhancer_seconds"))
+    return outcome
 
 
 # ---------------------------------------------------------------------------
@@ -724,6 +764,25 @@ def _load_krea_noct(load_note) -> dict:
             "interrupt": lambda: setattr(pipeline.pipeline, "_interrupt", True)}
 
 
+def _load_qwen21(family: str, load_note) -> dict:
+    """Qwen Image 2.1: transformer + Qwen3-VL-8B encoder (language stack and vision tower) + BF16 VAE.
+
+    The VAE runs in BF16 (the validated 16-bit mode; FP16 overflows on real image latents). The pipeline
+    object stays reachable for the interrupt flag; the profile sees the four modules only."""
+    import torch
+    from models.qwen21.qwen21_handler import family_handler
+    spec = FAMILY_SPECS[family]
+    load_note(f"{family}: Qwen3-VL-8B text encoder + Qwen Image 2.1 VAE")
+    pipeline, components = family_handler.load_model(
+        [_ck(spec["files"]["transformer"])], "qwen_image_21_7B", "qwen_image_21_7B", {},
+        text_encoder_filename=_ck(spec["files"]["text_encoder"]),
+        quantizeTransformer=False, VAE_dtype=torch.bfloat16)
+    pipe = {name: part for name, part in components.items() if isinstance(part, torch.nn.Module)}
+    offloadobj = _profile_pipe(pipe)
+    return {"family": family, "pipeline": pipeline, "pipe": pipe, "offloadobj": offloadobj,
+            "interrupt": lambda: setattr(pipeline, "_interrupt", True)}
+
+
 _LOADERS = {
     "wan22": _load_wan22,
     "h3_eros": lambda note: _load_h3("h3_eros", note),
@@ -732,6 +791,8 @@ _LOADERS = {
     "ltx23_distilled": lambda note: _load_ltx("ltx23_distilled", note),
     "sulphur": lambda note: _load_ltx("sulphur", note),
     "krea_noct": _load_krea_noct,
+    "qwen21_turbo": lambda note: _load_qwen21("qwen21_turbo", note),
+    "qwen21_base": lambda note: _load_qwen21("qwen21_base", note),
 }
 
 
@@ -818,12 +879,109 @@ def _image_tensor(image, width: int, height: int, frame: bool):
     return arr.unsqueeze(1) if frame else arr
 
 
-def _preview_webp(preview) -> bytes | None:
-    """Callback preview tensor -> 256x256 WebP. RGB-ish float tensors render directly;
-    raw latents fall back to the worker's latent renderer."""
+RGBA_LEAD = "This is an RGBA image with transparency."
+RGBA_TAIL = "The image has alpha channel and the background is transparent."
+
+
+def rgba_prompt(prompt: str) -> str:
+    """Qwen Image 2.1 only draws transparency when the prompt asks for it in the words it was trained on:
+    an opening line naming an RGBA image, the subject, and a closing line about the alpha channel.
+
+    The two lines are always the trained ones, never a paraphrase: a Prompt+ rewrite that mentions an "RGBA
+    image" somewhere in its last sentence does not count, the picture it describes is drawn opaque.
+    Idempotent: lines the text already opens and closes with are taken off and put back once."""
+    text = (prompt or "").strip()
+    if text.lower().startswith(RGBA_LEAD.lower()):
+        text = text[len(RGBA_LEAD):].strip()
+    if text.lower().endswith(RGBA_TAIL.lower()):
+        text = text[:-len(RGBA_TAIL)].strip()
+    if text and text[-1] not in ".!?\"'":
+        text += "."
+    return " ".join(part for part in (RGBA_LEAD, text, RGBA_TAIL) if part)
+
+
+def has_transparency(frame, minimum: float = 0.005) -> bool:
+    """True when an (H, W, 4) picture has a real transparent area: at least ``minimum`` of its pixels are
+    (nearly) clear. An RGBA file whose alpha is solid is an opaque picture that merely carries the channel."""
+    import numpy as np
+    arr = np.asarray(frame)
+    if arr.ndim != 3 or arr.shape[2] != 4:
+        return False
+    return float((arr[..., 3] < 16).mean()) >= minimum
+
+
+def image_planes_to_frames(result) -> list:
+    """Qwen Image 2.1 output, uint8 planes (C, B, H, W) with C = 3 (RGB) or 4 (RGBA) -> one (H, W, C) array per image."""
+    import numpy as np
+    arr = result.detach().cpu().numpy() if hasattr(result, "detach") else np.asarray(result)
+    if arr.ndim != 4 or arr.shape[0] not in (3, 4):
+        raise ValueError(f"unrecognised image tensor shape {arr.shape}")
+    if arr.dtype != np.uint8:
+        arr = np.clip(arr, 0, 255).round().astype(np.uint8)
+    return [np.ascontiguousarray(np.transpose(arr[:, b], (1, 2, 0))) for b in range(arr.shape[1])]
+
+
+# Latent previews. Every latent space has a published linear map from its channels to RGB; projecting
+# through it gives a picture that sharpens as the job runs. (family -> (factor table, table key))
+_PREVIEW_TABLES = {
+    "wan22": ("wan", "i2v_2_2"),
+    "h3_eros": ("minimax_h3", None), "h3_fl2va": ("minimax_h3", None),
+    "ltx25_distilled": ("ltx2", "ltx2_22B"), "ltx23_distilled": ("ltx2", "ltx2_22B"), "sulphur": ("ltx2", "ltx2_22B"),
+    "krea_noct": ("qwen", None),
+}
+
+
+def _preview_factors(family: str):
+    """(weights (C, 3), bias (3,)) float32 arrays that turn a latent of this family into RGB, or None."""
+    import numpy as np
+    try:
+        if family.startswith("qwen21"):
+            from models.qwen21.rgb_factors import RGB_BIAS, RGB_FACTORS
+            weights, bias = RGB_FACTORS, RGB_BIAS
+        elif family in _PREVIEW_TABLES:
+            from shared.RGB_factors import get_rgb_factors
+            weights, bias = get_rgb_factors(*_PREVIEW_TABLES[family])
+        else:
+            return None
+        return np.asarray(weights, dtype=np.float32), np.asarray(bias, dtype=np.float32)
+    except Exception:
+        return None
+
+
+def _project_latent(latent, factors):
+    """(C, T, H, W) latent (or (C, H, W)) -> (H, W, 3) uint8 through the family's channel map, taken at the
+    middle latent frame; None when the channel count does not fit the table."""
+    import numpy as np
+    weights, bias = factors
+    tensor = latent.detach() if hasattr(latent, "detach") else np.asarray(latent)
+    if tensor.ndim == 5:                                   # a batch axis in front
+        tensor = tensor[0]
+    if tensor.ndim == 3:
+        tensor = tensor[:, None]
+    if tensor.ndim != 4 or int(tensor.shape[0]) != weights.shape[0]:
+        return None
+    plane = tensor[:, int(tensor.shape[1]) // 2]                                # (C, H, W)
+    plane = plane.float().cpu().numpy() if hasattr(plane, "cpu") else np.asarray(plane, dtype=np.float32)
+    rgb = np.tensordot(plane, weights, axes=([0], [0])) + bias                  # (H, W, 3)
+    return np.clip((rgb + 1.0) * 127.5, 0, 255).astype(np.uint8)
+
+
+def _preview_webp(preview, factors=None) -> bytes | None:
+    """Callback preview tensor -> 256x256 WebP. A latent of a family with a channel map is projected to colour;
+    RGB-ish float tensors render directly; any other latent falls back to the worker's latent renderer."""
     import numpy as np
     from PIL import Image
     from .preview import encode_latent_webp
+    if factors is not None:
+        try:
+            picture = _project_latent(preview, factors)
+        except Exception:
+            picture = None
+        if picture is not None:
+            image = Image.fromarray(picture).resize((config.LATENT_PREVIEW_SIZE, config.LATENT_PREVIEW_SIZE), Image.BILINEAR)
+            buf = io.BytesIO()
+            image.save(buf, format="WEBP", quality=config.LATENT_PREVIEW_QUALITY, method=4)
+            return buf.getvalue()
     try:
         tensor = preview
         if hasattr(tensor, "detach"):
@@ -892,6 +1050,51 @@ def fill_conditioning_frame(frames: list) -> list:
     return [frames[1], *frames[1:]]
 
 
+PROMPT_PLUS_FAMILIES = ("qwen21_turbo", "qwen21_base")        # image families with a rewrite stage wired in
+
+
+def _prompt_plus_stage(family: str, job: dict, prompt: str, seed: int, cancel_flag, emit, vram_sample,
+                       cutout: bool = False) -> dict:
+    """Run the Prompt+ stage when the job asked for it and the family has one.
+
+    ``cutout``: the picture is drawn on a transparent background, so the writer is told to describe the
+    subject alone.
+
+    Never fatal: when the language model cannot run, the job renders with the original prompt and the outcome
+    carries the reason, the same way every optional Composer feature reports itself. Cancelling is the one
+    exception and propagates."""
+    outcome = {"prompt": prompt, "applied": False, "seconds": None, "notes": []}
+    if not job.get("prompt_enhancer") or family not in PROMPT_PLUS_FAMILIES:
+        return outcome
+    from . import prompt_plus
+    job_id = job["job_id"]
+
+    def sample() -> tuple[float, float]:
+        try:
+            return vram_sample()
+        except Exception:
+            return 0.0, 0.0
+
+    def note(message: str) -> None:
+        used_mb, shared_mb = sample()
+        emit({"event": "model_load", "job_id": job_id, "phase": message,
+              "vram_dedicated_mb": round(used_mb, 1), "vram_shared_mb": round(shared_mb, 3)})
+
+    def progress(done: int, total: int, title: str) -> None:
+        used_mb, shared_mb = sample()
+        emit({"event": "step_progress", "job_id": job_id, "step": done, "total_steps": total,
+              "step_time_s": 0.0, "eta_seconds": 0.0, "vram_dedicated_mb": round(used_mb, 1),
+              "vram_shared_mb": round(shared_mb, 3), "status": "enhancing", "phase": title, "pass_no": 0})
+
+    try:
+        written = prompt_plus.rewrite(prompt, seed, cancel_flag, progress, note, cutout=cutout)
+    except prompt_plus.PromptPlusUnavailable as exc:
+        outcome["notes"].append(f"Prompt+ could not run ({exc}); the original prompt was used")
+        return outcome
+    outcome.update(prompt=written["text"], applied=True, seconds=written["seconds"])
+    return outcome
+
+
 def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
     """Run one generation on a loaded family handle.
 
@@ -904,6 +1107,7 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
     spec = FAMILY_SPECS[handle["family"]]
     defaults = spec["gen_defaults"]
     pipeline = handle["pipeline"]
+    preview_factors = _preview_factors(handle["family"])
     # The pipelines read ``_interrupt`` in their loops, but only the reference orchestrator ever
     # initializes it (False before each run), so a freshly loaded pipeline has no such attribute.
     (pipeline.pipeline if handle["family"] == "krea_noct" else pipeline)._interrupt = False
@@ -969,7 +1173,7 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
               "status": phase_status.get(progress_unit, "denoising"),
               "phase": progress_title or "Denoising", "pass_no": pass_no})
         if latent is not None and now - state["last_preview"] >= 1.0 / config.LATENT_PREVIEW_FPS:
-            webp = _preview_webp(latent)
+            webp = _preview_webp(latent, preview_factors)
             if webp:
                 emit({"event": "latent_frame", "job_id": job["job_id"], "step": done,
                       "frame_idx": state["frame_idx"], "webp": webp})
@@ -977,6 +1181,14 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
                 state["last_preview"] = now
 
     family = handle["family"]
+    rgba = bool(job.get("rgba")) and family.startswith("qwen21")
+    # Prompt+ runs first, under the CPU default device, with its own short-lived memory profile. When a
+    # transparent picture is wanted the rewriter is asked for it in the trained words and told to describe
+    # the subject alone (cutout=True); left to its own devices it paints a whole scene around the subject and
+    # the image model draws that scene opaque. The trained lines go around the rewrite again at the end.
+    stage = _prompt_plus_stage(family, job, rgba_prompt(prompt) if rgba else prompt, seed, cancel_flag, emit,
+                               vram_sample, cutout=rgba)
+    prompt = stage["prompt"]
     previous_device = torch.get_default_device()
     torch.set_default_device("cuda")            # the reference pipelines run under a CUDA default
     try:
@@ -1053,6 +1265,27 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
             return {"frames": _to_frame_list(x), "fps": 0.0, "audio": None,
                     "audio_sample_rate": None, "family": family, "seed": seed,
                     "width": width, "height": height}
+        if family in ("qwen21_turbo", "qwen21_base"):
+            guide = float(job.get("cfg") or 0.0) or defaults["guide_scale"]
+            result = pipeline.generate(
+                input_prompt=rgba_prompt(prompt) if rgba else prompt, n_prompt=negative or None,
+                seed=seed, sampling_steps=steps, sample_solver=defaults["solver"],
+                width=width, height=height, guide_scale=guide, batch_size=1, callback=callback,
+                set_progress_status=lambda _title: None,
+                custom_settings={"qwen21_kv_cache": "Disabled", "rgba": "Enabled" if rgba else "Disabled"})
+            if result is None:
+                raise GenerationCancelled()
+            frames = image_planes_to_frames(result)
+            notes = list(stage["notes"])
+            if rgba and not any(has_transparency(frame) for frame in frames):
+                notes.append("RGBA: the picture came out with no transparent area; describe the subject on its own, "
+                             "without a setting, to get a cut-out")
+            return {"frames": frames, "fps": 0.0, "audio": None,
+                    "audio_sample_rate": None, "family": family, "seed": seed,
+                    "width": width, "height": height, "rgba_applied": rgba,
+                    "prompt_enhancer_applied": stage["applied"],
+                    "prompt_used": prompt if stage["applied"] else None,
+                    "prompt_enhancer_seconds": stage["seconds"], "notes": notes}
         raise ValueError(f"unknown family {family}")
     finally:
         torch.set_default_device(previous_device)

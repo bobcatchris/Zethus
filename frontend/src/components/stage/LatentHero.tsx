@@ -60,6 +60,7 @@ function captionFor(connection: string, phase: string | undefined): string {
   if (connection === "connecting") return "Connecting to engine...";
   if (connection !== "open") return "Engine offline — preview idle";
   if (phase === "loading") return "Loading model...";
+  if (phase === "enhancing") return "Writing the prompt...";
   if (phase === "decoding_vae") return "Decoding...";
   return "Awaiting latent preview stream";
 }

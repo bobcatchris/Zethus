@@ -91,5 +91,159 @@ for family in others:
             absent.append(name)
     print(f"[NOTE] {family}: not live-tested yet; " + (f"{len(absent)} named file(s) absent: {absent}" if absent else "all named files resolve"))
 
+# -- 5. Qwen Image 2.1: catalogue, RGBA prompt, output planes, feature report ---------------------------
+import numpy as np                                      # noqa: E402  (numpy only: the probe stays torch-free)
+
+for model_id, family in (("qwen-image-2.1-turbo-int8-convrot", "qwen21_turbo"),
+                         ("qwen_image_21_7B_int8_convrot", "qwen21_base")):
+    check(eb.resolve_family(model_id) == family, f"{model_id} resolves to {family}", str(eb.resolve_family(model_id)))
+    info = eb.describe_model(model_id, "qwen_2_1")
+    check(info["kind"] == "image" and info["runnable"], f"{family}: an image model with a loader",
+          f"kind {info['kind']} runnable {info['runnable']}")
+    spec = eb.FAMILY_SPECS[family]
+    check(spec["size_snap"] == 32 and spec["frame_formula"] is None and spec["fps"] == 0.0,
+          f"{family}: 32-pixel grid, no frame grid, a still")
+check(eb.FAMILY_SPECS["qwen21_turbo"]["steps"] == 8 and eb.FAMILY_SPECS["qwen21_turbo"]["gen_defaults"]["solver"] == "qwen21_turbo",
+      "turbo: 8 steps on the turbo solver")
+for fam in ("qwen21_turbo", "qwen21_base"):
+    offered = eb.describe_model(eb.FAMILY_SPECS[fam]["matches"][0], "qwen_2_1")
+    check(offered["runnable"] and offered["features"] == {"prompt_enhancer": "ready", "rgba": "ready"},
+          f"{fam}: runnable, with Prompt+ and RGBA offered as ready (both verified live)", str(offered["features"]))
+check(eb.FAMILY_SPECS["qwen21_base"]["steps"] == 40 and eb.FAMILY_SPECS["qwen21_base"]["gen_defaults"]["guide_scale"] == 4.0,
+      "base: 40 steps at guidance 4")
+
+wrapped = eb.rgba_prompt("A cartoon dragon sticker")
+check(wrapped == "This is an RGBA image with transparency. A cartoon dragon sticker. The image has alpha channel and the background is transparent.",
+      "RGBA prompt: lead line, subject with a full stop, closing line", wrapped)
+check(eb.rgba_prompt("A cat.") == "This is an RGBA image with transparency. A cat. The image has alpha channel and the background is transparent.",
+      "RGBA prompt: no doubled full stop")
+check(eb.rgba_prompt(wrapped) == wrapped, "RGBA prompt: a request already in the trained words is left alone (idempotent)")
+check(eb.rgba_prompt("") == "This is an RGBA image with transparency. The image has alpha channel and the background is transparent.",
+      "RGBA prompt: an empty prompt still asks for transparency")
+# a Prompt+ rewrite that says "RGBA", "alpha channel" and "transparent" in its own words is NOT the trained request
+# (measured: such a rewrite described a cafe and the picture came out 97 % opaque), so it gets the trained lines
+paraphrase = "A fox sits on a rock. The scene is rendered as an RGBA image with a fully transparent alpha channel."
+check(eb.rgba_prompt(paraphrase) == f"{eb.RGBA_LEAD} {paraphrase} {eb.RGBA_TAIL}",
+      "RGBA prompt: a paraphrase of the request is wrapped in the trained lines, not trusted")
+check(eb.rgba_prompt(f"{eb.RGBA_LEAD} A fox.") == f"{eb.RGBA_LEAD} A fox. {eb.RGBA_TAIL}"
+      and eb.rgba_prompt(f"A fox. {eb.RGBA_TAIL}") == f"{eb.RGBA_LEAD} A fox. {eb.RGBA_TAIL}",
+      "RGBA prompt: a lead or a closing line already there is not doubled")
+check(eb.rgba_prompt(eb.rgba_prompt(paraphrase)) == eb.rgba_prompt(paraphrase), "RGBA prompt: wrapping twice changes nothing")
+
+half = np.zeros((10, 10, 4), dtype=np.uint8); half[..., 3] = 255; half[:5, :, 3] = 0
+solid = np.full((10, 10, 4), 255, dtype=np.uint8)
+speck = np.full((200, 200, 4), 255, dtype=np.uint8); speck[0, :40, 3] = 0           # 40 of 40 000 pixels: 0.1 %
+margin = np.full((200, 200, 4), 255, dtype=np.uint8); margin[:2, :, 3] = 0           # 400 of 40 000 pixels: 1 %
+check(eb.has_transparency(half) and not eb.has_transparency(solid), "transparency check: half clear passes, solid alpha does not")
+check(not eb.has_transparency(speck) and eb.has_transparency(margin),
+      "transparency check: a 0.1 % speck is an opaque picture, a 1 % clear margin is a cut-out")
+check(not eb.has_transparency(np.zeros((8, 8, 3), dtype=np.uint8)), "transparency check: an RGB picture has none")
+
+rgb_planes = np.arange(3 * 1 * 4 * 5, dtype=np.uint8).reshape(3, 1, 4, 5)
+rgb_frames = eb.image_planes_to_frames(rgb_planes)
+check(len(rgb_frames) == 1 and rgb_frames[0].shape == (4, 5, 3) and rgb_frames[0].dtype == np.uint8
+      and rgb_frames[0][2, 3, 1] == rgb_planes[1, 0, 2, 3], "RGB planes (3, 1, H, W) -> one (H, W, 3) image")
+rgba_planes = np.arange(4 * 2 * 4 * 5, dtype=np.uint8).reshape(4, 2, 4, 5)
+rgba_frames = eb.image_planes_to_frames(rgba_planes)
+check(len(rgba_frames) == 2 and rgba_frames[1].shape == (4, 5, 4) and rgba_frames[1][1, 2, 3] == rgba_planes[3, 1, 1, 2],
+      "RGBA planes (4, 2, H, W) -> two (H, W, 4) images, alpha last")
+try:
+    eb.image_planes_to_frames(np.zeros((5, 1, 2, 2), dtype=np.uint8))
+    check(False, "five channels are refused")
+except ValueError:
+    check(True, "five channels are refused")
+
+outcome = eb.feature_outcome("qwen21_turbo", {"prompt_enhancer": "T", "rgba": True},
+                             {"prompt_enhancer_applied": True, "rgba_applied": True, "prompt_used": "a long prompt",
+                              "prompt_enhancer_seconds": 12.5, "notes": []})
+check(outcome["prompt_enhancer_applied"] and outcome["rgba_applied"] and outcome["prompt_used"] == "a long prompt"
+      and outcome["prompt_enhancer_seconds"] == 12.5 and outcome["notes"] == [], "feature report: both applied, prompt echoed")
+outcome = eb.feature_outcome("wan22", {"prompt_enhancer": "T", "rgba": True}, {})
+check(not outcome["prompt_enhancer_applied"] and not outcome["rgba_applied"] and len(outcome["notes"]) == 2
+      and "prompt_used" not in outcome, "feature report: a family without either says so twice and echoes nothing")
+outcome = eb.feature_outcome("qwen21_turbo", {"prompt_enhancer": "T"}, {"notes": ["Prompt+ could not run (x); the original prompt was used"]})
+check(not outcome["prompt_enhancer_applied"] and len(outcome["notes"]) == 1, "feature report: a failed Prompt+ keeps its own reason, no second note")
+
+# -- 6. latent previews: every family with a channel map projects a latent to colour ---------------
+eb.set_environment_defaults()                          # puts the engine on sys.path (its factor tables are plain lists)
+for family, channels in (("qwen21_turbo", 64), ("qwen21_base", 64), ("wan22", 16), ("ltx25_distilled", 128), ("krea_noct", 16)):
+    factors = eb._preview_factors(family)
+    check(factors is not None and factors[0].shape == (channels, 3) and factors[1].shape == (3,),
+          f"{family}: a {channels}-channel map to RGB", "none" if factors is None else str(factors[0].shape))
+factors = eb._preview_factors("qwen21_turbo")
+rng = np.random.default_rng(3)
+still = rng.normal(size=(64, 1, 8, 6)).astype(np.float32)               # (C, B=1, h, w) as the Qwen callback hands it over
+picture = eb._project_latent(still, factors)
+check(picture is not None and picture.shape == (8, 6, 3) and picture.dtype == np.uint8, "a Qwen latent projects to an (h, w, 3) picture")
+clip = rng.normal(size=(16, 5, 8, 6)).astype(np.float32)                # (C, T, h, w): the middle latent frame is shown
+wan_picture = eb._project_latent(clip, eb._preview_factors("wan22"))
+check(wan_picture is not None and wan_picture.shape == (8, 6, 3), "a Wan clip latent projects at its middle frame")
+check(eb._project_latent(clip, factors) is None, "a latent whose channel count does not fit the map falls back (None)")
+flat = np.zeros((64, 1, 4, 4), dtype=np.float32)
+grey = eb._project_latent(flat, factors)
+check(grey is not None and float(grey.reshape(-1, 3).std(axis=0).max()) == 0.0, "a constant latent projects to a flat picture (every channel constant)")
+check(eb._preview_factors("no_such_family") is None, "an unknown family has no map")
+
+# -- 7. Prompt+ stage: the control flow around the language model (stubbed here; the live runs are the proof) --
+from app.engine import prompt_plus                      # noqa: E402  (torch-free to import)
+
+
+def run_stage(family, job, rewrite, prompt="a teapot", cutout=False):
+    sent, real = [], prompt_plus.rewrite
+    prompt_plus.rewrite = rewrite
+    try:
+        return eb._prompt_plus_stage(family, job, prompt, 7, None, sent.append, lambda: (321.0, 0.0), cutout=cutout), sent
+    finally:
+        prompt_plus.rewrite = real
+
+
+asked_cutout = []
+
+
+def writer(prompt, seed, cancel_flag, on_progress, note, cutout=False):
+    asked_cutout.append(cutout)
+    note("Prompt+: writing the prompt")
+    on_progress(40, 768, "Prompt+")
+    return {"text": f"a long rewrite of {prompt} (seed {seed})", "seconds": 4.5, "load_s": 1.0}
+
+
+def unavailable(*_args, **_kwargs):
+    raise prompt_plus.PromptPlusUnavailable("the Prompt+ language model could not be loaded")
+
+
+def cancelled(*_args, **_kwargs):
+    raise eb.GenerationCancelled()
+
+
+job = {"job_id": "jx", "prompt_enhancer": "T"}
+out, sent = run_stage("qwen21_turbo", job, writer)
+check(out["applied"] and out["prompt"] == "a long rewrite of a teapot (seed 7)" and out["seconds"] == 4.5 and out["notes"] == [],
+      "Prompt+ stage: the rewrite replaces the prompt and reports its time")
+kinds = [(e["event"], e.get("status")) for e in sent]
+check(("model_load", None) in kinds and ("step_progress", "enhancing") in kinds,
+      "Prompt+ stage: a load note and an 'enhancing' progress event are emitted", str(kinds))
+progress = next(e for e in sent if e["event"] == "step_progress")
+check(progress["step"] == 40 and progress["total_steps"] == 768 and progress["vram_dedicated_mb"] == 321.0
+      and progress["job_id"] == "jx" and progress["phase"] == "Prompt+", "Prompt+ stage: progress carries token counts, the VRAM sample and the job id")
+out, _sent = run_stage("qwen21_turbo", job, unavailable)
+check(not out["applied"] and out["prompt"] == "a teapot" and len(out["notes"]) == 1
+      and "original prompt was used" in out["notes"][0], "Prompt+ stage: an unavailable language model leaves the prompt alone and says why")
+try:
+    run_stage("qwen21_turbo", job, cancelled)
+    check(False, "Prompt+ stage: a cancel propagates")
+except eb.GenerationCancelled:
+    check(True, "Prompt+ stage: a cancel propagates")
+out, sent = run_stage("wan22", job, writer)
+check(not out["applied"] and out["prompt"] == "a teapot" and sent == [], "Prompt+ stage: a family without the stage is untouched")
+out, sent = run_stage("qwen21_turbo", {"job_id": "jx"}, writer)
+check(not out["applied"] and out["prompt"] == "a teapot" and sent == [], "Prompt+ stage: not requested, not run")
+asked_cutout.clear()
+run_stage("qwen21_turbo", job, writer)
+run_stage("qwen21_turbo", job, writer, cutout=True)
+check(asked_cutout == [False, True], "Prompt+ stage: a transparent (cut-out) job tells the writer, an opaque one does not", str(asked_cutout))
+check("CUT-OUT" in prompt_plus.CUTOUT_TARGET and "no room" in prompt_plus.CUTOUT_TARGET
+      and eb.RGBA_LEAD in prompt_plus.CUTOUT_TARGET and eb.RGBA_TAIL in prompt_plus.CUTOUT_TARGET,
+      "Prompt+: the cut-out paragraph forbids an invented setting and asks for the trained opening and closing lines")
+
 print("\nALL PASS" if failures == 0 else f"\n{failures} FAILED")
 sys.exit(1 if failures else 0)

@@ -14,6 +14,9 @@ It stands in for the gateway on port 31100 (where the Vite dev server proxies):
                            interleaved with step_progress x steps, in --passes passes (default 2: the
                            second restarts its counter) -> VAE tiles (9, status "decoding_vae")
                            -> job_completed. --no-phases drops everything but the denoising steps.
+                           A still job that asks for Prompt+ writes first (status "enhancing", tokens against
+                           the 768 limit) and reports the rewrite in result.features; --prompt-plus-fails
+                           reports the engine's "could not run" note instead.
 * GET  /outputs/stub/...   the fabricated result: a PNG at the requested WxH for image checkpoints
                            (RGBA with a transparent background when rgba is requested), a short test
                            clip for video checkpoints
@@ -59,15 +62,20 @@ app = FastAPI(title="Zethus UI stub gateway")
 clients: set[WebSocket] = set()
 recorded: list[dict] = []
 active: dict = {"job": None}
-settings = {"step_s": 0.3, "demo": True, "latents": True, "load_s": 0.0, "passes": 2, "phases": True}
+settings = {"step_s": 0.3, "demo": True, "latents": True, "load_s": 0.0, "passes": 2, "phases": True,
+            "prompt_plus_fails": False}
 
 # The unit counts the real engine reports around the denoising steps: the text encoder streams in as
 # 24 layers, the VAE decodes the clip in 9 tiles. Both count from 1 and must not move the develop curve.
+# Prompt+ (when asked for) writes first, counting tokens against its 768-token limit (status "enhancing").
 LOAD_LAYERS, LOAD_LAYER_S = 24, 0.04
 DECODE_TILES, DECODE_TILE_S = 9, 0.06
+PROMPT_TOKEN_LIMIT, PROMPT_TOKENS_WRITTEN, PROMPT_TOKEN_S = 768, 190, 0.012
+PROMPT_PLUS_UNAVAILABLE = ("Prompt+ could not run (the Prompt+ language model could not be loaded); "
+                           "the original prompt was used")
 
-# Synthetic checkpoints (never on disk) so the enabled paths can be exercised: every real image
-# checkpoint is still "pending", so Prompt+ and RGBA would otherwise only ever show disabled.
+# Synthetic checkpoint (never on disk) so the enabled Prompt+ and RGBA paths can be exercised on a machine
+# with no image model installed.
 DEMO_MODELS = [{
     "model_id": "demo_image_ready", "file": "demo_image_ready.safetensors",
     "relative_path": "demo_img/demo_image_ready.safetensors", "family": "demo_img",
@@ -164,12 +172,26 @@ def fabricate_clip(job_id: str, width: int, height: int) -> str | None:
     return name if subprocess.run(cmd, capture_output=True).returncode == 0 else None
 
 
+def prompt_plus_wrote(prompt: str) -> str:
+    """The stub's stand-in for a Prompt+ rewrite: the prompt, dressed up at length."""
+    return (f"The image shows {prompt.strip().rstrip('.') or 'a quiet scene'}. It is captured in a realistic, "
+            "cinematic style with soft, moody lighting. The composition is balanced, with a clear subject in the "
+            "foreground, gentle depth of field and a muted palette of warm amber and cool slate tones.")
+
+
 def fabricate(job_id: str, kind: str | None, req) -> dict:
     width, height = parse_resolution(req.resolution)
     if kind == "image":
         name = fabricate_image(job_id, width, height, req.prompt, req.rgba)
+        features = {"prompt_enhancer_applied": False, "rgba_applied": req.rgba, "notes": []}
+        if req.prompt_enhancer:
+            if settings["prompt_plus_fails"]:
+                features["notes"] = [PROMPT_PLUS_UNAVAILABLE]
+            else:
+                features.update(prompt_enhancer_applied=True, prompt_used=prompt_plus_wrote(req.prompt),
+                                prompt_enhancer_seconds=round(PROMPT_TOKENS_WRITTEN * PROMPT_TOKEN_S, 2))
         return {"image_url": f"/outputs/stub/{name}", "codec": "png", "frames": 1, "width": width, "height": height,
-                "features": {"prompt_enhancer_applied": False, "rgba_applied": req.rgba, "notes": []}}
+                "features": features}
     name = fabricate_clip(job_id, width, height)
     return {"video_url": f"/outputs/stub/{name}" if name else None, "codec": "h264", "frames": 18, "fps": 12,
             "width": width, "height": height}
@@ -189,6 +211,11 @@ async def run_job(job_id: str, req, kind: str | None) -> None:
         await asyncio.sleep(0.2 + settings["load_s"])           # --load-ms: a slow model load, no frames yet
         await broadcast({"event": "job_started", "job_id": job_id, "kind": "generate"})
         step_s = settings["step_s"]
+        if kind == "image" and req.prompt_enhancer and not settings["prompt_plus_fails"] and settings["phases"]:
+            # Prompt+ writes first: its tokens are counted against the 768-token limit and stop well short of it.
+            for tokens in range(10, PROMPT_TOKENS_WRITTEN + 1, 10):
+                await asyncio.sleep(PROMPT_TOKEN_S * 10)
+                await emit_progress(job_id, tokens, PROMPT_TOKEN_LIMIT, "enhancing", "Prompt+", 0, 0.0)
         if settings["phases"]:
             # What the real engine reports before the first step: the text encoder streams in layer by layer.
             for layer in range(1, LOAD_LAYERS + 1):
@@ -279,6 +306,8 @@ def main() -> None:
                         help="denoising passes (2 = a two-stage model whose second pass counts its steps again from 1)")
     parser.add_argument("--no-phases", action="store_true",
                         help="report denoising steps only (no loading layers, no VAE tiles)")
+    parser.add_argument("--prompt-plus-fails", action="store_true",
+                        help="Prompt+ cannot run: the job renders with the original prompt and reports why")
     args = parser.parse_args()
     settings["step_s"] = args.step_ms / 1000.0
     settings["demo"] = not args.no_demo
@@ -286,6 +315,7 @@ def main() -> None:
     settings["load_s"] = args.load_ms / 1000.0
     settings["passes"] = max(1, args.passes)
     settings["phases"] = not args.no_phases
+    settings["prompt_plus_fails"] = args.prompt_plus_fails
     print(f"UI stub gateway on http://127.0.0.1:{args.port}  (no GPU, no worker, no torch)", flush=True)
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
 

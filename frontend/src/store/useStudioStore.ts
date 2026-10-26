@@ -34,6 +34,10 @@ export interface StudioItem {
   /** Still-image options the run used (Regenerate repeats them). */
   promptEnhancer?: boolean;
   rgba?: boolean;
+  /** What Prompt+ wrote in place of `prompt` for this render (the prompt stays as typed). */
+  promptUsed?: string;
+  /** What the job had to say about the optional features it was asked for. */
+  notes?: string[];
   cameraMotion?: string;
   /** Item this one was branched from (animate / inpaint / continue). */
   parentId?: string;

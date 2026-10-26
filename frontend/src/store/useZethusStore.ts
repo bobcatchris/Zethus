@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { parseJobFeatures, type JobFeatures } from "@/lib/jobFeatures";
 import type { TelemetryPacket } from "@/types/zethus";
 
 // Decline HMR so socket-store edits reload cleanly instead of leaving the
@@ -48,6 +49,8 @@ export interface JobOutcome {
   imageUrl: string | null;
   /** True when the job finalized to a PNG still instead of a clip. */
   image: boolean;
+  /** What the job did with Prompt+ and RGBA (stills); null when it reported nothing. */
+  features: JobFeatures | null;
   error: string | null;
   version: number;
 }
@@ -308,6 +311,7 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
         videoUrl,
         imageUrl,
         image: codec === "png" || (videoUrl === null && imageUrl !== null),
+        features: parseJobFeatures(raw.features ?? result.features),
         error: typeof raw.error === "string" ? raw.error : null,
         version: (state.jobOutcome?.version ?? 0) + 1,
       },
