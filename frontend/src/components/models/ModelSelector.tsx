@@ -1,14 +1,13 @@
 // Dynamic Model Selector — replaces the hardcoded preset cards.
 //
 // Lists every checkpoint the gateway discovers under ckpts/ (GET /api/v1/models),
-// grouped by family (Wan 2.2 / 2.1, MiniMax H3, LTX-Video 2.5 / 2.3, Krea Noct,
+// grouped by family (Wan 2.2 / 2.1, MiniMax H3, LTX-Video 2.5 / 2.3, Sulphur,
 // Qwen Image 2.1, ...) with quantization tags and on-disk sizes. Selecting a
 // row updates the model store, which drives GenerationParams.model_id app-wide.
 import { useEffect, useMemo, useState } from "react";
 import { Check, RefreshCw, Search, Boxes, CircleAlert } from "lucide-react";
 import {
   groupModels,
-  quantLabelOf,
   useModelStore,
 } from "@/store/useModelStore";
 import type { ModelInfo } from "@/types/zethus";
@@ -22,6 +21,41 @@ const GROUP_ACCENTS = [
   "text-telemetry-amber",
 ];
 
+/** Capability taglines shown beside family labels. */
+const FAMILY_TAGLINES: Record<string, string> = {
+  "Wan 2.2": "Cinematic 14B",
+  "Wan 2.1": "Cinematic",
+  "LTX-Video 2.5": "22B",
+  "LTX-Video 2.3": "Video DiT",
+  "LTX-Video": "Video DiT",
+  "MiniMax H3": "Joint Audio-Video 33B",
+  Sulphur: "Image",
+  "Qwen Image 2.1": "Image",
+};
+
+/** Hardware execution tier shown on each row (gfx1100 quantization lanes). */
+function tierLabelOf(quant: string): string {
+  const q = quant.toLowerCase();
+  if (q.startsWith("nvfp4")) return "NVFP4";
+  if (q.startsWith("int8")) return "INT8";
+  if (/^q[2-8]_k/.test(q)) return `GGUF ${quant.toUpperCase()}`;
+  return q === "bf16" ? "BF16" : quant;
+}
+
+const TIER_BADGE_STYLES: Record<string, string> = {
+  NVFP4: "border-telemetry-violet/40 bg-telemetry-violet/10 text-telemetry-violet",
+  INT8: "border-telemetry-cyan/40 bg-telemetry-cyan/10 text-telemetry-cyan",
+  BF16: "border-telemetry-emerald/40 bg-telemetry-emerald/10 text-telemetry-emerald",
+};
+
+function tierBadgeClass(tier: string): string {
+  if (TIER_BADGE_STYLES[tier]) return TIER_BADGE_STYLES[tier];
+  if (tier.startsWith("GGUF")) {
+    return "border-telemetry-amber/40 bg-telemetry-amber/10 text-telemetry-amber";
+  }
+  return "border-border/60 bg-secondary text-muted-foreground";
+}
+
 function ModelRow({
   model,
   selected,
@@ -34,8 +68,7 @@ function ModelRow({
   return (
     <button
       type="button"
-      role="radio"
-      aria-checked={selected}
+      aria-pressed={selected}
       onClick={onSelect}
       title={model.relative_path}
       className={cn(
@@ -63,8 +96,14 @@ function ModelRow({
       >
         {model.model_id}
       </span>
-      <span className="shrink-0 rounded border border-border/60 bg-secondary px-1 py-px font-mono text-[9px] text-muted-foreground">
-        {quantLabelOf(model)}
+      <span
+        title={`Execution tier: ${model.quant}`}
+        className={cn(
+          "shrink-0 rounded border px-1 py-px font-mono text-[9px] font-semibold",
+          tierBadgeClass(tierLabelOf(model.quant))
+        )}
+      >
+        {tierLabelOf(model.quant)}
       </span>
       <span className="w-12 shrink-0 text-right font-mono text-[9px] text-muted-foreground">
         {model.size_gb >= 10
@@ -198,6 +237,11 @@ export function ModelSelector({ fetchOnMount = true, className }: ModelSelectorP
                 >
                   {group.label}
                 </span>
+                {FAMILY_TAGLINES[group.label] && (
+                  <span className="shrink-0 text-[9px] text-muted-foreground/80">
+                    {FAMILY_TAGLINES[group.label]}
+                  </span>
+                )}
                 <span className="h-px flex-1 bg-border/60" />
                 <span className="font-mono text-[9px] text-muted-foreground">
                   {group.models.length}

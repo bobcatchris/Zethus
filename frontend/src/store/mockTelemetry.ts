@@ -3,7 +3,7 @@ import type { TelemetryPacket } from "@/types/zethus";
 
 /**
  * Dev-only telemetry simulator. Drives `useZethusStore` exactly like the
- * `/ws/live` socket would (loading → denoising → VAE decode → complete →
+ * `/ws/live` socket would (loading -> denoising -> VAE decode -> complete ->
  * idle, looping) so Sessions 2/3 can integrate before Zethus Core lands.
  *
  * Enable with VITE_ZETHUS_MOCK=1 (npm run dev). Values follow the PRD §5.1

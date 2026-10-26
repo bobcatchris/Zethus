@@ -74,8 +74,7 @@ export function HardwareStatusPill({
           </span>
         ) : (
           <span>
-            RX 7900 XTX · {vramGb} / 20.8 GB · {sharedVramMb.toFixed(1)} MB
-            SHARED
+            RX 7900 XTX | {sharedVramMb.toFixed(1)} MB Shared | {vramGb} / 20.8 GB
           </span>
         )}
 

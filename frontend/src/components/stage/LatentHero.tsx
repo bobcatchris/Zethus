@@ -6,15 +6,15 @@ import { cn } from "@/lib/utils";
 /** Backend paces the relay at 10 fps; never draw faster than this. */
 const MIN_FRAME_INTERVAL_MS = 100;
 
-interface LatentStreamPlayerProps {
+interface LatentHeroProps {
   className?: string;
-  /** Stamp step/frame counters directly onto the canvas (no React re-render). */
-  showHud?: boolean;
+  /** Start-frame poster (source still conditioning) shown until live frames land. */
+  posterUrl?: string;
 }
 
 type DecodedFrame = ImageBitmap | HTMLImageElement;
 
-async function decodeBlob(blob: Blob): Promise<DecodedFrame> {
+async function decodeBlob(blob: Blob): Promise<DecodedFrame | null> {
   if (typeof createImageBitmap === "function") {
     try {
       return await createImageBitmap(blob);
@@ -32,6 +32,8 @@ async function decodeBlob(blob: Blob): Promise<DecodedFrame> {
       img.src = url;
     });
     return img;
+  } catch {
+    return null;
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -42,25 +44,20 @@ function disposeFrame(frame: DecodedFrame | null): void {
 }
 
 /**
- * 10 fps latent preview renderer.
- *
- * Frames arrive as binary WebP/JPEG blobs on the shared Zethus socket and are
- * parked on the store with a monotonic `frameVersion`. This component draws
- * them via store.subscribe + direct `ctx.drawImage` — the React render path is
- * never touched while a stream is live (the only post-mount setState fires
- * once, on the first frame).
+ * Hero latent surface: renders the live 10 fps binary preview relayed on the
+ * shared socket. Frames are drawn via store.subscribe + direct `ctx.drawImage`
+ * with object-contain framing — the React render path is never touched while
+ * a stream is live (the only post-mount setState fires once, on the first
+ * frame). A poster still shows underneath until real frames arrive.
  */
-export function LatentStreamPlayer({
-  className,
-  showHud = true,
-}: LatentStreamPlayerProps) {
+export function LatentHero({ className, posterUrl }: LatentHeroProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const posterRef = useRef<HTMLImageElement>(null);
   const connection = useZethusStore((s) => s.connection);
   const [hasFrame, setHasFrame] = useState(false);
 
   const sizeRef = useRef({ w: 0, h: 0, dpr: 1 });
   const bitmapRef = useRef<DecodedFrame | null>(null);
-  const metaRef = useRef({ step: 0, frameIdx: 0 });
   const engine = useRef({
     latest: null as LatentFrame | null,
     seenVersion: -1,
@@ -71,7 +68,7 @@ export function LatentStreamPlayer({
     drewFirstFrame: false,
   });
 
-  const drawDecoded = (img: DecodedFrame, step: number, frameIdx: number) => {
+  const drawDecoded = (img: DecodedFrame) => {
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext("2d");
     if (!canvas || !ctx) return;
@@ -79,34 +76,18 @@ export function LatentStreamPlayer({
     if (w === 0 || h === 0) return;
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const matte =
-      getComputedStyle(canvas).getPropertyValue("--canvas-matte").trim() ||
-      "#050507";
-    ctx.fillStyle = matte;
-    ctx.fillRect(0, 0, w, h);
+    ctx.clearRect(0, 0, w, h);
 
     const iw = img.width;
     const ih = img.height;
     if (!iw || !ih) return;
-    // Letterbox the bitmap inside the element, mirroring StudioCanvas framing.
+    // Object-contain: the latent fits the hero box without distortion.
     const scale = Math.min(w / iw, h / ih);
     const dw = iw * scale;
     const dh = ih * scale;
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
-
-    if (showHud) {
-      const label = `STEP ${String(step).padStart(3, "0")} · F ${String(
-        frameIdx
-      ).padStart(3, "0")}`;
-      ctx.font = '10px "JetBrains Mono", ui-monospace, monospace';
-      const tw = ctx.measureText(label).width;
-      ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
-      ctx.fillRect(8, h - 26, tw + 12, 18);
-      ctx.fillStyle = "rgba(248, 250, 252, 0.85)";
-      ctx.fillText(label, 14, h - 13);
-    }
   };
 
   const scheduleDraw = () => {
@@ -144,9 +125,9 @@ export function LatentStreamPlayer({
     if (!decoded) return;
     disposeFrame(bitmapRef.current);
     bitmapRef.current = decoded;
-    metaRef.current = { step: frame.step, frameIdx: frame.frameIdx };
     s.lastDrawAt = performance.now();
-    drawDecoded(decoded, frame.step, frame.frameIdx);
+    drawDecoded(decoded);
+    if (posterRef.current) posterRef.current.style.opacity = "0";
     if (!s.drewFirstFrame) {
       s.drewFirstFrame = true;
       setHasFrame(true);
@@ -164,9 +145,7 @@ export function LatentStreamPlayer({
       sizeRef.current = { w: rect.width, h: rect.height, dpr };
       canvas.width = Math.round(rect.width * dpr);
       canvas.height = Math.round(rect.height * dpr);
-      if (bitmapRef.current) {
-        drawDecoded(bitmapRef.current, metaRef.current.step, metaRef.current.frameIdx);
-      }
+      if (bitmapRef.current) drawDecoded(bitmapRef.current);
     });
     ro.observe(canvas);
     return () => ro.disconnect();
@@ -203,17 +182,26 @@ export function LatentStreamPlayer({
 
   const statusText =
     connection === "connecting"
-      ? "Connecting to engine…"
+      ? "Connecting to engine..."
       : connection === "open"
         ? "Awaiting latent preview stream"
         : "Engine offline — preview idle";
 
   return (
     <div className={cn("relative h-full w-full", className)}>
+      {posterUrl && (
+        <img
+          ref={posterRef}
+          src={posterUrl}
+          alt=""
+          draggable={false}
+          className="pointer-events-none absolute inset-0 h-full w-full object-contain transition-opacity duration-300"
+        />
+      )}
       <canvas ref={canvasRef} className="absolute inset-0 h-full w-full" />
 
-      {!hasFrame && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[var(--canvas-matte)]">
+      {!hasFrame && !posterUrl && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2">
           <Activity className="h-5 w-5 animate-pulse-subtle text-primary/70" />
           <p className="font-mono text-[11px] text-muted-foreground">{statusText}</p>
           <p className="font-mono text-[10px] text-muted-foreground/60">

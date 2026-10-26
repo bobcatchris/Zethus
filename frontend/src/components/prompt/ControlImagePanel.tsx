@@ -1,7 +1,7 @@
 // Dedicated ControlNet / reference image panel — ZETHUS_DESIGN_SYSTEM.md §II.2
-// Fixes the Wan2GP defect: Pose, Depth, Canny and Face Reference images can be
-// added, folded, muted and cleared independently of each other. Muting (EyeOff)
-// excludes the conditioning from generation while keeping the file loaded.
+// Pose, Depth, Canny and Face Reference images can be added, folded, muted
+// and cleared independently of each other. Muting (EyeOff) excludes the
+// conditioning from generation while keeping the file loaded.
 //
 // Camera PoV Adaptation: with an image loaded, a "Camera Perspective" strip
 // lets the user tag the image geometry (low angle, close-up, Dutch angle…).
@@ -23,7 +23,7 @@ import {
 
 export type ControlImageKind = "Pose" | "Depth" | "Canny" | "Face";
 
-/** Ready-made panel configurations for the four Wan2GP conditioning slots. */
+/** Ready-made panel configurations for the four conditioning slots. */
 export const CONTROL_PANEL_PRESETS: Array<{
   id: string;
   label: string;

@@ -12,7 +12,7 @@ const config: Config = {
     },
     extend: {
       colors: {
-        border: "hsl(var(--border))",
+        border: "hsl(var(--border-hsl))",
         input: "hsl(var(--input))",
         ring: "hsl(var(--ring))",
         background: "hsl(var(--background))",
@@ -22,11 +22,11 @@ const config: Config = {
           foreground: "hsl(var(--card-foreground))",
         },
         studio: {
-          950: "var(--studio-950)",
-          900: "var(--studio-900)",
-          850: "var(--studio-850)",
-          800: "var(--studio-800)",
-          700: "var(--studio-700)",
+          950: "var(--ground)",
+          900: "var(--bg)",
+          850: "var(--surface)",
+          800: "var(--surface-2)",
+          700: "var(--surface-3)",
         },
         canvas: {
           matte: "var(--canvas-matte)",
@@ -41,7 +41,7 @@ const config: Config = {
         },
       },
       fontFamily: {
-        sans: ["Geist Sans", "Inter", "system-ui", "sans-serif"],
+        sans: ["Inter Variable", "Inter", "system-ui", "sans-serif"],
         mono: ["JetBrains Mono", "Fira Code", "monospace"],
       },
       boxShadow: {

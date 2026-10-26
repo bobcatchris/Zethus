@@ -4,9 +4,9 @@ import { cn, formatGb } from "@/lib/utils";
  * Dedicated VRAM thermometer for the RX 7900 XTX (24 GB GDDR6).
  *
  * Zone contract (PRD §4.4 / §5.1):
- * - 🟢 Emerald: 0 – 20.8 GB (21,280 MB) — Safe Operating Zone
- * - 🟡 Amber:   20.8 – 21.8 GB (22,320 MB) — Tight Margin
- * - 🔴 Crimson: > 21.8 GB — Danger Zone approaching the 22.8 GB WDDM cliff
+ * - Emerald: 0 – 20.8 GB (21,280 MB) — Safe Operating Zone
+ * - Amber:   20.8 – 21.8 GB (22,320 MB) — Tight Margin
+ * - Crimson: > 21.8 GB — Danger Zone approaching the 22.8 GB WDDM cliff
  */
 
 export const MB_PER_GB = 1024;

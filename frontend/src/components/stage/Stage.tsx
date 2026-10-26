@@ -1,0 +1,489 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type DragEvent as ReactDragEvent,
+} from "react";
+import {
+  AlertTriangle,
+  Brush,
+  Clapperboard,
+  ClipboardPaste,
+  Download,
+  ImagePlus,
+  RefreshCw,
+  Wand2,
+} from "lucide-react";
+import { requestInpaintEditor } from "@/components/inpaint/InpaintEditor";
+import { LatentHero } from "./LatentHero";
+import {
+  dispatchGenerate,
+  resolutionForAspect,
+  UPSCALE_LIMIT,
+} from "@/lib/gateway";
+import { useFit } from "@/lib/useFit";
+import { useComposerStore } from "@/store/useComposerStore";
+import { useSettingsStore } from "@/store/useSettingsStore";
+import {
+  randomSeed,
+  useStudioStore,
+  type StudioItem,
+} from "@/store/useStudioStore";
+import { useZethusStore } from "@/store/useZethusStore";
+import { CAMERA_MOTION_LABELS } from "@/types/canvas";
+import { cn } from "@/lib/utils";
+import { dragHasFiles, ingestImageBatch, isAcceptedImageFile } from "./ingest";
+
+/** Phases during which the running job owns the hero stage. */
+const RUNNING_PHASES = new Set(["loading", "denoising", "decoding_vae"]);
+
+/**
+ * Clean filename stem for stage downloads — whitespace-folded prompt slice,
+ * falling back to the item id, so the anchor filename reads
+ * `zethus_{title}_{seed}.mp4` / `.png`.
+ */
+function downloadStem(item: StudioItem): string {
+  const stem = (item.prompt || item.id)
+    .replace(/[\\/:*?"<>|]/g, " ")
+    .trim()
+    .replace(/\s+/g, "_");
+  return stem.slice(0, 40) || "shot";
+}
+
+/**
+ * Hero Stage — the central creative surface, laid out like a print on paper.
+ *
+ * A radial ambient glow sits behind the media (`.stage::before`). The active
+ * item renders inside a `useFit`-measured `.image-box` that bounds the frame
+ * exactly — no letterbox void — carrying the deep print shadow and the 14px
+ * corner radius. While the item generates, the live 10 fps latent stream
+ * fills the stage with a step counter ("Step 12/20 · 6.98 s/it"). Under the
+ * media sits the `.stage-bar`: a meta line (shot number, mode, prompt,
+ * dims) and the `.actions` card with the per-item pipeline moves (Animate to
+ * Video, Inpaint, Upscale, Regenerate, Download). Inpaint opens the
+ * shell-level mask brush over the still or the clip's current frame.
+ *
+ * Ingestion: drag-and-drop of PNG / JPG / WEBP onto the stage (or Ctrl+V
+ * while it holds focus) appends image items to the session timeline.
+ */
+export function Stage({ className }: { className?: string }) {
+  const activeItem = useStudioStore((s) =>
+    s.items.find((i) => i.id === s.activeItemId)
+  );
+  const itemIndex = useStudioStore((s) =>
+    s.items.findIndex((i) => i.id === s.activeItemId)
+  );
+  const createBranchFromActive = useStudioStore(
+    (s) => s.createBranchFromActive
+  );
+  const updateItem = useStudioStore((s) => s.updateItem);
+  const steps = useSettingsStore((s) => s.steps);
+
+  const telemetry = useZethusStore((s) => s.telemetry);
+
+  const containerRef = useRef<HTMLDivElement>(null);
+  const heroVideoRef = useRef<HTMLVideoElement>(null);
+  const dragDepthRef = useRef(0);
+  const [dropArmed, setDropArmed] = useState(false);
+
+  const live = telemetry !== null && RUNNING_PHASES.has(telemetry.status);
+  const generating = activeItem?.status === "generating";
+
+  // The frame geometry of the active media: the image-box hugs it exactly.
+  const media = activeItem ? resolutionForAspect(activeItem.aspectRatio) : null;
+  const { ref: fitRef, box } = useFit(media ? media.width / media.height : 1);
+
+  /** Dispatch a branch and flag it as errored when the gateway refuses it. */
+  const runDispatch = useCallback(
+    (itemId: string, call: Parameters<typeof dispatchGenerate>[0]) => {
+      void dispatchGenerate({ ...call, itemId }).then((ok) => {
+        if (!ok) useStudioStore.getState().updateItem(itemId, { status: "error" });
+      });
+    },
+    []
+  );
+
+  /** Animate to Video: load the still into the composer's conditioning
+   *  slot — the camera pills appear there and the primary CTA morphs to
+   *  "Animate to Video"; dispatch happens on the composer's terms. */
+  const setConditioning = useComposerStore((s) => s.setConditioning);
+  const handleAnimate = useCallback(
+    (item: StudioItem) => {
+      setConditioning({
+        itemId: item.id,
+        url: item.url,
+        prompt: item.prompt,
+        aspectRatio: item.aspectRatio,
+      });
+    },
+    [setConditioning]
+  );
+
+  /** Upscale: derive a 2x-resolution variation conditioned on this item. */
+  const handleUpscale = useCallback(
+    (item: StudioItem) => {
+      const base = resolutionForAspect(item.aspectRatio);
+      const resolution = {
+        width: Math.min(UPSCALE_LIMIT, base.width * 2),
+        height: Math.min(UPSCALE_LIMIT, base.height * 2),
+      };
+      const branch = createBranchFromActive(item.type, "static");
+      if (!branch) return;
+      updateItem(branch.id, {
+        status: "generating",
+        step: 0,
+        totalSteps: steps,
+        thumbnailUrl: item.url,
+      });
+      runDispatch(branch.id, {
+        prompt: item.prompt,
+        resolution: `${resolution.width}x${resolution.height}`,
+        seed: branch.seed,
+        imageStartUrl: item.url,
+      });
+    },
+    [createBranchFromActive, updateItem, runDispatch, steps]
+  );
+
+  /** Regenerate: identical prompt and configuration under a randomized seed. */
+  const handleRegenerate = useCallback(
+    (item: StudioItem) => {
+      const seed = randomSeed();
+      updateItem(item.id, {
+        status: "generating",
+        step: 0,
+        totalSteps: steps,
+        thumbnailUrl: item.url,
+        seed,
+      });
+      runDispatch(item.id, {
+        prompt: item.prompt,
+        aspectRatio: item.aspectRatio,
+        seed,
+      });
+    },
+    [updateItem, runDispatch, steps]
+  );
+
+  // Clipboard paste ingestion (Ctrl+V) — appends image items to the session.
+  useEffect(() => {
+    const onPaste = (event: ClipboardEvent) => {
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const container = containerRef.current;
+      if (!container) return;
+      const activeEl = document.activeElement;
+      const stageFocus =
+        activeEl === null ||
+        activeEl === container ||
+        container.contains(activeEl) ||
+        activeEl === document.body;
+      if (!stageFocus) return;
+      const items = event.clipboardData?.items;
+      if (!items) return;
+      const files: File[] = [];
+      for (let i = 0; i < items.length; i += 1) {
+        const entry = items[i];
+        if (entry.kind === "file" && entry.type.startsWith("image/")) {
+          const file = entry.getAsFile();
+          if (file) files.push(file);
+        }
+      }
+      const images = files.filter(isAcceptedImageFile);
+      if (images.length === 0) return;
+      event.preventDefault();
+      ingestImageBatch(images);
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, []);
+
+  // Desktop drag-and-drop ingestion. dragenter/dragleave fire once per DOM
+  // descendant crossed; a depth counter keeps the armed veil stable.
+  const onDragEnter = useCallback((event: ReactDragEvent<HTMLDivElement>) => {
+    if (!dragHasFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setDropArmed(true);
+  }, []);
+
+  const onDragOver = useCallback((event: ReactDragEvent<HTMLDivElement>) => {
+    if (!dragHasFiles(event.dataTransfer)) return;
+    // preventDefault on dragover is what licenses the subsequent drop.
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  }, []);
+
+  const onDragLeave = useCallback((event: ReactDragEvent<HTMLDivElement>) => {
+    if (!dragHasFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setDropArmed(false);
+  }, []);
+
+  const onDrop = useCallback((event: ReactDragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    dragDepthRef.current = 0;
+    setDropArmed(false);
+    const images = Array.from(event.dataTransfer.files).filter(isAcceptedImageFile);
+    if (images.length === 0) return;
+    ingestImageBatch(images);
+  }, []);
+
+  /** Inpaint entry: paint over the still, or the video's current frame. */
+  const handleOpenInpaint = () => {
+    if (!activeItem || !activeItem.url) return;
+    let base: string | null = activeItem.url;
+    if (activeItem.type === "video") {
+      const video = heroVideoRef.current;
+      if (video && video.videoWidth > 0) {
+        try {
+          const canvas = document.createElement("canvas");
+          canvas.width = video.videoWidth;
+          canvas.height = video.videoHeight;
+          canvas.getContext("2d")?.drawImage(video, 0, 0);
+          base = canvas.toDataURL("image/png");
+        } catch {
+          base = activeItem.thumbnailUrl || activeItem.url; // cross-origin frame taints the capture
+        }
+      } else {
+        base = activeItem.thumbnailUrl || activeItem.url;
+      }
+    }
+    requestInpaintEditor(activeItem.id, base);
+  };
+
+  /** Download the item's rendered media straight from the stage. */
+  const handleDownload = () => {
+    if (!activeItem?.url) return;
+    const anchor = document.createElement("a");
+    anchor.href = activeItem.url;
+    anchor.download = `zethus_${downloadStem(activeItem)}_${activeItem.seed}.${
+      activeItem.type === "video" ? "mp4" : "png"
+    }`;
+    anchor.rel = "noopener";
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+  };
+
+  // Single-job hardware lock: the running telemetry belongs to whichever
+  // item is generating — prefer it over the item's last persisted fields.
+  const step = live ? telemetry!.step : (activeItem?.step ?? 0);
+  const totalSteps = live ? telemetry!.total_steps : (activeItem?.totalSteps ?? 0);
+  const stepTime = live ? telemetry!.step_time_s : 0;
+  const progressPct =
+    live && totalSteps > 0
+      ? Math.min(100, (step / totalSteps) * 100)
+      : totalSteps > 0 && generating
+        ? Math.min(100, ((activeItem?.step ?? 0) / totalSteps) * 100)
+        : 0;
+
+  const hasMedia = !!activeItem?.url;
+  const canAnimate = activeItem?.type === "image" && hasMedia;
+  const showBar = !!activeItem && !generating;
+  const modeLabel = activeItem
+    ? activeItem.type === "image"
+      ? "Still"
+      : activeItem.cameraMotion
+        ? CAMERA_MOTION_LABELS[
+            activeItem.cameraMotion as keyof typeof CAMERA_MOTION_LABELS
+          ]
+        : "Clip"
+    : null;
+
+  return (
+    <section
+      ref={containerRef}
+      tabIndex={0}
+      aria-label="Stage"
+      className={cn("stage", className)}
+      onDragEnter={onDragEnter}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
+      {!activeItem ? (
+        <div className="empty">
+          <h1>What should we make?</h1>
+          <p>Describe a new image or video below, or bring an asset in to animate it.</p>
+          <div className="hint">
+            <span>
+              <ImagePlus size={14} /> Drop images here
+            </span>
+            <span>
+              <ClipboardPaste size={14} /> Paste with Ctrl+V
+            </span>
+          </div>
+        </div>
+      ) : generating ? (
+        <div className="stage-frame">
+          <LatentHero posterUrl={activeItem.thumbnailUrl || undefined} />
+        </div>
+      ) : activeItem.status === "error" ? (
+        <div className="stage-frame">
+          <div className="failed">
+            <AlertTriangle className="size-5 text-telemetry-crimson" />
+            <strong>Render failed</strong>
+            <p className="text-xs">
+              The engine rejected this shot. Adjust the prompt and regenerate.
+            </p>
+          </div>
+        </div>
+      ) : activeItem.url ? (
+        <div className="stage-frame" ref={fitRef}>
+          <div
+            className="image-box"
+            style={{ width: box.w || undefined, height: box.h || undefined }}
+          >
+            {activeItem.type === "video" ? (
+              <video
+                ref={heroVideoRef}
+                controls
+                autoPlay
+                loop
+                muted
+                playsInline
+                preload="metadata"
+                poster={activeItem.thumbnailUrl || undefined}
+                src={activeItem.url}
+                className="stage-img"
+              />
+            ) : (
+              <img
+                src={activeItem.url}
+                alt={activeItem.prompt || "Generated still"}
+                draggable={false}
+                className="stage-img"
+              />
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="stage-frame">
+          <div className="failed">
+            <Clapperboard className="size-5 text-[var(--text-3)]" />
+            <strong>Awaiting render</strong>
+            <p className="text-xs">
+              {activeItem.prompt || `Framed at ${activeItem.aspectRatio}`}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Armed drop veil while a desktop file drag sweeps the stage */}
+      {dropArmed && (
+        <div className="pointer-events-none absolute inset-3 z-30 rounded-xl border-2 border-dashed border-primary/70 bg-primary/5" aria-hidden="true" />
+      )}
+
+      {/* Hairline progress edge across the top of the live stream */}
+      {generating && (
+        <div className="pointer-events-none absolute inset-x-6 top-0 z-10 h-0.5 bg-white/10">
+          <div
+            className="h-full bg-telemetry-cyan transition-[width] duration-300"
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+      )}
+
+      {/* Live badge + step counter — the running job's pace */}
+      {generating && (
+        <span className="pointer-events-none absolute left-8 top-4 z-10 flex items-center gap-1.5 rounded-full border border-white/10 bg-black/50 px-2 py-0.5 font-mono text-[9px] font-semibold tracking-wider text-white/80 backdrop-blur-md">
+          <span className="size-1.5 animate-pulse rounded-full bg-telemetry-cyan" />
+          LIVE
+        </span>
+      )}
+      {generating && totalSteps > 0 && (
+        <span className="pointer-events-none absolute right-8 top-4 z-10 rounded-full border border-white/10 bg-black/50 px-2.5 py-1 font-mono text-[10px] font-semibold tabular-nums tracking-wider text-white/85 backdrop-blur-md">
+          Step {step}/{totalSteps}
+          {stepTime > 0 ? ` · ${stepTime.toFixed(2)} s/it` : ""}
+        </span>
+      )}
+
+      {/* Stage bar — meta line, then the actions card */}
+      {showBar && activeItem && (
+        <div className="stage-bar">
+          <div className="stage-meta">
+            <span className="ver">#{itemIndex + 1}</span>
+            {modeLabel && <span className="mode">{modeLabel}</span>}
+            <span className="stage-prompt" title={activeItem.prompt}>
+              {activeItem.prompt || "Untitled shot"}
+            </span>
+            <span className="dims">
+              {media ? `${media.width}×${media.height}` : activeItem.aspectRatio}
+            </span>
+          </div>
+          <div className="actions">
+            <button
+              type="button"
+              onClick={() => handleAnimate(activeItem)}
+              disabled={!canAnimate}
+              title={
+                canAnimate
+                  ? "Load this still into the composer to animate it"
+                  : "Select a completed still to animate it"
+              }
+              className="act"
+            >
+              <Clapperboard className="size-4" />
+              <span className="act-label">Animate to Video</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenInpaint}
+              disabled={!hasMedia}
+              title={hasMedia ? "Paint an inpaint mask in place" : "Complete a render first"}
+              className="act"
+            >
+              <Brush className="size-4" />
+              <span className="act-label">Inpaint</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleUpscale(activeItem)}
+              disabled={!hasMedia}
+              title={hasMedia ? "Upscale 2x at higher resolution" : "Complete a render first"}
+              className="act"
+            >
+              <Wand2 className="size-4" />
+              <span className="act-label">Upscale</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleRegenerate(activeItem)}
+              title="Regenerate this shot with the current prompt"
+              className="act"
+            >
+              <RefreshCw className="size-4" />
+              <span className="act-label">Regenerate</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleDownload}
+              disabled={!hasMedia}
+              title={hasMedia ? "Download the rendered media" : "Complete a render first"}
+              className="act"
+            >
+              <Download className="size-4" />
+              <span className="act-label">Download</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      <span className="sr-only" aria-live="polite">
+        {activeItem
+          ? `${activeItem.prompt || activeItem.id} on stage, ${activeItem.type === "image" ? "image" : "video"} item`
+          : "Stage empty, awaiting a new shot"}
+      </span>
+    </section>
+  );
+}

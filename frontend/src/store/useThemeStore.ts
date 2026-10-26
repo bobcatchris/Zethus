@@ -9,9 +9,9 @@ if (import.meta.hot) {
 
 /**
  * Dual-theme engine for Zethus Studio.
- * - "dark"  → Cinema Obsidian (default): obsidian console, neon telemetry.
- * - "light" → Editorial Studio: crisp slate-zinc daylight workspace.
- * - "system"→ follows the OS `prefers-color-scheme` preference live.
+ * - "dark"  -> Cinema Obsidian (default): obsidian console, neon telemetry.
+ * - "light" -> Editorial Studio: crisp slate-zinc daylight workspace.
+ * - "system"-> follows the OS `prefers-color-scheme` preference live.
  *
  * The resolved theme toggles the `dark` class on <html> (Tailwind class
  * strategy) and syncs `color-scheme` so native scrollbars/inputs match.

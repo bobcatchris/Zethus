@@ -36,14 +36,18 @@ export interface LatentFrame {
 /**
  * Terminal job lifecycle outcome (``job_completed`` / ``job_failed``), kept
  * raw because the normalized TelemetryPacket contract has no media fields.
- * `videoUrl` is read from the top-level ``video_url`` or ``result.video_url``
- * (the worker nests pipeline artifacts in ``result``). `version` is a
+ * `videoUrl` / `imageUrl` are read from the top-level ``video_url`` /
+ * ``image_url`` or ``result.*`` (the worker nests pipeline artifacts in
+ * ``result``); a PNG finalize makes the job an image result. `version` is a
  * monotonic bump so effects can depend on the outcome object identity.
  */
 export interface JobOutcome {
   jobId: string;
   event: "job_completed" | "job_failed";
   videoUrl: string | null;
+  imageUrl: string | null;
+  /** True when the job finalized to a PNG still instead of a clip. */
+  image: boolean;
   error: string | null;
   version: number;
 }
@@ -62,6 +66,8 @@ interface ZethusState {
   connect: () => void;
   disconnect: () => void;
   ingestPacket: (packet: TelemetryPacket) => void;
+  /** Route one raw worker event: only some of them describe the run itself. */
+  ingestEvent: (raw: Record<string, unknown>) => void;
   ingestFrame: (frame: LatentFrame) => void;
   recordJobOutcome: (raw: Record<string, unknown>) => void;
   setConnection: (state: ConnectionState) => void;
@@ -152,11 +158,7 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
     ws.onmessage = (event: MessageEvent) => {
       if (typeof event.data === "string") {
         try {
-          const raw = JSON.parse(event.data) as Record<string, unknown>;
-          if (raw.event === "job_completed" || raw.event === "job_failed") {
-            get().recordJobOutcome(raw);
-          }
-          get().ingestPacket(normalizeTelemetryPacket(raw));
+          get().ingestEvent(JSON.parse(event.data) as Record<string, unknown>);
         } catch {
           /* malformed JSON — ignore the frame */
         }
@@ -220,6 +222,59 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
     set({ telemetry: patch as TelemetryPacket, stepTimes, teacacheSkips });
   },
 
+  ingestEvent: (raw) => {
+    // The worker multiplexes unrelated events on one socket. A 1 Hz `vram` sample carries no step or
+    // status, so letting it through `ingestPacket` would snap a running job back to idle/0 of 0 every
+    // second; it only refreshes the memory readings. Lifecycle events set the run state explicitly.
+    const settle = (status: TelemetryPacket["status"]) => {
+      const current = get().telemetry ?? normalizeTelemetryPacket({});
+      set({
+        telemetry: {
+          ...current,
+          job_id: typeof raw.job_id === "string" ? raw.job_id : current.job_id,
+          status,
+          eta_s: 0,
+        },
+      });
+    };
+    switch (raw.event) {
+      case "step_progress":
+        get().ingestPacket(normalizeTelemetryPacket(raw));
+        break;
+      case "vram":
+      case "vram_violation": {
+        const current = get().telemetry;
+        if (current === null) break;
+        set({
+          telemetry: {
+            ...current,
+            vram_dedicated_mb: num(raw.vram_dedicated_mb),
+            vram_shared_mb: num(raw.vram_shared_mb),
+          },
+        });
+        break;
+      }
+      case "job_started":
+        get().ingestPacket({ ...normalizeTelemetryPacket(raw), status: "loading" });
+        break;
+      case "job_completed":
+        get().recordJobOutcome(raw);
+        settle("complete");
+        break;
+      case "job_failed":
+        get().recordJobOutcome(raw);
+        settle("error");
+        break;
+      case "job_cancelled":
+      case "job_rejected":
+        settle("idle");
+        break;
+      default:
+        // snapshot / worker_ready / pong ...: they only seed an idle HUD before the first job.
+        if (get().telemetry === null) get().ingestPacket(normalizeTelemetryPacket(raw));
+    }
+  },
+
   ingestFrame: (frame) => {
     set((state) => ({
       latentFrame: frame,
@@ -233,14 +288,26 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
         ? (raw.result as Record<string, unknown>)
         : {};
     const videoUrlRaw = raw.video_url ?? result.video_url;
+    const videoUrl =
+      typeof videoUrlRaw === "string" && videoUrlRaw.length > 0
+        ? videoUrlRaw
+        : null;
+    const imageUrlRaw = raw.image_url ?? result.image_url;
+    const imageUrl =
+      videoUrl === null &&
+      typeof imageUrlRaw === "string" &&
+      imageUrlRaw.length > 0
+        ? imageUrlRaw
+        : null;
+    const codecRaw = raw.codec ?? result.codec;
+    const codec = typeof codecRaw === "string" ? codecRaw : "";
     set((state) => ({
       jobOutcome: {
         jobId: typeof raw.job_id === "string" ? raw.job_id : "",
         event: raw.event === "job_failed" ? "job_failed" : "job_completed",
-        videoUrl:
-          typeof videoUrlRaw === "string" && videoUrlRaw.length > 0
-            ? videoUrlRaw
-            : null,
+        videoUrl,
+        imageUrl,
+        image: codec === "png" || (videoUrl === null && imageUrl !== null),
         error: typeof raw.error === "string" ? raw.error : null,
         version: (state.jobOutcome?.version ?? 0) + 1,
       },

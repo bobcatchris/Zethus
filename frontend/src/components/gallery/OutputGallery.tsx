@@ -11,7 +11,7 @@ import {
   Film,
   FolderOpen,
   Image as ImageIcon,
-  PhotoFilm,
+  Images,
   RefreshCw,
   X,
 } from "lucide-react";
@@ -155,7 +155,7 @@ export function OutputGallery({ open, onClose }: OutputGalleryProps) {
         {/* Header */}
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
           <div className="flex items-center gap-2">
-            <PhotoFilm className="h-4 w-4 text-primary" />
+            <Images className="h-4 w-4 text-primary" />
             <span className="text-sm font-semibold text-foreground">Output Gallery</span>
             <span className="rounded border border-border bg-secondary px-1.5 py-0.5 font-mono text-[9px] text-muted-foreground">
               {filtered.length}/{entries.length}
@@ -240,7 +240,7 @@ export function OutputGallery({ open, onClose }: OutputGalleryProps) {
               </div>
             ) : filtered.length === 0 ? (
               <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
-                <PhotoFilm className="h-6 w-6 text-muted-foreground/40" />
+                <Images className="h-6 w-6 text-muted-foreground/40" />
                 <p className="text-xs text-muted-foreground">
                   {entries.length === 0
                     ? "No outputs yet — finished renders land here automatically."
@@ -274,6 +274,7 @@ export function OutputGallery({ open, onClose }: OutputGalleryProps) {
                     controls
                     autoPlay
                     loop
+                    muted
                     playsInline
                     className="max-h-full max-w-full"
                   />

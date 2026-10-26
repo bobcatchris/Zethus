@@ -22,7 +22,7 @@ export function formatTokenWeight(weight: number): string {
 }
 
 /** Matches the A1111-style weighted-token form `(word:1.3)`. Nested parens are
- *  not supported, matching the base Wan2GP prompt behavior. */
+ *  not supported, matching the studio prompt contract. */
 const WEIGHTED_TOKEN_RE = /\(([^()]+?):\s*(-?\d+(?:\.\d+)?)\)/g;
 
 export type PromptPart =

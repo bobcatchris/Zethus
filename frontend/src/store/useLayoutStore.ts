@@ -3,7 +3,7 @@ import { persist } from "zustand/middleware";
 
 // Store modules must never hot-swap in place: React Fast Refresh would keep
 // the component tree on the old store instance while module-level side
-// effects (hotkeys) bind to the new one. Decline HMR → full clean reload.
+// effects (hotkeys) bind to the new one. Decline HMR -> full clean reload.
 if (import.meta.hot) {
   (import.meta.hot as { decline?: () => void }).decline?.();
 }

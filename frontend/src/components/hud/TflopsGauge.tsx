@@ -81,7 +81,7 @@ export function TflopsGauge({
           strokeLinecap="round"
         />
 
-        {/* Value arc (pathLength=100 → dasharray is a direct percentage) */}
+        {/* Value arc (pathLength=100 -> dasharray is a direct percentage) */}
         <path
           d={ARC_PATH}
           pathLength={100}

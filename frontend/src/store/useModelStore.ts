@@ -2,7 +2,7 @@ import { create } from "zustand";
 import type { ModelInfo, ModelsResponse } from "@/types/zethus";
 
 // Decline HMR so store edits reload cleanly instead of leaving the React tree
-// subscribed to a stale store instance (see useCanvasStore.ts).
+// subscribed to a stale store instance (see useLayoutStore.ts).
 if (import.meta.hot) {
   (import.meta.hot as { decline?: () => void }).decline?.();
 }
@@ -25,21 +25,31 @@ const FAMILY_LABELS: Record<string, string> = {
   wan_2_1: "Wan 2.1",
   minimax_h3: "MiniMax H3",
   qwen_2_1: "Qwen Image 2.1",
-  sulphur: "Krea Noct",
+  sulphur: "Sulphur",
   ltx_video: "LTX-Video",
 };
 
 /** Display order for known families; unknown families sort after, A-Z. */
-const FAMILY_ORDER = [
+export const FAMILY_ORDER = [
   "Wan 2.2",
   "Wan 2.1",
   "MiniMax H3",
   "LTX-Video 2.5",
   "LTX-Video 2.3",
   "LTX-Video",
-  "Krea Noct",
+  "Sulphur",
   "Qwen Image 2.1",
 ];
+
+/**
+ * Default checkpoint when the user has not picked one: the first model of the
+ * first known generative family, so a text encoder or support asset is never
+ * the pre-selected render target.
+ */
+function preferredDefault(models: ModelInfo[]): string | null {
+  const generative = groupModels(models).find((g) => FAMILY_ORDER.includes(g.label));
+  return generative?.models[0]?.model_id ?? models[0]?.model_id ?? null;
+}
 
 /** LTX ships one folder per version ("ltx_2_5") — fold it into the label. */
 function ltxVersionOf(model: ModelInfo): string | null {
@@ -125,10 +135,11 @@ export const useModelStore = create<ModelState>()((set, get) => ({
       if (!res.ok) throw new Error(`gateway responded ${res.status}`);
       const data = (await res.json()) as ModelsResponse;
       const models = Array.isArray(data.models) ? data.models : [];
+      const current = get().selectedModelId;
       const selectedModelId =
-        get().selectedModelId && models.some((m) => m.model_id === get().selectedModelId)
-          ? get().selectedModelId
-          : (models[0]?.model_id ?? null);
+        current && models.some((m) => m.model_id === current)
+          ? current
+          : preferredDefault(models);
       set({
         models,
         status: "ready",

@@ -1,8 +1,8 @@
-// Spatial Canvas Data Contract for Project Zethus
+// Stage & Timeline Data Contract for Project Zethus
 // Reference: S:\Zethus\ZETHUS_DESIGN_SYSTEM.md
 
 export type MediaType = 'image' | 'video';
-export type NodeStatus = 'idle' | 'generating' | 'completed' | 'error';
+export type ShotStatus = 'idle' | 'generating' | 'completed' | 'error';
 export type CameraMotion =
   | 'static'
   | 'pan_left'
@@ -31,21 +31,36 @@ export const ASPECT_RATIO_PRESETS: AspectRatioConfig[] = [
   { label: '2.39:1', width: 832, height: 352, description: 'Anamorphic Scope' },
 ];
 
-export interface CanvasNode {
+/** Compact badge label for a camera motion, e.g. zoom_in -> "Push In". */
+export const CAMERA_MOTION_LABELS: Record<CameraMotion, string> = {
+  static: 'Static',
+  pan_left: 'Pan Left',
+  pan_right: 'Pan Right',
+  tilt_up: 'Tilt Up',
+  tilt_down: 'Tilt Down',
+  zoom_in: 'Push In',
+  zoom_out: 'Pull Out',
+  orbit_left: 'Orbit Left',
+  orbit_right: 'Orbit Right',
+};
+
+/**
+ * A session shot: one image or video item in the version timeline. Shots are
+ * ordered by `createdAt`; `activeShotId` in the session store decides which
+ * one the hero Stage shows full-size. `sourceShotId` records lineage (the
+ * still a video was animated from, the shot an upscale derives from).
+ */
+export interface Shot {
   id: string;
   type: MediaType;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
   title: string;
-  status: NodeStatus;
+  status: ShotStatus;
   progressPct: number;
   currentStep: number;
   totalSteps: number;
   stepTimeS: number;
   mediaUrl?: string;
-  previewUrl?: string; // Live 10 fps latent stream
+  previewUrl?: string; // Live 10 fps latent stream poster / start frame
   audioUrl?: string;
   prompt: string;
   negativePrompt?: string;
@@ -54,17 +69,10 @@ export interface CanvasNode {
   resolution: { width: number; height: number };
   modelId: string;
   cameraMotion?: CameraMotion;
-  sourceNodeId?: string; // Reference image parent
-  /** Binary inpaint mask (white = repaint region) painted in the Mask Brush Editor. */
+  sourceShotId?: string; // Reference image parent
+  /** Binary inpaint mask (white = repaint region) painted in the in-place editor. */
   inpaintMaskUrl?: string;
   createdAt: number;
-}
-
-export interface CanvasEdge {
-  id: string;
-  sourceNodeId: string;
-  targetNodeId: string;
-  cameraMotion: CameraMotion;
 }
 
 export interface SavedPrompt {
