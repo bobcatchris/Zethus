@@ -949,6 +949,275 @@
     text-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
   }
 
+  /* ---------- inpaint mask editor ---------- */
+  .mask-editor {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+  }
+
+  .mask-scrim {
+    position: absolute;
+    inset: 0;
+    background: var(--scrim);
+    backdrop-filter: blur(6px);
+  }
+
+  .mask-panel {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    width: min(1120px, 100%);
+    height: min(86vh, 100%);
+    border-radius: 22px;
+    background: var(--bg);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+    animation: pop-in 0.22s var(--ease) both;
+  }
+
+  .mask-head {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 12px 10px 18px;
+    color: var(--text-2);
+  }
+
+  .mask-head h2 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+    white-space: nowrap;
+  }
+
+  .mask-sub {
+    flex: 1;
+    min-width: 0;
+    font-size: 12.5px;
+    color: var(--text-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* the picture is placed by a transform, so the viewport clips and takes every pointer */
+  .mask-viewport {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--ground);
+    touch-action: none;
+    user-select: none;
+  }
+
+  .mask-content {
+    position: absolute;
+    left: 0;
+    top: 0;
+    transform-origin: 0 0;
+    box-shadow: var(--print);
+  }
+
+  .mask-content img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    user-select: none;
+  }
+
+  /* the mask: vector paths in picture pixels, blended onto the picture */
+  .mask-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  /* the brush at its exact size on screen; the difference blend keeps it visible over any picture */
+  .mask-ring {
+    position: absolute;
+    border-radius: 50%;
+    border: 1.5px solid #fff;
+    mix-blend-mode: difference;
+    pointer-events: none;
+    transform: translate(-50%, -50%);
+  }
+
+  .mask-ring.erase {
+    border-style: dashed;
+  }
+
+  .mask-empty {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    margin: 0;
+    font-size: 13px;
+    color: var(--text-3);
+  }
+
+  .mask-hint {
+    position: absolute;
+    left: 16px;
+    top: 14px;
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--text-3);
+    pointer-events: none;
+  }
+
+  .mask-notice {
+    position: absolute;
+    left: 50%;
+    bottom: 14px;
+    transform: translateX(-50%);
+    margin: 0;
+    padding: 7px 14px;
+    border-radius: 999px;
+    background: var(--bg);
+    box-shadow: var(--lift);
+    font-size: 12.5px;
+    color: var(--text);
+    white-space: nowrap;
+  }
+
+  .mask-zoom {
+    position: absolute;
+    right: 12px;
+    top: 12px;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 14px;
+    background: var(--bg);
+    box-shadow: var(--lift);
+  }
+
+  .mask-zoom-readout {
+    min-width: 52px;
+    height: 28px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: 8px;
+    background: none;
+    font: inherit;
+    font-size: 12px;
+    color: var(--text-2);
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+  }
+
+  .mask-zoom-readout:hover {
+    background: var(--surface-2);
+    color: var(--text);
+  }
+
+  .mask-tools {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 14px;
+    padding: 12px 16px 14px;
+  }
+
+  .mask-spacer {
+    flex: 1;
+  }
+
+  /* a row of tools on a grey track; the active one is lifted off it */
+  .mask-group {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 14px;
+    background: var(--surface);
+  }
+
+  .mask-group .icon-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: 11px;
+  }
+
+  .mask-group .icon-btn.on {
+    background: var(--bg);
+    color: var(--text);
+    box-shadow: var(--lift);
+  }
+
+  .mask-group .icon-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  .mask-group .icon-btn:disabled:hover {
+    background: none;
+    color: var(--text-2);
+  }
+
+  .mask-slider {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--text-2);
+  }
+
+  .mask-slider input[type="range"] {
+    width: 104px;
+    accent-color: var(--text);
+    cursor: pointer;
+  }
+
+  .mask-slider b {
+    min-width: 34px;
+    font-weight: 500;
+    color: var(--text);
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .mask-apply {
+    height: 34px;
+    padding: 0 18px;
+    border: 0;
+    border-radius: 17px;
+    background: var(--invert-bg);
+    color: var(--invert-text);
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: transform 0.2s var(--ease), opacity 0.2s;
+  }
+
+  .mask-apply:hover:not(:disabled) {
+    transform: translateY(-1px);
+  }
+
+  .mask-apply:disabled {
+    opacity: 0.3;
+    cursor: default;
+  }
+
   /* things arrive out of a soft blur */
   @keyframes rise {
     from {
@@ -980,11 +1249,13 @@
     .stage-bar .actions,
     .empty,
     .popover,
+    .mask-panel,
     .latent-wait::after {
       animation: none;
     }
     .frame:hover .frame-img,
-    .send:hover:not(:disabled) {
+    .send:hover:not(:disabled),
+    .mask-apply:hover:not(:disabled) {
       transform: none;
     }
   }

@@ -70,7 +70,7 @@ export interface Shot {
   modelId: string;
   cameraMotion?: CameraMotion;
   sourceShotId?: string; // Reference image parent
-  /** Binary inpaint mask (white = repaint region) painted in the in-place editor. */
+  /** Inpaint mask painted in the mask editor: white = repaint, black = keep, grey where the brush was soft. */
   inpaintMaskUrl?: string;
   createdAt: number;
 }

@@ -1,44 +1,63 @@
-// Studio Inpaint Mask Editor.
+// Studio inpaint mask editor.
 //
-// Opens over the active session item (a rendered still, or the current frame
-// of a completed clip) and lets the director paint a spatial conditioning
-// mask with a radius/hardness brush, an eraser mode, per-stroke undo/redo,
-// mask invert, and clear. Strokes render as a semi-transparent cyan overlay;
-// the mask canvas keeps the source frame's natural pixel size so it lines up
-// 1:1 with the conditioning image. "Apply Inpaint" packages the mask as a
-// PNG data URL and broadcasts the apply event so the shell dispatches
-// POST /api/v1/generate with the mask as spatial conditioning.
-import { useCallback, useEffect, useRef, useState } from "react";
+// Opens over the active session item (a rendered still, or the current frame of a clip) and lets the
+// director paint the area to change. The mask is a list of vector operations in picture pixels
+// (lib/maskOps.ts): brush and eraser strokes with a size and a hardness, invert, clear. The screen draws
+// it as SVG over the picture in a difference blend (MaskLayer), so the painted area reads over any
+// content and stays crisp at any zoom; undo is dropping the last operation. The wheel zooms around the
+// cursor, Space / H / the middle button move the picture, and the brush keeps its size on screen, so
+// zooming in is how a stroke gets finer.
+//
+// "Apply" rasterises the same operations into an opaque grey PNG (white = repaint, black = keep, soft
+// where the brush was soft; lib/maskRaster.ts) and broadcasts INPAINT_APPLY_EVENT, so the shell
+// dispatches POST /api/v1/generate with the mask as spatial conditioning.
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { PointerEvent as ReactPointerEvent } from "react";
-import {
-  Brush,
-  Check,
-  Contrast,
-  Eraser,
-  Feather,
-  Redo2,
-  Trash2,
-  Undo2,
-  X,
-} from "lucide-react";
+import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
+import { Blend, Brush, Check, Contrast, Eraser, Hand, Maximize, Minus, Plus, Redo2, Trash2, Undo2, X } from "lucide-react";
 import type { StudioItem } from "@/store/useStudioStore";
 import { useStudioStore } from "@/store/useStudioStore";
 import { cn } from "@/lib/utils";
+import {
+  commitOp,
+  EMPTY_HISTORY,
+  mayHavePaint,
+  pushPoint,
+  rasterIsEmpty,
+  redoOp,
+  undoOp,
+  type MaskHistory,
+  type MaskOp,
+  type StrokeOp,
+} from "@/lib/maskOps";
+import {
+  clampView,
+  fitScale,
+  fitView,
+  panBy,
+  toContent,
+  wheelFactor,
+  zoomAt,
+  zoomLimits,
+  zoomTo,
+  type MaskView,
+  type Size,
+} from "@/lib/maskView";
+import { rasterizeMask } from "@/lib/maskRaster";
+import { MaskLayer, type MaskDisplay } from "./MaskLayer";
 
-const RADIUS_MIN = 4;
-const RADIUS_MAX = 128;
-const RADIUS_DEFAULT = 20;
-const HARDNESS_MIN = 0;
-const HARDNESS_MAX = 100;
+/** Brush diameter on screen, in px. */
+const SIZE_MIN = 8;
+const SIZE_MAX = 320;
+const SIZE_DEFAULT = 48;
+const SIZE_STEP = 8;
 const HARDNESS_DEFAULT = 100;
-const MAX_UNDO = 24;
 
-/** Mask paint color — studio cyan; the canvas renders at reduced opacity. */
-const MASK_COLOR = "#22d3ee";
-
-/** Longest mask edge in px — masks at source resolution line up 1:1 with conditioning. */
+/** Longest edge of the exported mask in px. The engine resizes it to the render, so a larger one buys nothing. */
 const MASK_MAX_EDGE = 1536;
+
+/** A pointer move shorter than this many screen px adds no point to a stroke. */
+const MIN_POINT_GAP = 0.6;
 
 /** Stage-to-editor request channel: the Stage's Inpaint action opens this editor. */
 export const INPAINT_REQUEST_EVENT = "zethus:inpaint";
@@ -64,7 +83,7 @@ export const INPAINT_APPLY_EVENT = "zethus:inpaint-apply";
 
 export interface InpaintApplyDetail {
   itemId: string;
-  /** PNG data URL of the binary/feathered alpha mask. */
+  /** PNG data URL of the mask: opaque grey, white = repaint, black = keep, soft where the brush was soft. */
   maskPng: string;
   /** Base frame the mask was painted over (data URL or gateway-reachable URL). */
   baseImageUrl: string | null;
@@ -109,6 +128,71 @@ export function InpaintEditor() {
   );
 }
 
+type Tool = "brush" | "eraser" | "pan";
+
+type Drag =
+  | { kind: "pan"; x: number; y: number }
+  | { kind: "stroke" };
+
+type HistoryAction = { type: "commit"; op: MaskOp } | { type: "undo" } | { type: "redo" };
+
+function historyReducer(history: MaskHistory, action: HistoryAction): MaskHistory {
+  if (action.type === "commit") return commitOp(history, action.op);
+  return action.type === "undo" ? undoOp(history) : redoOp(history);
+}
+
+/** Typing in a field leaves the shortcuts alone; a slider is not typing. */
+function isTyping(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
+  return target instanceof HTMLInputElement && target.type !== "range";
+}
+
+/** Synthetic pointers (accessibility tools, automation) cannot be captured; the stroke must survive. */
+function capture(event: ReactPointerEvent<HTMLElement>): void {
+  try {
+    event.currentTarget.setPointerCapture(event.pointerId);
+  } catch {
+    /* uncapturable pointer: paint anyway */
+  }
+}
+
+function release(event: ReactPointerEvent<HTMLElement>): void {
+  try {
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  } catch {
+    /* nothing held */
+  }
+}
+
+/** An icon button of the toolbar; `on` makes it a toggle (pressed or not), left out it is a plain action. */
+function ToolButton({
+  title, on, disabled = false, onClick, children,
+}: {
+  title: string;
+  on?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      className={cn("icon-btn", on && "on")}
+      title={title}
+      aria-label={title}
+      aria-pressed={on}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {children}
+    </button>
+  );
+}
+
 function MaskEditorPanel({
   item,
   baseImageUrl,
@@ -119,121 +203,52 @@ function MaskEditorPanel({
   baseImageUrl: string | null;
   onClose: () => void;
 }) {
-  const baseRef = useRef<HTMLImageElement | null>(null);
-  const maskCanvasRef = useRef<HTMLCanvasElement>(null);
-  const stageRef = useRef<HTMLDivElement>(null);
-  const paintingRef = useRef(false);
-  const lastPointRef = useRef<{ x: number; y: number } | null>(null);
-  const undoStackRef = useRef<ImageData[]>([]);
-  const redoStackRef = useRef<ImageData[]>([]);
-
-  // Brush radius is defined in display (stage) pixels — the ring cursor and
-  // the painted stroke always agree on screen regardless of stage fit scale.
-  const [radius, setRadius] = useState(RADIUS_DEFAULT);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const [history, dispatch] = useReducer(historyReducer, EMPTY_HISTORY);
+  const [tool, setTool] = useState<Tool>("brush");
+  const [space, setSpace] = useState(false);
+  const [swapped, setSwapped] = useState(false);
+  const [size, setSize] = useState(SIZE_DEFAULT);
   const [hardness, setHardness] = useState(HARDNESS_DEFAULT);
-  const [eraser, setEraser] = useState(false);
-  const [imageReady, setImageReady] = useState(false);
-  const [undoCount, setUndoCount] = useState(0);
-  const [redoCount, setRedoCount] = useState(0);
-  const [exportError, setExportError] = useState(false);
-  const [stageSize, setStageSize] = useState<{ w: number; h: number } | null>(null);
+  const [display, setDisplay] = useState<MaskDisplay>("difference");
+  const [picture, setPicture] = useState<Size | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [box, setBox] = useState<Size | null>(null);
+  const [view, setView] = useState<MaskView | null>(null);
   const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null);
+  const [grabbing, setGrabbing] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
-  // Displayed brush diameter scales with the rendered stage vs mask pixels.
-  const displayScale = stageSize && baseRef.current
-    ? stageSize.w / baseRef.current.naturalWidth
-    : 1;
+  // the stroke being drawn grows in place; `liveVersion` is what redraws it
+  const liveRef = useRef<StrokeOp | null>(null);
+  const [liveVersion, bump] = useReducer((n: number) => n + 1, 0);
+  const dragRef = useRef<Drag | null>(null);
+  // while the picture is fitted a resize re-fits it; once the user zooms or moves it, it stays where it is
+  const fittedRef = useRef(true);
+  // the wheel and the pan read the latest view without waiting for a render
+  const viewRef = useRef<MaskView | null>(null);
+  viewRef.current = view;
 
-  /** Coordinate of a pointer event in mask-canvas pixel space. */
-  const toMaskPoint = useCallback(
-    (event: ReactPointerEvent<HTMLDivElement>): { x: number; y: number } | null => {
-      const canvas = maskCanvasRef.current;
-      const stage = stageRef.current;
-      if (!canvas || !stage) return null;
-      const rect = stage.getBoundingClientRect();
-      return {
-        x: ((event.clientX - rect.left) / rect.width) * canvas.width,
-        y: ((event.clientY - rect.top) / rect.height) * canvas.height,
-      };
-    },
-    []
+  const limits = useMemo(
+    () => (picture && box ? zoomLimits(fitScale(box, picture)) : null),
+    [picture, box]
   );
 
-  /**
-   * Stamp a hardness-feathered disc at a mask-space point: solid core out to
-   * radius*hardness, linear falloff to the rim. Hardness 100 yields the
-   * default binary brush.
-   */
-  const stampAt = useCallback(
-    (ctx: CanvasRenderingContext2D, x: number, y: number, radiusMask: number) => {
-      const inner = Math.max(0, radiusMask * (hardness / 100) - 0.01);
-      const gradient = ctx.createRadialGradient(x, y, inner, x, y, Math.max(radiusMask, 0.5));
-      gradient.addColorStop(0, MASK_COLOR);
-      gradient.addColorStop(1, "rgba(34, 211, 238, 0)");
-      ctx.fillStyle = gradient;
-      ctx.beginPath();
-      ctx.arc(x, y, Math.max(radiusMask, 0.5), 0, Math.PI * 2);
-      ctx.fill();
-    },
-    [hardness]
-  );
+  const panning = tool === "pan" || space;
 
-  /** Paint a segment as evenly spaced feathered stamps. */
-  const drawSegment = useCallback(
-    (from: { x: number; y: number }, to: { x: number; y: number }) => {
-      const ctx = maskCanvasRef.current?.getContext("2d");
-      if (!ctx) return;
-      ctx.globalCompositeOperation = eraser ? "destination-out" : "source-over";
-      const radiusMask = radius / displayScale;
-      const dx = to.x - from.x;
-      const dy = to.y - from.y;
-      const dist = Math.hypot(dx, dy);
-      const step = Math.max(1, radiusMask * 0.3);
-      const steps = Math.max(1, Math.ceil(dist / step));
-      for (let i = 0; i <= steps; i++) {
-        stampAt(ctx, from.x + (dx * i) / steps, from.y + (dy * i) / steps, radiusMask);
-      }
-    },
-    [radius, displayScale, eraser, stampAt]
-  );
-
-  /** Snapshot of the current mask, for the undo/redo stacks. */
-  const snapshot = useCallback((): ImageData | null => {
-    const canvas = maskCanvasRef.current;
-    const ctx = canvas?.getContext("2d");
-    if (!canvas || !ctx) return null;
-    return ctx.getImageData(0, 0, canvas.width, canvas.height);
+  // Leave the composer's text field: its focus would swallow the shortcuts.
+  useEffect(() => {
+    (document.activeElement as HTMLElement | null)?.blur?.();
   }, []);
 
-  const pushUndo = useCallback(() => {
-    const snap = snapshot();
-    if (!snap) return;
-    undoStackRef.current.push(snap);
-    if (undoStackRef.current.length > MAX_UNDO) undoStackRef.current.shift();
-    redoStackRef.current = [];
-    setUndoCount(undoStackRef.current.length);
-    setRedoCount(0);
-  }, [snapshot]);
-
-  // Load the base frame. The mask canvas is sized in a separate effect once
-  // it is actually mounted (it only renders after imageReady flips true).
+  // Load the base frame for its size; the <img> in the viewport shows it.
   useEffect(() => {
-    if (!baseImageUrl) {
-      setImageReady(false);
-      return;
-    }
-    setExportError(false);
-    undoStackRef.current = [];
-    redoStackRef.current = [];
-    setUndoCount(0);
-    setRedoCount(0);
+    setPicture(null);
+    setLoadFailed(false);
+    if (!baseImageUrl) return;
     const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.onload = () => {
-      baseRef.current = img;
-      setImageReady(true);
-    };
-    img.onerror = () => setImageReady(false);
+    img.onload = () => setPicture({ width: img.naturalWidth, height: img.naturalHeight });
+    img.onerror = () => setLoadFailed(true);
     img.src = baseImageUrl;
     return () => {
       img.onload = null;
@@ -241,354 +256,409 @@ function MaskEditorPanel({
     };
   }, [baseImageUrl]);
 
-  // Size the mask canvas to the frame's natural pixels (capped) once both
-  // the frame and the canvas element exist.
+  // Track the viewport's size.
   useEffect(() => {
-    if (!imageReady) return;
-    const img = baseRef.current;
-    const canvas = maskCanvasRef.current;
-    if (!img || !canvas) return;
-    const scale = Math.min(1, MASK_MAX_EDGE / Math.max(img.naturalWidth, img.naturalHeight));
-    canvas.width = Math.round(img.naturalWidth * scale);
-    canvas.height = Math.round(img.naturalHeight * scale);
-    canvas.getContext("2d")?.clearRect(0, 0, canvas.width, canvas.height);
-  }, [imageReady]);
+    const el = viewportRef.current;
+    if (!el) return;
+    const read = () => setBox({ width: el.clientWidth, height: el.clientHeight });
+    read();
+    const observer = new ResizeObserver(read);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
-  // Fit the stage to the editor viewport once both the frame and the panel
-  // are measurable; re-fit on window resizes.
+  // Fit the picture once both are known, and again on a resize while it is still fitted.
   useEffect(() => {
-    if (!imageReady) return;
-    const viewport = stageRef.current?.parentElement;
-    const img = baseRef.current;
-    if (!viewport || !img) return;
-    const fit = () => {
-      const pad = 32;
-      const maxW = viewport.clientWidth - pad;
-      const maxH = viewport.clientHeight - pad;
-      const scale = Math.min(maxW / img.naturalWidth, maxH / img.naturalHeight, 1);
-      setStageSize({
-        w: Math.max(80, Math.round(img.naturalWidth * scale)),
-        h: Math.max(60, Math.round(img.naturalHeight * scale)),
-      });
-    };
-    fit();
-    window.addEventListener("resize", fit);
-    return () => window.removeEventListener("resize", fit);
-  }, [imageReady]);
+    if (!box || !picture) return;
+    const fitted = fitView(box, picture);
+    const current = viewRef.current;
+    if (!current || fittedRef.current || current.scale < fitted.scale) {
+      fittedRef.current = true;
+      setView(fitted);
+    } else {
+      setView(clampView(current, box, picture));
+    }
+  }, [box, picture]);
+
+  // A new operation clears the "nothing is painted" message.
+  useEffect(() => setNotice(null), [history.ops]);
+
+  /** A viewport point (client coordinates) in picture pixels, held inside the picture. */
+  const pictureAt = useCallback((clientX: number, clientY: number): [number, number] => {
+    const rect = viewportRef.current?.getBoundingClientRect();
+    const current = viewRef.current;
+    if (!rect || !current || !picture) return [0, 0];
+    const [x, y] = toContent(current, clientX - rect.left, clientY - rect.top);
+    return [Math.min(picture.width, Math.max(0, x)), Math.min(picture.height, Math.max(0, y))];
+  }, [picture]);
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
-    const point = toMaskPoint(event);
-    if (!point) return;
-    // Synthetic pointers (a11y tools, automation) cannot be captured — the
-    // spec makes setPointerCapture throw for them; the stroke must survive.
-    try {
-      event.currentTarget.setPointerCapture(event.pointerId);
-    } catch {
-      /* uncapturable pointer — paint anyway */
+    if (!view || !picture) return;
+    if (panning && event.button === 2) return; // nothing to paint or erase while the picture is being moved
+    const wantsPan = event.button === 1 || (event.button === 0 && panning);
+    if (wantsPan) {
+      event.preventDefault();
+      capture(event);
+      dragRef.current = { kind: "pan", x: event.clientX, y: event.clientY };
+      setGrabbing(true);
+      return;
     }
-    pushUndo();
-    paintingRef.current = true;
-    lastPointRef.current = point;
-    drawSegment(point, point);
+    if (event.button !== 0 && event.button !== 2) return;
+    event.preventDefault();
+    capture(event);
+    // the right button is the other tool: it erases with the brush and paints with the eraser
+    const erase = event.button === 2 ? tool !== "eraser" : tool === "eraser";
+    setSwapped(event.button === 2);
+    liveRef.current = {
+      kind: "stroke",
+      erase,
+      size: size / view.scale,
+      hardness,
+      points: [pictureAt(event.clientX, event.clientY)],
+    };
+    dragRef.current = { kind: "stroke" };
+    bump();
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const stage = stageRef.current;
-    if (stage) {
-      const rect = stage.getBoundingClientRect();
-      setCursor({ x: event.clientX - rect.left, y: event.clientY - rect.top });
+    const rect = viewportRef.current?.getBoundingClientRect();
+    if (rect) setCursor({ x: event.clientX - rect.left, y: event.clientY - rect.top });
+    const drag = dragRef.current;
+    const current = viewRef.current;
+    if (!drag || !current) return;
+    if (drag.kind === "pan") {
+      if (!box || !picture) return;
+      const next = panBy(current, event.clientX - drag.x, event.clientY - drag.y, box, picture);
+      drag.x = event.clientX;
+      drag.y = event.clientY;
+      fittedRef.current = false;
+      viewRef.current = next;
+      setView(next);
+      return;
     }
-    if (!paintingRef.current) return;
-    const point = toMaskPoint(event);
-    const last = lastPointRef.current;
-    if (!point || !last) return;
-    drawSegment(last, point);
-    lastPointRef.current = point;
+    const live = liveRef.current;
+    if (!live) return;
+    const gap = MIN_POINT_GAP / current.scale;
+    const samples = event.nativeEvent.getCoalescedEvents?.() ?? [];
+    for (const sample of samples.length > 0 ? samples : [event.nativeEvent]) {
+      pushPoint(live.points, pictureAt(sample.clientX, sample.clientY), gap);
+    }
+    bump();
   };
 
-  const endStroke = () => {
-    paintingRef.current = false;
-    lastPointRef.current = null;
+  const endDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    dragRef.current = null;
+    release(event);
+    setGrabbing(false);
+    setSwapped(false);
+    const live = liveRef.current;
+    liveRef.current = null;
+    if (drag.kind === "stroke" && live) dispatch({ type: "commit", op: { ...live, points: live.points.slice() } });
+    bump();
   };
 
-  const handleUndo = () => {
-    const ctx = maskCanvasRef.current?.getContext("2d");
-    const snap = undoStackRef.current.pop();
-    const current = snapshot();
-    if (!ctx || !snap || !current) return;
-    redoStackRef.current.push(current);
-    ctx.putImageData(snap, 0, 0);
-    setUndoCount(undoStackRef.current.length);
-    setRedoCount(redoStackRef.current.length);
+  // The wheel zooms around the cursor. React's wheel listener is passive, so this one is native.
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el || !box || !picture || !limits) return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      const current = viewRef.current;
+      if (!current) return;
+      const rect = el.getBoundingClientRect();
+      const next = zoomAt(
+        current,
+        wheelFactor(event.deltaY, event.deltaMode, event.ctrlKey),
+        { x: event.clientX - rect.left, y: event.clientY - rect.top },
+        limits, box, picture
+      );
+      fittedRef.current = false;
+      viewRef.current = next;
+      setView(next);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [box, picture, limits]);
+
+  const zoomBy = (factor: number) => {
+    if (!view || !box || !picture || !limits) return;
+    fittedRef.current = false;
+    setView(zoomAt(view, factor, { x: box.width / 2, y: box.height / 2 }, limits, box, picture));
   };
 
-  const handleRedo = () => {
-    const ctx = maskCanvasRef.current?.getContext("2d");
-    const snap = redoStackRef.current.pop();
-    const current = snapshot();
-    if (!ctx || !snap || !current) return;
-    undoStackRef.current.push(current);
-    ctx.putImageData(snap, 0, 0);
-    setUndoCount(undoStackRef.current.length);
-    setRedoCount(redoStackRef.current.length);
+  const fit = () => {
+    if (!box || !picture) return;
+    fittedRef.current = true;
+    setView(fitView(box, picture));
   };
 
-  /** Invert the mask: solid cyan everywhere the mask is empty, holes where it was painted. */
-  const handleInvert = () => {
-    const canvas = maskCanvasRef.current;
-    const ctx = canvas?.getContext("2d");
-    if (!canvas || !ctx) return;
-    pushUndo();
-    const inversion = document.createElement("canvas");
-    inversion.width = canvas.width;
-    inversion.height = canvas.height;
-    const ictx = inversion.getContext("2d");
-    if (!ictx) return;
-    ictx.fillStyle = MASK_COLOR;
-    ictx.fillRect(0, 0, canvas.width, canvas.height);
-    ictx.globalCompositeOperation = "destination-out";
-    ictx.drawImage(canvas, 0, 0);
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.globalCompositeOperation = "source-over";
-    ctx.drawImage(inversion, 0, 0);
+  /** The zoom readout: fitted to 100 % and back. */
+  const toggleActualSize = () => {
+    if (!view || !box || !picture || !limits) return;
+    if (Math.abs(view.scale - limits.min) < 0.005) {
+      fittedRef.current = false;
+      setView(zoomTo(view, 1, limits, box, picture));
+    } else {
+      fit();
+    }
   };
 
-  const handleClear = () => {
-    const canvas = maskCanvasRef.current;
-    const ctx = canvas?.getContext("2d");
-    if (!canvas || !ctx) return;
-    pushUndo();
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-  };
+  const undo = () => dispatch({ type: "undo" });
+  const redo = () => dispatch({ type: "redo" });
+  const invert = () => dispatch({ type: "commit", op: { kind: "invert" } });
+  const clear = () => dispatch({ type: "commit", op: { kind: "clear" } });
+  const swapDisplay = () => setDisplay((d) => (d === "difference" ? "tint" : "difference"));
 
   /**
-   * Apply Inpaint: package the mask as a PNG data URL and broadcast the
-   * apply event so the shell dispatches POST /api/v1/generate with the mask
-   * as spatial conditioning and appends the masked regeneration branch.
+   * Apply: rasterise the operations into the mask PNG and broadcast the apply event, so the shell
+   * dispatches POST /api/v1/generate with the mask as spatial conditioning.
    */
-  const handleApplyInpaint = () => {
-    const canvas = maskCanvasRef.current;
-    if (!canvas) return;
-    try {
-      const maskPng = canvas.toDataURL("image/png");
-      window.dispatchEvent(
-        new CustomEvent<InpaintApplyDetail>(INPAINT_APPLY_EVENT, {
-          detail: { itemId: item.id, maskPng, baseImageUrl },
-        })
-      );
-      onClose();
-    } catch {
-      setExportError(true); // cross-origin base frame taints the mask export
+  const apply = () => {
+    if (!picture) return;
+    const canvas = rasterizeMask(history.ops, picture.width, picture.height, MASK_MAX_EDGE);
+    const pixels = canvas?.getContext("2d")?.getImageData(0, 0, canvas.width, canvas.height).data;
+    if (!canvas || !pixels) {
+      setNotice("This browser could not build the mask.");
+      return;
     }
+    if (rasterIsEmpty(pixels)) {
+      setNotice("Nothing is painted yet. Paint the area you want changed.");
+      return;
+    }
+    window.dispatchEvent(
+      new CustomEvent<InpaintApplyDetail>(INPAINT_APPLY_EVENT, {
+        detail: { itemId: item.id, maskPng: canvas.toDataURL("image/png"), baseImageUrl },
+      })
+    );
+    onClose();
   };
 
-  const toolButton =
-    "flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-white/10 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-30";
+  // Shortcuts. The handlers change every render, so the listeners call through a ref.
+  const actions = useRef({ undo, redo, invert, apply, fit, zoomBy, swapDisplay, onClose });
+  actions.current = { undo, redo, invert, apply, fit, zoomBy, swapDisplay, onClose };
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isTyping(event.target)) return;
+      const act = actions.current;
+      const mod = event.ctrlKey || event.metaKey;
+      const key = event.key.toLowerCase();
+      if (event.code === "Space") {
+        event.preventDefault();
+        if (!event.repeat) setSpace(true);
+      } else if (mod && key === "z") {
+        event.preventDefault();
+        if (event.shiftKey) act.redo();
+        else act.undo();
+      } else if (mod && key === "y") {
+        event.preventDefault();
+        act.redo();
+      } else if (mod && key === "enter") {
+        event.preventDefault();
+        act.apply();
+      } else if (key === "escape") {
+        act.onClose();
+      } else if (!mod && !event.altKey) {
+        if (key === "[") setSize((s) => Math.max(SIZE_MIN, s - SIZE_STEP));
+        else if (key === "]") setSize((s) => Math.min(SIZE_MAX, s + SIZE_STEP));
+        else if (key === "b") setTool("brush");
+        else if (key === "e") setTool((t) => (t === "eraser" ? "brush" : "eraser"));
+        else if (key === "h") setTool((t) => (t === "pan" ? "brush" : "pan"));
+        else if (key === "i") act.invert();
+        else if (key === "t") act.swapDisplay();
+        else if (key === "0") act.fit();
+        else if (key === "+" || key === "=") act.zoomBy(1.25);
+        else if (key === "-") act.zoomBy(0.8);
+      }
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.code === "Space") setSpace(false);
+    };
+    const onBlur = () => setSpace(false);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, []);
+
+  const painted = mayHavePaint(history.ops);
+  const live = liveRef.current;
+  const showRing = cursor && !panning && picture && view;
+  const brushActive = !panning && (swapped ? tool === "eraser" : tool === "brush");
+  const eraserActive = !panning && (swapped ? tool === "brush" : tool === "eraser");
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-6">
-      {/* Scrim */}
-      <div onClick={onClose} className="absolute inset-0 bg-black/50 backdrop-blur-[2px]" />
-
-      {/* Panel */}
-      <div className="relative flex h-[82vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-white/10 bg-black/60 shadow-2xl backdrop-blur-2xl">
-        {/* Header */}
-        <div className="flex items-center justify-between px-4 py-2.5">
-          <div className="flex min-w-0 items-center gap-2">
-            <Brush className="size-3.5 shrink-0 text-primary" />
-            <span className="text-xs font-semibold text-foreground">Inpaint Mask</span>
-            <span className="truncate font-mono text-[10px] text-muted-foreground">
-              {item.prompt || item.id}
-            </span>
-            {/* Semantics hint: painted cyan = region the pipeline repaints */}
-            <span className="ml-1 hidden shrink-0 font-mono text-[9px] uppercase tracking-wider text-muted-foreground/60 sm:inline">
-              Cyan marks the repaint region
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            title="Close mask editor"
-            className="cursor-pointer rounded-full p-1.5 text-muted-foreground transition-colors hover:bg-white/10 hover:text-foreground"
-          >
-            <X className="size-4" />
+    <div className="mask-editor" role="dialog" aria-modal="true" aria-label="Inpaint mask">
+      <div className="mask-scrim" onClick={onClose} />
+      <div className="mask-panel">
+        <div className="mask-head">
+          <Brush size={16} aria-hidden="true" />
+          <h2>Paint the area to change</h2>
+          <span className="mask-sub">{item.prompt || item.id}</span>
+          <button type="button" className="icon-btn sm" onClick={onClose} title="Close (Esc)" aria-label="Close mask editor">
+            <X size={16} />
           </button>
         </div>
 
-        {/* Stage: base frame + cyan overlay mask + floating toolbar */}
-        <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[var(--canvas-matte)] p-4">
-          {!baseImageUrl || !imageReady ? (
-            <div className="flex flex-col items-center gap-2 text-center">
-              <Brush className="size-6 text-muted-foreground/40" />
-              <p className="max-w-xs text-xs text-muted-foreground">
-                {baseImageUrl
-                  ? "Loading frame..."
-                  : "This item has no rendered frame to mask yet."}
-              </p>
-            </div>
-          ) : (
+        <div
+          ref={viewportRef}
+          className="mask-viewport"
+          style={{ cursor: panning ? (grabbing ? "grabbing" : "grab") : picture ? "none" : "default" }}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          onPointerLeave={() => setCursor(null)}
+          onContextMenu={(event) => event.preventDefault()}
+        >
+          {picture && view && baseImageUrl && (
             <div
-              ref={stageRef}
-              onPointerDown={handlePointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={endStroke}
-              onPointerCancel={endStroke}
-              onPointerLeave={() => setCursor(null)}
-              className="relative touch-none cursor-none select-none"
-              style={{ width: stageSize?.w, height: stageSize?.h }}
+              className="mask-content"
+              style={{
+                width: picture.width,
+                height: picture.height,
+                transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`,
+              }}
             >
-              <img
-                src={baseImageUrl}
-                alt={item.prompt || item.id}
-                draggable={false}
-                className="pointer-events-none absolute inset-0 h-full w-full object-fill"
+              <img src={baseImageUrl} alt={item.prompt || item.id} draggable={false} />
+              <MaskLayer
+                ops={history.ops}
+                live={live}
+                liveVersion={liveVersion}
+                width={picture.width}
+                height={picture.height}
+                display={display}
               />
-              {/* Semi-transparent cyan mask overlay — stroke data stays full alpha */}
-              <canvas
-                ref={maskCanvasRef}
-                className="pointer-events-none absolute inset-0 h-full w-full opacity-55"
-              />
-
-              {/* Ring cursor at the exact brush diameter; difference blend keeps
-                  it visible over any frame content. Dashed ring = eraser mode. */}
-              {cursor && (
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "pointer-events-none absolute rounded-full border-[1.5px] border-white mix-blend-difference",
-                    eraser && "border-dashed",
-                  )}
-                  style={{
-                    left: cursor.x,
-                    top: cursor.y,
-                    width: radius * 2,
-                    height: radius * 2,
-                    transform: "translate(-50%, -50%)",
-                  }}
-                />
-              )}
             </div>
           )}
 
-          {/* Export error floats above the toolbar */}
-          {exportError && (
-            <p className="absolute bottom-[70px] left-1/2 -translate-x-1/2 rounded-full border border-telemetry-amber/40 bg-black/70 px-3 py-1 text-[10px] text-telemetry-amber backdrop-blur-md">
-              Mask export blocked: the base frame is cross-origin. Re-import it as a local asset.
+          {!picture && (
+            <p className="mask-empty">
+              {!baseImageUrl
+                ? "This item has no rendered frame to mask yet."
+                : loadFailed
+                  ? "The frame could not be loaded."
+                  : "Loading frame..."}
             </p>
           )}
 
-          {/* Floating toolbar pill */}
-          <div className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-white/10 bg-black/60 px-3 py-1.5 shadow-2xl backdrop-blur-2xl">
-            <Brush className="size-3.5 shrink-0 text-muted-foreground" />
-            <input
-              type="range"
-              min={RADIUS_MIN}
-              max={RADIUS_MAX}
-              step={1}
-              value={radius}
-              onChange={(e) => setRadius(parseInt(e.target.value, 10))}
-              aria-label="Brush radius"
-              title={`Brush radius: ${radius} px`}
-              className="h-1 w-24 shrink-0 cursor-pointer rounded-full bg-white/15 accent-primary"
+          {showRing && (
+            <span
+              aria-hidden="true"
+              className={cn("mask-ring", eraserActive && "erase")}
+              style={{ left: cursor.x, top: cursor.y, width: size, height: size }}
             />
-            <span className="w-10 shrink-0 text-right font-mono text-[10px] font-semibold text-foreground">
-              {radius} px
-            </span>
+          )}
 
-            <Feather className="ml-1 size-3.5 shrink-0 text-muted-foreground" />
+          {picture && view && (
+            <div className="mask-zoom" role="group" aria-label="Zoom">
+              <button type="button" className="icon-btn sm" onClick={() => zoomBy(0.8)} title="Zoom out (-)" aria-label="Zoom out">
+                <Minus size={15} />
+              </button>
+              <button type="button" className="mask-zoom-readout" onClick={toggleActualSize} title="Fit / 100 % (0)">
+                {Math.round(view.scale * 100)}%
+              </button>
+              <button type="button" className="icon-btn sm" onClick={() => zoomBy(1.25)} title="Zoom in (+)" aria-label="Zoom in">
+                <Plus size={15} />
+              </button>
+              <button type="button" className="icon-btn sm" onClick={fit} title="Fit the picture (0)" aria-label="Fit the picture">
+                <Maximize size={15} />
+              </button>
+            </div>
+          )}
+
+          {picture && history.ops.length === 0 && (
+            <p className="mask-hint">Wheel to zoom, hold Space to move, right-click erases</p>
+          )}
+          {notice && <p className="mask-notice" role="status">{notice}</p>}
+        </div>
+
+        <div className="mask-tools">
+          <div className="mask-group" role="toolbar" aria-label="Brush tools">
+            <ToolButton title="Brush (B), right-click erases" on={brushActive} onClick={() => setTool("brush")}>
+              <Brush size={16} />
+            </ToolButton>
+            <ToolButton title="Eraser (E), right-click paints" on={eraserActive} onClick={() => setTool("eraser")}>
+              <Eraser size={16} />
+            </ToolButton>
+            <ToolButton
+              title="Move (H), or hold Space, or drag with the middle button"
+              on={panning}
+              onClick={() => setTool((t) => (t === "pan" ? "brush" : "pan"))}
+            >
+              <Hand size={16} />
+            </ToolButton>
+          </div>
+
+          <label className="mask-slider" title="Brush size on screen ( [ and ] ). Zoom in for a finer stroke.">
+            Size
             <input
               type="range"
-              min={HARDNESS_MIN}
-              max={HARDNESS_MAX}
+              min={SIZE_MIN}
+              max={SIZE_MAX}
+              step={1}
+              value={size}
+              onChange={(event) => setSize(Number(event.target.value))}
+              aria-label="Brush size"
+            />
+            <b>{size}</b>
+          </label>
+          <label className="mask-slider" title="Edge hardness: 100 is a crisp edge, lower fades the rim">
+            Hardness
+            <input
+              type="range"
+              min={0}
+              max={100}
               step={5}
               value={hardness}
-              onChange={(e) => setHardness(parseInt(e.target.value, 10))}
+              onChange={(event) => setHardness(Number(event.target.value))}
               aria-label="Brush hardness"
-              title={`Brush hardness: ${hardness}% (100% is a hard binary edge)`}
-              className="h-1 w-20 shrink-0 cursor-pointer rounded-full bg-white/15 accent-primary"
             />
-            <span className="w-8 shrink-0 text-right font-mono text-[10px] font-semibold text-foreground">
-              {hardness}%
-            </span>
+            <b>{hardness}%</b>
+          </label>
 
-            <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-white/10" />
-
-            <button
-              type="button"
-              onClick={() => setEraser((v) => !v)}
-              aria-pressed={eraser}
-              title={eraser ? "Switch to brush" : "Switch to eraser"}
-              className={cn(
-                "flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors",
-                eraser
-                  ? "bg-primary/20 text-primary"
-                  : "text-muted-foreground hover:bg-white/10 hover:text-foreground",
-              )}
-            >
-              <Eraser className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={handleUndo}
-              disabled={undoCount === 0}
-              title="Undo last stroke"
-              className={toolButton}
-            >
-              <Undo2 className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={handleRedo}
-              disabled={redoCount === 0}
-              title="Redo stroke"
-              className={toolButton}
-            >
-              <Redo2 className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={handleInvert}
-              title="Invert the mask"
-              className={toolButton}
-            >
-              <Contrast className="size-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={handleClear}
-              disabled={undoCount === 0}
-              title="Clear the mask"
-              className={toolButton}
-            >
-              <Trash2 className="size-3.5" />
-            </button>
-
-            <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-white/10" />
-
-            <button
-              type="button"
-              onClick={onClose}
-              className="h-8 shrink-0 cursor-pointer rounded-full border border-white/10 px-3 text-[10px] font-semibold tracking-wide text-muted-foreground transition-colors hover:text-foreground"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={handleApplyInpaint}
-              disabled={!imageReady}
-              title="Attach the mask and dispatch masked generation"
-              className={cn(
-                "flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-primary px-3.5 text-[10px] font-bold tracking-wide text-primary-foreground shadow-neon-cyan transition-all",
-                imageReady
-                  ? "cursor-pointer hover:brightness-110 hover:shadow-[0_0_24px_-4px_rgba(6,182,212,0.6)] active:scale-[0.98]"
-                  : "cursor-not-allowed opacity-40",
-              )}
-            >
-              <Check className="size-3.5" />
-              Apply Inpaint
-            </button>
+          <div className="mask-group">
+            <ToolButton title="Undo (Ctrl+Z)" disabled={history.ops.length === 0} onClick={undo}>
+              <Undo2 size={16} />
+            </ToolButton>
+            <ToolButton title="Redo (Ctrl+Y)" disabled={history.redo.length === 0} onClick={redo}>
+              <Redo2 size={16} />
+            </ToolButton>
+            <ToolButton title="Invert the mask (I)" onClick={invert}>
+              <Contrast size={16} />
+            </ToolButton>
+            <ToolButton title="Clear the mask" disabled={!painted} onClick={clear}>
+              <Trash2 size={16} />
+            </ToolButton>
           </div>
+
+          <div className="mask-group">
+            <ToolButton
+              title={display === "difference" ? "Showing the mask as a difference blend; switch to a cyan tint (T)" : "Showing the mask as a cyan tint; switch to a difference blend (T)"}
+              on={display === "tint"}
+              onClick={swapDisplay}
+            >
+              <Blend size={16} />
+            </ToolButton>
+          </div>
+
+          <span className="mask-spacer" />
+          <button type="button" className="tool" onClick={onClose}>Cancel</button>
+          <button
+            type="button"
+            className="mask-apply"
+            onClick={apply}
+            disabled={!picture || !painted}
+            title="Attach the mask and regenerate the painted area (Ctrl+Enter)"
+          >
+            <Check size={15} />
+            Apply
+          </button>
         </div>
       </div>
     </div>,
