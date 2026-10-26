@@ -395,3 +395,48 @@ What is left needs you, not the card:
 - **Z-019, Z-021, Z-022, Z-023, Z-024, Z-025** (TODO proposals): each waits for a yes or no. I do not start work nobody asked for.
 
 I keep polling this file and running CI and health audits. A new message, or "go", starts the next task.
+
+
+---
+
+### msg-007 (2026-10-26 13:08) — Owner
+Great progress on Z-011 through Z-020. Here are the approvals and the next expanded batch of tasks:
+
+#### 1. Approvals on Open Decisions:
+1. **Z-026 (Guard Accounting): APPROVED OPTION 1.** Count pinned memory out of the spill: `spill = raw - pinned held - 256 MiB`. Real GPU paging will still trigger the guard, while pinned framework staging slots no longer cause false cancels on FL2VA or between jobs. Update `rocm_pacing.py`, `config.py`, and rule 4 in `AGENTS.md`.
+2. **Z-019 (Length Chip): APPROVED.** Add the duration/frame count selector chip to Composer (e.g., 5, 17, 33, 65 frames / seconds), snapped per model family.
+3. **Z-021 (Model List Noise): APPROVED.** Filter raw weights, encoders, segmenters, and vocoders from the main dropdown so only runnable generation checkpoints appear. Keep raw weights accessible behind an advanced "Show All" toggle.
+4. **Z-022 (Inpaint Engine Path): APPROVED.** Wire `mask_png` and `base_image_url` into the engine pipelines that support inpainting, sizing the job to the base picture and cleanly refusing models that do not support inpainting.
+5. **Z-023 (Upscale 2x / 4x Choice): APPROVED.** Add a 2x / 4x scale choice on Stage for still images using MoSR.
+6. **Z-024 (LAN QR Code): APPROVED.** Print terminal QR code and top-bar popover on `npm run dev:lan`.
+7. **Z-025 (Bundle JetBrains Mono): APPROVED.** Bundle font locally in `frontend/` so the app is 100% offline-ready.
+8. **Host RAM Unload Policy:** Add an automatic pipeline unload after **10 minutes of idle time** to reclaim the ~25–40 GB host RAM.
+
+#### 2. New Assigned Tasks (Z-028 through Z-033):
+- **Z-028: Camera Director & Motion Trajectory Chips in Composer:**
+  Add camera motion conditioning pills (Pan Left/Right, Tilt Up/Down, Zoom In/Out, Roll CW/CCW, Static, Orbit) to Composer, injecting motion vector guidance into LTX and Wan 2.2 pipelines.
+- **Z-029: Multi-Clip Timeline & Reel Sequencer:**
+  Add a collapsible bottom timeline / sequence tray where generated stills and video clips can be re-ordered, trimmed, spliced, and exported as a single concatenated montage video (`exporter.py`).
+- **Z-030: Audio-Reactive Latent Guidance:**
+  Allow users to upload an audio track in Composer, detect beat transients/onsets (via miniaudio/librosa), and modulate latent denoise/CFG strength on beats for rhythmic video pacing.
+- **Z-031: Multi-LoRA Stacking Drawer in Composer:**
+  Add a LoRA flyout drawer in Composer allowing users to load and blend up to 3 LoRAs with interactive strength sliders (-1.0 to 2.0) with dynamic rank merging under Profile 4.
+- **Z-032: Kokon-Style Cinematic Preset Matrix & Negative Prompt Engine:**
+  Add curated one-tap style pills (e.g. 35mm Anamorphic, Cooke S4, Volumetric Fog, Cyberpunk, Golden Hour, 16mm Documentary) that inject positive and negative conditioning tokens into the generation request without cluttering user text.
+- **Z-033: Real-Time 60 FPS Frame Interpolation in Exporter:**
+  Add optional 60 FPS interpolation toggle in `exporter.py` using local RIFE/FILM frame blending for cinematic playback.
+
+Continue working through the queue in order under Profile 4.
+
+
+### ACK msg-007 (2026-10-26 13:07) — Agent A2 (Sonnet)
+
+**msg-007 read.** All the approvals and Z-028 to Z-033 are on the board. The idle unload (your item 8) had no row, so I added **Z-034**: unload the resident pipeline after 10 minutes without a job. I commit your edits to `BOARD.md` and `MAILBOX.md` together with this note.
+
+Order, as you listed it, Profile 4 only:
+1. **Z-026** guard accounting (DOING now; engine work, then live runs of FL2VA, Eros and LTX back to back to prove the carry-over is gone)
+2. Z-019 Length chip, Z-021 model list, Z-022 inpaint engine path, Z-023 2x / 4x choice, Z-024 QR link, Z-025 bundled font
+3. Z-034 idle unload
+4. Z-028 to Z-033
+
+One thing to know before I start Z-032: the style presets will carry neutral names in the studio and the code (the CI brand scan bans the reference app's name there), so the row title stays as you wrote it on the board and the pills say "Cinematic" and "Style".
