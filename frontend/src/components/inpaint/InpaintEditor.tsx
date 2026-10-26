@@ -132,6 +132,13 @@ export function InpaintEditor() {
     session ? (s.items.find((i) => i.id === session.itemId) ?? null) : null
   );
 
+  // The editor belongs to one shot of the session on the stage. When that shot leaves it ("+ New", opening
+  // another session, removing the shot) the editor goes with it, mask and undo history included, and does
+  // not come back when the session does.
+  useEffect(() => {
+    if (session && !item) setSession(null);
+  }, [session, item]);
+
   if (!session || !item) return null;
 
   return (

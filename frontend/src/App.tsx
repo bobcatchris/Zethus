@@ -85,8 +85,10 @@ export default function App() {
     // VAE tiles, and a second pass restarts the counter. None of them may rewind it.
     if (telemetry.status !== "denoising" || telemetry.total_steps <= 0) return;
     const store = useStudioStore.getState();
-    const running = store.items.find((i) => i.status === "generating");
-    if (!running) return;
+    // The shot the job was dispatched for, in whichever session it sits (a render goes on when "+ New" is
+    // pressed). Without a link (mock simulator, remount races) it is the one on the stage that is rendering.
+    const running = link !== null ? store.itemById(link.itemId) : store.items.find((i) => i.status === "generating");
+    if (!running || running.status !== "generating") return;
     const next = { step: telemetry.step, totalSteps: telemetry.total_steps };
     if (!isFurtherAlong(running, next)) return;
     store.updateItem(running.id, next);
@@ -105,11 +107,14 @@ export default function App() {
     const link = getActiveJobLink();
     const linkedItemId =
       link !== null && link.jobId === jobOutcome.jobId ? link.itemId : null;
-    const running = store.items.filter(
-      (i) =>
-        i.status === "generating" &&
-        (linkedItemId === null || i.id === linkedItemId)
-    );
+    // A linked outcome belongs to exactly the dispatched shot, wherever its session is now; an unlinked one
+    // falls back to whatever is rendering on the stage.
+    const running =
+      linkedItemId !== null
+        ? [store.itemById(linkedItemId)].filter(
+            (i): i is StudioItem => i !== undefined && i.status === "generating"
+          )
+        : store.items.filter((i) => i.status === "generating");
     for (const item of running) {
       if (jobOutcome.event === "job_failed") {
         store.updateItem(item.id, { status: "error" });

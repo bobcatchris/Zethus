@@ -915,19 +915,6 @@
     outline-color: #ef4444;
   }
 
-  .frame.new .frame-img {
-    background: transparent;
-    box-shadow: none;
-    border: 1.5px dashed var(--border-2);
-    color: var(--text-3);
-  }
-
-  .frame.new:hover .frame-img {
-    border-color: var(--text-2);
-    color: var(--text);
-    transform: none;
-  }
-
   .frame-rm {
     position: absolute;
     right: -7px;

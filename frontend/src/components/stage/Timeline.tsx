@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef } from "react";
-import { Film, Image as ImageIcon, Plus, X } from "lucide-react";
+import { Film, Image as ImageIcon, X } from "lucide-react";
 import { useStudioStore, type StudioItem } from "@/store/useStudioStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { CAMERA_MOTION_LABELS } from "@/types/canvas";
@@ -11,15 +11,14 @@ import { cn } from "@/lib/utils";
  * 50px rounded thumbnail card joined to its neighbors by hairline
  * connectors; the shown shot carries an ink ring. Clicking a thumbnail
  * loads that shot full-size into the Stage (the rail smooth-scrolls to keep
- * the shown thumb revealed); the dashed "New" card at the left edge clears
- * the Stage back to its empty state. A running shot dims behind its live
+ * the shown thumb revealed). Starting a new session is not done here: "+ New"
+ * lives in the sidebar and the top bar. A running shot dims behind its live
  * progress edge and percentage.
  */
 export function Timeline({ className }: { className?: string }) {
   const items = useStudioStore((s) => s.items);
   const activeItemId = useStudioStore((s) => s.activeItemId);
   const selectItem = useStudioStore((s) => s.selectItem);
-  const clearActive = useStudioStore((s) => s.clearActive);
 
   return (
     <div
@@ -29,25 +28,10 @@ export function Timeline({ className }: { className?: string }) {
       className={cn("timeline", className)}
     >
       <div className="track">
-        {/* New card — clears the Stage back to the empty welcome state */}
-        <div className="frame new">
-          <button
-            type="button"
-            role="option"
-            aria-selected={activeItemId === null}
-            onClick={clearActive}
-            title="New shot - clear the stage"
-            className="frame-img"
-          >
-            <Plus className="size-4" />
-          </button>
-          <span className="frame-label">New</span>
-        </div>
-
         {/* Session order is append order: oldest left, newest right. */}
-        {items.map((item) => (
+        {items.map((item, index) => (
           <Fragment key={item.id}>
-            <span className="joint link" aria-hidden />
+            {index > 0 && <span className="joint link" aria-hidden />}
             <TimelineFrame
               item={item}
               active={item.id === activeItemId}

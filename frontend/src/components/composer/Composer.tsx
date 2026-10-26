@@ -19,7 +19,7 @@
 // Generation mints a pending item in the session store and dispatches it to
 // the gateway; live telemetry and terminal job outcomes update the item from
 // the shell, so the composer never babysits a running job.
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ComponentType } from "react";
 import {
   ArrowLeft,
@@ -37,6 +37,7 @@ import { ModelSelector } from "@/components/models/ModelSelector";
 import { AddPhotoButton } from "@/components/stage/AddPhotoButton";
 import { snapFrames } from "@/lib/clipLength";
 import { dispatchGenerate } from "@/lib/gateway";
+import { bindPromptField } from "@/lib/promptFocus";
 import {
   AUTO_ASPECT,
   IMAGE_ASPECTS,
@@ -163,8 +164,23 @@ export function Composer() {
   const modelMenuRef = useRef<HTMLDivElement>(null);
 
   // --- Composer state ---
-  const [prompt, setPrompt] = useState("");
+  // The prompt text lives in the composer store, so a new session can clear it and put the cursor back in.
+  const prompt = useComposerStore((s) => s.prompt);
+  const setPrompt = useComposerStore((s) => s.setPrompt);
+  const promptRef = useRef<HTMLTextAreaElement | null>(null);
+  const setPromptRef = useCallback((el: HTMLTextAreaElement | null) => {
+    promptRef.current = el;
+    bindPromptField(el);
+  }, []);
   const [cameraMotion, setCameraMotion] = useState<CameraMotion>("zoom_in");
+
+  // The well grows with what is written, and shrinks back when the text is cleared from outside.
+  useLayoutEffect(() => {
+    const el = promptRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(Math.max(el.scrollHeight, PROMPT_MIN_HEIGHT_PX), PROMPT_MAX_HEIGHT_PX)}px`;
+  }, [prompt]);
 
   // --- Mode: the selected checkpoint decides still-image vs video ---
   const selectedModel = models.find((m) => m.model_id === selectedModelId) ?? null;
@@ -389,15 +405,6 @@ export function Composer() {
     }
   };
 
-  const autoGrow = (e: React.FormEvent<HTMLTextAreaElement>) => {
-    const el = e.currentTarget;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(
-      Math.max(el.scrollHeight, PROMPT_MIN_HEIGHT_PX),
-      PROMPT_MAX_HEIGHT_PX
-    )}px`;
-  };
-
   const modelChipLabel = selectedModel
     ? chipFamilyLabel(familyLabelOf(selectedModel))
     : "Model";
@@ -455,9 +462,9 @@ export function Composer() {
 
         {/* Master prompt well */}
         <textarea
+          ref={setPromptRef}
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
-          onInput={autoGrow}
           onKeyDown={handleKeyDown}
           placeholder={
             imageMode ? "Describe the image you want to see..." : "Describe what you want to see..."

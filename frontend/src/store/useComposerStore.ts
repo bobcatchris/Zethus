@@ -20,7 +20,9 @@ if (import.meta.hot) {
  *
  * The capsule's choices (aspect, quality tier, clip length, Prompt+, RGBA) persist, so
  * the workspace reopens exactly as it was left. The conditioning still does
- * not: it points at a session item that dies with the page.
+ * not: it points at a session item that dies with the page. Neither does the
+ * prompt text (a draft): it lives here, not in the field, so a new session can
+ * clear it from outside.
  */
 export interface ConditioningStill {
   /** Session item the still came from (recorded as the branch parent). */
@@ -36,6 +38,10 @@ export interface ConditioningStill {
 interface ComposerStoreState {
   conditioning: ConditioningStill | null;
   setConditioning: (still: ConditioningStill | null) => void;
+
+  /** The prompt as typed (a draft: not kept across a page load). */
+  prompt: string;
+  setPrompt: (prompt: string) => void;
 
   /** Aspect choice: "auto" (the prompt picks) or a label such as "16:9". */
   aspect: string;
@@ -60,6 +66,9 @@ export const useComposerStore = create<ComposerStoreState>()(
     (set) => ({
       conditioning: null,
       setConditioning: (still) => set({ conditioning: still }),
+
+      prompt: "",
+      setPrompt: (prompt) => set({ prompt }),
 
       aspect: "16:9",
       tier: "auto",

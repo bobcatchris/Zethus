@@ -6,11 +6,12 @@
 // negative prompt) and the color theme — everything the Composer dispatch
 // reads at generate time.
 import { useEffect, useRef, useState } from "react";
-import { Aperture, Settings2 } from "lucide-react";
+import { Aperture, Plus, Settings2 } from "lucide-react";
 import { HardwareStatusPill } from "@/components/hud/HardwareStatusPill";
 import { ThemeToggle } from "@/components/common/ThemeToggle";
 import { PhoneAccess } from "@/components/shell/PhoneAccess";
 import { useSettingsStore } from "@/store/useSettingsStore";
+import { useStudioStore } from "@/store/useStudioStore";
 import { useZethusStore } from "@/store/useZethusStore";
 import { cn } from "@/lib/utils";
 
@@ -57,6 +58,7 @@ function SliderRow({
 
 export function TopBar() {
   const telemetry = useZethusStore((s) => s.telemetry);
+  const newSession = useStudioStore((s) => s.newSession);
 
   const steps = useSettingsStore((s) => s.steps);
   const cfgScale = useSettingsStore((s) => s.cfgScale);
@@ -96,7 +98,7 @@ export function TopBar() {
 
   return (
     <header className="relative z-20 flex h-11 shrink-0 select-none items-center justify-between gap-3 border-b border-border/60 bg-background/70 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] backdrop-blur-md">
-      {/* Left: Zethus Studio mark */}
+      {/* Left: Zethus Studio mark, and "+ New" (the shots on the stage are saved; a clean session starts) */}
       <div className="flex min-w-0 items-center gap-2">
         <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/15 text-primary">
           <Aperture className="size-3.5" />
@@ -107,6 +109,16 @@ export function TopBar() {
             Studio
           </span>
         </span>
+        <button
+          type="button"
+          onClick={newSession}
+          title="New project - save the shots on the stage and start a clean session"
+          aria-label="New project"
+          className="tool ml-1"
+        >
+          <Plus className="size-3.5" />
+          <span className="max-[480px]:hidden">New</span>
+        </button>
       </div>
 
       {/* Right: live hardware pill + settings */}

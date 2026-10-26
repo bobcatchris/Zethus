@@ -1,4 +1,19 @@
 import { create } from "zustand";
+import { createJSONStorage, persist } from "zustand/middleware";
+import { debouncedStorage } from "@/lib/debouncedStorage";
+import { focusPrompt } from "@/lib/promptFocus";
+import {
+  cleanName,
+  liveSession,
+  newSessionId,
+  readStored,
+  saveSession,
+  toStored,
+  type Session,
+  type StoredStudio,
+} from "@/lib/sessions";
+import { useComposerStore } from "@/store/useComposerStore";
+import { useSettingsStore } from "@/store/useSettingsStore";
 
 // Decline HMR so store edits reload cleanly instead of leaving the React tree
 // subscribed to a stale store instance (see useLayoutStore.ts).
@@ -14,6 +29,13 @@ if (import.meta.hot) {
  * item, and branching from an item records its parent. The active item is the
  * single selection source of truth — the Stage shows it large, the Timeline
  * highlights it, and the Composer morphs its primary action around it.
+ *
+ * Sessions: the shots on the stage belong to one session (`sessionId`). "+ New"
+ * (`newSession`) saves them when there are any and starts a clean session; the
+ * saved ones (`sessions`, newest first) can be opened again, renamed and
+ * deleted from the sidebar. Everything is kept in the browser's local storage
+ * (`zethus-sessions`), cut down to what can come back after a page load
+ * (`lib/sessions.ts`).
  */
 export interface StudioItem {
   id: string;
@@ -77,16 +99,23 @@ export function randomSeed(): number {
 }
 
 interface StudioStoreState {
+  /** The session on the stage. */
+  sessionId: string;
+  /** What the user called it; empty = titled from its first prompt (`sessionTitle`). */
+  sessionName: string;
+  sessionCreatedAt: number;
   items: StudioItem[];
   activeItemId: string | null;
+  /** The other sessions, newest first. The one on the stage is not in here. */
+  sessions: Session[];
 
   selectItem: (id: string) => void;
-  /** Deselect (empty stage face) without dropping any item. */
-  clearActive: () => void;
   addItem: (item: StudioItem) => void;
   removeItem: (id: string) => void;
-  /** Patch one item (progress ticks, status flips, media landing). */
+  /** Patch one item (progress ticks, status flips, media landing), in whichever session holds it. */
   updateItem: (id: string, patch: Partial<StudioItem>) => void;
+  /** An item of the session on the stage or of a saved one. */
+  itemById: (id: string) => StudioItem | undefined;
   /**
    * Branch a fresh item off the active one (animate a still, continue a shot,
    * masked regeneration): inherits prompt and aspect, records the parent, and
@@ -96,63 +125,208 @@ interface StudioStoreState {
     type: StudioItemType,
     cameraMotion?: string
   ) => StudioItem | null;
+
+  /**
+   * "+ New". Saves the shots on the stage when there are any (an empty session is dropped, so clicking twice
+   * never piles up empty ones), mints a new `sessionId` with no shots and nothing active, clears the reference
+   * still, and, when the old session had shots, the prompt and the negative prompt. Model, aspect, quality
+   * tier, clip length and steps stay. The cursor goes into the prompt. Nothing is sent to the gateway: the
+   * resident model weights are not touched.
+   */
+  newSession: () => void;
+  /** Put a saved session on the stage (the one that was there is saved first, when it has shots). */
+  openSession: (id: string) => void;
+  renameSession: (id: string, name: string) => void;
+  /** Remove a session from the studio (the files in outputs/ stay). Deleting the one on the stage starts a clean one. */
+  deleteSession: (id: string) => void;
 }
 
-export const useStudioStore = create<StudioStoreState>()((set, get) => ({
-  items: [],
-  activeItemId: null,
+/** What leaves the composer when the stage's session does: the reference still, and the texts of a used session. */
+function resetWorkspace(clearTexts: boolean): void {
+  useComposerStore.getState().setConditioning(null);
+  if (clearTexts) {
+    useComposerStore.getState().setPrompt("");
+    useSettingsStore.getState().setNegativePrompt("");
+  }
+}
 
-  selectItem: (id) => {
-    if (get().items.some((item) => item.id === id)) {
-      set({ activeItemId: id });
-    }
-  },
+export const useStudioStore = create<StudioStoreState>()(
+  persist(
+    (set, get) => ({
+      sessionId: newSessionId(),
+      sessionName: "",
+      sessionCreatedAt: Date.now(),
+      items: [],
+      activeItemId: null,
+      sessions: [],
 
-  clearActive: () => set({ activeItemId: null }),
+      selectItem: (id) => {
+        if (get().items.some((item) => item.id === id)) {
+          set({ activeItemId: id });
+        }
+      },
 
-  // New content becomes the focus of the session.
-  addItem: (item) =>
-    set((state) => ({ items: [...state.items, item], activeItemId: item.id })),
+      // New content becomes the focus of the session.
+      addItem: (item) =>
+        set((state) => ({ items: [...state.items, item], activeItemId: item.id })),
 
-  removeItem: (id) =>
-    set((state) => {
-      const index = state.items.findIndex((item) => item.id === id);
-      if (index === -1) return state;
-      const items = state.items.filter((item) => item.id !== id);
-      const activeItemId =
-        state.activeItemId === id
-          ? (items[Math.max(0, index - 1)]?.id ?? null)
-          : state.activeItemId;
-      return { items, activeItemId };
+      removeItem: (id) =>
+        set((state) => {
+          const index = state.items.findIndex((item) => item.id === id);
+          if (index === -1) return state;
+          const items = state.items.filter((item) => item.id !== id);
+          const activeItemId =
+            state.activeItemId === id
+              ? (items[Math.max(0, index - 1)]?.id ?? null)
+              : state.activeItemId;
+          return { items, activeItemId };
+        }),
+
+      updateItem: (id, patch) =>
+        set((state) => {
+          if (state.items.some((item) => item.id === id)) {
+            return {
+              items: state.items.map((item) =>
+                item.id === id ? { ...item, ...patch } : item
+              ),
+            };
+          }
+          // a render that was started in another session lands in that session
+          const at = state.sessions.findIndex((session) =>
+            session.items.some((item) => item.id === id)
+          );
+          if (at === -1) return state;
+          const sessions = state.sessions.slice();
+          sessions[at] = {
+            ...sessions[at],
+            items: sessions[at].items.map((item) =>
+              item.id === id ? { ...item, ...patch } : item
+            ),
+          };
+          return { sessions };
+        }),
+
+      itemById: (id) => {
+        const { items, sessions } = get();
+        const live = items.find((item) => item.id === id);
+        if (live) return live;
+        for (const session of sessions) {
+          const found = session.items.find((item) => item.id === id);
+          if (found) return found;
+        }
+        return undefined;
+      },
+
+      createBranchFromActive: (type, cameraMotion) => {
+        const { items, activeItemId } = get();
+        const parent = items.find((item) => item.id === activeItemId);
+        if (!parent) return null;
+        const branch: StudioItem = {
+          id: newStudioItemId(),
+          type,
+          url: "",
+          thumbnailUrl: "",
+          prompt: parent.prompt,
+          ...(parent.negativePrompt !== undefined
+            ? { negativePrompt: parent.negativePrompt }
+            : {}),
+          seed: randomSeed(),
+          aspectRatio: parent.aspectRatio,
+          ...(cameraMotion !== undefined ? { cameraMotion } : {}),
+          parentId: parent.id,
+          status: "idle",
+        };
+        set((state) => ({ items: [...state.items, branch], activeItemId: branch.id }));
+        return branch;
+      },
+
+      newSession: () => {
+        const state = get();
+        const hadShots = state.items.length > 0;
+        const now = Date.now();
+        set({
+          ...(hadShots
+            ? { sessions: saveSession(state.sessions, liveSession(state, now)) }
+            : {}),
+          sessionId: newSessionId(),
+          sessionName: "",
+          sessionCreatedAt: now,
+          items: [],
+          activeItemId: null,
+        });
+        resetWorkspace(hadShots);
+        focusPrompt();
+      },
+
+      openSession: (id) => {
+        const state = get();
+        if (id === state.sessionId) return;
+        const target = state.sessions.find((session) => session.id === id);
+        if (!target) return;
+        const rest = state.sessions.filter((session) => session.id !== id);
+        set({
+          sessions:
+            state.items.length > 0
+              ? saveSession(rest, liveSession(state, Date.now()))
+              : rest,
+          sessionId: target.id,
+          sessionName: target.name,
+          sessionCreatedAt: target.createdAt,
+          items: target.items,
+          activeItemId:
+            target.activeItemId ?? target.items[target.items.length - 1]?.id ?? null,
+        });
+        // the reference still points at a shot of the session that just left
+        useComposerStore.getState().setConditioning(null);
+      },
+
+      renameSession: (id, name) => {
+        const clean = cleanName(name);
+        set((state) =>
+          id === state.sessionId
+            ? { sessionName: clean }
+            : {
+                sessions: state.sessions.map((session) =>
+                  session.id === id ? { ...session, name: clean } : session
+                ),
+              }
+        );
+      },
+
+      deleteSession: (id) => {
+        const state = get();
+        if (id !== state.sessionId) {
+          set({ sessions: state.sessions.filter((session) => session.id !== id) });
+          return;
+        }
+        set({
+          sessionId: newSessionId(),
+          sessionName: "",
+          sessionCreatedAt: Date.now(),
+          items: [],
+          activeItemId: null,
+        });
+        resetWorkspace(state.items.length > 0);
+      },
     }),
-
-  updateItem: (id, patch) =>
-    set((state) => ({
-      items: state.items.map((item) =>
-        item.id === id ? { ...item, ...patch } : item
-      ),
-    })),
-
-  createBranchFromActive: (type, cameraMotion) => {
-    const { items, activeItemId } = get();
-    const parent = items.find((item) => item.id === activeItemId);
-    if (!parent) return null;
-    const branch: StudioItem = {
-      id: newStudioItemId(),
-      type,
-      url: "",
-      thumbnailUrl: "",
-      prompt: parent.prompt,
-      ...(parent.negativePrompt !== undefined
-        ? { negativePrompt: parent.negativePrompt }
-        : {}),
-      seed: randomSeed(),
-      aspectRatio: parent.aspectRatio,
-      ...(cameraMotion !== undefined ? { cameraMotion } : {}),
-      parentId: parent.id,
-      status: "idle",
-    };
-    set((state) => ({ items: [...state.items, branch], activeItemId: branch.id }));
-    return branch;
-  },
-}));
+    {
+      name: "zethus-sessions",
+      version: 1,
+      storage: createJSONStorage(() => debouncedStorage()),
+      // Only what can come back after a page load is written (lib/sessions.ts).
+      partialize: (state): StoredStudio => toStored(state, state.sessions, Date.now()),
+      merge: (persisted, current) => {
+        const stored = readStored(persisted);
+        const next: StudioStoreState = { ...current, sessions: stored.sessions };
+        if (stored.live) {
+          next.sessionId = stored.live.id;
+          next.sessionName = stored.live.name;
+          next.sessionCreatedAt = stored.live.createdAt;
+          next.items = stored.live.items;
+          next.activeItemId = stored.live.activeItemId;
+        }
+        return next;
+      },
+    }
+  )
+);
