@@ -192,6 +192,7 @@ export function Stage({ className }: { className?: string }) {
       updateItem(itemId, {
         action: "upscale",
         status: "generating",
+        failure: undefined,
         step: 0,
         totalSteps: 0,
         thumbnailUrl: source.type === "image" ? source.url : source.thumbnailUrl || source.url,
@@ -216,7 +217,8 @@ export function Stage({ className }: { className?: string }) {
   );
 
   /** Regenerate: identical prompt and configuration under a randomized seed. An enlargement has no prompt
-   *  to render from (and a size no model renders at): it repeats the upscale of its source instead. */
+   *  to render from (and a size no model renders at): it repeats the upscale of its source instead. A repaint
+   *  redraws the same painted area of the same picture, which is all it was made from. */
   const handleRegenerate = useCallback(
     (item: StudioItem) => {
       if (item.action === "upscale") {
@@ -225,12 +227,35 @@ export function Stage({ className }: { className?: string }) {
         return;
       }
       const seed = randomSeed();
+      if (item.action === "inpaint") {
+        if (!item.inpaint) return;
+        updateItem(item.id, {
+          status: "generating",
+          step: 0,
+          totalSteps: steps,
+          thumbnailUrl: item.url || item.inpaint.baseUrl,
+          seed,
+          failure: undefined,
+          promptUsed: undefined,
+          notes: undefined,
+        });
+        runDispatch(item.id, {
+          prompt: item.prompt,
+          seed,
+          ...(item.width && item.height ? { resolution: `${item.width}x${item.height}` } : {}),
+          ...(item.modelId ? { modelId: item.modelId } : {}),
+          maskPng: item.inpaint.maskPng,
+          baseImageUrl: item.inpaint.baseUrl,
+        });
+        return;
+      }
       updateItem(item.id, {
         status: "generating",
         step: 0,
         totalSteps: steps,
         thumbnailUrl: item.url,
         seed,
+        failure: undefined,
         promptUsed: undefined, // what the last run wrote and said belongs to that run alone
         notes: undefined,
       });
@@ -382,6 +407,8 @@ export function Stage({ className }: { className?: string }) {
   const canUpscale = hasMedia && !atUpscaleLimit;
   // An enlargement is repeated from the shot it came from; without that shot there is nothing to repeat.
   const isUpscale = activeItem?.action === "upscale";
+  // A repaint can only be repeated from the picture and mask it was made from.
+  const isInpaint = activeItem?.action === "inpaint";
   const upscaleSource = useStudioStore((s) =>
     activeItem?.action === "upscale" ? s.items.find((i) => i.id === activeItem.parentId) : undefined
   );
@@ -392,13 +419,15 @@ export function Stage({ className }: { className?: string }) {
     ? null
     : activeItem.action === "upscale"
       ? "Upscaled"
-      : activeItem.type === "image"
-        ? "Still"
-        : activeItem.cameraMotion
-          ? CAMERA_MOTION_LABELS[
-              activeItem.cameraMotion as keyof typeof CAMERA_MOTION_LABELS
-            ]
-          : "Clip";
+      : activeItem.action === "inpaint"
+        ? "Repainted"
+        : activeItem.type === "image"
+          ? "Still"
+          : activeItem.cameraMotion
+            ? CAMERA_MOTION_LABELS[
+                activeItem.cameraMotion as keyof typeof CAMERA_MOTION_LABELS
+              ]
+            : "Clip";
   const notice = activeItem
     ? noticeLabel(!!activeItem.promptEnhancer, activeItem.promptUsed, activeItem.notes)
     : null;
@@ -457,11 +486,14 @@ export function Stage({ className }: { className?: string }) {
         <div className="stage-frame">
           <div className="failed">
             <AlertTriangle className="size-5 text-telemetry-crimson" />
-            <strong>{isUpscale ? "Upscale failed" : "Render failed"}</strong>
+            <strong>{isUpscale ? "Upscale failed" : isInpaint ? "Repaint failed" : "Render failed"}</strong>
             <p className="text-xs">
-              {isUpscale
-                ? "The engine could not enlarge this shot. It may already be as large as the upscaler goes. Regenerate repeats the upscale."
-                : "The engine rejected this shot. Adjust the prompt and regenerate."}
+              {activeItem.failure ??
+                (isUpscale
+                  ? "The engine could not enlarge this shot. It may already be as large as the upscaler goes. Regenerate repeats the upscale."
+                  : isInpaint
+                    ? "The engine could not redraw the painted area. Regenerate tries it again."
+                    : "The engine rejected this shot. Adjust the prompt and regenerate.")}
             </p>
           </div>
         </div>
@@ -574,13 +606,15 @@ export function Stage({ className }: { className?: string }) {
             <button
               type="button"
               onClick={() => handleRegenerate(activeItem)}
-              disabled={isUpscale && !upscaleSource?.url}
+              disabled={(isUpscale && !upscaleSource?.url) || (isInpaint && !activeItem.inpaint)}
               title={
                 isUpscale
                   ? upscaleSource?.url
                     ? "Repeat the upscale of the shot it came from"
                     : "The shot this was enlarged from is gone"
-                  : "Regenerate this shot with the current prompt"
+                  : isInpaint
+                    ? "Redraw the same painted area again with a new seed"
+                    : "Regenerate this shot with the current prompt"
               }
               className="act"
             >

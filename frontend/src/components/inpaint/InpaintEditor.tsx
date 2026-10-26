@@ -10,14 +10,18 @@
 // the picture, and a second finger landing drops the stroke the first one had begun (it was a gesture).
 //
 // "Apply" rasterises the same operations into an opaque grey PNG (white = repaint, black = keep, soft
-// where the brush was soft; lib/maskRaster.ts) and broadcasts INPAINT_APPLY_EVENT, so the shell
-// dispatches POST /api/v1/generate with the mask as spatial conditioning.
+// where the brush was soft; lib/maskRaster.ts) and broadcasts INPAINT_APPLY_EVENT with the picture, what
+// the painted area should show and the checkpoint that redraws it, so the shell dispatches
+// POST /api/v1/generate as a repaint: sized to the picture, drawn only inside the mask. Only a checkpoint
+// whose catalogue entry says it can repaint is used; when none is selected the footer says so and offers one.
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
 import { Blend, Brush, Check, Contrast, Eraser, Hand, Maximize, Minus, Plus, Redo2, Trash2, Undo2, X } from "lucide-react";
 import type { StudioItem } from "@/store/useStudioStore";
 import { useStudioStore } from "@/store/useStudioStore";
+import { chooseInpaintModel, useModelStore } from "@/store/useModelStore";
+import { USE_MOCK_TELEMETRY } from "@/lib/gateway";
 import { cn } from "@/lib/utils";
 import {
   commitOp,
@@ -83,15 +87,22 @@ export function requestInpaintEditor(
   );
 }
 
-/** Editor-to-shell apply channel: carries the packaged mask to /api/v1/generate. */
+/** Editor-to-shell apply channel: carries the packaged repaint to /api/v1/generate. */
 export const INPAINT_APPLY_EVENT = "zethus:inpaint-apply";
 
 export interface InpaintApplyDetail {
   itemId: string;
   /** PNG data URL of the mask: opaque grey, white = repaint, black = keep, soft where the brush was soft. */
   maskPng: string;
-  /** Base frame the mask was painted over (data URL or gateway-reachable URL). */
+  /** Base frame the mask was painted over (data URL, gateway-reachable URL, or the blob: URL of an import). */
   baseImageUrl: string | null;
+  /** What the painted area should show; empty = redo it from the shot's own prompt. */
+  prompt: string;
+  /** The checkpoint that redraws it (one whose catalogue entry says it can); null only on the dev simulator. */
+  modelId: string | null;
+  /** Pixel size of the base frame: a repaint comes back at exactly this size. */
+  width: number;
+  height: number;
 }
 
 interface EditorSession {
@@ -223,6 +234,21 @@ function MaskEditorPanel({
   const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null);
   const [grabbing, setGrabbing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [prompt, setPrompt] = useState("");
+
+  // The checkpoint that redraws the area: the one picked here, else the one selected in the Composer when it
+  // can, else the one that made this shot. Picking here leaves the Composer's selection alone (an active
+  // still keeps it on a video model for Animate). The dev simulator has no catalogue to ask.
+  const models = useModelStore((s) => s.models);
+  const selectedModelId = useModelStore((s) => s.selectedModelId);
+  const [pickedModelId, setPickedModelId] = useState<string | null>(null);
+  const choice = useMemo(
+    () =>
+      USE_MOCK_TELEMETRY ? null : chooseInpaintModel(models, [pickedModelId, selectedModelId, item.modelId]),
+    [models, pickedModelId, selectedModelId, item.modelId]
+  );
+  const blocker = choice?.blocker ?? null;
+  const alternative = choice?.alternative ?? null;
 
   // the stroke being drawn grows in place; `liveVersion` is what redraws it
   const liveRef = useRef<StrokeOp | null>(null);
@@ -468,10 +494,14 @@ function MaskEditorPanel({
 
   /**
    * Apply: rasterise the operations into the mask PNG and broadcast the apply event, so the shell
-   * dispatches POST /api/v1/generate with the mask as spatial conditioning.
+   * dispatches POST /api/v1/generate as a repaint of the painted area.
    */
   const apply = () => {
     if (!picture) return;
+    if (blocker) {
+      setNotice(blocker);
+      return;
+    }
     const canvas = rasterizeMask(history.ops, picture.width, picture.height, MASK_MAX_EDGE);
     const pixels = canvas?.getContext("2d")?.getImageData(0, 0, canvas.width, canvas.height).data;
     if (!canvas || !pixels) {
@@ -484,7 +514,15 @@ function MaskEditorPanel({
     }
     window.dispatchEvent(
       new CustomEvent<InpaintApplyDetail>(INPAINT_APPLY_EVENT, {
-        detail: { itemId: item.id, maskPng: canvas.toDataURL("image/png"), baseImageUrl },
+        detail: {
+          itemId: item.id,
+          maskPng: canvas.toDataURL("image/png"),
+          baseImageUrl,
+          prompt: prompt.trim(),
+          modelId: choice?.model?.model_id ?? null,
+          width: picture.width,
+          height: picture.height,
+        },
       })
     );
     onClose();
@@ -641,6 +679,50 @@ function MaskEditorPanel({
         </div>
 
         <div className="mask-tools">
+          <div className="mask-prompt">
+            <input
+              type="text"
+              value={prompt}
+              onChange={(event) => setPrompt(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  apply();
+                } else if (event.key === "Escape") {
+                  event.currentTarget.blur();
+                }
+              }}
+              placeholder={
+                item.prompt
+                  ? "What should the painted area show? Empty redoes it from the shot's prompt"
+                  : "What should the painted area show?"
+              }
+              aria-label="What the painted area should show"
+              autoComplete="off"
+              spellCheck
+            />
+          </div>
+          {blocker ? (
+            <p className="mask-model blocked" role="status">
+              <span>{blocker}</span>
+              {alternative && (
+                <button
+                  type="button"
+                  className="tool"
+                  onClick={() => setPickedModelId(alternative.model_id)}
+                  title={`Redraw this area with ${alternative.model_id} instead`}
+                >
+                  Use {alternative.model_id}
+                </button>
+              )}
+            </p>
+          ) : (
+            choice?.model && (
+              <p className="mask-model" title="Describe the light and colour around the area for a closer match. Soft brush edges blend the new picture in.">
+                Redrawn with <b>{choice.model.model_id}</b>. Only the painted area changes.
+              </p>
+            )
+          )}
           <div className="mask-group" role="toolbar" aria-label="Brush tools">
             <ToolButton title="Brush (B), right-click erases" on={brushActive} onClick={() => setTool("brush")}>
               <Brush size={16} />
@@ -709,18 +791,19 @@ function MaskEditorPanel({
             </ToolButton>
           </div>
 
-          <span className="mask-spacer" />
-          <button type="button" className="tool" onClick={onClose}>Cancel</button>
-          <button
-            type="button"
-            className="mask-apply"
-            onClick={apply}
-            disabled={!picture || !painted}
-            title="Attach the mask and regenerate the painted area (Ctrl+Enter)"
-          >
-            <Check size={15} />
-            Apply
-          </button>
+          <div className="mask-actions">
+            <button type="button" className="tool" onClick={onClose}>Cancel</button>
+            <button
+              type="button"
+              className="mask-apply"
+              onClick={apply}
+              disabled={!picture || !painted || !!blocker}
+              title={blocker ?? "Redraw the painted area (Ctrl+Enter)"}
+            >
+              <Check size={15} />
+              Apply
+            </button>
+          </div>
         </div>
       </div>
     </div>,

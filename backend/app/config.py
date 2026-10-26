@@ -78,6 +78,18 @@ MEMORY_PROFILE = 4
 FAST_UPSCALE_MAX_SCALE = 4.0
 PICTURE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")      # files fast4x treats as a still rather than a clip
 
+# --- Inpaint (POST /api/v1/generate carrying mask_png + base_image_url; backend/app/inpaint.py) -----------
+# A masked repaint is sized to the picture it repaints: the picture's own proportions, on the pipeline's size
+# grid, never above this many pixels (the 1.5K tier of the Composer; the picture goes into the model as a
+# second set of tokens, so the working size stays at the tier a plain still of that cost is rendered at).
+INPAINT_MAX_PIXELS = 1536 * 1536
+INPAINT_MIN_SIDE = 256
+# The result goes back at the picture's own size, so the pixels outside the mask are the picture's own pixels.
+# A picture beyond these limits is refused (its pixel count) or brought down to the longest edge (the same
+# 8192 the fast upscaler stops at), rather than decoded without bound.
+INPAINT_MAX_BASE_PIXELS = 100_000_000
+INPAINT_MAX_OUTPUT_EDGE = 8192
+
 # --- IPC / process guarding (PRD 5.2 / 5.3) -------------------------------------------------------
 HARDWARE_LOCK_NAME = os.environ.get("ZETHUS_HWLOCK_NAME", "ZethusHardwareLock")
 CANCEL_FLAG_SUFFIX = ".cancel"          # cancel flag file appended to a job's event dir

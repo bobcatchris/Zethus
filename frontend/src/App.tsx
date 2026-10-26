@@ -14,6 +14,7 @@ import {
   getActiveJobLink,
   USE_MOCK_TELEMETRY,
 } from "@/lib/gateway";
+import { closestAspectPreset } from "@/components/stage/ingest";
 import { isFurtherAlong } from "@/lib/develop";
 import { useModelStore } from "@/store/useModelStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
@@ -120,8 +121,8 @@ export default function App() {
         step: item.totalSteps ?? item.step,
         ...(mediaUrl !== null ? { url: mediaUrl } : {}),
         ...(jobOutcome.image ? { type: "image" } : {}),
-        // an upscale reports the size it really made (the gateway holds it to its limit)
-        ...(jobOutcome.upscaledSize ?? {}),
+        // an upscale reports the size it really made (the gateway holds it to its limit), a repaint the size of its picture
+        ...(jobOutcome.resultSize ?? {}),
         // set outright, so a render that wrote no prompt never keeps the previous run's
         promptUsed: jobOutcome.features?.promptUsed ?? undefined,
         notes:
@@ -133,36 +134,44 @@ export default function App() {
     if (linkedItemId !== null) clearActiveJobLink();
   }, [jobOutcome]);
 
-  // Apply Inpaint: the mask editor packages its PNG mask; append a masked
-  // regeneration branch conditioned on the painted frame and dispatch it.
+  // Apply Inpaint: the mask editor packages its mask, the picture it was painted over and what the painted
+  // area should show. The repaint is a new still branching off the shot, drawn by a checkpoint that can
+  // repaint and answered at the picture's own size; Regenerate repeats it from the same mask.
   useEffect(() => {
     const onInpaintApply = (e: Event) => {
       const detail = (e as CustomEvent<InpaintApplyDetail>).detail;
-      if (!detail) return;
+      if (!detail || !detail.baseImageUrl) return;
       const store = useStudioStore.getState();
       const source = store.items.find((i) => i.id === detail.itemId);
       if (!source) return;
       const settings = useSettingsStore.getState();
+      const prompt = detail.prompt || source.prompt;
       const item: StudioItem = {
         id: newStudioItemId(),
-        type: "video",
+        type: "image",
         url: "",
-        thumbnailUrl: source.url,
-        prompt: source.prompt,
+        thumbnailUrl: detail.baseImageUrl,
+        prompt,
         negativePrompt: settings.negativePrompt,
         seed: randomSeed(),
-        aspectRatio: source.aspectRatio,
+        aspectRatio: closestAspectPreset(detail.width, detail.height),
+        width: detail.width,
+        height: detail.height,
+        ...(detail.modelId ? { modelId: detail.modelId } : {}),
         parentId: source.id,
+        action: "inpaint",
+        inpaint: { baseUrl: detail.baseImageUrl, maskPng: detail.maskPng },
         status: "generating",
         step: 0,
         totalSteps: settings.steps,
       };
       store.addItem(item);
       void dispatchGenerate({
-        prompt: item.prompt,
-        aspectRatio: item.aspectRatio,
+        prompt,
+        resolution: `${detail.width}x${detail.height}`,
         seed: item.seed,
         itemId: item.id,
+        ...(detail.modelId ? { modelId: detail.modelId } : {}),
         maskPng: detail.maskPng,
         baseImageUrl: detail.baseImageUrl,
       }).then((ok) => {

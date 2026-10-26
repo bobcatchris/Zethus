@@ -15,6 +15,7 @@ import { ASPECT_RATIO_PRESETS } from "@/types/canvas";
 import { ratioOfLabel, videoShape } from "@/lib/imageShape";
 import { useModelStore } from "@/store/useModelStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
+import { useStudioStore } from "@/store/useStudioStore";
 
 /** Dev-only telemetry simulator flag (mirrors the shell's USE_MOCK). */
 export const USE_MOCK_TELEMETRY =
@@ -82,9 +83,13 @@ export interface GenerateCall {
   rgba?: boolean;
   /** Start-frame conditioning (animate / upscale): data URL, path, or http(s). */
   imageStartUrl?: string | null;
-  /** PNG data-URL inpaint mask (spatial conditioning). */
+  /** PNG data-URL inpaint mask: white = redraw, black = keep, soft where the brush was soft. */
   maskPng?: string;
-  /** Base frame the mask conditions (data URL or gateway-reachable URL). */
+  /**
+   * The picture the mask was painted over (data URL, gateway URL, or a blob: URL of an imported still).
+   * With a mask it makes the job a repaint: sized to this picture, drawn only inside the mask, and answered
+   * at the picture's own size; `resolution` and `aspectRatio` do not apply.
+   */
   baseImageUrl?: string | null;
 }
 
@@ -139,10 +144,13 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
     ...(call.promptEnhancer ? { prompt_enhancer: "T" } : {}),
     ...(call.rgba ? { rgba: true } : {}),
     ...(call.maskPng ? { mask_png: call.maskPng } : {}),
-    ...(isSendableImageUrl(call.baseImageUrl)
-      ? { base_image_url: call.baseImageUrl }
-      : {}),
   };
+
+  if (call.baseImageUrl) {
+    // an imported still lives in a blob: URL the gateway cannot fetch, so it travels as the picture itself
+    const base = await toSendableImage(call.baseImageUrl);
+    if (isSendableImageUrl(base)) body.base_image_url = base;
+  }
 
   if (call.imageStartUrl) {
     const sendable = await toSendableImage(call.imageStartUrl);
@@ -155,7 +163,21 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
   return postJob("/api/v1/generate", body, call.itemId);
 }
 
-/** POST one job and link the accepted job id to its session item. False = refused or unreachable. */
+/** The gateway's own words for a request it refused (FastAPI puts them in `detail`); null when it gave none. */
+async function refusalText(res: Response): Promise<string | null> {
+  try {
+    const body = (await res.json()) as { detail?: unknown };
+    const detail = typeof body.detail === "string" ? body.detail.trim() : "";
+    return detail.length > 0 ? detail : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * POST one job and link the accepted job id to its session item. False = refused or unreachable; a refusal
+ * leaves the gateway's reason on the item (`failure`) for the Stage to show.
+ */
 async function postJob(
   path: string,
   body: Record<string, unknown>,
@@ -167,7 +189,12 @@ async function postJob(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-    if (!res.ok) return false; // 409 single-job lock, 503 worker down, ...
+    if (!res.ok) {
+      // 409 single-job lock, 422 / 501 a request it will not run, 503 worker down, ...
+      const detail = await refusalText(res);
+      if (itemId && detail) useStudioStore.getState().updateItem(itemId, { failure: detail });
+      return false;
+    }
     const data = (await res.json().catch(() => ({}))) as { job_id?: unknown };
     if (itemId && typeof data.job_id === "string" && data.job_id.length > 0) {
       activeJob = { jobId: data.job_id, itemId };

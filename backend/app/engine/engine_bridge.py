@@ -41,11 +41,12 @@ import time
 import types
 from pathlib import Path
 
-from .. import config
+from .. import config, inpaint
 
 __all__ = [
     "GenerationCancelled", "set_environment_defaults", "prepare_environment",
-    "resolve_family", "family_catalog", "describe_model", "clip_spec", "snap_frames", "feature_outcome",
+    "resolve_family", "family_catalog", "family_features", "describe_model", "clip_spec", "snap_frames",
+    "feature_outcome",
     "ROLE_CHECKPOINT", "ROLE_RAW",
     "PipelineCache", "generate", "upscale",
 ]
@@ -389,8 +390,9 @@ FAMILY_SPECS: dict[str, dict] = {
             "text_encoder": "Qwen3-VL-4B-Instruct/Qwen3-VL-4B-Instruct_quanto_bf16_int8.safetensors",
         },
         "gen_defaults": {"guide_scale": 1.0},
-        # Prompt+ would reuse the model's own Qwen3-VL encoder as the rewriter; not wired yet.
-        "features": {"prompt_enhancer": "pending"},
+        # Prompt+ would reuse the model's own Qwen3-VL encoder as the rewriter; not wired yet. The
+        # pipeline can repaint under a mask, but there is no weights file here to run it on (Z-027).
+        "features": {"prompt_enhancer": "pending", "inpaint": "pending"},
     },
     # Qwen Image 2.1: one 7B transformer in two checkpoints (the 8-step distilled one and the 40-step base),
     # a shared Qwen3-VL-8B text encoder and a 64-channel VAE that can decode an alpha channel.
@@ -407,7 +409,7 @@ FAMILY_SPECS: dict[str, dict] = {
             "text_encoder": QWEN21_ENCODER,
         },
         "gen_defaults": {"solver": "qwen21_turbo", "guide_scale": 1.0},
-        "features": {"prompt_enhancer": "ready", "rgba": "ready"},
+        "features": {"prompt_enhancer": "ready", "rgba": "ready", "inpaint": "ready"},
     },
     "qwen21_base": {
         "label": "Qwen Image 2.1 7B (int8 ConvRot, 40 steps)",
@@ -422,7 +424,7 @@ FAMILY_SPECS: dict[str, dict] = {
             "text_encoder": QWEN21_ENCODER,
         },
         "gen_defaults": {"solver": "default", "guide_scale": 4.0},
-        "features": {"prompt_enhancer": "ready", "rgba": "ready"},
+        "features": {"prompt_enhancer": "ready", "rgba": "ready", "inpaint": "ready"},
     },
 }
 
@@ -431,14 +433,21 @@ FAMILY_SPECS: dict[str, dict] = {
 #   "ready"   the gateway can run it now
 #   "pending" the model supports it but the engine integration is not wired yet (control shown disabled)
 #   "none"    the model has no such feature (control hidden)
-_FEATURES_NONE = {"prompt_enhancer": "none", "rgba": "none"}
+# "inpaint" is a masked repaint of a picture (mask_png + base_image_url, see app/inpaint.py): "ready" means
+# generate() has a masked call for the family, and the gateway refuses a mask for any family without it.
+_FEATURES_NONE = {"prompt_enhancer": "none", "rgba": "none", "inpaint": "none"}
 
 # Checkpoint folders (first path segment under ckpts/) holding image models that have no runnable
 # family yet. They still classify as image models so the Composer offers the still-image controls.
 FOLDER_HINTS = {
     "qwen_2_1": {"kind": "image", "label": "Qwen Image 2.1",
-                 "features": {"prompt_enhancer": "pending", "rgba": "pending"}},
+                 "features": {"prompt_enhancer": "pending", "rgba": "pending", "inpaint": "pending"}},
 }
+
+
+def family_features(family: str) -> dict:
+    """Composer capability map of a family: every feature of ``_FEATURES_NONE`` with its state."""
+    return {**_FEATURES_NONE, **FAMILY_SPECS[family].get("features", {})}
 
 
 def resolve_family(model_id: str) -> str | None:
@@ -488,7 +497,7 @@ def describe_model(model_id: str, folder: str) -> dict:
         main = runnable and model_id.lower() == _main_checkpoint(key)
         return {"kind": spec["kind"], "engine_family": key, "runnable": runnable,
                 "role": ROLE_CHECKPOINT if main else ROLE_RAW,
-                "features": {**_FEATURES_NONE, **spec.get("features", {})}, "clip": clip_spec(key)}
+                "features": family_features(key), "clip": clip_spec(key)}
     hint = FOLDER_HINTS.get(folder)
     if hint is not None:
         return {"kind": hint["kind"], "engine_family": None, "runnable": False, "role": ROLE_RAW,
@@ -507,11 +516,13 @@ def feature_outcome(family: str, job: dict, gen: dict | None = None) -> dict:
     gen = gen or {}
     notes = list(gen.get("notes") or [])
     prompt_done, rgba_done = bool(gen.get("prompt_enhancer_applied")), bool(gen.get("rgba_applied"))
+    inpaint_done = bool(gen.get("inpaint_applied"))        # a repaint says for itself why Prompt+ and RGBA stayed off
     if job.get("prompt_enhancer") and not prompt_done and not notes:
         notes.append(f"Prompt+ ({job['prompt_enhancer']}) is not available for {family} yet; the original prompt was used")
-    if job.get("rgba") and not rgba_done:
+    if job.get("rgba") and not rgba_done and not inpaint_done:
         notes.append(f"RGBA is not available for {family} yet; the output is opaque")
-    outcome = {"prompt_enhancer_applied": prompt_done, "rgba_applied": rgba_done, "notes": notes}
+    outcome = {"prompt_enhancer_applied": prompt_done, "rgba_applied": rgba_done, "inpaint_applied": inpaint_done,
+               "notes": notes}
     if prompt_done:
         outcome.update(prompt_used=gen.get("prompt_used"), prompt_enhancer_seconds=gen.get("prompt_enhancer_seconds"))
     return outcome
@@ -1171,6 +1182,15 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
         import random
         seed = random.randint(0, 2 ** 31 - 1)
     image = _load_image_bytes(job.get("image_b64"), job.get("image_path"))
+    # A masked repaint (the mask editor's Apply) is sized to the picture it repaints, not to the request's resolution.
+    # The gateway has already refused a mask for a family that cannot repaint; this refuses it again for any
+    # other caller, since a family that ignored the mask would hand back a picture that has nothing to do with it.
+    repaint = None
+    if job.get("mask_png") or job.get("base_image_url"):
+        if family_features(handle["family"])["inpaint"] != "ready":
+            raise ValueError(f"{spec['label']} cannot inpaint")
+        repaint = inpaint.plan(job.get("base_image_url") or "", job.get("mask_png") or "", spec["size_snap"])
+        width, height = repaint.work
 
     # The pipelines report through one callback contract:
     #   callback(step_idx, latent, force_refresh, read_state, override_num_inference_steps, pass_no,
@@ -1229,13 +1249,16 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
                 state["last_preview"] = now
 
     family = handle["family"]
-    rgba = bool(job.get("rgba")) and family.startswith("qwen21")
+    # A repaint takes the prompt as written, and its picture is opaque: a rewritten prompt would describe a whole
+    # scene for what is one region, and the alpha channel has nothing to do with a picture that is pasted back.
+    rgba = bool(job.get("rgba")) and family.startswith("qwen21") and repaint is None
     # Prompt+ runs first, under the CPU default device, with its own short-lived memory profile. When a
     # transparent picture is wanted the rewriter is asked for it in the trained words and told to describe
     # the subject alone (cutout=True); left to its own devices it paints a whole scene around the subject and
     # the image model draws that scene opaque. The trained lines go around the rewrite again at the end.
-    stage = _prompt_plus_stage(family, job, rgba_prompt(prompt) if rgba else prompt, seed, cancel_flag, emit,
-                               vram_sample, cutout=rgba)
+    stage = _prompt_plus_stage(family, {**job, "prompt_enhancer": ""} if repaint is not None else job,
+                               rgba_prompt(prompt) if rgba else prompt, seed, cancel_flag, emit, vram_sample,
+                               cutout=rgba)
     prompt = stage["prompt"]
     previous_device = torch.get_default_device()
     torch.set_default_device("cuda")            # the reference pipelines run under a CUDA default
@@ -1315,22 +1338,41 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
                     "width": width, "height": height}
         if family in ("qwen21_turbo", "qwen21_base"):
             guide = float(job.get("cfg") or 0.0) or defaults["guide_scale"]
+            masked = {}
+            if repaint is not None:
+                # The pipeline's own masked denoising: every step the cells outside the mask are put back to the
+                # picture's latents at that step's noise level, so only the repainted cells are drawn. Strength 1
+                # starts them from pure noise. The picture it is shown has the area to replace painted red, which
+                # is how the model is told which part the prompt is about (see app/inpaint.py).
+                masked = {"input_frames": torch.from_numpy(repaint.guide).permute(2, 0, 1).unsqueeze(1),
+                          "input_masks": torch.from_numpy(repaint.cells).unsqueeze(0).unsqueeze(0),
+                          "denoising_strength": 1.0, "masking_strength": 1.0, "model_mode": 0}
             result = pipeline.generate(
                 input_prompt=rgba_prompt(prompt) if rgba else prompt, n_prompt=negative or None,
                 seed=seed, sampling_steps=steps, sample_solver=defaults["solver"],
                 width=width, height=height, guide_scale=guide, batch_size=1, callback=callback,
                 set_progress_status=lambda _title: None,
-                custom_settings={"qwen21_kv_cache": "Disabled", "rgba": "Enabled" if rgba else "Disabled"})
+                custom_settings={"qwen21_kv_cache": "Disabled", "rgba": "Enabled" if rgba else "Disabled"},
+                **masked)
             if result is None:
                 raise GenerationCancelled()
             frames = image_planes_to_frames(result)
             notes = list(stage["notes"])
+            if repaint is not None:
+                frames = [inpaint.paste_back(repaint, frames[0])]
+                width, height = repaint.size
+                if job.get("prompt_enhancer"):
+                    notes.append("Prompt+ does not apply to an inpaint; the prompt was used as written")
+                if job.get("rgba"):
+                    notes.append("RGBA does not apply to an inpaint; the picture is opaque")
+                notes.append(inpaint.describe(repaint))
             if rgba and not any(has_transparency(frame) for frame in frames):
                 notes.append("RGBA: the picture came out with no transparent area; describe the subject on its own, "
                              "without a setting, to get a cut-out")
             return {"frames": frames, "fps": 0.0, "audio": None,
                     "audio_sample_rate": None, "family": family, "seed": seed,
                     "width": width, "height": height, "rgba_applied": rgba,
+                    "inpaint_applied": repaint is not None,
                     "prompt_enhancer_applied": stage["applied"],
                     "prompt_used": prompt if stage["applied"] else None,
                     "prompt_enhancer_seconds": stage["seconds"], "notes": notes}

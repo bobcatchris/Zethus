@@ -143,8 +143,11 @@ class GenerateRequest(BaseModel):
     format: str = Field("h264", description="h264 (MP4, default) or prores (ProRes 422 .mov)")
     image_b64: str | None = Field(None, description="optional base64 PNG/JPEG start frame (i2v families)")
     image_path: str | None = Field(None, description="optional start-frame path or /outputs/... URL")
-    mask_png: str | None = Field(None, description="optional PNG data-URL inpaint mask (spatial conditioning)")
-    base_image_url: str | None = Field(None, description="optional base frame the mask conditions (data URL or /outputs/... URL)")
+    mask_png: str | None = Field(None, description="inpaint: PNG data URL, white = repaint, black = keep (needs "
+                                                   "base_image_url; only checkpoints whose catalogue features say "
+                                                   "inpaint=ready take it, any other is refused with 422/501)")
+    base_image_url: str | None = Field(None, description="inpaint: the picture the mask covers (data URL or /outputs/... "
+                                                         "URL). The job is sized to this picture; `resolution` is ignored")
     prompt_enhancer: Literal["", "T"] = Field("", description="Prompt+ (image models): '' = off, 'T' = rewrite the text prompt before rendering")
     rgba: bool = Field(False, description="image models: keep the generated alpha channel (transparent-background PNG)")
 
@@ -362,9 +365,39 @@ async def list_families():
             "engine_available": config.REFERENCE_ENGINE_ROOT.is_dir()}
 
 
+def check_inpaint(req: GenerateRequest, entry: dict | None) -> None:
+    """Refuse a masked repaint that cannot run, before a worker or a job exists. A request without a mask
+    passes untouched.
+
+    The mask and the picture it covers travel together; the checkpoint has to be one whose features say it
+    can repaint (a family without a masked call would otherwise render something unrelated to the mask);
+    and both pictures have to decode and match. 422 says the request is wrong for this checkpoint, 501 that
+    the checkpoint will be able to once its masked call is wired."""
+    if not (req.mask_png or req.base_image_url):
+        return
+    if not (req.mask_png and req.base_image_url):
+        raise HTTPException(status_code=422, detail="an inpaint needs the mask and the picture it covers "
+                                                    "(mask_png and base_image_url)")
+    state_of = (entry or {}).get("features", {}).get("inpaint", "none")
+    if state_of != "ready":
+        able = [m["model_id"] for m in _discover_models()
+                if m["role"] == "checkpoint" and m["runnable"] and m["features"].get("inpaint") == "ready"]
+        pick = f"; pick one of: {', '.join(able)}" if able else ""
+        if state_of == "pending":
+            raise HTTPException(status_code=501, detail=f"{req.model_id}: inpaint is not wired for this checkpoint yet{pick}")
+        raise HTTPException(status_code=422, detail=f"{req.model_id} cannot inpaint{pick}")
+    from . import inpaint
+    try:
+        inpaint.check(req.base_image_url, req.mask_png)
+    except inpaint.InpaintError as exc:
+        raise HTTPException(status_code=422, detail=f"inpaint: {exc}") from None
+
+
 @app.post("/api/v1/generate")
 async def generate(req: GenerateRequest):
-    _runnable_entry(req.model_id)
+    entry = _runnable_entry(req.model_id)
+    if req.mask_png or req.base_image_url:
+        await asyncio.to_thread(check_inpaint, req, entry)          # decodes two pictures: keep it off the event loop
     if not await state.ensure_worker():
         raise HTTPException(status_code=503, detail="engine worker unavailable")
     if state.active_job_id is not None:

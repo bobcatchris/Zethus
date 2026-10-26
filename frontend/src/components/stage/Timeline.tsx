@@ -86,9 +86,11 @@ function TimelineFrame({
   const motionLabel =
     item.action === "upscale"
       ? "Upscaled"
-      : item.cameraMotion
-        ? CAMERA_MOTION_LABELS[item.cameraMotion as keyof typeof CAMERA_MOTION_LABELS]
-        : null;
+      : item.action === "inpaint"
+        ? "Repainted"
+        : item.cameraMotion
+          ? CAMERA_MOTION_LABELS[item.cameraMotion as keyof typeof CAMERA_MOTION_LABELS]
+          : null;
   const progressPct =
     generating && (item.totalSteps ?? totalSteps) > 0
       ? Math.min(100, ((item.step ?? 0) / (item.totalSteps ?? totalSteps)) * 100)

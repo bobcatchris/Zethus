@@ -87,6 +87,51 @@ export function isCheckpoint(model: ModelInfo | null | undefined): boolean {
   return model?.role !== "raw";
 }
 
+/** A checkpoint a masked repaint can run on: one the engine renders with and whose inpaint path is wired. */
+export function canInpaint(model: ModelInfo | null | undefined): boolean {
+  return !!model && isCheckpoint(model) && isRunnable(model) && featureOfModel(model, "inpaint") === "ready";
+}
+
+/** Which checkpoint a repaint runs on, or why there is none. */
+export interface InpaintChoice {
+  /** The first candidate that can repaint; null when none of them can. */
+  model: ModelInfo | null;
+  /** In plain words, why `model` is null (null while one is picked). */
+  blocker: string | null;
+  /** Another installed checkpoint that can repaint, offered when the candidates cannot. */
+  alternative: ModelInfo | null;
+}
+
+/**
+ * The checkpoint a repaint runs on: the first of `candidates` (model ids, best first) that can repaint.
+ * Without one it says why, naming the first candidate the catalogue knows, and offers any installed
+ * checkpoint that can. The gateway refuses the same requests (422 / 501); this keeps the editor from sending one.
+ */
+export function chooseInpaintModel(
+  models: readonly ModelInfo[],
+  candidates: ReadonlyArray<string | null | undefined>
+): InpaintChoice {
+  if (models.length === 0) {
+    return { model: null, alternative: null, blocker: "The model list has not loaded yet." };
+  }
+  for (const id of candidates) {
+    const hit = models.find((m) => m.model_id === id);
+    if (hit && canInpaint(hit)) return { model: hit, blocker: null, alternative: null };
+  }
+  const alternative = models.find(canInpaint) ?? null;
+  const subject = candidates.map((id) => models.find((m) => m.model_id === id)).find((m) => m !== undefined);
+  const cannot = !subject
+    ? "No model is selected"
+    : featureOfModel(subject, "inpaint") === "pending"
+      ? `${subject.model_id} cannot repaint yet`
+      : `${subject.model_id} cannot repaint a picture`;
+  return {
+    model: null,
+    alternative,
+    blocker: alternative ? `${cannot}.` : `${cannot}, and no installed model can.`,
+  };
+}
+
 /** Does a filter text match one catalogue entry (id, file, folder, tier or path)? */
 function matchesQuery(model: ModelInfo, query: string): boolean {
   const q = query.trim().toLowerCase();

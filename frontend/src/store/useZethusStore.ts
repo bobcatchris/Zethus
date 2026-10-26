@@ -49,10 +49,13 @@ export interface JobOutcome {
   imageUrl: string | null;
   /** True when the job finalized to a PNG still instead of a clip. */
   image: boolean;
-  /** What the job did with Prompt+ and RGBA (stills); null when it reported nothing. */
+  /** What the job did with Prompt+, RGBA and a masked repaint (stills); null when it reported nothing. */
   features: JobFeatures | null;
-  /** Pixel size of an upscale result (the gateway holds it to its limit, so the shell asks it); null for other jobs. */
-  upscaledSize: { width: number; height: number } | null;
+  /**
+   * Pixel size of a result whose size the request did not name, as the job reports it: an upscale (the
+   * gateway holds it to its limit) and a repaint (it keeps the painted picture's own size). Null for other jobs.
+   */
+  resultSize: { width: number; height: number } | null;
   error: string | null;
   version: number;
 }
@@ -306,10 +309,13 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
         : null;
     const codecRaw = raw.codec ?? result.codec;
     const codec = typeof codecRaw === "string" ? codecRaw : "";
+    const features = parseJobFeatures(raw.features ?? result.features);
     const width = Number(result.width);
     const height = Number(result.height);
-    const upscaledSize =
-      result.mode === "fast4x" && width > 0 && height > 0 ? { width, height } : null;
+    const resultSize =
+      (result.mode === "fast4x" || features?.inpaintApplied === true) && width > 0 && height > 0
+        ? { width, height }
+        : null;
     set((state) => ({
       jobOutcome: {
         jobId: typeof raw.job_id === "string" ? raw.job_id : "",
@@ -317,8 +323,8 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
         videoUrl,
         imageUrl,
         image: codec === "png" || (videoUrl === null && imageUrl !== null),
-        features: parseJobFeatures(raw.features ?? result.features),
-        upscaledSize,
+        features,
+        resultSize,
         error: typeof raw.error === "string" ? raw.error : null,
         version: (state.jobOutcome?.version ?? 0) + 1,
       },

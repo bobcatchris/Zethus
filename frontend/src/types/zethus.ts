@@ -84,8 +84,11 @@ export interface ClipSpec {
 /** What a file in the weight store is to the engine (see `ModelInfo.role`). */
 export type ModelRole = "checkpoint" | "raw";
 
-/** Optional Composer features a checkpoint can carry. */
-export type ModelFeature = "prompt_enhancer" | "rgba";
+/**
+ * Optional features a checkpoint can carry: Prompt+ and RGBA are Composer chips; `inpaint` is whether the mask
+ * editor's Apply can repaint the painted area on it (the Studio asks before it offers the action).
+ */
+export type ModelFeature = "prompt_enhancer" | "rgba" | "inpaint";
 export type FeatureState = "ready" | "pending" | "none";
 
 /** Envelope of GET /api/v1/models. */

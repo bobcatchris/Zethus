@@ -7,7 +7,10 @@ It stands in for the gateway on port 31100 (where the Vite dev server proxies):
                            one synthetic image checkpoint (demo_image_ready, Prompt+ and RGBA "ready")
                            so the enabled paths can be tried (--no-demo hides it)
 * POST /api/v1/generate    validated with the gateway's own GenerateRequest and its 501 refusal for
-                           checkpoints without a pipeline; answers {"job_id", "status": "queued"}
+                           checkpoints without a pipeline; answers {"job_id", "status": "queued"}.
+                           A repaint (mask_png + base_image_url) goes through the gateway's own check_inpaint
+                           (422 / 501 refusals) and is answered with the picture at its own size, the painted
+                           area filled by a flat teal patch put back through the real compositing (app.inpaint)
 * WS   /ws/live            scripted job: job_started -> loading layers (24, status "loading") -> latent
                            frames (binary, the real 8-byte header + WebP, 10 fps, blocky and noisy early,
                            clean late; --no-latents withholds them, --load-ms delays the start)
@@ -53,6 +56,7 @@ from fastapi.responses import FileResponse            # noqa: E402
 from PIL import Image, ImageDraw, ImageFont           # noqa: E402
 
 from app import config                                # noqa: E402
+from app import inpaint                               # noqa: E402  the real repaint planning and compositing (torch-free)
 from app import main as gateway                       # noqa: E402  real request model + catalogue
 from app.engine import exporter                       # noqa: E402  clip probing/decoding (torch-free)
 from app.engine.preview import frame_packet           # noqa: E402  the real 8-byte-header framing
@@ -85,7 +89,7 @@ DEMO_MODELS = [{
     "model_id": "demo_image_ready", "file": "demo_image_ready.safetensors",
     "relative_path": "demo_img/demo_image_ready.safetensors", "family": "demo_img",
     "quant": "int8_convrot", "size_gb": 1.0, "kind": "image", "engine_family": "demo", "runnable": True,
-    "role": "checkpoint", "features": {"prompt_enhancer": "ready", "rgba": "ready"},
+    "role": "checkpoint", "features": {"prompt_enhancer": "ready", "rgba": "ready", "inpaint": "ready"},
 }]
 
 
@@ -184,7 +188,26 @@ def prompt_plus_wrote(prompt: str) -> str:
             "foreground, gentle depth of field and a muted palette of warm amber and cool slate tones.")
 
 
+def fabricate_repaint(job_id: str, req) -> dict:
+    """A repaint the way the engine answers one: the picture's own size, only the painted area redrawn (here a
+    flat teal patch carrying the prompt), put back through the real compositing, so the rest stays byte-identical."""
+    plan = inpaint.plan(req.base_image_url, req.mask_png, 32)
+    work_w, work_h = plan.work
+    drawn = Image.new("RGB", (work_w, work_h), (40, 170, 160))        # teal: stands out from the pictures it repaints
+    ImageDraw.Draw(drawn).text((work_w // 2, work_h // 2), f"REPAINT: {req.prompt[:40]}", fill=(255, 255, 255),
+                               anchor="mm", font=ImageFont.load_default(size=max(14, min(work_w, work_h) // 22)))
+    frame = inpaint.paste_back(plan, np.asarray(drawn))
+    name = f"{job_id}.png"
+    Image.fromarray(frame).save(OUT_DIR / name, "PNG")
+    width, height = plan.size
+    return {"image_url": f"/outputs/stub/{name}", "codec": "png", "frames": 1, "width": width, "height": height,
+            "features": {"prompt_enhancer_applied": False, "rgba_applied": False, "inpaint_applied": True,
+                         "notes": [inpaint.describe(plan)]}}
+
+
 def fabricate(job_id: str, kind: str | None, req) -> dict:
+    if kind == "image" and req.mask_png and req.base_image_url:
+        return fabricate_repaint(job_id, req)
     width, height = parse_resolution(req.resolution)
     if kind == "image":
         name = fabricate_image(job_id, width, height, req.prompt, req.rgba)
@@ -261,10 +284,27 @@ async def list_models():
     return {"models": catalogue(), "ckpts_dir": str(config.CKPTS_DIR)}
 
 
+STUB_MARKER = "/outputs/stub/"
+
+
+def stub_picture(ref: str) -> str:
+    """The stub serves what it fabricated from Temp/stub_outputs at /outputs/stub/, while the real gateway only
+    reads /outputs/ from its own outputs folder: hand the real checks such a picture as the picture itself."""
+    path = ref.split("?", 1)[0]
+    if STUB_MARKER in path and (path.startswith("/") or path.lower().startswith("http")):
+        file = (OUT_DIR / path.split(STUB_MARKER, 1)[1]).resolve()
+        if file.parent == OUT_DIR.resolve() and file.is_file():
+            return "data:image/png;base64," + base64.b64encode(file.read_bytes()).decode()
+    return ref
+
+
 @app.post("/api/v1/generate")
 async def generate(req: gateway.GenerateRequest):
     demo = next((m for m in DEMO_MODELS if settings["demo"] and m["model_id"] == req.model_id), None)
     entry = demo or gateway._runnable_entry(req.model_id)      # the gateway's own 501 refusal
+    if req.mask_png or req.base_image_url:
+        req.base_image_url = stub_picture(req.base_image_url or "") or None
+        await asyncio.to_thread(gateway.check_inpaint, req, entry)     # the gateway's own 422 / 501 refusals
     if active["job"] is not None:
         raise HTTPException(status_code=409, detail=f"a job is already running ({active['job']})")
     job_id = "stub_" + uuid.uuid4().hex[:8]

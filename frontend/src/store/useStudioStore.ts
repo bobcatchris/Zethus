@@ -44,8 +44,15 @@ export interface StudioItem {
   /** Item this one was branched from (animate / inpaint / continue / upscale). */
   parentId?: string;
   /** Set on an enlargement of `parentId`: its size is the enlarged picture's (never a shape to render at),
-   *  and Regenerate repeats the enlargement instead of rendering from the prompt. */
-  action?: "upscale";
+   *  and Regenerate repeats the enlargement instead of rendering from the prompt. Set to "inpaint" on a
+   *  repaint of `parentId`'s picture (see `inpaint`): its size is that picture's, and Regenerate redraws the
+   *  same painted area again under a new seed. */
+  action?: "upscale" | "inpaint";
+  /** What a repaint was made from: the picture that was painted over and the mask painted on it
+   *  (a PNG data URL, white = redraw). Kept so Regenerate can repeat the repaint. */
+  inpaint?: { baseUrl: string; maskPng: string };
+  /** In the gateway's own words, why it refused to start this item's job (unset when it did not refuse). */
+  failure?: string;
   status: "idle" | "generating" | "completed" | "error";
   step?: number;
   totalSteps?: number;

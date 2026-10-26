@@ -1151,8 +1151,63 @@
     padding: 12px 16px 14px;
   }
 
-  .mask-spacer {
+  /* Cancel and Apply stay together at the right edge, on the tools' line or, when that is full, on their own */
+  .mask-actions {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  /* the field above the tools: what the painted area should show */
+  .mask-prompt {
+    flex: 1 1 100%;
+    display: flex;
+  }
+
+  .mask-prompt input {
     flex: 1;
+    min-width: 0;
+    height: 38px;
+    padding: 0 16px;
+    border: 0;
+    border-radius: 19px;
+    background: var(--surface);
+    color: var(--text);
+    font: inherit;
+    font-size: 13.5px;
+    outline: none;
+    transition: box-shadow 0.15s;
+  }
+
+  .mask-prompt input::placeholder {
+    color: var(--text-3);
+  }
+
+  .mask-prompt input:focus-visible {
+    box-shadow: 0 0 0 2px var(--border-2);
+  }
+
+  /* which checkpoint redraws the area, or why none can (with the one that can, a click away) */
+  .mask-model {
+    flex: 1 1 100%;
+    margin: -2px 0 0;
+    padding: 0 6px;
+    font-size: 12px;
+    color: var(--text-3);
+  }
+
+  .mask-model b {
+    font-weight: 500;
+    color: var(--text-2);
+  }
+
+  .mask-model.blocked {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    color: var(--text-2);
   }
 
   /* a row of tools on a grey track; the active one is lifted off it */

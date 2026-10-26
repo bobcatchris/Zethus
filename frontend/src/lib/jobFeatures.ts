@@ -1,12 +1,14 @@
 /**
- * What a still-image job reports about the optional Composer features it was asked for (Prompt+, RGBA).
- * The worker nests it in the terminal event's `result.features`. Pure helpers, shared by the store, the
- * stage and their probe.
+ * What a still-image job reports about the optional features it was asked for (Prompt+, RGBA, a masked
+ * repaint). The worker nests it in the terminal event's `result.features`. Pure helpers, shared by the
+ * store, the stage and their probe.
  */
 
 export interface JobFeatures {
   promptEnhancerApplied: boolean;
   rgbaApplied: boolean;
+  /** The picture is a repaint of the painted area (it has the size of the picture that was painted over). */
+  inpaintApplied: boolean;
   /** What Prompt+ wrote in place of the prompt, when it ran. */
   promptUsed: string | null;
   /** A request nothing honoured, or a language model that could not run, said in plain words. */
@@ -21,6 +23,7 @@ export function parseJobFeatures(raw: unknown): JobFeatures | null {
   return {
     promptEnhancerApplied: wire.prompt_enhancer_applied === true,
     rgbaApplied: wire.rgba_applied === true,
+    inpaintApplied: wire.inpaint_applied === true,
     promptUsed: used.length > 0 ? used : null,
     notes: Array.isArray(wire.notes)
       ? wire.notes.filter((n): n is string => typeof n === "string" && n.trim().length > 0)

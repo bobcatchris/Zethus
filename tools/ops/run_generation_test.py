@@ -10,6 +10,11 @@ produced clip and writes a JSON proof receipt to S:\\Zethus\\outputs\\receipts\\
     --image START.png sends the picture as ``image_b64`` (the field the studio's Animate sends); the receipt
     records its name, size and sha256 instead of the bytes.
 
+    --base-image BASE.png --mask-image MASK.png repaints BASE under MASK (white = repaint) on an image model that
+    can inpaint, sending ``base_image_url`` and ``mask_png`` like the mask editor's Apply. The job is sized to BASE
+    (--resolution plays no part), and the receipt checks the result against it: BASE's size, BASE's own bytes
+    outside the mask, a changed masked area that is not the red the model is shown, and a contact sheet.
+
 Rule 1 (one GPU process at a time) is enforced up front: the driver refuses to dispatch while the
 gateway reports an active job.  VRAM law: peak dedicated <= the gateway's cap, shared == 0.0 MB.
 The receipt's ``vram.shared_timeline`` reads the engine process's raw shared figure against the pinned
@@ -163,6 +168,55 @@ def alpha_on_checker(path: Path, target: Path) -> str:
     target.parent.mkdir(parents=True, exist_ok=True)
     canvas.convert("RGB").save(target)
     return str(target)
+
+
+def picture_data_url(path: Path) -> str:
+    """The picture as the studio sends it: a base64 data URL."""
+    kinds = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
+    return f"data:{kinds.get(path.suffix.lower(), 'image/png')};base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+
+
+def inpaint_checks(out_file: Path, base_path: Path, mask_path: Path, sheet: Path) -> list[tuple[str, bool, str]]:
+    """What a masked repaint has to have done, judged on the files: the result has the base picture's size, every
+    pixel outside the mask is the base picture's own byte, the masked area really changed and is not the red the
+    model was shown. Writes a contact sheet (base | mask | result) for the eye."""
+    import numpy as np
+    from PIL import Image
+    sys.path.insert(0, str(ROOT / "backend"))
+    from app import inpaint                                  # the plan the engine built: same sizes, same soft mask
+    plan = inpaint.plan(picture_data_url(base_path), picture_data_url(mask_path), 32)
+    with Image.open(out_file) as im:
+        out = np.asarray(im.convert("RGB"))
+    found: list[tuple[str, bool, str]] = []
+    found.append(("inpaint: the result has the base picture's size",
+                  out.shape[:2] == (plan.size[1], plan.size[0]), f"result {out.shape[1]}x{out.shape[0]} | base {plan.size[0]}x{plan.size[1]} | worked at {plan.work[0]}x{plan.work[1]}"))
+    if out.shape[:2] != plan.base.shape[:2]:
+        return found
+    outside = plan.mask == 0
+    differing = int((out[outside] != plan.base[outside]).any(axis=1).sum())
+    found.append(("inpaint: outside the mask the result is the base picture, byte for byte",
+                  differing == 0, f"{int(outside.sum())} pixels outside the mask, {differing} differ"))
+    inside = plan.mask >= 0.999
+    moved = float(np.abs(out[inside].astype(np.int16) - plan.base[inside].astype(np.int16)).mean()) if inside.any() else 0.0
+    found.append(("inpaint: the masked area changed", moved >= 10.0, f"mean change {moved:.1f} levels over {int(inside.sum())} pixels"))
+    mean_colour = out[inside].reshape(-1, 3).mean(axis=0) if inside.any() else np.zeros(3)
+    found.append(("inpaint: the masked area is not the red the model was shown",
+                  float(np.abs(mean_colour - np.array(inpaint.GUIDE_FILL, np.float32)).sum()) > 120.0,
+                  f"mean colour there {[round(float(v)) for v in mean_colour]}"))
+    shade = np.asarray(Image.fromarray(plan.base).convert("RGB"), dtype=np.float32)
+    tint = shade * (1 - 0.65 * plan.mask[..., None]) + np.array([0, 220, 255], np.float32) * 0.65 * plan.mask[..., None]
+    panels = [Image.fromarray(a.astype(np.uint8)) for a in (plan.base, tint, out)]
+    height = 512
+    panels = [p.resize((max(1, round(p.width * height / p.height)), height), Image.Resampling.LANCZOS) for p in panels]
+    canvas = Image.new("RGB", (sum(p.width for p in panels) + 8 * (len(panels) - 1), height), (24, 24, 24))
+    left = 0
+    for panel in panels:
+        canvas.paste(panel, (left, 0))
+        left += panel.width + 8
+    sheet.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(sheet)
+    found.append(("inpaint: contact sheet written (base | mask | result)", sheet.is_file(), str(sheet)))
+    return found
 
 
 def save_previews(packets: list[bytes], directory: Path, label: str) -> dict:
@@ -337,6 +391,12 @@ async def run(args) -> int:
         raw = picture.read_bytes()
         payload["image_b64"] = base64.b64encode(raw).decode("ascii")     # the same field the studio's Animate sends
         shown = {**payload, "image_b64": f"<{picture.name}: {len(raw)} bytes, sha256 {hashlib.sha256(raw).hexdigest()[:12]}>"}
+    if args.base_image:                                       # an inpaint: the same two fields the mask editor's Apply sends
+        pair = {"base_image_url": Path(args.base_image), "mask_png": Path(args.mask_image)}
+        for field, file in pair.items():
+            payload[field] = picture_data_url(file)
+            raw = file.read_bytes()
+            shown = {**shown, field: f"<{file.name}: {len(raw)} bytes, sha256 {hashlib.sha256(raw).hexdigest()[:12]}>"}
     tag = args.tag or re.sub(r"[^A-Za-z0-9._-]+", "_", f"{args.model}_{args.resolution}_{args.frames or 'auto'}f")
 
     events: list = []
@@ -510,6 +570,12 @@ async def run(args) -> int:
                       f"mode {facts['mode']} | transparent {facts.get('transparent_fraction')} | opaque {facts.get('opaque_fraction')} | on a checkerboard: {proof}")
             else:
                 check("opaque RGB output when RGBA was not requested", facts["mode"] in ("RGB", "L"), f"mode {facts['mode']}")
+            if args.base_image:
+                for name, ok, detail in inpaint_checks(out_file, Path(args.base_image), Path(args.mask_image),
+                                                       OUTPUTS / "receipts" / "previews" / tag / f"{tag}_inpaint.png"):
+                    check(name, ok, detail)
+                check("inpaint reported as applied", bool((result.get("features") or {}).get("inpaint_applied")),
+                      json.dumps(result.get("features"))[:300])
         elif out_file.is_file():
             ffmpeg = find_ffmpeg()
             if ffmpeg:
@@ -618,6 +684,11 @@ def main() -> int:
     ap.add_argument("--format", default="h264", choices=("h264", "prores"))
     ap.add_argument("--image", default="", metavar="PATH",
                     help="start picture (PNG, JPEG or WebP) sent as image_b64, like the studio's Animate; the receipt names it, never embeds it")
+    ap.add_argument("--base-image", default="", metavar="PATH",
+                    help="inpaint: the picture to repaint, sent as base_image_url (with --mask-image); the job is sized to it, "
+                         "and the receipt checks the result against it")
+    ap.add_argument("--mask-image", default="", metavar="PATH",
+                    help="inpaint: the mask over --base-image, sent as mask_png (white = repaint, black = keep)")
     ap.add_argument("--rgba", action="store_true", help="image models: ask for a transparent background and verify the alpha channel")
     ap.add_argument("--prompt-enhancer", default="", choices=("", "T"), help="image models: Prompt+ rewrite of the text prompt")
     ap.add_argument("--cancel-at", default="", metavar="STATUS:STEP",
@@ -630,6 +701,8 @@ def main() -> int:
     ap.add_argument("--wait-ready", type=float, default=240.0, help="seconds to wait for the gateway + worker")
     ap.add_argument("--tag", default="")
     args = ap.parse_args()
+    if bool(args.base_image) != bool(args.mask_image):
+        ap.error("--base-image and --mask-image go together")
     return asyncio.run(run(args))
 
 
