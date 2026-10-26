@@ -262,7 +262,9 @@ async def system_health():
         "active_job_id": state.active_job_id,
         "limits": {"vram_dedicated_cap_mb": config.VRAM_DEDICATED_CAP_MB,
                    "vram_shared_limit_mb": config.VRAM_SHARED_LIMIT_MB,
-                   "vram_shared_allowance_mb": config.VRAM_SHARED_RUNTIME_ALLOWANCE_MB,
+                   "vram_shared_floor_mb": config.VRAM_SHARED_FLOOR_MB,
+                   "vram_shared_accounting": "fixed" if config.VRAM_SHARED_ALLOWANCE_OVERRIDDEN else "pinned",
+                   "vram_shared_allowance_mb": config.VRAM_SHARED_RUNTIME_ALLOWANCE_MB,   # the fixed fallback / override figure
                    "memory_profile": config.MEMORY_PROFILE,
                    "cancel_latency_budget_ms": config.CANCEL_LATENCY_BUDGET_MS},
     }

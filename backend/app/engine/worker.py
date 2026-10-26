@@ -250,26 +250,6 @@ def _resolve_outputs_path(source: str) -> str:
     return source
 
 
-def _pinned_registered_mb():
-    """MiB of host RAM the memory manager has locked in place for the GPU (rings and pinned blocks), or None before the manager is loaded.
-    Telemetry only, so the raw shared figure of the process can be read against it: pinned RAM is booked by Windows as shared GPU memory.
-    Reads the manager's own counter without preparing the environment, so the monitor thread never waits on a model load."""
-    offload = engine_bridge._modules.get("offload")
-    total = getattr(offload, "total_pinned_bytes", None)
-    return None if total is None else round(total / (1024 * 1024), 1)
-
-
-def _pinned_allocator_mb():
-    """MiB of pinned host memory held by the framework's pinned allocator (the staging slots take their memory from it; blocks are rounded
-    up to a power of two and kept cached after use), or None while the GPU runtime is not initialised. Telemetry only, like the counter above."""
-    try:
-        import torch
-        stats = torch.cuda.memory.host_memory_stats_as_nested_dict()
-        return round(stats["allocated_bytes"]["current"] / (1024 * 1024), 1) if stats else None
-    except Exception:
-        return None
-
-
 class EngineWorker:
     """Owns the GPU. One instance per worker process; jobs run strictly in sequence."""
 
@@ -360,7 +340,9 @@ class EngineWorker:
             self.emit({"event": "vram", "job_id": job_id, "vram_dedicated_mb": round(used_mb, 1), "vram_shared_mb": round(shared_mb, 3),
                        "vram_shared_process_mb": round(rocm_pacing.last_process_shared_mb, 1),
                        "vram_shared_system_mb": round(rocm_pacing.last_system_shared_mb, 1),
-                       "vram_pinned_registered_mb": _pinned_registered_mb(), "vram_pinned_allocator_mb": _pinned_allocator_mb()})
+                       "vram_pinned_registered_mb": rocm_pacing.pinned_registered_mb(),
+                       "vram_pinned_allocator_mb": rocm_pacing.pinned_allocator_mb(),
+                       "vram_shared_allowance_mb": round(rocm_pacing.last_shared_allowance_mb, 1)})
             breach = (used_mb > config.VRAM_DEDICATED_CAP_MB + 128        # one measurement interval of slack for the DWM's own traffic
                       or shared_mb > config.VRAM_SHARED_LIMIT_MB)
             if breach:

@@ -47,20 +47,24 @@ VRAM_DEDICATED_CAP_MB = int(os.environ.get("ZETHUS_VRAM_CAP_MB", "21280"))
 VRAM_HOLD_MARGIN_MB = int(os.environ.get("ZETHUS_HOLD_MARGIN_MB", "2048"))
 # Shared GPU memory (host-RAM paging) must be strictly 0.0 MB at all times.
 VRAM_SHARED_LIMIT_MB = 0.0
-# What counts toward that 0.0 is the *spill*: the engine process's shared GPU memory beyond what
-# the GPU runtime itself needs. Windows books system memory the GPU can touch against the process
-# that mapped it, and the runtime does that on its own:
-#   * a floor of command/staging buffers for every process holding a GPU context (measured on
-#     this host: 13.7 MiB when the context opens, 78.6 MiB after a job; Notepad shows 2.7 MiB);
-#   * the pages of a host-to-device copy while it is in flight, so streaming blocks show up as
-#     roughly one block (a 269 MB text-encoder layer read 290.8 MiB; transformer blocks are ~400 MB).
-# A real spill is a different order of magnitude and persistent: pinned reserved RAM read 16.8 GB
-# against 165 MB dedicated, a paged-out working set is gigabytes. The reading the engine reports
-# as `vram_shared_mb` is max(0, process_shared - this allowance), so it is 0.0 unless something
-# beyond one in-flight block plus the floor is parked in shared memory; the raw process and
-# adapter figures travel beside it (vram_shared_process_mb / vram_shared_system_mb).
-# ZETHUS_SHARED_ALLOWANCE_MB=0 judges the raw process figure instead (no job will pass).
+# What counts toward that 0.0 is the *spill* (owner decision, MAILBOX msg-007, Z-026):
+#     spill = process shared GPU memory - pinned host memory the process holds - VRAM_SHARED_FLOOR_MB
+# Windows books system memory the GPU can touch against the process that mapped it, and Profile 4 does
+# that on purpose: its staged transfers go through pinned host slots (the framework's pinned allocator
+# rounds each block up to a power of two and keeps it cached, 0.6 to 1.2 GB across the families). That is
+# host RAM the engine asked for, not a GPU allocation pushed out of VRAM, so it is subtracted. A real
+# spill is a GPU allocation placed in shared memory; nothing pinned accounts for it, so it counts in full
+# (pinned reserved RAM read 16.8 GB against 165 MB dedicated, a paged-out working set is gigabytes).
+# The floor covers the runtime itself and the copy in flight: what stayed unaccounted measured 83 to
+# 124 MB on Eros, LTX 2.5 and FL2VA (2026-10-26, Z-020). Reported as `vram_shared_mb`, it is 0.0 unless
+# something beyond that is parked in shared memory; the raw process and adapter figures and the pinned
+# figures travel beside it (vram_shared_process_mb, vram_shared_system_mb, vram_pinned_*).
+VRAM_SHARED_FLOOR_MB = 256.0
+# Fallback when the pinned figure cannot be read, and the diagnostic override: ZETHUS_SHARED_ALLOWANCE_MB=<n>
+# judges the raw process figure minus n instead of the accounting above (0 judges the literal reading, so
+# no job will pass).
 VRAM_SHARED_RUNTIME_ALLOWANCE_MB = float(os.environ.get("ZETHUS_SHARED_ALLOWANCE_MB", "1024"))
+VRAM_SHARED_ALLOWANCE_OVERRIDDEN = "ZETHUS_SHARED_ALLOWANCE_MB" in os.environ
 
 # Memory profile of the engine (owner rule, MAILBOX msg-004): every family, generation and test runs on
 # the memory manager's Profile 4 (LowRAM_LowVRAM), never another profile and never a re-tuned layout.

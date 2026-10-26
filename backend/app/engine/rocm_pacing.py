@@ -20,10 +20,12 @@ Environment switches:
 """
 import math
 import os
+import sys
 
 import torch
 
 from .. import config
+from . import shared_accounting
 
 # Launch pacing: GPU milliseconds a launch of each kind should not exceed.
 # fc1's 20 ms is the measured optimum at the 15,055-row H3 shape: 53.1 TFLOP per block split into
@@ -208,15 +210,46 @@ def install_residency(transformer):
 
 
 # --------------------------------------------------------------- VRAM telemetry
+def pinned_registered_mb():
+    """MiB of host RAM the memory manager has locked in place for the GPU (rings and pinned blocks), or None before the manager is
+    loaded. Read from its own counter without importing it, so a monitor thread never waits on a model load."""
+    offload = sys.modules.get("mmgp.offload")
+    total = getattr(offload, "total_pinned_bytes", None)
+    return None if total is None else round(total / (1024 * 1024), 1)
+
+
+def pinned_allocator_mb():
+    """MiB of pinned host memory held by the framework's pinned allocator (the staged transfers take their slots from it; blocks are
+    rounded up to a power of two and stay cached after use), or None while the GPU runtime is not initialised or the stats fail."""
+    try:
+        stats = torch.cuda.memory.host_memory_stats_as_nested_dict()
+        return round(stats["allocated_bytes"]["current"] / (1024 * 1024), 1) if stats else None
+    except Exception:                                           # noqa: BLE001 - telemetry must never kill a job
+        return None
+
+
+def pinned_held_mb():
+    """Pinned host memory this process holds, MiB: locked RAM plus the pinned allocator. None when the allocator cannot be read, so
+    the guard falls back to the fixed allowance instead of guessing."""
+    allocator = pinned_allocator_mb()
+    if allocator is None:
+        return None
+    return allocator + (pinned_registered_mb() or 0.0)
+
+
 def vram_probe():
     """(dedicated_used_mb, dedicated_total_mb, shared_spill_mb) for the Zethus GPU. Dedicated is the whole device (every process on the
-    card counts toward the WDDM paging cliff). The shared figure is this process's *spill*: its shared GPU memory beyond the runtime's
-    own allowance (config.VRAM_SHARED_RUNTIME_ALLOWANCE_MB); the raw reading stays in `last_process_shared_mb`."""
+    card counts toward the WDDM paging cliff). The shared figure is this process's *spill*: its shared GPU memory beyond the pinned host
+    memory it holds and the runtime floor (engine/shared_accounting.py); the raw reading stays in `last_process_shared_mb`."""
+    global last_shared_allowance_mb
     free, total = torch.cuda.mem_get_info()
     used_mb = (total - free) / (1024 * 1024)
     total_mb = total / (1024 * 1024)
-    spill_mb = max(0.0, _shared_gpu_memory_mb() - config.VRAM_SHARED_RUNTIME_ALLOWANCE_MB)
-    return used_mb, total_mb, spill_mb
+    held_before = pinned_held_mb()
+    raw_mb = _shared_gpu_memory_mb()                            # a ~1.5 s round trip, the allocator moves meanwhile
+    held_after = pinned_held_mb()
+    last_shared_allowance_mb = shared_accounting.allowance_mb(held_before, held_after)
+    return used_mb, total_mb, shared_accounting.spill_mb(raw_mb, held_before, held_after)
 
 
 # Raw readings of the last counter query, MiB. `last_process_shared_mb` is this process (what the spill is derived from);
@@ -224,6 +257,7 @@ def vram_probe():
 # Electron apps open holds hundreds of MiB there, none of it ours, so the guard never acts on that figure.
 last_process_shared_mb = 0.0
 last_system_shared_mb = 0.0
+last_shared_allowance_mb = 0.0      # what the guard let the process hold at the last probe (pinned memory + floor, or the fixed figure)
 _shared_probe_failures = 0
 
 # '\GPU Process Memory(pid_<pid>_*)\Shared Usage' sums the instances of one process across adapters; the adapter counter is the

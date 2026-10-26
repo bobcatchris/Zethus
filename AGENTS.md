@@ -42,6 +42,16 @@ subprocess. Keep `backend/app/config.py` importable without torch.
 allocations into host RAM over PCIe — the performance cliff this project exists to
 avoid. Treat a nonzero reading as a bug, not a tuning knob.
 
+The reading the guard judges is the *spill*, not the raw "Shared Usage" counter (owner decision,
+`MAILBOX.md` msg-007, Z-026): the process's shared GPU memory minus the pinned host memory its own
+staged transfers hold (the framework's pinned allocator plus the memory manager's locked RAM) and a
+256 MiB floor for the runtime (`backend/app/engine/shared_accounting.py`, `config.VRAM_SHARED_FLOOR_MB`).
+Profile 4 stages blocks through pinned host slots on purpose and Windows books them as shared GPU memory
+(0.6 to 1.2 GB across the families); that is not paging. A GPU allocation placed in shared memory is not
+pinned host memory, so it counts in full and the guard cancels the job. `ZETHUS_SHARED_ALLOWANCE_MB` is a
+diagnostic override, not a setting. The raw figure, the pinned figures and the allowance used ride on every
+`vram` event. `python tools/ops/probe_shared_accounting.py` checks the arithmetic.
+
 ## 5. Generated graph artifacts are regenerated, not hand-edited
 
 `graphify-out/` and the per-symbol notes in `graph-vault/` are build products

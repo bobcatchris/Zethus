@@ -253,7 +253,7 @@ def adapter_counters() -> dict:
 
 
 def summarise_vram(events: list, job_id: str) -> dict:
-    ded, shr, proc, system, pinned, rest = [], [], [], [], [], []
+    ded, shr, proc, system, pinned, rest, allowed = [], [], [], [], [], [], []
     timeline, phases, last_raw, t0 = [], [], None, None
     for e in events:
         if e.get("job_id") != job_id:
@@ -278,7 +278,10 @@ def summarise_vram(events: list, job_id: str) -> dict:
                     last_raw = raw
             if "vram_shared_system_mb" in e:
                 system.append(float(e["vram_shared_system_mb"]))
+            if e.get("vram_shared_allowance_mb") is not None:
+                allowed.append(float(e["vram_shared_allowance_mb"]))
     return {"samples": len(ded), "peak_dedicated_mb": max(ded) if ded else None,
+            "peak_shared_allowance_mb": max(allowed) if allowed else None,
             "peak_shared_spill_mb": max(shr) if shr else None,
             "peak_shared_process_mb": max(proc) if proc else None,
             "peak_shared_system_mb": max(system) if system else None,
@@ -435,9 +438,12 @@ async def run(args) -> int:
             "worker_wall_s": (terminal or {}).get("wall_s"),
         },
         "vram": {"cap_mb": cap, "shared_limit_mb": shared_limit,
+                 "shared_accounting": health["limits"].get("vram_shared_accounting"),
+                 "shared_floor_mb": health["limits"].get("vram_shared_floor_mb"),
                  "shared_allowance_mb": health["limits"].get("vram_shared_allowance_mb"), **vram,
                  "adapter_before": baseline, "adapter_after": post,
-                 "note": "peak_shared_spill_mb = engine-process shared GPU memory beyond the runtime allowance (the 0.0 MB law); "
+                 "note": "peak_shared_spill_mb = engine-process shared GPU memory beyond the pinned host memory it holds and the floor "
+                         "(the 0.0 MB law; shared_allowance_mb is only the fixed fallback / override); "
                          "peak_shared_process_mb = the raw process figure; peak_shared_system_mb / adapter_* include every "
                          "other process on the card"},
         "event_counts": {},
@@ -471,7 +477,9 @@ async def run(args) -> int:
         check(f"peak dedicated VRAM <= {cap:.0f} MB", vram["peak_dedicated_mb"] <= cap, f"peak {vram['peak_dedicated_mb']} MB")
         check("shared GPU memory spill == 0.0 MB", (vram["peak_shared_spill_mb"] or 0.0) <= shared_limit,
               f"peak spill {vram['peak_shared_spill_mb']} MB (engine process raw {vram['peak_shared_process_mb']} MB, "
-              f"runtime allowance {health['limits'].get('vram_shared_allowance_mb', 'n/a')} MB)")
+              f"pinned held {vram['peak_pinned_held_mb']} MB, guard allowed up to {vram['peak_shared_allowance_mb']} MB; "
+              f"accounting {health['limits'].get('vram_shared_accounting', 'n/a')}, "
+              f"floor {health['limits'].get('vram_shared_floor_mb', 'n/a')} MB)")
     check("no vram_violation event", not any(e["event"] == "vram_violation" for e in mine))
 
     if terminal and terminal["event"] == "job_completed":
