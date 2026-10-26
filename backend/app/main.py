@@ -25,6 +25,7 @@ import os
 import sys
 import time
 import uuid
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -43,7 +44,8 @@ if _BACKEND_ROOT not in sys.path:
     sys.path.insert(0, _BACKEND_ROOT)
 
 # checkpoints that are auxiliary assets rather than generative models
-_AUX_MARKERS = ("vae", "wav2vec", "upscale", "align", "clip", "tokenizer", "embeddings", "depth", "det_")
+_AUX_MARKERS = ("vae", "wav2vec", "upscale", "align", "clip", "tokenizer", "embeddings", "depth", "det_",
+                "_sr4x")                      # 4x super-resolution checkpoints are post-processors, not render targets
 
 _QUANT_PATTERNS = (
     ("NVFP4-HQ", ("nvfp4",)),
@@ -64,6 +66,7 @@ def _quant_of(name: str) -> str:
 
 
 def _discover_models() -> list[dict]:
+    from .engine import engine_bridge           # torch-free: describe_model only reads the family table
     root = config.CKPTS_DIR
     models = []
     if not root.is_dir():
@@ -86,8 +89,20 @@ def _discover_models() -> list[dict]:
             "family": family,
             "quant": _quant_of(path.name),
             "size_gb": round(path.stat().st_size / (1024 ** 3), 2),
+            **engine_bridge.describe_model(path.stem, family),    # kind, engine_family, runnable, features
         })
     return models
+
+
+def _runnable_entry(model_id: str) -> dict | None:
+    """Catalogue entry for a model id (None for ids the catalogue does not list, e.g. "auto").
+
+    Raises 501 for a checkpoint the catalogue knows but the engine has no pipeline for: that request
+    must never fall through to the worker's synthetic stand-in job, which would look like a render."""
+    entry = next((m for m in _discover_models() if m["model_id"] == model_id), None)
+    if entry is not None and entry["kind"] is not None and not entry["runnable"]:
+        raise HTTPException(status_code=501, detail=f"{model_id}: no runnable pipeline for this checkpoint yet")
+    return entry
 
 
 def _discover_presets() -> list[dict]:
@@ -124,6 +139,8 @@ class GenerateRequest(BaseModel):
     image_path: str | None = Field(None, description="optional start-frame path or /outputs/... URL")
     mask_png: str | None = Field(None, description="optional PNG data-URL inpaint mask (spatial conditioning)")
     base_image_url: str | None = Field(None, description="optional base frame the mask conditions (data URL or /outputs/... URL)")
+    prompt_enhancer: Literal["", "T"] = Field("", description="Prompt+ (image models): '' = off, 'T' = rewrite the text prompt before rendering")
+    rgba: bool = Field(False, description="image models: keep the generated alpha channel (transparent-background PNG)")
 
 
 class UpscaleRequest(BaseModel):
@@ -336,6 +353,7 @@ async def list_families():
 
 @app.post("/api/v1/generate")
 async def generate(req: GenerateRequest):
+    _runnable_entry(req.model_id)
     if not await state.ensure_worker():
         raise HTTPException(status_code=503, detail="engine worker unavailable")
     if state.active_job_id is not None:
@@ -349,7 +367,8 @@ async def generate(req: GenerateRequest):
                      "teacache": req.teacache, "scratch_mb": req.scratch_mb,
                      "frames": req.frames, "format": req.format,
                      "image_b64": req.image_b64, "image_path": req.image_path,
-                     "mask_png": req.mask_png, "base_image_url": req.base_image_url})
+                     "mask_png": req.mask_png, "base_image_url": req.base_image_url,
+                     "prompt_enhancer": req.prompt_enhancer, "rgba": req.rgba})
     return {"job_id": job_id, "status": "queued"}
 
 

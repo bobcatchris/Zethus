@@ -45,7 +45,7 @@ from .. import config
 
 __all__ = [
     "GenerationCancelled", "set_environment_defaults", "prepare_environment",
-    "resolve_family", "family_catalog", "PipelineCache", "generate", "upscale",
+    "resolve_family", "family_catalog", "describe_model", "feature_outcome", "PipelineCache", "generate", "upscale",
 ]
 
 
@@ -355,7 +355,23 @@ FAMILY_SPECS: dict[str, dict] = {
             "text_encoder": "Qwen3-VL-4B-Instruct/Qwen3-VL-4B-Instruct_quanto_bf16_int8.safetensors",
         },
         "gen_defaults": {"guide_scale": 1.0},
+        # Prompt+ would reuse the model's own Qwen3-VL encoder as the rewriter; not wired yet.
+        "features": {"prompt_enhancer": "pending"},
     },
+}
+
+
+# Composer capabilities per checkpoint, read by the UI from GET /api/v1/models:
+#   "ready"   the gateway can run it now
+#   "pending" the model supports it but the engine integration is not wired yet (control shown disabled)
+#   "none"    the model has no such feature (control hidden)
+_FEATURES_NONE = {"prompt_enhancer": "none", "rgba": "none"}
+
+# Checkpoint folders (first path segment under ckpts/) holding image models that have no runnable
+# family yet. They still classify as image models so the Composer offers the still-image controls.
+FOLDER_HINTS = {
+    "qwen_2_1": {"kind": "image", "label": "Qwen Image 2.1",
+                 "features": {"prompt_enhancer": "pending", "rgba": "pending"}},
 }
 
 
@@ -363,7 +379,7 @@ def resolve_family(model_id: str) -> str | None:
     low = (model_id or "").lower()
     for key, spec in FAMILY_SPECS.items():
         for token in spec["matches"]:
-            if token in low:
+            if token.lower() in low:        # the ids are lowered above; a mixed-case token ("..._14B_high") never matched
                 return key
     return None
 
@@ -372,6 +388,38 @@ def family_catalog() -> list[dict]:
     return [{"family": key, "label": spec["label"], "kind": spec["kind"],
              "fps": spec["fps"], "steps": spec["steps"], "files": spec["files"]}
             for key, spec in FAMILY_SPECS.items()]
+
+
+def describe_model(model_id: str, folder: str) -> dict:
+    """Catalogue facts for one checkpoint (torch-free: the gateway calls this while listing models).
+
+    ``kind`` is "image" / "video" (None when the engine does not know the checkpoint), ``runnable`` says
+    whether a loader exists for it, and ``features`` is the Composer capability map described above.
+    """
+    key = resolve_family(model_id)
+    if key is not None:
+        spec = FAMILY_SPECS[key]
+        return {"kind": spec["kind"], "engine_family": key, "runnable": key in _LOADERS,
+                "features": {**_FEATURES_NONE, **spec.get("features", {})}}
+    hint = FOLDER_HINTS.get(folder)
+    if hint is not None:
+        return {"kind": hint["kind"], "engine_family": None, "runnable": False,
+                "features": {**_FEATURES_NONE, **hint["features"]}}
+    return {"kind": None, "engine_family": None, "runnable": False, "features": dict(_FEATURES_NONE)}
+
+
+def feature_outcome(family: str, job: dict) -> dict:
+    """What happened to the optional Composer features a job asked for (Prompt+, RGBA).
+
+    Nothing is applied yet: the families that can run today have no rewriter or alpha path wired, so a
+    request is reported back instead of being silently dropped. Flip the flags here when a path lands.
+    """
+    notes = []
+    if job.get("prompt_enhancer"):
+        notes.append(f"Prompt+ ({job['prompt_enhancer']}) is not available for {family} yet; the original prompt was used")
+    if job.get("rgba"):
+        notes.append(f"RGBA is not available for {family} yet; the output is opaque")
+    return {"prompt_enhancer_applied": False, "rgba_applied": False, "notes": notes}
 
 
 # ---------------------------------------------------------------------------
