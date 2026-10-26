@@ -57,6 +57,12 @@ export interface ModelInfo {
   engine_family?: string | null;
   /** True when a loader exists, so Generate can really run it (absent on older gateways). */
   runnable?: boolean;
+  /**
+   * "checkpoint": the main weights of a pipeline the engine renders with. "raw": any other file in the
+   * weight store (text encoder, vocoder, segmenter, adapter, the second expert of a pair, a model with
+   * no pipeline yet). Absent on older gateways, which list checkpoints only.
+   */
+  role?: ModelRole;
   /** Composer capabilities: "ready" runs now, "pending" is supported but not wired, "none" hides the control. */
   features?: Partial<Record<ModelFeature, FeatureState>>;
   /** Frame grid and rate of a video checkpoint the engine can run (null for stills and unknown files). */
@@ -74,6 +80,9 @@ export interface ClipSpec {
   frame_offset: number;
   min_frames: number;
 }
+
+/** What a file in the weight store is to the engine (see `ModelInfo.role`). */
+export type ModelRole = "checkpoint" | "raw";
 
 /** Optional Composer features a checkpoint can carry. */
 export type ModelFeature = "prompt_enhancer" | "rgba";

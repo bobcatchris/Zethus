@@ -85,7 +85,7 @@ DEMO_MODELS = [{
     "model_id": "demo_image_ready", "file": "demo_image_ready.safetensors",
     "relative_path": "demo_img/demo_image_ready.safetensors", "family": "demo_img",
     "quant": "int8_convrot", "size_gb": 1.0, "kind": "image", "engine_family": "demo", "runnable": True,
-    "features": {"prompt_enhancer": "ready", "rgba": "ready"},
+    "role": "checkpoint", "features": {"prompt_enhancer": "ready", "rgba": "ready"},
 }]
 
 

@@ -17,7 +17,8 @@ if (import.meta.hot) {
  *
  * Fetches GET /api/v1/models (every .safetensors/.gguf under ckpts/, aux
  * assets excluded by the gateway) and owns the single source of truth for the
- * active checkpoint. Selecting a model here is what updates
+ * active checkpoint. Only checkpoints (`role`) can be active; the raw files
+ * among them (encoders, vocoders, ...) are listed only behind `showAll`. Selecting a model here is what updates
  * GenerationParams.model_id app-wide — consumers subscribe to
  * `selectedModelId` instead of holding their own copy.
  */
@@ -77,14 +78,63 @@ export function isRunnable(model: ModelInfo | null | undefined): boolean {
 }
 
 /**
+ * True for a checkpoint the engine renders with; false for a raw file in the
+ * weight store (text encoder, vocoder, segmenter, adapter, the second expert of
+ * a pair, a model with no pipeline yet). Only checkpoints can be picked. A
+ * gateway that sends no `role` lists nothing but checkpoints.
+ */
+export function isCheckpoint(model: ModelInfo | null | undefined): boolean {
+  return model?.role !== "raw";
+}
+
+/** Does a filter text match one catalogue entry (id, file, folder, tier or path)? */
+function matchesQuery(model: ModelInfo, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  return [model.model_id, model.file, model.family, model.quant, model.relative_path]
+    .join(" ")
+    .toLowerCase()
+    .includes(q);
+}
+
+/** What the model list shows for a filter text and the "Show all" switch. */
+export interface ModelListView {
+  /** Entries the list shows: checkpoints, plus raw files when "Show all" is on. */
+  shown: ModelInfo[];
+  /** Raw files in the whole catalogue, whatever the filter says. */
+  rawTotal: number;
+  /** Raw files the filter text matches that "Show all" would add (0 once it is on). */
+  rawHidden: number;
+}
+
+/**
+ * The checkpoints a filter text leaves, and with `showAll` the raw files too.
+ * The default list is the runnable checkpoints only: no encoders, vocoders or
+ * segmenters next to the models you can actually render with.
+ */
+export function listModels(
+  models: ModelInfo[],
+  query: string,
+  showAll: boolean
+): ModelListView {
+  const matching = models.filter((m) => matchesQuery(m, query));
+  const shown = showAll ? matching : matching.filter(isCheckpoint);
+  return {
+    shown,
+    rawTotal: models.filter((m) => !isCheckpoint(m)).length,
+    rawHidden: showAll ? 0 : matching.length - shown.length,
+  };
+}
+
+/**
  * Default checkpoint when the user has not picked one: the first model of the
- * first known generative family, so a text encoder or support asset is never
- * the pre-selected render target. Checkpoints without a runnable pipeline are
- * skipped unless nothing else exists.
+ * first known generative family. Raw files are never a default, and neither
+ * are checkpoints without a runnable pipeline unless nothing else exists.
  */
 function preferredDefault(models: ModelInfo[]): string | null {
-  const runnable = models.filter(isRunnable);
-  const pool = runnable.length > 0 ? runnable : models;
+  const checkpoints = models.filter(isCheckpoint);
+  const runnable = checkpoints.filter(isRunnable);
+  const pool = runnable.length > 0 ? runnable : checkpoints;
   const generative = groupModels(pool).find((g) => FAMILY_ORDER.includes(g.label));
   return generative?.models[0]?.model_id ?? pool[0]?.model_id ?? null;
 }
@@ -124,7 +174,10 @@ export interface ModelGroup {
   models: ModelInfo[];
 }
 
-/** Group a model list by display family, known families first. */
+/**
+ * Group a model list by display family, known families first. Inside a family
+ * the checkpoints come first, then the raw files, each A-Z.
+ */
 export function groupModels(models: ModelInfo[]): ModelGroup[] {
   const groups = new Map<string, ModelInfo[]>();
   for (const model of models) {
@@ -136,7 +189,11 @@ export function groupModels(models: ModelInfo[]): ModelGroup[] {
   return [...groups.entries()]
     .map(([label, list]) => ({
       label,
-      models: [...list].sort((a, b) => a.model_id.localeCompare(b.model_id)),
+      models: [...list].sort(
+        (a, b) =>
+          Number(!isCheckpoint(a)) - Number(!isCheckpoint(b)) ||
+          a.model_id.localeCompare(b.model_id)
+      ),
     }))
     .sort((a, b) => {
       const ia = FAMILY_ORDER.indexOf(a.label);
@@ -155,6 +212,9 @@ interface ModelState {
   /** Absolute ckpts path from the gateway, shown in the empty state. */
   ckptsDir: string | null;
   selectedModelId: string | null;
+  /** List the raw files of the weight store too (the advanced "Show all" switch). */
+  showAll: boolean;
+  setShowAll: (on: boolean) => void;
   fetchModels: () => Promise<void>;
   selectModel: (modelId: string) => void;
   /**
@@ -171,6 +231,9 @@ export const useModelStore = create<ModelState>()((set, get) => ({
   error: null,
   ckptsDir: null,
   selectedModelId: null,
+  showAll: false,
+
+  setShowAll: (on) => set({ showAll: on }),
 
   fetchModels: async () => {
     set({ status: "loading", error: null });
@@ -181,7 +244,7 @@ export const useModelStore = create<ModelState>()((set, get) => ({
       const models = Array.isArray(data.models) ? data.models : [];
       const current = get().selectedModelId;
       const selectedModelId =
-        current && models.some((m) => m.model_id === current)
+        current && models.some((m) => m.model_id === current && isCheckpoint(m))
           ? current
           : preferredDefault(models);
       set({
@@ -200,7 +263,8 @@ export const useModelStore = create<ModelState>()((set, get) => ({
   },
 
   selectModel: (modelId) => {
-    if (get().models.some((m) => m.model_id === modelId)) {
+    // a raw file (encoder, vocoder, ...) cannot render, so it is never the active model
+    if (get().models.some((m) => m.model_id === modelId && isCheckpoint(m))) {
       set({ selectedModelId: modelId });
     }
   },

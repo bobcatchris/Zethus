@@ -1,0 +1,203 @@
+"""CPU probe: the Composer's model list shows the checkpoints the engine renders with, and keeps raw weights out
+of the way. No GPU, no torch.
+
+  A  the catalogue the gateway serves (GET /api/v1/models): every entry carries a ``role``; the checkpoints are
+     exactly the main weights of the pipelines that have a loader (one per pipeline), everything else is raw.
+  B  the files that made the list noisy (text encoders, vocoders, segmenters, a file called ``model``, the second
+     Wan expert, the older LTX 2.3 distil, an LTX GGUF with no pipeline) are all raw, and no file a pipeline names
+     for any other job than the transformer is ever a checkpoint.
+  C  ``describe_model`` on made-up names: case, a folder hint, an unknown file.
+  D  POST /api/v1/generate: a raw weights file is refused with 501 before anything reaches the worker; a checkpoint,
+     a file of a known pipeline and an id the catalogue does not list ("auto") are not refused.
+  E  the Composer side, frontend/src/store/useModelStore.ts, bundled with the frontend's own esbuild and run under
+     node (probe_model_list.mjs) against this very catalogue: the default list, the "Show all" switch, the filter,
+     the grouping, which entries can be picked, and gateways that send no ``role``.
+
+    python tools/ops/probe_model_list.py
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "backend"))
+
+from fastapi import HTTPException                       # noqa: E402
+
+from app import main as gateway                         # noqa: E402
+from app.engine import engine_bridge as eb              # noqa: E402
+
+assert "torch" not in sys.modules, "the gateway side must stay torch-free"
+
+failures = 0
+
+
+def check(ok: bool, label: str, detail: str = "") -> None:
+    global failures
+    failures += 0 if ok else 1
+    print(f"[{'PASS' if ok else 'FAIL'}] {label}" + (f"  -- {detail}" if detail else ""))
+
+
+def main_file(spec: dict) -> str:
+    files = spec["files"]
+    return files.get("transformer") or files["high"]
+
+
+# -- A. the catalogue ---------------------------------------------------------------------------------
+models = gateway._discover_models()
+by_id = {m["model_id"]: m for m in models}
+check(len(models) > 0, "the catalogue lists files", f"{len(models)} files under {gateway.config.CKPTS_DIR}")
+check(all(m.get("role") in (eb.ROLE_CHECKPOINT, eb.ROLE_RAW) for m in models), "every entry carries a role (checkpoint or raw)")
+
+on_disk = {m["file"].lower(): m["model_id"] for m in models}
+expected = {family: on_disk[Path(main_file(spec)).name.lower()]
+            for family, spec in eb.FAMILY_SPECS.items() if Path(main_file(spec)).name.lower() in on_disk}
+checkpoints = {m["model_id"]: m for m in models if m["role"] == eb.ROLE_CHECKPOINT}
+raw = {m["model_id"]: m for m in models if m["role"] == eb.ROLE_RAW}
+check(set(checkpoints) == set(expected.values()), "the checkpoints are exactly the main weights of the pipelines on disk",
+      f"listed {sorted(checkpoints)} / expected {sorted(expected.values())}")
+check(sorted(m["engine_family"] for m in checkpoints.values()) == sorted(expected),
+      "one checkpoint per pipeline (the second Wan expert and the older LTX 2.3 distil are not extra rows)")
+check(all(m["runnable"] and m["kind"] in ("image", "video") for m in checkpoints.values()),
+      "every checkpoint has a loader and is an image or a video model")
+check(len(checkpoints) + len(raw) == len(models), "every file is one or the other", f"{len(checkpoints)} + {len(raw)} = {len(models)}")
+for family, model_id in sorted(expected.items()):
+    print(f"       {family:<16} {model_id}")
+absent = sorted(set(eb.FAMILY_SPECS) - set(expected))
+print(f"       (main weights not on disk: {', '.join(absent) or 'none'})")
+
+# -- B. the noise -------------------------------------------------------------------------------------
+noise = ["gemma-2-2b-it_quanto_bf16_int8", "gemma-3-12b-it-qat-q4_0-unquantized", "models_t5_umt5-xxl-enc-bf16",
+         "Qwen3-VL-8B-Instruct_bf16", "qwen3vl_32b_minimax_h3_nvfp4_awq", "ltx-2.3-22b_vocoder", "ltx-2.5-22b_vocoder_bf16",
+         "ltx-2.3-22b_text_embedding_projection", "sam_vit_h_4b8939_fp16", "matanyone", "model",
+         "ltx-2.3-22b-ic-lora-hdr-scene-emb", "minimax_h3_fl2va_pdd_8step_heads_bf16", "ltxv23_uncensored_v1.4_Q6_K",
+         "minimax_h3_t2va_veda_predictor_int8_convrot"]
+present = [n for n in noise if n in by_id]
+for name in noise:
+    if name not in by_id:
+        print(f"[NOTE] {name} is not on this install")
+check(len(present) > 0, "some of the files that made the list noisy are on this install", f"{len(present)} of {len(noise)}")
+check(all(by_id[n]["role"] == eb.ROLE_RAW and not by_id[n]["runnable"] for n in present),
+      "encoders, vocoders, projections, segmenters, adapters and an unsupported GGUF are raw and not runnable")
+alternates = {"wan2.2_image2video_14B_low_quanto_mbf16_int8": "wan22",
+              "ltx-2.3-22b-distilled_diffusion_model_quanto_int8": "ltx23_distilled"}
+for name, family in alternates.items():
+    if name in by_id:
+        e = by_id[name]
+        check(e["role"] == eb.ROLE_RAW and e["runnable"] and e["engine_family"] == family,
+              f"{name}: raw, although the {family} pipeline claims it (it loads its own main file either way)",
+              f"{e['role']} runnable={e['runnable']} family={e['engine_family']}")
+    else:
+        print(f"[NOTE] {name} is not on this install")
+leaks = []
+for family, spec in eb.FAMILY_SPECS.items():
+    main = Path(main_file(spec)).stem.lower()
+    for job, name in spec["files"].items():
+        stem = Path(name).stem
+        if stem.lower() == main:
+            continue
+        if eb.describe_model(stem, "support")["role"] != eb.ROLE_RAW:
+            leaks.append(f"{family}.{job}: {stem}")
+check(not leaks, "no file a pipeline names for another job (encoder, VAE, vocoder, expert, ...) is a checkpoint", str(leaks))
+for family, spec in eb.FAMILY_SPECS.items():
+    stem = Path(main_file(spec)).stem
+    got = eb.describe_model(stem, "x")
+    check(got["role"] == eb.ROLE_CHECKPOINT and got["runnable"] and got["engine_family"] == family,
+          f"{family}: {stem} is its checkpoint", str(got["role"]))
+
+# -- C. describe_model on made-up names ---------------------------------------------------------------
+loud = eb.describe_model("WAN2.2_IMAGE2VIDEO_14B_HIGH_QUANTO_MBF16_INT8", "wan_2_2")
+check(loud["role"] == eb.ROLE_CHECKPOINT, "the name is matched without regard to case (file systems here are case-blind)")
+hint = eb.describe_model("a_new_image_model", "qwen_2_1")
+check(hint["role"] == eb.ROLE_RAW and hint["kind"] == "image" and hint["runnable"] is False,
+      "an image model with no pipeline yet (folder hint): raw, an image, not runnable", str(hint["role"]))
+unknown = eb.describe_model("something_else", "encoders")
+check(unknown["role"] == eb.ROLE_RAW and unknown["kind"] is None and unknown["runnable"] is False
+      and unknown["engine_family"] is None and unknown["clip"] is None, "an unknown file: raw, no kind, not runnable")
+check(all("role" in eb.describe_model(n, f) for n, f in (("x", "y"), ("wan2.2_image2video_14B_high", "wan_2_2"), ("a", "qwen_2_1"))),
+      "the field is present on every shape describe_model returns, so the UI can tell it from an older gateway")
+
+# -- D. the request -----------------------------------------------------------------------------------
+class FakeQueue:
+    def __init__(self):
+        self.items: list[dict] = []
+
+    def put(self, item):
+        self.items.append(item)
+
+
+worker_calls = {"n": 0}
+
+
+async def worker_up() -> bool:
+    worker_calls["n"] += 1
+    return True
+
+
+def post(model_id: str):
+    return asyncio.run(gateway.generate(gateway.GenerateRequest(model_id=model_id, prompt="probe", resolution="832x480")))
+
+
+state = gateway.state
+saved = (state.cmd_q, state.ensure_worker, state.active_job_id)
+fake = FakeQueue()
+state.cmd_q, state.ensure_worker = fake, worker_up      # the endpoint runs for real; only the worker is faked
+try:
+    for name in present[:6]:
+        state.active_job_id = None
+        before = worker_calls["n"]
+        try:
+            post(name)
+            check(False, f"POST /api/v1/generate model_id={name} is refused")
+        except HTTPException as exc:
+            check(exc.status_code == 501 and name in str(exc.detail) and worker_calls["n"] == before and not fake.items,
+                  f"POST /api/v1/generate model_id={name}: 501, the worker never hears of it", str(exc.detail))
+    pending_entry = {**eb.describe_model("a_new_image_model", "qwen_2_1"), "model_id": "a_new_image_model"}
+    real_discover = gateway._discover_models
+    gateway._discover_models = lambda: real_discover() + [pending_entry]
+    try:
+        try:
+            gateway._runnable_entry("a_new_image_model")
+            check(False, "a known model with no pipeline is refused")
+        except HTTPException as exc:
+            check(exc.status_code == 501 and "no runnable pipeline" in str(exc.detail),
+                  "a known model with no pipeline yet keeps its own refusal text", str(exc.detail))
+    finally:
+        gateway._discover_models = real_discover
+    for name in list(checkpoints)[:1] + [n for n in alternates if n in by_id] + ["auto"]:
+        state.active_job_id = None
+        reply = post(name)
+        check(reply.get("status") == "queued" and fake.items[-1]["model_id"] == name,
+              f"POST /api/v1/generate model_id={name} is accepted", str(reply))
+finally:
+    state.cmd_q, state.ensure_worker, state.active_job_id = saved
+
+# -- E. the Composer side -----------------------------------------------------------------------------
+node = shutil.which("node")
+if node is None:
+    check(False, "node is on PATH to run the Composer's useModelStore.ts")
+else:
+    handoff = ROOT / "Temp" / "model_list_catalogue.json"
+    handoff.parent.mkdir(parents=True, exist_ok=True)
+    default = next((m["model_id"] for m in checkpoints.values() if m["engine_family"] == "wan22"), None)
+    handoff.write_text(json.dumps({
+        "models": models,
+        "checkpoints": sorted(checkpoints),
+        "raw": sorted(raw),
+        "default": default,
+    }), encoding="utf-8")
+    run = subprocess.run([node, str(ROOT / "tools" / "ops" / "probe_model_list.mjs"), str(handoff)],
+                         cwd=str(ROOT), capture_output=True, text=True)
+    sys.stdout.write(run.stdout)
+    if run.stderr.strip():
+        sys.stdout.write(run.stderr)
+    check(run.returncode == 0, "the Composer's model store agrees with the catalogue (node probe exit code)", str(run.returncode))
+
+print()
+print("[ALL PASS]" if failures == 0 else f"[{failures} FAILED]")
+sys.exit(1 if failures else 0)

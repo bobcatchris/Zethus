@@ -46,6 +46,7 @@ from .. import config
 __all__ = [
     "GenerationCancelled", "set_environment_defaults", "prepare_environment",
     "resolve_family", "family_catalog", "describe_model", "clip_spec", "snap_frames", "feature_outcome",
+    "ROLE_CHECKPOINT", "ROLE_RAW",
     "PipelineCache", "generate", "upscale",
 ]
 
@@ -455,23 +456,45 @@ def family_catalog() -> list[dict]:
             for key, spec in FAMILY_SPECS.items()]
 
 
+# What a file under ckpts/ is to the engine (GET /api/v1/models -> role):
+#   "checkpoint"  the main weights of a family that has a loader: what a render really runs on
+#   "raw"         every other file: text encoders, vocoders, segmenters, adapters, the second expert of
+#                 a pair, models that have no pipeline yet. The Composer lists these only on request.
+ROLE_CHECKPOINT = "checkpoint"
+ROLE_RAW = "raw"
+
+
+def _main_checkpoint(key: str) -> str:
+    """Lower-cased stem of the weights file a family loads as its transformer. Wan 2.2 splits it into a
+    high-noise and a low-noise expert; the high one stands for the pair (both load whichever is picked)."""
+    files = FAMILY_SPECS[key]["files"]
+    return Path(files.get("transformer") or files.get("high") or "").stem.lower()
+
+
 def describe_model(model_id: str, folder: str) -> dict:
     """Catalogue facts for one checkpoint (torch-free: the gateway calls this while listing models).
 
     ``kind`` is "image" / "video" (None when the engine does not know the checkpoint), ``runnable`` says
-    whether a loader exists for it, ``features`` is the Composer capability map described above, and
+    whether a loader exists for it, ``role`` says whether it is a checkpoint to render with or a raw file
+    (see ``ROLE_CHECKPOINT``), ``features`` is the Composer capability map described above, and
     ``clip`` is the frame grid and rate of a video family (see ``clip_spec``; None for everything else).
     """
     key = resolve_family(model_id)
     if key is not None:
         spec = FAMILY_SPECS[key]
-        return {"kind": spec["kind"], "engine_family": key, "runnable": key in _LOADERS,
+        runnable = key in _LOADERS
+        # a family claims several files (both Wan experts, an older LTX distil), but its loader reads
+        # one set of weights whichever is picked, so only that file is a checkpoint of its own
+        main = runnable and model_id.lower() == _main_checkpoint(key)
+        return {"kind": spec["kind"], "engine_family": key, "runnable": runnable,
+                "role": ROLE_CHECKPOINT if main else ROLE_RAW,
                 "features": {**_FEATURES_NONE, **spec.get("features", {})}, "clip": clip_spec(key)}
     hint = FOLDER_HINTS.get(folder)
     if hint is not None:
-        return {"kind": hint["kind"], "engine_family": None, "runnable": False,
+        return {"kind": hint["kind"], "engine_family": None, "runnable": False, "role": ROLE_RAW,
                 "features": {**_FEATURES_NONE, **hint["features"]}, "clip": None}
-    return {"kind": None, "engine_family": None, "runnable": False, "features": dict(_FEATURES_NONE), "clip": None}
+    return {"kind": None, "engine_family": None, "runnable": False, "role": ROLE_RAW,
+            "features": dict(_FEATURES_NONE), "clip": None}
 
 
 def feature_outcome(family: str, job: dict, gen: dict | None = None) -> dict:

@@ -1,14 +1,20 @@
 // Dynamic Model Selector — replaces the hardcoded preset cards.
 //
-// Lists every checkpoint the gateway discovers under ckpts/ (GET /api/v1/models),
-// grouped by family (Wan 2.2 / 2.1, MiniMax H3, LTX-Video 2.5 / 2.3, Sulphur,
-// Qwen Image 2.1, ...) with quantization tags and on-disk sizes. Selecting a
-// row updates the model store, which drives GenerationParams.model_id app-wide.
+// Lists the checkpoints the engine renders with (GET /api/v1/models, role
+// "checkpoint"), grouped by family (Wan 2.2 / 2.1, MiniMax H3, LTX-Video 2.5 /
+// 2.3, Sulphur, Qwen Image 2.1, ...) with quantization tags and on-disk sizes.
+// Selecting a row updates the model store, which drives GenerationParams.model_id
+// app-wide. The raw files of the weight store (text encoders, vocoders,
+// segmenters, ...) are listed only behind the advanced "Show all" switch, as
+// greyed rows that cannot be picked.
 import { useEffect, useMemo, useState } from "react";
 import { Check, RefreshCw, Search, Boxes, CircleAlert } from "lucide-react";
 import {
+  familyLabelOf,
   groupModels,
+  isCheckpoint,
   isRunnable,
+  listModels,
   useModelStore,
 } from "@/store/useModelStore";
 import type { ModelInfo } from "@/types/zethus";
@@ -57,6 +63,14 @@ function tierBadgeClass(tier: string): string {
   return "border-border/60 bg-secondary text-muted-foreground";
 }
 
+/** Why a raw file cannot be picked (the row's tooltip). */
+function rawTitle(model: ModelInfo): string {
+  if (model.engine_family) {
+    return `${familyLabelOf(model)} renders with its main checkpoint; this file is not picked on its own`;
+  }
+  return "Raw weights (text encoder, vocoder, segmenter, adapter, ...): not a checkpoint that renders on its own";
+}
+
 function ModelRow({
   model,
   selected,
@@ -66,25 +80,34 @@ function ModelRow({
   selected: boolean;
   onSelect: () => void;
 }) {
+  const raw = !isCheckpoint(model);
   return (
     <button
       type="button"
-      aria-pressed={selected}
-      onClick={onSelect}
-      title={model.relative_path}
+      aria-pressed={raw ? undefined : selected}
+      aria-disabled={raw || undefined}
+      onClick={raw ? undefined : onSelect}
+      title={raw ? rawTitle(model) : model.relative_path}
       className={cn(
-        "group flex w-full cursor-pointer items-center gap-2 rounded-md border px-2 py-1.5 text-left transition-colors",
-        selected
-          ? "border-telemetry-cyan/60 bg-telemetry-cyan/5"
-          : "border-transparent hover:bg-secondary/50"
+        "group flex w-full items-center gap-2 rounded-md border px-2 py-1.5 text-left transition-colors",
+        raw
+          ? "cursor-default border-transparent opacity-60"
+          : cn(
+              "cursor-pointer",
+              selected
+                ? "border-telemetry-cyan/60 bg-telemetry-cyan/5"
+                : "border-transparent hover:bg-secondary/50"
+            )
       )}
     >
       <span
         className={cn(
           "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border",
-          selected
-            ? "border-telemetry-cyan bg-telemetry-cyan/20 text-telemetry-cyan"
-            : "border-border text-transparent group-hover:border-primary/40"
+          raw
+            ? "border-dashed border-border text-transparent"
+            : selected
+              ? "border-telemetry-cyan bg-telemetry-cyan/20 text-telemetry-cyan"
+              : "border-border text-transparent group-hover:border-primary/40"
         )}
       >
         <Check className="h-2.5 w-2.5" />
@@ -92,18 +115,26 @@ function ModelRow({
       <span
         className={cn(
           "min-w-0 flex-1 truncate font-mono text-[11px]",
-          selected ? "text-foreground" : "text-muted-foreground group-hover:text-foreground"
+          selected && !raw
+            ? "text-foreground"
+            : cn("text-muted-foreground", !raw && "group-hover:text-foreground")
         )}
       >
         {model.model_id}
       </span>
-      {!isRunnable(model) && (
+      {!isRunnable(model) ? (
         <span
           title="Cataloged, but the engine has no pipeline for this checkpoint yet"
           className="shrink-0 rounded border border-telemetry-amber/40 bg-telemetry-amber/10 px-1 py-px font-mono text-[9px] font-semibold text-telemetry-amber"
         >
           SOON
         </span>
+      ) : (
+        raw && (
+          <span className="shrink-0 rounded border border-border bg-secondary px-1 py-px font-mono text-[9px] font-semibold text-muted-foreground">
+            RAW
+          </span>
+        )
       )}
       <span
         title={`Execution tier: ${model.quant}`}
@@ -135,6 +166,8 @@ export function ModelSelector({ fetchOnMount = true, className }: ModelSelectorP
   const error = useModelStore((s) => s.error);
   const ckptsDir = useModelStore((s) => s.ckptsDir);
   const selectedModelId = useModelStore((s) => s.selectedModelId);
+  const showAll = useModelStore((s) => s.showAll);
+  const setShowAll = useModelStore((s) => s.setShowAll);
   const fetchModels = useModelStore((s) => s.fetchModels);
   const selectModel = useModelStore((s) => s.selectModel);
 
@@ -146,18 +179,8 @@ export function ModelSelector({ fetchOnMount = true, className }: ModelSelectorP
 
   const selectedModel = models.find((m) => m.model_id === selectedModelId) ?? null;
 
-  const groups = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const filtered = q
-      ? models.filter((m) =>
-          [m.model_id, m.file, m.family, m.quant, m.relative_path]
-            .join(" ")
-            .toLowerCase()
-            .includes(q)
-        )
-      : models;
-    return groupModels(filtered);
-  }, [models, query]);
+  const view = useMemo(() => listModels(models, query, showAll), [models, query, showAll]);
+  const groups = useMemo(() => groupModels(view.shown), [view.shown]);
 
   return (
     <div className={cn("space-y-2", className)}>
@@ -198,6 +221,41 @@ export function ModelSelector({ fetchOnMount = true, className }: ModelSelectorP
           <RefreshCw className={cn("h-3.5 w-3.5", status === "loading" && "animate-spin")} />
         </button>
       </div>
+
+      {/* Advanced: also list the raw files of the weight store (greyed, not selectable) */}
+      {view.rawTotal > 0 && (
+        <div className="flex items-center justify-between gap-2 px-0.5">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={showAll}
+            onClick={() => setShowAll(!showAll)}
+            title="Also list raw weights (text encoders, vocoders, segmenters, adapters). They are shown for reference and cannot be picked."
+            className="flex cursor-pointer items-center gap-2 text-[10px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+          >
+            <span
+              aria-hidden="true"
+              className={cn(
+                "relative h-3.5 w-6 shrink-0 rounded-full border transition-colors",
+                showAll
+                  ? "border-telemetry-cyan/60 bg-telemetry-cyan/20"
+                  : "border-border bg-secondary"
+              )}
+            >
+              <span
+                className={cn(
+                  "absolute top-px size-2.5 rounded-full transition-all",
+                  showAll ? "left-[11px] bg-telemetry-cyan" : "left-px bg-muted-foreground/70"
+                )}
+              />
+            </span>
+            Show all
+          </button>
+          <span className="font-mono text-[9px] text-muted-foreground">
+            {view.rawTotal} raw {showAll ? "listed" : "hidden"}
+          </span>
+        </div>
+      )}
 
       {/* Catalogue */}
       {status === "error" ? (
@@ -269,9 +327,22 @@ export function ModelSelector({ fetchOnMount = true, className }: ModelSelectorP
             </div>
           ))}
           {groups.length === 0 && (
-            <p className="py-3 text-center text-[11px] text-muted-foreground">
-              No checkpoints match this filter.
-            </p>
+            <div className="space-y-1 py-3 text-center text-[11px] text-muted-foreground">
+              <p>
+                {query.trim()
+                  ? "No checkpoints match this filter."
+                  : "No checkpoint the engine can render with."}
+              </p>
+              {view.rawHidden > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAll(true)}
+                  className="cursor-pointer font-medium text-telemetry-cyan hover:underline"
+                >
+                  Show all to see {view.rawHidden} raw {view.rawHidden === 1 ? "file" : "files"}
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}

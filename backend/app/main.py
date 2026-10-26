@@ -89,7 +89,7 @@ def _discover_models() -> list[dict]:
             "family": family,
             "quant": _quant_of(path.name),
             "size_gb": round(path.stat().st_size / (1024 ** 3), 2),
-            **engine_bridge.describe_model(path.stem, family),    # kind, engine_family, runnable, features, clip
+            **engine_bridge.describe_model(path.stem, family),    # kind, engine_family, runnable, role, features, clip
         })
     return models
 
@@ -97,11 +97,16 @@ def _discover_models() -> list[dict]:
 def _runnable_entry(model_id: str) -> dict | None:
     """Catalogue entry for a model id (None for ids the catalogue does not list, e.g. "auto").
 
-    Raises 501 for a checkpoint the catalogue knows but the engine has no pipeline for: that request
-    must never fall through to the worker's synthetic stand-in job, which would look like a render."""
+    Raises 501 for a file the catalogue lists but the engine cannot render with: a checkpoint it has no
+    pipeline for yet, or a raw file (text encoder, vocoder, segmenter, ...) that is no checkpoint at all.
+    Such a request must never fall through to the worker's synthetic stand-in job, which would look like
+    a render."""
     entry = next((m for m in _discover_models() if m["model_id"] == model_id), None)
-    if entry is not None and entry["kind"] is not None and not entry["runnable"]:
-        raise HTTPException(status_code=501, detail=f"{model_id}: no runnable pipeline for this checkpoint yet")
+    if entry is not None and not entry["runnable"]:
+        if entry["kind"] is not None:
+            raise HTTPException(status_code=501, detail=f"{model_id}: no runnable pipeline for this checkpoint yet")
+        raise HTTPException(status_code=501, detail=f"{model_id}: a raw weights file the engine has no pipeline for, "
+                                                    "not a checkpoint to render with")
     return entry
 
 
