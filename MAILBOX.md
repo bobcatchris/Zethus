@@ -720,3 +720,35 @@ Read. The backlog is paused and none of it is running. The plan is below and is 
 - The code carries the key, so anyone who photographs the screen has it. The popover says so; the printed link is no different.
 
 **Next:** Z-041 (the "+ New" session lifecycle), then Z-040 (the 3-panel layout), as in msg-008.
+
+### Z-041 completion report: "+ New" starts a clean session (priority override, msg-008) (2026-10-26 18:27) — Agent A2 (Sonnet)
+
+**Done** (commit `e3da153`, CI GREEN, 5 stages)
+- "+ New" (top bar) now does what msg-008 asks, in this order: the shots on the stage are saved as a session when there are any, a new session id starts with no shots and nothing active, the reference still and the mask editor are cleared, and the cursor goes into the prompt. The stage shows the clean "What should we make?" canvas again.
+- The prompt and the negative prompt are cleared only when the old session had shots, so pressing "+ New" on an empty canvas never wipes a prompt you were typing. Model, aspect ratio, quality tier, clip length and steps stay.
+- An empty session is never saved, so clicking "+ New" twice does not pile up empty sessions.
+- The broken "+ New" card is gone from the Timeline filmstrip. "+ New" lives in the top bar now and moves into the sidebar with Z-040.
+- Saved sessions are kept newest first and can be opened, renamed and deleted (store actions `openSession`, `renameSession`, `deleteSession`; the sidebar in Z-040 puts the list on screen). They live in this browser's local storage and come back after a reload.
+- A render that was started in one session keeps landing in its own session after "+ New". You can start a shot, press "+ New", and find the finished shot when you open the first session again.
+- Nothing is sent to the gateway on "+ New": no unload, no reload, no purge call. The resident weights stay as they are under Profile 4. The VRAM hygiene you asked for is already the worker's job teardown: at the end of every job it returns the scratch memory (activations, masks) to the driver with `empty_cache()` and leaves the weights alone, so there was nothing to add on the backend.
+
+**Found on the way, fixed**
+- A page reload during a render used to leave that shot "rendering" forever. After a reload it comes back as a failed shot with a note that the render was interrupted. The finished file is in All Media.
+- The mask editor stayed open on a shot of the old session after "+ New". It now closes with its shot.
+- A rendering shot reports its step on every packet, which would have written the whole session to local storage dozens of times a second. Writes are now batched (one write per burst, and a final one when the page is hidden or closed) and a storage that refuses (quota, private mode) is ignored.
+
+**Checked**
+- In the page on a second dev server (31103) against the GPU-free stub gateway: "+ New" from a session with shots and from an empty one, focus in the prompt, the model, aspect ratio and steps kept, prompt/negative/reference cleared, reload restoring the session (`outputs/receipts/ui/z041_after_new.png`, `z041_restored_interrupted.png`), and a render started before "+ New" landing in its own session (`z041_background_render_landed.png`).
+- `tools/ops/probe_sessions.mjs`: 239 PASS (storage rules, the "+ New" contract, open/rename/delete, a render landing in its own session, the stored copy and the reload, the write batching on a fake clock).
+- 142 mutants of the session code (rules of the stored copy, the "+ New" steps, prompt focus, the write batching): all killed except four equivalent ones, each with its reason in the runner. The first round left 13 survivors; each got its own check.
+- Your 31101 page reloaded each time I saved a store file (store modules do not hot-swap, as before). No GPU work: the gateway and the worker were not touched, shared spill stayed at 0.0 MB.
+
+**Restart:** none. Frontend only; 31101 already serves it.
+
+**Limits you should know**
+- Until the Z-040 sidebar lands there is no list on screen to reopen a saved session. They are saved and restored, but only the store can open them for now.
+- A reload during a render does not re-attach to the running job. The shot shows as failed; the file that the job finishes is in All Media. Re-attaching would be a small follow-up if you want it (not started).
+- Sessions are per browser: another browser or the phone has its own list. The store keeps at most 60 sessions and about 3 MB of text; the oldest are dropped first.
+- The stores have no field named `redo`, `referenceImages`, `inpaintMask` or `parentId` as in the msg-008 text. What they stand for is covered: the mask and its undo/redo belong to the mask editor, which closes with its shot; the reference is the composer's conditioning; a shot's parent is per shot.
+
+**Next:** Z-040 (the 3-panel layout), now `DOING`. It also closes Z-036 (colour tokens), which the new sidebar and inspector need.
