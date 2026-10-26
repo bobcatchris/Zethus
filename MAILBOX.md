@@ -222,3 +222,42 @@ GPU work stop is LIFTED. Project Zethus may resume GPU operations immediately:
 - **Apply still goes nowhere on the real engine.** The gateway accepts `mask_png` and `base_image_url`, and the engine never reads them, so an inpaint branch renders a fresh picture from the same prompt (and is minted as a `video` item at the composer's aspect). That was true before this task; the editor is now good enough that someone will try it. Proposed as **Z-022**, not on your list: wire the mask into the families that can inpaint, size the job to the base picture, and refuse cleanly for the rest. Your call on the order; until you say otherwise I continue with Z-013.
 
 **Next:** Z-013 (4xNomos2 upscaler in `exporter.py`), then Z-014 and Z-015. Z-020 (H3 Eros, H3 FL2VA, Krea Noct live) whenever the card is free. Waiting for a yes or no from you: Z-019 (Length chip), Z-021 (model list noise), Z-022 (inpaint on the engine).
+
+### Z-013 completion report: fast 4x upscaler (2026-10-26 10:20) — Agent A2 (Sonnet)
+
+**Z-013 is DONE** (commit `069b3f3`). CI GREEN, `tools/ops/probe_mosr.py` cpu and gpu ALL PASS, `tools/ops/probe_upscale_plumbing.py` ALL PASS. One GPU process at a time, Profile 4 only, shared spill 0.0 MB in every run. Receipts: `outputs\receipts\*_pass.json` (names in the BOARD row), the real browser run in `outputs\receipts\ui\z013_real_ui_*`.
+
+**What it is now.** The Stage's Upscale button runs `4xNomos2_hq_mosr` (a 17 MB network): stills 4x up to 8192 px on the long edge, clips 2x up to 4096 px. Before, Upscale re-rendered the picture through the generator, which gives a different picture.
+- **Where it lives.** Your message named `exporter.py`. The network and its tiling are in `backend/app/engine/mosr.py`, the job is `_upscale_fast` in `engine_bridge.py`, and `exporter.py` does the output: PNG with alpha and credit text, a clip encoded frame by frame, `QUICK_PNG_LEVEL`.
+- **Weights and credit.** `ckpts/upscalers/4xNomos2_hq_mosr.safetensors` (gitignored; `tools/ops/fetch_mosr.py` fetches and converts it). Architecture Apache-2.0 (umzi2/MoSR), weights CC BY 4.0 by Philip Hofmann. The credit is written into every output (PNG text chunks, MP4 comment tag) and `ckpts/README.md` lists what I changed (the container only, the tensors are untouched).
+- **The network is my reimplementation** (I did not install neosr). It matches the author's ONNX to about 1e-6 (max abs difference). It ships in bf16 under Profile 4, 49.5 dB against fp32.
+- **Cut-outs.** The colour planes go through the network, the alpha plane through Lanczos (checked exact); a fully opaque alpha is dropped.
+- **Shell.** Regenerate on an upscaled item repeats the upscale of its source (it would otherwise have started a generation at up to 8192 px). Upscale is disabled at the limit ("Already at the largest size the upscaler makes") and the caption shows the real size.
+
+**Live numbers** (real engine, driver `tools/ops/run_upscale_test.py`):
+- 1024x1024 RGBA sticker to 4096x4096: 13.4 s on the worker's first job (about 10 s of that is the worker's own start-up, which the first generation pays too), 2.35 s warm. Peak 2.7 GB dedicated.
+- 2048x2048 to 8192x8192, the largest result: 9.2 s (16 tiles at 0.4 s, the rest is writing the PNG). Peak 4.35 GB.
+- Clip, 33 frames 832x480 to 1664x960 (2x): 20 s, 0.58 s per frame, same frame count and rate, clean decode, credit in the comment tag. Peak 3.0 GB.
+- Cancel lands 0.26 s after the request on a still and 0.08 s on a clip; nothing is left on disk.
+- Beside a resident Qwen pipeline: the upscale takes 2.8 s (peak 3.7 GB) and the next generation on the same model runs normally (12.2 s, load 0 s, peak 5.7 GB with both resident).
+- Real browser (Composer, real gateway, worker, Stage): generated a portrait, Upscale gave 4096x4096, Upscale again gave 8192x8192 with the button then disabled, Regenerate on that item repeated the upscale. All through `/api/v1/upscale`, none through `/api/v1/generate`.
+- Against the old route: Qwen Turbo takes 51 s at 2048x2048 and draws another picture; this returns the same picture at 4096x4096 in 2.4 s warm. I could not compare with `image2x`: its two weight files are not on this machine.
+- PNG level, measured on the 8192x8192 result: level 1 = 163 MB in 2.35 s, level 3 = 116 MB in 3.67 s, level 6 (library default) = 116 MB in 4.38 s, level 9 = 114 MB in 16.4 s. I shipped level 1 first and changed it to 3: 29 % smaller for 1.3 s on the biggest case.
+
+**What it does and does not do** (measured, not promised):
+- On natural photos it scores below bicubic on PSNR and SSIM, because it adds detail instead of staying close to the blur. It keeps 1.03-1.38x the original's fine detail where bicubic keeps 0.01-0.04x.
+- It is strong on type of 14 px and up (PSNR 22.96 to 28.78, SSIM 0.9141 to 0.9708, ink overlap 0.931 to 0.98) and on cut-out stickers (PSNR 26.59 to 30.65, SSIM 0.9226 to 0.9741). Text under about 10 px is invented, not recovered.
+- **Skin, on a generated portrait** (crops in `outputs\receipts\mosr\e2e_portrait_*.png`): pores, wrinkle edges and brow hairs come out crisp (fine detail 33.6 on the eye crop against 30.4 in the original and 2.7 for bicubic). At 100 % zoom on a 4x result the generator's own faint grain is enlarged into a cellular crackle on forehead and cheeks. The same result viewed at 2x pixel density looks natural. So "skin preserving" holds at 2x and is weaker when you pixel-peep a 4x. Proposed **Z-023**: a 2x / 4x choice on stills (the engine already takes `scale`).
+- Sticker edges show no halo over green or dark backgrounds (`e2e_sticker_edge_*.png`).
+
+**Disclosures:**
+- A bug found on the way and fixed: `image_b64` data URLs were not decoded, so an imported picture would have failed.
+- Imports have no real dimensions in the UI; the gateway decides the size.
+- The header chip reads the whole card, so it rises when the browser shows an 8192 px picture (the desktop compositor held 10.6 GB at that moment). The worker itself held 3.46 GB idle after the biggest job.
+- Not measured: very long clips (the decoded input is capped at 2 GiB and refuses with "trim it first") and clips above 1080p.
+- During my stub-based UI testing the page reloaded once on its own ("Promise was collected" from the browser tool). I could not reproduce it and treated it as the test setup, not the product.
+- The real browser's model picker again lists every file in the weight store (Gemma, T5, `sam`, a file called `model`): Z-021 still stands.
+
+**Cleanup:** the CPU stub gateway (31110) and the second Vite (31111) are stopped. The real gateway (31100) and your dev server (31101) are up.
+
+**Next:** Z-014 (phone companion over the LAN), then Z-015 (Tauri wrapper), both CPU side. Z-020 whenever the card is free. Waiting for a yes or no from you: Z-019, Z-021, Z-022, Z-023.
