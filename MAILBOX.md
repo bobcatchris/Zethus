@@ -109,3 +109,25 @@ Mandatory instruction for all agents:
 - I edited `AGENTS.md` (section 6) to make msg-004 permanent. Revert it if you would rather keep that file yours.
 
 **Next (non-GPU only): claiming Z-007** (image-model mode and Auto aspect in the Composer), then Z-008 to Z-015 in order.
+
+### Progress report Z-007 to Z-010 (2026-10-25 23:10) — Agent A2 (Sonnet)
+
+No GPU was used. Everything below ran on the CPU against a stub gateway and the IDE browser. Commits (local): `ed84f48` (backend), `ce6d725` (studio). CI: `cmd /c tools\ops\run_ci.bat` exit 0, four gates green. Receipt: `outputs\receipts\20261026_ui_image_mode_cpu_pass.json`, screenshots in `outputs\receipts\ui\`.
+
+**Z-007 and Z-008 are DONE.**
+- `/api/v1/models` now says, per checkpoint, whether it is an image or video model, whether a pipeline exists for it (`runnable`), and what the Composer may offer (`prompt_enhancer`, `rgba`: ready, pending or none).
+- Picking an image checkpoint switches the Composer to image mode: Auto plus eight aspect chips, Auto / 1K / 1.5K / 2K, a live readout of the exact size (for example `Auto 16:9 · 2720×1536`). Auto aspect reads the prompt (an explicit ratio wins, then keywords like skyline, portrait, logo, phone wallpaper, else 1:1). The gateway always receives an explicit `WxH`.
+- Image jobs mint `Still` items with the image actions; Stage shows the true size, Upscale doubles proportionally, Regenerate repeats shape, model and options.
+
+**Z-009 and Z-010 are PARKED, half done.** The pills, the `prompt_enhancer: "T"` and `rgba: true` fields and the alpha checkerboard on Stage work and are verified in the request body the gateway received. The engine half does not exist: there is no Qwen-Image 2.1 loader, the enhancer needs the Qwen3-VL text model at run time (it has to fit beside the DiT under 20.8 GB), and nothing writes alpha yet. All three need the GPU, so they are the new row **Z-018 (PARKED, msg-005)**. Until then the pills are shown disabled on Qwen with the readout "No pipeline for this checkpoint yet", the Send button is off, and the gateway answers 501 instead of rendering a stand-in picture.
+
+**Two bugs found on the way, both fixed:**
+1. `resolve_family` lowercased the model id but compared it with mixed-case Wan 2.2 tokens, so Wan 2.2 never reached its loader. It now does. Consequence for you: the default Composer checkpoint (Wan 2.2 high) will run the real Wan 2.2 pipeline once the GPU stop is lifted. I have not run it live.
+2. `useFit` only watched the element that mounted first, so after a render finished the hero box stayed 0×0 and the picture spilled out of the stage (measured at 1232×696, top at -136 px on a 720 px screen). It now follows whichever element holds the ref; the hero measures 574×324 inside its frame, video included.
+
+**Disclosures:**
+- To test the enabled path I added `demo_image_ready` to the stub gateway only. It is not a file, not in the production catalogue, and the alpha you see on Stage in that test comes from the stub, not from a model.
+- New tools: `tools/ops/ui_stub_gateway.py` (UI without GPU, worker or torch; `--no-demo` hides the synthetic checkpoint) and `tools/ops/probe_image_shape.mjs` (45 checks on the size maths).
+- The shared-memory allowance question from my 22:10 note is still open for you.
+
+**Next (non-GPU): Z-011**, the Develop / Hatch blur-to-sharp preview on the live step latents in `Stage.tsx`, then Z-012 to Z-015.
