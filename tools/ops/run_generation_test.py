@@ -1,0 +1,434 @@
+#!/usr/bin/env python
+"""Live generation driver for the Zethus gateway.
+
+Dispatches ONE generation to a running gateway, records the telemetry stream, verifies the
+produced clip and writes a JSON proof receipt to S:\\Zethus\\outputs\\receipts\\.
+
+    python tools\\ops\\run_generation_test.py --model ltx-2.5-22b-distilled_diffusion_model_int8_convrot ^
+        --resolution 640x384 --frames 17 --steps 8 --seed 1234
+
+Rule 1 (one GPU process at a time) is enforced up front: the driver refuses to dispatch while the
+gateway reports an active job.  VRAM law: peak dedicated <= the gateway's cap, shared == 0.0 MB.
+
+Exit code: 0 every check passed | 1 a check failed | 2 the job did not complete | 3 gateway not ready.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+OUTPUTS = ROOT / "outputs"
+TERMINAL = ("job_completed", "job_failed", "job_cancelled", "job_rejected")
+
+
+# -------------------------------------------------------------------------------- http helpers
+def http(method: str, url: str, payload: dict | None = None, headers: dict | None = None,
+         timeout: float = 30.0, read: bool = True):
+    """(status, headers, body_bytes). HTTP errors are returned, not raised."""
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    hdrs = {"Content-Type": "application/json", **(headers or {})} if payload is not None else dict(headers or {})
+    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+    try:
+        resp = urllib.request.urlopen(req, timeout=timeout)
+    except urllib.error.HTTPError as err:
+        resp = err
+    body = resp.read() if read else b""
+    return resp.status if hasattr(resp, "status") else resp.code, dict(resp.headers.items()), body
+
+
+def get_json(url: str, timeout: float = 15.0) -> dict:
+    status, _headers, body = http("GET", url, timeout=timeout)
+    if status != 200:
+        raise RuntimeError(f"GET {url} -> HTTP {status}")
+    return json.loads(body)
+
+
+# -------------------------------------------------------------------------------- media probes
+def find_ffmpeg() -> str | None:
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    sys.path.insert(0, str(ROOT / "backend"))
+    try:
+        from app.engine.exporter import find_ffmpeg as _find          # same resolver the engine uses
+        return _find()
+    except Exception:
+        return None
+
+
+def mp4_boxes(path: Path, limit: int = 24) -> list[str]:
+    """Top-level ISO-BMFF box order, e.g. ['ftyp', 'moov', 'free', 'mdat']."""
+    names: list[str] = []
+    total = path.stat().st_size
+    with open(path, "rb") as fh:
+        pos = 0
+        while pos + 8 <= total and len(names) < limit:
+            fh.seek(pos)
+            head = fh.read(16)
+            size, kind = struct.unpack(">I4s", head[:8])
+            header_len = 8
+            if size == 1:
+                size = struct.unpack(">Q", head[8:16])[0]
+                header_len = 16
+            elif size == 0:
+                size = total - pos
+            names.append(kind.decode("latin1"))
+            if size < header_len:
+                break
+            pos += size
+    return names
+
+
+def probe_media(ffmpeg: str, path: Path) -> dict:
+    run = lambda *a: subprocess.run([ffmpeg, "-hide_banner", "-nostdin", *a], capture_output=True,
+                                    text=True, encoding="utf-8", errors="replace").stderr
+    head = run("-i", str(path))
+    media: dict = {"video": None, "audio": None, "duration_s": None}
+    duration = re.search(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)", head)
+    if duration:
+        h, m, s = duration.groups()
+        media["duration_s"] = round(int(h) * 3600 + int(m) * 60 + float(s), 3)
+    for line in head.splitlines():
+        if "Video:" in line and media["video"] is None:
+            size = re.search(r"\b(\d{2,5})x(\d{2,5})\b", line)
+            fps = re.search(r"(\d+(?:\.\d+)?) fps", line)
+            pix = re.search(r"\b(yuv\w+|rgb\w+|gbr\w+|gray\w*)\b", line)
+            media["video"] = {"codec": re.search(r"Video: (\w+)", line).group(1),
+                              "width": int(size.group(1)) if size else None,
+                              "height": int(size.group(2)) if size else None,
+                              "fps": float(fps.group(1)) if fps else None,
+                              "pix_fmt": pix.group(1) if pix else None}
+        elif "Audio:" in line and media["audio"] is None:
+            rate = re.search(r"(\d+) Hz", line)
+            media["audio"] = {"codec": re.search(r"Audio: (\w+)", line).group(1),
+                              "sample_rate": int(rate.group(1)) if rate else None,
+                              "layout": "stereo" if "stereo" in line else ("mono" if "mono" in line else "other")}
+    decode = run("-i", str(path), "-map", "0:v:0", "-f", "null", "-")
+    counts = re.findall(r"frame=\s*(\d+)", decode)
+    media["frames_decoded"] = int(counts[-1]) if counts else None
+    media["decode_errors"] = [ln for ln in decode.splitlines() if re.search(r"error|invalid|corrupt", ln, re.I)][:5]
+    return media
+
+
+# -------------------------------------------------------------------------------- telemetry
+async def collect(ws_url: str, events: list, ready: asyncio.Event, stop: asyncio.Event) -> None:
+    """Append every JSON telemetry event (stamped with arrival time) until `stop`; reconnect on drops."""
+    from websockets.asyncio.client import connect
+    attempt = 0
+    while not stop.is_set() and attempt < 20:
+        try:
+            async with connect(ws_url, max_size=None, ping_interval=20, open_timeout=10) as ws:
+                ready.set()
+                attempt = 0
+                while not stop.is_set():
+                    try:
+                        msg = await asyncio.wait_for(ws.recv(), timeout=0.5)
+                    except asyncio.TimeoutError:
+                        continue
+                    now = time.time()
+                    if isinstance(msg, bytes):
+                        events.append({"event": "latent_frame_bytes", "bytes": len(msg), "_t": now})
+                        continue
+                    evt = json.loads(msg)
+                    evt["_t"] = now
+                    events.append(evt)
+        except Exception as exc:                                    # noqa: BLE001 - reconnect on any socket drop
+            attempt += 1
+            events.append({"event": "driver_ws_error", "error": f"{type(exc).__name__}: {exc}", "_t": time.time()})
+            await asyncio.sleep(min(2.0 * attempt, 10.0))
+
+
+def adapter_counters() -> dict:
+    """Adapter-wide GPU memory in MiB, every process on the card, straight from the Windows counters ({} off Windows).
+    Informational: it includes the desktop's own buffers, so it is not what the 0.0 MB law is judged on."""
+    if os.name != "nt":
+        return {}
+    script = ("$d=(Get-Counter '\\GPU Adapter Memory(*)\\Dedicated Usage').CounterSamples | Measure-Object CookedValue -Sum;"
+              "$s=(Get-Counter '\\GPU Adapter Memory(*)\\Shared Usage').CounterSamples | Measure-Object CookedValue -Sum;"
+              "'{0} {1}' -f [double]$d.Sum,[double]$s.Sum")
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True, timeout=30)
+        dedicated, shared = (float(t) for t in out.stdout.split()[:2])
+        return {"dedicated_mb": round(dedicated / 1048576, 1), "shared_mb": round(shared / 1048576, 1)}
+    except Exception as exc:                                        # noqa: BLE001
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
+def summarise_vram(events: list, job_id: str) -> dict:
+    ded, shr, proc, system = [], [], [], []
+    for e in events:
+        if e.get("job_id") == job_id and "vram_dedicated_mb" in e:
+            ded.append(float(e["vram_dedicated_mb"]))
+            shr.append(float(e.get("vram_shared_mb") or 0.0))
+            if "vram_shared_process_mb" in e:
+                proc.append(float(e["vram_shared_process_mb"]))
+            if "vram_shared_system_mb" in e:
+                system.append(float(e["vram_shared_system_mb"]))
+    return {"samples": len(ded), "peak_dedicated_mb": max(ded) if ded else None,
+            "peak_shared_spill_mb": max(shr) if shr else None,
+            "peak_shared_process_mb": max(proc) if proc else None,
+            "peak_shared_system_mb": max(system) if system else None}
+
+
+# -------------------------------------------------------------------------------- the run
+async def run(args) -> int:
+    base = args.base.rstrip("/")
+    ws_url = base.replace("http://", "ws://").replace("https://", "wss://") + "/ws/live"
+
+    # ---- readiness + Rule 1 pre-flight
+    deadline = time.time() + args.wait_ready
+    health = None
+    while time.time() < deadline:
+        try:
+            health = get_json(f"{base}/api/v1/system/health")
+            if health.get("status") == "ok" and health.get("gpu") not in (None, "unknown"):
+                break
+        except Exception:
+            pass
+        await asyncio.sleep(2.0)
+    else:
+        print(f"[FAIL] gateway at {base} not ready after {args.wait_ready:.0f}s (last health: {health})")
+        return 3
+    if health.get("active_job_id"):
+        print(f"[FAIL] Rule 1: gateway reports an active job ({health['active_job_id']}); refusing to dispatch")
+        return 3
+    cap = float(health["limits"]["vram_dedicated_cap_mb"])
+    shared_limit = float(health["limits"]["vram_shared_limit_mb"])
+    baseline = adapter_counters()
+    print(f"[ready] {health['gpu']} | torch {health.get('torch')} | hip {health.get('rocm_hip')} | cap {cap:.0f} MB | "
+          f"adapter baseline (all processes): dedicated {baseline.get('dedicated_mb')} MB, shared {baseline.get('shared_mb')} MB")
+
+    payload = {"model_id": args.model, "prompt": args.prompt, "negative_prompt": args.negative,
+               "steps": args.steps, "resolution": args.resolution, "seed": args.seed, "format": args.format}
+    if args.frames:
+        payload["frames"] = args.frames
+    if args.cfg is not None:
+        payload["cfg"] = args.cfg
+
+    events: list = []
+    ready, stop = asyncio.Event(), asyncio.Event()
+    collector = asyncio.create_task(collect(ws_url, events, ready, stop))
+    try:
+        await asyncio.wait_for(ready.wait(), timeout=15)
+    except asyncio.TimeoutError:
+        print("[FAIL] telemetry socket did not open")
+        stop.set()
+        return 3
+
+    t_dispatch = time.time()
+    status, _h, body = http("POST", f"{base}/api/v1/generate", payload)
+    if status != 200:
+        print(f"[FAIL] dispatch rejected: HTTP {status} {body[:300]!r}")
+        stop.set()
+        return 3
+    job_id = json.loads(body)["job_id"]
+    print(f"[dispatch] job {job_id}: {payload}")
+
+    # ---- follow the job
+    terminal = None
+    last_print, seen_steps = 0.0, 0
+    while time.time() - t_dispatch < args.timeout:
+        await asyncio.sleep(0.5)
+        mine = [e for e in events if e.get("job_id") == job_id]
+        for e in mine:
+            if e["event"] in TERMINAL:
+                terminal = e
+                break
+        if terminal:
+            break
+        steps = [e for e in mine if e["event"] == "step_progress"]
+        for e in steps[seen_steps:]:
+            print(f"  step {e.get('step')}/{e.get('total_steps')}  {e.get('step_time_s')} s  "
+                  f"vram {e.get('vram_dedicated_mb')} MB  shared {e.get('vram_shared_mb')} MB")
+        seen_steps = len(steps)
+        if time.time() - last_print > 20:
+            vr = [e for e in mine if "vram_dedicated_mb" in e]
+            tail = f"vram {vr[-1]['vram_dedicated_mb']} MB shared {vr[-1].get('vram_shared_mb')} MB" if vr else "no vram sample yet"
+            print(f"  [t+{time.time() - t_dispatch:5.0f}s] {len(mine)} events, {tail}")
+            last_print = time.time()
+        if any(e["event"] == "vram_violation" for e in mine):
+            print("  [vram_violation] " + json.dumps([e for e in mine if e["event"] == "vram_violation"][-1]))
+        if int(time.time() - t_dispatch) % 5 == 0:                  # poll the hub record: survives a dropped socket
+            try:
+                rec = get_json(f"{base}/api/v1/jobs/{job_id}", timeout=5)
+                if rec.get("status") in ("completed", "failed", "cancelled", "rejected") and not terminal:
+                    terminal = {"event": {"completed": "job_completed", "failed": "job_failed",
+                                          "cancelled": "job_cancelled", "rejected": "job_rejected"}[rec["status"]],
+                                "job_id": job_id, "result": rec.get("result"), "error": rec.get("error"), "_t": time.time()}
+                    break
+            except Exception:
+                pass
+    t_end = time.time()
+    await asyncio.sleep(2.5)                                         # let job_released + trailing vram land
+    stop.set()
+    await collector
+
+    mine = [e for e in events if e.get("job_id") == job_id]
+    vram = summarise_vram(events, job_id)
+    post = adapter_counters()
+    started = next((e for e in mine if e["event"] == "job_started"), None)
+    steps = [e for e in mine if e["event"] == "step_progress"]
+    receipt: dict = {
+        "receipt": "zethus.generation-proof/v1",
+        "created": datetime.now().isoformat(timespec="seconds"),
+        "base": base, "gpu": health.get("gpu"), "torch": health.get("torch"), "rocm_hip": health.get("rocm_hip"),
+        "request": payload, "job_id": job_id,
+        "outcome": terminal["event"] if terminal else "timeout",
+        "error": (terminal or {}).get("error"),
+        "timing": {
+            "end_to_end_s": round(t_end - t_dispatch, 2),
+            "dispatch_to_started_s": round(started["_t"] - t_dispatch, 2) if started else None,
+            "first_step_after_dispatch_s": round(steps[0]["_t"] - t_dispatch, 2) if steps else None,
+            "denoise_span_s": round(steps[-1]["_t"] - steps[0]["_t"], 2) if len(steps) > 1 else None,
+            "step_times_s": [e.get("step_time_s") for e in steps],
+            "worker_wall_s": (terminal or {}).get("wall_s"),
+        },
+        "vram": {"cap_mb": cap, "shared_limit_mb": shared_limit,
+                 "shared_allowance_mb": health["limits"].get("vram_shared_allowance_mb"), **vram,
+                 "adapter_before": baseline, "adapter_after": post,
+                 "note": "peak_shared_spill_mb = engine-process shared GPU memory beyond the runtime allowance (the 0.0 MB law); "
+                         "peak_shared_process_mb = the raw process figure; peak_shared_system_mb / adapter_* include every "
+                         "other process on the card"},
+        "event_counts": {},
+    }
+    for e in events:
+        receipt["event_counts"][e["event"]] = receipt["event_counts"].get(e["event"], 0) + 1
+
+    checks: list[tuple[str, bool, str]] = []
+
+    def check(name: str, ok: bool, detail: str = "") -> None:
+        checks.append((name, bool(ok), detail))
+
+    check("job completed", terminal is not None and terminal["event"] == "job_completed",
+          receipt["outcome"] if not terminal or terminal["event"] != "job_completed" else "")
+    result = (terminal or {}).get("result") or {}
+    receipt["result"] = result
+    check("vram sampled during the job", vram["samples"] > 0, f"{vram['samples']} samples")
+    if vram["peak_dedicated_mb"] is not None:
+        check(f"peak dedicated VRAM <= {cap:.0f} MB", vram["peak_dedicated_mb"] <= cap, f"peak {vram['peak_dedicated_mb']} MB")
+        check("shared GPU memory spill == 0.0 MB", (vram["peak_shared_spill_mb"] or 0.0) <= shared_limit,
+              f"peak spill {vram['peak_shared_spill_mb']} MB (engine process raw {vram['peak_shared_process_mb']} MB, "
+              f"runtime allowance {health['limits'].get('vram_shared_allowance_mb', 'n/a')} MB)")
+    check("no vram_violation event", not any(e["event"] == "vram_violation" for e in mine))
+
+    if terminal and terminal["event"] == "job_completed":
+        check("step_progress observed", len(steps) >= 1, f"{len(steps)} steps (requested {args.steps})")
+        video_url = result.get("video_url") or ""
+        out_file = Path(result.get("output_file") or "")
+        if not out_file.is_file() and video_url.startswith("/outputs/"):
+            out_file = OUTPUTS / video_url[len("/outputs/"):]
+        check("clip on disk", out_file.is_file() and out_file.stat().st_size > 0,
+              f"{out_file} ({out_file.stat().st_size if out_file.is_file() else 0} bytes)")
+        in_videos = (OUTPUTS / "videos").resolve() in out_file.resolve().parents if out_file.exists() else False
+        check("clip under outputs\\videos", in_videos, str(out_file))
+        if out_file.is_file():
+            ffmpeg = find_ffmpeg()
+            if ffmpeg:
+                media = probe_media(ffmpeg, out_file)
+                media["boxes"] = mp4_boxes(out_file) if out_file.suffix.lower() in (".mp4", ".mov", ".m4v") else []
+                media["bytes"] = out_file.stat().st_size
+                receipt["media"] = media
+                video = media["video"] or {}
+                check("video stream is h264/yuv420p" if args.format == "h264" else "video stream present",
+                      bool(video) and (args.format != "h264" or (video.get("codec") == "h264" and video.get("pix_fmt") == "yuv420p")),
+                      json.dumps(video))
+                want_w, want_h = (int(x) for x in args.resolution.lower().split("x"))
+                check("resolution matches the request (after family snapping)",
+                      (video.get("width"), video.get("height")) == (result.get("width"), result.get("height")),
+                      f"file {video.get('width')}x{video.get('height')} | engine {result.get('width')}x{result.get('height')} | "
+                      f"requested {want_w}x{want_h}")
+                check("decoded frame count == reported frames",
+                      media["frames_decoded"] == result.get("frames"),
+                      f"decoded {media['frames_decoded']} | reported {result.get('frames')} | requested {args.frames}")
+                check("decode is clean", not media["decode_errors"], "; ".join(media["decode_errors"]))
+                if args.expect_audio:
+                    check("audio track muxed", media["audio"] is not None, json.dumps(media["audio"]))
+                if media["boxes"]:
+                    boxes = media["boxes"]
+                    check("faststart (moov before mdat)", "moov" in boxes and "mdat" in boxes and boxes.index("moov") < boxes.index("mdat"),
+                          " > ".join(boxes))
+            else:
+                check("ffmpeg available for the media probe", False, "ffmpeg not found")
+        # HTTP: the clip is served by the gateway with Range support (the timeline scrubber's contract)
+        if video_url:
+            targets = [("gateway", base)] + [(f"via {v}", v.rstrip("/")) for v in args.via]
+            receipt["http"] = {}
+            for label, root in targets:
+                url = root + video_url
+                try:
+                    st_full, hd_full, _ = http("GET", url, read=False)
+                    st_rng, hd_rng, body_rng = http("GET", url, headers={"Range": "bytes=0-1023"})
+                    size = out_file.stat().st_size
+                    rng_ok = (st_rng == 206 and hd_rng.get("content-range", "").lower().startswith("bytes 0-")
+                              and len(body_rng) == min(1024, size))
+                    receipt["http"][label] = {"get": st_full, "accept_ranges": hd_full.get("accept-ranges"),
+                                              "content_type": hd_full.get("content-type"),
+                                              "range": st_rng, "content_range": hd_rng.get("content-range"),
+                                              "range_body_bytes": len(body_rng)}
+                    check(f"{label}: GET 200 + Range 206", st_full == 200 and rng_ok,
+                          f"GET {st_full} | Range {st_rng} {hd_rng.get('content-range')} body {len(body_rng)}")
+                except Exception as exc:                            # noqa: BLE001
+                    check(f"{label}: GET 200 + Range 206", False, f"{type(exc).__name__}: {exc}")
+    receipt["checks"] = [{"name": n, "ok": ok, "detail": d} for n, ok, d in checks]
+    receipt["verdict"] = "PASS" if checks and all(ok for _n, ok, _d in checks) else "FAIL"
+
+    # ---- report + receipt
+    print()
+    for name, ok, detail in checks:
+        print(f"  [{'PASS' if ok else 'FAIL'}] {name}" + (f"  -- {detail}" if detail else ""))
+    tm = receipt["timing"]
+    print(f"\n  end-to-end {tm['end_to_end_s']} s | load {result.get('load_s')} s | steps {tm['step_times_s']} | "
+          f"peak dedicated {vram['peak_dedicated_mb']} MB | peak shared spill {vram['peak_shared_spill_mb']} MB "
+          f"(engine raw {vram['peak_shared_process_mb']} MB)")
+    print(f"  adapter-wide (all processes): before {baseline} | after {post} | peak shared {vram['peak_shared_system_mb']} MB")
+    if receipt["error"]:
+        print(f"  error: {receipt['error']}")
+    receipts_dir = OUTPUTS / "receipts"
+    receipts_dir.mkdir(parents=True, exist_ok=True)
+    tag = args.tag or re.sub(r"[^A-Za-z0-9._-]+", "_", f"{args.model}_{args.resolution}_{args.frames or 'auto'}f")
+    path = receipts_dir / f"{datetime.now():%Y%m%d-%H%M%S}_{tag}_{receipt['verdict'].lower()}.json"
+    path.write_text(json.dumps(receipt, indent=2, default=str), encoding="utf-8")
+    print(f"  receipt: {path}")
+    print(f"[VERDICT: {receipt['verdict']}]")
+    if receipt["outcome"] != "job_completed":
+        return 2
+    return 0 if receipt["verdict"] == "PASS" else 1
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--base", default="http://127.0.0.1:31100")
+    ap.add_argument("--via", action="append", default=[], help="extra base URL (e.g. the Vite proxy) the clip must also be served from")
+    ap.add_argument("--model", required=True)
+    ap.add_argument("--prompt", default="A slow cinematic dolly shot of ocean waves rolling onto a dark sand beach at sunset, "
+                                        "seagulls crying in the distance, soft surf sound.")
+    ap.add_argument("--negative", default="")
+    ap.add_argument("--resolution", default="640x384")
+    ap.add_argument("--frames", type=int, default=17)
+    ap.add_argument("--steps", type=int, default=8)
+    ap.add_argument("--seed", type=int, default=1234)
+    ap.add_argument("--cfg", type=float, default=None)
+    ap.add_argument("--format", default="h264", choices=("h264", "prores"))
+    ap.add_argument("--expect-audio", action="store_true", help="fail unless the clip carries an audio track")
+    ap.add_argument("--timeout", type=float, default=2700.0, help="seconds from dispatch to a terminal event")
+    ap.add_argument("--wait-ready", type=float, default=240.0, help="seconds to wait for the gateway + worker")
+    ap.add_argument("--tag", default="")
+    args = ap.parse_args()
+    return asyncio.run(run(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

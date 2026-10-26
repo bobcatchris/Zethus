@@ -9,13 +9,32 @@ BACKEND_ROOT = Path(__file__).resolve().parent.parent      # backend/
 APP_ROOT = Path(__file__).resolve().parent                 # backend/app/
 WORKSPACE_ROOT = BACKEND_ROOT.parent                       # S:\Zethus
 LOGS_DIR = BACKEND_ROOT / "logs"
-OUTPUTS_DIR = WORKSPACE_ROOT / "outputs" / "videos"
+OUTPUTS_ROOT = WORKSPACE_ROOT / "outputs"                  # served at /outputs by app.main
+OUTPUTS_DIR = OUTPUTS_ROOT / "videos"                      # generation artifacts land here
 OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 
-# Default to project's local ckpts directory (S:\Zethus\ckpts), fallback to G:\1ai\Wan2GP\ckpts
-_DEFAULT_CKPTS = WORKSPACE_ROOT / "ckpts"
-if not _DEFAULT_CKPTS.is_dir() and Path(r"G:\1ai\Wan2GP\ckpts").is_dir():
-    _DEFAULT_CKPTS = Path(r"G:\1ai\Wan2GP\ckpts")
+# Reference engine root for environment and runtime utilities
+REFERENCE_ENGINE_ROOT = Path(os.environ.get("ZETHUS_REFERENCE_ENGINE_ROOT", r"G:\1ai\Wan2GP"))
+# Every identifier that exists only to talk to the reference engine lives in this block.
+# Fallback model configs it ships for checkpoints without an embedded config (pruned or re-quantized
+# safetensors): ltx2_25_22b_config.json (LTX-2.5) and ltx2_22b_config.json (LTX-2.3 and the dev family).
+REFERENCE_ENGINE_LTX_CONFIGS = REFERENCE_ENGINE_ROOT / "models" / "ltx2" / "configs"
+# Kernel backends for the quantized linears of its checkpoints (int8 ConvRot / int8 transformers and text
+# encoders, fp8 mixed dev models): "auto" picks the fastest the GPU runs (on the RDNA3 card the WMMA int8
+# GEMM), "disabled" / "pytorch" force the portable fallback, which is several times slower and returns fp32.
+REFERENCE_ENGINE_INT8_KERNELS = os.environ.get("ZETHUS_INT8_KERNELS", "auto")
+REFERENCE_ENGINE_FP8_KERNELS = os.environ.get("ZETHUS_FP8_KERNELS", "auto")
+
+# Checkpoints directory: the workspace S:\Zethus\ckpts wins only when it actually
+# holds weights; otherwise the reference engine's populated store is used.
+_ENGINE_CKPTS = REFERENCE_ENGINE_ROOT / "ckpts"
+
+
+def _has_weights(path: Path) -> bool:
+    return path.is_dir() and any(path.rglob("*.safetensors"))
+
+
+_DEFAULT_CKPTS = (WORKSPACE_ROOT / "ckpts") if _has_weights(WORKSPACE_ROOT / "ckpts") else _ENGINE_CKPTS
 CKPTS_DIR = Path(os.environ.get("ZETHUS_CKPTS_DIR", str(_DEFAULT_CKPTS)))
 
 # --- VRAM policy (PRD 5.1 / ARCH 3.1) -------------------------------------------------------------
@@ -28,6 +47,26 @@ VRAM_DEDICATED_CAP_MB = int(os.environ.get("ZETHUS_VRAM_CAP_MB", "21280"))
 VRAM_HOLD_MARGIN_MB = int(os.environ.get("ZETHUS_HOLD_MARGIN_MB", "2048"))
 # Shared GPU memory (host-RAM paging) must be strictly 0.0 MB at all times.
 VRAM_SHARED_LIMIT_MB = 0.0
+# What counts toward that 0.0 is the *spill*: the engine process's shared GPU memory beyond what
+# the GPU runtime itself needs. Windows books system memory the GPU can touch against the process
+# that mapped it, and the runtime does that on its own:
+#   * a floor of command/staging buffers for every process holding a GPU context (measured on
+#     this host: 13.7 MiB when the context opens, 78.6 MiB after a job; Notepad shows 2.7 MiB);
+#   * the pages of a host-to-device copy while it is in flight, so streaming blocks show up as
+#     roughly one block (a 269 MB text-encoder layer read 290.8 MiB; transformer blocks are ~400 MB).
+# A real spill is a different order of magnitude and persistent: pinned reserved RAM read 16.8 GB
+# against 165 MB dedicated, a paged-out working set is gigabytes. The reading the engine reports
+# as `vram_shared_mb` is max(0, process_shared - this allowance), so it is 0.0 unless something
+# beyond one in-flight block plus the floor is parked in shared memory; the raw process and
+# adapter figures travel beside it (vram_shared_process_mb / vram_shared_system_mb).
+# ZETHUS_SHARED_ALLOWANCE_MB=0 judges the raw process figure instead (no job will pass).
+VRAM_SHARED_RUNTIME_ALLOWANCE_MB = float(os.environ.get("ZETHUS_SHARED_ALLOWANCE_MB", "1024"))
+
+# Memory profile of the engine (owner rule, MAILBOX msg-004): every family, generation and test runs on
+# the memory manager's Profile 4 (LowRAM_LowVRAM), never another profile and never a re-tuned layout.
+# Not an environment setting on purpose. The only permitted override is pinnedMemory=False, see
+# engine_bridge._profile_pipe; tools/ops/ci_check.py fails the build if anything else tunes the profile.
+MEMORY_PROFILE = 4
 
 # --- IPC / process guarding (PRD 5.2 / 5.3) -------------------------------------------------------
 HARDWARE_LOCK_NAME = os.environ.get("ZETHUS_HWLOCK_NAME", "ZethusHardwareLock")

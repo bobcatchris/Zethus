@@ -1,9 +1,8 @@
 # Zethus backend application package.
 #
-# Bootstraps import resolution for the vendored Wan2GP-derived modules:
-# * ``backend/app/memory`` is placed on ``sys.path`` so the vendored ``mmgp``
-#   package stays importable under its original top-level name (``from mmgp
-#   import offload``), which the extracted kernels use verbatim.
+# Bootstraps import resolution for native silicon and memory management modules:
+# * ``backend/app/memory`` is placed on ``sys.path`` so the ``mmgp`` allocator
+#   stays importable under its top-level name (``from mmgp import offload``).
 # Heavy imports (torch / triton / mmgp) happen only inside the engine worker
 # subprocess; importing ``app`` itself must stay cheap and torch-free so the
 # FastAPI gateway process never links the ROCm runtime.

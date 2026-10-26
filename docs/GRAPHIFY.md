@@ -1,0 +1,98 @@
+# Graphify — code + docs knowledge graph (installed 2026-10-25)
+
+Graphify turns this repo into a queryable knowledge graph (`graphify-out/graph.json`)
+with an Obsidian vault projection (`graph-vault/`). Code is parsed locally with
+tree-sitter — **no LLM, no API key, no token cost** in `--code-only` mode.
+
+Companion setup in `S:/game` for reference; this mirrors it.
+
+- Tool: `graphifyy` on PyPI (double-y — the bare `graphify` name is a different,
+  unrelated npm package), CLI `graphify`. Installed **v0.9.95**.
+- Installed **isolated, nothing on C:**: `S:/Zethus/Temp/graphify-venv` (Python venv;
+  delete that one folder to uninstall). Pip cache pinned to `S:/Zethus/Temp/pip-cache`.
+- Obsidian desktop already installed (`C:\Program Files\Obsidian`).
+
+## Refresh (copy-paste)
+
+```powershell
+$GF = "S:\Zethus\Temp\graphify-venv\Scripts\graphify.exe"
+$env:TEMP="S:\Zethus\Temp"; $env:TMP="S:\Zethus\Temp"; $env:TMPDIR="S:\Zethus\Temp"  # keep caches off C:
+
+# 1. index code (incremental: only changed files re-parse; add --force after deleting code)
+& $GF extract S:\Zethus --out S:\Zethus --code-only
+
+# 2. regenerate the report + communities (--no-label keeps it offline; drop it to LLM-name)
+& $GF cluster-only S:\Zethus --no-label --no-viz
+
+# 3. re-export the Obsidian vault
+& $GF export obsidian --dir S:\Zethus\graph-vault
+
+# 4. re-export the standalone HTML graph
+& $GF export html
+```
+
+Scope is controlled by `S:/Zethus/.graphifyignore` (`.gitignore` is still inherited).
+Query without Obsidian:
+
+```powershell
+& $GF query "how does the vram pool cap allocations"
+& $GF god-nodes --top 20
+& $GF explain EngineWorker
+& $GF path TelemetryHub Stage
+& $GF affected offload          # reverse traversal: what breaks if this changes
+```
+
+## Current state (first run, 2026-10-25)
+
+| | value |
+|---|---|
+| files in scope | 140 code, 8 docs (docs not yet in graph) |
+| nodes | **2,277** |
+| edges | **4,580** |
+| communities | 125 |
+| vault notes | 2,402 |
+| top hubs | `Device` 114, `offload` 63, `Pool` 39, `cn()` 35, `_configure()` 32, `CUstream` 27, `EngineWorker` 23, `SafeTensorFile` 23, `AutoPreload` 21, `TelemetryHub` 20 |
+
+Excluded by `.graphifyignore`: `ckpts/` (150 GB of weights), the vendored
+`kokon_bench/rocm/` + `kokon_bench/vulkan/` binary bundles (24 DLLs, EXEs, HIP
+`.so`/`.pyd` builds), `kokon_ref/` (upstream reference checkout), `node_modules/`,
+`outputs/`, `Temp/`, `BOARD.md`, `MAILBOX.md`.
+
+The `.hip`/`.cpp` kernel **sources** do stay in scope; only their compiled output is
+excluded.
+
+## Obsidian caveats
+
+- `graphify export obsidian` **owns `.obsidian/graph.json`** and rewrites it on every
+  export, wiping the tuned graph view. Re-apply via the Filters panel (Groups) or by
+  pasting into `.obsidian/graph.json`'s `colorGroups`.
+  Current groups (regex, because the vault is FLAT — one note per symbol at the root,
+  so `path:` groups never match, and Obsidian's `[property:value]` search is an EXACT
+  match, so only the regex form does a substring match on the `source_file:`
+  frontmatter):
+  - `/source_file: "backend/` — green
+  - `/source_file: "frontend/` — blue
+  - `/source_file: "docs/` — yellow
+
+  Plus `showOrphans: false`, `hideUnresolved: true`, `repelStrength: 12`,
+  `linkDistance: 180`.
+- The vault is 2,402 notes — the note list is noisy (one note per symbol). Use the
+  **graph view** and the Canvas (`graph.canvas`) rather than browsing files.
+- Hand-written vault folders that exports do **not** touch: `architecture/`,
+  `logs/`, `inbox/`, `permanent/`, `templates/`.
+- Vault lives on S: (`graph-vault/`, gitignored). Only Obsidian's own app cache lives
+  on C: (`%APPDATA%/obsidian`).
+
+## Docs (markdown) pass — NOT YET DONE
+
+`--code-only` deliberately skips the markdown docs (ZETHUS_PRD.md,
+ZETHUS_ARCHITECTURE_SPEC.md, ZETHUS_DESIGN_SYSTEM.md, `frontend/README.md`, ...).
+8 docs are currently outside the graph.
+
+The built-in semantic pass needs an LLM backend and **graphify reads no API key of
+its own** — `GEMINI_API_KEY`/`GOOGLE_API_KEY` are unset on this machine. The `S:/game`
+run solved this by having session-model agents read the docs directly and emit one
+fragment JSON per doc against a node-id contract, then splicing them into
+`graphify-out/graph.json` at the JSON level. That recipe is in
+`S:/game/docs/GRAPHIFY.md` and `S:/game/docs/graphify-docs-pass/` — reuse it verbatim
+if the docs need to be in the graph.

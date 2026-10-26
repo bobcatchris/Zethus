@@ -19,5 +19,5 @@
     ],
     "loras_multipliers": "0.5",
     "settings_version": 2.56,
-    "help": "Runs LTX 2.5 Dev with its distilled LoRA at 0.5: 8 Euler Ancestral denoise steps, x2 spatial upscale, then 3 deterministic Euler refinement steps. WanGP resolution is the final upscaled size."
+    "help": "Runs LTX 2.5 Dev with its distilled LoRA at 0.5: 8 Euler Ancestral denoise steps, x2 spatial upscale, then 3 deterministic Euler refinement steps. The resolution setting is the final upscaled size."
 }

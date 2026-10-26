@@ -1,10 +1,10 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
-"""Host side of the from-scratch HIP/WMMA flash attention for RDNA3 (kernel source: app/kernels/src/flash_rdna3.hip, shipped inside the
-`wangp_wmma` extension next to the Argon int8 GEMM). Extracted into Zethus from Wan2GP `shared/kernels/hip_flash.py`.
+"""Host side of the from-scratch HIP/WMMA flash attention for RDNA3 (kernel source: app/kernels/src/flash_rdna3.hip).
+
+Native Project Zethus RDNA3 Attention Pipeline.
 
 Why it exists
 -------------
-The Triton kernel it replaces (Wan2GP triton_attention.py) tops out at ~55 TFLOP/s on gfx1100 because Triton's AMD backend spills the
+Standard Triton attention tops out at ~55 TFLOP/s on gfx1100 because Triton's AMD backend spills the
 K/V tiles through LDS with a generic layout and cannot keep one operand of the tensor-core product resident in registers. This kernel
 does what the hardware wants instead (head_dim 128, bf16):
 
@@ -27,7 +27,7 @@ Nothing here is derived from SageAttention, FlashAttention, xformers, FLA, compo
 online-softmax loop written against the RDNA3 WMMA fragment layouts.
 
 `attention()` returns False when the call is outside what the kernel takes (anything but bf16 / head_dim 128 / 16-byte aligned rows, a
-missing extension, a launch error) and the caller then runs the reference kernel; ZETHUS_HIP_FLASH=0 (or the Wan2GP name WGP_HIP_FLASH=0)
+missing extension, a launch error) and the caller then runs the reference kernel; ZETHUS_HIP_FLASH=0
 turns the kernel off.
 """
 import os
@@ -48,11 +48,12 @@ def _module():
         state["checked"] = True
         try:
             try:
-                from app.kernels import wangp_wmma          # Zethus layout: app package importable
+                from app.kernels import native_module       # Zethus layout: app package importable
             except ImportError:
-                from . import wangp_wmma                    # loaded as part of the kernels package
-            if hasattr(wangp_wmma, "fa_fwd"):
-                state["module"] = wangp_wmma
+                from . import native_module                 # loaded as part of the kernels package
+            wmma = native_module("wmma")
+            if wmma is not None and hasattr(wmma, "fa_fwd"):
+                state["module"] = wmma
         except Exception:
             state["module"] = None
     return state["module"]

@@ -45,6 +45,11 @@ except ImportError:      # only needed for the watchdog / lock liveness; degrade
     psutil = None
 
 from .. import config
+from . import engine_bridge
+
+# ROCm/MIOpen/AOTriton flags must be in the environment before torch initializes CUDA
+# in this process; this call is torch-free and idempotent.
+engine_bridge.set_environment_defaults()
 
 # ---------------------------------------------------------------------------
 # ZethusHardwareLock — file mutex, strictly one GPU run at a time (torch-free)
@@ -238,6 +243,13 @@ class JobCancelled(Exception):
     """A generation was cancelled through its cancel flag."""
 
 
+def _resolve_outputs_path(source: str) -> str:
+    """Accept an absolute path or an /outputs/... URL and return the disk path."""
+    if source.startswith("/outputs/"):
+        return str(config.OUTPUTS_ROOT / source[len("/outputs/"):])
+    return source
+
+
 class EngineWorker:
     """Owns the GPU. One instance per worker process; jobs run strictly in sequence."""
 
@@ -253,6 +265,8 @@ class EngineWorker:
         self._shared_lock = threading.Lock()
         self._torch = None
         self._monitor_stop = threading.Event()
+        self._pipeline_cache = engine_bridge.PipelineCache()
+        self._active_interrupt = None           # set while a real pipeline runs: sets its _interrupt flag
 
     # ---- plumbing ---------------------------------------------------------
     def emit(self, event: dict):
@@ -301,16 +315,31 @@ class EngineWorker:
             shared = self._shared_vram_mb
         return used_mb, shared
 
+    def _shared_probe_loop(self, job_id: str):
+        """Refresh the cached shared-memory reading back to back. The Windows counter query is a ~1.5 s PowerShell round trip, so it
+        runs beside the monitor instead of inside it: dedicated VRAM keeps its 1 Hz sampling and the guard reads the freshest value."""
+        while not self._monitor_stop.is_set() and self.active_job == job_id:
+            try:
+                self._vram_sample(with_shared=True)
+            except Exception:
+                pass
+            self._monitor_stop.wait(0.25)
+
     def _vram_monitor(self, job_id: str):
         """Sample VRAM for the running job; a cap breach or shared spill auto-cancels it (PRD 5.1)."""
+        threading.Thread(target=self._shared_probe_loop, args=(job_id,), daemon=True).start()
         while not self._monitor_stop.wait(1.0):
             if self.active_job != job_id:
                 return
             try:
-                used_mb, shared_mb = self._vram_sample(with_shared=True)
+                used_mb, shared_mb = self._vram_sample()
             except Exception:
                 continue
-            self.emit({"event": "vram", "job_id": job_id, "vram_dedicated_mb": round(used_mb, 1), "vram_shared_mb": round(shared_mb, 3)})
+            from . import rocm_pacing
+            # vram_shared_mb is the spill the guard judges (0.0 when healthy); the raw readings ride along for diagnosis
+            self.emit({"event": "vram", "job_id": job_id, "vram_dedicated_mb": round(used_mb, 1), "vram_shared_mb": round(shared_mb, 3),
+                       "vram_shared_process_mb": round(rocm_pacing.last_process_shared_mb, 1),
+                       "vram_shared_system_mb": round(rocm_pacing.last_system_shared_mb, 1)})
             breach = (used_mb > config.VRAM_DEDICATED_CAP_MB + 128        # one measurement interval of slack for the DWM's own traffic
                       or shared_mb > config.VRAM_SHARED_LIMIT_MB)
             if breach:
@@ -388,6 +417,68 @@ class EngineWorker:
             del h
         return {"steps": steps, "mean_step_s": round(sum(step_times) / len(step_times), 4)}
 
+    # ---- real model pipelines (native Zethus execution engine) ----------------
+    def _note(self, job_id: str, message: str):
+        try:
+            used_mb, shared_mb = self._vram_sample()
+        except Exception:
+            used_mb, shared_mb = 0.0, 0.0
+        self.emit({"event": "model_load", "job_id": job_id, "phase": message,
+                   "vram_dedicated_mb": round(used_mb, 1), "vram_shared_mb": round(shared_mb, 3)})
+
+    def _real_generate_job(self, job: dict, flag: threading.Event, family: str) -> dict:
+        """Load (or reuse) a real family pipeline, generate, export the artifact to disk."""
+        from . import exporter
+        job_id = job["job_id"]
+        t_load = time.perf_counter()
+        handle = self._pipeline_cache.ensure(family, lambda msg: self._note(job_id, msg))
+        self._active_interrupt = handle["interrupt"]
+        load_s = round(time.perf_counter() - t_load, 1)
+        used_mb, shared_mb = self._vram_sample()
+        self.emit({"event": "model_loaded", "job_id": job_id, "family": family,
+                   "label": engine_bridge.FAMILY_SPECS[family]["label"], "load_s": load_s,
+                   "vram_dedicated_mb": round(used_mb, 1), "vram_shared_mb": round(shared_mb, 3)})
+        gen = engine_bridge.generate(handle, job, flag, self.emit, self._vram_sample)
+        codec = job.get("format") if job.get("format") in ("h264", "prores") else "h264"
+        info = exporter.finalize(job_id, gen["frames"], gen["fps"], codec,
+                                 audio=gen.get("audio"), sample_rate=gen.get("audio_sample_rate"))
+        return {
+            "family": gen["family"], "seed": gen.get("seed"), "steps": int(job.get("steps") or 0),
+            "frames": info["frames"], "fps": gen["fps"], "width": gen.get("width") or info["width"],
+            "height": gen.get("height") or info["height"], "codec": info["codec"],
+            "duration_s": info["duration_s"], "load_s": load_s,
+            "output_file": info["file"], "video_url": info["url"],
+            "image_url": info["url"] if info["codec"] == "png" else None,
+            "file_size_bytes": info["bytes"],
+            # diagnostics: the quantized-linear kernels that ran this job, and which modules had a
+            # mismatched float dtype cast at their boundary
+            "kernels": dict(engine_bridge.kernels_in_use),
+            "dtype_guards": {g["name"]: {"dtype": g["dtype"], "calls": g["calls"], "casts": g["casts"],
+                                         "from": sorted(g["from"])} for g in handle.get("dtype_guards", [])},
+        }
+
+    def _real_upscale_job(self, job: dict, flag: threading.Event) -> dict:
+        from . import exporter
+        job_id = job["job_id"]
+        mode = job.get("mode", "spatial")
+        if mode not in ("spatial", "temporal", "image2x"):
+            raise ValueError(f"unknown upscale mode {mode!r}")
+        input_path = job.get("input_path")
+        def decode_frames():
+            return exporter.decode_video_frames(_resolve_outputs_path(input_path))
+        gen = engine_bridge.upscale({"job_id": job_id, "mode": mode, "fps": job.get("fps"),
+                                     "image_b64": job.get("image_b64"),
+                                     "image_path": job.get("image_path")},
+                                    flag, self.emit, self._vram_sample, decode_frames)
+        codec = job.get("format") if job.get("format") in ("h264", "prores") else "h264"
+        info = exporter.finalize(job_id, gen["frames"], gen["fps"], codec)
+        return {"family": gen["family"], "mode": mode, "frames": info["frames"], "fps": gen["fps"],
+                "width": info["width"], "height": info["height"], "codec": info["codec"],
+                "duration_s": info["duration_s"], "input": input_path or job.get("image_path"),
+                "output_file": info["file"], "video_url": info["url"],
+                "image_url": info["url"] if info["codec"] == "png" else None,
+                "file_size_bytes": info["bytes"]}
+
     def _benchmark_gemm(self, flag: threading.Event) -> dict:
         """Milestone-1 acceptance (PRD 5.1): dense BF16 GEMM throughput of a steady-state diffusion
         forward. The acceptance shape is the DiT token GEMM (M=15055 x K=5376 x N=7168, the H3 480p
@@ -449,22 +540,30 @@ class EngineWorker:
         monitor.start()
         try:
             self.emit({"event": "job_started", "job_id": job_id, "dispatch_ms": round(job.get("dispatch_ms", 0.0), 1),
-                       **self.describe_gpu()})
+                       "kind": job.get("kind", "generate"), **self.describe_gpu()})
             if job.get("kind") == "benchmark":
                 result = self._benchmark_gemm(flag)
+            elif job.get("kind") == "upscale":
+                result = self._real_upscale_job(job, flag)
             else:
-                torch = self.torch()
-                scratch = self._alloc_scratch(int(job.get("scratch_mb", 512)) << 20)   # step-0 scratchpad allocation
-                result = self._synthetic_pipeline(job, flag)
-                del scratch
+                family = engine_bridge.resolve_family(job.get("model_id") or "")
+                if family is not None:
+                    result = self._real_generate_job(job, flag, family)
+                else:
+                    torch = self.torch()
+                    scratch = self._alloc_scratch(int(job.get("scratch_mb", 512)) << 20)   # step-0 scratchpad allocation
+                    result = self._synthetic_pipeline(job, flag)
+                    del scratch
             self.emit({"event": "job_completed", "job_id": job_id, "result": result,
                        "cancel_latency_ms": self._cancel_latency_ms(job_id),
                        "wall_s": round(time.perf_counter() - t_start, 3)})
-        except (JobCancelled, LaunchCancelled):
+        except (JobCancelled, LaunchCancelled, engine_bridge.GenerationCancelled):
             latency = self._cancel_latency_ms(job_id)
             self.emit({"event": "job_cancelled", "job_id": job_id, "cancel_latency_ms": latency,
                        "wall_s": round(time.perf_counter() - t_start, 3)})
         except Exception as exc:
+            import traceback
+            traceback.print_exc()                 # full frame chain into the backend log
             self.emit({"event": "job_failed", "job_id": job_id, "error": f"{type(exc).__name__}: {exc}",
                        "wall_s": round(time.perf_counter() - t_start, 3)})
         finally:
@@ -476,6 +575,7 @@ class EngineWorker:
         rocm_pacing.cancel_poll = None
         self._monitor_stop.set()
         self.active_job = None
+        self._active_interrupt = None
         self._cancel_flags.pop(job_id, None)
         try:
             torch = self.torch()
@@ -506,6 +606,11 @@ class EngineWorker:
                 if flag is not None:
                     self._cancel_set_at[job_id] = time.perf_counter()     # the latency reference point
                     flag.set()                              # observed by flush() within one launch chunk
+                    if self._active_interrupt is not None:  # real pipelines: their own interrupt flag
+                        try:
+                            self._active_interrupt()
+                        except Exception:
+                            pass
                 else:
                     # the job hasn't started yet (cold worker import): remember it so run_job
                     # unwinds immediately instead of running an already-cancelled job
@@ -516,7 +621,7 @@ class EngineWorker:
             elif kind == "shutdown":
                 stop.set()
                 return
-            elif kind in ("generate", "benchmark"):
+            elif kind in ("generate", "benchmark", "upscale"):
                 jobs.put(cmd)
             else:
                 self.emit({"event": "worker_error", "error": f"unknown cmd {kind!r}"})

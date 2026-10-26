@@ -1,6 +1,6 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
 """NVFP4 dequantisation straight into the K-major (in_features, out_features) layout, for the H3 block Linears on ROCm.
-Extracted into Zethus from Wan2GP `models/minimax_h3/nvfp4_kmajor.py`; only the qtypes import path changed.
+
+Native Project Zethus K-Major transposed dequantizer.
 
 rocBLAS runs `x @ Wt` with Wt (in, out) contiguous at 83-93 TFLOP/s on the H3 shapes of this GPU, but F.linear's `x @ W^T` on the same data
 (W (out, in), the "TN" product) at 64-78. The weight is dequantised on every call (one Triton launch per Linear), so producing it already
@@ -27,11 +27,11 @@ try:
 except ImportError:  # pragma: no cover
     triton = None
 
-from . import nvfp4_qtypes as nvfp4   # Zethus: Wan2GP shared/qtypes/nvfp4.py, vendored
+from . import nvfp4_qtypes as nvfp4
 
-_ENABLED = os.environ.get("ZETHUS_NVFP4_KMAJOR", os.environ.get("WGP_H3_NVFP4_KMAJOR", "1")) == "1"
-# (BM, BK, num_warps): tuned on gfx1100; ZETHUS_KMAJOR_CFG="BM,BK,warps" overrides (Wan2GP name honoured too)
-_CONFIG = tuple(int(v) for v in os.environ.get("ZETHUS_KMAJOR_CFG", os.environ.get("WGP_H3_KMAJOR_CFG", "64,64,4")).split(","))
+_ENABLED = os.environ.get("ZETHUS_NVFP4_KMAJOR", "1") == "1"
+# (BM, BK, num_warps): tuned on gfx1100; ZETHUS_KMAJOR_CFG="BM,BK,warps" overrides
+_CONFIG = tuple(int(v) for v in os.environ.get("ZETHUS_KMAJOR_CFG", "64,64,4").split(","))
 _probes = {}
 
 

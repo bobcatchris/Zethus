@@ -1,0 +1,83 @@
+"""CPU-only probe: the memory-profile gate of ci_check passes the real tree and catches violations.
+
+The gate enforces owner rule msg-004 (Profile 4 as shipped, pinnedMemory=False the only override).
+Because it is a static scan, this probe feeds it small synthetic trees and checks that each kind of
+violation is reported and that the compliant shape is accepted. No GPU, no torch, no gateway:
+
+    python tools/ops/probe_profile_lock.py
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(HERE))
+
+import ci_check  # noqa: E402
+
+COMPLIANT_BRIDGE = '''\
+from .. import config
+
+def _profile_pipe(pipe):
+    """Profile 4 as shipped; pinnedMemory=False is the only override (budgets stay the profile's own)."""
+    offload = prepare_environment()["offload"]
+    return offload.profile(pipe, profile_no=config.MEMORY_PROFILE, pinnedMemory=False,
+                           quantizeTransformer=False, compile=False, loras=None)
+'''
+COMPLIANT_CONFIG = "MEMORY_PROFILE = 4\n"
+
+CASES = {
+    "compliant tree": (COMPLIANT_BRIDGE, COMPLIANT_CONFIG, True),
+    "custom budgets": (COMPLIANT_BRIDGE.replace("pinnedMemory=False,", 'pinnedMemory=False, budgets={"transformer": 9000},'),
+                       COMPLIANT_CONFIG, False),
+    "async transfers switched off": (COMPLIANT_BRIDGE.replace("loras=None", "loras=None, asyncTransfers=False"),
+                                     COMPLIANT_CONFIG, False),
+    "pinned memory on": (COMPLIANT_BRIDGE.replace("pinnedMemory=False", "pinnedMemory=True"), COMPLIANT_CONFIG, False),
+    "other profile number": (COMPLIANT_BRIDGE.replace("profile_no=config.MEMORY_PROFILE", "profile_no=5"),
+                             COMPLIANT_CONFIG, False),
+    "profile constant changed": (COMPLIANT_BRIDGE, "MEMORY_PROFILE = 5\n", False),
+    "second profile call": (COMPLIANT_BRIDGE + "\ndef other(pipe):\n    return offload.profile(pipe, profile_no=config.MEMORY_PROFILE)\n",
+                            COMPLIANT_CONFIG, False),
+    "low level entry point": (COMPLIANT_BRIDGE + "\ndef raw(pipe):\n    return offload.all(pipe)\n", COMPLIANT_CONFIG, False),
+}
+
+
+def run_gate(root: Path) -> bool:
+    saved = (ci_check.ROOT, ci_check.BACKEND)
+    ci_check.ROOT, ci_check.BACKEND = root, root / "backend"
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return ci_check.check_memory_profile()
+    finally:
+        ci_check.ROOT, ci_check.BACKEND = saved
+
+
+def main() -> int:
+    failures = 0
+    scratch = ROOT / "Temp"
+    scratch.mkdir(exist_ok=True)
+    real = run_gate(ROOT)
+    failures += 0 if real else 1
+    print(f"[{'PASS' if real else 'FAIL'}] real tree is accepted")
+    for label, (bridge, cfg, expected) in CASES.items():
+        with tempfile.TemporaryDirectory(dir=scratch) as tmp:
+            app = Path(tmp) / "backend" / "app"
+            (app / "engine").mkdir(parents=True)
+            (app / "engine" / "engine_bridge.py").write_text(bridge, encoding="utf-8")
+            (app / "config.py").write_text(cfg, encoding="utf-8")
+            got = run_gate(Path(tmp))
+        ok = got == expected
+        failures += 0 if ok else 1
+        print(f"[{'PASS' if ok else 'FAIL'}] {label}: gate {'accepts' if got else 'rejects'}"
+              f" (expected {'accept' if expected else 'reject'})")
+    print(f"[VERDICT: {'GREEN' if failures == 0 else 'RED'}]")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -128,7 +128,14 @@ class TelemetryHub:
                                           "job_failed": "failed", "job_rejected": "rejected"}[kind],
                                "event": kind, "ts": evt.get("ts")})
                 if kind == "job_completed":
-                    record["result"] = evt.get("result")
+                    result = evt.get("result") or {}
+                    record["result"] = result
+                    for field in ("video_url", "image_url", "output_file", "file_size_bytes",
+                                  "frames", "fps", "codec", "duration_s", "family"):
+                        if field in result:
+                            record[field] = result[field]
+                if kind in ("job_failed", "job_rejected"):
+                    record["error"] = evt.get("error") or evt.get("reason")
                 if kind == "job_cancelled":
                     record["cancel_latency_ms"] = evt.get("cancel_latency_ms")
                 self.state["last_job"] = record

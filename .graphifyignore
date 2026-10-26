@@ -1,0 +1,73 @@
+# Graphify scope for S:/Zethus (2026-10-25) - curated code+docs knowledge graph.
+# .gitignore is still inherited (default mode); these rules tighten it further.
+# Companion: graphify-out/ (build products) and graph-vault/ (Obsidian vault).
+
+# ---- model weights: 150 GB+, never graph nodes ----------------------------------
+ckpts/
+*.safetensors
+*.gguf
+*.onnx
+
+# ---- compiled binaries / native artifacts ---------------------------------------
+# The ROCm + Vulkan sd-cli/sd-server bundles, HIP kernels (built .so/.pyd), and any
+# vendored DLL exports. These are vendored or generated, not authored source; the
+# .hip/.cpp kernel sources below stay in scope.
+kokon_bench/rocm/
+kokon_bench/vulkan/
+*.dll
+*.exe
+*.so
+*.pyd
+*.lib
+*.obj
+
+# ---- build outputs, caches, scratch ---------------------------------------------
+node_modules/
+frontend/node_modules/
+frontend/dist/
+dist/
+.vite/
+frontend/.vite/
+*.tsbuildinfo
+__pycache__/
+*/__pycache__/
+*/*/__pycache__/
+*/*/*/__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+Temp/
+logs/
+backend/logs/
+outputs/
+raw/
+
+# ---- media / fonts / test fixtures ----------------------------------------------
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+*.mp4
+*.webm
+*.avi
+*.mov
+!frontend/public/**
+*.woff
+*.woff2
+*.ttf
+*.otf
+
+# ---- vendored third-party reference trees ---------------------------------------
+# kokon_ref/ is a read-only upstream checkout kept for API reference; graph our own
+# code, not the vendored copy.
+kokon_ref/
+
+# ---- scratch / evidence dumps ---------------------------------------------------
+*.log
+*.err
+tools/scratch/
+
+# ---- session-noise markdown (raw dumps, not project docs) -----------------------
+BOARD.md
+MAILBOX.md

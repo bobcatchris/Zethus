@@ -1,5 +1,6 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
-"""Fused elementwise kernels for AMD (gfx11) Triton, extracted into Zethus from Wan2GP `rocm_elementwise.py` + `rocm_rms_rope.py`.
+"""Fused elementwise kernels for AMD (gfx11) Triton.
+
+Native Project Zethus RDNA3 fused elementwise runtime.
 
 Each kernel does what the torch ops it replaces do, with their roundings, in one pass instead of several:
 

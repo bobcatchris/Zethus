@@ -72,3 +72,12 @@ Desktop.ini
 *.user
 *.userosscache
 *.sln.docstates
+
+# --- Project-local scratch (all tool temp/cache/venv artifacts pinned here so
+#     nothing lands on C:, mirroring S:/game) ------------------------------------
+Temp/
+
+# --- Graphify code/docs knowledge graph (see docs/GRAPHIFY.md for refresh) -----
+graphify-out/
+graph-vault/
+.obsidian/

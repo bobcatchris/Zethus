@@ -29,6 +29,7 @@ import uuid
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import config
@@ -117,6 +118,22 @@ class GenerateRequest(BaseModel):
     cfg: float = 0.0
     teacache: bool = False
     scratch_mb: int = 512      # step-0 scratchpad size for the engine (internal knob)
+    frames: int | None = Field(None, description="target frame count; snapped to the family grid")
+    format: str = Field("h264", description="h264 (MP4, default) or prores (ProRes 422 .mov)")
+    image_b64: str | None = Field(None, description="optional base64 PNG/JPEG start frame (i2v families)")
+    image_path: str | None = Field(None, description="optional start-frame path or /outputs/... URL")
+    mask_png: str | None = Field(None, description="optional PNG data-URL inpaint mask (spatial conditioning)")
+    base_image_url: str | None = Field(None, description="optional base frame the mask conditions (data URL or /outputs/... URL)")
+
+
+class UpscaleRequest(BaseModel):
+    mode: str = Field("spatial", description="spatial (LTX latent 2x) | temporal (LTX temporal 2x) | image2x (Wan VAE)")
+    job_id: str | None = Field(None, description="use this job's output video as the input")
+    input_url: str | None = Field(None, description="input video /outputs/... URL (or an absolute path)")
+    image_b64: str | None = None
+    image_path: str | None = None
+    fps: float | None = 24.0   # output fps for the re-encoded video
+    format: str = "h264"
 
 
 class CancelRequest(BaseModel):
@@ -203,6 +220,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Generation artifacts are served straight from disk at /outputs (S:\Zethus\outputs):
+# /outputs/videos/<timestamp>_<job>.mp4 is the video_url returned by job_completed.
+app.mount("/outputs", StaticFiles(directory=str(config.OUTPUTS_ROOT)), name="outputs")
 
 
 @app.get("/api/v1/system/health")
@@ -222,6 +242,8 @@ async def system_health():
         "active_job_id": state.active_job_id,
         "limits": {"vram_dedicated_cap_mb": config.VRAM_DEDICATED_CAP_MB,
                    "vram_shared_limit_mb": config.VRAM_SHARED_LIMIT_MB,
+                   "vram_shared_allowance_mb": config.VRAM_SHARED_RUNTIME_ALLOWANCE_MB,
+                   "memory_profile": config.MEMORY_PROFILE,
                    "cancel_latency_budget_ms": config.CANCEL_LATENCY_BUDGET_MS},
     }
 
@@ -270,10 +292,12 @@ async def list_outputs():
     return {"outputs": _discover_outputs(), "dir": str(config.OUTPUTS_DIR)}
 
 
-@app.get("/api/v1/outputs/file/{name}")
+@app.api_route("/api/v1/outputs/file/{name}", methods=["GET", "HEAD"])
 async def output_file(name: str):
     # Flat, listing-only serving: names come from _discover_outputs and must stay
     # direct children of the outputs dir (no traversal, no subfolders).
+    # FileResponse answers `Range:` with 206 Partial Content (what <video> seeking needs);
+    # HEAD is registered explicitly because FastAPI does not derive it from GET.
     root = config.OUTPUTS_DIR.resolve()
     path = (root / name).resolve()
     if path.parent != root or not path.is_file() or path.suffix.lower() not in _MEDIA_SUFFIXES:
@@ -302,6 +326,14 @@ async def open_outputs_folder():
     return {"status": "opened", "dir": str(folder)}
 
 
+@app.get("/api/v1/families")
+async def list_families():
+    """The four production pipelines the engine can run (real model execution)."""
+    from .engine import engine_bridge
+    return {"families": engine_bridge.family_catalog(),
+            "engine_available": config.REFERENCE_ENGINE_ROOT.is_dir()}
+
+
 @app.post("/api/v1/generate")
 async def generate(req: GenerateRequest):
     if not await state.ensure_worker():
@@ -314,8 +346,51 @@ async def generate(req: GenerateRequest):
     state.cmd_q.put({"cmd": "generate", "sent_at": time.perf_counter(), "job_id": job_id,
                      "model_id": req.model_id, "prompt": req.prompt, "negative_prompt": req.negative_prompt,
                      "steps": req.steps, "resolution": req.resolution, "seed": req.seed, "cfg": req.cfg,
-                     "teacache": req.teacache, "scratch_mb": req.scratch_mb})
+                     "teacache": req.teacache, "scratch_mb": req.scratch_mb,
+                     "frames": req.frames, "format": req.format,
+                     "image_b64": req.image_b64, "image_path": req.image_path,
+                     "mask_png": req.mask_png, "base_image_url": req.base_image_url})
     return {"job_id": job_id, "status": "queued"}
+
+
+@app.post("/api/v1/upscale")
+async def upscale(req: UpscaleRequest):
+    """Spatial/temporal video upscaling (LTX latent upsamplers) or image 2x (Wan VAE).
+    Dispatches through the same one-job-at-a-time engine worker as generate."""
+    from .engine import engine_bridge
+    if req.mode not in ("spatial", "temporal", "image2x"):
+        raise HTTPException(status_code=422, detail="mode must be spatial, temporal or image2x")
+    if req.mode == "image2x" and not (req.image_b64 or req.image_path):
+        raise HTTPException(status_code=422, detail="image2x requires image_b64 or image_path")
+    input_path = None
+    if req.mode != "image2x":
+        if req.job_id:
+            record = state.hub.job_status.get(req.job_id)
+            url = (record or {}).get("result", {}) or {}
+            input_path = url.get("video_url") or url.get("output_file")
+            if not input_path:
+                raise HTTPException(status_code=404, detail=f"job {req.job_id} has no output video yet")
+        elif req.input_url:
+            input_path = req.input_url
+        else:
+            raise HTTPException(status_code=422, detail="spatial/temporal upscale requires job_id or input_url")
+        resolved = input_path if not input_path.startswith("/outputs/") else \
+            str(config.OUTPUTS_ROOT / input_path[len("/outputs/"):])
+        import pathlib
+        if not pathlib.Path(resolved).is_file():
+            raise HTTPException(status_code=404, detail=f"input video not found: {input_path}")
+        input_path = resolved
+    if not await state.ensure_worker():
+        raise HTTPException(status_code=503, detail="engine worker unavailable")
+    if state.active_job_id is not None:
+        raise HTTPException(status_code=409, detail=f"a job is already running ({state.active_job_id}); "
+                                                    "ZethusHardwareLock allows strictly one run at a time")
+    job_id = config.JOB_ID_PREFIX + f"up_{int(time.time() * 1000) % 100000:05d}" + uuid.uuid4().hex[:6]
+    state.active_job_id = job_id
+    state.cmd_q.put({"cmd": "upscale", "kind": "upscale", "sent_at": time.perf_counter(), "job_id": job_id,
+                     "mode": req.mode, "input_path": input_path, "image_b64": req.image_b64,
+                     "image_path": req.image_path, "fps": req.fps, "format": req.format})
+    return {"job_id": job_id, "status": "queued", "mode": req.mode}
 
 
 @app.post("/api/v1/cancel")

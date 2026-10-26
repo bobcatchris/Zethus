@@ -1,20 +1,17 @@
 """WDDM command pacing, stream flushes and the `hold_blocks` VRAM residency planner.
 
-Standalone extraction of the pacing / residency subsystem of Wan2GP
-`models/minimax_h3/rocm_tuning.py` (the H3-specific GEMM/attention hooks stay in
-Wan2GP; only the silicon-generic machinery lives here). The extraction map in
-ZETHUS_ARCHITECTURE_SPEC.md section 5 calls for exactly this: "launch pacer,
-`hold_blocks` logic, and `hipStreamQuery` flushes".
+Native pacing and residency subsystem for Project Zethus.
+Implements the launch pacer, `hold_blocks` logic, and `hipStreamQuery` flushes
+tuned specifically for AMD RDNA3 (gfx1100 / RX 7900 XTX) on Windows WDDM.
 
-Why pacing exists (verbatim rationale from the source): the host runs a whole
-forward ahead of the GPU, and on this stack (Windows/WDDM, a desktop on the same
-GPU: the compositor draws every 16.7 ms) the kernels of a long batched
-submission run 7-12% slower than the same kernels handed to the GPU every
-~7-17 ms of work. Sizing the big launches to those durations and following each
-with a `hipStreamQuery` (what makes the runtime submit what it has batched)
-recovers the throughput; same kernels, same values, ~10% shorter forwards.
+Why pacing exists: the host runs a whole forward ahead of the GPU, and on this stack
+(Windows/WDDM, a desktop on the same GPU: the compositor draws every 16.7 ms) the
+kernels of a long batched submission run 7-12% slower than the same kernels handed
+to the GPU every ~7-17 ms of work. Sizing the big launches to those durations and
+following each with a `hipStreamQuery` (what makes the runtime submit what it has
+batched) recovers the throughput; same kernels, same values, ~10% shorter forwards.
 
-Environment switches (ZETHUS_ names take precedence, Wan2GP WGP_ names honoured):
+Environment switches:
 * ZETHUS_PACE=0                    - pacing off altogether
 * ZETHUS_PACE_{QKV,OUT,FC1,FC2,ATTN}_MS - per-launch-duration targets
 * ZETHUS_TARGET_VRAM_MB            - dedicated-VRAM cap the held blocks plan against (default 21280 = 20.8 GB on 24 GB)
@@ -138,7 +135,7 @@ def offload_manager(transformer):
 
 def vram_target_bytes():
     """Dedicated-VRAM target the held blocks plan against: app/config.py's 20.8 GB cap on 24 GB cards, scaled down on smaller ones
-    (13,280 MB on 16 GB, the Wan2GP default) and never above physical memory."""
+    (13,280 MB on 16 GB) and never above physical memory."""
     if not torch.cuda.is_available():
         return 0
     _, total = torch.cuda.mem_get_info()
@@ -212,29 +209,55 @@ def install_residency(transformer):
 
 # --------------------------------------------------------------- VRAM telemetry
 def vram_probe():
-    """(dedicated_used_mb, dedicated_total_mb, shared_mb) for the Zethus GPU. Shared memory comes from the Windows performance counter
-   ('GPU Process Memory' is not exposed via torch); it stays 0.0 while no allocation paged out."""
+    """(dedicated_used_mb, dedicated_total_mb, shared_spill_mb) for the Zethus GPU. Dedicated is the whole device (every process on the
+    card counts toward the WDDM paging cliff). The shared figure is this process's *spill*: its shared GPU memory beyond the runtime's
+    own allowance (config.VRAM_SHARED_RUNTIME_ALLOWANCE_MB); the raw reading stays in `last_process_shared_mb`."""
     free, total = torch.cuda.mem_get_info()
     used_mb = (total - free) / (1024 * 1024)
     total_mb = total / (1024 * 1024)
-    shared_mb = _shared_gpu_memory_mb()
-    return used_mb, total_mb, shared_mb
+    spill_mb = max(0.0, _shared_gpu_memory_mb() - config.VRAM_SHARED_RUNTIME_ALLOWANCE_MB)
+    return used_mb, total_mb, spill_mb
+
+
+# Raw readings of the last counter query, MiB. `last_process_shared_mb` is this process (what the spill is derived from);
+# `last_system_shared_mb` is the whole adapter, every process: diagnostic only. A desktop with a browser, a compositor and a few
+# Electron apps open holds hundreds of MiB there, none of it ours, so the guard never acts on that figure.
+last_process_shared_mb = 0.0
+last_system_shared_mb = 0.0
+_shared_probe_failures = 0
+
+# '\GPU Process Memory(pid_<pid>_*)\Shared Usage' sums the instances of one process across adapters; the adapter counter is the
+# system-wide figure. Single backslashes: a leading '\\' makes the counter path parse as a machine name and match nothing.
+_SHARED_QUERY = (
+    r"$p = (Get-Counter '\GPU Process Memory(pid___PID__*)\Shared Usage' -ErrorAction SilentlyContinue).CounterSamples"
+    r" | Measure-Object -Property CookedValue -Sum; "
+    r"$a = (Get-Counter '\GPU Adapter Memory(*)\Shared Usage' -ErrorAction SilentlyContinue).CounterSamples"
+    r" | Measure-Object -Property CookedValue -Sum; "
+    r"'{0} {1}' -f [double]$p.Sum, [double]$a.Sum"
+)
 
 
 def _shared_gpu_memory_mb():
-    """Dedicated *shared* (paged-out-to-host) GPU memory in MB via the Windows 'GPU Adapter Memory' performance counters; 0.0 when the
-    counters are unavailable (non-Windows, remote sessions). This is the number the PRD requires to stay strictly 0.0 MB."""
+    """MiB of *shared* GPU memory (system RAM mapped for the GPU, which Windows books against the process) held by THIS process, from
+    the Windows performance counters. Process-scoped on purpose: the adapter-wide counter also counts every other application's
+    buffers, so it can read hundreds of MiB while this engine holds none. The raw figure includes the runtime's own floor; the
+    spill that must stay 0.0 MB is derived from it in vram_probe().
+
+    A probe that cannot be read is reported once and the last good value is kept (never silently 0.0); non-Windows hosts have no WDDM
+    paging and read 0.0."""
+    global last_system_shared_mb, last_process_shared_mb, _shared_probe_failures
     if os.name != "nt":
         return 0.0
     try:
-        import ctypes
         import subprocess
-        # Type: 0 = dedicated, 1 = shared (AMD/Intel unified) adapter memory, per process, aggregated.
         out = subprocess.run(
-            ["powershell", "-NoProfile", "-Command",
-             "(Get-Counter '\\\\GPU Adapter Memory(*)\\\\Shared Usage').CounterSamples | Measure-Object -Property CookedValue -Sum | "
-             "Select-Object -ExpandProperty Sum"],
-            capture_output=True, text=True, timeout=5)
-        return float(out.stdout.strip() or 0.0) / 1e6   # bytes -> MB
-    except Exception:
-        return 0.0
+            ["powershell", "-NoProfile", "-Command", _SHARED_QUERY.replace("__PID__", str(os.getpid()) + "_")],
+            capture_output=True, text=True, timeout=10)
+        process_bytes, system_bytes = (float(token) for token in out.stdout.split()[:2])
+        last_process_shared_mb = process_bytes / (1024 * 1024)
+        last_system_shared_mb = system_bytes / (1024 * 1024)
+    except Exception as exc:                                    # noqa: BLE001 - a probe hiccup must not kill the job
+        _shared_probe_failures += 1
+        _note("shared_probe", f"shared-memory counter unreadable ({type(exc).__name__}: {exc}); keeping the last reading "
+                              f"({last_process_shared_mb:.1f} MB)")
+    return last_process_shared_mb

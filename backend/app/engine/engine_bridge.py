@@ -1,0 +1,1119 @@
+"""Project Zethus Engine Bridge: real model factories for the engine worker.
+
+Executes generative diffusion pipelines for Wan 2.2 i2v 14B, MiniMax H3 FL2VA /
+10Eros NVFP4, LTX-Video 2.5 distilled 22B, and Krea Noct V4 under Zethus' hardware
+isolation and memory protection rules:
+
+* Dedicated VRAM capped strictly at 20.8 GB (21,280 MB), Shared Memory strictly 0.0 MB.
+* Fused RDNA3 kernels (hip_flash, nvfp4_kmajor, wmma) bound to execution graphs.
+* Single-generation hardware mutual exclusion lock.
+
+* ``set_environment_defaults()`` (torch-free, called at worker import so flags are in place before ROCm initializes).
+* ``prepare_environment()`` binds native kernels into the runtime execution namespaces so the code that executes is Zethus' own:
+  - ``app.kernels.hip_flash``            -> ``shared.kernels.hip_flash``
+  - ``app.kernels.*_wmma`` (.pyd)        -> ``shared.kernels.<same module name>``
+  - ``app.kernels.*_veda`` (.pyd)        -> ``shared.kernels.<same module name>``
+  - ``app.quant.nvfp4_qtypes``           -> ``shared.qtypes.nvfp4``
+  - ``app.quant.nvfp4_kmajor``           -> ``models.minimax_h3.nvfp4_kmajor``
+* mmgp Profile 4 (``LowRAM_LowVRAM``) as shipped, the only profile (``config.MEMORY_PROFILE``); the one
+  override is ``pinnedMemory=False`` so no page-locked host memory is booked as shared GPU memory.
+
+A tiny ``wgp`` stub module is registered in ``sys.modules`` because a few
+optional code paths import helpers (``save_model`` etc.) from the orchestrator;
+in the Zethus flow those paths only run when saving quantized copies, so the
+stubs are no-ops.
+
+Cancelling: every pipeline exposes an ``_interrupt`` flag checked inside its
+loops, and the per-step callback raises :class:`GenerationCancelled` the moment
+the worker's cancel flag is observed. ``WanAny2V`` returns ``None`` when its
+interrupt fires, which the worker also treats as a cancellation.
+"""
+from __future__ import annotations
+
+import base64
+import gc
+import io
+import json
+import os
+import sys
+import threading
+import time
+import types
+from pathlib import Path
+
+from .. import config
+
+__all__ = [
+    "GenerationCancelled", "set_environment_defaults", "prepare_environment",
+    "resolve_family", "family_catalog", "PipelineCache", "generate", "upscale",
+]
+
+
+class GenerationCancelled(Exception):
+    """Raised from the per-step callback when the worker's cancel flag is set."""
+
+
+# ---------------------------------------------------------------------------
+# Environment (torch-free part runs at worker import, before ROCm initializes)
+# ---------------------------------------------------------------------------
+_ROCM_ENV_DEFAULTS = {
+    "HSA_OVERRIDE_GFX_VERSION": "11.0.0",             # gfx1100 (RX 7900 XTX)
+    "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL": "0",   # AOTriton flash SDPA hangs gfx1100
+    "TORCH_ROCM_AOTRITON": "1",
+    "MIOPEN_FIND_MODE": "FAST",
+    "MIOPEN_DEBUG_ENABLE_AI_IMMED_MODE_FALLBACK": "0",
+    "MIOPEN_DEBUG_CONV_DIRECT_NAIVE_CONV_FWD": "0",   # naive solver cliff on Wan VAE conv3d
+    "FLASH_ATTENTION_TRITON_AMD_ENABLE": "TRUE",
+    "WGP_SYNC_TRANSFERS": "1",        # WDDM/ROCm flip race: synchronous staging waves
+    "WGP_HIP_FLASH": "1",             # the RDNA3 WMMA flash kernel (app/kernels/hip_flash.py)
+    "WGP_ROWNORM_KERNELS": "1",       # fused q/k RMSNorm + fp32-affine LayerNorm Triton kernels
+    "WGP_ARGON_EPILOGUE": "1",        # bias + GELU fused into the int8 GEMM epilogue
+    "WGP_WAN_LIGHT_VAE": "1",         # decode-only LightVAE swap for the Wan 2.1 VAE
+    "WGP_LAZY_IMPORTS": "1",
+    "WGP_H3_ROCM_TUNING": "1",        # Eros NVFP4 / Veda fast paths incl. K-major dequant
+    "OPENBLAS_NUM_THREADS": "8",
+}
+
+_env_done = False
+
+
+def set_environment_defaults() -> None:
+    global _env_done
+    if _env_done:
+        return
+    for key, value in _ROCM_ENV_DEFAULTS.items():
+        os.environ.setdefault(key, value)
+    root = str(config.REFERENCE_ENGINE_ROOT)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    _env_done = True
+
+
+_prepared = False
+_prepare_lock = threading.Lock()
+_modules: dict = {}
+
+
+def prepare_environment() -> dict:
+    """Heavy, idempotent preparation: kernel aliases, allocator, quant handlers."""
+    global _prepared
+    set_environment_defaults()
+    with _prepare_lock:
+        if _prepared:
+            return _modules
+        _install_wgp_stub()
+        _alias_backend_kernels()
+        from shared.native_runtime import preload_preferred_libstdcxx
+        preload_preferred_libstdcxx()
+        from shared.cuda_memory import apply_startup_settings
+        apply_startup_settings([], "wgp_config.json")
+        from mmgp import offload, quant_router
+        for handler in ("shared.qtypes.scaled_fp8", "shared.qtypes.nvfp4", "shared.qtypes.bnb_nf4",
+                        "shared.qtypes.nunchaku_int4", "shared.qtypes.nunchaku_fp4",
+                        "shared.qtypes.asym_w4a8_int8", "shared.qtypes.int8_convrot", "shared.qtypes.gguf"):
+            try:
+                quant_router.register_handler(handler)
+            except Exception:
+                pass                      # optional formats; the target families register their own anyway
+        # "flash" on ROCm resolves to the WMMA HIP kernel through triton_attention / rocm_tuning
+        offload.shared_state["_attention"] = "flash"
+        offload.shared_state["_attention_fallback"] = "flash"
+        _configure_kernels()
+        _modules.update({"offload": offload, "quant_router": quant_router})
+        _prepared = True
+        return _modules
+
+
+kernels_in_use: dict = {}
+
+
+def _configure_kernels() -> None:
+    """Select the quantized-linear kernel backends, once per process, before any model loads.
+
+    The int8 and fp8 linears of the checkpoints only run fast, and only return the compute dtype,
+    through these backends. Left unselected the engine falls back to its portable path: every call
+    dequantizes the whole weight, multiplies in fp32 (the scales are stored as fp32) and hands back
+    fp32. That broke the LTX text connectors (fp32 residual against bf16 gate weights) and would run
+    the 19 GB transformers several times slower. On the RDNA3 card "auto" resolves to the WMMA int8
+    GEMM; ``kernels_in_use`` records what was resolved so a job can report which kernels ran it."""
+    from shared.kernels import fp8_backend, int8_backend
+    int8_backend.configure(config.REFERENCE_ENGINE_INT8_KERNELS, 1)
+    fp8_backend.configure(config.REFERENCE_ENGINE_FP8_KERNELS)
+    kernels_in_use.update({"int8": int8_backend._backend,
+                           "fp8": fp8_backend.backend, "fp8_scaled": fp8_backend.scaled_backend})
+
+
+def _install_wgp_stub() -> None:
+    """The reference packages import a few helpers from the wgp orchestrator in optional
+    paths (quantized saving, outpainting helpers). The Zethus flow never exercises
+    them; a stub keeps those imports cheap no-ops."""
+    if "wgp" in sys.modules and getattr(sys.modules["wgp"], "__zethus_stub__", False):
+        return
+    stub = types.ModuleType("wgp")
+    stub.__zethus_stub__ = True
+    stub.server_config = {}
+    stub.transformer_quantization = "int8"
+
+    def _noop(*_args, **_kwargs):
+        return None
+
+    stub.save_model = lambda *_a, **_k: False
+    stub.save_quantized_model = _noop
+    stub.save_path = _noop
+    stub.get_outpainting_dims = _noop
+    stub.get_model_def = _noop
+    stub.test_class_i = lambda *_a, **_k: False
+    sys.modules["wgp"] = stub
+
+
+def _alias(name: str, module) -> None:
+    sys.modules[name] = module
+
+
+def _alias_backend_kernels() -> None:
+    """The backend carries the native kernel suite; register those modules into runtime aliases."""
+    import app.kernels.hip_flash as backend_hip_flash
+    _alias("shared.kernels.hip_flash", backend_hip_flash)
+    from app.kernels import native_module
+    for kind in ("wmma", "veda"):
+        module = native_module(kind)
+        if module is not None:
+            # the runtime resolves each binary under its own module name (the file stem)
+            _alias("shared.kernels." + module.__name__.rpartition(".")[2], module)
+    try:
+        import app.quant.nvfp4_qtypes as backend_nvfp4
+        _alias("shared.qtypes.nvfp4", backend_nvfp4)
+    except Exception:
+        pass
+    try:
+        import app.quant.nvfp4_kmajor as backend_kmajor
+        _alias("models.minimax_h3.nvfp4_kmajor", backend_kmajor)
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Family registry
+# ---------------------------------------------------------------------------
+def _ck(name: str) -> str:
+    """Resolve a checkpoint to disk. Accepts both layouts: the reference engine's
+    flat ``G:\\...\\ckpts/<file>`` tree and the workspace's categorized
+    ``S:\\Zethus\\ckpts/<category>/<file>`` tree (symlinked weights)."""
+    from pathlib import Path
+    filename = Path(name).name
+    for root in (config.CKPTS_DIR, config.REFERENCE_ENGINE_ROOT / "ckpts"):
+        candidate = root / filename
+        if candidate.is_file():
+            return str(candidate)
+        for hit in root.rglob(filename):
+            if hit.is_file():
+                return str(hit)
+    # names the file only: this text reaches the UI through the job_failed event, so it must not
+    # expose where the engine's own weight store lives
+    raise FileNotFoundError(f"checkpoint missing: {filename} (not found in the workspace weight store "
+                            f"or the engine weight store)")
+
+
+FAMILY_SPECS: dict[str, dict] = {
+    "wan22": {
+        "label": "Wan 2.2 Image2Video 14B (high+low quanto int8)",
+        "matches": ("wan2.2_image2video_14B_high", "wan2.2_image2video_14B_low"),
+        "kind": "video",
+        "fps": 16.0,
+        "steps": 16,
+        "size_snap": 16,          # width/height multiples of 16
+        "frame_formula": (4, 1),  # frames = 4k + 1
+        "files": {
+            "high": "wan2.2_image2video_14B_high_quanto_mbf16_int8.safetensors",
+            "low": "wan2.2_image2video_14B_low_quanto_mbf16_int8.safetensors",
+            "text_encoder": "umt5-xxl/models_t5_umt5-xxl-enc-quanto_int8.safetensors",
+        },
+        "gen_defaults": {"shift": 5.0, "solver": "unipc", "guide_scale": 3.5,
+                         "guide2_scale": 3.5, "guide_phases": 2, "switch_threshold": 900},
+    },
+    "h3_eros": {
+        "label": "MiniMax H3 FL2VA 33B (10Eros NVFP4-HQ + Veda)",
+        "matches": ("10eros_max_h3_fl2va-nvfp4-hq",),
+        "kind": "video",
+        "fps": 24.0,
+        "steps": 20,
+        "size_snap": 16,
+        "frame_formula": (17, 5),  # frames = 17n + 5
+        "files": {
+            "transformer": "10Eros_Max_H3_FL2VA-NVFP4-HQ.safetensors",
+            "veda_predictor": "minimax_h3/minimax_h3_t2va_veda_predictor_int8_convrot.safetensors",
+            "text_encoder": "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+            "video_vae": "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors",
+            "audio_vae": "MiniMax-H3-audio_vae_fp32.safetensors",
+            "latent_upscaler": "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors",
+        },
+        "gen_defaults": {"shift": 12.0, "solver": "euler", "guide_scale": 1.0, "guide_phases": 1},
+        "model_type": "minimax_h3_fl2va_eros_nvfp4",
+        "audio_sample_rate": 32000,
+    },
+    "h3_fl2va": {
+        "label": "MiniMax H3 FL2VA 33B (int8 ConvRot)",
+        "matches": ("minimax-h3-fl2va_int8_convrot",),
+        "kind": "video",
+        "fps": 24.0,
+        "steps": 20,
+        "size_snap": 16,
+        "frame_formula": (17, 5),
+        "files": {
+            "transformer": "MiniMax-H3-FL2VA_int8_convrot.safetensors",
+            # the layer50 bf16/int8 encoders are not on this install; the nvfp4_awq
+            # encoder (the Eros pairing) serves both H3 variants
+            "text_encoder": "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+            "video_vae": "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors",
+            "audio_vae": "MiniMax-H3-audio_vae_fp32.safetensors",
+            "latent_upscaler": "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors",
+        },
+        "gen_defaults": {"shift": 12.0, "solver": "euler", "guide_scale": 1.0, "guide_phases": 1},
+        "model_type": "minimax_h3_fl2va",
+        "audio_sample_rate": 32000,
+    },
+    "ltx25_distilled": {
+        "label": "LTX-Video 2.5 Distilled 22B (int8 ConvRot)",
+        "matches": ("ltx-2.5-22b-distilled_diffusion_model_int8_convrot",),
+        "kind": "video",
+        "fps": 24.0,
+        "steps": 8,               # distilled: locked 8-step schedule (stage1 8 + stage2 4 sigmas)
+        "size_snap": 32,
+        "frame_formula": (8, 1),  # frames = 8k + 1, minimum 17 (the 2.x latent grid)
+        "frame_min": 17,
+        "files": {
+            "transformer": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors",
+            "video_vae": "ltx-2.5-22b_video_vae_bf16.safetensors",
+            "audio_vae": "ltx-2.5-22b_audio_vae_bf16.safetensors",
+            "vocoder": "ltx-2.5-22b_vocoder_bf16.safetensors",
+            "text_embedding_projection": "ltx-2.5-22b_text_embedding_projection_bf16.safetensors",
+            "video_connector": "ltx-2.5-22b_video_embeddings_connector_int8_convrot.safetensors",
+            "audio_connector": "ltx-2.5-22b_audio_embeddings_connector_int8_convrot.safetensors",
+            "spatial_upscaler": "ltx-2.5-spatial-upscaler-x2-1.0_bf16.safetensors",
+            "temporal_upscaler": "ltx-2.5-temporal-upscaler-x2-1.0_bf16.safetensors",
+            # int8 ConvRot gemma: its linears run on the int8 kernels chosen in _configure_kernels;
+            # the dtype guards installed in _load_ltx cover any fp32 that still reaches the connectors
+            "text_encoder": "gemma4-12b-ltx-v1/gemma4-12b-ltx-v1_int8_convrot.safetensors",
+        },
+        "gen_defaults": {"solver": "distilled_8_steps_ancestral", "guide_scale": 1.0,
+                         "guide_phases": 2, "alt_guide_scale": 1.0, "alt_scale": 0.0},
+        "audio_sample_rate": 48000,
+    },
+    "ltx23_distilled": {
+        "label": "LTX-Video 2.3 Distilled 1.1 22B (quanto int8)",
+        "matches": ("ltx-2.3-22b-distilled-1.1", "ltx-2.3-22b-distilled_diffusion_model"),
+        "kind": "video",
+        "fps": 24.0,
+        "steps": 8,
+        "size_snap": 32,
+        "frame_formula": (8, 1),
+        "frame_min": 17,
+        "files": {
+            "transformer": "ltx-2.3-22b-distilled-1.1_diffusion_model_quanto_bf16_int8.safetensors",
+            "video_vae": "ltx-2.3-22b_vae.safetensors",
+            "audio_vae": "ltx-2.3-22b_audio_vae.safetensors",
+            "vocoder": "ltx-2.3-22b_vocoder.safetensors",
+            "text_embedding_projection": "ltx-2.3-22b_text_embedding_projection.safetensors",
+            "text_connector": "ltx-2.3-22b_embeddings_connector.safetensors",
+            "text_encoder": "gemma-3-12b-it-qat-q4_0-unquantized/gemma-3-12b-it-qat-q4_0-unquantized.safetensors",
+        },
+        "gen_defaults": {"solver": "distilled_8_steps_ancestral", "guide_scale": 1.0,
+                         "guide_phases": 2, "alt_guide_scale": 1.0, "alt_scale": 0.0},
+        "audio_sample_rate": 48000,
+    },
+    "sulphur": {
+        "label": "Sulphur-2 Dev 22B (fp8 mixed, LTX-2.3 two-stage)",
+        "matches": ("sulphur_dev_fp8mixed",),
+        "kind": "video",
+        "fps": 24.0,
+        "steps": 30,              # dev two-stage schedule
+        "size_snap": 32,
+        "frame_formula": (8, 1),
+        "frame_min": 17,
+        "files": {
+            "transformer": "sulphur_dev_fp8mixed.safetensors",
+            "video_vae": "ltx-2.3-22b_vae.safetensors",
+            "audio_vae": "ltx-2.3-22b_audio_vae.safetensors",
+            "vocoder": "ltx-2.3-22b_vocoder.safetensors",
+            "text_embedding_projection": "ltx-2.3-22b_text_embedding_projection.safetensors",
+            "text_connector": "ltx-2.3-22b_embeddings_connector.safetensors",
+            "text_encoder": "gemma-3-12b-it-qat-q4_0-unquantized/gemma-3-12b-it-qat-q4_0-unquantized.safetensors",
+        },
+        "gen_defaults": {"solver": "euler", "guide_scale": 4.0, "guide_phases": 1},
+        "audio_sample_rate": 48000,
+    },
+    "krea_noct": {
+        "label": "Krea 2 Noct Uncensored V4 (int8 ConvRot, turbo)",
+        "matches": ("kreanoct_v4_int8_convrot",),
+        "kind": "image",
+        "fps": 0.0,
+        "steps": 8,
+        "size_snap": 32,
+        "frame_formula": None,
+        "files": {
+            "transformer": "KreaNoct_V4_int8_convrot.safetensors",
+            "text_encoder": "Qwen3-VL-4B-Instruct/Qwen3-VL-4B-Instruct_quanto_bf16_int8.safetensors",
+        },
+        "gen_defaults": {"guide_scale": 1.0},
+    },
+}
+
+
+def resolve_family(model_id: str) -> str | None:
+    low = (model_id or "").lower()
+    for key, spec in FAMILY_SPECS.items():
+        for token in spec["matches"]:
+            if token in low:
+                return key
+    return None
+
+
+def family_catalog() -> list[dict]:
+    return [{"family": key, "label": spec["label"], "kind": spec["kind"],
+             "fps": spec["fps"], "steps": spec["steps"], "files": spec["files"]}
+            for key, spec in FAMILY_SPECS.items()]
+
+
+# ---------------------------------------------------------------------------
+# Loading
+# ---------------------------------------------------------------------------
+def _profile_pipe(pipe: dict):
+    """The engine's one memory profile: Profile 4 (LowRAM_LowVRAM), exactly as the memory manager ships it.
+
+    Owner rule (MAILBOX msg-004): every family, generation and test runs on Profile 4. Its offload
+    layout, weight budgets and layer streaming are the profile's own; nothing here, or anywhere else
+    in the engine, tunes them, and ``tools/ops/ci_check.py`` fails the build if something does.
+
+    The single permitted override is ``pinnedMemory=False``. Profile 4 pins the transformer into
+    reserved RAM, and on Windows the driver books every pinned host byte as *shared GPU memory* of
+    the process (measured: 16.8 GB while the 19 GB transformer was pinned, 165 MB dedicated). The
+    shared-memory law and the VRAM guard are judged on that counter, so the blocks stream from
+    pageable RAM instead. With nothing pinned and no smart pinning the profile also creates no
+    staging ring, so no page-locked host memory exists at all.
+
+    The remaining arguments are plumbing, not profile choices: the checkpoints arrive quantized,
+    nothing is compiled, no adapters are attached, and compute runs in bf16."""
+    import torch
+    offload = prepare_environment()["offload"]
+    return offload.profile(pipe, profile_no=config.MEMORY_PROFILE, pinnedMemory=False,
+                           quantizeTransformer=False, compile=False, loras=None,
+                           convertWeightsFloatTo=torch.bfloat16)
+
+
+def _defaults_json(name: str) -> dict:
+    with open(config.REFERENCE_ENGINE_ROOT / "defaults" / f"{name}.json", "r", encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def _load_wan22(load_note) -> dict:
+    import torch
+    from models.wan import WanAny2V
+    from models.wan.configs import WAN_CONFIGS
+    spec = FAMILY_SPECS["wan22"]
+    model_def = _defaults_json("i2v_2_2")["model"]
+    model_def.update({
+        "i2v_2_2": True, "i2v_class": True, "t2v_class": False, "multitalk_class": False,
+        "standin_class": False, "lynx_class": False, "alpha_class": False, "wan_5B_class": False,
+        "vace_class": False, "bernini_class": False, "shotplan": False, "scial2": False,
+        "animate2": False, "riflex": True, "device_explicit": True, "no_steps_skipping": True,
+        "text_encoder_folder": "umt5-xxl",
+    })
+    load_note("wan22: umt5-xxl text encoder")
+    pipeline = WanAny2V(
+        config=WAN_CONFIGS["i2v-14B"],
+        checkpoint_dir=str(config.CKPTS_DIR),
+        model_filename=[_ck(spec["files"]["high"]), _ck(spec["files"]["low"])],
+        submodel_no_list=[1, 2],
+        model_type="i2v_2_2", base_model_type="i2v_2_2",
+        model_def=model_def,
+        text_encoder_filename=_ck(spec["files"]["text_encoder"]),
+        quantizeTransformer=False, dtype=torch.bfloat16, VAE_dtype=torch.float16,
+    )
+    load_note("wan22: high + low 14B transformers")
+    pipe = {"transformer": pipeline.model, "transformer2": pipeline.model2,
+            "text_encoder": pipeline.text_encoder.model, "vae": pipeline.vae.model}
+    offloadobj = _profile_pipe(pipe)
+    return {"family": "wan22", "pipeline": pipeline, "pipe": pipe, "offloadobj": offloadobj,
+            "interrupt": lambda: setattr(pipeline, "_interrupt", True)}
+
+
+def _load_h3(family: str, load_note) -> dict:
+    import torch
+    from models.minimax_h3.minimax_h3_main import model_factory
+    spec = FAMILY_SPECS[family]
+    veda = family == "h3_eros"
+    transformer_files = [_ck(spec["files"]["transformer"])]
+    if veda:
+        transformer_files.append(_ck(spec["files"]["veda_predictor"]))
+    load_note(f"{family}: transformer" + (" + veda predictor" if veda else ""))
+    pipeline = model_factory(
+        transformer_files,
+        _ck(spec["files"]["text_encoder"]),
+        dtype=torch.bfloat16,
+        model_type=spec["model_type"],
+        qkv_splitting=True,
+        qkv_layout="interleaved",
+        video_vae_filename=spec["files"]["video_vae"],
+        audio_vae_filename=spec["files"]["audio_vae"],
+        latent_upscaler_filename=spec["files"]["latent_upscaler"],
+        veda=veda,
+    )
+    load_note(f"{family}: video/audio VAE + latent upscaler + Qwen3-VL text encoder")
+    pipe = {"transformer": pipeline.transformer, "vae": pipeline.video_decoder,
+            "video_encoder": pipeline.video_encoder, "audio_vae": pipeline.audio_vae,
+            "text_encoder": pipeline.text_encoder.language_model,
+            "vision_encoder": pipeline.text_encoder.visual,
+            "latent_upscaler": pipeline.latent_upscaler}
+    offloadobj = _profile_pipe(pipe)
+    return {"family": family, "pipeline": pipeline, "pipe": pipe, "offloadobj": offloadobj,
+            "interrupt": lambda: setattr(pipeline, "_interrupt", True)}
+
+
+_LTX_VARIANTS = {
+    "ltx25_distilled": {
+        "defaults": "ltx2_25_22B_distilled", "base": "ltx2_25_22B",
+        "model_type": "ltx2_25_22B_distilled", "pipeline": "distilled",
+    },
+    "ltx23_distilled": {
+        "defaults": "ltx2_22B_distilled_1_1", "base": "ltx2_22B",
+        "model_type": "ltx2_22B_distilled_1_1", "pipeline": "distilled",
+    },
+    "sulphur": {
+        "defaults": "ltx2_22b_sulphur_dev_fp8mixed", "base": "ltx2_22B",
+        "model_type": "ltx2_22b_sulphur_dev_fp8mixed", "pipeline": "two_stage",
+    },
+}
+
+# Config JSON per base architecture, for checkpoints that carry no embedded ``config`` entry.
+_LTX_FALLBACK_CONFIG_FILES = {
+    "ltx2_25_22B": "ltx2_25_22b_config.json",
+    "ltx2_22B": "ltx2_22b_config.json",
+}
+
+
+def _ltx_fallback_config(base_model_type: str) -> str:
+    """Path of the fallback model config for an LTX architecture.
+
+    Pruned and re-quantized safetensors can leave the loader with an empty config: the 2.3
+    distilled transformer, for one, stores only a base64 copy that the loader never reads,
+    and ``_init_models`` then aborts with "Missing config in transformer checkpoint"."""
+    path = config.REFERENCE_ENGINE_LTX_CONFIGS / _LTX_FALLBACK_CONFIG_FILES[base_model_type]
+    if not path.is_file():
+        raise FileNotFoundError(f"model config missing: {path.name}")
+    return str(path)
+
+
+def _cast_floating(value, dtype, tally: dict):
+    """Cast every floating tensor inside ``value`` (tensor, tuple or list) to ``dtype``; count the casts."""
+    import torch
+    if torch.is_tensor(value):
+        if value.is_floating_point() and value.dtype != dtype:
+            tally["casts"] += 1
+            tally["from"].add(str(value.dtype).replace("torch.", ""))
+            return value.to(dtype)
+        return value
+    if type(value) is tuple:
+        return tuple(_cast_floating(item, dtype, tally) for item in value)
+    if type(value) is list:
+        return [_cast_floating(item, dtype, tally) for item in value]
+    return value
+
+
+def _guard_input_dtype(name: str, module, dtype) -> dict:
+    """Forward pre-hook: the first (hidden-state) input of ``module`` is cast to ``dtype``, the
+    compute dtype the pipeline was built with, before it runs.
+
+    The Gemma hidden states can reach the LTX text projection and connectors in fp32 (the feature
+    extractor normalizes in fp32). Against bf16 / int8-ConvRot weights that either fails as a matmul
+    dtype mismatch or, worse, silently keeps the whole connector in fp32 (``fp32 * bf16`` gate and
+    ``fp32 + bf16`` residual both promote). Casting at the module boundary keeps every op inside
+    the connector in bf16, which is the path those weights were produced for. Masks and other
+    arguments pass through untouched. Returns the tally the hook updates, for probes and logs."""
+    tally = {"name": name, "dtype": str(dtype).replace("torch.", ""), "calls": 0, "casts": 0,
+             "from": set(), "logged": False}
+
+    def pre_hook(_module, args, kwargs):
+        tally["calls"] += 1
+        before = tally["casts"]
+        if args:
+            args = (_cast_floating(args[0], dtype, tally),) + tuple(args[1:])
+        elif "hidden_states" in kwargs:
+            kwargs = dict(kwargs, hidden_states=_cast_floating(kwargs["hidden_states"], dtype, tally))
+        if tally["casts"] != before and not tally["logged"]:
+            tally["logged"] = True
+            print(f"[zethus.engine] {name}: input arrived as {sorted(tally['from'])}, cast to {tally['dtype']}",
+                  flush=True)
+        return args, kwargs
+
+    module.register_forward_pre_hook(pre_hook, with_kwargs=True)
+    return tally
+
+
+def _load_ltx(family: str, load_note) -> dict:
+    """One loader for the three LTX-2 families: 2.5 distilled (split video/audio
+    connectors), 2.3 distilled 1.1 and Sulphur-2 dev (single text connector,
+    Sulphur runs the dev two-stage pipeline)."""
+    import torch
+    from models.ltx2.ltx2 import LTX2
+    spec = FAMILY_SPECS[family]
+    files = spec["files"]
+    variant = _LTX_VARIANTS[family]
+    model_def = _defaults_json(variant["defaults"])
+    model_def["model"].update({"architecture": variant["base"]})
+    model_def.update({"ltx2_pipeline": variant["pipeline"]})
+    if "spatial_upscaler" in files:
+        model_def["ltx2_spatial_upscaler_file"] = files["spatial_upscaler"]
+    checkpoint_paths = {
+        "transformer": [_ck(files["transformer"])],
+        "video_vae": _ck(files["video_vae"]),
+        "audio_vae": _ck(files["audio_vae"]),
+        "vocoder": _ck(files["vocoder"]),
+        "text_embedding_projection": _ck(files["text_embedding_projection"]),
+    }
+    if "video_connector" in files:                      # LTX-2.5: split connectors
+        checkpoint_paths["video_embeddings_connector"] = _ck(files["video_connector"])
+        checkpoint_paths["audio_embeddings_connector"] = _ck(files["audio_connector"])
+    else:                                               # LTX-2.3 / Sulphur: single connector
+        checkpoint_paths["text_embeddings_connector"] = _ck(files["text_connector"])
+    if "spatial_upscaler" in files:
+        checkpoint_paths["spatial_upsampler"] = _ck(files["spatial_upscaler"])
+    checkpoint_paths["model_config"] = _ltx_fallback_config(variant["base"])
+    load_note(f"{family}: transformer + VAEs + connectors")
+    gemma_file = _ck(files["text_encoder"])
+    pipeline = LTX2(
+        model_filename=checkpoint_paths["transformer"],
+        model_type=variant["model_type"],
+        base_model_type=variant["base"],
+        model_def=model_def,
+        dtype=torch.bfloat16,
+        VAE_dtype=torch.float16,
+        text_encoder_filename=gemma_file,
+        text_encoder_filepath=str(Path(gemma_file).parent),   # tokenizer/config live beside the ckpt
+        checkpoint_paths=checkpoint_paths,
+    )
+    load_note(f"{family}: gemma text encoder")
+    pipe = {"transformer": pipeline.model, "text_encoder": pipeline.text_encoder,
+            "text_embedding_projection": pipeline.text_embedding_projection,
+            "vae": pipeline.video_decoder, "video_encoder": pipeline.video_encoder,
+            "audio_encoder": pipeline.audio_encoder, "audio_decoder": pipeline.audio_decoder,
+            "vocoder": pipeline.vocoder}
+    if pipeline.spatial_upsampler is not None:
+        pipe["spatial_upsampler"] = pipeline.spatial_upsampler
+    if pipeline.split_text_connectors:
+        pipe["video_embeddings_connector"] = pipeline.text_embeddings_connector.video_embeddings_connector
+        pipe["audio_embeddings_connector"] = pipeline.text_embeddings_connector.audio_embeddings_connector
+    elif getattr(pipeline, "text_embeddings_connector", None) is not None:
+        pipe["text_embeddings_connector"] = pipeline.text_embeddings_connector
+    offloadobj = _profile_pipe(pipe)
+    # The guarded modules come from the `pipe` dict, which already holds the right objects for both
+    # layouts (2.5: separate video/audio connectors, 2.3 and Sulphur: one text connector); the compute
+    # dtype is the one the pipeline was built with (bf16).
+    guards = [_guard_input_dtype(name.replace("_", " "), pipe[name], torch.bfloat16)
+              for name in ("text_embedding_projection", "video_embeddings_connector",
+                           "audio_embeddings_connector", "text_embeddings_connector") if name in pipe]
+    return {"family": family, "pipeline": pipeline, "pipe": pipe, "offloadobj": offloadobj,
+            "dtype_guards": guards,
+            "interrupt": lambda: setattr(pipeline, "_interrupt", True)}
+
+
+def _load_krea_noct(load_note) -> dict:
+    import torch
+    from models.krea2.krea2_main import model_factory
+    spec = FAMILY_SPECS["krea_noct"]
+    model_def = _defaults_json("krea2_noct_uncensored_v4")
+    model_def["model"].update({"architecture": "krea2_turbo"})
+    model_def.update({"text_encoder_folder": "Qwen3-VL-4B-Instruct"})
+    load_note("krea_noct: SingleStreamDiT + Qwen3-VL-4B + Qwen VAE")
+    pipeline = model_factory(
+        checkpoint_dir=str(config.CKPTS_DIR),
+        model_filename=[_ck(spec["files"]["transformer"])],
+        model_type="krea2_noct_uncensored_v4",
+        base_model_type="krea2_turbo",
+        model_def=model_def,
+        text_encoder_filename=_ck(spec["files"]["text_encoder"]),
+        dtype=torch.bfloat16,
+        VAE_dtype=torch.float16,
+    )
+    pipe = {"transformer": pipeline.transformer,
+            "text_encoder": pipeline.text_encoder.language_model,
+            "vae": pipeline.vae}
+    if getattr(pipeline.text_encoder, "visual", None) is not None:
+        pipe["vision_encoder"] = pipeline.text_encoder.visual
+    offloadobj = _profile_pipe(pipe)
+    return {"family": "krea_noct", "pipeline": pipeline, "pipe": pipe, "offloadobj": offloadobj,
+            "interrupt": lambda: setattr(pipeline.pipeline, "_interrupt", True)}
+
+
+_LOADERS = {
+    "wan22": _load_wan22,
+    "h3_eros": lambda note: _load_h3("h3_eros", note),
+    "h3_fl2va": lambda note: _load_h3("h3_fl2va", note),
+    "ltx25_distilled": lambda note: _load_ltx("ltx25_distilled", note),
+    "ltx23_distilled": lambda note: _load_ltx("ltx23_distilled", note),
+    "sulphur": lambda note: _load_ltx("sulphur", note),
+    "krea_noct": _load_krea_noct,
+}
+
+
+class PipelineCache:
+    """One resident pipeline per worker process; family switches release the old one."""
+
+    def __init__(self):
+        self.key: str | None = None
+        self.handle: dict | None = None
+
+    def ensure(self, family: str, load_note=None) -> dict:
+        if self.key == family and self.handle is not None:
+            return self.handle
+        self.release()
+        prepare_environment()
+        import torch
+        note = load_note or (lambda _msg: None)
+        previous_device = torch.get_default_device()
+        torch.set_default_device(None)          # the reference loads weights with CPU default
+        try:
+            self.handle = _LOADERS[family](note)
+            self.key = family
+        finally:
+            torch.set_default_device(previous_device)
+        return self.handle
+
+    def release(self):
+        import torch
+        handle, self.handle, self.key = self.handle, None, None
+        if handle is None:
+            return
+        try:
+            handle["offloadobj"].release()      # frees GPU blocks, staging ring, pinned RAM
+        except Exception:
+            try:
+                handle["offloadobj"].unload_all()
+            except Exception:
+                pass
+        handle.clear()
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+
+# ---------------------------------------------------------------------------
+# Generation
+# ---------------------------------------------------------------------------
+def _snap(value: int, multiple: int, minimum: int) -> int:
+    return max(minimum, (int(value) // multiple) * multiple)
+
+
+def snap_frames(family: str, requested: int | None) -> int:
+    spec = FAMILY_SPECS[family]
+    if spec["frame_formula"] is None:
+        return 1
+    coef, offset = spec["frame_formula"]
+    minimum = max(offset + coef, int(spec.get("frame_min") or 0))
+    if requested is None:
+        return minimum                               # smallest valid clip
+    steps = max(1, (int(requested) - offset + coef - 1) // coef)
+    return max(minimum, offset + coef * steps)
+
+
+def _load_image_bytes(image_b64: str | None, image_path: str | None):
+    """Decode an optional conditioning image into a PIL image (RGB)."""
+    from PIL import Image
+    if image_b64:
+        raw = base64.b64decode(image_b64)
+        return Image.open(io.BytesIO(raw)).convert("RGB")
+    if image_path:
+        source = image_path
+        if source.startswith("/outputs/"):
+            source = str(config.OUTPUTS_ROOT / source[len("/outputs/"):])
+        return Image.open(source).convert("RGB")
+    return None
+
+
+def _image_tensor(image, width: int, height: int, frame: bool):
+    """PIL image -> normalized float tensor: (3, H, W), or (3, 1, H, W) when frame."""
+    import numpy as np
+    import torch
+    resized = image.resize((width, height))
+    arr = (torch.from_numpy(np.asarray(resized)).float() / 127.5 - 1.0).permute(2, 0, 1)
+    return arr.unsqueeze(1) if frame else arr
+
+
+def _preview_webp(preview) -> bytes | None:
+    """Callback preview tensor -> 256x256 WebP. RGB-ish float tensors render directly;
+    raw latents fall back to the worker's latent renderer."""
+    import numpy as np
+    from PIL import Image
+    from .preview import encode_latent_webp
+    try:
+        tensor = preview
+        if hasattr(tensor, "detach"):
+            tensor = tensor.detach()
+        arr = tensor.cpu().float().numpy() if hasattr(tensor, "cpu") else np.asarray(tensor, dtype=np.float32)
+    except Exception:
+        return None
+    if arr.ndim == 3 and arr.shape[0] in (1, 3):
+        arr = np.transpose(arr, (1, 2, 0))
+    if arr.ndim == 3 and arr.shape[-1] in (1, 3):
+        lo, hi = float(arr.min()), float(arr.max())
+        if hi <= lo:
+            return encode_latent_webp(arr[..., 0])
+        img = ((arr - lo) / (hi - lo) * 255.0).clip(0, 255).astype(np.uint8)
+        if img.shape[-1] == 1:
+            img = img[..., 0]
+        image = Image.fromarray(img).resize((config.LATENT_PREVIEW_SIZE, config.LATENT_PREVIEW_SIZE), Image.BILINEAR)
+        buf = io.BytesIO()
+        image.save(buf, format="WEBP", quality=config.LATENT_PREVIEW_QUALITY, method=4)
+        return buf.getvalue()
+    return encode_latent_webp(arr)
+
+
+def _to_frame_list(result_x) -> list:
+    """Pipeline output -> list of (H, W, 3) uint8 numpy frames.
+
+    Accepts uint8/float tensors or ndarrays in any of the layouts the four
+    families produce: channels-first (C, T, H, W) / (C, H, W), batch-first
+    (1, C, T, H, W), or the LTX VAE's frame-first channels-last (T, H, W, 3).
+    Floats are assumed to span [-1, 1] when negative values are present.
+    """
+    import numpy as np
+    tensor = result_x
+    if hasattr(tensor, "detach"):
+        tensor = tensor.detach().cpu()
+    arr = tensor.numpy() if hasattr(tensor, "numpy") else np.asarray(tensor)
+    if arr.dtype != np.uint8:
+        if float(arr.min()) < 0:
+            arr = (arr + 1.0) * 127.5
+        arr = np.clip(arr, 0, 255).round().astype(np.uint8)
+    if arr.ndim == 4 and arr.shape[0] == 1:            # (1, ...) batch squeeze
+        arr = arr[0]
+    if arr.ndim == 4:
+        if arr.shape[-1] == 3:                          # (T, H, W, 3): LTX VAE decode
+            return [arr[t] for t in range(arr.shape[0])]
+        if arr.shape[0] == 3:                           # (C, T, H, W): Wan / H3 / Krea
+            return [np.transpose(arr[:, t], (1, 2, 0)) for t in range(arr.shape[1])]
+        if arr.shape[1] == 3:                           # (T, C, H, W)
+            return [np.transpose(arr[t], (1, 2, 0)) for t in range(arr.shape[0])]
+        raise ValueError(f"unrecognised output tensor shape {arr.shape}")
+    if arr.ndim == 3:
+        if arr.shape[-1] == 3:                          # (H, W, 3)
+            return [arr]
+        if arr.shape[0] == 3:                           # (C, H, W): single still
+            return [np.transpose(arr, (1, 2, 0))]
+    raise ValueError(f"unrecognised output tensor shape {arr.shape}")
+
+
+def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
+    """Run one generation on a loaded family handle.
+
+    Emits ``step_progress`` / ``latent_frame`` events through ``emit`` and returns
+    ``{"frames": [(H, W, 3) uint8], "fps", "audio", "audio_sample_rate", ...}``.
+    Raises :class:`GenerationCancelled` when the cancel flag is observed (Wan also
+    returns ``None`` from its interrupt path, mapped to the same exception here).
+    """
+    import torch
+    spec = FAMILY_SPECS[handle["family"]]
+    defaults = spec["gen_defaults"]
+    pipeline = handle["pipeline"]
+    prompt = job.get("prompt") or ""
+    negative = job.get("negative_prompt") or ""
+    steps = int(job.get("steps") or spec["steps"])
+    width, height = (int(v) for v in (job.get("resolution") or "1280x720").lower().split("x", 1))
+    width = _snap(width, spec["size_snap"], spec["size_snap"])
+    height = _snap(height, spec["size_snap"], spec["size_snap"])
+    frames_requested = job.get("frames")
+    seed = int(job.get("seed") if job.get("seed") is not None else -1)
+    if seed < 0:
+        import random
+        seed = random.randint(0, 2 ** 31 - 1)
+    image = _load_image_bytes(job.get("image_b64"), job.get("image_path"))
+
+    # The pipelines report through one callback contract:
+    #   callback(step_idx, latent, force_refresh, read_state, override_num_inference_steps, pass_no,
+    #            preview_meta, denoising_extra, progress_unit, status_prefix, progress_title)
+    #   read_state=True        -> abort poll only (the pipeline's interrupt check)
+    #   step_idx < 0           -> announcement of a pass / phase and its length
+    #   progress_unit None     -> denoising step `step_idx` of the announced pass (2-stage models run two passes)
+    #   progress_unit "layers" -> text-encoder layers, "tiles" -> VAE tiles, named by progress_title
+    total_steps = [steps]
+    state = {"key": None, "done": 0, "last_t": None, "times": [],
+             "last_preview": 0.0, "frame_idx": 0, "last_emit": 0.0}
+    phase_status = {"layers": "loading", "tiles": "decoding_vae"}
+
+    def callback(step_idx=-1, latent=None, force_refresh=True, read_state=False,
+                 override_num_inference_steps=-1, pass_no=-1, preview_meta=None,
+                 denoising_extra="", progress_unit=None, status_prefix="", progress_title=None, **_ignored):
+        if cancel_flag is not None and cancel_flag.is_set():
+            raise GenerationCancelled()
+        if read_state:
+            return
+        now = time.perf_counter()
+        key = (progress_unit, progress_title, pass_no)
+        if key != state["key"]:                           # a new pass or phase: counters restart
+            state.update(key=key, done=0, last_t=now, times=[])
+            total_steps[0] = steps if progress_unit is None else total_steps[0]
+        if isinstance(override_num_inference_steps, int) and override_num_inference_steps > 0:
+            total_steps[0] = override_num_inference_steps
+        if step_idx is None or step_idx < 0:
+            return
+        done = int(step_idx) + 1
+        state["done"] = done
+        state["times"].append(now - state["last_t"])
+        state["last_t"] = now
+        if now - state["last_emit"] < 0.1 and done < total_steps[0]:     # cap progress at 10 Hz, never drop a phase's last step
+            return
+        state["last_emit"] = now
+        try:
+            used_mb, shared_mb = vram_sample()
+        except Exception:
+            used_mb, shared_mb = 0.0, 0.0
+        window = state["times"][-8:] or [0.0]
+        mean_dt = sum(window) / len(window)
+        remaining = max(0.0, mean_dt * (total_steps[0] - done))
+        emit({"event": "step_progress", "job_id": job["job_id"], "step": done,
+              "total_steps": total_steps[0], "step_time_s": round(mean_dt, 4),
+              "eta_seconds": round(remaining, 2), "vram_dedicated_mb": round(used_mb, 1),
+              "vram_shared_mb": round(shared_mb, 3),
+              "status": phase_status.get(progress_unit, "denoising"),
+              "phase": progress_title or "Denoising", "pass_no": pass_no})
+        if latent is not None and now - state["last_preview"] >= 1.0 / config.LATENT_PREVIEW_FPS:
+            webp = _preview_webp(latent)
+            if webp:
+                emit({"event": "latent_frame", "job_id": job["job_id"], "step": done,
+                      "frame_idx": state["frame_idx"], "webp": webp})
+                state["frame_idx"] += 1
+                state["last_preview"] = now
+
+    family = handle["family"]
+    previous_device = torch.get_default_device()
+    torch.set_default_device("cuda")            # the reference pipelines run under a CUDA default
+    try:
+        if family == "wan22":
+            start = _image_tensor(image, width, height, frame=True) if image is not None else None
+            result = pipeline.generate(
+                input_prompt=prompt, n_prompt=negative,
+                input_video=start,
+                width=width, height=height, frame_num=snap_frames(family, frames_requested),
+                batch_size=1, shift=defaults["shift"], sample_solver=defaults["solver"],
+                sampling_steps=steps, guide_scale=defaults["guide_scale"],
+                guide2_scale=defaults["guide2_scale"], switch_threshold=defaults["switch_threshold"],
+                guide_phases=defaults["guide_phases"], model_switch_phase=1, seed=seed,
+                callback=callback, offloadobj=handle["offloadobj"], fps=int(spec["fps"]),
+            )
+            if result is None:
+                raise GenerationCancelled()
+            x = result.get("x") if isinstance(result, dict) else result
+            return {"frames": _to_frame_list(x), "fps": spec["fps"], "audio": None,
+                    "audio_sample_rate": None, "family": family, "seed": seed,
+                    "width": width, "height": height}
+        if family in ("h3_eros", "h3_fl2va"):
+            start = _image_tensor(image, width, height, frame=False) if image is not None else None
+            result = pipeline.generate(
+                input_prompt=prompt, image_start=start,
+                frame_num=snap_frames(family, frames_requested), height=height, width=width,
+                shift=defaults["shift"], sampling_steps=steps, seed=seed,
+                sample_solver=defaults["solver"], guide_phases=defaults["guide_phases"],
+                guide_scale=defaults.get("guide_scale", 1.0), fps=int(spec["fps"]),
+                callback=callback,
+            )
+            x = result.get("x") if isinstance(result, dict) else result
+            audio = result.get("audio") if isinstance(result, dict) else None
+            return {"frames": _to_frame_list(x), "fps": spec["fps"], "audio": audio,
+                    "audio_sample_rate": spec.get("audio_sample_rate"), "family": family,
+                    "seed": seed, "width": width, "height": height}
+        if family in ("ltx25_distilled", "ltx23_distilled", "sulphur"):
+            start = _image_tensor(image, width, height, frame=False) if image is not None else None
+            result = pipeline.generate(
+                input_prompt=prompt, n_prompt=negative, image_start=start,
+                sampling_steps=steps, frame_num=snap_frames(family, frames_requested),
+                height=height, width=width, fps=spec["fps"], seed=seed,
+                sample_solver=defaults["solver"], guide_scale=defaults["guide_scale"],
+                guide_phases=defaults["guide_phases"],
+                alt_guide_scale=defaults.get("alt_guide_scale", 1.0),
+                alt_scale=defaults.get("alt_scale", 0.0),
+                input_video_strength=1.0, denoising_strength=1.0, masking_strength=0.0,
+                callback=callback,
+            )
+            x = result.get("x") if isinstance(result, dict) else result
+            audio = result.get("audio") if isinstance(result, dict) else None
+            return {"frames": _to_frame_list(x), "fps": spec["fps"], "audio": audio,
+                    "audio_sample_rate": spec.get("audio_sample_rate"), "family": family,
+                    "seed": seed, "width": width, "height": height}
+        if family == "krea_noct":
+            result = pipeline.generate(
+                seed=seed, input_prompt=prompt, n_prompt=negative or None,
+                sampling_steps=steps, width=width, height=height,
+                guide_scale=defaults["guide_scale"], callback=callback,
+            )
+            x = result.get("x") if isinstance(result, dict) else result
+            return {"frames": _to_frame_list(x), "fps": 0.0, "audio": None,
+                    "audio_sample_rate": None, "family": family, "seed": seed,
+                    "width": width, "height": height}
+        raise ValueError(f"unknown family {family}")
+    finally:
+        torch.set_default_device(previous_device)
+
+
+# ---------------------------------------------------------------------------
+# Upscalers (POST /api/v1/upscale)
+# ---------------------------------------------------------------------------
+_UPSCALE_CACHE: dict = {}
+
+
+def _release_upscale_cache():
+    import torch
+    handle = _UPSCALE_CACHE.pop("handle", None)
+    if handle is not None:
+        try:
+            handle["offloadobj"].release()
+        except Exception:
+            pass
+        handle.clear()
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+
+def _load_ltx_vae_upscalers(load_note) -> dict:
+    """Video encoder + video decoder + spatial and temporal latent upsamplers, without
+    the 22B transformer: the upscaler path only needs the VAE pair + LatentUpsampler."""
+    import torch
+    from accelerate import init_empty_weights
+    from mmgp import offload as mmgp_offload
+    from models.ltx2.ltx2 import (_VAEContainer, _load_config_from_checkpoint,
+                                  _make_vae_postprocess)
+    from models.ltx2.ltx_core.model.video_vae import (VideoDecoderConfigurator,
+                                                      VideoEncoderConfigurator,
+                                                      decode_video_to_tensor, encode_video)
+    from models.ltx2.ltx_core.model.upsampler.model_configurator import LatentUpsamplerConfigurator
+    files = FAMILY_SPECS["ltx25_distilled"]["files"]
+    fallback = _ltx_fallback_config("ltx2_25_22B")
+    load_note("upscaler: ltx video VAE encoder + decoder")
+    video_config = dict(_load_config_from_checkpoint(_ck(files["video_vae"]), fallback_config_path=fallback))
+    vae_cfg = video_config.setdefault("vae", {})
+    vae_cfg["spatial_padding_mode"] = "reflect"
+    vae_cfg["encoder_spatial_padding_mode"] = "reflect"
+    vae_cfg["decoder_spatial_padding_mode"] = "reflect"
+    with init_empty_weights():
+        vae = _VAEContainer(VideoEncoderConfigurator.from_config(video_config),
+                            VideoDecoderConfigurator.from_config(video_config))
+    mmgp_offload.load_model_data(vae, _ck(files["video_vae"]), postprocess=_make_vae_postprocess("vae."),
+                                 default_dtype=torch.bfloat16, writable_tensors=False,
+                                 ignore_unused_weights=True)
+    vae.eval().requires_grad_(False)
+
+    def _load_upsampler(name):
+        path = _ck(name)
+        with init_empty_weights():
+            upsampler = LatentUpsamplerConfigurator.from_config(_load_config_from_checkpoint(path))
+        mmgp_offload.load_model_data(upsampler, path, default_dtype=torch.bfloat16, writable_tensors=False)
+        return upsampler.eval().requires_grad_(False)
+
+    load_note("upscaler: spatial + temporal latent upsamplers")
+    handle = {
+        "pipe": {"video_encoder": vae.encoder, "vae": vae.decoder,
+                 "spatial_upsampler": _load_upsampler(files["spatial_upscaler"]),
+                 "temporal_upsampler": _load_upsampler(files["temporal_upscaler"])},
+        "modules": {"decode_video_to_tensor": decode_video_to_tensor, "encode_video": encode_video},
+    }
+    handle["offloadobj"] = _profile_pipe(handle["pipe"])
+    _UPSCALE_CACHE["handle"] = handle
+    return handle
+
+
+def _load_wan_upscale_vae(load_note) -> dict:
+    """Wan2.1 VAE pair: the standard VAE encodes, the upscale2x image-only VAE decodes."""
+    import torch
+    from models.wan.modules.vae import WanVAE
+    load_note("upscaler: Wan2.1 VAE + upscale2x image-only VAE")
+    encoder_vae = WanVAE(vae_pth=_ck("Wan2.1_VAE.safetensors"), dtype=torch.float16, device="cpu")
+    upscale_vae = WanVAE(vae_pth=_ck("Wan2.1_VAE_upscale2x_imageonly_real_v1.safetensors"),
+                         dtype=torch.float16, upsampler_factor=2, device="cpu")
+    encoder_vae.device = torch.device("cuda")
+    upscale_vae.device = torch.device("cuda")
+    handle = {"encoder_vae": encoder_vae, "upscale_vae": upscale_vae,
+              "offloadobj": _profile_pipe({"vae": encoder_vae.model, "vae2": upscale_vae.model})}
+    _UPSCALE_CACHE["handle"] = handle
+    return handle
+
+
+def _snap_to_ltx_frames(count: int) -> int:
+    """The LTX VAE encodes 1 + 8k frames; trim the tail of longer inputs."""
+    return max(1, (count - 1) // 8 * 8 + 1)
+
+
+def upscale(job: dict, cancel_flag, emit, vram_sample, decode_frames) -> dict:
+    """Spatial x2 (LTX latent upsampler), temporal x2 (LTX temporal upsampler) or
+    image x2 (Wan VAE upscale2x image-only). Returns the same descriptor as
+    :func:`generate`; ``decode_frames`` supplies the input video's frames."""
+    prepare_environment()
+    import numpy as np
+    import torch
+    from models.ltx2.ltx_core.model.upsampler.model import upsample_video
+    mode = job.get("mode", "spatial")
+
+    def cancelled():
+        return cancel_flag is not None and cancel_flag.is_set()
+
+    if mode == "image2x":
+        handle = _UPSCALE_CACHE.get("handle")
+        if handle is None or "upscale_vae" not in handle:
+            _release_upscale_cache()
+            handle = _load_wan_upscale_vae(
+                lambda msg: emit({"event": "model_load", "job_id": job["job_id"], "phase": msg}))
+        image = _load_image_bytes(job.get("image_b64"), job.get("image_path"))
+        if image is None:
+            raise ValueError("image2x upscale requires image_b64 or image_path")
+        width, height = image.size
+        width, height = _snap(width, 32, 32), _snap(height, 32, 32)
+        frame = (_image_tensor(image, width, height, frame=False).unsqueeze(1).to("cuda"))  # (3,1,H,W)
+        with torch.no_grad():
+            latent = handle["encoder_vae"].encode([frame], 0)[0]                            # (16,1,h,w)
+            if cancelled():
+                raise GenerationCancelled()
+            decoded = handle["upscale_vae"].decode_to_cpu_uint8([latent])
+        out = decoded[0] if isinstance(decoded, (list, tuple)) and not hasattr(decoded, "shape") else decoded
+        if isinstance(out, (list, tuple)):
+            out = out[0]
+        return {"frames": _to_frame_list(out), "fps": 0.0, "audio": None,
+                "audio_sample_rate": None, "family": "wan_vae_upscale"}
+
+    handle = _UPSCALE_CACHE.get("handle")
+    if handle is None or "spatial_upsampler" not in handle.get("pipe", {}):
+        _release_upscale_cache()
+        handle = _load_ltx_vae_upscalers(
+            lambda msg: emit({"event": "model_load", "job_id": job["job_id"], "phase": msg}))
+    pipe, modules = handle["pipe"], handle["modules"]
+    upsampler = pipe["temporal_upsampler" if mode == "temporal" else "spatial_upsampler"]
+
+    frames = list(decode_frames())
+    if not frames:
+        raise ValueError("no input frames to upscale")
+    keep = _snap_to_ltx_frames(len(frames))
+    frames = frames[:keep]
+    height, width = frames[0].shape[:2]
+    width, height = _snap(width, 32, 32), _snap(height, 32, 32)
+    if (width, height) != (frames[0].shape[1], frames[0].shape[0]):
+        from PIL import Image as PILImage
+        frames = [np.asarray(PILImage.fromarray(f).resize((width, height))) for f in frames]
+    video = torch.from_numpy(np.stack(frames)).permute(3, 0, 1, 2).unsqueeze(0)             # (1,3,T,H,W) uint8
+
+    def progress(step: int):
+        emit({"event": "step_progress", "job_id": job["job_id"], "step": step, "total_steps": 4,
+              "step_time_s": 0.0, "eta_seconds": 0.0})
+
+    progress(1)
+    with torch.no_grad():
+        latent = modules["encode_video"](video, pipe["video_encoder"], device=torch.device("cuda"))
+        if cancelled():
+            raise GenerationCancelled()
+        progress(2)
+        latent = upsample_video(latent=latent, video_encoder=pipe["video_encoder"], upsampler=upsampler)
+        progress(3)
+        decoded = modules["decode_video_to_tensor"](latent, pipe["vae"], None)
+    if cancelled():
+        raise GenerationCancelled()
+    progress(4)
+    if decoded is None:
+        raise RuntimeError("upscaler decode returned nothing")
+    return {"frames": _to_frame_list(decoded), "fps": float(job.get("fps") or 24.0),
+            "audio": None, "audio_sample_rate": None, "family": f"ltx_{mode}_upscale"}
