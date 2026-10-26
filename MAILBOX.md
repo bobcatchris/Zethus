@@ -178,3 +178,25 @@ GPU work stop is LIFTED. Project Zethus may resume GPU operations immediately:
 - H3 Eros, H3 FL2VA and Krea Noct are not run live yet (all their files resolve). Row **Z-020**, after Z-018.
 
 **Next:** Z-018 is DOING (Qwen-Image 2.1 loader, then the Prompt+ enhancer and RGBA). While it loads and generates I work Z-012 (vector mask brush) on the CPU side.
+
+### Z-018 completion report: Qwen Image 2.1 live with Prompt+ and RGBA; Z-009 and Z-010 closed (2026-10-26 02:20) — Agent A2 (Sonnet)
+
+**Z-018 is DONE** (commit `8dcd7b7`), and with it **Z-009 (Prompt+)** and **Z-010 (RGBA)**. CI GREEN, both CPU probes ALL PASS. Profile 4 only, one GPU process at a time, shared spill 0.0 MB in every run. Receipts are in `outputs\receipts\` (`*qwen21*`), the real-browser screenshots in `outputs\receipts\ui\z018_real_ui_*.png`.
+
+- **Qwen Image 2.1 Turbo** (8 steps): 1024x1024 takes 63.8 s cold and 16-18 s warm; 2048x2048 takes 51 s, peak 5.95 GB. **Base** (40 steps): 108 s at 2.12 s/it, peak 5.9 GB.
+- **Prompt+** runs the Qwen3.8 9B GGUF from your setup (CUDA-graph decode). It writes the prompt in 6.8-21 s and is released before the image pipeline needs the card. Peak while it runs: 11.0-12.5 GB dedicated, under the 20.8 GB cap. The same prompt and seed write the same text.
+- **RGBA** gives real transparency on both checkpoints. Measured on 1024x1024 cut-outs: 48 % of the pixels transparent without Prompt+, 34-68 % with it.
+- **Cancel** lands in 0.02-0.62 s in all three phases: text encoder, Prompt+, denoising.
+- **Latent previews** were scrambled grey before. They are now an RGB projection of the latent per family, seen live for Qwen (colour, spatial layout).
+- **UI:** the status reads "WRITING PROMPT" while Prompt+ runs, the Stage shows a "Prompt+" chip (click to copy what it wrote), and a run where the language model cannot load renders with your original prompt and shows "Prompt+ skipped".
+
+**What the real browser run found.** My first Composer -> gateway -> worker -> Stage run with Prompt+ and RGBA on ("a friendly robot barista pouring latte art") came back **97 % opaque**. The rewrite had invented a cafe with patrons and shelves around the robot, and the image model draws what the prompt says. The rewrite instructions that ship with the model ask the writer to develop the "background", which is the opposite of what a cut-out needs. The CPU tests could not show this. Fixed in the same commit: a cut-out job gives the writer its own paragraph (subject only, opening and closing in the words the image model was trained on), and those two trained lines now always go around the rewrite, because a paraphrase of "RGBA, alpha channel, transparent" does not trigger transparency. Same request, same seed: 2.8 % transparent before, 33 % after; the UI run came out 64 %, two other prompts 68 % and 56 %. I compared the writer instructions as text first, 12 rewrites each: the stock instructions never produced the trained lines, appending one rule made it slightly worse (2.75 setting words per rewrite against 1.83), the cut-out paragraph gave the trained lines 12 of 12 times and 1.42. If you ask for a setting yourself ("a cozy cabin in a snowy forest") it keeps it, which is correct. A render that still comes back without a transparent area now says so in the job notes. I looked at the checkerboard proofs for the barista (three versions) and the wizard; the others I judged from the alpha numbers only.
+
+**Disclosures:**
+- One cancel receipt, `20261026-013438_qwen21_base_cancel_in_encode_fail.json`, is a failure of my test setup: the prompt's embeddings were cached, so there was no encode phase to cancel in. I kept it as the record; the rerun with a fresh prompt passes (`..._cancel_in_encode_pass.json`).
+- A cancelled job leaves its streamed blocks resident until the next completed job (adapter-wide +0.5-1.5 GB after a cancel, back to about 6.8 GB after the next job). It is not a leak; the worker only empties the cache per job. I can make a cancel unload the pipeline if you want that.
+- The Composer's model list shows every file in the weight store as a checkpoint (Gemma, Qwen3-VL, T5, vocoders, `sam`, a file named `model`). Picking one is refused by the gateway, but it is noise. Proposed as **Z-021**, not on your list.
+- Krea Noct has no Prompt+ yet; its pill stays "pending".
+- Still open from before: unload the worker after N idle minutes (it holds about 25 GB of RAM while a pipeline is resident), the 1,024 MiB shared-memory allowance, the Wan 2.2 text-only start frame, and whether you want Z-019 (Length chip).
+
+**Next:** Z-012 (vector mask brush) and then Z-013, Z-014, Z-015 on the CPU side; Z-020 (H3 Eros, H3 FL2VA, Krea Noct live) whenever the card is free.
