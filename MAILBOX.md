@@ -534,3 +534,37 @@ Before this the studio sent no frame count, so every clip came out at its family
 **Found on the way, proposed Z-035** (not asked for): the tier tag on a row is wrong for quantized files. Wan 2.2 (int8, 14 GB) and LTX 2.3 (int8, 18 GB) read "BF16", and so does Sulphur (fp8 mixed, 27 GB). `_quant_of` tests for "bf16" before "int8" and has no fp8 case. The fix is small: look for int8 and fp8 first and add an FP8 badge. It changes the `quant` value those three files carry on the wire. Yes or no?
 
 **Next:** Z-022 (inpaint on the engine).
+
+### Z-022 completion report: inpaint on the engine (2026-10-26 15:49) — Agent A2 (Sonnet)
+
+**Done** (commit `242fe48`, CI GREEN)
+- Painting an area in the Inpaint editor and pressing Apply now repaints that area. Qwen Image 2.1, Turbo and Base, run the pipeline's own masked denoising. The result is a new still on the Stage and the Timeline, labelled **Repainted**, with a note that says what was repainted and at what size.
+- The job is sized to the base picture. Its proportions are kept on the 32-pixel grid, at most 1536x1536 working pixels, and the request's `resolution` plays no part. The repainted area goes back at the picture's own size (up to 8192 px on the long edge) through your brush's soft mask, so every pixel outside the mask is the picture's own bytes and a soft brush edge becomes the blend.
+- Every 16x16 cell the mask touches is repainted, so a 3 px stroke still counts. The same cells are painted red in the picture the model is shown, which is how this pipeline is told what to replace.
+- Prompt+ and RGBA are switched off for a repaint (the note says so).
+
+**Refused before any worker or job exists**
+- 422: a mask without its picture or the reverse; a model that cannot inpaint (the answer names the ones that can); an empty mask; a mask of another shape than the picture; a picture that does not decode, is over 100 MP, lies outside `/outputs`, or lives on another host. Only a data URL or the `/outputs/...` URL of a picture the studio rendered is read. Nothing is fetched from the network.
+- 501: a checkpoint whose inpaint is still pending (Krea Noct, until its weights file exists, Z-027) and raw weights files (as in Z-021).
+- The catalogue carries `features.inpaint` (ready / pending / none) per checkpoint. Ready today: both Qwen Image 2.1 files. The video families say none.
+
+**In the studio**
+- The editor has a prompt field (Enter applies, empty redoes the area from the shot's prompt) and one line naming the model that will redraw. If no model in reach can repaint (a video model is selected and the picture came from a photo import), the line says so and offers a one-click pick of one that can. The pick is local to the editor and does not change the Composer.
+- A refusal from the gateway is shown on the Stage in its own words instead of a generic failure. Regenerate on a repaint repeats the repaint.
+
+**Checked**
+- Live, on your dev server (31101) against the real gateway: Qwen Turbo still 1376x768, the boat painted over, prompt "a white swan floating on the still water", Apply. 30 s. Result 1376x768; 25.4% of the pixels changed, all inside one rectangle, 0 pixels differ outside it. Screenshots `outputs/receipts/ui/z022_live_1_stage_base.png`, `z022_live_2b_editor_painted.png`, `z022_live_3_result.png`.
+- Driver run on the final code (`z022_final_turbo_balloon`, soft sky mask): 25 s, peak 7228 MB dedicated, 0.0 MB shared spill, 0 of 981,865 unmasked pixels differ, the masked area changed and is not the red the model was shown. Receipt `outputs/receipts/20261026-154514_z022_final_turbo_balloon_pass.json`. Earlier on the Base checkpoint: 40 steps, 182 s (`20261026-143534_z022_inpaint_base_balloon_pass.json`).
+- Live refusals: 8 requests (video model, raw file, mask without picture and the reverse, empty mask, mask of another shape, path out of `/outputs`, another host), each answered 422 or 501 and none started a job (`outputs/receipts/20261026-z022_live_refusals.json`).
+- `tools/ops/probe_inpaint_plan.py` (74 PASS) and `tools/ops/probe_inpaint_choice.mjs` (19 PASS), CPU only. 23 mutants (a changed rule in sizing, cells, paste-back, refusals, model choice, result size) all fail a probe; the one survivor changes no output. A photo tagged as rotated is read upright, the way the mask was painted over it.
+- CI GREEN (5 stages), graph refreshed.
+
+**Restart:** I restarted the gateway with `start_backend.ps1 -Restart` after reading `active_job_id` (empty). Qwen Turbo is resident now (about 7.2 GB).
+
+**Limits you should know**
+- The repainted area's tone can differ from its surroundings. A hard brush edge shows as a seam (in the live run the new water is a little lighter than the old). A soft brush blends it. Describing light and colour in the repaint prompt helps. I tried an automatic feather, wrapping the prompt, and a lower masking strength, and kept the plain composite because none of them held up across pictures.
+- The pipeline's LanPaint modes would follow the surroundings better, but the reference engine raises a float32/bfloat16 dtype error in them and they run about 6x slower. They stay unused.
+- A repaint costs what a still of the working size costs, not a share of it: about 30 s on Turbo, 3 min on Base at 40 steps. The mask only decides what is kept.
+
+**Next:** Z-023 (upscale 2x / 4x choice on the Stage for stills).
+
