@@ -310,12 +310,17 @@ FAMILY_SPECS: dict[str, dict] = {
         "frame_min": 17,
         "files": {
             "transformer": "ltx-2.3-22b-distilled-1.1_diffusion_model_quanto_bf16_int8.safetensors",
+            # LTX-2.3 has its own latent upscalers; without them the loader falls back to the LTX-2.0 file
+            "spatial_upscaler": "ltx-2.3-spatial-upscaler-x2-1.1.safetensors",
+            "temporal_upscaler": "ltx-2.3-temporal-upscaler-x2-1.0.safetensors",
             "video_vae": "ltx-2.3-22b_vae.safetensors",
             "audio_vae": "ltx-2.3-22b_audio_vae.safetensors",
             "vocoder": "ltx-2.3-22b_vocoder.safetensors",
             "text_embedding_projection": "ltx-2.3-22b_text_embedding_projection.safetensors",
             "text_connector": "ltx-2.3-22b_embeddings_connector.safetensors",
-            "text_encoder": "gemma-3-12b-it-qat-q4_0-unquantized/gemma-3-12b-it-qat-q4_0-unquantized.safetensors",
+            # the int8 quanto encoder (12.3 GB) is the engine's own default; the unquantized file is
+            # 22.7 GB and, next to an 18 GB transformer, would not leave room in host RAM under Profile 4
+            "text_encoder": "gemma-3-12b-it-qat-q4_0-unquantized/gemma-3-12b-it-qat-q4_0-unquantized_quanto_bf16_int8.safetensors",
         },
         "gen_defaults": {"solver": "distilled_8_steps_ancestral", "guide_scale": 1.0,
                          "guide_phases": 2, "alt_guide_scale": 1.0, "alt_scale": 0.0},
@@ -332,12 +337,17 @@ FAMILY_SPECS: dict[str, dict] = {
         "frame_min": 17,
         "files": {
             "transformer": "sulphur_dev_fp8mixed.safetensors",
+            # Sulphur-2 is an LTX-2.3 finetune: same latent upscalers as 2.3
+            "spatial_upscaler": "ltx-2.3-spatial-upscaler-x2-1.1.safetensors",
+            "temporal_upscaler": "ltx-2.3-temporal-upscaler-x2-1.0.safetensors",
             "video_vae": "ltx-2.3-22b_vae.safetensors",
             "audio_vae": "ltx-2.3-22b_audio_vae.safetensors",
             "vocoder": "ltx-2.3-22b_vocoder.safetensors",
             "text_embedding_projection": "ltx-2.3-22b_text_embedding_projection.safetensors",
             "text_connector": "ltx-2.3-22b_embeddings_connector.safetensors",
-            "text_encoder": "gemma-3-12b-it-qat-q4_0-unquantized/gemma-3-12b-it-qat-q4_0-unquantized.safetensors",
+            # the int8 quanto encoder (12.3 GB) is the engine's own default; the unquantized file is
+            # 22.7 GB and, next to an 18 GB transformer, would not leave room in host RAM under Profile 4
+            "text_encoder": "gemma-3-12b-it-qat-q4_0-unquantized/gemma-3-12b-it-qat-q4_0-unquantized_quanto_bf16_int8.safetensors",
         },
         "gen_defaults": {"solver": "euler", "guide_scale": 4.0, "guide_phases": 1},
         "audio_sample_rate": 48000,
