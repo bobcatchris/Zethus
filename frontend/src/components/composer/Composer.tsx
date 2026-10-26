@@ -6,7 +6,8 @@
 // from GET /api/v1/models), and an exact 36px circular send button.
 //
 // The selected checkpoint decides the mode:
-// - Video checkpoint -> the five gfx1100 token-shape aspect chips; a
+// - Video checkpoint -> the five gfx1100 token-shape aspect chips and the
+//   Length chip (clip length on the checkpoint's own frame grid); a
 //   conditioning still docks in the target row, camera motion pills steer
 //   the move, and send dispatches Animate to Video or Generate.
 // - Image checkpoint -> an options row (Auto + eight aspect chips, the
@@ -31,8 +32,10 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { LengthChip } from "@/components/composer/LengthChip";
 import { ModelSelector } from "@/components/models/ModelSelector";
 import { AddPhotoButton } from "@/components/stage/AddPhotoButton";
+import { snapFrames } from "@/lib/clipLength";
 import { dispatchGenerate } from "@/lib/gateway";
 import {
   AUTO_ASPECT,
@@ -141,6 +144,8 @@ export function Composer() {
   const setAspect = useComposerStore((s) => s.setAspect);
   const tier = useComposerStore((s) => s.tier);
   const setTier = useComposerStore((s) => s.setTier);
+  const clipFrames = useComposerStore((s) => s.clipFrames);
+  const setClipFrames = useComposerStore((s) => s.setClipFrames);
   const promptPlus = useComposerStore((s) => s.promptPlus);
   const setPromptPlus = useComposerStore((s) => s.setPromptPlus);
   const rgba = useComposerStore((s) => s.rgba);
@@ -172,6 +177,10 @@ export function Composer() {
   const animating = conditioning !== null;
   const canAnimate = !!conditioning?.url;
   const imageMode = mode === "image" && !animating;
+
+  // Frame grid of the checkpoint a clip would render on; stills and files the
+  // engine does not know carry none, which hides the Length chip.
+  const clip = selectedModel?.clip ?? null;
 
   // The aspect the active mode can show: the stored choice may belong to the
   // other mode (Auto and the 3:x shapes only exist for stills).
@@ -221,6 +230,19 @@ export function Composer() {
       setConditioning(null);
     }
   }, [activeItemId, conditioning, setConditioning]);
+
+  // A photo comes in labelled "1:1" and is re-labelled with its own shape once
+  // its bitmap has decoded, a moment after the slot was primed. The docked
+  // still follows its source, so Animate runs at the photo's shape rather than
+  // the placeholder square.
+  const sourceAspect = conditioning
+    ? items.find((i) => i.id === conditioning.itemId)?.aspectRatio
+    : undefined;
+  useEffect(() => {
+    if (conditioning && sourceAspect && sourceAspect !== conditioning.aspectRatio) {
+      setConditioning({ ...conditioning, aspectRatio: sourceAspect });
+    }
+  }, [conditioning, sourceAspect, setConditioning]);
 
   // Close the model popover on outside pointer or Escape.
   useEffect(() => {
@@ -299,12 +321,20 @@ export function Composer() {
       });
       return;
     }
-    const item: StudioItem = { ...base, type: "video", aspectRatio: videoAspect };
+    // the length travels already rounded onto the checkpoint's grid, as the chip shows it
+    const frames = clip ? snapFrames(clip, clipFrames) : undefined;
+    const item: StudioItem = {
+      ...base,
+      type: "video",
+      aspectRatio: videoAspect,
+      ...(frames ? { frames } : {}),
+    };
     addItem(item);
     dispatchItem(item.id, {
       prompt: text,
       aspectRatio: videoAspect,
       seed: item.seed,
+      ...(frames ? { frames } : {}),
     });
   };
 
@@ -313,6 +343,9 @@ export function Composer() {
     if (!conditioning?.url) return;
     const text = prompt.trim() || conditioning.prompt;
     const modelId = selectVideoModel();
+    // the clip runs on the video checkpoint just chosen, which has its own frame grid
+    const runClip = (models.find((m) => m.model_id === modelId) ?? selectedModel)?.clip ?? null;
+    const frames = runClip ? snapFrames(runClip, clipFrames) : undefined;
     const item: StudioItem = {
       id: newStudioItemId(),
       type: "video",
@@ -328,6 +361,7 @@ export function Composer() {
       step: 0,
       totalSteps: steps,
       ...(modelId ? { modelId } : {}),
+      ...(frames ? { frames } : {}),
     };
     addItem(item);
     setConditioning(null);
@@ -337,6 +371,7 @@ export function Composer() {
       seed: item.seed,
       imageStartUrl: conditioning.url,
       ...(modelId ? { modelId } : {}),
+      ...(frames ? { frames } : {}),
     });
   };
 
@@ -522,6 +557,16 @@ export function Composer() {
               </div>
             )}
           </div>
+
+          {/* Length — how long the clip runs, on the checkpoint's own frame grid (video) */}
+          {!imageMode && clip && (
+            <LengthChip
+              clip={clip}
+              requested={clipFrames}
+              familyLabel={selectedModel ? familyLabelOf(selectedModel) : "This checkpoint"}
+              onSelect={setClipFrames}
+            />
+          )}
 
           {/* Prompt+ — rewrite the prompt before rendering (image models) */}
           {imageMode && promptPlusState !== "none" && (

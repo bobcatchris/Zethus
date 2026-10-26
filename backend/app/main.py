@@ -89,7 +89,7 @@ def _discover_models() -> list[dict]:
             "family": family,
             "quant": _quant_of(path.name),
             "size_gb": round(path.stat().st_size / (1024 ** 3), 2),
-            **engine_bridge.describe_model(path.stem, family),    # kind, engine_family, runnable, features
+            **engine_bridge.describe_model(path.stem, family),    # kind, engine_family, runnable, features, clip
         })
     return models
 
@@ -133,7 +133,8 @@ class GenerateRequest(BaseModel):
     cfg: float = 0.0
     teacache: bool = False
     scratch_mb: int = 512      # step-0 scratchpad size for the engine (internal knob)
-    frames: int | None = Field(None, description="target frame count; snapped to the family grid")
+    frames: int | None = Field(None, description="clip length in frames, rounded up to the checkpoint's frame grid "
+                                                 "(GET /api/v1/models -> clip); omitted = the shortest clip")
     format: str = Field("h264", description="h264 (MP4, default) or prores (ProRes 422 .mov)")
     image_b64: str | None = Field(None, description="optional base64 PNG/JPEG start frame (i2v families)")
     image_path: str | None = Field(None, description="optional start-frame path or /outputs/... URL")

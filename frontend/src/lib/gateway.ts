@@ -74,6 +74,8 @@ export interface GenerateCall {
   itemId?: string;
   /** Checkpoint to run; defaults to the model picked in the Composer. */
   modelId?: string;
+  /** Video clip length in frames (already on the checkpoint's grid); omitted = the family's shortest clip. */
+  frames?: number;
   /** Prompt+ (image models): rewrite the text prompt before rendering. */
   promptEnhancer?: boolean;
   /** Image models: keep the generated alpha channel (transparent-background PNG). */
@@ -133,6 +135,7 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
     cfg: settings.cfgScale,
     teacache: settings.teacacheEnabled,
     ...(call.seed !== undefined ? { seed: call.seed } : {}),
+    ...(call.frames && call.frames > 0 ? { frames: Math.round(call.frames) } : {}),
     ...(call.promptEnhancer ? { prompt_enhancer: "T" } : {}),
     ...(call.rgba ? { rgba: true } : {}),
     ...(call.maskPng ? { mask_png: call.maskPng } : {}),

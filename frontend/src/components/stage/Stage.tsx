@@ -242,6 +242,7 @@ export function Stage({ className }: { className?: string }) {
           ? { resolution: `${item.width}x${item.height}` }
           : { aspectRatio: item.aspectRatio }),
         ...(item.modelId ? { modelId: item.modelId } : {}),
+        ...(item.frames ? { frames: item.frames } : {}),
         ...(item.promptEnhancer ? { promptEnhancer: true } : {}),
         ...(item.rgba ? { rgba: true } : {}),
       });

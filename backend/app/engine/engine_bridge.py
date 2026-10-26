@@ -45,7 +45,8 @@ from .. import config
 
 __all__ = [
     "GenerationCancelled", "set_environment_defaults", "prepare_environment",
-    "resolve_family", "family_catalog", "describe_model", "feature_outcome", "PipelineCache", "generate", "upscale",
+    "resolve_family", "family_catalog", "describe_model", "clip_spec", "snap_frames", "feature_outcome",
+    "PipelineCache", "generate", "upscale",
 ]
 
 
@@ -458,18 +459,19 @@ def describe_model(model_id: str, folder: str) -> dict:
     """Catalogue facts for one checkpoint (torch-free: the gateway calls this while listing models).
 
     ``kind`` is "image" / "video" (None when the engine does not know the checkpoint), ``runnable`` says
-    whether a loader exists for it, and ``features`` is the Composer capability map described above.
+    whether a loader exists for it, ``features`` is the Composer capability map described above, and
+    ``clip`` is the frame grid and rate of a video family (see ``clip_spec``; None for everything else).
     """
     key = resolve_family(model_id)
     if key is not None:
         spec = FAMILY_SPECS[key]
         return {"kind": spec["kind"], "engine_family": key, "runnable": key in _LOADERS,
-                "features": {**_FEATURES_NONE, **spec.get("features", {})}}
+                "features": {**_FEATURES_NONE, **spec.get("features", {})}, "clip": clip_spec(key)}
     hint = FOLDER_HINTS.get(folder)
     if hint is not None:
         return {"kind": hint["kind"], "engine_family": None, "runnable": False,
-                "features": {**_FEATURES_NONE, **hint["features"]}}
-    return {"kind": None, "engine_family": None, "runnable": False, "features": dict(_FEATURES_NONE)}
+                "features": {**_FEATURES_NONE, **hint["features"]}, "clip": None}
+    return {"kind": None, "engine_family": None, "runnable": False, "features": dict(_FEATURES_NONE), "clip": None}
 
 
 def feature_outcome(family: str, job: dict, gen: dict | None = None) -> dict:
@@ -844,16 +846,30 @@ def _snap(value: int, multiple: int, minimum: int) -> int:
     return max(minimum, (int(value) // multiple) * multiple)
 
 
-def snap_frames(family: str, requested: int | None) -> int:
+def clip_spec(family: str) -> dict | None:
+    """Frame grid and rate of a video family (None for stills): every valid clip has
+    ``frame_offset + frame_step * k`` frames, and none is shorter than ``min_frames``.
+
+    The one place that reads ``frame_formula`` / ``frame_min``: ``snap_frames`` rounds with it and the
+    model catalogue publishes it, so the Composer's Length chip offers exactly the counts the engine renders.
+    """
     spec = FAMILY_SPECS[family]
-    if spec["frame_formula"] is None:
+    if spec["kind"] != "video" or spec["frame_formula"] is None:
+        return None
+    step, offset = spec["frame_formula"]
+    return {"fps": spec["fps"], "frame_step": step, "frame_offset": offset,
+            "min_frames": max(offset + step, int(spec.get("frame_min") or 0))}
+
+
+def snap_frames(family: str, requested: int | None) -> int:
+    clip = clip_spec(family)
+    if clip is None:
         return 1
-    coef, offset = spec["frame_formula"]
-    minimum = max(offset + coef, int(spec.get("frame_min") or 0))
     if requested is None:
-        return minimum                               # smallest valid clip
-    steps = max(1, (int(requested) - offset + coef - 1) // coef)
-    return max(minimum, offset + coef * steps)
+        return clip["min_frames"]                    # smallest valid clip
+    step, offset = clip["frame_step"], clip["frame_offset"]
+    steps = max(1, (int(requested) - offset + step - 1) // step)
+    return max(clip["min_frames"], offset + step * steps)
 
 
 def _load_image_bytes(image_b64: str | None, image_path: str | None, keep_alpha: bool = False):

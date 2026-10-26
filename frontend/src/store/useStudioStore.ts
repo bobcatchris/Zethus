@@ -31,6 +31,8 @@ export interface StudioItem {
   height?: number;
   /** Checkpoint that rendered the item; Regenerate reuses it. */
   modelId?: string;
+  /** Clip length the run asked for, in frames (video; Regenerate repeats it). */
+  frames?: number;
   /** Still-image options the run used (Regenerate repeats them). */
   promptEnhancer?: boolean;
   rgba?: boolean;

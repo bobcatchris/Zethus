@@ -59,6 +59,20 @@ export interface ModelInfo {
   runnable?: boolean;
   /** Composer capabilities: "ready" runs now, "pending" is supported but not wired, "none" hides the control. */
   features?: Partial<Record<ModelFeature, FeatureState>>;
+  /** Frame grid and rate of a video checkpoint the engine can run (null for stills and unknown files). */
+  clip?: ClipSpec | null;
+}
+
+/**
+ * The clip lengths a video checkpoint renders: every valid frame count is
+ * `frame_offset + frame_step * k` (Wan 2.2: 4k + 1 at 16 fps, LTX: 8k + 1,
+ * MiniMax H3: 17k + 5 at 24 fps), and none is shorter than `min_frames`.
+ */
+export interface ClipSpec {
+  fps: number;
+  frame_step: number;
+  frame_offset: number;
+  min_frames: number;
 }
 
 /** Optional Composer features a checkpoint can carry. */

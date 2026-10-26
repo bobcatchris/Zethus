@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { DEFAULT_CLIP_FRAMES } from "@/lib/clipLength";
 import type { ResolutionTier } from "@/lib/imageShape";
 
 // Decline HMR so store edits reload cleanly instead of leaving the React tree
@@ -17,7 +18,7 @@ if (import.meta.hot) {
  * and consumes it on dispatch. `null` means the composer is in plain
  * Generate mode.
  *
- * The capsule's choices (aspect, quality tier, Prompt+, RGBA) persist, so
+ * The capsule's choices (aspect, quality tier, clip length, Prompt+, RGBA) persist, so
  * the workspace reopens exactly as it was left. The conditioning still does
  * not: it points at a session item that dies with the page.
  */
@@ -40,6 +41,8 @@ interface ComposerStoreState {
   aspect: string;
   /** Still-image quality tier (Auto / 1K / 1.5K / 2K). */
   tier: ResolutionTier;
+  /** Clip length asked for, in frames; each checkpoint rounds it up onto its own frame grid (video models). */
+  clipFrames: number;
   /** Prompt+: rewrite the prompt before rendering (image models). */
   promptPlus: boolean;
   /** RGBA: keep the generated alpha channel (image models that support it). */
@@ -47,6 +50,7 @@ interface ComposerStoreState {
 
   setAspect: (aspect: string) => void;
   setTier: (tier: ResolutionTier) => void;
+  setClipFrames: (frames: number) => void;
   setPromptPlus: (on: boolean) => void;
   setRgba: (on: boolean) => void;
 }
@@ -59,11 +63,13 @@ export const useComposerStore = create<ComposerStoreState>()(
 
       aspect: "16:9",
       tier: "auto",
+      clipFrames: DEFAULT_CLIP_FRAMES,
       promptPlus: false,
       rgba: false,
 
       setAspect: (aspect) => set({ aspect }),
       setTier: (tier) => set({ tier }),
+      setClipFrames: (clipFrames) => set({ clipFrames }),
       setPromptPlus: (promptPlus) => set({ promptPlus }),
       setRgba: (rgba) => set({ rgba }),
     }),
@@ -73,6 +79,7 @@ export const useComposerStore = create<ComposerStoreState>()(
       partialize: (state) => ({
         aspect: state.aspect,
         tier: state.tier,
+        clipFrames: state.clipFrames,
         promptPlus: state.promptPlus,
         rgba: state.rgba,
       }),
