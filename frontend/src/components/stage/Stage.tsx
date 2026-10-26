@@ -16,6 +16,7 @@ import {
   Wand2,
 } from "lucide-react";
 import { requestInpaintEditor } from "@/components/inpaint/InpaintEditor";
+import { HeroMedia } from "./HeroMedia";
 import { LatentHero } from "./LatentHero";
 import {
   dispatchGenerate,
@@ -65,7 +66,9 @@ function downloadStem(item: StudioItem): string {
  * item renders inside a `useFit`-measured `.image-box` that bounds the frame
  * exactly — no letterbox void — carrying the deep print shadow and the 14px
  * corner radius. While the item generates, the live 10 fps latent stream
- * fills the stage with a step counter ("Step 12/20 · 6.98 s/it"). Under the
+ * fills that same box and develops (blur and colour ease off with the step
+ * counter, "Step 12/20 · 6.98 s/it"); the finished result is decoded first,
+ * then hatches open over the last preview, so nothing pops in. Under the
  * media sits the `.stage-bar`: a meta line (shot number, mode, prompt,
  * dims) and the `.actions` card with the per-item pipeline moves (Animate to
  * Video, Inpaint, Upscale, Regenerate, Download). Inpaint opens the
@@ -97,9 +100,32 @@ export function Stage({ className }: { className?: string }) {
   const live = telemetry !== null && RUNNING_PHASES.has(telemetry.status);
   const generating = activeItem?.status === "generating";
 
-  // The frame geometry of the active media: the image-box hugs it exactly.
+  // The frame geometry of the active media: the image-box hugs it exactly. One box carries the
+  // live preview, the reveal and the finished result, so nothing jumps when a render lands.
   const media = activeItem ? shapeOfItem(activeItem) : null;
   const { ref: fitRef, box } = useFit(media ? media.width / media.height : 1);
+
+  // A result that has just finished rendering hatches open over the last preview. Worked out while
+  // rendering (not in an effect) so the first frame of the finished item already carries the
+  // reveal instead of flashing the plain result. Switching items drops it.
+  const activeId = activeItem?.id ?? null;
+  const [lastSeen, setLastSeen] = useState<{ id: string | null; generating: boolean }>({
+    id: null,
+    generating: false,
+  });
+  const [revealId, setRevealId] = useState<string | null>(null);
+  if (lastSeen.id !== activeId || lastSeen.generating !== generating) {
+    setLastSeen({ id: activeId, generating });
+    const justFinished =
+      lastSeen.id === activeId &&
+      lastSeen.generating &&
+      !generating &&
+      activeItem?.status !== "error" &&
+      !!activeItem?.url;
+    setRevealId(justFinished ? activeId : null);
+  }
+  const revealing = revealId !== null && revealId === activeId;
+  const onRevealed = useCallback(() => setRevealId(null), []);
 
   /** Dispatch a branch and flag it as errored when the gateway refuses it. */
   const runDispatch = useCallback(
@@ -304,7 +330,9 @@ export function Stage({ className }: { className?: string }) {
 
   const hasMedia = !!activeItem?.url;
   const canAnimate = activeItem?.type === "image" && hasMedia;
-  const showBar = !!activeItem && !generating;
+  // The bar keeps its place while a render runs (hidden, not removed), so the media box
+  // never resizes when the result lands.
+  const showBar = !!activeItem;
   const modeLabel = activeItem
     ? activeItem.type === "image"
       ? "Still"
@@ -339,9 +367,30 @@ export function Stage({ className }: { className?: string }) {
             </span>
           </div>
         </div>
-      ) : generating ? (
-        <div className="stage-frame">
-          <LatentHero posterUrl={activeItem.thumbnailUrl || undefined} />
+      ) : generating || (activeItem.status !== "error" && activeItem.url) ? (
+        <div className="stage-frame" ref={fitRef}>
+          <div
+            className="image-box"
+            style={{ width: box.w || undefined, height: box.h || undefined }}
+          >
+            {(generating || revealing) && (
+              <LatentHero
+                key={activeItem.id}
+                posterUrl={activeItem.thumbnailUrl || undefined}
+                progress={generating ? progressPct / 100 : 1}
+                quiet={!generating}
+              />
+            )}
+            {!generating && activeItem.url && (
+              <HeroMedia
+                key={`${activeItem.id}:${activeItem.url}`}
+                item={activeItem}
+                reveal={revealing}
+                onRevealed={onRevealed}
+                videoRef={heroVideoRef}
+              />
+            )}
+          </div>
         </div>
       ) : activeItem.status === "error" ? (
         <div className="stage-frame">
@@ -351,35 +400,6 @@ export function Stage({ className }: { className?: string }) {
             <p className="text-xs">
               The engine rejected this shot. Adjust the prompt and regenerate.
             </p>
-          </div>
-        </div>
-      ) : activeItem.url ? (
-        <div className="stage-frame" ref={fitRef}>
-          <div
-            className="image-box"
-            style={{ width: box.w || undefined, height: box.h || undefined }}
-          >
-            {activeItem.type === "video" ? (
-              <video
-                ref={heroVideoRef}
-                controls
-                autoPlay
-                loop
-                muted
-                playsInline
-                preload="metadata"
-                poster={activeItem.thumbnailUrl || undefined}
-                src={activeItem.url}
-                className="stage-img"
-              />
-            ) : (
-              <img
-                src={activeItem.url}
-                alt={activeItem.prompt || "Generated still"}
-                draggable={false}
-                className="stage-img"
-              />
-            )}
           </div>
         </div>
       ) : (
@@ -425,7 +445,10 @@ export function Stage({ className }: { className?: string }) {
 
       {/* Stage bar — meta line, then the actions card */}
       {showBar && activeItem && (
-        <div className="stage-bar">
+        <div
+          className={cn("stage-bar", generating && "pending")}
+          aria-hidden={generating || undefined}
+        >
           <div className="stage-meta">
             <span className="ver">#{itemIndex + 1}</span>
             {modeLabel && <span className="mode">{modeLabel}</span>}

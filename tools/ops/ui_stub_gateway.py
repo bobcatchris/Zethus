@@ -8,7 +8,10 @@ It stands in for the gateway on port 31100 (where the Vite dev server proxies):
                            so the enabled paths can be tried (--no-demo hides it)
 * POST /api/v1/generate    validated with the gateway's own GenerateRequest and its 501 refusal for
                            checkpoints without a pipeline; answers {"job_id", "status": "queued"}
-* WS   /ws/live            scripted job: job_started -> step_progress x steps -> job_completed
+* WS   /ws/live            scripted job: job_started -> latent frames (binary, the real 8-byte header
+                           + WebP, 10 fps, blocky and noisy early, clean late; --no-latents withholds
+                           them, --load-ms delays the start) interleaved with step_progress x steps
+                           -> job_completed
 * GET  /outputs/stub/...   the fabricated result: a PNG at the requested WxH for image checkpoints
                            (RGBA with a transparent background when rgba is requested), a short test
                            clip for video checkpoints
@@ -23,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import io
 import json
 import shutil
 import subprocess
@@ -33,6 +37,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 
+import numpy as np                                    # noqa: E402
 import uvicorn                                        # noqa: E402
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect   # noqa: E402
 from fastapi.responses import FileResponse            # noqa: E402
@@ -40,6 +45,7 @@ from PIL import Image, ImageDraw, ImageFont           # noqa: E402
 
 from app import config                                # noqa: E402
 from app import main as gateway                       # noqa: E402  real request model + catalogue
+from app.engine.preview import frame_packet           # noqa: E402  the real 8-byte-header framing
 
 assert "torch" not in sys.modules, "the stub must stay GPU-free"
 
@@ -51,7 +57,7 @@ app = FastAPI(title="Zethus UI stub gateway")
 clients: set[WebSocket] = set()
 recorded: list[dict] = []
 active: dict = {"job": None}
-settings = {"step_s": 0.3, "demo": True}
+settings = {"step_s": 0.3, "demo": True, "latents": True, "load_s": 0.0}
 
 # Synthetic checkpoints (never on disk) so the enabled paths can be exercised: every real image
 # checkpoint is still "pending", so Prompt+ and RGBA would otherwise only ever show disabled.
@@ -73,6 +79,44 @@ async def broadcast(event: dict) -> None:
             await ws.send_text(json.dumps(event))
         except Exception:
             clients.discard(ws)
+
+
+async def broadcast_bytes(payload: bytes) -> None:
+    for ws in list(clients):
+        try:
+            await ws.send_bytes(payload)
+        except Exception:
+            clients.discard(ws)
+
+
+PREVIEW_SIZE = config.LATENT_PREVIEW_SIZE          # the engine squashes every preview to a square
+
+
+def preview_scene(width: int, height: int) -> np.ndarray:
+    """The picture the stand-in previews converge on: a sunset-ish gradient with a round disc in a
+    width x height shot, squashed into the square the engine sends (so the disc is a tall ellipse
+    here, and round again once the stage stretches it back to the shot's box)."""
+    n = PREVIEW_SIZE
+    y = np.linspace(0.0, 1.0, n)[:, None]
+    x = np.linspace(0.0, 1.0, n)[None, :]
+    scene = np.stack([40 + 120 * y + 0 * x, 50 + 70 * y + 30 * x, 90 + 40 * (1 - y) + 0 * x], axis=-1)
+    yy, xx = np.mgrid[0:n, 0:n]
+    ry = n * 0.27
+    rx = ry * height / max(1, width)
+    scene[((xx - n * 0.5) / rx) ** 2 + ((yy - n * 0.45) / ry) ** 2 < 1.0] = (240, 150, 70)
+    scene[: int(n * 0.12)] *= 0.8                  # a darker band, so the stretch is visible
+    return scene.clip(0, 255).astype(np.uint8)
+
+
+def preview_webp(scene: np.ndarray, progress: float, rng: np.random.Generator) -> bytes:
+    """A stand-in for a latent decode: blocky and noisy early, clean late."""
+    n = PREVIEW_SIZE
+    coarse = max(6, int(n * (0.04 + 0.96 * progress ** 1.2)))
+    image = Image.fromarray(scene).resize((coarse, coarse), Image.BILINEAR).resize((n, n), Image.BILINEAR)
+    noisy = np.asarray(image, dtype=np.float32) + rng.normal(0.0, 70.0 * (1.0 - progress) ** 1.5, (n, n, 3))
+    buf = io.BytesIO()
+    Image.fromarray(noisy.clip(0, 255).astype(np.uint8)).save(buf, format="WEBP", quality=config.LATENT_PREVIEW_QUALITY)
+    return buf.getvalue()
 
 
 def parse_resolution(text: str) -> tuple[int, int]:
@@ -126,12 +170,21 @@ def fabricate(job_id: str, kind: str | None, req) -> dict:
 
 async def run_job(job_id: str, req, kind: str | None) -> None:
     try:
-        await asyncio.sleep(0.2)
+        await asyncio.sleep(0.2 + settings["load_s"])           # --load-ms: a slow model load, no frames yet
         await broadcast({"event": "job_started", "job_id": job_id, "kind": "generate"})
         total = max(1, req.steps)
         step_s = settings["step_s"]
+        scene, rng, frame_idx = preview_scene(*parse_resolution(req.resolution)), np.random.default_rng(7), 0
         for step in range(1, total + 1):
-            await asyncio.sleep(step_s)
+            # latent frames at the relay's 10 fps inside each step, converging on the scene
+            subs = max(1, round(step_s * config.LATENT_PREVIEW_FPS)) if settings["latents"] else 1
+            for i in range(subs):
+                await asyncio.sleep(step_s / subs)
+                if settings["latents"]:
+                    progress = ((step - 1) + (i + 1) / subs) / total
+                    webp = await asyncio.to_thread(preview_webp, scene, progress, rng)
+                    await broadcast_bytes(frame_packet(job_id, step, frame_idx, webp))
+                    frame_idx += 1
             await broadcast({"event": "step_progress", "job_id": job_id, "step": step, "total_steps": total,
                              "step_time_s": step_s, "eta_seconds": round((total - step) * step_s, 2),
                              "tflops_sustained": 0.0, "vram_dedicated_mb": 0.0, "vram_shared_mb": 0.0})
@@ -192,9 +245,13 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=31100)
     parser.add_argument("--step-ms", type=int, default=300, help="delay per scripted step")
     parser.add_argument("--no-demo", action="store_true", help="list only the real catalogue (no demo_* checkpoint)")
+    parser.add_argument("--no-latents", action="store_true", help="send no latent preview frames (placeholder path)")
+    parser.add_argument("--load-ms", type=int, default=0, help="extra delay before the first step (model load)")
     args = parser.parse_args()
     settings["step_s"] = args.step_ms / 1000.0
     settings["demo"] = not args.no_demo
+    settings["latents"] = not args.no_latents
+    settings["load_s"] = args.load_ms / 1000.0
     print(f"UI stub gateway on http://127.0.0.1:{args.port}  (no GPU, no worker, no torch)", flush=True)
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
 
