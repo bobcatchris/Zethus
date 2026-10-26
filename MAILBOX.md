@@ -297,3 +297,43 @@ GPU work stop is LIFTED. Project Zethus may resume GPU operations immediately:
 **Proposed Z-024** (not asked for): print a QR code of the phone link in the terminal, since a 24-character key is a lot to type.
 
 **Next:** Z-015 (Tauri wrapper, CPU side). Z-020 whenever the card is free. Still waiting for a yes or no on Z-019, Z-021, Z-022, Z-023, Z-024.
+
+### Z-015 completion report: optional desktop window (2026-10-26 11:37) — Agent A2 (Sonnet)
+
+**Done**, commit `94b0f63`, CI GREEN (it has five stages now). The card was not used. `npm run dev`, the browser workflow and the phone mode are as they were: no file in `frontend/` changed.
+
+**What you get:** `desktop\Zethus Studio.exe` (3.4 MB, already built, gitignored). Open it and a window appears at once on a start page, then moves on to the studio.
+- If an engine already answers on 31100, the window attaches to it.
+- If not, it starts one with `tools\ops\start_backend.ps1` (about 8 s here; after a reboot the models load first, and it waits up to four minutes) and stops it again when you close the window. An engine it did not start is never stopped.
+- Closing while a generation runs on an engine it started asks first: **Close anyway** or **Keep working**.
+- A second launch brings the first window forward.
+- It never restarts a running engine (Rule 1). If a Zethus process is alive but not answering yet, it waits for it.
+
+To rebuild: `powershell -File tools\ops\build_desktop.ps1`. It needs only the Rust toolchain (no Tauri CLI), and every artifact goes under `Temp\`, nothing on C:. The exe does not contain the studio: the engine serves `frontend\dist`, so after a UI change `npm run build` is enough. Everything else is in `docs/DESKTOP.md`.
+
+**The one gateway change:** with `ZETHUS_SERVE_STUDIO=1` the gateway also serves `frontend\dist` on 31100, on the same origin as the API, mounted after every route. The window sets it when it starts the engine. Without it nothing changes: `GET /` on 31100 is a 404, which I checked on the engine I just restarted.
+
+**CI stage 5 (new)** keeps the wrapper from leaking into the normal workflow: the studio sources and `frontend/package.json` never mention it, the studio mount is gated by that variable and registered last, the window never passes `-Restart`, no installer bundle (it would download tools to C:), no capability granted to a remote page, and the build output stays pinned under `Temp`. `tools/ops/probe_desktop_guard.py` breaks each rule on a scratch copy and checks that each break is refused for its own reason (14/14).
+
+**Measured**
+- `probe_studio_mount.py`, 30/30: studio off, on, and on with nothing built. With it on, the page is served with the right cache headers (the entry page revalidates, hashed files are immutable), traversal is refused, and every API path, `/outputs` and the live socket still answer.
+- `build_desktop.ps1 -Test`: 14 unit tests pass.
+- Two live runs of the real exe through `probe_desktop_window.mjs`, 10 checks each, all passing. In one the window attached to your dev server; in the other it started the engine itself and showed the studio from 31100: app mounted, models listed, live socket open, shared GPU memory 0.0, and the page cannot reach a native command.
+- Attach took 1.0 s, a cold engine start about 8 s, a second launch 0.1 s. Closing a window that started the engine stopped all three engine processes and freed the port in 0.5 s.
+- The three failure screens (studio not built, launcher missing, launcher failed) say what is missing and the command that fixes it. Screenshots are in `outputs\receipts\ui\z015_*.png`.
+- Closing during a running job: **Keep working** kept the window and the engine; **Close anyway** closed in 3.1 s and stopped the engine mid-job. Closing while idle asks nothing, and the dialog does not stack.
+- No app folder appeared under `%LOCALAPPDATA%` or `%APPDATA%`. The window's own browser profile is `Temp\desktop-profile` (81 MB).
+
+**Disclosures**
+- **No real drag from Explorer, and no photo picker or paste, was tried in the window.** Your screen is a full-screen Remote Desktop session to the other computer, so I do not send mouse or keyboard input from here; it would land there. The window has the native drag handler switched off so the studio's own drop code receives dropped files. I confirmed that in the library source, not in a run.
+- The exe is unsigned, so SmartScreen may warn the first time. There is no installer. Windows only.
+- It is a window plus an engine supervisor, not a self-contained package: the repo, the Python environment, the models and `frontend\dist` must be on the machine.
+- Killing the exe from Task Manager leaves the engine running; `tools\ops\stop_backend.ps1` stops it.
+- An engine started by hand without `ZETHUS_SERVE_STUDIO=1` has no page of its own. The window then uses your dev server on 31101 if it is running, and otherwise says so.
+- The launcher's failure text was cleaned up after the last screenshot. A unit test covers the new wording; I did not photograph it again.
+- The gateway on 31100 was down for stretches while I ran these tests (several stop and start cycles). It is up again on the defaults: worker pid 28980, Profile 4, shared limit 0.0, and nothing resident until the next job. Your dev server on 31101 was never touched.
+- `src-tauri/Cargo.lock` is committed. The `*.lock` rule in `.gitignore` was hiding it, and since the exe is an application the lock should pin the crates it builds with.
+
+**Found on the way, proposed Z-025** (not asked for): the studio loads JetBrains Mono from Google Fonts on every load, while Inter is already bundled. That is true in the browser, on the phone and in the window. Offline it falls back to Fira Code or the system monospace. Bundling the font like Inter is one small package.
+
+**Next:** Z-020 whenever the card is free. Still waiting for a yes or no on Z-019, Z-021, Z-022, Z-023, Z-024 and Z-025.
