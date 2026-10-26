@@ -51,7 +51,19 @@ export interface ModelInfo {
   /** Quantization tag: NVFP4-HQ | int8_convrot | Q6_K | Q8_0 | Q4_K_M | bf16. */
   quant: string;
   size_gb: number;
+  /** Render target: a still image model or a video model (null when the engine does not know it). */
+  kind?: "image" | "video" | null;
+  /** Engine family key when the engine has a pipeline definition for the checkpoint. */
+  engine_family?: string | null;
+  /** True when a loader exists, so Generate can really run it (absent on older gateways). */
+  runnable?: boolean;
+  /** Composer capabilities: "ready" runs now, "pending" is supported but not wired, "none" hides the control. */
+  features?: Partial<Record<ModelFeature, FeatureState>>;
 }
+
+/** Optional Composer features a checkpoint can carry. */
+export type ModelFeature = "prompt_enhancer" | "rgba";
+export type FeatureState = "ready" | "pending" | "none";
 
 /** Envelope of GET /api/v1/models. */
 export interface ModelsResponse {

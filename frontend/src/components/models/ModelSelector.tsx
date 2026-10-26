@@ -8,6 +8,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Check, RefreshCw, Search, Boxes, CircleAlert } from "lucide-react";
 import {
   groupModels,
+  isRunnable,
   useModelStore,
 } from "@/store/useModelStore";
 import type { ModelInfo } from "@/types/zethus";
@@ -29,7 +30,7 @@ const FAMILY_TAGLINES: Record<string, string> = {
   "LTX-Video 2.3": "Video DiT",
   "LTX-Video": "Video DiT",
   "MiniMax H3": "Joint Audio-Video 33B",
-  Sulphur: "Image",
+  Sulphur: "Video DiT 22B",
   "Qwen Image 2.1": "Image",
 };
 
@@ -96,6 +97,14 @@ function ModelRow({
       >
         {model.model_id}
       </span>
+      {!isRunnable(model) && (
+        <span
+          title="Cataloged, but the engine has no pipeline for this checkpoint yet"
+          className="shrink-0 rounded border border-telemetry-amber/40 bg-telemetry-amber/10 px-1 py-px font-mono text-[9px] font-semibold text-telemetry-amber"
+        >
+          SOON
+        </span>
+      )}
       <span
         title={`Execution tier: ${model.quant}`}
         className={cn(

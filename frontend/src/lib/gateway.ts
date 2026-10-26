@@ -10,6 +10,7 @@
 // outcomes to exactly the session item that was dispatched — stale packet
 // tails from an earlier job can never bleed into a newer one.
 import { ASPECT_RATIO_PRESETS } from "@/types/canvas";
+import { ratioOfLabel, videoShape } from "@/lib/imageShape";
 import { useModelStore } from "@/store/useModelStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 
@@ -25,12 +26,17 @@ export interface Resolution {
   height: number;
 }
 
-/** Pixel shape for an aspect label, falling back to the 16:9 preset. */
+/**
+ * Video pixel shape for an aspect label: the fixed token shapes for the five
+ * presets, a same-budget shape for any other "W:H" label (a 3:2 still
+ * animates as 768x512), and the 16:9 preset for anything unreadable.
+ */
 export function resolutionForAspect(aspectRatio: string): Resolution {
-  const preset =
-    ASPECT_RATIO_PRESETS.find((p) => p.label === aspectRatio) ??
-    ASPECT_RATIO_PRESETS[0];
-  return { width: preset.width, height: preset.height };
+  const preset = ASPECT_RATIO_PRESETS.find((p) => p.label === aspectRatio);
+  if (preset) return { width: preset.width, height: preset.height };
+  const ratio = ratioOfLabel(aspectRatio);
+  if (ratio !== null) return videoShape(ratio);
+  return { width: ASPECT_RATIO_PRESETS[0].width, height: ASPECT_RATIO_PRESETS[0].height };
 }
 
 /** Only gateway-fetchable frames may travel on the wire (blob: URLs cannot). */
@@ -67,6 +73,12 @@ export interface GenerateCall {
   seed?: number;
   /** Session item this job belongs to (drives telemetry attribution). */
   itemId?: string;
+  /** Checkpoint to run; defaults to the model picked in the Composer. */
+  modelId?: string;
+  /** Prompt+ (image models): rewrite the text prompt before rendering. */
+  promptEnhancer?: boolean;
+  /** Image models: keep the generated alpha channel (transparent-background PNG). */
+  rgba?: boolean;
   /** Start-frame conditioning (animate / upscale): data URL, path, or http(s). */
   imageStartUrl?: string | null;
   /** PNG data-URL inpaint mask (spatial conditioning). */
@@ -109,7 +121,7 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
   const modelId = useModelStore.getState().selectedModelId;
 
   const body: Record<string, unknown> = {
-    model_id: modelId ?? "auto",
+    model_id: call.modelId ?? modelId ?? "auto",
     prompt: call.prompt,
     negative_prompt: settings.negativePrompt,
     steps: settings.steps,
@@ -122,6 +134,8 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
     cfg: settings.cfgScale,
     teacache: settings.teacacheEnabled,
     ...(call.seed !== undefined ? { seed: call.seed } : {}),
+    ...(call.promptEnhancer ? { prompt_enhancer: "T" } : {}),
+    ...(call.rgba ? { rgba: true } : {}),
     ...(call.maskPng ? { mask_png: call.maskPng } : {}),
     ...(isSendableImageUrl(call.baseImageUrl)
       ? { base_image_url: call.baseImageUrl }

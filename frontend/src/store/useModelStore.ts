@@ -1,5 +1,10 @@
 import { create } from "zustand";
-import type { ModelInfo, ModelsResponse } from "@/types/zethus";
+import type {
+  FeatureState,
+  ModelFeature,
+  ModelInfo,
+  ModelsResponse,
+} from "@/types/zethus";
 
 // Decline HMR so store edits reload cleanly instead of leaving the React tree
 // subscribed to a stale store instance (see useLayoutStore.ts).
@@ -41,14 +46,47 @@ export const FAMILY_ORDER = [
   "Qwen Image 2.1",
 ];
 
+/** Checkpoint folders holding still-image models, for gateways without the `kind` field. */
+const IMAGE_FOLDERS = new Set(["qwen_2_1", "krea"]);
+
+export type ModelKind = "image" | "video";
+
+/** What a checkpoint renders: a still image or a video clip (unknown counts as video). */
+export function kindOfModel(model: ModelInfo | null | undefined): ModelKind {
+  if (!model) return "video";
+  if (model.kind === "image" || model.kind === "video") return model.kind;
+  return IMAGE_FOLDERS.has(model.family) ? "image" : "video";
+}
+
+/** Composer capability of a checkpoint; "none" means the control stays hidden. */
+export function featureOfModel(
+  model: ModelInfo | null | undefined,
+  feature: ModelFeature
+): FeatureState {
+  return model?.features?.[feature] ?? "none";
+}
+
+/**
+ * False only for a known render target (image or video model) that has no
+ * pipeline yet. Files the engine does not classify (encoders, support
+ * assets) carry no kind and are not flagged: they are not render targets.
+ */
+export function isRunnable(model: ModelInfo | null | undefined): boolean {
+  if (!model) return true;
+  return !(model.kind != null && model.runnable === false);
+}
+
 /**
  * Default checkpoint when the user has not picked one: the first model of the
  * first known generative family, so a text encoder or support asset is never
- * the pre-selected render target.
+ * the pre-selected render target. Checkpoints without a runnable pipeline are
+ * skipped unless nothing else exists.
  */
 function preferredDefault(models: ModelInfo[]): string | null {
-  const generative = groupModels(models).find((g) => FAMILY_ORDER.includes(g.label));
-  return generative?.models[0]?.model_id ?? models[0]?.model_id ?? null;
+  const runnable = models.filter(isRunnable);
+  const pool = runnable.length > 0 ? runnable : models;
+  const generative = groupModels(pool).find((g) => FAMILY_ORDER.includes(g.label));
+  return generative?.models[0]?.model_id ?? pool[0]?.model_id ?? null;
 }
 
 /** LTX ships one folder per version ("ltx_2_5") — fold it into the label. */
@@ -119,6 +157,12 @@ interface ModelState {
   selectedModelId: string | null;
   fetchModels: () => Promise<void>;
   selectModel: (modelId: string) => void;
+  /**
+   * Make sure a video checkpoint is selected (Animate to Video needs one):
+   * keeps the current pick when it already is a video model, otherwise
+   * switches to the preferred runnable one. Returns the id now selected.
+   */
+  selectVideoModel: () => string | null;
 }
 
 export const useModelStore = create<ModelState>()((set, get) => ({
@@ -159,5 +203,14 @@ export const useModelStore = create<ModelState>()((set, get) => ({
     if (get().models.some((m) => m.model_id === modelId)) {
       set({ selectedModelId: modelId });
     }
+  },
+
+  selectVideoModel: () => {
+    const { models, selectedModelId } = get();
+    const current = models.find((m) => m.model_id === selectedModelId);
+    if (current && kindOfModel(current) === "video") return selectedModelId;
+    const id = preferredDefault(models.filter((m) => kindOfModel(m) === "video"));
+    if (id !== null) set({ selectedModelId: id });
+    return id ?? selectedModelId;
   },
 }));

@@ -22,6 +22,7 @@ import {
   resolutionForAspect,
   UPSCALE_LIMIT,
 } from "@/lib/gateway";
+import { scaleShape } from "@/lib/imageShape";
 import { useFit } from "@/lib/useFit";
 import { useComposerStore } from "@/store/useComposerStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
@@ -37,6 +38,12 @@ import { dragHasFiles, ingestImageBatch, isAcceptedImageFile } from "./ingest";
 
 /** Phases during which the running job owns the hero stage. */
 const RUNNING_PHASES = new Set(["loading", "denoising", "decoding_vae"]);
+
+/** Pixel shape of an item: the exact one a still was rendered at, else its aspect preset's. */
+function shapeOfItem(item: StudioItem): { width: number; height: number } {
+  if (item.width && item.height) return { width: item.width, height: item.height };
+  return resolutionForAspect(item.aspectRatio);
+}
 
 /**
  * Clean filename stem for stage downloads — whitespace-folded prompt slice,
@@ -91,7 +98,7 @@ export function Stage({ className }: { className?: string }) {
   const generating = activeItem?.status === "generating";
 
   // The frame geometry of the active media: the image-box hugs it exactly.
-  const media = activeItem ? resolutionForAspect(activeItem.aspectRatio) : null;
+  const media = activeItem ? shapeOfItem(activeItem) : null;
   const { ref: fitRef, box } = useFit(media ? media.width / media.height : 1);
 
   /** Dispatch a branch and flag it as errored when the gateway refuses it. */
@@ -123,11 +130,8 @@ export function Stage({ className }: { className?: string }) {
   /** Upscale: derive a 2x-resolution variation conditioned on this item. */
   const handleUpscale = useCallback(
     (item: StudioItem) => {
-      const base = resolutionForAspect(item.aspectRatio);
-      const resolution = {
-        width: Math.min(UPSCALE_LIMIT, base.width * 2),
-        height: Math.min(UPSCALE_LIMIT, base.height * 2),
-      };
+      // 2x with the longest side held to the limit, proportions intact
+      const resolution = scaleShape(shapeOfItem(item), 2, UPSCALE_LIMIT);
       const branch = createBranchFromActive(item.type, "static");
       if (!branch) return;
       updateItem(branch.id, {
@@ -135,12 +139,17 @@ export function Stage({ className }: { className?: string }) {
         step: 0,
         totalSteps: steps,
         thumbnailUrl: item.url,
+        ...(item.type === "image"
+          ? { width: resolution.width, height: resolution.height }
+          : {}),
+        ...(item.modelId ? { modelId: item.modelId } : {}),
       });
       runDispatch(branch.id, {
         prompt: item.prompt,
         resolution: `${resolution.width}x${resolution.height}`,
         seed: branch.seed,
         imageStartUrl: item.url,
+        ...(item.modelId ? { modelId: item.modelId } : {}),
       });
     },
     [createBranchFromActive, updateItem, runDispatch, steps]
@@ -157,10 +166,16 @@ export function Stage({ className }: { className?: string }) {
         thumbnailUrl: item.url,
         seed,
       });
+      // a still repeats at the exact shape it rendered at, on the model that made it
       runDispatch(item.id, {
         prompt: item.prompt,
-        aspectRatio: item.aspectRatio,
         seed,
+        ...(item.width && item.height
+          ? { resolution: `${item.width}x${item.height}` }
+          : { aspectRatio: item.aspectRatio }),
+        ...(item.modelId ? { modelId: item.modelId } : {}),
+        ...(item.promptEnhancer ? { promptEnhancer: true } : {}),
+        ...(item.rgba ? { rgba: true } : {}),
       });
     },
     [updateItem, runDispatch, steps]

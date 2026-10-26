@@ -26,6 +26,14 @@ export interface StudioItem {
   negativePrompt?: string;
   seed: number;
   aspectRatio: string;
+  /** Exact pixel shape of the rendered media when it is known (still-image runs). */
+  width?: number;
+  height?: number;
+  /** Checkpoint that rendered the item; Regenerate reuses it. */
+  modelId?: string;
+  /** Still-image options the run used (Regenerate repeats them). */
+  promptEnhancer?: boolean;
+  rgba?: boolean;
   cameraMotion?: string;
   /** Item this one was branched from (animate / inpaint / continue). */
   parentId?: string;

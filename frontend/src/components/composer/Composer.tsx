@@ -2,17 +2,22 @@
 //
 // A single elevated card (26px radius, deep float shadow) carrying the
 // master prompt well (seamless auto-expand, Enter to fire), 1-click aspect
-// chips with the optimal gfx1100 token shapes, a model family pill with the
-// full checkpoint popover (catalogue from GET /api/v1/models), and an exact
-// 36px circular send button:
-// - Conditioning still loaded -> the still docks in the target row, camera
-//   motion pills steer the move, and send dispatches Animate to Video
-// - Otherwise                 -> send dispatches Generate
-// The Stage's Animate action (or selecting a completed still) loads the
-// conditioning slot. Generation mints a pending item in the session store
-// and dispatches it to the gateway; live telemetry and terminal job
-// outcomes update the item from the shell, so the composer never babysits a
-// running job.
+// chips, a model family pill with the full checkpoint popover (catalogue
+// from GET /api/v1/models), and an exact 36px circular send button.
+//
+// The selected checkpoint decides the mode:
+// - Video checkpoint -> the five gfx1100 token-shape aspect chips; a
+//   conditioning still docks in the target row, camera motion pills steer
+//   the move, and send dispatches Animate to Video or Generate.
+// - Image checkpoint -> an options row (Auto + eight aspect chips, the
+//   Auto / 1K / 1.5K / 2K quality tiers), the Prompt+ and RGBA pills, and a
+//   live "WxH" readout; send mints a still ("image") item whose explicit
+//   pixel shape is what the gateway receives.
+// The Stage's Animate action (or selecting a completed still while in video
+// mode) loads the conditioning slot; Animate always runs on a video model.
+// Generation mints a pending item in the session store and dispatches it to
+// the gateway; live telemetry and terminal job outcomes update the item from
+// the shell, so the composer never babysits a running job.
 import { useEffect, useRef, useState } from "react";
 import type { ComponentType } from "react";
 import {
@@ -21,13 +26,27 @@ import {
   ArrowUp,
   ChevronDown,
   RotateCcw,
+  Sparkles,
   X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
 import { ModelSelector } from "@/components/models/ModelSelector";
 import { dispatchGenerate } from "@/lib/gateway";
-import { familyLabelOf, useModelStore } from "@/store/useModelStore";
+import {
+  AUTO_ASPECT,
+  IMAGE_ASPECTS,
+  RESOLUTION_TIERS,
+  formatShape,
+  resolveImageShape,
+} from "@/lib/imageShape";
+import {
+  familyLabelOf,
+  featureOfModel,
+  isRunnable,
+  kindOfModel,
+  useModelStore,
+} from "@/store/useModelStore";
 import { useComposerStore } from "@/store/useComposerStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import {
@@ -37,7 +56,7 @@ import {
   type StudioItem,
 } from "@/store/useStudioStore";
 import { ASPECT_RATIO_PRESETS } from "@/types/canvas";
-import type { AspectRatioConfig, AspectRatioPreset, CameraMotion } from "@/types/canvas";
+import type { CameraMotion } from "@/types/canvas";
 import { cn } from "@/lib/utils";
 
 interface MotionPillDef {
@@ -66,23 +85,25 @@ function chipFamilyLabel(family: string): string {
 /** Longest side of the chip's proportional wireframe, in px. */
 const CHIP_WIREFRAME_PX = 12;
 
-function AspectChip({
-  preset,
-  active,
-  onSelect,
-}: {
-  preset: AspectRatioConfig;
+interface AspectChipProps {
+  label: string;
+  /** Proportions only (pixels or ratio parts): drives the wireframe. */
+  width: number;
+  height: number;
+  title: string;
   active: boolean;
   onSelect: () => void;
-}) {
-  const scale = CHIP_WIREFRAME_PX / Math.max(preset.width, preset.height);
-  const boxW = Math.max(5, Math.round(preset.width * scale));
-  const boxH = Math.max(5, Math.round(preset.height * scale));
+}
+
+function AspectChip({ label, width, height, title, active, onSelect }: AspectChipProps) {
+  const scale = CHIP_WIREFRAME_PX / Math.max(width, height);
+  const boxW = Math.max(5, Math.round(width * scale));
+  const boxH = Math.max(5, Math.round(height * scale));
   return (
     <button
       type="button"
       aria-pressed={active}
-      title={`${preset.label} - ${preset.description} (${preset.width}x${preset.height})`}
+      title={title}
       onClick={onSelect}
       className={cn("tool", active && "on")}
     >
@@ -91,10 +112,15 @@ function AspectChip({
         className={cn("rounded-[2px] border border-current", active ? "opacity-100" : "opacity-60")}
         style={{ width: boxW, height: boxH }}
       />
-      {preset.label}
+      {label}
     </button>
   );
 }
+
+/** Tooltip of the Auto aspect chip: what the prompt can steer. */
+const AUTO_ASPECT_TITLE =
+  "Auto - the prompt picks the shape: logo or icon = square, skyline or landscape = wide, " +
+  "headshot or portrait = tall, panorama = scope. An explicit ratio such as 16:9 in the prompt wins.";
 
 export function Composer() {
   // --- Session context ---
@@ -109,6 +135,16 @@ export function Composer() {
   const conditioning = useComposerStore((s) => s.conditioning);
   const setConditioning = useComposerStore((s) => s.setConditioning);
 
+  // --- Capsule choices (persisted by the composer store) ---
+  const aspect = useComposerStore((s) => s.aspect);
+  const setAspect = useComposerStore((s) => s.setAspect);
+  const tier = useComposerStore((s) => s.tier);
+  const setTier = useComposerStore((s) => s.setTier);
+  const promptPlus = useComposerStore((s) => s.promptPlus);
+  const setPromptPlus = useComposerStore((s) => s.setPromptPlus);
+  const rgba = useComposerStore((s) => s.rgba);
+  const setRgba = useComposerStore((s) => s.setRgba);
+
   // --- Generation defaults ---
   const steps = useSettingsStore((s) => s.steps);
   const negativePrompt = useSettingsStore((s) => s.negativePrompt);
@@ -116,29 +152,48 @@ export function Composer() {
   // --- Model pill + popover (reads the shared model store) ---
   const models = useModelStore((s) => s.models);
   const selectedModelId = useModelStore((s) => s.selectedModelId);
+  const selectVideoModel = useModelStore((s) => s.selectVideoModel);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const modelMenuRef = useRef<HTMLDivElement>(null);
 
   // --- Composer state ---
   const [prompt, setPrompt] = useState("");
-  const [aspect, setAspect] = useState<AspectRatioPreset>("16:9");
   const [cameraMotion, setCameraMotion] = useState<CameraMotion>("zoom_in");
+
+  // --- Mode: the selected checkpoint decides still-image vs video ---
+  const selectedModel = models.find((m) => m.model_id === selectedModelId) ?? null;
+  const mode = kindOfModel(selectedModel);
+  const runnable = isRunnable(selectedModel);
+  const promptPlusState = featureOfModel(selectedModel, "prompt_enhancer");
+  const rgbaState = featureOfModel(selectedModel, "rgba");
 
   const stageEmpty = items.length === 0;
   const animating = conditioning !== null;
   const canAnimate = !!conditioning?.url;
+  const imageMode = mode === "image" && !animating;
+
+  // The aspect the active mode can show: the stored choice may belong to the
+  // other mode (Auto and the 3:x shapes only exist for stills).
+  const videoAspect = ASPECT_RATIO_PRESETS.some((p) => p.label === aspect) ? aspect : "16:9";
+  const imageAspect =
+    aspect === AUTO_ASPECT || IMAGE_ASPECTS.some((a) => a.label === aspect)
+      ? aspect
+      : AUTO_ASPECT;
+  const shape = imageMode ? resolveImageShape(imageAspect, tier, prompt) : null;
 
   // Selecting a completed still loads it into the conditioning slot, so the
   // animate workflow is one click ready. A manual clear is respected only
   // while that same still stays active — moving the selection (or "+ New")
-  // forgets it, so re-selecting the still primes the slot again.
+  // forgets it, so re-selecting the still primes the slot again. Image mode
+  // never auto-primes: the user is making stills, so Animate stays explicit
+  // (the Stage action) instead of hijacking the next Enter.
   const lastClearedRef = useRef<string | null>(null);
   useEffect(() => {
     if (lastClearedRef.current !== activeItemId) lastClearedRef.current = null;
   }, [activeItemId]);
 
   useEffect(() => {
-    if (conditioning !== null) return;
+    if (conditioning !== null || mode === "image") return;
     const still =
       activeItem?.type === "image" && activeItem.url ? activeItem : null;
     if (!still || lastClearedRef.current === still.id) return;
@@ -148,7 +203,14 @@ export function Composer() {
       prompt: still.prompt,
       aspectRatio: still.aspectRatio,
     });
-  }, [activeItem, conditioning, setConditioning]);
+  }, [activeItem, conditioning, mode, setConditioning]);
+
+  // Animate to Video runs on a video checkpoint: when the slot is primed
+  // while an image model is picked, hop to the preferred video model so the
+  // pill and controls show what will actually run.
+  useEffect(() => {
+    if (conditioning !== null && mode === "image") selectVideoModel();
+  }, [conditioning, mode, selectVideoModel]);
 
   // "+ New" resets the stage to its empty state; the composer returns to
   // plain Generate mode with it.
@@ -192,27 +254,55 @@ export function Composer() {
     });
   };
 
-  /** Generate: mint a generating video item, then dispatch it. */
+  /**
+   * Generate: mint a generating item (a still for image checkpoints, a clip
+   * for video ones), then dispatch it. Stills carry their explicit pixel
+   * shape both on the item and on the wire.
+   */
   const handleGenerate = () => {
     const text = prompt.trim();
-    if (!text) return;
-    const item: StudioItem = {
+    if (!text || !runnable) return;
+    const base = {
       id: newStudioItemId(),
-      type: "video",
       url: "",
       thumbnailUrl: "",
       prompt: text,
       negativePrompt,
       seed: randomSeed(),
-      aspectRatio: aspect,
-      status: "generating",
+      status: "generating" as const,
       step: 0,
       totalSteps: steps,
+      ...(selectedModelId ? { modelId: selectedModelId } : {}),
     };
+    if (imageMode) {
+      const resolved = resolveImageShape(imageAspect, tier, text);
+      // an option only travels when the checkpoint can run it right now
+      const options = {
+        ...(promptPlus && promptPlusState === "ready" ? { promptEnhancer: true } : {}),
+        ...(rgba && rgbaState === "ready" ? { rgba: true } : {}),
+      };
+      const item: StudioItem = {
+        ...base,
+        type: "image",
+        aspectRatio: resolved.aspectLabel,
+        width: resolved.width,
+        height: resolved.height,
+        ...options,
+      };
+      addItem(item);
+      dispatchItem(item.id, {
+        prompt: text,
+        resolution: `${resolved.width}x${resolved.height}`,
+        seed: item.seed,
+        ...options,
+      });
+      return;
+    }
+    const item: StudioItem = { ...base, type: "video", aspectRatio: videoAspect };
     addItem(item);
     dispatchItem(item.id, {
       prompt: text,
-      aspectRatio: aspect,
+      aspectRatio: videoAspect,
       seed: item.seed,
     });
   };
@@ -221,6 +311,7 @@ export function Composer() {
   const handleAnimate = () => {
     if (!conditioning?.url) return;
     const text = prompt.trim() || conditioning.prompt;
+    const modelId = selectVideoModel();
     const item: StudioItem = {
       id: newStudioItemId(),
       type: "video",
@@ -235,6 +326,7 @@ export function Composer() {
       status: "generating",
       step: 0,
       totalSteps: steps,
+      ...(modelId ? { modelId } : {}),
     };
     addItem(item);
     setConditioning(null);
@@ -243,6 +335,7 @@ export function Composer() {
       aspectRatio: item.aspectRatio,
       seed: item.seed,
       imageStartUrl: conditioning.url,
+      ...(modelId ? { modelId } : {}),
     });
   };
 
@@ -269,19 +362,31 @@ export function Composer() {
     )}px`;
   };
 
-  const selectedModel = models.find((m) => m.model_id === selectedModelId) ?? null;
   const modelChipLabel = selectedModel
     ? chipFamilyLabel(familyLabelOf(selectedModel))
     : "Model";
 
-  const sendDisabled = animating ? !canAnimate : !prompt.trim();
+  const sendDisabled = animating ? !canAnimate : !prompt.trim() || !runnable;
   const sendTitle = animating
     ? "Animate this still into a video (Enter)"
-    : "Generate (Enter)";
+    : !runnable
+      ? "This checkpoint has no runnable pipeline yet"
+      : imageMode
+        ? "Generate image (Enter)"
+        : "Generate (Enter)";
+
+  // The readout beside send: what will run, or why nothing can.
+  const hint = !runnable
+    ? "No pipeline for this checkpoint yet"
+    : shape
+      ? `${imageAspect === AUTO_ASPECT ? "Auto " : ""}${shape.aspectLabel} · ${formatShape(shape.width, shape.height)}`
+      : !stageEmpty
+        ? `${items.length} in session`
+        : null;
 
   return (
     <div className="composer-wrap">
-      <div className="composer">
+      <div className="composer" data-mode={imageMode ? "image" : "video"}>
         {/* Conditioning slot — the still the next Animate run starts from */}
         {conditioning && (
           <div className="target">
@@ -318,13 +423,66 @@ export function Composer() {
           onChange={(e) => setPrompt(e.target.value)}
           onInput={autoGrow}
           onKeyDown={handleKeyDown}
-          placeholder="Describe what you want to see..."
+          placeholder={
+            imageMode ? "Describe the image you want to see..." : "Describe what you want to see..."
+          }
           rows={1}
           aria-label="Prompt"
           className="prompt"
         />
 
-        {/* Control row: model pill, camera moves, aspect chips, send */}
+        {/* Still-image options: aspect (with Auto) and quality tier */}
+        {imageMode && (
+          <div className="controls" role="group" aria-label="Image options">
+            <div
+              role="radiogroup"
+              aria-label="Aspect ratio"
+              className="flex min-w-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            >
+              <button
+                type="button"
+                aria-pressed={imageAspect === AUTO_ASPECT}
+                title={AUTO_ASPECT_TITLE}
+                onClick={() => setAspect(AUTO_ASPECT)}
+                className={cn("tool", imageAspect === AUTO_ASPECT && "on")}
+              >
+                Auto
+              </button>
+              {IMAGE_ASPECTS.map((a) => (
+                <AspectChip
+                  key={a.label}
+                  label={a.label}
+                  width={a.width}
+                  height={a.height}
+                  title={`${a.label} - ${a.description}`}
+                  active={a.label === imageAspect}
+                  onSelect={() => setAspect(a.label)}
+                />
+              ))}
+            </div>
+            <span className="vsep" aria-hidden="true" />
+            <div
+              role="radiogroup"
+              aria-label="Resolution"
+              className="flex shrink-0 items-center gap-1.5"
+            >
+              {RESOLUTION_TIERS.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  aria-pressed={tier === t.id}
+                  title={t.title}
+                  onClick={() => setTier(t.id)}
+                  className={cn("tool", tier === t.id && "on")}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Control row: model pill, mode controls, readout, send */}
         <div className="controls">
           <div ref={modelMenuRef} className="relative shrink-0">
             <button
@@ -362,6 +520,44 @@ export function Composer() {
             )}
           </div>
 
+          {/* Prompt+ — rewrite the prompt before rendering (image models) */}
+          {imageMode && promptPlusState !== "none" && (
+            <button
+              type="button"
+              aria-pressed={promptPlus && promptPlusState === "ready"}
+              disabled={promptPlusState !== "ready"}
+              title={
+                promptPlusState === "ready"
+                  ? "Prompt+ - expand the prompt into a richer description before rendering"
+                  : "Prompt+ - not available for this checkpoint yet (engine support pending)"
+              }
+              onClick={() => setPromptPlus(!promptPlus)}
+              className={cn("tool", promptPlus && promptPlusState === "ready" && "on")}
+            >
+              <Sparkles className="size-3.5" />
+              Prompt+
+            </button>
+          )}
+
+          {/* RGBA — keep the generated alpha channel (PNG with transparency) */}
+          {imageMode && rgbaState !== "none" && (
+            <button
+              type="button"
+              aria-pressed={rgba && rgbaState === "ready"}
+              disabled={rgbaState !== "ready"}
+              title={
+                rgbaState === "ready"
+                  ? "RGBA - keep the transparent background (PNG with alpha channel)"
+                  : "RGBA - not available for this checkpoint yet (engine support pending)"
+              }
+              onClick={() => setRgba(!rgba)}
+              className={cn("tool", rgba && rgbaState === "ready" && "on")}
+            >
+              <span aria-hidden="true" className="checker" />
+              RGBA
+            </button>
+          )}
+
           {/* Camera motion pills — visible while a still is conditioned */}
           {animating && (
             <div
@@ -389,35 +585,38 @@ export function Composer() {
             </div>
           )}
 
-          {/* 1-click aspect chips: optimal gfx1100 token shapes */}
-          <div
-            role="radiogroup"
-            aria-label="Aspect ratio"
-            className="flex min-w-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-          >
-            {ASPECT_RATIO_PRESETS.map((preset) => (
-              <AspectChip
-                key={preset.label}
-                preset={preset}
-                active={preset.label === aspect}
-                onSelect={() => setAspect(preset.label)}
-              />
-            ))}
-          </div>
+          {/* 1-click aspect chips: optimal gfx1100 token shapes (video) */}
+          {!imageMode && (
+            <div
+              role="radiogroup"
+              aria-label="Aspect ratio"
+              className="flex min-w-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            >
+              {ASPECT_RATIO_PRESETS.map((preset) => (
+                <AspectChip
+                  key={preset.label}
+                  label={preset.label}
+                  width={preset.width}
+                  height={preset.height}
+                  title={`${preset.label} - ${preset.description} (${preset.width}x${preset.height})`}
+                  active={preset.label === videoAspect}
+                  onSelect={() => setAspect(preset.label)}
+                />
+              ))}
+            </div>
+          )}
 
           <span className="spacer" />
 
-          {/* Session occupancy hint */}
-          {!stageEmpty && (
-            <span className="plan-hint">{items.length} in session</span>
-          )}
+          {/* What will run (or why nothing can) */}
+          {hint && <span className="plan-hint">{hint}</span>}
 
           <button
             type="button"
             onClick={runPrimary}
             disabled={sendDisabled}
             title={sendTitle}
-            aria-label={animating ? "Animate to Video" : "Generate"}
+            aria-label={animating ? "Animate to Video" : imageMode ? "Generate image" : "Generate"}
             className="send"
           >
             <ArrowUp size={18} strokeWidth={2.4} />
