@@ -39,11 +39,12 @@ export function HardwareStatusPill({
   // Close the inspector when clicking anywhere outside it.
   useEffect(() => {
     if (!isOpen) return;
-    const onDown = (e: MouseEvent) => {
+    // pointerdown, not mousedown: a tap on a bare patch of page raises no mouse event on iOS
+    const onDown = (e: PointerEvent) => {
       if (!rootRef.current?.contains(e.target as Node)) setIsOpen(false);
     };
-    window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
+    window.addEventListener("pointerdown", onDown);
+    return () => window.removeEventListener("pointerdown", onDown);
   }, [isOpen]);
 
   return (
@@ -51,7 +52,7 @@ export function HardwareStatusPill({
       <button
         onClick={() => setIsOpen(!isOpen)}
         className={cn(
-          "flex cursor-pointer items-center gap-2.5 rounded-full border px-3 py-1.5 font-mono text-xs backdrop-blur-md transition-all",
+          "flex cursor-pointer items-center gap-2.5 whitespace-nowrap rounded-full border px-3 py-1.5 font-mono text-xs backdrop-blur-md transition-all",
           isPagingViolated
             ? "animate-pulse border-red-500/50 bg-red-950/60 text-red-300"
             : isGenerating
@@ -71,20 +72,27 @@ export function HardwareStatusPill({
           )}
         />
 
+        {/* On a phone the pill keeps the one reading that matters (the counter, or the dedicated memory);
+            the rest sits in the flyout a tap away, and a shared-memory spill still turns the whole pill red. */}
         {isGenerating ? (
           phase === "denoising" ? (
             <span>
-              {counterLabel(phase, currentStep, totalSteps).toUpperCase()} ·{" "}
-              {stepTime.toFixed(2)}s/it
-              {/* the engine reports no throughput for some pipelines: say nothing rather than 0 */}
-              {tflops > 0 ? ` · ${tflops.toFixed(0)} TFLOP/s` : ""}
+              {counterLabel(phase, currentStep, totalSteps).toUpperCase()}
+              <span className="max-sm:hidden">
+                {" "}· {stepTime.toFixed(2)}s/it
+                {/* the engine reports no throughput for some pipelines: say nothing rather than 0 */}
+                {tflops > 0 ? ` · ${tflops.toFixed(0)} TFLOP/s` : ""}
+              </span>
             </span>
           ) : (
             <span>{counterLabel(phase, currentStep, totalSteps).toUpperCase()}</span>
           )
         ) : (
           <span>
-            RX 7900 XTX | {sharedVramMb.toFixed(1)} MB Shared | {vramGb} / 20.8 GB
+            <span className="max-sm:hidden">
+              RX 7900 XTX | {sharedVramMb.toFixed(1)} MB Shared |{" "}
+            </span>
+            {vramGb} / 20.8 GB
           </span>
         )}
 
@@ -93,7 +101,7 @@ export function HardwareStatusPill({
 
       {/* Flyout Hardware Diagnostic Inspector */}
       {isOpen && (
-        <div className="absolute right-0 top-10 z-50 w-80 space-y-3 rounded-xl border border-white/10 bg-studio-900/95 p-4 font-mono text-xs shadow-2xl backdrop-blur-2xl">
+        <div className="absolute right-0 top-10 z-50 w-80 space-y-3 rounded-xl max-sm:fixed max-sm:inset-x-3 max-sm:top-12 max-sm:w-auto border border-white/10 bg-studio-900/95 p-4 font-mono text-xs shadow-2xl backdrop-blur-2xl">
           <div className="flex items-center justify-between border-b border-white/10 pb-2">
             <span className="font-semibold text-foreground">
               Hardware Diagnostics

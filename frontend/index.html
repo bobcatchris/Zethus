@@ -2,7 +2,11 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- viewport-fit=cover lets the layout use the whole screen of a notched phone (the stylesheet keeps
+         content inside the safe area); interactive-widget=resizes-content makes the on-screen keyboard
+         shrink the page instead of covering the prompt. Pinch zoom stays on. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#0a0a0a" />
     <meta name="description" content="Zethus Studio — professional generative video & audio workstation for the AMD Radeon RX 7900 XTX." />
     <title>Zethus Studio</title>
 
@@ -37,6 +41,8 @@
             window.matchMedia("(prefers-color-scheme: dark)").matches);
         document.documentElement.classList.toggle("dark", dark);
         document.documentElement.style.colorScheme = dark ? "dark" : "light";
+        var bar = document.querySelector('meta[name="theme-color"]');
+        if (bar) bar.setAttribute("content", dark ? "#0a0a0a" : "#f4f4f4");
       })();
     </script>
   </head>

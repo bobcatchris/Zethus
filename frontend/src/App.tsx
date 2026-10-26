@@ -174,9 +174,9 @@ export default function App() {
   }, []);
 
   return (
-    <div className="flex flex-col h-screen w-screen bg-studio-950 text-foreground overflow-hidden select-none">
+    <div className="flex flex-col h-dvh w-full bg-studio-950 text-foreground overflow-hidden select-none">
       <TopBar />
-      <main className="flex-1 flex flex-col relative overflow-hidden">
+      <main className="app-main flex-1 flex flex-col relative overflow-hidden">
         <Stage />
         <Timeline />
         <Composer />

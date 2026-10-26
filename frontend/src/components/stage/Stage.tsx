@@ -16,6 +16,7 @@ import {
   Wand2,
 } from "lucide-react";
 import { requestInpaintEditor } from "@/components/inpaint/InpaintEditor";
+import { AddPhotoButton } from "./AddPhotoButton";
 import { HeroMedia } from "./HeroMedia";
 import { LatentHero } from "./LatentHero";
 import {
@@ -416,6 +417,7 @@ export function Stage({ className }: { className?: string }) {
         <div className="empty">
           <h1>What should we make?</h1>
           <p>Describe a new image or video below, or bring an asset in to animate it.</p>
+          <AddPhotoButton variant="stage" />
           <div className="hint">
             <span>
               <ImagePlus size={14} /> Drop images here

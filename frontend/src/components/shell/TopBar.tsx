@@ -76,22 +76,23 @@ export function TopBar() {
   // Close the settings popover when clicking anywhere outside it.
   useEffect(() => {
     if (!settingsOpen) return;
-    const onDown = (e: MouseEvent) => {
+    // pointerdown, not mousedown: a tap on a bare patch of page raises no mouse event on iOS
+    const onDown = (e: PointerEvent) => {
       if (!settingsRef.current?.contains(e.target as Node)) setSettingsOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setSettingsOpen(false);
     };
-    window.addEventListener("mousedown", onDown);
+    window.addEventListener("pointerdown", onDown);
     window.addEventListener("keydown", onKey);
     return () => {
-      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("pointerdown", onDown);
       window.removeEventListener("keydown", onKey);
     };
   }, [settingsOpen]);
 
   return (
-    <header className="relative z-20 flex h-11 shrink-0 select-none items-center justify-between gap-3 border-b border-border/60 bg-background/70 px-4 backdrop-blur-md">
+    <header className="relative z-20 flex h-11 shrink-0 select-none items-center justify-between gap-3 border-b border-border/60 bg-background/70 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] backdrop-blur-md">
       {/* Left: Zethus Studio mark */}
       <div className="flex min-w-0 items-center gap-2">
         <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/15 text-primary">
@@ -99,7 +100,7 @@ export function TopBar() {
         </span>
         <span className="text-sm font-bold tracking-[0.18em] text-foreground">
           ZETHUS
-          <span className="ml-1.5 font-normal tracking-normal text-muted-foreground">
+          <span className="ml-1.5 font-normal tracking-normal text-muted-foreground max-[380px]:hidden">
             Studio
           </span>
         </span>
@@ -126,7 +127,7 @@ export function TopBar() {
             aria-haspopup="dialog"
             title="Studio Settings"
             className={cn(
-              "flex size-8 cursor-pointer items-center justify-center rounded-full transition-colors",
+              "flex size-8 cursor-pointer items-center justify-center rounded-full transition-colors [@media(pointer:coarse)]:size-10",
               settingsOpen
                 ? "bg-secondary text-foreground"
                 : "text-muted-foreground hover:bg-secondary/80 hover:text-foreground"
@@ -139,7 +140,7 @@ export function TopBar() {
             <div
               role="dialog"
               aria-label="Studio settings"
-              className="absolute right-0 top-full z-50 mt-2 w-80 space-y-4 rounded-2xl border border-border bg-studio-900/95 p-4 shadow-2xl backdrop-blur-xl"
+              className="absolute right-0 top-full z-50 mt-2 w-80 max-w-[calc(100vw-1.5rem)] space-y-4 rounded-2xl border border-border bg-studio-900/95 p-4 shadow-2xl backdrop-blur-xl"
             >
               <div className="flex items-center justify-between border-b border-border pb-3">
                 <span className="text-xs font-semibold text-foreground">

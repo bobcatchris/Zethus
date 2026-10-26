@@ -7,22 +7,30 @@ import {
 import { ASPECT_RATIO_PRESETS, type AspectRatioPreset } from "@/types/canvas";
 
 /**
- * Desktop ingestion for the hero Stage: drag-and-drop from Explorer and
- * clipboard paste both funnel through `ingestImage`, which appends a
- * completed image item to the session timeline with a local object-URL
- * preview and selects it so the Stage shows it full-size immediately.
+ * Ingestion for the hero Stage: drag-and-drop from Explorer, clipboard paste
+ * and the Add photo file picker (the way in on a phone) all funnel through
+ * `ingestImage`, which appends a completed image item to the session timeline
+ * with a local object-URL preview and selects it so the Stage shows it
+ * full-size immediately.
  *
  * Once the decode thread reports the bitmap's natural size, the item's
  * aspect preset is refined to match the source.
  */
 
-/** Mime types accepted from Explorer drops and clipboard paste. */
+/** Mime types accepted from Explorer drops, clipboard paste and the file picker. */
 const ACCEPTED_MIME = new Set(["image/png", "image/jpeg", "image/webp"]);
+/**
+ * The picker's `accept` list. Listing exactly these types (not `image/*`) filters a desktop dialog to
+ * them, still offers a phone's camera next to its gallery, and makes iOS hand over a HEIC photo as JPEG.
+ */
+export const PICKER_ACCEPT = "image/png,image/jpeg,image/webp";
 /** Extension fallback for files whose OS mime lookup came back empty. */
 const ACCEPTED_EXTENSION = /\.(png|jpe?g|webp)$/i;
 /** Longest derived item label before truncation. */
 const TITLE_LIMIT = 48;
 const DEFAULT_TITLE = "Pasted Image";
+/** A phone names a camera shot "image.jpg"; as a label that says nothing. */
+const GENERIC_STEM = /^(image|photo)\d*$/i;
 
 export function isAcceptedImageFile(file: File): boolean {
   return ACCEPTED_MIME.has(file.type) || ACCEPTED_EXTENSION.test(file.name);
@@ -56,6 +64,7 @@ export function closestAspectPreset(width: number, height: number): AspectRatioP
 function titleFromFileName(name: string): string {
   const stem = name.replace(/\.[^.]+$/, "").trim();
   if (stem.length === 0) return DEFAULT_TITLE;
+  if (GENERIC_STEM.test(stem)) return "Photo";
   return stem.length > TITLE_LIMIT ? `${stem.slice(0, TITLE_LIMIT - 3)}...` : stem;
 }
 

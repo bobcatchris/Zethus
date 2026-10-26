@@ -82,6 +82,35 @@ export function panBy(view: MaskView, dx: number, dy: number, viewport: Size, co
   return clampView({ scale: view.scale, x: view.x + dx, y: view.y + dy }, viewport, content);
 }
 
+/** Two fingers on the screen: the midpoint between them and the distance, in the units of the points given. */
+export interface Pinch {
+  x: number;
+  y: number;
+  distance: number;
+}
+
+export function pinchOf(a: { x: number; y: number }, b: { x: number; y: number }): Pinch {
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, distance: Math.hypot(a.x - b.x, a.y - b.y) };
+}
+
+/**
+ * Two fingers moved from `from` to `to` and the picture follows them: the distance between them sets the
+ * zoom, and the point of the picture that was under the old midpoint ends up under the new one. So a pure
+ * pinch zooms in place and two fingers sliding together pan.
+ */
+export function pinchView(
+  view: MaskView, from: Pinch, to: Pinch,
+  limits: { min: number; max: number }, viewport: Size, content: Size,
+): MaskView {
+  if (!(from.distance > 0) || !(to.distance > 0)) return panBy(view, to.x - from.x, to.y - from.y, viewport, content);
+  const scale = clamp(view.scale * (to.distance / from.distance), limits.min, limits.max);
+  const k = scale / view.scale;
+  return clampView(
+    { scale, x: to.x - (from.x - view.x) * k, y: to.y - (from.y - view.y) * k },
+    viewport, content,
+  );
+}
+
 /** A viewport point in picture pixels. */
 export function toContent(view: MaskView, sx: number, sy: number): [number, number] {
   return [(sx - view.x) / view.scale, (sy - view.y) / view.scale];

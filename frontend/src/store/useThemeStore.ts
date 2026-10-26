@@ -47,6 +47,10 @@ function applyThemeToDocument(resolved: ResolvedTheme): void {
   if (typeof document === "undefined") return;
   document.documentElement.classList.toggle("dark", resolved === "dark");
   document.documentElement.style.colorScheme = resolved;
+  // a phone's browser bar takes the page's ground colour (the same two values as --ground in index.css)
+  document
+    .querySelector('meta[name="theme-color"]')
+    ?.setAttribute("content", resolved === "dark" ? "#0a0a0a" : "#f4f4f4");
 }
 
 export const useThemeStore = create<ThemeState>()(

@@ -1,11 +1,16 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath, URL } from "node:url";
+import { lanAccess, lanAccessKey, ownHostNames } from "./lan";
 
 // Zethus Studio — Vite root configuration.
 // The dev server proxies /api and /ws to the Zethus Core FastAPI daemon
 // (default http://127.0.0.1:31100 — see backend/app/config.py) so the studio
 // app can connect to `/ws/live` from a same-origin URL.
+//
+// `npm run dev` listens on this machine only. `npm run dev:lan` (vite --mode lan) is the opt-in phone
+// companion mode: it listens on the local network and puts an access key in front of every request and
+// socket that does not come from this machine (frontend/lan.ts, docs/PHONE.md).
 const BACKEND_ORIGIN =
   process.env.VITE_ZETHUS_BACKEND ?? "http://127.0.0.1:31100";
 
@@ -15,22 +20,38 @@ const BACKEND_ORIGIN =
 // silently drifting to 5174 and splitting the workspace across two origins.
 const FRONTEND_PORT = parseInt(process.env.ZETHUS_FRONTEND_PORT ?? "31101", 10);
 
-export default defineConfig({
-  plugins: [react()],
-  resolve: {
-    alias: {
-      "@": fileURLToPath(new URL("./src", import.meta.url)),
+export default defineConfig(({ mode }) => {
+  const lan = mode === "lan";
+  return {
+    plugins: [
+      react(),
+      ...(lan
+        ? [
+            lanAccess({
+              key: lanAccessKey(fileURLToPath(new URL("../Temp/lan-key.txt", import.meta.url))),
+              port: FRONTEND_PORT,
+            }),
+          ]
+        : []),
+    ],
+    resolve: {
+      alias: {
+        "@": fileURLToPath(new URL("./src", import.meta.url)),
+      },
     },
-  },
-  server: {
-    port: FRONTEND_PORT,
-    strictPort: true,
-    proxy: {
-      "/api": { target: BACKEND_ORIGIN, changeOrigin: true },
-      "/ws": { target: BACKEND_ORIGIN, changeOrigin: true, ws: true },
-      // Rendered MP4 delivery: job_completed video_url paths resolve here
-      // once the gateway serves outputs/videos statically (backend config.py).
-      "/outputs": { target: BACKEND_ORIGIN, changeOrigin: true },
+    server: {
+      port: FRONTEND_PORT,
+      strictPort: true,
+      // LAN mode: every interface, and this machine's own name besides the IP addresses the dev
+      // server always accepts (other names stay refused, which keeps DNS rebinding out).
+      ...(lan ? { host: true, allowedHosts: ownHostNames() } : {}),
+      proxy: {
+        "/api": { target: BACKEND_ORIGIN, changeOrigin: true },
+        "/ws": { target: BACKEND_ORIGIN, changeOrigin: true, ws: true },
+        // Rendered MP4 delivery: job_completed video_url paths resolve here
+        // once the gateway serves outputs/videos statically (backend config.py).
+        "/outputs": { target: BACKEND_ORIGIN, changeOrigin: true },
+      },
     },
-  },
+  };
 });

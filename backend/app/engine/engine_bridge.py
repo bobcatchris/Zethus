@@ -859,8 +859,10 @@ def snap_frames(family: str, requested: int | None) -> int:
 def _load_image_bytes(image_b64: str | None, image_path: str | None, keep_alpha: bool = False):
     """Decode an optional conditioning image into a PIL image (RGB; RGBA when ``keep_alpha`` and the
     picture has transparency). ``image_b64`` is plain base64 or a ``data:...;base64,`` URL, which is
-    what the browser produces for a dropped file."""
-    from PIL import Image
+    what the browser produces for a dropped or picked file. The picture comes back upright: a phone
+    stores a portrait shot sideways with an orientation tag, and the browser shows it turned the right
+    way, so the engine has to turn it the same way or it animates a sideways photo."""
+    from PIL import Image, ImageOps
     image = None
     if image_b64:
         payload = image_b64.split(",", 1)[1] if image_b64.startswith("data:") else image_b64
@@ -872,6 +874,7 @@ def _load_image_bytes(image_b64: str | None, image_path: str | None, keep_alpha:
         image = Image.open(source)
     if image is None:
         return None
+    image = ImageOps.exif_transpose(image)
     transparent = image.mode in ("RGBA", "LA") or (image.mode == "P" and "transparency" in image.info)
     return image.convert("RGBA" if keep_alpha and transparent else "RGB")
 

@@ -32,6 +32,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { ModelSelector } from "@/components/models/ModelSelector";
+import { AddPhotoButton } from "@/components/stage/AddPhotoButton";
 import { dispatchGenerate } from "@/lib/gateway";
 import {
   AUTO_ASPECT,
@@ -482,8 +483,10 @@ export function Composer() {
           </div>
         )}
 
-        {/* Control row: model pill, mode controls, readout, send */}
+        {/* Control row: add photo, model pill, mode controls, readout, send */}
         <div className="controls">
+          <AddPhotoButton variant="composer" />
+
           <div ref={modelMenuRef} className="relative shrink-0">
             <button
               type="button"
@@ -513,7 +516,7 @@ export function Composer() {
               <div
                 role="dialog"
                 aria-label="Select model checkpoint"
-                className="popover bottom-full left-0 mb-3 w-80 max-h-[60vh] overflow-y-auto"
+                className="popover bottom-full left-0 mb-3 w-80 max-w-[calc(100vw-2rem)] max-h-[60dvh] overflow-y-auto"
               >
                 <ModelSelector fetchOnMount={false} />
               </div>

@@ -6,7 +6,8 @@
 // it as SVG over the picture in a difference blend (MaskLayer), so the painted area reads over any
 // content and stays crisp at any zoom; undo is dropping the last operation. The wheel zooms around the
 // cursor, Space / H / the middle button move the picture, and the brush keeps its size on screen, so
-// zooming in is how a stroke gets finer.
+// zooming in is how a stroke gets finer. On a touchscreen one finger paints, two fingers pinch and move
+// the picture, and a second finger landing drops the stroke the first one had begun (it was a gesture).
 //
 // "Apply" rasterises the same operations into an opaque grey PNG (white = repaint, black = keep, soft
 // where the brush was soft; lib/maskRaster.ts) and broadcasts INPAINT_APPLY_EVENT, so the shell
@@ -35,15 +36,19 @@ import {
   fitScale,
   fitView,
   panBy,
+  pinchOf,
+  pinchView,
   toContent,
   wheelFactor,
   zoomAt,
   zoomLimits,
   zoomTo,
   type MaskView,
+  type Pinch,
   type Size,
 } from "@/lib/maskView";
 import { rasterizeMask } from "@/lib/maskRaster";
+import { useCoarsePointer } from "@/lib/useCoarsePointer";
 import { MaskLayer, type MaskDisplay } from "./MaskLayer";
 
 /** Brush diameter on screen, in px. */
@@ -223,6 +228,10 @@ function MaskEditorPanel({
   const liveRef = useRef<StrokeOp | null>(null);
   const [liveVersion, bump] = useReducer((n: number) => n + 1, 0);
   const dragRef = useRef<Drag | null>(null);
+  // fingers on the picture (pointer id -> client position) and the two-finger gesture they make
+  const touchesRef = useRef(new Map<number, { x: number; y: number }>());
+  const pinchRef = useRef<Pinch | null>(null);
+  const coarse = useCoarsePointer();
   // while the picture is fitted a resize re-fits it; once the user zooms or moves it, it stays where it is
   const fittedRef = useRef(true);
   // the wheel and the pan read the latest view without waiting for a render
@@ -292,8 +301,32 @@ function MaskEditorPanel({
     return [Math.min(picture.width, Math.max(0, x)), Math.min(picture.height, Math.max(0, y))];
   }, [picture]);
 
+  /** The first two fingers on the picture as a pinch, in viewport px; null while there are fewer than two. */
+  const readPinch = (): Pinch | null => {
+    const rect = viewportRef.current?.getBoundingClientRect();
+    const [a, b] = Array.from(touchesRef.current.values());
+    if (!rect || !a || !b) return null;
+    return pinchOf({ x: a.x - rect.left, y: a.y - rect.top }, { x: b.x - rect.left, y: b.y - rect.top });
+  };
+
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!view || !picture) return;
+    if (event.pointerType === "touch") {
+      touchesRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (touchesRef.current.size >= 2) {
+        // a second finger: what the first one had begun was a gesture, not a stroke
+        event.preventDefault();
+        capture(event);
+        liveRef.current = null;
+        dragRef.current = null;
+        setGrabbing(false);
+        setSwapped(false);
+        setCursor(null);
+        pinchRef.current = readPinch();
+        bump();
+        return;
+      }
+    }
     if (panning && event.button === 2) return; // nothing to paint or erase while the picture is being moved
     const wantsPan = event.button === 1 || (event.button === 0 && panning);
     if (wantsPan) {
@@ -321,6 +354,23 @@ function MaskEditorPanel({
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === "touch" && touchesRef.current.has(event.pointerId)) {
+      touchesRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      const from = pinchRef.current;
+      if (from) {
+        // two fingers: the picture follows them
+        const to = readPinch();
+        const held = viewRef.current;
+        if (to && held && box && picture && limits) {
+          const next = pinchView(held, from, to, limits, box, picture);
+          pinchRef.current = to;
+          fittedRef.current = false;
+          viewRef.current = next;
+          setView(next);
+        }
+        return;
+      }
+    }
     const rect = viewportRef.current?.getBoundingClientRect();
     if (rect) setCursor({ x: event.clientX - rect.left, y: event.clientY - rect.top });
     const drag = dragRef.current;
@@ -347,6 +397,11 @@ function MaskEditorPanel({
   };
 
   const endDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === "touch") {
+      touchesRef.current.delete(event.pointerId);
+      // with fingers still down the gesture goes on from where they are; with fewer than two it is over
+      pinchRef.current = readPinch();
+    }
     const drag = dragRef.current;
     if (!drag) return;
     dragRef.current = null;
@@ -576,7 +631,11 @@ function MaskEditorPanel({
           )}
 
           {picture && history.ops.length === 0 && (
-            <p className="mask-hint">Wheel to zoom, hold Space to move, right-click erases</p>
+            <p className="mask-hint">
+              {coarse
+                ? "Two fingers zoom and move the picture"
+                : "Wheel to zoom, hold Space to move, right-click erases"}
+            </p>
           )}
           {notice && <p className="mask-notice" role="status">{notice}</p>}
         </div>

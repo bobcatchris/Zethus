@@ -174,6 +174,19 @@ palette.save(WORK / "palette.png", transparency=0)
 check(eb._load_image_bytes(None, str(WORK / "palette.png"), keep_alpha=True).mode == "RGBA", "a palette picture with transparency becomes RGBA")
 check(eb._load_image_bytes(None, None) is None, "nothing given, nothing decoded")
 
+# a phone stores a portrait shot sideways plus an orientation tag; the browser shows it upright, so the engine must too
+sideways = np.zeros((20, 40, 3), dtype=np.uint8)            # stored 40 wide x 20 high
+sideways[:8, :8] = (255, 0, 0)                              # a red block in the stored top-left corner
+for orientation, expected_size, red_at in ((1, (40, 20), (2, 2)), (6, (20, 40), (17, 2)), (8, (20, 40), (2, 37)), (3, (40, 20), (37, 17))):
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    jpeg = io.BytesIO()
+    Image.fromarray(sideways).save(jpeg, format="JPEG", quality=95, exif=exif)
+    upright = eb._load_image_bytes("data:image/jpeg;base64," + base64.b64encode(jpeg.getvalue()).decode(), None)
+    px = upright.getpixel(red_at)
+    check(upright.size == expected_size and px[0] > 200 and px[1] < 60 and px[2] < 60,
+          f"EXIF orientation {orientation} is applied (the engine sees what the browser shows)", f"{upright.size}, marker pixel {px}")
+
 # -- D. the engine's fast-upscale job on the CPU ----------------------------------------------------
 print("== D: _upscale_fast on the CPU (real weights, fp32) ==")
 import torch                                            # noqa: E402

@@ -176,6 +176,43 @@ const some = { scale: 1.7, x: -123, y: 45 };
 const p = view.toContent(some, 400, 250);
 check("toContent: inverse of the view transform", near(p[0] * some.scale + some.x, 400) && near(p[1] * some.scale + some.y, 250));
 
+// --- two fingers ---------------------------------------------------------------------------------------
+const pinchA = view.pinchOf({ x: 100, y: 100 }, { x: 300, y: 100 });
+check("pinchOf: the midpoint and the distance between two fingers",
+  near(pinchA.x, 200) && near(pinchA.y, 100) && near(pinchA.distance, 200), JSON.stringify(pinchA));
+check("pinchOf: the distance is straight-line, not per axis", near(view.pinchOf({ x: 0, y: 0 }, { x: 30, y: 40 }).distance, 50));
+const grip = view.clampView({ scale: 1, x: -400, y: -200 }, vp, big);
+const pinchLimits = view.zoomLimits(fitted.scale);
+// fingers spread from 200 px to 320 px apart, midpoint fixed: zoom 1.6x around it, the picture point under it stays put
+const spread = view.pinchView(grip, pinchA, { x: 200, y: 100, distance: 320 }, pinchLimits, vp, big);
+const under0 = view.toContent(grip, pinchA.x, pinchA.y);
+const under1 = view.toContent(spread, 200, 100);
+check("pinchView: spreading the fingers zooms by the ratio of the distances, around the midpoint",
+  near(spread.scale, 1.6) && near(under0[0], under1[0], 1e-6) && near(under0[1], under1[1], 1e-6), `${spread.scale} ${under0} -> ${under1}`);
+// fingers keep their distance and slide 60 px right, 25 px down: the picture moves with them
+const slid = view.pinchView(grip, pinchA, { x: 260, y: 125, distance: 200 }, pinchLimits, vp, big);
+check("pinchView: sliding both fingers together pans without zooming",
+  near(slid.scale, 1) && near(slid.x, grip.x + 60) && near(slid.y, grip.y + 25), JSON.stringify(slid));
+// both at once (no clamping involved): the point under the old midpoint ends under the new one
+const both = view.pinchView(grip, pinchA, { x: 260, y: 125, distance: 140 }, pinchLimits, vp, big);
+const bothFrom = view.toContent(grip, pinchA.x, pinchA.y);
+const bothTo = view.toContent(both, 260, 125);
+check("pinchView: pinching while sliding keeps the point that was under the fingers under them",
+  near(both.scale, 0.7) && near(bothFrom[0], bothTo[0], 1e-6) && near(bothFrom[1], bothTo[1], 1e-6),
+  `${both.scale} ${bothFrom} -> ${bothTo}`);
+check("pinchView: held between fitted and the deepest zoom",
+  near(view.pinchView(grip, pinchA, { x: 200, y: 100, distance: 2e6 }, pinchLimits, vp, big).scale, pinchLimits.max)
+    && near(view.pinchView(grip, pinchA, { x: 200, y: 100, distance: 1e-3 }, pinchLimits, vp, big).scale, pinchLimits.min));
+check("pinchView: two fingers on one spot cannot zoom (no distance to compare), they still pan",
+  (() => {
+    const v = view.pinchView(grip, { x: 200, y: 100, distance: 0 }, { x: 230, y: 110, distance: 40 }, pinchLimits, vp, big);
+    return near(v.scale, 1) && near(v.x, grip.x + 30) && near(v.y, grip.y + 10);
+  })());
+check("pinchView: the picture stays where it can be seen", (() => {
+  const v = view.pinchView(grip, pinchA, { x: 5200, y: 4100, distance: 200 }, pinchLimits, vp, big);
+  return near(v.x, 48) && near(v.y, 48);
+})());
+
 // --- wheel ---------------------------------------------------------------------------------------------
 check("wheelFactor: no movement, no zoom", view.wheelFactor(0, 0, false) === 1);
 check("wheelFactor: scrolling up zooms in, down zooms out", view.wheelFactor(-100, 0, false) > 1 && view.wheelFactor(100, 0, false) < 1);

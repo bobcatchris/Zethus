@@ -153,6 +153,22 @@
     height: 100%;
   }
 
+  /* The studio is one fixed screen. On a phone that means the page itself never scrolls or bounces (a pull
+     down would reload it and lose the session), and the browser keeps its hands off the text size. */
+  html,
+  body {
+    overflow: hidden;
+    overscroll-behavior: none;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    /* pinch zoom stays; a quick double tap on a button no longer zooms the page (iOS Safari still does) */
+    touch-action: manipulation;
+  }
+
+  button {
+    -webkit-tap-highlight-color: transparent;
+  }
+
   body {
     background: var(--ground);
     color: var(--text);
@@ -972,7 +988,7 @@
     display: flex;
     flex-direction: column;
     width: min(1120px, 100%);
-    height: min(86vh, 100%);
+    height: min(86dvh, 100%);
     border-radius: 22px;
     background: var(--bg);
     box-shadow: var(--shadow);
@@ -1242,6 +1258,266 @@
       opacity: 1;
       filter: none;
       transform: none;
+    }
+  }
+
+  /* ---------- add a photo: the file picker for screens without drag and drop ---------- */
+  .add-photo-wrap {
+    position: relative;
+    display: inline-flex;
+    flex: none;
+  }
+
+  .add-photo {
+    height: 38px;
+    padding: 0 18px;
+    border-radius: 19px;
+    border: 1px solid var(--border-2);
+    background: var(--bg);
+    box-shadow: var(--lift);
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13.5px;
+    font-weight: 500;
+    color: var(--text);
+    cursor: pointer;
+    transition: background 0.15s;
+  }
+
+  .add-photo:hover {
+    background: var(--surface);
+  }
+
+  /* what went wrong, for a few seconds, above the button that was pressed */
+  .add-photo-note {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: 0;
+    z-index: 30;
+    max-width: min(320px, calc(100vw - 32px));
+    padding: 6px 12px;
+    border-radius: 14px;
+    background: var(--bg);
+    box-shadow: var(--lift);
+    font-size: 12.5px;
+    line-height: 1.35;
+    color: var(--text);
+    pointer-events: none;
+  }
+
+  .add-photo-wrap.center .add-photo-note {
+    left: 50%;
+    transform: translateX(-50%);
+    width: max-content;
+  }
+
+  /* ---------- phone and touch ----------
+     Layout answers to the width of the viewport, tap sizes to the kind of pointer. A desktop window (wide,
+     with a mouse) matches none of this and looks exactly as it did. */
+  @media (max-width: 640px) {
+    .stage {
+      padding: 4px max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left));
+    }
+
+    .composer-wrap {
+      padding: 0 max(10px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+    }
+
+    .composer {
+      border-radius: 22px;
+      padding: 8px 8px 6px 12px;
+    }
+
+    .timeline {
+      margin: 8px 0;
+    }
+
+    .empty h1 {
+      font-size: 24px;
+    }
+
+    /* the aspect and motion chips of the main row take a line of their own below it, so the send button
+       stays on the first line beside the model */
+    .controls:not([role="group"]) > [role="radiogroup"] {
+      order: 10;
+      flex: 1 1 100%;
+    }
+
+    /* the mask editor takes the whole screen: a sheet with margins wastes a small one */
+    .mask-editor {
+      padding: 0;
+    }
+
+    .mask-panel {
+      width: 100%;
+      height: 100%;
+      border-radius: 0;
+    }
+
+    .mask-head {
+      padding: calc(10px + env(safe-area-inset-top)) 8px 8px 14px;
+    }
+
+    .mask-tools {
+      padding: 10px max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+      gap: 8px 10px;
+    }
+
+    .mask-slider {
+      flex: 1 1 100%;
+    }
+
+    .mask-slider input[type="range"] {
+      flex: 1;
+      width: auto;
+      min-width: 0;
+    }
+
+    /* the hint moves down so it never sits under the zoom buttons */
+    .mask-hint {
+      top: auto;
+      bottom: 12px;
+      left: 12px;
+      right: 12px;
+      text-align: center;
+    }
+  }
+
+  /* a landscape phone has width to spare and no height: the stage and its timeline take the left, the composer
+     the right, instead of three rows that leave the picture no room */
+  @media (max-height: 520px) and (orientation: landscape) and (pointer: coarse) {
+    main.app-main {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(300px, 42%);
+      grid-template-rows: minmax(0, 1fr) auto;
+    }
+
+    .app-main > .stage {
+      grid-column: 1;
+      grid-row: 1;
+    }
+
+    .app-main > .timeline {
+      grid-column: 1;
+      grid-row: 2;
+      justify-self: stretch;
+    }
+
+    .app-main > .composer-wrap {
+      grid-column: 2;
+      grid-row: 1 / span 2;
+      align-items: flex-end;
+      padding-left: 0;
+    }
+
+    .composer .prompt {
+      max-height: 84px;
+    }
+  }
+
+  /* a landscape phone, or a phone with the keyboard up: every row of chrome has to give a little */
+  @media (max-height: 520px) and (pointer: coarse) {
+    .timeline {
+      margin: 4px 0 2px;
+    }
+
+    .frame-label {
+      display: none;
+    }
+
+    .empty {
+      gap: 8px;
+    }
+
+    .empty h1 {
+      font-size: 20px;
+    }
+
+    .empty p.tip,
+    .empty .hint {
+      display: none;
+    }
+
+    .mask-head {
+      padding-top: 6px;
+      padding-bottom: 4px;
+    }
+
+    .mask-tools {
+      padding-top: 6px;
+      padding-bottom: 8px;
+    }
+  }
+
+  /* a finger is wider than a cursor: bigger targets, and 16 px text in a field so iOS does not zoom in */
+  @media (pointer: coarse) {
+    .tool,
+    .pill {
+      height: 36px;
+      padding: 0 13px;
+      border-radius: 18px;
+    }
+
+    .icon-btn {
+      width: 40px;
+      height: 40px;
+    }
+
+    .icon-btn.sm {
+      width: 36px;
+      height: 36px;
+    }
+
+    .act {
+      height: 40px;
+      min-width: 40px;
+    }
+
+    .send {
+      width: 44px;
+      height: 44px;
+    }
+
+    .mask-apply {
+      height: 40px;
+    }
+
+    .mask-zoom-readout {
+      height: 36px;
+      min-width: 56px;
+    }
+
+    .add-photo {
+      height: 44px;
+    }
+
+    .prompt {
+      font-size: 16px;
+    }
+
+    textarea,
+    input:not([type="range"], [type="checkbox"], [type="radio"], [type="file"]) {
+      font-size: 16px !important;
+    }
+  }
+
+  /* no hover on a touchscreen: the shot on show keeps its remove button, and the keyboard and
+     clipboard hints for the desktop give way to the Add photo button */
+  @media (hover: none) {
+    .frame.sel .frame-rm {
+      display: grid;
+    }
+
+    .frame-rm {
+      width: 24px;
+      height: 24px;
+      right: -9px;
+      top: -9px;
+    }
+
+    .empty .hint {
+      display: none;
     }
   }
 
