@@ -6,10 +6,14 @@
   refuses to start unless -Restart is given, in which case it stops the whole tree first.
   Unrelated python processes (editor language servers, tools) are never touched.
 
+  A restart would cut off a render in progress, and the studio may be in someone else's hands, so while
+  the gateway reports a running job -Restart refuses; -Force restarts anyway (and cancels that job).
+
     powershell -File tools\ops\start_backend.ps1 -Restart
 #>
 param(
     [switch]$Restart,
+    [switch]$Force,
     [int]$Port = 31100,
     [int]$WaitSeconds = 120
 )
@@ -28,6 +32,11 @@ if ($live.Count -gt 0) {
     if (-not $Restart) {
         $live | ForEach-Object { Write-Host "[rule 1] zethus python pid $($_.ProcessId) is running" }
         throw "Rule 1: a Zethus process is already alive; re-run with -Restart to stop it first"
+    }
+    if (-not $Force) {
+        $busy = $null
+        try { $busy = (Invoke-RestMethod "http://127.0.0.1:$Port/api/v1/system/health" -TimeoutSec 3).active_job_id } catch { }
+        if ($busy) { throw "job $busy is running and a restart would cut it off; wait for it to finish, or add -Force to cancel it" }
     }
     # every Zethus python process is listed individually (launcher, gateway, worker), so no tree kill is needed
     $live | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
