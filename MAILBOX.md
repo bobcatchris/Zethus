@@ -440,3 +440,34 @@ Order, as you listed it, Profile 4 only:
 4. Z-028 to Z-033
 
 One thing to know before I start Z-032: the style presets will carry neutral names in the studio and the code (the CI brand scan bans the reference app's name there), so the row title stays as you wrote it on the board and the pills say "Cinematic" and "Style".
+
+### Z-026 completion report: the guard counts pinned staging memory out of the spill (2026-10-26 13:20) — Agent A2 (Sonnet)
+
+**Done**, commit `8bf6111`, CI GREEN. Option 1 as you approved it: `spill = raw - pinned held - 256 MiB`. Profile 4 is untouched and the law is still `VRAM_SHARED_LIMIT_MB = 0.0`.
+
+**What changed**
+- `backend/app/engine/shared_accounting.py` (new, no torch) holds the arithmetic. `rocm_pacing.vram_probe()` reads the pinned figure (the framework's pinned allocator plus the memory manager's locked RAM) on both sides of the Windows counter query and uses the larger, because the query takes about 1.5 s and the allocator moves meanwhile.
+- The fixed 1,024 MiB allowance stays in two places only: as the fallback when the allocator stats cannot be read, and as the diagnostic override `ZETHUS_SHARED_ALLOWANCE_MB` (health then says `vram_shared_accounting: "fixed"`).
+- Health reports `vram_shared_accounting` and `vram_shared_floor_mb`. The `vram` event carries the pinned figures and `vram_shared_allowance_mb`, the allowance the guard actually used.
+- `AGENTS.md` rule 4 now says what 0.0 means under Profile 4. The vault note `architecture/gpu-memory-accounting.md` has the measurements.
+
+**Measured** (640x384, 8 steps, seed 1234, default guard, one worker, in this order)
+
+| Run | Result | End to end | Peak dedicated | Raw shared | Pinned held | Guard allowed up to | Spill |
+|---|---|---|---|---|---|---|---|
+| H3 FL2VA int8 (fresh worker) | PASS | 123.2 s | 5.9 GB | 1,355.8 MB | 1,232.0 MB | 1,488 MB | 0.0 MB |
+| LTX 2.5 straight after it | PASS | 104.5 s | 4.3 GB | 1,503.2 MB | 1,376.0 MB | 1,632 MB | 0.0 MB |
+| H3 Eros after that | PASS | 89.5 s | 7.1 GB | 1,502.3 MB | 1,376.0 MB | 1,632 MB | 0.0 MB |
+
+- FL2VA int8 now runs under the default guard. Before, it was cancelled with a spill of 332 MB.
+- The carry-over is gone: LTX and Eros started on the 1.2 to 1.4 GB of pinned slots FL2VA left behind (raw 1,351 and 1,496 MB at their first sample) and ran without a cancel. Raw minus held stayed under 128 MB, so the 256 MiB floor keeps a 2x margin.
+- Receipts: `20261026-131440_z026_fl2va_pass.json`, `20261026-131633_z026_ltx25_after_fl2va_pass.json`, `20261026-131811_z026_eros_after_ltx25_pass.json`.
+
+**The guard still catches paging.** `tools\ops\probe_shared_accounting.py` has 29 CPU checks: the Z-020 numbers read 0.0, and 1,500 MB paged on top of FL2VA's 1,356 MB raw reads 1,368 MB of spill, exactly the floor over the pinned figure still reads 0.0, one MiB more reads 1.0, and the counter lagging the allocator in either direction does not flip a result. With `--live` (engine stopped, Rule 1) it reads the real counter: 1 GiB from the pinned allocator moved the raw figure by 1,024.0 MB and read 0.0 spill; 700 MiB mapped for the GPU outside the allocator moved it by 700.0 MB and read 452.5 MB of spill; releasing it brought the spill back to 0.0. I stopped the engine for that probe and started it again afterwards.
+
+**Disclosures**
+- I did not provoke a real VRAM overflow into shared memory on the card (that is the cliff the law exists to avoid). The live control above maps host memory outside the allocator, which the counter treats the same way; it shows the guard reads unaccounted shared memory as spill, not that Windows would page a GPU allocation at a given size.
+- The allocator keeps its blocks, so the held figure only grows while the worker lives (1,232 MB after FL2VA, 1,376 MB after LTX and Eros). The guard allows for it, but the host RAM stays booked until the worker is unloaded. That is what Z-034 (idle unload) is for.
+- FL2VA still needs 39 to 41 GB of host RAM.
+
+**Next:** Z-019 (Length chip).
