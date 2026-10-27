@@ -1987,6 +1987,27 @@
     color: var(--text-3);
   }
 
+  /* what Prompt+ wrote for the shot on the stage: a quiet block under the prompt, cut to four lines */
+  .deck-rewrite {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: var(--surface);
+  }
+
+  .deck-rewrite-text {
+    margin: 0;
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--text-2);
+    display: -webkit-box;
+    -webkit-line-clamp: 4;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
   .deck-row {
     display: flex;
     align-items: center;

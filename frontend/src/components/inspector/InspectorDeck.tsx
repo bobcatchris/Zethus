@@ -213,6 +213,9 @@ export function InspectorDeck({
   const rgbaState = featureOfModel(selectedModel, "rgba");
 
   const stageEmpty = items.length === 0;
+  // What Prompt+ wrote for the shot on the stage. The prompt field keeps the words as typed, so without
+  // this the rewrite is only visible by hovering a chip on the Stage.
+  const rewrittenPrompt = activeItem?.promptUsed?.trim() || null;
   const animating = conditioning !== null;
   const canAnimate = !!conditioning?.url;
   const imageMode = mode === "image" && !animating;
@@ -536,6 +539,34 @@ export function InspectorDeck({
               aria-label="Prompt"
               className="field prompt-field"
             />
+            {/* Prompt+ armed: say what it will do and what it costs, before the run rather than after */}
+            {imageMode && promptPlus && promptPlusState === "ready" && !rewrittenPrompt && (
+              <p className="deck-note" role="status">
+                Prompt+ will rewrite this before drawing. The rewrite is a language-model step of its own
+                (20-40 s at the start of the job), and the shot shows what it wrote.
+              </p>
+            )}
+            {/* What Prompt+ wrote for the shot on the stage: the one thing the prompt field cannot show,
+                because the field keeps the words the user typed */}
+            {rewrittenPrompt && (
+              <div className="deck-rewrite">
+                <div className="deck-label">
+                  <span>Prompt+ wrote</span>
+                  <span className="spacer" />
+                  <button
+                    type="button"
+                    className="tool sm"
+                    title="Put this text in the prompt field, to edit it and render from it"
+                    onClick={() => setPrompt(rewrittenPrompt)}
+                  >
+                    Use as prompt
+                  </button>
+                </div>
+                <p className="deck-rewrite-text" title={rewrittenPrompt}>
+                  {rewrittenPrompt}
+                </p>
+              </div>
+            )}
             <div className="deck-label">
               <label htmlFor="deck-negative">Negative prompt</label>
             </div>
