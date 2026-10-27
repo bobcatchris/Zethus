@@ -1,8 +1,10 @@
 import { useEffect } from "react";
+import { OutputGallery } from "@/components/gallery/OutputGallery";
+import { InspectorDeck } from "@/components/inspector/InspectorDeck";
+import { Sidebar } from "@/components/shell/Sidebar";
 import { TopBar } from "@/components/shell/TopBar";
 import { Stage } from "@/components/stage/Stage";
 import { Timeline } from "@/components/stage/Timeline";
-import { Composer } from "@/components/composer/Composer";
 import {
   InpaintEditor,
   INPAINT_APPLY_EVENT,
@@ -16,8 +18,11 @@ import {
 } from "@/lib/gateway";
 import { closestAspectPreset } from "@/components/stage/ingest";
 import { isFurtherAlong } from "@/lib/develop";
+import { canDock } from "@/lib/shellLayout";
+import { useShellMode, useShellWindow } from "@/lib/useShell";
 import { useModelStore } from "@/store/useModelStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
+import { useShellStore } from "@/store/useShellStore";
 import {
   newStudioItemId,
   randomSeed,
@@ -27,14 +32,15 @@ import {
 import { useZethusStore } from "@/store/useZethusStore";
 
 /**
- * Zethus Studio — linear session shell.
+ * Zethus Studio — three-panel workspace.
  *
- * TopBar keeps the mark, the live hardware pill, and settings. The main
- * column carries the hero Stage (active item full-size), the session
- * Timeline rail, the floating Composer (prompt + aspect + model + primary
- * action), and the shell-level Inpaint mask editor overlay. The shell wires
- * the telemetry socket, the checkpoint catalogue, and reconciles live job
- * progress and terminal outcomes onto whichever session item is generating.
+ * Left: the sidebar (brand, New project, the project list, All Media, the hardware card). Centre: the TopBar,
+ * the hero Stage (active item full-size, zoom and pan) and the session Timeline rail docked on its bottom
+ * edge. Right: the inspector deck (prompt, model, format, Generate). The shell-level Inpaint mask editor and
+ * the All Media window sit over all three. A window under 1200 px folds the sidebar into a drawer, one under
+ * 900 px does the same to the inspector (a bottom sheet on a phone); `lib/shellLayout.ts` holds the rules.
+ * The shell wires the telemetry socket, the checkpoint catalogue, and reconciles live job progress and
+ * terminal outcomes onto whichever session item is generating.
  */
 
 const USE_MOCK = USE_MOCK_TELEMETRY;
@@ -42,6 +48,15 @@ const USE_MOCK = USE_MOCK_TELEMETRY;
 export default function App() {
   const telemetry = useZethusStore((s) => s.telemetry);
   const jobOutcome = useZethusStore((s) => s.jobOutcome);
+
+  // Panels: the window's width, Ctrl+B and Escape, and what each panel is doing right now.
+  useShellWindow();
+  const mode = useShellMode();
+  const width = useShellStore((s) => s.width);
+  const galleryOpen = useShellStore((s) => s.galleryOpen);
+  const setGalleryOpen = useShellStore((s) => s.setGalleryOpen);
+  const closeDrawer = useShellStore((s) => s.closeDrawer);
+  const drawerOpen = mode.sidebar === "drawer" || mode.inspector === "drawer";
 
   // Dynamic checkpoint catalogue (fetch on mount).
   const fetchModels = useModelStore((s) => s.fetchModels);
@@ -188,14 +203,26 @@ export default function App() {
   }, []);
 
   return (
-    <div className="flex flex-col h-dvh w-full bg-studio-950 text-foreground overflow-hidden select-none">
-      <TopBar />
-      <main className="app-main flex-1 flex flex-col relative overflow-hidden">
-        <Stage />
-        <Timeline />
-        <Composer />
-        <InpaintEditor />
-      </main>
+    <div
+      className="shell bg-studio-950 text-foreground select-none"
+      data-sidebar={mode.sidebar}
+      data-inspector={mode.inspector}
+      data-phone={mode.phone}
+    >
+      <Sidebar state={mode.sidebar} dockable={canDock("sidebar", width)} />
+      <div className="shell-center">
+        <TopBar />
+        <main className="flex-1 flex flex-col relative overflow-hidden">
+          <Stage />
+          <Timeline />
+          <InpaintEditor />
+        </main>
+      </div>
+      <InspectorDeck state={mode.inspector} dockable={canDock("inspector", width)} phone={mode.phone} />
+      {drawerOpen && (
+        <button type="button" className="shell-scrim" onClick={closeDrawer} aria-label="Close the panel" tabIndex={-1} />
+      )}
+      <OutputGallery open={galleryOpen} onClose={() => setGalleryOpen(false)} />
     </div>
   );
 }

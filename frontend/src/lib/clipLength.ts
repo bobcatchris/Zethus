@@ -1,5 +1,5 @@
 // Clip length: the frame counts a video checkpoint can render, and the presets
-// the Composer's Length chip offers.
+// the inspector's Length chips offer.
 //
 // Every video family renders on its own frame grid (Wan 2.2 takes 4k + 1
 // frames at 16 fps, LTX 8k + 1, MiniMax H3 17k + 5 at 24 fps) and is asked

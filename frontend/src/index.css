@@ -544,37 +544,16 @@
     }
   }
 
-  /* ---------- composer: the prompt capsule ---------- */
-  .composer-wrap {
-    flex: none;
-    padding: 0 24px 20px;
-    display: flex;
-    justify-content: center;
-  }
-
-  .composer {
-    width: 100%;
-    max-width: 820px;
-    background: var(--bg);
-    border-radius: 26px;
-    padding: 10px 10px 8px 14px;
-    position: relative;
-    box-shadow: var(--shadow);
-  }
-
-  .composer.drag {
-    outline: 2px dashed var(--text-2);
-    outline-offset: 3px;
-  }
-
+  /* ---------- inspector parts shared by the deck: the conditioning still, icon buttons, chips ---------- */
   /* what the prompt works on */
   .target {
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 2px 0 10px;
-    margin-bottom: 6px;
-    border-bottom: 1px solid var(--border);
+    padding: 8px 8px 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--surface);
     min-width: 0;
   }
 
@@ -687,15 +666,6 @@
     color: var(--text-2);
   }
 
-  /* hairline between chip groups in the composer */
-  .vsep {
-    flex: none;
-    width: 1px;
-    height: 18px;
-    margin: 0 4px;
-    background: var(--border-2);
-  }
-
   /* transparency swatch on the RGBA chip */
   .tool .checker {
     flex: none;
@@ -707,98 +677,22 @@
     opacity: 0.7;
   }
 
-  .prompt {
-    width: 100%;
-    border: 0;
-    outline: 0;
-    resize: none;
-    background: transparent;
-    font: inherit;
-    font-size: 15.5px;
-    line-height: 1.5;
-    padding: 4px 2px;
-    max-height: 200px;
-    min-height: 26px;
-    color: var(--text);
+  /* a smaller chip, for the label rows of the deck */
+  .tool.sm {
+    height: 24px;
+    padding: 0 9px;
+    border-radius: 12px;
+    font-size: 11.5px;
   }
 
-  .prompt::placeholder {
-    color: var(--text-3);
-  }
-
-  .controls {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 5px;
-    margin-top: 6px;
-  }
-
-  .controls .spacer {
-    flex: 1;
-  }
-
-  .plan-hint {
-    color: var(--text-3);
-    font-size: 12px;
+  /* the precision badges: the active one is lit, one the family does not ship in is dimmed */
+  .tool.prec {
     font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    margin-right: 6px;
+    letter-spacing: 0.01em;
   }
 
-  .pill {
-    height: 30px;
-    padding: 0 11px;
-    border-radius: 999px;
-    border: 1px solid var(--border-2);
-    background: none;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    color: var(--text-2);
-    font-size: 12.5px;
-    white-space: nowrap;
-    cursor: pointer;
-    transition: background 0.15s, color 0.15s, border-color 0.15s;
-  }
-
-  .pill:hover {
-    background: var(--surface);
-    color: var(--text);
-  }
-
-  .pill.on {
-    color: var(--text);
-    background: var(--surface);
-  }
-
-  .send {
-    width: 36px;
-    height: 36px;
-    flex: none;
-    padding: 0;
-    aspect-ratio: 1;
-    border-radius: 50%;
-    border: 0;
-    background: var(--invert-bg);
-    color: var(--invert-text);
-    display: grid;
-    place-items: center;
-    cursor: pointer;
-    box-shadow: 0 6px 16px -6px rgba(13, 13, 13, 0.5);
-    transition: transform 0.2s var(--ease), opacity 0.2s;
-  }
-
-  .send:hover:not(:disabled) {
-    transform: translateY(-1px);
-  }
-
-  .send:disabled {
-    opacity: 0.25;
-    box-shadow: none;
-    cursor: default;
+  .tool.prec[data-state="absent"] {
+    border-style: dashed;
   }
 
   .popover {
@@ -812,14 +706,29 @@
   }
 
   /* ---------- timeline: the session's shots in order ---------- */
+  /* docked on the bottom edge of the stage: full width, under a hairline, nothing floating over the picture */
   .timeline {
     flex: none;
     display: flex;
-    max-width: 100%;
+    width: 100%;
+    min-height: 92px;
     overflow-x: auto;
-    padding: 0 8px 4px;
-    margin: 14px 0 10px;
+    padding: 12px 16px 8px;
+    margin: 0;
+    border-top: 1px solid var(--border);
+    background: var(--bg);
     scroll-behavior: smooth;
+    scrollbar-width: thin;
+  }
+
+  .timeline.empty-rail {
+    align-items: center;
+    justify-content: center;
+  }
+
+  .rail-hint {
+    font-size: 12px;
+    color: var(--text-3);
   }
 
   .track {
@@ -827,6 +736,8 @@
     display: flex;
     align-items: flex-start;
     width: max-content;
+    /* centred while it is narrower than the rail, from the left once it overflows */
+    margin: 0 auto;
   }
 
   .joint {
@@ -1382,6 +1293,901 @@
     width: max-content;
   }
 
+  /* ---------- shell: sidebar | stage | inspector ----------
+     Two side panels around the stage. A panel that has room docks as a column (its width animates between 0 and
+     its size); one that has not is a drawer fixed over the stage (the inspector a bottom sheet on a phone).
+     `inert` takes a folded panel out of the tab order and the reading order. */
+  .shell {
+    --sidebar-w: 240px;
+    --inspector-w: 340px;
+    display: flex;
+    width: 100%;
+    height: 100dvh;
+    overflow: hidden;
+  }
+
+  .shell-center {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+  }
+
+  .sidebar,
+  .deck {
+    flex: none;
+    width: 0;
+    min-width: 0;
+    overflow: hidden;
+    background: var(--bg);
+    transition: width 0.28s var(--ease);
+  }
+
+  .sidebar[data-dockable="true"][data-state="docked"] {
+    width: var(--sidebar-w);
+  }
+
+  .deck[data-dockable="true"][data-state="docked"] {
+    width: var(--inspector-w);
+  }
+
+  /* a drawer: out of the layout, over the stage */
+  .sidebar[data-dockable="false"],
+  .deck[data-dockable="false"] {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    z-index: 60;
+    width: min(300px, 88vw);
+    box-shadow: var(--shadow);
+    transition: transform 0.28s var(--ease), visibility 0s linear 0.28s;
+    visibility: hidden;
+  }
+
+  .sidebar[data-dockable="false"] {
+    left: 0;
+    transform: translateX(-104%);
+  }
+
+  .deck[data-dockable="false"] {
+    right: 0;
+    width: min(380px, 92vw);
+    transform: translateX(104%);
+  }
+
+  .sidebar[data-dockable="false"][data-state="drawer"],
+  .deck[data-dockable="false"][data-state="drawer"] {
+    transform: none;
+    visibility: visible;
+    transition: transform 0.28s var(--ease), visibility 0s;
+  }
+
+  .sidebar[data-dockable="false"] .side-inner,
+  .deck[data-dockable="false"] .deck-inner {
+    width: 100%;
+  }
+
+  /* a phone: the inspector rises from the bottom edge as a sheet */
+  .deck[data-dockable="false"][data-sheet="true"] {
+    top: auto;
+    left: 0;
+    right: 0;
+    width: 100%;
+    max-height: 88dvh;
+    border-radius: 20px 20px 0 0;
+    transform: translateY(104%);
+  }
+
+  .deck[data-dockable="false"][data-sheet="true"][data-state="drawer"] {
+    transform: none;
+  }
+
+  .deck[data-sheet="true"] .deck-inner {
+    height: auto;
+    max-height: 88dvh;
+    border-left: 0;
+  }
+
+  .shell-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 55;
+    padding: 0;
+    border: 0;
+    background: var(--scrim);
+    cursor: default;
+    animation: shell-fade 0.22s ease both;
+  }
+
+  @keyframes shell-fade {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  /* top bar */
+  .topbar {
+    position: relative;
+    z-index: 20;
+    flex: none;
+    height: 44px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 0 max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+    user-select: none;
+  }
+
+  .top-left,
+  .top-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .top-right {
+    flex: none;
+  }
+
+  .top-title {
+    min-width: 0;
+    margin-left: 4px;
+    font-size: 13px;
+    color: var(--text-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .icon-btn[aria-pressed="true"],
+  .icon-btn.open {
+    background: var(--surface-2);
+    color: var(--text);
+  }
+
+  .brand-mark {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    display: grid;
+    place-items: center;
+    background: var(--surface-2);
+    color: var(--text);
+  }
+
+  .brand-name {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.18em;
+    color: var(--text);
+    white-space: nowrap;
+  }
+
+  .brand-sub {
+    font-weight: 400;
+    letter-spacing: 0;
+    color: var(--text-3);
+  }
+
+  /* sidebar */
+  .side-inner {
+    width: var(--sidebar-w);
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid var(--border);
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .side-head {
+    flex: none;
+    height: 44px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 8px 0 14px;
+  }
+
+  .side-head .brand-name {
+    flex: 1;
+  }
+
+  .new-project {
+    flex: none;
+    margin: 4px 12px 14px;
+    height: 38px;
+    border: 0;
+    border-radius: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    background: var(--invert-bg);
+    color: var(--invert-text);
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    box-shadow: 0 8px 18px -10px rgba(13, 13, 13, 0.55);
+    transition: transform 0.2s var(--ease);
+  }
+
+  .new-project:hover {
+    transform: translateY(-1px);
+  }
+
+  .side-label {
+    flex: none;
+    padding: 0 16px 6px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-3);
+  }
+
+  .project-list {
+    flex: 1;
+    min-height: 0;
+    margin: 0;
+    padding: 0 8px 8px;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+
+  .project {
+    position: relative;
+    flex: none;
+    display: flex;
+    align-items: center;
+    border-radius: 12px;
+    transition: background 0.15s;
+  }
+
+  .project:hover {
+    background: var(--surface);
+  }
+
+  .project.on {
+    background: var(--surface-2);
+  }
+
+  .project-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 8px;
+    border: 0;
+    border-radius: 12px;
+    background: none;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .project-thumb {
+    flex: none;
+    width: 36px;
+    height: 36px;
+    border-radius: 9px;
+    overflow: hidden;
+    display: grid;
+    place-items: center;
+    background: var(--surface-2);
+    color: var(--text-3);
+  }
+
+  .project.on .project-thumb {
+    background: var(--surface-3);
+  }
+
+  .project-thumb img {
+    width: 100%;
+    height: 100%;
+    display: block;
+    object-fit: cover;
+  }
+
+  .project-text {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .project-title {
+    font-size: 13px;
+    font-weight: 560;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .project-detail {
+    font-size: 11.5px;
+    color: var(--text-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .project-busy {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #22d3ee;
+    animation: hw-pulse 1.4s ease-in-out infinite;
+  }
+
+  .project-tools {
+    position: absolute;
+    right: 4px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: none;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 9px;
+    background: var(--surface);
+  }
+
+  .project.on .project-tools {
+    background: var(--surface-2);
+  }
+
+  .project:hover .project-tools,
+  .project:focus-within .project-tools,
+  .project.confirming .project-tools {
+    display: flex;
+  }
+
+  @media (hover: none) {
+    .project-tools {
+      display: flex;
+      position: static;
+      transform: none;
+      background: none;
+    }
+  }
+
+  .project-tools .icon-btn.danger {
+    background: hsl(var(--destructive) / 0.16);
+    color: hsl(var(--destructive));
+  }
+
+  .project-tools .icon-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  .project-name {
+    flex: 1;
+    min-width: 0;
+    height: 34px;
+    margin: 4px 6px;
+    padding: 0 10px;
+    border: 1px solid var(--text-3);
+    border-radius: 10px;
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+    outline: none;
+  }
+
+  .side-note {
+    flex: none;
+    margin: 0;
+    padding: 0 16px 10px;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--text-3);
+  }
+
+  .side-link {
+    flex: none;
+    height: 38px;
+    margin: 0 8px 6px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: none;
+    color: var(--text-2);
+    font-size: 13px;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+  }
+
+  .side-link:hover {
+    background: var(--surface);
+    color: var(--text);
+  }
+
+  .side-foot {
+    flex: none;
+    padding: 10px 12px 12px;
+    border-top: 1px solid var(--border);
+  }
+
+  /* hardware card at the foot of the sidebar */
+  .hw-pill {
+    position: relative;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 12px 13px;
+    border: 1px solid var(--border-2);
+    border-radius: 14px;
+    background: var(--surface);
+    color: var(--text);
+    text-align: left;
+    font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+    cursor: pointer;
+    overflow: hidden;
+    transition: border-color 0.15s, background 0.15s;
+  }
+
+  .hw-pill:hover {
+    border-color: var(--text-3);
+  }
+
+  .hw-pill[data-tone="alert"] {
+    border-color: rgba(239, 68, 68, 0.55);
+    background: rgba(127, 29, 29, 0.3);
+    color: #dc2626;
+  }
+
+  .hw-dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #10b981;
+  }
+
+  .hw-pill[data-tone="busy"] .hw-dot {
+    background: #06b6d4;
+    animation: hw-pulse 1.4s ease-in-out infinite;
+  }
+
+  .hw-pill[data-tone="alert"] .hw-dot {
+    background: #ef4444;
+  }
+
+  .hw-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .hw-name {
+    font-size: 11.5px;
+    font-weight: 650;
+    letter-spacing: 0.02em;
+  }
+
+  .hw-line {
+    font-size: 10px;
+    color: var(--text-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* in the corner, so the second line keeps the whole width of the card */
+  .hw-icon {
+    position: absolute;
+    top: 10px;
+    right: 12px;
+    width: 14px;
+    height: 14px;
+    opacity: 0.55;
+  }
+
+  .hw-gauge {
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: 6px;
+    height: 3px;
+    border-radius: 2px;
+    overflow: hidden;
+    background: var(--surface-3);
+  }
+
+  .hw-gauge > span {
+    display: block;
+    height: 100%;
+    border-radius: 2px;
+    background: #10b981;
+    transition: width 0.4s;
+  }
+
+  .hw-pill[data-tone="busy"] .hw-gauge > span {
+    background: #06b6d4;
+  }
+
+  .hw-pill[data-tone="alert"] .hw-gauge > span {
+    background: #ef4444;
+  }
+
+  .hw-flyout {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: calc(100% + 8px);
+    z-index: 50;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px;
+    border: 1px solid var(--border-2);
+    border-radius: 14px;
+    background: var(--bg);
+    box-shadow: var(--shadow);
+    font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+    font-size: 11.5px;
+    color: var(--text-2);
+    animation: pop-in 0.22s var(--ease) both;
+  }
+
+  @keyframes hw-pulse {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.35;
+    }
+  }
+
+  /* inspector deck */
+  .deck-inner {
+    width: var(--inspector-w);
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    border-left: 1px solid var(--border);
+    padding-top: env(safe-area-inset-top);
+  }
+
+  .deck-head {
+    flex: none;
+    height: 44px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 8px 0 16px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .deck-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .deck-head .spacer,
+  .deck-label .spacer {
+    flex: 1;
+  }
+
+  .deck-body {
+    flex: 1;
+    min-height: 0;
+    padding: 16px 16px 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+
+  .deck-sec {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .deck-label {
+    min-height: 24px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-3);
+  }
+
+  .deck-label.sub {
+    margin-top: 4px;
+  }
+
+  .deck-label .tool {
+    letter-spacing: 0;
+    text-transform: none;
+    font-weight: 400;
+  }
+
+  .deck-meta {
+    font-size: 11.5px;
+    font-weight: 500;
+    letter-spacing: 0;
+    text-transform: none;
+    color: var(--text-2);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .deck-note {
+    margin: 0;
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--text-3);
+  }
+
+  .deck-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .deck-hint {
+    font-size: 11.5px;
+    line-height: 1.35;
+    color: var(--text-3);
+  }
+
+  .field {
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid var(--border-2);
+    border-radius: 12px;
+    background: var(--surface);
+    color: var(--text);
+    font: inherit;
+    font-size: 13.5px;
+    line-height: 1.5;
+    resize: none;
+    outline: none;
+    transition: border-color 0.15s, background 0.15s;
+  }
+
+  .field::placeholder {
+    color: var(--text-3);
+  }
+
+  .field:focus {
+    border-color: var(--text-3);
+    background: var(--bg);
+  }
+
+  .prompt-field {
+    min-height: 96px;
+    max-height: 280px;
+    font-size: 14.5px;
+  }
+
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .model-card {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--border-2);
+    border-radius: 12px;
+    background: var(--surface);
+    color: var(--text);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.15s;
+  }
+
+  .model-card:hover,
+  .model-card.on {
+    border-color: var(--text-3);
+  }
+
+  .model-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .model-family {
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .model-id {
+    font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+    font-size: 11px;
+    color: var(--text-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .model-panel {
+    padding: 10px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--bg);
+  }
+
+  .deck-foot {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 16px calc(14px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--border);
+    background: var(--bg);
+  }
+
+  .deck-foot .plan-hint {
+    margin: 0;
+    text-align: center;
+  }
+
+  .generate {
+    height: 44px;
+    border: 0;
+    border-radius: 13px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    background: var(--invert-bg);
+    color: var(--invert-text);
+    font-size: 14px;
+    font-weight: 620;
+    cursor: pointer;
+    box-shadow: 0 8px 20px -10px rgba(13, 13, 13, 0.55);
+    transition: transform 0.2s var(--ease), opacity 0.2s;
+  }
+
+  .generate:hover:not(:disabled) {
+    transform: translateY(-1px);
+  }
+
+  .generate:disabled {
+    opacity: 0.28;
+    box-shadow: none;
+    cursor: default;
+  }
+
+  .deck-keys {
+    text-align: center;
+    font-size: 11px;
+    color: var(--text-3);
+  }
+
+  /* stage: zoom and pan of a still */
+  .stage-frame.zoomable {
+    touch-action: none;
+  }
+
+  .stage-frame.zoomed {
+    overflow: hidden;
+    cursor: grab;
+  }
+
+  .stage-frame.zoomed.panning {
+    cursor: grabbing;
+  }
+
+  .stage-zoom {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 6;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 12px;
+    background: var(--bg);
+    box-shadow: var(--lift);
+  }
+
+  .stage-zoom button {
+    height: 28px;
+    min-width: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: 9px;
+    display: grid;
+    place-items: center;
+    background: none;
+    color: var(--text-2);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+  }
+
+  .stage-zoom button:hover:not(:disabled) {
+    background: var(--surface-2);
+    color: var(--text);
+  }
+
+  .stage-zoom button:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  .stage-zoom .zread {
+    min-width: 52px;
+    padding: 0 6px;
+    font-weight: 560;
+  }
+
+  @media (pointer: coarse) {
+    .stage-zoom .zbtn {
+      display: none;
+    }
+
+    .stage-zoom button {
+      height: 36px;
+      min-width: 36px;
+    }
+  }
+
+  .empty-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 10px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .sidebar,
+    .deck,
+    .shell-scrim,
+    .new-project,
+    .generate {
+      transition: none;
+      animation: none;
+    }
+  }
+
   /* ---------- phone and touch ----------
      Layout answers to the width of the viewport, tap sizes to the kind of pointer. A desktop window (wide,
      with a mouse) matches none of this and looks exactly as it did. */
@@ -1390,28 +2196,12 @@
       padding: 4px max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left));
     }
 
-    .composer-wrap {
-      padding: 0 max(10px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
-    }
-
-    .composer {
-      border-radius: 22px;
-      padding: 8px 8px 6px 12px;
-    }
-
     .timeline {
-      margin: 8px 0;
+      padding: 10px max(12px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
     }
 
     .empty h1 {
       font-size: 24px;
-    }
-
-    /* the aspect and motion chips of the main row take a line of their own below it, so the send button
-       stays on the first line beside the model */
-    .controls:not([role="group"]) > [role="radiogroup"] {
-      order: 10;
-      flex: 1 1 100%;
     }
 
     /* the mask editor takes the whole screen: a sheet with margins wastes a small one */
@@ -1454,42 +2244,13 @@
     }
   }
 
-  /* a landscape phone has width to spare and no height: the stage and its timeline take the left, the composer
-     the right, instead of three rows that leave the picture no room */
-  @media (max-height: 520px) and (orientation: landscape) and (pointer: coarse) {
-    main.app-main {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) minmax(300px, 42%);
-      grid-template-rows: minmax(0, 1fr) auto;
-    }
-
-    .app-main > .stage {
-      grid-column: 1;
-      grid-row: 1;
-    }
-
-    .app-main > .timeline {
-      grid-column: 1;
-      grid-row: 2;
-      justify-self: stretch;
-    }
-
-    .app-main > .composer-wrap {
-      grid-column: 2;
-      grid-row: 1 / span 2;
-      align-items: flex-end;
-      padding-left: 0;
-    }
-
-    .composer .prompt {
-      max-height: 84px;
-    }
-  }
-
-  /* a landscape phone, or a phone with the keyboard up: every row of chrome has to give a little */
+  /* a landscape phone, or a phone with the keyboard up: every row of chrome has to give a little
+     (a landscape phone is under 900 px wide, so both panels are drawers and the stage has the whole width) */
   @media (max-height: 520px) and (pointer: coarse) {
     .timeline {
-      margin: 4px 0 2px;
+      min-height: 0;
+      padding-top: 6px;
+      padding-bottom: 4px;
     }
 
     .frame-label {
@@ -1522,11 +2283,16 @@
 
   /* a finger is wider than a cursor: bigger targets, and 16 px text in a field so iOS does not zoom in */
   @media (pointer: coarse) {
-    .tool,
-    .pill {
+    .tool {
       height: 36px;
       padding: 0 13px;
       border-radius: 18px;
+    }
+
+    .tool.sm {
+      height: 32px;
+      padding: 0 11px;
+      border-radius: 16px;
     }
 
     .icon-btn {
@@ -1548,9 +2314,8 @@
       min-width: 28px;
     }
 
-    .send {
-      width: 44px;
-      height: 44px;
+    .generate {
+      height: 48px;
     }
 
     .mask-apply {
@@ -1564,10 +2329,6 @@
 
     .add-photo {
       height: 44px;
-    }
-
-    .prompt {
-      font-size: 16px;
     }
 
     textarea,
@@ -1604,7 +2365,7 @@
       animation: none;
     }
     .frame:hover .frame-img,
-    .send:hover:not(:disabled),
+    .generate:hover:not(:disabled),
     .mask-apply:hover:not(:disabled) {
       transform: none;
     }

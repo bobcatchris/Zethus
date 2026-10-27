@@ -1,7 +1,7 @@
 // Gateway dispatch helpers — the single place where generation calls are
 // assembled from the studio settings (steps, guidance, inference cache,
 // negative prompt) and the selected checkpoint, then POSTed to
-// /api/v1/generate. Composer, Stage actions, and the shell's inpaint apply
+// /api/v1/generate. The inspector, Stage actions, and the shell's inpaint apply
 // all funnel through here so the wire contract exists exactly once. The
 // Stage's Upscale action posts to /api/v1/upscale from here as well and
 // shares the same job linkage.
@@ -73,7 +73,7 @@ export interface GenerateCall {
   seed?: number;
   /** Session item this job belongs to (drives telemetry attribution). */
   itemId?: string;
-  /** Checkpoint to run; defaults to the model picked in the Composer. */
+  /** Checkpoint to run; defaults to the model picked in the inspector. */
   modelId?: string;
   /** Video clip length in frames (already on the checkpoint's grid); omitted = the family's shortest clip. */
   frames?: number;

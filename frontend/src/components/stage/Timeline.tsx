@@ -7,13 +7,13 @@ import { longestEdge, upscaleLabel } from "@/lib/upscaleChoice";
 import { cn } from "@/lib/utils";
 
 /**
- * Session Timeline: the horizontal rail under the Stage. Each shot is a
- * 50px rounded thumbnail card joined to its neighbors by hairline
- * connectors; the shown shot carries an ink ring. Clicking a thumbnail
- * loads that shot full-size into the Stage (the rail smooth-scrolls to keep
- * the shown thumb revealed). Starting a new session is not done here: "+ New"
- * lives in the sidebar and the top bar. A running shot dims behind its live
- * progress edge and percentage.
+ * Session Timeline: the filmstrip rail docked along the bottom edge of the
+ * Stage, under a hairline. Each shot is a 50px rounded thumbnail card joined
+ * to its neighbors by hairline connectors; the shown shot carries an ink
+ * ring. Clicking a thumbnail loads that shot full-size into the Stage (the
+ * rail smooth-scrolls to keep the shown thumb revealed). Starting a new
+ * session is not done here: "+ New" lives in the sidebar and the top bar.
+ * A running shot dims behind its live progress edge and percentage.
  */
 export function Timeline({ className }: { className?: string }) {
   const items = useStudioStore((s) => s.items);
@@ -25,21 +25,25 @@ export function Timeline({ className }: { className?: string }) {
       role="listbox"
       aria-label="Session timeline"
       aria-orientation="horizontal"
-      className={cn("timeline", className)}
+      className={cn("timeline", items.length === 0 && "empty-rail", className)}
     >
-      <div className="track">
-        {/* Session order is append order: oldest left, newest right. */}
-        {items.map((item, index) => (
-          <Fragment key={item.id}>
-            {index > 0 && <span className="joint link" aria-hidden />}
-            <TimelineFrame
-              item={item}
-              active={item.id === activeItemId}
-              onSelect={() => selectItem(item.id)}
-            />
-          </Fragment>
-        ))}
-      </div>
+      {items.length === 0 ? (
+        <span className="rail-hint">The shots of this project line up here.</span>
+      ) : (
+        <div className="track">
+          {/* Session order is append order: oldest left, newest right. */}
+          {items.map((item, index) => (
+            <Fragment key={item.id}>
+              {index > 0 && <span className="joint link" aria-hidden />}
+              <TimelineFrame
+                item={item}
+                active={item.id === activeItemId}
+                onSelect={() => selectItem(item.id)}
+              />
+            </Fragment>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

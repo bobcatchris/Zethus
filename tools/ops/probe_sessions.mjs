@@ -133,7 +133,7 @@ const {
   isDurableUrl, sessionTitle, cleanName, liveSession, saveSession, itemForStorage, sessionForStorage, fitBudget, toStored,
   isStoredItem, readSession, readStored, relativeAge, isRendering, newSessionId,
   MAX_SAVED_SESSIONS, MAX_STORED_CHARS, TITLE_MAX, NAME_MAX, INTERRUPTED_NOTE, NEVER_STARTED_NOTE,
-  bindPromptField, focusPrompt, hasPromptField, debouncedStorage,
+  bindPromptField, bindPromptOpener, focusPrompt, hasPromptField, debouncedStorage,
   useStudioStore, useComposerStore, useSettingsStore, useModelStore,
 } = m;
 
@@ -346,6 +346,9 @@ console.log("\n# ids");
 console.log("\n# focusPrompt");
 {
   const field = (value) => ({ isConnected: true, value, focusCalls: [], selection: null, focus(opts) { this.focusCalls.push(opts); }, setSelectionRange(a, b) { this.selection = [a, b]; } });
+  const atLoad = field("typed before");
+  bindPromptField(atLoad);
+  check("a field that mounts when nothing asked for focus is left alone (the page loads without grabbing the cursor)", atLoad.focusCalls.length === 0 && atLoad.selection === null && hasPromptField() === true);
   bindPromptField(null);
   check("no field: hasPromptField is false and focusPrompt says so", hasPromptField() === false && focusPrompt() === false);
   const late = field("hello");
@@ -359,6 +362,141 @@ console.log("\n# focusPrompt");
   bindPromptField(next);
   check("…and the next one gets the waiting request", next.focusCalls.length === 1 && same(next.selection, [0, 0]));
   bindPromptField(null);
+}
+
+// The prompt lives in the inspector, which may be folded away or a closed drawer: a field that is mounted but not
+// on screen cannot take focus. The request asks the panel to open (`bindPromptOpener`) and is tried again after
+// the panel is drawn (60 ms) and after its slide (450 ms).
+console.log("\n# focusPrompt: the panel may be folded away");
+{
+  const clock = fakeClock();
+  const screen = { shown: false };
+  globalThis.document = { activeElement: null };
+  const onScreen = () => globalThis.document.activeElement;
+  const field = (value) => ({
+    isConnected: true, value, focusCalls: 0, selection: null,
+    focus() { this.focusCalls += 1; if (screen.shown) globalThis.document.activeElement = this; },
+    setSelectionRange(a, b) { this.selection = [a, b]; },
+  });
+  let opened = 0;
+  bindPromptOpener(() => void (opened += 1));
+
+  const f = field("abc");
+  bindPromptField(f);
+  check("a field that cannot take focus: focusPrompt says no and asks the panel to open once", focusPrompt() === false && opened === 1 && f.focusCalls === 1 && onScreen() !== f, show([opened, f.focusCalls]));
+  clock.advance(59);
+  check("nothing is tried before 60 ms", f.focusCalls === 1);
+  clock.advance(1);
+  check("at 60 ms the panel is still folded: tried again, still waiting", f.focusCalls === 2 && onScreen() !== f && f.selection === null);
+  screen.shown = true;
+  clock.advance(389);
+  check("nothing is tried between 60 and 450 ms", f.focusCalls === 2 && onScreen() !== f);
+  clock.advance(1);
+  check("at 450 ms the field can take it: focused, caret at the end", f.focusCalls === 3 && onScreen() === f && same(f.selection, [3, 3]), show([f.focusCalls, f.selection]));
+  clock.advance(5000);
+  check("and nothing more is tried", f.focusCalls === 3);
+  check("with the field on screen focusPrompt serves at once and does not ask the panel again", focusPrompt() === true && opened === 1 && f.focusCalls === 4);
+
+  // served at the first retry: the second one has nothing left to do
+  screen.shown = false;
+  globalThis.document.activeElement = null;
+  const g = field("hello");
+  bindPromptField(g);
+  check("a second request asks the panel again", focusPrompt() === false && opened === 2 && g.focusCalls === 1);
+  screen.shown = true;
+  clock.advance(60);
+  check("served at 60 ms", onScreen() === g && g.focusCalls === 2 && same(g.selection, [5, 5]));
+  globalThis.document.activeElement = null;
+  clock.advance(450);
+  check("the 450 ms retry finds nothing waiting and leaves the cursor alone", g.focusCalls === 2 && onScreen() === null, show([g.focusCalls, onScreen() === null]));
+
+  // no opener: nothing is scheduled
+  screen.shown = false;
+  bindPromptOpener(null);
+  const h = field("x");
+  bindPromptField(h);
+  check("with no panel to open the request only waits", focusPrompt() === false && opened === 2 && h.focusCalls === 1);
+  clock.advance(5000);
+  check("…and nothing is tried again on a timer", h.focusCalls === 1);
+  screen.shown = true;
+  bindPromptField(null);
+  bindPromptField(h);
+  check("the request is served when the field is bound again and can take it", onScreen() === h && h.focusCalls === 2 && same(h.selection, [1, 1]));
+
+  // a field that mounts while the request waits but is not on screen yet does not end the wait
+  screen.shown = false;
+  globalThis.document.activeElement = null;
+  bindPromptField(null);
+  check("no field: the request waits", focusPrompt() === false);
+  const k = field("kk");
+  bindPromptField(k);
+  check("a field that mounts off screen is tried once and the request keeps waiting", k.focusCalls === 1 && onScreen() === null);
+  screen.shown = true;
+  bindPromptField(null);
+  bindPromptField(k);
+  check("…and is served when it is bound again on screen", onScreen() === k && k.focusCalls === 2 && same(k.selection, [2, 2]));
+  bindPromptField(null);
+  bindPromptField(k);
+  check("a served request is not served twice", k.focusCalls === 2);
+
+  // a field with no caret to place (the browser refuses) still takes focus
+  const t = field("tt");
+  t.setSelectionRange = () => { throw new Error("this input has no caret"); };
+  bindPromptField(t);
+  let caretError = null;
+  let served = null;
+  try { served = focusPrompt(); } catch (error) { caretError = error; }
+  check("a field that has no caret still takes focus", caretError === null && served === true && onScreen() === t, show([caretError && caretError.message, served]));
+
+  // the panel is closed again before a retry runs: the field is gone, or its node has left the page
+  bindPromptOpener(() => void (opened += 1));
+  screen.shown = false;
+  globalThis.document.activeElement = null;
+  const m = field("mm");
+  bindPromptField(m);
+  const openedBefore = opened;
+  check("a request while the panel is folded asks it to open", focusPrompt() === false && opened === openedBefore + 1 && m.focusCalls === 1);
+  bindPromptField(null);
+  let retryError = null;
+  try { clock.advance(500); } catch (error) { retryError = error; }
+  check("a retry that finds no field does nothing", retryError === null && m.focusCalls === 1, show(retryError && retryError.message));
+  screen.shown = true;
+  const clean = field("");
+  bindPromptField(clean);
+  check("…and the next field to mount is served", onScreen() === clean && clean.focusCalls === 1);
+
+  screen.shown = false;
+  globalThis.document.activeElement = null;
+  const n = field("nn");
+  bindPromptField(n);
+  check("another request while folded", focusPrompt() === false && n.focusCalls === 1);
+  n.isConnected = false;
+  screen.shown = true;
+  clock.advance(500);
+  check("a retry that finds the field's node gone from the page leaves it alone", n.focusCalls === 1 && onScreen() === null, show([n.focusCalls, onScreen() === null]));
+  const clean2 = field("");
+  bindPromptField(clean2);
+  check("…the request is still waiting for the next field", onScreen() === clean2 && clean2.focusCalls === 1);
+
+  // a second request that is served at once ends the first one that was still waiting for its retries
+  screen.shown = false;
+  globalThis.document.activeElement = null;
+  const p = field("pp");
+  bindPromptField(p);
+  check("a request while folded, retries pending", focusPrompt() === false && p.focusCalls === 1);
+  screen.shown = true;
+  check("a second request, once the panel is open, is served at once", focusPrompt() === true && p.focusCalls === 2 && onScreen() === p);
+  globalThis.document.activeElement = null;
+  clock.advance(500);
+  check("the pending retries then find nothing waiting", p.focusCalls === 2 && onScreen() === null, show([p.focusCalls, onScreen() === null]));
+  bindPromptField(null);
+  bindPromptField(p);
+  check("…and a field bound later is not focused", p.focusCalls === 2 && onScreen() === null);
+
+  bindPromptField(null);
+  bindPromptOpener(null);
+  clock.restore();
+  delete globalThis.document;
 }
 
 // -- 12. the studio store: "+ New" ------------------------------------------------------------------------------------------

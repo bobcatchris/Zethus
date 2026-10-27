@@ -1,6 +1,6 @@
-// Aspect and resolution math for the Composer (pure functions, no React).
+// Aspect and resolution math for the inspector (pure functions, no React).
 //
-// Still-image models take an explicit pixel shape. The Composer offers an
+// Still-image models take an explicit pixel shape. The inspector offers an
 // aspect chip row (with an "Auto" chip) and a quality tier (Auto / 1K / 1.5K /
 // 2K); this module turns the pair into the exact "WxH" the gateway receives.
 //

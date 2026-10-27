@@ -4,7 +4,7 @@
 // (GET /api/v1/outputs), previews them inline (video tiles seek via HTTP
 // Range on GET /api/v1/outputs/file/{name}), and offers the folder shortcut
 // (POST /api/v1/outputs/open) plus per-file download.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   CircleAlert,
   Download,
@@ -132,6 +132,28 @@ export function OutputGallery({ open, onClose }: OutputGalleryProps) {
     if (open) void load();
   }, [open, load]);
 
+  // A modal window: it takes the keyboard while open (Escape closes it) and hands focus back to whatever
+  // opened it. `onClose` is read through a ref so a parent that passes a new function every render does not
+  // restart this.
+  const panelRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    if (!open) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    panelRef.current?.focus({ preventScroll: true });
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      closeRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      if (opener !== null && opener.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, [open]);
+
   if (!open) return null;
 
   const filtered =
@@ -151,12 +173,19 @@ export function OutputGallery({ open, onClose }: OutputGalleryProps) {
       <div onClick={onClose} className="absolute inset-0 bg-black/50 backdrop-blur-[2px]" />
 
       {/* Panel */}
-      <div className="relative flex h-[76vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-border bg-card/95 shadow-2xl backdrop-blur-xl">
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="All media"
+        tabIndex={-1}
+        className="relative flex h-[76vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-border bg-card/95 shadow-2xl outline-none backdrop-blur-xl"
+      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
           <div className="flex items-center gap-2">
             <Images className="h-4 w-4 text-primary" />
-            <span className="text-sm font-semibold text-foreground">Output Gallery</span>
+            <span className="text-sm font-semibold text-foreground">All media</span>
             <span className="rounded border border-border bg-secondary px-1.5 py-0.5 font-mono text-[9px] text-muted-foreground">
               {filtered.length}/{entries.length}
             </span>

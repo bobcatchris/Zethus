@@ -59,7 +59,7 @@ export function kindOfModel(model: ModelInfo | null | undefined): ModelKind {
   return IMAGE_FOLDERS.has(model.family) ? "image" : "video";
 }
 
-/** Composer capability of a checkpoint; "none" means the control stays hidden. */
+/** Inspector capability of a checkpoint; "none" means the control stays hidden. */
 export function featureOfModel(
   model: ModelInfo | null | undefined,
   feature: ModelFeature

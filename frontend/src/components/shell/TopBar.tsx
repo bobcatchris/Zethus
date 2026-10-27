@@ -1,18 +1,17 @@
-// Compact 44px studio strip: the Zethus Studio mark on the left, the live
-// hardware status pill and a settings popover on the right (in the dev
-// server's LAN mode, a phone button between them shows the QR code that opens
-// the studio on a phone). The popover owns
-// the persisted generation defaults (steps, guidance, telemetry cache, the
-// negative prompt) and the color theme — everything the Composer dispatch
-// reads at generate time.
+// Compact 44px strip above the stage: the sidebar's toggle and the Zethus Studio mark while the sidebar is not
+// docked (the docked sidebar carries both), "+ New", the title of the project on the stage, and on the right the
+// phone button (in the dev server's LAN mode: it shows the QR code that opens the studio on a phone), the
+// settings popover and the inspector's toggle. The popover owns the persisted generation defaults (steps,
+// guidance, the inference cache) and the color theme: everything the inspector's dispatch reads at generate time.
 import { useEffect, useRef, useState } from "react";
-import { Aperture, Plus, Settings2 } from "lucide-react";
-import { HardwareStatusPill } from "@/components/hud/HardwareStatusPill";
+import { Aperture, PanelLeft, PanelRight, Plus, Settings2 } from "lucide-react";
 import { ThemeToggle } from "@/components/common/ThemeToggle";
 import { PhoneAccess } from "@/components/shell/PhoneAccess";
+import { sessionTitle } from "@/lib/sessions";
+import { useShellMode } from "@/lib/useShell";
 import { useSettingsStore } from "@/store/useSettingsStore";
+import { useShellStore } from "@/store/useShellStore";
 import { useStudioStore } from "@/store/useStudioStore";
-import { useZethusStore } from "@/store/useZethusStore";
 import { cn } from "@/lib/utils";
 
 function SliderRow({
@@ -57,26 +56,20 @@ function SliderRow({
 }
 
 export function TopBar() {
-  const telemetry = useZethusStore((s) => s.telemetry);
+  const mode = useShellMode();
+  const toggle = useShellStore((s) => s.toggle);
   const newSession = useStudioStore((s) => s.newSession);
+  const title = useStudioStore((s) => sessionTitle({ name: s.sessionName, items: s.items }));
 
   const steps = useSettingsStore((s) => s.steps);
   const cfgScale = useSettingsStore((s) => s.cfgScale);
   const teacacheEnabled = useSettingsStore((s) => s.teacacheEnabled);
-  const negativePrompt = useSettingsStore((s) => s.negativePrompt);
   const setSteps = useSettingsStore((s) => s.setSteps);
   const setCfgScale = useSettingsStore((s) => s.setCfgScale);
   const setTeacacheEnabled = useSettingsStore((s) => s.setTeacacheEnabled);
-  const setNegativePrompt = useSettingsStore((s) => s.setNegativePrompt);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsRef = useRef<HTMLDivElement>(null);
-
-  const isGenerating =
-    telemetry?.status === "loading" ||
-    telemetry?.status === "enhancing" ||
-    telemetry?.status === "denoising" ||
-    telemetry?.status === "decoding_vae";
 
   // Close the settings popover when clicking anywhere outside it.
   useEffect(() => {
@@ -96,44 +89,49 @@ export function TopBar() {
     };
   }, [settingsOpen]);
 
+  const sidebarDocked = mode.sidebar === "docked";
+
   return (
-    <header className="relative z-20 flex h-11 shrink-0 select-none items-center justify-between gap-3 border-b border-border/60 bg-background/70 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] backdrop-blur-md">
-      {/* Left: Zethus Studio mark, and "+ New" (the shots on the stage are saved; a clean session starts) */}
-      <div className="flex min-w-0 items-center gap-2">
-        <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/15 text-primary">
-          <Aperture className="size-3.5" />
-        </span>
-        <span className="text-sm font-bold tracking-[0.18em] text-foreground">
-          ZETHUS
-          <span className="ml-1.5 font-normal tracking-normal text-muted-foreground max-[380px]:hidden">
-            Studio
-          </span>
-        </span>
+    <header className="topbar">
+      {/* Left: the sidebar's toggle and the mark while the sidebar is not docked, "+ New", the project's title */}
+      <div className="top-left">
+        {!sidebarDocked && (
+          <>
+            <button
+              type="button"
+              className="icon-btn sm"
+              onClick={() => toggle("sidebar")}
+              aria-pressed={mode.sidebar !== "hidden"}
+              title="Projects and All Media (Ctrl+B)"
+              aria-label="Projects and All Media"
+            >
+              <PanelLeft className="size-4" />
+            </button>
+            <span className="brand-mark" aria-hidden="true">
+              <Aperture className="size-3.5" />
+            </span>
+            <span className="brand-name max-[480px]:hidden">
+              ZETHUS<span className="brand-sub max-[640px]:hidden"> Studio</span>
+            </span>
+          </>
+        )}
         <button
           type="button"
           onClick={newSession}
-          title="New project - save the shots on the stage and start a clean session"
+          title="New project - save the shots on the stage and start a clean canvas"
           aria-label="New project"
-          className="tool ml-1"
+          className="tool"
         >
           <Plus className="size-3.5" />
           <span className="max-[480px]:hidden">New</span>
         </button>
+        <span className="top-title" title={title}>
+          {title}
+        </span>
       </div>
 
-      {/* Right: live hardware pill + settings */}
-      <div className="flex items-center gap-2">
-        <HardwareStatusPill
-          isGenerating={isGenerating}
-          phase={telemetry?.status}
-          currentStep={telemetry?.step ?? 0}
-          totalSteps={telemetry?.total_steps ?? 0}
-          stepTime={telemetry?.step_time_s ?? 0}
-          dedicatedVramMb={telemetry?.vram_dedicated_mb ?? 0}
-          sharedVramMb={telemetry?.vram_shared_mb ?? 0}
-          tflops={telemetry?.tflops_sustained ?? 0}
-        />
-
+      {/* Right: phone link, settings, the inspector's toggle */}
+      <div className="top-right">
         <PhoneAccess />
 
         <div ref={settingsRef} className="relative">
@@ -143,12 +141,7 @@ export function TopBar() {
             aria-expanded={settingsOpen}
             aria-haspopup="dialog"
             title="Studio Settings"
-            className={cn(
-              "flex size-8 cursor-pointer items-center justify-center rounded-full transition-colors [@media(pointer:coarse)]:size-10",
-              settingsOpen
-                ? "bg-secondary text-foreground"
-                : "text-muted-foreground hover:bg-secondary/80 hover:text-foreground"
-            )}
+            className={cn("icon-btn sm", settingsOpen && "open")}
           >
             <Settings2 className="size-4" />
           </button>
@@ -157,7 +150,7 @@ export function TopBar() {
             <div
               role="dialog"
               aria-label="Studio settings"
-              className="absolute right-0 top-full z-50 mt-2 w-80 max-w-[calc(100vw-1.5rem)] space-y-4 rounded-2xl border border-border bg-studio-900/95 p-4 shadow-2xl backdrop-blur-xl"
+              className="popover right-0 top-full mt-2 w-80 max-w-[calc(100vw-1.5rem)] space-y-4 p-4"
             >
               <div className="flex items-center justify-between border-b border-border pb-3">
                 <span className="text-xs font-semibold text-foreground">
@@ -219,23 +212,20 @@ export function TopBar() {
                   />
                 </span>
               </button>
-
-              <div className="space-y-1.5">
-                <span className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground">
-                  Negative Prompt
-                </span>
-                <textarea
-                  value={negativePrompt}
-                  onChange={(e) => setNegativePrompt(e.target.value)}
-                  placeholder="Styles and artifacts to avoid..."
-                  rows={2}
-                  aria-label="Negative prompt"
-                  className="w-full resize-none rounded-lg border border-border bg-secondary/40 px-2.5 py-1.5 text-xs leading-snug text-foreground outline-none transition-colors placeholder:text-muted-foreground/60 focus:border-primary/50"
-                />
-              </div>
             </div>
           )}
         </div>
+
+        <button
+          type="button"
+          onClick={() => toggle("inspector")}
+          aria-pressed={mode.inspector !== "hidden"}
+          title="Inspector: prompt, model and format"
+          aria-label="Inspector"
+          className={cn("icon-btn sm", mode.inspector !== "hidden" && "open")}
+        >
+          <PanelRight className="size-4" />
+        </button>
       </div>
     </header>
   );

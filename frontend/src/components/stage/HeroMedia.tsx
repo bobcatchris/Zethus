@@ -28,6 +28,8 @@ interface HeroMediaProps {
   /** Called once the reveal has played out, so the preview underneath can be released. */
   onRevealed: () => void;
   videoRef: RefObject<HTMLVideoElement | null>;
+  /** A still reports its own pixel size once it is loaded (the zoom's one-to-one needs it). */
+  onMeasured?: (size: { width: number; height: number }) => void;
 }
 
 function prefersReducedMotion(): boolean {
@@ -39,13 +41,15 @@ function prefersReducedMotion(): boolean {
 }
 
 /** The finished still or clip on the stage, with the hatch reveal for a fresh result. */
-export function HeroMedia({ item, reveal, onRevealed, videoRef }: HeroMediaProps) {
+export function HeroMedia({ item, reveal, onRevealed, videoRef, onMeasured }: HeroMediaProps) {
   const [phase, setPhase] = useState<Phase>(reveal ? "wait" : "shown");
   // Mirrors `phase` so the handlers below (fired by the browser, possibly twice) act on the latest value.
   const phaseRef = useRef<Phase>(phase);
   const imgRef = useRef<HTMLImageElement>(null);
   const revealedRef = useRef(onRevealed);
   revealedRef.current = onRevealed;
+  const measuredRef = useRef(onMeasured);
+  measuredRef.current = onMeasured;
 
   const go = (next: Phase) => {
     phaseRef.current = next;
@@ -71,6 +75,9 @@ export function HeroMedia({ item, reveal, onRevealed, videoRef }: HeroMediaProps
   // A cached still never fires `load` after mount: check it up front.
   useLayoutEffect(() => {
     const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) {
+      measuredRef.current?.({ width: img.naturalWidth, height: img.naturalHeight });
+    }
     if (phaseRef.current === "wait" && img && img.complete && img.naturalWidth > 0) {
       void img.decode().catch(() => undefined).then(ready);
     }
@@ -126,7 +133,9 @@ export function HeroMedia({ item, reveal, onRevealed, videoRef }: HeroMediaProps
       draggable={false}
       className={className}
       onLoad={(event) => {
-        void event.currentTarget.decode().catch(() => undefined).then(ready);
+        const img = event.currentTarget;
+        measuredRef.current?.({ width: img.naturalWidth, height: img.naturalHeight });
+        void img.decode().catch(() => undefined).then(ready);
       }}
       onError={finish}
       onAnimationEnd={onAnimationEnd}

@@ -63,7 +63,7 @@ export interface ModelInfo {
    * no pipeline yet). Absent on older gateways, which list checkpoints only.
    */
   role?: ModelRole;
-  /** Composer capabilities: "ready" runs now, "pending" is supported but not wired, "none" hides the control. */
+  /** Inspector capabilities: "ready" runs now, "pending" is supported but not wired, "none" hides the control. */
   features?: Partial<Record<ModelFeature, FeatureState>>;
   /** Frame grid and rate of a video checkpoint the engine can run (null for stills and unknown files). */
   clip?: ClipSpec | null;
@@ -85,7 +85,7 @@ export interface ClipSpec {
 export type ModelRole = "checkpoint" | "raw";
 
 /**
- * Optional features a checkpoint can carry: Prompt+ and RGBA are Composer chips; `inpaint` is whether the mask
+ * Optional features a checkpoint can carry: Prompt+ and RGBA are inspector chips; `inpaint` is whether the mask
  * editor's Apply can repaint the painted area on it (the Studio asks before it offers the action).
  */
 export type ModelFeature = "prompt_enhancer" | "rgba" | "inpaint";

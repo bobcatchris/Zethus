@@ -8,7 +8,7 @@ if (import.meta.hot) {
 }
 
 /**
- * Studio generation defaults shared by the Composer dispatch and the TopBar
+ * Studio generation defaults shared by the inspector's dispatch and the TopBar
  * settings popover. Persisted so the workspace reopens exactly as left.
  */
 export const DEFAULT_NEGATIVE_PROMPT = "blurry, low quality, artifacts, watermark";

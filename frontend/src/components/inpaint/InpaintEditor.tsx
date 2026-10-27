@@ -243,8 +243,8 @@ function MaskEditorPanel({
   const [notice, setNotice] = useState<string | null>(null);
   const [prompt, setPrompt] = useState("");
 
-  // The checkpoint that redraws the area: the one picked here, else the one selected in the Composer when it
-  // can, else the one that made this shot. Picking here leaves the Composer's selection alone (an active
+  // The checkpoint that redraws the area: the one picked here, else the one selected in the inspector when it
+  // can, else the one that made this shot. Picking here leaves the inspector's selection alone (an active
   // still keeps it on a video model for Animate). The dev simulator has no catalogue to ask.
   const models = useModelStore((s) => s.models);
   const selectedModelId = useModelStore((s) => s.selectedModelId);

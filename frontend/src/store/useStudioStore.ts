@@ -28,7 +28,7 @@ if (import.meta.hot) {
  * generation (text-to-video, animate-from-still, masked inpaint) appends one
  * item, and branching from an item records its parent. The active item is the
  * single selection source of truth — the Stage shows it large, the Timeline
- * highlights it, and the Composer morphs its primary action around it.
+ * highlights it, and the inspector morphs its primary action around it.
  *
  * Sessions: the shots on the stage belong to one session (`sessionId`). "+ New"
  * (`newSession`) saves them when there are any and starts a clean session; the

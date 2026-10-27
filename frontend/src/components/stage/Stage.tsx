@@ -3,6 +3,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type CSSProperties,
   type DragEvent as ReactDragEvent,
 } from "react";
 import {
@@ -12,6 +13,10 @@ import {
   ClipboardPaste,
   Download,
   ImagePlus,
+  Maximize2,
+  Minus,
+  PenLine,
+  Plus,
   RefreshCw,
 } from "lucide-react";
 import { requestInpaintEditor } from "@/components/inpaint/InpaintEditor";
@@ -28,11 +33,15 @@ import {
 } from "@/lib/gateway";
 import { counterLabel, type DevelopSample } from "@/lib/develop";
 import { noticeLabel } from "@/lib/jobFeatures";
+import { focusPrompt } from "@/lib/promptFocus";
 import { longestEdge, upscaleLabel } from "@/lib/upscaleChoice";
 import { useDevelopProgress } from "@/lib/useDevelopProgress";
 import { useFit } from "@/lib/useFit";
+import { useShellMode } from "@/lib/useShell";
+import { useStageView } from "@/lib/useStageView";
 import { useComposerStore } from "@/store/useComposerStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
+import { useShellStore } from "@/store/useShellStore";
 import {
   randomSeed,
   useStudioStore,
@@ -134,7 +143,15 @@ export function Stage({ className }: { className?: string }) {
   // The frame geometry of the active media: the image-box hugs it exactly. One box carries the
   // live preview, the reveal and the finished result, so nothing jumps when a render lands.
   const media = activeItem ? shapeOfItem(activeItem) : null;
-  const { ref: fitRef, box } = useFit(media ? media.width / media.height : 1);
+  const { ref: fitRef, box, viewport, el: frameEl } = useFit(media ? media.width / media.height : 1);
+  const shell = useShellMode();
+
+  // The still's own pixel size, once it has loaded: zoom reads "100%" when one picture pixel is one screen pixel.
+  const [measured, setMeasured] = useState<{ id: string; width: number; height: number } | null>(null);
+  const natural =
+    measured !== null && measured.id === activeItem?.id
+      ? { width: measured.width, height: measured.height }
+      : null;
 
   // A result that has just finished rendering hatches open over the last preview. Worked out while
   // rendering (not in an effect) so the first frame of the finished item already carries the
@@ -168,9 +185,9 @@ export function Stage({ className }: { className?: string }) {
     []
   );
 
-  /** Animate to Video: load the still into the composer's conditioning
+  /** Animate to Video: load the still into the inspector's conditioning
    *  slot — the camera pills appear there and the primary CTA morphs to
-   *  "Animate to Video"; dispatch happens on the composer's terms. */
+   *  "Animate to Video"; dispatch happens on the inspector's terms. */
   const setConditioning = useComposerStore((s) => s.setConditioning);
   const handleAnimate = useCallback(
     (item: StudioItem) => {
@@ -180,6 +197,8 @@ export function Stage({ className }: { className?: string }) {
         prompt: item.prompt,
         aspectRatio: item.aspectRatio,
       });
+      // the camera pills and the Animate button are in the inspector: show it
+      useShellStore.getState().open("inspector");
     },
     [setConditioning]
   );
@@ -405,6 +424,16 @@ export function Stage({ className }: { className?: string }) {
 
   const hasMedia = !!activeItem?.url;
   const canAnimate = activeItem?.type === "image" && hasMedia;
+  // A finished still can be zoomed and panned; a clip keeps its native controls at the fitted size.
+  const zoomable = activeItem?.type === "image" && hasMedia && !generating;
+  const stageView = useStageView({
+    el: frameEl,
+    viewport: { width: viewport.width, height: viewport.height },
+    box: { width: box.w, height: box.h },
+    natural,
+    resetKey: activeId,
+    enabled: zoomable,
+  });
   // A result already at the upscaler's largest size cannot grow (an import's real size is unknown, so it is let through).
   const atUpscaleLimit =
     !!activeItem && !!media && Math.max(media.width, media.height) >= FAST_UPSCALE_EDGE[activeItem.type];
@@ -438,6 +467,9 @@ export function Stage({ className }: { className?: string }) {
   const notice = activeItem
     ? noticeLabel(!!activeItem.promptEnhancer, activeItem.promptUsed, activeItem.notes)
     : null;
+  const zoomedBox: CSSProperties | undefined = stageView.transform
+    ? { position: "absolute", left: 0, top: 0, transformOrigin: "0 0", transform: stageView.transform }
+    : undefined;
 
   return (
     <section
@@ -449,12 +481,24 @@ export function Stage({ className }: { className?: string }) {
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
       onDrop={onDrop}
+      onKeyDown={(event) => void stageView.onKey(event)}
     >
       {!activeItem ? (
         <div className="empty">
           <h1>What should we make?</h1>
-          <p>Describe a new image or video below, or bring an asset in to animate it.</p>
-          <AddPhotoButton variant="stage" />
+          <p>
+            Describe a new image or video in the inspector, or bring an asset in to animate it.
+          </p>
+          <div className="empty-actions">
+            {/* where the inspector is folded away or a drawer, this opens it with the cursor in the prompt */}
+            {shell.inspector !== "docked" && (
+              <button type="button" className="add-photo" onClick={() => focusPrompt()}>
+                <PenLine size={16} aria-hidden="true" />
+                Write a prompt
+              </button>
+            )}
+            <AddPhotoButton variant="stage" />
+          </div>
           <div className="hint">
             <span>
               <ImagePlus size={14} /> Drop images here
@@ -465,10 +509,24 @@ export function Stage({ className }: { className?: string }) {
           </div>
         </div>
       ) : generating || (activeItem.status !== "error" && activeItem.url) ? (
-        <div className="stage-frame" ref={fitRef}>
+        <div
+          className={cn(
+            "stage-frame",
+            zoomable && "zoomable",
+            stageView.zoomed && "zoomed",
+            stageView.panning && "panning"
+          )}
+          ref={fitRef}
+          {...(zoomable ? stageView.handlers : {})}
+        >
           <div
             className="image-box"
-            style={{ width: box.w || undefined, height: box.h || undefined }}
+            style={{
+              width: box.w || undefined,
+              height: box.h || undefined,
+              // zoomed in, the box is placed by the view; fitted, the frame's own centring places it
+              ...zoomedBox,
+            }}
           >
             {(generating || revealing) && (
               <LatentHero
@@ -485,9 +543,53 @@ export function Stage({ className }: { className?: string }) {
                 reveal={revealing}
                 onRevealed={onRevealed}
                 videoRef={heroVideoRef}
+                onMeasured={(size) => setMeasured({ id: activeItem.id, ...size })}
               />
             )}
           </div>
+
+          {/* Zoom controls: out, the zoom as a percentage of the picture's own pixels (a click goes between
+              fit and one to one), in, fit. A touch screen pinches instead and keeps only the readout and fit. */}
+          {zoomable && (
+            <div className="stage-zoom" data-stage-ui role="group" aria-label="Zoom">
+              <button
+                type="button"
+                className="zbtn"
+                onClick={stageView.zoomOut}
+                aria-label="Zoom out"
+                title="Zoom out (-)"
+              >
+                <Minus className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                className="zread"
+                onClick={stageView.toggleActual}
+                title="Switch between fit and one to one (1)"
+              >
+                {stageView.percent === null ? (stageView.zoomed ? "Zoomed" : "Fit") : `${stageView.percent}%`}
+              </button>
+              <button
+                type="button"
+                className="zbtn"
+                onClick={stageView.zoomIn}
+                aria-label="Zoom in"
+                title="Zoom in (+)"
+              >
+                <Plus className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                className="zfit"
+                onClick={stageView.fit}
+                disabled={!stageView.zoomed}
+                aria-label="Fit to the stage"
+                title="Fit to the stage (0)"
+              >
+                <Maximize2 className="size-3.5" />
+              </button>
+            </div>
+          )}
         </div>
       ) : activeItem.status === "error" ? (
         <div className="stage-frame">
@@ -576,7 +678,7 @@ export function Stage({ className }: { className?: string }) {
               disabled={!canAnimate}
               title={
                 canAnimate
-                  ? "Load this still into the composer to animate it"
+                  ? "Load this still into the inspector to animate it"
                   : "Select a completed still to animate it"
               }
               className="act"

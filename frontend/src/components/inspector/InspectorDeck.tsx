@@ -1,0 +1,777 @@
+// Right inspector deck: everything that decides the next run, in one scrolling column (340 px, docked on a
+// window of 900 px or more, a drawer below that, a bottom sheet on a phone).
+//
+// Prompt and negative prompt (Enter fires, Shift+Enter breaks the line), a photo to animate or repaint, the model
+// with its precision badges (BF16, FP8, INT8, NVFP4-HQ), the format (aspect ratio, and for stills the quality tier,
+// Prompt+ and RGBA), the clip length on the checkpoint's own frame grid, the camera motion while a still is
+// conditioned, and the Generate button at the foot.
+//
+// The selected checkpoint decides the mode:
+// - Video checkpoint -> the five gfx1100 token-shape aspect chips and the length chips; a conditioning still shows
+//   at the top, camera motion steers the move, and the button dispatches Animate to Video or Generate.
+// - Image checkpoint -> Auto plus eight aspect chips, the Auto / 1K / 1.5K / 2K quality tiers, Prompt+ and RGBA,
+//   and a live "W x H" readout; the button mints a still whose explicit pixel shape is what the gateway receives.
+// The Stage's Animate action (or selecting a completed still while in video mode) loads the conditioning slot;
+// Animate always runs on a video model. Generation mints a pending item in the session store and dispatches it
+// to the gateway; live telemetry and terminal job outcomes update the item from the shell, so the deck never
+// babysits a running job. The deck stays mounted while it is folded away, so those rules keep running.
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { ComponentType } from "react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  ChevronDown,
+  PanelRightClose,
+  RotateCcw,
+  SlidersHorizontal,
+  Sparkles,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import { ModelSelector } from "@/components/models/ModelSelector";
+import { AddPhotoButton } from "@/components/stage/AddPhotoButton";
+import { clipOptions, describeGrid, formatSeconds, snapFrames } from "@/lib/clipLength";
+import { dispatchGenerate } from "@/lib/gateway";
+import {
+  AUTO_ASPECT,
+  IMAGE_ASPECTS,
+  RESOLUTION_TIERS,
+  formatShape,
+  resolveImageShape,
+} from "@/lib/imageShape";
+import { precisionBadges } from "@/lib/precision";
+import { bindPromptField, bindPromptOpener } from "@/lib/promptFocus";
+import { canDock, type PanelState } from "@/lib/shellLayout";
+import {
+  familyLabelOf,
+  featureOfModel,
+  isRunnable,
+  kindOfModel,
+  useModelStore,
+} from "@/store/useModelStore";
+import { useComposerStore } from "@/store/useComposerStore";
+import { useSettingsStore } from "@/store/useSettingsStore";
+import { useShellStore } from "@/store/useShellStore";
+import {
+  newStudioItemId,
+  randomSeed,
+  useStudioStore,
+  type StudioItem,
+} from "@/store/useStudioStore";
+import { ASPECT_RATIO_PRESETS } from "@/types/canvas";
+import type { CameraMotion } from "@/types/canvas";
+import { cn } from "@/lib/utils";
+
+interface MotionPillDef {
+  id: CameraMotion;
+  label: string;
+  icon: ComponentType<{ className?: string }>;
+}
+
+const MOTION_PILLS: MotionPillDef[] = [
+  { id: "zoom_in", label: "Push In", icon: ZoomIn },
+  { id: "zoom_out", label: "Pull Out", icon: ZoomOut },
+  { id: "pan_left", label: "Pan Left", icon: ArrowLeft },
+  { id: "pan_right", label: "Pan Right", icon: ArrowRight },
+  { id: "orbit_left", label: "Orbit", icon: RotateCcw },
+];
+
+/** Prompt well growth bounds (px): it grows with what is written, between the two. */
+const PROMPT_MIN_HEIGHT_PX = 96;
+const PROMPT_MAX_HEIGHT_PX = 280;
+
+/** Longest side of the chip's proportional wireframe, in px. */
+const CHIP_WIREFRAME_PX = 12;
+
+interface AspectChipProps {
+  label: string;
+  /** Proportions only (pixels or ratio parts): drives the wireframe. */
+  width: number;
+  height: number;
+  title: string;
+  active: boolean;
+  onSelect: () => void;
+}
+
+function AspectChip({ label, width, height, title, active, onSelect }: AspectChipProps) {
+  const scale = CHIP_WIREFRAME_PX / Math.max(width, height);
+  const boxW = Math.max(5, Math.round(width * scale));
+  const boxH = Math.max(5, Math.round(height * scale));
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      title={title}
+      onClick={onSelect}
+      className={cn("tool", active && "on")}
+    >
+      <span
+        aria-hidden="true"
+        className={cn("rounded-[2px] border border-current", active ? "opacity-100" : "opacity-60")}
+        style={{ width: boxW, height: boxH }}
+      />
+      {label}
+    </button>
+  );
+}
+
+/** Tooltip of the Auto aspect chip: what the prompt can steer. */
+const AUTO_ASPECT_TITLE =
+  "Auto - the prompt picks the shape: logo or icon = square, skyline or landscape = wide, " +
+  "headshot or portrait = tall, panorama = scope. An explicit ratio such as 16:9 in the prompt wins.";
+
+export function InspectorDeck({
+  state,
+  dockable,
+  phone,
+}: {
+  state: PanelState;
+  dockable: boolean;
+  phone: boolean;
+}) {
+  // --- Session context ---
+  const items = useStudioStore((s) => s.items);
+  const activeItemId = useStudioStore((s) => s.activeItemId);
+  const activeItem = useStudioStore((s) =>
+    s.items.find((i) => i.id === s.activeItemId) ?? null
+  );
+  const addItem = useStudioStore((s) => s.addItem);
+
+  // --- Conditioning slot (Animate to Video) ---
+  const conditioning = useComposerStore((s) => s.conditioning);
+  const setConditioning = useComposerStore((s) => s.setConditioning);
+
+  // --- Choices (persisted by the composer store) ---
+  const aspect = useComposerStore((s) => s.aspect);
+  const setAspect = useComposerStore((s) => s.setAspect);
+  const tier = useComposerStore((s) => s.tier);
+  const setTier = useComposerStore((s) => s.setTier);
+  const clipFrames = useComposerStore((s) => s.clipFrames);
+  const setClipFrames = useComposerStore((s) => s.setClipFrames);
+  const promptPlus = useComposerStore((s) => s.promptPlus);
+  const setPromptPlus = useComposerStore((s) => s.setPromptPlus);
+  const rgba = useComposerStore((s) => s.rgba);
+  const setRgba = useComposerStore((s) => s.setRgba);
+
+  // --- Generation defaults ---
+  const steps = useSettingsStore((s) => s.steps);
+  const negativePrompt = useSettingsStore((s) => s.negativePrompt);
+  const setNegativePrompt = useSettingsStore((s) => s.setNegativePrompt);
+
+  // --- Model card + catalogue (reads the shared model store) ---
+  const models = useModelStore((s) => s.models);
+  const selectedModelId = useModelStore((s) => s.selectedModelId);
+  const selectModel = useModelStore((s) => s.selectModel);
+  const selectVideoModel = useModelStore((s) => s.selectVideoModel);
+  const [modelListOpen, setModelListOpen] = useState(false);
+
+  const closePanel = useShellStore((s) => s.close);
+
+  // --- Prompt well ---
+  // The prompt text lives in the composer store, so a new session can clear it and put the cursor back in.
+  const prompt = useComposerStore((s) => s.prompt);
+  const setPrompt = useComposerStore((s) => s.setPrompt);
+  const promptRef = useRef<HTMLTextAreaElement | null>(null);
+  const setPromptRef = useCallback((el: HTMLTextAreaElement | null) => {
+    promptRef.current = el;
+    bindPromptField(el);
+  }, []);
+  const [cameraMotion, setCameraMotion] = useState<CameraMotion>("zoom_in");
+
+  // A request for the cursor while the inspector is folded away (a new project, a click on Write a prompt)
+  // opens it first.
+  useEffect(() => {
+    bindPromptOpener(() => useShellStore.getState().open("inspector"));
+    return () => bindPromptOpener(null);
+  }, []);
+
+  // The well grows with what is written, and shrinks back when the text is cleared from outside.
+  useLayoutEffect(() => {
+    const el = promptRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(Math.max(el.scrollHeight, PROMPT_MIN_HEIGHT_PX), PROMPT_MAX_HEIGHT_PX)}px`;
+  }, [prompt]);
+
+  // --- Mode: the selected checkpoint decides still-image vs video ---
+  const selectedModel = models.find((m) => m.model_id === selectedModelId) ?? null;
+  const mode = kindOfModel(selectedModel);
+  const runnable = isRunnable(selectedModel);
+  const promptPlusState = featureOfModel(selectedModel, "prompt_enhancer");
+  const rgbaState = featureOfModel(selectedModel, "rgba");
+
+  const stageEmpty = items.length === 0;
+  const animating = conditioning !== null;
+  const canAnimate = !!conditioning?.url;
+  const imageMode = mode === "image" && !animating;
+
+  // Frame grid of the checkpoint a clip would render on; stills and files the
+  // engine does not know carry none, which hides the length chips.
+  const clip = selectedModel?.clip ?? null;
+
+  // The aspect the active mode can show: the stored choice may belong to the
+  // other mode (Auto and the 3:x shapes only exist for stills).
+  const videoAspect = ASPECT_RATIO_PRESETS.some((p) => p.label === aspect) ? aspect : "16:9";
+  const imageAspect =
+    aspect === AUTO_ASPECT || IMAGE_ASPECTS.some((a) => a.label === aspect)
+      ? aspect
+      : AUTO_ASPECT;
+  const shape = imageMode ? resolveImageShape(imageAspect, tier, prompt) : null;
+  const videoPreset = ASPECT_RATIO_PRESETS.find((p) => p.label === videoAspect) ?? null;
+
+  // Selecting a completed still loads it into the conditioning slot, so the
+  // animate workflow is one click ready. A manual clear is respected only
+  // while that same still stays active — moving the selection (or "+ New")
+  // forgets it, so re-selecting the still primes the slot again. Image mode
+  // never auto-primes: the user is making stills, so Animate stays explicit
+  // (the Stage action) instead of hijacking the next Enter.
+  const lastClearedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (lastClearedRef.current !== activeItemId) lastClearedRef.current = null;
+  }, [activeItemId]);
+
+  useEffect(() => {
+    if (conditioning !== null || mode === "image") return;
+    const still =
+      activeItem?.type === "image" && activeItem.url ? activeItem : null;
+    if (!still || lastClearedRef.current === still.id) return;
+    setConditioning({
+      itemId: still.id,
+      url: still.url,
+      prompt: still.prompt,
+      aspectRatio: still.aspectRatio,
+    });
+  }, [activeItem, conditioning, mode, setConditioning]);
+
+  // Animate to Video runs on a video checkpoint: when the slot is primed
+  // while an image model is picked, hop to the preferred video model so the
+  // card and controls show what will actually run.
+  useEffect(() => {
+    if (conditioning !== null && mode === "image") selectVideoModel();
+  }, [conditioning, mode, selectVideoModel]);
+
+  // "+ New" resets the stage to its empty state; the deck returns to
+  // plain Generate mode with it.
+  useEffect(() => {
+    if (activeItemId === null && conditioning !== null) {
+      lastClearedRef.current = conditioning.itemId;
+      setConditioning(null);
+    }
+  }, [activeItemId, conditioning, setConditioning]);
+
+  // A photo comes in labelled "1:1" and is re-labelled with its own shape once
+  // its bitmap has decoded, a moment after the slot was primed. The docked
+  // still follows its source, so Animate runs at the photo's shape rather than
+  // the placeholder square.
+  const sourceAspect = conditioning
+    ? items.find((i) => i.id === conditioning.itemId)?.aspectRatio
+    : undefined;
+  useEffect(() => {
+    if (conditioning && sourceAspect && sourceAspect !== conditioning.aspectRatio) {
+      setConditioning({ ...conditioning, aspectRatio: sourceAspect });
+    }
+  }, [conditioning, sourceAspect, setConditioning]);
+
+  // Picking a checkpoint folds the list back into the card.
+  const pickedModelRef = useRef(selectedModelId);
+  useEffect(() => {
+    if (modelListOpen && pickedModelRef.current !== selectedModelId) {
+      setModelListOpen(false);
+    }
+    pickedModelRef.current = selectedModelId;
+  }, [selectedModelId, modelListOpen]);
+
+  /** Dispatch a freshly minted item and flag it errored on refusal. */
+  const dispatchItem = (itemId: string, call: Parameters<typeof dispatchGenerate>[0]) => {
+    void dispatchGenerate({ ...call, itemId }).then((ok) => {
+      if (!ok) useStudioStore.getState().updateItem(itemId, { status: "error" });
+    });
+  };
+
+  /**
+   * Generate: mint a generating item (a still for image checkpoints, a clip
+   * for video ones), then dispatch it. Stills carry their explicit pixel
+   * shape both on the item and on the wire. Returns whether a run started.
+   */
+  const handleGenerate = (): boolean => {
+    const text = prompt.trim();
+    if (!text || !runnable) return false;
+    const base = {
+      id: newStudioItemId(),
+      url: "",
+      thumbnailUrl: "",
+      prompt: text,
+      negativePrompt,
+      seed: randomSeed(),
+      status: "generating" as const,
+      step: 0,
+      totalSteps: steps,
+      ...(selectedModelId ? { modelId: selectedModelId } : {}),
+    };
+    if (imageMode) {
+      const resolved = resolveImageShape(imageAspect, tier, text);
+      // an option only travels when the checkpoint can run it right now
+      const options = {
+        ...(promptPlus && promptPlusState === "ready" ? { promptEnhancer: true } : {}),
+        ...(rgba && rgbaState === "ready" ? { rgba: true } : {}),
+      };
+      const item: StudioItem = {
+        ...base,
+        type: "image",
+        aspectRatio: resolved.aspectLabel,
+        width: resolved.width,
+        height: resolved.height,
+        ...options,
+      };
+      addItem(item);
+      dispatchItem(item.id, {
+        prompt: text,
+        resolution: `${resolved.width}x${resolved.height}`,
+        seed: item.seed,
+        ...options,
+      });
+      return true;
+    }
+    // the length travels already rounded onto the checkpoint's grid, as the chips show it
+    const frames = clip ? snapFrames(clip, clipFrames) : undefined;
+    const item: StudioItem = {
+      ...base,
+      type: "video",
+      aspectRatio: videoAspect,
+      ...(frames ? { frames } : {}),
+    };
+    addItem(item);
+    dispatchItem(item.id, {
+      prompt: text,
+      aspectRatio: videoAspect,
+      seed: item.seed,
+      ...(frames ? { frames } : {}),
+    });
+    return true;
+  };
+
+  /** Animate to Video: branch the conditioned still into a video run. Returns whether a run started. */
+  const handleAnimate = (): boolean => {
+    if (!conditioning?.url) return false;
+    const text = prompt.trim() || conditioning.prompt;
+    const modelId = selectVideoModel();
+    // the clip runs on the video checkpoint just chosen, which has its own frame grid
+    const runClip = (models.find((m) => m.model_id === modelId) ?? selectedModel)?.clip ?? null;
+    const frames = runClip ? snapFrames(runClip, clipFrames) : undefined;
+    const item: StudioItem = {
+      id: newStudioItemId(),
+      type: "video",
+      url: "",
+      thumbnailUrl: conditioning.url,
+      prompt: text,
+      negativePrompt,
+      seed: randomSeed(),
+      aspectRatio: conditioning.aspectRatio,
+      cameraMotion,
+      parentId: conditioning.itemId,
+      status: "generating",
+      step: 0,
+      totalSteps: steps,
+      ...(modelId ? { modelId } : {}),
+      ...(frames ? { frames } : {}),
+    };
+    addItem(item);
+    setConditioning(null);
+    dispatchItem(item.id, {
+      prompt: text,
+      aspectRatio: item.aspectRatio,
+      seed: item.seed,
+      imageStartUrl: conditioning.url,
+      ...(modelId ? { modelId } : {}),
+      ...(frames ? { frames } : {}),
+    });
+    return true;
+  };
+
+  const runPrimary = () => {
+    const started = animating ? handleAnimate() : handleGenerate();
+    // a drawer or a sheet gets out of the way of the render it started
+    const shell = useShellStore.getState();
+    if (started && !canDock("inspector", shell.width)) shell.close("inspector");
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // Enter fires, Shift+Enter breaks the line (plain Ctrl/Meta+Enter fires too).
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      runPrimary();
+    }
+  };
+
+  const familyName = selectedModel ? familyLabelOf(selectedModel) : null;
+  const badges = precisionBadges(models, selectedModel);
+
+  const sendDisabled = animating ? !canAnimate : !prompt.trim() || !runnable;
+  const sendTitle = animating
+    ? "Animate this still into a video (Enter)"
+    : !runnable
+      ? "This checkpoint has no runnable pipeline yet"
+      : imageMode
+        ? "Generate image (Enter)"
+        : "Generate (Enter)";
+  const sendLabel = animating ? "Animate to Video" : imageMode ? "Generate image" : "Generate";
+
+  // What will run (or why nothing can), above the button.
+  const hint = !runnable
+    ? "No pipeline for this checkpoint yet"
+    : !stageEmpty
+      ? `${items.length} in this project`
+      : null;
+
+  // The shape the format section reads out: the still's exact size, or the video preset's token shape.
+  const shapeReadout = shape
+    ? `${imageAspect === AUTO_ASPECT ? "Auto " : ""}${shape.aspectLabel} · ${formatShape(shape.width, shape.height)}`
+    : videoPreset
+      ? `${videoPreset.width} × ${videoPreset.height}`
+      : null;
+
+  const snappedFrames = clip ? snapFrames(clip, clipFrames) : null;
+
+  return (
+    <aside
+      className="deck"
+      data-state={state}
+      data-dockable={dockable}
+      data-sheet={phone}
+      aria-label="Inspector"
+      inert={state === "hidden"}
+    >
+      <div className="deck-inner" data-mode={imageMode ? "image" : "video"}>
+        <div className="deck-head">
+          <SlidersHorizontal className="size-4 text-[var(--text-3)]" aria-hidden="true" />
+          <span className="deck-title">Inspector</span>
+          <span className="spacer" />
+          <button
+            type="button"
+            className="icon-btn sm"
+            onClick={() => closePanel("inspector")}
+            title="Collapse the inspector"
+            aria-label="Collapse the inspector"
+          >
+            <PanelRightClose className="size-4" />
+          </button>
+        </div>
+
+        <div className="deck-body">
+          {/* Conditioning slot — the still the next Animate run starts from */}
+          {conditioning && (
+            <div className="target">
+              <div className="target-icon">
+                <img src={conditioning.url} alt="Conditioning still" draggable={false} />
+              </div>
+              <div className="target-text">
+                <span className="what">{conditioning.prompt || "Imported still"}</span>
+                <span className="sub">Conditioning still - the next run starts from this frame</span>
+              </div>
+              <span className="spacer" />
+              <button
+                type="button"
+                onClick={() => {
+                  lastClearedRef.current = conditioning.itemId;
+                  setConditioning(null);
+                }}
+                title="Clear the conditioning still"
+                aria-label="Clear conditioning still"
+                className="icon-btn sm shrink-0"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+          )}
+
+          {/* Prompt and negative prompt */}
+          <section className="deck-sec" aria-label="Prompt">
+            <div className="deck-label">
+              <label htmlFor="deck-prompt">Prompt</label>
+              <span className="spacer" />
+              {/* Prompt+ — rewrite the prompt before rendering (image models) */}
+              {imageMode && promptPlusState !== "none" && (
+                <button
+                  type="button"
+                  aria-pressed={promptPlus && promptPlusState === "ready"}
+                  disabled={promptPlusState !== "ready"}
+                  title={
+                    promptPlusState === "ready"
+                      ? "Prompt+ - expand the prompt into a richer description before rendering"
+                      : "Prompt+ - not available for this checkpoint yet (engine support pending)"
+                  }
+                  onClick={() => setPromptPlus(!promptPlus)}
+                  className={cn("tool sm", promptPlus && promptPlusState === "ready" && "on")}
+                >
+                  <Sparkles className="size-3.5" />
+                  Prompt+
+                </button>
+              )}
+            </div>
+            <textarea
+              id="deck-prompt"
+              ref={setPromptRef}
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              onKeyDown={handleKeyDown}
+              placeholder={
+                imageMode ? "Describe the image you want to see..." : "Describe what you want to see..."
+              }
+              rows={4}
+              aria-label="Prompt"
+              className="field prompt-field"
+            />
+            <div className="deck-label">
+              <label htmlFor="deck-negative">Negative prompt</label>
+            </div>
+            <textarea
+              id="deck-negative"
+              value={negativePrompt}
+              onChange={(e) => setNegativePrompt(e.target.value)}
+              placeholder="Styles and artifacts to avoid..."
+              rows={2}
+              aria-label="Negative prompt"
+              className="field"
+            />
+            <div className="deck-row">
+              <AddPhotoButton variant="composer" />
+              <span className="deck-hint">Add a photo to animate or repaint (or drop one on the stage)</span>
+            </div>
+          </section>
+
+          {/* Model card, the checkpoint list behind it, and the precision badges */}
+          <section className="deck-sec" aria-label="Model">
+            <div className="deck-label">
+              <span>Model</span>
+            </div>
+            <button
+              type="button"
+              aria-expanded={modelListOpen}
+              onClick={() => setModelListOpen((v) => !v)}
+              title={selectedModel ? selectedModel.model_id : "Select a checkpoint"}
+              className={cn("model-card", modelListOpen && "on")}
+            >
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  selectedModel ? "bg-telemetry-emerald" : "bg-[var(--text-3)]"
+                )}
+              />
+              <span className="model-text">
+                <span className="model-family">{familyName ?? "Select a checkpoint"}</span>
+                {selectedModel && <span className="model-id">{selectedModel.model_id}</span>}
+              </span>
+              <ChevronDown
+                className={cn(
+                  "size-3.5 shrink-0 text-[var(--text-3)] transition-transform duration-200",
+                  modelListOpen && "rotate-180"
+                )}
+              />
+            </button>
+            {modelListOpen && (
+              <div className="model-panel">
+                <ModelSelector fetchOnMount={false} />
+              </div>
+            )}
+            <div className="deck-label sub">
+              <span>Precision</span>
+            </div>
+            <div className="chips" role="group" aria-label="Precision">
+              {badges.badges.map((badge) => (
+                <button
+                  key={badge.precision}
+                  type="button"
+                  aria-pressed={badge.state === "active"}
+                  disabled={badge.state === "absent"}
+                  data-state={badge.state}
+                  title={
+                    badge.state === "active"
+                      ? `${badge.model?.model_id ?? "This checkpoint"} runs in ${badge.precision}`
+                      : badge.model
+                        ? `Switch to ${badge.model.model_id} (${badge.precision})`
+                        : `No ${badge.precision} checkpoint of ${familyName ?? "this model"} is installed`
+                  }
+                  onClick={() => {
+                    if (badge.state === "available" && badge.model) selectModel(badge.model.model_id);
+                  }}
+                  className={cn("tool prec", badge.state === "active" && "on")}
+                >
+                  {badge.precision}
+                </button>
+              ))}
+              {badges.other && (
+                <span className="tool prec on" title={`${selectedModel?.model_id ?? "This checkpoint"} runs in ${badges.other}`}>
+                  {badges.other}
+                </span>
+              )}
+            </div>
+          </section>
+
+          {/* Format: aspect ratio, and for stills the quality tier and RGBA */}
+          <section className="deck-sec" aria-label="Format">
+            <div className="deck-label">
+              <span>Format</span>
+              <span className="spacer" />
+              {shapeReadout && <span className="deck-meta">{shapeReadout}</span>}
+            </div>
+            {imageMode ? (
+              <>
+                <div role="radiogroup" aria-label="Aspect ratio" className="chips">
+                  <button
+                    type="button"
+                    aria-pressed={imageAspect === AUTO_ASPECT}
+                    title={AUTO_ASPECT_TITLE}
+                    onClick={() => setAspect(AUTO_ASPECT)}
+                    className={cn("tool", imageAspect === AUTO_ASPECT && "on")}
+                  >
+                    Auto
+                  </button>
+                  {IMAGE_ASPECTS.map((a) => (
+                    <AspectChip
+                      key={a.label}
+                      label={a.label}
+                      width={a.width}
+                      height={a.height}
+                      title={`${a.label} - ${a.description}`}
+                      active={a.label === imageAspect}
+                      onSelect={() => setAspect(a.label)}
+                    />
+                  ))}
+                </div>
+                <div className="deck-label sub">
+                  <span>Resolution</span>
+                </div>
+                <div role="radiogroup" aria-label="Resolution" className="chips">
+                  {RESOLUTION_TIERS.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      aria-pressed={tier === t.id}
+                      title={t.title}
+                      onClick={() => setTier(t.id)}
+                      className={cn("tool", tier === t.id && "on")}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                  {/* RGBA — keep the generated alpha channel (PNG with transparency) */}
+                  {rgbaState !== "none" && (
+                    <button
+                      type="button"
+                      aria-pressed={rgba && rgbaState === "ready"}
+                      disabled={rgbaState !== "ready"}
+                      title={
+                        rgbaState === "ready"
+                          ? "RGBA - keep the transparent background (PNG with alpha channel)"
+                          : "RGBA - not available for this checkpoint yet (engine support pending)"
+                      }
+                      onClick={() => setRgba(!rgba)}
+                      className={cn("tool", rgba && rgbaState === "ready" && "on")}
+                    >
+                      <span aria-hidden="true" className="checker" />
+                      RGBA
+                    </button>
+                  )}
+                </div>
+              </>
+            ) : (
+              /* 1-click aspect chips: optimal gfx1100 token shapes (video) */
+              <div role="radiogroup" aria-label="Aspect ratio" className="chips">
+                {ASPECT_RATIO_PRESETS.map((preset) => (
+                  <AspectChip
+                    key={preset.label}
+                    label={preset.label}
+                    width={preset.width}
+                    height={preset.height}
+                    title={`${preset.label} - ${preset.description} (${preset.width}x${preset.height})`}
+                    active={preset.label === videoAspect}
+                    onSelect={() => setAspect(preset.label)}
+                  />
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Length — how long the clip runs, on the checkpoint's own frame grid (video) */}
+          {!imageMode && clip && snappedFrames !== null && (
+            <section className="deck-sec" aria-label="Clip length">
+              <div className="deck-label">
+                <span>Length</span>
+                <span className="spacer" />
+                <span className="deck-meta">{snappedFrames} frames</span>
+              </div>
+              <div role="radiogroup" aria-label="Clip length" className="chips">
+                {clipOptions(clip).map((option) => {
+                  const active = option.frames === snappedFrames;
+                  return (
+                    <button
+                      key={option.frames}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      title={`${option.frames} frames`}
+                      onClick={() => setClipFrames(option.request)}
+                      className={cn("tool", active && "on")}
+                    >
+                      {formatSeconds(option.seconds)}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="deck-note">
+                {familyName ?? "This checkpoint"} renders {describeGrid(clip)}. Longer clips take longer to render.
+              </p>
+            </section>
+          )}
+
+          {/* Camera motion pills — visible while a still is conditioned */}
+          {animating && (
+            <section className="deck-sec" aria-label="Camera motion">
+              <div className="deck-label">
+                <span>Camera motion</span>
+              </div>
+              <div role="radiogroup" aria-label="Camera motion" className="chips">
+                {MOTION_PILLS.map((pill) => {
+                  const isActive = cameraMotion === pill.id;
+                  const Icon = pill.icon;
+                  return (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      aria-pressed={isActive}
+                      title={`Camera motion: ${pill.label}`}
+                      onClick={() => setCameraMotion(pill.id)}
+                      className={cn("tool", isActive && "on")}
+                    >
+                      <Icon className="size-3.5" />
+                      {pill.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+        </div>
+
+        <div className="deck-foot">
+          {hint && <span className="plan-hint">{hint}</span>}
+          <button
+            type="button"
+            onClick={runPrimary}
+            disabled={sendDisabled}
+            title={sendTitle}
+            className="generate"
+          >
+            <ArrowUp size={16} strokeWidth={2.4} aria-hidden="true" />
+            {sendLabel}
+          </button>
+          <span className="deck-keys">Enter generates - Shift+Enter starts a new line</span>
+        </div>
+      </div>
+    </aside>
+  );
+}

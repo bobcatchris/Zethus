@@ -10,15 +10,15 @@ if (import.meta.hot) {
 }
 
 /**
- * Composer intent state.
+ * Intent state of the prompt: what the inspector deck is asked to run.
  *
  * The conditioning slot holds the still the next "Animate to Video" run will
- * use as its start frame. The Stage's Animate action primes it; the Composer
+ * use as its start frame. The Stage's Animate action primes it; the inspector
  * renders the slot (thumbnail + camera motion pills + morphed primary CTA)
- * and consumes it on dispatch. `null` means the composer is in plain
+ * and consumes it on dispatch. `null` means the deck is in plain
  * Generate mode.
  *
- * The capsule's choices (aspect, quality tier, clip length, Prompt+, RGBA) persist, so
+ * The deck's choices (aspect, quality tier, clip length, Prompt+, RGBA) persist, so
  * the workspace reopens exactly as it was left. The conditioning still does
  * not: it points at a session item that dies with the page. Neither does the
  * prompt text (a draft): it lives here, not in the field, so a new session can
