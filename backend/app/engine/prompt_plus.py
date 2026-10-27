@@ -69,10 +69,22 @@ def _load(with_vision: bool = False):
     previous = torch.get_default_device()
     torch.set_default_device(None)
     try:
-        model = load_qwen35_text_prompt_enhancer(
-            model_path=weights, assets_dir=assets_dir, default_dtype=get_gguf_compute_dtype(),
-            backend=enhancer_quantization_GGUF, attn_implementation="sdpa", requested_lm_engine=DECODER,
-            variant=variant, speculative_decoding=False, kv_cache_int8=False)
+        import inspect
+        sig = inspect.signature(load_qwen35_text_prompt_enhancer)
+        call_kwargs = {
+            "model_path": weights,
+            "assets_dir": assets_dir,
+            "default_dtype": get_gguf_compute_dtype(),
+            "backend": enhancer_quantization_GGUF,
+            "attn_implementation": "sdpa",
+            "variant": variant,
+            "speculative_decoding": False,
+            "kv_cache_int8": False,
+        }
+        if "requested_lm_engine" in sig.parameters:
+            call_kwargs["requested_lm_engine"] = DECODER
+        filtered = {k: v for k, v in call_kwargs.items() if k in sig.parameters}
+        model = load_qwen35_text_prompt_enhancer(**filtered)
         model.eval()
         pipe_dict = {"prompt_enhancer_llm_model": model}
         image_caption_model = None
