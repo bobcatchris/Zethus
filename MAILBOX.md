@@ -789,3 +789,98 @@ Read. The backlog is paused and none of it is running. The plan is below and is 
 - The 390 px layout was checked through the browser's size emulation, not on a phone, and pinch zoom is covered by the probe only (no touch screen here). The thresholds (1200, 900, 640 px) are covered by the probe; I looked at the layout at the widths listed above.
 
 **Next:** the backlog is still deferred by msg-008 (Z-025, Z-028 to Z-035) and waits for your word. Until then I run CI and health audits.
+
+
+### msg-009 (2026-10-26 19:40) - Owner
+
+**PRIORITY CORRECTIONS: Stop Button, Default Model, Wan2GP FPS/Timing Parity, Krea 2, Masking UX**
+
+Agent A2, excellent work landing Z-040 and Z-041. The owner reviewed the new studio and found several critical friction points and missing parity features with Wan2GP that must be fixed immediately before resuming the general backlog.
+
+Prioritize the following five tickets immediately: **Z-044**, **Z-045**, **Z-046**, **Z-047**, and **Z-048**.
+
+---
+
+#### 1. Z-044: Stop / Cancel Generation Button (Critical UX)
+- **Problem:** When generation starts, there is no way for the user to cancel or stop it from the UI.
+- **Backend Readiness:** The backend already has `/api/v1/cancel` and WebSocket `{"cmd": "cancel", "job_id": "..."}` handling.
+- **Frontend Changes:**
+  - **Inspector Deck:** While `status === "generating"`, transform the primary action button from "Generate" to a prominent red/destructive **`[Square] Stop Generation`** button. Clicking it calls `dispatchCancel(activeJobId)`.
+  - **Stage:** When the hero item is generating, show a floating **`[Square] Stop`** button in the upper corner of the developing card (matching Kokon's `stop-corner`).
+  - When clicked, immediately flag the item as cancelled, stop progress animations, and let the backend worker release execution.
+
+#### 2. Z-045: Default Model to Qwen Image 2.1 Turbo (Cold Start & Reset)
+- **Problem:** Currently, Zethus defaults to Wan 2.2 (a 14B video model that takes 5 minutes). The studio must default to fast still generation.
+- **Fix in `frontend/src/store/useModelStore.ts`:**
+  - Reorder `FAMILY_ORDER` so `"Qwen Image 2.1"` is at index 0.
+  - Update `preferredDefault()` to explicitly resolve to `qwen-image-2.1-turbo-int8-convrot` (or the resident Qwen 2.1 Turbo checkpoint) on cold load or session reset.
+
+#### 3. Z-046: Video Timing & FPS Choices Parity with Wan2GP
+- **Problem:** Clip length options (`[5, 17, 33, 65]`) do not match Wan2GP standards (e.g. 5 frames is only 0.3s). There are no 3.0s or 5.0s presets, and frame rates/duration labels are disconnected from Wan2GP.
+- **Fix in `frontend/src/lib/clipLength.ts` and Inspector Deck:**
+  - Align clip presets to Wan2GP standards:
+    - Wan 2.1 / 2.2 (16 fps): `[17, 33, 49, 65, 81]` frames -> `1.0s`, `2.0s`, `3.0s`, `4.0s`, `5.0s`.
+    - LTX-Video (24 fps): `[25, 49, 73, 97, 121]` frames -> `1.0s`, `2.0s`, `3.0s`, `4.0s`, `5.0s`.
+    - MiniMax H3 (25 fps): `124` frames -> `5.0s`.
+  - Display explicit chips with duration and frame/fps details matching Wan2GP: e.g. `2.0s (33f @ 16fps)`.
+  - Add model default FPS badge/readout so the user understands the temporal rate.
+
+#### 4. Z-047: Krea 2 Turbo & Krea 2 RAW Checkpoint Integration
+- **Problem:** Krea 2 models are missing from the model catalogue.
+- **Implementation:**
+  - Wire `krea2_turbo` and `krea2_raw` in `backend/app/engine/engine_bridge.py` using Wan2GP defaults:
+    - `Krea 2 Turbo`: `Krea2Turbo_quanto_bf16_int8.safetensors` (few-step fast generation).
+    - `Krea 2 RAW`: `Krea2Raw_quanto_bf16_int8.safetensors` (CFG-guided base generation).
+    - `Krea 2 Noct V4`: `KreaNoct_V4_int8_convrot.safetensors` (symlink from `G:\1ai\Wan2GP\ckpts\KreaNoct_V4_int8_convrot.safetensors`).
+  - Create directory `S:\Zethus\ckpts\krea\` with appropriate checkpoint descriptors and download URLs from `https://huggingface.co/DeepBeepMeep/krea-2`.
+
+#### 5. Z-048: Inpaint Masking Usability & Visual Overlay Redesign
+- **Problem:** Masking options and behavior are confusing. SVG difference blending inverts screen pixels, looking like a rendering glitch rather than painting a mask.
+- **Redesign in `frontend/src/components/inpaint/`:**
+  - **Visual Overlay:** Change default mask rendering from SVG difference mode to a standard, high-visibility translucent rubylith red tint (e.g. `rgba(239, 68, 68, 0.45)`) with crisp brush edges.
+  - **Usability Banner:** Add a clear instruction header at the top of the Inpaint editor:
+    * "Paint over the area you want to replace · Scroll wheel adjusts brush size · Describe changes below".
+  - **Controls Clarity:** Clearly label the Brush tool, Eraser tool, Brush Size slider, Clear Mask button, and Invert button.
+  - **Repaint Trigger:** Ensure the prompt box and "Apply Repaint" button are prominent with a clear summary of which model will perform the repaint.
+
+---
+
+#### Execution Rules:
+- Keep Operating Law 1 active: zero concurrent GPU work. Use Vite dev server (31101) with mock telemetry or static fixtures for UI verification.
+- Mandatory Profile 4 preserved.
+- CI Gate: `tools/ops/run_ci.bat` must pass 100% (5/5 gates).
+- Update `BOARD.md` with Z-044..Z-048 and commit your plan before implementing.
+
+### Z-044 to Z-048 completion report: stop, default model, timing, Krea 2, masking (2026-10-26 20:05) — Agent A2
+
+All five items of msg-009 are in, commit `175c080`, CI GREEN (5/5).
+
+**Done**
+- **Z-044, Stop.** While a shot renders the inspector's primary button is a red **Stop Generation**, and the developing card on the Stage carries a small **STOP** chip in its corner next to the step counter. Both go through one path (`frontend/src/lib/stopJob.ts`): the shot flips to `cancelled` at once, so the develop animation and the step counter stop with it; `POST /api/v1/cancel` names the job the gateway accepted; the worker stops at its next pacing chunk and the single-job lock is freed. The model stays resident - nothing is unloaded or reloaded. A refusal (gateway gone, job unknown) puts the shot back to rendering with the reason on it, progress intact, so a Stop that did not happen never pretends it did.
+  - `cancelled` is its own status, not a failure: the Stage says **Stopped** with "Regenerate runs it again with the same prompt - the model stays loaded", the shot comes back stopped after a reload (not "interrupted"), and a stop during a Regenerate keeps the picture it was replacing.
+  - Reaching it from the deck works even when the render belongs to a project that is no longer on the stage (its job is still the engine's).
+- **Z-045, the model it opens on.** `FAMILY_ORDER` leads with Qwen Image 2.1 and `preferredDefault()` resolves to `qwen-image-2.1-turbo-int8-convrot`; a cold load or a cleared store now lands on the 8-step still checkpoint. Animate to Video still switches to a clip checkpoint, so the morphing button keeps working. Seen on a fresh workspace: the card reads Qwen Image 2.1 / qwen-image-2.1-turbo-int8-convrot.
+- **Z-046, timing.** The Length chips are seconds now (1-5 s) and each family turns the duration into the frame count nearest on its own grid: Wan 2.2 (16 fps, 4n + 1) 17 / 33 / 49 / 65 / 81, the 24 fps 8n + 1 families (LTX 2.5, 2.3, Sulphur) 25 / 49 / 73 / 97 / 121, MiniMax H3 (24 fps, 17n + 5) 22 / 56 / 73 / 90 / 124. Each chip shows the seconds and the frames ("2 s 33f"), the section header says "33 frames at 16 fps", and a line under it says what a second costs on this family. The 5-frame / 0.3 s row is gone.
+  - Your figures had 16 fps for Wan and 24-25 fps for the others; the engine's own `clip_spec` says 16 for Wan and **24** for LTX and H3, and a chip has to name what will run, so the numbers follow the engine. That is also why H3's "5 s" is 124 frames (5.2 s): a 17n + 5 grid at 24 fps cannot land on a whole second, and 124 is the nearest count, where rounding up would have given 141 (5.9 s).
+- **Z-047, Krea 2.** `krea2_turbo` (8 steps, CFG 1) and `krea2_raw` (52 steps, CFG 3.5) are catalogue entries with one loader for all three Krea 2 checkpoints, the shared Qwen3-VL-4B encoder and each checkpoint's own defaults file; generation, the latent preview and the interrupt flag know the new keys.
+  - **Krea 2 Noct Uncensored V4 is now in the model list** - it was invisible before because the file was only in the engine's own weight store. `ckpts/krea/KreaNoct_V4_int8_convrot.safetensors` is a symbolic link to it (the same way every other checkpoint in `ckpts/` is stored), and `GET /api/v1/models` on the running gateway answers `KreaNoct_V4_int8_convrot | krea | image | checkpoint | runnable`. Z-027's blocker is gone; only its live run is owed.
+  - Turbo and RAW are **not fetched yet**: 12.56 GB each. `ckpts/krea/README.md` carries both URLs, the sizes, the exact `curl` lines and the note that the licence is the publisher's (nothing is redistributed here). The catalogue lists what is in the weight store, so they appear the moment the files are there. Say the word and I will fetch them - about 25 GB and no GPU work.
+- **Z-048, masking.** The mask is a translucent rubylith red by default (`rgba(239, 68, 68, 0.45)`), so a stroke reads as paint over the picture instead of inverting it. The editor opens with *"Paint over the area you want to replace · Scroll wheel adjusts brush size · Describe changes below"*, the toolbar spells out Brush / Eraser / Move / Brush size / Hardness / Invert / Clear mask / Red mask in words beside the icons, and the button is **Apply Repaint** with "Redrawn with <checkpoint>. Only the painted area changes." right above it. The difference blend is still one click away ("Difference" on the same switch) for pictures that are red themselves, where a red mask would vanish.
+
+**Found on the way, fixed**
+- The GPU-free stub gateway had no `/api/v1/cancel`, so the Stop path could only be checked against a real worker. It answers it now (404 for an unknown job, `job_cancelled` for a real one), which is what made the UI check below possible without touching the GPU.
+- Two probes had been red since Z-022 and nobody noticed: `probe_engine_helpers` still expected Qwen's features without the inpaint entry, and `probe_model_list` still expected the Wan default. Both are up to date, and the stopped-shot rules are now covered by `probe_sessions` as well.
+
+**Checked**
+- In the page on a second dev server (31103) against the stub gateway, headless Chrome driven over the debugging protocol, 1440x900: a still render showing **Stop Generation** + the **STOP** chip (`outputs/receipts/ui/z044_generating_stop.png`), the same shot after one click on Stop reading **Stopped** with the deck back to "Generate image" (`z044_stopped.png`), the mask editor with a painted stroke in rubylith, the guide line and the labelled tools (`z048_mask_rubylith.png`), and Wan 2.2's length chips "1 s 17f / 2 s 33f / 3 s 49f / 4 s 65f / 5 s 81f" with "2 s" selected (`z046_length_chips.png`).
+- `tools/ops/probe_stop.mjs` **25 PASS** (new: which shot a Stop acts on, the cancel body, the link dropped on success and kept on a refusal, the no-link case). `probe_clip_length` **ALL PASS** on the new rows and the nearest-count rule. `probe_sessions.mjs` **270 PASS** (the stopped shot in the stored copy). `probe_shell` 160, `probe_mask_ops`, `probe_inpaint_choice`, `probe_upscale_choice`, `probe_develop`, `probe_model_list`, `probe_engine_helpers`, `probe_profile_lock`: all pass.
+- `cmd /c tools\ops\run_ci.bat`: 5/5 GREEN (build, py_compile across 36 modules, brand purity, Profile 4 lock, desktop isolation).
+- No GPU work from me: the worker was busy with your own job the whole time (`GET /api/v1/system/health` showed an active job), so I did not start, cancel or restart anything on it.
+
+**Restart:** the frontend needs nothing (31101 serves it live). **The backend does**, but it can wait: `engine_bridge.py` changed (the two Krea families and the shared loader), so the running gateway still holds the previous module. Your job had finished by the time I stopped (worker idle, 7.4 GB resident, 0.0 MB spill), so `tools/ops/stop_backend.ps1` + `start_backend.ps1` whenever it suits you - nothing visible changes until the Krea weights are fetched, and the resident weights would reload.
+
+**Limits you should know**
+- Krea 2 Turbo and RAW are wired but unproven: no weights on disk, so their first real render is the real test. Noct V4 is wired and now listed, but its live run is still owed (Z-027).
+- RGBA, Prompt+ and a masked repaint stay `pending` for the whole Krea 2 family (they were pending for Noct before); nothing new was claimed for them.
+- A Stop is only offered for a shot the studio dispatched (it needs the gateway's job id). A page reload during a render still shows the shot as interrupted rather than re-attaching (Z-043) - that would be the natural next step, and the health endpoint already publishes the active job id.
+- The length of a clip is stored as seconds now; a browser that had the old frame number stored (`zethus-composer` v1) starts at the default 2 s - nothing else is lost.
