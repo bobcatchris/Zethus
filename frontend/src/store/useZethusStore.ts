@@ -203,8 +203,25 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
     }
     reconnectAttempts = 0;
     if (socket !== null) {
-      socket.close();
+      const s = socket;
       socket = null;
+      if (s.readyState === WebSocket.CONNECTING) {
+        // Closing while CONNECTING triggers browser error:
+        // "WebSocket is closed before the connection is established"
+        // Wait until handshake completes to close cleanly.
+        s.onopen = () => {
+          try {
+            s.close();
+          } catch {
+            /* ignore */
+          }
+        };
+        s.onerror = () => {
+          /* ignore error on intentional abort */
+        };
+      } else {
+        s.close();
+      }
     }
     set({ connection: "closed" });
   },

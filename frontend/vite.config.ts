@@ -25,6 +25,20 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [
       react(),
+      {
+        name: "phone-links-fallback",
+        configureServer(server) {
+          server.middlewares.use((req, res, next) => {
+            if (req.url === "/__phone/links" && !lan) {
+              res.setHeader("Content-Type", "application/json; charset=utf-8");
+              res.statusCode = 200;
+              res.end(JSON.stringify({ links: null }));
+              return;
+            }
+            next();
+          });
+        },
+      },
       ...(lan
         ? [
             lanAccess({
