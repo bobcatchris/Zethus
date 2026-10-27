@@ -43,6 +43,12 @@ _BACKEND_ROOT = str(config.BACKEND_ROOT)
 if _BACKEND_ROOT not in sys.path:
     sys.path.insert(0, _BACKEND_ROOT)
 
+if sys.platform == "win32":
+    try:
+        mp.set_executable(sys.executable)
+    except Exception:
+        pass
+
 # checkpoints that are auxiliary assets rather than generative models
 _AUX_MARKERS = ("vae", "wav2vec", "upscale", "align", "clip", "tokenizer", "embeddings", "depth", "det_",
                 "_sr4x", "mosr")              # 4x super-resolution checkpoints are post-processors, not render targets

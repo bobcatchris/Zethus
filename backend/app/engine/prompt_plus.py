@@ -116,6 +116,7 @@ def _release(model, manager, image_caption_model=None) -> None:
         try:
             torch.cuda.synchronize()
             torch.cuda.empty_cache()
+            torch.cuda.ipc_collect()
         except Exception:
             pass
 

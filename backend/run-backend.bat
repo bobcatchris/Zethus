@@ -2,14 +2,56 @@
 REM Zethus Core Engine launcher: FastAPI gateway + isolated ROCm worker process.
 REM Uses the ROCm torch environment of the reference engine (G:\1ai\Wan2GP\wan2gp-env),
 REM where torch 2.12 + HIP 7.2.0 and every dependency of requirements.txt are installed.
-setlocal
+setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
-set "ZETHUS_PYTHON=G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe"
+set "ENV_PATH=G:\1ai\Wan2GP\wan2gp-env"
+set "ZETHUS_PYTHON=%ENV_PATH%\Scripts\python.exe"
+if exist "%ENV_PATH%\Scripts\activate.bat" (
+    call "%ENV_PATH%\Scripts\activate.bat"
+)
+
 if not exist "%ZETHUS_PYTHON%" (
     echo [zethus] ROCm python not found at %ZETHUS_PYTHON% - falling back to PATH python ^(needs torch+HIP^)
     set "ZETHUS_PYTHON=python"
 )
+
+REM AMD ROCm environment variables (matching reference engine runtime)
+set "WG_ROCM_BASE=%ENV_PATH%\Lib\site-packages\"
+if exist "%WG_ROCM_BASE%_rocm_sdk_core\bin" set "PATH=%WG_ROCM_BASE%_rocm_sdk_core\bin;!PATH!"
+if exist "%WG_ROCM_BASE%_rocm_sdk_libraries_gfx110X_all\bin" set "PATH=%WG_ROCM_BASE%_rocm_sdk_libraries_gfx110X_all\bin;!PATH!"
+if exist "%WG_ROCM_BASE%_rocm_sdk_devel\bin" (
+    set "PATH=%WG_ROCM_BASE%_rocm_sdk_devel\bin;!PATH!"
+    set "ROCM_HOME=%WG_ROCM_BASE%_rocm_sdk_devel"
+)
+
+set "CC=clang-cl"
+set "CXX=clang-cl"
+set "DISTUTILS_USE_SDK=1"
+set "FLASH_ATTENTION_TRITON_AMD_ENABLE=TRUE"
+set "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=0"
+set "TORCH_ROCM_AOTRITON=1"
+set "SAGE_ROCM=sage"
+set "WGP_TRITON_ATTN=1"
+set "WGP_WAN_CROSS_KV=1"
+set "WGP_WAN_CFG_CACHE=1"
+set "WGP_WAN_CFG_CACHE_START_RATIO=0.65"
+set "WGP_WAN_CFG_CACHE_INTERVAL=2"
+set "WGP_WAN_CFG_CACHE_NORM_SCALE=1"
+set "WGP_HIP_FLASH=1"
+set "WGP_ROWNORM_KERNELS=1"
+set "WGP_ARGON_EPILOGUE=1"
+set "WGP_WAN_CONTIGUOUS_RESIDUAL=1"
+set "WGP_LAZY_IMPORTS=1"
+set "WGP_PREIMPORT=1"
+set "WGP_QWEN35_PROMPT_ENHANCER_VLLM_CUDAGRAPH=1"
+set "HSA_OVERRIDE_GFX_VERSION=11.0.0"
+set "MIOPEN_DEBUG_ENABLE_AI_IMMED_MODE_FALLBACK=0"
+set "MIOPEN_FIND_MODE=FAST"
+set "MIOPEN_DEBUG_CONV_DIRECT_NAIVE_CONV_FWD=0"
+set "WGP_SYNC_TRANSFERS=1"
+set "WGP_VAE_NOMIOPEN=0"
+set "WGP_WAN_LIGHT_VAE=1"
 
 REM Engine switches (defaults in app/config.py; see app/engine/rocm_pacing.py for pacing knobs)
 set ZETHUS_VRAM_CAP_MB=21280

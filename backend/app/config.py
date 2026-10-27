@@ -56,9 +56,12 @@ MEMORY_PROFILE = MEMORY_PROFILE_DEFAULT
 _USER_MEMORY_PROFILE: int | None = None
 
 
-def set_memory_profile(profile: int) -> int:
-    """Make ``profile`` the active memory profile (one of :data:`MEMORY_PROFILES`)."""
+def set_memory_profile(profile: int | None) -> int:
+    """Make ``profile`` the active memory profile (one of :data:`MEMORY_PROFILES`), or 0/None for auto."""
     global MEMORY_PROFILE, _USER_MEMORY_PROFILE
+    if profile is None or int(profile) in (0, -1):
+        _USER_MEMORY_PROFILE = None
+        return MEMORY_PROFILE
     profile = int(profile)
     if profile not in MEMORY_PROFILES:
         raise ValueError(f"memory profile must be one of {MEMORY_PROFILES}, not {profile}")

@@ -463,6 +463,27 @@ class EngineWorker:
         """Load (or reuse) a real family pipeline, generate, export the artifact to disk."""
         from . import exporter
         job_id = job["job_id"]
+        stage = None
+        if job.get("prompt_enhancer") and family in engine_bridge.PROMPT_PLUS_FAMILIES:
+            # Clean VRAM: Prompt+ must rewrite in clean VRAM before diffusion pipeline loads
+            self._pipeline_cache.release()
+            torch = self.torch()
+            if torch.cuda.is_available():
+                try:
+                    torch.cuda.synchronize()
+                    torch.cuda.empty_cache()
+                    torch.cuda.ipc_collect()
+                except Exception:
+                    pass
+            prompt = job.get("prompt") or ""
+            seed = int(job.get("seed") if job.get("seed") is not None else 42)
+            rgba = bool(job.get("rgba")) and family.startswith("qwen21") and not (job.get("mask_png") or job.get("base_image_url"))
+            stage = engine_bridge._prompt_plus_stage(
+                family, job, prompt, seed, flag, self.emit, self._vram_sample, cutout=rgba
+            )
+            if stage.get("applied") and stage.get("prompt"):
+                job = {**job, "prompt": stage["prompt"]}
+
         t_load = time.perf_counter()
         handle = self._pipeline_cache.ensure(family, lambda msg: self._note(job_id, msg))
         self._active_interrupt = handle["interrupt"]
@@ -471,7 +492,7 @@ class EngineWorker:
         self.emit({"event": "model_loaded", "job_id": job_id, "family": family,
                    "label": engine_bridge.FAMILY_SPECS[family]["label"], "load_s": load_s,
                    "vram_dedicated_mb": round(used_mb, 1), "vram_shared_mb": round(shared_mb, 3)})
-        gen = engine_bridge.generate(handle, job, flag, self.emit, self._vram_sample)
+        gen = engine_bridge.generate(handle, job, flag, self.emit, self._vram_sample, stage=stage)
         codec = job.get("format") if job.get("format") in ("h264", "prores") else "h264"
         info = exporter.finalize(job_id, gen["frames"], gen["fps"], codec,
                                  audio=gen.get("audio"), sample_rate=gen.get("audio_sample_rate"))
@@ -527,6 +548,17 @@ class EngineWorker:
         from PIL import Image
         from . import prompt_plus
 
+        # Clean VRAM: release any resident diffusion pipeline so Prompt+ has 100% free VRAM
+        self._pipeline_cache.release()
+        torch = self.torch()
+        if torch.cuda.is_available():
+            try:
+                torch.cuda.synchronize()
+                torch.cuda.empty_cache()
+                torch.cuda.ipc_collect()
+            except Exception:
+                pass
+
         prompt = job.get("prompt", "")
         seed = int(job.get("seed", 42))
         family = job.get("family", "qwen21_turbo")
@@ -541,6 +573,10 @@ class EngineWorker:
                     image_obj = Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB")
                 elif isinstance(image_data, str) and os.path.isfile(image_data):
                     image_obj = Image.open(image_data).convert("RGB")
+                elif isinstance(image_data, str) and (image_data.startswith("/outputs/") or image_data.startswith("outputs/")):
+                    clean_path = _resolve_outputs_path(image_data)
+                    if os.path.isfile(clean_path):
+                        image_obj = Image.open(clean_path).convert("RGB")
             except Exception as e:
                 print(f"[worker] could not decode image for prompt enhance: {e}")
 

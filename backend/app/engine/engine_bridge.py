@@ -73,6 +73,16 @@ _ROCM_ENV_DEFAULTS = {
     "WGP_ARGON_EPILOGUE": "1",        # bias + GELU fused into the int8 GEMM epilogue
     "WGP_WAN_LIGHT_VAE": "1",         # decode-only LightVAE swap for the Wan 2.1 VAE
     "WGP_LAZY_IMPORTS": "1",
+    "WGP_PREIMPORT": "1",
+    "WGP_QWEN35_PROMPT_ENHANCER_VLLM_CUDAGRAPH": "1",
+    "WGP_WAN_CROSS_KV": "1",
+    "WGP_WAN_CFG_CACHE": "1",
+    "WGP_WAN_CFG_CACHE_START_RATIO": "0.65",
+    "WGP_WAN_CFG_CACHE_INTERVAL": "2",
+    "WGP_WAN_CFG_CACHE_NORM_SCALE": "1",
+    "WGP_WAN_CONTIGUOUS_RESIDUAL": "1",
+    "SAGE_ROCM": "sage",
+    "WGP_TRITON_ATTN": "1",
     "WGP_H3_ROCM_TUNING": "1",        # Eros NVFP4 / Veda fast paths incl. K-major dequant
     "OPENBLAS_NUM_THREADS": "8",
 }
@@ -1239,7 +1249,7 @@ def _prompt_plus_stage(family: str, job: dict, prompt: str, seed: int, cancel_fl
     return outcome
 
 
-def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
+def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample, stage: dict | None = None) -> dict:
     """Run one generation on a loaded family handle.
 
     Emits ``step_progress`` / ``latent_frame`` events through ``emit`` and returns
@@ -1346,9 +1356,10 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
     # transparent picture is wanted the rewriter is asked for it in the trained words and told to describe
     # the subject alone (cutout=True); left to its own devices it paints a whole scene around the subject and
     # the image model draws that scene opaque. The trained lines go around the rewrite again at the end.
-    stage = _prompt_plus_stage(family, {**job, "prompt_enhancer": ""} if repaint is not None else job,
-                               rgba_prompt(prompt) if rgba else prompt, seed, cancel_flag, emit, vram_sample,
-                               cutout=rgba)
+    if stage is None:
+        stage = _prompt_plus_stage(family, {**job, "prompt_enhancer": ""} if repaint is not None else job,
+                                   rgba_prompt(prompt) if rgba else prompt, seed, cancel_flag, emit, vram_sample,
+                                   cutout=rgba)
     prompt = stage["prompt"]
     guide_scale_val = float(job.get("cfg")) if job.get("cfg") is not None and float(job.get("cfg")) > 0 else defaults.get("guide_scale", 1.0)
     denoise_strength_val = float(job.get("denoising_strength")) if job.get("denoising_strength") is not None else 1.0
