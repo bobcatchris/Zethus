@@ -700,6 +700,23 @@ async def ws_live(ws: WebSocket):
         state.hub.disconnect(ws)
 
 
+@app.get("/__phone/links")
+async def phone_links_endpoint():
+    """Network links of this host so the desktop top bar can display the phone QR code."""
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("10.255.255.255", 1))
+        local_ip = s.getsockname()[0]
+    except Exception:
+        local_ip = "127.0.0.1"
+    finally:
+        s.close()
+    port = config.API_PORT
+    url = f"http://{local_ip}:{port}/"
+    return {"links": [{"name": f"LAN ({local_ip})", "url": url}]}
+
+
 class StudioFiles(StaticFiles):
     """The built studio. A rebuild renames every hashed file, so the entry page is always revalidated (a
     stale copy would point at files that no longer exist) while the hashed assets never change."""

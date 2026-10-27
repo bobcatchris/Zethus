@@ -16,7 +16,10 @@ set ZETHUS_VRAM_CAP_MB=21280
 set ZETHUS_HOLD_MARGIN_MB=2048
 REM Default port 31100 (Navi 31): uncommon by design so nothing else squats on it.
 if not defined ZETHUS_PORT set ZETHUS_PORT=31100
+if not defined ZETHUS_HOST set ZETHUS_HOST=0.0.0.0
+if not defined ZETHUS_SERVE_STUDIO set ZETHUS_SERVE_STUDIO=1
 
-echo [zethus] starting API gateway on http://127.0.0.1:%ZETHUS_PORT%  (docs: /docs, live socket: /ws/live)
-"%ZETHUS_PYTHON%" -m uvicorn app.main:app --host 127.0.0.1 --port %ZETHUS_PORT% --log-level info
+echo [zethus] starting unified Studio and API gateway on http://%ZETHUS_HOST%:%ZETHUS_PORT%
+echo [zethus] accessible locally at http://localhost:%ZETHUS_PORT% and on your LAN
+"%ZETHUS_PYTHON%" -m uvicorn app.main:app --host %ZETHUS_HOST% --port %ZETHUS_PORT% --log-level info
 endlocal
