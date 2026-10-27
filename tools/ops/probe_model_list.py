@@ -184,7 +184,10 @@ if node is None:
 else:
     handoff = ROOT / "Temp" / "model_list_catalogue.json"
     handoff.parent.mkdir(parents=True, exist_ok=True)
-    default = next((m["model_id"] for m in checkpoints.values() if m["engine_family"] == "wan22"), None)
+    # the studio opens on a fast still checkpoint (Z-045): the Qwen 2.1 Turbo one when it is installed,
+    # and only otherwise on the first family of its display order
+    default = (next((m["model_id"] for m in checkpoints.values() if m["engine_family"] == "qwen21_turbo"), None)
+               or next((m["model_id"] for m in checkpoints.values() if m["engine_family"] == "wan22"), None))
     handoff.write_text(json.dumps({
         "models": models,
         "checkpoints": sorted(checkpoints),

@@ -3,11 +3,13 @@
 // Opens over the active session item (a rendered still, or the current frame of a clip) and lets the
 // director paint the area to change. The mask is a list of vector operations in picture pixels
 // (lib/maskOps.ts): brush and eraser strokes with a size and a hardness, invert, clear. The screen draws
-// it as SVG over the picture in a difference blend (MaskLayer), so the painted area reads over any
-// content and stays crisp at any zoom; undo is dropping the last operation. The wheel zooms around the
-// cursor, Space / H / the middle button move the picture, and the brush keeps its size on screen, so
-// zooming in is how a stroke gets finer. On a touchscreen one finger paints, two fingers pinch and move
-// the picture, and a second finger landing drops the stroke the first one had begun (it was a gesture).
+// it as SVG over the picture as a translucent rubylith red (MaskLayer), so the painted area reads as a
+// marking pen rather than a filter; a second view blends it as a difference, for pictures that are red
+// themselves. Either way it stays crisp at any zoom; undo is dropping the last operation. The wheel
+// zooms around the cursor, Space / H / the middle button move the picture, and the brush keeps its size
+// on screen, so zooming in is how a stroke gets finer. On a touchscreen one finger paints, two fingers
+// pinch and move the picture, and a second finger landing drops the stroke the first one had begun (it
+// was a gesture).
 //
 // "Apply" rasterises the same operations into an opaque grey PNG (white = repaint, black = keep, soft
 // where the brush was soft; lib/maskRaster.ts) and broadcasts INPAINT_APPLY_EVENT with the picture, what
@@ -233,7 +235,7 @@ function MaskEditorPanel({
   const [swapped, setSwapped] = useState(false);
   const [size, setSize] = useState(SIZE_DEFAULT);
   const [hardness, setHardness] = useState(HARDNESS_DEFAULT);
-  const [display, setDisplay] = useState<MaskDisplay>("difference");
+  const [display, setDisplay] = useState<MaskDisplay>("tint");
   const [picture, setPicture] = useState<Size | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [box, setBox] = useState<Size | null>(null);
@@ -497,7 +499,7 @@ function MaskEditorPanel({
   const redo = () => dispatch({ type: "redo" });
   const invert = () => dispatch({ type: "commit", op: { kind: "invert" } });
   const clear = () => dispatch({ type: "commit", op: { kind: "clear" } });
-  const swapDisplay = () => setDisplay((d) => (d === "difference" ? "tint" : "difference"));
+  const swapDisplay = () => setDisplay((d) => (d === "tint" ? "difference" : "tint"));
 
   /**
    * Apply: rasterise the operations into the mask PNG and broadcast the apply event, so the shell
@@ -607,6 +609,11 @@ function MaskEditorPanel({
             <X size={16} />
           </button>
         </div>
+
+        {/* What the editor is for, in the three steps a first-time user needs; the shortcuts come after. */}
+        <p className="mask-guide">
+          Paint over the area you want to replace · Scroll wheel adjusts brush size · Describe changes below
+        </p>
 
         <div
           ref={viewportRef}
@@ -733,9 +740,11 @@ function MaskEditorPanel({
           <div className="mask-group" role="toolbar" aria-label="Brush tools">
             <ToolButton title="Brush (B), right-click erases" on={brushActive} onClick={() => setTool("brush")}>
               <Brush size={16} />
+              <span className="mask-tool-label">Brush</span>
             </ToolButton>
             <ToolButton title="Eraser (E), right-click paints" on={eraserActive} onClick={() => setTool("eraser")}>
               <Eraser size={16} />
+              <span className="mask-tool-label">Eraser</span>
             </ToolButton>
             <ToolButton
               title="Move (H), or hold Space, or drag with the middle button"
@@ -743,11 +752,12 @@ function MaskEditorPanel({
               onClick={() => setTool((t) => (t === "pan" ? "brush" : "pan"))}
             >
               <Hand size={16} />
+              <span className="mask-tool-label">Move</span>
             </ToolButton>
           </div>
 
           <label className="mask-slider" title="Brush size on screen ( [ and ] ). Zoom in for a finer stroke.">
-            Size
+            Brush size
             <input
               type="range"
               min={SIZE_MIN}
@@ -780,21 +790,28 @@ function MaskEditorPanel({
             <ToolButton title="Redo (Ctrl+Y)" disabled={history.redo.length === 0} onClick={redo}>
               <Redo2 size={16} />
             </ToolButton>
-            <ToolButton title="Invert the mask (I)" onClick={invert}>
+            <ToolButton title="Invert the mask (I): everything painted becomes kept and the rest repainted" onClick={invert}>
               <Contrast size={16} />
+              <span className="mask-tool-label">Invert</span>
             </ToolButton>
             <ToolButton title="Clear the mask" disabled={!painted} onClick={clear}>
               <Trash2 size={16} />
+              <span className="mask-tool-label">Clear mask</span>
             </ToolButton>
           </div>
 
           <div className="mask-group">
             <ToolButton
-              title={display === "difference" ? "Showing the mask as a difference blend; switch to a cyan tint (T)" : "Showing the mask as a cyan tint; switch to a difference blend (T)"}
-              on={display === "tint"}
+              title={
+                display === "tint"
+                  ? "The mask is red rubylith over the picture; switch to a difference blend (T)"
+                  : "The mask is a difference blend; switch to red rubylith (T)"
+              }
+              on={display === "difference"}
               onClick={swapDisplay}
             >
               <Blend size={16} />
+              <span className="mask-tool-label">{display === "tint" ? "Red mask" : "Difference"}</span>
             </ToolButton>
           </div>
 
@@ -808,7 +825,7 @@ function MaskEditorPanel({
               title={blocker ?? "Redraw the painted area (Ctrl+Enter)"}
             >
               <Check size={15} />
-              Apply
+              Apply Repaint
             </button>
           </div>
         </div>

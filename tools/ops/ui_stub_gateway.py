@@ -23,6 +23,8 @@ It stands in for the gateway on port 31100 (where the Vite dev server proxies):
 * POST /api/v1/upscale     the gateway's own request planning (mode, scale, input checks); fast4x is answered
                            with step_progress (tiles of a still, frames of a clip) and a Lanczos-resized PNG
                            or mp4 at the asked size (the real size limits apply)
+* POST /api/v1/cancel      the studio's Stop: 404 for an unknown job id (as the gateway answers), otherwise the
+                           running job stops at its next step and reports job_cancelled
 * GET  /outputs/stub/...   the fabricated result: a PNG at the requested WxH for image checkpoints
                            (RGBA with a transparent background when rgba is requested), a short test
                            clip for video checkpoints
@@ -70,7 +72,7 @@ FFMPEG = shutil.which("ffmpeg")
 app = FastAPI(title="Zethus UI stub gateway")
 clients: set[WebSocket] = set()
 recorded: list[dict] = []
-active: dict = {"job": None}
+active: dict = {"job": None, "cancel": None}
 settings = {"step_s": 0.3, "demo": True, "latents": True, "load_s": 0.0, "passes": 2, "phases": True,
             "prompt_plus_fails": False}
 
@@ -234,6 +236,16 @@ async def emit_progress(job_id: str, step: int, total: int, status: str, phase: 
                      "status": status, "phase": phase, "pass_no": pass_no})
 
 
+class JobCancelled(Exception):
+    """The studio asked for the job to stop (POST /api/v1/cancel), as the worker's own flag does."""
+
+
+def check_cancel() -> None:
+    flag = active.get("cancel")
+    if flag is not None and flag.is_set():
+        raise JobCancelled()
+
+
 async def run_job(job_id: str, req, kind: str | None) -> None:
     try:
         await asyncio.sleep(0.2 + settings["load_s"])           # --load-ms: a slow model load, no frames yet
@@ -243,11 +255,13 @@ async def run_job(job_id: str, req, kind: str | None) -> None:
             # Prompt+ writes first: its tokens are counted against the 768-token limit and stop well short of it.
             for tokens in range(10, PROMPT_TOKENS_WRITTEN + 1, 10):
                 await asyncio.sleep(PROMPT_TOKEN_S * 10)
+                check_cancel()
                 await emit_progress(job_id, tokens, PROMPT_TOKEN_LIMIT, "enhancing", "Prompt+", 0, 0.0)
         if settings["phases"]:
             # What the real engine reports before the first step: the text encoder streams in layer by layer.
             for layer in range(1, LOAD_LAYERS + 1):
                 await asyncio.sleep(LOAD_LAYER_S)
+                check_cancel()
                 await emit_progress(job_id, layer, LOAD_LAYERS, "loading", "Text encoder layers", -1, LOAD_LAYER_S)
         base_total = max(1, req.steps)
         scene, rng, frame_idx = preview_scene(*parse_resolution(req.resolution)), np.random.default_rng(7), 0
@@ -255,10 +269,12 @@ async def run_job(job_id: str, req, kind: str | None) -> None:
             # A second pass (two-stage models) refines the same picture and counts its own steps from 1.
             total = base_total if pass_no == 0 else max(2, base_total // 3)
             for step in range(1, total + 1):
+                check_cancel()
                 # latent frames at the relay's 10 fps inside each step, converging on the scene
                 subs = max(1, round(step_s * config.LATENT_PREVIEW_FPS)) if settings["latents"] else 1
                 for i in range(subs):
                     await asyncio.sleep(step_s / subs)
+                    check_cancel()
                     if settings["latents"]:
                         share = ((step - 1) + (i + 1) / subs) / total
                         progress = share if pass_no == 0 else 0.9 + 0.1 * share
@@ -270,13 +286,30 @@ async def run_job(job_id: str, req, kind: str | None) -> None:
             # then the VAE decodes tile by tile, counting from 1 again
             for tile in range(1, DECODE_TILES + 1):
                 await asyncio.sleep(DECODE_TILE_S)
+                check_cancel()
                 await emit_progress(job_id, tile, DECODE_TILES, "decoding_vae", "VAE tiles", -1, DECODE_TILE_S)
         result = await asyncio.to_thread(fabricate, job_id, kind, req)
         await broadcast({"event": "job_completed", "job_id": job_id, "result": result})
+    except JobCancelled:
+        await broadcast({"event": "job_cancelled", "job_id": job_id, "cancel_latency_ms": 1.0,
+                         "status": "cancelled"})
     except Exception as exc:                           # a stub failure must still release the lock
         await broadcast({"event": "job_failed", "job_id": job_id, "error": f"{type(exc).__name__}: {exc}"})
     finally:
         active["job"] = None
+        active["cancel"] = None
+
+
+@app.post("/api/v1/cancel")
+async def cancel(req: gateway.CancelRequest):
+    """The studio's Stop: the same shape as the gateway's answer, without a worker to flag."""
+    if active["job"] is None or (req.job_id and req.job_id != active["job"]):
+        raise HTTPException(status_code=404, detail=f"unknown job_id {req.job_id}")
+    flag = active.get("cancel") or asyncio.Event()
+    active["cancel"] = flag
+    flag.set()
+    await broadcast({"event": "cancel_ack", "job_id": active["job"], "flag_set_ms": 1.0})
+    return {"status": "cancelled", "job_id": active["job"], "latency_ms": 1.0, "flag_set_ms": 1.0}
 
 
 @app.get("/api/v1/models")

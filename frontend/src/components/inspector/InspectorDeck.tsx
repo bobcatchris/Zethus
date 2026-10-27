@@ -26,13 +26,14 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
+  Square,
   X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
 import { ModelSelector } from "@/components/models/ModelSelector";
 import { AddPhotoButton } from "@/components/stage/AddPhotoButton";
-import { clipOptions, describeGrid, formatSeconds, snapFrames } from "@/lib/clipLength";
+import { clipChoice, clipOptions, describeClip, describeGrid, formatSeconds } from "@/lib/clipLength";
 import { dispatchGenerate } from "@/lib/gateway";
 import {
   AUTO_ASPECT,
@@ -44,6 +45,7 @@ import {
 import { precisionBadges } from "@/lib/precision";
 import { bindPromptField, bindPromptOpener } from "@/lib/promptFocus";
 import { canDock, type PanelState } from "@/lib/shellLayout";
+import { STOP_LABEL, stopGeneration } from "@/lib/stopJob";
 import {
   familyLabelOf,
   featureOfModel,
@@ -138,6 +140,14 @@ export function InspectorDeck({
     s.items.find((i) => i.id === s.activeItemId) ?? null
   );
   const addItem = useStudioStore((s) => s.addItem);
+  // A render takes over the primary action: it becomes the Stop button. A shot started in a project
+  // that is no longer on the stage counts too - the engine still holds its job.
+  const runningItem = useStudioStore(
+    (s) =>
+      s.items.find((i) => i.status === "generating") ??
+      s.sessions.flatMap((session) => session.items).find((i) => i.status === "generating") ??
+      null
+  );
 
   // --- Conditioning slot (Animate to Video) ---
   const conditioning = useComposerStore((s) => s.conditioning);
@@ -148,8 +158,8 @@ export function InspectorDeck({
   const setAspect = useComposerStore((s) => s.setAspect);
   const tier = useComposerStore((s) => s.tier);
   const setTier = useComposerStore((s) => s.setTier);
-  const clipFrames = useComposerStore((s) => s.clipFrames);
-  const setClipFrames = useComposerStore((s) => s.setClipFrames);
+  const clipSeconds = useComposerStore((s) => s.clipSeconds);
+  const setClipSeconds = useComposerStore((s) => s.setClipSeconds);
   const promptPlus = useComposerStore((s) => s.promptPlus);
   const setPromptPlus = useComposerStore((s) => s.setPromptPlus);
   const rgba = useComposerStore((s) => s.rgba);
@@ -334,8 +344,8 @@ export function InspectorDeck({
       });
       return true;
     }
-    // the length travels already rounded onto the checkpoint's grid, as the chips show it
-    const frames = clip ? snapFrames(clip, clipFrames) : undefined;
+    // the length travels as the frame count the chips name, already on the checkpoint's own grid
+    const frames = clip ? clipChoice(clip, clipSeconds).frames : undefined;
     const item: StudioItem = {
       ...base,
       type: "video",
@@ -359,7 +369,7 @@ export function InspectorDeck({
     const modelId = selectVideoModel();
     // the clip runs on the video checkpoint just chosen, which has its own frame grid
     const runClip = (models.find((m) => m.model_id === modelId) ?? selectedModel)?.clip ?? null;
-    const frames = runClip ? snapFrames(runClip, clipFrames) : undefined;
+    const frames = runClip ? clipChoice(runClip, clipSeconds).frames : undefined;
     const item: StudioItem = {
       id: newStudioItemId(),
       type: "video",
@@ -391,6 +401,8 @@ export function InspectorDeck({
   };
 
   const runPrimary = () => {
+    // while a render runs the primary button is Stop, and Enter is not a second job
+    if (runningItem) return;
     const started = animating ? handleAnimate() : handleGenerate();
     // a drawer or a sheet gets out of the way of the render it started
     const shell = useShellStore.getState();
@@ -433,7 +445,7 @@ export function InspectorDeck({
       ? `${videoPreset.width} × ${videoPreset.height}`
       : null;
 
-  const snappedFrames = clip ? snapFrames(clip, clipFrames) : null;
+  const snappedFrames = clip ? clipChoice(clip, clipSeconds).frames : null;
 
   return (
     <aside
@@ -696,13 +708,13 @@ export function InspectorDeck({
             )}
           </section>
 
-          {/* Length — how long the clip runs, on the checkpoint's own frame grid (video) */}
+          {/* Length — how long the clip runs: seconds the director asks for, frames the engine renders */}
           {!imageMode && clip && snappedFrames !== null && (
             <section className="deck-sec" aria-label="Clip length">
               <div className="deck-label">
                 <span>Length</span>
                 <span className="spacer" />
-                <span className="deck-meta">{snappedFrames} frames</span>
+                <span className="deck-meta">{describeClip(clip, snappedFrames)}</span>
               </div>
               <div role="radiogroup" aria-label="Clip length" className="chips">
                 {clipOptions(clip).map((option) => {
@@ -713,17 +725,20 @@ export function InspectorDeck({
                       type="button"
                       role="radio"
                       aria-checked={active}
-                      title={`${option.frames} frames`}
-                      onClick={() => setClipFrames(option.request)}
-                      className={cn("tool", active && "on")}
+                      title={`${option.preset} s - ${describeClip(clip, option.frames)} (${formatSeconds(option.seconds)})`}
+                      onClick={() => setClipSeconds(option.preset)}
+                      className={cn("tool", "length", active && "on")}
                     >
-                      {formatSeconds(option.seconds)}
+                      {option.preset} s
+                      <span className="length-f">{option.frames}f</span>
                     </button>
                   );
                 })}
               </div>
               <p className="deck-note">
-                {familyName ?? "This checkpoint"} renders {describeGrid(clip)}. Longer clips take longer to render.
+                {familyName ?? "This checkpoint"} renders {describeGrid(clip)}: 1 s is{" "}
+                {clipChoice(clip, 1).frames} frames here. The chip names the length asked for; the clip runs the
+                nearest count this grid allows. Longer clips take longer to render.
               </p>
             </section>
           )}
@@ -759,17 +774,34 @@ export function InspectorDeck({
 
         <div className="deck-foot">
           {hint && <span className="plan-hint">{hint}</span>}
-          <button
-            type="button"
-            onClick={runPrimary}
-            disabled={sendDisabled}
-            title={sendTitle}
-            className="generate"
-          >
-            <ArrowUp size={16} strokeWidth={2.4} aria-hidden="true" />
-            {sendLabel}
-          </button>
-          <span className="deck-keys">Enter generates - Shift+Enter starts a new line</span>
+          {runningItem ? (
+            /* the primary action of a running render: stop it, without unloading the model */
+            <button
+              type="button"
+              onClick={() => void stopGeneration(runningItem.id)}
+              title="Stop this render - the engine drops the job and keeps the model resident"
+              className="generate stop"
+            >
+              <Square size={13} strokeWidth={2.6} fill="currentColor" aria-hidden="true" />
+              {STOP_LABEL}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={runPrimary}
+              disabled={sendDisabled}
+              title={sendTitle}
+              className="generate"
+            >
+              <ArrowUp size={16} strokeWidth={2.4} aria-hidden="true" />
+              {sendLabel}
+            </button>
+          )}
+          <span className="deck-keys">
+            {runningItem
+              ? "Stopping frees the engine for the next shot - the weights stay resident"
+              : "Enter generates - Shift+Enter starts a new line"}
+          </span>
         </div>
       </div>
     </aside>

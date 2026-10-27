@@ -107,8 +107,9 @@ check(eb.FAMILY_SPECS["qwen21_turbo"]["steps"] == 8 and eb.FAMILY_SPECS["qwen21_
       "turbo: 8 steps on the turbo solver")
 for fam in ("qwen21_turbo", "qwen21_base"):
     offered = eb.describe_model(eb.FAMILY_SPECS[fam]["matches"][0], "qwen_2_1")
-    check(offered["runnable"] and offered["features"] == {"prompt_enhancer": "ready", "rgba": "ready"},
-          f"{fam}: runnable, with Prompt+ and RGBA offered as ready (both verified live)", str(offered["features"]))
+    check(offered["runnable"] and offered["features"] == {"prompt_enhancer": "ready", "rgba": "ready", "inpaint": "ready"},
+          f"{fam}: runnable, with Prompt+, RGBA and a masked repaint offered as ready (all verified live)",
+          str(offered["features"]))
 check(eb.FAMILY_SPECS["qwen21_base"]["steps"] == 40 and eb.FAMILY_SPECS["qwen21_base"]["gen_defaults"]["guide_scale"] == 4.0,
       "base: 40 steps at guidance 4")
 

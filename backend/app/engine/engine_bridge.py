@@ -390,8 +390,54 @@ FAMILY_SPECS: dict[str, dict] = {
             "text_encoder": "Qwen3-VL-4B-Instruct/Qwen3-VL-4B-Instruct_quanto_bf16_int8.safetensors",
         },
         "gen_defaults": {"guide_scale": 1.0},
+        # the reference pipeline reads the variant (turbo / raw) from the base model type and the
+        # checkpoint's own defaults file carries the rest
+        "defaults": "krea2_noct_uncensored_v4",
+        "model_type": "krea2_noct_uncensored_v4",
+        "base_model_type": "krea2_turbo",
         # Prompt+ would reuse the model's own Qwen3-VL encoder as the rewriter; not wired yet. The
         # pipeline can repaint under a mask, but there is no weights file here to run it on (Z-027).
+        "features": {"prompt_enhancer": "pending", "inpaint": "pending"},
+    },
+    # Krea 2 Turbo and RAW: the vendor checkpoints the Noct merge is built on. Same SingleStreamDiT, same
+    # Qwen3-VL-4B encoder, same VAE; what differs is the schedule (Turbo: 8 steps, CFG 1; RAW: 52 steps,
+    # CFG 3.5) and that RAW is undistilled, so it takes a negative prompt seriously. The weights are
+    # fetched from the vendor release into ckpts/krea/ (see the README there); until they are on disk the
+    # catalogue does not list them, because it lists what is in the weight store.
+    "krea2_turbo": {
+        "label": "Krea 2 Turbo (quanto int8, 8 steps)",
+        "matches": ("krea2turbo_quanto_bf16_int8", "krea2turbo_bf16"),
+        "kind": "image",
+        "fps": 0.0,
+        "steps": 8,
+        "size_snap": 32,
+        "frame_formula": None,
+        "files": {
+            "transformer": "Krea2Turbo_quanto_bf16_int8.safetensors",
+            "text_encoder": "Qwen3-VL-4B-Instruct/Qwen3-VL-4B-Instruct_quanto_bf16_int8.safetensors",
+        },
+        "gen_defaults": {"guide_scale": 1.0},
+        "defaults": "krea2_turbo",
+        "model_type": "krea2_turbo",
+        "base_model_type": "krea2_turbo",
+        "features": {"prompt_enhancer": "pending", "inpaint": "pending"},
+    },
+    "krea2_raw": {
+        "label": "Krea 2 RAW (quanto int8, CFG base)",
+        "matches": ("krea2raw_quanto_bf16_int8", "krea2raw_bf16"),
+        "kind": "image",
+        "fps": 0.0,
+        "steps": 52,
+        "size_snap": 32,
+        "frame_formula": None,
+        "files": {
+            "transformer": "Krea2Raw_quanto_bf16_int8.safetensors",
+            "text_encoder": "Qwen3-VL-4B-Instruct/Qwen3-VL-4B-Instruct_quanto_bf16_int8.safetensors",
+        },
+        "gen_defaults": {"guide_scale": 3.5},
+        "defaults": "krea2_raw",
+        "model_type": "krea2_raw",
+        "base_model_type": "krea2_raw",
         "features": {"prompt_enhancer": "pending", "inpaint": "pending"},
     },
     # Qwen Image 2.1: one 7B transformer in two checkpoints (the 8-step distilled one and the 40-step base),
@@ -429,8 +475,12 @@ FAMILY_SPECS: dict[str, dict] = {
 }
 
 
-# Composer capabilities per checkpoint, read by the UI from GET /api/v1/models:
-#   "ready"   the gateway can run it now
+# The three Krea 2 checkpoints share one pipeline class, one loader and one interrupt flag:
+# the Noct V4 merge, the distilled Turbo and the undistilled RAW.
+KREA_FAMILIES = ("krea_noct", "krea2_turbo", "krea2_raw")
+
+
+# Composer capabilities per checkpoint, read by the UI from GET /api/v1/models:#   "ready"   the gateway can run it now
 #   "pending" the model supports it but the engine integration is not wired yet (control shown disabled)
 #   "none"    the model has no such feature (control hidden)
 # "inpaint" is a masked repaint of a picture (mask_png + base_image_url, see app/inpaint.py): "ready" means
@@ -772,19 +822,22 @@ def _load_ltx(family: str, load_note) -> dict:
             "interrupt": lambda: setattr(pipeline, "_interrupt", True)}
 
 
-def _load_krea_noct(load_note) -> dict:
+def _load_krea(family: str, load_note) -> dict:
+    """One loader for the three Krea 2 checkpoints: a SingleStreamDiT with a Qwen3-VL-4B encoder and the
+    Qwen VAE. What the checkpoint is (turbo, raw, or the Noct merge) travels in its own defaults file and
+    the base model type, which the reference pipeline reads for its schedule and its CFG."""
     import torch
     from models.krea2.krea2_main import model_factory
-    spec = FAMILY_SPECS["krea_noct"]
-    model_def = _defaults_json("krea2_noct_uncensored_v4")
-    model_def["model"].update({"architecture": "krea2_turbo"})
+    spec = FAMILY_SPECS[family]
+    model_def = _defaults_json(spec["defaults"])
+    # the text encoder lives in its own folder in the engine's weight store, with the tokenizer beside it
     model_def.update({"text_encoder_folder": "Qwen3-VL-4B-Instruct"})
-    load_note("krea_noct: SingleStreamDiT + Qwen3-VL-4B + Qwen VAE")
+    load_note(f"{family}: SingleStreamDiT + Qwen3-VL-4B + Qwen VAE")
     pipeline = model_factory(
         checkpoint_dir=str(config.CKPTS_DIR),
         model_filename=[_ck(spec["files"]["transformer"])],
-        model_type="krea2_noct_uncensored_v4",
-        base_model_type="krea2_turbo",
+        model_type=spec["model_type"],
+        base_model_type=spec["base_model_type"],
         model_def=model_def,
         text_encoder_filename=_ck(spec["files"]["text_encoder"]),
         dtype=torch.bfloat16,
@@ -796,7 +849,7 @@ def _load_krea_noct(load_note) -> dict:
     if getattr(pipeline.text_encoder, "visual", None) is not None:
         pipe["vision_encoder"] = pipeline.text_encoder.visual
     offloadobj = _profile_pipe(pipe)
-    return {"family": "krea_noct", "pipeline": pipeline, "pipe": pipe, "offloadobj": offloadobj,
+    return {"family": family, "pipeline": pipeline, "pipe": pipe, "offloadobj": offloadobj,
             "interrupt": lambda: setattr(pipeline.pipeline, "_interrupt", True)}
 
 
@@ -826,7 +879,9 @@ _LOADERS = {
     "ltx25_distilled": lambda note: _load_ltx("ltx25_distilled", note),
     "ltx23_distilled": lambda note: _load_ltx("ltx23_distilled", note),
     "sulphur": lambda note: _load_ltx("sulphur", note),
-    "krea_noct": _load_krea_noct,
+    "krea_noct": lambda note: _load_krea("krea_noct", note),
+    "krea2_turbo": lambda note: _load_krea("krea2_turbo", note),
+    "krea2_raw": lambda note: _load_krea("krea2_raw", note),
     "qwen21_turbo": lambda note: _load_qwen21("qwen21_turbo", note),
     "qwen21_base": lambda note: _load_qwen21("qwen21_base", note),
 }
@@ -986,7 +1041,7 @@ _PREVIEW_TABLES = {
     "wan22": ("wan", "i2v_2_2"),
     "h3_eros": ("minimax_h3", None), "h3_fl2va": ("minimax_h3", None),
     "ltx25_distilled": ("ltx2", "ltx2_22B"), "ltx23_distilled": ("ltx2", "ltx2_22B"), "sulphur": ("ltx2", "ltx2_22B"),
-    "krea_noct": ("qwen", None),
+    "krea_noct": ("qwen", None), "krea2_turbo": ("qwen", None), "krea2_raw": ("qwen", None),
 }
 
 
@@ -1169,7 +1224,7 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
     preview_factors = _preview_factors(handle["family"])
     # The pipelines read ``_interrupt`` in their loops, but only the reference orchestrator ever
     # initializes it (False before each run), so a freshly loaded pipeline has no such attribute.
-    (pipeline.pipeline if handle["family"] == "krea_noct" else pipeline)._interrupt = False
+    (pipeline.pipeline if handle["family"] in KREA_FAMILIES else pipeline)._interrupt = False
     prompt = job.get("prompt") or ""
     negative = job.get("negative_prompt") or ""
     steps = int(job.get("steps") or spec["steps"])
@@ -1326,7 +1381,10 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
             return {"frames": _to_frame_list(x), "fps": spec["fps"], "audio": audio,
                     "audio_sample_rate": spec.get("audio_sample_rate"), "family": family,
                     "seed": seed, "width": width, "height": height}
-        if family == "krea_noct":
+        if family in ("krea_noct", "krea2_turbo", "krea2_raw"):
+            # one call for the three Krea 2 checkpoints: the reference pipeline reads "turbo" from the
+            # base model type (it forces CFG 1 and its own schedule) and "raw" from the same field (it
+            # keeps the CFG the request asked for)
             result = pipeline.generate(
                 seed=seed, input_prompt=prompt, n_prompt=negative or None,
                 sampling_steps=steps, width=width, height=height,

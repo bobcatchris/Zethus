@@ -3,8 +3,12 @@
 # ==============================================================================
 
 # --- Checkpoints & Model Weights (150 GB+ local assets) -----------------------
-ckpts/*
+ckpts/**
 !ckpts/README.md
+# a family's own notes (where its weights come from, how they are linked) are text, not weights; git
+# cannot re-include a file under an excluded directory, so that one directory is re-included by name
+!ckpts/krea/
+!ckpts/krea/README.md
 *.safetensors
 *.gguf
 *.bin

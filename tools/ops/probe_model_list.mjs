@@ -111,7 +111,7 @@ s.setShowAll(true);
 check("setShowAll(true) switches the raw files on", store.getState().showAll === true);
 store.getState().setShowAll(false);
 
-check("the default model is a checkpoint (the Wan 2.2 one when it is installed)",
+check("the default model is a checkpoint, and the fast still one the studio opens on (Qwen 2.1 Turbo when installed)",
   lib.isCheckpoint(s.models.find((m) => m.model_id === s.selectedModelId)) && (data.default === null || s.selectedModelId === data.default),
   String(s.selectedModelId));
 const first = s.selectedModelId;

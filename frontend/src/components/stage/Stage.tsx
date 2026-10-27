@@ -18,6 +18,7 @@ import {
   PenLine,
   Plus,
   RefreshCw,
+  Square,
 } from "lucide-react";
 import { requestInpaintEditor } from "@/components/inpaint/InpaintEditor";
 import { AddPhotoButton } from "./AddPhotoButton";
@@ -31,6 +32,7 @@ import {
   FAST_UPSCALE_SCALE,
   resolutionForAspect,
 } from "@/lib/gateway";
+import { stopGeneration } from "@/lib/stopJob";
 import { counterLabel, type DevelopSample } from "@/lib/develop";
 import { noticeLabel } from "@/lib/jobFeatures";
 import { focusPrompt } from "@/lib/promptFocus";
@@ -591,6 +593,17 @@ export function Stage({ className }: { className?: string }) {
             </div>
           )}
         </div>
+      ) : activeItem.status === "cancelled" ? (
+        <div className="stage-frame">
+          <div className="failed">
+            <Square className="size-4 text-[var(--text-3)]" aria-hidden="true" />
+            <strong>Stopped</strong>
+            <p className="text-xs">
+              You stopped this render before the engine finished it. Regenerate runs it again with the same
+              prompt - the model stays loaded.
+            </p>
+          </div>
+        </div>
       ) : activeItem.status === "error" ? (
         <div className="stage-frame">
           <div className="failed">
@@ -640,13 +653,30 @@ export function Stage({ className }: { className?: string }) {
           LIVE
         </span>
       )}
-      {generating && (totalSteps > 0 || live) && (
-        <span className="pointer-events-none absolute right-8 top-4 z-10 rounded-full border border-white/10 bg-black/50 px-2.5 py-1 font-mono text-[10px] font-semibold tabular-nums tracking-wider text-white/85 backdrop-blur-md">
-          {counterLabel(live ? telemetry!.status : "denoising", step, totalSteps)}
-          {live && telemetry!.status === "denoising" && stepTime > 0
-            ? ` · ${stepTime.toFixed(2)} s/it`
-            : ""}
-        </span>
+      {generating && (
+        <div className="absolute right-8 top-4 z-10 flex items-center gap-1.5">
+          {(totalSteps > 0 || live) && (
+            <span className="pointer-events-none rounded-full border border-white/10 bg-black/50 px-2.5 py-1 font-mono text-[10px] font-semibold tabular-nums tracking-wider text-white/85 backdrop-blur-md">
+              {counterLabel(live ? telemetry!.status : "denoising", step, totalSteps)}
+              {live && telemetry!.status === "denoising" && stepTime > 0
+                ? ` · ${stepTime.toFixed(2)} s/it`
+                : ""}
+            </span>
+          )}
+          {/* Stop, in the corner of the card that is developing (the job stops, the model stays hot) */}
+          <button
+            type="button"
+            onClick={() => {
+              if (activeItem) void stopGeneration(activeItem.id);
+            }}
+            title="Stop this render - the engine drops the job and keeps the model resident"
+            aria-label="Stop the render"
+            className="stage-stop"
+          >
+            <Square size={9} strokeWidth={2.8} fill="currentColor" aria-hidden="true" />
+            Stop
+          </button>
+        </div>
       )}
 
       {/* Stage bar — meta line, then the actions card */}

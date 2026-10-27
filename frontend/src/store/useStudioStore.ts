@@ -77,7 +77,8 @@ export interface StudioItem {
   inpaint?: { baseUrl: string; maskPng: string };
   /** In the gateway's own words, why it refused to start this item's job (unset when it did not refuse). */
   failure?: string;
-  status: "idle" | "generating" | "completed" | "error";
+  /** "cancelled": stopped on purpose (the Stop control), which is not a failure and keeps the prompt. */
+  status: "idle" | "generating" | "completed" | "error" | "cancelled";
   step?: number;
   totalSteps?: number;
 }

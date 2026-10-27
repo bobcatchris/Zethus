@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { DEFAULT_CLIP_FRAMES } from "@/lib/clipLength";
+import { DEFAULT_CLIP_SECONDS, nearestPresetSeconds } from "@/lib/clipLength";
 import type { ResolutionTier } from "@/lib/imageShape";
 
 // Decline HMR so store edits reload cleanly instead of leaving the React tree
@@ -47,8 +47,11 @@ interface ComposerStoreState {
   aspect: string;
   /** Still-image quality tier (Auto / 1K / 1.5K / 2K). */
   tier: ResolutionTier;
-  /** Clip length asked for, in frames; each checkpoint rounds it up onto its own frame grid (video models). */
-  clipFrames: number;
+  /**
+   * Clip length asked for, in seconds (one of `CLIP_PRESET_SECONDS`). Each checkpoint turns it into
+   * the frame count nearest on its own grid (video models), so the chip and the request agree.
+   */
+  clipSeconds: number;
   /** Prompt+: rewrite the prompt before rendering (image models). */
   promptPlus: boolean;
   /** RGBA: keep the generated alpha channel (image models that support it). */
@@ -56,7 +59,7 @@ interface ComposerStoreState {
 
   setAspect: (aspect: string) => void;
   setTier: (tier: ResolutionTier) => void;
-  setClipFrames: (frames: number) => void;
+  setClipSeconds: (seconds: number) => void;
   setPromptPlus: (on: boolean) => void;
   setRgba: (on: boolean) => void;
 }
@@ -72,26 +75,38 @@ export const useComposerStore = create<ComposerStoreState>()(
 
       aspect: "16:9",
       tier: "auto",
-      clipFrames: DEFAULT_CLIP_FRAMES,
+      clipSeconds: DEFAULT_CLIP_SECONDS,
       promptPlus: false,
       rgba: false,
 
       setAspect: (aspect) => set({ aspect }),
       setTier: (tier) => set({ tier }),
-      setClipFrames: (clipFrames) => set({ clipFrames }),
+      setClipSeconds: (clipSeconds) => set({ clipSeconds: nearestPresetSeconds(clipSeconds) }),
       setPromptPlus: (promptPlus) => set({ promptPlus }),
       setRgba: (rgba) => set({ rgba }),
     }),
     {
       name: "zethus-composer",
-      version: 1,
+      // v2: the length became seconds (`clipSeconds`); a v1 copy's `clipFrames` is dropped, and the
+      // merge below puts the default duration back when the stored one is not a preset.
+      version: 2,
       partialize: (state) => ({
         aspect: state.aspect,
         tier: state.tier,
-        clipFrames: state.clipFrames,
+        clipSeconds: state.clipSeconds,
         promptPlus: state.promptPlus,
         rgba: state.rgba,
       }),
+      merge: (persisted, current) => {
+        const stored = (persisted ?? {}) as Partial<ComposerStoreState>;
+        return {
+          ...current,
+          ...stored,
+          clipSeconds: nearestPresetSeconds(
+            typeof stored.clipSeconds === "number" ? stored.clipSeconds : DEFAULT_CLIP_SECONDS
+          ),
+        };
+      },
     }
   )
 );

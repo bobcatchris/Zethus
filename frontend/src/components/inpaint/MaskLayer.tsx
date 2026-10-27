@@ -1,12 +1,14 @@
 // The inpaint mask on screen: the operation list drawn as SVG vector paths over the picture.
 //
-// The layer is a black field with white strokes (white = repaint). In "difference" view the whole svg is
-// blended onto the picture with `mix-blend-mode: difference`: black leaves the picture alone, white inverts
-// it, so the painted area is readable over any content and the strokes need no colour of their own. "Tint"
-// view turns the same white into translucent cyan instead (a picture that is mid-grey where you paint gives
-// a difference blend nothing to show). Everything is vector in picture pixels, so it stays crisp at any
-// zoom; an eraser stroke is black, and Invert is a white rect in the `difference` blend inside an isolated
-// group, which swaps black and white exactly as the exported mask does (`lib/maskRaster.ts`).
+// The layer is a black field with white strokes (white = repaint). In "tint" view (the default) the
+// white of the mask becomes the alpha of a translucent rubylith red, so the painted area reads as a
+// marking pen over the picture - the way a mask is understood at a glance. "Difference" view blends the
+// same black-and-white field onto the picture with `mix-blend-mode: difference`: black leaves the
+// picture alone, white inverts it, which stays readable over a picture that is red or grey itself, at
+// the cost of looking like a glitch until you know what it is. Everything is vector in picture pixels,
+// so it stays crisp at any zoom; an eraser stroke is black, and Invert is a white rect in the
+// `difference` blend inside an isolated group, which swaps black and white exactly as the exported mask
+// does (`lib/maskRaster.ts`).
 import { memo, useId, useMemo } from "react";
 import { brushFeather, brushWidth, liveOps, strokePathData, type MaskOp, type StrokeOp } from "@/lib/maskOps";
 
@@ -15,8 +17,14 @@ export type MaskDisplay = "difference" | "tint";
 /** A blur below this many picture px is not worth a filter. */
 const MIN_BLUR = 0.05;
 
-/** Studio cyan as the 0..1 channels of the tint filter. */
-const TINT_RGB = [0.133, 0.827, 0.933] as const;
+/** Rubylith red (#ef4444) as the 0..1 channels of the tint filter. */
+const TINT_RGB = [0.937, 0.267, 0.267] as const;
+
+/** How solid the rubylith reads over the picture: enough to see the area, not enough to hide it. */
+const TINT_OPACITY = 0.45;
+
+/** The difference view inverts whatever is under it, so it is mixed in softer than the tint. */
+const DIFFERENCE_OPACITY = 0.75;
 
 function blurKey(blur: number): string {
   return blur.toFixed(2).replace(".", "_");
@@ -87,7 +95,10 @@ export const MaskLayer = memo(function MaskLayer({ ops, live, liveVersion, width
       viewBox={`0 0 ${width} ${height}`}
       aria-hidden="true"
       data-display={display}
-      style={{ mixBlendMode: tint ? "normal" : "difference", opacity: tint ? 0.55 : 0.75 }}
+      style={{
+        mixBlendMode: tint ? "normal" : "difference",
+        opacity: tint ? TINT_OPACITY : DIFFERENCE_OPACITY,
+      }}
     >
       <defs>
         {blurs.map((blur) => (
@@ -112,7 +123,7 @@ export const MaskLayer = memo(function MaskLayer({ ops, live, liveVersion, width
           height={height}
           colorInterpolationFilters="sRGB"
         >
-          {/* the white of the mask becomes the alpha of a cyan fill */}
+          {/* the white of the mask becomes the alpha of a rubylith fill */}
           <feColorMatrix
             type="matrix"
             values={`0 0 0 0 ${TINT_RGB[0]}  0 0 0 0 ${TINT_RGB[1]}  0 0 0 0 ${TINT_RGB[2]}  1 0 0 0 0`}

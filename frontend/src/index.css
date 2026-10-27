@@ -677,6 +677,22 @@
     opacity: 0.7;
   }
 
+  /* a length chip: the seconds it runs, and the frame count the engine will really render */
+  .tool.length {
+    gap: 5px;
+    padding: 0 9px;
+  }
+
+  .tool.length .length-f {
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-3);
+  }
+
+  .tool.length.on .length-f {
+    color: var(--text-2);
+  }
+
   /* a smaller chip, for the label rows of the deck */
   .tool.sm {
     height: 24px;
@@ -1136,6 +1152,21 @@
     color: var(--text-2);
   }
 
+  /* what the editor is for, in three steps, above the picture */
+  .mask-guide {
+    flex: none;
+    margin: 0;
+    padding: 0 18px 10px;
+    font-size: 12.5px;
+    color: var(--text-3);
+  }
+
+  /* a tool button that carries its own word, not only an icon */
+  .mask-tool-label {
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
   /* a row of tools on a grey track; the active one is lifted off it */
   .mask-group {
     display: flex;
@@ -1147,8 +1178,10 @@
   }
 
   .mask-group .icon-btn {
-    width: 32px;
-    height: 32px;
+    width: auto;
+    min-width: 32px;
+    padding: 0 9px;
+    gap: 6px;
     border-radius: 11px;
   }
 
@@ -2091,6 +2124,39 @@
     opacity: 0.28;
     box-shadow: none;
     cursor: default;
+  }
+
+  /* the primary action while a render runs: stop it, in the destructive colour rather than the ink one */
+  .generate.stop {
+    background: hsl(var(--destructive));
+    color: hsl(var(--destructive-foreground));
+    box-shadow: 0 8px 20px -12px hsl(var(--destructive) / 0.9);
+  }
+
+  /* the Stop chip in the corner of the developing card on the stage */
+  .stage-stop {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 23px;
+    padding: 0 9px;
+    border: 0;
+    border-radius: 999px;
+    background: hsl(var(--destructive));
+    color: hsl(var(--destructive-foreground));
+    font-family: var(--font);
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    cursor: pointer;
+    box-shadow: 0 6px 16px -8px rgba(0, 0, 0, 0.6);
+    transition: filter 0.15s, transform 0.15s;
+  }
+
+  .stage-stop:hover {
+    filter: brightness(1.08);
+    transform: translateY(-1px);
   }
 
   .deck-keys {

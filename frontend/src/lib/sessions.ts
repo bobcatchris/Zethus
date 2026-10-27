@@ -99,6 +99,17 @@ export function isRendering(items: StudioItem[]): boolean {
 export function itemForStorage(item: StudioItem): StudioItem | null {
   const kept: StudioItem = { ...item };
   delete kept.inpaint;
+  // a shot stopped on purpose comes back stopped: it is not a failure, and the picture it had before
+  // (a Regenerate cut short) comes back with it
+  if (item.status === "cancelled") {
+    kept.status = "cancelled";
+    kept.url = isDurableUrl(item.url) ? item.url : "";
+    kept.thumbnailUrl = isDurableUrl(item.thumbnailUrl) ? item.thumbnailUrl : "";
+    delete kept.step;
+    delete kept.totalSteps;
+    delete kept.failure;
+    return kept;
+  }
   const finished = item.status === "completed" || ((item.status === "generating" || item.status === "idle") && isDurableUrl(item.url));
   if (finished) {
     if (!isDurableUrl(item.url)) return null;
@@ -154,7 +165,7 @@ export function toStored(live: LiveSession, saved: Session[], now: number): Stor
 }
 
 const ITEM_TYPES = new Set(["image", "video"]);
-const ITEM_STATES = new Set(["idle", "generating", "completed", "error"]);
+const ITEM_STATES = new Set(["idle", "generating", "completed", "error", "cancelled"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import shutil
 import subprocess
 import sys
@@ -77,11 +78,25 @@ for family in sorted(videos):
 for family in sorted(stills):
     check(eb.clip_spec(family) is None and eb.snap_frames(family, 33) == 1, f"{family}: a still has no clip grid (one frame)")
 
-# the grids the owner asked to see on the chip (5 / 17 / 33 / 65 frames, rounded per family)
-rows = {family: sorted({eb.snap_frames(family, f) for f in (5, 17, 33, 65)}) for family in sorted(videos)}
-check(rows["wan22"] == [5, 17, 33, 65], "Wan 2.2 offers 5 / 17 / 33 / 65 frames as asked", str(rows["wan22"]))
-check(rows["ltx25_distilled"] == [17, 33, 65], "LTX 2.5: 5 rounds up to the 17-frame minimum, so three rows", str(rows["ltx25_distilled"]))
-check(rows["h3_eros"] == [22, 39, 73], "MiniMax H3: 22 / 39 / 73 frames (17k + 5)", str(rows["h3_eros"]))
+# the durations the chip offers, turned into frames on each family's own grid (nearest count, not rounded up)
+CHIP_SECONDS = (1, 2, 3, 4, 5)
+
+
+def chip_frames(family: str, seconds: float) -> int:
+    clip = eb.clip_spec(family)
+    steps = max(0, math.floor((seconds * clip["fps"] - clip["frame_offset"]) / clip["frame_step"] + 0.5))
+    return max(clip["min_frames"], clip["frame_offset"] + clip["frame_step"] * steps)
+
+
+rows = {family: sorted({chip_frames(family, s) for s in CHIP_SECONDS}) for family in sorted(videos)}
+check(rows["wan22"] == [17, 33, 49, 65, 81],
+      "Wan 2.2 (16 fps, 4k + 1): 1-5 s is 17 / 33 / 49 / 65 / 81 frames", str(rows["wan22"]))
+check(rows["ltx25_distilled"] == [25, 49, 73, 97, 121],
+      "LTX 2.5 (24 fps, 8k + 1): 1-5 s is 25 / 49 / 73 / 97 / 121 frames", str(rows["ltx25_distilled"]))
+# the 17k + 5 grid cannot land on a whole second at 24 fps: 5 s is 124 frames (5.2 s), not 141 (5.9 s),
+# which is what rounding up would have given
+check(rows["h3_eros"] == [22, 56, 73, 90, 124],
+      "MiniMax H3 (24 fps, 17k + 5): 1-5 s is 22 / 56 / 73 / 90 / 124 frames", str(rows["h3_eros"]))
 
 # -- B. the catalogue ---------------------------------------------------------------------------------
 models = gateway._discover_models()
@@ -138,6 +153,7 @@ else:
     handoff.parent.mkdir(parents=True, exist_ok=True)
     handoff.write_text(json.dumps({
         "requested": REQUESTED,
+        "presets": list(CHIP_SECONDS),
         "families": {family: {"clip": eb.clip_spec(family), "snaps": snaps[family], "rows": rows[family]} for family in sorted(videos)},
     }), encoding="utf-8")
     run = subprocess.run([node, str(ROOT / "tools" / "ops" / "probe_clip_length.mjs"), str(handoff)],

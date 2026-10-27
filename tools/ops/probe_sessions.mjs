@@ -204,6 +204,12 @@ console.log("\n# a shot as kept for a reload");
   check("an idle shot that has a served picture returns as that picture", idleWithFile !== null && idleWithFile.status === "completed");
   const failed = itemForStorage(item({ status: "error", url: "", failure: "The gateway said no." }));
   check("a failed shot stays failed and keeps the gateway's words", failed !== null && failed.status === "error" && failed.failure === "The gateway said no.", show(failed));
+  const stopped = itemForStorage(item({ status: "cancelled", url: "", thumbnailUrl: "", step: 3, totalSteps: 8, failure: "old" }));
+  check("a shot stopped on purpose comes back stopped, not failed (a stop is not a failure)",
+    stopped !== null && stopped.status === "cancelled" && !("failure" in stopped) && !("step" in stopped), show(stopped));
+  const stoppedOnPicture = itemForStorage(item({ status: "cancelled", url: "/outputs/videos/a.png", thumbnailUrl: "/outputs/videos/a.png" }));
+  check("…and a stop on a Regenerate keeps the picture it was replacing",
+    stoppedOnPicture !== null && stoppedOnPicture.status === "cancelled" && stoppedOnPicture.url === "/outputs/videos/a.png", show(stoppedOnPicture));
   const failedNoWords = itemForStorage(item({ status: "error", url: "" }));
   check("a failed shot without words gets none made up", failedNoWords !== null && !("failure" in failedNoWords), show(failedNoWords));
   const failedKeeps = itemForStorage(item({ status: "error", failure: "x", inpaint: { baseUrl: "d", maskPng: "d" } }));
@@ -505,7 +511,7 @@ const studio = () => useStudioStore.getState();
 const shot = (id, over = {}) => item({ id, prompt: `shot ${id}`, ...over });
 function freshStudio() {
   useStudioStore.setState({ sessionId: "S0", sessionName: "", sessionCreatedAt: 1, items: [], activeItemId: null, sessions: [] });
-  useComposerStore.setState({ conditioning: null, prompt: "", aspect: "16:9", tier: "auto", clipFrames: 121 });
+  useComposerStore.setState({ conditioning: null, prompt: "", aspect: "16:9", tier: "auto", clipSeconds: 5 });
   useSettingsStore.setState({ negativePrompt: "blurry", steps: 8 });
   useModelStore.setState({ selectedModelId: "model-a" });
   bindPromptField(null);
@@ -533,7 +539,7 @@ function freshStudio() {
   studio().addItem(shot("a"));
   studio().addItem(shot("b", { status: "generating", url: "", step: 2, totalSteps: 8 }));
   studio().renameSession("S0", "Fox study");
-  useComposerStore.setState({ prompt: "next one", aspect: "9:16", tier: "2k", clipFrames: 97, conditioning: { itemId: "a", url: "/outputs/videos/a.png", prompt: "p", aspectRatio: "16:9" } });
+  useComposerStore.setState({ prompt: "next one", aspect: "9:16", tier: "2k", clipSeconds: 4, conditioning: { itemId: "a", url: "/outputs/videos/a.png", prompt: "p", aspectRatio: "16:9" } });
   useSettingsStore.setState({ negativePrompt: "no hands", steps: 12 });
   useModelStore.setState({ selectedModelId: "model-z" });
   const before = studio().items;
@@ -546,7 +552,7 @@ function freshStudio() {
   check("the shot that was rendering stays rendering in the saved session", s.sessions[0].items[1].status === "generating" && s.sessions[0].items[1].step === 2);
   check("prompt and negative prompt are cleared", useComposerStore.getState().prompt === "" && useSettingsStore.getState().negativePrompt === "");
   check("the reference still is cleared", useComposerStore.getState().conditioning === null);
-  check("aspect, quality tier and clip length stay", useComposerStore.getState().aspect === "9:16" && useComposerStore.getState().tier === "2k" && useComposerStore.getState().clipFrames === 97);
+  check("aspect, quality tier and clip length stay", useComposerStore.getState().aspect === "9:16" && useComposerStore.getState().tier === "2k" && useComposerStore.getState().clipSeconds === 4);
   check("steps stay", useSettingsStore.getState().steps === 12);
   check("the model stays", useModelStore.getState().selectedModelId === "model-z");
   check("the cursor goes into the prompt", field.focusCalls === 1);

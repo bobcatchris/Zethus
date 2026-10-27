@@ -55,26 +55,32 @@ for (const [family, data] of Object.entries(expected.families)) {
   check(`${family}: rows ascending, no duplicates, every one on the grid`,
     frames.every((f, i) => i === 0 || f > frames[i - 1])
       && frames.every((f) => f >= data.clip.min_frames && (f - data.clip.frame_offset) % data.clip.frame_step === 0));
-  check(`${family}: a row's request (the stored choice) is a preset and snaps back to the row`,
-    rows.every((r) => lib.CLIP_PRESET_FRAMES.includes(r.request) && lib.snapFrames(data.clip, r.request) === r.frames));
-  check(`${family}: a row stores the preset nearest its frames (the largest preset that lands on it)`,
-    rows.every((r) => r.request === Math.max(...lib.CLIP_PRESET_FRAMES.filter((p) => lib.snapFrames(data.clip, p) === r.frames))),
-    JSON.stringify(rows.map((r) => [r.frames, r.request])));
+  check(`${family}: a row stores a preset duration and that duration gives the row's frames back`,
+    rows.every((r) => expected.presets.includes(r.preset) && lib.framesForSeconds(data.clip, r.preset) === r.frames),
+    JSON.stringify(rows.map((r) => [r.frames, r.preset])));
+  check(`${family}: a row keeps the shortest preset that lands on its frames`,
+    rows.every((r) => r.preset === Math.min(...expected.presets.filter((p) => lib.framesForSeconds(data.clip, p) === r.frames))),
+    JSON.stringify(rows.map((r) => [r.frames, r.preset])));
   check(`${family}: seconds are frames / fps`,
     rows.every((r) => Math.abs(r.seconds - r.frames / data.clip.fps) < 1e-9));
-  const fallback = lib.snapFrames(data.clip, lib.DEFAULT_CLIP_FRAMES);
-  check(`${family}: the default length (${lib.DEFAULT_CLIP_FRAMES} frames) is one of the rows, so a fresh chip names a listed length`,
-    frames.includes(fallback), `${fallback} not in ${JSON.stringify(frames)}`);
+  const start = lib.clipChoice(data.clip, lib.DEFAULT_CLIP_SECONDS);
+  check(`${family}: the default length (${lib.DEFAULT_CLIP_SECONDS} s) is one of the rows, so a fresh chip names a listed length`,
+    frames.includes(start.frames) && start.preset === lib.DEFAULT_CLIP_SECONDS, `${start.frames} not in ${JSON.stringify(frames)}`);
+  check(`${family}: the length a chip names is the length that will run (frames are on the grid and round to themselves)`,
+    rows.every((r) => lib.snapFrames(data.clip, r.frames) === r.frames));
 }
 
 // --- odd input -----------------------------------------------------------------------------------------------
 const wan = expected.families.wan22.clip;
 const h3 = expected.families.h3_eros.clip;
 const ltx = expected.families.ltx25_distilled.clip;
-check("picking LTX's 17-frame row and then Wan 2.2 gives Wan's 17-frame row, not its shortest clip",
-  lib.snapFrames(wan, lib.clipOptions(ltx)[0].request) === 17);
-check("picking MiniMax H3's first row (22 frames) and then Wan 2.2 gives Wan's 17-frame row",
-  lib.snapFrames(wan, lib.clipOptions(h3)[0].request) === 17);
+check("one second is 17 frames on Wan 2.2 and 25 on LTX, so the same choice runs the same time, not the same count",
+  lib.clipChoice(wan, 1).frames === 17 && lib.clipChoice(ltx, 1).frames === 25);
+check("five seconds is 81 frames on Wan, 121 on LTX and 124 on MiniMax H3 (17k + 5 cannot land on a whole second)",
+  lib.clipChoice(wan, 5).frames === 81 && lib.clipChoice(ltx, 5).frames === 121 && lib.clipChoice(h3, 5).frames === 124);
+check("a stored duration outside the presets lands on the nearest one",
+  lib.clipChoice(wan, 2.4).preset === 2 && lib.clipChoice(wan, 2.6).preset === 3
+    && lib.clipChoice(wan, 99).preset === lib.CLIP_MAX_SECONDS && lib.clipChoice(wan, -4).preset === 1);
 check("below the minimum, zero and negative requests give the shortest clip",
   [1, 0, -9].every((r) => lib.snapFrames(wan, r) === wan.min_frames && lib.snapFrames(h3, r) === h3.min_frames));
 check("a non-number request (NaN, Infinity) falls back to the default length instead of poisoning the request",
@@ -99,6 +105,8 @@ const wording = [
   ["formatSeconds(12.4)", lib.formatSeconds(12.4), "12 s"],
   ["describeGrid(Wan 2.2)", lib.describeGrid(wan), "4n + 1 frames at 16 fps"],
   ["describeGrid(MiniMax H3)", lib.describeGrid(h3), "17n + 5 frames at 24 fps"],
+  ["describeClip(Wan 2.2, 33)", lib.describeClip(wan, 33), "33 frames at 16 fps"],
+  ["describeClip(LTX 2.5, 25)", lib.describeClip(ltx, 25), "25 frames at 24 fps"],
 ];
 for (const [label, got, want] of wording) check(`${label} reads "${want}"`, got === want, `"${got}"`);
 

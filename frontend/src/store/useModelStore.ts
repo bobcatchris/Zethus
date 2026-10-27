@@ -31,12 +31,21 @@ const FAMILY_LABELS: Record<string, string> = {
   wan_2_1: "Wan 2.1",
   minimax_h3: "MiniMax H3",
   qwen_2_1: "Qwen Image 2.1",
+  krea: "Krea 2",
   sulphur: "Sulphur",
   ltx_video: "LTX-Video",
 };
 
-/** Display order for known families; unknown families sort after, A-Z. */
+/**
+ * Display order for known families; unknown families sort after, A-Z.
+ *
+ * Qwen Image 2.1 leads because this is a picture-and-clip studio, not a clip-only one: its Turbo
+ * checkpoint answers a still from resident weights, while the 14B clip models spend minutes on one
+ * shot. The first family here is also where a workspace with no stored pick starts (`preferredDefault`).
+ */
 export const FAMILY_ORDER = [
+  "Qwen Image 2.1",
+  "Krea 2",
   "Wan 2.2",
   "Wan 2.1",
   "MiniMax H3",
@@ -44,7 +53,6 @@ export const FAMILY_ORDER = [
   "LTX-Video 2.3",
   "LTX-Video",
   "Sulphur",
-  "Qwen Image 2.1",
 ];
 
 /** Checkpoint folders holding still-image models, for gateways without the `kind` field. */
@@ -172,14 +180,25 @@ export function listModels(
 }
 
 /**
- * Default checkpoint when the user has not picked one: the first model of the
- * first known generative family. Raw files are never a default, and neither
- * are checkpoints without a runnable pipeline unless nothing else exists.
+ * Checkpoints the studio opens on, best first: a still model that answers in seconds from resident
+ * weights. A workspace that has no pick of its own (first load, cleared storage) lands here rather than
+ * on whatever the catalogue happens to list first, which used to be the 14B clip model.
+ */
+export const PREFERRED_DEFAULT_IDS = ["qwen-image-2.1-turbo-int8-convrot"] as const;
+
+/**
+ * Default checkpoint when the user has not picked one: the first of `PREFERRED_DEFAULT_IDS` the
+ * catalogue actually carries, else the first model of the first known generative family. Raw files are
+ * never a default, and neither are checkpoints without a runnable pipeline unless nothing else exists.
  */
 function preferredDefault(models: ModelInfo[]): string | null {
   const checkpoints = models.filter(isCheckpoint);
   const runnable = checkpoints.filter(isRunnable);
   const pool = runnable.length > 0 ? runnable : checkpoints;
+  for (const id of PREFERRED_DEFAULT_IDS) {
+    const hit = pool.find((m) => m.model_id.toLowerCase() === id.toLowerCase());
+    if (hit) return hit.model_id;
+  }
   const generative = groupModels(pool).find((g) => FAMILY_ORDER.includes(g.label));
   return generative?.models[0]?.model_id ?? pool[0]?.model_id ?? null;
 }

@@ -52,6 +52,8 @@ ckpts/
   sulphur/
     sulphur_dev_fp8mixed.safetensors
     flux_vae.safetensors
+  krea/                    # Krea 2: Turbo and RAW from the vendor release, Noct V4 linked (see krea/README.md)
+    KreaNoct_V4_int8_convrot.safetensors
   encoders/
     umt5-xxl/
     gemma4-12b-ltx-v1/

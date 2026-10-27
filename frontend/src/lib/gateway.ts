@@ -206,6 +206,28 @@ async function postJob(
 }
 
 /**
+ * Stop the job the gateway is running (POST /api/v1/cancel). The gateway answers as soon as the worker's
+ * cancel flag is set (`cancelled`, with the time it took) or that the command is on its way
+ * (`cancel_sent`); either way the worker winds the job down and releases the single-job lock. Returns
+ * false when the gateway refused or could not be reached, so the caller can leave the shot rendering
+ * instead of pretending it stopped.
+ */
+export async function dispatchCancel(jobId: string): Promise<boolean> {
+  if (!jobId) return false;
+  if (USE_MOCK_TELEMETRY) return true;
+  try {
+    const res = await fetch("/api/v1/cancel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ job_id: jobId }),
+    });
+    return res.ok;
+  } catch {
+    return false; // gateway unreachable — nothing was stopped
+  }
+}
+
+/**
  * Size multiple of the Upscale action by media when none is chosen: a still gets the network's full 4x; a clip
  * 2x, since every frame is a picture of that size and the file has to be encoded and played back. A still can
  * be asked for a smaller factor (`lib/upscaleChoice.ts`); a clip is always 2x.
