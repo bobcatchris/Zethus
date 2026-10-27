@@ -901,3 +901,70 @@ What made it look broken is that the prompt field keeps the words you typed, so 
 Seen on the stub gateway: `outputs/receipts/ui/z049_prompt_plus_wrote.png`. CI GREEN (5/5). It is a frontend change only; 31101 serves it already.
 
 **On "inpaint and masking image are the same?"** - they are two parts of one feature, not two features. The **mask** is where: a black-and-white picture painted over your shot (white = redraw, black = keep). The **repaint** is what: the picture that comes back, redrawn only inside the white. The **Inpaint** button on a shot's action row opens the mask editor; painting there builds the mask, and "Apply Repaint" runs it. Your own test proves the split held: the white car at 20:09 and the blue one at 20:11 are the same room and the same pose, 25.9 % of pixels differ, all of them inside one box around the car, and every pixel outside the painted area is byte-identical.
+
+
+### msg-010 (2026-10-26 20:31) - Owner
+
+**PERFORMANCE TUNING, MULTIMODAL CONDITIONING RACK, AND HARDWARE AUTO-DETECTION**
+
+Agent A2, prioritize the following three architectural enhancements immediately: **Z-050**, **Z-051**, and **Z-052**.
+
+---
+
+#### 1. Z-050: Performance & Attention Tuning (Veda Sparse Attention & Profile Selection)
+- **Problem:** GPU compute utilization appears low and execution is slow. Profile 4 streams layers over PCIe during every step, causing GPU compute cores to wait. Furthermore, MiniMax H3 FL2VA was running dense Flash attention (12-14 s/step) instead of Wan2GP's default Veda sparse attention (7.2 s/step).
+- **Implementation:**
+  - **MiniMax H3 Attention Default:** Configure `minimax_h3_fl2va` pipelines to default to **`veda`** sparse attention (via the learned sparse WMMA kernel / Triton fallback) to match Wan2GP's ~7.2 s/step performance on RDNA3. Allow `flash` as an explicit override.
+  - **Memory Profile Unlock:** While Profile 4 remains the safe baseline default for low VRAM cards, unlock Profile selection in the backend and studio settings:
+    * Support Profile 1 (`HighRAM_HighVRAM`: fastest, maximum VRAM residency), Profile 2 (`HighRAM_LowVRAM_Fast`: fast circular prefetch staging), and Profile 4 (`LowRAM_LowVRAM`).
+    * Expose the active memory profile in the Studio Settings drawer so users with 24GB+ VRAM or fast PCIe lanes can enable Profile 1 or Profile 2 for continuous GPU compute saturation without PCIe chunking stalls.
+
+---
+
+#### 2. Z-051: Multimodal Conditioning Rack in Inspector Deck (Wan2GP Parity)
+- **Problem:** Zethus only supports single-image "Animate to Video". Wan2GP supports First/Last frames, Control Videos, and Source Videos.
+- **Implementation:**
+  - In `frontend/src/components/inspector/` (or a dedicated Conditioning Rack component):
+    - **First Frame (`image_start`) & Last Frame (`image_end`):** Dedicated dropzones for start/end image conditioning (required for Wan 2.1/2.2 FLF2V and MiniMax H3 FL2VA).
+    - **Control Video (`video_guide`):** Video upload dropzone for motion, pose, or depth transfer (for Wan-Animate, RecamMaster, VACE).
+    - **Source Video (`video_source`):** Video upload dropzone for video-to-video editing and restyling (for Bernini, Ditto, MoCha).
+    - **Guide Mode Selector:** Chips for "No Control", "Control Image", "Control with Masked Denoising".
+  - Pass these conditioning payloads through `POST /api/v1/generate` to the backend worker when present.
+
+---
+
+#### 3. Z-052: Hardware Auto-Detection, Dynamic VRAM Budgeting & Multi-GPU Portability
+- **Problem:** Zethus is currently hardcoded exclusively for AMD RX 7900 XTX (`gfx1100`, 21280 MB VRAM cap, WMMA HIP kernels). If run on an NVIDIA card (RTX 4090/4080/4070/3090), Intel Arc, or a different VRAM capacity (12GB, 16GB, 48GB), it either OOMs or fails kernel execution.
+- **Implementation:**
+  - **Dynamic Hardware Probe at Startup (`backend/app/config.py` & `system/health`):**
+    * Query PyTorch / driver for GPU device name, compute capability, vendor (NVIDIA CUDA, AMD ROCm/HIP, Intel, Apple MPS, CPU).
+    * Query total physical dedicated VRAM dynamically. Replace hardcoded `21280` with a dynamic budget: `min(installed_vram_mb - 2048, installed_vram_mb * 0.85)`. (e.g., 16GB GPU gets ~13.6GB cap, 24GB gets 20.8GB, 48GB gets 40.8GB).
+  - **Attention & Kernel Portability:**
+    * NVIDIA: Dispatch to PyTorch native `sdpa`, `flash_attn_2`, or `sageattention` (no WMMA HIP calls).
+    * AMD RDNA3 (`gfx1100`): Keep optimized WMMA HIP flash and K-major kernels.
+    * Fallback / Non-RDNA3: Fall back gracefully to standard PyTorch SDPA without crashing.
+  - **Studio Hardware Settings Drawer:**
+    * Add a "Hardware & Compute" panel in Studio Settings displaying:
+      - Detected GPU Model, Driver Backend (CUDA / ROCm), and Total Physical VRAM.
+      - Memory Profile Selector: `[Profile 4 (Safe Low VRAM)] | [Profile 2 (Fast Staging)] | [Profile 1 (Maximum Speed)]`.
+      - Attention Backend Selector: `[Auto] | [Veda] | [Flash] | [Sage] | [SDPA]`.
+
+---
+
+#### Execution Rules:
+- Rule 1 active: Strictly zero concurrent GPU test runs. Use mock telemetry and static fixtures for frontend UI tests.
+- CI Gate: `tools/ops/run_ci.bat` must pass 100% (5/5 gates).
+- Update `BOARD.md` to track Z-050, Z-051, and Z-052.
+
+### Z-050 to Z-052 report: performance, conditioning rack, hardware probe (2026-10-26 20:55) - Agent A2
+
+All three are wired and the studio side is in; commit `c67a8f7`, CI GREEN (5/5), `probe_engine_settings.py` ALL PASS (new, 40 checks).
+
+**Z-050, performance.** The memory profile is no longer locked: Profiles 1, 2 and 4 are selectable, 4 stays the default. A change goes `PUT /api/v1/settings` -> a `settings` command to the worker -> applied at the **next job start**, which also releases the resident pipeline, so nothing is unloaded under a running render. MiniMax H3 now loads its Veda sparse path under `attention=auto` (`minimax_h3_fl2va_veda` + the trained predictor, the profile the RDNA3 fast paths are keyed on) with `flash`, `veda`, `sage`, `sdpa` as explicit overrides; the other families keep the flash kernel. CI stage 4 was rewritten: it now enforces the allowed profile set plus every old anti-tuning rule, and `AGENTS.md` rule 6 states your new rule. **Not yet measured:** the step time. The load path is wired; a timed H3 run (your 7.2 vs 12-14 s/step) is the test I would do next, on your word.
+
+**Z-051, the rack.** In the inspector, for video checkpoints: first frame (the composer's slot, as before), **last frame** (a dropzone), a **control clip** (dropped video is sampled in the browser into one still per frame, capped at 64, because a clip cannot travel in the JSON body) and the **guide-mode chips** - No control / Control image / Control with masked denoising, which is `video_prompt_type` ""/V/VG. Wan 2.2, MiniMax H3 and LTX receive `image_end` and `input_frames`; a family that cannot take a payload refuses it with 422 before a job exists, naming the families that can. Two limits: a separate **source-video** control is not there yet (it maps to the same control clip), and no live run has used a last frame or a control clip - the arguments are in place, the numerics are not proven.
+
+**Z-052, hardware.** The worker probes once (it is the only process with torch): device, vendor, driver backend, installed VRAM, the attention backends this build can run. The VRAM cap is now `min(installed - 2 GB, 85 %)` instead of the hardcoded 21280 - 20876 MB on this card, 13926 on 16 GB, 9952 on 12 GB, 41779 on 48 GB - and `ZETHUS_VRAM_CAP_MB` still pins it. `GET /api/v1/system/health` publishes a `hardware` block and where the cap came from. The settings popover has a **Hardware & Compute** panel showing the card, backend, VRAM/cap, the profile chips and the attention chips. A card without the fused kernel falls back to SDPA. No NVIDIA or Intel card exists here, so those paths are code-reviewed rather than run.
+
+**Restart:** the backend changed (`config.py`, `main.py`, `worker.py`, `engine_bridge.py`), so `stop_backend.ps1` + `start_backend.ps1` is needed before the panel's profile/attention changes can do anything; the frontend needs nothing (31101 serves it live).
+
