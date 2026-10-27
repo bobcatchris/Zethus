@@ -884,3 +884,20 @@ All five items of msg-009 are in, commit `175c080`, CI GREEN (5/5).
 - RGBA, Prompt+ and a masked repaint stay `pending` for the whole Krea 2 family (they were pending for Noct before); nothing new was claimed for them.
 - A Stop is only offered for a shot the studio dispatched (it needs the gateway's job id). A page reload during a render still shows the shot as interrupted rather than re-attaching (Z-043) - that would be the natural next step, and the health endpoint already publishes the active job id.
 - The length of a clip is stored as seconds now; a browser that had the old frame number stored (`zethus-composer` v1) starts at the default 2 s - nothing else is lost.
+
+### Z-049 addendum: the prompt enhancer was working, and why it did not look like it (2026-10-26 20:40) — Agent A2
+
+You were right that nothing visible happened, and wrong about the cause: Prompt+ runs. Three pieces of evidence.
+
+- The request carries it: arming the pill and pressing Generate sends `prompt_enhancer: "T"` for `qwen-image-2.1-turbo-int8-convrot` (read off the GPU-free stub gateway's request log, no GPU involved).
+- The engine really decodes the rewrite: the gateway log has the language model at `Prefill=902 tok/s, Decode=33-39 tok/s` for a Qwen still I started at 20:17. That job ended at 18 s with `[prompt+] rewrite failed: InterruptedError: Prompt Enhancement Stopped` - it was cancelled from the studio mid-rewrite, i.e. the Stop button also reached the real worker correctly.
+- The run that did finish shows the text: a Prompt+ still puts a small **Prompt+** chip in the stage's meta line, and its tooltip holds the whole rewritten prompt.
+
+What made it look broken is that the prompt field keeps the words you typed, so the only trace was a chip you had to hover - and the rewrite happens *before* the first step, so a 16 s still first sits on a "Prompt+" progress bar for 20-40 s. Both are now said out loud, commit `9f30eff`:
+
+- armed, the deck says Prompt+ will rewrite this before drawing, that the step takes 20-40 s, and that the shot will show what it wrote;
+- after the run, the deck shows **Prompt+ wrote** with the text that was actually sent, and a **Use as prompt** button that puts it back in the field so you can edit it and render from it.
+
+Seen on the stub gateway: `outputs/receipts/ui/z049_prompt_plus_wrote.png`. CI GREEN (5/5). It is a frontend change only; 31101 serves it already.
+
+**On "inpaint and masking image are the same?"** - they are two parts of one feature, not two features. The **mask** is where: a black-and-white picture painted over your shot (white = redraw, black = keep). The **repaint** is what: the picture that comes back, redrawn only inside the white. The **Inpaint** button on a shot's action row opens the mask editor; painting there builds the mask, and "Apply Repaint" runs it. Your own test proves the split held: the white car at 20:09 and the blue one at 20:11 are the same room and the same pose, 25.9 % of pixels differ, all of them inside one box around the car, and every pixel outside the painted area is byte-identical.
