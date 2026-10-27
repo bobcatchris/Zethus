@@ -296,3 +296,57 @@ export async function dispatchUpscale(call: UpscaleCall): Promise<boolean> {
   }
   return postJob("/api/v1/upscale", body, call.itemId);
 }
+
+export interface EnhancePromptResult {
+  ok: boolean;
+  enhancedPrompt?: string;
+  seconds?: number;
+  error?: string;
+}
+
+/**
+ * Dispatch standalone Prompt+ enhancement (POST /api/v1/prompt/enhance).
+ * Supports text-only and text+image (multimodal vision tower) enhancement.
+ */
+export async function dispatchEnhancePrompt(
+  prompt: string,
+  mode: "text" | "text_image" = "text",
+  imageUrl?: string,
+  seed?: number,
+): Promise<EnhancePromptResult> {
+  const modelId = useModelStore.getState().selectedModelId;
+  const body: Record<string, unknown> = {
+    prompt,
+    mode,
+    model_id: modelId,
+    seed: seed ?? 42,
+  };
+  if (mode === "text_image" && imageUrl) {
+    const sendable = await toSendableImage(imageUrl);
+    if (sendable) {
+      if (sendable.startsWith("data:")) body.image_b64 = sendable;
+      else body.image_path = sendable;
+    }
+  }
+  try {
+    const res = await fetch("/api/v1/prompt/enhance", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      return { ok: false, error: err.detail || "Enhancement failed" };
+    }
+    const data = await res.json();
+    return {
+      ok: true,
+      enhancedPrompt: data.enhanced_prompt,
+      seconds: data.seconds,
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, error: msg };
+  }
+}
+

@@ -48,15 +48,17 @@ class PromptPlusUnavailable(RuntimeError):
     """The language-model stage could not run; the caller renders with the original prompt and says so."""
 
 
-def _load():
+def _load(with_vision: bool = False):
     """Language model + its own Profile 4 manager, loaded under the CPU default device like every family."""
     import torch
     from shared.prompt_enhancer.qwen35_text import load_qwen35_text_prompt_enhancer
     from shared.prompt_enhancer.qwen35_vl import (enhancer_quantization_GGUF, get_qwen35_assets_dir_name,
-                                                  get_qwen35_prompt_enhancer_variant, get_qwen35_text_gguf_path)
+                                                  get_qwen35_prompt_enhancer_variant, get_qwen35_text_gguf_path,
+                                                  alias_qwen35_text_embedding_for_mmgp, load_qwen35_vl_prompt_enhancer)
     from shared.qtypes.gguf import get_gguf_compute_dtype
     from shared.utils import files_locator as fl
     from . import engine_bridge
+    engine_bridge.prepare_environment()
     variant = get_qwen35_prompt_enhancer_variant(MODEL_NO)
     assets_dir = fl.locate_folder(get_qwen35_assets_dir_name(variant), error_if_none=False)
     if not assets_dir:
@@ -72,16 +74,39 @@ def _load():
             backend=enhancer_quantization_GGUF, attn_implementation="sdpa", requested_lm_engine=DECODER,
             variant=variant, speculative_decoding=False, kv_cache_int8=False)
         model.eval()
-        manager = engine_bridge._profile_pipe({"prompt_enhancer_llm_model": model})
+        pipe_dict = {"prompt_enhancer_llm_model": model}
+        image_caption_model = None
+        if with_vision:
+            try:
+                caption_embedding_model = alias_qwen35_text_embedding_for_mmgp(model)
+                image_caption_model, vision_tower_model = load_qwen35_vl_prompt_enhancer(
+                    assets_dir=assets_dir,
+                    attn_implementation="sdpa",
+                    text_model=model,
+                    input_embedding_model=caption_embedding_model,
+                    backend=enhancer_quantization_GGUF,
+                    variant=variant,
+                )
+                image_caption_model.eval()
+                pipe_dict["prompt_enhancer_image_caption_vision_tower_model"] = vision_tower_model
+                pipe_dict["prompt_enhancer_image_caption_embedding_model"] = caption_embedding_model
+            except Exception as exc:
+                print(f"[prompt+] vision tower loading skipped or failed: {exc}")
+                image_caption_model = None
+        manager = engine_bridge._profile_pipe(pipe_dict)
     finally:
         torch.set_default_device(previous)
-    return model, manager
+    return model, manager, image_caption_model
 
 
-def _release(model, manager) -> None:
+def _release(model, manager, image_caption_model=None) -> None:
     """Give back everything the stage held: the decode engine and its graphs, the profile's blocks and staging."""
     import torch
-    for step in (lambda: model.unload(), lambda: manager.release()):
+    steps = [lambda: model.unload()]
+    if image_caption_model is not None and hasattr(image_caption_model, "unload"):
+        steps.append(lambda: image_caption_model.unload())
+    steps.append(lambda: manager.release())
+    for step in steps:
         try:
             step()
         except Exception:
@@ -95,26 +120,30 @@ def _release(model, manager) -> None:
             pass
 
 
-def instructions(family: str = "qwen21_turbo", kind: str = "image", is_i2v: bool = False, cutout: bool = False) -> str:
+def instructions(family: str = "qwen21_turbo", kind: str = "image", is_i2v: bool = False, cutout: bool = False, has_image: bool = False) -> str:
     """What the writer is told: model-specific and kind-specific instructions."""
     if cutout:
         from models.qwen21.enhancer import COMMON
         return COMMON + CUTOUT_TARGET
     if family.startswith("qwen21"):
+        if has_image:
+            from shared.prompt_enhancer.prompt_enhance_utils import IT2I_VISUAL_PROMPT
+            return IT2I_VISUAL_PROMPT
         from models.qwen21.enhancer import GENERATION
         return GENERATION
     from shared.prompt_enhancer.prompt_enhance_utils import (
         IT2V_CINEMATIC_PROMPT,
+        IT2I_VISUAL_PROMPT,
         T2I_VISUAL_PROMPT,
         T2V_CINEMATIC_PROMPT,
     )
     if kind == "video" or is_i2v:
-        return IT2V_CINEMATIC_PROMPT if is_i2v else T2V_CINEMATIC_PROMPT
-    return T2I_VISUAL_PROMPT
+        return IT2V_CINEMATIC_PROMPT if (is_i2v or has_image) else T2V_CINEMATIC_PROMPT
+    return IT2I_VISUAL_PROMPT if has_image else T2I_VISUAL_PROMPT
 
 
 def _write(model, prompt: str, seed: int, instruction_text: str, cancel_flag=None, on_progress=None,
-           video_prompt: bool = False) -> str:
+           video_prompt: bool = False, image_caption_model=None, image=None) -> str:
     """One rewrite on a loaded language model; returns the cleaned text.
 
     Raises :class:`PromptPlusUnavailable` for an empty answer and the engine's cancel exception when the
@@ -129,8 +158,11 @@ def _write(model, prompt: str, seed: int, instruction_text: str, cancel_flag=Non
     def stop_requested():
         return bool(cancel_flag is not None and cancel_flag.is_set())
 
+    processor = getattr(image_caption_model, "_prompt_enhancer_processor", None) if image_caption_model else None
+    images_list = [image] if image is not None else None
+
     texts = generate_cinematic_prompt(
-        None, None, model, model._prompt_enhancer_tokenizer, [prompt], None,
+        image_caption_model, processor, model, model._prompt_enhancer_tokenizer, [prompt], images_list,
         video_prompt=video_prompt, max_new_tokens=MAX_NEW_TOKENS, prompt_enhancer_instructions=instruction_text,
         do_sample=True, temperature=TEMPERATURE, top_p=TOP_P, seed=int(seed), thinking_enabled=False,
         generation_callbacks={"stop_requested": stop_requested,
@@ -145,7 +177,7 @@ def _write(model, prompt: str, seed: int, instruction_text: str, cancel_flag=Non
 
 
 def rewrite(prompt: str, seed: int, cancel_flag=None, on_progress=None, note=None, cutout: bool = False,
-            family: str = "qwen21_turbo", kind: str = "image", is_i2v: bool = False) -> dict:
+            family: str = "qwen21_turbo", kind: str = "image", is_i2v: bool = False, image=None) -> dict:
     """Rewrite ``prompt`` for the given family/kind. Returns ``{"text", "seconds", "load_s"}``.
 
     ``on_progress(done, total, title)`` reports the decode (tokens); ``note(message)`` reports the load;
@@ -154,10 +186,12 @@ def rewrite(prompt: str, seed: int, cancel_flag=None, on_progress=None, note=Non
     the cancel flag is seen."""
     started = time.perf_counter()
     notify = note or (lambda _message: None)
+    has_image = image is not None
+    model, manager, image_caption_model = None, None, None
     try:
-        instruction_text = instructions(family=family, kind=kind, is_i2v=is_i2v, cutout=cutout)
+        instruction_text = instructions(family=family, kind=kind, is_i2v=is_i2v, cutout=cutout, has_image=has_image)
         notify("Prompt+: loading the language model")
-        model, manager = _load()
+        model, manager, image_caption_model = _load(with_vision=has_image)
     except PromptPlusUnavailable:
         raise
     except Exception as exc:                                    # noqa: BLE001 - detail goes to the log, not the UI
@@ -167,7 +201,8 @@ def rewrite(prompt: str, seed: int, cancel_flag=None, on_progress=None, note=Non
     try:
         notify("Prompt+: writing the prompt")
         text = _write(model, prompt, seed, instruction_text, cancel_flag, on_progress,
-                      video_prompt=(kind == "video" or is_i2v))
+                      video_prompt=(kind == "video" or is_i2v),
+                      image_caption_model=image_caption_model, image=image)
         return {"text": text, "seconds": round(time.perf_counter() - started, 2), "load_s": round(load_s, 2)}
     except (PromptPlusUnavailable, KeyboardInterrupt):
         raise
@@ -178,4 +213,5 @@ def rewrite(prompt: str, seed: int, cancel_flag=None, on_progress=None, note=Non
         print(f"[prompt+] rewrite failed: {type(exc).__name__}: {exc}")
         raise PromptPlusUnavailable("the Prompt+ language model could not write a prompt") from exc
     finally:
-        _release(model, manager)
+        if model is not None and manager is not None:
+            _release(model, manager, image_caption_model)

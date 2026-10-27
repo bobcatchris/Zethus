@@ -5462,9 +5462,24 @@ def profile(pipe_or_dict_of_modules, profile_no: profile_type =  profile_type.Ve
     # transformer (video or image generator) should be as small as possible not to occupy space that could be used by actual image data
     # on the other hand the text encoder should be quite large (as long as it fits in 10 GB of VRAM) to reduce sequence offloading
 
+    total_mem = torch.cuda.get_device_properties(0).total_memory if torch.cuda.is_available() else 0
+    is_amd = getattr(torch.version, 'hip', None) is not None
+    is_24gb_gpu = total_mem >= 22 * 1024**3
+    is_16gb_gpu = 14 * 1024**3 <= total_mem < 20 * 1024**3
+    is_amd_16gb = is_amd and is_16gb_gpu
+
+    if is_amd_16gb:
+        default_p4_budget = 4300
+    elif is_24gb_gpu:
+        default_p4_budget = 12300
+    else:
+        default_p4_budget = 3000
+
     budgets = {}
     if "transformer" in modules:
-        budgets["transformer"] = 1200    
+        budgets["transformer"] = default_p4_budget if (is_24gb_gpu or is_amd_16gb) else 1200
+    if "transformer2" in modules:
+        budgets["transformer2"] = default_p4_budget if (is_24gb_gpu or is_amd_16gb) else 1200
 
     extraModelsToQuantize = None
     asyncTransfers = True
@@ -5476,7 +5491,7 @@ def profile(pipe_or_dict_of_modules, profile_no: profile_type =  profile_type.Ve
         # info = "You have chosen a profile that may require 48 GB of RAM and up to 24 GB of VRAM on some applications."
     elif profile_no == profile_type.HighRAM_LowVRAM:
         pinnedMemory= True
-        budgets["*"] =  3000
+        budgets["*"] =  default_p4_budget
         # info = "You have chosen a profile that may require 48 GB of RAM and up to 12 GB of VRAM on some applications."
     elif profile_no == profile_type.LowRAM_HighVRAM:
         pinnedMemory= "transformer"
@@ -5486,12 +5501,12 @@ def profile(pipe_or_dict_of_modules, profile_no: profile_type =  profile_type.Ve
     elif profile_no == profile_type.LowRAM_LowVRAM:
         pinnedMemory= "transformer"
         extraModelsToQuantize = default_extraModelsToQuantize
-        budgets["*"] =  3000
+        budgets["*"] =  default_p4_budget
         # info = "You have chosen a profile that usually may require 32 GB of RAM and up to 12 GB of VRAM on some applications."
     elif profile_no == profile_type.VerylowRAM_LowVRAM:
         pinnedMemory= False
         extraModelsToQuantize = default_extraModelsToQuantize
-        budgets["*"] =  3000
+        budgets["*"] =  default_p4_budget
         if "transformer" in modules:
             budgets["transformer"] = 400    
         #asyncTransfers = False

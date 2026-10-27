@@ -521,6 +521,47 @@ class EngineWorker:
                 "image_url": info["url"] if info["codec"] == "png" else None,
                 "file_size_bytes": info["bytes"], "scale": gen.get("scale"), "credit": gen.get("note")}
 
+    def _enhance_prompt_job(self, job: dict, flag: threading.Event) -> dict:
+        import io
+        import base64
+        from PIL import Image
+        from . import prompt_plus
+
+        prompt = job.get("prompt", "")
+        seed = int(job.get("seed", 42))
+        family = job.get("family", "qwen21_turbo")
+        kind = job.get("generation_kind", "image")
+        mode = job.get("mode", "text")
+        image_data = job.get("image")
+        image_obj = None
+        if mode == "text_image" and image_data:
+            try:
+                if isinstance(image_data, str) and image_data.startswith("data:image"):
+                    b64 = image_data.split(",", 1)[1]
+                    image_obj = Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB")
+                elif isinstance(image_data, str) and os.path.isfile(image_data):
+                    image_obj = Image.open(image_data).convert("RGB")
+            except Exception as e:
+                print(f"[worker] could not decode image for prompt enhance: {e}")
+
+        def progress(done, total, title):
+            self.emit({"event": "step_progress", "job_id": job.get("job_id"), "step": done, "total_steps": total, "unit": "tokens", "stage": title})
+
+        def note(msg):
+            self.emit({"event": "stage_changed", "job_id": job.get("job_id"), "stage": msg})
+
+        res = prompt_plus.rewrite(
+            prompt=prompt,
+            seed=seed,
+            cancel_flag=flag,
+            on_progress=progress,
+            note=note,
+            family=family,
+            kind=kind,
+            image=image_obj,
+        )
+        return res
+
     def _benchmark_gemm(self, flag: threading.Event) -> dict:
         """Milestone-1 acceptance (PRD 5.1): dense BF16 GEMM throughput of a steady-state diffusion
         forward. The acceptance shape is the DiT token GEMM (M=15055 x K=5376 x N=7168, the H3 480p
@@ -610,6 +651,8 @@ class EngineWorker:
                 result = self._benchmark_gemm(flag)
             elif job.get("kind") == "upscale":
                 result = self._real_upscale_job(job, flag)
+            elif job.get("kind") == "enhance_prompt":
+                result = self._enhance_prompt_job(job, flag)
             else:
                 family = engine_bridge.resolve_family(job.get("model_id") or "")
                 if family is not None:
@@ -691,7 +734,7 @@ class EngineWorker:
             elif kind == "shutdown":
                 stop.set()
                 return
-            elif kind in ("generate", "benchmark", "upscale"):
+            elif kind in ("generate", "benchmark", "upscale", "enhance_prompt"):
                 jobs.put(cmd)
             else:
                 self.emit({"event": "worker_error", "error": f"unknown cmd {kind!r}"})

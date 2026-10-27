@@ -177,6 +177,15 @@ class CancelRequest(BaseModel):
     job_id: str
 
 
+class EnhanceRequest(BaseModel):
+    prompt: str = ""
+    mode: Literal["text", "text_image"] = "text"
+    image_b64: str | None = None
+    image_path: str | None = None
+    model_id: str | None = None
+    seed: int | None = 42
+
+
 class SettingsRequest(BaseModel):
     """Engine settings that belong to the machine rather than to one job (owner msg-010, Z-050).
 
@@ -199,6 +208,7 @@ class GatewayState:
         self.hub = TelemetryHub()
         self.lock = ZethusHardwareLock()
         self.active_job_id: str | None = None
+        self.pending_enhancements: dict[str, asyncio.Future] = {}
         self.pending_settings: dict | None = None      # asked of the worker, applied at its next job (Z-050)
         self.pump_task: asyncio.Task | None = None
         self.watch_task: asyncio.Task | None = None
@@ -208,6 +218,12 @@ class GatewayState:
     def on_event(self, evt: dict):
         kind = evt.get("event")
         job_id = evt.get("job_id")
+        fut = self.pending_enhancements.get(job_id) if job_id else None
+        if fut is not None and not fut.done():
+            if kind == "job_completed":
+                fut.set_result(evt.get("result") or {})
+            elif kind in ("job_failed", "job_cancelled", "job_rejected"):
+                fut.set_exception(RuntimeError(evt.get("error") or evt.get("reason") or kind))
         if job_id and job_id == self.active_job_id and kind in ("job_completed", "job_failed", "job_cancelled", "job_rejected", "job_released"):
             self.active_job_id = None
 
@@ -524,6 +540,60 @@ async def generate(req: GenerateRequest):
                      "image_end_b64": req.image_end_b64, "image_end_path": req.image_end_path,
                      "guide_frames": req.guide_frames, "guide_mode": req.guide_mode})
     return {"job_id": job_id, "status": "queued"}
+
+
+@app.post("/api/v1/prompt/enhance")
+async def enhance_prompt_endpoint(req: EnhanceRequest):
+    if not await state.ensure_worker():
+        raise HTTPException(status_code=503, detail="engine worker unavailable")
+    if state.active_job_id is not None:
+        raise HTTPException(status_code=409, detail=f"a job is already running ({state.active_job_id}); "
+                                                    "ZethusHardwareLock allows strictly one run at a time")
+    job_id = config.JOB_ID_PREFIX + f"enh_{int(time.time() * 1000) % 100000:05d}" + uuid.uuid4().hex[:4]
+    state.active_job_id = job_id
+    loop = asyncio.get_running_loop()
+    fut = loop.create_future()
+    state.pending_enhancements[job_id] = fut
+
+    family = "qwen21_turbo"
+    kind = "image"
+    if req.model_id:
+        try:
+            entry = _runnable_entry(req.model_id)
+            family = entry.get("engine_family") or family
+            kind = entry.get("generation_kind") or kind
+        except Exception:
+            pass
+
+    state.cmd_q.put({
+        "cmd": "enhance_prompt",
+        "job_id": job_id,
+        "kind": "enhance_prompt",
+        "sent_at": time.perf_counter(),
+        "prompt": req.prompt,
+        "mode": req.mode,
+        "image": req.image_b64 or req.image_path,
+        "seed": req.seed or 42,
+        "family": family,
+        "generation_kind": kind,
+    })
+    try:
+        result = await asyncio.wait_for(fut, timeout=120)
+        return {
+            "job_id": job_id,
+            "status": "completed",
+            "enhanced_prompt": result.get("text", ""),
+            "seconds": result.get("seconds", 0.0),
+        }
+    except asyncio.TimeoutError:
+        state.cmd_q.put({"cmd": "cancel", "job_id": job_id})
+        raise HTTPException(status_code=504, detail="Prompt enhancement timed out after 120s")
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+    finally:
+        state.pending_enhancements.pop(job_id, None)
+        if state.active_job_id == job_id:
+            state.active_job_id = None
 
 
 def plan_upscale(req: UpscaleRequest, finished_job: dict | None = None) -> tuple[str | None, str | None]:

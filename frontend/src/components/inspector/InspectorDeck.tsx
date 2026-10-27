@@ -21,8 +21,11 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  Bookmark,
   ChevronDown,
   Dice5,
+  Image as ImageIcon,
+  Loader2,
   Lock,
   PanelRightClose,
   RotateCcw,
@@ -30,6 +33,7 @@ import {
   Sparkles,
   Square,
   Unlock,
+  Wand2,
   X,
   ZoomIn,
   ZoomOut,
@@ -39,7 +43,8 @@ import { ConditioningRack } from "@/components/inspector/ConditioningRack";
 import { rackPayload } from "@/lib/conditioning";
 import { AddPhotoButton } from "@/components/stage/AddPhotoButton";
 import { clipChoice, clipOptions, describeClip, describeGrid, formatSeconds } from "@/lib/clipLength";
-import { dispatchGenerate } from "@/lib/gateway";
+import { dispatchEnhancePrompt, dispatchGenerate } from "@/lib/gateway";
+import { usePromptStore } from "@/store/usePromptStore";
 import {
   AUTO_ASPECT,
   IMAGE_ASPECTS,
@@ -245,6 +250,66 @@ export function InspectorDeck({
   const animating = conditioning !== null;
   const canAnimate = !!conditioning?.url;
   const imageMode = mode === "image" && !animating;
+
+  const [showAdvancedPrompt, setShowAdvancedPrompt] = useState(false);
+  const [isEnhancingPrompt, setIsEnhancingPrompt] = useState(false);
+  const [enhanceMode, setEnhanceMode] = useState<"text" | "text_image">("text");
+  const [enhanceError, setEnhanceError] = useState<string | null>(null);
+  const [savePromptStatus, setSavePromptStatus] = useState<string | null>(null);
+  const { prompts: savedPrompts, savePrompt, deletePrompt } = usePromptStore();
+
+  const lastUsedPrompt =
+    activeItem?.promptUsed?.trim() ||
+    activeItem?.prompt?.trim() ||
+    (items[0]?.promptUsed?.trim() || items[0]?.prompt?.trim()) ||
+    null;
+
+  const controlImageUrl =
+    conditioning?.url ||
+    rackEnd ||
+    (rackGuide && rackGuide[0]) ||
+    (activeItem?.url?.endsWith(".mp4") ? undefined : activeItem?.url);
+  const hasControlImage = !!controlImageUrl;
+
+  const handleEnhance = async (enhanceModeChoice: "text" | "text_image") => {
+    if (!prompt.trim() && enhanceModeChoice === "text") return;
+    setIsEnhancingPrompt(true);
+    setEnhanceMode(enhanceModeChoice);
+    setEnhanceError(null);
+    try {
+      const res = await dispatchEnhancePrompt(
+        prompt,
+        enhanceModeChoice,
+        enhanceModeChoice === "text_image" ? controlImageUrl : undefined,
+        seed ?? 42
+      );
+      if (res.ok && res.enhancedPrompt) {
+        setPrompt(res.enhancedPrompt);
+      } else {
+        setEnhanceError(res.error || "Enhancement failed");
+      }
+    } catch (err: unknown) {
+      setEnhanceError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsEnhancingPrompt(false);
+    }
+  };
+
+  const handleSaveCurrentPrompt = () => {
+    if (!prompt.trim()) return;
+    const title = prompt.trim().slice(0, 32) + (prompt.trim().length > 32 ? "..." : "");
+    savePrompt(title, prompt.trim(), negativePrompt, undefined, aspect);
+    setSavePromptStatus("Saved current prompt!");
+    setTimeout(() => setSavePromptStatus(null), 2500);
+  };
+
+  const handleSaveLastPrompt = () => {
+    if (!lastUsedPrompt) return;
+    const title = lastUsedPrompt.slice(0, 32) + (lastUsedPrompt.length > 32 ? "..." : "");
+    savePrompt(title, lastUsedPrompt, undefined, undefined, aspect);
+    setSavePromptStatus("Saved last prompt!");
+    setTimeout(() => setSavePromptStatus(null), 2500);
+  };
 
   // Frame grid of the checkpoint a clip would render on; stills and files the
   // engine does not know carry none, which hides the length chips.
@@ -577,6 +642,17 @@ export function InspectorDeck({
                   Prompt+
                 </button>
               )}
+              {/* Advanced prompt options: type, text-only enhance, vision enhance, history & save */}
+              <button
+                type="button"
+                aria-pressed={showAdvancedPrompt}
+                title="Advanced prompt options: text-only enhance, vision enhance, prompt history & library"
+                onClick={() => setShowAdvancedPrompt((v) => !v)}
+                className={cn("tool sm", showAdvancedPrompt && "on")}
+              >
+                <SlidersHorizontal className="size-3.5" />
+                Advanced
+              </button>
             </div>
             <textarea
               id="deck-prompt"
@@ -591,6 +667,169 @@ export function InspectorDeck({
               aria-label="Prompt"
               className="field prompt-field"
             />
+            {/* Advanced Prompt Drawer / Panel */}
+            {showAdvancedPrompt && (
+              <div className="deck-rewrite" style={{ padding: "10px", gap: "8px" }}>
+                <div className="deck-label">
+                  <span style={{ fontWeight: 600 }}>Prompt Tools</span>
+                  <span className="spacer" />
+                  <button
+                    type="button"
+                    className="tool sm"
+                    title="Focus prompt box to type"
+                    onClick={() => promptRef.current?.focus()}
+                  >
+                    Type prompt
+                  </button>
+                </div>
+
+                <div className="deck-row" style={{ flexWrap: "wrap", gap: "6px" }}>
+                  <button
+                    type="button"
+                    className="tool sm"
+                    disabled={isEnhancingPrompt}
+                    title="Generate an enhanced description from your prompt text"
+                    onClick={() => handleEnhance("text")}
+                  >
+                    {isEnhancingPrompt && enhanceMode === "text" ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <Wand2 className="size-3.5" />
+                    )}
+                    Generate (Text only)
+                  </button>
+
+                  <button
+                    type="button"
+                    className="tool sm"
+                    disabled={isEnhancingPrompt || !hasControlImage}
+                    title={
+                      hasControlImage
+                        ? "Generate an enhanced prompt describing the control/start image and text"
+                        : "Requires a control/start image or photo on stage"
+                    }
+                    onClick={() => handleEnhance("text_image")}
+                  >
+                    {isEnhancingPrompt && enhanceMode === "text_image" ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <ImageIcon className="size-3.5" />
+                    )}
+                    Generate (Text + Image)
+                  </button>
+
+                  <button
+                    type="button"
+                    className="tool sm"
+                    disabled={!prompt.trim()}
+                    title="Save the current prompt in the prompt library"
+                    onClick={handleSaveCurrentPrompt}
+                  >
+                    <Bookmark className="size-3.5" />
+                    Save prompt
+                  </button>
+                </div>
+
+                {enhanceError && (
+                  <p className="deck-note" style={{ color: "var(--danger, #ef4444)" }}>
+                    {enhanceError}
+                  </p>
+                )}
+
+                {savePromptStatus && (
+                  <p className="deck-note" style={{ color: "var(--accent, #10b981)" }}>
+                    {savePromptStatus}
+                  </p>
+                )}
+
+                {/* Last prompt used section */}
+                {lastUsedPrompt && (
+                  <div style={{ marginTop: "4px", borderTop: "1px solid var(--border-2)", paddingTop: "6px" }}>
+                    <div className="deck-label">
+                      <span style={{ fontSize: "11px", color: "var(--text-3)" }}>Last prompt used</span>
+                      <span className="spacer" />
+                      <button
+                        type="button"
+                        className="tool sm"
+                        title="Reuse last prompt"
+                        onClick={() => setPrompt(lastUsedPrompt)}
+                      >
+                        <RotateCcw className="size-3" />
+                        Reuse
+                      </button>
+                      <button
+                        type="button"
+                        className="tool sm"
+                        title="Save last prompt to library"
+                        onClick={handleSaveLastPrompt}
+                      >
+                        <Bookmark className="size-3" />
+                        Save
+                      </button>
+                    </div>
+                    <p className="deck-rewrite-text" title={lastUsedPrompt}>
+                      {lastUsedPrompt}
+                    </p>
+                  </div>
+                )}
+
+                {/* Saved Prompts Library quick access */}
+                {savedPrompts.length > 0 && (
+                  <div style={{ marginTop: "4px", borderTop: "1px solid var(--border-2)", paddingTop: "6px" }}>
+                    <div className="deck-label">
+                      <span style={{ fontSize: "11px", color: "var(--text-3)" }}>Saved prompts ({savedPrompts.length})</span>
+                    </div>
+                    <div style={{ maxHeight: "120px", overflowY: "auto", display: "flex", flexDirection: "column", gap: "4px" }}>
+                      {savedPrompts.map((p) => (
+                        <div
+                          key={p.id}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            fontSize: "11.5px",
+                            padding: "4px 8px",
+                            borderRadius: "6px",
+                            background: "var(--surface-2)",
+                            gap: "8px",
+                          }}
+                        >
+                          <button
+                            type="button"
+                            style={{
+                              textAlign: "left",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                              flex: 1,
+                              background: "none",
+                              border: "none",
+                              cursor: "pointer",
+                              color: "inherit",
+                              padding: 0,
+                            }}
+                            title={p.prompt}
+                            onClick={() => setPrompt(p.prompt)}
+                          >
+                            <span style={{ fontWeight: 500 }}>{p.title}</span>
+                            <span style={{ opacity: 0.65, marginLeft: "6px" }}>{p.prompt}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn xs"
+                            title="Delete"
+                            style={{ width: "20px", height: "20px", padding: 0 }}
+                            onClick={() => deletePrompt(p.id)}
+                          >
+                            <X className="size-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
             {/* Prompt+ armed: say what it will do and what it costs, before the run rather than after */}
             {promptPlus && promptPlusState === "ready" && !rewrittenPrompt && (
               <p className="deck-note" role="status">
