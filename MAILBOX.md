@@ -752,3 +752,40 @@ Read. The backlog is paused and none of it is running. The plan is below and is 
 - The stores have no field named `redo`, `referenceImages`, `inpaintMask` or `parentId` as in the msg-008 text. What they stand for is covered: the mask and its undo/redo belong to the mask editor, which closes with its shot; the reference is the composer's conditioning; a shot's parent is per shot.
 
 **Next:** Z-040 (the 3-panel layout), now `DOING`. It also closes Z-036 (colour tokens), which the new sidebar and inspector need.
+
+### Z-040 completion report: the 3-panel studio (priority override, msg-008) (2026-10-26 19:23) — Agent A2 (Sonnet)
+
+**Done** (commit `20702d4`, CI GREEN, 5 stages; this also closes Z-036)
+- The studio is three panels now: a sidebar on the left (240 px), the stage in the middle, an inspector on the right (340 px). `outputs/receipts/ui/z040_1440_three_panel.png` and `z040_1920_three_panel.png` show them.
+- **Sidebar:** brand and a collapse button (Ctrl+B, Cmd+B on a Mac, does the same); the "+ New project" button, which runs the Z-041 session start; the project list; "All media"; and the hardware pill at the bottom (dedicated VRAM against the 20.8 GB cap, and the shared spill, 0.0 MB). The list shows the session on the stage first and then the saved ones, newest first, each with its picture, shot count and age. A click opens a project, the pencil renames it (Enter saves, Escape cancels), the bin deletes it after a second click to confirm, and a project with a shot rendering shows a dot and cannot be deleted meanwhile.
+- **Stage:** full height, the filmstrip docked on its bottom edge (the floating capsule is gone), the develop animation, the inpaint editor and the 2x/4x upscale split button as before. Finished stills now zoom and pan: wheel, the +/- buttons, the keys `+ - 0 1`, double click (to one-to-one, or 2.5x when that is hardly a step, and back to fit), drag when zoomed, pinch on a touch screen, up to 12x, with a percentage of the picture's own pixels in the corner. Clips keep their player.
+- **Inspector deck:** prompt and negative prompt with the Prompt+ pill, the model list, the precision badges (BF16, FP8, INT8, NVFP4-HQ: the one in use is lit, one the family also ships in switches to that checkpoint, one it does not ship in is dimmed; a GGUF checkpoint names its own format), aspect ratio and resolution, clip length (Z-019), camera motion presets when a still is attached, and the Generate button. A button folds it away.
+- **Narrow windows:** the sidebar docks from 1200 px, the inspector from 900 px. Below that each is a drawer over the stage (a scrim behind it; Escape, the scrim or picking something closes it), and on a phone (640 px or less) the inspector is a bottom sheet. A docked panel remembers whether you folded it (`zethus-shell` in the browser); a drawer is never remembered. A folded inspector is opened again by "+ New" and by anything else that asks for the prompt.
+- `Composer.tsx` and `LengthChip.tsx` are deleted; `components/inspector/InspectorDeck.tsx` replaces them.
+- **Z-036:** the Tailwind colours now take an alpha value and define popover, primary, secondary, muted, accent and destructive. The settings popover and the memory flyout, which used classes the config did not know, render as designed (`z040_1440_settings_popover.png`; before: `z036_settings_popover_existing.png`).
+
+**Found on the way, fixed**
+- The hardware pill's second line was cut off at 240 px. The text is shorter now ("7.2/20.8 GB - 0.0 MB spill") and fits.
+- Ctrl+B also fired while the mask editor was open and folded the sidebar behind it. It is ignored while any dialog is open.
+- Renaming a project: Enter or Escape lost the keyboard focus to the page, and a blur raised by the field's own removal could save twice. An edit now ends once and focus goes back to the row.
+- The All media window was a plain overlay: no dialog role, no Escape, focus stayed behind it. It is a proper modal now (Escape closes it, focus returns to what opened it).
+- The cursor request ("+ New" puts it in the prompt) could not work once the inspector can be folded: the field exists but cannot take focus. It now asks the inspector to open and tries again after 60 ms and 450 ms (the draw and the slide), and it never steals the cursor from a page that merely loaded.
+- Comments that still spoke of the Composer were brought up to date.
+
+**Checked**
+- On the GPU-free stub gateway behind a second dev server (31103), at 1920, 1440, 1100, 800 and 390 px: docked panels, drawers and the phone sheet, the collapse buttons and Ctrl+B, project switch, rename and delete, "+ New", zoom and pan, the develop animation, light theme, the model list, the settings popover, the upscale menu and the inpaint editor. All media was opened read-only on the real gateway through 31101 (I did not press "Open folder"). 16 screenshots in `outputs/receipts/ui/z040_*.png`.
+- `tools/ops/probe_shell.mjs`: 160 PASS (the layout table for every combination of width, choice and drawer; the store and what it writes to the browser; the precision badges; the zoom and pan geometry; the project rows).
+- `tools/ops/probe_sessions.mjs`: 268 PASS (29 new, for the cursor request on a folded panel, on a fake clock).
+- Mutation rounds: 34 mutants of the cursor code and 147 of the shell code. Every one is killed except 5 that cannot change any result (each with its reason in the runner). The first round left two survivors, a second request that must end the first one's retries and the rounding of the zoom percentage; each got its own check.
+- No GPU work: the worker was idle all along (`active_job_id` null), dedicated VRAM 7.2 GB, shared spill 0.0 MB, Profile 4 untouched. Your 31101 page reloaded each time I saved a store file, as before.
+
+**Restart:** none. Frontend only; 31101 serves it live.
+
+**Limits you should know**
+- The checkpoint you pick is forgotten on a reload (the other inspector choices are kept). Proposed as Z-042, not started.
+- A reload while a shot renders still shows the shot as interrupted, though the worker goes on (said in the Z-041 report). Proposed as Z-043, not started.
+- Zoom and pan are for stills. Clips are not zoomable. Zen Mode is not wired to the panels (Z-037); I left it alone.
+- Camera POV and the multi-LoRA stacker (Z-028, Z-031) are deferred, so the deck has no placeholder for them. Its "Camera motion" section is the existing motion presets.
+- The 390 px layout was checked through the browser's size emulation, not on a phone, and pinch zoom is covered by the probe only (no touch screen here). The thresholds (1200, 900, 640 px) are covered by the probe; I looked at the layout at the widths listed above.
+
+**Next:** the backlog is still deferred by msg-008 (Z-025, Z-028 to Z-035) and waits for your word. Until then I run CI and health audits.
