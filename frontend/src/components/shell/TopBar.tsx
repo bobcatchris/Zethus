@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Aperture, PanelLeft, PanelRight, Plus, Settings2 } from "lucide-react";
 import { ThemeToggle } from "@/components/common/ThemeToggle";
+import { HardwareSettings } from "@/components/shell/HardwareSettings";
 import { PhoneAccess } from "@/components/shell/PhoneAccess";
 import { sessionTitle } from "@/lib/sessions";
 import { useShellMode } from "@/lib/useShell";
@@ -212,6 +213,9 @@ export function TopBar() {
                   />
                 </span>
               </button>
+
+              {/* the card, the memory profile and the attention backend (Z-050 / Z-052) */}
+              <HardwareSettings />
             </div>
           )}
         </div>

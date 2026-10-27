@@ -37,11 +37,111 @@ def _has_weights(path: Path) -> bool:
 _DEFAULT_CKPTS = (WORKSPACE_ROOT / "ckpts") if _has_weights(WORKSPACE_ROOT / "ckpts") else _ENGINE_CKPTS
 CKPTS_DIR = Path(os.environ.get("ZETHUS_CKPTS_DIR", str(_DEFAULT_CKPTS)))
 
+# --- Memory profile (owner msg-010 opens the choice msg-004 had locked) ------------------------------
+# Profile 4 stays the default and the safe one: it fits a 24 GB card beside the desktop. Profiles 2 and 1
+# keep more of the model resident and stream less over PCIe, which is faster on a machine with host-RAM
+# headroom and a fast bus - the owner asked for that choice in the Studio settings drawer.
+# Only these three ids are accepted. The profile's own offload layout, weight budgets and layer streaming
+# stay untouched; tools/ops/ci_check.py fails the build if anything tunes them.
+MEMORY_PROFILES = (1, 2, 4)
+MEMORY_PROFILE_DEFAULT = 4
+MEMORY_PROFILE_LABELS = {
+    1: "Profile 1 - everything resident (High RAM, High VRAM)",
+    2: "Profile 2 - fast staging (High RAM, Low VRAM)",
+    4: "Profile 4 - safe streaming (Low RAM, Low VRAM)",
+}
+MEMORY_PROFILE = MEMORY_PROFILE_DEFAULT
+
+
+def set_memory_profile(profile: int) -> int:
+    """Make ``profile`` the active memory profile (one of :data:`MEMORY_PROFILES`)."""
+    global MEMORY_PROFILE
+    profile = int(profile)
+    if profile not in MEMORY_PROFILES:
+        raise ValueError(f"memory profile must be one of {MEMORY_PROFILES}, not {profile}")
+    MEMORY_PROFILE = profile
+    return MEMORY_PROFILE
+
+
+# --- Attention backend (owner msg-010) --------------------------------------------------------------
+# "auto" is each family's own best: the two MiniMax H3 checkpoints have a Veda sparse-attention path
+# (trained predictor + sparse tile kernel, the one their reference defaults ship), everything else runs
+# the RDNA3 WMMA flash kernel. An explicit mode overrides that for every family.
+ATTENTION_MODES = ("auto", "veda", "flash", "sage", "sdpa")
+ATTENTION_DEFAULT = "auto"
+ATTENTION_LABELS = {
+    "auto": "Auto - each family's own best (Veda on MiniMax H3, flash elsewhere)",
+    "veda": "Veda - learned sparse attention (MiniMax H3's own path)",
+    "flash": "Flash - dense fused attention (the WMMA kernel on this card)",
+    "sage": "Sage - quantized attention (needs its own runtime)",
+    "sdpa": "SDPA - PyTorch's portable fallback",
+}
+ATTENTION_FAMILY_AUTO = {"h3_eros": "veda", "h3_fl2va": "veda"}
+_ATTENTION = ATTENTION_DEFAULT
+# What the platform can run, filled in by the worker once it has probed the card (the gateway never
+# imports torch, so it reads this from the worker's state instead of probing anything itself).
+_PLATFORM_ATTENTION = "flash"
+
+
+def attention_mode() -> str:
+    """The mode the studio chose: "auto" or one of :data:`ATTENTION_MODES`."""
+    return _ATTENTION
+
+
+def set_attention_mode(mode: str) -> str:
+    """Set the attention backend for every family; "auto" restores the per-family defaults."""
+    global _ATTENTION
+    mode = (mode or ATTENTION_DEFAULT).strip().lower()
+    if mode in ("", "auto"):
+        mode = "auto"
+    if mode not in ATTENTION_MODES:
+        raise ValueError(f"attention must be one of {ATTENTION_MODES}, not {mode}")
+    _ATTENTION = mode
+    return _ATTENTION
+
+
+def set_platform_attention(mode: str) -> str:
+    """What this card can actually run ("flash" on the RDNA3 card, "sdpa" wherever nothing fused exists)."""
+    global _PLATFORM_ATTENTION
+    if mode in ATTENTION_MODES and mode != "auto":
+        _PLATFORM_ATTENTION = mode
+    return _PLATFORM_ATTENTION
+
+
+def attention_for(family: str) -> str:
+    """The attention backend a family runs: the explicit choice, else its own default, else the platform's."""
+    if _ATTENTION != "auto":
+        return _ATTENTION
+    return ATTENTION_FAMILY_AUTO.get(family, _PLATFORM_ATTENTION)
+
+
 # --- VRAM policy (PRD 5.1 / ARCH 3.1) -------------------------------------------------------------
-# Dedicated-VRAM operating cap on the 24 GB RX 7900 XTX. The WDDM paging cliff is
-# ~22.8 GB; beyond it Windows pages allocations into host RAM over PCIe (the 17x
-# performance collapse). 21280 MB = 20.8 GB leaves ~2.0 GB for DWM + the VAE.
-VRAM_DEDICATED_CAP_MB = int(os.environ.get("ZETHUS_VRAM_CAP_MB", "21280"))
+# Dedicated-VRAM operating cap. On the 24 GB RX 7900 XTX the WDDM paging cliff is ~22.8 GB; beyond it
+# Windows pages allocations into host RAM over PCIe (the 17x performance collapse). 21280 MB = 20.8 GB
+# leaves ~2.0 GB for DWM + the VAE. The worker replaces this with the card's own figure once it has
+# probed the device (owner msg-010: min(installed - 2 GB, 85 %)), so Zethus runs on a 12, 16, 24 or 48 GB
+# card without editing the file; ZETHUS_VRAM_CAP_MB still pins it when set by hand.
+VRAM_CAP_FALLBACK_MB = 21280
+VRAM_DEDICATED_CAP_MB = int(os.environ.get("ZETHUS_VRAM_CAP_MB", str(VRAM_CAP_FALLBACK_MB)))
+VRAM_CAP_OVERRIDDEN = "ZETHUS_VRAM_CAP_MB" in os.environ
+
+
+def vram_cap_for(total_mb: float) -> int:
+    """The dedicated-VRAM cap for an installed size: 2 GB left to the desktop, never above 85 %."""
+    total_mb = float(total_mb or 0.0)
+    if total_mb <= 0.0:
+        return VRAM_DEDICATED_CAP_MB
+    return int(min(total_mb - 2048.0, total_mb * 0.85))
+
+
+def set_vram_cap_from_total(total_mb: float) -> int:
+    """Point the guard and the health figure at the card's own cap, unless the operator pinned one."""
+    global VRAM_DEDICATED_CAP_MB
+    if not VRAM_CAP_OVERRIDDEN:
+        VRAM_DEDICATED_CAP_MB = vram_cap_for(total_mb)
+    return VRAM_DEDICATED_CAP_MB
+
+
 # Free VRAM the held blocks must leave of what the driver reports free after the
 # sizing pass (desktop safety margin, PRD 5.1 requires >= 2048 MB).
 VRAM_HOLD_MARGIN_MB = int(os.environ.get("ZETHUS_HOLD_MARGIN_MB", "2048"))
@@ -66,11 +166,10 @@ VRAM_SHARED_FLOOR_MB = 256.0
 VRAM_SHARED_RUNTIME_ALLOWANCE_MB = float(os.environ.get("ZETHUS_SHARED_ALLOWANCE_MB", "1024"))
 VRAM_SHARED_ALLOWANCE_OVERRIDDEN = "ZETHUS_SHARED_ALLOWANCE_MB" in os.environ
 
-# Memory profile of the engine (owner rule, MAILBOX msg-004): every family, generation and test runs on
-# the memory manager's Profile 4 (LowRAM_LowVRAM), never another profile and never a re-tuned layout.
-# Not an environment setting on purpose. The only permitted override is pinnedMemory=False, see
-# engine_bridge._profile_pipe; tools/ops/ci_check.py fails the build if anything else tunes the profile.
-MEMORY_PROFILE = 4
+# Memory profile of the engine (owner msg-010 keeps Profile 4 as the default and opens the choice):
+# every family, generation and test runs on one of MEMORY_PROFILES, never another profile and never a
+# re-tuned layout. See MEMORY_PROFILE above; tools/ops/ci_check.py enforces the allowed set.
+# (MEMORY_PROFILE itself is defined with that block.)
 
 # --- Fast upscaler (POST /api/v1/upscale, mode "fast4x") -------------------------------------------
 # The network is fixed at 4x (engine/mosr.SCALE); a request may ask for less. Kept here so the gateway,

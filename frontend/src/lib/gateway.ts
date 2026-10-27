@@ -91,6 +91,12 @@ export interface GenerateCall {
    * at the picture's own size; `resolution` and `aspectRatio` do not apply.
    */
   baseImageUrl?: string | null;
+  /** Conditioning rack (Z-051): the clip's last frame (a data URL or a gateway URL). */
+  imageEndUrl?: string | null;
+  /** Conditioning rack: a control/source clip, sampled into stills by the browser (data URLs). */
+  guideFrames?: string[] | null;
+  /** Conditioning rack: "" (none), "V" (control image) or "VG" (control with masked denoising). */
+  guideMode?: string;
 }
 
 export interface ActiveJobLink {
@@ -158,6 +164,21 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
       if (sendable.startsWith("data:")) body.image_b64 = sendable;
       else body.image_path = sendable;
     }
+  }
+
+  // the conditioning rack's last frame and control clip (Z-051). The clip already travels as stills, so
+  // there is nothing to resolve here beyond the last frame's own address.
+  if (call.imageEndUrl) {
+    const sendable = await toSendableImage(call.imageEndUrl);
+    if (sendable) {
+      if (sendable.startsWith("data:")) body.image_end_b64 = sendable;
+      else body.image_end_path = sendable;
+    }
+  }
+  const guideFrames = (call.guideFrames ?? []).filter((frame) => frame.startsWith("data:image/"));
+  if (guideFrames.length > 0) {
+    body.guide_frames = guideFrames;
+    body.guide_mode = call.guideMode === "VG" ? "VG" : "V";
   }
 
   return postJob("/api/v1/generate", body, call.itemId);

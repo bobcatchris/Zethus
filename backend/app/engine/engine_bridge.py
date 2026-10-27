@@ -647,16 +647,25 @@ def _load_h3(family: str, load_note) -> dict:
     import torch
     from models.minimax_h3.minimax_h3_main import model_factory
     spec = FAMILY_SPECS[family]
-    veda = family == "h3_eros"
+    # Attention is a load-time choice on this family: the Veda sparse path is a separate transformer
+    # wiring plus its trained predictor, so "veda" loads it and "flash" loads the dense one.
+    # config.attention_for() answers with the studio's choice, or the family's own default (veda).
+    veda = config.attention_for(family) == "veda"
     transformer_files = [_ck(spec["files"]["transformer"])]
     if veda:
         transformer_files.append(_ck(spec["files"]["veda_predictor"]))
-    load_note(f"{family}: transformer" + (" + veda predictor" if veda else ""))
+    model_type = spec["model_type"]
+    if veda and family == "h3_fl2va":
+        # the Veda profile the RDNA3 fast paths are keyed on (rocm_tuning): same transformer weights,
+        # sparse attention and the predictor it needs
+        model_type = "minimax_h3_fl2va_veda"
+    load_note(f"{family}: transformer" + (" + veda predictor" if veda else "")
+              + f" (attention {'veda' if veda else 'flash'})")
     pipeline = model_factory(
         transformer_files,
         _ck(spec["files"]["text_encoder"]),
         dtype=torch.bfloat16,
-        model_type=spec["model_type"],
+        model_type=model_type,
         qkv_splitting=True,
         qkv_layout="interleaved",
         video_vae_filename=spec["files"]["video_vae"],
@@ -993,6 +1002,16 @@ def _image_tensor(image, width: int, height: int, frame: bool):
     return arr.unsqueeze(1) if frame else arr
 
 
+def _conditioning_tensors(end_image, guide_frames, width: int, height: int):
+    """The rack's extra conditioning as the pipelines take it: a last frame (3, H, W) and a guide clip
+    (3, T, H, W) - the layout the Wan, H3 and LTX pipelines read (`input_frames`)."""
+    import torch
+    end = _image_tensor(end_image, width, height, frame=False) if end_image is not None else None
+    guide = (torch.stack([_image_tensor(frame, width, height, frame=True) for frame in guide_frames], dim=1)
+             if guide_frames else None)
+    return end, guide
+
+
 RGBA_LEAD = "This is an RGBA image with transparency."
 RGBA_TAIL = "The image has alpha channel and the background is transparent."
 
@@ -1237,6 +1256,11 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
         import random
         seed = random.randint(0, 2 ** 31 - 1)
     image = _load_image_bytes(job.get("image_b64"), job.get("image_path"))
+    # The conditioning rack (owner msg-010): a last frame, and a guide clip the studio sampled into pictures.
+    # Both stay optional; a family that cannot use one refuses the request at the gateway before a job exists.
+    end_image = _load_image_bytes(job.get("image_end_b64"), job.get("image_end_path"))
+    guide_frames = [_load_image_bytes(b64, None) for b64 in (job.get("guide_frames") or []) if b64]
+    guide_mode = (job.get("guide_mode") or "").strip().upper()
     # A masked repaint (the mask editor's Apply) is sized to the picture it repaints, not to the request's resolution.
     # The gateway has already refused a mask for a family that cannot repaint; this refuses it again for any
     # other caller, since a family that ignored the mask would hand back a picture that has nothing to do with it.
@@ -1325,10 +1349,12 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
             from shared.utils.loras_mutipliers import parse_loras_multipliers
             _nums, loras_slists, _error = parse_loras_multipliers("", 0, steps, nb_phases=defaults["guide_phases"],
                                                                   model_switch_phase=1)
+            end, control = _conditioning_tensors(end_image, guide_frames, width, height)
             result = pipeline.generate(
                 loras_slists=loras_slists,
                 input_prompt=prompt, n_prompt=negative,
                 input_video=start,
+                image_end=end, input_frames=control, video_prompt_type=guide_mode,
                 width=width, height=height, frame_num=snap_frames(family, frames_requested),
                 batch_size=1, shift=defaults["shift"], sample_solver=defaults["solver"],
                 sampling_steps=steps, guide_scale=defaults["guide_scale"],
@@ -1350,8 +1376,10 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
                     "width": width, "height": height}
         if family in ("h3_eros", "h3_fl2va"):
             start = _image_tensor(image, width, height, frame=False) if image is not None else None
+            end, control = _conditioning_tensors(end_image, guide_frames, width, height)
             result = pipeline.generate(
-                input_prompt=prompt, image_start=start,
+                input_prompt=prompt, image_start=start, image_end=end,
+                input_frames=control, video_prompt_type=guide_mode,
                 frame_num=snap_frames(family, frames_requested), height=height, width=width,
                 shift=defaults["shift"], sampling_steps=steps, seed=seed,
                 sample_solver=defaults["solver"], guide_phases=defaults["guide_phases"],
@@ -1365,8 +1393,10 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
                     "seed": seed, "width": width, "height": height}
         if family in ("ltx25_distilled", "ltx23_distilled", "sulphur"):
             start = _image_tensor(image, width, height, frame=False) if image is not None else None
+            end, control = _conditioning_tensors(end_image, guide_frames, width, height)
             result = pipeline.generate(
-                input_prompt=prompt, n_prompt=negative, image_start=start,
+                input_prompt=prompt, n_prompt=negative, image_start=start, image_end=end,
+                input_frames=control, video_prompt_type=guide_mode,
                 sampling_steps=steps, frame_num=snap_frames(family, frames_requested),
                 height=height, width=width, fps=spec["fps"], seed=seed,
                 sample_solver=defaults["solver"], guide_scale=defaults["guide_scale"],

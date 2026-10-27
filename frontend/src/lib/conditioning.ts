@@ -1,0 +1,123 @@
+// Conditioning rack (owner msg-010, Z-051): a last frame, a control clip and the guide mode, next to the
+// first frame the composer already carries. Pure helpers here so the rules can be probed without a browser
+// (tools/ops/probe_conditioning.mjs); the sampling in `sampleVideoFrames` is the only browser-bound part.
+//
+// A control or source clip is a video the director drops in. The engine wants frames, and a video is far too
+// big to travel in a JSON body, so the studio samples it in the browser at an even spacing (at most
+// MAX_GUIDE_FRAMES pictures, which is the gateway's own cap) and sends those as data URLs. A 5 s clip at
+// 24 fps therefore arrives as 24 evenly spaced stills, which is what the pipelines read as `input_frames`.
+
+/** Guide modes the rack offers; the letter is the wire value (`video_prompt_type`). */
+export const GUIDE_MODES = [
+  { id: "", label: "No control", hint: "The clip is generated from the prompt alone." },
+  {
+    id: "V",
+    label: "Control image",
+    hint: "The clip follows the motion or pose in the control clip; the prompt decides the rest.",
+  },
+  {
+    id: "VG",
+    label: "Control with masked denoising",
+    hint: "The model keeps the control clip's pixels where it can and redraws inside its own mask (MiniMax H3).",
+  },
+] as const;
+
+export type GuideMode = (typeof GUIDE_MODES)[number]["id"];
+
+/** The gateway's own cap on sampled pictures (`MAX_GUIDE_FRAMES` in backend/app/main.py). */
+export const MAX_GUIDE_FRAMES = 64;
+
+/** Nothing to sample, everything to sample: clamp a requested count onto what the rack may send. */
+export function clampSampleCount(count: number): number {
+  if (!Number.isFinite(count)) return 24;
+  return Math.min(MAX_GUIDE_FRAMES, Math.max(1, Math.round(count)));
+}
+
+/** How many pictures a clip of `seconds` at `fps` should be sampled into (one per frame, capped). */
+export function sampleCountFor(seconds: number, fps: number): number {
+  const frames = Math.round((Number.isFinite(seconds) ? seconds : 0) * (Number.isFinite(fps) ? fps : 24));
+  if (frames <= 0) return clampSampleCount(24);
+  return clampSampleCount(frames);
+}
+
+/** What the rack will send, or null when it is empty. */
+export interface RackPayload {
+  imageEndUrl: string | null;
+  guideFrames: string[] | null;
+  guideMode: GuideMode;
+}
+
+export function rackPayload(
+  imageEndUrl: string | null,
+  guideFrames: readonly string[],
+  guideMode: GuideMode
+): RackPayload | null {
+  const frames = guideFrames.filter((f) => typeof f === "string" && f.length > 0);
+  if (!imageEndUrl && frames.length === 0) return null;
+  return {
+    imageEndUrl,
+    guideFrames: frames.length > 0 ? frames.slice(0, MAX_GUIDE_FRAMES) : null,
+    // a mode without a clip means nothing: the engine refuses it, so it is dropped here
+    guideMode: frames.length > 0 ? guideMode : "",
+  };
+}
+
+/** "Last frame · 24 control frames (V)": what the rack holds, in one line. */
+export function rackSummary(endUrl: string | null, guideFrames: readonly string[], guideMode: GuideMode): string {
+  const parts: string[] = [];
+  if (endUrl) parts.push("last frame");
+  if (guideFrames.length > 0) {
+    const mode = GUIDE_MODES.find((m) => m.id === guideMode)?.label ?? "no control";
+    parts.push(`${guideFrames.length} control frame${guideFrames.length === 1 ? "" : "s"} (${mode})`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : "nothing but the prompt";
+}
+
+/**
+ * Sample `file` into `count` evenly spaced JPEG stills (data URLs). Browser-only: it seeks a hidden
+ * `<video>` and draws each frame onto a canvas. Resolves to [] when the file cannot be decoded.
+ */
+export async function sampleVideoFrames(file: File, count: number): Promise<string[]> {
+  const wanted = clampSampleCount(count);
+  const url = URL.createObjectURL(file);
+  const video = document.createElement("video");
+  video.muted = true;
+  video.src = url;
+  video.preload = "auto";
+  try {
+    const ready = await new Promise<boolean>((resolve) => {
+      video.onloadeddata = () => resolve(true);
+      video.onerror = () => resolve(false);
+      window.setTimeout(() => resolve(video.videoWidth > 0), 8000);
+    });
+    if (!ready || video.videoWidth === 0) return [];
+    const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 1;
+    const canvas = document.createElement("canvas");
+    const longest = 512; // the control frame is resized anyway; keep the payload small
+    const scale = Math.min(1, longest / Math.max(video.videoWidth, video.videoHeight));
+    canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+    canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return [];
+    const frames: string[] = [];
+    for (let i = 0; i < wanted; i += 1) {
+      // the last sample sits just before the end, which some decoders refuse to seek to
+      const at = Math.min(duration - 0.02, (duration * i) / wanted);
+      const seeked = await new Promise<boolean>((resolve) => {
+        const done = () => resolve(true);
+        video.onseeked = done;
+        window.setTimeout(() => resolve(video.readyState >= 2), 4000);
+        video.currentTime = Math.max(0, at);
+      });
+      if (!seeked) break;
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      frames.push(canvas.toDataURL("image/jpeg", 0.8));
+    }
+    return frames;
+  } catch {
+    return [];
+  } finally {
+    URL.revokeObjectURL(url);
+    video.src = "";
+  }
+}

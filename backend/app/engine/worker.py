@@ -266,6 +266,7 @@ class EngineWorker:
         self._torch = None
         self._monitor_stop = threading.Event()
         self._pipeline_cache = engine_bridge.PipelineCache()
+        self._pending_settings: dict = {}        # asked by the studio, applied at the next job start (Z-050)
         self._active_interrupt = None           # set while a real pipeline runs: sets its _interrupt flag
 
     # ---- plumbing ---------------------------------------------------------
@@ -288,14 +289,43 @@ class EngineWorker:
 
     # ---- hardware setup ---------------------------------------------------
     def describe_gpu(self) -> dict:
+        """What this machine is (Z-052), read once in the worker because the gateway never imports torch.
+
+        The VRAM cap is the card's own: 2 GB left to the desktop and never above 85 % of what is
+        installed, which keeps the guard honest on a 12, 16, 24 or 48 GB card. ``ZETHUS_VRAM_CAP_MB``
+        still pins it. The attention list is what this build can actually run here, so the studio does
+        not offer Veda on a card whose kernels are missing."""
         torch = self.torch()
         props = torch.cuda.get_device_properties(0)
+        total_mb = round(props.total_memory / (1024 * 1024), 1)
+        hip = torch.version.hip
+        cuda = torch.version.cuda
+        vendor = "AMD" if hip else ("NVIDIA" if cuda else "other")
+        backend = "rocm" if hip else ("cuda" if cuda else "cpu")
+        modes = ["auto", "flash", "sdpa"]
+        try:
+            from shared.attention import ATTENTION_MODE_AVAILABILITY
+            modes = ["auto"] + [m for m in ("veda", "flash", "sage", "sdpa")
+                                if ATTENTION_MODE_AVAILABILITY.get(m, {}).get("supported", m in ("flash", "sdpa"))]
+        except Exception:
+            pass
+        # "flash" on ROCm resolves to the from-scratch WMMA kernel; elsewhere the portable path is the
+        # one that cannot crash (owner msg-010: a non-RDNA3 card falls back to SDPA)
+        platform = "flash" if (hip and "gfx11" in str(getattr(props, "gcnArchName", ""))) else "sdpa"
+        config.set_platform_attention(platform)
+        cap = config.set_vram_cap_from_total(total_mb)
         return {
             "gpu": props.name,
-            "total_vram_mb": round(props.total_memory / (1024 * 1024), 1),
+            "total_vram_mb": total_mb,
+            "vram_cap_mb": cap,
+            "vendor": vendor,
+            "backend": backend,
             "torch": torch.__version__,
-            "hip": torch.version.hip,
+            "hip": hip,
+            "cuda": cuda,
             "cuda_available": torch.cuda.is_available(),
+            "attention_modes": modes,
+            "settings": {"memory_profile": config.MEMORY_PROFILE, "attention": config.attention_mode()},
         }
 
     # ---- VRAM guard monitor ----------------------------------------------
@@ -535,6 +565,27 @@ class EngineWorker:
                 "meets_103_tflops": dit_best >= 103.0, "zero_shared": shared_mb <= config.VRAM_SHARED_LIMIT_MB}
 
     # ---- job orchestration -------------------------------------------------
+    def _apply_pending_settings(self) -> dict:
+        """Apply a settings change the gateway queued (Z-050): an engine-wide choice, so a pipeline that
+        is already resident is released and the next job loads under the new one. Never touches a running
+        job: this runs on the job thread before the pipeline is ensured."""
+        if not self._pending_settings:
+            return {}
+        changed: dict = {}
+        profile = self._pending_settings.pop("memory_profile", None)
+        attention = self._pending_settings.pop("attention", None)
+        try:
+            if profile is not None and int(profile) != config.MEMORY_PROFILE:
+                changed["memory_profile"] = config.set_memory_profile(int(profile))
+            if attention is not None and attention != config.attention_mode():
+                changed["attention"] = config.set_attention_mode(attention)
+        except ValueError as exc:
+            self.emit({"event": "worker_error", "error": f"settings: {exc}"})
+            return {}
+        if changed:
+            self._pipeline_cache.release()
+        return changed
+
     def run_job(self, job: dict):
         from .rocm_pacing import Cancelled as LaunchCancelled   # raised by flush() mid-launch-chunk
         job_id = job["job_id"]
@@ -551,8 +602,10 @@ class EngineWorker:
         monitor = threading.Thread(target=self._vram_monitor, args=(job_id,), daemon=True)
         monitor.start()
         try:
+            applied = self._apply_pending_settings()
             self.emit({"event": "job_started", "job_id": job_id, "dispatch_ms": round(job.get("dispatch_ms", 0.0), 1),
-                       "kind": job.get("kind", "generate"), **self.describe_gpu()})
+                       "kind": job.get("kind", "generate"), **({"settings_applied": applied} if applied else {}),
+                       **self.describe_gpu()})
             if job.get("kind") == "benchmark":
                 result = self._benchmark_gemm(flag)
             elif job.get("kind") == "upscale":
@@ -628,6 +681,11 @@ class EngineWorker:
                     # unwinds immediately instead of running an already-cancelled job
                     self._pre_cancelled.add(job_id)
                 self.emit({"event": "cancel_ack", "job_id": job_id, "flag_set_ms": round((time.perf_counter() - t0) * 1000, 2)})
+            elif kind == "settings":
+                wanted = {k: cmd[k] for k in ("memory_profile", "attention") if k in cmd}
+                self._pending_settings.update(wanted)
+                self.emit({"event": "settings_queued", "settings": dict(self._pending_settings),
+                           "applied_at": "next job start"})
             elif kind == "ping":
                 self.emit({"event": "pong", "nonce": cmd.get("nonce"), "lock": self.lock.status()})
             elif kind == "shutdown":

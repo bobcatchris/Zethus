@@ -32,6 +32,8 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { ModelSelector } from "@/components/models/ModelSelector";
+import { ConditioningRack } from "@/components/inspector/ConditioningRack";
+import { rackPayload } from "@/lib/conditioning";
 import { AddPhotoButton } from "@/components/stage/AddPhotoButton";
 import { clipChoice, clipOptions, describeClip, describeGrid, formatSeconds } from "@/lib/clipLength";
 import { dispatchGenerate } from "@/lib/gateway";
@@ -54,6 +56,7 @@ import {
   useModelStore,
 } from "@/store/useModelStore";
 import { useComposerStore } from "@/store/useComposerStore";
+import { useRackStore } from "@/store/useRackStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useShellStore } from "@/store/useShellStore";
 import {
@@ -164,6 +167,12 @@ export function InspectorDeck({
   const setPromptPlus = useComposerStore((s) => s.setPromptPlus);
   const rgba = useComposerStore((s) => s.rgba);
   const setRgba = useComposerStore((s) => s.setRgba);
+
+  // --- Conditioning rack (Z-051): last frame, control clip, guide mode ---
+  const rackEnd = useRackStore((s) => s.endUrl);
+  const rackGuide = useRackStore((s) => s.guideFrames);
+  const rackMode = useRackStore((s) => s.guideMode);
+  const rack = rackPayload(rackEnd, rackGuide, rackMode);
 
   // --- Generation defaults ---
   const steps = useSettingsStore((s) => s.steps);
@@ -361,6 +370,7 @@ export function InspectorDeck({
       aspectRatio: videoAspect,
       seed: item.seed,
       ...(frames ? { frames } : {}),
+      ...(rack ? { imageEndUrl: rack.imageEndUrl, guideFrames: rack.guideFrames, guideMode: rack.guideMode } : {}),
     });
     return true;
   };
@@ -399,6 +409,7 @@ export function InspectorDeck({
       imageStartUrl: conditioning.url,
       ...(modelId ? { modelId } : {}),
       ...(frames ? { frames } : {}),
+      ...(rack ? { imageEndUrl: rack.imageEndUrl, guideFrames: rack.guideFrames, guideMode: rack.guideMode } : {}),
     });
     return true;
   };
@@ -772,6 +783,15 @@ export function InspectorDeck({
                 nearest count this grid allows. Longer clips take longer to render.
               </p>
             </section>
+          )}
+
+          {/* Conditioning rack (Z-051): last frame, control clip, guide mode — what a video run follows */}
+          {!imageMode && (
+            <ConditioningRack
+              family={selectedModel?.engine_family ?? null}
+              frames={snappedFrames}
+              fps={clip?.fps ?? null}
+            />
           )}
 
           {/* Camera motion pills — visible while a still is conditioned */}

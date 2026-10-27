@@ -150,6 +150,13 @@ class GenerateRequest(BaseModel):
                                                          "URL). The job is sized to this picture; `resolution` is ignored")
     prompt_enhancer: Literal["", "T"] = Field("", description="Prompt+ (image models): '' = off, 'T' = rewrite the text prompt before rendering")
     rgba: bool = Field(False, description="image models: keep the generated alpha channel (transparent-background PNG)")
+    # --- conditioning rack (owner msg-010) ---
+    image_end_b64: str | None = Field(None, description="last frame of the clip (data URL): first/last-frame video")
+    image_end_path: str | None = Field(None, description="last frame as a path or /outputs/... URL")
+    guide_frames: list[str] | None = Field(None, description="control/source clip, sampled by the studio into "
+                                                             "pictures (data URLs), at most 64")
+    guide_mode: Literal["", "V", "VG"] = Field("", description="'' = no control video, 'V' = control image/video, "
+                                                               "'VG' = control with masked denoising (H3 builds its own masks)")
 
 
 class UpscaleRequest(BaseModel):
@@ -169,6 +176,17 @@ class CancelRequest(BaseModel):
     job_id: str
 
 
+class SettingsRequest(BaseModel):
+    """Engine settings that belong to the machine rather than to one job (owner msg-010, Z-050).
+
+    Both are applied by the worker at the start of the next job (a resident pipeline is released by then),
+    so a change never pulls the weights out from under a running render.
+    """
+
+    memory_profile: int | None = Field(None, description="1, 2 or 4; 4 is the safe default")
+    attention: str | None = Field(None, description="auto (each family's own best), veda, flash, sage or sdpa")
+
+
 class GatewayState:
     """Everything the endpoints need: worker plumbing, hub, single-job bookkeeping."""
 
@@ -180,6 +198,7 @@ class GatewayState:
         self.hub = TelemetryHub()
         self.lock = ZethusHardwareLock()
         self.active_job_id: str | None = None
+        self.pending_settings: dict | None = None      # asked of the worker, applied at its next job (Z-050)
         self.pump_task: asyncio.Task | None = None
         self.watch_task: asyncio.Task | None = None
         self.started_at = time.time()
@@ -258,6 +277,7 @@ app.mount("/outputs", StaticFiles(directory=str(config.OUTPUTS_ROOT)), name="out
 async def system_health():
     worker_info = state.hub.state.get("worker") or {}
     vram = state.hub.state.get("last_vram") or {}
+    applied = worker_info.get("settings") or {}
     return {
         "status": "ok" if state.worker_alive() else "degraded",
         "backend_uptime_s": round(time.time() - state.started_at, 1),
@@ -269,14 +289,62 @@ async def system_health():
         "hardware_lock": state.lock.status(),
         "worker_pid": state.proc.pid if state.proc is not None else None,
         "active_job_id": state.active_job_id,
-        "limits": {"vram_dedicated_cap_mb": config.VRAM_DEDICATED_CAP_MB,
+        # What the worker found on this machine (Z-052): the studio reads the card, the driver backend and
+        # what attention backends it can run, instead of assuming the RDNA3 card the project was built on.
+        "hardware": {"vendor": worker_info.get("vendor"),
+                     "backend": worker_info.get("backend"),
+                     "device": worker_info.get("gpu"),
+                     "total_vram_mb": worker_info.get("total_vram_mb"),
+                     "vram_cap_mb": worker_info.get("vram_cap_mb"),
+                     "attention_modes": worker_info.get("attention_modes", [])},
+        "limits": {"vram_dedicated_cap_mb": worker_info.get("vram_cap_mb") or config.VRAM_DEDICATED_CAP_MB,
+                   "vram_cap_source": "card" if worker_info.get("vram_cap_mb") else (
+                       "pinned" if config.VRAM_CAP_OVERRIDDEN else "default"),
                    "vram_shared_limit_mb": config.VRAM_SHARED_LIMIT_MB,
                    "vram_shared_floor_mb": config.VRAM_SHARED_FLOOR_MB,
                    "vram_shared_accounting": "fixed" if config.VRAM_SHARED_ALLOWANCE_OVERRIDDEN else "pinned",
                    "vram_shared_allowance_mb": config.VRAM_SHARED_RUNTIME_ALLOWANCE_MB,   # the fixed fallback / override figure
-                   "memory_profile": config.MEMORY_PROFILE,
+                   "memory_profile": applied.get("memory_profile", config.MEMORY_PROFILE),
+                   "memory_profiles": list(config.MEMORY_PROFILES),
+                   "attention": applied.get("attention", config.attention_mode()),
+                   "attention_modes": list(config.ATTENTION_MODES),
                    "cancel_latency_budget_ms": config.CANCEL_LATENCY_BUDGET_MS},
     }
+
+
+@app.get("/api/v1/settings")
+async def get_settings():
+    """The engine settings the studio may change (Z-050): the memory profile and the attention backend."""
+    applied = (state.hub.state.get("worker") or {}).get("settings") or {}
+    return {
+        "memory_profile": applied.get("memory_profile", config.MEMORY_PROFILE),
+        "memory_profiles": [{"id": n, "label": config.MEMORY_PROFILE_LABELS[n]} for n in config.MEMORY_PROFILES],
+        "attention": applied.get("attention", config.attention_mode()),
+        "attention_modes": [{"id": m, "label": config.ATTENTION_LABELS[m]} for m in config.ATTENTION_MODES],
+        "pending": state.pending_settings or None,
+    }
+
+
+@app.put("/api/v1/settings")
+async def put_settings(req: SettingsRequest):
+    """Ask the worker for a memory profile and/or attention backend. Applied at the next job start, so a
+    change never disturbs a render; the answer carries what was asked and the worker confirms in health."""
+    changes: dict = {}
+    if req.memory_profile is not None:
+        if req.memory_profile not in config.MEMORY_PROFILES:
+            raise HTTPException(status_code=422, detail=f"memory_profile must be one of {list(config.MEMORY_PROFILES)}")
+        changes["memory_profile"] = int(req.memory_profile)
+    if req.attention is not None:
+        mode = (req.attention or "auto").strip().lower()
+        if mode not in config.ATTENTION_MODES:
+            raise HTTPException(status_code=422, detail=f"attention must be one of {list(config.ATTENTION_MODES)}")
+        changes["attention"] = mode
+    if not changes:
+        raise HTTPException(status_code=422, detail="nothing to change: send memory_profile and/or attention")
+    await state.ensure_worker()
+    state.pending_settings = changes
+    state.cmd_q.put({"cmd": "settings", "sent_at": time.perf_counter(), **changes})
+    return {"status": "queued", **changes, "applied_at": "next job start"}
 
 
 @app.get("/api/v1/models")
@@ -393,11 +461,48 @@ def check_inpaint(req: GenerateRequest, entry: dict | None) -> None:
         raise HTTPException(status_code=422, detail=f"inpaint: {exc}") from None
 
 
+# Conditioning the rack may send (Z-051), and the families whose pipeline actually takes it. A family that
+# would silently ignore a last frame or a control clip refuses the request instead: a control that looks
+# accepted and does nothing is worse than one that says which checkpoints can use it.
+CONDITIONING_IMAGE_END = {"wan22", "h3_eros", "h3_fl2va", "ltx25_distilled", "ltx23_distilled", "sulphur"}
+CONDITIONING_GUIDE = {"wan22", "h3_eros", "h3_fl2va", "ltx25_distilled", "ltx23_distilled", "sulphur"}
+CONDITIONING_GUIDE_MASKED = {"h3_eros", "h3_fl2va"}      # builds its own masks; the others need a mask path
+MAX_GUIDE_FRAMES = 64
+
+
+def check_conditioning(req: GenerateRequest, entry: dict) -> None:
+    """Refuse a rack payload the chosen checkpoint's pipeline cannot use (422, before a job exists)."""
+    family = (entry or {}).get("engine_family")
+    end = bool(req.image_end_b64 or req.image_end_path)
+    guide = bool(req.guide_frames)
+    if not end and not guide and not req.guide_mode:
+        return
+    if end and family not in CONDITIONING_IMAGE_END:
+        able = sorted(CONDITIONING_IMAGE_END)
+        raise HTTPException(status_code=422, detail=(
+            f"{req.model_id} cannot take a last frame; pick one of: {', '.join(able)}"))
+    if guide:
+        if len(req.guide_frames or []) > MAX_GUIDE_FRAMES:
+            raise HTTPException(status_code=422, detail=(
+                f"a control clip travels as at most {MAX_GUIDE_FRAMES} sampled pictures, got {len(req.guide_frames or [])}"))
+        if family not in CONDITIONING_GUIDE:
+            able = sorted(CONDITIONING_GUIDE)
+            raise HTTPException(status_code=422, detail=(
+                f"{req.model_id} cannot take a control clip; pick one of: {', '.join(able)}"))
+    if req.guide_mode == "VG" and family not in CONDITIONING_GUIDE_MASKED:
+        able = sorted(CONDITIONING_GUIDE_MASKED)
+        raise HTTPException(status_code=422, detail=(
+            f"control with masked denoising needs a mask the model draws itself; use it on: {', '.join(able)}"))
+    if req.guide_mode and not guide:
+        raise HTTPException(status_code=422, detail="a guide mode needs a control clip (guide_frames)")
+
+
 @app.post("/api/v1/generate")
 async def generate(req: GenerateRequest):
     entry = _runnable_entry(req.model_id)
     if req.mask_png or req.base_image_url:
         await asyncio.to_thread(check_inpaint, req, entry)          # decodes two pictures: keep it off the event loop
+    check_conditioning(req, entry)
     if not await state.ensure_worker():
         raise HTTPException(status_code=503, detail="engine worker unavailable")
     if state.active_job_id is not None:
@@ -412,7 +517,10 @@ async def generate(req: GenerateRequest):
                      "frames": req.frames, "format": req.format,
                      "image_b64": req.image_b64, "image_path": req.image_path,
                      "mask_png": req.mask_png, "base_image_url": req.base_image_url,
-                     "prompt_enhancer": req.prompt_enhancer, "rgba": req.rgba})
+                     "prompt_enhancer": req.prompt_enhancer, "rgba": req.rgba,
+                     # conditioning rack (Z-051)
+                     "image_end_b64": req.image_end_b64, "image_end_path": req.image_end_path,
+                     "guide_frames": req.guide_frames, "guide_mode": req.guide_mode})
     return {"job_id": job_id, "status": "queued"}
 
 

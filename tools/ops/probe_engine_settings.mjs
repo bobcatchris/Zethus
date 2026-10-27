@@ -1,0 +1,93 @@
+// CPU-only probe for the studio side of the engine settings and the conditioning rack (Z-050 / Z-051 / Z-052):
+//   frontend/src/lib/engineSettings.ts   the profiles and attention backends the panel offers, how the card reads
+//   frontend/src/lib/conditioning.ts     the rack's payload, its picture cap, the sampling count
+// Run by tools/ops/probe_engine_settings.py, which checks the gateway side against the same figures.
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
+import path from "node:path";
+import fs from "node:fs";
+
+const root = path.resolve(import.meta.dirname, "..", "..");
+const frontend = path.join(root, "frontend");
+const require = createRequire(path.join(frontend, "package.json"));
+const esbuild = require("esbuild");
+
+const out = path.join(root, "Temp", `engineSettingsProbe.${process.pid}.bundle.mjs`);
+fs.mkdirSync(path.join(root, "Temp"), { recursive: true });
+process.on("exit", () => {
+  try {
+    fs.rmSync(out, { force: true });
+  } catch {
+    /* already gone */
+  }
+});
+await esbuild.build({
+  stdin: {
+    contents: ['export * from "@/lib/engineSettings";', 'export * from "@/lib/conditioning";'].join("\n"),
+    resolveDir: path.join(frontend, "src"),
+    loader: "ts",
+  },
+  bundle: true,
+  platform: "node",
+  format: "esm",
+  alias: { "@": path.join(frontend, "src") },
+  nodePaths: [path.join(frontend, "node_modules")],
+  outfile: out,
+  logLevel: "silent",
+});
+const lib = await import(pathToFileURL(out).href + `?t=${Date.now()}`);
+
+let failures = 0;
+function check(name, ok, detail = "") {
+  if (!ok) failures += 1;
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${ok ? "" : `   ${detail}`}`);
+}
+
+// ---- engine settings (Z-050 / Z-052) -----------------------------------------------------------------
+const base = lib.DEFAULT_ENGINE_SETTINGS;
+check("the panel offers Profiles 4, 2 and 1, the safe one first",
+  JSON.stringify(lib.profileOptions(base).map((p) => p.id)) === JSON.stringify([4, 2, 1]),
+  JSON.stringify(lib.profileOptions(base).map((p) => p.id)));
+check("Profile 4 is offered even when an older gateway sends a shorter list",
+  lib.profileOptions({ ...base, memory_profiles: [{ id: 1, label: "one" }] }).some((p) => p.id === 4));
+check("every profile has a one-line hint", [1, 2, 4].every((id) => lib.profileHint(id).length > 20));
+check("a profile reads as 'Profile 4'", lib.profileShortName(4) === "Profile 4" && lib.activeProfileLabel(base) === "Profile 4");
+
+const hw = { vendor: "AMD", backend: "rocm", device: "AMD Radeon RX 7900 XTX", total_vram_mb: 24560, vram_cap_mb: 20876, attention_modes: ["auto", "veda", "flash", "sdpa"] };
+check("the card line reads the installed VRAM and the cap the guard uses",
+  lib.describeVram(hw) === "24.0 GB · cap 20.4 GB", lib.describeVram(hw));
+check("the backend line reads 'AMD · ROCm'", lib.describeBackend(hw) === "AMD · ROCm", lib.describeBackend(hw));
+check("a CUDA machine reads 'NVIDIA · CUDA'", lib.describeBackend({ ...hw, vendor: "NVIDIA", backend: "cuda" }) === "NVIDIA · CUDA");
+check("a machine with no worker yet says so instead of printing zeros",
+  /not reported/.test(lib.describeVram(null)) && /not reported/.test(lib.describeBackend(null)));
+check("only the attention backends this card reports are offered, auto first",
+  JSON.stringify(lib.attentionOptions({ ...base, hardware: hw }).map((o) => o.id)) === JSON.stringify(["auto", "veda", "flash", "sdpa"]),
+  JSON.stringify(lib.attentionOptions({ ...base, hardware: hw }).map((o) => o.id)));
+check("a card without veda does not offer it",
+  !lib.attentionOptions({ ...base, hardware: { ...hw, attention_modes: ["auto", "flash", "sdpa"] } }).some((o) => o.id === "veda"));
+check("a waiting change is named and says when it lands",
+  (lib.pendingNote({ ...base, pending: { memory_profile: 2 } }) ?? "").includes("Profile 2")
+    && (lib.pendingNote(base) === null));
+
+// ---- conditioning rack (Z-051) -----------------------------------------------------------------------
+check("there are three guide modes, the plain one first", lib.GUIDE_MODES.length === 3 && lib.GUIDE_MODES[0].id === "");
+check("the wire letters are V and VG", lib.GUIDE_MODES.map((m) => m.id).join(",") === ",V,VG");
+check("a 33-frame clip at 16 fps is sampled into 33 pictures (one per frame, under the cap)",
+  lib.sampleCountFor(33 / 16, 16) === 33, String(lib.sampleCountFor(33 / 16, 16)));
+check("a very long clip is held to 64 pictures", lib.sampleCountFor(60, 24) === 64);
+check("a clip with no length still samples something", lib.clampSampleCount(Number.NaN) === 24 && lib.sampleCountFor(0, 0) === 24);
+check("an empty rack sends nothing", lib.rackPayload(null, [], "") === null);
+const payload = lib.rackPayload("data:image/png;base64,AA", ["data:image/jpeg;base64,A", "data:image/jpeg;base64,B"], "V");
+check("a last frame and a control clip travel together",
+  payload.imageEndUrl === "data:image/png;base64,AA" && payload.guideFrames.length === 2 && payload.guideMode === "V");
+check("a mode without a clip sends nothing at all (the engine would refuse it)",
+  lib.rackPayload(null, [], "V") === null && lib.rackPayload(null, [], "VG") === null);
+check("the rack never sends more than the gateway's cap",
+  lib.rackPayload(null, Array(80).fill("data:image/jpeg;base64,A"), "V").guideFrames.length === 64);
+check("the summary names what is held",
+  lib.rackSummary(null, ["a", "b"], "V") === "2 control frames (Control image)"
+    && lib.rackSummary("data:x", [], "") === "last frame"
+    && lib.rackSummary(null, [], "") === "nothing but the prompt");
+
+console.log(failures === 0 ? "node side: all passed" : `node side: ${failures} failed`);
+process.exit(failures === 0 ? 0 : 1);

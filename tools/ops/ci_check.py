@@ -174,8 +174,14 @@ def check_memory_profile():
     elif "profile_no=config.MEMORY_PROFILE" not in profile_calls[0][2]:
         problems.append(f"{profile_calls[0][0]}:{profile_calls[0][1]}: the profile call must pass "
                         f"profile_no=config.MEMORY_PROFILE on its first line")
-    if not re.search(r"^MEMORY_PROFILE\s*=\s*4\s*(?:#.*)?$", (app / "config.py").read_text(encoding="utf-8"), re.M):
-        problems.append("backend/app/config.py: MEMORY_PROFILE must be 4 (owner rule msg-004)")
+    # owner msg-010 opens the choice: Profiles 1, 2 and 4 may run, 4 stays the default, and nothing else
+    cfg = (app / "config.py").read_text(encoding="utf-8")
+    if not re.search(r"^MEMORY_PROFILES\s*=\s*\(1,\s*2,\s*4\)\s*(?:#.*)?$", cfg, re.M):
+        problems.append("backend/app/config.py: MEMORY_PROFILES must be (1, 2, 4) (owner msg-010)")
+    if not re.search(r"^MEMORY_PROFILE_DEFAULT\s*=\s*4\s*(?:#.*)?$", cfg, re.M):
+        problems.append("backend/app/config.py: MEMORY_PROFILE_DEFAULT must be 4 (the safe default)")
+    if not re.search(r"^MEMORY_PROFILE\s*=\s*MEMORY_PROFILE_DEFAULT\s*(?:#.*)?$", cfg, re.M):
+        problems.append("backend/app/config.py: MEMORY_PROFILE must start at MEMORY_PROFILE_DEFAULT")
     if problems:
         for item in problems:
             log(item, ok=False)

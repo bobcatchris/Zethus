@@ -13,6 +13,7 @@ import {
   type StoredStudio,
 } from "@/lib/sessions";
 import { useComposerStore } from "@/store/useComposerStore";
+import { useRackStore } from "@/store/useRackStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 
 // Decline HMR so store edits reload cleanly instead of leaving the React tree
@@ -145,6 +146,8 @@ interface StudioStoreState {
 /** What leaves the composer when the stage's session does: the reference still, and the texts of a used session. */
 function resetWorkspace(clearTexts: boolean): void {
   useComposerStore.getState().setConditioning(null);
+  // the conditioning rack's last frame and control clip belong to the session that just left
+  useRackStore.getState().clear();
   if (clearTexts) {
     useComposerStore.getState().setPrompt("");
     useSettingsStore.getState().setNegativePrompt("");
