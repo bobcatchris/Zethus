@@ -45,21 +45,37 @@ CKPTS_DIR = Path(os.environ.get("ZETHUS_CKPTS_DIR", str(_DEFAULT_CKPTS)))
 # stay untouched; tools/ops/ci_check.py fails the build if anything tunes them.
 MEMORY_PROFILES = (1, 2, 4)
 MEMORY_PROFILE_DEFAULT = 4
+MEMORY_PROFILE_IMAGE_DEFAULT = 1
+MEMORY_PROFILE_VIDEO_DEFAULT = 4
 MEMORY_PROFILE_LABELS = {
     1: "Profile 1 - everything resident (High RAM, High VRAM)",
     2: "Profile 2 - fast staging (High RAM, Low VRAM)",
     4: "Profile 4 - safe streaming (Low RAM, Low VRAM)",
 }
 MEMORY_PROFILE = MEMORY_PROFILE_DEFAULT
+_USER_MEMORY_PROFILE: int | None = None
 
 
 def set_memory_profile(profile: int) -> int:
     """Make ``profile`` the active memory profile (one of :data:`MEMORY_PROFILES`)."""
-    global MEMORY_PROFILE
+    global MEMORY_PROFILE, _USER_MEMORY_PROFILE
     profile = int(profile)
     if profile not in MEMORY_PROFILES:
         raise ValueError(f"memory profile must be one of {MEMORY_PROFILES}, not {profile}")
+    _USER_MEMORY_PROFILE = profile
     MEMORY_PROFILE = profile
+    return MEMORY_PROFILE
+
+
+def set_profile_for_kind(kind: str) -> int:
+    """Set MEMORY_PROFILE for the active family kind ('image' -> 1, 'video' -> 4), respecting user override."""
+    global MEMORY_PROFILE
+    if _USER_MEMORY_PROFILE is not None:
+        MEMORY_PROFILE = _USER_MEMORY_PROFILE
+    elif kind == "image":
+        MEMORY_PROFILE = MEMORY_PROFILE_IMAGE_DEFAULT
+    else:
+        MEMORY_PROFILE = MEMORY_PROFILE_VIDEO_DEFAULT
     return MEMORY_PROFILE
 
 
@@ -136,9 +152,12 @@ def vram_cap_for(total_mb: float) -> int:
 
 def set_vram_cap_from_total(total_mb: float) -> int:
     """Point the guard and the health figure at the card's own cap, unless the operator pinned one."""
-    global VRAM_DEDICATED_CAP_MB
+    global VRAM_DEDICATED_CAP_MB, MEMORY_PROFILE_IMAGE_DEFAULT
     if not VRAM_CAP_OVERRIDDEN:
         VRAM_DEDICATED_CAP_MB = vram_cap_for(total_mb)
+    if total_mb > 0 and total_mb < 20000:
+        # Cards with < 20 GB VRAM default to Profile 4 for images as well to prevent OOM
+        MEMORY_PROFILE_IMAGE_DEFAULT = 4
     return VRAM_DEDICATED_CAP_MB
 
 

@@ -16,12 +16,18 @@ export const DEFAULT_NEGATIVE_PROMPT = "blurry, low quality, artifacts, watermar
 interface SettingsState {
   steps: number;
   cfgScale: number;
+  denoisingStrength: number;
+  seed: number | null;
+  seedLocked: boolean;
   teacacheEnabled: boolean;
   negativePrompt: string;
   /** Factor the Stage's Upscale button runs on a still (the last one picked from its menu). */
   upscaleScale: StillScale;
   setSteps: (steps: number) => void;
   setCfgScale: (cfg: number) => void;
+  setDenoisingStrength: (strength: number) => void;
+  setSeed: (seed: number | null) => void;
+  setSeedLocked: (locked: boolean) => void;
   setTeacacheEnabled: (enabled: boolean) => void;
   setNegativePrompt: (value: string) => void;
   setUpscaleScale: (scale: StillScale) => void;
@@ -32,11 +38,17 @@ export const useSettingsStore = create<SettingsState>()(
     (set) => ({
       steps: 8,
       cfgScale: 1,
+      denoisingStrength: 1.0,
+      seed: null,
+      seedLocked: false,
       teacacheEnabled: false,
       negativePrompt: DEFAULT_NEGATIVE_PROMPT,
       upscaleScale: DEFAULT_STILL_SCALE,
       setSteps: (steps) => set({ steps }),
       setCfgScale: (cfgScale) => set({ cfgScale }),
+      setDenoisingStrength: (denoisingStrength) => set({ denoisingStrength }),
+      setSeed: (seed) => set({ seed }),
+      setSeedLocked: (seedLocked) => set({ seedLocked }),
       setTeacacheEnabled: (teacacheEnabled) => set({ teacacheEnabled }),
       setNegativePrompt: (negativePrompt) => set({ negativePrompt }),
       setUpscaleScale: (upscaleScale) => set({ upscaleScale }),

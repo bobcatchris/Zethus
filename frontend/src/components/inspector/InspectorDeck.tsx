@@ -22,11 +22,14 @@ import {
   ArrowRight,
   ArrowUp,
   ChevronDown,
+  Dice5,
+  Lock,
   PanelRightClose,
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
   Square,
+  Unlock,
   X,
   ZoomIn,
   ZoomOut,
@@ -58,6 +61,7 @@ import {
 import { useComposerStore } from "@/store/useComposerStore";
 import { useRackStore } from "@/store/useRackStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
+import { useEngineStore } from "@/store/useEngineStore";
 import { useShellStore } from "@/store/useShellStore";
 import {
   newStudioItemId,
@@ -176,8 +180,21 @@ export function InspectorDeck({
 
   // --- Generation defaults ---
   const steps = useSettingsStore((s) => s.steps);
+  const cfgScale = useSettingsStore((s) => s.cfgScale);
+  const setCfgScale = useSettingsStore((s) => s.setCfgScale);
+  const denoisingStrength = useSettingsStore((s) => s.denoisingStrength);
+  const setDenoisingStrength = useSettingsStore((s) => s.setDenoisingStrength);
+  const seed = useSettingsStore((s) => s.seed);
+  const setSeed = useSettingsStore((s) => s.setSeed);
+  const seedLocked = useSettingsStore((s) => s.seedLocked);
+  const setSeedLocked = useSettingsStore((s) => s.setSeedLocked);
   const negativePrompt = useSettingsStore((s) => s.negativePrompt);
   const setNegativePrompt = useSettingsStore((s) => s.setNegativePrompt);
+
+  // --- Hardware / Engine settings (Attention & Profiles) ---
+  const engineSettings = useEngineStore((s) => s.settings);
+  const setAttention = useEngineStore((s) => s.setAttention);
+  const attentionModes = useEngineStore((s) => s.attentionModes);
 
   // --- Model card + catalogue (reads the shared model store) ---
   const models = useModelStore((s) => s.models);
@@ -320,13 +337,17 @@ export function InspectorDeck({
   const handleGenerate = (): boolean => {
     const text = prompt.trim();
     if (!text || !runnable) return false;
+    const runSeed = seedLocked && seed !== null && seed >= 0 ? seed : randomSeed();
+    if (!seedLocked) {
+      setSeed(runSeed);
+    }
     const base = {
       id: newStudioItemId(),
       url: "",
       thumbnailUrl: "",
       prompt: text,
       negativePrompt,
-      seed: randomSeed(),
+      seed: runSeed,
       status: "generating" as const,
       step: 0,
       totalSteps: steps,
@@ -352,23 +373,32 @@ export function InspectorDeck({
         prompt: text,
         resolution: `${resolved.width}x${resolved.height}`,
         seed: item.seed,
+        cfg: cfgScale,
+        denoisingStrength,
         ...options,
       });
       return true;
     }
     // the length travels as the frame count the chips name, already on the checkpoint's own grid
     const frames = clip ? clipChoice(clip, clipSeconds).frames : undefined;
+    const videoOptions = {
+      ...(promptPlus && promptPlusState === "ready" ? { promptEnhancer: true } : {}),
+    };
     const item: StudioItem = {
       ...base,
       type: "video",
       aspectRatio: videoAspect,
       ...(frames ? { frames } : {}),
+      ...videoOptions,
     };
     addItem(item);
     dispatchItem(item.id, {
       prompt: text,
       aspectRatio: videoAspect,
       seed: item.seed,
+      cfg: cfgScale,
+      denoisingStrength,
+      ...videoOptions,
       ...(frames ? { frames } : {}),
       ...(rack ? { imageEndUrl: rack.imageEndUrl, guideFrames: rack.guideFrames, guideMode: rack.guideMode } : {}),
     });
@@ -383,6 +413,13 @@ export function InspectorDeck({
     // the clip runs on the video checkpoint just chosen, which has its own frame grid
     const runClip = (models.find((m) => m.model_id === modelId) ?? selectedModel)?.clip ?? null;
     const frames = runClip ? clipChoice(runClip, clipSeconds).frames : undefined;
+    const runSeed = seedLocked && seed !== null && seed >= 0 ? seed : randomSeed();
+    if (!seedLocked) {
+      setSeed(runSeed);
+    }
+    const videoOptions = {
+      ...(promptPlus && promptPlusState === "ready" ? { promptEnhancer: true } : {}),
+    };
     const item: StudioItem = {
       id: newStudioItemId(),
       type: "video",
@@ -390,7 +427,7 @@ export function InspectorDeck({
       thumbnailUrl: conditioning.url,
       prompt: text,
       negativePrompt,
-      seed: randomSeed(),
+      seed: runSeed,
       aspectRatio: conditioning.aspectRatio,
       cameraMotion,
       parentId: conditioning.itemId,
@@ -399,6 +436,7 @@ export function InspectorDeck({
       totalSteps: steps,
       ...(modelId ? { modelId } : {}),
       ...(frames ? { frames } : {}),
+      ...videoOptions,
     };
     addItem(item);
     setConditioning(null);
@@ -406,6 +444,9 @@ export function InspectorDeck({
       prompt: text,
       aspectRatio: item.aspectRatio,
       seed: item.seed,
+      cfg: cfgScale,
+      denoisingStrength,
+      ...videoOptions,
       imageStartUrl: conditioning.url,
       ...(modelId ? { modelId } : {}),
       ...(frames ? { frames } : {}),
@@ -518,8 +559,8 @@ export function InspectorDeck({
             <div className="deck-label">
               <label htmlFor="deck-prompt">Prompt</label>
               <span className="spacer" />
-              {/* Prompt+ — rewrite the prompt before rendering (image models) */}
-              {imageMode && promptPlusState !== "none" && (
+              {/* Prompt+ — rewrite the prompt before rendering */}
+              {promptPlusState !== "none" && (
                 <button
                   type="button"
                   aria-pressed={promptPlus && promptPlusState === "ready"}
@@ -551,7 +592,7 @@ export function InspectorDeck({
               className="field prompt-field"
             />
             {/* Prompt+ armed: say what it will do and what it costs, before the run rather than after */}
-            {imageMode && promptPlus && promptPlusState === "ready" && !rewrittenPrompt && (
+            {promptPlus && promptPlusState === "ready" && !rewrittenPrompt && (
               <p className="deck-note" role="status">
                 Prompt+ will rewrite this before drawing. The rewrite is a language-model step of its own
                 (20-40 s at the start of the job), and the shot shows what it wrote.
@@ -748,6 +789,103 @@ export function InspectorDeck({
                 ))}
               </div>
             )}
+          </section>
+
+          {/* Guidance, Denoising, Seed & Attention */}
+          <section className="deck-sec" aria-label="Guidance and sampling">
+            <div className="deck-label">
+              <span>Guidance &amp; Noise</span>
+              <span className="spacer" />
+              <span className="deck-meta">CFG {cfgScale.toFixed(1)} · Denoise {denoisingStrength.toFixed(2)}</span>
+            </div>
+            <div className="space-y-2">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px] text-[var(--text-2)]">
+                  <span>Guidance Scale (CFG)</span>
+                  <span className="font-mono text-[var(--text-1)]">{cfgScale.toFixed(1)}</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.0}
+                  max={12.0}
+                  step={0.5}
+                  value={cfgScale}
+                  onChange={(e) => setCfgScale(Number(e.target.value))}
+                  aria-label="Guidance scale (CFG)"
+                  className="h-1 w-full cursor-pointer rounded-full bg-secondary accent-primary"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px] text-[var(--text-2)]">
+                  <span>Denoising Strength</span>
+                  <span className="font-mono text-[var(--text-1)]">{denoisingStrength.toFixed(2)}</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.05}
+                  max={1.0}
+                  step={0.05}
+                  value={denoisingStrength}
+                  onChange={(e) => setDenoisingStrength(Number(e.target.value))}
+                  aria-label="Denoising strength"
+                  className="h-1 w-full cursor-pointer rounded-full bg-secondary accent-primary"
+                />
+              </div>
+            </div>
+
+            <div className="deck-label sub mt-2">
+              <span>Seed</span>
+              <span className="spacer" />
+              <span className="deck-meta">{seedLocked ? "Locked" : "Randomize"}</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="number"
+                min={0}
+                max={2147483647}
+                placeholder="Random seed"
+                value={seed ?? ""}
+                onChange={(e) => setSeed(e.target.value === "" ? null : Math.max(0, parseInt(e.target.value, 10) || 0))}
+                className="field flex-1 font-mono text-xs"
+                aria-label="Seed"
+              />
+              <button
+                type="button"
+                className="tool sm"
+                title="Roll random seed"
+                onClick={() => setSeed(randomSeed())}
+              >
+                <Dice5 className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                className={cn("tool sm", seedLocked && "on")}
+                title={seedLocked ? "Seed locked: will reuse across generations" : "Seed unlocked: randomizes each run"}
+                onClick={() => setSeedLocked(!seedLocked)}
+              >
+                {seedLocked ? <Lock className="size-3.5 text-amber-500" /> : <Unlock className="size-3.5" />}
+              </button>
+            </div>
+
+            <div className="deck-label sub mt-2">
+              <span>Attention Mode</span>
+            </div>
+            <div className="chips" role="radiogroup" aria-label="Attention backend">
+              {attentionModes().map((modeOpt) => (
+                <button
+                  key={modeOpt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={engineSettings.attention === modeOpt.id}
+                  title={modeOpt.label}
+                  onClick={() => void setAttention(modeOpt.id)}
+                  className={cn("tool sm", engineSettings.attention === modeOpt.id && "on")}
+                >
+                  {modeOpt.id === "auto" ? "Auto" : modeOpt.id.toUpperCase()}
+                </button>
+              ))}
+            </div>
           </section>
 
           {/* Length — how long the clip runs: seconds the director asks for, frames the engine renders */}

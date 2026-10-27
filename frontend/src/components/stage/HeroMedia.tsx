@@ -101,8 +101,19 @@ export function HeroMedia({ item, reveal, onRevealed, videoRef, onMeasured }: He
     .filter(Boolean)
     .join(" ");
 
+  const [muted, setMuted] = useState(false);
+
   const onAnimationEnd = (event: AnimationEvent) => {
     if (event.target === event.currentTarget && phaseRef.current === "hatch") finish();
+  };
+
+  const handleVideoLoadedData = (event: React.SyntheticEvent<HTMLVideoElement>) => {
+    ready();
+    const vid = event.currentTarget;
+    vid.play().catch(() => {
+      setMuted(true);
+      void vid.play().catch(() => undefined);
+    });
   };
 
   if (item.type === "video") {
@@ -112,13 +123,13 @@ export function HeroMedia({ item, reveal, onRevealed, videoRef, onMeasured }: He
         controls
         autoPlay
         loop
-        muted
+        muted={muted}
         playsInline
         preload="metadata"
         poster={item.thumbnailUrl || undefined}
         src={item.url}
         className={className}
-        onLoadedData={ready}
+        onLoadedData={handleVideoLoadedData}
         onError={finish}
         onAnimationEnd={onAnimationEnd}
       />

@@ -95,14 +95,26 @@ def _release(model, manager) -> None:
             pass
 
 
-def instructions(cutout: bool = False) -> str:
-    """What the writer is told: the image model's own generation instructions, or for a cut-out their
-    variant (:data:`CUTOUT_TARGET` takes the place of the generation paragraph that develops a background)."""
-    from models.qwen21.enhancer import COMMON, GENERATION
-    return COMMON + CUTOUT_TARGET if cutout else GENERATION
+def instructions(family: str = "qwen21_turbo", kind: str = "image", is_i2v: bool = False, cutout: bool = False) -> str:
+    """What the writer is told: model-specific and kind-specific instructions."""
+    if cutout:
+        from models.qwen21.enhancer import COMMON
+        return COMMON + CUTOUT_TARGET
+    if family.startswith("qwen21"):
+        from models.qwen21.enhancer import GENERATION
+        return GENERATION
+    from shared.prompt_enhancer.prompt_enhance_utils import (
+        IT2V_CINEMATIC_PROMPT,
+        T2I_VISUAL_PROMPT,
+        T2V_CINEMATIC_PROMPT,
+    )
+    if kind == "video" or is_i2v:
+        return IT2V_CINEMATIC_PROMPT if is_i2v else T2V_CINEMATIC_PROMPT
+    return T2I_VISUAL_PROMPT
 
 
-def _write(model, prompt: str, seed: int, instruction_text: str, cancel_flag=None, on_progress=None) -> str:
+def _write(model, prompt: str, seed: int, instruction_text: str, cancel_flag=None, on_progress=None,
+           video_prompt: bool = False) -> str:
     """One rewrite on a loaded language model; returns the cleaned text.
 
     Raises :class:`PromptPlusUnavailable` for an empty answer and the engine's cancel exception when the
@@ -119,7 +131,7 @@ def _write(model, prompt: str, seed: int, instruction_text: str, cancel_flag=Non
 
     texts = generate_cinematic_prompt(
         None, None, model, model._prompt_enhancer_tokenizer, [prompt], None,
-        video_prompt=False, max_new_tokens=MAX_NEW_TOKENS, prompt_enhancer_instructions=instruction_text,
+        video_prompt=video_prompt, max_new_tokens=MAX_NEW_TOKENS, prompt_enhancer_instructions=instruction_text,
         do_sample=True, temperature=TEMPERATURE, top_p=TOP_P, seed=int(seed), thinking_enabled=False,
         generation_callbacks={"stop_requested": stop_requested,
                               "enhancement_progress": EnhancementProgress(callback=report)})
@@ -132,8 +144,9 @@ def _write(model, prompt: str, seed: int, instruction_text: str, cancel_flag=Non
     return text
 
 
-def rewrite(prompt: str, seed: int, cancel_flag=None, on_progress=None, note=None, cutout: bool = False) -> dict:
-    """Rewrite ``prompt`` for the image model. Returns ``{"text", "seconds", "load_s"}``.
+def rewrite(prompt: str, seed: int, cancel_flag=None, on_progress=None, note=None, cutout: bool = False,
+            family: str = "qwen21_turbo", kind: str = "image", is_i2v: bool = False) -> dict:
+    """Rewrite ``prompt`` for the given family/kind. Returns ``{"text", "seconds", "load_s"}``.
 
     ``on_progress(done, total, title)`` reports the decode (tokens); ``note(message)`` reports the load;
     ``cutout``: the picture is drawn on a transparent background (see :func:`instructions`).
@@ -142,7 +155,7 @@ def rewrite(prompt: str, seed: int, cancel_flag=None, on_progress=None, note=Non
     started = time.perf_counter()
     notify = note or (lambda _message: None)
     try:
-        instruction_text = instructions(cutout)
+        instruction_text = instructions(family=family, kind=kind, is_i2v=is_i2v, cutout=cutout)
         notify("Prompt+: loading the language model")
         model, manager = _load()
     except PromptPlusUnavailable:
@@ -153,7 +166,8 @@ def rewrite(prompt: str, seed: int, cancel_flag=None, on_progress=None, note=Non
     load_s = time.perf_counter() - started
     try:
         notify("Prompt+: writing the prompt")
-        text = _write(model, prompt, seed, instruction_text, cancel_flag, on_progress)
+        text = _write(model, prompt, seed, instruction_text, cancel_flag, on_progress,
+                      video_prompt=(kind == "video" or is_i2v))
         return {"text": text, "seconds": round(time.perf_counter() - started, 2), "load_s": round(load_s, 2)}
     except (PromptPlusUnavailable, KeyboardInterrupt):
         raise

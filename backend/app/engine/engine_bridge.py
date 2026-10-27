@@ -255,6 +255,7 @@ FAMILY_SPECS: dict[str, dict] = {
         },
         "gen_defaults": {"shift": 5.0, "solver": "unipc", "guide_scale": 3.5,
                          "guide2_scale": 3.5, "guide_phases": 2, "switch_threshold": 900},
+        "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "none"},
     },
     "h3_eros": {
         "label": "MiniMax H3 FL2VA 33B (10Eros NVFP4-HQ + Veda)",
@@ -275,6 +276,7 @@ FAMILY_SPECS: dict[str, dict] = {
         "gen_defaults": {"shift": 12.0, "solver": "euler", "guide_scale": 1.0, "guide_phases": 1},
         "model_type": "minimax_h3_fl2va_eros_nvfp4",
         "audio_sample_rate": 32000,
+        "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "none"},
     },
     "h3_fl2va": {
         "label": "MiniMax H3 FL2VA 33B (int8 ConvRot)",
@@ -286,6 +288,7 @@ FAMILY_SPECS: dict[str, dict] = {
         "frame_formula": (17, 5),
         "files": {
             "transformer": "MiniMax-H3-FL2VA_int8_convrot.safetensors",
+            "veda_predictor": "minimax_h3/minimax_h3_t2va_veda_predictor_int8_convrot.safetensors",
             # the layer50 bf16/int8 encoders are not on this install; the nvfp4_awq
             # encoder (the Eros pairing) serves both H3 variants
             "text_encoder": "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
@@ -296,6 +299,7 @@ FAMILY_SPECS: dict[str, dict] = {
         "gen_defaults": {"shift": 12.0, "solver": "euler", "guide_scale": 1.0, "guide_phases": 1},
         "model_type": "minimax_h3_fl2va",
         "audio_sample_rate": 32000,
+        "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "none"},
     },
     "ltx25_distilled": {
         "label": "LTX-Video 2.5 Distilled 22B (int8 ConvRot)",
@@ -323,6 +327,7 @@ FAMILY_SPECS: dict[str, dict] = {
         "gen_defaults": {"solver": "distilled_8_steps_ancestral", "guide_scale": 1.0,
                          "guide_phases": 2, "alt_guide_scale": 1.0, "alt_scale": 0.0},
         "audio_sample_rate": 48000,
+        "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "none"},
     },
     "ltx23_distilled": {
         "label": "LTX-Video 2.3 Distilled 1.1 22B (quanto int8)",
@@ -350,6 +355,7 @@ FAMILY_SPECS: dict[str, dict] = {
         "gen_defaults": {"solver": "distilled_8_steps_ancestral", "guide_scale": 1.0,
                          "guide_phases": 2, "alt_guide_scale": 1.0, "alt_scale": 0.0},
         "audio_sample_rate": 48000,
+        "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "none"},
     },
     "sulphur": {
         "label": "Sulphur-2 Dev 22B (fp8 mixed, LTX-2.3 two-stage)",
@@ -376,10 +382,11 @@ FAMILY_SPECS: dict[str, dict] = {
         },
         "gen_defaults": {"solver": "euler", "guide_scale": 4.0, "guide_phases": 1},
         "audio_sample_rate": 48000,
+        "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "none"},
     },
     "krea_noct": {
-        "label": "Krea 2 Noct Uncensored V4 (int8 ConvRot, turbo)",
-        "matches": ("kreanoct_v4_int8_convrot",),
+        "label": "Krea 2 Turbo (Noct V4 int8 ConvRot)",
+        "matches": ("kreanoct_v4_int8_convrot", "krea2_noct_uncensored_v4", "krea2_turbo"),
         "kind": "image",
         "fps": 0.0,
         "steps": 8,
@@ -395,9 +402,8 @@ FAMILY_SPECS: dict[str, dict] = {
         "defaults": "krea2_noct_uncensored_v4",
         "model_type": "krea2_noct_uncensored_v4",
         "base_model_type": "krea2_turbo",
-        # Prompt+ would reuse the model's own Qwen3-VL encoder as the rewriter; not wired yet. The
-        # pipeline can repaint under a mask, but there is no weights file here to run it on (Z-027).
-        "features": {"prompt_enhancer": "pending", "inpaint": "pending"},
+        # Prompt+ rewriter wired via shared prompt enhancer
+        "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "pending"},
     },
     # Krea 2 Turbo and RAW: the vendor checkpoints the Noct merge is built on. Same SingleStreamDiT, same
     # Qwen3-VL-4B encoder, same VAE; what differs is the schedule (Turbo: 8 steps, CFG 1; RAW: 52 steps,
@@ -420,7 +426,7 @@ FAMILY_SPECS: dict[str, dict] = {
         "defaults": "krea2_turbo",
         "model_type": "krea2_turbo",
         "base_model_type": "krea2_turbo",
-        "features": {"prompt_enhancer": "pending", "inpaint": "pending"},
+        "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "pending"},
     },
     "krea2_raw": {
         "label": "Krea 2 RAW (quanto int8, CFG base)",
@@ -438,7 +444,7 @@ FAMILY_SPECS: dict[str, dict] = {
         "defaults": "krea2_raw",
         "model_type": "krea2_raw",
         "base_model_type": "krea2_raw",
-        "features": {"prompt_enhancer": "pending", "inpaint": "pending"},
+        "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "pending"},
     },
     # Qwen Image 2.1: one 7B transformer in two checkpoints (the 8-step distilled one and the 40-step base),
     # a shared Qwen3-VL-8B text encoder and a 64-channel VAE that can decode an alpha channel.
@@ -913,6 +919,8 @@ class PipelineCache:
         previous_device = torch.get_default_device()
         torch.set_default_device(None)          # the reference loads weights with CPU default
         try:
+            kind = FAMILY_SPECS.get(family, {}).get("kind", "video")
+            config.set_profile_for_kind(kind)
             self.handle = _LOADERS[family](note)
             self.key = family
         finally:
@@ -1183,7 +1191,7 @@ def fill_conditioning_frame(frames: list) -> list:
     return [frames[1], *frames[1:]]
 
 
-PROMPT_PLUS_FAMILIES = ("qwen21_turbo", "qwen21_base")        # image families with a rewrite stage wired in
+PROMPT_PLUS_FAMILIES = tuple(FAMILY_SPECS.keys())        # all supported families have prompt enhancer support
 
 
 def _prompt_plus_stage(family: str, job: dict, prompt: str, seed: int, cancel_flag, emit, vram_sample,
@@ -1220,7 +1228,10 @@ def _prompt_plus_stage(family: str, job: dict, prompt: str, seed: int, cancel_fl
               "vram_shared_mb": round(shared_mb, 3), "status": "enhancing", "phase": title, "pass_no": 0})
 
     try:
-        written = prompt_plus.rewrite(prompt, seed, cancel_flag, progress, note, cutout=cutout)
+        kind = FAMILY_SPECS.get(family, {}).get("kind", "image")
+        is_i2v = bool(job.get("image_b64") or job.get("image_path"))
+        written = prompt_plus.rewrite(prompt, seed, cancel_flag, progress, note, cutout=cutout,
+                                      family=family, kind=kind, is_i2v=is_i2v)
     except prompt_plus.PromptPlusUnavailable as exc:
         outcome["notes"].append(f"Prompt+ could not run ({exc}); the original prompt was used")
         return outcome
@@ -1339,6 +1350,8 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
                                rgba_prompt(prompt) if rgba else prompt, seed, cancel_flag, emit, vram_sample,
                                cutout=rgba)
     prompt = stage["prompt"]
+    guide_scale_val = float(job.get("cfg")) if job.get("cfg") is not None and float(job.get("cfg")) > 0 else defaults.get("guide_scale", 1.0)
+    denoise_strength_val = float(job.get("denoising_strength")) if job.get("denoising_strength") is not None else 1.0
     previous_device = torch.get_default_device()
     torch.set_default_device("cuda")            # the reference pipelines run under a CUDA default
     try:
@@ -1357,8 +1370,9 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
                 image_end=end, input_frames=control, video_prompt_type=guide_mode,
                 width=width, height=height, frame_num=snap_frames(family, frames_requested),
                 batch_size=1, shift=defaults["shift"], sample_solver=defaults["solver"],
-                sampling_steps=steps, guide_scale=defaults["guide_scale"],
-                guide2_scale=defaults["guide2_scale"], switch_threshold=defaults["switch_threshold"],
+                sampling_steps=steps, guide_scale=guide_scale_val,
+                guide2_scale=guide_scale_val if defaults.get("guide2_scale") is not None else defaults.get("guide2_scale", 3.5),
+                switch_threshold=defaults["switch_threshold"],
                 guide_phases=defaults["guide_phases"], model_switch_phase=1, seed=seed,
                 callback=callback, offloadobj=handle["offloadobj"], fps=int(spec["fps"]),
                 # the orchestrator's UI header hook, called when the high/low expert schedule has phases;
@@ -1383,7 +1397,7 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
                 frame_num=snap_frames(family, frames_requested), height=height, width=width,
                 shift=defaults["shift"], sampling_steps=steps, seed=seed,
                 sample_solver=defaults["solver"], guide_phases=defaults["guide_phases"],
-                guide_scale=defaults.get("guide_scale", 1.0), fps=int(spec["fps"]),
+                guide_scale=guide_scale_val, fps=int(spec["fps"]),
                 callback=callback,
             )
             x = result.get("x") if isinstance(result, dict) else result
@@ -1399,11 +1413,11 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
                 input_frames=control, video_prompt_type=guide_mode,
                 sampling_steps=steps, frame_num=snap_frames(family, frames_requested),
                 height=height, width=width, fps=spec["fps"], seed=seed,
-                sample_solver=defaults["solver"], guide_scale=defaults["guide_scale"],
+                sample_solver=defaults["solver"], guide_scale=guide_scale_val,
                 guide_phases=defaults["guide_phases"],
                 alt_guide_scale=defaults.get("alt_guide_scale", 1.0),
                 alt_scale=defaults.get("alt_scale", 0.0),
-                input_video_strength=1.0, denoising_strength=1.0, masking_strength=0.0,
+                input_video_strength=denoise_strength_val, denoising_strength=denoise_strength_val, masking_strength=0.0,
                 callback=callback,
             )
             x = result.get("x") if isinstance(result, dict) else result
@@ -1418,14 +1432,14 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
             result = pipeline.generate(
                 seed=seed, input_prompt=prompt, n_prompt=negative or None,
                 sampling_steps=steps, width=width, height=height,
-                guide_scale=defaults["guide_scale"], callback=callback,
+                guide_scale=guide_scale_val, callback=callback,
             )
             x = result.get("x") if isinstance(result, dict) else result
             return {"frames": _to_frame_list(x), "fps": 0.0, "audio": None,
                     "audio_sample_rate": None, "family": family, "seed": seed,
                     "width": width, "height": height}
         if family in ("qwen21_turbo", "qwen21_base"):
-            guide = float(job.get("cfg") or 0.0) or defaults["guide_scale"]
+            guide = guide_scale_val
             masked = {}
             if repaint is not None:
                 # The pipeline's own masked denoising: every step the cells outside the mask are put back to the
@@ -1434,7 +1448,7 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample) -> dict:
                 # is how the model is told which part the prompt is about (see app/inpaint.py).
                 masked = {"input_frames": torch.from_numpy(repaint.guide).permute(2, 0, 1).unsqueeze(1),
                           "input_masks": torch.from_numpy(repaint.cells).unsqueeze(0).unsqueeze(0),
-                          "denoising_strength": 1.0, "masking_strength": 1.0, "model_mode": 0}
+                          "denoising_strength": denoise_strength_val, "masking_strength": 1.0, "model_mode": 0}
             result = pipeline.generate(
                 input_prompt=rgba_prompt(prompt) if rgba else prompt, n_prompt=negative or None,
                 seed=seed, sampling_steps=steps, sample_solver=defaults["solver"],

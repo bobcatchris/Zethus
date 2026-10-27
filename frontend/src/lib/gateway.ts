@@ -77,6 +77,8 @@ export interface GenerateCall {
   modelId?: string;
   /** Video clip length in frames (already on the checkpoint's grid); omitted = the family's shortest clip. */
   frames?: number;
+  cfg?: number;
+  denoisingStrength?: number;
   /** Prompt+ (image models): rewrite the text prompt before rendering. */
   promptEnhancer?: boolean;
   /** Image models: keep the generated alpha channel (transparent-background PNG). */
@@ -143,7 +145,8 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
         const r = resolutionForAspect(call.aspectRatio ?? "16:9");
         return `${r.width}x${r.height}`;
       })(),
-    cfg: settings.cfgScale,
+    cfg: call.cfg ?? settings.cfgScale,
+    denoising_strength: call.denoisingStrength ?? settings.denoisingStrength ?? 1.0,
     teacache: settings.teacacheEnabled,
     ...(call.seed !== undefined ? { seed: call.seed } : {}),
     ...(call.frames && call.frames > 0 ? { frames: Math.round(call.frames) } : {}),

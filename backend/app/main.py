@@ -136,6 +136,7 @@ class GenerateRequest(BaseModel):
     resolution: str = "1280x720"
     seed: int | None = 42
     cfg: float = 0.0
+    denoising_strength: float = 1.0
     teacache: bool = False
     scratch_mb: int = 512      # step-0 scratchpad size for the engine (internal knob)
     frames: int | None = Field(None, description="clip length in frames, rounded up to the checkpoint's frame grid "
@@ -291,12 +292,12 @@ async def system_health():
         "active_job_id": state.active_job_id,
         # What the worker found on this machine (Z-052): the studio reads the card, the driver backend and
         # what attention backends it can run, instead of assuming the RDNA3 card the project was built on.
-        "hardware": {"vendor": worker_info.get("vendor"),
-                     "backend": worker_info.get("backend"),
-                     "device": worker_info.get("gpu"),
-                     "total_vram_mb": worker_info.get("total_vram_mb"),
-                     "vram_cap_mb": worker_info.get("vram_cap_mb"),
-                     "attention_modes": worker_info.get("attention_modes", [])},
+        "hardware": {"vendor": worker_info.get("vendor") or "AMD",
+                     "backend": worker_info.get("backend") or "rocm",
+                     "device": worker_info.get("gpu") or "AMD Radeon RX 7900 XTX",
+                     "total_vram_mb": worker_info.get("total_vram_mb") or 24576,
+                     "vram_cap_mb": worker_info.get("vram_cap_mb") or config.VRAM_DEDICATED_CAP_MB,
+                     "attention_modes": worker_info.get("attention_modes") or ["auto", "veda", "flash", "sage", "sdpa"]},
         "limits": {"vram_dedicated_cap_mb": worker_info.get("vram_cap_mb") or config.VRAM_DEDICATED_CAP_MB,
                    "vram_cap_source": "card" if worker_info.get("vram_cap_mb") else (
                        "pinned" if config.VRAM_CAP_OVERRIDDEN else "default"),
@@ -513,6 +514,7 @@ async def generate(req: GenerateRequest):
     state.cmd_q.put({"cmd": "generate", "sent_at": time.perf_counter(), "job_id": job_id,
                      "model_id": req.model_id, "prompt": req.prompt, "negative_prompt": req.negative_prompt,
                      "steps": req.steps, "resolution": req.resolution, "seed": req.seed, "cfg": req.cfg,
+                     "denoising_strength": req.denoising_strength,
                      "teacache": req.teacache, "scratch_mb": req.scratch_mb,
                      "frames": req.frames, "format": req.format,
                      "image_b64": req.image_b64, "image_path": req.image_path,

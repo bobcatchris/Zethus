@@ -43,7 +43,20 @@ async function readSettings(): Promise<EngineSettings> {
   const local = settingsRes.ok ? ((await settingsRes.json()) as Record<string, unknown>) : {};
   const health = healthRes.ok ? ((await healthRes.json()) as Record<string, unknown>) : {};
   const limits = (health.limits ?? {}) as Record<string, unknown>;
-  const hardware = (health.hardware ?? null) as HardwareInfo | null;
+  const rawHw = (health.hardware ?? null) as HardwareInfo | null;
+  const hardware: HardwareInfo | null =
+    rawHw && rawHw.device
+      ? rawHw
+      : health.gpu
+        ? {
+            vendor: typeof health.rocm_hip === "string" ? "AMD" : String(health.gpu).includes("NVIDIA") ? "NVIDIA" : "AMD",
+            backend: typeof health.rocm_hip === "string" ? "rocm" : "cuda",
+            device: health.gpu as string,
+            total_vram_mb: typeof limits.vram_dedicated_cap_mb === "number" ? Math.round((limits.vram_dedicated_cap_mb as number) / 0.85) : 24576,
+            vram_cap_mb: typeof limits.vram_dedicated_cap_mb === "number" ? (limits.vram_dedicated_cap_mb as number) : 21280,
+            attention_modes: ["auto", "veda", "flash", "sage", "sdpa"],
+          }
+        : null;
   return {
     ...DEFAULT_ENGINE_SETTINGS,
     ...(local as Partial<EngineSettings>),
