@@ -195,9 +195,10 @@ def check_memory_profile():
     if not re.search(r"config\.set_profile_for_kind\(", bridge):
         problems.append("backend/app/engine/engine_bridge.py: the loader must apply the per-kind default "
                         "(config.set_profile_for_kind) before every job")
-    # Z-052: the cap is derived from the installed card; the launcher must not pin it back to a constant
-    launcher = (ROOT / "tools" / "ops" / "start_backend.ps1").read_text(encoding="utf-8")
-    if re.search(r"ZETHUS_VRAM_CAP_MB\s*=", launcher):
+    # Z-052: the cap is derived from the installed card; the launcher must not pin it back to a constant.
+    # (A synthetic tree from probe_profile_lock has no tools/ops, so the check only runs where it exists.)
+    launcher = ROOT / "tools" / "ops" / "start_backend.ps1"
+    if launcher.exists() and re.search(r"ZETHUS_VRAM_CAP_MB\s*=", launcher.read_text(encoding="utf-8")):
         problems.append("tools/ops/start_backend.ps1: must not pin ZETHUS_VRAM_CAP_MB (the cap is derived "
                         "from the installed card; the env var is a manual override, not a default)")
     if problems:

@@ -199,10 +199,12 @@ def run_stage(family, job, rewrite, prompt="a teapot", cutout=False):
 
 
 asked_cutout = []
+asked_family = []
 
 
-def writer(prompt, seed, cancel_flag, on_progress, note, cutout=False):
+def writer(prompt, seed, cancel_flag, on_progress, note, cutout=False, **kwargs):
     asked_cutout.append(cutout)
+    asked_family.append((kwargs.get("family"), kwargs.get("kind"), kwargs.get("is_i2v")))
     note("Prompt+: writing the prompt")
     on_progress(40, 768, "Prompt+")
     return {"text": f"a long rewrite of {prompt} (seed {seed})", "seconds": 4.5, "load_s": 1.0}
@@ -220,6 +222,8 @@ job = {"job_id": "jx", "prompt_enhancer": "T"}
 out, sent = run_stage("qwen21_turbo", job, writer)
 check(out["applied"] and out["prompt"] == "a long rewrite of a teapot (seed 7)" and out["seconds"] == 4.5 and out["notes"] == [],
       "Prompt+ stage: the rewrite replaces the prompt and reports its time")
+check(asked_family[-1] == ("qwen21_turbo", "image", False),
+      "Prompt+ stage: the writer is told the family and the kind (image)", str(asked_family[-1]))
 kinds = [(e["event"], e.get("status")) for e in sent]
 check(("model_load", None) in kinds and ("step_progress", "enhancing") in kinds,
       "Prompt+ stage: a load note and an 'enhancing' progress event are emitted", str(kinds))
@@ -235,7 +239,10 @@ try:
 except eb.GenerationCancelled:
     check(True, "Prompt+ stage: a cancel propagates")
 out, sent = run_stage("wan22", job, writer)
-check(not out["applied"] and out["prompt"] == "a teapot" and sent == [], "Prompt+ stage: a family without the stage is untouched")
+check(out["applied"] and out["prompt"].startswith("a long rewrite") and sent
+      and asked_family[-1] == ("wan22", "video", False),
+      "Prompt+ stage: a video family runs it too, and the writer is told the family and kind (video)",
+      str(asked_family[-1]))
 out, sent = run_stage("qwen21_turbo", {"job_id": "jx"}, writer)
 check(not out["applied"] and out["prompt"] == "a teapot" and sent == [], "Prompt+ stage: not requested, not run")
 asked_cutout.clear()

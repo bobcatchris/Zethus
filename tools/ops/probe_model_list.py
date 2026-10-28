@@ -53,6 +53,9 @@ models = gateway._discover_models()
 by_id = {m["model_id"]: m for m in models}
 check(len(models) > 0, "the catalogue lists files", f"{len(models)} files under {gateway.config.CKPTS_DIR}")
 check(all(m.get("role") in (eb.ROLE_CHECKPOINT, eb.ROLE_RAW) for m in models), "every entry carries a role (checkpoint or raw)")
+stems = [m["model_id"] for m in models]
+duplicates = sorted({stem for stem in stems if stems.count(stem) > 1})
+check(not duplicates, "no two files share one model id", "; ".join(duplicates) or "none")
 
 on_disk = {m["file"].lower(): m["model_id"] for m in models}
 expected = {family: on_disk[Path(main_file(spec)).name.lower()]

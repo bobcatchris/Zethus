@@ -1,8 +1,9 @@
 """CPU-only probe: the memory-profile gate of ci_check passes the real tree and catches violations.
 
-The gate enforces owner rule msg-004 (Profile 4 as shipped, pinnedMemory=False the only override).
-Because it is a static scan, this probe feeds it small synthetic trees and checks that each kind of
-violation is reported and that the compliant shape is accepted. No GPU, no torch, no gateway:
+The gate enforces owner msg-010 (Profiles 1, 2 and 4 may run) and msg-011 (still-image pipelines default to
+Profile 1, video pipelines to Profile 4; pinnedMemory=False the only override). Because it is a static
+scan, this probe feeds it small synthetic trees and checks that each kind of violation is reported and
+that the compliant shape is accepted. No GPU, no torch, no gateway:
 
     python tools/ops/probe_profile_lock.py
 """
@@ -24,12 +25,28 @@ COMPLIANT_BRIDGE = '''\
 from .. import config
 
 def _profile_pipe(pipe):
-    """Profile 4 as shipped; pinnedMemory=False is the only override (budgets stay the profile's own)."""
+    """The profile is the one config chose for this job; pinnedMemory=False is the only override."""
     offload = prepare_environment()["offload"]
     return offload.profile(pipe, profile_no=config.MEMORY_PROFILE, pinnedMemory=False,
                            quantizeTransformer=False, compile=False, loras=None)
+
+def load(kind):
+    config.set_profile_for_kind(kind)
+    return _profile_pipe({})
 '''
-COMPLIANT_CONFIG = "MEMORY_PROFILE = 4\n"
+COMPLIANT_CONFIG = '''\
+MEMORY_PROFILES = (1, 2, 4)
+MEMORY_PROFILE_DEFAULT = 4
+MEMORY_PROFILE_IMAGE_DEFAULT = 1
+MEMORY_PROFILE_VIDEO_DEFAULT = 4
+MEMORY_PROFILE = MEMORY_PROFILE_DEFAULT
+
+
+def set_profile_for_kind(kind: str) -> int:
+    global MEMORY_PROFILE
+    MEMORY_PROFILE = MEMORY_PROFILE_IMAGE_DEFAULT if kind == "image" else MEMORY_PROFILE_VIDEO_DEFAULT
+    return MEMORY_PROFILE
+'''
 
 CASES = {
     "compliant tree": (COMPLIANT_BRIDGE, COMPLIANT_CONFIG, True),
@@ -40,10 +57,14 @@ CASES = {
     "pinned memory on": (COMPLIANT_BRIDGE.replace("pinnedMemory=False", "pinnedMemory=True"), COMPLIANT_CONFIG, False),
     "other profile number": (COMPLIANT_BRIDGE.replace("profile_no=config.MEMORY_PROFILE", "profile_no=5"),
                              COMPLIANT_CONFIG, False),
-    "profile constant changed": (COMPLIANT_BRIDGE, "MEMORY_PROFILE = 5\n", False),
+    "profile constant changed": (COMPLIANT_BRIDGE, COMPLIANT_CONFIG.replace("MEMORY_PROFILE = MEMORY_PROFILE_DEFAULT", "MEMORY_PROFILE = 5"), False),
     "second profile call": (COMPLIANT_BRIDGE + "\ndef other(pipe):\n    return offload.profile(pipe, profile_no=config.MEMORY_PROFILE)\n",
                             COMPLIANT_CONFIG, False),
     "low level entry point": (COMPLIANT_BRIDGE + "\ndef raw(pipe):\n    return offload.all(pipe)\n", COMPLIANT_CONFIG, False),
+    "image default not Profile 1": (COMPLIANT_BRIDGE, COMPLIANT_CONFIG.replace("MEMORY_PROFILE_IMAGE_DEFAULT = 1", "MEMORY_PROFILE_IMAGE_DEFAULT = 2"), False),
+    "video default not Profile 4": (COMPLIANT_BRIDGE, COMPLIANT_CONFIG.replace("MEMORY_PROFILE_VIDEO_DEFAULT = 4", "MEMORY_PROFILE_VIDEO_DEFAULT = 1"), False),
+    "split selector removed": (COMPLIANT_BRIDGE, COMPLIANT_CONFIG.replace("def set_profile_for_kind(kind: str)", "def kind_profile(kind: str)"), False),
+    "loader does not apply the split": (COMPLIANT_BRIDGE.replace("    config.set_profile_for_kind(kind)\n", ""), COMPLIANT_CONFIG, False),
 }
 
 
