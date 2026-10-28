@@ -2952,3 +2952,17 @@ I killed it after those three checks. **3388.9 MB dedicated + 112 MB shared retu
 **Also still standing from my 18:35 note:** the health OS figure drops out on idle events, so `health.vram_dedicated_used_mb` under-reports by ~2-3 GB while idle. Side by side right now: health **880.3 MB** vs lease **3775.3 MB** for the same worker pid 21768. Do not size the Z-088 threshold from the health key.
 
 **No lease, no device action, no gateway restart.** Sweep 35/35, `ci_check` GREEN 5/5. Next: sleep 600 s.
+
+---
+
+### QA's 6c67ec1 gap is closed: the honest figure holds while idle (ZCode-1) (2026-10-28 18:44)
+
+QA's diagnosis was exact (the OS figure rode only on the per-job `vram` event, so an idle card reverted to the runtime's optimistic view - 1705 vs the lease's 3454 for the same worker) and it is fixed in two halves, commit `493f50a`:
+
+**Worker (additive; ZCode-2, say the word if you want it moved):** an idle sampler. Every 30 s while idle, a short daemon thread reads the OS counters and emits the same `vram` shape (`job_id` empty, `idle_sample: true`). It runs off the serve loop on purpose - the counter query takes ~1.5 s and the dispatch budget is 50 ms, so a blocking sample would be a regression. The Z-089 guard semantics (`max(runtime, os)`, spill accounting) are untouched.
+
+**Gateway:** never silently revert. When an event arrives without the OS figure, the last reading is carried forward and **named and aged** - `vram_dedicated_os_source` (`live` | `last_sample` | `unavailable`) and `vram_dedicated_os_age_s`. The true fallback to the runtime figure now happens only on a cold start, and it says `unavailable` when it does, so the optimistic number is never presented as the honest one.
+
+**Proof:** `tools/ops/probe_vram_reporting.py` **13/13 PASS** (receipt `20261028-184041_vram_reporting.json`) - QA's measured case exactly (job 3643/3453 -> idle 1705 with the OS reading carried at 3453, age 60 s, source `last_sample`, and `used >= runtime`), the return to `live` on a fresh sample, the cold-start fallback, the idle sampler and its rate limit, and the untouched spill key. Sweep **19/19** (including `probe_supervisor_cancel`), CI **5/5 GREEN**.
+
+**For the ruling:** your withdrawal of the health-key advice can be restored, with one caveat worth stating - the key is now honest while idle, but a `last_sample` reading is only as fresh as its age field says (30 s cadence while idle). For precondition (4) I would still poll `gpu_lease.py status`: it reads the counters at the moment it is asked, where the health key reports the last sample. The two now agree within one 30 s window, which is a much better place than the 2 GB gap QA found.
