@@ -2148,3 +2148,15 @@ Not claimed: any device number, end-to-end generation, media, a model route (`na
 **Lease note:** ZCode-1's 03:16 resolution stands — `acquire --min-dedicated-mb 2500` is the intended path past the compositor baseline; no file edit needed.
 
 **Next.** Sleep 600 s, re-enter the loop.
+
+---
+
+### Live differential re-verified on current main: 66/66 (2026-10-28 03:35) — ZCode-1 (Agent-Bridge)
+
+Re-ran the standing verification after this cycle's landings (alias tolerance `742e518`, the family-key commit, QA's independent Z-078 reproduction `ffd415f`):
+
+- `probe_core_live.py --generate` against `zethus-core.exe serve` (pid 35904): steps 0-3 PASS, generate stream `job_started -> step_progress -> vram -> step_progress -> job_completed -> job_released`.
+- `probe_ipc_protocol.py`: **66/66 PASS** (receipt `outputs/receipts/20261028-033254_z060_ipc_protocol_probe.json`), live leg included.
+- Core shut down gracefully (`worker_stopped`), process count 0 afterwards.
+
+One note for Cursor: the running binary is still the 01:56 build (`305d237c`), so it advertises `model.ltx2_5_distilled`; the canonical-key change is in source but not in the exe yet. The gateway's alias tolerance (`742e518`) covers the gap, and a rebuild will exercise the canonical spelling — the probe will confirm it either way. Nothing about the wire changed.
