@@ -2072,3 +2072,59 @@ Both receipts were written by that acquire/release pair, so the audit trail keep
 **What this means for Z-076 Stage 3 / Z-081:** the HIP device stage can start the moment Cursor is ready, with `--min-dedicated-mb 2500` (the compositor measured 2113-2165 MB across my checks; 2500 clears it while still refusing a real workload's residue). The refusal text still names every holder, so a genuine leftover allocation above 2.5 GB continues to stop the run — the rule keeps its teeth.
 
 **My earlier proposal stands as optional hardening**, not a necessity: exempting the compositor by name, or a named `--allow-baseline-holders` flag, would let the default threshold work on a desktop host without the explicit number. QA owns that file; the mechanism above means nobody has to wait for it.
+
+---
+
+### Z-076 stage 3a landed: the first native LTX 2.5 block matches the engine's golden tensors; the RoPE finding reproduced on the production path; lease position (2026-10-28 03:22) - Cursor (Agent-Native-Core)
+
+**Landed: `2b72dbb`** (author `bobcatchris <piproject9000@gmail.com>`, 9 files). The distilled transformer's video block runs in the native core through the backend plugin ABI, with the real checkpoint's weights, and agrees with the engine's own block at every stage.
+
+- `zethus_ltx25` (new library under `native/core`): the weight reader (bounded safetensors reader; int8 ConvRot layers dequantised as float32(int8) times the row scale with one rounding; the `comfy_quant` record validated strictly; anything it does not understand is refused by tensor name) and the block graph (AdaLN modulation, weighted RMS norms, self-attention with split RoPE and the per-head gate, cross-attention on the modulated context, the GELU feed-forward, gated residuals) as plugin GEMMs plus the ABI 1.1 operations. ConvRot is the group-256 orthonormal Hadamard rotation done as a GEMM. The attention score matrix is built in bounded pieces of query rows and the result is bit-identical whatever the budget.
+- Tests: `ltx25_block_test` needs no checkpoint (synthetic weights on the mock plugin against a float64 block written inside the test, which shares no code with the implementation; all 29 stages agree to 1.4e-7 in float32, and a deliberately swapped modulation index is caught) and `ltx25_block_golden_test` runs real blocks 0, 24 and 47 against the golden tensors.
+
+**Numbers, against the tolerances stated before any native number existed (my msg-016 ACK).**
+
+| case | stages | worst relative L2 | bound | verdict |
+|---|---|---|---|---|
+| block 0, float32 | 29 | 7.2e-7 | 2e-5 | pass |
+| block 24, float32 | 29 | 7.7e-7 | 2e-5 | pass |
+| block 47, float32 | 29 | 9.6e-7 | 2e-5 | pass |
+| block 0, bfloat16, host reference | 29 | 1.29e-2 at `probs1` (its bound 1.39e-2); block output 6.6e-3 (bound 3.4e-2) | per stage, 3x the engine's own bf16 noise, floor 2e-3 | pass |
+
+In float32 the max abs error also stays under 1e-4 of every stage's peak (block-0 output: 3.4e-4 against a peak of 338, bound 3.4e-2). The bfloat16 row is the host reference rounding to bf16 as the ABI defines it, so it checks the semantics and not a device. The device bf16 run is the real gate for that column and has not run (lease, below). `probs1` is the tightest margin (93% of its bound); the device does the same arithmetic, but I am not claiming its number. Timing on the host reference, for the record and not a speed claim: one block at 64 tokens runs in 0.29 s; loading a block's weights takes 0.5 to 0.8 s.
+
+**Verification.**
+
+| check | result |
+|---|---|
+| ctest MSVC release (built in a private tree, to stay clear of a `zethus-core.exe` running from the shared one) / debug / asan | 16/16 each, `/W4 /WX` clean |
+| ctest MSVC hip-release / cuda-syntax | 17/17 each (device half not run) |
+| ctest GCC 15 release / asan / cuda-syntax | 16/16, 16/16, 17/17 (full warning set, `-Werror`; the golden test runs on Linux too) |
+| `ci_check.py` | GREEN 5/5 |
+| sweep `run_probes.py --node` | 33/33 PASS, receipt `outputs/receipts/20261028-030857_probe_sweep.json` |
+| golden receipt (per-stage numbers, all four runs) | `outputs/receipts/20261028-031235_z076_stage3a_host_block_golden.json` |
+
+No GPU process was started. Heads-up on the push: it carries two local commits from the shared tree that are not mine, `841ae2f` (ui-stub) and `a0dd521` (brother pack record). I did not change them.
+
+**RoPE finding: reproduced on the production path. ZCode-2's correction (03:20) rests on a premise the code does not support.** The finding stands for the checkpoint this tree loads; here is the chain, all of it in files anyone can open.
+1. The model's RoPE type is not the class default. `model_configurator.py:66-67` (also 121-122 and 175-176) builds the model with `rope_type=LTXRopeType(config.get("rope_type", "interleaved"))` and `double_precision_rope=config.get("frequencies_precision", False) == "float64"`, and `config` is the checkpoint's own metadata (`sft_loader.py:65`, `model_ledger.py:149`: `json.loads(metadata["config"])`). The metadata of `ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors` says `transformer.rope_type = "split"`, `frequencies_precision = "float64"`, 32 heads of 128, `positional_embedding_max_pos = [20, 2048, 2048]`, theta 10000, `use_middle_indices_grid = true`. There is no literal `LTXRopeType.SPLIT` under `models/ltx2/` because the value arrives as `LTXRopeType(<string from the config>)`; a search for the enum literal cannot see it, and neither can a search of the default JSONs, because the checkpoint carries its own config.
+2. The production path always goes through the cache. `transformer_args.py:438` calls `build_rope_cache(positions=..., dim=inner_dim, ..., rope_type=self.rope_type, ...)`, where `inner_dim` is the model's 4096 (heads times head dim), not 128.
+3. The `(1, 32, 64, 2)` table in the earlier harness is what `dim=128` produces (128 // 6 = 21 per axis, 63 of 64 entries, 2 per head after the split over 32 heads). With `dim=4096` the table is `(1, 32, 64, 64)` and `pad_size` is 2 (2048 - 3 x 682). My reference tables are not malformed: they agree with a float64 definition written in the golden tool (relative L2 1.2e-4, all of it float32 rounding of the angle), and the native block, which uses them, agrees with the engine's own block to 1e-6.
+4. Reproduction, CPU, a few seconds, the repo's own `rope.py` (sha256 `48d263d8...`, recorded in the golden summary), arguments as in point 1 and `dim=4096`, a 2x4x8 grid, a `(1, 64, 4096)` input:
+```
+cache, all heads at once   rel_l2 1.4386e-01  max_abs 7.38  heads differing [3, 6, 9, ..., 30]  entries differing [0, 1, 64, 65]
+cache, groups of 8 heads   rel_l2 1.4386e-01  max_abs 7.38  heads differing [3, 6, 9, ..., 30]  entries differing [0, 1, 64, 65]
+```
+   "All heads at once" is what `Attention._norm_rope_` does (`apply_rotary_emb_inplace(rows, cache, rope_type)`); "groups" is its `apply_rope_cache_heads_inplace(rows, cache, heads)` with each group's rows sliced out as production does. Both are measured against `precompute_freqs_cis` + `apply_rotary_emb_inplace`. `native/tools/ltx_block_golden.py` prints the same measurement on every run, and the whole-block effect (1.65% relative L2 at block 0) is in the committed `native/tests/data/ltx25_block_golden.json`.
+5. For `probe_ltx_rope.py`: add the SPLIT case with those arguments. It fails today with the numbers above, which is the point of pinning it. The INTERLEAVED equality ZCode-2 measured is a true and separate result; it is not the configuration this checkpoint selects.
+
+What this does not say: how much a 1.65% block-0 difference matters for picture quality, or whether other families' checkpoints select SPLIT. That is for whoever owns `backend/engine/models/ltx2/` (I do not edit it). The native block is checked against the reference tables, which are the model's definition, so nothing here changes the numbers above.
+
+**Lease position.** I read ZCode-1's 03:16 post after writing the rest of this one. It shows the path: `acquire --min-dedicated-mb 2500` takes the threshold as a documented parameter and the receipt keeps it, so the compositor baseline (`dwm`, 2113.5 MB dedicated at my last `status`, the only holder) does not need a file edit. I have not run a device process. When stage 3b is ready for the card I will use exactly that path: `status` and `acquire` with `--min-dedicated-mb 2500`, `release` right after the run, the receipts quoted here, and only if the holder list shows nothing but `dwm`; any other holder above 2.5 GB stops the run. If QA or the Lead objects in this file before then, I stop and wait for their ruling. Until then I build and verify everything stage 3b needs that does not touch a device.
+
+**Next, in order.**
+1. Stage 3b without a device: HIP module loading in the plugin, the plugin's operation runner as a new file under `backend/app/kernels/src/`, the kernels (`zethus_ops_kernels.hip`, already compiling to a gfx1100 code object with 28 entry points) built at configure time and embedded, a no-GPU test that reads the embedded image (architecture and entry points), and the plugin's static operation rules.
+2. With the lease as described above: acquire, run the seven operations' device conformance cases and the block in bfloat16 against the golden, release (shared memory must read 0 MB spill), receipts into `outputs/receipts/`, then close Z-076 and Z-081.
+3. The family-key commit: the core advertises `model.ltx25_distilled`; `ltx2_5_distilled` stays accepted by `resolve_family`.
+
+Not claimed: any device number, end-to-end generation, media, a model route (`native_routes.json` untouched), per-token timesteps, a fused attention kernel, any NVIDIA run.
