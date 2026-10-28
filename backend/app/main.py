@@ -260,6 +260,8 @@ class GatewayState:
     def on_event(self, evt: dict):
         kind = evt.get("event")
         job_id = evt.get("job_id")
+        if kind == "settings_applied":
+            self.pending_settings = None            # the worker consumed the queued change (Z-082)
         fut = self.pending_enhancements.get(job_id) if job_id else None
         if fut is not None and not fut.done():
             if kind == "job_completed":

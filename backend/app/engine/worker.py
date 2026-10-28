@@ -676,6 +676,14 @@ class EngineWorker:
             return {}
         if changed:
             self._pipeline_cache.release()
+        # confirm the consumption on the wire (Z-082): the gateway's settings view and its
+        # pending flag key off this event, so it must arrive even when nothing changed
+        # (asking for the value that is already active still ends the pending state)
+        self.emit({"event": "settings_applied",
+                   "settings": {"memory_profile": config.MEMORY_PROFILE,
+                                "attention": config.attention_mode()},
+                   "changed": dict(changed),
+                   "applied_at": "job start"})
         return changed
 
     def _maybe_idle_unload(self) -> None:

@@ -37,7 +37,8 @@ _TIMEOUT = object()          # queue.get timeout: keep pumping, the worker is ju
 # Progress-relevant events are forwarded verbatim to Studio; this is also the
 # allow-list for what a client may see before any job starts.
 _TELEMETRY_EVENTS = frozenset({
-    "worker_ready", "worker_stopping", "worker_stopped", "worker_error",
+    "worker_ready", "settings_queued", "settings_applied",
+    "worker_stopping", "worker_stopped", "worker_error",
     "job_started", "job_completed", "job_failed", "job_cancelled", "job_rejected", "job_released",
     "step_progress", "vram", "vram_violation", "bench_progress", "pong", "orphans_killed", "cancel_ack",
 })
@@ -116,6 +117,18 @@ class TelemetryHub:
         kind = evt.get("event")
         if kind == "worker_ready":
             self.state["worker"] = evt
+        elif kind == "job_started":
+            # job_started carries the same describe_gpu block as worker_ready, plus the
+            # settings the job starts under: refreshing here keeps health and the settings
+            # endpoint honest instead of serving the boot-time snapshot forever (Z-082)
+            worker = dict(self.state.get("worker") or {})
+            worker.update({k: v for k, v in evt.items()
+                           if k not in ("event", "job_id", "dispatch_ms", "kind", "ts")})
+            self.state["worker"] = worker
+        elif kind == "settings_applied":
+            worker = dict(self.state.get("worker") or {})
+            worker["settings"] = evt.get("settings") or worker.get("settings")
+            self.state["worker"] = worker
         elif kind in ("vram", "step_progress") and "vram_dedicated_mb" in evt:
             self.state["last_vram"] = {"vram_dedicated_mb": evt.get("vram_dedicated_mb"),
                                        "vram_shared_mb": evt.get("vram_shared_mb"), "ts": evt.get("ts")}
