@@ -137,19 +137,29 @@ def _plain(value):
     return value
 
 
-def read_one(endpoint: str, timeout_s: float) -> bytes | None:
+def read_one(endpoint: str, timeout_s: float, *, hello: bool = False,
+             role: str = "control", on_ready=None) -> bytes | None:
+    """Read exactly one framed message off ``endpoint`` (bounded).
+
+    ``hello`` performs the gateway handshake on the channel first: both core
+    channels wait for the client's HELLO before answering, so an events-pipe
+    read would otherwise sit until the timeout."""
     from app.engine.ipc import transport
 
     box: dict = {}
 
     def run():
         try:
-            stream = transport.connect(endpoint, timeout_s)
+            stream, channel, _capabilities = _connect_channel(endpoint, timeout_s, hello, role)
+            if on_ready is not None:
+                on_ready()      # e.g. send the ping now, so the pong finds us listening
             box["frame"] = None
+            read_some = channel.stream.read_some if channel is not None else stream.read_some
+            stream = channel.stream if channel is not None else stream
             # read the prefix, then exactly that many bytes (the boundary contract)
             prefix = b""
             while len(prefix) < 4:
-                chunk = stream.read_some(4 - len(prefix))
+                chunk = read_some(4 - len(prefix))
                 if not chunk:
                     box["err"] = "channel closed before the length prefix completed"
                     return
@@ -157,7 +167,7 @@ def read_one(endpoint: str, timeout_s: float) -> bytes | None:
             (declared,) = struct.unpack("<I", prefix)
             body = b""
             while len(body) < declared:
-                chunk = stream.read_some(declared - len(body))
+                chunk = read_some(declared - len(body))
                 if not chunk:
                     box["err"] = (f"channel closed after {len(body)} of {declared} announced "
                                   "bytes (message boundary violated)")
@@ -180,6 +190,22 @@ def read_one(endpoint: str, timeout_s: float) -> bytes | None:
     return box.get("frame")
 
 
+def _connect_channel(endpoint: str, timeout_s: float, hello: bool, role: str):
+    """(stream, channel, capabilities): the raw stream, plus a handshaken _Channel
+    when ``hello`` is set (its read path enforces the envelope rules)."""
+    from app.engine.ipc import transport
+    from app.engine.ipc.native_client import ZethusCoreClient
+
+    stream = transport.connect(endpoint, timeout_s)
+    if not hello:
+        return stream, None, None
+    channel = ZethusCoreClient._handshake(stream, role, capabilities={"protocol": "1.0"},
+                                          request_capabilities=None)
+    print(f"handshake OK on {endpoint} ({role}); peer capabilities: "
+          f"{json.dumps(channel.peer_capabilities, sort_keys=True)}")
+    return channel.stream, channel, channel.peer_capabilities
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -187,8 +213,20 @@ def main() -> int:
     source.add_argument("--file", help="binary file holding one frame")
     source.add_argument("--golden", help="a vector name from ipc/proto/golden_frames.json")
     source.add_argument("--read", help="read one frame from a live endpoint (pipe path or socket)")
+    source.add_argument("--base", help="read one frame from a channel of this pipe base "
+                                       "(e.g. --base zethus-core with --channel events; avoids "
+                                       "backslashes in argv, which Git Bash rewrites)")
     source.add_argument("--list-golden", action="store_true", help="list the golden vector names")
+    parser.add_argument("--channel", choices=("control", "events"), default="events",
+                        help="which channel --base names (default events)")
     parser.add_argument("--timeout", type=float, default=3.0)
+    parser.add_argument("--hello", action="store_true",
+                        help="with --read: perform the gateway HELLO handshake first "
+                             "(both core channels wait for the client's HELLO, so the "
+                             "events pipe sends nothing without it)")
+    parser.add_argument("--ping", type=int, metavar="NONCE",
+                        help="with --read: send a ping on the control channel first, so "
+                             "the events channel has a pong frame to inspect")
     args = parser.parse_args()
 
     if args.list_golden:
@@ -202,6 +240,15 @@ def main() -> int:
                 continue
             print(f"  {name:28s} {vec['payload_message']:16s} {len(vec['frame_hex']) // 2:4d} B")
         return 0
+
+    if args.base:
+        base = args.base
+        if sys.platform == "win32":
+            args.read = "\\\\.\\pipe\\" + base + "-" + args.channel
+        else:
+            import tempfile
+            args.read = f"{tempfile.gettempdir()}/{base}-{args.channel}.sock"
+        print(f"endpoint: {args.read}")
 
     if args.hex:
         try:
@@ -220,7 +267,35 @@ def main() -> int:
         print(f"golden vector: {args.golden}")
         raw = bytes.fromhex(vec["frame_hex"])
     else:
-        raw = read_one(args.read, args.timeout)
+        if args.hello or args.ping is not None:
+            role = "events" if "events" in args.read else "control"
+
+            def _send_ping():
+                # the ping leaves only after the reader's handshake: the pong must
+                # find us listening, or it flies past (Z-078 finding)
+                from app.engine.ipc import messages as _messages, protocol as _P, transport as _transport
+                from app.engine.ipc import wire as _wire
+                from app.engine.ipc.native_client import ZethusCoreClient as _Client
+                base = args.base or os.environ.get("ZETHUS_CORE_PIPE_BASE", "zethus-core")
+                if sys.platform == "win32":
+                    ctl = "\\\\.\\pipe\\" + base + "-control"
+                else:
+                    import tempfile
+                    ctl = f"{tempfile.gettempdir()}/{base}-control.sock"
+                channel = _Client._handshake(_transport.connect(ctl, args.timeout), "control",
+                                             capabilities={"protocol": "1.0"},
+                                             request_capabilities=None)
+                channel.send_envelope(kind=_P.MESSAGE_KIND_COMMAND,
+                                      payload=_wire.encode_message(_messages.REGISTRY, "Command",
+                                                                   {"ping": {"nonce": args.ping}}))
+                print(f"ping {args.ping} sent on {ctl}")
+                channel.close()
+
+            raw = read_one(args.read, max(args.timeout, 5.0),
+                           hello=args.hello or args.ping is not None,
+                           role=role, on_ready=_send_ping if args.ping is not None else None)
+        else:
+            raw = read_one(args.read, args.timeout)
         if raw is None:
             return 1
     return inspect(raw, expect_hello_ok=args.golden == "hello_ok_core")

@@ -772,6 +772,12 @@ def section_force_differential() -> None:
         #    this becomes a real differential check; until then it is a skip.
         from app.engine.ipc.native_client import ZethusCoreClient
         from app.engine.ipc.protocol import NativeCoreUnavailable
+        # this probe runs its mock sessions on a private pipe base; the live leg must
+        # look at the REAL core instead (ZETHUS_REAL_CORE_BASE, default "zethus-core"),
+        # or it can never see it (Cursor finding 1). Restored in the outer finally.
+        forced_base = P.PIPE_BASE
+        P.PIPE_BASE = os.environ.get("ZETHUS_REAL_CORE_BASE", "zethus-core")
+        print(f"[INFO] live leg: looking for the real core on pipe base {P.PIPE_BASE!r}", flush=True)
         real = None
         real_error = None
         try:
@@ -808,6 +814,8 @@ def section_force_differential() -> None:
                 real.close()
     finally:
         engine_bridge.generate = original_generate
+        if "forced_base" in locals():
+            P.PIPE_BASE = forced_base          # restore the probe's private namespace
         if saved is None:
             os.environ.pop(env_key, None)
         else:
