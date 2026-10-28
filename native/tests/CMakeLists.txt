@@ -114,6 +114,18 @@ if(ZETHUS_ENABLE_HIP)
       LABELS real-files
       SKIPPABLE
       TIMEOUT 1800)
+
+  # The whole video transformer of the checkpoint on the GPU: the blocks and the head each given the engine's own input, and
+  # the free-running chain, against the engine's golden tensors. Skipped without the lease, and without the checkpoint or the
+  # golden file.
+  zethus_add_test(ltx25_transformer_hip_test
+      SOURCES models/ltx25_transformer_hip_test.cpp
+      LIBS zethus_ltx25 zethus_models
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
 endif()
 
 if(ZETHUS_ENABLE_CUDA)
@@ -147,10 +159,27 @@ zethus_add_test(ltx25_block_test
     LIBS zethus_ltx25
     DEPENDS zethus_backend_mock)
 
+# The conditioning formulas (timestep sinusoid, RoPE tables) and the whole model runner on the mock plugin with synthetic
+# weights: float64 definitions for every part outside the blocks, the blocks composed by hand for the chain. No checkpoint.
+zethus_add_test(ltx25_model_test
+    SOURCES models/ltx25_model_test.cpp
+    LIBS zethus_ltx25
+    DEPENDS zethus_backend_mock)
+
 # One block of the real checkpoint on the host reference, every stage against the engine's golden tensors
 # (native/tools/ltx_block_golden.py writes them under Temp/golden/). Skipped without the checkpoint or the goldens.
 zethus_add_test(ltx25_block_golden_test
     SOURCES models/ltx25_block_golden_test.cpp
+    LIBS zethus_ltx25 zethus_models
+    DEPENDS zethus_backend_mock
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 1800)
+
+# The whole forward of the real checkpoint on the host reference, every stage against the engine's golden tensors
+# (native/tools/ltx_transformer_golden.py writes them under Temp/golden/). Skipped without the checkpoint or the golden.
+zethus_add_test(ltx25_transformer_golden_test
+    SOURCES models/ltx25_transformer_golden_test.cpp
     LIBS zethus_ltx25 zethus_models
     DEPENDS zethus_backend_mock
     LABELS real-files

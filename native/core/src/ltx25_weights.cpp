@@ -200,9 +200,12 @@ CheckpointBlockSource::CheckpointBlockSource(const SafetensorsFile& file, std::u
 CheckpointBlockSource::CheckpointBlockSource(const SafetensorsFile& file, std::string key_prefix)
     : file_(file), prefix_(std::move(key_prefix)) {}
 
-Result<LinearWeights> CheckpointBlockSource::linear(LinearSlot slot) {
-  const Reader reader(file_);
-  const std::string stem = prefix_ + linear_slot_name(slot);
+Result<LinearWeights> CheckpointBlockSource::linear(LinearSlot slot) { return read_linear(file_, prefix_ + linear_slot_name(slot)); }
+
+Result<std::vector<float>> CheckpointBlockSource::vector(VectorSlot slot) { return read_vector(file_, prefix_ + vector_slot_name(slot)); }
+
+Result<LinearWeights> read_linear(const SafetensorsFile& file, const std::string& stem) {
+  const Reader reader(file);
   const std::string weight_key = stem + ".weight";
   const std::string scale_key = stem + ".weight_scale";
   const std::string record_key = stem + ".comfy_quant";
@@ -291,9 +294,8 @@ Result<LinearWeights> CheckpointBlockSource::linear(LinearSlot slot) {
   return out;
 }
 
-Result<std::vector<float>> CheckpointBlockSource::vector(VectorSlot slot) {
-  const Reader reader(file_);
-  const std::string key = prefix_ + vector_slot_name(slot);
+Result<std::vector<float>> read_vector(const SafetensorsFile& file, const std::string& key) {
+  const Reader reader(file);
   Result<const TensorInfo*> info = reader.need(key);
   if (!info) return std::move(info).take_error();
   return reader.floats(key, *info.value());

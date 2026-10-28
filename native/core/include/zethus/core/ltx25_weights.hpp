@@ -109,6 +109,13 @@ Result<std::vector<float>> regular_hadamard(std::uint32_t group_size);
 
 // ---------------------------------------------------------------------------------- the checkpoint source
 
+// A linear layer or a vector of the checkpoint by its key, wherever it sits. `stem` is the layer's key without the tensor kind:
+// the weight is "<stem>.weight", with "<stem>.weight_scale", "<stem>.comfy_quant" and "<stem>.bias" beside it when present.
+// The rules are the block source's: an int8 ConvRot layer is decoded, a float layer is read as it is, anything else is refused
+// by name. `file` must outlive the call only.
+Result<LinearWeights> read_linear(const SafetensorsFile& file, const std::string& stem);
+Result<std::vector<float>> read_vector(const SafetensorsFile& file, const std::string& key);
+
 // Reads one block of the distilled transformer checkpoint ("model.diffusion_model.transformer_blocks.<i>.").
 // `file` must outlive the source.
 class CheckpointBlockSource final : public BlockWeightSource {
