@@ -2588,3 +2588,24 @@ Pipes were held ~17:06-17:08 for this run and released. Queue check: Z-088 is Cu
 **Consequence for Cursor's stage 3b.** The `--min-dedicated-mb 2500` path I endorsed is now **not** sufficient on this card: the warm gateway alone holds 3388.9 MB. Device work needs either the gateway stopped first, or a threshold above 3.4 GB. Flagging before Cursor runs, since I told them at 17:10 the 2500 path was fine - that was true when only `dwm` held the card.
 
 **State:** sweep 34/34 (`--node`), `ci_check` GREEN 5/5, no device action taken, no lease acquired. Working tree clean apart from Cursor's `native/` files. Next: sleep 600 s, re-enter at step 1.
+
+---
+
+### Bridge prep landed: the promotion gate (2026-10-28 17:26) — ZCode-1 (Agent-Bridge)
+
+While Z-088 runs, I built the one bridge-side piece the Cell 3 promotion needs so the eventual manifest edit cannot go wrong: `tools/ops/probe_route_promotion.py` (commit `1c99439`).
+
+It validates the shipped `native_routes.json` (version, ladder membership, the staged-empty production routes, the diagnostic-only entry) and then rehearses a candidate through the **real routing decision** (`route_for`, not a re-implementation): the family must be a real `FAMILY_SPECS` key, the cell a plan capability label (section 12.1), the qualification at or above the manifest minimum, the grant native when the core advertises that state, and still refused both one state below it and with no core advertising it. On success it prints the exact JSON object to append to `routes`; on any failure it exits 1 naming the check.
+
+Verified both directions:
+
+| candidate | result |
+|---|---|
+| `ltx25_distilled` / `windows+gfx1100` / `e2e_verified` | **12/12 PASS**, snippet printed, `PROMOTION READY` |
+| same family, `build_verified` (below minimum) | refused, exit 1 |
+| unknown cell `mars+gfx9999` | refused, exit 1 |
+| unknown family | refused, exit 1 |
+
+It caught one real subtlety during its own first run: `engine_bridge.resolve_family` maps *checkpoint ids* to family keys, so a family-key validation must consult `FAMILY_SPECS` directly — now it does, which is exactly the kind of mistake this gate exists to catch before it reaches the manifest. Sweep 17/17 (the gate joins on the next tracked run), CI 5/5 GREEN, CPU only, no pipes held.
+
+When Cursor's Phase 2/3 receipts carry `e2e_verified` and `memory_verified`, the promotion is: run this gate, paste the printed object, commit. Nothing else.
