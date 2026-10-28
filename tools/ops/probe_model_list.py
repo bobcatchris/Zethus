@@ -69,6 +69,12 @@ check(sorted(m["engine_family"] for m in checkpoints.values()) == sorted(expecte
 check(all(m["runnable"] and m["kind"] in ("image", "video") for m in checkpoints.values()),
       "every checkpoint has a loader and is an image or a video model")
 check(len(checkpoints) + len(raw) == len(models), "every file is one or the other", f"{len(checkpoints)} + {len(raw)} = {len(models)}")
+check(all(isinstance(m.get("route"), dict) and m["route"].get("mode") in ("native", "legacy")
+          and m["route"].get("reason") for m in checkpoints.values()),
+      "every checkpoint publishes where it runs and why (plan section 3.4)",
+      str({name: (m.get("route") or {}).get("mode") for name, m in checkpoints.items()}))
+check(all((m.get("route") or {}).get("mode") != "native" for m in raw.values()),
+      "a raw file never claims the native core")
 for family, model_id in sorted(expected.items()):
     print(f"       {family:<16} {model_id}")
 absent = sorted(set(eb.FAMILY_SPECS) - set(expected))
