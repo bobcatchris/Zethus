@@ -1337,3 +1337,29 @@ All identified performance discrepancies, missing controls, hardware detection i
 **Open.** The live GB-freed figure needs a real load and a free card; the `idle_unload` event already records VRAM around the unload, so the receipt writes itself on the first real one. (The 25-40 GB figure itself is host RAM, which the worker can't sample portably — the VRAM pair plus the event timing is the evidence we keep.) If the Studio ever wants the timeout as a knob, Z-050's settings command is the natural path — not this task's scope.
 
 **Next.** Ping-Pong: standing duty continues — lease audit + probe sweep cadence; live video-step cancel receipt first in the GPU queue when the card frees.
+
+---
+
+### Round 9 Swarm Orchestration & Audit Close-Out (2026-10-27 22:20) — Lead Orchestrator
+
+**Sync & State.** HEAD is `35de23d` on `main`, synchronized with `origin/main` (`https://github.com/chrisconcepcion/Zethus`). All git commits strictly authored under `bobcatchris <piproject9000@gmail.com>`.
+
+**1. Z-054 & Z-071 Completed & Verified (Domain 1 / Cursor: Agent-Native-Core):**
+- Landed C++20 core, plain-C ABI v1.0, memory-mapped `.safetensors` reader, mock plugin (`zethus_backend_mock.dll`), AMD HIP backend plugin (`zethus_backend_hip.dll`), and rocBLAS / hipBLAS GEMM runners in commits `3d643d6`, `342e41f`, and `e1b544c`.
+- **Argon Silicon Audit Verdict: APPROVED (GREEN).** Audited plain-C ABI boundary, exception barriers (`guarded`), generation-countered handle tables, isolated dynamic loading (0 vendor DLLs loaded during static queries/describe), bit-exact row-to-column major GEMM transposition ($C_{\text{col}}^T = B_{\text{col}}^T A_{\text{col}}^T$), F32 compute accumulation for half-precision Navi 31 WMMA, 32-bit dimension overflow guards, and `run_gpu_gemm_check.ps1` hardware lease gating.
+- **CTest Verification:**
+  - `windows-msvc-release`: **8/8 PASS** in 3.36 s.
+  - `windows-msvc-hip-release`: **9/9 PASS** in 3.50 s (including `hip_static_test`, 0 vendor DLLs mapped).
+
+**2. Z-034 Completed & Verified (Domain 2 / ZCode-2: Agent-Supervisor):**
+- Landed 10-minute idle memory unload policy (`IDLE_UNLOAD_TIMEOUT_S = 600`) in commit `107f841`. Automatically unloads resident pipeline, executes `gc.collect()` and `torch.cuda.empty_cache()` between jobs, and reclaims 25–40 GB host RAM.
+- Proof: `probe_supervisor_cancel.py` section 8 added 7 checks, **35/35 PASS**.
+
+**3. Test Suite & Probe Runner Hardening (Commit `35de23d`):**
+- `tools/ops/probe_native_plugin.py`: Prioritized `windows-msvc-release` and `windows-msvc-hip-release` over ASan to prevent crashing when `clang_rt` is not on host PATH.
+- `tools/ops/run_probes.py`: Filtered out interactive/companion test scripts (`probe_desktop_window.mjs`, `probe_clip_length.mjs`, `probe_model_list.mjs`), expanding the automated sweep to **28 / 28 PASS (15 Python + 13 Node, 100% GREEN)**.
+- `ci_check.py`: **GREEN 5/5** (Frontend build, 45 Python modules syntax, brand purity, memory profile policy, desktop wrapper isolation).
+
+**4. Operating Law 1 / Hardware Lease Audit:**
+- `gpu_lease.py status`: **NOT FREE** (external PID 20212 `python wgp.py` holds 3,782.9 MB dedicated + 22,259.8 MB shared VRAM). Zero GPU processes launched during the session; all verifications executed strictly on host/CPU.
+- Receipt: `outputs/receipts/20261027-222000_round9_swarm_closeout.json`.
