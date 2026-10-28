@@ -37,9 +37,12 @@ $Manifest = @(
     @{ Src = "G:\1ai\Wan2GP\ckpts\ltx-2.3-22b_PrunaAI_vae.safetensors"; Dst = "ckpts\vae\ltx-2.3-22b_PrunaAI_vae.safetensors"; Desc = "LTX 2.3 PrunaAI VAE" },
     @{ Src = "G:\1ai\Wan2GP\ckpts\ltx-2.3-22b_audio_vae.safetensors"; Dst = "ckpts\vae\ltx-2.3-22b_audio_vae.safetensors"; Desc = "LTX 2.3 Audio VAE" },
     @{ Src = "G:\1ai\Wan2GP\ckpts\ltx25_uncensored_v1.1-Q6_K.gguf"; Dst = "ckpts\ltx_video\ltx_2_5\ltx25_uncensored_v1.1-Q6_K.gguf"; Desc = "LTX 2.5 Extreme Uncensored Q6_K" },
+    @{ Src = "G:\1ai\Wan2GP\ckpts\ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors"; Dst = "ckpts\ltx_video\ltx_2_5\ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors"; Desc = "LTX 2.5 22B Distilled Base" },
     @{ Src = "G:\1ai\Wan2GP\ckpts\gemma4-12b-ltx-v1\gemma4-12b-ltx-v1_int8_convrot.safetensors"; Dst = "ckpts\encoders\gemma4-12b-ltx-v1\gemma4-12b-ltx-v1_int8_convrot.safetensors"; Desc = "LTX 2.5 Gemma 4 Encoder" },
     @{ Src = "G:\1ai\Wan2GP\ckpts\ltx-2.5-22b_diffusion_video_vae_bf16.safetensors"; Dst = "ckpts\vae\ltx-2.5-22b_diffusion_video_vae_bf16.safetensors"; Desc = "LTX 2.5 Video VAE" },
     @{ Src = "G:\1ai\Wan2GP\ckpts\ltx-2.5-22b_audio_vae_bf16.safetensors"; Dst = "ckpts\vae\ltx-2.5-22b_audio_vae_bf16.safetensors"; Desc = "LTX 2.5 Audio VAE" },
+    @{ Src = "G:\1ai\Wan2GP\ckpts\ltx-2.5-22b_video_embeddings_connector_int8_convrot.safetensors"; Dst = "ckpts\ltx_video\ltx_2_5\ltx-2.5-22b_video_embeddings_connector_int8_convrot.safetensors"; Desc = "LTX 2.5 Video Connector" },
+    @{ Src = "G:\1ai\Wan2GP\ckpts\ltx-2.5-22b_audio_embeddings_connector_int8_convrot.safetensors"; Dst = "ckpts\ltx_video\ltx_2_5\ltx-2.5-22b_audio_embeddings_connector_int8_convrot.safetensors"; Desc = "LTX 2.5 Audio Connector" },
     
     # --- Video Models: MiniMax H3 ---
     @{ Src = "G:\1ai\Wan2GP\ckpts\FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot.safetensors"; Dst = "ckpts\minimax_h3\FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot.safetensors"; Desc = "FastH3 Omni 8-Step Base" },
