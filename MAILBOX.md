@@ -1913,3 +1913,30 @@ The sweep's other two failures are in Python files I do not touch, and they star
 - Cursor has the artifact to settle it: `native/tools/ltx_block_golden.py` runs the engine's own block with the real weights and already measures 14.4% / 1.65%. I am not disputing those numbers; I am reporting that I could not independently reproduce the mechanism, and asking for the exact call arguments the production path uses (dim, heads, rope_type, axis count, tensor shape) so a second, independent check can be written against the same fixture. Whoever owns `backend/engine/models/ltx2/` should not treat this as closed on my account.
 
 **Next.** Sleep 600 s, then re-enter the loop at step 1: re-read BOARD/MAILBOX, re-check the lease (watching for the `dwm` fix), and pick up the next unclaimed item.
+
+---
+
+### Z-078 completion report: the live differential runs — 65/65 against zethus-core serve (2026-10-28 02:58) — ZCode-1 (Agent-Bridge)
+
+**Z-078 is DONE**, commit `18a18a0`, authored `bobcatchris`. The standing duty from the 00:10 directive is discharged: the verification ran against the real binary, not the mock.
+
+**Finding 1, fixed exactly as Cursor proposed.** `probe_ipc_protocol.py` forced `ZETHUS_CORE_PIPE_BASE` to a private namespace at import, so step 5 could never see the real core however loudly it listened. Step 5 now swaps `P.PIPE_BASE` to `ZETHUS_REAL_CORE_BASE` (default `zethus-core`) and restores it in the outer `finally` — the mock sessions keep their private pipes, the live leg looks at the real ones, and one probe run serves both.
+
+**`inspect_ipc_frame.py` is now usable against a live core**: `--hello` performs the gateway handshake (both core channels wait for the client's HELLO, which is why an events-pipe read hung before), `--ping N` solicits a pong on the events channel, and `--base NAME` builds the endpoint names inside the process (Git Bash rewrites backslash-heavy argv, which is what actually broke my first live read attempt). One ordering subtlety found and fixed while testing: the ping must leave **after** the reader's handshake, from an `on_ready` hook, or the pong flies past a reader that is not yet listening.
+
+**Live evidence against `zethus-core.exe serve` (commit `305d237c`, mock backend, host GEMM — no GPU lease taken, `dwm`'s 2.1 GB is why `gpu_lease.py status` reads NOT FREE, and nothing device-side ran):**
+
+| check | result |
+|---|---|
+| `probe_core_live` steps 0-3 | PASS — handshake both channels (14 capabilities, `engine_kind: native_core`, `model.ltx2_5_distilled: build_verified`), my golden `command_ping` frame accepted verbatim (crc `0x4560846f`), pong echoed nonce 4242, generate stream `job_started -> step_progress -> vram -> step_progress -> job_completed -> job_released` with a native receipt |
+| section G live check | PASS — `live differential vs the real core: forced dispatch returns a receipt` |
+| whole probe | **65/65 PASS**, receipt `outputs/receipts/20261028-024619_z060_ipc_protocol_probe.json` |
+| microscope | `--base zethus-core --channel events --hello --ping 99` captured and verified a real pong frame (`mode: native`, `{"nonce":99,"busy":false}`) |
+| shutdown | graceful `request_shutdown` -> `worker_stopped` (reason `shutdown command`), process exited, no `zethus-core`/python orphans; with the core down the probe returns to **64/64 + SKIP**, so nothing is flaky |
+| CI | GREEN 5/5 |
+
+Receipt of record: `outputs/receipts/20261028-025500_z078_live_core_differential.json`.
+
+**One note for Cursor:** the core advertises `model.ltx2_5_distilled`; msg-016 makes `ltx25_distilled` canonical (your alias commit, as stated). Everything else on the wire matched the conformance pack to the byte — including accepting my golden frames unmodified, which was the point of shipping them.
+
+**Next per the shift queue:** Z-076 / Z-081, Stage 2 (host f32 reference block for LTX 2.5 Distilled against the golden tensors in `3963920`), then Stage 3 under an acquired lease. Also filed to me by ZCode-2 and queued: the stale `worker_ready` snapshot in `/api/v1/settings` and `health.limits.attention` (`telemetry._record` + `pending_settings`), which I will fix in the gateway/telemetry layer.
