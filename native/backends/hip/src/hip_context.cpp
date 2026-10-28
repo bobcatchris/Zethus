@@ -1,5 +1,8 @@
 #include "zethus/hip/hip_context.hpp"
 
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <string>
 
@@ -7,6 +10,15 @@
 
 namespace zethus::hip {
 namespace {
+
+// A copy between pageable host memory and the device goes in pieces of this size, each one finished before the next one starts.
+// The HIP runtime pins the host range of a large copy for the DMA engine and Windows books pinned host memory as shared GPU
+// memory (AGENTS.md rule 4): one upload of a 256 MiB weight held 256 MiB of it for the length of the copy, a 576 MiB one held
+// 288 MiB, and the memory guard's floor is 256 MiB. Measured with the runner's 100 ms timeline on hip_transfer_test: copies of up
+// to 64 MiB leave the process' shared figure at its baseline, and a piece of 16 MiB moves data at about the speed of a single
+// large copy (16.5 GB/s up, 19 GB/s down, against 17.5 and 17.5). The pieces are an implementation detail of the copy: the ABI
+// still promises that both directions are complete when the call returns.
+constexpr std::uint64_t kTransferPieceBytes = 16ULL * 1024ULL * 1024ULL;
 
 // gcnArchName looks like "gfx1100" or "gfx90a:sramecc+:xnack-"; the architecture is the part before ':'.
 std::string architecture_of(const char* gcn_arch_name) {
@@ -232,27 +244,42 @@ Status HipContext::release(void* device_ptr) {
 
 Status HipContext::upload(void* device_dst, const void* host_src, std::uint64_t bytes) {
   if (Status current = make_current(); !current.ok()) return current;
-  if (const hipError_t e = hip_.memcpy_async(device_dst, host_src, static_cast<std::size_t>(bytes), hipMemcpyHostToDevice, stream_);
-      e != hipSuccess) {
-    return hip_failure(hip_, e, "hipMemcpyAsync");
-  }
-  // The ABI keeps no host pointer after the call returns: finish the copy before returning.
-  if (const hipError_t e = hip_.stream_synchronize(stream_); e != hipSuccess) {
-    return hip_failure(hip_, e, "hipStreamSynchronize");
-  }
+  auto* dst = static_cast<std::byte*>(device_dst);
+  const auto* src = static_cast<const std::byte*>(host_src);
+  std::uint64_t done = 0;
+  do {  // at least one pass, so an empty copy still waits for the earlier work like it always did
+    const std::uint64_t piece = std::min(kTransferPieceBytes, bytes - done);
+    if (const hipError_t e = hip_.memcpy_async(dst + done, src + done, static_cast<std::size_t>(piece), hipMemcpyHostToDevice, stream_);
+        e != hipSuccess) {
+      return hip_failure(hip_, e, "hipMemcpyAsync");
+    }
+    // The ABI keeps no host pointer after the call returns, and the pinned part of a copy lasts as long as the copy: finish
+    // this piece before the next one starts.
+    if (const hipError_t e = hip_.stream_synchronize(stream_); e != hipSuccess) {
+      return hip_failure(hip_, e, "hipStreamSynchronize");
+    }
+    done += piece;
+  } while (done < bytes);
   return {};
 }
 
 Status HipContext::download(void* host_dst, const void* device_src, std::uint64_t bytes) {
   if (Status current = make_current(); !current.ok()) return current;
-  if (const hipError_t e = hip_.memcpy_async(host_dst, device_src, static_cast<std::size_t>(bytes), hipMemcpyDeviceToHost, stream_);
-      e != hipSuccess) {
-    return hip_failure(hip_, e, "hipMemcpyAsync");
-  }
-  // Blocks until all earlier work on the context, the copy included, has finished.
-  if (const hipError_t e = hip_.stream_synchronize(stream_); e != hipSuccess) {
-    return hip_failure(hip_, e, "hipStreamSynchronize");
-  }
+  auto* dst = static_cast<std::byte*>(host_dst);
+  const auto* src = static_cast<const std::byte*>(device_src);
+  std::uint64_t done = 0;
+  do {
+    const std::uint64_t piece = std::min(kTransferPieceBytes, bytes - done);
+    if (const hipError_t e = hip_.memcpy_async(dst + done, src + done, static_cast<std::size_t>(piece), hipMemcpyDeviceToHost, stream_);
+        e != hipSuccess) {
+      return hip_failure(hip_, e, "hipMemcpyAsync");
+    }
+    // Blocks until all earlier work on the context, the piece included, has finished.
+    if (const hipError_t e = hip_.stream_synchronize(stream_); e != hipSuccess) {
+      return hip_failure(hip_, e, "hipStreamSynchronize");
+    }
+    done += piece;
+  } while (done < bytes);
   return {};
 }
 

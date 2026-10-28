@@ -19,7 +19,8 @@
   lease tool records the refusal itself) and the tests stay "built, not run".
 
   Exit codes: 0 all device tests passed; 1 a test failed or timed out; 2 build or setup problem;
-  3 the GPU was not free and nothing ran; 77 every selected test skipped.
+  3 the GPU was not free and nothing ran; 4 the tests passed but the process' shared GPU memory peaked above the
+  256 MiB floor (AGENTS.md rule 4: that is a bug to fix, not a pass); 77 every selected test skipped.
 
 .PARAMETER Preset
   CMake preset that builds the HIP plugin and hip_gpu_test (default windows-msvc-hip-release).
@@ -45,6 +46,12 @@
 .PARAMETER TimeoutMinutes
   The test process is killed after this long (default 15).
 
+.PARAMETER SampleMs
+  Pause between two samples of the test process' dedicated and shared GPU memory (default 100). Every sample is
+  written to gpu_memory_timeline.csv in the run directory and the receipt records the peak, when it happened and how
+  many samples were above the floor. A pinned host copy of a large buffer shows up in the shared figure only while the
+  copy lasts, so a sparse sampler can miss it: a clean peak from a slow sampler proves little.
+
 .PARAMETER StatusOnly
   Print the lease status and exit (0 free, 3 not free) without building, acquiring or running anything.
 
@@ -63,6 +70,7 @@ param(
     [string]$Test = 'hip_gpu_test',
     [int]$MinDedicatedMb = 0,
     [int]$TimeoutMinutes = 15,
+    [int]$SampleMs = 100,
     [string]$DryRunWith = '',
     [switch]$NoBuild,
     [switch]$StatusOnly
@@ -165,10 +173,60 @@ $timedOut = $false
 $startedAt = Get-Date
 $peakDedicatedMb = $null
 $peakSharedMb = $null
+$peakSharedAt = $null
 $samples = 0
+$samplesAboveFloor = 0
+$sharedFloorMb = 256
+$timeline = New-Object System.Collections.Generic.List[string]
+$timeline.Add('seconds,dedicated_mb,shared_mb')
+
+# The per-process GPU memory counters are read through the .NET performance counter objects: a read costs well under a
+# millisecond, where Get-Counter takes a second per call and would blind the sampler to anything shorter than that.
+# The instance list is refreshed once a second (or on every sample while the process has no GPU instance yet).
+$gpuCategory = $null
+try { $gpuCategory = New-Object System.Diagnostics.PerformanceCounterCategory('GPU Process Memory') } catch { $gpuCategory = $null }
+$gpuCounters = @{}
+$gpuInstances = @()
+$gpuInstanceReads = 0
+
+function Get-ProcessGpuMemoryFast {
+    param([int]$ProcessId)
+    if ($null -eq $script:gpuCategory) { return $null }
+    try {
+        $prefix = "pid_${ProcessId}_"
+        if ($script:gpuInstances.Count -eq 0 -or ($script:gpuInstanceReads % [math]::Max(1, [int](1000 / [math]::Max(1, $SampleMs)))) -eq 0) {
+            $script:gpuInstances = @($script:gpuCategory.GetInstanceNames() | Where-Object { $_.StartsWith($prefix) })
+        }
+        $script:gpuInstanceReads++
+        if ($script:gpuInstances.Count -eq 0) { return @{ dedicated = $null; shared = $null } }
+        $dedicated = 0.0
+        $shared = 0.0
+        foreach ($instance in $script:gpuInstances) {
+            if (-not $script:gpuCounters.ContainsKey($instance)) {
+                $script:gpuCounters[$instance] = @{
+                    dedicated = New-Object System.Diagnostics.PerformanceCounter('GPU Process Memory', 'Dedicated Usage', $instance, $true)
+                    shared    = New-Object System.Diagnostics.PerformanceCounter('GPU Process Memory', 'Shared Usage', $instance, $true)
+                }
+            }
+            try {
+                $dedicated += [double]$script:gpuCounters[$instance].dedicated.NextValue()
+                $shared += [double]$script:gpuCounters[$instance].shared.NextValue()
+            } catch {
+                # The instance went away between the listing and the read (the process is ending): drop it.
+                $script:gpuCounters.Remove($instance)
+                $script:gpuInstances = @()
+            }
+        }
+        return @{ dedicated = [math]::Round($dedicated / 1MB, 1); shared = [math]::Round($shared / 1MB, 1) }
+    } catch {
+        return $null
+    }
+}
 
 function Get-ProcessGpuMemoryMb {
     param([int]$ProcessId)
+    $fast = Get-ProcessGpuMemoryFast -ProcessId $ProcessId
+    if ($null -ne $fast) { return $fast }
     $pattern = "pid_${ProcessId}_*"
     $result = @{ dedicated = $null; shared = $null }
     foreach ($kind in @('Dedicated', 'Shared')) {
@@ -236,16 +294,23 @@ try {
         $mem = Get-ProcessGpuMemoryMb -ProcessId $proc.Id
         if ($null -ne $mem.dedicated -or $null -ne $mem.shared) {
             $samples++
+            $at = [math]::Round(((Get-Date) - $startedAt).TotalSeconds, 2)
             if ($null -ne $mem.dedicated -and ($null -eq $peakDedicatedMb -or $mem.dedicated -gt $peakDedicatedMb)) { $peakDedicatedMb = $mem.dedicated }
-            if ($null -ne $mem.shared -and ($null -eq $peakSharedMb -or $mem.shared -gt $peakSharedMb)) { $peakSharedMb = $mem.shared }
+            if ($null -ne $mem.shared -and ($null -eq $peakSharedMb -or $mem.shared -gt $peakSharedMb)) {
+                $peakSharedMb = $mem.shared
+                $peakSharedAt = $at
+            }
+            if ($null -ne $mem.shared -and $mem.shared -gt $sharedFloorMb) { $samplesAboveFloor++ }
+            $timeline.Add("$at,$($mem.dedicated),$($mem.shared)")
         }
-        Start-Sleep -Milliseconds 500
+        Start-Sleep -Milliseconds $SampleMs
     }
     $proc.WaitForExit()
     $proc.Refresh()
     # An exit code that could not be read is reported as such; it is never guessed into a pass or a fail.
     $exitCode = if ($timedOut) { 1 } elseif ($null -eq $proc.ExitCode) { -1 } else { $proc.ExitCode }
 } finally {
+    foreach ($pair in $gpuCounters.Values) { try { $pair.dedicated.Dispose(); $pair.shared.Dispose() } catch { } }
     Remove-Item Env:ZETHUS_GPU_LEASE_HELD -ErrorAction SilentlyContinue
     if (-not $dryRun) {
         foreach ($name in $inheritedFilters.Keys) { [Environment]::SetEnvironmentVariable($name, $inheritedFilters[$name], 'Process') }
@@ -270,6 +335,11 @@ $failedNames = @($stdoutText -split "`r?`n" | Where-Object { $_ -match '^\[ FAIL
 $commit = (& git -C $repo rev-parse HEAD 2>$null)
 $dirty = [bool](& git -C $repo status --porcelain -- native backend/app/kernels/src CMakeLists.txt CMakePresets.json 2>$null)
 function Get-Hash { param([string]$Path) if (Test-Path $Path) { (Get-FileHash -Algorithm SHA256 $Path).Hash.ToLower() } else { $null } }
+
+$sharedOverFloorMb = if ($null -ne $peakSharedMb) { [math]::Round([math]::Max(0.0, $peakSharedMb - $sharedFloorMb), 1) } else { $null }
+$memoryVerdict = if ($null -eq $peakSharedMb) { 'not_sampled' } elseif ($peakSharedMb -gt $sharedFloorMb) { 'over_floor' } else { 'within_floor' }
+$timelinePath = Join-Path $runDir 'gpu_memory_timeline.csv'
+[System.IO.File]::WriteAllText($timelinePath, (($timeline -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
 
 $verdict = if ($timedOut) { 'TIMEOUT' }
            elseif ($exitCode -eq -1) { 'UNKNOWN' }
@@ -301,12 +371,18 @@ $receipt = [ordered]@{
     tests_failed      = $failed
     tests_skipped     = $skipped
     failed_tests      = $failedNames
-    gpu_memory_of_test_process = @{
+    gpu_memory_of_test_process = [ordered]@{
+        sample_interval_ms = $SampleMs
         samples          = $samples
         peak_dedicated_mb = $peakDedicatedMb
         peak_shared_mb    = $peakSharedMb
-        shared_floor_mb   = 256
-        note              = 'Windows books pinned host memory as shared GPU memory; the project judges the spill above a 256 MiB floor (AGENTS.md rule 4). A peak_shared_mb above the floor needs a look.'
+        peak_shared_at_seconds = $peakSharedAt
+        shared_floor_mb   = $sharedFloorMb
+        shared_over_floor_mb = $sharedOverFloorMb
+        samples_above_floor = $samplesAboveFloor
+        memory_verdict    = $memoryVerdict
+        timeline_csv      = $timelinePath
+        note              = 'Windows books pinned host memory as shared GPU memory; the project judges the spill above a 256 MiB floor (AGENTS.md rule 4). The native processes hold no pinned host memory of their own, so every megabyte above the floor is a finding. A sample every sample_interval_ms: a copy shorter than that can still be missed.'
     }
     log               = $stdoutLog
     error_log         = $stderrLog
@@ -323,14 +399,17 @@ $receiptPath = Join-Path $receiptDir $(if ($dryRun) { 'dryrun_receipt.json' } el
 Write-Host ''
 Write-Host "[gpu-check] ${verdict}: $run run, $failed failed, $skipped skipped (exit $exitCode)"
 if ($null -ne $peakDedicatedMb -or $null -ne $peakSharedMb) {
-    Write-Host "[gpu-check] test process GPU memory peak: dedicated $peakDedicatedMb MB, shared $peakSharedMb MB"
+    Write-Host "[gpu-check] test process GPU memory peak: dedicated $peakDedicatedMb MB, shared $peakSharedMb MB (every ${SampleMs} ms, $samples samples; timeline: $timelinePath)"
+}
+if ($memoryVerdict -eq 'over_floor') {
+    Write-Host "[gpu-check] SHARED GPU MEMORY ABOVE THE FLOOR: peak $peakSharedMb MB at $peakSharedAt s is $sharedOverFloorMb MB over the $sharedFloorMb MB floor, in $samplesAboveFloor of $samples samples (AGENTS.md rule 4: a bug, not a tuning knob)" -ForegroundColor Red
 }
 foreach ($name in $failedNames) { Write-Host "[gpu-check]   $name" -ForegroundColor Red }
 Write-Host "[gpu-check] log:     $stdoutLog"
 Write-Host "[gpu-check] receipt: $receiptPath"
 
 switch ($baseVerdict) {
-    'PASS' { exit 0 }
+    'PASS' { if ($memoryVerdict -eq 'over_floor') { exit 4 } else { exit 0 } }
     'SKIPPED' { exit 77 }
     default { exit 1 }
 }

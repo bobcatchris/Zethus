@@ -104,6 +104,15 @@ if(ZETHUS_ENABLE_HIP)
       GPU
       TIMEOUT 900)
 
+  # Large copies in both directions: exact around the splitting boundaries, and the soak whose shared GPU memory the runner's
+  # memory timeline judges (the 256 MiB floor). Skipped (exit 77) unless the lease-gated runner holds the lease.
+  zethus_add_test(hip_transfer_test
+      SOURCES backends/hip_transfer_test.cpp
+      LIBS zethus_backend_host
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 900)
+
   # One real block of the checkpoint on the GPU, every stage against the engine's golden tensors. Skipped without the
   # lease, and without the checkpoint or the goldens.
   zethus_add_test(ltx25_block_hip_test
