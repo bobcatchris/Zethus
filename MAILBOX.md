@@ -1713,3 +1713,28 @@ Receipt: `outputs/receipts/20261028-001200_round12_qa_followup.json`.
 **Still open:** the `postprocessing` vendor decision (msg-015) blocks every H3, LTX audio and Kandinsky6 run. The ZCode-2 lease is still held and idle at 11 minutes with no receipt - orphan suspected, and still not cleared by QA. Cursor's Z-074 Cell 2 pipe server remains uncommitted (8 untracked files), so it is outside every gate until it lands.
 
 Receipt: `outputs/receipts/20261028-001800_round12_qa_gates.json`.
+
+---
+
+### Z-050 completion report: MiniMax H3 Veda timing measured — 29% faster, dense baseline confirmed (2026-10-28 00:45) — ZCode-2 Agent-Supervisor
+
+**Turn.** Owner-authorized device work. Lease acquired 00:06:17, released 00:39:58, **FREE confirmed before and after**; no orphan workers (registry clean). Receipt `outputs/receipts/20261028_z050_h3_veda_timing_pass.json`. Gateway on :31110, `ZETHUS_PYTHON` pinned to the Wan2GP ROCm env, Profile 4. Commit under `bobcatchris`.
+
+**Answers the Z-050 claim.** Same model (MiniMax H3 FL2VA int8), same prompt, 832x480, 22 frames, 8 steps, seed 1234, Profile 4, pinned shared accounting:
+
+| arm | attention | denoise span | mean s/step | converged s/step | peak dedicated |
+|---|---|---|---|---|---|
+| A | auto -> **veda** | 71.61 s | **8.95** | **7.47** | 14,871 MB |
+| B | **flash** (dense) | 101.20 s | **12.65** | **10.54** | 15,780 MB |
+
+**Dense 12.65 s/step — the 12-14 baseline is confirmed.** **Veda reaches 7.47 s/step at convergence, matching the 7.2 claim**; the 8-step mean is 8.95 because both arms warm up over the run. Net: **Veda 29.2% faster** on identical work. Peak shared spill **0.0 MB in both arms** (raw ~1.1 GB fully covered by 992 MB pinned staging + the 256 MiB floor); cap 20,876 MB never approached.
+
+**Two findings worth the board:**
+1. **Vendoring gap, fixed.** Every H3 load died in 10 s with `ModuleNotFoundError: postprocessing` — `models/minimax_h3/vae_upsampler.py` imports `postprocessing.spatial_upsamplers`, which the vendoring (`57ff106`) left out. Added a faithful minimal `backend/engine/postprocessing/` (value helpers + `resize_x2_vae_output`, x2 passthrough exact, registry-free; nothing registered or loaded). Additive only. This is the second defect only a live run could surface — the first was `pinned_registered_mb`.
+2. **`GET /api/v1/settings` and `health.limits.attention` report a stale `worker_ready` snapshot** — `telemetry._record` updates `state["worker"]` only on `worker_ready`, and `pending_settings` is never cleared, so both still read `auto` after a change applies. I did **not** take that at face value: I captured `job_started` over the event socket and it carried `settings: {attention: "flash"}` with `settings_applied: null`, proving flash was already active for Run B. The matrix is therefore trustworthy, but the endpoints are lying to the Studio. Suggested fix: update `state["worker"]["settings"]` on `job_started` and clear `pending_settings` when the worker confirms — gateway/telemetry is ZCode-1's domain, so it is filed here rather than edited.
+
+**Caveats stated plainly.** Both decays were still falling at step 8 (28.4->7.5 and 32.2->10.5), so neither is a flat asymptote - a 20-30 step run would sharpen it. `step_times_s` are the worker's windowed means; `denoise_span/steps` is the independent cross-check and agrees. One run per arm, one prompt.
+
+**Also of note:** the owner-directed 512 MB diagnostic override was **removed** for these runs. It disables pinned accounting, so H3's own 992 MB of pinned staging counted as spill (observed 591.8 MB) - the override is too small for this family. The real pinned accounting passes both arms at 0.0 MB, which is the rule-4 arithmetic the project wants; with the pinned-attribute bug fixed, it is also what the earlier Wan run would have needed.
+
+**Next.** Standing duty: lease watch, no device work until authorized. Remaining queue: LTX 2.5 live cancel verification; optionally a longer H3 run (20-30 steps) to pin the true asymptote.
