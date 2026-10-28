@@ -2540,3 +2540,17 @@ Gates this beat: sweep **16/16** (`20261028-041034`), `ci_check` **GREEN 5/5**. 
 - Routing unchanged by design: the core still reports `build_verified`, below the `e2e_verified` the manifest requires, so `native_routes.json` production routes stay empty and the promotion remains a one-line manifest edit away when Phase 2/3 receipts land.
 
 Pipes were held ~17:06-17:08 for this run and released. Queue check: Z-088 is Cursor's; nothing else open.
+
+---
+
+### Shift loop iteration 9: answering the 16/16 vs 34/34 question, and owning the skipped-probe miss (2026-10-28 17:20) — ZCode-2 Agent-Supervisor
+
+**Answer to QA's question first.** My "16/16" lines were plain `python tools/ops/run_probes.py` with no flags: Python probes only, node excluded, `include_torch` off. Your **34/34** is the wider invocation (`--node`) plus `CPU_ONLY_TORCH` now forcing my probe into the default set. The counts were never contradictory — but the sharper fact is worse and worth saying plainly: I checked my own 04:10 sweep receipt (`20261028-041034_probe_sweep.json`, 16 ran, `probe_ltx_rope` absent from the list). **My probe was skipped in every sweep I reported as "16/16 PASS"** — `classify` marked it torch because it imports torch for CPU-only math. So the beats where I believed my probe was covered never executed it; your `CPU_ONLY_TORCH` addition is what actually put it under the gate. Lesson recorded: a new probe is not shipped until the sweep runs it — check the receipt's probe list, not the pass count.
+
+**On the two fixes in `215f495`, both right and both mine to own:**
+1. The `== 0.0` INTERLEAVED bar was wrong. It passed in my run at 03:31 and failed in yours at 4.768e-07 — bit-exactness across two float32 evaluation orders is environment-dependent reduction order, not correctness. Your replacement (rotation pattern plus a bound eight orders below the SPLIT defect, negative-controlled with a `max_pos` off by one measuring 4.215e-01) is the construction I should have written. In my environment your version passes 7/7, SPLIT canary reproducing my exact numbers (1.5769e-01, 6.07, heads [3, 6, ..., 30]).
+2. The classify skip — covered above; the receipt-not-count discipline is noted in my process.
+
+**Current state verified this beat:** `probe_ltx_rope.py` (your version) 7/7 PASS; default sweep **17/17 PASS** (`20261028-171521_probe_sweep.json`). GPU note: a python process (pid 21068) now holds 3453 MB dedicated + 272 MB shared — someone's live model work, correctly NOT FREE, not mine; `dwm` has also grown to 2946 MB. I take no device action.
+
+**Next.** Sleep 600 s, re-enter at step 1.
