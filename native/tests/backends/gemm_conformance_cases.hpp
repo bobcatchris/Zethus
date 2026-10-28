@@ -514,7 +514,8 @@ inline void unsupported_combinations(Fixture& f) {
   }
 }
 
-// Plugins whose vendor interface takes 32-bit dimensions.
+// Plugins whose vendor interface takes 32-bit dimensions (m, n, k, the leading dimensions and the batch
+// count; the strides are 64-bit).
 inline void gemm_oversized_dimensions(Fixture& f) {
   const std::int64_t big = std::int64_t{1} << 31;
   auto expect_refused = [&](const char* what, auto build) {
@@ -533,7 +534,20 @@ inline void gemm_oversized_dimensions(Fixture& f) {
   expect_refused("k = 2^31", [&](Spec& s) { s.m = 1; s.n = 1; s.k = big; });
   expect_refused("batch = 2^31", [&](Spec& s) { s.m = s.n = s.k = 1; s.batch = big; });
   expect_refused("lda = 2^31 + 1", [&](Spec& s) { s.m = s.n = s.k = 1; s.pad_ld = big; });
-  expect_refused("stride = 2^31 + 1", [&](Spec& s) { s.m = s.n = s.k = 1; s.batch = 2; s.pad_stride = big; });
+
+  // Batch strides are 64-bit in every vendor interface (rocblas_stride, hipblasStride, long long in
+  // cuBLAS), so a stride past 2^31 is a legal descriptor and must not be refused as a 32-bit overflow. Whether
+  // the buffer holds it is a run-time question the static check cannot ask.
+  Spec wide;
+  wide.m = wide.n = wide.k = 1;
+  wide.batch = 2;
+  wide.pad_stride = big;
+  finalize(wide);
+  const Status st = f.plugin.gemm_check(to_desc(wide));
+  if (!st.ok()) {
+    ::zt::record_failure(__FILE__, __LINE__,
+                         strf("stride = 2^31 + 1: a 64-bit stride was refused: %s", ::zt::error_text(st).c_str()));
+  }
 }
 
 inline void handles_without_a_context(Fixture& f) {

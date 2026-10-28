@@ -1,0 +1,63 @@
+// zethus_backend_hip: the AMD backend plugin (HIP runtime, rocBLAS, hipBLAS).
+//
+// Static queries (describe, the implementation list, gemm_check) never load a vendor library. The first
+// context_create loads the HIP runtime; the first GEMM on a context loads rocBLAS or hipBLAS.
+#include <memory>
+#include <span>
+#include <vector>
+
+#include "zethus/backend/adapter.hpp"
+#include "zethus/hip/hip_context.hpp"
+#include "zethus/hip/runners.hpp"
+#include "zethus/runtime/strutil.hpp"
+#include "zethus/build_info.hpp"
+
+// ROCBLAS_VERSION_* come in through rocblas.h (zethus/hip/vendor.hpp includes it).
+#include <hip/hip_version.h>
+#include <hipblas/hipblas-version.h>
+
+namespace zethus::hip {
+namespace {
+
+class HipBackend final : public backend::Backend {
+ public:
+  HipBackend() {
+    runners_.push_back(make_rocblas_gemm_runner());  // listed first: an unnamed request takes rocBLAS
+    runners_.push_back(make_hipblas_gemm_runner());
+    for (const auto& runner : runners_) runner_ptrs_.push_back(runner.get());
+  }
+
+  backend::BackendInfo describe() const override {
+    backend::BackendInfo info;
+    info.name = "hip";
+    info.vendor = "amd";
+    info.version = zethus::build_info::version;
+    info.build_libraries = strf("hip %d.%d.%d; rocblas %d.%d.%d; hipblas %d.%d.%d", HIP_VERSION_MAJOR, HIP_VERSION_MINOR,
+                                HIP_VERSION_PATCH, ROCBLAS_VERSION_MAJOR, ROCBLAS_VERSION_MINOR, ROCBLAS_VERSION_PATCH,
+                                hipblasVersionMajor, hipblasVersionMinor, hipblasVersionPatch);
+    info.device = true;
+    return info;
+  }
+
+  std::span<backend::GemmRunner* const> gemm_runners() const noexcept override {
+    return std::span<backend::GemmRunner* const>(runner_ptrs_);
+  }
+
+  Result<std::unique_ptr<backend::DeviceContext>> create_context(const backend::ContextOptions& options) override {
+    auto ctx = HipContext::create(options.device_ordinal);
+    if (!ctx) return std::move(ctx).take_error();
+    return std::unique_ptr<backend::DeviceContext>(std::move(ctx).value());
+  }
+
+ private:
+  std::vector<std::unique_ptr<backend::GemmRunner>> runners_;
+  std::vector<backend::GemmRunner*> runner_ptrs_;
+};
+
+}  // namespace
+}  // namespace zethus::hip
+
+extern "C" ZETHUS_EXPORT zethus_status zethus_backend_get_api(uint32_t abi_major, uint32_t abi_minor,
+                                                              const zethus_backend_api** out, zethus_error* err) {
+  return zethus::backend::serve_get_api<zethus::hip::HipBackend>(abi_major, abi_minor, out, err);
+}

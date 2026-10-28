@@ -1,0 +1,98 @@
+// The AMD vendor stack as the HIP plugin sees it: HIP runtime, rocBLAS and hipBLAS.
+//
+// The plugin includes the vendor headers for types and constants only. It is not linked against the
+// vendor import libraries: each library is opened by absolute path the first time a context needs it
+// and its entry points are resolved into the tables below. Consequences worth having:
+//
+//   - loading the plugin, describing it and listing its GEMM implementations never loads a vendor
+//     DLL, so a machine with no ROCm (or a busy GPU) can still inspect it;
+//   - the directories searched are exactly the ones listed by vendor_search_directories(), never the
+//     process PATH, so a stray copy of a vendor DLL cannot be picked up;
+//   - a missing library or entry point is an error that names the file and the directories tried.
+//
+// Entry points are named after the vendor's own, without the library prefix (hip.malloc is hipMalloc).
+// A member never carries the exact vendor name because several of those are macros in the vendor
+// headers (hipGetDeviceProperties, rocblas_gemm_ex).
+#pragma once
+
+#ifndef __HIP_PLATFORM_AMD__
+#define __HIP_PLATFORM_AMD__ 1
+#endif
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include <hip/hip_runtime_api.h>
+#include <hipblas/hipblas.h>
+#include <rocblas/rocblas.h>
+
+#include "zethus/runtime/dynlib.hpp"
+#include "zethus/runtime/result.hpp"
+
+namespace zethus::hip {
+
+struct HipRuntime {
+  DynLib library;
+  hipError_t (*get_device_count)(int*) = nullptr;
+  hipError_t (*set_device)(int) = nullptr;
+  hipError_t (*get_device_properties)(hipDeviceProp_t*, int) = nullptr;
+  hipError_t (*stream_create_with_flags)(hipStream_t*, unsigned int) = nullptr;
+  hipError_t (*stream_destroy)(hipStream_t) = nullptr;
+  hipError_t (*stream_synchronize)(hipStream_t) = nullptr;
+  hipError_t (*malloc)(void**, std::size_t) = nullptr;
+  hipError_t (*free)(void*) = nullptr;
+  hipError_t (*memcpy_async)(void*, const void*, std::size_t, hipMemcpyKind, hipStream_t) = nullptr;
+  hipError_t (*mem_get_info)(std::size_t*, std::size_t*) = nullptr;
+  hipError_t (*runtime_get_version)(int*) = nullptr;
+  hipError_t (*driver_get_version)(int*) = nullptr;
+  const char* (*get_error_name)(hipError_t) = nullptr;
+  const char* (*get_error_string)(hipError_t) = nullptr;
+};
+
+struct RocblasApi {
+  DynLib library;
+  rocblas_status (*create_handle)(rocblas_handle*) = nullptr;
+  rocblas_status (*destroy_handle)(rocblas_handle) = nullptr;
+  rocblas_status (*set_stream)(rocblas_handle, hipStream_t) = nullptr;
+  decltype(&rocblas_gemm_ex) gemm_ex = nullptr;
+  decltype(&rocblas_gemm_strided_batched_ex) gemm_strided_batched_ex = nullptr;
+  const char* (*status_to_string)(rocblas_status) = nullptr;
+  rocblas_status (*get_version_string)(char*, std::size_t) = nullptr;
+};
+
+// hipBLAS 2.x exports the hipDataType / hipblasComputeType_t entry points as *_v2 next to the legacy
+// hipblasDatatype_t ones; the _v2 ones are the interface this plugin speaks.
+struct HipblasApi {
+  DynLib library;
+  hipblasStatus_t (*create)(hipblasHandle_t*) = nullptr;
+  hipblasStatus_t (*destroy)(hipblasHandle_t) = nullptr;
+  hipblasStatus_t (*set_stream)(hipblasHandle_t, hipStream_t) = nullptr;
+  decltype(&hipblasGemmEx_v2) gemm_ex = nullptr;
+  decltype(&hipblasGemmStridedBatchedEx_v2) gemm_strided_batched_ex = nullptr;
+  const char* (*status_to_string)(hipblasStatus_t) = nullptr;
+};
+
+// Each loads its library on first use and returns the process-wide table afterwards. A failure is not
+// cached: the next call tries again, so fixing the environment does not need a restart. The libraries
+// are never unloaded (the vendor runtime does not tolerate it, and nothing here needs it to).
+Result<const HipRuntime*> load_hip_runtime();
+Result<const RocblasApi*> load_rocblas();
+Result<const HipblasApi*> load_hipblas();
+
+// Where vendor libraries are looked for, in order: ZETHUS_BACKEND_DLL_DIRS (path-list separated), then
+// the SDK's own directory from HIP_PATH / ROCM_PATH (the SDK installer sets HIP_PATH on Windows), and
+// on Linux the conventional /opt/rocm/lib. Nothing else: the process PATH is never consulted.
+std::vector<std::filesystem::path> vendor_search_directories();
+
+// Vendor failures as Errors: the vendor entry point and the vendor's own code are carried along.
+Error hip_failure(const HipRuntime& api, hipError_t code, const char* entry_point);
+Error rocblas_failure(const RocblasApi& api, rocblas_status code, const char* entry_point);
+Error hipblas_failure(const HipblasApi& api, hipblasStatus_t code, const char* entry_point);
+
+// "6.4.50101" from the integer hipRuntimeGetVersion() returns.
+std::string format_hip_version(int version);
+
+}  // namespace zethus::hip

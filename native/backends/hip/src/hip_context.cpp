@@ -1,0 +1,201 @@
+#include "zethus/hip/hip_context.hpp"
+
+#include <cstring>
+#include <string>
+
+#include "zethus/runtime/strutil.hpp"
+
+namespace zethus::hip {
+namespace {
+
+// gcnArchName looks like "gfx1100" or "gfx90a:sramecc+:xnack-"; the architecture is the part before ':'.
+std::string architecture_of(const char* gcn_arch_name) {
+  std::string name(gcn_arch_name != nullptr ? gcn_arch_name : "");
+  const std::size_t colon = name.find(':');
+  return colon == std::string::npos ? name : name.substr(0, colon);
+}
+
+}  // namespace
+
+Result<std::unique_ptr<HipContext>> HipContext::create(std::int32_t device_ordinal) {
+  auto runtime = load_hip_runtime();
+  if (!runtime) return std::move(runtime).take_error();
+  const HipRuntime& hip = *runtime.value();
+
+  int count = 0;
+  if (const hipError_t e = hip.get_device_count(&count); e != hipSuccess) {
+    return hip_failure(hip, e, "hipGetDeviceCount");
+  }
+  if (count <= 0) {
+    Error e = make_error(Errc::Device, "the HIP runtime reports no GPU devices");
+    e.vendor_api = "hipGetDeviceCount";
+    return e;
+  }
+  if (device_ordinal >= count) {
+    return make_error(Errc::InvalidArgument,
+                      strf("device ordinal %d is out of range: the HIP runtime reports %d device(s)",
+                           static_cast<int>(device_ordinal), count));
+  }
+  if (const hipError_t e = hip.set_device(device_ordinal); e != hipSuccess) return hip_failure(hip, e, "hipSetDevice");
+
+  std::unique_ptr<HipContext> ctx(new HipContext(hip, device_ordinal));
+  if (const hipError_t e = hip.stream_create_with_flags(&ctx->stream_, hipStreamNonBlocking); e != hipSuccess) {
+    ctx->stream_ = nullptr;
+    return hip_failure(hip, e, "hipStreamCreateWithFlags");
+  }
+  return ctx;
+}
+
+HipContext::~HipContext() {
+  // Best effort, in dependency order; a destructor has nobody to report to.
+  if (stream_ == nullptr) return;
+  (void)hip_.set_device(ordinal_);
+  if (rocblas_.handle != nullptr) (void)rocblas_.api->destroy_handle(rocblas_.handle);
+  if (hipblas_.handle != nullptr) (void)hipblas_.api->destroy(hipblas_.handle);
+  (void)hip_.stream_synchronize(stream_);
+  (void)hip_.stream_destroy(stream_);
+}
+
+Status HipContext::make_current() {
+  if (const hipError_t e = hip_.set_device(ordinal_); e != hipSuccess) return hip_failure(hip_, e, "hipSetDevice");
+  return {};
+}
+
+Result<RocblasHandle> HipContext::rocblas() {
+  if (rocblas_.handle != nullptr) return rocblas_;
+  auto api = load_rocblas();
+  if (!api) return std::move(api).take_error();
+  if (Status current = make_current(); !current.ok()) return std::move(current).take_error();
+  rocblas_handle handle = nullptr;
+  if (const rocblas_status st = api.value()->create_handle(&handle); st != rocblas_status_success) {
+    return rocblas_failure(*api.value(), st, "rocblas_create_handle");
+  }
+  if (const rocblas_status st = api.value()->set_stream(handle, stream_); st != rocblas_status_success) {
+    (void)api.value()->destroy_handle(handle);
+    return rocblas_failure(*api.value(), st, "rocblas_set_stream");
+  }
+  rocblas_ = RocblasHandle{api.value(), handle};
+  return rocblas_;
+}
+
+Result<HipblasHandle> HipContext::hipblas() {
+  if (hipblas_.handle != nullptr) return hipblas_;
+  auto api = load_hipblas();
+  if (!api) return std::move(api).take_error();
+  if (Status current = make_current(); !current.ok()) return std::move(current).take_error();
+  hipblasHandle_t handle = nullptr;
+  if (const hipblasStatus_t st = api.value()->create(&handle); st != HIPBLAS_STATUS_SUCCESS) {
+    return hipblas_failure(*api.value(), st, "hipblasCreate");
+  }
+  if (const hipblasStatus_t st = api.value()->set_stream(handle, stream_); st != HIPBLAS_STATUS_SUCCESS) {
+    (void)api.value()->destroy(handle);
+    return hipblas_failure(*api.value(), st, "hipblasSetStream");
+  }
+  hipblas_ = HipblasHandle{api.value(), handle};
+  return hipblas_;
+}
+
+Result<backend::ContextInfo> HipContext::info() {
+  if (Status current = make_current(); !current.ok()) return std::move(current).take_error();
+  backend::ContextInfo out;
+
+  hipDeviceProp_t prop{};
+  if (const hipError_t e = hip_.get_device_properties(&prop, ordinal_); e != hipSuccess) {
+    return hip_failure(hip_, e, "hipGetDevicePropertiesR0600");
+  }
+  out.device_name = prop.name;
+  out.architecture = architecture_of(prop.gcnArchName);
+
+  std::size_t free_bytes = 0;
+  std::size_t total_bytes = 0;
+  if (const hipError_t e = hip_.mem_get_info(&free_bytes, &total_bytes); e != hipSuccess) {
+    return hip_failure(hip_, e, "hipMemGetInfo");
+  }
+  out.total_memory_bytes = static_cast<std::uint64_t>(total_bytes);
+  out.free_memory_bytes = static_cast<std::uint64_t>(free_bytes);
+
+  int runtime_version = 0;
+  if (const hipError_t e = hip_.runtime_get_version(&runtime_version); e != hipSuccess) {
+    return hip_failure(hip_, e, "hipRuntimeGetVersion");
+  }
+  out.runtime_version = format_hip_version(runtime_version);
+
+  // Library versions are reported as the libraries answer them; a library that is not installed is said
+  // so rather than left out.
+  std::string libs;
+  if (auto blas = load_rocblas(); blas) {
+    char text[64] = {};
+    if (blas.value()->get_version_string(text, sizeof text) == rocblas_status_success) {
+      libs += strf("rocblas %s", text);
+    } else {
+      libs += "rocblas (version query failed)";
+    }
+  } else {
+    libs += "rocblas unavailable";
+  }
+  libs += "; ";
+  if (auto hblas = load_hipblas(); hblas) {
+    // hipBLAS has no run-time version query; the loaded library's own number is not available here.
+    libs += strf("hipblas loaded (built against %d.%d.%d)", hipblasVersionMajor, hipblasVersionMinor, hipblasVersionPatch);
+  } else {
+    libs += "hipblas unavailable";
+  }
+  out.library_versions = std::move(libs);
+  return out;
+}
+
+Status HipContext::synchronize() {
+  if (Status current = make_current(); !current.ok()) return current;
+  if (const hipError_t e = hip_.stream_synchronize(stream_); e != hipSuccess) {
+    return hip_failure(hip_, e, "hipStreamSynchronize");
+  }
+  return {};
+}
+
+Result<void*> HipContext::allocate(std::uint64_t bytes) {
+  if (Status current = make_current(); !current.ok()) return std::move(current).take_error();
+  void* ptr = nullptr;
+  if (const hipError_t e = hip_.malloc(&ptr, static_cast<std::size_t>(bytes)); e != hipSuccess) {
+    return hip_failure(hip_, e, "hipMalloc");
+  }
+  if (ptr == nullptr) {
+    Error e = make_error(Errc::OutOfMemory, "hipMalloc returned a null pointer");
+    e.vendor_api = "hipMalloc";
+    return e;
+  }
+  return ptr;
+}
+
+Status HipContext::release(void* device_ptr) {
+  if (Status current = make_current(); !current.ok()) return current;
+  if (const hipError_t e = hip_.free(device_ptr); e != hipSuccess) return hip_failure(hip_, e, "hipFree");
+  return {};
+}
+
+Status HipContext::upload(void* device_dst, const void* host_src, std::uint64_t bytes) {
+  if (Status current = make_current(); !current.ok()) return current;
+  if (const hipError_t e = hip_.memcpy_async(device_dst, host_src, static_cast<std::size_t>(bytes), hipMemcpyHostToDevice, stream_);
+      e != hipSuccess) {
+    return hip_failure(hip_, e, "hipMemcpyAsync");
+  }
+  // The ABI keeps no host pointer after the call returns: finish the copy before returning.
+  if (const hipError_t e = hip_.stream_synchronize(stream_); e != hipSuccess) {
+    return hip_failure(hip_, e, "hipStreamSynchronize");
+  }
+  return {};
+}
+
+Status HipContext::download(void* host_dst, const void* device_src, std::uint64_t bytes) {
+  if (Status current = make_current(); !current.ok()) return current;
+  if (const hipError_t e = hip_.memcpy_async(host_dst, device_src, static_cast<std::size_t>(bytes), hipMemcpyDeviceToHost, stream_);
+      e != hipSuccess) {
+    return hip_failure(hip_, e, "hipMemcpyAsync");
+  }
+  // Blocks until all earlier work on the context, the copy included, has finished.
+  if (const hipError_t e = hip_.stream_synchronize(stream_); e != hipSuccess) {
+    return hip_failure(hip_, e, "hipStreamSynchronize");
+  }
+  return {};
+}
+
+}  // namespace zethus::hip
