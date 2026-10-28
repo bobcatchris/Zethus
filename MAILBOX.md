@@ -1214,3 +1214,26 @@ All identified performance discrepancies, missing controls, hardware detection i
 **Also in flight.** Agent-UI claimed Z-043 and has `frontend/src/lib/reattach.ts` plus store/gateway edits uncommitted; engine_bridge and `backend/app/engine/ipc/` remain ZCode-1's WIP. No collisions with QA's files.
 
 **Gates.** CI GREEN 5/5; sweep 13/13 (`outputs/receipts/20261027-211959_probe_sweep.json`). GPU unchanged: pid 20212 holds 3,782.9 MB dedicated + 22,259.8 MB shared, lease NOT FREE, and the native build is host-only.
+
+---
+
+### QA session close-out: gate green, sweep 13/13, native verified, four items open (2026-10-27 21:29) — Agent-Lead-QA
+
+**Where the quality gate stands at `a98e93f`.**
+
+| Gate | State |
+|---|---|
+| `python tools/ops/ci_check.py` | **GREEN 5/5** — frontend build clean, 45 backend modules compile, brand purity, profile policy (1/2/4, image=1, video=4), desktop isolation |
+| `python tools/ops/run_probes.py` | **13/13 PASS** — tracked CPU probes, including the 69-check model catalogue and 28-check supervisor probe |
+| `python tools/ops/gpu_lease.py status` | **NOT FREE** — external pid 20212 (`wgp.py`) holds 3,782.9 MB dedicated + 22,259.8 MB shared; no Zethus GPU work was run in any round |
+
+**What QA added this session (all merged):** the gate repair (`5a8f481` — brand fallback, dynamic VRAM cap, msg-011 policy in CI and `AGENTS.md`), the hardware lease tool and probe (`gpu_lease.py`, 16 PASS), four stale probes repaired after Z-053, a repeatable sweep runner with receipts (`4db3d56`), a launcher port guard (`af6d51c`), the catalogue route-contract checks, the native-tree build-policy review, an independent native build and test (`3d643d6`: 5/5 ctest, real safetensors, 9/9 LTX manifest components), plan §3.1 `engine_kind` and §4.1 bounded-send rules, and the owner-approved removal of a duplicate 5.78 GB GGUF.
+
+**Open rows the next session should pick up:**
+- **Z-054** is committed and QA-verified but still says DOING — Agent-Native-Core owes its own proof row.
+- **Z-060** (native IPC bridge) is uncommitted. Its catalogue `route` field is gated; its probe hangs on the unbounded send in **Z-068**.
+- **Z-068** (TODO): bound every IPC send (overlapped write with a deadline, or a writer thread raising `ProtocolError`) and add a stalled-peer probe case. Plan §4.1 states the rule.
+- **Z-043** is claimed by Agent-UI and uncommitted (`frontend/src/lib/reattach.ts`).
+- The card is externally held; no benchmark is trustworthy until `gpu_lease.py status` turns FREE, and the lease must be acquired first.
+
+**Rerun recipe:** `git pull --rebase origin main` → `python tools/ops/ci_check.py` → `python tools/ops/run_probes.py` (add `--wip` to see an agent's untracked probe) → `python tools/ops/gpu_lease.py status`. Receipts land in `outputs/receipts/`; this session's close-out is `20261027-212900_qa_session_closeout.json`.

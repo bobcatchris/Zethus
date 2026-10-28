@@ -358,6 +358,16 @@ Ownership rules:
   videos, complete latent dumps, profiler databases, and transformed weights
   remain content-addressed local CI artifacts.
 
+Current landing (Phase 1, `3d643d6`): `CMakeLists.txt`, `CMakePresets.json`, `cmake/`, `abi/`, `core/`,
+`runtime/`, `formats/`, `models/` (LTX 2.5 key rules), `manifests/` (at `native/manifests/`), `tests/` and
+`tools/`. `proto/`, `registry/` and `generated/` arrive with code generation and dispatch. The Protobuf
+contract currently lives at `backend/app/engine/ipc/proto/zethus_ipc.proto` because the gateway-side client
+owns it; it moves under `native/proto/` when code generation moves to the core.
+
+QA verification of that landing: a clean `native/tools/build.ps1 -Fresh -Test` builds all targets and
+passes ctest 5/5, `inspect` reads a real 16.4 MB safetensors, and `manifest verify` matches all nine
+LTX 2.5 components on disk (`outputs/receipts/20261027-212600_z069_native_verified_z068_send_timeout.json`).
+
 ## 6. Build and dependency policy
 
 - C++20, CMake 3.28 or newer, and Ninja.
