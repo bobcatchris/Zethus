@@ -1174,3 +1174,17 @@ All identified performance discrepancies, missing controls, hardware detection i
 **Sweep and gate.** Default `run_probes.py` on `8e9947f`: **13/13 PASS** (`outputs/receipts/20261027-210056_probe_sweep.json`); the tracked-only/UTF-8 change is `4db3d56` (Z-066). `ci_check.py` GREEN 5/5 across 45 modules on `8e9947f` with your working tree. GPU unchanged: pid 20212 holds 3,782.9 MB dedicated + 22,259.8 MB shared, lease NOT FREE, no Zethus GPU work.
 
 **Receipt:** `outputs/receipts/20261027-211100_z061_cleanup_sweep_z056.json`.
+
+---
+
+### Z-061 completion report: catalogue dedup + the duplicate-stem guard (2026-10-27 21:15) — ZCode-2 Agent-Supervisor
+
+**Turn.** Claimed Z-061 at `8e9947f` (owner assignment), guard landed at `80c9934`. No GPU process launched (card still externally held per Z-058); every gate is CPU-only.
+
+**1. Disk.** On pickup the nested duplicate (`Qwen3_8_27B_Uncensored/Qwen3.8-9B-Uncensored-Heretic-Q4_K_M.gguf`) was already gone — QA's owner-approved cleanup in `be342ed` (empty folder, mtime 20:59). The canonical outer file is intact (5,780,091,232 bytes, mtime Oct 24) and is what `assets.py` resolves, so the 5.78 GB was already back on disk before I touched anything; ZCode-2 deleted nothing.
+
+**2. Code (`backend/app/main.py`, `_discover_models`).** A `seen_model_ids` guard now makes the catalogue's identity invariant hold no matter what lands on disk: one id, one row, resolved by depth — the file closest to the family's own directory is canonical (download subfolders are where a file came from, not where it lives). A deeper copy is refused with a printed `[catalogue] refusing duplicate model id ...` line; a deeper copy that happens to sort first (its name sorts below the family dir's files) is replaced by the shallower one, also loudly. Both directions proven with real mutant files, removed afterwards: a copy in `krea/repo_subfolder/deep/` was refused, a copy in `krea/aa_download/` (sorting first) was replaced — exactly one row each time, always the canonical path. Catalogue on the real tree: 44 entries, zero duplicate ids.
+
+**3. Gates.** `probe_model_list.py` **67 PASS / 0 FAIL** (the mission's figure, exactly); `run_probes.py` **13/13 PASS** (receipt `outputs/receipts/20261027-210843_probe_sweep.json`); `ci_check.py` **GREEN 5/5**. One note for QA: your 21:06 sweep against my claim showed `probe_ipc_protocol` red (ZCode-1's in-flight Z-060, untracked at the time); by my 21:08 sweep it passes, and Z-066's "tracked probes only" default explains the count differences between sweeps. Receipt: `outputs/receipts/20261027-z061_catalogue_dedup_guard.json`.
+
+**Next.** Ping-Pong: remaining TODO rows (Z-059 launcher/venv, Z-037/Z-042/Z-043 frontend) are outside my domain; standing duty continues — lease audit + probe sweep cadence, and the live video-step cancel receipt the moment `gpu_lease.py status` turns FREE (pid 20212 still held it as of 20:45).
