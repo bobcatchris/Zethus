@@ -68,6 +68,18 @@ if ($live.Count -gt 0) {
     Write-Host "[rule 1] stopped $($live.Count) Zethus python process(es)"
 }
 
+# A GPU-free stub or another server can already own the port; uvicorn would then fail to bind with a stack
+# trace and the gateway would look "started" while the studio talks to the wrong process.
+$occupied = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($occupied) {
+    $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$($occupied.OwningProcess)" -ErrorAction SilentlyContinue
+    $isZethus = $owner -and $owner.CommandLine -match 'uvicorn app\.main|multiprocessing\.spawn|app\.engine'
+    if (-not $isZethus) {
+        $what = if ($owner) { "pid $($owner.ProcessId) ($($owner.Name)): $($owner.CommandLine)" } else { "pid $($occupied.OwningProcess)" }
+        throw "port $Port is already held by $what; stop it before starting the gateway (a GPU-free stub belongs on 31103/31110)"
+    }
+}
+
 # scratch + caches on S: only
 $T = Join-Path $root "Temp"
 foreach ($d in "triton-cache", "inductor-cache", "miopen-db", "miopen-cache") { New-Item -ItemType Directory -Force -Path (Join-Path $T $d) | Out-Null }
