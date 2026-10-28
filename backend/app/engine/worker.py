@@ -403,6 +403,18 @@ class EngineWorker:
             return None
         return round((time.perf_counter() - set_at) * 1000, 1)
 
+    def _cancel_pre_started(self, job_id: str):
+        """Unwind a job whose cancel arrived before pickup, without touching CUDA or loading a model:
+        no ``job_started``, no pipeline, the lock released again at once."""
+        t_start = time.perf_counter()
+        try:
+            self.emit({"event": "job_cancelled", "job_id": job_id,
+                       "cancel_latency_ms": self._cancel_latency_ms(job_id),
+                       "pre_started": True,
+                       "wall_s": round(time.perf_counter() - t_start, 3)})
+        finally:
+            self._teardown_job(job_id)
+
     # ---- pipelines ---------------------------------------------------------
     def _alloc_scratch(self, bytes_budget: int):
         """The step-0 scratchpad: real VRAM allocation sized by the budget, freed by cancel."""
@@ -673,6 +685,9 @@ class EngineWorker:
             self._pre_cancelled.discard(job_id)
             self._cancel_set_at[job_id] = time.perf_counter()
             flag.set()
+        if flag.is_set():
+            self._cancel_pre_started(job_id)        # cancelled between dispatch and pickup
+            return
         t_start = time.perf_counter()
         self._install_cancel_poll(job_id)
         self._monitor_stop.clear()

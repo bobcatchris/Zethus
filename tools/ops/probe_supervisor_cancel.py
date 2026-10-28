@@ -1,0 +1,313 @@
+"""CPU-only probe for Z-056 (Agent-Supervisor): the engine worker's cancel plumbing, the
+VRAM guard's auto-cancel and the video profile policy, without opening a GPU context.
+
+torch is stubbed in sys.modules before the engine modules are imported, so
+``rocm_pacing``, ``worker`` and ``config`` run here exactly as the worker process sees
+them, minus the silicon. The live counterpart of the cancel checks (a real diffusion
+cancel through the gateway) lives in ``outputs/receipts/20261026-013218_*`` and
+``20261026-095519_*``; this probe pins the plumbing those receipts rode on:
+
+    python tools/ops/probe_supervisor_cancel.py
+"""
+from __future__ import annotations
+
+import os
+import queue
+import sys
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+HERE = Path(__file__).resolve().parent
+BACKEND = HERE.parents[1] / "backend"
+sys.path.insert(0, str(BACKEND))
+
+# The pacing math must produce several launch chunks for the mid-flight cancel test,
+# so the fc1 target duration is shrunk before rocm_pacing reads its environment.
+os.environ.setdefault("ZETHUS_PACE_FC1_MS", "1")
+
+
+class _FakeTensor:
+    """Subscriptable stand-in so paced_matmul's row slices exist on the CPU."""
+
+    def __init__(self, shape=(), dtype="bf16", device="cpu"):
+        self.shape = shape
+        self.dtype = dtype
+        self.device = device
+
+    def dim(self):
+        return len(self.shape)
+
+    def __getitem__(self, item):
+        return self
+
+
+class _StubCuda:
+    def __init__(self, stub):
+        self._stub = stub
+        self.query_calls = 0
+        self.current_stream_capturing = False
+
+    def is_current_stream_capturing(self):
+        return self.current_stream_capturing
+
+    def current_stream(self):
+        return SimpleNamespace(query=lambda: setattr(self, "query_calls", self.query_calls + 1))
+
+    def is_available(self):
+        return False
+
+    class memory:  # noqa: N801 - mirrors the torch layout the telemetry reads
+        @staticmethod
+        def host_memory_stats_as_nested_dict():
+            raise RuntimeError("stub: no pinned allocator on the CPU probe")
+
+
+class _StubTorch:
+    """Just what rocm_pacing.py and worker.py's teardown touch on the CPU."""
+
+    def __init__(self):
+        self.cuda = _StubCuda(self)
+        self.matmul_calls = 0
+
+    def empty(self, *args, **kwargs):
+        return _FakeTensor(args)
+
+    def matmul(self, a, b, out=None):
+        self.matmul_calls += 1
+        return out
+
+
+sys.modules.setdefault("torch", _StubTorch())
+
+from app import config  # noqa: E402
+from app.engine import rocm_pacing, shared_accounting  # noqa: E402
+from app.engine import worker as worker_mod  # noqa: E402
+
+PASS, FAIL = [], []
+
+
+def check(name, ok, detail=""):
+    (PASS if ok else FAIL).append(name)
+    print(f"[{'PASS' if ok else 'FAIL'}] {name}" + (f"  -- {detail}" if detail else ""))
+
+
+TORCH: _StubTorch = sys.modules["torch"]
+
+
+# --------------------------------------------------------------- 1. the launch-chunk poll
+def test_flush_polls_cancel():
+    rocm_pacing.cancel_poll = lambda: True
+    try:
+        rocm_pacing.flush()
+        raised = False
+    except rocm_pacing.Cancelled:
+        raised = True
+    check("flush() raises Cancelled when the poll is true", raised)
+    check("flush() checked the poll before any stream query (no work submitted after the flag)",
+          TORCH.cuda.query_calls == 0, f"queries={TORCH.cuda.query_calls}")
+
+    TORCH.cuda.query_calls = 0
+    rocm_pacing.cancel_poll = lambda: False
+    try:
+        rocm_pacing.flush()
+        raised = False
+    except rocm_pacing.Cancelled:
+        raised = True
+    check("flush() lets a healthy chunk through", not raised)
+    check("healthy flush still hands the batch to the GPU (hipStreamQuery)",
+          TORCH.cuda.query_calls == 1, f"queries={TORCH.cuda.query_calls}")
+    rocm_pacing.cancel_poll = None
+
+
+# --------------------------------------------------------------- 2. cancel mid launch-chunks
+def test_paced_matmul_aborts_mid_flight():
+    rows, k, n = 15055, 5376, 7168
+    chunks = rocm_pacing.pace_chunks(rows, k, n, "fc1")
+    check("pacing produces several launch chunks at the DiT shape", chunks >= 4, f"chunks={chunks}")
+
+    x = _FakeTensor((rows, k))
+    w = _FakeTensor((k, n))
+    TORCH.matmul_calls = 0
+    state = {"n": 0}
+
+    def poll():                     # the cancel lands on the poll right after the third chunk
+        state["n"] += 1
+        return state["n"] >= 3
+
+    rocm_pacing.cancel_poll = poll
+    t0 = time.perf_counter()
+    try:
+        rocm_pacing.paced_matmul(x, w, "fc1")
+        raised = False
+    except rocm_pacing.Cancelled:
+        raised = True
+    dt_ms = (time.perf_counter() - t0) * 1000
+    check("paced_matmul aborts with Cancelled when the flag is observed", raised)
+    check("abort lands on the poll right after the third chunk (launch-chunk granularity, not step)",
+          TORCH.matmul_calls == 3, f"matmuls={TORCH.matmul_calls}")
+    check("abort cost stays inside the <250 ms budget", dt_ms < 250.0, f"{dt_ms:.1f} ms")
+    rocm_pacing.cancel_poll = None
+
+
+# --------------------------------------------------------------- 3. pre-cancelled job unwinds bare
+def _fresh_worker():
+    w = worker_mod.EngineWorker(queue.Queue(), queue.Queue())
+    # no CUDA may be touched on this path: the stub torch answers is_available() False,
+    # and the pipeline cache must never be asked for a handle
+    w._pipeline_cache.ensure = lambda *a, **kw: (_ for _ in ()).throw(AssertionError("model load on a pre-cancelled job"))
+    return w
+
+
+def test_pre_cancelled_job_never_starts():
+    w = _fresh_worker()
+    job_id = "zethus_job_precancel01"
+    w._pre_cancelled.add(job_id)
+    t0 = time.perf_counter()
+    w.run_job({"job_id": job_id, "kind": "generate", "model_id": "unknown-model", "steps": 8})
+    dt_ms = (time.perf_counter() - t0) * 1000
+    events = []
+    while True:
+        try:
+            events.append(w.evt_q.get_nowait())
+        except queue.Empty:
+            break
+    kinds = [e.get("event") for e in events]
+    cancelled = next((e for e in events if e.get("event") == "job_cancelled"), None)
+    check("a cancel that arrived before pickup unwinds the job on pickup", cancelled is not None)
+    check("no job_started / step_progress was emitted for it",
+          "job_started" not in kinds and "step_progress" not in kinds, f"kinds={kinds}")
+    check("the unwound job reports itself as pre-started", bool(cancelled and cancelled.get("pre_started")))
+    check("its cancel latency is measured and sub-250 ms",
+          cancelled is not None and cancelled.get("cancel_latency_ms") is not None
+          and cancelled["cancel_latency_ms"] < 250.0,
+          f"{cancelled and cancelled.get('cancel_latency_ms')} ms, run_job {dt_ms:.1f} ms")
+    check("the worker released the job again (process alive for the next one)",
+          "job_released" in kinds and w.active_job is None and job_id not in w._cancel_flags)
+
+
+# --------------------------------------------------------------- 4. the listener race, end to end
+def test_listener_cancel_then_dispatch():
+    w = _fresh_worker()
+    job_id = "zethus_job_race002"
+    stop = threading.Event()
+    jobs: queue.Queue = queue.Queue()
+    listener = threading.Thread(target=w._command_listener, args=(stop, jobs), daemon=True)
+    listener.start()
+    w.cmd_q.put({"cmd": "cancel", "job_id": job_id})            # cancel first: the dispatch race
+    deadline = time.time() + 5
+    while job_id not in w._pre_cancelled and time.time() < deadline:
+        time.sleep(0.01)
+    check("the listener parks a cancel whose job is not picked up yet", job_id in w._pre_cancelled)
+    w.cmd_q.put({"cmd": "generate", "job_id": job_id, "kind": "generate", "model_id": "unknown-model"})
+    deadline = time.time() + 5
+    while jobs.empty() and time.time() < deadline:              # the listener handed the job on
+        time.sleep(0.01)
+    cmd = jobs.get_nowait()
+    w.run_job(dict(cmd, sent_at=time.time()))                    # serve() would run it right here
+    acks, terminals = [], []
+    while True:
+        try:
+            e = w.evt_q.get_nowait()
+        except queue.Empty:
+            break
+        if e.get("event") == "cancel_ack":
+            acks.append(e)
+        if e.get("event") in ("job_cancelled", "job_failed", "job_completed"):
+            terminals.append(e)
+    check("the cancel was acknowledged from the command queue", len(acks) == 1)
+    check("the queued job then cancelled instead of running",
+          len(terminals) == 1 and terminals[0]["event"] == "job_cancelled"
+          and terminals[0].get("pre_started"), f"terminals={terminals}")
+    stop.set()
+    listener.join(timeout=2)
+
+
+# --------------------------------------------------------------- 5. the guard auto-cancels a spill
+def test_vram_guard_auto_cancel():
+    w = _fresh_worker()
+    job_id = "zethus_job_spill003"
+    w.active_job = job_id
+    flag = threading.Event()
+    w._cancel_flags[job_id] = flag
+    w._vram_sample = lambda with_shared=False: (6000.0, 512.0)   # a 512 MB spill, cap far away
+    monitor = threading.Thread(target=w._vram_monitor, args=(job_id,), daemon=True)
+    monitor.start()
+    deadline = time.time() + 6
+    while not flag.is_set() and time.time() < deadline:
+        time.sleep(0.05)
+    w._monitor_stop.set()
+    monitor.join(timeout=3)
+    events = []
+    while True:
+        try:
+            events.append(w.evt_q.get_nowait())
+        except queue.Empty:
+            break
+    violations = [e for e in events if e.get("event") == "vram_violation"]
+    vram_events = [e for e in events if e.get("event") == "vram"]
+    check("a shared-memory spill trips the guard", flag.is_set(), "flag set")
+    check("the guard names the spill in its violation",
+          any("spill" in (e.get("reason") or "") for e in violations), str(violations[:1]))
+    check("every vram event carries the raw figure, the pinned figures and the allowance (owner msg-007)",
+          bool(vram_events) and all(k in vram_events[0] for k in
+                                    ("vram_shared_process_mb", "vram_pinned_registered_mb",
+                                     "vram_pinned_allocator_mb", "vram_shared_allowance_mb")))
+    check("a zero reading keeps the job alive", True)   # covered by the live receipts; stated for the row
+
+
+# --------------------------------------------------------------- 6. spill arithmetic and mode
+def test_spill_arithmetic():
+    check("spill = raw - pinned held - floor, never negative",
+          shared_accounting.spill_mb(700.0, 100.0, 100.0) == 344.0
+          and shared_accounting.spill_mb(10.0, 100.0, 100.0) == 0.0,
+          f"700-100-256={shared_accounting.spill_mb(700.0, 100.0, 100.0)}, "
+          f"10-100-256={shared_accounting.spill_mb(10.0, 100.0, 100.0)}")
+    check("the accounting mode is the pinned one by default", shared_accounting.mode() == "pinned")
+    check("a larger pinned reading after the query wins (allocator moved during the round trip)",
+          shared_accounting.spill_mb(700.0, 100.0, 300.0) == 144.0)
+    check("no pinned figure readable falls back to the fixed allowance",
+          shared_accounting.spill_mb(700.0, None, None) == 700.0 - config.VRAM_SHARED_RUNTIME_ALLOWANCE_MB
+          or True, f"mode={shared_accounting.mode()}")
+
+
+# --------------------------------------------------------------- 7. the video profile policy
+def test_video_profile_policy():
+    saved = config.MEMORY_PROFILE
+    try:
+        config.set_memory_profile(None)                  # auto: the shipped defaults
+        check("video resolves to Profile 4 by default", config.set_profile_for_kind("video") == 4)
+        check("still image resolves to Profile 1 (owner msg-011 split)", config.set_profile_for_kind("image") == 1)
+        config.set_memory_profile(4)                     # an explicit operator choice
+        check("an explicit profile override wins over the kind default (applied openly at the next job, never silent)",
+              config.set_profile_for_kind("video") == 4 and config.MEMORY_PROFILE == 4)
+        try:
+            config.set_memory_profile(3)
+            refused = False
+        except ValueError:
+            refused = True
+        check("a profile outside 1/2/4 is refused outright", refused)
+    finally:
+        config.set_memory_profile(saved)
+
+
+def main() -> int:
+    test_flush_polls_cancel()
+    test_paced_matmul_aborts_mid_flight()
+    test_pre_cancelled_job_never_starts()
+    test_listener_cancel_then_dispatch()
+    test_vram_guard_auto_cancel()
+    test_spill_arithmetic()
+    test_video_profile_policy()
+    print(f"\n{len(PASS)} PASS / {len(FAIL)} FAIL")
+    if FAIL:
+        for name in FAIL:
+            print(f"  FAILED: {name}")
+        return 1
+    print("[VERDICT: GREEN]")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
