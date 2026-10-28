@@ -1,0 +1,153 @@
+// The job engine behind the control channel: one job at a time, on its own thread, with the events a
+// worker emits and a cancel that is seen between the steps and during the pause after one.
+//
+// WHAT A JOB DOES TODAY. The core does not run a diffusion model yet: the denoiser, the text encoder and the
+// VAE are not ported. A GENERATE is therefore a protocol conformance workload, and every receipt says so.
+// Each step runs one real GEMM through the backend plugin (the C ABI the model kernels will use) on
+// inputs derived from the seed and checks the product against a host reference, so a step is measured work
+// with a verifiable result, not a sleep. The job reports honest numbers (step time, TFLOP/s of that GEMM, the
+// bytes it holds on the backend), produces no media, and names its component routes as what they are.
+// `family` is the manifest family the model id resolved to; nothing about that family's weights is read.
+//
+// The qualification this earns is `build_verified` and nothing more (plan section 3): no model route is
+// enabled by any of this, and backend/app/engine/ipc/native_routes.json is not touched.
+//
+// Events are handed to an EventSink tagged with the control session that issued the command; the sink decides
+// which events channel carries them. The engine never blocks on a consumer.
+#pragma once
+
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+#include "zethus/core/backend_host.hpp"
+#include "zethus/core/ipc/messages.hpp"
+#include "zethus/models/manifest.hpp"
+#include "zethus/runtime/result.hpp"
+
+namespace zethus::ipc {
+
+class EventSink {
+ public:
+  virtual ~EventSink() = default;
+  // `owner` is the id of the control session whose command the event answers.
+  virtual void publish(std::uint64_t owner, Event event) = 0;
+};
+
+// ----------------------------------------------------------------------------------------- event helpers
+
+// Nanoseconds since the Unix epoch.
+std::uint64_t unix_time_ns();
+
+// 32 lowercase hex digits from the operating system's entropy source.
+std::string new_job_id();
+
+// A JSON number for a double: the shortest text that reads back as the same value; null for NaN and infinity.
+std::string json_number(double value);
+
+// The lifecycle events (job_started, job_completed, ...): `rest_json` is the compact JSON object holding the
+// event's fields other than name, job id and time, exactly as the Python worker's dict would.
+Event make_outcome_event(std::string_view name, std::string job_id, std::string rest_json, std::string error = {},
+                         double cancel_latency_ms = 0.0, double flag_set_ms = 0.0, double wall_s = 0.0);
+
+// Every other event (pong, ...).
+Event make_generic_event(std::string_view name, std::string job_id, std::string json);
+
+// ------------------------------------------------------------------------------------------------ engine
+
+struct EngineConfig {
+  // The directory holding zethus_backend_<name> plugin files.
+  std::filesystem::path plugin_dir;
+  // The backend the workload's GEMMs run on. A backend that executes on an accelerator is refused unless the
+  // GPU lease is held (ZETHUS_GPU_LEASE_HELD=1, set by tools/ops/gpu_lease.py's wrappers): Operating Law 1.
+  std::string backend{"mock"};
+  // The GEMM implementation the workload asks the backend for, by the name the backend lists for it. Empty: the
+  // first one that supports the workload's types.
+  std::string gemm_implementation;
+  // The model families this core carries. Each is advertised as model.<family>=build_verified.
+  std::vector<models::Manifest> manifests;
+  // A pause after every step. It is real time, interruptible by a cancel, and exists so a cancel can be seen
+  // against a job that would otherwise finish in a few milliseconds.
+  std::chrono::milliseconds step_delay{0};
+  std::uint32_t default_steps{8};  // when the request names none
+  std::uint32_t max_steps{2048};
+  std::uint32_t max_frames{4096};
+  std::uint32_t max_dimension{16384};  // width and height
+  std::size_t max_text_bytes{64 * 1024};  // prompt and negative prompt, each
+};
+
+// What a SETTINGS command asked for. 0 / empty: not given.
+struct SettingsRequest {
+  std::uint32_t memory_profile{0};
+  std::string attention;
+};
+
+class JobEngine {
+ public:
+  JobEngine(EngineConfig config, EventSink& sink);
+  ~JobEngine();
+  JobEngine(const JobEngine&) = delete;
+  JobEngine& operator=(const JobEngine&) = delete;
+
+  // Loads the backend plugin and checks it can run the workload. Nothing is created on a device: the first
+  // context is made when a job starts. Must succeed before any job is submitted.
+  Status prepare();
+
+  // What the engine says about itself in HELLO_OK: the backend, the commands it implements, one
+  // model.<family> per manifest.
+  Capabilities capabilities() const;
+
+  // True for an id the engine will run a job for, with the family it resolves to ("" when it is not one).
+  std::string resolve_family(std::string_view model_id) const;
+
+  // Starts the job on its own thread and returns at once. A request that cannot run (busy, unknown model, a
+  // value out of range) is answered with job_rejected then job_released on the same events path, never silently.
+  void submit(std::uint64_t owner, std::string job_id, GenerateSpec spec);
+
+  // Raises the cancel flag of the running job `job_id` (any job when `job_id` is empty) and publishes
+  // cancel_ack for `requester`. The job answers with job_cancelled and job_released from its own thread.
+  void cancel(std::uint64_t requester, const std::string& job_id, const std::string& reason);
+
+  // Remembers settings for the next job. Fails, with the reason, for a value this core does not run:
+  // the one memory profile is 4, and no attention backend is selectable.
+  Result<SettingsRequest> queue_settings(const SettingsRequest& request);
+
+  // The control session `owner` ended: cancel its job, if it has one.
+  void owner_gone(std::uint64_t owner);
+
+  void cancel_all(const std::string& reason);
+  bool busy() const;
+  std::string active_job() const;
+  // Waits until no job is running. False when the wait ran out.
+  bool wait_idle(std::chrono::milliseconds timeout);
+
+ private:
+  struct Job;
+  void publish(std::uint64_t owner, Event event);
+  void reject(std::uint64_t owner, const std::string& job_id, const std::string& reason);
+  void run(const std::shared_ptr<Job>& job);
+  std::string validate(const GenerateSpec& spec) const;
+  void request_cancel(const std::shared_ptr<Job>& job, const std::string& reason);
+
+  EngineConfig config_;
+  EventSink& sink_;
+  std::optional<host::Plugin> plugin_;
+  host::BackendDescription description_;
+  zethus_gemm_desc workload_desc_{};
+
+  mutable std::mutex mutex_;
+  std::condition_variable idle_cv_;
+  std::shared_ptr<Job> active_;
+  std::thread worker_;
+  SettingsRequest pending_;
+};
+
+}  // namespace zethus::ipc

@@ -1,0 +1,679 @@
+#include "zethus/core/ipc/engine.hpp"
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <cmath>
+#include <cstdlib>
+#include <random>
+#include <span>
+#include <system_error>
+
+#include "zethus/formats/json.hpp"
+#include "zethus/runtime/strutil.hpp"
+
+namespace zethus::ipc {
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+double seconds_of(Clock::duration d) { return std::chrono::duration<double>(d).count(); }
+double rounded(double value, double scale) { return std::round(value * scale) / scale; }
+
+// ------------------------------------------------------------------------------------ model resolution
+
+struct Resolved {
+  std::string family;
+  std::string component;  // the manifest component the id named, when it named one
+  bool reserved{false};   // one of the ids that name the conformance workload itself
+};
+
+constexpr std::string_view kReservedIds[] = {"mock", "conformance"};
+
+// The last element of a manifest path ("a/b/c.safetensors" -> "c.safetensors").
+std::string_view file_name(std::string_view path) {
+  const std::size_t slash = path.find_last_of('/');
+  return slash == std::string_view::npos ? path : path.substr(slash + 1);
+}
+
+// The same without the checkpoint suffix ("c").
+std::string_view file_stem(std::string_view path) {
+  std::string_view name = file_name(path);
+  constexpr std::string_view kSuffix = ".safetensors";
+  if (ends_with(name, kSuffix)) name.remove_suffix(kSuffix.size());
+  return name;
+}
+
+// A model id names a family, or one of the family's components by its manifest path, its file name, or its file
+// name without the suffix (what a model picker shows).
+std::optional<Resolved> resolve(const EngineConfig& config, std::string_view id) {
+  if (id.empty()) return std::nullopt;
+  for (const models::Manifest& manifest : config.manifests) {
+    if (manifest.family == id) return Resolved{manifest.family, {}, false};
+    for (const models::ManifestComponent& component : manifest.components) {
+      if (component.path == id || file_name(component.path) == id || file_stem(component.path) == id) {
+        return Resolved{manifest.family, component.id, false};
+      }
+    }
+  }
+  for (std::string_view reserved : kReservedIds) {
+    if (reserved == id) return Resolved{"conformance", {}, true};
+  }
+  return std::nullopt;
+}
+
+// ------------------------------------------------------------------------------------------ workload
+
+// One GEMM per step: C[64x64] = A[64x64] * B[64x64] in F32, row-major, on inputs derived from the seed. The
+// inputs are multiples of 1/4 in [-1, 1], so every product and every partial sum is exact in a float and a
+// correct plugin returns the host reference bit for bit; the check still allows the F32 tolerance of the
+// conformance suite (relative 4e-6, absolute 1e-6) because a device is not obliged to sum in a fixed order.
+constexpr std::size_t kDim = 64;
+
+struct StepStats {
+  double gemm_s{0.0};
+  double max_abs_error{0.0};
+  bool matches{false};
+  std::string implementation;
+};
+
+std::uint64_t splitmix(std::uint64_t& state) {
+  state += 0x9E3779B97F4A7C15ull;
+  std::uint64_t z = state;
+  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+  z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+  return z ^ (z >> 31);
+}
+
+float dyadic(std::uint64_t& state) {
+  const int steps_of_a_quarter = static_cast<int>(splitmix(state) % 9u) - 4;
+  return static_cast<float>(steps_of_a_quarter) / 4.0f;
+}
+
+class Workload {
+ public:
+  static Result<Workload> open(const host::Plugin& plugin, const zethus_gemm_desc& desc) {
+    Result<host::Context> ctx = plugin.create_context(0);
+    if (!ctx) return std::move(ctx).take_error();
+    const std::uint64_t bytes = static_cast<std::uint64_t>(kDim * kDim * sizeof(float));
+    Result<host::Buffer> a = ctx->allocate(bytes);
+    if (!a) return std::move(a).take_error();
+    Result<host::Buffer> b = ctx->allocate(bytes);
+    if (!b) return std::move(b).take_error();
+    Result<host::Buffer> c = ctx->allocate(bytes);
+    if (!c) return std::move(c).take_error();
+    return Workload(std::move(ctx).value(), std::move(a).value(), std::move(b).value(), std::move(c).value(), desc);
+  }
+
+  std::uint64_t bytes_held() const { return a_.size_bytes() + b_.size_bytes() + c_.size_bytes(); }
+
+  Result<StepStats> run_step(std::uint64_t seed, std::uint32_t step) {
+    std::uint64_t state = seed ^ (static_cast<std::uint64_t>(step) * 0xD6E8FEB86659FD93ull);
+    for (float& v : ha_) v = dyadic(state);
+    for (float& v : hb_) v = dyadic(state);
+    if (Status s = ctx_.upload(a_, 0, std::as_bytes(std::span<const float>(ha_))); !s.ok()) return std::move(s).take_error();
+    if (Status s = ctx_.upload(b_, 0, std::as_bytes(std::span<const float>(hb_))); !s.ok()) return std::move(s).take_error();
+
+    StepStats stats;
+    const auto begun = Clock::now();
+    Result<host::GemmRunReport> report = ctx_.gemm(desc_, host::BufferRef{&a_, 0}, host::BufferRef{&b_, 0}, host::BufferRef{&c_, 0});
+    if (!report) return std::move(report).take_error();
+    if (Status s = ctx_.synchronize(); !s.ok()) return std::move(s).take_error();
+    stats.gemm_s = seconds_of(Clock::now() - begun);
+    stats.implementation = report->implementation;
+
+    if (Status s = ctx_.download(c_, 0, std::as_writable_bytes(std::span<float>(hc_))); !s.ok()) return std::move(s).take_error();
+    stats.matches = true;
+    for (std::size_t i = 0; i < kDim; ++i) {
+      for (std::size_t j = 0; j < kDim; ++j) {
+        double want = 0.0;
+        for (std::size_t k = 0; k < kDim; ++k) want += static_cast<double>(ha_[i * kDim + k]) * static_cast<double>(hb_[k * kDim + j]);
+        const double got = static_cast<double>(hc_[i * kDim + j]);
+        const double error = std::fabs(got - want);
+        if (!(error <= 4e-6 * std::fabs(want) + 1e-6)) stats.matches = false;  // a NaN fails here too
+        if (error > stats.max_abs_error || std::isnan(error)) stats.max_abs_error = error;
+      }
+    }
+    return stats;
+  }
+
+ private:
+  Workload(host::Context ctx, host::Buffer a, host::Buffer b, host::Buffer c, const zethus_gemm_desc& desc)
+      : ctx_(std::move(ctx)), a_(std::move(a)), b_(std::move(b)), c_(std::move(c)), desc_(desc), ha_(kDim * kDim), hb_(kDim * kDim), hc_(kDim * kDim) {}
+
+  host::Context ctx_;
+  host::Buffer a_;
+  host::Buffer b_;
+  host::Buffer c_;
+  zethus_gemm_desc desc_;
+  std::vector<float> ha_;
+  std::vector<float> hb_;
+  std::vector<float> hc_;
+};
+
+// 2*m*n*k floating-point operations in the workload's GEMM.
+constexpr double kGemmFlops = 2.0 * static_cast<double>(kDim) * static_cast<double>(kDim) * static_cast<double>(kDim);
+
+bool gpu_lease_held() {
+  const char* value = std::getenv("ZETHUS_GPU_LEASE_HELD");
+  return value != nullptr && std::string_view(value) == "1";
+}
+
+std::int64_t pick_seed() {
+  std::random_device entropy;
+  return static_cast<std::int64_t>(entropy() & 0x7fffffffu);
+}
+
+}  // namespace
+
+// ------------------------------------------------------------------------------------------- helpers
+
+std::uint64_t unix_time_ns() {
+  return static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+}
+
+std::string new_job_id() {
+  std::random_device entropy;
+  std::array<std::uint8_t, 16> bytes{};
+  for (std::size_t i = 0; i < bytes.size(); i += 4) {
+    const std::uint32_t word = static_cast<std::uint32_t>(entropy());
+    for (std::size_t j = 0; j < 4; ++j) bytes[i + j] = static_cast<std::uint8_t>((word >> (8 * j)) & 0xffu);
+  }
+  return hex_encode(bytes);
+}
+
+std::string json_number(double value) {
+  if (!std::isfinite(value)) return "null";
+  std::array<char, 64> buffer{};
+  const std::to_chars_result written = std::to_chars(buffer.data(), buffer.data() + buffer.size(), value);
+  if (written.ec != std::errc{}) return "null";
+  return std::string(buffer.data(), written.ptr);
+}
+
+Event make_outcome_event(std::string_view name, std::string job_id, std::string rest_json, std::string error,
+                         double cancel_latency_ms, double flag_set_ms, double wall_s) {
+  Event event;
+  event.name = std::string(name);
+  event.job_id = std::move(job_id);
+  event.ts_unix_ns = unix_time_ns();
+  event.mode = "native";
+  JobOutcome outcome;
+  outcome.status = event.name;
+  outcome.result_json = std::move(rest_json);
+  outcome.error = std::move(error);
+  outcome.cancel_latency_ms = cancel_latency_ms;
+  outcome.flag_set_ms = flag_set_ms;
+  outcome.wall_s = wall_s;
+  event.body = std::move(outcome);
+  return event;
+}
+
+Event make_generic_event(std::string_view name, std::string job_id, std::string json) {
+  Event event;
+  event.name = std::string(name);
+  event.job_id = std::move(job_id);
+  event.ts_unix_ns = unix_time_ns();
+  event.mode = "native";
+  event.body = GenericEvent{std::move(json)};
+  return event;
+}
+
+// --------------------------------------------------------------------------------------------- engine
+
+struct JobEngine::Job {
+  std::string id;
+  std::uint64_t owner{0};
+  GenerateSpec spec;
+  Resolved model;
+  Clock::time_point accepted_at;
+
+  std::mutex mutex;
+  std::condition_variable cv;
+  bool cancel_requested{false};
+  Clock::time_point cancel_at;
+  std::string cancel_reason;
+};
+
+JobEngine::JobEngine(EngineConfig config, EventSink& sink) : config_(std::move(config)), sink_(sink) {}
+
+JobEngine::~JobEngine() {
+  cancel_all("the engine is shutting down");
+  (void)wait_idle(std::chrono::seconds(10));
+  std::thread worker;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    worker = std::move(worker_);
+  }
+  if (worker.joinable()) worker.join();
+}
+
+Status JobEngine::prepare() {
+  if (config_.backend.empty()) return make_error(Errc::InvalidArgument, "no backend named");
+  const std::filesystem::path file = host::plugin_path(config_.plugin_dir, config_.backend);
+  Result<host::Plugin> plugin = host::Plugin::load(file);
+  if (!plugin) {
+    Error e = std::move(plugin).take_error();
+    e.message = "backend '" + config_.backend + "': " + e.message;
+    return e;
+  }
+  Result<host::BackendDescription> described = plugin->describe();
+  if (!described) return std::move(described).take_error();
+  if (described->device && !gpu_lease_held()) {
+    return make_error(Errc::Unsupported,
+                      "backend '" + config_.backend +
+                          "' executes on an accelerator, and nothing may start work on the GPU without the lease: "
+                          "acquire it with tools/ops/gpu_lease.py and set ZETHUS_GPU_LEASE_HELD=1");
+  }
+
+  zethus_gemm_desc desc = host::make_gemm_desc();
+  const std::int64_t dim = static_cast<std::int64_t>(kDim);
+  desc.m = dim;
+  desc.n = dim;
+  desc.k = dim;
+  desc.batch = 1;
+  desc.a_type = ZETHUS_DTYPE_F32;
+  desc.b_type = ZETHUS_DTYPE_F32;
+  desc.c_type = ZETHUS_DTYPE_F32;
+  desc.compute_type = ZETHUS_DTYPE_F32;
+  desc.lda = dim;
+  desc.ldb = dim;
+  desc.ldc = dim;
+  desc.alpha = 1.0;
+  desc.beta = 0.0;
+  // config_ outlives workload_desc_, so the name it holds stays valid for as long as the descriptor is used.
+  if (!config_.gemm_implementation.empty()) desc.implementation = config_.gemm_implementation.c_str();
+  if (Status check = plugin->gemm_check(desc); !check.ok()) {
+    Error e = std::move(check).take_error();
+    e.message = "backend '" + config_.backend + "' cannot run the conformance GEMM: " + e.message;
+    return e;
+  }
+  description_ = std::move(described).value();
+  workload_desc_ = desc;
+  plugin_ = std::move(plugin).value();
+  return {};
+}
+
+Capabilities JobEngine::capabilities() const {
+  Capabilities caps;
+  const auto add = [&caps](std::string key, std::string value) { caps.push_back(Capability{std::move(key), std::move(value)}); };
+  add("backend", config_.backend);
+  add("backend.device", description_.device ? "true" : "false");
+  add("backend.version", description_.version);
+  add("workload", "protocol_conformance");
+  add("produces_media", "false");
+  add("commands", "generate,cancel,settings,ping,shutdown");
+  add("unsupported_commands", "upscale,enhance_prompt,benchmark");
+  add("conformance_model_ids", "mock,conformance");
+  for (const models::Manifest& manifest : config_.manifests) add("model." + manifest.family, "build_verified");
+  return caps;
+}
+
+std::string JobEngine::resolve_family(std::string_view model_id) const {
+  const std::optional<Resolved> found = resolve(config_, model_id);
+  return found ? found->family : std::string{};
+}
+
+std::string JobEngine::validate(const GenerateSpec& spec) const {
+  if (spec.model_id.empty()) return "model_id is required";
+  if (!resolve(config_, spec.model_id)) {
+    std::string carried;
+    for (const models::Manifest& manifest : config_.manifests) carried += (carried.empty() ? "" : ", ") + manifest.family;
+    return "unknown model '" + spec.model_id + "': this core carries " + (carried.empty() ? "no model family" : carried) +
+           " (the conformance workload also runs for the ids 'mock' and 'conformance')";
+  }
+  if (spec.steps > config_.max_steps) return strf("steps %u is above the limit of %u", spec.steps, config_.max_steps);
+  if (spec.frames > config_.max_frames) return strf("frames %u is above the limit of %u", spec.frames, config_.max_frames);
+  if (spec.width > config_.max_dimension || spec.height > config_.max_dimension) {
+    return strf("%ux%u is above the limit of %u for a side", spec.width, spec.height, config_.max_dimension);
+  }
+  if (spec.prompt.size() > config_.max_text_bytes || spec.negative_prompt.size() > config_.max_text_bytes) {
+    return strf("a prompt is longer than %zu bytes", config_.max_text_bytes);
+  }
+  if (!std::isfinite(spec.cfg) || spec.cfg < 0.0 || spec.cfg > 100.0) return "cfg must be a number from 0 to 100";
+  if (!std::isfinite(spec.denoising_strength) || spec.denoising_strength < 0.0 || spec.denoising_strength > 1.0) {
+    return "denoising_strength must be a number from 0 to 1";
+  }
+  return {};
+}
+
+void JobEngine::publish(std::uint64_t owner, Event event) { sink_.publish(owner, std::move(event)); }
+
+void JobEngine::reject(std::uint64_t owner, const std::string& job_id, const std::string& reason) {
+  json::Writer rest(false);
+  rest.begin_object().key("reason").value(reason).end_object();
+  Event rejected = make_outcome_event("job_rejected", job_id, rest.str(), reason);
+  rejected.reason = reason;
+  publish(owner, std::move(rejected));
+  // The gateway's client ends a job on job_released, so a refusal is closed the same way. No lock was taken
+  // for this job, hence lock_released is false.
+  publish(owner, make_outcome_event("job_released", job_id, R"({"lock_released":false,"rejected":true})"));
+}
+
+void JobEngine::request_cancel(const std::shared_ptr<Job>& job, const std::string& reason) {
+  {
+    std::lock_guard<std::mutex> lock(job->mutex);
+    if (!job->cancel_requested) {
+      job->cancel_requested = true;
+      job->cancel_at = Clock::now();
+      job->cancel_reason = reason;
+    }
+  }
+  job->cv.notify_all();
+}
+
+void JobEngine::submit(std::uint64_t owner, std::string job_id, GenerateSpec spec) {
+  if (job_id.empty()) job_id = new_job_id();
+  if (!plugin_) {
+    reject(owner, job_id, "the engine has no backend loaded");
+    return;
+  }
+  const std::string problem = validate(spec);
+  if (!problem.empty()) {
+    reject(owner, job_id, problem);
+    return;
+  }
+
+  auto job = std::make_shared<Job>();
+  job->id = job_id;
+  job->owner = owner;
+  job->model = *resolve(config_, spec.model_id);
+  job->spec = std::move(spec);
+  job->accepted_at = Clock::now();
+
+  std::thread previous;
+  std::string holder;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (active_) {
+      holder = active_->id;
+    } else {
+      active_ = job;
+      previous = std::move(worker_);
+    }
+  }
+  if (!holder.empty()) {
+    reject(owner, job_id, "one job runs at a time and job " + holder + " holds the engine");
+    return;
+  }
+  // The previous job's thread has already released the slot; this only waits for it to return.
+  if (previous.joinable()) previous.join();
+  std::thread started([this, job] { run(job); });
+  std::lock_guard<std::mutex> lock(mutex_);
+  worker_ = std::move(started);
+}
+
+void JobEngine::cancel(std::uint64_t requester, const std::string& job_id, const std::string& reason) {
+  const auto begun = Clock::now();
+  std::shared_ptr<Job> job;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (active_ && (job_id.empty() || active_->id == job_id)) job = active_;
+  }
+  if (job) request_cancel(job, reason.empty() ? "cancelled" : reason);
+  const double flag_set_ms = rounded(seconds_of(Clock::now() - begun) * 1000.0, 100.0);
+  json::Writer rest(false);
+  rest.begin_object().key("flag_set_ms").raw(json_number(flag_set_ms)).key("active").value(job != nullptr).end_object();
+  publish(requester, make_outcome_event("cancel_ack", job_id.empty() && job ? job->id : job_id, rest.str(), {}, 0.0, flag_set_ms));
+}
+
+Result<SettingsRequest> JobEngine::queue_settings(const SettingsRequest& request) {
+  if (request.memory_profile != 0 && request.memory_profile != 4) {
+    return make_error(Errc::Unsupported, strf("memory_profile %u is not supported: this core runs memory Profile 4 only", request.memory_profile));
+  }
+  if (!request.attention.empty()) {
+    return make_error(Errc::Unsupported, "attention backend selection is not implemented by this core (asked for '" + request.attention + "')");
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (request.memory_profile != 0) pending_.memory_profile = request.memory_profile;
+  return pending_;
+}
+
+void JobEngine::owner_gone(std::uint64_t owner) {
+  std::shared_ptr<Job> job;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (active_ && active_->owner == owner) job = active_;
+  }
+  if (job) request_cancel(job, "the client that sent the job disconnected");
+}
+
+void JobEngine::cancel_all(const std::string& reason) {
+  std::shared_ptr<Job> job;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    job = active_;
+  }
+  if (job) request_cancel(job, reason);
+}
+
+bool JobEngine::busy() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return active_ != nullptr;
+}
+
+std::string JobEngine::active_job() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return active_ ? active_->id : std::string{};
+}
+
+bool JobEngine::wait_idle(std::chrono::milliseconds timeout) {
+  std::unique_lock<std::mutex> lock(mutex_);
+  return idle_cv_.wait_for(lock, timeout, [this] { return active_ == nullptr; });
+}
+
+// ------------------------------------------------------------------------------------------------ run
+
+void JobEngine::run(const std::shared_ptr<Job>& job) {
+  const auto begun = Clock::now();
+  const GenerateSpec& spec = job->spec;
+  const std::uint32_t total = spec.steps != 0 ? spec.steps : config_.default_steps;
+  const std::int64_t seed = spec.seed >= 0 ? spec.seed : pick_seed();
+  const bool host_backend = !description_.device;
+
+  SettingsRequest applied;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    applied = pending_;
+    pending_ = SettingsRequest{};
+  }
+
+  // The terminal event goes out first, then job_released is queued and the slot freed under one lock, so a
+  // client that reacts to job_released with another GENERATE finds the engine free, and one that does not
+  // wait still sees the two jobs' events in order.
+  const auto finish = [&](Event terminal) {
+    publish(job->owner, std::move(terminal));
+    std::lock_guard<std::mutex> lock(mutex_);
+    publish(job->owner, make_outcome_event("job_released", job->id, R"({"lock_released":true})"));
+    active_.reset();
+    idle_cv_.notify_all();
+  };
+  const auto wall = [&] { return rounded(seconds_of(Clock::now() - begun), 1000.0); };
+  const auto fail = [&](const std::string& message) {
+    const double wall_s = wall();
+    json::Writer rest(false);
+    rest.begin_object().key("error").value(message).key("wall_s").raw(json_number(wall_s)).end_object();
+    finish(make_outcome_event("job_failed", job->id, rest.str(), message, 0.0, 0.0, wall_s));
+  };
+  const auto cancelled_at = [&]() -> std::optional<Clock::time_point> {
+    std::lock_guard<std::mutex> lock(job->mutex);
+    if (!job->cancel_requested) return std::nullopt;
+    return job->cancel_at;
+  };
+  const auto finish_cancelled = [&](Clock::time_point flagged) {
+    const double wall_s = wall();
+    const double latency_ms = rounded(seconds_of(Clock::now() - flagged) * 1000.0, 100.0);
+    json::Writer rest(false);
+    rest.begin_object()
+        .key("cancel_latency_ms").raw(json_number(latency_ms))
+        .key("wall_s").raw(json_number(wall_s))
+        .key("reason").value(job->cancel_reason)
+        .end_object();
+    finish(make_outcome_event("job_cancelled", job->id, rest.str(), {}, latency_ms, 0.0, wall_s));
+  };
+
+  // ---- job_started
+  {
+    json::Writer w(false);
+    w.begin_object();
+    w.key("dispatch_ms").raw(json_number(rounded(seconds_of(begun - job->accepted_at) * 1000.0, 10.0)));
+    w.key("kind").value("generate");
+    w.key("execution_mode").value("native");
+    w.key("engine").value("zethus-core");
+    w.key("gpu").value(description_.name + (host_backend ? " (host CPU)" : ""));
+    w.key("vendor").value(description_.vendor);
+    w.key("backend").value(config_.backend);
+    if (host_backend) w.key("total_vram_mb").raw("0.0");
+    if (applied.memory_profile != 0) {
+      w.key("settings_applied").begin_object().key("memory_profile").value(applied.memory_profile).end_object();
+    }
+    w.end_object();
+    publish(job->owner, make_outcome_event("job_started", job->id, w.str()));
+  }
+
+  // ---- the backend: a context and the three operands of the workload's GEMM
+  const auto load_begun = Clock::now();
+  Result<Workload> opened = Workload::open(*plugin_, workload_desc_);
+  if (!opened) {
+    fail("the backend could not start the workload: " + opened.error().message);
+    return;
+  }
+  Workload workload = std::move(opened).value();
+  const double load_s = rounded(seconds_of(Clock::now() - load_begun), 1000.0);
+  const double held_mb = static_cast<double>(workload.bytes_held()) / (1024.0 * 1024.0);
+
+  // ---- the steps
+  double gemm_total_s = 0.0;
+  double worst_error = 0.0;
+  std::string implementation;
+  for (std::uint32_t step = 1; step <= total; ++step) {
+    if (const auto flagged = cancelled_at()) {
+      finish_cancelled(*flagged);
+      return;
+    }
+    const auto step_begun = Clock::now();
+    Result<StepStats> done = workload.run_step(static_cast<std::uint64_t>(seed), step);
+    if (!done) {
+      fail("step " + std::to_string(step) + ": " + done.error().message);
+      return;
+    }
+    if (!done->matches) {
+      fail(strf("step %u: the backend's GEMM differs from the host reference (largest absolute error %g)", step,
+                done->max_abs_error));
+      return;
+    }
+    gemm_total_s += done->gemm_s;
+    worst_error = std::max(worst_error, done->max_abs_error);
+    implementation = done->implementation;
+
+    if (config_.step_delay.count() > 0) {
+      std::unique_lock<std::mutex> lock(job->mutex);
+      job->cv.wait_for(lock, config_.step_delay, [&] { return job->cancel_requested; });
+    }
+    const double step_s = seconds_of(Clock::now() - step_begun);
+
+    StepProgress progress;
+    progress.step = step;
+    progress.total_steps = total;
+    progress.step_time_s = rounded(step_s, 1e6);
+    progress.eta_seconds = rounded(step_s * static_cast<double>(total - step), 100.0);
+    progress.tflops_sustained = kGemmFlops / std::max(done->gemm_s, 1e-9) / 1e12;
+    progress.vram_dedicated_mb = held_mb;
+    if (host_backend) progress.vram_shared_mb = 0.0;  // there is no GPU memory to spill from
+    progress.status = strf("conformance:%u", step);
+    progress.phase = "conformance";
+    Event event;
+    event.name = "step_progress";
+    event.job_id = job->id;
+    event.ts_unix_ns = unix_time_ns();
+    event.mode = "native";
+    event.body = std::move(progress);
+    publish(job->owner, std::move(event));
+
+    if (step == 1) {
+      VramSample sample;
+      sample.vram_dedicated_mb = held_mb;
+      if (host_backend) sample.vram_shared_mb = 0.0;
+      Event vram;
+      vram.name = "vram";
+      vram.job_id = job->id;
+      vram.ts_unix_ns = unix_time_ns();
+      vram.mode = "native";
+      vram.body = std::move(sample);
+      publish(job->owner, std::move(vram));
+    }
+  }
+  if (const auto flagged = cancelled_at()) {
+    finish_cancelled(*flagged);
+    return;
+  }
+
+  // ---- job_completed: the receipt says what ran
+  const double wall_s = wall();
+  json::Writer w(false);
+  w.begin_object();
+  w.key("wall_s").raw(json_number(wall_s));
+  w.key("result").begin_object();
+  w.key("family").value(job->model.family);
+  w.key("model_id").value(spec.model_id);
+  if (!job->model.component.empty()) w.key("component").value(job->model.component);
+  w.key("seed").value(seed);
+  w.key("steps").value(total);
+  w.key("frames").value(spec.frames);
+  w.key("width").value(spec.width);
+  w.key("height").value(spec.height);
+  w.key("execution_mode").value("native");
+  w.key("engine").value("zethus-core");
+  w.key("workload").value("protocol_conformance");
+  w.key("qualification").value("build_verified");
+  w.key("produced_media").value(false);
+  w.key("output_file").value("");
+  w.key("video_url").null();
+  w.key("image_url").null();
+  w.key("file_size_bytes").value(std::uint64_t{0});
+  w.key("codec").value("");
+  w.key("load_s").raw(json_number(load_s));
+  w.key("duration_s").raw(json_number(wall_s));
+  w.key("backend").begin_object();
+  w.key("name").value(config_.backend);
+  w.key("vendor").value(description_.vendor);
+  w.key("version").value(description_.version);
+  w.key("device").value(description_.device);
+  w.key("bytes_held").value(workload.bytes_held());
+  w.end_object();
+  w.key("kernel_ids").begin_array().value(implementation).end_array();
+  w.key("component_routes").begin_object();
+  w.key("text_encode").value("not_implemented");
+  w.key("denoise").value("conformance_gemm");
+  w.key("vae").value("not_implemented");
+  w.end_object();
+  w.key("verification").begin_object();
+  w.key("gemm_steps").value(total);
+  w.key("m").value(std::uint64_t{kDim});
+  w.key("n").value(std::uint64_t{kDim});
+  w.key("k").value(std::uint64_t{kDim});
+  w.key("host_reference_match").value(true);
+  w.key("max_abs_error").raw(json_number(worst_error));
+  w.key("tolerance").value("relative 4e-6 plus absolute 1e-6 (F32)");
+  w.key("gemm_seconds").raw(json_number(rounded(gemm_total_s, 1e6)));
+  w.end_object();
+  if (applied.memory_profile != 0) {
+    w.key("settings_applied").begin_object().key("memory_profile").value(applied.memory_profile).key("effect").value("recorded only: the conformance workload has no memory manager").end_object();
+  }
+  w.key("features").begin_object();
+  w.key("prompt_enhancer_applied").value(false);
+  w.key("rgba_applied").value(false);
+  w.key("inpaint_applied").value(false);
+  w.key("notes").begin_array();
+  w.value("protocol conformance workload: no model weights were read and no media was produced");
+  const bool had_inputs = spec.image_start || spec.image_end || spec.mask || spec.base_image || !spec.guide_frames.empty();
+  if (had_inputs) w.value("conditioning inputs were received and not used");
+  w.end_array();
+  w.end_object();
+  w.end_object();
+  w.end_object();
+  finish(make_outcome_event("job_completed", job->id, w.str(), {}, 0.0, 0.0, wall_s));
+}
+
+}  // namespace zethus::ipc

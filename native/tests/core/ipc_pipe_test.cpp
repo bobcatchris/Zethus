@@ -1,0 +1,662 @@
+// The transport and the command that uses it. The names and the command-line checks run everywhere; where there
+// are no named pipes the transport says so. On Windows the real pipes are exercised end to end: the listener, the
+// stream (overlapped I/O, timeouts, cancel, the end of the stream), and the whole core behind them, both through
+// the server directly and through `zethus-core serve`.
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "ipc_rig.hpp"
+#include "zethus/core/cli.hpp"
+#include "zethus/core/ipc/channel.hpp"
+#include "zethus/core/ipc/pipe.hpp"
+#include "zethus/core/ipc/server.hpp"
+#include "zethus/formats/json.hpp"
+#include "zethus/models/manifest.hpp"
+#include "zethus/runtime/paths.hpp"
+#include "zethus/runtime/strutil.hpp"
+#include "zt_test.hpp"
+
+using namespace zethus;
+using namespace zethus::ipc;
+using namespace std::chrono_literals;
+
+namespace {
+
+using Bytes = std::vector<std::uint8_t>;
+
+constexpr auto kLong = 20000ms;
+
+bool contains(const std::string& text, std::string_view part) { return text.find(part) != std::string::npos; }
+
+int run_cli(const std::vector<std::string>& args, std::string* out_text = nullptr, std::string* err_text = nullptr) {
+  std::ostringstream out;
+  std::ostringstream err;
+  const int code = cli::run(args, out, err);
+  if (out_text != nullptr) *out_text = out.str();
+  if (err_text != nullptr) *err_text = err.str();
+  return code;
+}
+
+}  // namespace
+
+// ----------------------------------------------------------------------------------------------- names
+
+ZT_TEST(ipc_pipe, the_endpoints_follow_the_gateways_scheme) {
+  Result<PipeNames> names = pipe_names("zethus-core");
+  ZT_REQUIRE_OK(names);
+#if defined(_WIN32)
+  ZT_CHECK_EQ(names->control, std::string(R"(\\.\pipe\zethus-core-control)"));
+  ZT_CHECK_EQ(names->events, std::string(R"(\\.\pipe\zethus-core-events)"));
+#else
+  ZT_CHECK(ends_with(names->control, "zethus-core-control.sock"));
+  ZT_CHECK(ends_with(names->events, "zethus-core-events.sock"));
+#endif
+  ZT_CHECK(names->control != names->events);
+}
+
+ZT_TEST(ipc_pipe, a_base_name_that_could_not_be_a_pipe_name_is_refused) {
+  for (const std::string& bad : {std::string(), std::string("has space"), std::string("back\\slash"), std::string("sl/ash"),
+                                 std::string("pipe?name"), std::string("caf\xC3\xA9"), std::string(97, 'a')}) {
+    Result<PipeNames> names = pipe_names(bad);
+    ZT_CHECK_ERR(names, Errc::InvalidArgument);
+  }
+  for (const std::string& good : {std::string("zethus-core"), std::string("a.b_c-1"), std::string("X"), std::string(96, 'z')}) {
+    ZT_CHECK_OK(pipe_names(good));
+  }
+}
+
+#if !defined(_WIN32)
+ZT_TEST(ipc_pipe, where_there_are_no_named_pipes_the_transport_says_so) {
+  ZT_CHECK(!pipes_supported());
+  auto listener = PipeListener::start("/tmp/never", [](std::unique_ptr<ByteStream>) {});
+  ZT_CHECK_ERR(listener, Errc::Unsupported);
+  auto stream = connect_pipe("/tmp/never", 10ms);
+  ZT_CHECK_ERR(stream, Errc::Unsupported);
+}
+
+ZT_TEST(ipc_pipe, serve_without_named_pipes_fails_naming_the_reason) {
+  std::string err;
+  const int code = run_cli({"serve", "--pipe-base", "zethus-test-unsupported"}, nullptr, &err);
+  ZT_CHECK_EQ(code, cli::kExitFailure);
+  ZT_CHECK(contains(err, "Windows"));
+}
+#endif
+
+// -------------------------------------------------------------------------------------- the command line
+
+ZT_TEST(ipc_pipe, serve_checks_its_command_line_before_it_does_anything) {
+  std::string err;
+  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", "bad name"}, nullptr, &err), cli::kExitUsage);
+  ZT_CHECK(contains(err, "pipe base"));
+  ZT_CHECK_EQ(run_cli({"serve", "--step-delay-ms", "soon"}, nullptr, &err), cli::kExitUsage);
+  ZT_CHECK(contains(err, "--step-delay-ms"));
+  ZT_CHECK_EQ(run_cli({"serve", "--step-delay-ms", "60001"}, nullptr, &err), cli::kExitUsage);
+  ZT_CHECK_EQ(run_cli({"serve", "--max-sessions", "0"}, nullptr, &err), cli::kExitUsage);
+  ZT_CHECK_EQ(run_cli({"serve", "--max-frame-mb", "0"}, nullptr, &err), cli::kExitUsage);
+  ZT_CHECK_EQ(run_cli({"serve", "--max-frame-mb", "1025"}, nullptr, &err), cli::kExitUsage);
+  ZT_CHECK_EQ(run_cli({"serve", "--bogus"}, nullptr, &err), cli::kExitUsage);
+  ZT_CHECK_EQ(run_cli({"serve", "stray"}, nullptr, &err), cli::kExitUsage);
+  ZT_CHECK_EQ(run_cli({"serve", "--backend"}, nullptr, &err), cli::kExitUsage);  // needs a value
+}
+
+ZT_TEST(ipc_pipe, help_lists_serve_and_what_it_does_not_do) {
+  std::string out;
+  ZT_CHECK_EQ(run_cli({"help"}, &out), cli::kExitOk);
+  ZT_CHECK(contains(out, "serve"));
+  ZT_CHECK(contains(out, "no media"));
+  ZT_CHECK(contains(out, "GPU"));
+}
+
+#if defined(_WIN32)
+
+namespace {
+
+std::string unique_base(const char* tag) {
+  static std::atomic<int> counter{0};
+  return strf("zethus-test-%lu-%d-%s", current_process_id(), counter.fetch_add(1), tag);
+}
+
+// Collects the streams a listener hands over.
+class Acceptor {
+ public:
+  PipeListener::AcceptFn function() {
+    return [this](std::unique_ptr<ByteStream> stream) {
+      {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        streams_.push_back(std::move(stream));
+      }
+      cv_.notify_all();
+    };
+  }
+
+  std::unique_ptr<ByteStream> take(std::chrono::milliseconds timeout = kLong) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (!cv_.wait_for(lock, timeout, [this] { return !streams_.empty(); })) return nullptr;
+    std::unique_ptr<ByteStream> out = std::move(streams_.front());
+    streams_.erase(streams_.begin());
+    return out;
+  }
+
+ private:
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  std::vector<std::unique_ptr<ByteStream>> streams_;
+};
+
+Bytes text(std::string_view s) { return Bytes(s.begin(), s.end()); }
+
+// Reads exactly `count` bytes (or as many as arrive before the stream ends or the wait runs out).
+Bytes read_all(ByteStream& stream, std::size_t count, std::chrono::milliseconds timeout = kLong) {
+  Bytes out;
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  std::vector<std::uint8_t> buffer(64 * 1024);
+  while (out.size() < count && std::chrono::steady_clock::now() < deadline) {
+    const std::size_t want = std::min(buffer.size(), count - out.size());
+    const IoResult io = stream.read_some(std::span<std::uint8_t>(buffer.data(), want), 200ms);
+    if (io.status == IoStatus::Timeout) continue;
+    if (io.status != IoStatus::Ok) break;
+    out.insert(out.end(), buffer.begin(), buffer.begin() + static_cast<std::ptrdiff_t>(io.bytes));
+  }
+  return out;
+}
+
+struct Listening {
+  std::string name;
+  Acceptor acceptor;
+  std::unique_ptr<PipeListener> listener;
+
+  explicit Listening(const char* tag) {
+    Result<PipeNames> names = pipe_names(unique_base(tag));
+    ZT_REQUIRE_OK(names);
+    name = names->control;
+    Result<std::unique_ptr<PipeListener>> started = PipeListener::start(name, acceptor.function());
+    ZT_REQUIRE_OK(started);
+    listener = std::move(started).value();
+  }
+};
+
+// A connected pair: the client's stream and the one the listener handed over.
+struct Connected {
+  std::unique_ptr<ByteStream> client;
+  std::unique_ptr<ByteStream> server;
+};
+
+Connected connect_to(Listening& l) {
+  Result<std::unique_ptr<ByteStream>> client = connect_pipe(l.name, 5000ms);
+  ZT_REQUIRE_OK(client);
+  Connected c;
+  c.client = std::move(client).value();
+  c.server = l.acceptor.take();
+  ZT_REQUIRE(c.server != nullptr);
+  return c;
+}
+
+}  // namespace
+
+// ----------------------------------------------------------------------------------------------- pipes
+
+ZT_TEST(ipc_pipe, bytes_flow_both_ways_and_the_server_knows_the_clients_process) {
+  Listening l("flow");
+  Connected c = connect_to(l);
+  ZT_CHECK_EQ(c.server->peer_process_id(), static_cast<std::uint64_t>(current_process_id()));
+
+  ZT_REQUIRE(c.server->write_all(text("hello client"), 2000ms).status == IoStatus::Ok);
+  ZT_CHECK(read_all(*c.client, 12) == text("hello client"));
+  ZT_REQUIRE(c.client->write_all(text("hello server"), 2000ms).status == IoStatus::Ok);
+  ZT_CHECK(read_all(*c.server, 12) == text("hello server"));
+}
+
+ZT_TEST(ipc_pipe, a_read_with_no_data_times_out_and_the_stream_keeps_working) {
+  Listening l("timeout");
+  Connected c = connect_to(l);
+  std::vector<std::uint8_t> buffer(16);
+  const auto begun = std::chrono::steady_clock::now();
+  IoResult none = c.client->read_some(buffer, 60ms);
+  ZT_CHECK(none.status == IoStatus::Timeout);
+  ZT_CHECK(std::chrono::steady_clock::now() - begun < 5s);
+  ZT_REQUIRE(c.server->write_all(text("late"), 2000ms).status == IoStatus::Ok);
+  IoResult got = c.client->read_some(buffer, kLong);
+  ZT_REQUIRE(got.status == IoStatus::Ok);
+  ZT_CHECK_EQ(got.bytes, 4u);
+}
+
+ZT_TEST(ipc_pipe, cancel_wakes_a_reader_that_waits_without_limit) {
+  Listening l("cancel");
+  Connected c = connect_to(l);
+  std::atomic<bool> returned{false};
+  IoResult result;
+  std::thread reader([&] {
+    std::vector<std::uint8_t> buffer(16);
+    result = c.client->read_some(buffer, -1ms);
+    returned.store(true);
+  });
+  std::this_thread::sleep_for(80ms);
+  ZT_CHECK(!returned.load());
+  c.client->cancel();
+  reader.join();
+  ZT_CHECK(result.status == IoStatus::Closed);
+  // Later I/O on a cancelled stream fails the same way, and cancelling again is harmless.
+  std::vector<std::uint8_t> buffer(4);
+  ZT_CHECK(c.client->read_some(buffer, 10ms).status == IoStatus::Closed);
+  ZT_CHECK(c.client->write_all(text("x"), 10ms).status == IoStatus::Closed);
+  c.client->cancel();
+}
+
+ZT_TEST(ipc_pipe, the_peer_reads_what_was_written_and_then_sees_the_end) {
+  Listening l("end");
+  Connected c = connect_to(l);
+  ZT_REQUIRE(c.server->write_all(text("last words"), 2000ms).status == IoStatus::Ok);
+  c.server->cancel();  // the server hangs up straight after writing
+  Bytes got = read_all(*c.client, 10);
+  ZT_CHECK(got == text("last words"));
+  std::vector<std::uint8_t> buffer(8);
+  ZT_CHECK(c.client->read_some(buffer, kLong).status == IoStatus::Closed);
+}
+
+ZT_TEST(ipc_pipe, a_client_that_hangs_up_ends_the_servers_read) {
+  Listening l("hangup");
+  Connected c = connect_to(l);
+  ZT_REQUIRE(c.client->write_all(text("bye"), 2000ms).status == IoStatus::Ok);
+  c.client->cancel();
+  ZT_CHECK(read_all(*c.server, 3) == text("bye"));
+  std::vector<std::uint8_t> buffer(8);
+  ZT_CHECK(c.server->read_some(buffer, kLong).status == IoStatus::Closed);
+  // Writing to a hung-up peer fails instead of hanging.
+  ZT_CHECK(c.server->write_all(text("anyone?"), 1000ms).status != IoStatus::Ok);
+}
+
+ZT_TEST(ipc_pipe, a_write_to_a_peer_that_does_not_read_times_out) {
+  Listening l("full");
+  Connected c = connect_to(l);
+  const Bytes big(8u << 20, 0xAB);  // far more than the pipe buffers hold
+  const auto begun = std::chrono::steady_clock::now();
+  IoResult io = c.server->write_all(big, 200ms);
+  ZT_CHECK(io.status == IoStatus::Timeout);
+  ZT_CHECK(io.bytes < big.size());
+  ZT_CHECK(std::chrono::steady_clock::now() - begun < 10s);
+}
+
+ZT_TEST(ipc_pipe, a_large_transfer_arrives_whole_in_both_directions_at_once) {
+  Listening l("bulk");
+  Connected c = connect_to(l);
+  constexpr std::size_t kSize = 8u << 20;
+  const auto pattern = [](std::size_t salt) {
+    Bytes data(kSize);
+    std::uint64_t x = 0x9E3779B97F4A7C15ull ^ salt;
+    for (std::uint8_t& b : data) {
+      x ^= x << 13;
+      x ^= x >> 7;
+      x ^= x << 17;
+      b = static_cast<std::uint8_t>(x);
+    }
+    return data;
+  };
+  const Bytes down = pattern(1);
+  const Bytes up = pattern(2);
+  Bytes got_down;
+  Bytes got_up;
+  IoResult wrote_down;
+  IoResult wrote_up;
+  std::thread a([&] { wrote_down = c.server->write_all(down, kLong); });
+  std::thread b([&] { wrote_up = c.client->write_all(up, kLong); });
+  std::thread r1([&] { got_down = read_all(*c.client, kSize); });
+  std::thread r2([&] { got_up = read_all(*c.server, kSize); });
+  a.join();
+  b.join();
+  r1.join();
+  r2.join();
+  ZT_CHECK(wrote_down.status == IoStatus::Ok);
+  ZT_CHECK(wrote_up.status == IoStatus::Ok);
+  ZT_CHECK(got_down == down);
+  ZT_CHECK(got_up == up);
+}
+
+ZT_TEST(ipc_pipe, a_reader_and_a_writer_may_use_one_stream_at_the_same_time) {
+  Listening l("duplex");
+  Connected c = connect_to(l);
+  std::atomic<bool> reader_done{false};
+  std::thread reader([&] {
+    std::vector<std::uint8_t> buffer(8);
+    const IoResult io = c.client->read_some(buffer, kLong);
+    reader_done.store(io.status == IoStatus::Ok && io.bytes == 5);
+  });
+  std::this_thread::sleep_for(50ms);  // the reader is waiting now; a write from this thread must not wait on it
+  ZT_CHECK(c.client->write_all(text("hello"), 2000ms).status == IoStatus::Ok);
+  ZT_CHECK(read_all(*c.server, 5) == text("hello"));
+  ZT_CHECK(c.server->write_all(text("world"), 2000ms).status == IoStatus::Ok);
+  reader.join();
+  ZT_CHECK(reader_done.load());
+}
+
+ZT_TEST(ipc_pipe, one_listener_serves_client_after_client) {
+  Listening l("many");
+  std::vector<Connected> all;
+  for (int i = 0; i < 6; ++i) all.push_back(connect_to(l));
+  for (std::size_t i = 0; i < all.size(); ++i) {
+    const std::string line = "client " + std::to_string(i);
+    ZT_REQUIRE(all[i].client->write_all(text(line), 2000ms).status == IoStatus::Ok);
+    ZT_CHECK(read_all(*all[i].server, line.size()) == text(line));  // each pairs with its own server end
+  }
+}
+
+ZT_TEST(ipc_pipe, clients_may_arrive_together) {
+  Listening l("together");
+  constexpr int kClients = 8;
+  std::vector<std::thread> threads;
+  std::atomic<int> connected{0};
+  for (int i = 0; i < kClients; ++i) {
+    threads.emplace_back([&] {
+      Result<std::unique_ptr<ByteStream>> client = connect_pipe(l.name, 10000ms);
+      if (client.ok()) ++connected;
+    });
+  }
+  int accepted = 0;
+  std::vector<std::unique_ptr<ByteStream>> held;
+  for (int i = 0; i < kClients; ++i) {
+    std::unique_ptr<ByteStream> s = l.acceptor.take();
+    if (s) {
+      ++accepted;
+      held.push_back(std::move(s));
+    }
+  }
+  for (std::thread& t : threads) t.join();
+  ZT_CHECK_EQ(connected.load(), kClients);
+  ZT_CHECK_EQ(accepted, kClients);
+}
+
+ZT_TEST(ipc_pipe, a_second_listener_on_a_served_name_is_refused) {
+  Listening l("twice");
+  Acceptor other;
+  Result<std::unique_ptr<PipeListener>> second = PipeListener::start(l.name, other.function());
+  ZT_CHECK_ERR_MSG(second, Errc::Io, "already");
+}
+
+ZT_TEST(ipc_pipe, connecting_to_a_name_nobody_serves_fails_within_the_time_given) {
+  const auto begun = std::chrono::steady_clock::now();
+  Result<std::unique_ptr<ByteStream>> stream = connect_pipe(pipe_names(unique_base("nobody"))->control, 150ms);
+  ZT_CHECK_ERR(stream, Errc::NotFound);
+  ZT_CHECK(std::chrono::steady_clock::now() - begun < 5s);
+}
+
+ZT_TEST(ipc_pipe, a_listener_stops_at_once_and_frees_its_name) {
+  Result<PipeNames> names = pipe_names(unique_base("stop"));
+  ZT_REQUIRE_OK(names);
+  {
+    Acceptor a;
+    Result<std::unique_ptr<PipeListener>> first = PipeListener::start(names->control, a.function());
+    ZT_REQUIRE_OK(first);
+    const auto begun = std::chrono::steady_clock::now();
+    (*first)->stop();
+    ZT_CHECK(std::chrono::steady_clock::now() - begun < 5s);
+    (*first)->stop();  // again: nothing happens
+    ZT_CHECK_ERR(connect_pipe(names->control, 100ms), Errc::NotFound);
+  }
+  Acceptor b;
+  Result<std::unique_ptr<PipeListener>> again = PipeListener::start(names->control, b.function());
+  ZT_CHECK_OK(again);
+}
+
+// ------------------------------------------------------------------------- the whole core behind pipes
+
+namespace {
+
+// The server and its two listeners, on a base name of this test's own.
+struct CoreOnPipes {
+  PipeNames names;
+  std::unique_ptr<Server> server;
+  std::unique_ptr<PipeListener> control;
+  std::unique_ptr<PipeListener> events;
+
+  explicit CoreOnPipes(const char* tag, EngineConfig engine = zt::rig::engine_config(), ServerOptions options = ServerOptions{}) {
+    Result<PipeNames> n = pipe_names(unique_base(tag));
+    ZT_REQUIRE_OK(n);
+    names = *n;
+    server = std::make_unique<Server>(std::move(options), std::move(engine));
+    ZT_REQUIRE_OK(server->start());
+    Server* raw = server.get();
+    auto c = PipeListener::start(names.control, [raw](std::unique_ptr<ByteStream> s) { raw->accept(Role::Control, std::move(s)); });
+    ZT_REQUIRE_OK(c);
+    control = std::move(c).value();
+    auto e = PipeListener::start(names.events, [raw](std::unique_ptr<ByteStream> s) { raw->accept(Role::Events, std::move(s)); });
+    ZT_REQUIRE_OK(e);
+    events = std::move(e).value();
+  }
+  ~CoreOnPipes() {
+    if (control) control->stop();
+    if (events) events->stop();
+    if (server) server->stop();
+  }
+};
+
+// A gateway-shaped client over real pipes.
+struct PipeClient {
+  std::unique_ptr<ByteStream> control_stream;
+  std::unique_ptr<ByteStream> events_stream;
+  std::unique_ptr<Channel> control;
+  std::unique_ptr<Channel> events;
+
+  explicit PipeClient(const PipeNames& names) {
+    auto c = connect_pipe(names.control, 5000ms);
+    ZT_REQUIRE_OK(c);
+    control_stream = std::move(c).value();
+    control = std::make_unique<Channel>(*control_stream, ChannelLimits{});
+    greet(*control, "control");
+    auto e = connect_pipe(names.events, 5000ms);
+    ZT_REQUIRE_OK(e);
+    events_stream = std::move(e).value();
+    events = std::make_unique<Channel>(*events_stream, ChannelLimits{});
+    greet(*events, "events");
+  }
+
+  static void greet(Channel& channel, const char* what) {
+    Hello hello;
+    hello.implementation = std::string(kGatewayImplementation);
+    hello.major = kProtocolMajor;
+    hello.minor = kProtocolMinor;
+    ZT_REQUIRE_OK(channel.send(MessageKind::Hello, encode_hello(hello)));
+    Received got = channel.receive(kLong);
+    if (got.outcome != Received::Outcome::Frame || got.envelope.kind != static_cast<std::uint32_t>(MessageKind::HelloOk)) {
+      zt::fatal(__FILE__, __LINE__, std::string("no HELLO_OK on the ") + what + " channel");
+    }
+    Result<HelloOk> ok = decode_hello_ok(got.envelope.payload);
+    ZT_REQUIRE_OK(ok);
+    ZT_CHECK_EQ(std::string(find_capability(ok->capabilities, "engine_kind").value_or("")), std::string("native_core"));
+  }
+
+  Status send_command(const Command& command, const std::string& job_id = {}) {
+    FrameHeader header;
+    header.job_id = job_id;
+    return control->send(MessageKind::Command, encode_command(command), header);
+  }
+
+  std::vector<Event> read_until(std::string_view name, std::string_view job_id = {}) {
+    std::vector<Event> out;
+    const auto deadline = std::chrono::steady_clock::now() + kLong;
+    while (std::chrono::steady_clock::now() < deadline) {
+      Received got = events->receive(200ms);
+      if (got.outcome == Received::Outcome::TimedOut) continue;
+      if (got.outcome != Received::Outcome::Frame || got.envelope.kind != static_cast<std::uint32_t>(MessageKind::Event)) break;
+      Result<Event> e = decode_event(got.envelope.payload);
+      if (!e) break;
+      out.push_back(std::move(e).value());
+      if (out.back().name == name && (job_id.empty() || out.back().job_id == job_id)) break;
+    }
+    return out;
+  }
+};
+
+std::vector<std::string> names_of(const std::vector<Event>& events) {
+  std::vector<std::string> out;
+  for (const Event& e : events) out.push_back(e.name);
+  return out;
+}
+
+Command generate_command(GenerateSpec spec) {
+  Command c;
+  c.body = std::move(spec);
+  return c;
+}
+
+}  // namespace
+
+ZT_TEST(ipc_pipe, a_generate_runs_through_the_core_over_real_pipes) {
+  CoreOnPipes core("e2e");
+  PipeClient client(core.names);
+  ZT_REQUIRE_OK(client.send_command(generate_command(zt::rig::generate_spec("mock", 3, 7)), "bringup"));
+  const std::vector<Event> events = client.read_until("job_released", "bringup");
+  ZT_CHECK_EQ(names_of(events), (std::vector<std::string>{"job_started", "step_progress", "vram", "step_progress", "step_progress", "job_completed",
+                                                          "job_released"}));
+}
+
+ZT_TEST(ipc_pipe, two_clients_of_one_process_over_real_pipes_stay_apart) {
+  CoreOnPipes core("pair");
+  PipeClient a(core.names);
+  PipeClient b(core.names);  // the same process again, as the gateway's second client is
+  ZT_REQUIRE_OK(a.send_command(generate_command(zt::rig::generate_spec("mock", 2, 1)), "from-a"));
+  const std::vector<Event> a_events = a.read_until("job_released", "from-a");
+  ZT_REQUIRE_OK(b.send_command(generate_command(zt::rig::generate_spec("mock", 2, 2)), "from-b"));
+  const std::vector<Event> b_events = b.read_until("job_released", "from-b");
+  for (const Event& e : a_events) ZT_CHECK_EQ(e.job_id, std::string("from-a"));
+  for (const Event& e : b_events) ZT_CHECK_EQ(e.job_id, std::string("from-b"));
+  ZT_CHECK(!a_events.empty() && !b_events.empty());
+}
+
+ZT_TEST(ipc_pipe, a_rejection_is_still_readable_after_the_server_hangs_up) {
+  CoreOnPipes core("reject");
+  auto stream = connect_pipe(core.names.control, 5000ms);
+  ZT_REQUIRE_OK(stream);
+  Channel channel(**stream, ChannelLimits{});
+  Hello hello;
+  hello.implementation = std::string(kGatewayImplementation);
+  hello.major = 2;  // a protocol this core does not speak
+  ZT_REQUIRE_OK(channel.send(MessageKind::Hello, encode_hello(hello)));
+  Received got = channel.receive(kLong);
+  ZT_REQUIRE(got.outcome == Received::Outcome::Frame);
+  ZT_CHECK_EQ(got.envelope.kind, static_cast<std::uint32_t>(MessageKind::Reject));
+  Result<Reject> reject = decode_reject(got.envelope.payload);
+  ZT_REQUIRE_OK(reject);
+  ZT_CHECK_EQ(reject->code, static_cast<std::uint32_t>(RejectCode::ProtocolMajorMismatch));
+  ZT_CHECK(channel.receive(kLong).outcome == Received::Outcome::Closed);
+}
+
+ZT_TEST(ipc_pipe, a_client_that_drops_its_pipes_mid_job_cancels_the_job) {
+  CoreOnPipes core("drop", zt::rig::engine_config(30ms));
+  {
+    PipeClient client(core.names);
+    ZT_REQUIRE_OK(client.send_command(generate_command(zt::rig::generate_spec("mock", 500, 1)), "dropped"));
+    ZT_REQUIRE(!client.read_until("step_progress", "dropped").empty());
+    ZT_CHECK(core.server->engine().busy());
+  }  // both pipes closed here
+  const auto deadline = std::chrono::steady_clock::now() + kLong;
+  while (core.server->engine().busy() && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(10ms);
+  ZT_CHECK(!core.server->engine().busy());
+}
+
+ZT_TEST(ipc_pipe, a_shutdown_command_over_real_pipes_raises_the_flag) {
+  CoreOnPipes core("shutdown");
+  PipeClient client(core.names);
+  Command shutdown;
+  shutdown.body = ShutdownCmd{true};
+  ZT_REQUIRE_OK(client.send_command(shutdown));
+  ZT_CHECK(!client.read_until("worker_stopped").empty());
+  ZT_CHECK(core.server->wait_for_shutdown(kLong));
+}
+
+// ------------------------------------------------------------------------------------------ the command
+
+ZT_TEST(ipc_pipe, serve_hosts_the_pipes_prints_one_ready_line_and_stops_on_shutdown) {
+  // The family manifests, written where this test can name them.
+  const std::filesystem::path manifest_dir = zt::scratch_dir() / "manifests";
+  std::error_code ec;
+  std::filesystem::create_directories(manifest_dir, ec);
+  const std::string manifest_text = models::manifest_to_json(zt::rig::test_manifest());
+  zt::write_file(manifest_dir / "ltx2_5_distilled.json",
+                 std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(manifest_text.data()), manifest_text.size()));
+
+  const std::string base = unique_base("serve");
+  std::ostringstream out;
+  std::ostringstream err;
+  std::atomic<int> code{-1};
+  std::thread server([&] {
+    code.store(cli::run({"serve", "--pipe-base", base, "--manifests", path_to_utf8(manifest_dir), "--step-delay-ms", "1"}, out, err));
+  });
+
+  Result<PipeNames> names = pipe_names(base);
+  ZT_REQUIRE_OK(names);
+  bool shut_down = false;
+  {
+    // The pipe exists once the core is serving; stop looking if the command has already given up.
+    bool serving = false;
+    const auto until = std::chrono::steady_clock::now() + kLong;
+    while (!serving && code.load() < 0 && std::chrono::steady_clock::now() < until) {
+      serving = connect_pipe(names->control, 100ms).ok();  // the probe connection is closed again at once
+    }
+    if (serving) {
+      PipeClient client(*names);
+      Command shutdown;
+      shutdown.body = ShutdownCmd{true};
+      shut_down = client.send_command(shutdown).ok() && !client.read_until("worker_stopped").empty();
+    }
+  }
+  server.join();
+  if (!shut_down) zt::record_failure(__FILE__, __LINE__, "serve exited " + std::to_string(code.load()) + "; it said: " + err.str());
+  ZT_REQUIRE(shut_down);
+  ZT_CHECK_EQ(code.load(), cli::kExitOk);
+
+  // Exactly one line on stdout: the ready line, as the gateway's launcher reads it.
+  const std::string line = out.str();
+  ZT_REQUIRE(!line.empty() && line.back() == '\n');
+  ZT_CHECK_EQ(std::count(line.begin(), line.end(), '\n'), 1);
+  Result<json::Value> ready = json::parse(line);
+  ZT_REQUIRE_OK(ready);
+  ZT_CHECK_EQ(zt::rig::string_at(*ready, {"event"}), std::string("core_ready"));
+  ZT_CHECK_EQ(zt::rig::string_at(*ready, {"engine_kind"}), std::string("native_core"));
+  ZT_CHECK_EQ(zt::rig::string_at(*ready, {"protocol"}), std::string("1.0"));
+  ZT_CHECK_EQ(zt::rig::string_at(*ready, {"backend"}), std::string("mock"));
+  ZT_CHECK_EQ(zt::rig::string_at(*ready, {"workload"}), std::string("protocol_conformance"));
+  ZT_CHECK_EQ(zt::rig::string_at(*ready, {"control"}), names->control);
+  ZT_CHECK_EQ(zt::rig::string_at(*ready, {"events"}), names->events);
+  const json::Value* produces = ready->find("produces_media");
+  ZT_REQUIRE(produces != nullptr && produces->is_bool());
+  ZT_CHECK(!produces->as_bool());
+  const json::Value* pid = ready->find("pid");
+  ZT_REQUIRE(pid != nullptr && pid->is_number());
+  ZT_CHECK_EQ(pid->as_number().u64, static_cast<std::uint64_t>(current_process_id()));
+  const json::Value* families = ready->find("families");
+  ZT_REQUIRE(families != nullptr && families->is_array() && families->as_array().size() == 1);
+  ZT_CHECK_EQ(families->as_array().front().as_string(), std::string("ltx2_5_distilled"));
+  // The pipes are gone with the command.
+  ZT_CHECK_ERR(connect_pipe(names->control, 100ms), Errc::NotFound);
+}
+
+ZT_TEST(ipc_pipe, serve_refuses_a_name_that_is_already_served) {
+  Listening taken("taken");
+  const std::string base = taken.name.substr(std::string(R"(\\.\pipe\)").size(), taken.name.size() - std::string(R"(\\.\pipe\)").size() - std::string("-control").size());
+  std::string err;
+  const int code = run_cli({"serve", "--pipe-base", base}, nullptr, &err);
+  ZT_CHECK_EQ(code, cli::kExitFailure);
+  ZT_CHECK(contains(err, "already"));
+}
+
+ZT_TEST(ipc_pipe, serve_names_a_backend_it_cannot_load_and_a_directory_that_is_not_one) {
+  std::string err;
+  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("badbackend"), "--backend", "nonesuch"}, nullptr, &err), cli::kExitFailure);
+  ZT_CHECK(contains(err, "nonesuch"));
+  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("baddir"), "--plugin-dir", "Z:/there/is/no/such/directory"}, nullptr, &err),
+              cli::kExitFailure);
+  ZT_CHECK(contains(err, "not a directory"));
+  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("badmanifests"), "--manifests", "Z:/there/is/no/such/directory"}, nullptr, &err),
+              cli::kExitFailure);
+}
+
+#endif  // _WIN32

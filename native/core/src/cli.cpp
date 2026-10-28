@@ -1,17 +1,33 @@
 #include "zethus/core/cli.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <charconv>
+#include <chrono>
+#include <csignal>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <ostream>
 #include <set>
 #include <sstream>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 
 #include "zethus/build_info.hpp"
 #include "zethus/core/backend_host.hpp"
+#include "zethus/core/ipc/pipe.hpp"
+#include "zethus/core/ipc/server.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/formats/safetensors.hpp"
 #include "zethus/models/binding.hpp"
@@ -126,6 +142,15 @@ void print_help(std::ostream& out) {
          "                                                 measure the family's files into a manifest\n"
          "  manifest verify [--manifest FILE] [--ckpts DIR] [--file-digest]\n"
          "                                                 compare the files with a manifest\n"
+         "  serve [--pipe-base NAME] [--backend NAME] [--gemm-impl NAME] [--plugin-dir DIR] [--manifests DIR]\n"
+         "        [--step-delay-ms N] [--max-frame-mb N] [--max-sessions N] [--quiet]\n"
+         "                                                 speak the gateway protocol v1.0 on two named pipes,\n"
+         "                                                 \\\\.\\pipe\\<base>-control and \\\\.\\pipe\\<base>-events\n"
+         "                                                 (base: $ZETHUS_CORE_PIPE_BASE, else zethus-core).\n"
+         "                                                 GENERATE is a protocol-conformance workload on the\n"
+         "                                                 chosen backend (default mock): it produces no media.\n"
+         "                                                 A backend that runs on an accelerator needs the GPU\n"
+         "                                                 lease (ZETHUS_GPU_LEASE_HELD=1).\n"
          "\n"
          "The checkpoint root defaults to $ZETHUS_CKPTS_DIR, else ./ckpts.\n"
          "Exit status: 0 ok, 1 failed or differs, 2 usage.\n";
@@ -487,6 +512,269 @@ int cmd_backends(const Parsed& p, std::ostream& out, std::ostream& err) {
   return all_loaded ? kExitOk : kExitFailure;
 }
 
+// -------------------------------------------------------------------------------------------- serve
+
+std::atomic<int> g_stop_requested{0};  // raised by a signal or a console control event
+std::atomic<int> g_serve_finished{0};
+static_assert(std::atomic<int>::is_always_lock_free, "a signal handler may only touch lock-free atomics");
+
+void on_stop_signal(int) { g_stop_requested.store(1); }
+
+#if defined(_WIN32)
+BOOL WINAPI on_console_control(DWORD event) {
+  switch (event) {
+    case CTRL_C_EVENT:
+    case CTRL_BREAK_EVENT:
+      g_stop_requested.store(1);
+      return TRUE;
+    case CTRL_CLOSE_EVENT:
+    case CTRL_LOGOFF_EVENT:
+    case CTRL_SHUTDOWN_EVENT:
+      // The process ends when this returns, so the orderly stop gets a few seconds to finish first.
+      g_stop_requested.store(1);
+      for (int i = 0; i < 40 && g_serve_finished.load() == 0; ++i) Sleep(100);
+      return TRUE;
+    default:
+      return FALSE;
+  }
+}
+#endif
+
+// Installs the stop handlers for the length of a serve and puts back what was there.
+class StopHandlers {
+ public:
+  StopHandlers() {
+    g_stop_requested.store(0);
+    g_serve_finished.store(0);
+    previous_interrupt_ = std::signal(SIGINT, on_stop_signal);
+    previous_terminate_ = std::signal(SIGTERM, on_stop_signal);
+#if defined(_WIN32)
+    SetConsoleCtrlHandler(on_console_control, TRUE);
+#endif
+  }
+  ~StopHandlers() {
+    g_serve_finished.store(1);
+#if defined(_WIN32)
+    SetConsoleCtrlHandler(on_console_control, FALSE);
+#endif
+    std::signal(SIGINT, previous_interrupt_ == SIG_ERR ? SIG_DFL : previous_interrupt_);
+    std::signal(SIGTERM, previous_terminate_ == SIG_ERR ? SIG_DFL : previous_terminate_);
+  }
+  StopHandlers(const StopHandlers&) = delete;
+  StopHandlers& operator=(const StopHandlers&) = delete;
+
+ private:
+  using Handler = void (*)(int);
+  Handler previous_interrupt_{SIG_DFL};
+  Handler previous_terminate_{SIG_DFL};
+};
+
+std::string env_text(const char* name) {
+  const char* value = std::getenv(name);
+  return value == nullptr ? std::string() : std::string(value);
+}
+
+// A whole number in [lo, hi]; all of `text` has to be digits.
+Result<std::uint64_t> parse_whole(std::string_view text, std::string_view what, std::uint64_t lo, std::uint64_t hi) {
+  std::uint64_t value = 0;
+  const char* end = text.data() + text.size();
+  const auto parsed = std::from_chars(text.data(), end, value);
+  if (text.empty() || parsed.ec != std::errc{} || parsed.ptr != end || value < lo || value > hi) {
+    return make_error(Errc::InvalidArgument,
+                      strf("%.*s must be a whole number from %llu to %llu, got '%.*s'", static_cast<int>(what.size()), what.data(),
+                           static_cast<unsigned long long>(lo), static_cast<unsigned long long>(hi),
+                           static_cast<int>(text.size()), text.data()));
+  }
+  return value;
+}
+
+// An option that is a whole number, else its default.
+Result<std::uint64_t> option_whole(const Parsed& p, const std::string& name, std::uint64_t fallback, std::uint64_t lo,
+                                   std::uint64_t hi) {
+  const auto it = p.values.find(name);
+  if (it == p.values.end()) return fallback;
+  return parse_whole(it->second, "--" + name, lo, hi);
+}
+
+// $ZETHUS_CORE_MAX_FRAME_MB the way the gateway reads it: whole megabytes above zero, else the default.
+std::uint32_t frame_limit_from_environment() {
+  const std::string text = env_text("ZETHUS_CORE_MAX_FRAME_MB");
+  const Result<std::uint64_t> megabytes = parse_whole(text, "ZETHUS_CORE_MAX_FRAME_MB", 1, 1024);
+  return megabytes ? static_cast<std::uint32_t>(*megabytes * 1024u * 1024u) : ipc::ChannelLimits{}.max_frame_bytes;
+}
+
+// Where the family manifests are: --manifests; else $ZETHUS_MANIFESTS_DIR; else native/manifests under the working
+// directory, a manifests directory beside the program, or native/manifests in a parent of the program's directory
+// (a build tree inside the repository). Nothing found is not an error: the core then carries no model family.
+std::optional<fs::path> find_manifest_dir(const std::string& given) {
+  std::vector<fs::path> candidates;
+  if (!given.empty()) {
+    candidates.push_back(path_from_utf8(given));
+  } else {
+    if (const std::string env = env_text("ZETHUS_MANIFESTS_DIR"); !env.empty()) candidates.push_back(path_from_utf8(env));
+    candidates.push_back(fs::path("native") / "manifests");
+    const fs::path exe_dir = executable_dir();
+    if (!exe_dir.empty()) {
+      candidates.push_back(exe_dir / "manifests");
+      fs::path up = exe_dir;
+      for (int i = 0; i < 6 && up.has_parent_path() && up != up.parent_path(); ++i) {
+        up = up.parent_path();
+        candidates.push_back(up / "native" / "manifests");
+      }
+    }
+  }
+  for (const fs::path& candidate : candidates) {
+    std::error_code ec;
+    if (fs::is_directory(candidate, ec)) return absolute_or_same(candidate);
+  }
+  return std::nullopt;
+}
+
+Result<std::vector<models::Manifest>> load_manifests(const fs::path& directory) {
+  std::vector<fs::path> files;
+  std::error_code ec;
+  for (fs::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
+    std::error_code kind_ec;
+    if (it->is_regular_file(kind_ec) && ends_with(path_to_utf8(it->path().filename()), ".json")) files.push_back(it->path());
+  }
+  if (ec) return make_error(Errc::Io, "cannot list '" + path_to_utf8(directory) + "': " + ec.message());
+  std::sort(files.begin(), files.end());
+  std::vector<models::Manifest> manifests;
+  for (const fs::path& file : files) {
+    Result<models::Manifest> loaded = models::load_manifest(file);
+    if (!loaded) return make_error(loaded.error().code, "manifest '" + path_to_utf8(file) + "': " + loaded.error().message);
+    for (const models::Manifest& earlier : manifests) {
+      if (earlier.family == loaded->family) {
+        return make_error(Errc::InvalidArgument, "two manifests in '" + path_to_utf8(directory) + "' name the family '" + loaded->family + "'");
+      }
+    }
+    manifests.push_back(std::move(loaded).value());
+  }
+  return manifests;
+}
+
+int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
+  using namespace std::chrono_literals;
+
+  std::string base = p.value("pipe-base");
+  if (base.empty()) base = env_text("ZETHUS_CORE_PIPE_BASE");
+  if (base.empty()) base = "zethus-core";
+  const Result<ipc::PipeNames> names = ipc::pipe_names(base);
+  if (!names) return usage_error(err, "the pipe base name: " + names.error().message);
+
+  const Result<std::uint64_t> delay = option_whole(p, "step-delay-ms", 0, 0, 60000);
+  if (!delay) return usage_error(err, delay.error().message);
+  const Result<std::uint64_t> sessions = option_whole(p, "max-sessions", 8, 1, 64);
+  if (!sessions) return usage_error(err, sessions.error().message);
+  std::uint32_t frame_limit = frame_limit_from_environment();
+  if (p.values.count("max-frame-mb") != 0) {
+    const Result<std::uint64_t> megabytes = option_whole(p, "max-frame-mb", 64, 1, 1024);
+    if (!megabytes) return usage_error(err, megabytes.error().message);
+    frame_limit = static_cast<std::uint32_t>(*megabytes * 1024u * 1024u);
+  }
+
+  // The command line is right; whether this platform can serve it is the next question.
+  if (!ipc::pipes_supported()) {
+    return fail(err, make_error(Errc::Unsupported, "the core serves the gateway on named pipes, which exist only on Windows; "
+                                                   "it has no other transport yet"));
+  }
+
+  const std::string plugin_given = p.value("plugin-dir");
+  const fs::path plugin_dir = plugin_given.empty() ? executable_dir() : path_from_utf8(plugin_given);
+  std::error_code ec;
+  if (plugin_dir.empty() || !fs::is_directory(plugin_dir, ec)) {
+    return fail(err, make_error(Errc::NotFound, "'" + path_to_utf8(plugin_dir) + "' is not a directory (name the plugin directory with --plugin-dir)"));
+  }
+
+  std::vector<models::Manifest> manifests;
+  const std::string manifests_given = p.value("manifests");
+  const std::optional<fs::path> manifest_dir = find_manifest_dir(manifests_given);
+  if (manifest_dir) {
+    Result<std::vector<models::Manifest>> loaded = load_manifests(*manifest_dir);
+    if (!loaded) return fail(err, loaded.error());
+    manifests = std::move(loaded).value();
+  } else if (!manifests_given.empty()) {
+    return fail(err, make_error(Errc::NotFound, "'" + manifests_given + "' is not a directory"));
+  }
+  std::vector<std::string> families;
+  for (const models::Manifest& m : manifests) families.push_back(m.family);
+
+  const bool quiet = p.flag("quiet");
+  ipc::ServerOptions options;
+  options.auth_token = env_text("ZETHUS_CORE_TOKEN");
+  options.limits.max_frame_bytes = frame_limit;
+  options.max_sessions_per_role = static_cast<std::size_t>(*sessions);
+  const auto log_mutex = std::make_shared<std::mutex>();
+  if (!quiet) {
+    options.log = [&err, log_mutex](std::string_view line) {
+      const std::lock_guard<std::mutex> lock(*log_mutex);
+      err << "[core] " << line << "\n";
+      err.flush();
+    };
+  }
+
+  ipc::EngineConfig engine;
+  engine.plugin_dir = absolute_or_same(plugin_dir);
+  engine.backend = p.value("backend", "mock");
+  engine.gemm_implementation = p.value("gemm-impl");
+  engine.step_delay = std::chrono::milliseconds(static_cast<long long>(*delay));
+  engine.manifests = std::move(manifests);
+  const std::string backend = engine.backend;
+  const std::string gemm_implementation = engine.gemm_implementation;
+
+  // Before the engine starts, so a stop asked for while the plugin loads is held and honoured once the core is up.
+  StopHandlers handlers;
+  ipc::Server server(std::move(options), std::move(engine));
+  if (Status started = server.start(); !started.ok()) return fail(err, started.error());
+
+  const auto accept_into = [&server](ipc::Role role) {
+    return [&server, role](std::unique_ptr<ipc::ByteStream> stream) { server.accept(role, std::move(stream)); };
+  };
+  Result<std::unique_ptr<ipc::PipeListener>> control = ipc::PipeListener::start(names->control, accept_into(ipc::Role::Control));
+  if (!control) return fail(err, control.error());
+  Result<std::unique_ptr<ipc::PipeListener>> events = ipc::PipeListener::start(names->events, accept_into(ipc::Role::Events));
+  if (!events) {
+    (*control)->stop();
+    return fail(err, events.error());
+  }
+
+  json::Writer ready(false);
+  ready.begin_object();
+  ready.key("event").value("core_ready");
+  ready.key("engine_kind").value("native_core");
+  ready.key("protocol").value("1.0");
+  ready.key("pid").value(static_cast<std::uint64_t>(current_process_id()));
+  ready.key("version").value(build_info::version);
+  ready.key("commit").value(build_info::git_commit);
+  ready.key("backend").value(backend);
+  ready.key("gemm_implementation").value(gemm_implementation.empty() ? std::string("auto") : gemm_implementation);
+  ready.key("workload").value("protocol_conformance");
+  ready.key("produces_media").value(false);
+  ready.key("control").value(names->control);
+  ready.key("events").value(names->events);
+  ready.key("families").begin_array();
+  for (const std::string& family : families) ready.value(family);
+  ready.end_array();
+  ready.key("manifests_dir");
+  if (manifest_dir) {
+    ready.value(path_to_utf8(*manifest_dir));
+  } else {
+    ready.null();
+  }
+  ready.end_object();
+  out << ready.str() << "\n";
+  out.flush();
+
+  while (g_stop_requested.load() == 0 && !server.shutdown_requested()) server.wait_for_shutdown(100ms);
+
+  const bool by_command = server.shutdown_requested();
+  (*control)->stop();
+  (*events)->stop();
+  server.stop();
+  if (!quiet) err << "[core] stopped (" << (by_command ? "shutdown command" : "signal") << ")\n";
+  return kExitOk;
+}
+
 }  // namespace
 
 int run(const std::vector<std::string>& args, std::ostream& out, std::ostream& err) {
@@ -525,6 +813,16 @@ int run(const std::vector<std::string>& args, std::ostream& out, std::ostream& e
     Result<Parsed> p = parse_args(args, 1, Spec{{"json"}, {"plugin-dir"}, 0, 0});
     if (!p) return usage_error(err, p.error().message);
     return cmd_backends(*p, out, err);
+  }
+  if (command == "serve") {
+    Result<Parsed> p = parse_args(
+        args, 1,
+        Spec{{"quiet"},
+             {"pipe-base", "backend", "gemm-impl", "plugin-dir", "manifests", "step-delay-ms", "max-frame-mb", "max-sessions"},
+             0,
+             0});
+    if (!p) return usage_error(err, p.error().message);
+    return cmd_serve(*p, out, err);
   }
   if (command == "manifest") {
     if (args.size() < 2) return usage_error(err, "manifest needs 'seed' or 'verify'");

@@ -18,4 +18,7 @@ std::filesystem::path executable_dir();
 std::string os_error_text(unsigned long code);
 unsigned long last_os_error() noexcept;
 
+// The id of this process, as the operating system reports it to a peer (GetCurrentProcessId, getpid).
+unsigned long current_process_id() noexcept;
+
 }  // namespace zethus

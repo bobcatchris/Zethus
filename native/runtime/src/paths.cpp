@@ -57,6 +57,14 @@ unsigned long last_os_error() noexcept {
 #endif
 }
 
+unsigned long current_process_id() noexcept {
+#if defined(_WIN32)
+  return static_cast<unsigned long>(::GetCurrentProcessId());
+#else
+  return static_cast<unsigned long>(::getpid());
+#endif
+}
+
 std::string os_error_text(unsigned long code) {
 #if defined(_WIN32)
   wchar_t* wide = nullptr;

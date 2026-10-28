@@ -37,8 +37,8 @@ class ByteStream {
   // the wire by then, so the stream cannot carry another frame afterwards.
   virtual IoResult write_all(std::span<const std::uint8_t> src, std::chrono::milliseconds timeout) = 0;
 
-  // Wakes every thread blocked in this stream and makes all later I/O fail with Closed. Callable from any
-  // thread, and again.
+  // Ends the stream: wakes every thread blocked in it, makes all later I/O fail with Closed, and lets the peer
+  // read what was already written and then see the end of the stream. Callable from any thread, and again.
   virtual void cancel() noexcept = 0;
 
   // The process id of the peer, where the transport can tell (a named pipe can). 0 when it cannot.

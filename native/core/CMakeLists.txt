@@ -1,7 +1,8 @@
 # zethus-core: the host side of the native backend.
 #
 #   zethus_backend_host  loads backend plugins and calls them through the C ABI (no vendor header)
-#   zethus_ipc           the gateway <-> core protocol: the wire codec, the message set and the framed channel
+#   zethus_ipc           the gateway <-> core protocol: the wire codec, the message set, the framed channel,
+#                        the job engine, the server and the named-pipe transport
 #   zethus_cli           the command-line front end (static, so the tests can drive it)
 #   zethus-core          the executable
 find_package(Threads REQUIRED)
@@ -14,15 +15,24 @@ zethus_target_defaults(zethus_backend_host)
 add_library(zethus_ipc STATIC
     src/ipc_wire.cpp
     src/ipc_messages.cpp
-    src/ipc_channel.cpp)
+    src/ipc_channel.cpp
+    src/ipc_engine.cpp
+    src/ipc_server.cpp)
+# The transport is the one platform-specific part: named pipes on Windows, a stub that says so elsewhere. Every
+# rule of the protocol above it is portable and is tested on every platform against in-memory streams.
+if(WIN32)
+  target_sources(zethus_ipc PRIVATE src/ipc_pipe_win32.cpp)
+else()
+  target_sources(zethus_ipc PRIVATE src/ipc_pipe_stub.cpp)
+endif()
 target_include_directories(zethus_ipc PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(zethus_ipc PUBLIC zethus_backend_host zethus_models zethus_formats zethus_runtime
-                                        Threads::Threads)
+                                        zethus_build_info Threads::Threads)
 zethus_target_defaults(zethus_ipc)
 
 add_library(zethus_cli STATIC src/cli.cpp)
 target_include_directories(zethus_cli PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(zethus_cli PUBLIC zethus_models zethus_backend_host zethus_build_info)
+target_link_libraries(zethus_cli PUBLIC zethus_models zethus_backend_host zethus_build_info zethus_ipc)
 zethus_target_defaults(zethus_cli)
 
 add_executable(zethus-core src/main.cpp)
