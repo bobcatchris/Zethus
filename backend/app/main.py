@@ -360,6 +360,10 @@ async def system_health():
                                    else vram.get("vram_dedicated_mb")),
         "vram_dedicated_runtime_mb": vram.get("vram_dedicated_mb"),
         "vram_dedicated_os_mb": vram.get("vram_dedicated_os_mb"),
+        # live | last_sample | unavailable: a carried-forward OS figure is named and aged,
+        # so an idle reading is never mistaken for a fresh one (QA 6c67ec1)
+        "vram_dedicated_os_source": vram.get("vram_dedicated_os_source"),
+        "vram_dedicated_os_age_s": vram.get("vram_dedicated_os_age_s"),
         "vram_shared_mb": vram.get("vram_shared_mb"),
         "hardware_lock": state.lock.status(),
         "worker_pid": state.proc.pid if state.proc is not None else None,

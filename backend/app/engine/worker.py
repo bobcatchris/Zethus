@@ -268,6 +268,8 @@ class EngineWorker:
         self._monitor_stop = threading.Event()
         self._pipeline_cache = engine_bridge.PipelineCache()
         self._pending_settings: dict = {}        # asked by the studio, applied at the next job start (Z-050)
+        self._idle_vram_at = 0.0                 # last idle VRAM sample (the OS figure only a job used to publish)
+        self._idle_vram_inflight = False
         self._active_interrupt = None           # set while a real pipeline runs: sets its _interrupt flag
         self._last_active_time = time.monotonic()   # Z-034: the idle-unload clock restarts with every job
 
@@ -691,6 +693,41 @@ class EngineWorker:
                    "applied_at": "job start"})
         return changed
 
+    IDLE_VRAM_SAMPLE_S = 30.0
+
+    def _maybe_idle_vram_sample(self) -> None:
+        """Publish the honest VRAM figures while idle (QA's 6c67ec1 finding): the OS
+        commit used to be read only inside a job, so an idle worker reported the
+        runtime's optimistic view exactly when a device run judges quietness. The
+        counter query takes ~1.5 s, so it runs in a short daemon thread - the serve
+        loop must never block a job pickup (dispatch budget is 50 ms)."""
+        now = time.monotonic()
+        if self._idle_vram_inflight or (now - self._idle_vram_at) < self.IDLE_VRAM_SAMPLE_S:
+            return
+        self._idle_vram_at = now
+        self._idle_vram_inflight = True
+
+        def sample():
+            try:
+                from . import rocm_pacing
+                used_mb, shared_mb = self._vram_sample(with_shared=True)
+                os_mb = rocm_pacing.last_process_dedicated_mb
+                self.emit({"event": "vram", "job_id": "", "vram_dedicated_mb": round(used_mb, 1),
+                           "vram_dedicated_os_mb": round(os_mb, 1),
+                           "vram_shared_mb": round(shared_mb, 3),
+                           "vram_shared_process_mb": round(rocm_pacing.last_process_shared_mb, 1),
+                           "vram_shared_system_mb": round(rocm_pacing.last_system_shared_mb, 1),
+                           "vram_pinned_registered_mb": rocm_pacing.pinned_registered_mb(),
+                           "vram_pinned_allocator_mb": rocm_pacing.pinned_allocator_mb(),
+                           "vram_shared_allowance_mb": round(rocm_pacing.last_shared_allowance_mb, 1),
+                           "idle_sample": True})
+            except Exception:                       # a probe hiccup must never break the loop
+                pass
+            finally:
+                self._idle_vram_inflight = False
+
+        threading.Thread(target=sample, daemon=True).start()
+
     def _maybe_idle_unload(self) -> None:
         """Z-034 (owner msg-007 item 8): after IDLE_UNLOAD_TIMEOUT_S without a job, unload the
         resident pipeline so the 25-40 GB of host RAM its weights hold (and the VRAM their pinned
@@ -869,6 +906,7 @@ class EngineWorker:
                 try:
                     cmd = jobs.get(timeout=0.5)
                 except _queue.Empty:
+                    self._maybe_idle_vram_sample()      # keep the honest VRAM figures fresh while idle
                     self._maybe_idle_unload()           # Z-034: idle past the timeout -> give the RAM back
                     continue
                 # AGENTS.md Rule 1 / PRD 5.3: orphan cleanup, then strictly-one-run lock.

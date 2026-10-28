@@ -134,10 +134,24 @@ class TelemetryHub:
             # lease reads; the effective one is the larger, which is what the guard judges
             runtime_mb = evt.get("vram_dedicated_mb")
             os_mb = evt.get("vram_dedicated_os_mb")
+            previous = self.state.get("last_vram") or {}
+            if os_mb is not None:
+                source, age = "live", 0.0
+            elif previous.get("vram_dedicated_os_mb") is not None:
+                # never silently revert to the optimistic runtime view (QA 6c67ec1):
+                # carry the last OS reading forward, named and aged
+                os_mb = previous.get("vram_dedicated_os_mb")
+                source = "last_sample"
+                age = max(0.0, float(evt.get("ts") or 0.0) - float(previous.get("ts") or 0.0))
+            else:
+                source, age = "unavailable", None
             effective = max(v for v in (runtime_mb, os_mb) if v is not None) \
                 if (runtime_mb is not None or os_mb is not None) else None
             self.state["last_vram"] = {"vram_dedicated_mb": runtime_mb,
                                        "vram_dedicated_os_mb": os_mb,
+                                       "vram_dedicated_os_source": source,
+                                       "vram_dedicated_os_age_s": (round(age, 1)
+                                                                   if age is not None else None),
                                        "vram_dedicated_effective_mb": effective,
                                        "vram_shared_mb": evt.get("vram_shared_mb"), "ts": evt.get("ts")}
         if "job_id" in evt:

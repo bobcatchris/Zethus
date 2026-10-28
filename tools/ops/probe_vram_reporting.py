@@ -33,6 +33,16 @@ RECEIPTS = ROOT / "outputs" / "receipts"
 results: list[dict] = []
 
 
+def _drain(q) -> list[dict]:
+    import queue as _q
+    out = []
+    while True:
+        try:
+            out.append(q.get_nowait())
+        except _q.Empty:
+            return out
+
+
 def check(name: str, ok: bool, detail: str = "") -> bool:
     results.append({"check": name, "pass": bool(ok), "detail": detail})
     print(f"[{'PASS' if ok else 'FAIL'}] {name}" + (f" - {detail}" if detail else ""), flush=True)
@@ -71,17 +81,79 @@ def main() -> int:
     check("the effective figure is the larger of the two, whichever way",
           cached["vram_dedicated_effective_mb"] == 5000.0, json.dumps(cached))
 
-    # a worker that predates Z-089 (runtime figure only) must still work
-    hub._record({"event": "vram", "job_id": "j1", "vram_dedicated_mb": 2048.0,
-                 "vram_shared_mb": 0.0})
-    cached = hub.state["last_vram"]
-    check("an event without the OS figure still yields an effective value",
+    # a worker that predates Z-089 (runtime figure only, nothing seen before):
+    # the runtime view is all there is, and the source says so
+    cold = TelemetryHub()
+    cold._record({"event": "vram", "job_id": "j1", "vram_dedicated_mb": 2048.0,
+                  "vram_shared_mb": 0.0})
+    cached = cold.state["last_vram"]
+    check("with no prior OS reading the runtime figure is the only one, named unavailable",
           cached["vram_dedicated_effective_mb"] == 2048.0
-          and cached["vram_dedicated_os_mb"] is None, json.dumps(cached))
+          and cached["vram_dedicated_os_mb"] is None
+          and cached["vram_dedicated_os_source"] == "unavailable", json.dumps(cached))
     gateway.state.hub.state["last_vram"] = dict(cached)
     health = asyncio.run(gateway.system_health())
-    check("health falls back to the runtime figure when the OS one is absent",
-          health["vram_dedicated_used_mb"] == 2048.0, str(health["vram_dedicated_used_mb"]))
+    check("health falls back to the runtime figure only on a cold start",
+          health["vram_dedicated_used_mb"] == 2048.0
+          and health["vram_dedicated_os_source"] == "unavailable",
+          str(health["vram_dedicated_used_mb"]))
+
+    # QA's 6c67ec1 case: a job ends and the next event carries no OS figure - the
+    # last honest reading must be carried forward, named and aged, not dropped
+    hub._record({"event": "vram", "job_id": "j1", "vram_dedicated_mb": 3643.3,
+                 "vram_dedicated_os_mb": 3453.4, "vram_shared_mb": 0.0, "ts": 1000.0})
+    hub._record({"event": "vram", "job_id": "", "vram_dedicated_mb": 1704.7,
+                 "vram_shared_mb": 0.0, "ts": 1060.0})
+    cached = hub.state["last_vram"]
+    check("an OS-less event keeps the last reading, named 'last_sample' with its age",
+          cached["vram_dedicated_os_mb"] == 3453.4
+          and cached["vram_dedicated_os_source"] == "last_sample"
+          and cached["vram_dedicated_os_age_s"] == 60.0, json.dumps(cached))
+    check("the effective figure never reverts below the carried OS reading",
+          cached["vram_dedicated_effective_mb"] == 3453.4,
+          str(cached["vram_dedicated_effective_mb"]))
+    gateway.state.hub.state["last_vram"] = dict(cached)
+    health = asyncio.run(gateway.system_health())
+    check("health is honest while idle (QA's measured case: used 1705, lease 3453)",
+          health["vram_dedicated_used_mb"] == 3453.4
+          and health["vram_dedicated_runtime_mb"] == 1704.7
+          and health["vram_dedicated_os_source"] == "last_sample"
+          and health["vram_dedicated_used_mb"] >= health["vram_dedicated_runtime_mb"],
+          f"used {health['vram_dedicated_used_mb']} runtime {health['vram_dedicated_runtime_mb']} "
+          f"source {health['vram_dedicated_os_source']}")
+    hub._record({"event": "vram", "job_id": "j2", "vram_dedicated_mb": 3000.0,
+                 "vram_dedicated_os_mb": 3500.0, "vram_shared_mb": 0.0, "ts": 1100.0})
+    check("a fresh sample returns the source to 'live'",
+          hub.state["last_vram"]["vram_dedicated_os_source"] == "live"
+          and hub.state["last_vram"]["vram_dedicated_os_age_s"] == 0.0,
+          json.dumps(hub.state["last_vram"]))
+
+    # the worker's idle sampler publishes the OS figure off the serve loop
+    from app.engine.worker import EngineWorker
+    import queue as _queue
+
+    worker = EngineWorker(_queue.Queue(), _queue.Queue())
+    worker._vram_sample = lambda with_shared=False: (1704.7, 0.0)     # avoid the counter query
+    import app.engine.rocm_pacing as _rp
+    saved_os = _rp.last_process_dedicated_mb
+    _rp.last_process_dedicated_mb = 3453.4
+    try:
+        worker._maybe_idle_vram_sample()
+        deadline = time.time() + 5.0
+        events = []
+        while time.time() < deadline and not events:
+            events = _drain(worker.evt_q)
+            time.sleep(0.05)
+        emitted = next((e for e in events if e.get("event") == "vram"), None)
+        check("the worker's idle sampler emits the OS figure while idle",
+              emitted is not None and emitted.get("vram_dedicated_os_mb") == 3453.4
+              and emitted.get("job_id") == "" and emitted.get("idle_sample") is True,
+              json.dumps(emitted, default=str)[:150])
+        worker._maybe_idle_vram_sample()
+        check("the idle sampler is rate-limited (no second sample in the same window)",
+              len(_drain(worker.evt_q)) == 0)
+    finally:
+        _rp.last_process_dedicated_mb = saved_os
 
     # the spill semantics are untouched: this key is still the guard's reading
     hub._record({"event": "vram", "job_id": "j1", "vram_dedicated_mb": 1352.0,
