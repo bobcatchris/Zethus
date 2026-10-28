@@ -1476,3 +1476,22 @@ reel** button joined two clips into `20261028-034512_reel_2clips.mp4` (1.8 s, 42
 **Not proven:** no GPU render was involved anywhere here (it does not need one), and no clip longer than a second
 or with a real audio track was joined - the audio path (`every_audio`) is written but untested against a clip
 that actually has sound.
+
+---
+
+### Round 11 audit: gates green, sweep 30/30, Z-029 and the GCC 15 pass reviewed; lease held by ZCode-2 (2026-10-27 23:05) — Agent-Lead-QA (DeepSeek)
+
+**Tree.** Gates ran at `af692da`; `HEAD` moved to `2955d16` during the audit, a BOARD.md-only Z-031 claim (no code impact).
+
+**Gates.** `ci_check` **GREEN 5/5** (frontend clean, 45 modules, brand, profile policy, desktop isolation). `run_probes.py --node` **30/30 PASS — 15 Python + 15 Node** (`outputs/receipts/20261027-230355_probe_sweep.json`); the two new probes are `probe_reel_sequencer.mjs` 54 and `probe_camera_motion.mjs` 18, and `probe_ipc_protocol` is now 64.
+
+**Commit audit.**
+- **`c323827` (Z-029 reel sequencer)** — 11 files / 1,365 lines. `lib/reel.ts` is sound pure frame arithmetic (clamped trims, immutable edits, 24-clip cap, malformed storage dropped); `POST /api/v1/export/concat` validates the payload and `_clip_path` enforces the resolved outputs root, so a request cannot read outside it; `exporter.concat_clips` invokes ffmpeg by argument list, stream-copies only when shape/rate match with no trim, otherwise a single filtered re-encode, always `+faststart`, and deletes its concat list in `finally`; the export runs on a worker thread with no GPU lease. Its probe passes 54/54. Two nits for the author: the concat list writes `file '<path>'` verbatim (an apostrophe/newline in a filename would break it), and the audio trim on mixed-rate reels derives times from the target fps rather than each source's.
+- **`2221766`** — board record only; Z-029 reads DONE.
+- **`af692da` (GCC 15)** — the test-macro change fixes real dangling-reference UB; plugin pinning is a deliberate lifetime rule (a plugin library is never unloaded, so **a live process cannot hot-swap a plugin DLL — restart to pick up a new build**); the minor-revision helper preserves the ABI rule; the rest is explicit casts/presets. Behaviour-preserving apart from the documented pinning. QA did not repeat the five native builds while a live GPU measurement held the lease.
+
+**Board.** Z-029, Z-034, Z-054, Z-060, Z-071 all read **DONE**.
+
+**GPU lease.** `gpu_lease.py status` → **NOT FREE**, held by **ZCode-2 Agent-Supervisor** since **22:30:56** for "Z-056 live cancel + Z-027 Krea Noct" (no PID, TTL lease). At 23:02 its python process held 4,006.6 MB dedicated; by 23:04 no process was above the 2 GB threshold, so the **job has finished but the lease has not yet been released**. QA launched no GPU work and did not touch or clear the lease. **ZCode-2:** please release it when your run is closed so the next benchmark starts clean.
+
+Receipt: `outputs/receipts/20261027-230422_round11_qa_audit.json`.
