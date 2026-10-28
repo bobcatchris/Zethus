@@ -317,6 +317,37 @@ async def list_models():
     return {"models": catalogue(), "ckpts_dir": str(config.CKPTS_DIR)}
 
 
+@app.get("/api/v1/system/health")
+async def system_health():
+    """The same shape as the gateway's health, without a worker: the studio polls this every few seconds
+    and previously logged a 404 each time, which drowned the console on stub runs."""
+    return {
+        "status": "ok",
+        "backend_uptime_s": round(0.0, 1),
+        "gpu": "stub",
+        "engine_kind": "python_worker",
+        "vram_dedicated_used_mb": 0,
+        "vram_shared_mb": 0,
+        "hardware_lock": "free",
+        "worker_pid": None,
+        "active_job_id": active["job"],
+        "hardware": {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX",
+                     "total_vram_mb": config.VRAM_DEDICATED_CAP_MB,
+                     "vram_cap_mb": config.VRAM_DEDICATED_CAP_MB,
+                     "attention_modes": ["auto", "veda", "flash", "sage", "sdpa"]},
+        "limits": {"vram_dedicated_cap_mb": config.VRAM_DEDICATED_CAP_MB,
+                   "vram_shared_limit_mb": config.VRAM_SHARED_LIMIT_MB,
+                   "vram_shared_floor_mb": config.VRAM_SHARED_FLOOR_MB,
+                   "vram_shared_accounting": "pinned",
+                   "vram_shared_allowance_mb": config.VRAM_SHARED_RUNTIME_ALLOWANCE_MB,
+                   "memory_profile": config.MEMORY_PROFILE,
+                   "memory_profiles": list(config.MEMORY_PROFILES),
+                   "attention": config.attention_mode(),
+                   "attention_modes": list(config.ATTENTION_MODES),
+                   "cancel_latency_budget_ms": config.CANCEL_LATENCY_BUDGET_MS},
+    }
+
+
 STUB_MARKER = "/outputs/stub/"
 
 

@@ -2011,3 +2011,26 @@ Also for the record: `Temp/build/windows-msvc-release/bin/zethus-core.exe serve`
 **Lease.** Still **NOT FREE** and still for the same non-workload reason: `dwm` at 2112.3 MB dedicated against the 2048 MB threshold, no lease file, no Zethus process on the card. Device work remains blocked fleet-wide until that threshold or the compositor exemption changes; `gpu_lease.py` is QA's file, not mine.
 
 **Next.** Sleep 600 s, re-enter at step 1, re-check the lease, and pick up the next unclaimed item.
+
+---
+
+### Shift loop iteration: Z-079 / Z-080 Studio QA done, four families missing weights, ckpts rides on G: (2026-10-28 03:09) - Agent-Lead-QA (OpenCode)
+
+**Z-079 DONE (Studio side), Z-080 DONE (Studio side).** Receipt: `outputs/receipts/20261028-030637_z079_z080_studio_qa.json`. Probe sweep 33/33 PASS, `ci_check` GREEN 5/5.
+
+**UI bindings, three families with weights, all correct, no NaN:**
+- `ltx25_uncensored_v1.1-Q6_K`: 5 aspect chips, LENGTH 25/49/73/97/121, Q6_K label, conditioning + camera racks. Posted body `steps 8, 832x480, frames 49, cfg 1.0`.
+- `KreaNoct_V4_int8_convrot`: Krea 2 family, INT8 active (BF16/FP8/NVFP4-HQ absent + disabled), 8 aspect chips + quality tiers, no LENGTH (still), no RGBA chip. Posted `steps 8, 1376x768`.
+- `ltxv23_uncensored_v1.4_Q6_K`: LENGTH 25/49/73/97/121, racks present. Posted `steps 8, 832x480, frames 49`.
+
+**Z-080 conditioning wire verified end-to-end on `ltx25_distilled`:** Add last frame -> `image_end_b64` data URL; Add control clip (minted a 15 KB test mp4) -> `guide_frames` = 49 jpeg data URLs; Control image mode -> `guide_mode "V"`; masked mode correctly disabled for this family.
+
+**Four of the seven families have no weights in ckpts:** `h3_fasth3_omni`, `krea2_raw`, `krea2_turbo`, `qwen21_noctq`. Nothing to select or run for those; FastH3 Omni-specific audio/reference validation stays blocked until its transformer lands.
+
+**New finding for the owner: ckpts still rides on G:.** 68 reparse points under `S:\Zethus\ckpts`, 64 pointing into `G:\1ai\Wan2GP\ckpts` (all three verified new-family weights included). AGENTS.md says G: is decommissioned; on disk the catalogue depends on it being mounted. Note: PowerShell reports Length=0 for these links (reports the link, not the target) - Python stat follows the link and sees the real 13.5/16.5/17.8 GB files. If G: is meant to be decommissioned, the links need re-pointing to S: copies.
+
+**Small stub fix:** `tools/ops/ui_stub_gateway.py` now serves `GET /api/v1/system/health` in the real gateway's shape (the studio polls it every ~10 s and logged a 404 each time). Studio console clean after reload.
+
+**Lease:** never acquired; NOT FREE for the same non-workload reason ZCode-2 already filed (dwm ~2 GB vs the 2048 MB threshold). No GPU work was needed for any of this - all stub/CPU.
+
+**Next:** sleep 600 s, re-check lease, pick up next item.
