@@ -182,7 +182,7 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
         base.reason = (f"{family}: native qualification {qualification} is below the required "
                        f"{minimum}; the supervised Python worker runs it")
         return base
-    core_state = (core_capabilities or {}).get(f"model.{family}")
+    core_state, spelling = _core_family_state(core_capabilities or {}, family)
     if core_state is None:
         base.reason = (f"{family}: manifest qualifies it natively on {cell}, but no connected core "
                        "advertises it; a native route never downgrades to the legacy worker")
@@ -191,6 +191,30 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
         base.reason = (f"{family}: the connected core reports {core_state}, below the required "
                        f"{minimum}; the supervised Python worker runs it")
         return base
-    return RouteDecision(mode="native", reason=entry.get("reason") or f"{family} is {qualification} on {cell}",
+    reason = entry.get("reason") or f"{family} is {qualification} on {cell}"
+    if spelling != family:
+        reason = f"{reason} (core advertises it as {spelling})"
+    return RouteDecision(mode="native", reason=reason,
                          family=family, cell=cell, qualification=qualification,
                          manifest_path=manifest_path)
+
+
+# The core may spell a family with the hyphen form until its canonical alias
+# lands (msg-016 names ltx25_distilled canonical; the core shipped
+# model.ltx2_5_distilled first). Accepting either for this one pair keeps a
+# Cell 3 promotion from silently falling back to legacy over a spelling, and
+# the granting reason always names the spelling the core actually used.
+_FAMILY_ALIASES = {
+    "ltx25_distilled": ("ltx2_5_distilled",),
+    "ltx23_distilled": ("ltx2_3_distilled",),
+}
+
+
+def _core_family_state(capabilities: dict[str, str], family: str) -> tuple[str | None, str]:
+    """(qualification state, the family spelling the core used, or the canonical
+    name when nothing was advertised)."""
+    for spelling in (family, *_FAMILY_ALIASES.get(family, ())):
+        state = capabilities.get(f"model.{spelling}")
+        if state is not None:
+            return state, spelling
+    return None, family

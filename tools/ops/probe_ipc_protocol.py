@@ -555,6 +555,12 @@ def section_routing() -> None:
     check("routing qualified family + core agreement -> native",
           d.mode == "native" and d.cell == "windows+gfx1100"
           and d.qualification == "e2e_verified", d.reason)
+    d = routing.route_for("ltx", "ltx25_distilled", hardware=gfx,
+                          core_capabilities={"model.ltx2_5_distilled": "e2e_verified"},
+                          manifest_path=str(path))
+    check("routing accepts the core's family alias spelling, naming it in the reason",
+          d.mode == "native" and "(core advertises it as ltx2_5_distilled)" in d.reason,
+          d.reason)
     d = routing.route_for("h3", "h3_eros", hardware=gfx,
                           core_capabilities={"model.h3_eros": "build_verified"},
                           manifest_path=str(path))
