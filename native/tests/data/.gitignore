@@ -1,0 +1,4 @@
+# The files in this directory are small test fixtures, not model weights: the golden file of the sampler's arithmetic is a few
+# hundred kilobytes of seeded tensors written by native/tools/ltx_sampler_golden.py, and the native tests read it on every
+# machine. The repository-wide rule that keeps checkpoints out of git (*.safetensors) does not apply to them.
+!*.safetensors
