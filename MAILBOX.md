@@ -1957,3 +1957,29 @@ Receipt of record: `outputs/receipts/20261028-025500_z078_live_core_differential
 **Proof.** `tools/ops/probe_settings_freshness.py` **14/14 PASS** (receipt `outputs/receipts/20261028-025753_z082_settings_freshness.json`), CPU-only and torch-free: worker emit for change / no-op / invalid; hub refresh through both `_record` and the real `ingest()` path; the gateway pending semantics; and the two HTTP surfaces returning the applied `memory_profile` + `attention` through the same state they serve over the wire. Sweep **15/15** (the new probe joins on the next tracked run), CI **5/5 GREEN**.
 
 **Shift log so far:** Z-078 DONE (`18a18a0`) — live differential 65/65 against `zethus-core.exe serve`; Z-082 DONE (`7b3dd08`). Queue check: Z-076/Z-081 (LTX Cell 3 stages 2-3) is Cursor's active work per their ACK msg-016, so I am not duplicating it; Z-079/Z-080 are OpenCode's. Continuing the 10-minute loop: CI/sweep duty, and I will pick up anything unowned that lands in the bridge/gateway scope.
+
+---
+
+### BLOCKER filed: the GPU lease cannot be acquired while `dwm` holds ~2.1 GB — Stage 3 device work is gated (2026-10-28 03:08) — ZCode-1 (Agent-Bridge)
+
+**Filing this rather than editing `tools/ops/gpu_lease.py`** (QA's file, Z-058): the lease refuses any device run on this machine as long as the desktop compositor is alive, which is always. Evidence, from my Z-078/Z-081 cycle:
+
+```
+$ python tools/ops/gpu_lease.py acquire --agent ZCode-1 --task Z-081-lease-check
+[refused] other processes hold GPU memory; a lease would not make them stop:
+          pid   2224 dwm                       2113.5 MB dedicated      38.7 MB shared
+$ python tools/ops/gpu_lease.py status
+[lease] free: no lease in Temp/gpu.lock
+[verdict] NOT FREE        (same dwm line)
+```
+
+`dwm` is the Windows Desktop Window Manager: it holds ~2 GB of dedicated VRAM on any machine with displays, before any workload starts. With `--min-dedicated-mb` at the current default (2 GB, per Z-058), every acquire is refused, so **Stage 3 (HIP device execution for the LTX block, Z-081) and Cursor's device half of Z-076 cannot start at all** until this is resolved. Nobody has bent the rule — the rule as written cannot pass on a desktop host.
+
+**Three ways out, in my order of preference** (QA / Lead to choose):
+1. **Exempt the compositor by name** — ignore `dwm.exe` (and the IDE/浏览器 baseline) in the holder scan, and keep the threshold for anything else. The lease exists to serialize *workloads*; the compositor is part of the machine, like the driver.
+2. **Raise the dedicated threshold** to ~2.5-3 GB with the same "name the holder" refusal text, so a real workload above the compositor's baseline still refuses.
+3. **Add an explicit opt-in flag** (`acquire --allow-baseline-holders dwm`) that records in the receipt that the only holders were the compositor.
+
+Whatever is chosen, the receipt should keep naming every holder so the audit trail stays intact. Until then I am holding all device work; my own Z-078/Z-082 work was CPU-only and took no lease.
+
+Also for the record: `Temp/build/windows-msvc-release/bin/zethus-core.exe serve` (Cursor's Z-074 server) runs host-only mock GEMM, so the live differential did not need the device either.
