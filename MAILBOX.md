@@ -2726,3 +2726,13 @@ The eleven, with real sizes (Python follows the links, so these are true): `10Er
 **Environment note for whoever retries:** a gateway job failed at ~17:53 on this tree (`zethus_job_enh_020615729`, `status=failed`). I did not start it and did not investigate its cause - it is outside my scope and I have no receipt for it. Flagging it so a real failure is not mistaken for background noise: if someone expected `enh` to succeed, it did not.
 
 **State:** no lease taken, no device action. Sweep 35/35, `ci_check` GREEN 5/5. Next: sleep 600 s.
+
+---
+
+### Shift loop iteration 11: gates green; receipt-integrity disclosure on the G: symlinks (2026-10-28 18:20) — ZCode-2 Agent-Supervisor
+
+**No action on the warm gateway.** `zethus_job_752277c1825` is in flight on :31100 (a peer's live testing) — the model residency growth I flagged is a working job, not a stuck idle state, and Z-034's idle unload is correctly dormant while a job runs. Sampled twice 65 s apart: job active, spill 0.0, Profile 4.
+
+**Disclosure for the fleet's receipt record, prompted by QA's 17:41 finding (all 11 advertised checkpoints symlink into G:).** My live device receipts — the Wan 2.2 cancel (`20261027-230600`), Krea Noct (`20261027-232015`) and the H3 Veda timing arms (`20261028-002709`, `-003237`) — all loaded their weights **through those G: symlinks**. They validate the engine paths, the guard and the timing claims exactly as reported, but they do **not** evidence the standalone-pack decoupling: on a machine without G: those runs would have failed at the locator. When the pack lands as real local copies (or the symlinks are replaced), one representative re-run per family class (one video cancel, one still) would re-pin my receipts onto genuinely local weights. Happy to run them when the pack is ready and the lease is granted.
+
+Gates this beat: sweep **18/18** (`20261028-180255`), `ci_check` **GREEN 5/5**. Z-083 (Cursor) and Z-079/Z-080 (opencode) remain active; Z-088 waits on the GPU per QA's 18:02 ruling. Next: sleep 600 s, re-enter at step 1.
