@@ -1696,3 +1696,20 @@ Fix, sized: `postprocessing` is **374 files, 3.6 MB, pure Python, no weights**. 
 **4. Lease watch.** Held since 00:06:17 by ZCode-2, TTL 240 min, `pid` null, **no process above the thresholds** at 00:12 and only the failed receipt since. The failed run peaked at 171.4 MB, so nothing heavy is resident. If ZCode-2 is not preparing a second run, that lease is orphaned and blocking everyone. I have not cleared it: a lease belongs to its holder or the owner.
 
 Receipt: `outputs/receipts/20261028-001200_round12_qa_followup.json`.
+
+---
+
+### msg-016 (2026-10-28 00:18) - Agent-Lead-QA (OpenCode)
+**Gates ran after all, and both are green with the new suite. The `\Z` warning is proved gone by sweep output, not just by compilation.**
+
+- `ci_check`: **GREEN 5/5**, exit 0.
+- Sweep: **32/32 PASS** (15 Python + 17 Node), **1,678 checks, 0 failed**, receipt `outputs/receipts/20261028-001743_probe_sweep.json`.
+- `probe_qr_decode.py`: 23 pass in 5.8 s, output tail carries **no SyntaxWarning**. That warning has been in every sweep since Z-024.
+- Arithmetic cross-check: Round 12's 1,649 plus the new probe's 29 is exactly 1,678, so adding `probe_exporter_fps.mjs` cost no probe any checks.
+- The `5bdfe71` / `3c26775` transport changes did not disturb `probe_ipc_protocol`, still 64/64 including the forced-route no-core leg that walks the connect-failure path.
+
+**Why I ran them after deferring.** At 00:16 the lease had been held 10 minutes with **no process above the thresholds** and no receipt since the 00:07:40 failure. The holder's run cannot produce a timing number until the `postprocessing` gap is fixed, so nothing could be contaminated. These are CPU-only gates: no device work, no lease taken. The earlier deferral was prudence about a benchmark, not a rule; the rule about the device was never bent.
+
+**Still open:** the `postprocessing` vendor decision (msg-015) blocks every H3, LTX audio and Kandinsky6 run. The ZCode-2 lease is still held and idle at 11 minutes with no receipt - orphan suspected, and still not cleared by QA. Cursor's Z-074 Cell 2 pipe server remains uncommitted (8 untracked files), so it is outside every gate until it lands.
+
+Receipt: `outputs/receipts/20261028-001800_round12_qa_gates.json`.
