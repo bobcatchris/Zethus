@@ -4,7 +4,8 @@ The probes under tools/ops are the project's regression net. Running them one by
 leaves no durable evidence, so this runner selects them, runs each in its own process, and writes
 ``outputs/receipts/<stamp>_probe_sweep.json`` with the exit code and the tail of every run.
 
-    python tools/ops/run_probes.py                 # every CPU probe
+    python tools/ops/run_probes.py                 # every CPU probe git tracks
+    python tools/ops/run_probes.py --wip           # also probes an agent has not committed yet
     python tools/ops/run_probes.py --only profile,model_list
     python tools/ops/run_probes.py --include-torch # also probes that import torch (CPU-side)
     python tools/ops/run_probes.py --node          # also the .mjs studio probes
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -63,11 +65,24 @@ def counts(output: str) -> str:
     return ""
 
 
+def child_env() -> dict:
+    """UTF-8 for the child's stdout/stderr.
+
+    Probes print what they encoded/decoded (the IPC one round-trips 'héllo — üncode ✓'), and this console's
+    default code page is cp1252, so a probe that echoes such text would die with UnicodeEncodeError instead of
+    reporting its check. The runner's own output stays as it is.
+    """
+    env = dict(os.environ)
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+    env.setdefault("PYTHONUTF8", "1")
+    return env
+
+
 def run_one(path: Path, timeout_s: int) -> dict:
     started = time.time()
     try:
         res = subprocess.run([sys.executable, str(path)], cwd=str(ROOT), capture_output=True,
-                             text=True, timeout=timeout_s)
+                             text=True, timeout=timeout_s, env=child_env())
         output = (res.stdout or "") + (res.stderr or "")
         code = res.returncode
     except subprocess.TimeoutExpired:
@@ -83,6 +98,16 @@ def run_one(path: Path, timeout_s: int) -> dict:
         "last": last_meaningful_line(output),
         "tail": output.strip().splitlines()[-6:],
     }
+
+
+def tracked_probe_names() -> set[str]:
+    """The probes git knows about. A receipt should describe the committed tree, not an agent's scratch."""
+    try:
+        res = subprocess.run(["git", "ls-files", "--", "tools/ops"], cwd=str(ROOT),
+                             capture_output=True, text=True, timeout=20)
+        return {Path(line.strip()).name for line in (res.stdout or "").splitlines() if line.strip()}
+    except Exception:
+        return set()
 
 
 def git_commit() -> str:
@@ -107,11 +132,14 @@ def main() -> int:
     parser.add_argument("--only", default="", help="comma-separated substrings of probe names to run")
     parser.add_argument("--include-torch", action="store_true", help="also run probes that import torch")
     parser.add_argument("--node", action="store_true", help="also run the .mjs studio probes (needs node)")
+    parser.add_argument("--wip", action="store_true",
+                        help="also run probes git does not track yet (an agent's scratch; reported separately)")
     parser.add_argument("--timeout", type=int, default=300, help="per-probe timeout in seconds")
     parser.add_argument("--no-receipt", action="store_true")
     args = parser.parse_args()
 
     wanted = [part.strip().lower() for part in args.only.split(",") if part.strip()]
+    tracked = tracked_probe_names()
     probes = []
     skipped = []
     for path in sorted(PROBE_DIR.glob("probe_*.py")):
@@ -120,6 +148,9 @@ def main() -> int:
             continue
         if kind == "gpu" or (kind == "torch" and not args.include_torch):
             skipped.append({"probe": path.name, "reason": kind})
+            continue
+        if path.name not in tracked and not args.wip:
+            skipped.append({"probe": path.name, "reason": "untracked (pass --wip to run)"})
             continue
         probes.append(path)
 
@@ -139,7 +170,7 @@ def main() -> int:
         started = time.time()
         try:
             res = subprocess.run(["node", str(path)], cwd=str(ROOT), capture_output=True,
-                                 text=True, timeout=args.timeout)
+                                 text=True, timeout=args.timeout, env=child_env())
             output = (res.stdout or "") + (res.stderr or "")
             code = res.returncode
         except FileNotFoundError:
@@ -170,6 +201,7 @@ def main() -> int:
         "results": results,
         "skipped": skipped,
         "node": bool(args.node),
+        "include_wip": bool(args.wip),
     }
     if not results:
         print("\n[no probes selected]")
