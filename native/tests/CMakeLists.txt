@@ -16,9 +16,11 @@ zethus_add_test(models_test
     SOURCES models/models_test.cpp
     LIBS zethus_models)
 
+# The "backends" command loads the plugins built beside the program, so the mock plugin must exist first.
 zethus_add_test(cli_test
     SOURCES core/cli_test.cpp
-    LIBS zethus_cli)
+    LIBS zethus_cli
+    DEPENDS zethus_backend_mock)
 
 # ---- backend plugins ----------------------------------------------------------------------------
 # The plugin-side kit on its own: status mapping, bounded error records, handle tables, descriptor rules.

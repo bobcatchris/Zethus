@@ -10,16 +10,12 @@
 // The device half of the conformance suite is hip_gpu_test, which needs the GPU lease.
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
 #include <iterator>
 #include <string>
 #include <system_error>
 
-#if defined(_WIN32)
-#include <windows.h>
-#endif
-
 #include "gemm_conformance_cases.hpp"
+#include "vendor_modules.hpp"
 #include "zethus/runtime/paths.hpp"
 
 using namespace zethus;
@@ -60,34 +56,7 @@ host::Plugin hip_plugin() {
   return loaded.value();
 }
 
-// The name of a vendor module mapped into this process, or an empty string.
-std::string loaded_vendor_module() {
-#if defined(_WIN32)
-  for (const wchar_t* name : {L"amdhip64_7.dll", L"amdhip64_6.dll", L"amdhip64.dll", L"rocblas.dll", L"hipblas.dll"}) {
-    if (GetModuleHandleW(name) != nullptr) {
-      std::string narrow;
-      for (const wchar_t* c = name; *c != L'\0'; ++c) narrow.push_back(static_cast<char>(*c));  // ASCII names
-      return narrow;
-    }
-  }
-  return {};
-#else
-  std::ifstream maps("/proc/self/maps");
-  std::string line;
-  while (std::getline(maps, line)) {
-    for (const char* needle : {"libamdhip64", "librocblas", "libhipblas"}) {
-      if (line.find(needle) != std::string::npos) return needle;
-    }
-  }
-  return {};
-#endif
-}
-
-void expect_no_vendor_module() {
-  const std::string module = loaded_vendor_module();
-  ZT_CHECK(module.empty());
-  if (!module.empty()) ::zt::record_failure(__FILE__, __LINE__, "the vendor module " + module + " is loaded in this process");
-}
+using ::zt::expect_no_vendor_module;  // no HIP, rocBLAS, hipBLAS (or NVIDIA) module may be mapped
 
 constexpr zethus_gemm_type_combo kExpectedCombos[] = {
     {ZETHUS_DTYPE_F32, ZETHUS_DTYPE_F32, ZETHUS_DTYPE_F32, ZETHUS_DTYPE_F32},

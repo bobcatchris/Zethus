@@ -1,14 +1,17 @@
 #include "zethus/core/cli.hpp"
 
 #include <algorithm>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <set>
 #include <sstream>
 
 #include "zethus/build_info.hpp"
+#include "zethus/core/backend_host.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/formats/safetensors.hpp"
 #include "zethus/models/binding.hpp"
@@ -117,6 +120,8 @@ void print_help(std::ostream& out) {
          "  inspect <file> [--tensors] [--json]            header summary of a .safetensors file\n"
          "  bind <file> --component <id> [--list]          how the loader binds the file's tensors\n"
          "  hash <file>                                    SHA-256 of a whole file\n"
+         "  backends [--plugin-dir DIR] [--json]           the backend plugins beside this program: what each says\n"
+         "                                                 it is and which GEMM combinations it lists (static only)\n"
          "  manifest seed [--ckpts DIR] [--out FILE] [--file-digest]\n"
          "                                                 measure the family's files into a manifest\n"
          "  manifest verify [--manifest FILE] [--ckpts DIR] [--file-digest]\n"
@@ -332,6 +337,156 @@ int cmd_manifest_verify(const Parsed& p, std::ostream& out, std::ostream& err) {
   return all_match ? kExitOk : kExitFailure;
 }
 
+// ----------------------------------------------------------------------------------------- backends
+
+// What one plugin file said about itself. Only the static queries are made: no context is created, so
+// no vendor library is opened and no device is touched.
+struct BackendReport {
+  std::string name;  // taken from the file name
+  fs::path file;
+  std::optional<Error> failure;
+  host::BackendDescription description;
+  std::vector<host::GemmImplementation> gemm;
+};
+
+fs::path absolute_or_same(const fs::path& p) {
+  std::error_code ec;
+  fs::path a = fs::absolute(p, ec);
+  return ec ? p : a;
+}
+
+BackendReport inspect_backend(const fs::path& directory, const std::string& name) {
+  BackendReport report;
+  report.name = name;
+  report.file = absolute_or_same(host::plugin_path(directory, name));
+  Result<host::Plugin> plugin = host::Plugin::load(report.file);
+  if (!plugin) {
+    report.failure = std::move(plugin).take_error();
+    return report;
+  }
+  Result<host::BackendDescription> described = plugin->describe();
+  if (!described) {
+    report.failure = std::move(described).take_error();
+    return report;
+  }
+  Result<std::vector<host::GemmImplementation>> gemm = plugin->gemm_implementations();
+  if (!gemm) {
+    report.failure = std::move(gemm).take_error();
+    return report;
+  }
+  report.description = std::move(described).value();
+  report.gemm = std::move(gemm).value();
+  return report;
+}
+
+const char* combo_dtype(zethus_dtype t) { return dtype_name(static_cast<DType>(t)); }
+
+std::string combo_text(const zethus_gemm_type_combo& c) {
+  return strf("%s x %s -> %s, compute %s", combo_dtype(c.a_type), combo_dtype(c.b_type), combo_dtype(c.c_type),
+              combo_dtype(c.compute_type));
+}
+
+void write_backends_json(const fs::path& directory, const std::vector<BackendReport>& reports, std::ostream& out) {
+  json::Writer w(true, 2);
+  w.begin_object();
+  w.key("plugin_dir").value(path_to_utf8(directory));
+  w.key("static_queries_only").value(true);
+  w.key("backends").begin_array();
+  for (const BackendReport& r : reports) {
+    w.begin_object();
+    w.key("name").value(r.name);
+    w.key("file").value(path_to_utf8(r.file));
+    w.key("loaded").value(!r.failure.has_value());
+    if (r.failure) {
+      w.key("error").begin_object();
+      w.key("code").value(errc_name(r.failure->code));
+      w.key("message").value(r.failure->message);
+      w.end_object();
+    } else {
+      w.key("backend").value(r.description.name);
+      w.key("vendor").value(r.description.vendor);
+      w.key("version").value(r.description.version);
+      w.key("build_libraries").value(r.description.build_libraries);
+      w.key("device").value(r.description.device);
+      w.key("gemm").begin_array();
+      for (const host::GemmImplementation& impl : r.gemm) {
+        w.begin_object();
+        w.key("name").value(impl.name);
+        w.key("library").value(impl.library);
+        w.key("strided_batch").value(impl.strided_batch);
+        w.key("combos").begin_array();
+        for (const zethus_gemm_type_combo& c : impl.combos) {
+          w.begin_object();
+          w.key("a").value(combo_dtype(c.a_type));
+          w.key("b").value(combo_dtype(c.b_type));
+          w.key("c").value(combo_dtype(c.c_type));
+          w.key("compute").value(combo_dtype(c.compute_type));
+          w.end_object();
+        }
+        w.end_array();
+        w.end_object();
+      }
+      w.end_array();
+    }
+    w.end_object();
+  }
+  w.end_array();
+  w.end_object();
+  out << w.str();
+}
+
+void write_backends_text(const fs::path& directory, const std::vector<BackendReport>& reports, std::ostream& out) {
+  out << "backend plugins in " << path_to_utf8(directory) << "\n";
+  for (const BackendReport& r : reports) {
+    out << "\n";
+    if (r.failure) {
+      out << strf("%-8s FAILED  %s: %s\n", r.name.c_str(), errc_name(r.failure->code), r.failure->message.c_str());
+      out << "         " << path_to_utf8(r.file) << "\n";
+      continue;
+    }
+    const host::BackendDescription& d = r.description;
+    out << strf("%-8s vendor %s, %s, version %s\n", r.name.c_str(), d.vendor.c_str(),
+                d.device ? "runs on an accelerator" : "runs on the host", d.version.c_str());
+    if (!d.build_libraries.empty()) out << "         built against: " << d.build_libraries << "\n";
+    out << "         " << path_to_utf8(r.file) << "\n";
+    for (const host::GemmImplementation& impl : r.gemm) {
+      out << strf("         gemm %s  (library %s%s)\n", impl.name.c_str(), impl.library.c_str(),
+                  impl.strided_batch ? ", strided batch" : "");
+      for (const zethus_gemm_type_combo& c : impl.combos) out << "           " << combo_text(c) << "\n";
+    }
+  }
+  out << "\nstatic queries only: no device context was created and no GPU was touched\n";
+}
+
+int cmd_backends(const Parsed& p, std::ostream& out, std::ostream& err) {
+  const std::string given = p.value("plugin-dir");
+  const fs::path directory = given.empty() ? executable_dir() : path_from_utf8(given);
+  std::error_code ec;
+  if (directory.empty() || !fs::is_directory(directory, ec)) {
+    return fail(err, make_error(Errc::NotFound, "'" + path_to_utf8(directory) + "' is not a directory"
+                                                    " (name the plugin directory with --plugin-dir)"));
+  }
+  const fs::path absolute_directory = absolute_or_same(directory);
+  const std::vector<std::string> names = host::discover_plugins(absolute_directory);
+  if (names.empty()) {
+    return fail(err, make_error(Errc::NotFound, "no backend plugins (" + host::plugin_file_name("<name>") + ") in '" +
+                                                    path_to_utf8(absolute_directory) + "'"));
+  }
+
+  std::vector<BackendReport> reports;
+  bool all_loaded = true;
+  for (const std::string& name : names) {
+    reports.push_back(inspect_backend(absolute_directory, name));
+    all_loaded = all_loaded && !reports.back().failure.has_value();
+  }
+  if (p.flag("json")) {
+    write_backends_json(absolute_directory, reports, out);
+  } else {
+    write_backends_text(absolute_directory, reports, out);
+  }
+  return all_loaded ? kExitOk : kExitFailure;
+}
+
 }  // namespace
 
 int run(const std::vector<std::string>& args, std::ostream& out, std::ostream& err) {
@@ -365,6 +520,11 @@ int run(const std::vector<std::string>& args, std::ostream& out, std::ostream& e
     Result<Parsed> p = parse_args(args, 1, Spec{{}, {}, 1, 1});
     if (!p) return usage_error(err, p.error().message);
     return cmd_hash(*p, out, err);
+  }
+  if (command == "backends") {
+    Result<Parsed> p = parse_args(args, 1, Spec{{"json"}, {"plugin-dir"}, 0, 0});
+    if (!p) return usage_error(err, p.error().message);
+    return cmd_backends(*p, out, err);
   }
   if (command == "manifest") {
     if (args.size() < 2) return usage_error(err, "manifest needs 'seed' or 'verify'");

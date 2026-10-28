@@ -1,9 +1,14 @@
 // Drives the zethus-core command line in-process, on synthetic files, and captures what it prints.
+#include <algorithm>
+#include <filesystem>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include "../formats/fixtures.hpp"
+#include "vendor_modules.hpp"
+#include "zethus/core/backend_host.hpp"
 #include "zethus/core/cli.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/models/ltx25.hpp"
@@ -39,6 +44,27 @@ std::string write_sample(const char* name) {
 }
 
 bool contains(const std::string& text, const std::string& what) { return text.find(what) != std::string::npos; }
+
+// A fresh directory under the scratch area holding a copy of the mock plugin and nothing else.
+std::filesystem::path plugin_dir_with_mock(const char* name) {
+  const std::filesystem::path dir = zt::scratch_dir() / name;
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  const std::string file = host::plugin_file_name("mock");
+  std::filesystem::copy_file(std::filesystem::path(ZETHUS_BIN_DIR) / file, dir / file);
+  return dir;
+}
+
+// The "backends" array of a --json report, indexed by the plugin file's backend name.
+const json::Value* find_backend(const json::Value& doc, const std::string& name) {
+  const json::Value* all = doc.find("backends");
+  if (all == nullptr || !all->is_array()) return nullptr;
+  for (const json::Value& b : all->as_array()) {
+    const json::Value* n = b.find("name");
+    if (n != nullptr && n->is_string() && n->as_string() == name) return &b;
+  }
+  return nullptr;
+}
 
 }  // namespace
 
@@ -77,6 +103,10 @@ ZT_TEST(cli, usage_errors_exit_2_and_name_the_problem) {
            {"manifest", "polish"},
            {"manifest", "seed", "extra"},
            {"version", "extra"},
+           {"backends", "extra"},
+           {"backends", "--nonsense"},
+           {"backends", "--json=1"},
+           {"backends", "--plugin-dir"},
        }) {
     const Run r = run_cli(args);
     ZT_CHECK_EQ(r.code, zethus::cli::kExitUsage);
@@ -190,4 +220,110 @@ ZT_TEST(cli, manifest_seed_fails_clearly_when_the_files_are_absent) {
   ZT_CHECK_EQ(r.code, 1);
   ZT_CHECK(contains(r.err, "cannot find"));
   ZT_CHECK(r.out.empty());
+}
+
+// ------------------------------------------------------------------------------------------- backends
+
+ZT_TEST(cli, backends_reports_what_a_plugin_says_about_itself) {
+  const std::filesystem::path dir = plugin_dir_with_mock("cli_backends_ok");
+
+  const Run text = run_cli({"backends", "--plugin-dir", path_to_utf8(dir)});
+  ZT_CHECK_EQ(text.code, 0);
+  ZT_CHECK(text.err.empty());
+  ZT_CHECK(contains(text.out, "backend plugins in "));
+  ZT_CHECK(contains(text.out, "mock "));
+  ZT_CHECK(contains(text.out, "vendor reference, runs on the host"));
+  ZT_CHECK(contains(text.out, "built against: none (host reference arithmetic)"));
+  ZT_CHECK(contains(text.out, "gemm reference_gemm"));
+  ZT_CHECK(contains(text.out, "F32 x F32 -> F32, compute F32"));
+  ZT_CHECK(contains(text.out, "F16 x F16 -> F32, compute F32"));
+  ZT_CHECK(contains(text.out, "BF16 x BF16 -> BF16, compute F32"));
+  ZT_CHECK(contains(text.out, "I8 x I8 -> I32, compute I32"));
+  ZT_CHECK(contains(text.out, "no device context was created and no GPU was touched"));
+
+  const Run js = run_cli({"backends", "--plugin-dir=" + path_to_utf8(dir), "--json"});
+  ZT_CHECK_EQ(js.code, 0);
+  const Result<json::Value> doc = json::parse(js.out);
+  ZT_REQUIRE_OK(doc);
+  ZT_CHECK(doc->find("static_queries_only")->as_bool());
+  ZT_CHECK_EQ(doc->find("backends")->as_array().size(), 1u);
+  const json::Value* mock = find_backend(*doc, "mock");
+  ZT_REQUIRE(mock != nullptr);
+  ZT_CHECK(mock->find("loaded")->as_bool());
+  ZT_CHECK_EQ(mock->find("backend")->as_string(), std::string("mock"));
+  ZT_CHECK_EQ(mock->find("vendor")->as_string(), std::string("reference"));
+  ZT_CHECK(!mock->find("device")->as_bool());
+  const json::Value* gemm = mock->find("gemm");
+  ZT_REQUIRE(gemm != nullptr && gemm->is_array() && !gemm->as_array().empty());
+  const json::Value& first = gemm->as_array().front();
+  ZT_CHECK_EQ(first.find("name")->as_string(), std::string("reference_gemm"));
+  ZT_CHECK(first.find("strided_batch")->as_bool());
+  bool has_int8 = false;
+  for (const json::Value& c : first.find("combos")->as_array()) {
+    has_int8 = has_int8 || (c.find("a")->as_string() == "I8" && c.find("c")->as_string() == "I32");
+  }
+  ZT_CHECK(has_int8);
+}
+
+ZT_TEST(cli, backends_names_a_file_that_is_not_a_plugin_and_still_lists_the_rest) {
+  const std::filesystem::path dir = plugin_dir_with_mock("cli_backends_mixed");
+  const std::string not_a_library = "this is not a library";
+  zt::write_file(dir / host::plugin_file_name("bogus"),
+                 std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(not_a_library.data()), not_a_library.size()));
+
+  const Run text = run_cli({"backends", "--plugin-dir", path_to_utf8(dir)});
+  ZT_CHECK_EQ(text.code, zethus::cli::kExitFailure);
+  ZT_CHECK(contains(text.out, "bogus    FAILED"));
+  ZT_CHECK(contains(text.out, "vendor reference"));  // the mock is still reported
+
+  const Run js = run_cli({"backends", "--plugin-dir", path_to_utf8(dir), "--json"});
+  ZT_CHECK_EQ(js.code, 1);
+  const Result<json::Value> doc = json::parse(js.out);
+  ZT_REQUIRE_OK(doc);
+  const json::Value* bogus = find_backend(*doc, "bogus");
+  ZT_REQUIRE(bogus != nullptr);
+  ZT_CHECK(!bogus->find("loaded")->as_bool());
+  ZT_CHECK(bogus->find("error") != nullptr && !bogus->find("error")->find("message")->as_string().empty());
+  ZT_CHECK(bogus->find("gemm") == nullptr);
+  const json::Value* mock = find_backend(*doc, "mock");
+  ZT_REQUIRE(mock != nullptr);
+  ZT_CHECK(mock->find("loaded")->as_bool());
+}
+
+ZT_TEST(cli, backends_fails_clearly_for_a_missing_or_empty_directory) {
+  const Run missing = run_cli({"backends", "--plugin-dir", path_to_utf8(zt::scratch_dir() / "cli_backends_nowhere")});
+  ZT_CHECK_EQ(missing.code, zethus::cli::kExitFailure);
+  ZT_CHECK(contains(missing.err, "is not a directory"));
+  ZT_CHECK(missing.out.empty());
+
+  const std::filesystem::path empty = zt::scratch_dir() / "cli_backends_empty";
+  std::filesystem::remove_all(empty);
+  std::filesystem::create_directories(empty);
+  const Run none = run_cli({"backends", "--plugin-dir", path_to_utf8(empty)});
+  ZT_CHECK_EQ(none.code, zethus::cli::kExitFailure);
+  ZT_CHECK(contains(none.err, "no backend plugins"));
+  ZT_CHECK(none.out.empty());
+}
+
+ZT_TEST(cli, backends_by_default_lists_every_plugin_built_beside_the_program_and_opens_no_vendor_library) {
+  // Whatever this build produced (the mock always; the HIP and CUDA plugins when their presets are on) is
+  // loaded and described from the program's own directory, and no vendor module is mapped afterwards.
+  const std::vector<std::string> built = host::discover_plugins(ZETHUS_BIN_DIR);
+  ZT_REQUIRE(!built.empty());
+
+  const Run js = run_cli({"backends", "--json"});
+  ZT_CHECK_EQ(js.code, 0);
+  const Result<json::Value> doc = json::parse(js.out);
+  ZT_REQUIRE_OK(doc);
+  const json::Value* all = doc->find("backends");
+  ZT_REQUIRE(all != nullptr);
+  std::set<std::string> listed;
+  for (const json::Value& b : all->as_array()) {
+    listed.insert(b.find("name")->as_string());
+    ZT_CHECK(b.find("loaded")->as_bool());
+    ZT_CHECK(!b.find("gemm")->as_array().empty());
+  }
+  ZT_CHECK(listed == std::set<std::string>(built.begin(), built.end()));
+  ZT_CHECK(listed.count("mock") == 1);
+  zt::expect_no_vendor_module();
 }

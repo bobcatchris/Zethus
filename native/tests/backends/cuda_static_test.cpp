@@ -14,16 +14,12 @@
 // The device half of the conformance suite is cuda_gpu_test, which needs a real toolkit and the GPU lease.
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
 #include <iterator>
 #include <string>
 #include <system_error>
 
-#if defined(_WIN32)
-#include <windows.h>
-#endif
-
 #include "gemm_conformance_cases.hpp"
+#include "vendor_modules.hpp"
 #include "zethus/runtime/paths.hpp"
 
 using namespace zethus;
@@ -64,35 +60,7 @@ host::Plugin cuda_plugin() {
   return loaded.value();
 }
 
-// The name of a vendor module mapped into this process, or an empty string.
-std::string loaded_vendor_module() {
-#if defined(_WIN32)
-  for (const wchar_t* name : {L"cudart64_13.dll", L"cudart64_12.dll", L"cudart64_110.dll", L"cublas64_13.dll",
-                              L"cublas64_12.dll", L"cublas64_11.dll", L"nvcuda.dll"}) {
-    if (GetModuleHandleW(name) != nullptr) {
-      std::string narrow;
-      for (const wchar_t* c = name; *c != L'\0'; ++c) narrow.push_back(static_cast<char>(*c));  // ASCII names
-      return narrow;
-    }
-  }
-  return {};
-#else
-  std::ifstream maps("/proc/self/maps");
-  std::string line;
-  while (std::getline(maps, line)) {
-    for (const char* needle : {"libcudart", "libcublas", "libcuda.so"}) {
-      if (line.find(needle) != std::string::npos) return needle;
-    }
-  }
-  return {};
-#endif
-}
-
-void expect_no_vendor_module() {
-  const std::string module = loaded_vendor_module();
-  ZT_CHECK(module.empty());
-  if (!module.empty()) ::zt::record_failure(__FILE__, __LINE__, "the vendor module " + module + " is loaded in this process");
-}
+using ::zt::expect_no_vendor_module;  // no CUDA runtime, cuBLAS or driver module (nor any AMD one) may be mapped
 
 constexpr zethus_gemm_type_combo kExpectedCombos[] = {
     {ZETHUS_DTYPE_F32, ZETHUS_DTYPE_F32, ZETHUS_DTYPE_F32, ZETHUS_DTYPE_F32},
