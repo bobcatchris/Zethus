@@ -714,6 +714,44 @@
     border-style: dashed;
   }
 
+  /* the style matrix (Z-032): chips wrap on a narrow deck; an active one reads as pressed */
+  .style-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .style-chip.on {
+    border-color: var(--border-2);
+    box-shadow: inset 0 0 0 1px var(--border-2);
+  }
+
+  .style-chip.none {
+    border-style: dashed;
+  }
+
+  .style-chip.none:disabled {
+    opacity: 0.42;
+    cursor: default;
+  }
+
+  .style-count {
+    font-size: 11px;
+    color: var(--text-3);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .style-note {
+    margin: 0;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--text-3);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
   .popover {
     position: absolute;
     z-index: 40;

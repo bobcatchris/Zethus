@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { DEFAULT_CLIP_SECONDS, nearestPresetSeconds } from "@/lib/clipLength";
 import type { ResolutionTier } from "@/lib/imageShape";
+import { normalizeStyleIds, toggleStyleId } from "@/lib/stylePresets";
 
 // Decline HMR so store edits reload cleanly instead of leaving the React tree
 // subscribed to a stale store instance (see useLayoutStore.ts).
@@ -56,12 +57,22 @@ interface ComposerStoreState {
   promptPlus: boolean;
   /** RGBA: keep the generated alpha channel (image models that support it). */
   rgba: boolean;
+  /**
+   * Active style presets (Z-032), in matrix order. They are persisted, like aspect and tier: a chosen
+   * look is a preference, and the chips show it again after a reload. Dispatch composes them onto the
+   * request; the prompt field holds the typed text only.
+   */
+  styleIds: string[];
 
   setAspect: (aspect: string) => void;
   setTier: (tier: ResolutionTier) => void;
   setClipSeconds: (seconds: number) => void;
   setPromptPlus: (on: boolean) => void;
   setRgba: (on: boolean) => void;
+  /** Press one style chip: on -> off, off -> on. */
+  toggleStyle: (id: string) => void;
+  /** The "None" chip: clear every active preset. */
+  clearStyles: () => void;
 }
 
 export const useComposerStore = create<ComposerStoreState>()(
@@ -78,12 +89,15 @@ export const useComposerStore = create<ComposerStoreState>()(
       clipSeconds: DEFAULT_CLIP_SECONDS,
       promptPlus: false,
       rgba: false,
+      styleIds: [],
 
       setAspect: (aspect) => set({ aspect }),
       setTier: (tier) => set({ tier }),
       setClipSeconds: (clipSeconds) => set({ clipSeconds: nearestPresetSeconds(clipSeconds) }),
       setPromptPlus: (promptPlus) => set({ promptPlus }),
       setRgba: (rgba) => set({ rgba }),
+      toggleStyle: (id) => set((state) => ({ styleIds: toggleStyleId(state.styleIds, id) })),
+      clearStyles: () => set({ styleIds: [] }),
     }),
     {
       name: "zethus-composer",
@@ -96,6 +110,7 @@ export const useComposerStore = create<ComposerStoreState>()(
         clipSeconds: state.clipSeconds,
         promptPlus: state.promptPlus,
         rgba: state.rgba,
+        styleIds: state.styleIds,
       }),
       merge: (persisted, current) => {
         const stored = (persisted ?? {}) as Partial<ComposerStoreState>;
@@ -105,6 +120,8 @@ export const useComposerStore = create<ComposerStoreState>()(
           clipSeconds: nearestPresetSeconds(
             typeof stored.clipSeconds === "number" ? stored.clipSeconds : DEFAULT_CLIP_SECONDS
           ),
+          // a stored preset this build no longer ships is dropped rather than left dangling
+          styleIds: normalizeStyleIds(stored.styleIds),
         };
       },
     }

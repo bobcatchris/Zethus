@@ -44,6 +44,8 @@ import { rackPayload } from "@/lib/conditioning";
 import { AddPhotoButton } from "@/components/stage/AddPhotoButton";
 import { clipChoice, clipOptions, describeClip, describeGrid, formatSeconds } from "@/lib/clipLength";
 import { dispatchEnhancePrompt, dispatchGenerate } from "@/lib/gateway";
+import { composeStyledNegative, composeStyledPrompt } from "@/lib/stylePresets";
+import { StyleMatrix } from "@/components/inspector/StyleMatrix";
 import { usePromptStore } from "@/store/usePromptStore";
 import {
   AUTO_ASPECT,
@@ -214,6 +216,7 @@ export function InspectorDeck({
   // The prompt text lives in the composer store, so a new session can clear it and put the cursor back in.
   const prompt = useComposerStore((s) => s.prompt);
   const setPrompt = useComposerStore((s) => s.setPrompt);
+  const styleIds = useComposerStore((s) => s.styleIds);
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const setPromptRef = useCallback((el: HTMLTextAreaElement | null) => {
     promptRef.current = el;
@@ -400,8 +403,11 @@ export function InspectorDeck({
    * shape both on the item and on the wire. Returns whether a run started.
    */
   const handleGenerate = (): boolean => {
-    const text = prompt.trim();
-    if (!text || !runnable) return false;
+    const typed = prompt.trim();
+    if (!typed || !runnable) return false;
+    // The style chips augment what the engine receives; the field keeps the typed words (Z-032).
+    const text = composeStyledPrompt(typed, styleIds);
+    const styledNegative = composeStyledNegative(negativePrompt, styleIds);
     const runSeed = seedLocked && seed !== null && seed >= 0 ? seed : randomSeed();
     if (!seedLocked) {
       setSeed(runSeed);
@@ -411,7 +417,7 @@ export function InspectorDeck({
       url: "",
       thumbnailUrl: "",
       prompt: text,
-      negativePrompt,
+      negativePrompt: styledNegative,
       seed: runSeed,
       status: "generating" as const,
       step: 0,
@@ -419,7 +425,8 @@ export function InspectorDeck({
       ...(selectedModelId ? { modelId: selectedModelId } : {}),
     };
     if (imageMode) {
-      const resolved = resolveImageShape(imageAspect, tier, text);
+      // Auto aspect follows the user's words, not the style clauses they did not type.
+      const resolved = resolveImageShape(imageAspect, tier, typed);
       // an option only travels when the checkpoint can run it right now
       const options = {
         ...(promptPlus && promptPlusState === "ready" ? { promptEnhancer: true } : {}),
@@ -473,7 +480,11 @@ export function InspectorDeck({
   /** Animate to Video: branch the conditioned still into a video run. Returns whether a run started. */
   const handleAnimate = (): boolean => {
     if (!conditioning?.url) return false;
-    const text = prompt.trim() || conditioning.prompt;
+    // Only a newly typed prompt is composed. An inherited one (the branch's own) already carries the look it was
+    // made with — composing it again would append the same clause twice.
+    const typed = prompt.trim();
+    const text = typed ? composeStyledPrompt(typed, styleIds) : conditioning.prompt;
+    const styledNegative = typed ? composeStyledNegative(negativePrompt, styleIds) : negativePrompt;
     const modelId = selectVideoModel();
     // the clip runs on the video checkpoint just chosen, which has its own frame grid
     const runClip = (models.find((m) => m.model_id === modelId) ?? selectedModel)?.clip ?? null;
@@ -491,7 +502,7 @@ export function InspectorDeck({
       url: "",
       thumbnailUrl: conditioning.url,
       prompt: text,
-      negativePrompt,
+      negativePrompt: styledNegative,
       seed: runSeed,
       aspectRatio: conditioning.aspectRatio,
       cameraMotion,
@@ -875,6 +886,9 @@ export function InspectorDeck({
               <span className="deck-hint">Add a photo to animate or repaint (or drop one on the stage)</span>
             </div>
           </section>
+
+          {/* Style matrix (Z-032): the curated aesthetic chips */}
+          <StyleMatrix />
 
           {/* Model card, the checkpoint list behind it, and the precision badges */}
           <section className="deck-sec" aria-label="Model">
