@@ -53,6 +53,7 @@ HipContext::~HipContext() {
   if (rocblas_.handle != nullptr) (void)rocblas_.api->destroy_handle(rocblas_.handle);
   if (hipblas_.handle != nullptr) (void)hipblas_.api->destroy(hipblas_.handle);
   (void)hip_.stream_synchronize(stream_);
+  if (module_ != nullptr) (void)hip_.module_unload(module_);  // the stream is idle: nothing is running its kernels
   (void)hip_.stream_destroy(stream_);
 }
 
@@ -93,6 +94,63 @@ Result<HipblasHandle> HipContext::hipblas() {
   }
   hipblas_ = HipblasHandle{api.value(), handle};
   return hipblas_;
+}
+
+Status HipContext::load_device_image(std::span<const DeviceImage> images) {
+  if (architecture_.empty()) {
+    hipDeviceProp_t prop{};
+    if (const hipError_t e = hip_.get_device_properties(&prop, ordinal_); e != hipSuccess) {
+      return hip_failure(hip_, e, "hipGetDevicePropertiesR0600");
+    }
+    architecture_ = architecture_of(prop.gcnArchName);
+  }
+  const DeviceImage* match = nullptr;
+  std::string built;
+  for (const DeviceImage& image : images) {
+    if (!built.empty()) built += ", ";
+    built += image.architecture;
+    if (architecture_ == image.architecture) match = &image;
+  }
+  if (match == nullptr) {
+    // Never a different architecture's code: the loader would refuse it anyway, and a clear message beats its error.
+    return make_error(Errc::Unsupported,
+                      strf("the plugin's operation kernels are built for %s; this device is %s. Rebuild the plugin with "
+                           "-DZETHUS_HIP_OFFLOAD_ARCH=%s (the operations are not run through another implementation).",
+                           built.empty() ? "no architecture" : built.c_str(), architecture_.c_str(),
+                           architecture_.c_str()));
+  }
+  hipModule_t module = nullptr;
+  if (const hipError_t e = hip_.module_load_data(&module, match->data); e != hipSuccess) {
+    return hip_failure(hip_, e, "hipModuleLoadData");
+  }
+  module_ = module;
+  return {};
+}
+
+Result<hipFunction_t> HipContext::kernel(std::span<const DeviceImage> images, const std::string& name) {
+  if (const auto found = kernels_.find(name); found != kernels_.end()) return found->second;
+  if (Status current = make_current(); !current.ok()) return std::move(current).take_error();
+  if (module_ == nullptr) {
+    if (Status loaded = load_device_image(images); !loaded.ok()) return std::move(loaded).take_error();
+  }
+  hipFunction_t function = nullptr;
+  if (const hipError_t e = hip_.module_get_function(&function, module_, name.c_str()); e != hipSuccess) {
+    Error failure = hip_failure(hip_, e, "hipModuleGetFunction");
+    failure.message = strf("the device image for %s has no kernel named '%s' (%s)", architecture_.c_str(), name.c_str(),
+                           failure.message.c_str());
+    return failure;
+  }
+  kernels_.emplace(name, function);
+  return function;
+}
+
+Status HipContext::launch(hipFunction_t function, std::uint32_t blocks, std::uint32_t threads, void** args) {
+  if (Status current = make_current(); !current.ok()) return current;
+  if (const hipError_t e = hip_.module_launch_kernel(function, blocks, 1, 1, threads, 1, 1, 0, stream_, args, nullptr);
+      e != hipSuccess) {
+    return hip_failure(hip_, e, "hipModuleLaunchKernel");
+  }
+  return {};
 }
 
 Result<backend::ContextInfo> HipContext::info() {

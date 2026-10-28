@@ -82,22 +82,59 @@ constexpr zethus_gemm_type_combo kExpectedCombos[] = {
 ZT_CONFORMANCE_STATIC_CASES(ZT_HIP_STATIC_CASE)
 ZT_CONFORMANCE_INT32_CASES(ZT_HIP_STATIC_CASE)
 
-// The plugin carries the ABI 1.1 operation entries but implements no operation yet (the kernels are a later
-// milestone), and it says so: a well-formed descriptor is Unsupported with a message that names the reason, a
-// malformed one is still InvalidArgument, and a dead context is still an InvalidHandle. The full static rules
-// (ZT_CONFORMANCE_OP_STATIC_CASES) replace this test the day the plugin runs operations.
-ZT_TEST(hip_ops, an_operation_is_unsupported_not_unspecified) {
+// The ABI 1.1 operations: the shared static rules (what a descriptor must say to be accepted, refused or
+// unsupported, and that a dead context is an InvalidHandle), none of it needing a device.
+ZT_CONFORMANCE_OP_STATIC_CASES(ZT_HIP_STATIC_CASE)
+
+// What this plugin's kernels cover, answered statically: float32 and bfloat16 storage for activations and for
+// vectors, in every combination, for every operation. Float16 is not implemented and is refused by name, never
+// converted; a request beyond 32-bit indexing is refused, never split.
+ZT_TEST(hip_ops, float32_and_bfloat16_are_accepted_in_every_combination) {
   ::zethus::conformance::Fixture f = ::zethus::conformance::Fixture::make(hip_plugin(), false);
-  ZT_CHECK(f.plugin.api().op_check != nullptr);
-  ZT_CHECK(f.plugin.api().op_run != nullptr);
   for (const zethus_op_kind kind : ::zethus::conformance::op_detail::kAllKinds) {
-    ::zethus::conformance::op_detail::expect_check(f, ::zethus::conformance::op_detail::valid_desc(kind), kUnsupportedStatus,
-                                                   ::zethus::conformance::op_label(kind), "no operations");
+    for (const DType act : {DType::F32, DType::BF16}) {
+      for (const DType aux : {DType::F32, DType::BF16}) {
+        zethus_op_desc d = ::zethus::conformance::op_detail::valid_desc(kind);
+        d.dtype = static_cast<zethus_dtype>(act);
+        if (d.aux_dtype != 0) d.aux_dtype = static_cast<zethus_dtype>(aux);
+        ::zethus::conformance::op_detail::expect_check(f, d, kOk, ::zethus::conformance::op_label(kind));
+      }
+    }
   }
-  zethus_op_desc bad = ::zethus::conformance::op_detail::valid_desc(ZETHUS_OP_GELU_TANH);
-  bad.rows = 0;
-  ::zethus::conformance::op_detail::expect_check(f, bad, kInvalidArg, "a malformed descriptor", "rows");
-  ::zethus::conformance::op_run_without_a_context(f);
+  expect_no_vendor_module();
+}
+
+ZT_TEST(hip_ops, float16_is_not_implemented_and_is_never_converted) {
+  ::zethus::conformance::Fixture f = ::zethus::conformance::Fixture::make(hip_plugin(), false);
+  const zethus_dtype f16 = static_cast<zethus_dtype>(DType::F16);
+  for (const zethus_op_kind kind : ::zethus::conformance::op_detail::kAllKinds) {
+    zethus_op_desc d = ::zethus::conformance::op_detail::valid_desc(kind);
+    d.dtype = f16;
+    ::zethus::conformance::op_detail::expect_check(f, d, kUnsupportedStatus, ::zethus::conformance::op_label(kind), "F16");
+    d = ::zethus::conformance::op_detail::valid_desc(kind);
+    if (d.aux_dtype != 0) {
+      d.aux_dtype = f16;
+      ::zethus::conformance::op_detail::expect_check(f, d, kUnsupportedStatus, ::zethus::conformance::op_label(kind), "F16");
+    }
+  }
+  expect_no_vendor_module();
+}
+
+ZT_TEST(hip_ops, a_tensor_beyond_32_bit_indexing_is_refused_not_split) {
+  ::zethus::conformance::Fixture f = ::zethus::conformance::Fixture::make(hip_plugin(), false);
+  constexpr std::int64_t kMost = 0x7fffffff;  // 2^31 - 1 elements, the most a kernel indexes
+  zethus_op_desc d = ::zethus::conformance::op_detail::valid_desc(ZETHUS_OP_GELU_TANH);
+  d.rows = 1;
+  d.cols = kMost;
+  ::zethus::conformance::op_detail::expect_check(f, d, kOk, "GELU_TANH on 2^31 - 1 elements");
+  d.cols = kMost + 1;
+  ::zethus::conformance::op_detail::expect_check(f, d, kUnsupportedStatus, "GELU_TANH on 2^31 elements", "32 bits");
+  // The limit is on the largest tensor of the operation, not on the one the descriptor names.
+  d = ::zethus::conformance::op_detail::valid_desc(ZETHUS_OP_HEADS_SPLIT);
+  d.rows = 1 << 16;
+  d.heads = 1 << 8;
+  d.head_dim = 1 << 8;  // x is 2^32 elements
+  ::zethus::conformance::op_detail::expect_check(f, d, kUnsupportedStatus, "HEADS_SPLIT on 2^32 elements", "32 bits");
   expect_no_vendor_module();
 }
 

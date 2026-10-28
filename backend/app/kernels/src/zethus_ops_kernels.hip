@@ -1,0 +1,268 @@
+// The operations of backend ABI 1.1 as GPU kernels.
+//
+// The HIP plugin's CMake compiles this file with the HIP SDK's clang into one device code object for one GPU
+// architecture (clang -x hip --offload-device-only), embeds the bytes in the plugin and loads them with
+// hipModuleLoadData. Nothing here is linked into a host program and nothing here runs unless a context asks for an
+// operation.
+//
+// The definitions of the operations, their buffers and their aliasing rules are in zethus/abi/backend.h and nowhere
+// else; this file implements them and does not restate them. What is particular to this implementation:
+//
+//   - Storage is F32 or BF16, for activations and for vectors independently. Arithmetic is float32. Every output
+//     element is rounded once, to nearest even, to the type of the output (BF16 as the host reference does it, NaN
+//     payloads quieted). F16 is not implemented here; the host-side runner answers UNSUPPORTED for it.
+//   - A row reduction (the mean of squares, the softmax maximum and denominator) is a tree over 256 threads in
+//     float32: the order is fixed, so a run is repeatable, and it does not depend on the wave size.
+//   - Indexing is 32 bit. The runner refuses a tensor of more than 2^31 - 1 elements before it launches anything.
+//   - Pointers arrive as plain addresses with the buffer offsets applied; they are aligned to their element type
+//     (the plugin checks that) and may alias exactly where the ABI lets them (y is x), so no pointer is restrict.
+//   - Every entry point is extern "C" and named  zethus_<operation>_<activation>_<vector type>  with the types spelled
+//     f32 or bf16; an operation that takes no vector is built with f32 only. The host looks the names up; it never
+//     computes a mangled one.
+//
+// One thread block is 256 threads. A row-wise operation (row norm, softmax) is one block per row; the others are one
+// thread per output element in a grid-stride loop.
+#include <hip/hip_runtime.h>
+#include <stdint.h>
+
+namespace {
+
+constexpr uint32_t kThreads = 256;
+
+// Flag bits: the values of ZETHUS_ROWNORM_* in zethus/abi/backend.h.
+constexpr uint32_t kRms = 1u << 0;
+constexpr uint32_t kWeight = 1u << 1;
+constexpr uint32_t kScale = 1u << 2;
+constexpr uint32_t kShift = 1u << 3;
+constexpr uint32_t kScalePlusOne = 1u << 4;
+
+// ------------------------------------------------------------------------------------------------ storage types
+
+__device__ __forceinline__ uint16_t round_bf16(float value) {
+  const uint32_t bits = __float_as_uint(value);
+  if ((bits & 0x7fffffffu) > 0x7f800000u) return static_cast<uint16_t>((bits >> 16) | 0x0040u);  // NaN: keep the sign, quiet it
+  const uint32_t rounding = 0x7fffu + ((bits >> 16) & 1u);                                          // ties to even
+  return static_cast<uint16_t>((bits + rounding) >> 16);
+}
+
+struct F32 {
+  __device__ __forceinline__ static float load(const void* base, uint32_t index) { return static_cast<const float*>(base)[index]; }
+  __device__ __forceinline__ static void store(void* base, uint32_t index, float value) { static_cast<float*>(base)[index] = value; }
+};
+
+struct BF16 {
+  __device__ __forceinline__ static float load(const void* base, uint32_t index) {
+    return __uint_as_float(static_cast<uint32_t>(static_cast<const uint16_t*>(base)[index]) << 16);
+  }
+  __device__ __forceinline__ static void store(void* base, uint32_t index, float value) {
+    static_cast<uint16_t*>(base)[index] = round_bf16(value);
+  }
+};
+
+// ------------------------------------------------------------------------------------------------- reductions
+
+__device__ __forceinline__ float block_sum(float value, float* lds) {
+  lds[threadIdx.x] = value;
+  __syncthreads();
+  for (uint32_t half = kThreads / 2; half > 0; half >>= 1) {
+    if (threadIdx.x < half) lds[threadIdx.x] += lds[threadIdx.x + half];
+    __syncthreads();
+  }
+  const float total = lds[0];
+  __syncthreads();  // the next reduction may reuse the scratch
+  return total;
+}
+
+__device__ __forceinline__ float block_max(float value, float* lds) {
+  lds[threadIdx.x] = value;
+  __syncthreads();
+  for (uint32_t half = kThreads / 2; half > 0; half >>= 1) {
+    if (threadIdx.x < half) lds[threadIdx.x] = fmaxf(lds[threadIdx.x], lds[threadIdx.x + half]);
+    __syncthreads();
+  }
+  const float peak = lds[0];
+  __syncthreads();
+  return peak;
+}
+
+// -------------------------------------------------------------------------------------------------- operations
+
+// y = ((rms ? x / sqrt(mean(x^2) + eps) : x) * weight) * (scale or 1 + scale) + shift, per row of `cols`.
+template <class A, class X>
+__device__ __forceinline__ void row_norm(const void* x, void* y, const void* weight, const void* scale, const void* shift, uint32_t cols,
+                                         float eps, uint32_t flags, float* lds) {
+  const uint32_t base = blockIdx.x * cols;
+  float inverse = 1.0f;
+  if ((flags & kRms) != 0u) {
+    float partial = 0.0f;
+    for (uint32_t c = threadIdx.x; c < cols; c += kThreads) {
+      const float v = A::load(x, base + c);
+      partial += v * v;
+    }
+    const float total = block_sum(partial, lds);
+    inverse = 1.0f / sqrtf(total / static_cast<float>(cols) + eps);
+  }
+  for (uint32_t c = threadIdx.x; c < cols; c += kThreads) {
+    float v = A::load(x, base + c);
+    if ((flags & kRms) != 0u) v *= inverse;
+    if ((flags & kWeight) != 0u) v *= X::load(weight, c);
+    if ((flags & kScale) != 0u) {
+      const float s = X::load(scale, c);
+      v *= (flags & kScalePlusOne) != 0u ? 1.0f + s : s;
+    }
+    if ((flags & kShift) != 0u) v += X::load(shift, c);
+    A::store(y, base + c, v);
+  }
+}
+
+template <class A, class X>
+__device__ __forceinline__ void bias_add(const void* x, void* y, const void* bias, uint32_t count, uint32_t cols) {
+  const uint32_t stride = gridDim.x * kThreads;
+  for (uint32_t i = blockIdx.x * kThreads + threadIdx.x; i < count; i += stride) {
+    A::store(y, i, A::load(x, i) + X::load(bias, i % cols));
+  }
+}
+
+__device__ __forceinline__ float gelu_tanh_value(float v) {
+  const float inner = 0.7978845608028654f * (v + 0.044715f * v * v * v);
+  return 0.5f * v * (1.0f + tanhf(inner));
+}
+
+template <class A>
+__device__ __forceinline__ void gelu_tanh(const void* x, void* y, uint32_t count) {
+  const uint32_t stride = gridDim.x * kThreads;
+  for (uint32_t i = blockIdx.x * kThreads + threadIdx.x; i < count; i += stride) A::store(y, i, gelu_tanh_value(A::load(x, i)));
+}
+
+// y[r, c] = exp(x[r, c] - max) / sum, per row of `cols`; the exponentials are recomputed in the last pass (not stored)
+// so that y may be x.
+template <class A>
+__device__ __forceinline__ void softmax_rows(const void* x, void* y, uint32_t cols, float* lds) {
+  const uint32_t base = blockIdx.x * cols;
+  float peak = -INFINITY;
+  for (uint32_t c = threadIdx.x; c < cols; c += kThreads) peak = fmaxf(peak, A::load(x, base + c));
+  peak = block_max(peak, lds);
+  float partial = 0.0f;
+  for (uint32_t c = threadIdx.x; c < cols; c += kThreads) partial += expf(A::load(x, base + c) - peak);
+  const float denominator = block_sum(partial, lds);
+  for (uint32_t c = threadIdx.x; c < cols; c += kThreads) A::store(y, base + c, expf(A::load(x, base + c) - peak) / denominator);
+}
+
+// x [T, H*D] -> y [H, T, D], with split RoPE (the first and second half of each head are rotated against each other)
+// when `rope` is set; cos and sin are [H, T, D/2].
+template <class A, class X>
+__device__ __forceinline__ void heads_split(const void* x, void* y, const void* cos_table, const void* sin_table, uint32_t tokens,
+                                            uint32_t heads, uint32_t head_dim, uint32_t rope) {
+  const uint32_t count = heads * tokens * head_dim;
+  const uint32_t half = head_dim / 2u;
+  const uint32_t stride = gridDim.x * kThreads;
+  for (uint32_t e = blockIdx.x * kThreads + threadIdx.x; e < count; e += stride) {
+    const uint32_t i = e % head_dim;
+    const uint32_t t = (e / head_dim) % tokens;
+    const uint32_t h = e / (head_dim * tokens);
+    const uint32_t source = t * (heads * head_dim) + h * head_dim;
+    float value;
+    if (rope == 0u) {
+      value = A::load(x, source + i);
+    } else if (i < half) {
+      const uint32_t table = (h * tokens + t) * half + i;
+      value = A::load(x, source + i) * X::load(cos_table, table) - A::load(x, source + half + i) * X::load(sin_table, table);
+    } else {
+      const uint32_t j = i - half;
+      const uint32_t table = (h * tokens + t) * half + j;
+      value = A::load(x, source + i) * X::load(cos_table, table) + A::load(x, source + j) * X::load(sin_table, table);
+    }
+    A::store(y, e, value);
+  }
+}
+
+// x [H, T, D] -> y [T, H*D]; with `gated`, each (token, head) is scaled by scalar * sigmoid(gate[t, h]).
+template <class A, class X>
+__device__ __forceinline__ void heads_merge(const void* x, void* y, const void* gate, uint32_t tokens, uint32_t heads, uint32_t head_dim,
+                                            uint32_t gated, float scalar) {
+  const uint32_t count = tokens * heads * head_dim;
+  const uint32_t stride = gridDim.x * kThreads;
+  for (uint32_t e = blockIdx.x * kThreads + threadIdx.x; e < count; e += stride) {
+    const uint32_t i = e % head_dim;
+    const uint32_t h = (e / head_dim) % heads;
+    const uint32_t t = e / (head_dim * heads);
+    float value = A::load(x, (h * tokens + t) * head_dim + i);
+    if (gated != 0u) {
+      const float g = X::load(gate, t * heads + h);
+      value *= scalar * (1.0f / (1.0f + expf(-g)));
+    }
+    A::store(y, e, value);
+  }
+}
+
+// y = x + a * gate[c]; y may be x.
+template <class A, class X>
+__device__ __forceinline__ void gated_residual(const void* x, const void* a, const void* gate, void* y, uint32_t count, uint32_t cols) {
+  const uint32_t stride = gridDim.x * kThreads;
+  for (uint32_t i = blockIdx.x * kThreads + threadIdx.x; i < count; i += stride) {
+    A::store(y, i, A::load(x, i) + A::load(a, i) * X::load(gate, i % cols));
+  }
+}
+
+}  // namespace
+
+// ------------------------------------------------------------------------------------------------ entry points
+
+#define ZETHUS_KERNEL extern "C" __global__ __launch_bounds__(256)
+
+#define ZETHUS_ROW_NORM(A, an, X, xn)                                                                                      \
+  ZETHUS_KERNEL void zethus_row_norm_##an##_##xn(const void* x, void* y, const void* weight, const void* scale, const void* shift, \
+                                                 uint32_t cols, float eps, uint32_t flags) {                                \
+    __shared__ float lds[kThreads];                                                                                         \
+    row_norm<A, X>(x, y, weight, scale, shift, cols, eps, flags, lds);                                                       \
+  }
+
+#define ZETHUS_BIAS_ADD(A, an, X, xn)                                                                                      \
+  ZETHUS_KERNEL void zethus_bias_add_##an##_##xn(const void* x, void* y, const void* bias, uint32_t count, uint32_t cols) { \
+    bias_add<A, X>(x, y, bias, count, cols);                                                                               \
+  }
+
+#define ZETHUS_HEADS_SPLIT(A, an, X, xn)                                                                                   \
+  ZETHUS_KERNEL void zethus_heads_split_##an##_##xn(const void* x, void* y, const void* cos_table, const void* sin_table,  \
+                                                    uint32_t tokens, uint32_t heads, uint32_t head_dim, uint32_t rope) {   \
+    heads_split<A, X>(x, y, cos_table, sin_table, tokens, heads, head_dim, rope);                                          \
+  }
+
+#define ZETHUS_HEADS_MERGE(A, an, X, xn)                                                                                   \
+  ZETHUS_KERNEL void zethus_heads_merge_##an##_##xn(const void* x, void* y, const void* gate, uint32_t tokens,             \
+                                                    uint32_t heads, uint32_t head_dim, uint32_t gated, float scalar) {     \
+    heads_merge<A, X>(x, y, gate, tokens, heads, head_dim, gated, scalar);                                                 \
+  }
+
+#define ZETHUS_GATED_RESIDUAL(A, an, X, xn)                                                                                \
+  ZETHUS_KERNEL void zethus_gated_residual_##an##_##xn(const void* x, const void* a, const void* gate, void* y,            \
+                                                       uint32_t count, uint32_t cols) {                                    \
+    gated_residual<A, X>(x, a, gate, y, count, cols);                                                                      \
+  }
+
+#define ZETHUS_FOR_EVERY_PAIR(OPERATION) \
+  OPERATION(F32, f32, F32, f32)          \
+  OPERATION(F32, f32, BF16, bf16)        \
+  OPERATION(BF16, bf16, F32, f32)        \
+  OPERATION(BF16, bf16, BF16, bf16)
+
+ZETHUS_FOR_EVERY_PAIR(ZETHUS_ROW_NORM)
+ZETHUS_FOR_EVERY_PAIR(ZETHUS_BIAS_ADD)
+ZETHUS_FOR_EVERY_PAIR(ZETHUS_HEADS_SPLIT)
+ZETHUS_FOR_EVERY_PAIR(ZETHUS_HEADS_MERGE)
+ZETHUS_FOR_EVERY_PAIR(ZETHUS_GATED_RESIDUAL)
+
+// The operations that take no vector exist for the activation type only.
+#define ZETHUS_GELU_TANH(A, an)                                                          \
+  ZETHUS_KERNEL void zethus_gelu_tanh_##an##_f32(const void* x, void* y, uint32_t count) { gelu_tanh<A>(x, y, count); }
+
+#define ZETHUS_SOFTMAX_ROWS(A, an)                                                          \
+  ZETHUS_KERNEL void zethus_softmax_rows_##an##_f32(const void* x, void* y, uint32_t cols) { \
+    __shared__ float lds[kThreads];                                                           \
+    softmax_rows<A>(x, y, cols, lds);                                                         \
+  }
+
+ZETHUS_GELU_TANH(F32, f32)
+ZETHUS_GELU_TANH(BF16, bf16)
+ZETHUS_SOFTMAX_ROWS(F32, f32)
+ZETHUS_SOFTMAX_ROWS(BF16, bf16)

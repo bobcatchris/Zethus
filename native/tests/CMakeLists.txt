@@ -89,6 +89,13 @@ if(ZETHUS_ENABLE_HIP)
       LIBS zethus_backend_host zethus_formats
       DEPENDS zethus_backend_hip)
 
+  # The plugin's compiled operation kernels, read as files (ELF, target, entry points). No GPU and no vendor library.
+  get_property(_zethus_hip_ops_images GLOBAL PROPERTY ZETHUS_HIP_OPS_IMAGES)
+  zethus_add_test(hip_image_test
+      SOURCES backends/hip_image_test.cpp
+      DEPENDS zethus_backend_hip)
+  target_compile_definitions(hip_image_test PRIVATE ZETHUS_HIP_OPS_IMAGES="${_zethus_hip_ops_images}")
+
   # The device half, on the real GPU. Skipped (exit 77) unless the lease-gated runner holds the lease.
   zethus_add_test(hip_gpu_test
       SOURCES backends/hip_gpu_test.cpp
@@ -96,6 +103,17 @@ if(ZETHUS_ENABLE_HIP)
       DEPENDS zethus_backend_hip
       GPU
       TIMEOUT 900)
+
+  # One real block of the checkpoint on the GPU, every stage against the engine's golden tensors. Skipped without the
+  # lease, and without the checkpoint or the goldens.
+  zethus_add_test(ltx25_block_hip_test
+      SOURCES models/ltx25_block_hip_test.cpp
+      LIBS zethus_ltx25 zethus_models
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 1800)
 endif()
 
 if(ZETHUS_ENABLE_CUDA)

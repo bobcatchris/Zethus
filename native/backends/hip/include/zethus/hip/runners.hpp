@@ -1,9 +1,15 @@
-// The two GEMM implementations the HIP plugin lists, in the order it lists them (so an unnamed request
-// takes rocBLAS first). Each lives in its own source file next to the repository's other native
-// kernels: backend/app/kernels/src/zethus_gemm_rocblas.cpp and zethus_gemm_hipblas.cpp.
+// What the HIP plugin lists, in the order it lists it. Each runner lives in its own source file next to the
+// repository's other native kernels (backend/app/kernels/src):
+//
+//   zethus_gemm_rocblas.cpp, zethus_gemm_hipblas.cpp   the two GEMM implementations (an unnamed request takes
+//                                                      rocBLAS first)
+//   zethus_ops_hip.cpp                                 the ABI 1.1 operations, launched from the device code in
+//                                                      zethus_ops_kernels.hip
 #pragma once
 
+#include <cstddef>
 #include <memory>
+#include <span>
 
 #include "zethus/backend/adapter.hpp"
 
@@ -14,5 +20,21 @@ std::unique_ptr<backend::GemmRunner> make_rocblas_gemm_runner();
 
 // hipblasGemmEx_v2 / hipblasGemmStridedBatchedEx_v2 (hipBLAS 2.x, hipDataType interface).
 std::unique_ptr<backend::GemmRunner> make_hipblas_gemm_runner();
+
+// The operations of ABI 1.1 as GPU kernels: float32 and bfloat16 storage, float32 arithmetic. A request the kernels
+// do not cover (float16, a tensor beyond 32-bit indexing) is Unsupported and says why; nothing is substituted.
+std::unique_ptr<backend::OpRunner> make_hip_op_runner();
+
+// One compiled image of the plugin's own device code, for one GPU architecture ("gfx1100"). The build compiles
+// zethus_ops_kernels.hip once per architecture in ZETHUS_HIP_OFFLOAD_ARCH and embeds the bytes; nothing reads
+// them until a context asks for a kernel.
+struct DeviceImage {
+  const char* architecture;
+  const unsigned char* data;
+  std::size_t size;
+};
+
+// Defined by the source the build generates (native/backends/hip/cmake/embed_device_images.cmake).
+std::span<const DeviceImage> ops_device_images() noexcept;
 
 }  // namespace zethus::hip

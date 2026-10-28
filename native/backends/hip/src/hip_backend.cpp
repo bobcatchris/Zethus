@@ -1,7 +1,8 @@
 // zethus_backend_hip: the AMD backend plugin (HIP runtime, rocBLAS, hipBLAS).
 //
-// Static queries (describe, the implementation list, gemm_check) never load a vendor library. The first
-// context_create loads the HIP runtime; the first GEMM on a context loads rocBLAS or hipBLAS.
+// Static queries (describe, the implementation list, gemm_check, op_check) never load a vendor library. The first
+// context_create loads the HIP runtime; the first GEMM on a context loads rocBLAS or hipBLAS; the first operation
+// loads the plugin's own device image into the context.
 #include <memory>
 #include <span>
 #include <vector>
@@ -25,6 +26,7 @@ class HipBackend final : public backend::Backend {
     runners_.push_back(make_rocblas_gemm_runner());  // listed first: an unnamed request takes rocBLAS
     runners_.push_back(make_hipblas_gemm_runner());
     for (const auto& runner : runners_) runner_ptrs_.push_back(runner.get());
+    ops_ = make_hip_op_runner();  // static: the device image is read the first time a context runs an operation
   }
 
   backend::BackendInfo describe() const override {
@@ -43,6 +45,8 @@ class HipBackend final : public backend::Backend {
     return std::span<backend::GemmRunner* const>(runner_ptrs_);
   }
 
+  backend::OpRunner* op_runner() noexcept override { return ops_.get(); }
+
   Result<std::unique_ptr<backend::DeviceContext>> create_context(const backend::ContextOptions& options) override {
     auto ctx = HipContext::create(options.device_ordinal);
     if (!ctx) return std::move(ctx).take_error();
@@ -52,6 +56,7 @@ class HipBackend final : public backend::Backend {
  private:
   std::vector<std::unique_ptr<backend::GemmRunner>> runners_;
   std::vector<backend::GemmRunner*> runner_ptrs_;
+  std::unique_ptr<backend::OpRunner> ops_;
 };
 
 }  // namespace

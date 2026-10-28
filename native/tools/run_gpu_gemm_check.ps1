@@ -24,6 +24,18 @@
 .PARAMETER Preset
   CMake preset that builds the HIP plugin and hip_gpu_test (default windows-msvc-hip-release).
 
+.PARAMETER Test
+  The device test binary to run (default hip_gpu_test, the plugin conformance suite). ltx25_block_hip_test is the
+  checkpoint block on the GPU against the engine's golden tensors. Every device test is a CTest target of the same
+  preset and carries the label "gpu"; one invocation of this script runs one of them under one lease.
+
+.PARAMETER MinDedicatedMb
+  Forwarded to the lease tool's status and acquire as --min-dedicated-mb when above zero. The display compositor
+  alone holds about 2.1 GB of dedicated memory on this machine, which the lease tool's default idle threshold
+  (2048 MB) reads as busy; a run that needs the device while only the compositor holds memory passes a higher
+  threshold, and the receipt records the one used. The lease tool still refuses when any other process holds the
+  device or a lock exists.
+
 .PARAMETER Filter
   Substring of suite.name forwarded to the test binary (for example "hip_device.gemm_transposes").
 
@@ -48,6 +60,8 @@ param(
     [string]$Filter = '',
     [string]$Agent = 'Agent-Native',
     [string]$Task = 'Z-054',
+    [string]$Test = 'hip_gpu_test',
+    [int]$MinDedicatedMb = 0,
     [int]$TimeoutMinutes = 15,
     [string]$DryRunWith = '',
     [switch]$NoBuild,
@@ -61,8 +75,10 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $lease = Join-Path $repo 'tools\ops\gpu_lease.py'
 $buildScript = Join-Path $PSScriptRoot 'build.ps1'
 $binDir = Join-Path $repo "Temp\build\$Preset\bin"
-$testExe = Join-Path $binDir 'hip_gpu_test.exe'
+$testExe = Join-Path $binDir "$Test.exe"
 $pluginDll = Join-Path $binDir 'zethus_backend_hip.dll'
+$leaseThreshold = @()
+if ($MinDedicatedMb -gt 0) { $leaseThreshold = @('--min-dedicated-mb', "$MinDedicatedMb") }
 
 # Rule: nothing is written to the system drive.
 $scratch = Join-Path $repo 'Temp\tmp'
@@ -79,7 +95,7 @@ function Invoke-Lease {
 }
 
 if ($StatusOnly) {
-    exit (Invoke-Lease @('status'))
+    exit (Invoke-Lease (@('status') + $leaseThreshold))
 }
 
 $dryRun = [bool]$DryRunWith
@@ -91,7 +107,7 @@ if ($dryRun) {
         exit 2
     }
     $testExe = (Resolve-Path $DryRunWith).Path
-    if ((Split-Path $testExe -Leaf) -match 'gpu|cuda|hip_device') {
+    if ((Split-Path $testExe -Leaf) -match 'gpu|cuda|hip') {
         Write-Host '[gpu-check] -DryRunWith refuses a device test binary; run it without -DryRunWith so the lease is taken.' -ForegroundColor Red
         exit 2
     }
@@ -123,12 +139,12 @@ foreach ($path in $required) {
 # ---- 2. the lease ----------------------------------------------------------------------------------------
 if (-not $dryRun) {
     Write-Host '[gpu-check] lease status:'
-    $status = Invoke-Lease @('status')
+    $status = Invoke-Lease (@('status') + $leaseThreshold)
     if ($status -ne 0) {
         Write-Host '[gpu-check] the GPU is not free; no GPU process was started. The device tests are built but NOT RUN.' -ForegroundColor Yellow
         exit 3
     }
-    $acquired = Invoke-Lease @('acquire', '--agent', $Agent, '--app', 'zethus-gemm-check', '--task', $Task, '--pid', "$PID")
+    $acquired = Invoke-Lease (@('acquire', '--agent', $Agent, '--app', 'zethus-gemm-check', '--task', $Task, '--pid', "$PID") + $leaseThreshold)
     if ($acquired -ne 0) {
         Write-Host '[gpu-check] the lease was refused; no GPU process was started.' -ForegroundColor Yellow
         exit 3
@@ -168,8 +184,27 @@ function Get-ProcessGpuMemoryMb {
     return $result
 }
 
+# A shell may hide the GPU from every HIP program as a guard: HIP_VISIBLE_DEVICES=-1 (and CUDA_VISIBLE_DEVICES=-1,
+# which the HIP runtime honours too) makes hipGetDeviceCount report "no device". Holding the lease is the
+# authorization to use the device, so the test child runs without these variables; the values this script was started
+# with are put back afterwards and are recorded in the receipt.
+$deviceFilterNames = @('HIP_VISIBLE_DEVICES', 'CUDA_VISIBLE_DEVICES', 'ROCR_VISIBLE_DEVICES', 'GPU_DEVICE_ORDINAL')
+$inheritedFilters = [ordered]@{}
+foreach ($name in $deviceFilterNames) {
+    $value = [Environment]::GetEnvironmentVariable($name, 'Process')
+    if ($null -ne $value) { $inheritedFilters[$name] = $value }
+}
+
 try {
-    if (-not $dryRun) { $env:ZETHUS_GPU_LEASE_HELD = '1' }
+    if (-not $dryRun) {
+        $env:ZETHUS_GPU_LEASE_HELD = '1'
+        foreach ($name in $inheritedFilters.Keys) {
+            Write-Host "[gpu-check] $name='$($inheritedFilters[$name])' was inherited; it is cleared for the test process while the lease is held"
+            # Remove-Item really unsets the variable. SetEnvironmentVariable($name, $null, ...) does not: PowerShell
+            # turns the $null into "", and an empty HIP_VISIBLE_DEVICES / CUDA_VISIBLE_DEVICES hides every device.
+            Remove-Item "Env:$name" -ErrorAction SilentlyContinue
+        }
+    }
     $argumentList = @()
     if ($Filter) { $argumentList += $Filter }
     Write-Host "[gpu-check] running $exeName$(if ($Filter) { " ($Filter)" })$(if ($dryRun) { ' (dry run)' } else { ' under the lease' })"
@@ -213,6 +248,9 @@ try {
 } finally {
     Remove-Item Env:ZETHUS_GPU_LEASE_HELD -ErrorAction SilentlyContinue
     if (-not $dryRun) {
+        foreach ($name in $inheritedFilters.Keys) { [Environment]::SetEnvironmentVariable($name, $inheritedFilters[$name], 'Process') }
+    }
+    if (-not $dryRun) {
         $releasedWith = Invoke-Lease @('release', '--agent', $Agent)
         if ($releasedWith -ne 0) {
             Write-Host "[gpu-check] WARNING: releasing the lease returned $releasedWith; check Temp/gpu.lock" -ForegroundColor Red
@@ -251,6 +289,9 @@ $receipt = [ordered]@{
     duration_seconds  = [math]::Round(((Get-Date) - $startedAt).TotalSeconds, 1)
     preset            = $Preset
     filter            = $Filter
+    test              = $Test
+    lease_min_dedicated_mb = $(if ($MinDedicatedMb -gt 0) { $MinDedicatedMb } else { $null })
+    device_filters_inherited_and_cleared = $(if ($dryRun) { $null } else { $inheritedFilters })
     commit            = $commit
     native_sources_modified_since_commit = $dirty
     test_binary       = @{ path = $testExe; sha256 = (Get-Hash $testExe) }

@@ -6,8 +6,12 @@
 
 #include <cstdint>
 #include <memory>
+#include <span>
+#include <string>
+#include <unordered_map>
 
 #include "zethus/backend/adapter.hpp"
+#include "zethus/hip/runners.hpp"
 #include "zethus/hip/vendor.hpp"
 
 namespace zethus::hip {
@@ -47,14 +51,30 @@ class HipContext final : public backend::DeviceContext {
   Result<RocblasHandle> rocblas();
   Result<HipblasHandle> hipblas();
 
+  // For the operation runner: a kernel of the plugin's own device code. The image for this device's architecture is
+  // picked from `images` and loaded into this context the first time any kernel is asked for (so a machine that never
+  // runs an operation never reads it); the module is unloaded with the context. A device whose architecture has no
+  // image is Unsupported, and the message names the architectures that were built. The handle belongs to the context
+  // and stays valid until the context is destroyed.
+  Result<hipFunction_t> kernel(std::span<const DeviceImage> images, const std::string& name);
+
+  // Enqueues `function` on stream() over `blocks` blocks of `threads` threads (one-dimensional). `args` holds one
+  // pointer per kernel parameter, each pointing at a value of exactly that parameter's type.
+  Status launch(hipFunction_t function, std::uint32_t blocks, std::uint32_t threads, void** args);
+
  private:
   HipContext(const HipRuntime& hip, std::int32_t ordinal) : hip_(hip), ordinal_(ordinal) {}
+
+  Status load_device_image(std::span<const DeviceImage> images);
 
   const HipRuntime& hip_;
   std::int32_t ordinal_;
   hipStream_t stream_{nullptr};
   RocblasHandle rocblas_{};
   HipblasHandle hipblas_{};
+  std::string architecture_;  // of this device, read the first time device code is needed
+  hipModule_t module_{nullptr};
+  std::unordered_map<std::string, hipFunction_t> kernels_;
 };
 
 }  // namespace zethus::hip

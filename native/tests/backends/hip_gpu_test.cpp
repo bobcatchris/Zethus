@@ -10,6 +10,7 @@
 #include <string>
 
 #include "gemm_conformance_cases.hpp"
+#include "ops_conformance.hpp"
 
 using namespace zethus;
 using namespace zethus::conformance;
@@ -34,6 +35,15 @@ bool starts_with(const std::string& text, const char* prefix) { return text.rfin
     ::zethus::conformance::name(f);                                                                \
   }
 ZT_CONFORMANCE_DEVICE_CASES(ZT_HIP_DEVICE_CASE)
+
+// The ABI 1.1 operations on the device: every operation, every storage type combination, the shapes of one LTX 2.5
+// block, buffer offsets and the aliasing and extent guards, against the suite's own float64 oracle.
+#define ZT_HIP_OP_DEVICE_CASE(name)                                                                \
+  ZT_TEST(hip_device_ops, name) {                                                                  \
+    ::zethus::conformance::Fixture f = ::zethus::conformance::Fixture::make(hip_plugin(), true);  \
+    ::zethus::conformance::name(f);                                                                \
+  }
+ZT_CONFORMANCE_OP_DEVICE_CASES(ZT_HIP_OP_DEVICE_CASE)
 
 // ----------------------------------------------------------------------------------------- the real device
 

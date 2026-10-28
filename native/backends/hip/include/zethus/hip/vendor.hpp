@@ -50,6 +50,12 @@ struct HipRuntime {
   hipError_t (*driver_get_version)(int*) = nullptr;
   const char* (*get_error_name)(hipError_t) = nullptr;
   const char* (*get_error_string)(hipError_t) = nullptr;
+  // The module API, for the plugin's own device code (the ABI 1.1 operations).
+  hipError_t (*module_load_data)(hipModule_t*, const void*) = nullptr;
+  hipError_t (*module_get_function)(hipFunction_t*, hipModule_t, const char*) = nullptr;
+  hipError_t (*module_launch_kernel)(hipFunction_t, unsigned int, unsigned int, unsigned int, unsigned int, unsigned int,
+                                     unsigned int, unsigned int, hipStream_t, void**, void**) = nullptr;
+  hipError_t (*module_unload)(hipModule_t) = nullptr;
 };
 
 struct RocblasApi {

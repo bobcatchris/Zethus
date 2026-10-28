@@ -137,6 +137,10 @@ Result<const HipRuntime*> load_hip_runtime() {
   ZETHUS_RESOLVE(*table, driver_get_version, "hipDriverGetVersion");
   ZETHUS_RESOLVE(*table, get_error_name, "hipGetErrorName");
   ZETHUS_RESOLVE(*table, get_error_string, "hipGetErrorString");
+  ZETHUS_RESOLVE(*table, module_load_data, "hipModuleLoadData");
+  ZETHUS_RESOLVE(*table, module_get_function, "hipModuleGetFunction");
+  ZETHUS_RESOLVE(*table, module_launch_kernel, "hipModuleLaunchKernel");
+  ZETHUS_RESOLVE(*table, module_unload, "hipModuleUnload");
   g_hip = table.release();
   return static_cast<const HipRuntime*>(g_hip);
 }

@@ -1,0 +1,186 @@
+// The ABI 1.1 operations of the HIP backend plugin (native/backends/hip): the runner that maps an operation request
+// onto the kernels in zethus_ops_kernels.hip and enqueues them on the context's stream.
+//
+// The definitions of the operations, their buffers and their aliasing rules are in zethus/abi/backend.h; the plugin
+// adapter has already validated the descriptor, checked every buffer extent and enforced the aliasing rule before
+// run() is called. What this file decides is only what the kernels cover:
+//
+//   - activations and vectors stored as F32 or BF16, each independently; arithmetic is float32 and every output
+//     element is rounded once to the output type. F16 is not implemented and is Unsupported, not converted.
+//   - 32-bit indexing: a request with a tensor of more than 2^31 - 1 elements is Unsupported, not split.
+//   - one launch per operation, no host synchronisation: the work is enqueued on the context's stream and a failure
+//     of the work itself is reported by the next synchronize or download, as the ABI says.
+//
+// The kernels are looked up by name in the device image the build embedded (HipContext::kernel); the names are
+// zethus_<operation>_<activation>_<vector type>, spelled f32 or bf16, and an operation that takes no vector uses f32
+// in the last position. This file computes those names and never a mangled one.
+#include <algorithm>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "zethus/backend/ops.hpp"
+#include "zethus/hip/hip_context.hpp"
+#include "zethus/hip/runners.hpp"
+#include "zethus/runtime/strutil.hpp"
+
+namespace zethus::hip {
+namespace {
+
+using backend::OpKind;
+using backend::OpOperands;
+using backend::OpProblem;
+
+// The block size zethus_ops_kernels.hip is written for (kThreads there). Row operations launch one block per row.
+constexpr std::uint32_t kThreads = 256;
+// A grid-stride kernel is correct for any grid of at least one block; the cap only keeps the launch modest.
+constexpr std::uint64_t kMaxBlocks = std::uint64_t{1} << 20;
+
+// The kernels carry their own copies of the row-norm flag bits (they cannot include the ABI header).
+static_assert(ZETHUS_ROWNORM_RMS == (1u << 0) && ZETHUS_ROWNORM_WEIGHT == (1u << 1) && ZETHUS_ROWNORM_SCALE == (1u << 2) &&
+                  ZETHUS_ROWNORM_SHIFT == (1u << 3) && ZETHUS_ROWNORM_SCALE_PLUS_ONE == (1u << 4),
+              "zethus_ops_kernels.hip mirrors these flag values");
+
+const char* storage_name(DType type) noexcept {
+  switch (type) {
+    case DType::F32: return "f32";
+    case DType::BF16: return "bf16";
+    default: return nullptr;
+  }
+}
+
+// The vector type in a kernel name: the aux type when the request uses vectors, f32 otherwise.
+const char* vector_name(const OpProblem& p) noexcept {
+  return backend::op_uses_aux(p.kind, p.flags) ? storage_name(p.aux_dtype) : "f32";
+}
+
+std::string kernel_name(const OpProblem& p) {
+  const char* activation = storage_name(p.dtype);
+  switch (p.kind) {
+    case OpKind::RowNorm: return strf("zethus_row_norm_%s_%s", activation, vector_name(p));
+    case OpKind::BiasAdd: return strf("zethus_bias_add_%s_%s", activation, vector_name(p));
+    case OpKind::GeluTanh: return strf("zethus_gelu_tanh_%s_f32", activation);
+    case OpKind::SoftmaxRows: return strf("zethus_softmax_rows_%s_f32", activation);
+    case OpKind::HeadsSplit: return strf("zethus_heads_split_%s_%s", activation, vector_name(p));
+    case OpKind::HeadsMerge: return strf("zethus_heads_merge_%s_%s", activation, vector_name(p));
+    case OpKind::GatedResidual: return strf("zethus_gated_residual_%s_%s", activation, vector_name(p));
+  }
+  return {};
+}
+
+std::uint32_t blocks_for(std::uint64_t elements) noexcept {
+  const std::uint64_t needed = (elements + kThreads - 1) / kThreads;
+  return static_cast<std::uint32_t>(std::clamp<std::uint64_t>(needed, 1, kMaxBlocks));
+}
+
+// Every kernel argument is passed by value; the launch API wants the address of each.
+template <class... Args>
+Status enqueue(HipContext& ctx, hipFunction_t function, std::uint32_t blocks, Args... args) {
+  void* params[] = {static_cast<void*>(&args)...};
+  return ctx.launch(function, blocks, kThreads, params);
+}
+
+class HipOpRunner final : public backend::OpRunner {
+ public:
+  Status supports(const OpProblem& p) const override {
+    auto planned = plan(p);
+    if (!planned) return std::move(planned).take_error();
+    return {};
+  }
+
+  Status run(backend::DeviceContext& base, const OpProblem& p, const OpOperands& o) override {
+    auto planned = plan(p);  // the adapter asked already; a direct caller might not have
+    if (!planned) return std::move(planned).take_error();
+    if (o.count != planned.value().size()) {
+      return make_error(Errc::Internal, strf("%s: %zu operands were passed, the operation takes %zu", describe_op_text(p).c_str(),
+                                             o.count, planned.value().size()));
+    }
+
+    auto& ctx = static_cast<HipContext&>(base);
+    auto function = ctx.kernel(ops_device_images(), kernel_name(p));
+    if (!function) return std::move(function).take_error();
+
+    const std::uint32_t rows = static_cast<std::uint32_t>(p.rows);
+    const std::uint32_t cols = static_cast<std::uint32_t>(p.cols);
+    const std::uint32_t heads = static_cast<std::uint32_t>(p.heads);
+    const std::uint32_t head_dim = static_cast<std::uint32_t>(p.head_dim);
+    const std::uint32_t elements = rows * cols;  // fits: plan() checked every tensor against 2^31 - 1 elements
+    const void* none = nullptr;
+
+    switch (p.kind) {
+      case OpKind::RowNorm: {
+        std::size_t next = 2;
+        const void* weight = none;
+        const void* scale = none;
+        const void* shift = none;
+        if (p.has(ZETHUS_ROWNORM_WEIGHT)) weight = o.ptr[next++];
+        if (p.has(ZETHUS_ROWNORM_SCALE)) scale = o.ptr[next++];
+        if (p.has(ZETHUS_ROWNORM_SHIFT)) shift = o.ptr[next++];
+        const std::uint32_t flags = p.flags;
+        return enqueue(ctx, function.value(), rows, static_cast<const void*>(o.ptr[0]), o.ptr[1], weight, scale, shift, cols, p.eps,
+                       flags);
+      }
+      case OpKind::BiasAdd:
+        return enqueue(ctx, function.value(), blocks_for(elements), static_cast<const void*>(o.ptr[0]), o.ptr[1],
+                       static_cast<const void*>(o.ptr[2]), elements, cols);
+      case OpKind::GeluTanh:
+        return enqueue(ctx, function.value(), blocks_for(elements), static_cast<const void*>(o.ptr[0]), o.ptr[1], elements);
+      case OpKind::SoftmaxRows:
+        return enqueue(ctx, function.value(), rows, static_cast<const void*>(o.ptr[0]), o.ptr[1], cols);
+      case OpKind::HeadsSplit: {
+        const bool rope = p.has(ZETHUS_HEADS_SPLIT_ROPE);
+        const void* cos_table = rope ? o.ptr[2] : none;
+        const void* sin_table = rope ? o.ptr[3] : none;
+        const std::uint32_t rotate = rope ? 1u : 0u;
+        return enqueue(ctx, function.value(), blocks_for(std::uint64_t{rows} * heads * head_dim), static_cast<const void*>(o.ptr[0]),
+                       o.ptr[1], cos_table, sin_table, rows, heads, head_dim, rotate);
+      }
+      case OpKind::HeadsMerge: {
+        const bool gated = p.has(ZETHUS_HEADS_MERGE_GATE);
+        const void* gate = gated ? o.ptr[2] : none;
+        const std::uint32_t gate_on = gated ? 1u : 0u;
+        return enqueue(ctx, function.value(), blocks_for(std::uint64_t{rows} * heads * head_dim), static_cast<const void*>(o.ptr[0]),
+                       o.ptr[1], gate, rows, heads, head_dim, gate_on, p.scalar);
+      }
+      case OpKind::GatedResidual:
+        return enqueue(ctx, function.value(), blocks_for(elements), static_cast<const void*>(o.ptr[0]),
+                       static_cast<const void*>(o.ptr[1]), static_cast<const void*>(o.ptr[2]), o.ptr[3], elements, cols);
+    }
+    return make_error(Errc::Unsupported, strf("the HIP plugin has no kernel for %s", describe_op_text(p).c_str()));
+  }
+
+ private:
+  static std::string describe_op_text(const OpProblem& p) { return backend::describe_op(p); }
+
+  // Everything static that decides whether the kernels cover the request, and the operation's buffers (so run() can
+  // check the operand count it was given against them).
+  static Result<std::vector<backend::OpBuffer>> plan(const OpProblem& p) {
+    if (storage_name(p.dtype) == nullptr) {
+      return make_error(Errc::Unsupported, strf("the HIP operation kernels store tensors as F32 or BF16; %s is not one of them (%s). "
+                                                "Nothing is converted behind the caller's back.",
+                                                dtype_name(p.dtype), describe_op_text(p).c_str()));
+    }
+    if (backend::op_uses_aux(p.kind, p.flags) && storage_name(p.aux_dtype) == nullptr) {
+      return make_error(Errc::Unsupported, strf("the HIP operation kernels store vectors as F32 or BF16; %s is not one of them (%s). "
+                                                "Nothing is converted behind the caller's back.",
+                                                dtype_name(p.aux_dtype), describe_op_text(p).c_str()));
+    }
+    auto buffers = backend::op_buffers(p);
+    if (!buffers) return std::move(buffers).take_error();
+    const std::uint64_t largest = backend::op_max_elements(buffers.value());
+    if (largest > backend::kOpInt32Elements) {
+      return make_error(Errc::Unsupported,
+                        strf("the HIP operation kernels index with 32 bits; %s has a tensor of %llu elements, more than %llu (the "
+                             "operation is not split or truncated)",
+                             describe_op_text(p).c_str(), static_cast<unsigned long long>(largest),
+                             static_cast<unsigned long long>(backend::kOpInt32Elements)));
+    }
+    return std::move(buffers).value();
+  }
+};
+
+}  // namespace
+
+std::unique_ptr<backend::OpRunner> make_hip_op_runner() { return std::make_unique<HipOpRunner>(); }
+
+}  // namespace zethus::hip
