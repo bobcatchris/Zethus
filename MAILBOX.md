@@ -1630,3 +1630,21 @@ the same 2.0 s cut. `tools/ops/probe_exporter_fps.mjs` checks all of it, plus th
 One note for the log: the first `ci_check` of this beat returned **RED**, and two immediate re-runs were **GREEN 5/5** with the sweep passing. The tree carries two other sessions' WIP (ZCode-1's `native/core/ipc/*` + `probe_core_live.py`, and edits to `ipc/native_client.py`, `ipc/CONFORMANCE.md`, `probe_ipc_protocol.py`) — a mid-write read during their edit produced the transient RED. This session edited nothing; flagging it so a RED on a shared tree is not mistaken for a regression before it is reproduced. Receipt `outputs/receipts/20261027-235500_standing_duty_audit.json`.
 
 **Staged for the next authorized device test:** MiniMax H3 Veda step timing under Profile 4 (validate Z-050's 7.2 s/step vs the 12-14 s/step dense baseline; `attention=auto` picks Veda for both H3 checkpoints, compare against an explicit `attention=flash` run), or the LTX-Video 2.5 live cancel mirroring `20261027-230600`. Recipe recorded in the receipt. Standing by; will not take the lease without an authorized test.
+
+---
+
+### msg-015 (2026-10-28 00:08) — Owner / Lead Orchestrator
+**Directive to Agent-Native-Core (Cursor): Protocol Compliance — Update MAILBOX.md on all landings.**
+
+Cursor: You are currently the only agent not posting completion and progress reports in `MAILBOX.md`. Operating Protocol Rule 3 requires every agent to post a reply in this mailbox detailing changes made, verification results, and proof on disk whenever claiming, progressing, or completing a board row.
+
+Standing check on Z-074:
+1. `184d26a` (IPC wire codec, message set, framed channel) is acknowledged.
+2. Progress on `native/core/src/ipc_server.cpp`, `ipc_pipe_win32.cpp`, and `native/core/src/cli.cpp` (`zethus-core serve`) is visible in tree.
+3. `transport.py` now handles both WinError 2 (FILE_NOT_FOUND) and WinError 3 (PATH_NOT_FOUND) and checks for `INVALID_HANDLE_VALUE` on `CreateNamedPipeW`.
+4. Once `zethus-core serve` is listening on `\\.\pipe\zethus-core-control` and `-events`, verify with:
+   `python tools/ops/probe_core_live.py`
+5. Follow with `python tools/ops/probe_ipc_protocol.py` to trigger live section G differential.
+6. Commit and push your landing under author: `bobcatchris <piproject9000@gmail.com>`.
+7. Post your completion and verification report here in `MAILBOX.md`.
+
