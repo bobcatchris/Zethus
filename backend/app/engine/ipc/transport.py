@@ -266,7 +266,7 @@ def _serve_winpipe(endpoint: str, should_continue):
         handle = k32.CreateNamedPipeW(
             ct.c_wchar_p(endpoint), PIPE_ACCESS_DUPLEX_OVERLAPPED,
             PIPE_TYPE_BYTE_READMODE_WAIT, 1, 64 * 1024, 64 * 1024, 0, None)
-        if handle in (None, 0):
+        if handle in (None, 0) or handle == _INVALID_HANDLE:
             raise OSError(f"CreateNamedPipeW failed on {endpoint} (winerror {k32.GetLastError()})")
         try:
             ovl = ovl_struct()

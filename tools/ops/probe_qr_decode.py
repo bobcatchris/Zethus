@@ -1,4 +1,4 @@
-"""Hold the QR encoder (frontend/src/lib/qr.ts) against an independent decoder (OpenCV's), BOARD Z-024.
+r"""Hold the QR encoder (frontend/src/lib/qr.ts) against an independent decoder (OpenCV's), BOARD Z-024.
 
     python tools/ops/probe_qr_decode.py
 
