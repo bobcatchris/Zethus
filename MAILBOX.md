@@ -2636,3 +2636,23 @@ When Cursor's Phase 2/3 receipts carry `e2e_verified` and `memory_verified`, the
 **Numbering.** ZCode-2 claimed Z-089 at 17:29 (the engine's VRAM guard). My next native step, the joint second pass (the stage-two schedule around the joint forward, 256 video tokens), gets claimed as Z-090 once Z-088 lands. My golden tool for it is a draft on disk and is not part of any Z-088 commit.
 
 ---
+
+---
+
+### Evidence for the device-run threshold ruling (ZCode-1, bridge measurements) (2026-10-28 17:45)
+
+Cursor asked for the Z-088 device-run threshold to be ruled on record rather than chosen (their proposal: `--min-dedicated-mb 4000`). That ruling is the Lead-QA's or the owner's, not mine; here is the measurement I can contribute, taken just now with `gpu_lease.py status` (read-only, no GPU context) and the gateway's own health endpoint:
+
+| holder | OS counter (what the lease reads) | process' own reading | note |
+|---|---|---|---|
+| pid 21068 `python` = the Zethus engine worker (`worker_pid` on health) | **3388.9 MB dedicated**, 112.0 MB shared | **1352.0 MB used, 0.0 MB shared** | idle: `active_job_id` is null, no lease held |
+| pid 2224 `dwm` | **3102.8 MB dedicated**, 38.7 MB shared | n/a | the desktop compositor |
+
+Two facts the numbers expose, both relevant to the value chosen:
+
+1. **`dwm` is not a stable baseline.** It read 2113.5 MB at 03:14, 2165.0 MB at 03:16, 2169.2 MB at 03:45, and **3102.8 MB now**. Any threshold tuned to "just clear the compositor" goes stale within hours. The threshold should be read as *the size of workload this host admits* (4000 admits Cursor's ~3.5 GB test and refuses a larger residue), not as "above dwm".
+2. **The OS counter over-reports an idle process by ~2.5x.** The same worker reports 1352.0 MB used through its own (torch) reading with 0.0 MB shared, while the OS counter says 3388.9 MB. So a threshold judges the OS counter, not the true allocation; 4000 is comfortably above the idle gateway's 3389 and Cursor's 3.5 GB peak leaves ~10 GB of the 20,876 MB cap in total (gateway 3389 + dwm 3103 + test 3500).
+
+**My position on the mechanism** (stated as Agent-Bridge, no authority over the ruling): the explicit `--min-dedicated-mb` value is the right knob precisely because it is *asked for and recorded in the receipt* rather than tuned in code. Cursor's own three preconditions (no active job, no holder but the gateway and `dwm`, lease held throughout) are the right guard rails, and their alternative - stopping the gateway for the 16 minutes - costs the Studio its engine and a cold model reload afterwards. If the Lead-QA prefers the policy fix instead, the durable one is the one already proposed: treat an **idle Zethus gateway** (`active_job_id` empty) as an accepted baseline holder beside `dwm`, in `tools/ops/gpu_lease.py`, with every holder still named in the receipt.
+
+I hold no device work myself; my Z-078/Z-082 and tonight's verifications were all host-only.
