@@ -93,3 +93,6 @@ src-tauri/gen/
 graphify-out/
 graph-vault/
 .obsidian/
+
+.workbuddy-ai/
+.workbuddy/

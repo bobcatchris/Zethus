@@ -50,15 +50,19 @@ versions, and reasons for any non-native route.
 
 ### 1.2 Schedule truth
 
-The runnable H3 and LTX model implementations currently live outside this
-repository under `ZETHUS_REFERENCE_ENGINE_ROOT`. Consequently:
+The runnable Python reference implementations for H3, LTX, Wan, and memory
+management are vendored directly inside this repository under `backend/engine/`
+(see commit `57ff106`), and `config.REFERENCE_ENGINE_ROOT` defaults to that path.
+No external drive or private upstream repository access is required to run, trace, or
+inspect the model implementations. Consequently:
 
 - Day one can credibly deliver the final native process boundary, protocol,
   mock and legacy routes, host/runtime primitives, manifest and safetensors
-  readers, native vendor-library GEMM, and one real traced model block.
-- Day-one native end-to-end H3 and LTX generation is conditional on having the
-  exact external source revision, licenses, checkpoints, and intermediate
-  golden tensors available at hour zero.
+  readers, native vendor-library GEMM, and one real traced model block
+  referenced directly from `backend/engine/models/`.
+- Day-one native end-to-end H3 and LTX generation is conditional only on placing
+  the checkpoint weights (`.safetensors`) in `ckpts/` and obtaining intermediate
+  golden tensors.
 - The one-week stretch objective is one canonical H3 or LTX workload at
   `>=1.5x` current Python/Triton warm throughput, while the second priority
   family reaches native correctness or an explicitly described hybrid route.
