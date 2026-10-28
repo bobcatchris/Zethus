@@ -766,26 +766,41 @@ def section_force_differential() -> None:
         except NativeCoreUnavailable as exc:
             check("force with no core fails explicitly", True, str(exc)[:120])
         check("force no-core leg also left the legacy generator alone", not legacy_calls)
+
+        # 5. the real zethus-core.exe: when it hosts the protocol (Z-054 process
+        #    boundary), the same forced dispatch runs against the live binary and
+        #    this becomes a real differential check; until then it is a skip.
+        from app.engine.ipc.native_client import ZethusCoreClient
+        real = None
+        try:
+            real = ZethusCoreClient.connect(timeout_s=1.5)
+        except Exception:
+            real = None
+        if real is None:
+            print("[SKIP] live differential: no real core on the default endpoints "
+                  "(zethus-core.exe does not host the pipes yet); the differential "
+                  "ran against the conformance mock core", flush=True)
+        else:
+            print(f"[INFO] real core live: {json.dumps(real.capabilities, sort_keys=True)}", flush=True)
+            events.clear()
+            try:
+                live = engine_bridge.dispatch_generate(job, emit=events.append, hardware=gfx)
+                names = [e.get("event") for e in events]
+                check("live differential vs the real core: forced dispatch returns a receipt",
+                      isinstance(live, dict) and live.get("execution_mode") == "native"
+                      and "job_released" in names and "route_selected" in names,
+                      str(names))
+            except Exception as exc:
+                check("live differential vs the real core", False,
+                      f"{type(exc).__name__}: {exc}")
+            finally:
+                real.close()
     finally:
         engine_bridge.generate = original_generate
         if saved is None:
             os.environ.pop(env_key, None)
         else:
             os.environ[env_key] = saved
-
-    # 5. the real zethus-core.exe, informationally: it exists (Z-054) but hosts no
-    #    protocol endpoints yet (CLI tool), so a true core-vs-mock differential
-    #    becomes possible the day it serves the control/event pipes.
-    try:
-        from app.engine.ipc import protocol as P
-        from app.engine.ipc.native_client import ZethusCoreClient
-        ZethusCoreClient.connect(timeout_s=1.5)
-        print("[NOTE] a real core answered the default endpoints: rerun this probe to "
-              "differential it against the mock core", flush=True)
-    except Exception:
-        print("[NOTE] real zethus-core.exe: not hosting the protocol yet (CLI tool, "
-              "Z-054 process boundary pending); the differential runs against the "
-              "conformance mock core", flush=True)
 
 
 def main() -> int:

@@ -1,0 +1,151 @@
+"""Generate the canonical IPC wire vectors Cursor implements against.
+
+Writes ``backend/app/engine/ipc/proto/golden_frames.json``: complete frames
+(length prefix + envelope bytes, hex) for every message shape a zethus-core
+must produce or parse, encoded BY the gateway's own codec so the vectors are
+provably what the Python side emits and accepts. Regenerate after any
+protocol change and commit both:
+
+    python tools/ops/make_ipc_golden_frames.py
+
+The C++ side should decode these byte-for-byte (see
+``backend/app/engine/ipc/CONFORMANCE.md`` and ``tools/ops/probe_core_live.py``).
+"""
+from __future__ import annotations
+
+import json
+import struct
+import sys
+import zlib
+from pathlib import Path
+
+BACKEND = Path(__file__).resolve().parents[2] / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+from app.engine.ipc import messages, wire                  # noqa: E402
+from app.engine.ipc import protocol as P                   # noqa: E402
+
+OUT = BACKEND / "app" / "engine" / "ipc" / "proto" / "golden_frames.json"
+
+
+def frame(kind: int, payload_msg: str, payload_values: dict, *, sequence: int,
+          job_id: str = "", request_id: str = "", capability_epoch: int = 0,
+          major: int = P.PROTOCOL_MAJOR, minor: int = P.PROTOCOL_MINOR) -> dict:
+    payload = wire.encode_message(messages.REGISTRY, payload_msg, payload_values)
+    envelope = messages.encode_envelope(kind=kind, payload=payload, sequence=sequence,
+                                        job_id=job_id, request_id=request_id,
+                                        capability_epoch=capability_epoch,
+                                        major=major, minor=minor)
+    decoded_env = wire.decode_message(messages.REGISTRY, "Envelope", envelope)
+    decoded_payload = wire.decode_message(messages.REGISTRY, payload_msg, payload)
+    return {
+        "kind": P.KIND_NAMES.get(kind, str(kind)),
+        "payload_message": payload_msg,
+        "payload_fields": _plain(decoded_payload),
+        "envelope_fields": {
+            "protocol_major": decoded_env.get("protocol_major", 0),
+            "protocol_minor": decoded_env.get("protocol_minor", 0),
+            "kind": decoded_env.get("kind", 0),
+            "schema_revision": decoded_env.get("schema_revision", 0),
+            "request_id": decoded_env.get("request_id", ""),
+            "job_id": decoded_env.get("job_id", ""),
+            "sequence": decoded_env.get("sequence", 0),
+            "capability_epoch": decoded_env.get("capability_epoch", 0),
+            "payload_length": decoded_env.get("payload_length", 0),
+            "payload_crc32": f"{decoded_env.get('payload_crc32', 0):#010x}",
+        },
+        "prefix_hex": envelope[:4].hex(),
+        "envelope_hex": envelope.hex(),
+        "frame_hex": struct.pack("<I", len(envelope)).hex() + envelope.hex(),
+        "payload_hex": payload.hex(),
+        "payload_crc32": f"{zlib.crc32(payload) & 0xFFFFFFFF:#010x}",
+    }
+
+
+def _plain(value):
+    """JSON-safe view of decoded message dicts (bytes -> hex with a marker)."""
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_plain(v) for v in value]
+    if isinstance(value, bytes):
+        return {"hex": value.hex()}
+    return value
+
+
+def main() -> int:
+    vectors = {
+        "_meta": {
+            "protocol": f"{P.PROTOCOL_MAJOR}.{P.PROTOCOL_MINOR}",
+            "generated_by": "tools/ops/make_ipc_golden_frames.py",
+            "regenerate": "python tools/ops/make_ipc_golden_frames.py",
+            "notes": [
+                "frame = 4-byte little-endian unsigned length prefix + exactly that many "
+                "envelope bytes (frame_hex = prefix_hex + envelope_hex).",
+                "payload_crc32 is CRC-32/ISO-HDLC (zlib, boost::crc, most libc 'crc32'): "
+                "poly reflected 0xEDB88320, init 0xFFFFFFFF, final xor 0xFFFFFFFF.",
+                "sequence is per sender per channel, strictly increasing; the handshake "
+                "frames are sequence 1 on their channel.",
+                "vram fields are proto3 'optional' (explicit presence): a spill of 0.0 "
+                "MUST reach the wire - see event_step_progress.",
+            ],
+        },
+        # --- gateway -> core: the HELLO the gateway sends on both channels ------
+        "hello_gateway": frame(P.MESSAGE_KIND_HELLO, "Hello", {
+            "implementation": P.GATEWAY_IMPLEMENTATION,
+            "major": P.PROTOCOL_MAJOR, "minor": P.PROTOCOL_MINOR,
+            "capabilities": [{"key": "protocol", "value": "1.0"}],
+            "auth_token": "",
+        }, sequence=1),
+        # --- core -> gateway: the HELLO_OK answering each channel ---------------
+        "hello_ok_core": frame(P.MESSAGE_KIND_HELLO_OK, "HelloOk", {
+            "major": P.PROTOCOL_MAJOR, "minor": P.PROTOCOL_MINOR,
+            "capability_epoch": 1,
+            "capabilities": [
+                {"key": "implementation", "value": "zethus-core"},
+                {"key": "protocol", "value": "1.0"},
+                {"key": "model.ltx25_distilled", "value": "e2e_verified"},
+            ],
+        }, sequence=1),
+        # --- gateway -> core: ping command (control channel) --------------------
+        "command_ping": frame(P.MESSAGE_KIND_COMMAND, "Command", {
+            "ping": {"nonce": 7},
+        }, sequence=2),
+        # --- core -> gateway: pong event (event channel; nonce via generic json) -
+        "event_pong": frame(P.MESSAGE_KIND_EVENT, "Event", {
+            "name": "pong",
+            "job_id": "",
+            "ts_unix_ns": 0,
+            "mode": "native",
+            "generic": {"json": b'{"nonce":7}'},
+        }, sequence=2),
+        # --- core -> gateway: step_progress with the zero-spill value on wire ---
+        "event_step_progress": frame(P.MESSAGE_KIND_EVENT, "Event", {
+            "name": "step_progress",
+            "job_id": "zethus_job_example",
+            "ts_unix_ns": 1735689600_000000000,
+            "mode": "native",
+            "step_progress": {"step": 1, "total_steps": 8, "step_time_s": 0.25,
+                              "eta_seconds": 1.75, "tflops_sustained": 91.9,
+                              "vram_dedicated_mb": 4096.0, "vram_shared_mb": 0.0},
+        }, sequence=3, job_id="zethus_job_example"),
+        # --- either side: REJECT of a replayed sequence --------------------------
+        "reject_sequence_replayed": frame(P.MESSAGE_KIND_REJECT, "Reject", {
+            "code": P.REJECT_CODE_SEQUENCE_REPLAYED,
+            "detail": "sequence 1 replays 1",
+            "offending_sequence": 1,
+        }, sequence=9),
+    }
+    OUT.write_text(json.dumps(vectors, indent=2) + "\n", encoding="utf-8")
+    print(f"wrote {OUT} ({len(vectors) - 1} vectors)")
+    for name, vec in vectors.items():
+        if name.startswith("_"):
+            continue
+        print(f"  {name:28s} frame {len(vec['frame_hex']) // 2:3d} B  "
+              f"crc {vec['payload_crc32']}  seq {vec['envelope_fields']['sequence']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

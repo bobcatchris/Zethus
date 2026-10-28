@@ -1,0 +1,201 @@
+{
+  "_meta": {
+    "protocol": "1.0",
+    "generated_by": "tools/ops/make_ipc_golden_frames.py",
+    "regenerate": "python tools/ops/make_ipc_golden_frames.py",
+    "notes": [
+      "frame = 4-byte little-endian unsigned length prefix + exactly that many envelope bytes (frame_hex = prefix_hex + envelope_hex).",
+      "payload_crc32 is CRC-32/ISO-HDLC (zlib, boost::crc, most libc 'crc32'): poly reflected 0xEDB88320, init 0xFFFFFFFF, final xor 0xFFFFFFFF.",
+      "sequence is per sender per channel, strictly increasing; the handshake frames are sequence 1 on their channel.",
+      "vram fields are proto3 'optional' (explicit presence): a spill of 0.0 MUST reach the wire - see event_step_progress."
+    ]
+  },
+  "hello_gateway": {
+    "kind": "hello",
+    "payload_message": "Hello",
+    "payload_fields": {
+      "implementation": "zethus-gateway",
+      "major": 1,
+      "capabilities": [
+        {
+          "key": "protocol",
+          "value": "1.0"
+        }
+      ]
+    },
+    "envelope_fields": {
+      "protocol_major": 1,
+      "protocol_minor": 0,
+      "kind": 1,
+      "schema_revision": 1,
+      "request_id": "",
+      "job_id": "",
+      "sequence": 1,
+      "capability_epoch": 0,
+      "payload_length": 35,
+      "payload_crc32": "0x570b21e1"
+    },
+    "prefix_hex": "08011801",
+    "envelope_hex": "080118012001380140e0d5d6f0c8c704502358e1c3acb80572230a0e7a65746875732d676174657761791001220f0a0870726f746f636f6c1203312e30",
+    "frame_hex": "3d000000080118012001380140e0d5d6f0c8c704502358e1c3acb80572230a0e7a65746875732d676174657761791001220f0a0870726f746f636f6c1203312e30",
+    "payload_hex": "0a0e7a65746875732d676174657761791001220f0a0870726f746f636f6c1203312e30",
+    "payload_crc32": "0x570b21e1"
+  },
+  "hello_ok_core": {
+    "kind": "hello_ok",
+    "payload_message": "HelloOk",
+    "payload_fields": {
+      "major": 1,
+      "capability_epoch": 1,
+      "capabilities": [
+        {
+          "key": "implementation",
+          "value": "zethus-core"
+        },
+        {
+          "key": "protocol",
+          "value": "1.0"
+        },
+        {
+          "key": "model.ltx25_distilled",
+          "value": "e2e_verified"
+        }
+      ]
+    },
+    "envelope_fields": {
+      "protocol_major": 1,
+      "protocol_minor": 0,
+      "kind": 2,
+      "schema_revision": 1,
+      "request_id": "",
+      "job_id": "",
+      "sequence": 1,
+      "capability_epoch": 0,
+      "payload_length": 91,
+      "payload_crc32": "0xc60908ba"
+    },
+    "prefix_hex": "08011802",
+    "envelope_hex": "080118022001380140d498dbf0c8c704505b58ba91a4b00c725b08011801221d0a0e696d706c656d656e746174696f6e120b7a65746875732d636f7265220f0a0870726f746f636f6c1203312e3022250a156d6f64656c2e6c747832355f64697374696c6c6564120c6532655f7665726966696564",
+    "frame_hex": "75000000080118022001380140d498dbf0c8c704505b58ba91a4b00c725b08011801221d0a0e696d706c656d656e746174696f6e120b7a65746875732d636f7265220f0a0870726f746f636f6c1203312e3022250a156d6f64656c2e6c747832355f64697374696c6c6564120c6532655f7665726966696564",
+    "payload_hex": "08011801221d0a0e696d706c656d656e746174696f6e120b7a65746875732d636f7265220f0a0870726f746f636f6c1203312e3022250a156d6f64656c2e6c747832355f64697374696c6c6564120c6532655f7665726966696564",
+    "payload_crc32": "0xc60908ba"
+  },
+  "command_ping": {
+    "kind": "command",
+    "payload_message": "Command",
+    "payload_fields": {
+      "ping": {
+        "nonce": 7
+      }
+    },
+    "envelope_fields": {
+      "protocol_major": 1,
+      "protocol_minor": 0,
+      "kind": 3,
+      "schema_revision": 1,
+      "request_id": "",
+      "job_id": "",
+      "sequence": 2,
+      "capability_epoch": 0,
+      "payload_length": 4,
+      "payload_crc32": "0x4560846f"
+    },
+    "prefix_hex": "08011803",
+    "envelope_hex": "080118032001380240ec87def0c8c704500458ef8882ab04720442020807",
+    "frame_hex": "1e000000080118032001380240ec87def0c8c704500458ef8882ab04720442020807",
+    "payload_hex": "42020807",
+    "payload_crc32": "0x4560846f"
+  },
+  "event_pong": {
+    "kind": "event",
+    "payload_message": "Event",
+    "payload_fields": {
+      "name": "pong",
+      "mode": "native",
+      "generic": {
+        "json": {
+          "hex": "7b226e6f6e6365223a377d"
+        }
+      }
+    },
+    "envelope_fields": {
+      "protocol_major": 1,
+      "protocol_minor": 0,
+      "kind": 4,
+      "schema_revision": 1,
+      "request_id": "",
+      "job_id": "",
+      "sequence": 2,
+      "capability_epoch": 0,
+      "payload_length": 29,
+      "payload_crc32": "0xefd8d864"
+    },
+    "prefix_hex": "08011804",
+    "envelope_hex": "080118042001380240889ae0f0c8c704501d58e4b0e3fe0e721d0a04706f6e6722066e6174697665720d0a0b7b226e6f6e6365223a377d",
+    "frame_hex": "37000000080118042001380240889ae0f0c8c704501d58e4b0e3fe0e721d0a04706f6e6722066e6174697665720d0a0b7b226e6f6e6365223a377d",
+    "payload_hex": "0a04706f6e6722066e6174697665720d0a0b7b226e6f6e6365223a377d",
+    "payload_crc32": "0xefd8d864"
+  },
+  "event_step_progress": {
+    "kind": "event",
+    "payload_message": "Event",
+    "payload_fields": {
+      "name": "step_progress",
+      "job_id": "zethus_job_example",
+      "ts_unix_ns": 1735689600000000000,
+      "mode": "native",
+      "step_progress": {
+        "step": 1,
+        "total_steps": 8,
+        "step_time_s": 0.25,
+        "eta_seconds": 1.75,
+        "tflops_sustained": 91.9,
+        "vram_dedicated_mb": 4096.0,
+        "vram_shared_mb": 0.0
+      }
+    },
+    "envelope_fields": {
+      "protocol_major": 1,
+      "protocol_minor": 0,
+      "kind": 4,
+      "schema_revision": 1,
+      "request_id": "",
+      "job_id": "zethus_job_example",
+      "sequence": 3,
+      "capability_epoch": 0,
+      "payload_length": 104,
+      "payload_crc32": "0xdacc1668"
+    },
+    "prefix_hex": "08011804",
+    "envelope_hex": "08011804200132127a65746875735f6a6f625f6578616d706c65380340dcf5e2f0c8c704506858e8acb0d60d72680a0d737465705f70726f677265737312127a65746875735f6a6f625f6578616d706c65188080dc82ec8f9a8b1822066e617469766552310801100819000000000000d03f21000000000000fc3f299a99999999f9564031000000000000b040390000000000000000",
+    "frame_hex": "9600000008011804200132127a65746875735f6a6f625f6578616d706c65380340dcf5e2f0c8c704506858e8acb0d60d72680a0d737465705f70726f677265737312127a65746875735f6a6f625f6578616d706c65188080dc82ec8f9a8b1822066e617469766552310801100819000000000000d03f21000000000000fc3f299a99999999f9564031000000000000b040390000000000000000",
+    "payload_hex": "0a0d737465705f70726f677265737312127a65746875735f6a6f625f6578616d706c65188080dc82ec8f9a8b1822066e617469766552310801100819000000000000d03f21000000000000fc3f299a99999999f9564031000000000000b040390000000000000000",
+    "payload_crc32": "0xdacc1668"
+  },
+  "reject_sequence_replayed": {
+    "kind": "reject",
+    "payload_message": "Reject",
+    "payload_fields": {
+      "code": 3,
+      "detail": "sequence 1 replays 1",
+      "offending_sequence": 1
+    },
+    "envelope_fields": {
+      "protocol_major": 1,
+      "protocol_minor": 0,
+      "kind": 5,
+      "schema_revision": 1,
+      "request_id": "",
+      "job_id": "",
+      "sequence": 9,
+      "capability_epoch": 0,
+      "payload_length": 26,
+      "payload_crc32": "0xcee74c45"
+    },
+    "prefix_hex": "08011805",
+    "envelope_hex": "080118052001380940a8c3e5f0c8c704501a58c5989df70c721a0803121473657175656e63652031207265706c61797320311801",
+    "frame_hex": "34000000080118052001380940a8c3e5f0c8c704501a58c5989df70c721a0803121473657175656e63652031207265706c61797320311801",
+    "payload_hex": "0803121473657175656e63652031207265706c61797320311801",
+    "payload_crc32": "0xcee74c45"
+  }
+}
