@@ -411,14 +411,6 @@ FAMILY_SPECS: dict[str, dict] = {
         "gen_defaults": {"solver": "qwen21_turbo", "guide_scale": 1.0},
         "features": {"prompt_enhancer": "ready", "rgba": "ready", "inpaint": "ready"},
     },
-    "ltx25_uncensored": {
-        "defaults": "ltx2_25_22B_uncensored_q6_k", "base": "ltx2_25_22B",
-        "model_type": "ltx2_25_22b_uncensored_q6_k", "pipeline": "distilled",
-    },
-    "ltx23_uncensored": {
-        "defaults": "ltx2_22b_uncensored_q6_k", "base": "ltx2_22B",
-        "model_type": "ltxv23_uncensored_v1_4_q6_k", "pipeline": "distilled",
-    },
     "ltx25_distilled": {
         "label": "LTX-Video 2.5 Distilled 22B (int8 ConvRot)",
         "matches": ("ltx-2.5-22b-distilled_diffusion_model_int8_convrot",),
@@ -823,6 +815,14 @@ def _load_h3(family: str, load_note) -> dict:
 
 
 _LTX_VARIANTS = {
+    "ltx25_uncensored": {
+        "defaults": "ltx2_25_22B_uncensored_q6_k", "base": "ltx2_25_22B",
+        "model_type": "ltx2_25_22b_uncensored_q6_k", "pipeline": "distilled",
+    },
+    "ltx23_uncensored": {
+        "defaults": "ltx2_22b_uncensored_q6_k", "base": "ltx2_22B",
+        "model_type": "ltxv23_uncensored_v1_4_q6_k", "pipeline": "distilled",
+    },
     "ltx25_distilled": {
         "defaults": "ltx2_25_22B_distilled", "base": "ltx2_25_22B",
         "model_type": "ltx2_25_22B_distilled", "pipeline": "distilled",
