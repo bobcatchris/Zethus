@@ -102,8 +102,11 @@ if ($dryRun) {
 
 # ---- 1. build (touches no GPU) ---------------------------------------------------------------------------
 if (-not $NoBuild) {
-    Write-Host "[gpu-check] building preset $Preset"
-    & pwsh -NoProfile -ExecutionPolicy Bypass -File $buildScript -Preset $Preset
+    # Only the device test and what it depends on (the HIP plugin and the host libraries): an unrelated target
+    # that is mid-edit elsewhere in native/ must not cost the lease window.
+    $buildTarget = [System.IO.Path]::GetFileNameWithoutExtension($testExe)
+    Write-Host "[gpu-check] building preset $Preset (target $buildTarget)"
+    & pwsh -NoProfile -ExecutionPolicy Bypass -File $buildScript -Preset $Preset -Target $buildTarget
     if ($LASTEXITCODE -ne 0) {
         Write-Host "[gpu-check] the build failed ($LASTEXITCODE); nothing was run" -ForegroundColor Red
         exit 2
@@ -181,13 +184,18 @@ try {
     }
     if ($argumentList.Count -gt 0) { $startArgs['ArgumentList'] = $argumentList }
     $proc = Start-Process @startArgs
+    # Windows PowerShell 5.1 (`powershell -File ...`) drops the child's exit code unless the process handle was
+    # opened while the child ran; without it ExitCode is $null and a passing run would be stamped FAIL.
+    $null = $proc.Handle
     $deadline = $startedAt.AddMinutes($TimeoutMinutes)
 
     while (-not $proc.HasExited) {
         if ((Get-Date) -gt $deadline) {
             $timedOut = $true
             Write-Host "[gpu-check] the test outlived $TimeoutMinutes minutes; killing it" -ForegroundColor Red
-            try { $proc.Kill($true) } catch { }
+            # Process.Kill($true) (whole tree) exists on PowerShell 7 only; taskkill /T does the same on both.
+            try { & taskkill.exe /PID $proc.Id /T /F 2>&1 | Out-Null } catch { }
+            try { if (-not $proc.HasExited) { $proc.Kill() } } catch { }
             break
         }
         $mem = Get-ProcessGpuMemoryMb -ProcessId $proc.Id
@@ -199,7 +207,9 @@ try {
         Start-Sleep -Milliseconds 500
     }
     $proc.WaitForExit()
-    $exitCode = if ($timedOut) { 1 } else { $proc.ExitCode }
+    $proc.Refresh()
+    # An exit code that could not be read is reported as such; it is never guessed into a pass or a fail.
+    $exitCode = if ($timedOut) { 1 } elseif ($null -eq $proc.ExitCode) { -1 } else { $proc.ExitCode }
 } finally {
     Remove-Item Env:ZETHUS_GPU_LEASE_HELD -ErrorAction SilentlyContinue
     if (-not $dryRun) {
@@ -224,6 +234,7 @@ $dirty = [bool](& git -C $repo status --porcelain -- native backend/app/kernels/
 function Get-Hash { param([string]$Path) if (Test-Path $Path) { (Get-FileHash -Algorithm SHA256 $Path).Hash.ToLower() } else { $null } }
 
 $verdict = if ($timedOut) { 'TIMEOUT' }
+           elseif ($exitCode -eq -1) { 'UNKNOWN' }
            elseif ($exitCode -eq 0 -and $failed -eq 0 -and $run -gt 0) { 'PASS' }
            elseif ($exitCode -eq 77) { 'SKIPPED' }
            else { 'FAIL' }
@@ -264,7 +275,9 @@ $receipt = [ordered]@{
 $receiptDir = if ($dryRun) { $runDir } else { Join-Path $repo 'outputs\receipts' }
 New-Item -ItemType Directory -Force $receiptDir | Out-Null
 $receiptPath = Join-Path $receiptDir $(if ($dryRun) { 'dryrun_receipt.json' } else { "native_gpu_gemm_check_$stamp.json" })
-$receipt | ConvertTo-Json -Depth 6 | Set-Content -Path $receiptPath -Encoding UTF8
+# UTF-8 without a byte-order mark on both shells: Windows PowerShell 5.1's `-Encoding UTF8` writes a BOM,
+# which Python's json module refuses.
+[System.IO.File]::WriteAllText($receiptPath, (($receipt | ConvertTo-Json -Depth 6) + "`n"), (New-Object System.Text.UTF8Encoding($false)))
 
 Write-Host ''
 Write-Host "[gpu-check] ${verdict}: $run run, $failed failed, $skipped skipped (exit $exitCode)"
