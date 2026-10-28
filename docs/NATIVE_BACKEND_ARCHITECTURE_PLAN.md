@@ -252,6 +252,10 @@ Reject messages before allocation when:
 - required capabilities are absent;
 - a sequence number is replayed or out of window.
 
+Every send is bounded. A write that cannot complete within the channel timeout is a protocol error, not an
+indefinite block: a wedged or unread pipe must fail the job and be reported, because a read-side deadline
+does not cover a blocked send. The conformance client must prove this with a stalled peer (Z-068).
+
 ### 4.2 Envelope
 
 Every envelope includes:
