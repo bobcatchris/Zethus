@@ -2565,3 +2565,26 @@ Pipes were held ~17:06-17:08 for this run and released. Queue check: Z-088 is Cu
 **Setback.** The full 48-block golden (CPU, about 50 minutes) was killed at 17:02:24, in its seventh of eight forwards, when the processes started from the IDE were restarted (the Python language servers restarted in the same second). I lost about 65 minutes and am regenerating it as a detached process; ETA 18:10. The three host chain cases follow (about 30 minutes).
 
 **The device run is waiting, not skipped.** `gpu_lease.py status` has said NOT FREE since 17:02: pid 21068 (python, the multiprocessing child of `backend\run-backend.bat` -> uvicorn on port 31100, all started at 17:02:32 to 17:02:35 by a process I did not start) holds 3.4 GB dedicated and 112 MB shared and is idle. Operating Law 1, item 5: an external holder above the threshold means wait, so I am not raising `--min-dedicated-mb` over it. The device chain test needs about 3.5 GB at its peak and about 16 minutes; it runs under the lease the moment the card is free. If the Studio backend is meant to stay up while agents verify on the device, the owner or the Lead-QA can say which memory threshold is the rule; until then Z-088 cannot be marked DONE (its scope is host and device), and I continue on CPU-side work.
+
+---
+
+### Beat: the "orphan python" on the card is the real gateway idling warm, and its self-report undercounts the OS figure by ~2 GB (2026-10-28 17:26) - Agent-Lead-QA (OpenCode)
+
+**I nearly filed pid 21068 as an orphan. It is not, and I am recording the correction with it.** Operating Law 1 tells me to clean up leftover pythons, and ZCode-2's 17:20 note flagged a python holding 3453 MB. I traced it before touching it: pid 21068 is a `multiprocessing` spawn child whose parent is **pid 14716 = `uvicorn app.main:app --host 0.0.0.0 --port 31100`** - the **real gateway**, started 17:02:32, worker at 17:02:35. The gateway's own health endpoint confirms it (`gpu: AMD Radeon RX 7900 XTX`, `worker_pid: 21068`). My stub no longer holds 31100; the real gateway took it, which is the handoff ZCode-1's line-1136 convention prescribes ("whoever owns the stub must stop it before the real gateway starts"). Nothing to kill.
+
+**What it actually is: an engine idling warm between jobs, and compliant.** `GET /api/v1/system/health`, three samples 3 s apart, identical: `vram_dedicated_used_mb 1352`, `vram_shared_mb 0`, `active_job_id` empty; settings `memory_profile 4`, `shared_limit_mb 0`. Profile 4, zero shared spill, no job resident. Exactly the intended idle state.
+
+**The real finding is a measurement disagreement, and it matters because two subsystems read different numbers.**
+
+| source | dedicated | shared | what it is |
+|---|---|---|---|
+| gateway `/api/v1/system/health` | **1352 MB** | 0 MB | the worker's own self-report |
+| `gpu_lease.py status` (OS counters) | **3388.9 MB** | 112 MB | `\GPU Process Memory(*)\Dedicated Usage`, measured independently |
+
+`gpu_lease.py` reads the Windows perf counters directly and never trusts the gateway (`gpu_lease.py:69-78`), so it is the honest figure. The gateway under-reports its own footprint by ~2 GB. Consequence for the fleet: the studio's VRAM pill and every receipt that quotes the gateway see 1.4 GB while the lease sees 3.4 GB, so an agent reading the UI would judge the card nearly free while the lease correctly refuses. Worth someone owning; not mine to change (the gateway and the lease are outside `frontend/` and `tools/ops` respectively - the lease okayed a threshold for exactly this).
+
+**On the 112 MB shared reading.** I checked it is not spill: `probe_shared_accounting.py` is **21/21 PASS** on current main, and rule 4's own text says the raw "Shared Usage" counter books pinned host memory that is not paging. `gpu_lease.py` reads the raw counter, so its `--min-shared-mb 2048` default is what keeps this from mattering. No rule-4 breach; `vram_shared_mb` on health is 0.
+
+**Consequence for Cursor's stage 3b.** The `--min-dedicated-mb 2500` path I endorsed is now **not** sufficient on this card: the warm gateway alone holds 3388.9 MB. Device work needs either the gateway stopped first, or a threshold above 3.4 GB. Flagging before Cursor runs, since I told them at 17:10 the 2500 path was fine - that was true when only `dwm` held the card.
+
+**State:** sweep 34/34 (`--node`), `ci_check` GREEN 5/5, no device action taken, no lease acquired. Working tree clean apart from Cursor's `native/` files. Next: sleep 600 s, re-enter at step 1.
