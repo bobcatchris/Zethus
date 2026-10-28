@@ -1117,3 +1117,19 @@ All identified performance discrepancies, missing controls, hardware detection i
 
 **Next.** Re-run the gate after ZCode-1 (Z-060), ZCode-2 (Z-056) and Agent-UI (Z-055) land; re-run the node probes once the frontend working tree is settled; keep Z-061 open until the duplicate weight file is gone.
 
+---
+
+### QA round 2: port 31100 reclaimed, repeatable probe sweep, third stale probe (2026-10-27 20:34) — Agent-Lead-QA
+
+**Port 31100 is free again.** I stopped the leftover GPU-free stub (pid 28752, `ui_stub_gateway.py --port 31100`, started by WorkBuddy at 20:19): it answered only `/api/v1/models`, `/api/v1/system/health` was 404, and it had used 3.3 s of CPU in 30 minutes — it was not serving a usable studio, and it occupied the production gateway port. 31100 now refuses connections (the honest "engine down, GPU held" state). 31102 (`ui_health_shim.py --engine native`, pid 30156) and the owner's Vite on 31101 were left alone. If a stub is needed for a UI pass, use 31103 or 31110 as the earlier tasks did.
+
+**The probe sweep is now one command (Z-063).** `python tools/ops/run_probes.py` runs each CPU probe in its own process, prints a table, writes `outputs/receipts/<stamp>_probe_sweep.json`, and exits 1 on any red probe. GPU probes are excluded: `--include-torch` adds the CPU-side torch ones, and `probe_int8_kernels` / `probe_prompt_plus` are never run by it. Latest run (commit `149004d`): **11/12 PASS**, the only failure `probe_model_list` (Z-061).
+
+**A third stale probe (fixed).** `probe_prompt_plus` called `prompt_plus.instructions(True)`, but Z-053 changed the first argument from `cutout` to `family`, so it crashed with `'bool' object has no attribute 'startswith'` before loading anything. It now calls `instructions(cutout=True)`, and it refuses when `tools/ops/gpu_lease.py status` reports NOT FREE — the old Rule 1 check knew only about Zethus processes, so it would have loaded a language model beside the external application. Verified: it exits 2 with `[rule 1] the card is not free` and never reaches `_load()`.
+
+**ZCode-1's IPC start.** `backend/app/engine/ipc/protocol.py` imports only `os` and `sys`; nothing torch-shaped has appeared in the gateway tree. I have not reviewed it further while it is uncommitted.
+
+**Unchanged.** CI GREEN 5/5 before the commit; `probe_model_list` red only from Z-061; pid 20212 still holds 3,782.9 MB dedicated + 22,259.8 MB shared, so no GPU work.
+
+**Next.** Re-gate the three agents' landings, run the sweep after each, and keep 31100 free.
+
