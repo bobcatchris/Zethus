@@ -49,6 +49,9 @@ __all__ = [
     "feature_outcome",
     "ROLE_CHECKPOINT", "ROLE_RAW",
     "PipelineCache", "generate", "upscale",
+    # native bridge (plan sections 3/4): qualification routing and dispatch to zethus-core
+    "RouteDecision", "route_for", "capability_cell", "native_execution_report", "dispatch_generate",
+    "NativeCoreUnavailable", "JobCancelled", "JobFailed", "JobRejected",
 ]
 
 
@@ -551,8 +554,10 @@ def describe_model(model_id: str, folder: str) -> dict:
 
     ``kind`` is "image" / "video" (None when the engine does not know the checkpoint), ``runnable`` says
     whether a loader exists for it, ``role`` says whether it is a checkpoint to render with or a raw file
-    (see ``ROLE_CHECKPOINT``), ``features`` is the Composer capability map described above, and
-    ``clip`` is the frame grid and rate of a video family (see ``clip_spec``; None for everything else).
+    (see ``ROLE_CHECKPOINT``), ``features`` is the Composer capability map described above, ``clip`` is the
+    frame grid and rate of a video family (see ``clip_spec``; None for everything else), and ``route`` is
+    where a job for it runs today (native core or the supervised Python worker) with the reason (plan
+    section 3.4: the health and model endpoints expose the route and reason).
     """
     key = resolve_family(model_id)
     if key is not None:
@@ -563,13 +568,21 @@ def describe_model(model_id: str, folder: str) -> dict:
         main = runnable and model_id.lower() == _main_checkpoint(key)
         return {"kind": spec["kind"], "engine_family": key, "runnable": runnable,
                 "role": ROLE_CHECKPOINT if main else ROLE_RAW,
-                "features": family_features(key), "clip": clip_spec(key)}
+                "features": family_features(key), "clip": clip_spec(key),
+                "route": _route_summary(key)}
     hint = FOLDER_HINTS.get(folder)
     if hint is not None:
         return {"kind": hint["kind"], "engine_family": None, "runnable": False, "role": ROLE_RAW,
-                "features": {**_FEATURES_NONE, **hint["features"]}, "clip": None}
+                "features": {**_FEATURES_NONE, **hint["features"]}, "clip": None, "route": None}
     return {"kind": None, "engine_family": None, "runnable": False, "role": ROLE_RAW,
-            "features": dict(_FEATURES_NONE), "clip": None}
+            "features": dict(_FEATURES_NONE), "clip": None, "route": None}
+
+
+def _route_summary(family: str) -> dict:
+    """Route + reason for one family as the catalogue publishes it (torch-free: the routing read is a
+    small JSON manifest, and with no core connected every family is a legacy-with-reason route)."""
+    from .ipc import route_for
+    return route_for(family, family).as_dict()
 
 
 def feature_outcome(family: str, job: dict, gen: dict | None = None) -> dict:
@@ -1755,3 +1768,69 @@ def upscale(job: dict, cancel_flag, emit, vram_sample, decode_frames) -> dict:
         raise RuntimeError("upscaler decode returned nothing")
     return {"frames": _to_frame_list(decoded), "fps": float(job.get("fps") or 24.0),
             "audio": None, "audio_sample_rate": None, "family": f"ltx_{mode}_upscale"}
+
+
+# ---------------------------------------------------------------------------
+# Native bridge: qualification routing and dispatch to zethus-core
+# (docs/NATIVE_BACKEND_ARCHITECTURE_PLAN.md sections 3 and 4)
+# ---------------------------------------------------------------------------
+def route_for(model_id: str, family: str | None, hardware: dict | None = None,
+              core_capabilities: dict[str, str] | None = None) -> "RouteDecision":
+    """Where one request runs — the native core or the supervised Python worker — with the reason.
+
+    Policy comes from ``ipc/native_routes.json`` plus the connected core's advertised capabilities;
+    the decision is data, so promotion and rollback are manifest edits, never code (plan section 3.4).
+    """
+    from .ipc import route_for as _route_for
+    return _route_for(model_id, family, hardware=hardware, core_capabilities=core_capabilities)
+
+
+def capability_cell(hardware: dict | None) -> str:
+    """This machine's capability label (plan section 12.1, e.g. ``windows+gfx1100``) from the
+    hardware block the worker reports; the gateway may call it torch-free."""
+    from .ipc import capability_cell as _cell
+    return _cell(hardware)
+
+
+def native_execution_report(hardware: dict | None = None) -> dict:
+    """The execution summary health/worker_ready carry: which engine runs, whether a native core
+    is reachable, and how many families are qualified natively on this machine."""
+    from .ipc import protocol as P
+    from .ipc import routing
+    manifest = routing.load_manifest()
+    cell = capability_cell(hardware)
+    qualified = [r.get("family") for r in manifest.get("routes", [])
+                 if not r.get("capability_cell") or r.get("capability_cell") == cell]
+    return {"engine": "python_worker",
+            "native_core": {"connected": False,
+                            "protocol": f"{P.PROTOCOL_MAJOR}.{P.PROTOCOL_MINOR}",
+                            "control_endpoint": P.control_endpoint()},
+            "capability_cell": cell,
+            "native_qualified_families": qualified}
+
+
+def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | None = None,
+                      core_capabilities: dict[str, str] | None = None) -> dict | None:
+    """Dispatch one generate request to its executor (the engine's single routing seam).
+
+    Returns the result dict when the job ran on the native ``zethus-core`` backend (every core event
+    having been relayed through ``emit`` exactly as the Python worker would have emitted it), or
+    ``None`` when the request belongs to the supervised Python worker — the caller then runs its
+    legacy path. The decision is :func:`route_for`'s, from the qualification manifest and the
+    core's handshake capabilities.
+
+    A route that says native with no core able to take the job raises ``NativeCoreUnavailable`` —
+    it never degrades into a legacy run (plan section 1.1: no silent fallback).
+    """
+    family = resolve_family(job.get("model_id") or "")
+    decision = route_for(job.get("model_id") or "", family, hardware=hardware,
+                         core_capabilities=core_capabilities)
+    emit({"event": "route_selected", "job_id": job.get("job_id"), "route": decision.as_dict()})
+    if decision.mode != "native":
+        return None
+    from .ipc import ZethusCoreClient
+    client = ZethusCoreClient.connect()
+    try:
+        return client.run_generate(job, emit=emit, cancel_flag=cancel_flag)
+    finally:
+        client.close()

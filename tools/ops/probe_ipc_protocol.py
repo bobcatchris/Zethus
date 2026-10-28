@@ -1,0 +1,688 @@
+"""Z-060 probe: the gateway <-> native-core IPC protocol, end to end, CPU only.
+
+Proof for BOARD row Z-060 (docs/NATIVE_BACKEND_ARCHITECTURE_PLAN.md sections 3 and 4):
+
+  A. wire codec      — golden protobuf vectors, round-trips, int64 seed, unknown-field
+                       skip, and (when the protobuf runtime is installed) a real
+                       cross-check against google.protobuf serialization
+  B. framing         — length-prefixed frames over real pipe handles, oversize refused
+                       before allocation, truncated stream refused
+  C. live session    — a full mock-core session over real Windows named pipes:
+                       handshake + capabilities, generate with the preserved event
+                       stream (job_started / step_progress / vram / latent_frame /
+                       job_completed / job_released), cancel under the 250 ms budget,
+                       ping, settings, spec fidelity
+  D. guard rails     — wrong protocol major REJECTed, replayed sequence REJECTed,
+                       foreign kind on the control channel REJECTed, payload CRC
+                       refused, no-core connect raises NativeCoreUnavailable
+  E. shared regions  — descriptor read-back with CRC, out-of-range and checksum
+                       failures refused
+  F. routing         — capability cells, the qualification manifest matrix, route +
+                       reason in the model catalogue, dispatch_generate in all three
+                       modes (legacy default, native happy path, native-without-core
+                       failing explicitly), torch-free import scan
+
+Run:  python tools/ops/probe_ipc_protocol.py
+Exit 0 with every check PASS; a receipt lands in outputs/receipts/.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+import threading
+import zlib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+BACKEND = ROOT / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+# unique pipe namespace for this run, BEFORE importing the ipc package
+os.environ["ZETHUS_CORE_PIPE_BASE"] = f"zethus-probe-{os.getpid()}"
+RECEIPTS = ROOT / "outputs" / "receipts"
+
+# the wire exercises unicode strings; a cp1252 console must never kill the probe
+try:
+    sys.stdout.reconfigure(errors="backslashreplace")
+except Exception:
+    pass
+
+results: list[dict] = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> bool:
+    results.append({"check": name, "pass": bool(ok), "detail": detail})
+    print(f"[{'PASS' if ok else 'FAIL'}] {name}" + (f" - {detail}" if detail else ""), flush=True)
+    return ok
+
+
+# ---------------------------------------------------------------- A. wire codec
+def section_wire() -> None:
+    from app.engine.ipc import wire
+
+    registry = {
+        "Outer": {1: ("a", "v"), 2: ("b", "s"), 3: ("c", "m:Inner"), 4: ("d", "i"),
+                  5: ("e", "d"), 7: ("g", "*v")},
+        "Inner": {1: ("x", "v")},
+    }
+    # golden vector 1: varint 150 (protobuf spec example)
+    got = wire.encode_message(registry, "Outer", {"a": 150})
+    check("wire golden varint 150", got == b"\x08\x96\x01", repr(got))
+    # golden vector 2: string "testing" (spec example)
+    got = wire.encode_message(registry, "Outer", {"b": "testing"})
+    check("wire golden string", got == b"\x12\x07testing", repr(got))
+    # golden vector 3: embedded message (spec example)
+    got = wire.encode_message(registry, "Outer", {"c": {"x": 150}})
+    check("wire golden nested", got == b"\x1a\x03\x08\x96\x01", repr(got))
+    # golden vector 4: negative int64 seed -5 -> 10-byte two's complement varint
+    # (0xFFFFFFFFFFFFFFFB: 7-bit groups LSB first -> fb, ff*8, 01 — not little-endian)
+    got = wire.encode_message(registry, "Outer", {"d": -5})
+    check("wire golden int64 -5", got == b" \xfb" + b"\xff" * 8 + b"\x01", repr(got))
+
+    # round-trip of a full envelope-like payload
+    value = {"a": 2 ** 32, "b": "héllo — üncode ✓", "c": {"x": 7},
+             "d": -(2 ** 42), "e": 3.5, "g": [1, 2, 2 ** 40]}
+    data = wire.encode_message(registry, "Outer", value)
+    back = wire.decode_message(registry, "Outer", data)
+    ok = (back["a"] == 2 ** 32 and back["b"] == value["b"] and back["c"] == {"x": 7}
+          and back["d"] == -(2 ** 42) and abs(back["e"] - 3.5) < 1e-15 and back["g"] == [1, 2, 2 ** 40])
+    check("wire full round-trip", ok, repr(back))
+    # proto3 defaults: zeros and empties are not serialized
+    data = wire.encode_message(registry, "Outer", {"a": 0, "b": ""})
+    check("wire proto3 default elision", data == b"", repr(data))
+    # unknown fields are skipped
+    data = wire.encode_message(registry, "Outer", {"a": 1}) + b"\xf8\x06\x01" + b"\x82\x07\x03abc"
+    back = wire.decode_message(registry, "Outer", data)
+    check("wire unknown fields skipped", back == {"a": 1}, repr(back))
+    # malformed input is refused, not guessed
+    for name, blob in (("truncated varint", b"\x08"),
+                       ("field number 0", b"\x00\x01"),
+                       ("truncated length field", b"\x12\x05ab"),
+                       ("bad wire type", b"\x0f\x01")):
+        try:
+            wire.decode_message(registry, "Outer", blob)
+            check(f"wire refuses {name}", False, "no error raised")
+        except ValueError as exc:
+            check(f"wire refuses {name}", True, str(exc))
+
+    # cross-check against the real protobuf runtime when it is installed
+    try:
+        from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
+    except Exception as exc:                                # pragma: no cover
+        check("wire protobuf-runtime cross-check", True, f"skipped: {exc}")
+        return
+    fdp = descriptor_pb2.FileDescriptorProto()
+    fdp.name, fdp.package = "probe_cross.proto", "probe_cross"
+    outer = fdp.message_type.add()
+    outer.name = "Outer"
+    field = outer.field.add()
+    field.name, field.number = "a", 1
+    field.type = descriptor_pb2.FieldDescriptorProto.TYPE_UINT64
+    field = outer.field.add()
+    field.name, field.number, field.type = "b", 2, descriptor_pb2.FieldDescriptorProto.TYPE_STRING
+    field = outer.field.add()
+    field.name, field.number = "g", 7
+    field.type = descriptor_pb2.FieldDescriptorProto.TYPE_UINT64
+    field.label = descriptor_pb2.FieldDescriptorProto.LABEL_REPEATED
+    pool = descriptor_pool.DescriptorPool()
+    desc = pool.Add(fdp)
+    cls = message_factory.GetMessageClass(desc.message_types_by_name["Outer"])
+    obj = cls(a=2 ** 32, b="héllo — üncode ✓")
+    obj.g.extend([1, 2])
+    reference = obj.SerializeToString()
+    mine = wire.encode_message(registry, "Outer",
+                               {"a": 2 ** 32, "b": "héllo — üncode ✓", "g": [1, 2]})
+    check("wire protobuf-runtime cross-check (bytes equal)", mine == reference,
+          f"mine {len(mine)}B vs protobuf {len(reference)}B")
+    reparsed = cls.FromString(mine)
+    check("wire protobuf-runtime parses our bytes",
+          reparsed.a == 2 ** 32 and reparsed.b == "héllo — üncode ✓" and list(reparsed.g) == [1, 2])
+
+
+# ---------------------------------------------------------------- B. framing
+def section_framing() -> None:
+    from app.engine.ipc import framing
+
+    r, w = os.pipe()
+    try:
+        writer = lambda blob: os.write(w, blob)
+        reader = lambda count: os.read(r, count)
+        payload = os.urandom(70000)
+        # the writer runs beside the reader, as both ends of a real channel do
+        # (the OS pipe buffer is smaller than the frame)
+        pump = threading.Thread(target=framing.write_frame, args=(writer, payload), daemon=True)
+        pump.start()
+        got = framing.read_frame(reader)
+        pump.join(timeout=10)
+        check("framing round-trip 70 KB over a real pipe", got == payload and not pump.is_alive())
+    finally:
+        os.close(r)
+        os.close(w)
+    # oversize refused before any payload byte is read: prefix plus a marked payload
+    r, w = os.pipe()
+    try:
+        os.write(w, (100 * 1024 * 1024).to_bytes(4, "little") + b"PAYLOAD-MARKER")
+        try:
+            framing.read_frame(lambda count: os.read(r, count), max_frame=64 * 1024 * 1024)
+            check("framing oversize refused before allocation", False, "no error raised")
+        except framing.FrameTooLarge as exc:
+            check("framing oversize refused before allocation", True, str(exc))
+        # only the 4-byte prefix was consumed: the payload bytes are still in the pipe
+        os.close(w)
+        drained = b""
+        while True:
+            chunk = os.read(r, 4096)
+            if not chunk:
+                break
+            drained += chunk
+        check("framing oversize left payload unread", drained == b"PAYLOAD-MARKER", repr(drained))
+    finally:
+        try:
+            os.close(r)
+        except OSError:
+            pass
+    r, w = os.pipe()
+    try:
+        os.write(w, (10).to_bytes(4, "little") + b"12345")
+        os.close(w)                      # the stream ends mid-frame
+        try:
+            framing.read_frame(lambda count: os.read(r, count))
+            check("framing truncated stream refused", False, "no error raised")
+        except framing.ConnectionClosed:
+            check("framing truncated stream refused", True)
+    finally:
+        try:
+            os.close(r)
+        except OSError:
+            pass
+
+
+# ---------------------------------------------------------------- Cb. bounded send (Z-068)
+def section_send_bound() -> None:
+    """A send against a peer that never reads must raise TimeoutError within the write
+    bound instead of blocking the writer forever (plan section 4.1; QA's Z-068 stack
+    evidence: the client sat in an unbounded pipe write while the mock sat in ReadFile)."""
+    if sys.platform != "win32":
+        print("       (bounded send: windows named-pipe case, skipped off-windows)")
+        return
+    from app.engine.ipc import transport
+
+    ctl, _evt = fresh_endpoints("sendbound")
+    held: list = []
+    gen = transport.serve(ctl, lambda: True)       # held reference: the instance stays open
+    def _server():
+        for stream in gen:
+            held.append(stream)                    # accept the client, then never read a byte
+            return
+    threading.Thread(target=_server, daemon=True).start()
+    time.sleep(0.2)
+    try:
+        stream = transport.connect(ctl, timeout_s=5, write_timeout_ms=750)
+    except OSError as exc:
+        check("send bound stalled-peer setup", False, str(exc))
+        return
+    t0 = time.perf_counter()
+    try:
+        stream.write_all(b"x" * (200 * 1024))      # 200 KB into a 64 KB buffer nobody drains
+        check("send bound: stalled peer raises TimeoutError", False, "the write completed")
+    except TimeoutError as exc:
+        dt_ms = (time.perf_counter() - t0) * 1000
+        check("send bound: stalled peer raises TimeoutError", "timed out" in str(exc), str(exc))
+        check("send bound: raise lands on the configured bound",
+              dt_ms < 2000.0, f"{dt_ms:.0f} ms against the 750 ms bound")
+    except OSError as exc:
+        check("send bound: stalled peer raises TimeoutError", False, f"OSError instead: {exc}")
+    finally:
+        stream.close()
+        if held:
+            held[0].close()
+
+
+# ---------------------------------------------------------------- shared helpers
+def fresh_endpoints(tag: str) -> tuple[str, str]:
+    base = os.environ["ZETHUS_CORE_PIPE_BASE"]
+    return (f"\\\\.\\pipe\\{base}-{tag}-ctl", f"\\\\.\\pipe\\{base}-{tag}-evt")
+
+
+def section_session() -> dict:
+    from app.engine.ipc import mock_core
+    from app.engine.ipc.native_client import ZethusCoreClient
+    from app.engine.ipc import protocol as P
+
+    ctl, evt = fresh_endpoints("session")
+    caps = {"model.ltx25_distilled": "e2e_verified",
+            "model.qwen21_turbo": "build_verified",
+            "cancel.granularity_ms": "12"}
+    mock = mock_core.MockZethusCore(ctl, evt, capabilities=caps, steps=4, step_seconds=0.05)
+    mock.start()
+    time.sleep(0.2)
+    try:
+        client = ZethusCoreClient.connect(control_endpoint=ctl, event_endpoint=evt)
+        check("session handshake + capabilities", client.capabilities.get("implementation") == "zethus-core"
+              and client.capabilities.get("model.ltx25_distilled") == "e2e_verified",
+              json.dumps(client.capabilities, sort_keys=True))
+
+        seen: list[dict] = []
+        job = {"job_id": "probe_job_1", "model_id": "ltx25_distilled",
+               "prompt": "a lighthouse in fog", "negative_prompt": "blurry",
+               "resolution": "640x384", "steps": 4, "seed": -1, "frames": 17,
+               "image_b64": "data:image/png;base64,AQID",
+               "mask_png": "data:image/png;base64,BAUF",
+               "guide_frames": ["data:image/png;base64,Ag==", "data:image/png;base64,Cg=="],
+               "guide_mode": "V", "cfg": 3.5, "denoising_strength": 0.75, "rgba": False,
+               "prompt_enhancer": "", "teacache": True}
+        result = client.run_generate(job, emit=seen.append, timeout_s=30)
+        names = [e.get("event") for e in seen]
+        expected = ["job_started", "step_progress", "vram", "step_progress", "latent_frame",
+                    "step_progress", "step_progress", "job_completed", "job_released"]
+        check("session preserved event stream", names == expected, str(names))
+        sp = next(e for e in seen if e.get("event") == "step_progress")
+        check("session step_progress shape",
+              sp.get("step") == 1 and sp.get("total_steps") == 4
+              and "step_time_s" in sp and "eta_seconds" in sp
+              and sp.get("vram_dedicated_mb") == 4097.0 and sp.get("vram_shared_mb") == 0.0
+              and sp.get("tflops_sustained") == 91.9, json.dumps(sp, default=str)[:160])
+        vram = next(e for e in seen if e.get("event") == "vram")
+        check("session vram shape (pinned + allowance ride along)",
+              vram.get("vram_shared_mb") == 0.0 and "vram_pinned_allocator_mb" in vram
+              and "vram_shared_allowance_mb" in vram, json.dumps(vram)[:160])
+        frame = next(e for e in seen if e.get("event") == "latent_frame")
+        check("session latent_frame webp relayed",
+              isinstance(frame.get("webp"), bytes) and frame["webp"].startswith(b"RIFF")
+              and frame.get("step") == 2 and frame.get("frame_idx") == 1)
+        started = seen[0]
+        check("session job_started carries hardware",
+              started.get("gpu") == "Mock Core (conformance)" and started.get("execution_mode") == "native")
+        check("session result is the core's receipt",
+              result.get("execution_mode") == "native"
+              and result.get("video_url") == "/outputs/videos/mock.mp4"
+              and isinstance(result.get("seed"), int) and result["seed"] >= 0
+              and result.get("component_routes", {}).get("denoise") == "native"
+              and result.get("kernel_ids") == ["mock.gemm.v1"],
+              json.dumps(result, default=str)[:200])
+        spec = mock.received_specs[-1]
+        import base64 as _b64
+        spec_ok = {
+            "width": spec.get("width") == 640, "height": spec.get("height") == 384,
+            "seed stays negative for the core to resolve": spec.get("seed") == -1,
+            "teacache is a real bool": spec.get("teacache") is True,
+            "image_start inline bytes": spec.get("image_start", {}).get("inline_bytes") == _b64.b64decode("AQID"),
+            "mask inline bytes": spec.get("mask", {}).get("inline_bytes") == _b64.b64decode("BAUF"),
+            "two guide frames": len(spec.get("guide_frames", [])) == 2,
+            "guide mode": spec.get("guide_mode") == "V",
+            "cfg": spec.get("cfg") == 3.5,
+        }
+        check("session spec fidelity (resolution split, payload bytes, negative seed)",
+              all(spec_ok.values()),
+              "; ".join(f"{k}: {v}" for k, v in spec_ok.items()))
+
+        pong = client.send_ping(4242, timeout_s=10)
+        check("session ping/pong nonce", pong.get("nonce") == 4242)
+
+        client.send_settings(memory_profile=4, attention="veda")
+        time.sleep(0.2)
+        check("session settings accepted", any(
+            e.get("event") == "settings_queued" for e in _drain(client)))
+
+        # cancel under the 250 ms budget: flag set mid-run, cancel_ack observed
+        import threading as _th
+        cancel_flag = _th.Event()
+        seen2: list[dict] = []
+        t_start = time.perf_counter()
+
+        def _cancel_later():
+            cancel_flag.set()
+            nonlocal t_cancel
+            t_cancel = time.perf_counter()
+
+        t_cancel = t_start
+        timer = _th.Timer(0.06, _cancel_later)
+        timer.start()
+        from app.engine.ipc.native_client import JobCancelled
+        try:
+            client.run_generate({"job_id": "probe_job_2", "model_id": "ltx25_distilled",
+                                 "steps": 40, "resolution": "640x384"},
+                                emit=seen2.append, cancel_flag=cancel_flag, timeout_s=30)
+            check("session cancel surfaces", False, "run_generate returned normally")
+        except JobCancelled as exc:
+            ack = next((e for e in seen2 if e.get("event") == "cancel_ack"), None)
+            terminated = next((e for e in seen2 if e.get("event") == "job_cancelled"), None)
+            latency_ms = (time.perf_counter() - t_cancel) * 1000
+            check("session cancel surfaces with ack + terminal",
+                  ack is not None and terminated is not None,
+                  f"events {len(seen2)}, cancel->terminal {latency_ms:.1f} ms (budget 250)")
+            check("session cancel under the 250 ms budget", latency_ms < 250.0,
+                  f"{latency_ms:.1f} ms")
+        finally:
+            timer.cancel()
+
+        client.close()
+
+        # required capability missing -> explicit refusal, no half session
+        # (the main client is closed: the mock's control pipe serves one session at a time)
+        try:
+            ZethusCoreClient.connect(control_endpoint=ctl, event_endpoint=evt,
+                                     request_capabilities=["model.does_not_exist"])
+            check("session missing capability refused", False, "connected anyway")
+        except P.ProtocolError as exc:
+            check("session missing capability refused", "required capabilities" in str(exc),
+                  str(exc)[:120])
+    finally:
+        mock.stop()
+
+    # no core on the endpoint -> NativeCoreUnavailable (the explicit no-silent-fallback error)
+    ctl2, evt2 = fresh_endpoints("absent")
+    try:
+        ZethusCoreClient.connect(control_endpoint=ctl2, event_endpoint=evt2, timeout_s=2.0)
+        check("session absent core -> NativeCoreUnavailable", False, "connected?!")
+    except P.NativeCoreUnavailable as exc:
+        check("session absent core -> NativeCoreUnavailable", True, str(exc)[:120])
+    return {}
+
+
+def _drain(client) -> list[dict]:
+    out = []
+    while True:
+        try:
+            out.append(client._events.get_nowait())
+        except Exception:
+            return out
+
+
+# ---------------------------------------------------------------- D. guard rails
+def section_guards() -> None:
+    from app.engine.ipc import framing, messages, mock_core, protocol as P, wire
+    from app.engine.ipc.native_client import _Channel
+    from app.engine.ipc import transport
+
+    ctl, evt = fresh_endpoints("guards")
+    mock = mock_core.MockZethusCore(ctl, evt, steps=1)
+    mock.start()
+    time.sleep(0.2)
+    stream = None
+    try:
+        # wrong protocol major -> REJECT before anything else happens
+        stream = transport.connect(ctl, 5.0)
+        ch = _Channel(stream, "control")
+        hello = wire.encode_message(messages.REGISTRY, "Hello",
+                                    {"implementation": "zethus-gateway", "major": 2, "minor": 0})
+        ch.send_envelope(kind=P.MESSAGE_KIND_HELLO, payload=hello)
+        env = ch.read_envelope()
+        rej = wire.decode_message(messages.REGISTRY, "Reject", env.get("payload", b""))
+        check("guards wrong major REJECTed",
+              env.get("kind") == P.MESSAGE_KIND_REJECT
+              and rej.get("code") == P.REJECT_CODE_PROTOCOL_MAJOR_MISMATCH,
+              f"code {rej.get('code')} ({P.REJECT_NAMES.get(rej.get('code'))})")
+        stream.close()
+        stream = None
+
+        # handshake, then replay a sequence -> REJECT_SEQUENCE_REPLAYED
+        stream = transport.connect(ctl, 5.0)
+        ch = _Channel(stream, "control")
+        hello = wire.encode_message(messages.REGISTRY, "Hello",
+                                    {"implementation": "zethus-gateway",
+                                     "major": P.PROTOCOL_MAJOR, "minor": P.PROTOCOL_MINOR})
+        ch.send_envelope(kind=P.MESSAGE_KIND_HELLO, payload=hello)
+        env = ch.read_envelope()
+        assert env.get("kind") == P.MESSAGE_KIND_HELLO_OK
+        payload = wire.encode_message(messages.REGISTRY, "Command", {"ping": {"nonce": 1}})
+        # the handshake consumed sequence 1, so the first command is sequence 2;
+        # sending sequence 2 again is the replay under test. Both frames leave
+        # back to back: the accepted ping answers on the events channel (not
+        # open here), so nothing on control answers the first frame.
+        env1 = messages.encode_envelope(kind=P.MESSAGE_KIND_COMMAND, payload=payload, sequence=2)
+        env_dup = messages.encode_envelope(kind=P.MESSAGE_KIND_COMMAND, payload=payload, sequence=2)
+        stream.write_all(framing._LEN.pack(len(env1)) + env1)
+        stream.write_all(framing._LEN.pack(len(env_dup)) + env_dup)
+        frame = framing.read_frame(stream.read_some)
+        rej_env = messages.decode_envelope(frame)
+        rej = wire.decode_message(messages.REGISTRY, "Reject", rej_env.get("payload", b""))
+        check("guards replayed sequence REJECTed",
+              rej.get("code") == P.REJECT_CODE_SEQUENCE_REPLAYED,
+              f"code {P.REJECT_NAMES.get(rej.get('code'))}")
+        # foreign kind on the control channel -> REJECT_SCHEMA_UNKNOWN
+        bogus = messages.encode_envelope(kind=P.MESSAGE_KIND_EVENT, payload=b"\x08\x01", sequence=3)
+        stream.write_all(framing._LEN.pack(len(bogus)) + bogus)
+        frame = framing.read_frame(stream.read_some)
+        rej_env = messages.decode_envelope(frame)
+        rej = wire.decode_message(messages.REGISTRY, "Reject", rej_env.get("payload", b""))
+        check("guards foreign kind on control REJECTed",
+              rej.get("code") == P.REJECT_CODE_SCHEMA_UNKNOWN,
+              f"code {P.REJECT_NAMES.get(rej.get('code'))}")
+        # corrupted payload CRC never reaches a handler
+        good = messages.encode_envelope(kind=P.MESSAGE_KIND_COMMAND, payload=payload, sequence=3)
+        corrupted = bytearray(good)
+        corrupted[-1] ^= 0xFF
+        try:
+            messages.decode_envelope(bytes(corrupted))
+            check("guards corrupted CRC refused", False, "no error raised")
+        except P.ProtocolError as exc:
+            check("guards corrupted CRC refused", True, str(exc)[:100])
+        check("guards mock accepted exactly the one valid command",
+              len(mock.received_commands) == 1 and mock.received_commands[0]["cmd"] == "ping",
+              str(mock.received_commands))
+    finally:
+        if stream is not None:
+            stream.close()
+        mock.stop()
+
+
+# ---------------------------------------------------------------- E. shared regions
+def section_regions() -> None:
+    from app.engine.ipc.native_client import read_shared_region, RegionOutOfRange
+    from app.engine.ipc import protocol as P
+
+    from multiprocessing.shared_memory import SharedMemory
+    region_id = f"zethus-probe-region-{os.getpid()}"
+    shm = SharedMemory(name=region_id, create=True, size=4096)
+    try:
+        payload = b"mock preview bytes" * 10
+        shm.buf[0:len(payload)] = payload
+        got = read_shared_region({"region_id": region_id, "offset": 0, "length": len(payload),
+                                  "media_type": "application/octet-stream",
+                                  "crc32": zlib.crc32(payload) & 0xFFFFFFFF})
+        check("regions descriptor read-back with crc", got == payload)
+        # out-of-range window refused without touching memory
+        try:
+            read_shared_region({"region_id": region_id, "offset": 4000, "length": 200})
+            check("regions out-of-range refused", False, "read anyway")
+        except RegionOutOfRange as exc:
+            check("regions out-of-range refused", True, str(exc)[:120])
+        # checksum mismatch refused
+        try:
+            read_shared_region({"region_id": region_id, "offset": 0, "length": len(payload),
+                                "crc32": 0xDEADBEEF})
+            check("regions bad crc refused", False, "accepted")
+        except P.ProtocolError as exc:
+            check("regions bad crc refused", True, str(exc)[:100])
+        # a window outside any mapping is refused
+        try:
+            read_shared_region({"region_id": f"zethus-does-not-exist-{os.getpid()}",
+                                "offset": 0, "length": 8})
+            check("regions unknown region refused", False, "accepted")
+        except P.ProtocolError as exc:
+            check("regions unknown region refused", True, str(exc)[:100])
+    finally:
+        try:
+            shm.close()
+            shm.unlink()
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------- F. routing + dispatch
+def section_routing() -> None:
+    from app.engine.ipc import routing
+    from app.engine.ipc.protocol import NativeCoreUnavailable
+
+    gfx = {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX"}
+    nv = {"vendor": "NVIDIA", "backend": "cuda", "device": "NVIDIA GeForce RTX 5060 Ti"}
+    nv_tp2 = {**nv, "world_size": 2}
+    cells = (routing.capability_cell(gfx), routing.capability_cell(nv),
+             routing.capability_cell(nv_tp2), routing.capability_cell(None),
+             routing.capability_cell({}))
+    check("routing capability cells",
+          cells == ("windows+gfx1100", "windows+sm120+single", "windows+sm120+tp2",
+                    "unknown", "unknown"),
+          ", ".join(str(c) for c in cells))
+
+    manifest = {"version": 1, "minimum_qualification": "e2e_verified",
+                "routes": [
+                    {"family": "ltx25_distilled", "capability_cell": "windows+gfx1100",
+                     "qualification": "e2e_verified", "reason": "probe route"},
+                    {"family": "h3_eros", "capability_cell": "windows+gfx1100",
+                     "qualification": "build_verified", "reason": "not far enough"},
+                ]}
+    path = ROOT / "Temp" / f"probe_routes_{os.getpid()}.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    d = routing.route_for("ltx", "ltx25_distilled", hardware=gfx,
+                          core_capabilities=None, manifest_path=str(path))
+    check("routing qualified family, no core -> legacy with reason",
+          d.mode == "legacy" and "no connected core advertises it" in d.reason, d.reason)
+    d = routing.route_for("ltx", "ltx25_distilled", hardware=gfx,
+                          core_capabilities={"model.ltx25_distilled": "e2e_verified"},
+                          manifest_path=str(path))
+    check("routing qualified family + core agreement -> native",
+          d.mode == "native" and d.cell == "windows+gfx1100"
+          and d.qualification == "e2e_verified", d.reason)
+    d = routing.route_for("h3", "h3_eros", hardware=gfx,
+                          core_capabilities={"model.h3_eros": "build_verified"},
+                          manifest_path=str(path))
+    check("routing below-minimum qualification -> legacy with reason",
+          d.mode == "legacy" and "below the required" in d.reason, d.reason)
+    d = routing.route_for("h3", "h3_eros", hardware={"vendor": "NVIDIA", "backend": "cuda",
+                                                     "device": "RTX 5060 Ti"},
+                          core_capabilities={"model.h3_eros": "production_enabled"},
+                          manifest_path=str(path))
+    check("routing foreign cell -> legacy with reason",
+          d.mode == "legacy" and "no native qualification" in d.reason, d.reason)
+    d = routing.route_for("mystery", None, hardware=gfx, manifest_path=str(path))
+    check("routing unknown checkpoint -> legacy naming the model",
+          d.mode == "legacy" and "mystery" in d.reason, d.reason)
+    d = routing.route_for("wan22", "wan22", hardware=gfx,
+                          core_capabilities={"model.wan22": "production_enabled"},
+                          manifest_path=str(path))
+    check("routing unlisted family -> legacy with reason",
+          d.mode == "legacy" and "no native qualification" in d.reason, d.reason)
+
+    # ---- dispatch_generate: the three modes ----
+    from app.engine import engine_bridge
+    events: list[dict] = []
+    emit = events.append
+    result = engine_bridge.dispatch_generate(
+        {"job_id": "d1", "model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
+         "prompt": "p", "resolution": "640x384", "steps": 4},
+        emit=emit, hardware=gfx)
+    check("dispatch default manifest -> legacy (returns None, route event carries reason)",
+          result is None
+          and events[0]["event"] == "route_selected"
+          and events[0]["route"]["mode"] == "legacy"
+          and "Python worker" in events[0]["route"]["reason"],
+          events[0]["route"]["reason"])
+
+    # the dispatch tests route through the temp manifest (ZETHUS_NATIVE_ROUTES),
+    # exactly the env the gateway would set to point at a promoted policy file
+    os.environ["ZETHUS_NATIVE_ROUTES"] = str(path)
+    try:
+        # native route + no listening core -> the job FAILS, never downgrades
+        events.clear()
+        try:
+            engine_bridge.dispatch_generate(
+                {"job_id": "d2", "model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
+                 "prompt": "p", "resolution": "640x384", "steps": 4},
+                emit=emit, hardware=gfx,
+                core_capabilities={"model.ltx25_distilled": "e2e_verified"})
+            check("dispatch native without core fails explicitly", False, "returned")
+        except NativeCoreUnavailable as exc:
+            check("dispatch native without core fails explicitly", True, str(exc)[:130])
+
+        # native route + live mock on the default endpoints -> a real native run through dispatch
+        from app.engine.ipc import mock_core
+        from app.engine.ipc import protocol as P
+        ctl, evt = P.control_endpoint(), P.event_endpoint()
+        mock = mock_core.MockZethusCore(ctl, evt, capabilities={"model.ltx25_distilled": "e2e_verified"},
+                                        steps=2, step_seconds=0.03)
+        mock.start()
+        time.sleep(0.2)
+        events.clear()
+        try:
+            result = engine_bridge.dispatch_generate(
+                {"job_id": "d3", "model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
+                 "prompt": "p", "resolution": "640x384", "steps": 2},
+                emit=emit, hardware=gfx,
+                core_capabilities={"model.ltx25_distilled": "e2e_verified"})
+            names = [e.get("event") for e in events]
+            check("dispatch native happy path end to end",
+                  result is not None and result.get("execution_mode") == "native"
+                  and "route_selected" in names and names.count("step_progress") == 2
+                  and "job_completed" in names and "job_released" in names,
+                  str(names))
+        finally:
+            mock.stop()
+    finally:
+        os.environ.pop("ZETHUS_NATIVE_ROUTES", None)
+    path.unlink(missing_ok=True)
+
+    # ---- catalogue exposure ----
+    route = engine_bridge.describe_model("ltx-2.5-22b-distilled_diffusion_model_int8_convrot", "ltx")["route"]
+    check("catalogue carries route + reason for every family",
+          isinstance(route, dict) and route.get("mode") in ("native", "legacy")
+          and bool(route.get("reason")), json.dumps(route))
+    raw = engine_bridge.describe_model("some-raw-encoder-file", "qwen_2_1")
+    check("catalogue raw files carry no route", raw.get("route") is None)
+
+    # ---- torch-free scan ----
+    import ast
+    targets = sorted((BACKEND / "app" / "engine" / "ipc").glob("*.py")) + [
+        BACKEND / "app" / "main.py", BACKEND / "app" / "ws" / "telemetry.py"]
+    banned = {"torch", "torchvision", "torchaudio", "rocm", "hip"}
+    offenders = []
+    for file in targets:
+        tree = ast.parse(file.read_text(encoding="utf-8"), filename=str(file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    root = alias.name.split(".")[0].lower()
+                    if root in banned:
+                        offenders.append(f"{file.name}: import {alias.name}")
+            elif isinstance(node, ast.ImportFrom):
+                root = (node.module or "").split(".")[0].lower()
+                if root in banned:
+                    offenders.append(f"{file.name}: from {node.module}")
+    check("torch-free gateway + ipc (AST import scan)", not offenders, "; ".join(offenders))
+
+
+def main() -> int:
+    started = time.time()
+    print(f"== Z-060 IPC protocol probe (pipe base {os.environ['ZETHUS_CORE_PIPE_BASE']}) ==")
+    failures_before = len(results)
+    section_wire()
+    section_framing()
+    section_send_bound()
+    section_session()
+    section_guards()
+    section_regions()
+    section_routing()
+    failed = [r for r in results if not r["pass"]]
+    RECEIPTS.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    receipt = RECEIPTS / f"{stamp}_z060_ipc_protocol_probe.json"
+    receipt.write_text(json.dumps({
+        "task": "Z-060", "agent": "ZCode-1: Agent-Bridge",
+        "verdict": "PASS" if not failed else "FAIL",
+        "checks": len(results), "failed": len(failed),
+        "duration_s": round(time.time() - started, 2),
+        "results": results,
+    }, indent=2), encoding="utf-8")
+    print(f"\n{len(results) - len(failed)}/{len(results)} checks PASS"
+          f" -> receipt {receipt.name}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,470 @@
+"""``ZethusCoreClient``: the gateway-side RPC client for the native core.
+
+Speaks the versioned envelope protocol over one control and one event channel
+(plan sections 3.1 and 4). A native-routed job runs like this:
+
+    client = ZethusCoreClient.connect()
+    result = client.run_generate(job, emit=worker_emit, cancel_flag=flag)
+
+``run_generate`` relays every core event through ``emit`` as the exact event
+dict the telemetry hub consumes today (same names, same shapes — plan section
+3.1 requires no coordinated frontend migration), returns the
+``job_completed`` result, and propagates failure/cancellation as exceptions
+the caller maps to the same events the Python worker would have emitted.
+
+There is no fallback here: if the route says native and the core does not
+answer, the error is raised and the job fails explicitly (plan section 1.1).
+Everything in this module is torch-free.
+"""
+from __future__ import annotations
+
+import queue as _queue
+import threading
+import time
+
+from . import framing, messages, protocol as P, transport, wire
+
+
+def _b64_to_bytes(value: str | None) -> bytes:
+    """A conditioning image field of the gateway request (plain base64 or a
+    ``data:...;base64,`` URL) as raw bytes; empty when absent."""
+    import base64
+    if not value:
+        return b""
+    payload = value.split(",", 1)[1] if value.startswith("data:") else value
+    try:
+        return base64.b64decode(payload)
+    except (ValueError, TypeError):
+        return b""
+
+
+class _Channel:
+    """One handshaken channel with its own outbound sequence counter."""
+
+    def __init__(self, stream: transport._Stream, role: str):
+        self.stream = stream
+        self.role = role
+        self.seq = 0
+        self.lock = threading.Lock()
+        self.peer_capabilities: dict[str, str] = {}
+        self.capability_epoch = 0
+
+    def next_seq(self) -> int:
+        with self.lock:
+            self.seq += 1
+            return self.seq
+
+    def send_envelope(self, *, kind: int, payload: bytes, job_id: str = "",
+                      request_id: str = "", capability_epoch: int = 0) -> int:
+        seq = self.next_seq()
+        env = messages.encode_envelope(kind=kind, payload=payload, sequence=seq,
+                                       request_id=request_id, job_id=job_id,
+                                       capability_epoch=capability_epoch)
+        framing.write_frame(self.stream.write_all, env)
+        return seq
+
+    def read_envelope(self) -> dict:
+        frame = framing.read_frame(self.stream.read_some)
+        env = messages.decode_envelope(frame)
+        if env.get("protocol_major") != P.PROTOCOL_MAJOR:
+            raise P.ProtocolError(
+                f"{self.role}: peer speaks protocol major {env.get('protocol_major')}, "
+                f"this build speaks {P.PROTOCOL_MAJOR}")
+        seq = env.get("sequence", 0)
+        if seq <= getattr(self, "_last_seen", 0):
+            raise P.ProtocolError(
+                f"{self.role}: sequence {seq} replays or precedes {getattr(self, '_last_seen', 0)}")
+        self._last_seen = seq
+        return env
+
+    def close(self):
+        self.stream.close()
+
+
+class ZethusCoreClient:
+    """One connected core session (one control channel + one event channel)."""
+
+    def __init__(self, control: _Channel, events: _Channel):
+        self.control = control
+        self.events_ch = events
+        self.capabilities: dict[str, str] = dict(events.peer_capabilities or {})
+        self.capability_epoch = events.capability_epoch
+        self.peer = ""
+        self._events: _queue.Queue = _queue.Queue(maxsize=4096)
+        self._closed = threading.Event()
+        self._pump: threading.Thread | None = None
+        self._control_error: BaseException | None = None
+
+    # ---- connect / lifecycle ------------------------------------------------
+    @classmethod
+    def connect(cls, *, control_endpoint: str | None = None, event_endpoint: str | None = None,
+                timeout_s: float = 10.0, capabilities: dict[str, str] | None = None,
+                request_capabilities: list[str] | None = None) -> "ZethusCoreClient":
+        """Handshake both channels. Raises ``NativeCoreUnavailable`` when
+        nothing answers, ``ProtocolError`` when the peer refuses or speaks the
+        wrong major version, or when a required capability is missing."""
+        ctl_addr = control_endpoint or P.control_endpoint()
+        evt_addr = event_endpoint or P.event_endpoint()
+        try:
+            control = cls._handshake(transport.connect(ctl_addr, timeout_s), "control",
+                                     capabilities, request_capabilities)
+        except (FileNotFoundError, ConnectionRefusedError, OSError) as exc:
+            raise P.NativeCoreUnavailable(f"no native core on {ctl_addr}: {exc}") from exc
+        try:
+            events = cls._handshake(transport.connect(evt_addr, timeout_s), "events",
+                                    capabilities, request_capabilities)
+        except (FileNotFoundError, ConnectionRefusedError, OSError) as exc:
+            control.close()
+            raise P.NativeCoreUnavailable(f"no native core event channel on {evt_addr}: {exc}") from exc
+        client = cls(control, events)
+        client.peer = client.capabilities.get("implementation", "zethus-core")
+        client._start_pumps()
+        return client
+
+    @staticmethod
+    def _handshake(stream: transport._Stream, role: str,
+                   capabilities: dict[str, str] | None,
+                   request_capabilities: list[str] | None) -> _Channel:
+        channel = _Channel(stream, role)
+        hello = wire.encode_message(messages.REGISTRY, "Hello", {
+            "implementation": P.GATEWAY_IMPLEMENTATION,
+            "major": P.PROTOCOL_MAJOR,
+            "minor": P.PROTOCOL_MINOR,
+            "capabilities": messages.capabilities_list(capabilities or {}),
+            "auth_token": P.auth_token(),
+        })
+        channel.send_envelope(kind=P.MESSAGE_KIND_HELLO, payload=hello)
+        env = channel.read_envelope()
+        kind = env.get("kind")
+        if kind == P.MESSAGE_KIND_REJECT:
+            payload = wire.decode_message(messages.REGISTRY, "Reject", env.get("payload", b""))
+            raise P.ProtocolError(f"{role} handshake rejected: "
+                                  f"{P.REJECT_NAMES.get(payload.get('code', 0), 'unknown')}: "
+                                  f"{payload.get('detail', '')}")
+        if kind != P.MESSAGE_KIND_HELLO_OK:
+            raise P.ProtocolError(f"{role}: expected hello_ok, got kind {kind}")
+        ok = wire.decode_message(messages.REGISTRY, "HelloOk", env.get("payload", b""))
+        if ok.get("major") != P.PROTOCOL_MAJOR:
+            raise P.ProtocolError(f"{role}: peer protocol major {ok.get('major')} != {P.PROTOCOL_MAJOR}")
+        channel.peer_capabilities = messages.capabilities_dict(ok.get("capabilities"))
+        channel.capability_epoch = ok.get("capability_epoch", 0)
+        peer_impl = ""
+        missing: list[str] = []
+        for need in request_capabilities or []:
+            if need not in channel.peer_capabilities:
+                missing.append(need)
+        if missing:
+            channel.close()
+            raise P.ProtocolError(f"{role}: peer lacks required capabilities: {', '.join(missing)}")
+        return channel
+
+    def _start_pumps(self):
+        self._pump = threading.Thread(target=self._event_pump, name="zethus-core-events", daemon=True)
+        self._pump.start()
+        threading.Thread(target=self._control_pump, name="zethus-core-control", daemon=True).start()
+
+    def _event_pump(self):
+        """Event channel -> queue (drop-oldest: a stalled consumer must never
+        back-pressure the core's GPU loop, mirroring the hub's own policy)."""
+        while not self._closed.is_set():
+            try:
+                env = self.events_ch.read_envelope()
+            except P.ProtocolError as exc:
+                self._push_event({"event": "worker_error", "error": f"native core protocol: {exc}"})
+                return
+            except (framing.ConnectionClosed, OSError):
+                if not self._closed.is_set():
+                    self._push_event({"event": "worker_error", "error": "native core event channel closed"})
+                return
+            if env.get("kind") != P.MESSAGE_KIND_EVENT:
+                continue
+            try:
+                event_msg = wire.decode_message(messages.REGISTRY, "Event", env.get("payload", b""))
+            except ValueError as exc:
+                self._push_event({"event": "worker_error", "error": f"native core event undecodable: {exc}"})
+                continue
+            self._push_event(messages.event_to_dict(event_msg))
+
+    def _control_pump(self):
+        """Validate inbound control frames (the core only REJECTs there)."""
+        while not self._closed.is_set():
+            try:
+                env = self.control.read_envelope()
+            except (P.ProtocolError, framing.ConnectionClosed, OSError):
+                return
+            if env.get("kind") == P.MESSAGE_KIND_REJECT:
+                try:
+                    rej = wire.decode_message(messages.REGISTRY, "Reject", env.get("payload", b""))
+                except ValueError:
+                    rej = {"detail": "undecodable"}
+                self._control_error = P.ProtocolError(
+                    f"core rejected a control frame: "
+                    f"{P.REJECT_NAMES.get(rej.get('code', 0), 'unknown')}: {rej.get('detail', '')}")
+
+    def _push_event(self, event: dict):
+        try:
+            self._events.put_nowait(event)
+        except _queue.Full:
+            try:
+                self._events.get_nowait()
+                self._events.put_nowait(event)
+            except (_queue.Empty, _queue.Full):
+                pass
+
+    # ---- commands -----------------------------------------------------------
+    def _send_command(self, body_field: str, body: dict, job_id: str = "") -> None:
+        payload = wire.encode_message(messages.REGISTRY, "Command", {body_field: body})
+        if self._control_error is not None:
+            raise self._control_error
+        self.control.send_envelope(kind=P.MESSAGE_KIND_COMMAND, payload=payload,
+                                   job_id=job_id, capability_epoch=self.capability_epoch)
+
+    def request_cancel(self, job_id: str, reason: str = "gateway cancel") -> None:
+        """Straight onto the idle control channel: never queued behind
+        previews or telemetry (plan section 4.1/4.4)."""
+        self._send_command("cancel", {"job_id": job_id, "reason": reason}, job_id=job_id)
+
+    def send_settings(self, memory_profile: int | None = None, attention: str | None = None) -> None:
+        body: dict = {}
+        if memory_profile is not None:
+            body["memory_profile"] = int(memory_profile)
+        if attention:
+            body["attention"] = attention
+        self._send_command("settings", body)
+
+    def send_ping(self, nonce: int, emit=None, timeout_s: float = 10.0) -> dict:
+        self._send_command("ping", {"nonce": int(nonce)})
+        return self.pump_until(lambda evt: evt.get("event") == "pong" and evt.get("nonce") == nonce,
+                               emit=emit, timeout_s=timeout_s,
+                               timeout_message=f"core pong for nonce {nonce}")
+
+    def request_shutdown(self) -> None:
+        self._send_command("shutdown", {"graceful": True})
+
+    # ---- the generate flow ---------------------------------------------------
+    def run_generate(self, job: dict, *, emit=None, cancel_flag=None,
+                     timeout_s: float | None = None) -> dict:
+        """Send ``generate`` and relay events until the job terminates.
+
+        ``job`` is the gateway's request dict (``resolution`` as ``WxH``,
+        images as base64/data URLs). Returns the ``job_completed`` result
+        dict. Raises :class:`JobFailed` / :class:`JobCancelled` / :class:`JobRejected`
+        mirroring what the Python worker would have emitted. ``cancel_flag``
+        is a ``threading.Event``; when it sets, the cancel command leaves
+        immediately on the control channel."""
+        spec = self._generate_spec(job)
+        job_id = job.get("job_id") or messages.new_request_id()
+        self._send_command("generate", spec, job_id=job_id)
+        watcher = None
+        if cancel_flag is not None:
+            watcher = threading.Thread(target=self._cancel_watcher,
+                                       args=(job_id, cancel_flag), daemon=True)
+            watcher.start()
+
+        outcome: dict = {}
+
+        def terminal(evt: dict) -> bool:
+            # job_released is the true end state (plan section 4.4: a cancel is
+            # only done when scratch is released and job_released is emitted);
+            # the lifecycle event that preceded it carries the result
+            if evt.get("job_id") == job_id and evt.get("event") in (
+                    "job_completed", "job_failed", "job_cancelled", "job_rejected"):
+                outcome.update(evt)
+            return evt.get("job_id") == job_id and evt.get("event") == "job_released"
+
+        self.pump_until(terminal, emit=emit, timeout_s=timeout_s or 3600.0 * 6,
+                        timeout_message=f"core job {job_id}")
+        last = outcome or {"event": "job_failed", "job_id": job_id,
+                           "error": "core released the job without a terminal event"}
+        kind = last.get("event")
+        if kind == "job_completed":
+            return dict(last.get("result") or {})
+        if kind == "job_cancelled":
+            raise JobCancelled(job_id, last.get("cancel_latency_ms"))
+        if kind == "job_rejected":
+            raise JobRejected(job_id, last.get("reason") or last.get("error") or "rejected by core")
+        raise JobFailed(job_id, last.get("error") or "generation failed on the native core")
+
+    def _cancel_watcher(self, job_id: str, cancel_flag: threading.Event):
+        """Wake when the gateway's cancel plumbing sets the flag, and put the
+        cancel command straight onto the idle control channel (the pump keeps
+        relaying; the core answers cancel_ack then the terminal event)."""
+        cancel_flag.wait()
+        if self._closed.is_set():
+            return
+        try:
+            self.request_cancel(job_id)
+        except (P.ProtocolError, OSError):
+            pass
+
+    def _generate_spec(self, job: dict) -> dict:
+        spec: dict = {
+            "model_id": job.get("model_id", ""),
+            "prompt": job.get("prompt", ""),
+            "negative_prompt": job.get("negative_prompt", ""),
+            "steps": int(job.get("steps") or 0),
+            "seed": int(job.get("seed") if job.get("seed") is not None else -1),
+            "format": job.get("format") or "h264",
+            "teacache": bool(job.get("teacache")),
+            "prompt_enhancer": job.get("prompt_enhancer") or "",
+            "rgba": bool(job.get("rgba")),
+            "guide_mode": job.get("guide_mode") or "",
+        }
+        resolution = job.get("resolution") or ""
+        if "x" in resolution.lower():
+            width, _, height = resolution.lower().partition("x")
+            try:
+                spec["width"], spec["height"] = int(width), int(height)
+            except ValueError:
+                pass
+        if job.get("cfg"):
+            spec["cfg"] = float(job["cfg"])
+        if job.get("denoising_strength") is not None:
+            spec["denoising_strength"] = float(job["denoising_strength"])
+        if job.get("frames"):
+            spec["frames"] = int(job["frames"])
+        # conditioning payloads: bytes inline when the request carries them, a store path
+        # (or /outputs URL) reference when the core can read the file itself
+        if job.get("image_b64"):
+            spec["image_start"] = {"inline_bytes": _b64_to_bytes(job["image_b64"])}
+        elif job.get("image_path"):
+            spec["image_start"] = {"path": job["image_path"]}
+        if job.get("mask_png"):
+            spec["mask"] = {"inline_bytes": _b64_to_bytes(job["mask_png"])}
+        if job.get("base_image_url"):
+            if job["base_image_url"].startswith("data:"):
+                spec["base_image"] = {"inline_bytes": _b64_to_bytes(job["base_image_url"])}
+            else:
+                spec["base_image"] = {"path": job["base_image_url"]}
+        if job.get("image_end_b64"):
+            spec["image_end"] = {"inline_bytes": _b64_to_bytes(job["image_end_b64"])}
+        elif job.get("image_end_path"):
+            spec["image_end"] = {"path": job["image_end_path"]}
+        if job.get("guide_frames"):
+            spec["guide_frames"] = [{"inline_bytes": _b64_to_bytes(frame)}
+                                    for frame in job["guide_frames"]]
+        return spec
+
+    # ---- event consumption ----------------------------------------------------
+    def pump_until(self, predicate, *, emit=None, timeout_s: float,
+                   timeout_message: str) -> dict:
+        """Relay queued events through ``emit`` until ``predicate(event)`` is
+        true; return that event. Surfaces worker_error events from a dead
+        channel as :class:`P.ProtocolError` so a caller never waits silently."""
+        deadline = time.monotonic() + timeout_s
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise P.ProtocolError(f"timed out waiting for {timeout_message}")
+            try:
+                event = self._events.get(timeout=remaining)
+            except _queue.Empty:
+                continue
+            if event.get("event") == "worker_error" and "native core" in str(event.get("error", "")):
+                raise P.ProtocolError(str(event.get("error")))
+            if emit is not None:
+                try:
+                    emit(event)
+                except Exception:
+                    pass                                   # a slow consumer never stalls the pump
+            if predicate(event):
+                return event
+
+    # ---- shared-memory payloads ------------------------------------------------
+    def attach_region(self, region: dict) -> bytes:
+        """Read one shared-memory window named by a PayloadRef descriptor
+        (plan section 4.1). The range is validated before any read; a window
+        outside its object raises RegionOutOfRange."""
+        return read_shared_region(region)
+
+    # ---- teardown ----------------------------------------------------------------
+    def healthy(self) -> bool:
+        return not self._closed.is_set() and self._control_error is None
+
+    def close(self):
+        if self._closed.is_set():
+            return
+        self._closed.set()
+        self.control.close()
+        self.events_ch.close()
+
+
+class JobFailed(Exception):
+    def __init__(self, job_id: str, error: str):
+        super().__init__(f"native job {job_id} failed: {error}")
+        self.job_id = job_id
+        self.error = error
+
+
+class JobCancelled(Exception):
+    def __init__(self, job_id: str, cancel_latency_ms: float | None):
+        super().__init__(f"native job {job_id} cancelled")
+        self.job_id = job_id
+        self.cancel_latency_ms = cancel_latency_ms
+
+
+class JobRejected(Exception):
+    def __init__(self, job_id: str, reason: str):
+        super().__init__(f"native job {job_id} rejected: {reason}")
+        self.job_id = job_id
+        self.reason = reason
+
+
+def read_shared_region(region: dict) -> bytes:
+    """Attach to a named shared-memory window and copy out its bytes.
+
+    Windows attaches through the stdlib's named file-mapping wrapper; POSIX
+    mmaps the segment under /dev/shm directly (no resource-tracker coupling:
+    the window's lifetime belongs to the core, never to this reader)."""
+    region_id = region.get("region_id") or ""
+    if not region_id:
+        raise P.ProtocolError("shared region descriptor names no region")
+    offset = int(region.get("offset") or 0)
+    length = int(region.get("length") or 0)
+    if length <= 0:
+        raise P.ProtocolError(f"shared region {region_id}: non-positive length {length}")
+    data = _read_window(region_id, offset, length)
+    crc = region.get("crc32") or 0
+    if crc:
+        import zlib
+        actual = zlib.crc32(data) & 0xFFFFFFFF
+        if actual != int(crc):
+            raise P.ProtocolError(f"shared region {region_id}: crc mismatch "
+                                  f"(header {int(crc):#x}, actual {actual:#x})")
+    return data
+
+
+def _read_window(region_id: str, offset: int, length: int) -> bytes:
+    import sys
+    if sys.platform == "win32":
+        from multiprocessing.shared_memory import SharedMemory
+        try:
+            shm = SharedMemory(name=region_id)
+        except (FileNotFoundError, OSError) as exc:
+            raise P.ProtocolError(f"shared region {region_id} is not mapped: {exc}") from exc
+        try:
+            size = shm.size
+            if offset > size or length > size - offset:
+                raise RegionOutOfRange(region_id, offset, length, size)
+            return bytes(shm.buf[offset:offset + length])
+        finally:
+            shm.close()          # attach only: this reader never unlinks the core's window
+    import mmap
+    path = f"/dev/shm/{region_id}"
+    try:
+        with open(path, "rb") as fh:
+            with mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as view:
+                size = view.size()
+                if offset > size or length > size - offset:
+                    raise RegionOutOfRange(region_id, offset, length, size)
+                return view[offset:offset + length]
+    except FileNotFoundError as exc:
+        raise P.ProtocolError(f"shared region {region_id} is not mapped: {exc}") from exc
+
+
+class RegionOutOfRange(P.ProtocolError):
+    def __init__(self, region_id: str, offset: int, length: int, size: int):
+        super().__init__(
+            f"shared region {region_id}: window offset {offset} + length {length} leaves the "
+            f"{size} byte object")
+        self.region_id = region_id

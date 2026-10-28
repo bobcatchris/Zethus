@@ -1,0 +1,243 @@
+// =============================================================================
+// zethus_ipc.proto — the gateway <-> native-core wire contract, version 1.0
+// =============================================================================
+// Owner: Agent-Bridge (backend/app/engine/ipc/). The Python gateway encodes
+// these messages through the dependency-free codec in ipc/wire.py +
+// ipc/messages.py, whose field numbers are this file's mirror; cross-checked
+// by tools/ops/probe_ipc_protocol.py (golden vectors + live mock session).
+//
+// Agent-Native-Core: consume this file directly (native/proto/). Additive
+// changes bump the minor version; a major mismatch fails the handshake.
+// Framing: 4-byte little-endian unsigned length, then exactly one serialized
+// Envelope. One control channel (gateway -> core commands) + one event channel
+// (core -> gateway events); a cancel command must never wait behind bulk
+// traffic. Large payloads (previews, future latents) travel through named
+// shared-memory windows referenced by SharedRegion descriptors.
+//
+// See docs/NATIVE_BACKEND_ARCHITECTURE_PLAN.md sections 3 and 4.
+// =============================================================================
+
+syntax = "proto3";
+package zethus.ipc.v1;
+
+message Envelope {
+  uint32 protocol_major   = 1;   // 1; a mismatch fails the handshake
+  uint32 protocol_minor   = 2;   // additive changes only
+  uint32 kind             = 3;   // MessageKind
+  uint32 schema_revision  = 4;   // payload schema revision within this minor
+  string request_id       = 5;   // correlation id (uuid4 hex)
+  string job_id           = 6;
+  uint64 sequence         = 7;   // sender-monotonic per channel; replay/out-of-window is rejected
+  uint64 monotonic_ns     = 8;   // sender clock (steady_clock / perf_counter_ns), sender-local
+  uint32 capability_epoch = 9;   // bumps when the negotiated capability set changes
+  uint32 payload_length   = 10;
+  uint32 payload_crc32    = 11;  // CRC-32 (IEEE) of the payload bytes
+  string trace_id         = 12;
+  string parent_span_id   = 13;
+  bytes  payload          = 14;
+}
+
+enum MessageKind {
+  MESSAGE_KIND_UNSPECIFIED = 0;
+  MESSAGE_KIND_HELLO       = 1;  // either side -> peer, once per channel, before anything else
+  MESSAGE_KIND_HELLO_OK    = 2;  // peer accepted; carries its capabilities
+  MESSAGE_KIND_COMMAND     = 3;  // gateway -> core, control channel
+  MESSAGE_KIND_EVENT       = 4;  // core -> gateway, event channel
+  MESSAGE_KIND_REJECT      = 5;  // receiver refused a frame before allocation
+}
+
+message Hello {
+  string implementation = 1;     // "zethus-gateway" | "zethus-core"
+  uint32 major          = 2;
+  uint32 minor          = 3;
+  repeated Capability capabilities = 4;
+  string auth_token     = 5;     // optional shared secret; the pipe ACL is the primary control
+}
+
+message Capability {
+  string key   = 1;              // e.g. "implementation", "backend.hip", "model.ltx25_distilled",
+  string value = 2;              //      values carry qualification states or versions as text
+}
+
+message HelloOk {
+  uint32 major             = 1;
+  uint32 minor             = 2;
+  uint32 capability_epoch  = 3;
+  repeated Capability capabilities = 4;
+}
+
+enum RejectCode {
+  REJECT_CODE_UNSPECIFIED           = 0;
+  REJECT_CODE_PROTOCOL_MAJOR_MISMATCH = 1;
+  REJECT_CODE_FRAME_TOO_LARGE       = 2;
+  REJECT_CODE_SEQUENCE_REPLAYED     = 3;
+  REJECT_CODE_PAYLOAD_CRC_MISMATCH  = 4;
+  REJECT_CODE_CAPABILITY_MISSING    = 5;
+  REJECT_CODE_REGION_OUT_OF_RANGE   = 6;
+  REJECT_CODE_SCHEMA_UNKNOWN        = 7;
+}
+
+message Reject {
+  uint32 code              = 1;
+  string detail            = 2;
+  uint64 offending_sequence = 3;
+}
+
+// --- Commands (the eight preserved worker commands, plan section 4.3) --------
+message Command {
+  oneof body {
+    GenerateSpec      generate      = 1;
+    CancelCmd         cancel        = 2;
+    SettingsCmd       settings      = 3;
+    UpscaleSpec       upscale       = 4;
+    EnhancePromptSpec enhance_prompt = 5;
+    BenchmarkCmd      benchmark     = 6;
+    ShutdownCmd       shutdown      = 7;
+    PingCmd           ping          = 8;
+  }
+}
+
+message GenerateSpec {
+  string model_id          = 1;
+  string prompt            = 2;
+  string negative_prompt   = 3;
+  uint32 steps             = 4;
+  uint32 width             = 5;
+  uint32 height            = 6;
+  int64  seed              = 7;   // negative: the engine picks one and reports it
+  double cfg               = 8;
+  double denoising_strength = 9;
+  uint32 frames            = 10;  // 0 = the family's shortest clip
+  string format            = 11;  // h264 | prores
+  bool   teacache          = 12;
+  PayloadRef image_start   = 13;  // conditioning still(s): inline bytes, a store path, or a region
+  PayloadRef image_end     = 14;
+  repeated PayloadRef guide_frames = 15;  // control clip, sampled stills
+  string   guide_mode      = 16;  // "" | "V" | "VG"
+  PayloadRef mask          = 17;  // inpaint: PNG, white = repaint
+  PayloadRef base_image    = 18;  // inpaint: the picture the mask covers
+  string prompt_enhancer   = 19;  // "" | "T"
+  bool   rgba              = 20;
+}
+
+message CancelCmd {
+  string job_id = 1;
+  string reason = 2;
+}
+
+message SettingsCmd {
+  uint32 memory_profile = 1;     // 1 | 2 | 4 (4 stays the default; owner msg-010)
+  string attention      = 2;     // auto | veda | flash | sage | sdpa
+}
+
+message UpscaleSpec {
+  string mode       = 1;         // spatial | temporal | image2x | fast4x
+  string input_path = 2;
+  PayloadRef input  = 3;         // a still for fast4x / image2x
+  double fps        = 4;
+  string format     = 5;
+  double scale      = 6;
+}
+
+message EnhancePromptSpec {
+  string prompt          = 1;
+  string mode            = 2;    // text | text_image
+  PayloadRef image       = 3;
+  int64  seed            = 4;
+  string family          = 5;
+  string generation_kind = 6;    // image | video
+}
+
+message BenchmarkCmd {
+  uint32 iterations = 1;
+}
+
+message ShutdownCmd {
+  bool graceful = 1;
+}
+
+message PingCmd {
+  uint64 nonce = 1;
+}
+
+// --- Payloads -----------------------------------------------------------------
+message PayloadRef {
+  oneof body {
+    bytes inline_bytes = 1;      // small payloads (conditioning stills, previews)
+    SharedRegion region = 2;     // large payloads: a named shared-memory window
+  }
+  string path = 3;              // a store path / /outputs URL the core reads itself
+}
+
+message SharedRegion {
+  string region_id  = 1;        // named mapping (CreateFileMapping / shm_open)
+  uint64 offset     = 2;
+  uint64 length     = 3;
+  string media_type = 4;        // "image/webp", ...
+  uint64 generation = 5;        // allocator generation the window belongs to
+  uint32 crc32      = 6;        // payload checksum; 0 = unchecked
+}
+
+// --- Events (the preserved event semantics, plan section 4.3) -----------------
+// The high-rate events are typed; the long tail of lifecycle events travels
+// as its exact JSON so event shapes stay byte-compatible with the Python
+// worker's stream (plan section 3.1: no coordinated frontend migration).
+message Event {
+  string name       = 1;        // job_started | step_progress | vram | vram_violation |
+                              // latent_frame | job_completed | job_failed | job_cancelled |
+                              // cancel_ack | job_released | worker_ready | ...
+  string job_id     = 2;
+  uint64 ts_unix_ns = 3;
+  string mode       = 4;        // execution mode that produced it: "native" | "legacy" (receipts)
+  string reason     = 5;        // route/failure reason where one exists
+  oneof body {
+    StepProgress step_progress = 10;
+    VramSample  vram           = 11;
+    LatentFrame latent_frame   = 12;
+    JobOutcome  outcome        = 13;
+    GenericEvent generic       = 14;
+  }
+}
+
+message StepProgress {
+  uint32 step            = 1;
+  uint32 total_steps     = 2;
+  optional double step_time_s     = 3;
+  optional double eta_seconds     = 4;
+  optional double tflops_sustained = 5;
+  optional double vram_dedicated_mb = 6;
+  optional double vram_shared_mb    = 7;   // the spill reading the guard judges; acceptance is 0.0
+  string status          = 8;    // e.g. "enhancing" during Prompt+
+  string phase           = 9;
+  uint32 pass_no         = 10;
+}
+
+message VramSample {
+  optional double vram_dedicated_mb        = 1;
+  optional double vram_shared_mb           = 2;   // 0.0 is the acceptance signal and must reach the wire
+  optional double vram_shared_process_mb   = 3;
+  optional double vram_shared_system_mb    = 4;
+  optional double vram_pinned_registered_mb = 5;
+  optional double vram_pinned_allocator_mb  = 6;
+  optional double vram_shared_allowance_mb  = 7;
+}
+
+message LatentFrame {
+  uint32 step     = 1;
+  uint32 frame_idx = 2;
+  PayloadRef payload = 3;        // WebP bytes; the WebSocket binary keeps its 8-byte LE header
+                                 // (job hash u32, step u16, frame idx u16) at the hub layer
+}
+
+message JobOutcome {
+  string status          = 1;    // the event name: job_started, job_completed, ...
+  bytes  result_json     = 2;    // the event's remaining fields, compact JSON (UTF-8)
+  string error           = 3;
+  double cancel_latency_ms = 4;
+  double flag_set_ms       = 5;
+  double wall_s            = 6;
+}
+
+message GenericEvent {
+  bytes json = 1;                // the whole original event dict minus event/job_id/ts
+}

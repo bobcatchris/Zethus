@@ -1,0 +1,164 @@
+"""Model qualification routing: native core vs the supervised Python worker.
+
+Policy lives in a manifest, not in code, so native promotion is reversible by
+editing one file (plan section 3.4). A route entry qualifies one engine family
+on one capability cell (plan section 12.1 labels) at one qualification state
+(plan section 2.3 states, ordered). A family runs natively only when *all*
+agree:
+
+* the manifest names the family + this machine's cell, at a state at or above
+  the minimum, and
+* a connected core advertises the same family (capability ``model.<family>``
+  at the same or better state) during handshake.
+
+Anything else routes to the legacy Python worker **with an explicit reason**
+that lands in the model catalogue and the job receipt. A route that says
+native but finds no core fails the job — it never silently becomes a legacy
+run (plan section 1.1).
+
+Torch-free: the manifest read and the decision are plain file + dict work.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+from dataclasses import dataclass, field
+
+MANIFEST_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "native_routes.json")
+
+# plan section 2.3: passing one state does not imply a later one; ordering is
+# only about which of two cells is the stronger claim in the manifest.
+QUALIFICATION_ORDER = (
+    "build_verified", "operator_verified", "graph_verified", "e2e_verified",
+    "memory_verified", "performance_qualified", "production_enabled",
+)
+DEFAULT_MINIMUM_QUALIFICATION = "e2e_verified"
+
+# ZETHUS_FORCE_ROUTE is a diagnostic override, never a setting: a forced route
+# names its reason in every receipt, and benchmark runs must refuse it.
+_FORCE = os.environ.get("ZETHUS_FORCE_ROUTE", "").strip().lower()
+FORCE_ROUTE = _FORCE if _FORCE in ("native", "legacy") else None
+
+_lock = threading.Lock()
+_cache: dict = {"path": None, "mtime": None, "manifest": None}
+
+
+@dataclass
+class RouteDecision:
+    mode: str                     # "native" | "legacy"
+    reason: str                   # why; travels to the catalogue, health and the job receipt
+    family: str | None = None
+    cell: str | None = None
+    qualification: str | None = None
+    manifest_path: str = field(default="")
+
+    def as_dict(self) -> dict:
+        out = {"mode": self.mode, "reason": self.reason}
+        for name in ("family", "cell", "qualification"):
+            if getattr(self, name):
+                out[name] = getattr(self, name)
+        return out
+
+
+def capability_cell(hardware: dict | None) -> str:
+    """This machine's capability label (plan section 12.1) from the hardware
+    block the worker reports. Unknown hardware says so instead of guessing."""
+    if not hardware:
+        return "unknown"
+    platform = "windows" if sys.platform == "win32" else ("linux" if sys.platform.startswith("linux") else "other")
+    backend = (hardware.get("backend") or "").lower()
+    device = f"{hardware.get('device') or ''} {hardware.get('gpu') or ''}".lower()
+    arch = hardware.get("arch") or ""
+    if backend == "rocm" or "amd" in device:
+        if "gfx1201" in device or "gfx1201" in arch or "9070" in device:
+            gpu = "gfx1201"
+        elif "gfx1100" in device or "gfx1100" in arch or "7900" in device:
+            gpu = "gfx1100"
+        else:
+            gpu = ""
+        return f"{platform}+{gpu}" if gpu else f"{platform}+amd-unknown"
+    if backend == "cuda" or "nvidia" in device:
+        tp = "tp2" if int(hardware.get("world_size") or 1) >= 2 else "single"
+        return f"{platform}+sm120+{tp}"
+    return f"{platform}+unknown"
+
+
+def load_manifest(path: str | None = None, refresh: bool = False) -> dict:
+    """The routing manifest, re-read when its mtime moves (promotion is a file
+    edit; no process restart, no code change)."""
+    target = path or os.environ.get("ZETHUS_NATIVE_ROUTES", MANIFEST_PATH)
+    with _lock:
+        try:
+            mtime = os.path.getmtime(target)
+        except OSError:
+            return {"version": 0, "routes": [], "minimum_qualification": DEFAULT_MINIMUM_QUALIFICATION}
+        if (not refresh and _cache["manifest"] is not None and _cache["path"] == target
+                and _cache["mtime"] == mtime):
+            return _cache["manifest"]
+        try:
+            with open(target, "r", encoding="utf-8") as fh:
+                manifest = json.load(fh)
+        except (OSError, ValueError):
+            manifest = {"version": 0, "routes": [], "minimum_qualification": DEFAULT_MINIMUM_QUALIFICATION}
+        manifest.setdefault("routes", [])
+        manifest.setdefault("minimum_qualification", DEFAULT_MINIMUM_QUALIFICATION)
+        _cache["path"] = target
+        _cache["mtime"] = mtime
+        _cache["manifest"] = manifest
+        return manifest
+
+
+def _rank(qualification: str | None) -> int:
+    try:
+        return QUALIFICATION_ORDER.index(qualification or "")
+    except ValueError:
+        return -1
+
+
+def route_for(model_id: str, family: str | None, hardware: dict | None = None,
+              core_capabilities: dict[str, str] | None = None,
+              manifest_path: str | None = None) -> RouteDecision:
+    """Where one generation request runs, with the reason it runs there.
+
+    ``core_capabilities`` is the connected core's handshake capability map;
+    ``None`` (nothing connected) can only ever route legacy-with-reason or
+    raise-and-fail later at the dispatch, never silently.
+    """
+    manifest = load_manifest(manifest_path)
+    cell = capability_cell(hardware)
+    base = RouteDecision(mode="legacy", family=family, cell=cell, manifest_path=manifest_path,
+                         reason="")
+    if FORCE_ROUTE:
+        base.mode = FORCE_ROUTE
+        base.reason = "forced by ZETHUS_FORCE_ROUTE (diagnostic override, not a setting)"
+        return base
+    if family is None:
+        base.reason = f"{model_id}: no engine family; the legacy worker owns every unknown checkpoint"
+        return base
+    minimum = manifest.get("minimum_qualification", DEFAULT_MINIMUM_QUALIFICATION)
+    entry = next((r for r in manifest["routes"]
+                  if r.get("family") == family and (not r.get("capability_cell") or r["capability_cell"] == cell)),
+                 None)
+    if entry is None:
+        base.reason = (f"{family}: no native qualification for capability cell {cell}; "
+                       "the supervised Python worker runs it")
+        return base
+    qualification = entry.get("qualification")
+    if _rank(qualification) < _rank(minimum):
+        base.reason = (f"{family}: native qualification {qualification} is below the required "
+                       f"{minimum}; the supervised Python worker runs it")
+        return base
+    core_state = (core_capabilities or {}).get(f"model.{family}")
+    if core_state is None:
+        base.reason = (f"{family}: manifest qualifies it natively on {cell}, but no connected core "
+                       "advertises it; a native route never downgrades to the legacy worker")
+        return base
+    if _rank(core_state) < _rank(minimum):
+        base.reason = (f"{family}: the connected core reports {core_state}, below the required "
+                       f"{minimum}; the supervised Python worker runs it")
+        return base
+    return RouteDecision(mode="native", reason=entry.get("reason") or f"{family} is {qualification} on {cell}",
+                         family=family, cell=cell, qualification=qualification,
+                         manifest_path=manifest_path)
