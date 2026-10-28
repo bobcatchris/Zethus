@@ -121,6 +121,24 @@ if(ZETHUS_ENABLE_CUDA)
       TIMEOUT 900)
 endif()
 
+# ---- the LTX 2.5 block ---------------------------------------------------------------------------
+# The weight reader, the ConvRot rules and the block graph on the mock plugin with synthetic weights, against a float64
+# block written in the test. No checkpoint needed.
+zethus_add_test(ltx25_block_test
+    SOURCES models/ltx25_block_test.cpp
+    LIBS zethus_ltx25
+    DEPENDS zethus_backend_mock)
+
+# One block of the real checkpoint on the host reference, every stage against the engine's golden tensors
+# (native/tools/ltx_block_golden.py writes them under Temp/golden/). Skipped without the checkpoint or the goldens.
+zethus_add_test(ltx25_block_golden_test
+    SOURCES models/ltx25_block_golden_test.cpp
+    LIBS zethus_ltx25 zethus_models
+    DEPENDS zethus_backend_mock
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 1800)
+
 # Needs the real checkpoints under ckpts/ (or ZETHUS_CKPTS_DIR); reported as skipped without them.
 zethus_add_test(models_real_test
     SOURCES models/models_real_test.cpp

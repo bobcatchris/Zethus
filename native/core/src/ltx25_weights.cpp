@@ -1,0 +1,302 @@
+#include "zethus/core/ltx25_weights.hpp"
+
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstddef>
+#include <cstring>
+#include <initializer_list>
+#include <limits>
+#include <utility>
+
+#include "zethus/formats/json.hpp"
+#include "zethus/runtime/float_convert.hpp"
+#include "zethus/runtime/strutil.hpp"
+
+namespace zethus::ltx25 {
+namespace {
+
+constexpr std::array<const char*, kLinearSlotCount> kLinearNames = {
+    "attn1.to_q", "attn1.to_k", "attn1.to_v", "attn1.to_out.0", "attn1.to_gate_logits", "attn2.to_q",
+    "attn2.to_k", "attn2.to_v", "attn2.to_out.0", "attn2.to_gate_logits", "ff.net.0.proj", "ff.net.2",
+};
+
+constexpr std::array<const char*, kVectorSlotCount> kVectorNames = {
+    "attn1.q_norm.weight", "attn1.k_norm.weight", "attn2.q_norm.weight",
+    "attn2.k_norm.weight", "scale_shift_table",   "prompt_scale_shift_table",
+};
+
+// A layer that does not fit 32-bit extents, or whose float32 copy would not fit comfortably in memory, is
+// not a layer of this model; refusing it keeps a hostile header from asking for gigabytes.
+constexpr std::uint64_t kMaxLayerElements = std::uint64_t{1} << 31;
+
+bool is_power_of_four(std::uint64_t v) noexcept {
+  return v >= 4 && std::has_single_bit(v) && (std::countr_zero(v) % 2) == 0;
+}
+
+constexpr std::uint32_t kMaxRotationGroup = 1024;
+
+std::string quoted(const std::string& key) { return "'" + key + "'"; }
+
+// ------------------------------------------------------------------------------------------ tensor access
+
+class Reader {
+ public:
+  explicit Reader(const SafetensorsFile& file) : file_(file) {}
+
+  const TensorInfo* find(const std::string& key) const { return file_.index().find(key); }
+
+  Result<const TensorInfo*> need(const std::string& key) const {
+    const TensorInfo* info = find(key);
+    if (info == nullptr) return make_error(Errc::NotFound, strf("the checkpoint has no tensor %s", quoted(key).c_str()));
+    return info;
+  }
+
+  // Float32, BF16 and F16 tensors decoded to float32.
+  Result<std::vector<float>> floats(const std::string& key, const TensorInfo& info) const {
+    if (info.dtype != DType::F32 && info.dtype != DType::BF16 && info.dtype != DType::F16) {
+      return make_error(Errc::Unsupported, strf("tensor %s is %s; the block loader reads F32, BF16 and F16", quoted(key).c_str(),
+                                                dtype_name(info.dtype)));
+    }
+    if (info.element_count > kMaxLayerElements) {
+      return make_error(Errc::LimitExceeded, strf("tensor %s has %llu elements, more than a block layer may have", quoted(key).c_str(),
+                                                  static_cast<unsigned long long>(info.element_count)));
+    }
+    Result<std::span<const std::byte>> raw = file_.tensor_bytes(info);
+    if (!raw) return std::move(raw).take_error();
+    const std::byte* src = raw.value().data();
+    std::vector<float> out(static_cast<std::size_t>(info.element_count));
+    switch (info.dtype) {
+      case DType::F32: std::memcpy(out.data(), src, out.size() * sizeof(float)); break;
+      case DType::BF16:
+        for (std::size_t i = 0; i < out.size(); ++i) {
+          std::uint16_t h;
+          std::memcpy(&h, src + 2 * i, sizeof h);
+          out[i] = bf16_to_f32(h);
+        }
+        break;
+      default:
+        for (std::size_t i = 0; i < out.size(); ++i) {
+          std::uint16_t h;
+          std::memcpy(&h, src + 2 * i, sizeof h);
+          out[i] = f16_to_f32(h);
+        }
+        break;
+    }
+    return out;
+  }
+
+  Result<std::span<const std::byte>> bytes(const TensorInfo& info) const { return file_.tensor_bytes(info); }
+
+ private:
+  const SafetensorsFile& file_;
+};
+
+Status expect_shape(const std::string& key, const TensorInfo& info, std::initializer_list<std::uint64_t> shape) {
+  bool same = info.rank == shape.size();
+  if (same) {
+    std::uint32_t i = 0;
+    for (const std::uint64_t d : shape) same = same && info.dims[i++] == d;
+  }
+  if (same) return {};
+  std::string want;
+  for (const std::uint64_t d : shape) want += (want.empty() ? "" : ", ") + std::to_string(d);
+  std::string have;
+  for (std::uint32_t i = 0; i < info.rank; ++i) have += (have.empty() ? "" : ", ") + std::to_string(info.dims[i]);
+  return make_error(Errc::InvalidArgument, strf("tensor %s has shape [%s], expected [%s]", quoted(key).c_str(), have.c_str(), want.c_str()));
+}
+
+}  // namespace
+
+const char* linear_slot_name(LinearSlot slot) noexcept {
+  const auto index = static_cast<std::size_t>(slot);
+  return index < kLinearNames.size() ? kLinearNames[index] : "?";
+}
+
+const char* vector_slot_name(VectorSlot slot) noexcept {
+  const auto index = static_cast<std::size_t>(slot);
+  return index < kVectorNames.size() ? kVectorNames[index] : "?";
+}
+
+// ---------------------------------------------------------------------------------------------- ConvRot
+
+Result<ConvRotConfig> parse_convrot_config(std::string_view json_text) {
+  Result<json::Value> parsed = json::parse(json_text);
+  if (!parsed) {
+    return make_error(Errc::Corrupt, "the quantization record is not valid JSON: " + parsed.error().message);
+  }
+  const json::Value& root = parsed.value();
+  if (!root.is_object()) return make_error(Errc::Corrupt, "the quantization record is not a JSON object");
+
+  const json::Value* format = root.find("format");
+  if (format == nullptr || !format->is_string()) {
+    return make_error(Errc::Corrupt, "the quantization record has no string field 'format'");
+  }
+  if (format->as_string() != "int8_tensorwise") {
+    return make_error(Errc::Unsupported,
+                      strf("quantization format '%s' is not supported (only int8_tensorwise)", format->as_string().c_str()));
+  }
+
+  const json::Value* convrot = root.find("convrot");
+  if (convrot == nullptr) {
+    return make_error(Errc::Unsupported, "a quantized weight without a ConvRot rotation is not supported ('convrot' is absent)");
+  }
+  if (!convrot->is_bool()) return make_error(Errc::Corrupt, "the field 'convrot' is not a boolean");
+  if (!convrot->as_bool()) {
+    return make_error(Errc::Unsupported, "a quantized weight without a ConvRot rotation is not supported ('convrot' is false)");
+  }
+
+  ConvRotConfig config;
+  config.group_size = 256;
+  if (const json::Value* group = root.find("convrot_groupsize")) {
+    if (!group->is_number() || !group->as_number().integral || !group->as_number().fits_u64) {
+      return make_error(Errc::Corrupt, "the field 'convrot_groupsize' is not a non-negative integer");
+    }
+    const std::uint64_t value = group->as_number().u64;
+    if (!is_power_of_four(value) || value > kMaxRotationGroup) {
+      return make_error(Errc::Unsupported, strf("ConvRot group size %llu is not supported (a power of four from 4 to %u)",
+                                                static_cast<unsigned long long>(value), kMaxRotationGroup));
+    }
+    config.group_size = static_cast<std::uint32_t>(value);
+  }
+  return config;
+}
+
+Result<std::vector<float>> regular_hadamard(std::uint32_t group_size) {
+  if (!is_power_of_four(group_size) || group_size > kMaxRotationGroup) {
+    return make_error(Errc::InvalidArgument, strf("a Hadamard group must be a power of four from 4 to %u, not %u", kMaxRotationGroup,
+                                                  group_size));
+  }
+  constexpr int h4[16] = {1, 1, 1, -1, 1, 1, -1, 1, 1, -1, 1, 1, -1, 1, 1, 1};
+  std::vector<int> current(h4, h4 + 16);
+  std::size_t size = 4;
+  int levels = 1;
+  while (size < group_size) {
+    const std::size_t next = size * 4;
+    std::vector<int> grown(next * next);
+    for (std::size_t i = 0; i < size; ++i) {
+      for (std::size_t j = 0; j < size; ++j) {
+        for (std::size_t k = 0; k < 4; ++k) {
+          for (std::size_t l = 0; l < 4; ++l) grown[(i * 4 + k) * next + (j * 4 + l)] = current[i * size + j] * h4[k * 4 + l];
+        }
+      }
+    }
+    current = std::move(grown);
+    size = next;
+    ++levels;
+  }
+  // group^(-1/2) = 2^-levels exactly, so no entry is rounded.
+  const float scale = std::ldexp(1.0F, -levels);
+  std::vector<float> out(current.size());
+  for (std::size_t i = 0; i < current.size(); ++i) out[i] = static_cast<float>(current[i]) * scale;
+  return out;
+}
+
+// ---------------------------------------------------------------------------------- the checkpoint source
+
+CheckpointBlockSource::CheckpointBlockSource(const SafetensorsFile& file, std::uint32_t block_index)
+    : file_(file), prefix_("model.diffusion_model.transformer_blocks." + std::to_string(block_index) + ".") {}
+
+CheckpointBlockSource::CheckpointBlockSource(const SafetensorsFile& file, std::string key_prefix)
+    : file_(file), prefix_(std::move(key_prefix)) {}
+
+Result<LinearWeights> CheckpointBlockSource::linear(LinearSlot slot) {
+  const Reader reader(file_);
+  const std::string stem = prefix_ + linear_slot_name(slot);
+  const std::string weight_key = stem + ".weight";
+  const std::string scale_key = stem + ".weight_scale";
+  const std::string record_key = stem + ".comfy_quant";
+  const std::string bias_key = stem + ".bias";
+
+  Result<const TensorInfo*> weight = reader.need(weight_key);
+  if (!weight) return std::move(weight).take_error();
+  const TensorInfo& winfo = *weight.value();
+  if (winfo.rank != 2) {
+    return make_error(Errc::InvalidArgument, strf("tensor %s has rank %u, expected a matrix", quoted(weight_key).c_str(), winfo.rank));
+  }
+  if (winfo.dims[0] == 0 || winfo.dims[1] == 0 || winfo.dims[0] > std::numeric_limits<std::uint32_t>::max() ||
+      winfo.dims[1] > std::numeric_limits<std::uint32_t>::max() || winfo.element_count > kMaxLayerElements) {
+    return make_error(Errc::LimitExceeded, strf("tensor %s has an extent outside what a block layer may have", quoted(weight_key).c_str()));
+  }
+
+  LinearWeights out;
+  out.out_features = static_cast<std::uint32_t>(winfo.dims[0]);
+  out.in_features = static_cast<std::uint32_t>(winfo.dims[1]);
+
+  const TensorInfo* scale = reader.find(scale_key);
+  const TensorInfo* record = reader.find(record_key);
+
+  if (winfo.dtype == DType::I8) {
+    if (scale == nullptr) {
+      return make_error(Errc::Corrupt, strf("the int8 weight %s has no %s", quoted(weight_key).c_str(), quoted(scale_key).c_str()));
+    }
+    if (record == nullptr) {
+      return make_error(Errc::Unsupported, strf("the int8 weight %s has no quantization record %s; only ConvRot weights are read",
+                                                quoted(weight_key).c_str(), quoted(record_key).c_str()));
+    }
+    if (scale->dtype != DType::F32 || scale->element_count != winfo.dims[0] || scale->rank == 0 || scale->rank > 2 ||
+        (scale->rank == 2 && scale->dims[1] != 1) || (scale->rank == 1 && scale->dims[0] != winfo.dims[0])) {
+      return make_error(Errc::InvalidArgument, strf("%s must be F32 with one scale per output row (%llu)", quoted(scale_key).c_str(),
+                                                    static_cast<unsigned long long>(winfo.dims[0])));
+    }
+    if (record->dtype != DType::U8 || record->rank != 1 || record->element_count == 0 || record->element_count > 4096) {
+      return make_error(Errc::InvalidArgument, strf("%s must be a short U8 tensor holding JSON", quoted(record_key).c_str()));
+    }
+    Result<std::span<const std::byte>> record_bytes = reader.bytes(*record);
+    if (!record_bytes) return std::move(record_bytes).take_error();
+    const std::string_view text(reinterpret_cast<const char*>(record_bytes.value().data()), record_bytes.value().size());
+    Result<ConvRotConfig> config = parse_convrot_config(text);
+    if (!config) {
+      Error e = std::move(config).take_error();
+      e.message = quoted(record_key) + ": " + e.message;
+      return e;
+    }
+    out.rotation_group = config.value().group_size;
+    if (out.in_features % out.rotation_group != 0) {
+      return make_error(Errc::InvalidArgument, strf("%s has %u input features, not a multiple of its ConvRot group %u",
+                                                    quoted(weight_key).c_str(), out.in_features, out.rotation_group));
+    }
+
+    Result<std::span<const std::byte>> quantized = reader.bytes(winfo);
+    if (!quantized) return std::move(quantized).take_error();
+    Result<std::vector<float>> scales = reader.floats(scale_key, *scale);
+    if (!scales) return std::move(scales).take_error();
+
+    // The dequantized weight is  float32(int8) * float32(scale): one float32 product, as the engine forms it.
+    const auto* q = reinterpret_cast<const std::int8_t*>(quantized.value().data());
+    out.weight.resize(static_cast<std::size_t>(winfo.element_count));
+    for (std::size_t row = 0; row < out.out_features; ++row) {
+      const float s = scales.value()[row];
+      const std::int8_t* src = q + row * out.in_features;
+      float* dst = out.weight.data() + row * out.in_features;
+      for (std::size_t col = 0; col < out.in_features; ++col) dst[col] = static_cast<float>(src[col]) * s;
+    }
+  } else {
+    if (scale != nullptr || record != nullptr) {
+      return make_error(Errc::Unsupported, strf("the %s weight %s carries a quantization record; only int8 ConvRot weights are read",
+                                                dtype_name(winfo.dtype), quoted(weight_key).c_str()));
+    }
+    Result<std::vector<float>> values = reader.floats(weight_key, winfo);
+    if (!values) return std::move(values).take_error();
+    out.weight = std::move(values).value();
+    out.rotation_group = 0;
+  }
+
+  if (const TensorInfo* bias = reader.find(bias_key)) {
+    if (Status s = expect_shape(bias_key, *bias, {winfo.dims[0]}); !s.ok()) return std::move(s).take_error();
+    Result<std::vector<float>> values = reader.floats(bias_key, *bias);
+    if (!values) return std::move(values).take_error();
+    out.bias = std::move(values).value();
+  }
+  return out;
+}
+
+Result<std::vector<float>> CheckpointBlockSource::vector(VectorSlot slot) {
+  const Reader reader(file_);
+  const std::string key = prefix_ + vector_slot_name(slot);
+  Result<const TensorInfo*> info = reader.need(key);
+  if (!info) return std::move(info).take_error();
+  return reader.floats(key, *info.value());
+}
+
+}  // namespace zethus::ltx25

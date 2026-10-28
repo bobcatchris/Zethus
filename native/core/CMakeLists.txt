@@ -1,6 +1,8 @@
 # zethus-core: the host side of the native backend.
 #
 #   zethus_backend_host  loads backend plugins and calls them through the C ABI (no vendor header)
+#   zethus_ltx25         one LTX 2.5 transformer block through the plugin ABI: the checkpoint weight reader
+#                        (ConvRot int8 decode) and the block graph (GEMMs and the ABI 1.1 operations)
 #   zethus_ipc           the gateway <-> core protocol: the wire codec, the message set, the framed channel,
 #                        the job engine, the server and the named-pipe transport
 #   zethus_cli           the command-line front end (static, so the tests can drive it)
@@ -11,6 +13,11 @@ add_library(zethus_backend_host STATIC src/backend_host.cpp)
 target_include_directories(zethus_backend_host PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(zethus_backend_host PUBLIC zethus_runtime zethus_abi)
 zethus_target_defaults(zethus_backend_host)
+
+add_library(zethus_ltx25 STATIC src/ltx25_weights.cpp src/ltx25_block.cpp)
+target_include_directories(zethus_ltx25 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(zethus_ltx25 PUBLIC zethus_backend_host zethus_formats zethus_runtime)
+zethus_target_defaults(zethus_ltx25)
 
 add_library(zethus_ipc STATIC
     src/ipc_wire.cpp
