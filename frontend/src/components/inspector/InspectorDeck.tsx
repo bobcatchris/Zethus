@@ -52,7 +52,7 @@ import {
   formatShape,
   resolveImageShape,
 } from "@/lib/imageShape";
-import { precisionBadges } from "@/lib/precision";
+import { precisionBadges, PRECISION_TEXT_TONE } from "@/lib/precision";
 import { bindPromptField, bindPromptOpener } from "@/lib/promptFocus";
 import { canDock, type PanelState } from "@/lib/shellLayout";
 import { STOP_LABEL, stopGeneration } from "@/lib/stopJob";
@@ -922,6 +922,7 @@ export function InspectorDeck({
                   aria-pressed={badge.state === "active"}
                   disabled={badge.state === "absent"}
                   data-state={badge.state}
+                  data-precision={badge.precision}
                   title={
                     badge.state === "active"
                       ? `${badge.model?.model_id ?? "This checkpoint"} runs in ${badge.precision}`
@@ -934,7 +935,10 @@ export function InspectorDeck({
                   }}
                   className={cn("tool prec", badge.state === "active" && "on")}
                 >
-                  {badge.precision}
+                  {/* the colour rides on the label, not the pill: `.tool.on` sets its own text colour */}
+                  <span className={cn(badge.state === "active" && PRECISION_TEXT_TONE[badge.precision])}>
+                    {badge.precision}
+                  </span>
                 </button>
               ))}
               {badges.other && (

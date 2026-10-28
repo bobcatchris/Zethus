@@ -10,12 +10,8 @@
     <meta name="description" content="Zethus Studio — professional generative video & audio workstation for the AMD Radeon RX 7900 XTX." />
     <title>Zethus Studio</title>
 
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&display=swap"
-      rel="stylesheet"
-    />
+    <!-- No font CDN: Inter and JetBrains Mono are bundled with the app (@fontsource-variable/*, imported in
+         src/main.tsx), so the studio paints with its own typography with no network at all (Z-025). -->
 
     <!-- Pre-hydration theme bootstrap: resolves the persisted Zustand theme
          ("zethus-theme-storage") or the OS preference and applies the `dark`

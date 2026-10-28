@@ -21,6 +21,26 @@ export function precisionOf(quant: string | null | undefined): Precision | null 
 }
 
 /**
+ * A colour per precision, so a badge can be sorted at a glance without reading it (Z-035). The text tone is for a
+ * pill that already has a surface (the inspector's chips); the pill tone carries its own border and fill (the
+ * model list's rows). BF16 is indigo rather than one of the telemetry hues so it cannot be mistaken for a
+ * throughput reading, and because violet is already NVFP4-HQ's.
+ */
+export const PRECISION_TEXT_TONE: Record<Precision, string> = {
+  BF16: "text-indigo-600 dark:text-indigo-300",
+  FP8: "text-telemetry-amber",
+  INT8: "text-telemetry-emerald",
+  "NVFP4-HQ": "text-telemetry-violet",
+};
+
+export const PRECISION_PILL_TONE: Record<Precision, string> = {
+  BF16: "border-indigo-400/40 bg-indigo-400/10 text-indigo-600 dark:text-indigo-300",
+  FP8: "border-telemetry-amber/40 bg-telemetry-amber/10 text-telemetry-amber",
+  INT8: "border-telemetry-emerald/40 bg-telemetry-emerald/10 text-telemetry-emerald",
+  "NVFP4-HQ": "border-telemetry-violet/40 bg-telemetry-violet/10 text-telemetry-violet",
+};
+
+/**
  * `active`: the picked checkpoint is in this precision. `available`: another checkpoint of the same family and
  * kind is, and `model` is the one the badge switches to. `absent`: the family has none installed.
  */

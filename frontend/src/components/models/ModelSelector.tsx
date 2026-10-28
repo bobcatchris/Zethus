@@ -18,6 +18,7 @@ import {
   useModelStore,
 } from "@/store/useModelStore";
 import type { ModelInfo } from "@/types/zethus";
+import { PRECISION_PILL_TONE, precisionOf } from "@/lib/precision";
 import { cn } from "@/lib/utils";
 
 /** Rotating telemetry accents for family headers. */
@@ -40,25 +41,24 @@ const FAMILY_TAGLINES: Record<string, string> = {
   "Qwen Image 2.1": "Image",
 };
 
-/** Hardware execution tier shown on each row (gfx1100 quantization lanes). */
+/**
+ * Hardware execution tier shown on each row: the precision the checkpoint really runs in (Z-035), or its GGUF
+ * quantization when the four precision badges do not name it.
+ */
 function tierLabelOf(quant: string): string {
+  const precision = precisionOf(quant);
+  if (precision !== null) return precision;
   const q = quant.toLowerCase();
-  if (q.startsWith("nvfp4")) return "NVFP4";
-  if (q.startsWith("int8")) return "INT8";
   if (/^q[2-8]_k/.test(q)) return `GGUF ${quant.toUpperCase()}`;
-  return q === "bf16" ? "BF16" : quant;
+  return quant;
 }
 
-const TIER_BADGE_STYLES: Record<string, string> = {
-  NVFP4: "border-telemetry-violet/40 bg-telemetry-violet/10 text-telemetry-violet",
-  INT8: "border-telemetry-cyan/40 bg-telemetry-cyan/10 text-telemetry-cyan",
-  BF16: "border-telemetry-emerald/40 bg-telemetry-emerald/10 text-telemetry-emerald",
-};
+const TIER_BADGE_STYLES: Record<string, string> = PRECISION_PILL_TONE;
 
 function tierBadgeClass(tier: string): string {
   if (TIER_BADGE_STYLES[tier]) return TIER_BADGE_STYLES[tier];
   if (tier.startsWith("GGUF")) {
-    return "border-telemetry-amber/40 bg-telemetry-amber/10 text-telemetry-amber";
+    return "border-border/70 bg-secondary text-muted-foreground";
   }
   return "border-border/60 bg-secondary text-muted-foreground";
 }

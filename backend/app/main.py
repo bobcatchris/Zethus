@@ -53,9 +53,15 @@ if sys.platform == "win32":
 _AUX_MARKERS = ("vae", "wav2vec", "upscale", "align", "clip", "tokenizer", "embeddings", "depth", "det_",
                 "_sr4x", "mosr")              # 4x super-resolution checkpoints are post-processors, not render targets
 
+# Quantization markers, most specific first. The order is the whole rule: a quanto file is named
+# `..._quanto_bf16_int8` because it keeps its norms and embeddings in bf16 and quantizes the linears, so "bf16"
+# appearing in the name says nothing about how the model runs. Matching bf16 before int8/fp8 labelled three
+# checkpoints as BF16 that are not (Wan 2.2 and LTX 2.3 int8, Sulphur fp8) - Z-035.
 _QUANT_PATTERNS = (
     ("NVFP4-HQ", ("nvfp4",)),
     ("int8_convrot", ("int8_convrot", "convrot")),
+    ("fp8", ("fp8",)),
+    ("int8", ("int8", "quanto")),      # quanto = int8 linears over bf16 norms/embeddings
     ("Q6_K", ("q6_k",)),
     ("Q8_0", ("q8_0",)),
     ("Q4_K_M", ("q4_k_m",)),

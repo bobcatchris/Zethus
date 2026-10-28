@@ -236,9 +236,14 @@ export function familyLabelOf(model: ModelInfo): string {
   return base;
 }
 
-/** Quantization tag for chips ("bf16" shows as "BF16", others as-is). */
+/** Quantization tag for chips: the precision the file really runs in (Z-035), else the raw tag. */
 export function quantLabelOf(model: ModelInfo): string {
-  return model.quant.toLowerCase() === "bf16" ? "BF16" : model.quant;
+  const q = model.quant.toLowerCase();
+  if (q === "bf16") return "BF16";
+  if (q.startsWith("fp8")) return "FP8";
+  if (q.startsWith("int8")) return "INT8";
+  if (q.startsWith("nvfp4")) return "NVFP4-HQ";
+  return model.quant;
 }
 
 export interface ModelGroup {

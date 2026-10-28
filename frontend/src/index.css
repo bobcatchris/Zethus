@@ -32,6 +32,9 @@
     --radius-img: 14px;
     --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
     --font: "Inter Variable", "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    /* Monospace is bundled too (@fontsource-variable/jetbrains-mono, imported in main.tsx): the studio is
+       100% offline, so no stylesheet is fetched from a font CDN at first paint (Z-025). */
+    --font-mono: "JetBrains Mono Variable", "JetBrains Mono", "Fira Code", ui-monospace, monospace;
 
     /* Tailwind semantic bridge (HSL triplets) keyed to the greys above.
        Kept separate from the raw --border token so /alpha utilities still work. */
@@ -1784,7 +1787,7 @@
     background: var(--surface);
     color: var(--text);
     text-align: left;
-    font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+    font-family: var(--font-mono);
     cursor: pointer;
     overflow: hidden;
     transition: border-color 0.15s, background 0.15s;
@@ -1891,7 +1894,7 @@
     border-radius: 14px;
     background: var(--bg);
     box-shadow: var(--shadow);
-    font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+    font-family: var(--font-mono);
     font-size: 11.5px;
     color: var(--text-2);
     animation: pop-in 0.22s var(--ease) both;
@@ -2098,7 +2101,7 @@
   }
 
   .model-id {
-    font-family: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+    font-family: var(--font-mono);
     font-size: 11px;
     color: var(--text-3);
     white-space: nowrap;

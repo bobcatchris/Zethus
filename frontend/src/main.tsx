@@ -4,6 +4,7 @@ import App from "@/App";
 import { useStudioStore } from "@/store/useStudioStore";
 import { useZethusStore } from "@/store/useZethusStore";
 import "@fontsource-variable/inter";
+import "@fontsource-variable/jetbrains-mono";
 import "@/index.css";
 
 // Dev-only console hooks for the swarm: ingest synthetic telemetry, inspect

@@ -69,7 +69,7 @@ const config: Config = {
       },
       fontFamily: {
         sans: ["Inter Variable", "Inter", "system-ui", "sans-serif"],
-        mono: ["JetBrains Mono", "Fira Code", "monospace"],
+        mono: ["JetBrains Mono Variable", "JetBrains Mono", "Fira Code", "monospace"],
       },
       boxShadow: {
         "neon-emerald": "0 0 20px -5px rgba(16, 185, 129, 0.35)",
