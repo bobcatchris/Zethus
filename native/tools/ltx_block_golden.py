@@ -219,27 +219,33 @@ def build_block(engine: Engine, checkpoint: Checkpoint, index: int, dtype, strea
     """The engine's block with the real weights of block `index`: the video stream (the default) or, with stream="audio", the
     audio stream with the video stream switched off, which is how the engine's audio-only model builds its blocks (the audio
     stream's width, heads, context width and feed-forward bias come from the audio_* entries of the checkpoint's config; the
-    LTXModel default of audio_ff_bias is True, which the checkpoint's audio feed-forward biases confirm)."""
+    LTXModel default of audio_ff_bias is True, which the checkpoint's audio feed-forward biases confirm). With stream="both" it is
+    the joint model's block: both streams and the audio/video cross attention (audio_to_video_attn, video_to_audio_attn and the two
+    scale_shift_table_a2v_ca_* tables), the way the engine builds it when both modalities are present."""
     torch = engine.torch
     cfg = checkpoint.transformer_config()
-    if stream == "audio":
-        heads, head_dim = cfg["audio_num_attention_heads"], cfg["audio_attention_head_dim"]
-        context_dim, ff_bias = cfg["audio_cross_attention_dim"], cfg.get("audio_ff_bias", True)
-    elif stream == "video":
-        heads, head_dim = cfg["num_attention_heads"], cfg["attention_head_dim"]
-        context_dim, ff_bias = cfg["cross_attention_dim"], cfg["ff_bias"]
-    else:
-        raise SystemExit(f"unknown stream '{stream}' (video or audio)")
-    dim = heads * head_dim
+    if stream not in ("video", "audio", "both"):
+        raise SystemExit(f"unknown stream '{stream}' (video, audio or both)")
     rope_type = engine.rope.LTXRopeType(cfg["rope_type"])
-    config = engine.transformer.TransformerConfig(
-        dim=dim, heads=heads, d_head=head_dim, context_dim=context_dim,
-        apply_gated_attention=cfg["apply_gated_attention"], cross_attention_adaln=cfg["cross_attention_adaln"],
-        ff_bias=ff_bias)
+
+    def stream_config(which: str):
+        if which == "audio":
+            heads, head_dim = cfg["audio_num_attention_heads"], cfg["audio_attention_head_dim"]
+            context_dim, ff_bias = cfg["audio_cross_attention_dim"], cfg.get("audio_ff_bias", True)
+        else:
+            heads, head_dim = cfg["num_attention_heads"], cfg["attention_head_dim"]
+            context_dim, ff_bias = cfg["cross_attention_dim"], cfg["ff_bias"]
+        return engine.transformer.TransformerConfig(
+            dim=heads * head_dim, heads=heads, d_head=head_dim, context_dim=context_dim,
+            apply_gated_attention=cfg["apply_gated_attention"], cross_attention_adaln=cfg["cross_attention_adaln"],
+            ff_bias=ff_bias)
+
+    # "both" is the joint model's block: the two streams and the audio/video cross attention between them
+    video_config = stream_config("video") if stream in ("video", "both") else None
+    audio_config = stream_config("audio") if stream in ("audio", "both") else None
     with torch.device("meta"):
         block = engine.transformer.BasicAVTransformerBlock(
-            index, video=config if stream == "video" else None, audio=config if stream == "audio" else None,
-            rope_type=rope_type, norm_eps=cfg["norm_eps"])
+            index, video=video_config, audio=audio_config, rope_type=rope_type, norm_eps=cfg["norm_eps"])
     prefix = f"{KEY_PREFIX}transformer_blocks.{index}."
     convrot_linear = make_convrot_linear_class(engine)
     quantised = []
@@ -269,7 +275,7 @@ def build_block(engine: Engine, checkpoint: Checkpoint, index: int, dtype, strea
     for name, parameter in list(block.named_parameters()):
         if parameter.is_meta:
             tensor = checkpoint.get(prefix + name)
-            keep_float32 = name.endswith("scale_shift_table")  # the engine casts the tables itself, per call
+            keep_float32 = "scale_shift_table" in name  # the engine casts the tables itself, per call (the cross tables too)
             parent_path, _, leaf = name.rpartition(".")
             parent = block.get_submodule(parent_path) if parent_path else block
             setattr(parent, leaf, torch.nn.Parameter(tensor.to(torch.float32 if keep_float32 else dtype), requires_grad=False))
