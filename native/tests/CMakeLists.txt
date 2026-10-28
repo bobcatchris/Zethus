@@ -22,6 +22,13 @@ zethus_add_test(cli_test
     LIBS zethus_cli
     DEPENDS zethus_backend_mock)
 
+# ---- the gateway <-> core protocol ---------------------------------------------------------------
+# Wire codec and messages, against the gateway's own golden frames. Portable: the same test runs on every
+# platform and under every sanitizer.
+zethus_add_test(ipc_wire_test
+    SOURCES core/ipc_wire_test.cpp
+    LIBS zethus_ipc)
+
 # ---- backend plugins ----------------------------------------------------------------------------
 # The plugin-side kit on its own: status mapping, bounded error records, handle tables, descriptor rules.
 zethus_add_test(backend_kit_test

@@ -1,0 +1,251 @@
+// The messages of the gateway <-> core protocol, version 1.0: the C++ mirror of
+// backend/app/engine/ipc/proto/zethus_ipc.proto. The field numbers in messages.cpp are that file's, and the
+// golden frames in backend/app/engine/ipc/proto/golden_frames.json pin the bytes they produce.
+//
+// Every message has an encode_* that gives its serialized form and a decode_* that takes untrusted bytes.
+// A decode_* fails with Errc::Corrupt on anything that is not a well formed message of that type; it never
+// reads past its input and never trusts a length it has not checked.
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+#include "zethus/runtime/result.hpp"
+
+namespace zethus::ipc {
+
+inline constexpr std::uint32_t kProtocolMajor = 1;
+inline constexpr std::uint32_t kProtocolMinor = 0;
+inline constexpr std::uint32_t kSchemaRevision = 1;
+inline constexpr std::string_view kCoreImplementation = "zethus-core";
+inline constexpr std::string_view kGatewayImplementation = "zethus-gateway";
+
+// Any text as the bytes the wire carries.
+inline std::span<const std::uint8_t> byte_view(std::string_view text) noexcept {
+  return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
+}
+
+enum class MessageKind : std::uint32_t { Unspecified = 0, Hello = 1, HelloOk = 2, Command = 3, Event = 4, Reject = 5 };
+
+enum class RejectCode : std::uint32_t {
+  Unspecified = 0,
+  ProtocolMajorMismatch = 1,
+  FrameTooLarge = 2,
+  SequenceReplayed = 3,
+  PayloadCrcMismatch = 4,
+  CapabilityMissing = 5,
+  RegionOutOfRange = 6,
+  SchemaUnknown = 7,
+};
+
+// "PROTOCOL_MAJOR_MISMATCH" ... "SCHEMA_UNKNOWN"; "UNKNOWN" for a code this build does not know.
+const char* reject_code_name(std::uint32_t code) noexcept;
+
+// ------------------------------------------------------------------------------------------- envelope
+
+// Every frame is one Envelope. payload_length and payload_crc32 are what the sender wrote; encode_envelope
+// ignores them and computes both from `payload`, so a frame this side writes cannot lie about its own body.
+struct Envelope {
+  std::uint32_t protocol_major{0};
+  std::uint32_t protocol_minor{0};
+  std::uint32_t kind{0};
+  std::uint32_t schema_revision{0};
+  std::string request_id;
+  std::string job_id;
+  std::uint64_t sequence{0};
+  std::uint64_t monotonic_ns{0};
+  std::uint32_t capability_epoch{0};
+  std::uint32_t payload_length{0};
+  std::uint32_t payload_crc32{0};
+  std::string trace_id;
+  std::string parent_span_id;
+  std::vector<std::uint8_t> payload;
+};
+
+// Structure only. A frame that decodes can still be one to refuse (a bad length, checksum, major version
+// or sequence); the channel layer applies those rules.
+Result<Envelope> decode_envelope(std::span<const std::uint8_t> bytes);
+std::vector<std::uint8_t> encode_envelope(const Envelope& envelope);
+
+// -------------------------------------------------------------------------------------------- handshake
+
+struct Capability {
+  std::string key;
+  std::string value;
+};
+using Capabilities = std::vector<Capability>;
+
+// The value of `key`, if it is advertised.
+std::optional<std::string_view> find_capability(const Capabilities& capabilities, std::string_view key) noexcept;
+
+struct Hello {
+  std::string implementation;
+  std::uint32_t major{0};
+  std::uint32_t minor{0};
+  Capabilities capabilities;
+  std::string auth_token;
+};
+
+struct HelloOk {
+  std::uint32_t major{0};
+  std::uint32_t minor{0};
+  std::uint32_t capability_epoch{0};
+  Capabilities capabilities;
+};
+
+struct Reject {
+  std::uint32_t code{0};
+  std::string detail;
+  std::uint64_t offending_sequence{0};
+};
+
+std::vector<std::uint8_t> encode_hello(const Hello& message);
+Result<Hello> decode_hello(std::span<const std::uint8_t> bytes);
+std::vector<std::uint8_t> encode_hello_ok(const HelloOk& message);
+Result<HelloOk> decode_hello_ok(std::span<const std::uint8_t> bytes);
+std::vector<std::uint8_t> encode_reject(const Reject& message);
+Result<Reject> decode_reject(std::span<const std::uint8_t> bytes);
+
+// --------------------------------------------------------------------------------------------- commands
+
+struct SharedRegion {
+  std::string region_id;
+  std::uint64_t offset{0};
+  std::uint64_t length{0};
+  std::string media_type;
+  std::uint64_t generation{0};
+  std::uint32_t crc32{0};  // 0 = unchecked
+};
+
+// A conditioning input: inline bytes or a shared-memory window (one of the two), and/or a path the core
+// reads itself.
+struct PayloadRef {
+  std::optional<std::vector<std::uint8_t>> inline_bytes;
+  std::optional<SharedRegion> region;
+  std::string path;
+};
+
+struct GenerateSpec {
+  std::string model_id;
+  std::string prompt;
+  std::string negative_prompt;
+  std::uint32_t steps{0};
+  std::uint32_t width{0};
+  std::uint32_t height{0};
+  std::int64_t seed{0};  // negative: the engine picks one and reports it
+  double cfg{0.0};
+  double denoising_strength{0.0};
+  std::uint32_t frames{0};  // 0 = the family's shortest clip
+  std::string format;
+  bool teacache{false};
+  std::optional<PayloadRef> image_start;
+  std::optional<PayloadRef> image_end;
+  std::vector<PayloadRef> guide_frames;
+  std::string guide_mode;
+  std::optional<PayloadRef> mask;
+  std::optional<PayloadRef> base_image;
+  std::string prompt_enhancer;
+  bool rgba{false};
+};
+
+struct CancelCmd {
+  std::string job_id;
+  std::string reason;
+};
+
+struct SettingsCmd {
+  std::uint32_t memory_profile{0};  // 0 = not given
+  std::string attention;            // empty = not given
+};
+
+struct ShutdownCmd {
+  bool graceful{false};
+};
+
+struct PingCmd {
+  std::uint64_t nonce{0};
+};
+
+// A command of the protocol that this core does not implement (upscale, enhance_prompt, benchmark). Only
+// its identity is kept: the core refuses it by name instead of guessing at a body it will not act on.
+struct UnimplementedCommand {
+  std::uint32_t field{0};
+};
+
+struct Command {
+  // monostate: the Command message carried no body at all.
+  std::variant<std::monostate, GenerateSpec, CancelCmd, SettingsCmd, ShutdownCmd, PingCmd, UnimplementedCommand> body;
+};
+
+// "generate", "cancel", "settings", "upscale", "enhance_prompt", "benchmark", "shutdown", "ping"; "unknown".
+const char* command_name(std::uint32_t field) noexcept;
+
+std::vector<std::uint8_t> encode_command(const Command& message);
+Result<Command> decode_command(std::span<const std::uint8_t> bytes);
+
+// ----------------------------------------------------------------------------------------------- events
+
+struct StepProgress {
+  std::uint32_t step{0};
+  std::uint32_t total_steps{0};
+  std::optional<double> step_time_s;
+  std::optional<double> eta_seconds;
+  std::optional<double> tflops_sustained;
+  std::optional<double> vram_dedicated_mb;
+  std::optional<double> vram_shared_mb;  // the spill reading the guard judges; set only when it was measured
+  std::string status;
+  std::string phase;
+  std::uint32_t pass_no{0};
+};
+
+struct VramSample {
+  std::optional<double> vram_dedicated_mb;
+  std::optional<double> vram_shared_mb;
+  std::optional<double> vram_shared_process_mb;
+  std::optional<double> vram_shared_system_mb;
+  std::optional<double> vram_pinned_registered_mb;
+  std::optional<double> vram_pinned_allocator_mb;
+  std::optional<double> vram_shared_allowance_mb;
+};
+
+struct LatentFrame {
+  std::uint32_t step{0};
+  std::uint32_t frame_idx{0};
+  PayloadRef payload;
+};
+
+// The lifecycle events (job_started, job_completed, job_failed, job_cancelled, job_rejected, job_released,
+// cancel_ack, worker_stopped, settings_queued, ...): `status` is the event name and `result_json` holds the
+// event's other fields as compact JSON, so the gateway sees the same event it would from the Python worker.
+struct JobOutcome {
+  std::string status;
+  std::string result_json;
+  std::string error;
+  double cancel_latency_ms{0.0};
+  double flag_set_ms{0.0};
+  double wall_s{0.0};
+};
+
+// Every other event (pong, ...): the event's fields, minus name/job_id/ts, as compact JSON.
+struct GenericEvent {
+  std::string json;
+};
+
+struct Event {
+  std::string name;
+  std::string job_id;
+  std::uint64_t ts_unix_ns{0};
+  std::string mode;    // the execution mode that produced it: "native" | "legacy"
+  std::string reason;  // route or failure reason, where there is one
+  std::variant<std::monostate, StepProgress, VramSample, LatentFrame, JobOutcome, GenericEvent> body;
+};
+
+std::vector<std::uint8_t> encode_event(const Event& message);
+Result<Event> decode_event(std::span<const std::uint8_t> bytes);
+
+}  // namespace zethus::ipc

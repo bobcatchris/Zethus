@@ -1,0 +1,790 @@
+// The IPC wire codec and message layer: protobuf primitives, the CRC, every message round-trip, hostile
+// input, and the golden frames the gateway's own codec wrote (backend/app/engine/ipc/proto/golden_frames.json).
+// A frame that this codec decodes and encodes again to the identical bytes is a frame the gateway will read.
+#include <array>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <limits>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "zethus/core/ipc/messages.hpp"
+#include "zethus/core/ipc/wire.hpp"
+#include "zethus/formats/json.hpp"
+#include "zethus/runtime/strutil.hpp"
+#include "zt_test.hpp"
+
+using namespace zethus;
+using namespace zethus::ipc;
+
+namespace {
+
+using Bytes = std::vector<std::uint8_t>;
+
+Bytes from_hex(std::string_view hex) {
+  Bytes out;
+  auto nibble = [](char c) -> int {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+  };
+  for (std::size_t i = 0; i + 1 < hex.size(); i += 2) {
+    const int hi = nibble(hex[i]);
+    const int lo = nibble(hex[i + 1]);
+    if (hi < 0 || lo < 0) return {};
+    out.push_back(static_cast<std::uint8_t>(hi * 16 + lo));
+  }
+  return out;
+}
+
+Bytes bytes_of(std::string_view text) {
+  const auto view = byte_view(text);
+  return Bytes(view.begin(), view.end());
+}
+
+// What a Writer produced, as hex, so an expected encoding reads as the bytes it is.
+std::string hex_of(const wire::Writer& w) { return hex_encode(w.bytes()); }
+
+// A fixed pseudo-random sequence: the same garbage on every run.
+struct Xorshift {
+  std::uint64_t state;
+  std::uint64_t next() {
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
+    return state;
+  }
+};
+
+// -------------------------------------------------------------------------------------------- golden file
+
+struct GoldenEntry {
+  std::string name;
+  std::string message;  // "Hello", "HelloOk", "Command", "Event", "Reject"
+  Bytes frame;
+  Bytes envelope;
+  Bytes payload;
+  std::uint32_t crc{0};
+};
+
+std::vector<GoldenEntry> load_golden() {
+  const std::filesystem::path path = std::filesystem::path(ZETHUS_REPO_ROOT_DIR) / "backend" / "app" / "engine" /
+                                     "ipc" / "proto" / "golden_frames.json";
+  const Bytes raw = zt::read_file(path);
+  if (raw.empty()) zt::fatal(__FILE__, __LINE__, "cannot read " + path.string());
+  const std::string text(reinterpret_cast<const char*>(raw.data()), raw.size());
+  const Result<json::Value> doc = json::parse(text);
+  if (!doc.ok()) zt::fatal(__FILE__, __LINE__, "golden_frames.json does not parse: " + zt::error_text(doc));
+
+  std::vector<GoldenEntry> out;
+  for (const json::Member& member : doc->as_object()) {
+    if (starts_with(member.key, "_")) continue;
+    auto text_of = [&](const char* key) -> std::string {
+      const json::Value* v = member.value.find(key);
+      if (v == nullptr || !v->is_string()) zt::fatal(__FILE__, __LINE__, member.key + " has no string field " + key);
+      return v->as_string();
+    };
+    GoldenEntry e;
+    e.name = member.key;
+    e.message = text_of("payload_message");
+    e.frame = from_hex(text_of("frame_hex"));
+    e.envelope = from_hex(text_of("envelope_hex"));
+    e.payload = from_hex(text_of("payload_hex"));
+    e.crc = static_cast<std::uint32_t>(std::strtoul(text_of("payload_crc32").c_str(), nullptr, 16));
+    out.push_back(std::move(e));
+  }
+  return out;
+}
+
+const GoldenEntry& golden(const std::vector<GoldenEntry>& entries, std::string_view name) {
+  for (const GoldenEntry& e : entries) {
+    if (e.name == name) return e;
+  }
+  zt::fatal(__FILE__, __LINE__, "golden_frames.json has no entry named " + std::string(name));
+}
+
+template <class T>
+bool decodes_or_is_corrupt(const Result<T>& r) {
+  return r.ok() || r.error().code == Errc::Corrupt;
+}
+
+// Every decoder on one buffer: none may crash, read out of bounds or fail with anything but Corrupt.
+bool every_decoder_survives(const Bytes& bytes) {
+  return decodes_or_is_corrupt(decode_envelope(bytes)) && decodes_or_is_corrupt(decode_hello(bytes)) &&
+         decodes_or_is_corrupt(decode_hello_ok(bytes)) && decodes_or_is_corrupt(decode_reject(bytes)) &&
+         decodes_or_is_corrupt(decode_command(bytes)) && decodes_or_is_corrupt(decode_event(bytes));
+}
+
+}  // namespace
+
+// =============================================================================================== crc-32
+
+ZT_TEST(ipc_wire, crc32_matches_the_published_check_values) {
+  ZT_CHECK_EQ(wire::crc32({}), 0u);
+  ZT_CHECK_EQ(wire::crc32(byte_view("123456789")), 0xCBF43926u);  // the CRC-32/ISO-HDLC check value
+  ZT_CHECK_EQ(wire::crc32(byte_view("The quick brown fox jumps over the lazy dog")), 0x414FA339u);
+  const Bytes zeros(32, 0);
+  ZT_CHECK_EQ(wire::crc32(zeros), 0x190A55ADu);  // 32 zero bytes (a standard test vector)
+}
+
+// ============================================================================================== writer
+
+ZT_TEST(ipc_wire, scalars_are_omitted_at_their_default_and_written_otherwise) {
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_uint(1, 0)), std::string(""));
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_uint(1, 1)), std::string("0801"));
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_uint(1, 127)), std::string("087f"));
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_uint(1, 128)), std::string("088001"));
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_uint(2, 300)), std::string("10ac02"));
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_uint(1, std::numeric_limits<std::uint64_t>::max())),
+              std::string("08ffffffffffffffffff01"));
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_int(1, 0)), std::string(""));
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_int(1, -1)), std::string("08ffffffffffffffffff01"));  // ten bytes
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_bool(3, true)), std::string("1801"));
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_bool(3, false)), std::string(""));
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_string(1, "")), std::string(""));
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_string(1, "a")), std::string("0a0161"));
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_bytes(1, {})), std::string(""));
+  // The largest field number and a two-byte tag.
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_uint(15, 1)), std::string("7801"));
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_uint(16, 1)), std::string("800101"));
+}
+
+ZT_TEST(ipc_wire, doubles_follow_proto3_presence_rules) {
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_double(1, 0.0)), std::string(""));
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_double(1, 1.0)), std::string("09000000000000f03f"));
+  // Negative zero is not the all-zero default: it is written, as protobuf's own C++ does.
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_double(1, -0.0)), std::string("090000000000000080"));
+  // `optional double`: set means written, even at 0.0 (the spill reading the guard judges).
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_double_if_set(7, 0.0)), std::string("390000000000000000"));
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_double_if_set(7, std::nullopt)), std::string(""));
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_double_if_set(3, 0.25)), std::string("19000000000000d03f"));
+}
+
+ZT_TEST(ipc_wire, an_embedded_message_is_written_even_when_empty) {
+  // Its presence is what selects a oneof member, so `ping {}` has to say so.
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_message(8, std::span<const std::uint8_t>{})), std::string("4200"));
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_message(1, wire::Writer().put_uint(1, 7))), std::string("0a020807"));
+}
+
+// ============================================================================================== reader
+
+ZT_TEST(ipc_wire, reader_reads_back_what_the_writer_wrote) {
+  wire::Writer w;
+  w.put_uint(1, 300).put_int(2, -5).put_bool(3, true).put_double(4, 2.5).put_string(5, "héllo").put_bytes(6, from_hex("00ff"));
+  wire::Reader r(w.bytes());
+  wire::Field f;
+
+  ZT_REQUIRE_OK(r.next(&f));
+  ZT_CHECK_EQ(f.number, 1u);
+  ZT_CHECK_EQ(wire::as_u32(f).value(), 300u);
+  ZT_REQUIRE_OK(r.next(&f));
+  ZT_CHECK_EQ(wire::as_i64(f).value(), std::int64_t{-5});
+  ZT_REQUIRE_OK(r.next(&f));
+  ZT_CHECK(wire::as_bool(f).value());
+  ZT_REQUIRE_OK(r.next(&f));
+  ZT_CHECK_EQ(wire::as_double(f).value(), 2.5);
+  ZT_REQUIRE_OK(r.next(&f));
+  ZT_CHECK_EQ(wire::as_string(f).value(), std::string("héllo"));
+  ZT_REQUIRE_OK(r.next(&f));
+  ZT_CHECK_EQ(hex_encode(wire::as_bytes(f).value()), std::string("00ff"));
+  const Result<bool> end = r.next(&f);
+  ZT_REQUIRE_OK(end);
+  ZT_CHECK(!end.value());
+}
+
+ZT_TEST(ipc_wire, malformed_fields_are_refused_with_corrupt) {
+  auto fails = [](std::string_view hex) {
+    const Bytes bytes = from_hex(hex);
+    wire::Reader r(bytes);
+    wire::Field f;
+    for (;;) {
+      const Result<bool> more = r.next(&f);
+      if (!more.ok()) return more.error().code == Errc::Corrupt;
+      if (!more.value()) return false;  // read to the end without an error
+    }
+  };
+  ZT_CHECK(fails("08"));                        // a tag with no value
+  ZT_CHECK(fails("0880"));                      // a varint that never ends
+  ZT_CHECK(fails("0a05616263"));                // a length that runs past the input
+  ZT_CHECK(fails("0a"));                        // a length-delimited field with no length
+  ZT_CHECK(fails("090000"));                    // a short fixed64
+  ZT_CHECK(fails("0d0000"));                    // a short fixed32
+  ZT_CHECK(fails("0000"));                      // field number zero
+  ZT_CHECK(fails("0b"));                        // wire type 3 (start group)
+  ZT_CHECK(fails("0c"));                        // wire type 4 (end group)
+  ZT_CHECK(fails("0e"));                        // wire type 6
+  ZT_CHECK(fails("0f"));                        // wire type 7
+  ZT_CHECK(fails("0880808080808080808080" "01"));  // eleven bytes of varint
+  ZT_CHECK(fails("08ffffffffffffffffff02"));    // ten bytes, but the tenth carries more than one bit
+  ZT_CHECK(fails("ffffffffff7f08"));            // a tag whose field number is above 2^29 - 1
+  ZT_CHECK(!fails("08ffffffffffffffffff01"));   // the largest varint is fine
+}
+
+ZT_TEST(ipc_wire, typed_accessors_check_the_wire_type_and_the_value) {
+  wire::Field varint;
+  varint.number = 4;
+  varint.type = wire::WireType::Varint;
+  varint.scalar = 0x1'0000'0000ull;
+  ZT_CHECK_ERR_MSG(wire::as_u32(varint), Errc::Corrupt, "32 bits");
+  ZT_CHECK_ERR_MSG(wire::as_string(varint), Errc::Corrupt, "field 4");
+  ZT_CHECK_ERR(wire::as_double(varint), Errc::Corrupt);
+  ZT_CHECK_ERR(wire::as_bytes(varint), Errc::Corrupt);
+  ZT_CHECK_ERR(wire::as_message(varint), Errc::Corrupt);
+  ZT_CHECK_EQ(wire::as_u64(varint).value(), 0x1'0000'0000ull);
+
+  const Bytes bad_utf8 = from_hex("c328");
+  wire::Field text;
+  text.number = 5;
+  text.type = wire::WireType::Len;
+  text.payload = bad_utf8;
+  ZT_CHECK_ERR_MSG(wire::as_string(text), Errc::Corrupt, "UTF-8");
+  ZT_CHECK_OK(wire::as_bytes(text));  // bytes are bytes
+  ZT_CHECK_ERR(wire::as_u64(text), Errc::Corrupt);
+}
+
+// ============================================================================================= messages
+
+ZT_TEST(ipc_messages, handshake_messages_round_trip) {
+  Hello hello;
+  hello.implementation = "zethus-gateway";
+  hello.major = 1;
+  hello.minor = 0;
+  hello.capabilities = {{"protocol", "1.0"}, {"empty", ""}, {"", ""}};
+  hello.auth_token = "s3cret";
+  const Bytes hello_bytes = encode_hello(hello);
+  const Result<Hello> hello_back = decode_hello(hello_bytes);
+  ZT_REQUIRE_OK(hello_back);
+  ZT_CHECK_EQ(hello_back->implementation, hello.implementation);
+  ZT_CHECK_EQ(hello_back->major, 1u);
+  ZT_CHECK_EQ(hello_back->minor, 0u);
+  ZT_CHECK_EQ(hello_back->auth_token, std::string("s3cret"));
+  ZT_REQUIRE_EQ(hello_back->capabilities.size(), 3u);
+  ZT_CHECK_EQ(hello_back->capabilities[0].key, std::string("protocol"));
+  ZT_CHECK_EQ(hello_back->capabilities[1].value, std::string(""));
+  ZT_CHECK(encode_hello(*hello_back) == hello_bytes);
+
+  HelloOk ok;
+  ok.major = 1;
+  ok.minor = 2;
+  ok.capability_epoch = 9;
+  ok.capabilities = {{"engine_kind", "native_core"}};
+  const Result<HelloOk> ok_back = decode_hello_ok(encode_hello_ok(ok));
+  ZT_REQUIRE_OK(ok_back);
+  ZT_CHECK_EQ(ok_back->minor, 2u);
+  ZT_CHECK_EQ(ok_back->capability_epoch, 9u);
+  ZT_CHECK(find_capability(ok_back->capabilities, "engine_kind").value_or("") == "native_core");
+  ZT_CHECK(!find_capability(ok_back->capabilities, "absent").has_value());
+
+  Reject reject;
+  reject.code = static_cast<std::uint32_t>(RejectCode::PayloadCrcMismatch);
+  reject.detail = "payload crc mismatch";
+  reject.offending_sequence = 77;
+  const Result<Reject> reject_back = decode_reject(encode_reject(reject));
+  ZT_REQUIRE_OK(reject_back);
+  ZT_CHECK_EQ(reject_back->code, 4u);
+  ZT_CHECK_EQ(reject_back->detail, reject.detail);
+  ZT_CHECK_EQ(reject_back->offending_sequence, std::uint64_t{77});
+  ZT_CHECK_EQ(std::string(reject_code_name(4)), std::string("PAYLOAD_CRC_MISMATCH"));
+  ZT_CHECK_EQ(std::string(reject_code_name(99)), std::string("UNKNOWN"));
+}
+
+ZT_TEST(ipc_messages, a_full_generate_command_round_trips_with_every_field) {
+  GenerateSpec spec;
+  spec.model_id = "ltx-2.5-22b-distilled";
+  spec.prompt = "a lighthouse at dusk";
+  spec.negative_prompt = "blurry";
+  spec.steps = 8;
+  spec.width = 640;
+  spec.height = 384;
+  spec.seed = -1;
+  spec.cfg = 3.5;
+  spec.denoising_strength = 0.75;
+  spec.frames = 25;
+  spec.format = "h264";
+  spec.teacache = true;
+  PayloadRef start;
+  start.inline_bytes = from_hex("89504e47");
+  spec.image_start = start;
+  PayloadRef end;
+  end.path = "/outputs/images/end.png";
+  spec.image_end = end;
+  PayloadRef frame0;
+  frame0.inline_bytes = from_hex("ffd8");
+  PayloadRef frame1;
+  SharedRegion region;
+  region.region_id = "zethus-shm-1";
+  region.offset = 64;
+  region.length = 4096;
+  region.media_type = "image/webp";
+  region.generation = 3;
+  region.crc32 = 0xDEADBEEFu;
+  frame1.region = region;
+  spec.guide_frames = {frame0, frame1};
+  spec.guide_mode = "VG";
+  PayloadRef mask;
+  mask.inline_bytes = Bytes{};  // present but empty: still a oneof member
+  spec.mask = mask;
+  spec.prompt_enhancer = "T";
+  spec.rgba = true;
+
+  Command command;
+  command.body = spec;
+  const Bytes encoded = encode_command(command);
+  const Result<Command> back = decode_command(encoded);
+  ZT_REQUIRE_OK(back);
+  const auto* got = std::get_if<GenerateSpec>(&back->body);
+  ZT_REQUIRE(got != nullptr);
+  ZT_CHECK_EQ(got->model_id, spec.model_id);
+  ZT_CHECK_EQ(got->prompt, spec.prompt);
+  ZT_CHECK_EQ(got->negative_prompt, spec.negative_prompt);
+  ZT_CHECK_EQ(got->steps, 8u);
+  ZT_CHECK_EQ(got->width, 640u);
+  ZT_CHECK_EQ(got->height, 384u);
+  ZT_CHECK_EQ(got->seed, std::int64_t{-1});
+  ZT_CHECK_EQ(got->cfg, 3.5);
+  ZT_CHECK_EQ(got->denoising_strength, 0.75);
+  ZT_CHECK_EQ(got->frames, 25u);
+  ZT_CHECK_EQ(got->format, std::string("h264"));
+  ZT_CHECK(got->teacache);
+  ZT_REQUIRE(got->image_start.has_value() && got->image_start->inline_bytes.has_value());
+  ZT_CHECK_EQ(hex_encode(*got->image_start->inline_bytes), std::string("89504e47"));
+  ZT_REQUIRE(got->image_end.has_value());
+  ZT_CHECK_EQ(got->image_end->path, std::string("/outputs/images/end.png"));
+  ZT_CHECK(!got->image_end->inline_bytes.has_value());
+  ZT_REQUIRE_EQ(got->guide_frames.size(), 2u);
+  ZT_REQUIRE(got->guide_frames[1].region.has_value());
+  ZT_CHECK_EQ(got->guide_frames[1].region->region_id, std::string("zethus-shm-1"));
+  ZT_CHECK_EQ(got->guide_frames[1].region->offset, std::uint64_t{64});
+  ZT_CHECK_EQ(got->guide_frames[1].region->length, std::uint64_t{4096});
+  ZT_CHECK_EQ(got->guide_frames[1].region->generation, std::uint64_t{3});
+  ZT_CHECK_EQ(got->guide_frames[1].region->crc32, 0xDEADBEEFu);
+  ZT_CHECK_EQ(got->guide_mode, std::string("VG"));
+  ZT_REQUIRE(got->mask.has_value());
+  ZT_CHECK(got->mask->inline_bytes.has_value() && got->mask->inline_bytes->empty());
+  ZT_CHECK(!got->base_image.has_value());
+  ZT_CHECK_EQ(got->prompt_enhancer, std::string("T"));
+  ZT_CHECK(got->rgba);
+  ZT_CHECK(encode_command(*back) == encoded);
+}
+
+ZT_TEST(ipc_messages, the_other_commands_round_trip_and_unimplemented_ones_keep_only_their_identity) {
+  Command cancel;
+  cancel.body = CancelCmd{"job-9", "gateway cancel"};
+  const Result<Command> cancel_back = decode_command(encode_command(cancel));
+  ZT_REQUIRE_OK(cancel_back);
+  ZT_REQUIRE(std::holds_alternative<CancelCmd>(cancel_back->body));
+  ZT_CHECK_EQ(std::get<CancelCmd>(cancel_back->body).job_id, std::string("job-9"));
+  ZT_CHECK_EQ(std::get<CancelCmd>(cancel_back->body).reason, std::string("gateway cancel"));
+
+  Command settings;
+  settings.body = SettingsCmd{4, "auto"};
+  const Result<Command> settings_back = decode_command(encode_command(settings));
+  ZT_REQUIRE_OK(settings_back);
+  ZT_CHECK_EQ(std::get<SettingsCmd>(settings_back->body).memory_profile, 4u);
+  ZT_CHECK_EQ(std::get<SettingsCmd>(settings_back->body).attention, std::string("auto"));
+
+  Command shutdown;
+  shutdown.body = ShutdownCmd{true};
+  const Result<Command> shutdown_back = decode_command(encode_command(shutdown));
+  ZT_REQUIRE_OK(shutdown_back);
+  ZT_CHECK(std::get<ShutdownCmd>(shutdown_back->body).graceful);
+
+  Command ping;
+  ping.body = PingCmd{std::numeric_limits<std::uint64_t>::max()};
+  const Result<Command> ping_back = decode_command(encode_command(ping));
+  ZT_REQUIRE_OK(ping_back);
+  ZT_CHECK_EQ(std::get<PingCmd>(ping_back->body).nonce, std::numeric_limits<std::uint64_t>::max());
+
+  // upscale (4), enhance_prompt (5) and benchmark (6) arrive with bodies this core does not parse.
+  for (std::uint32_t field : {4u, 5u, 6u}) {
+    wire::Writer w;
+    w.put_message(field, wire::Writer().put_string(1, "anything"));
+    const Result<Command> other = decode_command(w.bytes());
+    ZT_REQUIRE_OK(other);
+    ZT_REQUIRE(std::holds_alternative<UnimplementedCommand>(other->body));
+    ZT_CHECK_EQ(std::get<UnimplementedCommand>(other->body).field, field);
+  }
+  ZT_CHECK_EQ(std::string(command_name(4)), std::string("upscale"));
+  ZT_CHECK_EQ(std::string(command_name(5)), std::string("enhance_prompt"));
+  ZT_CHECK_EQ(std::string(command_name(6)), std::string("benchmark"));
+  ZT_CHECK_EQ(std::string(command_name(1)), std::string("generate"));
+  ZT_CHECK_EQ(std::string(command_name(77)), std::string("unknown"));
+
+  // No body at all, and a field of a later version: both decode to "nothing to do".
+  const Result<Command> empty = decode_command({});
+  ZT_REQUIRE_OK(empty);
+  ZT_CHECK(std::holds_alternative<std::monostate>(empty->body));
+  wire::Writer future;
+  future.put_message(9, wire::Writer().put_uint(1, 1));
+  const Result<Command> future_back = decode_command(future.bytes());
+  ZT_REQUIRE_OK(future_back);
+  ZT_CHECK(std::holds_alternative<std::monostate>(future_back->body));
+
+  // Two bodies are ambiguous, and ambiguity is refused rather than resolved.
+  wire::Writer two;
+  two.put_message(8, wire::Writer().put_uint(1, 1)).put_message(2, wire::Writer().put_string(1, "j"));
+  ZT_CHECK_ERR_MSG(decode_command(two.bytes()), Errc::Corrupt, "more than one body");
+}
+
+ZT_TEST(ipc_messages, events_round_trip_and_a_zero_spill_stays_on_the_wire) {
+  Event step;
+  step.name = "step_progress";
+  step.job_id = "j1";
+  step.ts_unix_ns = 1735689600000000000ull;
+  step.mode = "native";
+  StepProgress progress;
+  progress.step = 2;
+  progress.total_steps = 8;
+  progress.step_time_s = 0.5;
+  progress.vram_shared_mb = 0.0;  // measured, and zero: the acceptance signal
+  progress.phase = "denoise";
+  step.body = progress;
+  const Bytes step_bytes = encode_event(step);
+  const Result<Event> step_back = decode_event(step_bytes);
+  ZT_REQUIRE_OK(step_back);
+  const auto* sp = std::get_if<StepProgress>(&step_back->body);
+  ZT_REQUIRE(sp != nullptr);
+  ZT_CHECK_EQ(sp->step, 2u);
+  ZT_REQUIRE(sp->step_time_s.has_value());
+  ZT_CHECK_EQ(*sp->step_time_s, 0.5);
+  ZT_REQUIRE(sp->vram_shared_mb.has_value());
+  ZT_CHECK_EQ(*sp->vram_shared_mb, 0.0);
+  ZT_CHECK(!sp->eta_seconds.has_value());  // never measured, so never claimed
+  ZT_CHECK(!sp->vram_dedicated_mb.has_value());
+  ZT_CHECK_EQ(sp->phase, std::string("denoise"));
+  ZT_CHECK(encode_event(*step_back) == step_bytes);
+
+  Event vram;
+  vram.name = "vram";
+  VramSample sample;
+  sample.vram_dedicated_mb = 4100.0;
+  sample.vram_shared_mb = 0.0;
+  sample.vram_shared_allowance_mb = 1024.0;
+  vram.body = sample;
+  const Result<Event> vram_back = decode_event(encode_event(vram));
+  ZT_REQUIRE_OK(vram_back);
+  const auto* vs = std::get_if<VramSample>(&vram_back->body);
+  ZT_REQUIRE(vs != nullptr);
+  ZT_CHECK(vs->vram_shared_mb.has_value() && *vs->vram_shared_mb == 0.0);
+  ZT_CHECK(!vs->vram_shared_process_mb.has_value());
+  ZT_CHECK(vs->vram_shared_allowance_mb.has_value() && *vs->vram_shared_allowance_mb == 1024.0);
+
+  Event latent;
+  latent.name = "latent_frame";
+  LatentFrame frame;
+  frame.step = 2;
+  frame.frame_idx = 1;
+  frame.payload.inline_bytes = from_hex("52494646");
+  latent.body = frame;
+  const Result<Event> latent_back = decode_event(encode_event(latent));
+  ZT_REQUIRE_OK(latent_back);
+  const auto* lf = std::get_if<LatentFrame>(&latent_back->body);
+  ZT_REQUIRE(lf != nullptr);
+  ZT_CHECK_EQ(lf->frame_idx, 1u);
+  ZT_CHECK(lf->payload.inline_bytes.has_value());
+
+  Event done;
+  done.name = "job_completed";
+  done.job_id = "j1";
+  JobOutcome outcome;
+  outcome.status = "job_completed";
+  outcome.result_json = R"({"result":{"steps":8}})";
+  outcome.error = "";
+  outcome.wall_s = 1.25;
+  done.body = outcome;
+  const Bytes done_bytes = encode_event(done);
+  const Result<Event> done_back = decode_event(done_bytes);
+  ZT_REQUIRE_OK(done_back);
+  const auto* oc = std::get_if<JobOutcome>(&done_back->body);
+  ZT_REQUIRE(oc != nullptr);
+  ZT_CHECK_EQ(oc->status, std::string("job_completed"));
+  ZT_CHECK_EQ(oc->result_json, std::string(R"({"result":{"steps":8}})"));
+  ZT_CHECK_EQ(oc->wall_s, 1.25);
+  ZT_CHECK_EQ(oc->cancel_latency_ms, 0.0);  // omitted at its default, read back as the default
+
+  Event pong;
+  pong.name = "pong";
+  pong.body = GenericEvent{R"({"nonce":7})"};
+  const Result<Event> pong_back = decode_event(encode_event(pong));
+  ZT_REQUIRE_OK(pong_back);
+  ZT_CHECK_EQ(std::get<GenericEvent>(pong_back->body).json, std::string(R"({"nonce":7})"));
+}
+
+ZT_TEST(ipc_messages, the_member_of_a_oneof_that_arrives_last_wins) {
+  wire::Writer w;
+  w.put_string(1, "x");
+  w.put_message(10, wire::Writer().put_uint(1, 1));
+  w.put_message(14, wire::Writer().put_bytes(1, byte_view("{}")));
+  const Result<Event> event = decode_event(w.bytes());
+  ZT_REQUIRE_OK(event);
+  ZT_CHECK(std::holds_alternative<GenericEvent>(event->body));
+
+  wire::Writer ref;
+  ref.put_message(1, wire::Writer().put_uint(1, 1));  // not valid inline bytes framing, but bytes are bytes
+  ref.put_message(2, wire::Writer().put_string(1, "region"));
+  wire::Writer gen;
+  gen.put_message(13, ref);
+  wire::Writer cmd;
+  cmd.put_message(1, gen);
+  const Result<Command> decoded = decode_command(cmd.bytes());
+  ZT_REQUIRE_OK(decoded);
+  const auto* g = std::get_if<GenerateSpec>(&decoded->body);
+  ZT_REQUIRE(g != nullptr && g->image_start.has_value());
+  ZT_CHECK(g->image_start->region.has_value());
+  ZT_CHECK(!g->image_start->inline_bytes.has_value());
+}
+
+ZT_TEST(ipc_messages, unknown_fields_from_a_newer_peer_are_skipped) {
+  wire::Writer hello;
+  hello.put_string(1, "zethus-gateway").put_uint(2, 1).put_uint(3, 4);
+  hello.put_uint(99, 5).put_string(100, "future").put_double(101, 1.5);
+  hello.put_message(4, wire::Writer().put_string(1, "protocol").put_string(2, "1.4").put_uint(9, 1));
+  const Result<Hello> back = decode_hello(hello.bytes());
+  ZT_REQUIRE_OK(back);
+  ZT_CHECK_EQ(back->minor, 4u);
+  ZT_REQUIRE_EQ(back->capabilities.size(), 1u);
+  ZT_CHECK_EQ(back->capabilities[0].value, std::string("1.4"));
+}
+
+ZT_TEST(ipc_messages, a_wrong_wire_type_for_a_known_field_is_refused_not_guessed) {
+  wire::Writer w;
+  w.put_message(2, wire::Writer().put_uint(1, 1));  // Hello.major is a varint, not a message
+  ZT_CHECK_ERR_MSG(decode_hello(w.bytes()), Errc::Corrupt, "field 2");
+
+  wire::Writer big;
+  big.put_uint(2, 0x1'0000'0000ull);  // Hello.major is 32 bits
+  ZT_CHECK_ERR_MSG(decode_hello(big.bytes()), Errc::Corrupt, "32 bits");
+
+  wire::Writer bad_text;
+  bad_text.put_string(1, std::string("\xC3\x28", 2));
+  ZT_CHECK_ERR_MSG(decode_hello(bad_text.bytes()), Errc::Corrupt, "UTF-8");
+}
+
+ZT_TEST(ipc_messages, repeated_fields_are_bounded) {
+  wire::Writer hello;
+  for (int i = 0; i < 4097; ++i) hello.put_message(4, std::span<const std::uint8_t>{});
+  ZT_CHECK_ERR_MSG(decode_hello(hello.bytes()), Errc::Corrupt, "capabilities");
+
+  wire::Writer gen;
+  for (int i = 0; i < 4097; ++i) gen.put_message(15, std::span<const std::uint8_t>{});
+  wire::Writer cmd;
+  cmd.put_message(1, gen);
+  ZT_CHECK_ERR_MSG(decode_command(cmd.bytes()), Errc::Corrupt, "guide frames");
+}
+
+ZT_TEST(ipc_messages, an_envelope_encodes_its_own_length_and_checksum) {
+  Envelope env;
+  env.protocol_major = 1;
+  env.kind = static_cast<std::uint32_t>(MessageKind::Command);
+  env.schema_revision = 1;
+  env.sequence = 5;
+  env.payload_length = 999;  // the caller's values are ignored
+  env.payload_crc32 = 12345;
+  env.payload = bytes_of("hello");
+  const Result<Envelope> back = decode_envelope(encode_envelope(env));
+  ZT_REQUIRE_OK(back);
+  ZT_CHECK_EQ(back->payload_length, 5u);
+  ZT_CHECK_EQ(back->payload_crc32, wire::crc32(back->payload));
+  ZT_CHECK_EQ(back->sequence, std::uint64_t{5});
+  ZT_CHECK(back->payload == env.payload);
+  ZT_CHECK_EQ(std::string(reject_code_name(1)), std::string("PROTOCOL_MAJOR_MISMATCH"));
+}
+
+// ================================================================================================ golden
+
+ZT_TEST(ipc_golden, every_frame_decodes_and_encodes_back_to_the_same_bytes) {
+  const std::vector<GoldenEntry> entries = load_golden();
+  ZT_REQUIRE(entries.size() >= 6u);
+  for (const GoldenEntry& e : entries) {
+    auto expect = [&](bool condition, const char* what) {
+      if (!condition) zt::record_failure(__FILE__, __LINE__, e.name + ": " + what);
+    };
+
+    expect(e.frame.size() >= 4, "the frame has a length prefix");
+    if (e.frame.size() < 4) continue;
+    const std::uint32_t prefix = static_cast<std::uint32_t>(e.frame[0]) | (static_cast<std::uint32_t>(e.frame[1]) << 8) |
+                                 (static_cast<std::uint32_t>(e.frame[2]) << 16) | (static_cast<std::uint32_t>(e.frame[3]) << 24);
+    expect(prefix == e.envelope.size(), "the prefix is the envelope's length");
+    expect(Bytes(e.frame.begin() + 4, e.frame.end()) == e.envelope, "frame = prefix + envelope");
+
+    const Result<Envelope> env = decode_envelope(e.envelope);
+    expect(env.ok(), "the envelope decodes");
+    if (!env.ok()) continue;
+    expect(env->payload == e.payload, "the payload is the one the file lists");
+    expect(env->payload_length == e.payload.size(), "payload_length matches");
+    expect(env->payload_crc32 == e.crc, "payload_crc32 is the one the file lists");
+    expect(wire::crc32(e.payload) == e.crc, "this CRC-32 gives the file's checksum");
+    expect(encode_envelope(*env) == e.envelope, "re-encoding the envelope gives the original bytes");
+
+    bool payload_round_trips = false;
+    if (e.message == "Hello") {
+      const Result<Hello> m = decode_hello(e.payload);
+      payload_round_trips = m.ok() && encode_hello(*m) == e.payload;
+    } else if (e.message == "HelloOk") {
+      const Result<HelloOk> m = decode_hello_ok(e.payload);
+      payload_round_trips = m.ok() && encode_hello_ok(*m) == e.payload;
+    } else if (e.message == "Command") {
+      const Result<Command> m = decode_command(e.payload);
+      payload_round_trips = m.ok() && encode_command(*m) == e.payload;
+    } else if (e.message == "Event") {
+      const Result<Event> m = decode_event(e.payload);
+      payload_round_trips = m.ok() && encode_event(*m) == e.payload;
+    } else if (e.message == "Reject") {
+      const Result<Reject> m = decode_reject(e.payload);
+      payload_round_trips = m.ok() && encode_reject(*m) == e.payload;
+    } else {
+      expect(false, "the payload message is one this test knows");
+    }
+    expect(payload_round_trips, "the payload decodes and re-encodes to the original bytes");
+  }
+}
+
+ZT_TEST(ipc_golden, the_decoded_fields_are_the_ones_the_gateway_meant) {
+  const std::vector<GoldenEntry> entries = load_golden();
+
+  const Result<Hello> hello = decode_hello(golden(entries, "hello_gateway").payload);
+  ZT_REQUIRE_OK(hello);
+  ZT_CHECK_EQ(hello->implementation, std::string("zethus-gateway"));
+  ZT_CHECK_EQ(hello->major, 1u);
+  ZT_CHECK_EQ(hello->minor, 0u);
+  ZT_CHECK(find_capability(hello->capabilities, "protocol").value_or("") == "1.0");
+
+  const Result<HelloOk> hello_ok = decode_hello_ok(golden(entries, "hello_ok_core").payload);
+  ZT_REQUIRE_OK(hello_ok);
+  ZT_CHECK_EQ(hello_ok->major, 1u);
+  ZT_CHECK_EQ(hello_ok->capability_epoch, 1u);
+  ZT_CHECK(find_capability(hello_ok->capabilities, "implementation").value_or("") == "zethus-core");
+  ZT_CHECK(find_capability(hello_ok->capabilities, "model.ltx25_distilled").value_or("") == "e2e_verified");
+
+  const Result<Command> ping = decode_command(golden(entries, "command_ping").payload);
+  ZT_REQUIRE_OK(ping);
+  ZT_REQUIRE(std::holds_alternative<PingCmd>(ping->body));
+  ZT_CHECK_EQ(std::get<PingCmd>(ping->body).nonce, std::uint64_t{7});
+
+  const Result<Event> pong = decode_event(golden(entries, "event_pong").payload);
+  ZT_REQUIRE_OK(pong);
+  ZT_CHECK_EQ(pong->name, std::string("pong"));
+  ZT_CHECK_EQ(pong->mode, std::string("native"));
+  ZT_REQUIRE(std::holds_alternative<GenericEvent>(pong->body));
+  ZT_CHECK_EQ(std::get<GenericEvent>(pong->body).json, std::string(R"({"nonce":7})"));
+
+  const Result<Event> progress = decode_event(golden(entries, "event_step_progress").payload);
+  ZT_REQUIRE_OK(progress);
+  ZT_CHECK_EQ(progress->job_id, std::string("zethus_job_example"));
+  ZT_CHECK_EQ(progress->ts_unix_ns, 1735689600000000000ull);
+  const auto* sp = std::get_if<StepProgress>(&progress->body);
+  ZT_REQUIRE(sp != nullptr);
+  ZT_CHECK_EQ(sp->step, 1u);
+  ZT_CHECK_EQ(sp->total_steps, 8u);
+  ZT_CHECK(sp->step_time_s.has_value() && *sp->step_time_s == 0.25);
+  ZT_CHECK(sp->eta_seconds.has_value() && *sp->eta_seconds == 1.75);
+  ZT_CHECK(sp->tflops_sustained.has_value() && *sp->tflops_sustained == 91.9);
+  ZT_CHECK(sp->vram_dedicated_mb.has_value() && *sp->vram_dedicated_mb == 4096.0);
+  ZT_CHECK(sp->vram_shared_mb.has_value());  // the 0.0 that proves zero spill is on the wire
+  ZT_CHECK(sp->vram_shared_mb.value_or(1.0) == 0.0);
+
+  const Result<Reject> reject = decode_reject(golden(entries, "reject_sequence_replayed").payload);
+  ZT_REQUIRE_OK(reject);
+  ZT_CHECK_EQ(reject->code, static_cast<std::uint32_t>(RejectCode::SequenceReplayed));
+  ZT_CHECK_EQ(reject->detail, std::string("sequence 1 replays 1"));
+  ZT_CHECK_EQ(reject->offending_sequence, std::uint64_t{1});
+}
+
+ZT_TEST(ipc_golden, messages_built_from_fields_encode_to_the_gateways_bytes) {
+  const std::vector<GoldenEntry> entries = load_golden();
+
+  Hello hello;
+  hello.implementation = "zethus-gateway";
+  hello.major = 1;
+  hello.capabilities = {{"protocol", "1.0"}};
+  ZT_CHECK(encode_hello(hello) == golden(entries, "hello_gateway").payload);
+
+  HelloOk ok;
+  ok.major = 1;
+  ok.capability_epoch = 1;
+  ok.capabilities = {{"implementation", "zethus-core"}, {"protocol", "1.0"}, {"model.ltx25_distilled", "e2e_verified"}};
+  ZT_CHECK(encode_hello_ok(ok) == golden(entries, "hello_ok_core").payload);
+
+  Command ping;
+  ping.body = PingCmd{7};
+  ZT_CHECK(encode_command(ping) == golden(entries, "command_ping").payload);
+
+  Event pong;
+  pong.name = "pong";
+  pong.mode = "native";
+  pong.body = GenericEvent{R"({"nonce":7})"};
+  ZT_CHECK(encode_event(pong) == golden(entries, "event_pong").payload);
+
+  Event step;
+  step.name = "step_progress";
+  step.job_id = "zethus_job_example";
+  step.ts_unix_ns = 1735689600000000000ull;
+  step.mode = "native";
+  StepProgress progress;
+  progress.step = 1;
+  progress.total_steps = 8;
+  progress.step_time_s = 0.25;
+  progress.eta_seconds = 1.75;
+  progress.tflops_sustained = 91.9;
+  progress.vram_dedicated_mb = 4096.0;
+  progress.vram_shared_mb = 0.0;
+  step.body = progress;
+  ZT_CHECK(encode_event(step) == golden(entries, "event_step_progress").payload);
+
+  Reject reject;
+  reject.code = 3;
+  reject.detail = "sequence 1 replays 1";
+  reject.offending_sequence = 1;
+  ZT_CHECK(encode_reject(reject) == golden(entries, "reject_sequence_replayed").payload);
+}
+
+// ============================================================================================ hostility
+
+ZT_TEST(ipc_wire, every_decoder_survives_truncation_and_mutation_of_real_messages) {
+  const std::vector<GoldenEntry> entries = load_golden();
+  Xorshift rng{0x9E3779B97F4A7C15ull};
+  std::size_t rounds = 0;
+  bool all_survived = true;
+
+  for (const GoldenEntry& e : entries) {
+    for (const Bytes* base : {&e.envelope, &e.payload}) {
+      // Every prefix of the message.
+      for (std::size_t len = 0; len <= base->size(); ++len) {
+        const Bytes cut(base->begin(), base->begin() + static_cast<std::ptrdiff_t>(len));
+        all_survived = all_survived && every_decoder_survives(cut);
+        ++rounds;
+      }
+      // Random mutations: a flipped bit, a replaced byte, an inserted byte, a dropped byte.
+      for (int i = 0; i < 1500; ++i) {
+        Bytes m = *base;
+        const std::uint64_t r = rng.next();
+        const std::size_t at = static_cast<std::size_t>((r >> 8) % m.size());
+        switch (r % 4) {
+          case 0: m[at] = static_cast<std::uint8_t>(m[at] ^ (1u << ((r >> 40) % 8))); break;
+          case 1: m[at] = static_cast<std::uint8_t>(r >> 32); break;
+          case 2: m.insert(m.begin() + static_cast<std::ptrdiff_t>(at), static_cast<std::uint8_t>(r >> 24)); break;
+          default: m.erase(m.begin() + static_cast<std::ptrdiff_t>(at)); break;
+        }
+        all_survived = all_survived && every_decoder_survives(m);
+        ++rounds;
+      }
+    }
+  }
+  ZT_CHECK(all_survived);
+  ZT_CHECK(rounds > 10000);
+}
+
+ZT_TEST(ipc_wire, every_decoder_survives_pure_noise) {
+  Xorshift rng{0xD1B54A32D192ED03ull};
+  bool all_survived = true;
+  for (int i = 0; i < 4000; ++i) {
+    Bytes noise(static_cast<std::size_t>(rng.next() % 96));
+    for (std::uint8_t& b : noise) b = static_cast<std::uint8_t>(rng.next() >> 24);
+    all_survived = all_survived && every_decoder_survives(noise);
+  }
+  ZT_CHECK(all_survived);
+}
