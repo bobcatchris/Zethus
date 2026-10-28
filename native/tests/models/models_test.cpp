@@ -1,0 +1,690 @@
+// Tests for native/models: the key rules, the binding, the digests and the manifest.
+//
+// The key rules are checked three ways: hand-written expectations that state the reference behaviour
+// in plain terms, a replay of 300+ cases the Python oracle produced by running the REFERENCE functions
+// (native/tests/oracle/ltx_oracle.py golden), and a check that the file set matches the engine's own
+// family table. Tests that need the real checkpoints live in models_real_test.cpp.
+#include <algorithm>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "../formats/fixtures.hpp"
+#include "zethus/formats/json.hpp"
+#include "zethus/formats/safetensors.hpp"
+#include "zethus/models/binding.hpp"
+#include "zethus/models/digest.hpp"
+#include "zethus/models/key_rules.hpp"
+#include "zethus/models/ltx25.hpp"
+#include "zethus/models/manifest.hpp"
+#include "zethus/runtime/paths.hpp"
+#include "zethus/runtime/sha256.hpp"
+#include "zt_test.hpp"
+
+using namespace zethus;
+using namespace zethus::models;
+using fixtures::make_tensor;
+
+namespace {
+
+using Pair = std::pair<std::string, std::string>;  // (target, source)
+
+struct Mapped {
+  std::vector<Pair> pairs;  // sorted
+  std::uint32_t skipped = 0;
+  bool passthrough = false;
+};
+
+Mapped run(const KeyRule& rule, const std::vector<std::string>& names) {
+  std::vector<std::string_view> views(names.begin(), names.end());
+  const MappedNames m = map_names(rule, views);
+  Mapped out;
+  for (const NameMapping& nm : m.mappings) out.pairs.emplace_back(nm.target, names[nm.source]);
+  std::sort(out.pairs.begin(), out.pairs.end());
+  out.skipped = m.skipped;
+  out.passthrough = m.passthrough;
+  return out;
+}
+
+const KeyRule& rule(ltx25::Component c) { return ltx25::rule_for(c); }
+
+// "target<-source" lines, so a failure shows the whole difference.
+std::string text_of(const std::vector<Pair>& pairs) {
+  std::string out;
+  for (const Pair& p : pairs) out += p.first + " <- " + p.second + "\n";
+  return out;
+}
+
+std::string read_text(const std::filesystem::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+std::filesystem::path repo_file(const char* relative) { return std::filesystem::path(ZETHUS_REPO_ROOT_DIR) / relative; }
+
+SafetensorsFile write_and_open(const char* name, const std::vector<fixtures::Tensor>& tensors,
+                               const fixtures::Metadata& meta = {}) {
+  const std::filesystem::path path = zt::scratch_dir() / name;
+  zt::write_file(path, fixtures::build_file(tensors, meta));
+  Result<SafetensorsFile> opened = SafetensorsFile::open(path);
+  ZT_REQUIRE_OK(opened);
+  return std::move(opened).value();
+}
+
+SafetensorsIndex index_of(const std::vector<fixtures::Tensor>& tensors) {
+  const std::vector<std::uint8_t> file = fixtures::build_file(tensors);
+  Result<SafetensorsIndex> ix = parse_safetensors_header(fixtures::as_bytes(file), file.size());
+  ZT_REQUIRE_OK(ix);
+  return std::move(ix).value();
+}
+
+}  // namespace
+
+// ------------------------------------------------------------------------------------ key rules
+
+ZT_TEST(key_rules, strip_model_prefix_removes_every_wrapper_in_front) {
+  ZT_CHECK_EQ(strip_model_prefix("model.diffusion_model.x"), "diffusion_model.x");
+  ZT_CHECK_EQ(strip_model_prefix("model.model.velocity_model.a"), "a");
+  ZT_CHECK_EQ(strip_model_prefix("velocity_model.model.x"), "x");
+  ZT_CHECK_EQ(strip_model_prefix("model."), "");
+  ZT_CHECK_EQ(strip_model_prefix(""), "");
+  // only whole "model." / "velocity_model." prefixes count
+  ZT_CHECK_EQ(strip_model_prefix("modelx.y"), "modelx.y");
+  ZT_CHECK_EQ(strip_model_prefix("models.a"), "models.a");
+  ZT_CHECK_EQ(strip_model_prefix("Model.x"), "Model.x");
+  ZT_CHECK_EQ(strip_model_prefix("velocity_model"), "velocity_model");
+  ZT_CHECK_EQ(strip_model_prefix("a.model.b"), "a.model.b");
+  ZT_CHECK_EQ(strip_vocoder_prefix("vocoder.vocoder.x"), "vocoder.x");  // a single removal
+  ZT_CHECK_EQ(strip_vocoder_prefix("x.vocoder."), "x.vocoder.");
+}
+
+ZT_TEST(key_rules, matchers_accept_any_and_an_empty_set_accepts_nothing) {
+  SdOps none("none");
+  ZT_CHECK(!none.apply_to_key("a").has_value());
+  ZT_CHECK(!none.apply_to_key("").has_value());
+
+  SdOps two("two");
+  two.with_matching("a.", ".z").with_matching("b.");
+  ZT_CHECK_EQ(two.apply_to_key("a.q.z").value_or("-"), "a.q.z");
+  ZT_CHECK(!two.apply_to_key("a.q").has_value());       // prefix alone is not enough for the first matcher
+  ZT_CHECK_EQ(two.apply_to_key("b.q").value_or("-"), "b.q");  // the second matcher accepts it
+  ZT_CHECK(!two.apply_to_key("c.q").has_value());
+
+  SdOps overlap("overlap");  // prefix and suffix are tested independently, so they may overlap
+  overlap.with_matching("ab", "ba");
+  ZT_CHECK(overlap.apply_to_key("aba").has_value());
+  ZT_CHECK(!overlap.apply_to_key("ab").has_value());
+
+  SdOps all("all");
+  all.with_matching();
+  ZT_CHECK_EQ(all.apply_to_key("anything").value_or("-"), "anything");
+  ZT_CHECK_EQ(all.apply_to_key("").value_or("-"), "");
+}
+
+ZT_TEST(key_rules, replacements_run_in_order_and_replace_every_occurrence) {
+  SdOps ops("r");
+  ops.with_matching().with_replacement("a", "b").with_replacement("b", "c");
+  ZT_CHECK_EQ(ops.apply_to_key("aab").value_or("<none>"), "ccc");  // the second replacement sees the first one's output
+
+  SdOps pairs("pairs");
+  pairs.with_matching().with_replacement("aa", "b");
+  ZT_CHECK_EQ(pairs.apply_to_key("aaa").value_or("<none>"), "ba");  // left to right, non-overlapping
+  ZT_CHECK_EQ(pairs.apply_to_key("aaaa").value_or("<none>"), "bb");
+
+  SdOps grow("grow");
+  grow.with_matching().with_replacement("a", "aa");
+  ZT_CHECK_EQ(grow.apply_to_key("aba").value_or("<none>"), "aabaa");  // inserted text is not scanned again
+
+  SdOps inner("inner");  // not only a prefix: every occurrence anywhere in the key
+  inner.with_matching("x.").with_replacement("m.", "");
+  ZT_CHECK_EQ(inner.apply_to_key("x.m.a.m.b").value_or("<none>"), "x.a.b");
+
+  SdOps empty("empty");  // an empty search text changes nothing
+  empty.with_matching().with_replacement("", "zzz");
+  ZT_CHECK_EQ(empty.apply_to_key("abc").value_or("<none>"), "abc");
+}
+
+ZT_TEST(key_rules, the_first_matching_rewrite_is_applied) {
+  SdOps ops("rw");
+  ops.with_matching("vocoder.")
+      .with_rewrite(&strip_vocoder_prefix, "strip", "vocoder.", ".w")
+      .with_rewrite(&strip_model_prefix, "model", "vocoder.");
+  ZT_CHECK_EQ(ops.apply_rewrites("vocoder.q.w"), "q.w");
+  ZT_CHECK_EQ(ops.apply_rewrites("vocoder.q"), "vocoder.q");  // second op strips only model prefixes
+  ZT_CHECK_EQ(ops.apply_rewrites("zzz"), "zzz");               // no op matches: unchanged
+}
+
+ZT_TEST(key_rules, transformer_rule) {
+  const KeyRule& r = rule(ltx25::Component::Transformer);
+  ZT_CHECK_EQ(r.name(), "LTXV_MODEL_COMFY_PREFIX_MAP");
+  const Mapped m = run(r, {"model.diffusion_model.transformer_blocks.0.attn1.to_q.weight",
+                           "diffusion_model.scale_shift_table",
+                           "model.model.diffusion_model.y",
+                           "velocity_model.diffusion_model.z",
+                           "audio_scale_shift_table",  // no wrapper prefix: not claimed
+                           "vocoder.w"});
+  ZT_CHECK(!m.passthrough);
+  ZT_CHECK_EQ(m.skipped, 2u);
+  ZT_CHECK_EQ(text_of(m.pairs),
+              "scale_shift_table <- diffusion_model.scale_shift_table\n"
+              "transformer_blocks.0.attn1.to_q.weight <- model.diffusion_model.transformer_blocks.0.attn1.to_q.weight\n"
+              "y <- model.model.diffusion_model.y\n"
+              "z <- velocity_model.diffusion_model.z\n");
+}
+
+ZT_TEST(key_rules, a_file_the_rule_does_not_describe_passes_through_and_says_so) {
+  const KeyRule& r = rule(ltx25::Component::Transformer);
+  const Mapped m = run(r, {"transformer_blocks.0.w", "model.final.b", "velocity_model.model.x"});
+  ZT_CHECK(m.passthrough);
+  ZT_CHECK_EQ(m.skipped, 0u);
+  ZT_CHECK_EQ(text_of(m.pairs),
+              "final.b <- model.final.b\n"
+              "transformer_blocks.0.w <- transformer_blocks.0.w\n"
+              "x <- velocity_model.model.x\n");
+
+  // as soon as one tensor is claimed the fallback is off and the rest are skipped
+  const Mapped one = run(r, {"transformer_blocks.0.w", "diffusion_model.a"});
+  ZT_CHECK(!one.passthrough);
+  ZT_CHECK_EQ(one.skipped, 1u);
+  ZT_CHECK_EQ(text_of(one.pairs), "a <- diffusion_model.a\n");
+
+  // a rule with no matcher claims nothing, so it always passes through
+  const KeyRule bare = KeyRule::sd_ops(SdOps("bare"));
+  const Mapped b = run(bare, {"model.q", "r"});
+  ZT_CHECK(b.passthrough);
+  ZT_CHECK_EQ(text_of(b.pairs), "q <- model.q\nr <- r\n");
+
+  const Mapped empty = run(r, {});
+  ZT_CHECK(empty.passthrough);  // no tensor matched, trivially
+  ZT_CHECK(empty.pairs.empty());
+}
+
+ZT_TEST(key_rules, vocoder_rule_strips_the_prefix_once) {
+  const Mapped m = run(rule(ltx25::Component::Vocoder), {"vocoder.vocoder.conv_pre.weight", "vocoder.bwe_generator.act_post.act.alpha",
+                                                          "vocoder.mel_stft.stft_fn.forward_basis", "other.w"});
+  ZT_CHECK(!m.passthrough);
+  ZT_CHECK_EQ(m.skipped, 1u);
+  ZT_CHECK_EQ(text_of(m.pairs),
+              "bwe_generator.act_post.act.alpha <- vocoder.bwe_generator.act_post.act.alpha\n"
+              "mel_stft.stft_fn.forward_basis <- vocoder.mel_stft.stft_fn.forward_basis\n"
+              "vocoder.conv_pre.weight <- vocoder.vocoder.conv_pre.weight\n");
+}
+
+ZT_TEST(key_rules, vae_rules_split_one_file_into_encoder_and_decoder) {
+  const KeyRule& video = rule(ltx25::Component::VideoVae);
+  const Mapped m = run(video, {"decoder.conv_in.conv.bias", "encoder.down_blocks.0.w", "vae.encoder.x",
+                               "per_channel_statistics.mean-of-means", "model.vae.decoder.k", "unrelated.w",
+                               "audio_vae.decoder.no"});
+  ZT_CHECK(!m.passthrough);
+  ZT_CHECK_EQ(m.skipped, 2u);
+  ZT_CHECK_EQ(text_of(m.pairs),
+              "decoder.conv_in.conv.bias <- decoder.conv_in.conv.bias\n"
+              "decoder.k <- model.vae.decoder.k\n"
+              "decoder.per_channel_statistics.mean-of-means <- per_channel_statistics.mean-of-means\n"
+              "encoder.down_blocks.0.w <- encoder.down_blocks.0.w\n"
+              "encoder.per_channel_statistics.mean-of-means <- per_channel_statistics.mean-of-means\n"
+              "encoder.x <- vae.encoder.x\n");
+
+  const Mapped a = run(rule(ltx25::Component::AudioVae),
+                       {"audio_vae.decoder.conv_in.conv.bias", "audio_vae.per_channel_statistics.std-of-means", "vae.encoder.x"});
+  ZT_CHECK_EQ(a.skipped, 1u);
+  ZT_CHECK_EQ(text_of(a.pairs),
+              "decoder.conv_in.conv.bias <- audio_vae.decoder.conv_in.conv.bias\n"
+              "decoder.per_channel_statistics.std-of-means <- audio_vae.per_channel_statistics.std-of-means\n"
+              "encoder.per_channel_statistics.std-of-means <- audio_vae.per_channel_statistics.std-of-means\n");
+}
+
+ZT_TEST(key_rules, text_projection_and_connector_rules) {
+  const Mapped tp = run(rule(ltx25::Component::TextProjection), {"text_embedding_projection.audio_aggregate_embed.bias",
+                                                                 "feature_extractor.w", "other.q"});
+  ZT_CHECK_EQ(tp.skipped, 1u);
+  ZT_CHECK_EQ(text_of(tp.pairs),
+              "audio_aggregate_embed.bias <- text_embedding_projection.audio_aggregate_embed.bias\n"
+              "w <- feature_extractor.w\n");
+
+  const std::string video_key =
+      "model.diffusion_model.video_embeddings_connector.transformer_1d_blocks.0.attn1.to_k.weight_scale";
+  const Mapped v = run(rule(ltx25::Component::VideoConnector),
+                       {video_key, "video_connector.q", "audio_connector.x", "video_embeddings_connector.r"});
+  ZT_CHECK(!v.passthrough);
+  ZT_CHECK_EQ(v.skipped, 1u);
+  ZT_CHECK_EQ(text_of(v.pairs),
+              "q <- video_connector.q\n"
+              "r <- video_embeddings_connector.r\n"
+              "transformer_1d_blocks.0.attn1.to_k.weight_scale <- " + video_key + "\n");
+
+  const Mapped t = run(rule(ltx25::Component::TextConnector),
+                       {"video_connector.q", "audio_connector.r", "diffusion_model.video_embeddings_connector.s"});
+  ZT_CHECK_EQ(text_of(t.pairs),
+              "audio_embeddings_connector.r <- audio_connector.r\n"
+              "video_embeddings_connector.q <- video_connector.q\n"
+              "video_embeddings_connector.s <- diffusion_model.video_embeddings_connector.s\n");
+}
+
+ZT_TEST(key_rules, upscaler_names_are_taken_as_they_are) {
+  for (ltx25::Component c : {ltx25::Component::SpatialUpscaler, ltx25::Component::TemporalUpscaler}) {
+    const Mapped m = run(rule(c), {"res_blocks.0.conv1.weight", "model.keeps.prefix", "final_conv.bias"});
+    ZT_CHECK(!m.passthrough);
+    ZT_CHECK_EQ(m.skipped, 0u);
+    ZT_CHECK_EQ(text_of(m.pairs),
+                "final_conv.bias <- final_conv.bias\n"
+                "model.keeps.prefix <- model.keeps.prefix\n"
+                "res_blocks.0.conv1.weight <- res_blocks.0.conv1.weight\n");
+  }
+}
+
+ZT_TEST(key_rules, the_component_table_is_complete_and_consistent) {
+  const auto comps = ltx25::components();
+  ZT_CHECK_EQ(comps.size(), 10u);
+  std::set<std::string_view> ids;
+  for (const ltx25::ComponentSpec& c : comps) {
+    ZT_CHECK(ids.insert(c.id).second);
+    ZT_CHECK_EQ(ltx25::find_component(c.id), &c);
+    ZT_CHECK_EQ(&ltx25::spec_of(c.component), &c);
+    ZT_CHECK(!ltx25::rule_for(c.component).name().empty());
+  }
+  ZT_CHECK(ltx25::find_component("nonsense") == nullptr);
+  ZT_CHECK(ltx25::find_component("") == nullptr);
+
+  // every shipped component has exactly one file, and no file names an unknown or unshipped component
+  std::set<std::string_view> with_file;
+  for (const ltx25::FileSpec& f : ltx25::distilled_files()) {
+    const ltx25::ComponentSpec* c = ltx25::find_component(f.id);
+    ZT_REQUIRE(c != nullptr);
+    ZT_CHECK(c->shipped);
+    ZT_CHECK(with_file.insert(f.id).second);
+    ZT_CHECK(ends_with(f.path, ".safetensors"));
+    ZT_CHECK(f.path.find("..") == std::string_view::npos);
+  }
+  for (const ltx25::ComponentSpec& c : comps) ZT_CHECK_EQ(with_file.count(c.id) == 1, c.shipped);
+}
+
+ZT_TEST(key_rules, the_native_rules_replay_the_reference_oracle) {
+  const std::string text = read_text(repo_file("native/tests/data/key_rules_golden.json"));
+  ZT_REQUIRE(!text.empty());
+  Result<json::Value> doc = json::parse(text);
+  ZT_REQUIRE_OK(doc);
+  const json::Value* schema = doc->find("schema");
+  ZT_REQUIRE(schema != nullptr && schema->is_string());
+  ZT_CHECK_EQ(schema->as_string(), "zethus.native.key_rules_golden/1");
+  const json::Value* cases = doc->find("cases");
+  ZT_REQUIRE(cases != nullptr && cases->is_array());
+  ZT_CHECK(cases->as_array().size() >= 300);
+
+  std::map<std::string, int> per_rule;
+  int passthrough_cases = 0;
+  for (const json::Value& c : cases->as_array()) {
+    const std::string id = c.find("rule")->as_string();
+    const ltx25::ComponentSpec* spec = ltx25::find_component(id);
+    ZT_REQUIRE(spec != nullptr);
+    std::vector<std::string> names;
+    for (const json::Value& n : c.find("names")->as_array()) names.push_back(n.as_string());
+    std::vector<std::pair<std::uint64_t, std::string>> want;
+    for (const json::Value& p : c.find("pairs")->as_array()) {
+      want.emplace_back(p.as_array()[0].as_number().u64, p.as_array()[1].as_string());
+    }
+    std::sort(want.begin(), want.end());
+
+    std::vector<std::string_view> views(names.begin(), names.end());
+    const MappedNames got_all = map_names(ltx25::rule_for(spec->component), views);
+    std::vector<std::pair<std::uint64_t, std::string>> got;
+    for (const NameMapping& nm : got_all.mappings) got.emplace_back(nm.source, nm.target);
+    std::sort(got.begin(), got.end());
+
+    if (got != want || got_all.skipped != c.find("skipped")->as_number().u64 ||
+        got_all.passthrough != c.find("passthrough")->as_bool()) {
+      std::string names_text;
+      for (const std::string& n : names) names_text += "    " + n + "\n";
+      ZT_CHECK_EQ(got.size(), want.size());
+      ZT_CHECK_EQ(got_all.passthrough, c.find("passthrough")->as_bool());
+      ZT_CHECK_EQ(got_all.skipped, c.find("skipped")->as_number().u64);
+      for (std::size_t i = 0; i < std::min(got.size(), want.size()); ++i) {
+        ZT_CHECK_EQ(got[i].second, want[i].second);
+      }
+      zt::record_failure(__FILE__, __LINE__, "rule " + id + " differs from the reference on the names:\n" + names_text);
+    }
+    ++per_rule[id];
+    passthrough_cases += c.find("passthrough")->as_bool() ? 1 : 0;
+  }
+  ZT_CHECK_EQ(per_rule.size(), 10u);
+  for (const auto& [id, n] : per_rule) ZT_CHECK(n >= 25);
+  ZT_CHECK(passthrough_cases >= 50);  // the fallback path is covered too
+}
+
+ZT_TEST(key_rules, the_file_set_is_the_one_the_engine_lists) {
+  const std::filesystem::path bridge = repo_file("backend/app/engine/engine_bridge.py");
+  const std::string text = read_text(bridge);
+  ZT_REQUIRE(!text.empty());
+  for (const ltx25::FileSpec& f : ltx25::distilled_files()) {
+    const std::string name = std::string(f.path.substr(f.path.rfind('/') + 1));
+    const std::string expected = "\"" + std::string(f.id) + "\": \"" + name + "\"";
+    if (text.find(expected) == std::string::npos) {
+      zt::record_failure(__FILE__, __LINE__, "engine_bridge.py no longer lists " + expected + " (family table drift)");
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------- binding
+
+ZT_TEST(binding, targets_are_sorted_and_independent_of_file_order) {
+  const std::vector<fixtures::Tensor> forward = {
+      make_tensor("model.diffusion_model.b", DType::F32, {2}, 1),
+      make_tensor("model.diffusion_model.a", DType::BF16, {3}, 2),
+      make_tensor("zz.not.claimed", DType::U8, {1}, 3),
+  };
+  std::vector<fixtures::Tensor> reversed(forward.rbegin(), forward.rend());
+
+  const SafetensorsIndex fi = index_of(forward);
+  const SafetensorsIndex ri = index_of(reversed);
+  const Result<BindingSet> fb = bind_tensors(rule(ltx25::Component::Transformer), fi);
+  const Result<BindingSet> rb = bind_tensors(rule(ltx25::Component::Transformer), ri);
+  ZT_REQUIRE_OK(fb);
+  ZT_REQUIRE_OK(rb);
+  ZT_CHECK_EQ(fb->bindings.size(), 2u);
+  ZT_CHECK_EQ(fb->skipped, 1u);
+  ZT_CHECK(!fb->passthrough);
+  ZT_CHECK_EQ(fb->rule, "LTXV_MODEL_COMFY_PREFIX_MAP");
+  ZT_CHECK_EQ(fb->bindings[0].target, "a");
+  ZT_CHECK_EQ(fi.tensors[fb->bindings[0].tensor].name, "model.diffusion_model.a");
+  ZT_CHECK_EQ(fb->bindings[1].target, "b");
+
+  // the same bindings, and so the same digest, whichever order the file lists its tensors in
+  ZT_CHECK_EQ(binding_table_digest(*fb, fi), binding_table_digest(*rb, ri));
+  ZT_CHECK_EQ(tensor_table_digest(fi), tensor_table_digest(ri));
+}
+
+ZT_TEST(binding, two_tensors_for_one_target_is_an_error) {
+  const SafetensorsIndex ix = index_of({make_tensor("diffusion_model.a", DType::F32, {1}, 1),
+                                         make_tensor("model.diffusion_model.a", DType::F32, {1}, 2),
+                                         make_tensor("diffusion_model.b", DType::F32, {1}, 3)});
+  const Result<BindingSet> b = bind_tensors(rule(ltx25::Component::Transformer), ix);
+  ZT_CHECK_ERR_MSG(b, Errc::Corrupt, "binds both 'diffusion_model.a' and 'model.diffusion_model.a' to 'a'");
+
+  // the VAE statistics are one tensor with two targets, which is not a collision
+  const SafetensorsIndex vae = index_of({make_tensor("per_channel_statistics.mean-of-means", DType::F32, {4}, 1),
+                                          make_tensor("decoder.w", DType::F32, {2}, 2)});
+  const Result<BindingSet> vb = bind_tensors(rule(ltx25::Component::VideoVae), vae);
+  ZT_REQUIRE_OK(vb);
+  ZT_REQUIRE(vb->bindings.size() == 3);
+  // sorted by target: decoder statistics, decoder.w, encoder statistics
+  ZT_CHECK_EQ(vb->bindings[0].tensor, vb->bindings[2].tensor);
+  ZT_CHECK(vb->bindings[0].tensor != vb->bindings[1].tensor);
+  ZT_CHECK_EQ(vb->bindings[1].target, "decoder.w");
+}
+
+ZT_TEST(binding, an_empty_file_binds_nothing) {
+  const SafetensorsIndex ix = index_of({});
+  const Result<BindingSet> b = bind_tensors(rule(ltx25::Component::Vocoder), ix);
+  ZT_REQUIRE_OK(b);
+  ZT_CHECK(b->bindings.empty());
+  ZT_CHECK(b->passthrough);
+}
+
+// ---------------------------------------------------------------------------------------- digests
+
+ZT_TEST(digest, tensor_and_binding_tables_match_the_independent_python_digest) {
+  // Expected values come from native/tests/oracle/ltx_oracle.py (struct + hashlib, no C++ involved).
+  const SafetensorsIndex ix = index_of({make_tensor("b.weight", DType::BF16, {2, 3}, 5),
+                                         make_tensor("a.bias", DType::F32, {4}, 7),
+                                         make_tensor("c", DType::U8, {3}, 9)});
+  ZT_CHECK_EQ(tensor_table_digest(ix), "37977f355e0e7b5f474d2663c011964aa6a0a57dfc9e30a559e8de931b02279a");
+
+  BindingSet set;
+  set.bindings.push_back({"x.a", ix.by_name.at("a.bias")});
+  set.bindings.push_back({"x.b", ix.by_name.at("b.weight")});
+  ZT_CHECK_EQ(binding_table_digest(set, ix), "b2c0e434779e8702bc8497c738bb78f328350d34e2d86c4594e817725588398d");
+
+  ZT_CHECK_EQ(tensor_table_digest(index_of({})), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+}
+
+ZT_TEST(digest, the_table_digest_changes_with_every_field_it_covers) {
+  const std::string base = tensor_table_digest(index_of({make_tensor("w", DType::F32, {2, 3}, 1)}));
+  ZT_CHECK(base != tensor_table_digest(index_of({make_tensor("v", DType::F32, {2, 3}, 1)})));       // name
+  ZT_CHECK(base != tensor_table_digest(index_of({make_tensor("w", DType::I32, {2, 3}, 1)})));       // dtype
+  ZT_CHECK(base != tensor_table_digest(index_of({make_tensor("w", DType::F32, {3, 2}, 1)})));       // shape order
+  ZT_CHECK(base != tensor_table_digest(index_of({make_tensor("w", DType::F32, {6}, 1)})));          // rank
+  ZT_CHECK(base != tensor_table_digest(index_of({make_tensor("w", DType::F32, {2, 3}, 1),
+                                                  make_tensor("x", DType::U8, {0}, 1)})));          // another tensor
+  ZT_CHECK_EQ(base, tensor_table_digest(index_of({make_tensor("w", DType::F32, {2, 3}, 99)})));      // data is not covered
+}
+
+ZT_TEST(digest, whole_file_digest_streams_and_reports_progress) {
+  const std::filesystem::path path = zt::scratch_dir() / "digest.bin";
+  std::vector<std::uint8_t> content = fixtures::pattern(20u * 1024 * 1024 + 123, 4);  // spans three 8 MiB blocks
+  zt::write_file(path, content);
+
+  std::uint64_t last_done = 0;
+  int calls = 0;
+  const Result<std::string> d = file_digest(path, [&](std::uint64_t done, std::uint64_t total) {
+    ZT_CHECK(done > last_done);
+    ZT_CHECK_EQ(total, content.size());
+    last_done = done;
+    ++calls;
+  });
+  ZT_REQUIRE_OK(d);
+  ZT_CHECK_EQ(*d, sha256_hex(std::span<const std::uint8_t>(content)));
+  ZT_CHECK_EQ(last_done, content.size());
+  ZT_CHECK_EQ(calls, 3);
+
+  zt::write_file(path, {});
+  const Result<std::string> empty = file_digest(path);
+  ZT_REQUIRE_OK(empty);
+  ZT_CHECK_EQ(*empty, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+
+  ZT_CHECK_ERR(file_digest(zt::scratch_dir() / "no_such_file.bin"), Errc::NotFound);
+}
+
+// --------------------------------------------------------------------------------------- manifest
+
+namespace {
+
+Manifest sample_manifest() {
+  Manifest m;
+  m.family = "family";
+  m.note = "a note with \"quotes\" and a newline\n";
+  ManifestComponent c;
+  c.id = "transformer";
+  c.path = "ltx_video/ltx_2_5/t.safetensors";
+  c.rule = "LTXV_MODEL_COMFY_PREFIX_MAP";
+  c.file_size = 18446744073709551615ull;
+  c.tensor_count = 6779;
+  c.tensor_table_sha256 = std::string(64, 'a');
+  c.binding_count = 6779;
+  c.binding_table_sha256 = std::string(64, '0');
+  c.skipped = 3;
+  c.passthrough = false;
+  c.config_sha256 = std::string(64, 'f');
+  m.components.push_back(c);
+  c.id = "vocoder";
+  c.path = "v.safetensors";
+  c.file_sha256 = std::string(64, '1');
+  c.config_sha256.clear();
+  c.passthrough = true;
+  m.components.push_back(c);
+  return m;
+}
+
+// Replaces the first occurrence of `what` in the sample manifest's JSON.
+std::string mutated(const std::string& what, const std::string& with) {
+  std::string text = manifest_to_json(sample_manifest());
+  const std::size_t at = text.find(what);
+  ZT_REQUIRE(at != std::string::npos);
+  text.replace(at, what.size(), with);
+  return text;
+}
+
+}  // namespace
+
+ZT_TEST(manifest, json_round_trips_exactly) {
+  const Manifest m = sample_manifest();
+  const std::string text = manifest_to_json(m);
+  const Result<Manifest> back = parse_manifest(text);
+  ZT_REQUIRE_OK(back);
+  ZT_CHECK_EQ(back->schema, kManifestSchema);
+  ZT_CHECK_EQ(back->family, "family");
+  ZT_CHECK_EQ(back->note, m.note);
+  ZT_REQUIRE(back->components.size() == 2);
+  ZT_CHECK_EQ(back->components[0].file_size, 18446744073709551615ull);  // exact, not a double
+  ZT_CHECK_EQ(back->components[1].file_sha256, std::string(64, '1'));
+  ZT_CHECK(back->components[1].passthrough);
+  ZT_CHECK_EQ(manifest_to_json(*back), text);
+  ZT_CHECK(back->find("vocoder") != nullptr);
+  ZT_CHECK(back->find("missing") == nullptr);
+  ZT_CHECK(diff_components(m.components[0], back->components[0]).empty());
+}
+
+ZT_TEST(manifest, a_malformed_manifest_is_rejected_with_a_reason) {
+  ZT_CHECK_ERR_MSG(parse_manifest("[]"), Errc::Corrupt, "not an object");
+  ZT_CHECK_ERR_MSG(parse_manifest("{"), Errc::Corrupt, "");
+  ZT_CHECK_ERR_MSG(parse_manifest(mutated(kManifestSchema, "zethus.native.manifest/2")), Errc::Corrupt, "schema is");
+  ZT_CHECK_ERR_MSG(parse_manifest(mutated("\"family\"", "\"famly\"")), Errc::Corrupt, "unknown field 'famly'");
+  ZT_CHECK_ERR_MSG(parse_manifest(mutated("\"skipped\": 3", "\"skipped\": -3")), Errc::Corrupt, "skipped");
+  ZT_CHECK_ERR_MSG(parse_manifest(mutated("\"skipped\": 3", "\"skipped\": 3.5")), Errc::Corrupt, "skipped");
+  ZT_CHECK_ERR_MSG(parse_manifest(mutated("\"skipped\": 3", "\"skipped\": 4294967296")), Errc::Corrupt, "out of range");
+  ZT_CHECK_ERR_MSG(parse_manifest(mutated("\"passthrough\": false", "\"passthrough\": 0")), Errc::Corrupt, "not a boolean");
+  ZT_CHECK_ERR_MSG(parse_manifest(mutated("\"rule\"", "\"rulez\"")), Errc::Corrupt, "unknown field 'rulez'");
+  ZT_CHECK_ERR_MSG(parse_manifest(mutated(std::string(64, 'a'), std::string(63, 'a'))), Errc::Corrupt, "64 lowercase hex");
+  ZT_CHECK_ERR_MSG(parse_manifest(mutated(std::string(64, 'a'), std::string(63, 'a') + "A")), Errc::Corrupt, "64 lowercase hex");
+  ZT_CHECK_ERR_MSG(parse_manifest(mutated(std::string(64, 'f'), std::string(63, 'f') + "g")), Errc::Corrupt, "config_sha256");
+  ZT_CHECK_ERR_MSG(parse_manifest(mutated("\"vocoder\"", "\"transformer\"")), Errc::Corrupt, "duplicate id");
+  ZT_CHECK_ERR_MSG(parse_manifest(mutated("\"vocoder\"", "\"\"")), Errc::Corrupt, "id is empty");
+
+  for (const char* bad_path : {"/abs/t.safetensors", "..\\\\t.safetensors", "a/../t.safetensors", "a//t.safetensors",
+                               "./t.safetensors", "C:/t.safetensors", "a/", ""}) {
+    ZT_CHECK_ERR_MSG(parse_manifest(mutated("\"v.safetensors\"", std::string("\"") + bad_path + "\"")), Errc::Corrupt,
+                     "path");
+  }
+}
+
+ZT_TEST(manifest, measuring_a_file_records_what_a_manifest_pins) {
+  const fixtures::Metadata meta = {{"config", "{\"k\":1}"}, {"license", "open"}};
+  const SafetensorsFile file =
+      write_and_open("measure.safetensors",
+                     {make_tensor("model.diffusion_model.b", DType::BF16, {2, 3}, 5),
+                      make_tensor("model.diffusion_model.a", DType::F32, {4}, 7), make_tensor("other.c", DType::U8, {3}, 9)},
+                     meta);
+
+  const Result<ManifestComponent> c = measure_component("transformer", "x/measure.safetensors", file.path(),
+                                                        rule(ltx25::Component::Transformer), true);
+  ZT_REQUIRE_OK(c);
+  ZT_CHECK_EQ(c->id, "transformer");
+  ZT_CHECK_EQ(c->path, "x/measure.safetensors");
+  ZT_CHECK_EQ(c->rule, "LTXV_MODEL_COMFY_PREFIX_MAP");
+  ZT_CHECK_EQ(c->file_size, file.index().file_size);
+  ZT_CHECK_EQ(c->tensor_count, 3u);
+  ZT_CHECK_EQ(c->binding_count, 2u);
+  ZT_CHECK_EQ(c->skipped, 1u);
+  ZT_CHECK(!c->passthrough);
+  ZT_CHECK_EQ(c->config_sha256, "a0da1fce57d0e4f9f0ae4e4cbe040d34dcc046255c6c8d18e97f55aaed0655f0");
+  ZT_CHECK_EQ(c->file_sha256.size(), 64u);
+  ZT_CHECK_EQ(c->tensor_table_sha256, tensor_table_digest(file.index()));
+
+  // measuring again agrees; a changed field is reported by name
+  const Result<ManifestComponent> again =
+      measure_component("transformer", "x/measure.safetensors", file.path(), rule(ltx25::Component::Transformer), true);
+  ZT_REQUIRE_OK(again);
+  ZT_CHECK(diff_components(*c, *again).empty());
+
+  ManifestComponent tampered = *c;
+  tampered.tensor_table_sha256 = std::string(64, '0');
+  tampered.skipped = 9;
+  tampered.config_sha256.clear();
+  const std::vector<std::string> diff = diff_components(tampered, *c);
+  ZT_REQUIRE(diff.size() == 3);
+  ZT_CHECK(diff[0].find("tensor_table_sha256") == 0);
+  ZT_CHECK(diff[1].find("skipped") == 0);
+  ZT_CHECK(diff[2].find("config_sha256") == 0);
+
+  // the whole-file digest is only compared when both sides recorded one
+  ManifestComponent no_file_digest = *c;
+  no_file_digest.file_sha256.clear();
+  ZT_CHECK(diff_components(no_file_digest, *c).empty());
+  ManifestComponent wrong_file_digest = *c;
+  wrong_file_digest.file_sha256 = std::string(64, '9');
+  ZT_CHECK_EQ(diff_components(wrong_file_digest, *c).size(), 1u);
+
+  // a file with no config records an empty config digest
+  const SafetensorsFile bare = write_and_open("bare.safetensors", {make_tensor("diffusion_model.w", DType::F32, {1}, 1)});
+  const Result<ManifestComponent> bc =
+      measure_component("transformer", "bare.safetensors", bare.path(), rule(ltx25::Component::Transformer), false);
+  ZT_REQUIRE_OK(bc);
+  ZT_CHECK(bc->config_sha256.empty());
+  ZT_CHECK(bc->file_sha256.empty());
+
+  // errors keep their code and name the file
+  const Result<ManifestComponent> missing = measure_component("x", "y", zt::scratch_dir() / "gone.safetensors",
+                                                              rule(ltx25::Component::Transformer), false);
+  ZT_CHECK_ERR_MSG(missing, Errc::NotFound, "gone.safetensors");
+  const SafetensorsFile clash = write_and_open("clash.safetensors", {make_tensor("diffusion_model.a", DType::F32, {1}, 1),
+                                                                      make_tensor("model.diffusion_model.a", DType::F32, {1}, 2)});
+  ZT_CHECK_ERR_MSG(measure_component("x", "y", clash.path(), rule(ltx25::Component::Transformer), false), Errc::Corrupt,
+                   "clash.safetensors");
+}
+
+ZT_TEST(manifest, files_are_located_by_path_then_by_name) {
+  const std::filesystem::path root = zt::scratch_dir() / "ckpts";
+  std::filesystem::remove_all(root);
+  std::filesystem::create_directories(root / "ltx_video" / "ltx_2_5");
+  std::filesystem::create_directories(root / "elsewhere" / "deeper");
+  zt::write_file(root / "ltx_video" / "ltx_2_5" / "a.safetensors", fixtures::pattern(8, 1));
+  zt::write_file(root / "elsewhere" / "deeper" / "b.safetensors", fixtures::pattern(8, 2));
+  zt::write_file(root / "elsewhere" / "z.safetensors", fixtures::pattern(8, 3));
+  zt::write_file(root / "z.safetensors", fixtures::pattern(8, 4));
+
+  ZT_CHECK_EQ(locate_checkpoint(root, "ltx_video/ltx_2_5/a.safetensors").value_or(std::filesystem::path{}), root / "ltx_video" / "ltx_2_5" / "a.safetensors");
+  // the engine finds files by name, wherever under the root they are
+  ZT_CHECK_EQ(locate_checkpoint(root, "ltx_video/other_dir/a.safetensors").value_or(std::filesystem::path{}), root / "ltx_video" / "ltx_2_5" / "a.safetensors");
+  ZT_CHECK_EQ(locate_checkpoint(root, "b.safetensors").value_or(std::filesystem::path{}), root / "elsewhere" / "deeper" / "b.safetensors");
+  // the exact path beats a same-named file elsewhere
+  ZT_CHECK_EQ(locate_checkpoint(root, "elsewhere/z.safetensors").value_or(std::filesystem::path{}), root / "elsewhere" / "z.safetensors");
+  ZT_CHECK(!locate_checkpoint(root, "nope.safetensors").has_value());
+  ZT_CHECK(!locate_checkpoint(root / "no_such_root", "a.safetensors").has_value());
+}
+
+ZT_TEST(manifest, verify_reports_each_component_separately) {
+  const std::filesystem::path root = zt::scratch_dir() / "verify_root";
+  std::filesystem::remove_all(root);
+  std::filesystem::create_directories(root);
+  const std::filesystem::path good = root / "good.safetensors";
+  zt::write_file(good, fixtures::build_file({make_tensor("diffusion_model.w", DType::F32, {4}, 1)}, {{"config", "{}"}}));
+  zt::write_file(root / "altered.safetensors", fixtures::build_file({make_tensor("diffusion_model.w", DType::F32, {5}, 1)}));
+  zt::write_file(root / "broken.safetensors", fixtures::pattern(40, 1));
+
+  const Result<ManifestComponent> measured = measure_component("transformer", "good.safetensors", good,
+                                                               rule(ltx25::Component::Transformer), false);
+  ZT_REQUIRE_OK(measured);
+
+  Manifest m;
+  m.family = "f";
+  ManifestComponent match = *measured;
+  ManifestComponent altered = *measured;  // same id and rule as the file it points at, but pins the 4-element tensor
+  altered.id = "vocoder";
+  altered.rule = "VOCODER_COMFY_KEYS_FILTER";
+  altered.path = "altered.safetensors";
+  ManifestComponent missing = *measured;
+  missing.id = "audio_vae";
+  missing.path = "missing.safetensors";
+  ManifestComponent broken = *measured;
+  broken.id = "video_vae";
+  broken.path = "broken.safetensors";
+  ManifestComponent unknown = *measured;
+  unknown.id = "no_such_component";
+  m.components = {match, altered, missing, broken, unknown};
+
+  const std::vector<ComponentVerdict> v = verify_manifest(m, root, false);
+  ZT_REQUIRE(v.size() == 5);
+  ZT_CHECK(v[0].verdict == Verdict::Match);
+  ZT_CHECK(v[0].problems.empty());
+  ZT_CHECK_EQ(v[0].file, good);
+  ZT_CHECK(v[1].verdict == Verdict::Mismatch);
+  ZT_CHECK(!v[1].problems.empty());
+  ZT_CHECK(v[2].verdict == Verdict::Missing);
+  ZT_CHECK(v[3].verdict == Verdict::Failed);
+  ZT_REQUIRE(!v[3].problems.empty());  // the file is not a safetensors file: the reader's error code leads the text
+  ZT_CHECK(v[4].verdict == Verdict::Failed);
+  ZT_CHECK(v[4].problems[0].find("no key rule") != std::string::npos);
+}

@@ -1,0 +1,69 @@
+/*
+ * Compile-time check of the plugin ABI header: it must be valid C11, and the version 1.0 layout is frozen.
+ * If one of these assertions fails after an edit to backend.h, the edit changed the ABI: bump
+ * ZETHUS_ABI_VERSION_MAJOR (or make the change append-only and bump the minor) and update the numbers
+ * here deliberately.
+ */
+#include <zethus/abi/backend.h>
+
+#define ZT_ABI_ASSERT(cond) _Static_assert(cond, #cond)
+
+ZT_ABI_ASSERT(sizeof(void*) == 8);
+ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 0u);
+
+ZT_ABI_ASSERT(sizeof(zethus_error) == 320);
+ZT_ABI_ASSERT(offsetof(zethus_error, status) == 4);
+ZT_ABI_ASSERT(offsetof(zethus_error, vendor_code) == 8);
+ZT_ABI_ASSERT(offsetof(zethus_error, vendor_api) == 16);
+ZT_ABI_ASSERT(offsetof(zethus_error, message) == 64);
+
+ZT_ABI_ASSERT(sizeof(zethus_buffer_ref) == 16);
+ZT_ABI_ASSERT(offsetof(zethus_buffer_ref, offset_bytes) == 8);
+
+ZT_ABI_ASSERT(sizeof(zethus_backend_description) == 280);
+ZT_ABI_ASSERT(offsetof(zethus_backend_description, name) == 8);
+ZT_ABI_ASSERT(offsetof(zethus_backend_description, vendor) == 40);
+ZT_ABI_ASSERT(offsetof(zethus_backend_description, version) == 72);
+ZT_ABI_ASSERT(offsetof(zethus_backend_description, build_libraries) == 120);
+
+ZT_ABI_ASSERT(sizeof(zethus_gemm_type_combo) == 16);
+ZT_ABI_ASSERT(sizeof(zethus_gemm_impl_info) == 368);
+ZT_ABI_ASSERT(offsetof(zethus_gemm_impl_info, name) == 8);
+ZT_ABI_ASSERT(offsetof(zethus_gemm_impl_info, library) == 56);
+ZT_ABI_ASSERT(offsetof(zethus_gemm_impl_info, combo_count) == 104);
+ZT_ABI_ASSERT(offsetof(zethus_gemm_impl_info, combos) == 112);
+
+ZT_ABI_ASSERT(sizeof(zethus_context_options) == 16);
+ZT_ABI_ASSERT(sizeof(zethus_context_info) == 344);
+ZT_ABI_ASSERT(offsetof(zethus_context_info, device_name) == 8);
+ZT_ABI_ASSERT(offsetof(zethus_context_info, architecture) == 136);
+ZT_ABI_ASSERT(offsetof(zethus_context_info, total_memory_bytes) == 168);
+ZT_ABI_ASSERT(offsetof(zethus_context_info, free_memory_bytes) == 176);
+ZT_ABI_ASSERT(offsetof(zethus_context_info, runtime_version) == 184);
+ZT_ABI_ASSERT(offsetof(zethus_context_info, library_versions) == 216);
+
+ZT_ABI_ASSERT(sizeof(zethus_gemm_desc) == 136);
+ZT_ABI_ASSERT(offsetof(zethus_gemm_desc, m) == 8);
+ZT_ABI_ASSERT(offsetof(zethus_gemm_desc, batch) == 32);
+ZT_ABI_ASSERT(offsetof(zethus_gemm_desc, trans_a) == 40);
+ZT_ABI_ASSERT(offsetof(zethus_gemm_desc, a_type) == 48);
+ZT_ABI_ASSERT(offsetof(zethus_gemm_desc, compute_type) == 60);
+ZT_ABI_ASSERT(offsetof(zethus_gemm_desc, lda) == 64);
+ZT_ABI_ASSERT(offsetof(zethus_gemm_desc, stride_a) == 88);
+ZT_ABI_ASSERT(offsetof(zethus_gemm_desc, alpha) == 112);
+ZT_ABI_ASSERT(offsetof(zethus_gemm_desc, beta) == 120);
+ZT_ABI_ASSERT(offsetof(zethus_gemm_desc, implementation) == 128);
+
+ZT_ABI_ASSERT(sizeof(zethus_gemm_report) == 56);
+ZT_ABI_ASSERT(offsetof(zethus_gemm_report, implementation) == 8);
+
+ZT_ABI_ASSERT(offsetof(zethus_backend_api, describe) == 16);
+ZT_ABI_ASSERT(offsetof(zethus_backend_api, gemm_run) == 16 + 12 * 8);
+ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 13 * 8);
+
+/* A C translation unit can also drive the error helper. */
+int zethus_abi_c_check_error_init(void) {
+  zethus_error err;
+  zethus_error_init(&err);
+  return (err.struct_size == sizeof err && err.message[0] == '\0' && err.status == ZETHUS_OK) ? 0 : 1;
+}
