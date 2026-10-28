@@ -430,6 +430,8 @@ export interface ConcatResult {
 export async function dispatchConcatExport(payload: {
   clips: { url: string; start_frame: number; end_frame: number }[];
   fps: number;
+  /** Ask the exporter to invent the frames between the clips' own (Z-033, 60 fps). */
+  interpolate?: boolean;
 }): Promise<ConcatResult> {
   try {
     const res = await fetch("/api/v1/export/concat", {

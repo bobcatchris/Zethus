@@ -2,12 +2,15 @@ import { create } from "zustand";
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
 import {
   addToReel,
+  DEFAULT_EXPORT_FPS,
   moveInReel,
+  normalizeExportFps,
   readReelClips,
   reelClipFromItem,
   removeFromReel,
   trimInReel,
   type ReelClip,
+  type ReelFps,
 } from "@/lib/reel";
 import type { StudioItem } from "@/store/useStudioStore";
 
@@ -27,6 +30,9 @@ if (import.meta.hot) {
  */
 interface ReelStoreState {
   clips: ReelClip[];
+  /** The rate the reel is exported at (Z-033): 24, 30, or 60 with frame interpolation. */
+  exportFps: ReelFps;
+  setExportFps: (fps: number) => void;
   /** Put a shot on the end of the reel; a still, a shot with no file, a duplicate or a full reel does nothing. */
   addClip: (item: StudioItem) => boolean;
   removeClip: (clipId: string) => void;
@@ -51,6 +57,9 @@ export const useReelStore = create<ReelStoreState>()(
   persist(
     (set, get) => ({
       clips: [],
+      exportFps: DEFAULT_EXPORT_FPS,
+
+      setExportFps: (fps) => set({ exportFps: normalizeExportFps(fps) }),
 
       addClip: (item) => {
         const before = get().clips;
@@ -78,11 +87,15 @@ export const useReelStore = create<ReelStoreState>()(
       storage: createJSONStorage(() =>
         typeof window === "undefined" ? noStorage : window.localStorage
       ),
-      partialize: (state) => ({ clips: state.clips }),
+      partialize: (state) => ({ clips: state.clips, exportFps: state.exportFps }),
       // a stored entry this build cannot read is dropped rather than left to break the tray
       merge: (persisted, current) => {
-        const stored = (persisted ?? {}) as { clips?: unknown };
-        return { ...current, clips: readReelClips(stored.clips) };
+        const stored = (persisted ?? {}) as { clips?: unknown; exportFps?: unknown };
+        return {
+          ...current,
+          clips: readReelClips(stored.clips),
+          exportFps: normalizeExportFps(stored.exportFps),
+        };
       },
     }
   )

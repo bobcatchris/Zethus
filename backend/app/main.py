@@ -732,6 +732,11 @@ class ConcatClip(BaseModel):
 class ConcatRequest(BaseModel):
     clips: list[ConcatClip] = Field(..., min_length=1, description="the reel, in order")
     fps: float | None = Field(None, gt=0, description="rate to join at; omitted = the first clip's own")
+    interpolate: bool = Field(
+        False,
+        description="invent the frames between the clips' own to reach `fps` (studio Z-033, 60 fps): CPU "
+                    "minterpolate, slower than a copy, no GPU lease. Implied when fps > 30",
+    )
 
 
 def _clip_path(url: str) -> Path:
@@ -771,7 +776,8 @@ async def export_concat(req: ConcatRequest):
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
     out = config.OUTPUTS_DIR / f"{stamp}_reel_{len(sources)}clips.mp4"
     try:
-        info = await asyncio.to_thread(exporter.concat_clips, sources, out, fps=req.fps)
+        info = await asyncio.to_thread(exporter.concat_clips, sources, out, fps=req.fps,
+                                       interpolate=req.interpolate)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -784,6 +790,7 @@ async def export_concat(req: ConcatRequest):
         "frames": info["frames"],
         "seconds": info["seconds"],
         "fps": info["fps"],
+        "interpolated": info["interpolated"],
         "bytes": info["bytes"],
         "mode": info["mode"],
     }

@@ -18,7 +18,10 @@ import {
   Trash2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { describeReel, clipFrames, clipSeconds, reelTotals, type ReelClip } from "@/lib/reel";
+import {
+  REEL_FPS_CHOICES, clipFrames, clipSeconds, concatPayload, describeReel, interpolatesAt,
+  type ReelClip,
+} from "@/lib/reel";
 import { dispatchConcatExport } from "@/lib/gateway";
 import { useReelStore } from "@/store/useReelStore";
 
@@ -34,22 +37,17 @@ export function ReelSequencer({ className }: { className?: string }) {
   const removeClip = useReelStore((s) => s.removeClip);
   const setTrim = useReelStore((s) => s.setTrim);
   const clear = useReelStore((s) => s.clear);
+  const exportFps = useReelStore((s) => s.exportFps);
+  const setExportFps = useReelStore((s) => s.setExportFps);
   const [open, setOpen] = useState(false);
   const [exported, setExported] = useState<ExportPhase>({ state: "idle" });
 
-  const totals = reelTotals(clips);
+  const interpolated = interpolatesAt(exportFps);
 
   const runExport = async () => {
     if (clips.length === 0 || exported.state === "running") return;
     setExported({ state: "running" });
-    const answer = await dispatchConcatExport({
-      clips: clips.map((clip) => ({
-        url: clip.url,
-        start_frame: clip.startFrame,
-        end_frame: clip.endFrame,
-      })),
-      fps: totals.fps,
-    });
+    const answer = await dispatchConcatExport(concatPayload(clips, exportFps));
     setExported(
       answer.ok && answer.url
         ? { state: "done", url: answer.url, seconds: answer.seconds, frames: answer.frames }
@@ -74,11 +72,32 @@ export function ReelSequencer({ className }: { className?: string }) {
           <Film className="size-3.5" aria-hidden="true" />
           <span className="reel-title">Reel Sequencer</span>
           <span className="reel-readout" data-reel-readout>
-            {describeReel(clips)}
+            {describeReel(clips, exportFps)}
           </span>
           <ChevronDown className={cn("size-3.5 reel-chevron", open && "up")} aria-hidden="true" />
         </button>
         <div className="reel-actions">
+          {/* The export rate (Z-033): 60 asks the exporter to invent the frames between the clip's own. */}
+          <div className="reel-fps" role="radiogroup" aria-label="Export frame rate">
+            {REEL_FPS_CHOICES.map((fps) => (
+              <button
+                key={fps}
+                type="button"
+                role="radio"
+                aria-checked={exportFps === fps}
+                className={cn("reel-fps-chip", exportFps === fps && "on")}
+                title={
+                  fps === 60
+                    ? "60 fps - the exporter interpolates the frames between (CPU ffmpeg, slower)"
+                    : `Export at ${fps} fps`
+                }
+                onClick={() => setExportFps(fps)}
+              >
+                {fps}
+              </button>
+            ))}
+            <span className="reel-fps-unit">{interpolated ? "fps · interpolated" : "fps"}</span>
+          </div>
           {clips.length > 0 && (
             <button type="button" className="reel-clear" onClick={clear} title="Empty the reel">
               Clear

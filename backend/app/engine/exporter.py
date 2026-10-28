@@ -243,7 +243,19 @@ def _probe_streams(path: Path) -> dict:
     }
 
 
-def concat_clips(sources: list[dict], out_path: Path, *, fps: float | None = None) -> dict:
+def interpolation_filter(fps: float) -> str:
+    """The ffmpeg filter that invents the frames between the ones a clip has (studio Z-033).
+
+    ``minterpolate`` with motion-compensated interpolation (``mi_mode=mci``) over bidirectional motion vectors
+    (``mc_mode=aobmc``): the standard CPU way to reach 60 fps from 24, and the reason a 60 fps export takes longer
+    than a copy. It runs on the CPU, so it needs no engine worker and no GPU lease.
+    """
+    rate = int(round(fps))
+    return f"minterpolate=fps={rate}:mi_mode=mci:mc_mode=aobmc"
+
+
+def concat_clips(sources: list[dict], out_path: Path, *, fps: float | None = None,
+                 interpolate: bool = False) -> dict:
     """Join clips into one MP4 (studio Z-029, the reel sequencer).
 
     ``sources`` is one entry per clip: ``{"path": Path, "start_frame": int|None, "end_frame": int|None}``, where a
@@ -274,6 +286,10 @@ def concat_clips(sources: list[dict], out_path: Path, *, fps: float | None = Non
         probed.append({"path": path, "info": info, "start": start, "end": end})
 
     target_fps = float(fps or probed[0]["info"]["fps"] or 24.0)
+    source_fps = float(probed[0]["info"]["fps"] or target_fps)
+    # 60 fps (or an explicit `interpolate`) means "invent the frames between": the clips are joined at their own
+    # rate and the whole reel is interpolated once, rather than each clip being resampled up first.
+    interpolate = bool(interpolate) or target_fps > 30
     trimmed = any(p["start"] not in (None, 0) or p["end"] is not None for p in probed)
     shapes = {(p["info"]["width"], p["info"]["height"], round(p["info"]["fps"] or target_fps, 3)) for p in probed}
     every_audio = all(p["info"]["has_audio"] for p in probed)
@@ -295,7 +311,9 @@ def concat_clips(sources: list[dict], out_path: Path, *, fps: float | None = Non
     out_path.parent.mkdir(parents=True, exist_ok=True)
     ffmpeg = find_ffmpeg()
     mode = "copy"
-    if not trimmed and len(shapes) == 1:
+    # A stream copy cannot change the rate: it is only the answer when the reel is already at the rate asked for.
+    same_rate = fps is None or abs(target_fps - source_fps) < 0.01
+    if not trimmed and len(shapes) == 1 and not interpolate and same_rate:
         list_path = out_path.with_suffix(".concat.txt")
         list_path.write_text(
             "".join(f"file '{p['path'].as_posix()}'\n" for p in probed), encoding="utf-8"
@@ -320,7 +338,8 @@ def concat_clips(sources: list[dict], out_path: Path, *, fps: float | None = Non
             parts.append(
                 f"[{index}:v]{trim},setpts=PTS-STARTPTS,"
                 f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={target_fps}[v{index}]"
+                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
+                f"fps={source_fps if interpolate else target_fps}[v{index}]"
             )
             joins.append(f"[v{index}]")
             if every_audio:
@@ -332,7 +351,13 @@ def concat_clips(sources: list[dict], out_path: Path, *, fps: float | None = Non
                 )
                 joins.append(f"[a{index}]")
         graph = ";".join(parts) + ";" + "".join(joins) + f"concat=n={len(probed)}:v=1:a={1 if every_audio else 0}"
-        graph += "[vout][aout]" if every_audio else "[vout]"
+        if interpolate:
+            graph += "[vcat]"
+            graph += ";" + f"[vcat]{interpolation_filter(target_fps)}[vout]"
+        else:
+            graph += "[vout]"
+        if every_audio:
+            graph += "[aout]"
         args = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y"]
         for entry in probed:
             args += ["-i", str(entry["path"])]
@@ -347,13 +372,16 @@ def concat_clips(sources: list[dict], out_path: Path, *, fps: float | None = Non
         if any_audio and not every_audio:
             mode = "filter-silent"
 
-    seconds = total_frames / target_fps if total_frames > 0 else None
+    seconds = total_frames / source_fps if total_frames > 0 else None
+    # the file really has `seconds * target` frames once the exporter has invented the ones between
+    written_frames = int(round(seconds * target_fps)) if seconds else total_frames
     return {
         "path": out_path,
-        "frames": total_frames,
+        "frames": written_frames,
         "seconds": seconds,
         "fps": target_fps,
-        "mode": mode,
+        "interpolated": bool(interpolate),
+        "mode": f"{mode}+interp" if interpolate else mode,
         "bytes": out_path.stat().st_size,
     }
 

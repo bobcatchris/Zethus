@@ -970,6 +970,45 @@
     flex: none;
   }
 
+  .reel-fps {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+  }
+
+  .reel-fps-chip {
+    padding: 2px 6px;
+    border-radius: 5px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-3);
+    cursor: pointer;
+    transition: color 120ms var(--ease), background 120ms var(--ease);
+  }
+
+  .reel-fps-chip:hover {
+    color: var(--text);
+  }
+
+  .reel-fps-chip.on {
+    background: var(--bg);
+    color: var(--text);
+    box-shadow: inset 0 0 0 1px var(--border);
+  }
+
+  .reel-fps-unit {
+    padding: 0 4px 0 2px;
+    font-family: var(--font-mono);
+    font-size: 9px;
+    color: var(--text-3);
+    white-space: nowrap;
+  }
+
   .reel-clear {
     padding: 3px 8px;
     border-radius: 6px;

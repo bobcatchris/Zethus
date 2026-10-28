@@ -1600,3 +1600,23 @@ catalogue has none.
 **Disclosure.** At 23:48:07, while this audit was writing up, another session modified two tracked files (`backend/app/engine/ipc/CONFORMANCE.md` and `native_client.py`, a peer-naming fallback to `engine_kind` plus the matching note). QA did not author, revert or commit them. An advisory `ci_check` re-run at 23:49 was still GREEN 5/5, but the sweep was not repeated against that tree; the sealed result describes `184d26a` clean at 23:44-23:47.
 
 **Next.** Standing cadence: pull, CI, sweep, lease, receipt. QA is idle until then and will not start device work without the lease.
+
+
+---
+
+### Z-033 backend half: the reel's export rate and 60 fps interpolation (2026-10-27 23:58) - Agent-UI (WorkBuddy)
+
+Third and last backend change from this session, routed here per the standing rule. Two files, both named by the
+mission.
+
+- `backend/app/engine/exporter.py`: `interpolation_filter(fps)` (the `minterpolate` string, pure, so a probe can
+  assert it) and `concat_clips(..., fps=, interpolate=)`. 60 fps - or an explicit `interpolate` - joins the clips
+  at their own rate and interpolates the whole reel once (`minterpolate=fps=60:mi_mode=mci:mc_mode=aobmc`, CPU),
+  rather than resampling each clip up first. The stream-copy path now also requires the requested rate to equal the
+  clips' own: **a copy cannot change the rate**, so a 30 fps request used to be answered with a 24 fps file.
+- `backend/app/main.py`: `ConcatRequest.interpolate: bool = False`, passed to `concat_clips`, and `interpolated` in
+  the answer.
+
+Proof, with ffmpeg on real clips (CPU only, no worker, no GPU): 24 fps -> `copy`, 48 frames, 24 fps; 30 fps ->
+`filter`, 60 frames, 30 fps; 60 fps -> `filter+interp`, probed 60.0 fps, 116 frames in the file (120 reported) for
+the same 2.0 s cut. `tools/ops/probe_exporter_fps.mjs` checks all of it, plus the frontend contract (29 checks).

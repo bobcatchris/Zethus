@@ -35,6 +35,30 @@ export interface ReelClip {
 /** The rate a clip is assumed to run at when the catalogue does not say (Wan 2.2 and LTX-2.5 are 24/25). */
 export const DEFAULT_REEL_FPS = 24;
 
+/** The rates a reel can be exported at (Z-033): the clip's own, a broadcast 30, and 60 with frame interpolation. */
+export const REEL_FPS_CHOICES = [24, 30, 60] as const;
+export type ReelFps = (typeof REEL_FPS_CHOICES)[number];
+export const DEFAULT_EXPORT_FPS: ReelFps = 24;
+
+/**
+ * A stored or clicked rate brought back to one of the three choices: 60 is the only one that asks the exporter to
+ * interpolate (below it, the frames are resampled, not invented), and anything unrecognised is the default.
+ */
+export function normalizeExportFps(value: unknown): ReelFps {
+  const fps = typeof value === "number" ? Math.round(value) : Number.NaN;
+  return (REEL_FPS_CHOICES as readonly number[]).includes(fps) ? (fps as ReelFps) : DEFAULT_EXPORT_FPS;
+}
+
+/**
+ * True when the rate asks the exporter to invent frames rather than resample them. 60 is that rate: 30 fps from a
+ * 24 fps clip is a resample (each frame is still a real one), while 60 has to interpolate between them. This is the
+ * same line the exporter draws (`target_fps > 30`), so the tray's "interpolated" label cannot promise something the
+ * gateway will not do.
+ */
+export function interpolatesAt(fps: number): boolean {
+  return fps > 30;
+}
+
 /** Longest reel the tray will hold. A montage, not a feature: each entry is a whole clip on the timeline. */
 export const MAX_REEL_CLIPS = 24;
 
@@ -76,16 +100,24 @@ export interface ReelTotals {
   fps: number;
 }
 
-/** The readout's numbers: how many clips, how long, in frames and seconds. */
-export function reelTotals(clips: readonly ReelClip[]): ReelTotals {
-  const fps = clips[0]?.fps && clips[0].fps > 0 ? clips[0].fps : DEFAULT_REEL_FPS;
-  const frames = clips.reduce((sum, clip) => sum + clipFrames(clip), 0);
-  return { clips: clips.length, frames, seconds: frames / fps, fps };
+/**
+ * The readout's numbers: how many clips, how long, in frames and seconds. `exportFps` is the rate the reel will be
+ * written at; the duration is the same at any rate, the frame count is not (a 60 fps export of a 24 fps cut has
+ * two and a half times the frames, invented by the exporter).
+ */
+export function reelTotals(
+  clips: readonly ReelClip[],
+  exportFps: number = DEFAULT_REEL_FPS
+): ReelTotals {
+  const fps = exportFps > 0 ? exportFps : DEFAULT_REEL_FPS;
+  const sourceFrames = clips.reduce((sum, clip) => sum + clipFrames(clip), 0);
+  const seconds = sourceFrames / (clips[0]?.fps && clips[0].fps > 0 ? clips[0].fps : DEFAULT_REEL_FPS);
+  return { clips: clips.length, frames: Math.round(seconds * fps), seconds, fps };
 }
 
 /** "3 clips · 9.4s · 225 frames at 24 fps" — the tray's one line. */
-export function describeReel(clips: readonly ReelClip[]): string {
-  const totals = reelTotals(clips);
+export function describeReel(clips: readonly ReelClip[], exportFps: number = DEFAULT_REEL_FPS): string {
+  const totals = reelTotals(clips, exportFps);
   if (totals.clips === 0) return "No clips yet - add one from the timeline";
   const clipsLabel = totals.clips === 1 ? "1 clip" : `${totals.clips} clips`;
   return `${clipsLabel} · ${totals.seconds.toFixed(1)}s · ${totals.frames} frames at ${Math.round(totals.fps)} fps`;
@@ -213,14 +245,19 @@ export interface ConcatClipPayload {
  * What `POST /api/v1/export/concat` receives. Whole clips are sent with their full range rather than with the
  * trim omitted, so the exporter never has to guess what "no trim" means for a file it has not probed.
  */
-export function concatPayload(clips: readonly ReelClip[]): { clips: ConcatClipPayload[]; fps: number } {
-  const totals = reelTotals(clips);
+export function concatPayload(
+  clips: readonly ReelClip[],
+  exportFps: number = DEFAULT_REEL_FPS
+): { clips: ConcatClipPayload[]; fps: number; interpolate: boolean } {
+  const fps = normalizeExportFps(exportFps);
   return {
     clips: clips.map((clip) => ({
       url: clip.url,
       start_frame: clip.startFrame,
       end_frame: clip.endFrame,
     })),
-    fps: totals.fps,
+    fps,
+    // said out loud rather than left for the exporter to infer from the number: 60 means "invent the frames"
+    interpolate: interpolatesAt(fps),
   };
 }
