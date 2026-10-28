@@ -10,10 +10,14 @@ if (import.meta.hot) {
 
 /**
  * Cinema Zen Mode & panel layout persistence.
- * - `Tab` or `Z` slides every sidebar, drawer, and header offscreen and
- *   expands the Studio Canvas to 100% of the viewport (PRD §4.3).
- * - Per-panel fold/mute states persist to localStorage so the workspace
- *   reopens exactly as the user left it.
+ * - `Shift+Z` slides every sidebar, drawer, and header offscreen and expands the Studio Canvas to 100% of the
+ *   viewport (PRD §4.3).
+ * - Per-panel fold/mute states persist to localStorage so the workspace reopens exactly as the user left it.
+ *
+ * The hotkey is deliberately not a bare key. It used to be `Tab` *or* `Z`, and swallowing `Tab` took keyboard
+ * focus away from everything outside a text field: no way to reach a button, a chip or the timeline with the
+ * keyboard, which is the one thing Tab is for. `Z` alone was no better — it is a letter people type. Shift+Z
+ * is a deliberate chord, and the field guard below keeps it out of anything being typed into (Z-037).
  */
 
 export interface PanelState {
@@ -48,8 +52,8 @@ export const useLayoutStore = create<LayoutState>()(
   )
 );
 
-// Global Cinema Zen Mode hotkeys (Tab / Z). Never hijack keystrokes while the
-// user is typing in a field or holding modifier keys.
+// Global Cinema Zen Mode hotkey (Shift+Z). Never hijack keystrokes while the
+// user is typing in a field or holding a modifier other than Shift.
 //
 // HMR-safe by design: the listener is registered exactly once and reaches the
 // store through a window-level indirection that each module version refreshes,
@@ -73,7 +77,8 @@ if (typeof window !== "undefined") {
       ) {
         return;
       }
-      if (e.key === "Tab" || e.key.toLowerCase() === "z") {
+      // Shift+Z only: Tab belongs to the browser's focus order, and a bare Z belongs to the user's typing.
+      if (e.shiftKey && e.key.toLowerCase() === "z") {
         e.preventDefault();
         w.__zethusToggleZen?.();
       }

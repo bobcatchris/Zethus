@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
 import type {
   FeatureState,
   ModelFeature,
@@ -21,6 +22,13 @@ if (import.meta.hot) {
  * among them (encoders, vocoders, ...) are listed only behind `showAll`. Selecting a model here is what updates
  * GenerationParams.model_id app-wide — consumers subscribe to
  * `selectedModelId` instead of holding their own copy.
+ *
+ * The pick survives a reload (Z-042): `selectedModelId` is persisted under `zethus-model` and rehydrated
+ * synchronously at store creation, so the studio reopens on the checkpoint the user last chose instead of the
+ * catalogue default. A stored id is only a *candidate*: `fetchModels` keeps it when the catalogue still lists it
+ * as a checkpoint and falls back to the default otherwise, so a checkpoint that was deleted or turned into a raw
+ * file cannot leave the studio pointing at nothing. Only the id is stored — the catalogue itself is fetched
+ * fresh on every load, because the files on disk are the truth.
  */
 
 export type ModelFetchStatus = "idle" | "loading" | "ready" | "error";
@@ -289,56 +297,83 @@ interface ModelState {
   selectVideoModel: () => string | null;
 }
 
-export const useModelStore = create<ModelState>()((set, get) => ({
-  models: [],
-  status: "idle",
-  error: null,
-  ckptsDir: null,
-  selectedModelId: null,
-  showAll: false,
+/**
+ * Storage for a context that has none: this module is also loaded in Node by the model-list probe, where
+ * `localStorage` does not exist. Without a stand-in the persist middleware warns on every write; with one the
+ * probe sees the same behaviour as a browser that has never stored a pick.
+ */
+const noStorage: StateStorage = {
+  getItem: () => null,
+  setItem: () => undefined,
+  removeItem: () => undefined,
+};
 
-  setShowAll: (on) => set({ showAll: on }),
+export const useModelStore = create<ModelState>()(
+  persist(
+    (set, get) => ({
+      models: [],
+      status: "idle",
+      error: null,
+      ckptsDir: null,
+      selectedModelId: null,
+      showAll: false,
 
-  fetchModels: async () => {
-    set({ status: "loading", error: null });
-    try {
-      const res = await fetch("/api/v1/models");
-      if (!res.ok) throw new Error(`gateway responded ${res.status}`);
-      const data = (await res.json()) as ModelsResponse;
-      const models = Array.isArray(data.models) ? data.models : [];
-      const current = get().selectedModelId;
-      const selectedModelId =
-        current && models.some((m) => m.model_id === current && isCheckpoint(m))
-          ? current
-          : preferredDefault(models);
-      set({
-        models,
-        status: "ready",
-        error: null,
-        ckptsDir: typeof data.ckpts_dir === "string" ? data.ckpts_dir : null,
-        selectedModelId,
-      });
-    } catch (err) {
-      set({
-        status: "error",
-        error: err instanceof Error ? err.message : "failed to reach the gateway",
-      });
+      setShowAll: (on) => set({ showAll: on }),
+
+      fetchModels: async () => {
+        set({ status: "loading", error: null });
+        try {
+          const res = await fetch("/api/v1/models");
+          if (!res.ok) throw new Error(`gateway responded ${res.status}`);
+          const data = (await res.json()) as ModelsResponse;
+          const models = Array.isArray(data.models) ? data.models : [];
+          // The current pick is the persisted one on a cold load. It survives the scan only while the
+          // catalogue still lists it as a checkpoint — the same gate `selectModel` applies, so a rescan can
+          // never drop a pick the user was allowed to make, and a stale id costs nothing.
+          const current = get().selectedModelId;
+          const selectedModelId =
+            current && models.some((m) => m.model_id === current && isCheckpoint(m))
+              ? current
+              : preferredDefault(models);
+          set({
+            models,
+            status: "ready",
+            error: null,
+            ckptsDir: typeof data.ckpts_dir === "string" ? data.ckpts_dir : null,
+            selectedModelId,
+          });
+        } catch (err) {
+          set({
+            status: "error",
+            error: err instanceof Error ? err.message : "failed to reach the gateway",
+          });
+        }
+      },
+
+      selectModel: (modelId) => {
+        // a raw file (encoder, vocoder, ...) cannot render, so it is never the active model
+        if (get().models.some((m) => m.model_id === modelId && isCheckpoint(m))) {
+          set({ selectedModelId: modelId });
+        }
+      },
+
+      selectVideoModel: () => {
+        const { models, selectedModelId } = get();
+        const current = models.find((m) => m.model_id === selectedModelId);
+        if (current && kindOfModel(current) === "video") return selectedModelId;
+        const id = preferredDefault(models.filter((m) => kindOfModel(m) === "video"));
+        if (id !== null) set({ selectedModelId: id });
+        return id ?? selectedModelId;
+      },
+    }),
+    {
+      name: "zethus-model",
+      version: 1,
+      storage: createJSONStorage(() =>
+        typeof window === "undefined" ? noStorage : window.localStorage
+      ),
+      // the pick, and nothing else: the catalogue is fetched fresh every load
+      partialize: (state) => ({ selectedModelId: state.selectedModelId }),
     }
-  },
-
-  selectModel: (modelId) => {
-    // a raw file (encoder, vocoder, ...) cannot render, so it is never the active model
-    if (get().models.some((m) => m.model_id === modelId && isCheckpoint(m))) {
-      set({ selectedModelId: modelId });
-    }
-  },
-
-  selectVideoModel: () => {
-    const { models, selectedModelId } = get();
-    const current = models.find((m) => m.model_id === selectedModelId);
-    if (current && kindOfModel(current) === "video") return selectedModelId;
-    const id = preferredDefault(models.filter((m) => kindOfModel(m) === "video"));
-    if (id !== null) set({ selectedModelId: id });
-    return id ?? selectedModelId;
-  },
-}));
+  )
+);
