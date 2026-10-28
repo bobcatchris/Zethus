@@ -1,0 +1,160 @@
+// The host side of the backend plugin ABI: load a plugin, call its function table, and turn its
+// status-plus-error-record results into Result<T>.
+//
+// This is the only code in the host that talks to a plugin. It includes only the plain-C header, so it
+// links no vendor runtime; whatever a plugin needs from a vendor is the plugin's business and is loaded
+// by the plugin when a context is created.
+//
+//   auto plugin = host::Plugin::load(host::plugin_path(dir, "hip"));
+//   auto desc   = plugin->describe();            // static: no GPU, no vendor library
+//   auto ctx    = plugin->create_context(0);     // first call that may touch the vendor runtime
+//   auto buf    = ctx->allocate(bytes);
+//
+// Context and Buffer own what they hold: dropping them destroys the context and frees the buffer. A
+// plugin library stays loaded for as long as any Plugin, Context or Buffer refers to it.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "zethus/abi/backend.h"
+#include "zethus/runtime/result.hpp"
+
+namespace zethus::host {
+
+namespace detail {
+struct PluginImpl;
+struct ContextState;
+}  // namespace detail
+
+struct BackendDescription {
+  std::string name;
+  std::string vendor;
+  std::string version;
+  std::string build_libraries;
+  bool device{false};  // executes on an accelerator rather than the host
+};
+
+struct GemmImplementation {
+  std::string name;
+  std::string library;
+  bool strided_batch{false};
+  std::vector<zethus_gemm_type_combo> combos;
+};
+
+struct DeviceInfo {
+  std::string device_name;
+  std::string architecture;
+  std::uint64_t total_memory_bytes{0};
+  std::uint64_t free_memory_bytes{0};
+  std::string runtime_version;
+  std::string library_versions;
+};
+
+struct GemmRunReport {
+  std::uint32_t implementation_index{0};
+  std::string implementation;
+};
+
+// The descriptor the ABI expects, with struct_size set, everything else zero and no implementation
+// named. Fill in the rest and hand it to Plugin::gemm_check or Context::gemm.
+zethus_gemm_desc make_gemm_desc();
+
+// A failed ABI call as an Error: the status maps to an Errc, and the plugin's message and vendor fields
+// ride along. `call` names the ABI function for the message.
+Error abi_error(const char* call, zethus_status status, const zethus_error& record);
+
+// "zethus_backend_hip.dll" or "libzethus_backend_hip.so".
+std::string plugin_file_name(std::string_view backend_name);
+std::filesystem::path plugin_path(const std::filesystem::path& directory, std::string_view backend_name);
+
+// The backend names for which a plugin file sits in `directory`, sorted.
+std::vector<std::string> discover_plugins(const std::filesystem::path& directory);
+
+class Context;
+class Buffer;
+
+class Plugin {
+ public:
+  // Opens the library, resolves zethus_backend_get_api, asks for ABI 1.0 and checks the table it gets
+  // back: major version, struct size, every function pointer present.
+  static Result<Plugin> load(const std::filesystem::path& absolute_path);
+
+  const std::filesystem::path& path() const noexcept;
+  const zethus_backend_api& api() const noexcept;
+
+  Result<BackendDescription> describe() const;
+  Result<std::vector<GemmImplementation>> gemm_implementations() const;
+  Status gemm_check(const zethus_gemm_desc& desc) const;
+  Result<Context> create_context(std::int32_t device_ordinal = 0) const;
+
+ private:
+  explicit Plugin(std::shared_ptr<const detail::PluginImpl> impl) : impl_(std::move(impl)) {}
+  std::shared_ptr<const detail::PluginImpl> impl_;
+};
+
+// A buffer plus the byte offset a GEMM operand starts at.
+struct BufferRef {
+  const Buffer* buffer{nullptr};
+  std::uint64_t offset_bytes{0};
+};
+
+class Context {
+ public:
+  Context(Context&&) noexcept = default;
+  Context& operator=(Context&& other) noexcept;
+  Context(const Context&) = delete;
+  Context& operator=(const Context&) = delete;
+  ~Context();
+
+  // The raw handle, for callers that want to speak the C ABI directly (the conformance tests do).
+  zethus_context* raw() const noexcept;
+  const zethus_backend_api& api() const noexcept;
+
+  Result<DeviceInfo> info() const;
+  Status synchronize();
+  Result<Buffer> allocate(std::uint64_t size_bytes);
+  Status upload(const Buffer& dst, std::uint64_t dst_offset_bytes, std::span<const std::byte> data);
+  Status download(const Buffer& src, std::uint64_t src_offset_bytes, std::span<std::byte> out);
+  Result<GemmRunReport> gemm(const zethus_gemm_desc& desc, const BufferRef& a, const BufferRef& b, const BufferRef& c);
+
+  // Destroys the context now (the destructor does it otherwise). Buffers that outlive it become inert.
+  Status destroy();
+
+ private:
+  friend class Plugin;
+  friend class Buffer;
+  explicit Context(std::shared_ptr<detail::ContextState> state) : state_(std::move(state)) {}
+  std::shared_ptr<detail::ContextState> state_;
+};
+
+class Buffer {
+ public:
+  Buffer(Buffer&&) noexcept = default;
+  Buffer& operator=(Buffer&& other) noexcept;
+  Buffer(const Buffer&) = delete;
+  Buffer& operator=(const Buffer&) = delete;
+  ~Buffer();
+
+  zethus_buffer raw() const noexcept { return handle_; }
+  std::uint64_t size_bytes() const noexcept { return size_; }
+
+  // Frees the buffer now (the destructor does it otherwise).
+  Status free();
+
+ private:
+  friend class Context;
+  Buffer(std::shared_ptr<detail::ContextState> owner, zethus_buffer handle, std::uint64_t size)
+      : owner_(std::move(owner)), handle_(handle), size_(size) {}
+  std::shared_ptr<detail::ContextState> owner_;
+  zethus_buffer handle_{0};
+  std::uint64_t size_{0};
+};
+
+}  // namespace zethus::host

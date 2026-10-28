@@ -1,0 +1,525 @@
+#include "zethus/backend/adapter.hpp"
+
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <string>
+#include <utility>
+
+#include "zethus/backend/handle_table.hpp"
+#include "zethus/runtime/checked.hpp"
+#include "zethus/runtime/strutil.hpp"
+
+namespace zethus::backend {
+namespace {
+
+static_assert(sizeof(void*) == 8, "a context handle travels as a pointer-sized value");
+
+Error invalid(std::string message) { return make_error(Errc::InvalidArgument, std::move(message)); }
+
+struct BufferRecord {
+  void* ptr{nullptr};
+  std::uint64_t size{0};
+};
+
+// Everything one context owns. Buffers are tracked here so destroying the context frees them and so
+// every access can be checked against the real allocation size. `serial` tags the buffer handles of
+// this context: no two live contexts share one, so a buffer handle from another context is rejected.
+struct ContextBox {
+  explicit ContextBox(std::uint16_t serial_number) : serial(serial_number), buffers(serial_number) {}
+  std::uint16_t serial;
+  std::unique_ptr<DeviceContext> device;
+  HandleTable<BufferRecord> buffers;
+};
+
+struct State {
+  std::mutex mutex;  // guards everything below; a context itself is single threaded by contract
+  Backend* backend{nullptr};
+  bool table_ready{false};
+  zethus_backend_api api{};
+  HandleTable<std::shared_ptr<ContextBox>> contexts;
+  std::set<std::uint16_t> live_serials;
+  std::uint32_t serial_counter{0};
+};
+
+// Leaked on purpose: a static destructor that ran vendor teardown at library unload (the vendor runtime
+// may already be gone) is a crash at process exit, and the host destroys its contexts explicitly.
+State& state() {
+  static State* instance = new State;
+  return *instance;
+}
+
+Backend& backend() { return *state().backend; }
+
+zethus_context* to_context_ptr(std::uint64_t handle) noexcept {
+  return reinterpret_cast<zethus_context*>(static_cast<std::uintptr_t>(handle));
+}
+std::uint64_t to_context_handle(const zethus_context* ctx) noexcept {
+  return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(ctx));
+}
+
+template <class T>
+Status check_out_struct(const T* out, const char* what) {
+  if (out == nullptr) return invalid(strf("%s: the output pointer is null", what));
+  if (out->struct_size < sizeof(T)) {
+    return invalid(strf("%s: struct_size %u is smaller than the 1.0 layout (%zu bytes)", what,
+                        static_cast<unsigned>(out->struct_size), sizeof(T)));
+  }
+  return {};
+}
+
+Result<std::shared_ptr<ContextBox>> lookup_context(const zethus_context* ctx) {
+  State& st = state();
+  std::lock_guard<std::mutex> lock(st.mutex);
+  auto* slot = st.contexts.find(to_context_handle(ctx));
+  if (slot == nullptr) {
+    return make_error(Errc::InvalidHandle, ctx == nullptr
+                                               ? "the context handle is null"
+                                               : "the context handle is stale, already destroyed, or not from this backend");
+  }
+  return *slot;
+}
+
+Result<BufferRecord*> lookup_buffer(ContextBox& box, zethus_buffer handle, const char* role) {
+  BufferRecord* rec = box.buffers.find(handle);
+  if (rec == nullptr) {
+    return make_error(Errc::InvalidHandle,
+                      strf("%s: the buffer handle is zero, stale, freed, or belongs to another context", role));
+  }
+  return rec;
+}
+
+// ------------------------------------------------------------------------------- implementation choice
+
+struct Selection {
+  GemmRunner* runner{nullptr};
+  std::uint32_t index{0};
+};
+
+Result<Selection> select_runner(const GemmProblem& problem) {
+  const auto runners = backend().gemm_runners();
+  if (!problem.implementation.empty()) {
+    for (std::size_t i = 0; i < runners.size(); ++i) {
+      if (runners[i]->info().name != problem.implementation) continue;
+      Status supported = runners[i]->supports(problem);
+      // The caller named it: if it cannot run this, that is the answer. No other implementation is tried.
+      if (!supported.ok()) return std::move(supported).take_error();
+      return Selection{runners[i], static_cast<std::uint32_t>(i)};
+    }
+    std::string names;
+    for (const GemmRunner* r : runners) {
+      if (!names.empty()) names += ", ";
+      names += r->info().name;
+    }
+    return make_error(Errc::NotFound, strf("no GEMM implementation named '%s' (this backend has: %s)",
+                                           problem.implementation.c_str(), names.c_str()));
+  }
+  std::string reasons;
+  for (std::size_t i = 0; i < runners.size(); ++i) {
+    Status supported = runners[i]->supports(problem);
+    if (supported.ok()) return Selection{runners[i], static_cast<std::uint32_t>(i)};
+    reasons += "; ";
+    reasons += supported.error().message;
+  }
+  return make_error(Errc::Unsupported, strf("no GEMM implementation supports %s%s", describe_problem(problem).c_str(),
+                                            reasons.c_str()));
+}
+
+struct ResolvedGemm {
+  GemmProblem problem;
+  GemmExtents extents;
+  Selection selection;
+};
+
+Result<ResolvedGemm> resolve_gemm(const zethus_gemm_desc* desc) {
+  auto problem = validate_gemm_desc(desc);
+  if (!problem) return std::move(problem).take_error();
+  auto extents = gemm_extents(problem.value());
+  if (!extents) return std::move(extents).take_error();
+  auto selection = select_runner(problem.value());
+  if (!selection) return std::move(selection).take_error();
+  return ResolvedGemm{std::move(problem).value(), extents.value(), selection.value()};
+}
+
+struct ResolvedOperand {
+  void* ptr{nullptr};
+  zethus_buffer buffer{0};
+  std::uint64_t begin{0};
+  std::uint64_t end{0};
+};
+
+Result<ResolvedOperand> resolve_operand(ContextBox& box, const zethus_buffer_ref* ref, const char* name,
+                                        const Extent& extent, DType type) {
+  if (ref == nullptr) return invalid(strf("gemm: the buffer reference for %s is null", name));
+  auto rec = lookup_buffer(box, ref->buffer, name);
+  if (!rec) return std::move(rec).take_error();
+  const std::uint64_t elem = static_cast<std::uint64_t>(dtype_size(type));
+  if (ref->offset_bytes % elem != 0) {
+    return invalid(strf("gemm: the offset %llu of %s is not a multiple of its %s element size (%llu)",
+                        static_cast<unsigned long long>(ref->offset_bytes), name, dtype_name(type),
+                        static_cast<unsigned long long>(elem)));
+  }
+  if (!checked::range_within(ref->offset_bytes, extent.bytes, rec.value()->size)) {
+    return invalid(strf("gemm: %s needs bytes [%llu, +%llu) but its buffer holds %llu", name,
+                        static_cast<unsigned long long>(ref->offset_bytes), static_cast<unsigned long long>(extent.bytes),
+                        static_cast<unsigned long long>(rec.value()->size)));
+  }
+  ResolvedOperand out;
+  out.ptr = static_cast<char*>(rec.value()->ptr) + ref->offset_bytes;
+  out.buffer = ref->buffer;
+  out.begin = ref->offset_bytes;
+  out.end = ref->offset_bytes + extent.bytes;  // cannot overflow: range_within held
+  return out;
+}
+
+bool overlaps(const ResolvedOperand& x, const ResolvedOperand& y) noexcept {
+  return x.buffer == y.buffer && x.begin < y.end && y.begin < x.end;
+}
+
+// --------------------------------------------------------------------------------- C entry points
+
+zethus_status c_describe(zethus_backend_description* out, zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    if (Status s = check_out_struct(out, "describe"); !s.ok()) return s;
+    const BackendInfo info = backend().describe();
+    zethus_backend_description d{};
+    d.struct_size = out->struct_size;  // the caller's size stays the caller's
+    d.flags = info.device ? ZETHUS_BACKEND_FLAG_DEVICE : 0u;
+    copy_text(d.name, info.name);
+    copy_text(d.vendor, info.vendor);
+    copy_text(d.version, info.version);
+    copy_text(d.build_libraries, info.build_libraries);
+    std::memcpy(out, &d, sizeof d);
+    return {};
+  });
+}
+
+zethus_status c_gemm_implementation_count(std::uint32_t* out_count, zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    if (out_count == nullptr) return invalid("gemm_implementation_count: the output pointer is null");
+    *out_count = static_cast<std::uint32_t>(backend().gemm_runners().size());
+    return {};
+  });
+}
+
+zethus_status c_gemm_implementation_info(std::uint32_t index, zethus_gemm_impl_info* out, zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    if (Status s = check_out_struct(out, "gemm_implementation_info"); !s.ok()) return s;
+    const auto runners = backend().gemm_runners();
+    if (index >= runners.size()) {
+      return invalid(strf("gemm_implementation_info: index %u is out of range (the backend has %zu implementations)",
+                          static_cast<unsigned>(index), runners.size()));
+    }
+    const GemmImplInfo& info = runners[index]->info();
+    zethus_gemm_impl_info d{};
+    d.struct_size = out->struct_size;
+    d.flags = info.strided_batch ? ZETHUS_GEMM_IMPL_FLAG_STRIDED_BATCH : 0u;
+    copy_text(d.name, info.name);
+    copy_text(d.library, info.library);
+    d.combo_count = static_cast<std::uint32_t>(info.combos.size());
+    for (std::size_t i = 0; i < info.combos.size(); ++i) {
+      d.combos[i].a_type = static_cast<zethus_dtype>(info.combos[i].a);
+      d.combos[i].b_type = static_cast<zethus_dtype>(info.combos[i].b);
+      d.combos[i].c_type = static_cast<zethus_dtype>(info.combos[i].c);
+      d.combos[i].compute_type = static_cast<zethus_dtype>(info.combos[i].compute);
+    }
+    std::memcpy(out, &d, sizeof d);
+    return {};
+  });
+}
+
+zethus_status c_gemm_check(const zethus_gemm_desc* desc, zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    auto resolved = resolve_gemm(desc);
+    if (!resolved) return std::move(resolved).take_error();
+    return {};
+  });
+}
+
+zethus_status c_context_create(const zethus_context_options* options, zethus_context** out, zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    if (out == nullptr) return invalid("context_create: the output pointer is null");
+    *out = nullptr;
+    ContextOptions opts;
+    if (options != nullptr) {
+      if (options->struct_size < sizeof(zethus_context_options)) {
+        return invalid(strf("context_create: options struct_size %u is smaller than the 1.0 layout (%zu bytes)",
+                            static_cast<unsigned>(options->struct_size), sizeof(zethus_context_options)));
+      }
+      if (options->flags != 0) return invalid("context_create: option flags are reserved and must be 0");
+      if (options->device_ordinal < 0) {
+        return invalid(strf("context_create: device_ordinal %d is negative", static_cast<int>(options->device_ordinal)));
+      }
+      opts.device_ordinal = options->device_ordinal;
+    }
+    auto device = backend().create_context(opts);
+    if (!device) return std::move(device).take_error();
+    State& st = state();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    std::uint16_t serial = 0;
+    for (std::uint32_t attempt = 0; attempt < 0xffffu && serial == 0; ++attempt) {
+      st.serial_counter = st.serial_counter % 0xffffu + 1u;  // 1 .. 65535
+      const auto candidate = static_cast<std::uint16_t>(st.serial_counter);
+      if (st.live_serials.count(candidate) == 0) serial = candidate;
+    }
+    if (serial == 0) return make_error(Errc::OutOfMemory, "context_create: 65535 contexts are already alive");
+    auto box = std::make_shared<ContextBox>(serial);
+    box->device = std::move(device).value();
+    auto handle = st.contexts.insert(std::move(box));
+    if (!handle) return std::move(handle).take_error();
+    st.live_serials.insert(serial);
+    *out = to_context_ptr(handle.value());
+    return {};
+  });
+}
+
+zethus_status c_context_destroy(zethus_context* ctx, zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    std::shared_ptr<ContextBox> box;
+    {
+      State& st = state();
+      std::lock_guard<std::mutex> lock(st.mutex);
+      auto taken = st.contexts.erase(to_context_handle(ctx));
+      if (!taken.has_value()) {
+        return make_error(Errc::InvalidHandle, ctx == nullptr ? "the context handle is null"
+                                                              : "the context handle is stale or already destroyed");
+      }
+      box = std::move(*taken);
+      st.live_serials.erase(box->serial);
+    }
+    // The ABI frees whatever the caller left allocated. Keep going after a failure so nothing leaks, and
+    // report the first one.
+    Status first_failure;
+    for (auto& entry : box->buffers.drain()) {
+      Status released = box->device->release(entry.second.ptr);
+      if (!released.ok() && first_failure.ok()) first_failure = std::move(released);
+    }
+    box.reset();
+    return first_failure;
+  });
+}
+
+zethus_status c_context_info(zethus_context* ctx, zethus_context_info* out, zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    if (Status s = check_out_struct(out, "context_info"); !s.ok()) return s;
+    auto box = lookup_context(ctx);
+    if (!box) return std::move(box).take_error();
+    auto info = box.value()->device->info();
+    if (!info) return std::move(info).take_error();
+    zethus_context_info d{};
+    d.struct_size = out->struct_size;
+    copy_text(d.device_name, info->device_name);
+    copy_text(d.architecture, info->architecture);
+    d.total_memory_bytes = info->total_memory_bytes;
+    d.free_memory_bytes = info->free_memory_bytes;
+    copy_text(d.runtime_version, info->runtime_version);
+    copy_text(d.library_versions, info->library_versions);
+    std::memcpy(out, &d, sizeof d);
+    return {};
+  });
+}
+
+zethus_status c_context_synchronize(zethus_context* ctx, zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    auto box = lookup_context(ctx);
+    if (!box) return std::move(box).take_error();
+    return box.value()->device->synchronize();
+  });
+}
+
+zethus_status c_buffer_alloc(zethus_context* ctx, std::uint64_t size_bytes, zethus_buffer* out, zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    if (out == nullptr) return invalid("buffer_alloc: the output pointer is null");
+    *out = 0;
+    auto box = lookup_context(ctx);
+    if (!box) return std::move(box).take_error();
+    if (size_bytes == 0) return invalid("buffer_alloc: a zero-sized buffer is rejected");
+    auto ptr = box.value()->device->allocate(size_bytes);
+    if (!ptr) return std::move(ptr).take_error();
+    auto handle = box.value()->buffers.insert(BufferRecord{ptr.value(), size_bytes});
+    if (!handle) {
+      Status ignored = box.value()->device->release(ptr.value());  // best effort: the insert failure is the news
+      (void)ignored;
+      return std::move(handle).take_error();
+    }
+    *out = handle.value();
+    return {};
+  });
+}
+
+zethus_status c_buffer_free(zethus_context* ctx, zethus_buffer buffer, zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    auto box = lookup_context(ctx);
+    if (!box) return std::move(box).take_error();
+    auto taken = box.value()->buffers.erase(buffer);
+    if (!taken.has_value()) {
+      return make_error(Errc::InvalidHandle, "buffer_free: the buffer handle is zero, stale, already freed, or from another context");
+    }
+    return box.value()->device->release(taken->ptr);
+  });
+}
+
+zethus_status c_buffer_upload(zethus_context* ctx, zethus_buffer dst, std::uint64_t dst_offset_bytes, const void* src,
+                              std::uint64_t size_bytes, zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    auto box = lookup_context(ctx);
+    if (!box) return std::move(box).take_error();
+    auto rec = lookup_buffer(*box.value(), dst, "buffer_upload");
+    if (!rec) return std::move(rec).take_error();
+    if (!checked::range_within(dst_offset_bytes, size_bytes, rec.value()->size)) {
+      return invalid(strf("buffer_upload: bytes [%llu, +%llu) are outside the buffer (%llu bytes)",
+                          static_cast<unsigned long long>(dst_offset_bytes), static_cast<unsigned long long>(size_bytes),
+                          static_cast<unsigned long long>(rec.value()->size)));
+    }
+    if (size_bytes == 0) return {};
+    if (src == nullptr) return invalid("buffer_upload: the host source pointer is null");
+    return box.value()->device->upload(static_cast<char*>(rec.value()->ptr) + dst_offset_bytes, src, size_bytes);
+  });
+}
+
+zethus_status c_buffer_download(zethus_context* ctx, zethus_buffer src, std::uint64_t src_offset_bytes, void* dst,
+                                std::uint64_t size_bytes, zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    auto box = lookup_context(ctx);
+    if (!box) return std::move(box).take_error();
+    auto rec = lookup_buffer(*box.value(), src, "buffer_download");
+    if (!rec) return std::move(rec).take_error();
+    if (!checked::range_within(src_offset_bytes, size_bytes, rec.value()->size)) {
+      return invalid(strf("buffer_download: bytes [%llu, +%llu) are outside the buffer (%llu bytes)",
+                          static_cast<unsigned long long>(src_offset_bytes), static_cast<unsigned long long>(size_bytes),
+                          static_cast<unsigned long long>(rec.value()->size)));
+    }
+    if (size_bytes == 0) {
+      // Still a synchronisation point, as the ABI promises for every download.
+      return box.value()->device->synchronize();
+    }
+    if (dst == nullptr) return invalid("buffer_download: the host destination pointer is null");
+    return box.value()->device->download(dst, static_cast<const char*>(rec.value()->ptr) + src_offset_bytes, size_bytes);
+  });
+}
+
+zethus_status c_gemm_run(zethus_context* ctx, const zethus_gemm_desc* desc, const zethus_buffer_ref* a,
+                         const zethus_buffer_ref* b, const zethus_buffer_ref* c, zethus_gemm_report* report,
+                         zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    auto box = lookup_context(ctx);
+    if (!box) return std::move(box).take_error();
+    if (report != nullptr) {
+      if (Status s = check_out_struct(report, "gemm_run report"); !s.ok()) return s;
+    }
+    auto resolved = resolve_gemm(desc);
+    if (!resolved) return std::move(resolved).take_error();
+    const ResolvedGemm& g = resolved.value();
+
+    auto op_a = resolve_operand(*box.value(), a, "A", g.extents.a, g.problem.a_type);
+    if (!op_a) return std::move(op_a).take_error();
+    auto op_b = resolve_operand(*box.value(), b, "B", g.extents.b, g.problem.b_type);
+    if (!op_b) return std::move(op_b).take_error();
+    auto op_c = resolve_operand(*box.value(), c, "C", g.extents.c, g.problem.c_type);
+    if (!op_c) return std::move(op_c).take_error();
+    if (overlaps(op_c.value(), op_a.value())) return invalid("gemm: C overlaps A; in-place products are not supported");
+    if (overlaps(op_c.value(), op_b.value())) return invalid("gemm: C overlaps B; in-place products are not supported");
+
+    GemmOperands operands;
+    operands.a = op_a.value().ptr;
+    operands.b = op_b.value().ptr;
+    operands.c = op_c.value().ptr;
+    if (Status ran = g.selection.runner->run(*box.value()->device, g.problem, operands); !ran.ok()) return ran;
+
+    if (report != nullptr) {
+      zethus_gemm_report r{};
+      r.struct_size = report->struct_size;
+      r.implementation_index = g.selection.index;
+      copy_text(r.implementation, g.selection.runner->info().name);
+      std::memcpy(report, &r, sizeof r);
+    }
+    return {};
+  });
+}
+
+Status validate_runners(Backend& b) {
+  std::set<std::string> names;
+  for (const GemmRunner* runner : b.gemm_runners()) {
+    if (runner == nullptr) return make_error(Errc::Internal, "the backend lists a null GEMM runner");
+    const GemmImplInfo& info = runner->info();
+    const std::size_t name_capacity = sizeof(zethus_gemm_impl_info::name);
+    const std::size_t library_capacity = sizeof(zethus_gemm_impl_info::library);
+    if (info.name.empty() || info.name.size() >= name_capacity) {
+      return make_error(Errc::Internal, strf("GEMM implementation name '%s' is empty or longer than %zu bytes",
+                                             info.name.c_str(), name_capacity - 1));
+    }
+    if (info.library.size() >= library_capacity) {
+      return make_error(Errc::Internal, strf("GEMM implementation '%s' names a library longer than %zu bytes",
+                                             info.name.c_str(), library_capacity - 1));
+    }
+    if (!names.insert(info.name).second) {
+      return make_error(Errc::Internal, strf("two GEMM implementations are both called '%s'", info.name.c_str()));
+    }
+    if (info.combos.empty() || info.combos.size() > ZETHUS_GEMM_MAX_COMBOS) {
+      return make_error(Errc::Internal, strf("GEMM implementation '%s' lists %zu type combinations (1 to %u allowed)",
+                                             info.name.c_str(), info.combos.size(), static_cast<unsigned>(ZETHUS_GEMM_MAX_COMBOS)));
+    }
+    for (const GemmCombo& combo : info.combos) {
+      for (DType t : {combo.a, combo.b, combo.c, combo.compute}) {
+        if (dtype_size(t) == 0) {
+          return make_error(Errc::Internal, strf("GEMM implementation '%s' lists an invalid dtype", info.name.c_str()));
+        }
+      }
+    }
+  }
+  return {};
+}
+
+}  // namespace
+
+Result<const zethus_backend_api*> make_backend_api(Backend& b) {
+  State& st = state();
+  std::lock_guard<std::mutex> lock(st.mutex);
+  if (st.backend != nullptr && st.backend != &b) {
+    return make_error(Errc::Internal, "this plugin library already serves a different backend object");
+  }
+  if (st.table_ready) return static_cast<const zethus_backend_api*>(&st.api);
+  if (Status valid = validate_runners(b); !valid.ok()) return std::move(valid).take_error();
+
+  zethus_backend_api api{};
+  api.struct_size = static_cast<std::uint32_t>(sizeof(zethus_backend_api));
+  api.abi_major = ZETHUS_ABI_VERSION_MAJOR;
+  api.abi_minor = ZETHUS_ABI_VERSION_MINOR;
+  api.describe = &c_describe;
+  api.gemm_implementation_count = &c_gemm_implementation_count;
+  api.gemm_implementation_info = &c_gemm_implementation_info;
+  api.gemm_check = &c_gemm_check;
+  api.context_create = &c_context_create;
+  api.context_destroy = &c_context_destroy;
+  api.context_info = &c_context_info;
+  api.context_synchronize = &c_context_synchronize;
+  api.buffer_alloc = &c_buffer_alloc;
+  api.buffer_free = &c_buffer_free;
+  api.buffer_upload = &c_buffer_upload;
+  api.buffer_download = &c_buffer_download;
+  api.gemm_run = &c_gemm_run;
+  st.api = api;
+  st.backend = &b;
+  st.table_ready = true;
+  return static_cast<const zethus_backend_api*>(&st.api);
+}
+
+Status check_requested_revision(std::uint32_t abi_major, std::uint32_t abi_minor, const zethus_backend_api** out) {
+  if (out == nullptr) return make_error(Errc::InvalidArgument, "zethus_backend_get_api: the output pointer is null");
+  *out = nullptr;
+  if (abi_major != ZETHUS_ABI_VERSION_MAJOR) {
+    return make_error(Errc::Version, strf("this plugin implements ABI %u.%u; the host asked for major version %u",
+                                          static_cast<unsigned>(ZETHUS_ABI_VERSION_MAJOR),
+                                          static_cast<unsigned>(ZETHUS_ABI_VERSION_MINOR), static_cast<unsigned>(abi_major)));
+  }
+  if (abi_minor > ZETHUS_ABI_VERSION_MINOR) {
+    return make_error(Errc::Version, strf("this plugin implements ABI %u.%u; the host needs at least minor version %u",
+                                          static_cast<unsigned>(ZETHUS_ABI_VERSION_MAJOR),
+                                          static_cast<unsigned>(ZETHUS_ABI_VERSION_MINOR), static_cast<unsigned>(abi_minor)));
+  }
+  return {};
+}
+
+}  // namespace zethus::backend

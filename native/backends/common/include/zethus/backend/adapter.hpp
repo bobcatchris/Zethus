@@ -1,0 +1,109 @@
+// The plugin side of the C ABI, written once.
+//
+// A backend plugin implements three small C++ interfaces (Backend, DeviceContext, GemmRunner) and
+// exports zethus_backend_get_api as a one-line call to serve_get_api<MyBackend>. Everything the ABI
+// promises that is not vendor specific lives here, so every plugin keeps it:
+//
+//   - every C function runs inside the exception barrier (nothing unwinds into the host);
+//   - struct_size and argument validation, bounded caller-owned error records, "untouched on success";
+//   - context and buffer handles are generation-checked: null, stale, freed, foreign and double-freed
+//     handles are ZETHUS_ERROR_INVALID_HANDLE, never a crash and never someone else's memory;
+//   - every device access is range checked against the buffer before a runner sees a pointer;
+//   - implementation selection: a named implementation that cannot run the problem fails as
+//     UNSUPPORTED, an unnamed request takes the first that can, and nothing is ever substituted.
+//
+// Vendor code stays in the interface implementations; this file never includes a vendor header.
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+
+#include "zethus/abi/backend.h"
+#include "zethus/backend/gemm.hpp"
+#include "zethus/backend/status.hpp"
+#include "zethus/runtime/result.hpp"
+
+namespace zethus::backend {
+
+struct BackendInfo {
+  std::string name;     // "hip"
+  std::string vendor;   // "amd"
+  std::string version;  // the plugin's own version
+  std::string build_libraries;
+  bool device{false};  // executes on an accelerator rather than the host
+};
+
+struct ContextInfo {
+  std::string device_name;
+  std::string architecture;
+  std::uint64_t total_memory_bytes{0};
+  std::uint64_t free_memory_bytes{0};
+  std::string runtime_version;
+  std::string library_versions;
+};
+
+struct ContextOptions {
+  std::int32_t device_ordinal{0};
+};
+
+// One device, one stream. Used from one thread at a time. Device addresses are plain pointers here;
+// the C ABI never shows them to the host.
+class DeviceContext {
+ public:
+  virtual ~DeviceContext() = default;
+  virtual Result<ContextInfo> info() = 0;
+  // Blocks until all work enqueued on the context has finished, and reports a failure of that work.
+  virtual Status synchronize() = 0;
+  virtual Result<void*> allocate(std::uint64_t bytes) = 0;
+  virtual Status release(void* device_ptr) = 0;
+  // Both copies are complete when they return: the host pointer is not used afterwards.
+  virtual Status upload(void* device_dst, const void* host_src, std::uint64_t bytes) = 0;
+  virtual Status download(void* host_dst, const void* device_src, std::uint64_t bytes) = 0;
+};
+
+class GemmRunner {
+ public:
+  virtual ~GemmRunner() = default;
+  virtual const GemmImplInfo& info() const noexcept = 0;
+  // Static: no device access, no vendor runtime call. Unsupported with a reason, or ok.
+  virtual Status supports(const GemmProblem& problem) const = 0;
+  // Enqueues the product on the context's stream. The operands are device addresses with the buffer
+  // offsets applied; their extents have been checked against the buffer sizes.
+  virtual Status run(DeviceContext& context, const GemmProblem& problem, const GemmOperands& operands) = 0;
+};
+
+class Backend {
+ public:
+  virtual ~Backend() = default;
+  virtual BackendInfo describe() const = 0;
+  virtual std::span<GemmRunner* const> gemm_runners() const noexcept = 0;
+  // The first call that may touch the vendor runtime.
+  virtual Result<std::unique_ptr<DeviceContext>> create_context(const ContextOptions& options) = 0;
+};
+
+// Builds the function table for the backend. One backend per plugin library; calling it again with the
+// same backend returns the same table, with a different one it fails. Checks the runners' static
+// descriptions (names, combo counts) so a malformed plugin fails at load, not mid-job.
+Result<const zethus_backend_api*> make_backend_api(Backend& backend);
+
+// Validates the revision the host asked for and fills *out.
+Status check_requested_revision(std::uint32_t abi_major, std::uint32_t abi_minor, const zethus_backend_api** out);
+
+// The whole body of zethus_backend_get_api. The backend object is created on first use and lives until
+// the library is unloaded; its constructor must not touch the vendor runtime.
+template <class B>
+zethus_status serve_get_api(std::uint32_t abi_major, std::uint32_t abi_minor, const zethus_backend_api** out,
+                            zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    if (Status revision = check_requested_revision(abi_major, abi_minor, out); !revision.ok()) return revision;
+    static B backend;
+    auto api = make_backend_api(backend);
+    if (!api) return std::move(api).take_error();
+    *out = api.value();
+    return {};
+  });
+}
+
+}  // namespace zethus::backend

@@ -20,6 +20,25 @@ zethus_add_test(cli_test
     SOURCES core/cli_test.cpp
     LIBS zethus_cli)
 
+# ---- backend plugins ----------------------------------------------------------------------------
+# The plugin-side kit on its own: status mapping, bounded error records, handle tables, descriptor rules.
+zethus_add_test(backend_kit_test
+    SOURCES backends/backend_kit_test.cpp
+    LIBS zethus_backend_kit)
+
+# The conformance suite against the host-only mock plugin, on every build and every machine.
+zethus_add_test(mock_backend_test
+    SOURCES backends/mock_backend_test.cpp
+    LIBS zethus_backend_host zethus_formats
+    DEPENDS zethus_backend_mock)
+
+# The mock with its fault injectors listed: device errors, C++ exceptions and bad_alloc must cross the
+# C boundary as statuses. A separate binary because the plugin reads its switch once.
+zethus_add_test(mock_fault_test
+    SOURCES backends/mock_fault_test.cpp
+    LIBS zethus_backend_host zethus_formats
+    DEPENDS zethus_backend_mock)
+
 # Needs the real checkpoints under ckpts/ (or ZETHUS_CKPTS_DIR); reported as skipped without them.
 zethus_add_test(models_real_test
     SOURCES models/models_real_test.cpp
