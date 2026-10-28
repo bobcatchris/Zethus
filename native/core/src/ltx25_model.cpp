@@ -7,17 +7,16 @@
 #include <optional>
 #include <utility>
 
+#include "ltx25_dense.hpp"
 #include "ltx25_device.hpp"
 #include "zethus/runtime/strutil.hpp"
 
 namespace zethus::ltx25 {
 namespace {
 
-using detail::code;
-using detail::decode;
-using detail::encode;
+using detail::Dense;
 using detail::kAux;
-using host::BufferRef;
+using detail::silu;
 
 constexpr const char* kKeyPrefix = "model.diffusion_model.";
 
@@ -57,11 +56,6 @@ LayerShape expected_shape(HeadLinear slot, const ModelDims& d) {
 Error stage_error(const char* stage, Error e) {
   e.message = strf("LTX 2.5 model, %s: %s", stage, e.message.c_str());
   return e;
-}
-
-// x / (1 + exp(-x)), the way the engine's SiLU forms it, in float32.
-void silu(std::vector<float>& values) {
-  for (float& x : values) x = x / (1.0F + std::exp(-x));
 }
 
 // The runs a caller of the output head gives: tokens of each, in order, none empty, adding up to `tokens`, not more than the model takes.
@@ -142,58 +136,15 @@ struct Ltx25Model::Impl {
   BlockOptions options;
   ModelWeightSource* source{nullptr};
 
-  struct Dense {
-    std::optional<host::Buffer> weight;  // [out, in], the activation type
-    std::optional<host::Buffer> bias;    // [out], float32
-    std::uint32_t out{0};
-    std::uint32_t in{0};
-  };
   std::vector<Dense> head;             // by HeadLinear
   std::vector<float> output_table;     // [2, dim], float32
 
-  Result<host::Buffer> upload_new(DType type, std::span<const float> values) {
-    Result<host::Buffer> buffer = ctx->allocate(std::max<std::uint64_t>(values.size() * dtype_size(type), 16));
-    if (!buffer) return std::move(buffer).take_error();
-    const std::vector<std::byte> bytes = encode(type, values);
-    if (Status s = ctx->upload(buffer.value(), 0, bytes); !s.ok()) return std::move(s).take_error();
-    return buffer;
-  }
-
   // out[rows, layer.out] = input[rows, layer.in] . weight^T + bias, input and output through the host as float32.
   Result<std::vector<float>> run_dense(const Dense& layer, std::span<const float> input, std::uint64_t rows) {
-    if (input.size() != rows * layer.in) {
-      return make_error(Errc::Internal, strf("a layer of %u inputs was given %zu values for %llu rows", layer.in, input.size(),
-                                             static_cast<unsigned long long>(rows)));
-    }
-    Result<host::Buffer> src = upload_new(act, input);
-    if (!src) return std::move(src).take_error();
-    const std::uint64_t out_bytes = rows * layer.out * dtype_size(act);
-    Result<host::Buffer> dst = ctx->allocate(std::max<std::uint64_t>(out_bytes, 16));
-    if (!dst) return std::move(dst).take_error();
-
-    detail::GemmShape g;
-    g.m = static_cast<std::int64_t>(rows);
-    g.n = layer.out;
-    g.k = layer.in;
-    g.trans_b = true;
-    g.a = g.b = g.c = act;
-    g.lda = g.ldb = layer.in;
-    g.ldc = layer.out;
-    if (Status s = detail::run_gemm(*ctx, options.gemm_implementation, g, {&src.value(), 0}, {&*layer.weight, 0}, {&dst.value(), 0}); !s.ok()) {
-      return std::move(s).take_error();
-    }
-    if (layer.bias) {
-      zethus_op_desc d = detail::op_desc(ZETHUS_OP_BIAS_ADD, act, rows, layer.out);
-      d.aux_dtype = code(kAux);
-      const BufferRef refs[] = {{&dst.value(), 0}, {&dst.value(), 0}, {&*layer.bias, 0}};
-      if (Status s = ctx->op(d, refs); !s.ok()) return std::move(s).take_error();
-    }
-    if (Status s = ctx->synchronize(); !s.ok()) return std::move(s).take_error();
-    std::vector<std::byte> bytes(static_cast<std::size_t>(out_bytes));
-    if (Status s = ctx->download(dst.value(), 0, bytes); !s.ok()) return std::move(s).take_error();
-    return decode(act, bytes);
+    return detail::run_dense(*ctx, options.gemm_implementation, act, layer, input, rows);
   }
 
+  Result<StreamStart> start(const ModelInputs& in, bool capture);
   Result<ModelResult> run(const ModelInputs& in, bool capture);
   Result<HeadResult> output_head(std::span<const float> stream, std::span<const float> embedded_timestep, std::uint64_t T,
                                  std::span<const std::uint32_t> run_rows);
@@ -263,11 +214,7 @@ Result<HeadResult> Ltx25Model::Impl::output_head(std::span<const float> stream, 
   return out;
 }
 
-Result<ModelResult> Ltx25Model::Impl::run(const ModelInputs& in, bool capture) {
-  const auto started = std::chrono::steady_clock::now();
-  const auto since = [](std::chrono::steady_clock::time_point from) {
-    return std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count();
-  };
+Result<StreamStart> Ltx25Model::Impl::start(const ModelInputs& in, bool capture) {
   const std::uint64_t T = in.tokens, S = in.context_tokens;
   const std::uint64_t C = dims.block.context_dim;
   if (T == 0 || S == 0) {
@@ -284,9 +231,9 @@ Result<ModelResult> Ltx25Model::Impl::run(const ModelInputs& in, bool capture) {
   if (in.context.size() != S * C) return size_error("context", in.context.size(), S * C);
   if (!std::isfinite(in.sigma)) return make_error(Errc::InvalidArgument, "LTX 2.5 model: sigma must be finite");
 
-  ModelResult result;
+  StreamStart begun;
   const auto keep = [&](const std::string& name, const std::vector<float>& values) {
-    if (capture) result.stages.push_back({name, values});
+    if (capture) begun.stages.push_back({name, values});
   };
 
   // ---- the input projection
@@ -356,8 +303,36 @@ Result<ModelResult> Ltx25Model::Impl::run(const ModelInputs& in, bool capture) {
   keep("cos", tables.value().cos);
   keep("sin", tables.value().sin);
 
+  begun.x = std::move(x0).value();
+  begun.run_rows = std::move(run_rows);
+  begun.embedded_timestep = std::move(main_cond.value().emb);
+  begun.modulation = std::move(main_cond.value().modulation);
+  begun.prompt_modulation = std::move(prompt_cond.value().modulation);
+  begun.cos = std::move(tables.value().cos);
+  begun.sin = std::move(tables.value().sin);
+  return begun;
+}
+
+Result<ModelResult> Ltx25Model::Impl::run(const ModelInputs& in, bool capture) {
+  const auto started = std::chrono::steady_clock::now();
+  const auto since = [](std::chrono::steady_clock::time_point from) {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count();
+  };
+  const std::uint64_t T = in.tokens;
+
+  // ---- the input projection, the conditioning and the tables
+  Result<StreamStart> begun = start(in, capture);
+  if (!begun) return std::move(begun).take_error();
+  StreamStart& first = begun.value();
+
+  ModelResult result;
+  result.stages = std::move(first.stages);
+  const auto keep = [&](const std::string& name, const std::vector<float>& values) {
+    if (capture) result.stages.push_back({name, values});
+  };
+
   // ---- the blocks, one at a time
-  std::vector<float> x = std::move(x0).value();
+  std::vector<float> x = std::move(first.x);
   for (std::uint32_t i = 0; i < dims.layers; ++i) {
     const std::string what = strf("block %u", i);
     const auto load_started = std::chrono::steady_clock::now();
@@ -373,11 +348,11 @@ Result<ModelResult> Ltx25Model::Impl::run(const ModelInputs& in, bool capture) {
     inputs.context_tokens = in.context_tokens;
     inputs.x = x;
     inputs.context = in.context;
-    inputs.mod = main_cond.value().modulation;
-    inputs.prompt_mod = prompt_cond.value().modulation;
-    inputs.cos = tables.value().cos;
-    inputs.sin = tables.value().sin;
-    inputs.run_rows = run_rows;
+    inputs.mod = first.modulation;
+    inputs.prompt_mod = first.prompt_modulation;
+    inputs.cos = first.cos;
+    inputs.sin = first.sin;
+    inputs.run_rows = first.run_rows;
     Result<BlockResult> ran = block.value().run(inputs, false);
     if (!ran) return stage_error(what.c_str(), std::move(ran).take_error());
     x = std::move(ran.value().x);
@@ -386,7 +361,7 @@ Result<ModelResult> Ltx25Model::Impl::run(const ModelInputs& in, bool capture) {
   }
 
   // ---- the output head
-  Result<HeadResult> finished = output_head(x, main_cond.value().emb, T, run_rows);
+  Result<HeadResult> finished = output_head(x, first.embedded_timestep, T, first.run_rows);
   if (!finished) return std::move(finished).take_error();
   keep("out_shift", finished.value().shift);
   keep("out_scale", finished.value().scale);
@@ -408,6 +383,8 @@ const ModelDims& Ltx25Model::dims() const noexcept { return impl_->dims; }
 DType Ltx25Model::activation() const noexcept { return impl_->act; }
 
 Result<ModelResult> Ltx25Model::run(const ModelInputs& inputs, bool capture_stages) { return impl_->run(inputs, capture_stages); }
+
+Result<StreamStart> Ltx25Model::start(const ModelInputs& inputs, bool capture_stages) { return impl_->start(inputs, capture_stages); }
 
 Result<HeadResult> Ltx25Model::output_head(std::span<const float> stream, std::span<const float> embedded_timestep, std::uint32_t tokens,
                                            std::span<const std::uint32_t> run_rows) {
@@ -453,43 +430,10 @@ Result<Ltx25Model> Ltx25Model::create(host::Context& context, const ModelDims& d
       e.message = what + ": " + e.message;
       return e;
     }
-    LinearWeights& w = layer.value();
     const LayerShape want = expected_shape(slot, dims);
-    if (w.out_features != want.out || w.in_features != want.in) {
-      return make_error(Errc::InvalidArgument, strf("%s is [%u, %u], the model's dimensions need [%llu, %llu]", what.c_str(), w.out_features,
-                                                    w.in_features, static_cast<unsigned long long>(want.out),
-                                                    static_cast<unsigned long long>(want.in)));
-    }
-    if (w.rotation_group != 0) {
-      return make_error(Errc::Unsupported, strf("%s carries a ConvRot rotation; the model's head layers are plain floating-point layers", what.c_str()));
-    }
-    if (w.weight.size() != static_cast<std::uint64_t>(w.out_features) * w.in_features) {
-      return make_error(Errc::InvalidArgument, strf("%s holds %llu weights, expected %llu", what.c_str(),
-                                                    static_cast<unsigned long long>(w.weight.size()),
-                                                    static_cast<unsigned long long>(static_cast<std::uint64_t>(w.out_features) * w.in_features)));
-    }
-    if (w.bias.size() != w.out_features) {
-      return make_error(Errc::InvalidArgument, strf("%s has %llu bias values, expected %u (every head layer has a bias)", what.c_str(),
-                                                    static_cast<unsigned long long>(w.bias.size()), w.out_features));
-    }
-    Result<host::Buffer> weight = impl->upload_new(activation, w.weight);
-    if (!weight) {
-      Error e = std::move(weight).take_error();
-      e.message = what + ": " + e.message;
-      return e;
-    }
-    Result<host::Buffer> bias = impl->upload_new(kAux, w.bias);
-    if (!bias) {
-      Error e = std::move(bias).take_error();
-      e.message = what + " bias: " + e.message;
-      return e;
-    }
-    Impl::Dense dense;
-    dense.weight.emplace(std::move(weight).value());
-    dense.bias.emplace(std::move(bias).value());
-    dense.out = w.out_features;
-    dense.in = w.in_features;
-    impl->head[i] = std::move(dense);
+    Result<Dense> dense = detail::upload_dense(context, activation, what, layer.value(), want.out, want.in);
+    if (!dense) return std::move(dense).take_error();
+    impl->head[i] = std::move(dense).value();
   }
 
   Result<std::vector<float>> table = weights.output_table();

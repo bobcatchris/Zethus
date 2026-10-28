@@ -1,0 +1,430 @@
+#include "ltx25_stage_ops.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstring>
+#include <utility>
+
+#include "zethus/runtime/strutil.hpp"
+
+namespace zethus::ltx25::detail {
+
+#define ZB_TRY(stage, expr)                                                         \
+  do {                                                                              \
+    ::zethus::Status zb_status = (expr);                                            \
+    if (!zb_status.ok()) return stage_error((stage), std::move(zb_status).take_error()); \
+  } while (false)
+
+StageOps::StageOps(host::Context& context, DType activation, BlockOptions block_options, std::uint32_t head_count, std::uint32_t head_width,
+                   float epsilon, const char* stage_label)
+    : ctx(&context),
+      act(activation),
+      options(std::move(block_options)),
+      heads(head_count),
+      head_dim(head_width),
+      norm_eps(epsilon),
+      label(stage_label) {}
+
+Error StageOps::stage_error(const char* stage, Error e) const {
+  e.message = strf("%s, %s: %s", label, stage, e.message.c_str());
+  return e;
+}
+
+Status StageOps::upload_into(const host::Buffer& dst, DType type, std::span<const float> values) {
+  const std::vector<std::byte> bytes = encode(type, values);
+  return ctx->upload(dst, 0, bytes);
+}
+
+Result<host::Buffer> StageOps::upload_new(DType type, std::span<const float> values) {
+  Result<host::Buffer> buffer = ctx->allocate(std::max<std::uint64_t>(values.size() * dtype_size(type), 16));
+  if (!buffer) return std::move(buffer).take_error();
+  if (Status s = upload_into(buffer.value(), type, values); !s.ok()) return std::move(s).take_error();
+  return buffer;
+}
+
+std::uint64_t StageOps::score_rows(std::uint64_t tokens, std::uint64_t key_tokens) const noexcept {
+  const std::uint64_t per_row = static_cast<std::uint64_t>(heads) * key_tokens;
+  const std::uint64_t fit = std::max<std::uint64_t>(options.score_budget_elements / std::max<std::uint64_t>(per_row, 1), 1);
+  return std::min(fit, tokens);
+}
+
+Status StageOps::ensure_rot(std::uint64_t elements) {
+  if (rot && rot_elements >= elements) return {};
+  rotation.valid = false;
+  Result<host::Buffer> buffer = ctx->allocate(std::max<std::uint64_t>(elements * act_bytes(), 16));
+  if (!buffer) return std::move(buffer).take_error();
+  rot.emplace(std::move(buffer).value());
+  rot_elements = elements;
+  return {};
+}
+
+Status StageOps::ensure_ones(std::uint64_t rows) {
+  if (ones && ones_rows >= rows) return {};
+  const std::vector<float> values(static_cast<std::size_t>(rows), 1.0F);
+  Result<host::Buffer> buffer = upload_new(act, values);
+  if (!buffer) return std::move(buffer).take_error();
+  ones.emplace(std::move(buffer).value());
+  ones_rows = rows;
+  return {};
+}
+
+Status StageOps::ensure_hadamard(std::uint32_t group) {
+  if (group == 0 || hadamard.count(group) != 0) return {};
+  Result<std::vector<float>> matrix = regular_hadamard(group);
+  if (!matrix) return std::move(matrix).take_error();
+  Result<host::Buffer> buffer = upload_new(act, matrix.value());
+  if (!buffer) return std::move(buffer).take_error();
+  hadamard.emplace(group, std::move(buffer).value());
+  return {};
+}
+
+Status StageOps::gemm(const GemmShape& g, const BufferRef& a, const BufferRef& b, const BufferRef& c) {
+  return detail::run_gemm(*ctx, options.gemm_implementation, g, a, b, c);
+}
+
+Status StageOps::run_op(const zethus_op_desc& d, std::initializer_list<BufferRef> refs) {
+  return ctx->op(d, std::span<const BufferRef>(refs.begin(), refs.size()));
+}
+
+zethus_op_desc StageOps::op_desc(zethus_op_kind kind, DType type, std::uint64_t rows, std::uint64_t cols) const {
+  return detail::op_desc(kind, type, rows, cols);
+}
+
+Status StageOps::modulate(const host::Buffer& src, const host::Buffer& dst, std::uint64_t row0, std::uint64_t rows, std::uint64_t cols,
+                          bool rms, const host::Buffer& vec, std::uint64_t scale_row, std::uint64_t shift_row) {
+  rotation.valid = false;
+  zethus_op_desc d = op_desc(ZETHUS_OP_ROW_NORM, act, rows, cols);
+  d.flags = ZETHUS_ROWNORM_SCALE | ZETHUS_ROWNORM_SCALE_PLUS_ONE | ZETHUS_ROWNORM_SHIFT;
+  if (rms) d.flags |= ZETHUS_ROWNORM_RMS;
+  d.aux_dtype = code(kAux);
+  d.eps = rms ? static_cast<double>(norm_eps) : 0.0;
+  const std::uint64_t at = row0 * cols * act_bytes();
+  return run_op(d, {{&src, at}, {&dst, at}, {&vec, scale_row * cols * kAuxBytes}, {&vec, shift_row * cols * kAuxBytes}});
+}
+
+Status StageOps::rms_weighted(const host::Buffer& x, std::uint64_t rows, std::uint64_t cols, const host::Buffer& weight) {
+  zethus_op_desc d = op_desc(ZETHUS_OP_ROW_NORM, act, rows, cols);
+  d.flags = ZETHUS_ROWNORM_RMS | ZETHUS_ROWNORM_WEIGHT;
+  d.aux_dtype = code(kAux);
+  d.eps = static_cast<double>(norm_eps);
+  return run_op(d, {{&x, 0}, {&x, 0}, {&weight, 0}});
+}
+
+Status StageOps::bias_add(const host::Buffer& x, DType type, std::uint64_t rows, std::uint64_t cols, const host::Buffer& bias) {
+  zethus_op_desc d = op_desc(ZETHUS_OP_BIAS_ADD, type, rows, cols);
+  d.aux_dtype = code(kAux);
+  return run_op(d, {{&x, 0}, {&x, 0}, {&bias, 0}});
+}
+
+Status StageOps::gelu(const host::Buffer& x, std::uint64_t rows, std::uint64_t cols) {
+  rotation.valid = false;
+  const zethus_op_desc d = op_desc(ZETHUS_OP_GELU_TANH, act, rows, cols);
+  return run_op(d, {{&x, 0}, {&x, 0}});
+}
+
+Status StageOps::heads_split(const host::Buffer& x, const host::Buffer& y, std::uint64_t tokens, const host::Buffer* cos,
+                             const host::Buffer* sin) {
+  zethus_op_desc d = op_desc(ZETHUS_OP_HEADS_SPLIT, act, tokens, 0);
+  d.heads = heads;
+  d.head_dim = head_dim;
+  if (cos != nullptr && sin != nullptr) {
+    d.flags = ZETHUS_HEADS_SPLIT_ROPE;
+    d.aux_dtype = code(kAux);
+    return run_op(d, {{&x, 0}, {&y, 0}, {cos, 0}, {sin, 0}});
+  }
+  return run_op(d, {{&x, 0}, {&y, 0}});
+}
+
+Status StageOps::heads_merge_gated(const host::Buffer& x, const host::Buffer& y, std::uint64_t tokens, const host::Buffer& gate) {
+  rotation.valid = false;
+  zethus_op_desc d = op_desc(ZETHUS_OP_HEADS_MERGE, act, tokens, 0);
+  d.heads = heads;
+  d.head_dim = head_dim;
+  d.flags = ZETHUS_HEADS_MERGE_GATE;
+  d.aux_dtype = code(kAux);
+  d.scalar = 2.0;
+  return run_op(d, {{&x, 0}, {&y, 0}, {&gate, 0}});
+}
+
+Status StageOps::gated_residual(const host::Buffer& x, const host::Buffer& a, std::uint64_t row0, std::uint64_t rows, std::uint64_t cols,
+                                const host::Buffer& vec, std::uint64_t gate_row) {
+  zethus_op_desc d = op_desc(ZETHUS_OP_GATED_RESIDUAL, act, rows, cols);
+  d.aux_dtype = code(kAux);
+  const std::uint64_t at = row0 * cols * act_bytes();
+  return run_op(d, {{&x, at}, {&a, at}, {&vec, gate_row * cols * kAuxBytes}, {&x, at}});
+}
+
+Result<BufferRef> StageOps::input_for(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows) {
+  if (layer.group == 0) return BufferRef{&src, 0};
+  const std::uint64_t cols = layer.in;
+  if (!(rotation.valid && rotation.source == &src && rotation.rows == rows && rotation.cols == cols && rotation.group == layer.group)) {
+    const auto found = hadamard.find(layer.group);
+    if (found == hadamard.end()) return make_error(Errc::Internal, strf("no rotation matrix for ConvRot group %u", layer.group));
+    if (!rot || rot_elements < rows * cols) {
+      return make_error(Errc::Internal, strf("the rotation scratch holds %llu activations, the layer needs %llu",
+                                             static_cast<unsigned long long>(rot_elements), static_cast<unsigned long long>(rows * cols)));
+    }
+    GemmShape g;
+    g.m = static_cast<std::int64_t>(rows * cols / layer.group);
+    g.n = layer.group;
+    g.k = layer.group;
+    g.a = g.b = g.c = act;
+    g.lda = g.ldb = g.ldc = layer.group;
+    if (Status s = gemm(g, {&src, 0}, {&found->second, 0}, {&*rot, 0}); !s.ok()) return std::move(s).take_error();
+    rotation = {&src, rows, cols, layer.group, true};
+  }
+  return BufferRef{&*rot, 0};
+}
+
+Status StageOps::linear(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows, const host::Buffer& dst, DType dst_type) {
+  Result<BufferRef> input = input_for(layer, src, rows);
+  if (!input) return std::move(input).take_error();
+  GemmShape g;
+  g.m = static_cast<std::int64_t>(rows);
+  g.n = layer.out;
+  g.k = layer.in;
+  g.trans_b = true;
+  g.a = g.b = act;
+  g.c = dst_type;
+  g.lda = g.ldb = layer.in;
+  g.ldc = layer.out;
+  if (layer.bias && dst_type == act && act != DType::F32) {
+    // A narrow product with a bias: the bias is summed in before the one rounding, as the engine's fused product does it.
+    if (!layer.bias_act) return make_error(Errc::Internal, "a biased layer of a narrow stage was uploaded without its bias in the activation type");
+    if (Status s = ensure_ones(rows); !s.ok()) return s;
+    return detail::run_biased_gemm(*ctx, options.gemm_implementation, g, input.value(), {&layer.weight, 0}, {&dst, 0}, *ones, *layer.bias_act);
+  }
+  if (Status s = gemm(g, input.value(), {&layer.weight, 0}, {&dst, 0}); !s.ok()) return s;
+  if (layer.bias) return bias_add(dst, dst_type, rows, layer.out, *layer.bias);
+  return {};
+}
+
+Result<LinearDevice> StageOps::upload_layer(const std::string& what, const LinearWeights& w, std::uint32_t want_out, std::uint32_t want_in) {
+  if (w.out_features != want_out || w.in_features != want_in) {
+    return make_error(Errc::InvalidArgument, strf("%s is [%u, %u], the block's dimensions need [%u, %u]", what.c_str(), w.out_features,
+                                                  w.in_features, want_out, want_in));
+  }
+  if (w.weight.size() != static_cast<std::uint64_t>(w.out_features) * w.in_features) {
+    return make_error(Errc::InvalidArgument, strf("%s holds %llu weights, expected %llu", what.c_str(),
+                                                  static_cast<unsigned long long>(w.weight.size()),
+                                                  static_cast<unsigned long long>(static_cast<std::uint64_t>(w.out_features) * w.in_features)));
+  }
+  if (!w.bias.empty() && w.bias.size() != w.out_features) {
+    return make_error(Errc::InvalidArgument, strf("%s has %llu bias values, expected %u", what.c_str(),
+                                                  static_cast<unsigned long long>(w.bias.size()), w.out_features));
+  }
+  if (w.rotation_group != 0 && (w.in_features % w.rotation_group) != 0) {
+    return make_error(Errc::InvalidArgument, strf("%s has %u input features, not a multiple of its ConvRot group %u", what.c_str(),
+                                                  w.in_features, w.rotation_group));
+  }
+
+  Result<host::Buffer> weight = upload_new(act, w.weight);
+  if (!weight) {
+    Error e = std::move(weight).take_error();
+    e.message = what + ": " + e.message;
+    return e;
+  }
+  LinearDevice device{std::move(weight).value(), std::nullopt, std::nullopt, w.out_features, w.in_features, w.rotation_group};
+  if (!w.bias.empty()) {
+    Result<host::Buffer> bias = upload_new(kAux, w.bias);
+    if (!bias) {
+      Error e = std::move(bias).take_error();
+      e.message = what + " bias: " + e.message;
+      return e;
+    }
+    device.bias.emplace(std::move(bias).value());
+    if (act != DType::F32) {
+      // The same values in the activation type, for the products stored in it (the engine's biases are parameters of that type).
+      Result<host::Buffer> narrow = upload_new(act, w.bias);
+      if (!narrow) {
+        Error e = std::move(narrow).take_error();
+        e.message = what + " bias: " + e.message;
+        return e;
+      }
+      device.bias_act.emplace(std::move(narrow).value());
+    }
+  }
+  return device;
+}
+
+// ------------------------------------------------------------------------------------------------------ capture
+
+Status StageOps::take(std::vector<BlockStage>& sink, const std::string& name, const host::Buffer& buffer, std::uint64_t elements, DType type) {
+  if (Status s = ctx->synchronize(); !s.ok()) return s;
+  std::vector<std::byte> bytes(static_cast<std::size_t>(elements * dtype_size(type)));
+  if (Status s = ctx->download(buffer, 0, bytes); !s.ok()) return s;
+  sink.push_back({name, decode(type, bytes)});
+  return {};
+}
+
+Status StageOps::take_heads_as_tokens(std::vector<BlockStage>& sink, const std::string& name, const host::Buffer& buffer, std::uint64_t tokens) {
+  if (Status s = ctx->synchronize(); !s.ok()) return s;
+  const std::uint64_t h_count = heads, d = head_dim;
+  std::vector<std::byte> bytes(static_cast<std::size_t>(h_count * tokens * d * dtype_size(act)));
+  if (Status s = ctx->download(buffer, 0, bytes); !s.ok()) return s;
+  const std::vector<float> head_major = decode(act, bytes);
+  std::vector<float> token_major(head_major.size());
+  for (std::uint64_t h = 0; h < h_count; ++h) {
+    for (std::uint64_t t = 0; t < tokens; ++t) {
+      std::memcpy(token_major.data() + (t * h_count + h) * d, head_major.data() + (h * tokens + t) * d, d * sizeof(float));
+    }
+  }
+  sink.push_back({name, std::move(token_major)});
+  return {};
+}
+
+// ---------------------------------------------------------------------------------------------------- attention
+
+Status StageOps::ensure_attention(AttentionScratch& scratch, std::uint64_t q_tokens, std::uint64_t key_tokens) {
+  if (scratch.qlin && scratch.q_tokens == q_tokens && scratch.key_tokens == key_tokens) return {};
+  rotation.valid = false;
+  AttentionScratch fresh;
+  fresh.q_tokens = q_tokens;
+  fresh.key_tokens = key_tokens;
+
+  const std::uint64_t a = act_bytes();
+  const std::uint64_t T = q_tokens, key_max = key_tokens;
+  const std::uint64_t in = inner(), H = heads, d = head_dim;
+  const std::uint64_t score_elements = H * score_rows(T, key_max) * key_max;
+  struct Item {
+    std::optional<host::Buffer>* slot;
+    std::uint64_t bytes;
+  };
+  const Item items[] = {
+      {&fresh.qlin, T * in * a},
+      {&fresh.klin, key_max * in * a},
+      {&fresh.vlin, key_max * in * a},
+      {&fresh.qh, H * T * d * a},
+      {&fresh.kh, H * key_max * d * a},
+      {&fresh.vh, H * key_max * d * a},
+      {&fresh.gate, T * H * kAuxBytes},
+      {&fresh.scores, score_elements * sizeof(float)},
+      {&fresh.ctxh, H * T * d * a},
+      {&fresh.core, T * in * a},
+  };
+  for (const Item& item : items) {
+    Result<host::Buffer> buffer = ctx->allocate(std::max<std::uint64_t>(item.bytes, 16));
+    if (!buffer) return std::move(buffer).take_error();
+    item.slot->emplace(std::move(buffer).value());
+  }
+  if (act != DType::F32) {
+    // The probabilities, in the type the product with the values reads.
+    Result<host::Buffer> probs = ctx->allocate(std::max<std::uint64_t>(score_elements * a, 16));
+    if (!probs) return std::move(probs).take_error();
+    fresh.probs.emplace(std::move(probs).value());
+  }
+  scratch = std::move(fresh);
+  return {};
+}
+
+Status StageOps::attention(const AttentionPlan& p, AttentionScratch& s, std::vector<BlockStage>* capture) {
+  const std::uint64_t T = p.q_tokens, Tk = p.key_tokens;
+  const std::uint64_t in = inner(), H = heads, d = head_dim;
+  const std::uint64_t a = act_bytes();
+  const bool rotated = p.q_cos != nullptr && p.q_sin != nullptr;
+  const auto named = [&](const char* base) { return std::string(base) + p.tag; };
+  const LinearDevice& lq = *p.q;
+  const LinearDevice& lk = *p.k;
+  const LinearDevice& lv = *p.v;
+  const LinearDevice& lo = *p.out;
+  const LinearDevice& lg = *p.gate;
+
+  // projections
+  ZB_TRY("query projection", linear(lq, *p.q_input, T, *s.qlin, act));
+  if (capture) ZB_TRY("capture query projection", take(*capture, named("q_proj"), *s.qlin, T * in, act));
+  ZB_TRY("key projection", linear(lk, *p.kv_input, Tk, *s.klin, act));
+  if (capture) ZB_TRY("capture key projection", take(*capture, named("k_proj"), *s.klin, Tk * in, act));
+  ZB_TRY("value projection", linear(lv, *p.kv_input, Tk, *s.vlin, act));
+  if (capture) ZB_TRY("capture value projection", take(*capture, named("v_proj"), *s.vlin, Tk * in, act));
+  ZB_TRY("gate projection", linear(lg, *p.q_input, T, *s.gate, kAux));
+  if (capture) ZB_TRY("capture gate logits", take(*capture, named("gate_logits"), *s.gate, T * H, kAux));
+
+  // q and k: RMS over every head with a learned weight, then RoPE (where the plan has tables)
+  ZB_TRY("query norm", rms_weighted(*s.qlin, T, in, *p.q_norm));
+  if (capture) ZB_TRY("capture query norm", take(*capture, named("qn"), *s.qlin, T * in, act));
+  ZB_TRY("key norm", rms_weighted(*s.klin, Tk, in, *p.k_norm));
+  if (capture) ZB_TRY("capture key norm", take(*capture, named("kn"), *s.klin, Tk * in, act));
+  ZB_TRY("query heads", heads_split(*s.qlin, *s.qh, T, p.q_cos, p.q_sin));
+  ZB_TRY("key heads", heads_split(*s.klin, *s.kh, Tk, p.k_cos, p.k_sin));
+  ZB_TRY("value heads", heads_split(*s.vlin, *s.vh, Tk, nullptr, nullptr));
+  if (capture && rotated) {
+    ZB_TRY("capture rotated query", take_heads_as_tokens(*capture, named("qr"), *s.qh, T));
+    ZB_TRY("capture rotated key", take_heads_as_tokens(*capture, named("kr"), *s.kh, Tk));
+  }
+
+  // scores, softmax and values, a block of query rows at a time. The scores are float32 and are never rounded to the activation type: the
+  // engine's attention (a fused kernel, or its reference form) accumulates q.k in float32 and runs the softmax on those; only the
+  // probabilities, once they exist, are stored in the activation type for the product with the values. Rounding the scores to bfloat16
+  // first shifts every probability by up to 2^-9 of the score's size, which at attention logits of a few tens is a few percent.
+  const bool narrow = act != DType::F32;
+  const host::Buffer& probability_buffer = narrow ? *s.probs : *s.scores;
+  const std::uint64_t rows_per_piece = score_rows(T, Tk);
+  const double scale = 1.0 / std::sqrt(static_cast<double>(d));
+  std::vector<float> probs;
+  if (capture) probs.resize(static_cast<std::size_t>(H * T * Tk));
+  for (std::uint64_t q0 = 0; q0 < T; q0 += rows_per_piece) {
+    const std::uint64_t rows = std::min(rows_per_piece, T - q0);
+
+    GemmShape scores;
+    scores.m = static_cast<std::int64_t>(rows);
+    scores.n = static_cast<std::int64_t>(Tk);
+    scores.k = static_cast<std::int64_t>(d);
+    scores.batch = static_cast<std::int64_t>(H);
+    scores.trans_b = true;
+    scores.a = scores.b = act;
+    scores.c = DType::F32;
+    scores.lda = scores.ldb = static_cast<std::int64_t>(d);
+    scores.ldc = static_cast<std::int64_t>(Tk);
+    scores.stride_a = static_cast<std::int64_t>(T * d);
+    scores.stride_b = static_cast<std::int64_t>(Tk * d);
+    scores.stride_c = static_cast<std::int64_t>(rows * Tk);
+    scores.alpha = scale;
+    ZB_TRY("attention scores", gemm(scores, {&*s.qh, q0 * d * a}, {&*s.kh, 0}, {&*s.scores, 0}));
+
+    zethus_op_desc softmax = op_desc(ZETHUS_OP_SOFTMAX_ROWS, DType::F32, H * rows, Tk);
+    if (narrow) {
+      softmax.flags = ZETHUS_SOFTMAX_OUTPUT_AUX;
+      softmax.aux_dtype = code(act);
+      ZB_TRY("attention softmax", run_op(softmax, {{&*s.scores, 0}, {&probability_buffer, 0}}));
+    } else {
+      ZB_TRY("attention softmax", run_op(softmax, {{&*s.scores, 0}, {&*s.scores, 0}}));
+    }
+
+    if (capture) {
+      ZB_TRY("capture probabilities", ctx->synchronize());
+      std::vector<std::byte> bytes(static_cast<std::size_t>(H * rows * Tk * a));
+      ZB_TRY("capture probabilities", ctx->download(probability_buffer, 0, bytes));
+      const std::vector<float> piece = decode(act, bytes);
+      for (std::uint64_t h = 0; h < H; ++h) {
+        std::memcpy(probs.data() + (h * T + q0) * Tk, piece.data() + h * rows * Tk, rows * Tk * sizeof(float));
+      }
+    }
+
+    GemmShape values;
+    values.m = static_cast<std::int64_t>(rows);
+    values.n = static_cast<std::int64_t>(d);
+    values.k = static_cast<std::int64_t>(Tk);
+    values.batch = static_cast<std::int64_t>(H);
+    values.a = values.b = values.c = act;
+    values.lda = static_cast<std::int64_t>(Tk);
+    values.ldb = static_cast<std::int64_t>(d);
+    values.ldc = static_cast<std::int64_t>(d);
+    values.stride_a = static_cast<std::int64_t>(rows * Tk);
+    values.stride_b = static_cast<std::int64_t>(Tk * d);
+    values.stride_c = static_cast<std::int64_t>(T * d);
+    ZB_TRY("attention values", gemm(values, {&probability_buffer, 0}, {&*s.vh, 0}, {&*s.ctxh, q0 * d * a}));
+  }
+  if (capture) capture->push_back({named("probs"), std::move(probs)});
+
+  // heads side by side, each scaled by 2 * sigmoid(gate logit), then the output projection
+  ZB_TRY("heads merge", heads_merge_gated(*s.ctxh, *s.core, T, *s.gate));
+  if (capture) ZB_TRY("capture merged heads", take(*capture, named("core"), *s.core, T * in, act));
+  ZB_TRY("output projection", linear(lo, *s.core, T, *p.result, act));
+  if (capture) ZB_TRY("capture attention output", take(*capture, named("a"), *p.result, T * lo.out, act));
+  return {};
+}
+
+#undef ZB_TRY
+
+}  // namespace zethus::ltx25::detail

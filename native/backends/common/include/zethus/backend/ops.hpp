@@ -29,7 +29,8 @@ enum class OpKind : std::int32_t {
 const char* op_kind_name(OpKind kind) noexcept;
 
 // Whether the operation, with these flags, takes vectors or tables (weight, scale, shift, bias, gate, cos,
-// sin) and so needs an aux_dtype. When it does not, the descriptor's aux_dtype must be 0.
+// sin), or names the type of its output in aux_dtype (SOFTMAX_ROWS with OUTPUT_AUX), and so needs an
+// aux_dtype. When it does not, the descriptor's aux_dtype must be 0.
 bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept;
 
 // A validated request. Every field has been checked against the ABI rules; nothing here says that a

@@ -13,7 +13,8 @@
 //
 // The kernels are looked up by name in the device image the build embedded (HipContext::kernel); the names are
 // zethus_<operation>_<activation>_<vector type>, spelled f32 or bf16, and an operation that takes no vector uses f32
-// in the last position. This file computes those names and never a mangled one.
+// in the last position. SOFTMAX_ROWS with OUTPUT_AUX is zethus_softmax_rows_<activation>_to_<output type>. This file
+// computes those names and never a mangled one.
 #include <algorithm>
 #include <cstdint>
 #include <string>
@@ -60,7 +61,10 @@ std::string kernel_name(const OpProblem& p) {
     case OpKind::RowNorm: return strf("zethus_row_norm_%s_%s", activation, vector_name(p));
     case OpKind::BiasAdd: return strf("zethus_bias_add_%s_%s", activation, vector_name(p));
     case OpKind::GeluTanh: return strf("zethus_gelu_tanh_%s_f32", activation);
-    case OpKind::SoftmaxRows: return strf("zethus_softmax_rows_%s_f32", activation);
+    case OpKind::SoftmaxRows:
+      // With OUTPUT_AUX the second type is the type of y, not a vector: the kernel is named for both types.
+      if (p.has(ZETHUS_SOFTMAX_OUTPUT_AUX)) return strf("zethus_softmax_rows_%s_to_%s", activation, storage_name(p.aux_dtype));
+      return strf("zethus_softmax_rows_%s_f32", activation);
     case OpKind::HeadsSplit: return strf("zethus_heads_split_%s_%s", activation, vector_name(p));
     case OpKind::HeadsMerge: return strf("zethus_heads_merge_%s_%s", activation, vector_name(p));
     case OpKind::GatedResidual: return strf("zethus_gated_residual_%s_%s", activation, vector_name(p));
@@ -161,7 +165,7 @@ class HipOpRunner final : public backend::OpRunner {
                                                 dtype_name(p.dtype), describe_op_text(p).c_str()));
     }
     if (backend::op_uses_aux(p.kind, p.flags) && storage_name(p.aux_dtype) == nullptr) {
-      return make_error(Errc::Unsupported, strf("the HIP operation kernels store vectors as F32 or BF16; %s is not one of them (%s). "
+      return make_error(Errc::Unsupported, strf("the HIP operation kernels store vectors and outputs as F32 or BF16; %s is not one of them (%s). "
                                                 "Nothing is converted behind the caller's back.",
                                                 dtype_name(p.aux_dtype), describe_op_text(p).c_str()));
     }

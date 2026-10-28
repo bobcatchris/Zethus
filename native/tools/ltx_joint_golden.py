@@ -44,7 +44,11 @@ The two RoPE paths
 
 What is recorded about the engine itself
   * The engine's own bfloat16 forward against its float32 forward, stage by stage: the noise floor a bfloat16 implementation sits
-    on at every depth, for both streams and for the cross phase.
+    on at every depth, for both streams and for the cross phase. One bfloat16 chain is one draw of that noise, and at some stages
+    (the cross attention outputs of the deep blocks, where a few tokens attend sharply) the draws differ by a factor of three. So
+    the figure kept per stage is the largest over several draws: the chain on the golden's inputs and --noise-realizations more
+    chains, each on inputs whose latents are perturbed by --noise-perturbation (relative), every bfloat16 chain measured against
+    the float32 chain of its own inputs. Each realisation's figure is recorded as well.
   * The preprocessors' outputs against the same quantities computed module by module, and the output heads' function against the
     stage-wise recomputation recorded here (they must be identical; the tool stops if they are not).
 
@@ -385,6 +389,33 @@ def reference_tables(engine: blk.Engine, cfg: dict, dim: int, heads: int, max_po
 
 
 # ------------------------------------------------------------------------------------------------------- main
+def is_table(stage: str) -> bool:
+    """The position tables are formed in float32 in every run: there is no bfloat16 version of them to compare."""
+    return stage.endswith(("_cross_cos", "_cross_sin", "_cos", "_sin"))
+
+
+def perturbed_inputs(torch, inputs: dict, relative: float, seed: int) -> dict:
+    """The inputs with each stream's latent scaled elementwise by 1 + relative * N(0, 1): the same problem, with the roundings of a
+    reduced-precision chain landing differently."""
+    generator = torch.Generator().manual_seed(seed)
+    moved = dict(inputs)
+    for key in ("v_latent", "a_latent"):
+        draw = torch.randn(inputs[key].shape, generator=generator, dtype=torch.float32)
+        moved[key] = inputs[key] * (1.0 + relative * draw)
+    return moved
+
+
+def merge_noise(realizations: list) -> dict:
+    """Per stage, the realisation with the largest relative L2 error (its figures as they were measured) and the relative L2 error of
+    every realisation, in order (the first is the chain on the golden's own inputs)."""
+    merged = {}
+    for stage in realizations[0]:
+        values = [realization[stage]["rel_l2"] for realization in realizations]
+        worst = max(range(len(values)), key=values.__getitem__)
+        merged[stage] = {**realizations[worst][stage], "rel_l2_by_realization": values}
+    return merged
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--grid", type=int, nargs=3, default=(8, 2, 4), metavar=("F", "H", "W"),
@@ -402,6 +433,11 @@ def main() -> int:
                                                          "a run with fewer layers than the checkpoint writes none unless asked)")
     parser.add_argument("--threads", type=int, default=0, help="CPU threads (0: the interpreter's default)")
     parser.add_argument("--skip-bf16", action="store_true", help="skip the bfloat16 forward (and the noise floor it measures)")
+    parser.add_argument("--noise-realizations", type=int, default=3,
+                        help="more bfloat16-vs-float32 chains, each on inputs with perturbed latents, whose largest figure per stage is the "
+                             "noise floor kept (default 3; 0: the golden's own chain only)")
+    parser.add_argument("--noise-perturbation", type=float, default=2e-4,
+                        help="relative size of the latent perturbation of those chains (default 2e-4)")
     parser.add_argument("--skip-cache-path", action="store_true", help="skip the forward with the preprocessors' own RoPE caches")
     options = parser.parse_args()
 
@@ -511,7 +547,7 @@ def main() -> int:
                         with_cache_path=False, label="bf16")
         stages16 = run_stages(run16, layers, cross_tables)
         for stage, value in stages32.items():
-            if stage.endswith(("_cross_cos", "_cross_sin", "_cos", "_sin")):
+            if is_table(stage):
                 continue  # the tables are the same float32 tensors in both runs
             noise_floor[stage] = blk.distance(stages16[stage], value)
         for p in STREAMS:
@@ -521,6 +557,29 @@ def main() -> int:
               f"last block: video {noise_floor[block_stage('v_block', layers - 1)]['rel_l2']:.3e}, "
               f"audio {noise_floor[block_stage('a_block', layers - 1)]['rel_l2']:.3e}", flush=True)
         del model16, run16, stages16
+
+        # more draws of the same noise: chains on inputs whose latents are perturbed a little, each against its own float32 chain
+        realizations = [noise_floor]
+        for r in range(options.noise_realizations):
+            t0 = time.time()
+            moved = perturbed_inputs(torch, inputs, options.noise_perturbation, options.seed + 1000 + r)
+            head32 = build_joint_head(engine, parts, checkpoint, cfg, torch.float32)
+            moved32 = run_stages(forward(engine, parts, checkpoint, cfg, head32, moved, torch.float32, layers, tables, cross_tables,
+                                         with_cache_path=False, label=f"f32 realisation {r + 1}"), layers, cross_tables)
+            del head32
+            head16 = build_joint_head(engine, parts, checkpoint, cfg, torch.bfloat16)
+            moved16 = run_stages(forward(engine, parts, checkpoint, cfg, head16, moved, torch.bfloat16, layers, tables, cross_tables,
+                                         with_cache_path=False, label=f"bf16 realisation {r + 1}"), layers, cross_tables)
+            del head16
+            realizations.append({stage: blk.distance(moved16[stage], value) for stage, value in moved32.items() if not is_table(stage)})
+            print(f"[joint golden] noise realisation {r + 1} of {options.noise_realizations} "
+                  f"(latents perturbed by {options.noise_perturbation:g}, seed {options.seed + 1000 + r}) {time.time() - t0:.1f}s; "
+                  f"velocity rel_l2: video {realizations[-1]['v_velocity']['rel_l2']:.3e}, audio {realizations[-1]['a_velocity']['rel_l2']:.3e}",
+                  flush=True)
+            del moved, moved32, moved16
+        noise_floor = merge_noise(realizations)
+        print("[joint golden] engine noise kept as the largest of " f"{len(realizations)} realisations; velocity rel_l2 by realisation: "
+              f"video {noise_floor['v_velocity']['rel_l2_by_realization']}, audio {noise_floor['a_velocity']['rel_l2_by_realization']}", flush=True)
 
     # ------------------------------------------------------------------------------------- the golden file
     tensors = {key: inputs[key].contiguous() for key in INPUTS}
@@ -584,6 +643,15 @@ def main() -> int:
                 "cross_phase": ("v2a (audio queries, video keys and values) and a2v (video queries, audio keys and values) both read "
                                 "the states after the text cross attention; a2v is added to the video state with its gate, then v2a "
                                 "(gated) is added to the audio state"),
+                "bf16_noise": ({"realizations": options.noise_realizations + 1,
+                                "rule": ("engine_bf16_vs_f32 holds, per stage, the realisation with the largest relative L2 error among "
+                                         "the chain on the golden's own inputs and the perturbed ones; rel_l2_by_realization lists them all, "
+                                         "the first being the golden's own"),
+                                "perturbation": ("each stream's latent scaled elementwise by 1 + relative * N(0, 1); every bfloat16 chain "
+                                                 "measured against the float32 chain of the same perturbed inputs"),
+                                "perturbation_relative": options.noise_perturbation,
+                                "perturbation_seeds": [options.seed + 1000 + r for r in range(options.noise_realizations)]}
+                               if not options.skip_bf16 else None),
                 "rope": "the reference tables (precompute_freqs_cis), not the preprocessors' caches",
                 "keyframes": "none: no keyframe mask, so the absolute keyframe embedding is not applied",
                 "context": "already at each stream's width (the text projections run before the connectors)",

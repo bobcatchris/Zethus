@@ -18,9 +18,13 @@ zethus_target_defaults(zethus_backend_host)
 
 add_library(zethus_ltx25 STATIC
     src/ltx25_weights.cpp
+    src/ltx25_stage_ops.cpp
+    src/ltx25_dense.cpp
     src/ltx25_block.cpp
     src/ltx25_conditioning.cpp
     src/ltx25_model.cpp
+    src/ltx25_joint.cpp
+    src/ltx25_joint_model.cpp
     src/ltx25_sampler.cpp)
 target_include_directories(zethus_ltx25 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(zethus_ltx25 PUBLIC zethus_backend_host zethus_formats zethus_runtime)

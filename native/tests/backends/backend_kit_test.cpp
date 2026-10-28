@@ -907,6 +907,30 @@ ZT_TEST(kit_ops, buffer_lists_follow_the_abi_in_call_order) {
       ZT_CHECK_EQ(b.value()[1].in_place_with, 0);
     }
   }
+  {
+    // SOFTMAX_ROWS with OUTPUT_AUX: y has the aux type. It can only be x when the two types are the same.
+    const zethus_op_desc narrowing = op_desc(ZETHUS_OP_SOFTMAX_ROWS, ZETHUS_SOFTMAX_OUTPUT_AUX, DType::F32, DType::BF16, 3, 10);
+    const auto pn = validate_op_desc(&narrowing);
+    ZT_REQUIRE_OK(pn);
+    const auto bn = op_buffers(pn.value());
+    ZT_REQUIRE_OK(bn);
+    ZT_REQUIRE_EQ(bn.value().size(), 2u);
+    ZT_CHECK(bn.value()[0].type == DType::F32 && bn.value()[0].bytes == 3u * 10u * 4u);
+    ZT_CHECK_EQ(std::string(bn.value()[1].name), std::string("y"));
+    ZT_CHECK(bn.value()[1].type == DType::BF16 && bn.value()[1].bytes == 3u * 10u * 2u);
+    ZT_CHECK(bn.value()[1].written);
+    ZT_CHECK_EQ(bn.value()[1].in_place_with, -1);
+    ZT_CHECK(describe_op(pn.value()).find("OUTPUT_AUX") != std::string::npos);
+    const zethus_op_desc same = op_desc(ZETHUS_OP_SOFTMAX_ROWS, ZETHUS_SOFTMAX_OUTPUT_AUX, DType::F32, DType::F32, 3, 10);
+    const auto ps = validate_op_desc(&same);
+    ZT_REQUIRE_OK(ps);
+    ZT_CHECK_EQ(op_buffers(ps.value()).value()[1].in_place_with, 0);
+    // The flag needs its type, and the type needs its flag.
+    const zethus_op_desc no_type = op_desc(ZETHUS_OP_SOFTMAX_ROWS, ZETHUS_SOFTMAX_OUTPUT_AUX, DType::F32, DType::Invalid, 3, 10);
+    ZT_CHECK_ERR_MSG(validate_op_desc(&no_type), Errc::InvalidArgument, "aux_dtype");
+    const zethus_op_desc no_flag = op_desc(ZETHUS_OP_SOFTMAX_ROWS, 0, DType::F32, DType::BF16, 3, 10);
+    ZT_CHECK_ERR_MSG(validate_op_desc(&no_flag), Errc::InvalidArgument, "aux_dtype");
+  }
 }
 
 ZT_TEST(kit_ops, aux_dtype_is_used_exactly_where_a_vector_is) {
@@ -917,6 +941,7 @@ ZT_TEST(kit_ops, aux_dtype_is_used_exactly_where_a_vector_is) {
   ZT_CHECK(op_uses_aux(OpKind::BiasAdd, 0));
   ZT_CHECK(!op_uses_aux(OpKind::GeluTanh, 0));
   ZT_CHECK(!op_uses_aux(OpKind::SoftmaxRows, 0));
+  ZT_CHECK(op_uses_aux(OpKind::SoftmaxRows, ZETHUS_SOFTMAX_OUTPUT_AUX));  // aux_dtype is the type of y
   ZT_CHECK(!op_uses_aux(OpKind::HeadsSplit, 0));
   ZT_CHECK(op_uses_aux(OpKind::HeadsSplit, ZETHUS_HEADS_SPLIT_ROPE));
   ZT_CHECK(!op_uses_aux(OpKind::HeadsMerge, 0));

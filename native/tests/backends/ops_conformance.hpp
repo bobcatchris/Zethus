@@ -39,6 +39,7 @@ inline constexpr std::uint32_t kNormShift = ZETHUS_ROWNORM_SHIFT;
 inline constexpr std::uint32_t kNormScalePlusOne = ZETHUS_ROWNORM_SCALE_PLUS_ONE;
 inline constexpr std::uint32_t kSplitRope = ZETHUS_HEADS_SPLIT_ROPE;
 inline constexpr std::uint32_t kMergeGate = ZETHUS_HEADS_MERGE_GATE;
+inline constexpr std::uint32_t kSoftmaxOutputAux = ZETHUS_SOFTMAX_OUTPUT_AUX;
 
 inline std::uint64_t as_u64(std::int64_t v) { return static_cast<std::uint64_t>(v); }
 inline std::size_t as_size(std::uint64_t v) { return static_cast<std::size_t>(v); }
@@ -126,9 +127,13 @@ inline std::vector<OpOperand> op_operands(const OpSpec& s) {
       aux("bias", cols);
       break;
     case ZETHUS_OP_GELU_TANH:
-    case ZETHUS_OP_SOFTMAX_ROWS:
       act("x", rows * cols, false);
       act("y", rows * cols, true);
+      break;
+    case ZETHUS_OP_SOFTMAX_ROWS:
+      act("x", rows * cols, false);
+      // With OUTPUT_AUX the type of y is the aux type.
+      v.push_back({"y", (s.flags & kSoftmaxOutputAux) != 0 ? s.aux : s.dtype, rows * cols, true});
       break;
     case ZETHUS_OP_HEADS_SPLIT:
       act("x", rows * heads * d, false);
@@ -331,9 +336,10 @@ inline OpOutcome run_op(Fixture& f, const OpSpec& s) {
   if (s.in_place) host[y_at] = host[0];
 
   std::vector<double> want = op_oracle(s, host);
+  const DType out_type = ops[y_at].type;  // the activation type, except for SOFTMAX_ROWS with OUTPUT_AUX
   double scale = 1.0;
   for (double& v : want) {
-    v = round_to(s.dtype, v);
+    v = round_to(out_type, v);
     if (!std::isnan(v) && !std::isinf(v)) scale = std::max(scale, std::fabs(v));
   }
 
@@ -387,7 +393,7 @@ inline OpOutcome run_op(Fixture& f, const OpSpec& s) {
       const bool inside = i >= s.offset && i < s.offset + ops[k].elements;
       if (is_output && inside) {
         const double expected = want[i - as_size(s.offset)];
-        if (!op_close(s.dtype, got[i], expected, scale)) {
+        if (!op_close(out_type, got[i], expected, scale)) {
           note(strf("y[%zu] = %.9g, expected %.9g", i - as_size(s.offset), got[i], expected));
         }
       } else if (!same_value(got[i], host[k][i])) {
@@ -557,6 +563,33 @@ inline void op_softmax_rows(Fixture& f) {
         check_op(f, s);
         s.in_place = true;
         check_op(f, s);
+      }
+    }
+  }
+}
+
+// SOFTMAX_ROWS with OUTPUT_AUX: the scores keep one type and the probabilities leave in another, each rounded once. (An attention keeps
+// its scores in float32 and hands the next product bfloat16.) Here `aux` of the spec is the type of y. In place is only allowed when the
+// two types are the same.
+inline void op_softmax_rows_output_type(Fixture& f) {
+  const Shape2 shapes[] = {{1, 1}, {3, 7}, {5, 64}, {4, 129}, {16, 1000}, {2, 4097}};
+  std::uint64_t seed = 450;
+  std::vector<OpTypes> pairs = {{DType::F32, DType::BF16}, {DType::BF16, DType::F32}, {DType::F32, DType::F32}, {DType::BF16, DType::BF16}};
+  if (op_f16_supported(f)) {
+    pairs.push_back({DType::F32, DType::F16});
+    pairs.push_back({DType::F16, DType::F32});
+  }
+  for (const OpTypes& types : pairs) {
+    for (const double magnitude : {1.0, 30.0, 1000.0}) {
+      for (const Shape2& shape : shapes) {
+        OpSpec s = rows_cols(ZETHUS_OP_SOFTMAX_ROWS, types.act, types.aux, shape, ++seed);
+        s.flags = kSoftmaxOutputAux;
+        s.magnitude = magnitude;
+        check_op(f, s);
+        if (types.act == types.aux) {
+          s.in_place = true;
+          check_op(f, s);
+        }
       }
     }
   }
@@ -841,6 +874,14 @@ inline void op_run_rejects_invalid(Fixture& f) {
     OpSpec merge = heads_spec(ZETHUS_OP_HEADS_MERGE, DType::F32, DType::Invalid, {4, 2, 4}, 1);
     const zethus_op_desc dm = to_op_desc(merge);
     expect_op_rejected(f, dm, same_buffer, Errc::InvalidArgument, "HEADS_MERGE with y == x", "overlap");
+    // SOFTMAX_ROWS may be in place only while y has x's type: with OUTPUT_AUX to another type y is a buffer of its own.
+    OpSpec narrowing = rows_cols(ZETHUS_OP_SOFTMAX_ROWS, DType::F32, DType::BF16, {4, 8}, 1);
+    narrowing.flags = kSoftmaxOutputAux;
+    expect_op_rejected(f, to_op_desc(narrowing), same_buffer, Errc::InvalidArgument, "SOFTMAX_ROWS to another type with y == x", "overlap");
+    OpSpec same_type = rows_cols(ZETHUS_OP_SOFTMAX_ROWS, DType::F32, DType::F32, {4, 8}, 1);
+    same_type.flags = kSoftmaxOutputAux;
+    const host::BufferRef a_twice[] = {ra, ra};
+    ZT_CHECK_OK(f.ctx().op(to_op_desc(same_type), a_twice));
     OpSpec norm = rows_cols(ZETHUS_OP_ROW_NORM, DType::F32, DType::F32, {4, 8}, 1);
     norm.flags = kNormRms | kNormWeight;
     norm.eps = 1e-6;
@@ -962,7 +1003,7 @@ inline void op_check_rules(Fixture& f) {
   bad(ZETHUS_OP_ROW_NORM, "SCALE_PLUS_ONE without SCALE", "SCALE",
       [](zethus_op_desc& d) { d.flags = kNormRms | kNormShift | kNormScalePlusOne; });
   bad(ZETHUS_OP_GELU_TANH, "GELU_TANH with a flag", "flag", [](zethus_op_desc& d) { d.flags = 1; });
-  bad(ZETHUS_OP_SOFTMAX_ROWS, "SOFTMAX_ROWS with a flag", "flag", [](zethus_op_desc& d) { d.flags = 1; });
+  bad(ZETHUS_OP_SOFTMAX_ROWS, "SOFTMAX_ROWS flag bit 1", "flag", [](zethus_op_desc& d) { d.flags = 2; });
   bad(ZETHUS_OP_BIAS_ADD, "BIAS_ADD with a flag", "flag", [](zethus_op_desc& d) { d.flags = 1; });
   bad(ZETHUS_OP_HEADS_SPLIT, "HEADS_SPLIT flag bit 1", "flag", [](zethus_op_desc& d) { d.flags |= 2; });
   bad(ZETHUS_OP_HEADS_MERGE, "HEADS_MERGE flag bit 1", "flag", [](zethus_op_desc& d) { d.flags |= 2; });
@@ -977,6 +1018,10 @@ inline void op_check_rules(Fixture& f) {
   bad(ZETHUS_OP_ROW_NORM, "ROW_NORM WEIGHT with no aux_dtype", "aux_dtype", [](zethus_op_desc& d) { d.aux_dtype = 0; });
   bad(ZETHUS_OP_HEADS_SPLIT, "HEADS_SPLIT ROPE with no aux_dtype", "aux_dtype", [](zethus_op_desc& d) { d.aux_dtype = 0; });
   bad(ZETHUS_OP_HEADS_MERGE, "HEADS_MERGE GATE with no aux_dtype", "aux_dtype", [](zethus_op_desc& d) { d.aux_dtype = 0; });
+  bad(ZETHUS_OP_SOFTMAX_ROWS, "SOFTMAX_ROWS OUTPUT_AUX with no aux_dtype", "aux_dtype",
+      [](zethus_op_desc& d) { d.flags = kSoftmaxOutputAux; d.aux_dtype = 0; });
+  bad(ZETHUS_OP_SOFTMAX_ROWS, "SOFTMAX_ROWS OUTPUT_AUX with aux_dtype 99", "aux_dtype",
+      [](zethus_op_desc& d) { d.flags = kSoftmaxOutputAux; d.aux_dtype = 99; });
   // An aux_dtype where the operation has no vectors is an error too: unused fields are zero.
   bad(ZETHUS_OP_GELU_TANH, "GELU_TANH with an aux_dtype", "aux_dtype", [&](zethus_op_desc& d) { d.aux_dtype = f32; });
   bad(ZETHUS_OP_SOFTMAX_ROWS, "SOFTMAX_ROWS with an aux_dtype", "aux_dtype", [&](zethus_op_desc& d) { d.aux_dtype = f32; });
@@ -1036,6 +1081,10 @@ inline void op_check_rules(Fixture& f) {
     expect_check(f, d, kUnsupportedStatus, "an F64 bias");
     d.aux_dtype = static_cast<zethus_dtype>(DType::U8);
     expect_check(f, d, kUnsupportedStatus, "a U8 bias");
+    d = valid_desc(ZETHUS_OP_SOFTMAX_ROWS);
+    d.flags = kSoftmaxOutputAux;
+    d.aux_dtype = static_cast<zethus_dtype>(DType::F64);
+    expect_check(f, d, kUnsupportedStatus, "SOFTMAX_ROWS with F64 probabilities");
   }
 
   // ---- accepted
@@ -1049,6 +1098,16 @@ inline void op_check_rules(Fixture& f) {
           if (d.aux_dtype != 0) d.aux_dtype = aux;
           expect_check(f, d, kOk, op_label(kind));
         }
+      }
+    }
+    // Softmax with its output in the other floor type, in every combination.
+    for (const zethus_dtype act : {f32, bf16}) {
+      for (const zethus_dtype out : {f32, bf16}) {
+        zethus_op_desc soft = valid_desc(ZETHUS_OP_SOFTMAX_ROWS);
+        soft.flags = kSoftmaxOutputAux;
+        soft.dtype = act;
+        soft.aux_dtype = out;
+        expect_check(f, soft, kOk, "SOFTMAX_ROWS with OUTPUT_AUX");
       }
     }
     // Row norm with every flag.
@@ -1124,6 +1183,7 @@ inline void op_run_without_a_context(Fixture& f) {
   X(op_bias_add)                          \
   X(op_gelu_tanh)                         \
   X(op_softmax_rows)                      \
+  X(op_softmax_rows_output_type)          \
   X(op_heads_split)                       \
   X(op_heads_merge)                       \
   X(op_gated_residual)                    \

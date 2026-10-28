@@ -121,6 +121,8 @@ std::vector<std::string> expected_kernels() {
     }
     names.push_back(std::string("zethus_gelu_tanh_") + activation + "_f32");
     names.push_back(std::string("zethus_softmax_rows_") + activation + "_f32");
+    // SOFTMAX_ROWS with OUTPUT_AUX is named for its input and its output type.
+    for (const char* output : {"f32", "bf16"}) names.push_back(std::string("zethus_softmax_rows_") + activation + "_to_" + output);
   }
   return names;
 }
@@ -156,7 +158,9 @@ ZT_TEST(hip_image, every_image_is_an_amd_gpu_code_object_for_its_architecture) {
 
 ZT_TEST(hip_image, every_image_defines_every_kernel_the_runner_launches) {
   const std::vector<std::string> wanted = expected_kernels();
-  ZT_CHECK_EQ(wanted.size(), 24u);  // five operations over four type pairs, two without a vector over two
+  // five operations over four type pairs (20), two without a vector over two activations (4), SOFTMAX_ROWS with an output type over
+  // the four pairs of input and output types (4)
+  ZT_CHECK_EQ(wanted.size(), 28u);
   for (const Image& image : images()) {
     const std::set<std::string> defined = symbol_names(load(image));
     IMAGE_CHECK(!defined.empty(), image.architecture + ": no symbol table found");

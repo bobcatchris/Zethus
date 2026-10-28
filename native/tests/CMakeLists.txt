@@ -170,6 +170,18 @@ if(ZETHUS_ENABLE_HIP)
       LABELS real-files
       SKIPPABLE
       TIMEOUT 3600)
+
+  # The JOINT forward (video and audio streams with the audio/video cross attention, 48 blocks of both, both heads) on the GPU:
+  # every block given the engine's own two streams, both heads, the free-running forward in float32 and bfloat16, all against the
+  # engine's own tensors. Skipped without the lease, and without the checkpoint or the golden file.
+  zethus_add_test(ltx25_joint_hip_test
+      SOURCES models/ltx25_joint_hip_test.cpp
+      LIBS zethus_ltx25 zethus_models
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
 endif()
 
 if(ZETHUS_ENABLE_CUDA)
@@ -207,6 +219,14 @@ zethus_add_test(ltx25_block_test
 # weights: float64 definitions for every part outside the blocks, the blocks composed by hand for the chain. No checkpoint.
 zethus_add_test(ltx25_model_test
     SOURCES models/ltx25_model_test.cpp
+    LIBS zethus_ltx25
+    DEPENDS zethus_backend_mock)
+
+# The audio/video cross attention and the joint forward of the two streams on the mock plugin with synthetic weights: the cross
+# phase against a float64 version written in the test, the closed-gate identity with the single-stream blocks, each stream's own
+# conditioning, the committed golden summary's agreement with the code. No checkpoint.
+zethus_add_test(ltx25_joint_test
+    SOURCES models/ltx25_joint_test.cpp
     LIBS zethus_ltx25
     DEPENDS zethus_backend_mock)
 
@@ -267,6 +287,19 @@ zethus_add_test(ltx25_pass_golden_test
 # bfloat16 (ZETHUS_SAMPLER_STEPS=<n> runs only the first n steps of each chain). Skipped without the checkpoint or the goldens.
 zethus_add_test(ltx25_audio_golden_test
     SOURCES models/ltx25_audio_golden_test.cpp
+    LIBS zethus_ltx25 zethus_models
+    DEPENDS zethus_backend_mock
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 7200)
+
+# The JOINT forward (the video and the audio stream with the audio/video cross attention between them, 48 blocks of both, both
+# heads) on the host reference, against the engine's own audio/video model (native/tools/ltx_joint_golden.py writes the golden
+# under Temp/golden/): every block given the engine's two streams with all eight of its tensors judged, both heads, the forward in
+# float32 (within the chain's own measured sensitivity) and in bfloat16. ZETHUS_JOINT_GOLDEN_LAYERS=<n> runs the n-block smoke
+# golden instead. Skipped without the checkpoint or the golden.
+zethus_add_test(ltx25_joint_golden_test
+    SOURCES models/ltx25_joint_golden_test.cpp
     LIBS zethus_ltx25 zethus_models
     DEPENDS zethus_backend_mock
     LABELS real-files

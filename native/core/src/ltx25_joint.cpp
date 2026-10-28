@@ -1,0 +1,474 @@
+#include "zethus/core/ltx25_joint.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <optional>
+#include <utility>
+
+#include "ltx25_block_impl.hpp"
+#include "ltx25_device.hpp"
+#include "ltx25_stage_ops.hpp"
+#include "zethus/runtime/strutil.hpp"
+
+namespace zethus::ltx25 {
+namespace {
+
+using detail::kAux;
+using detail::LinearDevice;
+using BlockImpl = detail::BlockAccess::Impl;
+
+constexpr std::size_t index_of(CrossLinearSlot s) noexcept { return static_cast<std::size_t>(s); }
+constexpr std::size_t index_of(CrossVectorSlot s) noexcept { return static_cast<std::size_t>(s); }
+
+struct LayerShape {
+  std::uint32_t out;
+  std::uint32_t in;
+};
+
+// The shape of one of a cross attention's layers, given the width of the stream that holds the queries and the width of the one
+// that holds the keys and values.
+LayerShape expected_shape(CrossLinearSlot slot, const CrossDims& cross, std::uint32_t query_width, std::uint32_t key_width) {
+  switch (slot) {
+    case CrossLinearSlot::Query: return {cross.inner(), query_width};
+    case CrossLinearSlot::Key:
+    case CrossLinearSlot::Value: return {cross.inner(), key_width};
+    case CrossLinearSlot::Out: return {query_width, cross.inner()};
+    case CrossLinearSlot::Gate: return {cross.heads, query_width};
+  }
+  return {0, 0};
+}
+
+// "LTX 2.5 joint block, <where>: <message>"
+Error joint_error(const char* where, Error e) {
+  e.message = strf("LTX 2.5 joint block, %s: %s", where, e.message.c_str());
+  return e;
+}
+
+}  // namespace
+
+// ================================================================================================================ names
+
+const char* cross_direction_name(CrossDirection direction) noexcept { return direction == CrossDirection::AudioToVideo ? "a2v" : "v2a"; }
+
+const char* cross_module_name(CrossDirection direction) noexcept {
+  return direction == CrossDirection::AudioToVideo ? "audio_to_video_attn" : "video_to_audio_attn";
+}
+
+const char* cross_linear_slot_name(CrossLinearSlot slot) noexcept {
+  static constexpr std::array<const char*, kCrossLinearSlotCount> names = {"to_q", "to_k", "to_v", "to_out.0", "to_gate_logits"};
+  const std::size_t index = index_of(slot);
+  return index < names.size() ? names[index] : "?";
+}
+
+const char* cross_vector_slot_name(CrossVectorSlot slot) noexcept {
+  static constexpr std::array<const char*, kCrossVectorSlotCount> names = {"q_norm.weight", "k_norm.weight"};
+  const std::size_t index = index_of(slot);
+  return index < names.size() ? names[index] : "?";
+}
+
+const char* cross_table_name(Stream stream) noexcept {
+  return stream == Stream::Audio ? "scale_shift_table_a2v_ca_audio" : "scale_shift_table_a2v_ca_video";
+}
+
+// ================================================================================================ the checkpoint source
+
+CheckpointCrossSource::CheckpointCrossSource(const SafetensorsFile& file, std::uint32_t block_index)
+    : file_(file), prefix_("model.diffusion_model.transformer_blocks." + std::to_string(block_index) + ".") {}
+
+CheckpointCrossSource::CheckpointCrossSource(const SafetensorsFile& file, std::string key_prefix) : file_(file), prefix_(std::move(key_prefix)) {}
+
+Result<LinearWeights> CheckpointCrossSource::linear(CrossDirection direction, CrossLinearSlot slot) {
+  return read_linear(file_, prefix_ + cross_module_name(direction) + "." + cross_linear_slot_name(slot));
+}
+
+Result<std::vector<float>> CheckpointCrossSource::vector(CrossDirection direction, CrossVectorSlot slot) {
+  return read_vector(file_, prefix_ + cross_module_name(direction) + "." + cross_vector_slot_name(slot));
+}
+
+Result<std::vector<float>> CheckpointCrossSource::table(Stream stream) { return read_vector(file_, prefix_ + cross_table_name(stream)); }
+
+// ====================================================================================================== the cross attention
+
+namespace {
+
+#define ZB_TRY(stage, expr)                                                              \
+  do {                                                                                   \
+    ::zethus::Status zb_status = (expr);                                                 \
+    if (!zb_status.ok()) return stage_error((stage), std::move(zb_status).take_error()); \
+  } while (false)
+
+// The two attentions between the streams of one block, with their own weights, their own scratch buffers and their own ConvRot
+// rotation cache. The streams' states are the blocks' (their buffers are read and updated in place, on the same context).
+class CrossAttention final : public detail::StageOps {
+ public:
+  CrossAttention(host::Context& context, DType activation, BlockOptions block_options, const CrossDims& cross, std::uint32_t video_width,
+                 std::uint32_t audio_width)
+      : StageOps(context, activation, std::move(block_options), cross.heads, cross.head_dim, cross.norm_eps, "LTX 2.5 cross attention"),
+        video_dim(video_width),
+        audio_dim(audio_width) {}
+
+  std::uint32_t video_dim;
+  std::uint32_t audio_dim;
+
+  struct Direction {
+    std::vector<LinearDevice> linears;  // by CrossLinearSlot
+    std::vector<host::Buffer> norms;    // by CrossVectorSlot, float32
+  };
+  Direction a2v;                        // video queries, audio keys and values
+  Direction v2a;                        // audio queries, video keys and values
+  std::vector<float> video_table;       // [5, video_dim]
+  std::vector<float> audio_table;       // [5, audio_dim]
+
+  struct Scratch {
+    std::uint32_t video_tokens{0};
+    std::uint32_t audio_tokens{0};
+    std::optional<host::Buffer> video_vec, audio_vec;                            // [5, width], float32: table + conditioning
+    std::optional<host::Buffer> video_cos, video_sin, audio_cos, audio_sin;      // [heads, tokens, head_dim / 2], float32
+    std::optional<host::Buffer> video_mod, audio_mod;                            // a stream's modulated norm, [tokens, width]
+    std::optional<host::Buffer> a2v_out, v2a_out;                                // an attention's output, [query tokens, query width]
+    AttentionScratch a2v, v2a;
+  } scratch;
+
+  Status ensure_scratch(std::uint32_t video_tokens, std::uint32_t audio_tokens) {
+    if (scratch.video_vec && scratch.video_tokens == video_tokens && scratch.audio_tokens == audio_tokens) return {};
+    rotation.valid = false;
+    Scratch fresh;
+    fresh.video_tokens = video_tokens;
+    fresh.audio_tokens = audio_tokens;
+
+    const std::uint64_t a = act_bytes();
+    const std::uint64_t Tv = video_tokens, Ta = audio_tokens;
+    const std::uint64_t Dv = video_dim, Da = audio_dim;
+    const std::uint64_t H = heads, half = head_dim / 2;
+    struct Item {
+      std::optional<host::Buffer>* slot;
+      std::uint64_t bytes;
+    };
+    const Item items[] = {
+        {&fresh.video_vec, kCrossTableRows * Dv * detail::kAuxBytes},
+        {&fresh.audio_vec, kCrossTableRows * Da * detail::kAuxBytes},
+        {&fresh.video_cos, H * Tv * half * detail::kAuxBytes},
+        {&fresh.video_sin, H * Tv * half * detail::kAuxBytes},
+        {&fresh.audio_cos, H * Ta * half * detail::kAuxBytes},
+        {&fresh.audio_sin, H * Ta * half * detail::kAuxBytes},
+        {&fresh.video_mod, Tv * Dv * a},
+        {&fresh.audio_mod, Ta * Da * a},
+        {&fresh.a2v_out, Tv * Dv * a},
+        {&fresh.v2a_out, Ta * Da * a},
+    };
+    for (const Item& item : items) {
+      Result<host::Buffer> buffer = ctx->allocate(std::max<std::uint64_t>(item.bytes, 16));
+      if (!buffer) return std::move(buffer).take_error();
+      item.slot->emplace(std::move(buffer).value());
+    }
+    if (Status s = ensure_attention(fresh.a2v, Tv, Ta); !s.ok()) return s;
+    if (Status s = ensure_attention(fresh.v2a, Ta, Tv); !s.ok()) return s;
+    const std::uint64_t rot_needed = std::max({Tv * Dv, Ta * Da, Tv * inner(), Ta * inner()});
+    if (Status s = ensure_rot(rot_needed); !s.ok()) return s;
+    scratch = std::move(fresh);
+    return {};
+  }
+
+  // The cross inputs have the sizes the shapes say they do.
+  Status check(const JointBlockInputs& in) const {
+    const std::uint64_t Tv = in.video.tokens, Ta = in.audio.tokens;
+    const std::uint64_t Dv = video_dim, Da = audio_dim;
+    const std::uint64_t half_tables_v = static_cast<std::uint64_t>(heads) * Tv * (head_dim / 2);
+    const std::uint64_t half_tables_a = static_cast<std::uint64_t>(heads) * Ta * (head_dim / 2);
+    const auto size_error = [](const char* stream, const char* name, std::size_t have, std::uint64_t want) {
+      return make_error(Errc::InvalidArgument, strf("LTX 2.5 joint block: the %s stream's cross input '%s' has %llu values, expected %llu", stream, name,
+                                                    static_cast<unsigned long long>(have), static_cast<unsigned long long>(want)));
+    };
+    if (in.video_cross.scale_shift.size() != 4 * Dv) return size_error("video", "scale_shift", in.video_cross.scale_shift.size(), 4 * Dv);
+    if (in.video_cross.gate.size() != Dv) return size_error("video", "gate", in.video_cross.gate.size(), Dv);
+    if (in.video_cross.cos.size() != half_tables_v) return size_error("video", "cos", in.video_cross.cos.size(), half_tables_v);
+    if (in.video_cross.sin.size() != half_tables_v) return size_error("video", "sin", in.video_cross.sin.size(), half_tables_v);
+    if (in.audio_cross.scale_shift.size() != 4 * Da) return size_error("audio", "scale_shift", in.audio_cross.scale_shift.size(), 4 * Da);
+    if (in.audio_cross.gate.size() != Da) return size_error("audio", "gate", in.audio_cross.gate.size(), Da);
+    if (in.audio_cross.cos.size() != half_tables_a) return size_error("audio", "cos", in.audio_cross.cos.size(), half_tables_a);
+    if (in.audio_cross.sin.size() != half_tables_a) return size_error("audio", "sin", in.audio_cross.sin.size(), half_tables_a);
+    return {};
+  }
+
+  // A stream's modulation vectors for both directions: the table plus the cross AdaLN output, one float32 addition each.
+  static std::vector<float> modulation_vectors(const std::vector<float>& table, std::span<const float> scale_shift, std::span<const float> gate,
+                                               std::uint64_t width) {
+    std::vector<float> vec(static_cast<std::size_t>(kCrossTableRows * width));
+    for (std::size_t i = 0; i < scale_shift.size(); ++i) vec[i] = table[i] + scale_shift[i];
+    for (std::size_t i = 0; i < gate.size(); ++i) vec[scale_shift.size() + i] = table[scale_shift.size() + i] + gate[i];
+    return vec;
+  }
+
+  // Both directions, then both updates. `video` and `audio` hold the two streams as the single-stream phases left them.
+  Status run(BlockImpl& video, BlockImpl& audio, const JointBlockInputs& in, bool capture, std::vector<BlockStage>& video_stages,
+             std::vector<BlockStage>& audio_stages) {
+    Scratch& s = scratch;
+    const std::uint64_t Tv = in.video.tokens, Ta = in.audio.tokens;
+    const std::uint64_t Dv = video_dim, Da = audio_dim;
+    std::vector<BlockStage>* video_sink = capture ? &video_stages : nullptr;
+    std::vector<BlockStage>* audio_sink = capture ? &audio_stages : nullptr;
+
+    ZB_TRY("upload video modulation", upload_into(*s.video_vec, kAux, modulation_vectors(video_table, in.video_cross.scale_shift, in.video_cross.gate, Dv)));
+    ZB_TRY("upload audio modulation", upload_into(*s.audio_vec, kAux, modulation_vectors(audio_table, in.audio_cross.scale_shift, in.audio_cross.gate, Da)));
+    ZB_TRY("upload video cross cos table", upload_into(*s.video_cos, kAux, in.video_cross.cos));
+    ZB_TRY("upload video cross sin table", upload_into(*s.video_sin, kAux, in.video_cross.sin));
+    ZB_TRY("upload audio cross cos table", upload_into(*s.audio_cos, kAux, in.audio_cross.cos));
+    ZB_TRY("upload audio cross sin table", upload_into(*s.audio_sin, kAux, in.audio_cross.sin));
+    rotation.valid = false;
+
+    // Both directions read the streams as they are NOW; the updates are added after both attentions have run (the engine holds the
+    // audio's update until the video has taken its own), so neither direction sees the other's result.
+    const host::Buffer& video_x = *video.scratch.x;
+    const host::Buffer& audio_x = *audio.scratch.x;
+
+    // ---- v2a: audio queries, video keys and values
+    ZB_TRY("v2a audio norm", modulate(audio_x, *s.audio_mod, 0, Ta, Da, true, *s.audio_vec, kCrossScaleV2a, kCrossShiftV2a));
+    if (capture) ZB_TRY("capture v2a audio norm", take(*audio_sink, "ca_in_v2a", *s.audio_mod, Ta * Da, act));
+    ZB_TRY("v2a video norm", modulate(video_x, *s.video_mod, 0, Tv, Dv, true, *s.video_vec, kCrossScaleV2a, kCrossShiftV2a));
+    if (capture) ZB_TRY("capture v2a video norm", take(*video_sink, "ca_in_v2a", *s.video_mod, Tv * Dv, act));
+    {
+      AttentionPlan plan;
+      plan.q = &v2a.linears[index_of(CrossLinearSlot::Query)];
+      plan.k = &v2a.linears[index_of(CrossLinearSlot::Key)];
+      plan.v = &v2a.linears[index_of(CrossLinearSlot::Value)];
+      plan.out = &v2a.linears[index_of(CrossLinearSlot::Out)];
+      plan.gate = &v2a.linears[index_of(CrossLinearSlot::Gate)];
+      plan.q_norm = &v2a.norms[index_of(CrossVectorSlot::QueryNorm)];
+      plan.k_norm = &v2a.norms[index_of(CrossVectorSlot::KeyNorm)];
+      plan.q_cos = &*s.audio_cos;
+      plan.q_sin = &*s.audio_sin;
+      plan.k_cos = &*s.video_cos;
+      plan.k_sin = &*s.video_sin;
+      plan.tag = "_v2a";
+      plan.q_input = &*s.audio_mod;
+      plan.q_tokens = Ta;
+      plan.kv_input = &*s.video_mod;
+      plan.key_tokens = Tv;
+      plan.result = &*s.v2a_out;
+      ZB_TRY("v2a attention", attention(plan, s.v2a, audio_sink));
+    }
+
+    // ---- a2v: video queries, audio keys and values
+    ZB_TRY("a2v video norm", modulate(video_x, *s.video_mod, 0, Tv, Dv, true, *s.video_vec, kCrossScaleA2v, kCrossShiftA2v));
+    if (capture) ZB_TRY("capture a2v video norm", take(*video_sink, "ca_in_a2v", *s.video_mod, Tv * Dv, act));
+    ZB_TRY("a2v audio norm", modulate(audio_x, *s.audio_mod, 0, Ta, Da, true, *s.audio_vec, kCrossScaleA2v, kCrossShiftA2v));
+    if (capture) ZB_TRY("capture a2v audio norm", take(*audio_sink, "ca_in_a2v", *s.audio_mod, Ta * Da, act));
+    {
+      AttentionPlan plan;
+      plan.q = &a2v.linears[index_of(CrossLinearSlot::Query)];
+      plan.k = &a2v.linears[index_of(CrossLinearSlot::Key)];
+      plan.v = &a2v.linears[index_of(CrossLinearSlot::Value)];
+      plan.out = &a2v.linears[index_of(CrossLinearSlot::Out)];
+      plan.gate = &a2v.linears[index_of(CrossLinearSlot::Gate)];
+      plan.q_norm = &a2v.norms[index_of(CrossVectorSlot::QueryNorm)];
+      plan.k_norm = &a2v.norms[index_of(CrossVectorSlot::KeyNorm)];
+      plan.q_cos = &*s.video_cos;
+      plan.q_sin = &*s.video_sin;
+      plan.k_cos = &*s.audio_cos;
+      plan.k_sin = &*s.audio_sin;
+      plan.tag = "_a2v";
+      plan.q_input = &*s.video_mod;
+      plan.q_tokens = Tv;
+      plan.kv_input = &*s.audio_mod;
+      plan.key_tokens = Ta;
+      plan.result = &*s.a2v_out;
+      ZB_TRY("a2v attention", attention(plan, s.a2v, video_sink));
+    }
+
+    // ---- the updates, each stream's with its own gate
+    ZB_TRY("a2v update", gated_residual(video_x, *s.a2v_out, 0, Tv, Dv, *s.video_vec, kCrossGate));
+    ZB_TRY("v2a update", gated_residual(audio_x, *s.v2a_out, 0, Ta, Da, *s.audio_vec, kCrossGate));
+    if (capture) {
+      ZB_TRY("capture video after the cross attention", take(*video_sink, "x3", video_x, Tv * Dv, act));
+      ZB_TRY("capture audio after the cross attention", take(*audio_sink, "x3", audio_x, Ta * Da, act));
+    }
+    return {};
+  }
+};
+
+#undef ZB_TRY
+
+}  // namespace
+
+// ============================================================================================================ the block
+
+struct Ltx25JointBlock::Impl {
+  BlockDims video_dims;
+  BlockDims audio_dims;
+  CrossDims cross_dims;
+  DType act;
+  Ltx25Block video;
+  Ltx25Block audio;
+  CrossAttention cross;
+
+  Impl(host::Context& context, const BlockDims& video_block, const BlockDims& audio_block, const CrossDims& cross_shape, DType activation,
+       Ltx25Block video_stream, Ltx25Block audio_stream, BlockOptions options)
+      : video_dims(video_block),
+        audio_dims(audio_block),
+        cross_dims(cross_shape),
+        act(activation),
+        video(std::move(video_stream)),
+        audio(std::move(audio_stream)),
+        cross(context, activation, std::move(options), cross_shape, video_block.dim, audio_block.dim) {}
+
+  Result<JointBlockResult> run(const JointBlockInputs& in, bool capture);
+};
+
+Result<JointBlockResult> Ltx25JointBlock::Impl::run(const JointBlockInputs& in, bool capture) {
+  const auto started = std::chrono::steady_clock::now();
+  if (in.video.run_rows.size() > 1 || in.audio.run_rows.size() > 1) {
+    return make_error(Errc::Unsupported, strf("LTX 2.5 joint block: one run of tokens per stream (the video stream has %zu, the audio stream %zu)",
+                                              in.video.run_rows.size(), in.audio.run_rows.size()));
+  }
+  BlockImpl& v = detail::BlockAccess::impl(video);
+  BlockImpl& a = detail::BlockAccess::impl(audio);
+
+  // everything is checked and sized before anything runs
+  if (Status s = v.prepare(in.video); !s.ok()) return joint_error("video stream", std::move(s).take_error());
+  if (Status s = a.prepare(in.audio); !s.ok()) return joint_error("audio stream", std::move(s).take_error());
+  if (Status s = cross.check(in); !s.ok()) return std::move(s).take_error();
+  if (Status s = cross.ensure_scratch(in.video.tokens, in.audio.tokens); !s.ok()) return joint_error("cross attention scratch buffers", std::move(s).take_error());
+
+  BlockResult vres, ares;
+  if (Status s = v.begin(in.video); !s.ok()) return joint_error("video stream", std::move(s).take_error());
+  if (Status s = a.begin(in.audio); !s.ok()) return joint_error("audio stream", std::move(s).take_error());
+  if (Status s = v.attention_phase(in.video, capture, vres); !s.ok()) return joint_error("video stream", std::move(s).take_error());
+  if (Status s = a.attention_phase(in.audio, capture, ares); !s.ok()) return joint_error("audio stream", std::move(s).take_error());
+  if (Status s = cross.run(v, a, in, capture, vres.stages, ares.stages); !s.ok()) return std::move(s).take_error();
+  if (Status s = v.feed_forward_phase(in.video, capture, vres); !s.ok()) return joint_error("video stream", std::move(s).take_error());
+  if (Status s = a.feed_forward_phase(in.audio, capture, ares); !s.ok()) return joint_error("audio stream", std::move(s).take_error());
+  if (Status s = v.finish(capture, vres); !s.ok()) return joint_error("video stream", std::move(s).take_error());
+  if (Status s = a.finish(capture, ares); !s.ok()) return joint_error("audio stream", std::move(s).take_error());
+
+  JointBlockResult result;
+  result.video = std::move(vres.x);
+  result.audio = std::move(ares.x);
+  result.video_stages = std::move(vres.stages);
+  result.audio_stages = std::move(ares.stages);
+  result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+  return result;
+}
+
+// ================================================================================================================ public
+
+Ltx25JointBlock::Ltx25JointBlock(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+Ltx25JointBlock::Ltx25JointBlock(Ltx25JointBlock&&) noexcept = default;
+Ltx25JointBlock& Ltx25JointBlock::operator=(Ltx25JointBlock&&) noexcept = default;
+Ltx25JointBlock::~Ltx25JointBlock() = default;
+
+const BlockDims& Ltx25JointBlock::video_dims() const noexcept { return impl_->video_dims; }
+const BlockDims& Ltx25JointBlock::audio_dims() const noexcept { return impl_->audio_dims; }
+const CrossDims& Ltx25JointBlock::cross_dims() const noexcept { return impl_->cross_dims; }
+DType Ltx25JointBlock::activation() const noexcept { return impl_->act; }
+
+Result<JointBlockResult> Ltx25JointBlock::run(const JointBlockInputs& inputs, bool capture_stages) { return impl_->run(inputs, capture_stages); }
+
+Result<Ltx25JointBlock> Ltx25JointBlock::create(host::Context& context, const BlockDims& video, const BlockDims& audio, const CrossDims& cross,
+                                                DType activation, BlockWeightSource& video_weights, BlockWeightSource& audio_weights,
+                                                CrossWeightSource& cross_weights, BlockOptions options) {
+  if (activation != DType::F32 && activation != DType::BF16) {
+    return make_error(Errc::Unsupported, strf("LTX 2.5 joint block: activations of type %s are not supported (F32 or BF16)", dtype_name(activation)));
+  }
+  if (cross.heads == 0 || cross.head_dim == 0) {
+    return make_error(Errc::InvalidArgument, "LTX 2.5 joint block: the cross attention needs at least one head of at least one element");
+  }
+  if (cross.head_dim % 2 != 0) {
+    return make_error(Errc::InvalidArgument, strf("LTX 2.5 joint block: the cross attention's head_dim %u must be even (split RoPE rotates halves)", cross.head_dim));
+  }
+  if (!(cross.norm_eps >= 0.0F) || !std::isfinite(cross.norm_eps)) {
+    return make_error(Errc::InvalidArgument, "LTX 2.5 joint block: the cross attention's norm_eps must be finite and not negative");
+  }
+
+  Result<Ltx25Block> video_block = Ltx25Block::create(context, video, activation, video_weights, options);
+  if (!video_block) return joint_error("video stream", std::move(video_block).take_error());
+  Result<Ltx25Block> audio_block = Ltx25Block::create(context, audio, activation, audio_weights, options);
+  if (!audio_block) return joint_error("audio stream", std::move(audio_block).take_error());
+
+  auto impl = std::make_unique<Impl>(context, video, audio, cross, activation, std::move(video_block).value(), std::move(audio_block).value(), options);
+  CrossAttention& attention = impl->cross;
+
+  // each direction's layers, one at a time: decode, convert, upload, drop the host copy
+  struct DirectionSpec {
+    CrossDirection direction;
+    CrossAttention::Direction* into;
+    std::uint32_t query_width;
+    std::uint32_t key_width;
+  };
+  const DirectionSpec directions[] = {
+      {CrossDirection::AudioToVideo, &attention.a2v, video.dim, audio.dim},
+      {CrossDirection::VideoToAudio, &attention.v2a, audio.dim, video.dim},
+  };
+  for (const DirectionSpec& spec : directions) {
+    spec.into->linears.reserve(kCrossLinearSlotCount);
+    for (std::size_t i = 0; i < kCrossLinearSlotCount; ++i) {
+      const auto slot = static_cast<CrossLinearSlot>(i);
+      const std::string what = strf("layer '%s.%s'", cross_module_name(spec.direction), cross_linear_slot_name(slot));
+      Result<LinearWeights> layer = cross_weights.linear(spec.direction, slot);
+      if (!layer) {
+        Error e = std::move(layer).take_error();
+        e.message = what + ": " + e.message;
+        return e;
+      }
+      const LayerShape want = expected_shape(slot, cross, spec.query_width, spec.key_width);
+      Result<LinearDevice> device = attention.upload_layer(what, layer.value(), want.out, want.in);
+      if (!device) return std::move(device).take_error();
+      spec.into->linears.push_back(std::move(device).value());
+    }  // the layer's host copy is gone here, before the next one is read
+
+    spec.into->norms.reserve(kCrossVectorSlotCount);
+    for (const CrossVectorSlot slot : {CrossVectorSlot::QueryNorm, CrossVectorSlot::KeyNorm}) {
+      const std::string what = strf("vector '%s.%s'", cross_module_name(spec.direction), cross_vector_slot_name(slot));
+      Result<std::vector<float>> values = cross_weights.vector(spec.direction, slot);
+      if (!values) {
+        Error e = std::move(values).take_error();
+        e.message = what + ": " + e.message;
+        return e;
+      }
+      if (values.value().size() != cross.inner()) {
+        return make_error(Errc::InvalidArgument, strf("%s has %llu values, expected %u", what.c_str(),
+                                                      static_cast<unsigned long long>(values.value().size()), cross.inner()));
+      }
+      Result<host::Buffer> buffer = attention.upload_new(kAux, values.value());
+      if (!buffer) return std::move(buffer).take_error();
+      spec.into->norms.push_back(std::move(buffer).value());
+    }
+  }
+
+  // the two modulation tables stay on the host: the block adds the cross conditioning to them there
+  const struct {
+    Stream stream;
+    std::uint64_t width;
+    std::vector<float>* into;
+  } tables[] = {
+      {Stream::Video, static_cast<std::uint64_t>(kCrossTableRows) * video.dim, &attention.video_table},
+      {Stream::Audio, static_cast<std::uint64_t>(kCrossTableRows) * audio.dim, &attention.audio_table},
+  };
+  for (const auto& table : tables) {
+    const std::string what = strf("vector '%s'", cross_table_name(table.stream));
+    Result<std::vector<float>> values = cross_weights.table(table.stream);
+    if (!values) {
+      Error e = std::move(values).take_error();
+      e.message = what + ": " + e.message;
+      return e;
+    }
+    if (values.value().size() != table.width) {
+      return make_error(Errc::InvalidArgument, strf("%s has %llu values, expected %llu", what.c_str(),
+                                                    static_cast<unsigned long long>(values.value().size()),
+                                                    static_cast<unsigned long long>(table.width)));
+    }
+    *table.into = std::move(values).value();
+  }
+
+  // one rotation matrix per ConvRot group in use
+  for (const CrossAttention::Direction* direction : {&attention.a2v, &attention.v2a}) {
+    for (const LinearDevice& layer : direction->linears) {
+      if (Status s = attention.ensure_hadamard(layer.group); !s.ok()) return std::move(s).take_error();
+    }
+  }
+  return Ltx25JointBlock(std::move(impl));
+}
+
+}  // namespace zethus::ltx25

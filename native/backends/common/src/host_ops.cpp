@@ -129,6 +129,7 @@ Status run_gelu_tanh(const OpProblem& p, const OpOperands& o) {
 
 Status run_softmax_rows(const OpProblem& p, const OpOperands& o) {
   const auto cols = static_cast<std::uint64_t>(p.cols);
+  const DType out_type = p.has(ZETHUS_SOFTMAX_OUTPUT_AUX) ? p.aux_dtype : p.dtype;
   std::vector<float> row(static_cast<std::size_t>(cols));
   for (std::int64_t r = 0; r < p.rows; ++r) {
     const std::uint64_t first = static_cast<std::uint64_t>(r) * cols;
@@ -142,7 +143,7 @@ Status run_softmax_rows(const OpProblem& p, const OpOperands& o) {
     }
     const float denominator = static_cast<float>(sum);
     for (float& v : row) v /= denominator;
-    store_row(p.dtype, o.ptr[1], first, cols, row.data());
+    store_row(out_type, o.ptr[1], first, cols, row.data());
   }
   return {};
 }

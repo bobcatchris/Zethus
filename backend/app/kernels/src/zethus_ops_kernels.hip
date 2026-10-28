@@ -17,8 +17,9 @@
 //   - Pointers arrive as plain addresses with the buffer offsets applied; they are aligned to their element type
 //     (the plugin checks that) and may alias exactly where the ABI lets them (y is x), so no pointer is restrict.
 //   - Every entry point is extern "C" and named  zethus_<operation>_<activation>_<vector type>  with the types spelled
-//     f32 or bf16; an operation that takes no vector is built with f32 only. The host looks the names up; it never
-//     computes a mangled one.
+//     f32 or bf16; an operation that takes no vector is built with f32 only. SOFTMAX_ROWS with OUTPUT_AUX names its two
+//     types instead, zethus_softmax_rows_<activation>_to_<output type>. The host looks the names up; it never computes a
+//     mangled one.
 //
 // One thread block is 256 threads. A row-wise operation (row norm, softmax) is one block per row; the others are one
 // thread per output element in a grid-stride loop.
@@ -134,9 +135,9 @@ __device__ __forceinline__ void gelu_tanh(const void* x, void* y, uint32_t count
   for (uint32_t i = blockIdx.x * kThreads + threadIdx.x; i < count; i += stride) A::store(y, i, gelu_tanh_value(A::load(x, i)));
 }
 
-// y[r, c] = exp(x[r, c] - max) / sum, per row of `cols`; the exponentials are recomputed in the last pass (not stored)
-// so that y may be x.
-template <class A>
+// y[r, c] = exp(x[r, c] - max) / sum, per row of `cols`; x has type A and y has type O (the same type, or the OUTPUT_AUX
+// flag's aux type). The exponentials are recomputed in the last pass (not stored) so that y may be x when O is A.
+template <class A, class O>
 __device__ __forceinline__ void softmax_rows(const void* x, void* y, uint32_t cols, float* lds) {
   const uint32_t base = blockIdx.x * cols;
   float peak = -INFINITY;
@@ -145,7 +146,7 @@ __device__ __forceinline__ void softmax_rows(const void* x, void* y, uint32_t co
   float partial = 0.0f;
   for (uint32_t c = threadIdx.x; c < cols; c += kThreads) partial += expf(A::load(x, base + c) - peak);
   const float denominator = block_sum(partial, lds);
-  for (uint32_t c = threadIdx.x; c < cols; c += kThreads) A::store(y, base + c, expf(A::load(x, base + c) - peak) / denominator);
+  for (uint32_t c = threadIdx.x; c < cols; c += kThreads) O::store(y, base + c, expf(A::load(x, base + c) - peak) / denominator);
 }
 
 // x [T, H*D] -> y [H, T, D], with split RoPE (the first and second half of each head are rotated against each other)
@@ -259,10 +260,18 @@ ZETHUS_FOR_EVERY_PAIR(ZETHUS_GATED_RESIDUAL)
 #define ZETHUS_SOFTMAX_ROWS(A, an)                                                          \
   ZETHUS_KERNEL void zethus_softmax_rows_##an##_f32(const void* x, void* y, uint32_t cols) { \
     __shared__ float lds[kThreads];                                                           \
-    softmax_rows<A>(x, y, cols, lds);                                                         \
+    softmax_rows<A, A>(x, y, cols, lds);                                                      \
+  }
+
+// SOFTMAX_ROWS with OUTPUT_AUX: the output type is a second type, so these are named for both, zethus_softmax_rows_<in>_to_<out>.
+#define ZETHUS_SOFTMAX_ROWS_TO(A, an, O, on)                                                          \
+  ZETHUS_KERNEL void zethus_softmax_rows_##an##_to_##on(const void* x, void* y, uint32_t cols) { \
+    __shared__ float lds[kThreads];                                                               \
+    softmax_rows<A, O>(x, y, cols, lds);                                                          \
   }
 
 ZETHUS_GELU_TANH(F32, f32)
 ZETHUS_GELU_TANH(BF16, bf16)
 ZETHUS_SOFTMAX_ROWS(F32, f32)
 ZETHUS_SOFTMAX_ROWS(BF16, bf16)
+ZETHUS_FOR_EVERY_PAIR(ZETHUS_SOFTMAX_ROWS_TO)

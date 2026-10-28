@@ -1,0 +1,297 @@
+// The audio/video cross attention of LTX 2.5 and the joint forward of the two streams, executed through the backend plugin ABI.
+//
+// The 22B model runs a video stream (width 4096) and an audio stream (width 2048) side by side, 48 blocks each. Inside every block
+// the two streams meet: after each stream's self-attention and its cross-attention on the text context, and before each stream's
+// feed-forward, the audio and the video attend to each other (the engine's BasicAVTransformerBlock with both streams). In the
+// order the block runs (the single-stream part is Ltx25Block's, ltx25_block.hpp):
+//
+//   per stream     x = x + gate * self_attention(modulated norm(x))
+//                  x = x + gate * text_cross_attention(modulated norm(x), context)
+//   then, both directions reading the two streams AS THEY ARE NOW (neither has taken the other's update yet):
+//     v2a          audio queries, video keys and values
+//                    a_in  = rms_norm(audio) * (1 + scale_v2a_audio) + shift_v2a_audio
+//                    v_in  = rms_norm(video) * (1 + scale_v2a_video) + shift_v2a_video
+//                    v2a   = attention(q = a_in, k = v_in, v = v_in)
+//     a2v          video queries, audio keys and values
+//                    v_in  = rms_norm(video) * (1 + scale_a2v_video) + shift_a2v_video
+//                    a_in  = rms_norm(audio) * (1 + scale_a2v_audio) + shift_a2v_audio
+//                    a2v   = attention(q = v_in, k = a_in, v = a_in)
+//                  video = video + a2v * gate_a2v_video
+//                  audio = audio + v2a * gate_v2a_audio
+//   per stream     x = x + gate * feed_forward(modulated norm(x))
+//
+// Each cross attention is the block's attention with its own weights: 32 heads of 64 (an inner width of 2048 in both directions
+// whatever the stream widths), q and k RMS-normalised over the inner width with a learned weight, split RoPE on both (the queries
+// with the queries' stream's tables, the keys with the keys' stream's: ONE position axis, time, whatever the video stream's own
+// RoPE has), a learned gate per head (2 * sigmoid of a projection of the query input), and an output projection with a bias. The
+// modulation rows are a learned table (5 x width, float32) plus the stream's own cross AdaLN output: four rows of scale and shift
+// (a2v then v2a) from one AdaLN, one row of gate from another, each fed the stream's OWN noise level, so a stream that is further
+// along than the other modulates its side of both directions by its own sigma.
+//
+// Ltx25JointBlock runs one such block. The two streams keep their states on the device between the phases of a block (so the
+// cross attention reads and updates the very buffers the single-stream phases worked in); the states cross to the host at the
+// block's boundaries, as Ltx25Block's do. Ltx25JointModel runs the two streams as wholes: each stream's input projection, timestep
+// conditioning and position tables (Ltx25Model::start()), the cross conditioning, the blocks, each stream's output head.
+//
+// Limits, stated rather than approximated: one run of tokens per stream (every token of a stream at the stream's own noise level;
+// no ModelInputs::token_scale), which the joint model checks, and one text context per stream. Not thread safe. The context and the
+// weight sources must outlive what is made from them.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "zethus/core/backend_host.hpp"
+#include "zethus/core/ltx25_block.hpp"
+#include "zethus/core/ltx25_model.hpp"
+#include "zethus/core/ltx25_weights.hpp"
+#include "zethus/formats/safetensors.hpp"
+#include "zethus/runtime/result.hpp"
+
+namespace zethus::ltx25 {
+
+// ============================================================================================== one block's cross attention
+
+enum class CrossDirection : std::uint8_t {
+  AudioToVideo,  // a2v: the video stream's tokens are the queries, the audio stream's the keys and values; the video stream takes the update
+  VideoToAudio,  // v2a: the audio stream's tokens are the queries, the video stream's the keys and values; the audio stream takes the update
+};
+
+// "a2v" or "v2a", for messages and stage names.
+const char* cross_direction_name(CrossDirection direction) noexcept;
+// The module's name in the checkpoint: "audio_to_video_attn" or "video_to_audio_attn".
+const char* cross_module_name(CrossDirection direction) noexcept;
+
+enum class CrossLinearSlot : std::uint8_t {
+  Query,  // [inner, the query stream's width]
+  Key,    // [inner, the key stream's width]
+  Value,  // [inner, the key stream's width]
+  Out,    // [the query stream's width, inner]
+  Gate,   // [heads, the query stream's width]
+};
+inline constexpr std::size_t kCrossLinearSlotCount = 5;
+
+enum class CrossVectorSlot : std::uint8_t {
+  QueryNorm,  // [inner]
+  KeyNorm,    // [inner]
+};
+inline constexpr std::size_t kCrossVectorSlotCount = 2;
+
+// The layer's key stem inside the direction's module ("to_q", "to_k", "to_v", "to_out.0", "to_gate_logits") and the vector's key
+// ("q_norm.weight", "k_norm.weight").
+const char* cross_linear_slot_name(CrossLinearSlot slot) noexcept;
+const char* cross_vector_slot_name(CrossVectorSlot slot) noexcept;
+// The stream's cross modulation table inside the block: "scale_shift_table_a2v_ca_video" or "scale_shift_table_a2v_ca_audio".
+const char* cross_table_name(Stream stream) noexcept;
+
+// The shape of the cross attention. The 22B model's: 32 heads of 64 in both directions.
+struct CrossDims {
+  std::uint32_t heads{32};
+  std::uint32_t head_dim{64};
+  float norm_eps{1e-6F};
+
+  std::uint32_t inner() const noexcept { return heads * head_dim; }
+};
+
+// Rows of a stream's cross modulation table and of the vectors the block builds from it.
+inline constexpr std::uint32_t kCrossScaleA2v = 0;
+inline constexpr std::uint32_t kCrossShiftA2v = 1;
+inline constexpr std::uint32_t kCrossScaleV2a = 2;
+inline constexpr std::uint32_t kCrossShiftV2a = 3;
+inline constexpr std::uint32_t kCrossGate = 4;
+inline constexpr std::uint32_t kCrossTableRows = 5;
+
+// The weights of one block's cross attention, one layer at a time (the same discipline as BlockWeightSource).
+class CrossWeightSource {
+ public:
+  virtual ~CrossWeightSource() = default;
+  virtual Result<LinearWeights> linear(CrossDirection direction, CrossLinearSlot slot) = 0;
+  virtual Result<std::vector<float>> vector(CrossDirection direction, CrossVectorSlot slot) = 0;
+  // The stream's cross modulation table, [5, the stream's width] float32: scale and shift of a2v, scale and shift of v2a, gate.
+  virtual Result<std::vector<float>> table(Stream stream) = 0;
+};
+
+// Reads block `index` of the distilled transformer checkpoint ("model.diffusion_model.transformer_blocks.<i>."). `file` must outlive
+// the source.
+class CheckpointCrossSource final : public CrossWeightSource {
+ public:
+  CheckpointCrossSource(const SafetensorsFile& file, std::uint32_t block_index);
+  CheckpointCrossSource(const SafetensorsFile& file, std::string key_prefix);
+
+  Result<LinearWeights> linear(CrossDirection direction, CrossLinearSlot slot) override;
+  Result<std::vector<float>> vector(CrossDirection direction, CrossVectorSlot slot) override;
+  Result<std::vector<float>> table(Stream stream) override;
+
+ private:
+  const SafetensorsFile& file_;
+  std::string prefix_;
+};
+
+// What one stream gives the cross attention of a block: the output of its two cross AdaLN heads for the pass (the block adds its
+// own tables) and its cross position tables.
+struct CrossStreamInputs {
+  std::span<const float> scale_shift;  // [4, width]: scale a2v, shift a2v, scale v2a, shift v2a (the cross scale/shift AdaLN's output, the "cs_mod" stage)
+  std::span<const float> gate;         // [width]: the gate (the cross gate AdaLN's output, the "cg_mod" stage)
+  std::span<const float> cos;          // [cross heads, tokens, cross head_dim / 2]: the stream's cross RoPE tables, float32
+  std::span<const float> sin;
+};
+
+struct JointBlockInputs {
+  BlockInputs video;  // at most one run (BlockInputs::run_rows empty or of one entry)
+  BlockInputs audio;
+  CrossStreamInputs video_cross;
+  CrossStreamInputs audio_cross;
+};
+
+struct JointBlockResult {
+  std::vector<float> video;  // [video tokens, video width]
+  std::vector<float> audio;  // [audio tokens, audio width]
+  // With capture: every stage of each stream's block, in execution order, float32. The single-stream phases carry Ltx25Block's stage
+  // names (n1 ... x2: the stream after its text cross-attention is "x2"); then the cross phase, v2a (audio queries) before a2v:
+  //   "ca_in_v2a", "ca_in_a2v"   the stream's modulated norm for each direction (a query input or a key/value input), captured just
+  //                              before that direction's attention reads it
+  //   the direction the stream is the QUERY side of: Ltx25Block's attention stages with the suffix "_v2a" (audio) or "_a2v" (video),
+  //                              the last of them "a_v2a" or "a_a2v": the attention's output, before the gate
+  //   "x3"                       the stream after taking the other's update
+  // so the video's list reads x2, ca_in_v2a, ca_in_a2v, <the a2v attention's stages>, x3 and the audio's x2, ca_in_v2a, <the v2a
+  // attention's stages>, ca_in_a2v, x3; then the feed-forward (nf, h1, f) and "out".
+  std::vector<BlockStage> video_stages;
+  std::vector<BlockStage> audio_stages;
+  double seconds{0.0};
+};
+
+class Ltx25JointBlock {
+ public:
+  // Reads and uploads one block of each stream and the cross attention between them. `activation` is F32 or BF16. The two block
+  // shapes must agree on the heads' use of the cross attention (cross.heads x cross.head_dim = cross.inner()) and each stream's
+  // context width must equal its width (see Ltx25Block).
+  static Result<Ltx25JointBlock> create(host::Context& context, const BlockDims& video, const BlockDims& audio, const CrossDims& cross,
+                                        DType activation, BlockWeightSource& video_weights, BlockWeightSource& audio_weights,
+                                        CrossWeightSource& cross_weights, BlockOptions options = {});
+
+  Ltx25JointBlock(Ltx25JointBlock&&) noexcept;
+  Ltx25JointBlock& operator=(Ltx25JointBlock&&) noexcept;
+  Ltx25JointBlock(const Ltx25JointBlock&) = delete;
+  Ltx25JointBlock& operator=(const Ltx25JointBlock&) = delete;
+  ~Ltx25JointBlock();
+
+  const BlockDims& video_dims() const noexcept;
+  const BlockDims& audio_dims() const noexcept;
+  const CrossDims& cross_dims() const noexcept;
+  DType activation() const noexcept;
+
+  // One block of both streams. The inputs are checked before anything runs; a failed run leaves the block usable.
+  Result<JointBlockResult> run(const JointBlockInputs& inputs, bool capture_stages = false);
+
+ private:
+  struct Impl;
+  explicit Ltx25JointBlock(std::unique_ptr<Impl> impl);
+  std::unique_ptr<Impl> impl_;
+};
+
+// =================================================================================================== the two streams as wholes
+
+// The shape of the joint model: each stream's (ModelDims, whose layer counts must be equal) and the cross attention's.
+struct JointDims {
+  ModelDims video = video_stream_dims();
+  ModelDims audio = audio_stream_dims();
+  CrossDims cross;
+  // The multiplier of the two cross GATE heads' timestep (the engine's av_ca_timestep_scale_multiplier, a model setting; the
+  // distilled 22B checkpoint's is 1000). The cross scale/shift heads, like the main and prompt heads, use ModelDims::timestep_scale.
+  float cross_gate_timestep_scale{1000.0F};
+  // Extent of the time axis of the cross RoPE tables (the engine's cross_pe_max_pos; 20 seconds). The theta is the streams'.
+  std::uint32_t cross_max_pos{20};
+};
+
+// The layers of a stream's two cross AdaLN heads, each a Linear with a bias.
+enum class CrossHeadLinear : std::uint8_t {
+  ScaleShiftEmbed1,      // [width, timestep_channels]
+  ScaleShiftEmbed2,      // [width, width]
+  ScaleShiftModulation,  // [4 * width, width]
+  GateEmbed1,            // [width, timestep_channels]
+  GateEmbed2,            // [width, width]
+  GateModulation,        // [width, width]
+};
+inline constexpr std::size_t kCrossHeadLinearCount = 6;
+
+// The layer's key stem inside the checkpoint, without the file's "model.diffusion_model." prefix: for the video stream
+// "av_ca_video_scale_shift_adaln_single.emb.timestep_embedder.linear_1" and its relatives, "av_ca_a2v_gate_adaln_single..." for its
+// gate; for the audio stream "av_ca_audio_scale_shift_adaln_single..." and "av_ca_v2a_gate_adaln_single...".
+std::string cross_head_linear_name(Stream stream, CrossHeadLinear slot);
+
+class JointModelWeightSource {
+ public:
+  virtual ~JointModelWeightSource() = default;
+  // A stream's own weights: its head layers, its output table, its blocks. Valid as long as the source.
+  virtual ModelWeightSource& stream(Stream which) = 0;
+  virtual Result<LinearWeights> cross_head_linear(Stream which, CrossHeadLinear slot) = 0;
+  // The cross attention's weights of block `index`; the source must stay valid until the block has been created.
+  virtual Result<std::unique_ptr<CrossWeightSource>> cross_block(std::uint32_t index) = 0;
+};
+
+// Reads the joint model from the distilled transformer checkpoint. `file` must outlive the source and everything made from it.
+class CheckpointJointSource final : public JointModelWeightSource {
+ public:
+  explicit CheckpointJointSource(const SafetensorsFile& file) : file_(file), video_(file, Stream::Video), audio_(file, Stream::Audio) {}
+
+  ModelWeightSource& stream(Stream which) override { return which == Stream::Video ? static_cast<ModelWeightSource&>(video_) : audio_; }
+  Result<LinearWeights> cross_head_linear(Stream which, CrossHeadLinear slot) override;
+  Result<std::unique_ptr<CrossWeightSource>> cross_block(std::uint32_t index) override;
+
+ private:
+  const SafetensorsFile& file_;
+  CheckpointModelSource video_;
+  CheckpointModelSource audio_;
+};
+
+// What each stream is given for a pass: the single-stream inputs (the stream's own tokens, positions, text context and noise
+// level), with ModelInputs::token_scale empty.
+struct JointInputs {
+  ModelInputs video;
+  ModelInputs audio;
+};
+
+struct JointResult {
+  std::vector<float> video_velocity;  // [video tokens, out_channels]
+  std::vector<float> audio_velocity;  // [audio tokens, out_channels]
+  // With capture, every tensor of the forward by the golden's names: for each stream (prefix "v_" or "a_") x0, t_proj, t_h1, t_emb,
+  // mod, p_h1, p_emb, prompt_mod, cos, sin, and the cross conditioning cs_proj, cs_h1, cs_emb, cs_mod, cg_proj, cg_h1, cg_emb,
+  // cg_mod, cross_cos, cross_sin; per block, in order, v_pre_cross00, a_pre_cross00, a2v_out00, v2a_out00, v_post_cross00,
+  // a_post_cross00, v_block00, a_block00, and so on; then the heads' out_shift, out_scale, out_norm, velocity of the video stream
+  // and of the audio stream.
+  std::vector<ModelStage> stages;
+  double seconds{0.0};             // wall time of the run
+  double block_load_seconds{0.0};  // of which: reading and uploading the blocks' weights
+  double block_run_seconds{0.0};   // of which: running the blocks
+};
+
+class Ltx25JointModel {
+ public:
+  // Reads and uploads the two streams' head layers and the four cross AdaLN heads. `activation` is F32 or BF16. `options` apply to
+  // every block.
+  static Result<Ltx25JointModel> create(host::Context& context, const JointDims& dims, DType activation, JointModelWeightSource& weights,
+                                        BlockOptions options = {});
+
+  Ltx25JointModel(Ltx25JointModel&&) noexcept;
+  Ltx25JointModel& operator=(Ltx25JointModel&&) noexcept;
+  Ltx25JointModel(const Ltx25JointModel&) = delete;
+  Ltx25JointModel& operator=(const Ltx25JointModel&) = delete;
+  ~Ltx25JointModel();
+
+  const JointDims& dims() const noexcept;
+  DType activation() const noexcept;
+
+  // One forward of both streams: one velocity for each. Every block is loaded when it is needed and freed after it has run.
+  Result<JointResult> run(const JointInputs& inputs, bool capture_stages = false);
+
+ private:
+  struct Impl;
+  explicit Ltx25JointModel(std::unique_ptr<Impl> impl);
+  std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace zethus::ltx25

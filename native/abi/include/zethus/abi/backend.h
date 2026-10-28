@@ -40,7 +40,9 @@
  *   1.0  contexts, buffers, GEMM.
  *   1.1  op_check and op_run: the element-wise and row-wise operations between the GEMMs of a transformer
  *        block (normalisation, bias, activation, softmax, head layout with RoPE, gated residual). New
- *        operations are new zethus_op_kind values and do not change the table again.
+ *        operations are new zethus_op_kind values and do not change the table again. Neither does a flag
+ *        an operation gains later (SOFTMAX_ROWS OUTPUT_AUX): a backend that does not know it rejects the
+ *        descriptor from op_check, which is how a host finds out what a plugin carries.
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -266,9 +268,10 @@ typedef struct zethus_gemm_report {
  *
  * Rules that hold for every operation:
  *   - Tensors are dense and row-major, with no padding between rows. Activation tensors (x, y, a) have
- *     the type `dtype`. Vectors and tables (weight, scale, shift, bias, gate, cos, sin) have the type
- *     `aux_dtype`, which is 0 (ZETHUS_DTYPE_INVALID) for an operation that takes none, and a valid dtype
- *     for one that does. Every operation accepts F32 and BF16 for both; F16 is optional.
+ *     the type `dtype` (the one exception is y of SOFTMAX_ROWS with OUTPUT_AUX, below). Vectors and
+ *     tables (weight, scale, shift, bias, gate, cos, sin) have the type `aux_dtype`, which is 0
+ *     (ZETHUS_DTYPE_INVALID) for an operation that takes none, and a valid dtype for one that does.
+ *     Every operation accepts F32 and BF16 for both; F16 is optional.
  *   - Arithmetic is carried out in float32 whatever the storage types. Each output element is rounded
  *     once, to the type of the output, to nearest even. Row sums (mean of squares, the softmax
  *     denominator) are accumulated in float32 or wider; the order of accumulation is the backend's.
@@ -296,7 +299,9 @@ typedef struct zethus_gemm_report {
  * BIAS_ADD       rows x cols. Buffers: x, y, bias. y = x + bias[c]. bias is [cols]. y may be x.
  * GELU_TANH      rows x cols. Buffers: x, y. y = 0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3))). y may be x.
  * SOFTMAX_ROWS   rows x cols. Buffers: x, y. y[r,c] = exp(x[r,c] - m) / sum over c of exp(x[r,c] - m), with
- *                m the maximum of row r. y may be x.
+ *                m the maximum of row r. y may be x. With OUTPUT_AUX the type of y is aux_dtype instead of
+ *                dtype: the scores of an attention stay float32 and the probabilities leave in the type the next
+ *                product reads, each rounded once. y may be x only when the two types are the same.
  * HEADS_SPLIT    rows = tokens T, heads H, head_dim D; cols is 0. Buffers: x, y, then cos and sin when
  *                ROPE_SPLIT is set (D even). x is [T, H*D], y is [H, T, D], cos and sin are [H, T, D/2].
  *                  y[h,t,i] = x[t, h*D + i]
@@ -332,6 +337,7 @@ enum {
   ZETHUS_ROWNORM_SCALE = 1u << 2,
   ZETHUS_ROWNORM_SHIFT = 1u << 3,
   ZETHUS_ROWNORM_SCALE_PLUS_ONE = 1u << 4,
+  ZETHUS_SOFTMAX_OUTPUT_AUX = 1u << 0,
   ZETHUS_HEADS_SPLIT_ROPE = 1u << 0,
   ZETHUS_HEADS_MERGE_GATE = 1u << 0
 };

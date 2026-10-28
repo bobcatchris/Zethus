@@ -169,6 +169,19 @@ struct ModelResult {
   double block_run_seconds{0.0};    // of which: running the blocks
 };
 
+// What a stream is before its first block: the input projection of the latent, the timestep conditioning and the position tables of
+// a pass. run() forms it, then runs the blocks and the head; the joint model (ltx25_joint.hpp) forms one for each stream and runs
+// the blocks of the two streams together.
+struct StreamStart {
+  std::vector<float> x;                   // [T, dim]: the input projection of the latent
+  std::vector<std::uint32_t> run_rows;    // the tokens of each run of equal timestep scale, in order (one run unless token_scale cuts the sequence)
+  std::vector<float> embedded_timestep;   // [runs, dim]: the main AdaLN's embedder output (the "t_emb" stage)
+  std::vector<float> modulation;          // [runs, 9 * dim]: the main AdaLN's modulation (the "mod" stage)
+  std::vector<float> prompt_modulation;   // [2 * dim]: the prompt AdaLN's modulation (the "prompt_mod" stage)
+  std::vector<float> cos, sin;            // [heads, T, head_dim / 2]: the split RoPE tables of the token positions
+  std::vector<ModelStage> stages;         // x0, t_proj, t_h1, t_emb, mod, p_h1, p_emb, prompt_mod, cos, sin, when they were asked for
+};
+
 // What the output head makes of a stream.
 struct HeadResult {
   std::vector<float> shift;     // [dim] for one run, [runs, dim] otherwise
@@ -195,6 +208,10 @@ class Ltx25Model {
   // One forward. With capture_stages every intermediate tensor comes back too (the block outputs cost nothing extra; the
   // conditioning stages each cost a download).
   Result<ModelResult> run(const ModelInputs& inputs, bool capture_stages = false);
+
+  // The first part of run() on its own: everything the blocks are given (see StreamStart). The checks of run() on the inputs are
+  // this function's.
+  Result<StreamStart> start(const ModelInputs& inputs, bool capture_stages = false);
 
   // The output head on its own, the last part of run(): `stream` is [tokens, dim] and `embedded_timestep` the main AdaLN's
   // embedder output (the "t_emb" stage): [dim], or [runs, dim] with `run_rows` giving the tokens of each run in order (they add

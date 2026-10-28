@@ -1,0 +1,163 @@
+// The device operations an LTX 2.5 stage is made of, and the attention that is built from them: what the block runner
+// (ltx25_block.cpp) and the audio/video cross attention (ltx25_joint.cpp) share, so that there is one implementation of each
+// operation and of the attention, and a stage that is verified against the engine is verified for every user of it. Internal to
+// zethus_ltx25; it is not installed and not part of the library's interface.
+//
+// A StageOps works on one context in one activation type (F32 or BF16) for one head layout (heads x head_dim) and one norm epsilon.
+// Every method is one or a few plugin calls on buffers the caller owns; none of them allocates except ensure_rot() and
+// AttentionScratch::ensure(). The ConvRot rotation of the last input is cached (a layer's rotated input is reused by the layers that
+// read the same source) and every method that overwrites a buffer that may have been a source invalidates that cache.
+#pragma once
+
+#include <cstdint>
+#include <initializer_list>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "ltx25_device.hpp"
+#include "zethus/core/backend_host.hpp"
+#include "zethus/core/ltx25_block.hpp"
+#include "zethus/core/ltx25_weights.hpp"
+
+namespace zethus::ltx25::detail {
+
+using host::BufferRef;
+
+// One linear layer on the device: the weight in the activation type, the bias (when there is one) in float32 and, when the activation
+// type is narrower than float32, once more in the activation type (the bias of a layer whose product is stored in that type: it joins the
+// product before the one rounding, see run_biased_gemm).
+struct LinearDevice {
+  host::Buffer weight;
+  std::optional<host::Buffer> bias;      // float32
+  std::optional<host::Buffer> bias_act;  // the activation type; only for a narrow activation type
+  std::uint32_t out{0};
+  std::uint32_t in{0};
+  std::uint32_t group{0};            // ConvRot group size; 0: the layer takes its input as it is
+};
+
+class StageOps {
+ public:
+  StageOps(host::Context& context, DType activation, BlockOptions block_options, std::uint32_t head_count, std::uint32_t head_width,
+           float epsilon, const char* stage_label);
+
+  host::Context* ctx;
+  DType act;
+  BlockOptions options;
+  std::uint32_t heads;
+  std::uint32_t head_dim;
+  float norm_eps;
+  const char* label;  // what an error message names: "LTX 2.5 block", "LTX 2.5 cross attention"
+
+  std::map<std::uint32_t, host::Buffer> hadamard;  // by ConvRot group size, in the activation type
+
+  // The ConvRot rotation of the last source, kept in `rot`, so that projections of one input rotate it once.
+  struct RotationCache {
+    const host::Buffer* source{nullptr};
+    std::uint64_t rows{0};
+    std::uint64_t cols{0};
+    std::uint32_t group{0};
+    bool valid{false};
+  } rotation;
+  std::optional<host::Buffer> rot;
+  std::uint64_t rot_elements{0};
+  // A column of ones in the activation type, at least as long as the largest biased product so far (see run_biased_gemm).
+  std::optional<host::Buffer> ones;
+  std::uint64_t ones_rows{0};
+
+  std::uint64_t act_bytes() const noexcept { return dtype_size(act); }
+  std::uint32_t inner() const noexcept { return heads * head_dim; }
+
+  // "<label>, <stage>: <message>"
+  Error stage_error(const char* stage, Error e) const;
+
+  Status upload_into(const host::Buffer& dst, DType type, std::span<const float> values);
+  Result<host::Buffer> upload_new(DType type, std::span<const float> values);
+
+  // The query rows of one piece of the attention score matrix (see BlockOptions::score_budget_elements).
+  std::uint64_t score_rows(std::uint64_t tokens, std::uint64_t key_tokens) const noexcept;
+
+  // The rotation scratch holds at least `elements` activations (replaced, not grown in place, so a failed allocation leaves the old one).
+  Status ensure_rot(std::uint64_t elements);
+  // The column of ones holds at least `rows` ones.
+  Status ensure_ones(std::uint64_t rows);
+  // The rotation matrix of a ConvRot group, once.
+  Status ensure_hadamard(std::uint32_t group);
+
+  using GemmShape = detail::GemmShape;
+  Status gemm(const GemmShape& g, const BufferRef& a, const BufferRef& b, const BufferRef& c);
+  Status run_op(const zethus_op_desc& d, std::initializer_list<BufferRef> refs);
+  zethus_op_desc op_desc(zethus_op_kind kind, DType type, std::uint64_t rows, std::uint64_t cols) const;
+
+  // dst = rms_norm?(src) * (1 + scale) + shift over `rows` rows from row `row0`, scale and shift being rows `scale_row` and
+  // `shift_row` (each `cols` wide) of the float32 table `vec`.
+  Status modulate(const host::Buffer& src, const host::Buffer& dst, std::uint64_t row0, std::uint64_t rows, std::uint64_t cols, bool rms,
+                  const host::Buffer& vec, std::uint64_t scale_row, std::uint64_t shift_row);
+  // In place: x = rms_norm(x) * weight over rows of `cols`.
+  Status rms_weighted(const host::Buffer& x, std::uint64_t rows, std::uint64_t cols, const host::Buffer& weight);
+  Status bias_add(const host::Buffer& x, DType type, std::uint64_t rows, std::uint64_t cols, const host::Buffer& bias);
+  Status gelu(const host::Buffer& x, std::uint64_t rows, std::uint64_t cols);
+  // [tokens, heads * head_dim] to head-major [heads, tokens, head_dim], with split RoPE when `cos` and `sin` (float32, [heads, tokens,
+  // head_dim / 2]) are given.
+  Status heads_split(const host::Buffer& x, const host::Buffer& y, std::uint64_t tokens, const host::Buffer* cos, const host::Buffer* sin);
+  // y[t, h*d + i] = x[h, t, i] * 2 * sigmoid(gate[t, h])
+  Status heads_merge_gated(const host::Buffer& x, const host::Buffer& y, std::uint64_t tokens, const host::Buffer& gate);
+  // x = x + a * gate over `rows` rows of `cols` from row `row0`, the gate being row `gate_row` (`cols` wide) of the float32 table `vec`.
+  Status gated_residual(const host::Buffer& x, const host::Buffer& a, std::uint64_t row0, std::uint64_t rows, std::uint64_t cols,
+                        const host::Buffer& vec, std::uint64_t gate_row);
+
+  // The input a layer's product reads: the source itself, or its ConvRot rotation (computed once per source).
+  Result<BufferRef> input_for(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows);
+  // dst[rows, out] = input(src)[rows, in] . weight^T + bias, dst holding `dst_type`. A bias on a product stored in a narrow activation type
+  // is summed into the product before its one rounding (run_biased_gemm); a result in float32 gets the float32 bias added after it.
+  Status linear(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows, const host::Buffer& dst, DType dst_type);
+
+  // The layer as the weight source decoded it, checked against the shape the stage needs and uploaded (the host copy is the
+  // caller's to drop). `what` names the layer in messages.
+  Result<LinearDevice> upload_layer(const std::string& what, const LinearWeights& w, std::uint32_t want_out, std::uint32_t want_in);
+
+  // ------------------------------------------------------------------------------------------------ capture
+  Status take(std::vector<BlockStage>& sink, const std::string& name, const host::Buffer& buffer, std::uint64_t elements, DType type);
+  // A head-major [heads, tokens, head_dim] buffer reported token-major, [tokens, heads * head_dim].
+  Status take_heads_as_tokens(std::vector<BlockStage>& sink, const std::string& name, const host::Buffer& buffer, std::uint64_t tokens);
+
+  // ---------------------------------------------------------------------------------------------- attention
+  // The buffers one attention works in. Sized for `q_tokens` queries and up to `key_tokens` keys; one scratch serves any number of
+  // attentions that run one after another. The scores are always float32 (the engine's attention never rounds them); `probs` holds the
+  // probabilities in the activation type when that is narrower than float32, and is empty otherwise (the softmax then runs in place).
+  struct AttentionScratch {
+    std::uint64_t q_tokens{0};
+    std::uint64_t key_tokens{0};
+    std::optional<host::Buffer> qlin, klin, vlin, qh, kh, vh, gate, scores, probs, ctxh, core;
+  };
+  Status ensure_attention(AttentionScratch& scratch, std::uint64_t q_tokens, std::uint64_t key_tokens);
+
+  struct AttentionPlan {
+    const LinearDevice* q{nullptr};
+    const LinearDevice* k{nullptr};
+    const LinearDevice* v{nullptr};
+    const LinearDevice* out{nullptr};
+    const LinearDevice* gate{nullptr};
+    const host::Buffer* q_norm{nullptr};  // [heads * head_dim], float32
+    const host::Buffer* k_norm{nullptr};
+    // Split-RoPE tables of the queries and of the keys, [heads, tokens, head_dim / 2] float32; null: that side is not rotated.
+    const host::Buffer* q_cos{nullptr};
+    const host::Buffer* q_sin{nullptr};
+    const host::Buffer* k_cos{nullptr};
+    const host::Buffer* k_sin{nullptr};
+    const char* tag{""};                     // suffix of the stage names ("1", "2", ...)
+    const host::Buffer* q_input{nullptr};    // [q_tokens, q width]
+    std::uint64_t q_tokens{0};
+    const host::Buffer* kv_input{nullptr};   // [key_tokens, kv width]
+    std::uint64_t key_tokens{0};
+    const host::Buffer* result{nullptr};     // [q_tokens, out width]: the output projection's product
+  };
+  // q, k, v = projections; q and k normalised over every head with a learned weight and rotated; softmax(q k^T / sqrt(head_dim)) v,
+  // each head scaled by 2 * sigmoid(gate logit); the output projection into plan.result. With `capture` the stages come back
+  // ("q_proj<tag>", "k_proj<tag>", "v_proj<tag>", "gate_logits<tag>", "qn<tag>", "kn<tag>", "qr<tag>" and "kr<tag>" when the queries are
+  // rotated, "probs<tag>", "core<tag>", "a<tag>").
+  Status attention(const AttentionPlan& plan, AttentionScratch& scratch, std::vector<BlockStage>* capture);
+};
+
+}  // namespace zethus::ltx25::detail

@@ -29,7 +29,11 @@
 //
 // The attention score matrix [heads, query rows, key tokens] is built in pieces of query rows so it never
 // holds more than BlockOptions::score_budget_elements; the pieces are independent rows, so the result is
-// bit-identical whatever the budget.
+// bit-identical whatever the budget. The scores are float32 whatever the activation type: they are never
+// rounded to bfloat16, the softmax runs on them and only the probabilities it produces are stored in the
+// activation type for the product with the values (a narrow activation type costs the probabilities as a
+// second buffer of the same element count). A layer with a bias stores its product in the activation type
+// after the bias has been summed in, so the sum is rounded once.
 //
 // Not thread safe. The context must outlive the block.
 #pragma once
@@ -47,13 +51,18 @@
 
 namespace zethus::ltx25 {
 
+namespace detail {
+struct BlockAccess;  // the one way into a block's implementation, for the code that composes blocks (ltx25_joint.cpp)
+}
+
 // The most runs of consecutive tokens with one timestep that a block (and the model around it) takes. A pass with more is
 // refused as unsupported rather than approximated: every run costs six more operation launches per block.
 inline constexpr std::uint32_t kMaxModulationRuns = 16;
 
 struct BlockOptions {
   // Upper bound on the elements of the attention score matrix held at once (heads * query rows * key
-  // tokens). At least one query row is always processed, so a budget below one row is a budget of one row.
+  // tokens), each held as 4 bytes of score plus, for a narrow activation type, the probability in that type.
+  // At least one query row is always processed, so a budget below one row is a budget of one row.
   std::uint64_t score_budget_elements{std::uint64_t{1} << 26};
   // GEMM implementation by name, from the backend's list; empty takes the backend's first that fits.
   std::string gemm_implementation;
@@ -109,6 +118,7 @@ class Ltx25Block {
   Result<BlockResult> run(const BlockInputs& inputs, bool capture_stages = false);
 
  private:
+  friend struct detail::BlockAccess;
   struct Impl;
   explicit Ltx25Block(std::unique_ptr<Impl> impl);
   std::unique_ptr<Impl> impl_;

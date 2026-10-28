@@ -28,6 +28,7 @@ std::uint32_t defined_flags(OpKind kind) noexcept {
     case OpKind::RowNorm: return kRowNormFlags;
     case OpKind::HeadsSplit: return ZETHUS_HEADS_SPLIT_ROPE;
     case OpKind::HeadsMerge: return ZETHUS_HEADS_MERGE_GATE;
+    case OpKind::SoftmaxRows: return ZETHUS_SOFTMAX_OUTPUT_AUX;
     default: return 0;
   }
 }
@@ -42,8 +43,8 @@ bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept {
     case OpKind::GatedResidual: return true;
     case OpKind::HeadsSplit: return (flags & ZETHUS_HEADS_SPLIT_ROPE) != 0;
     case OpKind::HeadsMerge: return (flags & ZETHUS_HEADS_MERGE_GATE) != 0;
-    case OpKind::GeluTanh:
-    case OpKind::SoftmaxRows: return false;
+    case OpKind::SoftmaxRows: return (flags & ZETHUS_SOFTMAX_OUTPUT_AUX) != 0;  // aux_dtype is the type of y
+    case OpKind::GeluTanh: return false;
   }
   return false;
 }
@@ -214,10 +215,16 @@ Result<std::vector<OpBuffer>> op_buffers(const OpProblem& p) {
       if (Status s = add(buffer("bias", p.aux_dtype, {cols}, false, -1)); !s.ok()) return std::move(s).take_error();
       break;
     }
-    case OpKind::GeluTanh:
-    case OpKind::SoftmaxRows: {
+    case OpKind::GeluTanh: {
       if (Status s = add(buffer("x", p.dtype, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("y", p.dtype, {rows, cols}, true, 0)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
+    case OpKind::SoftmaxRows: {
+      // With OUTPUT_AUX y has the type aux_dtype; it can only be x (the same range) when the two types are the same.
+      const DType y_type = p.has(ZETHUS_SOFTMAX_OUTPUT_AUX) ? p.aux_dtype : p.dtype;
+      if (Status s = add(buffer("x", p.dtype, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("y", y_type, {rows, cols}, true, y_type == p.dtype ? 0 : -1)); !s.ok()) return std::move(s).take_error();
       break;
     }
     case OpKind::HeadsSplit: {
@@ -265,6 +272,7 @@ std::string describe_op(const OpProblem& p) {
       break;
     case OpKind::HeadsSplit: note(p.has(ZETHUS_HEADS_SPLIT_ROPE), "ROPE_SPLIT"); break;
     case OpKind::HeadsMerge: note(p.has(ZETHUS_HEADS_MERGE_GATE), "GATE"); break;
+    case OpKind::SoftmaxRows: note(p.has(ZETHUS_SOFTMAX_OUTPUT_AUX), "OUTPUT_AUX"); break;
     default: break;
   }
   std::string text = strf("%s %s", op_kind_name(p.kind), dtype_name(p.dtype));

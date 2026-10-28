@@ -1,0 +1,364 @@
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "ltx25_dense.hpp"
+#include "zethus/core/ltx25_conditioning.hpp"
+#include "zethus/core/ltx25_joint.hpp"
+#include "zethus/runtime/strutil.hpp"
+
+namespace zethus::ltx25 {
+namespace {
+
+constexpr const char* kKeyPrefix = "model.diffusion_model.";
+
+constexpr std::size_t index_of(CrossHeadLinear s) noexcept { return static_cast<std::size_t>(s); }
+constexpr std::size_t stream_index(Stream s) noexcept { return s == Stream::Audio ? 1 : 0; }
+
+Error stage_error(const char* stage, Error e) {
+  e.message = strf("LTX 2.5 joint model, %s: %s", stage, e.message.c_str());
+  return e;
+}
+
+struct LayerShape {
+  std::uint64_t out;
+  std::uint64_t in;
+};
+
+LayerShape expected_shape(CrossHeadLinear slot, const ModelDims& d) {
+  const std::uint64_t width = d.block.dim;
+  switch (slot) {
+    case CrossHeadLinear::ScaleShiftEmbed1:
+    case CrossHeadLinear::GateEmbed1: return {width, d.timestep_channels};
+    case CrossHeadLinear::ScaleShiftEmbed2:
+    case CrossHeadLinear::GateEmbed2: return {width, width};
+    case CrossHeadLinear::ScaleShiftModulation: return {4 * width, width};
+    case CrossHeadLinear::GateModulation: return {width, width};
+  }
+  return {0, 0};
+}
+
+// The stage of a block's capture by name; the joint block always reports the ones the model asks for.
+const std::vector<float>* find_stage(const std::vector<BlockStage>& stages, const char* name) {
+  for (const BlockStage& stage : stages) {
+    if (stage.name == name) return &stage.values;
+  }
+  return nullptr;
+}
+
+}  // namespace
+
+// ========================================================================================== the checkpoint source
+
+std::string cross_head_linear_name(Stream stream, CrossHeadLinear slot) {
+  const std::string scale_shift = stream == Stream::Audio ? "av_ca_audio_scale_shift_adaln_single" : "av_ca_video_scale_shift_adaln_single";
+  const std::string gate = stream == Stream::Audio ? "av_ca_v2a_gate_adaln_single" : "av_ca_a2v_gate_adaln_single";
+  switch (slot) {
+    case CrossHeadLinear::ScaleShiftEmbed1: return scale_shift + ".emb.timestep_embedder.linear_1";
+    case CrossHeadLinear::ScaleShiftEmbed2: return scale_shift + ".emb.timestep_embedder.linear_2";
+    case CrossHeadLinear::ScaleShiftModulation: return scale_shift + ".linear";
+    case CrossHeadLinear::GateEmbed1: return gate + ".emb.timestep_embedder.linear_1";
+    case CrossHeadLinear::GateEmbed2: return gate + ".emb.timestep_embedder.linear_2";
+    case CrossHeadLinear::GateModulation: return gate + ".linear";
+  }
+  return "?";
+}
+
+Result<LinearWeights> CheckpointJointSource::cross_head_linear(Stream which, CrossHeadLinear slot) {
+  return read_linear(file_, std::string(kKeyPrefix) + cross_head_linear_name(which, slot));
+}
+
+Result<std::unique_ptr<CrossWeightSource>> CheckpointJointSource::cross_block(std::uint32_t index) {
+  return std::unique_ptr<CrossWeightSource>(std::make_unique<CheckpointCrossSource>(file_, index));
+}
+
+// ======================================================================================================== Impl
+
+struct Ltx25JointModel::Impl {
+  host::Context* ctx{nullptr};
+  JointDims dims;
+  DType act{DType::F32};
+  BlockOptions options;
+  JointModelWeightSource* source{nullptr};
+
+  std::optional<Ltx25Model> video;  // the video stream: input projection, conditioning, tables and output head
+  std::optional<Ltx25Model> audio;
+  std::array<std::vector<detail::Dense>, 2> cross_heads;  // by stream, by CrossHeadLinear
+
+  // What a stream hands the cross attention of every block for the pass.
+  struct CrossConditioning {
+    std::vector<float> scale_shift;  // [4 * width]
+    std::vector<float> gate;         // [width]
+    std::vector<float> cos, sin;     // [cross heads, tokens, cross head_dim / 2]
+  };
+
+  const ModelDims& stream_dims(Stream which) const noexcept { return which == Stream::Audio ? dims.audio : dims.video; }
+  Ltx25Model& model(Stream which) { return which == Stream::Audio ? *audio : *video; }
+
+  Result<std::vector<float>> dense(Stream which, CrossHeadLinear slot, std::span<const float> input) {
+    return detail::run_dense(*ctx, options.gemm_implementation, act, cross_heads[stream_index(which)][index_of(slot)], input, 1);
+  }
+
+  // The stream's cross AdaLN heads, each fed the stream's own noise level (a sinusoid, two layers with a SiLU between, a
+  // modulation layer after another SiLU: the main AdaLN's shape), and the cross position tables from the time axis of the stream's
+  // positions.
+  Result<CrossConditioning> condition(Stream which, const ModelInputs& in, std::vector<ModelStage>* stages, const char* prefix) {
+    const ModelDims& sd = stream_dims(which);
+    const auto keep = [&](const char* name, const std::vector<float>& values) {
+      if (stages != nullptr) stages->push_back({std::string(prefix) + name, values});
+    };
+    CrossConditioning out;
+
+    struct Head {
+      CrossHeadLinear first, second, third;
+      float timestep_scale;
+      const char *proj_name, *h1_name, *emb_name, *mod_name, *what;
+    };
+    const Head heads[] = {
+        {CrossHeadLinear::ScaleShiftEmbed1, CrossHeadLinear::ScaleShiftEmbed2, CrossHeadLinear::ScaleShiftModulation, sd.timestep_scale, "cs_proj",
+         "cs_h1", "cs_emb", "cs_mod", "cross scale/shift conditioning"},
+        {CrossHeadLinear::GateEmbed1, CrossHeadLinear::GateEmbed2, CrossHeadLinear::GateModulation, dims.cross_gate_timestep_scale, "cg_proj",
+         "cg_h1", "cg_emb", "cg_mod", "cross gate conditioning"},
+    };
+    for (const Head& head : heads) {
+      Result<std::vector<float>> projection = timestep_sinusoid(in.sigma * head.timestep_scale, sd.timestep_channels);
+      if (!projection) return stage_error(head.what, std::move(projection).take_error());
+      keep(head.proj_name, projection.value());
+      Result<std::vector<float>> h1 = dense(which, head.first, projection.value());
+      if (!h1) return stage_error(head.what, std::move(h1).take_error());
+      keep(head.h1_name, h1.value());
+      detail::silu(h1.value());
+      Result<std::vector<float>> emb = dense(which, head.second, h1.value());
+      if (!emb) return stage_error(head.what, std::move(emb).take_error());
+      keep(head.emb_name, emb.value());
+      std::vector<float> activated = emb.value();
+      detail::silu(activated);
+      Result<std::vector<float>> modulation = dense(which, head.third, activated);
+      if (!modulation) return stage_error(head.what, std::move(modulation).take_error());
+      keep(head.mod_name, modulation.value());
+      (head.first == CrossHeadLinear::ScaleShiftEmbed1 ? out.scale_shift : out.gate) = std::move(modulation).value();
+    }
+
+    RopeSpec rope;
+    rope.dim = dims.cross.inner();
+    rope.heads = dims.cross.heads;
+    rope.theta = sd.rope_theta;
+    rope.max_pos = {dims.cross_max_pos, 0, 0};
+    rope.middle_grid = true;
+    rope.axes = 1;
+    // positions are [axes, tokens, 2]: the time axis is the first
+    const std::span<const float> time_positions = in.positions.subspan(0, static_cast<std::size_t>(in.tokens) * 2);
+    Result<RopeTables> tables = split_rope_tables(rope, time_positions, in.tokens);
+    if (!tables) return stage_error("cross position tables", std::move(tables).take_error());
+    keep("cross_cos", tables.value().cos);
+    keep("cross_sin", tables.value().sin);
+    out.cos = std::move(tables.value().cos);
+    out.sin = std::move(tables.value().sin);
+    return out;
+  }
+
+  Result<JointResult> run(const JointInputs& in, bool capture);
+};
+
+Result<JointResult> Ltx25JointModel::Impl::run(const JointInputs& in, bool capture) {
+  const auto started = std::chrono::steady_clock::now();
+  const auto since = [](std::chrono::steady_clock::time_point from) {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count();
+  };
+  if (!in.video.token_scale.empty() || !in.audio.token_scale.empty()) {
+    return make_error(Errc::Unsupported, "LTX 2.5 joint model: one run of tokens per stream (ModelInputs::token_scale must be empty); a stream's tokens "
+                                         "that follow different shares of its noise level are not run jointly yet");
+  }
+
+  JointResult result;
+  const auto keep = [&](const std::string& name, const std::vector<float>& values) {
+    if (capture) result.stages.push_back({name, values});
+  };
+  const auto keep_all = [&](const char* prefix, const std::vector<ModelStage>& stages) {
+    for (const ModelStage& stage : stages) keep(std::string(prefix) + stage.name, stage.values);
+  };
+
+  // ---- each stream's input projection, conditioning and position tables, then its cross conditioning (the golden's order)
+  Result<StreamStart> video_start = video->start(in.video, capture);
+  if (!video_start) return stage_error("video stream", std::move(video_start).take_error());
+  keep_all("v_", video_start.value().stages);
+  std::vector<ModelStage> cross_stages;
+  Result<CrossConditioning> video_cross = condition(Stream::Video, in.video, capture ? &cross_stages : nullptr, "v_");
+  if (!video_cross) return std::move(video_cross).take_error();
+  for (ModelStage& stage : cross_stages) keep(stage.name, stage.values);
+  cross_stages.clear();
+
+  Result<StreamStart> audio_start = audio->start(in.audio, capture);
+  if (!audio_start) return stage_error("audio stream", std::move(audio_start).take_error());
+  keep_all("a_", audio_start.value().stages);
+  Result<CrossConditioning> audio_cross = condition(Stream::Audio, in.audio, capture ? &cross_stages : nullptr, "a_");
+  if (!audio_cross) return std::move(audio_cross).take_error();
+  for (ModelStage& stage : cross_stages) keep(stage.name, stage.values);
+
+  StreamStart& vs = video_start.value();
+  StreamStart& as = audio_start.value();
+  std::vector<float> video_x = std::move(vs.x);
+  std::vector<float> audio_x = std::move(as.x);
+
+  // ---- the blocks, one at a time: both streams' weights and the cross attention's, loaded, run, freed
+  for (std::uint32_t i = 0; i < dims.video.layers; ++i) {
+    const std::string what = strf("block %u", i);
+    const auto load_started = std::chrono::steady_clock::now();
+    Result<std::unique_ptr<BlockWeightSource>> video_source = source->stream(Stream::Video).block(i);
+    if (!video_source) return stage_error(what.c_str(), std::move(video_source).take_error());
+    Result<std::unique_ptr<BlockWeightSource>> audio_source = source->stream(Stream::Audio).block(i);
+    if (!audio_source) return stage_error(what.c_str(), std::move(audio_source).take_error());
+    Result<std::unique_ptr<CrossWeightSource>> cross_source = source->cross_block(i);
+    if (!cross_source) return stage_error(what.c_str(), std::move(cross_source).take_error());
+    Result<Ltx25JointBlock> block = Ltx25JointBlock::create(*ctx, dims.video.block, dims.audio.block, dims.cross, act, *video_source.value(),
+                                                            *audio_source.value(), *cross_source.value(), options);
+    if (!block) return stage_error(what.c_str(), std::move(block).take_error());
+    result.block_load_seconds += since(load_started);
+
+    const auto run_started = std::chrono::steady_clock::now();
+    JointBlockInputs inputs;
+    inputs.video.tokens = in.video.tokens;
+    inputs.video.context_tokens = in.video.context_tokens;
+    inputs.video.x = video_x;
+    inputs.video.context = in.video.context;
+    inputs.video.mod = vs.modulation;
+    inputs.video.prompt_mod = vs.prompt_modulation;
+    inputs.video.cos = vs.cos;
+    inputs.video.sin = vs.sin;
+    inputs.video.run_rows = vs.run_rows;
+    inputs.audio.tokens = in.audio.tokens;
+    inputs.audio.context_tokens = in.audio.context_tokens;
+    inputs.audio.x = audio_x;
+    inputs.audio.context = in.audio.context;
+    inputs.audio.mod = as.modulation;
+    inputs.audio.prompt_mod = as.prompt_modulation;
+    inputs.audio.cos = as.cos;
+    inputs.audio.sin = as.sin;
+    inputs.audio.run_rows = as.run_rows;
+    inputs.video_cross = {video_cross.value().scale_shift, video_cross.value().gate, video_cross.value().cos, video_cross.value().sin};
+    inputs.audio_cross = {audio_cross.value().scale_shift, audio_cross.value().gate, audio_cross.value().cos, audio_cross.value().sin};
+    Result<JointBlockResult> ran = block.value().run(inputs, capture);
+    if (!ran) return stage_error(what.c_str(), std::move(ran).take_error());
+    JointBlockResult& done = ran.value();
+    result.block_run_seconds += since(run_started);
+
+    if (capture) {
+      const struct {
+        const char* name;  // the golden's name for the stage, then the block's index in two digits
+        const std::vector<BlockStage>* stages;
+        const char* stage;
+      } wanted[] = {
+          {"v_pre_cross", &done.video_stages, "x2"},   {"a_pre_cross", &done.audio_stages, "x2"},
+          {"a2v_out", &done.video_stages, "a_a2v"},    {"v2a_out", &done.audio_stages, "a_v2a"},
+          {"v_post_cross", &done.video_stages, "x3"},  {"a_post_cross", &done.audio_stages, "x3"},
+          {"v_block", &done.video_stages, "out"},      {"a_block", &done.audio_stages, "out"},
+      };
+      for (const auto& item : wanted) {
+        const std::vector<float>* values = find_stage(*item.stages, item.stage);
+        if (values == nullptr) {
+          return stage_error(what.c_str(), make_error(Errc::Internal, strf("the joint block did not report its stage '%s'", item.stage)));
+        }
+        keep(strf("%s%02u", item.name, i), *values);
+      }
+    }
+    video_x = std::move(done.video);
+    audio_x = std::move(done.audio);
+  }
+
+  // ---- each stream's output head
+  Result<HeadResult> video_head = video->output_head(video_x, vs.embedded_timestep, in.video.tokens, vs.run_rows);
+  if (!video_head) return stage_error("video output head", std::move(video_head).take_error());
+  keep("v_out_shift", video_head.value().shift);
+  keep("v_out_scale", video_head.value().scale);
+  keep("v_out_norm", video_head.value().normed);
+  keep("v_velocity", video_head.value().velocity);
+  Result<HeadResult> audio_head = audio->output_head(audio_x, as.embedded_timestep, in.audio.tokens, as.run_rows);
+  if (!audio_head) return stage_error("audio output head", std::move(audio_head).take_error());
+  keep("a_out_shift", audio_head.value().shift);
+  keep("a_out_scale", audio_head.value().scale);
+  keep("a_out_norm", audio_head.value().normed);
+  keep("a_velocity", audio_head.value().velocity);
+
+  result.video_velocity = std::move(video_head.value().velocity);
+  result.audio_velocity = std::move(audio_head.value().velocity);
+  result.seconds = since(started);
+  return result;
+}
+
+// ================================================================================================================ public
+
+Ltx25JointModel::Ltx25JointModel(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+Ltx25JointModel::Ltx25JointModel(Ltx25JointModel&&) noexcept = default;
+Ltx25JointModel& Ltx25JointModel::operator=(Ltx25JointModel&&) noexcept = default;
+Ltx25JointModel::~Ltx25JointModel() = default;
+
+const JointDims& Ltx25JointModel::dims() const noexcept { return impl_->dims; }
+DType Ltx25JointModel::activation() const noexcept { return impl_->act; }
+
+Result<JointResult> Ltx25JointModel::run(const JointInputs& inputs, bool capture_stages) { return impl_->run(inputs, capture_stages); }
+
+Result<Ltx25JointModel> Ltx25JointModel::create(host::Context& context, const JointDims& dims, DType activation, JointModelWeightSource& weights,
+                                                BlockOptions options) {
+  if (activation != DType::F32 && activation != DType::BF16) {
+    return make_error(Errc::Unsupported, strf("LTX 2.5 joint model: activations of type %s are not supported (F32 or BF16)", dtype_name(activation)));
+  }
+  if (dims.video.layers != dims.audio.layers) {
+    return make_error(Errc::InvalidArgument, strf("LTX 2.5 joint model: the streams run block for block, so they need the same number of blocks "
+                                                  "(video %u, audio %u)", dims.video.layers, dims.audio.layers));
+  }
+  if (dims.cross.heads == 0 || dims.cross.head_dim == 0 || dims.cross.head_dim % 2 != 0) {
+    return make_error(Errc::InvalidArgument, strf("LTX 2.5 joint model: the cross attention needs heads and an even head_dim (got %u x %u)",
+                                                  dims.cross.heads, dims.cross.head_dim));
+  }
+  if (!std::isfinite(dims.cross_gate_timestep_scale)) {
+    return make_error(Errc::InvalidArgument, "LTX 2.5 joint model: cross_gate_timestep_scale must be finite");
+  }
+  if (dims.cross_max_pos == 0) return make_error(Errc::InvalidArgument, "LTX 2.5 joint model: cross_max_pos must not be zero");
+  if (dims.video.rope_theta != dims.audio.rope_theta) {
+    return make_error(Errc::Unsupported, "LTX 2.5 joint model: the cross RoPE tables take the streams' theta, which must be one value");
+  }
+
+  auto impl = std::make_unique<Impl>();
+  impl->ctx = &context;
+  impl->dims = dims;
+  impl->act = activation;
+  impl->options = options;
+  impl->source = &weights;
+
+  Result<Ltx25Model> video = Ltx25Model::create(context, dims.video, activation, weights.stream(Stream::Video), options);
+  if (!video) return stage_error("video stream", std::move(video).take_error());
+  impl->video.emplace(std::move(video).value());
+  Result<Ltx25Model> audio = Ltx25Model::create(context, dims.audio, activation, weights.stream(Stream::Audio), options);
+  if (!audio) return stage_error("audio stream", std::move(audio).take_error());
+  impl->audio.emplace(std::move(audio).value());
+
+  // the cross AdaLN heads' layers, one at a time: decode, convert, upload, drop the host copy
+  for (const Stream which : {Stream::Video, Stream::Audio}) {
+    std::vector<detail::Dense>& layers = impl->cross_heads[stream_index(which)];
+    layers.resize(kCrossHeadLinearCount);
+    for (std::size_t i = 0; i < kCrossHeadLinearCount; ++i) {
+      const auto slot = static_cast<CrossHeadLinear>(i);
+      const std::string what = strf("layer '%s'", cross_head_linear_name(which, slot).c_str());
+      Result<LinearWeights> layer = weights.cross_head_linear(which, slot);
+      if (!layer) {
+        Error e = std::move(layer).take_error();
+        e.message = what + ": " + e.message;
+        return e;
+      }
+      const LayerShape want = expected_shape(slot, impl->stream_dims(which));
+      Result<detail::Dense> dense = detail::upload_dense(context, activation, what, layer.value(), want.out, want.in);
+      if (!dense) return std::move(dense).take_error();
+      layers[i] = std::move(dense).value();
+    }
+  }
+  return Ltx25JointModel(std::move(impl));
+}
+
+}  // namespace zethus::ltx25

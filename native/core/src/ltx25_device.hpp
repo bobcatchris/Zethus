@@ -65,7 +65,8 @@ inline std::vector<float> decode(DType type, std::span<const std::byte> bytes) {
   return out;
 }
 
-// One product, C = alpha * A . B (B transposed or not), in the plugin's terms.
+// One product, C = alpha * A . B + beta * C (B transposed or not), in the plugin's terms. With beta 0 (the default) C is only written;
+// with beta 1 the product accumulates onto what C holds, in the arithmetic type, with one rounding to C's type.
 struct GemmShape {
   std::int64_t m{0}, n{0}, k{0}, batch{1};
   bool trans_b{false};
@@ -73,6 +74,7 @@ struct GemmShape {
   std::int64_t lda{0}, ldb{0}, ldc{0};
   std::int64_t stride_a{0}, stride_b{0}, stride_c{0};
   double alpha{1.0};
+  double beta{0.0};
 };
 
 // `implementation` names one of the backend's GEMM implementations; empty takes the first that fits.
@@ -97,11 +99,33 @@ inline Status run_gemm(host::Context& ctx, const std::string& implementation, co
     d.stride_c = g.stride_c;
   }
   d.alpha = g.alpha;
-  d.beta = 0.0;
+  d.beta = g.beta;
   d.implementation = implementation.empty() ? nullptr : implementation.c_str();
   Result<host::GemmRunReport> report = ctx.gemm(d, a, b, c);
   if (!report) return std::move(report).take_error();
   return {};
+}
+
+// c[m, n] = a . b (b transposed or not, as `g` says) + bias, with ONE rounding to the type of c, which is the type of the operands. A product
+// stores its result in that type, and adding the bias to the stored result afterwards rounds the sum a second time; the engine's biased
+// layers (a fused add-matrix-multiply) round once, and the difference is a noise of its own at every layer. So c is first filled with the
+// bias rows (a rank-1 product of a column of ones and the bias row: exact, the bias is already stored in the operand type) and the product
+// then accumulates onto them, beta = 1, summing in the arithmetic type before it rounds. `ones` holds at least `g.m` ones and `bias_row`
+// the `g.n` biases, both in the type of c; `g` describes the main product (batch 1, beta 0).
+inline Status run_biased_gemm(host::Context& ctx, const std::string& implementation, const GemmShape& g, const host::BufferRef& a,
+                              const host::BufferRef& b, const host::BufferRef& c, const host::Buffer& ones, const host::Buffer& bias_row) {
+  GemmShape fill;
+  fill.m = g.m;
+  fill.n = g.n;
+  fill.k = 1;
+  fill.a = fill.b = fill.c = g.c;
+  fill.lda = 1;
+  fill.ldb = g.n;
+  fill.ldc = g.ldc;
+  if (Status s = run_gemm(ctx, implementation, fill, {&ones, 0}, {&bias_row, 0}, c); !s.ok()) return s;
+  GemmShape product = g;
+  product.beta = 1.0;
+  return run_gemm(ctx, implementation, product, a, b, c);
 }
 
 inline zethus_op_desc op_desc(zethus_op_kind kind, DType type, std::uint64_t rows, std::uint64_t cols) {
