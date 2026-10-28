@@ -68,6 +68,10 @@ struct GemmRunReport {
 // named. Fill in the rest and hand it to Plugin::gemm_check or Context::gemm.
 zethus_gemm_desc make_gemm_desc();
 
+// The same for an operation (ABI 1.1): struct_size set, everything else zero. Fill in kind, dtypes, extents and
+// flags, then hand it to Plugin::op_check or Context::op.
+zethus_op_desc make_op_desc();
+
 // A failed ABI call as an Error: the status maps to an Errc, and the plugin's message and vendor fields
 // ride along. `call` names the ABI function for the message.
 Error abi_error(const char* call, zethus_status status, const zethus_error& record);
@@ -84,7 +88,7 @@ class Buffer;
 
 class Plugin {
  public:
-  // Opens the library, resolves zethus_backend_get_api, asks for ABI 1.0 and checks the table it gets
+  // Opens the library, resolves zethus_backend_get_api, asks for ABI 1.1 and checks the table it gets
   // back: major version, struct size, every function pointer present.
   static Result<Plugin> load(const std::filesystem::path& absolute_path);
 
@@ -94,6 +98,9 @@ class Plugin {
   Result<BackendDescription> describe() const;
   Result<std::vector<GemmImplementation>> gemm_implementations() const;
   Status gemm_check(const zethus_gemm_desc& desc) const;
+  // Whether the backend can run the operation, without a buffer or a context. Ok, InvalidArgument for a
+  // malformed descriptor, Unsupported for one the backend does not do.
+  Status op_check(const zethus_op_desc& desc) const;
   Result<Context> create_context(std::int32_t device_ordinal = 0) const;
 
  private:
@@ -125,6 +132,8 @@ class Context {
   Status upload(const Buffer& dst, std::uint64_t dst_offset_bytes, std::span<const std::byte> data);
   Status download(const Buffer& src, std::uint64_t src_offset_bytes, std::span<std::byte> out);
   Result<GemmRunReport> gemm(const zethus_gemm_desc& desc, const BufferRef& a, const BufferRef& b, const BufferRef& c);
+  // Enqueues one operation (ABI 1.1). `buffers` are the operation's buffers in the order the ABI lists them.
+  Status op(const zethus_op_desc& desc, std::span<const BufferRef> buffers);
 
   // Destroys the context now (the destructor does it otherwise). Buffers that outlive it become inert.
   Status destroy();

@@ -18,6 +18,7 @@
 #endif
 
 #include "gemm_conformance_cases.hpp"
+#include "ops_conformance.hpp"
 
 using namespace zethus;
 using namespace zethus::conformance;
@@ -61,6 +62,10 @@ ZT_CONFORMANCE_STATIC_CASES(ZT_MOCK_STATIC_CASE)
     ::zethus::conformance::name(f);                                                                \
   }
 ZT_CONFORMANCE_DEVICE_CASES(ZT_MOCK_DEVICE_CASE)
+
+// The operations of ABI 1.1, through the same two doors.
+ZT_CONFORMANCE_OP_STATIC_CASES(ZT_MOCK_STATIC_CASE)
+ZT_CONFORMANCE_OP_DEVICE_CASES(ZT_MOCK_DEVICE_CASE)
 
 // ------------------------------------------------------------------------------------------ the mock itself
 

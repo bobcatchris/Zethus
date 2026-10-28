@@ -1,15 +1,16 @@
 /*
- * Compile-time check of the plugin ABI header: it must be valid C11, and the version 1.0 layout is frozen.
- * If one of these assertions fails after an edit to backend.h, the edit changed the ABI: bump
- * ZETHUS_ABI_VERSION_MAJOR (or make the change append-only and bump the minor) and update the numbers
- * here deliberately.
+ * Compile-time check of the plugin ABI header: it must be valid C11, and the version 1.x layout is frozen.
+ * The structs and table entries that 1.0 defined keep their offsets in 1.1 (the new ones are appended); the
+ * 1.1 additions are pinned below the 1.0 block. If one of these assertions fails after an edit to backend.h,
+ * the edit changed the ABI: bump ZETHUS_ABI_VERSION_MAJOR (or make the change append-only and bump the
+ * minor) and update the numbers here deliberately.
  */
 #include <zethus/abi/backend.h>
 
 #define ZT_ABI_ASSERT(cond) _Static_assert(cond, #cond)
 
 ZT_ABI_ASSERT(sizeof(void*) == 8);
-ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 0u);
+ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 1u);
 
 ZT_ABI_ASSERT(sizeof(zethus_error) == 320);
 ZT_ABI_ASSERT(offsetof(zethus_error, status) == 4);
@@ -58,8 +59,25 @@ ZT_ABI_ASSERT(sizeof(zethus_gemm_report) == 56);
 ZT_ABI_ASSERT(offsetof(zethus_gemm_report, implementation) == 8);
 
 ZT_ABI_ASSERT(offsetof(zethus_backend_api, describe) == 16);
-ZT_ABI_ASSERT(offsetof(zethus_backend_api, gemm_run) == 16 + 12 * 8);
-ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 13 * 8);
+ZT_ABI_ASSERT(offsetof(zethus_backend_api, gemm_run) == 16 + 12 * 8); /* the last 1.0 entry */
+
+/* ---- 1.1 additions ---- */
+ZT_ABI_ASSERT(sizeof(zethus_op_desc) == 72);
+ZT_ABI_ASSERT(offsetof(zethus_op_desc, flags) == 4);
+ZT_ABI_ASSERT(offsetof(zethus_op_desc, kind) == 8);
+ZT_ABI_ASSERT(offsetof(zethus_op_desc, dtype) == 12);
+ZT_ABI_ASSERT(offsetof(zethus_op_desc, aux_dtype) == 16);
+ZT_ABI_ASSERT(offsetof(zethus_op_desc, reserved) == 20);
+ZT_ABI_ASSERT(offsetof(zethus_op_desc, rows) == 24);
+ZT_ABI_ASSERT(offsetof(zethus_op_desc, cols) == 32);
+ZT_ABI_ASSERT(offsetof(zethus_op_desc, heads) == 40);
+ZT_ABI_ASSERT(offsetof(zethus_op_desc, head_dim) == 48);
+ZT_ABI_ASSERT(offsetof(zethus_op_desc, eps) == 56);
+ZT_ABI_ASSERT(offsetof(zethus_op_desc, scalar) == 64);
+ZT_ABI_ASSERT(ZETHUS_OP_MAX_BUFFERS == 8u);
+ZT_ABI_ASSERT(offsetof(zethus_backend_api, op_check) == 16 + 13 * 8);
+ZT_ABI_ASSERT(offsetof(zethus_backend_api, op_run) == 16 + 14 * 8);
+ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 15 * 8);
 
 /* A C translation unit can also drive the error helper. */
 int zethus_abi_c_check_error_init(void) {

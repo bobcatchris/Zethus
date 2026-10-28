@@ -1,5 +1,5 @@
 /*
- * Zethus backend plugin ABI, version 1.0.
+ * Zethus backend plugin ABI, version 1.1.
  *
  * A backend plugin is a shared library (zethus_backend_<name>.dll or libzethus_backend_<name>.so)
  * that exports exactly one symbol, zethus_backend_get_api. The host calls it with the ABI revision it
@@ -30,11 +30,17 @@
  *   - Work on a context is ordered on one stream. zethus_backend_api::buffer_download and
  *     zethus_backend_api::context_synchronize block until all earlier work on that context finished.
  *   - Creating a context is the first operation that may touch the vendor runtime (and so a GPU).
- *     zethus_backend_get_api, describe, the implementation queries and gemm_check never do.
+ *     zethus_backend_get_api, describe, the implementation queries, gemm_check and op_check never do.
  *
  * Revision rule: a change that keeps the layout of existing structs and the meaning of existing
  * functions bumps ZETHUS_ABI_VERSION_MINOR (new functions are appended to the table). Anything else bumps
  * ZETHUS_ABI_VERSION_MAJOR.
+ *
+ * Revision history:
+ *   1.0  contexts, buffers, GEMM.
+ *   1.1  op_check and op_run: the element-wise and row-wise operations between the GEMMs of a transformer
+ *        block (normalisation, bias, activation, softmax, head layout with RoPE, gated residual). New
+ *        operations are new zethus_op_kind values and do not change the table again.
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -47,7 +53,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 0u
+#define ZETHUS_ABI_VERSION_MINOR 1u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -249,6 +255,104 @@ typedef struct zethus_gemm_report {
   char implementation[48]; /* the implementation that actually ran */
 } zethus_gemm_report;
 
+/* ------------------------------------------------------------------------------ operations (ABI 1.1) */
+
+/*
+ * The element-wise and row-wise operations that sit between the GEMMs of a transformer block. One
+ * descriptor type and one run call; the descriptor names the operation. A backend that does not know a
+ * kind, or a flag, dtype or extent combination, answers ZETHUS_ERROR_UNSUPPORTED from op_check and from
+ * op_run, and never substitutes another operation. New operations are new kind values, so they do not
+ * change the function table.
+ *
+ * Rules that hold for every operation:
+ *   - Tensors are dense and row-major, with no padding between rows. Activation tensors (x, y, a) have
+ *     the type `dtype`. Vectors and tables (weight, scale, shift, bias, gate, cos, sin) have the type
+ *     `aux_dtype`, which is 0 (ZETHUS_DTYPE_INVALID) for an operation that takes none, and a valid dtype
+ *     for one that does. Every operation accepts F32 and BF16 for both; F16 is optional.
+ *   - Arithmetic is carried out in float32 whatever the storage types. Each output element is rounded
+ *     once, to the type of the output, to nearest even. Row sums (mean of squares, the softmax
+ *     denominator) are accumulated in float32 or wider; the order of accumulation is the backend's.
+ *   - Buffers are passed to op_run in the order the operation lists them, as zethus_buffer_ref values;
+ *     the count must match exactly. Every extent is checked against its buffer before the vendor
+ *     runtime is asked to do anything.
+ *   - The written buffer (y) may not overlap any other buffer of the call, except where an operation
+ *     says y may be x. "May be x" means the same buffer at the same offset: the operation then runs in
+ *     place. Any other overlap is rejected.
+ *   - rows, cols, heads and head_dim are >= 1 where an operation uses them and 0 where it does not (eps and
+ *     scalar are 0 where unused). A backend whose kernels index with 32 bits answers UNSUPPORTED for a tensor
+ *     of more than 2^31 - 1 elements; it does not split the work behind the caller's back.
+ *   - eps and scalar are finite. They are rounded to float32 before use.
+ *
+ * ROW_NORM       rows x cols. Buffers: x, y, then weight, scale and shift in that order, each present
+ *                only when its flag is set. x and y are [rows, cols]; weight, scale, shift are [cols].
+ *                  v = x
+ *                  RMS:     v = v * (1 / sqrt(mean over the row of x^2 + eps)), eps >= 0
+ *                  WEIGHT:  v = v * weight[c]
+ *                  SCALE:   v = v * scale[c], or v * (1 + scale[c]) with SCALE_PLUS_ONE
+ *                  SHIFT:   v = v + shift[c]
+ *                  y = v
+ *                SCALE_PLUS_ONE without SCALE is rejected, and so is a descriptor with no flag at all
+ *                (it would be a copy). y may be x.
+ * BIAS_ADD       rows x cols. Buffers: x, y, bias. y = x + bias[c]. bias is [cols]. y may be x.
+ * GELU_TANH      rows x cols. Buffers: x, y. y = 0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3))). y may be x.
+ * SOFTMAX_ROWS   rows x cols. Buffers: x, y. y[r,c] = exp(x[r,c] - m) / sum over c of exp(x[r,c] - m), with
+ *                m the maximum of row r. y may be x.
+ * HEADS_SPLIT    rows = tokens T, heads H, head_dim D; cols is 0. Buffers: x, y, then cos and sin when
+ *                ROPE_SPLIT is set (D even). x is [T, H*D], y is [H, T, D], cos and sin are [H, T, D/2].
+ *                  y[h,t,i] = x[t, h*D + i]
+ *                With ROPE_SPLIT, for i < D/2, a = x[t, h*D + i] and b = x[t, h*D + D/2 + i]:
+ *                  y[h,t,i]       = a * cos[h,t,i] - b * sin[h,t,i]
+ *                  y[h,t,i + D/2] = b * cos[h,t,i] + a * sin[h,t,i]
+ *                y may not be x.
+ * HEADS_MERGE    rows = tokens T, heads H, head_dim D; cols is 0. Buffers: x, y, then gate when GATE is
+ *                set. x is [H, T, D], y is [T, H*D], gate is [T, H].
+ *                  y[t, h*D + i] = x[h,t,i]                                    or, with GATE,
+ *                  y[t, h*D + i] = x[h,t,i] * scalar * sigmoid(gate[t,h])
+ *                y may not be x.
+ * GATED_RESIDUAL rows x cols. Buffers: x, a, gate, y. x, a and y are [rows, cols]; gate is [cols].
+ *                y = x + a * gate[c]. y may be x, and may not be a.
+ */
+typedef int32_t zethus_op_kind;
+
+enum {
+  ZETHUS_OP_INVALID = 0,
+  ZETHUS_OP_ROW_NORM = 1,
+  ZETHUS_OP_BIAS_ADD = 2,
+  ZETHUS_OP_GELU_TANH = 3,
+  ZETHUS_OP_SOFTMAX_ROWS = 4,
+  ZETHUS_OP_HEADS_SPLIT = 5,
+  ZETHUS_OP_HEADS_MERGE = 6,
+  ZETHUS_OP_GATED_RESIDUAL = 7
+};
+
+/* Flags. Their meaning belongs to the kind named in the prefix; a bit that kind does not define is rejected. */
+enum {
+  ZETHUS_ROWNORM_RMS = 1u << 0,
+  ZETHUS_ROWNORM_WEIGHT = 1u << 1,
+  ZETHUS_ROWNORM_SCALE = 1u << 2,
+  ZETHUS_ROWNORM_SHIFT = 1u << 3,
+  ZETHUS_ROWNORM_SCALE_PLUS_ONE = 1u << 4,
+  ZETHUS_HEADS_SPLIT_ROPE = 1u << 0,
+  ZETHUS_HEADS_MERGE_GATE = 1u << 0
+};
+
+#define ZETHUS_OP_MAX_BUFFERS 8u
+
+typedef struct zethus_op_desc {
+  uint32_t struct_size;
+  uint32_t flags;
+  zethus_op_kind kind;
+  zethus_dtype dtype;     /* activation tensors */
+  zethus_dtype aux_dtype; /* vectors and tables; 0 when the operation takes none */
+  int32_t reserved;       /* 0 */
+  int64_t rows;
+  int64_t cols;
+  int64_t heads;
+  int64_t head_dim;
+  double eps;
+  double scalar;
+} zethus_op_desc;
+
 /* ----------------------------------------------------------------------------------- function table */
 
 typedef struct zethus_backend_api {
@@ -286,6 +390,16 @@ typedef struct zethus_backend_api {
   zethus_status (*gemm_run)(zethus_context* ctx, const zethus_gemm_desc* desc, const zethus_buffer_ref* a,
                             const zethus_buffer_ref* b, const zethus_buffer_ref* c, zethus_gemm_report* report,
                             zethus_error* err);
+
+  /* ---- ABI 1.1. A host that only needs 1.0 never reads past gemm_run. ---- */
+
+  /* Validates the descriptor and reports whether this backend supports it, without buffers: ZETHUS_OK,
+     INVALID_ARGUMENT or UNSUPPORTED. No vendor runtime call, no device access, thread safe. */
+  zethus_status (*op_check)(const zethus_op_desc* desc, zethus_error* err);
+  /* Enqueues the operation on the context's stream. `buffers` holds the buffer references the operation
+     lists, in that order; buffer_count must equal their number. */
+  zethus_status (*op_run)(zethus_context* ctx, const zethus_op_desc* desc, const zethus_buffer_ref* buffers,
+                          uint32_t buffer_count, zethus_error* err);
 } zethus_backend_api;
 
 /*

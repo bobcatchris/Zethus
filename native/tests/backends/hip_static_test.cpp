@@ -15,6 +15,7 @@
 #include <system_error>
 
 #include "gemm_conformance_cases.hpp"
+#include "ops_conformance.hpp"
 #include "vendor_modules.hpp"
 #include "zethus/runtime/paths.hpp"
 
@@ -80,6 +81,25 @@ constexpr zethus_gemm_type_combo kExpectedCombos[] = {
   }
 ZT_CONFORMANCE_STATIC_CASES(ZT_HIP_STATIC_CASE)
 ZT_CONFORMANCE_INT32_CASES(ZT_HIP_STATIC_CASE)
+
+// The plugin carries the ABI 1.1 operation entries but implements no operation yet (the kernels are a later
+// milestone), and it says so: a well-formed descriptor is Unsupported with a message that names the reason, a
+// malformed one is still InvalidArgument, and a dead context is still an InvalidHandle. The full static rules
+// (ZT_CONFORMANCE_OP_STATIC_CASES) replace this test the day the plugin runs operations.
+ZT_TEST(hip_ops, an_operation_is_unsupported_not_unspecified) {
+  ::zethus::conformance::Fixture f = ::zethus::conformance::Fixture::make(hip_plugin(), false);
+  ZT_CHECK(f.plugin.api().op_check != nullptr);
+  ZT_CHECK(f.plugin.api().op_run != nullptr);
+  for (const zethus_op_kind kind : ::zethus::conformance::op_detail::kAllKinds) {
+    ::zethus::conformance::op_detail::expect_check(f, ::zethus::conformance::op_detail::valid_desc(kind), kUnsupportedStatus,
+                                                   ::zethus::conformance::op_label(kind), "no operations");
+  }
+  zethus_op_desc bad = ::zethus::conformance::op_detail::valid_desc(ZETHUS_OP_GELU_TANH);
+  bad.rows = 0;
+  ::zethus::conformance::op_detail::expect_check(f, bad, kInvalidArg, "a malformed descriptor", "rows");
+  ::zethus::conformance::op_run_without_a_context(f);
+  expect_no_vendor_module();
+}
 
 // ------------------------------------------------------------------------------------------ the plugin itself
 

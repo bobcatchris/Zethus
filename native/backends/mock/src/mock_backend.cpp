@@ -25,6 +25,7 @@
 
 #include "zethus/backend/adapter.hpp"
 #include "zethus/backend/host_gemm.hpp"
+#include "zethus/backend/host_ops.hpp"
 #include "zethus/build_info.hpp"
 #include "zethus/runtime/strutil.hpp"
 
@@ -118,6 +119,15 @@ class ReferenceGemm final : public GemmRunner {
   GemmImplInfo info_;
 };
 
+// The operations of ABI 1.1, served by the host reference code.
+class ReferenceOps final : public OpRunner {
+ public:
+  Status supports(const OpProblem& problem) const override { return host_ops_supports(problem); }
+  Status run(DeviceContext&, const OpProblem& problem, const OpOperands& operands) override {
+    return host_op_run(problem, operands);
+  }
+};
+
 enum class Fault { Device, Throw, OutOfMemory };
 
 // Accepts F32 problems and then fails in a chosen way, so the tests can watch the failure travel.
@@ -174,6 +184,8 @@ class MockBackend final : public Backend {
 
   std::span<GemmRunner* const> gemm_runners() const noexcept override { return std::span<GemmRunner* const>(ptrs_); }
 
+  OpRunner* op_runner() noexcept override { return &ops_; }
+
   Result<std::unique_ptr<DeviceContext>> create_context(const ContextOptions& options) override {
     if (options.device_ordinal != 0) {
       return make_error(Errc::InvalidArgument,
@@ -186,6 +198,7 @@ class MockBackend final : public Backend {
  private:
   std::vector<std::unique_ptr<GemmRunner>> runners_;
   std::vector<GemmRunner*> ptrs_;
+  ReferenceOps ops_;
 };
 
 }  // namespace

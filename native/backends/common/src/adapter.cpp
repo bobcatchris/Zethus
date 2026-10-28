@@ -7,6 +7,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "zethus/backend/handle_table.hpp"
 #include "zethus/runtime/checked.hpp"
@@ -152,19 +153,20 @@ struct ResolvedOperand {
   std::uint64_t end{0};
 };
 
-Result<ResolvedOperand> resolve_operand(ContextBox& box, const zethus_buffer_ref* ref, const char* name,
+// `what` names the entry point in messages ("gemm", "op").
+Result<ResolvedOperand> resolve_operand(ContextBox& box, const zethus_buffer_ref* ref, const char* what, const char* name,
                                         const Extent& extent, DType type) {
-  if (ref == nullptr) return invalid(strf("gemm: the buffer reference for %s is null", name));
+  if (ref == nullptr) return invalid(strf("%s: the buffer reference for %s is null", what, name));
   auto rec = lookup_buffer(box, ref->buffer, name);
   if (!rec) return std::move(rec).take_error();
   const std::uint64_t elem = static_cast<std::uint64_t>(dtype_size(type));
   if (ref->offset_bytes % elem != 0) {
-    return invalid(strf("gemm: the offset %llu of %s is not a multiple of its %s element size (%llu)",
+    return invalid(strf("%s: the offset %llu of %s is not a multiple of its %s element size (%llu)", what,
                         static_cast<unsigned long long>(ref->offset_bytes), name, dtype_name(type),
                         static_cast<unsigned long long>(elem)));
   }
   if (!checked::range_within(ref->offset_bytes, extent.bytes, rec.value()->size)) {
-    return invalid(strf("gemm: %s needs bytes [%llu, +%llu) but its buffer holds %llu", name,
+    return invalid(strf("%s: %s needs bytes [%llu, +%llu) but its buffer holds %llu", what, name,
                         static_cast<unsigned long long>(ref->offset_bytes), static_cast<unsigned long long>(extent.bytes),
                         static_cast<unsigned long long>(rec.value()->size)));
   }
@@ -415,11 +417,11 @@ zethus_status c_gemm_run(zethus_context* ctx, const zethus_gemm_desc* desc, cons
     if (!resolved) return std::move(resolved).take_error();
     const ResolvedGemm& g = resolved.value();
 
-    auto op_a = resolve_operand(*box.value(), a, "A", g.extents.a, g.problem.a_type);
+    auto op_a = resolve_operand(*box.value(), a, "gemm", "A", g.extents.a, g.problem.a_type);
     if (!op_a) return std::move(op_a).take_error();
-    auto op_b = resolve_operand(*box.value(), b, "B", g.extents.b, g.problem.b_type);
+    auto op_b = resolve_operand(*box.value(), b, "gemm", "B", g.extents.b, g.problem.b_type);
     if (!op_b) return std::move(op_b).take_error();
-    auto op_c = resolve_operand(*box.value(), c, "C", g.extents.c, g.problem.c_type);
+    auto op_c = resolve_operand(*box.value(), c, "gemm", "C", g.extents.c, g.problem.c_type);
     if (!op_c) return std::move(op_c).take_error();
     if (overlaps(op_c.value(), op_a.value())) return invalid("gemm: C overlaps A; in-place products are not supported");
     if (overlaps(op_c.value(), op_b.value())) return invalid("gemm: C overlaps B; in-place products are not supported");
@@ -438,6 +440,88 @@ zethus_status c_gemm_run(zethus_context* ctx, const zethus_gemm_desc* desc, cons
       std::memcpy(report, &r, sizeof r);
     }
     return {};
+  });
+}
+
+// Everything op_check and op_run decide without a buffer: the descriptor is well formed and this backend can
+// run it.
+struct ResolvedOp {
+  OpProblem problem;
+  std::vector<OpBuffer> buffers;  // in call order
+  OpRunner* runner{nullptr};
+};
+
+Result<ResolvedOp> resolve_op(const zethus_op_desc* desc) {
+  auto problem = validate_op_desc(desc);
+  if (!problem) return std::move(problem).take_error();
+  // The extents are part of the descriptor: one that cannot be sized is malformed, whatever the backend is.
+  auto layout = op_buffers(problem.value());
+  if (!layout) return std::move(layout).take_error();
+  OpRunner* runner = backend().op_runner();
+  if (runner == nullptr) {
+    return make_error(Errc::Unsupported, strf("this backend implements no operations (%s)", describe_op(problem.value()).c_str()));
+  }
+  if (Status supported = runner->supports(problem.value()); !supported.ok()) return std::move(supported).take_error();
+  return ResolvedOp{std::move(problem).value(), std::move(layout).value(), runner};
+}
+
+zethus_status c_op_check(const zethus_op_desc* desc, zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    auto resolved = resolve_op(desc);
+    if (!resolved) return std::move(resolved).take_error();
+    return {};
+  });
+}
+
+zethus_status c_op_run(zethus_context* ctx, const zethus_op_desc* desc, const zethus_buffer_ref* buffers,
+                       std::uint32_t buffer_count, zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    auto box = lookup_context(ctx);
+    if (!box) return std::move(box).take_error();
+    auto resolved = resolve_op(desc);
+    if (!resolved) return std::move(resolved).take_error();
+    const OpProblem& problem = resolved.value().problem;
+    const std::vector<OpBuffer>& specs = resolved.value().buffers;
+    if (buffer_count != specs.size()) {
+      std::string names;
+      for (const OpBuffer& spec : specs) {
+        if (!names.empty()) names += ", ";
+        names += spec.name;
+      }
+      return invalid(strf("op: %s takes %zu buffers (%s) but %u were passed", describe_op(problem).c_str(), specs.size(),
+                          names.c_str(), static_cast<unsigned>(buffer_count)));
+    }
+    if (buffers == nullptr) return invalid("op: the buffer list is null");
+
+    std::vector<ResolvedOperand> operands;
+    operands.reserve(specs.size());
+    OpOperands raw;
+    raw.count = specs.size();
+    for (std::size_t i = 0; i < specs.size(); ++i) {
+      auto operand = resolve_operand(*box.value(), &buffers[i], "op", specs[i].name, Extent{specs[i].elements, specs[i].bytes},
+                                     specs[i].type);
+      if (!operand) return std::move(operand).take_error();
+      raw.ptr[i] = operand.value().ptr;
+      operands.push_back(operand.value());
+    }
+    // A written buffer overlaps nothing, except the one operand the operation lets it be the same range as.
+    for (std::size_t i = 0; i < specs.size(); ++i) {
+      for (std::size_t j = i + 1; j < specs.size(); ++j) {
+        if (!specs[i].written && !specs[j].written) continue;
+        if (!overlaps(operands[i], operands[j])) continue;
+        const bool alias_allowed = (specs[i].in_place_with == static_cast<int>(j) || specs[j].in_place_with == static_cast<int>(i));
+        const bool same_range = operands[i].buffer == operands[j].buffer && operands[i].begin == operands[j].begin &&
+                                operands[i].end == operands[j].end;
+        if (alias_allowed && same_range) continue;
+        if (alias_allowed) {
+          return invalid(strf("op: %s: %s and %s overlap without being the same range; in place means the same buffer at the same offset",
+                              op_kind_name(problem.kind), specs[i].name, specs[j].name));
+        }
+        return invalid(strf("op: %s: %s overlaps %s, which this operation does not allow", op_kind_name(problem.kind),
+                            specs[i].name, specs[j].name));
+      }
+    }
+    return resolved.value().runner->run(*box.value()->device, problem, raw);
   });
 }
 
@@ -502,6 +586,8 @@ Result<const zethus_backend_api*> make_backend_api(Backend& b) {
   api.buffer_upload = &c_buffer_upload;
   api.buffer_download = &c_buffer_download;
   api.gemm_run = &c_gemm_run;
+  api.op_check = &c_op_check;
+  api.op_run = &c_op_run;
   st.api = api;
   st.backend = &b;
   st.table_ready = true;

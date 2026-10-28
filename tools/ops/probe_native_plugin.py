@@ -90,9 +90,36 @@ TABLE_FIELDS = [
 ]
 
 
+class OpDesc(ctypes.Structure):
+    """zethus_op_desc, ABI 1.1."""
+    _fields_ = [("struct_size", c_uint32), ("flags", c_uint32), ("kind", c_int32), ("dtype", c_int32),
+                ("aux_dtype", c_int32), ("reserved", c_int32),
+                ("rows", c_int64), ("cols", c_int64), ("heads", c_int64), ("head_dim", c_int64),
+                ("eps", c_double), ("scalar", c_double)]
+
+
+# What 1.1 appends after gemm_run. A 1.0 host never reads past gemm_run, so ApiTable (1.0) stays valid on a 1.1 plugin.
+TABLE_FIELDS_1_1 = TABLE_FIELDS + [
+    ("op_check", ctypes.CFUNCTYPE(c_int32, POINTER(OpDesc), ERROR_FN)),
+    ("op_run", ctypes.CFUNCTYPE(c_int32, c_void_p, POINTER(OpDesc), POINTER(BufferRef), c_uint32, ERROR_FN)),
+]
+
+
 class ApiTable(ctypes.Structure):
+    """The 1.0 view of the table."""
     _fields_ = [("struct_size", c_uint32), ("abi_major", c_uint32), ("abi_minor", c_uint32),
                 ("reserved", c_uint32)] + TABLE_FIELDS
+
+
+class ApiTable11(ctypes.Structure):
+    """The 1.1 view: the same prefix plus op_check and op_run."""
+    _fields_ = [("struct_size", c_uint32), ("abi_major", c_uint32), ("abi_minor", c_uint32),
+                ("reserved", c_uint32)] + TABLE_FIELDS_1_1
+
+
+OP_ROW_NORM, OP_BIAS_ADD, OP_GELU_TANH, OP_SOFTMAX_ROWS, OP_HEADS_SPLIT, OP_HEADS_MERGE, OP_GATED_RESIDUAL = 1, 2, 3, 4, 5, 6, 7
+NORM_RMS, NORM_WEIGHT = 1, 2
+F64 = 4
 
 
 PASS = FAIL = 0
@@ -146,13 +173,26 @@ def main():
     err = new_err()
     rc = get_api(1, 0, byref(table_ptr), byref(err))
     check(rc == OK and table_ptr.value, "zethus_backend_get_api(1.0) returns a table", f"rc={rc} {err_text(err)}")
+    # Every GEMM check below reads the table through the 1.0 layout: the minor bump only appended entries.
     api = ctypes.cast(table_ptr, POINTER(ApiTable)).contents
-    check(api.abi_major == 1 and api.abi_minor == 0, "the table declares ABI 1.0", f"{api.abi_major}.{api.abi_minor}")
+    api11 = ctypes.cast(table_ptr, POINTER(ApiTable11)).contents
+    check(api.abi_major == 1 and api.abi_minor == 1, "the table declares ABI 1.1 (a 1.0 request is served by it)",
+          f"{api.abi_major}.{api.abi_minor}")
+    check(api.struct_size == ctypes.sizeof(ApiTable11), "the table's struct_size covers the 1.1 entries",
+          f"{api.struct_size} vs {ctypes.sizeof(ApiTable11)}")
+    check(bool(api11.op_check) and bool(api11.op_run), "op_check and op_run are present")
 
     err = new_err()
     bad = c_void_p()
     rc = get_api(2, 0, byref(bad), byref(err))
     check(rc == VERSION, "a different ABI major is refused with VERSION", f"rc={rc}")
+    err = new_err()
+    rc = get_api(1, 1, byref(bad), byref(err))
+    check(rc == OK and bad.value == table_ptr.value, "a 1.1 request is served with the same table", f"rc={rc} {err_text(err)}")
+    err = new_err()
+    bad = c_void_p()
+    rc = get_api(1, 2, byref(bad), byref(err))
+    check(rc == VERSION and not bad.value, "a 1.2 request is refused with VERSION", f"rc={rc}")
 
     d = BackendDesc()
     d.struct_size = ctypes.sizeof(BackendDesc)
@@ -247,6 +287,87 @@ def main():
     got = struct.unpack("6f", raw)
     want = (1.0, 2.0, 3.0, 3.0, 4.0, 7.0)
     check(all(abs(x - y) < 1e-5 for x, y in zip(got, want)), "trans_b row-major y = x*W^T through the plugin", f"got={got} want={want}")
+
+    # -- the 1.1 operations through the same context, against float64 arithmetic written here ---------------------
+    def op_desc(kind, rows=0, cols=0, heads=0, head_dim=0, flags=0, dtype=F32, aux=0, eps=0.0, scalar=0.0):
+        d = OpDesc()
+        d.struct_size = ctypes.sizeof(OpDesc)
+        d.kind, d.flags, d.dtype, d.aux_dtype = kind, flags, dtype, aux
+        d.rows, d.cols, d.heads, d.head_dim, d.eps, d.scalar = rows, cols, heads, head_dim, eps, scalar
+        return d
+
+    def op_check(d):
+        e = new_err()
+        return api11.op_check(byref(d), byref(e)), err_text(e)
+
+    rc_ok, _ = op_check(op_desc(OP_GELU_TANH, rows=2, cols=3))
+    check(rc_ok == OK, "op_check accepts GELU_TANH on F32")
+    rc_bad, msg = op_check(op_desc(OP_GELU_TANH, rows=0, cols=3))
+    check(rc_bad == INVALID and "rows" in msg, "op_check names the field it rejects", f"rc={rc_bad} {msg}")
+    rc_f64, _ = op_check(op_desc(OP_GELU_TANH, rows=2, cols=3, dtype=F64))
+    check(rc_f64 == UNSUPPORTED, "F64 activations are UNSUPPORTED, not substituted", f"rc={rc_f64}")
+    rc_kind, _ = op_check(op_desc(99, rows=2, cols=3))
+    check(rc_kind == UNSUPPORTED, "an operation kind from a later revision is UNSUPPORTED", f"rc={rc_kind}")
+
+    def run_op(d, operands, out_index):
+        """Uploads the float32 operands (the buffers in the order the ABI lists them), runs the operation and
+        returns the floats now in operand `out_index`."""
+        handles = []
+        for values in operands:
+            raw = struct.pack(f"{len(values)}f", *values)
+            handle = alloc(len(raw))
+            check(upload(handle, raw) == OK, "buffer_upload of an operation operand")
+            handles.append(handle)
+        refs = (BufferRef * len(handles))(*[BufferRef(h, 0) for h in handles])
+        e = new_err()
+        r = api11.op_run(ctx, byref(d), refs, len(handles), byref(e))
+        check(r == OK, f"op_run (kind {d.kind}) accepted the operation", f"rc={r} {err_text(e)}")
+        check(api.context_synchronize(ctx, byref(new_err())) == OK, "context_synchronize after an operation")
+        count = len(operands[out_index])
+        rc3, raw = download(handles[out_index], 4 * count)
+        check(rc3 == OK, "buffer_download of an operation result")
+        return struct.unpack(f"{count}f", raw)
+
+    def close(got, want, label, rtol=1e-5, atol=1e-6):
+        worst = max((abs(g - w) / (atol + rtol * abs(w)) for g, w in zip(got, want)), default=0.0)
+        check(len(got) == len(want) and worst <= 1.0, label, f"worst error is {worst:.2f} tolerances")
+
+    import math
+    rows, cols = 2, 3
+    x = [-2.0, -0.5, 0.0, 0.7, 1.5, 3.0]
+    zeros = [0.0] * 6
+    vec = [0.5, -1.0, 2.0]
+
+    def gelu(v):
+        return 0.5 * v * (1.0 + math.tanh(math.sqrt(2.0 / math.pi) * (v + 0.044715 * v ** 3)))
+
+    got = run_op(op_desc(OP_GELU_TANH, rows, cols), [x, zeros], 1)
+    close(got, [gelu(v) for v in x], "GELU_TANH through the plugin")
+
+    got = run_op(op_desc(OP_BIAS_ADD, rows, cols, aux=F32), [x, zeros, vec], 1)
+    close(got, [x[r * cols + c] + vec[c] for r in range(rows) for c in range(cols)], "BIAS_ADD through the plugin")
+
+    want = []
+    for r in range(rows):
+        row = x[r * cols:(r + 1) * cols]
+        peak = max(row)
+        e = [math.exp(v - peak) for v in row]
+        want += [v / sum(e) for v in e]
+    close(run_op(op_desc(OP_SOFTMAX_ROWS, rows, cols), [x, zeros], 1), want, "SOFTMAX_ROWS through the plugin")
+
+    eps = 1e-6
+    want = []
+    for r in range(rows):
+        row = x[r * cols:(r + 1) * cols]
+        scale = 1.0 / math.sqrt(sum(v * v for v in row) / cols + eps)
+        want += [row[c] * scale * vec[c] for c in range(cols)]
+    got = run_op(op_desc(OP_ROW_NORM, rows, cols, flags=NORM_RMS | NORM_WEIGHT, aux=F32, eps=eps), [x, zeros, vec], 1)
+    close(got, want, "ROW_NORM (RMS, WEIGHT) through the plugin")
+
+    a = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    got = run_op(op_desc(OP_GATED_RESIDUAL, rows, cols, aux=F32), [x, a, vec, zeros], 3)
+    close(got, [x[r * cols + c] + a[r * cols + c] * vec[c] for r in range(rows) for c in range(cols)],
+          "GATED_RESIDUAL through the plugin")
 
     err = new_err()
     check(api.context_destroy(ctx, byref(err)) == OK, "context_destroy", err_text(err))

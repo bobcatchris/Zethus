@@ -1,0 +1,83 @@
+// Host-side model of an operation request (ABI 1.1, zethus_op_desc): validation of the C descriptor, the
+// list of buffers the operation takes with their byte extents, and the aliasing rule.
+//
+// The operations are the element-wise and row-wise steps between the GEMMs of a transformer block; their
+// definitions are in zethus/abi/backend.h and nowhere else. Nothing in here touches a device or a vendor
+// library, so every plugin can answer op_check from it.
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "zethus/abi/backend.h"
+#include "zethus/formats/dtype.hpp"
+#include "zethus/runtime/result.hpp"
+
+namespace zethus::backend {
+
+enum class OpKind : std::int32_t {
+  RowNorm = ZETHUS_OP_ROW_NORM,
+  BiasAdd = ZETHUS_OP_BIAS_ADD,
+  GeluTanh = ZETHUS_OP_GELU_TANH,
+  SoftmaxRows = ZETHUS_OP_SOFTMAX_ROWS,
+  HeadsSplit = ZETHUS_OP_HEADS_SPLIT,
+  HeadsMerge = ZETHUS_OP_HEADS_MERGE,
+  GatedResidual = ZETHUS_OP_GATED_RESIDUAL,
+};
+
+const char* op_kind_name(OpKind kind) noexcept;
+
+// Whether the operation, with these flags, takes vectors or tables (weight, scale, shift, bias, gate, cos,
+// sin) and so needs an aux_dtype. When it does not, the descriptor's aux_dtype must be 0.
+bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept;
+
+// A validated request. Every field has been checked against the ABI rules; nothing here says that a
+// particular backend supports the dtypes or extents.
+struct OpProblem {
+  OpKind kind{OpKind::RowNorm};
+  std::uint32_t flags{0};
+  DType dtype{DType::Invalid};      // activation tensors
+  DType aux_dtype{DType::Invalid};  // vectors and tables; Invalid when op_uses_aux() is false
+  std::int64_t rows{0}, cols{0}, heads{0}, head_dim{0};
+  float eps{0.0f};     // the descriptor's value rounded to float32
+  float scalar{0.0f};  // likewise
+
+  bool has(std::uint32_t flag) const noexcept { return (flags & flag) != 0; }
+};
+
+// One buffer of an operation, in the order op_run takes them.
+struct OpBuffer {
+  const char* name{""};
+  DType type{DType::Invalid};
+  std::uint64_t elements{0};
+  std::uint64_t bytes{0};
+  bool written{false};
+  // When this buffer is written: the position of the buffer it may be the same range as (in place), or -1.
+  int in_place_with{-1};
+};
+
+// Addresses of the operands, in the order of op_buffers(), offsets applied and extents checked.
+struct OpOperands {
+  void* ptr[ZETHUS_OP_MAX_BUFFERS]{};
+  std::size_t count{0};
+};
+
+// Checks a descriptor against the ABI rules. A malformed descriptor is InvalidArgument with a message
+// that names the field; a kind this build does not know is Unsupported.
+Result<OpProblem> validate_op_desc(const zethus_op_desc* desc);
+
+// The buffers the operation takes, in call order, with element counts and byte extents (overflow checked).
+Result<std::vector<OpBuffer>> op_buffers(const OpProblem& problem);
+
+// "ROW_NORM BF16 (aux F32) rows=64 cols=4096 flags=RMS|SCALE|SCALE_PLUS_ONE|SHIFT"
+std::string describe_op(const OpProblem& problem);
+
+// The largest tensor (in elements) most device kernels index with 32 bits. A runner that cannot go beyond
+// it reports Unsupported for a larger one; it does not split the work behind the caller's back.
+constexpr std::uint64_t kOpInt32Elements = 0x7fffffffull;
+
+// The largest element count among the operation's buffers.
+std::uint64_t op_max_elements(const std::vector<OpBuffer>& buffers) noexcept;
+
+}  // namespace zethus::backend

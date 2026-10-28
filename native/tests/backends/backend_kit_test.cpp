@@ -15,6 +15,7 @@
 #include "zethus/backend/gemm.hpp"
 #include "zethus/backend/handle_table.hpp"
 #include "zethus/backend/host_gemm.hpp"
+#include "zethus/backend/ops.hpp"
 #include "zethus/backend/status.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
@@ -46,8 +47,14 @@ static_assert(sizeof(zethus_gemm_desc) == 136);
 static_assert(offsetof(zethus_gemm_desc, alpha) == 112);
 static_assert(offsetof(zethus_gemm_desc, implementation) == 128);
 static_assert(sizeof(zethus_gemm_report) == 56);
-static_assert(sizeof(zethus_backend_api) == 16 + 13 * 8);
-static_assert(offsetof(zethus_backend_api, gemm_run) == 16 + 12 * 8);
+static_assert(offsetof(zethus_backend_api, gemm_run) == 16 + 12 * 8);  // the last 1.0 entry
+// ABI 1.1 appended these; nothing before them moved.
+static_assert(sizeof(zethus_op_desc) == 72);
+static_assert(offsetof(zethus_op_desc, rows) == 24);
+static_assert(offsetof(zethus_op_desc, eps) == 56);
+static_assert(offsetof(zethus_backend_api, op_check) == 16 + 13 * 8);
+static_assert(offsetof(zethus_backend_api, op_run) == 16 + 14 * 8);
+static_assert(sizeof(zethus_backend_api) == 16 + 15 * 8);
 
 namespace {
 
@@ -650,4 +657,309 @@ ZT_TEST(kit_gemm, scalars_are_encoded_for_the_compute_type) {
   }
   ZT_CHECK_ERR(encode_scalar(1.0, DType::BF16), Errc::Unsupported);
   ZT_CHECK_ERR(encode_scalar(1.0, DType::I8), Errc::Unsupported);
+}
+
+// ------------------------------------------------------------------------- the host GEMM's fast path
+
+namespace {
+
+struct Lcg {
+  std::uint64_t state;
+  explicit Lcg(std::uint64_t seed) : state(seed * 6364136223846793005ull + 1442695040888963407ull) {}
+  std::uint32_t next() {
+    state = state * 6364136223846793005ull + 1442695040888963407ull;
+    return static_cast<std::uint32_t>(state >> 33);
+  }
+  // Values of many magnitudes, so the sums are not exact and any change of order would show.
+  float wide() {
+    const float unit = static_cast<float>(next() & 0xffffffu) / 8388608.0f - 1.0f;
+    const int exponent = static_cast<int>(next() % 9u) - 4;
+    float scale = 1.0f;
+    for (int i = 0; i < exponent; ++i) scale *= 2.0f;
+    for (int i = 0; i > exponent; --i) scale *= 0.5f;
+    return unit * scale;
+  }
+};
+
+std::vector<std::byte> encode_values(DType type, const std::vector<float>& values) {
+  std::vector<std::byte> out(values.size() * dtype_size(type));
+  for (std::size_t i = 0; i < values.size(); ++i) {
+    std::byte* dst = out.data() + i * dtype_size(type);
+    if (type == DType::F32) {
+      std::memcpy(dst, &values[i], sizeof(float));
+    } else {
+      const std::uint16_t bits = type == DType::BF16 ? f32_to_bf16(values[i]) : f32_to_f16(values[i]);
+      std::memcpy(dst, &bits, sizeof bits);
+    }
+  }
+  return out;
+}
+
+struct FastCase {
+  std::int64_t m, n, k, batch;
+  bool trans_first, trans_second;
+  std::int64_t pad;
+  double alpha, beta;
+};
+
+// Runs the call through the definition and through the fast path on identical inputs and requires identical
+// bytes in C, padding included.
+void expect_fast_equals_definition(const FastCase& c, const GemmCombo& combo, std::uint64_t seed, bool special_values) {
+  ColumnMajorGemm g;
+  g.trans_first = c.trans_first;
+  g.trans_second = c.trans_second;
+  g.m = c.m;
+  g.n = c.n;
+  g.k = c.k;
+  g.batch = c.batch;
+  g.first_type = combo.a;
+  g.second_type = combo.b;
+  g.c_type = combo.c;
+  g.compute_type = combo.compute;
+  g.ld_first = (c.trans_first ? c.k : c.m) + c.pad;
+  g.ld_second = (c.trans_second ? c.n : c.k) + c.pad;
+  g.ldc = c.m + c.pad;
+  const std::int64_t first_one = c.trans_first ? g.ld_first * (c.m - 1) + c.k : g.ld_first * (c.k - 1) + c.m;
+  const std::int64_t second_one = c.trans_second ? g.ld_second * (c.k - 1) + c.n : g.ld_second * (c.n - 1) + c.k;
+  const std::int64_t c_one = g.ldc * (c.n - 1) + c.m;
+  g.stride_first = c.batch > 1 ? first_one + c.pad : 0;
+  g.stride_second = c.batch > 1 ? second_one + c.pad : 0;
+  g.stride_c = c.batch > 1 ? c_one + c.pad : 0;
+  g.alpha = c.alpha;
+  g.beta = c.beta;
+
+  Lcg rng(seed);
+  auto draw = [&](std::int64_t one, std::int64_t stride) {
+    std::vector<float> v(static_cast<std::size_t>((c.batch - 1) * stride + one));
+    for (float& x : v) x = rng.wide();
+    if (special_values && v.size() > 8) {
+      v[1] = std::numeric_limits<float>::infinity();
+      v[v.size() / 2] = std::numeric_limits<float>::quiet_NaN();
+      v[v.size() - 2] = -0.0f;
+      v[3] = -std::numeric_limits<float>::infinity();
+    }
+    return v;
+  };
+  const std::vector<std::byte> first = encode_values(combo.a, draw(first_one, g.stride_first));
+  const std::vector<std::byte> second = encode_values(combo.b, draw(second_one, g.stride_second));
+  std::vector<float> c_values(static_cast<std::size_t>((c.batch - 1) * g.stride_c + c_one));
+  for (float& x : c_values) x = c.beta == 0.0 ? std::numeric_limits<float>::quiet_NaN() : rng.wide();
+  const std::vector<std::byte> c_start = encode_values(combo.c, c_values);
+
+  std::vector<std::byte> by_definition = c_start, by_fast_path = c_start;
+  ColumnMajorOperands ops;
+  ops.first = first.data();
+  ops.second = second.data();
+  ops.c = by_definition.data();
+  ZT_REQUIRE_OK(host_gemm_colmajor_naive(g, ops));
+  ops.c = by_fast_path.data();
+  ZT_REQUIRE_OK(host_gemm_colmajor(g, ops));
+  const bool same = by_definition.size() == by_fast_path.size() &&
+                    std::memcmp(by_definition.data(), by_fast_path.data(), by_definition.size()) == 0;
+  if (!same) {
+    ::zt::record_failure(__FILE__, __LINE__,
+                         strf("fast path differs from the definition: %s x %s -> %s, m=%lld n=%lld k=%lld batch=%lld ta=%d tb=%d "
+                              "pad=%lld alpha=%g beta=%g",
+                              dtype_name(combo.a), dtype_name(combo.b), dtype_name(combo.c), static_cast<long long>(c.m),
+                              static_cast<long long>(c.n), static_cast<long long>(c.k), static_cast<long long>(c.batch),
+                              c.trans_first ? 1 : 0, c.trans_second ? 1 : 0, static_cast<long long>(c.pad), c.alpha, c.beta));
+  }
+}
+
+}  // namespace
+
+ZT_TEST(kit_host_gemm, the_fast_path_is_the_definition_bit_for_bit) {
+  const GemmCombo combos[] = {
+      {DType::F32, DType::F32, DType::F32, DType::F32},    {DType::F16, DType::F16, DType::F16, DType::F32},
+      {DType::F16, DType::F16, DType::F32, DType::F32},    {DType::BF16, DType::BF16, DType::BF16, DType::F32},
+      {DType::BF16, DType::BF16, DType::F32, DType::F32},
+  };
+  struct Dims {
+    std::int64_t m, n, k;
+  };
+  // Shapes around the panel (8 rows) and tile (2 columns) edges, a long k, and one large enough to be
+  // spread over threads.
+  const Dims dims[] = {{1, 1, 1}, {7, 3, 5}, {8, 2, 16}, {9, 5, 33}, {17, 1, 40}, {3, 11, 2}, {16, 16, 64}, {64, 33, 257}};
+  std::uint64_t seed = 1;
+  for (const GemmCombo& combo : combos) {
+    for (const Dims& d : dims) {
+      for (const bool ta : {false, true}) {
+        for (const bool tb : {false, true}) {
+          for (const std::int64_t batch : {std::int64_t{1}, std::int64_t{3}}) {
+            expect_fast_equals_definition({d.m, d.n, d.k, batch, ta, tb, static_cast<std::int64_t>(seed % 3), 1.0, 0.0}, combo, ++seed,
+                                          false);
+          }
+        }
+      }
+    }
+    expect_fast_equals_definition({13, 6, 21, 2, true, false, 3, 0.5, 0.0}, combo, ++seed, false);
+    expect_fast_equals_definition({13, 6, 21, 2, false, true, 2, 2.0, 0.25}, combo, ++seed, false);
+    expect_fast_equals_definition({10, 7, 31, 1, true, true, 0, -1.5, -0.5}, combo, ++seed, false);
+    // Infinities, NaN and negative zero run through the same additions in the same order.
+    expect_fast_equals_definition({20, 9, 50, 1, false, false, 1, 1.0, 0.0}, combo, ++seed, true);
+  }
+  // Big enough for the threaded route (more than 2^21 products and several panels).
+  const GemmCombo f32{DType::F32, DType::F32, DType::F32, DType::F32};
+  const GemmCombo bf16{DType::BF16, DType::BF16, DType::BF16, DType::F32};
+  expect_fast_equals_definition({96, 40, 1024, 1, true, true, 0, 1.0, 0.0}, f32, ++seed, false);
+  expect_fast_equals_definition({100, 37, 1100, 1, false, false, 2, 1.0, 0.0}, bf16, ++seed, false);
+  expect_fast_equals_definition({72, 64, 512, 2, true, true, 1, 0.75, 1.0}, f32, ++seed, false);
+}
+
+// ------------------------------------------------------------------------------------------ operations
+
+namespace {
+
+zethus_op_desc op_desc(zethus_op_kind kind, std::uint32_t flags, DType dtype, DType aux, std::int64_t rows, std::int64_t cols,
+                       std::int64_t heads = 0, std::int64_t head_dim = 0) {
+  zethus_op_desc d;
+  std::memset(&d, 0, sizeof d);
+  d.struct_size = sizeof d;
+  d.kind = kind;
+  d.flags = flags;
+  d.dtype = static_cast<zethus_dtype>(dtype);
+  d.aux_dtype = static_cast<zethus_dtype>(aux);
+  d.rows = rows;
+  d.cols = cols;
+  d.heads = heads;
+  d.head_dim = head_dim;
+  return d;
+}
+
+}  // namespace
+
+ZT_TEST(kit_ops, buffer_lists_follow_the_abi_in_call_order) {
+  {
+    zethus_op_desc d = op_desc(ZETHUS_OP_ROW_NORM, ZETHUS_ROWNORM_RMS | ZETHUS_ROWNORM_WEIGHT | ZETHUS_ROWNORM_SHIFT, DType::BF16,
+                               DType::F32, 3, 5);
+    d.eps = 1e-6;
+    const auto p = validate_op_desc(&d);
+    ZT_REQUIRE_OK(p);
+    const auto b = op_buffers(p.value());
+    ZT_REQUIRE_OK(b);
+    ZT_REQUIRE_EQ(b.value().size(), 4u);
+    ZT_CHECK_EQ(std::string(b.value()[0].name), std::string("x"));
+    ZT_CHECK_EQ(std::string(b.value()[1].name), std::string("y"));
+    ZT_CHECK_EQ(std::string(b.value()[2].name), std::string("weight"));
+    ZT_CHECK_EQ(std::string(b.value()[3].name), std::string("shift"));
+    ZT_CHECK_EQ(b.value()[0].elements, 15u);
+    ZT_CHECK_EQ(b.value()[0].bytes, 30u);
+    ZT_CHECK_EQ(b.value()[2].elements, 5u);
+    ZT_CHECK_EQ(b.value()[2].bytes, 20u);
+    ZT_CHECK(b.value()[1].written && !b.value()[0].written && !b.value()[2].written);
+    ZT_CHECK_EQ(b.value()[1].in_place_with, 0);
+    ZT_CHECK(p.value().eps == static_cast<float>(1e-6));
+  }
+  {
+    // GATED_RESIDUAL lists y last, and the gate is a vector of the aux type.
+    const zethus_op_desc d = op_desc(ZETHUS_OP_GATED_RESIDUAL, 0, DType::F32, DType::BF16, 4, 8);
+    const auto p = validate_op_desc(&d);
+    ZT_REQUIRE_OK(p);
+    const auto b = op_buffers(p.value());
+    ZT_REQUIRE_OK(b);
+    ZT_REQUIRE_EQ(b.value().size(), 4u);
+    ZT_CHECK_EQ(std::string(b.value()[2].name), std::string("gate"));
+    ZT_CHECK(b.value()[2].type == DType::BF16 && b.value()[2].elements == 8u);
+    ZT_CHECK_EQ(std::string(b.value()[3].name), std::string("y"));
+    ZT_CHECK(b.value()[3].written);
+    ZT_CHECK_EQ(b.value()[3].in_place_with, 0);
+  }
+  {
+    // HEADS_SPLIT with rotation: x [T, H*D], y [H, T, D], cos and sin [H, T, D/2]. y is never x.
+    const zethus_op_desc d = op_desc(ZETHUS_OP_HEADS_SPLIT, ZETHUS_HEADS_SPLIT_ROPE, DType::BF16, DType::F32, 7, 0, 3, 8);
+    const auto p = validate_op_desc(&d);
+    ZT_REQUIRE_OK(p);
+    const auto b = op_buffers(p.value());
+    ZT_REQUIRE_OK(b);
+    ZT_REQUIRE_EQ(b.value().size(), 4u);
+    ZT_CHECK_EQ(b.value()[0].elements, 7u * 3u * 8u);
+    ZT_CHECK_EQ(b.value()[1].elements, 7u * 3u * 8u);
+    ZT_CHECK_EQ(b.value()[2].elements, 3u * 7u * 4u);
+    ZT_CHECK_EQ(b.value()[3].elements, 3u * 7u * 4u);
+    ZT_CHECK_EQ(b.value()[1].in_place_with, -1);
+  }
+  {
+    // HEADS_MERGE with a gate: gate is [T, H].
+    zethus_op_desc d = op_desc(ZETHUS_OP_HEADS_MERGE, ZETHUS_HEADS_MERGE_GATE, DType::F32, DType::F32, 7, 0, 3, 8);
+    d.scalar = 2.0;
+    const auto p = validate_op_desc(&d);
+    ZT_REQUIRE_OK(p);
+    const auto b = op_buffers(p.value());
+    ZT_REQUIRE_OK(b);
+    ZT_REQUIRE_EQ(b.value().size(), 3u);
+    ZT_CHECK_EQ(b.value()[2].elements, 21u);
+    ZT_CHECK(p.value().scalar == 2.0f);
+    ZT_CHECK_EQ(b.value()[1].in_place_with, -1);
+  }
+  {
+    // The bias, GELU and softmax lists.
+    const zethus_op_desc bias = op_desc(ZETHUS_OP_BIAS_ADD, 0, DType::F32, DType::F32, 2, 6);
+    const auto pb = validate_op_desc(&bias);
+    ZT_REQUIRE_OK(pb);
+    ZT_CHECK_EQ(op_buffers(pb.value()).value().size(), 3u);
+    for (const zethus_op_kind kind : {ZETHUS_OP_GELU_TANH, ZETHUS_OP_SOFTMAX_ROWS}) {
+      const zethus_op_desc d = op_desc(kind, 0, DType::BF16, DType::Invalid, 2, 6);
+      const auto p = validate_op_desc(&d);
+      ZT_REQUIRE_OK(p);
+      const auto b = op_buffers(p.value());
+      ZT_REQUIRE_OK(b);
+      ZT_CHECK_EQ(b.value().size(), 2u);
+      ZT_CHECK_EQ(b.value()[1].in_place_with, 0);
+    }
+  }
+}
+
+ZT_TEST(kit_ops, aux_dtype_is_used_exactly_where_a_vector_is) {
+  ZT_CHECK(!op_uses_aux(OpKind::RowNorm, ZETHUS_ROWNORM_RMS));
+  ZT_CHECK(op_uses_aux(OpKind::RowNorm, ZETHUS_ROWNORM_RMS | ZETHUS_ROWNORM_WEIGHT));
+  ZT_CHECK(op_uses_aux(OpKind::RowNorm, ZETHUS_ROWNORM_SCALE));
+  ZT_CHECK(op_uses_aux(OpKind::RowNorm, ZETHUS_ROWNORM_SHIFT));
+  ZT_CHECK(op_uses_aux(OpKind::BiasAdd, 0));
+  ZT_CHECK(!op_uses_aux(OpKind::GeluTanh, 0));
+  ZT_CHECK(!op_uses_aux(OpKind::SoftmaxRows, 0));
+  ZT_CHECK(!op_uses_aux(OpKind::HeadsSplit, 0));
+  ZT_CHECK(op_uses_aux(OpKind::HeadsSplit, ZETHUS_HEADS_SPLIT_ROPE));
+  ZT_CHECK(!op_uses_aux(OpKind::HeadsMerge, 0));
+  ZT_CHECK(op_uses_aux(OpKind::HeadsMerge, ZETHUS_HEADS_MERGE_GATE));
+  ZT_CHECK(op_uses_aux(OpKind::GatedResidual, 0));
+
+  // And a valid descriptor that needs no vector leaves the problem's aux_dtype Invalid.
+  const zethus_op_desc d = op_desc(ZETHUS_OP_GELU_TANH, 0, DType::F32, DType::Invalid, 1, 1);
+  const auto p = validate_op_desc(&d);
+  ZT_REQUIRE_OK(p);
+  ZT_CHECK(p.value().aux_dtype == DType::Invalid);
+}
+
+ZT_TEST(kit_ops, an_extent_that_overflows_is_an_error_not_a_wrap) {
+  const zethus_op_desc d = op_desc(ZETHUS_OP_GELU_TANH, 0, DType::F32, DType::Invalid, std::int64_t{1} << 62, std::int64_t{1} << 20);
+  const auto p = validate_op_desc(&d);
+  ZT_REQUIRE_OK(p);  // the descriptor is well formed...
+  ZT_CHECK_ERR_MSG(op_buffers(p.value()), Errc::InvalidArgument, "overflows");  // ...it just cannot be sized
+  // A tensor that fits in 64 bits but not in 32-bit indexing is listed with its true element count.
+  const zethus_op_desc big = op_desc(ZETHUS_OP_GELU_TANH, 0, DType::F32, DType::Invalid, 1 << 16, 1 << 16);
+  const auto pb = validate_op_desc(&big);
+  ZT_REQUIRE_OK(pb);
+  const auto bb = op_buffers(pb.value());
+  ZT_REQUIRE_OK(bb);
+  ZT_CHECK_EQ(op_max_elements(bb.value()), std::uint64_t{1} << 32);
+  ZT_CHECK(op_max_elements(bb.value()) > kOpInt32Elements);
+}
+
+ZT_TEST(kit_ops, describe_names_the_operation_and_its_shape) {
+  zethus_op_desc d = op_desc(ZETHUS_OP_ROW_NORM, ZETHUS_ROWNORM_RMS | ZETHUS_ROWNORM_SCALE | ZETHUS_ROWNORM_SCALE_PLUS_ONE | ZETHUS_ROWNORM_SHIFT,
+                             DType::BF16, DType::F32, 64, 4096);
+  d.eps = 1e-6;
+  const auto p = validate_op_desc(&d);
+  ZT_REQUIRE_OK(p);
+  const std::string text = describe_op(p.value());
+  ZT_CHECK(text.find("ROW_NORM") != std::string::npos);
+  ZT_CHECK(text.find("BF16") != std::string::npos);
+  ZT_CHECK(text.find("rows=64") != std::string::npos);
+  ZT_CHECK(text.find("cols=4096") != std::string::npos);
+  ZT_CHECK(text.find("SCALE_PLUS_ONE") != std::string::npos);
+  const zethus_op_desc h = op_desc(ZETHUS_OP_HEADS_SPLIT, 0, DType::F32, DType::Invalid, 9, 0, 4, 16);
+  const auto ph = validate_op_desc(&h);
+  ZT_REQUIRE_OK(ph);
+  const std::string heads = describe_op(ph.value());
+  ZT_CHECK(heads.find("tokens=9") != std::string::npos && heads.find("heads=4") != std::string::npos && heads.find("head_dim=16") != std::string::npos);
 }

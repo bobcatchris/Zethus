@@ -22,6 +22,7 @@
 
 #include "zethus/abi/backend.h"
 #include "zethus/backend/gemm.hpp"
+#include "zethus/backend/ops.hpp"
 #include "zethus/backend/status.hpp"
 #include "zethus/runtime/result.hpp"
 
@@ -74,11 +75,27 @@ class GemmRunner {
   virtual Status run(DeviceContext& context, const GemmProblem& problem, const GemmOperands& operands) = 0;
 };
 
+// The element-wise and row-wise operations of ABI 1.1 (zethus_op_desc). One runner serves every kind a
+// backend implements; what it does not implement it reports as Unsupported, never as a different operation.
+class OpRunner {
+ public:
+  virtual ~OpRunner() = default;
+  // Static: no device access, no vendor runtime call. Unsupported with a reason, or ok. Covers the kind, the
+  // flags, the dtypes and any extent limit of the implementation.
+  virtual Status supports(const OpProblem& problem) const = 0;
+  // Enqueues the operation on the context's stream. The operands are device addresses with the buffer
+  // offsets applied, in the order of op_buffers(); their extents have been checked against the buffer sizes
+  // and the aliasing rule has been enforced.
+  virtual Status run(DeviceContext& context, const OpProblem& problem, const OpOperands& operands) = 0;
+};
+
 class Backend {
  public:
   virtual ~Backend() = default;
   virtual BackendInfo describe() const = 0;
   virtual std::span<GemmRunner* const> gemm_runners() const noexcept = 0;
+  // The backend's operations, or null when it implements none (op_check and op_run then report Unsupported).
+  virtual OpRunner* op_runner() noexcept { return nullptr; }
   // The first call that may touch the vendor runtime.
   virtual Result<std::unique_ptr<DeviceContext>> create_context(const ContextOptions& options) = 0;
 };

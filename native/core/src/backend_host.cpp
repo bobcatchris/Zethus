@@ -112,6 +112,13 @@ zethus_gemm_desc make_gemm_desc() {
   return desc;
 }
 
+zethus_op_desc make_op_desc() {
+  zethus_op_desc desc;
+  std::memset(&desc, 0, sizeof desc);
+  desc.struct_size = static_cast<std::uint32_t>(sizeof desc);
+  return desc;
+}
+
 Error abi_error(const char* call, zethus_status status, const zethus_error& record) {
   Error e;
   e.code = errc_from_status(status);
@@ -190,7 +197,8 @@ Result<Plugin> Plugin::load(const std::filesystem::path& absolute_path) {
                         api->context_create != nullptr && api->context_destroy != nullptr &&
                         api->context_info != nullptr && api->context_synchronize != nullptr &&
                         api->buffer_alloc != nullptr && api->buffer_free != nullptr &&
-                        api->buffer_upload != nullptr && api->buffer_download != nullptr && api->gemm_run != nullptr;
+                        api->buffer_upload != nullptr && api->buffer_download != nullptr && api->gemm_run != nullptr &&
+                        api->op_check != nullptr && api->op_run != nullptr;
   if (!complete) return make_error(Errc::Internal, "the plugin's function table has a null entry");
 
   auto impl = std::make_shared<detail::PluginImpl>();
@@ -251,6 +259,10 @@ Result<std::vector<GemmImplementation>> Plugin::gemm_implementations() const {
 
 Status Plugin::gemm_check(const zethus_gemm_desc& desc) const {
   return call_abi("gemm_check", [&](zethus_error* err) { return api().gemm_check(&desc, err); });
+}
+
+Status Plugin::op_check(const zethus_op_desc& desc) const {
+  return call_abi("op_check", [&](zethus_error* err) { return api().op_check(&desc, err); });
 }
 
 Result<Context> Plugin::create_context(std::int32_t device_ordinal) const {
@@ -362,6 +374,22 @@ Result<GemmRunReport> Context::gemm(const zethus_gemm_desc& desc, const BufferRe
   out.implementation_index = report.implementation_index;
   out.implementation = field_text(report.implementation);
   return out;
+}
+
+Status Context::op(const zethus_op_desc& desc, std::span<const BufferRef> buffers) {
+  if (raw() == nullptr) return moved_from("the context");
+  if (buffers.size() > ZETHUS_OP_MAX_BUFFERS) {
+    return make_error(Errc::InvalidArgument, strf("op: %zu buffers were passed; the ABI allows at most %u", buffers.size(),
+                                                  static_cast<unsigned>(ZETHUS_OP_MAX_BUFFERS)));
+  }
+  zethus_buffer_ref refs[ZETHUS_OP_MAX_BUFFERS];
+  for (std::size_t i = 0; i < buffers.size(); ++i) {
+    if (buffers[i].buffer == nullptr) return make_error(Errc::InvalidArgument, strf("op: buffer %zu has no buffer", i));
+    refs[i] = zethus_buffer_ref{buffers[i].buffer->raw(), buffers[i].offset_bytes};
+  }
+  return call_abi("op_run", [&](zethus_error* err) {
+    return api().op_run(raw(), &desc, refs, static_cast<std::uint32_t>(buffers.size()), err);
+  });
 }
 
 Status Context::destroy() {
