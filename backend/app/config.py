@@ -13,9 +13,11 @@ OUTPUTS_ROOT = WORKSPACE_ROOT / "outputs"                  # served at /outputs 
 OUTPUTS_DIR = OUTPUTS_ROOT / "videos"                      # generation artifacts land here
 OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 
-# Reference engine root for environment and runtime utilities
+# Reference engine root for environment and runtime utilities. The engine is vendored in this repo
+# (backend/engine/, commit 57ff106); a different tree may be supplied with ZETHUS_REFERENCE_ENGINE_ROOT,
+# but no machine path is hardcoded here (brand purity scan, CI stage 3).
 _VENDORED_ENGINE_ROOT = BACKEND_ROOT / "engine"
-_DEFAULT_ENGINE_ROOT = str(_VENDORED_ENGINE_ROOT) if _VENDORED_ENGINE_ROOT.is_dir() else r"G:\1ai\Wan2GP"
+_DEFAULT_ENGINE_ROOT = str(_VENDORED_ENGINE_ROOT)
 REFERENCE_ENGINE_ROOT = Path(os.environ.get("ZETHUS_REFERENCE_ENGINE_ROOT", _DEFAULT_ENGINE_ROOT))
 # Every identifier that exists only to talk to the reference engine lives in this block.
 # Fallback model configs it ships for checkpoints without an embedded config (pruned or re-quantized

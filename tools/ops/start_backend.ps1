@@ -19,7 +19,30 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)          # S:\Zethus
-$py = if ($env:ZETHUS_PYTHON) { $env:ZETHUS_PYTHON } else { "G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe" }
+# Interpreter: an explicit ZETHUS_PYTHON wins, then the repo's own venv (backend\.venv, the layout
+# docs/AGENT_REBUILD_BRIEF.md tells a fresh clone to create), then a python on PATH. A workstation that
+# already has a ROCm build of torch may keep pointing ZETHUS_PYTHON at it; the repo itself ships no
+# interpreter, and a stock python is CPU-only torch, which cannot run a generation.
+$pyCandidates = @()
+if ($env:ZETHUS_PYTHON) { $pyCandidates += $env:ZETHUS_PYTHON }
+$pyCandidates += (Join-Path $root "backend\.venv\Scripts\python.exe")
+$pyCandidates += (Join-Path $root "Temp\venv\Scripts\python.exe")
+$pyCandidates += (Join-Path $root "backend\.venv\bin\python")
+$py = $pyCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+# Last resort on a workstation that already has a ROCm Python: an explicitly named interpreter
+# (ZETHUS_LEGACY_PYTHON) or the path this machine has used. It is not part of the repository; a fresh
+# clone follows docs/AGENT_REBUILD_BRIEF.md instead (backend\.venv), which wins over this fallback.
+$legacyPy = if ($env:ZETHUS_LEGACY_PYTHON) { $env:ZETHUS_LEGACY_PYTHON } else { "G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe" }
+if (-not $py -and (Test-Path $legacyPy)) {
+    Write-Warning "No backend\.venv found; using this machine's existing ROCm interpreter ($legacyPy). Create backend\.venv to run self-contained."
+    $py = $legacyPy
+}
+if (-not $py) {
+    $onPath = (Get-Command python -ErrorAction SilentlyContinue).Source
+    if (-not $onPath) { throw "No Python found: create backend\.venv (docs/AGENT_REBUILD_BRIEF.md) or set ZETHUS_PYTHON" }
+    Write-Warning "No backend\.venv found; using $onPath. It must carry a ROCm build of torch to render (docs/AGENT_REBUILD_BRIEF.md)."
+    $py = $onPath
+}
 if (-not (Test-Path $py)) { throw "python not found at $py (set ZETHUS_PYTHON)" }
 
 function Get-ZethusPython {
@@ -53,8 +76,8 @@ $env:TRITON_CACHE_DIR = Join-Path $T "triton-cache"
 $env:TORCHINDUCTOR_CACHE_DIR = Join-Path $T "inductor-cache"
 $env:MIOPEN_USER_DB_PATH = Join-Path $T "miopen-db"
 $env:MIOPEN_CUSTOM_CACHE_DIR = Join-Path $T "miopen-cache"
-# engine switches (same defaults as backend\run-backend.bat)
-if (-not $env:ZETHUS_VRAM_CAP_MB) { $env:ZETHUS_VRAM_CAP_MB = "21280" }
+# Engine switches. The VRAM cap is deliberately NOT pinned here: the worker derives it from the installed
+# card (min(installed - 2048, 85 %), owner msg-010 item 3 / Z-052). ZETHUS_VRAM_CAP_MB still overrides it.
 if (-not $env:ZETHUS_HOLD_MARGIN_MB) { $env:ZETHUS_HOLD_MARGIN_MB = "2048" }
 $env:ZETHUS_PORT = "$Port"
 $env:PYTHONUNBUFFERED = "1"

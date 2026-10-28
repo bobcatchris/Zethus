@@ -34,8 +34,10 @@ versions, and reasons for any non-native route.
 - The gateway stays torch-, HIP-, CUDA-, and ROCm-runtime-free. See
   [`AGENTS.md`](../AGENTS.md) and
   [`backend/app/main.py`](../backend/app/main.py).
-- Every model, generation, and test uses memory manager Profile 4 exactly as
-  shipped. The only permitted override is `pinnedMemory=False`.
+- Every model, generation, and test uses one of the memory manager's own profiles, never a
+  re-tuned layout: still-image pipelines default to Profile 1, video pipelines to Profile 4
+  (owner msg-010 opened the choice, msg-011 set the split). The only permitted override is
+  `pinnedMemory=False`.
 - Measured shared GPU memory **spill**, as defined by
   [`shared_accounting.py`](../backend/app/engine/shared_accounting.py), remains
   exactly `0.0 MB`.
@@ -519,7 +521,12 @@ H3 int8 ConvRot precedes Eros NVFP4. Required closure includes:
 Veda speedups are accepted only after predictor and selected-tile parity is
 verified independently of final attention output.
 
-## 9. Profile 4 native memory plan
+## 9. Profile memory plan (image = 1, video = 4)
+
+The split defaults of owner msg-011 are the policy the native planner must reproduce: still-image
+pipelines run Profile 1 with weights resident, video pipelines run Profile 4 with block streaming, and a
+user override chosen in the Studio wins at the next job start. Trace the profile that the checkpoint kind
+selects; the zero-spill acceptance below applies to every profile, not only Profile 4.
 
 Trace the current implementation before writing policy. For every component and
 transformer block, record:

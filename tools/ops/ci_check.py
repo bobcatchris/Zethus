@@ -4,8 +4,10 @@ Verifies:
 1. Frontend build (TypeScript typecheck + Vite production bundle), zero errors and zero warnings.
 2. Backend compilation (py_compile on all backend/app files).
 3. Brand purity scan (checks for banned vendor/external tool strings in production files).
-4. Memory profile lock (owner rule, MAILBOX msg-004): the engine runs on memory Profile 4 as shipped,
-   with ``pinnedMemory=False`` as the only override. Static scan, no GPU, no torch.
+4. Memory profile policy (owner msg-010 opened the choice msg-004 had locked, msg-011 set the split
+   defaults): only Profiles 1, 2 and 4 may run, still-image pipelines default to Profile 1 and video
+   pipelines to Profile 4, a user override is honoured, and ``pinnedMemory=False`` stays the only
+   override. The profile's own tuning knobs are forbidden. Static scan, no GPU, no torch.
 5. Desktop wrapper isolation (Z-015): the optional window in src-tauri/ must not touch the browser
    workflow. The studio sources and the dev scripts do not know it exists, the gateway serves the studio
    only when asked, the wrapper never restarts a running engine (Rule 1) and its build stays on S:.
@@ -146,7 +148,7 @@ PROFILE_TUNING_KNOBS = (
 
 
 def check_memory_profile():
-    print("\n--- [4/5] Memory Profile Lock (Profile 4 only) ---")
+    print("\n--- [4/5] Memory Profile Policy (1/2/4; image=1, video=4) ---")
     app = BACKEND / "app"
     knobs = "|".join(PROFILE_TUNING_KNOBS)
     knob_use = re.compile(rf"(?:\b(?:{knobs})\s*=(?!=)|[\"'](?:{knobs})[\"']\s*:)")
@@ -182,11 +184,27 @@ def check_memory_profile():
         problems.append("backend/app/config.py: MEMORY_PROFILE_DEFAULT must be 4 (the safe default)")
     if not re.search(r"^MEMORY_PROFILE\s*=\s*MEMORY_PROFILE_DEFAULT\s*(?:#.*)?$", cfg, re.M):
         problems.append("backend/app/config.py: MEMORY_PROFILE must start at MEMORY_PROFILE_DEFAULT")
+    # owner msg-011: split defaults - still image pipelines run Profile 1, video pipelines Profile 4
+    if not re.search(r"^MEMORY_PROFILE_IMAGE_DEFAULT\s*=\s*1\s*(?:#.*)?$", cfg, re.M):
+        problems.append("backend/app/config.py: MEMORY_PROFILE_IMAGE_DEFAULT must be 1 (owner msg-011)")
+    if not re.search(r"^MEMORY_PROFILE_VIDEO_DEFAULT\s*=\s*4\s*(?:#.*)?$", cfg, re.M):
+        problems.append("backend/app/config.py: MEMORY_PROFILE_VIDEO_DEFAULT must be 4 (owner msg-011)")
+    if not re.search(r"def set_profile_for_kind\(kind", cfg):
+        problems.append("backend/app/config.py: set_profile_for_kind(kind) is missing")
+    bridge = (app / "engine" / "engine_bridge.py").read_text(encoding="utf-8")
+    if not re.search(r"config\.set_profile_for_kind\(", bridge):
+        problems.append("backend/app/engine/engine_bridge.py: the loader must apply the per-kind default "
+                        "(config.set_profile_for_kind) before every job")
+    # Z-052: the cap is derived from the installed card; the launcher must not pin it back to a constant
+    launcher = (ROOT / "tools" / "ops" / "start_backend.ps1").read_text(encoding="utf-8")
+    if re.search(r"ZETHUS_VRAM_CAP_MB\s*=", launcher):
+        problems.append("tools/ops/start_backend.ps1: must not pin ZETHUS_VRAM_CAP_MB (the cap is derived "
+                        "from the installed card; the env var is a manual override, not a default)")
     if problems:
         for item in problems:
             log(item, ok=False)
         return False
-    log("Memory profile lock passed (Profile 4 as shipped; pinnedMemory=False is the only override).")
+    log("Memory profile policy passed (Profiles 1/2/4; image=1, video=4; pinnedMemory=False is the only override).")
     return True
 
 
