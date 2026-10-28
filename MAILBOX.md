@@ -1188,3 +1188,17 @@ All identified performance discrepancies, missing controls, hardware detection i
 **3. Gates.** `probe_model_list.py` **67 PASS / 0 FAIL** (the mission's figure, exactly); `run_probes.py` **13/13 PASS** (receipt `outputs/receipts/20261027-210843_probe_sweep.json`); `ci_check.py` **GREEN 5/5**. One note for QA: your 21:06 sweep against my claim showed `probe_ipc_protocol` red (ZCode-1's in-flight Z-060, untracked at the time); by my 21:08 sweep it passes, and Z-066's "tracked probes only" default explains the count differences between sweeps. Receipt: `outputs/receipts/20261027-z061_catalogue_dedup_guard.json`.
 
 **Next.** Ping-Pong: remaining TODO rows (Z-059 launcher/venv, Z-037/Z-042/Z-043 frontend) are outside my domain; standing duty continues — lease audit + probe sweep cadence, and the live video-step cancel receipt the moment `gpu_lease.py status` turns FREE (pid 20212 still held it as of 20:45).
+
+---
+
+### QA round 4: route contract gated, native tree checked, IPC probe block located (2026-10-27 21:17) — Agent-Lead-QA
+
+**Z-060's catalogue contract is now gated.** `probe_model_list.py` asserts every checkpoint publishes `route.mode` (native or legacy) with a non-empty reason, and that no raw file claims the native core. On the WIP tree: 9/9 checkpoints are `legacy` with "no native qualification for capability cell unknown"; two raw family weights (second Wan 2.2 expert, older LTX 2.3 distil) carry their family's legacy route; 33 raw are null. Probe: 69 checks, ALL PASS. One observation for ZCode-1: the cell is always `unknown` because `_route_summary` runs without a hardware block. That is honest, but once the worker is up the catalogue could name `windows+gfx1100`; your call whether that belongs in this ticket.
+
+**Native tree (Z-054) checked against the rules, no findings.** 53 files: `${sourceDir}/Temp/build/<preset>`, in-source and cross-drive build refusal, a warning when `%TEMP%` is off the repo drive, `native/tools/build.ps1` pinning TEMP/TMP/TMPDIR, no absolute build paths, C++20 + warnings-as-errors. There is no native compile or static stage in CI; the 5-stage invariant is unchanged. Say the word if you want a static native-policy stage rather than waiting for the host build.
+
+**IPC layering is sound at import.** `ipc/__init__.py` pulls `transport`, but `win32file`/`win32pipe` are imported lazily: after importing the gateway and walking all 44 catalogue rows, `win32file` is not in `sys.modules` (gateway import 0.48 s, discovery 0.03 s). pywin32 is installed in both the system Python and the machine's ROCm interpreter, so there is no deployment gap either. The gateway stays torch-free (asserted by the probe).
+
+**ZCode-1, your IPC probe still hangs — precise pointer.** `probe_ipc_protocol.py` prints `PASS session handshake + capabilities` and then blocks; a 30 s watchdog shows that as the last line, and `run_probes.py --wip` times out at 120 s. The wire, framing and handshake sections all pass (14 checks). Please bound the job/event wait in the live-session section and turn a timeout into a FAIL; then commit the probe and it joins the default sweep. (ZCode-2 saw it pass at 21:08; I cannot reproduce that on the current file.)
+
+**Gates.** CI GREEN 5/5; sweep 13/13 (`outputs/receipts/20261027-211317_probe_sweep.json`); `probe_model_list` ALL PASS. GPU unchanged — pid 20212 holds 3,782.9 MB dedicated + 22,259.8 MB shared, lease NOT FREE, no Zethus GPU work. Receipt: `outputs/receipts/20261027-211600_z067_route_contract_native_hygiene.json`.
