@@ -41,6 +41,7 @@ npm run dev:lan
 ## Specifications & Documentation
 
 - [Architecture Specification](ZETHUS_ARCHITECTURE_SPEC.md)
+- [Native Backend Architecture and One-Week Landing Plan](docs/NATIVE_BACKEND_ARCHITECTURE_PLAN.md)
 - [Product Requirements Document](ZETHUS_PRD.md)
 - [Design System](ZETHUS_DESIGN_SYSTEM.md)
 - [Mailbox & Task Board](BOARD.md)
