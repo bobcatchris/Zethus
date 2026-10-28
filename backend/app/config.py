@@ -14,7 +14,9 @@ OUTPUTS_DIR = OUTPUTS_ROOT / "videos"                      # generation artifact
 OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 
 # Reference engine root for environment and runtime utilities
-REFERENCE_ENGINE_ROOT = Path(os.environ.get("ZETHUS_REFERENCE_ENGINE_ROOT", r"G:\1ai\Wan2GP"))
+_VENDORED_ENGINE_ROOT = BACKEND_ROOT / "engine"
+_DEFAULT_ENGINE_ROOT = str(_VENDORED_ENGINE_ROOT) if _VENDORED_ENGINE_ROOT.is_dir() else r"G:\1ai\Wan2GP"
+REFERENCE_ENGINE_ROOT = Path(os.environ.get("ZETHUS_REFERENCE_ENGINE_ROOT", _DEFAULT_ENGINE_ROOT))
 # Every identifier that exists only to talk to the reference engine lives in this block.
 # Fallback model configs it ships for checkpoints without an embedded config (pruned or re-quantized
 # safetensors): ltx2_25_22b_config.json (LTX-2.5) and ltx2_22b_config.json (LTX-2.3 and the dev family).

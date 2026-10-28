@@ -1,0 +1,33 @@
+{
+    "model": {
+        "name": "Qwen Image 2.1 Noct-Q Uncensored 7B (INT8 ConvRot)",
+        "architecture": "qwen_image_21_7B",
+        "group": "qwen_image_2",
+        "description": "Noct Q V4: a full fine-tune of Qwen-Image-2.1 with modified transformer weights, uncensored (adult content renders without a LoRA). Not Turbo: use ~25 steps at CFG 3, or CFG 1 to ignore the negative prompt at roughly twice the speed. Reads prose captions rather than tag lists. Transformer only; same Qwen3-VL-8B text encoder and VAE as the rest of the family. Adult content: for adults only. Non-commercial use only under the Qwen Research License.",
+        "recommended_settings": {
+            "summary": "Flash attention · Profile 4 · 25 steps · CFG 3 · 1024x1024",
+            "details": [
+                "**Attention:** `flash`. `auto` resolves to Sage on ROCm, which measured 3-6x slower than Flash.",
+                "**Offload profile:** 4 (24 GB AMD); profile 3 saturates VRAM and stalls the desktop.",
+                "**Sampler:** 25 steps at CFG 3.0 with a real negative prompt. CFG 1.0 roughly halves the time but ignores the negative prompt.",
+                "**Resolution:** 1024x1024 to start; the model reads prose captions rather than tag lists.",
+                "**Custom settings:** KV Cache Disabled, RGBA Disabled, prompt enhancer off."
+            ]
+        },
+        "URLs": [
+            "https://huggingface.co/Noctaluna/Noct-Q-Uncensored-Qwen-Image-2.1/resolve/main/NoctQ_V4_int8_convrot.safetensors"
+        ]
+    },
+    "image_mode": 1,
+    "custom_settings": {"qwen21_kv_cache": "Disabled", "rgba": "Disabled"},
+    "prompt": "A woman in her twenties reading a paperback on a sunlit balcony, warm late-afternoon light, 50mm photograph.",
+    "negative_prompt": " ",
+    "num_inference_steps": 25,
+    "guidance_scale": 3.0,
+    "batch_size": 1,
+    "remove_background_images_ref": 0,
+    "prompt_enhancer": "",
+    "override_attention": "flash",
+    "override_profile": 4,
+    "resolution": "1024x1024"
+}

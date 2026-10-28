@@ -1,0 +1,36 @@
+{
+    "model": {
+        "name": "Qwen Image 2.1 Turbo 7B (INT8 ConvRot)",
+        "architecture": "qwen_image_21_7B",
+        "qwen21_variant": "turbo",
+        "group": "qwen_image_2",
+        "description": "The official 8-step distilled Qwen-Image-2.1-Turbo transformer, INT8 ConvRot quantized (6.76 GB). Fast: ~8 steps at CFG 1. Weights are the official checkpoint, so content filtering is unchanged. Transformer only; uses the same Qwen3-VL-8B text encoder and VAE as the rest of the Qwen Image 2.1 family. Non-commercial use only under the Qwen Research License.",
+        "recommended_settings": {
+            "summary": "Flash attention · Profile 4 · Qwen 2.1 Turbo solver, 8 steps, CFG 1 · 1024x1024",
+            "details": [
+                "**Attention:** `flash`. `auto` resolves to Sage on ROCm, which measured 3-6x slower (up to 33 s/it vs 3.3 s/it with Flash).",
+                "**Offload profile:** 4 (24 GB AMD). Profile 3 saturates VRAM and stalls the desktop.",
+                "**Sampler:** Qwen Image 2.1 Turbo at 8 steps and CFG 1.0 - the checkpoint's fixed 8-sigma schedule; other solvers are experiments.",
+                "**Negative prompt:** blank (ignored at CFG 1).",
+                "**Resolution:** 1024x1024 for fast iteration; 1920x1088 is verified at about 3.3 s/it (~70 s per image).",
+                "**Custom settings:** KV Cache Disabled, RGBA Disabled, prompt enhancer off."
+            ]
+        },
+        "URLs": [
+            "https://huggingface.co/NidAll/Turbo-INT8-ConvRot-for-Qwen-Image-2.1/resolve/main/qwen-image-2.1-turbo-int8-convrot.safetensors"
+        ]
+    },
+    "image_mode": 1,
+    "custom_settings": {"qwen21_kv_cache": "Disabled", "rgba": "Disabled"},
+    "sample_solver": "qwen21_turbo",
+    "prompt": "A red ceramic teapot on a wooden table, soft window light, detailed product photograph.",
+    "negative_prompt": " ",
+    "num_inference_steps": 8,
+    "guidance_scale": 1.0,
+    "batch_size": 1,
+    "remove_background_images_ref": 0,
+    "prompt_enhancer": "",
+    "override_attention": "flash",
+    "override_profile": 4,
+    "resolution": "1024x1024"
+}

@@ -1,0 +1,43 @@
+{
+    "model": {
+        "name": "Krea 2 Noct Pose Control",
+        "architecture": "krea2_turbo_edit",
+        "description": "OpenPose body control on the uncensored Noct V4 photoreal merge (Krea 2 Turbo base, int8_convrot), using the Krea 2 Turbo OpenPose ControlNet LoRA and the Qwen3-VL vision encoder. Upload a person to Control Image with Transfer Human Pose to extract a DWPose skeleton, or upload a pose map directly with Use Krea 2 Raw Pose Map. The prompt defines identity, clothing, style and scene.",
+        "recommended_settings": {
+            "summary": "Flash attention · Profile 4 · OpenPose LoRA 1.0 · 10 steps · CFG 0 · 1024x1024",
+            "details": [
+                "**Attention:** `flash`. `auto` resolves to Sage on ROCm, which measured 3-6x slower than Flash.",
+                "**Offload profile:** 4 (24 GB AMD); profile 3 saturates VRAM and stalls the desktop.",
+                "**Control Image:** `Transfer Human Pose` runs DWPose on the uploaded photo; `Use Krea 2 Raw Pose Map` passes an existing OpenPose/DWPose skeleton unchanged. Black-background skeletons work best.",
+                "**Sampler:** 10 steps at CFG 0 with the OpenPose LoRA preloaded at strength 1; 8 steps is faster, 0.8-1.0 LoRA strength controls pose adherence.",
+                "**Prompt:** describe the finished character and scene; the pose comes from the Control Image. Combine with Reference Images in `I` mode for identity or clothing.",
+                "**Resolution:** 1024x1024; match the control image framing to the output."
+            ]
+        },
+        "URLs": "krea2_noct_uncensored_v4",
+        "loras": ["https://huggingface.co/thedeoxen/Krea-2-pose-controlnet/resolve/main/krea2_turbo_openpose_controlnet.safetensors"],
+        "loras_multipliers": [1],
+        "guide_preprocessing": {
+            "selection": ["", "PV", "V"],
+            "labels": {
+                "": "No Pose Control",
+                "PV": "Transfer Human Pose (DWPose)",
+                "V": "Use Krea 2 Raw Pose Map"
+            },
+            "default": "PV",
+            "visible": true
+        }
+    },
+    "prompt": "A woman in her twenties in a fitted black dress standing in a sunlit loft, full body, natural light, detailed fabric, photorealistic",
+    "negative_prompt": "",
+    "video_prompt_type": "PV",
+    "image_mode": 1,
+    "model_mode": 0,
+    "batch_size": 1,
+    "denoising_strength": 1.0,
+    "num_inference_steps": 10,
+    "guidance_scale": 0,
+    "override_attention": "flash",
+    "override_profile": 4,
+    "resolution": "1024x1024"
+}

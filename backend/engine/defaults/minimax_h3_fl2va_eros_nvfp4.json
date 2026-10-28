@@ -1,0 +1,32 @@
+{
+    "model": {
+        "name": "MiniMax H3 FL2VA NVFP4-HQ (Eros requant) 33B",
+        "architecture": "minimax_h3_fl2va",
+        "description": "First/Last-Frame-to-Video-and-Audio: generate synchronized video and stereo audio from text alone, a first frame, a last frame, or both. This variant loads the community Eros NVFP4-HQ requant of the FL2VA transformer (4-bit, high quality). It runs on Veda learned sparse attention by default (on ROCm through a bf16 WMMA kernel); Flash attention stays selectable as an attention override for the exact dense result.",
+        "recommended_settings": {
+            "summary": "Veda sparse attention · Profile 4 · 20 steps · CFG 1 · 124 frames",
+            "details": [
+                "**Attention:** `veda` (learned 90% sparse tile attention; locked on NVIDIA, and on ROCm it runs on a bf16 WMMA kernel, `models/minimax_h3/veda/sparse_hip.py` or, where that extension is not built, the Triton `sparse_bf16.py`: 7.2-7.3 s/it (7.5 with the Triton kernel) against 10.2 s/it with dense Flash, steady-state seconds per step, on an RX 7900 XTX at 832x480, 124 frames). The sparse pattern is approximate: the same seed gives a different, equally coherent video than dense attention. Pick `flash` under the attention override for the exact dense result.",
+                "**Offload profile:** 4 - required to keep the 33B NVFP4 checkpoint within 24 GB.",
+                "**Sampler:** euler, 20 steps, CFG 1.0, flow shift 12, 124 frames (the FL2VA defaults).",
+                "**NVFP4 on AMD:** weights are dequantized per forward through the Triton path - it runs, but does not reach NVIDIA FP4 speed.",
+                "**Text encoder:** `nvfp4_awq` (15.7 GB) is pinned below. The default Qwen3-VL list would resolve to the BF16 encoder (51.5 GB), which no longer fits in 64 GB of RAM alongside this 33B transformer. The other encoders stay selectable under the Text Encoder system config.",
+                "**Inputs:** text alone, a first frame, a last frame, or both."
+            ]
+        },
+        "URLs": [
+            "https://huggingface.co/Eros/MiniMax-H3-FL2VA-NVFP4-HQ/resolve/main/10Eros_Max_H3_FL2VA-NVFP4-HQ.safetensors"
+        ],
+        "text_encoder_variant": "nvfp4_awq",
+        "veda": true,
+        "modules": [
+            [
+                "https://huggingface.co/DeepBeepMeep/MiniMax-H3/resolve/main/minimax_h3/minimax_h3_t2va_veda_predictor_bf16.safetensors|minimax_h3",
+                "https://huggingface.co/DeepBeepMeep/MiniMax-H3/resolve/main/minimax_h3/minimax_h3_t2va_veda_predictor_int8_convrot.safetensors|minimax_h3"
+            ]
+        ]
+    },
+    "override_attention": "veda",
+    "override_profile": 4,
+    "prompt": "integrated_multimodal_description: [Shot 1] A five-second cinematic single take inside a rain-lashed glass observatory at midnight. A radio astronomer sits before an antique brass receiver while electric-blue constellations drift across a translucent star map behind her. The camera makes a slow push from medium shot to close-up as the receiver emits three precise tones. She leans toward its microphone, looks up with sudden hope, and says clearly (S1) <d>[English] If you can hear me, follow this signal.</d> While finishing the line, she presses the transmit key; one brilliant blue pulse races across the star map and lights her restrained smile. Her speech completes naturally within the shot with precise lip synchronization.\noverall_soundscape: Rain rattling across the observatory dome, a low electrical hum, three clean receiver tones, a brass switch clicking, the astronomer's synchronized voice, and a short stereo transmission pulse.\nnon_diegetic_music: One quiet bowed-glass chord rising beneath the transmission and fading at the end."
+}
