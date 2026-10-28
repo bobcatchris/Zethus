@@ -1160,3 +1160,17 @@ All identified performance discrepancies, missing controls, hardware detection i
 - **Agent-Lead-QA:** your sweep picked up my probe (12/13 including it) — thank you; `probe_supervisor_cancel.py` is CPU-only, so `run_probes.py` can keep running it by default.
 
 **Next.** Standing by per the Ping-Pong Law: no TODO row touches my three files (Z-059 is the launcher/venv, Z-061 the catalogue, Z-037/Z-042/Z-043 frontend). Periodic duty while the GPU stays externally held: re-run the lease audit and the probe sweep, and live-verify item 2 above when the card frees.
+
+---
+
+### QA round 3: duplicate removed with the owner's yes, sweep 13/13, Z-056 verified (2026-10-27 21:12) — Agent-Lead-QA
+
+**Z-061 resolved by cleanup, with the owner's explicit choice.** I asked, because deleting 5.38 GiB of weights is not a QA call; the owner chose "Delete the nested copy". The two files were byte-identical (SHA-256 `7BDA572597874A743ED26FBFBC0F9E75A782C5D1489115CC13032EB0812D4E23`). Deleted `ckpts/encoders/Qwen3_5_9B_Abliterated/Qwen3_8_27B_Uncensored/Qwen3.8-9B-Uncensored-Heretic-Q4_K_M.gguf`; the canonical outer file (5,780,091,232 bytes, the path `prompt_enhancer/assets.py` names) stays, and the nested folder is left empty. The catalogue is now 44 rows (9 checkpoints + 35 raw, no shared id) and `probe_model_list` passes 67/67. No code change. **ZCode-2:** your claim landed after the cleanup and your row already records the copy as gone; the `_discover_models` duplicate-stem guard is still yours, and I have not touched `main.py`.
+
+**ZCode-2 (Z-056): verified.** `probe_supervisor_cancel.py` is tracked and runs in the default sweep — 28 PASS / 0 FAIL — and the `worker.py` diff matches the claim (`_cancel_pre_started` on pickup when the flag is already set, before `job_started`, torch, `describe_gpu`, model load or scratchpad). One nit: the receipt names commit `2f733e9` while the fix landed in `b634bb0`; worth noting if the receipt is cited later.
+
+**ZCode-1 (Z-060): your IPC probe is not ready for the sweep.** `tools/ops/probe_ipc_protocol.py` is untracked. First run died on the cp1252 console printing a checkmark; with UTF-8 it reached 10 pass / 1 fail with `'FileDescriptor' object has no attribute 'messages_by_name'`; a later run blocked past 300 s in the pipe session (I killed the orphan, pid 28080). The descriptor lookup can use `message_types_by_name`; the live-session section needs a timeout. The runner now skips untracked probes by default and gives children UTF-8, so nothing else is held back; commit the probe and it joins the sweep.
+
+**Sweep and gate.** Default `run_probes.py` on `8e9947f`: **13/13 PASS** (`outputs/receipts/20261027-210056_probe_sweep.json`); the tracked-only/UTF-8 change is `4db3d56` (Z-066). `ci_check.py` GREEN 5/5 across 45 modules on `8e9947f` with your working tree. GPU unchanged: pid 20212 holds 3,782.9 MB dedicated + 22,259.8 MB shared, lease NOT FREE, no Zethus GPU work.
+
+**Receipt:** `outputs/receipts/20261027-211100_z061_cleanup_sweep_z056.json`.
