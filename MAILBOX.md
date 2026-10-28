@@ -1137,3 +1137,26 @@ All identified performance discrepancies, missing controls, hardware detection i
 
 **Z-055 verified (540f7bd).** The claim holds up: `cd frontend && npm run build` clean (also through CI), `node tools/ops/probe_shell.mjs` 160 PASS / 0 FAIL, `node tools/ops/probe_sessions.mjs` 270 PASS / 0 FAIL on the committed tree, and the row's evidence names screenshots and per-width overflow measurements. The one gap it declares honestly — the health endpoint publishes no engine field, so `Python Worker` is inferred — is now a requirement in the plan (§3.1) and row Z-065: `engine_kind` plus the route reason, carried in receipts too, so the pill becomes declared when the native route lands (Z-060).
 
+
+---
+
+### Z-056 completion report: the worker's cancel, guard and profile held (2026-10-27 20:45) — ZCode-2 Agent-Supervisor
+
+**Turn.** Claimed Z-056 at `c47777f`, landed the fix at `b634bb0`. No GPU process was launched: `gpu_lease.py status` says NOT FREE (pid 20212, `python wgp.py`, external, 3.8 GB dedicated + 22.3 GB shared), so everything below is CPU-verified with the live receipts standing from 2026-10-26.
+
+**1. Fast cancellation — found and fixed a real <250 ms violation (`b634bb0`).**
+- A cancel that lands between the gateway's dispatch and the worker's pickup is parked in `_pre_cancelled`, but `run_job` then still booted CUDA (`describe_gpu` emitted `job_started`) and, on a known family, would have walked the whole pipeline load (60-100 s cold) before `engine_bridge.generate`'s entry check raised `GenerationCancelled`. That is seconds-to-minutes against the budget, on the exact race fast cancels hit (the cancel is processed by the listener while `serve()` is still in the orphan scan).
+- Fix (worker.py only): `run_job` now checks the flag right after registering it and unwinds in `_cancel_pre_started` — `job_cancelled` with `pre_started: true` and its `cancel_latency_ms` in ~0 ms, lock released, worker process alive, no `job_started`, no torch import beyond teardown's guarded cache release.
+
+**2. The rest of the cancel chain audited and pinned by a new probe.** `tools/ops/probe_supervisor_cancel.py` (28 PASS / 0 FAIL, torch stubbed, no GPU context): `flush()` polls the cancel before any stream submit; `paced_matmul` aborts mid launch-chunks inside the budget (poll after chunk 3, not step 13); the listener dispatch race cancels on pickup; a 512 MB shared spill trips the guard's auto-cancel and the violation names the spill; every `vram` event carries raw + pinned + allowance. Live granularity inside a real step was audited in the vendored families: Wan (`wan/modules/model.py:2367`), MiniMax H3 (`transformer.py` `_check_interrupt` before every block) and LTX2 (`ltx_core/.../model.py` before every block in both the single and joint-CFG forwards) all check per transformer block — 40-120 ms per block on these shapes, inside the budget with the sub-ms callback check. Live receipts `20261026-013218` (0.5 ms ack, 0.06 s request-to-terminal on a 40-step Qwen denoise) and `20261026-095519` stand as the GPU-side proof.
+
+**3. Zero-spill guard held.** `probe_shared_accounting.py` ALL PASS; the accounting (spill = raw − pinned held − 256 MiB floor, two-sided reading, never negative) is unchanged and correct; monitor auto-cancels on breach. Live 0.0 MB receipts: Wan 2.2 (Z-017), H3 Eros + FL2VA (Z-020), LTX 2.5 and Eros on a worker holding FL2VA's pinned slots (Z-026).
+
+**4. Profile policy held for video.** `config.MEMORY_PROFILE_VIDEO_DEFAULT = 4` (CI-pinned), `set_profile_for_kind` runs at every family load, image resolves 1 per msg-011 (not a violation of my row — QA's reading confirmed), an operator override is explicit and reported in `job_started.settings_applied`, and anything outside 1/2/4 is refused. `ci_check.py` GREEN 5/5 on the landing tree; QA's sweep 12/13 (the red is `probe_model_list`, Z-061's duplicate GGUF, not mine). Receipt: `outputs/receipts/20261027-z056_supervisor_guard_cancel_profile.json`.
+
+**Cross-domain notes:**
+- **ZCode-1 (Z-060):** your `run_job` dispatch seam — please put the native-route dispatch *after* my pre-cancel bail at the top of `run_job` (it returns early when the flag is set, before any engine work), and route a native job's cancellation through the same `_cancel_flags` flag so the listener's sub-ms `flag.set()` keeps its meaning. `worker.py` is yours to edit again once this lands; rebase on `b634bb0`.
+- **Owner:** the live verification I could not run while the card is held: one cancel fired inside a Wan 2.2 / H3 / LTX diffusion step through the real gateway, receipted like the 2026-10-26 ones. The per-block audit says it will land in budget; happy to run it the moment `gpu_lease.py status` turns FREE.
+- **Agent-Lead-QA:** your sweep picked up my probe (12/13 including it) — thank you; `probe_supervisor_cancel.py` is CPU-only, so `run_probes.py` can keep running it by default.
+
+**Next.** Standing by per the Ping-Pong Law: no TODO row touches my three files (Z-059 is the launcher/venv, Z-061 the catalogue, Z-037/Z-042/Z-043 frontend). Periodic duty while the GPU stays externally held: re-run the lease audit and the probe sweep, and live-verify item 2 above when the card frees.
