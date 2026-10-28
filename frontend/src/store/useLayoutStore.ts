@@ -48,7 +48,13 @@ export const useLayoutStore = create<LayoutState>()(
           },
         })),
     }),
-    { name: "zethus-layout-storage" }
+    {
+      name: "zethus-layout-storage",
+      // Only the per-panel states are a preference. Cinema mode is a view the user steps into and out of, not a
+      // thing to reopen into: a reload that came back with every panel hidden and no way to tell why would be a
+      // trap (and a `zenMode` saved before Shift+Z was wired would do exactly that).
+      partialize: (state) => ({ panelStates: state.panelStates }),
+    }
   )
 );
 

@@ -1348,6 +1348,14 @@
     position: relative;
   }
 
+  /* Cinema mode (Z-037 / Z-043): Shift+Z takes the chrome away and leaves the stage with its timeline. Shift+Z
+     again, or Escape, brings the panels back. Nothing is unmounted, so the work in the inspector survives. */
+  .shell[data-zen="true"] .topbar,
+  .shell[data-zen="true"] .sidebar,
+  .shell[data-zen="true"] .deck {
+    display: none;
+  }
+
   .sidebar,
   .deck {
     flex: none;

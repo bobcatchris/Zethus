@@ -94,7 +94,9 @@ export function isRendering(items: StudioItem[]): boolean {
  * One shot as it is kept for the next page load, or null when it cannot come back. A finished shot needs a
  * file the gateway serves (an imported photo lives in a blob: address and dies with the page). A shot that
  * was still rendering returns as its previous picture when it has one (a Regenerate cut short), else as
- * failed with the reason. A repaint's mask and base picture are data addresses and are not kept.
+ * failed with the reason — and it keeps its `jobId`, so the next page load can ask the gateway whether that
+ * job is in fact still running (`lib/reattach.ts`). A repaint's mask and base picture are data addresses and
+ * are not kept.
  */
 export function itemForStorage(item: StudioItem): StudioItem | null {
   const kept: StudioItem = { ...item };
@@ -108,6 +110,7 @@ export function itemForStorage(item: StudioItem): StudioItem | null {
     delete kept.step;
     delete kept.totalSteps;
     delete kept.failure;
+    delete kept.jobId;
     return kept;
   }
   const finished = item.status === "completed" || ((item.status === "generating" || item.status === "idle") && isDurableUrl(item.url));
@@ -118,6 +121,7 @@ export function itemForStorage(item: StudioItem): StudioItem | null {
     delete kept.step;
     delete kept.totalSteps;
     delete kept.failure;
+    delete kept.jobId;
     return kept;
   }
   kept.status = "error";
@@ -125,6 +129,7 @@ export function itemForStorage(item: StudioItem): StudioItem | null {
   kept.thumbnailUrl = isDurableUrl(item.thumbnailUrl) ? item.thumbnailUrl : "";
   delete kept.step;
   delete kept.totalSteps;
+  // the job id stays: it is the only handle the next page load has on a render that may still be running
   if (item.status !== "error") kept.failure = item.status === "idle" ? NEVER_STARTED_NOTE : INTERRUPTED_NOTE;
   return kept;
 }

@@ -13,13 +13,18 @@ import {
 import {
   clearActiveJobLink,
   dispatchGenerate,
+  fetchJobRecord,
   getActiveJobLink,
+  readActiveJobId,
+  setActiveJobLink,
   USE_MOCK_TELEMETRY,
 } from "@/lib/gateway";
 import { closestAspectPreset } from "@/components/stage/ingest";
 import { isFurtherAlong } from "@/lib/develop";
+import { interruptedShots, planReattach } from "@/lib/reattach";
 import { canDock } from "@/lib/shellLayout";
 import { useShellMode, useShellWindow } from "@/lib/useShell";
+import { useLayoutStore } from "@/store/useLayoutStore";
 import { useModelStore } from "@/store/useModelStore";
 import { useEngineStore } from "@/store/useEngineStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
@@ -54,6 +59,7 @@ export default function App() {
   useShellWindow();
   const mode = useShellMode();
   const width = useShellStore((s) => s.width);
+  const zenMode = useLayoutStore((s) => s.zenMode);
   const galleryOpen = useShellStore((s) => s.galleryOpen);
   const setGalleryOpen = useShellStore((s) => s.setGalleryOpen);
   const closeDrawer = useShellStore((s) => s.closeDrawer);
@@ -89,6 +95,38 @@ export default function App() {
       stop?.();
       detachTelemetry();
       stopHealthPoll();
+    };
+  }, []);
+
+  // A page load that interrupted a render asks the gateway what became of it (Z-043). The stored copy of a
+  // shot that was still rendering reads as failed with the "page was closed" note; it keeps its job id, and the
+  // gateway still knows that job — `active_job_id` while it runs, `/api/v1/jobs/<id>` after it ends. A shot that
+  // is in fact still running goes back to rendering (and the live socket carries on with it); one that finished
+  // while the tab was away comes back completed with its file; one that was stopped or failed says so.
+  useEffect(() => {
+    if (USE_MOCK) return; // the simulator owns the lifecycle; there is no gateway to ask
+    let cancelled = false;
+    void (async () => {
+      const store = useStudioStore.getState();
+      // a render can outlive "+ New", so the shots of the saved sessions are candidates too
+      const candidates = [
+        ...interruptedShots(store.items),
+        ...store.sessions.flatMap((session) => interruptedShots(session.items)),
+      ];
+      if (candidates.length === 0) return;
+      const activeJobId = await readActiveJobId();
+      for (const item of candidates) {
+        if (cancelled) return;
+        const job = await fetchJobRecord(item.jobId ?? "");
+        const plan = planReattach(item, { activeJobId, job });
+        if (plan.action === "leave") continue;
+        useStudioStore.getState().updateItem(plan.itemId, plan.patch);
+        // the link tells the socket's telemetry and the terminal outcome which shot they belong to
+        if (plan.action === "resume") setActiveJobLink({ jobId: plan.jobId, itemId: plan.itemId });
+      }
+    })();
+    return () => {
+      cancelled = true;
     };
   }, []);
 
@@ -218,6 +256,7 @@ export default function App() {
       data-sidebar={mode.sidebar}
       data-inspector={mode.inspector}
       data-phone={mode.phone}
+      data-zen={zenMode ? "true" : "false"}
     >
       <Sidebar state={mode.sidebar} dockable={canDock("sidebar", width)} />
       <div className="shell-center">

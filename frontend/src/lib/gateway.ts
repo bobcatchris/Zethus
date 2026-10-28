@@ -13,6 +13,7 @@
 // tails from an earlier job can never bleed into a newer one.
 import { ASPECT_RATIO_PRESETS } from "@/types/canvas";
 import { ratioOfLabel, videoShape } from "@/lib/imageShape";
+import type { JobRecord } from "@/lib/reattach";
 import { useModelStore } from "@/store/useModelStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useStudioStore } from "@/store/useStudioStore";
@@ -115,9 +116,46 @@ export function getActiveJobLink(): ActiveJobLink | null {
   return activeJob;
 }
 
+/** Restore the linkage after a page load re-attached to a running job (Z-043). */
+export function setActiveJobLink(link: ActiveJobLink | null): void {
+  activeJob = link;
+}
+
 /** Drop the linkage once its terminal outcome has been reconciled. */
 export function clearActiveJobLink(): void {
   activeJob = null;
+}
+
+/**
+ * The job holding the gateway's single-job lock, from `GET /api/v1/system/health`; null when no job runs or the
+ * gateway did not answer. A page load asks this first when a shot came back interrupted (Z-043).
+ */
+export async function readActiveJobId(): Promise<string | null> {
+  try {
+    const res = await fetch("/api/v1/system/health");
+    if (!res.ok) return null;
+    const body = (await res.json()) as { active_job_id?: unknown };
+    return typeof body.active_job_id === "string" && body.active_job_id.length > 0 ? body.active_job_id : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One job's record (`GET /api/v1/jobs/<id>`): its lifecycle status, and for a finished job its artifact. The
+ * gateway keeps these after the lock is released, which is what lets a page load complete a shot that finished
+ * while the tab was closed. Null when the gateway does not know the job (404) or could not be reached.
+ */
+export async function fetchJobRecord(jobId: string): Promise<JobRecord | null> {
+  if (!jobId) return null;
+  try {
+    const res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}`);
+    if (!res.ok) return null;
+    const body = (await res.json()) as JobRecord;
+    return typeof body === "object" && body !== null ? body : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -222,6 +260,8 @@ async function postJob(
     const data = (await res.json().catch(() => ({}))) as { job_id?: unknown };
     if (itemId && typeof data.job_id === "string" && data.job_id.length > 0) {
       activeJob = { jobId: data.job_id, itemId };
+      // The shot remembers its job, so a reload can ask the gateway what became of it (Z-043).
+      useStudioStore.getState().updateItem(itemId, { jobId: data.job_id });
     }
     return true;
   } catch {

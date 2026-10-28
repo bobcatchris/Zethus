@@ -78,6 +78,12 @@ export interface StudioItem {
   inpaint?: { baseUrl: string; maskPng: string };
   /** In the gateway's own words, why it refused to start this item's job (unset when it did not refuse). */
   failure?: string;
+  /**
+   * Gateway job id this shot was dispatched under, kept while it renders and while it reads as interrupted, so
+   * a page load can ask the gateway what became of the job (Z-043, `lib/reattach.ts`). Dropped once the shot is
+   * finished or stopped.
+   */
+  jobId?: string;
   /** "cancelled": stopped on purpose (the Stop control), which is not a failure and keeps the prompt. */
   status: "idle" | "generating" | "completed" | "error" | "cancelled";
   step?: number;
