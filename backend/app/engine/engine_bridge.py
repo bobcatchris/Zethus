@@ -324,6 +324,101 @@ FAMILY_SPECS: dict[str, dict] = {
         "audio_sample_rate": 32000,
         "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "none"},
     },
+    "ltx25_uncensored": {
+        "label": "LTX-Video 2.5 Extreme Uncensored Turbo v1.1 22B (Q6_K)",
+        "matches": ("ltx25_uncensored_v1.1-q6_k", "ltx25_uncensored"),
+        "kind": "video",
+        "fps": 24.0,
+        "steps": 8,
+        "size_snap": 32,
+        "frame_formula": (8, 1),
+        "frame_min": 17,
+        "files": {
+            "transformer": "ltx25_uncensored_v1.1-Q6_K.gguf",
+            "video_vae": "ltx-2.5-22b_diffusion_video_vae_bf16.safetensors",
+            "audio_vae": "ltx-2.5-22b_audio_vae_bf16.safetensors",
+            "vocoder": "ltx-2.5-22b_vocoder_bf16.safetensors",
+            "text_embedding_projection": "ltx-2.5-22b_text_embedding_projection_bf16.safetensors",
+            "video_connector": "ltx-2.5-22b_video_embeddings_connector_int8_convrot.safetensors",
+            "audio_connector": "ltx-2.5-22b_audio_embeddings_connector_int8_convrot.safetensors",
+            "spatial_upscaler": "ltx-2.5-spatial-upscaler-x2-1.0_bf16.safetensors",
+            "temporal_upscaler": "ltx-2.5-temporal-upscaler-x2-1.0_bf16.safetensors",
+            "text_encoder": "gemma4-12b-ltx-v1/gemma4-12b-ltx-v1_int8_convrot.safetensors",
+        },
+        "gen_defaults": {"solver": "distilled_8_steps_ancestral", "guide_scale": 1.0,
+                         "guide_phases": 2, "alt_guide_scale": 1.0, "alt_scale": 0.0},
+        "audio_sample_rate": 48000,
+        "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "none"},
+    },
+    "ltx23_uncensored": {
+        "label": "LTX-Video 2.3 22B Uncensored v1.4 22B (Q6_K)",
+        "matches": ("ltxv23_uncensored_v1.4_q6_k", "ltxv23_uncensored"),
+        "kind": "video",
+        "fps": 24.0,
+        "steps": 8,
+        "size_snap": 32,
+        "frame_formula": (8, 1),
+        "frame_min": 17,
+        "files": {
+            "transformer": "ltxv23_uncensored_v1.4_Q6_K.gguf",
+            "spatial_upscaler": "ltx-2.3-spatial-upscaler-x2-1.1.safetensors",
+            "temporal_upscaler": "ltx-2.3-temporal-upscaler-x2-1.0.safetensors",
+            "video_vae": "ltx-2.3-22b_PrunaAI_vae.safetensors",
+            "audio_vae": "ltx-2.3-22b_audio_vae.safetensors",
+            "vocoder": "ltx-2.3-22b_vocoder.safetensors",
+            "text_embedding_projection": "ltx-2.3-22b_text_embedding_projection.safetensors",
+            "text_connector": "ltx-2.3-22b_embeddings_connector.safetensors",
+            "text_encoder": "gemma-3-12b-it-qat-q4_0-unquantized/gemma-3-12b-it-qat-q4_0-unquantized_quanto_bf16_int8.safetensors",
+        },
+        "gen_defaults": {"solver": "distilled_8_steps_ancestral", "guide_scale": 1.0,
+                         "guide_phases": 2, "alt_guide_scale": 1.0, "alt_scale": 0.0},
+        "audio_sample_rate": 48000,
+        "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "none"},
+    },
+    "h3_fasth3_omni": {
+        "label": "MiniMax H3 FastH3 Omni 8-Step 20B (int8 ConvRot)",
+        "matches": ("fasth3-omni-8-step-v1-pruned_rank8_int8_convrot", "fasth3_omni", "minimax_h3_fasth3_omni"),
+        "kind": "video",
+        "fps": 24.0,
+        "steps": 8,
+        "size_snap": 16,
+        "frame_formula": (17, 5),
+        "files": {
+            "transformer": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot.safetensors",
+            "veda_predictor": "minimax_h3/minimax_h3_t2va_veda_predictor_int8_convrot.safetensors",
+            "text_encoder": "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+            "video_vae": "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors",
+            "audio_vae": "MiniMax-H3-audio_vae_fp32.safetensors",
+            "latent_upscaler": "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors",
+        },
+        "gen_defaults": {"shift": 12.0, "solver": "euler", "guide_scale": 1.0, "guide_phases": 1},
+        "model_type": "minimax_h3_ref2va_pruned",
+        "audio_sample_rate": 32000,
+        "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "none"},
+    },
+    "qwen21_noctq": {
+        "label": "Qwen Image 2.1 Turbo Noct-Q 7B (int8 ConvRot, 8 steps)",
+        "matches": ("noctq_v4_int8_convrot", "qwen_image_21_7b_noctq"),
+        "kind": "image",
+        "fps": 0.0,
+        "steps": 8,
+        "size_snap": 32,
+        "frame_formula": None,
+        "files": {
+            "transformer": "NoctQ_V4_int8_convrot.safetensors",
+            "text_encoder": "Qwen3-VL-4B-Instruct/Qwen3-VL-4B-Instruct_text_bf16.safetensors",
+        },
+        "gen_defaults": {"solver": "qwen21_turbo", "guide_scale": 1.0},
+        "features": {"prompt_enhancer": "ready", "rgba": "ready", "inpaint": "ready"},
+    },
+    "ltx25_uncensored": {
+        "defaults": "ltx2_25_22B_uncensored_q6_k", "base": "ltx2_25_22B",
+        "model_type": "ltx2_25_22b_uncensored_q6_k", "pipeline": "distilled",
+    },
+    "ltx23_uncensored": {
+        "defaults": "ltx2_22b_uncensored_q6_k", "base": "ltx2_22B",
+        "model_type": "ltxv23_uncensored_v1_4_q6_k", "pipeline": "distilled",
+    },
     "ltx25_distilled": {
         "label": "LTX-Video 2.5 Distilled 22B (int8 ConvRot)",
         "matches": ("ltx-2.5-22b-distilled_diffusion_model_int8_convrot",),
@@ -928,6 +1023,10 @@ _LOADERS = {
     "wan22": _load_wan22,
     "h3_eros": lambda note: _load_h3("h3_eros", note),
     "h3_fl2va": lambda note: _load_h3("h3_fl2va", note),
+    "ltx25_uncensored": lambda note: _load_ltx("ltx25_uncensored", note),
+    "ltx23_uncensored": lambda note: _load_ltx("ltx23_uncensored", note),
+    "h3_fasth3_omni": lambda note: _load_h3("h3_fasth3_omni", note),
+    "qwen21_noctq": lambda note: _load_qwen21("qwen21_noctq", note),
     "ltx25_distilled": lambda note: _load_ltx("ltx25_distilled", note),
     "ltx23_distilled": lambda note: _load_ltx("ltx23_distilled", note),
     "sulphur": lambda note: _load_ltx("sulphur", note),
@@ -1104,6 +1203,8 @@ def image_planes_to_frames(result) -> list:
 _PREVIEW_TABLES = {
     "wan22": ("wan", "i2v_2_2"),
     "h3_eros": ("minimax_h3", None), "h3_fl2va": ("minimax_h3", None),
+    "ltx25_uncensored": ("ltx2", "ltx2_22B"), "ltx23_uncensored": ("ltx2", "ltx2_22B"),
+    "h3_fasth3_omni": ("minimax_h3", None),
     "ltx25_distilled": ("ltx2", "ltx2_22B"), "ltx23_distilled": ("ltx2", "ltx2_22B"), "sulphur": ("ltx2", "ltx2_22B"),
     "krea_noct": ("qwen", None), "krea2_turbo": ("qwen", None), "krea2_raw": ("qwen", None),
 }
@@ -1463,7 +1564,7 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample, stage: dic
             return {"frames": frames, "fps": spec["fps"], "audio": None,
                     "audio_sample_rate": None, "family": family, "seed": seed,
                     "width": width, "height": height}
-        if family in ("h3_eros", "h3_fl2va"):
+        if family in ("h3_eros", "h3_fl2va", "h3_fasth3_omni") or family.startswith("h3_"):
             start = _image_tensor(image, width, height, frame=False) if image is not None else None
             end, control = _conditioning_tensors(end_image, guide_frames, width, height)
             result = pipeline.generate(
@@ -1480,7 +1581,7 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample, stage: dic
             return {"frames": _to_frame_list(x), "fps": spec["fps"], "audio": audio,
                     "audio_sample_rate": spec.get("audio_sample_rate"), "family": family,
                     "seed": seed, "width": width, "height": height}
-        if family in ("ltx25_distilled", "ltx23_distilled", "sulphur"):
+        if family.startswith("ltx") or family == "sulphur":
             start = _image_tensor(image, width, height, frame=False) if image is not None else None
             end, control = _conditioning_tensors(end_image, guide_frames, width, height)
             result = pipeline.generate(
@@ -1513,7 +1614,7 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample, stage: dic
             return {"frames": _to_frame_list(x), "fps": 0.0, "audio": None,
                     "audio_sample_rate": None, "family": family, "seed": seed,
                     "width": width, "height": height}
-        if family in ("qwen21_turbo", "qwen21_base"):
+        if family.startswith("qwen21"):
             guide = guide_scale_val
             masked = {}
             if repaint is not None:

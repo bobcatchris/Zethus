@@ -1,0 +1,29 @@
+{
+    "model": {
+        "name": "LTX-2 2.5 Extreme Uncensored Turbo v1.1 Q6_K 22B",
+        "architecture": "ltx2_25_22B",
+        "description": "LTX Video-2.5 Extreme Uncensored Turbo v1.1 (Eros10 NSFW & 4-step LoRA baked-in) by ChrisColeTech, GGUF Q6_K quantized (22B).",
+        "recommended_settings": {
+            "summary": "Flash attention — Profile 4 — distilled pipeline, 4-8 steps — 1280x704 — 241 frames",
+            "details": [
+                "**Attention:** `flash`. Native hip_flash kernel on ROCm.",
+                "**Offload profile:** 4 - keeps the 22B GGUF checkpoint within 24 GB.",
+                "**Steps:** 4 to 8 (distilled turbo pipeline with baked-in LoRA).",
+                "**Resolution:** 1280x704 at 241 frames (24 fps, ~10 s); 832x480 for fast tests.",
+                "**Quantization:** GGUF Q6_K weights are dequantized to dense weights once and cached."
+            ]
+        },
+        "URLs": [
+            "https://huggingface.co/ChrisColeTech/LTX-2.5-uncensored-v1.1-FP8/resolve/main/split/diffusion_models/ltx25_uncensored_v1.1-Q6_K.gguf"
+        ],
+        "preload_URLs": "ltx2_25_22B_distilled",
+        "ltx2_pipeline": "distilled"
+    },
+    "prompt": "A cinematic high-resolution close-up of a person standing on a foggy coastline during twilight, looking into the distance with subtle wind blowing through their hair, atmospheric lighting, photorealistic details.",
+    "num_inference_steps": 8,
+    "video_length": 17,
+    "resolution": "832x480",
+    "override_attention": "flash",
+    "override_profile": 4,
+    "overrides": "text_encoder_quantization='int8'"
+}

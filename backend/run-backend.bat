@@ -5,7 +5,9 @@ REM where torch 2.12 + HIP 7.2.0 and every dependency of requirements.txt are in
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
-set "ENV_PATH=G:\1ai\Wan2GP\wan2gp-env"
+set "ENV_PATH=%~dp0..\.venv"
+if not exist "%ENV_PATH%\Scripts\python.exe" set "ENV_PATH=%~dp0.venv"
+if not exist "%ENV_PATH%\Scripts\python.exe" if exist "G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe" set "ENV_PATH=G:\1ai\Wan2GP\wan2gp-env"
 set "ZETHUS_PYTHON=%ENV_PATH%\Scripts\python.exe"
 if exist "%ENV_PATH%\Scripts\activate.bat" (
     call "%ENV_PATH%\Scripts\activate.bat"
