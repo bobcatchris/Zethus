@@ -7,8 +7,15 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <set>
+#include <string>
 #include <thread>
+
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 
 #include "gemm_conformance_cases.hpp"
 
@@ -21,6 +28,20 @@ host::Plugin mock_plugin() {
   static const Result<host::Plugin> loaded = host::Plugin::load(host::plugin_path(ZETHUS_BIN_DIR, "mock"));
   ZT_REQUIRE_OK(loaded);
   return loaded.value();
+}
+
+// Whether a module with this file name is mapped into the process.
+bool module_mapped(const std::string& file_name) {
+#if defined(_WIN32)
+  return GetModuleHandleA(file_name.c_str()) != nullptr;
+#else
+  std::ifstream maps("/proc/self/maps");
+  std::string line;
+  while (std::getline(maps, line)) {
+    if (line.find(file_name) != std::string::npos) return true;
+  }
+  return false;
+#endif
 }
 
 }  // namespace
@@ -251,6 +272,31 @@ ZT_TEST(host_wrapper, refuses_what_is_not_a_plugin) {
   const auto loaded = host::Plugin::load(std::filesystem::path(root) / "System32" / "kernel32.dll");
   ZT_CHECK_ERR_MSG(loaded, Errc::NotFound, "not a backend plugin");
 #endif
+}
+
+ZT_TEST(host_wrapper, a_plugin_library_stays_loaded_and_a_second_load_reuses_it) {
+  // A copy under a name no other test in this binary has used, so this is its first load.
+  const std::filesystem::path copy_dir = zt::scratch_dir() / "pinned_plugin";
+  std::filesystem::create_directories(copy_dir);
+  const std::string module_name = host::plugin_file_name("pinprobe");
+  const std::filesystem::path copy = copy_dir / module_name;
+  std::filesystem::copy_file(host::plugin_path(ZETHUS_BIN_DIR, "mock"), copy,
+                             std::filesystem::copy_options::overwrite_existing);
+  ZT_CHECK(!module_mapped(module_name));
+
+  const zethus_backend_api* first_table = nullptr;
+  {
+    auto first = host::Plugin::load(copy);
+    ZT_REQUIRE_OK(first);
+    ZT_CHECK(module_mapped(module_name));
+    first_table = &first.value().api();
+  }  // the Plugin is gone; the library is not: its code has run and it keeps state of its own
+  ZT_CHECK(module_mapped(module_name));
+
+  auto second = host::Plugin::load(copy);
+  ZT_REQUIRE_OK(second);
+  ZT_CHECK(&second.value().api() == first_table);  // one table in the library's static storage, reused
+  ZT_CHECK_OK(second.value().describe());
 }
 
 ZT_TEST(host_wrapper, moved_from_and_destroyed_objects_report_errors) {

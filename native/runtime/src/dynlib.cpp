@@ -65,8 +65,9 @@ Result<void*> DynLib::symbol(const char* name) const {
 }
 
 void DynLib::close() noexcept {
-  if (handle_ != nullptr) ::FreeLibrary(static_cast<HMODULE>(handle_));
+  if (handle_ != nullptr && !pinned_) ::FreeLibrary(static_cast<HMODULE>(handle_));
   handle_ = nullptr;
+  pinned_ = false;
 }
 
 #else  // POSIX
@@ -105,8 +106,9 @@ Result<void*> DynLib::symbol(const char* name) const {
 }
 
 void DynLib::close() noexcept {
-  if (handle_ != nullptr) ::dlclose(handle_);
+  if (handle_ != nullptr && !pinned_) ::dlclose(handle_);
   handle_ = nullptr;
+  pinned_ = false;
 }
 
 #endif

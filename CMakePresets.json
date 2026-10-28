@@ -65,7 +65,7 @@
     },
     {
       "name": "linux-gcc-release",
-      "displayName": "Linux GCC Release (not built on the Windows development host)",
+      "displayName": "Linux GCC Release (host libraries, mock backend, tests; built and tested under WSL2 with GCC 15)",
       "inherits": "base",
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
       "cacheVariables": {
@@ -74,8 +74,32 @@
       }
     },
     {
+      "name": "linux-gcc-asan",
+      "displayName": "Linux GCC RelWithDebInfo with AddressSanitizer and UBSan",
+      "inherits": "base",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_COMPILER": "g++",
+        "ZETHUS_SANITIZERS": "address;undefined"
+      }
+    },
+    {
+      "name": "linux-gcc-cuda-syntax",
+      "displayName": "Linux GCC: compile the CUDA plugin against the in-tree stub headers (no CUDA toolkit, cannot run)",
+      "inherits": "base",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_COMPILER": "g++",
+        "ZETHUS_ENABLE_CUDA": "ON",
+        "ZETHUS_CUDA_USE_STUB_HEADERS": "ON",
+        "ZETHUS_GPU_ARCH": "sm_120"
+      }
+    },
+    {
       "name": "linux-clang-asan",
-      "displayName": "Linux Clang with AddressSanitizer and UBSan (not built on the Windows development host)",
+      "displayName": "Linux Clang with AddressSanitizer and UBSan (not built here: no clang on the development host)",
       "inherits": "base",
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
       "cacheVariables": {
@@ -92,6 +116,8 @@
     { "name": "windows-msvc-hip-release", "configurePreset": "windows-msvc-hip-release" },
     { "name": "windows-msvc-cuda-syntax", "configurePreset": "windows-msvc-cuda-syntax" },
     { "name": "linux-gcc-release", "configurePreset": "linux-gcc-release" },
+    { "name": "linux-gcc-asan", "configurePreset": "linux-gcc-asan" },
+    { "name": "linux-gcc-cuda-syntax", "configurePreset": "linux-gcc-cuda-syntax" },
     { "name": "linux-clang-asan", "configurePreset": "linux-clang-asan" }
   ],
   "testPresets": [
@@ -131,6 +157,19 @@
       "name": "linux-gcc-release",
       "configurePreset": "linux-gcc-release",
       "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error", "stopOnFailure": false }
+    },
+    {
+      "name": "linux-gcc-asan",
+      "configurePreset": "linux-gcc-asan",
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error", "stopOnFailure": false }
+    },
+    {
+      "name": "linux-gcc-cuda-syntax",
+      "configurePreset": "linux-gcc-cuda-syntax",
+      "output": { "outputOnFailure": true },
+      "filter": { "exclude": { "label": "gpu" } },
       "execution": { "noTestsAction": "error", "stopOnFailure": false }
     },
     {

@@ -91,8 +91,9 @@ Result<const zethus_backend_api*> make_backend_api(Backend& backend);
 // Validates the revision the host asked for and fills *out.
 Status check_requested_revision(std::uint32_t abi_major, std::uint32_t abi_minor, const zethus_backend_api** out);
 
-// The whole body of zethus_backend_get_api. The backend object is created on first use and lives until
-// the library is unloaded; its constructor must not touch the vendor runtime.
+// The whole body of zethus_backend_get_api. The backend object is created on first use and lives for as
+// long as the library stays loaded (the host never unloads a plugin); its constructor must not touch the
+// vendor runtime.
 template <class B>
 zethus_status serve_get_api(std::uint32_t abi_major, std::uint32_t abi_minor, const zethus_backend_api** out,
                             zethus_error* err) noexcept {

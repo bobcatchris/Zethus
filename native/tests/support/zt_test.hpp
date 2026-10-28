@@ -132,6 +132,53 @@ std::string error_text(const R& r) {
   return std::string(zethus::errc_name(r.error().code)) + ": " + r.error().message;
 }
 
+// ---------------------------------------------------------------------------------------- assertions
+// The comparison macros hand their arguments to these functions instead of binding references to them in a
+// block. An argument such as `f().value()` is a reference into a temporary; as a function argument that
+// temporary lives to the end of the full expression, which is the whole check, and never beyond it.
+
+template <class A, class B>
+void check_eq(const char* file, int line, const char* a_text, const char* b_text, const A& a, const B& b) {
+  if (!equal(a, b)) {
+    record_failure(file, line,
+                   std::string("CHECK_EQ failed: ") + a_text + " == " + b_text + "  (" + repr(a) + " vs " + repr(b) + ")");
+  }
+}
+
+template <class A, class B>
+void require_eq(const char* file, int line, const char* a_text, const char* b_text, const A& a, const B& b) {
+  if (!equal(a, b)) {
+    fatal(file, line, std::string("REQUIRE_EQ failed: ") + a_text + " == " + b_text + "  (" + repr(a) + " vs " + repr(b) + ")");
+  }
+}
+
+template <class R>
+void check_ok(const char* file, int line, const char* text, const R& r) {
+  if (!r.ok()) record_failure(file, line, std::string("CHECK_OK failed: ") + text + "  -> " + error_text(r));
+}
+
+template <class R>
+void require_ok(const char* file, int line, const char* text, const R& r) {
+  if (!r.ok()) fatal(file, line, std::string("REQUIRE_OK failed: ") + text + "  -> " + error_text(r));
+}
+
+template <class R>
+void check_err(const char* file, int line, const char* text, const char* code_text, const R& r, zethus::Errc expected) {
+  if (r.ok() || r.error().code != expected) {
+    record_failure(file, line, std::string("CHECK_ERR failed: ") + text + " expected " + code_text + "  -> " + error_text(r));
+  }
+}
+
+template <class R>
+void check_err_msg(const char* file, int line, const char* text, const char* code_text, const R& r, zethus::Errc expected,
+                   std::string_view contains) {
+  if (r.ok() || r.error().code != expected || r.error().message.find(contains) == std::string::npos) {
+    record_failure(file, line,
+                   std::string("CHECK_ERR_MSG failed: ") + text + " expected " + code_text + " containing \"" +
+                       std::string(contains) + "\"  -> " + error_text(r));
+  }
+}
+
 }  // namespace zt
 
 #ifdef ZETHUS_TEST_GPU
@@ -157,27 +204,9 @@ namespace {
     if (!(cond)) ::zt::fatal(__FILE__, __LINE__, "REQUIRE failed: " #cond);    \
   } while (0)
 
-#define ZT_CHECK_EQ(a, b)                                                                              \
-  do {                                                                                                 \
-    const auto& zt_lhs = (a);                                                                          \
-    const auto& zt_rhs = (b);                                                                          \
-    if (!::zt::equal(zt_lhs, zt_rhs)) {                                                                \
-      ::zt::record_failure(__FILE__, __LINE__,                                                         \
-                           std::string("CHECK_EQ failed: " #a " == " #b "  (") + ::zt::repr(zt_lhs) + \
-                               " vs " + ::zt::repr(zt_rhs) + ")");                                     \
-    }                                                                                                  \
-  } while (0)
+#define ZT_CHECK_EQ(a, b) ::zt::check_eq(__FILE__, __LINE__, #a, #b, (a), (b))
 
-#define ZT_REQUIRE_EQ(a, b)                                                                            \
-  do {                                                                                                 \
-    const auto& zt_lhs = (a);                                                                          \
-    const auto& zt_rhs = (b);                                                                          \
-    if (!::zt::equal(zt_lhs, zt_rhs)) {                                                                \
-      ::zt::fatal(__FILE__, __LINE__,                                                                  \
-                  std::string("REQUIRE_EQ failed: " #a " == " #b "  (") + ::zt::repr(zt_lhs) +         \
-                      " vs " + ::zt::repr(zt_rhs) + ")");                                              \
-    }                                                                                                  \
-  } while (0)
+#define ZT_REQUIRE_EQ(a, b) ::zt::require_eq(__FILE__, __LINE__, #a, #b, (a), (b))
 
 #define ZT_CHECK_NEAR(a, b, tol)                                                                       \
   do {                                                                                                 \
@@ -190,41 +219,12 @@ namespace {
     }                                                                                                  \
   } while (0)
 
-#define ZT_CHECK_OK(expr)                                                                       \
-  do {                                                                                          \
-    const auto& zt_res = (expr);                                                                \
-    if (!zt_res.ok()) {                                                                         \
-      ::zt::record_failure(__FILE__, __LINE__,                                                  \
-                           std::string("CHECK_OK failed: " #expr "  -> ") + ::zt::error_text(zt_res)); \
-    }                                                                                           \
-  } while (0)
+#define ZT_CHECK_OK(expr) ::zt::check_ok(__FILE__, __LINE__, #expr, (expr))
 
-#define ZT_REQUIRE_OK(expr)                                                                     \
-  do {                                                                                          \
-    const auto& zt_res = (expr);                                                                \
-    if (!zt_res.ok()) {                                                                         \
-      ::zt::fatal(__FILE__, __LINE__,                                                           \
-                  std::string("REQUIRE_OK failed: " #expr "  -> ") + ::zt::error_text(zt_res)); \
-    }                                                                                           \
-  } while (0)
+#define ZT_REQUIRE_OK(expr) ::zt::require_ok(__FILE__, __LINE__, #expr, (expr))
 
-#define ZT_CHECK_ERR(expr, expected_code)                                                            \
-  do {                                                                                               \
-    const auto& zt_res = (expr);                                                                     \
-    if (zt_res.ok() || zt_res.error().code != (expected_code)) {                                     \
-      ::zt::record_failure(__FILE__, __LINE__,                                                       \
-                           std::string("CHECK_ERR failed: " #expr " expected " #expected_code        \
-                                       "  -> ") + ::zt::error_text(zt_res));                         \
-    }                                                                                                \
-  } while (0)
+#define ZT_CHECK_ERR(expr, expected_code) \
+    ::zt::check_err(__FILE__, __LINE__, #expr, #expected_code, (expr), (expected_code))
 
-#define ZT_CHECK_ERR_MSG(expr, expected_code, text)                                                  \
-  do {                                                                                               \
-    const auto& zt_res = (expr);                                                                     \
-    if (zt_res.ok() || zt_res.error().code != (expected_code) ||                                     \
-        zt_res.error().message.find(text) == std::string::npos) {                                    \
-      ::zt::record_failure(__FILE__, __LINE__,                                                       \
-                           std::string("CHECK_ERR_MSG failed: " #expr " expected " #expected_code    \
-                                       " containing \"" text "\"  -> ") + ::zt::error_text(zt_res)); \
-    }                                                                                                \
-  } while (0)
+#define ZT_CHECK_ERR_MSG(expr, expected_code, text) \
+    ::zt::check_err_msg(__FILE__, __LINE__, #expr, #expected_code, (expr), (expected_code), (text))

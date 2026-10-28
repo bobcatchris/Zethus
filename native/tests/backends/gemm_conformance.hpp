@@ -31,6 +31,10 @@
 
 namespace zethus::conformance {
 
+// `value >= minimum` through a function, for the cases where the minimum is a constant 0 and the inline
+// comparison would be (correctly) reported as always true.
+inline bool at_least(std::uint32_t value, std::uint32_t minimum) noexcept { return value >= minimum; }
+
 // ------------------------------------------------------------------------------------------ fixture
 
 struct Profile {

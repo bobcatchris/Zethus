@@ -45,7 +45,9 @@ struct State {
 };
 
 // Leaked on purpose: a static destructor that ran vendor teardown at library unload (the vendor runtime
-// may already be gone) is a crash at process exit, and the host destroys its contexts explicitly.
+// may already be gone) is a crash at process exit, and the host destroys its contexts explicitly. The host
+// never unloads a plugin library (Plugin::load pins it), so this state is never orphaned: it stays
+// reachable from the mapped library and a second load of the same file reuses it.
 State& state() {
   static State* instance = new State;
   return *instance;
@@ -186,7 +188,7 @@ zethus_status c_describe(zethus_backend_description* out, zethus_error* err) noe
     const BackendInfo info = backend().describe();
     zethus_backend_description d{};
     d.struct_size = out->struct_size;  // the caller's size stays the caller's
-    d.flags = info.device ? ZETHUS_BACKEND_FLAG_DEVICE : 0u;
+    d.flags = info.device ? static_cast<std::uint32_t>(ZETHUS_BACKEND_FLAG_DEVICE) : 0u;
     copy_text(d.name, info.name);
     copy_text(d.vendor, info.vendor);
     copy_text(d.version, info.version);
@@ -215,7 +217,7 @@ zethus_status c_gemm_implementation_info(std::uint32_t index, zethus_gemm_impl_i
     const GemmImplInfo& info = runners[index]->info();
     zethus_gemm_impl_info d{};
     d.struct_size = out->struct_size;
-    d.flags = info.strided_batch ? ZETHUS_GEMM_IMPL_FLAG_STRIDED_BATCH : 0u;
+    d.flags = info.strided_batch ? static_cast<std::uint32_t>(ZETHUS_GEMM_IMPL_FLAG_STRIDED_BATCH) : 0u;
     copy_text(d.name, info.name);
     copy_text(d.library, info.library);
     d.combo_count = static_cast<std::uint32_t>(info.combos.size());

@@ -55,6 +55,13 @@ Errc errc_from_status(zethus_status status) noexcept {
   }
 }
 
+// Whether a plugin implements an older minor revision than the host needs. A function rather than an inline
+// `<`: while the host's minor revision is 0 the inline comparison is always false (the compiler says so),
+// yet this is the rule to keep once there is a revision 1.
+bool minor_revision_too_old(std::uint32_t plugin_minor, std::uint32_t needed_minor) noexcept {
+  return plugin_minor < needed_minor;
+}
+
 // The text of a fixed-size char field a plugin filled in. A plugin that forgot the terminator must not
 // make the host read past the field.
 template <std::size_t N>
@@ -155,6 +162,11 @@ Result<Plugin> Plugin::load(const std::filesystem::path& absolute_path) {
                                            path_to_utf8(absolute_path).c_str(), ZETHUS_BACKEND_ENTRY_POINT));
   }
 
+  // From here the plugin's own code runs. It keeps tables for the life of the library and may hand a vendor
+  // runtime callbacks that point into itself, so the library is never unloaded again, even when this load
+  // is refused below. Loading the same file again finds it mapped and reuses its state.
+  library.value().pin();
+
   zethus_error record;
   zethus_error_init(&record);
   const zethus_backend_api* api = nullptr;
@@ -168,7 +180,7 @@ Result<Plugin> Plugin::load(const std::filesystem::path& absolute_path) {
                                           static_cast<unsigned>(api->struct_size), ZETHUS_ABI_VERSION_MAJOR,
                                           ZETHUS_ABI_VERSION_MINOR, sizeof(zethus_backend_api)));
   }
-  if (api->abi_major != ZETHUS_ABI_VERSION_MAJOR || api->abi_minor < ZETHUS_ABI_VERSION_MINOR) {
+  if (api->abi_major != ZETHUS_ABI_VERSION_MAJOR || minor_revision_too_old(api->abi_minor, ZETHUS_ABI_VERSION_MINOR)) {
     return make_error(Errc::Version, strf("the plugin implements ABI %u.%u; this host speaks %u.%u",
                                           static_cast<unsigned>(api->abi_major), static_cast<unsigned>(api->abi_minor),
                                           ZETHUS_ABI_VERSION_MAJOR, ZETHUS_ABI_VERSION_MINOR));

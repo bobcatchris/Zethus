@@ -11,11 +11,15 @@ namespace zethus {
 class DynLib {
  public:
   DynLib() = default;
-  DynLib(DynLib&& other) noexcept : handle_(std::exchange(other.handle_, nullptr)), path_(std::move(other.path_)) {}
+  DynLib(DynLib&& other) noexcept
+      : handle_(std::exchange(other.handle_, nullptr)),
+        pinned_(std::exchange(other.pinned_, false)),
+        path_(std::move(other.path_)) {}
   DynLib& operator=(DynLib&& other) noexcept {
     if (this != &other) {
       close();
       handle_ = std::exchange(other.handle_, nullptr);
+      pinned_ = std::exchange(other.pinned_, false);
       path_ = std::move(other.path_);
     }
     return *this;
@@ -43,6 +47,12 @@ class DynLib {
     return reinterpret_cast<Fn>(raw.value());
   }
 
+  // After this call the destructor leaves the library mapped: it stays loaded until the process ends. For a
+  // library whose code has run and may have left state behind (a backend plugin keeps tables, and a vendor
+  // runtime may hold callbacks that point into it), unloading is never safe.
+  void pin() noexcept { pinned_ = true; }
+  bool pinned() const noexcept { return pinned_; }
+
   bool valid() const noexcept { return handle_ != nullptr; }
   const std::filesystem::path& path() const noexcept { return path_; }
 
@@ -50,6 +60,7 @@ class DynLib {
   void close() noexcept;
 
   void* handle_{nullptr};
+  bool pinned_{false};
   std::filesystem::path path_;
 };
 

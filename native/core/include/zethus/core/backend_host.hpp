@@ -11,7 +11,9 @@
 //   auto buf    = ctx->allocate(bytes);
 //
 // Context and Buffer own what they hold: dropping them destroys the context and frees the buffer. A
-// plugin library stays loaded for as long as any Plugin, Context or Buffer refers to it.
+// plugin library, once its entry point has been found, stays loaded for the life of the process: it keeps
+// tables of its own and a vendor runtime may hold callbacks that point into it, so unloading is never safe.
+// Loading the same file again finds it mapped and reuses its state.
 #pragma once
 
 #include <cstddef>

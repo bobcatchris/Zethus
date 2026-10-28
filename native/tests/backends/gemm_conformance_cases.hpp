@@ -213,7 +213,8 @@ inline void entry_point_rules(Fixture& f) {
   ZT_REQUIRE(table != nullptr);
   ZT_CHECK(table == &f.plugin.api());  // one table in static storage, however often it is asked for
   ZT_CHECK_EQ(table->abi_major, ZETHUS_ABI_VERSION_MAJOR);
-  ZT_CHECK(table->abi_minor >= ZETHUS_ABI_VERSION_MINOR);
+  // A function, not an inline `>=`: while the minor revision is 0 the inline comparison is always true.
+  ZT_CHECK(at_least(table->abi_minor, ZETHUS_ABI_VERSION_MINOR));
   ZT_CHECK(table->struct_size >= sizeof(zethus_backend_api));
 
   // A revision the plugin does not implement is refused with VERSION and the output is cleared.
