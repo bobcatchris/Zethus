@@ -644,8 +644,11 @@ Result<std::vector<models::Manifest>> load_manifests(const fs::path& directory) 
     Result<models::Manifest> loaded = models::load_manifest(file);
     if (!loaded) return make_error(loaded.error().code, "manifest '" + path_to_utf8(file) + "': " + loaded.error().message);
     for (const models::Manifest& earlier : manifests) {
-      if (earlier.family == loaded->family) {
-        return make_error(Errc::InvalidArgument, "two manifests in '" + path_to_utf8(directory) + "' name the family '" + loaded->family + "'");
+      // The canonical key decides: a manifest with the older spelling of a family and one with the settled spelling
+      // name the same family.
+      if (models::canonical_family(earlier.family) == models::canonical_family(loaded->family)) {
+        return make_error(Errc::InvalidArgument, "two manifests in '" + path_to_utf8(directory) + "' name the family '" +
+                                                     std::string(models::canonical_family(loaded->family)) + "'");
       }
     }
     manifests.push_back(std::move(loaded).value());
@@ -697,7 +700,7 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
     return fail(err, make_error(Errc::NotFound, "'" + manifests_given + "' is not a directory"));
   }
   std::vector<std::string> families;
-  for (const models::Manifest& m : manifests) families.push_back(m.family);
+  for (const models::Manifest& m : manifests) families.push_back(std::string(models::canonical_family(m.family)));
 
   const bool quiet = p.flag("quiet");
   ipc::ServerOptions options;

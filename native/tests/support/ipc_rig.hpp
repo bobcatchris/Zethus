@@ -26,7 +26,7 @@ namespace zt::rig {
 // through manifest_to_json and parse_manifest, which is how a test hands it to `zethus-core serve`.
 inline zethus::models::Manifest test_manifest() {
   zethus::models::Manifest m;
-  m.family = "ltx2_5_distilled";
+  m.family = "ltx25_distilled";
   zethus::models::ManifestComponent transformer;
   transformer.id = "transformer";
   transformer.path = "ltx_video/ltx_2_5/ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors";

@@ -338,7 +338,7 @@ def cmd_manifest(args) -> int:
     root = Path(args.ckpt_root)
     doc = {
         "schema": SCHEMA,
-        "family": "ltx2_5_distilled",
+        "family": "ltx25_distilled",
         "components": [measure(c, root, args.file_digest) for c in FILES],
     }
     text = json.dumps(doc, indent=2) + "\n"

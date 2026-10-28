@@ -46,14 +46,18 @@ std::string_view file_stem(std::string_view path) {
 }
 
 // A model id names a family, or one of the family's components by its manifest path, its file name, or its file
-// name without the suffix (what a model picker shows).
+// name without the suffix (what a model picker shows). Families are compared and reported by their canonical key
+// (models::canonical_family): an id or a manifest that still uses an older spelling of a key is the same family as
+// the one that uses the settled spelling, and the answer is always the settled one.
 std::optional<Resolved> resolve(const EngineConfig& config, std::string_view id) {
   if (id.empty()) return std::nullopt;
+  const std::string_view wanted = models::canonical_family(id);
   for (const models::Manifest& manifest : config.manifests) {
-    if (manifest.family == id) return Resolved{manifest.family, {}, false};
+    const std::string family(models::canonical_family(manifest.family));
+    if (family == wanted) return Resolved{family, {}, false};
     for (const models::ManifestComponent& component : manifest.components) {
       if (component.path == id || file_name(component.path) == id || file_stem(component.path) == id) {
-        return Resolved{manifest.family, component.id, false};
+        return Resolved{family, component.id, false};
       }
     }
   }
@@ -306,7 +310,9 @@ Capabilities JobEngine::capabilities() const {
   add("commands", "generate,cancel,settings,ping,shutdown");
   add("unsupported_commands", "upscale,enhance_prompt,benchmark");
   add("conformance_model_ids", "mock,conformance");
-  for (const models::Manifest& manifest : config_.manifests) add("model." + manifest.family, "build_verified");
+  for (const models::Manifest& manifest : config_.manifests) {
+    add("model." + std::string(models::canonical_family(manifest.family)), "build_verified");
+  }
   return caps;
 }
 
@@ -319,7 +325,9 @@ std::string JobEngine::validate(const GenerateSpec& spec) const {
   if (spec.model_id.empty()) return "model_id is required";
   if (!resolve(config_, spec.model_id)) {
     std::string carried;
-    for (const models::Manifest& manifest : config_.manifests) carried += (carried.empty() ? "" : ", ") + manifest.family;
+    for (const models::Manifest& manifest : config_.manifests) {
+      carried += (carried.empty() ? "" : ", ") + std::string(models::canonical_family(manifest.family));
+    }
     return "unknown model '" + spec.model_id + "': this core carries " + (carried.empty() ? "no model family" : carried) +
            " (the conformance workload also runs for the ids 'mock' and 'conformance')";
   }

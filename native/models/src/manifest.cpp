@@ -321,9 +321,21 @@ std::optional<fs::path> locate_checkpoint(const fs::path& root, std::string_view
   return hits.front();
 }
 
+std::string_view canonical_family(std::string_view key) noexcept {
+  struct Alias {
+    std::string_view legacy;
+    std::string_view canonical;
+  };
+  static constexpr Alias kAliases[] = {{"ltx2_5_distilled", "ltx25_distilled"}};
+  for (const Alias& alias : kAliases) {
+    if (alias.legacy == key) return alias.canonical;
+  }
+  return key;
+}
+
 Result<Manifest> seed_ltx25_distilled(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
   Manifest m;
-  m.family = "ltx2_5_distilled";
+  m.family = "ltx25_distilled";
   m.note =
       "Measured from the files present when the manifest was generated. It records structure (names, types, "
       "shapes, sizes), the key binding the loader applies, and the embedded config; it is not a licence or a "

@@ -115,22 +115,44 @@ ZT_TEST(ipc_engine, it_says_what_it_is_and_which_families_it_carries) {
   ZT_CHECK_EQ(std::string(*value("commands")), std::string("generate,cancel,settings,ping,shutdown"));
   ZT_CHECK_EQ(std::string(*value("unsupported_commands")), std::string("upscale,enhance_prompt,benchmark"));
   ZT_CHECK_EQ(std::string(*value("conformance_model_ids")), std::string("mock,conformance"));
-  ZT_REQUIRE(value("model.ltx2_5_distilled").has_value());
-  ZT_CHECK_EQ(std::string(*value("model.ltx2_5_distilled")), std::string("build_verified"));
+  ZT_REQUIRE(value("model.ltx25_distilled").has_value());
+  ZT_CHECK_EQ(std::string(*value("model.ltx25_distilled")), std::string("build_verified"));
+  // The settled key only: the older spelling of the same family is accepted in a request, never advertised.
+  ZT_CHECK(!value("model.ltx2_5_distilled").has_value());
   // Nothing is advertised above what was verified.
   for (const Capability& c : caps) ZT_CHECK(c.value != "e2e_verified" && c.value != "production_enabled");
 }
 
 ZT_TEST(ipc_engine, a_model_id_resolves_by_family_by_file_or_by_a_reserved_name) {
   Fixture f(zt::rig::engine_config());
-  ZT_CHECK_EQ(f.engine.resolve_family("ltx2_5_distilled"), std::string("ltx2_5_distilled"));
-  ZT_CHECK_EQ(f.engine.resolve_family("ltx-2.5-22b-distilled_diffusion_model_int8_convrot"), std::string("ltx2_5_distilled"));
-  ZT_CHECK_EQ(f.engine.resolve_family("ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors"), std::string("ltx2_5_distilled"));
-  ZT_CHECK_EQ(f.engine.resolve_family("ltx_video/ltx_2_5/ltx-2.5-22b_video_vae_bf16.safetensors"), std::string("ltx2_5_distilled"));
+  ZT_CHECK_EQ(f.engine.resolve_family("ltx25_distilled"), std::string("ltx25_distilled"));
+  ZT_CHECK_EQ(f.engine.resolve_family("ltx-2.5-22b-distilled_diffusion_model_int8_convrot"), std::string("ltx25_distilled"));
+  ZT_CHECK_EQ(f.engine.resolve_family("ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors"), std::string("ltx25_distilled"));
+  ZT_CHECK_EQ(f.engine.resolve_family("ltx_video/ltx_2_5/ltx-2.5-22b_video_vae_bf16.safetensors"), std::string("ltx25_distilled"));
+  // The spelling used before the key was settled still names the family, and the answer is the settled key.
+  ZT_CHECK_EQ(f.engine.resolve_family("ltx2_5_distilled"), std::string("ltx25_distilled"));
   ZT_CHECK_EQ(f.engine.resolve_family("mock"), std::string("conformance"));
   ZT_CHECK_EQ(f.engine.resolve_family("conformance"), std::string("conformance"));
   ZT_CHECK_EQ(f.engine.resolve_family("wan-2.2"), std::string());
   ZT_CHECK_EQ(f.engine.resolve_family(""), std::string());
+}
+
+ZT_TEST(ipc_engine, a_manifest_with_the_older_family_spelling_is_the_same_family) {
+  // A manifest written before the key was settled still loads; the core carries it under the settled key.
+  EngineConfig config = zt::rig::engine_config();
+  config.manifests.front().family = "ltx2_5_distilled";
+  Fixture f(std::move(config));
+  const Capabilities caps = f.engine.capabilities();
+  ZT_CHECK(find_capability(caps, "model.ltx25_distilled").has_value());
+  ZT_CHECK(!find_capability(caps, "model.ltx2_5_distilled").has_value());
+  ZT_CHECK_EQ(f.engine.resolve_family("ltx25_distilled"), std::string("ltx25_distilled"));
+  ZT_CHECK_EQ(f.engine.resolve_family("ltx2_5_distilled"), std::string("ltx25_distilled"));
+  ZT_CHECK_EQ(f.engine.resolve_family("ltx-2.5-22b-distilled_diffusion_model_int8_convrot"), std::string("ltx25_distilled"));
+  (void)run_to_release(f, "job-legacy", zt::rig::generate_spec("ltx2_5_distilled", 1, 5));
+  const json::Value done = outcome_of(f.sink, "job_completed", "job-legacy");
+  const json::Value* result = done.find("result");
+  ZT_REQUIRE(result != nullptr);
+  ZT_CHECK_EQ(zt::rig::string_at(*result, {"family"}), std::string("ltx25_distilled"));
 }
 
 ZT_TEST(ipc_engine, a_backend_that_is_not_there_is_named_in_the_failure) {
@@ -276,7 +298,7 @@ ZT_TEST(ipc_engine, a_named_component_is_carried_into_the_receipt_and_its_family
   const json::Value done = outcome_of(f.sink, "job_completed", "job-n");
   const json::Value* result = done.find("result");
   ZT_REQUIRE(result != nullptr);
-  ZT_CHECK_EQ(zt::rig::string_at(*result, {"family"}), std::string("ltx2_5_distilled"));
+  ZT_CHECK_EQ(zt::rig::string_at(*result, {"family"}), std::string("ltx25_distilled"));
   ZT_CHECK_EQ(zt::rig::string_at(*result, {"component"}), std::string("transformer"));
   // Resolving to a family reads nothing of its weights: the work is still the conformance GEMM.
   ZT_CHECK_EQ(zt::rig::string_at(*result, {"workload"}), std::string("protocol_conformance"));
@@ -351,7 +373,7 @@ ZT_TEST(ipc_engine, an_unknown_model_is_refused_by_name_and_released) {
   const std::optional<Event> rejected = f.sink.find("job_rejected", "job-x");
   ZT_REQUIRE(rejected.has_value());
   ZT_CHECK(contains(rejected->reason, "wan-2.2"));
-  ZT_CHECK(contains(rejected->reason, "ltx2_5_distilled"));
+  ZT_CHECK(contains(rejected->reason, "ltx25_distilled"));
   const JobOutcome* o = outcome_body(*rejected);
   ZT_REQUIRE(o != nullptr);
   ZT_CHECK(contains(o->error, "unknown model"));

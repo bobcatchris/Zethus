@@ -58,7 +58,7 @@ ZT_TEST(real, the_committed_manifest_matches_every_file) {
   need_all_files();
   const Result<Manifest> m = load_manifest(repo_file("native/manifests/ltx2_5_distilled.json"));
   ZT_REQUIRE_OK(m);
-  ZT_CHECK_EQ(m->family, "ltx2_5_distilled");
+  ZT_CHECK_EQ(m->family, "ltx25_distilled");
   ZT_REQUIRE(m->components.size() == ltx25::distilled_files().size());
   for (const ltx25::FileSpec& f : ltx25::distilled_files()) {
     const ManifestComponent* c = m->find(f.id);

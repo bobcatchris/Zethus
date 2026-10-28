@@ -21,6 +21,12 @@ namespace zethus::models {
 
 inline constexpr const char* kManifestSchema = "zethus.native.manifest/1";
 
+// The key a model family goes by on the wire: the capability "model.<key>" and the "family" of every job event. It is
+// the spelling the gateway, the bridge and the conformance frames use. A key that was written before that spelling was
+// settled maps to the settled one; every other key maps to itself. The core compares and reports families in this form
+// only, so a manifest that still carries the older spelling is the same family as one that carries the settled one.
+std::string_view canonical_family(std::string_view key) noexcept;
+
 struct ManifestComponent {
   std::string id;
   std::string path;  // relative to the checkpoint root, '/' separators

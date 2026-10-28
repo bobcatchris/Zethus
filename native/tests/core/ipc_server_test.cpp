@@ -221,7 +221,8 @@ ZT_TEST(ipc_server, hello_is_answered_with_hello_ok_and_the_core_says_what_it_is
   ZT_CHECK_EQ(value("backend"), std::string("mock"));
   ZT_CHECK_EQ(value("workload"), std::string("protocol_conformance"));
   ZT_CHECK_EQ(value("produces_media"), std::string("false"));
-  ZT_CHECK_EQ(value("model.ltx2_5_distilled"), std::string("build_verified"));
+  ZT_CHECK_EQ(value("model.ltx25_distilled"), std::string("build_verified"));
+  ZT_CHECK_EQ(value("model.ltx2_5_distilled"), std::string("<absent>"));
 }
 
 ZT_TEST(ipc_server, both_channels_are_greeted_the_same_way) {

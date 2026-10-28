@@ -634,7 +634,7 @@ ZT_TEST(ipc_pipe, serve_hosts_the_pipes_prints_one_ready_line_and_stops_on_shutd
   ZT_CHECK_EQ(pid->as_number().u64, static_cast<std::uint64_t>(current_process_id()));
   const json::Value* families = ready->find("families");
   ZT_REQUIRE(families != nullptr && families->is_array() && families->as_array().size() == 1);
-  ZT_CHECK_EQ(families->as_array().front().as_string(), std::string("ltx2_5_distilled"));
+  ZT_CHECK_EQ(families->as_array().front().as_string(), std::string("ltx25_distilled"));
   // The pipes are gone with the command.
   ZT_CHECK_ERR(connect_pipe(names->control, 100ms), Errc::NotFound);
 }
@@ -646,6 +646,27 @@ ZT_TEST(ipc_pipe, serve_refuses_a_name_that_is_already_served) {
   const int code = run_cli({"serve", "--pipe-base", base}, nullptr, &err);
   ZT_CHECK_EQ(code, cli::kExitFailure);
   ZT_CHECK(contains(err, "already"));
+}
+
+ZT_TEST(ipc_pipe, serve_refuses_two_manifests_that_name_one_family_in_two_spellings) {
+  const std::filesystem::path manifest_dir = zt::scratch_dir() / "manifests_twice";
+  std::error_code ec;
+  std::filesystem::remove_all(manifest_dir, ec);
+  std::filesystem::create_directories(manifest_dir, ec);
+  models::Manifest older = zt::rig::test_manifest();
+  older.family = "ltx2_5_distilled";  // the spelling used before the key was settled
+  const models::Manifest settled = zt::rig::test_manifest();
+  const std::string older_text = models::manifest_to_json(older);
+  const std::string settled_text = models::manifest_to_json(settled);
+  zt::write_file(manifest_dir / "a_older.json",
+                 std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(older_text.data()), older_text.size()));
+  zt::write_file(manifest_dir / "b_settled.json",
+                 std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(settled_text.data()), settled_text.size()));
+  std::string err;
+  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("twice"), "--manifests", path_to_utf8(manifest_dir)}, nullptr, &err),
+              cli::kExitFailure);
+  ZT_CHECK(contains(err, "two manifests"));
+  ZT_CHECK(contains(err, "ltx25_distilled"));
 }
 
 ZT_TEST(ipc_pipe, serve_names_a_backend_it_cannot_load_and_a_directory_that_is_not_one) {

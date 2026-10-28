@@ -537,6 +537,15 @@ ZT_TEST(manifest, json_round_trips_exactly) {
   ZT_CHECK(diff_components(m.components[0], back->components[0]).empty());
 }
 
+ZT_TEST(manifest, the_canonical_family_key_is_the_one_the_gateway_uses) {
+  // The spelling used before the key was settled maps to the settled one; every other key maps to itself.
+  ZT_CHECK_EQ(std::string(canonical_family("ltx2_5_distilled")), std::string("ltx25_distilled"));
+  ZT_CHECK_EQ(std::string(canonical_family("ltx25_distilled")), std::string("ltx25_distilled"));
+  ZT_CHECK_EQ(std::string(canonical_family("ltx23_distilled")), std::string("ltx23_distilled"));
+  ZT_CHECK_EQ(std::string(canonical_family("")), std::string());
+  ZT_CHECK_EQ(std::string(canonical_family("LTX2_5_DISTILLED")), std::string("LTX2_5_DISTILLED"));  // keys are exact, never folded
+}
+
 ZT_TEST(manifest, a_malformed_manifest_is_rejected_with_a_reason) {
   ZT_CHECK_ERR_MSG(parse_manifest("[]"), Errc::Corrupt, "not an object");
   ZT_CHECK_ERR_MSG(parse_manifest("{"), Errc::Corrupt, "");
