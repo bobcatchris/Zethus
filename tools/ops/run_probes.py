@@ -1,0 +1,188 @@
+"""Run the CPU probe suite and write one verdict receipt.
+
+The probes under tools/ops are the project's regression net. Running them one by one in a shell works but
+leaves no durable evidence, so this runner selects them, runs each in its own process, and writes
+``outputs/receipts/<stamp>_probe_sweep.json`` with the exit code and the tail of every run.
+
+    python tools/ops/run_probes.py                 # every CPU probe
+    python tools/ops/run_probes.py --only profile,model_list
+    python tools/ops/run_probes.py --include-torch # also probes that import torch (CPU-side)
+    python tools/ops/run_probes.py --node          # also the .mjs studio probes
+
+No GPU context is opened: a probe that imports torch is skipped by default, and ``probe_int8_kernels`` is
+always skipped because it launches HIP kernels. The runner never edits anything; a red probe is reported,
+not repaired.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+PROBE_DIR = ROOT / "tools" / "ops"
+RECEIPTS = ROOT / "outputs" / "receipts"
+
+# Probes that touch the card even without a top-level torch import (they load a model or launch kernels).
+ALWAYS_SKIP = {"probe_int8_kernels.py", "probe_prompt_plus.py"}
+TORCH_IMPORT = re.compile(r"^(?:import|from)\s+torch\b", re.M)
+
+
+def classify(path: Path) -> str:
+    if path.name in ALWAYS_SKIP:
+        return "gpu"
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return "cpu"
+    return "torch" if TORCH_IMPORT.search(text) else "cpu"
+
+
+def last_meaningful_line(output: str) -> str:
+    for line in reversed([line.strip() for line in output.splitlines() if line.strip()]):
+        if re.search(r"pass|fail|verdict|green|red|error|traceback", line, re.IGNORECASE):
+            return line[:160]
+    return ""
+
+
+def counts(output: str) -> str:
+    pairs = re.search(r"(\d+)\s*PASS\s*/\s*(\d+)\s*FAIL", output, re.IGNORECASE)
+    if pairs:
+        return f"{pairs.group(1)} pass / {pairs.group(2)} fail"
+    passes = len(re.findall(r"^\[PASS\]|^PASS\s", output, re.M))
+    fails = len(re.findall(r"^\[FAIL\]|^FAIL\s", output, re.M))
+    if passes or fails:
+        return f"{passes} pass / {fails} fail"
+    if re.search(r"\bALL PASS\b", output):
+        return "all pass"
+    return ""
+
+
+def run_one(path: Path, timeout_s: int) -> dict:
+    started = time.time()
+    try:
+        res = subprocess.run([sys.executable, str(path)], cwd=str(ROOT), capture_output=True,
+                             text=True, timeout=timeout_s)
+        output = (res.stdout or "") + (res.stderr or "")
+        code = res.returncode
+    except subprocess.TimeoutExpired:
+        output = f"TIMEOUT after {timeout_s}s"
+        code = -1
+    elapsed = round(time.time() - started, 1)
+    return {
+        "probe": path.name,
+        "exit": code,
+        "verdict": "PASS" if code == 0 else "FAIL",
+        "seconds": elapsed,
+        "counts": counts(output),
+        "last": last_meaningful_line(output),
+        "tail": output.strip().splitlines()[-6:],
+    }
+
+
+def git_commit() -> str:
+    try:
+        res = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=str(ROOT),
+                             capture_output=True, text=True, timeout=20)
+        return (res.stdout or "").strip()
+    except Exception:
+        return ""
+
+
+def write_receipt(payload: dict) -> Path:
+    RECEIPTS.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    path = RECEIPTS / f"{stamp}_probe_sweep.json"
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Run the CPU probe suite and receipt the result")
+    parser.add_argument("--only", default="", help="comma-separated substrings of probe names to run")
+    parser.add_argument("--include-torch", action="store_true", help="also run probes that import torch")
+    parser.add_argument("--node", action="store_true", help="also run the .mjs studio probes (needs node)")
+    parser.add_argument("--timeout", type=int, default=300, help="per-probe timeout in seconds")
+    parser.add_argument("--no-receipt", action="store_true")
+    args = parser.parse_args()
+
+    wanted = [part.strip().lower() for part in args.only.split(",") if part.strip()]
+    probes = []
+    skipped = []
+    for path in sorted(PROBE_DIR.glob("probe_*.py")):
+        kind = classify(path)
+        if wanted and not any(part in path.name.lower() for part in wanted):
+            continue
+        if kind == "gpu" or (kind == "torch" and not args.include_torch):
+            skipped.append({"probe": path.name, "reason": kind})
+            continue
+        probes.append(path)
+
+    node_probes = []
+    if args.node:
+        node_probes = sorted(PROBE_DIR.glob("probe_*.mjs"))
+
+    results = []
+    print(f"=== Zethus CPU probe sweep: {len(probes)} python + {len(node_probes)} node ===")
+    for path in probes:
+        result = run_one(path, args.timeout)
+        results.append(result)
+        print(f"[{result['verdict']:4}] {result['probe']:<34} {result['seconds']:>6.1f}s  "
+              f"{result['counts'] or result['last']}")
+
+    for path in node_probes:
+        started = time.time()
+        try:
+            res = subprocess.run(["node", str(path)], cwd=str(ROOT), capture_output=True,
+                                 text=True, timeout=args.timeout)
+            output = (res.stdout or "") + (res.stderr or "")
+            code = res.returncode
+        except FileNotFoundError:
+            output, code = "node not found on PATH", -1
+        except subprocess.TimeoutExpired:
+            output, code = f"TIMEOUT after {args.timeout}s", -1
+        results.append({
+            "probe": path.name,
+            "exit": code,
+            "verdict": "PASS" if code == 0 else "FAIL",
+            "seconds": round(time.time() - started, 1),
+            "counts": counts(output),
+            "last": last_meaningful_line(output),
+            "tail": output.strip().splitlines()[-6:],
+        })
+        last = results[-1]
+        print(f"[{last['verdict']:4}] {last['probe']:<34} {last['seconds']:>6.1f}s  "
+              f"{last['counts'] or last['last']}")
+
+    failures = [result for result in results if result["verdict"] == "FAIL"]
+    payload = {
+        "task": "CPU probe sweep",
+        "commit": git_commit(),
+        "when": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "verdict": "PASS" if not failures else "FAIL",
+        "ran": len(results),
+        "failed": len(failures),
+        "results": results,
+        "skipped": skipped,
+        "node": bool(args.node),
+    }
+    if not results:
+        print("\n[no probes selected]")
+        return 2
+    print(f"\n[{len(results) - len(failures)}/{len(results)} PASS]")
+    if failures:
+        for result in failures:
+            print(f"[FAIL] {result['probe']}: {result['last']}")
+    if not args.no_receipt:
+        path = write_receipt(payload)
+        print(f"[receipt] {path}")
+    return 0 if not failures else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

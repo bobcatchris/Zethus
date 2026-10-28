@@ -122,6 +122,10 @@ Every claim that reaches a `DONE` row names a receipt that exists on disk. The Q
   `profile`, peak dedicated MB, raw shared MB, pinned-held MB, allowance used, spill and the output path.
 - **Mutants and probes:** a probe run records its count (`N PASS / M FAIL`) and the probe file name, so a
   reviewer can re-run it.
+- **Sweep:** `python tools/ops/run_probes.py` runs every CPU probe in its own process and writes
+  `outputs/receipts/<stamp>_probe_sweep.json`. Probes that open a GPU context are skipped (`--include-torch`
+  runs the CPU-side torch ones; `probe_int8_kernels` and `probe_prompt_plus` are never run by it), and the
+  runner exits 1 if any selected probe is red, so one command is the sweep a reviewer repeats.
 - **Never** write a receipt for a run that did not happen, and never edit one after the fact; a correction
   is a new receipt that names the old one.
 

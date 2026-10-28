@@ -7,8 +7,8 @@ paints whatever the prompt describes (measured: a cafe interior came out 97 % op
 
     python tools/ops/probe_prompt_plus.py [--seeds 1 2] [--variants generation appended target]
 
-Rule 1: refuses to run while a Zethus gateway or worker is alive (stop it with start_backend.ps1 -Restart
-semantics first). Receipt: outputs/receipts/prompt_plus_cutout_probe.json.
+Rule 1: refuses to run while a Zethus gateway or worker is alive, and refuses when another process holds the
+card (``tools/ops/gpu_lease.py status``). Receipt: outputs/receipts/prompt_plus_cutout_probe.json.
 """
 from __future__ import annotations
 
@@ -80,13 +80,20 @@ def main() -> int:
     if live:
         print(f"[rule 1] a Zethus process is alive (pid {', '.join(live)}); stop it first")
         return 2
+    lease = subprocess.run([sys.executable, str(HERE / "gpu_lease.py"), "status"],
+                           capture_output=True, text=True)
+    if lease.returncode == 3:   # a live lease or another process holds GPU memory
+        print("[rule 1] the card is not free:")
+        print(lease.stdout.strip() or lease.stderr.strip())
+        return 2
 
     from app.engine import engine_bridge, prompt_plus
     engine_bridge.set_environment_defaults()
     engine_bridge.prepare_environment()
     from models.qwen21.enhancer import GENERATION
 
-    texts = {"generation": GENERATION, "appended": GENERATION + APPENDED_RULE, "target": prompt_plus.instructions(True)}
+    texts = {"generation": GENERATION, "appended": GENERATION + APPENDED_RULE,
+             "target": prompt_plus.instructions(cutout=True)}
     started = time.perf_counter()
     model, manager = prompt_plus._load()
     print(f"[load] language model ready in {time.perf_counter() - started:.1f} s")
