@@ -1,20 +1,31 @@
-"""CPU-only probe: the cached LTX RoPE path reproduces the reference tables on the production configuration.
+"""CPU-only probe: the LTX RoPE cache against the reference tables, both rope types.
 
-This probe exists because a live-run report (Cursor, msg-016) claimed the cached path leaves head entries
-unrotated in heads 3, 6, ..., 30 and deviates by 14.4% relative L2. That claim concerns a *split* RoPE
-comparison. The LTX transformer default, and the only configuration this tree loads, is INTERLEAVED
-(``LTXModel`` defaults: rope_type=INTERLEAVED, double_precision_rope=False, use_middle_indices_grid=True),
-and on that path the cache matches the reference table exactly. This probe pins that equality so a future
-change to either path is caught.
+The checkpoint this tree loads decides its own RoPE: the safetensors metadata of
+``ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors`` carries
+``transformer.rope_type = "split"`` and ``frequencies_precision = "float64"``, and
+``model_configurator.py`` feeds those straight into ``build_rope_cache`` with
+``dim = inner_dim = heads * head_dim = 4096``. The class defaults (INTERLEAVED, dim 128) are
+NOT what production runs.
 
-The engine's RoPE module is loaded by file path with ``shared.kernels.ops`` stubbed, so no CUDA context is
-opened and no model is built:
+Two facts are pinned here:
+
+* INTERLEAVED (the class default): the cache matches the reference tables bit for bit.
+* SPLIT at dim 4096 with the float64 grid (the checkpoint's configuration): the cache
+  **deviates** from the reference - heads 3, 6, ..., 30 are rotated on the wrong in-head
+  offsets, the group layout in ``_build_split_groups`` being derived from head 0 and shifted
+  by the pad size. This is a known engine defect, pinned as a canary: the check asserts the
+  deviation is PRESENT today and must be flipped to assert equality when the engine is fixed.
+
+The engine's RoPE module is loaded by file path with ``shared.kernels.ops`` stubbed, so no
+CUDA context is opened and no model is built:
 
     python tools/ops/probe_ltx_rope.py
 """
 from __future__ import annotations
 
 import importlib.util
+import json
+import struct
 import sys
 import types
 from pathlib import Path
@@ -24,6 +35,12 @@ import torch
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 ROPE_PATH = ROOT / "backend" / "engine" / "models" / "ltx2" / "ltx_core" / "model" / "transformer" / "rope.py"
+CHECKPOINT = ROOT / "ckpts" / "ltx_video" / "ltx_2_5" / "ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors"
+
+HEADS, HEAD_DIM = 32, 128
+INNER_DIM = HEADS * HEAD_DIM          # what transformer_args passes as dim
+TOKENS = 64                           # a 2 x 4 x 8 grid
+DEFECT_HEADS = list(range(3, HEADS, 3))
 
 PASS, FAIL = [], []
 
@@ -46,10 +63,24 @@ def load_rope():
     return module
 
 
+def checkpoint_rope_config() -> dict | None:
+    """The rope settings the checkpoint itself declares, from its safetensors header."""
+    if not CHECKPOINT.is_file():
+        return None
+    with open(CHECKPOINT, "rb") as fh:
+        (header_len,) = struct.unpack("<Q", fh.read(8))
+        header = json.loads(fh.read(header_len))
+    raw = header.get("__metadata__", {}).get("config")
+    if not raw:
+        return None
+    config = json.loads(raw)
+    transformer = config.get("transformer", config)
+    return transformer if isinstance(transformer, dict) else config
+
+
 def build_positions(tokens: int) -> torch.Tensor:
     """(1, 3, tokens, 2) start/end pairs on a 2x4x8 grid; start equals end, so a point."""
     grid_t, grid_h, grid_w = 2, 4, 8
-    assert grid_t * grid_h * grid_w == tokens
     pos = torch.zeros(1, 3, tokens, 2)
     i = 0
     for t in range(grid_t):
@@ -62,61 +93,76 @@ def build_positions(tokens: int) -> torch.Tensor:
     return pos
 
 
+def reference_apply(R, tensor: torch.Tensor, pos: torch.Tensor, config: dict) -> torch.Tensor:
+    """precompute_freqs_cis + the matching apply, the definition the model was trained with."""
+    cos_ref, sin_ref = R.precompute_freqs_cis(pos, **config)
+    out = tensor.clone()
+    R.apply_split_rotary_emb_inplace(out, cos_ref, sin_ref) if config["rope_type"] == R.LTXRopeType.SPLIT \
+        else R.apply_interleaved_rotary_emb_inplace(out, cos_ref, sin_ref)
+    return out
+
+
 def main() -> int:
     R = load_rope()
-    tokens, heads, dim = 64, 32, 128
 
-    check("the engine exposes the interleaved rope type (the path this tree loads)",
-          R.LTXRopeType.INTERLEAVED is not None)
+    meta = checkpoint_rope_config()
+    check("the checkpoint's own metadata is readable",
+          meta is not None, str(CHECKPOINT.name) if meta is not None else "checkpoint absent; metadata checks skipped")
+    if meta is not None:
+        check("the checkpoint selects split RoPE at float64 precision (not the class default)",
+              meta.get("rope_type") == "split" and meta.get("frequencies_precision") == "float64",
+              f"rope_type={meta.get('rope_type')!r} precision={meta.get('frequencies_precision')!r}")
+        check("the checkpoint's head geometry matches this probe",
+              meta.get("num_attention_heads") == HEADS and meta.get("attention_head_dim") == HEAD_DIM,
+              f"{meta.get('num_attention_heads')} heads of {meta.get('attention_head_dim')}")
 
-    pos = build_positions(tokens)
-    config = dict(dim=dim, out_dtype=torch.float32, max_pos=[20, 2048, 2048],
-                  use_middle_indices_grid=True, num_attention_heads=heads,
-                  rope_type=R.LTXRopeType.INTERLEAVED)
-
-    cos_ref, sin_ref = R.precompute_freqs_cis(pos, **config)
-    cache = R.build_rope_cache(pos, **config)
-
-    check("the cache reports the expected padding for this grid", cache.pad_size == 2, f"pad_size={cache.pad_size}")
-    check("the cache covers every token and all three axes",
-          cache.token_count == tokens and tuple(cache.rope_axes) == (0, 1, 2),
-          f"tokens={cache.token_count} axes={tuple(cache.rope_axes)}")
-
+    pos = build_positions(TOKENS)
     torch.manual_seed(0)
-    x = torch.randn(heads, tokens, dim, dtype=torch.float32)
+    x = torch.randn(1, TOKENS, INNER_DIM, dtype=torch.float32)
 
-    x_ref = x.clone()                       # reference rotates one head slice at a time, batch of one
-    for h in range(heads):
-        one = x_ref[h].unsqueeze(0)
-        R.apply_interleaved_rotary_emb_inplace(one, cos_ref, sin_ref)
-        x_ref[h] = one[0]
+    # -- 1. the class default, INTERLEAVED: cache equals the reference exactly --------------------
+    inter = dict(dim=INNER_DIM, out_dtype=torch.float32, max_pos=[20, 2048, 2048],
+                 use_middle_indices_grid=True, num_attention_heads=HEADS,
+                 rope_type=R.LTXRopeType.INTERLEAVED)
+    x_ref = reference_apply(R, x, pos, inter)
+    cache_i = R.build_rope_cache(pos, **inter)
+    x_cache = x.clone()
+    R.apply_rope_cache_inplace(x_cache, cache_i)
+    d_i = (x_ref - x_cache).abs()
+    check("INTERLEAVED (class default): the cache matches the reference tables exactly",
+          float(d_i.max()) == 0.0, f"max abs {float(d_i.max()):.3e}")
 
-    x_cache = x.clone()                     # cache takes the heads as its batch dimension
-    R.apply_rope_cache_inplace(x_cache, cache)
+    # -- 2. the checkpoint's configuration, SPLIT at dim 4096 with the float64 grid: ---------------
+    #    a known engine defect, pinned as a canary. The group layout in _build_split_groups is
+    #    derived from head 0 and shifted by the pad size, so heads 3, 6, ..., 30 rotate on the
+    #    wrong in-head offsets. Flip this check to assert equality when the engine is fixed.
+    split = dict(dim=INNER_DIM, out_dtype=torch.float32, max_pos=[20, 2048, 2048],
+                 use_middle_indices_grid=True, num_attention_heads=HEADS,
+                 rope_type=R.LTXRopeType.SPLIT, freq_grid_generator=R.generate_freq_grid_np)
+    s_ref = reference_apply(R, x, pos, split)
+    cache_s = R.build_rope_cache(pos, **split)
+    x_scache = x.clone()
+    R.apply_rope_cache_inplace(x_scache, cache_s)
 
-    delta = (x_ref - x_cache).abs()
-    rel = float(delta.norm() / x_ref.norm())
-    check("cached RoPE equals the reference tables exactly (production configuration)",
-          float(delta.max()) == 0.0 and rel == 0.0,
-          f"max abs {float(delta.max()):.3e}, relative L2 {rel:.3e}")
+    d_s = (s_ref - x_scache).abs()
+    rel = float(d_s.norm() / s_ref.norm())
+    x_view = x.view(1, TOKENS, HEADS, HEAD_DIM)
+    ref_view = s_ref.view(1, TOKENS, HEADS, HEAD_DIM)
+    got_view = x_scache.view(1, TOKENS, HEADS, HEAD_DIM)
+    pattern_ref = (ref_view == x_view)      # which entries each path left unrotated
+    pattern_got = (got_view == x_view)
+    differing = sorted({h for h in range(HEADS)
+                        if not torch.equal(pattern_ref[0, :, h, :], pattern_got[0, :, h, :])})
+    check("SPLIT at dim 4096 (the checkpoint's configuration): KNOWN DEFECT present - "
+          "the cache deviates from the reference tables (flips when the engine is fixed)",
+          rel > 0.05 and differing == DEFECT_HEADS,
+          f"relative L2 {rel:.4e}, max abs {float(d_s.max()):.2f}, heads differing {differing}")
 
-    rotated_ref = int((x_ref != x).sum())
-    rotated_cache = int((x_cache != x).sum())
-    check("both paths rotate the same entries, so no head is skipped",
-          rotated_ref == rotated_cache and rotated_ref > 0,
-          f"reference {rotated_ref}, cache {rotated_cache} of {x.numel()}")
-    unchanged_ref = (x_ref == x)
-    unchanged_cache = (x_cache == x)
-    check("the unrotated entries are the same set in both paths (padding, plus any token at an origin)",
-          torch.equal(unchanged_ref, unchanged_cache),
-          f"{int(unchanged_ref.sum())} unrotated of {x.numel()} in each")
-    check("rotation covers the bulk of the tensor (only padding and origin tokens stay put)",
-          rotated_ref / x.numel() > 0.95, f"{100.0 * rotated_ref / x.numel():.2f}% rotated")
-
-    flat = torch.randn(1, tokens, heads * dim, dtype=torch.float32)
+    # -- 3. the cache declines a flattened input instead of rotating it wrongly --------------------
+    flat = torch.randn(1, TOKENS, INNER_DIM * HEADS, dtype=torch.float32)
     flat_before = flat.clone()
-    R.apply_rope_cache_inplace(flat, cache)
-    check("the cache declines a flattened (heads*dim) input rather than rotating it wrongly",
+    R.apply_rope_cache_inplace(flat, cache_s)
+    check("the cache declines a malformed (inner_dim*heads) input rather than rotating it wrongly",
           torch.equal(flat, flat_before), "left unchanged")
 
     print(f"\n{len(PASS)} PASS / {len(FAIL)} FAIL")
