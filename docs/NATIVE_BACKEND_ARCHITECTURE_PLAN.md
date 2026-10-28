@@ -166,6 +166,12 @@ fan out current event names. The internal source changes from an event queue to
 the native event stream. Existing frontend code should require no coordinated
 protocol migration for the first native release.
 
+`GET /api/v1/system/health` must name the engine that would take the next job
+(`engine_kind`: `python_worker` or `native_core`) and, when a job is routed, the
+route and its reason. The Studio's engine pill is currently inferred from
+`worker_pid` because no such field is published (Z-055); the first native
+release declares it, and every job receipt carries the same value.
+
 ### 3.2 Core process
 
 `zethus-core` owns:
