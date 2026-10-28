@@ -13,6 +13,9 @@ of the way. No GPU, no torch.
   E  the Composer side, frontend/src/store/useModelStore.ts, bundled with the frontend's own esbuild and run under
      node (probe_model_list.mjs) against this very catalogue: the default list, the "Show all" switch, the filter,
      the grouping, which entries can be picked, and gateways that send no ``role``.
+  F  the weights are really there, and where they live: every checkpoint the catalogue offers is a file on disk
+     (a symlink counts, because the bytes are readable), and the probe names any that link off-drive, since then
+     the catalogue depends on that drive staying mounted (AGENTS.md rule 2: models live in S:\\Zethus\\ckpts).
 
     python tools/ops/probe_model_list.py
 """
@@ -210,6 +213,36 @@ else:
     if run.stderr.strip():
         sys.stdout.write(run.stderr)
     check(run.returncode == 0, "the Composer's model store agrees with the catalogue (node probe exit code)", str(run.returncode))
+
+# -- F. the weights the catalogue advertises are really reachable, and where they live -----------------
+# AGENTS.md rule 2: all models live in S:\Zethus\ckpts. A file there may be a symlink into another drive
+# (this tree carries many, pointing at the decommissioned G: install). Python's stat follows the link, so
+# size_gb and runnable are true, but the bytes are not local: unmount the target and the checkpoint the
+# catalogue offers to render with is gone. This names the coupling instead of letting it stay hidden.
+ckpts = Path(gateway.config.CKPTS_DIR)
+advertised = [m for m in models if m["role"] == eb.ROLE_CHECKPOINT and m["size_gb"] > 0]
+absent = [m["model_id"] for m in advertised if not (ckpts / m["relative_path"]).is_file()]
+check(not absent, "every checkpoint the catalogue offers is a file that exists on disk",
+      f"{len(advertised)} checkpoints checked" if not absent else f"absent: {absent}")
+
+linked: dict[str, int] = {}
+for entry in advertised:
+    path = ckpts / entry["relative_path"]
+    try:
+        if not path.is_symlink():
+            continue
+        drive = str(path.resolve())[:1].upper()
+    except OSError:
+        continue
+    linked[drive] = linked.get(drive, 0) + 1
+off_drive = sorted(d for d in linked if d and d != str(ckpts.drive)[:1].upper())
+if off_drive:
+    total = sum(linked[d] for d in off_drive)
+    detail = "; ".join(f"{d}: {linked[d]}" for d in off_drive)
+    print(f"[NOTE] {total} of {len(advertised)} advertised checkpoints are symlinks to another drive "
+          f"({detail}) - the catalogue depends on that drive being mounted")
+else:
+    print(f"[NOTE] all {len(advertised)} advertised checkpoints are local to {ckpts}")
 
 print()
 print("[ALL PASS]" if failures == 0 else f"[{failures} FAILED]")
