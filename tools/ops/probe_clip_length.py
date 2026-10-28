@@ -48,11 +48,14 @@ expected_grids = {                      # what the owner-facing documentation sa
     "wan22": (4, 1, 5, 16.0),
     "h3_eros": (17, 5, 22, 24.0),
     "h3_fl2va": (17, 5, 22, 24.0),
+    "h3_fasth3_omni": (17, 5, 22, 24.0),   # the same 8-step H3 family, pruned transformer
     "ltx25_distilled": (8, 1, 17, 24.0),
+    "ltx25_uncensored": (8, 1, 17, 24.0),  # the same 2.5 family, Q6_K transformer
     "ltx23_distilled": (8, 1, 17, 24.0),
+    "ltx23_uncensored": (8, 1, 17, 24.0),  # the same 2.3 family, Q6_K transformer
     "sulphur": (8, 1, 17, 24.0),
 }
-check(set(videos) == set(expected_grids), "the video families are the six the Composer knows", str(sorted(videos)))
+check(set(videos) == set(expected_grids), "the video families are the nine the Composer knows", str(sorted(videos)))
 snaps: dict[str, dict[str, int]] = {}
 for family in sorted(videos):
     clip = eb.clip_spec(family)
@@ -97,6 +100,12 @@ check(rows["ltx25_distilled"] == [25, 49, 73, 97, 121],
 # which is what rounding up would have given
 check(rows["h3_eros"] == [22, 56, 73, 90, 124],
       "MiniMax H3 (24 fps, 17k + 5): 1-5 s is 22 / 56 / 73 / 90 / 124 frames", str(rows["h3_eros"]))
+for family in ("h3_fasth3_omni",):
+    check(rows[family] == rows["h3_eros"],
+          f"{family} shares the H3 grid, so it offers the same rows", str(rows[family]))
+for family in ("ltx25_uncensored", "ltx23_uncensored"):
+    check(rows[family] == rows["ltx25_distilled"],
+          f"{family} shares the LTX grid, so it offers the same rows", str(rows[family]))
 
 # -- B. the catalogue ---------------------------------------------------------------------------------
 models = gateway._discover_models()

@@ -4,8 +4,9 @@ of the way. No GPU, no torch.
   A  the catalogue the gateway serves (GET /api/v1/models): every entry carries a ``role``; the checkpoints are
      exactly the main weights of the pipelines that have a loader (one per pipeline), everything else is raw.
   B  the files that made the list noisy (text encoders, vocoders, segmenters, a file called ``model``, the second
-     Wan expert, the older LTX 2.3 distil, an LTX GGUF with no pipeline) are all raw, and no file a pipeline names
-     for any other job than the transformer is ever a checkpoint.
+     Wan expert, the older LTX 2.3 distil, encoder GGUFs with no pipeline) are all raw, and no file a pipeline names
+     for any other job than the transformer is ever a checkpoint. An uncensored LTX GGUF used to sit here as noise;
+     Z-077 gave it a pipeline, so it is a checkpoint now and the noise list follows the catalogue.
   C  ``describe_model`` on made-up names: case, a folder hint, an unknown file.
   D  POST /api/v1/generate: a raw weights file is refused with 501 before anything reaches the worker; a checkpoint,
      a file of a known pipeline and an id the catalogue does not list ("auto") are not refused.
@@ -84,8 +85,8 @@ print(f"       (main weights not on disk: {', '.join(absent) or 'none'})")
 noise = ["gemma-2-2b-it_quanto_bf16_int8", "gemma-3-12b-it-qat-q4_0-unquantized", "models_t5_umt5-xxl-enc-bf16",
          "Qwen3-VL-8B-Instruct_bf16", "qwen3vl_32b_minimax_h3_nvfp4_awq", "ltx-2.3-22b_vocoder", "ltx-2.5-22b_vocoder_bf16",
          "ltx-2.3-22b_text_embedding_projection", "sam_vit_h_4b8939_fp16", "matanyone", "model",
-         "ltx-2.3-22b-ic-lora-hdr-scene-emb", "minimax_h3_fl2va_pdd_8step_heads_bf16", "ltxv23_uncensored_v1.4_Q6_K",
-         "minimax_h3_t2va_veda_predictor_int8_convrot"]
+         "ltx-2.3-22b-ic-lora-hdr-scene-emb", "minimax_h3_fl2va_pdd_8step_heads_bf16",
+         "Qwen3.8-9B-Uncensored-Heretic-Q4_K_M", "minimax_h3_t2va_veda_predictor_int8_convrot"]
 present = [n for n in noise if n in by_id]
 for name in noise:
     if name not in by_id:
