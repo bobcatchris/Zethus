@@ -11,7 +11,7 @@
 // module-level link so the shell can attribute socket telemetry and terminal
 // outcomes to exactly the session item that was dispatched — stale packet
 // tails from an earlier job can never bleed into a newer one.
-import { ASPECT_RATIO_PRESETS } from "@/types/canvas";
+import { ASPECT_RATIO_PRESETS, type CameraMotion } from "@/types/canvas";
 import { ratioOfLabel, videoShape } from "@/lib/imageShape";
 import type { JobRecord } from "@/lib/reattach";
 import { useModelStore } from "@/store/useModelStore";
@@ -105,6 +105,11 @@ export interface GenerateCall {
   guideFrames?: string[] | null;
   /** Conditioning rack: "" (none), "V" (control image) or "VG" (control with masked denoising). */
   guideMode?: string;
+  /**
+   * The Director's camera move for this run (Z-028): "static", "pan_left", "zoom_in", "roll_cw", ...
+   * The engine turns it into prompt tokens / conditioning for the family that can follow it.
+   */
+  cameraMotion?: CameraMotion;
 }
 
 export interface ActiveJobLink {
@@ -196,6 +201,8 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
     ...(call.promptEnhancer ? { prompt_enhancer: "T" } : {}),
     ...(call.rgba ? { rgba: true } : {}),
     ...(call.maskPng ? { mask_png: call.maskPng } : {}),
+    // "static" is a real answer (a shot that holds), so it travels too rather than being read as "unset"
+    ...(call.cameraMotion ? { camera_motion: call.cameraMotion } : {}),
   };
 
   if (call.baseImageUrl) {

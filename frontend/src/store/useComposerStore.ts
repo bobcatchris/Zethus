@@ -3,6 +3,7 @@ import { createJSONStorage, persist, type StateStorage } from "zustand/middlewar
 import { DEFAULT_CLIP_SECONDS, nearestPresetSeconds } from "@/lib/clipLength";
 import type { ResolutionTier } from "@/lib/imageShape";
 import { normalizeStyleIds, toggleStyleId } from "@/lib/stylePresets";
+import { CAMERA_MOTIONS, type CameraMotion } from "@/types/canvas";
 
 // Decline HMR so store edits reload cleanly instead of leaving the React tree
 // subscribed to a stale store instance (see useLayoutStore.ts).
@@ -63,6 +64,12 @@ interface ComposerStoreState {
    * request; the prompt field holds the typed text only.
    */
   styleIds: string[];
+  /**
+   * The Director's camera move (Z-028) for the next animated still. Persisted with the rest: it is a choice
+   * about the shot being set up, and losing it on a reload was the reason it used to be a local `useState`.
+   * "static" is a real choice (a still that holds), not "no choice".
+   */
+  cameraMotion: CameraMotion;
 
   setAspect: (aspect: string) => void;
   setTier: (tier: ResolutionTier) => void;
@@ -73,6 +80,7 @@ interface ComposerStoreState {
   toggleStyle: (id: string) => void;
   /** The "None" chip: clear every active preset. */
   clearStyles: () => void;
+  setCameraMotion: (motion: CameraMotion) => void;
 }
 
 /**
@@ -101,6 +109,7 @@ export const useComposerStore = create<ComposerStoreState>()(
       promptPlus: false,
       rgba: false,
       styleIds: [],
+      cameraMotion: "static" as CameraMotion,
 
       setAspect: (aspect) => set({ aspect }),
       setTier: (tier) => set({ tier }),
@@ -109,6 +118,8 @@ export const useComposerStore = create<ComposerStoreState>()(
       setRgba: (rgba) => set({ rgba }),
       toggleStyle: (id) => set((state) => ({ styleIds: toggleStyleId(state.styleIds, id) })),
       clearStyles: () => set({ styleIds: [] }),
+      setCameraMotion: (cameraMotion) =>
+        set({ cameraMotion: CAMERA_MOTIONS.includes(cameraMotion) ? cameraMotion : "static" }),
     }),
     {
       name: "zethus-composer",
@@ -125,6 +136,7 @@ export const useComposerStore = create<ComposerStoreState>()(
         promptPlus: state.promptPlus,
         rgba: state.rgba,
         styleIds: state.styleIds,
+        cameraMotion: state.cameraMotion,
       }),
       merge: (persisted, current) => {
         const stored = (persisted ?? {}) as Partial<ComposerStoreState>;
@@ -136,6 +148,10 @@ export const useComposerStore = create<ComposerStoreState>()(
           ),
           // a stored preset this build no longer ships is dropped rather than left dangling
           styleIds: normalizeStyleIds(stored.styleIds),
+          // a stored move this build no longer ships falls back to the still that holds
+          cameraMotion: CAMERA_MOTIONS.includes(stored.cameraMotion as CameraMotion)
+            ? (stored.cameraMotion as CameraMotion)
+            : "static",
         };
       },
     }

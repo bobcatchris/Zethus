@@ -182,6 +182,13 @@ class GenerateRequest(BaseModel):
                                                              "pictures (data URLs), at most 64")
     guide_mode: Literal["", "V", "VG"] = Field("", description="'' = no control video, 'V' = control image/video, "
                                                                "'VG' = control with masked denoising (H3 builds its own masks)")
+    # --- camera director (studio Z-028) ---
+    camera_motion: str = Field(
+        "static",
+        description="the Director's camera move for this run: static, pan_left, pan_right, tilt_up, tilt_down, "
+                    "zoom_in, zoom_out, roll_cw, roll_ccw, orbit_left, orbit_right. Video families read it as "
+                    "prompt tokens; a still-image family ignores it, and an id the engine does not know is dropped",
+    )
 
 
 class UpscaleRequest(BaseModel):
@@ -569,7 +576,9 @@ async def generate(req: GenerateRequest):
                      "prompt_enhancer": req.prompt_enhancer, "rgba": req.rgba,
                      # conditioning rack (Z-051)
                      "image_end_b64": req.image_end_b64, "image_end_path": req.image_end_path,
-                     "guide_frames": req.guide_frames, "guide_mode": req.guide_mode})
+                     "guide_frames": req.guide_frames, "guide_mode": req.guide_mode,
+                     # camera director (Z-028)
+                     "camera_motion": req.camera_motion})
     return {"job_id": job_id, "status": "queued"}
 
 

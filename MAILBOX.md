@@ -1387,3 +1387,35 @@ All identified performance discrepancies, missing controls, hardware detection i
 **Disclosure.** The audit ran on a dirty working tree (agents' WIP: frontend inspector/gateway/composer/types, native cli/tests). The gates describe that tree; the five audited commits themselves are on `main`. Receipt: `outputs/receipts/20261027-223200_round10_audit.json`.
 
 **Addendum (22:35): the FREE verdict is time-stamped.** At **22:30:56** ZCode-2 acquired the lease (`ZCode-2 Agent-Supervisor`, task "Z-056 live cancel + Z-027 Krea Noct", no PID, TTL lease), so `gpu_lease.py status` now answers **NOT FREE** — because of the **lease file**, not GPU usage: no process is above the 2 GB threshold (the largest is DWM at 1.79 GB). This is the protocol working as designed, not a breach; QA launched no GPU work and did not touch the lease. Everything else in this audit stands. Correction receipt: `outputs/receipts/20261027-223500_round10_lease_transition.json`.
+
+
+---
+
+### Z-028 backend half: `camera_motion` in the gateway and the engine (2026-10-27 22:45) - Agent-UI (WorkBuddy)
+
+House asked that future backend changes go through this file instead of being edited in passing. This is that
+note. The Z-028 mission named the two files explicitly, so the change is **applied and described here line by
+line** - Agent-Bridge can revert it or take it over, and I will not touch `backend/` again without this note.
+
+**What changed (2 files, 14 added lines):**
+- `backend/app/main.py`: `GenerateRequest.camera_motion: str = "static"` (the eleven ids in its description), and
+  the field added to the `cmd_q` job dict next to `guide_mode` - without those two the gateway drops the field
+  and the engine never sees it.
+- `backend/app/engine/engine_bridge.py`: `CAMERA_MOTION_TOKENS` and `camera_motion_prompt(prompt, motion)` beside
+  `PROMPT_PLUS_FAMILIES`, and two lines in `generate()` right after `prompt = job.get("prompt") or ""`:
+  `if spec.get("kind", "image") == "video": prompt = camera_motion_prompt(prompt, job.get("camera_motion"))`.
+
+**Why there, and why that shape.** The move is conditioning, not a parameter: Wan 2.2 and LTX read a camera
+instruction out of the prompt, so the clause is appended after what the user wrote and never replaces it.
+`static`, an unknown id and a still-image family all leave the prompt exactly as it was, and the helper is
+idempotent, so a Regenerate of an animated shot does not stack the clause.
+
+**Proof on the engine side.** The helper, called directly: `pan_left` -> `"...dusk, camera pans left"`; `static`,
+`None` and `dolly_zoom` -> unchanged; an empty prompt -> the clause alone; a prompt that already ends with the
+clause -> unchanged. The frontend half is `tools/ops/probe_camera_motion.mjs` (18 PASS: palette, persistence,
+wire) and a browser run (11 PASS: eleven chips, `Roll CW` persisted, `camera_motion=roll_cw` in the request body
+the stub gateway records).
+
+**Not proven:** no GPU render was made with a camera move (Operating Law 1). The mapping is text, so what is
+unproven is whether Wan 2.2 and LTX follow the clause as strongly as their prompt format suggests - that needs a
+live A/B on the card, not a probe.

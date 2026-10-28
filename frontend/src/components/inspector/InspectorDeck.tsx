@@ -18,10 +18,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ComponentType } from "react";
 import {
+  ArrowDown,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
   Bookmark,
+  Camera,
+  Compass,
   ChevronDown,
   Dice5,
   Image as ImageIcon,
@@ -29,6 +32,7 @@ import {
   Lock,
   PanelRightClose,
   RotateCcw,
+  RotateCw,
   SlidersHorizontal,
   Sparkles,
   Square,
@@ -76,7 +80,7 @@ import {
   useStudioStore,
   type StudioItem,
 } from "@/store/useStudioStore";
-import { ASPECT_RATIO_PRESETS } from "@/types/canvas";
+import { ASPECT_RATIO_PRESETS, CAMERA_MOTION_LABELS } from "@/types/canvas";
 import type { CameraMotion } from "@/types/canvas";
 import { cn } from "@/lib/utils";
 
@@ -86,12 +90,22 @@ interface MotionPillDef {
   icon: ComponentType<{ className?: string }>;
 }
 
+/**
+ * The Director's palette (Z-028): every move the engine can be asked for, in `CAMERA_MOTIONS` order. The label
+ * comes from `CAMERA_MOTION_LABELS` so the chip, the shot's badge and the request cannot disagree.
+ */
 const MOTION_PILLS: MotionPillDef[] = [
-  { id: "zoom_in", label: "Push In", icon: ZoomIn },
-  { id: "zoom_out", label: "Pull Out", icon: ZoomOut },
-  { id: "pan_left", label: "Pan Left", icon: ArrowLeft },
-  { id: "pan_right", label: "Pan Right", icon: ArrowRight },
-  { id: "orbit_left", label: "Orbit", icon: RotateCcw },
+  { id: "static", label: CAMERA_MOTION_LABELS.static, icon: Camera },
+  { id: "pan_left", label: CAMERA_MOTION_LABELS.pan_left, icon: ArrowLeft },
+  { id: "pan_right", label: CAMERA_MOTION_LABELS.pan_right, icon: ArrowRight },
+  { id: "tilt_up", label: CAMERA_MOTION_LABELS.tilt_up, icon: ArrowUp },
+  { id: "tilt_down", label: CAMERA_MOTION_LABELS.tilt_down, icon: ArrowDown },
+  { id: "zoom_in", label: CAMERA_MOTION_LABELS.zoom_in, icon: ZoomIn },
+  { id: "zoom_out", label: CAMERA_MOTION_LABELS.zoom_out, icon: ZoomOut },
+  { id: "roll_cw", label: CAMERA_MOTION_LABELS.roll_cw, icon: RotateCw },
+  { id: "roll_ccw", label: CAMERA_MOTION_LABELS.roll_ccw, icon: RotateCcw },
+  { id: "orbit_left", label: CAMERA_MOTION_LABELS.orbit_left, icon: Compass },
+  { id: "orbit_right", label: CAMERA_MOTION_LABELS.orbit_right, icon: Compass },
 ];
 
 /** Prompt well growth bounds (px): it grows with what is written, between the two. */
@@ -222,7 +236,9 @@ export function InspectorDeck({
     promptRef.current = el;
     bindPromptField(el);
   }, []);
-  const [cameraMotion, setCameraMotion] = useState<CameraMotion>("zoom_in");
+  // The camera move is a composer choice (Z-028): persisted, and sent with the job.
+  const cameraMotion = useComposerStore((s) => s.cameraMotion);
+  const setCameraMotion = useComposerStore((s) => s.setCameraMotion);
 
   // A request for the cursor while the inspector is folded away (a new project, a click on Write a prompt)
   // opens it first.
@@ -468,6 +484,7 @@ export function InspectorDeck({
     dispatchItem(item.id, {
       prompt: text,
       negativePrompt: styledNegative,
+      cameraMotion,
       aspectRatio: videoAspect,
       seed: item.seed,
       cfg: cfgScale,
@@ -521,6 +538,7 @@ export function InspectorDeck({
     dispatchItem(item.id, {
       prompt: text,
       negativePrompt: styledNegative,
+      cameraMotion,
       aspectRatio: item.aspectRatio,
       seed: item.seed,
       cfg: cfgScale,

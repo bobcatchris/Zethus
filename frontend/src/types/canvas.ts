@@ -3,6 +3,11 @@
 
 export type MediaType = 'image' | 'video';
 export type ShotStatus = 'idle' | 'generating' | 'completed' | 'error';
+/**
+ * The Director's camera palette (Z-028): the moves a still can be animated with. The ids travel on the wire
+ * (`camera_motion` in POST /api/v1/generate) and are persisted with the composer's other choices, so they are
+ * stable strings, not labels.
+ */
 export type CameraMotion =
   | 'static'
   | 'pan_left'
@@ -11,6 +16,8 @@ export type CameraMotion =
   | 'tilt_down'
   | 'zoom_in'
   | 'zoom_out'
+  | 'roll_cw'
+  | 'roll_ccw'
   | 'orbit_left'
   | 'orbit_right';
 
@@ -40,9 +47,26 @@ export const CAMERA_MOTION_LABELS: Record<CameraMotion, string> = {
   tilt_down: 'Tilt Down',
   zoom_in: 'Push In',
   zoom_out: 'Pull Out',
+  roll_cw: 'Roll CW',
+  roll_ccw: 'Roll CCW',
   orbit_left: 'Orbit Left',
   orbit_right: 'Orbit Right',
 };
+
+/** The palette in the order the chips show it. */
+export const CAMERA_MOTIONS: CameraMotion[] = [
+  'static',
+  'pan_left',
+  'pan_right',
+  'tilt_up',
+  'tilt_down',
+  'zoom_in',
+  'zoom_out',
+  'roll_cw',
+  'roll_ccw',
+  'orbit_left',
+  'orbit_right',
+];
 
 /**
  * A session shot: one image or video item in the version timeline. Shots are

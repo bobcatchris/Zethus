@@ -1216,6 +1216,39 @@ def fill_conditioning_frame(frames: list) -> list:
 
 PROMPT_PLUS_FAMILIES = tuple(FAMILY_SPECS.keys())        # all supported families have prompt enhancer support
 
+# The Director's camera moves (studio Z-028), as the words the video families were trained to follow. A move is
+# conditioning, not a parameter: Wan 2.2 and LTX read a camera instruction out of the prompt, so the move is
+# appended after what the user wrote and never replaces it. "static" is the absence of a move (a shot that
+# holds) and an id this build does not know is dropped rather than guessed at.
+CAMERA_MOTION_TOKENS = {
+    "pan_left": "camera pans left",
+    "pan_right": "camera pans right",
+    "tilt_up": "camera tilts up",
+    "tilt_down": "camera tilts down",
+    "zoom_in": "camera pushes in",
+    "zoom_out": "camera pulls out",
+    "roll_cw": "camera rolls clockwise",
+    "roll_ccw": "camera rolls counter-clockwise",
+    "orbit_left": "camera orbits left around the subject",
+    "orbit_right": "camera orbits right around the subject",
+}
+
+
+def camera_motion_prompt(prompt: str, motion: str | None) -> str:
+    """The prompt with the camera move appended, or the prompt unchanged when there is no move to make.
+
+    Idempotent: a prompt that already ends with the same clause is left alone, so a Regenerate of an animated
+    shot does not stack the instruction."""
+    tokens = CAMERA_MOTION_TOKENS.get(str(motion or "").strip().lower())
+    if not tokens:
+        return prompt
+    text = (prompt or "").strip()
+    if not text:
+        return tokens
+    if text.lower().endswith(tokens):
+        return text
+    return f"{text}, {tokens}"
+
 
 def _prompt_plus_stage(family: str, job: dict, prompt: str, seed: int, cancel_flag, emit, vram_sample,
                        cutout: bool = False) -> dict:
@@ -1280,6 +1313,10 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample, stage: dic
     (pipeline.pipeline if handle["family"] in KREA_FAMILIES else pipeline)._interrupt = False
     prompt = job.get("prompt") or ""
     negative = job.get("negative_prompt") or ""
+    # The camera move (studio Z-028) is conditioning the video families follow as prompt tokens. A still-image
+    # family has no camera to move, so the field is ignored there rather than polluting its prompt.
+    if spec.get("kind", "image") == "video":
+        prompt = camera_motion_prompt(prompt, job.get("camera_motion"))
     steps = int(job.get("steps") or spec["steps"])
     width, height = (int(v) for v in (job.get("resolution") or "1280x720").lower().split("x", 1))
     width = _snap(width, spec["size_snap"], spec["size_snap"])
