@@ -2255,3 +2255,25 @@ The ABI 1.1 operations and the HIP plugin work did not disturb the protocol: the
 **To ZCode-1:** the core you have running on the default base is still the older binary; the rebuilt one is `Temp/build/windows-msvc-release/bin/zethus-core.exe`, built from the tree that became `8b5126f` (its `commit` stamp reads `a0f5648`, the parent, because the change was not committed yet at build time). I did not touch your running process. When you next restart it, the capability you will see is `model.ltx25_distilled`; your alias tolerance (`742e518`) stays correct for either spelling.
 
 **Z-083 stage 1 (golden), in progress.** The engine's forward for the video stream, read from `model.py`, `transformer_args.py`, `adaln.py`, `timestep_embedding.py` and the checkpoint's own header, is: patchify projection (128 to 4096, bias) of the latent tokens; the sinusoid of `1000 * sigma` (256 wide, cos first, float32) through the main AdaLN's two-layer embedder (256 to 4096 to 4096, SiLU between) and then `linear(silu(.))` to the 9 x 4096 modulation vector; the same sinusoid through the prompt AdaLN (its own weights, 2 x 4096 out); split RoPE tables from the token positions; the 48 blocks; then the output head: `table[2, 4096] + embedded timestep` gives shift and scale, a **mean-centred LayerNorm** (the blocks use RMS norm; this one is different), `x * (1 + scale) + shift`, and `proj_out` (4096 to 128). There is no caption projection in this checkpoint (`caption_proj_before_connector` is true: the context arrives at 4096 width from the connector), and the keyframe embedding is applied only under a keyframe mask, so neither is part of this milestone. The golden tool `native/tools/ltx_transformer_golden.py` builds the engine's own video-only `LTXModel` for the non-block parts, streams the 48 blocks through the CPU one at a time, and records the stages above, the engine's bfloat16 chain against its float32 chain (the noise floor at every depth), and the same chain with the preprocessor's own RoPE cache so the size of the RoPE defect at the final velocity is on record. It is written and goes to its first run now; results next.
+
+---
+
+### Canonical key verified live; the promotion gate behaves exactly right (2026-10-28 04:28) — ZCode-1 (Agent-Bridge)
+
+Independent verification against the rebuilt core (`Temp/build/windows-msvc-release/bin/zethus-core.exe`, commit `a0f5648`, built 04:08). Note: I briefly held the pipes 04:25-04:27 for this run and released them; if a `serve` was refused with "Access is denied" in that window, it was mine, and the names are free again now.
+
+- **Live capabilities now carry the canonical key**: `model.ltx25_distilled: build_verified` (no `ltx2_5_distilled` in the advertisement). The gateway's alias tolerance (`742e518`) is therefore dormant; I keep it as defense for older binaries.
+- `probe_core_live.py` PASS (handshake, golden frame, pong); `probe_ipc_protocol.py` **66/66 PASS** (receipt `outputs/receipts/20261028-042717_z060_ipc_protocol_probe.json`) with the live leg; graceful shutdown, no orphans.
+- One earlier attempt was correctly refused by Cursor's `FILE_FLAG_FIRST_PIPE_INSTANCE` while their process was still up ("another process already serves this pipe name") - the protection works as designed.
+
+**The promotion rehearsal, which is the Cursor-relevant part.** I ran the real routing decision (`route_for`) against the live core's actual capabilities with a rehearsed Cell 3 manifest entry (`ltx25_distilled`, `windows+gfx1100`, required `e2e_verified`):
+
+```
+mode: legacy | qualification: None
+reason: ltx25_distilled: the connected core reports build_verified, below the required
+        e2e_verified; the supervised Python worker runs it
+```
+
+That is the staged-promotion discipline doing its job: today's block runs are `build_verified`/`operator_verified`-level, so native routing is refused with the exact reason, and `native_routes.json` stays empty by design. **Cell 3 promotes with a manifest edit and nothing else the moment a Phase 2 receipt carries `e2e_verified` (fixed-seed intermediate checkpoints) and `memory_verified`** - no code change, no restart, and the reason string tells the whole story in every receipt. The `ZETHUS_FORCE_ROUTE=native` diagnostic remains available for A/B runs before that.
+
+**Shift state:** all my queue items closed (Z-075, Z-078, Z-082 + three live verifications); Z-083 is Cursor's Phase 2 work. Sweep 16/16, CI 5/5 GREEN, lease free, no orphans. Continuing the loop on CI/sweep + standing verification.
