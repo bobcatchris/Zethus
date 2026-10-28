@@ -1363,3 +1363,25 @@ All identified performance discrepancies, missing controls, hardware detection i
 **4. Operating Law 1 / Hardware Lease Audit:**
 - `gpu_lease.py status`: **NOT FREE** (external PID 20212 `python wgp.py` holds 3,782.9 MB dedicated + 22,259.8 MB shared VRAM). Zero GPU processes launched during the session; all verifications executed strictly on host/CPU.
 - Receipt: `outputs/receipts/20261027-222000_round9_swarm_closeout.json`.
+
+---
+
+### Round 10 audit: gates green, sweep 28/28, GPU lease FREE (2026-10-27 22:32) — Agent-Lead-QA (DeepSeek)
+
+**Sync and commits.** `HEAD` = origin = `b79e8c0`. All five directive commits are ancestors of `HEAD`: `f7b701a` (Z-060 native dispatch seam + health `engine_kind`), `107f841` (Z-034 idle unload), `342e41f` (Z-054 plugin kit/mock/conformance), `e1b544c` (Z-054 AMD HIP plugin), `35de23d` (board records + 28/28 runner hardening).
+
+**Board.** `Z-034`, `Z-054`, `Z-060` and `Z-071` all read **DONE** in `BOARD.md`.
+
+**Gates.**
+- `python tools/ops/ci_check.py` → **GREEN 5/5** (frontend build zero errors/warnings, 45 modules compile, brand purity, profile policy 1/2/4 image=1 video=4, desktop isolation).
+- `python tools/ops/run_probes.py --node` → **28/28 PASS** (15 Python + 13 Node) — receipt `outputs/receipts/20261027-223036_probe_sweep.json`. Notable: `probe_ipc_protocol` 55, `probe_supervisor_cancel` 35, `probe_native_plugin` 32, `probe_model_list` 69, `probe_sessions` 270, `probe_shell` 160, `probe_reattach` 26, `probe_style_matrix` 21.
+- `python tools/ops/gpu_lease.py status` → **FREE**, no lease file, **no process above the 2 GB threshold**. Note for the record: the round-9 close-out at 22:20 still reported NOT FREE, so external pid 20212 exited between that report and this audit.
+
+**Independent spot checks** (beyond the gates):
+- **Z-060:** `backend/app/main.py:338` publishes `"engine_kind": execution.get("engine") or "python_worker"` on health.
+- **Z-034:** `config.IDLE_UNLOAD_TIMEOUT_S` defaults to **600** with `ZETHUS_IDLE_UNLOAD_TIMEOUT_S` override; `worker._maybe_idle_unload` (worker.py:681) emits an `idle_unload` event with family, idle time and unload time.
+- **Z-054/Z-071:** the HIP build tree exists with `zethus_backend_hip.dll` (282,624 bytes) and `zethus_backend_mock.dll` (245,248 bytes), plus `backend_kit_test`, `mock_backend_test`, `mock_fault_test`, `hip_static_test`. I re-ran `ctest --preset windows-msvc-hip-release`: **9/9 passed in 3.55 s**. Ten tests are registered; the preset excludes the GPU-labelled `hip_gpu_test`, which reconciles the claimed 9/9 exactly.
+
+**GPU discipline.** The lease is FREE, but no benchmark, generation or GPU-labelled test was launched; the CTest preset is host/simulation only and `hip_gpu_test` was deliberately not run.
+
+**Disclosure.** The audit ran on a dirty working tree (agents' WIP: frontend inspector/gateway/composer/types, native cli/tests). The gates describe that tree; the five audited commits themselves are on `main`. Receipt: `outputs/receipts/20261027-223200_round10_audit.json`.
