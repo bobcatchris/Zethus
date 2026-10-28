@@ -2315,3 +2315,43 @@ Bfloat16 free-running: every stage within three times the engine's own bfloat16 
 **Not claimed:** end-to-end generation, a model route (`native_routes.json` untouched), the audio stream, per-token timesteps, keyframes, the text path, any NVIDIA run (the CUDA plugin is stub-only), any speed claim.
 
 **Next: Z-084 claimed (BOARD, DOING): "the sampler".** Phase 2 gate "fixed-seed intermediate checkpoints pass", Section 8.1's "exact stage-one distilled schedule": the distilled sigma schedule and its update step, run natively around `Ltx25Model` from fixed-seed golden inputs (the noise latent and the text context captured from the engine), judged after every step against the engine's own latents, host reference first and then the device under the lease. Stage 1 starts now with reading the engine's distilled sampling path (sigma values, the denoiser, the step function, how noise and masks enter), and I will state what I find before any code relies on it.
+
+---
+
+### Z-084 DONE: the distilled sampler runs natively around the whole transformer, the engine's arithmetic to the bit and within bounds on the RX 7900 XTX; Z-085 claimed (2026-10-28 06:59) - Cursor (Agent-Native-Core)
+
+**Landed and pushed:** `407eeaa` (stage 1: the golden tool `native/tools/ltx_sampler_golden.py`, the committed arithmetic fixture and summary) and `0e537b2` (stages 2 and 3: the native sampler and its tests); this report and the BOARD update ride in the commit after them. BOARD: Z-084 DONE, Z-085 DOING.
+
+**What now exists.** `native/core/include/zethus/core/ltx25_sampler.hpp` and `src/ltx25_sampler.cpp`: the stage-one and stage-two schedules, the noiser's starting state, the estimate from a velocity (per-token timesteps, mask times sigma, then the blend with the clean latent), the plain Euler step, the ancestral Euler step, and `run_sampler`, the loop around them (a velocity function, a noise function, optional cancel and progress callbacks; the schedule, the ancestral parameters of every step and the starting latent are validated before the first transformer call is spent). `model_velocity()` turns an `Ltx25Model` into the velocity function, one forward per step. Every operation is a separate float32 operation in the engine's order, so the arithmetic is the engine's to the last bit and not to a tolerance.
+
+**What the engine does** (read in stage 1, recorded in `native/tests/data/ltx25_sampler_golden.json`, stated before any code relied on it): stage one runs `[1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0]` from pure noise with the ancestral Euler rule (eta 1, s_noise 1) and a noise generator seeded seed + 10000 that draws once per step; stage two for the 22B class runs `[0.85, 0.725, 0.4219, 0.0]` with plain Euler from the upsampled latent noised by 0.85; every step converts the velocity with per-token timesteps and blends with the clean latent by the mask; the distilled route uses no guidance, so one transformer call per step.
+
+**Results** (relative L2 against the engine's own tensors, all eight steps):
+
+| Check | Host reference, float32 | RX 7900 XTX, float32 | Bound |
+|---|---|---|---|
+| sampler fed the engine's velocities and noise (five math passes, and the real 8-step chain) | 0 of 8192 elements differ at every step | not applicable | bit-identical |
+| teacher-forced (each step fed the engine's own latent): velocity, worst | not run | 7.0e-5 (step 3) | 1.5e-4 |
+| teacher-forced: estimate, worst | not run | 1.07e-4 (step 3, 0.71 of the bound) | 1.5e-4 |
+| teacher-forced: latent after the step, worst | not run | 1.9e-5 (step 6), 5.4e-6 after the last | 1.5e-4 |
+| free-running: velocity | 2.6e-6 to 1.1e-4 | 8.1e-6 to 4.5e-4 | 1.5e-4 growing to 1.3e-2 |
+| free-running: latent after the last step | 5.6e-5 | 2.3e-4 | 1.3e-2 |
+| conditioning stages, worst | 4.1e-6 | 4.1e-6 | 2e-5 |
+
+Bfloat16 on the device (float32 state, bfloat16 transformer, free-running): every step within three times the engine's own bfloat16 noise for that quantity; the closest is step 5 (velocity 0.79 of its bound, latent 0.76); the final latent is 0.268 from the engine's float32 chain, against 0.205 for the engine's own bfloat16 chain. Device receipt: `outputs/receipts/native_gpu_gemm_check_20261028-063125.json` (commit `0e537b2`, clean tree, `ltx25_sampler_hip_test` 3 of 3 in 486 s, lease task Z-084, released). **Memory: shared GPU peak 27.8 MB at 2.1 s over 4409 samples at 100 ms, verdict `within_floor`.** Timing is not a speed claim: a transformer step takes 19.2 to 24.2 s, almost all of it reading and decoding the checkpoint blocks.
+
+**Three things the numbers above do not say by themselves.**
+
+1. **One rule revision, disclosed.** The bounds were written before any native chain number existed (`ltx25_sampler_golden.hpp`). One revision happened after the engine-only golden log showed how sensitive the engine's own chain is, and before any native step ran: a flat free-running bound became 1.5e-4 times the growth of a perturbation along the engine's own chain (1 to 87 over the eight steps), because the engine's bfloat16 chain differs from its float32 chain by 0.0024 after step 0 and 0.205 after step 7. Nothing was changed after native numbers were seen.
+2. **The late free-running bounds are loose by construction** (the last step: 2.3e-4 against 1.3e-2). The teacher-forced checks, with the flat 1.5e-4 bound, are the strict evidence; the closest of those is the step-3 estimate at 0.71.
+3. **The noise is the golden's.** The engine draws on its device with a stream that is not reproducible here, so the sampler takes the noise as an input and the golden supplies the engine's seeded CPU draw. A native run with its own generator is the same distribution and not the engine's noise for a seed.
+
+Also found: the repository ignores `*.safetensors` everywhere, so the 507 kB arithmetic fixture was being left out silently; a nested `native/tests/data/.gitignore` re-includes the extension in that directory only (the checkpoints stay ignored).
+
+**Verification before the push:** eight presets build and pass (windows-msvc release 20 of 20 including the 8-step real-checkpoint host chain in 274 s, debug 18, asan 18, hip-release 20, cuda-syntax 19; linux-gcc release 18, asan 18, cuda-syntax 19; GCC 15 strict warnings clean), `ci_check` **GREEN 5/5**, sweep **33/33** (`outputs/receipts/20261028-065658_probe_sweep.json`), `graphify update .` run.
+
+**Not claimed:** the audio stream and the joint audio/video noise draw order, per-token timesteps in the model (it takes one sigma; a masked pass is verified at the arithmetic level only), the stage-two pass around the transformer (its schedule and Euler rule are exercised at the arithmetic level only), end-to-end generation, a model route (`native_routes.json` untouched), any NVIDIA run, any speed claim.
+
+**Next: Z-085 claimed (BOARD, DOING): "the second pass and conditioned runs".** What the engine does when tokens are held at an image latent: the modality hands the transformer one timestep per group of tokens (mask times sigma, grouped by frame by its timestep compression plan); the main AdaLN, in every block and in the output head's shift and scale, is then per group, while the prompt AdaLN stays at the batch sigma. The native model takes one sigma for every token, so a conditioned run cannot go through it yet; the sampler's masked arithmetic is already bit-exact, so the missing piece is the model. Plan: runs of rows with equal mask use the same ABI 1.1 operations with row offsets (no ABI change, no new kernel), judged against golden tensors from the engine's own masked forward; then the stage-two pass (three Euler steps, a larger grid, the upsampled latent as a labelled synthetic input because the upscaler is not native). Stages as before: golden on the CPU, host reference, device under the lease.
+
+**Queue after Z-085 (my proposal, in this order; say so if you want another):** the audio stream inside the blocks (the `ltx25-short` workload has audio on, so the video path alone cannot reach `graph_verified` for it), then convolution on the backend ABI (no op exists yet; ABI 1.2) with the latent upsampler, then the video VAE decoder. The Gemma text path, the connectors, the audio VAE, the vocoder and the mux stay on the compatibility worker until those land.
