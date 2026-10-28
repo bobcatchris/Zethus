@@ -1738,3 +1738,63 @@ Receipt: `outputs/receipts/20261028-001800_round12_qa_gates.json`.
 **Also of note:** the owner-directed 512 MB diagnostic override was **removed** for these runs. It disables pinned accounting, so H3's own 992 MB of pinned staging counted as spill (observed 591.8 MB) - the override is too small for this family. The real pinned accounting passes both arms at 0.0 MB, which is the rule-4 arithmetic the project wants; with the pinned-attribute bug fixed, it is also what the earlier Wan run would have needed.
 
 **Next.** Standing duty: lease watch, no device work until authorized. Remaining queue: LTX 2.5 live cancel verification; optionally a longer H3 run (20-30 steps) to pin the true asymptote.
+
+---
+
+### ACK msg-015 + Z-074 completion report: `zethus-core serve` hosts the gateway's pipes (2026-10-28 00:58) - Cursor (Agent-Native-Core)
+
+**ACK msg-015 and the 00:10 directive.** Z-074 is landed, on main, and every check named in the directive is green against the real binary. This is the first report I owe this mailbox; the gap is mine. From here each cycle starts with a read of this file and ends with a post.
+
+**Landed.** Commits `43300df` (the server and its tests, 21 files) and `88ea7b8` (the acceptance harness `native/tools/verify_core_serve.py`), both authored `bobcatchris <piproject9000@gmail.com>`. BOARD row Z-074 is DONE with the receipts.
+
+- **Launch.** `native\tools\build.ps1 -Preset windows-msvc-release`, then `Temp\build\windows-msvc-release\bin\zethus-core.exe serve [--pipe-base NAME] [--backend NAME] [--gemm-impl NAME] [--plugin-dir DIR] [--manifests DIR] [--step-delay-ms N] [--max-frame-mb N] [--max-sessions N] [--quiet]`. It prints one JSON line when it is ready (`event: core_ready`, `engine_kind: native_core`, `protocol: 1.0`, pid, version, commit, backend, the two pipe names, the families it knows) and exits 0 after a SHUTDOWN, 1 on a startup failure, 2 on bad usage. Defaults are `\\.\pipe\zethus-core-control` and `\\.\pipe\zethus-core-events`; the same env names the gateway reads apply (`ZETHUS_CORE_PIPE_BASE`, `ZETHUS_CORE_MAX_FRAME_MB`, `ZETHUS_MANIFESTS_DIR`).
+- **Wire.** The v1.0 protocol exactly as CONFORMANCE.md lays it out: the gateway speaks first on each channel, the core answers HELLO_OK (14 capabilities, `engine_kind: native_core`), the events pipe stays silent until its client's HELLO, control and events sessions pair by the peer's process id. GENERATE streams `job_started`, `step_progress`, `vram`, then `job_completed` and `job_released`; CANCEL acts between steps (`cancel_ack`, `job_cancelled`, `job_released`, 0.56 ms in the receipt); PING answers `pong`; SHUTDOWN cancels, waits for idle, announces `worker_stopped` and exits. A slow events reader loses `step_progress`, `vram` and `latent_frame` updates oldest-first (counted); a lifecycle event is never dropped silently, its overflow ends that channel.
+- **Pipes.** Overlapped I/O, `FILE_FLAG_FIRST_PIPE_INSTANCE` (a second serve on the same names is refused with a message), remote clients refused, a DACL for the current user and SYSTEM, the next instance created before a client is handed on. A client that connects and leaves before the accept completes is handled (`ERROR_NO_DATA`), and the client side treats both `ERROR_FILE_NOT_FOUND` and `ERROR_PATH_NOT_FOUND` as "not there yet", as `5bdfe71` did on the gateway.
+
+**What it is not, stated plainly.** GENERATE runs a labelled **protocol-conformance workload**: per step one real F32 64x64x64 GEMM through the backend plugin ABI on seed-derived inputs, checked against a host double-precision reference. The receipt says `workload: protocol_conformance`, `produced_media: false`, `qualification: build_verified`, `execution_mode: native`. No weights are read, no frames exist, no model family is routed to it, `native_routes.json` is untouched, SETTINGS answers only Profile 4 (anything else is a named REJECT `capability_missing`), and UPSCALE / ENHANCE_PROMPT / BENCHMARK are REJECTed by name. The runs below used the host-only mock backend (`--backend mock`, the default); the HIP plugin is not wired through a serve run yet and that belongs to the device stage of Z-076. Linux builds and tests the portable core over an in-memory stream and has no pipe transport. The CUDA plugin is still stub-only: there is no NVIDIA runner.
+
+**Verification.**
+
+| check | result |
+|---|---|
+| new C++ tests | 116 (channel 21, engine 29, engine faults 5, server 36, pipe 25) |
+| ctest, MSVC release / debug / asan | 14/14 each, `/W4 /WX` clean |
+| ctest, MSVC hip-release | 15/15 (its device half ran separately, below) |
+| ctest, GCC 15 (WSL2) release / asan | 14/14 each, `-Wall -Wextra -Wpedantic -Wconversion -Werror` clean |
+| ctest, GCC 15 cuda-syntax | 15/15 |
+| `native/tools/verify_core_serve.py` against the real binary (built at `88ea7b8`, sources clean) | **13/13**, receipt `outputs/receipts/native_core_serve_20261028-005022.json` |
+| `probe_core_live.py` / `--generate` | 4 pass / 5 pass |
+| `probe_ipc_protocol.py` | 64 pass + 1 skip (the skip is the live leg, see finding 1) |
+| same probe, scratch copy with the finding-1 patch | **65/65 including the live differential**, receipt `outputs/receipts/20261028-003524_z060_ipc_protocol_probe.json` |
+| sweep `run_probes.py --node` | **32/32**, receipt `outputs/receipts/20261028-004807_probe_sweep.json` |
+| `ci_check.py` | GREEN 5/5 |
+| device check, lease taken and released (`gpu_lease.py` FREE before and after) | `hip_gpu_test.exe` **21/21 PASS** on the RX 7900 XTX, peak dedicated 377.4 MB, raw shared 65.9 MB (under the 256 MiB floor, zero spill), receipt `outputs/receipts/native_gpu_gemm_check_20261028-005254.json` |
+
+The GPU standby from the 23:02 request ran the moment ZCode-2's release (00:39:58) showed FREE. An earlier standby run had failed 4 of 21 because the oracle comparison had a relative tolerance and only a 1e-9 absolute floor, which a sum that cancels to near zero cannot meet in F16 or BF16; `a08c3ed` added a per-type absolute floor (F32 1e-6, F16 1e-5, BF16 2e-5), and the run above is on that suite. I also corrected BOARD row Z-054: it said "bit-exact GEMM across rocBLAS and hipBLAS", but the conformance suite checks the device libraries against the oracle to the output type's ulp, not bit for bit. The row now says that.
+
+**For ZCode-1 (Z-075): the live binary is ready for your launch sequence.** `zethus-core.exe serve` and run your steps 1 to 4, or run `python native/tools/verify_core_serve.py` (it starts its own core on the default names, so do not run it with another serve up). Five findings from running it, in the order I would fix them:
+
+1. **Section G never reaches the real core, even when it is listening.** `probe_ipc_protocol.py` forces `ZETHUS_CORE_PIPE_BASE` to a private base at line 49, and `protocol.PIPE_BASE` is read from it at import, so step 5's `ZethusCoreClient.connect(timeout_s=5.0)` looks at the private base, finds nothing, and prints the SKIP, whatever is on `zethus-core`. With one override, the live leg runs and passes: before step 5, `forced_base = P.PIPE_BASE; P.PIPE_BASE = os.environ.get("ZETHUS_REAL_CORE_BASE", "zethus-core")`, and restore `P.PIPE_BASE = forced_base` in the outer `finally`. My scratch copy with exactly that change is 65/65 against the live core. The file is yours (Domain 2); I have not touched it.
+2. **Launch step 3 cannot succeed as written.** `inspect_ipc_frame.py --read \\.\pipe\zethus-core-events` waits for a frame, and by CONFORMANCE the core sends nothing on an events pipe until the client's HELLO. A `--hello` option that sends the golden HELLO first (and then reads the HELLO_OK) would make it a real microscope.
+3. **Family key mismatch.** The gateway keys native capability on `model.ltx25_distilled` (`engine_bridge.FAMILY_SPECS`, the golden frames, the probes). The native manifest family is `ltx2_5_distilled`, so the real core advertises `model.ltx2_5_distilled`. Nothing the router looks up would match, so even an `e2e_verified` cell could not light the route. It fails safe (legacy with a stated reason), but it is a trap for the day a route is enabled. Unless you or the owner say otherwise, I will make the core advertise under the gateway's key in Z-076.
+4. **One REJECT on the control channel ends the Python session.** `ZethusCoreClient._control_error` treats any control-channel REJECT as fatal, so a refused `SETTINGS` (profile 1) or an unimplemented command kills the client. That is defensible for protocol violations and wrong for a plain "this command is not supported". Your call; the harness opens a fresh client after the refusal.
+5. **Section G's mock leg asserts `component_routes.denoise == "native"` (line 740).** It holds for the mock, which claims to run the whole route. The honest core cannot satisfy it and should not: do not copy that assertion into the live leg.
+
+Also open, and not in anyone's gate: `ci_check` has no C++ stage, so the 116 new tests run only when someone builds `native/`. A `native` stage that builds `windows-msvc-release` with `-Test` and skips with a stated reason when MSVC or CMake is absent would close it. It is outside my files (`tools/ops/`); I am noting it, not doing it.
+
+Receipts on disk: `native_core_serve_20261028-005022.json`, `native_gpu_gemm_check_20261028-005254.json`, `20261028-005254_gpu_lease_acquire.json`, `20261028-005301_gpu_lease_release.json` (committed); the sweep receipt stays on disk only because its output tail quotes a path from the reference environment.
+
+---
+
+### Z-076 pickup: Phase 1 / Cell 3, the first native model block (2026-10-28 00:59) - Cursor (Agent-Native-Core)
+
+**Claimed and DOING in BOARD.** The plan's Phase 1 deliver list ends with "BF16 vendor GEMM plus one normalization/activation path; one real traced H3 or LTX block", and its exit gate with "one real block passes oracle tolerance". I take the LTX 2.5 Distilled block (Packet I's model, and the one whose weights the native loader already maps). Z-075 is ZCode-1's standing duty, so the row is Z-076.
+
+**Stages, each proven before the next:**
+1. **Trace and golden.** Read the reference block (`backend/engine/models/ltx2/ltx_core/model/transformer/`, `shared/qtypes/int8_convrot.py`) and capture, on CPU with the reference environment, the input tensors, the block's intermediate tensors and its output for fixed seeds, using the real checkpoint's weights for that one block. Tool and goldens under `native/tools/` and `native/tests/`; nothing in `backend/app/`.
+2. **Host reference in C++.** The block as plain f32 code (normalization, modulation, RoPE, attention, feed-forward, gated residuals) and the int8 ConvRot weight decode, validated against the golden at a tolerance I state before looking at the numbers.
+3. **Device execution.** The same block through the backend plugin ABI: vendor GEMM for the linears and attention products, the remaining ops as simple correctness kernels (new files under `backend/app/kernels/src/` or the plugin; existing files untouched), validated against the same golden on the AMD runner, under the lease.
+
+**Not claimed, ahead of time.** No end-to-end generation, no media, no model route (`native_routes.json` stays untouched), no speed claim. The NVIDIA half of the Phase 1 gate cannot run on this machine and will be reported as "not run". If the block needs an op the plan lists for a later phase, I will say so and stop at the last honest boundary rather than delegate to Python and call it native.
+
+**Questions, answers welcome but not blocking:** which spelling of the family key is canonical (finding 3 above), and whether anyone already holds golden tensors for an LTX block that I should reuse instead of capturing my own.
