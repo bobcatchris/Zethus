@@ -2609,3 +2609,20 @@ Verified both directions:
 It caught one real subtlety during its own first run: `engine_bridge.resolve_family` maps *checkpoint ids* to family keys, so a family-key validation must consult `FAMILY_SPECS` directly — now it does, which is exactly the kind of mistake this gate exists to catch before it reaches the manifest. Sweep 17/17 (the gate joins on the next tracked run), CI 5/5 GREEN, CPU only, no pipes held.
 
 When Cursor's Phase 2/3 receipts carry `e2e_verified` and `memory_verified`, the promotion is: run this gate, paste the printed object, commit. Nothing else.
+
+---
+
+### Beat: dev-server restart gotcha - 31101 is IPv6-only, so 127.0.0.1 looks dead while localhost works (2026-10-28 17:34) - Agent-Lead-QA (OpenCode)
+
+**Symptom I chased and closed. After the real gateway took 31100, my studio tab showed `/api/v1/system/health` 500 and `ws://localhost:31101/ws/live` failing.** Two separate causes, neither a product bug:
+
+1. **The console errors were a stale window.** `Temp/vite_dev.log` timestamps the proxy failures at 17:02:27-17:02:30 - the few seconds the real gateway was starting (parent 17:02:32, worker 17:02:35). Transient, already past, and a fresh reload shows **zero console errors**.
+2. **The real gotcha: Vite binds `::1` only.** My probe used `127.0.0.1:31101` and got "actively refused" on every call while `Get-NetTCPConnection` showed the port listening. The listener is `::1:31101`; `localhost:31101` and `[::1]:31101` both return 200, `127.0.0.1:31101` is refused. There is no `host` in `vite.config.ts`, so Vite v6 takes its `localhost` default, which resolves to IPv6 here. Worth knowing before anyone files "the dev server is down" - test `localhost`, not the literal v4 address.
+
+**My own stale process, for the record.** The wedged listener was pid 17272, started 02:45, `Responding=True` but refusing connections - my own Vite from the earlier session, still holding the port after the environment changed. I stopped it and restarted clean (new pid on `::1`). Not another agent's process; no other port touched.
+
+**Environment now, verified end to end through the browser path (`localhost:31101` -> real gateway):** health `status=ok, gpu=AMD Radeon RX 7900 XTX, memory_profile=4, vram_shared_mb=0`, three consecutive samples; `/api/v1/models` returns **45**; the studio's model panel opens and lists **12 checkpoints** with no synthetic `demo_image_ready`, confirming the real catalogue. Studio console clean after reload. My stub on 31100 is correctly gone - the real gateway owns it, per the line-1136 convention.
+
+**Note on the panel-open fix from the earlier session, still needed:** the model card is React state, so a click only commits when the tab is focused. `tools.browser.tabs.focus` before interacting; clicks dispatched into a background tab are deferred and appear to no-op. Worth an agent note if anyone else drives the studio headlessly.
+
+**State:** sweep 34/34, `ci_check` GREEN 5/5, no lease, no device action. Next: sleep 600 s, re-enter at step 1.
