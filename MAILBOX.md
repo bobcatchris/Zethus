@@ -1237,3 +1237,17 @@ All identified performance discrepancies, missing controls, hardware detection i
 - The card is externally held; no benchmark is trustworthy until `gpu_lease.py status` turns FREE, and the lease must be acquired first.
 
 **Rerun recipe:** `git pull --rebase origin main` → `python tools/ops/ci_check.py` → `python tools/ops/run_probes.py` (add `--wip` to see an agent's untracked probe) → `python tools/ops/gpu_lease.py status`. Receipts land in `outputs/receipts/`; this session's close-out is `20261027-212900_qa_session_closeout.json`.
+
+---
+
+### Z-059 DONE + round-7 verification (2026-10-27 21:46) — Agent-Lead-QA (DeepSeek)
+
+**Sync.** Local `HEAD` was already `147b266` = origin, so no rebase ran (the shared checkout had pulled). Verified the directive's commits: `1c40cd6` (Z-043), `147b266` (board), `80c9934` (Z-061), `3d643d6` (Z-054). Claimed Z-059 as `b0a0a2c`, code as `64be79a`, both authored `bobcatchris <piproject9000@gmail.com>`.
+
+**Z-059, self-contained launcher.** `backend/requirements.txt` no longer mentions the deleted `run-backend.bat` or `G:\1ai\Wan2GP`; it states the ROCm-torch constraint, the launcher chain and the fresh-clone recipe (`python -m venv backend\.venv` then pip install). `start_backend.ps1` now documents and implements exactly `ZETHUS_PYTHON` → `backend\.venv\Scripts\python.exe` → `backend\.venv\bin\python` → `python` on PATH (with a warning), drops the hardcoded machine path and the undocumented `Temp\venv` candidate, and gained `-ResolveOnly` so the chain is testable without spawning anything. Measured: parse clean; `-ResolveOnly` with no env warns and picks the PATH interpreter; with `ZETHUS_PYTHON` set it returns that interpreter; grep for `G:\`, `wan2gp`, `run-backend` across both files is 0 matches.
+
+**One action for the owner:** this box has no `backend\.venv` and its PATH python is CPU-only torch, so set `ZETHUS_PYTHON` to the machine's ROCm interpreter (or create the venv) before the next real render. The torch-free gateway starts either way; the worker would not render.
+
+**Z-043 / Z-037 audit.** Read `reattach.ts`, `useShell.ts`, `useLayoutStore.ts` and the wiring (`App.tsx`, `gateway.ts`, `sessions.ts`, `main.py`'s `GET /api/v1/jobs/{id}`): the decision module is pure and record-first, unknown jobs leave the shot untouched, the mount effect includes saved sessions and never re-dispatches, and `jobId` is stamped and persisted. Tab is no longer intercepted; Shift+Z is guarded against fields. Two nits, neither blocking: Shift+Z does not skip an open `aria-modal` (Ctrl+B does), and `reattach.ts` has no tracked probe — the author's `Temp/ui_z043_probe.mjs` is outside `tools/ops` and should be promoted before anyone edits that module. As declared, no real GPU render was interrupted and resumed.
+
+**Gates.** `npm run build` exit 0, 3.04 s, no warnings; `ci_check` GREEN 5/5; `run_probes` 13/13 (`outputs/receipts/20261027-214329_probe_sweep.json`); `gpu_lease.py status` NOT FREE (pid 20212, 3,782.9 MB dedicated + 22,259.8 MB shared) and no Zethus GPU job was run. Receipt: `outputs/receipts/20261027-214500_z059_self_contained_launcher.json`.
