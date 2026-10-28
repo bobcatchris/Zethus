@@ -1,9 +1,10 @@
-// The LTX 2.5 video transformer as a whole, executed through the backend plugin ABI: the input projection, the timestep
-// conditioning, the position tables, the blocks one after another, and the output head. It is the engine's LTXModel for the
-// video stream (the audio stream and the audio/video cross attention are not run), a text context that is already at the
-// stream's width, and one noise level for the pass, which every token follows unless ModelInputs::token_scale gives some tokens
-// a share of it (image conditioning: a held token's timestep is its denoise mask times sigma). In the order it runs (T tokens,
-// S context tokens):
+// An LTX 2.5 transformer stream as a whole, executed through the backend plugin ABI: the input projection, the timestep
+// conditioning, the position tables, the blocks one after another, and the output head. It is the engine's LTXModel for one
+// stream on its own, the video stream (width 4096, three position axes) or the audio stream (width 2048, one position axis; see
+// video_stream_dims() and audio_stream_dims(); the audio/video cross attention between the two is not run), a text context that
+// is already at the stream's width, and one noise level for the pass, which every token follows unless ModelInputs::token_scale
+// gives some tokens a share of it (image conditioning: a held token's timestep is its denoise mask times sigma). In the order it
+// runs (T tokens, S context tokens):
 //
 //   x0       = patchify(latent)                                  Linear, in_channels -> dim
 //   t_proj   = sinusoid((scale * sigma) * timestep_scale)        width timestep_channels, cosines first (ltx25_conditioning.hpp);
@@ -52,7 +53,7 @@
 
 namespace zethus::ltx25 {
 
-// The shape of the whole model. The defaults are the 22B model's video stream.
+// The shape of the whole model. The defaults are the 22B model's video stream; audio_stream_dims() is its audio stream.
 struct ModelDims {
   BlockDims block;                       // the stream's width and every block's shape
   std::uint32_t layers{48};
@@ -61,9 +62,26 @@ struct ModelDims {
   std::uint32_t timestep_channels{256};  // width of the sinusoidal timestep embedding
   float timestep_scale{1000.0F};         // sigma is multiplied by this before it is embedded
   double rope_theta{10000.0};
-  std::array<std::uint32_t, 3> rope_max_pos{20, 2048, 2048};
+  std::array<std::uint32_t, 3> rope_max_pos{20, 2048, 2048};  // the extent of each position axis; the first `rope_axes` count
   bool rope_middle_grid{true};
+  std::uint32_t rope_axes{3};  // position axes: 3 (time, height, width) for the video stream, 1 (time) for the audio stream
 };
+
+// The 22B model's two streams: the video stream (the defaults) and the audio stream, which is 48 blocks of width 2048 (32 heads of
+// 64, a feed-forward of 8192, a text context of 2048), 128 latent channels, a one-axis RoPE over time with an extent of 20
+// seconds, and the same timestep conditioning.
+inline ModelDims video_stream_dims() {
+  ModelDims d;
+  d.block = video_block_dims();
+  return d;
+}
+inline ModelDims audio_stream_dims() {
+  ModelDims d;
+  d.block = audio_block_dims();
+  d.rope_max_pos = {20, 0, 0};
+  d.rope_axes = 1;
+  return d;
+}
 
 // The layers outside the blocks, each a Linear with a bias.
 enum class HeadLinear : std::uint8_t {
@@ -91,10 +109,13 @@ class ModelWeightSource {
   virtual Result<std::unique_ptr<BlockWeightSource>> block(std::uint32_t index) = 0;
 };
 
-// Reads the model from the distilled transformer checkpoint. `file` must outlive the source and everything made from it.
+// Reads the model from the distilled transformer checkpoint. `file` must outlive the source and everything made from it. The audio
+// stream's layers carry the video stream's names with "audio_" in front ("audio_patchify_proj", "audio_adaln_single.linear", ...).
 class CheckpointModelSource final : public ModelWeightSource {
  public:
-  explicit CheckpointModelSource(const SafetensorsFile& file) : file_(file) {}
+  explicit CheckpointModelSource(const SafetensorsFile& file, Stream stream = Stream::Video) : file_(file), stream_(stream) {}
+
+  Stream stream() const noexcept { return stream_; }
 
   Result<LinearWeights> head_linear(HeadLinear slot) override;
   Result<std::vector<float>> output_table() override;
@@ -102,6 +123,7 @@ class CheckpointModelSource final : public ModelWeightSource {
 
  private:
   const SafetensorsFile& file_;
+  Stream stream_;
 };
 
 struct ModelInputs {
@@ -109,7 +131,7 @@ struct ModelInputs {
   std::uint32_t context_tokens{0};  // S
   float sigma{0.0F};                // the noise level; the timestep embedded is sigma * ModelDims::timestep_scale
   std::span<const float> latent;    // [T, in_channels]
-  std::span<const float> positions; // [3, T, 2]: each token's patch bounds, lower then upper, along time, height, width
+  std::span<const float> positions; // [rope_axes, T, 2]: each token's patch bounds, lower then upper, along time, height, width (video) or time (audio)
   std::span<const float> context;   // [S, context_dim]
   // Each token's share of the noise level, [T], or empty for every token at 1. A token's timestep is then
   // (token_scale * sigma) * ModelDims::timestep_scale, in float32 in that order, which is what the engine embeds: its token_scale

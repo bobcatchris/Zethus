@@ -158,6 +158,18 @@ if(ZETHUS_ENABLE_HIP)
       LABELS real-files
       SKIPPABLE
       TIMEOUT 7200)
+
+  # The audio stream on its own on the GPU: its blocks and head each given the engine's own input, its forward and its eight-step
+  # stage-one chain against the engine's own tensors (float32 and bfloat16). Skipped without the lease, and without the
+  # checkpoint or the golden files.
+  zethus_add_test(ltx25_audio_hip_test
+      SOURCES models/ltx25_audio_hip_test.cpp
+      LIBS zethus_ltx25 zethus_models
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
 endif()
 
 if(ZETHUS_ENABLE_CUDA)
@@ -243,6 +255,18 @@ zethus_add_test(ltx25_sampler_golden_test
 # the better part of an hour; ZETHUS_SAMPLER_STEPS=<n> runs only the first n steps of each chain). Skipped without the files.
 zethus_add_test(ltx25_pass_golden_test
     SOURCES models/ltx25_pass_golden_test.cpp
+    LIBS zethus_ltx25 zethus_models
+    DEPENDS zethus_backend_mock
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 7200)
+
+# The audio stream on its own (48 blocks of width 2048 on a one-axis RoPE) on the host reference, against the engine's own audio
+# modules (native/tools/ltx_audio_golden.py writes the goldens under Temp/golden/): every block given the engine's input, the
+# head, the forward in float32 and bfloat16, the sampler's arithmetic, and the eight-step chain teacher-forced, free-running and in
+# bfloat16 (ZETHUS_SAMPLER_STEPS=<n> runs only the first n steps of each chain). Skipped without the checkpoint or the goldens.
+zethus_add_test(ltx25_audio_golden_test
+    SOURCES models/ltx25_audio_golden_test.cpp
     LIBS zethus_ltx25 zethus_models
     DEPENDS zethus_backend_mock
     LABELS real-files

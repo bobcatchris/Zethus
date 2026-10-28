@@ -1,5 +1,5 @@
-// The weights of one LTX 2.5 video-stream transformer block, as the native core reads them, and the
-// ConvRot rules the quantized ones follow.
+// The weights of one LTX 2.5 transformer block (the video stream's or the audio stream's), as the native core reads them, and
+// the ConvRot rules the quantized ones follow.
 //
 // A quantized linear layer in the distilled checkpoint is stored as four tensors:
 //
@@ -29,7 +29,18 @@
 
 namespace zethus::ltx25 {
 
-// The shape of one block. The defaults are the 22B model's video stream.
+// The two streams of the audio/video checkpoint. Both are made of the same kind of block; the audio stream's tensors carry the
+// video stream's names with "audio_" in front of the module ("audio_attn1.to_q", "audio_ff.net.0.proj",
+// "audio_scale_shift_table", and at the model level "audio_patchify_proj", "audio_adaln_single", "audio_proj_out").
+enum class Stream : std::uint8_t { Video, Audio };
+
+// "video" or "audio", for messages.
+const char* stream_name(Stream stream) noexcept;
+// What a stream's tensor names carry in front of the module name: "" for the video stream, "audio_" for the audio stream.
+const char* stream_prefix(Stream stream) noexcept;
+
+// The shape of one block. The defaults are the 22B model's video stream; the audio stream's are width 2048, 32 heads of 64, a
+// feed-forward of 8192 and a text context of 2048 (audio_block_dims()).
 struct BlockDims {
   std::uint32_t dim{4096};          // width of the video stream
   std::uint32_t heads{32};
@@ -41,6 +52,18 @@ struct BlockDims {
   // Width of the attention projections: every head side by side.
   std::uint32_t inner() const noexcept { return heads * head_dim; }
 };
+
+// The 22B model's blocks, per stream.
+inline BlockDims video_block_dims() noexcept { return BlockDims{}; }
+inline BlockDims audio_block_dims() noexcept {
+  BlockDims d;
+  d.dim = 2048;
+  d.heads = 32;
+  d.head_dim = 64;
+  d.ff_dim = 8192;
+  d.context_dim = 2048;
+  return d;
+}
 
 // One linear layer decoded to float32, row-major [out_features, in_features].
 struct LinearWeights {
@@ -116,15 +139,16 @@ Result<std::vector<float>> regular_hadamard(std::uint32_t group_size);
 Result<LinearWeights> read_linear(const SafetensorsFile& file, const std::string& stem);
 Result<std::vector<float>> read_vector(const SafetensorsFile& file, const std::string& key);
 
-// Reads one block of the distilled transformer checkpoint ("model.diffusion_model.transformer_blocks.<i>.").
-// `file` must outlive the source.
+// Reads one block of the distilled transformer checkpoint ("model.diffusion_model.transformer_blocks.<i>."), the video stream's
+// or the audio stream's (whose module names carry "audio_" in front, see Stream). `file` must outlive the source.
 class CheckpointBlockSource final : public BlockWeightSource {
  public:
-  CheckpointBlockSource(const SafetensorsFile& file, std::uint32_t block_index);
+  CheckpointBlockSource(const SafetensorsFile& file, std::uint32_t block_index, Stream stream = Stream::Video);
   // Another key prefix, for a file that names its tensors differently.
-  CheckpointBlockSource(const SafetensorsFile& file, std::string key_prefix);
+  CheckpointBlockSource(const SafetensorsFile& file, std::string key_prefix, Stream stream = Stream::Video);
 
   const std::string& key_prefix() const noexcept { return prefix_; }
+  Stream stream() const noexcept { return stream_; }
 
   Result<LinearWeights> linear(LinearSlot slot) override;
   Result<std::vector<float>> vector(VectorSlot slot) override;
@@ -132,6 +156,7 @@ class CheckpointBlockSource final : public BlockWeightSource {
  private:
   const SafetensorsFile& file_;
   std::string prefix_;
+  Stream stream_;
 };
 
 }  // namespace zethus::ltx25

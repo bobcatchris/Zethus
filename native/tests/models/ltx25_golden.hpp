@@ -32,6 +32,7 @@
 
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/ltx25_block.hpp"
+#include "zethus/core/ltx25_model.hpp"
 #include "zethus/core/ltx25_weights.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/formats/safetensors.hpp"
@@ -54,6 +55,66 @@ inline std::filesystem::path golden_dir() {
   const char* env = std::getenv("ZETHUS_GOLDEN_DIR");
   if (env != nullptr && *env != '\0') return std::filesystem::path(env);
   return std::filesystem::path(ZETHUS_REPO_ROOT_DIR) / "Temp" / "golden";
+}
+
+// What differs between the golden of one stream of the model and the golden of another: the stream's weights and size, the tokens
+// the golden pass runs on, the files (the golden tensors under golden_dir(), never committed; their summary under
+// native/tests/data/, committed) and the tools that write them. The whole-transformer and the sampler tests (the headers
+// ltx25_transformer_golden.hpp and ltx25_sampler_golden.hpp) take one as their last argument and default to the video stream's, so
+// the tests written for the video stream are unchanged; the audio stream's tests pass audio_spec() and are judged by the same rules.
+struct StreamSpec {
+  const char* label;                // for the log: "video" or "audio"
+  zethus::ltx25::Stream stream;     // whose weights
+  zethus::ltx25::ModelDims dims;    // the stream's shape
+  std::uint32_t tokens;             // latent tokens of the golden pass
+  std::uint32_t context;            // context tokens
+  std::uint32_t channels;           // channels of one latent token
+  const char* forward_name;         // the forward golden: its file's stem and its key in the summary
+  const char* forward_schema;
+  const char* forward_summary;      // the summary's file name under native/tests/data/
+  const char* forward_tool;         // what writes it, named in the skip message
+  const char* chain_name;           // the chain golden's file stem
+  const char* chain_schema;
+  const char* chain_summary;
+  const char* chain_tool;
+};
+
+// The video stream: 64 latent tokens (a 2 x 4 x 8 grid) and 32 context tokens.
+inline const StreamSpec& video_spec() {
+  static const StreamSpec spec{"video",
+                               zethus::ltx25::Stream::Video,
+                               zethus::ltx25::video_stream_dims(),
+                               kTokens,
+                               kContext,
+                               128,
+                               "ltx25_transformer_t64_s32",
+                               "zethus.native.ltx_transformer_golden/1",
+                               "ltx25_transformer_golden.json",
+                               "native/tools/ltx_transformer_golden.py",
+                               "ltx25_sampler_t64_s32",
+                               "zethus.native.ltx_sampler_golden/1",
+                               "ltx25_sampler_golden.json",
+                               "native/tools/ltx_sampler_golden.py --what chain --bf16"};
+  return spec;
+}
+
+// The audio stream: 125 latent tokens (5 seconds at 25 per second) and 32 context tokens, already at the stream's width.
+inline const StreamSpec& audio_spec() {
+  static const StreamSpec spec{"audio",
+                               zethus::ltx25::Stream::Audio,
+                               zethus::ltx25::audio_stream_dims(),
+                               125,
+                               32,
+                               128,
+                               "ltx25_audio_t125_s32",
+                               "zethus.native.ltx_audio_golden/1",
+                               "ltx25_audio_golden.json",
+                               "native/tools/ltx_audio_golden.py --what forward",
+                               "ltx25_audio_chain_t125_s32",
+                               "zethus.native.ltx_audio_golden/1",
+                               "ltx25_audio_golden.json",
+                               "native/tools/ltx_audio_golden.py --what chain"};
+  return spec;
 }
 
 inline std::string golden_name(std::uint32_t block) {

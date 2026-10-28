@@ -25,8 +25,9 @@ struct RopeSpec {
   std::uint32_t dim{4096};  // width of the stream; the tables hold dim / 2 entries per token, split over the heads
   std::uint32_t heads{32};
   double theta{10000.0};
-  std::array<std::uint32_t, 3> max_pos{20, 2048, 2048};  // the extent of each position axis (time, height, width)
+  std::array<std::uint32_t, 3> max_pos{20, 2048, 2048};  // the extent of each position axis (time, height, width); the first `axes` count
   bool middle_grid{true};                                // a token sits at the middle of its patch's bounds, not at the lower bound
+  std::uint32_t axes{3};                                 // position axes: 3 for the video stream (time, height, width), 1 for the audio stream (time)
 };
 
 // The split RoPE tables, each [heads, tokens, dim / 2 / heads], float32.
@@ -35,10 +36,11 @@ struct RopeTables {
   std::vector<float> sin;
 };
 
-// `positions` is [3, tokens, 2]: for each position axis and token the patch's lower and upper bound. The frequency grid is
-// theta^linspace(0, 1, dim / 6) * pi / 2 in float64 rounded once to float32; a token's angle for frequency j and axis a is
-// grid[j] * (2 * (position[a] / max_pos[a]) - 1) in float32; the entries are laid out frequency-major, axis-minor, after
-// (dim / 2 - 3 * (dim / 6)) leading entries that rotate nothing (cos 1, sin 0), then grouped per head.
+// `positions` is [axes, tokens, 2] (spec.axes: 3 for the video stream, 1 for the audio stream): for each position axis and
+// token the patch's lower and upper bound. The frequency grid is theta^linspace(0, 1, dim / (2 * axes)) * pi / 2 in float64
+// rounded once to float32; a token's angle for frequency j and axis a is grid[j] * (2 * (position[a] / max_pos[a]) - 1) in
+// float32; the entries are laid out frequency-major, axis-minor, after (dim / 2 - axes * (dim / (2 * axes))) leading entries
+// that rotate nothing (cos 1, sin 0), then grouped per head. With one axis nothing is left over: every entry rotates.
 Result<RopeTables> split_rope_tables(const RopeSpec& spec, std::span<const float> positions, std::uint32_t tokens);
 
 }  // namespace zethus::ltx25

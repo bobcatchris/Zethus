@@ -164,8 +164,9 @@ Result<SamplerResult> run_sampler(const SamplerPass& pass, const SamplerInputs& 
                                   bool capture_trace = false);
 
 // ----------------------------------------------------------------------------------------- the transformer as the velocity
-// What a step's transformer call sees besides the latent and sigma: the pass's positions ([3, tokens, 2]) and text context, and
-// for a pass with held tokens each token's share of sigma. The spans must outlive the function.
+// What a step's transformer call sees besides the latent and sigma: the pass's positions ([rope_axes, tokens, 2]: 3 axes for the
+// video stream, 1 for the audio stream) and text context, and for a pass with held tokens each token's share of sigma. The spans
+// must outlive the function.
 struct ModelStepContext {
   std::uint32_t tokens{0};
   std::uint32_t context_tokens{0};

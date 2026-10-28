@@ -1,12 +1,14 @@
 // Support for the tests that run the distilled SAMPLER of LTX 2.5 around the real checkpoint's video transformer and compare it,
 // step by step, with the chain the engine's own sampler modules produced (native/tools/ltx_sampler_golden.py writes the golden
 // file under Temp/golden/; it is never committed, its summary is). Shared by the host-reference test and the device test, so
-// both are judged by the same rules.
+// both are judged by the same rules. Every function here takes a StreamSpec (ltx25_golden.hpp) as its last argument and defaults to
+// the video stream's; the audio stream's chain (native/tools/ltx_audio_golden.py) passes audio_spec() and is judged by the same rules.
 //
 // What the pass is: stage one of the route as the engine runs it. The schedule's 8 steps (1.0 down to 0.0), the ancestral Euler
-// rule (eta 1, s_noise 1), noise scale 1.0, a 2 x 4 x 8 grid of 64 latent tokens of 128 channels, 32 context tokens, no
-// conditioning, one transformer call per step. The initial state, the text context, the positions and every noise draw are the
-// golden's own (the engine draws on a device generator whose stream a CPU cannot reproduce; the sampler takes noise as input).
+// rule (eta 1, s_noise 1), noise scale 1.0, a 2 x 4 x 8 grid of 64 latent tokens of 128 channels (the audio stream: 125 tokens of
+// 128 channels), 32 context tokens, no conditioning, one transformer call per step. The initial state, the text context, the
+// positions and every noise draw are the golden's own (the engine draws on a device generator whose stream a CPU cannot
+// reproduce; the sampler takes noise as input).
 //
 // Four views of the same pass, because they answer different questions:
 //
@@ -67,8 +69,6 @@
 
 namespace golden::sampler {
 
-inline constexpr const char* kName = "ltx25_sampler_t64_s32";
-inline constexpr const char* kSchema = "zethus.native.ltx_sampler_golden/1";
 inline constexpr std::uint32_t kSteps = 8;
 inline constexpr std::uint32_t kChannels = 128;
 inline constexpr double kLocalRelL2 = 1.5e-4;      // velocity, denoised estimate and latent of a float32 step fed the engine's latent
@@ -79,12 +79,12 @@ enum class Feed {
   TeacherForced  // each step starts from the engine's latent entering it
 };
 
-inline std::filesystem::path summary_path() {
-  return std::filesystem::path(ZETHUS_REPO_ROOT_DIR) / "native" / "tests" / "data" / "ltx25_sampler_golden.json";
+inline std::filesystem::path summary_path(const StreamSpec& spec = video_spec()) {
+  return std::filesystem::path(ZETHUS_REPO_ROOT_DIR) / "native" / "tests" / "data" / spec.chain_summary;
 }
 
-inline zethus::json::Value load_summary() {
-  std::ifstream in(summary_path(), std::ios::binary);
+inline zethus::json::Value load_summary(const StreamSpec& spec = video_spec()) {
+  std::ifstream in(summary_path(spec), std::ios::binary);
   ZT_REQUIRE(in.good());
   const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   zethus::Result<zethus::json::Value> parsed = zethus::json::parse(text);
@@ -123,19 +123,19 @@ inline std::vector<double> chain_growth(const std::vector<double>& latent_noise)
 // All tensors of the golden file, as float32.
 class File {
  public:
-  File() {
-    path_ = golden_dir() / (std::string(kName) + ".safetensors");
+  explicit File(const StreamSpec& spec = video_spec()) {
+    path_ = golden_dir() / (std::string(spec.chain_name) + ".safetensors");
     if (!std::filesystem::is_regular_file(path_)) {
-      ZT_SKIP("the golden file " + zethus::path_to_utf8(path_) + " is absent (run native/tools/ltx_sampler_golden.py --what chain --bf16)");
+      ZT_SKIP("the golden file " + zethus::path_to_utf8(path_) + " is absent (run " + spec.chain_tool + ")");
     }
     zethus::Result<zethus::SafetensorsFile> file = zethus::SafetensorsFile::open(path_);
     ZT_REQUIRE_OK(file);
     file_.emplace(std::move(file).value());
-    expect_metadata("schema", kSchema);
-    expect_metadata("layers", "48");
+    expect_metadata("schema", spec.chain_schema);
+    expect_metadata("layers", std::to_string(spec.dims.layers));
     expect_metadata("steps", std::to_string(kSteps));
-    expect_metadata("tokens", std::to_string(kTokens));
-    expect_metadata("context", std::to_string(kContext));
+    expect_metadata("tokens", std::to_string(spec.tokens));
+    expect_metadata("context", std::to_string(spec.context));
   }
 
   bool has(const std::string& name) const { return file_->index().find(name) != nullptr; }
@@ -217,9 +217,9 @@ inline std::vector<float> golden_schedule(const File& gold) {
 
 // No transformer: the engine's velocity and noise of every step go in, the engine's estimates and latents are compared on the way
 // out. This isolates the sampler's arithmetic on real-sized tensors from everything the transformer does.
-inline void verify_arithmetic_given_the_engines_velocities() {
-  const File gold;
-  const zethus::ltx25::Layout layout{kTokens, kChannels};
+inline void verify_arithmetic_given_the_engines_velocities(const StreamSpec& spec = video_spec()) {
+  const File gold(spec);
+  const zethus::ltx25::Layout layout{spec.tokens, spec.channels};
   const std::vector<float> sigmas = golden_schedule(gold);
   const std::vector<float> latent_init = gold.get("latent_init");
   ZT_REQUIRE_EQ(latent_init.size(), layout.size());
@@ -244,7 +244,7 @@ inline void verify_arithmetic_given_the_engines_velocities() {
   zethus::Result<zethus::ltx25::SamplerResult> run = zethus::ltx25::run_sampler(pass, inputs, callbacks, true);
   ZT_REQUIRE_OK(run);
   ZT_REQUIRE_EQ(run.value().trace.size(), static_cast<std::size_t>(kSteps));
-  std::printf("sampler given the engine's own velocities and noise (arithmetic only)\n");
+  std::printf("%s sampler given the engine's own velocities and noise (arithmetic only)\n", spec.label);
   std::printf("  step  entering latent   denoised rel_l2   next rel_l2   elements not identical (denoised, next)\n");
   for (std::uint32_t i = 0; i < kSteps; ++i) {
     const std::vector<float> want_denoised = gold.step(i, "denoised"), want_next = gold.step(i, "next");
@@ -281,11 +281,11 @@ inline Bounds bounds_for(Mode mode, Feed feed, std::uint32_t step, const std::ve
 // Runs the first `steps` steps of the pass (all of them when 0) around the real transformer, fed as `feed` says, and judges every
 // step as described at the top of this file.
 inline Report verify(zethus::host::Context& ctx, zethus::DType activation, Mode mode, Feed feed, std::uint32_t steps,
-                     const zethus::ltx25::BlockOptions& options = {}) {
+                     const zethus::ltx25::BlockOptions& options = {}, const StreamSpec& spec = video_spec()) {
   const std::filesystem::path checkpoint_path = need_checkpoint();
-  const File gold;
+  const File gold(spec);
   const std::uint32_t count = steps == 0 ? kSteps : std::min(steps, kSteps);
-  const zethus::json::Value summary = load_summary();
+  const zethus::json::Value summary = load_summary(spec);
   const std::vector<double> latent_noise = engine_noise(summary, "latent_after_step"), velocity_noise = engine_noise(summary, "velocity"),
                             denoised_noise = engine_noise(summary, "denoised");
   ZT_REQUIRE_EQ(latent_noise.size(), static_cast<std::size_t>(kSteps));
@@ -295,8 +295,8 @@ inline Report verify(zethus::host::Context& ctx, zethus::DType activation, Mode 
 
   zethus::Result<zethus::SafetensorsFile> checkpoint = zethus::SafetensorsFile::open(checkpoint_path);
   ZT_REQUIRE_OK(checkpoint);
-  zethus::ltx25::CheckpointModelSource source(checkpoint.value());
-  const zethus::ltx25::ModelDims dims{};  // the 22B model's video stream
+  zethus::ltx25::CheckpointModelSource source(checkpoint.value(), spec.stream);
+  const zethus::ltx25::ModelDims& dims = spec.dims;  // the 22B model's stream
 
   Report report;
   const auto t0 = std::chrono::steady_clock::now();
@@ -306,7 +306,7 @@ inline Report verify(zethus::host::Context& ctx, zethus::DType activation, Mode 
 
   const std::vector<float> sigmas = golden_schedule(gold);
   const std::vector<float> latent_init = gold.get("latent_init"), context = gold.get("context"), positions = gold.get("positions");
-  const zethus::ltx25::Layout layout{kTokens, kChannels};
+  const zethus::ltx25::Layout layout{spec.tokens, spec.channels};
   const char* label = mode == Mode::F32 ? "f32" : "bf16";
   const char* feed_label = feed == Feed::FreeRunning ? "free-running" : "teacher-forced";
 
@@ -314,7 +314,7 @@ inline Report verify(zethus::host::Context& ctx, zethus::DType activation, Mode 
   // model for no stages)
   std::uint32_t current = 0;  // the step being run (a teacher-forced step is a pass of one step, whose own index is 0)
   std::vector<std::map<std::string, std::vector<float>>> kept(count);
-  zethus::ltx25::ModelStepContext step_context{kTokens, kContext, positions, context, mode == Mode::F32};
+  zethus::ltx25::ModelStepContext step_context{spec.tokens, spec.context, positions, context, mode == Mode::F32};
   const auto global_step = [&](const zethus::ltx25::StepInfo& info) { return feed == Feed::FreeRunning ? info.index : current; };
   zethus::ltx25::ModelObserver observer;
   if (mode == Mode::F32) {
@@ -336,7 +336,7 @@ inline Report verify(zethus::host::Context& ctx, zethus::DType activation, Mode 
     std::fflush(stdout);
   };
 
-  std::printf("sampler around the transformer (%s activations, %s), %u of %u steps\n", label, feed_label, count, kSteps);
+  std::printf("%s sampler around the transformer (%s activations, %s), %u of %u steps\n", spec.label, label, feed_label, count, kSteps);
   std::vector<zethus::ltx25::StepTrace> traces;
   const auto run_started = std::chrono::steady_clock::now();
   if (feed == Feed::FreeRunning) {

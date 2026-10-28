@@ -141,10 +141,11 @@ Shape head_shape(HeadLinear slot, const ModelDims& m) {
   return {0, 0};
 }
 
-// One block's weights: quantized layers rotate with group 16, the gates are plain, the feed-forward has no bias.
+// One block's weights: quantized layers rotate with group 16, the gates are plain, the feed-forward has no bias (the video
+// stream's) unless `ff_bias` asks for one (the audio stream's).
 class RandomBlock final : public BlockWeightSource {
  public:
-  RandomBlock(const BlockDims& d, std::uint64_t seed) {
+  RandomBlock(const BlockDims& d, std::uint64_t seed, bool ff_bias = false) {
     Lcg rng(seed);
     for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
       const auto slot = static_cast<LinearSlot>(i);
@@ -156,7 +157,7 @@ class RandomBlock final : public BlockWeightSource {
       const bool ff = slot == LinearSlot::FfIn || slot == LinearSlot::FfOut;
       w.rotation_group = gate ? 0 : 16;
       w.weight = random_floats(rng, static_cast<std::size_t>(s.out) * s.in, 1.6 / std::sqrt(static_cast<double>(s.in)));
-      if (!ff) w.bias = random_floats(rng, s.out, 0.2);
+      if (!ff || ff_bias) w.bias = random_floats(rng, s.out, 0.2);
     }
     for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
       const auto slot = static_cast<VectorSlot>(i);
@@ -182,7 +183,7 @@ class RandomBlock final : public BlockWeightSource {
 // at a block or to hand out an edited head layer.
 class RandomModel final : public ModelWeightSource {
  public:
-  RandomModel(const ModelDims& m, std::uint64_t seed) : dims_(m), seed_(seed) {
+  RandomModel(const ModelDims& m, std::uint64_t seed, bool ff_bias = false) : dims_(m), seed_(seed), ff_bias_(ff_bias) {
     Lcg rng(seed ^ 0x5eedULL);
     for (std::size_t i = 0; i < kHeadLinearCount; ++i) {
       const Shape s = head_shape(static_cast<HeadLinear>(i), m);
@@ -207,7 +208,7 @@ class RandomModel final : public ModelWeightSource {
     if (index == fail_block) return make_error(Errc::Io, "synthetic block failure");
     ++alive;
     max_alive = std::max(max_alive, alive);
-    return std::unique_ptr<BlockWeightSource>(std::make_unique<Counted>(this, index, dims_.block, seed_ * 1009 + index));
+    return std::unique_ptr<BlockWeightSource>(std::make_unique<Counted>(this, index, dims_.block, seed_ * 1009 + index, ff_bias_));
   }
 
   const LinearWeights& head(HeadLinear slot) const { return head_[static_cast<std::size_t>(slot)]; }
@@ -226,7 +227,7 @@ class RandomModel final : public ModelWeightSource {
  private:
   class Counted final : public BlockWeightSource {
    public:
-    Counted(RandomModel* owner, std::uint32_t, const BlockDims& d, std::uint64_t seed) : owner_(owner), inner_(d, seed) {}
+    Counted(RandomModel* owner, std::uint32_t, const BlockDims& d, std::uint64_t seed, bool ff_bias) : owner_(owner), inner_(d, seed, ff_bias) {}
     ~Counted() override { --owner_->alive; }
     Result<LinearWeights> linear(LinearSlot slot) override { return inner_.linear(slot); }
     Result<std::vector<float>> vector(VectorSlot slot) override { return inner_.vector(slot); }
@@ -238,6 +239,7 @@ class RandomModel final : public ModelWeightSource {
 
   ModelDims dims_;
   std::uint64_t seed_;
+  bool ff_bias_;
   std::array<LinearWeights, kHeadLinearCount> head_;
   std::vector<float> table_;
   HeadLinear edit_slot_{HeadLinear::Patchify};
@@ -245,7 +247,9 @@ class RandomModel final : public ModelWeightSource {
 };
 
 // The block weights the model draws for block `index`, to build the same block by hand.
-RandomBlock block_weights(const ModelDims& m, std::uint64_t model_seed, std::uint32_t index) { return RandomBlock(m.block, model_seed * 1009 + index); }
+RandomBlock block_weights(const ModelDims& m, std::uint64_t model_seed, std::uint32_t index, bool ff_bias = false) {
+  return RandomBlock(m.block, model_seed * 1009 + index, ff_bias);
+}
 
 struct Inputs {
   std::uint32_t tokens{0}, context_tokens{0};
@@ -287,6 +291,18 @@ Inputs make_inputs(const ModelDims& m, std::uint32_t frames, std::uint32_t rows,
     }
   }
   return in;
+}
+
+// The audio stream's positions as the engine's patchifier forms them, [1, tokens, 2]: latent frame i covers the mel frames
+// [max(0, 4i - 3), 4i + 1) of 10 ms each, in seconds.
+std::vector<float> audio_positions(std::uint32_t tokens) {
+  std::vector<float> out(static_cast<std::size_t>(tokens) * 2);
+  for (std::uint32_t i = 0; i < tokens; ++i) {
+    const std::int64_t start = std::max<std::int64_t>(0, 4LL * i - 3), end = 4LL * i + 1;
+    out[2ULL * i] = static_cast<float>(start) * 160.0F / 16000.0F;
+    out[2ULL * i + 1] = static_cast<float>(end) * 160.0F / 16000.0F;
+  }
+  return out;
 }
 
 host::Context mock_context() {
@@ -332,19 +348,20 @@ Vec sinusoid64(double timestep, std::uint32_t width) {
   return out;
 }
 
-// The split RoPE tables from their definition, indexed by the flat entry u of a token's 3 * frequencies angles.
+// The split RoPE tables from their definition, indexed by the flat entry u of a token's axes * frequencies angles.
 struct Rope64 {
   Vec cos, sin;
 };
 
 Rope64 rope64(const RopeSpec& s, const std::vector<float>& positions, std::uint32_t tokens) {
-  const std::uint32_t total = s.dim / 2, frequencies = s.dim / 6, pad = total - 3 * frequencies, per_head = total / s.heads;
+  const std::uint32_t axes = s.axes;
+  const std::uint32_t total = s.dim / 2, frequencies = s.dim / (2 * axes), pad = total - axes * frequencies, per_head = total / s.heads;
   Rope64 out;
   out.cos.assign(static_cast<std::size_t>(s.heads) * tokens * per_head, 1.0);
   out.sin.assign(out.cos.size(), 0.0);
   for (std::uint32_t t = 0; t < tokens; ++t) {
     for (std::uint32_t p = pad; p < total; ++p) {
-      const std::uint32_t u = p - pad, j = u / 3, axis = u % 3;
+      const std::uint32_t u = p - pad, j = u / axes, axis = u % axes;
       const double lo = positions[(static_cast<std::size_t>(axis) * tokens + t) * 2];
       const double hi = positions[(static_cast<std::size_t>(axis) * tokens + t) * 2 + 1];
       const double where = s.middle_grid ? 0.5 * (lo + hi) : lo;
@@ -456,6 +473,47 @@ ZT_TEST(ltx25_conditioning, the_rope_tables_follow_their_definition) {
     ZT_CHECK(rel_l2(got.value().cos, want.cos) < 2e-3);
   }
 
+  // the audio stream: one position axis over time (positions [1, tokens, 2], as the engine's audio patchifier forms them), a
+  // frequency for every entry, so no leading entries that rotate nothing
+  {
+    RopeSpec audio;
+    audio.dim = 64;  // 32 entries per token over 2 heads of 16
+    audio.heads = 2;
+    audio.axes = 1;
+    audio.max_pos = {20, 0, 0};
+    for (const std::uint32_t tokens : {1U, 7U, 125U}) {
+      const std::vector<float> positions = audio_positions(tokens);
+      const Result<RopeTables> got = split_rope_tables(audio, positions, tokens);
+      ZT_REQUIRE_OK(got);
+      const Rope64 want = rope64(audio, positions, tokens);
+      ZT_REQUIRE_EQ(got.value().cos.size(), want.cos.size());
+      ZT_CHECK(max_abs_diff(got.value().cos, want.cos) < 2e-3);
+      ZT_CHECK(max_abs_diff(got.value().sin, want.sin) < 2e-3);
+      ZT_CHECK(rel_l2(got.value().sin, want.sin) < 2e-3);
+      // the first entry of the first head rotates by the first frequency (theta^0 * pi/2) times (2 * position / max_pos - 1)
+      for (std::uint32_t t = 0; t < tokens; ++t) {
+        const double middle = 0.5 * (static_cast<double>(positions[2ULL * t]) + static_cast<double>(positions[2ULL * t + 1]));
+        const double angle = (3.141592653589793 / 2.0) * (2.0 * middle / 20.0 - 1.0);
+        const std::size_t at = static_cast<std::size_t>(t) * 16;
+        ZT_CHECK_NEAR(static_cast<double>(got.value().cos[at]), std::cos(angle), 1e-6);
+        ZT_CHECK_NEAR(static_cast<double>(got.value().sin[at]), std::sin(angle), 1e-6);
+      }
+    }
+    // the same spec on a pass of one axis is not the 3-axis tables of the first axis: the frequencies are spread over one axis
+    const std::vector<float> positions = audio_positions(5);
+    RopeSpec three = audio;
+    three.axes = 3;
+    three.max_pos = {20, 20, 20};
+    std::vector<float> triple(positions);
+    triple.insert(triple.end(), positions.begin(), positions.end());
+    triple.insert(triple.end(), positions.begin(), positions.end());
+    const Result<RopeTables> one_axis = split_rope_tables(audio, positions, 5);
+    const Result<RopeTables> three_axes = split_rope_tables(three, triple, 5);
+    ZT_REQUIRE_OK(one_axis);
+    ZT_REQUIRE_OK(three_axes);
+    ZT_CHECK(!same_bits(one_axis.value().cos, three_axes.value().cos));
+  }
+
   // the leading entries that rotate nothing: dim 32 has 16 entries per token, 15 of them angles, so the first one is (1, 0) for
   // every token of the first head
   {
@@ -495,6 +553,18 @@ ZT_TEST(ltx25_conditioning, the_rope_tables_follow_their_definition) {
   bad = base;
   bad.max_pos[1] = 0;
   ZT_CHECK_ERR_MSG(split_rope_tables(bad, in.positions, in.tokens), Errc::InvalidArgument, "max_pos[1]");
+  bad = base;
+  bad.axes = 0;
+  ZT_CHECK_ERR_MSG(split_rope_tables(bad, in.positions, in.tokens), Errc::InvalidArgument, "position axes");
+  bad.axes = 4;
+  ZT_CHECK_ERR_MSG(split_rope_tables(bad, in.positions, in.tokens), Errc::InvalidArgument, "position axes");
+  bad = base;
+  bad.axes = 1;  // positions of three axes are not one
+  ZT_CHECK_ERR_MSG(split_rope_tables(bad, in.positions, in.tokens), Errc::InvalidArgument, "position values");
+  bad = base;
+  bad.axes = 1;
+  bad.max_pos[0] = 0;
+  ZT_CHECK_ERR_MSG(split_rope_tables(bad, audio_positions(in.tokens), in.tokens), Errc::InvalidArgument, "max_pos[0]");
   bad = base;
   bad.theta = 1.0;
   ZT_CHECK_ERR_MSG(split_rope_tables(bad, in.positions, in.tokens), Errc::InvalidArgument, "theta");
@@ -669,6 +739,104 @@ ZT_TEST(ltx25_model, the_noise_level_moves_only_what_it_should) {
   for (const char* same : {"x0", "cos", "sin"}) ZT_CHECK(same_bits(stage(ra.value(), same), stage(rb.value(), same)));
   // what does, differs
   for (const char* different : {"t_proj", "t_emb", "mod", "prompt_mod", "velocity"}) ZT_CHECK(!same_bits(stage(ra.value(), different), stage(rb.value(), different)));
+}
+
+// ================================================================================================ the audio stream
+
+ZT_TEST(ltx25_model, the_two_streams_have_the_22b_models_dimensions) {
+  const ModelDims video = video_stream_dims(), audio = audio_stream_dims();
+  ZT_CHECK_EQ(video.block.dim, 4096U);
+  ZT_CHECK_EQ(video.block.heads, 32U);
+  ZT_CHECK_EQ(video.block.head_dim, 128U);
+  ZT_CHECK_EQ(video.block.ff_dim, 16384U);
+  ZT_CHECK_EQ(video.block.context_dim, 4096U);
+  ZT_CHECK_EQ(video.rope_axes, 3U);
+  ZT_CHECK_EQ(video.layers, 48U);
+  ZT_CHECK_EQ(audio.block.dim, 2048U);
+  ZT_CHECK_EQ(audio.block.heads, 32U);
+  ZT_CHECK_EQ(audio.block.head_dim, 64U);
+  ZT_CHECK_EQ(audio.block.inner(), audio.block.dim);
+  ZT_CHECK_EQ(audio.block.ff_dim, 8192U);
+  ZT_CHECK_EQ(audio.block.context_dim, 2048U);
+  ZT_CHECK_EQ(audio.rope_axes, 1U);
+  ZT_CHECK_EQ(audio.rope_max_pos[0], 20U);
+  ZT_CHECK_EQ(audio.layers, 48U);
+  ZT_CHECK_EQ(audio.in_channels, 128U);
+  ZT_CHECK_EQ(audio.out_channels, 128U);
+  ZT_CHECK_EQ(audio.timestep_channels, 256U);
+  ZT_CHECK_EQ(std::string(stream_name(Stream::Video)), std::string("video"));
+  ZT_CHECK_EQ(std::string(stream_name(Stream::Audio)), std::string("audio"));
+  ZT_CHECK_EQ(std::string(stream_prefix(Stream::Video)), std::string());
+  ZT_CHECK_EQ(std::string(stream_prefix(Stream::Audio)), std::string("audio_"));
+}
+
+ZT_TEST(ltx25_model, the_audio_stream_runs_on_one_position_axis_with_a_feed_forward_bias) {
+  ModelDims dims = small_model();
+  dims.rope_axes = 1;
+  dims.rope_max_pos = {20, 0, 0};
+  RandomModel source(dims, 61, true);
+  const std::uint32_t tokens = 7;
+  Inputs in = make_inputs(dims, 1, 1, tokens, 3, 0.8F, 17);  // the latent and the context; the 3-axis positions are replaced
+  in.positions = audio_positions(tokens);
+  host::Context ctx = mock_context();
+  Result<Ltx25Model> model = Ltx25Model::create(ctx, dims, DType::F32, source);
+  ZT_REQUIRE_OK(model);
+  Result<ModelResult> run = model.value().run(in.view(), true);
+  ZT_REQUIRE_OK(run);
+  const ModelResult& r = run.value();
+  const std::vector<std::string> names = expected_stage_names(dims.layers);
+  ZT_REQUIRE_EQ(r.stages.size(), names.size());
+  for (std::size_t i = 0; i < names.size(); ++i) ZT_CHECK_EQ(r.stages[i].name, names[i]);
+
+  // the tables are the one-axis tables of the token positions
+  RopeSpec rope;
+  rope.dim = dims.block.dim;
+  rope.heads = dims.block.heads;
+  rope.theta = dims.rope_theta;
+  rope.max_pos = dims.rope_max_pos;
+  rope.axes = 1;
+  const Result<RopeTables> tables = split_rope_tables(rope, in.positions, in.tokens);
+  ZT_REQUIRE_OK(tables);
+  ZT_CHECK(same_bits(stage(r, "cos"), tables.value().cos));
+  ZT_CHECK(same_bits(stage(r, "sin"), tables.value().sin));
+
+  // the blocks composed by hand from the same weights, feed-forward biases included: the runner adds nothing and drops nothing
+  std::vector<float> x = stage(r, "x0");
+  for (std::uint32_t i = 0; i < dims.layers; ++i) {
+    RandomBlock weights = block_weights(dims, 61, i, true);
+    ZT_REQUIRE(!weights.linear(LinearSlot::FfIn).value().bias.empty());
+    ZT_REQUIRE(!weights.linear(LinearSlot::FfOut).value().bias.empty());
+    Result<Ltx25Block> block = Ltx25Block::create(ctx, dims.block, DType::F32, weights);
+    ZT_REQUIRE_OK(block);
+    BlockInputs bi;
+    bi.tokens = in.tokens;
+    bi.context_tokens = in.context_tokens;
+    bi.x = x;
+    bi.context = in.context;
+    bi.mod = stage(r, "mod");
+    bi.prompt_mod = stage(r, "prompt_mod");
+    bi.cos = stage(r, "cos");
+    bi.sin = stage(r, "sin");
+    Result<BlockResult> by_hand = block.value().run(bi, false);
+    ZT_REQUIRE_OK(by_hand);
+    x = by_hand.value().x;
+    if (!same_bits(stage(r, strf("x_block%02u", i)), x)) {
+      zt::record_failure(__FILE__, __LINE__, strf("block %u: the runner's output differs from the same block run by hand", i));
+    }
+  }
+  ZT_CHECK_EQ(r.velocity.size(), static_cast<std::size_t>(tokens) * dims.out_channels);
+
+  // positions of the video stream's size are not this stream's, whichever way the sizes are cut
+  Inputs wrong = in;
+  wrong.positions.assign(3ULL * tokens * 2, 0.5F);
+  ZT_CHECK_ERR_MSG(model.value().run(wrong.view(), false), Errc::InvalidArgument, "positions");
+
+  // a model that is told it has no position axis, or more than it has bounds for, cannot be created
+  ModelDims bad = dims;
+  bad.rope_axes = 0;
+  ZT_CHECK_ERR_MSG(Ltx25Model::create(ctx, bad, DType::F32, source), Errc::InvalidArgument, "rope_axes");
+  bad.rope_axes = 4;
+  ZT_CHECK_ERR_MSG(Ltx25Model::create(ctx, bad, DType::F32, source), Errc::InvalidArgument, "rope_axes");
 }
 
 // ================================================================================ tokens with their own timestep
@@ -1241,6 +1409,90 @@ ZT_TEST(ltx25_model, the_committed_golden_summary_agrees_with_the_default_dimens
     if (name == "t_proj" || name == "cos" || name == "sin") continue;  // formed in float32 in every run, judged by the float32 rule
     const json::Value* figure = noise->find(name);
     if (figure == nullptr || figure->find("rel_l2") == nullptr) zt::record_failure(__FILE__, __LINE__, "no bfloat16 noise figure for stage " + name);
+  }
+}
+
+// The same for the audio stream's golden (native/tools/ltx_audio_golden.py): the dimensions it was produced with, the one position
+// axis, the names and order of the stages its forward holds, the engine's bfloat16 noise figure of each, and the per-step figures
+// of its chain. The numerical comparison needs the checkpoint and the golden files and is ltx25_audio_golden_test.
+ZT_TEST(ltx25_model, the_committed_audio_golden_summary_agrees_with_the_audio_stream_dimensions_and_the_stage_names) {
+  const std::filesystem::path path = std::filesystem::path(ZETHUS_REPO_ROOT_DIR) / "native" / "tests" / "data" / "ltx25_audio_golden.json";
+  std::ifstream in(path, std::ios::binary);
+  ZT_REQUIRE(in.good());
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  const Result<json::Value> parsed = json::parse(text);
+  ZT_REQUIRE_OK(parsed);
+  const json::Value& root = parsed.value();
+  const json::Value* schema = root.find("schema");
+  ZT_REQUIRE(schema != nullptr && schema->is_string());
+  ZT_CHECK_EQ(schema->as_string(), std::string("zethus.native.ltx_audio_golden/1"));
+
+  const json::Value* reference = root.find("reference");
+  ZT_REQUIRE(reference != nullptr);
+  const json::Value* summary_dims = reference->find("dims");
+  ZT_REQUIRE(summary_dims != nullptr);
+  const auto number = [](const json::Value& where, const char* key) {
+    const json::Value* v = where.find(key);
+    if (v == nullptr || !v->is_number()) zt::fatal(__FILE__, __LINE__, std::string("the summary has no number '") + key + "'");
+    return v->as_number().f64;
+  };
+  const ModelDims dims = audio_stream_dims();
+  ZT_CHECK_EQ(number(*summary_dims, "layers"), static_cast<double>(dims.layers));
+  ZT_CHECK_EQ(number(*summary_dims, "dim"), static_cast<double>(dims.block.dim));
+  ZT_CHECK_EQ(number(*summary_dims, "heads"), static_cast<double>(dims.block.heads));
+  ZT_CHECK_EQ(number(*summary_dims, "head_dim"), static_cast<double>(dims.block.head_dim));
+  ZT_CHECK_EQ(number(*summary_dims, "context_dim"), static_cast<double>(dims.block.context_dim));
+  ZT_CHECK_EQ(number(*summary_dims, "ffn_dim"), static_cast<double>(dims.block.ff_dim));
+  ZT_CHECK_EQ(number(*summary_dims, "in_channels"), static_cast<double>(dims.in_channels));
+  ZT_CHECK_EQ(number(*summary_dims, "out_channels"), static_cast<double>(dims.out_channels));
+  const json::Value* max_pos = summary_dims->find("max_pos");
+  ZT_REQUIRE(max_pos != nullptr && max_pos->is_array());
+  ZT_REQUIRE_EQ(max_pos->as_array().size(), static_cast<std::size_t>(dims.rope_axes));
+  for (std::size_t i = 0; i < dims.rope_axes; ++i) ZT_CHECK_EQ(max_pos->as_array()[i].as_number().f64, static_cast<double>(dims.rope_max_pos[i]));
+  const json::Value* ff_bias = summary_dims->find("ff_bias");
+  ZT_REQUIRE(ff_bias != nullptr && ff_bias->is_bool());
+  ZT_CHECK(ff_bias->as_bool());  // the audio feed-forward has biases, the video one has none
+  const json::Value* rope = reference->find("rope");
+  ZT_REQUIRE(rope != nullptr);
+  ZT_CHECK_EQ(number(*rope, "axes"), static_cast<double>(dims.rope_axes));
+  ZT_CHECK_EQ(number(*rope, "positional_embedding_theta"), dims.rope_theta);
+  const json::Value* middle = rope->find("use_middle_indices_grid");
+  ZT_REQUIRE(middle != nullptr && middle->is_bool());
+  ZT_CHECK_EQ(middle->as_bool(), dims.rope_middle_grid);
+  ZT_CHECK_EQ(number(*reference, "timestep_scale_multiplier"), static_cast<double>(dims.timestep_scale));
+  ZT_CHECK_NEAR(number(*reference, "norm_eps"), static_cast<double>(dims.block.norm_eps), 1e-12);
+
+  // the forward's stages, in the runner's order and under its names: the video stream's
+  const json::Value* goldens = root.find("golden");
+  ZT_REQUIRE(goldens != nullptr);
+  const json::Value* entry = goldens->find("ltx25_audio_t125_s32");
+  ZT_REQUIRE(entry != nullptr);
+  const json::Value* order = entry->find("stage_order");
+  ZT_REQUIRE(order != nullptr && order->is_array());
+  const std::vector<std::string> want = expected_stage_names(dims.layers);
+  ZT_REQUIRE_EQ(order->as_array().size(), want.size());
+  for (std::size_t i = 0; i < want.size(); ++i) {
+    ZT_REQUIRE(order->as_array()[i].is_string());
+    ZT_CHECK_EQ(order->as_array()[i].as_string(), want[i]);
+  }
+  const json::Value* noise = entry->find("engine_bf16_vs_f32");
+  ZT_REQUIRE(noise != nullptr);
+  for (const std::string& name : want) {
+    if (name == "t_proj" || name == "cos" || name == "sin") continue;  // formed in float32 in every run, judged by the float32 rule
+    const json::Value* figure = noise->find(name);
+    if (figure == nullptr || figure->find("rel_l2") == nullptr) zt::record_failure(__FILE__, __LINE__, "no bfloat16 noise figure for stage " + name);
+  }
+
+  // the chain: eight steps, and the engine's own bfloat16 figure for each step's latent, velocity and estimate
+  const json::Value* chain = root.find("chain");
+  ZT_REQUIRE(chain != nullptr);
+  const json::Value* chain_noise = chain->find("engine_bf16_vs_f32");
+  ZT_REQUIRE(chain_noise != nullptr && chain_noise->is_object());
+  for (const char* quantity : {"latent_after_step", "velocity", "denoised"}) {
+    const json::Value* list = chain_noise->find(quantity);
+    ZT_REQUIRE(list != nullptr && list->is_array());
+    ZT_CHECK_EQ(list->as_array().size(), static_cast<std::size_t>(8));
+    for (const json::Value& figure : list->as_array()) ZT_CHECK(figure.find("rel_l2") != nullptr && figure.find("rel_l2")->is_number());
   }
 }
 

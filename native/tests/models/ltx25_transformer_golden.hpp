@@ -1,7 +1,8 @@
-// Support for the tests that run the WHOLE LTX 2.5 video transformer (input projection, timestep conditioning, position
+// Support for the tests that run one WHOLE stream of the LTX 2.5 transformer (input projection, timestep conditioning, position
 // tables, 48 blocks, output head) with the real checkpoint's weights and compare every stage against the golden tensors the
-// engine's own modules produced (native/tools/ltx_transformer_golden.py). Shared by the host-reference test and the device
-// test, so both judge by the same rules, which are the block tests' (ltx25_golden.hpp):
+// engine's own modules produced: the video stream (native/tools/ltx_transformer_golden.py, the default of every function here)
+// or the audio stream on its own (native/tools/ltx_audio_golden.py, pass audio_spec() from ltx25_golden.hpp). Shared by the
+// host-reference tests and the device tests, so all judge by the same rules, which are the block tests' (ltx25_golden.hpp):
 //
 //   float32 run against the golden float32 tensors, every stage:   relative L2 error <= 2e-5   and
 //                                                                  largest absolute error <= 1e-4 * the stage's largest |value|
@@ -45,33 +46,30 @@
 
 namespace golden::transformer {
 
-inline constexpr const char* kName = "ltx25_transformer_t64_s32";
-inline constexpr const char* kSchema = "zethus.native.ltx_transformer_golden/1";
-
-inline std::filesystem::path summary_path() {
-  return std::filesystem::path(ZETHUS_REPO_ROOT_DIR) / "native" / "tests" / "data" / "ltx25_transformer_golden.json";
+inline std::filesystem::path summary_path(const StreamSpec& spec = video_spec()) {
+  return std::filesystem::path(ZETHUS_REPO_ROOT_DIR) / "native" / "tests" / "data" / spec.forward_summary;
 }
 
 // The committed summary of the golden run, parsed.
-inline zethus::json::Value load_summary() {
-  std::ifstream in(summary_path(), std::ios::binary);
+inline zethus::json::Value load_summary(const StreamSpec& spec = video_spec()) {
+  std::ifstream in(summary_path(spec), std::ios::binary);
   const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   zethus::Result<zethus::json::Value> parsed = zethus::json::parse(text);
   ZT_REQUIRE_OK(parsed);
   return std::move(parsed).value();
 }
 
-inline const zethus::json::Value& golden_entry(const zethus::json::Value& root) {
+inline const zethus::json::Value& golden_entry(const zethus::json::Value& root, const StreamSpec& spec = video_spec()) {
   const zethus::json::Value* goldens = root.find("golden");
   ZT_REQUIRE(goldens != nullptr);
-  const zethus::json::Value* entry = goldens->find(kName);
+  const zethus::json::Value* entry = goldens->find(spec.forward_name);
   ZT_REQUIRE(entry != nullptr);
   return *entry;
 }
 
 // The stages the golden holds, in the order the runner reports them.
-inline std::vector<std::string> stage_order(const zethus::json::Value& root) {
-  const zethus::json::Value* order = golden_entry(root).find("stage_order");
+inline std::vector<std::string> stage_order(const zethus::json::Value& root, const StreamSpec& spec = video_spec()) {
+  const zethus::json::Value* order = golden_entry(root, spec).find("stage_order");
   ZT_REQUIRE(order != nullptr && order->is_array());
   std::vector<std::string> out;
   for (const zethus::json::Value& name : order->as_array()) {
@@ -82,9 +80,9 @@ inline std::vector<std::string> stage_order(const zethus::json::Value& root) {
 }
 
 // The engine's own bfloat16-vs-float32 error per stage.
-inline std::map<std::string, double> engine_noise(const zethus::json::Value& root) {
+inline std::map<std::string, double> engine_noise(const zethus::json::Value& root, const StreamSpec& spec = video_spec()) {
   std::map<std::string, double> out;
-  const zethus::json::Value* noise = golden_entry(root).find("engine_bf16_vs_f32");
+  const zethus::json::Value* noise = golden_entry(root, spec).find("engine_bf16_vs_f32");
   ZT_REQUIRE(noise != nullptr && noise->is_object());
   for (const zethus::json::Member& m : noise->as_object()) {
     const zethus::json::Value* rel = m.value.find("rel_l2");
@@ -97,18 +95,18 @@ inline std::map<std::string, double> engine_noise(const zethus::json::Value& roo
 // All tensors of the golden file, as float32.
 class File {
  public:
-  File() {
-    path_ = golden_dir() / (std::string(kName) + ".safetensors");
+  explicit File(const StreamSpec& spec = video_spec()) {
+    path_ = golden_dir() / (std::string(spec.forward_name) + ".safetensors");
     if (!std::filesystem::is_regular_file(path_)) {
-      ZT_SKIP("the golden file " + zethus::path_to_utf8(path_) + " is absent (run native/tools/ltx_transformer_golden.py)");
+      ZT_SKIP("the golden file " + zethus::path_to_utf8(path_) + " is absent (run " + spec.forward_tool + ")");
     }
     zethus::Result<zethus::SafetensorsFile> file = zethus::SafetensorsFile::open(path_);
     ZT_REQUIRE_OK(file);
     file_.emplace(std::move(file).value());
-    expect_metadata("schema", kSchema);
-    expect_metadata("layers", "48");
-    expect_metadata("tokens", std::to_string(kTokens));
-    expect_metadata("context", std::to_string(kContext));
+    expect_metadata("schema", spec.forward_schema);
+    expect_metadata("layers", std::to_string(spec.dims.layers));
+    expect_metadata("tokens", std::to_string(spec.tokens));
+    expect_metadata("context", std::to_string(spec.context));
   }
 
   std::vector<float> get(const std::string& name) const {
@@ -199,12 +197,13 @@ class NoiseSource {
 
 // Runs the chain clean and noisy as described above, on the golden stream and conditioning. The head is applied to every
 // chain's last stream, with the golden embedded timestep.
-inline Drift measure_chain_sensitivity(zethus::host::Context& ctx, const zethus::ltx25::BlockOptions& options = {}) {
+inline Drift measure_chain_sensitivity(zethus::host::Context& ctx, const zethus::ltx25::BlockOptions& options = {},
+                                       const StreamSpec& spec = video_spec()) {
   const std::filesystem::path checkpoint_path = need_checkpoint();
-  const File gold;
+  const File gold(spec);
   zethus::Result<zethus::SafetensorsFile> checkpoint = zethus::SafetensorsFile::open(checkpoint_path);
   ZT_REQUIRE_OK(checkpoint);
-  const zethus::ltx25::ModelDims dims{};
+  const zethus::ltx25::ModelDims& dims = spec.dims;
   const std::vector<float> context = gold.get("context"), mod = gold.get("mod"), prompt_mod = gold.get("prompt_mod"), cos = gold.get("cos"),
                            sin = gold.get("sin"), t_emb = gold.get("t_emb");
 
@@ -215,14 +214,14 @@ inline Drift measure_chain_sensitivity(zethus::host::Context& ctx, const zethus:
   drift.block.assign(dims.layers, 0.0);
   const auto t0 = std::chrono::steady_clock::now();
   for (std::uint32_t i = 0; i < dims.layers; ++i) {
-    zethus::ltx25::CheckpointBlockSource source(checkpoint.value(), i);
+    zethus::ltx25::CheckpointBlockSource source(checkpoint.value(), i, spec.stream);
     zethus::Result<zethus::ltx25::Ltx25Block> block = zethus::ltx25::Ltx25Block::create(ctx, dims.block, zethus::DType::F32, source, options);
     ZT_REQUIRE_OK(block);
     std::vector<float> clean;
     for (std::uint32_t c = 0; c <= kNoiseSeeds; ++c) {
       zethus::ltx25::BlockInputs inputs;
-      inputs.tokens = kTokens;
-      inputs.context_tokens = kContext;
+      inputs.tokens = spec.tokens;
+      inputs.context_tokens = spec.context;
       inputs.x = stream[c];
       inputs.context = context;
       inputs.mod = mod;
@@ -241,19 +240,19 @@ inline Drift measure_chain_sensitivity(zethus::host::Context& ctx, const zethus:
     }
   }
 
-  zethus::ltx25::CheckpointModelSource model_source(checkpoint.value());
+  zethus::ltx25::CheckpointModelSource model_source(checkpoint.value(), spec.stream);
   zethus::Result<zethus::ltx25::Ltx25Model> model = zethus::ltx25::Ltx25Model::create(ctx, dims, zethus::DType::F32, model_source, options);
   ZT_REQUIRE_OK(model);
-  zethus::Result<zethus::ltx25::HeadResult> base = model.value().output_head(stream[0], t_emb, kTokens);
+  zethus::Result<zethus::ltx25::HeadResult> base = model.value().output_head(stream[0], t_emb, spec.tokens);
   ZT_REQUIRE_OK(base);
   for (std::uint32_t c = 1; c <= kNoiseSeeds; ++c) {
-    zethus::Result<zethus::ltx25::HeadResult> noisy = model.value().output_head(stream[c], t_emb, kTokens);
+    zethus::Result<zethus::ltx25::HeadResult> noisy = model.value().output_head(stream[c], t_emb, spec.tokens);
     ZT_REQUIRE_OK(noisy);
     drift.out_norm = std::max(drift.out_norm, distance(noisy.value().normed, base.value().normed).rel_l2);
     drift.velocity = std::max(drift.velocity, distance(noisy.value().velocity, base.value().velocity).rel_l2);
   }
-  std::printf("chain sensitivity (float32, %u noise seeds of relative RMS %.2e per block; %.1fs):\n", kNoiseSeeds, kNoiseAmplitude / std::sqrt(3.0),
-              std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+  std::printf("%s chain sensitivity (float32, %u noise seeds of relative RMS %.2e per block; %.1fs):\n", spec.label, kNoiseSeeds,
+              kNoiseAmplitude / std::sqrt(3.0), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
   for (std::uint32_t i = 0; i < dims.layers; ++i) std::printf("  x_block%02u  drift %.3e\n", i, drift.block[i]);
   std::printf("  out_norm    drift %.3e\n  velocity    drift %.3e\n", drift.out_norm, drift.velocity);
   return drift;
@@ -262,18 +261,18 @@ inline Drift measure_chain_sensitivity(zethus::host::Context& ctx, const zethus:
 // Runs the forward on the golden inputs and judges every stage. In a float32 run, `drift` (when given) relaxes the stages that
 // depend on the chain as described above.
 inline Report verify(zethus::host::Context& ctx, zethus::DType activation, Mode mode, const zethus::ltx25::BlockOptions& options = {},
-                     const Drift* drift = nullptr) {
+                     const Drift* drift = nullptr, const StreamSpec& spec = video_spec()) {
   const std::filesystem::path checkpoint_path = need_checkpoint();
-  const File gold;
-  const zethus::json::Value summary = load_summary();
-  const std::vector<std::string> order = stage_order(summary);
+  const File gold(spec);
+  const zethus::json::Value summary = load_summary(spec);
+  const std::vector<std::string> order = stage_order(summary, spec);
   std::map<std::string, double> noise;
-  if (mode == Mode::Bf16) noise = engine_noise(summary);
+  if (mode == Mode::Bf16) noise = engine_noise(summary, spec);
 
   zethus::Result<zethus::SafetensorsFile> checkpoint = zethus::SafetensorsFile::open(checkpoint_path);
   ZT_REQUIRE_OK(checkpoint);
-  zethus::ltx25::CheckpointModelSource source(checkpoint.value());
-  const zethus::ltx25::ModelDims dims{};  // the 22B model's video stream
+  zethus::ltx25::CheckpointModelSource source(checkpoint.value(), spec.stream);
+  const zethus::ltx25::ModelDims& dims = spec.dims;  // the 22B model's stream
 
   Report report;
   const auto t0 = std::chrono::steady_clock::now();
@@ -284,8 +283,8 @@ inline Report verify(zethus::host::Context& ctx, zethus::DType activation, Mode 
   const std::vector<float> latent = gold.get("latent"), context = gold.get("context"), positions = gold.get("positions"), sigma = gold.get("sigma");
   ZT_REQUIRE_EQ(sigma.size(), 1U);
   zethus::ltx25::ModelInputs inputs;
-  inputs.tokens = kTokens;
-  inputs.context_tokens = kContext;
+  inputs.tokens = spec.tokens;
+  inputs.context_tokens = spec.context;
   inputs.sigma = sigma[0];
   inputs.latent = latent;
   inputs.positions = positions;
@@ -300,8 +299,8 @@ inline Report verify(zethus::host::Context& ctx, zethus::DType activation, Mode 
   ZT_REQUIRE_EQ(result.stages.size(), order.size());
 
   const char* label = mode == Mode::F32 ? "f32" : "bf16";
-  std::printf("transformer (%s): head load %.2fs, forward %.2fs (blocks: load %.2fs, run %.2fs)\n", label, report.load_seconds, report.run_seconds,
-              report.block_load_seconds, report.block_run_seconds);
+  std::printf("%s transformer (%s): head load %.2fs, forward %.2fs (blocks: load %.2fs, run %.2fs)\n", spec.label, label, report.load_seconds,
+              report.run_seconds, report.block_load_seconds, report.block_run_seconds);
   double worst = 0.0;
   std::string worst_stage;
   for (std::size_t i = 0; i < order.size(); ++i) {
@@ -351,19 +350,20 @@ inline Report verify(zethus::host::Context& ctx, zethus::DType activation, Mode 
 
 // The output head on its own, given the engine's stream after the last block and the engine's embedded timestep, against the
 // engine's shift, scale, normed stream and velocity, under the strict float32 rule.
-inline void verify_head_given_the_engines_stream(zethus::host::Context& ctx, const zethus::ltx25::BlockOptions& options = {}) {
+inline void verify_head_given_the_engines_stream(zethus::host::Context& ctx, const zethus::ltx25::BlockOptions& options = {},
+                                                 const StreamSpec& spec = video_spec()) {
   const std::filesystem::path checkpoint_path = need_checkpoint();
-  const File gold;
+  const File gold(spec);
   zethus::Result<zethus::SafetensorsFile> checkpoint = zethus::SafetensorsFile::open(checkpoint_path);
   ZT_REQUIRE_OK(checkpoint);
-  zethus::ltx25::CheckpointModelSource source(checkpoint.value());
-  const zethus::ltx25::ModelDims dims{};
+  zethus::ltx25::CheckpointModelSource source(checkpoint.value(), spec.stream);
+  const zethus::ltx25::ModelDims& dims = spec.dims;
   zethus::Result<zethus::ltx25::Ltx25Model> model = zethus::ltx25::Ltx25Model::create(ctx, dims, zethus::DType::F32, source, options);
   ZT_REQUIRE_OK(model);
-  const std::vector<float> stream = gold.get("x_block47"), t_emb = gold.get("t_emb");
-  zethus::Result<zethus::ltx25::HeadResult> head = model.value().output_head(stream, t_emb, kTokens);
+  const std::vector<float> stream = gold.get(zethus::strf("x_block%02u", dims.layers - 1)), t_emb = gold.get("t_emb");
+  zethus::Result<zethus::ltx25::HeadResult> head = model.value().output_head(stream, t_emb, spec.tokens);
   ZT_REQUIRE_OK(head);
-  std::printf("transformer output head given the engine's stream (f32)\n");
+  std::printf("%s transformer output head given the engine's stream (f32)\n", spec.label);
   const auto judge = [&](const char* name, const std::vector<float>& got) {
     const std::vector<float> want = gold.get(name);
     if (want.size() != got.size()) {
@@ -390,30 +390,30 @@ inline void verify_head_given_the_engines_stream(zethus::host::Context& ctx, con
 // tensors, its tables), judged against the engine's output of that block. The free-running chain above compounds whatever
 // differences two correct implementations have; this isolates what each block does by itself.
 inline Report verify_blocks_given_the_engines_inputs(zethus::host::Context& ctx, zethus::DType activation, Mode mode,
-                                                     const zethus::ltx25::BlockOptions& options = {}) {
+                                                     const zethus::ltx25::BlockOptions& options = {}, const StreamSpec& spec = video_spec()) {
   const std::filesystem::path checkpoint_path = need_checkpoint();
-  const File gold;
+  const File gold(spec);
   zethus::Result<zethus::SafetensorsFile> checkpoint = zethus::SafetensorsFile::open(checkpoint_path);
   ZT_REQUIRE_OK(checkpoint);
-  const zethus::ltx25::BlockDims dims{};
+  const zethus::ltx25::BlockDims& dims = spec.dims.block;
 
   const std::vector<float> context = gold.get("context"), mod = gold.get("mod"), prompt_mod = gold.get("prompt_mod"), cos = gold.get("cos"),
                            sin = gold.get("sin");
   std::vector<float> x = gold.get("x0");
   Report report;
   const char* label = mode == Mode::F32 ? "f32" : "bf16";
-  std::printf("transformer blocks given the engine's inputs (%s)\n", label);
+  std::printf("%s transformer blocks given the engine's inputs (%s)\n", spec.label, label);
   double worst = 0.0;
   std::uint32_t worst_block = 0;
-  for (std::uint32_t i = 0; i < 48; ++i) {
-    zethus::ltx25::CheckpointBlockSource source(checkpoint.value(), i);
+  for (std::uint32_t i = 0; i < spec.dims.layers; ++i) {
+    zethus::ltx25::CheckpointBlockSource source(checkpoint.value(), i, spec.stream);
     const auto t0 = std::chrono::steady_clock::now();
     zethus::Result<zethus::ltx25::Ltx25Block> block = zethus::ltx25::Ltx25Block::create(ctx, dims, activation, source, options);
     ZT_REQUIRE_OK(block);
     report.block_load_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     zethus::ltx25::BlockInputs inputs;
-    inputs.tokens = kTokens;
-    inputs.context_tokens = kContext;
+    inputs.tokens = spec.tokens;
+    inputs.context_tokens = spec.context;
     inputs.x = x;
     inputs.context = context;
     inputs.mod = mod;

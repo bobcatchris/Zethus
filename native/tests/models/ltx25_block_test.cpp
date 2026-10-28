@@ -84,9 +84,9 @@ Shape shape_of(LinearSlot slot, const BlockDims& d) {
 
 class SyntheticWeights final : public BlockWeightSource {
  public:
-  // Quantized layers rotate with `group`; the gates and the feed-forward are as in the checkpoint (gates plain, the
-  // feed-forward without bias).
-  SyntheticWeights(const BlockDims& d, std::uint32_t group, std::uint64_t seed) : dims_(d) {
+  // Quantized layers rotate with `group`; the gates and the feed-forward are as in the checkpoint (gates plain, the video
+  // stream's feed-forward without bias, the audio stream's with one: `feed_forward_bias`).
+  SyntheticWeights(const BlockDims& d, std::uint32_t group, std::uint64_t seed, bool feed_forward_bias = false) : dims_(d) {
     Lcg rng(seed);
     for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
       const auto slot = static_cast<LinearSlot>(i);
@@ -98,7 +98,7 @@ class SyntheticWeights final : public BlockWeightSource {
       const bool ff = slot == LinearSlot::FfIn || slot == LinearSlot::FfOut;
       w.rotation_group = gate ? 0 : group;
       w.weight = random_floats(rng, static_cast<std::size_t>(s.out) * s.in, 1.6 / std::sqrt(static_cast<double>(s.in)));
-      if (!ff) w.bias = random_floats(rng, s.out, 0.2);
+      if (!ff || feed_forward_bias) w.bias = random_floats(rng, s.out, 0.2);
     }
     for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
       const auto slot = static_cast<VectorSlot>(i);
@@ -622,6 +622,78 @@ ZT_TEST(ltx25_weights, a_quantized_layer_is_dequantized_exactly) {
   ZT_CHECK_EQ(norm.value()[7], -2.0F);
 }
 
+ZT_TEST(ltx25_weights, the_audio_stream_reads_the_audio_names_and_the_video_stream_does_not) {
+  // One file holding both streams' layers under different values, so that reading the wrong stream would show.
+  std::vector<TensorSpec> tensors = quantized_layer("attn1.to_q", true);  // the video stream's: bias 1, -2, 0.5, 3
+  std::vector<TensorSpec> audio_q = quantized_layer("audio_attn1.to_q", true);
+  audio_q[3].bytes = bf16_bytes({7.0F, 8.0F, 9.0F, 10.0F});
+  tensors.insert(tensors.end(), audio_q.begin(), audio_q.end());
+  const std::vector<TensorSpec> audio_ff = quantized_layer("audio_ff.net.0.proj", true);  // the audio feed-forward has a bias
+  tensors.insert(tensors.end(), audio_ff.begin(), audio_ff.end());
+  tensors.push_back({std::string(kPrefix) + "attn1.q_norm.weight", "F32", {4}, f32_bytes({1.0F, 2.0F, 3.0F, 4.0F})});
+  tensors.push_back({std::string(kPrefix) + "audio_attn1.q_norm.weight", "F32", {4}, f32_bytes({1.5F, 2.5F, 3.5F, 4.5F})});
+  tensors.push_back({std::string(kPrefix) + "audio_scale_shift_table", "F32", {2}, f32_bytes({0.25F, -0.25F})});
+  const std::filesystem::path path = write_safetensors("source_streams.safetensors", tensors);
+  Result<SafetensorsFile> file = SafetensorsFile::open(path);
+  ZT_REQUIRE_OK(file);
+
+  CheckpointBlockSource video(file.value(), 3);
+  CheckpointBlockSource audio(file.value(), 3, Stream::Audio);
+  ZT_CHECK(video.stream() == Stream::Video);
+  ZT_CHECK(audio.stream() == Stream::Audio);
+  ZT_CHECK_EQ(audio.key_prefix(), std::string(kPrefix));  // the stream is not in the prefix, it is in the module names
+
+  Result<LinearWeights> v = video.linear(LinearSlot::Attn1Q), a = audio.linear(LinearSlot::Attn1Q);
+  ZT_REQUIRE_OK(v);
+  ZT_REQUIRE_OK(a);
+  ZT_REQUIRE_EQ(v.value().bias.size(), 4U);
+  ZT_REQUIRE_EQ(a.value().bias.size(), 4U);
+  ZT_CHECK_EQ(v.value().bias[0], 1.0F);
+  ZT_CHECK_EQ(a.value().bias[0], 7.0F);
+  ZT_CHECK_EQ(a.value().bias[3], 10.0F);
+  ZT_CHECK_EQ(a.value().rotation_group, 16U);
+
+  Result<std::vector<float>> vn = video.vector(VectorSlot::Attn1QNorm), an = audio.vector(VectorSlot::Attn1QNorm);
+  ZT_REQUIRE_OK(vn);
+  ZT_REQUIRE_OK(an);
+  ZT_CHECK_EQ(vn.value()[0], 1.0F);
+  ZT_CHECK_EQ(an.value()[0], 1.5F);
+  Result<std::vector<float>> table = audio.vector(VectorSlot::ScaleShiftTable);
+  ZT_REQUIRE_OK(table);
+  ZT_CHECK_EQ(table.value()[1], -0.25F);
+
+  // the audio feed-forward's bias is read; the video stream has no such layer in this file and says which name it looked for
+  Result<LinearWeights> ff = audio.linear(LinearSlot::FfIn);
+  ZT_REQUIRE_OK(ff);
+  ZT_CHECK_EQ(ff.value().bias.size(), 4U);
+  ZT_CHECK_ERR_MSG(video.linear(LinearSlot::FfIn), Errc::NotFound, "ff.net.0.proj.weight");
+  // and the other way: a layer only the video stream has in this file is not found under the audio name
+  ZT_CHECK_ERR_MSG(audio.linear(LinearSlot::Attn2Q), Errc::NotFound, "audio_attn2.to_q.weight");
+  ZT_CHECK_ERR_MSG(video.vector(VectorSlot::ScaleShiftTable), Errc::NotFound, "scale_shift_table");
+
+  // a source made from a key prefix takes the stream as well
+  CheckpointBlockSource by_prefix(file.value(), std::string(kPrefix), Stream::Audio);
+  Result<LinearWeights> b = by_prefix.linear(LinearSlot::Attn1Q);
+  ZT_REQUIRE_OK(b);
+  ZT_CHECK_EQ(b.value().bias[0], 7.0F);
+}
+
+ZT_TEST(ltx25_weights, the_audio_blocks_have_the_22b_models_dimensions) {
+  const BlockDims video = video_block_dims(), audio = audio_block_dims();
+  ZT_CHECK_EQ(video.dim, 4096U);
+  ZT_CHECK_EQ(video.inner(), 4096U);
+  ZT_CHECK_EQ(audio.dim, 2048U);
+  ZT_CHECK_EQ(audio.heads, 32U);
+  ZT_CHECK_EQ(audio.head_dim, 64U);
+  ZT_CHECK_EQ(audio.inner(), 2048U);
+  ZT_CHECK_EQ(audio.ff_dim, 8192U);
+  ZT_CHECK_EQ(audio.context_dim, 2048U);
+  ZT_CHECK_EQ(std::string(stream_prefix(Stream::Audio)) + linear_slot_name(LinearSlot::Attn1Q), std::string("audio_attn1.to_q"));
+  ZT_CHECK_EQ(std::string(stream_prefix(Stream::Audio)) + linear_slot_name(LinearSlot::FfOut), std::string("audio_ff.net.2"));
+  ZT_CHECK_EQ(std::string(stream_prefix(Stream::Audio)) + vector_slot_name(VectorSlot::PromptScaleShiftTable),
+              std::string("audio_prompt_scale_shift_table"));
+}
+
 ZT_TEST(ltx25_weights, a_layer_the_loader_does_not_understand_is_refused_by_name) {
   // absent
   ZT_CHECK_ERR_MSG(read_layer({}, LinearSlot::Attn1K, "source_empty.safetensors"), Errc::NotFound, "attn1.to_k.weight");
@@ -763,6 +835,54 @@ ZT_TEST(ltx25_block, another_shape_and_group_still_matches) {
       zt::record_failure(__FILE__, __LINE__, strf("%u tokens, %u context tokens: relative error %.3g", tokens, context_tokens, error));
     }
   }
+}
+
+ZT_TEST(ltx25_block, the_audio_streams_shape_and_a_feed_forward_with_biases_match_the_float64_block) {
+  // The audio stream's blocks are the video stream's with other dimensions (width 2048 = 32 heads of 64, a feed-forward of four
+  // times the width, a context as wide as the stream) and a bias on both feed-forward layers, which the video stream does not
+  // have. Scaled down to the same ratios: width 64 = 4 heads of 16, feed-forward 256. The reference's linear layer adds a bias
+  // wherever the weights hold one, so a bias the runner dropped would show.
+  BlockDims dims = small_dims();
+  dims.dim = 64;
+  dims.context_dim = 64;
+  dims.heads = 4;
+  dims.head_dim = 16;
+  dims.ff_dim = 256;
+  SyntheticWeights weights(dims, 16, 41, true);
+  ZT_REQUIRE(!weights.layer(LinearSlot::FfIn).bias.empty());
+  ZT_REQUIRE(!weights.layer(LinearSlot::FfOut).bias.empty());
+  host::Context ctx = mock_context();
+  Result<Ltx25Block> block = Ltx25Block::create(ctx, dims, DType::F32, weights);
+  ZT_REQUIRE_OK(block);
+  for (const auto& [tokens, context_tokens] : {std::pair<std::uint32_t, std::uint32_t>{9, 5}, {1, 3}, {125, 4}}) {
+    const Inputs inputs = make_inputs(dims, tokens, context_tokens, 300 + tokens);
+    Result<BlockResult> run = block.value().run(inputs.view(), true);
+    ZT_REQUIRE_OK(run);
+    const StageMap reference = block_ref(weights, dims, inputs);
+    double worst = 0.0;
+    for (const BlockStage& stage : run.value().stages) {
+      const auto want = reference.find(stage.name);
+      ZT_REQUIRE(want != reference.end());
+      const double error = rel_l2(stage.values, want->second);
+      worst = std::max(worst, error);
+      if (!(error <= 2e-5)) {
+        zt::record_failure(__FILE__, __LINE__, strf("%u tokens, stage %s: relative error %.3g against the float64 block", tokens, stage.name.c_str(), error));
+      }
+    }
+    std::printf("  audio-shaped block, %u tokens: worst stage relative L2 error %.3e\n", tokens, worst);
+  }
+  // the bias is part of the answer: the same weights without the two feed-forward biases give another stream
+  SyntheticWeights without(dims, 16, 41, true);
+  without.layers()[static_cast<std::size_t>(LinearSlot::FfIn)].bias.clear();
+  without.layers()[static_cast<std::size_t>(LinearSlot::FfOut)].bias.clear();
+  Result<Ltx25Block> plain = Ltx25Block::create(ctx, dims, DType::F32, without);
+  ZT_REQUIRE_OK(plain);
+  const Inputs inputs = make_inputs(dims, 9, 5, 309);
+  Result<BlockResult> biased_run = block.value().run(inputs.view(), false);
+  Result<BlockResult> plain_run = plain.value().run(inputs.view(), false);
+  ZT_REQUIRE_OK(biased_run);
+  ZT_REQUIRE_OK(plain_run);
+  ZT_CHECK(rel_l2(plain_run.value().x, widen(biased_run.value().x)) > 1e-3);
 }
 
 // Records a failure for every stage that is further than `bound` from the reference (relative L2); returns the worst error.

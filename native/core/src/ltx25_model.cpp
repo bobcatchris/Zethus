@@ -122,13 +122,15 @@ const char* head_linear_name(HeadLinear slot) noexcept {
 // ===================================================================================== the checkpoint source
 
 Result<LinearWeights> CheckpointModelSource::head_linear(HeadLinear slot) {
-  return read_linear(file_, std::string(kKeyPrefix) + head_linear_name(slot));
+  return read_linear(file_, std::string(kKeyPrefix) + stream_prefix(stream_) + head_linear_name(slot));
 }
 
-Result<std::vector<float>> CheckpointModelSource::output_table() { return read_vector(file_, std::string(kKeyPrefix) + "scale_shift_table"); }
+Result<std::vector<float>> CheckpointModelSource::output_table() {
+  return read_vector(file_, std::string(kKeyPrefix) + stream_prefix(stream_) + "scale_shift_table");
+}
 
 Result<std::unique_ptr<BlockWeightSource>> CheckpointModelSource::block(std::uint32_t index) {
-  return std::unique_ptr<BlockWeightSource>(std::make_unique<CheckpointBlockSource>(file_, index));
+  return std::unique_ptr<BlockWeightSource>(std::make_unique<CheckpointBlockSource>(file_, index, stream_));
 }
 
 // ================================================================================================== Impl
@@ -277,7 +279,8 @@ Result<ModelResult> Ltx25Model::Impl::run(const ModelInputs& in, bool capture) {
                                                   static_cast<unsigned long long>(have), static_cast<unsigned long long>(want)));
   };
   if (in.latent.size() != T * dims.in_channels) return size_error("latent", in.latent.size(), T * dims.in_channels);
-  if (in.positions.size() != 3 * T * 2) return size_error("positions", in.positions.size(), 3 * T * 2);
+  const std::uint64_t position_values = static_cast<std::uint64_t>(dims.rope_axes) * T * 2;
+  if (in.positions.size() != position_values) return size_error("positions", in.positions.size(), position_values);
   if (in.context.size() != S * C) return size_error("context", in.context.size(), S * C);
   if (!std::isfinite(in.sigma)) return make_error(Errc::InvalidArgument, "LTX 2.5 model: sigma must be finite");
 
@@ -347,6 +350,7 @@ Result<ModelResult> Ltx25Model::Impl::run(const ModelInputs& in, bool capture) {
   rope.theta = dims.rope_theta;
   rope.max_pos = dims.rope_max_pos;
   rope.middle_grid = dims.rope_middle_grid;
+  rope.axes = dims.rope_axes;
   Result<RopeTables> tables = split_rope_tables(rope, in.positions, in.tokens);
   if (!tables) return stage_error("position tables", std::move(tables).take_error());
   keep("cos", tables.value().cos);
@@ -423,6 +427,9 @@ Result<Ltx25Model> Ltx25Model::create(host::Context& context, const ModelDims& d
     return make_error(Errc::InvalidArgument, strf("LTX 2.5 model: timestep_channels %u must be even and not zero", dims.timestep_channels));
   }
   if (!std::isfinite(dims.timestep_scale)) return make_error(Errc::InvalidArgument, "LTX 2.5 model: timestep_scale must be finite");
+  if (dims.rope_axes == 0 || dims.rope_axes > dims.rope_max_pos.size()) {
+    return make_error(Errc::InvalidArgument, strf("LTX 2.5 model: rope_axes %u must be 1 to %zu", dims.rope_axes, dims.rope_max_pos.size()));
+  }
   if (dims.block.context_dim != dims.block.dim) {
     return make_error(Errc::Unsupported, strf("LTX 2.5 model: the prompt AdaLN modulates the context with a table of the stream's width, "
                                               "so context_dim (%u) must equal dim (%u)", dims.block.context_dim, dims.block.dim));

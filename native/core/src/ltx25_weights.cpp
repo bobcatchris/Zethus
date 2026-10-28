@@ -194,15 +194,23 @@ Result<std::vector<float>> regular_hadamard(std::uint32_t group_size) {
 
 // ---------------------------------------------------------------------------------- the checkpoint source
 
-CheckpointBlockSource::CheckpointBlockSource(const SafetensorsFile& file, std::uint32_t block_index)
-    : file_(file), prefix_("model.diffusion_model.transformer_blocks." + std::to_string(block_index) + ".") {}
+const char* stream_name(Stream stream) noexcept { return stream == Stream::Audio ? "audio" : "video"; }
 
-CheckpointBlockSource::CheckpointBlockSource(const SafetensorsFile& file, std::string key_prefix)
-    : file_(file), prefix_(std::move(key_prefix)) {}
+const char* stream_prefix(Stream stream) noexcept { return stream == Stream::Audio ? "audio_" : ""; }
 
-Result<LinearWeights> CheckpointBlockSource::linear(LinearSlot slot) { return read_linear(file_, prefix_ + linear_slot_name(slot)); }
+CheckpointBlockSource::CheckpointBlockSource(const SafetensorsFile& file, std::uint32_t block_index, Stream stream)
+    : file_(file), prefix_("model.diffusion_model.transformer_blocks." + std::to_string(block_index) + "."), stream_(stream) {}
 
-Result<std::vector<float>> CheckpointBlockSource::vector(VectorSlot slot) { return read_vector(file_, prefix_ + vector_slot_name(slot)); }
+CheckpointBlockSource::CheckpointBlockSource(const SafetensorsFile& file, std::string key_prefix, Stream stream)
+    : file_(file), prefix_(std::move(key_prefix)), stream_(stream) {}
+
+Result<LinearWeights> CheckpointBlockSource::linear(LinearSlot slot) {
+  return read_linear(file_, prefix_ + stream_prefix(stream_) + linear_slot_name(slot));
+}
+
+Result<std::vector<float>> CheckpointBlockSource::vector(VectorSlot slot) {
+  return read_vector(file_, prefix_ + stream_prefix(stream_) + vector_slot_name(slot));
+}
 
 Result<LinearWeights> read_linear(const SafetensorsFile& file, const std::string& stem) {
   const Reader reader(file);
