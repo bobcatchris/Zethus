@@ -212,9 +212,12 @@ def install_residency(transformer):
 # --------------------------------------------------------------- VRAM telemetry
 def pinned_registered_mb():
     """MiB of host RAM the memory manager has locked in place for the GPU (rings and pinned blocks), or None before the manager is
-    loaded. Read from its own counter without importing it, so a monitor thread never waits on a model load."""
-    offload = sys.modules.get("mmgp.offload")
-    total = getattr(offload, "total_pinned_bytes", None)
+    loaded. Read from its own counter without importing it, so a monitor thread never waits on a model load. The vendored engine
+    keeps the total in ``mmgp.pinned.total_bytes``; the reference stack's ``mmgp.offload.total_pinned_bytes`` is the fallback."""
+    pinned_mod = sys.modules.get("mmgp.pinned")
+    total = getattr(pinned_mod, "total_bytes", None)
+    if total is None:
+        total = getattr(sys.modules.get("mmgp.offload"), "total_pinned_bytes", None)
     return None if total is None else round(total / (1024 * 1024), 1)
 
 

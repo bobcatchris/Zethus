@@ -143,9 +143,19 @@ def prepare_environment() -> dict:
 
 def checkpoint_search_roots() -> list[str]:
     """Where the engine looks for weights it names by relative path (tokenizers, VAEs, upscalers):
-    the workspace weight store first, then the engine's own flat ``ckpts`` tree."""
+    the workspace weight store first — its top level and every category folder, since the workspace
+    tree keeps weights under ``<category>/<file>`` where the engine's own tree is flat
+    (``qwen_vae.safetensors`` lives at ``qwen_2_1/qwen_vae.safetensors`` here, ``umt5-xxl/`` under
+    ``encoders/``) — then the engine's own flat ``ckpts`` tree."""
     roots: list[str] = []
-    for root in (config.CKPTS_DIR, config.REFERENCE_ENGINE_ROOT / "ckpts"):
+    store = config.CKPTS_DIR
+    candidates: list = [store]
+    try:
+        candidates += [p for p in sorted(store.iterdir()) if p.is_dir()]
+    except OSError:
+        pass                                    # an unreadable store falls back to the top level
+    candidates.append(config.REFERENCE_ENGINE_ROOT / "ckpts")
+    for root in candidates:
         text = str(root)
         if text not in roots:
             roots.append(text)

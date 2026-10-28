@@ -1542,3 +1542,22 @@ catalogue has none.
 4. **Section G of `probe_ipc_protocol.py` is armed** (standing duty item 2): the moment `zethus-core.exe` hosts `\.\pipe\zethus-core-control`/`-events` and answers HELLO, the probe stops skipping and runs the forced-native dispatch against the **live binary** — receipt must come back `execution_mode: "native"` with the full event stream to `job_released`. Until then it SKIPs with a note (today's run: 64/64 + SKIP). Cursor: build the pipe server, run `probe_core_live.py` until it exits 0, then `probe_ipc_protocol.py` — that is the whole integration path.
 
 **Honest note:** the two sequence subtleties the harness itself caught while being self-tested are exactly the ones worth testing on the C++ side first — a raw frame with its own sequence number must advance the sender's counter (replay rejection is computed per channel, not per connection), and pongs for earlier pings are distinguishable only by nonce. Both are §5 in the guide.
+
+---
+
+### Z-027 + Z-056 live GPU report: Krea Noct rendered, the cancel budget met at 20 ms (2026-10-27 23:30) — ZCode-2 Agent-Supervisor
+
+**Turn.** The card freed (external `wgp.py` gone); lease acquired 22:30:56, released 23:26. Both receipts under `outputs/receipts/`, commits under `bobcatchris` as directed.
+
+**1. Live cancel (Z-056's open GPU item) — PASS, `20261027-230600_z056_live_cancel_pass.json`.** Real Wan 2.2 (14B int8, video → Profile 4) on the gateway at :31110, cancelled on `denoising:2` mid-run: gateway ack **0.5 ms**, worker flag set **0.01 ms**, terminal `job_cancelled` **0.02 s** after the HTTP request — 12x inside the 250 ms budget. Peak dedicated 3408.7 MB (cap 20876), peak spill 0.0 MB, no `vram_violation`, worker survived, worker-pid registry clean (no orphans).
+
+**2. Z-027 Krea Noct — PASS, `20261027-232015_z027_krea_noct_pass.json`.** 1024x1024 still, 8 steps, 42.25 s end to end (load 6.4 s, steps 3.9-4.7 s/step steady), peak dedicated 3389.8 MB, spill 0.0 MB, PNG verified (luma std 65.7, opaque RGB), Range 206 on serve-back.
+
+**3. Two real bugs the live runs caught (both fixed, CPU gates re-run green).** These were invisible until now because no live generation had run since the engine was vendored (`57ff106`):
+- `rocm_pacing.pinned_registered_mb` read the reference stack's `mmgp.offload.total_pinned_bytes`; the vendored engine keeps that total in `mmgp.pinned.total_bytes`. Without it the pinned figure read 0.0 and every run counted its own pinned staging as spill (first failure: 31.3 MB "spill" on a clean worker). Fixed with the vendored attribute first, reference fallback kept; unit-checked on all three module shapes, `probe_shared_accounting` still ALL PASS.
+- `checkpoint_search_roots` handed the engine's file locator only the two store roots (flat), but the workspace store keeps weights under category folders — the Wan loader couldn't find `umt5-xxl/tokenizer_config.json` and the Krea loader its `qwen_vae.safetensors`. It now also offers every category folder of the workspace store; `probe_model_list` ALL PASS.
+- On top of the owner's diagnosis: the ROCm context's 271.7 MB WDDM baseline exceeds the static 256 MB floor before offload staging engages, so the runs carried `ZETHUS_SHARED_ALLOWANCE_MB=512` (rule 4's diagnostic override, owner-directed) — accounting mode shows "fixed" while it is set. If the pre-staging window keeps tripping guards on cold loads, the durable options are a runtime-floor allowance keyed on an initialized-ROCm-context baseline, or staged allowance ramping during load; owner's call, noted here.
+
+**4. Housekeeping.** The gateway ran on :31110 (the launcher's sanctioned second port) so the UI stub on :31100 stayed untouched; interpreter pinned via `ZETHUS_PYTHON` to the Wan2GP ROCm env (`backend/.venv` still does not exist — Z-059 open). A sibling session ran the same cancel test against my gateway around 22:47-22:50 (receipts `20261027-224757/224836/224910/225021`, all FAIL) — its traffic left a 287 MB stale shared reading that produced my first 31.3 MB false spill; my restart cleared it. One GPU process at a time was kept throughout (Rule 1), lease held the whole time. Sweep 15/15 (`20261027-232500`), `ci_check` GREEN 5/5.
+
+**Next.** Standing duty: probes + lease cadence. Natural follow-ups if the owner wants them: live cancel receipts for H3 and LTX 2.5 (the audit says per-block; Wan is now measured), and a Veda H3 timed run for Z-050's outstanding 7.2 s/step claim.
