@@ -258,43 +258,56 @@ def vram_probe():
 # Raw readings of the last counter query, MiB. `last_process_shared_mb` is this process (what the spill is derived from);
 # `last_system_shared_mb` is the whole adapter, every process: diagnostic only. A desktop with a browser, a compositor and a few
 # Electron apps open holds hundreds of MiB there, none of it ours, so the guard never acts on that figure.
+# `last_process_dedicated_mb` is this process's dedicated commit as the OS books it - the runtime's own view
+# (`torch.cuda.mem_get_info`) ignores other processes' holds on WDDM and can sit ~2 GB under the OS figure (Z-089).
 last_process_shared_mb = 0.0
 last_system_shared_mb = 0.0
+last_process_dedicated_mb = 0.0
 last_shared_allowance_mb = 0.0      # what the guard let the process hold at the last probe (pinned memory + floor, or the fixed figure)
 _shared_probe_failures = 0
 
-# '\GPU Process Memory(pid_<pid>_*)\Shared Usage' sums the instances of one process across adapters; the adapter counter is the
-# system-wide figure. Single backslashes: a leading '\\' makes the counter path parse as a machine name and match nothing.
+# '\GPU Process Memory(*)\...' lists every process's instances; the pid filter runs on the instance name
+# (`pid_<pid>_<label>`), which is how the lease audit reads the same counters. A process with no GPU
+# instances matches nothing, so the sums coerce null to 0 and the output is always three numbers.
+# Single backslashes: a leading '\\' makes the counter path parse as a machine name and match nothing.
+# Dedicated and Shared come from one query: both are needed per sample and the round trip is the expensive part.
 _SHARED_QUERY = (
-    r"$p = (Get-Counter '\GPU Process Memory(pid___PID__*)\Shared Usage' -ErrorAction SilentlyContinue).CounterSamples"
-    r" | Measure-Object -Property CookedValue -Sum; "
-    r"$a = (Get-Counter '\GPU Adapter Memory(*)\Shared Usage' -ErrorAction SilentlyContinue).CounterSamples"
-    r" | Measure-Object -Property CookedValue -Sum; "
-    r"'{0} {1}' -f [double]$p.Sum, [double]$a.Sum"
+    r"$pid = '__PID__'; "
+    r"$d = (Get-Counter '\GPU Process Memory(*)\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples | "
+    r"Where-Object { $_.InstanceName -like ($pid + '_*') } | Measure-Object -Property CookedValue -Sum; "
+    r"$p = (Get-Counter '\GPU Process Memory(*)\Shared Usage' -ErrorAction SilentlyContinue).CounterSamples | "
+    r"Where-Object { $_.InstanceName -like ($pid + '_*') } | Measure-Object -Property CookedValue -Sum; "
+    r"$a = (Get-Counter '\GPU Adapter Memory(*)\Shared Usage' -ErrorAction SilentlyContinue).CounterSamples | "
+    r"Measure-Object -Property CookedValue -Sum; "
+    r"'{0} {1} {2}' -f ($d.Sum + 0), ($p.Sum + 0), ($a.Sum + 0)"
 )
 
 
-def _shared_gpu_memory_mb():
-    """MiB of *shared* GPU memory (system RAM mapped for the GPU, which Windows books against the process) held by THIS process, from
-    the Windows performance counters. Process-scoped on purpose: the adapter-wide counter also counts every other application's
-    buffers, so it can read hundreds of MiB while this engine holds none. The raw figure includes the runtime's own floor; the
-    spill that must stay 0.0 MB is derived from it in vram_probe().
-
-    A probe that cannot be read is reported once and the last good value is kept (never silently 0.0); non-Windows hosts have no WDDM
-    paging and read 0.0."""
-    global last_system_shared_mb, last_process_shared_mb, _shared_probe_failures
+def _gpu_memory_counters():
+    """Dedicated and shared GPU memory of THIS process (plus the adapter-wide shared figure), MiB, from the
+    Windows performance counters. A probe that cannot be read is reported once and the last values are kept
+    (never silently 0.0); non-Windows hosts have no WDDM paging and read 0.0."""
+    global last_system_shared_mb, last_process_shared_mb, last_process_dedicated_mb, _shared_probe_failures
     if os.name != "nt":
-        return 0.0
+        return 0.0, 0.0, 0.0
     try:
         import subprocess
         out = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", _SHARED_QUERY.replace("__PID__", str(os.getpid()) + "_")],
+            ["powershell", "-NoProfile", "-Command", _SHARED_QUERY.replace("__PID__", "pid_" + str(os.getpid()))],
             capture_output=True, text=True, timeout=10)
-        process_bytes, system_bytes = (float(token) for token in out.stdout.split()[:2])
+        dedicated_bytes, process_bytes, system_bytes = (float(token) for token in out.stdout.split()[:3])
+        last_process_dedicated_mb = dedicated_bytes / (1024 * 1024)
         last_process_shared_mb = process_bytes / (1024 * 1024)
         last_system_shared_mb = system_bytes / (1024 * 1024)
     except Exception as exc:                                    # noqa: BLE001 - a probe hiccup must not kill the job
         _shared_probe_failures += 1
-        _note("shared_probe", f"shared-memory counter unreadable ({type(exc).__name__}: {exc}); keeping the last reading "
-                              f"({last_process_shared_mb:.1f} MB)")
+        _note("shared_probe", f"GPU memory counter unreadable ({type(exc).__name__}: {exc}); keeping the last readings "
+                              f"(dedicated {last_process_dedicated_mb:.1f} MB, shared {last_process_shared_mb:.1f} MB)")
+    return last_process_dedicated_mb, last_process_shared_mb, last_system_shared_mb
+
+
+def _shared_gpu_memory_mb():
+    """MiB of *shared* GPU memory held by THIS process (the spill's raw figure). Kept for callers that only
+    want the shared figure; the query now also refreshes the dedicated reading."""
+    _gpu_memory_counters()
     return last_process_shared_mb

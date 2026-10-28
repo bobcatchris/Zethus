@@ -372,6 +372,54 @@ def test_idle_unload_policy():
         config.IDLE_UNLOAD_TIMEOUT_S = saved
 
 
+# --------------------------------------------------------------- 9. the guard judges the OS dedicated view (Z-089)
+def test_dedicated_os_guard():
+    # The runtime's WDDM view can sit ~2 GB under the OS commit (gateway self-report 1352 MB vs
+    # 3389 MB on the same worker, QA 17:26). The breach must fire on the larger of the two.
+    saved = rocm_pacing.last_process_dedicated_mb
+    try:
+        w = _fresh_worker()
+        job_id = "zethus_job_osded004"
+        w.active_job = job_id
+        flag = threading.Event()
+        w._cancel_flags[job_id] = flag
+        w._vram_sample = lambda with_shared=False: (3000.0, 0.0)   # runtime view far under the cap
+        monitor = threading.Thread(target=w._vram_monitor, args=(job_id,), daemon=True)
+
+        rocm_pacing.last_process_dedicated_mb = 0.0                # neither view over the cap
+        monitor.start()
+        deadline = time.time() + 2
+        while time.time() < deadline and not flag.is_set():
+            time.sleep(0.05)
+        w._monitor_stop.set(); monitor.join(timeout=3)
+        events = _drain(w)
+        check("with both views under the cap nothing trips",
+              not flag.is_set() and not [e for e in events if e.get("event") == "vram_violation"])
+
+        flag = threading.Event()
+        w._cancel_flags[job_id] = flag
+        w.active_job = job_id
+        w._monitor_stop = threading.Event()        # fresh stop signal for the second monitor
+        rocm_pacing.last_process_dedicated_mb = config.VRAM_DEDICATED_CAP_MB + 500.0   # OS commit over the cap
+        monitor = threading.Thread(target=w._vram_monitor, args=(job_id,), daemon=True)
+        monitor.start()
+        deadline = time.time() + 6
+        while not flag.is_set() and time.time() < deadline:
+            time.sleep(0.05)
+        w._monitor_stop.set(); monitor.join(timeout=3)
+        events = _drain(w)
+        violations = [e for e in events if e.get("event") == "vram_violation"]
+        vram = next((e for e in events if e.get("event") == "vram" and "vram_dedicated_os_mb" in e), None)
+        check("an OS-side dedicated commit above the cap trips the guard even when the runtime view is low",
+              flag.is_set(), f"runtime view 3000 MB, OS view {config.VRAM_DEDICATED_CAP_MB + 500.0:.0f} MB")
+        check("the violation names the OS commit and the runtime view",
+              any("runtime view" in (e.get("reason") or "") for e in violations), str(violations[:1]))
+        check("every vram event carries the OS dedicated figure",
+              vram is not None, f"vram_dedicated_os_mb={vram and vram.get('vram_dedicated_os_mb')}")
+    finally:
+        rocm_pacing.last_process_dedicated_mb = saved
+
+
 def main() -> int:
     test_flush_polls_cancel()
     test_paced_matmul_aborts_mid_flight()
@@ -381,6 +429,7 @@ def main() -> int:
     test_spill_arithmetic()
     test_video_profile_policy()
     test_idle_unload_policy()
+    test_dedicated_os_guard()
     print(f"\n{len(PASS)} PASS / {len(FAIL)} FAIL")
     if FAIL:
         for name in FAIL:

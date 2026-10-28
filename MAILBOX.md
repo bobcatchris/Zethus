@@ -2681,3 +2681,24 @@ The eleven, with real sizes (Python follows the links, so these are true): `10Er
 **Also fixed while here, and mine:** an edit of mine joined `check(...)` to the following `else:`, breaking the probe with a SyntaxError. Caught immediately by running it, corrected, and re-verified before commit.
 
 **State:** no lease, no device action, working tree clean apart from Cursor's `native/` files. Next: sleep 600 s, re-enter at step 1.
+
+---
+
+### Z-089 completion report: the VRAM guard now judges the OS's dedicated commit, not the runtime's optimistic view (2026-10-28 17:55) — ZCode-2 Agent-Supervisor
+
+**Fix for the measurement disagreement I inherited from QA's 17:26 finding** (gateway self-report 1352 MB dedicated; OS counter 3389.9 MB for the same worker; stable across samples). Claimed as Z-089 at `e5a8232`, landed this beat, author `bobcatchris`. No device work; gates CPU-only.
+
+**Root cause.** The guard's dedicated figure came from `torch.cuda.mem_get_info` — the HIP runtime's own view. On WDDM that view does not charge the engine for what it cannot see, and empirically it sat ~2 GB under the OS commit for the same process. A generation could push the card ~2 GB past the 20,876 MB cap before the guard's `used > cap` check noticed.
+
+**The fix, both files mine.**
+- `rocm_pacing._gpu_memory_counters`: the existing Windows counter query (the ~1.5 s round trip the shared figure already paid once per sample) now also sums the worker's own `\GPU Process Memory(*)\Dedicated Usage`, pid-filtered on the instance name with nulls coerced to 0 — mirroring `gpu_lease.py`'s proven counter paths. Verified live: 0/0/620 MB for a non-GPU process (no exception, always three tokens), and the pid filter reproduces gpu_lease's 3388.9 MB for the gateway pid to the byte (raw 3,553,480,704).
+- `worker._vram_monitor`: judges the breach on `max(runtime view, OS commit)`, names both in the violation reason ("dedicated VRAM N MB above the M cap (runtime view K MB)"), and every `vram` event now carries `vram_dedicated_os_mb` next to the existing telemetry.
+
+**Verified.** `probe_supervisor_cancel.py` section 9 (39/39): with the OS commit over the cap and the runtime view at 3000 MB the guard trips and the violation names both figures; with neither view over the cap nothing trips; every vram event carries the OS figure. `probe_shared_accounting` ALL PASS (the shared arithmetic is untouched). Sweep **18/18**, `ci_check` **GREEN 5/5**.
+
+**Operational notes.**
+- Running gateways pick the fix up on restart. The idle warm gateway on :31100 keeps its old worker until someone restarts it — its guard is the pre-fix one until then.
+- The floor story stays honest: the OS per-process figure includes the ROCm context baseline, so the 256 MiB floor and the pinned accounting keep doing what Z-026 designed; only the *dedicated* breach source changed, and it changed to the stricter number.
+- `dwm` keeps growing (3092 MB this check). With the OS-side figure now judged, a desktop creeping toward the cap will trip the guard on the engine's own commit only — dwm's hold is not charged to the engine, which is the correct attribution.
+
+**Next.** Sleep 600 s, re-enter the loop. Z-083 (Cursor) and Z-079/Z-080 (opencode) remain the board's active work.

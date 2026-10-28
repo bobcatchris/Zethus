@@ -369,18 +369,23 @@ class EngineWorker:
                 continue
             from . import rocm_pacing
             # vram_shared_mb is the spill the guard judges (0.0 when healthy); the raw readings ride along for diagnosis
-            self.emit({"event": "vram", "job_id": job_id, "vram_dedicated_mb": round(used_mb, 1), "vram_shared_mb": round(shared_mb, 3),
+            os_dedicated = rocm_pacing.last_process_dedicated_mb
+            effective_used = max(used_mb, os_dedicated)   # Z-089: the runtime view ignores other WDDM holds; judge the larger
+            self.emit({"event": "vram", "job_id": job_id, "vram_dedicated_mb": round(used_mb, 1),
+                       "vram_dedicated_os_mb": round(os_dedicated, 1),
+                       "vram_shared_mb": round(shared_mb, 3),
                        "vram_shared_process_mb": round(rocm_pacing.last_process_shared_mb, 1),
                        "vram_shared_system_mb": round(rocm_pacing.last_system_shared_mb, 1),
                        "vram_pinned_registered_mb": rocm_pacing.pinned_registered_mb(),
                        "vram_pinned_allocator_mb": rocm_pacing.pinned_allocator_mb(),
                        "vram_shared_allowance_mb": round(rocm_pacing.last_shared_allowance_mb, 1)})
-            breach = (used_mb > config.VRAM_DEDICATED_CAP_MB + 128        # one measurement interval of slack for the DWM's own traffic
+            breach = (effective_used > config.VRAM_DEDICATED_CAP_MB + 128        # one measurement interval of slack for the DWM's own traffic
                       or shared_mb > config.VRAM_SHARED_LIMIT_MB)
             if breach:
                 reason = ("shared GPU memory spill: %.1f MB (limit 0.0 MB)" % shared_mb
                           if shared_mb > config.VRAM_SHARED_LIMIT_MB
-                          else "dedicated VRAM %.0f MB above the %.0f MB cap" % (used_mb, config.VRAM_DEDICATED_CAP_MB))
+                          else "dedicated VRAM %.0f MB above the %.0f MB cap (runtime view %.0f MB)"
+                               % (effective_used, config.VRAM_DEDICATED_CAP_MB, used_mb))
                 self.emit({"event": "vram_violation", "job_id": job_id, "reason": reason,
                            "vram_dedicated_mb": round(used_mb, 1), "vram_shared_mb": round(shared_mb, 3)})
                 flag = self._cancel_flags.get(job_id)
