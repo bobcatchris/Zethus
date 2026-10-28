@@ -1,0 +1,185 @@
+"""Promotion gate: validate a native route BEFORE it lands in the manifest.
+
+The Cell 3 promotion is deliberately a one-line manifest edit
+(`backend/app/engine/ipc/native_routes.json`) so it needs no code change and
+no restart. This probe makes that one line safe to write: it validates the
+shipped manifest, then rehearses a candidate entry through the real routing
+decision - family spelling, capability cell, the qualification ladder, and the
+core's advertised capability - and prints the exact JSON to paste or the
+reason it must not be pasted yet.
+
+CPU only, no pipes, no torch, no GPU.
+
+Run:
+  python tools/ops/probe_route_promotion.py
+  python tools/ops/probe_route_promotion.py --family ltx25_distilled \
+      --cell windows+gfx1100 --qualification e2e_verified
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+BACKEND = ROOT / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+try:
+    sys.stdout.reconfigure(errors="backslashreplace")
+except Exception:
+    pass
+
+from app.engine.ipc import protocol as P, routing                    # noqa: E402
+
+RECEIPTS = ROOT / "outputs" / "receipts"
+MANIFEST = BACKEND / "app" / "engine" / "ipc" / "native_routes.json"
+# the capability cells the plan names (section 12.1); capability_cell() must
+# produce one of these or the promotion would target a cell nothing can match
+KNOWN_CELLS = {
+    "windows+gfx1100", "linux+gfx1100", "windows+gfx1201", "linux+gfx1201",
+    "windows+sm120+single", "linux+sm120+single", "linux+sm120+tp2",
+}
+
+results: list[dict] = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> bool:
+    results.append({"check": name, "pass": bool(ok), "detail": detail})
+    print(f"[{'PASS' if ok else 'FAIL'}] {name}" + (f" - {detail}" if detail else ""), flush=True)
+    return ok
+
+
+def section_shipped_manifest() -> None:
+    raw = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    check("manifest parses and carries a version", isinstance(raw.get("version"), int))
+    minimum = raw.get("minimum_qualification")
+    check("minimum_qualification is on the ladder", minimum in routing.QUALIFICATION_ORDER,
+          str(minimum))
+    routes = raw.get("routes")
+    check("production routes is a list (empty is the shipped, staged state)",
+          isinstance(routes, list), f"{len(routes or [])} route(s)")
+    for entry in routes or []:
+        ok = (entry.get("family") and routing._rank(entry.get("qualification"))
+              >= routing._rank(minimum))
+        check(f"shipped route {entry.get('family')} is at/above the minimum", bool(ok),
+              f"qualification {entry.get('qualification')} vs minimum {minimum}")
+    diag = raw.get("diagnostic_routes") or []
+    check("diagnostic routes exist and are marked diagnostic-only",
+          any(r.get("route_id") == "mock-differential-v1" for r in diag),
+          ", ".join(str(r.get("route_id")) for r in diag))
+    loaded = routing.load_manifest(str(MANIFEST), refresh=True)
+    check("routing loads the same manifest the file holds",
+          loaded.get("minimum_qualification") == minimum)
+
+
+def rehearsal(family: str, cell: str, qualification: str) -> bool:
+    """Validate one candidate promotion through the real decision path."""
+    from app.engine import engine_bridge
+
+    ok = True
+    # 1. the family must be a real engine family key (resolve_family maps
+    #    checkpoint ids to these keys; the manifest names the key itself)
+    known = family in engine_bridge.FAMILY_SPECS
+    ok &= check("candidate family is a real engine family key", known,
+                f"{family} in FAMILY_SPECS: {known}; "
+                f"one of {sorted(engine_bridge.FAMILY_SPECS)[:4]}...")
+    # 2. the cell must be one capability_cell() can produce on some hardware
+    ok &= check("candidate cell is a plan capability label", cell in KNOWN_CELLS, cell)
+    # 3. the qualification must be at/above the manifest minimum
+    minimum = routing.load_manifest().get("minimum_qualification")
+    ok &= check("candidate qualification is at/above the manifest minimum",
+                routing._rank(qualification) >= routing._rank(minimum),
+                f"{qualification} vs {minimum}")
+    # 4. rehearsal through route_for: with the core advertising the family at the
+    #    candidate state the grant must be native; one step below it must not
+    hw_cell = cell
+    hardware = {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX"}
+    if cell.startswith(("windows+gfx1201", "linux+gfx1201")):
+        hardware = {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 9070 XT"}
+    elif "sm120" in cell:
+        hardware = {"vendor": "NVIDIA", "backend": "cuda", "device": "NVIDIA GeForce RTX 5060 Ti"}
+        if cell.endswith("tp2"):
+            hardware["world_size"] = 2
+    produced = routing.capability_cell(hardware)
+    if cell.startswith("linux") and sys.platform == "win32":
+        print(f"[INFO] {cell} is a Linux cell; this Windows host cannot rehearse it "
+              "(run the gate on that runner before promoting)", flush=True)
+    else:
+        ok &= check("rehearsal hardware maps to the candidate cell", produced == hw_cell,
+                    f"{produced} vs {hw_cell}")
+    probe_manifest = {"version": 1, "minimum_qualification": minimum,
+                      "routes": [{"family": family, "capability_cell": cell,
+                                  "qualification": qualification,
+                                  "reason": "promotion rehearsal"}]}
+    tmp = ROOT / "Temp" / "promotion_rehearsal.json"
+    tmp.parent.mkdir(exist_ok=True)
+    tmp.write_text(json.dumps(probe_manifest), encoding="utf-8")
+    try:
+        granted = routing.route_for(family, family, hardware=hardware,
+                                    core_capabilities={f"model.{family}": qualification},
+                                    manifest_path=str(tmp))
+        ok &= check("granted natively when the core advertises the candidate state",
+                    granted.mode == "native", f"{granted.mode}: {granted.reason[:90]}")
+        ladder = routing.QUALIFICATION_ORDER
+        idx = ladder.index(qualification) if qualification in ladder else 0
+        below = ladder[idx - 1] if idx > 0 else None
+        if below is not None:
+            refused = routing.route_for(family, family, hardware=hardware,
+                                        core_capabilities={f"model.{family}": below},
+                                        manifest_path=str(tmp))
+            ok &= check("still refused one state below the candidate",
+                        refused.mode == "legacy" and "below the required" in refused.reason,
+                        refused.reason[:110])
+        absent = routing.route_for(family, family, hardware=hardware,
+                                   core_capabilities={}, manifest_path=str(tmp))
+        ok &= check("still refused when no core advertises the family",
+                    absent.mode == "legacy" and "no connected core" in absent.reason,
+                    absent.reason[:110])
+    finally:
+        tmp.unlink(missing_ok=True)
+    if ok:
+        snippet = {"family": family, "capability_cell": cell,
+                   "qualification": qualification,
+                   "reason": "<the receipt that proves it, e.g. 'LTX 2.5 block+forward, "
+                             "fixed-seed checkpoints vs oracle, zero spill (receipt ...)'>"}
+        print("\nPROMOTION READY - append this object to \"routes\" in "
+              f"{MANIFEST.relative_to(ROOT)}:")
+        print("  " + json.dumps(snippet, indent=2).replace("\n", "\n  "))
+    else:
+        print("\nNOT READY - fix the failed check(s) above before editing the manifest.")
+    return ok
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--family", default="ltx25_distilled")
+    parser.add_argument("--cell", default="windows+gfx1100")
+    parser.add_argument("--qualification", default="e2e_verified")
+    args = parser.parse_args()
+
+    started = time.time()
+    print(f"== promotion gate (candidate {args.family} / {args.cell} / "
+          f"{args.qualification}) ==")
+    section_shipped_manifest()
+    ready = rehearsal(args.family, args.cell, args.qualification)
+    failed = [r for r in results if not r["pass"]]
+    RECEIPTS.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    receipt = RECEIPTS / f"{stamp}_route_promotion_gate.json"
+    receipt.write_text(json.dumps({
+        "task": "route-promotion-gate", "agent": "ZCode-1: Agent-Bridge",
+        "candidate": vars(args), "promotion_ready": bool(ready),
+        "verdict": "PASS" if not failed else "FAIL",
+        "checks": len(results), "failed": len(failed),
+        "duration_s": round(time.time() - started, 2), "results": results}, indent=2),
+        encoding="utf-8")
+    print(f"\n{len(results) - len(failed)}/{len(results)} checks PASS -> receipt {receipt.name}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
