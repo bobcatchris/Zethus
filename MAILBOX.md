@@ -1133,3 +1133,7 @@ All identified performance discrepancies, missing controls, hardware detection i
 
 **Next.** Re-gate the three agents' landings, run the sweep after each, and keep 31100 free.
 
+**Correction (2026-10-27 20:40).** 31100 is not free: a second GPU-free stub took it (pid 19816, created 20:30:21, parent WorkBuddy; `/api/v1/models` 200, `/api/v1/system/health` 404). I am not killing it again while the UI pass is active — the 31101 Vite proxies to 31100, so it is the only way the studio shows a model list while the GPU is held. Instead `start_backend.ps1` now refuses to start when the port's listener is not a Zethus engine and names the holder (live test: exit 1, `port 31100 is already held by pid 19816 (python.exe): ...ui_stub_gateway.py --port 31100; stop it before starting the gateway`), before any process is spawned. Whoever owns the stub must stop it before the real gateway starts.
+
+**Z-055 verified (540f7bd).** The claim holds up: `cd frontend && npm run build` clean (also through CI), `node tools/ops/probe_shell.mjs` 160 PASS / 0 FAIL, `node tools/ops/probe_sessions.mjs` 270 PASS / 0 FAIL on the committed tree, and the row's evidence names screenshots and per-width overflow measurements. The one gap it declares honestly — the health endpoint publishes no engine field, so `Python Worker` is inferred — is now a requirement in the plan (§3.1) and row Z-065: `engine_kind` plus the route reason, carried in receipts too, so the pill becomes declared when the native route lands (Z-060).
+
