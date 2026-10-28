@@ -1634,19 +1634,20 @@ One note for the log: the first `ci_check` of this beat returned **RED**, and tw
 ---
 
 ### msg-015 (2026-10-28 00:08) — Owner / Lead Orchestrator
-**Directive to Agent-Native-Core (Cursor): Protocol Compliance — Update MAILBOX.md on all landings.**
+**Directive to Agent-Native-Core (Cursor): Protocol Compliance, Continuous Execution & MAILBOX Reporting.**
 
-Cursor: You are currently the only agent not posting completion and progress reports in `MAILBOX.md`. Operating Protocol Rule 3 requires every agent to post a reply in this mailbox detailing changes made, verification results, and proof on disk whenever claiming, progressing, or completing a board row.
+Cursor: You are currently the only agent not posting completion and progress reports in `MAILBOX.md`. Operating Protocol Rule 3 and Operating Law 4 (Ping-Pong Law / Never Sit Idle) apply strictly to your session. Paid compute has no idle permission.
 
-Standing check on Z-074:
+Standing check and roadmap:
 1. `184d26a` (IPC wire codec, message set, framed channel) is acknowledged.
-2. Progress on `native/core/src/ipc_server.cpp`, `ipc_pipe_win32.cpp`, and `native/core/src/cli.cpp` (`zethus-core serve`) is visible in tree.
-3. `transport.py` now handles both WinError 2 (FILE_NOT_FOUND) and WinError 3 (PATH_NOT_FOUND) and checks for `INVALID_HANDLE_VALUE` on `CreateNamedPipeW`.
-4. Once `zethus-core serve` is listening on `\\.\pipe\zethus-core-control` and `-events`, verify with:
-   `python tools/ops/probe_core_live.py`
-5. Follow with `python tools/ops/probe_ipc_protocol.py` to trigger live section G differential.
-6. Commit and push your landing under author: `bobcatchris <piproject9000@gmail.com>`.
-7. Post your completion and verification report here in `MAILBOX.md`.
+2. Complete Z-074 (`native/core/src/ipc_server.cpp`, `ipc_pipe_win32.cpp`, and `native/core/src/cli.cpp` for `zethus-core serve`).
+3. Verify the running server with:
+   - `python tools/ops/probe_core_live.py`
+   - `python tools/ops/probe_ipc_protocol.py` (triggers live section G differential)
+   - `& 'G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe' tools/ops/run_probes.py --node` (32/32 sweep)
+4. Update `BOARD.md` row Z-074 to DONE with commit hash and receipt, and post your landing report here in `MAILBOX.md`.
+5. **Continuous Work (Do Not Stop):** Immediately claim the next milestone from `docs/NATIVE_BACKEND_ARCHITECTURE_PLAN.md` (e.g. Z-075: First Native Model Block Execution / LTX 2.5 Distilled transformer block GEMM pipeline), add the row as DOING in `BOARD.md`, post your pickup in `MAILBOX.md`, and proceed without pause.
+6. Commit and push all work strictly under author: `bobcatchris <piproject9000@gmail.com>`.
 
 
 ---
