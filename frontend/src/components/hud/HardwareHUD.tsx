@@ -8,6 +8,7 @@ import {
   Zap,
 } from "lucide-react";
 import { useZethusStore, type ConnectionState } from "@/store/useZethusStore";
+import { useEngineStore } from "@/store/useEngineStore";
 import type { TelemetryPacket } from "@/types/zethus";
 import { VramThermometer, vramZone } from "@/components/hud/VramThermometer";
 import { TflopsGauge } from "@/components/hud/TflopsGauge";
@@ -166,10 +167,13 @@ export function HardwareHUD({ className }: { className?: string }) {
   const telemetry = useZethusStore((s) => s.telemetry);
   const stepTimes = useZethusStore((s) => s.stepTimes);
   const teacacheSkips = useZethusStore((s) => s.teacacheSkips);
+  // The three gauges draw the engine store's readings (Z-055): one place that knows both wire names, so the
+  // thermometer, the spill badge and the roofline cannot disagree about which packet they came from.
+  const metrics = useEngineStore((s) => s.metrics);
 
   const conn = CONNECTION_META[connection];
   const status = telemetry ? STATUS_META[telemetry.status] : null;
-  const zone = vramZone(telemetry?.vram_dedicated_mb ?? 0);
+  const zone = vramZone(metrics.vram_allocated_mb);
   const progressPct =
     telemetry && telemetry.total_steps > 0
       ? (telemetry.step / telemetry.total_steps) * 100
@@ -221,17 +225,20 @@ export function HardwareHUD({ className }: { className?: string }) {
           </p>
         </div>
       ) : (
-        <div className="flex flex-col gap-3.5 px-3 py-3">
+        <div
+          className="flex flex-col gap-3.5 px-3 py-3"
+          data-hud-metrics={`${metrics.vram_allocated_mb}|${metrics.vram_shared_mb}|${metrics.tflops}`}
+        >
           {/* Dedicated VRAM thermometer */}
-          <VramThermometer dedicatedMb={telemetry.vram_dedicated_mb} />
+          <VramThermometer dedicatedMb={metrics.vram_allocated_mb} />
 
           {/* Shared Memory Shield */}
-          <SharedMemoryBadge sharedMb={telemetry.vram_shared_mb} />
+          <SharedMemoryBadge sharedMb={metrics.vram_shared_mb} />
 
           {/* Compute gauge + silicon readouts */}
           <div className="flex items-center gap-3">
             <TflopsGauge
-              tflops={telemetry.tflops_sustained}
+              tflops={metrics.tflops}
               active={telemetry.status === "denoising"}
               className="shrink-0"
             />

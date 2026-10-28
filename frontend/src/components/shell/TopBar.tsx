@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Aperture, PanelLeft, PanelRight, Plus, Settings2 } from "lucide-react";
 import { ThemeToggle } from "@/components/common/ThemeToggle";
+import { EngineStatusPill } from "@/components/shell/EngineStatusPill";
 import { HardwareSettings } from "@/components/shell/HardwareSettings";
 import { PhoneAccess } from "@/components/shell/PhoneAccess";
 import { sessionTitle } from "@/lib/sessions";
@@ -131,8 +132,9 @@ export function TopBar() {
         </span>
       </div>
 
-      {/* Right: phone link, settings, the inspector's toggle */}
+      {/* Right: which engine is running, phone link, settings, the inspector's toggle */}
       <div className="top-right">
+        <EngineStatusPill />
         <PhoneAccess />
 
         <div ref={settingsRef} className="relative">

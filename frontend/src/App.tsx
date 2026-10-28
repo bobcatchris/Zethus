@@ -21,6 +21,7 @@ import { isFurtherAlong } from "@/lib/develop";
 import { canDock } from "@/lib/shellLayout";
 import { useShellMode, useShellWindow } from "@/lib/useShell";
 import { useModelStore } from "@/store/useModelStore";
+import { useEngineStore } from "@/store/useEngineStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useShellStore } from "@/store/useShellStore";
 import {
@@ -64,12 +65,19 @@ export default function App() {
     void fetchModels();
   }, [fetchModels]);
 
-  // Wire live telemetry socket (or dev simulator).
+  // Wire live telemetry socket (or dev simulator). The engine store follows the same socket for the three
+  // HUD figures, and polls the health for the engine pill and the card (Z-055).
   useEffect(() => {
+    const detachTelemetry = useEngineStore.getState().attachTelemetry();
+    const stopHealthPoll = useEngineStore.getState().startHealthPoll();
     if (!USE_MOCK) {
       const { connect, disconnect } = useZethusStore.getState();
       connect();
-      return () => disconnect();
+      return () => {
+        disconnect();
+        detachTelemetry();
+        stopHealthPoll();
+      };
     }
     let stop: (() => void) | undefined;
     let cancelled = false;
@@ -79,6 +87,8 @@ export default function App() {
     return () => {
       cancelled = true;
       stop?.();
+      detachTelemetry();
+      stopHealthPoll();
     };
   }, []);
 
