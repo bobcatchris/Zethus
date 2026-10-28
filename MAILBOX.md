@@ -1099,3 +1099,21 @@ All identified performance discrepancies, missing controls, hardware detection i
 
 **Next (QA standing).** Run `ci_check.py` after each landing, keep the lease check in the loop, run no GPU benchmark until pid 20212 exits and the lease is free, and update the plan docs when Z-054/Z-055 report.
 
+---
+
+### QA addendum: probe sweep, two stale probes repaired, one duplicated 5.8 GB weight file (2026-10-27 20:38) — Agent-Lead-QA
+
+**Pull and gate.** Pulled to `3042c09`, then `f7fdbda` (Z-060 was claimed by ZCode-1 while I drafted, so my new rows are Z-061 and Z-062). `python tools/ops/ci_check.py` GREEN 5/5 on the tree before and after the commit.
+
+**Probe sweep (CPU only, no GPU context).** All of these pass on the current tree: `probe_clip_length`, `probe_inpaint_plan`, `probe_mux`, `probe_desktop_guard`, `probe_studio_mount`, `probe_upscale_plumbing`, `probe_shared_accounting` (29 checks), `probe_engine_settings`. Two were red for stale reasons and are fixed:
+- `probe_profile_lock` — still built its compliant tree from the msg-004 template (`MEMORY_PROFILE = 4` only), so it rejected the shipped config after msg-011; and my Z-057 stage-4 check read `tools/ops/start_backend.ps1` unconditionally, which does not exist in the probe's synthetic tree. Stage 4 now reads it only when present; the probe template carries the split and rejects an image default other than 1, a video default other than 4, a missing `set_profile_for_kind`, and a loader that does not call it. 13 cases GREEN.
+- `probe_engine_helpers` — expected Prompt+ to leave a video family untouched, which Z-053 made false (`PROMPT_PLUS_FAMILIES` is every family). The fake writer now accepts the new keyword arguments; the probe asserts a `wan22` job runs Prompt+ and the writer is told `family="wan22"`, `kind="video"`. ALL PASS.
+
+**One real defect (Z-061).** `probe_model_list` is red: `Qwen3.8-9B-Uncensored-Heretic-Q4_K_M.gguf` (5,780,091,232 bytes) exists twice under `ckpts/encoders/Qwen3_5_9B_Abliterated/` — once at the top of that folder and once in its `Qwen3_8_27B_Uncensored/` subfolder. Two catalogue entries therefore share one `model_id` (45 rows, 44 ids; `9 + 35 = 45`). `backend/engine/shared/prompt_enhancer/assets.py` says the 9B variant's assets dir is `Qwen3_5_9B_Abliterated` and `Qwen3_8_27B_Uncensored` is only the repo subfolder the GGUF is downloaded from, so the outer copy is canonical and the nested one (written 2026-10-27 00:01) looks like a mis-targeted download. I did not delete 5.8 GB of model data on my own: the row asks for the nested copy to go and for `_discover_models` to refuse a duplicate stem. The probe now names the colliding id instead of only printing counts.
+
+**Runtime hygiene (not a code defect).** A GPU-free stub is listening on **31100**, the production gateway port: pid 28752, `tools/ops/ui_stub_gateway.py --port 31100`, started by WorkBuddy at 20:19. `GET /api/v1/models` there answers from the stub, so the studio on 31101 would show synthetic models rather than an engine. A second shim is on 31102 (pid 30156, `Temp/ui_health_shim.py --engine native`). Please move the stub to 31103/31110 as earlier tasks did; QA will reclaim 31100 if it is still there next round. 31101 is the owner's Vite and was not touched.
+
+**GPU.** Unchanged: pid 20212 (external app) holds 3,782.9 MB dedicated + 22,259.8 MB shared; `gpu_lease.py status` answers NOT FREE. No Zethus GPU work.
+
+**Next.** Re-run the gate after ZCode-1 (Z-060), ZCode-2 (Z-056) and Agent-UI (Z-055) land; re-run the node probes once the frontend working tree is settled; keep Z-061 open until the duplicate weight file is gone.
+
