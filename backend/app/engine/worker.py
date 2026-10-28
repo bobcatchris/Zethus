@@ -516,6 +516,7 @@ class EngineWorker:
             "output_file": info["file"], "video_url": info["url"],
             "image_url": info["url"] if info["codec"] == "png" else None,
             "file_size_bytes": info["bytes"],
+            "execution_mode": "legacy",
             "features": engine_bridge.feature_outcome(family, job, gen),   # Prompt+ / RGBA: applied or reported back
             # diagnostics: the quantized-linear kernels that ran this job, and which modules had a
             # mismatched float dtype cast at their boundary
@@ -695,9 +696,10 @@ class EngineWorker:
         monitor.start()
         try:
             applied = self._apply_pending_settings()
+            hardware = self.describe_gpu()
             self.emit({"event": "job_started", "job_id": job_id, "dispatch_ms": round(job.get("dispatch_ms", 0.0), 1),
                        "kind": job.get("kind", "generate"), **({"settings_applied": applied} if applied else {}),
-                       **self.describe_gpu()})
+                       **hardware})
             if job.get("kind") == "benchmark":
                 result = self._benchmark_gemm(flag)
             elif job.get("kind") == "upscale":
@@ -707,7 +709,19 @@ class EngineWorker:
             else:
                 family = engine_bridge.resolve_family(job.get("model_id") or "")
                 if family is not None:
-                    result = self._real_generate_job(job, flag, family)
+                    # native bridge (Z-060): the qualification manifest and the core's
+                    # handshake capabilities decide the route before any allocation.
+                    # A native result comes back finished; None means the supervised
+                    # Python worker runs it. A native route with no reachable core
+                    # raises NativeCoreUnavailable -> job_failed, never a silent
+                    # downgrade (plan section 1.1).
+                    native = engine_bridge.dispatch_generate(job, emit=self.emit,
+                                                             cancel_flag=flag, hardware=hardware)
+                    if native is not None:
+                        self.lock.release()      # the core owns the hardware lease from here
+                        result = native
+                    else:
+                        result = self._real_generate_job(job, flag, family)
                 else:
                     torch = self.torch()
                     scratch = self._alloc_scratch(int(job.get("scratch_mb", 512)) << 20)   # step-0 scratchpad allocation
@@ -792,7 +806,8 @@ class EngineWorker:
 
     def serve(self):
         _register_worker_pid(os.getpid())
-        self.emit({"event": "worker_ready", "pid": os.getpid(), **self.describe_gpu()})
+        self.emit({"event": "worker_ready", "pid": os.getpid(), **self.describe_gpu(),
+                   "execution": engine_bridge.native_execution_report()})
         stop = threading.Event()
         jobs: _queue.Queue = _queue.Queue()
         listener = threading.Thread(target=self._command_listener, args=(stop, jobs), daemon=True)

@@ -319,12 +319,19 @@ async def system_health():
     worker_info = state.hub.state.get("worker") or {}
     vram = state.hub.state.get("last_vram") or {}
     applied = worker_info.get("settings") or {}
+    execution = worker_info.get("execution") or {}   # native bridge (Z-060): what runs and where
     return {
         "status": "ok" if state.worker_alive() else "degraded",
         "backend_uptime_s": round(time.time() - state.started_at, 1),
         "gpu": worker_info.get("gpu", "unknown"),
         "rocm_hip": worker_info.get("hip"),
         "torch": worker_info.get("torch"),
+        # Z-065/Z-055: the studio reads a declared engine instead of inferring one
+        # (python_worker | native_core), with the native core's connection details
+        "engine_kind": execution.get("engine") or "python_worker",
+        "native_core": execution.get("native_core"),
+        "capability_cell": execution.get("capability_cell"),
+        "native_qualified_families": execution.get("native_qualified_families") or [],
         "vram_dedicated_used_mb": vram.get("vram_dedicated_mb"),
         "vram_shared_mb": vram.get("vram_shared_mb"),
         "hardware_lock": state.lock.status(),
