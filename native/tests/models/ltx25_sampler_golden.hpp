@@ -314,7 +314,7 @@ inline Report verify(zethus::host::Context& ctx, zethus::DType activation, Mode 
   // model for no stages)
   std::uint32_t current = 0;  // the step being run (a teacher-forced step is a pass of one step, whose own index is 0)
   std::vector<std::map<std::string, std::vector<float>>> kept(count);
-  zethus::ltx25::ModelStepContext step_context{spec.tokens, spec.context, positions, context, mode == Mode::F32};
+  zethus::ltx25::ModelStepContext step_context{spec.tokens, spec.context, positions, context, mode == Mode::F32, {}};
   const auto global_step = [&](const zethus::ltx25::StepInfo& info) { return feed == Feed::FreeRunning ? info.index : current; };
   zethus::ltx25::ModelObserver observer;
   if (mode == Mode::F32) {

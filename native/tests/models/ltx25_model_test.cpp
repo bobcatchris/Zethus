@@ -999,7 +999,8 @@ ZT_TEST(ltx25_model, tokens_with_their_own_timestep_get_their_own_conditioning_i
   }
 
   // the output head: shift and scale per run, and each token normed with its run's
-  const std::vector<float>& last = stage(r, strf("x_block%02u", dims.layers - 1));
+  const std::string last_name = strf("x_block%02u", dims.layers - 1);
+  const std::vector<float>& last = stage(r, last_name);
   Vec shift(runs * D), scale(runs * D);
   for (std::size_t k = 0; k < runs; ++k) {
     for (std::size_t i = 0; i < D; ++i) {
@@ -1046,8 +1047,10 @@ ZT_TEST(ltx25_model, the_output_head_with_runs_is_the_head_of_each_run) {
   ZT_REQUIRE_OK(model);
   Result<ModelResult> run = model.value().run(in.view(), true);
   ZT_REQUIRE_OK(run);
-  const std::vector<float>& last = stage(run.value(), strf("x_block%02u", dims.layers - 1));
-  const std::vector<float>& t_emb = stage(run.value(), "t_emb");
+  const std::string last_name = strf("x_block%02u", dims.layers - 1);
+  const std::string t_emb_name = "t_emb";
+  const std::vector<float>& last = stage(run.value(), last_name);
+  const std::vector<float>& t_emb = stage(run.value(), t_emb_name);
 
   // the head on its own, with the runs, is the runner's own head
   Result<HeadResult> whole = model.value().output_head(last, t_emb, in.tokens, run_rows);
@@ -1233,7 +1236,7 @@ ZT_TEST(ltx25_model, the_sampler_around_the_model_runs_it_once_per_step_with_tha
 
   std::vector<StepInfo> observed;
   std::vector<std::size_t> observed_stages;
-  ModelStepContext context{in.tokens, in.context_tokens, in.positions, in.context, true};
+  ModelStepContext context{in.tokens, in.context_tokens, in.positions, in.context, true, {}};
   SamplerCallbacks callbacks;
   callbacks.velocity = model_velocity(model.value(), context, [&](const StepInfo& info, const ModelResult& result) {
     observed.push_back(info);
@@ -1315,7 +1318,7 @@ ZT_TEST(ltx25_model, the_sampler_hands_the_token_timestep_scales_to_the_model) {
   ZT_REQUIRE_OK(scale);
 
   ModelStepContext held{in.tokens, in.context_tokens, in.positions, in.context, false, scale.value()};
-  ModelStepContext free_pass{in.tokens, in.context_tokens, in.positions, in.context, false};
+  ModelStepContext free_pass{in.tokens, in.context_tokens, in.positions, in.context, false, {}};
   const VelocityFn with_scale = model_velocity(model.value(), held);
   const VelocityFn without = model_velocity(model.value(), free_pass);
   const StepInfo info{1, 3, 0.7F, 0.4F};
