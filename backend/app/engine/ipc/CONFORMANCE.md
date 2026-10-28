@@ -114,7 +114,9 @@ core    -> HELLO_OK {major 1, minor 0, capability_epoch n, capabilities[...]}
   control first, then events, and only then speaks commands / pumps events.
 * Wrong `major` in the peer's HELLO ⇒ `REJECT_CODE_PROTOCOL_MAJOR_MISMATCH`
   and close (a handshake failure is terminal, unlike frame-level REJECTs).
-* Capabilities are `key=value` string pairs. The gateway's router requires a
+* Capabilities are `key=value` string pairs. Name yourself with
+  `implementation=zethus-core` (alternatively `engine_kind=native_core`; the
+  gateway accepts either). The gateway's router requires a
   `model.<family>` capability (value = a qualification state:
   `build_verified` … `production_enabled`) before it will route that family
   natively without the `ZETHUS_FORCE_ROUTE` diagnostic override. Advertise

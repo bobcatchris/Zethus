@@ -117,7 +117,9 @@ class ZethusCoreClient:
             control.close()
             raise P.NativeCoreUnavailable(f"no native core event channel on {evt_addr}: {exc}") from exc
         client = cls(control, events)
-        client.peer = client.capabilities.get("implementation", "zethus-core")
+        # the core may name itself with either key (CONFORMANCE.md section 6)
+        client.peer = (client.capabilities.get("implementation")
+                       or client.capabilities.get("engine_kind") or "zethus-core")
         client._start_pumps()
         return client
 

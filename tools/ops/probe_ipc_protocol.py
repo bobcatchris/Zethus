@@ -771,12 +771,23 @@ def section_force_differential() -> None:
         #    boundary), the same forced dispatch runs against the live binary and
         #    this becomes a real differential check; until then it is a skip.
         from app.engine.ipc.native_client import ZethusCoreClient
+        from app.engine.ipc.protocol import NativeCoreUnavailable
         real = None
+        real_error = None
         try:
-            real = ZethusCoreClient.connect(timeout_s=1.5)
-        except Exception:
-            real = None
-        if real is None:
+            real = ZethusCoreClient.connect(timeout_s=5.0)
+        except NativeCoreUnavailable as exc:
+            if isinstance(exc.__cause__, FileNotFoundError):
+                real = None                  # nothing listens: documented skip
+            else:
+                real_error = exc             # could not connect for another reason
+        except Exception as exc:
+            real_error = exc                 # listening but not conforming: a real failure
+        if real_error is not None:
+            check("live differential vs the real core: handshake", False,
+                  f"a core answered but the handshake failed: "
+                  f"{type(real_error).__name__}: {real_error}")
+        elif real is None:
             print("[SKIP] live differential: no real core on the default endpoints "
                   "(zethus-core.exe does not host the pipes yet); the differential "
                   "ran against the conformance mock core", flush=True)

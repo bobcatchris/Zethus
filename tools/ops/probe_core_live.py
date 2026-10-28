@@ -106,6 +106,7 @@ def main() -> int:
 
     # ---- step 0: endpoints accept + handshake both channels ------------------------------
     channels: dict = {}
+    absent: list[str] = []
     for role, endpoint in (("control", ctl), ("events", evt)):
         try:
             channels[role] = ZethusCoreClient._handshake(          # noqa: SLF001 - bring-up harness
@@ -113,16 +114,28 @@ def main() -> int:
                 capabilities={"protocol": "1.0"}, request_capabilities=None)
             print(f"[PASS] step 0/{role}: connected, HELLO -> HELLO_OK at {endpoint}")
         except FileNotFoundError:
-            failures.append(f"step 0/{role}: nothing listens on {endpoint} — host the pipe "
-                            "(byte-mode, duplex, overlapped; CONFORMANCE.md §1)")
-            print(f"[FAIL] step 0/{role}: no server on {endpoint}")
+            absent.append(role)
+            print(f"[SKIP] step 0/{role}: no server on {endpoint}")
         except Exception as exc:
             failures.append(f"step 0/{role}: {type(exc).__name__}: {exc}")
             print(f"[FAIL] step 0/{role}: {type(exc).__name__}: {exc}")
+    # nothing listening at all is a documented SKIP (sweep-safe until Z-074 lands);
+    # a core that listens on one channel only, or that answers badly, is a failure
+    if not channels and absent and mock is None:
+        print(f"\n[SKIP] no native core is listening on {ctl} / {evt}; nothing to verify.")
+        print("       start zethus-core.exe serving its pipes, or run --selftest to prove "
+              "this harness against the in-process mock.")
+        return 0
+    if absent and channels:
+        failures.append(f"step 0: half-hosted core — {', '.join(absent)} has no server while "
+                        "the other channel answered; host both pipes (CONFORMANCE.md §1)")
+        print(f"[FAIL] step 0: half-hosted core ({', '.join(absent)} missing)")
     if failures:
         print("\nfirst failure:", failures[0])
         print("reference: backend/app/engine/ipc/CONFORMANCE.md §1-§6; golden vectors in "
               "ipc/proto/golden_frames.json; executable reference ipc/mock_core.py")
+        if mock is not None:
+            mock.stop()
         return 1
 
     control_ch, events_ch = channels["control"], channels["events"]

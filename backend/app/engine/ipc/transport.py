@@ -80,6 +80,7 @@ _ERROR_MORE_DATA = 234
 _ERROR_PIPE_CONNECTED = 535
 _ERROR_PIPE_BUSY = 231
 _ERROR_FILE_NOT_FOUND = 2
+_ERROR_PATH_NOT_FOUND = 3     # Windows 11 24H2+: a missing pipe name can surface as 3, not 2
 _ERROR_BROKEN_PIPE = 109
 _ERROR_OPERATION_ABORTED = 995
 _INVALID_HANDLE = 0xFFFFFFFFFFFFFFFF          # INVALID_HANDLE_VALUE, unsigned
@@ -185,9 +186,10 @@ def _win_io(handle: int, timeout_ms: int = 5000):
 
 
 def _connect_winpipe(endpoint: str, timeout_s: float, write_timeout_ms: int = 5000) -> _Stream:
-    """Byte-mode overlapped named pipe client (CreateFile semantics): retries
-    FileNotFoundError / ERROR_PIPE_BUSY until ``timeout_s`` elapses, then the
-    FileNotFoundError stands for the caller's NativeCoreUnavailable."""
+    """Byte-mode overlapped named pipe client (CreateFile semantics): retries a
+    missing pipe name (ERROR_FILE_NOT_FOUND 2 or ERROR_PATH_NOT_FOUND 3) and
+    ERROR_PIPE_BUSY until ``timeout_s`` elapses, then raises FileNotFoundError
+    for the caller's NativeCoreUnavailable."""
     import time
     k32, ct, _ = _win()
     deadline = time.monotonic() + max(timeout_s, 0.0)
@@ -198,11 +200,13 @@ def _connect_winpipe(endpoint: str, timeout_s: float, write_timeout_ms: int = 50
         if handle and handle != _INVALID_HANDLE:
             break
         err = k32.GetLastError()
-        if err in (_ERROR_FILE_NOT_FOUND, _ERROR_PIPE_BUSY) and time.monotonic() < deadline:
+        if err in (_ERROR_FILE_NOT_FOUND, _ERROR_PATH_NOT_FOUND, _ERROR_PIPE_BUSY) \
+                and time.monotonic() < deadline:
             time.sleep(delay)
             delay = min(delay * 1.5, 0.5)
             continue
-        if err == _ERROR_FILE_NOT_FOUND:
+        if err in (_ERROR_FILE_NOT_FOUND, _ERROR_PATH_NOT_FOUND):
+            # a missing name is "nothing is listening", whether the OS says 2 or 3
             raise FileNotFoundError(f"no named pipe server on {endpoint}")
         raise OSError(f"connect to {endpoint} failed (winerror {err})")
     read, write = _win_io(handle, timeout_ms=write_timeout_ms)
