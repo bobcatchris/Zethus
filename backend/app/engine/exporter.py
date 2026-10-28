@@ -222,6 +222,142 @@ def decode_video_frames(path: Path, max_frames: int | None = None):
         proc.wait(timeout=30)
 
 
+def _probe_streams(path: Path) -> dict:
+    """``{"width", "height", "fps", "has_audio"}`` of a file, read from ffmpeg's own report (no ffprobe needed)."""
+    import re
+    probe = subprocess.run([find_ffmpeg(), "-hide_banner", "-i", str(path)], capture_output=True, text=True)
+    match = re.search(r"Video: .*?, (\d+)x(\d+)", probe.stderr)
+    if not match:
+        raise RuntimeError(f"cannot probe video {path}")
+    rate = re.search(r"([\d.]+) fps", probe.stderr)
+    clock = re.search(r"Duration: (\d+):(\d+):([\d.]+)", probe.stderr)
+    duration = (
+        int(clock.group(1)) * 3600 + int(clock.group(2)) * 60 + float(clock.group(3)) if clock else None
+    )
+    return {
+        "width": int(match.group(1)),
+        "height": int(match.group(2)),
+        "fps": float(rate.group(1)) if rate else None,
+        "duration": duration,
+        "has_audio": "Audio:" in probe.stderr,
+    }
+
+
+def concat_clips(sources: list[dict], out_path: Path, *, fps: float | None = None) -> dict:
+    """Join clips into one MP4 (studio Z-029, the reel sequencer).
+
+    ``sources`` is one entry per clip: ``{"path": Path, "start_frame": int|None, "end_frame": int|None}``, where a
+    missing bound means the clip's own start or end. Two ways to join, picked by what the clips are:
+
+    * **stream copy** when every clip has the same picture shape and rate and none is trimmed - the concat demuxer
+      with ``-c copy``, which is a remux: no decode, no re-encode, no generation loss, seconds not minutes;
+    * **concat filter** otherwise - each clip is trimmed by frame (``trim=start_frame``), brought to one shape and
+      rate (``scale``/``fps``), and the results are joined and encoded once with libx264.
+
+    Both end with ``-movflags +faststart`` so the file plays from a phone without seeking the whole thing first.
+    Audio rides along when every clip has it (copy in the first case, ``atrim``/``concat`` in the second); a reel
+    that mixes clips with and without sound is joined picture-only rather than given a silent track that pretends
+    to be sound.
+
+    Returns ``{"path", "frames", "seconds", "fps", "mode", "bytes"}``.
+    """
+    if not sources:
+        raise ValueError("nothing to join")
+    probed = []
+    for source in sources:
+        path = Path(source["path"])
+        if not path.is_file():
+            raise FileNotFoundError(f"no such clip: {path}")
+        info = _probe_streams(path)
+        start = source.get("start_frame")
+        end = source.get("end_frame")
+        probed.append({"path": path, "info": info, "start": start, "end": end})
+
+    target_fps = float(fps or probed[0]["info"]["fps"] or 24.0)
+    trimmed = any(p["start"] not in (None, 0) or p["end"] is not None for p in probed)
+    shapes = {(p["info"]["width"], p["info"]["height"], round(p["info"]["fps"] or target_fps, 3)) for p in probed}
+    every_audio = all(p["info"]["has_audio"] for p in probed)
+    any_audio = any(p["info"]["has_audio"] for p in probed)
+
+    # Frames, not seconds: a trimmed clip is exactly end-start, and an untrimmed one is its own length, which
+    # the container states only as a duration - so it is rounded to the nearest frame.
+    total_frames = 0
+    for entry in probed:
+        end = entry["end"]
+        start = int(entry["start"] or 0)
+        if end is not None:
+            total_frames += max(0, int(end) - start)
+        else:
+            length = entry["info"].get("duration")
+            if length:
+                total_frames += max(0, int(round(length * (entry["info"]["fps"] or target_fps))) - start)
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    ffmpeg = find_ffmpeg()
+    mode = "copy"
+    if not trimmed and len(shapes) == 1:
+        list_path = out_path.with_suffix(".concat.txt")
+        list_path.write_text(
+            "".join(f"file '{p['path'].as_posix()}'\n" for p in probed), encoding="utf-8"
+        )
+        try:
+            args = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0",
+                    "-i", str(list_path), "-c", "copy", "-movflags", "+faststart", str(out_path)]
+            proc = subprocess.run(args, capture_output=True, text=True)
+            if proc.returncode != 0:
+                raise RuntimeError(proc.stderr.strip()[-400:] or "ffmpeg concat failed")
+        finally:
+            list_path.unlink(missing_ok=True)
+    else:
+        mode = "filter"
+        width, height = probed[0]["info"]["width"], probed[0]["info"]["height"]
+        parts, joins = [], []
+        for index, entry in enumerate(probed):
+            info = entry["info"]
+            start = int(entry["start"] or 0)
+            end = entry["end"]
+            trim = f"trim=start_frame={start}" + (f":end_frame={int(end)}" if end is not None else "")
+            parts.append(
+                f"[{index}:v]{trim},setpts=PTS-STARTPTS,"
+                f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={target_fps}[v{index}]"
+            )
+            joins.append(f"[v{index}]")
+            if every_audio:
+                a_start = start / target_fps
+                a_end = (f":end={int(end) / target_fps}" if end is not None else "")
+                parts.append(
+                    f"[{index}:a]atrim=start={a_start}{a_end},asetpts=PTS-STARTPTS,"
+                    f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a{index}]"
+                )
+                joins.append(f"[a{index}]")
+        graph = ";".join(parts) + ";" + "".join(joins) + f"concat=n={len(probed)}:v=1:a={1 if every_audio else 0}"
+        graph += "[vout][aout]" if every_audio else "[vout]"
+        args = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y"]
+        for entry in probed:
+            args += ["-i", str(entry["path"])]
+        args += ["-filter_complex", graph, "-map", "[vout]"]
+        if every_audio:
+            args += ["-map", "[aout]", "-c:a", "aac", "-b:a", "192k"]
+        args += ["-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                 "-movflags", "+faststart", str(out_path)]
+        proc = subprocess.run(args, capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.strip()[-400:] or "ffmpeg concat failed")
+        if any_audio and not every_audio:
+            mode = "filter-silent"
+
+    seconds = total_frames / target_fps if total_frames > 0 else None
+    return {
+        "path": out_path,
+        "frames": total_frames,
+        "seconds": seconds,
+        "fps": target_fps,
+        "mode": mode,
+        "bytes": out_path.stat().st_size,
+    }
+
+
 def finalize(job_id: str, frames, fps: float, codec: str, audio=None, sample_rate=None, *,
             png_level: int | None = None, note: str | None = None) -> dict:
     """Full artifact path: name the file, encode, mux audio, return the output descriptor.

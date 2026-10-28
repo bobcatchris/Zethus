@@ -402,3 +402,47 @@ export async function dispatchEnhancePrompt(
   }
 }
 
+/** What the concat export answered: the joined file, and what the gateway measured of it. */
+export interface ConcatResult {
+  ok: boolean;
+  /** The joined MP4, as the gateway serves it (/outputs/...). */
+  url?: string;
+  seconds?: number;
+  frames?: number;
+  bytes?: number;
+  /** In the gateway's own words, why the reel could not be joined. */
+  error?: string;
+}
+
+/**
+ * Join the reel into one MP4 (POST /api/v1/export/concat). The gateway runs ffmpeg on the CPU — stream copy when
+ * the clips agree and carry no trim, a concat filter with a re-encode when they do not — so this needs no engine
+ * worker and no GPU lease. The payload is `lib/reel.ts`'s `concatPayload()`: one entry per clip with the frames
+ * that play.
+ */
+export async function dispatchConcatExport(payload: {
+  clips: { url: string; start_frame: number; end_frame: number }[];
+  fps: number;
+}): Promise<ConcatResult> {
+  try {
+    const res = await fetch("/api/v1/export/concat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) {
+      const detail = typeof body.detail === "string" ? body.detail : `the gateway answered ${res.status}`;
+      return { ok: false, error: detail };
+    }
+    return {
+      ok: true,
+      url: typeof body.url === "string" ? body.url : undefined,
+      seconds: typeof body.seconds === "number" ? body.seconds : undefined,
+      frames: typeof body.frames === "number" ? body.frames : undefined,
+      bytes: typeof body.bytes === "number" ? body.bytes : undefined,
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "gateway unreachable" };
+  }
+}

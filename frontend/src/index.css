@@ -778,6 +778,254 @@
     scrollbar-width: thin;
   }
 
+  /* Reel sequencer (Z-029): a tray under the timeline. Folded it is one line - the readout and the export
+     button - so the stage keeps its height until the montage is actually being worked on. */
+  .reel {
+    flex: none;
+    border-top: 1px solid var(--border);
+    background: var(--surface);
+  }
+
+  .reel-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px 6px 8px;
+    min-height: 38px;
+  }
+
+  .reel-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1;
+    padding: 4px 6px;
+    border-radius: 8px;
+    color: var(--text-2);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    cursor: pointer;
+    transition: color 120ms var(--ease), background 120ms var(--ease);
+  }
+
+  .reel-toggle:hover {
+    color: var(--text);
+    background: var(--surface-2);
+  }
+
+  .reel-title {
+    flex: none;
+  }
+
+  .reel-readout {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--text-3);
+  }
+
+  .reel-chevron {
+    flex: none;
+    transition: transform 160ms var(--ease);
+  }
+
+  .reel-chevron.up {
+    transform: rotate(180deg);
+  }
+
+  .reel-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+
+  .reel-clear {
+    padding: 3px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    font-size: 10px;
+    color: var(--text-3);
+    cursor: pointer;
+  }
+
+  .reel-clear:hover {
+    color: var(--text);
+  }
+
+  .reel-export {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--text);
+    cursor: pointer;
+    transition: border-color 120ms var(--ease), opacity 120ms var(--ease);
+  }
+
+  .reel-export:hover:not(:disabled) {
+    border-color: var(--text-3);
+  }
+
+  .reel-export:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .reel-body {
+    padding: 0 12px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .reel-empty {
+    padding: 10px 2px;
+    font-size: 11px;
+    color: var(--text-3);
+  }
+
+  .reel-track {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    padding: 2px 0 4px;
+    scrollbar-width: thin;
+  }
+
+  .reel-clip {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+    padding: 5px 8px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+  }
+
+  .reel-index {
+    font-family: var(--font-mono);
+    font-size: 9px;
+    color: var(--text-3);
+    min-width: 12px;
+  }
+
+  .reel-thumb {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 30px;
+    border-radius: 5px;
+    overflow: hidden;
+    background: var(--surface-2);
+    flex: none;
+  }
+
+  .reel-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .reel-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 96px;
+    max-width: 150px;
+  }
+
+  .reel-prompt {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 10px;
+    color: var(--text);
+  }
+
+  .reel-length {
+    font-family: var(--font-mono);
+    font-size: 9px;
+    color: var(--text-3);
+  }
+
+  .reel-trim {
+    display: flex;
+    gap: 4px;
+  }
+
+  .reel-trim label {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    font-family: var(--font-mono);
+    font-size: 9px;
+    color: var(--text-3);
+  }
+
+  .reel-trim input {
+    width: 44px;
+    padding: 2px 4px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text);
+  }
+
+  .reel-buttons {
+    display: flex;
+    gap: 2px;
+  }
+
+  .reel-buttons button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    color: var(--text-3);
+    cursor: pointer;
+  }
+
+  .reel-buttons button:hover:not(:disabled) {
+    color: var(--text);
+    background: var(--surface-2);
+  }
+
+  .reel-buttons button:disabled {
+    opacity: 0.3;
+    cursor: default;
+  }
+
+  .reel-result {
+    font-size: 10px;
+    color: var(--text-2);
+  }
+
+  .reel-result a {
+    text-decoration: underline;
+  }
+
+  .reel-result.failed {
+    color: var(--hud-alarm-text, #e5484d);
+  }
+
   .timeline.empty-rail {
     align-items: center;
     justify-content: center;

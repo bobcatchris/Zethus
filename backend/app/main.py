@@ -22,6 +22,7 @@ import contextlib
 import json
 import multiprocessing as mp
 import os
+from pathlib import Path
 import sys
 import time
 import uuid
@@ -707,6 +708,73 @@ async def cancel(req: CancelRequest):
         return {"status": "cancel_sent", "job_id": req.job_id, "latency_ms": latency_ms}
     return {"status": "cancelled", "job_id": req.job_id, "latency_ms": latency_ms,
             "flag_set_ms": ack.get("flag_set_ms")}
+
+
+class ConcatClip(BaseModel):
+    url: str = Field("", description="the clip: /outputs/videos/<name>, /api/v1/outputs/file/<name>, or an "
+                                     "absolute path inside the outputs root")
+    start_frame: int | None = Field(None, ge=0, description="first frame that plays (inclusive); omitted = 0")
+    end_frame: int | None = Field(None, ge=1, description="one past the last frame that plays; omitted = the end")
+
+
+class ConcatRequest(BaseModel):
+    clips: list[ConcatClip] = Field(..., min_length=1, description="the reel, in order")
+    fps: float | None = Field(None, gt=0, description="rate to join at; omitted = the first clip's own")
+
+
+def _clip_path(url: str) -> Path:
+    """The file behind a clip URL, or a 400 when it points outside the outputs root.
+
+    The studio sends what the catalogue gave it (`/outputs/videos/<name>`), the gallery sends
+    `/api/v1/outputs/file/<name>`, and a script may send a plain path. None of them may reach a file the gateway
+    does not own: a concat request must not be able to read anything on the machine.
+    """
+    text = (url or "").strip()
+    root = config.OUTPUTS_ROOT.resolve()
+    if text.startswith("/api/v1/outputs/file/"):
+        path = (config.OUTPUTS_DIR / text.rsplit("/", 1)[-1]).resolve()
+    elif text.startswith("/outputs/"):
+        path = (root / text[len("/outputs/"):]).resolve()
+    elif text:
+        path = Path(text).resolve()
+    else:
+        raise HTTPException(status_code=422, detail="a clip needs a url")
+    if path != root and root not in path.parents:
+        raise HTTPException(status_code=400, detail=f"clip outside the outputs folder: {url}")
+    return path
+
+
+@app.post("/api/v1/export/concat")
+async def export_concat(req: ConcatRequest):
+    """Join the reel into one MP4 (studio Z-029, the reel sequencer).
+
+    Runs ffmpeg on the CPU in a thread: no engine worker, no GPU lease, so a montage can be exported while the
+    card is busy or the worker is not even loaded. The file lands in the outputs folder like any render, which is
+    what makes it show up in All Media.
+    """
+    from .engine import exporter
+
+    sources = [{"path": _clip_path(clip.url), "start_frame": clip.start_frame, "end_frame": clip.end_frame}
+               for clip in req.clips]
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    out = config.OUTPUTS_DIR / f"{stamp}_reel_{len(sources)}clips.mp4"
+    try:
+        info = await asyncio.to_thread(exporter.concat_clips, sources, out, fps=req.fps)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except RuntimeError as exc:                      # ffmpeg's own words, trimmed to something readable
+        raise HTTPException(status_code=500, detail=f"ffmpeg could not join the reel: {exc}") from exc
+    return {
+        "url": f"/outputs/videos/{out.name}",
+        "file": out.name,
+        "frames": info["frames"],
+        "seconds": info["seconds"],
+        "fps": info["fps"],
+        "bytes": info["bytes"],
+        "mode": info["mode"],
+    }
 
 
 @app.get("/api/v1/jobs/{job_id}")

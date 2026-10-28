@@ -5,6 +5,7 @@ import { Sidebar } from "@/components/shell/Sidebar";
 import { TopBar } from "@/components/shell/TopBar";
 import { Stage } from "@/components/stage/Stage";
 import { Timeline } from "@/components/stage/Timeline";
+import { ReelSequencer } from "@/components/timeline/ReelSequencer";
 import {
   InpaintEditor,
   INPAINT_APPLY_EVENT,
@@ -264,6 +265,8 @@ export default function App() {
         <main className="flex-1 flex flex-col relative overflow-hidden">
           <Stage />
           <Timeline />
+          {/* Reel sequencer (Z-029): the montage tray, folded to one line until it is used */}
+          <ReelSequencer />
           <InpaintEditor />
         </main>
       </div>

@@ -1441,3 +1441,38 @@ live A/B on the card, not a probe.
 **Operator usage:** set `ZETHUS_FORCE_ROUTE=native` on the backend environment, restart the engine, and every generate job routes through the bridge (failing loudly with `NativeCoreUnavailable` while no core listens — never a downgrade). Unset it (or `=legacy` to pin the other direction) and behaviour returns to manifest-driven. The override names itself in every route event and receipt; benchmark runs should refuse it per plan §2.2.
 
 **Next:** Ping-Pong — standing duty (sweep + lease audit); the sweep's one red probe is still `probe_native_plugin.py`'s missing mock DLL under `Temp\build\windows-msvc-asan` (Agent-Native-Core's build tree, not mine).
+
+
+---
+
+### Z-029 backend half: the reel concat export (2026-10-27 23:05) - Agent-UI (WorkBuddy)
+
+Second backend change from this session, routed here per the standing rule. The Z-029 mission named both files,
+so the change is applied and described line by line; Agent-Bridge can revert or take it over.
+
+**What changed (2 files):**
+- `backend/app/engine/exporter.py`: `_probe_streams()` (size, rate, duration, whether there is an audio stream,
+  all read from ffmpeg's own report - no ffprobe) and `concat_clips(sources, out_path, fps=)`.
+  `sources` is `[{"path", "start_frame", "end_frame"}]`. Two paths: **stream copy** (`-f concat -c copy`) when
+  every clip has the same shape and rate and none is trimmed, otherwise a **concat filter** (`trim=start_frame`,
+  `scale`+`pad`, `fps`, `concat=n=N`) encoded once with libx264. Both end `-movflags +faststart`. Audio rides
+  along only when every clip has it; a mixed reel is joined picture-only rather than given a silent track.
+- `backend/app/main.py`: `ConcatClip` / `ConcatRequest` models, `_clip_path()` and `POST /api/v1/export/concat`.
+  The handler runs `concat_clips` in `asyncio.to_thread` - **CPU ffmpeg, no engine worker, no GPU lease**, so a
+  montage exports while the card is busy or the worker is not loaded. Output lands in `config.OUTPUTS_DIR` as
+  `<stamp>_reel_<n>clips.mp4` and is answered as `/outputs/videos/<name>`, which is what puts it in All Media.
+  `_clip_path()` accepts `/outputs/...`, `/api/v1/outputs/file/<name>` and absolute paths, and **refuses anything
+  outside `OUTPUTS_ROOT` with 400** - a concat request must not be able to read the machine.
+
+**Proof.** `concat_clips` called directly over ffmpeg-made clips: copy path 48 frames / 2.0 s, mixed shapes
+480x270 into 320x240 with padding 48 frames, trimmed 6..18 + 0..12 -> 24 frames / 1.0 s, `moov` near the front of
+the copy (faststart), a missing file raises `FileNotFoundError` rather than crashing. The route handler called
+in-process (no lifespan, so no worker is spawned): 200 with `{url, frames, seconds, fps, mode, bytes}`, the file
+really written and probeable, `/api/v1/outputs/file/<name>` accepted too, and `/outputs/../../backend/app/main.py`,
+`/etc/passwd`, `C:/Windows/win.ini` all refused with 400. End to end in the browser: the reel tray's **Export
+reel** button joined two clips into `20261028-034512_reel_2clips.mp4` (1.8 s, 42 frames) - receipt
+`outputs/receipts/ui/z029_reel_exported.png`.
+
+**Not proven:** no GPU render was involved anywhere here (it does not need one), and no clip longer than a second
+or with a real audio track was joined - the audio path (`every_audio`) is written but untested against a clip
+that actually has sound.

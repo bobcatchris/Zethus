@@ -12,6 +12,7 @@ import {
   Clapperboard,
   ClipboardPaste,
   Download,
+  Film,
   ImagePlus,
   Maximize2,
   Minus,
@@ -42,6 +43,7 @@ import { useFit } from "@/lib/useFit";
 import { useShellMode } from "@/lib/useShell";
 import { useStageView } from "@/lib/useStageView";
 import { useComposerStore } from "@/store/useComposerStore";
+import { useReelStore } from "@/store/useReelStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useShellStore } from "@/store/useShellStore";
 import {
@@ -426,6 +428,11 @@ export function Stage({ className }: { className?: string }) {
 
   const hasMedia = !!activeItem?.url;
   const canAnimate = activeItem?.type === "image" && hasMedia;
+  // The reel sequencer (Z-029) takes finished clips: a still has no length to cut, and a clip with no file has
+  // nothing to join.
+  const addToReel = useReelStore((s) => s.addClip);
+  const onReel = useReelStore((s) => (activeItem ? s.clips.some((c) => c.itemId === activeItem.id) : false));
+  const canStageOnReel = activeItem?.type === "video" && hasMedia;
   // A finished still can be zoomed and panned; a clip keeps its native controls at the fitted size.
   const zoomable = activeItem?.type === "image" && hasMedia && !generating;
   const stageView = useStageView({
@@ -725,6 +732,22 @@ export function Stage({ className }: { className?: string }) {
             >
               <Brush className="size-4" />
               <span className="act-label">Inpaint</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => addToReel(activeItem)}
+              disabled={!canStageOnReel || onReel}
+              title={
+                onReel
+                  ? "This clip is already on the reel"
+                  : canStageOnReel
+                    ? "Stage this clip on the reel sequencer (bottom of the stage)"
+                    : "Only a finished clip can go on the reel"
+              }
+              className="act"
+            >
+              <Film className="size-4" />
+              <span className="act-label">{onReel ? "On reel" : "Add to reel"}</span>
             </button>
             <UpscaleButton
               kind={activeItem.type}
