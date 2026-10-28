@@ -82,7 +82,12 @@ export interface ClipSpec {
 }
 
 /** What a file in the weight store is to the engine (see `ModelInfo.role`). */
-export type ModelRole = "checkpoint" | "raw";
+/**
+ * What a catalogue file is for: a checkpoint to render with, a raw weight file (encoder, VAE, adapter...),
+ * or a LoRA an adapter can be stacked from (Z-031). The gateway sends "lora" only for a file it can stack;
+ * a scene-embedding adapter is a raw file, not a LoRA.
+ */
+export type ModelRole = "checkpoint" | "raw" | "lora";
 
 /**
  * Optional features a checkpoint can carry: Prompt+ and RGBA are inspector chips; `inpaint` is whether the mask

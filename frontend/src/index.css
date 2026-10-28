@@ -778,6 +778,130 @@
     scrollbar-width: thin;
   }
 
+  /* LoRA stack (Z-031): up to three adapters, each with a slider and an exact readout. */
+  .lora-summary {
+    font-family: var(--font-mono);
+    font-size: 9px;
+    color: var(--text-3);
+  }
+
+  .lora-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .lora-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .lora-select {
+    flex: 1;
+    min-width: 0;
+    padding: 3px 6px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text);
+  }
+
+  .lora-weight {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex: none;
+  }
+
+  .lora-weight input[type="range"] {
+    width: 92px;
+    accent-color: var(--text-2);
+    cursor: pointer;
+  }
+
+  .lora-readout {
+    width: 34px;
+    text-align: right;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+  }
+
+  .lora-readout.muted {
+    color: var(--text-3);
+  }
+
+  .lora-remove {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    color: var(--text-3);
+    cursor: pointer;
+    flex: none;
+  }
+
+  .lora-remove:hover {
+    color: var(--text);
+    background: var(--surface-2);
+  }
+
+  .lora-foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .lora-add {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--text);
+    cursor: pointer;
+  }
+
+  .lora-add:hover:not(:disabled) {
+    border-color: var(--text-3);
+  }
+
+  .lora-add:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .lora-count {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-family: var(--font-mono);
+    font-size: 9px;
+    color: var(--text-3);
+  }
+
+  .lora-note {
+    font-size: 10px;
+    line-height: 1.45;
+    color: var(--text-3);
+  }
+
+  .lora-note code {
+    font-family: var(--font-mono);
+    font-size: 9px;
+    color: var(--text-2);
+  }
+
   /* Reel sequencer (Z-029): a tray under the timeline. Folded it is one line - the readout and the export
      button - so the stage keeps its height until the montage is actually being worked on. */
   .reel {

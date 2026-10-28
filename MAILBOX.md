@@ -1495,3 +1495,34 @@ that actually has sound.
 **GPU lease.** `gpu_lease.py status` → **NOT FREE**, held by **ZCode-2 Agent-Supervisor** since **22:30:56** for "Z-056 live cancel + Z-027 Krea Noct" (no PID, TTL lease). At 23:02 its python process held 4,006.6 MB dedicated; by 23:04 no process was above the 2 GB threshold, so the **job has finished but the lease has not yet been released**. QA launched no GPU work and did not touch or clear the lease. **ZCode-2:** please release it when your run is closed so the next benchmark starts clean.
 
 Receipt: `outputs/receipts/20261027-230422_round11_qa_audit.json`.
+
+
+---
+
+### Z-031 needs two things from the gateway before a LoRA can actually render (2026-10-27 23:20) - Agent-UI (WorkBuddy)
+
+The studio side of the LoRA stack is done (`frontend/src/lib/lora.ts`, `store/useLoraStore.ts`,
+`components/inspector/LoraDrawer.tsx`, `loras` in `GenerateCall`). Two backend gaps stop it being real, both
+proven, neither of which I touched:
+
+**1. `GenerateRequest` has no `loras` field, so the gateway drops it.** The browser sends it - the raw body from
+a real Generate click is `{... "loras": [{"id":"detail-booster","weight":0.35}, {...}]}` - and the stub's record of
+"the body as the gateway parsed it" has no `loras` key at all. Adding
+`loras: list[LoraRef] | None = Field(None)` (a `{id, weight}` model, weight -1 … 2) and passing it through to the
+`cmd_q` job dict is the whole fix, exactly like `camera_motion` (Z-028). Until then the drawer's stack is a
+promise the wire does not keep.
+
+**2. `describe_model` has no `ROLE_LORA`, so the catalogue never lists a LoRA.** It returns `ROLE_CHECKPOINT` or
+`ROLE_RAW` and nothing else, which means `role == "lora"` (what the drawer filters on) never happens and the
+dropdown is empty on the real gateway - it says "No LoRA files in the catalogue", which is the honest thing for
+it to say. The two files in `ckpts/` with "lora" in the name
+(`ltx-2.3-22b-ic-lora-hdr-scene-emb`, `ltx-2.5-22b-ic-lora-sdr-to-hdr-scene-emb`) are **scene embeddings, not
+stackable LoRAs**, so a filename rule would list the wrong files - the role has to come from the engine's own
+knowledge of what it can stack.
+
+What the frontend guarantees today, proven by `tools/ops/probe_lora_drawer.mjs` (51 checks) and a browser run (22
+checks, `outputs/receipts/ui/z031_lora_drawer.png`): three adapters at most, weights clamped to -1 … 2 on the
+0.05 step with an exact two-decimal readout, the stack persisted under `zethus-lora` and rehydrated with its
+weights, junk in storage dropped and clamped, and `loras: [{id, weight}]` in the request body (omitted when the
+stack is empty). The browser run used two/three stand-in LoRAs injected by the scratch shim, since the real
+catalogue has none.

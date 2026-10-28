@@ -100,7 +100,9 @@ export function isRunnable(model: ModelInfo | null | undefined): boolean {
  * gateway that sends no `role` lists nothing but checkpoints.
  */
 export function isCheckpoint(model: ModelInfo | null | undefined): boolean {
-  return model?.role !== "raw";
+  // A LoRA (Z-031) is a catalogue file the drawer stacks, not a checkpoint the studio renders with: listing one
+  // as pickable would offer a run that cannot render.
+  return model?.role !== "raw" && model?.role !== "lora";
 }
 
 /** A checkpoint a masked repaint can run on: one the engine renders with and whose inpaint path is wired. */

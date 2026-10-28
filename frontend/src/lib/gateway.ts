@@ -110,6 +110,11 @@ export interface GenerateCall {
    * The engine turns it into prompt tokens / conditioning for the family that can follow it.
    */
   cameraMotion?: CameraMotion;
+  /**
+   * The LoRA stack this run asks for (Z-031): catalogue ids and their weights (-1 … 2). Empty or omitted means no
+   * adapters. `lib/lora.ts` `loraPayload()` builds it, so the stack order and the clamping are the drawer's own.
+   */
+  loras?: { id: string; weight: number }[];
 }
 
 export interface ActiveJobLink {
@@ -203,6 +208,8 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
     ...(call.maskPng ? { mask_png: call.maskPng } : {}),
     // "static" is a real answer (a shot that holds), so it travels too rather than being read as "unset"
     ...(call.cameraMotion ? { camera_motion: call.cameraMotion } : {}),
+    // an empty stack is left out: the engine's default is "no adapters", so the key would say nothing
+    ...(call.loras && call.loras.length > 0 ? { loras: call.loras } : {}),
   };
 
   if (call.baseImageUrl) {

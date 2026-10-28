@@ -49,7 +49,9 @@ import { AddPhotoButton } from "@/components/stage/AddPhotoButton";
 import { clipChoice, clipOptions, describeClip, describeGrid, formatSeconds } from "@/lib/clipLength";
 import { dispatchEnhancePrompt, dispatchGenerate } from "@/lib/gateway";
 import { composeStyledNegative, composeStyledPrompt } from "@/lib/stylePresets";
+import { loraPayload } from "@/lib/lora";
 import { StyleMatrix } from "@/components/inspector/StyleMatrix";
+import { LoraDrawer } from "@/components/inspector/LoraDrawer";
 import { usePromptStore } from "@/store/usePromptStore";
 import {
   AUTO_ASPECT,
@@ -70,6 +72,7 @@ import {
   useModelStore,
 } from "@/store/useModelStore";
 import { useComposerStore } from "@/store/useComposerStore";
+import { useLoraStore } from "@/store/useLoraStore";
 import { useRackStore } from "@/store/useRackStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useEngineStore } from "@/store/useEngineStore";
@@ -239,6 +242,8 @@ export function InspectorDeck({
   // The camera move is a composer choice (Z-028): persisted, and sent with the job.
   const cameraMotion = useComposerStore((s) => s.cameraMotion);
   const setCameraMotion = useComposerStore((s) => s.setCameraMotion);
+  // The LoRA stack (Z-031) travels with every run; the drawer above is its only editor.
+  const loraStack = useLoraStore((s) => s.stack);
 
   // A request for the cursor while the inspector is folded away (a new project, a click on Write a prompt)
   // opens it first.
@@ -460,6 +465,7 @@ export function InspectorDeck({
       dispatchItem(item.id, {
         prompt: text,
         negativePrompt: styledNegative,
+        loras: loraPayload(loraStack),
         resolution: `${resolved.width}x${resolved.height}`,
         seed: item.seed,
         cfg: cfgScale,
@@ -485,6 +491,7 @@ export function InspectorDeck({
       prompt: text,
       negativePrompt: styledNegative,
       cameraMotion,
+      loras: loraPayload(loraStack),
       aspectRatio: videoAspect,
       seed: item.seed,
       cfg: cfgScale,
@@ -539,6 +546,7 @@ export function InspectorDeck({
       prompt: text,
       negativePrompt: styledNegative,
       cameraMotion,
+      loras: loraPayload(loraStack),
       aspectRatio: item.aspectRatio,
       seed: item.seed,
       cfg: cfgScale,
@@ -910,6 +918,9 @@ export function InspectorDeck({
 
           {/* Style matrix (Z-032): the curated aesthetic chips */}
           <StyleMatrix />
+
+          {/* LoRA stack (Z-031): up to three adapters, each with its own weight */}
+          <LoraDrawer />
 
           {/* Model card, the checkpoint list behind it, and the precision badges */}
           <section className="deck-sec" aria-label="Model">

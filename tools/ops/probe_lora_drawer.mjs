@@ -1,0 +1,236 @@
+// CPU-only probe for the LoRA stack (BOARD Z-031):
+//   frontend/src/lib/lora.ts            the stack's rules: the three-adapter limit, the weight range and step,
+//                                       which catalogue entries are stackable, and the request body
+//   frontend/src/store/useLoraStore.ts  the stack as it is kept (zethus-lora), and what survives a reload
+//   frontend/src/lib/gateway.ts         that the stack reaches POST /api/v1/generate as `loras`
+//
+//   node tools/ops/probe_lora_drawer.mjs
+//
+// What the engine does with the weights is not checked here: the gateway does not accept a `loras` field yet (see
+// MAILBOX.md), so this probe stops at the request body - which is exactly where the studio's responsibility ends.
+//
+// ZETHUS_PROBE_FRONTEND=<dir> points the probe at a copy of frontend/ (the mutation runner uses it).
+
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
+import path from "node:path";
+import fs from "node:fs";
+
+const root = path.resolve(import.meta.dirname, "..", "..");
+const frontend = process.env.ZETHUS_PROBE_FRONTEND ? path.resolve(process.env.ZETHUS_PROBE_FRONTEND) : path.join(root, "frontend");
+const require = createRequire(path.join(root, "frontend", "package.json"));
+const esbuild = require("esbuild");
+
+const tempDir = path.join(root, "Temp");
+fs.mkdirSync(tempDir, { recursive: true });
+
+let failures = 0;
+let passes = 0;
+function check(name, ok, detail = "") {
+  if (ok) passes += 1;
+  else failures += 1;
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${ok ? "" : `   ${detail}`}`);
+}
+const show = (value) => JSON.stringify(value);
+const same = (a, b) => show(a) === show(b);
+
+function makeStorage(seed = {}) {
+  const map = new Map(Object.entries(seed));
+  return {
+    map,
+    getItem: (key) => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => void map.set(key, String(value)),
+    removeItem: (key) => void map.delete(key),
+  };
+}
+
+const out = path.join(tempDir, `loraProbe.${process.pid}.bundle.mjs`);
+process.on("exit", () => {
+  try {
+    fs.rmSync(out, { force: true });
+  } catch {
+    /* already gone */
+  }
+});
+
+await esbuild.build({
+  stdin: {
+    contents: [
+      'export * from "@/lib/lora";',
+      'export { useLoraStore } from "@/store/useLoraStore";',
+      'export { useModelStore } from "@/store/useModelStore";',
+      'export { useSettingsStore } from "@/store/useSettingsStore";',
+      'export { dispatchGenerate } from "@/lib/gateway";',
+    ].join("\n"),
+    resolveDir: path.join(frontend, "src"),
+    loader: "ts",
+  },
+  bundle: true,
+  platform: "node",
+  format: "esm",
+  alias: { "@": path.join(frontend, "src") },
+  nodePaths: [path.join(root, "frontend", "node_modules")],
+  define: { "import.meta.env.DEV": "false", "import.meta.env.VITE_ZETHUS_MOCK": '""' },
+  outfile: out,
+  logLevel: "silent",
+});
+
+async function load({ storage = makeStorage(), boot = 1 } = {}) {
+  globalThis.localStorage = storage;
+  globalThis.window = { localStorage: storage };
+  const sent = [];
+  globalThis.fetch = async (url, init = {}) => {
+    sent.push({ url: String(url), body: init.body ? JSON.parse(String(init.body)) : null });
+    return { ok: true, status: 200, json: async () => ({ job_id: "zethus_job_lora", status: "queued" }) };
+  };
+  const loaded = await import(pathToFileURL(out).href + `?boot=${boot}&t=${Date.now()}`);
+  return { ...loaded, storage, sent };
+}
+
+const first = await load({ boot: 1 });
+const {
+  LORA_WEIGHT_MAX, LORA_WEIGHT_MIN, LORA_WEIGHT_STEP, MAX_LORAS,
+  addLora, clampLoraWeight, describeLoraStack, formatLoraWeight, isLoraModel, loraById, loraCatalogue,
+  loraPayload, loraStackSummary, readLoraStack, removeLora, setLoraWeight,
+} = first;
+
+const model = (id, role) => ({ model_id: id, file: `${id}.safetensors`, family: "wan_2_2", quant: "bf16", size_gb: 1, relative_path: `wan_2_2/${id}.safetensors`, role });
+
+// -- 1. the numbers -----------------------------------------------------------------------------------------------
+console.log("\n# the numbers");
+check("the range is -1 … 2 in steps of 0.05", LORA_WEIGHT_MIN === -1 && LORA_WEIGHT_MAX === 2 && LORA_WEIGHT_STEP === 0.05);
+check("three adapters at once", MAX_LORAS === 3);
+
+// -- 2. clamping --------------------------------------------------------------------------------------------------
+console.log("\n# clamping");
+check("inside the range it is kept", clampLoraWeight(0.35) === 0.35 && clampLoraWeight(-0.8) === -0.8);
+check("below -1 it stops at -1", clampLoraWeight(-5) === -1);
+check("above 2 it stops at 2", clampLoraWeight(9) === 2);
+check("it snaps to the step", clampLoraWeight(0.37) === 0.35 && clampLoraWeight(1.999) === 2, String(clampLoraWeight(0.37)));
+check("a non-number falls back rather than clearing the row",
+  clampLoraWeight(Number.NaN) === 1 && clampLoraWeight(Number.NaN, 0.5) === 0.5 && clampLoraWeight(Infinity) === 2);
+check("no float noise survives", !String(clampLoraWeight(0.15)).includes("0000000"), String(clampLoraWeight(0.15)));
+check("the readout is two decimals, signed only when negative",
+  formatLoraWeight(1) === "1.00" && formatLoraWeight(-0.35) === "-0.35" && formatLoraWeight(0) === "0.00",
+  [formatLoraWeight(1), formatLoraWeight(-0.35), formatLoraWeight(0)].join(" | "));
+
+// -- 3. which catalogue entries are stackable ----------------------------------------------------------------------
+console.log("\n# the catalogue");
+const catalogue = [
+  model("zz-style", "lora"),
+  model("aa-detail", "lora"),
+  model("qwen-image-2.1-turbo-int8-convrot", "checkpoint"),
+  model("ltx-2.5-22b_video_vae_bf16", "raw"),
+];
+check("only role lora is offered", loraCatalogue(catalogue).map((m) => m.model_id).join(",") === "aa-detail,zz-style",
+  show(loraCatalogue(catalogue).map((m) => m.model_id)));
+check("a checkpoint is not a LoRA", isLoraModel(catalogue[2]) === false && isLoraModel(catalogue[0]) === true);
+check("a gateway with no LoRAs offers none", loraCatalogue(catalogue.slice(2)).length === 0);
+check("no catalogue at all is an empty list", loraCatalogue([]).length === 0);
+
+// -- 4. the stack -------------------------------------------------------------------------------------------------
+console.log("\n# the stack");
+let stack = addLora([], "aa-detail");
+check("a new adapter joins at weight 1", same(stack, [{ id: "aa-detail", weight: 1 }]), show(stack));
+check("the same adapter twice is refused", addLora(stack, "aa-detail").length === 1);
+check("an empty id is refused", addLora(stack, "   ").length === 1);
+check("a custom weight is clamped on the way in", addLora(stack, "zz-style", 9)[1].weight === 2);
+stack = addLora(addLora(stack, "zz-style", 0.35), "cc-grain", 1.5);
+check("three adapters stack", stack.length === 3, show(stack.map((e) => e.id)));
+check("a fourth is refused", addLora(stack, "dd-more").length === 3);
+check("one can be taken off",
+  removeLora(stack, "zz-style").map((e) => e.id).join(",") === "aa-detail,cc-grain");
+check("taking off an id that is not there changes nothing", removeLora(stack, "nope").length === 3);
+check("a weight can be changed (on the returned stack - the original is never mutated)",
+  setLoraWeight(stack, "zz-style", 1.4)[1].weight === 1.4 && loraById(stack, "zz-style")?.weight === 0.35);
+check("...and is clamped when it is out of range", setLoraWeight(stack, "zz-style", 7)[1].weight === 2);
+check("...and an unknown id changes nothing",
+  same(setLoraWeight(stack, "nope", 1.5), stack));
+check("one entry can be read back", loraById(stack, "cc-grain")?.weight === 1.5 && loraById(stack, "nope") === null);
+check("the stack is never mutated in place", (() => {
+  const before = show(stack);
+  addLora(stack, "dd-more");
+  removeLora(stack, "aa-detail");
+  setLoraWeight(stack, "aa-detail", 0);
+  return show(stack) === before;
+})());
+
+// -- 5. the summary the drawer shows ---------------------------------------------------------------------------------
+console.log("\n# the summary");
+const two = [{ id: "a", weight: 1 }, { id: "b", weight: 1.1 }];
+check("the mean ignores muted adapters",
+  loraStackSummary([...two, { id: "c", weight: 0 }]).meanWeight === 1.05, show(loraStackSummary([...two, { id: "c", weight: 0 }])));
+check("the summary reads as asked", describeLoraStack(two) === "2 LoRAs · 1.05 avg", describeLoraStack(two));
+check("an empty stack says so", describeLoraStack([]) === "No LoRAs");
+check("all muted is said plainly",
+  describeLoraStack([{ id: "a", weight: 0 }]) === "1 LoRA · all muted", describeLoraStack([{ id: "a", weight: 0 }]));
+
+// -- 6. the payload ---------------------------------------------------------------------------------------------------
+console.log("\n# the payload");
+check("the payload is the stack, in order",
+  same(loraPayload(stack), [{ id: "aa-detail", weight: 1 }, { id: "zz-style", weight: 0.35 }, { id: "cc-grain", weight: 1.5 }]),
+  show(loraPayload(stack)));
+check("the payload clamps what it carries", loraPayload([{ id: "x", weight: 99 }])[0].weight === 2);
+check("an empty stack is an empty payload", loraPayload([]).length === 0);
+
+// -- 7. what storage keeps -------------------------------------------------------------------------------------------
+console.log("\n# storage");
+check("junk is dropped", readLoraStack([{ id: "" }, null, 3, { id: "ok", weight: 1 }]).length === 1);
+check("duplicates keep the first", readLoraStack([{ id: "a", weight: 1 }, { id: "a", weight: 2 }]).length === 1);
+check("the stored list is cut to three",
+  readLoraStack([{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }]).length === MAX_LORAS);
+check("stored weights are clamped again",
+  readLoraStack([{ id: "a", weight: 40 }, { id: "b", weight: -40 }]).map((e) => e.weight).join(",") === "2,-1");
+check("a stored stack that is not a list is empty", readLoraStack("nope").length === 0 && readLoraStack(null).length === 0);
+
+// -- 8. the store ------------------------------------------------------------------------------------------------------
+console.log("\n# the store");
+const store = first.useLoraStore;
+store.getState().clear();
+check("a fresh studio stacks nothing", store.getState().stack.length === 0);
+check("adding through the store works", store.getState().add("aa-detail") === true && store.getState().stack.length === 1);
+check("...and a duplicate is refused, and says so", store.getState().add("aa-detail") === false);
+store.getState().add("zz-style");
+store.getState().setWeight("zz-style", 0.42);
+check("a weight set through the store is snapped", store.getState().stack[1].weight === 0.4, String(store.getState().stack[1].weight));
+check("the stack is written under zethus-lora",
+  JSON.parse(first.storage.map.get("zethus-lora") ?? "{}")?.state?.stack?.length === 2,
+  first.storage.map.get("zethus-lora"));
+const second = await load({ storage: first.storage, boot: 2 });
+check("a reload rehydrates the stack, weights included",
+  second.useLoraStore.getState().stack.length === 2
+  && second.useLoraStore.getState().stack[1].id === "zz-style"
+  && second.useLoraStore.getState().stack[1].weight === 0.4,
+  show(second.useLoraStore.getState().stack));
+const stale = makeStorage({
+  "zethus-lora": JSON.stringify({ state: { stack: [{ id: "a", weight: 99 }, { id: "a", weight: 1 }, { id: "" }] }, version: 1 }),
+});
+const third = await load({ storage: stale, boot: 3 });
+check("a stored stack with junk and a bad weight reopens clean",
+  same(third.useLoraStore.getState().stack, [{ id: "a", weight: 2 }]), show(third.useLoraStore.getState().stack));
+
+// -- 9. the request body -------------------------------------------------------------------------------------------------
+console.log("\n# the wire");
+const session = await load({ boot: 4 });
+session.useModelStore.setState({ selectedModelId: "qwen-image-2.1-turbo-int8-convrot" });
+session.useSettingsStore.setState({ negativePrompt: "blurry" });
+const send = async (call) => {
+  session.sent.length = 0;
+  await session.dispatchGenerate({ prompt: "a lighthouse on a cliff at dusk", seed: 7, ...call });
+  return session.sent[0]?.body ?? {};
+};
+let body = await send({ loras: [{ id: "aa-detail", weight: 0.35 }, { id: "zz-style", weight: -0.5 }] });
+check("the stack travels as `loras`", same(body.loras, [{ id: "aa-detail", weight: 0.35 }, { id: "zz-style", weight: -0.5 }]), show(body.loras));
+check("...next to the prompt, unchanged", body.prompt === "a lighthouse on a cliff at dusk");
+check("...with the negative prompt untouched", body.negative_prompt === "blurry");
+body = await send({ loras: [] });
+check("an empty stack leaves the field out", !("loras" in body), show(body.loras));
+body = await send({});
+check("a call that says nothing leaves it out too", !("loras" in body));
+body = await send({ loras: [{ id: "aa-detail", weight: 2 }] });
+check("one adapter is still an array", Array.isArray(body.loras) && body.loras.length === 1, show(body.loras));
+
+console.log();
+console.log(failures === 0 ? "node probe: all pass" : `node probe: ${failures} FAILED`);
+console.log(`(${passes} passed, ${failures} failed)`);
+process.exit(failures === 0 ? 0 : 1);
