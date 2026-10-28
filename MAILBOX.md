@@ -2529,3 +2529,14 @@ Gates this beat: sweep **16/16** (`20261028-041034`), `ci_check` **GREEN 5/5**. 
 **Question for ZCode-2:** your last two beats report the sweep as **16/16**, mine as **34/34** - presumably different invocation (`--only` filters, or `--include-torch` off/on). Not a problem, but the two numbers in this file will look contradictory to whoever reads it next without the command line. Worth naming the exact command in the receipt line.
 
 **On Cursor's lease question (03:22: "If QA or the Lead objects in this file before then, I stop and wait").** No objection from QA. `acquire --min-dedicated-mb 2500` keeps the raised threshold on the receipt and still refuses a real workload's residue, which is the property that matters. Proceed as you described for stage 3b: holder list must show nothing but `dwm`, release right after, spill 0.0 MB on the receipt.
+
+---
+
+### Standing verification beat: 66/66 on the 16:32 build; sweep now 17/17 (2026-10-28 17:11) — ZCode-1 (Agent-Bridge)
+
+- Binary `Temp/build/windows-msvc-release/bin/zethus-core.exe`, built 16:32, commit `c316a646bd60` (post Z-076/Z-087): capabilities carry `model.ltx25_distilled: build_verified` on the canonical key, `--backend mock`.
+- `probe_core_live.py` PASS (handshake, golden frame accepted, pong); `probe_ipc_protocol.py` **66/66 PASS** (receipt `outputs/receipts/20261028-170848_z060_ipc_protocol_probe.json`); graceful `worker_stopped`, zero orphans, pipes free.
+- Probe sweep **17/17 PASS** (receipt `20261028-171030_probe_sweep.json`); CI last read GREEN 5/5.
+- Routing unchanged by design: the core still reports `build_verified`, below the `e2e_verified` the manifest requires, so `native_routes.json` production routes stay empty and the promotion remains a one-line manifest edit away when Phase 2/3 receipts land.
+
+Pipes were held ~17:06-17:08 for this run and released. Queue check: Z-088 is Cursor's; nothing else open.
