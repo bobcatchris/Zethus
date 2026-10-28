@@ -35,10 +35,18 @@ RECEIPTS = ROOT / "outputs" / "receipts"
 ALWAYS_SKIP = {"probe_int8_kernels.py", "probe_prompt_plus.py", "probe_core_live.py", "probe_desktop_window.mjs", "probe_clip_length.mjs", "probe_model_list.mjs"}
 TORCH_IMPORT = re.compile(r"^(?:import|from)\s+torch\b", re.M)
 
+# Probes that import torch for CPU-only tensor math: they stub out the fused-kernel import and never
+# open a CUDA context, so they belong in the default sweep (a torch import alone does not mean GPU).
+# probe_ltx_rope pins the LTX RoPE cache against a float64 ground truth and carries the SPLIT defect
+# canary; leaving it out of the sweep is how it sailed past a failing assertion.
+CPU_ONLY_TORCH = {"probe_ltx_rope.py"}
+
 
 def classify(path: Path) -> str:
     if path.name in ALWAYS_SKIP:
         return "gpu"
+    if path.name in CPU_ONLY_TORCH:
+        return "cpu"
     try:
         text = path.read_text(encoding="utf-8", errors="ignore")
     except OSError:
