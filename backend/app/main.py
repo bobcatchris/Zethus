@@ -75,6 +75,7 @@ def _discover_models() -> list[dict]:
     from .engine import engine_bridge           # torch-free: describe_model only reads the family table
     root = config.CKPTS_DIR
     models = []
+    seen_model_ids: dict[str, str] = {}         # model_id -> relative_path listed (Z-061: a second file with the same stem must not collide silently)
     if not root.is_dir():
         return models
     for path in sorted(root.rglob("*")):
@@ -88,10 +89,21 @@ def _discover_models() -> list[dict]:
             family = rel_parent.split("/")[0] if rel_parent != "." else "general"
         except ValueError:
             family = "general"
+        relative_path = str(path.relative_to(root)).replace("\\", "/")
+        kept = seen_model_ids.get(path.stem)
+        if kept is not None:
+            # one id, one row: the file closest to the family's own directory is the canonical one
+            # (download subfolders like Qwen3_8_27B_Uncensored are where a file came from, not where it lives)
+            if kept.count("/") <= relative_path.count("/"):
+                print(f"[catalogue] refusing duplicate model id {path.stem!r}: {relative_path} shadows {kept}")
+                continue
+            models[:] = [m for m in models if m["model_id"] != path.stem]
+            print(f"[catalogue] duplicate model id {path.stem!r}: keeping {relative_path} over the deeper {kept}")
+        seen_model_ids[path.stem] = relative_path
         models.append({
             "model_id": path.stem,
             "file": path.name,
-            "relative_path": str(path.relative_to(root)).replace("\\", "/"),
+            "relative_path": relative_path,
             "family": family,
             "quant": _quant_of(path.name),
             "size_gb": round(path.stat().st_size / (1024 ** 3), 2),
