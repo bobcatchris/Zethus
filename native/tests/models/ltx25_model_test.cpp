@@ -18,6 +18,7 @@
 #include "zethus/core/ltx25_block.hpp"
 #include "zethus/core/ltx25_conditioning.hpp"
 #include "zethus/core/ltx25_model.hpp"
+#include "zethus/core/ltx25_sampler.hpp"
 #include "zethus/core/ltx25_weights.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/formats/safetensors.hpp"
@@ -768,6 +769,102 @@ ZT_TEST(ltx25_model, a_model_that_cannot_be_built_or_run_says_why) {
   ZT_CHECK_ERR_MSG(model.value().run(good.view(), false), Errc::Io, "block 1");
   source.fail_block = 0xFFFFFFFFU;
   ZT_REQUIRE_OK(model.value().run(good.view(), false));  // and the model is still usable
+  ZT_CHECK_EQ(source.alive, 0);
+}
+
+// ============================================================================================ the sampler around the model
+
+// model_velocity hands the sampler's latent and the step's sigma to the model once per step, and the sampler around it is the
+// model's runs composed by hand with the sampler's own pieces. The velocity has to be as long as the latent, so the synthetic
+// model gets as many output channels as input channels, as the real one has (128 and 128).
+ZT_TEST(ltx25_model, the_sampler_around_the_model_runs_it_once_per_step_with_that_steps_sigma_and_latent) {
+  ModelDims dims = small_model();
+  dims.out_channels = dims.in_channels;
+  RandomModel source(dims, 23);
+  host::Context ctx = mock_context();
+  Result<Ltx25Model> model = Ltx25Model::create(ctx, dims, DType::F32, source);
+  ZT_REQUIRE_OK(model);
+  const Inputs in = make_inputs(dims, 2, 2, 2, 3, 0.5F, 6);  // its sigma is replaced at every step
+  const Layout layout{in.tokens, dims.in_channels};
+  const std::size_t n = layout.size();
+
+  const std::array<float, 4> schedule = {0.9F, 0.6F, 0.3F, 0.0F};
+  SamplerPass pass;
+  pass.sigmas = schedule;
+  pass.rule = StepRule::EulerAncestral;
+  SamplerInputs inputs;
+  inputs.layout = layout;
+  inputs.latent = in.latent;
+  Lcg rng(77);
+  std::vector<std::vector<float>> draws;
+  for (int i = 0; i < 3; ++i) draws.push_back(random_floats(rng, n, 1.0));
+
+  std::vector<StepInfo> observed;
+  std::vector<std::size_t> observed_stages;
+  ModelStepContext context{in.tokens, in.context_tokens, in.positions, in.context, true};
+  SamplerCallbacks callbacks;
+  callbacks.velocity = model_velocity(model.value(), context, [&](const StepInfo& info, const ModelResult& result) {
+    observed.push_back(info);
+    observed_stages.push_back(result.stages.size());
+  });
+  callbacks.noise = [&](const StepInfo& info, std::span<float> out) -> Status {
+    std::memcpy(out.data(), draws[info.index].data(), out.size() * sizeof(float));
+    return {};
+  };
+  Result<SamplerResult> run = run_sampler(pass, inputs, callbacks, true);
+  ZT_REQUIRE_OK(run);
+  ZT_REQUIRE_EQ(run.value().trace.size(), std::size_t{3});
+
+  // the same work by hand, the model run directly with each step's latent and sigma
+  std::vector<float> latent = in.latent, denoised(n), next(n);
+  for (std::uint32_t i = 0; i < 3; ++i) {
+    Inputs step = in;
+    step.latent = latent;
+    step.sigma = schedule[i];
+    Result<ModelResult> direct = model.value().run(step.view(), false);
+    ZT_REQUIRE_OK(direct);
+    ZT_CHECK(same_bits(run.value().trace[i].velocity, direct.value().velocity));
+    ZT_REQUIRE_OK(denoised_from_velocity(layout, latent, direct.value().velocity, schedule[i], {}, {}, denoised));
+    ZT_REQUIRE_OK(ancestral_step(layout, latent, denoised, draws[i], schedule[i], schedule[i + 1], AncestralParams{}, {}, {}, next));
+    latent = next;
+    ZT_CHECK(same_bits(run.value().trace[i].next, latent));
+  }
+  ZT_CHECK(same_bits(run.value().latent, latent));
+  // the velocity moves from step to step, as the latent and the sigma it is a function of do
+  ZT_CHECK(!same_bits(run.value().trace[0].velocity, run.value().trace[1].velocity));
+
+  // the observer saw every step once, in order, with the stages the model captured
+  ZT_REQUIRE_EQ(observed.size(), std::size_t{3});
+  for (std::uint32_t i = 0; i < 3; ++i) {
+    ZT_CHECK_EQ(observed[i].index, i);
+    ZT_CHECK_EQ(observed[i].steps, 3U);
+    ZT_CHECK_EQ(observed[i].sigma, schedule[i]);
+    ZT_CHECK_EQ(observed_stages[i], expected_stage_names(dims.layers).size());
+  }
+  // without stage capture the model reports none, and an adapter with no observer is fine
+  context.capture_stages = false;
+  observed_stages.clear();
+  callbacks.velocity = model_velocity(model.value(), context, [&](const StepInfo&, const ModelResult& result) { observed_stages.push_back(result.stages.size()); });
+  Result<SamplerResult> lean = run_sampler(pass, inputs, callbacks);
+  ZT_REQUIRE_OK(lean);
+  ZT_CHECK(same_bits(lean.value().latent, run.value().latent));  // capturing stages changes nothing about the numbers
+  ZT_REQUIRE_EQ(observed_stages.size(), std::size_t{3});
+  for (const std::size_t count : observed_stages) ZT_CHECK_EQ(count, std::size_t{0});
+  callbacks.velocity = model_velocity(model.value(), context);
+  Result<SamplerResult> quiet = run_sampler(pass, inputs, callbacks);
+  ZT_REQUIRE_OK(quiet);
+  ZT_CHECK(same_bits(quiet.value().latent, run.value().latent));
+
+  // the model's own refusal reaches the caller unchanged, before the sampler has spent a second step
+  ModelStepContext bad = context;
+  bad.positions = std::span<const float>(in.positions).first(in.positions.size() - 1);
+  callbacks.velocity = model_velocity(model.value(), bad);
+  ZT_CHECK_ERR_MSG(run_sampler(pass, inputs, callbacks), Errc::InvalidArgument, "positions");
+  // and a block that cannot be read stops the pass, named
+  source.fail_block = 2;
+  callbacks.velocity = model_velocity(model.value(), context);
+  ZT_CHECK_ERR_MSG(run_sampler(pass, inputs, callbacks), Errc::Io, "block 2");
+  source.fail_block = 0xFFFFFFFFU;
   ZT_CHECK_EQ(source.alive, 0);
 }
 

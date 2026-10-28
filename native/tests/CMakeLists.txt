@@ -135,6 +135,17 @@ if(ZETHUS_ENABLE_HIP)
       LABELS real-files
       SKIPPABLE
       TIMEOUT 3600)
+
+  # The distilled sampler around the real transformer on the GPU, all eight steps of stage one, every step against the
+  # engine's own chain (float32 and bfloat16). Skipped without the lease, and without the checkpoint or the golden file.
+  zethus_add_test(ltx25_sampler_hip_test
+      SOURCES models/ltx25_sampler_hip_test.cpp
+      LIBS zethus_ltx25 zethus_models
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
 endif()
 
 if(ZETHUS_ENABLE_CUDA)
@@ -175,6 +186,13 @@ zethus_add_test(ltx25_model_test
     LIBS zethus_ltx25
     DEPENDS zethus_backend_mock)
 
+# The distilled sampler without a checkpoint: its schedules, its arithmetic and its loop against the engine's own loop (a
+# committed golden of seeded tensors, bit-identical expected) and against float64 definitions. See the file's header.
+zethus_add_test(ltx25_sampler_test
+    SOURCES models/ltx25_sampler_test.cpp
+    LIBS zethus_ltx25
+    DEPENDS zethus_backend_mock)
+
 # One block of the real checkpoint on the host reference, every stage against the engine's golden tensors
 # (native/tools/ltx_block_golden.py writes them under Temp/golden/). Skipped without the checkpoint or the goldens.
 zethus_add_test(ltx25_block_golden_test
@@ -194,6 +212,18 @@ zethus_add_test(ltx25_transformer_golden_test
     LABELS real-files
     SKIPPABLE
     TIMEOUT 1800)
+
+# The distilled sampler around the real transformer on the host reference, every step against the engine's own chain
+# (native/tools/ltx_sampler_golden.py writes the golden under Temp/golden/): its arithmetic given the engine's velocities, and
+# the eight steps of the free-running chain (about five minutes; ZETHUS_SAMPLER_STEPS=<n> runs only the first n). Skipped
+# without the files.
+zethus_add_test(ltx25_sampler_golden_test
+    SOURCES models/ltx25_sampler_golden_test.cpp
+    LIBS zethus_ltx25 zethus_models
+    DEPENDS zethus_backend_mock
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 3600)
 
 # Needs the real checkpoints under ckpts/ (or ZETHUS_CKPTS_DIR); reported as skipped without them.
 zethus_add_test(models_real_test
