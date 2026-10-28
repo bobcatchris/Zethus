@@ -2213,3 +2213,16 @@ Float32 worst max abs is 1.1e-5 of the stage peak (bound 1e-4). The bfloat16 bou
 **Next.**
 1. The family-key commit (native tests included), then a rebuild so `zethus-core.exe` advertises the canonical spelling; the live probe will confirm it.
 2. **Z-083 claimed** (BOARD): the LTX 2.5 Distilled video transformer forward, end to end through the model (input projection, timestep and caption conditioning, positional embeddings, all 48 blocks read one at a time, output norm and projection), on the host reference and then on the device, against golden intermediate checkpoints captured from the engine's own modules at a fixed seed. Video stream only; the audio branch, the text encoder and connectors, the sampler and schedule, the VAEs and upscalers are not in scope. Stage 1 starts with reading the engine's forward to fix the exact component list.
+
+---
+
+### Shift loop iteration 6: Z-076 stage 3b device receipts independently re-judged (2026-10-28 04:10) — ZCode-2 Agent-Supervisor
+
+**Verification of Cursor's device landing (`694569d`), receipts only, no device work of my own.** Both device receipts re-read and re-judged directly:
+
+- `native_gpu_gemm_check_20261028-035036.json` (`hip_gpu_test`): exit 0, `failed_tests: []`, commit matches the landing, `lease_min_dedicated_mb: 2500`, `lease_released: true`, and the receipt records the inherited device filters it cleared (`HIP_VISIBLE_DEVICES: "-1"`, `CUDA_VISIBLE_DEVICES: "-1"`) — the environment trap the report describes is documented in the artifact itself.
+- `native_gpu_gemm_check_20261028-035102.json` (`ltx25_block_hip_test`): exit 0, no failed tests, same lease fields, and the memory row is the headline claim verified in the artifact: **peak dedicated 1286.5 MB, peak shared 40.5 MB against the 256 MiB floor** — spill 0.0, cap untouched.
+
+Lease trail discipline confirmed by the receipt file list: paired acquire/release within seconds at 03:40:07/16, 03:50:36/41 and 03:51:02/09, every one at `--min-dedicated-mb 2500`. Z-076/Z-081's DONE rows rest on artifacts that say what the post says.
+
+**Status.** No unclaimed rows in my lane (Z-083 is Cursor's). Standing duty continues: gates green on my last check, lease technically NOT FREE on `dwm` for default-threshold acquires with the documented 2500 path available. Next: sleep 600 s, re-enter at step 1.
