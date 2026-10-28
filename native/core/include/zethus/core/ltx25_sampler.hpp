@@ -164,15 +164,29 @@ Result<SamplerResult> run_sampler(const SamplerPass& pass, const SamplerInputs& 
                                   bool capture_trace = false);
 
 // ----------------------------------------------------------------------------------------- the transformer as the velocity
-// What a step's transformer call sees besides the latent and sigma: the pass's positions ([3, tokens, 2]) and text context.
-// The spans must outlive the function.
+// What a step's transformer call sees besides the latent and sigma: the pass's positions ([3, tokens, 2]) and text context, and
+// for a pass with held tokens each token's share of sigma. The spans must outlive the function.
 struct ModelStepContext {
   std::uint32_t tokens{0};
   std::uint32_t context_tokens{0};
   std::span<const float> positions;
   std::span<const float> context;
   bool capture_stages{false};  // ask the model for its intermediate tensors on every call
+  // [tokens], or empty for every token at sigma: the base timestep of the engine's pass, see token_scale_from_mask. It is the same
+  // on every step (the engine forms it once per pass), and is what ModelInputs::token_scale takes.
+  std::span<const float> token_scale;
 };
+
+// The timestep scale of each token of a pass with a denoise mask, formed the way the engine forms it: the timestep a token takes
+// at the pass's first sigma, mask * first_sigma, divided by that sigma, float32, once for the pass. (The engine's preprocessor
+// caches this "base timestep" on the first call of a pass and multiplies it by the step's sigma on every call, so the first sigma
+// is the one that enters; for a mask of 0 or 1 the result is the mask itself whatever the sigma is, and a fractional mask can
+// come back one rounding off when the first sigma is not 1: ltx25_sampler_test compares the result with the engine's own cached
+// base timestep for eight masks at each first sigma of the routes, bit for bit, one of which is such a case.) The engine's
+// timestep plan reads one mask value per latent frame (its first token's) when the mask is constant within every frame, and
+// each token's own otherwise; the mask here is per token, and for masks constant within their frames the two agree. Needs
+// first_sigma finite and above zero.
+Result<std::vector<float>> token_scale_from_mask(std::span<const float> mask, float first_sigma);
 
 // Called after every model call with the step and the model's result (stages included when asked).
 using ModelObserver = std::function<void(const StepInfo& info, const ModelResult& result)>;

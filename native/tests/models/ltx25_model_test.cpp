@@ -9,8 +9,11 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
+#include <limits>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -248,9 +251,17 @@ struct Inputs {
   std::uint32_t tokens{0}, context_tokens{0};
   float sigma{0.0F};
   std::vector<float> latent, positions, context;
+  std::vector<float> token_scale;  // empty: every token at the pass's sigma
 
-  ModelInputs view() const { return ModelInputs{tokens, context_tokens, sigma, latent, positions, context}; }
+  ModelInputs view() const { return ModelInputs{tokens, context_tokens, sigma, latent, positions, context, token_scale}; }
 };
+
+// The scale of every token when each latent frame has one: `per_frame`, each repeated for the frame's tokens.
+std::vector<float> frame_scales(std::initializer_list<float> per_frame, std::uint32_t tokens_per_frame) {
+  std::vector<float> out;
+  for (const float scale : per_frame) out.insert(out.end(), tokens_per_frame, scale);
+  return out;
+}
 
 Inputs make_inputs(const ModelDims& m, std::uint32_t frames, std::uint32_t rows, std::uint32_t cols, std::uint32_t context_tokens, float sigma,
                    std::uint64_t seed) {
@@ -660,6 +671,249 @@ ZT_TEST(ltx25_model, the_noise_level_moves_only_what_it_should) {
   for (const char* different : {"t_proj", "t_emb", "mod", "prompt_mod", "velocity"}) ZT_CHECK(!same_bits(stage(ra.value(), different), stage(rb.value(), different)));
 }
 
+// ================================================================================ tokens with their own timestep
+
+ZT_TEST(ltx25_model, token_scales_are_cut_into_runs_of_equal_values_and_the_cut_is_bounded) {
+  {  // no scales: one run of every token at 1
+    const Result<std::vector<TokenRun>> runs = partition_token_scale({}, 5);
+    ZT_REQUIRE_OK(runs);
+    ZT_REQUIRE_EQ(runs.value().size(), std::size_t{1});
+    ZT_CHECK_EQ(runs.value()[0].first, 0U);
+    ZT_CHECK_EQ(runs.value()[0].tokens, 5U);
+    ZT_CHECK_EQ(runs.value()[0].scale, 1.0F);
+  }
+  {  // consecutive equal values form a run; equal values apart are two runs
+    const std::vector<float> scale = {0.0F, 0.0F, 1.0F, 1.0F, 1.0F, 0.5F, 0.0F};
+    const Result<std::vector<TokenRun>> runs = partition_token_scale(scale, 7);
+    ZT_REQUIRE_OK(runs);
+    const std::vector<TokenRun> want = {{0, 2, 0.0F}, {2, 3, 1.0F}, {5, 1, 0.5F}, {6, 1, 0.0F}};
+    ZT_REQUIRE_EQ(runs.value().size(), want.size());
+    for (std::size_t i = 0; i < want.size(); ++i) {
+      ZT_CHECK_EQ(runs.value()[i].first, want[i].first);
+      ZT_CHECK_EQ(runs.value()[i].tokens, want[i].tokens);
+      ZT_CHECK_EQ(runs.value()[i].scale, want[i].scale);
+    }
+  }
+  {  // the two zeros are one value: the timestep is zero either way
+    const std::vector<float> scale = {0.0F, -0.0F, 0.0F};
+    const Result<std::vector<TokenRun>> runs = partition_token_scale(scale, 3);
+    ZT_REQUIRE_OK(runs);
+    ZT_CHECK_EQ(runs.value().size(), std::size_t{1});
+  }
+  {  // refusals
+    const std::vector<float> not_a_number = {0.0F, std::nanf(""), 1.0F};
+    ZT_CHECK_ERR_MSG(partition_token_scale(not_a_number, 3), Errc::InvalidArgument, "token 1 is not finite");
+    const std::vector<float> infinite = {0.0F, 1.0F, std::numeric_limits<float>::infinity()};
+    ZT_CHECK_ERR_MSG(partition_token_scale(infinite, 3), Errc::InvalidArgument, "token 2 is not finite");
+    const std::vector<float> short_list(4, 1.0F);
+    ZT_CHECK_ERR_MSG(partition_token_scale(short_list, 5), Errc::InvalidArgument, "hold 4 values for 5 tokens");
+    ZT_CHECK_ERR(partition_token_scale({}, 0), Errc::InvalidArgument);
+  }
+  {  // sixteen runs are the most; one more is refused as unsupported and says where it would have started
+    std::vector<float> alternating(16);
+    for (std::size_t i = 0; i < alternating.size(); ++i) alternating[i] = (i % 2 == 0) ? 0.0F : 1.0F;
+    const Result<std::vector<TokenRun>> sixteen = partition_token_scale(alternating, 16);
+    ZT_REQUIRE_OK(sixteen);
+    ZT_CHECK_EQ(sixteen.value().size(), std::size_t{16});
+    alternating.push_back(0.0F);
+    ZT_CHECK_ERR_MSG(partition_token_scale(alternating, 17), Errc::Unsupported, "at most 16");
+    ZT_CHECK_ERR_MSG(partition_token_scale(alternating, 17), Errc::Unsupported, "run 17 would start at token 16");
+  }
+}
+
+ZT_TEST(ltx25_model, a_scale_of_one_for_every_token_is_the_plain_pass_bit_for_bit) {
+  const ModelDims dims = small_model();
+  RandomModel source(dims, 43);
+  const Inputs plain = make_inputs(dims, 2, 2, 2, 3, 0.6F, 47);
+  Inputs ones = plain;
+  ones.token_scale.assign(plain.tokens, 1.0F);
+  host::Context ctx = mock_context();
+  Result<Ltx25Model> model = Ltx25Model::create(ctx, dims, DType::F32, source);
+  ZT_REQUIRE_OK(model);
+  Result<ModelResult> a = model.value().run(plain.view(), true);
+  Result<ModelResult> b = model.value().run(ones.view(), true);
+  ZT_REQUIRE_OK(a);
+  ZT_REQUIRE_OK(b);
+  ZT_REQUIRE_EQ(a.value().stages.size(), b.value().stages.size());
+  for (std::size_t i = 0; i < a.value().stages.size(); ++i) {
+    ZT_CHECK_EQ(a.value().stages[i].name, b.value().stages[i].name);
+    if (!same_bits(a.value().stages[i].values, b.value().stages[i].values)) {
+      zt::record_failure(__FILE__, __LINE__, "stage " + a.value().stages[i].name + " differs between no scales and scales of one");
+    }
+  }
+  ZT_CHECK(same_bits(a.value().velocity, b.value().velocity));
+}
+
+ZT_TEST(ltx25_model, tokens_with_their_own_timestep_get_their_own_conditioning_in_every_stage) {
+  const ModelDims dims = small_model();
+  RandomModel source(dims, 37);
+  Inputs in = make_inputs(dims, 3, 2, 2, 4, 0.7F, 41);  // three frames of four tokens
+  in.token_scale = frame_scales({0.0F, 0.4F, 1.0F}, 4);
+  const std::size_t T = in.tokens, D = dims.block.dim, W = dims.timestep_channels, runs = 3;
+  const std::vector<std::uint32_t> run_rows = {4, 4, 4};
+  host::Context ctx = mock_context();
+  Result<Ltx25Model> model = Ltx25Model::create(ctx, dims, DType::F32, source);
+  ZT_REQUIRE_OK(model);
+  Result<ModelResult> run = model.value().run(in.view(), true);
+  ZT_REQUIRE_OK(run);
+  const ModelResult& r = run.value();
+
+  const std::vector<std::string> names = expected_stage_names(dims.layers);
+  ZT_REQUIRE_EQ(r.stages.size(), names.size());
+  for (std::size_t i = 0; i < names.size(); ++i) ZT_CHECK_EQ(r.stages[i].name, names[i]);
+
+  double worst = 0.0;
+  const auto judge = [&](const std::string& what, std::span<const float> got, const Vec& want, double bound) {
+    const double e = rel_l2(got, want);
+    worst = std::max(worst, e);
+    if (!(e <= bound)) zt::record_failure(__FILE__, __LINE__, strf("stage %s: relative error %.3g against float64 (bound %.3g)", what.c_str(), e, bound));
+  };
+
+  // the main conditioning has one row per run, each formed from its own timestep: (scale * sigma) * timestep_scale in float32
+  ZT_REQUIRE_EQ(stage(r, "t_proj").size(), runs * W);
+  ZT_REQUIRE_EQ(stage(r, "t_h1").size(), runs * D);
+  ZT_REQUIRE_EQ(stage(r, "t_emb").size(), runs * D);
+  ZT_REQUIRE_EQ(stage(r, "mod").size(), runs * 9 * D);
+  for (std::size_t k = 0; k < runs; ++k) {
+    const float scale = in.token_scale[k * 4];
+    const Result<std::vector<float>> sinusoid = timestep_sinusoid((scale * in.sigma) * dims.timestep_scale, dims.timestep_channels);
+    ZT_REQUIRE_OK(sinusoid);
+    const std::span<const float> t_proj = std::span<const float>(stage(r, "t_proj")).subspan(k * W, W);
+    ZT_CHECK(same_bits(t_proj, sinusoid.value()));
+    const std::string row = strf(" (run %zu)", k);
+    const Vec h1 = linear64(widen(t_proj), 1, source.head(HeadLinear::TimeEmbed1));
+    judge("t_h1" + row, std::span<const float>(stage(r, "t_h1")).subspan(k * D, D), h1, 2e-6);
+    const std::span<const float> t_emb = std::span<const float>(stage(r, "t_emb")).subspan(k * D, D);
+    judge("t_emb" + row, t_emb, linear64(silu64(widen(std::span<const float>(stage(r, "t_h1")).subspan(k * D, D))), 1, source.head(HeadLinear::TimeEmbed2)), 2e-6);
+    judge("mod" + row, std::span<const float>(stage(r, "mod")).subspan(k * 9 * D, 9 * D), linear64(silu64(widen(t_emb)), 1, source.head(HeadLinear::TimeModulation)), 2e-6);
+  }
+  // a token held at its clean latent has timestep zero: cosines of zero, sines of zero
+  {
+    const std::span<const float> held = std::span<const float>(stage(r, "t_proj")).first(W);
+    for (std::size_t i = 0; i < W / 2; ++i) ZT_CHECK_EQ(held[i], 1.0F);
+    for (std::size_t i = W / 2; i < W; ++i) ZT_CHECK_EQ(held[i], 0.0F);
+  }
+
+  // the prompt's conditioning does not see the scales: one row, from the pass's sigma
+  {
+    const Result<std::vector<float>> sinusoid = timestep_sinusoid(in.sigma * dims.timestep_scale, dims.timestep_channels);
+    ZT_REQUIRE_OK(sinusoid);
+    const Vec p_h1 = linear64(widen(sinusoid.value()), 1, source.head(HeadLinear::PromptEmbed1));
+    judge("p_h1", stage(r, "p_h1"), p_h1, 2e-6);
+    judge("p_emb", stage(r, "p_emb"), linear64(silu64(widen(stage(r, "p_h1"))), 1, source.head(HeadLinear::PromptEmbed2)), 2e-6);
+    judge("prompt_mod", stage(r, "prompt_mod"), linear64(silu64(widen(stage(r, "p_emb"))), 1, source.head(HeadLinear::PromptModulation)), 2e-6);
+    ZT_CHECK_EQ(stage(r, "p_emb").size(), D);
+    ZT_CHECK_EQ(stage(r, "prompt_mod").size(), 2 * D);
+  }
+
+  // the blocks, composed by hand from the same weights, inputs and runs: the runner must add nothing and drop nothing
+  std::vector<float> x = stage(r, "x0");
+  for (std::uint32_t i = 0; i < dims.layers; ++i) {
+    RandomBlock weights = block_weights(dims, 37, i);
+    Result<Ltx25Block> block = Ltx25Block::create(ctx, dims.block, DType::F32, weights);
+    ZT_REQUIRE_OK(block);
+    BlockInputs bi;
+    bi.tokens = in.tokens;
+    bi.context_tokens = in.context_tokens;
+    bi.x = x;
+    bi.context = in.context;
+    bi.mod = stage(r, "mod");
+    bi.prompt_mod = stage(r, "prompt_mod");
+    bi.cos = stage(r, "cos");
+    bi.sin = stage(r, "sin");
+    bi.run_rows = run_rows;
+    Result<BlockResult> by_hand = block.value().run(bi, false);
+    ZT_REQUIRE_OK(by_hand);
+    x = by_hand.value().x;
+    if (!same_bits(stage(r, strf("x_block%02u", i)), x)) {
+      zt::record_failure(__FILE__, __LINE__, strf("block %u: the runner's output differs from the same block run by hand with the same runs", i));
+    }
+  }
+
+  // the output head: shift and scale per run, and each token normed with its run's
+  const std::vector<float>& last = stage(r, strf("x_block%02u", dims.layers - 1));
+  Vec shift(runs * D), scale(runs * D);
+  for (std::size_t k = 0; k < runs; ++k) {
+    for (std::size_t i = 0; i < D; ++i) {
+      shift[k * D + i] = static_cast<double>(source.table()[i]) + static_cast<double>(stage(r, "t_emb")[k * D + i]);
+      scale[k * D + i] = static_cast<double>(source.table()[D + i]) + static_cast<double>(stage(r, "t_emb")[k * D + i]);
+    }
+  }
+  judge("out_shift", stage(r, "out_shift"), shift, 1e-7);
+  judge("out_scale", stage(r, "out_scale"), scale, 1e-7);
+  Vec normed(T * D);
+  for (std::size_t t = 0; t < T; ++t) {
+    const std::size_t k = t / 4;
+    double mean = 0.0;
+    for (std::size_t i = 0; i < D; ++i) mean += static_cast<double>(last[t * D + i]);
+    mean /= static_cast<double>(D);
+    double var = 0.0;
+    for (std::size_t i = 0; i < D; ++i) var += (static_cast<double>(last[t * D + i]) - mean) * (static_cast<double>(last[t * D + i]) - mean);
+    var /= static_cast<double>(D);
+    for (std::size_t i = 0; i < D; ++i) {
+      normed[t * D + i] = (static_cast<double>(last[t * D + i]) - mean) / std::sqrt(var + 1e-6) * (1.0 + scale[k * D + i]) + shift[k * D + i];
+    }
+  }
+  judge("out_norm", stage(r, "out_norm"), normed, 2e-6);
+  judge("velocity", stage(r, "velocity"), linear64(widen(stage(r, "out_norm")), T, source.head(HeadLinear::ProjOut)), 2e-6);
+  std::printf("  float32 model with three runs of tokens against the float64 computation: worst stage relative L2 error %.3e\n", worst);
+
+  // the scales matter: the same pass with every token at the pass's sigma is another pass
+  Inputs plain = in;
+  plain.token_scale.clear();
+  Result<ModelResult> other = model.value().run(plain.view(), false);
+  ZT_REQUIRE_OK(other);
+  ZT_CHECK(rel_l2(other.value().velocity, widen(r.velocity)) > 1e-3);
+}
+
+ZT_TEST(ltx25_model, the_output_head_with_runs_is_the_head_of_each_run) {
+  const ModelDims dims = small_model();
+  RandomModel source(dims, 53);
+  Inputs in = make_inputs(dims, 3, 2, 2, 4, 0.8F, 59);
+  in.token_scale = frame_scales({0.0F, 0.4F, 1.0F}, 4);
+  const std::size_t T = in.tokens, D = dims.block.dim;
+  const std::vector<std::uint32_t> run_rows = {4, 4, 4};
+  host::Context ctx = mock_context();
+  Result<Ltx25Model> model = Ltx25Model::create(ctx, dims, DType::F32, source);
+  ZT_REQUIRE_OK(model);
+  Result<ModelResult> run = model.value().run(in.view(), true);
+  ZT_REQUIRE_OK(run);
+  const std::vector<float>& last = stage(run.value(), strf("x_block%02u", dims.layers - 1));
+  const std::vector<float>& t_emb = stage(run.value(), "t_emb");
+
+  // the head on its own, with the runs, is the runner's own head
+  Result<HeadResult> whole = model.value().output_head(last, t_emb, in.tokens, run_rows);
+  ZT_REQUIRE_OK(whole);
+  ZT_CHECK(same_bits(whole.value().shift, stage(run.value(), "out_shift")));
+  ZT_CHECK(same_bits(whole.value().scale, stage(run.value(), "out_scale")));
+  ZT_CHECK(same_bits(whole.value().normed, stage(run.value(), "out_norm")));
+  ZT_CHECK(same_bits(whole.value().velocity, stage(run.value(), "velocity")));
+
+  // and it is, run by run, the head of the run's own rows with the run's own embedded timestep
+  for (std::size_t k = 0; k < 3; ++k) {
+    const std::span<const float> rows = std::span<const float>(last).subspan(k * 4 * D, 4 * D);
+    Result<HeadResult> part = model.value().output_head(rows, std::span<const float>(t_emb).subspan(k * D, D), 4);
+    ZT_REQUIRE_OK(part);
+    ZT_CHECK(same_bits(part.value().shift, std::span<const float>(whole.value().shift).subspan(k * D, D)));
+    ZT_CHECK(same_bits(part.value().scale, std::span<const float>(whole.value().scale).subspan(k * D, D)));
+    ZT_CHECK(same_bits(part.value().normed, std::span<const float>(whole.value().normed).subspan(k * 4 * D, 4 * D)));
+    ZT_CHECK(same_bits(part.value().velocity, std::span<const float>(whole.value().velocity).subspan(k * 4 * dims.out_channels, 4 * dims.out_channels)));
+  }
+
+  // refusals: the embedded timestep must have a row for every run, the runs must be the sequence, and few enough
+  ZT_CHECK_ERR_MSG(model.value().output_head(last, std::span<const float>(t_emb).first(2 * D), in.tokens, run_rows), Errc::InvalidArgument, "embedded timestep");
+  ZT_CHECK_ERR_MSG(model.value().output_head(last, t_emb, in.tokens), Errc::InvalidArgument, "embedded timestep");  // three rows, no runs given
+  const std::vector<std::uint32_t> short_runs = {4, 4, 3};
+  ZT_CHECK_ERR_MSG(model.value().output_head(last, t_emb, in.tokens, short_runs), Errc::InvalidArgument, "add up to 11 tokens");
+  const std::vector<std::uint32_t> empty_run = {4, 0, 8};
+  ZT_CHECK_ERR_MSG(model.value().output_head(last, t_emb, in.tokens, empty_run), Errc::InvalidArgument, "run 1 has no tokens");
+  const std::vector<std::uint32_t> many(17, 1);
+  const std::vector<float> wide_emb(17 * D, 0.0F);
+  const std::vector<float> wide_stream(17 * D, 0.5F);
+  ZT_CHECK_ERR_MSG(model.value().output_head(wide_stream, wide_emb, 17, many), Errc::Unsupported, "at most 16");
+  (void)T;
+}
+
 ZT_TEST(ltx25_model, bf16_activations_stay_close_and_are_really_bf16) {
   const ModelDims dims = small_model();
   RandomModel source(dims, 17);
@@ -763,6 +1017,16 @@ ZT_TEST(ltx25_model, a_model_that_cannot_be_built_or_run_says_why) {
     in.context_tokens = 0;
     in.context.clear();
     ZT_CHECK_ERR(model.value().run(in.view(), false), Errc::InvalidArgument);
+    // the tokens' timestep scales: a wrong count, a value that is not a number, and more runs than the model takes
+    in = good;
+    in.token_scale = {0.5F};
+    ZT_CHECK_ERR_MSG(model.value().run(in.view(), false), Errc::InvalidArgument, "hold 1 values for 4 tokens");
+    in = good;
+    in.token_scale = {0.0F, 1.0F, std::numeric_limits<float>::infinity(), 1.0F};
+    ZT_CHECK_ERR_MSG(model.value().run(in.view(), false), Errc::InvalidArgument, "token 2 is not finite");
+    in = make_inputs(dims, 1, 1, 17, 3, 0.5F, 4);  // seventeen tokens, each of which would be a run of its own
+    for (std::uint32_t t = 0; t < in.tokens; ++t) in.token_scale.push_back((t % 2 == 0) ? 0.0F : 1.0F);
+    ZT_CHECK_ERR_MSG(model.value().run(in.view(), false), Errc::Unsupported, "at most 16");
   }
   // a block that cannot be read stops the run and is named
   source.fail_block = 1;
@@ -866,6 +1130,50 @@ ZT_TEST(ltx25_model, the_sampler_around_the_model_runs_it_once_per_step_with_tha
   ZT_CHECK_ERR_MSG(run_sampler(pass, inputs, callbacks), Errc::Io, "block 2");
   source.fail_block = 0xFFFFFFFFU;
   ZT_CHECK_EQ(source.alive, 0);
+}
+
+// A pass with held tokens: model_velocity hands the tokens' timestep scales to the model, the scales the pass forms from its mask
+// and first sigma. Without them the same latent and sigma are another call.
+ZT_TEST(ltx25_model, the_sampler_hands_the_token_timestep_scales_to_the_model) {
+  ModelDims dims = small_model();
+  dims.out_channels = dims.in_channels;
+  RandomModel source(dims, 29);
+  host::Context ctx = mock_context();
+  Result<Ltx25Model> model = Ltx25Model::create(ctx, dims, DType::F32, source);
+  ZT_REQUIRE_OK(model);
+  const Inputs in = make_inputs(dims, 2, 2, 2, 3, 0.5F, 12);  // two frames of four tokens
+  const std::vector<float> mask = frame_scales({0.0F, 1.0F}, 4);
+  const Result<std::vector<float>> scale = token_scale_from_mask(mask, 0.9F);
+  ZT_REQUIRE_OK(scale);
+
+  ModelStepContext held{in.tokens, in.context_tokens, in.positions, in.context, false, scale.value()};
+  ModelStepContext free_pass{in.tokens, in.context_tokens, in.positions, in.context, false};
+  const VelocityFn with_scale = model_velocity(model.value(), held);
+  const VelocityFn without = model_velocity(model.value(), free_pass);
+  const StepInfo info{1, 3, 0.7F, 0.4F};
+  const Result<std::vector<float>> a = with_scale(info, in.latent);
+  const Result<std::vector<float>> b = without(info, in.latent);
+  ZT_REQUIRE_OK(a);
+  ZT_REQUIRE_OK(b);
+
+  Inputs direct = in;
+  direct.sigma = info.sigma;
+  direct.token_scale = scale.value();
+  const Result<ModelResult> by_hand = model.value().run(direct.view(), false);
+  ZT_REQUIRE_OK(by_hand);
+  ZT_CHECK(same_bits(a.value(), by_hand.value().velocity));
+  direct.token_scale.clear();
+  const Result<ModelResult> plain = model.value().run(direct.view(), false);
+  ZT_REQUIRE_OK(plain);
+  ZT_CHECK(same_bits(b.value(), plain.value().velocity));
+  ZT_CHECK(!same_bits(a.value(), b.value()));
+
+  // a scale list of the wrong length is the model's refusal, unchanged
+  const std::vector<float> short_scale(3, 1.0F);
+  ModelStepContext bad = held;
+  bad.token_scale = short_scale;
+  const VelocityFn refused = model_velocity(model.value(), bad);
+  ZT_CHECK_ERR_MSG(refused(info, in.latent), Errc::InvalidArgument, "hold 3 values for 8 tokens");
 }
 
 // ==================================================================================== the golden's summary

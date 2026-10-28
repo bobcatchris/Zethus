@@ -74,6 +74,7 @@ constexpr std::uint32_t kShiftMsa = 0, kScaleMsa = 1, kGateMsa = 2;
 constexpr std::uint32_t kShiftMlp = 3, kScaleMlp = 4, kGateMlp = 5;
 constexpr std::uint32_t kShiftQ = 6, kScaleQ = 7, kGateQ = 8;
 constexpr std::uint32_t kPromptShift = 0, kPromptScale = 1;
+constexpr std::uint64_t kAdaRows = 9;  // vectors of the AdaLN output (and of the table) for one run of tokens
 
 }  // namespace
 
@@ -94,9 +95,17 @@ struct Ltx25Block::Impl {
   struct Scratch {
     std::uint32_t tokens{0};
     std::uint32_t context_tokens{0};
+    std::uint32_t runs{0};
     std::optional<host::Buffer> x, ctx_in, ctx_mod, ada, pada, cos, sin, n, rot, qlin, klin, vlin, qh, kh, vh, gate, scores, ctxh, core,
         attn, h, f;
   } scratch;
+
+  // The consecutive tokens that share one timestep, in order, as the current call has them (see BlockInputs::run_rows).
+  struct Run {
+    std::uint64_t first{0};
+    std::uint64_t rows{0};
+  };
+  std::vector<Run> runs;
 
   // The ConvRot rotation of the last source, kept in scratch.rot, so that projections of one input rotate it once.
   struct RotationCache {
@@ -128,7 +137,7 @@ struct Ltx25Block::Impl {
     return std::min(fit, tokens);
   }
 
-  Status ensure_scratch(std::uint32_t tokens, std::uint32_t context_tokens);
+  Status ensure_scratch(std::uint32_t tokens, std::uint32_t context_tokens, std::uint32_t run_count);
 
   // ----------------------------------------------------------------------------------- GEMM and ops
   using GemmShape = detail::GemmShape;
@@ -145,16 +154,31 @@ struct Ltx25Block::Impl {
     return detail::op_desc(kind, type, rows, cols);
   }
 
-  // dst = rms_norm?(src) * (1 + scale) + shift, scale and shift being rows of the float32 vector `vec`.
-  Status modulate(const host::Buffer& src, const host::Buffer& dst, std::uint64_t rows, std::uint64_t cols, bool rms,
-                  const host::Buffer& vec, std::uint32_t scale_index, std::uint32_t shift_index) {
+  // dst = rms_norm?(src) * (1 + scale) + shift over `rows` rows from row `row0`, scale and shift being rows `scale_row` and
+  // `shift_row` (each `cols` wide) of the float32 table `vec`.
+  Status modulate(const host::Buffer& src, const host::Buffer& dst, std::uint64_t row0, std::uint64_t rows, std::uint64_t cols, bool rms,
+                  const host::Buffer& vec, std::uint64_t scale_row, std::uint64_t shift_row) {
     rotation.valid = false;
     zethus_op_desc d = op_desc(ZETHUS_OP_ROW_NORM, act, rows, cols);
     d.flags = ZETHUS_ROWNORM_SCALE | ZETHUS_ROWNORM_SCALE_PLUS_ONE | ZETHUS_ROWNORM_SHIFT;
     if (rms) d.flags |= ZETHUS_ROWNORM_RMS;
     d.aux_dtype = code(kAux);
     d.eps = rms ? static_cast<double>(dims.norm_eps) : 0.0;
-    return run_op(d, {{&src, 0}, {&dst, 0}, {&vec, scale_index * cols * kAuxBytes}, {&vec, shift_index * cols * kAuxBytes}});
+    const std::uint64_t at = row0 * cols * act_bytes();
+    return run_op(d, {{&src, at}, {&dst, at}, {&vec, scale_row * cols * kAuxBytes}, {&vec, shift_row * cols * kAuxBytes}});
+  }
+
+  // The stream's modulated norm, run by run: each run of tokens takes its own scale and shift from the AdaLN vectors.
+  Status modulate_runs(const host::Buffer& src, const host::Buffer& dst, std::uint32_t scale_slot, std::uint32_t shift_slot) {
+    for (std::size_t r = 0; r < runs.size(); ++r) {
+      const std::uint64_t first_vector = static_cast<std::uint64_t>(r) * kAdaRows;
+      if (Status s = modulate(src, dst, runs[r].first, runs[r].rows, dims.dim, true, *scratch.ada, first_vector + scale_slot,
+                              first_vector + shift_slot);
+          !s.ok()) {
+        return s;
+      }
+    }
+    return {};
   }
 
   // In place: x = rms_norm(x) * weight over rows of `cols`.
@@ -202,12 +226,23 @@ struct Ltx25Block::Impl {
     return run_op(d, {{&x, 0}, {&y, 0}, {&gate, 0}});
   }
 
-  // x = x + a * gate, the gate being row `gate_index` of the float32 vector `vec`.
-  Status gated_residual(const host::Buffer& x, const host::Buffer& a, std::uint64_t rows, const host::Buffer& vec,
-                        std::uint32_t gate_index) {
+  // x = x + a * gate over `rows` rows from row `row0`, the gate being row `gate_row` (`dim` wide) of the float32 table `vec`.
+  Status gated_residual(const host::Buffer& x, const host::Buffer& a, std::uint64_t row0, std::uint64_t rows, const host::Buffer& vec,
+                        std::uint64_t gate_row) {
     zethus_op_desc d = op_desc(ZETHUS_OP_GATED_RESIDUAL, act, rows, dims.dim);
     d.aux_dtype = code(kAux);
-    return run_op(d, {{&x, 0}, {&a, 0}, {&vec, gate_index * dims.dim * kAuxBytes}, {&x, 0}});
+    const std::uint64_t at = row0 * dims.dim * act_bytes();
+    return run_op(d, {{&x, at}, {&a, at}, {&vec, gate_row * dims.dim * kAuxBytes}, {&x, at}});
+  }
+
+  // The same, run by run, each run with its own gate.
+  Status gated_residual_runs(const host::Buffer& x, const host::Buffer& a, std::uint32_t gate_slot) {
+    for (std::size_t r = 0; r < runs.size(); ++r) {
+      if (Status s = gated_residual(x, a, runs[r].first, runs[r].rows, *scratch.ada, static_cast<std::uint64_t>(r) * kAdaRows + gate_slot); !s.ok()) {
+        return s;
+      }
+    }
+    return {};
   }
 
   // ------------------------------------------------------------------------------------ linear layers
@@ -291,12 +326,13 @@ struct Ltx25Block::Impl {
   Result<BlockResult> run(const BlockInputs& in, bool capture);
 };
 
-Status Ltx25Block::Impl::ensure_scratch(std::uint32_t tokens, std::uint32_t context_tokens) {
-  if (scratch.x && scratch.tokens == tokens && scratch.context_tokens == context_tokens) return {};
+Status Ltx25Block::Impl::ensure_scratch(std::uint32_t tokens, std::uint32_t context_tokens, std::uint32_t run_count) {
+  if (scratch.x && scratch.tokens == tokens && scratch.context_tokens == context_tokens && scratch.runs == run_count) return {};
   rotation.valid = false;
   Scratch fresh;
   fresh.tokens = tokens;
   fresh.context_tokens = context_tokens;
+  fresh.runs = run_count;
 
   const std::uint64_t a = act_bytes();
   const std::uint64_t T = tokens, S = context_tokens;
@@ -318,7 +354,7 @@ Status Ltx25Block::Impl::ensure_scratch(std::uint32_t tokens, std::uint32_t cont
       {&fresh.x, T * D * a},
       {&fresh.ctx_in, S * C * a},
       {&fresh.ctx_mod, S * C * a},
-      {&fresh.ada, 9 * D * kAuxBytes},
+      {&fresh.ada, static_cast<std::uint64_t>(run_count) * kAdaRows * D * kAuxBytes},
       {&fresh.pada, 2 * C * kAuxBytes},
       {&fresh.cos, H * T * (d / 2) * kAuxBytes},
       {&fresh.sin, H * T * (d / 2) * kAuxBytes},
@@ -450,9 +486,12 @@ Status Ltx25Block::Impl::execute(const BlockInputs& in, bool capture, BlockResul
   ZB_TRY("upload x", upload_into(*s.x, act, in.x));
   ZB_TRY("upload context", upload_into(*s.ctx_in, act, in.context));
   {
-    // AdaLN values: the table row plus the sequence's modulation, one float32 addition each.
-    std::vector<float> ada(9 * D), prompt(2 * C);
-    for (std::size_t i = 0; i < ada.size(); ++i) ada[i] = scale_shift_table[i] + in.mod[i];
+    // AdaLN values: the table row plus the modulation of the run (the sequence's, with one run), one float32 addition each.
+    const std::size_t per_run = static_cast<std::size_t>(kAdaRows * D);
+    std::vector<float> ada(runs.size() * per_run), prompt(2 * C);
+    for (std::size_t r = 0; r < runs.size(); ++r) {
+      for (std::size_t i = 0; i < per_run; ++i) ada[r * per_run + i] = scale_shift_table[i] + in.mod[r * per_run + i];
+    }
     for (std::size_t i = 0; i < prompt.size(); ++i) prompt[i] = prompt_scale_shift_table[i] + in.prompt_mod[i];
     ZB_TRY("upload modulation", upload_into(*s.ada, kAux, ada));
     ZB_TRY("upload prompt modulation", upload_into(*s.pada, kAux, prompt));
@@ -462,34 +501,34 @@ Status Ltx25Block::Impl::execute(const BlockInputs& in, bool capture, BlockResul
   rotation.valid = false;
 
   // ---- self-attention
-  ZB_TRY("self-attention norm", modulate(*s.x, *s.n, T, D, true, *s.ada, kScaleMsa, kShiftMsa));
+  ZB_TRY("self-attention norm", modulate_runs(*s.x, *s.n, kScaleMsa, kShiftMsa));
   if (capture) ZB_TRY("capture n1", take(result, "n1", *s.n, T * D, act));
   AttentionPlan self{LinearSlot::Attn1Q, LinearSlot::Attn1K, LinearSlot::Attn1V,   LinearSlot::Attn1Out, LinearSlot::Attn1Gate,
                      VectorSlot::Attn1QNorm, VectorSlot::Attn1KNorm, true, "1", &*s.n, &*s.n, T, kGateMsa};
   ZB_TRY("self-attention", attention(self, in, capture, result));
-  ZB_TRY("self-attention residual", gated_residual(*s.x, *s.attn, T, *s.ada, kGateMsa));
+  ZB_TRY("self-attention residual", gated_residual_runs(*s.x, *s.attn, kGateMsa));
   if (capture) ZB_TRY("capture x1", take(result, "x1", *s.x, T * D, act));
 
   // ---- cross-attention on the text context
-  ZB_TRY("context modulation", modulate(*s.ctx_in, *s.ctx_mod, S, C, false, *s.pada, kPromptScale, kPromptShift));
+  ZB_TRY("context modulation", modulate(*s.ctx_in, *s.ctx_mod, 0, S, C, false, *s.pada, kPromptScale, kPromptShift));
   if (capture) ZB_TRY("capture ctx_mod", take(result, "ctx_mod", *s.ctx_mod, S * C, act));
-  ZB_TRY("cross-attention norm", modulate(*s.x, *s.n, T, D, true, *s.ada, kScaleQ, kShiftQ));
+  ZB_TRY("cross-attention norm", modulate_runs(*s.x, *s.n, kScaleQ, kShiftQ));
   if (capture) ZB_TRY("capture n2", take(result, "n2", *s.n, T * D, act));
   AttentionPlan cross{LinearSlot::Attn2Q, LinearSlot::Attn2K, LinearSlot::Attn2V,   LinearSlot::Attn2Out, LinearSlot::Attn2Gate,
                       VectorSlot::Attn2QNorm, VectorSlot::Attn2KNorm, false, "2", &*s.n, &*s.ctx_mod, S, kGateQ};
   ZB_TRY("cross-attention", attention(cross, in, capture, result));
-  ZB_TRY("cross-attention residual", gated_residual(*s.x, *s.attn, T, *s.ada, kGateQ));
+  ZB_TRY("cross-attention residual", gated_residual_runs(*s.x, *s.attn, kGateQ));
   if (capture) ZB_TRY("capture x2", take(result, "x2", *s.x, T * D, act));
 
   // ---- feed-forward
-  ZB_TRY("feed-forward norm", modulate(*s.x, *s.n, T, D, true, *s.ada, kScaleMlp, kShiftMlp));
+  ZB_TRY("feed-forward norm", modulate_runs(*s.x, *s.n, kScaleMlp, kShiftMlp));
   if (capture) ZB_TRY("capture nf", take(result, "nf", *s.n, T * D, act));
   ZB_TRY("feed-forward input layer", linear(linears[index_of(LinearSlot::FfIn)], *s.n, T, *s.h, act));
   if (capture) ZB_TRY("capture h1", take(result, "h1", *s.h, T * FF, act));
   ZB_TRY("feed-forward activation", gelu(*s.h, T, FF));
   ZB_TRY("feed-forward output layer", linear(linears[index_of(LinearSlot::FfOut)], *s.h, T, *s.f, act));
   if (capture) ZB_TRY("capture f", take(result, "f", *s.f, T * D, act));
-  ZB_TRY("feed-forward residual", gated_residual(*s.x, *s.f, T, *s.ada, kGateMlp));
+  ZB_TRY("feed-forward residual", gated_residual_runs(*s.x, *s.f, kGateMlp));
 
   // ---- the result
   ZB_TRY("synchronize", ctx->synchronize());
@@ -514,12 +553,36 @@ Result<BlockResult> Ltx25Block::Impl::run(const BlockInputs& in, bool capture) {
   };
   if (in.x.size() != T * D) return size_error("x", in.x.size(), T * D);
   if (in.context.size() != S * C) return size_error("context", in.context.size(), S * C);
-  if (in.mod.size() != 9 * D) return size_error("mod", in.mod.size(), 9 * D);
+
+  // the runs of consecutive tokens that share a timestep: one of all the tokens unless the caller says otherwise
+  runs.clear();
+  if (in.run_rows.empty()) {
+    runs.push_back({0, T});
+  } else {
+    if (in.run_rows.size() > kMaxModulationRuns) {
+      return make_error(Errc::Unsupported, strf("LTX 2.5 block: %zu runs of tokens with their own timestep, the block takes at most %u",
+                                                in.run_rows.size(), kMaxModulationRuns));
+    }
+    std::uint64_t first = 0;
+    for (std::size_t r = 0; r < in.run_rows.size(); ++r) {
+      if (in.run_rows[r] == 0) return make_error(Errc::InvalidArgument, strf("LTX 2.5 block: run %zu has no tokens", r));
+      runs.push_back({first, in.run_rows[r]});
+      first += in.run_rows[r];
+    }
+    if (first != T) {
+      return make_error(Errc::InvalidArgument, strf("LTX 2.5 block: the runs add up to %llu tokens, the sequence has %llu",
+                                                    static_cast<unsigned long long>(first), static_cast<unsigned long long>(T)));
+    }
+  }
+  const std::uint64_t mod_values = static_cast<std::uint64_t>(runs.size()) * kAdaRows * D;
+  if (in.mod.size() != mod_values) return size_error("mod", in.mod.size(), mod_values);
   if (in.prompt_mod.size() != 2 * C) return size_error("prompt_mod", in.prompt_mod.size(), 2 * C);
   if (in.cos.size() != H * T * (d / 2)) return size_error("cos", in.cos.size(), H * T * (d / 2));
   if (in.sin.size() != H * T * (d / 2)) return size_error("sin", in.sin.size(), H * T * (d / 2));
 
-  if (Status s = ensure_scratch(in.tokens, in.context_tokens); !s.ok()) return stage_error("scratch buffers", std::move(s).take_error());
+  if (Status s = ensure_scratch(in.tokens, in.context_tokens, static_cast<std::uint32_t>(runs.size())); !s.ok()) {
+    return stage_error("scratch buffers", std::move(s).take_error());
+  }
   BlockResult result;
   if (Status s = execute(in, capture, result); !s.ok()) return std::move(s).take_error();
   result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();

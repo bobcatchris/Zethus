@@ -1,8 +1,10 @@
 // One LTX 2.5 video-stream transformer block, executed through the backend plugin ABI.
 //
 // The block is the engine's BasicAVTransformerBlock with the audio stream and the audio/video cross
-// attention left out, one timestep for the whole sequence, and the text cross-attention with its own
-// AdaLN. In the order it runs (x is the video stream, T tokens of `dim`; ctx the text context):
+// attention left out, and the text cross-attention with its own AdaLN. The sequence has one timestep, or
+// one per run of consecutive tokens (a pass with image conditioning gives held tokens a different timestep
+// from free ones, hence a different AdaLN output: see BlockInputs). In the order it runs (x is the video
+// stream, T tokens of `dim`; ctx the text context):
 //
 //   n1  = rms_norm(x) * (1 + scale_msa) + shift_msa
 //   q,k,v = Linear(n1);  q,k = rms_norm over all heads, with a learned weight;  q,k get split RoPE
@@ -16,7 +18,9 @@
 //
 // Every Linear of the quantized checkpoint rotates its input with the orthonormal Hadamard matrix of its
 // ConvRot group before the product (see ltx25_weights.hpp). The modulation vectors are the block's
-// scale_shift_table rows plus the AdaLN's output for the sequence, added on the host in float32.
+// scale_shift_table rows plus the AdaLN's output for the sequence (for each run), added on the host in float32.
+// The three modulated norms and the three gated residuals are applied run by run, on the run's rows of the
+// stream, with the run's vectors; everything else is per token and does not see the runs.
 //
 // Everything that is not a table lookup or a host-side vector add goes through the plugin: the products
 // as GEMM calls (rotation, projections, attention scores and values) and the rest as ABI 1.1 operations,
@@ -43,6 +47,10 @@
 
 namespace zethus::ltx25 {
 
+// The most runs of consecutive tokens with one timestep that a block (and the model around it) takes. A pass with more is
+// refused as unsupported rather than approximated: every run costs six more operation launches per block.
+inline constexpr std::uint32_t kMaxModulationRuns = 16;
+
 struct BlockOptions {
   // Upper bound on the elements of the attention score matrix held at once (heads * query rows * key
   // tokens). At least one query row is always processed, so a budget below one row is a budget of one row.
@@ -56,10 +64,15 @@ struct BlockInputs {
   std::uint32_t context_tokens{0};  // S
   std::span<const float> x;         // [T, dim]
   std::span<const float> context;   // [S, context_dim]
-  std::span<const float> mod;       // [9 * dim]: the AdaLN output for the sequence (shift, scale, gate for attention, FFN, cross-attention)
-  std::span<const float> prompt_mod;  // [2 * dim]: the prompt AdaLN output (shift, scale of the context)
+  // The AdaLN output (shift, scale, gate for attention, FFN, cross-attention), 9 * dim values for each run of tokens: run r's at
+  // r * 9 * dim. With one run (the default) that is the sequence's, [9 * dim].
+  std::span<const float> mod;
+  std::span<const float> prompt_mod;  // [2 * dim]: the prompt AdaLN output (shift, scale of the context), at the pass's sigma
   std::span<const float> cos;       // [heads, T, head_dim / 2]
   std::span<const float> sin;       // [heads, T, head_dim / 2]
+  // The tokens of each run, in order: consecutive tokens that share one timestep. They add up to `tokens`, none is empty and
+  // there are at most kMaxModulationRuns of them. Empty: one run of all the tokens.
+  std::span<const std::uint32_t> run_rows;
 };
 
 // An intermediate tensor, float32, laid out the way the engine's own block reports it: [T, width] for the

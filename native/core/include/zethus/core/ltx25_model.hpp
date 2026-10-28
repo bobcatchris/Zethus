@@ -1,18 +1,28 @@
 // The LTX 2.5 video transformer as a whole, executed through the backend plugin ABI: the input projection, the timestep
 // conditioning, the position tables, the blocks one after another, and the output head. It is the engine's LTXModel for the
-// video stream (the audio stream and the audio/video cross attention are not run), one noise level for every token, and a text
-// context that is already at the stream's width. In the order it runs (T tokens, S context tokens):
+// video stream (the audio stream and the audio/video cross attention are not run), a text context that is already at the
+// stream's width, and one noise level for the pass, which every token follows unless ModelInputs::token_scale gives some tokens
+// a share of it (image conditioning: a held token's timestep is its denoise mask times sigma). In the order it runs (T tokens,
+// S context tokens):
 //
 //   x0       = patchify(latent)                                  Linear, in_channels -> dim
-//   t_proj   = sinusoid(sigma * timestep_scale)                  width timestep_channels, cosines first (ltx25_conditioning.hpp)
+//   t_proj   = sinusoid((scale * sigma) * timestep_scale)        width timestep_channels, cosines first (ltx25_conditioning.hpp);
+//                                                                one row for each run of tokens with the same scale
 //   t_emb    = Linear(silu(Linear(t_proj)))                      the main AdaLN's embedder
 //   mod      = Linear(silu(t_emb))                               9 * dim: shift, scale, gate for attention, FFN, cross-attention
-//   p_emb    = the same with the prompt AdaLN's own weights      prompt_mod: 2 * dim, shift and scale of the context
+//   p_emb    = the same with the prompt AdaLN's own weights      prompt_mod: 2 * dim, shift and scale of the context; from the
+//                                                                pass's sigma alone, as the engine does
 //   cos, sin = the split RoPE tables of the token positions
 //   x_i      = block_i(x_{i-1}, context, mod, prompt_mod, cos, sin)       for i in 0 .. layers - 1 (ltx25_block.hpp)
-//   shift, scale = scale_shift_table (2 rows) + t_emb
+//   shift, scale = scale_shift_table (2 rows) + t_emb           per run, the run's tokens taking the run's
 //   out_norm = layer_norm(x_last) * (1 + scale) + shift          mean-centred, no learned affine
 //   velocity = Linear(out_norm)                                  dim -> out_channels
+//
+// Tokens with different timesteps: the engine forms the main AdaLN once per latent frame and broadcasts it over the frame's
+// tokens, in the blocks and in the output head. Here the tokens are cut into runs of consecutive tokens with exactly the same
+// scale, the conditioning is formed once per run, and the blocks and the head apply each run's vectors to the run's rows with
+// the same operations as for one run; the number of runs is bounded (kMaxModulationRuns) and a pass with more is refused.
+// With no token_scale there is one run and the arithmetic is the one of a single timestep, bit for bit.
 //
 // The products run on the backend as GEMMs, the way the blocks do, in the activation type (F32 or BF16, which is also the weight
 // type on the device). Three small things run on the host in float32 between device calls, because the plugin ABI (1.1) has no
@@ -101,7 +111,26 @@ struct ModelInputs {
   std::span<const float> latent;    // [T, in_channels]
   std::span<const float> positions; // [3, T, 2]: each token's patch bounds, lower then upper, along time, height, width
   std::span<const float> context;   // [S, context_dim]
+  // Each token's share of the noise level, [T], or empty for every token at 1. A token's timestep is then
+  // (token_scale * sigma) * ModelDims::timestep_scale, in float32 in that order, which is what the engine embeds: its token_scale
+  // is the base timestep it caches once per pass (the compression plan's per-frame timesteps over the pass's first sigma), so a
+  // token held at a clean latent has 0 and a token at strength s has 1 - s. Values must be finite. The prompt's conditioning
+  // does not see this: it follows sigma alone.
+  std::span<const float> token_scale;
 };
+
+// A stretch of consecutive tokens that share one timestep scale.
+struct TokenRun {
+  std::uint32_t first{0};   // index of its first token
+  std::uint32_t tokens{0};  // how many
+  float scale{1.0F};
+};
+
+// Cuts [tokens] scales into runs of consecutive exactly-equal values (an empty span is one run of all the tokens, at 1). Refuses
+// a value that is not finite (InvalidArgument), a span of the wrong size (InvalidArgument) and more than kMaxModulationRuns runs
+// (Unsupported): the caller learns that the pass has more distinct stretches than the model handles, instead of getting an
+// approximation.
+Result<std::vector<TokenRun>> partition_token_scale(std::span<const float> token_scale, std::uint32_t tokens);
 
 // A named float32 tensor of the forward: the conditioning vectors as 1-D, token-major ones as [T, width], the tables as
 // [heads, T, head_dim / 2], one per block as "x_block00" ... in order, then the output head's.
@@ -120,8 +149,8 @@ struct ModelResult {
 
 // What the output head makes of a stream.
 struct HeadResult {
-  std::vector<float> shift;     // [dim]
-  std::vector<float> scale;     // [dim]
+  std::vector<float> shift;     // [dim] for one run, [runs, dim] otherwise
+  std::vector<float> scale;     // the same
   std::vector<float> normed;    // [T, dim]: the mean-centred norm, modulated
   std::vector<float> velocity;  // [T, out_channels]
 };
@@ -146,9 +175,11 @@ class Ltx25Model {
   Result<ModelResult> run(const ModelInputs& inputs, bool capture_stages = false);
 
   // The output head on its own, the last part of run(): `stream` is [tokens, dim] and `embedded_timestep` the main AdaLN's
-  // embedder output (the "t_emb" stage, [dim]). It exists so that a test or a bring-up can feed the head the engine's stream
-  // and judge the head by itself, without the blocks in front of it.
-  Result<HeadResult> output_head(std::span<const float> stream, std::span<const float> embedded_timestep, std::uint32_t tokens);
+  // embedder output (the "t_emb" stage): [dim], or [runs, dim] with `run_rows` giving the tokens of each run in order (they add
+  // up to `tokens`; empty is one run). It exists so that a test or a bring-up can feed the head the engine's stream and judge
+  // the head by itself, without the blocks in front of it.
+  Result<HeadResult> output_head(std::span<const float> stream, std::span<const float> embedded_timestep, std::uint32_t tokens,
+                                 std::span<const std::uint32_t> run_rows = {});
 
  private:
   struct Impl;

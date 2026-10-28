@@ -146,6 +146,18 @@ if(ZETHUS_ENABLE_HIP)
       LABELS real-files
       SKIPPABLE
       TIMEOUT 3600)
+
+  # Passes with held tokens (one timestep per run of tokens) and the second pass on the GPU, three cases, every step against the
+  # engine's own chain (float32 teacher-forced and free-running, bfloat16), plus the masked forward block by block. Skipped
+  # without the lease, and without the checkpoint or the golden files.
+  zethus_add_test(ltx25_pass_hip_test
+      SOURCES models/ltx25_pass_hip_test.cpp
+      LIBS zethus_ltx25 zethus_models
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 7200)
 endif()
 
 if(ZETHUS_ENABLE_CUDA)
@@ -224,6 +236,18 @@ zethus_add_test(ltx25_sampler_golden_test
     LABELS real-files
     SKIPPABLE
     TIMEOUT 3600)
+
+# Passes with held tokens (one timestep per run of tokens) and the second pass on the host reference, against the chains of the
+# engine's own code (native/tools/ltx_pass_golden.py writes one golden per case under Temp/golden/): the arithmetic given the
+# engine's velocities, the masked forward block by block, and the free-running float32 chain of each case (the whole binary takes
+# the better part of an hour; ZETHUS_SAMPLER_STEPS=<n> runs only the first n steps of each chain). Skipped without the files.
+zethus_add_test(ltx25_pass_golden_test
+    SOURCES models/ltx25_pass_golden_test.cpp
+    LIBS zethus_ltx25 zethus_models
+    DEPENDS zethus_backend_mock
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 7200)
 
 # Needs the real checkpoints under ckpts/ (or ZETHUS_CKPTS_DIR); reported as skipped without them.
 zethus_add_test(models_real_test

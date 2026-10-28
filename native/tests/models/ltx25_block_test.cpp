@@ -146,18 +146,22 @@ class EditedWeights final : public BlockWeightSource {
 struct Inputs {
   std::uint32_t tokens{0}, context_tokens{0};
   std::vector<float> x, context, mod, prompt_mod, cos, sin;
+  std::vector<std::uint32_t> run_rows;  // empty: one run of every token
 
-  BlockInputs view() const { return BlockInputs{tokens, context_tokens, x, context, mod, prompt_mod, cos, sin}; }
+  BlockInputs view() const { return BlockInputs{tokens, context_tokens, x, context, mod, prompt_mod, cos, sin, run_rows}; }
 };
 
-Inputs make_inputs(const BlockDims& d, std::uint32_t tokens, std::uint32_t context_tokens, std::uint64_t seed) {
+// `run_rows` cuts the sequence into runs, each with its own set of nine AdaLN vectors (empty: one run).
+Inputs make_inputs(const BlockDims& d, std::uint32_t tokens, std::uint32_t context_tokens, std::uint64_t seed,
+                   std::vector<std::uint32_t> run_rows = {}) {
   Lcg rng(seed);
   Inputs in;
   in.tokens = tokens;
   in.context_tokens = context_tokens;
+  in.run_rows = std::move(run_rows);
   in.x = random_floats(rng, static_cast<std::size_t>(tokens) * d.dim, 2.0);
   in.context = random_floats(rng, static_cast<std::size_t>(context_tokens) * d.context_dim, 2.0);
-  in.mod = random_floats(rng, 9ULL * d.dim, 0.4);
+  in.mod = random_floats(rng, 9ULL * d.dim * std::max<std::size_t>(in.run_rows.size(), 1), 0.4);
   in.prompt_mod = random_floats(rng, 2ULL * d.context_dim, 0.4);
   const std::size_t table = static_cast<std::size_t>(d.heads) * tokens * (d.head_dim / 2);
   in.cos.resize(table);
@@ -319,44 +323,70 @@ StageMap block_ref(const SyntheticWeights& w, const BlockDims& d, const Inputs& 
   const double eps = static_cast<double>(d.norm_eps);
   StageMap stages;
 
+  // the runs of tokens that share one set of AdaLN vectors: first row and rows
+  std::vector<std::pair<std::size_t, std::size_t>> runs;
+  if (in.run_rows.empty()) {
+    runs.push_back({0, T});
+  } else {
+    std::size_t first = 0;
+    for (const std::uint32_t rows : in.run_rows) {
+      runs.push_back({first, rows});
+      first += rows;
+    }
+  }
   const Vec ada_table = widen(w.vec(VectorSlot::ScaleShiftTable)), mod = widen(in.mod);
-  Vec ada(9 * D);
-  for (std::size_t i = 0; i < ada.size(); ++i) ada[i] = ada_table[i] + mod[i];
+  Vec ada(runs.size() * 9 * D);
+  for (std::size_t r = 0; r < runs.size(); ++r) {
+    for (std::size_t i = 0; i < 9 * D; ++i) ada[r * 9 * D + i] = ada_table[i] + mod[r * 9 * D + i];
+  }
   Vec prompt(2 * C);
   for (std::size_t i = 0; i < prompt.size(); ++i) prompt[i] = static_cast<double>(w.vec(VectorSlot::PromptScaleShiftTable)[i]) + static_cast<double>(in.prompt_mod[i]);
   auto row_of = [&](const Vec& v, std::size_t index, std::size_t width) { return slice(v, index * width, width); };
-  auto residual = [&](Vec x, const Vec& a, const Vec& gate) {
-    for (std::size_t r = 0; r < T; ++r) {
-      for (std::size_t c = 0; c < D; ++c) x[r * D + c] += a[r * D + c] * gate[c];
+  // the stream's modulated norm, each run with its own scale and shift (slots of the nine vectors)
+  auto modulate_runs = [&](const Vec& x, std::size_t scale_slot, std::size_t shift_slot) {
+    Vec y(x.size());
+    for (std::size_t r = 0; r < runs.size(); ++r) {
+      const auto [first, rows] = runs[r];
+      const Vec part = modulate_ref(slice(x, first * D, rows * D), rows, D, true, eps, row_of(ada, r * 9 + scale_slot, D), row_of(ada, r * 9 + shift_slot, D));
+      std::copy(part.begin(), part.end(), y.begin() + static_cast<std::ptrdiff_t>(first * D));
+    }
+    return y;
+  };
+  auto residual = [&](Vec x, const Vec& a, std::size_t gate_slot) {
+    for (std::size_t r = 0; r < runs.size(); ++r) {
+      const Vec gate = row_of(ada, r * 9 + gate_slot, D);
+      for (std::size_t row = runs[r].first; row < runs[r].first + runs[r].second; ++row) {
+        for (std::size_t c = 0; c < D; ++c) x[row * D + c] += a[row * D + c] * gate[c];
+      }
     }
     return x;
   };
 
   Vec x = widen(in.x);
-  const Vec n1 = modulate_ref(x, T, D, true, eps, row_of(ada, 1, D), row_of(ada, 0, D));
+  const Vec n1 = modulate_runs(x, 1, 0);
   stages["n1"] = n1;
   Vec a1 = attention_ref(w, d, in, stages, "1", true, LinearSlot::Attn1Q, LinearSlot::Attn1K, LinearSlot::Attn1V, LinearSlot::Attn1Out,
                          LinearSlot::Attn1Gate, VectorSlot::Attn1QNorm, VectorSlot::Attn1KNorm, n1, n1, T);
-  x = residual(x, a1, row_of(ada, 2, D));
+  x = residual(x, a1, 2);
   stages["x1"] = x;
 
   const Vec ctx_mod = modulate_ref(widen(in.context), S, C, false, eps, row_of(prompt, 1, C), row_of(prompt, 0, C));
   stages["ctx_mod"] = ctx_mod;
-  const Vec n2 = modulate_ref(x, T, D, true, eps, row_of(ada, 7, D), row_of(ada, 6, D));
+  const Vec n2 = modulate_runs(x, 7, 6);
   stages["n2"] = n2;
   Vec a2 = attention_ref(w, d, in, stages, "2", false, LinearSlot::Attn2Q, LinearSlot::Attn2K, LinearSlot::Attn2V, LinearSlot::Attn2Out,
                          LinearSlot::Attn2Gate, VectorSlot::Attn2QNorm, VectorSlot::Attn2KNorm, n2, ctx_mod, S);
-  x = residual(x, a2, row_of(ada, 8, D));
+  x = residual(x, a2, 8);
   stages["x2"] = x;
 
-  const Vec nf = modulate_ref(x, T, D, true, eps, row_of(ada, 4, D), row_of(ada, 3, D));
+  const Vec nf = modulate_runs(x, 4, 3);
   stages["nf"] = nf;
   Vec h = linear_ref(nf, T, w.layer(LinearSlot::FfIn));
   stages["h1"] = h;
   for (double& v : h) v = 0.5 * v * (1.0 + std::tanh(0.7978845608028654 * (v + 0.044715 * v * v * v)));
   Vec f = linear_ref(h, T, w.layer(LinearSlot::FfOut));
   stages["f"] = f;
-  x = residual(x, f, row_of(ada, 5, D));
+  x = residual(x, f, 5);
   stages["out"] = x;
   (void)FF;
   return stages;
@@ -735,6 +765,102 @@ ZT_TEST(ltx25_block, another_shape_and_group_still_matches) {
   }
 }
 
+// Records a failure for every stage that is further than `bound` from the reference (relative L2); returns the worst error.
+double check_stages(const BlockResult& run, const StageMap& reference, double bound, const char* label) {
+  double worst = 0.0;
+  ZT_REQUIRE_EQ(run.stages.size(), std::size(kStageNames));
+  for (std::size_t i = 0; i < std::size(kStageNames); ++i) {
+    const BlockStage& stage = run.stages[i];
+    ZT_CHECK_EQ(stage.name, std::string(kStageNames[i]));
+    const auto want = reference.find(stage.name);
+    ZT_REQUIRE(want != reference.end());
+    ZT_REQUIRE_EQ(stage.values.size(), want->second.size());
+    const double error = rel_l2(stage.values, want->second);
+    worst = std::max(worst, error);
+    if (!(error <= bound)) {
+      zt::record_failure(__FILE__, __LINE__, strf("%s, stage %s: relative error %.3g against the float64 block", label, stage.name.c_str(), error));
+    }
+  }
+  return worst;
+}
+
+ZT_TEST(ltx25_block, runs_of_tokens_with_their_own_timestep_match_the_float64_block) {
+  // Eight tokens in three runs of 3, 1 and 4: each run has its own nine AdaLN vectors, so the norms before the attention, the
+  // cross-attention and the feed-forward and the three gated residuals differ from run to run.
+  const BlockDims dims = small_dims();
+  SyntheticWeights weights(dims, 16, 61);
+  const Inputs inputs = make_inputs(dims, 8, 3, 67, {3, 1, 4});
+  ZT_REQUIRE_EQ(inputs.mod.size(), std::size_t{3} * 9 * dims.dim);
+  host::Context ctx = mock_context();
+  Result<Ltx25Block> block = Ltx25Block::create(ctx, dims, DType::F32, weights);
+  ZT_REQUIRE_OK(block);
+  Result<BlockResult> run = block.value().run(inputs.view(), true);
+  ZT_REQUIRE_OK(run);
+  const StageMap reference = block_ref(weights, dims, inputs);
+  const double worst = check_stages(run.value(), reference, 2e-5, "three runs");
+  std::printf("  float32 block with three runs of tokens against the float64 reference: worst relative L2 error %.3e\n", worst);
+
+  // the runs matter: the same tokens with every run taking the first run's vectors give another stream, by far more than the error
+  Inputs first_only = inputs;
+  const std::size_t per_run = 9 * dims.dim;
+  for (std::size_t r = 1; r < 3; ++r) std::copy_n(inputs.mod.begin(), per_run, first_only.mod.begin() + static_cast<std::ptrdiff_t>(r * per_run));
+  Result<BlockResult> same_vectors = block.value().run(first_only.view(), false);
+  ZT_REQUIRE_OK(same_vectors);
+  ZT_CHECK(rel_l2(same_vectors.value().x, widen(run.value().x)) > 1e-3);
+
+  // The first stage shows it row by row: n1 depends on x and the run's own vectors only, so the first run's three rows are the same
+  // in both calls and the rows of the other runs are not.
+  Result<BlockResult> shared = block.value().run(first_only.view(), true);
+  ZT_REQUIRE_OK(shared);
+  const BlockStage& n1_split = run.value().stages.front();
+  const BlockStage& n1_shared = shared.value().stages.front();
+  ZT_REQUIRE_EQ(n1_split.name, std::string("n1"));
+  ZT_REQUIRE_EQ(n1_shared.name, std::string("n1"));
+  ZT_REQUIRE_EQ(n1_split.values.size(), n1_shared.values.size());
+  const std::size_t first_run_values = 3 * static_cast<std::size_t>(dims.dim);
+  ZT_CHECK(std::memcmp(n1_split.values.data(), n1_shared.values.data(), first_run_values * sizeof(float)) == 0);
+  ZT_CHECK(std::memcmp(n1_split.values.data() + first_run_values, n1_shared.values.data() + first_run_values,
+                       (n1_split.values.size() - first_run_values) * sizeof(float)) != 0);
+}
+
+ZT_TEST(ltx25_block, runs_that_share_their_vectors_are_the_one_run_bit_for_bit) {
+  // However the rows are cut into runs, a run is the same operations on fewer rows. When every run takes the same vectors the
+  // result is the single run's, to the bit, in float32 and in bfloat16, every stage; one block serves every cut in turn.
+  const BlockDims dims = small_dims();
+  SyntheticWeights weights(dims, 16, 71);
+  host::Context ctx = mock_context();
+  const std::vector<std::vector<std::uint32_t>> cuts = {{9}, {4, 5}, {1, 7, 1}, {1, 1, 1, 1, 1, 1, 1, 1, 1}, {2, 3, 4}};
+  for (const DType type : {DType::F32, DType::BF16}) {
+    Result<Ltx25Block> block = Ltx25Block::create(ctx, dims, type, weights);
+    ZT_REQUIRE_OK(block);
+    const Inputs single = make_inputs(dims, 9, 3, 73);
+    Result<BlockResult> want = block.value().run(single.view(), true);
+    ZT_REQUIRE_OK(want);
+    for (const std::vector<std::uint32_t>& cut : cuts) {
+      Inputs split = single;
+      split.run_rows = cut;
+      split.mod.clear();
+      for (std::size_t r = 0; r < cut.size(); ++r) split.mod.insert(split.mod.end(), single.mod.begin(), single.mod.end());
+      Result<BlockResult> got = block.value().run(split.view(), true);
+      ZT_REQUIRE_OK(got);
+      ZT_REQUIRE_EQ(got.value().stages.size(), want.value().stages.size());
+      for (std::size_t i = 0; i < got.value().stages.size(); ++i) {
+        const BlockStage& a = got.value().stages[i];
+        const BlockStage& b = want.value().stages[i];
+        ZT_CHECK_EQ(a.name, b.name);
+        if (a.values.size() != b.values.size() || std::memcmp(a.values.data(), b.values.data(), a.values.size() * sizeof(float)) != 0) {
+          zt::record_failure(__FILE__, __LINE__,
+                             strf("%s, %zu runs: stage %s differs from the single run", dtype_name(type), cut.size(), a.name.c_str()));
+        }
+      }
+    }
+    // and back to the plain call: the scratch buffers follow the run count in both directions
+    Result<BlockResult> back = block.value().run(single.view(), false);
+    ZT_REQUIRE_OK(back);
+    ZT_CHECK(std::memcmp(back.value().x.data(), want.value().x.data(), want.value().x.size() * sizeof(float)) == 0);
+  }
+}
+
 ZT_TEST(ltx25_block, the_score_budget_changes_nothing) {
   const BlockDims dims = small_dims();
   SyntheticWeights weights(dims, 16, 31);
@@ -880,6 +1006,40 @@ ZT_TEST(ltx25_block, a_block_that_cannot_be_built_or_run_says_why) {
     in.cos.pop_back();
     ZT_CHECK_ERR_MSG(block.value().run(in.view(), false), Errc::InvalidArgument, "'cos'");
   }
+  // runs of tokens that have their own timestep
+  {
+    const Inputs runs = make_inputs(dims, 4, 3, 61, {1, 3});
+    ZT_REQUIRE_OK(block.value().run(runs.view(), false));
+    {
+      Inputs in = runs;
+      in.mod.pop_back();  // one value short of two sets of vectors
+      ZT_CHECK_ERR_MSG(block.value().run(in.view(), false), Errc::InvalidArgument, "'mod'");
+    }
+    {
+      Inputs in = runs;
+      in.mod.resize(9 * dims.dim);  // one set for two runs
+      ZT_CHECK_ERR_MSG(block.value().run(in.view(), false), Errc::InvalidArgument, "'mod'");
+    }
+    {
+      Inputs in = runs;
+      in.run_rows = {1, 2};  // three of the four tokens
+      in.mod.resize(2 * 9 * dims.dim);
+      ZT_CHECK_ERR_MSG(block.value().run(in.view(), false), Errc::InvalidArgument, "add up to 3 tokens");
+    }
+    {
+      Inputs in = runs;
+      in.run_rows = {0, 4};
+      ZT_CHECK_ERR_MSG(block.value().run(in.view(), false), Errc::InvalidArgument, "run 0 has no tokens");
+    }
+    {
+      // seventeen runs: more than the block takes, refused as unsupported and not approximated
+      const Inputs many = make_inputs(dims, 17, 3, 79, std::vector<std::uint32_t>(17, 1));
+      ZT_CHECK_ERR_MSG(block.value().run(many.view(), false), Errc::Unsupported, "at most 16");
+      const Inputs limit = make_inputs(dims, 16, 3, 83, std::vector<std::uint32_t>(16, 1));
+      ZT_CHECK_OK(block.value().run(limit.view(), false));
+    }
+  }
+
   // and after every refusal the block still runs
   Result<BlockResult> after = block.value().run(good.view(), false);
   ZT_REQUIRE_OK(after);

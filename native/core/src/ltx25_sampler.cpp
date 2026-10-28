@@ -304,6 +304,20 @@ Result<SamplerResult> run_sampler(const SamplerPass& pass, const SamplerInputs& 
   return result;
 }
 
+Result<std::vector<float>> token_scale_from_mask(std::span<const float> mask, float first_sigma) {
+  constexpr const char* kWho = "sampler token timestep scale";
+  if (!std::isfinite(first_sigma) || !(first_sigma > 0.0F)) {
+    return make_error(Errc::InvalidArgument, strf("%s: the pass's first sigma must be finite and above zero (got %g)", kWho, static_cast<double>(first_sigma)));
+  }
+  std::vector<float> scale(mask.size());
+  for (std::size_t t = 0; t < mask.size(); ++t) {
+    if (!std::isfinite(mask[t])) return make_error(Errc::InvalidArgument, strf("%s: the mask of token %zu is not finite", kWho, t));
+    const float timestep = mask[t] * first_sigma;  // the plan's timestep at the first sigma
+    scale[t] = timestep / first_sigma;             // the base timestep the preprocessor caches
+  }
+  return scale;
+}
+
 VelocityFn model_velocity(Ltx25Model& model, const ModelStepContext& context, ModelObserver observer) {
   return [&model, context, observer = std::move(observer)](const StepInfo& info, std::span<const float> latent) -> Result<std::vector<float>> {
     ModelInputs inputs;
@@ -313,6 +327,7 @@ VelocityFn model_velocity(Ltx25Model& model, const ModelStepContext& context, Mo
     inputs.latent = latent;
     inputs.positions = context.positions;
     inputs.context = context.context;
+    inputs.token_scale = context.token_scale;
     Result<ModelResult> run = model.run(inputs, context.capture_stages);
     if (!run.ok()) return std::move(run).take_error();
     if (observer) observer(info, run.value());

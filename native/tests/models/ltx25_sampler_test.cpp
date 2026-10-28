@@ -16,6 +16,7 @@
 // The same sampler around the real transformer, judged against the engine's chain, is ltx25_sampler_golden_test.
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -352,6 +353,171 @@ ZT_TEST(ltx25_sampler, the_committed_chain_summary_describes_the_pass_the_golden
   }
 }
 
+// The summary of the passes with held tokens and of the second pass is committed too: the shape of every case the golden tests run
+// (ltx25_pass_golden.hpp has the same table), the schedule it was run with, and the engine's own bfloat16-vs-float32 figures that
+// its bounds are built from. The comparison itself needs the checkpoint and the golden files (ltx25_pass_golden_test).
+ZT_TEST(ltx25_sampler, the_committed_pass_summary_describes_the_cases_the_pass_golden_tests_run) {
+  std::ifstream in(data_dir() / "ltx25_pass_golden.json", std::ios::binary);
+  ZT_REQUIRE(in.good());
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  Result<json::Value> parsed = json::parse(text);
+  ZT_REQUIRE_OK(parsed);
+  const json::Value& summary = parsed.value();
+  const json::Value* schema = summary.find("schema");
+  ZT_REQUIRE(schema != nullptr && schema->is_string());
+  ZT_CHECK_EQ(schema->as_string(), std::string("zethus.native.ltx_pass_golden/1"));
+  const json::Value* cases = summary.find("cases");
+  ZT_REQUIRE(cases != nullptr && cases->is_object());
+
+  struct Expected {
+    const char* name;
+    std::uint32_t frames, height, width, steps, runs;
+    bool ancestral;
+    bool stage_two;
+    int forward_step;  // -1: none
+  };
+  const Expected expected[] = {{"cond1", 3, 4, 4, 8, 3, true, false, 5}, {"stage2", 2, 8, 16, 3, 1, false, true, -1}, {"stage2_cond", 2, 8, 16, 3, 2, false, true, -1}};
+  for (const Expected& e : expected) {
+    const json::Value* entry = cases->find(e.name);
+    if (entry == nullptr) zt::fatal(__FILE__, __LINE__, std::string("the pass summary has no case '") + e.name + "'");
+    const json::Value* file = entry->find("golden_file");
+    ZT_REQUIRE(file != nullptr);
+    const json::Value* name = file->find("name");
+    ZT_REQUIRE(name != nullptr && name->is_string());
+    ZT_CHECK_EQ(name->as_string(), std::string("ltx25_pass_") + e.name + ".safetensors");  // what the golden tests look for
+    const json::Value* digest = file->find("sha256");
+    ZT_REQUIRE(digest != nullptr && digest->is_string());
+    ZT_CHECK_EQ(digest->as_string().size(), std::size_t{64});
+
+    const json::Value* parameters = entry->find("parameters");
+    ZT_REQUIRE(parameters != nullptr);
+    const auto number = [&](const char* key) {
+      const json::Value* v = parameters->find(key);
+      if (v == nullptr || !v->is_number()) zt::fatal(__FILE__, __LINE__, std::string("case ") + e.name + " has no number '" + key + "'");
+      return v->as_number().f64;
+    };
+    ZT_CHECK_EQ(number("tokens"), static_cast<double>(e.frames * e.height * e.width));
+    ZT_CHECK_EQ(number("context_tokens"), 32.0);
+    ZT_CHECK_EQ(number("steps"), static_cast<double>(e.steps));
+    ZT_CHECK_EQ(number("layers"), 48.0);
+    const json::Value* grid = parameters->find("grid_frames_height_width");
+    ZT_REQUIRE(grid != nullptr && grid->is_array() && grid->as_array().size() == 3);
+    ZT_CHECK_EQ(grid->as_array()[0].as_number().f64, static_cast<double>(e.frames));
+    ZT_CHECK_EQ(grid->as_array()[1].as_number().f64, static_cast<double>(e.height));
+    ZT_CHECK_EQ(grid->as_array()[2].as_number().f64, static_cast<double>(e.width));
+    const json::Value* rule = parameters->find("rule");
+    ZT_REQUIRE(rule != nullptr && rule->is_string());
+    ZT_CHECK_EQ(rule->as_string().find("ancestral") != std::string::npos, e.ancestral);
+    const json::Value* runs = parameters->find("runs_first_token_tokens_mask");
+    ZT_REQUIRE(runs != nullptr && runs->is_array());
+    ZT_CHECK_EQ(runs->as_array().size(), static_cast<std::size_t>(e.runs));
+
+    // the schedule the case ran with is the one this library ships, value for value
+    const json::Value* sigmas = parameters->find("sigmas");
+    ZT_REQUIRE(sigmas != nullptr && sigmas->is_array());
+    const std::vector<float> library = e.stage_two ? std::vector<float>(kStage2Sigmas.begin(), kStage2Sigmas.end())
+                                                   : std::vector<float>(kStage1Sigmas.begin(), kStage1Sigmas.end());
+    ZT_REQUIRE_EQ(sigmas->as_array().size(), library.size());
+    for (std::size_t i = 0; i < library.size(); ++i) ZT_CHECK_EQ(static_cast<float>(sigmas->as_array()[i].as_number().f64), library[i]);
+
+    const json::Value* composition = entry->find("engine_manual_composition_matches_loop");
+    ZT_REQUIRE(composition != nullptr && composition->is_bool());
+    ZT_CHECK(composition->as_bool());  // the golden tool's own recomposition of the engine's loop agreed with the loop
+
+    const json::Value* token_scale = entry->find("token_scale");
+    ZT_REQUIRE(token_scale != nullptr);
+    const json::Value* distinct = token_scale->find("distinct_values");
+    ZT_REQUIRE(distinct != nullptr && distinct->is_array());
+    ZT_CHECK_EQ(distinct->as_array().size(), static_cast<std::size_t>(e.runs));  // every case's runs have their own value
+
+    const json::Value* forward = entry->find("forward");
+    ZT_REQUIRE(forward != nullptr);
+    if (e.forward_step < 0) {
+      ZT_CHECK(forward->is_null());
+    } else {
+      const json::Value* step = forward->find("step");
+      ZT_REQUIRE(step != nullptr && step->is_number());
+      ZT_CHECK_EQ(step->as_number().f64, static_cast<double>(e.forward_step));
+      const json::Value* stages = forward->find("stages");
+      ZT_REQUIRE(stages != nullptr && stages->is_array());
+      ZT_CHECK_EQ(stages->as_array().size(), std::size_t{1 + 48 + 3});  // x0, the 48 blocks, the head's shift, scale and norm
+    }
+
+    // the engine's own bfloat16-vs-float32 figures: one finite positive number per step for each of the three quantities
+    const json::Value* noise = entry->find("engine_bf16_vs_f32");
+    ZT_REQUIRE(noise != nullptr && noise->is_object());
+    for (const char* quantity : {"latent_after_step", "velocity", "denoised"}) {
+      const json::Value* list = noise->find(quantity);
+      ZT_REQUIRE(list != nullptr && list->is_array());
+      ZT_REQUIRE_EQ(list->as_array().size(), static_cast<std::size_t>(e.steps));
+      for (const json::Value& item : list->as_array()) {
+        const json::Value* rel = item.find("rel_l2");
+        ZT_REQUIRE(rel != nullptr && rel->is_number());
+        ZT_CHECK(std::isfinite(rel->as_number().f64) && rel->as_number().f64 > 0.0);
+      }
+    }
+  }
+}
+
+// The one place where a token's share of sigma is not simply its denoise mask: an image strength below one at a first sigma other
+// than 1.0 (the engine caches the plan's per-frame timesteps divided by the pass's first sigma, which is the mask only when the
+// two roundings agree). The golden cases never reach it, so the committed summary carries the engine's own base timestep, as
+// float32 bit patterns, for eight frames of distinct masks at each first sigma of the routes (native/tools/ltx_pass_golden.py
+// --scale-probes: the engine's plan and preprocessor, no blocks). Needs no checkpoint.
+ZT_TEST(ltx25_sampler, the_token_scales_of_fractional_masks_at_each_first_sigma_are_the_engines_base_timestep_bit_for_bit) {
+  std::ifstream in(data_dir() / "ltx25_pass_golden.json", std::ios::binary);
+  ZT_REQUIRE(in.good());
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  Result<json::Value> parsed = json::parse(text);
+  ZT_REQUIRE_OK(parsed);
+  const json::Value* section = parsed.value().find("scale_probes");
+  if (section == nullptr) zt::fatal(__FILE__, __LINE__, "the pass summary has no scale_probes (run native/tools/ltx_pass_golden.py --scale-probes)");
+  const json::Value* probes = section->find("probes");
+  ZT_REQUIRE(probes != nullptr && probes->is_array());
+  ZT_REQUIRE_EQ(probes->as_array().size(), std::size_t{3});
+
+  const auto bits_of = [](const json::Value& list, const char* key) {
+    const json::Value* array = list.find(key);
+    if (array == nullptr || !array->is_array()) zt::fatal(__FILE__, __LINE__, std::string("a probe has no list '") + key + "'");
+    std::vector<std::uint32_t> out;
+    for (const json::Value& v : array->as_array()) out.push_back(static_cast<std::uint32_t>(v.as_number().f64));
+    return out;
+  };
+  std::size_t frames_that_discriminate = 0;
+  for (const json::Value& probe : probes->as_array()) {
+    const json::Value* grid = probe.find("grid_frames_height_width");
+    ZT_REQUIRE(grid != nullptr && grid->is_array() && grid->as_array().size() == 3);
+    const std::size_t frames = static_cast<std::size_t>(grid->as_array()[0].as_number().f64);
+    const std::size_t per_frame = static_cast<std::size_t>(grid->as_array()[1].as_number().f64 * grid->as_array()[2].as_number().f64);
+    const std::vector<std::uint32_t> mask_bits = bits_of(probe, "frame_mask_bits"), base_bits = bits_of(probe, "base_timestep_bits");
+    ZT_REQUIRE_EQ(mask_bits.size(), frames);
+    ZT_REQUIRE_EQ(base_bits.size(), frames);
+    const json::Value* sigma = probe.find("first_sigma_bits");
+    ZT_REQUIRE(sigma != nullptr && sigma->is_number());
+    const float first_sigma = std::bit_cast<float>(static_cast<std::uint32_t>(sigma->as_number().f64));
+    ZT_CHECK(first_sigma > 0.0F && first_sigma <= 1.0F);
+
+    std::vector<float> mask;
+    for (std::size_t f = 0; f < frames; ++f) mask.insert(mask.end(), per_frame, std::bit_cast<float>(mask_bits[f]));
+    const Result<std::vector<float>> scale = token_scale_from_mask(mask, first_sigma);
+    ZT_REQUIRE_OK(scale);
+    ZT_REQUIRE_EQ(scale.value().size(), frames * per_frame);
+    std::size_t differing_frames = 0, not_the_engines = 0;
+    for (std::size_t f = 0; f < frames; ++f) {
+      for (std::size_t t = 0; t < per_frame; ++t) {
+        if (std::bit_cast<std::uint32_t>(scale.value()[f * per_frame + t]) != base_bits[f]) ++not_the_engines;
+      }
+      if (base_bits[f] != mask_bits[f]) ++differing_frames;
+    }
+    std::printf("  first sigma %.9g: %zu of %zu frames' base timestep is not the mask; %zu tokens' scales differ from the engine's\n",
+                static_cast<double>(first_sigma), differing_frames, frames, not_the_engines);
+    ZT_CHECK_EQ(not_the_engines, std::size_t{0});
+    frames_that_discriminate += differing_frames;
+  }
+  // the fixture can tell the engine's formula from "the scale is the mask": at least one frame where they are not the same bits
+  ZT_CHECK(frames_that_discriminate > 0);
+}
+
 // ============================================================================================== definitions
 
 namespace {
@@ -508,6 +674,48 @@ ZT_TEST(ltx25_sampler, the_arithmetic_of_the_pieces_follows_definitions) {
   ZT_CHECK_ERR_MSG(add_noise(Layout{0, kChannels}, noise, clean, {}, 1.0F, state), Errc::InvalidArgument, "above zero");
   ZT_CHECK_ERR_MSG(add_noise(layout, noise, {}, mask, 1.0F, state), Errc::InvalidArgument, "clean latent");
   ZT_CHECK_ERR_MSG(add_noise(layout, noise, clean, {}, std::nanf(""), state), Errc::InvalidArgument, "finite");
+}
+
+ZT_TEST(ltx25_sampler, the_token_timestep_scale_is_the_masks_timestep_over_the_first_sigma) {
+  // A mask of zero or one is its own scale whatever the first sigma is: x * s / s is exactly x for x of 0 and 1.
+  const std::vector<float> flags = {0.0F, 1.0F, 1.0F, 0.0F, 0.0F};
+  for (const float sigma : {1.0F, 0.85F, 0.909375F, 0.4219F, 0.0001F, 7.0F}) {
+    const Result<std::vector<float>> scale = token_scale_from_mask(flags, sigma);
+    ZT_REQUIRE_OK(scale);
+    ZT_CHECK(same_bits(scale.value(), flags));
+  }
+
+  // A fractional mask is the timestep at the first sigma divided by that sigma, float32 both ways: at a first sigma of one that
+  // is the mask exactly, at another it can be a rounding off, never more.
+  std::vector<float> fractions;
+  for (int k = 1; k < 100; ++k) fractions.push_back(static_cast<float>(k) / 100.0F);
+  std::size_t rounded = 0, total = 0;
+  for (const float sigma : {1.0F, 0.85F, 0.725F, 0.4219F}) {
+    const Result<std::vector<float>> scale = token_scale_from_mask(fractions, sigma);
+    ZT_REQUIRE_OK(scale);
+    ZT_REQUIRE_EQ(scale.value().size(), fractions.size());
+    for (std::size_t i = 0; i < fractions.size(); ++i) {
+      const float timestep = fractions[i] * sigma;
+      ZT_CHECK_EQ(scale.value()[i], timestep / sigma);
+      ZT_CHECK(std::fabs(static_cast<double>(scale.value()[i]) - static_cast<double>(fractions[i])) <= 2.5e-7 * static_cast<double>(fractions[i]));
+      if (sigma == 1.0F) ZT_CHECK_EQ(scale.value()[i], fractions[i]);
+      else {
+        ++total;
+        if (scale.value()[i] != fractions[i]) ++rounded;
+      }
+    }
+  }
+  std::printf("  token scales that come back a rounding off their mask (first sigma other than one): %zu of %zu\n", rounded, total);
+
+  // nothing to scale is nothing; what cannot be scaled is refused
+  const Result<std::vector<float>> none = token_scale_from_mask({}, 0.5F);
+  ZT_REQUIRE_OK(none);
+  ZT_CHECK(none.value().empty());
+  ZT_CHECK_ERR_MSG(token_scale_from_mask(flags, 0.0F), Errc::InvalidArgument, "above zero");
+  ZT_CHECK_ERR_MSG(token_scale_from_mask(flags, -0.5F), Errc::InvalidArgument, "above zero");
+  ZT_CHECK_ERR_MSG(token_scale_from_mask(flags, std::nanf("")), Errc::InvalidArgument, "above zero");
+  const std::vector<float> not_a_number = {0.0F, std::nanf("")};
+  ZT_CHECK_ERR_MSG(token_scale_from_mask(not_a_number, 1.0F), Errc::InvalidArgument, "token 1");
 }
 
 ZT_TEST(ltx25_sampler, the_ancestral_step_carries_the_flows_marginal_to_the_next_noise_level) {

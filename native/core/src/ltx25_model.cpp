@@ -64,7 +64,55 @@ void silu(std::vector<float>& values) {
   for (float& x : values) x = x / (1.0F + std::exp(-x));
 }
 
+// The runs a caller of the output head gives: tokens of each, in order, none empty, adding up to `tokens`, not more than the model takes.
+Status check_run_rows(std::span<const std::uint32_t> run_rows, std::uint64_t tokens) {
+  if (run_rows.size() > kMaxModulationRuns) {
+    return make_error(Errc::Unsupported, strf("LTX 2.5 model: %zu runs of tokens with their own timestep, the model takes at most %u",
+                                              run_rows.size(), kMaxModulationRuns));
+  }
+  std::uint64_t sum = 0;
+  for (std::size_t r = 0; r < run_rows.size(); ++r) {
+    if (run_rows[r] == 0) return make_error(Errc::InvalidArgument, strf("LTX 2.5 model: run %zu has no tokens", r));
+    sum += run_rows[r];
+  }
+  if (sum != tokens) {
+    return make_error(Errc::InvalidArgument, strf("LTX 2.5 model: the runs add up to %llu tokens, the sequence has %llu",
+                                                  static_cast<unsigned long long>(sum), static_cast<unsigned long long>(tokens)));
+  }
+  return {};
+}
+
 }  // namespace
+
+Result<std::vector<TokenRun>> partition_token_scale(std::span<const float> token_scale, std::uint32_t tokens) {
+  if (tokens == 0) return make_error(Errc::InvalidArgument, "LTX 2.5 model: a sequence needs at least one token");
+  std::vector<TokenRun> runs;
+  if (token_scale.empty()) {
+    runs.push_back({0, tokens, 1.0F});
+    return runs;
+  }
+  if (token_scale.size() != tokens) {
+    return make_error(Errc::InvalidArgument, strf("LTX 2.5 model: the timestep scales hold %zu values for %u tokens", token_scale.size(), tokens));
+  }
+  for (std::uint32_t t = 0; t < tokens; ++t) {
+    const float value = token_scale[t];
+    if (!std::isfinite(value)) {
+      return make_error(Errc::InvalidArgument, strf("LTX 2.5 model: the timestep scale of token %u is not finite", t));
+    }
+    if (!runs.empty() && value == runs.back().scale) {
+      ++runs.back().tokens;
+      continue;
+    }
+    if (runs.size() >= kMaxModulationRuns) {
+      return make_error(Errc::Unsupported,
+                        strf("LTX 2.5 model: the tokens' timestep scales form more than %u runs of consecutive equal values (run %zu would "
+                             "start at token %u); the model takes at most %u runs and does not approximate a pass with more",
+                             kMaxModulationRuns, runs.size() + 1, t, kMaxModulationRuns));
+    }
+    runs.push_back({t, 1, value});
+  }
+  return runs;
+}
 
 const char* head_linear_name(HeadLinear slot) noexcept {
   const std::size_t index = index_of(slot);
@@ -145,46 +193,66 @@ struct Ltx25Model::Impl {
   }
 
   Result<ModelResult> run(const ModelInputs& in, bool capture);
-  Result<HeadResult> output_head(std::span<const float> stream, std::span<const float> embedded_timestep, std::uint64_t T);
+  Result<HeadResult> output_head(std::span<const float> stream, std::span<const float> embedded_timestep, std::uint64_t T,
+                                 std::span<const std::uint32_t> run_rows);
 };
 
-// shift and scale from the table and the embedded timestep, a mean-centred norm without a learned affine, the modulation,
-// the output projection. The norm runs on the host in float32 (the plugin ABI's row norm is RMS or none), with float64
-// sums for the mean and the variance; the products and the projection go through the plugin like every other layer.
-Result<HeadResult> Ltx25Model::Impl::output_head(std::span<const float> stream, std::span<const float> embedded_timestep, std::uint64_t T) {
+// shift and scale from the table and the embedded timestep (of each run of tokens), a mean-centred norm without a learned affine,
+// the modulation by the token's run, the output projection. The norm runs on the host in float32 (the plugin ABI's row norm is
+// RMS or none), with float64 sums for the mean and the variance; the products and the projection go through the plugin like
+// every other layer.
+Result<HeadResult> Ltx25Model::Impl::output_head(std::span<const float> stream, std::span<const float> embedded_timestep, std::uint64_t T,
+                                                 std::span<const std::uint32_t> run_rows) {
   const std::uint64_t D = dims.block.dim;
   if (T == 0 || stream.size() != T * D) {
     return make_error(Errc::InvalidArgument, strf("LTX 2.5 model, output head: a stream of %zu values is not %llu tokens of %llu",
                                                   stream.size(), static_cast<unsigned long long>(T), static_cast<unsigned long long>(D)));
   }
-  if (embedded_timestep.size() != D) {
-    return make_error(Errc::InvalidArgument, strf("LTX 2.5 model, output head: the embedded timestep has %zu values, expected %llu",
-                                                  embedded_timestep.size(), static_cast<unsigned long long>(D)));
+  // the tokens of each run: one run of all of them unless the caller cuts the sequence
+  std::vector<std::uint64_t> rows;
+  if (run_rows.empty()) {
+    rows.push_back(T);
+  } else {
+    if (Status s = check_run_rows(run_rows, T); !s.ok()) return std::move(s).take_error();
+    rows.assign(run_rows.begin(), run_rows.end());
+  }
+  const std::uint64_t runs = rows.size();
+  if (embedded_timestep.size() != runs * D) {
+    return make_error(Errc::InvalidArgument, strf("LTX 2.5 model, output head: the embedded timestep has %zu values, expected %llu (%llu run(s) of %llu)",
+                                                  embedded_timestep.size(), static_cast<unsigned long long>(runs * D),
+                                                  static_cast<unsigned long long>(runs), static_cast<unsigned long long>(D)));
   }
   HeadResult out;
-  out.shift.resize(D);
-  out.scale.resize(D);
-  for (std::uint64_t i = 0; i < D; ++i) {
-    out.shift[i] = output_table[i] + embedded_timestep[i];
-    out.scale[i] = output_table[D + i] + embedded_timestep[i];
+  out.shift.resize(runs * D);
+  out.scale.resize(runs * D);
+  for (std::uint64_t r = 0; r < runs; ++r) {
+    for (std::uint64_t i = 0; i < D; ++i) {
+      out.shift[r * D + i] = output_table[i] + embedded_timestep[r * D + i];
+      out.scale[r * D + i] = output_table[D + i] + embedded_timestep[r * D + i];
+    }
   }
   out.normed.resize(T * D);
   const double eps = static_cast<double>(dims.block.norm_eps);
-  for (std::uint64_t t = 0; t < T; ++t) {
-    const float* row = stream.data() + t * D;
-    double sum = 0.0;
-    for (std::uint64_t i = 0; i < D; ++i) sum += static_cast<double>(row[i]);
-    const double mean = sum / static_cast<double>(D);
-    double squares = 0.0;
-    for (std::uint64_t i = 0; i < D; ++i) {
-      const double centred = static_cast<double>(row[i]) - mean;
-      squares += centred * centred;
-    }
-    const float inverse = static_cast<float>(1.0 / std::sqrt(squares / static_cast<double>(D) + eps));
-    float* out_row = out.normed.data() + t * D;
-    for (std::uint64_t i = 0; i < D; ++i) {
-      const float unit = (row[i] - static_cast<float>(mean)) * inverse;
-      out_row[i] = unit * (1.0F + out.scale[i]) + out.shift[i];
+  std::uint64_t t = 0;
+  for (std::uint64_t r = 0; r < runs; ++r) {
+    const float* shift = out.shift.data() + r * D;
+    const float* scale = out.scale.data() + r * D;
+    for (std::uint64_t k = 0; k < rows[r]; ++k, ++t) {
+      const float* row = stream.data() + t * D;
+      double sum = 0.0;
+      for (std::uint64_t i = 0; i < D; ++i) sum += static_cast<double>(row[i]);
+      const double mean = sum / static_cast<double>(D);
+      double squares = 0.0;
+      for (std::uint64_t i = 0; i < D; ++i) {
+        const double centred = static_cast<double>(row[i]) - mean;
+        squares += centred * centred;
+      }
+      const float inverse = static_cast<float>(1.0 / std::sqrt(squares / static_cast<double>(D) + eps));
+      float* out_row = out.normed.data() + t * D;
+      for (std::uint64_t i = 0; i < D; ++i) {
+        const float unit = (row[i] - static_cast<float>(mean)) * inverse;
+        out_row[i] = unit * (1.0F + scale[i]) + shift[i];
+      }
     }
   }
   Result<std::vector<float>> velocity = run_dense(head[index_of(HeadLinear::ProjOut)], out.normed, T);
@@ -223,36 +291,53 @@ Result<ModelResult> Ltx25Model::Impl::run(const ModelInputs& in, bool capture) {
   if (!x0) return stage_error("input projection", std::move(x0).take_error());
   keep("x0", x0.value());
 
-  // ---- the timestep conditioning: one sinusoid, two AdaLN heads with their own weights
-  Result<std::vector<float>> projection = timestep_sinusoid(in.sigma * dims.timestep_scale, dims.timestep_channels);
-  if (!projection) return stage_error("timestep sinusoid", std::move(projection).take_error());
-  keep("t_proj", projection.value());
+  // ---- the runs of tokens that share a timestep (one run unless token_scale cuts the sequence)
+  Result<std::vector<TokenRun>> token_runs = partition_token_scale(in.token_scale, in.tokens);
+  if (!token_runs) return std::move(token_runs).take_error();
+  std::vector<std::uint32_t> run_rows;
+  run_rows.reserve(token_runs.value().size());
+  for (const TokenRun& run : token_runs.value()) run_rows.push_back(run.tokens);
+  const std::uint64_t run_count = run_rows.size();
+
+  // ---- the timestep conditioning: the main AdaLN follows each run's timestep, (scale * sigma) * timestep_scale in float32 as the
+  // engine forms it (a scale of 1 is the pass's sigma); the prompt AdaLN follows the pass's sigma alone. Two AdaLN heads with their
+  // own weights, each a sinusoid, two layers with a SiLU between, and a modulation layer after another SiLU.
+  std::vector<float> projection;
+  projection.reserve(run_count * dims.timestep_channels);
+  for (const TokenRun& run : token_runs.value()) {
+    Result<std::vector<float>> row = timestep_sinusoid((run.scale * in.sigma) * dims.timestep_scale, dims.timestep_channels);
+    if (!row) return stage_error("timestep sinusoid", std::move(row).take_error());
+    projection.insert(projection.end(), row.value().begin(), row.value().end());
+  }
+  keep("t_proj", projection);
+  Result<std::vector<float>> prompt_projection = timestep_sinusoid(in.sigma * dims.timestep_scale, dims.timestep_channels);
+  if (!prompt_projection) return stage_error("prompt timestep sinusoid", std::move(prompt_projection).take_error());
 
   struct Conditioning {
     std::vector<float> emb;
     std::vector<float> modulation;
   };
-  const auto condition = [&](HeadLinear first, HeadLinear second, HeadLinear third, const char* h1_name, const char* emb_name,
-                             const char* mod_name, const char* what) -> Result<Conditioning> {
-    Result<std::vector<float>> h1 = run_dense(head[index_of(first)], projection.value(), 1);
+  const auto condition = [&](const std::vector<float>& sinusoid, std::uint64_t rows, HeadLinear first, HeadLinear second, HeadLinear third,
+                             const char* h1_name, const char* emb_name, const char* mod_name, const char* what) -> Result<Conditioning> {
+    Result<std::vector<float>> h1 = run_dense(head[index_of(first)], sinusoid, rows);
     if (!h1) return stage_error(what, std::move(h1).take_error());
     keep(h1_name, h1.value());
     silu(h1.value());
-    Result<std::vector<float>> emb = run_dense(head[index_of(second)], h1.value(), 1);
+    Result<std::vector<float>> emb = run_dense(head[index_of(second)], h1.value(), rows);
     if (!emb) return stage_error(what, std::move(emb).take_error());
     keep(emb_name, emb.value());
     std::vector<float> activated = emb.value();
     silu(activated);
-    Result<std::vector<float>> modulation = run_dense(head[index_of(third)], activated, 1);
+    Result<std::vector<float>> modulation = run_dense(head[index_of(third)], activated, rows);
     if (!modulation) return stage_error(what, std::move(modulation).take_error());
     keep(mod_name, modulation.value());
     return Conditioning{std::move(emb).value(), std::move(modulation).value()};
   };
-  Result<Conditioning> main_cond = condition(HeadLinear::TimeEmbed1, HeadLinear::TimeEmbed2, HeadLinear::TimeModulation, "t_h1", "t_emb", "mod",
-                                             "timestep conditioning");
+  Result<Conditioning> main_cond = condition(projection, run_count, HeadLinear::TimeEmbed1, HeadLinear::TimeEmbed2, HeadLinear::TimeModulation,
+                                             "t_h1", "t_emb", "mod", "timestep conditioning");
   if (!main_cond) return std::move(main_cond).take_error();
-  Result<Conditioning> prompt_cond = condition(HeadLinear::PromptEmbed1, HeadLinear::PromptEmbed2, HeadLinear::PromptModulation, "p_h1", "p_emb",
-                                               "prompt_mod", "prompt conditioning");
+  Result<Conditioning> prompt_cond = condition(prompt_projection.value(), 1, HeadLinear::PromptEmbed1, HeadLinear::PromptEmbed2,
+                                               HeadLinear::PromptModulation, "p_h1", "p_emb", "prompt_mod", "prompt conditioning");
   if (!prompt_cond) return std::move(prompt_cond).take_error();
 
   // ---- the position tables
@@ -288,6 +373,7 @@ Result<ModelResult> Ltx25Model::Impl::run(const ModelInputs& in, bool capture) {
     inputs.prompt_mod = prompt_cond.value().modulation;
     inputs.cos = tables.value().cos;
     inputs.sin = tables.value().sin;
+    inputs.run_rows = run_rows;
     Result<BlockResult> ran = block.value().run(inputs, false);
     if (!ran) return stage_error(what.c_str(), std::move(ran).take_error());
     x = std::move(ran.value().x);
@@ -296,7 +382,7 @@ Result<ModelResult> Ltx25Model::Impl::run(const ModelInputs& in, bool capture) {
   }
 
   // ---- the output head
-  Result<HeadResult> finished = output_head(x, main_cond.value().emb, T);
+  Result<HeadResult> finished = output_head(x, main_cond.value().emb, T, run_rows);
   if (!finished) return std::move(finished).take_error();
   keep("out_shift", finished.value().shift);
   keep("out_scale", finished.value().scale);
@@ -319,8 +405,9 @@ DType Ltx25Model::activation() const noexcept { return impl_->act; }
 
 Result<ModelResult> Ltx25Model::run(const ModelInputs& inputs, bool capture_stages) { return impl_->run(inputs, capture_stages); }
 
-Result<HeadResult> Ltx25Model::output_head(std::span<const float> stream, std::span<const float> embedded_timestep, std::uint32_t tokens) {
-  return impl_->output_head(stream, embedded_timestep, tokens);
+Result<HeadResult> Ltx25Model::output_head(std::span<const float> stream, std::span<const float> embedded_timestep, std::uint32_t tokens,
+                                           std::span<const std::uint32_t> run_rows) {
+  return impl_->output_head(stream, embedded_timestep, tokens, run_rows);
 }
 
 Result<Ltx25Model> Ltx25Model::create(host::Context& context, const ModelDims& dims, DType activation, ModelWeightSource& weights,
