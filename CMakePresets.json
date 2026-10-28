@@ -121,6 +121,13 @@
       "execution": { "noTestsAction": "error", "stopOnFailure": false }
     },
     {
+      "name": "windows-msvc-cuda-syntax",
+      "configurePreset": "windows-msvc-cuda-syntax",
+      "output": { "outputOnFailure": true },
+      "filter": { "exclude": { "label": "gpu" } },
+      "execution": { "noTestsAction": "error", "stopOnFailure": false }
+    },
+    {
       "name": "linux-gcc-release",
       "configurePreset": "linux-gcc-release",
       "output": { "outputOnFailure": true },

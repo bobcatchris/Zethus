@@ -56,6 +56,29 @@ if(ZETHUS_ENABLE_HIP)
       TIMEOUT 900)
 endif()
 
+if(ZETHUS_ENABLE_CUDA)
+  # The NVIDIA plugin's static surface. With NVIDIA's headers it also checks the clean NOT_FOUND for a machine
+  # without a runtime; against the in-tree stub headers (no toolkit) it checks that the plugin refuses to
+  # create a context and says why. Either way the vendor search path is pinned at an empty directory.
+  zethus_add_test(cuda_static_test
+      SOURCES backends/cuda_static_test.cpp
+      LIBS zethus_backend_host zethus_formats
+      DEPENDS zethus_backend_cuda)
+  if(ZETHUS_CUDA_USE_STUB_HEADERS)
+    target_compile_definitions(cuda_static_test PRIVATE ZETHUS_CUDA_STUB_HEADERS=1)
+  endif()
+
+  # The device half needs a real toolkit and an NVIDIA GPU; skipped (exit 77) without the lease. It is built
+  # in the stub configuration too so its source is compiled on every build, but it can only pass against a
+  # plugin that was built with NVIDIA's headers (the stub plugin refuses to create a context).
+  zethus_add_test(cuda_gpu_test
+      SOURCES backends/cuda_gpu_test.cpp
+      LIBS zethus_backend_host zethus_formats
+      DEPENDS zethus_backend_cuda
+      GPU
+      TIMEOUT 900)
+endif()
+
 # Needs the real checkpoints under ckpts/ (or ZETHUS_CKPTS_DIR); reported as skipped without them.
 zethus_add_test(models_real_test
     SOURCES models/models_real_test.cpp

@@ -1,0 +1,81 @@
+// The NVIDIA vendor stack as the CUDA plugin sees it: the CUDA runtime and cuBLAS.
+//
+// Built the way the HIP plugin is (native/backends/hip/include/zethus/hip/vendor.hpp): the vendor headers
+// supply types and constants only, the plugin links no vendor import library, and each library is opened by
+// absolute path the first time a context needs it. Loading the plugin, describing it and listing its GEMM
+// implementations never touches a vendor DLL, and the process PATH is never searched.
+//
+// Two details that are particular to CUDA:
+//
+//   - cudaDeviceProp changes size between toolkits, so the plugin never declares one. The device name is the
+//     first field of the structure in every toolkit; cudaGetDeviceProperties_v2 is handed a buffer far larger
+//     than any known layout and only the name is read from it. The compute capability comes from
+//     cudaDeviceGetAttribute, which has a stable signature.
+//   - cuBLAS reports its version through cublasGetProperty, which needs no handle.
+//
+// Entry points are named after the vendor's own without the library prefix (cuda.malloc is cudaMalloc).
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include <cublas_v2.h>
+#include <cuda_runtime_api.h>
+
+#include "zethus/runtime/dynlib.hpp"
+#include "zethus/runtime/result.hpp"
+
+namespace zethus::cuda {
+
+struct CudaRuntime {
+  DynLib library;
+  cudaError_t (*get_device_count)(int*) = nullptr;
+  cudaError_t (*set_device)(int) = nullptr;
+  cudaError_t (*device_get_attribute)(int*, cudaDeviceAttr, int) = nullptr;
+  cudaError_t (*get_device_properties)(void*, int) = nullptr;  // an opaque cudaDeviceProp, see above
+  cudaError_t (*stream_create_with_flags)(cudaStream_t*, unsigned int) = nullptr;
+  cudaError_t (*stream_destroy)(cudaStream_t) = nullptr;
+  cudaError_t (*stream_synchronize)(cudaStream_t) = nullptr;
+  cudaError_t (*malloc)(void**, std::size_t) = nullptr;
+  cudaError_t (*free)(void*) = nullptr;
+  cudaError_t (*memcpy_async)(void*, const void*, std::size_t, cudaMemcpyKind, cudaStream_t) = nullptr;
+  cudaError_t (*mem_get_info)(std::size_t*, std::size_t*) = nullptr;
+  cudaError_t (*runtime_get_version)(int*) = nullptr;
+  cudaError_t (*driver_get_version)(int*) = nullptr;
+  const char* (*get_error_name)(cudaError_t) = nullptr;
+  const char* (*get_error_string)(cudaError_t) = nullptr;
+};
+
+struct CublasApi {
+  DynLib library;
+  decltype(&cublasCreate_v2) create = nullptr;
+  decltype(&cublasDestroy_v2) destroy = nullptr;
+  decltype(&cublasSetStream_v2) set_stream = nullptr;
+  decltype(&cublasGetProperty) get_property = nullptr;
+  decltype(&cublasGetStatusName) status_name = nullptr;
+  decltype(&cublasGetStatusString) status_string = nullptr;
+  decltype(&cublasGemmEx) gemm_ex = nullptr;
+  decltype(&cublasGemmStridedBatchedEx) gemm_strided_batched_ex = nullptr;
+};
+
+// Each loads its library on first use and returns the process-wide table afterwards. A failure is not
+// cached: the next call tries again. The libraries are never unloaded.
+Result<const CudaRuntime*> load_cuda_runtime();
+Result<const CublasApi*> load_cublas();
+
+// Where vendor libraries are looked for, in order: ZETHUS_BACKEND_DLL_DIRS (path-list separated), then the
+// toolkit's own directories from CUDA_PATH / CUDA_HOME (bin and bin/x64 on Windows, lib64 on Linux) and on
+// Linux the conventional /usr/local/cuda/lib64. Nothing else: the process PATH is never consulted.
+std::vector<std::filesystem::path> vendor_search_directories();
+
+// Vendor failures as Errors: the vendor entry point and the vendor's own code are carried along.
+Error cuda_failure(const CudaRuntime& api, cudaError_t code, const char* entry_point);
+Error cublas_failure(const CublasApi& api, cublasStatus_t code, const char* entry_point);
+
+// "12.4" from the integer cudaRuntimeGetVersion() returns (12040).
+std::string format_cuda_version(int version);
+
+}  // namespace zethus::cuda
