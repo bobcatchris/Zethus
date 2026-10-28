@@ -1,15 +1,28 @@
-# Zethus Core Engine dependencies.
+# Zethus engine dependencies.
 #
-# The RX 7900 XTX host runs a ROCm torch build (torch 2.12 / HIP 7.2.0) that is
-# NOT pip-installable from PyPI on Windows: run-backend.bat points PYTHONPATH at
-# the existing G:\1ai\Wan2GP\wan2gp-env interpreter, where all of the pins below
-# are already satisfied. This file documents the API surface and drives fresh
-# installs on machines with a stock torch.
+# The worker subprocess needs a ROCm/HIP build of torch (this host runs torch 2.12 / HIP 7.2.0). PyPI's
+# Windows wheels are CPU-only, so the interpreter is provisioned deliberately rather than installed by
+# this file, and tools/ops/start_backend.ps1 resolves it in this documented order:
+#
+#   1. ZETHUS_PYTHON                       an interpreter you name (point it at your ROCm build)
+#   2. backend\.venv\Scripts\python.exe    the repo-local venv (the fresh-clone default)
+#   3. backend\.venv\bin\python            the same venv on POSIX
+#   4. python on PATH                      the system interpreter; accepted with a warning because it
+#                                          must carry a ROCm build to render
+#
+# The repository ships no interpreter and no machine path: a clean clone creates its own venv.
+#
+#   python -m venv backend\.venv
+#   backend\.venv\Scripts\python -m pip install -r backend\requirements.txt
+#
+# Then put a ROCm torch build into that venv (not pip-installable from PyPI on Windows), or set
+# ZETHUS_PYTHON to a ROCm environment you already have. The gateway stays torch-free (AGENTS.md rule 3);
+# torch is used by the worker subprocess only.
 fastapi>=0.115
 uvicorn[standard]>=0.30
 websockets>=12.0
 pydantic>=2.7
-# silicon stack (must be a ROCm/HIP build: torch.version.hip == 7.2.0)
+# silicon stack (must be a ROCm/HIP build: torch.version.hip must be set)
 torch>=2.4
 safetensors>=0.4
 triton>=3.0

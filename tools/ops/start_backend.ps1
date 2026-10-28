@@ -10,33 +10,38 @@
   the gateway reports a running job -Restart refuses; -Force restarts anyway (and cancels that job).
 
     powershell -File tools\ops\start_backend.ps1 -Restart
+    powershell -File tools\ops\start_backend.ps1 -ResolveOnly   # print the interpreter chain's pick
+
+  Interpreter chain (documented in backend\requirements.txt). The gateway is torch-free, but the worker
+  subprocess needs a ROCm build of torch, so the script resolves the interpreter in this order:
+    1. ZETHUS_PYTHON                     an interpreter you name (your ROCm build)
+    2. backend\.venv\Scripts\python.exe  the repo-local venv, the fresh-clone default
+    3. backend\.venv\bin\python          the same venv on POSIX
+    4. python on PATH                    the system interpreter, accepted with a warning
+  The repository ships no interpreter and no machine path. -ResolveOnly prints the chain's pick and exits
+  without starting or stopping anything, which is how the chain is checked without touching the GPU.
 #>
 param(
     [switch]$Restart,
     [switch]$Force,
+    [switch]$ResolveOnly,
     [int]$Port = 31100,
     [int]$WaitSeconds = 120
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)          # S:\Zethus
-# Interpreter: an explicit ZETHUS_PYTHON wins, then the repo's own venv (backend\.venv, the layout
-# docs/AGENT_REBUILD_BRIEF.md tells a fresh clone to create), then a python on PATH. A workstation that
-# already has a ROCm build of torch may keep pointing ZETHUS_PYTHON at it; the repo itself ships no
-# interpreter, and a stock python is CPU-only torch, which cannot run a generation.
+# Interpreter chain, exactly as documented in backend\requirements.txt and the header above:
+#   1. ZETHUS_PYTHON                     an interpreter you name (your ROCm build)
+#   2. backend\.venv\Scripts\python.exe  the repo-local venv, the fresh-clone default
+#   3. backend\.venv\bin\python          the same venv on POSIX
+#   4. python on PATH                    the system interpreter, accepted with a warning
+# No interpreter path from this machine is baked in: a stock Windows python carries CPU-only torch, which
+# starts the gateway but cannot render, so the fallback warns instead of pretending it is ready.
 $pyCandidates = @()
 if ($env:ZETHUS_PYTHON) { $pyCandidates += $env:ZETHUS_PYTHON }
 $pyCandidates += (Join-Path $root "backend\.venv\Scripts\python.exe")
-$pyCandidates += (Join-Path $root "Temp\venv\Scripts\python.exe")
 $pyCandidates += (Join-Path $root "backend\.venv\bin\python")
 $py = $pyCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-# Last resort on a workstation that already has a ROCm Python: an explicitly named interpreter
-# (ZETHUS_LEGACY_PYTHON) or the path this machine has used. It is not part of the repository; a fresh
-# clone follows docs/AGENT_REBUILD_BRIEF.md instead (backend\.venv), which wins over this fallback.
-$legacyPy = if ($env:ZETHUS_LEGACY_PYTHON) { $env:ZETHUS_LEGACY_PYTHON } else { "G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe" }
-if (-not $py -and (Test-Path $legacyPy)) {
-    Write-Warning "No backend\.venv found; using this machine's existing ROCm interpreter ($legacyPy). Create backend\.venv to run self-contained."
-    $py = $legacyPy
-}
 if (-not $py) {
     $onPath = (Get-Command python -ErrorAction SilentlyContinue).Source
     if (-not $onPath) { throw "No Python found: create backend\.venv (docs/AGENT_REBUILD_BRIEF.md) or set ZETHUS_PYTHON" }
@@ -44,6 +49,7 @@ if (-not $py) {
     $py = $onPath
 }
 if (-not (Test-Path $py)) { throw "python not found at $py (set ZETHUS_PYTHON)" }
+if ($ResolveOnly) { Write-Host "[resolve] $py"; exit 0 }
 
 function Get-ZethusPython {
     Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
