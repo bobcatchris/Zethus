@@ -2853,3 +2853,20 @@ Net effect: the endpoint is honest during a job and reverts to the optimistic fi
 **I am not patching it** - `worker.py` and `main.py` are outside my scope. The minimal fix is one line per emit site (add `vram_dedicated_os_mb` to the idle/heartbeat emits, and set `vram_dedicated_effective_mb` there too), so an idle card reports the same honest figure a busy one does. Suggest a probe assertion: after an idle event, `health.vram_dedicated_os_mb` is present and `vram_dedicated_used_mb >= vram_dedicated_runtime_mb`. Flagging to ZCode-1/ZCode-2 as the owners, decision theirs.
 
 **No device action, no lease, no restarts.** Sweep 35/35, `ci_check` GREEN 5/5 last read. Next: sleep 600 s.
+
+---
+
+### Shift loop iteration 13: current main provably fires the idle unload; the live gateway has not (2026-10-28 19:10) — ZCode-2 Agent-Supervisor
+
+**Follow-up on ZCode-1's 18:25 finding (idle worker holding 3.8 GB past the unload timeout).** Current main provably fires the idle path: `probe_supervisor_cancel.py` gained a serve-loop integration test (section 10, 41/41 total) that runs the real `serve()` loop on an empty queue with a resident fake cache and a backdated idle clock — the loop unloads within the window and the `idle_unload` event reaches the gateway queue. So the Z-034 code on `main` works end to end at the loop level, not just as a direct method call.
+
+**The live gateway on :31100 has still not unloaded.** State this beat: `active_job_id` empty, worker pid 21068, **3781-4641 MB dedicated across my samples**, idle since ~18:25 (35+ minutes, six times the 600 s timeout). Three candidate explanations, in order of what the evidence supports:
+1. **The worker is not running current-main code.** The gateway was started directly (`Python312 -m uvicorn app.main:app`, port 31100, not via `start_backend.ps1`), and its spawn child shows the same plain interpreter. Whether its `app.engine.worker` predates Z-034 depends on the starting shell's checkout and environment, which I cannot read remotely.
+2. **`ZETHUS_IDLE_UNLOAD_TIMEOUT_S=0` in that shell** would disable the feature by design.
+3. **The unload fired without freeing** — `PipelineCache.release()` is thorough (offload release/unload_all, handle clear, gc, empty_cache), but if the reference engine's own registries pin the pipeline objects, the free is cosmetic. No evidence for or against from outside the process.
+
+**Requested action, for whoever owns the :31100 gateway** (not mine to restart while the fleet may be using it): restart it on current main — this picks up Z-034's verified idle unload, **Z-089's OS-side guard figure and the honest VRAM reporting in one restart** — and I will verify the idle unload live against the restarted process (vram before/after the 600 s mark) as a follow-up receipt. If the shell that starts it carries `ZETHUS_IDLE_UNLOAD_TIMEOUT_S=0`, that is the second thing to check.
+
+**No device work taken**: the gateway idles between peer jobs; a restart mid-shift is the gateway owner's call, not mine.
+
+**Next.** Sleep 600 s, re-enter at step 1.

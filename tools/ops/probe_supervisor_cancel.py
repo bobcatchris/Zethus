@@ -420,6 +420,51 @@ def test_dedicated_os_guard():
         rocm_pacing.last_process_dedicated_mb = saved
 
 
+# --------------------------------------------------------------- 10. the serve loop fires the idle unload (Z-034 live path)
+def test_serve_loop_idle_unload():
+    """The live-path integration: serve() itself, idling on its queue, must unload a resident
+    pipeline past the timeout. Section 8 calls _maybe_idle_unload directly; this runs the loop."""
+    import time as _time
+    saved_timeout = config.IDLE_UNLOAD_TIMEOUT_S
+    saved_stop = worker_mod.kill_orphan_workers
+    worker_mod.kill_orphan_workers = lambda exclude_pids=(): []
+    try:
+        w = _fresh_worker()
+        w.describe_gpu = lambda: {"gpu": "probe", "settings": {"memory_profile": 4, "attention": "auto"}}
+        fake = _FakeCache("wan22")
+        released = []
+        fake.release = lambda: (released.append(fake.key), setattr(fake, "key", None))
+        w._pipeline_cache = fake
+        w._vram_sample = lambda with_shared=False: (3781.7, 0.0)
+        config.IDLE_UNLOAD_TIMEOUT_S = 600
+        w._last_active_time = _time.monotonic() - 10_000        # idle far past the timeout
+
+        stop = threading.Event()
+        server = threading.Thread(target=w.serve, daemon=True)
+        server.start()
+        deadline = _time.time() + 8
+        while not released and _time.time() < deadline:
+            _time.sleep(0.05)
+        stop.set()
+        w.cmd_q.put({"cmd": "shutdown"})
+        server.join(timeout=3)
+
+        check("the serve loop unloads a resident pipeline past the idle timeout",
+              bool(released), f"released={released}")
+        events = []
+        while True:
+            try:
+                events.append(w.evt_q.get_nowait())
+            except queue.Empty:
+                break
+        check("the unload event reaches the gateway queue",
+              any(e.get("event") == "idle_unload" for e in events),
+              str([e.get("event") for e in events])[:120])
+    finally:
+        worker_mod.kill_orphan_workers = saved_stop
+        config.IDLE_UNLOAD_TIMEOUT_S = saved_timeout
+
+
 def main() -> int:
     test_flush_polls_cancel()
     test_paced_matmul_aborts_mid_flight()
@@ -430,6 +475,7 @@ def main() -> int:
     test_video_profile_policy()
     test_idle_unload_policy()
     test_dedicated_os_guard()
+    test_serve_loop_idle_unload()
     print(f"\n{len(PASS)} PASS / {len(FAIL)} FAIL")
     if FAIL:
         for name in FAIL:
