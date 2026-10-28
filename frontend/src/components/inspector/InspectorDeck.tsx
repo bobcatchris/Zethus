@@ -443,6 +443,7 @@ export function InspectorDeck({
       addItem(item);
       dispatchItem(item.id, {
         prompt: text,
+        negativePrompt: styledNegative,
         resolution: `${resolved.width}x${resolved.height}`,
         seed: item.seed,
         cfg: cfgScale,
@@ -466,6 +467,7 @@ export function InspectorDeck({
     addItem(item);
     dispatchItem(item.id, {
       prompt: text,
+      negativePrompt: styledNegative,
       aspectRatio: videoAspect,
       seed: item.seed,
       cfg: cfgScale,
@@ -518,6 +520,7 @@ export function InspectorDeck({
     setConditioning(null);
     dispatchItem(item.id, {
       prompt: text,
+      negativePrompt: styledNegative,
       aspectRatio: item.aspectRatio,
       seed: item.seed,
       cfg: cfgScale,

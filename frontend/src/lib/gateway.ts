@@ -67,6 +67,11 @@ async function toSendableImage(url: string): Promise<string | null> {
 
 export interface GenerateCall {
   prompt: string;
+  /**
+   * The negative prompt for this run, when it is not the studio settings' own: the style chips' avoidance
+   * clauses are appended here (Z-032). Omitted = the negative prompt from settings, as before.
+   */
+  negativePrompt?: string;
   /** Aspect label; ignored when `resolution` is given explicitly. */
   aspectRatio?: string;
   /** Explicit "WxH" override (upscale derives shapes the presets do not hold). */
@@ -175,7 +180,7 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
   const body: Record<string, unknown> = {
     model_id: call.modelId ?? modelId ?? "auto",
     prompt: call.prompt,
-    negative_prompt: settings.negativePrompt,
+    negative_prompt: call.negativePrompt ?? settings.negativePrompt,
     steps: settings.steps,
     resolution:
       call.resolution ??

@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
 import { DEFAULT_CLIP_SECONDS, nearestPresetSeconds } from "@/lib/clipLength";
 import type { ResolutionTier } from "@/lib/imageShape";
 import { normalizeStyleIds, toggleStyleId } from "@/lib/stylePresets";
@@ -75,6 +75,17 @@ interface ComposerStoreState {
   clearStyles: () => void;
 }
 
+/**
+ * Storage for a context that has none: this module is also loaded in Node by the probes, where `localStorage`
+ * does not exist. Without a stand-in the persist middleware warns on every write and the probe output reads
+ * like a failure (Z-032, `tools/ops/probe_style_matrix.mjs`).
+ */
+const noStorage: StateStorage = {
+  getItem: () => null,
+  setItem: () => undefined,
+  removeItem: () => undefined,
+};
+
 export const useComposerStore = create<ComposerStoreState>()(
   persist(
     (set) => ({
@@ -104,6 +115,9 @@ export const useComposerStore = create<ComposerStoreState>()(
       // v2: the length became seconds (`clipSeconds`); a v1 copy's `clipFrames` is dropped, and the
       // merge below puts the default duration back when the stored one is not a preset.
       version: 2,
+      storage: createJSONStorage(() =>
+        typeof window === "undefined" ? noStorage : window.localStorage
+      ),
       partialize: (state) => ({
         aspect: state.aspect,
         tier: state.tier,
