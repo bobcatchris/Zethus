@@ -58,6 +58,9 @@ class _StubCuda:
     def is_available(self):
         return False
 
+    def is_initialized(self):
+        return False
+
     class memory:  # noqa: N801 - mirrors the torch layout the telemetry reads
         @staticmethod
         def host_memory_stats_as_nested_dict():
@@ -292,6 +295,83 @@ def test_video_profile_policy():
         config.set_memory_profile(saved)
 
 
+# --------------------------------------------------------------- 8. the idle-unload policy (Z-034)
+class _FakeCache:
+    """PipelineCache stand-in: one resident family, release() recorded."""
+
+    def __init__(self, key=None):
+        self.key = key
+        self.handle = object() if key else None
+        self.released = []
+
+    def release(self):
+        if self.key is not None:
+            self.released.append(self.key)
+        self.key = None
+        self.handle = None
+
+
+def _drain(w):
+    events = []
+    while True:
+        try:
+            events.append(w.evt_q.get_nowait())
+        except queue.Empty:
+            return events
+
+
+def test_idle_unload_policy():
+    saved = config.IDLE_UNLOAD_TIMEOUT_S
+    try:
+        w = _fresh_worker()
+        w._pipeline_cache = _FakeCache("wan22")
+        w._vram_sample = lambda with_shared=False: (5120.0, 0.0)
+        config.IDLE_UNLOAD_TIMEOUT_S = 600
+
+        w._maybe_idle_unload()
+        check("a fresh idle period with a resident pipeline does not unload",
+              w._pipeline_cache.key == "wan22" and not _drain(w))
+
+        w._last_active_time = time.monotonic() - 10_000      # idle for ~2h 46m
+        w._maybe_idle_unload()
+        events = _drain(w)
+        unload = next((e for e in events if e.get("event") == "idle_unload"), None)
+        check("an expired idle period unloads the resident pipeline",
+              w._pipeline_cache.key is None and unload is not None, str(unload)[:120])
+        check("the idle_unload event names the family, the idle time and the VRAM around the unload",
+              bool(unload) and unload.get("family") == "wan22" and (unload.get("idle_s") or 0) > 599
+              and unload.get("vram_before_mb") == 5120.0 and unload.get("vram_after_mb") == 5120.0)
+
+        w._maybe_idle_unload()
+        check("the unload is once per idle period, not once per serve-loop tick",
+              w._pipeline_cache.key is None and not _drain(w))
+
+        w = _fresh_worker()
+        w._pipeline_cache = _FakeCache("wan22")
+        w._vram_sample = lambda with_shared=False: (5120.0, 0.0)
+        w._last_active_time = time.monotonic() - 10_000
+        w.active_job = "zethus_job_running"
+        w._maybe_idle_unload()
+        check("a running job is never unloaded, however long the idle clock reads",
+              w._pipeline_cache.key == "wan22" and not _drain(w))
+        w.active_job = None
+
+        config.IDLE_UNLOAD_TIMEOUT_S = 0                     # the owner's off switch
+        w._maybe_idle_unload()
+        check("timeout 0 disables the idle unload",
+              w._pipeline_cache.key == "wan22" and not _drain(w))
+
+        config.IDLE_UNLOAD_TIMEOUT_S = 600
+        w2 = _fresh_worker()
+        w2._pipeline_cache = _FakeCache(None)                # nothing resident
+        w2._vram_sample = lambda with_shared=False: (0.0, 0.0)
+        w2._last_active_time = time.monotonic() - 10_000
+        w2._maybe_idle_unload()
+        check("an expired idle period with nothing resident is a no-op", not _drain(w2))
+    finally:
+        config.IDLE_UNLOAD_TIMEOUT_S = saved
+
+
 def main() -> int:
     test_flush_polls_cancel()
     test_paced_matmul_aborts_mid_flight()
@@ -300,6 +380,7 @@ def main() -> int:
     test_vram_guard_auto_cancel()
     test_spill_arithmetic()
     test_video_profile_policy()
+    test_idle_unload_policy()
     print(f"\n{len(PASS)} PASS / {len(FAIL)} FAIL")
     if FAIL:
         for name in FAIL:

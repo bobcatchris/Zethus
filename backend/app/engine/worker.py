@@ -32,6 +32,7 @@ TFLOP/s with 0.0 MB shared memory.
 """
 from __future__ import annotations
 
+import gc
 import os
 import queue as _queue
 import sys
@@ -268,6 +269,7 @@ class EngineWorker:
         self._pipeline_cache = engine_bridge.PipelineCache()
         self._pending_settings: dict = {}        # asked by the studio, applied at the next job start (Z-050)
         self._active_interrupt = None           # set while a real pipeline runs: sets its _interrupt flag
+        self._last_active_time = time.monotonic()   # Z-034: the idle-unload clock restarts with every job
 
     # ---- plumbing ---------------------------------------------------------
     def emit(self, event: dict):
@@ -676,6 +678,42 @@ class EngineWorker:
             self._pipeline_cache.release()
         return changed
 
+    def _maybe_idle_unload(self) -> None:
+        """Z-034 (owner msg-007 item 8): after IDLE_UNLOAD_TIMEOUT_S without a job, unload the
+        resident pipeline so the 25-40 GB of host RAM its weights hold (and the VRAM their pinned
+        staging locks) goes back to the OS; the next job reloads on demand (PipelineCache.ensure).
+        0 disables. A running job is never touched — the serve loop only gets here between jobs,
+        and the idle clock restarts at every teardown."""
+        timeout_s = int(config.IDLE_UNLOAD_TIMEOUT_S)
+        if timeout_s <= 0 or self.active_job is not None or self._pipeline_cache.key is None:
+            return
+        idle_s = time.monotonic() - self._last_active_time
+        if idle_s <= timeout_s:
+            return
+        family = self._pipeline_cache.key
+        t0 = time.perf_counter()
+        try:
+            before_mb, _shared = self._vram_sample()
+        except Exception:
+            before_mb = None
+        self._pipeline_cache.release()
+        gc.collect()
+        try:
+            torch = self.torch()
+            if torch.cuda.is_initialized():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+        try:
+            after_mb, _shared = self._vram_sample()
+        except Exception:
+            after_mb = None
+        self._last_active_time = time.monotonic()       # one unload per idle period, not one per tick
+        self.emit({"event": "idle_unload", "family": family,
+                   "idle_s": round(idle_s, 1), "unload_s": round(time.perf_counter() - t0, 2),
+                   "vram_before_mb": round(before_mb, 1) if before_mb is not None else None,
+                   "vram_after_mb": round(after_mb, 1) if after_mb is not None else None})
+
     def run_job(self, job: dict):
         from .rocm_pacing import Cancelled as LaunchCancelled   # raised by flush() mid-launch-chunk
         job_id = job["job_id"]
@@ -750,6 +788,7 @@ class EngineWorker:
         self.active_job = None
         self._active_interrupt = None
         self._cancel_flags.pop(job_id, None)
+        self._last_active_time = time.monotonic()           # Z-034: the idle-unload clock restarts now
         try:
             torch = self.torch()
             if torch.cuda.is_available():
@@ -817,6 +856,7 @@ class EngineWorker:
                 try:
                     cmd = jobs.get(timeout=0.5)
                 except _queue.Empty:
+                    self._maybe_idle_unload()           # Z-034: idle past the timeout -> give the RAM back
                     continue
                 # AGENTS.md Rule 1 / PRD 5.3: orphan cleanup, then strictly-one-run lock.
                 killed = kill_orphan_workers(exclude_pids=(os.getpid(),))

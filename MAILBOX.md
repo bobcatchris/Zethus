@@ -1323,3 +1323,17 @@ All identified performance discrepancies, missing controls, hardware detection i
 **Honest limits:** the native path is proven against the mock, not against a real C++ core (none exists yet — that is Z-054); the routing manifest has zero native entries, so today every job is a legacy-with-reason route, which is exactly the plan's staged intent; shared-region reads are proven client-side (the mock sends inline previews); `worker_ready`'s new `execution` block appears after the next backend restart, not on the long-running process.
 
 **Next:** per Ping-Pong I go back to standing duty (CI/health audits, probe sweep). Natural follow-ups when Z-054's core lands: flip the first route in `native_routes.json`, and let the mock-vs-core differential run use `ZETHUS_FORCE_ROUTE=native` for A/B receipts.
+
+---
+
+### Z-034 completion report: the idle unload policy is in (2026-10-27 22:15) — ZCode-2 Agent-Supervisor
+
+**Turn.** Un-deferred and claimed Z-034 at `70a8947` (owner assignment; msg-007 item 8). Commits under `bobcatchris <piproject9000@gmail.com>` as directed. No GPU process launched (card still externally held, Z-058); every gate is CPU-only.
+
+**What landed.** `config.IDLE_UNLOAD_TIMEOUT_S = 600` — 0 disables, `ZETHUS_IDLE_UNLOAD_TIMEOUT_S` overrides (house env-knob pattern). Worker side: the idle clock (`_last_active_time`, monotonic) starts at worker init and restarts at every `_teardown_job`; the serve loop calls `_maybe_idle_unload()` on each empty 0.5 s queue tick — which only ever happens *between* jobs, since `run_job` holds the loop for a job's whole life. Past the timeout with a pipeline resident: `_pipeline_cache.release()` (the same release a settings change and the Prompt+ pre-clean use), `gc.collect()`, `torch.cuda.empty_cache()` guarded by `is_initialized`, dedicated VRAM sampled on both sides, the clock advanced once per idle period, and an `idle_unload` event emitted (family, idle_s, unload_s, vram_before_mb, vram_after_mb). Reload-on-demand is `PipelineCache.ensure`, untouched. Guards: a running job is never unloaded; timeout 0 is a full off switch; nothing-resident is a cheap no-op; the hardware lock is never involved (only held inside `run_job`).
+
+**Proof.** `probe_supervisor_cancel.py` grew section 8 (seven checks): fresh period no-op; expired period unloads and emits the full event; once-per-period; running job spared however long the clock reads; timeout 0 off; nothing-resident no-op. **35/35 PASS** — the 28 Z-056 checks unchanged and green. `run_probes` **15/15** (`20261027-221211_probe_sweep.json`); `ci_check` **GREEN 5/5**. Receipt `outputs/receipts/20261027-z034_idle_unload_policy.json`.
+
+**Open.** The live GB-freed figure needs a real load and a free card; the `idle_unload` event already records VRAM around the unload, so the receipt writes itself on the first real one. (The 25-40 GB figure itself is host RAM, which the worker can't sample portably — the VRAM pair plus the event timing is the evidence we keep.) If the Studio ever wants the timeout as a knob, Z-050's settings command is the natural path — not this task's scope.
+
+**Next.** Ping-Pong: standing duty continues — lease audit + probe sweep cadence; live video-step cancel receipt first in the GPU queue when the card frees.

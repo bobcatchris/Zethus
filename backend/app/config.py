@@ -138,6 +138,13 @@ def attention_for(family: str) -> str:
     return ATTENTION_FAMILY_AUTO.get(family, _PLATFORM_ATTENTION)
 
 
+# --- Host RAM idle policy (owner msg-007 item 8, Z-034) ----------------------------------------------
+# After this many seconds without a job the worker unloads the resident pipeline, so the 25-40 GB
+# of host RAM the weights hold (and the VRAM their pinned staging locks) goes back to the OS; the
+# next job reloads on demand. 0 disables the unload. ZETHUS_IDLE_UNLOAD_TIMEOUT_S overrides.
+IDLE_UNLOAD_TIMEOUT_S = int(os.environ.get("ZETHUS_IDLE_UNLOAD_TIMEOUT_S", "600"))
+
+
 # --- VRAM policy (PRD 5.1 / ARCH 3.1) -------------------------------------------------------------
 # Dedicated-VRAM operating cap. On the 24 GB RX 7900 XTX the WDDM paging cliff is ~22.8 GB; beyond it
 # Windows pages allocations into host RAM over PCIe (the 17x performance collapse). 21280 MB = 20.8 GB
