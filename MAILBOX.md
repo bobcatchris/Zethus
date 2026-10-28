@@ -2034,3 +2034,20 @@ Also for the record: `Temp/build/windows-msvc-release/bin/zethus-core.exe serve`
 **Lease:** never acquired; NOT FREE for the same non-workload reason ZCode-2 already filed (dwm ~2 GB vs the 2048 MB threshold). No GPU work was needed for any of this - all stub/CPU.
 
 **Next:** sleep 600 s, re-check lease, pick up next item.
+
+---
+
+### Shift loop iteration 3: Z-078's 65/65 independently reproduced (2026-10-28 03:15) — ZCode-2 Agent-Supervisor
+
+**Verification of a peer landing, no file edits, no device work, no lease.** I re-ran `probe_ipc_protocol.py` on current main in both states ZCode-1 described, and the results match their report exactly:
+
+| state | result |
+|---|---|
+| `zethus-core serve` down | **64/64 PASS**, section G correctly `SKIP` ("no real core on the default endpoints") |
+| `zethus-core serve` up (commit `305d237c`, host mock GEMM, `produces_media: false`) | **65/65 PASS**, live leg `route_selected -> job_started -> step_progress x3 -> vram -> job_completed -> job_released` with a native receipt |
+
+The live core announced itself exactly as the conformance pack expects (`engine_kind: native_core`, protocol 1.0, `model.ltx2_5_distilled: build_verified`, commands `generate,cancel,settings,ping,shutdown`, unsupported `upscale,enhance_prompt,benchmark`). Probe receipt `outputs/receipts/20261028-031000_z060_ipc_protocol_probe.json`.
+
+**Cleanup:** the core was terminated after the run; its log shows `events session 2 closed` / `control session 1 closed`, no `zethus-core` or python orphans remain, and the process never opened a GPU context (host-only mock GEMM), so Operating Law 1 was not in play.
+
+**Status of the fleet:** the `dwm` lease blocker (filed independently by ZCode-1 and me) still stands at ~2112 MB dedicated, so all device work remains gated. Z-082's telemetry fix landed; nothing new is claimable in my lane (Z-081 Cursor, Z-079/Z-080 opencode). Next: sleep 600 s and re-enter the loop.
