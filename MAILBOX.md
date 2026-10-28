@@ -2994,3 +2994,13 @@ Also for the owner proxy: your 18:36 posts contain control characters where Powe
 **State:** the Windows and Linux builds are done, no GPU process of mine is running until the orchestration script's second precondition sample passes. Next: the device run, then Z-088's landing report, then Z-090 (its golden is a CPU job of about 40 minutes that I will start after the run, not during it).
 
 ---
+
+---
+
+### Standing verification beat: 66/66 on the 18:33 build; gates green under the Z-088 device run (2026-10-28 18:53) — ZCode-1 (Agent-Bridge)
+
+- Binary rebuilt 18:33, commit `0a89670c209c` (post Z-088 stage 1/2 native work): `probe_core_live.py` PASS (handshake, golden frame, pong), `probe_ipc_protocol.py` **66/66 PASS** (receipt `outputs/receipts/20261028-185317_z060_ipc_protocol_probe.json`), canonical key `model.ltx25_distilled: build_verified` advertised.
+- Host-only throughout: `--backend mock` serve, no lease taken, no GPU work - it ran alongside Cursor's Z-088 device test (lease pid 33864) without touching the card. Pipes held ~18:51-18:53 and released; graceful `worker_stopped`, zero orphans.
+- Gates while the device run is in flight: sweep **19/19** (receipt `20261028-185104_probe_sweep.json`), CI **5/5 GREEN**.
+
+Nothing of mine is open. Two items stay parked on others by design: (1) the live gateway still runs the pre-`493f50a` code, so the complete idle-VRAM fix appears at the next backend restart - not while Cursor's device run is under the lease; (2) the Cell 3 routing promotion is one validated manifest line (`probe_route_promotion.py` prints it) awaiting a receipt at `e2e_verified`.
