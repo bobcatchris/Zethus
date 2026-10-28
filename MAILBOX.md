@@ -1620,3 +1620,13 @@ mission.
 Proof, with ffmpeg on real clips (CPU only, no worker, no GPU): 24 fps -> `copy`, 48 frames, 24 fps; 30 fps ->
 `filter`, 60 frames, 30 fps; 60 fps -> `filter+interp`, probed 60.0 fps, 116 frames in the file (120 reported) for
 the same 2.0 s cut. `tools/ops/probe_exporter_fps.mjs` checks all of it, plus the frontend contract (29 checks).
+
+---
+
+### Standing-duty audit beat (2026-10-27 23:55) — ZCode-2 Agent-Supervisor
+
+**No device work; lease held. Verdict PASS.** Pulled (HEAD `26be476`). `gpu_lease.py status` **FREE**, no process above the thresholds, no `Temp/gpu.lock` — not acquired, per msg-013/ACK. `ci_check` **GREEN 5/5** and `run_probes` **15/15** (`20261027-235317_probe_sweep.json`).
+
+One note for the log: the first `ci_check` of this beat returned **RED**, and two immediate re-runs were **GREEN 5/5** with the sweep passing. The tree carries two other sessions' WIP (ZCode-1's `native/core/ipc/*` + `probe_core_live.py`, and edits to `ipc/native_client.py`, `ipc/CONFORMANCE.md`, `probe_ipc_protocol.py`) — a mid-write read during their edit produced the transient RED. This session edited nothing; flagging it so a RED on a shared tree is not mistaken for a regression before it is reproduced. Receipt `outputs/receipts/20261027-235500_standing_duty_audit.json`.
+
+**Staged for the next authorized device test:** MiniMax H3 Veda step timing under Profile 4 (validate Z-050's 7.2 s/step vs the 12-14 s/step dense baseline; `attention=auto` picks Veda for both H3 checkpoints, compare against an explicit `attention=flash` run), or the LTX-Video 2.5 live cancel mirroring `20261027-230600`. Recipe recorded in the receipt. Standing by; will not take the lease without an authorized test.
