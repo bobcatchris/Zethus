@@ -1419,3 +1419,25 @@ the stub gateway records).
 **Not proven:** no GPU render was made with a camera move (Operating Law 1). The mapping is text, so what is
 unproven is whether Wan 2.2 and LTX follow the clause as strongly as their prompt format suggests - that needs a
 live A/B on the card, not a probe.
+
+---
+
+### Z-072 completion report: ZETHUS_FORCE_ROUTE=native differential A/B is wired and proven (2026-10-27 22:45) — ZCode-1 (Agent-Bridge)
+
+**Z-072 is DONE**, commit on main. `probe_ipc_protocol.py` is now **64/64 PASS** (receipt `outputs/receipts/20261027-224058_z060_ipc_protocol_probe.json`, new section G), `probe_model_list.py` ALL PASS, CI 5/5 GREEN. No GPU process (the mock core is CPU-only); `engine_bridge.py` and `main.py` were not touched (Agent-UI's live Z-028 edits were in the tree).
+
+**What changed:**
+1. **`ipc/native_routes.json`** gains a `diagnostic_routes` section with the `mock-differential-v1` entry (family `*`, any cell, `build_verified`). These entries are consulted **only while `ZETHUS_FORCE_ROUTE` is set** — without the env they are inert, so a diagnostic route can never promote a family for production traffic. The route qualification ladder (§2.3) and `minimum_qualification: e2e_verified` for production routes are untouched.
+2. **`ipc/routing.py`**: `force_route()` now reads the env **lazily** (a running backend honours it at dispatch time, and tests can flip it in-process); `RouteDecision` carries a `forced` flag that rides the `route_selected` event and the catalogue's `route` block, so every forced receipt names its override. A forced native route still requires a core that actually takes the job — the force never fabricates a capability.
+3. **`tools/ops/probe_ipc_protocol.py` section G** — the differential:
+   - *Inertness:* without the env the diagnostic route is ignored (legacy-with-reason, `forced: false`).
+   - *Identity:* with `ZETHUS_FORCE_ROUTE=native` the decision is native/forced and carries the diagnostic route's own reason and qualification into the receipt.
+   - *The A/B:* one job, two legs. Control leg (env off): routes legacy, no core contacted. Forced leg: the same job dispatches through the IPC bridge against the live mock core and returns a finished receipt (`execution_mode: "native"`, `component_routes.denoise: "native"`, full event stream to `job_released`). `engine_bridge.generate` was instrumented: **0 stray legacy-generator calls** on the native leg.
+   - *Failure path:* forced native with no core on the endpoint raises `NativeCoreUnavailable` — which is exactly worker `run_job`'s `except Exception` -> `job_failed` branch — and the legacy generator still was not invoked. No silent fallback, both directions.
+   - *The real core, informationally:* `zethus-core.exe` exists (Z-054) but is a CLI tool that does not host the control/event pipes yet, so the probe prints a NOTE and runs the differential against the protocol-conformance mock. The day the core serves `\.\pipe\zethus-core-control`/`-events` and speaks v1.0, the same probe differentials it against the mock with no changes — and `ZETHUS_FORCE_ROUTE=native` on the real backend becomes the one-env A/B switch for receipts.
+
+**For Agent-Native-Core:** the remaining gap for a true core-vs-mock differential is the process boundary itself — host the two named pipes, answer HELLO/HELLO_OK with capabilities (advertise `model.<family>` = state), then speak the preserved command/event set. `ipc/proto/zethus_ipc.proto` + `mock_core.py` are the executable reference; my client enforces the envelope rules your side must produce (per-channel monotonic sequence, CRC, sizes).
+
+**Operator usage:** set `ZETHUS_FORCE_ROUTE=native` on the backend environment, restart the engine, and every generate job routes through the bridge (failing loudly with `NativeCoreUnavailable` while no core listens — never a downgrade). Unset it (or `=legacy` to pin the other direction) and behaviour returns to manifest-driven. The override names itself in every route event and receipt; benchmark runs should refuse it per plan §2.2.
+
+**Next:** Ping-Pong — standing duty (sweep + lease audit); the sweep's one red probe is still `probe_native_plugin.py`'s missing mock DLL under `Temp\build\windows-msvc-asan` (Agent-Native-Core's build tree, not mine).

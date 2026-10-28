@@ -21,6 +21,11 @@ Proof for BOARD row Z-060 (docs/NATIVE_BACKEND_ARCHITECTURE_PLAN.md sections 3 a
                        reason in the model catalogue, dispatch_generate in all three
                        modes (legacy default, native happy path, native-without-core
                        failing explicitly), torch-free import scan
+  G. forced A/B      — ZETHUS_FORCE_ROUTE=native differential (Z-072): the manifest's
+                       diagnostic route is inert without the env; with it the same job
+                       dispatches through the IPC bridge (execution_mode native, the
+                       legacy generator never invoked) and fails explicitly with no
+                       core; the real zethus-core.exe is probed informationally
 
 Run:  python tools/ops/probe_ipc_protocol.py
 Exit 0 with every check PASS; a receipt lands in outputs/receipts/.
@@ -657,6 +662,132 @@ def section_routing() -> None:
     check("torch-free gateway + ipc (AST import scan)", not offenders, "; ".join(offenders))
 
 
+# ---------------------------------------------------------------- G. forced A/B differential
+def section_force_differential() -> None:
+    """Z-072: ZETHUS_FORCE_ROUTE=native dispatches through the IPC bridge.
+
+    The same job is sent down both legs: the legacy control leg (no env) must
+    route legacy-with-reason and never reach a core, and the forced leg must
+    return a finished native receipt from the mock core without invoking the
+    legacy generator. With the env set and no core on the endpoint the job
+    fails explicitly (NativeCoreUnavailable) — the worker's run_job maps that
+    to job_failed, never a downgrade.
+    """
+    from app.engine.ipc import mock_core, routing
+    from app.engine.ipc.protocol import NativeCoreUnavailable
+    from app.engine import engine_bridge
+
+    gfx = {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX"}
+    job = {"job_id": "ab_differential", "model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
+           "prompt": "a lighthouse in fog", "negative_prompt": "blurry",
+           "resolution": "640x384", "steps": 3, "seed": -1, "frames": 17}
+
+    env_key = "ZETHUS_FORCE_ROUTE"
+    saved = os.environ.get(env_key)
+    legacy_calls: list = []
+    original_generate = engine_bridge.generate
+
+    def _legacy_must_not_run(*_args, **_kwargs):
+        legacy_calls.append(1)
+        raise AssertionError("the legacy generator ran during a forced native job")
+
+    try:
+        # 1. inert without the env: the diagnostic route must not promote anything
+        os.environ.pop(env_key, None)
+        d = routing.route_for(job["model_id"], "ltx25_distilled", hardware=gfx,
+                              core_capabilities={"model.ltx25_distilled": "production_enabled"})
+        check("force: diagnostic route is inert without the env",
+              d.mode == "legacy" and d.forced is False
+              and "diagnostic" not in d.reason.lower(), d.reason)
+
+        # 2. the env alone decides: native, forced, carrying the diagnostic route's
+        #    own reason and qualification in the receipt
+        os.environ[env_key] = "native"
+        d = routing.route_for(job["model_id"], "ltx25_distilled", hardware=gfx,
+                              core_capabilities=None)
+        check("force: env routes native with the diagnostic route's identity",
+              d.mode == "native" and d.forced is True
+              and d.qualification == "build_verified" and "mock-core differential" in d.reason,
+              d.reason)
+
+        # 3. the A/B: same job, both legs. The control leg runs with the env OFF
+        #    (the override decides per dispatch, so sequencing is part of the proof)
+        events: list[dict] = []
+        engine_bridge.generate = _legacy_must_not_run
+        os.environ.pop(env_key, None)
+        control = engine_bridge.dispatch_generate(job, emit=events.append, hardware=gfx)
+        control_route = events[-1]["route"]
+        os.environ[env_key] = "native"
+        check("force A/B legacy leg: control routes legacy, core untouched",
+              control is None and control_route["mode"] == "legacy"
+              and control_route["forced"] is False,
+              control_route["reason"][:110])
+
+        from app.engine.ipc import protocol as P
+        ctl, evt = P.control_endpoint(), P.event_endpoint()
+        mock = mock_core.MockZethusCore(ctl, evt,
+                                        capabilities={"model.ltx25_distilled": "build_verified"},
+                                        steps=3, step_seconds=0.03)
+        mock.start()
+        time.sleep(0.2)
+        events.clear()
+        try:
+            native = engine_bridge.dispatch_generate(job, emit=events.append, hardware=gfx)
+            names = [e.get("event") for e in events]
+            route_evt = next((e for e in events if e.get("event") == "route_selected"), {})
+            check("force A/B native leg: dispatched through the bridge with a finished receipt",
+                  native is not None and native.get("execution_mode") == "native"
+                  and native.get("component_routes", {}).get("denoise") == "native"
+                  and "job_completed" in names and "job_released" in names,
+                  str(names))
+            check("force A/B native leg: route event names the forced diagnostic route",
+                  route_evt.get("route", {}).get("mode") == "native"
+                  and route_evt.get("route", {}).get("forced") is True
+                  and "mock-core differential" in route_evt.get("route", {}).get("reason", ""),
+                  json.dumps(route_evt.get("route", {}))[:140])
+            check("force A/B: the legacy generator was never invoked on the native leg",
+                  not legacy_calls, f"{len(legacy_calls)} stray legacy calls")
+            # the A/B pairing on the shared fields the two decisions agree on
+            check("force A/B: both legs decided for the same job identity",
+                  control_route.get("family") == route_evt.get("route", {}).get("family")
+                  == "ltx25_distilled",
+                  f"control {control_route.get('family')} vs native {route_evt.get('route', {}).get('family')}")
+        finally:
+            engine_bridge.generate = original_generate
+            mock.stop()
+
+        # 4. forced native with no core on the endpoint: the job fails explicitly.
+        #    worker.run_job wraps every dispatch in except Exception -> job_failed,
+        #    so this exception IS the job_failed path (never a legacy downgrade).
+        events.clear()
+        try:
+            engine_bridge.dispatch_generate(job, emit=events.append, hardware=gfx)
+            check("force with no core fails explicitly", False, "dispatch returned")
+        except NativeCoreUnavailable as exc:
+            check("force with no core fails explicitly", True, str(exc)[:120])
+        check("force no-core leg also left the legacy generator alone", not legacy_calls)
+    finally:
+        engine_bridge.generate = original_generate
+        if saved is None:
+            os.environ.pop(env_key, None)
+        else:
+            os.environ[env_key] = saved
+
+    # 5. the real zethus-core.exe, informationally: it exists (Z-054) but hosts no
+    #    protocol endpoints yet (CLI tool), so a true core-vs-mock differential
+    #    becomes possible the day it serves the control/event pipes.
+    try:
+        from app.engine.ipc import protocol as P
+        from app.engine.ipc.native_client import ZethusCoreClient
+        ZethusCoreClient.connect(timeout_s=1.5)
+        print("[NOTE] a real core answered the default endpoints: rerun this probe to "
+              "differential it against the mock core", flush=True)
+    except Exception:
+        print("[NOTE] real zethus-core.exe: not hosting the protocol yet (CLI tool, "
+              "Z-054 process boundary pending); the differential runs against the "
+              "conformance mock core", flush=True)
+
+
 def main() -> int:
     started = time.time()
     print(f"== Z-060 IPC protocol probe (pipe base {os.environ['ZETHUS_CORE_PIPE_BASE']}) ==")
@@ -668,6 +799,7 @@ def main() -> int:
     section_guards()
     section_regions()
     section_routing()
+    section_force_differential()
     failed = [r for r in results if not r["pass"]]
     RECEIPTS.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")

@@ -37,9 +37,12 @@ QUALIFICATION_ORDER = (
 DEFAULT_MINIMUM_QUALIFICATION = "e2e_verified"
 
 # ZETHUS_FORCE_ROUTE is a diagnostic override, never a setting: a forced route
-# names its reason in every receipt, and benchmark runs must refuse it.
-_FORCE = os.environ.get("ZETHUS_FORCE_ROUTE", "").strip().lower()
-FORCE_ROUTE = _FORCE if _FORCE in ("native", "legacy") else None
+# names its reason in every receipt, and benchmark runs must refuse it. Read
+# lazily so a running process honours the env at dispatch time and tests can
+# flip it in-process.
+def force_route() -> str | None:
+    value = os.environ.get("ZETHUS_FORCE_ROUTE", "").strip().lower()
+    return value if value in ("native", "legacy") else None
 
 _lock = threading.Lock()
 _cache: dict = {"path": None, "mtime": None, "manifest": None}
@@ -53,9 +56,10 @@ class RouteDecision:
     cell: str | None = None
     qualification: str | None = None
     manifest_path: str = field(default="")
+    forced: bool = False          # ZETHUS_FORCE_ROUTE decided this, not the manifest
 
     def as_dict(self) -> dict:
-        out = {"mode": self.mode, "reason": self.reason}
+        out = {"mode": self.mode, "reason": self.reason, "forced": self.forced}
         for name in ("family", "cell", "qualification"):
             if getattr(self, name):
                 out[name] = getattr(self, name)
@@ -103,6 +107,7 @@ def load_manifest(path: str | None = None, refresh: bool = False) -> dict:
         except (OSError, ValueError):
             manifest = {"version": 0, "routes": [], "minimum_qualification": DEFAULT_MINIMUM_QUALIFICATION}
         manifest.setdefault("routes", [])
+        manifest.setdefault("diagnostic_routes", [])
         manifest.setdefault("minimum_qualification", DEFAULT_MINIMUM_QUALIFICATION)
         _cache["path"] = target
         _cache["mtime"] = mtime
@@ -115,6 +120,21 @@ def _rank(qualification: str | None) -> int:
         return QUALIFICATION_ORDER.index(qualification or "")
     except ValueError:
         return -1
+
+
+def _diagnostic_route(manifest: dict, family: str | None) -> dict | None:
+    """The diagnostic route matching this family, if the manifest carries one.
+
+    ``diagnostic_routes`` entries are consulted ONLY while ZETHUS_FORCE_ROUTE
+    is set — they exist so a forced A/B against the mock core carries its own
+    named route (id, qualification, reason) in every receipt instead of a bare
+    "forced" flag. Without the env they are ignored entirely; a diagnostic
+    entry can never promote a family for production traffic.
+    """
+    for entry in manifest.get("diagnostic_routes", []):
+        if entry.get("family") in (None, "*", family):
+            return entry
+    return None
 
 
 def route_for(model_id: str, family: str | None, hardware: dict | None = None,
@@ -130,8 +150,20 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
     cell = capability_cell(hardware)
     base = RouteDecision(mode="legacy", family=family, cell=cell, manifest_path=manifest_path,
                          reason="")
-    if FORCE_ROUTE:
-        base.mode = FORCE_ROUTE
+    forced = force_route()
+    if forced == "native":
+        # diagnostic override: route through the IPC bridge even though no
+        # production qualification exists. A connected core still has to take
+        # the job (the dispatch raises NativeCoreUnavailable otherwise) — the
+        # force never fabricates a capability the core did not advertise.
+        diag = _diagnostic_route(manifest, family)
+        return RouteDecision(mode="native", family=family, cell=cell,
+                             qualification=(diag or {}).get("qualification"),
+                             manifest_path=manifest_path, forced=True,
+                             reason=(diag or {}).get("reason")
+                             or "forced by ZETHUS_FORCE_ROUTE (diagnostic override, not a setting)")
+    if forced == "legacy":
+        base.forced = True
         base.reason = "forced by ZETHUS_FORCE_ROUTE (diagnostic override, not a setting)"
         return base
     if family is None:

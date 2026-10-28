@@ -7,6 +7,8 @@
     "connected core advertises model.<family> at the same or better state during handshake.",
     "Everything else routes to the supervised Python worker with an explicit reason.",
     "Promotion = add an entry here. Rollback = remove it. No code change, no restart.",
+    "diagnostic_routes are consulted ONLY while ZETHUS_FORCE_ROUTE is set (mock-core A/B); they",
+    "can never promote a family for production traffic.",
     "",
     "qualification states (in order): build_verified, operator_verified, graph_verified,",
     "e2e_verified, memory_verified, performance_qualified, production_enabled",
@@ -14,5 +16,14 @@
     "windows+sm120+single, linux+sm120+single, linux+sm120+tp2"
   ],
   "minimum_qualification": "e2e_verified",
-  "routes": []
+  "routes": [],
+  "diagnostic_routes": [
+    {
+      "route_id": "mock-differential-v1",
+      "family": "*",
+      "capability_cell": "*",
+      "qualification": "build_verified",
+      "reason": "mock-core differential A/B (Z-072 diagnostic route; consulted only while ZETHUS_FORCE_ROUTE is set, never a production route)"
+    }
+  ]
 }
