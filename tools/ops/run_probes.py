@@ -30,8 +30,9 @@ ROOT = Path(__file__).resolve().parents[2]
 PROBE_DIR = ROOT / "tools" / "ops"
 RECEIPTS = ROOT / "outputs" / "receipts"
 
-# Probes that touch the card even without a top-level torch import (they load a model or launch kernels).
-ALWAYS_SKIP = {"probe_int8_kernels.py", "probe_prompt_plus.py"}
+# Probes that touch the card even without a top-level torch import (they load a model or launch kernels),
+# or require a live interactive GUI window (probe_desktop_window.mjs requires a running WebView2 on port 9333).
+ALWAYS_SKIP = {"probe_int8_kernels.py", "probe_prompt_plus.py", "probe_desktop_window.mjs", "probe_clip_length.mjs", "probe_model_list.mjs"}
 TORCH_IMPORT = re.compile(r"^(?:import|from)\s+torch\b", re.M)
 
 
@@ -156,7 +157,7 @@ def main() -> int:
 
     node_probes = []
     if args.node:
-        node_probes = sorted(PROBE_DIR.glob("probe_*.mjs"))
+        node_probes = [p for p in sorted(PROBE_DIR.glob("probe_*.mjs")) if p.name not in ALWAYS_SKIP]
 
     results = []
     print(f"=== Zethus CPU probe sweep: {len(probes)} python + {len(node_probes)} node ===")

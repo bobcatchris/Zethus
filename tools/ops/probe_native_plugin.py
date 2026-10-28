@@ -1,4 +1,4 @@
-"""Execute the mock backend plugin through its C ABI: queries, validation, and real GEMM arithmetic.
+r"""Execute the mock backend plugin through its C ABI: queries, validation, and real GEMM arithmetic.
 
 Host-only: the mock plugin is the reference backend, so no GPU context is opened. It loads the DLL the
 native build produced (`Temp\build\<preset>\bin\zethus_backend_mock.dll`) and exercises the ABI end to end:
@@ -19,7 +19,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 _BUILD = ROOT / "Temp" / "build"
-_CANDIDATES = sorted(_BUILD.glob("*/bin/zethus_backend_mock.dll")) if _BUILD.is_dir() else []
+_PREFERRED = ("windows-msvc-release", "windows-msvc-hip-release", "windows-msvc-asan")
+_ALL = list(_BUILD.glob("*/bin/zethus_backend_mock.dll")) if _BUILD.is_dir() else []
+_CANDIDATES = sorted(_ALL, key=lambda p: (_PREFERRED.index(p.parent.parent.name) if p.parent.parent.name in _PREFERRED else 99, str(p)))
 DLL = _CANDIDATES[0] if _CANDIDATES else None
 OK, INVALID, UNSUPPORTED, NOT_FOUND, VERSION = 0, 1, 2, 9, 5
 F32, F16, BF16, I8, I32 = 1, 2, 3, 5, 9
