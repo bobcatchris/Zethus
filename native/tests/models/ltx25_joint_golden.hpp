@@ -261,9 +261,12 @@ struct Report {
 // itself. The 48 joint blocks are run from the golden streams and conditioning once as given and `kNoiseSeeds` times with noise
 // injected into BOTH streams after every block, each element multiplied by (1 + e) with e uniform in +/- kNoiseAmplitude; the
 // drift at a stage is the largest relative L2 distance, over the seeds, between a noisy chain's tensor and the clean one's. The
-// amplitude is a property of the blocks, not a tuning knob: it must not be smaller than the largest local error of a joint block
-// below block 46, which verify_blocks_given_the_engines_inputs prints for every block (the single-stream tests' value, a relative
-// RMS of 2.5e-7, was taken the same way).
+// amplitude is the single-stream tests' value (a relative RMS of 2.5e-7 per element), which those tests took from the largest local
+// error of their blocks; it is not a tuning knob. The joint blocks' own largest local error, which
+// verify_blocks_given_the_engines_inputs prints for every block, is larger (1.692e-6 at stage v2a_out10 on the host reference,
+// 4.175e-6 on the device), so the drift measured here is smaller than the drift of a chain whose blocks each erred by that much.
+// What stands between that and a defect is the factor kDriftMultiple and the strict local rule that every block must still meet;
+// the host and the device runs met the bounds this gives (the closest stage at 0.54 and at 0.81 of its bound).
 //
 // A free-running float32 stage then passes when its distance from the engine's golden is at most max(2e-5, kDriftMultiple * the
 // drift at that stage), and its absolute limit scales by the same factor. The conditioning, the tables, the shift and the scale

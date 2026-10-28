@@ -182,6 +182,18 @@ if(ZETHUS_ENABLE_HIP)
       LABELS real-files
       SKIPPABLE
       TIMEOUT 3600)
+
+  # The JOINT sampler chain on the GPU: all eight steps of stage one with both streams denoised together around the joint forward,
+  # every step against the engine's own states of both streams (float32 teacher-forced and free-running, bfloat16). Skipped
+  # without the lease, and without the checkpoint or the golden file.
+  zethus_add_test(ltx25_joint_chain_hip_test
+      SOURCES models/ltx25_joint_chain_hip_test.cpp
+      LIBS zethus_ltx25 zethus_models
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 7200)
 endif()
 
 if(ZETHUS_ENABLE_CUDA)
@@ -234,6 +246,14 @@ zethus_add_test(ltx25_joint_test
 # committed golden of seeded tensors, bit-identical expected) and against float64 definitions. See the file's header.
 zethus_add_test(ltx25_sampler_test
     SOURCES models/ltx25_sampler_test.cpp
+    LIBS zethus_ltx25
+    DEPENDS zethus_backend_mock)
+
+# The joint audio/video sampler without a checkpoint: its arithmetic against the engine's own two-state loop (a committed golden of
+# seeded tensors, bit-identical expected), the loop's order of work (both velocities from the states entering a step, the noise of
+# the video stream and then of the audio stream) and its refusals. See the file's header.
+zethus_add_test(ltx25_joint_sampler_test
+    SOURCES models/ltx25_joint_sampler_test.cpp
     LIBS zethus_ltx25
     DEPENDS zethus_backend_mock)
 
@@ -300,6 +320,19 @@ zethus_add_test(ltx25_audio_golden_test
 # golden instead. Skipped without the checkpoint or the golden.
 zethus_add_test(ltx25_joint_golden_test
     SOURCES models/ltx25_joint_golden_test.cpp
+    LIBS zethus_ltx25 zethus_models
+    DEPENDS zethus_backend_mock
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 7200)
+
+# The JOINT sampler chain on the host reference: stage one's eight steps with both streams denoised together around the joint
+# forward, judged after every step against the engine's own states of both streams (native/tools/ltx_joint_chain_golden.py
+# writes the golden under Temp/golden/): the sampler's arithmetic given the engine's velocities and noise, and the chain in float32
+# (teacher-forced and free-running) and in bfloat16 (ZETHUS_SAMPLER_STEPS=<n> runs only the first n steps of each chain).
+# Skipped without the checkpoint or the golden.
+zethus_add_test(ltx25_joint_chain_golden_test
+    SOURCES models/ltx25_joint_chain_golden_test.cpp
     LIBS zethus_ltx25 zethus_models
     DEPENDS zethus_backend_mock
     LABELS real-files
