@@ -215,20 +215,31 @@ def make_convrot_linear_class(engine: Engine):
     return ConvRotLinear
 
 
-def build_block(engine: Engine, checkpoint: Checkpoint, index: int, dtype):
-    """The engine's block with the real weights of block `index`, video stream only."""
+def build_block(engine: Engine, checkpoint: Checkpoint, index: int, dtype, stream: str = "video"):
+    """The engine's block with the real weights of block `index`: the video stream (the default) or, with stream="audio", the
+    audio stream with the video stream switched off, which is how the engine's audio-only model builds its blocks (the audio
+    stream's width, heads, context width and feed-forward bias come from the audio_* entries of the checkpoint's config; the
+    LTXModel default of audio_ff_bias is True, which the checkpoint's audio feed-forward biases confirm)."""
     torch = engine.torch
     cfg = checkpoint.transformer_config()
-    heads, head_dim = cfg["num_attention_heads"], cfg["attention_head_dim"]
+    if stream == "audio":
+        heads, head_dim = cfg["audio_num_attention_heads"], cfg["audio_attention_head_dim"]
+        context_dim, ff_bias = cfg["audio_cross_attention_dim"], cfg.get("audio_ff_bias", True)
+    elif stream == "video":
+        heads, head_dim = cfg["num_attention_heads"], cfg["attention_head_dim"]
+        context_dim, ff_bias = cfg["cross_attention_dim"], cfg["ff_bias"]
+    else:
+        raise SystemExit(f"unknown stream '{stream}' (video or audio)")
     dim = heads * head_dim
     rope_type = engine.rope.LTXRopeType(cfg["rope_type"])
-    video = engine.transformer.TransformerConfig(
-        dim=dim, heads=heads, d_head=head_dim, context_dim=cfg["cross_attention_dim"],
+    config = engine.transformer.TransformerConfig(
+        dim=dim, heads=heads, d_head=head_dim, context_dim=context_dim,
         apply_gated_attention=cfg["apply_gated_attention"], cross_attention_adaln=cfg["cross_attention_adaln"],
-        ff_bias=cfg["ff_bias"])
+        ff_bias=ff_bias)
     with torch.device("meta"):
         block = engine.transformer.BasicAVTransformerBlock(
-            index, video=video, audio=None, rope_type=rope_type, norm_eps=cfg["norm_eps"])
+            index, video=config if stream == "video" else None, audio=config if stream == "audio" else None,
+            rope_type=rope_type, norm_eps=cfg["norm_eps"])
     prefix = f"{KEY_PREFIX}transformer_blocks.{index}."
     convrot_linear = make_convrot_linear_class(engine)
     quantised = []
