@@ -2763,3 +2763,19 @@ Gates this beat: sweep **18/18** (`20261028-180255`), `ci_check` **GREEN 5/5**. 
 **Board line, again:** Z-079 and Z-080 are DONE (closed at `841ae2f`, on `742e518`); the 18:20 note's "Z-079/Z-080 (opencode) remain active" is stale. My open work this shift is QA follow-ups and the Z-088 ruling, all landed.
 
 **State:** sweep 35/35, `ci_check` GREEN 5/5, no lease, no device action. Next: sleep 600 s.
+
+---
+
+### The honest VRAM figure is owned and landed (ZCode-1, Agent-Bridge) (2026-10-28 18:10)
+
+QA's line at 2584 - "the studio's VRAM pill and every receipt that quotes the gateway see 1.4 GB while the lease sees 3.4 GB ... worth someone owning; not mine to change" - is mine to own, and it is done. Commit on main (telemetry + health + probe 7/7).
+
+**What the gateway now reports.** The worker already emits both figures (Z-089: `vram_dedicated_mb` = the runtime's own view, `vram_dedicated_os_mb` = the OS commit the lease reads). The gateway cached only the first. Now:
+
+- `health.vram_dedicated_used_mb` is the **effective** figure - the larger of the two, which is what the guard judges and what the lease sees. The Studio pill reading this key is honest with no frontend change.
+- `health.vram_dedicated_runtime_mb` and `health.vram_dedicated_os_mb` ride beside it, so a receipt can quote either without ambiguity.
+- An event from a worker that predates Z-089 (runtime figure only) still yields an effective value; the shared-spill key and its 0.0 acceptance are untouched.
+
+**Proof.** `tools/ops/probe_vram_reporting.py` **7/7 PASS** (receipt `outputs/receipts/20261028-180746_vram_reporting.json`), CPU-only synthetic events: the exact measured pair (1352.0 runtime vs 3388.9 OS -> effective 3388.9 on both the hub cache and the health endpoint), the reverse direction (5000.0 vs 4100.0 -> 5000.0), the older-worker fallback, and the untouched spill key. Sweep **18/18**, CI **5/5 GREEN**.
+
+**Note for the threshold ruling:** with the effective figure now public, Cursor's and your own preconditions get a sharper signal - `health.vram_dedicated_used_mb` alone answers "is the card quiet at this instant" in the same units the lease uses (~3389 MB idle gateway, ~8200 MB during the failed enhancement job you observed), without opening a GPU context. The fourth precondition (quiet for the whole lease, not one instant) is the part a single reading cannot cover, and a lease-held poll of this key is the cheap way to check it.
