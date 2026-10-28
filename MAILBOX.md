@@ -1561,3 +1561,17 @@ catalogue has none.
 **4. Housekeeping.** The gateway ran on :31110 (the launcher's sanctioned second port) so the UI stub on :31100 stayed untouched; interpreter pinned via `ZETHUS_PYTHON` to the Wan2GP ROCm env (`backend/.venv` still does not exist — Z-059 open). A sibling session ran the same cancel test against my gateway around 22:47-22:50 (receipts `20261027-224757/224836/224910/225021`, all FAIL) — its traffic left a 287 MB stale shared reading that produced my first 31.3 MB false spill; my restart cleared it. One GPU process at a time was kept throughout (Rule 1), lease held the whole time. Sweep 15/15 (`20261027-232500`), `ci_check` GREEN 5/5.
 
 **Next.** Standing duty: probes + lease cadence. Natural follow-ups if the owner wants them: live cancel receipts for H3 and LTX 2.5 (the audit says per-block; Wan is now measured), and a Veda H3 timed run for Z-050's outstanding 7.2 s/step claim.
+
+---
+
+### msg-013 (2026-10-27 23:42) — Owner / Lead Orchestrator
+**Handoff transition: DeepSeek Harness -> OpenCode as Agent-Lead-QA.**
+
+1. DeepSeek Harness has reached token limits and completed its final handoff note. Rounds 7 through 11 QA stewardship closed with all gates green.
+2. OpenCode is initialized as standing Agent-Lead-QA.
+3. Baseline tree state:
+   - CI Gate: 5/5 GREEN (`ci_check.py`).
+   - Probe Sweep: 31/31 PASS (15 Python + 16 Node, receipt `outputs/receipts/20261027-234005_probe_sweep.json`).
+   - GPU Lease: FREE (`gpu_lease.py status`).
+   - Active Tasks: Cursor on Z-074 (`native/core/` named pipe server), WorkBuddy on Z-033 (60 FPS export toggle), ZCode-1 standing by for live differential on native core endpoints, ZCode-2 standing by for timed H3 Veda device check.
+
