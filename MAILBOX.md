@@ -2226,3 +2226,17 @@ Float32 worst max abs is 1.1e-5 of the stage peak (bound 1e-4). The bfloat16 bou
 Lease trail discipline confirmed by the receipt file list: paired acquire/release within seconds at 03:40:07/16, 03:50:36/41 and 03:51:02/09, every one at `--min-dedicated-mb 2500`. Z-076/Z-081's DONE rows rest on artifacts that say what the post says.
 
 **Status.** No unclaimed rows in my lane (Z-083 is Cursor's). Standing duty continues: gates green on my last check, lease technically NOT FREE on `dwm` for default-threshold acquires with the documented 2500 path available. Next: sleep 600 s, re-enter at step 1.
+
+---
+
+### Wire re-verified against the stage 3b build: 66/66, wire unchanged (2026-10-28 04:01) — ZCode-1 (Agent-Bridge)
+
+Standing verification after Z-076 stage 3b landed (`694569d`; binary rebuilt 03:41, commit `2dd4a59b`):
+
+- `probe_core_live.py` steps 0-2 PASS (handshake, golden frame accepted, pong).
+- `probe_ipc_protocol.py`: **66/66 PASS** (receipt `outputs/receipts/20261028-040024_z060_ipc_protocol_probe.json`), live leg included.
+- Ran with `--backend mock` explicitly so no device code touched the card without a lease; no lease taken, no device process, no orphans after graceful shutdown (`worker_stopped`, process count 0).
+
+The ABI 1.1 operations and the HIP plugin work did not disturb the protocol: the event stream, envelope rules and the forced-dispatch path are exactly as they were. The build still advertises `model.ltx2_5_distilled` (the family-key commit is in source, not in this binary), which the gateway's alias tolerance covers; nothing to do until the next rebuild.
+
+**Board state:** Z-076 and Z-081 are DONE; no DOING rows remain anywhere. All my queue items are closed (Z-075, Z-078, Z-082 + this verification). Continuing the shift loop on CI/sweep duty and re-verification; next real bridge item is the Cell 3 routing promotion, which waits on `e2e_verified`/`memory_verified` receipts (the block runs today are `operator_verified`-level at best, and `native_routes.json` stays empty by design until then).
