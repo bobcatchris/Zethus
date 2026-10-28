@@ -152,6 +152,11 @@ def _discover_presets() -> list[dict]:
     return presets
 
 
+class LoraRef(BaseModel):
+    id: str = Field(..., description="LoRA checkpoint id from GET /api/v1/models")
+    weight: float = Field(1.0, ge=-1.0, le=2.0, description="adapter weight from -1.0 to 2.0")
+
+
 # -----------------------------------------------------------------------------------------------
 class GenerateRequest(BaseModel):
     model_id: str = Field(..., description="checkpoint id from GET /api/v1/models")
@@ -189,6 +194,11 @@ class GenerateRequest(BaseModel):
         description="the Director's camera move for this run: static, pan_left, pan_right, tilt_up, tilt_down, "
                     "zoom_in, zoom_out, roll_cw, roll_ccw, orbit_left, orbit_right. Video families read it as "
                     "prompt tokens; a still-image family ignores it, and an id the engine does not know is dropped",
+    )
+    # --- multi-lora stacking drawer (studio Z-031) ---
+    loras: list[LoraRef] | None = Field(
+        None,
+        description="optional stacked LoRA adapters, up to 3: [{'id': ..., 'weight': ...}] with weight -1.0 to 2.0",
     )
 
 
@@ -579,7 +589,9 @@ async def generate(req: GenerateRequest):
                      "image_end_b64": req.image_end_b64, "image_end_path": req.image_end_path,
                      "guide_frames": req.guide_frames, "guide_mode": req.guide_mode,
                      # camera director (Z-028)
-                     "camera_motion": req.camera_motion})
+                     "camera_motion": req.camera_motion,
+                     # multi-lora stacking drawer (Z-031)
+                     "loras": [l.model_dump() for l in req.loras] if req.loras else None})
     return {"job_id": job_id, "status": "queued"}
 
 

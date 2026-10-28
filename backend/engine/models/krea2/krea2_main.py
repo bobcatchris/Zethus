@@ -429,8 +429,9 @@ class Krea2Pipeline:
         updated_steps = len(ts) - 1
         if callback is not None:
             callback(-1, None, True, override_num_inference_steps=updated_steps)
-        from shared.utils.loras_mutipliers import update_loras_slists
-        update_loras_slists(self.transformer, loras_slists, steps)
+        if loras_slists is not None:
+            from shared.utils.loras_mutipliers import update_loras_slists
+            update_loras_slists(self.transformer, loras_slists, steps)
         context_static = _lora_schedules_are_static_for_modules(self.transformer, ("txtfusion.", "txtmlp."))
         timestep_static = _lora_schedules_are_static_for_modules(self.transformer, ("tmlp.", "tproj."))
         if context_static:

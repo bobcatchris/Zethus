@@ -32,7 +32,7 @@ RECEIPTS = ROOT / "outputs" / "receipts"
 
 # Probes that touch the card even without a top-level torch import (they load a model or launch kernels),
 # or require a live interactive GUI window (probe_desktop_window.mjs requires a running WebView2 on port 9333).
-ALWAYS_SKIP = {"probe_int8_kernels.py", "probe_prompt_plus.py", "probe_desktop_window.mjs", "probe_clip_length.mjs", "probe_model_list.mjs"}
+ALWAYS_SKIP = {"probe_int8_kernels.py", "probe_prompt_plus.py", "probe_core_live.py", "probe_desktop_window.mjs", "probe_clip_length.mjs", "probe_model_list.mjs"}
 TORCH_IMPORT = re.compile(r"^(?:import|from)\s+torch\b", re.M)
 
 

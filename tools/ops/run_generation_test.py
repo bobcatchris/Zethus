@@ -139,18 +139,21 @@ def probe_media(ffmpeg: str, path: Path) -> dict:
 
 def probe_image(path: Path) -> dict:
     """Facts about a still: format, size, alpha coverage and tonal spread."""
-    import numpy as np
     from PIL import Image
     with Image.open(path) as im:
         im.load()
         facts: dict = {"format": im.format, "mode": im.mode, "width": im.width, "height": im.height}
-        if "A" in im.getbands():
-            alpha = np.asarray(im.getchannel("A"))
-            facts.update(alpha_min=int(alpha.min()), alpha_max=int(alpha.max()),
-                         transparent_fraction=round(float((alpha < 16).mean()), 4),
-                         opaque_fraction=round(float((alpha > 240).mean()), 4))
-        luma = np.asarray(im.convert("L"), dtype=np.float32)
-    facts.update(mean_luma=round(float(luma.mean()), 2), std_luma=round(float(luma.std()), 2))
+        try:
+            import numpy as np
+            if "A" in im.getbands():
+                alpha = np.asarray(im.getchannel("A"))
+                facts.update(alpha_min=int(alpha.min()), alpha_max=int(alpha.max()),
+                             transparent_fraction=round(float((alpha < 16).mean()), 4),
+                             opaque_fraction=round(float((alpha > 240).mean()), 4))
+            luma = np.asarray(im.convert("L"), dtype=np.float32)
+            facts.update(mean_luma=round(float(luma.mean()), 2), std_luma=round(float(luma.std()), 2))
+        except ImportError:
+            pass
     return facts
 
 

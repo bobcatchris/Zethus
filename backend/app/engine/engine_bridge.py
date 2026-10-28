@@ -550,6 +550,7 @@ def family_catalog() -> list[dict]:
 #                 a pair, models that have no pipeline yet. The Composer lists these only on request.
 ROLE_CHECKPOINT = "checkpoint"
 ROLE_RAW = "raw"
+ROLE_LORA = "lora"
 
 
 def _main_checkpoint(key: str) -> str:
@@ -580,6 +581,9 @@ def describe_model(model_id: str, folder: str) -> dict:
                 "role": ROLE_CHECKPOINT if main else ROLE_RAW,
                 "features": family_features(key), "clip": clip_spec(key),
                 "route": _route_summary(key)}
+    if folder in ("loras", "lora"):
+        return {"kind": "lora", "engine_family": None, "runnable": True, "role": ROLE_LORA,
+                "features": dict(_FEATURES_NONE), "clip": None, "route": None}
     hint = FOLDER_HINTS.get(folder)
     if hint is not None:
         return {"kind": hint["kind"], "engine_family": None, "runnable": False, "role": ROLE_RAW,

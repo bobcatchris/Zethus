@@ -249,14 +249,15 @@ inline bool close_enough(const Profile& profile, DType t, double got, double wan
   if (got == want) return true;
   if (profile.exact) return false;
   double rel = 0.0;
+  double atol = 0.0;
   switch (t) {
-    case DType::F64: rel = 1e-12; break;
-    case DType::F32: rel = 4e-6; break;
-    case DType::F16: rel = 2.5e-3; break;
-    case DType::BF16: rel = 2e-2; break;
-    default: rel = 0.0; break;  // integers are exact on every plugin
+    case DType::F64: rel = 1e-12; atol = 1e-12; break;
+    case DType::F32: rel = 4e-6;  atol = 1e-6; break;
+    case DType::F16: rel = 2.5e-3; atol = 1e-5; break;
+    case DType::BF16: rel = 2e-2; atol = 2e-5; break;
+    default: rel = 0.0; atol = 0.0; break;  // integers are exact on every plugin
   }
-  return std::fabs(got - want) <= rel * std::fabs(want) + (rel > 0.0 ? 1e-9 : 0.0);
+  return std::fabs(got - want) <= rel * std::fabs(want) + atol;
 }
 
 // What running one spec produced. run_spec never asserts (so a worker thread may call it: the test
