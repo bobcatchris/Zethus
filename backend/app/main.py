@@ -352,7 +352,14 @@ async def system_health():
         "native_core": execution.get("native_core"),
         "capability_cell": execution.get("capability_cell"),
         "native_qualified_families": execution.get("native_qualified_families") or [],
-        "vram_dedicated_used_mb": vram.get("vram_dedicated_mb"),
+        # Dedicated VRAM, honestly (QA's 17:5x finding): the runtime's own view ignores
+        # other WDDM holds, so the OS commit rides beside it and the effective figure
+        # (the larger, what the guard and the lease judge) is what the studio pill reads.
+        "vram_dedicated_used_mb": (vram.get("vram_dedicated_effective_mb")
+                                   if vram.get("vram_dedicated_effective_mb") is not None
+                                   else vram.get("vram_dedicated_mb")),
+        "vram_dedicated_runtime_mb": vram.get("vram_dedicated_mb"),
+        "vram_dedicated_os_mb": vram.get("vram_dedicated_os_mb"),
         "vram_shared_mb": vram.get("vram_shared_mb"),
         "hardware_lock": state.lock.status(),
         "worker_pid": state.proc.pid if state.proc is not None else None,

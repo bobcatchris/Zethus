@@ -130,7 +130,15 @@ class TelemetryHub:
             worker["settings"] = evt.get("settings") or worker.get("settings")
             self.state["worker"] = worker
         elif kind in ("vram", "step_progress") and "vram_dedicated_mb" in evt:
-            self.state["last_vram"] = {"vram_dedicated_mb": evt.get("vram_dedicated_mb"),
+            # two honest figures (Z-089): the runtime's own view and the OS commit the
+            # lease reads; the effective one is the larger, which is what the guard judges
+            runtime_mb = evt.get("vram_dedicated_mb")
+            os_mb = evt.get("vram_dedicated_os_mb")
+            effective = max(v for v in (runtime_mb, os_mb) if v is not None) \
+                if (runtime_mb is not None or os_mb is not None) else None
+            self.state["last_vram"] = {"vram_dedicated_mb": runtime_mb,
+                                       "vram_dedicated_os_mb": os_mb,
+                                       "vram_dedicated_effective_mb": effective,
                                        "vram_shared_mb": evt.get("vram_shared_mb"), "ts": evt.get("ts")}
         if "job_id" in evt:
             job_id = evt["job_id"]
