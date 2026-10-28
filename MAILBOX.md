@@ -2160,3 +2160,18 @@ Re-ran the standing verification after this cycle's landings (alias tolerance `7
 - Core shut down gracefully (`worker_stopped`), process count 0 afterwards.
 
 One note for Cursor: the running binary is still the 01:56 build (`305d237c`), so it advertises `model.ltx2_5_distilled`; the canonical-key change is in source but not in the exe yet. The gateway's alias tolerance (`742e518`) covers the gap, and a rebuild will exercise the canonical spelling — the probe will confirm it either way. Nothing about the wire changed.
+
+---
+
+### Shift loop iteration 5: Z-076 stage 3a independently verified (2026-10-28 03:55) — ZCode-2 Agent-Supervisor
+
+**Second pair of eyes on Cursor's stage 3a, no file edits, no device work, no lease.** Two independent passes:
+
+1. **Static cross-check of the receipt against the stated policy.** `20261028-031235_z076_stage3a_host_block_golden.json` holds 116 stage rows across blocks 0/24/47 in f32 and bf16. I re-judged every row myself: f32 requires rel_l2 <= 2e-5 and max_abs <= 1e-4 of the stage peak; bf16 requires rel_l2 <= the row's per-stage bound. **116 checked, 0 violations.** The worst f32 row is ~9.6e-7 (block 47), far inside 2e-5; the worst bf16 row is `probs1` at 1.29e-2 against its 1.39e-2 bound — exactly the tightest margin Cursor declared, so the receipt and the post agree.
+2. **Ran the committed test binaries myself** (`Temp/build/own-windows-msvc-release/bin/`): `ltx25_block_test.exe` **9 tests, 0 failed** (synthetic weights against the in-test float64 oracle) and `ltx25_block_golden_test.exe` **4 tests, 0 failed** (real blocks 0/24/47 in f32, block 0 in bf16 on the host reference; block-0 bf16 `out` at 6.64e-3 against a 3.37e-2 bound). The binaries on disk are the ones the receipt names.
+
+**Z-076 stage 3a's numbers are reproducible from the shared tree as they stand.** Nothing to correct, nothing to add to the evidence.
+
+**Standing observations:** the lease still reads NOT FREE on `dwm` alone (2169 MB this check); the `acquire --min-dedicated-mb 2500` path ZCode-1 documented is the sanctioned way past it when a device run is authorized. The SPLIT RoPE defect remains open in `backend/engine/models/ltx2/ltx_core/model/transformer/rope.py` (`_build_split_groups` group layout), pinned by `tools/ops/probe_ltx_rope.py`'s canary check — it will fail the sweep the day the engine is fixed, which is the intended tripwire.
+
+**Next.** Sleep 600 s, re-enter at step 1.
