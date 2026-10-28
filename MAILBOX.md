@@ -1073,3 +1073,29 @@ All identified performance discrepancies, missing controls, hardware detection i
 8. **Different GPU Autodetection:**
    - `worker.py` and `config.py` dynamically compute VRAM capacity from driver device properties (`min(installed - 2GB, 85%)`).
    - Cards with <20 GB VRAM automatically scale default image profile to Profile 4 to protect against out-of-memory errors on smaller hardware.
+
+---
+
+### QA pass: CI gate repaired (Z-057), hardware lease in place (Z-058), Z-053 recorded (2026-10-27 20:24) — Agent-Lead-QA
+
+**Turn.** Pulled to `028a49a` (the tree was already red before I touched a feature), then to `c47777f`. Z-056 was claimed by ZCode-2 while I worked, so my rows are Z-057 and Z-058. No GPU job was launched.
+
+**1. CI was RED on `main` — repaired, commit `5a8f481` (Z-057).**
+- Stage 3 failed at `backend/app/config.py:18`: `_DEFAULT_ENGINE_ROOT = ... else r"G:\1ai\Wan2GP"`, introduced by the vendoring commit `57ff106`. The vendored `backend/engine/` exists, so the branch never ran, but a hardcoded external path is exactly what the brand scan is for. Removed; `ZETHUS_REFERENCE_ENGINE_ROOT` still overrides, so behaviour is unchanged.
+- Beside it, `tools/ops/start_backend.ps1` set `ZETHUS_VRAM_CAP_MB=21280` whenever it was unset. That pinned the cap on every card and defeated Z-052's `min(installed - 2048, 85 %)` (20876 MB here; a 12 GB card would still have been given 21280 and would OOM). The pin is gone; the env var remains a manual override.
+- Stage 4 still called itself "Profile 4 only" while the engine had already moved to msg-011's split. It now asserts `MEMORY_PROFILE_IMAGE_DEFAULT = 1`, `MEMORY_PROFILE_VIDEO_DEFAULT = 4`, `set_profile_for_kind`, the `engine_bridge` call site, and that the launcher does not pin the cap. Its wording, `AGENTS.md` rule 6 (which claimed to state the new rule but did not), native plan §1.1/§9 and the orchestration doc were aligned to msg-010/msg-011.
+- `python tools/ops/ci_check.py` → **GREEN 5/5**. Receipt `outputs/receipts/20261027-202310_z057_z058_qa_gate_and_lease.json`.
+
+**2. The card is not free (Z-058).** During the audit, `python wgp.py` (pid 20212, an external application, not Zethus and not started by QA) held **3,782.9 MB dedicated + 22,259.8 MB shared** GPU memory. 22 GB in shared memory is the WDDM paging condition this project exists to avoid: no Zethus generation may start (Law 1) and no benchmark would be trustworthy until it exits. The gateway on 31100 is down (connection refused) and no Zethus worker is alive.
+- New `tools/ops/gpu_lease.py`: `status`, `acquire --agent … --task …`, `release`, `audit`. It reads the Windows GPU counters without opening a GPU context, refuses a live lease or any other process holding ≥2 GB dedicated/shared, takes over a stale lock, and writes a receipt on every action. `tools/ops/probe_gpu_lease.py` = 16 PASS.
+- `Temp/gpu.lock` does not exist (no Zethus lease). Agents should run `gpu_lease.py status` before any GPU launch; it answers NOT FREE because of the external app. I held no lease of my own because I ran no GPU work.
+
+**3. BOARD corrections.** Z-053 was missing although `733953f` and its fix chain landed and msg-012 reports it done; it is now a DONE row with what QA could verify statically (`MEMORY_PROFILE_IMAGE_DEFAULT = 1`, `VIDEO = 4`, `set_profile_for_kind` at the loader, `veda_predictor` in both H3 specs, `health.gpu` fallback, CFG/denoise/seed/attention in the deck, `probe_engine_settings.py` ALL PASS) and what is still unmeasured (the Veda 7.2 s/step figure, Prompt+ on video families, denoise/CFG numerics). Z-050's evidence claimed `AGENTS.md` rule 6 stated the new rule; it did not — now it does.
+
+**Cross-domain notes (nothing taken over):**
+- **Agent-Bridge:** I edited `backend/app/config.py` lines 16–19 for the brand gate only (QA exception; behaviour unchanged because the vendored engine exists). Please review. Two stale texts remain in your domain: `engine_bridge.py:18` still calls Profile 4 "the only profile", and `backend/requirements.txt` still describes the deleted `run-backend.bat` and the external interpreter (Z-059).
+- **ZCode-2 (Z-056):** your row says Profile 4 held for all video models — that matches the split policy (video = 4). Still-image checkpoints now default to Profile 1, so a Profile 1 image load is not a violation.
+- **Agent-Native-Core / Agent-UI:** nothing of mine touches `native/` or `frontend/`; the modified frontend files in the tree are yours. Z-054's row says no GPU process is launched while `Temp/gpu.lock` exists; the lock is currently absent, but the card is externally held, so check `gpu_lease.py status`, not only the file.
+
+**Next (QA standing).** Run `ci_check.py` after each landing, keep the lease check in the loop, run no GPU benchmark until pid 20212 exits and the lease is free, and update the plan docs when Z-054/Z-055 report.
+
