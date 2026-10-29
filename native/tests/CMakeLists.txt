@@ -230,6 +230,17 @@ if(ZETHUS_ENABLE_HIP)
       LABELS real-files
       SKIPPABLE
       TIMEOUT 7200)
+
+  # The audio decoder (Z-092) with the real checkpoint on the HIP plugin, every one of its 16 steps against the engine's own golden:
+  # float32 teacher-forced and free-running, and the bfloat16 production path. Skipped without the lease, the file or the golden.
+  zethus_add_test(ltx25_audio_vae_hip_test
+      SOURCES models/ltx25_audio_vae_hip_test.cpp
+      LIBS zethus_ltx25 zethus_models
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
 endif()
 
 if(ZETHUS_ENABLE_CUDA)
@@ -278,6 +289,16 @@ zethus_add_test(ltx25_text_test
 # over extents, and every refusal. No checkpoint.
 zethus_add_test(ltx25_video_vae_test
     SOURCES models/ltx25_video_vae_test.cpp
+    LIBS zethus_ltx25
+    DEPENDS zethus_backend_mock)
+
+# The audio decoder (Z-092) on the mock plugin with synthetic weights: the plan of the 22B model, the checkpoint reader for 2D weights,
+# a small decoder stage by stage in float32 and bfloat16 against a float64 reference written in the test (the causal convolution,
+# PixelNorm + SiLU, the residual block with and without its 1x1 shortcut, the nearest-neighbour upsample that drops its first row, the
+# crop or zero pad to the target), the token layout of the un-normalise step, a step on its own against the chain, reuse over clip
+# lengths, and every refusal. No checkpoint.
+zethus_add_test(ltx25_audio_vae_test
+    SOURCES models/ltx25_audio_vae_test.cpp
     LIBS zethus_ltx25
     DEPENDS zethus_backend_mock)
 
@@ -429,6 +450,17 @@ zethus_add_test(ltx25_video_vae_golden_test
     LABELS real-files
     SKIPPABLE
     TIMEOUT 7200)
+
+# The audio decoder (Z-092) with the real checkpoint on the host reference, against the golden tensors of the engine's own decoder:
+# the 16 steps float32 teacher-forced, the float32 decode, the bfloat16 decode. About 7 billion multiply-adds per pass: the three
+# cases take about two seconds together. Skipped without the file or the golden.
+zethus_add_test(ltx25_audio_vae_golden_test
+    SOURCES models/ltx25_audio_vae_golden_test.cpp
+    LIBS zethus_ltx25 zethus_models
+    DEPENDS zethus_backend_mock
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 3600)
 
 # Needs the real checkpoints under ckpts/ (or ZETHUS_CKPTS_DIR); reported as skipped without them.
 zethus_add_test(models_real_test

@@ -37,6 +37,7 @@
 
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/ltx25_block.hpp"
+#include "zethus/core/ltx25_vae_weights.hpp"
 #include "zethus/formats/dtype.hpp"
 #include "zethus/formats/safetensors.hpp"
 #include "zethus/runtime/result.hpp"
@@ -69,14 +70,8 @@ enum class VaeStepKind : std::uint8_t {
 // "conv_in", "res_blocks", ... for messages.
 const char* vae_step_kind_name(VaeStepKind kind) noexcept;
 
-// One convolution of the decoder: the key stem inside the file (without the decoder prefix and the trailing ".conv": "conv_in",
-// "up_blocks.0.res_blocks.1.conv2", "up_blocks.1.conv", "conv_out") and the channel counts the plan needs of it. Every convolution is
-// 3x3x3 and has a bias.
-struct VaeConvSpec {
-  std::string stem;
-  std::uint32_t in_channels{0};
-  std::uint32_t out_channels{0};
-};
+// A VaeConvSpec of this decoder has the key stem inside the file without the decoder prefix and the trailing ".conv" ("conv_in",
+// "up_blocks.0.res_blocks.1.conv2", "up_blocks.1.conv", "conv_out"), and every convolution is 3x3x3.
 
 struct VaeStep {
   VaeStepKind kind{VaeStepKind::ConvIn};
@@ -130,25 +125,9 @@ VideoDecoderPlan ltx25_video_decoder_plan();
 
 // --------------------------------------------------------------------------------------------------------------------- weights
 
-// One convolution as the weight source decodes it, in the layout the operations take: weight [out, k0, k1, k2, in], bias [out].
-struct ConvWeights {
-  std::uint32_t out_channels{0};
-  std::uint32_t in_channels{0};
-  std::array<std::uint32_t, 3> kernel{3, 3, 3};
-  std::vector<float> weight;
-  std::vector<float> bias;
-};
-
-enum class VaeStatistic : std::uint8_t { StdOfMeans, MeanOfMeans };
-
-class VideoVaeWeightSource {
- public:
-  virtual ~VideoVaeWeightSource() = default;
-  // The convolution named by `stem` (a VaeConvSpec::stem).
-  virtual Result<ConvWeights> conv(const std::string& stem) = 0;
-  // The latent's per-channel statistics, [latent_channels] each.
-  virtual Result<std::vector<float>> statistic(VaeStatistic which) = 0;
-};
+// The weight source of the decoder: a VaeWeightSource (ltx25_vae_weights.hpp) whose conv() answers the plan's stems and whose statistics
+// are [latent_channels] each.
+using VideoVaeWeightSource = VaeWeightSource;
 
 // Reads the decoder from its checkpoint file: "<decoder_prefix><stem>.conv.weight" ([out, in, k0, k1, k2], permuted to the native layout
 // here) and "<decoder_prefix><stem>.conv.bias", "<statistics_prefix>std-of-means" and "<statistics_prefix>mean-of-means". Float

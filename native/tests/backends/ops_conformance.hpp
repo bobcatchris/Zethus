@@ -1047,6 +1047,42 @@ inline void op_conv_block_shapes(Fixture& f) {
   check_op(f, shuffle_spec(act, {{2, 4, 4}}, 128, {{2, 2, 2}}, kShuffleDropFirst, 35));
 }
 
+// The layers of the audio decoder at a small size, in BF16 and F32 as it runs them. A spectrogram is a (time, mel, 1) tensor: the causal 3x3
+// convolution pads the time axis on its past side only (two rows before, none after) and the mel axis on both sides; the shortcut is a 1x1
+// convolution; the nearest upsample is a 1x1 convolution to four times the channels followed by a 2x2x1 shuffle; and the convolution after
+// it pads one row before and none after, which is the engine's causal convolution followed by dropping the first row of its result.
+inline void op_conv_audio_shapes(Fixture& f) {
+  std::uint64_t seed = 1500;
+  for (const OpTypes& types : {OpTypes{DType::BF16, DType::BF16}, OpTypes{DType::F32, DType::F32}}) {
+    const auto causal = [&](const Triple& extent, std::int64_t cin, std::int64_t cout) {
+      OpSpec s = conv_spec(types.act, types.aux, extent, cin, cout, {{3, 3, 1}}, kConvBias, ++seed);
+      s.pad_before[0] = 2;
+      s.pad_after[0] = 0;
+      s.pad_before[1] = 1;
+      s.pad_after[1] = 1;
+      check_op(f, s);
+    };
+    causal({{7, 4, 1}}, 8, 64);     // the first convolution: latent channels to features
+    causal({{9, 8, 1}}, 64, 64);    // a residual convolution
+    causal({{1, 4, 1}}, 16, 16);    // one time row: only the newest tap reads data
+    causal({{2, 3, 1}}, 70, 130);   // channel counts past a tile
+    causal({{6, 16, 1}}, 130, 2);   // the last convolution: features to the two output channels
+
+    OpSpec shortcut = conv_spec(types.act, types.aux, {{5, 4, 1}}, 24, 48, {{1, 1, 1}}, kConvBias, ++seed);
+    check_op(f, shortcut);
+    OpSpec copy_out = conv_spec(types.act, types.aux, {{5, 4, 1}}, 24, 96, {{1, 1, 1}}, 0, ++seed);
+    check_op(f, copy_out);
+    check_op(f, shuffle_spec(types.act, {{3, 4, 1}}, 24, {{2, 2, 1}}, 0, ++seed));
+
+    OpSpec after_upsample = conv_spec(types.act, types.aux, {{6, 8, 1}}, 32, 32, {{3, 3, 1}}, kConvBias, ++seed);
+    after_upsample.pad_before[0] = 1;
+    after_upsample.pad_after[0] = 0;
+    after_upsample.pad_before[1] = 1;
+    after_upsample.pad_after[1] = 1;
+    check_op(f, after_upsample);
+  }
+}
+
 // Operands that start inside their buffer and end before it does: the element offsets and the guards.
 inline void op_offsets_and_guards(Fixture& f) {
   std::uint64_t seed = 900;
@@ -1789,6 +1825,7 @@ inline void op_run_without_a_context(Fixture& f) {
   X(op_conv_geometry)                     \
   X(op_conv_tiles)                        \
   X(op_conv_block_shapes)                 \
+  X(op_conv_audio_shapes)                 \
   X(op_offsets_and_guards)                \
   X(op_block_shapes)                      \
   X(op_run_rejects_invalid)
