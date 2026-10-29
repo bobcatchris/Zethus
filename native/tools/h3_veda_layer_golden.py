@@ -51,7 +51,7 @@ REPO = Path(__file__).resolve().parents[2]
 ENGINE = REPO / "backend" / "engine"
 GOLDEN_DIR = REPO / "Temp" / "golden" / "veda_layer"
 SUMMARY_PATH = REPO / "native" / "tests" / "data" / "h3_veda_layer_golden.json"
-SCHEMA = "zethus.native.h3_veda_layer_golden/1"
+SCHEMA = "zethus.native.h3_veda_layer_golden/2"
 TILE = 128
 HEADS = 56
 HEAD_DIM = 128
@@ -87,11 +87,76 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
+# ------------------------------------------------------------------------------------------------ predictor scores
+def read_header(path: Path) -> tuple[dict, int]:
+    """The safetensors header of `path`, and the byte offset its tensor data starts at."""
+    with open(path, "rb") as handle:
+        text_len = struct.unpack("<Q", handle.read(8))[0]
+        header = json.loads(handle.read(text_len))
+    return header, 8 + text_len
+
+
+def predictor_tensors(path: Path, layer: int, heads: int) -> list[list[tuple[np.ndarray, np.ndarray]]]:
+    """proj_q and proj_k of one layer, straight out of the bundle: INT8 [128, 384] with a FP32 row scale each. Only the
+    layer asked for is read; the file holds 50 x 56 x 2 of them."""
+    header, base = read_header(path)
+    rows: list[list[tuple[np.ndarray, np.ndarray]]] = []
+    with open(path, "rb") as handle:
+        for head in range(heads):
+            pair = []
+            for which in ("proj_q", "proj_k"):
+                key = f"blocks.{layer}.attn.veda.heads.{head}.{which}.weight"
+                w_spec, s_spec = header[key], header[key + "_scale"]
+                handle.seek(base + w_spec["data_offsets"][0])
+                w = np.frombuffer(handle.read(w_spec["data_offsets"][1] - w_spec["data_offsets"][0]), dtype=np.int8)
+                handle.seek(base + s_spec["data_offsets"][0])
+                s = np.frombuffer(handle.read(s_spec["data_offsets"][1] - s_spec["data_offsets"][0]), dtype=np.float32)
+                pair.append((w.reshape(w_spec["shape"]), s.reshape(s_spec["shape"])))
+            rows.append(pair)
+    return rows
+
+
+def make_predictor(torch):
+    """The predictor's own scores, by the engine's rule (attention.PredictorHead.forward and the shared ConvRot path):
+    rotate the pooled features by the checkpoint's group Hadamard, multiply by the dequantised INT8 weight (INT8 x FP32
+    row scale), add the pooled mean back as the residual, and take the scaled dot product in FP32. Same convention
+    h3_block_golden.py verified for the whole transformer."""
+    try:
+        from shared.qtypes import int8_convrot as convrot  # noqa: PLC0415
+    except Exception as exc:  # the CPU stubs should let this import; if not, say why instead of guessing the rule
+        return None, f"shared.qtypes.int8_convrot could not be imported: {exc}"
+    group = convrot.convrot_group_size(3 * HEAD_DIM)
+    rotate = convrot._rotate_activation
+    cache: dict[int, tuple] = {}
+
+    def weights(layer: int):
+        if layer not in cache:
+            rows = predictor_tensors(PREDICTOR, layer, HEADS)
+            def stacked(index: int) -> "torch.Tensor":
+                int8 = torch.tensor(np.stack([row[index][0] for row in rows]), dtype=torch.float32)
+                scale = torch.tensor(np.stack([row[index][1] for row in rows]), dtype=torch.float32)
+                return (int8 * scale).to(torch.bfloat16)
+
+            cache[layer] = (stacked(0), stacked(1))
+        return cache[layer]
+
+    def scores(features_q, features_k, layer: int):
+        wq, wk = weights(layer)
+        q_hat = torch.bmm(rotate(features_q.to(torch.bfloat16), group), wq.transpose(1, 2)).float() + features_q[:, :, :HEAD_DIM]
+        k_hat = torch.bmm(rotate(features_k.to(torch.bfloat16), group), wk.transpose(1, 2)).float() + features_k[:, :, :HEAD_DIM]
+        return torch.bmm(q_hat, k_hat.transpose(1, 2)) / math.sqrt(HEAD_DIM)
+
+    return scores, f"int8_convrot, group Hadamard {group}, weight dequantised as INT8 x FP32 row scale"
+
+
 # ------------------------------------------------------------------------------------------------ the engine's rules
 def answer_cuda_probes_for_cpu(torch) -> None:
     """The engine asks the CUDA runtime a few things at import time (compute capability, device properties, free
     memory). With every device hidden those calls raise; answer them as a roomy CPU stand-in, the same way
-    native/tools/ltx_block_golden.py does. Capability (0, 0) keeps every GPU kernel ineligible."""
+    native/tools/ltx_block_golden.py does. Capability (0, 0) keeps every GPU kernel ineligible. Under --capture the card
+    is there for real, so do not answer for it: the receipt must name the device the Triton paths actually ran on."""
+    if torch.cuda.is_available():
+        return
     torch.cuda.get_device_capability = lambda *a, **k: (0, 0)
     torch.cuda.get_device_properties = lambda *a, **k: type(
         "CpuStandIn", (), {"name": "cpu", "major": 0, "minor": 0, "total_memory": 1 << 34, "multi_processor_count": 1})()
@@ -195,7 +260,7 @@ def build_case(plans, tiling, layers: list[int], grid: tuple[int, int, int], tex
                 layers=layers, grid=grid, text_rows=text_rows, audio_rows=audio_rows)
 
 
-def case_tensors(tiling, case, shape):
+def case_tensors(tiling, case, shape, predictor=None, layer: int = 0):
     """Layout, features and selection of one shape, exactly as `VedaPolicy.begin_forward` + `forward` do them."""
     import torch  # noqa: PLC0415
     from models.minimax_h3.veda import selection  # noqa: PLC0415
@@ -213,7 +278,8 @@ def case_tensors(tiling, case, shape):
     k_tiles = tiling.gather_tiles(packed.flip(2).contiguous(), layout, heads)  # a different tensor, same layout
     features_q = pool_features(tiling, q_tiles, layout)
     features_k = pool_features(tiling, k_tiles, layout)
-    scores = stand_in_scores(features_q, features_k)
+    stand_in = stand_in_scores(features_q, features_k)
+    scores = predictor(features_q, features_k, layer) if predictor is not None else stand_in
 
     blocks = selection.column_blocks(layout, case["generated"], case["reference"])
     index, keep = selection.select(scores, layout, blocks)
@@ -221,7 +287,8 @@ def case_tensors(tiling, case, shape):
     table, count = selection.tile_index_list(mask)
     return dict(layout=layout, q_tiles=q_tiles, q_tiles_bits=q_tiles.view(torch.int16).numpy().view(np.uint16),
                 k_tiles=k_tiles, features_q=features_q, features_k=features_k,
-                scores=scores, blocks=blocks, index=index, keep=keep, mask=mask, table=table, count=count)
+                scores=scores, scores_stand_in=stand_in, blocks=blocks, index=index, keep=keep, mask=mask,
+                table=table, count=count)
 
 
 # ------------------------------------------------------------------------------------------------ capture (GPU)
@@ -296,6 +363,8 @@ def main() -> int:
     parser.add_argument("--audio-rows", type=int, default=12)
     parser.add_argument("--out-dir", default=str(GOLDEN_DIR))
     parser.add_argument("--summary", default=str(SUMMARY_PATH))
+    parser.add_argument("--no-predictor", action="store_true", help="use the pooled-mean stand-in instead of the "
+                                                                    "predictor's own scores")
     parser.add_argument("--capture", action="store_true")
     parser.add_argument("--scores", default="", help="a safetensors with <shape>/scores to use instead of the stand-in")
     args = parser.parse_args()
@@ -315,7 +384,19 @@ def main() -> int:
     for layer in args.layers:
         for shape in sorted(set(case["plan"].head_shape[layer])):
             shapes[str(case["plan"].shapes[shape])] = case["plan"].shapes[shape]
-    per_shape = {key: case_tensors(tiling, case, shape) for key, shape in shapes.items()}
+    layer_of_shape: dict[str, int] = {}
+    for layer in args.layers:
+        for shape_index in case["plan"].head_shape[layer]:
+            layer_of_shape.setdefault(str(case["plan"].shapes[shape_index]), layer)
+    import torch  # noqa: PLC0415
+    predictor, predictor_rule = (make_predictor(torch) if not args.no_predictor
+                                 else (None, "disabled (--no-predictor)"))
+    if predictor is None:
+        print(f"[predictor] {predictor_rule}; the stand-in scores stand in for the real ones")
+    else:
+        print(f"[predictor] {PREDICTOR.name}: {predictor_rule}")
+    per_shape = {key: case_tensors(tiling, case, shape, predictor, layer_of_shape[key])
+                 for key, shape in shapes.items()}
 
     records: list[tuple[str, str, tuple[int, ...], bytes]] = []
     shape_docs: list[dict] = []
@@ -323,6 +404,7 @@ def main() -> int:
         layout = data["layout"]
         features_q = data["features_q"].numpy()
         scores = data["scores"].numpy()
+        stand_in_np = data["scores_stand_in"].numpy()
         table = data["table"].numpy().astype(np.int32)
         count = data["count"].numpy().astype(np.int32)
         records += [
@@ -334,6 +416,7 @@ def main() -> int:
              data["q_tiles_bits"].tobytes()),
             (f"{key}/features_q", "F32", features_q.shape, features_q.astype(np.float32).tobytes()),
             (f"{key}/scores", "F32", scores.shape, scores.astype(np.float32).tobytes()),
+            (f"{key}/scores_stand_in", "F32", stand_in_np.shape, stand_in_np.astype(np.float32).tobytes()),
             (f"{key}/index", "I32", table.shape, table.tobytes()),
             (f"{key}/count", "I32", count.shape, count.tobytes()),
         ]
@@ -377,6 +460,9 @@ def main() -> int:
                                          layout.valid_count.numpy().astype(np.int32).tobytes()),
             "scores": tensor_record(f"{key}/scores", "F32", scores.shape, scores.astype(np.float32).tobytes()),
             "index": tensor_record(f"{key}/index", "I32", table.shape, table.tobytes()),
+            "scores_stand_in": tensor_record(f"{key}/scores_stand_in", "F32", stand_in_np.shape,
+                                            stand_in_np.astype(np.float32).tobytes()),
+            "predictor_layer": layer_of_shape[key],
             "count": tensor_record(f"{key}/count", "I32", count.shape, count.tobytes()),
         })
     # The tile shapes belong to the plan, not to the layout.
@@ -398,11 +484,17 @@ def main() -> int:
             "pool": "attention.pool_tiles: FP32 mean / max / min over a tile's real rows, padding excluded from the extrema",
             "selection": "selection.column_blocks + select + block_mask + tile_index_list (the Torch path; --capture "
                          "compares it with the Triton preprocess.indices production actually runs)",
-            "scores": "STAND-IN: pooled_q[:, :128] @ pooled_k[:, :128].T / sqrt(128); the predictor's own scores are "
-                      "captured separately and can replace it with --scores",
+            "scores": "the predictor's own scores: rotate the pooled features by the checkpoint's group Hadamard, "
+                      "multiply by the dequantised INT8 weight, add the pooled mean back, dot in FP32 over sqrt(128) "
+                      "(attention.PredictorHead.forward). /scores_stand_in holds the old pooled-mean stand-in, which "
+                      "is recorded only to show the two paths differ and is not what the selection tables come from.",
         },
         "predictor": {"path": str(PREDICTOR.relative_to(REPO)), "sha256": sha256_of(PREDICTOR),
-                      "format": case["metadata"].get("format"), "keep_ratio": case["metadata"].get("keep_ratio")},
+                      "format": case["metadata"].get("format"), "keep_ratio": case["metadata"].get("keep_ratio"),
+                      "used": predictor is not None, "rule": predictor_rule,
+                      "tensors_per_layer": HEADS * 2, "weight_shape": [HEAD_DIM, 3 * HEAD_DIM],
+                      "num_layers": int(case["metadata"].get("num_layers") or 0),
+                      "head_dim": int(case["metadata"].get("head_dim") or 0)},
         "case": {
             "packed_order": "text | keyframe video | audio | target video",
             "grid": list(case["grid"]), "keyframe_grid": list(case["keyframe_grid"]),
@@ -422,7 +514,8 @@ def main() -> int:
     print(f"[golden] {cases_path} ({cases_path.stat().st_size / 1e3:.1f} KB)")
     for doc in shape_docs:
         print(f"[shape] {doc['shape']:9s} tiles {doc['n_tiles']:3d} video {doc['n_video_tiles']:3d} "
-              f"ref {doc['n_ref_tiles']:3d} global {doc['n_global_tiles']:3d} valid {doc['valid_count']}")
+              f"ref {doc['n_ref_tiles']:3d} global {doc['n_global_tiles']:3d} "
+              f"valid {doc['valid_count']['shape'][0]} tiles ({doc['partial_tiles']})")
     print(f"[summary] {summary_path} ({summary_path.stat().st_size / 1e3:.1f} KB)")
     return 0
 

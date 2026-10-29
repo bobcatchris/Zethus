@@ -1096,7 +1096,7 @@ ZT_TEST(hip_veda_layout, the_permutation_and_tile_counts_match_the_engines_tilin
   zethus::Result<zethus::json::Value> parsed = zethus::json::parse(text);
   ZT_REQUIRE_OK(parsed);
   const zethus::json::Value& root = parsed.value();
-  ZT_REQUIRE_EQ(text_of(root, "schema", "layer summary"), std::string("zethus.native.h3_veda_layer_golden/1"));
+  ZT_REQUIRE_EQ(text_of(root, "schema", "layer summary"), std::string("zethus.native.h3_veda_layer_golden/2"));
   const fs::path cases_path = golden_dir() / "veda_layer" / text_of(root, "cases_file", "layer summary");
   if (!fs::is_regular_file(cases_path)) {
     ZT_SKIP("the layer golden tensors " + cases_path.string() + " are absent (run native/tools/h3_veda_layer_golden.py)");
