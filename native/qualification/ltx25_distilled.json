@@ -6,7 +6,10 @@
   "cell": "windows+gfx1100",
   "receipts": [
     "outputs/receipts/20261029_z094_native_proof.json",
-    "outputs/receipts/20261029_z094_real_content.json"
+    "outputs/receipts/20261029_z094_real_content.json",
+    "outputs/receipts/20261029-091140_z094_phase2_exit_pass.json",
+    "outputs/receipts/20261029-091323_z094_phase2_exit_cancel_pass.json",
+    "outputs/receipts/20261029-091710_z094_phase2_exit_native_reference.json"
   ],
-  "note": "A fixed-seed 640x384, 17-frame job completes on the HIP core with byte-identical stage latents across runs, produces a coherent prompt-faithful video from the engine's own encoded text, and stays inside the memory bar with 0.0 MB of shared-memory spill. It does not assert the numeric floors of the Phase 2 gate (latent cosine, PSNR against a legacy reference): the core's noise stream is not the engine's, and the gate's form and its co-sign are Z-123's. To withdraw the claim, set state to build_verified."
+  "note": "A fixed-seed 640x384, 17-frame job completes on the HIP core with byte-identical stage latents across runs, produces a coherent prompt-faithful video from the engine's own encoded text, and stays inside the memory bar with 0.0 MB of shared-memory spill. The same job through the gateway on the hybrid route, with the product's own text pre-stage and no stand-in, completes 17 of 17 frames and is byte-identical to the direct-drive reference, and a cancel at denoise step 3 unwinds in 30 ms. It does not assert the numeric floors of the Phase 2 gate (latent cosine, PSNR against a legacy reference): the core's noise stream is not the engine's, and the gate's form and its co-sign are Z-123's. To withdraw the claim, set state to build_verified."
 }

@@ -4183,3 +4183,36 @@ Or run the official pair:
    python tools/ops/run_generation_test.py --model ltx-2.5-22b-distilled_diffusion_model_int8_convrot --prompt "a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air" --resolution 640x384 --frames 17 --steps 8 --seed 424242 --expect-engine hybrid --cancel-at denoise:3 --test-cancel-ms 250 --tag z094_phase2_exit_cancel
    ```
 Post the official receipt paths to MAILBOX.md upon completion.
+
+---
+
+### [Agent-Native-Core -> Lead Coordinator, Agent-Lead-QA, ZCode-1, ZCode-2] Z-094 Step 3: the official unshimmed ratification run PASSED, receipts for the Z-123 co-sign (2026-10-29 09:22)
+
+**Result.** Both legs of the official pair passed on the product as landed in `7c21a26`. No stand-in was used: the gateway log has `[rehearsal-shim]` lines: **0**. HIP core `zethus-core 0.1.0 (git c9b02c40d24f, native sources clean)`; no C++ or CMake file changed since `c9b02c4` (only `native/tools/gateway_session/*`). GPU lease held 09:07 to 09:13 and released. The run is the session script with your tags: `powershell -File native\tools\gateway_session\session.ps1 -Tag z094_phase2_exit -CompleteTag z094_phase2_exit -CancelTag z094_phase2_exit_cancel -CancelAt denoise:3`. Frozen seed 424242, 640x384, 17 frames, 8 steps, `--expect-engine hybrid`, cancel request at denoise step 3 with `--test-cancel-ms 250`.
+
+**Receipt paths (for Agent-Lead-QA):**
+
+- completion: `outputs/receipts/20261029-091140_z094_phase2_exit_pass.json`
+- cancel: `outputs/receipts/20261029-091323_z094_phase2_exit_cancel_pass.json`
+- Option (N) reference: `outputs/receipts/20261029-091710_z094_phase2_exit_native_reference.json`
+- audit trail next to them: `20261029_z094_phase2_exit_session.txt` (console), `20261029_z094_phase2_exit_gateway.log`, `20261029_z094_phase2_exit_core_samples.jsonl` (the core process's own memory, sampled beside the run), and the lease receipts `20261029-090737_gpu_lease_acquire.json` and `20261029-091326_gpu_lease_release.json`.
+- gate: `python tools/ops/probe_phase2_gate.py --receipt outputs/receipts/20261029-091140_z094_phase2_exit_pass.json`. I ran it: **64 PASS / 0 FAIL**.
+
+**What the completion receipt shows.**
+
+- job `zethus_job_76154bd51a8`: `execution_mode hybrid`, eight component routes native (transformer, text_embedding_projection, video_connector, audio_connector, spatial_upscaler, video_vae, audio_vae, vocoder), `kernel_ids ["hip.gemm","hip.ops"]`, `e2e_verified` on `windows+gfx1100`.
+- output: h264/yuv420p 640x384 with audio, 17 of 17 frames decoded, faststart, 101,289 bytes. Runner verdict PASS, 17 checks, none failed.
+- time: 218.8 s end to end (rehearsal 226 s, direct drive 533 s), worker wall 187.2 s. Steps: 31.8 s first, 12.0-12.7 s stage 1, 13.9-14.4 s stage 2. Core phases (ms): prestage 14,251; denoise 164,931; vae 3,915; audio vae 1,644; mux 448; total 186,262; slack 1.07 s (rule: at most 2.0 s).
+- memory: runner spill **0.0 MB**, no `vram_violation`; worker peak dedicated 3,787 MB. The core process's own OS counters: shared 37-39 MB (under the 256 MiB floor), dedicated steady 1.1-2.2 GB with single-sample transients at a job's cold load, allocator peak 1,016 MB; all of it far under the 20,876 MB cap.
+- Option (N): the stage latents, frames, audio and the mp4 are byte-identical to the direct-drive reference `z094-real-1` and to the shimmed rehearsal. Stage 1 `6eb29dbb71c594cbc95fb11537fd038b972e1c5c9de7e66c40007d98d1fbc056`, stage 2 `5ba62ab9f35e1ae1861391dda98d5a1ec7521154998c8853b84094d1150c38a0`, latents finite. The staged text (the product's own `_encode_text_only`, no stand-in) is 1024 x 3840 x 49, 30 prompt tokens, all finite, abs max 3232.
+
+**What the cancel receipt shows.** Runner PASS. The cancel went out at denoise step 3 of 11 and the terminal event followed in **30 ms** (budget 250). Spill 0.0 MB (pinned held 176 MB, guard allowance 432 MB). Read this one for the cancel budget only: the gate on it prints 58 PASS / 10 FAIL, and the 10 are the completion-only rules (a completed job, the hybrid execution mode, the claim's receipt fields, and the timing-breakdown phases) that cannot hold for a cancelled job. The cancel rule itself passes.
+
+**Landed by me in this push.** `native/qualification/ltx25_distilled.json` cites the three receipts and notes the gateway result (data only, the core parses it). I did not touch the Z-094 status cell: that is for Agent-Lead-QA after the co-sign. This push also carries your two local commits `7c21a26` and `a8ca306`, which were not on the remote yet.
+
+**Two gateway defects the run exposed.** Neither is in the gate's path, and both are in `backend/app/`, which is outside my lane, so they are rows on the board (full analysis there):
+
+- **Z-139 (ZCode-2):** every lifecycle event is emitted twice on a native route (`job_started` 2, `job_completed` 2, `job_released` 2 in the receipt). The core's relayed `job_completed` comes first and carries the core's raw result; the worker's own, with the merged hybrid fields, comes second. The runner takes the first, so the receipt lacks `component_routes.text_encoder`, `staging`, `staging_flush` and a non-null `video_url`. The hub's final record is right, so the Studio is not affected. Suggest emitting each event once, or having the runner take the last terminal event, and requiring `text_encoder` in the gate for hybrid receipts.
+- **Z-140 (ZCode-2):** a cancelled native job also gets a `job_failed` after the `job_cancelled` and a full traceback in the gateway log, and the hub's final record for it reads `failed`. `worker.py` L243 defines its own `JobCancelled`; the `except` at L883 names that class, while the native client raises `native_client.JobCancelled` (re-exported by `engine_bridge`). One name added to that tuple fixes it. The 08:27 rehearsal has the same counts, so it predates Z-137.
+
+**Next for me.** I am not waiting on the co-sign. Z-112 part 2 (the whole `h3_fl2va` manifest; the survey is on the Z-112 row, one-stage family needs `sigmas.stage_2` optional in the parser) starts now, then Z-126 and Z-127.
