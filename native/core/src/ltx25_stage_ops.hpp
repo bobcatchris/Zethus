@@ -116,6 +116,10 @@ class StageOps {
   // The layer as the weight source decoded it, checked against the shape the stage needs and uploaded (the host copy is the
   // caller's to drop). `what` names the layer in messages.
   Result<LinearDevice> upload_layer(const std::string& what, const LinearWeights& w, std::uint32_t want_out, std::uint32_t want_in);
+  // The same for a layer the source already stored in the activation type (EncodedLinear): its bytes go to the device as they are.
+  Result<LinearDevice> upload_encoded_layer(const std::string& what, const EncodedLinear& w, std::uint32_t want_out, std::uint32_t want_in);
+  // The layer's bias, in float32 and (for a narrow activation type) in the activation type; nothing when the layer has none.
+  Status attach_bias(LinearDevice& device, const std::string& what, const std::vector<float>& values);
 
   // ------------------------------------------------------------------------------------------------ capture
   Status take(std::vector<BlockStage>& sink, const std::string& name, const host::Buffer& buffer, std::uint64_t elements, DType type);

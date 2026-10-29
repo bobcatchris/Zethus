@@ -767,6 +767,127 @@ ZT_TEST(ltx25_weights, a_layer_the_loader_does_not_understand_is_refused_by_name
   }
 }
 
+namespace {
+
+// The bytes float32 values take in `storage`: one rounding to nearest even, by the public conversions.
+std::vector<std::uint8_t> stored_as(DType storage, const std::vector<float>& values) {
+  switch (storage) {
+    case DType::F32: return f32_bytes(values);
+    case DType::BF16: return bf16_bytes(values);
+    default: return f16_bytes(values);
+  }
+}
+
+std::vector<std::uint8_t> bytes_of(const EncodedLinear& layer) {
+  const std::span<const std::byte> data = layer.weight_data();
+  std::vector<std::uint8_t> out(data.size());
+  if (!out.empty()) std::memcpy(out.data(), data.data(), out.size());
+  return out;
+}
+
+// A source that supplies float32 values, as a test's or a converter's does: linear_encoded() must encode what it gives.
+class FixedSource final : public BlockWeightSource {
+ public:
+  explicit FixedSource(LinearWeights layer) : layer_(std::move(layer)) {}
+  Result<LinearWeights> linear(LinearSlot) override { return layer_; }
+  Result<std::vector<float>> vector(VectorSlot) override { return std::vector<float>{}; }
+
+ private:
+  LinearWeights layer_;
+};
+
+}  // namespace
+
+ZT_TEST(ltx25_weights, an_encoded_layer_is_the_decoded_layer_rounded_once) {
+  std::vector<TensorSpec> tensors = quantized_layer("attn1.to_q", true);
+  tensors.push_back({std::string(kPrefix) + "attn1.to_gate_logits.weight", "BF16", {2, 16}, bf16_bytes(std::vector<float>(32, 0.3F))});
+  tensors.push_back({std::string(kPrefix) + "attn1.to_gate_logits.bias", "F32", {2}, f32_bytes({0.5F, -0.5F})});
+  const std::filesystem::path path = write_safetensors("source_encoded.safetensors", tensors);
+  Result<SafetensorsFile> file = SafetensorsFile::open(path);
+  ZT_REQUIRE_OK(file);
+  CheckpointBlockSource source(file.value(), 3);
+
+  for (const DType storage : {DType::F32, DType::BF16, DType::F16}) {
+    // the quantized layer and the layer stored in a float type: the same bytes as decoding to float32 and rounding after
+    for (const LinearSlot slot : {LinearSlot::Attn1Q, LinearSlot::Attn1Gate}) {
+      Result<LinearWeights> plain = source.linear(slot);
+      Result<EncodedLinear> encoded = source.linear_encoded(slot, storage);
+      ZT_REQUIRE_OK(plain);
+      ZT_REQUIRE_OK(encoded);
+      ZT_CHECK_EQ(encoded.value().out_features, plain.value().out_features);
+      ZT_CHECK_EQ(encoded.value().in_features, plain.value().in_features);
+      ZT_CHECK_EQ(encoded.value().rotation_group, plain.value().rotation_group);
+      ZT_CHECK(encoded.value().storage == storage);
+      ZT_CHECK_EQ(encoded.value().weight_bytes, static_cast<std::uint64_t>(plain.value().weight.size()) * dtype_size(storage));
+      ZT_CHECK(bytes_of(encoded.value()) == stored_as(storage, plain.value().weight));
+      ZT_CHECK(encoded.value().bias == plain.value().bias);
+    }
+  }
+  // the quantized layer's group and bias survive
+  Result<EncodedLinear> q = source.linear_encoded(LinearSlot::Attn1Q, DType::BF16);
+  ZT_REQUIRE_OK(q);
+  ZT_CHECK_EQ(q.value().rotation_group, 16U);
+  ZT_REQUIRE_EQ(q.value().bias.size(), 4U);
+  ZT_CHECK_EQ(q.value().bias[3], 3.0F);
+
+  // what is not a layer of the file, and a storage type the device does not hold, are refused as the plain read refuses them
+  ZT_CHECK_ERR_MSG(source.linear_encoded(LinearSlot::Attn1K, DType::BF16), Errc::NotFound, "attn1.to_k.weight");
+  ZT_CHECK_ERR_MSG(source.linear_encoded(LinearSlot::Attn1Q, DType::I8), Errc::Unsupported, "F32, BF16 or F16");
+}
+
+ZT_TEST(ltx25_weights, a_source_of_float_values_is_encoded_by_default) {
+  LinearWeights layer;
+  layer.out_features = 2;
+  layer.in_features = 3;
+  layer.rotation_group = 0;
+  layer.weight = {0.1F, -0.2F, 0.3F, 1e-3F, 65504.0F, -7.0F};
+  layer.bias = {0.25F, -0.75F};
+  FixedSource source(layer);
+  for (const DType storage : {DType::F32, DType::BF16, DType::F16}) {
+    Result<EncodedLinear> encoded = source.linear_encoded(LinearSlot::FfOut, storage);
+    ZT_REQUIRE_OK(encoded);
+    ZT_CHECK_EQ(encoded.value().out_features, 2U);
+    ZT_CHECK_EQ(encoded.value().in_features, 3U);
+    ZT_CHECK(bytes_of(encoded.value()) == stored_as(storage, layer.weight));
+    ZT_CHECK(encoded.value().bias == layer.bias);
+  }
+  ZT_CHECK_ERR(source.linear_encoded(LinearSlot::FfOut, DType::I8), Errc::Unsupported);
+}
+
+// The decode splits a layer's rows between threads; the bytes must not depend on how.
+ZT_TEST(ltx25_weights, a_large_layer_decodes_to_the_same_bytes_across_the_cores) {
+  constexpr std::size_t rows = 1531;  // does not divide evenly between workers
+  constexpr std::size_t cols = 1500;  // 2.3 million weights: enough for the decoder to use several threads
+  std::vector<int> q(rows * cols);
+  std::uint32_t state = 12345U;
+  for (int& v : q) {
+    state = state * 1664525U + 1013904223U;
+    v = static_cast<int>((state >> 24) % 255U) - 127;  // the whole int8 range but -128
+  }
+  std::vector<float> scales(rows);
+  for (std::size_t r = 0; r < rows; ++r) scales[r] = 0.001F * static_cast<float>(1 + (r * 7) % 13);
+  const std::string record = R"({"format": "int8_tensorwise", "convrot": true, "convrot_groupsize": 4})";
+  const std::vector<TensorSpec> tensors = {
+      {std::string(kPrefix) + "ff.net.0.proj.weight", "I8", {rows, cols}, i8_bytes(q)},
+      {std::string(kPrefix) + "ff.net.0.proj.weight_scale", "F32", {rows, 1}, f32_bytes(scales)},
+      {std::string(kPrefix) + "ff.net.0.proj.comfy_quant", "U8", {record.size()}, text_bytes(record)},
+  };
+  const std::filesystem::path path = write_safetensors("source_large.safetensors", tensors);
+  Result<SafetensorsFile> file = SafetensorsFile::open(path);
+  ZT_REQUIRE_OK(file);
+  CheckpointBlockSource source(file.value(), 3);
+
+  Result<LinearWeights> plain = source.linear(LinearSlot::FfIn);
+  ZT_REQUIRE_OK(plain);
+  ZT_REQUIRE_EQ(plain.value().weight.size(), rows * cols);
+  for (const DType storage : {DType::F32, DType::BF16, DType::F16}) {
+    Result<EncodedLinear> encoded = source.linear_encoded(LinearSlot::FfIn, storage);
+    ZT_REQUIRE_OK(encoded);
+    ZT_CHECK_EQ(encoded.value().rotation_group, 4U);
+    ZT_CHECK(bytes_of(encoded.value()) == stored_as(storage, plain.value().weight));
+  }
+}
+
 // ======================================================================================================= the block
 
 ZT_TEST(ltx25_block, every_stage_matches_an_independent_float64_block) {

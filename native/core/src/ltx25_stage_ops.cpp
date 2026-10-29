@@ -226,25 +226,70 @@ Result<LinearDevice> StageOps::upload_layer(const std::string& what, const Linea
     return e;
   }
   LinearDevice device{std::move(weight).value(), std::nullopt, std::nullopt, w.out_features, w.in_features, w.rotation_group};
-  if (!w.bias.empty()) {
-    Result<host::Buffer> bias = upload_new(kAux, w.bias);
-    if (!bias) {
-      Error e = std::move(bias).take_error();
+  if (Status s = attach_bias(device, what, w.bias); !s.ok()) return std::move(s).take_error();
+  return device;
+}
+
+Status StageOps::attach_bias(LinearDevice& device, const std::string& what, const std::vector<float>& values) {
+  if (values.empty()) return {};
+  Result<host::Buffer> bias = upload_new(kAux, values);
+  if (!bias) {
+    Error e = std::move(bias).take_error();
+    e.message = what + " bias: " + e.message;
+    return e;
+  }
+  device.bias.emplace(std::move(bias).value());
+  if (act != DType::F32) {
+    // The same values in the activation type, for the products stored in it (the engine's biases are parameters of that type).
+    Result<host::Buffer> narrow = upload_new(act, values);
+    if (!narrow) {
+      Error e = std::move(narrow).take_error();
       e.message = what + " bias: " + e.message;
       return e;
     }
-    device.bias.emplace(std::move(bias).value());
-    if (act != DType::F32) {
-      // The same values in the activation type, for the products stored in it (the engine's biases are parameters of that type).
-      Result<host::Buffer> narrow = upload_new(act, w.bias);
-      if (!narrow) {
-        Error e = std::move(narrow).take_error();
-        e.message = what + " bias: " + e.message;
-        return e;
-      }
-      device.bias_act.emplace(std::move(narrow).value());
-    }
+    device.bias_act.emplace(std::move(narrow).value());
   }
+  return {};
+}
+
+Result<LinearDevice> StageOps::upload_encoded_layer(const std::string& what, const EncodedLinear& w, std::uint32_t want_out,
+                                                    std::uint32_t want_in) {
+  if (w.out_features != want_out || w.in_features != want_in) {
+    return make_error(Errc::InvalidArgument, strf("%s is [%u, %u], the block's dimensions need [%u, %u]", what.c_str(), w.out_features,
+                                                  w.in_features, want_out, want_in));
+  }
+  if (w.storage != act) {
+    return make_error(Errc::InvalidArgument, strf("%s is stored as %s, the stage's weights are %s", what.c_str(), dtype_name(w.storage),
+                                                  dtype_name(act)));
+  }
+  const std::uint64_t want_bytes = static_cast<std::uint64_t>(w.out_features) * w.in_features * dtype_size(act);
+  if (w.weight == nullptr || w.weight_bytes != want_bytes) {
+    return make_error(Errc::InvalidArgument, strf("%s holds %llu weight bytes, expected %llu", what.c_str(),
+                                                  static_cast<unsigned long long>(w.weight_bytes),
+                                                  static_cast<unsigned long long>(want_bytes)));
+  }
+  if (!w.bias.empty() && w.bias.size() != w.out_features) {
+    return make_error(Errc::InvalidArgument, strf("%s has %llu bias values, expected %u", what.c_str(),
+                                                  static_cast<unsigned long long>(w.bias.size()), w.out_features));
+  }
+  if (w.rotation_group != 0 && (w.in_features % w.rotation_group) != 0) {
+    return make_error(Errc::InvalidArgument, strf("%s has %u input features, not a multiple of its ConvRot group %u", what.c_str(),
+                                                  w.in_features, w.rotation_group));
+  }
+
+  Result<host::Buffer> weight = ctx->allocate(std::max<std::uint64_t>(w.weight_bytes, 16));
+  if (!weight) {
+    Error e = std::move(weight).take_error();
+    e.message = what + ": " + e.message;
+    return e;
+  }
+  if (Status s = ctx->upload(weight.value(), 0, w.weight_data()); !s.ok()) {
+    Error e = std::move(s).take_error();
+    e.message = what + ": " + e.message;
+    return e;
+  }
+  LinearDevice device{std::move(weight).value(), std::nullopt, std::nullopt, w.out_features, w.in_features, w.rotation_group};
+  if (Status s = attach_bias(device, what, w.bias); !s.ok()) return std::move(s).take_error();
   return device;
 }
 

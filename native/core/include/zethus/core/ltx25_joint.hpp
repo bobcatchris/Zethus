@@ -111,6 +111,9 @@ class CrossWeightSource {
  public:
   virtual ~CrossWeightSource() = default;
   virtual Result<LinearWeights> linear(CrossDirection direction, CrossLinearSlot slot) = 0;
+  // The layer stored as `storage`, which is what the block uploads (see BlockWeightSource::linear_encoded): the default reads linear()
+  // and encodes it, the checkpoint source dequantizes straight into `storage` with the same bytes.
+  virtual Result<EncodedLinear> linear_encoded(CrossDirection direction, CrossLinearSlot slot, DType storage);
   virtual Result<std::vector<float>> vector(CrossDirection direction, CrossVectorSlot slot) = 0;
   // The stream's cross modulation table, [5, the stream's width] float32: scale and shift of a2v, scale and shift of v2a, gate.
   virtual Result<std::vector<float>> table(Stream stream) = 0;
@@ -124,6 +127,7 @@ class CheckpointCrossSource final : public CrossWeightSource {
   CheckpointCrossSource(const SafetensorsFile& file, std::string key_prefix);
 
   Result<LinearWeights> linear(CrossDirection direction, CrossLinearSlot slot) override;
+  Result<EncodedLinear> linear_encoded(CrossDirection direction, CrossLinearSlot slot, DType storage) override;
   Result<std::vector<float>> vector(CrossDirection direction, CrossVectorSlot slot) override;
   Result<std::vector<float>> table(Stream stream) override;
 

@@ -327,19 +327,19 @@ Result<Ltx25Block> Ltx25Block::create(host::Context& context, const BlockDims& d
 
   auto impl = std::make_unique<Impl>(context, dims, activation, std::move(options));
 
-  // layers, one at a time: decode, convert, upload, drop the host copy
+  // layers, one at a time: decode straight to the activation type, upload, drop the host copy
   impl->linears.reserve(kLinearSlotCount);
   for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
     const auto slot = static_cast<LinearSlot>(i);
     const std::string what = strf("layer '%s'", linear_slot_name(slot));
-    Result<LinearWeights> layer = weights.linear(slot);
+    Result<EncodedLinear> layer = weights.linear_encoded(slot, activation);
     if (!layer) {
       Error e = std::move(layer).take_error();
       e.message = what + ": " + e.message;
       return e;
     }
     const LayerShape want = expected_shape(slot, dims);
-    Result<LinearDevice> device = impl->upload_layer(what, layer.value(), want.out, want.in);
+    Result<LinearDevice> device = impl->upload_encoded_layer(what, layer.value(), want.out, want.in);
     if (!device) return std::move(device).take_error();
     impl->linears.push_back(std::move(device).value());
   }  // the layer's host copy is gone here, before the next one is read

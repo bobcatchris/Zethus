@@ -19,7 +19,10 @@
 // supply their own source.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -74,6 +77,25 @@ struct LinearWeights {
   std::vector<float> bias;          // empty when the layer has none
 };
 
+// One linear layer already stored in the type the device will hold it in (F32, BF16 or F16): the values LinearWeights carries,
+// rounded to `storage` once (to nearest even), row-major [out_features, in_features]. The weight bytes are written exactly once and
+// never cleared first: a block is 0.4 GB of int8, and clearing 1.8 GB of float32 that the decode then overwrites, and converting it in
+// a second pass, was most of the time a forward spent staging a block (the decode ran on one core).
+struct EncodedLinear {
+  std::uint32_t out_features{0};
+  std::uint32_t in_features{0};
+  std::uint32_t rotation_group{0};  // ConvRot group size; 0 means the layer takes its input as it is
+  DType storage{DType::F32};
+  std::uint64_t weight_bytes{0};
+  std::unique_ptr<std::byte[]> weight;
+  std::vector<float> bias;          // float32; empty when the layer has none
+
+  std::span<const std::byte> weight_data() const noexcept { return {weight.get(), static_cast<std::size_t>(weight_bytes)}; }
+};
+
+// `w` stored as `storage` (F32, BF16 or F16); the bytes are what encoding LinearWeights::weight gives, one rounding per value.
+Result<EncodedLinear> encode_linear_weights(const LinearWeights& w, DType storage);
+
 enum class LinearSlot : std::uint8_t {
   Attn1Q,
   Attn1K,
@@ -109,6 +131,10 @@ class BlockWeightSource {
  public:
   virtual ~BlockWeightSource() = default;
   virtual Result<LinearWeights> linear(LinearSlot slot) = 0;
+  // The layer stored as `storage`, which is what the block uploads. The default reads linear() and encodes it, so a source that
+  // supplies float32 values (a test's) needs nothing more; the checkpoint source overrides it to dequantize straight into
+  // `storage` on every core, with the same bytes.
+  virtual Result<EncodedLinear> linear_encoded(LinearSlot slot, DType storage);
   virtual Result<std::vector<float>> vector(VectorSlot slot) = 0;
 };
 
@@ -137,6 +163,10 @@ Result<std::vector<float>> regular_hadamard(std::uint32_t group_size);
 // The rules are the block source's: an int8 ConvRot layer is decoded, a float layer is read as it is, anything else is refused
 // by name. `file` must outlive the call only.
 Result<LinearWeights> read_linear(const SafetensorsFile& file, const std::string& stem);
+// The same layer stored as `storage` (F32, BF16 or F16), under the same checks. An int8 ConvRot layer is dequantized straight into
+// `storage` across the machine's cores (ZETHUS_DECODE_THREADS pins the count; the bytes do not depend on it): each value is
+// float32(int8) * float32(scale), rounded once, exactly what read_linear followed by an encode gives, with no float32 copy of the layer.
+Result<EncodedLinear> read_linear_encoded(const SafetensorsFile& file, const std::string& stem, DType storage);
 Result<std::vector<float>> read_vector(const SafetensorsFile& file, const std::string& key);
 
 // Reads one block of the distilled transformer checkpoint ("model.diffusion_model.transformer_blocks.<i>."), the video stream's
@@ -151,6 +181,7 @@ class CheckpointBlockSource final : public BlockWeightSource {
   Stream stream() const noexcept { return stream_; }
 
   Result<LinearWeights> linear(LinearSlot slot) override;
+  Result<EncodedLinear> linear_encoded(LinearSlot slot, DType storage) override;
   Result<std::vector<float>> vector(VectorSlot slot) override;
 
  private:

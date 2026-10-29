@@ -84,6 +84,16 @@ Result<LinearWeights> CheckpointCrossSource::linear(CrossDirection direction, Cr
   return read_linear(file_, prefix_ + cross_module_name(direction) + "." + cross_linear_slot_name(slot));
 }
 
+Result<EncodedLinear> CheckpointCrossSource::linear_encoded(CrossDirection direction, CrossLinearSlot slot, DType storage) {
+  return read_linear_encoded(file_, prefix_ + cross_module_name(direction) + "." + cross_linear_slot_name(slot), storage);
+}
+
+Result<EncodedLinear> CrossWeightSource::linear_encoded(CrossDirection direction, CrossLinearSlot slot, DType storage) {
+  Result<LinearWeights> layer = linear(direction, slot);
+  if (!layer) return std::move(layer).take_error();
+  return encode_linear_weights(layer.value(), storage);
+}
+
 Result<std::vector<float>> CheckpointCrossSource::vector(CrossDirection direction, CrossVectorSlot slot) {
   return read_vector(file_, prefix_ + cross_module_name(direction) + "." + cross_vector_slot_name(slot));
 }
@@ -428,14 +438,14 @@ Result<Ltx25JointBlock> Ltx25JointBlock::create(host::Context& context, const Bl
     for (std::size_t i = 0; i < kCrossLinearSlotCount; ++i) {
       const auto slot = static_cast<CrossLinearSlot>(i);
       const std::string what = strf("layer '%s.%s'", cross_module_name(spec.direction), cross_linear_slot_name(slot));
-      Result<LinearWeights> layer = cross_weights.linear(spec.direction, slot);
+      Result<EncodedLinear> layer = cross_weights.linear_encoded(spec.direction, slot, activation);
       if (!layer) {
         Error e = std::move(layer).take_error();
         e.message = what + ": " + e.message;
         return e;
       }
       const LayerShape want = expected_shape(slot, cross, spec.query_width, spec.key_width);
-      Result<LinearDevice> device = attention.upload_layer(what, layer.value(), want.out, want.in);
+      Result<LinearDevice> device = attention.upload_encoded_layer(what, layer.value(), want.out, want.in);
       if (!device) return std::move(device).take_error();
       spec.into->linears.push_back(std::move(device).value());
     }  // the layer's host copy is gone here, before the next one is read

@@ -1,14 +1,19 @@
 #include "zethus/core/ltx25_weights.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <initializer_list>
 #include <limits>
+#include <optional>
+#include <thread>
 #include <utility>
 
+#include "ltx25_device.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
@@ -208,11 +213,103 @@ Result<LinearWeights> CheckpointBlockSource::linear(LinearSlot slot) {
   return read_linear(file_, prefix_ + stream_prefix(stream_) + linear_slot_name(slot));
 }
 
+Result<EncodedLinear> CheckpointBlockSource::linear_encoded(LinearSlot slot, DType storage) {
+  return read_linear_encoded(file_, prefix_ + stream_prefix(stream_) + linear_slot_name(slot), storage);
+}
+
+Result<EncodedLinear> BlockWeightSource::linear_encoded(LinearSlot slot, DType storage) {
+  Result<LinearWeights> layer = linear(slot);
+  if (!layer) return std::move(layer).take_error();
+  return encode_linear_weights(layer.value(), storage);
+}
+
+Result<EncodedLinear> encode_linear_weights(const LinearWeights& w, DType storage) {
+  if (storage != DType::F32 && storage != DType::BF16 && storage != DType::F16) {
+    return make_error(Errc::Unsupported, strf("a layer is stored as F32, BF16 or F16, not %s", dtype_name(storage)));
+  }
+  EncodedLinear out;
+  out.out_features = w.out_features;
+  out.in_features = w.in_features;
+  out.rotation_group = w.rotation_group;
+  out.storage = storage;
+  out.bias = w.bias;
+  const std::vector<std::byte> bytes = detail::encode(storage, w.weight);
+  out.weight_bytes = bytes.size();
+  out.weight.reset(new std::byte[bytes.size()]);
+  std::memcpy(out.weight.get(), bytes.data(), bytes.size());
+  return out;
+}
+
 Result<std::vector<float>> CheckpointBlockSource::vector(VectorSlot slot) {
   return read_vector(file_, prefix_ + stream_prefix(stream_) + vector_slot_name(slot));
 }
 
-Result<LinearWeights> read_linear(const SafetensorsFile& file, const std::string& stem) {
+namespace {
+
+// Worker threads for the decode of one layer: ZETHUS_DECODE_THREADS pins the count (a diagnostic: the bytes do not depend on it),
+// otherwise the hardware's, up to 16; never more than one per ~1M weights, so a small layer does not pay for threads it cannot use.
+unsigned decode_workers(std::uint64_t elements) {
+  static const unsigned configured = [] {
+    if (const char* text = std::getenv("ZETHUS_DECODE_THREADS")) {
+      char* end = nullptr;
+      const unsigned long value = std::strtoul(text, &end, 10);
+      if (end != text && value >= 1 && value <= 256) return static_cast<unsigned>(value);
+    }
+    const unsigned hardware = std::thread::hardware_concurrency();
+    return std::clamp(hardware == 0 ? 1u : hardware, 1u, 16u);
+  }();
+  const std::uint64_t by_size = std::max<std::uint64_t>(elements >> 20, 1);
+  return static_cast<unsigned>(std::min<std::uint64_t>(configured, by_size));
+}
+
+// Rows [row_begin, row_end) of  float32(int8) * float32(row scale)  stored as `storage` (one rounding to nearest even for the narrow
+// types: the same product and the same rounding as decoding to float32 first and encoding after).
+void dequantize_rows(const std::int8_t* q, const float* scales, std::size_t cols, DType storage, std::byte* dst, std::size_t row_begin,
+                     std::size_t row_end) {
+  for (std::size_t row = row_begin; row < row_end; ++row) {
+    const float s = scales[row];
+    const std::int8_t* src = q + row * cols;
+    if (storage == DType::F32) {
+      float* out = reinterpret_cast<float*>(dst) + row * cols;
+      for (std::size_t col = 0; col < cols; ++col) out[col] = static_cast<float>(src[col]) * s;
+    } else if (storage == DType::BF16) {
+      std::uint16_t* out = reinterpret_cast<std::uint16_t*>(dst) + row * cols;
+      for (std::size_t col = 0; col < cols; ++col) out[col] = f32_to_bf16(static_cast<float>(src[col]) * s);
+    } else {
+      std::uint16_t* out = reinterpret_cast<std::uint16_t*>(dst) + row * cols;
+      for (std::size_t col = 0; col < cols; ++col) out[col] = f32_to_f16(static_cast<float>(src[col]) * s);
+    }
+  }
+}
+
+// The rows of a layer split between this thread and helpers; a thread that cannot be started leaves its rows to this one.
+void dequantize_parallel(const std::int8_t* q, const float* scales, std::size_t rows, std::size_t cols, DType storage, std::byte* dst) {
+  const unsigned workers = decode_workers(static_cast<std::uint64_t>(rows) * cols);
+  if (workers <= 1 || rows < 2) {
+    dequantize_rows(q, scales, cols, storage, dst, 0, rows);
+    return;
+  }
+  const std::size_t per = (rows + workers - 1) / workers;
+  std::vector<std::thread> helpers;
+  helpers.reserve(workers - 1);
+  for (unsigned t = 1; t < workers; ++t) {
+    const std::size_t begin = std::min(rows, static_cast<std::size_t>(t) * per);
+    const std::size_t end = std::min(rows, begin + per);
+    if (begin >= end) break;
+    try {
+      helpers.emplace_back(dequantize_rows, q, scales, cols, storage, dst, begin, end);
+    } catch (...) {
+      dequantize_rows(q, scales, cols, storage, dst, begin, end);
+    }
+  }
+  dequantize_rows(q, scales, cols, storage, dst, 0, std::min(rows, per));
+  for (std::thread& helper : helpers) helper.join();
+}
+
+// The one reader of a layer, for both of its forms: float32 values in `plain` (`storage` empty), or the weights already stored in
+// `storage` in `encoded`. The checks are the same either way, so the two cannot disagree about what a valid layer is.
+Status read_layer(const SafetensorsFile& file, const std::string& stem, std::optional<DType> storage, LinearWeights& plain,
+                  EncodedLinear& encoded) {
   const Reader reader(file);
   const std::string weight_key = stem + ".weight";
   const std::string scale_key = stem + ".weight_scale";
@@ -275,12 +372,19 @@ Result<LinearWeights> read_linear(const SafetensorsFile& file, const std::string
 
     // The dequantized weight is  float32(int8) * float32(scale): one float32 product, as the engine forms it.
     const auto* q = reinterpret_cast<const std::int8_t*>(quantized.value().data());
-    out.weight.resize(static_cast<std::size_t>(winfo.element_count));
-    for (std::size_t row = 0; row < out.out_features; ++row) {
-      const float s = scales.value()[row];
-      const std::int8_t* src = q + row * out.in_features;
-      float* dst = out.weight.data() + row * out.in_features;
-      for (std::size_t col = 0; col < out.in_features; ++col) dst[col] = static_cast<float>(src[col]) * s;
+    if (storage) {
+      // Straight into the storage type, across the cores: no float32 copy of the layer, no clearing pass, no second conversion pass.
+      encoded.weight_bytes = winfo.element_count * dtype_size(*storage);
+      encoded.weight.reset(new std::byte[static_cast<std::size_t>(encoded.weight_bytes)]);
+      dequantize_parallel(q, scales.value().data(), out.out_features, out.in_features, *storage, encoded.weight.get());
+    } else {
+      out.weight.resize(static_cast<std::size_t>(winfo.element_count));
+      for (std::size_t row = 0; row < out.out_features; ++row) {
+        const float s = scales.value()[row];
+        const std::int8_t* src = q + row * out.in_features;
+        float* dst = out.weight.data() + row * out.in_features;
+        for (std::size_t col = 0; col < out.in_features; ++col) dst[col] = static_cast<float>(src[col]) * s;
+      }
     }
   } else {
     if (scale != nullptr || record != nullptr) {
@@ -291,6 +395,13 @@ Result<LinearWeights> read_linear(const SafetensorsFile& file, const std::string
     if (!values) return std::move(values).take_error();
     out.weight = std::move(values).value();
     out.rotation_group = 0;
+    if (storage) {  // a layer stored in a float type is small next to the quantized ones; it is encoded after its read
+      const std::vector<std::byte> bytes = detail::encode(*storage, out.weight);
+      encoded.weight_bytes = bytes.size();
+      encoded.weight.reset(new std::byte[bytes.size()]);
+      std::memcpy(encoded.weight.get(), bytes.data(), bytes.size());
+      out.weight = {};
+    }
   }
 
   if (const TensorInfo* bias = reader.find(bias_key)) {
@@ -299,7 +410,36 @@ Result<LinearWeights> read_linear(const SafetensorsFile& file, const std::string
     if (!values) return std::move(values).take_error();
     out.bias = std::move(values).value();
   }
-  return out;
+
+  if (!storage) {
+    plain = std::move(out);
+    return {};
+  }
+  encoded.out_features = out.out_features;
+  encoded.in_features = out.in_features;
+  encoded.rotation_group = out.rotation_group;
+  encoded.storage = *storage;
+  encoded.bias = std::move(out.bias);
+  return {};
+}
+
+}  // namespace
+
+Result<LinearWeights> read_linear(const SafetensorsFile& file, const std::string& stem) {
+  LinearWeights plain;
+  EncodedLinear unused;
+  if (Status s = read_layer(file, stem, std::nullopt, plain, unused); !s.ok()) return std::move(s).take_error();
+  return plain;
+}
+
+Result<EncodedLinear> read_linear_encoded(const SafetensorsFile& file, const std::string& stem, DType storage) {
+  if (storage != DType::F32 && storage != DType::BF16 && storage != DType::F16) {
+    return make_error(Errc::Unsupported, strf("a layer is stored as F32, BF16 or F16, not %s", dtype_name(storage)));
+  }
+  LinearWeights unused;
+  EncodedLinear encoded;
+  if (Status s = read_layer(file, stem, storage, unused, encoded); !s.ok()) return std::move(s).take_error();
+  return encoded;
 }
 
 Result<std::vector<float>> read_vector(const SafetensorsFile& file, const std::string& key) {
