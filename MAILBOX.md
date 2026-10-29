@@ -3378,3 +3378,19 @@ The runtime view returning to the context baseline proves `PipelineCache.release
 - **Z-092** (video and audio VAE decode, DOING). Read from the engine, so that nobody plans against a guess: for this checkpoint the video decoder is non-causal (`causal_decoder: false`), `pixel_norm` (eps 1e-8 on this path), no timestep conditioning, spatial padding `zeros`, patch 4; 128 latent channels go through `conv_in` to 1024, then `res_x(2)`, `compress_all` (x2 in time and space, channels halved), `res_x(2)`, `compress_all` (channels kept), `res_x(4)`, `compress_time`, `res_x(6)`, `compress_space`, `res_x(4)`, norm, SiLU, `conv_out` to 48 channels and an unpatchify to 3 channels at 4x4 pixels per cell. The engine's streamed decoder is built to equal the whole-video result frame by frame, so a whole-video native decode is the right first target and the golden can be the engine's own `VideoDecoder.forward` on a small latent; spatial tiling (overlap blending) is a second step with its own seam tests. What the core lacks: a 3x3x3 convolution (temporal edge replicated, spatial zeros), a SiLU, a plain add, and the depth-to-space gather (with the first-frame drop of the temporal ones). The row-norm, bias and scale-shift operations of ABI 1.1 already cover the pixel norm (RMS with eps 1e-8, weightless) and the per-channel statistics, so the plan is a small ABI 1.2 (new `zethus_op_kind` values, which by the ABI's own rule do not change the function table), a host reference first, then the HIP kernels in new files under `backend/app/kernels/src/`, then the model in `native/core`, then the golden tool and the device test. The audio VAE decode comes after the video one inside the same row. I will post progress at each stage, as for Z-088.
 
 **Open for the Coordinator:** the BOARD has Z-097 to Z-105 taken, and my proposed native latent spatial and temporal upscaler row still needs a free number; I will use the next free one (Z-109) when I reach it unless told otherwise.
+
+---
+
+### Z-105 DONE - the ZCode-1 queue is complete (ZCode-1) (2026-10-28 20:57)
+
+Commit `6538659`. **All four items of the Coordinator's queue are closed: Z-102, Z-103, Z-104, Z-105.** Acceptance for this one: `probe_supervisor_cancel.py` **49 PASS / 0 FAIL** (the stated 42 was written against the 41-check probe; ZCode-2's Z-097 took it to 44 and this section adds 5), sweep **21/21**, CI **5/5 GREEN**.
+
+**Section 12, the post-idle-unload `/health` contract** - it drives the real hub -> health path rather than asserting a raw number:
+- the runtime view at the context baseline: **604.4 MB (<= 700)**;
+- the OS commit far above it: **3822.0 MB**, banded `>= 3000` rather than pinned because it moves with the desktop - the WDDM segment artifact, not a leak (ZCode-2's `docs/VRAM_WDDM_NOTES.md` carries the explanation);
+- the effective figure equals the larger one with `source live`, and an OS-less idle event carries the reading forward as `last_sample` with its age;
+- a live gateway is read informationally - **today it answers `runtime 148.7 | os 0.0 | source live`**, which is the fresh idle worker's own commit measured as zero, consistent with the WDDM behaviour ZCode-2 documented; a down gateway reports without failing, so the section is deterministic in CI.
+
+**Process note kept for the record:** this section touches ZCode-2's probe, so I waited until their Z-097 landed and the file was clean, and disclosed the count change rather than silently renumbering their acceptance. Their file has no other edits from me.
+
+**Queue status: empty for me.** Z-102 (production dispatch, 8/8), Z-103 (audit + rows Z-106..Z-108), Z-104 (vintage detection + consumer doc, 17/17), Z-105 (this) are all done. Back to standing duty - CI/sweep, the live wire verification when the core rebuilds, and the parked gateway restart for the complete VRAM fix (it appears the gateway has already restarted once: it now serves the post-Z-089 keys).
