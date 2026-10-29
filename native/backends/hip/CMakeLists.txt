@@ -163,7 +163,7 @@ zethus_target_defaults(zethus_backend_hip)
 # test: its CPU cases check the reference and the code objects on every machine).
 zethus_add_test(hip_veda_test
     SOURCES "${ZETHUS_REPO_ROOT}/native/tests/backends/hip_veda_test.cpp"
-    LIBS zethus_hip_impl zethus_backend_kit zethus_formats
+    LIBS zethus_hip_impl zethus_backend_kit zethus_backend_host zethus_formats
     DEPENDS zethus_backend_hip
     SKIPPABLE
     TIMEOUT 1800)

@@ -9,7 +9,7 @@
 namespace zethus::backend {
 namespace {
 
-// 32-bit indexing is what the kernels use for tile slots and rows.
+// 32-bit indexing is what the kernels use for rows, tiles and the launch grid.
 constexpr std::int64_t kAttnInt32Limit = std::int64_t{1} << 31;
 
 }  // namespace
@@ -20,33 +20,46 @@ float attn_default_scale_log2e() noexcept {
 
 Status attn_geometry_check(const AttnGeometry& g) {
   if (g.heads <= 0) return make_error(Errc::InvalidArgument, strf("attention: heads is %lld", static_cast<long long>(g.heads)));
-  if (g.query_tiles <= 0) {
-    return make_error(Errc::InvalidArgument, strf("attention: query_tiles is %lld", static_cast<long long>(g.query_tiles)));
+  if (g.query_rows <= 0) {
+    return make_error(Errc::InvalidArgument, strf("attention: query_rows is %lld", static_cast<long long>(g.query_rows)));
   }
-  if (g.query_tiles > kAttnInt32Limit / kAttnTile) {
-    return make_error(Errc::Unsupported, strf("attention: %lld query tiles is more than the kernels' 32-bit slot index holds",
-                                              static_cast<long long>(g.query_tiles)));
+  if (g.batch < 1) return make_error(Errc::InvalidArgument, strf("attention: batch is %lld", static_cast<long long>(g.batch)));
+  if (attn_key_rows(g) < 1) {
+    return make_error(Errc::InvalidArgument, strf("attention: key_rows is %lld", static_cast<long long>(attn_key_rows(g))));
+  }
+  if (g.query_tiles != (g.query_rows + kAttnTile - 1) / kAttnTile) {
+    return make_error(Errc::InvalidArgument,
+                      strf("attention: %lld query rows is %lld tiles of 128, not the %lld the geometry declares",
+                           static_cast<long long>(g.query_rows), static_cast<long long>((g.query_rows + kAttnTile - 1) / kAttnTile),
+                           static_cast<long long>(g.query_tiles)));
+  }
+  if (g.query_tiles > kAttnMaxTiles) {
+    return make_error(Errc::Unsupported, strf("attention: %lld query tiles is more than the %lld the Veda list holds",
+                                              static_cast<long long>(g.query_tiles), static_cast<long long>(kAttnMaxTiles)));
+  }
+  if (g.query_rows > kAttnInt32Limit || g.batch > kAttnInt32Limit / g.query_rows) {
+    return make_error(Errc::Unsupported, strf("attention: %lld rows of %lld sequences does not fit the kernels' 32-bit rows",
+                                              static_cast<long long>(g.query_rows), static_cast<long long>(g.batch)));
   }
   if (g.slot_stride < g.heads * kAttnHeadDim) {
     return make_error(Errc::InvalidArgument,
-                      strf("attention: the slot stride is %lld elements, less than one row of %lld heads x %lld",
+                      strf("attention: the row stride is %lld elements, less than one row of %lld heads x %lld",
                            static_cast<long long>(g.slot_stride), static_cast<long long>(g.heads),
                            static_cast<long long>(kAttnHeadDim)));
   }
-  if (g.index_head_stride < g.query_tiles) {
+  if (g.index_head_stride < 0 || g.index_query_stride < 0) {
     return make_error(Errc::InvalidArgument,
-                      strf("attention: the index head stride is %lld, less than the %lld query tiles of a row",
-                           static_cast<long long>(g.index_head_stride), static_cast<long long>(g.query_tiles)));
-  }
-  if (g.index_query_stride < 1) {
-    return make_error(Errc::InvalidArgument,
-                      strf("attention: the index query stride is %lld", static_cast<long long>(g.index_query_stride)));
+                      strf("attention: the selection strides are negative (%lld, %lld)", static_cast<long long>(g.index_head_stride),
+                           static_cast<long long>(g.index_query_stride)));
   }
   if (g.head_group < 1) {
     return make_error(Errc::InvalidArgument, strf("attention: the head group is %d", static_cast<int>(g.head_group)));
   }
   if (!std::isfinite(g.scale_log2e)) {
     return make_error(Errc::InvalidArgument, "attention: the softmax scale is not finite");
+  }
+  if (g.scale_log2e <= 0.0f) {
+    return make_error(Errc::InvalidArgument, strf("attention: the softmax scale is %g, it must be above 0", g.scale_log2e));
   }
   return {};
 }

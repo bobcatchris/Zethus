@@ -2,6 +2,7 @@
 add_library(zethus_backend_kit STATIC
     src/adapter.cpp
     src/attn.cpp
+    src/attn_bind.cpp
     src/gemm.cpp
     src/host_attn.cpp
     src/host_gemm.cpp

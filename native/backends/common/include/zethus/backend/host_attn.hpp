@@ -12,14 +12,16 @@
 //   * One block is 32 keys, the block the kernels' selection lists are made of.
 //
 // What it deliberately is not
-//   The hardware does not accumulate in this order. On arbitrary data this reference and the device agree to
-//   bf16 resolution but not necessarily to the bit; the kernels' bit identity is judged against the Triton kernel
-//   they were proven against (native/tools/h3_veda_golden.py --capture). On the golden's exact cases every value
-//   in the whole computation is exactly representable in the type it is stored in, so there the comparison is
-//   exact, bit for bit, whatever the accumulation order of the device is.
+//   The hardware does not compute a correctly rounded sum of its products: a bf16 dot of integer operands whose
+//   exact sum is an integer differs from that integer in half of the elements on gfx1100 (measured, up to 3e-8
+//   relative). On arbitrary data this reference and the device agree to bf16 resolution (~1e-4 relative L2) but not
+//   to the bit; the kernels' bit identity is judged against the Triton kernel they were proven against
+//   (native/tools/h3_veda_golden.py --capture). On the golden's integer case every value but those dot sums is
+//   exactly representable, so the agreement there is ~1e-6.
 #pragma once
 
 #include <cstdint>
+#include <span>
 #include <vector>
 
 #include "zethus/backend/attn.hpp"
@@ -27,7 +29,7 @@
 namespace zethus::backend {
 
 // What one call needs to have allocated, in elements. Checked by the entry points so a short buffer is reported
-// rather than read past.
+// rather than read past. A buffer the operation does not take is 0 (count, valid and index for the dense forward).
 struct AttnExtents {
   std::uint64_t q{0};
   std::uint64_t k{0};
@@ -38,16 +40,15 @@ struct AttnExtents {
   std::uint64_t valid{0};
 };
 
-// The extents a geometry implies (the q/k/v/out tensors all hold slots x heads x 128 bf16 elements laid out with
-// slot_stride, the selection table heads x tiles x tiles int32).
+// The extents a geometry implies.
 AttnExtents attn_extents(const AttnGeometry& g);
 
-// Reads every buffer the tensors name and writes O. `out` is bf16 host memory of out_extent elements.
+// Writes every out row of the geometry, reading the buffers it names. Both are host memory. The Veda forward
+// requires batch 1 and key_rows == query_rows (one sequence, whose keys are its own rows).
 Status host_veda_sparse_attn(const AttnGeometry& g, const AttnTensors& t, const AttnExtents& e);
 Status host_flash_attn(const AttnGeometry& g, const AttnTensors& t, const AttnExtents& e);
 
-// The same two operations, judged against the golden file's own reference: the exact cases must agree bit for bit
-// and the random ones to bf16 resolution. Used by the tests; no device involved.
+// The same operations, judged against a golden's own reference: how many bf16 patterns differ, and the distance.
 struct AttnComparison {
   std::uint64_t elements{0};
   std::uint64_t differing_bits{0};
@@ -55,11 +56,12 @@ struct AttnComparison {
   double max_abs{0.0};
   double peak{0.0};  // the reference's largest |value|
 };
+
 // `keep`, when not null, is one byte per element; elements with 0 are not read (the padding rows of a tile).
 AttnComparison compare_bf16(const std::uint16_t* got, const std::uint16_t* want, const std::uint8_t* keep, std::size_t count);
 
 // The rows a comparison reads: the real rows of every tile (the padding rows of a tile are never an output). The
-// mask is attn_extents(g).out bytes long, for the dense layout of one (slots, heads, 128) tensor.
+// mask is attn_extents(g).out bytes long, for the dense layout of the out tensor.
 std::vector<std::uint8_t> attn_output_rows(const AttnGeometry& g, const std::int32_t* valid);
 
 }  // namespace zethus::backend

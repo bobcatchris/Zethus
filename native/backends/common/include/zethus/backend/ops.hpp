@@ -33,7 +33,14 @@ enum class OpKind : std::int32_t {
   Mul = ZETHUS_OP_MUL,
   Sqrt = ZETHUS_OP_SQRT,
   Log = ZETHUS_OP_LOG,
+  FlashAttn = ZETHUS_OP_FLASH_ATTN,
+  VedaSparseAttn = ZETHUS_OP_VEDA_SPARSE_ATTN,
 };
+
+// The two operations of ABI 1.4 (the attention of the MiniMax H3 transformer).
+constexpr bool op_is_attention(OpKind kind) noexcept {
+  return kind == OpKind::FlashAttn || kind == OpKind::VedaSparseAttn;
+}
 
 const char* op_kind_name(OpKind kind) noexcept;
 
@@ -57,6 +64,18 @@ struct OpGeometry {
   std::int64_t out_extent[3]{};  // the result's extents: CONV's O_a, DEPTH_TO_SPACE's E*S minus the dropped slice
 };
 
+// The geometry of the two attention operations (ABI 1.4), as validated and with the ABI's zero means "the natural
+// layout" resolved: row_stride is always heads * 128 or more, the selection strides are always positive. Zero for every
+// other kind.
+struct AttentionGeometry {
+  std::int64_t batch{0};              // FLASH_ATTN: the sequences; VEDA_SPARSE_ATTN: 1
+  std::int64_t key_rows{0};           // FLASH_ATTN: key and value rows of one sequence; VEDA_SPARSE_ATTN: == rows
+  std::int64_t row_stride{0};         // elements between two rows of q, k, v and out
+  std::int64_t index_head_stride{0};  // VEDA_SPARSE_ATTN: elements between two heads' selection tables
+  std::int64_t index_query_stride{0}; // VEDA_SPARSE_ATTN: elements between two rows of one head's table
+  std::int64_t head_group{0};         // heads swept together; 0 leaves it to the backend
+};
+
 // A validated request. Every field has been checked against the ABI rules; nothing here says that a
 // particular backend supports the dtypes or extents.
 struct OpProblem {
@@ -68,6 +87,7 @@ struct OpProblem {
   float eps{0.0f};     // the descriptor's value rounded to float32
   float scalar{0.0f};  // likewise
   OpGeometry geometry; // CONV and DEPTH_TO_SPACE
+  AttentionGeometry attention;  // FLASH_ATTN and VEDA_SPARSE_ATTN
 
   bool has(std::uint32_t flag) const noexcept { return (flags & flag) != 0; }
 };

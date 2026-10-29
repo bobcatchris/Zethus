@@ -1,5 +1,8 @@
 #include "zethus/backend/host_ops.hpp"
 
+#include "zethus/backend/attn_bind.hpp"
+#include "zethus/backend/host_attn.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -510,6 +513,17 @@ bool host_ops_dtype_supported(DType type) noexcept {
 }
 
 Status host_ops_supports(const OpProblem& p) {
+  if (op_is_attention(p.kind)) {  // the attention reference reads bf16 tensors and int32 tables only
+    if (p.dtype != DType::BF16) {
+      return make_error(Errc::Unsupported, strf("the host attention reference is written for bf16 tensors; %s is not one of them (%s)",
+                                                dtype_name(p.dtype), describe_op(p).c_str()));
+    }
+    if (p.kind == OpKind::VedaSparseAttn && p.aux_dtype != DType::I32) {
+      return make_error(Errc::Unsupported, strf("the host attention reference reads I32 selection tables; %s is not one of them (%s)",
+                                                dtype_name(p.aux_dtype), describe_op(p).c_str()));
+    }
+    return {};
+  }
   if (!host_ops_dtype_supported(p.dtype)) {
     return make_error(Errc::Unsupported, strf("the host reference stores operation tensors as F32, BF16 or F16; %s is not one of them (%s)",
                                               dtype_name(p.dtype), describe_op(p).c_str()));
@@ -519,6 +533,14 @@ Status host_ops_supports(const OpProblem& p) {
                                               dtype_name(p.aux_dtype), describe_op(p).c_str()));
   }
   return {};
+}
+
+Status run_attention(const OpProblem& p, const OpOperands& o) {
+  const AttnGeometry g = attn_geometry_of(p);
+  const AttnTensors t = attn_tensors_of(o);
+  const AttnExtents e = attn_extents(g);
+  if (p.kind == OpKind::FlashAttn) return host_flash_attn(g, t, e);
+  return host_veda_sparse_attn(g, t, e);
 }
 
 Status host_op_run(const OpProblem& p, const OpOperands& o) {
@@ -543,6 +565,8 @@ Status host_op_run(const OpProblem& p, const OpOperands& o) {
     case OpKind::Mul: return run_mul(p, o);
     case OpKind::Sqrt: return run_sqrt(p, o);
     case OpKind::Log: return run_log(p, o);
+    case OpKind::FlashAttn: return run_attention(p, o);
+    case OpKind::VedaSparseAttn: return run_attention(p, o);
   }
   return make_error(Errc::Unsupported, strf("the host reference has no implementation of %s", describe_op(p).c_str()));
 }

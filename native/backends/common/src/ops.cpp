@@ -5,6 +5,7 @@
 #include <initializer_list>
 #include <utility>
 
+#include "zethus/backend/attn.hpp"
 #include "zethus/runtime/checked.hpp"
 #include "zethus/runtime/strutil.hpp"
 
@@ -41,7 +42,7 @@ std::uint32_t defined_flags(OpKind kind) noexcept {
   }
 }
 
-bool uses_heads(OpKind kind) noexcept { return kind == OpKind::HeadsSplit || kind == OpKind::HeadsMerge; }
+bool uses_heads(OpKind kind) noexcept { return kind == OpKind::HeadsSplit || kind == OpKind::HeadsMerge || op_is_attention(kind); }
 }  // namespace
 
 bool op_uses_geometry(OpKind kind) noexcept {
@@ -56,6 +57,8 @@ bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept {
     case OpKind::Conv: return true;  // CONV: the weight (and the bias) have the aux type
     case OpKind::ConvTranspose: return true;  // the weight (and the bias) have the aux type
     case OpKind::Snake: return true;          // alpha and beta have the aux type
+    case OpKind::VedaSparseAttn: return true;  // the index, count and valid tables are the aux tensors
+    case OpKind::FlashAttn: return false;
     case OpKind::HeadsSplit: return (flags & ZETHUS_HEADS_SPLIT_ROPE) != 0;
     case OpKind::HeadsMerge: return (flags & ZETHUS_HEADS_MERGE_GATE) != 0;
     case OpKind::SoftmaxRows: return (flags & ZETHUS_SOFTMAX_OUTPUT_AUX) != 0;  // aux_dtype is the type of y
@@ -100,6 +103,16 @@ Result<OpBuffer> buffer(const char* name, DType type, std::initializer_list<std:
   out.written = written;
   out.in_place_with = in_place_with;
   return out;
+}
+
+// A buffer of `rows` rows `stride` elements apart, each holding `row_elements` (the attention operations' layout).
+Result<OpBuffer> span_buffer(const char* name, DType type, std::int64_t rows, std::int64_t stride, std::int64_t row_elements,
+                             bool written) {
+  const auto lead = checked::mul(static_cast<std::uint64_t>(rows - 1), static_cast<std::uint64_t>(stride));
+  const auto total = lead ? checked::add(*lead, static_cast<std::uint64_t>(row_elements)) : std::nullopt;
+  const auto count = total ? checked::to_i64(*total) : std::nullopt;
+  if (!count) return invalid(strf("op: the extent of %s overflows 64 bits", name));
+  return buffer(name, type, {*count}, written, -1);
 }
 
 // True when every 1.2 geometry field of the descriptor is 0 (what an operation that does not use them requires).
@@ -252,6 +265,73 @@ Status read_geometry(const zethus_op_desc& d, OpProblem& p) {
   return {};
 }
 
+// Reads the 1.4 geometry of an attention descriptor into p.attention and checks it against the operation's rules. The
+// caller has checked that the descriptor carries the fields and that the operation is one of the two attention kinds.
+Status read_attention_geometry(const zethus_op_desc& d, OpProblem& p) {
+  const char* kind_name = op_kind_name(p.kind);
+  AttentionGeometry& a = p.attention;
+  if (p.head_dim != kAttnHeadDim) {
+    return make_error(Errc::Unsupported, strf("op: %s is written for heads of %lld; head_dim %lld is not something its kernels compute",
+                                              kind_name, static_cast<long long>(kAttnHeadDim), static_cast<long long>(p.head_dim)));
+  }
+  if (!(p.scalar > 0.0f)) {
+    return invalid(strf("op: %s needs scalar (the factor a raw q.k product is multiplied by, log2(e) / sqrt(head_dim)) above 0 (got %g)",
+                        kind_name, static_cast<double>(p.scalar)));
+  }
+  const std::int64_t row_elements = p.heads * kAttnHeadDim;
+  a.row_stride = d.attn_row_stride == 0 ? row_elements : d.attn_row_stride;
+  if (a.row_stride < row_elements) {
+    return invalid(strf("op: %s needs attn_row_stride of at least heads * head_dim = %lld (got %lld)", kind_name,
+                        static_cast<long long>(row_elements), static_cast<long long>(d.attn_row_stride)));
+  }
+  if (d.attn_head_group < 0) {
+    return invalid(strf("op: %s needs attn_head_group of at least 0 (got %lld)", kind_name, static_cast<long long>(d.attn_head_group)));
+  }
+  a.head_group = d.attn_head_group;
+
+  if (p.kind == OpKind::FlashAttn) {
+    if (d.attn_batch < 1) {
+      return invalid(strf("op: FLASH_ATTN needs attn_batch (the sequences) of at least 1 (got %lld)", static_cast<long long>(d.attn_batch)));
+    }
+    if (d.attn_key_rows < 1) {
+      return invalid(strf("op: FLASH_ATTN needs attn_key_rows of at least 1 (got %lld)", static_cast<long long>(d.attn_key_rows)));
+    }
+    if (d.attn_index_head_stride != 0 || d.attn_index_query_stride != 0) {
+      return invalid("op: FLASH_ATTN has no selection tables, so attn_index_head_stride and attn_index_query_stride must be 0");
+    }
+    a.batch = d.attn_batch;
+    a.key_rows = d.attn_key_rows;
+    return {};
+  }
+
+  if (d.attn_batch != 0) {
+    return invalid(strf("op: VEDA_SPARSE_ATTN is self attention over one sequence; attn_batch must be 0 (got %lld)",
+                        static_cast<long long>(d.attn_batch)));
+  }
+  if (d.attn_key_rows != 0) {
+    return invalid(strf("op: VEDA_SPARSE_ATTN's keys are its own rows; attn_key_rows must be 0 (got %lld)",
+                        static_cast<long long>(d.attn_key_rows)));
+  }
+  if (p.rows % kAttnTile != 0) {
+    return invalid(strf("op: VEDA_SPARSE_ATTN pads the sequence into whole tiles of %lld rows; rows must be a multiple of it (got %lld)",
+                        static_cast<long long>(kAttnTile), static_cast<long long>(p.rows)));
+  }
+  const std::int64_t tiles = p.rows / kAttnTile;
+  if (tiles > kAttnMaxTiles) {
+    return make_error(Errc::Unsupported, strf("op: VEDA_SPARSE_ATTN over %lld tiles is more than the %lld a selection table addresses",
+                                              static_cast<long long>(tiles), static_cast<long long>(kAttnMaxTiles)));
+  }
+  a.batch = 1;
+  a.key_rows = p.rows;
+  a.index_query_stride = d.attn_index_query_stride == 0 ? tiles : d.attn_index_query_stride;
+  a.index_head_stride = d.attn_index_head_stride == 0 ? tiles * a.index_query_stride : d.attn_index_head_stride;
+  if (a.index_query_stride < 1 || a.index_head_stride < 1) {
+    return invalid(strf("op: VEDA_SPARSE_ATTN needs positive selection strides (attn_index_head_stride %lld, attn_index_query_stride %lld)",
+                        static_cast<long long>(d.attn_index_head_stride), static_cast<long long>(d.attn_index_query_stride)));
+  }
+  return {};
+}
+
 }  // namespace
 
 const char* op_kind_name(OpKind kind) noexcept {
@@ -272,6 +352,8 @@ const char* op_kind_name(OpKind kind) noexcept {
     case OpKind::Mul: return "MUL";
     case OpKind::Sqrt: return "SQRT";
     case OpKind::Log: return "LOG";
+    case OpKind::FlashAttn: return "FLASH_ATTN";
+    case OpKind::VedaSparseAttn: return "VEDA_SPARSE_ATTN";
   }
   return "unknown";
 }
@@ -284,7 +366,7 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   }
   if (desc->reserved != 0) return invalid(strf("op: reserved must be 0 (got %d)", static_cast<int>(desc->reserved)));
   if (desc->kind <= ZETHUS_OP_INVALID) return invalid(strf("op: kind must be set (got %d)", static_cast<int>(desc->kind)));
-  if (desc->kind > ZETHUS_OP_LOG) {
+  if (desc->kind > ZETHUS_OP_VEDA_SPARSE_ATTN) {
     return make_error(Errc::Unsupported, strf("op: kind %d is not an operation this backend knows", static_cast<int>(desc->kind)));
   }
 
@@ -308,6 +390,19 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   } else if (desc->aux_dtype != ZETHUS_DTYPE_INVALID) {
     return invalid(strf("op: %s with these flags takes no vectors or tables, so aux_dtype must be 0 (got %d)", kind_name,
                         static_cast<int>(desc->aux_dtype)));
+  }
+
+  // The attention operations are bf16 on heads of 128, and the Veda tables are int32. A well formed descriptor with
+  // another type is Unsupported (not what the kernels are written for), not malformed.
+  if (op_is_attention(p.kind)) {
+    if (p.dtype != DType::BF16) {
+      return make_error(Errc::Unsupported, strf("op: %s is a bf16 operation; %s is not something its kernels compute", kind_name,
+                                                dtype_name(p.dtype)));
+    }
+    if (p.kind == OpKind::VedaSparseAttn && p.aux_dtype != DType::I32) {
+      return make_error(Errc::Unsupported,
+                        strf("op: VEDA_SPARSE_ATTN's index, count and valid are I32; %s is not", dtype_name(p.aux_dtype)));
+    }
   }
 
   // Extents: the ones the operation uses are at least 1, the others are 0.
@@ -338,7 +433,7 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   // Kind specific rules.
   const bool clamp = p.kind == OpKind::Clamp;
   const bool wants_eps = (p.kind == OpKind::RowNorm && p.has(ZETHUS_ROWNORM_RMS)) || clamp;
-  const bool wants_scalar = (p.kind == OpKind::HeadsMerge && p.has(ZETHUS_HEADS_MERGE_GATE)) || clamp;
+  const bool wants_scalar = (p.kind == OpKind::HeadsMerge && p.has(ZETHUS_HEADS_MERGE_GATE)) || clamp || op_is_attention(p.kind);
   if (p.kind == OpKind::RowNorm) {
     if (p.flags == 0) return invalid("op: ROW_NORM with no flag would be a copy; it is rejected");
     if (p.has(ZETHUS_ROWNORM_SCALE_PLUS_ONE) && !p.has(ZETHUS_ROWNORM_SCALE)) {
@@ -384,9 +479,16 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
                         "pad_before, pad_after), they must be 0",
                         kind_name));
   }
-  // The 1.4 attention fields belong to the two attention operations, which this validator answers Unsupported for above; every
-  // operation it does describe needs them to be 0 (a descriptor that ends before them has them as 0).
-  if (desc->struct_size >= ZETHUS_OP_DESC_SIZE_1_4 && !attention_fields_zero(*desc)) {
+  // The 1.4 attention fields belong to the two attention operations; every other operation needs them to be 0 (a
+  // descriptor that ends before them has them as 0).
+  if (op_is_attention(p.kind)) {
+    if (desc->struct_size < ZETHUS_OP_DESC_SIZE_1_4) {
+      return invalid(strf("op: %s takes its geometry in the ABI 1.4 fields of the descriptor; struct_size %u ends before them (it must be at "
+                          "least %u)",
+                          kind_name, static_cast<unsigned>(desc->struct_size), static_cast<unsigned>(ZETHUS_OP_DESC_SIZE_1_4)));
+    }
+    if (Status s = read_attention_geometry(*desc, p); !s.ok()) return std::move(s).take_error();
+  } else if (desc->struct_size >= ZETHUS_OP_DESC_SIZE_1_4 && !attention_fields_zero(*desc)) {
     return invalid(strf("op: %s does not use the ABI 1.4 attention geometry fields (attn_batch, attn_key_rows, attn_row_stride, "
                         "attn_index_head_stride, attn_index_query_stride, attn_head_group), they must be 0",
                         kind_name));
@@ -540,6 +642,48 @@ Result<std::vector<OpBuffer>> op_buffers(const OpProblem& p) {
       if (Status s = add(buffer("y", p.dtype, {rows, cols}, true, 0)); !s.ok()) return std::move(s).take_error();
       break;
     }
+    case OpKind::FlashAttn: {
+      const AttentionGeometry& a = p.attention;
+      const std::int64_t row_elements = p.heads * d;
+      const auto rows_of = [](std::int64_t count, std::int64_t per_sequence) -> std::optional<std::int64_t> {
+        const auto product = checked::mul(static_cast<std::uint64_t>(count), static_cast<std::uint64_t>(per_sequence));
+        return product ? checked::to_i64(*product) : std::nullopt;
+      };
+      const auto q_rows = rows_of(a.batch, rows);
+      const auto k_rows = rows_of(a.batch, a.key_rows);
+      if (!q_rows || !k_rows) return invalid("op: FLASH_ATTN's sequences multiply out beyond 64 bits");
+      if (Status s = add(span_buffer("q", p.dtype, *q_rows, a.row_stride, row_elements, false)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(span_buffer("k", p.dtype, *k_rows, a.row_stride, row_elements, false)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(span_buffer("v", p.dtype, *k_rows, a.row_stride, row_elements, false)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(span_buffer("out", p.dtype, *q_rows, a.row_stride, row_elements, true)); !s.ok()) return std::move(s).take_error();
+      const std::int64_t pad = (a.key_rows + 63) / 64 * 64;
+      if (Status s = add(buffer("vt_scratch", p.dtype, {a.batch, p.heads, d, pad}, true, -1)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
+    case OpKind::VedaSparseAttn: {
+      const AttentionGeometry& a = p.attention;
+      const std::int64_t row_elements = p.heads * d;
+      const std::int64_t tiles = rows / kAttnTile;
+      if (Status s = add(span_buffer("q", p.dtype, rows, a.row_stride, row_elements, false)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(span_buffer("k", p.dtype, rows, a.row_stride, row_elements, false)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(span_buffer("v", p.dtype, rows, a.row_stride, row_elements, false)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(span_buffer("out", p.dtype, rows, a.row_stride, row_elements, true)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("vt_scratch", p.dtype, {p.heads, d, rows}, true, -1)); !s.ok()) return std::move(s).take_error();
+      const std::int64_t row_entries = std::min(a.index_query_stride, tiles);
+      const auto head_part = checked::mul(static_cast<std::uint64_t>(p.heads - 1), static_cast<std::uint64_t>(a.index_head_stride));
+      const auto row_part = checked::mul(static_cast<std::uint64_t>(tiles - 1), static_cast<std::uint64_t>(a.index_query_stride));
+      std::optional<std::uint64_t> index_elements;
+      if (head_part && row_part) {
+        const auto tail = checked::add(*row_part, static_cast<std::uint64_t>(row_entries));
+        if (tail) index_elements = checked::add(*head_part, *tail);
+      }
+      const auto index_count = index_elements ? checked::to_i64(*index_elements) : std::nullopt;
+      if (!index_count) return invalid("op: the extent of the VEDA_SPARSE_ATTN index table overflows 64 bits");
+      if (Status s = add(buffer("index", DType::I32, {*index_count}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("count", DType::I32, {p.heads, tiles}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("valid", DType::I32, {tiles}, false, -1)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
   }
   return out;
 }
@@ -601,6 +745,19 @@ std::string describe_op(const OpProblem& p) {
                    static_cast<long long>(g.stride[2]));
     }
     if (!flags.empty()) text += " flags=" + flags;
+    return text;
+  }
+  if (op_is_attention(p.kind)) {
+    const AttentionGeometry& a = p.attention;
+    if (p.kind == OpKind::FlashAttn) {
+      text += strf(" batch=%lld sq=%lld sk=%lld heads=%lld head_dim=%lld", static_cast<long long>(a.batch), static_cast<long long>(p.rows),
+                   static_cast<long long>(a.key_rows), static_cast<long long>(p.heads), static_cast<long long>(p.head_dim));
+    } else {
+      text += strf(" rows=%lld tiles=%lld heads=%lld head_dim=%lld", static_cast<long long>(p.rows),
+                   static_cast<long long>(p.rows / kAttnTile), static_cast<long long>(p.heads), static_cast<long long>(p.head_dim));
+    }
+    text += strf(" stride=%lld scale=%g group=%lld", static_cast<long long>(a.row_stride), static_cast<double>(p.scalar),
+                 static_cast<long long>(a.head_group));
     return text;
   }
   if (uses_heads(p.kind)) {

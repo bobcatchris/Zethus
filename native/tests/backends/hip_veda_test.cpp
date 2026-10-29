@@ -35,7 +35,10 @@
 #include <vector>
 
 #include "zethus/backend/attn.hpp"
+#include "zethus/backend/attn_bind.hpp"
 #include "zethus/backend/host_attn.hpp"
+#include "zethus/backend/ops.hpp"
+#include "zethus/core/backend_host.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/formats/safetensors.hpp"
 #include "zethus/hip/attn.hpp"
@@ -271,7 +274,10 @@ CaseData load_case(const zethus::SafetensorsFile& file, const CaseRecord& record
   data.count = read_tensor<std::int32_t>(file, record.tensor("count"), zethus::DType::I32);
   data.valid = read_tensor<std::int32_t>(file, record.tensor("valid"), zethus::DType::I32);
   data.geometry.heads = record.heads;
+  data.geometry.query_rows = record.slots;
   data.geometry.query_tiles = record.tiles;
+  data.geometry.key_rows = record.slots;
+  data.geometry.batch = 1;
   data.geometry.slot_stride = record.heads * kHeadDim;
   data.geometry.index_head_stride = record.tiles * record.tiles;
   data.geometry.index_query_stride = record.tiles;
@@ -447,7 +453,7 @@ std::vector<std::uint16_t> run_veda(HipContext& ctx, DeviceCase& dc, const AttnG
   ZT_REQUIRE_OK(queued);
   zethus::Status synced = ctx.synchronize();
   ZT_REQUIRE_OK(synced);
-  return download_out(ctx, dc, static_cast<std::size_t>(zethus::backend::attn_slots(geometry) * geometry.heads * kHeadDim));
+  return download_out(ctx, dc, static_cast<std::size_t>(geometry.query_rows * geometry.batch * geometry.heads * kHeadDim));
 }
 
 // ------------------------------------------------------------------------------------------------ synthetic cases
@@ -469,7 +475,10 @@ CaseData synthesize(std::int64_t heads, std::int64_t video_tiles, std::int64_t o
   data.meta.tiles = tiles;
   data.meta.slots = slots;
   data.geometry.heads = heads;
+  data.geometry.query_rows = slots;
   data.geometry.query_tiles = tiles;
+  data.geometry.key_rows = slots;
+  data.geometry.batch = 1;
   data.geometry.slot_stride = heads * kHeadDim;
   data.geometry.index_head_stride = tiles * tiles;
   data.geometry.index_query_stride = tiles;
@@ -544,6 +553,148 @@ std::string describe(const char* label, const AttnComparison& c, double bound) {
 }
 
 double reference_bound(const CaseRecord& meta) { return meta.integer_scores ? kIntegerRelL2 : kRandomRelL2; }
+
+// ------------------------------------------------------------------------------------------------ the ABI path
+// One op_run call through the plugin's C ABI, the way the core drives it: a descriptor, the operation's buffers in
+// the ABI's order, and the output read back. The mock backend runs the host reference, the HIP backend the kernels, so
+// the same code checks both ends of ABI 1.4.
+zethus_op_desc veda_desc(const CaseData& data) {
+  zethus_op_desc d = zethus::host::make_op_desc();
+  d.kind = ZETHUS_OP_VEDA_SPARSE_ATTN;
+  d.dtype = ZETHUS_DTYPE_BF16;
+  d.aux_dtype = ZETHUS_DTYPE_I32;
+  const zethus::backend::AttnGeometry& g = data.geometry;
+  d.rows = g.query_rows;
+  d.heads = g.heads;
+  d.head_dim = zethus::backend::kAttnHeadDim;
+  d.scalar = static_cast<double>(g.scale_log2e);  // the ABI's double holds a float32 exactly
+  d.attn_row_stride = g.slot_stride;
+  d.attn_index_head_stride = g.index_head_stride;
+  d.attn_index_query_stride = g.index_query_stride;
+  d.attn_head_group = 0;  // the backend chooses
+  return d;
+}
+
+std::vector<std::uint16_t> run_veda_abi(zethus::host::Context& ctx, const zethus_op_desc& desc, const CaseData& data) {
+  const zethus::backend::AttnGeometry g = data.geometry;
+  const zethus::backend::AttnExtents e = zethus::backend::attn_extents(g);
+  const std::uint64_t scratch = static_cast<std::uint64_t>(zethus::backend::veda_v_transpose_elements(g));
+  const auto span_of = [](const auto& v) { return std::span<const std::byte>(reinterpret_cast<const std::byte*>(v.data()), v.size() * sizeof(v[0])); };
+  auto q = ctx.allocate(e.q * 2);
+  ZT_REQUIRE_OK(q);
+  auto k = ctx.allocate(e.k * 2);
+  ZT_REQUIRE_OK(k);
+  auto v = ctx.allocate(e.v * 2);
+  ZT_REQUIRE_OK(v);
+  auto out = ctx.allocate(e.out * 2);
+  ZT_REQUIRE_OK(out);
+  auto vt = ctx.allocate(scratch * 2);
+  ZT_REQUIRE_OK(vt);
+  auto index = ctx.allocate(e.index * 4);
+  ZT_REQUIRE_OK(index);
+  auto count = ctx.allocate(e.count * 4);
+  ZT_REQUIRE_OK(count);
+  auto valid = ctx.allocate(e.valid * 4);
+  ZT_REQUIRE_OK(valid);
+  ZT_REQUIRE_OK(ctx.upload(q.value(), 0, span_of(data.q)));
+  ZT_REQUIRE_OK(ctx.upload(k.value(), 0, span_of(data.k)));
+  ZT_REQUIRE_OK(ctx.upload(v.value(), 0, span_of(data.v)));
+  ZT_REQUIRE_OK(ctx.upload(index.value(), 0, span_of(data.index)));
+  ZT_REQUIRE_OK(ctx.upload(count.value(), 0, span_of(data.count)));
+  ZT_REQUIRE_OK(ctx.upload(valid.value(), 0, span_of(data.valid)));
+  const zethus::host::BufferRef refs[] = {{&q.value(), 0},     {&k.value(), 0},      {&v.value(), 0},     {&out.value(), 0},
+                                          {&vt.value(), 0},    {&index.value(), 0},  {&count.value(), 0}, {&valid.value(), 0}};
+  ZT_REQUIRE_OK(ctx.op(desc, refs));
+  ZT_REQUIRE_OK(ctx.synchronize());
+  std::vector<std::uint16_t> got(static_cast<std::size_t>(e.out));
+  ZT_REQUIRE_OK(ctx.download(out.value(), 0, std::span<std::byte>(reinterpret_cast<std::byte*>(got.data()), got.size() * 2)));
+  return got;
+}
+
+// A dense case with a batch and different query/key rows: what FLASH_ATTN may be asked for and the Veda operation not.
+CaseData make_dense_case(std::int64_t heads, std::int64_t query_rows, std::int64_t key_rows, std::int64_t batch,
+                         std::uint32_t seed) {
+  CaseData data;
+  const std::int64_t row_elements = heads * kHeadDim;
+  data.meta.name = "dense";
+  data.meta.heads = heads;
+  data.meta.slots = query_rows;
+  data.geometry.heads = heads;
+  data.geometry.query_rows = query_rows;
+  data.geometry.query_tiles = (query_rows + zethus::backend::kAttnTile - 1) / zethus::backend::kAttnTile;
+  data.geometry.key_rows = key_rows;
+  data.geometry.batch = batch;
+  data.geometry.slot_stride = row_elements;
+  data.geometry.scale_log2e = zethus::backend::attn_default_scale_log2e();
+  data.geometry.head_group = 1;
+  const auto fill = [&](std::int64_t rows, std::vector<std::uint16_t>& out) {
+    out.resize(static_cast<std::size_t>(rows * row_elements));
+    std::uint32_t state = seed;
+    for (std::uint16_t& value : out) {
+      const std::int32_t centred = static_cast<std::int32_t>(xorshift(state) % 2001u) - 1000;
+      value = zethus::f32_to_bf16(static_cast<float>(centred) / 500.0f);
+    }
+  };
+  fill(batch * query_rows, data.q);
+  fill(batch * key_rows, data.k);
+  fill(batch * key_rows, data.v);
+  data.reference.assign(data.q.size(), 0);
+  return data;
+}
+
+zethus_op_desc flash_desc(const CaseData& data) {
+  zethus_op_desc d = zethus::host::make_op_desc();
+  d.kind = ZETHUS_OP_FLASH_ATTN;
+  d.dtype = ZETHUS_DTYPE_BF16;
+  const zethus::backend::AttnGeometry& g = data.geometry;
+  d.rows = g.query_rows;
+  d.heads = g.heads;
+  d.head_dim = zethus::backend::kAttnHeadDim;
+  d.scalar = static_cast<double>(g.scale_log2e);
+  d.attn_batch = g.batch;
+  d.attn_key_rows = g.key_rows;
+  d.attn_row_stride = g.slot_stride;
+  d.attn_head_group = 0;
+  return d;
+}
+
+std::vector<std::uint16_t> run_flash_abi(zethus::host::Context& ctx, const zethus_op_desc& desc, const CaseData& data) {
+  const zethus::backend::AttnGeometry g = data.geometry;
+  const zethus::backend::AttnExtents e = zethus::backend::attn_extents(g);
+  const std::uint64_t scratch = static_cast<std::uint64_t>(zethus::backend::flash_v_transpose_elements(g));
+  const auto span_of = [](const auto& v) { return std::span<const std::byte>(reinterpret_cast<const std::byte*>(v.data()), v.size() * sizeof(v[0])); };
+  auto q = ctx.allocate(e.q * 2);
+  ZT_REQUIRE_OK(q);
+  auto k = ctx.allocate(e.k * 2);
+  ZT_REQUIRE_OK(k);
+  auto v = ctx.allocate(e.v * 2);
+  ZT_REQUIRE_OK(v);
+  auto out = ctx.allocate(e.out * 2);
+  ZT_REQUIRE_OK(out);
+  auto vt = ctx.allocate(scratch * 2);
+  ZT_REQUIRE_OK(vt);
+  ZT_REQUIRE_OK(ctx.upload(q.value(), 0, span_of(data.q)));
+  ZT_REQUIRE_OK(ctx.upload(k.value(), 0, span_of(data.k)));
+  ZT_REQUIRE_OK(ctx.upload(v.value(), 0, span_of(data.v)));
+  const zethus::host::BufferRef refs[] = {{&q.value(), 0}, {&k.value(), 0}, {&v.value(), 0}, {&out.value(), 0}, {&vt.value(), 0}};
+  ZT_REQUIRE_OK(ctx.op(desc, refs));
+  ZT_REQUIRE_OK(ctx.synchronize());
+  std::vector<std::uint16_t> got(static_cast<std::size_t>(e.out));
+  ZT_REQUIRE_OK(ctx.download(out.value(), 0, std::span<std::byte>(reinterpret_cast<std::byte*>(got.data()), got.size() * 2)));
+  return got;
+}
+
+zethus::host::Plugin load_plugin(const char* name) {
+  zethus::Result<zethus::host::Plugin> plugin = zethus::host::Plugin::load(zethus::host::plugin_path(ZETHUS_BIN_DIR, name));
+  if (!plugin) {
+    if (plugin.error().code == zethus::Errc::Version) {
+      ZT_SKIP(std::string("the ") + name + " plugin in the build tree was built for another ABI revision (" + plugin.error().message +
+              "); rebuild it with native/tools/build.ps1 -Preset windows-msvc-hip-release");
+    }
+    zt::fatal(__FILE__, __LINE__, std::string("loading the ") + name + " plugin failed: " + zt::error_text(plugin));
+  }
+  return std::move(plugin).value();
+}
 
 }  // namespace
 
@@ -791,4 +942,87 @@ ZT_TEST(hip_veda_device, the_production_shape_runs_at_the_kernels_measured_throu
   // the card is at its reference throughput.
   ZT_CHECK(tflops >= summary.timing_floor_tflops);
   if (tflops >= summary.timing_reference_tflops) ZT_CHECK(best <= summary.timing_budget_ms);
+}
+
+// ------------------------------------------------------------------------------------------------ CPU: ABI 1.4
+// The whole path the core takes for a Veda call, on the mock backend (the host reference behind the ABI): the
+// descriptor's 1.4 geometry, the eight buffers, the validation and the dispatch, with no GPU involved.
+ZT_TEST(hip_veda_abi, the_veda_operation_runs_through_the_c_abi_on_the_host_reference) {
+  const Summary summary = load_summary();
+  const std::vector<CaseData> cases = load_cases(summary);
+  const zethus::host::Plugin plugin = load_plugin("mock");
+  zethus::Result<zethus::host::Context> created = plugin.create_context(0);
+  ZT_REQUIRE_OK(created);
+  zethus::host::Context& ctx = created.value();
+  for (const CaseData& data : cases) {
+    const zethus_op_desc desc = veda_desc(data);
+    ZT_REQUIRE_OK(plugin.op_check(desc));
+    const std::vector<std::uint16_t> got = run_veda_abi(ctx, desc, data);
+    const std::vector<std::uint8_t> keep = zethus::backend::attn_output_rows(data.geometry, data.valid.data());
+    const AttnComparison c = zethus::backend::compare_bf16(got.data(), data.reference.data(), keep.data(), got.size());
+    const std::string line = describe(data.meta.name.c_str(), c, 0.0);
+    std::printf("    [abi] %s\n", line.c_str());
+    ZT_CHECK_EQ(c.differing_bits, 0u);  // the mock serves the same host reference the golden was generated from
+  }
+}
+
+// ------------------------------------------------------------------------------------------------ GPU: ABI 1.4
+ZT_TEST(hip_veda_device, the_veda_operation_is_bit_identical_through_the_c_abi) {
+  if (!lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+  const Summary summary = load_summary();
+  if (!summary.capture_present) ZT_SKIP("the golden has no Triton capture (run native/tools/h3_veda_golden.py --capture)");
+  const fs::path capture_path = golden_dir() / summary.capture_file;
+  if (!fs::is_regular_file(capture_path)) ZT_SKIP("the Triton capture " + capture_path.string() + " is absent");
+  zethus::Result<zethus::SafetensorsFile> opened = zethus::SafetensorsFile::open(capture_path);
+  ZT_REQUIRE_OK(opened);
+  const zethus::SafetensorsFile& capture = opened.value();
+  const std::vector<CaseData> cases = load_cases(summary);
+  const zethus::host::Plugin plugin = load_plugin("hip");
+  zethus::Result<zethus::host::Context> created = plugin.create_context(0);
+  ZT_REQUIRE_OK(created);
+  zethus::host::Context& ctx = created.value();
+  for (const CaseData& data : cases) {
+    const std::string name = data.meta.name + "/out";
+    const zethus::TensorInfo* info = capture.index().find(name);
+    if (info == nullptr) zt::fatal(__FILE__, __LINE__, "the capture has no tensor '" + name + "'");
+    const zethus::Result<std::span<const std::byte>> bytes = capture.tensor_bytes(*info);
+    ZT_REQUIRE_OK(bytes);
+    std::vector<std::uint16_t> want(static_cast<std::size_t>(info->element_count));
+    std::memcpy(want.data(), bytes.value().data(), want.size() * sizeof(std::uint16_t));
+    const zethus_op_desc desc = veda_desc(data);
+    ZT_REQUIRE_OK(plugin.op_check(desc));
+    const std::vector<std::uint16_t> got = run_veda_abi(ctx, desc, data);
+    ZT_REQUIRE_EQ(got.size(), want.size());
+    const std::vector<std::uint8_t> keep = zethus::backend::attn_output_rows(data.geometry, data.valid.data());
+    const AttnComparison c = zethus::backend::compare_bf16(got.data(), want.data(), keep.data(), got.size());
+    const std::string line = describe(data.meta.name.c_str(), c, 0.0);
+    std::printf("    [abi] %s\n", line.c_str());
+    if (c.differing_bits != 0) zt::record_failure(__FILE__, __LINE__, line);
+  }
+}
+
+// The dense operation the pipeline will use for its cross attention: several sequences in one call, query and key rows
+// that differ, against the same host reference.
+ZT_TEST(hip_veda_device, the_dense_operation_runs_through_the_c_abi_with_a_batch) {
+  if (!lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+  const CaseData data = make_dense_case(3, 256, 320, 2, 9001);
+  std::vector<std::uint16_t> expected(data.reference.size(), 0);
+  AttnTensors host;
+  host.q = data.q.data();
+  host.k = data.k.data();
+  host.v = data.v.data();
+  host.out = expected.data();
+  zethus::Status ran = zethus::backend::host_flash_attn(data.geometry, host, zethus::backend::attn_extents(data.geometry));
+  ZT_REQUIRE_OK(ran);
+  const zethus::host::Plugin plugin = load_plugin("hip");
+  zethus::Result<zethus::host::Context> created = plugin.create_context(0);
+  ZT_REQUIRE_OK(created);
+  zethus::host::Context& ctx = created.value();
+  const zethus_op_desc desc = flash_desc(data);
+  ZT_REQUIRE_OK(plugin.op_check(desc));
+  const std::vector<std::uint16_t> got = run_flash_abi(ctx, desc, data);
+  const AttnComparison c = zethus::backend::compare_bf16(got.data(), expected.data(), nullptr, got.size());
+  const std::string line = describe("dense flash (B=2, Sq=256, Sk=320)", c, kFlashRelL2);
+  std::printf("    [abi] %s\n", line.c_str());
+  ZT_CHECK(c.rel_l2 <= kFlashRelL2);
 }

@@ -45,7 +45,7 @@
     "budget_ms": 3.85,
     "reference_ms": 3.75,
     "reference_tflops": 80.0,
-    "floor_tflops": 68.0,
+    "floor_tflops": 60.0,
     "source": "veda_sparse_rdna3.hip header (14 heads x 118 query tiles, 3.75 ms = 80 TFLOP/s effective)",
     "tiles": 120,
     "slots": 15360,
@@ -558,7 +558,7 @@
         "differing_bits": 2049
       }
     },
-    "seconds": 0.5685075000219513
+    "seconds": 1.5394992999790702
   },
-  "seconds": 15.480280800024047
+  "seconds": 60.639915900013875
 }

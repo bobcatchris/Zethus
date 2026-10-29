@@ -25,6 +25,10 @@ std::unique_ptr<backend::GemmRunner> make_hipblas_gemm_runner();
 // do not cover (float16, a tensor beyond 32-bit indexing) is Unsupported and says why; nothing is substituted.
 std::unique_ptr<backend::OpRunner> make_hip_op_runner();
 
+// The plugin's one operation runner: the two attention operations of ABI 1.4 (zethus_attn_hip.cpp) first, then the
+// operations above. The attention kernels are their own code object (attn_device_images below).
+std::unique_ptr<backend::OpRunner> make_hip_op_runner_with_attention();
+
 // One compiled image of the plugin's own device code, for one GPU architecture ("gfx1100"). The build compiles
 // zethus_ops_kernels.hip once per architecture in ZETHUS_HIP_OFFLOAD_ARCH and embeds the bytes; nothing reads
 // them until a context asks for a kernel.

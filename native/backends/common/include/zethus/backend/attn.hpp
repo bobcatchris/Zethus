@@ -1,23 +1,26 @@
 // The attention operations as this repository's own kernels describe them: the Veda block-sparse selection
-// (veda_sparse_rdna3.hip) and the dense flash forward (flash_rdna3.hip).
+// (veda_sparse_rdna3.hip) and the dense flash forward (flash_rdna3.hip). ABI 1.4 defines both operations in
+// zethus/abi/backend.h; this is the host-side and device-side model every implementation is written against.
 //
 // Layout (the one the reference engine's preprocess produces, and the only one the kernels read):
 //
-//   Q, K, V, O : (slots, heads, 128) stored as bf16, slots = query_tiles * 128. The real rows of a tile are a
-//                prefix; the remaining rows are zero and never read as output. `slot_stride` is the distance in
-//                elements between two consecutive slots (heads * 128 for a contiguous tensor; the kernels only
-//                ever step by one row, so a padded leading dimension is allowed).
-//   Index      : int32 (heads, query_tiles, query_tiles). The first Count[h][q] entries of row (h, q) are the key
-//                tiles query tile q keeps, in ascending order.
-//   Count      : int32 (heads, query_tiles).
-//   Valid      : int32 (query_tiles). Real rows of every tile. A tile that is entirely padding never appears in a
-//                list; a partially padded tile is masked at its last real row.
+//   Q, K, V, O : (rows, heads, 128) stored as bf16, `slot_stride` elements between two consecutive rows. A row holds
+//                the heads one after the other, 128 elements each: element (row r, head h, channel d) is at
+//                r * slot_stride + h * 128 + d. The real rows of a Veda tile are a prefix; the rest are zero padding.
+//   Index      : int32, Veda only. Row (h, t) starts at h * index_head_stride + t * index_query_stride and holds the
+//                key tiles query tile t of head h keeps, in ascending order.
+//   Count      : int32 (heads, query_tiles), Veda only: how many entries of a row are used.
+//   Valid      : int32 (query_tiles), Veda only: the real rows of every tile. A tile that is entirely padding never
+//                appears in a list; a partially padded one is masked at its last real row.
 //
-// Both kernels are self attention: queries and keys come from the same (slots, heads, 128) tensor. The dense
-// flash kernel is the same arithmetic with the key range given by the whole sequence rather than by a list.
+// The dense flash forward is the same arithmetic over whole sequences: `batch` sequences, each with `query_rows`
+// query rows and `key_rows` key and value rows, sequence b starting at row b * query_rows of q and out and at row
+// b * key_rows of k and v. The Veda operation is self attention over one sequence, so it requires batch 1 and
+// key_rows == query_rows.
 //
-// The scale is quoted in log2 units (the kernels work with exp2): qk_scale = LOG2E / sqrt(head_dim). The Veda
-// Triton kernel this was proven against uses exactly that number.
+// The scale is quoted in log2 units (the kernels work with exp2): qk_scale = LOG2E / sqrt(head_dim), computed by the
+// caller in double and rounded to float32 once. The Veda Triton kernel this was proven against uses exactly that
+// number, and the ABI passes it in the descriptor's scalar field.
 #pragma once
 
 #include <cstdint>
@@ -28,18 +31,22 @@ namespace zethus::backend {
 
 // The geometry every implementation of the two operations is written for.
 inline constexpr std::int64_t kAttnHeadDim = 128;
-inline constexpr std::int64_t kAttnTile = 128;      // tokens per Veda tile
-inline constexpr std::int64_t kAttnBlockN = 32;     // keys of one softmax/probability step
+inline constexpr std::int64_t kAttnTile = 128;          // rows per Veda tile
+inline constexpr std::int64_t kAttnBlockN = 32;         // keys of one softmax/probability step
 inline constexpr std::int64_t kAttnMaxKeptTiles = 256;  // kept tiles per (head, query tile) the device list holds
+inline constexpr std::int64_t kAttnMaxTiles = 256;      // query tiles of the Veda operation (ABI 1.4)
 
 // The shape, the strides and the scale of one call. Everything is in elements, never bytes.
 struct AttnGeometry {
   std::int64_t heads{0};
-  std::int64_t query_tiles{0};        // slots = query_tiles * 128
-  std::int64_t slot_stride{0};        // elements between slot i and slot i + 1 (>= heads * 128)
-  std::int64_t index_head_stride{0};  // elements between two heads' selection rows
-  std::int64_t index_query_stride{0}; // elements between two query tiles' selection rows
-  float scale_log2e{0.0f};            // LOG2E / sqrt(128)
+  std::int64_t query_rows{0};         // rows of q and out per sequence
+  std::int64_t query_tiles{0};        // 128-row tiles: query_rows / 128 (Veda) or ceil(query_rows / 128) (flash)
+  std::int64_t key_rows{0};           // rows of k and v per sequence; 0 means query_rows (self attention)
+  std::int64_t batch{1};              // sequences; 1 for the Veda operation
+  std::int64_t slot_stride{0};        // elements between row i and row i + 1 (>= heads * 128)
+  std::int64_t index_head_stride{0};  // Veda: elements between two heads' selection rows
+  std::int64_t index_query_stride{0}; // Veda: elements between two query tiles' selection rows
+  float scale_log2e{0.0f};            // LOG2E / sqrt(head_dim)
   std::int32_t head_group{1};         // heads swept together per CTA group (the kernels' TLB ordering; 1 is always valid)
 };
 
@@ -54,26 +61,38 @@ struct AttnTensors {
   const void* valid{nullptr};
 };
 
-// slots of the geometry.
-inline constexpr std::int64_t attn_slots(const AttnGeometry& g) noexcept { return g.query_tiles * kAttnTile; }
-
-// Elements of the V^T transpose scratch: the whole (heads, 128, slots) transposed copy the Veda kernel reads.
-inline constexpr std::int64_t veda_v_transpose_elements(const AttnGeometry& g) noexcept {
-  return g.heads * kAttnHeadDim * attn_slots(g);
+// Rows a side holds, and the elements its buffer spans (row 0 to the last row's last channel).
+inline constexpr std::int64_t attn_key_rows(const AttnGeometry& g) noexcept { return g.key_rows > 0 ? g.key_rows : g.query_rows; }
+inline constexpr std::int64_t attn_tensor_rows(const AttnGeometry& g) noexcept { return g.batch * g.query_rows; }
+inline constexpr std::int64_t attn_key_tensor_rows(const AttnGeometry& g) noexcept { return g.batch * attn_key_rows(g); }
+inline constexpr std::int64_t attn_row_elements(const AttnGeometry& g) noexcept { return g.heads * kAttnHeadDim; }
+inline constexpr std::int64_t attn_span(std::int64_t rows, std::int64_t stride, std::int64_t row_elements) noexcept {
+  return (rows - 1) * stride + row_elements;
 }
 
-// Elements of the dense flash kernel's V^T scratch: (heads, 128, slots rounded up to 64).
+// Elements of the q/out and k/v tensors.
+inline constexpr std::int64_t attention_query_elements(const AttnGeometry& g) noexcept {
+  return attn_span(attn_tensor_rows(g), g.slot_stride, attn_row_elements(g));
+}
+inline constexpr std::int64_t attention_key_elements(const AttnGeometry& g) noexcept {
+  return attn_span(attn_key_tensor_rows(g), g.slot_stride, attn_row_elements(g));
+}
+
+// Elements of the V^T transpose scratch the kernels read.
+inline constexpr std::int64_t veda_v_transpose_elements(const AttnGeometry& g) noexcept {
+  return g.heads * kAttnHeadDim * g.query_rows;
+}
 inline constexpr std::int64_t flash_v_transpose_elements(const AttnGeometry& g) noexcept {
-  const std::int64_t slots = attn_slots(g);
-  const std::int64_t pad = (slots + 63) / 64 * 64;
-  return g.heads * kAttnHeadDim * pad;
+  const std::int64_t pad = (attn_key_rows(g) + 63) / 64 * 64;
+  return g.batch * g.heads * kAttnHeadDim * pad;
 }
 
 // Everything the kernels cannot index is refused rather than truncated: non-positive shapes, a row stride shorter
-// than a head row, or a geometry whose selection table cannot be addressed with the strides it declares.
+// than a head row, tiles that are not whole, a batch the operation does not have.
 Status attn_geometry_check(const AttnGeometry& g);
 
-// The default scale in log2 units (LOG2E / sqrt(128)), as a float32.
+// The default scale in log2 units (LOG2E / sqrt(128)), as a float32: the value the ABI passes in scalar for an
+// ordinary softmax attention, and the one the Triton kernel uses.
 float attn_default_scale_log2e() noexcept;
 
 }  // namespace zethus::backend

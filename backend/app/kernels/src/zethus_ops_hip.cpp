@@ -265,6 +265,9 @@ class HipOpRunner final : public backend::OpRunner {
         return enqueue(ctx, function.value(), blocks_for(elements), static_cast<const void*>(o.ptr[0]), o.ptr[1], elements);
       case OpKind::Log:
         return enqueue(ctx, function.value(), blocks_for(elements), static_cast<const void*>(o.ptr[0]), o.ptr[1], elements);
+      case OpKind::FlashAttn:
+      case OpKind::VedaSparseAttn:
+        break;  // the attention code object's runner (zethus_attn_hip.cpp) takes these before this one is asked
     }
     return make_error(Errc::Unsupported, strf("the HIP plugin has no kernel for %s", describe_op_text(p).c_str()));
   }

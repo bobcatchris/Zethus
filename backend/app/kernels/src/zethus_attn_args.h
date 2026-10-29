@@ -6,11 +6,11 @@
 //
 // Layout (also in native/backends/common/include/zethus/backend/attn.hpp, which is the host-side contract):
 //
-//   Q, K, V, O : (slots, heads, 128) bf16, slot_stride elements between slots
-//   Index      : int32 (heads, tiles, tiles), the first Count entries of a row ascending
-//   Count      : int32 (heads, tiles)
-//   Valid      : int32 (tiles): real rows of each tile
-//   Vt scratch : bf16, heads * 128 * slots for Veda, heads * 128 * round_up(slots, 64) for flash
+//   Q, K, V, O : (rows, heads, 128) bf16, slot_stride elements between two consecutive rows
+//   Index      : int32, the first Count entries of a row ascending (Veda only)
+//   Count      : int32 (heads, query tiles) (Veda only)
+//   Valid      : int32 (query tiles): real rows of each tile (Veda only)
+//   Vt scratch : bf16, heads * 128 * rows for Veda, batch * heads * 128 * round_up(key rows, 64) for flash
 //
 // The kernels' own file comments are the authority on the arithmetic; this file only says how much of it runs.
 #pragma once
@@ -58,22 +58,22 @@ struct LaunchPlan {
   std::uint32_t shared_bytes{0};
 };
 
-// V^T prepass: one 64-key tile of one head per block.
-constexpr LaunchPlan veda_transpose_plan(std::int64_t slots, std::int64_t heads) noexcept {
-  return LaunchPlan{static_cast<std::uint32_t>(slots / 64), static_cast<std::uint32_t>(heads), kThreads, 0};
+// V^T prepass of the self attention: one 64-row tile of one head per block (rows is a multiple of 128).
+constexpr LaunchPlan veda_transpose_plan(std::int64_t rows, std::int64_t heads) noexcept {
+  return LaunchPlan{static_cast<std::uint32_t>(rows / 64), static_cast<std::uint32_t>(heads), kThreads, 0};
 }
 // The forward: one CTA per (query tile, head), in the head-group order the kernel documents.
 constexpr LaunchPlan veda_forward_plan(std::int64_t query_tiles, std::int64_t heads) noexcept {
   return LaunchPlan{static_cast<std::uint32_t>(query_tiles * heads), 1u, kThreads, veda_shared_bytes()};
 }
-// The dense flash V^T prepass: Sk_pad / 64 tiles of every (batch, head); batch 1 here.
-constexpr LaunchPlan flash_transpose_plan(std::int64_t slots, std::int64_t heads) noexcept {
-  const std::int64_t pad = (slots + 63) / 64 * 64;
-  return LaunchPlan{static_cast<std::uint32_t>(pad / 64), static_cast<std::uint32_t>(heads), kThreads, 0};
+// The dense flash V^T prepass: key_rows / 64 tiles of every (batch, head).
+constexpr LaunchPlan flash_transpose_plan(std::int64_t key_rows, std::int64_t heads, std::int64_t batch) noexcept {
+  const std::int64_t pad = (key_rows + 63) / 64 * 64;
+  return LaunchPlan{static_cast<std::uint32_t>(pad / 64), static_cast<std::uint32_t>(batch * heads), kThreads, 0};
 }
-// The dense forward: one CTA per (query tile, head), one batch.
-constexpr LaunchPlan flash_forward_plan(std::int64_t query_tiles, std::int64_t heads) noexcept {
-  return LaunchPlan{static_cast<std::uint32_t>(query_tiles * heads), 1u, kThreads, flash_shared_bytes()};
+// The dense forward: one CTA per (query tile, head) of every sequence.
+constexpr LaunchPlan flash_forward_plan(std::int64_t query_tiles, std::int64_t heads, std::int64_t batch) noexcept {
+  return LaunchPlan{static_cast<std::uint32_t>(query_tiles * heads), static_cast<std::uint32_t>(batch), kThreads, flash_shared_bytes()};
 }
 
 }  // namespace zethus::attn
