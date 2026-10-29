@@ -190,7 +190,9 @@ class TelemetryHub:
         self._record(evt)
         kind = evt.get("event")
         if kind == "latent_frame":
-            await self.broadcast_frame(evt["job_id"], evt.get("step", 0), evt.get("frame_idx", 0), evt["webp"])
+            webp = evt.get("webp")
+            if webp is not None:
+                await self.broadcast_frame(evt.get("job_id", ""), evt.get("step", 0), evt.get("frame_idx", 0), webp)
             return
         if kind in _TELEMETRY_EVENTS:
             await self.broadcast_json(evt)
@@ -209,7 +211,10 @@ class TelemetryHub:
                 return
             if evt is _TIMEOUT:
                 continue
-            await self.ingest(evt)
+            try:
+                await self.ingest(evt)
+            except Exception as exc:
+                logger.warning("telemetry ingest failed for event %s: %s", (evt.get("event") if isinstance(evt, dict) else evt), exc)
 
     @staticmethod
     def _q_get(q, timeout: float = 1.0):

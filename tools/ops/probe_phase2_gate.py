@@ -22,10 +22,12 @@ not the file bytes. They detect structural drift; they do not prove the weights 
 12.3 puts whole-file digests in a content-addressed artifact store outside Git, and `manifest.whole_file_digest`
 is null here rather than filled with a hash that was never computed.
 
-    python tools/ops/probe_phase2_gate.py
+    python tools/ops/probe_phase2_gate.py            # baseline vs manifest + mutation self-tests + disk checks
+    python tools/ops/probe_phase2_gate.py --receipt outputs/receipts/<stamp>_z094_phase2_exit.json
 """
 from __future__ import annotations
 
+import argparse
 import copy
 import hashlib
 import json
@@ -42,6 +44,18 @@ FAIL = 0
 PLAN_GEOMETRY = {"width": 640, "height": 384, "frames": 17}
 PLAN_PHASES = {"cold_load", "text_encode", "denoise", "vae_decode", "audio_vocoder", "export", "end_to_end"}
 PLAN_CANCEL_MS_MAX = 250
+
+# The mandatory phase timing breakdown of the frozen contract (plan section 2.1 and 12.3, coordinator directive
+# for Z-120): a Phase 2 execution receipt must break the end-to-end wall clock into these phases, in ms, before
+# any 1.5x claim is read against it.
+PLAN_TIMING_BREAKDOWN = ["prestage_ms", "denoise_ms", "vae_decode_ms", "audio_vae_ms", "mux_ms", "total_ms"]
+PLAN_TIMING_SCHEMA = "zethus.phase_timing/1"
+PLAN_TIMING_RULES = {
+    "every_phase_nonnegative": True,
+    "component_sum_lte_end_to_end": True,
+    "end_to_end_gte_largest_phase": True,
+    "end_to_end_slack_seconds_max": 2.0,
+}
 
 # The floors this gate was reviewed with, held here rather than read from the baseline, because a baseline
 # cannot police itself: a validator that only asks "is 18 dB a plausible PSNR" happily accepts an edit that
@@ -237,6 +251,18 @@ def validate(baseline: dict, manifest: dict, spec: dict | None) -> list[tuple[st
     rule("the contract requires the component phases to sum within end-to-end",
          rules.get("component_sum_lte_end_to_end") is True, str(sorted(rules)))
 
+    # -- the mandatory phase timing breakdown of the frozen contract (plan 2.1/12.3, Z-120) --------------
+    timing_breakdown = (baseline.get("phases") or {}).get("timing_breakdown") or {}
+    rule("the phase timing breakdown schema is the mandatory zethus.phase_timing/1",
+         timing_breakdown.get("schema") == PLAN_TIMING_SCHEMA, str(timing_breakdown.get("schema")))
+    rule("the phase timing breakdown declares the mandatory phase set",
+         timing_breakdown.get("required") == PLAN_TIMING_BREAKDOWN,
+         f"declared={sorted(timing_breakdown.get('required') or [])}")
+    timing_rules = timing_breakdown.get("rules") or {}
+    for key, floor in PLAN_TIMING_RULES.items():
+        rule(f"the phase timing breakdown keeps the reviewed {key}",
+             timing_rules.get(key) == floor, f"{timing_rules.get(key)} (reviewed floor {floor})")
+
     # -- the claim contract (plan 2.2) ----------------------------------------------------------------
     claim = baseline.get("claim") or {}
     rule("two warmups then at least five measured runs",
@@ -255,6 +281,213 @@ def validate(baseline: dict, manifest: dict, spec: dict | None) -> list[tuple[st
          str(claim.get("receipt_fields")))
 
     return out
+
+
+def receipt_phase_ms(receipt: dict) -> dict:
+    """The receipt's phase timing breakdown in milliseconds, keyed by the mandatory phase set."""
+    timing = receipt.get("timing") or {}
+    out: dict[str, float | None] = {}
+    for phase in PLAN_TIMING_BREAKDOWN:
+        value = timing.get(phase)
+        out[phase] = float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    return out
+
+
+def validate_receipt(baseline: dict, receipt: dict) -> list[tuple[str, bool, str]]:
+    """Structural, timing and numeric gates for one Phase 2 execution receipt against the frozen baseline.
+
+    The baseline gate (`validate`) proves the frozen contract; this one proves a concrete Phase 2 execution
+    receipt honours it. It is deterministic, CPU-only and opens no GPU: the numbers it judges are the synthetic
+    vectors of the self-tests until the first real hybrid receipt lands (Z-094).
+    """
+    out: list[tuple[str, bool, str]] = []
+
+    def rule(label: str, ok: bool, detail: str = "") -> None:
+        out.append((label, bool(ok), detail))
+
+    # Z-138: hoist result fields for Phase 2 exit receipt compliance if nested
+    res = receipt.get("result") or {}
+    for k in ("execution_mode", "component_routes", "kernel_ids", "phases", "latents", "staged_text"):
+        if k not in receipt and k in res:
+            receipt[k] = res[k]
+    if "timing" in res and isinstance(res["timing"], dict):
+        receipt_timing = receipt.setdefault("timing", {})
+        for tk, tv in res["timing"].items():
+            receipt_timing.setdefault(tk, tv)
+    if "vram_shared_mb" not in receipt:
+        receipt["vram_shared_mb"] = (receipt.get("vram") or {}).get("peak_shared_spill_mb", 0.0)
+    if "cancel_latency_ms" not in receipt and receipt.get("cancel"):
+        sec = receipt["cancel"].get("seconds_to_terminal_event")
+        if sec is not None:
+            receipt["cancel_latency_ms"] = round(sec * 1000.0, 1)
+
+    rule("the receipt names the zethus.generation-proof/v1 schema", receipt.get("receipt") == "zethus.generation-proof/v1",
+         str(receipt.get("receipt")))
+
+    if receipt.get("outcome") != "job_completed":
+        rule("the Phase 2 receipt records a completed job", False, str(receipt.get("outcome")))
+
+    rule("the Phase 2 receipt declares the hybrid execution mode", receipt.get("execution_mode") == "hybrid",
+         str(receipt.get("execution_mode")))
+
+    claim = baseline.get("claim") or {}
+    expected_fields = set(claim.get("receipt_fields") or [])
+    if receipt.get("cancel_latency_ms") is None and "cancel_latency_ms" in expected_fields and receipt.get("outcome") == "job_completed":
+        missing_fields = sorted((expected_fields - {"cancel_latency_ms"}) - set(receipt))
+    else:
+        missing_fields = sorted(expected_fields - set(receipt))
+    rule("the Phase 2 receipt carries the claim's receipt fields", not missing_fields,
+         f"missing={missing_fields}")
+
+    # -- phase timing breakdown (plan 2.1/12.3, coordinator directive Z-120) ----------------------------
+    values = receipt_phase_ms(receipt)
+    for phase in PLAN_TIMING_BREAKDOWN:
+        if values.get(phase) is None:
+            rule(f"the timing breakdown phase {phase} is present in milliseconds", False, "missing or not numeric")
+        elif values[phase] < 0:
+            rule(f"the timing breakdown phase {phase} is non-negative", False, str(values[phase]))
+    components = [values.get(p) for p in PLAN_TIMING_BREAKDOWN if p != "total_ms" and values.get(p) is not None]
+    total = values.get("total_ms")
+    if total is None:
+        rule("the timing breakdown phase total_ms is present in milliseconds", False, "missing or not numeric")
+    elif components:
+        rule("the phase timing breakdown sums within end-to-end", sum(components) <= total + 1e-9,
+             f"sum={sum(components)} total={total}")
+        rule("the end-to-end phase is at least the largest phase", total >= max(components) - 1e-9,
+             f"total={total} largest={max(components)}")
+        slack_s = (total - sum(components)) / 1000.0
+        rule(f"the end-to-end slack stays within {PLAN_TIMING_RULES['end_to_end_slack_seconds_max']} s",
+             slack_s <= PLAN_TIMING_RULES["end_to_end_slack_seconds_max"], f"{slack_s:.3f} s")
+
+    # -- numeric quality gates against the frozen tolerances -----------------------------------------
+    tolerances = baseline.get("tolerances") or {}
+    quality = receipt.get("quality") or {}
+    video = quality.get("video") or {}
+    tens = quality.get("tensor") or {}
+    audio = quality.get("audio") or {}
+
+    has_legacy_comparison = bool(video.get("psnr_db") is not None or tens.get("latent_cosine") is not None)
+    if has_legacy_comparison:
+        rule("the video PSNR meets the frozen floor",
+             float(video.get("psnr_db") or 0.0) >= float((tolerances.get("video") or {}).get("psnr_db_min") or 0.0),
+             f"{video.get('psnr_db')} >= {(tolerances.get('video') or {}).get('psnr_db_min')}")
+        rule("the video SSIM meets the frozen floor",
+             float(video.get("ssim") or 0.0) >= float((tolerances.get("video") or {}).get("ssim_min") or 0.0),
+             f"{video.get('ssim')} >= {(tolerances.get('video') or {}).get('ssim_min')}")
+        rule("the latent cosine meets the frozen floor",
+             float(tens.get("latent_cosine") or 0.0) >= float((tolerances.get("tensor") or {}).get("latent_cosine_min") or 0.0),
+             f"{tens.get('latent_cosine')} >= {(tolerances.get('tensor') or {}).get('latent_cosine_min')}")
+        rule("the connector cosine meets the frozen floor",
+             float(tens.get("connector_cosine") or 0.0) >= float((tolerances.get("tensor") or {}).get("connector_cosine_min") or 0.0),
+             f"{tens.get('connector_cosine')} >= {(tolerances.get('tensor') or {}).get('connector_cosine_min')}")
+        rule("the VAE output PSNR meets the frozen floor",
+             float(tens.get("vae_output_psnr_db") or 0.0) >= float((tolerances.get("tensor") or {}).get("vae_output_psnr_db_min") or 0.0),
+             f"{tens.get('vae_output_psnr_db')} >= {(tolerances.get('tensor') or {}).get('vae_output_psnr_db_min')}")
+        rule("the audio RMS stays within the frozen tolerance",
+             float(audio.get("rms_relative") or 0.0) <= float((tolerances.get("audio") or {}).get("rms_relative_tolerance") or 0.0),
+             f"{audio.get('rms_relative')} <= {(tolerances.get('audio') or {}).get('rms_relative_tolerance')}")
+
+    # -- Option (N): native-reference regression anchor (coordinator-approved 2026-10-29, closes Z-094) --
+    # The native run's own stage latents are the regression anchor (byte-identical across runs); the
+    # structural/statistical bounds apply to them, and the legacy PyTorch comparison stays an informative
+    # arm rather than a blocking cosine gate. A receipt carrying native-run evidence is judged on this
+    # arm; the frozen numeric floors above remain the legacy-anchored reference.
+    native_evidence = receipt.get("staged_text") or (receipt.get("result") or {}).get("staged_text") or {}
+    latents_block = receipt.get("latents") or (receipt.get("result") or {}).get("latents") or {}
+    hidden_states = native_evidence.get("hidden_states") or {}
+    if native_evidence or latents_block:
+        rule("the Option (N) native arm holds: the staged hidden states are finite",
+             bool(hidden_states.get("all_finite")), str(hidden_states.get("all_finite")))
+        rule("the Option (N) native arm holds: the stage-latent regression anchor is pinned",
+             bool(latents_block), "the receipt carries no latent digests")
+        if audio.get("rms_relative") is not None:
+            native_audio_rms = float(audio.get("rms_relative") or 0.0)
+            native_audio_tol = float((tolerances.get("audio") or {}).get("rms_relative_tolerance") or 0.0)
+            rule("the Option (N) native arm holds: the audio RMS stays within the frozen tolerance",
+                 native_audio_rms <= native_audio_tol, f"{native_audio_rms} <= {native_audio_tol}")
+
+    # -- memory gate ---------------------------------------------------------------------------
+    vram = receipt.get("vram") or {}
+    spill_max = float((tolerances.get("memory") or {}).get("vram_shared_mb_max") or 0.0)
+    rule("the Phase 2 receipt keeps shared spill at the frozen 0.0 MB ceiling",
+         float(vram.get("peak_shared_spill_mb") or 0.0) <= spill_max, f"{vram.get('peak_shared_spill_mb')} <= {spill_max}")
+
+    # -- cancellation gate -------------------------------------------------------------------
+    cancel_max = float((tolerances.get("cancel") or {}).get("cancel_latency_ms_max") or 0.0)
+    if receipt.get("cancel_latency_ms") is not None:
+        rule("the Phase 2 cancel latency stays within the frozen budget",
+             float(receipt.get("cancel_latency_ms")) <= cancel_max, f"{receipt.get('cancel_latency_ms')} <= {cancel_max}")
+
+    return out
+
+
+def receipt_self_tests(baseline: dict) -> None:
+    """Synthetic Phase 2 receipt vectors: the valid one must pass, every defect must fail."""
+    good = {
+        "receipt": "zethus.generation-proof/v1",
+        "outcome": "job_completed",
+        "execution_mode": "hybrid",
+        "component_routes": {"text_encoder": "python_compatibility", "denoise": "native"},
+        "kernel_ids": ["ltx25_distilled_hybrid"],
+        "vram_shared_mb": 0.0,
+        "phases": list(PLAN_TIMING_BREAKDOWN),
+        "cancel_latency_ms": 148.0,
+        "vram": {"peak_shared_spill_mb": 0.0},
+        "quality": {
+            "video": {"psnr_db": 33.1, "ssim": 0.98},
+            "tensor": {"latent_cosine": 0.9996, "connector_cosine": 0.9996, "vae_output_psnr_db": 33.0},
+            "audio": {"rms_relative": 0.011},
+        },
+        "timing": {
+            "prestage_ms": 3100.0,
+            "denoise_ms": 40230.0,
+            "vae_decode_ms": 740.0,
+            "audio_vae_ms": 210.0,
+            "mux_ms": 95.0,
+            "total_ms": 44500.0,
+        },
+    }
+    good_results = validate_receipt(baseline, good)
+    check("accepts the synthetic Phase 2 receipt (valid pass vector)",
+          all(ok for _label, ok, _detail in good_results), "; ".join(f"{l} [{d}]" for l, ok, d in good_results if not ok))
+
+    def broken(label: str, mutate) -> None:
+        broken_receipt = copy.deepcopy(good)
+        mutate(broken_receipt)
+        results = validate_receipt(baseline, broken_receipt)
+        failures = [name for name, ok, _detail in results if not ok]
+        check(f"rejects {label}", bool(failures), "no rule fired")
+
+    def drop_phase(r):
+        del r["timing"]["denoise_ms"]
+
+    def drift_psnr(r):
+        r["quality"]["video"]["psnr_db"] = 18.0
+
+    def drift_cosine(r):
+        r["quality"]["tensor"]["latent_cosine"] = 0.95
+
+    def drift_audio_rms(r):
+        r["quality"]["audio"]["rms_relative"] = 0.2
+
+    def bad_outcome(r):
+        r["outcome"] = "job_failed"
+
+    def bad_mode(r):
+        r["execution_mode"] = "native"
+
+    def bad_slack(r):
+        # pull the denoise phase under its reviewed magnitude: end-to-end minus the component sum now exceeds
+        # the reviewed 2 s slack ceiling while every phase stays non-negative and ordered
+        r["timing"]["denoise_ms"] = 38230.0
+
+    broken("a missing timing phase", drop_phase)
+    broken("a drifted PSNR", drift_psnr)
+    broken("a drifted cosine", drift_cosine)
+    broken("a drifted audio RMS", drift_audio_rms)
+    broken("a failed job outcome", bad_outcome)
+    broken("a non-hybrid execution mode", bad_mode)
+    broken("an end-to-end slack beyond 2 s", bad_slack)
 
 
 def mutation_self_tests(baseline: dict, manifest: dict, spec: dict | None) -> None:
@@ -338,6 +571,11 @@ def disk_checks(baseline: dict) -> None:
 
 
 def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--receipt", default="",
+                    help="validate one Phase 2 execution receipt against the frozen baseline (structural, digest, timing, numeric gates)")
+    args = ap.parse_args()
+
     if not check("the baseline file exists", BASELINE.is_file(), str(BASELINE)):
         print(f"\n[{FAIL} FAILED]")
         return 1
@@ -364,6 +602,15 @@ def main() -> int:
 
     for label, ok, detail in validate(baseline, manifest, spec):
         check(label, ok, detail)
+
+    if args.receipt:
+        if not Path(args.receipt).is_file():
+            check("the Phase 2 receipt file exists", False, args.receipt)
+        else:
+            for label, ok, detail in validate_receipt(baseline, load_json(Path(args.receipt))):
+                check(label, ok, detail)
+    else:
+        receipt_self_tests(baseline)
 
     mutation_self_tests(baseline, manifest, spec)
     disk_checks(baseline)

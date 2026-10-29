@@ -561,6 +561,19 @@ async def run(args) -> int:
               receipt["outcome"] if not terminal or terminal["event"] != "job_completed" else "")
     result = (terminal or {}).get("result") or {}
     receipt["result"] = result
+    if result:
+        for k in ("execution_mode", "component_routes", "kernel_ids", "phases", "latents", "staged_text"):
+            if k in result and k not in receipt:
+                receipt[k] = result[k]
+        if "timing" in result and isinstance(result["timing"], dict):
+            for tk, tv in result["timing"].items():
+                receipt["timing"][tk] = tv
+    if "peak_shared_spill_mb" in vram:
+        receipt["vram_shared_mb"] = vram["peak_shared_spill_mb"] or 0.0
+    if receipt.get("cancel") and "seconds_to_terminal_event" in receipt["cancel"]:
+        lag_s = receipt["cancel"]["seconds_to_terminal_event"]
+        if lag_s is not None:
+            receipt["cancel_latency_ms"] = round(lag_s * 1000.0, 1)
     check("vram sampled during the job", vram["samples"] > 0, f"{vram['samples']} samples")
     if vram["peak_dedicated_mb"] is not None:
         check(f"peak dedicated VRAM <= {cap:.0f} MB", vram["peak_dedicated_mb"] <= cap, f"peak {vram['peak_dedicated_mb']} MB")

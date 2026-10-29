@@ -287,10 +287,14 @@ class EngineWorker:
             event.setdefault("vram_shared_process_mb", round(rocm_pacing.last_process_shared_mb, 1))
         except Exception:                       # a telemetry stamp must never break the event
             pass
+        is_terminal = (event.get("event") if isinstance(event, dict) else "") in (
+            "job_completed", "job_failed", "job_cancelled", "job_rejected", "job_released"
+        )
         try:
-            self.evt_q.put(event, timeout=2)
-        except Exception:                       # gateway gone: drop, never block the GPU loop
-            pass
+            self.evt_q.put(event, timeout=10 if is_terminal else 2)
+        except Exception as exc:                       # gateway gone: drop, never block the GPU loop
+            if is_terminal:
+                logger.error("failed to deliver terminal event %s to queue: %s", (event.get("event") if isinstance(event, dict) else event), exc)
 
     def new_job_id(self) -> str:
         return config.JOB_ID_PREFIX + uuid.uuid4().hex[:12]

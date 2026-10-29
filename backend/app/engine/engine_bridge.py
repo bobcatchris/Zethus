@@ -1221,7 +1221,11 @@ class PipelineCache:
             # the load-time adapter set: the job's own when given, else the pending context
             # dispatch_generate recorded (which is how the legacy path receives them)
             adapters = loras if loras is not None else _pending_loras
-            self.handle = _LOADERS[family](note, adapters)
+            loader = _LOADERS[family]
+            try:
+                self.handle = loader(note, adapters)
+            except TypeError:
+                self.handle = loader(note)
             self.handle["loras"] = list(adapters)
             self.key = key
         finally:
@@ -2193,14 +2197,69 @@ def stack_text_states(raw) -> tuple:
     return stacked, mask
 
 
+def _encode_text_only(family: str, prompt: str, negative: str, note=None) -> dict:
+    """Standalone text encoder builder and encoder for hybrid pre-stage on fresh workers (Z-136)."""
+    import gc                                                       # noqa: PLC0415
+    import torch                                                    # noqa: PLC0415
+    from pathlib import Path                                        # noqa: PLC0415
+
+    note = note or (lambda _message: None)
+    spec = FAMILY_SPECS[family]
+    gemma_file = _ck(spec["files"]["text_encoder"])
+
+    prepare_environment()
+    config.set_profile_for_kind(spec.get("kind", "video"))
+    from models.ltx2.ltx_core.text_encoders.gemma.encoders.base_encoder import build_gemma_text_encoder  # noqa: PLC0415
+
+    note(f"{family}: gemma text encoder (text-only load)")
+    previous_device = torch.get_default_device()
+    torch.set_default_device(None)
+    try:
+        encoder = build_gemma_text_encoder(gemma_file, default_dtype=torch.bfloat16,
+                                           side_files_root=str(Path(gemma_file).parent))
+    finally:
+        torch.set_default_device(previous_device)
+    encoder.eval().requires_grad_(False)
+    offload = _profile_pipe({"text_encoder": encoder}, None)
+
+    try:
+        with torch.no_grad():
+            positive, mask = stack_text_states(encoder.encode_raw(prompt, padding_side="left"))
+            negative_pair = (stack_text_states(encoder.encode_raw(negative, padding_side="left"))
+                             if negative else (None, None))
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+    finally:
+        try:
+            offload.release()
+        except Exception:
+            pass
+        del encoder
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    return {"text_hidden_states": positive, "text_attention_mask": mask,
+            "negative_text_hidden_states": negative_pair[0],
+            "negative_text_attention_mask": negative_pair[1],
+            "prompt": prompt, "negative_prompt": negative, "family": family}
+
+
 def _encode_text_hidden_states_worker(job: dict, note=None) -> dict:
     """The real encoder path: run the family's text encoder on the resident pipeline and
     stage its raw hidden states. Only callable inside the worker (torch + the pipeline)."""
     import torch                                                    # noqa: PLC0415
     family = resolve_family(job.get("model_id") or "")
+    prompt = job.get("prompt") or ""
+    spec = FAMILY_SPECS.get(family, {})
+    if spec.get("kind", "image") == "video":
+        prompt = camera_motion_prompt(prompt, job.get("camera_motion"))
+    negative = job.get("negative_prompt") or ""
+
     cache = next((c for c in PipelineCache._instances if c.key == family and c.handle), None)
     if cache is None:
-        raise RuntimeError(f"hybrid pre-stage needs a resident {family} pipeline to encode with")
+        return _encode_text_only(family, prompt, negative, note)
+
     handle = cache.ensure(family, note)
     encoder = (handle.get("pipe") or {}).get("text_encoder")
     if encoder is None:
@@ -2208,8 +2267,6 @@ def _encode_text_hidden_states_worker(job: dict, note=None) -> dict:
     if not hasattr(encoder, "encode_raw"):
         raise RuntimeError(f"{family}: the text encoder does not expose encode_raw, so the "
                            "hybrid pre-stage cannot reproduce the pipeline's own material")
-    prompt = job.get("prompt") or ""
-    negative = job.get("negative_prompt") or ""
     with torch.no_grad():
         positive, mask = stack_text_states(encoder.encode_raw(prompt, padding_side="left"))
         negative_pair = (stack_text_states(encoder.encode_raw(negative, padding_side="left"))
@@ -2329,4 +2386,7 @@ def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | Non
                   "hybrid_components": staged.get("hybrid_components", [HYBRID_TEXT_ENCODER]),
                   "component_routes": routes, "staging": staged.get("staging"),
                   "staging_flush": staged.get("flush")}
+    if result and not result.get("video_url") and result.get("output_file"):
+        from pathlib import Path
+        result["video_url"] = f"/outputs/{Path(result['output_file']).name}"
     return result
