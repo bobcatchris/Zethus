@@ -918,19 +918,12 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
     current_pass = pass_no;
     publish_progress(step, pass_no, "denoise", rounded(seconds, 1e6));
   };
-  callbacks.latent_frame = [&](const std::filesystem::path& file, std::uint32_t after_step) {
-    LatentFrame frame;
-    frame.step = after_step;
-    frame.frame_idx = 0;
-    frame.payload.path = file.string();
-    Event event;
-    event.name = "latent_frame";
-    event.job_id = job->id;
-    event.ts_unix_ns = unix_time_ns();
-    event.mode = "native";
-    event.body = std::move(frame);
-    publish(job->owner, std::move(event));
-  };
+  // The pipeline can name each stage's latent file as it is written (callbacks.latent_frame). It is not published
+  // as a latent_frame event: that event is the Studio's live preview, which the gateway consumes as a WebP picture
+  // inline or in a shared window, and a file path in it cannot be read there. The first gateway run of this core
+  // published it anyway and the telemetry hub's pump died on the event (no 'webp' in it), after which no event of
+  // the job reached the gateway and the job sat at "running" with the clip already written. The latent files are
+  // reported where the gate reads them: job_completed's result.latent_frames, and result.latents by digest.
   callbacks.vram = [&](double dedicated_mb) {
     VramSample sample;
     sample.vram_dedicated_mb = rounded(dedicated_mb, 10.0);
