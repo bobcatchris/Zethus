@@ -314,7 +314,7 @@
       "execution_mode is hybrid",
       "component_routes.name is native for transformer and veda_predictor, python_compatibility for the pre/post components",
       "kernel_ids are non-empty and name hip.veda or hip.flash",
-      "latent_cosine >= 0.999 against the Z-143 staged-noise legacy dump when an anchor is supplied",
+      "when an anchor is supplied, the receipt's latents are byte-identical to the Z-143 dump OR a measured quality.tensor.latent_cosine is >= 0.999; a receipt offering neither FAILs",
       "PSNR >= 32 dB and SSIM >= 0.96 where a legacy video comparison exists",
       "vram_shared_mb == 0.0 and the core's own shared reading stays under the 256 MiB floor",
       "cancel_latency_ms <= 250.0 with a cancelled outcome and no clip",

@@ -514,31 +514,33 @@ def validate_receipt(baseline: dict, receipt: dict, anchor: dict | None = None) 
              float(audio.get("rms_relative") or 0.0) <= float(tolerances_audio.get("rms_relative_tolerance") or 0.0),
              f"{audio.get('rms_relative')} <= {tolerances_audio.get('rms_relative_tolerance')}")
 
-    # -- the Z-143 legacy anchor: the staged-noise cosine, where the anchor is pinned ---------------------
-    # An anchor supplied but unread is a silent pass, which is exactly the failure mode this arm exists to
-    # prevent: a hybrid post-stage pops the latent refs once it has decoded them (h3_hybrid.py Z-142), so a
-    # receipt can legitimately carry no digest - and if the anchor is present, that absence must be a FAIL,
-    # not a skipped check. When the caller supplies an anchor, the receipt has to answer it.
+    # -- the Z-143 legacy anchor: byte identity or a measured cosine, never silence ----------------------
+    # The plan's rule is `latent_cosine >= 0.999`, not bit equality. Byte-identical digests are the strongest
+    # form of that (cosine exactly 1.0) and are accepted first, but requiring them would bar every faithful
+    # native implementation that decomposes the legacy engine's fused kernels or selects Veda tiles
+    # differently - a last-bit FMA or tile-boundary difference is not a defect, and the Z-127 build note
+    # records exactly that (contracting FMA alone moved the final cosine to 0.95-0.98). So the arm passes on
+    # equal digests OR a measured cosine at or above the floor, and still FAILs when the receipt offers
+    # neither - which keeps the silent-pass protection this check exists for (h3_hybrid.py's post-stage pops
+    # the latent refs, so a receipt can legitimately carry no digest at all).
     if anchor is not None:
         anchor_lat = anchor_digests(anchor)
         rec_lat = receipt_digests(receipt)
-        rule("the receipt carries a video latent digest to compare with the anchor",
-             bool(rec_lat["video"]), "no video latent digest in the receipt")
-        rule("the receipt carries an audio latent digest to compare with the anchor",
-             bool(rec_lat["audio"]), "no audio latent digest in the receipt")
-        if anchor_lat["video"] and rec_lat["video"]:
-            rule("the receipt's video latent matches the Z-143 anchor digest",
-                 rec_lat["video"] == anchor_lat["video"],
-                 f"{str(rec_lat['video'])[:16]} vs {str(anchor_lat['video'])[:16]}")
-        if anchor_lat["audio"] and rec_lat["audio"]:
-            rule("the receipt's audio latent matches the Z-143 anchor digest",
-                 rec_lat["audio"] == anchor_lat["audio"],
-                 f"{str(rec_lat['audio'])[:16]} vs {str(anchor_lat['audio'])[:16]}")
-        if tens.get("latent_cosine") is not None:
-            rule("the latent cosine reaches the anchor's 0.999 floor",
-                 float(tens.get("latent_cosine") or 0.0)
-                 >= float(tolerances_tensor.get("latent_cosine_min") or 0.999),
-                 f"{tens.get('latent_cosine')}")
+        cosine = tens.get("latent_cosine")
+        cosine_ok = cosine is not None and float(cosine) >= float(
+            tolerances_tensor.get("latent_cosine_min") or 0.999)
+        digest_video_ok = bool(anchor_lat["video"]) and rec_lat["video"] == anchor_lat["video"]
+        digest_audio_ok = bool(anchor_lat["audio"]) and rec_lat["audio"] == anchor_lat["audio"]
+
+        rule("the receipt answers the anchor with equal digests or a measured cosine",
+             digest_video_ok or digest_audio_ok or cosine is not None,
+             "neither a latent digest nor a latent_cosine in the receipt")
+        if not (digest_video_ok and digest_audio_ok):
+            rule(f"the receipt's latent cosine meets the frozen floor ({cosine if cosine is not None else 'none'})",
+                 cosine_ok, f"cosine={cosine} floor={(tolerances_tensor.get('latent_cosine_min'))}")
+        else:
+            rule("the receipt's latents are byte-identical to the Z-143 anchor (cosine exactly 1.0)",
+                 True, f"video {str(rec_lat['video'])[:16]} audio {str(rec_lat['audio'])[:16]}")
 
     # -- memory gate (rule 4) ---------------------------------------------------------------------------
     vram = receipt.get("vram") or {}
@@ -878,20 +880,37 @@ def receipt_self_tests(baseline: dict) -> None:
     broken("a dense-flash run above its wider ceiling",
            lambda r: (r.__setitem__("attention_mode", "flash"), r["timing"]["step_times_s"].__setitem__(-1, 11.0)))
 
-    # An anchor supplied against a receipt carrying no latent digest must FAIL, not skip: the hybrid post-stage
-    # pops the refs, so this is the shape a real receipt has, and a silent skip would defeat the arm.
+    # An anchor supplied against a receipt carrying no digest must FAIL, not skip: the hybrid post-stage pops
+    # the refs, so this is the shape a real receipt has, and a silent skip would defeat the arm.
     anchor = {"latents": {"video": {"sha256": "a" * 64}, "audio": {"sha256": "b" * 64}}}
-    anchored = validate_receipt(baseline, copy.deepcopy(good), anchor)
+    bare = copy.deepcopy(good)
+    bare["quality"]["tensor"].pop("latent_cosine", None)
+    anchored = validate_receipt(baseline, bare, anchor)
     anchor_failures = [name for name, ok, _d in anchored if not ok]
-    check("an anchor against a receipt with no latent digest fails rather than skipping",
-          any("carries a video latent digest" in f for f in anchor_failures), str(anchor_failures[:3]))
+    check("an anchor against a receipt with neither digest nor cosine fails rather than skipping",
+          any("answers the anchor" in f for f in anchor_failures), str(anchor_failures[:3]))
 
     matching = copy.deepcopy(good)
     matching["latents"] = {"video": {"sha256": "a" * 64}, "audio": {"sha256": "b" * 64}}
     match_results = validate_receipt(baseline, matching, anchor)
-    check("an anchor against a receipt whose digests agree passes",
+    check("an anchor against a receipt whose digests agree passes (byte-identical)",
           all(ok for _l, ok, _d in match_results),
           "; ".join(f"{l} [{d}]" for l, ok, d in match_results if not ok))
+
+    # The plan's rule is a cosine floor, not bit equality: a faithful native implementation that decomposes
+    # the legacy fused kernels will not reproduce the last bit. A measured cosine at the floor must pass.
+    cosine_only = copy.deepcopy(good)
+    cosine_only["quality"]["tensor"]["latent_cosine"] = 0.9999
+    cosine_results = validate_receipt(baseline, cosine_only, anchor)
+    check("an anchor against a receipt with a cosine at the floor but non-identical latents passes",
+          all(ok for _l, ok, _d in cosine_results),
+          "; ".join(f"{l} [{d}]" for l, ok, d in cosine_results if not ok))
+
+    below = copy.deepcopy(good)
+    below["quality"]["tensor"]["latent_cosine"] = 0.95
+    below_failures = [n for n, ok, _d in validate_receipt(baseline, below, anchor) if not ok]
+    check("an anchor against a receipt whose cosine is below the floor fails",
+          any("cosine meets the frozen floor" in f for f in below_failures), str(below_failures[:3]))
 
 
 def cancel_receipt_self_tests(baseline: dict) -> None:
