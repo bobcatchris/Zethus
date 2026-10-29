@@ -26,6 +26,7 @@ native evidence rather than against a cosine that was never measured.
     python tools/ops/probe_phase3_gate.py            # baseline vs manifest + mutation self-tests + disk checks
     python tools/ops/probe_phase3_gate.py --receipt outputs/receipts/<stamp>_z147_h3_short_exit.json
     python tools/ops/probe_phase3_gate.py --receipt <completion> --cancel-receipt <cancel> --anchor <z143>
+    python tools/ops/probe_phase3_gate.py --receipt <completion> --native-reference <option-n reference>
 """
 from __future__ import annotations
 
@@ -587,6 +588,100 @@ def validate_cancel_receipt(baseline: dict, receipt: dict) -> list[tuple[str, bo
     return out
 
 
+def validate_native_reference(baseline: dict, reference: dict) -> list[tuple[str, bool, str]]:
+    """The determinism arm: the h3-short job ran byte-for-byte across every drive path.
+
+    Phase 3 rests on the same Option (N) argument Phase 2 did - the native route cannot be diffed against a
+    PyTorch reference it no longer runs, so determinism across paths stands in for it. A Z-147 exit run that
+    is not reproducible across the gateway and a direct drive fails here rather than being quoted in prose.
+    """
+    out: list[tuple[str, bool, str]] = []
+
+    def rule(label: str, ok: bool, detail: str = "") -> None:
+        out.append((label, bool(ok), detail))
+
+    rule("the reference names the zethus.native-reference/1 schema",
+         reference.get("receipt") == "zethus.native-reference/1", str(reference.get("receipt")))
+    jobs = reference.get("jobs") or {}
+    rule("the reference compares at least two drive paths", len(jobs) >= 2, f"{len(jobs)}: {sorted(jobs)}")
+    verdict = reference.get("verdict") or {}
+    rule("the reference's own verdict reports byte-identical runs",
+         verdict.get("byte_identical_runs") is True, str(verdict.get("byte_identical_runs")))
+    rule("the reference's own verdict reports finite latents",
+         verdict.get("latents_finite") is True, str(verdict.get("latents_finite")))
+
+    digest_fields = (("output_video_latent", "file_sha256"), ("output_audio_latent", "file_sha256"),
+                     ("video", "file_sha256"), ("audio", "file_sha256"), ("mp4", "sha256"))
+    disagreements = []
+    for block, field in digest_fields:
+        present = [((job.get(block) or {}).get(field)) for job in jobs.values()]
+        present = [v for v in present if v is not None]
+        if present and len(set(present)) != 1:
+            disagreements.append(f"{block}.{field}: {len(set(present))} distinct digests")
+        elif not present:
+            disagreements.append(f"{block}.{field}: absent everywhere")
+    rule("every output latent, frame, audio and mp4 digest is identical across every drive path",
+         not disagreements, ", ".join(disagreements[:4]))
+
+    frozen = baseline.get("frozen") or {}
+    for jid, job in jobs.items():
+        for block in ("output_video_latent", "output_audio_latent"):
+            info = job.get(block) or {}
+            if info:
+                rule(f"the {jid} {block} is finite", info.get("finite") is True, str(info.get("finite")))
+        video = job.get("video") or {}
+        if video:
+            rule(f"the {jid} clip keeps the baseline geometry",
+                 video.get("width") == frozen.get("width") and video.get("height") == frozen.get("height")
+                 and video.get("frames") == frozen.get("frames"),
+                 f"{video.get('width')}x{video.get('height')} @ {video.get('frames')}f")
+        audio = job.get("audio") or {}
+        if audio:
+            rule(f"the {jid} audio is at the family's 32 kHz",
+                 int(audio.get("sample_rate") or 0) == int((frozen.get("audio") or {}).get("sample_rate") or 0),
+                 str(audio.get("sample_rate")))
+    return out
+
+
+def native_reference_self_tests(baseline: dict) -> None:
+    """Synthetic determinism vectors: the valid one must pass, every defect must fail."""
+    def job(video="c" * 64, audio="d" * 64, mp4="e" * 64, vlat="a" * 64, alat="b" * 64):
+        return {
+            "output_video_latent": {"file_sha256": vlat, "finite": True},
+            "output_audio_latent": {"file_sha256": alat, "finite": True},
+            "video": {"file_sha256": video, "width": 832, "height": 480, "frames": 22},
+            "audio": {"file_sha256": audio, "sample_rate": 32000},
+            "mp4": {"sha256": mp4},
+        }
+
+    good = {
+        "receipt": "zethus.native-reference/1",
+        "jobs": {"gateway": job(), "direct": job()},
+        "verdict": {"byte_identical_runs": True, "latents_finite": True},
+    }
+    good_results = validate_native_reference(baseline, copy.deepcopy(good))
+    check("accepts the synthetic h3-short native reference (valid pass vector)",
+          all(ok for _label, ok, _detail in good_results),
+          "; ".join(f"{l} [{d}]" for l, ok, d in good_results if not ok))
+
+    def broken(label: str, mutate) -> None:
+        broken_ref = copy.deepcopy(good)
+        mutate(broken_ref)
+        results = validate_native_reference(baseline, broken_ref)
+        failures = [name for name, ok, _detail in results if not ok]
+        check(f"rejects {label}", bool(failures), "no rule fired")
+
+    broken("a single drive path", lambda r: r["jobs"].pop("direct"))
+    broken("a latent that differs on one path",
+           lambda r: r["jobs"]["direct"]["output_video_latent"].__setitem__("file_sha256", "f" * 64))
+    broken("an mp4 that differs on one path",
+           lambda r: r["jobs"]["direct"]["mp4"].__setitem__("sha256", "f" * 64))
+    broken("a verdict that admits the runs differ",
+           lambda r: r["verdict"].__setitem__("byte_identical_runs", False))
+    broken("audio at the wrong sample rate",
+           lambda r: r["jobs"]["gateway"]["audio"].__setitem__("sample_rate", 48000))
+
+
 def validate_anchor(anchor: dict, baseline: dict) -> list[tuple[str, bool, str]]:
     """The Z-143 dump summary must pin both latents and match the baseline's recorded geometry."""
     out: list[tuple[str, bool, str]] = []
@@ -815,6 +910,8 @@ def main() -> int:
                     help="validate one h3-short cancel receipt (cancelled outcome, unwind budget, zero spill, no clip)")
     ap.add_argument("--anchor", default="",
                     help="a Z-143 legacy dump summary: its latent digests are checked against the receipt and the baseline")
+    ap.add_argument("--native-reference", default="",
+                    help="an Option (N) determinism reference: byte-identical output latents, frames, audio and mp4 across drive paths")
     args = ap.parse_args()
 
     if not check("the baseline file exists", BASELINE.is_file(), str(BASELINE)):
@@ -873,6 +970,15 @@ def main() -> int:
                 check(label, ok, detail)
     else:
         cancel_receipt_self_tests(baseline)
+
+    if args.native_reference:
+        if not Path(args.native_reference).is_file():
+            check("the h3-short native reference file exists", False, args.native_reference)
+        else:
+            for label, ok, detail in validate_native_reference(baseline, load_json(Path(args.native_reference))):
+                check(label, ok, detail)
+    else:
+        native_reference_self_tests(baseline)
 
     mutation_self_tests(baseline, manifest, spec)
     disk_checks(baseline)

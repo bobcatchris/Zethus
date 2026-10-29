@@ -25,11 +25,16 @@ is null here rather than filled with a hash that was never computed.
     python tools/ops/probe_phase2_gate.py            # baseline vs manifest + mutation self-tests + disk checks
     python tools/ops/probe_phase2_gate.py --receipt outputs/receipts/<stamp>_z094_phase2_exit.json
     python tools/ops/probe_phase2_gate.py --receipt <completion> --cancel-receipt <cancel>
+    python tools/ops/probe_phase2_gate.py --receipt <completion> --cancel-receipt <cancel> \
+        --native-reference outputs/receipts/<stamp>_z094_phase2_exit_native_reference.json
 
-The cancel arm judges the cancel invariants the completion arm cannot: a cancelled outcome, the terminal
-event inside the frozen budget, a zero spill and no clip. The two arms share the frozen tolerances but not
-the rules - a completion-only rule (a finished job, the hybrid mode, the phase breakdown) cannot hold for a
-job that was stopped mid-denoise, so it must not be asserted against the cancel receipt.
+Three receipt arms, because one receipt is not the whole of Option (N). The completion arm judges the frozen
+contract (the hybrid mode, the phase breakdown, the quality floors). The cancel arm judges the cancel
+invariants the completion arm cannot: a cancelled outcome, the terminal event inside the frozen budget, a zero
+spill and no clip. The native-reference arm judges determinism: the same job's stage latents, frames, audio and
+mp4 are byte-identical across every drive path. The arms share the frozen tolerances but not the rules - a
+completion-only rule cannot hold for a job stopped mid-denoise, and a determinism rule has nothing to say about
+a single receipt.
 """
 from __future__ import annotations
 
@@ -523,8 +528,136 @@ def validate_cancel_receipt(baseline: dict, receipt: dict) -> list[tuple[str, bo
     return out
 
 
+def validate_native_reference(baseline: dict, reference: dict) -> list[tuple[str, bool, str]]:
+    """The Option (N) determinism arm: a native-reference receipt proves the same job ran byte-for-byte
+    across drive paths.
+
+    Option (N) is what the Phase 2 co-sign rests on: the gateway hybrid run, the direct-drive run and the
+    shimmed rehearsal produced byte-identical stage latents, frames, audio and mp4, so the stage latents
+    stand in for a PyTorch reference that the native route cannot be compared against directly. Until now
+    that claim lived only in prose in MAILBOX and BOARD; this arm makes a machine read it, so a receipt that
+    quietly stopped being deterministic fails the gate instead of being quoted.
+    """
+    out: list[tuple[str, bool, str]] = []
+
+    def rule(label: str, ok: bool, detail: str = "") -> None:
+        out.append((label, bool(ok), detail))
+
+    rule("the reference names the zethus.native-reference/1 schema",
+         reference.get("receipt") == "zethus.native-reference/1", str(reference.get("receipt")))
+
+    jobs = reference.get("jobs") or {}
+    rule("the reference compares at least three drive paths",
+         len(jobs) >= 3, f"{len(jobs)} path(s): {sorted(jobs)}")
+
+    verdict = reference.get("verdict") or {}
+    rule("the reference's own verdict reports byte-identical runs",
+         verdict.get("byte_identical_runs") is True, str(verdict.get("byte_identical_runs")))
+    rule("the reference's own verdict reports finite latents",
+         verdict.get("latents_finite") is True, str(verdict.get("latents_finite")))
+
+    # -- every digest the reference records must agree across every path -------------------------------
+    digest_fields = (
+        ("latent_stage1", "file_sha256"),
+        ("latent_stage2", "file_sha256"),
+        ("video", "file_sha256"),
+        ("audio", "file_sha256"),
+    )
+    disagreements = []
+    for block, field in digest_fields:
+        values = {jid: ((job.get(block) or {}).get(field)) for jid, job in jobs.items()}
+        distinct = {v for v in values.values() if v is not None}
+        if not distinct:
+            disagreements.append(f"{block}.{field}: absent everywhere")
+        elif len(distinct) != 1:
+            disagreements.append(f"{block}.{field}: {len(distinct)} distinct digests across {len(jobs)} paths")
+    rule("every stage latent, frame and audio digest is identical across every drive path",
+         not disagreements, ", ".join(disagreements[:4]))
+
+    mp4_digests = {jid: ((job.get("mp4") or {}).get("sha256")) for jid, job in jobs.items()}
+    mp4_present = [v for v in mp4_digests.values() if v is not None]
+    rule("the mp4 digest is identical across every drive path",
+         len(mp4_present) == len(jobs) and len(set(mp4_present)) == 1,
+         f"{len(set(mp4_present))} distinct mp4 digest(s) across {len(mp4_present)} of {len(jobs)} paths")
+
+    # -- the latents are finite and the geometry is the plan's -----------------------------------------
+    frozen = (baseline.get("frozen") or {})
+    for jid, job in jobs.items():
+        for block in ("latent_stage1", "latent_stage2"):
+            info = job.get(block) or {}
+            rule(f"the {jid} {block} latents are finite", info.get("finite") is True, str(info.get("finite")))
+        video = job.get("video") or {}
+        if video:
+            rule(f"the {jid} clip keeps the baseline geometry",
+                 video.get("width") == frozen.get("width") and video.get("height") == frozen.get("height")
+                 and video.get("frames") == frozen.get("frames"),
+                 f"{video.get('width')}x{video.get('height')} @ {video.get('frames')}f vs "
+                 f"{frozen.get('width')}x{frozen.get('height')} @ {frozen.get('frames')}f")
+            rule(f"the {jid} clip size matches its own header", video.get("size_matches") is True,
+                 str(video.get("size_matches")))
+        audio = job.get("audio") or {}
+        if audio:
+            rule(f"the {jid} audio is usable stereo at the family rate",
+                 audio.get("usable") is True and audio.get("channels") == 2
+                 and int(audio.get("sample_rate") or 0) == int((frozen.get("audio") or {}).get("sample_rate") or 0),
+                 f"usable={audio.get('usable')} ch={audio.get('channels')} rate={audio.get('sample_rate')}")
+
+    # -- the determinism line each path reports must be identical --------------------------------------
+    determinism = reference.get("determinism")
+    if isinstance(determinism, list) and determinism:
+        keys = [tuple(sorted(d.keys())) for d in determinism if isinstance(d, dict)]
+        rule("every determinism entry carries the same fields", len(set(keys)) == 1,
+             f"{len(set(keys))} distinct field sets")
+
+    return out
+
+
+def native_reference_self_tests(baseline: dict) -> None:
+    """Synthetic native-reference vectors: the valid one must pass, every defect must fail."""
+    def job(lat1="a" * 64, lat2="b" * 64, vid="c" * 64, aud="d" * 64, mp4="e" * 64):
+        return {
+            "latent_stage1": {"file_sha256": lat1, "finite": True},
+            "latent_stage2": {"file_sha256": lat2, "finite": True},
+            "video": {"file_sha256": vid, "width": 640, "height": 384, "frames": 17, "size_matches": True},
+            "audio": {"file_sha256": aud, "usable": True, "channels": 2, "sample_rate": 48000},
+            "mp4": {"sha256": mp4},
+        }
+
+    good = {
+        "receipt": "zethus.native-reference/1",
+        "jobs": {"gateway": job(), "direct": job(), "rehearsal": job()},
+        "determinism": [{"path": "gateway"}, {"path": "direct"}, {"path": "rehearsal"}],
+        "verdict": {"byte_identical_runs": True, "latents_finite": True},
+    }
+    good_results = validate_native_reference(baseline, copy.deepcopy(good))
+    check("accepts the synthetic native reference (valid pass vector)",
+          all(ok for _label, ok, _detail in good_results),
+          "; ".join(f"{l} [{d}]" for l, ok, d in good_results if not ok))
+
+    def broken(label: str, mutate) -> None:
+        broken_ref = copy.deepcopy(good)
+        mutate(broken_ref)
+        results = validate_native_reference(baseline, broken_ref)
+        failures = [name for name, ok, _detail in results if not ok]
+        check(f"rejects {label}", bool(failures), "no rule fired")
+
+    broken("fewer than three drive paths",
+           lambda r: r["jobs"].pop("rehearsal"))
+    broken("a digest that differs on one path",
+           lambda r: r["jobs"]["direct"]["latent_stage1"].__setitem__("file_sha256", "f" * 64))
+    broken("an mp4 that differs on one path",
+           lambda r: r["jobs"]["direct"]["mp4"].__setitem__("sha256", "f" * 64))
+    broken("a verdict that admits the runs differ",
+           lambda r: r["verdict"].__setitem__("byte_identical_runs", False))
+    broken("a non-finite latent",
+           lambda r: r["jobs"]["gateway"]["latent_stage2"].__setitem__("finite", False))
+    broken("off-plan geometry",
+           lambda r: r["jobs"]["gateway"]["video"].__setitem__("width", 512))
+    broken("audio at the wrong sample rate",
+           lambda r: r["jobs"]["gateway"]["audio"].__setitem__("sample_rate", 32000))
+
+
 def cancel_receipt_self_tests(baseline: dict) -> None:
-    """Synthetic cancel vectors: the valid one must pass, every defect must fail."""
     good = {
         "receipt": "zethus.generation-proof/v1",
         "outcome": "job_cancelled",
@@ -743,6 +876,8 @@ def main() -> int:
                     help="validate one Phase 2 execution receipt against the frozen baseline (structural, digest, timing, numeric gates)")
     ap.add_argument("--cancel-receipt", default="",
                     help="validate one Phase 2 cancel receipt against the frozen baseline (cancelled outcome, unwind budget, zero spill, no clip)")
+    ap.add_argument("--native-reference", default="",
+                    help="validate the Option (N) determinism reference: byte-identical stage latents, frames, audio and mp4 across every drive path")
     args = ap.parse_args()
 
     if not check("the baseline file exists", BASELINE.is_file(), str(BASELINE)):
@@ -789,6 +924,15 @@ def main() -> int:
                 check(label, ok, detail)
     else:
         cancel_receipt_self_tests(baseline)
+
+    if args.native_reference:
+        if not Path(args.native_reference).is_file():
+            check("the Option (N) native reference file exists", False, args.native_reference)
+        else:
+            for label, ok, detail in validate_native_reference(baseline, load_json(Path(args.native_reference))):
+                check(label, ok, detail)
+    else:
+        native_reference_self_tests(baseline)
 
     mutation_self_tests(baseline, manifest, spec)
     disk_checks(baseline)
