@@ -72,6 +72,46 @@ def section_protocol() -> None:
           back.get("model_id") == "ltx" and "text_hidden_states" not in back, json.dumps(back))
 
 
+def section_real_contract() -> None:
+    """Z-110 follow-up: the staged block is the reference engine's own material for the text
+    conditioning head - 49 states of [1, tokens, 3840] stacked to [tokens, 3840, 49] plus the
+    0/1 mask - so the core can do the projection itself (its Z-091)."""
+    import numpy as np
+    from app.engine import engine_bridge
+
+    class Raw:
+        def __init__(self, tokens):
+            self.hidden_states = tuple(np.zeros((1, tokens, 3840), dtype="<f4") + i
+                                       for i in range(49))
+            self.attention_mask = np.ones((1, tokens), dtype="<f4")
+
+    stacked, mask = engine_bridge.stack_text_states(Raw(7))
+    check("49 Gemma states stack to [tokens, 3840, 49] float32 with the batch axis dropped",
+          stacked.shape == (7, 3840, 49) and stacked.dtype.str.endswith("f4"),
+          f"shape {stacked.shape} dtype {stacked.dtype}")
+    check("the attention mask rides beside the states as 0/1",
+          mask is not None and mask.shape == (7,) and float(mask.sum()) == 7.0,
+          f"mask shape {None if mask is None else mask.shape}")
+    check("the constants match the feature extractor (3840 x 49)",
+          engine_bridge.TEXT_STATE_EMBED_DIM == 3840
+          and engine_bridge.TEXT_STATE_LAYERS_PLUS_EMBED == 49)
+    # a wrong layer count or width is refused, not staged
+    class WrongLayers:
+        hidden_states = tuple(np.zeros((1, 4, 3840), dtype="<f4") for _ in range(20))
+        attention_mask = np.ones((1, 4), dtype="<f4")
+
+    class WrongDim:
+        hidden_states = tuple(np.zeros((1, 4, 512), dtype="<f4") for _ in range(49))
+        attention_mask = np.ones((1, 4), dtype="<f4")
+
+    for label, raw in (("20 states", WrongLayers()), ("a 512-wide state", WrongDim())):
+        try:
+            engine_bridge.stack_text_states(raw)
+            check(f"{label} is refused rather than staged", False, "no error")
+        except RuntimeError as exc:
+            check(f"{label} is refused rather than staged", True, str(exc)[:80])
+
+
 def section_staging() -> None:
     import numpy as np
     directory = staging.stage_dir(ROOT, "probe_staging")
@@ -241,6 +281,7 @@ def main() -> int:
     started = time.time()
     print("== Z-110 hybrid pre-stage probe ==")
     section_protocol()
+    section_real_contract()
     section_staging()
     section_order_and_dispatch()
     failed = [r for r in results if not r["pass"]]

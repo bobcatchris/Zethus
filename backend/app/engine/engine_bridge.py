@@ -2155,9 +2155,47 @@ def _flush_worker_vram(note=None) -> dict:
     return facts
 
 
+TEXT_STATE_LAYERS_PLUS_EMBED = 49          # the feature extractor's own num_layers_plus_embed
+TEXT_STATE_EMBED_DIM = 3840                # ... and its embedding_dim
+
+
+def stack_text_states(raw) -> tuple:
+    """The reference engine's raw text embeddings -> the staged pair the core reads.
+
+    ``raw`` is what the gemma text encoder returns from ``encode_raw``: a tuple of
+    ``num_layers_plus_embed`` (49) tensors shaped [1, tokens, 3840] - the input embeddings plus
+    one per layer - and the 0/1 attention mask. Stacking at the last axis gives the
+    [tokens, 3840, 49] block the core's text conditioning head consumes (it does the
+    projection itself, which is Z-091), so the states are staged BEFORE that projection.
+    """
+    import numpy as np
+    states = list(getattr(raw, "hidden_states", raw) or [])
+    if not states:
+        raise RuntimeError("the text encoder returned no hidden states")
+    if len(states) != TEXT_STATE_LAYERS_PLUS_EMBED:
+        raise RuntimeError(f"the text encoder returned {len(states)} states; the feature "
+                           f"extractor expects {TEXT_STATE_LAYERS_PLUS_EMBED} "
+                           "(num_layers_plus_embed)")
+    stacked = None
+    for state in states:
+        array = state.detach().cpu().float().numpy() if hasattr(state, "detach") else np.asarray(state, dtype="<f4")
+        if array.ndim == 3 and array.shape[0] == 1:
+            array = array[0]                      # drop the batch axis
+        if array.shape[-1] != TEXT_STATE_EMBED_DIM:
+            raise RuntimeError(f"a text state has last dim {array.shape[-1]}, expected "
+                               f"{TEXT_STATE_EMBED_DIM}")
+        stacked = array[..., None] if stacked is None else np.concatenate([stacked, array[..., None]], axis=-1)
+    mask = getattr(raw, "attention_mask", None)
+    if mask is not None:
+        mask = mask.detach().cpu().float().numpy() if hasattr(mask, "detach") else np.asarray(mask, dtype="<f4")
+        if mask.ndim == 2 and mask.shape[0] == 1:
+            mask = mask[0]
+    return stacked, mask
+
+
 def _encode_text_hidden_states_worker(job: dict, note=None) -> dict:
     """The real encoder path: run the family's text encoder on the resident pipeline and
-    return its hidden states. Only callable inside the worker (torch + the pipeline)."""
+    stage its raw hidden states. Only callable inside the worker (torch + the pipeline)."""
     import torch                                                    # noqa: PLC0415
     family = resolve_family(job.get("model_id") or "")
     cache = next((c for c in PipelineCache._instances if c.key == family and c.handle), None)
@@ -2167,15 +2205,18 @@ def _encode_text_hidden_states_worker(job: dict, note=None) -> dict:
     encoder = (handle.get("pipe") or {}).get("text_encoder")
     if encoder is None:
         raise RuntimeError(f"{family}: no text encoder in the resident pipeline")
+    if not hasattr(encoder, "encode_raw"):
+        raise RuntimeError(f"{family}: the text encoder does not expose encode_raw, so the "
+                           "hybrid pre-stage cannot reproduce the pipeline's own material")
     prompt = job.get("prompt") or ""
     negative = job.get("negative_prompt") or ""
     with torch.no_grad():
-        positive = encoder(prompt) if callable(encoder) else prompt
-        negative_states = encoder(negative) if (callable(encoder) and negative) else None
-    to_numpy = lambda value: value.detach().cpu().float().numpy() if hasattr(value, "detach") else value
-    return {"text_hidden_states": to_numpy(positive),
-            "negative_text_hidden_states": (to_numpy(negative_states)
-                                            if negative_states is not None else None),
+        positive, mask = stack_text_states(encoder.encode_raw(prompt, padding_side="left"))
+        negative_pair = (stack_text_states(encoder.encode_raw(negative, padding_side="left"))
+                         if negative else (None, None))
+    return {"text_hidden_states": positive, "text_attention_mask": mask,
+            "negative_text_hidden_states": negative_pair[0],
+            "negative_text_attention_mask": negative_pair[1],
             "prompt": prompt, "negative_prompt": negative, "family": family}
 
 
@@ -2204,8 +2245,10 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
     states = (encode or _encode_text_hidden_states_worker)(job, note)
     import numpy as np                                                # noqa: PLC0415
     positive = np.asarray(states["text_hidden_states"], dtype="<f4")
-    write = staging.write_safetensors(directory / "text_hidden_states.safetensors",
-                                      {"hidden_states": positive})
+    tensors = {"hidden_states": positive}
+    if states.get("text_attention_mask") is not None:
+        tensors["attention_mask"] = np.asarray(states["text_attention_mask"], dtype="<f4")
+    write = staging.write_safetensors(directory / "text_hidden_states.safetensors", tensors)
     result = {"text_hidden_states_path": write["path"],
               "hybrid_components": [HYBRID_TEXT_ENCODER],
               "staging": {"dir": str(directory),
@@ -2216,8 +2259,12 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
     negative = states.get("negative_text_hidden_states")
     if negative is not None:
         negative = np.asarray(negative, dtype="<f4")
+        negative_tensors = {"hidden_states": negative}
+        if states.get("negative_text_attention_mask") is not None:
+            negative_tensors["attention_mask"] = np.asarray(
+                states["negative_text_attention_mask"], dtype="<f4")
         write_n = staging.write_safetensors(directory / "negative_text_hidden_states.safetensors",
-                                            {"hidden_states": negative})
+                                            negative_tensors)
         result["negative_text_hidden_states_path"] = write_n["path"]
         result["staging"]["negative_text_hidden_states"] = {"shape": list(negative.shape),
                                                            "sha256": write_n["sha256"],
