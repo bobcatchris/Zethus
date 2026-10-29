@@ -343,21 +343,28 @@ def concat_clips(sources: list[dict], out_path: Path, *, fps: float | None = Non
             )
             joins.append(f"[v{index}]")
             if every_audio:
-                a_start = start / target_fps
-                a_end = (f":end={int(end) / target_fps}" if end is not None else "")
+                # `start`/`end` are SOURCE frame indices: dividing by the target rate (60)
+                # instead of the source rate (24) would leave the sound long by 1.5x the
+                # offset and desync the reel (Z-115)
+                a_start = start / source_fps
+                a_end = (f":end={int(end) / source_fps}" if end is not None else "")
                 parts.append(
                     f"[{index}:a]atrim=start={a_start}{a_end},asetpts=PTS-STARTPTS,"
                     f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a{index}]"
                 )
                 joins.append(f"[a{index}]")
-        graph = ";".join(parts) + ";" + "".join(joins) + f"concat=n={len(probed)}:v=1:a={1 if every_audio else 0}"
+        # concat emits [video][audio] in that order, so BOTH labels belong on the concat
+        # filter itself: appending the audio label later would hang it on whatever filter
+        # came last (minterpolate then reports more output labels than it has outputs)
+        graph = (";".join(parts) + ";" + "".join(joins)
+                 + f"concat=n={len(probed)}:v=1:a={1 if every_audio else 0}[vcat]"
+                 + ("[acat]" if every_audio else ""))
         if interpolate:
-            graph += "[vcat]"
             graph += ";" + f"[vcat]{interpolation_filter(target_fps)}[vout]"
         else:
-            graph += "[vout]"
+            graph += ";[vcat]null[vout]"
         if every_audio:
-            graph += "[aout]"
+            graph += ";[acat]anull[aout]"
         args = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y"]
         for entry in probed:
             args += ["-i", str(entry["path"])]
