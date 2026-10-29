@@ -15,7 +15,10 @@ import {
   isCheckpoint,
   isRunnable,
   listModels,
+  routeBadgeOf,
+  routeTooltipOf,
   useModelStore,
+  type RouteBadge,
 } from "@/store/useModelStore";
 import type { ModelInfo } from "@/types/zethus";
 import { PRECISION_PILL_TONE, precisionOf } from "@/lib/precision";
@@ -71,6 +74,16 @@ function rawTitle(model: ModelInfo): string {
   return "Raw weights (text encoder, vocoder, segmenter, adapter, ...): not a checkpoint that renders on its own";
 }
 
+/**
+ * The route badge's tone (Z-121): cyan for the native core, amber for the hybrid split, quiet for the worker -
+ * the same three tones the engine pill and the stage receipt use, so one colour means one engine everywhere.
+ */
+const ROUTE_BADGE_TONE: Record<RouteBadge, string> = {
+  NATIVE: "border-telemetry-cyan/45 bg-telemetry-cyan/10 text-telemetry-cyan",
+  HYBRID: "border-telemetry-amber/45 bg-telemetry-amber/10 text-telemetry-amber",
+  WORKER: "border-border bg-secondary text-muted-foreground",
+};
+
 function ModelRow({
   model,
   selected,
@@ -81,6 +94,9 @@ function ModelRow({
   onSelect: () => void;
 }) {
   const raw = !isCheckpoint(model);
+  // A raw file has no pipeline of its own, so it has no route to badge; nor does a checkpoint on a gateway that
+  // publishes no routing yet. Either way the row shows no badge rather than a guess.
+  const routeBadge = raw ? null : routeBadgeOf(model);
   return (
     <button
       type="button"
@@ -122,6 +138,20 @@ function ModelRow({
       >
         {model.model_id}
       </span>
+      {/* Where this checkpoint's jobs run, in one word; the tooltip carries the gateway's reason and the
+          pipeline's parts (Z-121). Six characters wide, so it costs the id a fixed 44 px and nothing else. */}
+      {routeBadge !== null && (
+        <span
+          data-route={routeBadge}
+          title={routeTooltipOf(model)}
+          className={cn(
+            "w-11 shrink-0 rounded border px-1 py-px text-center font-mono text-[9px] font-semibold",
+            ROUTE_BADGE_TONE[routeBadge]
+          )}
+        >
+          {routeBadge}
+        </span>
+      )}
       {!isRunnable(model) ? (
         <span
           title="Cataloged, but the engine has no pipeline for this checkpoint yet"

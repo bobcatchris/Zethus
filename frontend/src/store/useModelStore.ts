@@ -2,8 +2,10 @@ import { create } from "zustand";
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
 import type {
   FeatureState,
+  ModelComponents,
   ModelFeature,
   ModelInfo,
+  ModelRoute,
   ModelsResponse,
 } from "@/types/zethus";
 
@@ -108,6 +110,146 @@ export function isCheckpoint(model: ModelInfo | null | undefined): boolean {
 /** A checkpoint a masked repaint can run on: one the engine renders with and whose inpaint path is wired. */
 export function canInpaint(model: ModelInfo | null | undefined): boolean {
   return !!model && isCheckpoint(model) && isRunnable(model) && featureOfModel(model, "inpaint") === "ready";
+}
+
+// -----------------------------------------------------------------------------------------------------------
+// Route and component readiness (Z-121)
+//
+// The gateway publishes, per checkpoint, where its jobs run (`route`) and what its pipeline is made of
+// (`components`, Z-113). Both are optional: a gateway that publishes neither must not make the row claim
+// anything, so every reader here returns null rather than a default, and the row shows no badge at all.
+// -----------------------------------------------------------------------------------------------------------
+
+/** The badge a checkpoint row carries. All three are six characters, so the badge is a fixed width. */
+export type RouteBadge = "NATIVE" | "HYBRID" | "WORKER";
+
+/**
+ * The row's fixed-width furniture at the narrowest supported window (360 px), in px: the pick circle (14), the
+ * four gaps (4 x 8), the row's own padding (2 x 8), the size column (48) and the tier badge's worst case (46).
+ * The route badge is added on top. 168 + 44 + 120 = 332, so at 360 px the id still has 148 px and truncates
+ * rather than pushing the badges off the row.
+ */
+export const MODEL_ROW_FIXED_PX = 168;
+
+/** The route badge's width: six characters of 9 px mono plus 2 px of padding a side. */
+export const ROUTE_BADGE_PX = 44;
+
+/** The least room the checkpoint id keeps before it starts truncating. */
+export const MIN_NAME_PX = 120;
+
+const ROUTE_MODES: ReadonlyArray<ModelRoute["mode"]> = ["native", "hybrid", "legacy"];
+
+/**
+ * The checkpoint's route, or null when the gateway published none (or published a word this Studio does not
+ * know - an unknown mode is not drawn as if it were one of the three).
+ */
+export function routeOfModel(model: ModelInfo | null | undefined): ModelRoute | null {
+  const route = model?.route;
+  if (typeof route !== "object" || route === null) return null;
+  if (!ROUTE_MODES.includes(route.mode)) return null;
+  return route;
+}
+
+/** The badge for a checkpoint's route: NATIVE, HYBRID, WORKER; null when there is no route to show. */
+export function routeBadgeOf(model: ModelInfo | null | undefined): RouteBadge | null {
+  const route = routeOfModel(model);
+  if (route === null) return null;
+  if (route.mode === "native") return "NATIVE";
+  if (route.mode === "hybrid") return "HYBRID";
+  return "WORKER";
+}
+
+/** What a checkpoint's pipeline declares and what is really on disk (Z-113), as far as the gateway said. */
+export interface ComponentReadiness {
+  /** Components the family's manifest declares; null when the gateway did not say. */
+  declared: number | null;
+  /** Components found on disk (or, failing that, real local files); null when the gateway did not say. */
+  present: number | null;
+  /** Components the catalogue could not find, by name. */
+  missing: string[];
+  /** "verified" when the manifest's digests match the files, otherwise the gateway's own word; null if silent. */
+  manifest: string | null;
+  /** Component name -> where it runs, when the gateway publishes the split (Z-113). */
+  routes: Record<string, string> | null;
+}
+
+const countOf = (value: unknown): number | null =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.round(value) : null;
+
+/**
+ * The component readiness a checkpoint publishes, or null when it publishes none. Every field is read
+ * defensively: a partial object from a newer gateway must not make the row print "undefined of undefined".
+ */
+export function componentReadinessOf(model: ModelInfo | null | undefined): ComponentReadiness | null {
+  const components: ModelComponents | undefined = model?.components;
+  if (typeof components !== "object" || components === null) return null;
+  const declared = countOf(components.declared);
+  const present = countOf(components.present) ?? countOf(components.local);
+  const missing = Array.isArray(components.missing)
+    ? components.missing.filter((name): name is string => typeof name === "string" && name.trim() !== "")
+    : [];
+  const manifest =
+    typeof components.manifest === "string" && components.manifest.trim() !== ""
+      ? components.manifest.trim()
+      : null;
+  const routes =
+    typeof components.routes === "object" && components.routes !== null
+      ? Object.fromEntries(
+          Object.entries(components.routes).filter(
+            (entry): entry is [string, string] => typeof entry[1] === "string"
+          )
+        )
+      : null;
+  if (declared === null && present === null && missing.length === 0 && manifest === null && routes === null) {
+    return null;
+  }
+  return { declared, present, missing, manifest, routes };
+}
+
+/** One line about the pipeline's parts, for the row's tooltip. Empty when the gateway said nothing. */
+export function componentSummaryOf(model: ModelInfo | null | undefined): string {
+  const readiness = componentReadinessOf(model);
+  if (readiness === null) return "";
+  const parts: string[] = [];
+  if (readiness.declared !== null && readiness.present !== null) {
+    parts.push(`${readiness.present} of ${readiness.declared} components on disk`);
+  } else if (readiness.declared !== null) {
+    parts.push(`${readiness.declared} components declared`);
+  } else if (readiness.present !== null) {
+    parts.push(`${readiness.present} components on disk`);
+  }
+  if (readiness.missing.length > 0) {
+    parts.push(`missing: ${readiness.missing.join(", ")}`);
+  }
+  if (readiness.manifest !== null) parts.push(`manifest ${readiness.manifest}`);
+  return parts.join(" · ");
+}
+
+const ROUTE_HEADLINE: Record<RouteBadge, string> = {
+  NATIVE: "Native: the core renders this checkpoint",
+  HYBRID: "Hybrid: the core with part of the pipeline on the Python compatibility path",
+  WORKER: "Worker: the Python inference worker renders this checkpoint",
+};
+
+/**
+ * The row's tooltip: the route in one line, the gateway's reason for it, the qualification it was granted
+ * under, whether an override forced it, and the pipeline's parts. Empty when the gateway published no route.
+ */
+export function routeTooltipOf(model: ModelInfo | null | undefined): string {
+  const badge = routeBadgeOf(model);
+  const route = routeOfModel(model);
+  if (badge === null || route === null) return "";
+  const lines = [ROUTE_HEADLINE[badge]];
+  if (route.reason.trim() !== "") lines.push(route.reason);
+  if (typeof route.qualification === "string" && route.qualification.trim() !== "") {
+    lines.push(`Qualification: ${route.qualification}`);
+  }
+  if (route.forced === true) {
+    lines.push("Forced by an environment override, not the route manifest.");
+  }
+  const components = componentSummaryOf(model);
+  if (components !== "") lines.push(components);
+  return lines.join("\n");
 }
 
 /** Which checkpoint a repaint runs on, or why there is none. */
