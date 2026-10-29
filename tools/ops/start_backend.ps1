@@ -11,6 +11,7 @@
 
     powershell -File tools\ops\start_backend.ps1 -Restart
     powershell -File tools\ops\start_backend.ps1 -ResolveOnly   # print the interpreter chain's pick
+    powershell -File tools\ops\start_backend.ps1 -AllowCpuOnly  # start a gateway that cannot render (no ROCm torch)
 
   Interpreter chain (documented in backend\requirements.txt). The gateway is torch-free, but the worker
   subprocess needs a ROCm build of torch, so the script resolves the interpreter in this order:
@@ -25,6 +26,7 @@ param(
     [switch]$Restart,
     [switch]$Force,
     [switch]$ResolveOnly,
+    [switch]$AllowCpuOnly,
     [int]$Port = 31100,
     [int]$WaitSeconds = 120
 )
@@ -36,7 +38,10 @@ $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)          # S:\Zeth
 #   3. backend\.venv\bin\python          the same venv on POSIX
 #   4. python on PATH                    the system interpreter, accepted with a warning
 # No interpreter path from this machine is baked in: a stock Windows python carries CPU-only torch, which
-# starts the gateway but cannot render, so the fallback warns instead of pretending it is ready.
+# starts the gateway but cannot render. The chain's pick is now probed for torch.version.hip before the
+# start, and a build without ROCm is refused (pass -AllowCpuOnly to start it anyway) - see the note there.
+# Readiness is judged on a live worker pid, because health serves "gpu" and "torch" from the worker's cached
+# report and still answers status=ok after that worker has died.
 $pyCandidates = @()
 if ($env:ZETHUS_PYTHON) { $pyCandidates += $env:ZETHUS_PYTHON }
 $pyCandidates += (Join-Path $root "backend\.venv\Scripts\python.exe")
@@ -50,6 +55,22 @@ if (-not $py) {
 }
 if (-not (Test-Path $py)) { throw "python not found at $py (set ZETHUS_PYTHON)" }
 if ($ResolveOnly) { Write-Host "[resolve] $py"; exit 0 }
+
+# The worker subprocess runs on THIS interpreter, and the engine needs a ROCm build of torch. A CPU-only
+# wheel starts the gateway perfectly well and then dies inside describe_gpu with
+# "AssertionError: Torch not compiled with CUDA enabled" - leaving a gateway that answers health while the
+# engine is dead. Check the build before starting rather than discovering it in the log afterwards.
+if (-not $AllowCpuOnly) {
+    $hip = ""
+    try { $hip = (& $py -c "import torch,sys; sys.stdout.write(getattr(torch.version,'hip','') or '')" 2>$null) } catch { }
+    if (-not ($hip -and "$hip".Trim())) {
+        throw ("the chosen interpreter has no ROCm torch (torch.version.hip is empty): $py`n" +
+               "  the worker would crash at startup and the gateway would report ready with no engine.`n" +
+               "  set ZETHUS_PYTHON to a ROCm build (docs/AGENT_REBUILD_BRIEF.md), or pass -AllowCpuOnly to start a`n" +
+               "  gateway that cannot render.")
+    }
+    Write-Host "[torch] hip $("$hip".Trim())"
+}
 
 function Get-ZethusPython {
     Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
@@ -112,7 +133,14 @@ $deadline = (Get-Date).AddSeconds($WaitSeconds)
 while ((Get-Date) -lt $deadline) {
     try {
         $h = Invoke-RestMethod "http://127.0.0.1:$Port/api/v1/system/health" -TimeoutSec 3
-        if ($h.status -eq "ok" -and $h.gpu -ne "unknown") {
+        # Readiness is a LIVE WORKER, not status/gpu alone. Health serves "gpu" and "torch" from the worker's
+        # cached report, so a gateway whose worker died at worker_ready (CPU-only torch, a bad ckpts path, an
+        # OOM during load) still answers status=ok with the card's name filled in. Without the pid check this
+        # script printed "[ready]" over a dead engine and the studio then failed on the first render.
+        $wpid = $h.worker_pid
+        $alive = $false
+        if ($wpid) { $alive = [bool](Get-Process -Id $wpid -ErrorAction SilentlyContinue) }
+        if ($h.status -eq "ok" -and $h.gpu -ne "unknown" -and $wpid -and $alive) {
             Write-Host "[ready] $($h.gpu) | torch $($h.torch) | hip $($h.rocm_hip) | worker pid $($h.worker_pid) | limits $($h.limits | ConvertTo-Json -Compress)"
             exit 0
         }
