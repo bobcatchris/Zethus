@@ -115,6 +115,7 @@ inline const char* op_label(zethus_op_kind kind) {
     case ZETHUS_OP_MUL: return "MUL";
     case ZETHUS_OP_SQRT: return "SQRT";
     case ZETHUS_OP_LOG: return "LOG";
+    case ZETHUS_OP_DEQUANT_INT8: return "DEQUANT_INT8";
     default: return "?";
   }
 }
@@ -269,6 +270,11 @@ inline std::vector<OpOperand> op_operands(const OpSpec& s) {
       act("x", rows * cols, false);
       act("y", rows * cols, true);
       break;
+    case ZETHUS_OP_DEQUANT_INT8:  // ABI 1.6: the quantized rows (I8), one F32 scale per row, and the result in the activation type
+      v.push_back({"q", DType::I8, rows * cols, false});
+      v.push_back({"scale", s.aux, rows, false});
+      act("out", rows * cols, true);
+      break;
     default: break;
   }
   return v;
@@ -279,6 +285,7 @@ inline std::size_t op_output_index(const OpSpec& s) {
     case ZETHUS_OP_GATED_RESIDUAL: return 3u;
     case ZETHUS_OP_ADD: return 2u;
     case ZETHUS_OP_MUL: return 2u;
+    case ZETHUS_OP_DEQUANT_INT8: return 2u;
     default: return 1u;
   }
 }
@@ -552,6 +559,15 @@ inline std::vector<double> op_oracle(const OpSpec& s, const std::vector<std::vec
       y.resize(as_size(rows * cols));
       for (std::uint64_t i = 0; i < rows * cols; ++i) y[as_size(i)] = std::log(at(0, i));
       break;
+    case ZETHUS_OP_DEQUANT_INT8:
+      // float32(q) * scale, formed in float32 as the ABI says (the double a value is kept in here holds that float exactly): the
+      // caller rounds it once more to the type of y. This operation is judged exactly.
+      y.resize(as_size(rows * cols));
+      for (std::uint64_t r = 0; r < rows; ++r) {
+        const float scale = static_cast<float>(at(1, r));
+        for (std::uint64_t c = 0; c < cols; ++c) y[as_size(r * cols + c)] = static_cast<double>(static_cast<float>(at(0, r * cols + c)) * scale);
+      }
+      break;
     default: break;
   }
   return y;
@@ -614,7 +630,8 @@ inline OpOutcome run_op(Fixture& f, const OpSpec& s) {
 
   std::vector<std::vector<double>> host(ops.size());
   for (std::size_t k = 0; k < ops.size(); ++k) {
-    host[k].assign(as_size(s.offset + ops[k].elements + s.tail), nan);
+    // The guards are NaN, which an int8 operand cannot hold: its guards are a value that would show in the result if a kernel read it.
+    host[k].assign(as_size(s.offset + ops[k].elements + s.tail), ops[k].type == DType::I8 ? 99.0 : nan);
     if (ops[k].output) continue;
     for (std::uint64_t i = 0; i < ops[k].elements; ++i) host[k][as_size(s.offset + i)] = round_to(ops[k].type, draw_value(rng, s.magnitude));
   }
@@ -678,9 +695,9 @@ inline OpOutcome run_op(Fixture& f, const OpSpec& s) {
       const bool inside = i >= s.offset && i < s.offset + ops[k].elements;
       if (is_output && inside) {
         const double expected = want[i - as_size(s.offset)];
-        // DEPTH_TO_SPACE only moves elements: it is judged exactly.
-        const bool good = s.kind == ZETHUS_OP_DEPTH_TO_SPACE ? same_value(got[i], expected)
-                                                             : op_close(out_type, got[i], expected, scale, spec_terms(s));
+        // DEPTH_TO_SPACE only moves elements and DEQUANT_INT8 (ABI 1.6) is one defined product: both are judged exactly.
+        const bool exact = s.kind == ZETHUS_OP_DEPTH_TO_SPACE || s.kind == ZETHUS_OP_DEQUANT_INT8;
+        const bool good = exact ? same_value(got[i], expected) : op_close(out_type, got[i], expected, scale, spec_terms(s));
         if (!good) note(strf("y[%zu] = %.9g, expected %.9g", i - as_size(s.offset), got[i], expected));
       } else if (!same_value(got[i], host[k][i])) {
         note(strf("%s: element %zu (%s) changed from %.9g to %.9g", ops[k].name, i,
@@ -1335,6 +1352,99 @@ inline void op_sqrt_log(Fixture& f) {
   }
 }
 
+// ABI 1.6: DEQUANT_INT8, a weight of int8 values with one float32 scale per row, decoded to every result type the plugin carries. The result
+// is one defined product, so it is judged to the bit. The shapes cover a row shorter than a block, rows of no particular length, a row
+// wider than the grid-stride of a block, and the proportions of the layers a transformer streams (many narrow rows, a few wide ones); the
+// second pass of each shape starts every operand inside its buffer.
+inline void op_dequant_int8(Fixture& f) {
+  const Shape2 shapes[] = {{1, 1}, {1, 7}, {3, 7}, {5, 64}, {2, 129}, {7, 1000}, {33, 257}, {64, 4096}, {4096, 64}, {3, 20481}};
+  std::uint64_t seed = 2000;
+  for (const DType t : op_act_types(f)) {
+    for (const Shape2& shape : shapes) {
+      OpSpec s = rows_cols(ZETHUS_OP_DEQUANT_INT8, t, DType::F32, shape, ++seed);
+      s.magnitude = 127.0;  // the int8 draws span the type; the scales are drawn at the same magnitude
+      check_op(f, s);
+      s.offset = 3;
+      s.tail = 5;
+      s.seed = ++seed;
+      check_op(f, s);
+    }
+  }
+}
+
+// The values a decode meets at the edges and a random draw rarely hits: every int8 value, -128 included, against scales of very different
+// sizes (an underflow, an overflow to infinity, a float32 denormal, signed zeros). Row r of the weight holds -128..127 and scale[r] its
+// scale; the answer is the definition's float32 product rounded to the type of the result, and a zero must come back with its sign.
+inline void op_dequant_int8_edges(Fixture& f) {
+  const float scales[] = {1.0f,        -1.0f,        0.5f,          1.0f / 127.0f, 0.0078125f, 3.0517578125e-05f, 0.123456789f,
+                          1e-30f,      1e-40f,       -1e-40f,       3.0e38f,       -3.0e38f,   0.0f,              -0.0f,
+                          1.17549435e-38f, 8.5e-3f};
+  const std::int64_t rows = static_cast<std::int64_t>(sizeof scales / sizeof scales[0]);
+  const std::int64_t cols = 256;
+  for (const DType t : op_act_types(f)) {
+    std::vector<double> q(as_size(as_u64(rows * cols))), scale(as_size(as_u64(rows))), want(as_size(as_u64(rows * cols)));
+    for (std::int64_t r = 0; r < rows; ++r) {
+      scale[as_size(as_u64(r))] = static_cast<double>(scales[r]);
+      for (std::int64_t c = 0; c < cols; ++c) {
+        // the rows start at different phases of the value cycle, so every column meets every value somewhere
+        const double value = static_cast<double>(static_cast<int>((c + r * 37) % 256) - 128);
+        q[as_size(as_u64(r * cols + c))] = value;
+        want[as_size(as_u64(r * cols + c))] = round_to(t, static_cast<double>(static_cast<float>(value) * scales[r]));
+      }
+    }
+    OpSpec s = rows_cols(ZETHUS_OP_DEQUANT_INT8, t, DType::F32, {rows, cols}, 1);
+    const std::string where = "  [" + describe_op_spec(s) + ", the edge values]";
+    struct Staged {
+      DType type;
+      const std::vector<double>* values;
+    };
+    const std::vector<double> nan_out(as_size(as_u64(rows * cols)), std::numeric_limits<double>::quiet_NaN());
+    const Staged staged[3] = {{DType::I8, &q}, {DType::F32, &scale}, {t, &nan_out}};
+    std::optional<host::Buffer> buffers[3];
+    bool ready = true;
+    for (int k = 0; k < 3 && ready; ++k) {
+      const std::vector<std::byte> bytes = encode(staged[k].type, *staged[k].values);
+      auto buffer = f.ctx().allocate(bytes.size());
+      if (!buffer.ok()) {
+        ::zt::record_failure(__FILE__, __LINE__, std::string("allocate failed: ") + ::zt::error_text(buffer) + where);
+        ready = false;
+        break;
+      }
+      const Status stored = f.ctx().upload(buffer.value(), 0, bytes);
+      if (!stored.ok()) {
+        ::zt::record_failure(__FILE__, __LINE__, std::string("upload failed: ") + ::zt::error_text(stored) + where);
+        ready = false;
+        break;
+      }
+      buffers[k].emplace(std::move(buffer).value());
+    }
+    if (!ready) return;
+    const zethus_op_desc desc = to_op_desc(s);
+    const std::vector<host::BufferRef> refs = {{&*buffers[0], 0}, {&*buffers[1], 0}, {&*buffers[2], 0}};
+    const Status ran = f.ctx().op(desc, refs);
+    if (!ran.ok()) {
+      ::zt::record_failure(__FILE__, __LINE__, "op failed: " + ::zt::error_text(ran) + where);
+      return;
+    }
+    std::vector<std::byte> raw(want.size() * dtype_size(t));
+    const Status fetched = f.ctx().download(*buffers[2], 0, raw);
+    if (!fetched.ok()) {
+      ::zt::record_failure(__FILE__, __LINE__, std::string("download failed: ") + ::zt::error_text(fetched) + where);
+      return;
+    }
+    const std::vector<double> got = decode(t, raw);
+    int bad = 0;
+    for (std::size_t i = 0; i < got.size(); ++i) {
+      const bool same = same_value(got[i], want[i]) && (want[i] != 0.0 || std::signbit(got[i]) == std::signbit(want[i]));
+      if (!same && ++bad <= 3) {
+        ::zt::record_failure(__FILE__, __LINE__, strf("out[%zu] (row %zu, scale %.9g) = %.9g, expected %.9g", i, i / as_size(as_u64(cols)),
+                                                       scales[i / as_size(as_u64(cols))], got[i], want[i]) + where);
+      }
+    }
+    if (bad > 3) ::zt::record_failure(__FILE__, __LINE__, strf("... and %d more", bad - 3) + where);
+  }
+}
+
 // Operands that start inside their buffer and end before it does: the element offsets and the guards.
 inline void op_offsets_and_guards(Fixture& f) {
   std::uint64_t seed = 900;
@@ -1741,6 +1851,7 @@ inline zethus_op_desc valid_desc(zethus_op_kind kind) {
       }
       break;
     case ZETHUS_OP_SNAKE: d.aux_dtype = static_cast<zethus_dtype>(DType::F32); break;
+    case ZETHUS_OP_DEQUANT_INT8: d.aux_dtype = static_cast<zethus_dtype>(DType::F32); break;  // the row scales; dtype is the result
     case ZETHUS_OP_CLAMP:
       d.eps = -1.0;
       d.scalar = 1.0;
@@ -1896,6 +2007,23 @@ inline void op_check_rules(Fixture& f) {
     d.struct_size = ZETHUS_OP_DESC_SIZE_1_1;
     expect_check(f, d, kInvalidArg, (name + " with a 1.1 sized descriptor").c_str(), "1.5");
   }
+  // ABI 1.6: DEQUANT_INT8 uses rows, cols, dtype and aux_dtype and nothing else, and every unused field is 0.
+  expect_check(f, valid_desc(ZETHUS_OP_DEQUANT_INT8), kOk, "DEQUANT_INT8");
+  bad(ZETHUS_OP_DEQUANT_INT8, "DEQUANT_INT8 with a flag", "flag", [](zethus_op_desc& d) { d.flags = 1; });
+  bad(ZETHUS_OP_DEQUANT_INT8, "DEQUANT_INT8 with no aux_dtype", "aux_dtype", [](zethus_op_desc& d) { d.aux_dtype = 0; });
+  bad(ZETHUS_OP_DEQUANT_INT8, "DEQUANT_INT8 with aux_dtype 99", "aux_dtype", [](zethus_op_desc& d) { d.aux_dtype = 99; });
+  bad(ZETHUS_OP_DEQUANT_INT8, "DEQUANT_INT8 with zero rows", "rows", [](zethus_op_desc& d) { d.rows = 0; });
+  bad(ZETHUS_OP_DEQUANT_INT8, "DEQUANT_INT8 with zero cols", "cols", [](zethus_op_desc& d) { d.cols = 0; });
+  bad(ZETHUS_OP_DEQUANT_INT8, "heads set on DEQUANT_INT8", "heads", [](zethus_op_desc& d) { d.heads = 1; });
+  bad(ZETHUS_OP_DEQUANT_INT8, "eps set on DEQUANT_INT8", "eps", [](zethus_op_desc& d) { d.eps = 1e-6; });
+  bad(ZETHUS_OP_DEQUANT_INT8, "scalar set on DEQUANT_INT8", "scalar", [](zethus_op_desc& d) { d.scalar = 2.0; });
+  bad(ZETHUS_OP_DEQUANT_INT8, "channels_in set on DEQUANT_INT8", "geometry", [](zethus_op_desc& d) { d.channels_in = 4; });
+  bad(ZETHUS_OP_DEQUANT_INT8, "attn_batch set on DEQUANT_INT8", "attention", [](zethus_op_desc& d) { d.attn_batch = 1; });
+  bad(ZETHUS_OP_DEQUANT_INT8, "veda_tile_slots set on DEQUANT_INT8", "Veda", [](zethus_op_desc& d) { d.veda_tile_slots = 128; });
+  bad(ZETHUS_OP_DEQUANT_INT8, "a weight whose extent overflows 64 bits", "overflow", [](zethus_op_desc& d) {
+    d.rows = std::int64_t{1} << 62;
+    d.cols = 1 << 20;
+  });
   // A descriptor that stops at the 1.1 layout cannot carry the geometry that CONV and DEPTH_TO_SPACE need.
   bad(ZETHUS_OP_CONV, "CONV with a 1.1 sized descriptor", "1.2", [](zethus_op_desc& d) { d.struct_size = ZETHUS_OP_DESC_SIZE_1_1; });
   bad(ZETHUS_OP_DEPTH_TO_SPACE, "DEPTH_TO_SPACE with a 1.1 sized descriptor", "1.2",
@@ -1980,8 +2108,21 @@ inline void op_check_rules(Fixture& f) {
     expect_check(f, d, kUnsupportedStatus, "an unknown kind", "kind");
     d.kind = ZETHUS_OP_VEDA_SPARSE_ATTN + 1;  // 1.4 assigned 17 and 18 (the attention operations); 19 is kept for the next revision
     expect_check(f, d, kUnsupportedStatus, "the first unassigned kind", "kind");
-    d.kind = ZETHUS_OP_TRIP_POOL + 1;  // 1.5 assigned 20 to 22 (the tile-order operations)
+    d.kind = ZETHUS_OP_TRIP_POOL + 1;  // 1.5 assigned 20 to 22 (the tile-order operations); 23 is kept for the next revision
+    expect_check(f, d, kUnsupportedStatus, "the kind between the 1.5 operations and DEQUANT_INT8", "kind");
+    d.kind = ZETHUS_OP_DEQUANT_INT8 + 1;  // 1.6 assigned 24
     expect_check(f, d, kUnsupportedStatus, "the kind past the last assigned one", "kind");
+    // DEQUANT_INT8 reads F32 row scales and writes F32, BF16 or F16: a well formed descriptor with another type is not malformed, only not done.
+    d = valid_desc(ZETHUS_OP_DEQUANT_INT8);
+    d.dtype = static_cast<zethus_dtype>(DType::F64);
+    expect_check(f, d, kUnsupportedStatus, "DEQUANT_INT8 into F64", "DEQUANT_INT8");
+    d.dtype = static_cast<zethus_dtype>(DType::I8);
+    expect_check(f, d, kUnsupportedStatus, "DEQUANT_INT8 into I8", "DEQUANT_INT8");
+    d = valid_desc(ZETHUS_OP_DEQUANT_INT8);
+    d.aux_dtype = static_cast<zethus_dtype>(DType::BF16);
+    expect_check(f, d, kUnsupportedStatus, "DEQUANT_INT8 with BF16 scales", "F32");
+    d.aux_dtype = static_cast<zethus_dtype>(DType::F64);
+    expect_check(f, d, kUnsupportedStatus, "DEQUANT_INT8 with F64 scales", "F32");
     d = valid_desc(ZETHUS_OP_GELU_TANH);
     d.dtype = static_cast<zethus_dtype>(DType::F64);
     expect_check(f, d, kUnsupportedStatus, "F64 activations");
@@ -2067,6 +2208,14 @@ inline void op_check_rules(Fixture& f) {
     d = valid_desc(ZETHUS_OP_ADD);
     d.struct_size = ZETHUS_OP_DESC_SIZE_1_1;
     expect_check(f, d, kOk, "ADD with a 1.1 sized descriptor");
+    // ABI 1.6: DEQUANT_INT8 needs nothing past the 1.1 fields, so a host built against any revision from 1.1 up can ask for it; F32 and BF16
+    // results are the floor.
+    for (const zethus_dtype out : {f32, bf16}) {
+      d = valid_desc(ZETHUS_OP_DEQUANT_INT8);
+      d.dtype = out;
+      d.struct_size = ZETHUS_OP_DESC_SIZE_1_1;
+      expect_check(f, d, kOk, "DEQUANT_INT8 with a 1.1 sized descriptor");
+    }
 
     // ABI 1.4 grew the struct, and a host built against 1.2 or 1.3 still sends the 1.2 layout: the geometry it carries is read.
     for (const zethus_op_kind kind : {ZETHUS_OP_CONV, ZETHUS_OP_DEPTH_TO_SPACE, ZETHUS_OP_CONV_TRANSPOSE}) {
@@ -2170,6 +2319,8 @@ inline void op_run_without_a_context(Fixture& f) {
   X(op_clamp)                             \
   X(op_mul)                               \
   X(op_sqrt_log)                          \
+  X(op_dequant_int8)                      \
+  X(op_dequant_int8_edges)                \
   X(op_offsets_and_guards)                \
   X(op_block_shapes)                      \
   X(op_run_rejects_invalid)

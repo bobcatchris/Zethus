@@ -160,6 +160,7 @@ Result<const RocblasApi*> load_rocblas() {
   ZETHUS_RESOLVE(*table, create_handle, "rocblas_create_handle");
   ZETHUS_RESOLVE(*table, destroy_handle, "rocblas_destroy_handle");
   ZETHUS_RESOLVE(*table, set_stream, "rocblas_set_stream");
+  (void)resolve(*table, "rocblas_set_atomics_mode", table->set_atomics_mode);  // optional: left null when the library has no such entry point
   ZETHUS_RESOLVE(*table, gemm_ex, "rocblas_gemm_ex");
   ZETHUS_RESOLVE(*table, gemm_strided_batched_ex, "rocblas_gemm_strided_batched_ex");
   ZETHUS_RESOLVE(*table, status_to_string, "rocblas_status_to_string");
@@ -182,6 +183,7 @@ Result<const HipblasApi*> load_hipblas() {
   ZETHUS_RESOLVE(*table, create, "hipblasCreate");
   ZETHUS_RESOLVE(*table, destroy, "hipblasDestroy");
   ZETHUS_RESOLVE(*table, set_stream, "hipblasSetStream");
+  (void)resolve(*table, "hipblasSetAtomicsMode", table->set_atomics_mode);  // optional, as for rocBLAS
   ZETHUS_RESOLVE(*table, gemm_ex, "hipblasGemmEx_v2");
   ZETHUS_RESOLVE(*table, gemm_strided_batched_ex, "hipblasGemmStridedBatchedEx_v2");
   ZETHUS_RESOLVE(*table, status_to_string, "hipblasStatusToString");

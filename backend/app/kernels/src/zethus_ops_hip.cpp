@@ -1,4 +1,4 @@
-// The ABI 1.1 to 1.3 operations of the HIP backend plugin (native/backends/hip): the runner that maps an operation
+// The ABI 1.1 to 1.3 operations (and 1.6's DEQUANT_INT8) of the HIP backend plugin (native/backends/hip): the runner that maps an operation
 // request onto the kernels in zethus_ops_kernels.hip (and zethus_conv_kernels.hpp, which it includes) and enqueues them
 // on the context's stream.
 //
@@ -88,6 +88,7 @@ std::string kernel_name(const OpProblem& p) {
     case OpKind::Mul: return strf("zethus_mul_%s_f32", activation);
     case OpKind::Sqrt: return strf("zethus_sqrt_%s_f32", activation);
     case OpKind::Log: return strf("zethus_log_%s_f32", activation);
+    case OpKind::DequantInt8: return strf("zethus_dequant_int8_%s_f32", activation);  // the scales are F32, the result `activation`
   }
   return {};
 }
@@ -265,9 +266,16 @@ class HipOpRunner final : public backend::OpRunner {
         return enqueue(ctx, function.value(), blocks_for(elements), static_cast<const void*>(o.ptr[0]), o.ptr[1], elements);
       case OpKind::Log:
         return enqueue(ctx, function.value(), blocks_for(elements), static_cast<const void*>(o.ptr[0]), o.ptr[1], elements);
+      case OpKind::DequantInt8:
+        // q, scale, out: one block per row (the kernel steps through the rows when there are more of them than the cap)
+        return enqueue(ctx, function.value(), static_cast<std::uint32_t>(std::min<std::uint64_t>(rows, kMaxBlocks)),
+                       static_cast<const void*>(o.ptr[0]), static_cast<const void*>(o.ptr[1]), o.ptr[2], rows, cols);
       case OpKind::FlashAttn:
       case OpKind::VedaSparseAttn:
-        break;  // the attention code object's runner (zethus_attn_hip.cpp) takes these before this one is asked
+      case OpKind::GatherTiles:
+      case OpKind::ScatterTiles:
+      case OpKind::TripPool:
+        break;  // the attention and Veda code objects' runners take these before this one is asked
     }
     return make_error(Errc::Unsupported, strf("the HIP plugin has no kernel for %s", describe_op_text(p).c_str()));
   }

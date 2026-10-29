@@ -231,6 +231,9 @@ struct PipelineTimings {
   double decode_s{0.0};
   double compute_s{0.0};
   double head_s{0.0};
+  // Layers of the streamed blocks, summed over the steps, by where their weights were decoded (see StepTimings).
+  std::uint64_t device_decoded_layers{0};
+  std::uint64_t host_decoded_layers{0};
 
   double prestage_ms() const noexcept { return cold_load_ms + text_encode_ms; }
   double component_sum_ms() const noexcept { return prestage_ms() + denoise_ms + export_ms; }

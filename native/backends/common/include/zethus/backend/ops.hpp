@@ -1,4 +1,4 @@
-// Host-side model of an operation request (ABI 1.1 to 1.3, zethus_op_desc): validation of the C descriptor, the
+// Host-side model of an operation request (ABI 1.1 to 1.6, zethus_op_desc): validation of the C descriptor, the
 // list of buffers the operation takes with their byte extents, and the aliasing rule.
 //
 // The operations are the element-wise and row-wise steps between the GEMMs of a transformer block; their
@@ -38,6 +38,7 @@ enum class OpKind : std::int32_t {
   GatherTiles = ZETHUS_OP_GATHER_TILES,
   ScatterTiles = ZETHUS_OP_SCATTER_TILES,
   TripPool = ZETHUS_OP_TRIP_POOL,
+  DequantInt8 = ZETHUS_OP_DEQUANT_INT8,
 };
 
 // The tile-order operations of ABI 1.5 (the Veda module's movement and pooling of the packed sequence).

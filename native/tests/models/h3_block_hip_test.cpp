@@ -25,6 +25,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <span>
 #include <vector>
 
 #include "h3_golden.hpp"
@@ -61,6 +63,79 @@ class Stream {
 };
 
 }  // namespace
+
+// ABI 1.6's DEQUANT_INT8 against the host's decode on the REAL layers: every int8 layer of three blocks to bfloat16 (what a run holds its
+// weights in), and the smaller ones to float32 as well. Not a tolerance: the two forms of the weight must be the same bytes, which is what lets
+// a block decode on the device and still be the block the host decode makes. The extents are the model's (the AdaLN layer is 96768 rows of
+// 2688, whose element count is the largest the kernel indexes with 32 bits), which the conformance suite's small cases are not.
+ZT_TEST(h3_hip, the_device_decode_of_the_real_layers_is_the_host_decode_byte_for_byte) {
+  const std::filesystem::path checkpoint_path = h3_golden::need_checkpoint();
+  zethus::host::Context ctx = hip_context();
+  zethus::Result<zethus::SafetensorsFile> checkpoint = zethus::SafetensorsFile::open(checkpoint_path);
+  ZT_REQUIRE_OK(checkpoint);
+  constexpr std::uint64_t kFloat32Limit = 80ULL * 1000 * 1000;  // elements; a float32 copy of a bigger layer is gigabytes on both sides
+  std::uint64_t layers = 0;
+  std::uint64_t skipped = 0;
+  std::uint64_t compared = 0;
+  for (const std::uint32_t block : {0u, 24u, 49u}) {
+    zethus::h3::CheckpointBlockSource source(checkpoint.value(), block);
+    for (std::size_t i = 0; i < zethus::h3::kLinearSlotCount; ++i) {
+      const auto slot = static_cast<zethus::h3::LinearSlot>(i);
+      zethus::Result<zethus::ltx25::QuantizedLinear> rows = source.linear_quantized(slot);
+      if (!rows.ok() && rows.error().code == zethus::Errc::Unsupported) {  // a layer the checkpoint stores in a float type: no device decode
+        ++skipped;
+        continue;
+      }
+      ZT_REQUIRE_OK(rows);
+      const zethus::ltx25::QuantizedLinear& layer = rows.value();
+      const std::uint64_t elements = static_cast<std::uint64_t>(layer.out_features) * layer.in_features;
+      for (const zethus::DType storage : {zethus::DType::BF16, zethus::DType::F32}) {
+        if (storage == zethus::DType::F32 && elements > kFloat32Limit) continue;
+        zethus::Result<zethus::ltx25::EncodedLinear> want = source.linear_encoded(slot, storage);
+        ZT_REQUIRE_OK(want);
+        const std::uint64_t out_bytes = elements * zethus::dtype_size(storage);
+        ZT_REQUIRE_EQ(want.value().weight_bytes, out_bytes);
+
+        zethus::Result<zethus::host::Buffer> q_buffer = ctx.allocate(elements);
+        zethus::Result<zethus::host::Buffer> scale_buffer = ctx.allocate(static_cast<std::uint64_t>(layer.out_features) * sizeof(float));
+        zethus::Result<zethus::host::Buffer> out_buffer = ctx.allocate(out_bytes);
+        ZT_REQUIRE_OK(q_buffer);
+        ZT_REQUIRE_OK(scale_buffer);
+        ZT_REQUIRE_OK(out_buffer);
+        ZT_REQUIRE_OK(ctx.upload(q_buffer.value(), 0, std::as_bytes(layer.q)));
+        ZT_REQUIRE_OK(ctx.upload(scale_buffer.value(), 0, std::as_bytes(std::span<const float>(layer.scale))));
+
+        zethus_op_desc d = zethus::host::make_op_desc();
+        d.kind = ZETHUS_OP_DEQUANT_INT8;
+        d.dtype = static_cast<zethus_dtype>(storage);
+        d.aux_dtype = static_cast<zethus_dtype>(zethus::DType::F32);
+        d.rows = layer.out_features;
+        d.cols = layer.in_features;
+        const zethus::host::BufferRef refs[] = {{&q_buffer.value(), 0}, {&scale_buffer.value(), 0}, {&out_buffer.value(), 0}};
+        ZT_REQUIRE_OK(ctx.op(d, refs));
+        ZT_REQUIRE_OK(ctx.synchronize());
+
+        std::vector<std::byte> got(static_cast<std::size_t>(out_bytes));
+        ZT_REQUIRE_OK(ctx.download(out_buffer.value(), 0, got));
+        const std::span<const std::byte> expected = want.value().weight_data();
+        if (std::memcmp(got.data(), expected.data(), got.size()) != 0) {
+          std::size_t first = 0;
+          while (got[first] == expected[first]) ++first;
+          zt::record_failure(__FILE__, __LINE__,
+                             zethus::strf("block %u %s as %s: the device decode differs from the host decode, first at byte %llu of %llu",
+                                          block, zethus::h3::linear_slot_name(slot), zethus::dtype_name(storage),
+                                          static_cast<unsigned long long>(first), static_cast<unsigned long long>(out_bytes)));
+        } else {
+          ++compared;
+        }
+      }
+      ++layers;
+    }
+  }
+  std::printf("  %llu int8 layers, %llu decodes compared byte for byte, %llu layers not int8 (host decode only)\n", static_cast<unsigned long long>(layers),
+              static_cast<unsigned long long>(compared), static_cast<unsigned long long>(skipped));
+  ZT_CHECK(layers != 0 && compared >= layers);
+}
 
 ZT_TEST(h3_hip, block_00_float32) { run_case(0, zethus::DType::F32, h3_golden::Mode::F32, zethus::h3::Attention::Dense); }
 ZT_TEST(h3_hip, block_24_float32) { run_case(24, zethus::DType::F32, h3_golden::Mode::F32, zethus::h3::Attention::Dense); }

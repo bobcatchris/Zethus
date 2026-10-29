@@ -25,6 +25,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
 #include <vector>
 
 #include "h3_transformer_golden.hpp"
@@ -133,11 +136,39 @@ ZT_TEST(h3_transformer_hip, step_timing_flash_at_the_832x480_22_frame_size) {
   std::printf("h3 transformer, %u rows, bf16, FLASH attention, real checkpoint (create %.2f s, job %.2f s):\n", tokens, create_seconds, job_seconds);
   double steady_total = 0.0;
   double best = 1e30;
+  std::vector<float> first_video, first_audio;
   for (int i = 0; i < kSteps; ++i) {
     zethus::Result<zethus::h3::StepOutputs> out = transformer.value().forward(step);
     ZT_REQUIRE_OK(out);
     const zethus::h3::StepTimings& t = out.value().timings;
-    std::printf("  step %d: %.2f s  (embed %.2f, decode+upload %.2f, device wait %.2f, head %.2f)\n", i, t.total_s, t.embed_s, t.decode_s, t.compute_s, t.head_s);
+    std::printf("  step %d: %.2f s  (embed %.2f, decode+upload %.2f, device wait %.2f, head %.2f; layers decoded on the device %llu, on the host %llu)\n",
+                i, t.total_s, t.embed_s, t.decode_s, t.compute_s, t.head_s, static_cast<unsigned long long>(t.device_decoded_layers),
+                static_cast<unsigned long long>(t.host_decoded_layers));
+    // The streamed blocks come up on the device (ABI 1.6 DEQUANT_INT8): a silent fall back to the host decode costs two thirds of the step.
+    // ZETHUS_WEIGHT_DECODE=host asks for that fall back on purpose (a diagnostic), and then there is nothing to assert.
+    const char* decode_choice = std::getenv("ZETHUS_WEIGHT_DECODE");
+    if (decode_choice == nullptr || std::string(decode_choice) != "host") {
+      ZT_CHECK(t.device_decoded_layers > 0);
+      ZT_CHECK(t.host_decoded_layers == 0);
+    }
+    // The same call again on the same inputs gives the same bits. This is the guard on the GEMM's accumulation: a library that adds partial
+    // sums with atomics (rocBLAS' default for the model's skinny float32 audio head) moves a value by an ulp from one call to the next, the
+    // bfloat16 roundings of fifty blocks and eight steps turn that into a different video, and a pinned native result can no longer be
+    // replayed byte for byte (the plugin turns the atomics off; ZETHUS_GEMM_ATOMICS=allowed is the diagnostic that turns them back on).
+    // It only shows with the device under load, so a single GEMM repeated on an idle device cannot stand in for this.
+    if (i == 0) {
+      first_video = out.value().video;
+      first_audio = out.value().audio;
+    } else {
+      ZT_REQUIRE(out.value().video.size() == first_video.size() && out.value().audio.size() == first_audio.size());
+      std::size_t moved_video = 0, moved_audio = 0;
+      for (std::size_t k = 0; k < first_video.size(); ++k) moved_video += std::memcmp(&first_video[k], &out.value().video[k], sizeof(float)) != 0 ? 1 : 0;
+      for (std::size_t k = 0; k < first_audio.size(); ++k) moved_audio += std::memcmp(&first_audio[k], &out.value().audio[k], sizeof(float)) != 0 ? 1 : 0;
+      std::printf("    against step 0: %zu of %zu video values and %zu of %zu audio values differ\n", moved_video, first_video.size(), moved_audio,
+                  first_audio.size());
+      ZT_CHECK(moved_video == 0);
+      ZT_CHECK(moved_audio == 0);
+    }
     if (i > 0) {
       steady_total += t.total_s;
       best = std::min(best, t.total_s);

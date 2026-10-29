@@ -57,6 +57,7 @@ using ltx25::BlockResult;
 using ltx25::BlockStage;
 using ltx25::EncodedLinear;
 using ltx25::LinearWeights;
+using ltx25::QuantizedLinear;
 
 struct BlockDims {
   std::uint32_t hidden{5376};
@@ -110,6 +111,11 @@ class BlockWeightSource {
   // The layer stored in the activation type (`storage`: F32 or BF16). The default encodes linear(slot); the checkpoint source decodes the
   // int8 weights straight into `storage`.
   virtual Result<ltx25::EncodedLinear> linear_encoded(LinearSlot slot, DType storage);
+  // The layer as the checkpoint stores it (int8 rows, one float32 scale per row), for a device that decodes it itself: ABI 1.6's
+  // DEQUANT_INT8 forms the same bytes linear_encoded decodes on the host, from a quarter of the upload and without the host's decode. The
+  // rows are a view into the source's file. The default has nothing of the kind and says Errc::Unsupported, as does a layer the checkpoint
+  // stores in a float type; the block then takes linear_encoded as it always did.
+  virtual Result<ltx25::QuantizedLinear> linear_quantized(LinearSlot slot);
   virtual Result<std::vector<float>> vector(VectorSlot slot) = 0;
 };
 
@@ -121,6 +127,7 @@ class CheckpointBlockSource final : public BlockWeightSource {
 
   Result<ltx25::LinearWeights> linear(LinearSlot slot) override;
   Result<ltx25::EncodedLinear> linear_encoded(LinearSlot slot, DType storage) override;
+  Result<ltx25::QuantizedLinear> linear_quantized(LinearSlot slot) override;
   Result<std::vector<float>> vector(VectorSlot slot) override;
 
  private:
@@ -233,6 +240,16 @@ class H3Block {
   // must not overtake it. The decode of the new weights comes after that wait, so it is not yet overlapped with the previous
   // block's compute (a source that decodes ahead on another thread would be the way to hide it).
   Status reload(BlockWeightSource& weights);
+
+  // Where the layers of the reloads so far were decoded: on the device (DEQUANT_INT8, the source's linear_quantized) or on the host
+  // (linear_encoded). A reload takes the device path for every layer the source and the backend allow, unless ZETHUS_WEIGHT_DECODE=host
+  // asks for the host (a diagnostic: the bytes on the device are the same either way, and the tests hold that); ZETHUS_WEIGHT_DECODE=device
+  // makes a layer that cannot be decoded there an error instead of a fall back to the host.
+  struct WeightDecodeCounts {
+    std::uint64_t device_layers{0};
+    std::uint64_t host_layers{0};
+  };
+  WeightDecodeCounts weight_decode_counts() const noexcept;
 
   // Runs the block on one sequence. With capture_stages the intermediate tensors come back too, in the order the engine golden lists
   // them ("adaln" as [6, rows, hidden], "n1", "qkv" as [T, 3 * inner], "qn", "kn", "qr", "kr", "probs" [heads, T, T] for the dense

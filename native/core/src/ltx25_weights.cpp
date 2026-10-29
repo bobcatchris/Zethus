@@ -306,10 +306,11 @@ void dequantize_parallel(const std::int8_t* q, const float* scales, std::size_t 
   for (std::thread& helper : helpers) helper.join();
 }
 
-// The one reader of a layer, for both of its forms: float32 values in `plain` (`storage` empty), or the weights already stored in
-// `storage` in `encoded`. The checks are the same either way, so the two cannot disagree about what a valid layer is.
+// The one reader of a layer, for all of its forms: float32 values in `plain` (`storage` empty), the weights already stored in `storage`
+// in `encoded`, or, when `view` is set, the quantized rows left as the checkpoint stores them (an int8 layer only). The checks are the
+// same whichever, so the forms cannot disagree about what a valid layer is.
 Status read_layer(const SafetensorsFile& file, const std::string& stem, std::optional<DType> storage, LinearWeights& plain,
-                  EncodedLinear& encoded) {
+                  EncodedLinear& encoded, QuantizedLinear* view = nullptr) {
   const Reader reader(file);
   const std::string weight_key = stem + ".weight";
   const std::string scale_key = stem + ".weight_scale";
@@ -372,7 +373,11 @@ Status read_layer(const SafetensorsFile& file, const std::string& stem, std::opt
 
     // The dequantized weight is  float32(int8) * float32(scale): one float32 product, as the engine forms it.
     const auto* q = reinterpret_cast<const std::int8_t*>(quantized.value().data());
-    if (storage) {
+    if (view != nullptr) {
+      // A device that decodes for itself (DEQUANT_INT8): the rows stay where they are, in the mapped file.
+      view->q = std::span<const std::int8_t>(q, static_cast<std::size_t>(winfo.element_count));
+      view->scale = std::move(scales).value();
+    } else if (storage) {
       // Straight into the storage type, across the cores: no float32 copy of the layer, no clearing pass, no second conversion pass.
       encoded.weight_bytes = winfo.element_count * dtype_size(*storage);
       encoded.weight.reset(new std::byte[static_cast<std::size_t>(encoded.weight_bytes)]);
@@ -390,6 +395,10 @@ Status read_layer(const SafetensorsFile& file, const std::string& stem, std::opt
     if (scale != nullptr || record != nullptr) {
       return make_error(Errc::Unsupported, strf("the %s weight %s carries a quantization record; only int8 ConvRot weights are read",
                                                 dtype_name(winfo.dtype), quoted(weight_key).c_str()));
+    }
+    if (view != nullptr) {
+      return make_error(Errc::Unsupported, strf("the weight %s is stored as %s, not int8: there is nothing to decode on a device",
+                                                quoted(weight_key).c_str(), dtype_name(winfo.dtype)));
     }
     Result<std::vector<float>> values = reader.floats(weight_key, winfo);
     if (!values) return std::move(values).take_error();
@@ -411,6 +420,13 @@ Status read_layer(const SafetensorsFile& file, const std::string& stem, std::opt
     out.bias = std::move(values).value();
   }
 
+  if (view != nullptr) {
+    view->out_features = out.out_features;
+    view->in_features = out.in_features;
+    view->rotation_group = out.rotation_group;
+    view->bias = std::move(out.bias);
+    return {};
+  }
   if (!storage) {
     plain = std::move(out);
     return {};
@@ -440,6 +456,14 @@ Result<EncodedLinear> read_linear_encoded(const SafetensorsFile& file, const std
   EncodedLinear encoded;
   if (Status s = read_layer(file, stem, storage, unused, encoded); !s.ok()) return std::move(s).take_error();
   return encoded;
+}
+
+Result<QuantizedLinear> read_linear_quantized(const SafetensorsFile& file, const std::string& stem) {
+  LinearWeights unused_plain;
+  EncodedLinear unused_encoded;
+  QuantizedLinear view;
+  if (Status s = read_layer(file, stem, std::nullopt, unused_plain, unused_encoded, &view); !s.ok()) return std::move(s).take_error();
+  return view;
 }
 
 Result<std::vector<float>> read_vector(const SafetensorsFile& file, const std::string& key) {

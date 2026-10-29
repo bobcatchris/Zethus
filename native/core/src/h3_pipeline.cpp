@@ -752,6 +752,8 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
     result.timings.decode_s += out->timings.decode_s;
     result.timings.compute_s += out->timings.compute_s;
     result.timings.head_s += out->timings.head_s;
+    result.timings.device_decoded_layers += out->timings.device_decoded_layers;
+    result.timings.host_decoded_layers += out->timings.host_decoded_layers;
     if (callbacks.step) callbacks.step(step + 1, steps, 1, seconds);
     sample_vram();
   }

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -25,6 +26,16 @@ std::string architecture_of(const char* gcn_arch_name) {
   std::string name(gcn_arch_name != nullptr ? gcn_arch_name : "");
   const std::size_t colon = name.find(':');
   return colon == std::string::npos ? name : name.substr(0, colon);
+}
+
+// Whether the BLAS libraries may add partial sums with atomics (their default). A kernel that does gives a float result that depends on the order
+// the work-groups finish in, which changes from run to run; the model's bfloat16 activations round every such difference into a different
+// video (one float32 head GEMM of 84 rows on the real model was enough). So the plugin turns atomics off, and the results of a GEMM are the same
+// bits every time it runs on the same operands; ZETHUS_GEMM_ATOMICS=allowed restores the libraries' mode, as a diagnostic (what the step
+// costs, whether a difference is this one).
+bool gemm_atomics_allowed() {
+  const char* text = std::getenv("ZETHUS_GEMM_ATOMICS");
+  return text != nullptr && std::string(text) == "allowed";
 }
 
 }  // namespace
@@ -90,6 +101,13 @@ Result<RocblasHandle> HipContext::rocblas() {
     (void)api.value()->destroy_handle(handle);
     return rocblas_failure(*api.value(), st, "rocblas_set_stream");
   }
+  if (api.value()->set_atomics_mode != nullptr) {
+    const rocblas_atomics_mode mode = gemm_atomics_allowed() ? rocblas_atomics_allowed : rocblas_atomics_not_allowed;
+    if (const rocblas_status st = api.value()->set_atomics_mode(handle, mode); st != rocblas_status_success) {
+      (void)api.value()->destroy_handle(handle);
+      return rocblas_failure(*api.value(), st, "rocblas_set_atomics_mode");
+    }
+  }
   rocblas_ = RocblasHandle{api.value(), handle};
   return rocblas_;
 }
@@ -106,6 +124,13 @@ Result<HipblasHandle> HipContext::hipblas() {
   if (const hipblasStatus_t st = api.value()->set_stream(handle, stream_); st != HIPBLAS_STATUS_SUCCESS) {
     (void)api.value()->destroy(handle);
     return hipblas_failure(*api.value(), st, "hipblasSetStream");
+  }
+  if (api.value()->set_atomics_mode != nullptr) {
+    const hipblasAtomicsMode_t mode = gemm_atomics_allowed() ? HIPBLAS_ATOMICS_ALLOWED : HIPBLAS_ATOMICS_NOT_ALLOWED;
+    if (const hipblasStatus_t st = api.value()->set_atomics_mode(handle, mode); st != HIPBLAS_STATUS_SUCCESS) {
+      (void)api.value()->destroy(handle);
+      return hipblas_failure(*api.value(), st, "hipblasSetAtomicsMode");
+    }
   }
   hipblas_ = HipblasHandle{api.value(), handle};
   return hipblas_;

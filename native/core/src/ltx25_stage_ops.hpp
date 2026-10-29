@@ -123,6 +123,19 @@ class StageOps {
   // The same layer's bytes written into the buffers of a layer of the same shape that is already on the device (streaming blocks
   // through one set of buffers): the weight in place, the bias in place; a layer that changes shape, group or bias presence is refused.
   Status refill_encoded_layer(LinearDevice& device, const std::string& what, const EncodedLinear& w, std::uint32_t want_out, std::uint32_t want_in);
+
+  // The twin of refill_encoded_layer for a layer left as the checkpoint stores it (QuantizedLinear): the int8 rows and the row scales go to
+  // the device as they are (a quarter of the bytes of a float32 weight, half of a bfloat16 one, no host decode) and one DEQUANT_INT8
+  // (ABI 1.6) forms the weight in the activation type, in the weight buffer of the layer it replaces: the same bytes the host decode
+  // would have uploaded. The checks are refill_encoded_layer's. Errc::Unsupported, with nothing written, means the backend has no such
+  // operation for this activation type (it is remembered: the next calls answer at once); the caller decodes that layer on the host.
+  Status refill_quantized_layer(LinearDevice& device, const std::string& what, const QuantizedLinear& w, std::uint32_t want_out, std::uint32_t want_in);
+  // Whether refill_quantized_layer has found the backend able to decode on the device: unknown until the first layer has tried.
+  enum class DeviceDecode : std::uint8_t { Unknown, Yes, No };
+  DeviceDecode device_decode{DeviceDecode::Unknown};
+  // The quantized rows and the scales on their way to DEQUANT_INT8, kept between layers and grown to the largest layer seen.
+  std::optional<host::Buffer> dequant_q, dequant_scale;
+  std::uint64_t dequant_q_bytes{0}, dequant_scale_bytes{0};
   // The layer's bias, in float32 and (for a narrow activation type) in the activation type; nothing when the layer has none.
   Status attach_bias(LinearDevice& device, const std::string& what, const std::vector<float>& values);
 

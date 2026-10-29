@@ -1,5 +1,5 @@
 /*
- * Zethus backend plugin ABI, version 1.5.
+ * Zethus backend plugin ABI, version 1.6.
  *
  * A backend plugin is a shared library (zethus_backend_<name>.dll or libzethus_backend_<name>.so)
  * that exports exactly one symbol, zethus_backend_get_api. The host calls it with the ABI revision it
@@ -60,6 +60,10 @@
  *        (veda_head_first ... veda_video_tiles); struct_size tells a backend whether the host sent them (they are
  *        read when it reaches ZETHUS_OP_DESC_SIZE_1_5), and a 1.4 descriptor is still read as it was. The function
  *        table did not change. Kind 19 is not assigned.
+ *   1.6  DEQUANT_INT8, the decode of a quantized weight on the device: int8 values and one float32 scale per row become
+ *        float32, bfloat16 or float16 weights in one operation, so a host streams a layer to the card as it lies in its
+ *        checkpoint (a quarter of the bytes of float32, half of bfloat16) and never decodes it. It uses only the 1.1
+ *        fields of zethus_op_desc, so the descriptor and the function table did not change. Kind 23 is not assigned.
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -72,7 +76,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 5u
+#define ZETHUS_ABI_VERSION_MINOR 6u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -536,6 +540,27 @@ typedef struct zethus_gemm_report {
  *                For head h and tile t < V the real rows are the first valid[t] of the tile. The maximum and the minimum are
  *                taken over those rows only, the mean is their float32 sum divided by valid[t], and a tile with valid[t] = 0
  *                writes zeros for all three. out may overlap no other buffer.
+ *
+ * ABI 1.6. The decode of a quantized weight. DEQUANT_INT8 uses rows, cols, dtype and aux_dtype, the fields of the 1.1 layout,
+ * so a descriptor of any struct_size from ZETHUS_OP_DESC_SIZE_1_1 up carries it; heads, head_dim, eps, scalar and flags are 0,
+ * and so is every 1.2, 1.4 and 1.5 field. A backend that predates 1.6 answers Unsupported ("not an operation this backend
+ * knows"), which a host reads as "decode the weight on the host": the result is a float32 product and a rounding to the output
+ * type, the same bits on every backend, so it does not matter where it is formed.
+ *
+ * DEQUANT_INT8   rows x cols. dtype is the type of the result and aux_dtype the type of the scales: dtype is F32, BF16 or F16 and
+ *                aux_dtype is F32 (any other type is Unsupported: well formed, but not what the kernels are written for).
+ *                Buffers: q, scale, out.
+ *                  q      I8 [rows, cols], row-major: a quantized weight as a checkpoint stores it (the rows are the output features,
+ *                         the columns the input features)
+ *                  scale  F32 [rows]: one scale per row
+ *                  out    dtype [rows, cols]
+ *                  out[r, c] = float32(q[r, c]) * scale[r]
+ *                The product is formed in float32 (one multiplication, rounded to nearest even) and stored as dtype (rounded again, to
+ *                nearest even, when dtype is BF16 or F16). This is held to the bit, like the data movement operations and unlike the
+ *                arithmetic ones above: every backend returns the same bytes for finite scales, so a layer decoded on a device is the
+ *                layer a host decode would have uploaded. A call over some of the rows of a weight (q, scale and out offset by whole
+ *                rows, rows the number of them) gives exactly the rows a call over all of them gives. For a scale that is not finite
+ *                the bits of the result are the backend's. out may overlap no other buffer; q and scale are not written.
  */
 typedef int32_t zethus_op_kind;
 
@@ -565,7 +590,9 @@ enum {
   /* ABI 1.5. Kind 19 is not assigned. */
   ZETHUS_OP_GATHER_TILES = 20,
   ZETHUS_OP_SCATTER_TILES = 21,
-  ZETHUS_OP_TRIP_POOL = 22
+  ZETHUS_OP_TRIP_POOL = 22,
+  /* ABI 1.6. Kind 23 is not assigned. */
+  ZETHUS_OP_DEQUANT_INT8 = 24
 };
 
 /* Flags. Their meaning belongs to the kind named in the prefix; a bit that kind does not define is rejected. */

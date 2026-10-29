@@ -1,0 +1,68 @@
+# One leased MiniMax H3 session in the gateway's own functions: lease -> h3_gateway_check.py --real (HIP core, the product's
+# text pre-stage, the core's run, the post-stage, the latent comparison with the Z-143 anchor) -> release.
+#
+# The script starts and stops the core itself (a rehearsal claim and a rehearsal route copy in Temp let the route be granted
+# before native/qualification/h3_fl2va.json exists: nothing is committed, and the official run is not this one). Needs the ROCm
+# interpreter (ZETHUS_PYTHON, default G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe) and a built HIP core (native\tools\build.ps1
+# -Preset windows-msvc-hip-release); do not rebuild the HIP core while this runs (the exe is locked).
+#
+#   dense flash, the whole job:      h3_session.ps1 -Tag z146_h3_direct -Attention flash -Poststage
+#   cancel at the third step:        h3_session.ps1 -Tag z146_h3_cancel -Attention flash -CancelAfterSteps 3
+#   the f32 precision reference on the staged text of an earlier run:
+#                                    h3_session.ps1 -Tag z146_h3_f32 -Attention sdpa -Activation f32 -JobId h3-e2e-f32 `
+#                                      -ReuseText Temp\ipc_staging\h3-e2e -SaveLatentsAs native_f32 -AlsoCompare native_flash
+param(
+    [string]$Tag = "z146_h3_direct",
+    [string]$Attention = "flash",     # the studio's attention setting for the run: flash, sdpa, veda or auto
+    [string]$Keyframes = "none",      # none | first | last | both  (first/last use a 1x1 picture: for the door, not the look)
+    [int]$Steps = 8,
+    [int]$CancelAfterSteps = 0,
+    [switch]$Poststage,
+    [string]$JobId = "",              # the staging directory's name (Temp\ipc_staging\<JobId>); default h3-e2e
+    [string]$ReuseText = "",          # a staging directory whose text states are staged again, skipping the Qwen encode
+    [string]$Activation = "",         # f32: the exact-arithmetic reference (needs -Attention sdpa); default bf16
+    [string]$SaveLatentsAs = "",      # keep the two output latents as Temp\golden\<name>_{video,audio}_latent.safetensors
+    [string[]]$AlsoCompare = @(),     # compare them with latents saved earlier under these names
+    [int]$TimeoutSec = 1500
+)
+$ErrorActionPreference = 'Continue'
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
+Set-Location $root
+$log = Join-Path $root "Temp\gateway_session\$Tag"
+New-Item -ItemType Directory -Force -Path $log | Out-Null
+if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = 'G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe' }
+
+if (Get-Process zethus-core -ErrorAction SilentlyContinue) { "a zethus-core is already running; refusing to start a second one"; exit 4 }
+
+python tools/ops/gpu_lease.py status 2>&1 | Out-File "$log\lease_status_before.txt"
+python tools/ops/gpu_lease.py acquire --agent cursor --task "Z-146 H3 direct e2e ($Tag)" --min-dedicated-mb 6500 --min-shared-mb 3500 --ttl 60
+if ($LASTEXITCODE -ne 0) { "lease not acquired (exit $LASTEXITCODE): not starting anything"; exit 3 }
+
+$exit = 1
+try {
+    Remove-Item Env:HIP_VISIBLE_DEVICES, Env:CUDA_VISIBLE_DEVICES -ErrorAction SilentlyContinue
+    $env:ZETHUS_GPU_LEASE_HELD = '1'
+    $env:ZETHUS_PYTHON = $py
+    $env:TEMP = Join-Path $root 'Temp'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
+    $argList = @("$PSScriptRoot\h3_gateway_check.py", '--real', '--tag', $Tag, '--attention', $Attention, '--keyframes', $Keyframes,
+                 '--steps', "$Steps", '--timeout', "$TimeoutSec")
+    if ($Poststage) { $argList += '--poststage' }
+    if ($CancelAfterSteps -gt 0) { $argList += @('--cancel-after-steps', "$CancelAfterSteps") }
+    if ($JobId) { $argList += @('--job-id', $JobId) }
+    if ($ReuseText) { $argList += @('--reuse-text', $ReuseText) }
+    if ($Activation) { $argList += @('--activation', $Activation) }
+    if ($SaveLatentsAs) { $argList += @('--save-latents-as', $SaveLatentsAs) }
+    # `powershell -File` hands a comma list over as one string, so a name may carry several, split here
+    foreach ($entry in $AlsoCompare) { foreach ($name in ($entry -split ',')) { if ($name) { $argList += @('--also-compare', $name) } } }
+    & $py @argList *> "$log\run.log"
+    $exit = $LASTEXITCODE
+    "run exit: $exit  (log: $log\run.log)"
+    Get-Content "$log\run.log" | Select-Object -Last 70
+}
+finally {
+    Get-Process zethus-core -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$root*" } | Stop-Process -Force
+    Start-Sleep -Seconds 2
+    python tools/ops/gpu_lease.py release --agent cursor
+    python tools/ops/gpu_lease.py status 2>&1 | Out-File "$log\lease_status_after.txt"
+    "session done; exit=$exit; logs: $log"
+}

@@ -304,6 +304,78 @@ Status StageOps::refill_encoded_layer(LinearDevice& device, const std::string& w
   return {};
 }
 
+Status StageOps::refill_quantized_layer(LinearDevice& device, const std::string& what, const QuantizedLinear& w, std::uint32_t want_out,
+                                        std::uint32_t want_in) {
+  if (device_decode == DeviceDecode::No) {
+    return make_error(Errc::Unsupported, "the backend has no DEQUANT_INT8 for this stage's activation type");
+  }
+  const std::uint64_t elements = static_cast<std::uint64_t>(w.out_features) * w.in_features;
+  if (w.out_features != want_out || w.in_features != want_in) {
+    return make_error(Errc::InvalidArgument, strf("%s is [%u, %u], the block's dimensions need [%u, %u]", what.c_str(), w.out_features,
+                                                  w.in_features, want_out, want_in));
+  }
+  if (w.q.size() != elements || w.scale.size() != w.out_features) {
+    return make_error(Errc::InvalidArgument, strf("%s holds %llu quantized weights and %llu scales, expected %llu and %u", what.c_str(),
+                                                  static_cast<unsigned long long>(w.q.size()),
+                                                  static_cast<unsigned long long>(w.scale.size()),
+                                                  static_cast<unsigned long long>(elements), w.out_features));
+  }
+  if (!w.bias.empty() && w.bias.size() != w.out_features) {
+    return make_error(Errc::InvalidArgument, strf("%s has %llu bias values, expected %u", what.c_str(),
+                                                  static_cast<unsigned long long>(w.bias.size()), w.out_features));
+  }
+  if (w.rotation_group != 0 && (w.in_features % w.rotation_group) != 0) {
+    return make_error(Errc::InvalidArgument, strf("%s has %u input features, not a multiple of its ConvRot group %u", what.c_str(),
+                                                  w.in_features, w.rotation_group));
+  }
+  if (device.out != w.out_features || device.in != w.in_features || device.group != w.rotation_group) {
+    return make_error(Errc::InvalidArgument, strf("%s is [%u, %u] with ConvRot group %u, the buffers it replaces hold [%u, %u] with group %u", what.c_str(),
+                                                  w.out_features, w.in_features, w.rotation_group, device.out, device.in, device.group));
+  }
+  if (w.bias.empty() == device.bias.has_value()) {
+    return make_error(Errc::InvalidArgument, strf("%s %s, the layer it replaces %s", what.c_str(), w.bias.empty() ? "has no bias" : "has a bias",
+                                                  device.bias.has_value() ? "has one" : "has none"));
+  }
+  const auto fail = [&what](Status s) {
+    Error e = std::move(s).take_error();
+    e.message = what + ": " + e.message;
+    return e;
+  };
+
+  // The scratch holds the largest layer so far: a bigger layer replaces it (the old one stays until the new one exists).
+  const std::uint64_t scale_bytes = static_cast<std::uint64_t>(w.out_features) * kAuxBytes;
+  if (!dequant_q || dequant_q_bytes < elements) {
+    Result<host::Buffer> grown = ctx->allocate(std::max<std::uint64_t>(elements, 16));
+    if (!grown) return fail(Status(std::move(grown).take_error()));
+    dequant_q.emplace(std::move(grown).value());
+    dequant_q_bytes = elements;
+  }
+  if (!dequant_scale || dequant_scale_bytes < scale_bytes) {
+    Result<host::Buffer> grown = ctx->allocate(std::max<std::uint64_t>(scale_bytes, 16));
+    if (!grown) return fail(Status(std::move(grown).take_error()));
+    dequant_scale.emplace(std::move(grown).value());
+    dequant_scale_bytes = scale_bytes;
+  }
+  if (Status s = ctx->upload(*dequant_q, 0, std::as_bytes(w.q)); !s.ok()) return fail(std::move(s));
+  if (Status s = ctx->upload(*dequant_scale, 0, std::as_bytes(std::span<const float>(w.scale))); !s.ok()) return fail(std::move(s));
+
+  zethus_op_desc d = op_desc(ZETHUS_OP_DEQUANT_INT8, act, w.out_features, w.in_features);
+  d.aux_dtype = code(kAux);
+  if (Status ran = run_op(d, {{&*dequant_q, 0}, {&*dequant_scale, 0}, {&device.weight, 0}}); !ran.ok()) {
+    if (device_decode == DeviceDecode::Unknown && ran.error().code == Errc::Unsupported) device_decode = DeviceDecode::No;
+    return fail(std::move(ran));
+  }
+  device_decode = DeviceDecode::Yes;
+
+  if (device.bias) {
+    if (Status s = upload_into(*device.bias, kAux, w.bias); !s.ok()) return fail(std::move(s));
+    if (device.bias_act) {
+      if (Status s = upload_into(*device.bias_act, act, w.bias); !s.ok()) return fail(std::move(s));
+    }
+  }
+  return {};
+}
+
 Result<LinearDevice> StageOps::upload_encoded_layer(const std::string& what, const EncodedLinear& w, std::uint32_t want_out,
                                                     std::uint32_t want_in) {
   if (Status s = check_encoded_layer(what, w, want_out, want_in); !s.ok()) return std::move(s).take_error();

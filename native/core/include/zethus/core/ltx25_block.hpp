@@ -66,6 +66,12 @@ struct BlockOptions {
   std::uint64_t score_budget_elements{std::uint64_t{1} << 26};
   // GEMM implementation by name, from the backend's list; empty takes the backend's first that fits.
   std::string gemm_implementation;
+  // Where a streaming block's int8 weights are decoded when it is reloaded (H3Block::reload): on the device with ABI 1.6's DEQUANT_INT8
+  // when the source and the backend allow it, or on the host as before. Auto is the device with a fall back to the host per layer;
+  // Device makes a layer the device cannot decode an error; Host never uses the device. When this is Auto the environment variable
+  // ZETHUS_WEIGHT_DECODE ("host" or "device") decides, a diagnostic knob and not a setting. The bytes on the device do not depend on the choice.
+  enum class WeightDecode : std::uint8_t { Auto, Host, Device };
+  WeightDecode weight_decode{WeightDecode::Auto};
 };
 
 struct BlockInputs {

@@ -114,6 +114,10 @@ struct StepTimings {
   double compute_s{0.0};   // waiting for the device to finish the blocks (what the host did not overlap)
   double head_s{0.0};      // the final layer and the download of its result
   double total_s{0.0};
+  // Where the streamed blocks' layers were decoded this step: on the device (ABI 1.6's DEQUANT_INT8, the int8 rows uploaded as stored) or on
+  // the host (decoded and uploaded as bfloat16 or float32). All of them are one or the other unless the backend or a layer says otherwise.
+  std::uint64_t device_decoded_layers{0};
+  std::uint64_t host_decoded_layers{0};
 };
 
 struct StepOutputs {

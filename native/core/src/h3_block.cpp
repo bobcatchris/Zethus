@@ -5,9 +5,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <numbers>
 #include <optional>
+#include <string_view>
 #include <utility>
 
 #include "ltx25_device.hpp"
@@ -111,6 +113,14 @@ Result<LinearWeights> CheckpointBlockSource::linear(LinearSlot slot) {
 
 Result<EncodedLinear> CheckpointBlockSource::linear_encoded(LinearSlot slot, DType storage) {
   return ltx25::read_linear_encoded(file_, prefix_ + linear_slot_name(slot), storage);
+}
+
+Result<ltx25::QuantizedLinear> BlockWeightSource::linear_quantized(LinearSlot) {
+  return make_error(Errc::Unsupported, "this weight source supplies decoded values only");
+}
+
+Result<ltx25::QuantizedLinear> CheckpointBlockSource::linear_quantized(LinearSlot slot) {
+  return ltx25::read_linear_quantized(file_, prefix_ + linear_slot_name(slot));
 }
 
 Result<std::vector<float>> CheckpointBlockSource::vector(VectorSlot slot) {
@@ -265,6 +275,9 @@ struct H3Block::Impl : StageOps {
   Status finish(const BlockInputs& in, bool capture, BlockResult& result);
   Result<BlockResult> run(const BlockInputs& in, bool capture);
   Status reload(BlockWeightSource& weights);
+
+  // Where the layers of the reloads were decoded (H3Block::weight_decode_counts).
+  H3Block::WeightDecodeCounts decoded;
 };
 
 Status H3Block::Impl::modulate_segments(const host::Buffer& src, const host::Buffer& dst, VectorSlot norm, std::uint32_t scale_chunk,
@@ -836,18 +849,57 @@ Status H3Block::Impl::reload(BlockWeightSource& weights) {
   // The device buffers are about to be overwritten: the work queued on the stream reads the old ones.
   if (Status s = ctx->synchronize(); !s.ok()) return stage_error("reload", std::move(s).take_error());
   rotation.valid = false;
+
+  // Where a layer is decoded: the option, else the diagnostic environment variable, else the device where it can be (read again at
+  // every reload, so a test can change it between two).
+  using Choice = BlockOptions::WeightDecode;
+  Choice choice = options.weight_decode;
+  if (choice == Choice::Auto) {
+    if (const char* text = std::getenv("ZETHUS_WEIGHT_DECODE"); text != nullptr) {
+      const std::string_view named(text);
+      if (named == "host") choice = Choice::Host;
+      if (named == "device") choice = Choice::Device;
+    }
+  }
+
   for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
     if (!linears[i]) continue;
     const auto slot = static_cast<LinearSlot>(i);
     const std::string what = strf("layer '%s'", linear_slot_name(slot));
+    const LayerShape shape = expected_shape(slot, dims);
+
+    if (choice != Choice::Host) {
+      // The int8 rows as the checkpoint stores them go up and DEQUANT_INT8 forms the weight on the device. Unsupported (a layer that is not
+      // int8, a source with nothing but decoded values, a backend without the operation) falls through to the host decode below.
+      Result<QuantizedLinear> quantized = weights.linear_quantized(slot);
+      const bool rows_read = quantized.ok();
+      Status placed = rows_read ? refill_quantized_layer(*linears[i], what, quantized.value(), shape.out, shape.in)
+                                : Status(std::move(quantized).take_error());
+      if (placed.ok()) {
+        ++decoded.device_layers;
+        continue;
+      }
+      Error why = std::move(placed).take_error();
+      if (why.code != Errc::Unsupported) {
+        if (!rows_read) why.message = what + ": " + why.message;  // refill_quantized_layer names the layer itself
+        return why;
+      }
+      if (choice == Choice::Device) {
+        why.message = strf("%s cannot be decoded on the device, and the weight decode is set to the device (ZETHUS_WEIGHT_DECODE=device or "
+                           "BlockOptions::weight_decode): %s",
+                           what.c_str(), why.message.c_str());
+        return why;
+      }
+    }
+
     Result<EncodedLinear> layer = weights.linear_encoded(slot, act);
     if (!layer) {
       Error e = std::move(layer).take_error();
       e.message = what + ": " + e.message;
       return e;
     }
-    const LayerShape want = expected_shape(slot, dims);
-    if (Status s = refill_encoded_layer(*linears[i], what, layer.value(), want.out, want.in); !s.ok()) return s;
+    if (Status s = refill_encoded_layer(*linears[i], what, layer.value(), shape.out, shape.in); !s.ok()) return s;
+    ++decoded.host_layers;
   }
   for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
     const auto slot = static_cast<VectorSlot>(i);
@@ -884,6 +936,8 @@ DType H3Block::activation() const noexcept { return impl_->act; }
 Result<BlockResult> H3Block::run(const BlockInputs& inputs, bool capture_stages) { return impl_->run(inputs, capture_stages); }
 
 Status H3Block::reload(BlockWeightSource& weights) { return impl_->reload(weights); }
+
+H3Block::WeightDecodeCounts H3Block::weight_decode_counts() const noexcept { return impl_->decoded; }
 
 Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, DType activation, BlockWeightSource& weights,
                                 BlockOptions options, bool with_adaln) {

@@ -1,9 +1,9 @@
 """Poll the OS GPU counters beside a native core and record that process's own dedicated and shared figures.
 
-usage: core_sampler.py CORE_PID OUT.jsonl
+usage: core_sampler.py PID OUT.jsonl [SECONDS]
 The gateway's guard and the runner's VRAM summary sample the engine WORKER process; in a native or hybrid job the
 card is used by the CORE process, so this reads the core's own counters (through gpu_lease.py status --json, the
-repo's one reader of the WDDM per-process counters) about every 8 s for up to 15 minutes. Peak figures ride on
+repo's one reader of the WDDM per-process counters) about every 5 s for up to SECONDS (default 1800). Peak figures ride on
 every row. No GPU is touched by this script."""
 import json
 import subprocess
@@ -16,7 +16,7 @@ CORE_PID = int(sys.argv[1])
 OUT = Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / "Temp" / "gateway_session" / "core_samples.jsonl"
 OUT.parent.mkdir(parents=True, exist_ok=True)
 
-deadline = time.time() + 900
+deadline = time.time() + (float(sys.argv[3]) if len(sys.argv) > 3 else 1800.0)
 peak_dedicated = 0.0
 peak_shared = 0.0
 with OUT.open("w", encoding="utf-8") as fh:

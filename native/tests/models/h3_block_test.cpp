@@ -10,14 +10,19 @@
 //   * the result does not depend on the attention score budget (the pieces of query rows are independent);
 //   * the fused attention agrees with the dense definition within bfloat16 resolution, over a length that is not a multiple of 64;
 //   * the block runs again over other sequence lengths and other Segment layouts;
+//   * a layer reloaded through the device decode (ABI 1.6 DEQUANT_INT8) is the layer the host decode makes, bit for bit; the choice between the
+//     two (BlockOptions::weight_decode, ZETHUS_WEIGHT_DECODE) falls back to the host only where it may; and a device reload names the layer
+//     whose rows are damaged or misshapen and recovers afterwards;
 //   * every refusal: malformed inputs, tables of the wrong sequence or type, a layer or a vector of the wrong shape.
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <numbers>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -725,6 +730,307 @@ ZT_TEST(h3_block, reload_replaces_the_weights_in_place_and_refuses_what_does_not
     ZT_REQUIRE_OK(block.value().reload(a));
     ZT_CHECK(run(block.value()) == out_a);
   }
+}
+
+// ------------------------------------------------------------------------------------------- the device decode
+
+// A block's layers as the checkpoint stores them: int8 rows with one float32 scale per row, and the values those decode to (the product the
+// host's decode forms, in float32). linear gives the decoded layer, which is what the host route uploads; linear_quantized gives the rows as
+// stored, which is what the device route uploads and what `edit` may damage.
+class Int8Weights final : public BlockWeightSource {
+ public:
+  Int8Weights(const BlockDims& d, std::uint64_t seed) : vectors_(d, seed) {
+    Lcg rng(seed * 13 + 5);
+    for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
+      const auto slot = static_cast<LinearSlot>(i);
+      const Shape s = shape_of(slot, d);
+      Stored& st = stored_[i];
+      st.out = s.out;
+      st.in = s.in;
+      st.group = group_of(slot, d);
+      st.q.resize(static_cast<std::size_t>(s.out) * s.in);
+      // every kind of value, the edge -128 included
+      for (std::size_t k = 0; k < st.q.size(); ++k) {
+        st.q[k] = k % 89 == 0 ? static_cast<std::int8_t>(-128) : static_cast<std::int8_t>(std::lround(rng.next() * 127.0));
+      }
+      st.scale.resize(s.out);
+      for (float& v : st.scale) v = static_cast<float>(0.004 + 0.02 * std::fabs(rng.next()));
+      if (slot == LinearSlot::Adaln) st.bias = random_floats(rng, s.out, 0.3);  // the checkpoint's only biased layer
+    }
+  }
+
+  Result<LinearWeights> linear(LinearSlot slot) override {
+    const Stored& st = stored_[static_cast<std::size_t>(slot)];
+    LinearWeights w;
+    w.out_features = st.out;
+    w.in_features = st.in;
+    w.rotation_group = st.group;
+    w.bias = st.bias;
+    w.weight.resize(st.q.size());
+    for (std::size_t r = 0; r < st.out; ++r) {
+      for (std::size_t c = 0; c < st.in; ++c) w.weight[r * st.in + c] = static_cast<float>(st.q[r * st.in + c]) * st.scale[r];
+    }
+    return w;
+  }
+  Result<ltx25::QuantizedLinear> linear_quantized(LinearSlot slot) override {
+    ++rows_asked;
+    if (!offered[static_cast<std::size_t>(slot)]) return make_error(Errc::Unsupported, "this layer is stored as floats");
+    const Stored& st = stored_[static_cast<std::size_t>(slot)];
+    ltx25::QuantizedLinear w;
+    w.out_features = st.out;
+    w.in_features = st.in;
+    w.rotation_group = st.group;
+    w.q = st.q;
+    w.scale = st.scale;
+    w.bias = st.bias;
+    if (edit != nullptr) {
+      if (Status s = edit(slot, w); !s.ok()) return std::move(s).take_error();
+    }
+    return w;
+  }
+  Result<std::vector<float>> vector(VectorSlot slot) override { return vectors_.vector(slot); }
+
+  std::array<bool, kLinearSlotCount> offered{{true, true, true, true, true}};  // false: Unsupported, as a layer stored in a float type
+  Status (*edit)(LinearSlot, ltx25::QuantizedLinear&){nullptr};                // changes what the rows say: damage, another shape
+  int rows_asked{0};
+
+ private:
+  struct Stored {
+    std::uint32_t out{0}, in{0}, group{0};
+    std::vector<std::int8_t> q;
+    std::vector<float> scale, bias;
+  };
+  SyntheticWeights vectors_;
+  std::array<Stored, kLinearSlotCount> stored_;
+};
+
+// The block of the device-decode tests, its inputs and its mock device. The AdaLN layer is the smallest here (its input is the time
+// embedding, 4 wide), so the scratch the device decode keeps has to grow over the layers that follow it, as it does for the real model.
+class DecodeRig {
+ public:
+  explicit DecodeRig(DType activation) : act(activation), ctx(mock_context()), dims(small_dims()) {
+    dims.time_dim = 4;
+    seq = make_sequence(dims, 10, 2, three_segments(), 151);
+    Result<RopeTables> made = RopeTables::create(ctx, dims, act, seq.tokens, seq.cos, seq.sin);
+    ZT_REQUIRE_OK(made);
+    rope.emplace(std::move(made).value());
+    in.tokens = seq.tokens;
+    in.x = seq.x;
+    in.time_embedding = seq.temb;
+    in.segments = seq.segments;
+    in.rope = &*rope;
+  }
+  Result<H3Block> make(BlockWeightSource& from, BlockOptions::WeightDecode decode) {
+    BlockOptions options;
+    options.weight_decode = decode;
+    return H3Block::create(ctx, dims, act, from, options);
+  }
+  std::vector<float> run(H3Block& block) {
+    Result<BlockResult> r = block.run(in, false);
+    ZT_REQUIRE_OK(r);
+    return r.value().x;
+  }
+
+  DType act;
+  host::Context ctx;
+  BlockDims dims;
+  Sequence seq;
+  std::optional<RopeTables> rope;
+  BlockInputs in;
+};
+
+// ZETHUS_WEIGHT_DECODE for the length of a scope.
+class DecodeVariable {
+ public:
+  explicit DecodeVariable(const std::string& value) { set(value); }
+  ~DecodeVariable() { set(""); }
+  DecodeVariable(const DecodeVariable&) = delete;
+  DecodeVariable& operator=(const DecodeVariable&) = delete;
+
+ private:
+  static void set(const std::string& value) {
+#if defined(_WIN32)
+    (void)_putenv_s("ZETHUS_WEIGHT_DECODE", value.c_str());  // an empty value removes the variable
+#else
+    if (value.empty()) {
+      (void)unsetenv("ZETHUS_WEIGHT_DECODE");
+    } else {
+      (void)setenv("ZETHUS_WEIGHT_DECODE", value.c_str(), 1);
+    }
+#endif
+  }
+};
+
+bool decoded_as(const H3Block& block, std::uint64_t device_layers, std::uint64_t host_layers) {
+  const H3Block::WeightDecodeCounts counts = block.weight_decode_counts();
+  return counts.device_layers == device_layers && counts.host_layers == host_layers;
+}
+
+ZT_TEST(h3_block, a_reload_decoded_on_the_device_is_the_one_decoded_on_the_host_bit_for_bit) {
+  using Decode = BlockOptions::WeightDecode;
+  const auto layers = static_cast<std::uint64_t>(kLinearSlotCount);
+  for (DType act : {DType::F32, DType::BF16}) {
+    DecodeRig rig(act);
+    Int8Weights a(rig.dims, 51), b(rig.dims, 52);
+
+    // the block made from b: what both reloads below have to become
+    Result<H3Block> fresh_b = rig.make(b, Decode::Host);
+    ZT_REQUIRE_OK(fresh_b);
+    const std::vector<float> out_b = rig.run(fresh_b.value());
+
+    Result<H3Block> on_device = rig.make(a, Decode::Device);
+    Result<H3Block> on_host = rig.make(a, Decode::Host);
+    Result<H3Block> automatic = rig.make(a, Decode::Auto);
+    ZT_REQUIRE_OK(on_device);
+    ZT_REQUIRE_OK(on_host);
+    ZT_REQUIRE_OK(automatic);
+    const std::vector<float> out_a = rig.run(on_host.value());
+    ZT_CHECK(out_a != out_b);
+    ZT_CHECK(rig.run(on_device.value()) == out_a);  // create decodes on the host whatever the option says
+    ZT_CHECK(rig.run(automatic.value()) == out_a);
+    ZT_CHECK(decoded_as(on_device.value(), 0, 0));  // and counts nothing: the counts are of reloads
+
+    ZT_REQUIRE_OK(on_device.value().reload(b));
+    ZT_REQUIRE_OK(on_host.value().reload(b));
+    ZT_REQUIRE_OK(automatic.value().reload(b));
+    // the bytes the device forms are the bytes the host forms, so the block computes the same bits
+    ZT_CHECK(rig.run(on_device.value()) == out_b);
+    ZT_CHECK(rig.run(on_host.value()) == out_b);
+    ZT_CHECK(rig.run(automatic.value()) == out_b);
+    ZT_CHECK(decoded_as(on_device.value(), layers, 0));
+    ZT_CHECK(decoded_as(on_host.value(), 0, layers));
+    ZT_CHECK(decoded_as(automatic.value(), layers, 0));  // the device where it can be
+
+    // back and forth: the scratch the first reload grew serves the later ones
+    ZT_REQUIRE_OK(on_device.value().reload(a));
+    ZT_CHECK(rig.run(on_device.value()) == out_a);
+    ZT_REQUIRE_OK(on_device.value().reload(b));
+    ZT_CHECK(rig.run(on_device.value()) == out_b);
+    ZT_CHECK(decoded_as(on_device.value(), 3 * layers, 0));
+  }
+}
+
+ZT_TEST(h3_block, the_weight_decode_choice_falls_back_to_the_host_only_where_it_may) {
+  using Decode = BlockOptions::WeightDecode;
+  const auto layers = static_cast<std::uint64_t>(kLinearSlotCount);
+  for (DType act : {DType::F32, DType::BF16}) {
+    DecodeRig rig(act);
+    Int8Weights a(rig.dims, 61), b(rig.dims, 62);
+    Result<H3Block> fresh_b = rig.make(b, Decode::Host);
+    ZT_REQUIRE_OK(fresh_b);
+    const std::vector<float> out_b = rig.run(fresh_b.value());
+    Result<H3Block> probe = rig.make(a, Decode::Host);
+    ZT_REQUIRE_OK(probe);
+    const std::vector<float> out_a = rig.run(probe.value());
+
+    // a source that has only decoded values (SyntheticWeights does not override linear_quantized): the host decode, however it is asked
+    SyntheticWeights floats(rig.dims, 63);
+    Result<H3Block> floats_block = rig.make(floats, Decode::Host);
+    ZT_REQUIRE_OK(floats_block);
+    const std::vector<float> out_floats = rig.run(floats_block.value());
+    {
+      Result<H3Block> block = rig.make(a, Decode::Auto);
+      ZT_REQUIRE_OK(block);
+      ZT_REQUIRE_OK(block.value().reload(floats));
+      ZT_CHECK(rig.run(block.value()) == out_floats);
+      ZT_CHECK(decoded_as(block.value(), 0, layers));
+      // asking for the device and not getting it is an error that names the layer and the switch, not a quiet fall back
+      Result<H3Block> strict = rig.make(a, Decode::Device);
+      ZT_REQUIRE_OK(strict);
+      ZT_CHECK_ERR_MSG(strict.value().reload(floats), Errc::Unsupported, "adaln_proj.linear");
+      ZT_CHECK_ERR_MSG(strict.value().reload(floats), Errc::Unsupported, "ZETHUS_WEIGHT_DECODE=device");
+      ZT_REQUIRE_OK(strict.value().reload(a));
+      ZT_CHECK(rig.run(strict.value()) == out_a);
+    }
+
+    // a layer the checkpoint stores in a float type among int8 ones: that layer on the host, the rest on the device, the same bits
+    {
+      Int8Weights mixed(rig.dims, 62);
+      mixed.offered[static_cast<std::size_t>(LinearSlot::Fc1)] = false;
+      Result<H3Block> block = rig.make(a, Decode::Auto);
+      ZT_REQUIRE_OK(block);
+      ZT_REQUIRE_OK(block.value().reload(mixed));
+      ZT_CHECK(rig.run(block.value()) == out_b);
+      ZT_CHECK(decoded_as(block.value(), layers - 1, 1));
+      Result<H3Block> strict = rig.make(a, Decode::Device);
+      ZT_REQUIRE_OK(strict);
+      ZT_CHECK_ERR_MSG(strict.value().reload(mixed), Errc::Unsupported, "mlp.fc1");
+    }
+
+    // the diagnostic variable moves the Auto choice and nothing else
+    {
+      Result<H3Block> block = rig.make(a, Decode::Auto);
+      ZT_REQUIRE_OK(block);
+      {
+        DecodeVariable variable("host");
+        ZT_REQUIRE_OK(block.value().reload(b));
+        ZT_CHECK(rig.run(block.value()) == out_b);
+        ZT_CHECK(decoded_as(block.value(), 0, layers));
+      }
+      {
+        DecodeVariable variable("device");
+        ZT_REQUIRE_OK(block.value().reload(a));
+        ZT_CHECK(rig.run(block.value()) == out_a);
+        ZT_CHECK(decoded_as(block.value(), layers, layers));
+        ZT_CHECK_ERR_MSG(block.value().reload(floats), Errc::Unsupported, "ZETHUS_WEIGHT_DECODE=device");
+      }
+      {
+        DecodeVariable variable("sideways");  // a value it does not know is no choice
+        ZT_REQUIRE_OK(block.value().reload(b));
+        ZT_CHECK(rig.run(block.value()) == out_b);
+        ZT_CHECK(decoded_as(block.value(), 2 * layers, layers));
+      }
+      // an option that is not Auto wins over the variable
+      Result<H3Block> forced = rig.make(a, Decode::Host);
+      ZT_REQUIRE_OK(forced);
+      DecodeVariable variable("device");
+      ZT_REQUIRE_OK(forced.value().reload(b));
+      ZT_CHECK(decoded_as(forced.value(), 0, layers));
+    }
+  }
+}
+
+ZT_TEST(h3_block, a_device_reload_refuses_damaged_or_misshapen_rows_by_name_and_recovers) {
+  using Decode = BlockOptions::WeightDecode;
+  DecodeRig rig(DType::BF16);
+  Int8Weights a(rig.dims, 71), damaged(rig.dims, 72);
+  Result<H3Block> block = rig.make(a, Decode::Auto);
+  ZT_REQUIRE_OK(block);
+  const std::vector<float> out_a = rig.run(block.value());
+
+  // an error that is not "unsupported" is the source's to report: the block does not hide it behind the host decode
+  damaged.edit = [](LinearSlot slot, ltx25::QuantizedLinear&) -> Status {
+    if (slot == LinearSlot::Qkv) return make_error(Errc::Corrupt, "the rows are damaged");
+    return {};
+  };
+  ZT_CHECK_ERR_MSG(block.value().reload(damaged), Errc::Corrupt, "attn.qkv_proj");
+  ZT_CHECK_ERR_MSG(block.value().reload(damaged), Errc::Corrupt, "the rows are damaged");
+
+  // rows of another shape, rows with scales missing, a layer that gains or loses its bias: each refused by the layer's name
+  damaged.edit = [](LinearSlot slot, ltx25::QuantizedLinear& w) -> Status {
+    if (slot == LinearSlot::Qkv) w.out_features += 1;
+    return {};
+  };
+  ZT_CHECK_ERR_MSG(block.value().reload(damaged), Errc::InvalidArgument, "attn.qkv_proj");
+  damaged.edit = [](LinearSlot slot, ltx25::QuantizedLinear& w) -> Status {
+    if (slot == LinearSlot::Out) w.scale.pop_back();
+    return {};
+  };
+  ZT_CHECK_ERR_MSG(block.value().reload(damaged), Errc::InvalidArgument, "attn.out_proj");
+  damaged.edit = [](LinearSlot slot, ltx25::QuantizedLinear& w) -> Status {
+    if (slot == LinearSlot::Adaln) w.bias.clear();
+    return {};
+  };
+  ZT_CHECK_ERR_MSG(block.value().reload(damaged), Errc::InvalidArgument, "has no bias");
+  damaged.edit = [](LinearSlot slot, ltx25::QuantizedLinear& w) -> Status {
+    if (slot == LinearSlot::Fc2) w.bias.assign(w.out_features, 0.5F);
+    return {};
+  };
+  ZT_CHECK_ERR_MSG(block.value().reload(damaged), Errc::InvalidArgument, "has a bias");
+
+  // after a refusal part of the new weights may be in place; a reload from good weights makes the block whole again
+  ZT_REQUIRE_OK(block.value().reload(a));
+  ZT_CHECK(rig.run(block.value()) == out_a);
 }
 
 }  // namespace

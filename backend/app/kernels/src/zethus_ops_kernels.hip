@@ -248,6 +248,21 @@ __device__ __forceinline__ void log_op(const void* x, void* y, uint32_t count) {
   for (uint32_t i = blockIdx.x * kThreads + threadIdx.x; i < count; i += stride) A::store(y, i, logf(A::load(x, i)));
 }
 
+// ABI 1.6, DEQUANT_INT8: out[r, c] = float(q[r, c]) * scale[r]. A block takes one row at a time (its scale is one load) and its
+// threads walk the columns, so a row's bytes are read in order; the product is one float32 multiplication with nothing to be fused
+// into, and the store rounds it to the output type as every other operation does. The result is the bit pattern the host's decode
+// of the same bytes gives (the conformance suite holds it to that).
+template <class A>
+__device__ __forceinline__ void dequant_int8(const void* q, const void* scale, void* out, uint32_t rows, uint32_t cols) {
+  const int8_t* source = static_cast<const int8_t*>(q);
+  const float* scales = static_cast<const float*>(scale);
+  for (uint32_t row = blockIdx.x; row < rows; row += gridDim.x) {
+    const float s = scales[row];
+    const uint32_t base = row * cols;  // fits: the runner refused a tensor of more than 2^31 - 1 elements
+    for (uint32_t c = threadIdx.x; c < cols; c += kThreads) A::store(out, base + c, static_cast<float>(source[base + c]) * s);
+  }
+}
+
 }  // namespace
 
 // ------------------------------------------------------------------------------------------------ entry points
@@ -351,6 +366,15 @@ ZETHUS_SQRT(F32, f32)
 ZETHUS_SQRT(BF16, bf16)
 ZETHUS_LOG(F32, f32)
 ZETHUS_LOG(BF16, bf16)
+
+// ABI 1.6: DEQUANT_INT8. The scales are float32 (the last name position, as for the operations that take no vector); the result is F32 or BF16.
+#define ZETHUS_DEQUANT_INT8(A, an)                                                                                         \
+  ZETHUS_KERNEL void zethus_dequant_int8_##an##_f32(const void* q, const void* scale, void* out, uint32_t rows, uint32_t cols) { \
+    dequant_int8<A>(q, scale, out, rows, cols);                                                                            \
+  }
+
+ZETHUS_DEQUANT_INT8(F32, f32)
+ZETHUS_DEQUANT_INT8(BF16, bf16)
 
 // ABI 1.2: ADD, DEPTH_TO_SPACE and CONV. ABI 1.3: CONV_TRANSPOSE.
 #include "zethus_conv_kernels.hpp"

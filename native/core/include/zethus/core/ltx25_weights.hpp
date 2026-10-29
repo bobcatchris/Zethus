@@ -96,6 +96,19 @@ struct EncodedLinear {
 // `w` stored as `storage` (F32, BF16 or F16); the bytes are what encoding LinearWeights::weight gives, one rounding per value.
 Result<EncodedLinear> encode_linear_weights(const LinearWeights& w, DType storage);
 
+// One int8 ConvRot layer as the checkpoint stores it, for a device that forms the weights itself (ABI 1.6's DEQUANT_INT8): the quantized
+// rows are a view into the memory-mapped file, and the scales and the bias are float32, so reading a layer costs the four bytes a row
+// of the scales and nothing for the weights. The weight is float32(q[r, c]) * scale[r], the same product the host decode forms, which is
+// what makes a device decode and a host decode the same bytes. `q` must not outlive the file it was read from.
+struct QuantizedLinear {
+  std::uint32_t out_features{0};
+  std::uint32_t in_features{0};
+  std::uint32_t rotation_group{0};  // ConvRot group size
+  std::span<const std::int8_t> q;   // [out_features, in_features], row-major
+  std::vector<float> scale;         // [out_features]
+  std::vector<float> bias;          // float32; empty when the layer has none
+};
+
 enum class LinearSlot : std::uint8_t {
   Attn1Q,
   Attn1K,
@@ -167,6 +180,9 @@ Result<LinearWeights> read_linear(const SafetensorsFile& file, const std::string
 // `storage` across the machine's cores (ZETHUS_DECODE_THREADS pins the count; the bytes do not depend on it): each value is
 // float32(int8) * float32(scale), rounded once, exactly what read_linear followed by an encode gives, with no float32 copy of the layer.
 Result<EncodedLinear> read_linear_encoded(const SafetensorsFile& file, const std::string& stem, DType storage);
+// The same layer left as the checkpoint stores it (QuantizedLinear), under the same checks. A layer that is not an int8 ConvRot one has
+// nothing to decode on a device: that is Errc::Unsupported, and the caller reads it with read_linear_encoded as before.
+Result<QuantizedLinear> read_linear_quantized(const SafetensorsFile& file, const std::string& stem);
 Result<std::vector<float>> read_vector(const SafetensorsFile& file, const std::string& key);
 
 // Reads one block of the distilled transformer checkpoint ("model.diffusion_model.transformer_blocks.<i>."), the video stream's

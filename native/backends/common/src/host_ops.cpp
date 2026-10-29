@@ -513,6 +513,9 @@ bool host_ops_dtype_supported(DType type) noexcept {
 }
 
 Status host_ops_supports(const OpProblem& p) {
+  if (p.kind == OpKind::DequantInt8) {  // int8 in, float32 scales, the result in any of the three float types (validate_op_desc checked)
+    return {};
+  }
   if (op_is_attention(p.kind) || op_is_veda_tiles(p.kind)) {  // bf16 tensors, and I32 tables where there are tables
     if (p.dtype != DType::BF16) {
       return make_error(Errc::Unsupported, strf("the host reference is written for bf16 attention tensors; %s is not one of them (%s)",
@@ -613,6 +616,23 @@ Status run_trip_pool(const OpProblem& p, const OpOperands& o) {
   return {};
 }
 
+// DEQUANT_INT8 (ABI 1.6): float32(q[r, c]) * scale[r], one float32 product per element, rounded once to the result's type. The
+// definition and nothing else, so a device kernel can be held to its bits (and the host decode of a checkpoint to both).
+Status run_dequant_int8(const OpProblem& p, const OpOperands& o) {
+  const auto* q = static_cast<const std::int8_t*>(o.ptr[0]);
+  const auto* scale = static_cast<const float*>(o.ptr[1]);
+  const auto rows = static_cast<std::uint64_t>(p.rows);
+  const auto cols = static_cast<std::uint64_t>(p.cols);
+  std::vector<float> row(static_cast<std::size_t>(cols));
+  for (std::uint64_t r = 0; r < rows; ++r) {
+    const float s = scale[r];
+    const std::int8_t* source = q + r * cols;
+    for (std::uint64_t c = 0; c < cols; ++c) row[static_cast<std::size_t>(c)] = static_cast<float>(source[c]) * s;
+    store_row(p.dtype, o.ptr[2], r * cols, cols, row.data());
+  }
+  return {};
+}
+
 Status run_attention(const OpProblem& p, const OpOperands& o) {
   const AttnGeometry g = attn_geometry_of(p);
   const AttnTensors t = attn_tensors_of(o);
@@ -648,6 +668,7 @@ Status host_op_run(const OpProblem& p, const OpOperands& o) {
     case OpKind::GatherTiles: return run_gather_tiles(p, o);
     case OpKind::ScatterTiles: return run_scatter_tiles(p, o);
     case OpKind::TripPool: return run_trip_pool(p, o);
+    case OpKind::DequantInt8: return run_dequant_int8(p, o);
   }
   return make_error(Errc::Unsupported, strf("the host reference has no implementation of %s", describe_op(p).c_str()));
 }

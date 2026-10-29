@@ -723,6 +723,16 @@ ZT_TEST(ipc_engine, an_h3_job_runs_the_native_pipeline_and_answers_with_both_lat
     const json::Value* v = zt::rig::at_path(done, {"result", "timing", key});
     ZT_CHECK(v != nullptr && v->is_number());
   }
+  // Where the streamed layers were decoded: the synthetic model supplies decoded values only, so every layer of the reloads is the host's
+  // (the device's share is counted by the HIP tests and the real runs).
+  const json::Value* decode_where = zt::rig::at_path(done, {"result", "timing", "weight_decode"});
+  ZT_REQUIRE(decode_where != nullptr && decode_where->is_string());
+  ZT_CHECK_EQ(decode_where->as_string(), std::string("host"));
+  const json::Value* device_layers = zt::rig::at_path(done, {"result", "timing", "device_decoded_layers"});
+  const json::Value* host_layers = zt::rig::at_path(done, {"result", "timing", "host_decoded_layers"});
+  ZT_REQUIRE(device_layers != nullptr && device_layers->is_number() && host_layers != nullptr && host_layers->is_number());
+  ZT_CHECK_EQ(device_layers->as_number().f64, 0.0);
+  ZT_CHECK(host_layers->as_number().f64 > 0.0);
   const json::Value* phase_names = zt::rig::at_path(done, {"result", "phases"});
   ZT_REQUIRE(phase_names != nullptr && phase_names->is_array());
   ZT_CHECK_EQ(phase_names->as_array().size(), 5u);

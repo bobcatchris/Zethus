@@ -10,7 +10,7 @@
 #define ZT_ABI_ASSERT(cond) _Static_assert(cond, #cond)
 
 ZT_ABI_ASSERT(sizeof(void*) == 8);
-ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 5u);
+ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 6u);
 
 ZT_ABI_ASSERT(sizeof(zethus_error) == 320);
 ZT_ABI_ASSERT(offsetof(zethus_error, status) == 4);
@@ -121,6 +121,12 @@ ZT_ABI_ASSERT(offsetof(zethus_op_desc, veda_out_stride) == 312);
 ZT_ABI_ASSERT(offsetof(zethus_op_desc, veda_video_tiles) == 320);
 ZT_ABI_ASSERT(ZETHUS_OP_DESC_SIZE_1_5 == 328u && sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 15 * 8); /* the function table did not change */
+
+/* ---- 1.6 additions: DEQUANT_INT8 (23 is not assigned); no field, no layout and no table entry moved ---- */
+ZT_ABI_ASSERT(ZETHUS_OP_DEQUANT_INT8 == 24 && ZETHUS_OP_TRIP_POOL + 1 == 23);
+ZT_ABI_ASSERT(ZETHUS_DTYPE_I8 == 5); /* the operation's quantized operand */
+ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
+ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 15 * 8);
 
 /* A C translation unit can also drive the error helper. */
 int zethus_abi_c_check_error_init(void) {

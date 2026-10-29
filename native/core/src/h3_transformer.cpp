@@ -69,14 +69,22 @@ class PollingSource final : public BlockWeightSource {
       : inner_(inner), cancel_(cancel), where_(std::move(where)) {}
 
   Result<LinearWeights> linear(LinearSlot slot) override {
-    if (Status s = poll(); !s.ok()) return std::move(s).take_error();
+    if (Status s = poll_layer(slot); !s.ok()) return std::move(s).take_error();
     return inner_.linear(slot);
   }
   Result<EncodedLinear> linear_encoded(LinearSlot slot, DType storage) override {
-    if (Status s = poll(); !s.ok()) return std::move(s).take_error();
+    if (Status s = poll_layer(slot); !s.ok()) return std::move(s).take_error();
     return inner_.linear_encoded(slot, storage);
   }
+  // The block asks for the rows first and, where the source or the backend cannot take them, for the decoded layer after: one layer is
+  // one poll either way (the cancel callback is the host's and it is asked once per layer, not once per attempt).
+  Result<ltx25::QuantizedLinear> linear_quantized(LinearSlot slot) override {
+    if (Status s = poll(); !s.ok()) return std::move(s).take_error();
+    polled_ = slot;
+    return inner_.linear_quantized(slot);
+  }
   Result<std::vector<float>> vector(VectorSlot slot) override {
+    polled_.reset();
     if (Status s = poll(); !s.ok()) return std::move(s).take_error();
     return inner_.vector(slot);
   }
@@ -86,10 +94,17 @@ class PollingSource final : public BlockWeightSource {
     if (cancel_ && cancel_()) return make_error(Errc::Cancelled, "H3 transformer: cancelled " + where_);
     return {};
   }
+  // The poll of a layer whose rows were just asked for (and refused) was made then.
+  Status poll_layer(LinearSlot slot) {
+    const bool already = polled_ && *polled_ == slot;
+    polled_.reset();
+    return already ? Status{} : poll();
+  }
 
   BlockWeightSource& inner_;
   const std::function<bool()>& cancel_;
   std::string where_;
+  std::optional<LinearSlot> polled_;
 };
 
 }  // namespace
@@ -136,6 +151,7 @@ struct H3Transformer::Impl {
   std::optional<host::Buffer> final_norm;                                        // float32 [hidden]
   std::optional<H3Block> block;
   std::uint32_t loaded{kNone};  // the index of the model block whose weights the streaming block holds
+  H3Block::WeightDecodeCounts counted;  // the block's decode counts already put into a step's timings
 
   struct Slot {
     std::optional<host::Buffer> buffer;
@@ -501,6 +517,10 @@ Status H3Transformer::Impl::stream_block(std::uint32_t index, StepTimings& timin
     if (Status s = block->reload(polled); !s.ok()) return std::move(s).take_error();
     loaded = index;
     timings.decode_s += seconds_since(decoding);
+    const H3Block::WeightDecodeCounts counts = block->weight_decode_counts();
+    timings.device_decoded_layers += counts.device_layers - counted.device_layers;
+    timings.host_decoded_layers += counts.host_layers - counted.host_layers;
+    counted = counts;
   }
   return {};
 }

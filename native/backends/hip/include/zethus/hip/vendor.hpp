@@ -63,6 +63,9 @@ struct RocblasApi {
   rocblas_status (*create_handle)(rocblas_handle*) = nullptr;
   rocblas_status (*destroy_handle)(rocblas_handle) = nullptr;
   rocblas_status (*set_stream)(rocblas_handle, hipStream_t) = nullptr;
+  // Optional (a library without it keeps its own mode): whether a kernel may add partial sums with atomics, whose float rounding then
+  // depends on the order the work-groups finish in.
+  decltype(&rocblas_set_atomics_mode) set_atomics_mode = nullptr;
   decltype(&rocblas_gemm_ex) gemm_ex = nullptr;
   decltype(&rocblas_gemm_strided_batched_ex) gemm_strided_batched_ex = nullptr;
   const char* (*status_to_string)(rocblas_status) = nullptr;
@@ -76,6 +79,7 @@ struct HipblasApi {
   hipblasStatus_t (*create)(hipblasHandle_t*) = nullptr;
   hipblasStatus_t (*destroy)(hipblasHandle_t) = nullptr;
   hipblasStatus_t (*set_stream)(hipblasHandle_t, hipStream_t) = nullptr;
+  decltype(&hipblasSetAtomicsMode) set_atomics_mode = nullptr;  // optional, as rocBLAS's
   decltype(&hipblasGemmEx_v2) gemm_ex = nullptr;
   decltype(&hipblasGemmStridedBatchedEx_v2) gemm_strided_batched_ex = nullptr;
   const char* (*status_to_string)(hipblasStatus_t) = nullptr;

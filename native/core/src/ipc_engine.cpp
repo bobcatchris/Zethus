@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <random>
 #include <span>
+#include <string_view>
 #include <system_error>
 
 #include "zethus/core/ltx25_pipeline.hpp"
@@ -1302,7 +1303,23 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   pjob.seed = seed;
   pjob.attention = *attention;
   pjob.attention_sparsity = spec.attention_sparsity;
+  // ZETHUS_H3_ACTIVATION=f32 is the precision reference (a diagnostic, not a setting, like ZETHUS_SHARED_ALLOWANCE_MB): the same job in
+  // float32 end to end, which only the dense attention can run (FLASH_ATTN is a bf16 operation). It exists to measure how far a bf16
+  // run is from its own exact arithmetic, the yardstick the quality gate of a sampled latent needs. Anything but bf16 or f32 is refused.
   pjob.activation = DType::BF16;
+  if (const char* requested = std::getenv("ZETHUS_H3_ACTIVATION"); requested != nullptr && *requested != '\0') {
+    const std::string_view named(requested);
+    if (named == "f32" || named == "F32") {
+      pjob.activation = DType::F32;
+    } else if (named != "bf16" && named != "BF16") {
+      fail("ZETHUS_H3_ACTIVATION is '" + std::string(named) + "'; it is bf16 (the default) or f32");
+      return;
+    }
+  }
+  if (pjob.activation == DType::F32 && *attention != h3::AttentionChoice::Dense) {
+    fail("ZETHUS_H3_ACTIVATION=f32 runs the dense reference only: ask for attention 'sdpa' (the fused and the sparse attention are bf16 operations)");
+    return;
+  }
   pjob.width = spec.width;
   pjob.height = spec.height;
   pjob.size_snap = fields.size_snap != 0 ? fields.size_snap : 16;
@@ -1395,6 +1412,7 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   w.key("transformer").value("native");
   w.key("veda_predictor").value(veda ? "native" : "not_used");
   w.end_object();
+  w.key("activation").value(pjob.activation == DType::F32 ? "f32" : "bf16");
   w.key("attention").begin_object();
   w.key("requested").value(h3::attention_choice_name(*attention));
   w.key("ran").value(h3::attention_choice_name(done->attention));
@@ -1416,6 +1434,13 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   w.key("decode_s").raw(json_number(rounded(t.decode_s, 1e6)));
   w.key("compute_s").raw(json_number(rounded(t.compute_s, 1e6)));
   w.key("head_s").raw(json_number(rounded(t.head_s, 1e6)));
+  // Where the streamed layers' weights were decoded: "device" (DEQUANT_INT8, the int8 rows uploaded as the checkpoint stores them), "host",
+  // or "mixed" (a layer or the backend fell back), with the layer counts summed over the steps.
+  w.key("weight_decode").value(t.device_decoded_layers != 0 && t.host_decoded_layers == 0   ? "device"
+                               : t.device_decoded_layers == 0                              ? "host"
+                                                                                           : "mixed");
+  w.key("device_decoded_layers").raw(json_number(static_cast<double>(t.device_decoded_layers)));
+  w.key("host_decoded_layers").raw(json_number(static_cast<double>(t.host_decoded_layers)));
   w.end_object();
   w.key("phases").begin_array();
   for (const char* name : {"cold_load", "text_encode", "denoise", "export", "end_to_end"}) w.value(name);

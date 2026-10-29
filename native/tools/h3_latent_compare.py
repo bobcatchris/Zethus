@@ -27,6 +27,7 @@ The original receipt given to `--merge-into` is never modified: the merged copy 
 
     python native/tools/h3_latent_compare.py --video <output_video_latent> --audio <output_audio_latent> [--out compare.json]
     python native/tools/h3_latent_compare.py ... --merge-into outputs/receipts/<stamp>_z147_h3_short_exit.json --out merged.json
+    python native/tools/h3_latent_compare.py --candidate <another WGP_H3_DUMP_LATENTS dump> [--anchor <the dump to compare it with>]
     python native/tools/h3_latent_compare.py --self-check          # the tool against the dump itself and a perturbed copy
 
 `.pt` anchors need torch (the engine interpreter, G:\\1ai\\Wan2GP\\wan2gp-env\\Scripts\\python.exe); everything else needs numpy and safetensors.
@@ -212,7 +213,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--video", help="the core's output_video_latent safetensors (FILE or FILE:TENSOR)")
     parser.add_argument("--audio", help="the core's output_audio_latent safetensors (FILE or FILE:TENSOR)")
+    parser.add_argument("--candidate", help="instead of --video/--audio: a dump with 'video' and 'audio' (a .pt like the Z-143 one, or a safetensors "
+                                            "with both), so two engine runs can be set against each other")
     parser.add_argument("--anchor", default=str(DEFAULT_ANCHOR), help="the Z-143 dump (.pt with 'video' and 'audio') or an equivalent safetensors")
+    parser.add_argument("--anchor-video", help="instead of --anchor: the anchor's video latent as its own safetensors (FILE or FILE:TENSOR), "
+                                               "with --anchor-audio; for setting two native runs against each other")
+    parser.add_argument("--anchor-audio", help="the anchor's audio latent (see --anchor-video)")
     parser.add_argument("--out", help="write the measurement (or the merged receipt) here")
     parser.add_argument("--merge-into", help="a receipt to copy into --out with quality.tensor filled in (the original is not modified)")
     parser.add_argument("--require-floor", action="store_true", help="exit 1 when the cosine is below the floor (the default exits 0 once measured)")
@@ -222,16 +228,32 @@ def main() -> int:
     anchor_path = Path(options.anchor)
     if options.self_check:
         return self_check(anchor_path)
-    if not options.video or not options.audio:
-        parser.error("--video and --audio are required (or --self-check)")
+    if options.candidate and (options.video or options.audio):
+        parser.error("--candidate replaces --video and --audio; give one or the other")
+    if not options.candidate and (not options.video or not options.audio):
+        parser.error("--video and --audio are required (or --candidate, or --self-check)")
     if options.merge_into and not options.out:
         parser.error("--merge-into needs --out: the original receipt is never overwritten")
 
-    anchor = read_anchor(anchor_path)
-    video_path, video_name = parse_source(options.video)
-    audio_path, audio_name = parse_source(options.audio)
-    video, video_tensor = read_safetensors(video_path, "video", video_name)
-    audio, audio_tensor = read_safetensors(audio_path, "audio", audio_name)
+    if bool(options.anchor_video) != bool(options.anchor_audio):
+        parser.error("--anchor-video and --anchor-audio go together")
+    if options.anchor_video:
+        anchor_path, anchor_video_name = parse_source(options.anchor_video)
+        anchor_audio_path, anchor_audio_name = parse_source(options.anchor_audio)
+        anchor = {"video": read_safetensors(anchor_path, "video", anchor_video_name)[0],
+                  "audio": read_safetensors(anchor_audio_path, "audio", anchor_audio_name)[0]}
+    else:
+        anchor = read_anchor(anchor_path)
+    if options.candidate:
+        video_path = audio_path = Path(options.candidate)
+        dump = read_anchor(video_path)
+        video, video_tensor = dump["video"], "video"
+        audio, audio_tensor = dump["audio"], "audio"
+    else:
+        video_path, video_name = parse_source(options.video)
+        audio_path, audio_name = parse_source(options.audio)
+        video, video_tensor = read_safetensors(video_path, "video", video_name)
+        audio, audio_tensor = read_safetensors(audio_path, "audio", audio_name)
     tensor = measure(video, audio, anchor)
 
     record = {

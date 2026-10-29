@@ -63,6 +63,7 @@ bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept {
     case OpKind::GatherTiles:
     case OpKind::ScatterTiles:
     case OpKind::TripPool: return true;  // the permutation, and TRIP_POOL's valid counts, are I32
+    case OpKind::DequantInt8: return true;  // the row scales (F32)
     case OpKind::FlashAttn: return false;
     case OpKind::HeadsSplit: return (flags & ZETHUS_HEADS_SPLIT_ROPE) != 0;
     case OpKind::HeadsMerge: return (flags & ZETHUS_HEADS_MERGE_GATE) != 0;
@@ -419,6 +420,7 @@ const char* op_kind_name(OpKind kind) noexcept {
     case OpKind::GatherTiles: return "GATHER_TILES";
     case OpKind::ScatterTiles: return "SCATTER_TILES";
     case OpKind::TripPool: return "TRIP_POOL";
+    case OpKind::DequantInt8: return "DEQUANT_INT8";
   }
   return "unknown";
 }
@@ -439,8 +441,8 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
                         tile_order_kind_name(desc->kind), static_cast<unsigned>(desc->struct_size),
                         static_cast<unsigned>(ZETHUS_OP_DESC_SIZE_1_5)));
   }
-  // 19 is the hole between the two attention kinds and 1.5; nothing above 22 is assigned either.
-  if (desc->kind > ZETHUS_OP_TRIP_POOL || desc->kind == ZETHUS_OP_VEDA_SPARSE_ATTN + 1) {
+  // 19 is the hole between the two attention kinds and 1.5, 23 the one between 1.5 and 1.6; nothing above 24 is assigned either.
+  if (desc->kind > ZETHUS_OP_DEQUANT_INT8 || desc->kind == ZETHUS_OP_VEDA_SPARSE_ATTN + 1 || desc->kind == ZETHUS_OP_TRIP_POOL + 1) {
     return make_error(Errc::Unsupported, strf("op: kind %d is not an operation this backend knows", static_cast<int>(desc->kind)));
   }
 
@@ -492,6 +494,18 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
     if (desc->head_dim != kAttnHeadDim) {
       return make_error(Errc::Unsupported, strf("op: %s is written for heads of %lld; head_dim %lld is not something its kernels compute",
                                                 kind_name, static_cast<long long>(kAttnHeadDim), static_cast<long long>(desc->head_dim)));
+    }
+  }
+  // DEQUANT_INT8 (ABI 1.6): float32 row scales, and a result in F32, BF16 or F16. A well formed descriptor with another type is
+  // Unsupported (the weights of a checkpoint are not stored any other way), not malformed.
+  if (p.kind == OpKind::DequantInt8) {
+    if (p.aux_dtype != DType::F32) {
+      return make_error(Errc::Unsupported, strf("op: DEQUANT_INT8's row scales are F32; %s is not something its kernels read",
+                                                dtype_name(p.aux_dtype)));
+    }
+    if (p.dtype != DType::F32 && p.dtype != DType::BF16 && p.dtype != DType::F16) {
+      return make_error(Errc::Unsupported, strf("op: DEQUANT_INT8 writes F32, BF16 or F16; %s is not something its kernels produce",
+                                                dtype_name(p.dtype)));
     }
   }
 
@@ -779,6 +793,14 @@ Result<std::vector<OpBuffer>> op_buffers(const OpProblem& p) {
       if (Status s = add(span_buffer("tiles", p.dtype, g.slots, g.out_stride, heads * d, false)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("valid", p.aux_dtype, {g.slots / kAttnTile}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("out", DType::F32, {p.heads, g.video_tiles, 3 * d}, true, -1)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
+    case OpKind::DequantInt8: {
+      // the quantized rows come in as bytes (I8), the result goes out in `dtype`, and nothing is in place: the result is not the
+      // operand's size
+      if (Status s = add(buffer("q", DType::I8, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("scale", p.aux_dtype, {rows}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("out", p.dtype, {rows, cols}, true, -1)); !s.ok()) return std::move(s).take_error();
       break;
     }
     case OpKind::VedaSparseAttn: {
