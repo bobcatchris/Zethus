@@ -165,6 +165,18 @@ if(ZETHUS_ENABLE_HIP)
       SKIPPABLE
       TIMEOUT 3600)
 
+  # The whole MiniMax-H3 model call of the checkpoint on the GPU (Z-126): fifty streamed blocks and everything around them against the
+  # engine's golden tensors in float32 and bfloat16 (dense and fused attention), plus a step-time case at the 832x480, 22-frame size.
+  # Skipped without the lease, and without the checkpoint or the golden.
+  zethus_add_test(h3_transformer_hip_test
+      SOURCES models/h3_transformer_hip_test.cpp
+      LIBS zethus_h3 zethus_models
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 7200)
+
   # The whole video transformer of the checkpoint on the GPU: the blocks and the head each given the engine's own input, and
   # the free-running chain, against the engine's golden tensors. Skipped without the lease, and without the checkpoint or the
   # golden file.
@@ -424,6 +436,17 @@ zethus_add_test(h3_transformer_test
 # (native/tools/h3_block_golden.py writes them under Temp/golden/). Skipped without the checkpoint or the goldens.
 zethus_add_test(h3_block_golden_test
     SOURCES models/h3_block_golden_test.cpp
+    LIBS zethus_h3 zethus_models
+    DEPENDS zethus_backend_mock
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 3600)
+
+# The whole MiniMax-H3 model call of the real FL2VA checkpoint on the host reference, every tensor of it against the engine's own
+# MiniMaxH3Model.forward (native/tools/h3_transformer_golden.py writes it under Temp/golden/): float32 with the limits widened by the
+# measured noise sensitivity of the chain, and bfloat16 by the engine's own bfloat16 error. Skipped without the checkpoint or the golden.
+zethus_add_test(h3_transformer_golden_test
+    SOURCES models/h3_transformer_golden_test.cpp
     LIBS zethus_h3 zethus_models
     DEPENDS zethus_backend_mock
     LABELS real-files

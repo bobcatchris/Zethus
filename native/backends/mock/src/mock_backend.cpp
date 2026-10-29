@@ -35,7 +35,20 @@ using namespace zethus;
 using namespace zethus::backend;
 
 // The pretend device size. Allocations beyond it fail like a full device would.
-constexpr std::uint64_t kMockMemoryBytes = 4ull << 30;
+constexpr std::uint64_t kDefaultMockMemoryBytes = 4ull << 30;
+
+// 4 GiB, unless the process sets ZETHUS_MOCK_MEMORY_MB before it creates a context: the whole-model tests of the families whose blocks
+// hold a gigabyte or more each (MiniMax H3 in float32 keeps the streaming block, the token refiner's block and the resident layers at
+// once, about 4.2 GB) need a larger pretend device, and the host that runs them has the memory to back it. A value that does not
+// parse as a positive number of MiB leaves the default.
+std::uint64_t mock_memory_bytes() {
+  if (const char* text = std::getenv("ZETHUS_MOCK_MEMORY_MB"); text != nullptr && *text != '\0') {
+    char* end = nullptr;
+    const unsigned long long mib = std::strtoull(text, &end, 10);
+    if (end != text && *end == '\0' && mib > 0 && mib <= (1ull << 24)) return static_cast<std::uint64_t>(mib) << 20;
+  }
+  return kDefaultMockMemoryBytes;
+}
 
 class MockContext final : public DeviceContext {
  public:
@@ -43,8 +56,8 @@ class MockContext final : public DeviceContext {
     ContextInfo out;
     out.device_name = "Zethus host reference (no device)";
     out.architecture = "host";
-    out.total_memory_bytes = kMockMemoryBytes;
-    out.free_memory_bytes = kMockMemoryBytes - used_;
+    out.total_memory_bytes = capacity_;
+    out.free_memory_bytes = capacity_ - used_;
     out.runtime_version = "none";
     out.library_versions = "none";
     return out;
@@ -53,9 +66,9 @@ class MockContext final : public DeviceContext {
   Status synchronize() override { return {}; }
 
   Result<void*> allocate(std::uint64_t bytes) override {
-    if (bytes > kMockMemoryBytes - used_) {
+    if (bytes > capacity_ - used_) {
       return make_error(Errc::OutOfMemory, strf("the mock device has %llu bytes free; %llu were requested",
-                                                static_cast<unsigned long long>(kMockMemoryBytes - used_),
+                                                static_cast<unsigned long long>(capacity_ - used_),
                                                 static_cast<unsigned long long>(bytes)));
     }
     void* ptr = ::operator new(static_cast<std::size_t>(bytes), std::align_val_t{64}, std::nothrow);
@@ -93,6 +106,7 @@ class MockContext final : public DeviceContext {
  private:
   std::unordered_map<void*, std::uint64_t> live_;
   std::uint64_t used_{0};
+  const std::uint64_t capacity_{mock_memory_bytes()};
 };
 
 GemmImplInfo make_info(const char* name, std::vector<GemmCombo> combos) {
