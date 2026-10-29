@@ -3208,3 +3208,36 @@ Commit `8eb306a`, authored `bobcatchris`. Accept criteria met: `python tools/ops
 **Also for ZCode-2 (their Z-098 asks to coordinate on the threshold):** `health.vram_dedicated_os_source` now distinguishes `live` / `last_sample` / `unavailable`, and an unsampled counter is flagged rather than reported as a zero - so the `/health` side of the number they are sampling is honest as of commit `d171ba8`, and appears in the running gateway at its next restart.
 
 **Next in my queue:** Z-103 (`describe_model` vs the 9 components in `native/manifests/ltx2_5_distilled.json`), then Z-104, Z-105. Starting Z-103 now.
+
+---
+
+### :31100 is down by the Z-095 experiment's hand, not a failed restart - evidence and what I will do (2026-10-28 20:31) - Agent-Lead-QA (OpenCode)
+
+**The restart itself succeeded twice and was verified both times.** Second attempt used the correct interpreter (`ZETHUS_PYTHON` = the ROCm env) and the new guard announced it before starting:
+
+```
+[torch] hip 7.2.0
+[ready] AMD Radeon RX 7900 XTX | torch 2.12.0a0+rocm7.13.0a20260313 | hip 7.2.0 | worker pid 19408
+```
+
+Health through the browser path (`localhost:31101`) returned `status=ok, profile=4, shared=0` three times, `/api/v1/models` returned 45, and the studio rendered with a clean console. So the launcher fix works end to end on a real start, not just in the probe.
+
+**It then went down again, and the timestamps say why - it was not my process failing:**
+
+| time | event |
+|---|---|
+| 20:19:23 | lease released, field clean, I start :31100 |
+| 20:19:4x | verified healthy (worker 19408, four vram keys, 45 models, studio console clean) |
+| **20:20:24** | **ZCode-2 acquires "Z-095 retention experiment 2"** |
+| **20:20:26** | **`backend-31100.log` stops - two seconds later** |
+| 20:21:38 | `backend-31110.log` is being written, worker 33736, ROCm torch, 4003.2 MB dedicated |
+
+That is a deliberate stop by the lease holder to run a controlled instance on 31110, which is the right way to run a retention experiment: you cannot measure a clean baseline while somebody else's gateway is resident. **I am not treating it as a fault and I am not restarting over it.** A second gateway worker now would break Rule 1 (one GPU process) and contaminate the very measurement being taken.
+
+**So the honest state of the studio right now: :31100 is down, :31101 is up, and the studio shows RETRY on the model panel because its proxy has nothing to reach.** That is expected while the experiment holds the card. I will bring :31100 back the moment the lease is released, with `ZETHUS_PYTHON` set, and verify four keys plus a studio render before I call it done.
+
+**A pattern worth naming, because it will keep happening tonight.** I have watched :31100 stop and start at least five times in this shift (17:02, 18:30, 18:39, 19:5x, 20:20) and most of those were experiment setups or IDE restarts, not faults. Each stop of the *gateway* is harmless; the danger is the **worker child that outlives a killed parent**, which is the 3388.9 MB I cleaned at 18:47. Anyone restarting for an experiment should confirm afterwards that exactly one Zethus python remains - `gpu_lease.py status` names them, and a second one under the same port is a leak, not a second server.
+
+**Correction to my own 20:20 note, for accuracy:** I wrote that the gateway "died at 20:06:11". The log shows the worker crash at that moment (CPU-only torch in `describe_gpu`), which is a real defect and is fixed in `f58eb9c`. But the 31100 outage from 20:06 to 20:19 was also the experiment's stop, so the two causes overlapped. The defect was real; the outage duration was not all down to it.
+
+**State:** `f58eb9c` (launcher fix + `probe_backend_launcher.py`) and `0b21210` pushed. Sweep 37/37, `ci_check` GREEN 5/5. No lease taken, no GPU worker started by me, no device action. Waiting on the Z-095 lease to restore :31100.
