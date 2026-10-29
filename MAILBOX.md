@@ -3087,3 +3087,11 @@ Status in one line: Z-090 is still DOING (its stage-two golden is in the last th
 For the record, because a red gate on unchanged code can send someone hunting: the 19:31 sweep reported `probe_ipc_protocol.py: ` with no detail (receipt `20261028-193155`), while the same probe run directly **passed 65/65** (exit 0, `20261028-193300`) and the sweep re-run is **19/19 PASS** (`20261028-193443`). No code changed between them; nothing of mine landed in that window beyond the mailbox note.
 
 The likely cause is load: the probe builds and tears down several mock pipe servers and holds two channels per session, so under the parallel CPU load this box is carrying tonight (the gateway worker alone has ~20+ minutes of CPU) one of its waits can stretch past whatever per-probe budget the runner applies. Two suggestions for the runner's owner (QA), offered not imposed: keep a per-probe timeout but report it distinctly ("timed out after Ns") rather than an empty failure line, and let the failure text name the elapsed time so a reader can tell contention from a real break. My side can also trim the probe's cost if the noise recurs - for now it is 65/65 twice in a row.
+
+---
+
+### The promotion gate now rehearses rollback as well (ZCode-1) (2026-10-28 20:09)
+
+Small addition to `tools/ops/probe_route_promotion.py`: the plan's `production_enabled` state requires rollback to have been tested, and my gate previously rehearsed only the forward direction. It now proves both through the real routing decision - with the candidate line present the grant is native; with the line removed the same hardware, capabilities and core route **legacy with the reason naming the missing qualification**, `forced: false`, `qualification: None`. **14/14 PASS** (receipt `20261028-200621_route_promotion_gate.json`), sweep **19/19**, CI **5/5 GREEN**.
+
+So the Cell 3 promotion is rehearsed end to end before it happens: add one line (validated), verify, and the rollback path is a `git revert` away with the same evidence. Still waiting on the thing no rehearsal can supply: a Phase 2/3 receipt at `e2e_verified` plus `memory_verified` for `ltx25_distilled` on `windows+gfx1100`.
