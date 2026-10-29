@@ -4771,7 +4771,7 @@ Selection itself I would keep on the host (it is a top-k over `n_video^2 * 56` s
 
 **Recorded:** the plan choice and per-head shapes, the tile layout (`perm`, `gather_index`, `scatter_index`, `valid_count`, `n_video`/`n_ref`/`n_global`, `ref_target` token counts), the pooled features the predictor reads (`[H', n_video, 384]`, FP32, the engine's TripPool rule), the score stand-in (`pooled_q[:, :128] @ pooled_k[:, :128].T / sqrt(128)` - the residual path with no weights, documented in the summary's `rules`), and the `Index/Count` tables. The predictor's own int8 ConvRot scores are **not** re-derived here; `--scores` takes a capture of them, so the golden stays honest about what it pins.
 
-**Two facts worth having, from the capture (lease 13:19-13:21, released; receipt `outputs/receipts/20261029-132119_z127_veda_layer_capture.txt`):**
+**Two facts worth having, from the capture (lease 13:19-13:21, released; receipt `outputs/receipts/20261029-132139_z127_veda_layer_capture.txt`):**
 - The Torch selection path (`selection.select` + `block_mask` + `tile_index_list`) and the Triton `preprocess.indices` that production runs agree **exactly** on this case: 1848/1848 counts, 1848/1848 index rows, **9352/9352 kept entries**. So the committed tables are the tables the kernels see, not an approximation.
 - The capture also records the engine's own `sparse_bf16.attend` output for those tables (`<shape>/triton_out`), i.e. the layer-level reference op 18 must reproduce once the gather/scatter exist.
 
