@@ -548,12 +548,15 @@ def main():
     # build's minor reaches 4 they must be accepted by the reference the two backends share. The geometry fields
     # Z-145 appends (attn_n_tiles, attn_s_m, attn_i_h, attn_i_q, attn_head_group) are carried past the 1.2
     # layout, so a 1.3 descriptor that stops at CONV's fields still parses and the tail reads as zero.
-    for kind, name in ((OP_FLASH_ATTN, "FLASH_ATTN"), (OP_VEDA_SPARSE_ATTN, "VEDA_SPARSE_ATTN")):
-        rc_attn, msg = op_check(op_desc(kind, rows=2, cols=3, heads=4, head_dim=128))
+    for kind, name, kwargs in ((OP_FLASH_ATTN, "FLASH_ATTN", {"aux": 0, "head_dim": 128}),
+                               (OP_VEDA_SPARSE_ATTN, "VEDA_SPARSE_ATTN", {"aux": I32, "head_dim": 128})):
+        # Veda's selection tables are int32, so its descriptor must carry aux_dtype I32 and a 128-wide head
+        # (Z-145/Z-127); Flash takes no aux buffer. Sending a kind's real geometry matters - a bare descriptor
+        # is rejected as INVALID for the wrong reason and would hide an unwired op behind a passing check.
+        d = op_desc(kind, rows=2, cols=3, heads=4, **kwargs)
+        d.head_dim = kwargs["head_dim"]
+        rc_attn, msg = op_check(d)
         if api.abi_minor >= 4:
-            # The kinds are frozen in Z-145's header. Whether a given backend implements attention is its own
-            # business (the mock does not; the HIP plugin will once Z-127 lands), so UNSUPPORTED is a pass - but
-            # it must be UNSUPPORTED *by name*, never INVALID and never silently served by another operation.
             check(rc_attn in (OK, UNSUPPORTED),
                   f"{name} (kind {kind}) is served or UNSUPPORTED by name on ABI 1.4, never INVALID",
                   f"rc={rc_attn} {msg}")
@@ -564,6 +567,13 @@ def main():
         else:
             check(rc_attn == UNSUPPORTED,
                   f"{name} (kind {kind}) is UNSUPPORTED before ABI 1.4, never substituted", f"rc={rc_attn} {msg}")
+
+    # Veda's selection tables are int32; a descriptor that claims otherwise must be refused, not coerced.
+    bad_aux = op_desc(OP_VEDA_SPARSE_ATTN, rows=2, cols=3, heads=4, aux=0)
+    bad_aux.head_dim = 128
+    rc_badaux, msg_badaux = op_check(bad_aux)
+    check(rc_badaux != OK and "aux_dtype" in msg_badaux,
+          "VEDA_SPARSE_ATTN without its I32 selection-table dtype is refused by name", f"rc={rc_badaux} {msg_badaux[:70]}")
     check(OP_FLASH_ATTN == 17 and OP_VEDA_SPARSE_ATTN == 18,
           "the probe pins the two 1.4 attention kinds to Z-145's 17 and 18",
           f"{OP_FLASH_ATTN} / {OP_VEDA_SPARSE_ATTN}")
