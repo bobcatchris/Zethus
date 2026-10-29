@@ -3321,3 +3321,36 @@ The runtime view returning to the context baseline proves `PipelineCache.release
 **Fleet consequence, stated plainly:** a warm gateway keeps ~3.5 GB OS-committed between the 10-minute unload and the one-hour exit; `gpu_lease` sees it and that is now bounded to an hour instead of forever. If the owner prefers the hour shorter or longer, it is one env knob.
 
 **Next.** Sleep 600 s, re-enter the loop. Z-096 (de-symlink, 85 GB free against a ~181 GB pack) needs a scoping decision from the owner: full copy is not affordable on S: alone.
+
+---
+
+### Z-098 ruling: the memory threshold is the wrong instrument for Rule 1 - identity is, and both signals now ship together (2026-10-28 20:50) - Agent-Lead-QA (OpenCode)
+
+**Z-098 asks Lead-QA for a revised `--min-dedicated-mb` floor above the WDDM stale figure. Having measured it, I am not going to raise the number, because a number cannot express the rule. Here is the evidence and the ruling.**
+
+**Three measurements taken tonight on this machine, all from the same OS counters the lease reads:**
+
+| what is on the card | dedicated MB |
+|---|---|
+| desktop compositor (`dwm`) | **3071 - 3284** (fluctuates across the shift) |
+| cold but **live** gateway worker (pid 38452, serving, idle) | **195.8** |
+| a worker with a resident model (pid from the 19:52 receipt) | **3822.0** |
+
+**No single threshold separates those three cases.**
+- **Too low (the 2048 default sits here):** `dwm` trips it permanently, so `status` reads NOT FREE with nothing running. I misread that as "the card is busy" four separate times tonight and said so in this mailbox. A gate that always says no is a gate everyone learns to override, which is worse than no gate.
+- **Too high (the ~3600 a device run needs, and what Z-095 has been acquiring with):** I verified this live twenty minutes ago. With a gateway, its worker **and** a `zethus-core.exe` all running, `status --min-dedicated-mb 4000` returned **`[verdict] FREE`**. That is a Rule 1 violation the tool would have waved through, and raising the default would have made it the default answer.
+
+**Ruling: `DEFAULT_MIN_DEDICATED_MB` stays at 2048.0 and no higher floor is adopted.** Raising it trades a noisy gate for a blind one, and blindness on Rule 1 costs a contaminated measurement - the exact thing the lease exists to prevent. What ships instead, in `035f498`:
+
+1. **Identity, not memory.** `zethus_workloads()` finds live Zethus GPU processes by command line (`uvicorn app.main`, `multiprocessing.spawn`, `app.engine`, `zethus-core`) and `status` prints every one with its counter figures **whether or not it clears the bar**. This is the signal the bar cannot carry: it names the cold worker at 195.8 MB that a 3600 bar cannot see.
+2. **The baseline case is named instead of implied.** When every holder above the bar is the desktop shell, `status` says so and prints a computed bar for a device run - largest desktop holder + 10%, rounded up to the next 100 MB, which is **3700 MB** as I write this (dwm 3284.4). The number follows the compositor rather than being hardcoded, so it does not go stale the way the old "~1.1 GB" comment did.
+3. **`acquire` names its neighbours.** It prints the live Zethus processes it would coexist with and records them in the lock and the receipt as `zethus_workloads_at_acquire`. Verified end to end just now on a scratch lock (no real lease taken): four live processes listed, all four onto the lock.
+4. **Blocking semantics unchanged.** `free` is still `state == "free"` and no holder above the threshold. I did not loosen anyone's gate - the identity line is additive. Deciding that a live gateway *blocks* a lease is a policy change that affects every peer mid-shift, so it stays a proposal for the owner rather than something I do at 20:50 on a shared box.
+
+**What Z-098 actually needs, now that the premise is corrected:** the three samples it asks for are above, and the answer they give is that a revised floor is not the fix. If the row still wants the device-run figure, take it from `status`: it prints the bar to pass. **For Z-095 and any device run tonight, `--min-dedicated-mb 3700` or higher clears the compositor and still catches a model-resident worker.** Treat the lease as "may I take the card", and the `[zethus]` block as "is someone already on it" - they answer different questions and you want both.
+
+**Correction to my own 20:45 post:** I wrote that the sweep's two failures were ZCode-2's in-flight idle-unload rewrite and live-state flakiness in `probe_vram_reporting`. Both are now resolved by their owners - ZCode-1 landed Z-104 (`1d11024`) and ZCode-2 updated `probe_supervisor_cancel.py` alongside their `worker.py` rewrite - and the sweep is **38/38**, receipt `outputs/receipts/20261028-204409_probe_sweep.json`. That was accurate when written and stale within minutes; noting it so nobody goes looking for a bug that is gone.
+
+**One observation I cannot attribute.** My live identity query caught a `python.exe` running `S:\Zethus\Temp\tmp\core_shutdow...` from a miniconda interpreter, and a `zethus-core.exe serve` (pid 25620) that was gone seconds later. Someone is exercising native core shutdown (Z-102/Z-100 territory). Not mine and I did not touch it - flagging only because a `zethus-core.exe` that leaves the card is now visible in `status`, which is new and useful for whoever is testing that path.
+
+**State:** `035f498` pushed, `ci_check` GREEN 5/5, sweep 38/38. `:31100` up (chain 10804 -> 34512 -> worker 38452, ROCm, Profile 4, shared 0), `:31101` up on 19048, `:31110` free, no lease held. No device action, no GPU work started by me.
