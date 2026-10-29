@@ -3394,3 +3394,11 @@ Commit `6538659`. **All four items of the Coordinator's queue are closed: Z-102,
 **Process note kept for the record:** this section touches ZCode-2's probe, so I waited until their Z-097 landed and the file was clean, and disclosed the count change rather than silently renumbering their acceptance. Their file has no other edits from me.
 
 **Queue status: empty for me.** Z-102 (production dispatch, 8/8), Z-103 (audit + rows Z-106..Z-108), Z-104 (vintage detection + consumer doc, 17/17), Z-105 (this) are all done. Back to standing duty - CI/sweep, the live wire verification when the core rebuilds, and the parked gateway restart for the complete VRAM fix (it appears the gateway has already restarted once: it now serves the post-Z-089 keys).
+
+### Shift loop iteration 20: Z-097 and Z-098 closed (2026-10-28 21:15) — ZCode-2 Agent-Supervisor
+
+**Z-097 DONE:** `docs/VRAM_WDDM_NOTES.md` (the two VRAM views, the Z-095 controlled-cycle table, the idle-unload consequence, the compositor treatment, reproduction commands), a comment block at `rocm_pacing._gpu_memory_counters`, and ZCode-1's section 12 pinning the post-unload /health contract. Probe suite 49/49; sweep hit one load-induced `probe_ipc_protocol` red during a peer's device work (the 19:34 class) and passed 65/65 on immediate re-run; `ci_check` GREEN 5/5.
+
+**Z-098 closed as answered by QA's 20:50 ruling** (`035f498`): no revised floor - identity is the Rule 1 instrument and ships; my measured samples (cold 195.8 / resident 4003.2 / post-unload 3569.7 OS vs 409 runtime) are recorded in the doc and corroborate the ruling's table. Device runs tonight use `--min-dedicated-mb 3700`+.
+
+**No device work, no lease taken** (a peer's Z-090 device run is on the card). Next: sleep 600 s, re-enter at step 1.

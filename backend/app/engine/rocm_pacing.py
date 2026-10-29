@@ -287,7 +287,13 @@ _SHARED_QUERY = (
 def _gpu_memory_counters():
     """Dedicated and shared GPU memory of THIS process (plus the adapter-wide shared figure), MiB, from the
     Windows performance counters. A probe that cannot be read is reported once and the last values are kept
-    (never silently 0.0); non-Windows hosts have no WDDM paging and read 0.0."""
+    (never silently 0.0); non-Windows hosts have no WDDM paging and read 0.0.
+
+    The two views this feeds disagree by design (docs/VRAM_WDDM_NOTES.md): after a model cycle plus the
+    Z-034 idle unload, the runtime's mem_get_info view returns to the context baseline (~409 MB) while the
+    OS per-process commit stays at ~3570-3822 MB - the HIP runtime retains its committed segments for reuse
+    by this process and only process exit returns them to the OS. The guard judges max(runtime, OS) and
+    every vram event carries both (worker._vram_monitor, Z-089)."""
     global last_system_shared_mb, last_process_shared_mb, last_process_dedicated_mb, _shared_probe_failures
     global dedicated_sampled
     if os.name != "nt":
