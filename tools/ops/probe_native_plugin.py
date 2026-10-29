@@ -105,6 +105,23 @@ class OpDesc(OpDesc11):
                 ("pad_before", c_int64 * 3), ("pad_after", c_int64 * 3)]
 
 
+class OpDesc14(OpDesc):
+    """zethus_op_desc, ABI 1.4: 1.2 plus the attention geometry (6 int64 fields, 288 bytes)."""
+    _fields_ = [("attn_batch", c_int64), ("attn_key_rows", c_int64), ("attn_row_stride", c_int64),
+                ("attn_index_head_stride", c_int64), ("attn_index_query_stride", c_int64),
+                ("attn_head_group", c_int64)]
+
+
+class OpDesc15(OpDesc14):
+    """zethus_op_desc, ABI 1.5 (328 bytes): 1.4 plus the Veda tile-order geometry.
+
+    Only the field names and order matter to this probe: it builds a descriptor of the right size and lets the
+    backend judge the values, which is what the struct_size guard is for.
+    """
+    _fields_ = [("veda_head_first", c_int64), ("veda_tile_slots", c_int64), ("veda_video_tiles", c_int64),
+                ("veda_in_stride", c_int64), ("veda_out_stride", c_int64)]
+
+
 # What 1.1 appends after gemm_run. A 1.0 host never reads past gemm_run, so ApiTable (1.0) stays valid on a 1.1 plugin.
 TABLE_FIELDS_1_1 = TABLE_FIELDS + [
     ("op_check", ctypes.CFUNCTYPE(c_int32, POINTER(OpDesc11), ERROR_FN)),
@@ -204,14 +221,20 @@ def main():
     check(api.abi_major == 1 and api.abi_minor >= 3,
           "the table declares ABI 1.x with minor >= 3 (a 1.0 request is served by it)",
           f"{api.abi_major}.{api.abi_minor}")
-    print(f"[abi] the plugin serves ABI {api.abi_major}.{api.abi_minor} "
-          f"(probe floor 1.3; ABI 1.4 ops are {'present' if api.abi_minor >= 4 else 'not yet on this build'})")
+    print(f"[abi] the plugin serves ABI {api.abi_major}.{api.abi_minor} (probe floor 1.3)")
+    for minor, label in ((1.4, "the attention ops (FLASH_ATTN, VEDA_SPARSE_ATTN)"),
+                         (1.5, "the Veda geometry ops (GATHER_TILES, SCATTER_TILES, TRIP_POOL)")):
+        if api.abi_minor >= minor:
+            print(f"[abi]   ABI {minor} frozen and served: {label}")
     check(api.struct_size == ctypes.sizeof(ApiTable11), "the table's struct_size covers the 1.1 entries (1.2 added none)",
           f"{api.struct_size} vs {ctypes.sizeof(ApiTable11)}")
     check(bool(api11.op_check) and bool(api11.op_run), "op_check and op_run are present")
     check(ctypes.sizeof(OpDesc11) == OP_DESC_SIZE_1_1 and ctypes.sizeof(OpDesc) == 240,
           "the probe's descriptor layouts are the header's (72 bytes for 1.1, 240 for 1.2)",
           f"{ctypes.sizeof(OpDesc11)} / {ctypes.sizeof(OpDesc)}")
+    check(ctypes.sizeof(OpDesc14) == 288 and ctypes.sizeof(OpDesc15) == 328,
+          "the 1.4 and 1.5 descriptors are the header's sizes (288 and 328 bytes)",
+          f"{ctypes.sizeof(OpDesc14)} / {ctypes.sizeof(OpDesc15)}")
 
     err = new_err()
     bad = c_void_p()
@@ -327,9 +350,10 @@ def main():
     check(all(abs(x - y) < 1e-5 for x, y in zip(got, want)), "trans_b row-major y = x*W^T through the plugin", f"got={got} want={want}")
 
     # -- the 1.1 operations through the same context, against float64 arithmetic written here ---------------------
-    def op_desc(kind, rows=0, cols=0, heads=0, head_dim=0, flags=0, dtype=F32, aux=0, eps=0.0, scalar=0.0, full=False):
-        """A descriptor of the 1.1 size (72 bytes, what every 1.1 host sends) unless `full` asks for the 1.2 size."""
-        d = OpDesc() if full else OpDesc11()
+    def op_desc(kind, rows=0, cols=0, heads=0, head_dim=0, flags=0, dtype=F32, aux=0, eps=0.0, scalar=0.0,
+                full=False, full15=False):
+        """A descriptor of the 1.1 size (72 bytes, what every 1.1 host sends) unless `full` (1.2) or `full15` (1.5)."""
+        d = OpDesc15() if full15 else (OpDesc() if full else OpDesc11())
         d.struct_size = ctypes.sizeof(d)
         d.kind, d.flags, d.dtype, d.aux_dtype = kind, flags, dtype, aux
         d.rows, d.cols, d.heads, d.head_dim, d.eps, d.scalar = rows, cols, heads, head_dim, eps, scalar
@@ -570,6 +594,35 @@ def main():
     rc_badaux, msg_badaux = op_check(bad_aux)
     check(rc_badaux != OK and "aux_dtype" in msg_badaux,
           "VEDA_SPARSE_ATTN without its I32 selection-table dtype is refused by name", f"rc={rc_badaux} {msg_badaux[:70]}")
+
+    # ABI 1.5 (Z-127 follow-up): the Veda geometry ops. Their kinds are frozen; whether this backend implements
+    # them is its own business, so UNSUPPORTED is a pass but must name the kind, and INVALID is never acceptable
+    # (it would mean the descriptor is wrong, not that the op is absent).
+    for kind, name in ((OP_GATHER_TILES, "GATHER_TILES"), (OP_SCATTER_TILES, "SCATTER_TILES"),
+                       (OP_TRIP_POOL, "TRIP_POOL")):
+        # The 1.5 ops carry their geometry in the fields 1.5 appended, so the descriptor must be the 1.5 size;
+        # a 1.1-size one is refused for the wrong reason and would mask an unwired op.
+        d15 = op_desc(kind, rows=256, heads=1, head_dim=128, aux=I32, full15=True)
+        d15.veda_tile_slots = 256
+        d15.veda_video_tiles = 2
+        rc_v, msg_v = op_check(d15)
+        if api.abi_minor >= 5:
+            check(rc_v in (OK, UNSUPPORTED),
+                  f"{name} (kind {kind}) is served or UNSUPPORTED by name on ABI 1.5, never INVALID",
+                  f"rc={rc_v} {msg_v}")
+            if rc_v == UNSUPPORTED:
+                check(str(kind) in msg_v or name in msg_v.upper(),
+                      f"{name}'s UNSUPPORTED message names the kind it refused, not a generic rejection",
+                      msg_v[:80])
+        else:
+            check(rc_v == UNSUPPORTED,
+                  f"{name} (kind {kind}) is UNSUPPORTED before ABI 1.5, never substituted", f"rc={rc_v} {msg_v}")
+    # A 1.1-size descriptor for a 1.5 op must be refused because the geometry is missing, not accepted with it.
+    if api.abi_minor >= 5:
+        rc_short15, msg_short15 = op_check(op_desc(OP_GATHER_TILES, rows=256, heads=1, head_dim=128, aux=I32))
+        check(rc_short15 == INVALID and "1.5" in msg_short15,
+              "a GATHER_TILES descriptor below the ABI 1.5 size is refused and the message names 1.5",
+              f"rc={rc_short15} {msg_short15[:70]}")
     check(OP_FLASH_ATTN == 17 and OP_VEDA_SPARSE_ATTN == 18,
           "the probe pins the two 1.4 attention kinds to Z-145's 17 and 18",
           f"{OP_FLASH_ATTN} / {OP_VEDA_SPARSE_ATTN}")
