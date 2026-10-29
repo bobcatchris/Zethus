@@ -158,6 +158,23 @@ export default function App() {
     store.updateItem(running.id, next);
   }, [telemetry]);
 
+  // The gateway's routing decision, announced before a job runs (Z-119), belongs to the shot that was
+  // dispatched for it: the stage can then say which engine is rendering while it renders, instead of only at
+  // the end. A decision for another job (a stale tail, a second tab) is dropped the same way step packets are.
+  const route = useZethusStore((s) => s.route);
+  useEffect(() => {
+    if (!route || route.provenance === null) return;
+    const link = getActiveJobLink();
+    const store = useStudioStore.getState();
+    const announcedForLink = link !== null && (route.jobId === "" || route.jobId === link.jobId);
+    const target =
+      announcedForLink && link !== null
+        ? store.itemById(link.itemId)
+        : store.items.find((i) => i.status === "generating");
+    if (!target) return;
+    store.updateItem(target.id, { ...route.provenance });
+  }, [route]);
+
   // Terminal job outcome -> complete or fail the generating item. When the
   // outcome carries the active link's job_id it is attributed to exactly the
   // dispatched item and the link is retired; without a link (mock simulator,
@@ -179,9 +196,11 @@ export default function App() {
             (i): i is StudioItem => i !== undefined && i.status === "generating"
           )
         : store.items.filter((i) => i.status === "generating");
+    // what the job said about how it ran, kept on the shot as its receipt (Z-119)
+    const provenance = jobOutcome.provenance ? { ...jobOutcome.provenance } : {};
     for (const item of running) {
       if (jobOutcome.event === "job_failed") {
-        store.updateItem(item.id, { status: "error" });
+        store.updateItem(item.id, { status: "error", ...provenance });
         continue;
       }
       const mediaUrl = jobOutcome.videoUrl ?? jobOutcome.imageUrl;
@@ -198,6 +217,7 @@ export default function App() {
           jobOutcome.features && jobOutcome.features.notes.length > 0
             ? jobOutcome.features.notes
             : undefined,
+        ...provenance,
       });
     }
     if (linkedItemId !== null) clearActiveJobLink();

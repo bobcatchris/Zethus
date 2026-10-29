@@ -33,6 +33,21 @@ export interface TelemetryPacket {
   vram_shared_mb: number;
   cu_occupancy_pct: number;
   gpu_temp_c: number;
+  /**
+   * The runtime's own dedicated view (Z-089): what the engine believes it holds. `vram_dedicated_mb` carries the
+   * same reading on the worker's packets; both names are accepted.
+   */
+  vram_dedicated_runtime_mb?: number;
+  /**
+   * The OS (WDDM) commit of the process. It stays charged after an unload - the segments are reusable by the
+   * process but only process exit returns them - which is why it is shown beside the runtime view, never instead
+   * of it (Z-122).
+   */
+  vram_dedicated_os_mb?: number;
+  /** The effective figure the guard and the lease judge: `max(runtime, os)`. */
+  vram_dedicated_used_mb?: number;
+  /** How fresh the OS figure is: "live" | "last_sample" | "unavailable" (Z-104). */
+  vram_dedicated_os_source?: string;
 }
 
 /**
@@ -67,6 +82,47 @@ export interface ModelInfo {
   features?: Partial<Record<ModelFeature, FeatureState>>;
   /** Frame grid and rate of a video checkpoint the engine can run (null for stills and unknown files). */
   clip?: ClipSpec | null;
+  /**
+   * Where this checkpoint's jobs run, and why (Z-121, from the gateway's route decision). Absent on a gateway
+   * that publishes no routing yet - the row then shows no route badge rather than a guess.
+   */
+  route?: ModelRoute;
+  /**
+   * Component readiness of the checkpoint's family (Z-113): how many parts the pipeline declares, how many are
+   * on disk, and whether the manifest's digests agree. Absent on gateways that publish no provenance yet.
+   */
+  components?: ModelComponents;
+}
+
+/** How a checkpoint's jobs run, in the gateway's own words. */
+export interface ModelRoute {
+  /** "native": the core renders it; "hybrid": part native, part Python compatibility; "legacy": the worker. */
+  mode: "native" | "hybrid" | "legacy";
+  /** Why that route was chosen - shown verbatim in the row's tooltip. */
+  reason: string;
+  /** The qualification the manifest granted ("parity_verified", ...), when it names one. */
+  qualification?: string;
+  /** True when an environment override decided the route, not the manifest. */
+  forced?: boolean;
+}
+
+/**
+ * What the checkpoint's pipeline is made of (Z-113). Every field is optional: the shape is the gateway's, and a
+ * reader must survive a partial one instead of pretending a number it did not receive.
+ */
+export interface ModelComponents {
+  /** Components the family's manifest declares. */
+  declared?: number;
+  /** Components found on disk. */
+  present?: number;
+  /** Components that are real files on the local drive (the rest are links to another drive). */
+  local?: number;
+  /** Component names the catalogue could not find. */
+  missing?: string[];
+  /** "verified" when the manifest's digests match the files, otherwise the gateway's own word. */
+  manifest?: string;
+  /** Component name -> where it runs ("native", "python_compatibility"), when the gateway publishes it. */
+  routes?: Record<string, string>;
 }
 
 /**

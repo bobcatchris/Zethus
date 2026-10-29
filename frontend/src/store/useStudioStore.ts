@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { debouncedStorage } from "@/lib/debouncedStorage";
+import type { ExecutionMode } from "@/lib/engineProvenance";
 import { focusPrompt } from "@/lib/promptFocus";
 import {
   cleanName,
@@ -84,6 +85,18 @@ export interface StudioItem {
    * finished or stopped.
    */
   jobId?: string;
+  /**
+   * How this shot ran (Z-119): "native" on the core, "hybrid" with part of the pipeline on the Python
+   * compatibility path, "legacy" entirely on the Python worker. Unset until the gateway says; a shot with no
+   * provenance shows no pill rather than a guess.
+   */
+  executionMode?: ExecutionMode;
+  /** The gateway's own words for why the route was chosen (`route_selected`'s `reason`). */
+  routeReason?: string;
+  /** Component name -> where it ran ("native", "python_compatibility", ...), as the core reported it. */
+  componentRoutes?: Record<string, string>;
+  /** Kernel ids the core reported for this shot. */
+  kernelIds?: string[];
   /** "cancelled": stopped on purpose (the Stop control), which is not a failure and keeps the prompt. */
   status: "idle" | "generating" | "completed" | "error" | "cancelled";
   step?: number;

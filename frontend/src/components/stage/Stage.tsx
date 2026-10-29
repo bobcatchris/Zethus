@@ -35,6 +35,13 @@ import {
 } from "@/lib/gateway";
 import { stopGeneration } from "@/lib/stopJob";
 import { counterLabel, type DevelopSample } from "@/lib/develop";
+import {
+  provenanceDetail,
+  provenanceLabel,
+  provenanceOf,
+  receiptRows,
+  type ShotProvenance,
+} from "@/lib/engineProvenance";
 import { noticeLabel } from "@/lib/jobFeatures";
 import { focusPrompt } from "@/lib/promptFocus";
 import { longestEdge, upscaleLabel } from "@/lib/upscaleChoice";
@@ -78,7 +85,9 @@ function downloadStem(item: StudioItem): string {
   return stem.slice(0, 40) || "shot";
 }
 
-/** The prompt Prompt+ wrote for a shot: its full text on hover, copied to the clipboard on click. */
+/**
+ * The prompt Prompt+ wrote for a shot: its full text on hover, copied to the clipboard on click.
+ */
 function PromptPlusChip({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -100,6 +109,84 @@ function PromptPlusChip({ text }: { text: string }) {
     >
       {copied ? "Copied" : "Prompt+"}
     </button>
+  );
+}
+
+/**
+ * The shot's receipt (Z-119): which engine rendered it, in one word, and - on a click - where each component of
+ * the pipeline ran. `Native` is the core end to end, `Hybrid` is the core with part of the pipeline still on the
+ * Python compatibility path, `Worker` is the Python worker alone. The breakdown is the only place the split is
+ * spelled out, so a hybrid shot says exactly which components were native instead of leaving the word to imply
+ * that all of them were.
+ *
+ * A shot the gateway never described shows nothing: no pill, no popover, no claim.
+ */
+function ShotReceipt({ provenance }: { provenance: ShotProvenance }) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLSpanElement>(null);
+  const label = provenanceLabel(provenance);
+  const rows = receiptRows(provenance);
+
+  // Close the receipt when a click lands anywhere outside it, like the hardware flyout.
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (event: PointerEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    window.addEventListener("pointerdown", onDown);
+    return () => window.removeEventListener("pointerdown", onDown);
+  }, [open]);
+
+  if (label === null) return null;
+
+  return (
+    <span ref={rootRef} className="relative inline-flex shrink-0">
+      <button
+        type="button"
+        className="mode prov"
+        data-provenance={provenance.executionMode}
+        aria-expanded={rows.length > 0 ? open : undefined}
+        aria-haspopup={rows.length > 0 ? "dialog" : undefined}
+        title={provenanceDetail(provenance)}
+        onClick={rows.length > 0 ? () => setOpen((value) => !value) : undefined}
+      >
+        {label}
+        {rows.length > 0 && (
+          <span className="prov-caret" aria-hidden="true">
+            {open ? "▴" : "▾"}
+          </span>
+        )}
+      </button>
+
+      {open && rows.length > 0 && (
+        <div role="dialog" aria-label="Shot receipt" className="receipt">
+          <div className="receipt-head">
+            <span className="receipt-title">Shot receipt</span>
+            <span className="receipt-mode" data-provenance={provenance.executionMode}>
+              {label}
+            </span>
+          </div>
+          {provenance.routeReason && <p className="receipt-reason">{provenance.routeReason}</p>}
+          <ul className="receipt-rows">
+            {rows.map((row) => (
+              <li key={row.component} className="receipt-row" data-where={row.compatibility ? "compat" : "native"}>
+                <span className="receipt-component">{row.component}</span>
+                <span className="receipt-where">{row.where}</span>
+              </li>
+            ))}
+          </ul>
+          {provenance.kernelIds && provenance.kernelIds.length > 0 && (
+            <p className="receipt-kernels" title={provenance.kernelIds.join("\n")}>
+              {provenance.kernelIds.length} kernel id
+              {provenance.kernelIds.length === 1 ? "" : "s"}: {provenance.kernelIds.join(", ")}
+            </p>
+          )}
+          <button type="button" className="receipt-close" onClick={() => setOpen(false)}>
+            Close
+          </button>
+        </div>
+      )}
+    </span>
   );
 }
 
@@ -476,6 +563,8 @@ export function Stage({ className }: { className?: string }) {
   const notice = activeItem
     ? noticeLabel(!!activeItem.promptEnhancer, activeItem.promptUsed, activeItem.notes)
     : null;
+  // Which engine rendered this shot, when the gateway said (Z-119). Absent means no pill, never a guess.
+  const receipt = activeItem ? provenanceOf(activeItem) : null;
   const zoomedBox: CSSProperties | undefined = stageView.transform
     ? { position: "absolute", left: 0, top: 0, transformOrigin: "0 0", transform: stageView.transform }
     : undefined;
@@ -695,6 +784,7 @@ export function Stage({ className }: { className?: string }) {
           <div className="stage-meta">
             <span className="ver">#{itemIndex + 1}</span>
             {modeLabel && <span className="mode">{modeLabel}</span>}
+            {receipt && <ShotReceipt provenance={receipt} />}
             {activeItem.promptUsed && <PromptPlusChip text={activeItem.promptUsed} />}
             {notice && (
               <span className="mode note" title={(activeItem.notes ?? []).join("\n")}>

@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { mergeProvenance, readProvenance, type ShotProvenance } from "@/lib/engineProvenance";
 import { parseJobFeatures, type JobFeatures } from "@/lib/jobFeatures";
 import type { TelemetryPacket } from "@/types/zethus";
 
@@ -56,7 +57,23 @@ export interface JobOutcome {
    * gateway holds it to its limit) and a repaint (it keeps the painted picture's own size). Null for other jobs.
    */
   resultSize: { width: number; height: number } | null;
+  /**
+   * Which engine ran the job and where each component ran (Z-119): the terminal event's own report, completed
+   * by the route announcement the gateway made before the job started. Null when neither said anything.
+   */
+  provenance: ShotProvenance | null;
   error: string | null;
+  version: number;
+}
+
+/**
+ * The gateway's last routing decision (`route_selected`, emitted before the job runs). Kept with the job id it
+ * belongs to so the stage can attribute it to exactly the shot that was dispatched, and versioned so an effect
+ * can depend on the announcement's identity rather than on a mutable object.
+ */
+export interface RouteAnnouncement {
+  jobId: string;
+  provenance: ShotProvenance | null;
   version: number;
 }
 
@@ -71,6 +88,8 @@ interface ZethusState {
   latentFrame: LatentFrame | null;
   frameVersion: number;
   jobOutcome: JobOutcome | null;
+  /** The last routing decision the gateway announced, with the job it belongs to (Z-119). */
+  route: RouteAnnouncement | null;
   connect: () => void;
   disconnect: () => void;
   ingestPacket: (packet: TelemetryPacket) => void;
@@ -92,11 +111,22 @@ export function resolveWebSocketUrl(): string {
 const num = (v: unknown): number =>
   typeof v === "number" && Number.isFinite(v) ? v : 0;
 
-/** Normalize a raw JSON wire packet into the TelemetryPacket contract. */
+/** A reading that is only carried when the wire really sent one (0 is a reading, absent is not). */
+const optNum = (v: unknown): number | undefined =>
+  typeof v === "number" && Number.isFinite(v) ? v : undefined;
+
+/**
+ * Normalize a raw JSON wire packet into the TelemetryPacket contract.
+ *
+ * The dual-view memory readings (Z-089 / Z-122) ride along only when the wire carries them: `vram_dedicated_mb`
+ * is the runtime's own view, `vram_dedicated_os_mb` the OS commit, and `vram_dedicated_os_sampled` says whether
+ * the counter was ever read (a 0.0 before the first sample is not a measurement). Absent keys stay absent, so a
+ * gateway that publishes neither cannot make the HUD print a zero as if it were a reading.
+ */
 export function normalizeTelemetryPacket(raw: Record<string, unknown>): TelemetryPacket {
   const event = typeof raw.event === "string" ? raw.event : "";
   const status = raw.status ?? (event === "step_progress" ? "denoising" : "idle");
-  return {
+  const packet: TelemetryPacket = {
     job_id: typeof raw.job_id === "string" ? raw.job_id : "",
     status: status as TelemetryPacket["status"],
     step: num(raw.step),
@@ -111,6 +141,19 @@ export function normalizeTelemetryPacket(raw: Record<string, unknown>): Telemetr
     cu_occupancy_pct: num(raw.cu_occupancy_pct),
     gpu_temp_c: num(raw.gpu_temp_c),
   };
+  const runtime = optNum(raw.vram_dedicated_runtime_mb);
+  if (runtime !== undefined) packet.vram_dedicated_runtime_mb = runtime;
+  const os = optNum(raw.vram_dedicated_os_mb);
+  if (os !== undefined) packet.vram_dedicated_os_mb = os;
+  const effective = optNum(raw.vram_dedicated_used_mb) ?? optNum(raw.vram_dedicated_effective_mb);
+  if (effective !== undefined) packet.vram_dedicated_used_mb = effective;
+  if (typeof raw.vram_dedicated_os_source === "string") {
+    packet.vram_dedicated_os_source = raw.vram_dedicated_os_source;
+  } else if (typeof raw.vram_dedicated_os_sampled === "boolean") {
+    // a live packet's OS reading is a measurement taken now, or none was ever taken
+    packet.vram_dedicated_os_source = raw.vram_dedicated_os_sampled ? "live" : "unavailable";
+  }
+  return packet;
 }
 
 /** Decode an 8-byte latent preview header + WebP payload (PRD §6.2). */
@@ -143,6 +186,7 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
   latentFrame: null,
   frameVersion: 0,
   jobOutcome: null,
+  route: null,
 
   connect: () => {
     if (
@@ -270,13 +314,40 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
       case "vram_violation": {
         const current = get().telemetry;
         if (current === null) break;
+        const normalized = normalizeTelemetryPacket(raw);
         set({
           telemetry: {
             ...current,
-            vram_dedicated_mb: num(raw.vram_dedicated_mb),
-            vram_shared_mb: num(raw.vram_shared_mb),
+            vram_dedicated_mb: normalized.vram_dedicated_mb,
+            vram_shared_mb: normalized.vram_shared_mb,
+            // the dual view rides along when the packet carries it (Z-122); absent keys are left as they were
+            ...(normalized.vram_dedicated_runtime_mb !== undefined
+              ? { vram_dedicated_runtime_mb: normalized.vram_dedicated_runtime_mb }
+              : {}),
+            ...(normalized.vram_dedicated_os_mb !== undefined
+              ? { vram_dedicated_os_mb: normalized.vram_dedicated_os_mb }
+              : {}),
+            ...(normalized.vram_dedicated_used_mb !== undefined
+              ? { vram_dedicated_used_mb: normalized.vram_dedicated_used_mb }
+              : {}),
+            ...(normalized.vram_dedicated_os_source !== undefined
+              ? { vram_dedicated_os_source: normalized.vram_dedicated_os_source }
+              : {}),
           },
         });
+        break;
+      }
+      case "route_selected": {
+        // The gateway's routing decision, announced before the job runs (Z-119). It replaces the previous
+        // announcement outright: carrying one job's components onto the next would invent a split.
+        const provenance = readProvenance(raw);
+        set((state) => ({
+          route: {
+            jobId: typeof raw.job_id === "string" ? raw.job_id : "",
+            provenance,
+            version: (state.route?.version ?? 0) + 1,
+          },
+        }));
         break;
       }
       case "job_started":
@@ -333,15 +404,25 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
       (result.mode === "fast4x" || features?.inpaintApplied === true) && width > 0 && height > 0
         ? { width, height }
         : null;
+    const jobId = typeof raw.job_id === "string" ? raw.job_id : "";
+    // The terminal event reports the mode and the component routes the core used; the announcement made before
+    // the job started may have named the reason and the route the event does not repeat. The later word wins
+    // field by field, and only an announcement for this same job is allowed to contribute (Z-119).
+    const announced = get().route;
+    const announcedProvenance =
+      announced !== null && (jobId === "" || announced.jobId === "" || announced.jobId === jobId)
+        ? announced.provenance
+        : null;
     set((state) => ({
       jobOutcome: {
-        jobId: typeof raw.job_id === "string" ? raw.job_id : "",
+        jobId,
         event: raw.event === "job_failed" ? "job_failed" : "job_completed",
         videoUrl,
         imageUrl,
         image: codec === "png" || (videoUrl === null && imageUrl !== null),
         features,
         resultSize,
+        provenance: mergeProvenance(announcedProvenance, readProvenance(raw)),
         error: typeof raw.error === "string" ? raw.error : null,
         version: (state.jobOutcome?.version ?? 0) + 1,
       },
