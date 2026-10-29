@@ -40,6 +40,7 @@
 #include "zethus/backend/host_ops.hpp"
 #include "zethus/veda/layout.hpp"
 #include "zethus/veda/plan.hpp"
+#include "zethus/veda/pool.hpp"
 #include "zethus/veda/selection.hpp"
 #include "zethus/backend/ops.hpp"
 #include "zethus/core/backend_host.hpp"
@@ -1368,6 +1369,73 @@ ZT_TEST(hip_veda_selection, the_tile_tables_match_the_engines_selection) {
                 entries_bad);
     ZT_CHECK_EQ(count_bad, 0u);
     ZT_CHECK_EQ(entries_bad, 0u);
+    ++shapes_checked;
+  }
+  ZT_CHECK(shapes_checked > 0);
+}
+
+// ------------------------------------------------------------------------------------------------ CPU: the pool
+// The TripPool features against the engine's `pool_tiles` on the golden's own gathered tiles: mean, max and min over
+// each tile's real rows, head-major, [heads, video tiles, 384]. Max and min are exact; a mean's last bits follow the
+// summation order, so a mean is checked to 1e-6 relative.
+ZT_TEST(hip_veda_pool, the_trip_pool_features_match_the_engines_pool_tiles) {
+  const fs::path summary = fs::path(ZETHUS_REPO_ROOT_DIR) / "native" / "tests" / "data" / "h3_veda_layer_golden.json";
+  if (!fs::is_regular_file(summary)) {
+    ZT_SKIP("the layer golden summary " + summary.string() + " is absent (run native/tools/h3_veda_layer_golden.py)");
+  }
+  std::ifstream in(summary, std::ios::binary);
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  zethus::Result<zethus::json::Value> parsed = zethus::json::parse(text);
+  ZT_REQUIRE_OK(parsed);
+  const zethus::json::Value& root = parsed.value();
+  const fs::path cases_path = golden_dir() / "veda_layer" / text_of(root, "cases_file", "layer summary");
+  if (!fs::is_regular_file(cases_path)) {
+    ZT_SKIP("the layer golden tensors " + cases_path.string() + " are absent (run native/tools/h3_veda_layer_golden.py)");
+  }
+  zethus::Result<zethus::SafetensorsFile> opened = zethus::SafetensorsFile::open(cases_path);
+  ZT_REQUIRE_OK(opened);
+  const zethus::SafetensorsFile& file = opened.value();
+  const auto record_of = [](const zethus::json::Value& owner, const char* key) {
+    const zethus::json::Value& t = member(owner, key, "tensor");
+    TensorRecord record;
+    record.name = text_of(t, "name", "tensor");
+    record.dtype = text_of(t, "dtype", "tensor");
+    record.sha256 = text_of(t, "sha256", "tensor");
+    for (const zethus::json::Value& d : member(t, "shape", "tensor").as_array()) {
+      record.shape.push_back(static_cast<std::uint64_t>(d.as_number().u64));
+    }
+    return record;
+  };
+
+  std::size_t shapes_checked = 0;
+  for (const zethus::json::Value& doc : member(root, "shapes", "layer summary").as_array()) {
+    const std::string key = text_of(doc, "shape", "shape");
+    const TensorRecord tiles_record = record_of(doc, "q_tiles_tensor");
+    const std::vector<std::uint16_t> tiles = read_tensor<std::uint16_t>(file, tiles_record, zethus::DType::BF16);
+    const std::vector<std::int32_t> valid = read_tensor<std::int32_t>(file, record_of(doc, "valid_count"), zethus::DType::I32);
+    const std::vector<float> golden = read_tensor<float>(file, record_of(doc, "features"), zethus::DType::F32);
+    const std::int64_t heads = static_cast<std::int64_t>(tiles_record.shape[1]);
+    const std::int64_t rows = static_cast<std::int64_t>(tiles_record.shape[0]);
+    const std::int64_t video_tiles = int_of(doc, "n_video_tiles", "shape");
+    ZT_REQUIRE_EQ(rows * heads * 128, static_cast<std::int64_t>(tiles.size()));
+    zethus::Result<zethus::veda::Features> pooled =
+        zethus::veda::pool_features(tiles.data(), heads, static_cast<std::int64_t>(valid.size()), valid.data(), video_tiles);
+    ZT_REQUIRE_OK(pooled);
+    const zethus::veda::Features& features = pooled.value();
+    ZT_REQUIRE_EQ(static_cast<std::int64_t>(golden.size()), static_cast<std::int64_t>(features.data.size()));
+    double diff = 0.0;
+    double norm = 0.0;
+    double max_abs = 0.0;
+    for (std::size_t i = 0; i < golden.size(); ++i) {
+      const double d = static_cast<double>(features.data[i]) - static_cast<double>(golden[i]);
+      diff += d * d;
+      norm += static_cast<double>(golden[i]) * static_cast<double>(golden[i]);
+      max_abs = std::max(max_abs, std::fabs(d));
+    }
+    const double rel = norm > 0.0 ? std::sqrt(diff / norm) : std::sqrt(diff);
+    std::printf("    [pool] %s: %lld heads x %lld tiles x 384, rel L2 %.3e, max |d| %.3e\n", key.c_str(), static_cast<long long>(heads),
+                static_cast<long long>(video_tiles), rel, max_abs);
+    ZT_CHECK(rel <= 1e-6);
     ++shapes_checked;
   }
   ZT_CHECK(shapes_checked > 0);

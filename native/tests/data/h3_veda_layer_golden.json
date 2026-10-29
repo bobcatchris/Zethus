@@ -104,6 +104,22 @@
           ]
         }
       },
+      "q_tiles": {
+        "rows": 4224,
+        "heads": 56,
+        "channels": 128
+      },
+      "q_tiles_tensor": {
+        "name": "2x8x8/q_tiles",
+        "dtype": "BF16",
+        "shape": [
+          4224,
+          56,
+          128
+        ],
+        "sha256": "6c920706068519314e19f0debb8741318935c2a9d72e7cb61343c4bc1d6cc435",
+        "bytes": 60555264
+      },
       "features": {
         "name": "2x8x8/features_q",
         "dtype": "F32",
@@ -239,6 +255,22 @@
           ]
         }
       },
+      "q_tiles": {
+        "rows": 4224,
+        "heads": 56,
+        "channels": 128
+      },
+      "q_tiles_tensor": {
+        "name": "8x2x8/q_tiles",
+        "dtype": "BF16",
+        "shape": [
+          4224,
+          56,
+          128
+        ],
+        "sha256": "7007698871a818e6b84361c861144c84d1fe2f3ac6aded7799f78fb2bb126ecc",
+        "bytes": 60555264
+      },
       "features": {
         "name": "8x2x8/features_q",
         "dtype": "F32",
@@ -317,7 +349,7 @@
     }
   ],
   "cases_file": "h3_veda_layer_cases.safetensors",
-  "cases_sha256": "fe0ef806feadd0a44bd841b1e81ccf4fe0e3ddba09c4819ed49ff06810ff29f8",
+  "cases_sha256": "0281d05f49badeafc58d44bd07ae3521d488c870e74e7e14807d80e2a239e3ca",
   "capture": {
     "present": false
   }

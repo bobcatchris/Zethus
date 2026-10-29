@@ -219,7 +219,8 @@ def case_tensors(tiling, case, shape):
     index, keep = selection.select(scores, layout, blocks)
     mask = selection.block_mask(index, keep, layout)
     table, count = selection.tile_index_list(mask)
-    return dict(layout=layout, q_tiles=q_tiles, k_tiles=k_tiles, features_q=features_q, features_k=features_k,
+    return dict(layout=layout, q_tiles=q_tiles, q_tiles_bits=q_tiles.view(torch.int16).numpy().view(np.uint16),
+                k_tiles=k_tiles, features_q=features_q, features_k=features_k,
                 scores=scores, blocks=blocks, index=index, keep=keep, mask=mask, table=table, count=count)
 
 
@@ -329,6 +330,8 @@ def main() -> int:
             (f"{key}/gather_index", "I64", (layout.gather_index.numel(),), layout.gather_index.numpy().astype(np.int64).tobytes()),
             (f"{key}/scatter_index", "I64", (layout.scatter_index.numel(),), layout.scatter_index.numpy().astype(np.int64).tobytes()),
             (f"{key}/valid_count", "I32", (layout.valid_count.numel(),), layout.valid_count.numpy().astype(np.int32).tobytes()),
+            (f"{key}/q_tiles", "BF16", (data["q_tiles"].shape[0], data["q_tiles"].shape[1], data["q_tiles"].shape[2]),
+             data["q_tiles_bits"].tobytes()),
             (f"{key}/features_q", "F32", features_q.shape, features_q.astype(np.float32).tobytes()),
             (f"{key}/scores", "F32", scores.shape, scores.astype(np.float32).tobytes()),
             (f"{key}/index", "I32", table.shape, table.tobytes()),
@@ -356,6 +359,14 @@ def main() -> int:
                 "target": {"start": int(case["target_start"]), "grid": [int(v) for v in case["grid"]],
                            "shape": [int(v) for v in str(key).split("x")]},
             },
+            "q_tiles": {
+                "rows": int(data["q_tiles"].shape[0]),
+                "heads": int(data["q_tiles"].shape[1]),
+                "channels": int(data["q_tiles"].shape[2]),
+            },
+            "q_tiles_tensor": tensor_record(f"{key}/q_tiles", "BF16",
+                                            (int(data["q_tiles"].shape[0]), int(data["q_tiles"].shape[1]), int(data["q_tiles"].shape[2])),
+                                            data["q_tiles_bits"].tobytes()),
             "features": tensor_record(f"{key}/features_q", "F32", features_q.shape, features_q.astype(np.float32).tobytes()),
             "perm": tensor_record(f"{key}/perm", "I64", (layout.perm.numel(),), layout.perm.numpy().astype(np.int64).tobytes()),
             "gather_index": tensor_record(f"{key}/gather_index", "I64", (layout.gather_index.numel(),),
