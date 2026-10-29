@@ -722,6 +722,10 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
   engine.gemm_implementation = p.value("gemm-impl");
   engine.step_delay = std::chrono::milliseconds(static_cast<long long>(*delay));
   engine.manifests = std::move(manifests);
+  engine.checkpoint_root = models::checkpoint_root(fs::current_path());
+  engine.output_dir = fs::path("outputs");
+  const std::string ffmpeg_given = env_text("ZETHUS_FFMPEG");
+  engine.ffmpeg = ffmpeg_given.empty() ? "ffmpeg" : ffmpeg_given;
   const std::string backend = engine.backend;
   const std::string gemm_implementation = engine.gemm_implementation;
 

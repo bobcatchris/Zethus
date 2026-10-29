@@ -1,0 +1,741 @@
+#include "zethus/core/ltx25_pipeline.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <fstream>
+#include <optional>
+#include <utility>
+
+#include "zethus/formats/dtype.hpp"
+#include "zethus/runtime/strutil.hpp"
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+extern char** environ;
+#endif
+
+namespace zethus::ltx25 {
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+double ms_between(const Clock::time_point& from, const Clock::time_point& to) {
+  return std::chrono::duration<double, std::milli>(to - from).count();
+}
+
+// The family's scale factors (types.py VIDEO_SCALE_FACTORS) and audio latent rate: latent frames per
+// second of video = 16000 / 160 / 4 = 25.
+constexpr std::uint32_t kTimeScale = 8;
+constexpr std::uint32_t kSpaceScale = 32;
+
+std::uint32_t audio_latent_frames(std::uint32_t frames, double fps) {
+  // AudioLatentShape.from_video_pixel_shape: round(duration * 25), Python's round (half to even).
+  return static_cast<std::uint32_t>(std::nearbyint((static_cast<double>(frames) / fps) * 25.0));
+}
+
+// -------------------------------------------------------------------------------------------- the mux
+
+#ifdef _WIN32
+std::string quote_arg(const std::string& arg) {
+  if (arg.find_first_of(" \"") == std::string::npos) return arg;
+  std::string out = "\"";
+  for (const char c : arg) {
+    if (c == '"') out += '\\';
+    out += c;
+  }
+  return out + '"';
+}
+#endif
+
+#ifdef _WIN32
+std::wstring widen(const std::string& text) {
+  if (text.empty()) return {};
+  const int size = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+  if (size <= 0) return {};
+  std::wstring out(static_cast<std::size_t>(size), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), size);
+  return out;
+}
+#endif
+
+// Runs the mux program with the given arguments and waits for it. A program that cannot be started,
+// or that exits nonzero, is an error: there is no other mux to fall back to.
+Status run_program(const std::string& program, const std::vector<std::string>& args) {
+#ifdef _WIN32
+  std::string line = quote_arg(program);
+  for (const std::string& arg : args) line += " " + quote_arg(arg);
+  std::wstring wide = widen(line);
+  STARTUPINFOW startup{};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION process{};
+  if (!CreateProcessW(nullptr, wide.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup,
+                      &process)) {
+    return make_error(Errc::Io, "could not start '" + program + "' (the mux program): error " +
+                                    std::to_string(GetLastError()));
+  }
+  WaitForSingleObject(process.hProcess, INFINITE);
+  DWORD code = 0;
+  GetExitCodeProcess(process.hProcess, &code);
+  CloseHandle(process.hThread);
+  CloseHandle(process.hProcess);
+  if (code != 0) return make_error(Errc::Io, "'" + program + "' failed with exit code " + std::to_string(code));
+  return {};
+#else
+  std::vector<char*> argv;
+  argv.push_back(const_cast<char*>(program.c_str()));
+  for (const std::string& arg : args) argv.push_back(const_cast<char*>(arg.c_str()));
+  argv.push_back(nullptr);
+  pid_t pid = 0;
+  if (const int rc = posix_spawnp(&pid, program.c_str(), nullptr, nullptr, argv.data(), environ); rc != 0) {
+    return make_error(Errc::Io, "could not start '" + program + "' (the mux program): " + std::strerror(rc));
+  }
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0) {
+    if (errno != EINTR) return make_error(Errc::Io, "waiting for '" + program + "' failed");
+  }
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+    return make_error(Errc::Io, "'" + program + "' failed (status " + std::to_string(status) + ")");
+  }
+  return {};
+#endif
+}
+
+Status write_file(const std::filesystem::path& path, const void* data, std::size_t bytes) {
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  if (!out) return make_error(Errc::Io, "cannot open '" + path.string() + "' for writing");
+  out.write(static_cast<const char*>(data), static_cast<std::streamsize>(bytes));
+  out.flush();
+  if (!out) return make_error(Errc::Io, "writing '" + path.string() + "' failed");
+  return {};
+}
+
+// A one-tensor safetensors file: "latent", float32, [channels, frames, height, width], from the
+// sampler's token layout ([frames * height * width, channels], tokens in frame, height, width order).
+Status write_latent_file(const std::filesystem::path& path, std::span<const float> tokens, std::uint32_t frames,
+                         std::uint32_t height, std::uint32_t width, std::uint32_t channels) {
+  const std::uint64_t count = static_cast<std::uint64_t>(frames) * height * width * channels;
+  if (tokens.size() != count) return make_error(Errc::InvalidArgument, "latent size does not match its grid");
+  const std::string header = strf("{\"latent\":{\"dtype\":\"F32\",\"shape\":[%u,%u,%u,%u],\"data_offsets\":[0,%llu]}}",
+                                  channels, frames, height, width, static_cast<unsigned long long>(count * 4));
+  const std::size_t padded = (header.size() + 7) / 8 * 8;
+  std::vector<std::byte> bytes(8 + padded + count * sizeof(float));
+  const std::uint64_t header_len = padded;
+  std::memcpy(bytes.data(), &header_len, 8);
+  std::memcpy(bytes.data() + 8, header.data(), header.size());
+  std::memset(bytes.data() + 8 + header.size(), ' ', padded - header.size());
+  float* data = reinterpret_cast<float*>(bytes.data() + 8 + padded);
+  const std::uint64_t grid = static_cast<std::uint64_t>(height) * width;
+  for (std::uint32_t c = 0; c < channels; ++c) {
+    for (std::uint64_t p = 0; p < static_cast<std::uint64_t>(frames) * grid; ++p) {
+      data[c * static_cast<std::uint64_t>(frames) * grid + p] = tokens[p * channels + c];
+    }
+  }
+  return write_file(path, bytes.data(), bytes.size());
+}
+
+// x * std + mean per channel on a channels-last latent, then (x - mean) / std back: the pipeline's
+// upsample wrapper around the upscaler itself. Each operation is one float32 rounding, as the
+// engine's tensor arithmetic.
+void un_normalise(std::span<float> latent, std::span<const float> std_of_means, std::span<const float> mean_of_means) {
+  const std::size_t channels = std_of_means.size();
+  for (std::size_t i = 0; i < latent.size(); ++i) {
+    const std::size_t c = i % channels;
+    latent[i] = latent[i] * std_of_means[c] + mean_of_means[c];
+  }
+}
+void normalise(std::span<float> latent, std::span<const float> std_of_means, std::span<const float> mean_of_means) {
+  const std::size_t channels = std_of_means.size();
+  for (std::size_t i = 0; i < latent.size(); ++i) {
+    const std::size_t c = i % channels;
+    latent[i] = (latent[i] - mean_of_means[c]) / std_of_means[c];
+  }
+}
+
+}  // namespace
+
+// --------------------------------------------------------------------------------------- staged text
+
+Result<StagedText> read_staged_text(const std::filesystem::path& path, std::uint32_t source_dim, std::uint32_t layers,
+                                    std::uint32_t register_period) {
+  Result<SafetensorsFile> opened = SafetensorsFile::open(path);
+  if (!opened) return std::move(opened).take_error();
+  const SafetensorsFile& file = *opened;
+  const TensorInfo* hidden = file.index().find("hidden_states");
+  if (hidden == nullptr) {
+    return make_error(Errc::NotFound, "the staged text file '" + path.string() + "' holds no 'hidden_states' tensor");
+  }
+  if (hidden->dtype != DType::F32) {
+    return make_error(Errc::Unsupported, "the staged 'hidden_states' must be float32, not " +
+                                             std::string(dtype_name(hidden->dtype)));
+  }
+  if (hidden->rank != 3) {
+    return make_error(Errc::InvalidArgument, "the staged 'hidden_states' must be a 3-axis tensor of (tokens, " +
+                                                 std::to_string(source_dim) + ", " + std::to_string(layers) + ")");
+  }
+  // The axis assignment must be the only one that fits: an extent equal to another axis's extent
+  // (a prompt of exactly source_dim tokens, say) makes the permutation ambiguous and is refused.
+  const std::array<std::uint64_t, 3> d{hidden->dims[0], hidden->dims[1], hidden->dims[2]};
+  std::array<std::uint32_t, 3> axis_of{};  // axis_of[0] = token axis, [1] = hidden axis, [2] = layer axis
+  int assignments = 0;
+  std::array<std::uint32_t, 3> perm{0, 1, 2};
+  do {
+    if (d[perm[1]] == source_dim && d[perm[2]] == layers) {
+      axis_of = perm;
+      ++assignments;
+    }
+  } while (std::next_permutation(perm.begin(), perm.end()));
+  if (assignments != 1) {
+    return make_error(Errc::InvalidArgument,
+                      "the staged 'hidden_states' shape [" + std::to_string(d[0]) + ", " + std::to_string(d[1]) + ", " +
+                          std::to_string(d[2]) + "] is not an unambiguous permutation of (tokens, " +
+                          std::to_string(source_dim) + ", " + std::to_string(layers) + ")");
+  }
+  const std::uint64_t tokens64 = d[axis_of[0]];
+  if (tokens64 == 0 || tokens64 > (1u << 24)) {
+    return make_error(Errc::InvalidArgument, "the staged text names " + std::to_string(tokens64) + " tokens");
+  }
+  const std::uint32_t tokens = static_cast<std::uint32_t>(tokens64);
+
+  Result<std::span<const std::byte>> raw = file.tensor_bytes(*hidden);
+  if (!raw) return std::move(raw).take_error();
+  const float* src = reinterpret_cast<const float*>(raw->data());
+  StagedText out;
+  out.real_tokens = tokens;
+  const std::uint32_t period = register_period == 0 ? 1 : register_period;
+  const std::uint32_t pad = (period - tokens % period) % period;
+  out.tokens = tokens + pad;
+  out.hidden.assign(static_cast<std::size_t>(out.tokens) * source_dim * layers, 0.0F);
+  out.mask.assign(out.tokens, 0);
+  // Source strides of the (token, hidden, layer) axes, in elements.
+  const std::uint64_t stride[3] = {d[1] * d[2], d[2], 1};
+  const std::uint64_t axis_stride[3] = {stride[axis_of[0]], stride[axis_of[1]], stride[axis_of[2]]};
+  for (std::uint32_t t = 0; t < tokens; ++t) {
+    for (std::uint32_t h = 0; h < source_dim; ++h) {
+      const float* from = src + t * axis_stride[0] + h * axis_stride[1];
+      float* to = out.hidden.data() + (static_cast<std::size_t>(pad + t) * source_dim + h) * layers;
+      for (std::uint32_t l = 0; l < layers; ++l) to[l] = from[l * axis_stride[2]];
+    }
+  }
+
+  const TensorInfo* mask = file.index().find("attention_mask");
+  if (mask == nullptr) {
+    std::fill(out.mask.begin() + pad, out.mask.end(), std::uint8_t{1});
+    return out;
+  }
+  const bool shape_ok = (mask->rank == 1 && mask->dims[0] == tokens) ||
+                        (mask->rank == 2 && ((mask->dims[0] == 1 && mask->dims[1] == tokens) ||
+                                             (mask->dims[0] == tokens && mask->dims[1] == 1)));
+  if (!shape_ok) {
+    return make_error(Errc::InvalidArgument, "the staged 'attention_mask' must hold one value per token");
+  }
+  Result<std::span<const std::byte>> mask_raw = file.tensor_bytes(*mask);
+  if (!mask_raw) return std::move(mask_raw).take_error();
+  const std::byte* bytes = mask_raw->data();
+  for (std::uint32_t t = 0; t < tokens; ++t) {
+    double value = 0.0;
+    switch (mask->dtype) {
+      case DType::F32: { float v; std::memcpy(&v, bytes + 4ull * t, 4); value = v; break; }
+      case DType::F64: { double v; std::memcpy(&v, bytes + 8ull * t, 8); value = v; break; }
+      case DType::I64: { std::int64_t v; std::memcpy(&v, bytes + 8ull * t, 8); value = static_cast<double>(v); break; }
+      case DType::I32: { std::int32_t v; std::memcpy(&v, bytes + 4ull * t, 4); value = static_cast<double>(v); break; }
+      case DType::U8: { value = static_cast<double>(std::to_integer<unsigned char>(bytes[t])); break; }
+      default:
+        return make_error(Errc::Unsupported, "the staged 'attention_mask' has a dtype this core does not read: " +
+                                                 std::string(dtype_name(mask->dtype)));
+    }
+    if (value != 0.0 && value != 1.0) {
+      return make_error(Errc::InvalidArgument, "the staged 'attention_mask' holds a value that is not 0 or 1");
+    }
+    out.mask[pad + t] = static_cast<std::uint8_t>(value);
+  }
+  return out;
+}
+
+// ----------------------------------------------------------------------------------------- positions
+
+std::vector<float> video_token_positions(std::uint32_t frames, std::uint32_t height, std::uint32_t width, double fps) {
+  const std::size_t tokens = static_cast<std::size_t>(frames) * height * width;
+  std::vector<float> out(3 * tokens * 2);
+  const auto at = [&out, tokens](std::uint32_t axis, std::size_t token, std::uint32_t bound) -> float& {
+    return out[(static_cast<std::size_t>(axis) * tokens + token) * 2 + bound];
+  };
+  std::size_t token = 0;
+  for (std::uint32_t f = 0; f < frames; ++f) {
+    // Pixel time bounds: latent bounds scaled by 8, shifted by 1 - 8 and clamped at 0 (the causal
+    // fix), then divided by the frame rate.
+    const std::int64_t t_lo = std::max<std::int64_t>(static_cast<std::int64_t>(f) * kTimeScale + 1 - kTimeScale, 0);
+    const std::int64_t t_hi = std::max<std::int64_t>(static_cast<std::int64_t>(f + 1) * kTimeScale + 1 - kTimeScale, 0);
+    for (std::uint32_t h = 0; h < height; ++h) {
+      for (std::uint32_t w = 0; w < width; ++w, ++token) {
+        at(0, token, 0) = static_cast<float>(t_lo) / static_cast<float>(fps);
+        at(0, token, 1) = static_cast<float>(t_hi) / static_cast<float>(fps);
+        at(1, token, 0) = static_cast<float>(h * kSpaceScale);
+        at(1, token, 1) = static_cast<float>((h + 1) * kSpaceScale);
+        at(2, token, 0) = static_cast<float>(w * kSpaceScale);
+        at(2, token, 1) = static_cast<float>((w + 1) * kSpaceScale);
+      }
+    }
+  }
+  return out;
+}
+
+std::vector<float> audio_token_positions(std::uint32_t frames) {
+  std::vector<float> out(static_cast<std::size_t>(frames) * 2);
+  for (std::uint32_t t = 0; t < frames; ++t) {
+    // Causal mel alignment: mel frame = (4t + 1 - 4) clamped at 0, in units of hop 160 at 16 kHz.
+    const std::int64_t lo = std::max<std::int64_t>(4ll * t - 3, 0);
+    const std::int64_t hi = std::max<std::int64_t>(4ll * t + 1, 0);
+    out[2 * t] = (static_cast<float>(lo) * 160.0F) / 16000.0F;
+    out[2 * t + 1] = (static_cast<float>(hi) * 160.0F) / 16000.0F;
+  }
+  return out;
+}
+
+// ----------------------------------------------------------------------------------------------- noise
+
+std::uint64_t PipelineRng::next_u64() {
+  state_ += 0x9E3779B97F4A7C15ULL;
+  std::uint64_t z = state_;
+  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+  z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+  return z ^ (z >> 31);
+}
+
+void PipelineRng::fill_gaussian(std::span<float> out) {
+  std::size_t i = 0;
+  if (has_spare_ && !out.empty()) {
+    out[0] = spare_;
+    has_spare_ = false;
+    i = 1;
+  }
+  for (; i < out.size(); i += 2) {
+    const double u1 = 1.0 - static_cast<double>(next_u64() >> 11) * 0x1.0p-53;  // (0, 1]
+    const double u2 = static_cast<double>(next_u64() >> 11) * 0x1.0p-53;         // [0, 1)
+    const double radius = std::sqrt(-2.0 * std::log(u1));
+    const double angle = 2.0 * 3.14159265358979323846 * u2;
+    out[i] = static_cast<float>(radius * std::cos(angle));
+    if (i + 1 < out.size()) {
+      out[i + 1] = static_cast<float>(radius * std::sin(angle));
+    } else {
+      spare_ = static_cast<float>(radius * std::sin(angle));
+      has_spare_ = true;
+    }
+  }
+}
+
+// ------------------------------------------------------------------------------------------------ runner
+
+Ltx25PipelineRunner::Ltx25PipelineRunner(host::Context& context, PipelineDims dims, PipelineWeights weights)
+    : context_(context), dims_(std::move(dims)), weights_(weights) {}
+
+Ltx25PipelineRunner::Ltx25PipelineRunner(Ltx25PipelineRunner&&) noexcept = default;
+Ltx25PipelineRunner::~Ltx25PipelineRunner() = default;
+
+struct Ltx25PipelineRunner::Owned {
+  SafetensorsFile transformer;
+  SafetensorsFile text_projection;
+  SafetensorsFile video_connector;
+  SafetensorsFile audio_connector;
+  SafetensorsFile spatial_upscaler;
+  SafetensorsFile video_vae;
+  SafetensorsFile audio_vae;
+  SafetensorsFile vocoder;
+  CheckpointJointSource joint;
+  CheckpointConnectorSource video_connector_src;
+  CheckpointConnectorSource audio_connector_src;
+  CheckpointUpscalerSource upscaler_src;
+  CheckpointVideoVaeSource video_vae_src;
+  CheckpointAudioVaeSource audio_vae_src;
+  CheckpointVocoderSource vocoder_src;
+  std::vector<float> encoder_std;
+  std::vector<float> encoder_mean;
+
+  Owned(SafetensorsFile transformer_file, SafetensorsFile projection_file, SafetensorsFile video_connector_file,
+        SafetensorsFile audio_connector_file, SafetensorsFile upscaler_file, SafetensorsFile video_vae_file,
+        SafetensorsFile audio_vae_file, SafetensorsFile vocoder_file)
+      : transformer(std::move(transformer_file)), text_projection(std::move(projection_file)),
+        video_connector(std::move(video_connector_file)), audio_connector(std::move(audio_connector_file)),
+        spatial_upscaler(std::move(upscaler_file)), video_vae(std::move(video_vae_file)),
+        audio_vae(std::move(audio_vae_file)), vocoder(std::move(vocoder_file)), joint(transformer),
+        video_connector_src(video_connector, Stream::Video), audio_connector_src(audio_connector, Stream::Audio),
+        upscaler_src(spatial_upscaler), video_vae_src(video_vae), audio_vae_src(audio_vae), vocoder_src(vocoder) {}
+};
+
+Result<Ltx25PipelineRunner> Ltx25PipelineRunner::from_checkpoints(host::Context& context, PipelineDims dims,
+                                                                  const PipelineFiles& files) {
+  const auto open = [](const std::filesystem::path& path) { return SafetensorsFile::open(path); };
+  Result<SafetensorsFile> transformer = open(files.transformer);
+  if (!transformer) return std::move(transformer).take_error();
+  Result<SafetensorsFile> projection = open(files.text_projection);
+  if (!projection) return std::move(projection).take_error();
+  Result<SafetensorsFile> video_connector = open(files.video_connector);
+  if (!video_connector) return std::move(video_connector).take_error();
+  Result<SafetensorsFile> audio_connector = open(files.audio_connector);
+  if (!audio_connector) return std::move(audio_connector).take_error();
+  Result<SafetensorsFile> upscaler = open(files.spatial_upscaler);
+  if (!upscaler) return std::move(upscaler).take_error();
+  Result<SafetensorsFile> video_vae = open(files.video_vae);
+  if (!video_vae) return std::move(video_vae).take_error();
+  Result<SafetensorsFile> audio_vae = open(files.audio_vae);
+  if (!audio_vae) return std::move(audio_vae).take_error();
+  Result<SafetensorsFile> vocoder = open(files.vocoder);
+  if (!vocoder) return std::move(vocoder).take_error();
+  auto owned = std::make_unique<Owned>(std::move(transformer).value(), std::move(projection).value(),
+                                       std::move(video_connector).value(), std::move(audio_connector).value(),
+                                       std::move(upscaler).value(), std::move(video_vae).value(),
+                                       std::move(audio_vae).value(), std::move(vocoder).value());
+  Result<std::vector<float>> std_of_means = owned->video_vae_src.statistic(VaeStatistic::StdOfMeans);
+  if (!std_of_means) return std::move(std_of_means).take_error();
+  Result<std::vector<float>> mean_of_means = owned->video_vae_src.statistic(VaeStatistic::MeanOfMeans);
+  if (!mean_of_means) return std::move(mean_of_means).take_error();
+  owned->encoder_std = std::move(std_of_means).value();
+  owned->encoder_mean = std::move(mean_of_means).value();
+
+  PipelineWeights weights;
+  weights.joint = &owned->joint;
+  weights.text_projection_file = &owned->text_projection;
+  weights.video_connector = &owned->video_connector_src;
+  weights.audio_connector = &owned->audio_connector_src;
+  weights.upscaler = &owned->upscaler_src;
+  weights.video_vae = &owned->video_vae_src;
+  weights.audio_vae = &owned->audio_vae_src;
+  weights.vocoder = &owned->vocoder_src;
+  weights.encoder_std = owned->encoder_std;
+  weights.encoder_mean = owned->encoder_mean;
+  Ltx25PipelineRunner runner(context, std::move(dims), weights);
+  runner.owned_ = std::move(owned);
+  return runner;
+}
+
+Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const PipelineCallbacks& callbacks) {
+  const Clock::time_point begun = Clock::now();
+  PipelineResult result;
+  result.output_file = job.output_file;
+  const auto phase = [&callbacks](const char* name) {
+    if (callbacks.phase) callbacks.phase(name);
+  };
+  const auto is_cancelled = [&callbacks] { return callbacks.cancelled && callbacks.cancelled(); };
+  const auto cancel_error = [] { return make_error(Errc::Cancelled, "the job was cancelled"); };
+  double vram_peak_mb = 0.0;
+  const auto sample_vram = [&] {
+    Result<host::DeviceInfo> info = context_.info();
+    if (info && info->total_memory_bytes > 0) {
+      const std::uint64_t used = info->total_memory_bytes - std::min(info->free_memory_bytes, info->total_memory_bytes);
+      const double mb = static_cast<double>(used) / (1024.0 * 1024.0);
+      vram_peak_mb = std::max(vram_peak_mb, mb);
+      if (callbacks.vram) callbacks.vram(mb);
+    }
+  };
+
+  // ---- the job against the dims, before anything is created
+  const std::uint32_t latent_channels = dims_.joint.video.in_channels;
+  const std::uint32_t audio_channels = dims_.joint.audio.in_channels;
+  if (weights_.joint == nullptr || weights_.text_projection_file == nullptr || weights_.video_connector == nullptr ||
+      weights_.audio_connector == nullptr || weights_.upscaler == nullptr || weights_.video_vae == nullptr ||
+      weights_.audio_vae == nullptr || weights_.vocoder == nullptr) {
+    return make_error(Errc::InvalidArgument, "the pipeline runner was given an incomplete weight set");
+  }
+  if (job.text == nullptr) return make_error(Errc::InvalidArgument, "the job carries no staged text");
+  if (job.stage_1_sigmas.size() < 2 || job.stage_2_sigmas.size() < 2) {
+    return make_error(Errc::InvalidArgument, "a sigma schedule needs at least two values");
+  }
+  if (job.width == 0 || job.height == 0 || job.width % (2 * kSpaceScale) != 0 || job.height % (2 * kSpaceScale) != 0) {
+    return make_error(Errc::InvalidArgument, "the output size must be divisible by 64 on both axes");
+  }
+  if (job.frames == 0 || job.fps <= 0.0) return make_error(Errc::InvalidArgument, "the job names no frames or frame rate");
+  if (dims_.upscaler.in_channels != latent_channels || dims_.video_decoder.latent_channels != latent_channels ||
+      weights_.encoder_std.size() != latent_channels || weights_.encoder_mean.size() != latent_channels) {
+    return make_error(Errc::InvalidArgument, "the components disagree on the video latent channel count");
+  }
+  if (dims_.audio_decoder.token_width() != audio_channels) {
+    return make_error(Errc::InvalidArgument, "the audio decoder's token width is not the audio stream's channel count");
+  }
+
+  const std::uint32_t latent_frames = (job.frames - 1) / kTimeScale + 1;
+  const std::uint32_t h2 = job.height / kSpaceScale, w2 = job.width / kSpaceScale;
+  const std::uint32_t h1 = h2 / 2, w1 = w2 / 2;
+  const std::uint32_t audio_frames = audio_latent_frames(job.frames, job.fps);
+  const std::uint32_t video_tokens_1 = latent_frames * h1 * w1;
+  const std::uint32_t video_tokens_2 = latent_frames * h2 * w2;
+  const std::uint32_t total_steps =
+      static_cast<std::uint32_t>(job.stage_1_sigmas.size() - 1 + job.stage_2_sigmas.size() - 1);
+  sample_vram();
+
+  std::error_code fs_ec;
+  std::filesystem::create_directories(job.work_dir, fs_ec);
+  if (fs_ec) return make_error(Errc::Io, "cannot create the job's work directory '" + job.work_dir.string() + "'");
+
+  // ---- cold load: the joint transformer
+  phase("cold_load");
+  const Clock::time_point cold_begun = Clock::now();
+  Result<Ltx25JointModel> model = Ltx25JointModel::create(context_, dims_.joint, job.activation, *weights_.joint);
+  if (!model) return std::move(model).take_error();
+  result.timings.cold_load_ms = ms_between(cold_begun, Clock::now());
+  sample_vram();
+  if (is_cancelled()) return cancel_error();
+
+  // ---- text encode: projection and connector of each stream
+  phase("text_encode");
+  const Clock::time_point text_begun = Clock::now();
+  std::vector<float> video_context, audio_context;
+  {
+    Result<LinearWeights> video_layer = read_projection_layer(*weights_.text_projection_file, Stream::Video);
+    if (!video_layer) return std::move(video_layer).take_error();
+    Result<LinearWeights> audio_layer = read_projection_layer(*weights_.text_projection_file, Stream::Audio);
+    if (!audio_layer) return std::move(audio_layer).take_error();
+    Result<Ltx25TextProjection> video_projection =
+        Ltx25TextProjection::create(context_, dims_.video_projection, job.activation, *video_layer);
+    if (!video_projection) return std::move(video_projection).take_error();
+    Result<Ltx25TextProjection> audio_projection =
+        Ltx25TextProjection::create(context_, dims_.audio_projection, job.activation, *audio_layer);
+    if (!audio_projection) return std::move(audio_projection).take_error();
+    Result<ProjectionResult> video_features =
+        video_projection->run(job.text->tokens, job.text->hidden, job.text->mask);
+    if (!video_features) return std::move(video_features).take_error();
+    Result<ProjectionResult> audio_features =
+        audio_projection->run(job.text->tokens, job.text->hidden, job.text->mask);
+    if (!audio_features) return std::move(audio_features).take_error();
+    Result<Ltx25Connector> video_connector =
+        Ltx25Connector::create(context_, dims_.video_connector, job.activation, *weights_.video_connector);
+    if (!video_connector) return std::move(video_connector).take_error();
+    Result<Ltx25Connector> audio_connector =
+        Ltx25Connector::create(context_, dims_.audio_connector, job.activation, *weights_.audio_connector);
+    if (!audio_connector) return std::move(audio_connector).take_error();
+    ConnectorInputs video_in;
+    video_in.tokens = job.text->tokens;
+    video_in.features = video_features->features;
+    video_in.mask = job.text->mask;
+    Result<ConnectorResult> video_out = video_connector->run(video_in);
+    if (!video_out) return std::move(video_out).take_error();
+    ConnectorInputs audio_in;
+    audio_in.tokens = job.text->tokens;
+    audio_in.features = audio_features->features;
+    audio_in.mask = job.text->mask;
+    Result<ConnectorResult> audio_out = audio_connector->run(audio_in);
+    if (!audio_out) return std::move(audio_out).take_error();
+    video_context = std::move(video_out->out);
+    audio_context = std::move(audio_out->out);
+  }
+  result.timings.text_encode_ms = ms_between(text_begun, Clock::now());
+  sample_vram();
+  if (is_cancelled()) return cancel_error();
+
+  // ---- denoise: the two joint passes and the upsample between them
+  phase("denoise");
+  const Clock::time_point denoise_begun = Clock::now();
+  PipelineRng main_rng(static_cast<std::uint64_t>(job.seed));
+  PipelineRng ancestral_rng(static_cast<std::uint64_t>(job.seed) + 10000u);
+  const std::vector<float> positions_1 = video_token_positions(latent_frames, h1, w1, job.fps);
+  const std::vector<float> positions_2 = video_token_positions(latent_frames, h2, w2, job.fps);
+  const std::vector<float> positions_audio = audio_token_positions(audio_frames);
+
+  const auto run_stage = [&](std::span<const float> sigmas, StepRule rule, std::span<const float> video_state,
+                             std::span<const float> audio_state, std::span<const float> positions,
+                             std::uint32_t video_tokens, std::uint32_t pass_no, std::uint32_t step_base)
+      -> Result<JointSamplerResult> {
+    JointStepContext step_context;
+    step_context.video_tokens = video_tokens;
+    step_context.video_context_tokens = job.text->tokens;
+    step_context.video_positions = positions;
+    step_context.video_context = video_context;
+    step_context.audio_tokens = audio_frames;
+    step_context.audio_context_tokens = job.text->tokens;
+    step_context.audio_positions = positions_audio;
+    step_context.audio_context = audio_context;
+    JointSamplerCallbacks sampler_callbacks;
+    sampler_callbacks.velocity = joint_model_velocity(*model, step_context);
+    sampler_callbacks.noise = [&ancestral_rng](const StepInfo&, std::span<float> video, std::span<float> audio) {
+      ancestral_rng.fill_gaussian(video);
+      ancestral_rng.fill_gaussian(audio);
+      return Status{};
+    };
+    sampler_callbacks.cancel = [&is_cancelled](const StepInfo&) { return is_cancelled(); };
+    sampler_callbacks.progress = [&callbacks, total_steps, pass_no, step_base](const StepInfo& info, double seconds,
+                                                                               double) {
+      if (callbacks.step) callbacks.step(step_base + info.index + 1, total_steps, pass_no, seconds);
+    };
+    SamplerPass pass;
+    pass.sigmas = sigmas;
+    pass.rule = rule;
+    JointSamplerInputs inputs;
+    inputs.video = JointLane{Layout{video_tokens, latent_channels}, video_state, {}, {}};
+    inputs.audio = JointLane{Layout{audio_frames, audio_channels}, audio_state, {}, {}};
+    return run_joint_sampler(pass, inputs, sampler_callbacks);
+  };
+  const auto noised_state = [&main_rng](const Layout& layout, std::span<const float> clean, float scale) {
+    std::vector<float> noise(layout.size());
+    main_rng.fill_gaussian(noise);
+    std::vector<float> state(layout.size());
+    (void)add_noise(layout, noise, clean, {}, scale, state);
+    return state;
+  };
+
+  // Stage 1: pure noise at half resolution, the ancestral rule.
+  const std::vector<float> video_state_1 = noised_state(Layout{video_tokens_1, latent_channels}, {}, 1.0F);
+  const std::vector<float> audio_state_1 = noised_state(Layout{audio_frames, audio_channels}, {}, 1.0F);
+  Result<JointSamplerResult> stage_1 =
+      run_stage(job.stage_1_sigmas, StepRule::EulerAncestral, video_state_1, audio_state_1, positions_1, video_tokens_1,
+                1, 0);
+  if (!stage_1) return std::move(stage_1).take_error();
+  {
+    const std::filesystem::path file = job.work_dir / "latent_stage1.safetensors";
+    if (Status s = write_latent_file(file, stage_1->video_latent, latent_frames, h1, w1, latent_channels); !s.ok()) {
+      return std::move(s).take_error();
+    }
+    result.latent_frames.push_back(file);
+    if (callbacks.latent_frame) {
+      callbacks.latent_frame(file, static_cast<std::uint32_t>(job.stage_1_sigmas.size() - 1));
+    }
+  }
+  if (is_cancelled()) return cancel_error();
+
+  // The upsample between the stages, wrapped in the encoder's per-channel statistics.
+  std::vector<float> upscaled = stage_1->video_latent;
+  un_normalise(upscaled, weights_.encoder_std, weights_.encoder_mean);
+  std::optional<std::vector<float>> upscaled_out;
+  {
+    Result<LatentUpscaler> upscaler =
+        LatentUpscaler::create(context_, dims_.upscaler, job.activation, *weights_.upscaler);
+    if (!upscaler) return std::move(upscaler).take_error();
+    Result<std::vector<float>> ran = upscaler->run(upscaled, UpscalerGrid{latent_frames, h1, w1});
+    if (!ran) return std::move(ran).take_error();
+    upscaled_out = std::move(ran).value();
+  }
+  normalise(*upscaled_out, weights_.encoder_std, weights_.encoder_mean);
+  if (upscaled_out->size() != static_cast<std::size_t>(video_tokens_2) * latent_channels) {
+    return make_error(Errc::InvalidArgument, "the upscaler's output does not match the stage-2 latent grid");
+  }
+
+  // Stage 2: the upsampled latent and the carried-over audio, each re-noised at the first sigma.
+  const float stage_2_scale = job.stage_2_sigmas.front();
+  const std::vector<float> video_state_2 =
+      noised_state(Layout{video_tokens_2, latent_channels}, *upscaled_out, stage_2_scale);
+  const std::vector<float> audio_state_2 =
+      noised_state(Layout{audio_frames, audio_channels}, stage_1->audio_latent, stage_2_scale);
+  Result<JointSamplerResult> stage_2 =
+      run_stage(job.stage_2_sigmas, StepRule::Euler, video_state_2, audio_state_2, positions_2, video_tokens_2, 2,
+                static_cast<std::uint32_t>(job.stage_1_sigmas.size() - 1));
+  if (!stage_2) return std::move(stage_2).take_error();
+  {
+    const std::filesystem::path file = job.work_dir / "latent_stage2.safetensors";
+    if (Status s = write_latent_file(file, stage_2->video_latent, latent_frames, h2, w2, latent_channels); !s.ok()) {
+      return std::move(s).take_error();
+    }
+    result.latent_frames.push_back(file);
+    if (callbacks.latent_frame) callbacks.latent_frame(file, total_steps);
+  }
+  result.timings.denoise_ms = ms_between(denoise_begun, Clock::now());
+  sample_vram();
+  if (is_cancelled()) return cancel_error();
+
+  // ---- video decode
+  phase("vae_decode");
+  const Clock::time_point video_begun = Clock::now();
+  std::optional<VideoDecodeResult> decoded;
+  {
+    Result<VideoDecoder> decoder = VideoDecoder::create(context_, dims_.video_decoder, job.activation, *weights_.video_vae);
+    if (!decoder) return std::move(decoder).take_error();
+    Result<VideoDecodeResult> ran = decoder->decode(stage_2->video_latent, VideoExtent{latent_frames, h2, w2});
+    if (!ran) return std::move(ran).take_error();
+    decoded = std::move(ran).value();
+  }
+  result.timings.vae_decode_ms = ms_between(video_begun, Clock::now());
+  result.frames_out = decoded->extent.frames;
+  result.width_out = decoded->extent.width;
+  result.height_out = decoded->extent.height;
+  if (is_cancelled()) return cancel_error();
+
+  // ---- audio decode and the vocoder
+  phase("audio_vocoder");
+  const Clock::time_point audio_begun = Clock::now();
+  std::optional<VocoderResult> waveform;
+  {
+    Result<AudioDecoder> decoder = AudioDecoder::create(context_, dims_.audio_decoder, job.activation, *weights_.audio_vae);
+    if (!decoder) return std::move(decoder).take_error();
+    Result<AudioDecodeResult> mel = decoder->decode(stage_2->audio_latent, audio_frames);
+    if (!mel) return std::move(mel).take_error();
+    Result<Ltx25Vocoder> vocoder = Ltx25Vocoder::create(context_, dims_.vocoder, job.activation, *weights_.vocoder);
+    if (!vocoder) return std::move(vocoder).take_error();
+    Result<VocoderResult> ran = vocoder->run(mel->spectrogram, mel->extent.frames);
+    if (!ran) return std::move(ran).take_error();
+    waveform = std::move(ran).value();
+  }
+  result.timings.audio_vocoder_ms = ms_between(audio_begun, Clock::now());
+  result.audio_samples = waveform->samples;
+  sample_vram();
+  if (is_cancelled()) return cancel_error();
+
+  // ---- export: raw streams and the mux
+  phase("export");
+  const Clock::time_point export_begun = Clock::now();
+  {
+    const std::uint32_t pixel_channels = dims_.video_decoder.pixel_channels;
+    if (pixel_channels != 3) {
+      return make_error(Errc::Unsupported, "the mux writes RGB frames; the decoder produced " +
+                                               std::to_string(pixel_channels) + " channels");
+    }
+    std::vector<std::uint8_t> rgb(decoded->pixels.size());
+    std::size_t non_finite = 0;
+    for (std::size_t i = 0; i < rgb.size(); ++i) {
+      const float v = decoded->pixels[i];
+      if (!std::isfinite(v)) ++non_finite;
+      const float scaled = std::clamp((v + 1.0F) * 127.5F, 0.0F, 255.0F);
+      rgb[i] = static_cast<std::uint8_t>(std::isfinite(scaled) ? scaled : 0.0F);
+    }
+    if (non_finite != 0) {
+      return make_error(Errc::InvalidArgument, "the decoded video holds " + std::to_string(non_finite) +
+                                                   " non-finite pixels; refusing to export it");
+    }
+    std::vector<std::int16_t> pcm(waveform->waveform.size());
+    std::size_t bad_samples = 0;
+    for (std::size_t i = 0; i < pcm.size(); ++i) {
+      const float v = waveform->waveform[i];
+      if (!std::isfinite(v)) ++bad_samples;
+      pcm[i] = static_cast<std::int16_t>(std::clamp(v, -1.0F, 1.0F) * 32767.0F);
+    }
+    if (bad_samples != 0) {
+      return make_error(Errc::InvalidArgument, "the vocoder's waveform holds " + std::to_string(bad_samples) +
+                                                   " non-finite samples; refusing to export it");
+    }
+    const std::filesystem::path frames_file = job.work_dir / "frames.rgb24";
+    const std::filesystem::path audio_file = job.work_dir / "audio.s16le";
+    if (Status s = write_file(frames_file, rgb.data(), rgb.size()); !s.ok()) return std::move(s).take_error();
+    if (Status s = write_file(audio_file, pcm.data(), pcm.size() * sizeof(std::int16_t)); !s.ok()) {
+      return std::move(s).take_error();
+    }
+    std::string fps_text;
+    if (job.fps == std::trunc(job.fps)) {
+      fps_text = std::to_string(static_cast<std::int64_t>(job.fps));
+    } else {
+      fps_text = strf("%.3f", job.fps);
+    }
+    const std::vector<std::string> args{
+        "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
+        "-s", std::to_string(result.width_out) + "x" + std::to_string(result.height_out),
+        "-r", fps_text, "-i", frames_file.string(),
+        "-f", "s16le", "-ar", std::to_string(waveform->sample_rate), "-ac", "2", "-i", audio_file.string(),
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", job.output_file.string()};
+    if (Status s = run_program(job.ffmpeg, args); !s.ok()) return std::move(s).take_error();
+    std::error_code size_ec;
+    const std::uint64_t size = std::filesystem::file_size(job.output_file, size_ec);
+    if (size_ec) return make_error(Errc::Io, "the mux wrote no file at '" + job.output_file.string() + "'");
+    result.file_size_bytes = size;
+  }
+  result.timings.export_ms = ms_between(export_begun, Clock::now());
+
+  result.timings.total_ms = ms_between(begun, Clock::now());
+  result.vram_dedicated_peak_mb = vram_peak_mb;
+  phase("end_to_end");
+  return result;
+}
+
+}  // namespace zethus::ltx25

@@ -1,0 +1,89 @@
+{
+  "schema": "zethus.native.pipeline_plan/1",
+  "family": "ltx25_distilled",
+  "note": "The composition Ltx25PipelineRunner executes for one job of this family, read out of the engine's distilled pipeline (ltx_pipelines/distilled.py, DistilledPipeline.__call__ with use_ancestral_sampler and fps from the manifest) and its constants module. This file is a review artifact: the runner's schedules come from the manifest's family fields at run time, and native/tests/core/ltx25_pipeline_plan_test.cpp refuses any drift between this plan, the manifest and the sampler's compiled schedules. It records structure and behaviour, not provenance.",
+  "scheduler": "distilled_8_steps_ancestral",
+  "rates": {"fps": 24.0, "audio_sample_rate": 48000, "audio_latent_frames_per_second": 25},
+  "guide": {
+    "cfg": 1.0,
+    "negative_prompt": "unused: at guide 1.0 the engine encodes the positive prompt only and runs one joint forward per step (no CFG combination, no NAG, no audio CFG)"
+  },
+  "stages": [
+    {
+      "name": "stage_1",
+      "rule": "euler_ancestral",
+      "ancestral": {"eta": 1.0, "s_noise": 1.0},
+      "steps": 8,
+      "pixel_shape": "batch 1, frames F, height H/2, width W/2 (the requested output halved)",
+      "initial": "pure noise: clean latent is zero and the noise scale is sigmas[0] = 1.0",
+      "sigmas": "manifest family_fields.stage_1_sigmas",
+      "sigma_values": [1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0]
+    },
+    {
+      "name": "upsample",
+      "rule": "per-channel-statistics wrapper around the spatial LatentUpsampler",
+      "formula": "x = upscaler(x * std + mean); out = (x - mean) / std, per latent channel, with the video encoder's per_channel_statistics buffers (std-of-means, mean-of-means, [128] each) of the video VAE checkpoint",
+      "grid": "(F', H', W') -> (F', 2H', 2W') on the stage-1 latent grid"
+    },
+    {
+      "name": "stage_2",
+      "rule": "euler",
+      "steps": 3,
+      "pixel_shape": "batch 1, frames F, height H, width W (the requested output)",
+      "initial_video": "the upsampled latent, re-noised at noise scale sigmas[0] = 0.85: x = noise * 0.85 + upsampled * 0.15",
+      "initial_audio": "the stage-1 audio latent carried over, re-noised at the same 0.85 (audio is not frozen on this route)",
+      "sigmas": "manifest family_fields.stage_2_sigmas (the 22B-class distilled 8-steps variant)",
+      "sigma_values": [0.85, 0.725, 0.4219, 0.0]
+    }
+  ],
+  "shapes": {
+    "video_latent": "channels 128; frames (F - 1) / 8 + 1; height = pixel_height / 32; width = pixel_width / 32 (SpatioTemporalScaleFactors time 8, height 32, width 32)",
+    "audio_latent": "channels 8 x mel_bins 16 = 128 per token; frames = round((F / fps) * 16000 / 160 / 4) = round((F / fps) * 25); from the pixel shape only, so both stages share it",
+    "frozen_workload_example": "640x384, 17 frames at 24 fps: stage 1 latent 3x6x10, stage 2 latent 3x12x20, audio 18 tokens, decoded 17 frames of 384x640, waveform 48 kHz stereo"
+  },
+  "positions": {
+    "video": "per token (f, h, w) in the latent grid, patch size 1: bounds [start, end) scaled by (8, 32, 32); the time bounds are then shifted by 1 - 8 and clamped at 0 (the causal fix), and the time axis is divided by fps, so positions are seconds x pixels x pixels",
+    "audio": "per token t: start = max(4t - 3, 0) * (160 / 16000) seconds, end = max(4t + 1, 0) * (160 / 16000) (causal mel-frame alignment, hop 160 at 16 kHz, latent downsample 4)"
+  },
+  "noise": {
+    "draw_order": [
+      "stage 1 video noise, then stage 1 audio noise (one generator seeded with the job seed)",
+      "per ancestral step: video noise, then audio noise (one generator seeded seed + 10000; the last step's pair is drawn and unread, as the engine draws it)",
+      "stage 2 video noise, then stage 2 audio noise (the job-seed generator, continued)"
+    ],
+    "native_rng": "the core draws from its own seeded generator (splitmix64 with a Box-Muller transform, float32); it does not reproduce the engine's device generator stream, so latents are statistically but not bitwise the engine's. The Phase 2 quality gates (latent cosine, PSNR) are judged at Z-094, not assumed here."
+  },
+  "text": {
+    "staged_input": "the gateway stages the text encoder's hidden states; the core reads the file the job's text_hidden_states payload reference names",
+    "tensor": "hidden_states, float32, extents an unambiguous permutation of (tokens, 3840, 49); canonicalised to [tokens, 3840, 49] with the layer index fastest. Anything else is refused.",
+    "mask": "optional attention_mask in the same file ([tokens] or [1, tokens], 0/1); absent means every token is real. Padded rows are zeroed by the projection.",
+    "padding": "the token count is padded at the front with zero rows (mask 0) up to a multiple of 128, the connector's register period; the connector moves the real rows to the front and fills the rest with its learned registers",
+    "chain": "per stream (video 4096, audio 2048): feature projection (per-(token, layer) RMS normalisation, flatten layer-fastest, rescale, one Linear) then the 8-block embeddings connector; the two contexts feed the joint transformer",
+    "negative": "negative_text_hidden_states, when staged, is not read on this route (guide 1.0)"
+  },
+  "decode": {
+    "video": "video VAE decoder on the stage-2 latent; pixels float [frames, height, width, 3] in [-1, 1] become uint8 by (x + 1) * 127.5 clamped to [0, 255], RGB",
+    "audio": "audio VAE decoder: latent tokens [frames, 128] (channel * 16 + mel bin) to a mel spectrogram [4 * frames - 3, 64, 2]; then the vocoder (base BigVGAN at 16 kHz, causal STFT log-mel, BWE BigVGAN plus the 3x resampler skip) to a 48 kHz stereo waveform, clamped to [-1, 1]",
+    "mux": "ffmpeg: raw RGB24 frames in, raw s16le stereo audio in; libx264 with yuv420p at the manifest fps, AAC at 48000 Hz, +faststart; written to outputs/videos/<job_id>.mp4"
+  },
+  "events": {
+    "step_progress_phases": ["cold_load", "text_encode", "denoise", "vae_decode", "audio_vocoder", "export", "end_to_end"],
+    "denoise_progress": "one step_progress per sampler step: steps 1..8 pass_no 1 (stage 1), 9..11 pass_no 2 (stage 2), total_steps 11",
+    "latent_frame": "after each stage, the video latent ([128, F', H', W'] float32 safetensors) is staged under outputs/jobs/<job_id>/ and referenced by path",
+    "vram": "dedicated usage is total minus free device memory from the backend context, sampled per phase; the shared figure is set only on a host backend (0.0: there is no GPU memory to spill from). The spill the guard judges is measured by the gateway, not the core.",
+    "job_completed": "execution_mode hybrid; component_routes naming exactly the components that served, each native: transformer, text_embedding_projection, video_connector, audio_connector, spatial_upscaler, video_vae, audio_vae, vocoder - text_encoder is the gateway's python_compatibility entry and is not claimed here, and the temporal upscaler does not serve on this route so it is not listed; kernel_ids [<backend>.gemm, <backend>.ops]; timing {prestage_ms, denoise_ms, vae_decode_ms, audio_vae_ms, mux_ms, total_ms} of zethus.phase_timing/1 (prestage is cold load plus text encode; audio_vae covers the audio VAE decode and the vocoder); phase_ms with the seven phase labels; qualification stays build_verified"
+  },
+  "refusals": [
+    "cfg other than 1.0 (the distilled route defines no other guide)",
+    "frames that are not 8k + 1 with k >= 2 (the manifest frame formula; 0 frames means the family minimum, 17)",
+    "width or height not divisible by 64 (the engine's two-stage resolution assert)",
+    "a generate without staged text_hidden_states, or a staged tensor that is not the contract above",
+    "conditioning the route does not define: image_start, image_end, guide_frames, mask, base_image, loras, camera_motion, a denoising_strength other than 0, an output format other than mp4",
+    "a schedule in the job (steps) is not accepted as an override: the family's schedules are locked; a step count that contradicts them is refused, 0 means the locked schedules"
+  ],
+  "known_limits": [
+    "cancellation is honoured before every sampler step and between phases; a transformer forward already running runs to the end of its step (the joint model takes no cancel callback). The 250 ms cancel budget is measured at Z-094.",
+    "the temporal upscaler is carried by the family but is not used by this two-stage route and does not appear in its component_routes",
+    "one batch, one job at a time, as the engine runs them"
+  ]
+}

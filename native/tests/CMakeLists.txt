@@ -40,6 +40,21 @@ zethus_add_test(ipc_engine_test
     LIBS zethus_ipc
     DEPENDS zethus_backend_mock)
 
+# The LTX pipeline plan (Z-111) against the family manifest and the sampler's compiled schedules:
+# the composition as data, refused on any drift. No backend needed.
+zethus_add_test(ltx25_pipeline_plan_test
+    SOURCES core/ltx25_pipeline_plan_test.cpp
+    LIBS zethus_ltx25 zethus_models)
+
+# The pipeline runner (Z-111) on the mock plugin with synthetic weights: the staged-text contract,
+# the position formulas, the noise source, and one whole tiny run (text head, both sampler stages,
+# the upsample between them, both decoders, the vocoder, the ffmpeg mux). No checkpoint.
+zethus_add_test(ltx25_pipeline_test
+    SOURCES core/ltx25_pipeline_test.cpp
+    LIBS zethus_ltx25
+    DEPENDS zethus_backend_mock
+    TIMEOUT 600)
+
 # The engine's failure paths: the mock's fault injectors are listed only when ZETHUS_MOCK_FAULTS=1, which that
 # test program sets before anything loads the plugin, so it is a program of its own.
 zethus_add_test(ipc_engine_fault_test

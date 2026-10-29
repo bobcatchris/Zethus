@@ -1,0 +1,220 @@
+// The LTX 2.5 distilled pipeline as one native run: what the engine's DistilledPipeline does for a
+// two-stage job (ltx_pipelines/distilled.py), composed from the family's native components. The
+// composition is stated as data in native/core/ltx25_pipeline_plan.json; this file is its
+// execution. In the order it runs:
+//
+//   text     the staged hidden states (the gateway's text encoder ran already; the states arrive as a
+//            file) go through the feature projection and the embeddings connector of each stream
+//            (ltx25_text.hpp): a video context of width 4096 and an audio context of 2048
+//   stage 1  a joint ancestral pass over the manifest's stage-1 sigmas at half resolution: 8 steps,
+//            one joint transformer forward each, video and audio noises drawn video first from one
+//            generator seeded with the job seed, the ancestral draws from one seeded seed + 10000
+//   upsample the stage-1 video latent is un-normalised with the video encoder's per-channel
+//            statistics, run through the spatial LatentUpsampler and normalised back, all per latent
+//            channel (the pipeline's upsample_video wrapper)
+//   stage 2  a joint Euler pass over the stage-2 sigmas at full resolution: the upsampled latent
+//            re-noised at 0.85, the stage-1 audio latent carried over and re-noised at 0.85
+//   decode   the video VAE decoder to pixels, the audio VAE decoder to a mel spectrogram, the
+//            vocoder to a 48 kHz stereo waveform
+//   export   ffmpeg muxes H.264 (yuv420p) and AAC with +faststart to the job's output file
+//
+// At guide 1.0 there is no CFG: the negative prompt is never read and every step is one joint
+// forward. Noise comes from the runner's own seeded generator (splitmix64, Box-Muller); it does not
+// reproduce the engine's device generator stream, so the run is statistically, not bitwise, the
+// engine's. Everything the runner can refuse (a guide it does not define, a staged tensor that is
+// not the contract, a missing component) is refused before the work it invalidates. Not thread safe;
+// one run at a time, as the job engine runs them.
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "zethus/core/backend_host.hpp"
+#include "zethus/core/ltx25_audio_vae.hpp"
+#include "zethus/core/ltx25_joint.hpp"
+#include "zethus/core/ltx25_joint_sampler.hpp"
+#include "zethus/core/ltx25_text.hpp"
+#include "zethus/core/ltx25_upscaler.hpp"
+#include "zethus/core/ltx25_video_vae.hpp"
+#include "zethus/core/ltx25_vocoder.hpp"
+#include "zethus/formats/dtype.hpp"
+#include "zethus/formats/safetensors.hpp"
+#include "zethus/runtime/result.hpp"
+
+namespace zethus::ltx25 {
+
+// The shape of every component of one run. Default construction is the family's production shape;
+// a test shrinks the fields it exercises.
+struct PipelineDims {
+  JointDims joint;
+  ProjectionDims video_projection = video_projection_dims();
+  ProjectionDims audio_projection = audio_projection_dims();
+  ConnectorDims video_connector = video_connector_dims();
+  ConnectorDims audio_connector = audio_connector_dims();
+  VideoDecoderPlan video_decoder = ltx25_video_decoder_plan();
+  AudioDecoderPlan audio_decoder = ltx25_audio_decoder_plan();
+  VocoderDims vocoder = ltx25_vocoder_dims();
+  LatentUpscalerDims upscaler = ltx25_spatial_upscaler_dims();
+};
+
+// Where one run's weights come from: one source per component, plus the text projection's file (its
+// two layers are decoded inside the text phase and dropped after it) and the video encoder's
+// per-channel statistics of the upsample wrapper. Every pointer must outlive the run.
+struct PipelineWeights {
+  JointModelWeightSource* joint{nullptr};
+  const SafetensorsFile* text_projection_file{nullptr};
+  ConnectorWeightSource* video_connector{nullptr};
+  ConnectorWeightSource* audio_connector{nullptr};
+  UpscalerWeightSource* upscaler{nullptr};
+  VaeWeightSource* video_vae{nullptr};
+  VaeWeightSource* audio_vae{nullptr};
+  VocoderWeightSource* vocoder{nullptr};
+  std::span<const float> encoder_std;   // [latent channels] of the upsample wrapper
+  std::span<const float> encoder_mean;
+};
+
+// The staged text of one job, canonicalised: the hidden states [tokens, 3840, 49] with the layer
+// index fastest, the mask [tokens] (0 padded, 1 real), the token count already padded at the front
+// to a multiple of the connector's register period. Produced by read_staged_text().
+struct StagedText {
+  std::uint32_t tokens{0};        // after padding: a multiple of 128
+  std::uint32_t real_tokens{0};   // the staged count before padding
+  std::vector<float> hidden;      // [tokens, 3840, 49]
+  std::vector<std::uint8_t> mask; // [tokens]
+};
+
+// Reads the file a job's text_hidden_states reference names and canonicalises it. The contract: a
+// tensor "hidden_states", float32, whose extents are an unambiguous permutation of (tokens,
+// source_dim, layers); an optional "attention_mask" ([tokens] or [1, tokens], values 0 or 1; absent
+// means every token is real). The token count is padded at the front to a multiple of
+// register_period (the connector's). Anything else is refused with the reason. The defaults are the
+// production projection's (ProjectionDims) and the connector's register count.
+Result<StagedText> read_staged_text(const std::filesystem::path& path, std::uint32_t source_dim = 3840,
+                                    std::uint32_t layers = 49, std::uint32_t register_period = 128);
+
+// The token positions of one stage, as the engine's patchifiers form them (patch size 1):
+// video [3, tokens, 2] over the latent grid (frames, height, width of the latent), audio [1, tokens,
+// 2]. fps divides the video time axis; the audio timings are seconds.
+std::vector<float> video_token_positions(std::uint32_t frames, std::uint32_t height, std::uint32_t width, double fps);
+std::vector<float> audio_token_positions(std::uint32_t frames);
+
+// The runner's noise source: splitmix64 with a Box-Muller transform, float32. One stream per
+// generator; the pipeline runs two (the job seed, and seed + 10000 for the ancestral draws), each
+// drawn in the engine's order.
+class PipelineRng {
+ public:
+  explicit PipelineRng(std::uint64_t seed) : state_(seed) {}
+  void fill_gaussian(std::span<float> out);
+
+ private:
+  std::uint64_t next_u64();
+  std::uint64_t state_;
+  float spare_{0.0F};
+  bool has_spare_{false};
+};
+
+// One job of the family, resolved by the caller (the IPC layer fills it from the generate spec and
+// the manifest; it is validated there). The sigma spans are the manifest's locked schedules.
+struct PipelineJob {
+  std::uint32_t width{0};   // output pixels
+  std::uint32_t height{0};
+  std::uint32_t frames{0};  // output frames, 8k + 1
+  double fps{24.0};
+  std::int64_t seed{0};
+  std::span<const float> stage_1_sigmas;
+  std::span<const float> stage_2_sigmas;
+  const StagedText* text{nullptr};
+  DType activation{DType::BF16};
+  std::filesystem::path work_dir;     // latent frames and mux intermediates of this job
+  std::filesystem::path output_file;  // the mux's destination
+  std::string ffmpeg{"ffmpeg"};       // the mux program, by path or name
+};
+
+// What the runner reports as it goes; the IPC layer maps these to the wire events.
+struct PipelineCallbacks {
+  std::function<void(const char* phase)> phase;  // one of the seven phase labels of the plan
+  std::function<void(std::uint32_t step, std::uint32_t total, std::uint32_t pass_no, double step_seconds)> step;
+  std::function<void(const std::filesystem::path& latent_file, std::uint32_t after_step)> latent_frame;
+  std::function<void(double dedicated_mb)> vram;  // device memory in use, sampled at phase boundaries
+  std::function<bool()> cancelled;  // asked before every step and between phases
+};
+
+// The phase timings of the run, milliseconds. prestage is cold load plus text encode; audio_vae
+// covers the audio VAE decode and the vocoder; total is the run's own wall clock.
+struct PipelineTimings {
+  double cold_load_ms{0.0};
+  double text_encode_ms{0.0};
+  double denoise_ms{0.0};
+  double vae_decode_ms{0.0};
+  double audio_vocoder_ms{0.0};
+  double export_ms{0.0};
+  double total_ms{0.0};
+
+  double prestage_ms() const noexcept { return cold_load_ms + text_encode_ms; }
+  // The component phases the timing contract sums: they must not exceed total_ms.
+  double component_sum_ms() const noexcept {
+    return prestage_ms() + denoise_ms + vae_decode_ms + audio_vocoder_ms + export_ms;
+  }
+};
+
+struct PipelineResult {
+  std::filesystem::path output_file;
+  std::uint64_t file_size_bytes{0};
+  std::uint32_t frames_out{0};
+  std::uint32_t width_out{0};
+  std::uint32_t height_out{0};
+  std::uint32_t audio_samples{0};  // per channel, at the vocoder's output rate
+  PipelineTimings timings;
+  double vram_dedicated_peak_mb{0.0};  // total minus free device memory, the peak the run sampled
+  std::vector<std::filesystem::path> latent_frames;
+};
+
+class Ltx25PipelineRunner {
+ public:
+  // From weight sources (a test's, or the checkpoint factory's below). `context` and `weights`
+  // outlive the runner.
+  Ltx25PipelineRunner(host::Context& context, PipelineDims dims, PipelineWeights weights);
+
+  // From the family's checkpoint files: opens them, binds the checkpoint sources and reads the
+  // encoder statistics. The files are held until the runner is destroyed.
+  static Result<Ltx25PipelineRunner> from_checkpoints(host::Context& context, PipelineDims dims,
+                                                      const struct PipelineFiles& files);
+
+  Ltx25PipelineRunner(Ltx25PipelineRunner&&) noexcept;
+  Ltx25PipelineRunner& operator=(Ltx25PipelineRunner&&) = delete;  // the context reference cannot rebind
+  Ltx25PipelineRunner(const Ltx25PipelineRunner&) = delete;
+  Ltx25PipelineRunner& operator=(const Ltx25PipelineRunner&) = delete;
+  ~Ltx25PipelineRunner();
+
+  const PipelineDims& dims() const noexcept { return dims_; }
+
+  // One job. A cancel the callbacks report, and any failure of a component, comes back as an error
+  // (Errc::Cancelled for the cancel); nothing is substituted or retried.
+  Result<PipelineResult> run(const PipelineJob& job, const PipelineCallbacks& callbacks);
+
+ private:
+  struct Owned;
+  host::Context& context_;
+  PipelineDims dims_;
+  PipelineWeights weights_;
+  std::unique_ptr<Owned> owned_;  // the checkpoint files and sources, when from_checkpoints made them
+};
+
+// The family's checkpoint files, one per component, resolved from the manifest by the caller.
+struct PipelineFiles {
+  std::filesystem::path transformer;
+  std::filesystem::path text_projection;
+  std::filesystem::path video_connector;
+  std::filesystem::path audio_connector;
+  std::filesystem::path spatial_upscaler;
+  std::filesystem::path video_vae;
+  std::filesystem::path audio_vae;
+  std::filesystem::path vocoder;
+};
+
+}  // namespace zethus::ltx25

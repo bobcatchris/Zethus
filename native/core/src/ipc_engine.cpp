@@ -9,6 +9,7 @@
 #include <span>
 #include <system_error>
 
+#include "zethus/core/ltx25_pipeline.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/runtime/strutil.hpp"
 
@@ -331,6 +332,48 @@ std::string JobEngine::validate(const GenerateSpec& spec) const {
     return "unknown model '" + spec.model_id + "': this core carries " + (carried.empty() ? "no model family" : carried) +
            " (the conformance workload also runs for the ids 'mock' and 'conformance')";
   }
+  // A family job runs the family's native pipeline, which defines exactly what it accepts; anything
+  // the route does not define is refused here rather than silently ignored in the run.
+  if (const std::optional<Resolved> found = resolve(config_, spec.model_id); found && !found->reserved) {
+    const models::Manifest* manifest = nullptr;
+    for (const models::Manifest& m : config_.manifests) {
+      if (models::canonical_family(m.family) == found->family) manifest = &m;
+    }
+    if (!spec.text_hidden_states || spec.text_hidden_states->path.empty()) {
+      return "a " + found->family + " job runs the native pipeline from staged text: text_hidden_states must name the staged file";
+    }
+    if (spec.width == 0 || spec.height == 0 || spec.width % 64 != 0 || spec.height % 64 != 0) {
+      return strf("%ux%u is not a two-stage size: width and height must be nonzero multiples of 64", spec.width, spec.height);
+    }
+    std::uint32_t frame_step = 8, frame_base = 1, frame_min = 17;
+    if (manifest != nullptr && manifest->family_fields) {
+      frame_step = manifest->family_fields->frame_formula[0];
+      frame_base = manifest->family_fields->frame_formula[1];
+      frame_min = manifest->family_fields->frame_min;
+    }
+    if (spec.frames != 0 && (spec.frames < frame_min || (spec.frames - frame_base) % frame_step != 0)) {
+      return strf("frames %u is not a frame count of this family (a multiple of %u plus %u, at least %u; 0 takes the minimum)",
+                  spec.frames, frame_step, frame_base, frame_min);
+    }
+    if (spec.cfg != 0.0 && std::fabs(spec.cfg - 1.0) > 1e-9) {
+      return "cfg must be 1.0 for the distilled route (its guide is fixed); 0 takes the route's guide";
+    }
+    if (spec.denoising_strength != 0.0) return "denoising_strength is not defined by the text-to-video route";
+    if (spec.image_start || spec.image_end || spec.mask || spec.base_image || !spec.guide_frames.empty() ||
+        !spec.loras.empty() || !spec.camera_motion.empty()) {
+      return "conditioning inputs (images, guides, mask, LoRAs, camera motion) are not defined by this route";
+    }
+    if (!spec.format.empty() && spec.format != "mp4") return "the route produces mp4 only, not '" + spec.format + "'";
+    if (manifest != nullptr && manifest->family_fields) {
+      const auto& fields = *manifest->family_fields;
+      const std::uint32_t stage_1_steps = static_cast<std::uint32_t>(fields.stage_1_sigmas.size()) - 1;
+      const std::uint32_t total_steps = stage_1_steps + static_cast<std::uint32_t>(fields.stage_2_sigmas.size()) - 1;
+      if (spec.steps != 0 && spec.steps != stage_1_steps && spec.steps != total_steps) {
+        return strf("steps %u contradicts the family's locked schedules (%u + %u steps; 0 takes them)", spec.steps,
+                    stage_1_steps, total_steps - stage_1_steps);
+      }
+    }
+  }
   if (spec.steps > config_.max_steps) return strf("steps %u is above the limit of %u", spec.steps, config_.max_steps);
   if (spec.frames > config_.max_frames) return strf("frames %u is above the limit of %u", spec.frames, config_.max_frames);
   if (spec.width > config_.max_dimension || spec.height > config_.max_dimension) {
@@ -558,6 +601,12 @@ void JobEngine::run(const std::shared_ptr<Job>& job) {
     publish(job->owner, make_outcome_event("job_started", job->id, w.str()));
   }
 
+  // ---- a family job runs the family's native pipeline; the reserved ids run the conformance workload
+  if (!job->model.reserved) {
+    run_family(job, finish, fail, cancelled_at, finish_cancelled, seed);
+    return;
+  }
+
   // ---- the backend: a context and the three operands of the workload's GEMM
   const auto load_begun = Clock::now();
   Result<Workload> opened = Workload::open(*plugin_, workload_desc_);
@@ -695,6 +744,260 @@ void JobEngine::run(const std::shared_ptr<Job>& job) {
   w.value("protocol conformance workload: no model weights were read and no media was produced");
   const bool had_inputs = spec.image_start || spec.image_end || spec.mask || spec.base_image || !spec.guide_frames.empty();
   if (had_inputs) w.value("conditioning inputs were received and not used");
+  w.end_array();
+  w.end_object();
+  w.end_object();
+  w.end_object();
+  finish(make_outcome_event("job_completed", job->id, w.str(), {}, 0.0, 0.0, wall_s));
+}
+
+// ------------------------------------------------------------------------------------------------ family
+
+void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<void(Event)>& finish,
+                           const std::function<void(const std::string&)>& fail,
+                           const std::function<std::optional<Clock::time_point>()>& cancelled_at,
+                           const std::function<void(Clock::time_point)>& finish_cancelled, std::int64_t seed) {
+  const GenerateSpec& spec = job->spec;
+  const auto begun = Clock::now();
+  const auto wall = [&] { return rounded(seconds_of(Clock::now() - begun), 1000.0); };
+
+  const models::Manifest* manifest = nullptr;
+  for (const models::Manifest& m : config_.manifests) {
+    if (models::canonical_family(m.family) == job->model.family) manifest = &m;
+  }
+  if (manifest == nullptr) {
+    fail("the manifest of family '" + job->model.family + "' is gone");
+    return;
+  }
+  if (!manifest->family_fields) {
+    fail("the manifest of family '" + job->model.family +
+         "' declares no family fields (plan section 7.3); the native pipeline has no schedule to run");
+    return;
+  }
+  const models::ManifestFamilyFields& fields = *manifest->family_fields;
+
+  const auto component_file = [&](std::string_view id) -> std::optional<std::filesystem::path> {
+    const models::ManifestComponent* component = manifest->find(id);
+    if (component == nullptr) return std::nullopt;
+    return models::locate_checkpoint(config_.checkpoint_root, component->path);
+  };
+  ltx25::PipelineFiles files;
+  const std::array<std::pair<const char*, std::filesystem::path*>, 8> wanted{{
+      {"transformer", &files.transformer},
+      {"text_embedding_projection", &files.text_projection},
+      {"video_connector", &files.video_connector},
+      {"audio_connector", &files.audio_connector},
+      {"spatial_upscaler", &files.spatial_upscaler},
+      {"video_vae", &files.video_vae},
+      {"audio_vae", &files.audio_vae},
+      {"vocoder", &files.vocoder},
+  }};
+  for (const auto& [id, slot] : wanted) {
+    const std::optional<std::filesystem::path> file = component_file(id);
+    if (!file) {
+      fail(std::string("the checkpoint of component '") + id + "' was not found under '" +
+           config_.checkpoint_root.string() + "'");
+      return;
+    }
+    *slot = *file;
+  }
+
+  if (job->id.find_first_of("/\\") != std::string::npos || job->id.find("..") != std::string::npos) {
+    fail("the job id cannot name output files");
+    return;
+  }
+
+  Result<ltx25::StagedText> text = ltx25::read_staged_text(spec.text_hidden_states->path);
+  if (!text) {
+    fail("the staged text: " + text.error().message);
+    return;
+  }
+
+  Result<host::Context> context = plugin_->create_context(0);
+  if (!context) {
+    fail("the backend could not create a context: " + context.error().message);
+    return;
+  }
+  Result<ltx25::Ltx25PipelineRunner> runner =
+      ltx25::Ltx25PipelineRunner::from_checkpoints(*context, ltx25::PipelineDims{}, files);
+  if (!runner) {
+    fail("the native pipeline could not be built: " + runner.error().message);
+    return;
+  }
+
+  const auto as_floats = [](const std::vector<double>& values) {
+    std::vector<float> out;
+    out.reserve(values.size());
+    for (const double v : values) out.push_back(static_cast<float>(v));
+    return out;
+  };
+  std::vector<float> stage_1_sigmas = as_floats(fields.stage_1_sigmas);
+  std::vector<float> stage_2_sigmas = as_floats(fields.stage_2_sigmas);
+  const std::uint32_t total_steps =
+      static_cast<std::uint32_t>(stage_1_sigmas.size() - 1 + stage_2_sigmas.size() - 1);
+
+  ltx25::PipelineJob pjob;
+  pjob.width = spec.width;
+  pjob.height = spec.height;
+  pjob.frames = spec.frames != 0 ? spec.frames : fields.frame_min;
+  pjob.fps = fields.fps;
+  pjob.seed = seed;
+  pjob.stage_1_sigmas = stage_1_sigmas;
+  pjob.stage_2_sigmas = stage_2_sigmas;
+  pjob.text = &text.value();
+  pjob.activation = DType::BF16;
+  pjob.work_dir = config_.output_dir / "jobs" / job->id;
+  pjob.output_file = config_.output_dir / "videos" / (job->id + ".mp4");
+  pjob.ffmpeg = config_.ffmpeg;
+  {
+    std::error_code ec;
+    std::filesystem::create_directories(pjob.output_file.parent_path(), ec);
+    if (ec) {
+      fail("cannot create the output directory '" + pjob.output_file.parent_path().string() + "'");
+      return;
+    }
+  }
+
+  const auto publish_progress = [&](std::uint32_t step, std::uint32_t pass_no, const char* phase,
+                                    std::optional<double> step_s) {
+    StepProgress progress;
+    progress.step = step;
+    progress.total_steps = total_steps;
+    progress.step_time_s = step_s;
+    progress.phase = phase;
+    progress.status = phase;
+    progress.pass_no = pass_no;
+    Event event;
+    event.name = "step_progress";
+    event.job_id = job->id;
+    event.ts_unix_ns = unix_time_ns();
+    event.mode = "native";
+    event.body = std::move(progress);
+    publish(job->owner, std::move(event));
+  };
+
+  std::uint32_t current_step = 0;
+  std::uint32_t current_pass = 1;
+  ltx25::PipelineCallbacks callbacks;
+  callbacks.phase = [&](const char* name) { publish_progress(current_step, current_pass, name, std::nullopt); };
+  callbacks.step = [&](std::uint32_t step, std::uint32_t, std::uint32_t pass_no, double seconds) {
+    current_step = step;
+    current_pass = pass_no;
+    publish_progress(step, pass_no, "denoise", rounded(seconds, 1e6));
+  };
+  callbacks.latent_frame = [&](const std::filesystem::path& file, std::uint32_t after_step) {
+    LatentFrame frame;
+    frame.step = after_step;
+    frame.frame_idx = 0;
+    frame.payload.path = file.string();
+    Event event;
+    event.name = "latent_frame";
+    event.job_id = job->id;
+    event.ts_unix_ns = unix_time_ns();
+    event.mode = "native";
+    event.body = std::move(frame);
+    publish(job->owner, std::move(event));
+  };
+  callbacks.vram = [&](double dedicated_mb) {
+    VramSample sample;
+    sample.vram_dedicated_mb = rounded(dedicated_mb, 10.0);
+    if (!description_.device) sample.vram_shared_mb = 0.0;  // a host backend has no GPU memory to spill from
+    Event event;
+    event.name = "vram";
+    event.job_id = job->id;
+    event.ts_unix_ns = unix_time_ns();
+    event.mode = "native";
+    event.body = std::move(sample);
+    publish(job->owner, std::move(event));
+  };
+  callbacks.cancelled = [&] { return cancelled_at().has_value(); };
+
+  Result<ltx25::PipelineResult> done = runner->run(pjob, callbacks);
+  if (!done) {
+    if (done.error().code == Errc::Cancelled) {
+      const std::optional<Clock::time_point> flagged = cancelled_at();
+      finish_cancelled(flagged.value_or(Clock::now()));
+      return;
+    }
+    fail("the native pipeline failed: " + done.error().message);
+    return;
+  }
+
+  const double wall_s = wall();
+  const ltx25::PipelineTimings& t = done->timings;
+  json::Writer w(false);
+  w.begin_object();
+  w.key("wall_s").raw(json_number(wall_s));
+  w.key("result").begin_object();
+  w.key("family").value(job->model.family);
+  w.key("model_id").value(spec.model_id);
+  w.key("seed").value(seed);
+  w.key("steps").value(total_steps);
+  w.key("frames").value(pjob.frames);
+  w.key("width").value(spec.width);
+  w.key("height").value(spec.height);
+  w.key("execution_mode").value("hybrid");
+  w.key("engine").value("zethus-core");
+  w.key("workload").value(fields.scheduler);
+  w.key("qualification").value("build_verified");
+  w.key("produced_media").value(true);
+  w.key("output_file").value(done->output_file.string());
+  w.key("video_url").null();
+  w.key("image_url").null();
+  w.key("file_size_bytes").value(done->file_size_bytes);
+  w.key("codec").value("h264+aac");
+  w.key("duration_s").raw(json_number(wall_s));
+  w.key("frames_out").value(done->frames_out);
+  w.key("width_out").value(done->width_out);
+  w.key("height_out").value(done->height_out);
+  w.key("audio_samples").value(done->audio_samples);
+  w.key("audio_sample_rate").value(fields.audio_sample_rate);
+  w.key("backend").begin_object();
+  w.key("name").value(config_.backend);
+  w.key("vendor").value(description_.vendor);
+  w.key("version").value(description_.version);
+  w.key("device").value(description_.device);
+  w.end_object();
+  w.key("kernel_ids").begin_array().value(config_.backend + ".gemm").value(config_.backend + ".ops").end_array();
+  w.key("component_routes").begin_object();
+  const std::array<const char*, 8> routed{"transformer", "text_embedding_projection", "video_connector",
+                                          "audio_connector", "spatial_upscaler", "video_vae", "audio_vae", "vocoder"};
+  for (const char* id : routed) w.key(id).value("native");
+  w.end_object();
+  w.key("timing").begin_object();
+  w.key("prestage_ms").raw(json_number(rounded(t.prestage_ms(), 1000.0)));
+  w.key("denoise_ms").raw(json_number(rounded(t.denoise_ms, 1000.0)));
+  w.key("vae_decode_ms").raw(json_number(rounded(t.vae_decode_ms, 1000.0)));
+  w.key("audio_vae_ms").raw(json_number(rounded(t.audio_vocoder_ms, 1000.0)));
+  w.key("mux_ms").raw(json_number(rounded(t.export_ms, 1000.0)));
+  w.key("total_ms").raw(json_number(rounded(t.total_ms, 1000.0)));
+  w.end_object();
+  w.key("phases").begin_array();
+  for (const char* name : {"cold_load", "text_encode", "denoise", "vae_decode", "audio_vocoder", "export", "end_to_end"}) {
+    w.value(name);
+  }
+  w.end_array();
+  w.key("phase_ms").begin_object();
+  w.key("cold_load").raw(json_number(rounded(t.cold_load_ms, 1000.0)));
+  w.key("text_encode").raw(json_number(rounded(t.text_encode_ms, 1000.0)));
+  w.key("denoise").raw(json_number(rounded(t.denoise_ms, 1000.0)));
+  w.key("vae_decode").raw(json_number(rounded(t.vae_decode_ms, 1000.0)));
+  w.key("audio_vocoder").raw(json_number(rounded(t.audio_vocoder_ms, 1000.0)));
+  w.key("export").raw(json_number(rounded(t.export_ms, 1000.0)));
+  w.key("end_to_end").raw(json_number(rounded(t.total_ms, 1000.0)));
+  w.end_object();
+  w.key("vram_dedicated_peak_mb").raw(json_number(rounded(done->vram_dedicated_peak_mb, 10.0)));
+  if (!description_.device) w.key("vram_shared_mb").raw("0.0");
+  w.key("latent_frames").begin_array();
+  for (const std::filesystem::path& file : done->latent_frames) w.value(file.string());
+  w.end_array();
+  w.key("features").begin_object();
+  w.key("prompt_enhancer_applied").value(false);
+  w.key("rgba_applied").value(false);
+  w.key("inpaint_applied").value(false);
+  w.key("notes").begin_array();
+  w.value("the text encoder ran gateway-side and its states were staged; every downstream component ran natively");
+  w.value("noise is drawn from the core's own seeded generator; it does not reproduce the engine's device stream");
   w.end_array();
   w.end_object();
   w.end_object();

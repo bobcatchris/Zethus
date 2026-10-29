@@ -1,13 +1,14 @@
 // The job engine behind the control channel: one job at a time, on its own thread, with the events a
 // worker emits and a cancel that is seen between the steps and during the pause after one.
 //
-// WHAT A JOB DOES TODAY. The core does not run a diffusion model yet: the denoiser, the text encoder and the
-// VAE are not ported. A GENERATE is therefore a protocol conformance workload, and every receipt says so.
-// Each step runs one real GEMM through the backend plugin (the C ABI the model kernels will use) on
-// inputs derived from the seed and checks the product against a host reference, so a step is measured work
-// with a verifiable result, not a sleep. The job reports honest numbers (step time, TFLOP/s of that GEMM, the
-// bytes it holds on the backend), produces no media, and names its component routes as what they are.
-// `family` is the manifest family the model id resolved to; nothing about that family's weights is read.
+// WHAT A JOB DOES. Two kinds of GENERATE run here. The reserved ids (mock, conformance) run the protocol
+// conformance workload: each step is one real GEMM through the backend plugin on inputs derived from the
+// seed, checked against a host reference, so a step is measured work with a verifiable result, not a
+// sleep; it produces no media and its receipt says so. A job that names a carried family (today
+// ltx25_distilled) runs that family's native pipeline instead (ltx25_pipeline.hpp): the staged text
+// states through the native text head, the two distilled denoising stages, the upsampler between them,
+// the VAE decoders and the vocoder, muxed to a real video file; its receipt declares the hybrid
+// execution (the text encoder ran gateway-side) and names every component route that served.
 //
 // The qualification this earns is `build_verified` and nothing more (plan section 3): no model route is
 // enabled by any of this, and backend/app/engine/ipc/native_routes.json is not touched.
@@ -20,6 +21,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -74,6 +76,14 @@ struct EngineConfig {
   std::string gemm_implementation;
   // The model families this core carries. Each is advertised as model.<family>=build_verified.
   std::vector<models::Manifest> manifests;
+  // Where the families' checkpoint files live: a manifest component's path resolves under this root
+  // (models::checkpoint_root's convention). A family job reads its weights from here.
+  std::filesystem::path checkpoint_root;
+  // Where a family job's output goes: the muxed video under <output_dir>/videos, the job's latent
+  // frames and mux intermediates under <output_dir>/jobs/<job_id>.
+  std::filesystem::path output_dir{"outputs"};
+  // The mux program a family job runs (ffmpeg), by path or by name.
+  std::string ffmpeg{"ffmpeg"};
   // A pause after every step. It is real time, interruptible by a cancel, and exists so a cancel can be seen
   // against a job that would otherwise finish in a few milliseconds.
   std::chrono::milliseconds step_delay{0};
@@ -144,6 +154,12 @@ class JobEngine {
   void publish(std::uint64_t owner, Event event);
   void reject(std::uint64_t owner, const std::string& job_id, const std::string& reason);
   void run(const std::shared_ptr<Job>& job);
+  // The family path of run(): the native LTX pipeline for a job whose model id resolved to a carried
+  // family (anything but the reserved conformance ids). The terminal plumbing is run()'s, handed in.
+  void run_family(const std::shared_ptr<Job>& job, const std::function<void(Event)>& finish,
+                  const std::function<void(const std::string&)>& fail,
+                  const std::function<std::optional<std::chrono::steady_clock::time_point>()>& cancelled_at,
+                  const std::function<void(std::chrono::steady_clock::time_point)>& finish_cancelled, std::int64_t seed);
   std::string validate(const GenerateSpec& spec) const;
   void request_cancel(const std::shared_ptr<Job>& job, const std::string& reason);
 

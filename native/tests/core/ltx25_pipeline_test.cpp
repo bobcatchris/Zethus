@@ -1,0 +1,751 @@
+// The pipeline runner (Z-111) on the mock plugin with synthetic weights: the staged-text contract
+// (canonicalisation of any unambiguous permutation, the front padding to the connector's register
+// period, every refusal), the token positions against the engine's patchifier formulas written out
+// again, the noise source's determinism, and one whole tiny run: staged text through the text head,
+// the ancestral stage, the statistics-wrapped upsample, the Euler stage, both VAE decoders, the
+// vocoder and the ffmpeg mux, with the event stream and the phase timings judged. No checkpoint.
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "../models/ltx25_vae_test_util.hpp"
+#include "zethus/core/ltx25_pipeline.hpp"
+#include "zt_test.hpp"
+
+using namespace zethus;
+using namespace zethus::ltx25;
+using namespace zethus::ltx25::vae_test;
+
+namespace {
+
+// --------------------------------------------------------------------------------------------- weights
+
+LinearWeights plain_layer(Lcg& rng, std::uint32_t out, std::uint32_t in, double scale, bool bias = true) {
+  LinearWeights w;
+  w.out_features = out;
+  w.in_features = in;
+  w.rotation_group = 0;
+  w.weight = random_floats(rng, static_cast<std::size_t>(out) * in, scale / std::sqrt(static_cast<double>(in)));
+  if (bias) w.bias = random_floats(rng, out, 0.1);
+  return w;
+}
+
+struct Shape {
+  std::uint32_t out;
+  std::uint32_t in;
+};
+
+Shape block_shape(LinearSlot slot, const BlockDims& d) {
+  const std::uint32_t inner = d.heads * d.head_dim;
+  switch (slot) {
+    case LinearSlot::Attn1Q:
+    case LinearSlot::Attn1K:
+    case LinearSlot::Attn1V:
+    case LinearSlot::Attn2Q: return {inner, d.dim};
+    case LinearSlot::Attn2K:
+    case LinearSlot::Attn2V: return {inner, d.context_dim};
+    case LinearSlot::Attn1Out:
+    case LinearSlot::Attn2Out: return {d.dim, inner};
+    case LinearSlot::Attn1Gate:
+    case LinearSlot::Attn2Gate: return {d.heads, d.dim};
+    case LinearSlot::FfIn: return {d.ff_dim, d.dim};
+    case LinearSlot::FfOut: return {d.dim, d.ff_dim};
+  }
+  return {0, 0};
+}
+
+class RandomBlock final : public BlockWeightSource {
+ public:
+  RandomBlock(const BlockDims& d, std::uint64_t seed) {
+    Lcg rng(seed);
+    for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
+      const Shape s = block_shape(static_cast<LinearSlot>(i), d);
+      linears_[i] = plain_layer(rng, s.out, s.in, 1.2);
+    }
+    for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
+      const auto slot = static_cast<VectorSlot>(i);
+      if (slot == VectorSlot::ScaleShiftTable) {
+        vectors_[i] = random_floats(rng, 9ULL * d.dim, 0.3);
+      } else if (slot == VectorSlot::PromptScaleShiftTable) {
+        vectors_[i] = random_floats(rng, 2ULL * d.context_dim, 0.3);
+      } else {
+        vectors_[i] = random_floats(rng, static_cast<std::size_t>(d.heads) * d.head_dim, 0.2);
+        for (float& v : vectors_[i]) v += 1.0F;
+      }
+    }
+  }
+  Result<LinearWeights> linear(LinearSlot slot) override { return linears_[static_cast<std::size_t>(slot)]; }
+  Result<std::vector<float>> vector(VectorSlot slot) override { return vectors_[static_cast<std::size_t>(slot)]; }
+
+ private:
+  std::array<LinearWeights, kLinearSlotCount> linears_;
+  std::array<std::vector<float>, kVectorSlotCount> vectors_;
+};
+
+Shape cross_shape(CrossLinearSlot slot, const CrossDims& c, std::uint32_t query_width, std::uint32_t key_width) {
+  const std::uint32_t inner = c.heads * c.head_dim;
+  switch (slot) {
+    case CrossLinearSlot::Query: return {inner, query_width};
+    case CrossLinearSlot::Key:
+    case CrossLinearSlot::Value: return {inner, key_width};
+    case CrossLinearSlot::Out: return {query_width, inner};
+    case CrossLinearSlot::Gate: return {c.heads, query_width};
+  }
+  return {0, 0};
+}
+
+class RandomCross final : public CrossWeightSource {
+ public:
+  RandomCross(const BlockDims& video, const BlockDims& audio, const CrossDims& cross, std::uint64_t seed) {
+    Lcg rng(seed);
+    for (const CrossDirection direction : {CrossDirection::AudioToVideo, CrossDirection::VideoToAudio}) {
+      const bool a2v = direction == CrossDirection::AudioToVideo;
+      const std::uint32_t qw = a2v ? video.dim : audio.dim, kw = a2v ? audio.dim : video.dim;
+      const std::size_t di = a2v ? 0 : 1;
+      for (std::size_t i = 0; i < kCrossLinearSlotCount; ++i) {
+        const Shape s = cross_shape(static_cast<CrossLinearSlot>(i), cross, qw, kw);
+        linears_[di][i] = plain_layer(rng, s.out, s.in, 1.2);
+      }
+      for (std::size_t i = 0; i < kCrossVectorSlotCount; ++i) {
+        vectors_[di][i] = random_floats(rng, cross.inner(), 0.2);
+        for (float& v : vectors_[di][i]) v += 1.0F;
+      }
+    }
+    tables_[0] = random_floats(rng, static_cast<std::size_t>(kCrossTableRows) * video.dim, 0.3);
+    tables_[1] = random_floats(rng, static_cast<std::size_t>(kCrossTableRows) * audio.dim, 0.3);
+  }
+  Result<LinearWeights> linear(CrossDirection direction, CrossLinearSlot slot) override {
+    return linears_[direction == CrossDirection::AudioToVideo ? 0 : 1][static_cast<std::size_t>(slot)];
+  }
+  Result<std::vector<float>> vector(CrossDirection direction, CrossVectorSlot slot) override {
+    return vectors_[direction == CrossDirection::AudioToVideo ? 0 : 1][static_cast<std::size_t>(slot)];
+  }
+  Result<std::vector<float>> table(Stream stream) override { return tables_[stream == Stream::Video ? 0 : 1]; }
+
+ private:
+  std::array<std::array<LinearWeights, kCrossLinearSlotCount>, 2> linears_;
+  std::array<std::array<std::vector<float>, kCrossVectorSlotCount>, 2> vectors_;
+  std::array<std::vector<float>, 2> tables_;
+};
+
+Shape head_shape(HeadLinear slot, const ModelDims& m) {
+  const std::uint32_t dim = m.block.dim;
+  switch (slot) {
+    case HeadLinear::Patchify: return {dim, m.in_channels};
+    case HeadLinear::TimeEmbed1:
+    case HeadLinear::PromptEmbed1: return {dim, m.timestep_channels};
+    case HeadLinear::TimeEmbed2:
+    case HeadLinear::PromptEmbed2: return {dim, dim};
+    case HeadLinear::TimeModulation: return {9 * dim, dim};
+    case HeadLinear::PromptModulation: return {2 * dim, dim};
+    case HeadLinear::ProjOut: return {m.out_channels, dim};
+  }
+  return {0, 0};
+}
+
+class RandomStream final : public ModelWeightSource {
+ public:
+  RandomStream(const ModelDims& m, std::uint64_t seed) : dims_(m), seed_(seed) {
+    Lcg rng(seed ^ 0x5eedULL);
+    for (std::size_t i = 0; i < kHeadLinearCount; ++i) {
+      const Shape s = head_shape(static_cast<HeadLinear>(i), m);
+      head_[i] = plain_layer(rng, s.out, s.in, 1.2);
+    }
+    table_ = random_floats(rng, 2ULL * m.block.dim, 0.3);
+  }
+  Result<LinearWeights> head_linear(HeadLinear slot) override { return head_[static_cast<std::size_t>(slot)]; }
+  Result<std::vector<float>> output_table() override { return table_; }
+  Result<std::unique_ptr<BlockWeightSource>> block(std::uint32_t index) override {
+    return std::unique_ptr<BlockWeightSource>(std::make_unique<RandomBlock>(dims_.block, seed_ * 1009 + index));
+  }
+
+ private:
+  ModelDims dims_;
+  std::uint64_t seed_;
+  std::array<LinearWeights, kHeadLinearCount> head_;
+  std::vector<float> table_;
+};
+
+Shape cross_head_shape(CrossHeadLinear slot, const ModelDims& m) {
+  const std::uint32_t dim = m.block.dim;
+  switch (slot) {
+    case CrossHeadLinear::ScaleShiftEmbed1:
+    case CrossHeadLinear::GateEmbed1: return {dim, m.timestep_channels};
+    case CrossHeadLinear::ScaleShiftEmbed2:
+    case CrossHeadLinear::GateEmbed2: return {dim, dim};
+    case CrossHeadLinear::ScaleShiftModulation: return {4 * dim, dim};
+    case CrossHeadLinear::GateModulation: return {dim, dim};
+  }
+  return {0, 0};
+}
+
+class RandomJoint final : public JointModelWeightSource {
+ public:
+  RandomJoint(const JointDims& d, std::uint64_t seed)
+      : dims_(d), seed_(seed), video_(d.video, seed ^ 0x11), audio_(d.audio, seed ^ 0x22) {
+    Lcg rng(seed ^ 0xc055ULL);
+    for (std::size_t i = 0; i < kCrossHeadLinearCount; ++i) {
+      const Shape vs = cross_head_shape(static_cast<CrossHeadLinear>(i), d.video);
+      const Shape as = cross_head_shape(static_cast<CrossHeadLinear>(i), d.audio);
+      cross_head_[0][i] = plain_layer(rng, vs.out, vs.in, 1.2);
+      cross_head_[1][i] = plain_layer(rng, as.out, as.in, 1.2);
+    }
+  }
+  ModelWeightSource& stream(Stream which) override {
+    return which == Stream::Video ? static_cast<ModelWeightSource&>(video_) : static_cast<ModelWeightSource&>(audio_);
+  }
+  Result<LinearWeights> cross_head_linear(Stream which, CrossHeadLinear slot) override {
+    return cross_head_[which == Stream::Video ? 0 : 1][static_cast<std::size_t>(slot)];
+  }
+  Result<std::unique_ptr<CrossWeightSource>> cross_block(std::uint32_t index) override {
+    return std::unique_ptr<CrossWeightSource>(
+        std::make_unique<RandomCross>(dims_.video.block, dims_.audio.block, dims_.cross, seed_ * 7919 + index));
+  }
+
+ private:
+  JointDims dims_;
+  std::uint64_t seed_;
+  RandomStream video_;
+  RandomStream audio_;
+  std::array<std::array<LinearWeights, kCrossHeadLinearCount>, 2> cross_head_;
+};
+
+Shape connector_shape(ConnectorLinear slot, const ConnectorDims& d) {
+  const std::uint32_t inner = d.heads * d.head_dim;
+  switch (slot) {
+    case ConnectorLinear::Q:
+    case ConnectorLinear::K:
+    case ConnectorLinear::V: return {inner, d.dim};
+    case ConnectorLinear::Out: return {d.dim, inner};
+    case ConnectorLinear::Gate: return {d.heads, d.dim};
+    case ConnectorLinear::FfIn: return {d.ff_dim, d.dim};
+    case ConnectorLinear::FfOut: return {d.dim, d.ff_dim};
+  }
+  return {0, 0};
+}
+
+class SyntheticConnector final : public ConnectorWeightSource {
+ public:
+  SyntheticConnector(const ConnectorDims& d, std::uint64_t seed) {
+    Lcg rng(seed);
+    linears_.resize(d.layers);
+    vectors_.resize(d.layers);
+    for (std::uint32_t b = 0; b < d.layers; ++b) {
+      for (std::size_t i = 0; i < kConnectorLinearCount; ++i) {
+        const Shape s = connector_shape(static_cast<ConnectorLinear>(i), d);
+        linears_[b][i] = plain_layer(rng, s.out, s.in, 1.2);
+      }
+      for (std::size_t i = 0; i < kConnectorVectorCount; ++i) {
+        vectors_[b][i] = random_floats(rng, d.inner(), 0.2);
+        for (float& v : vectors_[b][i]) v += 1.0F;
+      }
+    }
+    registers_ = random_floats(rng, static_cast<std::size_t>(d.registers) * d.dim, 1.0);
+  }
+  Result<LinearWeights> linear(std::uint32_t block, ConnectorLinear slot) override {
+    if (block >= linears_.size()) return make_error(Errc::NotFound, "no such connector block");
+    return linears_[block][static_cast<std::size_t>(slot)];
+  }
+  Result<std::vector<float>> vector(std::uint32_t block, ConnectorVector slot) override {
+    if (block >= vectors_.size()) return make_error(Errc::NotFound, "no such connector block");
+    return vectors_[block][static_cast<std::size_t>(slot)];
+  }
+  Result<std::vector<float>> registers() override { return registers_; }
+
+ private:
+  std::vector<std::array<LinearWeights, kConnectorLinearCount>> linears_;
+  std::vector<std::array<std::vector<float>, kConnectorVectorCount>> vectors_;
+  std::vector<float> registers_;
+};
+
+class PlanVaeSource final : public VaeWeightSource {
+ public:
+  PlanVaeSource(std::vector<VaeConvSpec> convs, std::uint32_t channels, std::uint64_t seed)
+      : convs_(std::move(convs)), channels_(channels), seed_(seed) {}
+  Result<ConvWeights> conv(const std::string& stem) override {
+    for (const VaeConvSpec& spec : convs_) {
+      if (spec.stem != stem) continue;
+      Lcg rng(seed_ + std::hash<std::string>{}(stem));
+      ConvWeights w;
+      w.out_channels = spec.out_channels;
+      w.in_channels = spec.in_channels;
+      w.kernel = spec.kernel;
+      const std::size_t taps = static_cast<std::size_t>(spec.kernel[0]) * spec.kernel[1] * spec.kernel[2];
+      w.weight = random_floats(rng, static_cast<std::size_t>(spec.out_channels) * taps * spec.in_channels,
+                               1.2 / std::sqrt(static_cast<double>(taps * spec.in_channels)));
+      w.bias = random_floats(rng, spec.out_channels, 0.1);
+      return w;
+    }
+    return make_error(Errc::NotFound, "no synthetic convolution '" + stem + "'");
+  }
+  Result<std::vector<float>> statistic(VaeStatistic) override {
+    return std::vector<float>(channels_, 0.0F);
+  }
+
+ private:
+  std::vector<VaeConvSpec> convs_;
+  std::uint32_t channels_;
+  std::uint64_t seed_;
+};
+
+class SynthVocoderSource final : public VocoderWeightSource {
+ public:
+  std::map<std::string, std::vector<float>> store;
+  Result<std::vector<float>> tensor(const std::string& name, std::span<const std::uint64_t> shape) override {
+    const auto found = store.find(name);
+    if (found == store.end()) return make_error(Errc::NotFound, "no synthetic tensor '" + name + "'");
+    std::uint64_t expect = 1;
+    for (const std::uint64_t d : shape) expect *= d;
+    if (found->second.size() != expect) return make_error(Errc::InvalidArgument, "synthetic tensor size mismatch");
+    return found->second;
+  }
+};
+
+void put_tensor(SynthVocoderSource& s, Lcg& rng, const std::string& name, std::size_t n, double scale) {
+  s.store[name] = random_floats(rng, n, scale);
+}
+
+void put_activation(SynthVocoderSource& s, Lcg& rng, const std::string& stem, std::uint32_t channels) {
+  put_tensor(s, rng, stem + ".upsample.filter", 12, 0.3);
+  put_tensor(s, rng, stem + ".downsample.lowpass.filter", 12, 0.3);
+  put_tensor(s, rng, stem + ".act.alpha", channels, 0.4);
+  put_tensor(s, rng, stem + ".act.beta", channels, 0.4);
+}
+
+void put_generator(SynthVocoderSource& s, Lcg& rng, const std::string& prefix, const BigVganDims& d) {
+  put_tensor(s, rng, prefix + ".conv_pre.weight", static_cast<std::size_t>(d.initial_channel) * d.in_channels * 7, 0.2);
+  put_tensor(s, rng, prefix + ".conv_pre.bias", d.initial_channel, 0.1);
+  for (std::size_t i = 0; i < d.upsample_rates.size(); ++i) {
+    const std::uint32_t cin = d.initial_channel >> i;
+    const std::uint32_t cout = d.initial_channel >> (i + 1);
+    put_tensor(s, rng, prefix + ".ups." + std::to_string(i) + ".weight",
+               static_cast<std::size_t>(cin) * cout * d.upsample_kernels[i], 0.2);
+    put_tensor(s, rng, prefix + ".ups." + std::to_string(i) + ".bias", cout, 0.1);
+    for (std::size_t j = 0; j < d.resblock_kernels.size(); ++j) {
+      const std::string stem = prefix + ".resblocks." + std::to_string(i * d.resblock_kernels.size() + j);
+      for (int p = 0; p < 3; ++p) {
+        const std::string pair = std::to_string(p);
+        put_tensor(s, rng, stem + ".convs1." + pair + ".weight",
+                   static_cast<std::size_t>(cout) * cout * d.resblock_kernels[j], 0.15);
+        put_tensor(s, rng, stem + ".convs1." + pair + ".bias", cout, 0.1);
+        put_tensor(s, rng, stem + ".convs2." + pair + ".weight",
+                   static_cast<std::size_t>(cout) * cout * d.resblock_kernels[j], 0.15);
+        put_tensor(s, rng, stem + ".convs2." + pair + ".bias", cout, 0.1);
+        put_activation(s, rng, stem + ".acts1." + pair, cout);
+        put_activation(s, rng, stem + ".acts2." + pair, cout);
+      }
+    }
+  }
+  put_activation(s, rng, prefix + ".act_post", d.final_channel());
+  put_tensor(s, rng, prefix + ".conv_post.weight", static_cast<std::size_t>(2) * d.final_channel() * 7, 0.2);
+  if (d.bias_at_final) put_tensor(s, rng, prefix + ".conv_post.bias", 2, 0.1);
+}
+
+class SynthUpscalerSource final : public UpscalerWeightSource {
+ public:
+  explicit SynthUpscalerSource(std::uint64_t seed) : seed_(seed) {}
+  Result<std::vector<float>> tensor(const std::string& name, std::span<const std::uint64_t> shape) override {
+    std::uint64_t count = 1;
+    for (const std::uint64_t d : shape) count *= d;
+    Lcg rng(seed_ + std::hash<std::string>{}(name));
+    return random_floats(rng, static_cast<std::size_t>(count), 0.5);
+  }
+
+ private:
+  std::uint64_t seed_;
+};
+
+// --------------------------------------------------------------------------------------------- tiny dims
+
+PipelineDims tiny_dims(const VideoDecoderPlan& video_plan, const AudioDecoderPlan& audio_plan) {
+  PipelineDims dims;
+  dims.joint.video.block = BlockDims{48, 4, 12, 96, 48};
+  dims.joint.video.layers = 1;
+  dims.joint.video.in_channels = 4;
+  dims.joint.video.out_channels = 4;
+  dims.joint.video.timestep_channels = 16;
+  dims.joint.audio.block = BlockDims{32, 2, 16, 64, 32};
+  dims.joint.audio.layers = 1;
+  dims.joint.audio.in_channels = 12;
+  dims.joint.audio.out_channels = 12;
+  dims.joint.audio.timestep_channels = 16;
+  dims.joint.audio.rope_max_pos = {20, 0, 0};
+  dims.joint.audio.rope_axes = 1;
+  dims.joint.cross = CrossDims{4, 8};
+
+  dims.video_projection = ProjectionDims{8, 3, 48, 1e-6F};
+  dims.audio_projection = ProjectionDims{8, 3, 32, 1e-6F};
+  dims.video_connector = ConnectorDims{48, 4, 12, 96, 1, 4, 1e-6F, 10000.0, 64};
+  dims.audio_connector = ConnectorDims{32, 2, 16, 64, 1, 4, 1e-6F, 10000.0, 64};
+
+  dims.upscaler.in_channels = 4;
+  dims.upscaler.mid_channels = 8;
+  dims.upscaler.blocks_per_stage = 1;
+  dims.upscaler.norm_groups = 2;
+  dims.upscaler.spatial = true;
+  dims.upscaler.temporal = false;
+
+  dims.video_decoder = video_plan;
+  dims.audio_decoder = audio_plan;
+
+  dims.vocoder.base.in_channels = 32;
+  dims.vocoder.base.initial_channel = 8;
+  dims.vocoder.base.upsample_rates = {2, 2};
+  dims.vocoder.base.upsample_kernels = {4, 4};
+  dims.vocoder.base.resblock_kernels = {3, 5};
+  dims.vocoder.base.resblock_dilations = {{1, 3, 5}, {1, 3, 5}};
+  dims.vocoder.bwe.in_channels = 32;
+  dims.vocoder.bwe.initial_channel = 8;
+  dims.vocoder.bwe.upsample_rates = {3, 2};
+  dims.vocoder.bwe.upsample_kernels = {5, 4};
+  dims.vocoder.bwe.resblock_kernels = {3, 5};
+  dims.vocoder.bwe.resblock_dilations = {{1, 3, 5}, {1, 3, 5}};
+  dims.vocoder.bwe.apply_final_activation = false;
+  dims.vocoder.stft_filter = 8;
+  dims.vocoder.stft_hop = 2;
+  dims.vocoder.mel_bins = 16;
+  dims.vocoder.input_sample_rate = 2;
+  dims.vocoder.output_sample_rate = 6;
+  return dims;
+}
+
+VideoDecoderPlan tiny_video_plan() {
+  using K = VaeBlockSpec::Kind;
+  const std::array<VaeBlockSpec, 6> blocks{{
+      {K::Res, 1, {1, 1, 1}, 1},
+      {K::Upsample, 1, {2, 2, 2}, 2},
+      {K::Res, 2, {1, 1, 1}, 1},
+      {K::Upsample, 1, {2, 1, 1}, 1},
+      {K::Res, 1, {1, 1, 1}, 1},
+      {K::Upsample, 1, {1, 2, 2}, 2},
+  }};
+  Result<VideoDecoderPlan> plan = make_video_decoder_plan(4, 8, blocks, 3, 2);
+  ZT_REQUIRE_OK(plan);
+  return std::move(plan).value();
+}
+
+AudioDecoderPlan tiny_audio_plan() {
+  AudioDecoderConfig config;
+  config.z_channels = 3;
+  config.latent_bins = 4;
+  config.out_channels = 2;
+  config.base_channels = 4;
+  config.channel_multipliers = {1, 2, 3};
+  config.res_blocks = 1;
+  config.mel_bins = 16;
+  config.time_factor = 4;
+  Result<AudioDecoderPlan> plan = make_audio_decoder_plan(config);
+  ZT_REQUIRE_OK(plan);
+  return std::move(plan).value();
+}
+
+bool ffmpeg_available() {
+#ifdef _WIN32
+  return std::system("ffmpeg -version >NUL 2>&1") == 0;
+#else
+  return std::system("ffmpeg -version >/dev/null 2>&1") == 0;
+#endif
+}
+
+}  // namespace
+
+// ----------------------------------------------------------------------------------------- staged text
+
+ZT_TEST(ltx25_pipeline, staged_text_is_canonicalised_and_front_padded) {
+  Lcg rng(11);
+  const std::vector<float> values = random_floats(rng, 5 * 8 * 3, 1.0);
+  const auto at = [&values](std::uint32_t t, std::uint32_t h, std::uint32_t l) {
+    return values[(static_cast<std::size_t>(t) * 8 + h) * 3 + l];
+  };
+  std::vector<std::int64_t> mask_values{0, 0, 1, 1, 1};
+  std::vector<std::uint8_t> mask_bytes(mask_values.size() * 8);
+  std::memcpy(mask_bytes.data(), mask_values.data(), mask_bytes.size());
+  const std::filesystem::path file = write_safetensors(
+      "pipeline_text_canonical.safetensors",
+      {{"hidden_states", "F32", {5, 8, 3}, f32_bytes(values)}, {"attention_mask", "I64", {5}, mask_bytes}});
+
+  Result<StagedText> staged = read_staged_text(file, 8, 3, 4);
+  ZT_REQUIRE_OK(staged);
+  ZT_CHECK_EQ(staged->real_tokens, 5u);
+  ZT_CHECK_EQ(staged->tokens, 8u);  // 5 padded at the front to a multiple of 4
+  const std::vector<std::uint8_t> want_mask{0, 0, 0, 0, 0, 1, 1, 1};
+  ZT_CHECK(staged->mask == want_mask);
+  for (std::uint32_t t = 0; t < 5; ++t) {
+    for (std::uint32_t h = 0; h < 8; ++h) {
+      for (std::uint32_t l = 0; l < 3; ++l) {
+        ZT_CHECK_EQ(staged->hidden[(static_cast<std::size_t>(3 + t) * 8 + h) * 3 + l], at(t, h, l));
+      }
+    }
+  }
+  for (std::size_t i = 0; i < 3u * 8 * 3; ++i) ZT_CHECK_EQ(staged->hidden[i], 0.0F);
+
+  // The same states as (layers, tokens, hidden): the canonical form is identical.
+  std::vector<float> permuted(values.size());
+  for (std::uint32_t t = 0; t < 5; ++t) {
+    for (std::uint32_t h = 0; h < 8; ++h) {
+      for (std::uint32_t l = 0; l < 3; ++l) permuted[(static_cast<std::size_t>(l) * 5 + t) * 8 + h] = at(t, h, l);
+    }
+  }
+  const std::filesystem::path file2 = write_safetensors(
+      "pipeline_text_permuted.safetensors",
+      {{"hidden_states", "F32", {3, 5, 8}, f32_bytes(permuted)}, {"attention_mask", "I64", {1, 5}, mask_bytes}});
+  Result<StagedText> staged2 = read_staged_text(file2, 8, 3, 4);
+  ZT_REQUIRE_OK(staged2);
+  ZT_CHECK(staged2->hidden == staged->hidden);
+  ZT_CHECK(staged2->mask == staged->mask);
+}
+
+ZT_TEST(ltx25_pipeline, staged_text_refuses_what_is_not_the_contract) {
+  const std::filesystem::path no_tensor =
+      write_safetensors("pipeline_text_none.safetensors", {{"other", "F32", {2}, f32_bytes({1.0F, 2.0F})}});
+  ZT_CHECK_ERR_MSG(read_staged_text(no_tensor, 8, 3, 4), Errc::NotFound, "hidden_states");
+
+  const std::filesystem::path wrong_dtype = write_safetensors(
+      "pipeline_text_bf16.safetensors", {{"hidden_states", "BF16", {5, 8, 3}, bf16_bytes(std::vector<float>(120, 0.5F))}});
+  ZT_CHECK_ERR_MSG(read_staged_text(wrong_dtype, 8, 3, 4), Errc::Unsupported, "float32");
+
+  // Extents (8, 8, 3): either leading axis could be the tokens.
+  const std::filesystem::path ambiguous = write_safetensors(
+      "pipeline_text_ambiguous.safetensors", {{"hidden_states", "F32", {8, 8, 3}, f32_bytes(std::vector<float>(192, 0.0F))}});
+  ZT_CHECK_ERR_MSG(read_staged_text(ambiguous, 8, 3, 4), Errc::InvalidArgument, "unambiguous");
+
+  const std::filesystem::path bad_mask = write_safetensors(
+      "pipeline_text_badmask.safetensors",
+      {{"hidden_states", "F32", {5, 8, 3}, f32_bytes(std::vector<float>(120, 0.0F))},
+       {"attention_mask", "F32", {5}, f32_bytes({0.0F, 1.0F, 2.0F, 1.0F, 0.0F})}});
+  ZT_CHECK_ERR_MSG(read_staged_text(bad_mask, 8, 3, 4), Errc::InvalidArgument, "not 0 or 1");
+
+  const std::filesystem::path short_mask = write_safetensors(
+      "pipeline_text_shortmask.safetensors",
+      {{"hidden_states", "F32", {5, 8, 3}, f32_bytes(std::vector<float>(120, 0.0F))},
+       {"attention_mask", "F32", {4}, f32_bytes({0.0F, 1.0F, 1.0F, 1.0F})}});
+  ZT_CHECK_ERR_MSG(read_staged_text(short_mask, 8, 3, 4), Errc::InvalidArgument, "one value per token");
+}
+
+// -------------------------------------------------------------------------------------------- positions
+
+ZT_TEST(ltx25_pipeline, positions_follow_the_patchifier_formulas) {
+  const std::vector<float> video = video_token_positions(2, 1, 2, 24.0);
+  ZT_REQUIRE_EQ(video.size(), std::size_t{3 * 4 * 2});
+  const auto at = [&video](std::uint32_t axis, std::uint32_t token, std::uint32_t bound) {
+    return video[(static_cast<std::size_t>(axis) * 4 + token) * 2 + bound];
+  };
+  // Frame 0: causal fix maps [0, 8) to [0, 1); frame 1: [8, 16) to [1, 9). Seconds after /fps.
+  ZT_CHECK_EQ(at(0, 0, 0), 0.0F);
+  ZT_CHECK_EQ(at(0, 0, 1), 1.0F / 24.0F);
+  ZT_CHECK_EQ(at(0, 2, 0), 1.0F / 24.0F);
+  ZT_CHECK_EQ(at(0, 2, 1), 9.0F / 24.0F);
+  ZT_CHECK_EQ(at(1, 3, 0), 0.0F);
+  ZT_CHECK_EQ(at(1, 3, 1), 32.0F);
+  ZT_CHECK_EQ(at(2, 3, 0), 32.0F);
+  ZT_CHECK_EQ(at(2, 3, 1), 64.0F);
+
+  const std::vector<float> audio = audio_token_positions(3);
+  ZT_REQUIRE_EQ(audio.size(), std::size_t{6});
+  ZT_CHECK_EQ(audio[0], 0.0F);
+  ZT_CHECK_EQ(audio[1], (1.0F * 160.0F) / 16000.0F);
+  ZT_CHECK_EQ(audio[2], (1.0F * 160.0F) / 16000.0F);
+  ZT_CHECK_EQ(audio[3], (5.0F * 160.0F) / 16000.0F);
+  ZT_CHECK_EQ(audio[4], (5.0F * 160.0F) / 16000.0F);
+  ZT_CHECK_EQ(audio[5], (9.0F * 160.0F) / 16000.0F);
+}
+
+ZT_TEST(ltx25_pipeline, the_noise_source_is_deterministic_and_continuous) {
+  std::vector<float> a(100), b(100), c(100);
+  PipelineRng(7).fill_gaussian(a);
+  PipelineRng(7).fill_gaussian(b);
+  ZT_CHECK(a == b);
+  PipelineRng other(8);
+  other.fill_gaussian(c);
+  ZT_CHECK(a != c);
+  // A stream split across calls (with the Box-Muller spare between them) is the same stream.
+  std::vector<float> head(60), tail(40);
+  PipelineRng split(7);
+  split.fill_gaussian(head);
+  split.fill_gaussian(tail);
+  ZT_CHECK(std::equal(head.begin(), head.end(), a.begin()));
+  ZT_CHECK(std::equal(tail.begin(), tail.end(), a.begin() + 60));
+}
+
+// -------------------------------------------------------------------------------------------- whole run
+
+struct RunFixture {
+  PipelineDims dims;
+  RandomJoint joint;
+  SyntheticConnector video_connector;
+  SyntheticConnector audio_connector;
+  SynthUpscalerSource upscaler;
+  PlanVaeSource video_vae;
+  PlanVaeSource audio_vae;
+  SynthVocoderSource vocoder;
+  std::filesystem::path projection_file;
+  std::vector<float> encoder_std{1.25F, 0.75F, 1.5F, 0.5F};
+  std::vector<float> encoder_mean{0.1F, -0.2F, 0.05F, 0.3F};
+
+  RunFixture()
+      : dims(tiny_dims(tiny_video_plan(), tiny_audio_plan())), joint(dims.joint, 99), video_connector(dims.video_connector, 5),
+        audio_connector(dims.audio_connector, 6), upscaler(7),
+        video_vae(dims.video_decoder.convs, dims.video_decoder.latent_channels, 8),
+        audio_vae(dims.audio_decoder.convs, dims.audio_decoder.token_width(), 9) {
+    Lcg rng(13);
+    projection_file = write_safetensors("pipeline_projection.safetensors",
+                                        {{"text_embedding_projection.video_aggregate_embed.weight", "F32", {48, 24},
+                                          f32_bytes(random_floats(rng, 48 * 24, 0.2))},
+                                         {"text_embedding_projection.video_aggregate_embed.bias", "F32", {48},
+                                          f32_bytes(random_floats(rng, 48, 0.1))},
+                                         {"text_embedding_projection.audio_aggregate_embed.weight", "F32", {32, 24},
+                                          f32_bytes(random_floats(rng, 32 * 24, 0.2))},
+                                         {"text_embedding_projection.audio_aggregate_embed.bias", "F32", {32},
+                                          f32_bytes(random_floats(rng, 32, 0.1))}});
+    Lcg vrng(17);
+    put_generator(vocoder, vrng, "vocoder", dims.vocoder.base);
+    put_generator(vocoder, vrng, "bwe_generator", dims.vocoder.bwe);
+    put_tensor(vocoder, vrng, "mel_stft.stft_fn.forward_basis", 2 * 5 * 8, 0.4);
+    put_tensor(vocoder, vrng, "mel_stft.mel_basis", 16 * 5, 0.4);
+  }
+
+  PipelineWeights weights(const SafetensorsFile& projection) {
+    PipelineWeights w;
+    w.joint = &joint;
+    w.text_projection_file = &projection;
+    w.video_connector = &video_connector;
+    w.audio_connector = &audio_connector;
+    w.upscaler = &upscaler;
+    w.video_vae = &video_vae;
+    w.audio_vae = &audio_vae;
+    w.vocoder = &vocoder;
+    w.encoder_std = encoder_std;
+    w.encoder_mean = encoder_mean;
+    return w;
+  }
+};
+
+StagedText staged_tiny_text() {
+  Lcg rng(23);
+  std::vector<float> values = random_floats(rng, 5 * 8 * 3, 1.0);
+  std::vector<std::int64_t> mask_values{0, 0, 1, 1, 1};
+  std::vector<std::uint8_t> mask_bytes(mask_values.size() * 8);
+  std::memcpy(mask_bytes.data(), mask_values.data(), mask_bytes.size());
+  const std::filesystem::path file = write_safetensors(
+      "pipeline_text_run.safetensors",
+      {{"hidden_states", "F32", {5, 8, 3}, f32_bytes(values)}, {"attention_mask", "I64", {5}, mask_bytes}});
+  Result<StagedText> staged = read_staged_text(file, 8, 3, 4);
+  ZT_REQUIRE_OK(staged);
+  return std::move(staged).value();
+}
+
+ZT_TEST(ltx25_pipeline, a_tiny_run_composes_end_to_end) {
+  if (!ffmpeg_available()) ZT_SKIP("ffmpeg is not on this machine");
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+
+  PipelineJob job;
+  job.width = 64;
+  job.height = 64;
+  job.frames = 9;
+  job.fps = 24.0;
+  job.seed = 424242;
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+  job.stage_1_sigmas = sigmas_1;
+  job.stage_2_sigmas = sigmas_2;
+  job.text = &text;
+  job.activation = DType::F32;
+
+  const auto run_once = [&](const std::string& tag) {
+    PipelineJob j = job;
+    j.work_dir = zt::scratch_dir() / ("pipeline_run_" + tag);
+    j.output_file = j.work_dir / "out.mp4";
+    std::vector<std::string> phases;
+    std::vector<std::array<std::uint32_t, 3>> steps;
+    std::vector<std::uint32_t> latent_after;
+    PipelineCallbacks callbacks;
+    callbacks.phase = [&phases](const char* name) { phases.emplace_back(name); };
+    callbacks.step = [&steps](std::uint32_t step, std::uint32_t total, std::uint32_t pass_no, double) {
+      steps.push_back({step, total, pass_no});
+    };
+    callbacks.latent_frame = [&latent_after](const std::filesystem::path&, std::uint32_t after) {
+      latent_after.push_back(after);
+    };
+    Result<PipelineResult> done = runner.run(j, callbacks);
+    ZT_REQUIRE_OK(done);
+    return std::tuple{std::move(done).value(), phases, steps, latent_after, j};
+  };
+
+  const auto [result, phases, steps, latent_after, job_used] = run_once("a");
+  const std::vector<std::string> want_phases{"cold_load", "text_encode", "denoise",  "vae_decode",
+                                             "audio_vocoder", "export",   "end_to_end"};
+  ZT_CHECK(phases == want_phases);
+  const std::vector<std::array<std::uint32_t, 3>> want_steps{{1, 3, 1}, {2, 3, 1}, {3, 3, 2}};
+  ZT_CHECK(steps == want_steps);
+  const std::vector<std::uint32_t> want_latent{2, 3};
+  ZT_CHECK(latent_after == want_latent);
+  ZT_REQUIRE_EQ(result.latent_frames.size(), std::size_t{2});
+  for (const std::filesystem::path& file : result.latent_frames) {
+    std::error_code ec;
+    ZT_CHECK(std::filesystem::file_size(file, ec) > 0);
+  }
+  ZT_CHECK_EQ(result.output_file, job_used.output_file);
+  ZT_CHECK(result.file_size_bytes > 0);
+  std::error_code ec;
+  ZT_CHECK_EQ(std::filesystem::file_size(result.output_file, ec), result.file_size_bytes);
+  ZT_CHECK(result.frames_out > 0 && result.width_out > 0 && result.height_out > 0);
+  ZT_CHECK(result.audio_samples > 0);
+  const PipelineTimings& t = result.timings;
+  ZT_CHECK(t.cold_load_ms >= 0.0 && t.text_encode_ms >= 0.0 && t.denoise_ms >= 0.0 && t.vae_decode_ms >= 0.0 &&
+           t.audio_vocoder_ms >= 0.0 && t.export_ms >= 0.0);
+  ZT_CHECK(t.total_ms > 0.0);
+  ZT_CHECK(t.component_sum_ms() <= t.total_ms + 1.0);
+
+  // The same seed composes the same run: both stages' latents are byte-identical.
+  const auto [second, phases2, steps2, latent_after2, job_used2] = run_once("b");
+  (void)phases2;
+  (void)steps2;
+  (void)latent_after2;
+  (void)job_used2;
+  ZT_REQUIRE_EQ(second.latent_frames.size(), std::size_t{2});
+  ZT_CHECK(zt::read_file(result.latent_frames[1]) == zt::read_file(second.latent_frames[1]));
+  ZT_CHECK(zt::read_file(result.latent_frames[0]) == zt::read_file(second.latent_frames[0]));
+}
+
+ZT_TEST(ltx25_pipeline, a_cancel_stops_the_run_between_steps) {
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+
+  PipelineJob job;
+  job.width = 64;
+  job.height = 64;
+  job.frames = 9;
+  job.fps = 24.0;
+  job.seed = 1;
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+  job.stage_1_sigmas = sigmas_1;
+  job.stage_2_sigmas = sigmas_2;
+  job.text = &text;
+  job.activation = DType::F32;
+  job.work_dir = zt::scratch_dir() / "pipeline_run_cancel";
+  job.output_file = job.work_dir / "out.mp4";
+
+  std::uint32_t seen_steps = 0;
+  PipelineCallbacks callbacks;
+  callbacks.step = [&seen_steps](std::uint32_t, std::uint32_t, std::uint32_t, double) { ++seen_steps; };
+  callbacks.cancelled = [&seen_steps] { return seen_steps >= 1; };
+  Result<PipelineResult> done = runner.run(job, callbacks);
+  ZT_CHECK_ERR_MSG(done, Errc::Cancelled, "cancelled");
+  ZT_CHECK_EQ(seen_steps, 1u);
+}

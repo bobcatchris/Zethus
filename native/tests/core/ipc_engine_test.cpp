@@ -148,11 +148,13 @@ ZT_TEST(ipc_engine, a_manifest_with_the_older_family_spelling_is_the_same_family
   ZT_CHECK_EQ(f.engine.resolve_family("ltx25_distilled"), std::string("ltx25_distilled"));
   ZT_CHECK_EQ(f.engine.resolve_family("ltx2_5_distilled"), std::string("ltx25_distilled"));
   ZT_CHECK_EQ(f.engine.resolve_family("ltx-2.5-22b-distilled_diffusion_model_int8_convrot"), std::string("ltx25_distilled"));
-  (void)run_to_release(f, "job-legacy", zt::rig::generate_spec("ltx2_5_distilled", 1, 5));
-  const json::Value done = outcome_of(f.sink, "job_completed", "job-legacy");
-  const json::Value* result = done.find("result");
-  ZT_REQUIRE(result != nullptr);
-  ZT_CHECK_EQ(zt::rig::string_at(*result, {"family"}), std::string("ltx25_distilled"));
+  // A job under the older spelling resolves to the same family: it is refused as a family job (the
+  // native pipeline needs staged text), not as an unknown model.
+  const std::vector<std::string> names = run_to_release(f, "job-legacy", zt::rig::generate_spec("ltx2_5_distilled", 1, 5));
+  ZT_CHECK_EQ(names, (std::vector<std::string>{"job_rejected", "job_released"}));
+  const std::optional<Event> rejected = f.sink.find("job_rejected", "job-legacy");
+  ZT_REQUIRE(rejected.has_value());
+  ZT_CHECK(contains(rejected->reason, "staged text"));
 }
 
 ZT_TEST(ipc_engine, a_backend_that_is_not_there_is_named_in_the_failure) {
@@ -292,16 +294,56 @@ ZT_TEST(ipc_engine, the_receipt_says_what_ran_and_claims_nothing_more) {
   ZT_CHECK(lock->as_bool());
 }
 
-ZT_TEST(ipc_engine, a_named_component_is_carried_into_the_receipt_and_its_family_is_reported) {
+ZT_TEST(ipc_engine, a_named_component_resolves_to_its_family_and_is_refused_as_a_family_job) {
   Fixture f(zt::rig::engine_config());
-  (void)run_to_release(f, "job-n", zt::rig::generate_spec("ltx-2.5-22b-distilled_diffusion_model_int8_convrot", 1, 5));
-  const json::Value done = outcome_of(f.sink, "job_completed", "job-n");
-  const json::Value* result = done.find("result");
-  ZT_REQUIRE(result != nullptr);
-  ZT_CHECK_EQ(zt::rig::string_at(*result, {"family"}), std::string("ltx25_distilled"));
-  ZT_CHECK_EQ(zt::rig::string_at(*result, {"component"}), std::string("transformer"));
-  // Resolving to a family reads nothing of its weights: the work is still the conformance GEMM.
-  ZT_CHECK_EQ(zt::rig::string_at(*result, {"workload"}), std::string("protocol_conformance"));
+  // The id names one component of the family: the job is the family's, so it takes the family route
+  // (and is refused there for want of staged text), never the conformance workload.
+  const std::vector<std::string> names =
+      run_to_release(f, "job-n", zt::rig::generate_spec("ltx-2.5-22b-distilled_diffusion_model_int8_convrot", 1, 5));
+  ZT_CHECK_EQ(names, (std::vector<std::string>{"job_rejected", "job_released"}));
+  const std::optional<Event> rejected = f.sink.find("job_rejected", "job-n");
+  ZT_REQUIRE(rejected.has_value());
+  ZT_CHECK(contains(rejected->reason, "ltx25_distilled"));
+  ZT_CHECK(contains(rejected->reason, "staged text"));
+}
+
+ZT_TEST(ipc_engine, a_family_job_is_refused_for_what_the_route_does_not_define) {
+  Fixture f(zt::rig::engine_config());
+  int case_no = 0;
+  const auto refused = [&](GenerateSpec spec, const char* reason_part) {
+    const std::string id = "job-f" + std::to_string(++case_no);
+    const std::vector<std::string> names = run_to_release(f, id, std::move(spec));
+    ZT_CHECK_EQ(names, (std::vector<std::string>{"job_rejected", "job_released"}));
+    const std::optional<Event> rejected = f.sink.find("job_rejected", id);
+    ZT_REQUIRE(rejected.has_value());
+    ZT_CHECK(contains(rejected->reason, reason_part));
+  };
+  const auto family_spec = [] {
+    GenerateSpec spec = zt::rig::generate_spec("ltx25_distilled", 0, 5);
+    spec.text_hidden_states = PayloadRef{};
+    spec.text_hidden_states->path = "nowhere/text.safetensors";
+    return spec;
+  };
+  // Without staged text the family job cannot start at all.
+  refused(zt::rig::generate_spec("ltx25_distilled", 0, 5), "staged text");
+  GenerateSpec bad_size = family_spec();
+  bad_size.width = 100;
+  refused(bad_size, "multiples of 64");
+  GenerateSpec bad_frames = family_spec();
+  bad_frames.frames = 18;
+  refused(bad_frames, "frame count");
+  GenerateSpec bad_cfg = family_spec();
+  bad_cfg.cfg = 4.0;
+  refused(bad_cfg, "cfg must be 1.0");
+  GenerateSpec bad_strength = family_spec();
+  bad_strength.denoising_strength = 0.5;
+  refused(bad_strength, "denoising_strength");
+  GenerateSpec conditioned = family_spec();
+  conditioned.image_start = PayloadRef{};
+  refused(conditioned, "not defined by this route");
+  GenerateSpec bad_format = family_spec();
+  bad_format.format = "webm";
+  refused(bad_format, "mp4 only");
 }
 
 ZT_TEST(ipc_engine, the_seed_is_reported_and_a_negative_one_is_replaced_by_a_chosen_one) {

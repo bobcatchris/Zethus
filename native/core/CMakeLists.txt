@@ -33,7 +33,8 @@ add_library(zethus_ltx25 STATIC
     src/ltx25_joint.cpp
     src/ltx25_joint_model.cpp
     src/ltx25_sampler.cpp
-    src/ltx25_joint_sampler.cpp)
+    src/ltx25_joint_sampler.cpp
+    src/ltx25_pipeline.cpp)
 target_include_directories(zethus_ltx25 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(zethus_ltx25 PUBLIC zethus_backend_host zethus_formats zethus_runtime)
 zethus_target_defaults(zethus_ltx25)
@@ -52,7 +53,7 @@ else()
   target_sources(zethus_ipc PRIVATE src/ipc_pipe_stub.cpp)
 endif()
 target_include_directories(zethus_ipc PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(zethus_ipc PUBLIC zethus_backend_host zethus_models zethus_formats zethus_runtime
+target_link_libraries(zethus_ipc PUBLIC zethus_backend_host zethus_ltx25 zethus_models zethus_formats zethus_runtime
                                         zethus_build_info Threads::Threads)
 zethus_target_defaults(zethus_ipc)
 
