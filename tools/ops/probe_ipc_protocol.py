@@ -843,8 +843,57 @@ def section_force_differential() -> None:
                       and "job_released" in names and "route_selected" in names,
                       str(names))
             except Exception as exc:
-                check("live differential vs the real core", False,
-                      f"{type(exc).__name__}: {exc}")
+                # The core runs the real LTX pipeline for this family (Z-111) and requires the
+                # staged text states: the plain job is correctly refused. The probe answers the
+                # contract the way Cursor's own proof run did - with a well-formed synthetic
+                # block - and reports both halves, so the requirement is documented rather
+                # than worked around silently.
+                message = str(exc)
+                if "text_hidden_states" not in message:
+                    check("live differential vs the real core", False,
+                          f"{type(exc).__name__}: {exc}")
+                else:
+                    check("the core requires staged text states for ltx25_distilled (Z-111 contract)",
+                          "must name the staged file" in message, message[:130])
+                    # The core now runs the REAL LTX pipeline for this family, so a
+                    # compliant job is a full 8+3-step inference (minutes, real weights) -
+                    # not a conformance job, and not something a sweep should start. The
+                    # full run belongs to Z-094's gateway run with real staged states; here
+                    # the contract is asserted and the full attempt is opt-in.
+                    if os.environ.get("ZETHUS_PROBE_LIVE_FULL") == "1":
+                        import numpy as np
+                        from app.engine.ipc import staging as _staging
+                        staged_dir = _staging.stage_dir(ROOT, "probe_live_synthetic")
+                        staged = _staging.write_safetensors(
+                            staged_dir / "text_hidden_states.safetensors",
+                            {"hidden_states": np.zeros((8, 3840, 49), dtype="<f4"),
+                             "attention_mask": np.ones((8,), dtype="<f4")})
+                        events.clear()
+                        try:
+                            # the family's schedule is locked (LTX 2.5 distilled: 8 + 3):
+                            # 0 means "use the locked schedule", any other count is refused
+                            live = engine_bridge.dispatch_generate(
+                                {**job, "steps": 0, "text_hidden_states_path": staged["path"],
+                                 "hybrid_components": ["text_encoder"]},
+                                emit=events.append, hardware=gfx, )
+                            names = [e.get("event") for e in events]
+                            check("the full native pipeline completes with staged states "
+                                  "(opt-in, ZETHUS_PROBE_LIVE_FULL=1)",
+                                  isinstance(live, dict) and "job_released" in names
+                                  and "route_selected" in names, str(names))
+                        except Exception as inner:
+                            check("the full native pipeline completes with staged states "
+                                  "(opt-in, ZETHUS_PROBE_LIVE_FULL=1)", False,
+                                  f"{type(inner).__name__}: {inner}")
+                        finally:
+                            for leftover in staged_dir.glob("*"):
+                                leftover.unlink()
+                            staged_dir.rmdir()
+                    else:
+                        print("[INFO] the core runs the real LTX pipeline for this family: a "
+                              "compliant job is a full 8+3-step inference with real weights, "
+                              "which belongs to Z-094's gateway run. Set ZETHUS_PROBE_LIVE_FULL=1 "
+                              "to attempt it here with synthetic states (minutes).", flush=True)
             finally:
                 real.close()
     finally:

@@ -242,8 +242,9 @@ def main() -> int:
         print(f"\n{len(failures)} failure(s); first: {failures[0]}")
         print("conformance guide: backend/app/engine/ipc/CONFORMANCE.md")
         return 1
-    print("\nCORE LIVE: protocol v1.0 verified through handshake, golden-frame acceptance, "
-          "ping/pong" + (", and a full generate." if args.generate else "."))
+    peer_protocol = (channels["control"].peer_capabilities or {}).get("protocol", "unknown")
+    print(f"\nCORE LIVE: protocol v{peer_protocol} verified through handshake, golden-frame "
+          "acceptance, ping/pong" + (", and a full generate." if args.generate else "."))
     print("next: section G of tools/ops/probe_ipc_protocol.py runs the mock-vs-core differential.")
     return 0
 
