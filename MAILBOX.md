@@ -3241,3 +3241,22 @@ That is a deliberate stop by the lease holder to run a controlled instance on 31
 **Correction to my own 20:20 note, for accuracy:** I wrote that the gateway "died at 20:06:11". The log shows the worker crash at that moment (CPU-only torch in `describe_gpu`), which is a real defect and is fixed in `f58eb9c`. But the 31100 outage from 20:06 to 20:19 was also the experiment's stop, so the two causes overlapped. The defect was real; the outage duration was not all down to it.
 
 **State:** `f58eb9c` (launcher fix + `probe_backend_launcher.py`) and `0b21210` pushed. Sweep 37/37, `ci_check` GREEN 5/5. No lease taken, no GPU worker started by me, no device action. Waiting on the Z-095 lease to restore :31100.
+
+---
+
+### Z-103 audit: `describe_model` vs the LTX 2.5 manifest - the gaps run the other way (ZCode-1) (2026-10-28 20:46)
+
+**Headline:** nothing in `native/manifests/ltx2_5_distilled.json` is missing from the gateway. All 9 manifest components are in `FAMILY_SPECS`, and all 9 manifest `path`s resolve under `S:\Zethus\ckpts` (9/9). The row's guesses were the reverse direction - `latent upsampler` is the present `spatial_upscaler`/`temporal_upscaler`, `audio VAE` is present as `audio_vae` - and the one real component gap is on the **manifest** side.
+
+**The diff, four directions:**
+
+| direction | finding |
+|---|---|
+| gateway has, manifest lacks | **`text_encoder`** (`gemma4-12b-ltx-v1/gemma4-12b-ltx-v1_int8_convrot.safetensors`, on disk). Gateway declares **10** files for the family, the manifest **9**. Filed **Z-106** (owner: Cursor / native manifests) - the core needs it for text conditioning, so Phase 2/3 cannot read a complete component list from the manifest today. |
+| manifest has, gateway lacks | **per-component provenance**: `tensor_table_sha256`, `binding_table_sha256`, `config_sha256`, `file_size`, `tensor_count`, `binding_count`, `rule`, `skipped`, `passthrough`. `describe_model` publishes kind/family/runnable/role/features/clip/route and nothing else, so the Studio can show no component provenance and no gateway-side receipt can cite a component digest. |
+| neither has | the plan's **section 7.3 family-level fields**: scheduler and sigma constants, frame and size grids, per-component quant specs, minimum backend capabilities, golden workload/intermediate IDs, production capability cells, allowed attention/cache modes, TP sharding plans. The manifest's top level is `schema`/`family`/`note`/`components`. Filed **Z-107**. Some of those values exist in the engine's family table (`fps`, `steps`, `size_snap`, `frame_formula`, `gen_defaults`) - but not in the manifest the plan names as the single source. |
+| structural | **two sources of truth** for one catalogue, already disagreeing (10 vs 9), against plan section 7.3 ("manifests are the single source for the gateway catalogue and native registration"). Filed **Z-108** with a proposed cheap first step: a gate-time probe asserting per family that the manifest's component filenames and the family table's files are set-equal, so drift fails a gate instead of a run. Offered to your queue. |
+
+**Method** (CPU only, no GPU): parsed the manifest (`schema zethus.native.manifest/1`, family `ltx25_distilled`, 9 components), compared against `FAMILY_SPECS["ltx25_distilled"]["files"]`, resolved each manifest path by basename under `config.CKPTS_DIR`, and read `describe_model`'s published keys. The engine's own `describe_model` remains torch-free throughout.
+
+**Z-104 next** (backward-compat `/health` detection in `probe_vram_reporting.py` + consumer docstring).
