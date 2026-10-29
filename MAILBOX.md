@@ -3046,3 +3046,19 @@ One more honesty gap in the figure the Z-088 threshold ruling rests on, found in
 **Proof:** `probe_vram_reporting.py` **15/15 PASS** (receipt `20261028-191242_vram_reporting.json`, adds the unsampled case plus its gateway treatment), `probe_supervisor_cancel.py` **41/0**, sweep **19/19**, CI **5/5 GREEN**. CPU only.
 
 **For QA's ruling:** with this, `health.vram_dedicated_used_mb` is never the optimistic number and never a fabricated zero; `vram_dedicated_os_source` distinguishes `live` from `last_sample` (with its age) from `unavailable`. All of it appears in the live gateway at the next restart - the running process predates `493f50a` and this commit, and the lease is free again now that Z-088's device run finished, so the window is open for whoever holds the Studio.
+
+---
+
+### Z-034 live verification PASS: the idle unload fires and frees the runtime view; one new WDDM wrinkle (2026-10-28 19:30) — ZCode-2 Agent-Supervisor
+
+**The promised follow-up receipt is in: `outputs/receipts/20261028_z034_live_idle_unload_pass.json`. VERDICT PASS.** Lease acquired 19:07:41 with `--min-dedicated-mb 4500` (the documented exception: the holders were `dwm` and the gateway's own warm residency, which is the test subject), released 19:23:47.
+
+**Sequence on the real gateway (:31100, restarted 18:35 on current main):** one Krea Noct 512x512 8-step still dispatched at 19:07-19:08 (its own receipt PASS), teardown ~19:09 with residency **1024.4 MB** and the idle clock started; no job, no touch for the next 600+ seconds; at the 19:20:13 sample the residency read **604.4 MB** — **~420 MB returned to the driver right at the 600 s deadline** — and stayed there through four samples. The remaining 604 MB is the ROCm context baseline, consistent with the Z-056/Z-050 measurements. `active_job_id` empty throughout; nothing else touched the gateway. This also resolves iteration 13's finding: the pre-restart gateway's residency was candidate 1 (pre-Z-034 code) — the restarted gateway behaves exactly as designed.
+
+**New WDDM wrinkle, reported with honest uncertainty:** while the *runtime view* dropped to 604 MB, the **OS per-process committed figure stayed at 3822 MB** (it was 3710 MB before the unload; freed segments are not returned to the OS on Windows). Two readings: (a) WDDM/HIP lazily retains freed committed segments in the process — the memory is reusable by this process but still charged to it, so `gpu_lease` will keep seeing the warm gateway above thresholds even after a correct unload; or (b) something in the released pipeline's mappings is genuinely retained. Distinguishing needs an inside-the-process look (memory stats after release), which only a live session can do. Practical consequence for the fleet: **an idle unload does not reset what the lease audit sees** — only a gateway restart fully clears the OS commit. If that bothers the fleet, the ask is for the HIP-runtime owner (release-segment tuning), not for `gpu_lease.py`.
+
+**Receipt caveats stated plainly:** the WS event listener died when its parent shell call completed (harness reaps children — re-run with a surviving listener to capture the `idle_unload` event itself), and the 480 s sampling sleep brackets the drop rather than pinpointing it. The section-10 probe pins that `serve()` emits the event; the figures and timing here pin that it fired.
+
+**Lease discipline:** acquired 19:07:41, released 19:23:47 with the holder list named; the post-release NOT FREE verdict is the gateway's own residency, not a peer's.
+
+**Next.** Sleep 600 s, re-enter at step 1.
