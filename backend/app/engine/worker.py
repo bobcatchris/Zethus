@@ -375,6 +375,10 @@ class EngineWorker:
             effective_used = max(used_mb, os_dedicated)   # Z-089: the runtime view ignores other WDDM holds; judge the larger
             self.emit({"event": "vram", "job_id": job_id, "vram_dedicated_mb": round(used_mb, 1),
                        "vram_dedicated_os_mb": round(os_dedicated, 1),
+                       # the key is always present (the guard's contract); this flag says
+                       # whether the counter was ever read, so a 0.0 before the first
+                       # sample is not mistaken for a measurement
+                       "vram_dedicated_os_sampled": rocm_pacing.dedicated_sampled,
                        "vram_shared_mb": round(shared_mb, 3),
                        "vram_shared_process_mb": round(rocm_pacing.last_process_shared_mb, 1),
                        "vram_shared_system_mb": round(rocm_pacing.last_system_shared_mb, 1),
@@ -714,6 +718,7 @@ class EngineWorker:
                 os_mb = rocm_pacing.last_process_dedicated_mb
                 self.emit({"event": "vram", "job_id": "", "vram_dedicated_mb": round(used_mb, 1),
                            "vram_dedicated_os_mb": round(os_mb, 1),
+                           "vram_dedicated_os_sampled": rocm_pacing.dedicated_sampled,
                            "vram_shared_mb": round(shared_mb, 3),
                            "vram_shared_process_mb": round(rocm_pacing.last_process_shared_mb, 1),
                            "vram_shared_system_mb": round(rocm_pacing.last_system_shared_mb, 1),

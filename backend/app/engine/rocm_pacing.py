@@ -263,6 +263,7 @@ def vram_probe():
 last_process_shared_mb = 0.0
 last_system_shared_mb = 0.0
 last_process_dedicated_mb = 0.0
+dedicated_sampled = False      # True once a counter query has succeeded: 0.0 before that is not a reading
 last_shared_allowance_mb = 0.0      # what the guard let the process hold at the last probe (pinned memory + floor, or the fixed figure)
 _shared_probe_failures = 0
 
@@ -288,6 +289,7 @@ def _gpu_memory_counters():
     Windows performance counters. A probe that cannot be read is reported once and the last values are kept
     (never silently 0.0); non-Windows hosts have no WDDM paging and read 0.0."""
     global last_system_shared_mb, last_process_shared_mb, last_process_dedicated_mb, _shared_probe_failures
+    global dedicated_sampled
     if os.name != "nt":
         return 0.0, 0.0, 0.0
     try:
@@ -297,6 +299,7 @@ def _gpu_memory_counters():
             capture_output=True, text=True, timeout=10)
         dedicated_bytes, process_bytes, system_bytes = (float(token) for token in out.stdout.split()[:3])
         last_process_dedicated_mb = dedicated_bytes / (1024 * 1024)
+        dedicated_sampled = True
         last_process_shared_mb = process_bytes / (1024 * 1024)
         last_system_shared_mb = system_bytes / (1024 * 1024)
     except Exception as exc:                                    # noqa: BLE001 - a probe hiccup must not kill the job

@@ -134,6 +134,8 @@ class TelemetryHub:
             # lease reads; the effective one is the larger, which is what the guard judges
             runtime_mb = evt.get("vram_dedicated_mb")
             os_mb = evt.get("vram_dedicated_os_mb")
+            if evt.get("vram_dedicated_os_sampled") is False:
+                os_mb = None            # a 0.0 the counter never produced is not a reading
             previous = self.state.get("last_vram") or {}
             if os_mb is not None:
                 source, age = "live", 0.0

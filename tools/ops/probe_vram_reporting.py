@@ -136,7 +136,9 @@ def main() -> int:
     worker._vram_sample = lambda with_shared=False: (1704.7, 0.0)     # avoid the counter query
     import app.engine.rocm_pacing as _rp
     saved_os = _rp.last_process_dedicated_mb
+    saved_sampled = _rp.dedicated_sampled
     _rp.last_process_dedicated_mb = 3453.4
+    _rp.dedicated_sampled = True
     try:
         worker._maybe_idle_vram_sample()
         deadline = time.time() + 5.0
@@ -152,8 +154,39 @@ def main() -> int:
         worker._maybe_idle_vram_sample()
         check("the idle sampler is rate-limited (no second sample in the same window)",
               len(_drain(worker.evt_q)) == 0)
+
+        # an unsampled counter must not be advertised as a reading: the key is
+        # absent, so the gateway reports unavailable / carries forward
+        worker2 = EngineWorker(_queue.Queue(), _queue.Queue())
+        worker2._vram_sample = lambda with_shared=False: (592.3, 0.0)
+        _rp.dedicated_sampled = False
+        _rp.last_process_dedicated_mb = 0.0      # nothing has been read yet
+        worker2._maybe_idle_vram_sample()
+        deadline = time.time() + 5.0
+        events = []
+        while time.time() < deadline and not events:
+            events = _drain(worker2.evt_q)
+            time.sleep(0.05)
+        emitted = next((e for e in events if e.get("event") == "vram"), None)
+        check("an unsampled OS counter is flagged, and the gateway distrusts its zero",
+              emitted is not None and emitted.get("vram_dedicated_os_mb") == 0.0
+              and emitted.get("vram_dedicated_os_sampled") is False
+              and emitted.get("vram_dedicated_mb") == 592.3,
+              json.dumps(emitted, default=str)[:160])
+        # the gateway must treat that unsampled 0.0 as unavailable, not as a reading
+        cold2 = TelemetryHub()
+        cold2._record({"event": "vram", "job_id": "", "vram_dedicated_mb": 592.3,
+                       "vram_dedicated_os_mb": 0.0, "vram_dedicated_os_sampled": False,
+                       "vram_shared_mb": 0.0})
+        cached2 = cold2.state["last_vram"]
+        check("the unsampled zero becomes 'unavailable', never the effective figure",
+              cached2["vram_dedicated_os_mb"] is None
+              and cached2["vram_dedicated_os_source"] == "unavailable"
+              and cached2["vram_dedicated_effective_mb"] == 592.3, json.dumps(cached2))
+        _rp.dedicated_sampled = True
     finally:
         _rp.last_process_dedicated_mb = saved_os
+        _rp.dedicated_sampled = saved_sampled
 
     # the spill semantics are untouched: this key is still the guard's reading
     hub._record({"event": "vram", "job_id": "j1", "vram_dedicated_mb": 1352.0,
