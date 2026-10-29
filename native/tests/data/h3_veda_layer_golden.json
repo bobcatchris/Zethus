@@ -1,0 +1,262 @@
+{
+  "schema": "zethus.native.h3_veda_layer_golden/1",
+  "generator": "native/tools/h3_veda_layer_golden.py",
+  "engine": "backend/engine/models/minimax_h3/veda",
+  "rules": {
+    "layout": "tiling.build_tile_layout, read through backend/engine/models/minimax_h3/veda/tiling.py",
+    "pool": "attention.pool_tiles: FP32 mean / max / min over a tile's real rows, padding excluded from the extrema",
+    "selection": "selection.column_blocks + select + block_mask + tile_index_list (the Torch path; --capture compares it with the Triton preprocess.indices production actually runs)",
+    "scores": "STAND-IN: pooled_q[:, :128] @ pooled_k[:, :128].T / sqrt(128); the predictor's own scores are captured separately and can replace it with --scores"
+  },
+  "predictor": {
+    "path": "ckpts\\minimax_h3\\minimax_h3_t2va_veda_predictor_int8_convrot.safetensors",
+    "sha256": "21600e9c9007409d55ca6e9f65e373d95f5113cbb3939560feaf1bef3c9b389c",
+    "format": "wangp-h3-veda-v1",
+    "keep_ratio": "0.1"
+  },
+  "case": {
+    "packed_order": "text | keyframe video | audio | target video",
+    "grid": [
+      8,
+      16,
+      16
+    ],
+    "keyframe_grid": [
+      8,
+      16,
+      16
+    ],
+    "text_rows": 20,
+    "audio_rows": 12,
+    "keyframe_start": 20,
+    "target_start": 2080,
+    "seq_len": 4128,
+    "layers": [
+      0,
+      49
+    ],
+    "plan": "1x1_t37",
+    "plan_grid": [
+      37,
+      24,
+      24
+    ],
+    "plan_exact": false,
+    "plan_how": "nearest trained size: 768x768 \u00b7 5.2 s (this video: 512x512 \u00b7 0.9 s)"
+  },
+  "shapes": [
+    {
+      "shape": "2x8x8",
+      "n_tiles": 33,
+      "n_video_tiles": 32,
+      "n_ref_tiles": 16,
+      "n_global_tiles": 1,
+      "ref_tokens": 2048,
+      "target_tokens": 2048,
+      "seq_len": 4128,
+      "valid_count": [
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        32
+      ],
+      "partial_tiles": [
+        32
+      ],
+      "heads_sharing_it": [
+        0,
+        49
+      ],
+      "budgets": {
+        "generated": "90% sparse",
+        "reference": "90% sparse"
+      },
+      "features": {
+        "name": "2x8x8/features_q",
+        "dtype": "F32",
+        "shape": [
+          56,
+          32,
+          384
+        ],
+        "sha256": "8d3ef947c6b96cfe44431bb2040e579ed8081d63f22eebce274a0eb938fff812",
+        "bytes": 2752512
+      },
+      "scores": {
+        "name": "2x8x8/scores",
+        "dtype": "F32",
+        "shape": [
+          56,
+          32,
+          32
+        ],
+        "sha256": "b2292ce10dea3a1189747321a12bf023fe616a7c207c43a068147a5d24d6bb2e",
+        "bytes": 229376
+      },
+      "index": {
+        "name": "2x8x8/index",
+        "dtype": "I32",
+        "shape": [
+          56,
+          33,
+          33
+        ],
+        "sha256": "40921dba325678a299967b2adf76bf0fa5b63f96a80ac673d68a2daf8cb72ca4",
+        "bytes": 243936
+      },
+      "count": {
+        "name": "2x8x8/count",
+        "dtype": "I32",
+        "shape": [
+          56,
+          33
+        ],
+        "sha256": "3fbc58474430da59d630726085793b83c89e6b2ac374aacfc2a33444ff8cec4b",
+        "bytes": 7392
+      },
+      "tile_shape": [
+        2,
+        8,
+        8
+      ]
+    },
+    {
+      "shape": "8x2x8",
+      "n_tiles": 33,
+      "n_video_tiles": 32,
+      "n_ref_tiles": 16,
+      "n_global_tiles": 1,
+      "ref_tokens": 2048,
+      "target_tokens": 2048,
+      "seq_len": 4128,
+      "valid_count": [
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        128,
+        32
+      ],
+      "partial_tiles": [
+        32
+      ],
+      "heads_sharing_it": [
+        0,
+        49
+      ],
+      "budgets": {
+        "generated": "90% sparse",
+        "reference": "90% sparse"
+      },
+      "features": {
+        "name": "8x2x8/features_q",
+        "dtype": "F32",
+        "shape": [
+          56,
+          32,
+          384
+        ],
+        "sha256": "85b2eb434237687b029fbacb8d8dbc150cda6a499899f9e10f3b1c808610c6f1",
+        "bytes": 2752512
+      },
+      "scores": {
+        "name": "8x2x8/scores",
+        "dtype": "F32",
+        "shape": [
+          56,
+          32,
+          32
+        ],
+        "sha256": "94a96da9191a7f1f9c4d6533150c83a88840eefb7e6f6a38bc9b981423ef434b",
+        "bytes": 229376
+      },
+      "index": {
+        "name": "8x2x8/index",
+        "dtype": "I32",
+        "shape": [
+          56,
+          33,
+          33
+        ],
+        "sha256": "9db135b110ca62e38c472db1d1e386d6e53529eb894c66d7fd18f465bb5aaaf2",
+        "bytes": 243936
+      },
+      "count": {
+        "name": "8x2x8/count",
+        "dtype": "I32",
+        "shape": [
+          56,
+          33
+        ],
+        "sha256": "3fbc58474430da59d630726085793b83c89e6b2ac374aacfc2a33444ff8cec4b",
+        "bytes": 7392
+      },
+      "tile_shape": [
+        8,
+        2,
+        8
+      ]
+    }
+  ],
+  "cases_file": "h3_veda_layer_cases.safetensors",
+  "cases_sha256": "fe0ef806feadd0a44bd841b1e81ccf4fe0e3ddba09c4819ed49ff06810ff29f8",
+  "capture": {
+    "present": false
+  }
+}

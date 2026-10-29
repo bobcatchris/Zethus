@@ -1,0 +1,390 @@
+#!/usr/bin/env python3
+"""CPU-only golden for the Veda layer's geometry and selection (the part of the native Veda module that must be
+bit-exact): the tile plan, the permutation every kernel walks, the TripPool features and the Index/Count/Valid tables.
+
+Why this is separate from h3_veda_golden.py
+    h3_veda_golden.py pins the *kernel* (op 18) on tables that are given. This pins what produces those tables:
+    `tiling.build_tile_layout` (the permutation, valid counts, tile/token counts), `attention.pool_tiles` (the FP32
+    TripPool features) and the Veda selection rules in `selection.py` (the reference/target column split, the forced
+    diagonal, the equal-cost ratio budget, the Bresenham spread, empty tiles never selected) turned into the ascending
+    per-(head, query tile) lists op 18 takes.
+
+What is recorded, and against what
+    * plan choice (`plans.PlanTable.select`) and the per-(layer, head) shapes;
+    * one tile layout per shape, exactly as `VedaPolicy.begin_forward` builds it (reference span = one keyframe grid,
+      target span = the packed target grid);
+    * the pooled features the predictor reads, computed with the engine's rule (`pool_tiles`: mean / max / min over
+      the 128 rows of a tile, padding excluded from the extrema, zero for a tile with no real row);
+    * the selection tables from a **documented score stand-in** (`scores = pooled_q[:, :128] @ pooled_k[:, :128].T /
+      sqrt(128)`, i.e. the residual path with no predictor weights). The predictor's own int8 ConvRot arithmetic is not
+      re-derived here: its score golden is captured from the engine's module, and this file records where to plug it in
+      (`--scores`).
+    * with `--capture` (GPU, lease): the engine's own `preprocess.indices` tables and its `sparse_bf16.attend` output
+      for the same layout, scores and stand-in tables, so the Torch selection path this tool uses and the Triton path
+      production runs are compared rather than assumed equal.
+
+    No device is visible to the CPU path (CUDA_VISIBLE_DEVICES=""), and the tensors are small enough to review: a
+    packed sequence of text | one keyframe grid | audio | the target grid. The default target grid (8, 16, 16) is
+    the smallest one that exercises the top-k and the budget spread honestly: 16 reference and 16 target tiles, a
+    budget of 1.6 tiles per row, so rows keep one or two tiles depending on the Bresenham step, and the kept set is
+    not simply "every tile".
+
+Usage
+    python native/tools/h3_veda_layer_golden.py [--layers 0 49] [--grid 2 2 2] [--out-dir ...] [--summary ...]
+    python native/tools/h3_veda_layer_golden.py --capture          # + the Triton paths, under the lease
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import struct
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+REPO = Path(__file__).resolve().parents[2]
+ENGINE = REPO / "backend" / "engine"
+GOLDEN_DIR = REPO / "Temp" / "golden" / "veda_layer"
+SUMMARY_PATH = REPO / "native" / "tests" / "data" / "h3_veda_layer_golden.json"
+SCHEMA = "zethus.native.h3_veda_layer_golden/1"
+TILE = 128
+HEADS = 56
+HEAD_DIM = 128
+PREDICTOR = REPO / "ckpts" / "minimax_h3" / "minimax_h3_t2va_veda_predictor_int8_convrot.safetensors"
+
+
+# ------------------------------------------------------------------------------------------------ safetensors
+def write_safetensors(path: Path, tensors: list[tuple[str, str, tuple[int, ...], bytes]]) -> None:
+    header: dict[str, object] = {}
+    offset = 0
+    for name, dtype, shape, data in tensors:
+        header[name] = {"dtype": dtype, "shape": list(shape), "data_offsets": [offset, offset + len(data)]}
+        offset += len(data)
+    header["__metadata__"] = {"format": "pt", "generator": "native/tools/h3_veda_layer_golden.py"}
+    text = json.dumps(header, separators=(",", ":")).encode("utf-8")
+    text += b" " * ((8 - (len(text) % 8)) % 8)
+    with open(path, "wb") as handle:
+        handle.write(struct.pack("<Q", len(text)))
+        handle.write(text)
+        for _, _, _, data in tensors:
+            handle.write(data)
+
+
+def tensor_record(name: str, dtype: str, shape: tuple[int, ...], data: bytes) -> dict:
+    return {"name": name, "dtype": dtype, "shape": list(shape), "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+
+
+def sha256_of(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+# ------------------------------------------------------------------------------------------------ the engine's rules
+def answer_cuda_probes_for_cpu(torch) -> None:
+    """The engine asks the CUDA runtime a few things at import time (compute capability, device properties, free
+    memory). With every device hidden those calls raise; answer them as a roomy CPU stand-in, the same way
+    native/tools/ltx_block_golden.py does. Capability (0, 0) keeps every GPU kernel ineligible."""
+    torch.cuda.get_device_capability = lambda *a, **k: (0, 0)
+    torch.cuda.get_device_properties = lambda *a, **k: type(
+        "CpuStandIn", (), {"name": "cpu", "major": 0, "minor": 0, "total_memory": 1 << 34, "multi_processor_count": 1})()
+    torch.cuda.current_device = lambda: 0
+    torch.cuda.mem_get_info = lambda *a, **k: (1 << 33, 1 << 34)
+    torch.cuda.is_current_stream_capturing = lambda: False
+
+
+def engine_modules():
+    """plans / tiling / selection from the engine, with its import-time CUDA probes answered for a CPU process."""
+    import torch  # noqa: PLC0415
+
+    answer_cuda_probes_for_cpu(torch)
+    if str(ENGINE) not in sys.path:
+        sys.path.insert(0, str(ENGINE))
+    from models.minimax_h3.veda import plans, selection, tiling  # noqa: PLC0415
+
+    return plans, tiling, selection
+
+
+def pool_features(tiling, q_tiles, layout):
+    """`attention.pool_tiles`, the engine's own rule: FP32 TripPool over the real rows of every video tile.
+
+    q_tiles is the gathered [n_tiles * 128, H', 128] tensor (tile order, padding zeroed); the result is
+    [H', n_video_tiles, 3 * 128]: the mean, the max and the min over each tile's real rows, zero for empty tiles.
+    """
+    import torch  # noqa: PLC0415
+
+    n_video = layout.n_video_tiles
+    tiles = q_tiles[: n_video * TILE].view(n_video, TILE, *q_tiles.shape[1:])
+    count = layout.valid_count[:n_video].clamp_min(1).float()
+    mean = tiles.sum(1, dtype=torch.float32) / count[:, None, None]
+    low, high = torch.aminmax(tiles, dim=1)
+    partial = layout.partial_video_tiles
+    if partial.numel():
+        sub = tiles.index_select(0, partial)
+        valid = torch.arange(TILE, device=q_tiles.device)[None, :] < layout.valid_count[partial, None]
+        high.index_copy_(0, partial, sub.masked_fill(~valid[:, :, None, None], -torch.inf).amax(1))
+        low.index_copy_(0, partial, sub.masked_fill(~valid[:, :, None, None], torch.inf).amin(1))
+    with torch.no_grad():
+        features = torch.cat((mean, high.float(), low.float()), -1)
+        return torch.where(layout.kv_ok[:n_video, None, None], features, 0).permute(1, 0, 2).contiguous()
+
+
+def stand_in_scores(features_q, features_k):
+    """The documented stand-in: the residual path (the pooled first head_dim channels) with no predictor weights.
+
+    The predictor itself is q_hat = proj_q(pooled) + pooled[:128] and scores = q_hat @ k_hat.T / sqrt(128); using
+    pooled[:128] for both keeps the *geometry* of the selection exercisable without re-deriving the int8 ConvRot
+    arithmetic. `--scores` replaces it with the engine's own scores when they are captured.
+    """
+    import torch  # noqa: PLC0415
+
+    heads, tiles, _ = features_q.shape
+    q = features_q[:, :, :HEAD_DIM]
+    k = features_k[:, :, :HEAD_DIM]
+    return torch.bmm(q, k.transpose(1, 2)) / math.sqrt(HEAD_DIM)
+
+
+def read_metadata(path: Path) -> dict:
+    with open(path, "rb") as handle:
+        length = struct.unpack("<Q", handle.read(8))[0]
+        header = json.loads(handle.read(length))
+    return header.get("__metadata__", {})
+
+
+def budgets(metadata: dict):
+    """`attention._budget`: `<prefix>_budget_kind`/`_value`, defaulting to the bundle's keep_ratio."""
+    from models.minimax_h3.veda import selection  # noqa: PLC0415
+
+    def one(prefix: str):
+        kind = metadata.get(f"{prefix}_budget_kind", "ratio")
+        value = float(metadata.get(f"{prefix}_budget_value", metadata.get("keep_ratio", "0.1")))
+        return selection.Budget(**{kind: value})
+
+    return one("target"), one("ref")
+
+
+# ------------------------------------------------------------------------------------------------ the case
+def build_case(plans, tiling, layers: list[int], grid: tuple[int, int, int], text_rows: int, audio_rows: int):
+    """The packed sequence of the engine's `packing.build_packed_sequence`, reduced to one of each span kind.
+
+    text | keyframe video | audio | target video. The keyframe is a real tiled span; text and audio are the global
+    rows that make rules 1 (global tiles dense in both directions) and 5 (the forced diagonal) observable.
+    """
+    import torch  # noqa: PLC0415
+
+    metadata = read_metadata(PREDICTOR)
+    plan_table = plans.PlanTable([plans.TilePlan.from_json(plan) for plan in json.loads(metadata["plans"]).values()])
+    choice = plan_table.select(grid)
+    plan = choice.plan
+    keyframe_grid = (grid[0], grid[1], grid[2])  # one keyframe of the same shape keeps the case small and real
+    keyframe_rows = keyframe_grid[0] * keyframe_grid[1] * keyframe_grid[2]
+    target_rows = grid[0] * grid[1] * grid[2]
+    keyframe_start = text_rows
+    target_start = text_rows + keyframe_rows + audio_rows
+    seq_len = target_start + target_rows
+    generated, reference = budgets(metadata)
+    return dict(metadata=metadata, plan=plan, choice=choice, keyframe_grid=keyframe_grid, keyframe_start=keyframe_start,
+                target_start=target_start, seq_len=seq_len, generated=generated, reference=reference,
+                layers=layers, grid=grid, text_rows=text_rows, audio_rows=audio_rows)
+
+
+def case_tensors(tiling, case, shape):
+    """Layout, features and selection of one shape, exactly as `VedaPolicy.begin_forward` + `forward` do them."""
+    import torch  # noqa: PLC0415
+    from models.minimax_h3.veda import selection  # noqa: PLC0415
+
+    reference_span = tiling.TiledSpan(case["keyframe_start"], case["keyframe_grid"],
+                                      tiling.least_padding_shape(case["keyframe_grid"]))
+    target_span = tiling.TiledSpan(case["target_start"], case["grid"], shape)
+    spans = ([] if case["reference"].keeps_all else [reference_span]) + [target_span]
+    layout = tiling.build_tile_layout(spans, case["seq_len"], "cpu")
+
+    generator = torch.Generator().manual_seed(4242 + shape.t * 100 + shape.h * 10 + shape.w)
+    packed = torch.randn(case["seq_len"], HEADS, HEAD_DIM, generator=generator).bfloat16()
+    heads = torch.arange(HEADS)
+    q_tiles = tiling.gather_tiles(packed, layout, heads)
+    k_tiles = tiling.gather_tiles(packed.flip(2).contiguous(), layout, heads)  # a different tensor, same layout
+    features_q = pool_features(tiling, q_tiles, layout)
+    features_k = pool_features(tiling, k_tiles, layout)
+    scores = stand_in_scores(features_q, features_k)
+
+    blocks = selection.column_blocks(layout, case["generated"], case["reference"])
+    index, keep = selection.select(scores, layout, blocks)
+    mask = selection.block_mask(index, keep, layout)
+    table, count = selection.tile_index_list(mask)
+    return dict(layout=layout, q_tiles=q_tiles, k_tiles=k_tiles, features_q=features_q, features_k=features_k,
+                scores=scores, blocks=blocks, index=index, keep=keep, mask=mask, table=table, count=count)
+
+
+# ------------------------------------------------------------------------------------------------ capture (GPU)
+def capture(case, per_shape, out_dir: Path) -> dict:
+    """The Triton selection tables and the Triton sparse output for the same layout, scores and selection."""
+    if os.environ.get("ZETHUS_GPU_LEASE_HELD") != "1":
+        raise SystemExit("--capture runs Triton on the GPU; take the lease first (tools/ops/gpu_lease.py acquire)")
+    import torch  # noqa: PLC0415
+    from models.minimax_h3.veda import preprocess, sparse_bf16  # noqa: PLC0415
+
+    records: list[tuple[str, str, tuple[int, ...], bytes]] = []
+    compared: dict[str, dict] = {}
+    engine = str(Path(os.environ.get("ZETHUS_REFERENCE_ENGINE", r"G:\1ai\Wan2GP")))
+    for shape_key, data in per_shape.items():
+        layout = data["layout"]
+        device = torch.device("cuda:0")
+        scores = data["scores"].to(device)
+        index, count = preprocess.indices(scores, layout, data["blocks"])
+        torch.cuda.synchronize()
+        table_torch = data["table"].to(device)
+        count_torch = data["count"].to(device)
+        rows = torch.arange(layout.n_tiles, device=device)
+        same_index = int((index[:, rows, :] == table_torch).all(-1).sum())
+        compared[shape_key] = {
+            "heads": int(index.shape[0]),
+            "tiles": int(index.shape[1]),
+            "count_equal": int((count == count_torch).sum()),
+            "count_total": int(count.numel()),
+            "index_rows_equal": same_index,
+            "index_rows_total": int(index.shape[0] * index.shape[1]),
+        }
+        records.append((f"{shape_key}/triton_index", "I32", tuple(index.shape), index.cpu().numpy().tobytes()))
+        records.append((f"{shape_key}/triton_count", "I32", tuple(count.shape), count.cpu().numpy().tobytes()))
+        # The engine's own attention on the Triton tables (the sparse kernel this repo's op 18 replaces).
+        q = data["q_tiles"].to(device)
+        k = data["k_tiles"].to(device)
+        v = k
+        out = sparse_bf16.attend(q, k, v, index, count, layout.valid_count.to(device))
+        torch.cuda.synchronize()
+        records.append((f"{shape_key}/triton_out", "BF16", tuple(out.shape), out.view(torch.int16).cpu().numpy().view(np.uint16).tobytes()))
+        del scores, index, count, q, k, v, out
+        torch.cuda.empty_cache()
+    path = out_dir / "h3_veda_layer_triton.safetensors"
+    write_safetensors(path, records)
+    return {"present": True, "file": path.name, "file_sha256": sha256_of(path), "engine": engine,
+            "device": torch.cuda.get_device_properties(0).name, "torch": torch.__version__,
+            "hip": torch.version.hip or "", "compared_with_the_torch_path": compared,
+            "tensors": [tensor_record(n, d, s, b) for n, d, s, b in records]}
+
+
+# ------------------------------------------------------------------------------------------------ main
+def main() -> int:
+    parser = argparse.ArgumentParser(description="The Veda layer's geometry and selection, as bit-exact goldens.")
+    parser.add_argument("--layers", type=int, nargs="+", default=[0, 49])
+    parser.add_argument("--grid", type=int, nargs=3, default=[8, 16, 16])
+    parser.add_argument("--text-rows", type=int, default=20)
+    parser.add_argument("--audio-rows", type=int, default=12)
+    parser.add_argument("--out-dir", default=str(GOLDEN_DIR))
+    parser.add_argument("--summary", default=str(SUMMARY_PATH))
+    parser.add_argument("--capture", action="store_true")
+    parser.add_argument("--scores", default="", help="a safetensors with <shape>/scores to use instead of the stand-in")
+    args = parser.parse_args()
+
+    if not args.capture:
+        os.environ["HIP_VISIBLE_DEVICES"] = "-1"
+        os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    plans, tiling, selection = engine_modules()
+    case = build_case(plans, tiling, args.layers, tuple(args.grid), args.text_rows, args.audio_rows)
+    if not PREDICTOR.is_file():
+        raise SystemExit(f"the Veda predictor bundle is absent: {PREDICTOR}")
+
+    shapes: dict[str, object] = {}
+    for layer in args.layers:
+        for shape in sorted(set(case["plan"].head_shape[layer])):
+            shapes[str(case["plan"].shapes[shape])] = case["plan"].shapes[shape]
+    per_shape = {key: case_tensors(tiling, case, shape) for key, shape in shapes.items()}
+
+    records: list[tuple[str, str, tuple[int, ...], bytes]] = []
+    shape_docs: list[dict] = []
+    for key, data in per_shape.items():
+        layout = data["layout"]
+        features_q = data["features_q"].numpy()
+        scores = data["scores"].numpy()
+        table = data["table"].numpy().astype(np.int32)
+        count = data["count"].numpy().astype(np.int32)
+        records += [
+            (f"{key}/perm", "I64", (layout.perm.numel(),), layout.perm.numpy().astype(np.int64).tobytes()),
+            (f"{key}/gather_index", "I64", (layout.gather_index.numel(),), layout.gather_index.numpy().astype(np.int64).tobytes()),
+            (f"{key}/scatter_index", "I64", (layout.scatter_index.numel(),), layout.scatter_index.numpy().astype(np.int64).tobytes()),
+            (f"{key}/valid_count", "I32", (layout.valid_count.numel(),), layout.valid_count.numpy().astype(np.int32).tobytes()),
+            (f"{key}/features_q", "F32", features_q.shape, features_q.astype(np.float32).tobytes()),
+            (f"{key}/scores", "F32", scores.shape, scores.astype(np.float32).tobytes()),
+            (f"{key}/index", "I32", table.shape, table.tobytes()),
+            (f"{key}/count", "I32", count.shape, count.tobytes()),
+        ]
+        shape_docs.append({
+            "shape": key,
+            "n_tiles": int(layout.n_tiles),
+            "n_video_tiles": int(layout.n_video_tiles),
+            "n_ref_tiles": int(layout.n_ref_tiles),
+            "n_global_tiles": int(layout.n_global_tiles),
+            "ref_tokens": int(layout.ref_tokens),
+            "target_tokens": int(layout.target_tokens),
+            "seq_len": int(layout.seq_len),
+            "valid_count": [int(v) for v in layout.valid_count.tolist()],
+            "partial_tiles": [int(v) for v in layout.partial_tiles.tolist()],
+            "heads_sharing_it": [layer for layer in args.layers
+                                 if key in {str(case["plan"].shapes[s]) for s in case["plan"].head_shape[layer]}],
+            "budgets": {"generated": case["generated"].describe(), "reference": case["reference"].describe()},
+            "features": tensor_record(f"{key}/features_q", "F32", features_q.shape, features_q.astype(np.float32).tobytes()),
+            "scores": tensor_record(f"{key}/scores", "F32", scores.shape, scores.astype(np.float32).tobytes()),
+            "index": tensor_record(f"{key}/index", "I32", table.shape, table.tobytes()),
+            "count": tensor_record(f"{key}/count", "I32", count.shape, count.tobytes()),
+        })
+    # The tile shapes belong to the plan, not to the layout.
+    for doc, key in zip(shape_docs, shapes):
+        doc["tile_shape"] = [int(v) for v in str(key).split("x")]
+
+    cases_path = out_dir / "h3_veda_layer_cases.safetensors"
+    write_safetensors(cases_path, records)
+    capture_doc: dict = {"present": False}
+    if args.capture:
+        capture_doc = capture(case, per_shape, out_dir)
+
+    summary = {
+        "schema": SCHEMA,
+        "generator": "native/tools/h3_veda_layer_golden.py",
+        "engine": "backend/engine/models/minimax_h3/veda",
+        "rules": {
+            "layout": "tiling.build_tile_layout, read through backend/engine/models/minimax_h3/veda/tiling.py",
+            "pool": "attention.pool_tiles: FP32 mean / max / min over a tile's real rows, padding excluded from the extrema",
+            "selection": "selection.column_blocks + select + block_mask + tile_index_list (the Torch path; --capture "
+                         "compares it with the Triton preprocess.indices production actually runs)",
+            "scores": "STAND-IN: pooled_q[:, :128] @ pooled_k[:, :128].T / sqrt(128); the predictor's own scores are "
+                      "captured separately and can replace it with --scores",
+        },
+        "predictor": {"path": str(PREDICTOR.relative_to(REPO)), "sha256": sha256_of(PREDICTOR),
+                      "format": case["metadata"].get("format"), "keep_ratio": case["metadata"].get("keep_ratio")},
+        "case": {
+            "packed_order": "text | keyframe video | audio | target video",
+            "grid": list(case["grid"]), "keyframe_grid": list(case["keyframe_grid"]),
+            "text_rows": case["text_rows"], "audio_rows": case["audio_rows"],
+            "keyframe_start": case["keyframe_start"], "target_start": case["target_start"], "seq_len": case["seq_len"],
+            "layers": args.layers, "plan": case["plan"].name, "plan_grid": list(case["plan"].grid),
+            "plan_exact": case["choice"].exact, "plan_how": case["choice"].how,
+        },
+        "shapes": shape_docs,
+        "cases_file": cases_path.name,
+        "cases_sha256": sha256_of(cases_path),
+        "capture": capture_doc,
+    }
+    summary_path = Path(args.summary)
+    summary_path.parent.mkdir(parents=True, exist_ok=True)
+    summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    print(f"[golden] {cases_path} ({cases_path.stat().st_size / 1e3:.1f} KB)")
+    for doc in shape_docs:
+        print(f"[shape] {doc['shape']:9s} tiles {doc['n_tiles']:3d} video {doc['n_video_tiles']:3d} "
+              f"ref {doc['n_ref_tiles']:3d} global {doc['n_global_tiles']:3d} valid {doc['valid_count']}")
+    print(f"[summary] {summary_path} ({summary_path.stat().st_size / 1e3:.1f} KB)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
