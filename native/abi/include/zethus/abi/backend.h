@@ -436,8 +436,8 @@ typedef struct zethus_gemm_report {
  *                  out[i, :] = the sum over j of p[i, j] * v[j, :]            (per sequence and head)
  *                Accumulation is float32. The order of accumulation, and the rounding of the probabilities to bf16 between
  *                the two products, are the backend's, so the result agrees with the exact one to bf16 resolution and is
- *                not bit-identical across backends (VEDA_SPARSE_ATTN is). out is rounded once, to nearest even, and may
- *                overlap no other buffer.
+ *                not bit-identical across backends (VEDA_SPARSE_ATTN is held to a reference's bits, below). out is
+ *                rounded once, to nearest even, and may overlap no other buffer.
  *
  * VEDA_SPARSE_ATTN  Block-sparse self attention over tiles of 128 rows. The sequence is padded into whole tiles: rows = S, a
  *                multiple of 128 and so T = S / 128 tiles, and T is at most 256; heads = H, head_dim = 128; attn_batch and
@@ -467,12 +467,16 @@ typedef struct zethus_gemm_report {
  *                unspecified.
  *                The arithmetic is not left to the backend. The tiles the next layer keeps are a discrete top-k of what this
  *                operation produced, so a result that differs in a last bit changes later selections, and a latent that
- *                has gone through fifty layers of them is no longer the reference's. The operation is therefore defined
- *                bit for bit by backend/engine/models/minimax_h3/veda/sparse_bf16.py (fp32 scores, the scale as one
- *                separately rounded float32 multiply, exp2, the bf16 probability matrix, acc / l with an IEEE division),
- *                reproduced by the host reference in native/backends/common; a backend that does not produce those bits
- *                answers Unsupported. A device kernel built for it must not contract the scale multiply into a fused
- *                multiply-add (-ffp-contract=off). out may overlap no other buffer.
+ *                has gone through fifty layers of them is no longer the reference's. The operation is therefore defined by
+ *                backend/engine/models/minimax_h3/veda/sparse_bf16.py (bf16 operands into matrix-core dot products with
+ *                float32 accumulation, the scale as one separately rounded float32 multiply, exp2, the bf16 probability
+ *                matrix, acc / l with an IEEE division), and a DEVICE backend (ZETHUS_BACKEND_FLAG_DEVICE) answers with
+ *                that reference's own bits on the same matrix hardware, or answers Unsupported: it is never approximated
+ *                on a device. A device kernel built for it must not contract the scale multiply into a fused
+ *                multiply-add (-ffp-contract=off). A host reference (a backend without that flag) follows the same
+ *                structure and rounding points but cannot reproduce a matrix core's accumulation, which is not a
+ *                correctly rounded sum, so it agrees with the reference to about 1e-4 relative L2 and is good for what
+ *                the CPU tests and a parity run on the host need, not for bit identity. out may overlap no other buffer.
  */
 typedef int32_t zethus_op_kind;
 
