@@ -614,15 +614,23 @@ def section_routing() -> None:
     from app.engine import engine_bridge
     events: list[dict] = []
     emit = events.append
+    # the Z-094 promotion put ltx25_distilled on the shipped manifest (windows+gfx1100,
+    # e2e_verified, hybrid): with no core advertising it the family still routes to the
+    # worker, but the reason must name the unavailability explicitly - a promoted family
+    # never silently looks unqualified (route-promotion gate, Z-129 era)
+    from app.engine.ipc import routing as _routing
+    _routing._core_caps_cache["capabilities"] = None
     result = engine_bridge.dispatch_generate(
         {"job_id": "d1", "model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
          "prompt": "p", "resolution": "640x384", "steps": 4},
         emit=emit, hardware=gfx)
-    check("dispatch default manifest -> legacy (returns None, route event carries reason)",
+    check("dispatch default manifest -> promoted but unconnected routes legacy, "
+          "naming the unavailability (returns None, route event carries reason)",
           result is None
           and events[0]["event"] == "route_selected"
           and events[0]["route"]["mode"] == "legacy"
-          and "Python worker" in events[0]["route"]["reason"],
+          and "no connected core advertises it" in events[0]["route"]["reason"]
+          and "never downgrades" in events[0]["route"]["reason"],
           events[0]["route"]["reason"])
 
     # the dispatch tests route through the temp manifest (ZETHUS_NATIVE_ROUTES),
@@ -731,9 +739,14 @@ def section_force_differential() -> None:
         os.environ.pop(env_key, None)
         d = routing.route_for(job["model_id"], "ltx25_distilled", hardware=gfx,
                               core_capabilities={"model.ltx25_distilled": "production_enabled"})
-        check("force: diagnostic route is inert without the env",
-              d.mode == "legacy" and d.forced is False
-              and "diagnostic" not in d.reason.lower(), d.reason)
+        # since the Z-094 promotion the family qualifies through the PRODUCTION entry
+        # (hybrid, its own Z-094 receipt reason): the diagnostic route stays inert -
+        # the grant carries the production reason, never the diagnostic one
+        check("force: diagnostic route is inert without the env (the production "
+              "promotion grants, with its own reason)",
+              d.mode == "hybrid" and d.forced is False
+              and "diagnostic" not in d.reason.lower()
+              and "z094" in d.reason.lower(), d.reason)
 
         # 2. the env alone decides: native, forced, carrying the diagnostic route's
         #    own reason and qualification in the receipt
