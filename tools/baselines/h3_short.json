@@ -154,36 +154,55 @@
     "kind": "staged native reference latents",
     "producer": "ZCode-2 (Agent-Supervisor), Z-143: the canonical h3-short legacy Veda reference run",
     "recipe": "MiniMax-H3-FL2VA_int8_convrot, 832x480, 22 frames, 8 steps, seed 1234, WGP_H3_DUMP_LATENTS=S:\\Zethus\\Temp\\golden\\h3_short_legacy_latents.pt, under a GPU lease",
-    "receipt": null,
-    "receipt_note": "Pinned once Z-143 lands its dump receipt (outputs/receipts/<stamp>_z143_h3_legacy_anchor.json). Until then the gate treats a missing anchor as informative, not blocking: a receipt that carries no legacy comparison is judged on its own native evidence.",
-    "video_latent_sha256": null,
-    "audio_latent_sha256": null,
+    "receipt": "outputs/receipts/20261029-102630_z143_h3_legacy_anchor.json",
+    "runner_receipt": "outputs/receipts/20261029-102406_z143_h3_legacy_anchor_pass.json",
+    "runner_verdict": "PASS",
+    "video_latent_sha256": "196f821bbd309203fd1a1946e4c95562047a0c81e3b87e22e7e58886c1c52afb",
+    "audio_latent_sha256": "db605750f6314c74ce8f5c5a1e2fe233c988f25e02a0ba7c58f28336d40620d3",
+    "output_mp4_sha256": "16ad43e78196ec8b0b29dc0991cf7b9b4aec1451f2de7b435e75b8ac94a0836b",
     "video_latent_shape": [
       1,
       24,
-      6,
+      7,
       30,
       52
     ],
-    "shape_note": "latent_t = video_latent_frames(22), latent_h = ceil(480/16) = 30, latent_w = ceil(832/16) = 52, channels 24, batch 1. latent_t is recorded by the dump; the [6] here is the plan's expectation, not a measured value.",
+    "shape_note": "MEASURED by Z-143, replacing the plan's expectation: latent_t = 7 for 22 frames (the plan guessed 6), latent_h = 30, latent_w = 52 (480/16, 832/16), channels 24, batch 1. The dump is the final denoised video latent exactly as the video VAE receives it.",
     "audio_latent_shape": [
       1,
-      128,
-      74
+      32,
+      2,
+      42
     ],
+    "audio_shape_note": "MEASURED by Z-143: [1, 32, 2, 42] is the H3 joint audio latent the audio VAE actually consumes. The baseline's earlier [1, 128, 74] was a guess from unpack_audio's signature, not a measurement; the measurement wins.",
+    "legacy_converged_step_s": 4.8514,
+    "legacy_step_times_s": [
+      20.7547,
+      11.745,
+      8.6764,
+      7.1376,
+      6.2169,
+      5.6051,
+      5.1685,
+      4.8514
+    ],
+    "legacy_converged_note": "the PyTorch ground-truth run decayed 20.75 -> 4.85 s and landed inside BOTH the Z-050 exit ceiling (7.47) and the stretch (6.50). This is the number the native core must reach or beat: the legacy reference is the reference implementation, so a native run slower than 4.85 s/step on the same geometry is not converged relative to the engine it replaces.",
+    "legacy_peak_dedicated_mb": 14864.1,
+    "legacy_spill_mb": 0.0,
     "noise_tape": {
       "generator": "torch.Generator(device=\"cpu\").manual_seed(int(seed))",
       "video_noise_shape": [
         1,
         24,
-        6,
+        7,
         30,
         52
       ],
       "audio_noise_shape": [
         1,
-        128,
-        74
+        32,
+        2,
+        42
       ],
       "determinism": "the same generator stream feeds the video draw then the audio draw, per pipeline.py 1169-1186; staging the exact CPU tensors is what lets the native core match PyTorch tensor-for-tensor"
     }
@@ -220,8 +239,9 @@
       "converged_step_s_max": 7.47,
       "converged_step_s_stretch": 6.50,
       "dense_flash_step_s_max": 10.54,
-      "source": "outputs/receipts/20261028_z050_h3_veda_timing_pass.json: Veda last reported step 7.4706 s, dense flash 10.5388 s, on this exact geometry and seed",
-      "caveat": "both arms decay monotonically and neither flattened in 8 steps, so 7.47 / 10.54 are the best converged samples; the 8-step means are 8.95 / 12.65. The gate reads the converged sample, matching Z-050's own verdict."
+      "legacy_reference_converged_step_s": 4.8514,
+      "source": "outputs/receipts/20261028_z050_h3_veda_timing_pass.json: Veda last reported step 7.4706 s, dense flash 10.5388 s, on this exact geometry and seed. The legacy reference converged step (4.8514 s) is the Z-143 PyTorch ground-truth run, pinned as the bar the native core must meet or beat.",
+      "caveat": "the Z-050 arms decay monotonically and neither flattened in 8 steps, so 7.47 / 10.54 are the best converged samples; the 8-step means are 8.95 / 12.65. The gate reads the converged sample, matching Z-050's own verdict. The legacy anchor is the reference implementation's own converged sample, so it is the stricter and more meaningful target; the Z-050 ceilings remain the exit gate because they are what the native route was measured at."
     }
   },
   "phases": {

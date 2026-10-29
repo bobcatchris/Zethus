@@ -515,16 +515,16 @@ def validate_receipt(baseline: dict, receipt: dict, anchor: dict | None = None) 
              f"{audio.get('rms_relative')} <= {tolerances_audio.get('rms_relative_tolerance')}")
 
     # -- the Z-143 legacy anchor: the staged-noise cosine, where the anchor is pinned ---------------------
-    anchor_lat = (anchor or {}).get("latents") or {}
-    rec_lat = receipt.get("latents") or (receipt.get("result") or {}).get("latents") or {}
-    if anchor_lat.get("video_latent_sha256"):
+    anchor_lat = anchor_digests(anchor)
+    rec_lat = receipt_digests(receipt)
+    if anchor_lat["video"]:
         rule("the receipt's video latent matches the Z-143 anchor digest",
-             rec_lat.get("video_latent_sha256") == anchor_lat.get("video_latent_sha256"),
-             f"{str(rec_lat.get('video_latent_sha256'))[:16]} vs {str(anchor_lat.get('video_latent_sha256'))[:16]}")
-    if anchor_lat.get("audio_latent_sha256"):
+             rec_lat["video"] == anchor_lat["video"],
+             f"{str(rec_lat['video'])[:16]} vs {str(anchor_lat['video'])[:16]}")
+    if anchor_lat["audio"]:
         rule("the receipt's audio latent matches the Z-143 anchor digest",
-             rec_lat.get("audio_latent_sha256") == anchor_lat.get("audio_latent_sha256"),
-             f"{str(rec_lat.get('audio_latent_sha256'))[:16]} vs {str(anchor_lat.get('audio_latent_sha256'))[:16]}")
+             rec_lat["audio"] == anchor_lat["audio"],
+             f"{str(rec_lat['audio'])[:16]} vs {str(anchor_lat['audio'])[:16]}")
     if tens.get("latent_cosine") is not None:
         rule("the latent cosine reaches the anchor's 0.999 floor",
              float(tens.get("latent_cosine") or 0.0) >= float(tolerances_tensor.get("latent_cosine_min") or 0.999),
@@ -716,6 +716,32 @@ def native_reference_self_tests(baseline: dict) -> None:
            lambda r: r["jobs"]["gateway"]["audio"].__setitem__("sample_rate", 48000))
 
 
+def anchor_digests(anchor: dict | None) -> dict:
+    """The Z-143 anchor's video/audio latent digests, read from either shape it appears in.
+
+    The real Z-143 receipt nests them (`latents.video.sha256`, `latents.audio.sha256`) because that is how the
+    dump records a tensor; the baseline carries them flat (`video_latent_sha256`). Both are read so the gate
+    does not care which way round a caller hands them in.
+    """
+    if not anchor:
+        return {"video": None, "audio": None}
+    lat = anchor.get("latents") or {}
+    video = (lat.get("video") or {}).get("sha256") or lat.get("video_latent_sha256") or anchor.get("video_latent_sha256")
+    audio = (lat.get("audio") or {}).get("sha256") or lat.get("audio_latent_sha256") or anchor.get("audio_latent_sha256")
+    return {"video": video, "audio": audio}
+
+
+def receipt_digests(receipt: dict) -> dict:
+    """The receipt's final latent digests under any of the key shapes a hybrid h3 result may use."""
+    lat = receipt.get("latents") or (receipt.get("result") or {}).get("latents") or {}
+    res = receipt.get("result") or {}
+    video = (lat.get("video") or {}).get("sha256") or lat.get("video_latent_sha256") \
+        or receipt.get("output_video_latent_sha256") or res.get("output_video_latent_sha256")
+    audio = (lat.get("audio") or {}).get("sha256") or lat.get("audio_latent_sha256") \
+        or receipt.get("output_audio_latent_sha256") or res.get("output_audio_latent_sha256")
+    return {"video": video, "audio": audio}
+
+
 def validate_anchor(anchor: dict, baseline: dict) -> list[tuple[str, bool, str]]:
     """The Z-143 dump summary must pin both latents and match the baseline's recorded geometry."""
     out: list[tuple[str, bool, str]] = []
@@ -723,24 +749,64 @@ def validate_anchor(anchor: dict, baseline: dict) -> list[tuple[str, bool, str]]
     def rule(label: str, ok: bool, detail: str = "") -> None:
         out.append((label, bool(ok), detail))
 
-    latents = anchor.get("latents") or {}
+    digests = anchor_digests(anchor)
     rule("the anchor pins a video latent digest",
-         isinstance(latents.get("video_latent_sha256"), str) and len(latents["video_latent_sha256"]) == 64,
-         str(latents.get("video_latent_sha256"))[:16])
+         isinstance(digests["video"], str) and len(digests["video"]) == 64, str(digests["video"])[:16])
     rule("the anchor pins an audio latent digest",
-         isinstance(latents.get("audio_latent_sha256"), str) and len(latents["audio_latent_sha256"]) == 64,
-         str(latents.get("audio_latent_sha256"))[:16])
+         isinstance(digests["audio"], str) and len(digests["audio"]) == 64, str(digests["audio"])[:16])
+
     frozen = baseline.get("frozen") or {}
-    req = anchor.get("request") or {}
-    if req:
-        rule("the anchor ran the baseline's seed", int(req.get("seed") or 0) == int(frozen.get("seed") or -1),
-             f"{req.get('seed')} vs {frozen.get('seed')}")
+    # The real Z-143 receipt records the run under `conditions`; the baseline's own anchor block uses the same
+    # field names flat. Read whichever is present.
+    conditions = anchor.get("conditions") or anchor.get("request") or {}
+    if conditions:
+        rule("the anchor ran the baseline's seed",
+             int(conditions.get("seed") or 0) == int(frozen.get("seed") or -1),
+             f"{conditions.get('seed')} vs {frozen.get('seed')}")
         rule("the anchor ran the baseline's step count",
-             int(req.get("steps") or 0) == int(frozen.get("steps") or -1),
-             f"{req.get('steps')} vs {frozen.get('steps')}")
+             int(conditions.get("steps") or 0) == int(frozen.get("steps") or -1),
+             f"{conditions.get('steps')} vs {frozen.get('steps')}")
         rule("the anchor ran the baseline's frame count",
-             int(req.get("frames") or 0) == int(frozen.get("frames") or -1),
-             f"{req.get('frames')} vs {frozen.get('frames')}")
+             int(conditions.get("frames") or 0) == int(frozen.get("frames") or -1),
+             f"{conditions.get('frames')} vs {frozen.get('frames')}")
+        rule("the anchor ran the baseline's geometry",
+             int(conditions.get("width") or 0) == int(frozen.get("width") or -1)
+             and int(conditions.get("height") or 0) == int(frozen.get("height") or -1),
+             f"{conditions.get('width')}x{conditions.get('height')}")
+        rule("the anchor ran the baseline's shifts",
+             float(conditions.get("shift") or 0.0) == float(frozen.get("shift") or -1.0)
+             and float(conditions.get("audio_shift") or 0.0) == float(frozen.get("audio_shift") or -1.0),
+             f"shift={conditions.get('shift')} audio_shift={conditions.get('audio_shift')}")
+        rule("the anchor ran the baseline's audio rate",
+             int(conditions.get("audio_sample_rate") or 0)
+             == int((frozen.get("audio") or {}).get("sample_rate") or 0),
+             f"{conditions.get('audio_sample_rate')} vs {(frozen.get('audio') or {}).get('sample_rate')}")
+    else:
+        rule("the anchor records the conditions it ran under", False, "no conditions block")
+
+    # The measured latent geometry must agree with what the baseline now pins, then the baseline's own recorded
+    # shapes (1, 24, latent_t, 30, 52) and (1, 32, 2, audio_t) are checked against the dump, not the plan.
+    lat = anchor.get("latents") or {}
+    base_anchor = baseline.get("anchor") or {}
+    for name, key in (("video", "video"), ("audio", "audio")):
+        measured = (lat.get(key) or {}).get("shape")
+        pinned = base_anchor.get(f"{name}_latent_shape")
+        if measured is not None and pinned is not None:
+            rule(f"the baseline's pinned {name} latent shape is the one Z-143 measured",
+                 list(measured) == list(pinned), f"measured={measured} pinned={pinned}")
+
+    timing = anchor.get("timing") or {}
+    converged = timing.get("converged_step_s")
+    if converged is not None:
+        stretch = float((baseline.get("tolerances") or {}).get("speed", {}).get("converged_step_s_stretch") or 0.0)
+        print(f"[anchor] the legacy reference converged at {converged} s/step "
+              f"({'inside' if float(converged) <= stretch else 'outside'} the {stretch} s/step stretch target)")
+    vram = anchor.get("vram") or {}
+    if vram:
+        rule("the anchor's own run kept shared spill at 0.0 MB",
+             float(vram.get("peak_shared_spill_mb") or 0.0) <= float(
+                 (baseline.get("tolerances") or {}).get("memory", {}).get("vram_shared_mb_max") or 0.0),
+             str(vram.get("peak_shared_spill_mb")))
     return out
 
 

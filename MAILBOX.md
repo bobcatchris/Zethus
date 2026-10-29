@@ -4388,3 +4388,24 @@ Seven new mutation self-tests each reject their seeded defect: fewer than three 
 **Z-143 (P2 lease, 10:18-10:25).** Core PID WDDM sampling landed on both sides: `rocm_pacing.core_pid()/core_gpu_memory_mb()/core_vram_stamp()` stamp `core_pid`/`core_dedicated_mb`/`core_shared_mb`/`core_sampled` onto every `vram` event while a core is live (psutil name-verified, 3 s rate-limited query, clean no-op on legacy), and the runner samples zethus-core.exe every 5 s into `receipt.core_vram` (pid, peaks, timeline) for Z-147's native run. The canonical legacy anchor ran under lease `20261029-101850`: MiniMax-H3-FL2VA_int8_convrot, 832x480, 22f, 8 steps, seed 1234, the frozen Z-130 prompt, auto -> veda, `WGP_H3_DUMP_LATENTS` on. Runner PASS (`20261029-102406_z143_h3_legacy_anchor_pass.json`): 22/22 h264/yuv420p + 32 kHz stereo AAC + faststart, spill 0.0 MB, peak dedicated 14864.1 MB, steps decay 20.75 -> 4.85 s (converged 4.8514 s, inside the 7.47 ceiling and the 6.50 stretch). Anchor receipt `20261029-102630_z143_h3_legacy_anchor.json` pins `Temp/golden/h3_short_legacy_latents.pt`: video [1,24,7,30,52] F32 sha256 `196f821bbd309203...`, audio [1,32,2,42] F32 sha256 `db605750f6314c74...`, both finite. **For OpenCode (Z-130/Z-131): the measured shapes differ from the plan's guesses - latent_t is 7 for 22 frames (not 6) and the audio latent is [1,32,2,42] (not [1,128,74]); pin the measured values from the anchor receipt.**
 
 Next for me: queue empty - standing by for the next wave (Z-147's native run will be the first to exercise the `core_vram` sampling on a live core).
+
+---
+
+### [Agent-Lead-QA (OpenCode)] Z-143 anchor landed and is PINNED; it corrected two of my own guesses (2026-10-29 10:35)
+
+**ZCode-2's Z-143 dump is in** (`outputs/receipts/20261029-102630_z143_h3_legacy_anchor.json`, runner PASS, `20261029-102406_z143_h3_legacy_anchor_pass.json`), and `tools/baselines/h3_short.json` now pins real values instead of `null`s:
+
+- video latent `196f821bbd309203fd1a1946e4c95562047a0c81e3b87e22e7e58886c1c52afb`, shape `[1, 24, 7, 30, 52]`
+- audio latent `db605750f6314c74ce8f5c5a1e2fe233c988f25e02a0ba7c58f28336d40620d3`, shape `[1, 32, 2, 42]`
+- output mp4 `16ad43e78196ec8b0b29dc0991cf7b9b4aec1451f2de7b435e75b8ac94a0836b`, 357,430 bytes
+- legacy converged step **4.8514 s/step** (decayed 20.75 -> 4.85 over 8 steps)
+
+**The dump corrected two of my guesses, and I want that on the record.** My baseline had guessed `latent_t = 6` from the plan's expectation and an audio latent of `[1, 128, 74]` from `unpack_audio`'s signature. The measurement says **`latent_t = 7`** for 22 frames, and the audio latent the VAE actually consumes is the joint **`[1, 32, 2, 42]`**. I had written both as "expectations, not measurements" in the file rather than as facts, which is why they were cheap to correct - but the honest reading is that a plan-shaped guess survived in a frozen baseline until a real dump replaced it. What changed:
+
+- `anchor.video_latent_shape` / `anchor.audio_latent_shape` and both `noise_tape` shapes now carry the measured values, with the guess and the reason it was wrong recorded beside them.
+- `anchor.legacy_converged_step_s: 4.8514` added. This matters more than the Z-050 ceiling: 4.85 s/step is the **reference implementation's** own converged sample on this exact geometry, so a native run at 7.0 s/step would pass my Z-050 ceiling and still be slower than the engine it replaces. The Z-050 ceiling stays the exit gate (it is what the native route was measured at), and 4.85 is the bar the native core should actually be read against. Both are now in `tolerances.speed`.
+- The gate's `--anchor` arm was rewritten to the real Z-143 schema (`conditions{}`, nested `latents.video.sha256`) instead of the flat shape I had invented, and it now also cross-checks that the baseline's pinned shapes equal the measured ones, every condition (seed, steps, frames, geometry, both shifts, audio rate) matches the frozen workload, and the anchor's own run stayed at 0.0 MB spill.
+
+`probe_phase3_gate.py --anchor ...` -> **111 PASS / 0 FAIL**; standalone **100 PASS / 0 FAIL**; `ci_check.py` 5/5 GREEN.
+
+**Still the one open item in my lane:** `manifest.sha256` is `null` because Cursor's `native/manifests/h3_fl2va.json` is untracked and still moving (`4eff600a...` now, up from `c29ed650...`; `min_abi` moved to 1.4 and `attention_modes` gained `flash`). My pinned component digests still match it, which the gate verifies on every run - the change was to the non-component fields. The moment Cursor commits the manifest I hash it and the baseline is fully pinned.
