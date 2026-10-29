@@ -1440,3 +1440,193 @@ ZT_TEST(hip_veda_pool, the_trip_pool_features_match_the_engines_pool_tiles) {
   }
   ZT_CHECK(shapes_checked > 0);
 }
+
+// ------------------------------------------------------------------------------------------------ CPU: ABI 1.5
+// GATHER_TILES and SCATTER_TILES through the C ABI on the layout's own permutation: a packed tensor gathered into tile
+// order and scattered back must be the tensor it started as, for every row (the global rows included).
+ZT_TEST(hip_veda_abi, gather_and_scatter_round_trip_through_the_c_abi) {
+  const fs::path summary = fs::path(ZETHUS_REPO_ROOT_DIR) / "native" / "tests" / "data" / "h3_veda_layer_golden.json";
+  if (!fs::is_regular_file(summary)) {
+    ZT_SKIP("the layer golden summary " + summary.string() + " is absent (run native/tools/h3_veda_layer_golden.py)");
+  }
+  std::ifstream in(summary, std::ios::binary);
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  zethus::Result<zethus::json::Value> parsed = zethus::json::parse(text);
+  ZT_REQUIRE_OK(parsed);
+  const zethus::json::Value& root = parsed.value();
+  const zethus::json::Value& doc = member(root, "shapes", "layer summary").as_array().front();
+  const zethus::json::Value& spans_value = member(doc, "spans", "shape");
+  const auto ints = [](const zethus::json::Value& v) {
+    std::vector<std::int64_t> out;
+    for (const zethus::json::Value& item : v.as_array()) out.push_back(static_cast<std::int64_t>(item.as_number().u64));
+    return out;
+  };
+  const auto add_span = [](std::vector<zethus::veda::Span>& spans, const zethus::json::Value& span,
+                           const std::vector<std::int64_t>& grid, const std::vector<std::int64_t>& shape) {
+    zethus::veda::Span s;
+    s.start = static_cast<std::int64_t>(member(span, "start", "span").as_number().u64);
+    s.t = grid[0];
+    s.h = grid[1];
+    s.w = grid[2];
+    s.shape = zethus::veda::TileShape{shape[0], shape[1], shape[2]};
+    spans.push_back(s);
+  };
+  std::vector<zethus::veda::Span> spans;
+  const zethus::json::Value& reference = member(spans_value, "reference", "spans");
+  const zethus::json::Value& target = member(spans_value, "target", "spans");
+  add_span(spans, reference, ints(member(reference, "grid", "reference")), ints(member(reference, "shape", "reference")));
+  add_span(spans, target, ints(member(target, "grid", "target")), ints(member(target, "shape", "target")));
+  const std::int64_t seq_len = int_of(doc, "seq_len", "shape");
+  zethus::Result<zethus::veda::Layout> built = zethus::veda::build_layout(spans, seq_len);
+  ZT_REQUIRE_OK(built);
+  const zethus::veda::Layout& layout = built.value();
+  const std::int64_t heads = 56;
+  const std::int64_t slots = layout.num_slots();
+  const std::int64_t row_elements = heads * 128;
+
+  // The permutation as the ABI takes it: I32, -1 on padding.
+  std::vector<std::int32_t> perm(static_cast<std::size_t>(slots));
+  for (std::int64_t i = 0; i < slots; ++i) perm[static_cast<std::size_t>(i)] = static_cast<std::int32_t>(layout.perm[static_cast<std::size_t>(i)]);
+
+  // A deterministic packed tensor.
+  std::vector<std::uint16_t> packed(static_cast<std::size_t>(seq_len * row_elements));
+  std::uint32_t state = 12345;
+  for (std::uint16_t& value : packed) {
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    value = zethus::f32_to_bf16(static_cast<float>(static_cast<std::int32_t>(state % 2001u) - 1000) / 500.0f);
+  }
+
+  zethus_op_desc gather = zethus::host::make_op_desc();
+  gather.kind = ZETHUS_OP_GATHER_TILES;
+  gather.dtype = ZETHUS_DTYPE_BF16;
+  gather.aux_dtype = ZETHUS_DTYPE_I32;
+  gather.rows = seq_len;
+  gather.heads = heads;
+  gather.head_dim = 128;
+  gather.veda_tile_slots = slots;
+  gather.veda_row_stride = 0;
+  gather.veda_out_stride = 0;
+  gather.veda_head_first = 0;
+  gather.veda_video_tiles = 0;
+  zethus::Result<zethus::backend::OpProblem> problem = zethus::backend::validate_op_desc(&gather);
+  ZT_REQUIRE_OK(problem);
+  zethus::Result<std::vector<zethus::backend::OpBuffer>> buffers = zethus::backend::op_buffers(problem.value());
+  ZT_REQUIRE_OK(buffers);
+  ZT_REQUIRE_EQ(buffers.value().size(), 3u);
+  ZT_CHECK_EQ(buffers.value()[0].type, zethus::DType::I32);
+  ZT_CHECK_EQ(buffers.value()[1].elements, static_cast<std::uint64_t>(seq_len * row_elements));
+  ZT_CHECK_EQ(buffers.value()[2].elements, static_cast<std::uint64_t>(slots * row_elements));
+  std::vector<std::uint16_t> tiled(static_cast<std::size_t>(slots * row_elements), 0);
+  zethus::backend::OpOperands operands;
+  operands.ptr[0] = perm.data();
+  operands.ptr[1] = packed.data();
+  operands.ptr[2] = tiled.data();
+  operands.count = 3;
+  ZT_REQUIRE_OK(zethus::backend::host_op_run(problem.value(), operands));
+
+  // Zeroed padding, real rows in tile order.
+  std::size_t padding_not_zero = 0;
+  for (std::int64_t slot = 0; slot < slots; ++slot) {
+    if (layout.perm[static_cast<std::size_t>(slot)] >= 0) continue;
+    for (std::int64_t i = 0; i < row_elements; ++i) {
+      if (tiled[static_cast<std::size_t>(slot * row_elements + i)] != 0) ++padding_not_zero;
+    }
+  }
+  ZT_CHECK_EQ(padding_not_zero, 0u);
+
+  zethus_op_desc scatter = gather;
+  scatter.kind = ZETHUS_OP_SCATTER_TILES;
+  zethus::Result<zethus::backend::OpProblem> scatter_problem = zethus::backend::validate_op_desc(&scatter);
+  ZT_REQUIRE_OK(scatter_problem);
+  std::vector<std::uint16_t> back(static_cast<std::size_t>((seq_len + 1) * row_elements), 0);
+  zethus::backend::OpOperands back_operands;
+  back_operands.ptr[0] = perm.data();
+  back_operands.ptr[1] = tiled.data();
+  back_operands.ptr[2] = back.data();
+  back_operands.count = 3;
+  ZT_REQUIRE_OK(zethus::backend::host_op_run(scatter_problem.value(), back_operands));
+
+  std::size_t restored_bad = 0;
+  for (std::int64_t row = 0; row < seq_len; ++row) {
+    for (std::int64_t i = 0; i < row_elements; ++i) {
+      if (back[static_cast<std::size_t>(row * row_elements + i)] != packed[static_cast<std::size_t>(row * row_elements + i)]) {
+        ++restored_bad;
+      }
+    }
+  }
+  std::printf("    [abi] gather/scatter round trip: %lld rows, %lld slots, %zu elements not restored, %zu padding elements not zero\n",
+              static_cast<long long>(seq_len), static_cast<long long>(slots), restored_bad, padding_not_zero);
+  ZT_CHECK_EQ(restored_bad, 0u);
+}
+
+// TRIP_POOL through the C ABI on the golden's gathered tiles: the features the predictor reads, against the engine.
+ZT_TEST(hip_veda_abi, trip_pool_matches_the_golden_through_the_c_abi) {
+  const fs::path summary = fs::path(ZETHUS_REPO_ROOT_DIR) / "native" / "tests" / "data" / "h3_veda_layer_golden.json";
+  if (!fs::is_regular_file(summary)) {
+    ZT_SKIP("the layer golden summary " + summary.string() + " is absent (run native/tools/h3_veda_layer_golden.py)");
+  }
+  std::ifstream in(summary, std::ios::binary);
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  zethus::Result<zethus::json::Value> parsed = zethus::json::parse(text);
+  ZT_REQUIRE_OK(parsed);
+  const zethus::json::Value& root = parsed.value();
+  const fs::path cases_path = golden_dir() / "veda_layer" / text_of(root, "cases_file", "layer summary");
+  if (!fs::is_regular_file(cases_path)) {
+    ZT_SKIP("the layer golden tensors " + cases_path.string() + " are absent (run native/tools/h3_veda_layer_golden.py)");
+  }
+  zethus::Result<zethus::SafetensorsFile> opened = zethus::SafetensorsFile::open(cases_path);
+  ZT_REQUIRE_OK(opened);
+  const zethus::SafetensorsFile& file = opened.value();
+  const auto record_of = [](const zethus::json::Value& owner, const char* key) {
+    const zethus::json::Value& t = member(owner, key, "tensor");
+    TensorRecord record;
+    record.name = text_of(t, "name", "tensor");
+    record.dtype = text_of(t, "dtype", "tensor");
+    record.sha256 = text_of(t, "sha256", "tensor");
+    for (const zethus::json::Value& d : member(t, "shape", "tensor").as_array()) {
+      record.shape.push_back(static_cast<std::uint64_t>(d.as_number().u64));
+    }
+    return record;
+  };
+  for (const zethus::json::Value& doc : member(root, "shapes", "layer summary").as_array()) {
+    const std::vector<std::uint16_t> tiles = read_tensor<std::uint16_t>(file, record_of(doc, "q_tiles_tensor"), zethus::DType::BF16);
+    const std::vector<std::int32_t> valid = read_tensor<std::int32_t>(file, record_of(doc, "valid_count"), zethus::DType::I32);
+    const std::vector<float> golden = read_tensor<float>(file, record_of(doc, "features"), zethus::DType::F32);
+    const std::int64_t video_tiles = int_of(doc, "n_video_tiles", "shape");
+    zethus_op_desc desc = zethus::host::make_op_desc();
+    desc.kind = ZETHUS_OP_TRIP_POOL;
+    desc.dtype = ZETHUS_DTYPE_BF16;
+    desc.aux_dtype = ZETHUS_DTYPE_I32;
+    desc.rows = 0;
+    desc.heads = 56;
+    desc.head_dim = 128;
+    desc.veda_tile_slots = static_cast<std::int64_t>(valid.size()) * 128;
+    desc.veda_video_tiles = video_tiles;
+    zethus::Result<zethus::backend::OpProblem> problem = zethus::backend::validate_op_desc(&desc);
+    ZT_REQUIRE_OK(problem);
+    zethus::Result<std::vector<zethus::backend::OpBuffer>> buffers = zethus::backend::op_buffers(problem.value());
+    ZT_REQUIRE_OK(buffers);
+    ZT_REQUIRE_EQ(buffers.value().size(), 3u);
+    std::vector<float> out(static_cast<std::size_t>(56 * video_tiles * 384), 0.0f);
+    zethus::backend::OpOperands operands;
+    operands.ptr[0] = const_cast<std::uint16_t*>(tiles.data());
+    operands.ptr[1] = const_cast<std::int32_t*>(valid.data());
+    operands.ptr[2] = out.data();
+    operands.count = 3;
+    ZT_REQUIRE_OK(zethus::backend::host_op_run(problem.value(), operands));
+    double diff = 0.0;
+    double norm = 0.0;
+    double max_abs = 0.0;
+    for (std::size_t i = 0; i < golden.size(); ++i) {
+      const double d = static_cast<double>(out[i]) - static_cast<double>(golden[i]);
+      diff += d * d;
+      norm += static_cast<double>(golden[i]) * static_cast<double>(golden[i]);
+      max_abs = std::max(max_abs, std::fabs(d));
+    }
+    const double rel = norm > 0.0 ? std::sqrt(diff / norm) : std::sqrt(diff);
+    std::printf("    [abi] TRIP_POOL %s: rel L2 %.3e, max |d| %.3e\n", text_of(doc, "shape", "shape").c_str(), rel, max_abs);
+    ZT_CHECK(rel <= 1e-6);
+  }
+}

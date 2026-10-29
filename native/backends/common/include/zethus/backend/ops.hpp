@@ -35,7 +35,15 @@ enum class OpKind : std::int32_t {
   Log = ZETHUS_OP_LOG,
   FlashAttn = ZETHUS_OP_FLASH_ATTN,
   VedaSparseAttn = ZETHUS_OP_VEDA_SPARSE_ATTN,
+  GatherTiles = ZETHUS_OP_GATHER_TILES,
+  ScatterTiles = ZETHUS_OP_SCATTER_TILES,
+  TripPool = ZETHUS_OP_TRIP_POOL,
 };
+
+// The tile-order operations of ABI 1.5 (the Veda module's movement and pooling of the packed sequence).
+constexpr bool op_is_veda_tiles(OpKind kind) noexcept {
+  return kind == OpKind::GatherTiles || kind == OpKind::ScatterTiles || kind == OpKind::TripPool;
+}
 
 // The two operations of ABI 1.4 (the attention of the MiniMax H3 transformer).
 constexpr bool op_is_attention(OpKind kind) noexcept {
@@ -76,6 +84,16 @@ struct AttentionGeometry {
   std::int64_t head_group{0};         // heads swept together; 0 leaves it to the backend
 };
 
+// The geometry of the ABI 1.5 tile-order operations, as validated and with the ABI's zero-means-dense resolved. Zero
+// for every other kind.
+struct TileOrderGeometry {
+  std::int64_t head_first{0};  // first covered head of the packed tensor
+  std::int64_t slots{0};       // N = n_tiles * 128, rows of the tiled side
+  std::int64_t row_stride{0};  // elements between two rows of the packed tensor (resolved)
+  std::int64_t out_stride{0};  // elements between two rows of the tiled side (resolved)
+  std::int64_t video_tiles{0}; // TRIP_POOL: the leading tiles to pool
+};
+
 // A validated request. Every field has been checked against the ABI rules; nothing here says that a
 // particular backend supports the dtypes or extents.
 struct OpProblem {
@@ -88,6 +106,7 @@ struct OpProblem {
   float scalar{0.0f};  // likewise
   OpGeometry geometry; // CONV and DEPTH_TO_SPACE
   AttentionGeometry attention;  // FLASH_ATTN and VEDA_SPARSE_ATTN
+  TileOrderGeometry tiles;      // GATHER_TILES, SCATTER_TILES and TRIP_POOL
 
   bool has(std::uint32_t flag) const noexcept { return (flags & flag) != 0; }
 };

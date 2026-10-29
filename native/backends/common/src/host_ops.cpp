@@ -513,13 +513,13 @@ bool host_ops_dtype_supported(DType type) noexcept {
 }
 
 Status host_ops_supports(const OpProblem& p) {
-  if (op_is_attention(p.kind)) {  // the attention reference reads bf16 tensors and int32 tables only
+  if (op_is_attention(p.kind) || op_is_veda_tiles(p.kind)) {  // bf16 tensors and int32 tables only
     if (p.dtype != DType::BF16) {
-      return make_error(Errc::Unsupported, strf("the host attention reference is written for bf16 tensors; %s is not one of them (%s)",
+      return make_error(Errc::Unsupported, strf("the host reference is written for bf16 attention tensors; %s is not one of them (%s)",
                                                 dtype_name(p.dtype), describe_op(p).c_str()));
     }
-    if (p.kind == OpKind::VedaSparseAttn && p.aux_dtype != DType::I32) {
-      return make_error(Errc::Unsupported, strf("the host attention reference reads I32 selection tables; %s is not one of them (%s)",
+    if (p.aux_dtype != DType::I32) {
+      return make_error(Errc::Unsupported, strf("the host reference reads I32 selection tables; %s is not one of them (%s)",
                                                 dtype_name(p.aux_dtype), describe_op(p).c_str()));
     }
     return {};
@@ -531,6 +531,82 @@ Status host_ops_supports(const OpProblem& p) {
   if (op_uses_aux(p.kind, p.flags) && !host_ops_dtype_supported(p.aux_dtype)) {
     return make_error(Errc::Unsupported, strf("the host reference stores operation vectors as F32, BF16 or F16; %s is not one of them (%s)",
                                               dtype_name(p.aux_dtype), describe_op(p).c_str()));
+  }
+  return {};
+}
+
+// The three ABI 1.5 tile-order operations on the host reference: the same element mapping the ABI defines, no
+// vectorisation, meant to be read. TRIP_POOL is the only one with arithmetic (its sums are float32, in row order).
+Status run_gather_tiles(const OpProblem& p, const OpOperands& o) {
+  const TileOrderGeometry& g = p.tiles;
+  const auto* perm = static_cast<const std::int32_t*>(o.ptr[0]);
+  const auto* x = static_cast<const std::uint16_t*>(o.ptr[1]);
+  auto* out = static_cast<std::uint16_t*>(o.ptr[2]);
+  const std::int64_t heads = p.heads, d = p.head_dim;
+  for (std::int64_t slot = 0; slot < g.slots; ++slot) {
+    const std::int32_t row = perm[slot];
+    for (std::int64_t h = 0; h < heads; ++h) {
+      std::uint16_t* dst = out + slot * g.out_stride + h * d;
+      if (row < 0) {
+        std::memset(dst, 0, static_cast<std::size_t>(d) * sizeof(std::uint16_t));
+        continue;
+      }
+      const std::uint16_t* src = x + static_cast<std::int64_t>(row) * g.row_stride + (g.head_first + h) * d;
+      std::memcpy(dst, src, static_cast<std::size_t>(d) * sizeof(std::uint16_t));
+    }
+  }
+  return {};
+}
+
+Status run_scatter_tiles(const OpProblem& p, const OpOperands& o) {
+  const TileOrderGeometry& g = p.tiles;
+  const auto* perm = static_cast<const std::int32_t*>(o.ptr[0]);
+  const auto* tiled = static_cast<const std::uint16_t*>(o.ptr[1]);
+  auto* out = static_cast<std::uint16_t*>(o.ptr[2]);
+  const std::int64_t heads = p.heads, d = p.head_dim;
+  for (std::int64_t slot = 0; slot < g.slots; ++slot) {
+    const std::int32_t row = perm[slot];
+    const std::int64_t dest = row < 0 ? p.rows : row;  // padding goes to the spare row, rows
+    for (std::int64_t h = 0; h < heads; ++h) {
+      const std::uint16_t* src = tiled + slot * g.out_stride + h * d;
+      std::uint16_t* dst = out + dest * g.row_stride + (g.head_first + h) * d;
+      std::memcpy(dst, src, static_cast<std::size_t>(d) * sizeof(std::uint16_t));
+    }
+  }
+  return {};
+}
+
+Status run_trip_pool(const OpProblem& p, const OpOperands& o) {
+  const TileOrderGeometry& g = p.tiles;
+  const auto* tiles = static_cast<const std::uint16_t*>(o.ptr[0]);
+  const auto* valid = static_cast<const std::int32_t*>(o.ptr[1]);
+  auto* out = static_cast<float*>(o.ptr[2]);
+  const std::int64_t heads = p.heads, d = p.head_dim;
+  for (std::int64_t tile = 0; tile < g.video_tiles; ++tile) {
+    const std::int64_t real = std::min<std::int64_t>(std::max<std::int64_t>(valid[tile], 0), 128);
+    for (std::int64_t h = 0; h < heads; ++h) {
+      for (std::int64_t channel = 0; channel < d; ++channel) {
+        float sum = 0.0f;
+        float high = -std::numeric_limits<float>::infinity();
+        float low = std::numeric_limits<float>::infinity();
+        for (std::int64_t row = 0; row < real; ++row) {
+          const float value = bf16_to_f32(tiles[(tile * 128 + row) * g.out_stride + h * d + channel]);
+          sum += value;
+          high = std::max(high, value);
+          low = std::min(low, value);
+        }
+        float* base = out + (h * g.video_tiles + tile) * 3 * d;
+        if (real == 0) {
+          base[channel] = 0.0f;
+          base[d + channel] = 0.0f;
+          base[2 * d + channel] = 0.0f;
+        } else {
+          base[channel] = sum / static_cast<float>(real);
+          base[d + channel] = high;
+          base[2 * d + channel] = low;
+        }
+      }
+    }
   }
   return {};
 }
@@ -567,6 +643,9 @@ Status host_op_run(const OpProblem& p, const OpOperands& o) {
     case OpKind::Log: return run_log(p, o);
     case OpKind::FlashAttn: return run_attention(p, o);
     case OpKind::VedaSparseAttn: return run_attention(p, o);
+    case OpKind::GatherTiles: return run_gather_tiles(p, o);
+    case OpKind::ScatterTiles: return run_scatter_tiles(p, o);
+    case OpKind::TripPool: return run_trip_pool(p, o);
   }
   return make_error(Errc::Unsupported, strf("the host reference has no implementation of %s", describe_op(p).c_str()));
 }

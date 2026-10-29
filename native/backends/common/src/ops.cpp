@@ -42,7 +42,9 @@ std::uint32_t defined_flags(OpKind kind) noexcept {
   }
 }
 
-bool uses_heads(OpKind kind) noexcept { return kind == OpKind::HeadsSplit || kind == OpKind::HeadsMerge || op_is_attention(kind); }
+bool uses_heads(OpKind kind) noexcept {
+  return kind == OpKind::HeadsSplit || kind == OpKind::HeadsMerge || op_is_attention(kind) || op_is_veda_tiles(kind);
+}
 }  // namespace
 
 bool op_uses_geometry(OpKind kind) noexcept {
@@ -58,6 +60,9 @@ bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept {
     case OpKind::ConvTranspose: return true;  // the weight (and the bias) have the aux type
     case OpKind::Snake: return true;          // alpha and beta have the aux type
     case OpKind::VedaSparseAttn: return true;  // the index, count and valid tables are the aux tensors
+    case OpKind::GatherTiles:
+    case OpKind::ScatterTiles:
+    case OpKind::TripPool: return true;  // the permutation, and TRIP_POOL's valid counts, are I32
     case OpKind::FlashAttn: return false;
     case OpKind::HeadsSplit: return (flags & ZETHUS_HEADS_SPLIT_ROPE) != 0;
     case OpKind::HeadsMerge: return (flags & ZETHUS_HEADS_MERGE_GATE) != 0;
@@ -348,6 +353,47 @@ Status read_attention_geometry(const zethus_op_desc& d, OpProblem& p) {
   return {};
 }
 
+// Reads the 1.5 geometry of a tile-order descriptor into p.tiles and checks it against the operation's rules.
+Status read_tile_order_geometry(const zethus_op_desc& d, OpProblem& p) {
+  const char* kind_name = op_kind_name(p.kind);
+  TileOrderGeometry& g = p.tiles;
+  if (d.veda_head_first < 0) {
+    return invalid(strf("op: %s needs veda_head_first of at least 0 (got %lld)", kind_name, static_cast<long long>(d.veda_head_first)));
+  }
+  if (d.veda_tile_slots < kAttnTile || d.veda_tile_slots % kAttnTile != 0) {
+    return invalid(strf("op: %s needs veda_tile_slots to be a whole number of 128-row tiles (got %lld)", kind_name,
+                        static_cast<long long>(d.veda_tile_slots)));
+  }
+  const std::int64_t dense = p.heads * kAttnHeadDim;
+  g.head_first = d.veda_head_first;
+  g.slots = d.veda_tile_slots;
+  g.video_tiles = d.veda_video_tiles;
+  g.row_stride = d.veda_row_stride == 0 ? dense : d.veda_row_stride;
+  g.out_stride = d.veda_out_stride == 0 ? dense : d.veda_out_stride;
+  if (g.row_stride < (g.head_first + p.heads) * kAttnHeadDim) {
+    return invalid(strf("op: %s needs veda_row_stride of at least (veda_head_first + heads) * head_dim = %lld (got %lld)", kind_name,
+                        static_cast<long long>((g.head_first + p.heads) * kAttnHeadDim), static_cast<long long>(g.row_stride)));
+  }
+  if (g.out_stride < dense) {
+    return invalid(strf("op: %s needs veda_out_stride of at least heads * head_dim = %lld (got %lld)", kind_name,
+                        static_cast<long long>(dense), static_cast<long long>(g.out_stride)));
+  }
+  if (p.kind == OpKind::TripPool) {
+    if (p.rows != 0) return invalid(strf("op: TRIP_POOL takes rows = 0 (the call is veda_tile_slots by veda_video_tiles), got %lld",
+                                         static_cast<long long>(p.rows)));
+    if (g.head_first != 0) return invalid("op: TRIP_POOL needs veda_head_first = 0");
+    if (d.veda_row_stride != 0) return invalid("op: TRIP_POOL needs veda_row_stride = 0");
+    if (g.video_tiles < 1 || g.video_tiles * kAttnTile > g.slots) {
+      return invalid(strf("op: TRIP_POOL needs veda_video_tiles in 1..%lld (got %lld)", static_cast<long long>(g.slots / kAttnTile),
+                          static_cast<long long>(g.video_tiles)));
+    }
+    return {};
+  }
+  if (p.rows < 1) return invalid(strf("op: %s needs rows (the packed rows) of at least 1 (got %lld)", kind_name, static_cast<long long>(p.rows)));
+  if (d.veda_video_tiles != 0) return invalid(strf("op: %s does not pool, so veda_video_tiles must be 0 (got %lld)", kind_name, static_cast<long long>(d.veda_video_tiles)));
+  return {};
+}
+
 }  // namespace
 
 const char* op_kind_name(OpKind kind) noexcept {
@@ -370,6 +416,9 @@ const char* op_kind_name(OpKind kind) noexcept {
     case OpKind::Log: return "LOG";
     case OpKind::FlashAttn: return "FLASH_ATTN";
     case OpKind::VedaSparseAttn: return "VEDA_SPARSE_ATTN";
+    case OpKind::GatherTiles: return "GATHER_TILES";
+    case OpKind::ScatterTiles: return "SCATTER_TILES";
+    case OpKind::TripPool: return "TRIP_POOL";
   }
   return "unknown";
 }
@@ -382,19 +431,15 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   }
   if (desc->reserved != 0) return invalid(strf("op: reserved must be 0 (got %d)", static_cast<int>(desc->reserved)));
   if (desc->kind <= ZETHUS_OP_INVALID) return invalid(strf("op: kind must be set (got %d)", static_cast<int>(desc->kind)));
-  if (is_tile_order_kind(desc->kind)) {
+  if (is_tile_order_kind(desc->kind) && desc->struct_size < ZETHUS_OP_DESC_SIZE_1_5) {
     // The three ABI 1.5 operations take their geometry in the 1.5 fields, so a descriptor that ends before them cannot ask for
-    // one. The shared validator does not describe their buffers: a backend that serves them reads the descriptor itself, and
-    // until one does, a well formed request is Unsupported, never Invalid and never answered by another operation.
-    if (desc->struct_size < ZETHUS_OP_DESC_SIZE_1_5) {
-      return invalid(strf("op: %s takes its geometry in the ABI 1.5 fields of the descriptor; struct_size %u ends before them (it must be at "
-                          "least %u)",
-                          tile_order_kind_name(desc->kind), static_cast<unsigned>(desc->struct_size),
-                          static_cast<unsigned>(ZETHUS_OP_DESC_SIZE_1_5)));
-    }
-    return make_error(Errc::Unsupported, strf("op: %s (ABI 1.5) is not served by this backend", tile_order_kind_name(desc->kind)));
+    // one. The geometry itself is read below (read_tile_order_geometry): they are served by this backend now.
+    return invalid(strf("op: %s takes its geometry in the ABI 1.5 fields of the descriptor; struct_size %u ends before them (it must be at "
+                        "least %u)",
+                        tile_order_kind_name(desc->kind), static_cast<unsigned>(desc->struct_size),
+                        static_cast<unsigned>(ZETHUS_OP_DESC_SIZE_1_5)));
   }
-  if (desc->kind > ZETHUS_OP_VEDA_SPARSE_ATTN) {  // 19 is not assigned, and nothing above 22 is
+  if (desc->kind > ZETHUS_OP_TRIP_POOL) {  // 19 is not assigned, and nothing above 22 is
     return make_error(Errc::Unsupported, strf("op: kind %d is not an operation this backend knows", static_cast<int>(desc->kind)));
   }
 
@@ -432,15 +477,32 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
                         strf("op: VEDA_SPARSE_ATTN's index, count and valid are I32; %s is not", dtype_name(p.aux_dtype)));
     }
   }
+  // The ABI 1.5 tile-order operations: bf16 over I32 tables, heads of 128. A well formed descriptor with another type is
+  // Unsupported, not malformed.
+  if (op_is_veda_tiles(p.kind)) {
+    if (p.dtype != DType::BF16) {
+      return make_error(Errc::Unsupported, strf("op: %s is a bf16 operation; %s is not something its kernels compute", kind_name,
+                                                dtype_name(p.dtype)));
+    }
+    if (p.aux_dtype != DType::I32) {
+      return make_error(Errc::Unsupported, strf("op: %s's permutation and valid counts are I32; %s is not", kind_name,
+                                                dtype_name(p.aux_dtype)));
+    }
+    if (desc->head_dim != kAttnHeadDim) {
+      return make_error(Errc::Unsupported, strf("op: %s is written for heads of %lld; head_dim %lld is not something its kernels compute",
+                                                kind_name, static_cast<long long>(kAttnHeadDim), static_cast<long long>(desc->head_dim)));
+    }
+  }
 
   // Extents: the ones the operation uses are at least 1, the others are 0.
   const bool heads_op = uses_heads(p.kind);
   const bool geometry_op = op_uses_geometry(p.kind);  // CONV and DEPTH_TO_SPACE keep their extents in the 1.2 fields
+  const bool rows_used = !geometry_op && p.kind != OpKind::TripPool;  // TRIP_POOL is described by its tile slots
   const struct {
     const char* name;
     std::int64_t value;
     bool used;
-  } extents[] = {{"rows", desc->rows, !geometry_op},
+  } extents[] = {{"rows", desc->rows, rows_used},
                  {"cols", desc->cols, !heads_op && !geometry_op},
                  {"heads", desc->heads, heads_op},
                  {"head_dim", desc->head_dim, heads_op}};
@@ -516,14 +578,16 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
                           kind_name, static_cast<unsigned>(desc->struct_size), static_cast<unsigned>(ZETHUS_OP_DESC_SIZE_1_4)));
     }
     if (Status s = read_attention_geometry(*desc, p); !s.ok()) return std::move(s).take_error();
+  } else if (op_is_veda_tiles(p.kind)) {
+    if (Status s = read_tile_order_geometry(*desc, p); !s.ok()) return std::move(s).take_error();
   } else if (desc->struct_size >= ZETHUS_OP_DESC_SIZE_1_4 && !attention_fields_zero(*desc)) {
     return invalid(strf("op: %s does not use the ABI 1.4 attention geometry fields (attn_batch, attn_key_rows, attn_row_stride, "
                         "attn_index_head_stride, attn_index_query_stride, attn_head_group), they must be 0",
                         kind_name));
   }
-  // The 1.5 Veda fields belong to the three tile-order operations (handled above), so every operation that gets here needs them to
-  // be 0 (a descriptor that ends before them has them as 0).
-  if (desc->struct_size >= ZETHUS_OP_DESC_SIZE_1_5 && !veda_fields_zero(*desc)) {
+  // The 1.5 Veda fields belong to the three tile-order operations (read above), so every other operation that gets here
+  // needs them to be 0 (a descriptor that ends before them has them as 0).
+  if (!op_is_veda_tiles(p.kind) && desc->struct_size >= ZETHUS_OP_DESC_SIZE_1_5 && !veda_fields_zero(*desc)) {
     return invalid(strf("op: %s does not use the ABI 1.5 Veda geometry fields (veda_head_first, veda_tile_slots, veda_row_stride, "
                         "veda_out_stride, veda_video_tiles), they must be 0",
                         kind_name));
@@ -695,6 +759,27 @@ Result<std::vector<OpBuffer>> op_buffers(const OpProblem& p) {
       if (Status s = add(buffer("vt_scratch", p.dtype, {a.batch, p.heads, d, pad}, true, -1)); !s.ok()) return std::move(s).take_error();
       break;
     }
+    case OpKind::GatherTiles:
+    case OpKind::ScatterTiles: {
+      const TileOrderGeometry& g = p.tiles;
+      const std::int64_t covered = (g.head_first + p.heads) * d;
+      if (Status s = add(buffer("perm", p.aux_dtype, {g.slots}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (p.kind == OpKind::GatherTiles) {
+        if (Status s = add(span_buffer("x", p.dtype, rows, g.row_stride, covered, false)); !s.ok()) return std::move(s).take_error();
+        if (Status s = add(span_buffer("out", p.dtype, g.slots, g.out_stride, heads * d, true)); !s.ok()) return std::move(s).take_error();
+      } else {
+        if (Status s = add(span_buffer("tiled", p.dtype, g.slots, g.out_stride, heads * d, false)); !s.ok()) return std::move(s).take_error();
+        if (Status s = add(span_buffer("out", p.dtype, rows + 1, g.row_stride, covered, true)); !s.ok()) return std::move(s).take_error();
+      }
+      break;
+    }
+    case OpKind::TripPool: {
+      const TileOrderGeometry& g = p.tiles;
+      if (Status s = add(span_buffer("tiles", p.dtype, g.slots, g.out_stride, heads * d, false)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("valid", p.aux_dtype, {g.slots / kAttnTile}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("out", DType::F32, {p.heads, g.video_tiles, 3 * d}, true, -1)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
     case OpKind::VedaSparseAttn: {
       const AttentionGeometry& a = p.attention;
       const std::int64_t row_elements = p.heads * d;
@@ -780,6 +865,16 @@ std::string describe_op(const OpProblem& p) {
                    static_cast<long long>(g.stride[2]));
     }
     if (!flags.empty()) text += " flags=" + flags;
+    return text;
+  }
+  if (op_is_veda_tiles(p.kind)) {
+    const TileOrderGeometry& g = p.tiles;
+    text += strf(" rows=%lld heads=%lld head_dim=%lld tiles=%lld (out stride %lld)", static_cast<long long>(p.rows),
+                 static_cast<long long>(p.heads), static_cast<long long>(p.head_dim), static_cast<long long>(g.slots),
+                 static_cast<long long>(g.out_stride));
+    if (g.head_first != 0) text += strf(" head_first=%lld", static_cast<long long>(g.head_first));
+    if (g.row_stride != p.heads * p.head_dim) text += strf(" row stride %lld", static_cast<long long>(g.row_stride));
+    if (p.kind == OpKind::TripPool) text += strf(" video_tiles=%lld", static_cast<long long>(g.video_tiles));
     return text;
   }
   if (op_is_attention(p.kind)) {
