@@ -351,6 +351,31 @@ def _native_routes_summary() -> dict:
 
 @app.get("/api/v1/system/health")
 async def system_health():
+    """Machine and engine state for the Studio and for agents reading receipts.
+
+    **Dedicated VRAM - read `vram_dedicated_used_mb`.** It is the *effective* figure: the
+    larger of the runtime's own view (`vram_dedicated_runtime_mb`) and the OS commit
+    (`vram_dedicated_os_mb`), which is what the worker's guard and the hardware lease
+    judge. Read `vram_dedicated_os_source` to know how fresh the OS figure is:
+
+    * `live` - measured while this reading was taken (a job is running, or the idle
+      sampler ran within the last 30 s);
+    * `last_sample` - carried forward from the last measurement; `vram_dedicated_os_age_s`
+      says how old it is. Honest, but not instantaneous: for a decision that must be
+      true *now* (e.g. the lease's quiet-card precondition) prefer
+      `python tools/ops/gpu_lease.py status`, which reads the counters on demand;
+    * `unavailable` - no measurement exists yet (a cold worker). Only then does
+      `vram_dedicated_used_mb` equal the runtime view, and `os` is null.
+
+    **Backward compatibility.** A gateway built before Z-089/Z-082 omits
+    `vram_dedicated_os_source` and `vram_dedicated_os_mb`, in which case
+    `vram_dedicated_used_mb` is the runtime figure alone, a lower bound that
+    under-reports by ~1.5-2.5 GB on a resident pipeline. Consumers should
+    treat a missing `vram_dedicated_os_source` as `unavailable`, never as `live`.
+
+    **Spill.** `vram_shared_mb` remains the guard's reading and its acceptance value is
+    exactly `0.0`; the raw and pinned components ride on the `vram` event, not here.
+    """
     worker_info = state.hub.state.get("worker") or {}
     vram = state.hub.state.get("last_vram") or {}
     applied = worker_info.get("settings") or {}

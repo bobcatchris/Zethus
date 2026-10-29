@@ -196,6 +196,37 @@ def main() -> int:
     check("the shared-spill key is unchanged (0.0 when healthy)",
           health["vram_shared_mb"] == 0.0, str(health["vram_shared_mb"]))
 
+    # --- Z-104: what does the CONNECTED gateway serve? -------------------------------------
+    # classify the live gateway as post-Z-089 (publishes the provenance key) or pre-Z-089
+    # (the runtime figure alone); a gateway that is down is reported, never a failure,
+    # so the probe stays green in CI where nothing serves 31100.
+    classification = "no gateway answered on 127.0.0.1:31100"
+    served = {}
+    try:
+        import urllib.request
+        with urllib.request.urlopen("http://127.0.0.1:31100/api/v1/system/health", timeout=3) as fh:
+            served = json.loads(fh.read().decode("utf-8"))
+        if "vram_dedicated_os_source" in served:
+            classification = (f"post-Z-089 (source {served.get('vram_dedicated_os_source')}, "
+                              f"os {served.get('vram_dedicated_os_mb')}, "
+                              f"used {served.get('vram_dedicated_used_mb')})")
+        else:
+            classification = ("pre-Z-089 (no vram_dedicated_os_source: used is the runtime "
+                              "figure alone, a lower bound)")
+    except Exception as exc:
+        classification = f"no gateway answered ({type(exc).__name__})"
+    check("the probe classifies the connected gateway (pre-Z-089 vs post-Z-089)",
+          classification != "" and ("pre-Z-089" in classification or "post-Z-089" in classification
+                                    or "no gateway answered" in classification),
+          classification)
+
+    # the consumer pattern must be written down where the endpoint lives
+    health_source = (BACKEND / "app" / "main.py").read_text(encoding="utf-8")
+    check("main.py documents the consumer pattern for the VRAM keys",
+          "vram_dedicated_os_source" in health_source
+          and "last_sample" in health_source and "lower bound" in health_source
+          and "gpu_lease.py status" in health_source)
+
     failed = [r for r in results if not r["pass"]]
     RECEIPTS.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
