@@ -84,6 +84,29 @@ struct PackedLayout {
 
 Result<PackedLayout> build_packed_layout(const LayoutSpec& spec);
 
+// A run of video rows the Veda sparse attention tiles as one 3D grid: rows [first, first + frames * height * width) are a
+// frames x height x width grid of tokens (after the patches), time outermost and width innermost.
+struct VideoSpan {
+  std::uint32_t first{0};
+  std::uint32_t frames{0};
+  std::uint32_t height{0};
+  std::uint32_t width{0};
+
+  std::uint32_t rows() const noexcept { return frames * height * width; }
+};
+
+// What the Veda module needs of the packed sequence, as MiniMaxH3's VedaPolicy.begin_forward derives it: the keyframes are the
+// reference spans, in packed order and on the target's spatial grid, and the target is the last frames * height * width rows. Every
+// other row (text, audio) belongs to no span; the module treats those as global rows.
+struct VedaLayout {
+  std::uint32_t sequence_length{0};
+  std::vector<VideoSpan> references;
+  VideoSpan target;
+};
+
+// `layout` is build_packed_layout(spec)'s result.
+VedaLayout build_veda_layout(const LayoutSpec& spec, const PackedLayout& layout);
+
 // The distinct timesteps of a job in ascending order and every row's index into them.
 struct RowTimesteps {
   std::vector<float> values;

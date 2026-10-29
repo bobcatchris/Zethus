@@ -171,6 +171,49 @@ ZT_TEST(h3_layout, positions_and_tags_are_the_engines_to_the_last_bit) {
   }
 }
 
+// The spans the Veda sparse attention tiles: what VedaPolicy.begin_forward derives from the engine's layout, one per keyframe on the target's
+// token grid and then the target. Checked against the engine's own derivation for every job, and for the properties a tiler relies on.
+ZT_TEST(h3_layout, the_veda_spans_are_the_ones_the_engine_tiles) {
+  const json::Value golden = load_golden();
+  const auto check_span = [](const VideoSpan& got, const json::Value& row, const std::string& what, const char* part) {
+    const std::vector<json::Value>& want = row.as_array();
+    ZT_REQUIRE_EQ(want.size(), static_cast<std::size_t>(4));
+    if (got.first != u32(want[0]) || got.frames != u32(want[1]) || got.height != u32(want[2]) || got.width != u32(want[3])) {
+      zt::record_failure(__FILE__, __LINE__, strf("%s: the %s span is (first %u, %u x %u x %u), the engine's is (first %u, %u x %u x %u)", what.c_str(), part,
+                                                  got.first, got.frames, got.height, got.width, u32(want[0]), u32(want[1]), u32(want[2]),
+                                                  u32(want[3])));
+    }
+  };
+  for (const json::Value& entry : need(golden, "cases").as_array()) {
+    const std::string what = describe(entry);
+    const LayoutSpec spec = spec_of(need(entry, "params"));
+    Result<PackedLayout> built = build_packed_layout(spec);
+    ZT_REQUIRE_OK(built);
+    const PackedLayout& l = built.value();
+    const VedaLayout veda = build_veda_layout(spec, l);
+    const json::Value& want = need(entry, "veda");
+    ZT_CHECK_EQ(veda.sequence_length, u32(need(want, "sequence_length")));
+    ZT_CHECK_EQ(veda.sequence_length, l.tokens);
+    const std::vector<json::Value>& references = need(want, "references").as_array();
+    ZT_REQUIRE_EQ(veda.references.size(), references.size());
+    for (std::size_t i = 0; i < references.size(); ++i) check_span(veda.references[i], references[i], what, strf("reference %zu", i).c_str());
+    check_span(veda.target, need(want, "target"), what, "target");
+
+    // what a tiler needs whatever the engine says: the spans are in packed order, inside the sequence, and the references cover exactly the
+    // keyframe rows while the target covers exactly the video rows
+    std::uint32_t reference_rows = 0, end = 0;
+    for (const VideoSpan& s : veda.references) {
+      ZT_CHECK(s.first >= end);
+      end = s.first + s.rows();
+      reference_rows += s.rows();
+    }
+    ZT_CHECK_EQ(reference_rows, l.condition_video_rows);
+    ZT_CHECK(veda.target.first >= end);
+    ZT_CHECK_EQ(veda.target.first + veda.target.rows(), l.tokens);
+    ZT_CHECK_EQ(veda.target.rows(), l.video_rows);
+  }
+}
+
 ZT_TEST(h3_layout, row_timesteps_and_segments_are_the_engines_at_every_noise_level) {
   const json::Value golden = load_golden();
   const double floor = number(need(golden, "keyframe_timestep_floor"));

@@ -231,6 +231,22 @@ Result<PackedLayout> build_packed_layout(const LayoutSpec& spec) {
   return out;
 }
 
+VedaLayout build_veda_layout(const LayoutSpec& spec, const PackedLayout& layout) {
+  VedaLayout out;
+  out.sequence_length = layout.tokens;
+  const std::uint32_t height = spec.latent_height / kPatchHeight;
+  const std::uint32_t width = spec.latent_width / kPatchWidth;
+  // VedaPolicy.begin_forward: one span per keyframe, (its frame count, the target's token height, the target's token width), at the
+  // row where the keyframe's rows start; the keyframes' rows follow each other from the first condition row
+  std::uint32_t cursor = layout.condition_video_start;
+  for (const Keyframe& k : spec.keyframes) {
+    out.references.push_back({cursor, k.latent_frames, height, width});
+    cursor += out.references.back().rows();
+  }
+  out.target = {layout.video_start, spec.latent_frames, height, width};
+  return out;
+}
+
 // ======================================================================================================== modulation rows
 
 double condition_video_timestep(float video_timestep) noexcept { return std::max(static_cast<double>(video_timestep), kKeyframeTimestep); }

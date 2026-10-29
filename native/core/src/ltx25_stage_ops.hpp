@@ -118,6 +118,11 @@ class StageOps {
   Result<LinearDevice> upload_layer(const std::string& what, const LinearWeights& w, std::uint32_t want_out, std::uint32_t want_in);
   // The same for a layer the source already stored in the activation type (EncodedLinear): its bytes go to the device as they are.
   Result<LinearDevice> upload_encoded_layer(const std::string& what, const EncodedLinear& w, std::uint32_t want_out, std::uint32_t want_in);
+  // The checks both of those make: the shape the stage needs, the storage type, the byte count, the bias, the ConvRot group.
+  Status check_encoded_layer(const std::string& what, const EncodedLinear& w, std::uint32_t want_out, std::uint32_t want_in) const;
+  // The same layer's bytes written into the buffers of a layer of the same shape that is already on the device (streaming blocks
+  // through one set of buffers): the weight in place, the bias in place; a layer that changes shape, group or bias presence is refused.
+  Status refill_encoded_layer(LinearDevice& device, const std::string& what, const EncodedLinear& w, std::uint32_t want_out, std::uint32_t want_in);
   // The layer's bias, in float32 and (for a narrow activation type) in the activation type; nothing when the layer has none.
   Status attach_bias(LinearDevice& device, const std::string& what, const std::vector<float>& values);
 

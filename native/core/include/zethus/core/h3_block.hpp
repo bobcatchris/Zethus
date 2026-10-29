@@ -190,9 +190,17 @@ enum class Attention : std::uint8_t {
 
 struct BlockInputs {
   std::uint32_t tokens{0};                // T
-  std::span<const float> x;               // [T, hidden]
+  std::span<const float> x;               // [T, hidden]; not read when `hidden` is set
+  // The residual stream where it lives between the blocks of a forward: [T, hidden] in the block's activation type on the context's
+  // device, owned by the caller. When set, the block reads its input from it and leaves its output in it (every operation is queued
+  // on the context's stream and nothing is downloaded), `x` is not read and BlockResult::x stays empty.
+  const host::Buffer* hidden{nullptr};
   // The time embedder's output for every distinct timestep of the sequence, [timesteps, time_dim]; the AdaLN rows are timesteps * 3.
   std::span<const float> time_embedding;
+  // The modulation itself in place of the AdaLN linear: [rows, 6, hidden] float32, row i being the AdaLN row i of `segments` (its six
+  // chunks in the order of kAdaChunks). When non-empty `time_embedding` is not read, and a block created without AdaLN weights takes
+  // nothing else: the token refiner's blocks run with shift 0, scale 0 and gate 1, and a job's hoisted AdaLN tables come the same way.
+  std::span<const float> modulation;
   std::span<const Segment> segments;      // in order, covering [0, T) exactly
   const RopeTables* rope{nullptr};        // for this sequence, in this block's activation type
   Attention attention{Attention::Dense};
@@ -204,8 +212,10 @@ struct BlockInputs {
 class H3Block {
  public:
   // Uploads the block's weights (one layer at a time from `weights`) and builds its constant matrices. `activation` is F32 or BF16.
+  // `with_adaln` false makes a block without the AdaLN linear (the token refiner's): `weights` is not asked for it, and every run
+  // must bring BlockInputs::modulation.
   static Result<H3Block> create(host::Context& context, const BlockDims& dims, DType activation, BlockWeightSource& weights,
-                                BlockOptions options = {});
+                                BlockOptions options = {}, bool with_adaln = true);
 
   H3Block(H3Block&&) noexcept;
   H3Block& operator=(H3Block&&) noexcept;
@@ -215,6 +225,14 @@ class H3Block {
 
   const BlockDims& dims() const noexcept;
   DType activation() const noexcept;
+
+  // Replaces the weights of this block with another block's, in place: the device buffers are the ones create made, so a forward
+  // streams its fifty blocks through one set of buffers and one set of scratch. Same checks as create (shapes, storage, whether a
+  // layer has a bias); on a failure part of the new weights may already be in place, and the block must be reloaded before it runs
+  // again. The context is synchronized first, because a resident run (BlockInputs::hidden) leaves its work queued and the upload
+  // must not overtake it. The decode of the new weights comes after that wait, so it is not yet overlapped with the previous
+  // block's compute (a source that decodes ahead on another thread would be the way to hide it).
+  Status reload(BlockWeightSource& weights);
 
   // Runs the block on one sequence. With capture_stages the intermediate tensors come back too, in the order the engine golden lists
   // them ("adaln" as [6, rows, hidden], "n1", "qkv" as [T, 3 * inner], "qn", "kn", "qr", "kr", "probs" [heads, T, T] for the dense

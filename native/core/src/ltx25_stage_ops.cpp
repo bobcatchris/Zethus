@@ -252,8 +252,7 @@ Status StageOps::attach_bias(LinearDevice& device, const std::string& what, cons
   return {};
 }
 
-Result<LinearDevice> StageOps::upload_encoded_layer(const std::string& what, const EncodedLinear& w, std::uint32_t want_out,
-                                                    std::uint32_t want_in) {
+Status StageOps::check_encoded_layer(const std::string& what, const EncodedLinear& w, std::uint32_t want_out, std::uint32_t want_in) const {
   if (w.out_features != want_out || w.in_features != want_in) {
     return make_error(Errc::InvalidArgument, strf("%s is [%u, %u], the block's dimensions need [%u, %u]", what.c_str(), w.out_features,
                                                   w.in_features, want_out, want_in));
@@ -276,6 +275,38 @@ Result<LinearDevice> StageOps::upload_encoded_layer(const std::string& what, con
     return make_error(Errc::InvalidArgument, strf("%s has %u input features, not a multiple of its ConvRot group %u", what.c_str(),
                                                   w.in_features, w.rotation_group));
   }
+  return {};
+}
+
+Status StageOps::refill_encoded_layer(LinearDevice& device, const std::string& what, const EncodedLinear& w, std::uint32_t want_out,
+                                      std::uint32_t want_in) {
+  if (Status s = check_encoded_layer(what, w, want_out, want_in); !s.ok()) return s;
+  if (device.out != w.out_features || device.in != w.in_features || device.group != w.rotation_group) {
+    return make_error(Errc::InvalidArgument, strf("%s is [%u, %u] with ConvRot group %u, the buffers it replaces hold [%u, %u] with group %u", what.c_str(),
+                                                  w.out_features, w.in_features, w.rotation_group, device.out, device.in, device.group));
+  }
+  if (w.bias.empty() == device.bias.has_value()) {
+    return make_error(Errc::InvalidArgument, strf("%s %s, the layer it replaces %s", what.c_str(), w.bias.empty() ? "has no bias" : "has a bias",
+                                                  device.bias.has_value() ? "has one" : "has none"));
+  }
+  const auto fail = [&what](Status s) {
+    Error e = std::move(s).take_error();
+    e.message = what + ": " + e.message;
+    return e;
+  };
+  if (Status s = ctx->upload(device.weight, 0, w.weight_data()); !s.ok()) return fail(std::move(s));
+  if (device.bias) {
+    if (Status s = upload_into(*device.bias, kAux, w.bias); !s.ok()) return fail(std::move(s));
+    if (device.bias_act) {
+      if (Status s = upload_into(*device.bias_act, act, w.bias); !s.ok()) return fail(std::move(s));
+    }
+  }
+  return {};
+}
+
+Result<LinearDevice> StageOps::upload_encoded_layer(const std::string& what, const EncodedLinear& w, std::uint32_t want_out,
+                                                    std::uint32_t want_in) {
+  if (Status s = check_encoded_layer(what, w, want_out, want_in); !s.ok()) return std::move(s).take_error();
 
   Result<host::Buffer> weight = ctx->allocate(std::max<std::uint64_t>(w.weight_bytes, 16));
   if (!weight) {

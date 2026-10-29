@@ -9,6 +9,7 @@ build_row_timesteps over a set of jobs and records
 
   * a SHA-256 of the float64 position ids ([tokens, 3], C order) and of the token tags (int64),
   * the engine's row timesteps and AdaLN segments for several noise levels,
+  * the spans the Veda sparse attention tiles (the keyframes, then the target), derived as VedaPolicy.begin_forward derives them,
   * a sample of the engine's RoPE table (cos and sin in float32) at rows and columns spread over the sequence.
 
 The cases cover what could make a float64 position differ in its last bit: frame counts on both sides of numpy's pairwise-sum
@@ -27,6 +28,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import struct
 import sys
 from pathlib import Path
@@ -119,6 +121,18 @@ def run_case(engine, inv_freq, case):
         for column in (0, 7, 15, 16, 31, 32, 47):
             samples.append([t, column, float(table[0, t, 0, column, 0]), float(table[0, t, 0, column, 1])])
 
+    # the spans the Veda sparse attention tiles, derived the way VedaPolicy.begin_forward does (veda/attention.py): a reference span per
+    # keyframe on the target's token grid at the row of its first condition row, then the target at the end of the sequence
+    grid = (frames, height // 2, width // 2)
+    cursor, references = 0, []
+    for kf in keyframe_dicts:
+        ref_grid = (kf["latent_frame_count"], grid[1], grid[2])
+        references.append([int(layout.video_indices[cursor]), *ref_grid])
+        cursor += math.prod(ref_grid)
+    if cursor != layout.num_condition_video_rows:
+        raise SystemExit(f"{name}: the keyframe grids cover {cursor} rows, the layout has {layout.num_condition_video_rows} condition rows")
+    veda = {"sequence_length": tokens, "references": references, "target": [tokens - math.prod(grid), *grid]}
+
     head = positions[:6].tolist()
     tail = positions[-3:].tolist()
     return {
@@ -142,6 +156,7 @@ def run_case(engine, inv_freq, case):
             "position_ids_tail": tail,
         },
         "timesteps": steps,
+        "veda": veda,
         "rope_pairs": pairs,
         "rope_samples": samples,
     }

@@ -207,8 +207,12 @@ struct H3Block::Impl : StageOps {
         dims(block_dims) {}
 
   BlockDims dims;
-  std::vector<LinearDevice> linears;   // by LinearSlot
-  std::vector<host::Buffer> vectors;   // by VectorSlot, float32
+  std::vector<std::optional<LinearDevice>> linears;  // by LinearSlot; the AdaLN slot is empty in a block made without AdaLN
+  std::vector<host::Buffer> vectors;                  // by VectorSlot, float32
+  bool adaln{true};
+  // What the current run works on: the residual stream (the caller's `hidden`, or scratch.x) and how many AdaLN rows the run has.
+  const host::Buffer* stream{nullptr};
+  std::uint64_t ada_rows{0};
 
   struct Scratch {
     std::uint32_t tokens{0};
@@ -226,7 +230,7 @@ struct H3Block::Impl : StageOps {
 
   std::vector<Segment> segments;
 
-  const LinearDevice& layer(LinearSlot s) const { return linears[index_of(s)]; }
+  const LinearDevice& layer(LinearSlot s) const { return *linears[index_of(s)]; }
   const host::Buffer& vec(VectorSlot s) const { return vectors[index_of(s)]; }
 
   // ---- operations the plugin ABI has no name for, and the ones with a flag the shared StageOps does not carry
@@ -258,8 +262,9 @@ struct H3Block::Impl : StageOps {
   Status begin(const BlockInputs& in);
   Status attention_phase(const BlockInputs& in, bool capture, BlockResult& result);
   Status feed_forward_phase(const BlockInputs& in, bool capture, BlockResult& result);
-  Status finish(bool capture, BlockResult& result);
+  Status finish(const BlockInputs& in, bool capture, BlockResult& result);
   Result<BlockResult> run(const BlockInputs& in, bool capture);
+  Status reload(BlockWeightSource& weights);
 };
 
 Status H3Block::Impl::modulate_segments(const host::Buffer& src, const host::Buffer& dst, VectorSlot norm, std::uint32_t scale_chunk,
@@ -384,6 +389,10 @@ Result<std::vector<float>> H3Block::Impl::fetch(const host::Buffer& buffer, std:
 Status H3Block::Impl::ensure_scratch(std::uint32_t tokens, std::uint32_t temb_rows) {
   if (scratch.x && scratch.tokens == tokens && scratch.temb_rows == temb_rows) return {};
   rotation.valid = false;
+  // A run that keeps the residual stream on the device ends without a wait, so work may still be queued on the buffers about to go.
+  if (scratch.x) {
+    if (Status s = ctx->synchronize(); !s.ok()) return s;
+  }
   Scratch fresh;
   fresh.tokens = tokens;
   fresh.temb_rows = temb_rows;
@@ -421,6 +430,9 @@ Status H3Block::Impl::ensure_scratch(std::uint32_t tokens, std::uint32_t temb_ro
 
 Status H3Block::Impl::ensure_dense(std::uint32_t tokens) {
   if (dense.qh && dense.tokens == tokens) return {};
+  if (dense.qh) {
+    if (Status s = ctx->synchronize(); !s.ok()) return s;  // queued work may still read the buffers about to go
+  }
   DenseScratch fresh;
   fresh.tokens = tokens;
   const std::uint64_t a = act_bytes();
@@ -454,6 +466,9 @@ Status H3Block::Impl::ensure_dense(std::uint32_t tokens) {
 
 Status H3Block::Impl::ensure_flash(std::uint32_t tokens) {
   if (flash.vt && flash.tokens == tokens) return {};
+  if (flash.vt) {
+    if (Status s = ctx->synchronize(); !s.ok()) return s;  // queued work may still read the buffer about to go
+  }
   FlashScratch fresh;
   fresh.tokens = tokens;
   // vt_scratch: [batch, heads, 128, keys rounded up to 64], bfloat16
@@ -582,13 +597,33 @@ Status H3Block::Impl::prepare(const BlockInputs& in) {
     return make_error(Errc::InvalidArgument, strf("H3 block: input '%s' has %llu values, expected %llu", name,
                                                   static_cast<unsigned long long>(have), static_cast<unsigned long long>(want)));
   };
-  if (in.x.size() != T * D) return size_error("x", in.x.size(), T * D);
-  if (in.time_embedding.empty() || in.time_embedding.size() % dims.time_dim != 0) {
-    return make_error(Errc::InvalidArgument, strf("H3 block: the time embedding has %zu values, a whole number of rows of %u is needed",
-                                                  in.time_embedding.size(), dims.time_dim));
+  if (in.hidden == nullptr) {
+    if (in.x.size() != T * D) return size_error("x", in.x.size(), T * D);
+  } else if (in.hidden->size_bytes() < T * D * act_bytes()) {
+    return make_error(Errc::InvalidArgument, strf("H3 block: the hidden buffer holds %llu bytes, %llu tokens of %llu values in %s need %llu",
+                                                  static_cast<unsigned long long>(in.hidden->size_bytes()), static_cast<unsigned long long>(T),
+                                                  static_cast<unsigned long long>(D), dtype_name(act),
+                                                  static_cast<unsigned long long>(T * D * act_bytes())));
   }
-  const std::uint64_t temb_rows = in.time_embedding.size() / dims.time_dim;
-  const std::uint64_t ada_rows = temb_rows * kModalities;
+  std::uint64_t temb_rows = 0;
+  if (!in.modulation.empty()) {
+    if (in.modulation.size() % (static_cast<std::uint64_t>(kAdaChunks) * D) != 0) {
+      return make_error(Errc::InvalidArgument, strf("H3 block: the modulation has %zu values, a whole number of rows of %u x %llu is needed",
+                                                    in.modulation.size(), kAdaChunks, static_cast<unsigned long long>(D)));
+    }
+    ada_rows = in.modulation.size() / (static_cast<std::uint64_t>(kAdaChunks) * D);
+    temb_rows = (ada_rows + kModalities - 1) / kModalities;  // sizes the scratch; the time embedding is not used
+  } else {
+    if (!adaln) {
+      return make_error(Errc::InvalidArgument, "H3 block: this block has no AdaLN weights, every run must bring the modulation");
+    }
+    if (in.time_embedding.empty() || in.time_embedding.size() % dims.time_dim != 0) {
+      return make_error(Errc::InvalidArgument, strf("H3 block: the time embedding has %zu values, a whole number of rows of %u is needed",
+                                                    in.time_embedding.size(), dims.time_dim));
+    }
+    temb_rows = in.time_embedding.size() / dims.time_dim;
+    ada_rows = temb_rows * kModalities;
+  }
 
   if (in.segments.empty() || in.segments.size() > kMaxSegments) {
     return make_error(Errc::InvalidArgument, strf("H3 block: %zu segments, the block takes 1 to %u", in.segments.size(), kMaxSegments));
@@ -642,7 +677,18 @@ Status H3Block::Impl::prepare(const BlockInputs& in) {
 
 Status H3Block::Impl::begin(const BlockInputs& in) {
   Scratch& s = scratch;
-  ZB_TRY("upload x", upload_into(*s.x, act, in.x));
+  if (in.hidden != nullptr) {
+    stream = in.hidden;
+  } else {
+    stream = &*s.x;
+    ZB_TRY("upload x", upload_into(*s.x, act, in.x));
+  }
+  if (!in.modulation.empty()) {
+    // the six vectors of every AdaLN row, already made: they are the modulation tables, in float32 as the AdaLN product would be
+    ZB_TRY("upload modulation", upload_into(*s.ada, kAux, in.modulation));
+    rotation.valid = false;
+    return {};
+  }
 
   // silu(time embedding) in the activation type, then the AdaLN linear: its product is kept in float32 (the modulation tables are)
   std::vector<float> activated(in.time_embedding.size());
@@ -663,7 +709,7 @@ Status H3Block::Impl::attention_phase(const BlockInputs& in, bool capture, Block
 
   if (capture) {
     // [6, rows, hidden]: the engine's six chunks, each over every AdaLN row
-    const std::uint64_t rows = static_cast<std::uint64_t>(s.temb_rows) * kModalities;
+    const std::uint64_t rows = ada_rows;
     Result<std::vector<float>> ada = fetch(*s.ada, rows * kAdaChunks * D, kAux);
     if (!ada) return stage_error("capture adaln", std::move(ada).take_error());
     std::vector<float> chunked(ada.value().size());
@@ -675,7 +721,7 @@ Status H3Block::Impl::attention_phase(const BlockInputs& in, bool capture, Block
     result.stages.push_back({"adaln", std::move(chunked)});
   }
 
-  ZB_TRY("attention norm", modulate_segments(*s.x, *s.n, VectorSlot::Norm1, kScaleMsa, kShiftMsa));
+  ZB_TRY("attention norm", modulate_segments(*stream, *s.n, VectorSlot::Norm1, kScaleMsa, kShiftMsa));
   if (capture) ZB_TRY("capture n1", take(result.stages, "n1", *s.n, T * D, act));
 
   Result<BufferRef> input = input_for(layer(LinearSlot::Qkv), *s.n, T);
@@ -722,8 +768,8 @@ Status H3Block::Impl::attention_phase(const BlockInputs& in, bool capture, Block
 
   ZB_TRY("output projection", linear(layer(LinearSlot::Out), *s.core, T, *s.delta, act));
   if (capture) ZB_TRY("capture attention output", take(result.stages, "attn_out", *s.delta, T * D, act));
-  ZB_TRY("attention residual", gated_residual_segments(*s.x, *s.delta, kGateMsa));
-  if (capture) ZB_TRY("capture x1", take(result.stages, "x1", *s.x, T * D, act));
+  ZB_TRY("attention residual", gated_residual_segments(*stream, *s.delta, kGateMsa));
+  if (capture) ZB_TRY("capture x1", take(result.stages, "x1", *stream, T * D, act));
   return {};
 }
 
@@ -732,7 +778,7 @@ Status H3Block::Impl::feed_forward_phase(const BlockInputs& in, bool capture, Bl
   const std::uint64_t T = in.tokens;
   const std::uint64_t D = dims.hidden, F = dims.ffn;
 
-  ZB_TRY("feed-forward norm", modulate_segments(*s.x, *s.n, VectorSlot::Norm2, kScaleMlp, kShiftMlp));
+  ZB_TRY("feed-forward norm", modulate_segments(*stream, *s.n, VectorSlot::Norm2, kScaleMlp, kShiftMlp));
   if (capture) ZB_TRY("capture n2", take(result.stages, "n2", *s.n, T * D, act));
 
   Result<BufferRef> input = input_for(layer(LinearSlot::Fc1), *s.n, T);
@@ -758,14 +804,16 @@ Status H3Block::Impl::feed_forward_phase(const BlockInputs& in, bool capture, Bl
 
   ZB_TRY("fc2 projection", linear(layer(LinearSlot::Fc2), *s.g, T, *s.delta, act));
   if (capture) ZB_TRY("capture mlp output", take(result.stages, "mlp_out", *s.delta, T * D, act));
-  ZB_TRY("feed-forward residual", gated_residual_segments(*s.x, *s.delta, kGateMlp));
+  ZB_TRY("feed-forward residual", gated_residual_segments(*stream, *s.delta, kGateMlp));
   return {};
 }
 
-Status H3Block::Impl::finish(bool capture, BlockResult& result) {
+Status H3Block::Impl::finish(const BlockInputs& in, bool capture, BlockResult& result) {
+  // A caller that keeps the residual stream on the device gets nothing back (unless the stages are wanted): no wait, no download.
+  if (in.hidden != nullptr && !capture) return {};
   const std::uint64_t T = scratch.tokens;
   const std::uint64_t D = dims.hidden;
-  Result<std::vector<float>> x = fetch(*scratch.x, T * D, act);
+  Result<std::vector<float>> x = fetch(*stream, T * D, act);
   if (!x) return stage_error("download x", std::move(x).take_error());
   result.x = std::move(x).value();
   if (capture) result.stages.push_back({"out", result.x});
@@ -779,9 +827,48 @@ Result<BlockResult> H3Block::Impl::run(const BlockInputs& in, bool capture) {
   if (Status s = begin(in); !s.ok()) return std::move(s).take_error();
   if (Status s = attention_phase(in, capture, result); !s.ok()) return std::move(s).take_error();
   if (Status s = feed_forward_phase(in, capture, result); !s.ok()) return std::move(s).take_error();
-  if (Status s = finish(capture, result); !s.ok()) return std::move(s).take_error();
+  if (Status s = finish(in, capture, result); !s.ok()) return std::move(s).take_error();
   result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
   return result;
+}
+
+Status H3Block::Impl::reload(BlockWeightSource& weights) {
+  // The device buffers are about to be overwritten: the work queued on the stream reads the old ones.
+  if (Status s = ctx->synchronize(); !s.ok()) return stage_error("reload", std::move(s).take_error());
+  rotation.valid = false;
+  for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
+    if (!linears[i]) continue;
+    const auto slot = static_cast<LinearSlot>(i);
+    const std::string what = strf("layer '%s'", linear_slot_name(slot));
+    Result<EncodedLinear> layer = weights.linear_encoded(slot, act);
+    if (!layer) {
+      Error e = std::move(layer).take_error();
+      e.message = what + ": " + e.message;
+      return e;
+    }
+    const LayerShape want = expected_shape(slot, dims);
+    if (Status s = refill_encoded_layer(*linears[i], what, layer.value(), want.out, want.in); !s.ok()) return s;
+  }
+  for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
+    const auto slot = static_cast<VectorSlot>(i);
+    const std::string what = strf("vector '%s'", vector_slot_name(slot));
+    Result<std::vector<float>> values = weights.vector(slot);
+    if (!values) {
+      Error e = std::move(values).take_error();
+      e.message = what + ": " + e.message;
+      return e;
+    }
+    if (values.value().size() != vector_width(slot, dims)) {
+      return make_error(Errc::InvalidArgument, strf("%s has %llu values, expected %u", what.c_str(),
+                                                    static_cast<unsigned long long>(values.value().size()), vector_width(slot, dims)));
+    }
+    if (Status s = upload_into(vectors[i], kAux, values.value()); !s.ok()) {
+      Error e = std::move(s).take_error();
+      e.message = what + ": " + e.message;
+      return e;
+    }
+  }
+  return {};
 }
 
 // ====================================================================================================== public
@@ -796,8 +883,10 @@ DType H3Block::activation() const noexcept { return impl_->act; }
 
 Result<BlockResult> H3Block::run(const BlockInputs& inputs, bool capture_stages) { return impl_->run(inputs, capture_stages); }
 
+Status H3Block::reload(BlockWeightSource& weights) { return impl_->reload(weights); }
+
 Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, DType activation, BlockWeightSource& weights,
-                                BlockOptions options) {
+                                BlockOptions options, bool with_adaln) {
   if (activation != DType::F32 && activation != DType::BF16) {
     return make_error(Errc::Unsupported, strf("H3 block: activations of type %s are not supported (F32 or BF16)", dtype_name(activation)));
   }
@@ -812,11 +901,16 @@ Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, D
   }
 
   auto impl = std::make_unique<Impl>(context, dims, activation, std::move(options));
+  impl->adaln = with_adaln;
 
   // layers, one at a time: decode straight to the activation type, upload, drop the host copy
   impl->linears.reserve(kLinearSlotCount);
   for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
     const auto slot = static_cast<LinearSlot>(i);
+    if (slot == LinearSlot::Adaln && !with_adaln) {
+      impl->linears.emplace_back(std::nullopt);
+      continue;
+    }
     const std::string what = strf("layer '%s'", linear_slot_name(slot));
     Result<EncodedLinear> layer = weights.linear_encoded(slot, activation);
     if (!layer) {
@@ -851,8 +945,9 @@ Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, D
   }
 
   // one rotation matrix per ConvRot group in use, in the activation type (its entries are exact in every float type)
-  for (const LinearDevice& layer : impl->linears) {
-    if (Status s = impl->ensure_hadamard(layer.group); !s.ok()) return std::move(s).take_error();
+  for (const std::optional<LinearDevice>& layer : impl->linears) {
+    if (!layer) continue;
+    if (Status s = impl->ensure_hadamard(layer->group); !s.ok()) return std::move(s).take_error();
   }
   return H3Block(std::move(impl));
 }
