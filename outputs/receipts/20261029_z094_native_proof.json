@@ -24,7 +24,7 @@
   "full_runs": [
     {"job_id": "z094-proof-1", "end_to_end_s": 390.0, "denoise_s": 372.8},
     {"job_id": "z094-proof-2", "end_to_end_s": 370.2},
-    {"job_id": "z094-proof-3", "completed server-side (client had exited on a duplicate-submission rejection; artifacts complete)"},
+    {"job_id": "z094-proof-3", "status": "completed server-side", "note": "client had exited on a duplicate-submission rejection; artifacts complete"},
     {"job_id": "z094-proof-4", "end_to_end_s": 382.1},
     {"job_id": "z094-proof-5", "end_to_end_s": 374.1, "denoise_s": 360.4, "cold_load_s": 1.0, "text_encode_s": 7.0, "vae_decode_s": 3.7, "audio_vocoder_s": 1.6, "export_s": 0.4}
   ],

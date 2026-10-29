@@ -72,7 +72,7 @@
   },
   "manifest": {
     "path": "native/manifests/ltx2_5_distilled.json",
-    "sha256": "c9af8e8720174f05c0a593a37528efef0c2c17a5dd3b107ac93885f0fae0f5af",
+    "sha256": "fda00d50ce25b47ac9d658d7d52d1f0a22aa1fefccaa40512725982a7a48df99",
     "component_digest_scope": "tensor_table_sha256, binding_table_sha256 and config_sha256 as the manifest records them: these hash the tensor and binding tables and the embedded config, not the whole file, so they detect structural drift but cannot prove the weights on disk are untouched. A whole-file digest belongs in the content-addressed artifact store per plan 12.3 and is deliberately absent here rather than faked.",
     "whole_file_digest": null,
     "components": [
@@ -223,6 +223,23 @@
       "component_sum_lte_end_to_end": true,
       "end_to_end_gte_largest_phase": true,
       "end_to_end_slack_seconds_max": 2.0
+    },
+    "timing_breakdown": {
+      "schema": "zethus.phase_timing/1",
+      "required": [
+        "prestage_ms",
+        "denoise_ms",
+        "vae_decode_ms",
+        "audio_vae_ms",
+        "mux_ms",
+        "total_ms"
+      ],
+      "rules": {
+        "every_phase_nonnegative": true,
+        "component_sum_lte_end_to_end": true,
+        "end_to_end_gte_largest_phase": true,
+        "end_to_end_slack_seconds_max": 2.0
+      }
     }
   },
   "claim": {
