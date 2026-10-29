@@ -1,0 +1,200 @@
+// One transformer block of the MiniMax H3 diffusion transformer, executed through the backend plugin ABI.
+//
+// The block is the engine's block (backend/engine/models/minimax_h3/transformer.py) with the PDD and Ref2VA branches left out, which an
+// FL2VA checkpoint takes neither of. The sequence is packed, `[text | keyframe video | audio | target video]`, every token of one of
+// three modalities (video 0, text 1, audio 2), and every token has a timestep; the AdaLN of the block turns the time embedding into six
+// vectors for every (timestep, modality) pair, and a run of consecutive tokens that share a pair is a Segment. In the order the block runs
+// (x is T tokens of `hidden`, row = the Segment's AdaLN row):
+//
+//   ada   = Linear(silu(time_embedding)) -> [rows, 6, hidden]: shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp
+//   n1    = rms_norm(x) * norm1 * (1 + scale_msa[row]) + shift_msa[row]            (per Segment)
+//   q,k,v = Linear(n1) as three row blocks [q | k | v] of heads x head_dim, heads major
+//   q,k   = rms_norm over each head's 128 channels with a learned weight [head_dim]
+//   q,k   = split-half RoPE of the first 2 * rope_pairs channels of every head: channel i (i < pairs) against channel i + pairs, by the
+//           token's (cos, sin) of angle i; the other channels are left alone
+//   core  = softmax(q k^T / sqrt(head_dim)) v over the whole sequence, no mask
+//   x1    = x + Linear(core) * gate_msa[row]                                        (per Segment)
+//   n2    = rms_norm(x1) * norm2 * (1 + scale_mlp[row]) + shift_mlp[row]
+//   out   = x1 + Linear(silu(gate) * value) * gate_mlp[row],  (gate | value) = Linear(n2) as two row blocks of `ffn`
+//
+// Every Linear of the quantized checkpoint rotates its input with the orthonormal Hadamard matrix of its ConvRot group before the product
+// (the AdaLN linear's group is 64, the other four's 256; see ltx25_weights.hpp, whose reader this block uses as it is). The int8 weights are
+// dequantized on the host straight into the activation type, uploaded one layer at a time, and the host copy dropped.
+//
+// What the plugin ABI has no operation for is composed from the operations it has, and the composition is the block's business, not the
+// plugin's: the partial RoPE is one product with a constant +-1 permutation matrix and three element-wise operations on expanded tables
+// (RopeTables), and the SwiGLU is a SiLU, a product of two buffers. The attention is either the dense definition (the scores, the
+// softmax and the values as separate operations, any activation type, what the float32 reference runs) or the fused FLASH_ATTN operation
+// (bfloat16, the production path); the score matrix of the dense path is built in pieces of query rows that never hold more than
+// BlockOptions::score_budget_elements, and the scores are float32 whatever the activation type, as in the LTX block.
+//
+// Vectors and tables (norm weights, modulation) are float32 whatever the activation type; the activation type (F32 or BF16) is also the
+// weight type on the device. The AdaLN output is kept in float32 (its product is stored as float32, which skips the bfloat16 rounding the
+// engine gives it, an error far below the engine's own bfloat16 noise and absent from the float32 run).
+//
+// Not thread safe. The context must outlive the block and the tables.
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "zethus/core/backend_host.hpp"
+#include "zethus/core/ltx25_block.hpp"
+#include "zethus/core/ltx25_weights.hpp"
+#include "zethus/formats/dtype.hpp"
+#include "zethus/formats/safetensors.hpp"
+#include "zethus/runtime/result.hpp"
+
+namespace zethus::h3 {
+
+// Plain types the LTX blocks report their runs in (the stage values, the output, the wall time) and the layer types of the weight reader
+// they share with this block.
+using ltx25::BlockOptions;
+using ltx25::BlockResult;
+using ltx25::BlockStage;
+using ltx25::EncodedLinear;
+using ltx25::LinearWeights;
+
+struct BlockDims {
+  std::uint32_t hidden{5376};
+  std::uint32_t heads{56};
+  std::uint32_t head_dim{128};
+  std::uint32_t ffn{14336};      // the SwiGLU's width: fc1 produces twice this, gate then value
+  std::uint32_t time_dim{2688};  // the time embedding's width, the AdaLN linear's input
+  std::uint32_t rope_pairs{48};  // channels [0, pairs) of every head rotate against [pairs, 2 * pairs)
+  float norm_eps{1e-5F};         // the block's norms and the per-head q/k norms alike
+
+  std::uint32_t inner() const noexcept { return heads * head_dim; }
+};
+
+// Modalities of a token, the second factor of an AdaLN row.
+inline constexpr std::uint32_t kModalityVideo = 0;
+inline constexpr std::uint32_t kModalityText = 1;
+inline constexpr std::uint32_t kModalityAudio = 2;
+inline constexpr std::uint32_t kModalities = 3;
+
+// The chunks of the AdaLN output, in the order the engine unpacks them.
+inline constexpr std::uint32_t kAdaChunks = 6;
+
+// The most Segments a block takes: every one costs five operation launches per block (two modulated norms, two gated residuals) and the
+// packed sequence of one job is text, keyframes, audio and the target video, each with at most a few timestep values.
+inline constexpr std::uint32_t kMaxSegments = 64;
+
+// A run of consecutive tokens that share an AdaLN row. `row` is the timestep's index in the time embedding times kModalities plus the
+// modality of the tokens.
+struct Segment {
+  std::uint32_t first{0};
+  std::uint32_t rows{0};
+  std::uint32_t row{0};
+};
+
+enum class LinearSlot : std::uint8_t { Adaln, Qkv, Out, Fc1, Fc2 };
+inline constexpr std::size_t kLinearSlotCount = 5;
+
+enum class VectorSlot : std::uint8_t { Norm1, Norm2, QNorm, KNorm };
+inline constexpr std::size_t kVectorSlotCount = 4;
+
+// The name of a slot's layer or vector inside the block's key prefix: "adaln_proj.linear", "attn.qkv_proj", "attn.out_proj", "mlp.fc1" and
+// "mlp.fc2"; "norm1.weight", "norm2.weight", "attn.q_norm.weight" and "attn.k_norm.weight".
+const char* linear_slot_name(LinearSlot slot) noexcept;
+const char* vector_slot_name(VectorSlot slot) noexcept;
+
+// Where a block's weights come from. A source decodes one layer at a time; the block uploads it and drops it before asking for the next.
+class BlockWeightSource {
+ public:
+  virtual ~BlockWeightSource() = default;
+  virtual Result<ltx25::LinearWeights> linear(LinearSlot slot) = 0;
+  // The layer stored in the activation type (`storage`: F32 or BF16). The default encodes linear(slot); the checkpoint source decodes the
+  // int8 weights straight into `storage`.
+  virtual Result<ltx25::EncodedLinear> linear_encoded(LinearSlot slot, DType storage);
+  virtual Result<std::vector<float>> vector(VectorSlot slot) = 0;
+};
+
+// The weights of one block of the real checkpoint: the tensors under `<prefix>` ("blocks.<n>." by default).
+class CheckpointBlockSource final : public BlockWeightSource {
+ public:
+  CheckpointBlockSource(const SafetensorsFile& file, std::uint32_t block_index);
+  CheckpointBlockSource(const SafetensorsFile& file, std::string key_prefix);
+
+  Result<ltx25::LinearWeights> linear(LinearSlot slot) override;
+  Result<ltx25::EncodedLinear> linear_encoded(LinearSlot slot, DType storage) override;
+  Result<std::vector<float>> vector(VectorSlot slot) override;
+
+ private:
+  const SafetensorsFile& file_;
+  std::string prefix_;
+};
+
+// The RoPE of one packed sequence, as the block applies it: the (cos, sin) of every token expanded over the heads and the channels of a
+// head (1 and 0 where a channel is not rotated), and the +-1 matrix that swaps the two rotated halves of a head. Built once per forward
+// and shared by the blocks; it lives on the device in the activation type of the blocks that use it.
+class RopeTables {
+ public:
+  // `cos` and `sin`: [tokens, rope_pairs] float32, angle i of token t at t * rope_pairs + i.
+  static Result<RopeTables> create(host::Context& context, const BlockDims& dims, DType activation, std::uint32_t tokens,
+                                   std::span<const float> cos, std::span<const float> sin);
+
+  RopeTables(RopeTables&&) noexcept;
+  RopeTables& operator=(RopeTables&&) noexcept;
+  RopeTables(const RopeTables&) = delete;
+  RopeTables& operator=(const RopeTables&) = delete;
+  ~RopeTables();
+
+  std::uint32_t tokens() const noexcept;
+  DType activation() const noexcept;
+
+  // The device buffers, for the code that applies the tables (the block's implementation); opaque outside it.
+  struct Impl;
+  const Impl& state() const noexcept;
+
+ private:
+  explicit RopeTables(std::unique_ptr<Impl> impl);
+  std::unique_ptr<Impl> impl_;
+};
+
+enum class Attention : std::uint8_t {
+  Dense,  // scores, softmax and values as separate operations: any activation type, the float32 reference
+  Flash,  // the fused FLASH_ATTN operation: bfloat16 activations only
+};
+
+struct BlockInputs {
+  std::uint32_t tokens{0};                // T
+  std::span<const float> x;               // [T, hidden]
+  // The time embedder's output for every distinct timestep of the sequence, [timesteps, time_dim]; the AdaLN rows are timesteps * 3.
+  std::span<const float> time_embedding;
+  std::span<const Segment> segments;      // in order, covering [0, T) exactly
+  const RopeTables* rope{nullptr};        // for this sequence, in this block's activation type
+  Attention attention{Attention::Dense};
+};
+
+class H3Block {
+ public:
+  // Uploads the block's weights (one layer at a time from `weights`) and builds its constant matrices. `activation` is F32 or BF16.
+  static Result<H3Block> create(host::Context& context, const BlockDims& dims, DType activation, BlockWeightSource& weights,
+                                BlockOptions options = {});
+
+  H3Block(H3Block&&) noexcept;
+  H3Block& operator=(H3Block&&) noexcept;
+  H3Block(const H3Block&) = delete;
+  H3Block& operator=(const H3Block&) = delete;
+  ~H3Block();
+
+  const BlockDims& dims() const noexcept;
+  DType activation() const noexcept;
+
+  // Runs the block on one sequence. With capture_stages the intermediate tensors come back too, in the order the engine golden lists
+  // them ("adaln" as [6, rows, hidden], "n1", "qkv" as [T, 3 * inner], "qn", "kn", "qr", "kr", "probs" [heads, T, T] for the dense
+  // attention only, "core", "attn_out", "x1", "n2", "fc1" as [T, 2 * ffn], "act", "mlp_out", "out"); each costs a synchronize and a
+  // download, so this is for tests and bring-up.
+  Result<BlockResult> run(const BlockInputs& inputs, bool capture_stages = false);
+
+ private:
+  struct Impl;
+  explicit H3Block(std::unique_ptr<Impl> impl);
+  std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace zethus::h3

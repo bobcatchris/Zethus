@@ -1,0 +1,838 @@
+#include "zethus/core/h3_block.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstring>
+#include <numbers>
+#include <optional>
+#include <utility>
+
+#include "ltx25_device.hpp"
+#include "ltx25_stage_ops.hpp"
+#include "zethus/runtime/float_convert.hpp"
+#include "zethus/runtime/strutil.hpp"
+
+namespace zethus::h3 {
+namespace {
+
+using host::BufferRef;
+using ltx25::EncodedLinear;
+using ltx25::LinearWeights;
+using ltx25::detail::code;
+using ltx25::detail::decode;
+using ltx25::detail::encode;
+using ltx25::detail::GemmShape;
+using ltx25::detail::kAux;
+using ltx25::detail::kAuxBytes;
+using ltx25::detail::LinearDevice;
+using ltx25::detail::StageOps;
+
+// Where the six vectors sit inside one AdaLN row: the order the engine unpacks them in.
+constexpr std::uint32_t kShiftMsa = 0, kScaleMsa = 1, kGateMsa = 2;
+constexpr std::uint32_t kShiftMlp = 3, kScaleMlp = 4, kGateMlp = 5;
+
+constexpr std::array<const char*, kLinearSlotCount> kLinearNames = {"adaln_proj.linear", "attn.qkv_proj", "attn.out_proj", "mlp.fc1",
+                                                                    "mlp.fc2"};
+constexpr std::array<const char*, kVectorSlotCount> kVectorNames = {"norm1.weight", "norm2.weight", "attn.q_norm.weight",
+                                                                    "attn.k_norm.weight"};
+
+constexpr std::size_t index_of(LinearSlot s) noexcept { return static_cast<std::size_t>(s); }
+constexpr std::size_t index_of(VectorSlot s) noexcept { return static_cast<std::size_t>(s); }
+
+struct LayerShape {
+  std::uint32_t out;
+  std::uint32_t in;
+};
+
+LayerShape expected_shape(LinearSlot slot, const BlockDims& d) {
+  switch (slot) {
+    case LinearSlot::Adaln: return {kAdaChunks * kModalities * d.hidden, d.time_dim};
+    case LinearSlot::Qkv: return {3 * d.inner(), d.hidden};
+    case LinearSlot::Out: return {d.hidden, d.inner()};
+    case LinearSlot::Fc1: return {2 * d.ffn, d.hidden};
+    case LinearSlot::Fc2: return {d.hidden, d.ffn};
+  }
+  return {0, 0};
+}
+
+std::uint32_t vector_width(VectorSlot slot, const BlockDims& d) noexcept {
+  return slot == VectorSlot::QNorm || slot == VectorSlot::KNorm ? d.head_dim : d.hidden;
+}
+
+std::uint64_t round_up(std::uint64_t value, std::uint64_t multiple) noexcept { return (value + multiple - 1) / multiple * multiple; }
+
+// float32 values stored as `type` in a new buffer.
+Result<host::Buffer> upload_values(host::Context& ctx, DType type, std::span<const float> values) {
+  const std::vector<std::byte> bytes = encode(type, values);
+  Result<host::Buffer> buffer = ctx.allocate(std::max<std::uint64_t>(bytes.size(), 16));
+  if (!buffer) return std::move(buffer).take_error();
+  if (Status s = ctx.upload(buffer.value(), 0, bytes); !s.ok()) return std::move(s).take_error();
+  return buffer;
+}
+
+#define ZB_TRY(stage, expr)                                                            \
+  do {                                                                                 \
+    ::zethus::Status zb_status = (expr);                                               \
+    if (!zb_status.ok()) return stage_error((stage), std::move(zb_status).take_error()); \
+  } while (false)
+
+}  // namespace
+
+const char* linear_slot_name(LinearSlot slot) noexcept {
+  const auto index = index_of(slot);
+  return index < kLinearNames.size() ? kLinearNames[index] : "?";
+}
+
+const char* vector_slot_name(VectorSlot slot) noexcept {
+  const auto index = index_of(slot);
+  return index < kVectorNames.size() ? kVectorNames[index] : "?";
+}
+
+// ------------------------------------------------------------------------------------------ weight sources
+
+Result<ltx25::EncodedLinear> BlockWeightSource::linear_encoded(LinearSlot slot, DType storage) {
+  Result<LinearWeights> layer = linear(slot);
+  if (!layer) return std::move(layer).take_error();
+  return ltx25::encode_linear_weights(layer.value(), storage);
+}
+
+CheckpointBlockSource::CheckpointBlockSource(const SafetensorsFile& file, std::uint32_t block_index)
+    : file_(file), prefix_("blocks." + std::to_string(block_index) + ".") {}
+
+CheckpointBlockSource::CheckpointBlockSource(const SafetensorsFile& file, std::string key_prefix)
+    : file_(file), prefix_(std::move(key_prefix)) {}
+
+Result<LinearWeights> CheckpointBlockSource::linear(LinearSlot slot) {
+  return ltx25::read_linear(file_, prefix_ + linear_slot_name(slot));
+}
+
+Result<EncodedLinear> CheckpointBlockSource::linear_encoded(LinearSlot slot, DType storage) {
+  return ltx25::read_linear_encoded(file_, prefix_ + linear_slot_name(slot), storage);
+}
+
+Result<std::vector<float>> CheckpointBlockSource::vector(VectorSlot slot) {
+  return ltx25::read_vector(file_, prefix_ + vector_slot_name(slot));
+}
+
+// ---------------------------------------------------------------------------------------------- RoPE tables
+
+struct RopeTables::Impl {
+  std::uint32_t tokens{0};
+  std::uint32_t pairs{0};
+  std::uint32_t inner{0};
+  DType act{DType::F32};
+  std::optional<host::Buffer> cos_ext;  // [tokens, inner]: the token's cos of angle i at channels i and i + pairs of every head, 1 elsewhere
+  std::optional<host::Buffer> sin_ext;  // the same for sin, 0 elsewhere
+  std::optional<host::Buffer> swap;     // [head_dim, head_dim]: x . swap puts -x[i + pairs] at channel i and x[i] at channel i + pairs, 0 elsewhere
+};
+
+RopeTables::RopeTables(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+RopeTables::RopeTables(RopeTables&&) noexcept = default;
+RopeTables& RopeTables::operator=(RopeTables&&) noexcept = default;
+RopeTables::~RopeTables() = default;
+
+std::uint32_t RopeTables::tokens() const noexcept { return impl_->tokens; }
+DType RopeTables::activation() const noexcept { return impl_->act; }
+const RopeTables::Impl& RopeTables::state() const noexcept { return *impl_; }
+
+Result<RopeTables> RopeTables::create(host::Context& context, const BlockDims& dims, DType activation, std::uint32_t tokens,
+                                      std::span<const float> cos, std::span<const float> sin) {
+  if (activation != DType::F32 && activation != DType::BF16) {
+    return make_error(Errc::Unsupported, strf("H3 RoPE tables: activations of type %s are not supported (F32 or BF16)", dtype_name(activation)));
+  }
+  if (tokens == 0 || dims.rope_pairs == 0 || dims.head_dim == 0 || dims.heads == 0) {
+    return make_error(Errc::InvalidArgument, "H3 RoPE tables: tokens, rope_pairs, heads and head_dim must be non-zero");
+  }
+  if (2ull * dims.rope_pairs > dims.head_dim) {
+    return make_error(Errc::InvalidArgument, strf("H3 RoPE tables: %u rotated pairs need %u channels, a head has %u", dims.rope_pairs,
+                                                  2 * dims.rope_pairs, dims.head_dim));
+  }
+  const std::uint64_t angles = static_cast<std::uint64_t>(tokens) * dims.rope_pairs;
+  if (cos.size() != angles || sin.size() != angles) {
+    return make_error(Errc::InvalidArgument, strf("H3 RoPE tables: cos and sin need %llu values each (got %zu and %zu)",
+                                                  static_cast<unsigned long long>(angles), cos.size(), sin.size()));
+  }
+
+  const std::uint64_t inner = dims.inner();
+  const std::uint64_t d = dims.head_dim, p = dims.rope_pairs;
+  std::vector<float> c(static_cast<std::size_t>(tokens * inner), 1.0F), s(static_cast<std::size_t>(tokens * inner), 0.0F);
+  for (std::uint64_t t = 0; t < tokens; ++t) {
+    for (std::uint64_t h = 0; h < dims.heads; ++h) {
+      const std::uint64_t base = t * inner + h * d;
+      for (std::uint64_t i = 0; i < p; ++i) {
+        const float cv = cos[static_cast<std::size_t>(t * p + i)], sv = sin[static_cast<std::size_t>(t * p + i)];
+        c[static_cast<std::size_t>(base + i)] = cv;
+        c[static_cast<std::size_t>(base + p + i)] = cv;
+        s[static_cast<std::size_t>(base + i)] = sv;
+        s[static_cast<std::size_t>(base + p + i)] = sv;
+      }
+    }
+  }
+  std::vector<float> swap(static_cast<std::size_t>(d * d), 0.0F);
+  for (std::uint64_t i = 0; i < p; ++i) {
+    swap[static_cast<std::size_t>((i + p) * d + i)] = -1.0F;  // channel i receives -x[i + pairs]
+    swap[static_cast<std::size_t>(i * d + (i + p))] = 1.0F;   // channel i + pairs receives x[i]
+  }
+
+  auto impl = std::make_unique<Impl>();
+  impl->tokens = tokens;
+  impl->pairs = dims.rope_pairs;
+  impl->inner = dims.inner();
+  impl->act = activation;
+  struct Item {
+    std::optional<host::Buffer>* slot;
+    const std::vector<float>* values;
+  };
+  const Item items[] = {{&impl->cos_ext, &c}, {&impl->sin_ext, &s}, {&impl->swap, &swap}};
+  for (const Item& item : items) {
+    Result<host::Buffer> buffer = upload_values(context, activation, *item.values);
+    if (!buffer) {
+      Error e = std::move(buffer).take_error();
+      e.message = "H3 RoPE tables: " + e.message;
+      return e;
+    }
+    item.slot->emplace(std::move(buffer).value());
+  }
+  return RopeTables(std::move(impl));
+}
+
+// ======================================================================================================= Impl
+
+struct H3Block::Impl : StageOps {
+  Impl(host::Context& context, const BlockDims& block_dims, DType activation, BlockOptions block_options)
+      : StageOps(context, activation, std::move(block_options), block_dims.heads, block_dims.head_dim, block_dims.norm_eps, "H3 block"),
+        dims(block_dims) {}
+
+  BlockDims dims;
+  std::vector<LinearDevice> linears;   // by LinearSlot
+  std::vector<host::Buffer> vectors;   // by VectorSlot, float32
+
+  struct Scratch {
+    std::uint32_t tokens{0};
+    std::uint32_t temb_rows{0};
+    std::optional<host::Buffer> x, n, q, k, v, sw, core, delta, g, u, ada, temb;
+  } scratch;
+  struct DenseScratch {
+    std::uint32_t tokens{0};
+    std::optional<host::Buffer> qh, kh, vh, ctxh, scores, probs;
+  } dense;
+  struct FlashScratch {
+    std::uint32_t tokens{0};
+    std::optional<host::Buffer> vt;
+  } flash;
+
+  std::vector<Segment> segments;
+
+  const LinearDevice& layer(LinearSlot s) const { return linears[index_of(s)]; }
+  const host::Buffer& vec(VectorSlot s) const { return vectors[index_of(s)]; }
+
+  // ---- operations the plugin ABI has no name for, and the ones with a flag the shared StageOps does not carry
+  // dst = rms_norm(src) * norm * (1 + scale) + shift for every Segment, with the AdaLN row's chunks `scale_chunk` and `shift_chunk`.
+  Status modulate_segments(const host::Buffer& src, const host::Buffer& dst, VectorSlot norm, std::uint32_t scale_chunk, std::uint32_t shift_chunk);
+  // x = x + a * gate for every Segment, with the AdaLN row's chunk `gate_chunk`.
+  Status gated_residual_segments(const host::Buffer& x, const host::Buffer& a, std::uint32_t gate_chunk);
+  Status silu(const host::Buffer& x, std::uint64_t rows, std::uint64_t cols);
+  Status multiply(const host::Buffer& x, const host::Buffer& a, std::uint64_t rows, std::uint64_t cols);  // x = x * a
+  Status accumulate(const host::Buffer& x, const host::Buffer& a, std::uint64_t rows, std::uint64_t cols);  // x = x + a
+  Status heads_merge(const host::Buffer& x, const host::Buffer& y, std::uint64_t tokens);
+  // Split-half RoPE of the first 2 * pairs channels of every head of `t` ([tokens, inner], in place), through `sw` as scratch.
+  Status apply_rope(const host::Buffer& t, const RopeTables::Impl& rope, std::uint64_t tokens);
+  // q, k, v = three row blocks of the qkv layer applied to the rotated `input`.
+  Status project_qkv(const BufferRef& input, std::uint64_t tokens);
+  // gate and value halves of fc1 applied to the rotated `input`.
+  Status project_fc1(const BufferRef& input, std::uint64_t tokens);
+
+  Result<std::vector<float>> fetch(const host::Buffer& buffer, std::uint64_t elements, DType type);
+
+  Status ensure_scratch(std::uint32_t tokens, std::uint32_t temb_rows);
+  Status ensure_dense(std::uint32_t tokens);
+  Status ensure_flash(std::uint32_t tokens);
+  Status dense_attention(std::uint64_t tokens, std::vector<BlockStage>* capture);
+  Status flash_attention(std::uint64_t tokens);
+
+  Status prepare(const BlockInputs& in);
+  Status begin(const BlockInputs& in);
+  Status attention_phase(const BlockInputs& in, bool capture, BlockResult& result);
+  Status feed_forward_phase(const BlockInputs& in, bool capture, BlockResult& result);
+  Status finish(bool capture, BlockResult& result);
+  Result<BlockResult> run(const BlockInputs& in, bool capture);
+};
+
+Status H3Block::Impl::modulate_segments(const host::Buffer& src, const host::Buffer& dst, VectorSlot norm, std::uint32_t scale_chunk,
+                                        std::uint32_t shift_chunk) {
+  rotation.valid = false;
+  const std::uint64_t D = dims.hidden;
+  for (const Segment& seg : segments) {
+    zethus_op_desc d = op_desc(ZETHUS_OP_ROW_NORM, act, seg.rows, D);
+    d.flags = ZETHUS_ROWNORM_RMS | ZETHUS_ROWNORM_WEIGHT | ZETHUS_ROWNORM_SCALE | ZETHUS_ROWNORM_SCALE_PLUS_ONE | ZETHUS_ROWNORM_SHIFT;
+    d.aux_dtype = code(kAux);
+    d.eps = static_cast<double>(norm_eps);
+    const std::uint64_t at = static_cast<std::uint64_t>(seg.first) * D * act_bytes();
+    const std::uint64_t base = static_cast<std::uint64_t>(seg.row) * kAdaChunks;
+    if (Status s = run_op(d, {{&src, at},
+                              {&dst, at},
+                              {&vec(norm), 0},
+                              {&*scratch.ada, (base + scale_chunk) * D * kAuxBytes},
+                              {&*scratch.ada, (base + shift_chunk) * D * kAuxBytes}});
+        !s.ok()) {
+      return s;
+    }
+  }
+  return {};
+}
+
+Status H3Block::Impl::gated_residual_segments(const host::Buffer& x, const host::Buffer& a, std::uint32_t gate_chunk) {
+  for (const Segment& seg : segments) {
+    if (Status s = gated_residual(x, a, seg.first, seg.rows, dims.hidden, *scratch.ada, static_cast<std::uint64_t>(seg.row) * kAdaChunks + gate_chunk);
+        !s.ok()) {
+      return s;
+    }
+  }
+  return {};
+}
+
+Status H3Block::Impl::silu(const host::Buffer& x, std::uint64_t rows, std::uint64_t cols) {
+  rotation.valid = false;
+  zethus_op_desc d = op_desc(ZETHUS_OP_ROW_NORM, act, rows, cols);
+  d.flags = ZETHUS_ROWNORM_SILU;
+  return run_op(d, {{&x, 0}, {&x, 0}});
+}
+
+Status H3Block::Impl::multiply(const host::Buffer& x, const host::Buffer& a, std::uint64_t rows, std::uint64_t cols) {
+  rotation.valid = false;
+  const zethus_op_desc d = op_desc(ZETHUS_OP_MUL, act, rows, cols);
+  return run_op(d, {{&x, 0}, {&a, 0}, {&x, 0}});
+}
+
+Status H3Block::Impl::accumulate(const host::Buffer& x, const host::Buffer& a, std::uint64_t rows, std::uint64_t cols) {
+  rotation.valid = false;
+  const zethus_op_desc d = op_desc(ZETHUS_OP_ADD, act, rows, cols);
+  return run_op(d, {{&x, 0}, {&a, 0}, {&x, 0}});
+}
+
+Status H3Block::Impl::heads_merge(const host::Buffer& x, const host::Buffer& y, std::uint64_t tokens) {
+  rotation.valid = false;
+  zethus_op_desc d = op_desc(ZETHUS_OP_HEADS_MERGE, act, tokens, 0);
+  d.heads = heads;
+  d.head_dim = head_dim;
+  return run_op(d, {{&x, 0}, {&y, 0}});
+}
+
+Status H3Block::Impl::apply_rope(const host::Buffer& t, const RopeTables::Impl& rope, std::uint64_t tokens) {
+  const std::uint64_t in = inner();
+  // sw = t . swap, over every head's row of head_dim channels: the rotated halves exchanged, one of them negated
+  GemmShape g;
+  g.m = static_cast<std::int64_t>(tokens * heads);
+  g.n = head_dim;
+  g.k = head_dim;
+  g.a = g.b = g.c = act;
+  g.lda = g.ldb = g.ldc = head_dim;
+  if (Status s = gemm(g, {&t, 0}, {&*rope.swap, 0}, {&*scratch.sw, 0}); !s.ok()) return s;
+  // t = t * cos + sw * sin: a * cos - b * sin and b * cos + a * sin on the rotated channels, t itself on the others
+  if (Status s = multiply(t, *rope.cos_ext, tokens, in); !s.ok()) return s;
+  if (Status s = multiply(*scratch.sw, *rope.sin_ext, tokens, in); !s.ok()) return s;
+  return accumulate(t, *scratch.sw, tokens, in);
+}
+
+Status H3Block::Impl::project_qkv(const BufferRef& input, std::uint64_t tokens) {
+  const std::uint64_t in = inner(), D = dims.hidden;
+  const LinearDevice& qkv = layer(LinearSlot::Qkv);
+  const host::Buffer* outputs[3] = {&*scratch.q, &*scratch.k, &*scratch.v};
+  GemmShape g;
+  g.m = static_cast<std::int64_t>(tokens);
+  g.n = static_cast<std::int64_t>(in);
+  g.k = static_cast<std::int64_t>(D);
+  g.trans_b = true;
+  g.a = g.b = g.c = act;
+  g.lda = g.ldb = static_cast<std::int64_t>(D);
+  g.ldc = static_cast<std::int64_t>(in);
+  for (std::uint64_t part = 0; part < 3; ++part) {
+    if (Status s = gemm(g, input, {&qkv.weight, part * in * D * act_bytes()}, {outputs[part], 0}); !s.ok()) return s;
+  }
+  return {};
+}
+
+Status H3Block::Impl::project_fc1(const BufferRef& input, std::uint64_t tokens) {
+  const std::uint64_t F = dims.ffn, D = dims.hidden;
+  const LinearDevice& fc1 = layer(LinearSlot::Fc1);
+  const host::Buffer* outputs[2] = {&*scratch.g, &*scratch.u};
+  GemmShape g;
+  g.m = static_cast<std::int64_t>(tokens);
+  g.n = static_cast<std::int64_t>(F);
+  g.k = static_cast<std::int64_t>(D);
+  g.trans_b = true;
+  g.a = g.b = g.c = act;
+  g.lda = g.ldb = static_cast<std::int64_t>(D);
+  g.ldc = static_cast<std::int64_t>(F);
+  for (std::uint64_t part = 0; part < 2; ++part) {
+    if (Status s = gemm(g, input, {&fc1.weight, part * F * D * act_bytes()}, {outputs[part], 0}); !s.ok()) return s;
+  }
+  return {};
+}
+
+Result<std::vector<float>> H3Block::Impl::fetch(const host::Buffer& buffer, std::uint64_t elements, DType type) {
+  if (Status s = ctx->synchronize(); !s.ok()) return std::move(s).take_error();
+  std::vector<std::byte> bytes(static_cast<std::size_t>(elements * dtype_size(type)));
+  if (Status s = ctx->download(buffer, 0, bytes); !s.ok()) return std::move(s).take_error();
+  return decode(type, bytes);
+}
+
+Status H3Block::Impl::ensure_scratch(std::uint32_t tokens, std::uint32_t temb_rows) {
+  if (scratch.x && scratch.tokens == tokens && scratch.temb_rows == temb_rows) return {};
+  rotation.valid = false;
+  Scratch fresh;
+  fresh.tokens = tokens;
+  fresh.temb_rows = temb_rows;
+
+  const std::uint64_t a = act_bytes();
+  const std::uint64_t T = tokens, D = dims.hidden, in = inner(), F = dims.ffn, R = temb_rows;
+  const std::uint64_t rot_needed = std::max({T * D, T * in, T * F, R * dims.time_dim});
+  struct Item {
+    std::optional<host::Buffer>* slot;
+    std::uint64_t bytes;
+  };
+  const Item items[] = {
+      {&fresh.x, T * D * a},
+      {&fresh.n, T * D * a},
+      {&fresh.q, T * in * a},
+      {&fresh.k, T * in * a},
+      {&fresh.v, T * in * a},
+      {&fresh.sw, T * in * a},
+      {&fresh.core, T * in * a},
+      {&fresh.delta, T * D * a},
+      {&fresh.g, T * F * a},
+      {&fresh.u, T * F * a},
+      {&fresh.ada, R * kAdaChunks * kModalities * D * kAuxBytes},
+      {&fresh.temb, R * dims.time_dim * a},
+  };
+  for (const Item& item : items) {
+    Result<host::Buffer> buffer = ctx->allocate(std::max<std::uint64_t>(item.bytes, 16));
+    if (!buffer) return std::move(buffer).take_error();
+    item.slot->emplace(std::move(buffer).value());
+  }
+  if (Status s = ensure_rot(rot_needed); !s.ok()) return s;
+  scratch = std::move(fresh);
+  return {};
+}
+
+Status H3Block::Impl::ensure_dense(std::uint32_t tokens) {
+  if (dense.qh && dense.tokens == tokens) return {};
+  DenseScratch fresh;
+  fresh.tokens = tokens;
+  const std::uint64_t a = act_bytes();
+  const std::uint64_t T = tokens, H = heads, d = head_dim;
+  const std::uint64_t score_elements = H * score_rows(T, T) * T;
+  struct Item {
+    std::optional<host::Buffer>* slot;
+    std::uint64_t bytes;
+  };
+  const Item items[] = {
+      {&fresh.qh, H * T * d * a},
+      {&fresh.kh, H * T * d * a},
+      {&fresh.vh, H * T * d * a},
+      {&fresh.ctxh, H * T * d * a},
+      {&fresh.scores, score_elements * sizeof(float)},
+  };
+  for (const Item& item : items) {
+    Result<host::Buffer> buffer = ctx->allocate(std::max<std::uint64_t>(item.bytes, 16));
+    if (!buffer) return std::move(buffer).take_error();
+    item.slot->emplace(std::move(buffer).value());
+  }
+  if (act != DType::F32) {
+    // The probabilities, in the type the product with the values reads.
+    Result<host::Buffer> probs = ctx->allocate(std::max<std::uint64_t>(score_elements * a, 16));
+    if (!probs) return std::move(probs).take_error();
+    fresh.probs.emplace(std::move(probs).value());
+  }
+  dense = std::move(fresh);
+  return {};
+}
+
+Status H3Block::Impl::ensure_flash(std::uint32_t tokens) {
+  if (flash.vt && flash.tokens == tokens) return {};
+  FlashScratch fresh;
+  fresh.tokens = tokens;
+  // vt_scratch: [batch, heads, 128, keys rounded up to 64], bfloat16
+  const std::uint64_t bytes = static_cast<std::uint64_t>(heads) * head_dim * round_up(tokens, 64) * sizeof(std::uint16_t);
+  Result<host::Buffer> buffer = ctx->allocate(std::max<std::uint64_t>(bytes, 16));
+  if (!buffer) return std::move(buffer).take_error();
+  fresh.vt.emplace(std::move(buffer).value());
+  flash = std::move(fresh);
+  return {};
+}
+
+// The dense definition of the attention, the arithmetic of the LTX block's (ltx25_stage_ops.cpp) with queries and keys of one sequence:
+// the scores are float32 and never rounded to the activation type, the softmax runs on them, and only the probabilities are stored in
+// the activation type for the product with the values.
+Status H3Block::Impl::dense_attention(std::uint64_t tokens, std::vector<BlockStage>* capture) {
+  DenseScratch& s = dense;
+  const std::uint64_t T = tokens;
+  const std::uint64_t H = heads, d = head_dim;
+  const std::uint64_t a = act_bytes();
+
+  ZB_TRY("query heads", heads_split(*scratch.q, *s.qh, T, nullptr, nullptr));
+  ZB_TRY("key heads", heads_split(*scratch.k, *s.kh, T, nullptr, nullptr));
+  ZB_TRY("value heads", heads_split(*scratch.v, *s.vh, T, nullptr, nullptr));
+
+  const bool narrow = act != DType::F32;
+  const host::Buffer& probability_buffer = narrow ? *s.probs : *s.scores;
+  const std::uint64_t rows_per_piece = score_rows(T, T);
+  const double scale = 1.0 / std::sqrt(static_cast<double>(d));
+  std::vector<float> probs;
+  if (capture) probs.resize(static_cast<std::size_t>(H * T * T));
+  for (std::uint64_t q0 = 0; q0 < T; q0 += rows_per_piece) {
+    const std::uint64_t rows = std::min(rows_per_piece, T - q0);
+
+    GemmShape scores;
+    scores.m = static_cast<std::int64_t>(rows);
+    scores.n = static_cast<std::int64_t>(T);
+    scores.k = static_cast<std::int64_t>(d);
+    scores.batch = static_cast<std::int64_t>(H);
+    scores.trans_b = true;
+    scores.a = scores.b = act;
+    scores.c = DType::F32;
+    scores.lda = scores.ldb = static_cast<std::int64_t>(d);
+    scores.ldc = static_cast<std::int64_t>(T);
+    scores.stride_a = static_cast<std::int64_t>(T * d);
+    scores.stride_b = static_cast<std::int64_t>(T * d);
+    scores.stride_c = static_cast<std::int64_t>(rows * T);
+    scores.alpha = scale;
+    ZB_TRY("attention scores", gemm(scores, {&*s.qh, q0 * d * a}, {&*s.kh, 0}, {&*s.scores, 0}));
+
+    zethus_op_desc softmax = op_desc(ZETHUS_OP_SOFTMAX_ROWS, DType::F32, H * rows, T);
+    if (narrow) {
+      softmax.flags = ZETHUS_SOFTMAX_OUTPUT_AUX;
+      softmax.aux_dtype = code(act);
+      ZB_TRY("attention softmax", run_op(softmax, {{&*s.scores, 0}, {&probability_buffer, 0}}));
+    } else {
+      ZB_TRY("attention softmax", run_op(softmax, {{&*s.scores, 0}, {&*s.scores, 0}}));
+    }
+
+    if (capture) {
+      ZB_TRY("capture probabilities", ctx->synchronize());
+      std::vector<std::byte> bytes(static_cast<std::size_t>(H * rows * T * a));
+      ZB_TRY("capture probabilities", ctx->download(probability_buffer, 0, bytes));
+      const std::vector<float> piece = decode(act, bytes);
+      for (std::uint64_t h = 0; h < H; ++h) {
+        std::memcpy(probs.data() + (h * T + q0) * T, piece.data() + h * rows * T, rows * T * sizeof(float));
+      }
+    }
+
+    GemmShape values;
+    values.m = static_cast<std::int64_t>(rows);
+    values.n = static_cast<std::int64_t>(d);
+    values.k = static_cast<std::int64_t>(T);
+    values.batch = static_cast<std::int64_t>(H);
+    values.a = values.b = values.c = act;
+    values.lda = static_cast<std::int64_t>(T);
+    values.ldb = static_cast<std::int64_t>(d);
+    values.ldc = static_cast<std::int64_t>(d);
+    values.stride_a = static_cast<std::int64_t>(rows * T);
+    values.stride_b = static_cast<std::int64_t>(T * d);
+    values.stride_c = static_cast<std::int64_t>(T * d);
+    ZB_TRY("attention values", gemm(values, {&probability_buffer, 0}, {&*s.vh, 0}, {&*s.ctxh, q0 * d * a}));
+  }
+  if (capture) capture->push_back({"probs", std::move(probs)});
+
+  ZB_TRY("heads merge", heads_merge(*s.ctxh, *scratch.core, T));
+  return {};
+}
+
+Status H3Block::Impl::flash_attention(std::uint64_t tokens) {
+  rotation.valid = false;
+  zethus_op_desc d = op_desc(ZETHUS_OP_FLASH_ATTN, DType::BF16, tokens, 0);
+  d.heads = heads;
+  d.head_dim = head_dim;
+  // exp2 instead of exp: the scale carries log2(e), and the caller computes it in double (the ABI rounds it to float32 once)
+  d.scalar = std::numbers::log2e / std::sqrt(static_cast<double>(head_dim));
+  d.attn_batch = 1;
+  d.attn_key_rows = static_cast<std::int64_t>(tokens);
+  return run_op(d, {{&*scratch.q, 0}, {&*scratch.k, 0}, {&*scratch.v, 0}, {&*scratch.core, 0}, {&*flash.vt, 0}});
+}
+
+// ---------------------------------------------------------------------------------------------------- run
+
+Status H3Block::Impl::prepare(const BlockInputs& in) {
+  const std::uint64_t T = in.tokens;
+  const std::uint64_t D = dims.hidden;
+  if (T == 0) return make_error(Errc::InvalidArgument, "H3 block: a sequence needs at least one token");
+  auto size_error = [](const char* name, std::size_t have, std::uint64_t want) {
+    return make_error(Errc::InvalidArgument, strf("H3 block: input '%s' has %llu values, expected %llu", name,
+                                                  static_cast<unsigned long long>(have), static_cast<unsigned long long>(want)));
+  };
+  if (in.x.size() != T * D) return size_error("x", in.x.size(), T * D);
+  if (in.time_embedding.empty() || in.time_embedding.size() % dims.time_dim != 0) {
+    return make_error(Errc::InvalidArgument, strf("H3 block: the time embedding has %zu values, a whole number of rows of %u is needed",
+                                                  in.time_embedding.size(), dims.time_dim));
+  }
+  const std::uint64_t temb_rows = in.time_embedding.size() / dims.time_dim;
+  const std::uint64_t ada_rows = temb_rows * kModalities;
+
+  if (in.segments.empty() || in.segments.size() > kMaxSegments) {
+    return make_error(Errc::InvalidArgument, strf("H3 block: %zu segments, the block takes 1 to %u", in.segments.size(), kMaxSegments));
+  }
+  segments.assign(in.segments.begin(), in.segments.end());
+  std::uint64_t next = 0;
+  for (std::size_t i = 0; i < segments.size(); ++i) {
+    const Segment& seg = segments[i];
+    if (seg.rows == 0) return make_error(Errc::InvalidArgument, strf("H3 block: segment %zu has no tokens", i));
+    if (seg.first != next) {
+      return make_error(Errc::InvalidArgument, strf("H3 block: segment %zu starts at token %u, the segments so far end at %llu", i, seg.first,
+                                                    static_cast<unsigned long long>(next)));
+    }
+    if (seg.row >= ada_rows) {
+      return make_error(Errc::InvalidArgument, strf("H3 block: segment %zu names AdaLN row %u, the time embedding has %llu", i, seg.row,
+                                                    static_cast<unsigned long long>(ada_rows)));
+    }
+    next += seg.rows;
+  }
+  if (next != T) {
+    return make_error(Errc::InvalidArgument, strf("H3 block: the segments cover %llu tokens, the sequence has %llu",
+                                                  static_cast<unsigned long long>(next), static_cast<unsigned long long>(T)));
+  }
+
+  if (in.rope == nullptr) return make_error(Errc::InvalidArgument, "H3 block: the RoPE tables of the sequence are missing");
+  if (in.rope->tokens() != T) {
+    return make_error(Errc::InvalidArgument, strf("H3 block: the RoPE tables are for %u tokens, the sequence has %llu", in.rope->tokens(),
+                                                  static_cast<unsigned long long>(T)));
+  }
+  if (in.rope->activation() != act) {
+    return make_error(Errc::InvalidArgument, strf("H3 block: the RoPE tables are %s, the block's activations %s", dtype_name(in.rope->activation()),
+                                                  dtype_name(act)));
+  }
+  if (in.attention == Attention::Flash && (act != DType::BF16 || head_dim != 128)) {
+    return make_error(Errc::Unsupported, "H3 block: the fused attention is a bfloat16 operation on heads of 128 channels");
+  }
+
+  if (Status s = ensure_scratch(in.tokens, static_cast<std::uint32_t>(temb_rows)); !s.ok()) {
+    return stage_error("scratch buffers", std::move(s).take_error());
+  }
+  if (in.attention == Attention::Dense) {
+    if (Status s = ensure_dense(in.tokens); !s.ok()) return stage_error("attention scratch", std::move(s).take_error());
+  } else {
+    if (Status s = ensure_flash(in.tokens); !s.ok()) return stage_error("attention scratch", std::move(s).take_error());
+  }
+  return {};
+}
+
+Status H3Block::Impl::begin(const BlockInputs& in) {
+  Scratch& s = scratch;
+  ZB_TRY("upload x", upload_into(*s.x, act, in.x));
+
+  // silu(time embedding) in the activation type, then the AdaLN linear: its product is kept in float32 (the modulation tables are)
+  std::vector<float> activated(in.time_embedding.size());
+  for (std::size_t i = 0; i < activated.size(); ++i) {
+    const double v = static_cast<double>(in.time_embedding[i]);
+    activated[i] = static_cast<float>(v / (1.0 + std::exp(-v)));
+  }
+  ZB_TRY("upload time embedding", upload_into(*s.temb, act, activated));
+  rotation.valid = false;
+  ZB_TRY("AdaLN", linear(layer(LinearSlot::Adaln), *s.temb, s.temb_rows, *s.ada, kAux));
+  return {};
+}
+
+Status H3Block::Impl::attention_phase(const BlockInputs& in, bool capture, BlockResult& result) {
+  Scratch& s = scratch;
+  const std::uint64_t T = in.tokens;
+  const std::uint64_t D = dims.hidden, inn = inner(), H = heads, d = head_dim;
+
+  if (capture) {
+    // [6, rows, hidden]: the engine's six chunks, each over every AdaLN row
+    const std::uint64_t rows = static_cast<std::uint64_t>(s.temb_rows) * kModalities;
+    Result<std::vector<float>> ada = fetch(*s.ada, rows * kAdaChunks * D, kAux);
+    if (!ada) return stage_error("capture adaln", std::move(ada).take_error());
+    std::vector<float> chunked(ada.value().size());
+    for (std::uint64_t r = 0; r < rows; ++r) {
+      for (std::uint64_t c = 0; c < kAdaChunks; ++c) {
+        std::memcpy(chunked.data() + (c * rows + r) * D, ada.value().data() + (r * kAdaChunks + c) * D, D * sizeof(float));
+      }
+    }
+    result.stages.push_back({"adaln", std::move(chunked)});
+  }
+
+  ZB_TRY("attention norm", modulate_segments(*s.x, *s.n, VectorSlot::Norm1, kScaleMsa, kShiftMsa));
+  if (capture) ZB_TRY("capture n1", take(result.stages, "n1", *s.n, T * D, act));
+
+  Result<BufferRef> input = input_for(layer(LinearSlot::Qkv), *s.n, T);
+  if (!input) return stage_error("qkv rotation", std::move(input).take_error());
+  ZB_TRY("qkv projection", project_qkv(input.value(), T));
+  if (capture) {
+    Result<std::vector<float>> q = fetch(*s.q, T * inn, act), k = fetch(*s.k, T * inn, act), v = fetch(*s.v, T * inn, act);
+    if (!q) return stage_error("capture qkv", std::move(q).take_error());
+    if (!k) return stage_error("capture qkv", std::move(k).take_error());
+    if (!v) return stage_error("capture qkv", std::move(v).take_error());
+    std::vector<float> merged(static_cast<std::size_t>(T * 3 * inn));
+    for (std::uint64_t t = 0; t < T; ++t) {
+      float* row = merged.data() + t * 3 * inn;
+      std::memcpy(row, q.value().data() + t * inn, inn * sizeof(float));
+      std::memcpy(row + inn, k.value().data() + t * inn, inn * sizeof(float));
+      std::memcpy(row + 2 * inn, v.value().data() + t * inn, inn * sizeof(float));
+    }
+    result.stages.push_back({"qkv", std::move(merged)});
+  }
+
+  // q and k: RMS over each head's channels with a learned weight [head_dim], then the partial RoPE
+  ZB_TRY("query norm", rms_weighted(*s.q, T * H, d, vec(VectorSlot::QNorm)));
+  ZB_TRY("key norm", rms_weighted(*s.k, T * H, d, vec(VectorSlot::KNorm)));
+  if (capture) {
+    ZB_TRY("capture query norm", take(result.stages, "qn", *s.q, T * inn, act));
+    ZB_TRY("capture key norm", take(result.stages, "kn", *s.k, T * inn, act));
+  }
+  const RopeTables::Impl& rope = in.rope->state();
+  ZB_TRY("query rope", apply_rope(*s.q, rope, T));
+  ZB_TRY("key rope", apply_rope(*s.k, rope, T));
+  if (capture) {
+    ZB_TRY("capture rotated query", take(result.stages, "qr", *s.q, T * inn, act));
+    ZB_TRY("capture rotated key", take(result.stages, "kr", *s.k, T * inn, act));
+  }
+
+  if (in.attention == Attention::Dense) {
+    ZB_TRY("attention", dense_attention(T, capture ? &result.stages : nullptr));
+  } else {
+    ZB_TRY("attention", flash_attention(T));
+  }
+  if (capture) ZB_TRY("capture core", take(result.stages, "core", *s.core, T * inn, act));
+
+  ZB_TRY("output projection", linear(layer(LinearSlot::Out), *s.core, T, *s.delta, act));
+  if (capture) ZB_TRY("capture attention output", take(result.stages, "attn_out", *s.delta, T * D, act));
+  ZB_TRY("attention residual", gated_residual_segments(*s.x, *s.delta, kGateMsa));
+  if (capture) ZB_TRY("capture x1", take(result.stages, "x1", *s.x, T * D, act));
+  return {};
+}
+
+Status H3Block::Impl::feed_forward_phase(const BlockInputs& in, bool capture, BlockResult& result) {
+  Scratch& s = scratch;
+  const std::uint64_t T = in.tokens;
+  const std::uint64_t D = dims.hidden, F = dims.ffn;
+
+  ZB_TRY("feed-forward norm", modulate_segments(*s.x, *s.n, VectorSlot::Norm2, kScaleMlp, kShiftMlp));
+  if (capture) ZB_TRY("capture n2", take(result.stages, "n2", *s.n, T * D, act));
+
+  Result<BufferRef> input = input_for(layer(LinearSlot::Fc1), *s.n, T);
+  if (!input) return stage_error("fc1 rotation", std::move(input).take_error());
+  ZB_TRY("fc1 projection", project_fc1(input.value(), T));
+  if (capture) {
+    Result<std::vector<float>> g = fetch(*s.g, T * F, act), u = fetch(*s.u, T * F, act);
+    if (!g) return stage_error("capture fc1", std::move(g).take_error());
+    if (!u) return stage_error("capture fc1", std::move(u).take_error());
+    std::vector<float> merged(static_cast<std::size_t>(T * 2 * F));
+    for (std::uint64_t t = 0; t < T; ++t) {
+      float* row = merged.data() + t * 2 * F;
+      std::memcpy(row, g.value().data() + t * F, F * sizeof(float));
+      std::memcpy(row + F, u.value().data() + t * F, F * sizeof(float));
+    }
+    result.stages.push_back({"fc1", std::move(merged)});
+  }
+
+  // SwiGLU: silu(gate) * value, the gate being the first half of fc1's rows
+  ZB_TRY("swiglu gate", silu(*s.g, T, F));
+  ZB_TRY("swiglu product", multiply(*s.g, *s.u, T, F));
+  if (capture) ZB_TRY("capture act", take(result.stages, "act", *s.g, T * F, act));
+
+  ZB_TRY("fc2 projection", linear(layer(LinearSlot::Fc2), *s.g, T, *s.delta, act));
+  if (capture) ZB_TRY("capture mlp output", take(result.stages, "mlp_out", *s.delta, T * D, act));
+  ZB_TRY("feed-forward residual", gated_residual_segments(*s.x, *s.delta, kGateMlp));
+  return {};
+}
+
+Status H3Block::Impl::finish(bool capture, BlockResult& result) {
+  const std::uint64_t T = scratch.tokens;
+  const std::uint64_t D = dims.hidden;
+  Result<std::vector<float>> x = fetch(*scratch.x, T * D, act);
+  if (!x) return stage_error("download x", std::move(x).take_error());
+  result.x = std::move(x).value();
+  if (capture) result.stages.push_back({"out", result.x});
+  return {};
+}
+
+Result<BlockResult> H3Block::Impl::run(const BlockInputs& in, bool capture) {
+  const auto started = std::chrono::steady_clock::now();
+  if (Status s = prepare(in); !s.ok()) return std::move(s).take_error();
+  BlockResult result;
+  if (Status s = begin(in); !s.ok()) return std::move(s).take_error();
+  if (Status s = attention_phase(in, capture, result); !s.ok()) return std::move(s).take_error();
+  if (Status s = feed_forward_phase(in, capture, result); !s.ok()) return std::move(s).take_error();
+  if (Status s = finish(capture, result); !s.ok()) return std::move(s).take_error();
+  result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+  return result;
+}
+
+// ====================================================================================================== public
+
+H3Block::H3Block(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+H3Block::H3Block(H3Block&&) noexcept = default;
+H3Block& H3Block::operator=(H3Block&&) noexcept = default;
+H3Block::~H3Block() = default;
+
+const BlockDims& H3Block::dims() const noexcept { return impl_->dims; }
+DType H3Block::activation() const noexcept { return impl_->act; }
+
+Result<BlockResult> H3Block::run(const BlockInputs& inputs, bool capture_stages) { return impl_->run(inputs, capture_stages); }
+
+Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, DType activation, BlockWeightSource& weights,
+                                BlockOptions options) {
+  if (activation != DType::F32 && activation != DType::BF16) {
+    return make_error(Errc::Unsupported, strf("H3 block: activations of type %s are not supported (F32 or BF16)", dtype_name(activation)));
+  }
+  if (dims.hidden == 0 || dims.heads == 0 || dims.head_dim == 0 || dims.ffn == 0 || dims.time_dim == 0) {
+    return make_error(Errc::InvalidArgument, "H3 block: every dimension must be non-zero");
+  }
+  if (dims.rope_pairs == 0 || 2ull * dims.rope_pairs > dims.head_dim) {
+    return make_error(Errc::InvalidArgument, strf("H3 block: %u rotated pairs do not fit a head of %u channels", dims.rope_pairs, dims.head_dim));
+  }
+  if (!(dims.norm_eps >= 0.0F) || !std::isfinite(dims.norm_eps)) {
+    return make_error(Errc::InvalidArgument, "H3 block: norm_eps must be finite and not negative");
+  }
+
+  auto impl = std::make_unique<Impl>(context, dims, activation, std::move(options));
+
+  // layers, one at a time: decode straight to the activation type, upload, drop the host copy
+  impl->linears.reserve(kLinearSlotCount);
+  for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
+    const auto slot = static_cast<LinearSlot>(i);
+    const std::string what = strf("layer '%s'", linear_slot_name(slot));
+    Result<EncodedLinear> layer = weights.linear_encoded(slot, activation);
+    if (!layer) {
+      Error e = std::move(layer).take_error();
+      e.message = what + ": " + e.message;
+      return e;
+    }
+    const LayerShape want = expected_shape(slot, dims);
+    Result<LinearDevice> device = impl->upload_encoded_layer(what, layer.value(), want.out, want.in);
+    if (!device) return std::move(device).take_error();
+    impl->linears.push_back(std::move(device).value());
+  }  // the layer's host copy is gone here, before the next one is read
+
+  // the four norm weights, float32 on the device
+  impl->vectors.reserve(kVectorSlotCount);
+  for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
+    const auto slot = static_cast<VectorSlot>(i);
+    const std::string what = strf("vector '%s'", vector_slot_name(slot));
+    Result<std::vector<float>> values = weights.vector(slot);
+    if (!values) {
+      Error e = std::move(values).take_error();
+      e.message = what + ": " + e.message;
+      return e;
+    }
+    if (values.value().size() != vector_width(slot, dims)) {
+      return make_error(Errc::InvalidArgument, strf("%s has %llu values, expected %u", what.c_str(),
+                                                    static_cast<unsigned long long>(values.value().size()), vector_width(slot, dims)));
+    }
+    Result<host::Buffer> buffer = impl->upload_new(kAux, values.value());
+    if (!buffer) return std::move(buffer).take_error();
+    impl->vectors.push_back(std::move(buffer).value());
+  }
+
+  // one rotation matrix per ConvRot group in use, in the activation type (its entries are exact in every float type)
+  for (const LinearDevice& layer : impl->linears) {
+    if (Status s = impl->ensure_hadamard(layer.group); !s.ok()) return std::move(s).take_error();
+  }
+  return H3Block(std::move(impl));
+}
+
+}  // namespace zethus::h3
+
+#undef ZB_TRY

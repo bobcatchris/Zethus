@@ -384,6 +384,25 @@ zethus_add_test(ltx25_joint_test
     LIBS zethus_ltx25
     DEPENDS zethus_backend_mock)
 
+# ---- the MiniMax H3 transformer (Z-126) -----------------------------------------------------------
+# One H3 block with synthetic weights on the mock plugin, against a float64 block written in the test: every stage in float32 and
+# bfloat16, the partial RoPE, the Segments of the AdaLN rows, the score budget, the fused attention against the dense one, reuse over
+# lengths and every refusal. No checkpoint.
+zethus_add_test(h3_block_test
+    SOURCES models/h3_block_test.cpp
+    LIBS zethus_h3
+    DEPENDS zethus_backend_mock)
+
+# One block of the real FL2VA checkpoint on the host reference, every stage against the engine's golden tensors
+# (native/tools/h3_block_golden.py writes them under Temp/golden/). Skipped without the checkpoint or the goldens.
+zethus_add_test(h3_block_golden_test
+    SOURCES models/h3_block_golden_test.cpp
+    LIBS zethus_h3 zethus_models
+    DEPENDS zethus_backend_mock
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 3600)
+
 # The distilled sampler without a checkpoint: its schedules, its arithmetic and its loop against the engine's own loop (a
 # committed golden of seeded tensors, bit-identical expected) and against float64 definitions. See the file's header.
 zethus_add_test(ltx25_sampler_test
