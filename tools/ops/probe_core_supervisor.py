@@ -118,12 +118,17 @@ def main() -> int:
               r.returncode != 0 and "stale plugin" in (r.stderr + r.stdout),
               (r.stderr or r.stdout).strip().splitlines()[-1][:110] if (r.stderr or r.stdout).strip() else "")
 
+    r = run_ps1(START_PS1, "-PipeBase", BASE, "-Backend", "hip")
+    hip_text = (r.stderr or "") + (r.stdout or "")
+    check("-Backend hip without a built hip plugin is refused with the build command",
+          r.returncode != 0 and "no zethus_backend_hip.dll" in hip_text and "build.ps1" in hip_text,
+          hip_text.strip().splitlines()[-1][:100] if hip_text.strip() else "")
     r = run_ps1(START_PS1, "-Status", "-PipeBase", BASE)
     check("the status probe reports correctly for a free base", r.returncode == 1,
           (r.stdout or r.stderr).strip()[:80])
 
     r = run_ps1(START_PS1, "-PipeBase", BASE, "-WaitSeconds", "20", timeout=90)
-    started = r.returncode == 0 and "[ready] core answering" in (r.stdout or "")
+    started = r.returncode == 0 and "[ready] core answers the handshake" in (r.stdout or "")
     check("start launches the core and sees core_ready", started,
           (r.stdout or r.stderr).strip().splitlines()[-1][:110] if (r.stdout or r.stderr).strip() else "")
     if started:

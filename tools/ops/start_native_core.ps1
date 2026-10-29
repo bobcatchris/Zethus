@@ -90,8 +90,35 @@ foreach ($b in $backends.backends) {
 }
 Write-Host "[guard] $($plugins.Count) plugin(s) fresh and loaded: $(($plugins | ForEach-Object { $_.Name }) -join ', ')"
 
+# --- the ABI each plugin itself declares (Z-117 dispatch; Cursor d4f3262) -----------------------------
+# Read through the plugin's real export `zethus_backend_get_api`, whose table head carries
+# abi_major/abi_minor. (The built plugins expose no `zethus_backend_api_version` symbol; the C ABI
+# carries the version in that table, which is what the host itself reads.) A read that cannot happen
+# is a warning, never a pass: the host's load verdict above stays the hard gate.
+$abiCode = "import ctypes,struct,sys; lib=ctypes.WinDLL(sys.argv[1]); f=lib.zethus_backend_get_api; f.restype=ctypes.c_int32; f.argtypes=[ctypes.c_uint32,ctypes.c_uint32,ctypes.POINTER(ctypes.c_void_p),ctypes.c_void_p]; t=ctypes.c_void_p(); rc=f(1,0,ctypes.byref(t),None); raw=ctypes.string_at(t.value,16) if (rc==0 and t.value) else b''; print('%d %d' % struct.unpack('<II', raw[4:12]) if raw else 'READ_FAIL')"
+$savedEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+foreach ($p in $plugins) {
+    $abi = (& python -c $abiCode $p.FullName 2>$null | Select-Object -Last 1)
+    if ($abi -match '^\s*(\d+)\s+(\d+)\s*$') {
+        $major = [int]$Matches[1]; $minor = [int]$Matches[2]
+        if ($major -ne 1 -or $minor -lt 2) {
+            throw ("plugin $($p.Name) declares ABI $major.$minor; this core requires 1.2 or later. " +
+                   "Rebuild: powershell -File native\tools\build.ps1")
+        }
+        Write-Host "[guard] $($p.Name) declares ABI $major.$minor"
+    } else {
+        Write-Host "[guard] ABI read unavailable for $($p.Name) via ctypes; the host's load verdict stands"
+    }
+}
+$ErrorActionPreference = $savedEap
+
 # --- Operating Law 1 preflight on a device backend ---------------------------------------------------
 if ($Backend -eq "hip") {
+    if (-not (Test-Path (Join-Path $PluginDir "zethus_backend_hip.dll"))) {
+        throw ("-Backend hip was requested but $PluginDir has no zethus_backend_hip.dll; the HIP plugin is not " +
+               "built here. Build it: powershell -File native\tools\build.ps1")
+    }
     $leaseOut = & python (Join-Path $PSScriptRoot "gpu_lease.py") status 2>&1 | Out-String
     if ($leaseOut -match "\[lease\] held") {
         throw "gpu_lease.py reports a lease is HELD; release it before starting a HIP core (Operating Law 1).`n$leaseOut"
@@ -99,8 +126,8 @@ if ($Backend -eq "hip") {
     if ($leaseOut -match "\[zethus\] live Zethus GPU process") {
         throw "a live Zethus GPU workload is running; a HIP core must not start beside it (Operating Law 1).`n$leaseOut"
     }
-    Write-Host "[guard] backend hip: no lease, no live Zethus GPU workload. (The desktop compositor may hold the card;"
-    Write-Host "        for a device run acquire with --min-dedicated-mb 3700 --min-shared-mb 3000 per the Z-098 ruling.)"
+    Write-Host "[guard] backend hip: hip plugin present, no lease, no live Zethus GPU workload. (The desktop compositor"
+    Write-Host "        may hold the card; for a device run acquire with --min-dedicated-mb 3700 --min-shared-mb 3000.)"
 }
 
 # --- launch with scratch pinned ----------------------------------------------------------------------
@@ -112,12 +139,18 @@ $proc = Start-Process -FilePath $exe -ArgumentList $cliArgs -PassThru -WindowSty
 Write-Host "[start] $exe $($cliArgs -join ' ') (pid $($proc.Id), scratch $scratch)"
 
 $deadline = (Get-Date).AddSeconds($WaitSeconds)
+$savedEap2 = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
 while ((Get-Date) -lt $deadline) {
     Start-Sleep -Milliseconds 300
     if ($proc.HasExited) { throw "the core exited immediately (code $($proc.ExitCode)); run it by hand to see why" }
-    if ((Get-CoreStatus) -eq "CONNECTED") {
-        Write-Host "[ready] core answering on pipe base '$PipeBase' (pid $($proc.Id))"
+    # readiness = the core answers the real handshake (Z-117 dispatch: poll probe_core_live against the base)
+    & python (Join-Path $PSScriptRoot "probe_core_live.py") --base $PipeBase *> $null
+    if ($LASTEXITCODE -eq 0) {
+        $ErrorActionPreference = $savedEap2
+        Write-Host "[ready] core answers the handshake on pipe base '$PipeBase' (pid $($proc.Id))"
         exit 0
     }
 }
+$ErrorActionPreference = $savedEap2
 throw "the core did not answer on pipe base '$PipeBase' within $WaitSeconds s (pid $($proc.Id) still running?)"
