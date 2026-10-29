@@ -515,20 +515,30 @@ def validate_receipt(baseline: dict, receipt: dict, anchor: dict | None = None) 
              f"{audio.get('rms_relative')} <= {tolerances_audio.get('rms_relative_tolerance')}")
 
     # -- the Z-143 legacy anchor: the staged-noise cosine, where the anchor is pinned ---------------------
-    anchor_lat = anchor_digests(anchor)
-    rec_lat = receipt_digests(receipt)
-    if anchor_lat["video"]:
-        rule("the receipt's video latent matches the Z-143 anchor digest",
-             rec_lat["video"] == anchor_lat["video"],
-             f"{str(rec_lat['video'])[:16]} vs {str(anchor_lat['video'])[:16]}")
-    if anchor_lat["audio"]:
-        rule("the receipt's audio latent matches the Z-143 anchor digest",
-             rec_lat["audio"] == anchor_lat["audio"],
-             f"{str(rec_lat['audio'])[:16]} vs {str(anchor_lat['audio'])[:16]}")
-    if tens.get("latent_cosine") is not None:
-        rule("the latent cosine reaches the anchor's 0.999 floor",
-             float(tens.get("latent_cosine") or 0.0) >= float(tolerances_tensor.get("latent_cosine_min") or 0.999),
-             f"{tens.get('latent_cosine')}")
+    # An anchor supplied but unread is a silent pass, which is exactly the failure mode this arm exists to
+    # prevent: a hybrid post-stage pops the latent refs once it has decoded them (h3_hybrid.py Z-142), so a
+    # receipt can legitimately carry no digest - and if the anchor is present, that absence must be a FAIL,
+    # not a skipped check. When the caller supplies an anchor, the receipt has to answer it.
+    if anchor is not None:
+        anchor_lat = anchor_digests(anchor)
+        rec_lat = receipt_digests(receipt)
+        rule("the receipt carries a video latent digest to compare with the anchor",
+             bool(rec_lat["video"]), "no video latent digest in the receipt")
+        rule("the receipt carries an audio latent digest to compare with the anchor",
+             bool(rec_lat["audio"]), "no audio latent digest in the receipt")
+        if anchor_lat["video"] and rec_lat["video"]:
+            rule("the receipt's video latent matches the Z-143 anchor digest",
+                 rec_lat["video"] == anchor_lat["video"],
+                 f"{str(rec_lat['video'])[:16]} vs {str(anchor_lat['video'])[:16]}")
+        if anchor_lat["audio"] and rec_lat["audio"]:
+            rule("the receipt's audio latent matches the Z-143 anchor digest",
+                 rec_lat["audio"] == anchor_lat["audio"],
+                 f"{str(rec_lat['audio'])[:16]} vs {str(anchor_lat['audio'])[:16]}")
+        if tens.get("latent_cosine") is not None:
+            rule("the latent cosine reaches the anchor's 0.999 floor",
+                 float(tens.get("latent_cosine") or 0.0)
+                 >= float(tolerances_tensor.get("latent_cosine_min") or 0.999),
+                 f"{tens.get('latent_cosine')}")
 
     # -- memory gate (rule 4) ---------------------------------------------------------------------------
     vram = receipt.get("vram") or {}
@@ -867,6 +877,21 @@ def receipt_self_tests(baseline: dict) -> None:
     broken("a non-hybrid execution mode", lambda r: r.__setitem__("execution_mode", "native"))
     broken("a dense-flash run above its wider ceiling",
            lambda r: (r.__setitem__("attention_mode", "flash"), r["timing"]["step_times_s"].__setitem__(-1, 11.0)))
+
+    # An anchor supplied against a receipt carrying no latent digest must FAIL, not skip: the hybrid post-stage
+    # pops the refs, so this is the shape a real receipt has, and a silent skip would defeat the arm.
+    anchor = {"latents": {"video": {"sha256": "a" * 64}, "audio": {"sha256": "b" * 64}}}
+    anchored = validate_receipt(baseline, copy.deepcopy(good), anchor)
+    anchor_failures = [name for name, ok, _d in anchored if not ok]
+    check("an anchor against a receipt with no latent digest fails rather than skipping",
+          any("carries a video latent digest" in f for f in anchor_failures), str(anchor_failures[:3]))
+
+    matching = copy.deepcopy(good)
+    matching["latents"] = {"video": {"sha256": "a" * 64}, "audio": {"sha256": "b" * 64}}
+    match_results = validate_receipt(baseline, matching, anchor)
+    check("an anchor against a receipt whose digests agree passes",
+          all(ok for _l, ok, _d in match_results),
+          "; ".join(f"{l} [{d}]" for l, ok, d in match_results if not ok))
 
 
 def cancel_receipt_self_tests(baseline: dict) -> None:
