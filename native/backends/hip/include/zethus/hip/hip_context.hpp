@@ -62,6 +62,11 @@ class HipContext final : public backend::DeviceContext {
   // pointer per kernel parameter, each pointing at a value of exactly that parameter's type.
   Status launch(hipFunction_t function, std::uint32_t blocks, std::uint32_t threads, void** args);
 
+  // The same with a two- or three-dimensional grid and dynamic shared memory (the attention kernels are one CTA per
+  // (query tile, head), and their LDS tiles are the shared memory of the launch, not a static array).
+  Status launch(hipFunction_t function, std::uint32_t blocks_x, std::uint32_t blocks_y, std::uint32_t blocks_z,
+                std::uint32_t threads, std::uint32_t shared_bytes, void** args);
+
  private:
   HipContext(const HipRuntime& hip, std::int32_t ordinal) : hip_(hip), ordinal_(ordinal) {}
 

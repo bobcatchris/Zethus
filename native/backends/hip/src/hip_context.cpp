@@ -157,8 +157,14 @@ Result<hipFunction_t> HipContext::kernel(std::span<const DeviceImage> images, co
 }
 
 Status HipContext::launch(hipFunction_t function, std::uint32_t blocks, std::uint32_t threads, void** args) {
+  return launch(function, blocks, 1, 1, threads, 0, args);
+}
+
+Status HipContext::launch(hipFunction_t function, std::uint32_t blocks_x, std::uint32_t blocks_y, std::uint32_t blocks_z,
+                          std::uint32_t threads, std::uint32_t shared_bytes, void** args) {
   if (Status current = make_current(); !current.ok()) return current;
-  if (const hipError_t e = hip_.module_launch_kernel(function, blocks, 1, 1, threads, 1, 1, 0, stream_, args, nullptr);
+  if (const hipError_t e = hip_.module_launch_kernel(function, blocks_x, blocks_y, blocks_z, threads, 1, 1, shared_bytes, stream_, args,
+                                                     nullptr);
       e != hipSuccess) {
     return hip_failure(hip_, e, "hipModuleLaunchKernel");
   }

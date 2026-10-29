@@ -1,0 +1,564 @@
+{
+  "schema": "zethus.native.h3_veda_golden/1",
+  "generator": "native/tools/h3_veda_golden.py",
+  "kernel": {
+    "source": "models/minimax_h3/veda/sparse_bf16.py",
+    "engine": "G:\\1ai\\Wan2GP",
+    "sha256": "710a935bf1ed5beaef4515590a9172abfdb5f362016699fff581fae76e7ef96e",
+    "module": "models/minimax_h3/veda/sparse_bf16.py",
+    "tile": 128,
+    "block_n": 32,
+    "head_dim": 128,
+    "max_list": 256,
+    "config": [
+      128,
+      32,
+      8,
+      1,
+      4
+    ],
+    "scale_log2e_default": 0.127517431974411,
+    "scale_log2e_default_bits": 1040356334
+  },
+  "model": {
+    "name": "CPU reference of sparse_bf16.py: bf16 storage, exact (double) sums rounded once to float32, 32-key online softmax, bf16 round-to-nearest-even P and output, IEEE output division",
+    "exp2": "double precision, rounded once to float32",
+    "reference_impl": "native/backends/common/src/host_attn.cpp",
+    "integer_case": "integer scores and powers of two for P; the matrix core's own dot noise is the only difference left (~1e-6 relative measured against the Triton capture)",
+    "random_cases": "the matrix core's accumulation order and exp2 differ; ~1e-4 relative L2 measured"
+  },
+  "timing": {
+    "heads": 14,
+    "video_tiles": 115,
+    "other_tiles": 5,
+    "keep": 12,
+    "partial": [
+      [
+        114,
+        77
+      ],
+      [
+        119,
+        100
+      ]
+    ],
+    "budget_ms": 3.85,
+    "reference_ms": 3.75,
+    "reference_tflops": 80.0,
+    "floor_tflops": 68.0,
+    "source": "veda_sparse_rdna3.hip header (14 heads x 118 query tiles, 3.75 ms = 80 TFLOP/s effective)",
+    "tiles": 120,
+    "slots": 15360,
+    "partial_rows": [
+      [
+        114,
+        77
+      ],
+      [
+        119,
+        100
+      ]
+    ]
+  },
+  "cases_file": "h3_veda_cases.safetensors",
+  "cases_sha256": "903981576c87160f5c284bfd5a68985c55fb7ffdbc7cc96508aa80627a1b68db",
+  "cases": [
+    {
+      "name": "ragged_14h_12t_keep4",
+      "heads": 14,
+      "tiles": 12,
+      "slots": 1536,
+      "video_tiles": 10,
+      "other_tiles": 2,
+      "keep": 4,
+      "seed": 1101,
+      "partial_rows": [
+        [
+          9,
+          77
+        ],
+        [
+          11,
+          100
+        ]
+      ],
+      "integer_scores": false,
+      "scale_log2e": 0.127517431974411,
+      "scale_log2e_bits": 1040356334,
+      "listed": {
+        "min": 6,
+        "max": 12,
+        "mean": 7.5
+      },
+      "real_rows": 2610944,
+      "tensors": [
+        {
+          "name": "ragged_14h_12t_keep4/q",
+          "dtype": "BF16",
+          "shape": [
+            1536,
+            14,
+            128
+          ],
+          "sha256": "94be501d3fb9573ea51e89d7d2afd66d51f45cb5d44167bb3cb3f944e1c2001d",
+          "bytes": 5505024
+        },
+        {
+          "name": "ragged_14h_12t_keep4/k",
+          "dtype": "BF16",
+          "shape": [
+            1536,
+            14,
+            128
+          ],
+          "sha256": "ea0d1a35b4c6acacfae299ee3029449862666c12617d693b9a7fc9634b4d5dad",
+          "bytes": 5505024
+        },
+        {
+          "name": "ragged_14h_12t_keep4/v",
+          "dtype": "BF16",
+          "shape": [
+            1536,
+            14,
+            128
+          ],
+          "sha256": "1708f2f8a31f473cbb8905a20e7a0214e3a1fed3989b4e2ab1de93bcd0e2be1e",
+          "bytes": 5505024
+        },
+        {
+          "name": "ragged_14h_12t_keep4/index",
+          "dtype": "I32",
+          "shape": [
+            14,
+            12,
+            12
+          ],
+          "sha256": "663bee71444243817baa95bfbdd7123368f0cbf560b85c91e05d8e9c587e688c",
+          "bytes": 8064
+        },
+        {
+          "name": "ragged_14h_12t_keep4/count",
+          "dtype": "I32",
+          "shape": [
+            14,
+            12
+          ],
+          "sha256": "e883102654328b97074409f2e6a52fd0165c8158e68bcbb924b33e3a5239c388",
+          "bytes": 672
+        },
+        {
+          "name": "ragged_14h_12t_keep4/valid",
+          "dtype": "I32",
+          "shape": [
+            12
+          ],
+          "sha256": "1e932597144c8afa4e25b081505106d02d46e26ec05745d31a09aeb03121aae6",
+          "bytes": 48
+        },
+        {
+          "name": "ragged_14h_12t_keep4/ref",
+          "dtype": "BF16",
+          "shape": [
+            1536,
+            14,
+            128
+          ],
+          "sha256": "4bb485dc62ae1e6c9f3cde2e3e5283cba84189a80c7dc4c85888d394f5f11341",
+          "bytes": 5505024
+        }
+      ]
+    },
+    {
+      "name": "full_14h_12t_keep12",
+      "heads": 14,
+      "tiles": 12,
+      "slots": 1536,
+      "video_tiles": 10,
+      "other_tiles": 2,
+      "keep": 12,
+      "seed": 1102,
+      "partial_rows": [],
+      "integer_scores": false,
+      "scale_log2e": 0.127517431974411,
+      "scale_log2e_bits": 1040356334,
+      "listed": {
+        "min": 12,
+        "max": 12,
+        "mean": 12.0
+      },
+      "real_rows": 2752512,
+      "tensors": [
+        {
+          "name": "full_14h_12t_keep12/q",
+          "dtype": "BF16",
+          "shape": [
+            1536,
+            14,
+            128
+          ],
+          "sha256": "1a4106c664c2b0c4bcd8878f9a017ade39d827b4b212a43743d49238af693384",
+          "bytes": 5505024
+        },
+        {
+          "name": "full_14h_12t_keep12/k",
+          "dtype": "BF16",
+          "shape": [
+            1536,
+            14,
+            128
+          ],
+          "sha256": "69e6e805f65242a9e9d31fe80a192390061c0d71e9f8963e0a5795c523b9499c",
+          "bytes": 5505024
+        },
+        {
+          "name": "full_14h_12t_keep12/v",
+          "dtype": "BF16",
+          "shape": [
+            1536,
+            14,
+            128
+          ],
+          "sha256": "78f636e396d2a5bdc4d7b7b2c92fd13d1835e8abf181e788dd8acec835e12605",
+          "bytes": 5505024
+        },
+        {
+          "name": "full_14h_12t_keep12/index",
+          "dtype": "I32",
+          "shape": [
+            14,
+            12,
+            12
+          ],
+          "sha256": "c6ceba19931a1f61418f78345b9e20cd751ef82fff72d57bd08527369f55b555",
+          "bytes": 8064
+        },
+        {
+          "name": "full_14h_12t_keep12/count",
+          "dtype": "I32",
+          "shape": [
+            14,
+            12
+          ],
+          "sha256": "07ddc6c6cf221c7530c9b80871e86eda54566e8dd29153573e3778118f912e02",
+          "bytes": 672
+        },
+        {
+          "name": "full_14h_12t_keep12/valid",
+          "dtype": "I32",
+          "shape": [
+            12
+          ],
+          "sha256": "19cd706343ce47fbdb720b85c9db41becb67cb8e90a31a1332fdd2a21d3cc90f",
+          "bytes": 48
+        },
+        {
+          "name": "full_14h_12t_keep12/ref",
+          "dtype": "BF16",
+          "shape": [
+            1536,
+            14,
+            128
+          ],
+          "sha256": "bfd3951b328f028fa261e1f6238686367c34c1384630af49d2eb0af360f116c3",
+          "bytes": 5505024
+        }
+      ]
+    },
+    {
+      "name": "ragged_56h_8t_keep2",
+      "heads": 56,
+      "tiles": 8,
+      "slots": 1024,
+      "video_tiles": 6,
+      "other_tiles": 2,
+      "keep": 2,
+      "seed": 1103,
+      "partial_rows": [
+        [
+          5,
+          33
+        ],
+        [
+          7,
+          15
+        ]
+      ],
+      "integer_scores": false,
+      "scale_log2e": 0.127517431974411,
+      "scale_log2e_bits": 1040356334,
+      "listed": {
+        "min": 4,
+        "max": 8,
+        "mean": 5.462053571428571
+      },
+      "real_rows": 5849088,
+      "tensors": [
+        {
+          "name": "ragged_56h_8t_keep2/q",
+          "dtype": "BF16",
+          "shape": [
+            1024,
+            56,
+            128
+          ],
+          "sha256": "25d2aefffc1d988656d69a3faf78edc2dc7e23a5a95a076deee3d4ce6e1d326a",
+          "bytes": 14680064
+        },
+        {
+          "name": "ragged_56h_8t_keep2/k",
+          "dtype": "BF16",
+          "shape": [
+            1024,
+            56,
+            128
+          ],
+          "sha256": "e49996f98f0a4c937f7c6887479db4b45b699712ae8d2d22ab3659fe68767df3",
+          "bytes": 14680064
+        },
+        {
+          "name": "ragged_56h_8t_keep2/v",
+          "dtype": "BF16",
+          "shape": [
+            1024,
+            56,
+            128
+          ],
+          "sha256": "a81f530ade99a8eff379846a17c3440cfc052914774f262f027be4f54fd7953e",
+          "bytes": 14680064
+        },
+        {
+          "name": "ragged_56h_8t_keep2/index",
+          "dtype": "I32",
+          "shape": [
+            56,
+            8,
+            8
+          ],
+          "sha256": "9c7ac1a36b77065e3b2c5fbada687e04d2c2eea36c533fc035920bccaf33ede8",
+          "bytes": 14336
+        },
+        {
+          "name": "ragged_56h_8t_keep2/count",
+          "dtype": "I32",
+          "shape": [
+            56,
+            8
+          ],
+          "sha256": "650c0d18c65d450e973811cb79a98cd6a66f4e2a6f317a280ee05910e792df84",
+          "bytes": 1792
+        },
+        {
+          "name": "ragged_56h_8t_keep2/valid",
+          "dtype": "I32",
+          "shape": [
+            8
+          ],
+          "sha256": "0b9671ac099136582485d5e2b7e3967d283040c06cd7b1cca38d5f46c210baed",
+          "bytes": 32
+        },
+        {
+          "name": "ragged_56h_8t_keep2/ref",
+          "dtype": "BF16",
+          "shape": [
+            1024,
+            56,
+            128
+          ],
+          "sha256": "66a2cc6adc7e08612fa895de140cad6e2896d3b3144d6e31517945de448c7602",
+          "bytes": 14680064
+        }
+      ]
+    },
+    {
+      "name": "integer_4h_4t_keep2",
+      "heads": 4,
+      "tiles": 4,
+      "slots": 512,
+      "video_tiles": 3,
+      "other_tiles": 1,
+      "keep": 2,
+      "seed": 1104,
+      "partial_rows": [
+        [
+          2,
+          96
+        ]
+      ],
+      "integer_scores": true,
+      "scale_log2e": 1.0,
+      "scale_log2e_bits": 1065353216,
+      "listed": {
+        "min": 3,
+        "max": 4,
+        "mean": 3.5625
+      },
+      "real_rows": 245760,
+      "tensors": [
+        {
+          "name": "integer_4h_4t_keep2/q",
+          "dtype": "BF16",
+          "shape": [
+            512,
+            4,
+            128
+          ],
+          "sha256": "56186e058c78b6b0d9e28652452ad957fbb1146953ebafd2aa7cd5bd3e8ccdd3",
+          "bytes": 524288
+        },
+        {
+          "name": "integer_4h_4t_keep2/k",
+          "dtype": "BF16",
+          "shape": [
+            512,
+            4,
+            128
+          ],
+          "sha256": "52a193236a68273ed7883f284d39182399101485b621b35af960671cc292241f",
+          "bytes": 524288
+        },
+        {
+          "name": "integer_4h_4t_keep2/v",
+          "dtype": "BF16",
+          "shape": [
+            512,
+            4,
+            128
+          ],
+          "sha256": "2feba352d9dd7347cebf5306f7def0bdaa4fdd4fb6126791fa12efe1c3fb468a",
+          "bytes": 524288
+        },
+        {
+          "name": "integer_4h_4t_keep2/index",
+          "dtype": "I32",
+          "shape": [
+            4,
+            4,
+            4
+          ],
+          "sha256": "1f2375d2eabbc21f3a5ca3a65c0d6a477f9f20afba7f69f265eecb5566817cb9",
+          "bytes": 256
+        },
+        {
+          "name": "integer_4h_4t_keep2/count",
+          "dtype": "I32",
+          "shape": [
+            4,
+            4
+          ],
+          "sha256": "cd7f857e04e248f77ed8dc99f7f8d66fb74866b346f95422bdedae1c4b2b0658",
+          "bytes": 64
+        },
+        {
+          "name": "integer_4h_4t_keep2/valid",
+          "dtype": "I32",
+          "shape": [
+            4
+          ],
+          "sha256": "313a848f24863c2adfba8a945079379b9f7dd7f468a5c8a5771d7d7a31e3434e",
+          "bytes": 16
+        },
+        {
+          "name": "integer_4h_4t_keep2/ref",
+          "dtype": "BF16",
+          "shape": [
+            512,
+            4,
+            128
+          ],
+          "sha256": "8dd24b51a8e8e5cbb746802b43e56f6db4ee3288cb155be2a6d2bb54fb0fcbfd",
+          "bytes": 524288
+        }
+      ]
+    }
+  ],
+  "capture": {
+    "present": true,
+    "file": "h3_veda_triton.safetensors",
+    "file_sha256": "a14dc526fa2ccb59df8002293f2d7423a622671ddb0583671a5836698a80e049",
+    "device": "AMD Radeon RX 7900 XTX",
+    "architecture": "gfx1100",
+    "torch": "2.12.0a0+rocm7.13.0a20260313",
+    "hip": "7.2.0",
+    "triton": "3.7.1",
+    "entries": {
+      "ragged_14h_12t_keep4": "sparse_bf16.attend (qk_scale = LOG2E / sqrt(128))",
+      "full_14h_12t_keep12": "sparse_bf16.attend (qk_scale = LOG2E / sqrt(128))",
+      "ragged_56h_8t_keep2": "sparse_bf16.attend (qk_scale = LOG2E / sqrt(128))",
+      "integer_4h_4t_keep2": "sparse_bf16._sparse_attention_kernel with qk_scale = 1.0"
+    },
+    "tensors": [
+      {
+        "name": "ragged_14h_12t_keep4/out",
+        "dtype": "BF16",
+        "shape": [
+          1536,
+          14,
+          128
+        ],
+        "sha256": "83a109fe2d1320d6868a4569ec3bf01faf19307077f8e8bc8c845b562e26a3eb",
+        "bytes": 5505024
+      },
+      {
+        "name": "full_14h_12t_keep12/out",
+        "dtype": "BF16",
+        "shape": [
+          1536,
+          14,
+          128
+        ],
+        "sha256": "b67489becfbf28a6aba6d101d3b83024a802c57e86d6c4547ede7a5a19935f99",
+        "bytes": 5505024
+      },
+      {
+        "name": "ragged_56h_8t_keep2/out",
+        "dtype": "BF16",
+        "shape": [
+          1024,
+          56,
+          128
+        ],
+        "sha256": "5644a976fb0a038d0cb07dceb375fed08fd9d9f0c7ff4fffa1c9f1c6efdffa5f",
+        "bytes": 14680064
+      },
+      {
+        "name": "integer_4h_4t_keep2/out",
+        "dtype": "BF16",
+        "shape": [
+          512,
+          4,
+          128
+        ],
+        "sha256": "d11274e3e0e7ba8f073e41ba88a170dcd751e7cd595220ed75807d172b0c870c",
+        "bytes": 524288
+      }
+    ],
+    "against_reference": {
+      "ragged_14h_12t_keep4": {
+        "elements": 2610944,
+        "rel_l2": 0.00015281760960229464,
+        "max_abs": 0.0078125,
+        "differing_bits": 6766
+      },
+      "full_14h_12t_keep12": {
+        "elements": 2752512,
+        "rel_l2": 0.0001809727632072543,
+        "max_abs": 0.00390625,
+        "differing_bits": 11231
+      },
+      "ragged_56h_8t_keep2": {
+        "elements": 5849088,
+        "rel_l2": 6.160238721090995e-05,
+        "max_abs": 0.015625,
+        "differing_bits": 2944
+      },
+      "integer_4h_4t_keep2": {
+        "elements": 245760,
+        "rel_l2": 6.077289040857063e-07,
+        "max_abs": 3.814697265625e-06,
+        "differing_bits": 2049
+      }
+    },
+    "seconds": 0.5685075000219513
+  },
+  "seconds": 15.480280800024047
+}

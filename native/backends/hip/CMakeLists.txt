@@ -76,6 +76,7 @@ set(_zethus_ops_images_cpp "${CMAKE_CURRENT_BINARY_DIR}/zethus_ops_images.cpp")
 add_custom_command(
     OUTPUT "${_zethus_ops_images_cpp}"
     COMMAND "${CMAKE_COMMAND}" "-DIMAGES=${_zethus_ops_images_arg}" "-DOUTPUT=${_zethus_ops_images_cpp}"
+            "-DFUNCTION=ops_device_images" "-DSOURCE=zethus_ops_kernels.hip"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_device_images.cmake"
     DEPENDS ${_zethus_ops_image_files} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_device_images.cmake"
     COMMENT "Embedding the HIP operation kernels in the plugin"
@@ -84,16 +85,90 @@ add_custom_command(
 # The code objects themselves, for the test that reads them without a GPU (native/tests/backends/hip_image_test.cpp).
 set_property(GLOBAL PROPERTY ZETHUS_HIP_OPS_IMAGES "${_zethus_ops_images_arg}")
 
-add_library(zethus_backend_hip SHARED
+# ---- the attention kernels -------------------------------------------------------------------------------------
+# veda_sparse_rdna3.hip and flash_rdna3.hip are wrapped by zethus_attn_entry.hip and compiled into their OWN device
+# code object, zethus_attn_<arch>.co, with -ffp-contract=off. The flag is not a tuning knob: with the default
+# contraction the backend fuses the score's scale multiply and the softmax's subtraction into one fma wherever that
+# helps register allocation, and the bits change. Veda selects the tiles of the next layer and step by a discrete
+# top-k of this kernel's output, so a kernel that was 5e-5 off in relative L2 drifted the final latents to cosine
+# 0.95-0.98 on a 20-step run. The file must never be #included into zethus_ops_kernels.hip: one code object per
+# source is what keeps these flags their own.
+set(_zethus_attn_source "${_zethus_kernels_src}/zethus_attn_entry.hip")
+set(_zethus_attn_images "")
+set(_zethus_attn_image_files "")
+foreach(_zethus_arch IN LISTS ZETHUS_HIP_OFFLOAD_ARCH)
+  set(_zethus_attn_image "${CMAKE_CURRENT_BINARY_DIR}/zethus_attn_${_zethus_arch}.co")
+  add_custom_command(
+      OUTPUT "${_zethus_attn_image}"
+      COMMAND "${ZETHUS_HIP_CLANG}" -x hip "--offload-arch=${_zethus_arch}" --offload-device-only --no-gpu-bundle-output
+              -O3 -std=c++17 -ffp-contract=off "--rocm-path=${_zethus_hip_sdk}" -Wall -Wextra -Werror
+              -Wno-unused-parameter -Wno-unused-variable
+              -I${_zethus_kernels_src} -I${ZETHUS_REPO_ROOT}/native/runtime/include
+              -I${ZETHUS_REPO_ROOT}/native/backends/common/include
+              "${_zethus_attn_source}" -o "${_zethus_attn_image}"
+      DEPENDS "${_zethus_attn_source}" "${_zethus_kernels_src}/zethus_attn_args.h"
+              "${_zethus_kernels_src}/veda_sparse_rdna3.hip" "${_zethus_kernels_src}/flash_rdna3.hip"
+              "${ZETHUS_REPO_ROOT}/native/backends/common/include/zethus/backend/attn.hpp"
+      COMMENT "Compiling the HIP attention kernels for ${_zethus_arch} (-ffp-contract=off)"
+      VERBATIM)
+  list(APPEND _zethus_attn_images "${_zethus_arch}=${_zethus_attn_image}")
+  list(APPEND _zethus_attn_image_files "${_zethus_attn_image}")
+endforeach()
+list(JOIN _zethus_attn_images "|" _zethus_attn_images_arg)
+
+set(_zethus_attn_images_cpp "${CMAKE_CURRENT_BINARY_DIR}/zethus_attn_images.cpp")
+add_custom_command(
+    OUTPUT "${_zethus_attn_images_cpp}"
+    COMMAND "${CMAKE_COMMAND}" "-DIMAGES=${_zethus_attn_images_arg}" "-DOUTPUT=${_zethus_attn_images_cpp}"
+            "-DFUNCTION=attn_device_images" "-DSOURCE=zethus_attn_entry.hip"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_device_images.cmake"
+    DEPENDS ${_zethus_attn_image_files} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_device_images.cmake"
+    COMMENT "Embedding the HIP attention kernels in the plugin"
+    VERBATIM)
+
+# The attention code objects, for hip_veda_test (native/tests/backends/hip_veda_test.cpp).
+set_property(GLOBAL PROPERTY ZETHUS_HIP_ATTN_IMAGES "${_zethus_attn_images_arg}")
+
+# ---- the plugin ------------------------------------------------------------------------------------------------
+# The implementation is an object library so that the attention test can link the very same objects the DLL is made
+# of: the plugin exports one symbol (zethus_backend_get_api) and nothing else, by design, so a test that needs the
+# runner classes links them instead of importing them.
+add_library(zethus_hip_impl OBJECT
     src/hip_backend.cpp
     src/hip_context.cpp
     src/vendor.cpp
     "${_zethus_kernels_src}/zethus_gemm_rocblas.cpp"
     "${_zethus_kernels_src}/zethus_gemm_hipblas.cpp"
     "${_zethus_kernels_src}/zethus_ops_hip.cpp"
-    "${_zethus_ops_images_cpp}")
-target_include_directories(zethus_backend_hip PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
-zethus_vendor_include(zethus_backend_hip "${ZETHUS_HIP_INCLUDE_DIR}")
-target_compile_definitions(zethus_backend_hip PRIVATE __HIP_PLATFORM_AMD__=1)
+    "${_zethus_kernels_src}/zethus_attn_hip.cpp"
+    "${_zethus_ops_images_cpp}"
+    "${_zethus_attn_images_cpp}")
+target_include_directories(zethus_hip_impl PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+# The runner translates between the ABI's descriptor and the kernels' arguments; both headers are in-tree.
+target_include_directories(zethus_hip_impl PRIVATE "${_zethus_kernels_src}")
+zethus_vendor_include(zethus_hip_impl "${ZETHUS_HIP_INCLUDE_DIR}")
+target_compile_definitions(zethus_hip_impl PRIVATE __HIP_PLATFORM_AMD__=1)
+target_link_libraries(zethus_hip_impl PUBLIC zethus_backend_kit zethus_build_info)
+zethus_target_defaults(zethus_hip_impl)
+
+add_library(zethus_backend_hip SHARED $<TARGET_OBJECTS:zethus_hip_impl>)
 target_link_libraries(zethus_backend_hip PRIVATE zethus_backend_kit zethus_build_info)
 zethus_target_defaults(zethus_backend_hip)
+
+# ---- the attention test ----------------------------------------------------------------------------------------
+# hip_veda_test.cpp lives with the other backend tests, but it is registered here: it links zethus_hip_impl (the
+# plugin's own objects) because the attention runners are not (yet) reachable through the C ABI, which freezes them
+# at ABI 1.4. Registering it from this directory also keeps native/tests/CMakeLists.txt free of targets that only
+# exist under ZETHUS_ENABLE_HIP. The test skips its GPU cases when no lease is held (it is not registered as a GPU
+# test: its CPU cases check the reference and the code objects on every machine).
+zethus_add_test(hip_veda_test
+    SOURCES "${ZETHUS_REPO_ROOT}/native/tests/backends/hip_veda_test.cpp"
+    LIBS zethus_hip_impl zethus_backend_kit zethus_formats
+    DEPENDS zethus_backend_hip
+    SKIPPABLE
+    TIMEOUT 1800)
+target_include_directories(hip_veda_test PRIVATE "${_zethus_kernels_src}")
+zethus_vendor_include(hip_veda_test "${ZETHUS_HIP_INCLUDE_DIR}")
+target_compile_definitions(hip_veda_test PRIVATE
+    ZETHUS_HIP_ATTN_IMAGES="${_zethus_attn_images_arg}"
+    ZETHUS_HIP_OPS_IMAGES="${_zethus_ops_images_arg}")

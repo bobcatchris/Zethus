@@ -1,7 +1,9 @@
 # The plugin-side half of the ABI, shared by every backend plugin. No vendor header is included here.
 add_library(zethus_backend_kit STATIC
     src/adapter.cpp
+    src/attn.cpp
     src/gemm.cpp
+    src/host_attn.cpp
     src/host_gemm.cpp
     src/host_ops.cpp
     src/ops.cpp
