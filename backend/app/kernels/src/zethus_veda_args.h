@@ -18,7 +18,7 @@ struct LaunchPlan {
   std::uint32_t blocks_x{0};
   std::uint32_t blocks_y{1};
   std::uint32_t threads{kCopyThreads};
-  // TILE_SCORES' hat kernel is the only one with a third grid dimension; the others leave it at 1.
+  // Three grid dimensions for the kernels that need them; every plan here is two-dimensional or shorter.
   std::uint32_t blocks_z{1};
 };
 
@@ -44,7 +44,8 @@ inline constexpr std::uint32_t kFeatureWidth = 384;   // the width TRIP_POOL wri
 inline constexpr std::uint32_t kOutputChunks = 4;     // 128 outputs in four chunks of 32, one per blockIdx.y
 
 // The bytes of scratch a call needs, per side and summed over both sides: the rotated operands as bf16 (the exact part,
-// computed once instead of once per output chunk) and the two hats as float32. heads * tiles * 1280 bytes.
+// computed once instead of once per output chunk) and the two hats as float32. 2560 bytes per row, so heads * tiles *
+// 2560 in all (16.4 MiB at the production 56 x 120 tile count).
 constexpr std::uint64_t tile_scores_scratch(std::int64_t heads, std::int64_t tiles) noexcept {
   const std::uint64_t rows = static_cast<std::uint64_t>(heads) * static_cast<std::uint64_t>(tiles);
   return rows * (2ull * kFeatureWidth * 2ull + 2ull * kHeadDimWidth * 4ull);
@@ -55,10 +56,12 @@ constexpr LaunchPlan tile_rotate_plan(std::int64_t rows) noexcept {
   return LaunchPlan{static_cast<std::uint32_t>(rows), 1u, kTileScoreThreads};
 }
 
-// One block per (head, output chunk, side): the chunk's 32 weight rows stay in LDS while the block walks the head's
-// tiles, so a head's whole projection is read once per block.
+// One block per (head, output chunk), launched once per side: the chunk's 32 weight rows stay in LDS while the block
+// walks the head's tiles, so a head's whole projection is read once per block. The three grids of the call therefore
+// stay two-dimensional; the query and key features are two separate ABI buffers, so a second grid dimension could not
+// address them.
 constexpr LaunchPlan tile_hat_plan(std::int64_t heads) noexcept {
-  return LaunchPlan{static_cast<std::uint32_t>(heads), kOutputChunks, kTileScoreThreads, 2u};
+  return LaunchPlan{static_cast<std::uint32_t>(heads), kOutputChunks, kTileScoreThreads};
 }
 
 // One block per (query tile, head), one thread per channel of the 128-term dot.

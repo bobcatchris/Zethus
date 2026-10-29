@@ -2190,16 +2190,19 @@ ZT_TEST(hip_veda_tile_scores, the_device_scores_keep_the_same_tiles_as_the_host_
     decode.cols = zethus::veda::kPredictorFeatures;
     ZT_REQUIRE_OK(plugin.op_check(decode));
 
-    const zethus::json::Value* tensors = root.find("predictor_tensors");
+    const zethus::json::Value* tensors = doc.find("predictor_tensors");
     if (tensors == nullptr) {
-      std::printf("    [tile_scores] %s: this golden recorded no predictor tensors\n", key.c_str());
-      continue;
+      zt::fatal(__FILE__, __LINE__, "the layer summary records no predictor_tensors for " + key);
     }
+    std::int64_t compared_layers = 0;
     for (const zethus::json::Value& entry : member(doc, "by_layer", "shape").as_array()) {
       const std::int64_t layer = int_of(entry, "layer", "by_layer");
       const std::string label = std::to_string(layer);
       const zethus::json::Value* per = tensors->find(label.c_str());
-      if (per == nullptr) continue;
+      if (per == nullptr) {
+        zt::fatal(__FILE__, __LINE__, "layer " + label + " has no predictor_tensors entry of its own");
+      }
+      ++compared_layers;
       const std::vector<std::int8_t> wq = read_tensor<std::int8_t>(file, record_of(*per, "wq_int8"), zethus::DType::I8);
       const std::vector<float> wq_scale = read_tensor<float>(file, record_of(*per, "wq_scale"), zethus::DType::F32);
       const std::vector<std::int8_t> wk = read_tensor<std::int8_t>(file, record_of(*per, "wk_int8"), zethus::DType::I8);
@@ -2277,6 +2280,91 @@ ZT_TEST(hip_veda_tile_scores, the_device_scores_keep_the_same_tiles_as_the_host_
       ZT_CHECK_EQ(entries_vs_reference, 0u);
       ZT_CHECK_EQ(entries_vs_engine, 0u);
     }
+
+    // The production plan is 56 heads x 120 tiles, while the golden's shapes carry 32. The card's cost at the count the
+    // job actually runs decides whether the predictor can ride the step, so it is measured here once, over the first
+    // shape's layer-0 weights and synthetic features; the host reference is timed at the same size and its scores are
+    // compared the same way, so a wide shape cannot pass on timing alone.
+    if (key == "2x8x8") {
+      const zethus::json::Value& per0 = member(*tensors, "0", "predictor_tensors");
+      const std::vector<std::int8_t> wide_wq = read_tensor<std::int8_t>(file, record_of(per0, "wq_int8"), zethus::DType::I8);
+      const std::vector<std::int8_t> wide_wk = read_tensor<std::int8_t>(file, record_of(per0, "wk_int8"), zethus::DType::I8);
+      const std::vector<float> wide_wq_scale = read_tensor<float>(file, record_of(per0, "wq_scale"), zethus::DType::F32);
+      const std::vector<float> wide_wk_scale = read_tensor<float>(file, record_of(per0, "wk_scale"), zethus::DType::F32);
+      const std::int64_t wide_tiles = 120;
+      const std::size_t wide_elements =
+          static_cast<std::size_t>(heads) * static_cast<std::size_t>(wide_tiles) * zethus::veda::kPredictorFeatures;
+      std::vector<float> wide_q(wide_elements, 0.0f);
+      std::vector<float> wide_k(wide_elements, 0.0f);
+      for (std::size_t i = 0; i < wide_elements; ++i) {
+        wide_q[i] = std::sin(static_cast<float>(i % 977u) * 0.017f) * 0.5f;
+        wide_k[i] = std::cos(static_cast<float>(i % 611u) * 0.011f) * 0.5f;
+      }
+      auto dev_wide_q = allocate(static_cast<std::uint64_t>(wide_q.size()) * 4);
+      auto dev_wide_k = allocate(static_cast<std::uint64_t>(wide_k.size()) * 4);
+      ZT_REQUIRE_OK(ctx.upload(dev_wide_q, 0, as_bytes(wide_q)));
+      ZT_REQUIRE_OK(ctx.upload(dev_wide_k, 0, as_bytes(wide_k)));
+      auto dev_wide_wq = allocate(static_cast<std::uint64_t>(wide_wq.size()));
+      auto dev_wide_wk = allocate(static_cast<std::uint64_t>(wide_wk.size()));
+      auto dev_wide_wq_bf16 = allocate(static_cast<std::uint64_t>(wide_wq.size()) * 2);
+      auto dev_wide_wk_bf16 = allocate(static_cast<std::uint64_t>(wide_wk.size()) * 2);
+      auto dev_wide_scale_q = allocate(static_cast<std::uint64_t>(wide_wq_scale.size()) * 4);
+      auto dev_wide_scale_k = allocate(static_cast<std::uint64_t>(wide_wk_scale.size()) * 4);
+      ZT_REQUIRE_OK(ctx.upload(dev_wide_wq, 0, as_bytes(wide_wq)));
+      ZT_REQUIRE_OK(ctx.upload(dev_wide_wk, 0, as_bytes(wide_wk)));
+      ZT_REQUIRE_OK(ctx.upload(dev_wide_scale_q, 0, as_bytes(wide_wq_scale)));
+      ZT_REQUIRE_OK(ctx.upload(dev_wide_scale_k, 0, as_bytes(wide_wk_scale)));
+      const zethus::host::BufferRef wide_decoded_q[] = {{&dev_wide_wq, 0}, {&dev_wide_scale_q, 0}, {&dev_wide_wq_bf16, 0}};
+      const zethus::host::BufferRef wide_decoded_k[] = {{&dev_wide_wk, 0}, {&dev_wide_scale_k, 0}, {&dev_wide_wk_bf16, 0}};
+      ZT_REQUIRE_OK(ctx.op(decode, wide_decoded_q));
+      ZT_REQUIRE_OK(ctx.op(decode, wide_decoded_k));
+      auto dev_wide_scores =
+          allocate(static_cast<std::uint64_t>(heads * wide_tiles * wide_tiles) * 4);
+      zethus_op_desc wide = scores;
+      wide.veda_video_tiles = wide_tiles;
+      ZT_REQUIRE_OK(plugin.op_check(wide));
+      const zethus::host::BufferRef wide_scored[] = {
+          {&dev_wide_q, 0}, {&dev_wide_k, 0}, {&dev_wide_wq_bf16, 0}, {&dev_wide_wk_bf16, 0}, {&dev_wide_scores, 0}};
+      const auto wide_started = std::chrono::steady_clock::now();
+      ZT_REQUIRE_OK(ctx.op(wide, wide_scored));
+      ZT_REQUIRE_OK(ctx.synchronize());
+      const double wide_device_ms =
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - wide_started).count();
+      std::vector<float> wide_got(static_cast<std::size_t>(heads * wide_tiles * wide_tiles), 0.0f);
+      ZT_REQUIRE_OK(ctx.download(dev_wide_scores, 0,
+                                 std::span<std::byte>(reinterpret_cast<std::byte*>(wide_got.data()), wide_got.size() * 4)));
+      const zethus::veda::PredictorWeights wide_weights{heads, wide_wq.data(), wide_wq_scale.data(), wide_wk.data(),
+                                                         wide_wk_scale.data()};
+      const auto wide_host_started = std::chrono::steady_clock::now();
+      zethus::Result<zethus::veda::Prediction> wide_expected =
+          zethus::veda::predict_scores(wide_weights, wide_q.data(), wide_k.data(), heads, wide_tiles);
+      ZT_REQUIRE_OK(wide_expected);
+      const double wide_host_ms =
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - wide_host_started).count();
+      double wide_difference = 0.0;
+      double wide_magnitude = 0.0;
+      double wide_max_abs = 0.0;
+      for (std::size_t i = 0; i < wide_got.size(); ++i) {
+        const double d = static_cast<double>(wide_got[i]) - static_cast<double>(wide_expected.value().scores[i]);
+        wide_difference += d * d;
+        wide_magnitude += static_cast<double>(wide_expected.value().scores[i]) *
+                          static_cast<double>(wide_expected.value().scores[i]);
+        wide_max_abs = std::max(wide_max_abs, std::fabs(d));
+      }
+      const double wide_rel_l2 = wide_magnitude > 0.0 ? std::sqrt(wide_difference / wide_magnitude) : 0.0;
+      std::printf("    [tile_scores] the production %lld heads x %lld tiles: scores rel %.3e max |d| %.3e, card %.2f ms "
+                  "against the host reference's %.2f ms (%.1fx), which is %.2f s per 50-layer block on the card and "
+                  "%.2f s on one host thread\n",
+                  static_cast<long long>(heads), static_cast<long long>(wide_tiles), wide_rel_l2, wide_max_abs,
+                  wide_device_ms, wide_host_ms, wide_host_ms / wide_device_ms, 50.0 * wide_device_ms / 1000.0,
+                  50.0 * wide_host_ms / 1000.0);
+      ZT_CHECK(wide_rel_l2 <= kScoreRelL2);
+      ZT_CHECK_EQ(wide_got.size(), wide_expected.value().scores.size());
+    }
+    // A golden that recorded no weights would otherwise pass this case without comparing a single number.
+    ZT_CHECK(compared_layers > 0);
+    std::printf("    [tile_scores] %s: %lld layers compared against the device\n", key.c_str(),
+                static_cast<long long>(compared_layers));
   }
 }
 

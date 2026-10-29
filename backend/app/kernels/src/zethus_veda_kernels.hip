@@ -178,31 +178,29 @@ extern "C" __global__ __launch_bounds__(kScoreThreads) void zethus_veda_tile_rot
   }
 }
 
-// One block per (head, output chunk, side): the 32 projection rows of the chunk are held in LDS once and every tile of
-// the head is projected through them, so a head's whole weight tensor is read once per block and not once per tile.
+// One block per (head, output chunk): the 32 projection rows of the chunk are held in LDS once and every tile of the
+// head is projected through them, so a head's whole weight tensor is read once per block and not once per tile.
 // hat = float32(bf16(sum of operand * w)) + features[:128]: a bf16 matmul rounded once, then the pooled mean back in
-// float32 as the predictor's residual.
+// float32 as the predictor's residual. The caller launches it once per side with that side's four pointers, because
+// the query and key features are two ABI buffers and not one contiguous pair.
 extern "C" __global__ __launch_bounds__(kScoreThreads) void zethus_veda_tile_hat_f32(
     const uint16_t* __restrict__ operand, const uint16_t* __restrict__ weight, const float* __restrict__ features,
     float* __restrict__ hat, int heads, int tiles) {
   const int head = blockIdx.x;
   const int chunk = static_cast<int>(blockIdx.y);  // 0 .. 3, the output rows chunk*32 .. chunk*32+31
-  const int side = static_cast<int>(blockIdx.z);   // 0 the queries, 1 the keys
-  if (head >= heads || chunk >= 4 || side >= 2) return;
-  const int rows_per_side = heads * tiles;
+  if (head >= heads || chunk >= 4) return;
   __shared__ uint16_t w[32 * kFeatures];
   __shared__ uint16_t in[kFeatures];
   const uint16_t* wsrc = weight + (static_cast<int64_t>(head) * kHeadDim + chunk * 32) * kFeatures;
   for (int c = threadIdx.x; c < 32 * kFeatures; c += blockDim.x) w[c] = wsrc[c];
   __syncthreads();
-  const uint16_t* opsrc = operand + static_cast<int64_t>(side) * rows_per_side * kFeatures;
-  const float* fsrc = features + static_cast<int64_t>(side) * rows_per_side * kFeatures;
-  float* hdst = hat + static_cast<int64_t>(side) * rows_per_side * kHeadDim;
+  const float* fsrc = features;
+  float* hdst = hat;
   const int lane = threadIdx.x % 8;  // eight threads split one output row's 384 terms
   const int out = threadIdx.x / 8;   // and there are 32 of them per block of 256
   for (int tile = 0; tile < tiles; ++tile) {
     const int64_t row = static_cast<int64_t>(head * tiles + tile);
-    for (int c = threadIdx.x; c < kFeatures; c += blockDim.x) in[c] = opsrc[row * kFeatures + c];
+    for (int c = threadIdx.x; c < kFeatures; c += blockDim.x) in[c] = operand[row * kFeatures + c];
     __syncthreads();
     float acc = 0.0f;
     for (int c = lane; c < kFeatures; c += 8) {
