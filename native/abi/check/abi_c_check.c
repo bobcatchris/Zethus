@@ -10,7 +10,7 @@
 #define ZT_ABI_ASSERT(cond) _Static_assert(cond, #cond)
 
 ZT_ABI_ASSERT(sizeof(void*) == 8);
-ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 6u);
+ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 7u);
 
 ZT_ABI_ASSERT(sizeof(zethus_error) == 320);
 ZT_ABI_ASSERT(offsetof(zethus_error, status) == 4);
@@ -122,9 +122,17 @@ ZT_ABI_ASSERT(offsetof(zethus_op_desc, veda_video_tiles) == 320);
 ZT_ABI_ASSERT(ZETHUS_OP_DESC_SIZE_1_5 == 328u && sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 15 * 8); /* the function table did not change */
 
-/* ---- 1.6 additions: DEQUANT_INT8 (23 is not assigned); no field, no layout and no table entry moved ---- */
+/* ---- 1.6 additions: DEQUANT_INT8 (23 was left for 1.7); no field, no layout and no table entry moved ---- */
 ZT_ABI_ASSERT(ZETHUS_OP_DEQUANT_INT8 == 24 && ZETHUS_OP_TRIP_POOL + 1 == 23);
 ZT_ABI_ASSERT(ZETHUS_DTYPE_I8 == 5); /* the operation's quantized operand */
+ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
+ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 15 * 8);
+
+/* ---- 1.7 additions: TILE_SCORES takes the kind 1.6 left free; it reads veda_video_tiles of the 1.5 layout, so no field, no
+   layout and no table entry moved ---- */
+ZT_ABI_ASSERT(ZETHUS_OP_TILE_SCORES == 23 && ZETHUS_OP_TILE_SCORES == ZETHUS_OP_TRIP_POOL + 1 &&
+              ZETHUS_OP_TILE_SCORES + 1 == ZETHUS_OP_DEQUANT_INT8);
+ZT_ABI_ASSERT(ZETHUS_DTYPE_F32 == 1 && ZETHUS_DTYPE_BF16 == 3); /* the features and the scores, and the weights */
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 15 * 8);
 

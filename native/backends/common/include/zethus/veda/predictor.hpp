@@ -57,4 +57,12 @@ Result<std::vector<std::uint16_t>> rotate_features(const float* features, std::i
 Result<Prediction> predict_scores(const PredictorWeights& weights, const float* features_q, const float* features_k,
                                   std::int64_t heads, std::int64_t tiles);
 
+// The same scores when the projection weights are already the matmul's operands: `wq` and `wk` are bf16 bit patterns, [heads, 128,
+// 384] each, which is what DEQUANT_INT8 writes with a BF16 result over the checkpoint's INT8 rows (the product and the one rounding
+// `dequant_weight` makes). `rotate` is the ConvRot group rotation of the features (a ConvRot checkpoint) or only their rounding to
+// bf16 (a predictor that is not rotated). This is the host reference of the TILE_SCORES operation (ABI 1.7), and `predict_scores`
+// over INT8 weights is the same computation with the decode inside it: for the same weights the two agree bit for bit.
+Result<Prediction> predict_scores_bf16(const std::uint16_t* wq, const std::uint16_t* wk, const float* features_q,
+                                       const float* features_k, std::int64_t heads, std::int64_t tiles, bool rotate);
+
 }  // namespace zethus::veda

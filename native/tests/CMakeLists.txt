@@ -97,6 +97,12 @@ zethus_add_test(backend_kit_test
     SOURCES backends/backend_kit_test.cpp
     LIBS zethus_backend_kit)
 
+# TILE_SCORES (ABI 1.7), the Veda predictor's scores as an operation: the descriptor rules, the buffer list, and the host reference held to
+# the predictor over decoded weights and to the definition written again. CPU only, no plugin, no lease.
+zethus_add_test(tile_scores_test
+    SOURCES backends/tile_scores_test.cpp
+    LIBS zethus_backend_kit)
+
 # The conformance suite against the host-only mock plugin, on every build and every machine.
 zethus_add_test(mock_backend_test
     SOURCES backends/mock_backend_test.cpp

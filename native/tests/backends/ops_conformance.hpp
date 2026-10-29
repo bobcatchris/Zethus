@@ -116,6 +116,7 @@ inline const char* op_label(zethus_op_kind kind) {
     case ZETHUS_OP_SQRT: return "SQRT";
     case ZETHUS_OP_LOG: return "LOG";
     case ZETHUS_OP_DEQUANT_INT8: return "DEQUANT_INT8";
+    case ZETHUS_OP_TILE_SCORES: return "TILE_SCORES";
     default: return "?";
   }
 }
@@ -1852,6 +1853,15 @@ inline zethus_op_desc valid_desc(zethus_op_kind kind) {
       break;
     case ZETHUS_OP_SNAKE: d.aux_dtype = static_cast<zethus_dtype>(DType::F32); break;
     case ZETHUS_OP_DEQUANT_INT8: d.aux_dtype = static_cast<zethus_dtype>(DType::F32); break;  // the row scales; dtype is the result
+    case ZETHUS_OP_TILE_SCORES:  // ABI 1.7: F32 features over bf16 weights; heads, head_dim 128, cols 384, the rotation group in scalar
+      d.dtype = static_cast<zethus_dtype>(DType::F32);
+      d.rows = 0;
+      d.cols = 384;
+      d.heads = 2;
+      d.head_dim = 128;
+      d.scalar = 64.0;
+      d.veda_video_tiles = 3;
+      break;
     case ZETHUS_OP_CLAMP:
       d.eps = -1.0;
       d.scalar = 1.0;
@@ -1998,8 +2008,11 @@ inline void op_check_rules(Fixture& f) {
   bad(ZETHUS_OP_HEADS_SPLIT, "veda_out_stride set on HEADS_SPLIT", "Veda", [](zethus_op_desc& d) { d.veda_out_stride = 128; });
   bad(ZETHUS_OP_ADD, "veda_video_tiles set on ADD", "Veda", [](zethus_op_desc& d) { d.veda_video_tiles = 1; });
   // The three tile-order kinds take their geometry in the 1.5 fields: a descriptor that ends before them cannot ask for one.
-  for (const zethus_op_kind kind : {ZETHUS_OP_GATHER_TILES, ZETHUS_OP_SCATTER_TILES, ZETHUS_OP_TRIP_POOL}) {
-    const std::string name = kind == ZETHUS_OP_GATHER_TILES ? "GATHER_TILES" : kind == ZETHUS_OP_SCATTER_TILES ? "SCATTER_TILES" : "TRIP_POOL";
+  for (const zethus_op_kind kind : {ZETHUS_OP_GATHER_TILES, ZETHUS_OP_SCATTER_TILES, ZETHUS_OP_TRIP_POOL, ZETHUS_OP_TILE_SCORES}) {
+    const std::string name = kind == ZETHUS_OP_GATHER_TILES    ? "GATHER_TILES"
+                             : kind == ZETHUS_OP_SCATTER_TILES ? "SCATTER_TILES"
+                             : kind == ZETHUS_OP_TILE_SCORES   ? "TILE_SCORES"
+                                                               : "TRIP_POOL";
     zethus_op_desc d = valid_desc(ZETHUS_OP_GELU_TANH);  // the dtype and the extents of a plain descriptor: the kind is what is tested
     d.kind = kind;
     d.struct_size = ZETHUS_OP_DESC_SIZE_1_4;
@@ -2007,6 +2020,29 @@ inline void op_check_rules(Fixture& f) {
     d.struct_size = ZETHUS_OP_DESC_SIZE_1_1;
     expect_check(f, d, kInvalidArg, (name + " with a 1.1 sized descriptor").c_str(), "1.5");
   }
+  // ABI 1.7: TILE_SCORES uses cols, heads, head_dim, dtype, scalar and veda_video_tiles of the 1.5 fields; every other field is 0. These
+  // are rules of the descriptor, so every backend answers them the same way; whether a backend carries the kernel (the mock does, a
+  // device plugin does once it has one) is the separate question that only the well formed descriptor raises.
+  bad(ZETHUS_OP_TILE_SCORES, "TILE_SCORES with a flag", "flag", [](zethus_op_desc& d) { d.flags = 1; });
+  bad(ZETHUS_OP_TILE_SCORES, "TILE_SCORES with an aux_dtype", "aux_dtype", [&](zethus_op_desc& d) { d.aux_dtype = bf16; });
+  bad(ZETHUS_OP_TILE_SCORES, "TILE_SCORES with rows", "rows", [](zethus_op_desc& d) { d.rows = 1; });
+  bad(ZETHUS_OP_TILE_SCORES, "TILE_SCORES with zero heads", "heads", [](zethus_op_desc& d) { d.heads = 0; });
+  bad(ZETHUS_OP_TILE_SCORES, "TILE_SCORES with zero cols", "cols", [](zethus_op_desc& d) { d.cols = 0; });
+  bad(ZETHUS_OP_TILE_SCORES, "TILE_SCORES with zero head_dim", "head_dim", [](zethus_op_desc& d) { d.head_dim = 0; });
+  bad(ZETHUS_OP_TILE_SCORES, "TILE_SCORES with eps", "eps", [](zethus_op_desc& d) { d.eps = 1e-6; });
+  bad(ZETHUS_OP_TILE_SCORES, "TILE_SCORES with no tiles", "veda_video_tiles", [](zethus_op_desc& d) { d.veda_video_tiles = 0; });
+  bad(ZETHUS_OP_TILE_SCORES, "veda_tile_slots set on TILE_SCORES", "Veda", [](zethus_op_desc& d) { d.veda_tile_slots = 128; });
+  bad(ZETHUS_OP_TILE_SCORES, "veda_head_first set on TILE_SCORES", "Veda", [](zethus_op_desc& d) { d.veda_head_first = 1; });
+  bad(ZETHUS_OP_TILE_SCORES, "veda_row_stride set on TILE_SCORES", "Veda", [](zethus_op_desc& d) { d.veda_row_stride = 256; });
+  bad(ZETHUS_OP_TILE_SCORES, "veda_out_stride set on TILE_SCORES", "Veda", [](zethus_op_desc& d) { d.veda_out_stride = 256; });
+  bad(ZETHUS_OP_TILE_SCORES, "attn_batch set on TILE_SCORES", "attention", [](zethus_op_desc& d) { d.attn_batch = 1; });
+  bad(ZETHUS_OP_TILE_SCORES, "channels_in set on TILE_SCORES", "geometry", [](zethus_op_desc& d) { d.channels_in = 4; });
+  bad(ZETHUS_OP_TILE_SCORES, "TILE_SCORES with a NaN rotation group", "scalar",
+      [](zethus_op_desc& d) { d.scalar = std::numeric_limits<double>::quiet_NaN(); });
+  bad(ZETHUS_OP_TILE_SCORES, "TILE_SCORES whose extents overflow 64 bits", "overflow", [](zethus_op_desc& d) {
+    d.heads = std::int64_t{1} << 40;
+    d.veda_video_tiles = std::int64_t{1} << 40;
+  });
   // ABI 1.6: DEQUANT_INT8 uses rows, cols, dtype and aux_dtype and nothing else, and every unused field is 0.
   expect_check(f, valid_desc(ZETHUS_OP_DEQUANT_INT8), kOk, "DEQUANT_INT8");
   bad(ZETHUS_OP_DEQUANT_INT8, "DEQUANT_INT8 with a flag", "flag", [](zethus_op_desc& d) { d.flags = 1; });
@@ -2108,10 +2144,22 @@ inline void op_check_rules(Fixture& f) {
     expect_check(f, d, kUnsupportedStatus, "an unknown kind", "kind");
     d.kind = ZETHUS_OP_VEDA_SPARSE_ATTN + 1;  // 1.4 assigned 17 and 18 (the attention operations); 19 is kept for the next revision
     expect_check(f, d, kUnsupportedStatus, "the first unassigned kind", "kind");
-    d.kind = ZETHUS_OP_TRIP_POOL + 1;  // 1.5 assigned 20 to 22 (the tile-order operations); 23 is kept for the next revision
-    expect_check(f, d, kUnsupportedStatus, "the kind between the 1.5 operations and DEQUANT_INT8", "kind");
-    d.kind = ZETHUS_OP_DEQUANT_INT8 + 1;  // 1.6 assigned 24
+    d.kind = ZETHUS_OP_DEQUANT_INT8 + 1;  // 1.5 assigned 20 to 22, 1.6 took 24 and left 23, which 1.7 gave to TILE_SCORES; nothing above 24 is assigned
     expect_check(f, d, kUnsupportedStatus, "the kind past the last assigned one", "kind");
+    // TILE_SCORES is a F32 operation over 128-wide heads, 384 features and a rotation group of 64 or none: a well formed descriptor with
+    // another type or extent is not malformed, only not done. (Every backend says so from the descriptor alone.)
+    d = valid_desc(ZETHUS_OP_TILE_SCORES);
+    d.dtype = bf16;
+    expect_check(f, d, kUnsupportedStatus, "TILE_SCORES in BF16", "TILE_SCORES");
+    d = valid_desc(ZETHUS_OP_TILE_SCORES);
+    d.head_dim = 64;
+    expect_check(f, d, kUnsupportedStatus, "TILE_SCORES with heads of 64", "head_dim");
+    d = valid_desc(ZETHUS_OP_TILE_SCORES);
+    d.cols = 256;
+    expect_check(f, d, kUnsupportedStatus, "TILE_SCORES over 256 features", "cols");
+    d = valid_desc(ZETHUS_OP_TILE_SCORES);
+    d.scalar = 32.0;
+    expect_check(f, d, kUnsupportedStatus, "TILE_SCORES with a rotation group of 32", "scalar");
     // DEQUANT_INT8 reads F32 row scales and writes F32, BF16 or F16: a well formed descriptor with another type is not malformed, only not done.
     d = valid_desc(ZETHUS_OP_DEQUANT_INT8);
     d.dtype = static_cast<zethus_dtype>(DType::F64);

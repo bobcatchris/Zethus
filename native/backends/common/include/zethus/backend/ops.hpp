@@ -1,4 +1,4 @@
-// Host-side model of an operation request (ABI 1.1 to 1.6, zethus_op_desc): validation of the C descriptor, the
+// Host-side model of an operation request (ABI 1.1 to 1.7, zethus_op_desc): validation of the C descriptor, the
 // list of buffers the operation takes with their byte extents, and the aliasing rule.
 //
 // The operations are the element-wise and row-wise steps between the GEMMs of a transformer block; their
@@ -39,6 +39,7 @@ enum class OpKind : std::int32_t {
   ScatterTiles = ZETHUS_OP_SCATTER_TILES,
   TripPool = ZETHUS_OP_TRIP_POOL,
   DequantInt8 = ZETHUS_OP_DEQUANT_INT8,
+  TileScores = ZETHUS_OP_TILE_SCORES,
 };
 
 // The tile-order operations of ABI 1.5 (the Veda module's movement and pooling of the packed sequence).
@@ -107,7 +108,7 @@ struct OpProblem {
   float scalar{0.0f};  // likewise
   OpGeometry geometry; // CONV and DEPTH_TO_SPACE
   AttentionGeometry attention;  // FLASH_ATTN and VEDA_SPARSE_ATTN
-  TileOrderGeometry tiles;      // GATHER_TILES, SCATTER_TILES and TRIP_POOL
+  TileOrderGeometry tiles;      // GATHER_TILES, SCATTER_TILES and TRIP_POOL; TILE_SCORES keeps its tile count in video_tiles
 
   bool has(std::uint32_t flag) const noexcept { return (flags & flag) != 0; }
 };

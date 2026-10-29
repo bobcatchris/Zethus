@@ -96,39 +96,37 @@ Result<std::vector<std::uint16_t>> rotate_features(const float* features, std::i
   return out;
 }
 
-Result<Prediction> predict_scores(const PredictorWeights& weights, const float* features_q, const float* features_k,
-                                  std::int64_t heads, std::int64_t tiles) {
-  if (weights.wq == nullptr || weights.wk == nullptr || weights.scale_q == nullptr || weights.scale_k == nullptr ||
-      features_q == nullptr || features_k == nullptr) {
-    return make_error(Errc::InvalidArgument, "veda predictor: a weight or a feature set is null");
-  }
-  if (heads <= 0 || tiles <= 0) {
-    return make_error(Errc::InvalidArgument,
-                      strf("veda predictor: %lld heads over %lld tiles", static_cast<long long>(heads),
-                           static_cast<long long>(tiles)));
-  }
-  if (weights.heads != heads) {
-    return make_error(Errc::InvalidArgument,
-                      strf("veda predictor: %lld weight heads for %lld feature heads", static_cast<long long>(weights.heads),
-                           static_cast<long long>(heads)));
-  }
+namespace {
+
+// The operand of a predictor that is not rotated: each feature rounded to bf16, the engine's `.to(torch.bfloat16)`, and nothing else.
+Result<std::vector<std::uint16_t>> round_features(const float* features, std::int64_t rows) {
+  if (features == nullptr) return make_error(Errc::InvalidArgument, "veda predictor: the features are null");
+  if (rows <= 0) return make_error(Errc::InvalidArgument, strf("veda predictor: %lld rows", static_cast<long long>(rows)));
+  std::vector<std::uint16_t> out(static_cast<std::size_t>(rows * kPredictorFeatures));
+  for (std::size_t i = 0; i < out.size(); ++i) out[i] = f32_to_bf16(features[i]);
+  return out;
+}
+
+// What both entry points share: the rotation of the features (or their rounding), the projection of every head by the weight
+// operand `weight_for(head, query)` (floats, [128, 384], the value a bf16 operand holds), and the scaled dot products. The decode of
+// the weights is the one thing that differs between them, and it stays outside, so for the same operand values the scores are the
+// same bits whichever way the weights arrived.
+template <class WeightFor>
+Result<Prediction> predict_with(const WeightFor& weight_for, const float* features_q, const float* features_k,
+                                std::int64_t heads, std::int64_t tiles, bool rotate) {
   Prediction out;
   const std::int64_t rows = heads * tiles;
-  Result<std::vector<std::uint16_t>> rotated_q = rotate_features(features_q, rows);
+  Result<std::vector<std::uint16_t>> rotated_q = rotate ? rotate_features(features_q, rows) : round_features(features_q, rows);
   if (!rotated_q) return rotated_q.error();
-  Result<std::vector<std::uint16_t>> rotated_k = rotate_features(features_k, rows);
+  Result<std::vector<std::uint16_t>> rotated_k = rotate ? rotate_features(features_k, rows) : round_features(features_k, rows);
   if (!rotated_k) return rotated_k.error();
   out.rotated_q = std::move(rotated_q.value());
   out.rotated_k = std::move(rotated_k.value());
   out.q_hat.assign(static_cast<std::size_t>(rows * kPredictorHeadDim), 0.0F);
   out.k_hat.assign(static_cast<std::size_t>(rows * kPredictorHeadDim), 0.0F);
   for (std::int64_t head = 0; head < heads; ++head) {
-    const std::vector<float> wq = dequant_weight(
-        weights.wq + static_cast<std::size_t>(head * kPredictorHeadDim * kPredictorFeatures),
-        weights.scale_q + static_cast<std::size_t>(head * kPredictorHeadDim));
-    const std::vector<float> wk = dequant_weight(
-        weights.wk + static_cast<std::size_t>(head * kPredictorHeadDim * kPredictorFeatures),
-        weights.scale_k + static_cast<std::size_t>(head * kPredictorHeadDim));
+    const std::vector<float> wq = weight_for(head, true);
+    const std::vector<float> wk = weight_for(head, false);
     const float* features = features_q + static_cast<std::size_t>(head * tiles * kPredictorFeatures);
     project_head(out.rotated_q.data() + static_cast<std::size_t>(head * tiles * kPredictorFeatures), wq.data(), features,
                  tiles, out.q_hat.data() + static_cast<std::size_t>(head * tiles * kPredictorHeadDim));
@@ -154,6 +152,53 @@ Result<Prediction> predict_scores(const PredictorWeights& weights, const float* 
     }
   }
   return out;
+}
+
+}  // namespace
+
+Result<Prediction> predict_scores(const PredictorWeights& weights, const float* features_q, const float* features_k,
+                                  std::int64_t heads, std::int64_t tiles) {
+  if (weights.wq == nullptr || weights.wk == nullptr || weights.scale_q == nullptr || weights.scale_k == nullptr ||
+      features_q == nullptr || features_k == nullptr) {
+    return make_error(Errc::InvalidArgument, "veda predictor: a weight or a feature set is null");
+  }
+  if (heads <= 0 || tiles <= 0) {
+    return make_error(Errc::InvalidArgument,
+                      strf("veda predictor: %lld heads over %lld tiles", static_cast<long long>(heads),
+                           static_cast<long long>(tiles)));
+  }
+  if (weights.heads != heads) {
+    return make_error(Errc::InvalidArgument,
+                      strf("veda predictor: %lld weight heads for %lld feature heads", static_cast<long long>(weights.heads),
+                           static_cast<long long>(heads)));
+  }
+  const auto decode = [&](std::int64_t head, bool query) {
+    const std::int8_t* w = query ? weights.wq : weights.wk;
+    const float* scale = query ? weights.scale_q : weights.scale_k;
+    return dequant_weight(w + static_cast<std::size_t>(head * kPredictorHeadDim * kPredictorFeatures),
+                          scale + static_cast<std::size_t>(head * kPredictorHeadDim));
+  };
+  return predict_with(decode, features_q, features_k, heads, tiles, true);
+}
+
+Result<Prediction> predict_scores_bf16(const std::uint16_t* wq, const std::uint16_t* wk, const float* features_q,
+                                       const float* features_k, std::int64_t heads, std::int64_t tiles, bool rotate) {
+  if (wq == nullptr || wk == nullptr || features_q == nullptr || features_k == nullptr) {
+    return make_error(Errc::InvalidArgument, "veda predictor: a weight or a feature set is null");
+  }
+  if (heads <= 0 || tiles <= 0) {
+    return make_error(Errc::InvalidArgument,
+                      strf("veda predictor: %lld heads over %lld tiles", static_cast<long long>(heads),
+                           static_cast<long long>(tiles)));
+  }
+  // A bf16 operand is exactly a float32 whose low sixteen bits are zero, so widening it is the value the matmul sees.
+  const auto widen = [&](std::int64_t head, bool query) {
+    const std::uint16_t* w = (query ? wq : wk) + static_cast<std::size_t>(head * kPredictorHeadDim * kPredictorFeatures);
+    std::vector<float> out(static_cast<std::size_t>(kPredictorHeadDim * kPredictorFeatures));
+    for (std::size_t i = 0; i < out.size(); ++i) out[i] = bf16_to_f32(w[i]);
+    return out;
+  };
+  return predict_with(widen, features_q, features_k, heads, tiles, rotate);
 }
 
 }  // namespace zethus::veda

@@ -276,6 +276,8 @@ class HipOpRunner final : public backend::OpRunner {
       case OpKind::ScatterTiles:
       case OpKind::TripPool:
         break;  // the attention and Veda code objects' runners take these before this one is asked
+      case OpKind::TileScores:
+        break;  // no runner carries it yet: plan() answered Unsupported before this was reached
     }
     return make_error(Errc::Unsupported, strf("the HIP plugin has no kernel for %s", describe_op_text(p).c_str()));
   }
@@ -286,6 +288,13 @@ class HipOpRunner final : public backend::OpRunner {
   // Everything static that decides whether the kernels cover the request, and the operation's buffers (so run() can
   // check the operand count it was given against them).
   static Result<std::vector<backend::OpBuffer>> plan(const OpProblem& p) {
+    if (p.kind == OpKind::TileScores) {
+      // ABI 1.7 defines it; the Veda code object has no kernel for it yet, so this plugin does not claim it (op_check says what a
+      // host needs to know: compute the scores on the host reference). When the kernel lands, the Veda runner takes the kind
+      // before this one is asked, as it does for the three tile-order operations, and this answer goes.
+      return make_error(Errc::Unsupported, strf("the HIP plugin has no kernel for %s yet: the predictor's scores stay on the host reference",
+                                                describe_op_text(p).c_str()));
+    }
     if (storage_name(p.dtype) == nullptr) {
       return make_error(Errc::Unsupported, strf("the HIP operation kernels store tensors as F32 or BF16; %s is not one of them (%s). "
                                                 "Nothing is converted behind the caller's back.",

@@ -1,5 +1,5 @@
 /*
- * Zethus backend plugin ABI, version 1.6.
+ * Zethus backend plugin ABI, version 1.7.
  *
  * A backend plugin is a shared library (zethus_backend_<name>.dll or libzethus_backend_<name>.so)
  * that exports exactly one symbol, zethus_backend_get_api. The host calls it with the ABI revision it
@@ -63,7 +63,11 @@
  *   1.6  DEQUANT_INT8, the decode of a quantized weight on the device: int8 values and one float32 scale per row become
  *        float32, bfloat16 or float16 weights in one operation, so a host streams a layer to the card as it lies in its
  *        checkpoint (a quarter of the bytes of float32, half of bfloat16) and never decodes it. It uses only the 1.1
- *        fields of zethus_op_desc, so the descriptor and the function table did not change. Kind 23 is not assigned.
+ *        fields of zethus_op_desc, so the descriptor and the function table did not change.
+ *   1.7  TILE_SCORES, the Veda predictor's scores on the device: the pooled features of the video tiles (what TRIP_POOL writes)
+ *        and the layer's bf16 predictor weights (what DEQUANT_INT8 writes) become the score of every pair of tiles, the numbers
+ *        the next sparse attention's selection is made from, so a host never computes them. It reads the 1.1 fields and
+ *        veda_video_tiles of the 1.5 layout, so the descriptor and the function table did not change. Kind 19 is not assigned.
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -76,7 +80,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 6u
+#define ZETHUS_ABI_VERSION_MINOR 7u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -561,6 +565,48 @@ typedef struct zethus_gemm_report {
  *                layer a host decode would have uploaded. A call over some of the rows of a weight (q, scale and out offset by whole
  *                rows, rows the number of them) gives exactly the rows a call over all of them gives. For a scale that is not finite
  *                the bits of the result are the backend's. out may overlap no other buffer; q and scale are not written.
+ *
+ * ABI 1.7. The tile scores of the Veda predictor. VEDA_SPARSE_ATTN attends to the key tiles a selection table names, and the
+ * selection is a top-k of these scores, so what they hold decides which tiles the next layer sees. TILE_SCORES reads the pooled
+ * features TRIP_POOL wrote for the queries and for the keys, and the layer's predictor weights, and writes the score of every pair
+ * of video tiles. It uses cols, heads, head_dim, dtype, scalar and, of the fields 1.5 appended to zethus_op_desc, veda_video_tiles
+ * only; rows, eps, flags and aux_dtype are 0, and so are veda_head_first, veda_tile_slots, veda_row_stride and veda_out_stride,
+ * every 1.2 geometry field and every 1.4 attention field. A descriptor whose struct_size ends before the 1.5 fields is rejected,
+ * as for the tile-order operations. A backend that predates 1.7 answers Unsupported ("not an operation this backend knows"),
+ * which a host reads as "compute the scores on the host" (zethus/veda/predictor.hpp is that computation).
+ *
+ * TILE_SCORES    heads = H' (the heads of this call), head_dim = 128, cols = 384 = 3 * head_dim (the width of a pooled feature),
+ *                veda_video_tiles = N (the video tiles: the rows and the columns of a head's scores), and scalar = the rotation
+ *                group, 64 or 0. dtype is F32, the type of the features and of the scores; aux_dtype is 0 (the weights are bf16).
+ *                Any other dtype, head_dim, cols or scalar is Unsupported: well formed, but not what the kernels are written for.
+ *                Buffers: features_q, features_k, wq, wk, scores.
+ *                  features_q  F32 [H', N, 384]: the mean | maximum | minimum of the tiles of the queries, as TRIP_POOL writes them
+ *                  features_k  F32 [H', N, 384]: the same for the keys
+ *                  wq          BF16 [H', 128, 384]: the query projection of each head, one row per output channel; what DEQUANT_INT8
+ *                              writes with a BF16 result over the int8 weights of a checkpoint
+ *                  wk          BF16 [H', 128, 384]: the key projection
+ *                  scores      F32 [H', N, N]: head major, then the query tile, then the key tile (the order the selection reads)
+ *                For a head h and a feature row x of 384 (features_q[h, t] with wq[h], features_k[h, t] with wk[h]):
+ *                  x16      = bf16(x)                       every feature rounded to nearest even
+ *                  operand  = x16                           when scalar is 0
+ *                  operand[g * 64 + j] = bf16( sum over i < 64 of x16[g * 64 + i] * R[i][j] )      when scalar is 64, g = 0 .. 5
+ *                             the sum in float32; R is the checkpoint's group rotation, kron(kron(h4, h4), h4) / 8 with
+ *                             h4 = [[1,1,1,-1],[1,1,-1,1],[1,-1,1,1],[-1,1,1,1]] (WanGP's form, not the Sylvester matrix)
+ *                  hat[o]   = float32(bf16( sum over c < 384 of operand[c] * w[o][c] )) + x[o]        o < 128
+ *                             a bf16 matmul, then the pooled mean (the first 128 features) added back in float32
+ *                  scores[h, i, j] = ( sum over d < 128 of q_hat[h, i][d] * k_hat[h, j][d] ) / sqrt(128)
+ *                             q_hat from features_q and wq, k_hat from features_k and wk; the sum is float32 and sqrt(128) is
+ *                             rounded to float32 before the division
+ *                A tile with no real rows has features of 0, so its row and its column of scores are 0. The operation selects
+ *                nothing: the budgets, tau and the top-k of a selection are the caller's (zethus/veda/selection.hpp).
+ *                What is exact and what is not. The rotation is exact whatever the order of its sum: every entry of R is +-1/8 and
+ *                every operand a bf16 value, so each product and the whole 64 term sum are representable in float32, and every
+ *                backend produces the same bf16 operands. From the projection on the contract is a tolerance, not equality: the
+ *                sums over 384 and over 128 terms are float32 in the backend's own order (the host reference adds in index order, a
+ *                matrix core in blocks), so a last bit of a score may differ. What has to hold is the table the scores feed: a
+ *                backend's scores are within 1e-4 relative L2 of the host reference's (at the scale of a checkpoint's features), and
+ *                the selection made from them has the same counts and the same kept entries; the Veda layer golden measures both. A
+ *                DEVICE backend that cannot meet that answers Unsupported. scores may overlap no other buffer.
  */
 typedef int32_t zethus_op_kind;
 
@@ -591,7 +637,9 @@ enum {
   ZETHUS_OP_GATHER_TILES = 20,
   ZETHUS_OP_SCATTER_TILES = 21,
   ZETHUS_OP_TRIP_POOL = 22,
-  /* ABI 1.6. Kind 23 is not assigned. */
+  /* ABI 1.7 took kind 23, which 1.6 left free for it (DEQUANT_INT8 was assigned first, as 24). */
+  ZETHUS_OP_TILE_SCORES = 23,
+  /* ABI 1.6 */
   ZETHUS_OP_DEQUANT_INT8 = 24
 };
 
@@ -668,12 +716,13 @@ typedef struct zethus_op_desc {
   int64_t attn_head_group;         /* heads swept together; 0 leaves it to the backend, and no value changes the result */
   /* ---- ABI 1.5: the geometry of GATHER_TILES, SCATTER_TILES and TRIP_POOL (their definitions say which field means what). A
      descriptor whose struct_size ends before these fields has them as 0, and a backend reads them only when struct_size covers
-     them. Every other operation needs them to be 0, and so does each of the three for a field it does not use. ---- */
+     them. Every other operation needs them to be 0, and so does each of the three for a field it does not use. TILE_SCORES (1.7)
+     reads veda_video_tiles alone and needs the other four to be 0. ---- */
   int64_t veda_head_first;  /* GATHER_TILES, SCATTER_TILES: the first head of the packed tensor the call covers; 0 when it covers every head */
   int64_t veda_tile_slots;  /* the three: N, the rows of the tiled side (n_tiles * 128), and the entries of perm */
   int64_t veda_row_stride;  /* GATHER_TILES, SCATTER_TILES: elements between two rows of the packed tensor; 0 means heads * head_dim */
   int64_t veda_out_stride;  /* the three: elements between two rows of the tiled side; 0 means heads * head_dim */
-  int64_t veda_video_tiles; /* TRIP_POOL: the leading tiles to pool (the video tiles; the global tiles follow) */
+  int64_t veda_video_tiles; /* TRIP_POOL: the leading tiles to pool (the video tiles; the global tiles follow); TILE_SCORES: the tiles scored */
 } zethus_op_desc;
 
 /* ----------------------------------------------------------------------------------- function table */

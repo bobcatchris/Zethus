@@ -13,6 +13,7 @@
 
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
+#include "zethus/veda/predictor.hpp"
 
 namespace zethus::backend {
 namespace {
@@ -516,6 +517,9 @@ Status host_ops_supports(const OpProblem& p) {
   if (p.kind == OpKind::DequantInt8) {  // int8 in, float32 scales, the result in any of the three float types (validate_op_desc checked)
     return {};
   }
+  if (p.kind == OpKind::TileScores) {  // F32 features and scores over bf16 weights, 128-wide heads and 384 features (validate_op_desc checked)
+    return {};
+  }
   if (op_is_attention(p.kind) || op_is_veda_tiles(p.kind)) {  // bf16 tensors, and I32 tables where there are tables
     if (p.dtype != DType::BF16) {
       return make_error(Errc::Unsupported, strf("the host reference is written for bf16 attention tensors; %s is not one of them (%s)",
@@ -633,6 +637,24 @@ Status run_dequant_int8(const OpProblem& p, const OpOperands& o) {
   return {};
 }
 
+// TILE_SCORES (ABI 1.7): the Veda predictor's scores from the pooled features and the bf16 projection weights. The arithmetic is
+// ::zethus::veda::predict_scores_bf16, the computation the Veda golden holds to the engine, so the operation has one definition in
+// the tree and this is the reference a device kernel is measured against. scalar is the rotation group (validate_op_desc allowed 64
+// and 0 only).
+Status run_tile_scores(const OpProblem& p, const OpOperands& o) {
+  const auto* features_q = static_cast<const float*>(o.ptr[0]);
+  const auto* features_k = static_cast<const float*>(o.ptr[1]);
+  const auto* wq = static_cast<const std::uint16_t*>(o.ptr[2]);
+  const auto* wk = static_cast<const std::uint16_t*>(o.ptr[3]);
+  auto* scores = static_cast<float*>(o.ptr[4]);
+  Result<::zethus::veda::Prediction> prediction =
+      ::zethus::veda::predict_scores_bf16(wq, wk, features_q, features_k, p.heads, p.tiles.video_tiles, p.scalar != 0.0f);
+  if (!prediction) return std::move(prediction).take_error();
+  const std::vector<float>& result = prediction.value().scores;
+  std::memcpy(scores, result.data(), result.size() * sizeof(float));
+  return {};
+}
+
 Status run_attention(const OpProblem& p, const OpOperands& o) {
   const AttnGeometry g = attn_geometry_of(p);
   const AttnTensors t = attn_tensors_of(o);
@@ -669,6 +691,7 @@ Status host_op_run(const OpProblem& p, const OpOperands& o) {
     case OpKind::ScatterTiles: return run_scatter_tiles(p, o);
     case OpKind::TripPool: return run_trip_pool(p, o);
     case OpKind::DequantInt8: return run_dequant_int8(p, o);
+    case OpKind::TileScores: return run_tile_scores(p, o);
   }
   return make_error(Errc::Unsupported, strf("the host reference has no implementation of %s", describe_op(p).c_str()));
 }

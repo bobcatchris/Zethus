@@ -5,7 +5,8 @@
 // There is no vectorisation trick and no fusion; it is meant to be read. The mock backend serves it, and the
 // block-level tests run on it before any device is involved. CONV (ABI 1.2) sums its window in double and
 // splits the output positions over a few threads when the work is large; each output element is still one
-// fixed-order sum, so the result does not depend on the threads.
+// fixed-order sum, so the result does not depend on the threads. TILE_SCORES (ABI 1.7) is the Veda predictor's own
+// host computation (zethus/veda/predictor.hpp, float32 sums in index order), so the operation has one definition.
 #pragma once
 
 #include "zethus/backend/ops.hpp"
