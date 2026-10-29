@@ -334,6 +334,7 @@ def main() -> int:
             (f"{key}/index", "I32", table.shape, table.tobytes()),
             (f"{key}/count", "I32", count.shape, count.tobytes()),
         ]
+        ref_shape = tiling.least_padding_shape(case["keyframe_grid"])
         shape_docs.append({
             "shape": key,
             "n_tiles": int(layout.n_tiles),
@@ -347,8 +348,22 @@ def main() -> int:
             "partial_tiles": [int(v) for v in layout.partial_tiles.tolist()],
             "heads_sharing_it": [layer for layer in args.layers
                                  if key in {str(case["plan"].shapes[s]) for s in case["plan"].head_shape[layer]}],
-            "budgets": {"generated": case["generated"].describe(), "reference": case["reference"].describe()},
+            "budgets": {"generated": case["generated"].describe(), "reference": case["reference"].describe(),
+                        "generated_ratio": case["generated"].ratio, "reference_ratio": case["reference"].ratio},
+            "spans": {
+                "reference": {"start": int(case["keyframe_start"]), "grid": [int(v) for v in case["keyframe_grid"]],
+                              "shape": [int(v) for v in str(ref_shape).split("x")]},
+                "target": {"start": int(case["target_start"]), "grid": [int(v) for v in case["grid"]],
+                           "shape": [int(v) for v in str(key).split("x")]},
+            },
             "features": tensor_record(f"{key}/features_q", "F32", features_q.shape, features_q.astype(np.float32).tobytes()),
+            "perm": tensor_record(f"{key}/perm", "I64", (layout.perm.numel(),), layout.perm.numpy().astype(np.int64).tobytes()),
+            "gather_index": tensor_record(f"{key}/gather_index", "I64", (layout.gather_index.numel(),),
+                                          layout.gather_index.numpy().astype(np.int64).tobytes()),
+            "scatter_index": tensor_record(f"{key}/scatter_index", "I64", (layout.scatter_index.numel(),),
+                                           layout.scatter_index.numpy().astype(np.int64).tobytes()),
+            "valid_count": tensor_record(f"{key}/valid_count", "I32", (layout.valid_count.numel(),),
+                                         layout.valid_count.numpy().astype(np.int32).tobytes()),
             "scores": tensor_record(f"{key}/scores", "F32", scores.shape, scores.astype(np.float32).tobytes()),
             "index": tensor_record(f"{key}/index", "I32", table.shape, table.tobytes()),
             "count": tensor_record(f"{key}/count", "I32", count.shape, count.tobytes()),

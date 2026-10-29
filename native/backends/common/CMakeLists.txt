@@ -8,7 +8,8 @@ add_library(zethus_backend_kit STATIC
     src/host_gemm.cpp
     src/host_ops.cpp
     src/ops.cpp
-    src/status.cpp)
+    src/status.cpp
+    src/veda_layout.cpp)
 target_include_directories(zethus_backend_kit PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 # The host reference GEMM spreads big products over threads.
 find_package(Threads REQUIRED)

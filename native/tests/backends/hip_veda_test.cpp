@@ -38,6 +38,7 @@
 #include "zethus/backend/attn_bind.hpp"
 #include "zethus/backend/host_attn.hpp"
 #include "zethus/backend/host_ops.hpp"
+#include "zethus/veda/layout.hpp"
 #include "zethus/backend/ops.hpp"
 #include "zethus/core/backend_host.hpp"
 #include "zethus/formats/json.hpp"
@@ -1075,4 +1076,112 @@ ZT_TEST(hip_veda_device, the_dense_operation_runs_through_the_c_abi_with_a_batch
   const std::string line = describe("dense flash (B=2, Sq=256, Sk=320)", c, kFlashRelL2);
   std::printf("    [abi] %s\n", line.c_str());
   ZT_CHECK(c.rel_l2 <= kFlashRelL2);
+}
+
+// ------------------------------------------------------------------------------------------------ CPU: the layout
+// The permutation the Veda kernels walk, against the engine's own `tiling.build_tile_layout` on the layer golden's
+// packed sequence: box order (h-block, w-block, t-block), rows inside a box (t, h, w) with the real rows compacted to
+// the front, and the global rows chunked after every span. The tile and token counts come with it.
+ZT_TEST(hip_veda_layout, the_permutation_and_tile_counts_match_the_engines_tiling) {
+  const fs::path summary = fs::path(ZETHUS_REPO_ROOT_DIR) / "native" / "tests" / "data" / "h3_veda_layer_golden.json";
+  if (!fs::is_regular_file(summary)) {
+    ZT_SKIP("the layer golden summary " + summary.string() + " is absent (run native/tools/h3_veda_layer_golden.py)");
+  }
+  std::ifstream in(summary, std::ios::binary);
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  zethus::Result<zethus::json::Value> parsed = zethus::json::parse(text);
+  ZT_REQUIRE_OK(parsed);
+  const zethus::json::Value& root = parsed.value();
+  ZT_REQUIRE_EQ(text_of(root, "schema", "layer summary"), std::string("zethus.native.h3_veda_layer_golden/1"));
+  const fs::path cases_path = golden_dir() / "veda_layer" / text_of(root, "cases_file", "layer summary");
+  if (!fs::is_regular_file(cases_path)) {
+    ZT_SKIP("the layer golden tensors " + cases_path.string() + " are absent (run native/tools/h3_veda_layer_golden.py)");
+  }
+  zethus::Result<zethus::SafetensorsFile> opened = zethus::SafetensorsFile::open(cases_path);
+  ZT_REQUIRE_OK(opened);
+  const zethus::SafetensorsFile& file = opened.value();
+
+  const auto ints = [](const zethus::json::Value& v, const char* where) {
+    if (!v.is_array()) zt::fatal(__FILE__, __LINE__, std::string(where) + ": not an array");
+    std::vector<std::int64_t> out;
+    for (const zethus::json::Value& item : v.as_array()) out.push_back(static_cast<std::int64_t>(item.as_number().u64));
+    return out;
+  };
+  const auto record_of = [](const zethus::json::Value& owner, const char* key) {
+    const zethus::json::Value& t = member(owner, key, "tensor");
+    TensorRecord record;
+    record.name = text_of(t, "name", "tensor");
+    record.dtype = text_of(t, "dtype", "tensor");
+    record.sha256 = text_of(t, "sha256", "tensor");
+    for (const zethus::json::Value& d : member(t, "shape", "tensor").as_array()) {
+      record.shape.push_back(static_cast<std::uint64_t>(d.as_number().u64));
+    }
+    return record;
+  };
+
+  std::size_t shapes_checked = 0;
+  for (const zethus::json::Value& doc : member(root, "shapes", "layer summary").as_array()) {
+    const std::string key = text_of(doc, "shape", "shape");
+    const zethus::json::Value& spans_value = member(doc, "spans", "shape");
+    const zethus::json::Value& reference = member(spans_value, "reference", "spans");
+    const zethus::json::Value& target = member(spans_value, "target", "spans");
+    const double reference_ratio = number_of(member(doc, "budgets", "shape"), "reference_ratio", "budgets");
+
+    std::vector<zethus::veda::Span> spans;
+    const auto add_span = [&spans](const zethus::json::Value& span, const std::vector<std::int64_t>& grid,
+                                   const std::vector<std::int64_t>& shape) {
+      zethus::veda::Span s;
+      s.start = static_cast<std::int64_t>(member(span, "start", "span").as_number().u64);
+      s.t = grid[0];
+      s.h = grid[1];
+      s.w = grid[2];
+      s.shape = zethus::veda::TileShape{shape[0], shape[1], shape[2]};
+      spans.push_back(s);
+    };
+    // `VedaPolicy.begin_forward`: the reference span is tiled unless the reference budget keeps everything.
+    if (reference_ratio < 1.0) {
+      add_span(reference, ints(member(reference, "grid", "reference"), "reference grid"),
+               ints(member(reference, "shape", "reference"), "reference shape"));
+    }
+    add_span(target, ints(member(target, "grid", "target"), "target grid"), ints(member(target, "shape", "target"), "target shape"));
+
+    zethus::Result<zethus::veda::Layout> built = zethus::veda::build_layout(spans, int_of(doc, "seq_len", "shape"));
+    ZT_REQUIRE_OK(built);
+    const zethus::veda::Layout& layout = built.value();
+    ZT_CHECK_EQ(layout.n_tiles(), int_of(doc, "n_tiles", "shape"));
+    ZT_CHECK_EQ(layout.n_video_tiles, int_of(doc, "n_video_tiles", "shape"));
+    ZT_CHECK_EQ(layout.n_ref_tiles, int_of(doc, "n_ref_tiles", "shape"));
+    ZT_CHECK_EQ(layout.n_global_tiles, int_of(doc, "n_global_tiles", "shape"));
+    ZT_CHECK_EQ(layout.ref_tokens, int_of(doc, "ref_tokens", "shape"));
+    ZT_CHECK_EQ(layout.target_tokens, int_of(doc, "target_tokens", "shape"));
+
+    const std::vector<std::int64_t> golden_perm = read_tensor<std::int64_t>(file, record_of(doc, "perm"), zethus::DType::I64);
+    const std::vector<std::int32_t> golden_valid = read_tensor<std::int32_t>(file, record_of(doc, "valid_count"), zethus::DType::I32);
+    std::size_t perm_bad = 0;
+    std::size_t valid_bad = 0;
+    if (golden_perm.size() != layout.perm.size()) {
+      zt::record_failure(__FILE__, __LINE__, zethus::strf("%s: %zu golden perm entries, %zu built", key.c_str(), golden_perm.size(), layout.perm.size()));
+    } else {
+      for (std::size_t i = 0; i < golden_perm.size(); ++i) {
+        if (golden_perm[i] != layout.perm[i]) ++perm_bad;
+      }
+    }
+    if (golden_valid.size() != layout.valid_count.size()) {
+      zt::record_failure(__FILE__, __LINE__, zethus::strf("%s: %zu golden valid counts, %zu built", key.c_str(), golden_valid.size(),
+                                                          layout.valid_count.size()));
+    } else {
+      for (std::size_t i = 0; i < golden_valid.size(); ++i) {
+        if (golden_valid[i] != layout.valid_count[i]) ++valid_bad;
+      }
+    }
+    std::printf("    [layout] %s: %lld tiles (%lld reference, %lld target, %lld global), %zu perm entries, %zu different, "
+                "%zu valid counts, %zu different\n",
+                key.c_str(), static_cast<long long>(layout.n_tiles()), static_cast<long long>(layout.n_ref_tiles),
+                static_cast<long long>(layout.n_video_tiles - layout.n_ref_tiles), static_cast<long long>(layout.n_global_tiles),
+                layout.perm.size(), perm_bad, layout.valid_count.size(), valid_bad);
+    ZT_CHECK_EQ(perm_bad, 0u);
+    ZT_CHECK_EQ(valid_bad, 0u);
+    ++shapes_checked;
+  }
+  ZT_CHECK(shapes_checked > 0);
 }
