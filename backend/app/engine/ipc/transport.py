@@ -263,11 +263,26 @@ def _serve_winpipe(endpoint: str, should_continue):
     PIPE_ACCESS_DUPLEX_OVERLAPPED = 0x00000003 | _FILE_FLAG_OVERLAPPED
     PIPE_TYPE_BYTE_READMODE_WAIT = 0x00000004 | 0x00000002 | 0x00000000
     while should_continue():
-        handle = k32.CreateNamedPipeW(
-            ct.c_wchar_p(endpoint), PIPE_ACCESS_DUPLEX_OVERLAPPED,
-            PIPE_TYPE_BYTE_READMODE_WAIT, 1, 64 * 1024, 64 * 1024, 0, None)
-        if handle in (None, 0) or handle == _INVALID_HANDLE:
-            raise OSError(f"CreateNamedPipeW failed on {endpoint} (winerror {k32.GetLastError()})")
+        # A busy single-instance name is transient under parallel load (another instance
+        # still holds it): retry with backoff for a bounded window before giving up, so a
+        # concurrent sweep cannot fail a probe that would pass a moment later (Z-116).
+        import time as _time
+        busy_deadline = _time.monotonic() + 5.0
+        busy_delay = 0.02
+        while True:
+            handle = k32.CreateNamedPipeW(
+                ct.c_wchar_p(endpoint), PIPE_ACCESS_DUPLEX_OVERLAPPED,
+                PIPE_TYPE_BYTE_READMODE_WAIT, 1, 64 * 1024, 64 * 1024, 0, None)
+            if handle not in (None, 0) and handle != _INVALID_HANDLE:
+                break
+            err = k32.GetLastError()
+            if err in (_ERROR_PIPE_BUSY, _ERROR_ACCESS_DENIED) and _time.monotonic() < busy_deadline:
+                _time.sleep(busy_delay)
+                busy_delay = min(busy_delay * 1.5, 0.25)
+                continue
+            if not should_continue():
+                return
+            raise OSError(f"CreateNamedPipeW failed on {endpoint} (winerror {err})")
         try:
             ovl = ovl_struct()
             ovl.hEvent = ev = k32.CreateEventW(None, True, False, None)

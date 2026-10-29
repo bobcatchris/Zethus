@@ -45,8 +45,10 @@ BACKEND = ROOT / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
-# unique pipe namespace for this run, BEFORE importing the ipc package
-os.environ["ZETHUS_CORE_PIPE_BASE"] = f"zethus-probe-{os.getpid()}"
+# unique pipe namespace for this run, BEFORE importing the ipc package. The pid alone is
+# not enough under parallel sweeps (pids can repeat quickly in containers/CI and two runs
+# of this file must never collide): add a per-run nonce (Z-116).
+os.environ["ZETHUS_CORE_PIPE_BASE"] = f"zethus-probe-{os.getpid()}-{os.urandom(3).hex()}"
 RECEIPTS = ROOT / "outputs" / "receipts"
 
 # the wire exercises unicode strings; a cp1252 console must never kill the probe
@@ -388,6 +390,33 @@ def section_session() -> dict:
     return {}
 
 
+class _ReadTimeout(Exception):
+    pass
+
+
+def read_frame_bounded(stream, timeout_s: float = 10.0):
+    """One frame, or _ReadTimeout: under parallel load a stalled peer must fail the check,
+    not hang the sweep (a raw channel read has no deadline of its own) - Z-116."""
+    import threading as _threading
+    from app.engine.ipc import framing as _framing
+    box: dict = {}
+
+    def run():
+        try:
+            box["frame"] = _framing.read_frame(stream.read_some)
+        except BaseException as exc:                 # closed peer, protocol error, ...
+            box["err"] = exc
+
+    thread = _threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(timeout_s)
+    if thread.is_alive():
+        raise _ReadTimeout(f"no frame within {timeout_s}s")
+    if "err" in box:
+        raise box["err"]
+    return box["frame"]
+
+
 def _drain(client) -> list[dict]:
     out = []
     while True:
@@ -442,7 +471,7 @@ def section_guards() -> None:
         env_dup = messages.encode_envelope(kind=P.MESSAGE_KIND_COMMAND, payload=payload, sequence=2)
         stream.write_all(framing._LEN.pack(len(env1)) + env1)
         stream.write_all(framing._LEN.pack(len(env_dup)) + env_dup)
-        frame = framing.read_frame(stream.read_some)
+        frame = read_frame_bounded(stream, 10.0)
         rej_env = messages.decode_envelope(frame)
         rej = wire.decode_message(messages.REGISTRY, "Reject", rej_env.get("payload", b""))
         check("guards replayed sequence REJECTed",
@@ -451,7 +480,7 @@ def section_guards() -> None:
         # foreign kind on the control channel -> REJECT_SCHEMA_UNKNOWN
         bogus = messages.encode_envelope(kind=P.MESSAGE_KIND_EVENT, payload=b"\x08\x01", sequence=3)
         stream.write_all(framing._LEN.pack(len(bogus)) + bogus)
-        frame = framing.read_frame(stream.read_some)
+        frame = read_frame_bounded(stream, 10.0)
         rej_env = messages.decode_envelope(frame)
         rej = wire.decode_message(messages.REGISTRY, "Reject", rej_env.get("payload", b""))
         check("guards foreign kind on control REJECTed",
