@@ -767,7 +767,11 @@ def feature_outcome(family: str, job: dict, gen: dict | None = None) -> dict:
     if job.get("rgba") and not rgba_done and not inpaint_done:
         notes.append(f"RGBA is not available for {family} yet; the output is opaque")
     outcome = {"prompt_enhancer_applied": prompt_done, "rgba_applied": rgba_done, "inpaint_applied": inpaint_done,
+               "loras_applied": gen.get("loras_applied", []),   # Z-114: what the profile attached
                "notes": notes}
+    if job.get("loras") and not gen.get("loras_applied"):
+        notes.append("the LoRA adapters were not attached by this family's profile; "
+                     "the base checkpoint rendered the job")
     if prompt_done:
         outcome.update(prompt_used=gen.get("prompt_used"), prompt_enhancer_seconds=gen.get("prompt_enhancer_seconds"))
     return outcome
@@ -776,7 +780,72 @@ def feature_outcome(family: str, job: dict, gen: dict | None = None) -> dict:
 # ---------------------------------------------------------------------------
 # Loading
 # ---------------------------------------------------------------------------
-def _profile_pipe(pipe: dict):
+MAX_LORAS = 3
+LORA_STRENGTH_RANGE = (-1.0, 2.0)
+
+
+class LoraRefused(ValueError):
+    """A LoRA request the engine will not run (the gateway refuses it with 422 before a job)."""
+
+
+def lora_dir():
+    return config.CKPTS_DIR / "loras"
+
+
+def resolve_loras(entries) -> list[dict]:
+    """Validate and resolve a LoRA request to absolute paths inside ``ckpts/loras``.
+
+    Rules (owner msg-007 item Z-031): at most MAX_LORAS adapters, each strength inside
+    LORA_STRENGTH_RANGE, each a plain filename that exists in the store - a relative path,
+    an absolute path or a traversal is refused by name, never resolved.
+    """
+    if not entries:
+        return []
+    if len(entries) > MAX_LORAS:
+        raise LoraRefused(f"at most {MAX_LORAS} adapters, got {len(entries)}")
+    store = lora_dir()
+    resolved = []
+    for entry in entries:
+        entry = entry or {}
+        # the Studio's request uses {id, weight} (studio Z-031); the IPC v1.1 field is
+        # {name, strength} (Z-110). Both spellings are accepted here and normalised.
+        name = str(entry.get("name") or entry.get("id") or "")
+        strength = float(entry.get("strength", entry.get("weight", 0.0)))
+        if not name or Path(name).name != name:
+            raise LoraRefused(f"{name!r} must be a plain filename inside the LoRA store")
+        if not LORA_STRENGTH_RANGE[0] <= strength <= LORA_STRENGTH_RANGE[1]:
+            raise LoraRefused(f"{name}: strength {strength} outside "
+                              f"[{LORA_STRENGTH_RANGE[0]}, {LORA_STRENGTH_RANGE[1]}]")
+        candidates = [store / name] + [p for p in store.rglob(name)] if store.is_dir() else []
+        hit = next((c for c in candidates if c.is_file()), None)
+        if hit is None:
+            raise LoraRefused(f"{name}: no such adapter in {store.name}/")
+        resolved.append({"name": name, "strength": strength, "path": str(hit)})
+    return resolved
+
+
+# The LoRA set the next legacy load must attach. dispatch_generate (which runs first in
+# run_job) records it; PipelineCache.ensure consumes it, because a LoRA set is a load-time
+# property of the profile. worker.py needs no change for this to hold.
+_pending_loras: list[dict] = []
+
+
+def set_pending_loras(entries) -> list[dict]:
+    """Record the validated LoRA set for the next pipeline load (see the note above)."""
+    global _pending_loras
+    _pending_loras = resolve_loras(entries)
+    return _pending_loras
+
+
+def pending_loras() -> list[dict]:
+    return list(_pending_loras)
+
+
+def _lora_signature() -> str:
+    return ",".join(f"{entry['name']}:{entry['strength']:g}" for entry in _pending_loras)
+
+
+def _profile_pipe(pipe: dict, loras=None):
     """The engine's one memory profile: Profile 4 (LowRAM_LowVRAM), exactly as the memory manager ships it.
 
     Owner rule (MAILBOX msg-004): every family, generation and test runs on Profile 4. Its offload
@@ -791,11 +860,13 @@ def _profile_pipe(pipe: dict):
     staging ring, so no page-locked host memory exists at all.
 
     The remaining arguments are plumbing, not profile choices: the checkpoints arrive quantized,
-    nothing is compiled, no adapters are attached, and compute runs in bf16."""
+    nothing is compiled and compute runs in bf16. ``loras`` is the job's validated adapter set
+    (Z-114): the profile attaches them at load time, which is why a LoRA change reloads."""
     import torch
     offload = prepare_environment()["offload"]
+    adapters = [{"path": entry["path"], "scale": entry["strength"]} for entry in (loras or [])]
     return offload.profile(pipe, profile_no=config.MEMORY_PROFILE, pinnedMemory=False,
-                           quantizeTransformer=False, compile=False, loras=None,
+                           quantizeTransformer=False, compile=False, loras=(adapters or None),
                            convertWeightsFloatTo=torch.bfloat16)
 
 
@@ -804,7 +875,7 @@ def _defaults_json(name: str) -> dict:
         return json.load(fh)
 
 
-def _load_wan22(load_note) -> dict:
+def _load_wan22(load_note, loras=None) -> dict:
     import torch
     from models.wan import WanAny2V
     from models.wan.configs import WAN_CONFIGS
@@ -833,12 +904,12 @@ def _load_wan22(load_note) -> dict:
     load_note("wan22: high + low 14B transformers")
     pipe = {"transformer": pipeline.model, "transformer2": pipeline.model2,
             "text_encoder": pipeline.text_encoder.model, "vae": pipeline.vae.model}
-    offloadobj = _profile_pipe(pipe)
+    offloadobj = _profile_pipe(pipe, loras)
     return {"family": "wan22", "pipeline": pipeline, "pipe": pipe, "offloadobj": offloadobj,
             "interrupt": lambda: setattr(pipeline, "_interrupt", True)}
 
 
-def _load_h3(family: str, load_note) -> dict:
+def _load_h3(family: str, load_note, loras=None) -> dict:
     import torch
     from models.minimax_h3.minimax_h3_main import model_factory
     spec = FAMILY_SPECS[family]
@@ -874,7 +945,7 @@ def _load_h3(family: str, load_note) -> dict:
             "text_encoder": pipeline.text_encoder.language_model,
             "vision_encoder": pipeline.text_encoder.visual,
             "latent_upscaler": pipeline.latent_upscaler}
-    offloadobj = _profile_pipe(pipe)
+    offloadobj = _profile_pipe(pipe, loras)
     return {"family": family, "pipeline": pipeline, "pipe": pipe, "offloadobj": offloadobj,
             "interrupt": lambda: setattr(pipeline, "_interrupt", True)}
 
@@ -967,7 +1038,7 @@ def _guard_input_dtype(name: str, module, dtype) -> dict:
     return tally
 
 
-def _load_ltx(family: str, load_note) -> dict:
+def _load_ltx(family: str, load_note, loras=None) -> dict:
     """One loader for the three LTX-2 families: 2.5 distilled (split video/audio
     connectors), 2.3 distilled 1.1 and Sulphur-2 dev (single text connector,
     Sulphur runs the dev two-stage pipeline)."""
@@ -1022,7 +1093,7 @@ def _load_ltx(family: str, load_note) -> dict:
         pipe["audio_embeddings_connector"] = pipeline.text_embeddings_connector.audio_embeddings_connector
     elif getattr(pipeline, "text_embeddings_connector", None) is not None:
         pipe["text_embeddings_connector"] = pipeline.text_embeddings_connector
-    offloadobj = _profile_pipe(pipe)
+    offloadobj = _profile_pipe(pipe, loras)
     # The guarded modules come from the `pipe` dict, which already holds the right objects for both
     # layouts (2.5: separate video/audio connectors, 2.3 and Sulphur: one text connector); the compute
     # dtype is the one the pipeline was built with (bf16).
@@ -1034,7 +1105,7 @@ def _load_ltx(family: str, load_note) -> dict:
             "interrupt": lambda: setattr(pipeline, "_interrupt", True)}
 
 
-def _load_krea(family: str, load_note) -> dict:
+def _load_krea(family: str, load_note, loras=None) -> dict:
     """One loader for the three Krea 2 checkpoints: a SingleStreamDiT with a Qwen3-VL-4B encoder and the
     Qwen VAE. What the checkpoint is (turbo, raw, or the Noct merge) travels in its own defaults file and
     the base model type, which the reference pipeline reads for its schedule and its CFG."""
@@ -1060,12 +1131,12 @@ def _load_krea(family: str, load_note) -> dict:
             "vae": pipeline.vae}
     if getattr(pipeline.text_encoder, "visual", None) is not None:
         pipe["vision_encoder"] = pipeline.text_encoder.visual
-    offloadobj = _profile_pipe(pipe)
+    offloadobj = _profile_pipe(pipe, loras)
     return {"family": family, "pipeline": pipeline, "pipe": pipe, "offloadobj": offloadobj,
             "interrupt": lambda: setattr(pipeline.pipeline, "_interrupt", True)}
 
 
-def _load_qwen21(family: str, load_note) -> dict:
+def _load_qwen21(family: str, load_note, loras=None) -> dict:
     """Qwen Image 2.1: transformer + Qwen3-VL-8B encoder (language stack and vision tower) + BF16 VAE.
 
     The VAE runs in BF16 (the validated 16-bit mode; FP16 overflows on real image latents). The pipeline
@@ -1079,7 +1150,7 @@ def _load_qwen21(family: str, load_note) -> dict:
         text_encoder_filename=_ck(spec["files"]["text_encoder"]),
         quantizeTransformer=False, VAE_dtype=torch.bfloat16)
     pipe = {name: part for name, part in components.items() if isinstance(part, torch.nn.Module)}
-    offloadobj = _profile_pipe(pipe)
+    offloadobj = _profile_pipe(pipe, loras)
     return {"family": family, "pipeline": pipeline, "pipe": pipe, "offloadobj": offloadobj,
             "interrupt": lambda: setattr(pipeline, "_interrupt", True)}
 
@@ -1133,8 +1204,10 @@ class PipelineCache:
                 pass
         return released
 
-    def ensure(self, family: str, load_note=None) -> dict:
-        if self.key == family and self.handle is not None:
+    def ensure(self, family: str, load_note=None, loras=None) -> dict:
+        signature = ",".join(f"{e['name']}:{e['strength']:g}" for e in (loras or _pending_loras))
+        key = family if not signature else f"{family}|{signature}"
+        if self.key == key and self.handle is not None:
             return self.handle
         self.release()
         prepare_environment()
@@ -1145,8 +1218,12 @@ class PipelineCache:
         try:
             kind = FAMILY_SPECS.get(family, {}).get("kind", "video")
             config.set_profile_for_kind(kind)
-            self.handle = _LOADERS[family](note)
-            self.key = family
+            # the load-time adapter set: the job's own when given, else the pending context
+            # dispatch_generate recorded (which is how the legacy path receives them)
+            adapters = loras if loras is not None else _pending_loras
+            self.handle = _LOADERS[family](note, adapters)
+            self.handle["loras"] = list(adapters)
+            self.key = key
         finally:
             torch.set_default_device(previous_device)
         return self.handle
@@ -2166,6 +2243,12 @@ def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | Non
     it never degrades into a legacy run (plan section 1.1: no silent fallback).
     """
     family = resolve_family(job.get("model_id") or "")
+    # Z-114: the legacy path loads the pipeline AFTER this returns, so the validated LoRA set
+    # is recorded here for PipelineCache.ensure to attach at load time.
+    if job.get("loras"):
+        set_pending_loras(job["loras"])          # accepts {name,strength} or {id,weight}
+    elif pending_loras():
+        set_pending_loras([])
     # Z-102 priority 2: when the manifest qualifies this family on this machine, ask a
     # connected core for its capabilities (TTL-cached) so the grant can happen without
     # the caller passing them. FORCE_ROUTE still wins inside route_for (priority 1);

@@ -624,6 +624,14 @@ async def generate(req: GenerateRequest):
     if req.mask_png or req.base_image_url:
         await asyncio.to_thread(check_inpaint, req, entry)          # decodes two pictures: keep it off the event loop
     check_conditioning(req, entry)
+    # Z-114: the adapter set is validated by the engine's own rule BEFORE a worker or a job
+    # exists - at most 3, strengths in range, each a plain filename inside ckpts/loras.
+    if req.loras:
+        from .engine import engine_bridge
+        try:
+            engine_bridge.resolve_loras([lora.model_dump() for lora in req.loras])
+        except engine_bridge.LoraRefused as exc:
+            raise HTTPException(status_code=422, detail=f"loras: {exc}") from None
     if not await state.ensure_worker():
         raise HTTPException(status_code=503, detail="engine worker unavailable")
     if state.active_job_id is not None:

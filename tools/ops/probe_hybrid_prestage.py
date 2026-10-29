@@ -102,8 +102,16 @@ def section_staging() -> None:
 
 def section_order_and_dispatch() -> None:
     import numpy as np
+    import tempfile
     from app.engine import engine_bridge
     from app.engine.ipc import mock_core
+
+    # Z-114: the fixture's adapter name is now validated against ckpts/loras, so give it a
+    # real (temporary) store entry rather than a name that does not exist
+    store = Path(tempfile.mkdtemp(prefix="hybrid_lora_", dir=str(ROOT / "Temp")))
+    (store / "x.safetensors").write_bytes(b"stub")
+    original_lora_dir = engine_bridge.lora_dir
+    engine_bridge.lora_dir = lambda: store
 
     order: list[str] = []
 
@@ -222,6 +230,11 @@ def section_order_and_dispatch() -> None:
             manifest.unlink(missing_ok=True)
     finally:
         engine_bridge.PipelineCache._instances = original_instances
+        engine_bridge.lora_dir = original_lora_dir
+        engine_bridge.set_pending_loras([])
+        for leftover in store.glob("*"):
+            leftover.unlink()
+        store.rmdir()
 
 
 def main() -> int:

@@ -354,8 +354,9 @@ class ZethusCoreClient:
         if job.get("camera_motion"):
             spec["camera_motion"] = str(job["camera_motion"])
         if job.get("loras"):
-            spec["loras"] = [{"name": str(entry.get("name", "")),
-                              "strength": float(entry.get("strength", 0.0))}
+            # normalise the Studio's {id, weight} to the v1.1 {name, strength}
+            spec["loras"] = [{"name": str(entry.get("name") or entry.get("id") or ""),
+                              "strength": float(entry.get("strength", entry.get("weight", 0.0)))}
                              for entry in job["loras"]]
         return spec
 
