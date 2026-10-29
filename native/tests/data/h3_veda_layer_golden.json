@@ -257,6 +257,100 @@
   "cases_file": "h3_veda_layer_cases.safetensors",
   "cases_sha256": "fe0ef806feadd0a44bd841b1e81ccf4fe0e3ddba09c4819ed49ff06810ff29f8",
   "capture": {
-    "present": false
+    "present": true,
+    "file": "h3_veda_layer_triton.safetensors",
+    "file_sha256": "136bec5a56544a4256b1944c2a6a0fce31ee5e191ab074b2e6873a16fa276f0a",
+    "engine": "G:\\1ai\\Wan2GP",
+    "device": "cpu",
+    "torch": "2.12.0a0+rocm7.13.0a20260313",
+    "hip": "7.2.0",
+    "compared_with_the_torch_path": {
+      "2x8x8": {
+        "heads": 56,
+        "tiles": 33,
+        "count_equal": 1848,
+        "count_total": 1848,
+        "index_rows_equal": 1848,
+        "index_rows_total": 1848,
+        "kept_entries_equal": 9352,
+        "kept_entries_total": 9352
+      },
+      "8x2x8": {
+        "heads": 56,
+        "tiles": 33,
+        "count_equal": 1848,
+        "count_total": 1848,
+        "index_rows_equal": 1848,
+        "index_rows_total": 1848,
+        "kept_entries_equal": 9352,
+        "kept_entries_total": 9352
+      }
+    },
+    "tensors": [
+      {
+        "name": "2x8x8/triton_index",
+        "dtype": "I32",
+        "shape": [
+          56,
+          33,
+          33
+        ],
+        "sha256": "bd2c00402458bf05fc967c193cc8daf5aa13bac02075642dd49912b263e8e6d2",
+        "bytes": 243936
+      },
+      {
+        "name": "2x8x8/triton_count",
+        "dtype": "I32",
+        "shape": [
+          56,
+          33
+        ],
+        "sha256": "3fbc58474430da59d630726085793b83c89e6b2ac374aacfc2a33444ff8cec4b",
+        "bytes": 7392
+      },
+      {
+        "name": "2x8x8/triton_out",
+        "dtype": "BF16",
+        "shape": [
+          4224,
+          56,
+          128
+        ],
+        "sha256": "b179a114f49e714dd4868f07dab9bdd44b69c454f50d1a4889e7359d3d8c6abb",
+        "bytes": 60555264
+      },
+      {
+        "name": "8x2x8/triton_index",
+        "dtype": "I32",
+        "shape": [
+          56,
+          33,
+          33
+        ],
+        "sha256": "604a1dde5dc69c3cd87e6e7706051c1cdb2adfc6374b104511c93a5057560b4a",
+        "bytes": 243936
+      },
+      {
+        "name": "8x2x8/triton_count",
+        "dtype": "I32",
+        "shape": [
+          56,
+          33
+        ],
+        "sha256": "3fbc58474430da59d630726085793b83c89e6b2ac374aacfc2a33444ff8cec4b",
+        "bytes": 7392
+      },
+      {
+        "name": "8x2x8/triton_out",
+        "dtype": "BF16",
+        "shape": [
+          4224,
+          56,
+          128
+        ],
+        "sha256": "85ada35524cebb68dd2b5da4d32be3c520e09cbee71ba76eadfbfce013562ba5",
+        "bytes": 60555264
+      }
+    ]
   }
 }

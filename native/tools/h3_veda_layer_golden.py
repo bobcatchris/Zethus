@@ -231,26 +231,41 @@ def capture(case, per_shape, out_dir: Path) -> dict:
     import torch  # noqa: PLC0415
     from models.minimax_h3.veda import preprocess, sparse_bf16  # noqa: PLC0415
 
+    import dataclasses  # noqa: PLC0415
+
+    def on_device(layout, device):
+        """The layout with every tensor on `device`: the kernels read it as the engine's policy builds it (on device)."""
+        moved = {}
+        for field in dataclasses.fields(layout):
+            value = getattr(layout, field.name)
+            moved[field.name] = value.to(device) if isinstance(value, torch.Tensor) else value
+        return dataclasses.replace(layout, **moved)
+
     records: list[tuple[str, str, tuple[int, ...], bytes]] = []
     compared: dict[str, dict] = {}
     engine = str(Path(os.environ.get("ZETHUS_REFERENCE_ENGINE", r"G:\1ai\Wan2GP")))
     for shape_key, data in per_shape.items():
-        layout = data["layout"]
         device = torch.device("cuda:0")
+        layout = on_device(data["layout"], device)
         scores = data["scores"].to(device)
         index, count = preprocess.indices(scores, layout, data["blocks"])
         torch.cuda.synchronize()
         table_torch = data["table"].to(device)
         count_torch = data["count"].to(device)
-        rows = torch.arange(layout.n_tiles, device=device)
-        same_index = int((index[:, rows, :] == table_torch).all(-1).sum())
+        # Only the first count entries of a row are meaningful: the Torch path pads a row with the rest of its
+        # argsort, the Triton one writes only the kept entries. Compare the prefixes the kernels actually read.
+        entries = torch.arange(index.shape[-1], device=device)[None, None, :]
+        prefix = entries < count_torch[..., None]
+        equal = (index == table_torch) | ~prefix
         compared[shape_key] = {
             "heads": int(index.shape[0]),
             "tiles": int(index.shape[1]),
             "count_equal": int((count == count_torch).sum()),
             "count_total": int(count.numel()),
-            "index_rows_equal": same_index,
+            "index_rows_equal": int(equal.all(-1).sum()),
             "index_rows_total": int(index.shape[0] * index.shape[1]),
+            "kept_entries_equal": int(((index == table_torch) & prefix).sum()),
+            "kept_entries_total": int(prefix.sum()),
         }
         records.append((f"{shape_key}/triton_index", "I32", tuple(index.shape), index.cpu().numpy().tobytes()))
         records.append((f"{shape_key}/triton_count", "I32", tuple(count.shape), count.cpu().numpy().tobytes()))
