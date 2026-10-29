@@ -363,7 +363,12 @@ std::string JobEngine::validate(const GenerateSpec& spec) const {
     if (spec.cfg != 0.0 && std::fabs(spec.cfg - 1.0) > 1e-9) {
       return "cfg must be 1.0 for the distilled route (its guide is fixed); 0 takes the route's guide";
     }
-    if (spec.denoising_strength != 0.0) return "denoising_strength is not defined by the text-to-video route";
+    // This route generates from noise. The gateway sends denoising_strength 1.0 on every job (a full denoise,
+    // its request default) and 0 means unset: both are that. A partial strength would start from an input
+    // clip, which the route does not define.
+    if (spec.denoising_strength != 0.0 && std::fabs(spec.denoising_strength - 1.0) > 1e-9) {
+      return "denoising_strength is not defined by the text-to-video route (it generates from noise: 1.0, or 0 for unset)";
+    }
     if (spec.image_start || spec.image_end || spec.mask || spec.base_image || !spec.guide_frames.empty() ||
         !spec.loras.empty() || !spec.camera_motion.empty()) {
       return "conditioning inputs (images, guides, mask, LoRAs, camera motion) are not defined by this route";
