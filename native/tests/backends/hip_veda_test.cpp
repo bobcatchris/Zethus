@@ -1335,41 +1335,61 @@ ZT_TEST(hip_veda_selection, the_tile_tables_match_the_engines_selection) {
     ZT_REQUIRE_OK(built);
     const zethus::veda::Layout& layout = built.value();
 
-    const TensorRecord scores_record = record_of(doc, "scores");
-    const std::vector<float> scores = read_tensor<float>(file, scores_record, zethus::DType::F32);
-    const std::int64_t heads = static_cast<std::int64_t>(scores_record.shape[0]);
-    const std::int64_t n_video = layout.n_video_tiles;
-    ZT_REQUIRE_EQ(static_cast<std::int64_t>(scores_record.shape[1]), n_video);
-    ZT_REQUIRE_EQ(static_cast<std::int64_t>(scores_record.shape[2]), n_video);
+    // The scores here are the predictor's own (its proj_q / proj_k are per layer), so the tables are per layer too:
+    // the plain records are the first layer's and by_layer holds every layer the golden was asked for.
+    const auto check_tables = [&](const TensorRecord& scores_record, const TensorRecord& index_record,
+                                  const TensorRecord& count_record, const std::string& what) {
+      const std::vector<float> scores = read_tensor<float>(file, scores_record, zethus::DType::F32);
+      const std::int64_t heads = static_cast<std::int64_t>(scores_record.shape[0]);
+      const std::int64_t n_video = layout.n_video_tiles;
+      ZT_REQUIRE_EQ(static_cast<std::int64_t>(scores_record.shape[1]), n_video);
+      ZT_REQUIRE_EQ(static_cast<std::int64_t>(scores_record.shape[2]), n_video);
 
-    const std::vector<zethus::veda::ColumnBlock> blocks = zethus::veda::column_blocks(
-        layout, zethus::veda::Budget::of_ratio(generated_ratio), zethus::veda::Budget::of_ratio(reference_ratio));
-    zethus::Result<zethus::veda::Selection> selection = zethus::veda::select(scores.data(), heads, layout, blocks);
-    ZT_REQUIRE_OK(selection);
-    const std::vector<std::int32_t> golden_index = read_tensor<std::int32_t>(file, record_of(doc, "index"), zethus::DType::I32);
-    const std::vector<std::int32_t> golden_count = read_tensor<std::int32_t>(file, record_of(doc, "count"), zethus::DType::I32);
+      const std::vector<zethus::veda::ColumnBlock> blocks = zethus::veda::column_blocks(
+          layout, zethus::veda::Budget::of_ratio(generated_ratio), zethus::veda::Budget::of_ratio(reference_ratio));
+      zethus::Result<zethus::veda::Selection> selection = zethus::veda::select(scores.data(), heads, layout, blocks);
+      ZT_REQUIRE_OK(selection);
+      const std::vector<std::int32_t> golden_index =
+          read_tensor<std::int32_t>(file, index_record, zethus::DType::I32);
+      const std::vector<std::int32_t> golden_count =
+          read_tensor<std::int32_t>(file, count_record, zethus::DType::I32);
 
-    std::size_t count_bad = 0;
-    std::size_t entries_bad = 0;
-    std::size_t entries_total = 0;
-    for (std::int64_t head = 0; head < heads; ++head) {
-      for (std::int64_t row = 0; row < layout.n_tiles(); ++row) {
-        const std::size_t flat = static_cast<std::size_t>(head * layout.n_tiles() + row);
-        const std::int32_t want = golden_count[flat];
-        const std::int32_t got = selection.value().count[flat];
-        if (want != got) ++count_bad;
-        const std::int64_t base = (head * layout.n_tiles() + row) * layout.n_tiles();
-        for (std::int64_t i = 0; i < std::min<std::int64_t>(want, got); ++i) {
-          ++entries_total;
-          if (golden_index[static_cast<std::size_t>(base + i)] != selection.value().index[static_cast<std::size_t>(base + i)]) ++entries_bad;
+      std::size_t count_bad = 0;
+      std::size_t entries_bad = 0;
+      std::size_t entries_total = 0;
+      for (std::int64_t head = 0; head < heads; ++head) {
+        for (std::int64_t row = 0; row < layout.n_tiles(); ++row) {
+          const std::size_t flat = static_cast<std::size_t>(head * layout.n_tiles() + row);
+          const std::int32_t want = golden_count[flat];
+          const std::int32_t got = selection.value().count[flat];
+          if (want != got) ++count_bad;
+          const std::int64_t base = (head * layout.n_tiles() + row) * layout.n_tiles();
+          for (std::int64_t i = 0; i < std::min<std::int64_t>(want, got); ++i) {
+            ++entries_total;
+            if (golden_index[static_cast<std::size_t>(base + i)] !=
+                selection.value().index[static_cast<std::size_t>(base + i)]) {
+              ++entries_bad;
+            }
+          }
         }
       }
+      std::printf("    [selection] %s layer %s: %lld heads x %lld tiles, %zu counts, %zu different, "
+                  "%zu kept entries, %zu different\n",
+                  key.c_str(), what.c_str(), static_cast<long long>(heads), static_cast<long long>(layout.n_tiles()),
+                  golden_count.size(), count_bad, entries_total, entries_bad);
+      ZT_CHECK_EQ(count_bad, 0u);
+      ZT_CHECK_EQ(entries_bad, 0u);
+    };
+
+    check_tables(record_of(doc, "scores"), record_of(doc, "index"), record_of(doc, "count"),
+                 std::to_string(int_of(doc, "predictor_layer", "shape")));
+    const zethus::json::Value* by_layer = doc.find("by_layer");
+    if (by_layer != nullptr && by_layer->is_array()) {
+      for (const zethus::json::Value& entry : by_layer->as_array()) {
+        check_tables(record_of(entry, "scores"), record_of(entry, "index"), record_of(entry, "count"),
+                     std::to_string(int_of(entry, "layer", "by_layer")));
+      }
     }
-    std::printf("    [selection] %s: %lld heads x %lld tiles, %zu counts, %zu different, %zu kept entries, %zu different\n", key.c_str(),
-                static_cast<long long>(heads), static_cast<long long>(layout.n_tiles()), golden_count.size(), count_bad, entries_total,
-                entries_bad);
-    ZT_CHECK_EQ(count_bad, 0u);
-    ZT_CHECK_EQ(entries_bad, 0u);
     ++shapes_checked;
   }
   ZT_CHECK(shapes_checked > 0);

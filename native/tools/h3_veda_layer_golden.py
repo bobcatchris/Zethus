@@ -260,7 +260,7 @@ def build_case(plans, tiling, layers: list[int], grid: tuple[int, int, int], tex
                 layers=layers, grid=grid, text_rows=text_rows, audio_rows=audio_rows)
 
 
-def case_tensors(tiling, case, shape, predictor=None, layer: int = 0):
+def case_tensors(tiling, case, shape, predictor=None, layer: int = 0, layers=None):
     """Layout, features and selection of one shape, exactly as `VedaPolicy.begin_forward` + `forward` do them."""
     import torch  # noqa: PLC0415
     from models.minimax_h3.veda import selection  # noqa: PLC0415
@@ -279,16 +279,26 @@ def case_tensors(tiling, case, shape, predictor=None, layer: int = 0):
     features_q = pool_features(tiling, q_tiles, layout)
     features_k = pool_features(tiling, k_tiles, layout)
     stand_in = stand_in_scores(features_q, features_k)
-    scores = predictor(features_q, features_k, layer) if predictor is not None else stand_in
-
     blocks = selection.column_blocks(layout, case["generated"], case["reference"])
-    index, keep = selection.select(scores, layout, blocks)
-    mask = selection.block_mask(index, keep, layout)
-    table, count = selection.tile_index_list(mask)
+
+    def chosen(layer_scores):
+        index, keep = selection.select(layer_scores, layout, blocks)
+        mask = selection.block_mask(index, keep, layout)
+        table, count = selection.tile_index_list(mask)
+        return dict(scores=layer_scores, index=index, keep=keep, mask=mask, table=table, count=count)
+
+    # The layout does not depend on the layer; the scores do, because proj_q / proj_k are per (layer, head). Every
+    # layer that shares this head-group shape gets its own tables, so a host implementation is held to more than one.
+    by_layer: dict[int, dict] = {}
+    for layer_index in ([layer] if layers is None else list(layers)):
+        layer_scores = predictor(features_q, features_k, layer_index) if predictor is not None else stand_in
+        by_layer[layer_index] = chosen(layer_scores)
+    primary = by_layer[[layer] if layers is None else list(layers)[0]]
+    scores, index, keep, mask, table, count = (primary[k] for k in ("scores", "index", "keep", "mask", "table", "count"))
     return dict(layout=layout, q_tiles=q_tiles, q_tiles_bits=q_tiles.view(torch.int16).numpy().view(np.uint16),
                 k_tiles=k_tiles, features_q=features_q, features_k=features_k,
                 scores=scores, scores_stand_in=stand_in, blocks=blocks, index=index, keep=keep, mask=mask,
-                table=table, count=count)
+                table=table, count=count, by_layer=by_layer)
 
 
 # ------------------------------------------------------------------------------------------------ capture (GPU)
@@ -395,7 +405,7 @@ def main() -> int:
         print(f"[predictor] {predictor_rule}; the stand-in scores stand in for the real ones")
     else:
         print(f"[predictor] {PREDICTOR.name}: {predictor_rule}")
-    per_shape = {key: case_tensors(tiling, case, shape, predictor, layer_of_shape[key])
+    per_shape = {key: case_tensors(tiling, case, shape, predictor, layer_of_shape[key], args.layers)
                  for key, shape in shapes.items()}
 
     records: list[tuple[str, str, tuple[int, ...], bytes]] = []
@@ -420,6 +430,15 @@ def main() -> int:
             (f"{key}/index", "I32", table.shape, table.tobytes()),
             (f"{key}/count", "I32", count.shape, count.tobytes()),
         ]
+        for where_layer, per in data["by_layer"].items():
+            layer_scores = per["scores"].numpy().astype(np.float32)
+            layer_table = per["table"].numpy().astype(np.int32)
+            layer_count = per["count"].numpy().astype(np.int32)
+            records += [
+                (f"{key}/scores@{where_layer}", "F32", layer_scores.shape, layer_scores.tobytes()),
+                (f"{key}/index@{where_layer}", "I32", layer_table.shape, layer_table.tobytes()),
+                (f"{key}/count@{where_layer}", "I32", layer_count.shape, layer_count.tobytes()),
+            ]
         ref_shape = tiling.least_padding_shape(case["keyframe_grid"])
         shape_docs.append({
             "shape": key,
@@ -463,6 +482,14 @@ def main() -> int:
             "scores_stand_in": tensor_record(f"{key}/scores_stand_in", "F32", stand_in_np.shape,
                                             stand_in_np.astype(np.float32).tobytes()),
             "predictor_layer": layer_of_shape[key],
+            "by_layer": [{"layer": l,
+                          "scores": tensor_record(f"{key}/scores@{l}", "F32", per["scores"].shape,
+                                                  per["scores"].numpy().astype(np.float32).tobytes()),
+                          "index": tensor_record(f"{key}/index@{l}", "I32", per["table"].shape,
+                                                 per["table"].numpy().astype(np.int32).tobytes()),
+                          "count": tensor_record(f"{key}/count@{l}", "I32", per["count"].shape,
+                                                 per["count"].numpy().astype(np.int32).tobytes())}
+                         for l, per in data["by_layer"].items()],
             "count": tensor_record(f"{key}/count", "I32", count.shape, count.tobytes()),
         })
     # The tile shapes belong to the plan, not to the layout.
@@ -487,7 +514,9 @@ def main() -> int:
             "scores": "the predictor's own scores: rotate the pooled features by the checkpoint's group Hadamard, "
                       "multiply by the dequantised INT8 weight, add the pooled mean back, dot in FP32 over sqrt(128) "
                       "(attention.PredictorHead.forward). /scores_stand_in holds the old pooled-mean stand-in, which "
-                      "is recorded only to show the two paths differ and is not what the selection tables come from.",
+                      "is recorded only to show the two paths differ and is not what the selection tables come from. "
+                      "Every layer asked for gets its own /scores@<layer>, /index@<layer> and /count@<layer>, listed "
+                      "under by_layer; the plain /scores, /index and /count are the first of them.",
         },
         "predictor": {"path": str(PREDICTOR.relative_to(REPO)), "sha256": sha256_of(PREDICTOR),
                       "format": case["metadata"].get("format"), "keep_ratio": case["metadata"].get("keep_ratio"),

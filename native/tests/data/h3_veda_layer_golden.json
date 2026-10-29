@@ -6,7 +6,7 @@
     "layout": "tiling.build_tile_layout, read through backend/engine/models/minimax_h3/veda/tiling.py",
     "pool": "attention.pool_tiles: FP32 mean / max / min over a tile's real rows, padding excluded from the extrema",
     "selection": "selection.column_blocks + select + block_mask + tile_index_list (the Torch path; --capture compares it with the Triton preprocess.indices production actually runs)",
-    "scores": "the predictor's own scores: rotate the pooled features by the checkpoint's group Hadamard, multiply by the dequantised INT8 weight, add the pooled mean back, dot in FP32 over sqrt(128) (attention.PredictorHead.forward). /scores_stand_in holds the old pooled-mean stand-in, which is recorded only to show the two paths differ and is not what the selection tables come from."
+    "scores": "the predictor's own scores: rotate the pooled features by the checkpoint's group Hadamard, multiply by the dequantised INT8 weight, add the pooled mean back, dot in FP32 over sqrt(128) (attention.PredictorHead.forward). /scores_stand_in holds the old pooled-mean stand-in, which is recorded only to show the two paths differ and is not what the selection tables come from. Every layer asked for gets its own /scores@<layer>, /index@<layer> and /count@<layer>, listed under by_layer; the plain /scores, /index and /count are the first of them."
   },
   "predictor": {
     "path": "ckpts\\minimax_h3\\minimax_h3_t2va_veda_predictor_int8_convrot.safetensors",
@@ -201,6 +201,78 @@
         "bytes": 229376
       },
       "predictor_layer": 0,
+      "by_layer": [
+        {
+          "layer": 0,
+          "scores": {
+            "name": "2x8x8/scores@0",
+            "dtype": "F32",
+            "shape": [
+              56,
+              32,
+              32
+            ],
+            "sha256": "e35abfaf7c1402e96fab2f45f5966620290298cdf30a278bf1924fa246a97f82",
+            "bytes": 229376
+          },
+          "index": {
+            "name": "2x8x8/index@0",
+            "dtype": "I32",
+            "shape": [
+              56,
+              33,
+              33
+            ],
+            "sha256": "4c1120c88da0d62e0fa9a7244d5b48f86269633859a0a599c290ac741a22660f",
+            "bytes": 243936
+          },
+          "count": {
+            "name": "2x8x8/count@0",
+            "dtype": "I32",
+            "shape": [
+              56,
+              33
+            ],
+            "sha256": "3fbc58474430da59d630726085793b83c89e6b2ac374aacfc2a33444ff8cec4b",
+            "bytes": 7392
+          }
+        },
+        {
+          "layer": 49,
+          "scores": {
+            "name": "2x8x8/scores@49",
+            "dtype": "F32",
+            "shape": [
+              56,
+              32,
+              32
+            ],
+            "sha256": "2899f10c1755bb92655b209c739e3c4eb1e4286161a1181737d9c1a8b8ec4936",
+            "bytes": 229376
+          },
+          "index": {
+            "name": "2x8x8/index@49",
+            "dtype": "I32",
+            "shape": [
+              56,
+              33,
+              33
+            ],
+            "sha256": "52a5282a51d243d525c3858608a4f0c9033193c32d1d57a5d041efde8c2bf6b8",
+            "bytes": 243936
+          },
+          "count": {
+            "name": "2x8x8/count@49",
+            "dtype": "I32",
+            "shape": [
+              56,
+              33
+            ],
+            "sha256": "3fbc58474430da59d630726085793b83c89e6b2ac374aacfc2a33444ff8cec4b",
+            "bytes": 7392
+          }
+        }
+      ],
       "count": {
         "name": "2x8x8/count",
         "dtype": "I32",
@@ -364,6 +436,78 @@
         "bytes": 229376
       },
       "predictor_layer": 0,
+      "by_layer": [
+        {
+          "layer": 0,
+          "scores": {
+            "name": "8x2x8/scores@0",
+            "dtype": "F32",
+            "shape": [
+              56,
+              32,
+              32
+            ],
+            "sha256": "64396bf809ed85ab3cf2ba27d62dcacdce4b7e747632e1b2a165dd3ffec8b7df",
+            "bytes": 229376
+          },
+          "index": {
+            "name": "8x2x8/index@0",
+            "dtype": "I32",
+            "shape": [
+              56,
+              33,
+              33
+            ],
+            "sha256": "7b5272c36affd60c275b3095999afc321ed8149d2f3df3db1fac73185c941ed1",
+            "bytes": 243936
+          },
+          "count": {
+            "name": "8x2x8/count@0",
+            "dtype": "I32",
+            "shape": [
+              56,
+              33
+            ],
+            "sha256": "3fbc58474430da59d630726085793b83c89e6b2ac374aacfc2a33444ff8cec4b",
+            "bytes": 7392
+          }
+        },
+        {
+          "layer": 49,
+          "scores": {
+            "name": "8x2x8/scores@49",
+            "dtype": "F32",
+            "shape": [
+              56,
+              32,
+              32
+            ],
+            "sha256": "e7e6d694b166bf8cee9a35010169b85a8baa43b9aeff79fa84b35ba2cc6c6577",
+            "bytes": 229376
+          },
+          "index": {
+            "name": "8x2x8/index@49",
+            "dtype": "I32",
+            "shape": [
+              56,
+              33,
+              33
+            ],
+            "sha256": "b0cbb007bde6488113877c0027476aea7d829bf6d3263e2582c33f7ba6cabc1f",
+            "bytes": 243936
+          },
+          "count": {
+            "name": "8x2x8/count@49",
+            "dtype": "I32",
+            "shape": [
+              56,
+              33
+            ],
+            "sha256": "3fbc58474430da59d630726085793b83c89e6b2ac374aacfc2a33444ff8cec4b",
+            "bytes": 7392
+          }
+        }
+      ],
       "count": {
         "name": "8x2x8/count",
         "dtype": "I32",
@@ -382,7 +526,7 @@
     }
   ],
   "cases_file": "h3_veda_layer_cases.safetensors",
-  "cases_sha256": "4bb19d898a36ed6bce82ad9dce4a67d8e721e6774d126c1bfaeb652c0cbd647c",
+  "cases_sha256": "b930b15e093ab473824c42ca57e48660a046a30f1c8fe27b22fb4a2ca9a55978",
   "capture": {
     "present": true,
     "file": "h3_veda_layer_triton.safetensors",
