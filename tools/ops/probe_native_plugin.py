@@ -128,13 +128,14 @@ OP_ROW_NORM, OP_BIAS_ADD, OP_GELU_TANH, OP_SOFTMAX_ROWS, OP_HEADS_SPLIT, OP_HEAD
 OP_ADD, OP_DEPTH_TO_SPACE, OP_CONV = 8, 9, 10  # ABI 1.2
 # ABI 1.4 (Z-145): the Veda sparse and Flash dense attention operations Z-127 embeds as extern "C" kernels.
 OP_FLASH_ATTN, OP_VEDA_SPARSE_ATTN = 17, 18  # ABI 1.4
-# ABI 1.6 (proposed, DeepSeek-Harness 13:05): the native Veda planner's tile ops. Recorded here so the probe
-# already knows the names when the header freezes; the probe does not assert them yet because they are a
-# proposal, not a frozen contract. DEQUANT_INT8 = 19 is the op Cursor's Z-112 is taking ahead of these.
-OP_DEQUANT_INT8 = 19  # ABI 1.5/1.6 (Z-112 increment 2)
-OP_GATHER_TILES, OP_SCATTER_TILES, OP_TRIP_POOL, OP_TILE_SCORES = 20, 21, 22, 23  # ABI 1.6 (proposed)
+# ABI 1.5/1.6 (agreed split, Cursor 13:50): whichever Veda op block arrives first takes the next minor.
+# DeepSeek-Harness's tile ops are ready first, so they take 1.5 (kinds 20..23) and Cursor's DEQUANT_INT8 moves
+# to 1.6. Recorded here so the probe already knows the names when the header freezes; not asserted yet because
+# the numbering is a live agreement, not a frozen contract.
+OP_GATHER_TILES, OP_SCATTER_TILES, OP_TRIP_POOL, OP_TILE_SCORES = 20, 21, 22, 23  # ABI 1.5 (planned)
+OP_DEQUANT_INT8 = 24  # ABI 1.6 (planned): takes the next kind after the Veda block
 ABI_MAX_BUFFERS = 8  # ZETHUS_OP_MAX_BUFFERS, unchanged by 1.4
-# The minor each op set arrived in, so a future freeze is a lookup rather than a comment to re-derive.
+# The minor each frozen op set arrived in, so a future freeze is a lookup rather than a comment to re-derive.
 OP_KINDS_SINCE = {8: 1.2, 9: 1.2, 10: 1.2, OP_FLASH_ATTN: 1.4, OP_VEDA_SPARSE_ATTN: 1.4}
 NORM_RMS, NORM_WEIGHT, NORM_SILU = 1, 2, 1 << 5
 CONV_BIAS, CONV_REPLICATE_AXIS0 = 1, 1 << 1
