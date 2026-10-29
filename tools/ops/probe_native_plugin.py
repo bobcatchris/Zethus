@@ -128,7 +128,14 @@ OP_ROW_NORM, OP_BIAS_ADD, OP_GELU_TANH, OP_SOFTMAX_ROWS, OP_HEADS_SPLIT, OP_HEAD
 OP_ADD, OP_DEPTH_TO_SPACE, OP_CONV = 8, 9, 10  # ABI 1.2
 # ABI 1.4 (Z-145): the Veda sparse and Flash dense attention operations Z-127 embeds as extern "C" kernels.
 OP_FLASH_ATTN, OP_VEDA_SPARSE_ATTN = 17, 18  # ABI 1.4
+# ABI 1.6 (proposed, DeepSeek-Harness 13:05): the native Veda planner's tile ops. Recorded here so the probe
+# already knows the names when the header freezes; the probe does not assert them yet because they are a
+# proposal, not a frozen contract. DEQUANT_INT8 = 19 is the op Cursor's Z-112 is taking ahead of these.
+OP_DEQUANT_INT8 = 19  # ABI 1.5/1.6 (Z-112 increment 2)
+OP_GATHER_TILES, OP_SCATTER_TILES, OP_TRIP_POOL, OP_TILE_SCORES = 20, 21, 22, 23  # ABI 1.6 (proposed)
 ABI_MAX_BUFFERS = 8  # ZETHUS_OP_MAX_BUFFERS, unchanged by 1.4
+# The minor each op set arrived in, so a future freeze is a lookup rather than a comment to re-derive.
+OP_KINDS_SINCE = {8: 1.2, 9: 1.2, 10: 1.2, OP_FLASH_ATTN: 1.4, OP_VEDA_SPARSE_ATTN: 1.4}
 NORM_RMS, NORM_WEIGHT, NORM_SILU = 1, 2, 1 << 5
 CONV_BIAS, CONV_REPLICATE_AXIS0 = 1, 1 << 1
 D2S_DROP_FIRST, D2S_WIDTH_FIRST = 1, 1 << 1
@@ -209,27 +216,15 @@ def main():
     bad = c_void_p()
     rc = get_api(2, 0, byref(bad), byref(err))
     check(rc == VERSION, "a different ABI major is refused with VERSION", f"rc={rc}")
-    err = new_err()
-    rc = get_api(1, 1, byref(bad), byref(err))
-    check(rc == OK and bad.value == table_ptr.value, "a 1.1 request is served with the same table", f"rc={rc} {err_text(err)}")
-    err = new_err()
-    bad = c_void_p()
-    rc = get_api(1, 2, byref(bad), byref(err))
-    check(rc == OK and bad.value == table_ptr.value, "a 1.2 request is served with the same table", f"rc={rc} {err_text(err)}")
-    err = new_err()
-    bad = c_void_p()
-    rc = get_api(1, 3, byref(bad), byref(err))
-    check(rc == OK and bad.value == table_ptr.value, "a 1.3 request is served with the same table", f"rc={rc} {err_text(err)}")
-    # A 1.4 request: served once Cursor's Z-145 header lands, and still a minor-additive amend before then, so
-    # a build that has not frozen 1.4 must refuse it with VERSION rather than serve a table it cannot honour.
-    err = new_err()
-    bad = c_void_p()
-    rc = get_api(1, 4, byref(bad), byref(err))
-    if api.abi_minor >= 4:
-        check(rc == OK and bad.value == table_ptr.value, "a 1.4 request is served with the same table", f"rc={rc} {err_text(err)}")
-    else:
-        check(rc == VERSION and not bad.value,
-              "a 1.4 request is refused with VERSION while this build still freezes 1.3", f"rc={rc}")
+    # Every minor at or below the build's own must be served off the same table; a minor above it must be
+    # refused with VERSION rather than answered with a table the build cannot honour. Written as a loop so a
+    # later freeze (1.5, 1.6, ...) needs no edit here.
+    for minor in range(1, api.abi_minor + 1):
+        err = new_err()
+        bad = c_void_p()
+        rc = get_api(1, minor, byref(bad), byref(err))
+        check(rc == OK and bad.value == table_ptr.value,
+              f"a 1.{minor} request is served with the same table", f"rc={rc} {err_text(err)}")
     err = new_err()
     bad = c_void_p()
     rc = get_api(1, api.abi_minor + 1, byref(bad), byref(err))
