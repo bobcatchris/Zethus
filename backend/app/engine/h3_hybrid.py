@@ -472,6 +472,30 @@ def _read_latent(path: str, names: tuple[str, ...]):
                        f"expected one of {names}")
 
 
+def _latent_digest_block(array, source_path: str) -> dict:
+    """The receipt block the Z-147 gate reads against the Z-143 anchor: sha256 over the
+    staged tensor's raw contiguous bytes (the same serialization the legacy dump hook's
+    digests use, so byte-identical latents give byte-identical digests), plus the shape,
+    dtype and stats the anchor receipt carries. A non-finite latent is recorded as such -
+    the gate refuses it, the receipt never hides it."""
+    import hashlib
+
+    import numpy as np
+
+    data = np.ascontiguousarray(array)
+    finite = bool(np.isfinite(data).all())
+    stats: dict = {"finite": finite}
+    if data.size and finite:
+        stats.update({"abs_max": round(float(np.abs(data.astype("<f4")).max()), 6),
+                      "mean": round(float(data.astype("<f4", copy=False).mean()), 6),
+                      "std": round(float(data.astype("<f4", copy=False).std()), 6)})
+    return {"sha256": hashlib.sha256(data.tobytes()).hexdigest(),
+            "shape": list(data.shape),
+            "dtype": "F32" if data.dtype == np.dtype("<f4") else str(data.dtype),
+            "source": str(source_path),
+            **stats}
+
+
 def _geometry_of(job: dict, result: dict, spec: dict) -> dict:
     """The job's staged geometry: the pre-stage's record when present, else recomputed
     from the request (identical formula, so a hand-built job still decodes)."""
@@ -562,6 +586,13 @@ def h3_poststage(job: dict, result: dict, *, emit=None, load_vaes=None, finalize
     mux_ms = round((time.perf_counter() - started) * 1000.0, 1)
 
     out = {**result}
+    # the Z-147 anchor comparison reads these AFTER the refs are popped (OpenCode,
+    # 2026-10-29 10:55): the digests hash the staged F32 bytes exactly as the Z-143
+    # dump hashes its tensors (sha256 over the raw contiguous little-endian data),
+    # so a byte-identical native run lands on the pinned anchor digest and one
+    # reader serves both shapes (latents.video.sha256)
+    out["latents"] = {"video": _latent_digest_block(video, video_path),
+                      "audio": _latent_digest_block(audio, audio_path)}
     out.pop("output_video_latent", None)
     out.pop("output_audio_latent", None)
     routes = dict(out.get("component_routes") or {})

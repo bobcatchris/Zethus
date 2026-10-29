@@ -265,12 +265,78 @@ def section_dispatch_hook() -> None:
         manifest.unlink(missing_ok=True)
 
 
+def _flipped_copy(array):
+    """The staged video latent with one element nudged - same shape, different bytes."""
+    flipped = np.array(array, dtype="<f4")
+    flipped[0, 0, 0, 0, 0] = np.float32(flipped[0, 0, 0, 0, 0] + 1.0)
+    return flipped
+
+
+def section_latent_digests() -> None:
+    """The Z-147 anchor contract (OpenCode 2026-10-29 10:55): the post-stage receipt
+    carries latents.video.sha256 / latents.audio.sha256, hashed over the staged F32
+    bytes exactly as the Z-143 dump hashes its tensors, so the gate can compare a
+    native hybrid run against the pinned legacy anchor - and a changed latent answers
+    with a different digest instead of a silent pass."""
+    import hashlib
+
+    job_id = "h3_post_4"
+    video_path, audio_path = stage_core_latents(job_id)
+    job = {"job_id": job_id, "model_id": "MiniMax-H3-FL2VA_int8_convrot",
+           "resolution": "832x480", "frames": FRAMES, "geometry": GEOMETRY}
+    result = {"job_id": job_id, "output_video_latent": {"path": video_path},
+              "output_audio_latent": {"path": audio_path}}
+    from app.engine import h3_hybrid
+    # the expected digests are read before the call: a successful post-stage cleans
+    # the job staging dir, which is the point being proven
+    video_array = staging.read_safetensors(video_path)["video_latent"]
+    expected_video = hashlib.sha256(video_array.tobytes()).hexdigest()
+    expected_audio = hashlib.sha256(
+        staging.read_safetensors(audio_path)["audio_latent"].tobytes()).hexdigest()
+    out = h3_hybrid.h3_poststage(job, result, emit=lambda e: None, load_vaes=mock_vaes,
+                                 staging_root=ROOT)
+    lat = out.get("latents") or {}
+    video_block, audio_block = lat.get("video") or {}, lat.get("audio") or {}
+    check("the receipt carries latents.video.sha256 / latents.audio.sha256 after the refs pop",
+          video_block.get("sha256") == expected_video
+          and audio_block.get("sha256") == expected_audio
+          and "output_video_latent" not in out,
+          f"{str(video_block.get('sha256'))[:16]} / {str(audio_block.get('sha256'))[:16]}")
+    check("the digest blocks match the Z-143 anchor receipt's shape (shape, dtype, finite, stats)",
+          video_block.get("shape") == [1, 24, GEOMETRY["latent_t"], GEOMETRY["latent_h"],
+                                       GEOMETRY["latent_w"]]
+          and audio_block.get("shape") == [1, 32, 2, GEOMETRY["audio_t"]]
+          and video_block.get("dtype") == "F32" and video_block.get("finite") is True
+          and {"abs_max", "mean", "std"} <= set(video_block)
+          and {"abs_max", "mean", "std"} <= set(audio_block),
+          json.dumps({k: video_block.get(k) for k in ("shape", "dtype", "finite", "abs_max")}))
+    # the gate's own reader (Agent-Lead-QA's module, read-only import) must find both
+    gate_dir = str(ROOT / "tools" / "ops")
+    if gate_dir not in sys.path:
+        sys.path.insert(0, gate_dir)
+    from probe_phase3_gate import receipt_digests  # noqa: E402
+    read = receipt_digests({"result": out})
+    check("probe_phase3_gate.receipt_digests reads both digests from the poststage result",
+          read == {"video": expected_video, "audio": expected_audio}, json.dumps(read)[:110])
+    # sensitivity: a nudged latent must change the digest
+    directory = staging.stage_dir(ROOT, job_id)
+    flipped = staging.write_safetensors(directory / "flipped.safetensors",
+                                        {"video_latent": _flipped_copy(video_array)})
+    flipped_digest = hashlib.sha256(
+        staging.read_safetensors(flipped["path"])["video_latent"].tobytes()).hexdigest()
+    check("a changed latent yields a different digest (no silent pass)",
+          flipped_digest != expected_video, f"{flipped_digest[:16]} vs {expected_video[:16]}")
+    import shutil
+    shutil.rmtree(directory, ignore_errors=True)
+
+
 def main() -> int:
     started = time.time()
     print("== Z-142 H3 hybrid post-stage probe ==")
     section_decode_and_artifact()
     section_decode_contract()
     section_refusals()
+    section_latent_digests()
     section_dispatch_hook()
     failed = [r for r in results if not r["pass"]]
     RECEIPTS.mkdir(parents=True, exist_ok=True)
