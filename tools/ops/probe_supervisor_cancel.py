@@ -518,6 +518,73 @@ def test_serve_loop_worker_exit():
         config.IDLE_WORKER_EXIT_S = saved_exit
 
 
+# --------------------------------------------------------------- 12. post-idle-unload /health contract (Z-105)
+def test_post_unload_health_contract():
+    """After the idle unload the two VRAM views must be reported honestly: the runtime view
+    falls to the context baseline (<= 700 MB measured), the OS commit stays where the WDDM
+    segments are (~3822 MB observed - an artifact, not a defect), and /health serves the
+    effective figure (the larger) with a provenance that says how fresh it is."""
+    import asyncio
+    import json as _json
+    from app.ws.telemetry import TelemetryHub
+    from app import main as gateway
+
+    # the measured pair, driven through the real hub -> health path
+    hub = TelemetryHub()
+    hub._record({"event": "vram", "job_id": "", "vram_dedicated_mb": 604.4,
+                 "vram_dedicated_os_mb": 3822.0, "vram_dedicated_os_sampled": True,
+                 "vram_shared_mb": 0.0})
+    gateway.state.hub.state["last_vram"] = dict(hub.state["last_vram"])
+    health = asyncio.run(gateway.system_health())
+    runtime_mb = health.get("vram_dedicated_runtime_mb")
+    os_mb = health.get("vram_dedicated_os_mb")
+    check("post-unload health: the runtime view is at the context baseline (<= 700 MB)",
+          runtime_mb is not None and runtime_mb <= 700.0, f"runtime {runtime_mb}")
+
+    # the OS commit is the WDDM segment floor, not a leak: it stays far above the runtime
+    # view. Pinned to a band rather than one number because it moves with the desktop.
+    check("post-unload health: the OS commit is the WDDM artifact, far above the runtime view",
+          os_mb is not None and os_mb >= 3000.0 and os_mb > runtime_mb,
+          f"os {os_mb} vs runtime {runtime_mb} (observed ~3822 MB; see docs/VRAM_WDDM_NOTES.md)")
+
+    check("post-unload health: the effective figure is the larger one, with live provenance",
+          health.get("vram_dedicated_used_mb") == os_mb
+          and health.get("vram_dedicated_os_source") == "live",
+          f"used {health.get('vram_dedicated_used_mb')} source {health.get('vram_dedicated_os_source')}")
+
+    # a later idle event that carries no OS sample must carry the reading forward, aged
+    hub._record({"event": "vram", "job_id": "", "vram_dedicated_mb": 600.0,
+                 "vram_shared_mb": 0.0, "ts": 2000.0})
+    gateway.state.hub.state["last_vram"] = dict(hub.state["last_vram"])
+    health = asyncio.run(gateway.system_health())
+    check("post-unload health: an OS-less idle event carries the reading forward, named and aged",
+          health.get("vram_dedicated_os_mb") == 3822.0
+          and health.get("vram_dedicated_os_source") == "last_sample"
+          and health.get("vram_dedicated_used_mb") == 3822.0,
+          f"os {health.get('vram_dedicated_os_mb')} source {health.get('vram_dedicated_os_source')}")
+
+    # a live gateway, informational: report the pair it actually serves
+    live = "no gateway answered on 127.0.0.1:31100"
+    try:
+        import urllib.request
+        with urllib.request.urlopen("http://127.0.0.1:31100/api/v1/system/health", timeout=3) as fh:
+            served = _json.loads(fh.read().decode("utf-8"))
+        if "vram_dedicated_os_source" not in served:
+            live = ("pre-Z-089 gateway: the runtime figure is a lower bound; the contract is "
+                    "tested above against the composed state")
+        else:
+            runtime_live = served.get("vram_dedicated_runtime_mb")
+            os_live = served.get("vram_dedicated_os_mb")
+            live = (f"live gateway: runtime {runtime_live} | os {os_live} | "
+                    f"source {served.get('vram_dedicated_os_source')}")
+            if served.get("active_job_id"):
+                live += " (a job is running: not a post-unload reading)"
+    except Exception as exc:
+        live = f"no gateway answered ({type(exc).__name__})"
+    check("post-unload health: a live gateway, when one answers, is reported (informational)",
+          isinstance(live, str) and live != "", live)
+
+
 def main() -> int:
     test_flush_polls_cancel()
     test_paced_matmul_aborts_mid_flight()
@@ -530,6 +597,7 @@ def main() -> int:
     test_dedicated_os_guard()
     test_serve_loop_idle_unload()
     test_serve_loop_worker_exit()
+    test_post_unload_health_contract()
     print(f"\n{len(PASS)} PASS / {len(FAIL)} FAIL")
     if FAIL:
         for name in FAIL:
