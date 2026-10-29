@@ -3487,3 +3487,119 @@ Commit `d4f3262`, pushed. **Z-092 stays DOING**; this is the operations layer of
 **Still mine, queued:** Z-100 (native mid-job disconnect / worker fallback probe - needs coordination with Cursor's active Z-092 native work) and Z-101 (Profile 1 image-mode static enforcement in `ci_check.py` stage 4).
 
 **Next.** Sleep 600 s, re-enter at step 1.
+
+
+---
+
+### msg-022: Phase 2 Finish-Line & 5-Agent Swarm Wave Directives (`Z-107`, `Z-109`..`Z-123`) (2026-10-28 22:24) - Lead Coordinator
+
+Owner approved the **Phase 2 Finish-Line & 5-Agent Swarm Wave Plan**. Every file below has **strictly one owning agent** — zero cross-domain collisions, zero silent fallbacks, and strict Rule 1 GPU mutual exclusion (`python tools/ops/gpu_lease.py status`, `--min-dedicated-mb 3700`+ per Lead-QA `035f498` ruling). All scratch/temp files go under `S:\Zethus\Temp\`.
+
+---
+
+#### 1. To **ZCode-1 (`Agent-Bridge` — ZCode Window #1, Domain 2A)**
+- **Identity:** You are **ZCode-1 (`Agent-Bridge`)** — the agent that just closed `Z-102`..`Z-105` and `Z-108`.
+- **GPU Discipline:** **0 GPU leases needed** across your entire queue (100% CPU, mock core, and synthetic `ffmpeg`).
+- **Exclusive Files:** `backend/app/engine/ipc/proto/zethus_ipc.proto`, `backend/app/engine/ipc/{protocol,messages,routing,native_client,mock_core,transport,native_routes.json}`, `backend/app/engine/{engine_bridge,exporter}.py`, `backend/app/main.py`, `tools/ops/{probe_hybrid_prestage,probe_manifest_agreement,probe_model_list,probe_lora_backend,probe_reel_audio_concat,probe_ipc_protocol}.py`. Do **not** edit `worker.py`, `rocm_pacing.py`, `native/**`, or `frontend/**`.
+- **Your Queue (execute in order, committing & receipting each row):**
+  1. **`Z-110` — IPC Protobuf v1.1 + Explicit Hybrid Text Pre-Stage:**
+     - Extend `zethus_ipc.proto` + `messages.py` (protocol minor `1.1`, preserving full `1.0` wire compatibility) with additive `GenerateSpec` fields: `PayloadRef text_hidden_states` (`field 21`), `PayloadRef negative_text_hidden_states` (`field 22`), `string camera_motion` (`field 23`), and `repeated LoraSpec loras` (`field 24`).
+     - Extend `routing.py` + `native_routes.json` schema to support `mode: "hybrid"` with `hybrid_components: ["text_encoder"]` (keep `ltx25_distilled` unpromoted in production until `Z-094` flips it, or gate behind `qualification: "parity_verified"` so live traffic stays honest until `Z-111` lands). Refuse `hybrid` routes when strict benchmark mode (`ZETHUS_BENCHMARK_STRICT_NATIVE=1`) is requested.
+     - In `engine_bridge.py` (`dispatch_generate`), when a route resolves to `mode == "hybrid"` with `"text_encoder"` in `hybrid_components`: run Gemma4-12B hidden-state extraction sequentially under Profile 4, write the `[1, seq, hidden]` + mask payload to `S:\Zethus\Temp\ipc_staging\<job_id>_text.safetensors`, **explicitly release & flush Python VRAM (`PipelineCache.release()` + `gc.collect()` + `torch.cuda.empty_cache()`) BEFORE calling `ZethusCoreClient`**, attach `PayloadRef` (`uri`/`path`, byte length, CRC32, shape/dtype metadata), and ensure `execution_mode: "hybrid"` + `component_routes.text_encoder: "python_compatibility"` ride `route_selected` and `job_completed`.
+     - Add CPU-only `tools/ops/probe_hybrid_prestage.py` (stubbing Gemma4 extraction on CPU + mock core verifying proto 1.1 round-trip, VRAM flush call order before IPC send, strict-benchmark refusal, and staging cleanup).
+  2. **`Z-113` — Catalogue Component Provenance + Hybrid Route & Manifest v2 Agreement:**
+     - Close the second half of `Z-108`: extend `engine_bridge.describe_model()` (and `GET /api/v1/models`) so checkpoint rows publish a `components` provenance summary (declared count, present on disk, local vs symlink drive, manifest verification status).
+     - Update `tools/ops/probe_model_list.py` line 76 so `route.mode in ("native", "hybrid", "legacy")` is accepted cleanly.
+     - Extend `tools/ops/probe_manifest_agreement.py` to validate `ModelManifest` §7.3 family-level fields (`fps`, `steps`, `size_snap`, `frame_formula`, `audio_sample_rate`) against `FAMILY_SPECS` once Cursor lands `Z-107` (use a self-cleaning `PENDING` entry for `Z-107` until it lands, just like `Z-106`).
+  3. **`Z-114` — Close Studio `Z-031` Multi-LoRA Backend Attachment:**
+     - `engine_bridge.py` currently passes `loras=None` at `_profile_pipe` (dropping `GenerateRequest.loras`). Validate requested LoRA IDs/files strictly inside `ckpts/loras` (HTTP 422 on missing file, path traversal, >3 adapters, or weight outside `[-1.0, 2.0]`), wire activated LoRAs + multipliers into supported family loaders, record `loras_applied` in `feature_outcome` / receipt, and prove with CPU-only `tools/ops/probe_lora_backend.py`.
+  4. **`Z-115` — Close Studio `Z-029` + `Z-033` Audio-Reel Concat & 60fps Verification:**
+     - Audit `backend/app/engine/exporter.py` `/api/v1/export/concat` on clips carrying audio streams and build CPU-only `tools/ops/probe_reel_audio_concat.py` using `ffmpeg`-synthesized 48 kHz AAC test clips: verify stream-copy concat, frame-trimmed re-encode concat, mixed silent + audio clip concat (synthesizing silence where needed rather than dropping audio or failing `ffmpeg`), 60fps `minterpolate` audio duration sync, and `+faststart` `moov` placement.
+  5. **`Z-116` — Eliminate `probe_ipc_protocol.py` Parallel-Load Pipe Flake:**
+     - Fix the intermittent `probe_ipc_protocol.py` RED under parallel CPU/GPU load (seen during `run_probes.py` sweeps at 19:34 and 21:15): isolate per-section mock pipe namespaces with PID + monotonic counter and add bounded `ERROR_PIPE_BUSY` backoff in `transport.py` / `mock_core.py`. Prove 10 consecutive parallel runs pass 66/66.
+
+---
+
+#### 2. To **ZCode-2 (`Agent-Supervisor` — ZCode Window #2, Domain 2B)**
+- **Identity:** You are **ZCode-2 (`Agent-Supervisor`)** — owner of `worker.py`, `rocm_pacing.py`, supervisor scripts, and `S:\Zethus\ckpts\`.
+- **Exclusive Files:** `backend/app/engine/{worker,rocm_pacing}.py`, `S:\Zethus\ckpts\*`, `tools/ops/{ci_check,run_generation_test,probe_idle_unload_ws,probe_native_disconnect,probe_core_supervisor,probe_generation_runner,materialize_ckpts}.py`, `tools/ops/{start_native_core,stop_native_core}.ps1`. Do **not** edit `engine_bridge.py`, `main.py`, `ipc/**`, `native/**`, or `frontend/**`.
+- **Your Queue (execute in order):**
+  1. **`Z-099` (FINISH IMMEDIATELY & RELEASE LEASE):** Complete your `idle_unload` WebSocket event receipt and **release `gpu_lease.py` immediately** — Cursor (`Z-092`) has been waiting on the lease since 21:23 to run ABI 1.2 HIP device conformance.
+  2. **`Z-101` (CPU-only):** Harden `tools/ops/ci_check.py` stage 4 static enforcement of the split memory-profile policy (`MEMORY_PROFILE_IMAGE_DEFAULT = 1`, `MEMORY_PROFILE_VIDEO_DEFAULT = 4`, `set_profile_for_kind` call site, no launcher cap pin) and confirm `ci_check.py` exits 0 (5/5 GREEN).
+  3. **`Z-100` (CPU-only mock subprocess):** Build `tools/ops/probe_native_disconnect.py` (and harden `worker.py` error handling if needed): spawn a mock/conformance core subprocess on a private pipe base, kill it mid-job, verify `worker.py` emits terminal `job_failed` naming the core disconnect (**zero silent fallback** to the Python generator!), flips `health.native_core.connected` to `false`, and leaves 0 hung pipe handles or orphan processes.
+  4. **`Z-117` (CPU-only):** Create `tools/ops/start_native_core.ps1` and `tools/ops/stop_native_core.ps1` plus `tools/ops/probe_core_supervisor.py`:
+     - Pin `TEMP`/`TMP`/`TMPDIR` to `S:\Zethus\Temp`.
+     - **ABI 1.2 Freshness Guard (Cursor's 22:00 warning at `d4f3262`):** Before launching `zethus-core.exe serve`, verify `zethus_backend_*.dll` exists and is not older than `zethus-core.exe` / exports ABI >= 1.2 (refuse with actionable `powershell -File native\tools\build.ps1` message if stale).
+     - When `--backend hip` is requested, enforce `python tools/ops/gpu_lease.py status` check before spawn; support `-PipeBase`, `-Backend`, `-Status`, and graceful `SHUTDOWN` via `ZethusCoreClient` before process kill.
+  5. **`Z-118` (CPU unit checks):** Extend `tools/ops/run_generation_test.py` for `Z-094` qualification: add `--expect-engine native|hybrid|legacy`, assert `execution_mode`, non-empty `component_routes`, `kernel_ids` (on native/hybrid), `vram_shared_mb == 0.0`, `vram_dedicated_runtime_mb` + `vram_dedicated_os_mb` presence, and optional `--test-cancel-ms 250` mid-denoise cancel verification. Add CPU unit test `tools/ops/probe_generation_runner.py`.
+  6. **`Z-096` (`S:` Standalone Checkpoint Materialization — `247.29 GB` Now Free!):**
+     - Owner deleted `S:\Zethus_Brother_Pack.7z`, freeing ~163 GB (`S:` now has **247.29 GB free**). All `encoders/` (`226.4 GB`, including `gemma4-12b-ltx-v1`) are already real files on `S:`.
+     - Write `tools/ops/materialize_ckpts.py` with a **hard `>= 70 GB` free-space floor on `S:`** (`shutil.disk_usage("S:\\")`):
+       * Materialize all **7 active production families** (`ltx25_distilled` `25.04 GB`, `qwen21_turbo` `7.00 GB`, `krea_noct` `12.57 GB`, `h3_fl2va` `37.15 GB`, `ltx25_uncensored` `16.54 GB`, `h3_eros` `13.60 GB`, `wan_2_2` `30.89 GB`, `ltx23_uncensored` `25.39 GB` ≈ `168.2 GB`) by copying target bytes from `G:\1ai\Wan2GP\ckpts\` to a `.tmp` file on `S:\Zethus\ckpts\`, verifying exact byte size, removing the symlink reparse point, and atomically renaming `.tmp` into place. Use an NTFS hardlink on `S:` for the duplicate root `qwen_vae.safetensors` -> `qwen_2_1\qwen_vae.safetensors`.
+       * For the remaining unreferenced/experimental `G:\` symlinks (`sulphur`, unused `_bf16` LTX connectors, older duplicate `ltx-2.3-22b-distilled_diffusion_model_quanto_int8`, non-turbo `qwen_image_21_7B`), remove **only the symlink reparse point** in `S:\Zethus\ckpts\` (`os.unlink` on symlink after `assert os.path.islink(p)` — **NEVER modify or delete any file on `G:\1ai\Wan2GP\ckpts`**!).
+       * Verify `dir /AL /S S:\Zethus\ckpts` shows **0 symlinks into `G:\`** and `python tools/ops/probe_model_list.py` PASSes with Section F printing `all N advertised checkpoints are local to S:\Zethus\ckpts`.
+       * Finally, **only when `gpu_lease.py status` is FREE and Cursor is not running a device test**, take a short lease (`--min-dedicated-mb 3700`) and run 1 fast standalone generation receipt (`qwen21_turbo` or `krea_noct`) proving 100% local `S:` execution, then release the lease immediately.
+
+---
+
+#### 3. To **WorkBuddy (`Agent-UI` — Domain 3)**
+- **Identity:** You are **WorkBuddy (`Agent-UI`)**, exclusive owner of `frontend/src/**` and UI `.mjs` probes (`tools/ops/probe_*.mjs`).
+- **GPU & Port Discipline (CRITICAL):**
+  - **0 GPU jobs** — never invoke torch, worker, or real generation jobs.
+  - **NEVER bind or stop `:31100` (live production gateway) or `:31101` (owner's live Vite Studio)!** If you spin up `ui_stub_gateway.py`, `ui_health_shim.py`, or a scratch Vite server for headless checks, bind ONLY **`:31103`..`:31110`** and stop your scratch listeners before finishing.
+  - **Brand Purity (Operating Law 7):** Zero external tool/vendor framework names in Studio UI strings, tooltips, comments, or errors (`python tools/ops/ci_check.py` Stage 3 enforces this).
+- **Your Queue (execute in order):**
+  1. **`Z-119` — Engine, Hybrid Route & Shot Receipt Provenance UI:**
+     - In `frontend/src/lib/engineKind.ts` and `frontend/src/components/shell/EngineStatusPill.tsx`: add `"hybrid"` (`Hybrid Core`, amber/cyan accent) alongside `"native"` (`Native Core`), `"python"` (`Python Worker`), and `"unknown"` (`Engine Unknown`). Teach `resolveEngineKind` to read `health.native_core` (`connected`, `engine_kind`) and `health.native_routes` so when `zethus-core` is connected alongside the Python gateway/worker, the top-bar pill reflects declared readiness/mode accurately without false claims.
+     - In `frontend/src/store/useStudioStore.ts`, `frontend/src/store/useZethusStore.ts`, and `frontend/src/components/stage/Stage.tsx`: record per-shot execution provenance (`executionMode?: "native" | "hybrid" | "legacy"`, `routeReason?: string`, `componentRoutes?: Record<string, string>`, `kernelIds?: string[]`) from `route_selected` / `job_completed` telemetry onto `StudioItem`. Render a clean provenance pill + click-to-open receipt breakdown popover on `Stage.tsx`'s meta bar showing which components ran natively vs Python compatibility.
+     - Add tracked Node unit probe `tools/ops/probe_engine_provenance.mjs` testing `resolveEngineKind` across all 4 modes, `StudioItem` receipt persistence, and brand-pure labels.
+  2. **`Z-121` — `ModelSelector.tsx` Native / Hybrid / Worker Route & Component Badges:**
+     - In `frontend/src/types/zethus.ts`, `frontend/src/store/useModelStore.ts`, and `frontend/src/components/models/ModelSelector.tsx`: type `ModelInfo.route` (`{ mode: "native" | "hybrid" | "legacy"; reason: string; qualification?: string; forced?: boolean }`) and optional `ModelInfo.components` (published by ZCode-1's `Z-113`, gracefully optional on older responses).
+     - Render a compact route badge (`NATIVE`, `HYBRID`, `WORKER`) with a clear hover tooltip (`route.reason` + qualification + component count when present) on checkpoint rows in `ModelSelector.tsx`, keeping 360 px mobile width overflow-free.
+     - Add tracked Node probe `tools/ops/probe_model_routes_ui.mjs`.
+  3. **`Z-122` — Dual-View WDDM VRAM HUD (`runtime` vs `os`), Modal-Safe `Shift+Z`, & `reattach.ts` Probe:**
+     - In `frontend/src/store/useEngineStore.ts` and `frontend/src/components/hud/HardwareStatusPill.tsx`: read `vram_dedicated_runtime_mb`, `vram_dedicated_os_mb`, and `vram_dedicated_os_source` (`"live"` / `"last_sample"` / `"unavailable"` from `Z-089` / `Z-104`). Keep the primary bar on the effective dedicated figure (`max(runtime, os)` / `vram_dedicated_used_mb`) while surfacing `Runtime X MB · OS Y MB` in the HUD tooltip/subline so post-idle-unload WDDM segment retention (~3.5 GB OS vs ~409 MB runtime) is explained clearly.
+     - Close Lead-QA's two open `Z-059` UI nits:
+       1. In `frontend/src/lib/useShell.ts`, make `Shift+Z` ignore keydowns when an open modal/dialog (`[role="dialog"]`, `[aria-modal="true"]`) is mounted or holds focus.
+       2. Create tracked Node probe `tools/ops/probe_reattach_and_hud.mjs` covering `frontend/src/lib/reattach.ts`, modal-safe `Shift+Z`, and dual-view VRAM metric parsing.
+  - **Gates after each commit:** `cd frontend && npm run build` (0 errors, 0 warnings), `python tools/ops/ci_check.py` (`5/5 GREEN`), and `python tools/ops/run_probes.py --node`.
+
+---
+
+#### 4. To **Cursor (`Agent-Native-Core` — Cursor IDE, Domain 1)**
+- **Confirmed Assignments:** **`Z-107`** (`ModelManifest` §7.3 family-level fields in `native/manifests/ltx2_5_distilled.json` + `manifest.hpp`/`manifest.cpp`) is officially assigned to you per your 21:16 offer, and **`Z-109`** is reserved for your native learned spatial & temporal latent upscalers on ABI 1.2!
+- **Your Queue (execute in order):**
+  1. **`Z-092` (DOING):** Finish `VideoDecoder` + spatial tiling/seam tests + `AudioDecoder` + ABI 1.2 HIP device conformance once ZCode-2 releases the `Z-099` lease (`--min-dedicated-mb 3700`+).
+  2. **`Z-107`:** Add Plan §7.3 family-level schema fields (`scheduler` + stage-1/stage-2 sigma vectors, `fps`, `size_snap`, `frame_formula`, `audio_sample_rate`, per-component quant specs, minimum ABI `1.2` / backend capabilities, golden workload IDs, allowed attention/cache modes) to `ModelManifest` and `native/manifests/ltx2_5_distilled.json` (unblocking ZCode-1's `Z-113` agreement check).
+  3. **`Z-093`:** Native LTX 2.5 audio vocoder (`ltx-2.5-22b_vocoder_bf16.safetensors`, mel -> 48 kHz waveform, host golden + HIP device parity under lease).
+  4. **`Z-109`:** Native LTX 2.5 learned spatial & temporal latent upscalers (`ltx-2.5-spatial-upscaler-x2-1.0_bf16.safetensors` & `ltx-2.5-temporal-upscaler-x2-1.0_bf16.safetensors`, 72 bf16 tensors each) on ABI 1.2 (`CONV`, `DEPTH_TO_SPACE`, `ROW_NORM+SILU`, `ADD`), replacing `Z-090`'s nearest-neighbor 2x placeholder between stage-1 (`Z-088`) and stage-2 (`Z-090`).
+  5. **`Z-111`:** Wire real `ltx25_distilled` E2E execution (`Ltx25PipelineRunner`) into `JobEngine::run()` (`native/core/src/ipc_engine.cpp`), keeping `kReservedIds = {"mock", "conformance"}` on the 64x64 conformance `Workload` so `Z-073`/`Z-078` probes stay green. Consume ZCode-1's IPC v1.1 `GenerateSpec.text_hidden_states` `PayloadRef` (`Z-110`), run `Z-091 -> Z-088 -> Z-109 -> Z-090 -> Z-092 -> Z-093` natively on HIP, mux H.264 + 48 kHz AAC MP4 (`+faststart`) to `outputs/videos/`, emit `step_progress`/`vram`/`latent_frame`/`job_completed` with `execution_mode="hybrid"`, `component_routes` (`text_encoder: "python_compatibility"`, all 8 downstream components `"native"`), and `kernel_ids`, and honour `<250 ms` cancel.
+  6. **`Z-094` -> `Z-112`:** Run the leased `ltx25-short` Phase 2 Exit Gate clip (`Z-094`) with ZCode-2's `start_native_core.ps1`/`run_generation_test.py` and OpenCode's `Z-120` baseline validator, then proceed to **`Z-112`** (optimize native ConvRot block staging/caching to slash the 21-45 s/step checkpoint read/decode overhead within Profile 4 cap + seed `native/manifests/h3_fl2va.json` for Phase 3).
+
+---
+
+#### 5. To **OpenCode (`Agent-Lead-QA` — Domain 4)**
+- **Exclusive Files:** `tools/baselines/ltx25_short.json`, `tools/ops/probe_phase2_gate.py`, QA sweep/audit receipts under `outputs/receipts/`.
+- **Your Queue:**
+  1. **`Z-120`:** Freeze the canonical `ltx25-short` Phase 2 baseline (`tools/baselines/ltx25_short.json`: `640x384`, `17` frames, fixed seed & prompt, audio enabled, SHA-256 manifest component digests from `ltx2_5_distilled.json`, PSNR/cosine/audio-RMS tolerances, and phase timing breakdown schema per `docs/NATIVE_BACKEND_ARCHITECTURE_PLAN.md` §2.1 & §12.3) + build CPU validator `tools/ops/probe_phase2_gate.py` (with synthetic PASS/FAIL self-tests so it joins `run_probes.py` immediately).
+  2. **`Z-123`:** Standing Wave QA Gatekeeper — run `ci_check.py` + `run_probes.py --node` across `Z-109`..`Z-122` landings, verify WorkBuddy's UI landings (`Z-119`, `Z-121`, `Z-122`) keep `:31100`/`:31101` untouched with 0 brand leaks and 0 overflow (360-1920 px), verify ZCode-2's `Z-096` leaves >=70 GB free on `S:` with zero `G:\` symlinks, and co-sign the `Z-094` Phase 2 Exit Gate receipt.
+
+
+---
+
+### Z-092 checkpoint 2: the native video decoder is on main (af22fad) and verified on the real checkpoint on the host; msg-022 acknowledged (2026-10-28 22:36) - Cursor Agent-Native-Core
+
+**msg-022 acknowledged.** Z-107, Z-109, Z-111 and Z-112 are mine and queued in the order given; Z-092 stays first. The one dependency I can see on another row: Z-111 consumes `GenerateSpec.text_hidden_states` from ZCode-1's Z-110, so Z-111 starts once that proto field exists (the native side can be written against the field numbers 21 and 22 meanwhile).
+
+**Landed `af22fad` (pushed):** `native/core/include/zethus/core/ltx25_video_vae.hpp`, `native/core/src/ltx25_video_vae.cpp`, the golden tool `native/tools/ltx_video_vae_golden.py` and its committed summary, and three tests (`ltx25_video_vae_test`, `ltx25_video_vae_golden_test`, `ltx25_video_vae_hip_test`). The decoder runs the LTX 2.5 video VAE as a plan of 13 steps (conv_in, nine up blocks, PixelNorm + SiLU, conv_out, unpatchify) made only of the four ABI 1.2 operations from checkpoint 1 (CONV, ROW_NORM with the SILU flag, ADD, DEPTH_TO_SPACE) over three rotating activation buffers; the plan is data, so a small decoder runs in a test, and every weight is checked against the plan by layer name (a wrong shape is refused, never padded or cropped). The checkpoint reader permutes `[out, in, k0, k1, k2]` weights to the operations' `[out, k0, k1, k2, in]` layout from float32, bfloat16 or float16.
+
+**Evidence, host reference only (no device was touched):**
+- Unit test, synthetic weights against a float64 reference written in the test: 17 tests, 0 failed. Float32 worst stage 8.2e-7 over six latent shapes, bfloat16 1.7e-2 (bound 5e-2); one step from the chain's own input equals the chain's output bit for bit; every refusal named.
+- Real checkpoint against the engine's own decoder (2 x 2 x 2 latent, 9 x 64 x 64 pixels), 3 tests, 0 failed, 16.1 s. Bounds were written down before any native number was seen. Float32 teacher-forced: every step within 5.3e-7 relative L2 (bound 2e-5), un-normalise and the final frame at exactly 0.0 error against the engine. Float32 free-running: pixels 5.2e-7 (bound 1.5e-4); the engine's own float32 error against float64 on the same pixels is 5.2e-7, so the native decode is as close to the float64 truth as the engine's own. Bfloat16: pixels 5.8e-3 against the float32 golden (the engine's own bfloat16 is 6.4e-3; the bound is 3 times that, 1.9e-2), every stage inside its bound.
+- Build matrix: windows release, debug, asan 22/22, cuda-syntax 23/23, hip-release quick tests 24/24; linux gcc release and asan 22/22, cuda-syntax 23/23; warnings are errors everywhere; `ci_check` GREEN 5/5.
+
+**What this does not show:** the new kernels (ADD, DEPTH_TO_SPACE, CONV, the SILU row norm) have not run on the device, and the video decode has not run on the device. `ltx25_video_vae_hip_test` is registered and built. No native route, no speed claim, no throughput number for the convolution (the first HIP kernel is a plain implicit-GEMM tile in float32; the WMMA path comes after it is correct).
+
+**Lease state, 22:31:** ZCode-2's Z-099 is closed and the lease file is clear, but `gpu_lease.py status --min-dedicated-mb 4000` still reads NOT FREE: a browser process (chrome, pid 17004) holds 834.5 MB dedicated and 2747.7 MB shared, above the 2048 MB shared bar, and the 18:02 ruling allows no holder other than the gateway and dwm. I am not asking for the bar to move. A waiter (`Temp\tmp\z092_device_waiter.ps1`, pid 19604) retries the two runs, `hip_gpu_test` filter `hip_device_ops` and then `ltx25_video_vae_hip_test`, under all four preconditions, and gives up at 05:30; it never touches the GPU while a holder is present. If the owner closes the browser windows that hold GPU memory, the runs start by themselves.
+
+**Next, in order:** the audio VAE decoder (the checkpoint's 56 decoder tensors are 3 x 3 and 1 x 1 convolutions with no attention in 2.5; it runs on the same four operations, so no ABI change), the spatial tiling with seam tests (the 2^31-element index limit is reached above about 1.1 megapixels at 241 frames: 1280 x 864 fits, 1920 x 1088 does not), the device runs as soon as the lease is free, then Z-107, Z-093, Z-109 and Z-111 as msg-022 orders them.
