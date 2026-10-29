@@ -1,10 +1,14 @@
-"""Z-110 probe: IPC v1.1 + the explicit hybrid text pre-stage.
+"""Z-110 + Z-141 probe: IPC v1.1/v1.2 + the explicit hybrid text pre-stage.
 
-Proves, on the CPU with no torch and no model (the encoder and the VRAM flush
-are injected, exactly as the design allows):
+Proves, on the CPU with no torch model and no GPU (the encoders and the VRAM
+flush are injected, exactly as the design allows; the noise tape and the
+geometry cross-checks use the real CPU ``torch.Generator`` the reference
+engine draws with):
 
-  A. protocol v1.1 - the new GenerateSpec fields encode/decode, and an older
-     peer's frames still decode (minor-additive)
+  A. protocol v1.2 - the new GenerateSpec fields (Z-110 tags 21-24, Z-141 tags
+     25-31) encode/decode, and an older peer's frames still decode
+     (minor-additive); JobOutcome's typed output latent refs travel outside
+     result_json so a 1.1 gateway finds them absent
   B. staging - safetensors written with a header the reader (and the core's own
      reader) understands, plus a manifest naming the job
   C. ORDER - the states are staged and the resident pipeline is released with
@@ -14,6 +18,16 @@ are injected, exactly as the design allows):
      job, the spec carries the staged refs and the camera/LoRA fields, and the
      returned receipt says execution_mode "hybrid" with hybrid_components
   E. benchmark refusal - a benchmark/strict job is refused, not hybridised
+  F. H3 geometry - the staged-tape geometry matches the reference engine's own
+     frame ladder (snap_frames + the vendored normalize_frame_count) and the
+     vendored unpack_audio_tokens shapes the audio latent
+  G. H3 noise tape - the CPU generator draw is bit-stable per seed, seed
+     sensitive, drawn in the reference's order (conditions -> video -> audio),
+     and conditioning shapes shift the tape exactly as _prepare_condition_rows does
+  H. H3 pre-stage - h3_hybrid.h3_prestage stages context (BF16 bits), token
+     tags, both noise tensors and the manifest, refuses misaligned material,
+     and the handoff spec carries the v1.2 refs; a full dispatch through the
+     mock core routes hybrid and receipts it
 
 Run:  python tools/ops/probe_hybrid_prestage.py
 """
@@ -51,7 +65,7 @@ def check(name: str, ok: bool, detail: str = "") -> bool:
 
 
 def section_protocol() -> None:
-    check("protocol minor is 1 (v1.1)", P.PROTOCOL_MINOR == 1, str(P.PROTOCOL_MINOR))
+    check("protocol minor is 2 (v1.2)", P.PROTOCOL_MINOR == 2, str(P.PROTOCOL_MINOR))
     spec = {"model_id": "ltx", "prompt": "p", "text_hidden_states": {"path": "S:/staged/a.safetensors"},
             "negative_text_hidden_states": {"path": "S:/staged/b.safetensors"},
             "camera_motion": "zoomin", "loras": [{"name": "x.safetensors", "strength": 0.8},
@@ -70,6 +84,60 @@ def section_protocol() -> None:
     back = wire.decode_message(messages.REGISTRY, "GenerateSpec", old)
     check("a v1.0 frame still decodes (minor-additive)",
           back.get("model_id") == "ltx" and "text_hidden_states" not in back, json.dumps(back))
+
+
+def section_protocol_v12() -> None:
+    """Z-141: the H3 handoff fields (proto tags 25..31) and the typed output latent
+    refs on JobOutcome, which leave result_json so a 1.1 gateway finds them absent."""
+    spec = {"model_id": "MiniMax-H3-FL2VA_int8_convrot", "prompt": "p",
+            "text_token_tags": {"path": "S:/staged/tags.safetensors"},
+            "initial_video_noise": {"path": "S:/staged/video_noise.safetensors"},
+            "initial_audio_noise": {"path": "S:/staged/audio_noise.safetensors"},
+            "attention_mode": "veda", "attention_sparsity": 0.0,
+            "first_frame_latent": {"path": "S:/staged/first.safetensors"},
+            "end_frame_latent": {"path": "S:/staged/end.safetensors"}}
+    encoded = wire.encode_message(messages.REGISTRY, "GenerateSpec", spec)
+    decoded = wire.decode_message(messages.REGISTRY, "GenerateSpec", encoded)
+    check("v1.2 GenerateSpec fields round-trip (tags 25-31)",
+          decoded.get("text_token_tags", {}).get("path") == "S:/staged/tags.safetensors"
+          and decoded.get("initial_video_noise", {}).get("path") == "S:/staged/video_noise.safetensors"
+          and decoded.get("initial_audio_noise", {}).get("path") == "S:/staged/audio_noise.safetensors"
+          and decoded.get("attention_mode") == "veda"
+          and decoded.get("first_frame_latent", {}).get("path") == "S:/staged/first.safetensors"
+          and decoded.get("end_frame_latent", {}).get("path") == "S:/staged/end.safetensors",
+          json.dumps(decoded, default=str)[:170])
+    old = wire.decode_message(messages.REGISTRY, "GenerateSpec",
+                              wire.encode_message(messages.REGISTRY, "GenerateSpec",
+                                                  {"model_id": "h3", "prompt": "p"}))
+    check("a v1.1 frame still decodes with no v1.2 fields",
+          "initial_video_noise" not in old and "attention_mode" not in old)
+    # the core's completion carries the two final latents typed, outside result_json
+    event = {"event": "job_completed", "job_id": "j1", "wall_s": 1.5,
+             "result": {"family": "h3_fl2va", "seed": 1234},
+             "output_video_latent": {"path": "S:/staged/out_video.safetensors"},
+             "output_audio_latent": {"path": "S:/staged/out_audio.safetensors"}}
+    msg = messages.dict_to_event(event)
+    oc = msg["outcome"]
+    check("job_completed's latent refs travel typed on JobOutcome, not in result_json",
+          oc.get("output_video_latent", {}).get("path") == "S:/staged/out_video.safetensors"
+          and oc.get("output_audio_latent", {}).get("path") == "S:/staged/out_audio.safetensors"
+          and b"output_video_latent" not in oc.get("result_json", b""),
+          json.dumps({k: v for k, v in oc.items() if k != "result_json"}, default=str))
+    back = messages.event_to_dict(wire.decode_message(
+        messages.REGISTRY, "Event",
+        wire.encode_message(messages.REGISTRY, "Event", msg)))
+    check("the typed refs survive the wire and surface on the relayed event",
+          back.get("output_video_latent", {}).get("path") == "S:/staged/out_video.safetensors"
+          and back.get("output_audio_latent", {}).get("path") == "S:/staged/out_audio.safetensors",
+          json.dumps(back.get("output_video_latent"), default=str))
+    # and a 1.1-style completion (no typed fields) still decodes untouched
+    legacy = messages.event_to_dict(wire.decode_message(
+        messages.REGISTRY, "Event",
+        wire.encode_message(messages.REGISTRY, "Event",
+                            messages.dict_to_event({"event": "job_completed", "job_id": "j1",
+                                                    "result": {"family": "ltx"}}))))
+    check("a 1.1 completion still decodes with no latent refs",
+          legacy.get("event") == "job_completed" and "output_video_latent" not in legacy)
 
 
 def section_real_contract() -> None:
@@ -277,19 +345,317 @@ def section_order_and_dispatch() -> None:
         store.rmdir()
 
 
+def section_h3_geometry() -> None:
+    """F: the staged-tape geometry is the reference engine's own, cross-checked
+    against the vendored frame ladder and audio packer (no model, CPU only)."""
+    import importlib.util
+
+    import numpy as np
+    from app.engine import engine_bridge, h3_hybrid
+
+    # the frame ladder: my align_frames vs the vendored normalize_frame_count the
+    # reference pipeline calls (pipeline.py L74); snap_frames agrees with it above the
+    # 5-frame floor (the worker's own request snapping enforces the 22-frame minimum clip)
+    engine_root = str(ROOT / "backend" / "engine")
+    if engine_root not in sys.path:
+        sys.path.insert(0, engine_root)
+    from shared.utils.frame_scheduler import normalize_frame_count  # noqa: E402
+
+    mismatches = [n for n in (1, 5, 6, 17, 21, 22, 23, 38, 39, 47, 56, 72, 100, 122, 200)
+                  if h3_hybrid.align_frames(n) != normalize_frame_count(max(5, n), 5, 17, 5)
+                  or (n > 5 and h3_hybrid.align_frames(n) != engine_bridge.snap_frames("h3_fl2va", n))]
+    check("the frame ladder matches the reference's normalize_frame_count and snap_frames",
+          not mismatches, f"divergent counts: {mismatches}")
+    # the reference's own 5+17k ladder and its latent counts (pipeline.py L71-75). A
+    # request between ladder points snaps UP (47 -> 56, 72 -> 73, 122 -> 124) - the
+    # Studio presets live on the denser 17+5k ladder, the engine's clip grid on this one
+    latents = {frames: h3_hybrid.video_latent_frames(frames)
+               for frames in (5, 22, 39, 56, 73, 107, 124)}
+    check("video latent frames follow 2 + 5k on the 5+17k ladder",
+          latents == {5: 2, 22: 7, 39: 12, 56: 17, 73: 22, 107: 32, 124: 37},
+          json.dumps({**latents, "note": "47f->56/17, 72f->73/22, 122f->124/37 after the snap"}))
+    check("a single frame is its own latent (the still case)",
+          h3_hybrid.video_latent_frames(1) == 1)
+    # the audio columns (pipeline.py L1168): the ALIGNED span at 40 Hz plus the 5-latent tail
+    audio = {frames: h3_hybrid.audio_latent_frames(frames, 24.0) for frames in (22, 47, 72, 122)}
+    check("audio latent columns are round(aligned/24*40) + 5",
+          audio == {22: 42, 47: 98, 72: 127, 122: 212}, json.dumps(audio))
+    geometry = h3_hybrid.latent_geometry(22, 480, 832, 24.0)
+    check("the Z-130 baseline geometry is exact (832x480 22f)",
+          geometry == {"frames": 22, "fps": 24.0, "latent_t": 7, "latent_h": 30,
+                       "latent_w": 52, "audio_t": 42, "audio_sample_rate": 32000},
+          json.dumps(geometry))
+    # the packed audio draw -> the decoder-shaped latent, vs the vendored unpacker loaded
+    # straight from its file (the package __init__ pulls torchaudio, which system python
+    # cannot load; the module itself needs only torch + numpy)
+    packing_path = Path(engine_root) / "models" / "minimax_h3" / "components" / "packing.py"
+    spec = importlib.util.spec_from_file_location("zethus_probe_h3_packing", packing_path)
+    packing = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(packing)
+    check("the mirrored constants match the vendored packing module",
+          packing.MINIMAX_H3_AUDIO_CHANNELS == 2
+          and abs(packing.MINIMAX_H3_KEYFRAME_NOISE_AUG - h3_hybrid.VISUAL_COND_TIMESTEP) < 1e-12)
+    packed = np.arange(42 * 2 * 32, dtype="<f4").reshape(42 * 2, 32)
+    mine = h3_hybrid.unpack_audio_rows(packed)
+    theirs = packing.unpack_audio_tokens(torch_from_numpy(packed), 42).permute(1, 0, 2).unsqueeze(0)
+    check("unpack_audio_rows matches the reference's unpack_audio_tokens layout",
+          mine.shape == (1, 32, 2, 42) and np.array_equal(mine[0], theirs[0].numpy()),
+          f"shape {mine.shape}")
+
+
+def torch_from_numpy(array):
+    import torch
+    return torch.from_numpy(array)
+
+
+def section_h3_noise() -> None:
+    """G: the CPU noise tape - bit-stable, seed-sensitive, and drawn in the
+    reference's order (pipeline.py L1169-1186), with the conditioning draws
+    leading it exactly as _prepare_condition_rows does (L1170-1175)."""
+    import numpy as np
+    import torch
+    from app.engine import h3_hybrid
+
+    geometry = h3_hybrid.latent_geometry(22, 480, 832, 24.0)
+    first = h3_hybrid.draw_initial_noise(1234, geometry)
+    again = h3_hybrid.draw_initial_noise(1234, geometry)
+    check("the tape is bit-stable per seed (CPU generator, no GPU)",
+          np.array_equal(first["video_noise"], again["video_noise"])
+          and np.array_equal(first["audio_noise"], again["audio_noise"]))
+    other = h3_hybrid.draw_initial_noise(1235, geometry)
+    check("the tape is seed-sensitive",
+          not np.array_equal(first["video_noise"], other["video_noise"]))
+    # the exact reference sequence, drawn by hand: video randn then the packed audio
+    # randn, unpacked - byte for byte what pipeline.py L1172+L1186 produce
+    generator = torch.Generator(device="cpu").manual_seed(1234)
+    video = torch.randn((1, 24, 7, 30, 52), generator=generator, dtype=torch.float32,
+                        device="cpu").numpy()
+    packed = torch.randn((42 * 2, 32), generator=generator, dtype=torch.float32,
+                         device="cpu").numpy()
+    check("the staged tape equals the reference's own draw order",
+          np.array_equal(first["video_noise"], video)
+          and np.array_equal(first["audio_noise"], h3_hybrid.unpack_audio_rows(packed)))
+    # conditioning shapes lead the tape: one randn per condition before the video draw
+    cond_shape = (1, 24, 1, 30, 52)
+    conditioned = h3_hybrid.draw_initial_noise(1234, geometry, [cond_shape, cond_shape])
+    generator = torch.Generator(device="cpu").manual_seed(1234)
+    cond0 = torch.randn(cond_shape, generator=generator, dtype=torch.float32, device="cpu").numpy()
+    cond1 = torch.randn(cond_shape, generator=generator, dtype=torch.float32, device="cpu").numpy()
+    video = torch.randn((1, 24, 7, 30, 52), generator=generator, dtype=torch.float32,
+                        device="cpu").numpy()
+    check("conditioning draws lead the tape in presentation order (first, then end)",
+          np.array_equal(conditioned["condition_noises"][0], cond0)
+          and np.array_equal(conditioned["condition_noises"][1], cond1)
+          and np.array_equal(conditioned["video_noise"], video)
+          and not np.array_equal(conditioned["video_noise"], first["video_noise"]))
+    check("the drawn tape honours the geometry",
+          first["video_noise"].shape == (1, 24, 7, 30, 52)
+          and first["audio_noise"].shape == (1, 32, 2, 42)
+          and first["video_noise"].dtype == np.dtype("<f4"))
+
+
+def section_h3_prestage() -> None:
+    """H: the pre-stage flow with everything heavy injected - staging layout, the
+    handoff spec, the misalignment refusals, and the benchmark refusal."""
+    import numpy as np
+    from app.engine import engine_bridge, h3_hybrid
+    from app.engine.ipc import staging
+    from app.engine.ipc.native_client import ZethusCoreClient
+
+    order: list[str] = []
+
+    def fake_encode(job, note=None, items=()):
+        order.append("encode")
+        order.append(f"items:{len(items)}")
+        return {"context": np.ones((1, 9, 8), dtype="<u2"),      # bf16-bit-shaped payload
+                "token_tags": np.ones((1, 9), dtype="<i8"),
+                "prompt": job.get("prompt"), "family": "h3_fl2va"}
+
+    def fake_draw(seed, geometry, condition_shapes=None):
+        order.append("draw")
+        return {"video_noise": np.full((1, 24, geometry["latent_t"], geometry["latent_h"],
+                                        geometry["latent_w"]), 0.5, dtype="<f4"),
+                "audio_noise": np.zeros((1, 32, 2, geometry["audio_t"]), dtype="<f4"),
+                "condition_noises": [np.full(shape, 0.25, dtype="<f4")
+                                     for shape in (condition_shapes or ())]}
+
+    def fake_flush(note=None):
+        order.append("flush")
+        return {"pipelines_released": 0, "gc_collected": True, "cache_emptied": False}
+
+    conditioning = [{"anchor": "first", "latent": np.full((1, 24, 1, 30, 52), 0.75, dtype="<f4"),
+                     "shape": (1, 24, 1, 30, 52), "timestep": h3_hybrid.VISUAL_COND_TIMESTEP,
+                     "presentation": np.zeros((1, 30, 52, 3), dtype="<f4")}]
+    job = {"job_id": "h3_pre_1", "model_id": "MiniMax-H3-FL2VA_int8_convrot",
+           "prompt": "a lantern festival at night", "resolution": "832x480",
+           "frames": 22, "steps": 8, "seed": 1234,
+           "image_b64": "data:image/png;base64,AAAA"}   # the conditioning the probe injects
+    staged = h3_hybrid.h3_prestage(job, emit=lambda e: None, encode=fake_encode, draw=fake_draw,
+                                   flush=fake_flush, conditions=conditioning, staging_root=ROOT)
+    check("the pre-stage encodes (with the condition shown to the encoder), draws, then flushes",
+          order == ["encode", "items:1", "draw", "flush"], str(order))
+    check("the staged tape files exist with the exact geometry",
+          Path(staged["initial_video_noise_path"]).is_file()
+          and staging.read_safetensors(staged["initial_video_noise_path"])["video_noise"].shape
+          == (1, 24, 7, 30, 52)
+          and staging.read_safetensors(staged["initial_audio_noise_path"])["audio_noise"].shape
+          == (1, 32, 2, 42))
+    header, _data = staging.read_safetensors_header(staged["text_hidden_states_path"])
+    tags_read = staging.read_safetensors(staged["text_token_tags_path"])["token_tags"]
+    check("the context stages as BF16 bits and the tags as I32",
+          header["hidden_states"]["dtype"] == "BF16" and header["hidden_states"]["shape"] == [1, 9, 8]
+          and tags_read.dtype.str.endswith("i4") and tags_read.shape == (1, 9),
+          json.dumps(header))
+    cond = staging.read_safetensors(staged["first_frame_latent_path"])
+    manifest = json.loads(Path(staged["staging"]["dir"], "manifest.json").read_text(encoding="utf-8"))
+    check("the conditioning latent stages with its noise-aug draw and manifest metadata",
+          set(cond) == {"latent", "cond_noise"}
+          and cond["latent"].shape == (1, 24, 1, 30, 52)
+          and manifest["first_frame_latent"]["anchor"] == "first"
+          and abs(manifest["first_frame_latent"]["timestep"]
+                  - h3_hybrid.VISUAL_COND_TIMESTEP) < 1e-9,
+          json.dumps(manifest.get("first_frame_latent", {})))
+    check("the manifest names the job, the prompt, the seed and the geometry",
+          manifest["job_id"] == "h3_pre_1" and manifest["prompt"] == job["prompt"]
+          and manifest["seed"] == 1234 and manifest["geometry"]["latent_t"] == 7
+          and manifest["geometry"]["audio_t"] == 42)
+    check("the staged dict carries the hybrid components and the resolved attention",
+          staged["hybrid_components"] == ["text_encoder"] and staged["attention_mode"] in
+          ("veda", "flash", "sdpa"), staged.get("attention_mode"))
+    spec = ZethusCoreClient._generate_spec(ZethusCoreClient.__new__(ZethusCoreClient),
+                                           {**job, **staged})
+    check("the handoff spec carries the v1.2 refs (tags, both noise tapes, condition, attention)",
+          spec.get("text_hidden_states", {}).get("path") == staged["text_hidden_states_path"]
+          and spec.get("text_token_tags", {}).get("path") == staged["text_token_tags_path"]
+          and spec.get("initial_video_noise", {}).get("path") == staged["initial_video_noise_path"]
+          and spec.get("initial_audio_noise", {}).get("path") == staged["initial_audio_noise_path"]
+          and spec.get("first_frame_latent", {}).get("path") == staged["first_frame_latent_path"]
+          and spec.get("attention_mode") == staged["attention_mode"],
+          json.dumps(spec, default=str)[:200])
+    # misaligned material is refused: tags that do not match the context tokens
+    def bad_tags(job, note=None, items=()):
+        return {"context": np.ones((1, 9, 8), dtype="<u2"),
+                "token_tags": np.ones((1, 4), dtype="<i8"), "prompt": "p", "family": "h3_fl2va"}
+
+    base = dict(emit=lambda e: None, encode=fake_encode, draw=fake_draw,
+                flush=fake_flush, conditions=[], staging_root=ROOT)
+    for label, overrides in (("a misaligned tape", {"draw": lambda s, g, c=None: {
+                                "video_noise": np.zeros((1, 24, 3, 30, 52), dtype="<f4"),
+                                "audio_noise": np.zeros((1, 32, 2, 42), dtype="<f4"),
+                                "condition_noises": []}}),
+                             ("a misaligned tag count", {"encode": bad_tags})):
+        try:
+            h3_hybrid.h3_prestage(job, **{**base, **overrides})
+            check(f"{label} is refused rather than staged", False, "no error")
+        except RuntimeError as exc:
+            check(f"{label} is refused rather than staged", True, str(exc)[:80])
+    try:
+        h3_hybrid.h3_prestage({**job, "benchmark": True}, **base)
+        check("a benchmark H3 job is refused the hybrid route", False, "not refused")
+    except engine_bridge.HybridStagingRefused:
+        check("a benchmark H3 job is refused the hybrid route", True)
+    import shutil
+    shutil.rmtree(staged["staging"]["dir"], ignore_errors=True)
+
+
+def section_h3_dispatch() -> None:
+    """H, dispatch: a promoted h3_fl2va hybrid entry routes through the mock core,
+    the pre-stage runs before the handoff, and the receipt names the components."""
+    import numpy as np
+    from app.engine import engine_bridge, h3_hybrid
+    from app.engine.ipc import mock_core
+
+    manifest = ROOT / "Temp" / "h3_hybrid_routes.json"
+    manifest.write_text(json.dumps({"version": 1, "minimum_qualification": "e2e_verified",
+                                    "routes": [{"family": "h3_fl2va",
+                                                "capability_cell": "windows+gfx1100",
+                                                "mode": "hybrid",
+                                                "hybrid_components": ["text_encoder"],
+                                                "qualification": "e2e_verified",
+                                                "reason": "probe h3 hybrid"}]}), encoding="utf-8")
+    os.environ["ZETHUS_NATIVE_ROUTES"] = str(manifest)
+    real_prestage = engine_bridge.hybrid_prestage
+
+    def cpu_prestage(job, *, emit, **_kwargs):
+        return h3_hybrid.h3_prestage(
+            job, emit=emit,
+            encode=lambda job, note=None, items=(): {
+                "context": np.ones((1, 6, 8), dtype="<u2"),
+                "token_tags": np.ones((1, 6), dtype="<i8"),
+                "prompt": job.get("prompt"), "family": "h3_fl2va"},
+            draw=lambda seed, geometry, shapes=None: {
+                "video_noise": np.zeros((1, 24, geometry["latent_t"], geometry["latent_h"],
+                                         geometry["latent_w"]), dtype="<f4"),
+                "audio_noise": np.zeros((1, 32, 2, geometry["audio_t"]), dtype="<f4"),
+                "condition_noises": []},
+            flush=lambda note=None: {"pipelines_released": 0, "gc_collected": True,
+                                     "cache_emptied": False},
+            conditions=[], staging_root=ROOT)
+
+    engine_bridge.hybrid_prestage = cpu_prestage
+    try:
+        from app.engine.ipc import routing
+        routing._core_caps_cache["capabilities"] = None      # the earlier section's TTL cache
+        ctl, evt = P.control_endpoint(), P.event_endpoint()
+        mock = mock_core.MockZethusCore(ctl, evt,
+                                        capabilities={"model.h3_fl2va": "e2e_verified"},
+                                        steps=2, step_seconds=0.02)
+        mock.start()
+        time.sleep(0.2)
+        try:
+            events: list[dict] = []
+            job = {"job_id": "h3_dispatch_1", "model_id": "MiniMax-H3-FL2VA_int8_convrot",
+                   "prompt": "rain on neon glass", "resolution": "832x480",
+                   "frames": 22, "steps": 2, "seed": 1234}
+            result = engine_bridge.dispatch_generate(job, emit=events.append,
+                                                     hardware={"vendor": "AMD", "backend": "rocm",
+                                                               "device": "AMD Radeon RX 7900 XTX"})
+            route = next(e for e in events if e.get("event") == "route_selected")["route"]
+            check("the promoted h3_fl2va entry routes hybrid with both stages named",
+                  route["mode"] == "hybrid" and "text_encoder" in route["reason"],
+                  route["reason"][:110])
+            spec = mock.received_specs[-1]
+            check("the core received the v1.2 spec (tape refs + attention)",
+                  spec.get("initial_video_noise", {}).get("path", "").endswith("video_noise.safetensors")
+                  and spec.get("initial_audio_noise", {}).get("path", "").endswith("audio_noise.safetensors")
+                  and spec.get("text_token_tags", {}).get("path", "").endswith("text_token_tags.safetensors")
+                  and spec.get("attention_mode") in ("veda", "flash", "sdpa"),
+                  json.dumps({k: spec.get(k) for k in ("initial_video_noise", "attention_mode")},
+                             default=str))
+            check("the receipt says hybrid with the component route",
+                  result is not None and result.get("execution_mode") == "hybrid"
+                  and result.get("hybrid_components") == ["text_encoder"]
+                  and result.get("component_routes", {}).get("text_encoder")
+                  == "python_compatibility",
+                  json.dumps({k: result.get(k) for k in ("execution_mode", "hybrid_components")}))
+        finally:
+            mock.stop()
+    finally:
+        engine_bridge.hybrid_prestage = real_prestage
+        os.environ.pop("ZETHUS_NATIVE_ROUTES", None)
+        manifest.unlink(missing_ok=True)
+        import shutil
+        shutil.rmtree(ROOT / "Temp" / "ipc_staging" / "h3_dispatch_1", ignore_errors=True)
+
+
 def main() -> int:
     started = time.time()
-    print("== Z-110 hybrid pre-stage probe ==")
+    print("== Z-110 + Z-141 hybrid pre-stage probe ==")
     section_protocol()
+    section_protocol_v12()
     section_real_contract()
     section_staging()
     section_order_and_dispatch()
+    section_h3_geometry()
+    section_h3_noise()
+    section_h3_prestage()
+    section_h3_dispatch()
     failed = [r for r in results if not r["pass"]]
     RECEIPTS.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     receipt = RECEIPTS / f"{stamp}_hybrid_prestage.json"
     receipt.write_text(json.dumps({
-        "task": "Z-110", "agent": "ZCode-1: Agent-Bridge",
+        "task": "Z-110 + Z-141", "agent": "ZCode-1: Agent-Bridge",
         "verdict": "PASS" if not failed else "FAIL",
         "checks": len(results), "failed": len(failed),
         "duration_s": round(time.time() - started, 2), "results": results}, indent=2),

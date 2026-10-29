@@ -358,6 +358,23 @@ class ZethusCoreClient:
             spec["loras"] = [{"name": str(entry.get("name") or entry.get("id") or ""),
                               "strength": float(entry.get("strength", entry.get("weight", 0.0)))}
                              for entry in job["loras"]]
+        # v1.2 (Z-141/Z-128): the H3 hybrid handoff. The staged token tags and the
+        # deterministic CPU noise tape travel as store paths (the core reads them
+        # itself); the attention contract and the conditioning latents complete the spec.
+        if job.get("text_token_tags_path"):
+            spec["text_token_tags"] = {"path": job["text_token_tags_path"]}
+        if job.get("initial_video_noise_path"):
+            spec["initial_video_noise"] = {"path": job["initial_video_noise_path"]}
+        if job.get("initial_audio_noise_path"):
+            spec["initial_audio_noise"] = {"path": job["initial_audio_noise_path"]}
+        if job.get("first_frame_latent_path"):
+            spec["first_frame_latent"] = {"path": job["first_frame_latent_path"]}
+        if job.get("end_frame_latent_path"):
+            spec["end_frame_latent"] = {"path": job["end_frame_latent_path"]}
+        if job.get("attention_mode"):
+            spec["attention_mode"] = str(job["attention_mode"])
+        if job.get("attention_sparsity") is not None:
+            spec["attention_sparsity"] = float(job["attention_sparsity"])
         return spec
 
     # ---- event consumption ----------------------------------------------------

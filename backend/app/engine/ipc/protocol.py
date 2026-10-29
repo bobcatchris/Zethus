@@ -15,7 +15,11 @@ import os
 import sys
 
 PROTOCOL_MAJOR = 1
-PROTOCOL_MINOR = 1                 # 1.1: hybrid staging fields on GenerateSpec (Z-110)
+PROTOCOL_MINOR = 2                 # 1.1: hybrid staging fields on GenerateSpec (Z-110)
+                                  # 1.2: H3 hybrid tape fields (Z-131): GenerateSpec tags 25..31
+                                  #      (token tags, initial video/audio noise, attention mode
+                                  #      and sparsity, first/end frame latents) and JobOutcome's
+                                  #      typed output_video_latent / output_audio_latent refs
 SCHEMA_REVISION = 1
 
 # Envelope.kind — every frame on either channel carries exactly one of these.

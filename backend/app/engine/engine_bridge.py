@@ -2277,19 +2277,27 @@ def _encode_text_hidden_states_worker(job: dict, note=None) -> dict:
             "prompt": prompt, "negative_prompt": negative, "family": family}
 
 
-def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=None) -> dict:
-    """The explicit hybrid text pre-stage (Z-110).
+def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=None,
+                    conditions=None) -> dict:
+    """The explicit hybrid pre-stage (Z-110; the H3 family has its own, Z-141).
 
     1. encode the prompt (and the negative prompt) with the Python-resident text encoder;
     2. stage the hidden states as safetensors under ``Temp/ipc_staging/<job>/``;
     3. release the resident pipeline and flush VRAM (release -> gc -> empty_cache);
     4. return the GenerateSpec additions the handoff needs.
 
-    ``encode`` and ``flush`` are injectable so the probe runs this on the CPU with no torch
-    and no model. A benchmark/strict job is refused here, not silently hybridised.
+    ``h3_fl2va`` dispatches to :func:`app.engine.h3_hybrid.h3_prestage`, which stages the
+    Qwen3-VL context and token tags plus the deterministic CPU noise tape. ``encode``,
+    ``conditions`` and ``flush`` are injectable so the probes run this on the CPU with no
+    torch and no model. A benchmark/strict job is refused here, not silently hybridised.
     """
     from .ipc import staging
 
+    family = resolve_family(job.get("model_id") or "")
+    if family == "h3_fl2va":
+        from . import h3_hybrid
+        return h3_hybrid.h3_prestage(job, emit=emit, encode=encode, flush=flush,
+                                     conditions=conditions, staging_root=staging_root)
     job_id = job.get("job_id") or "unnamed"
     if job.get("benchmark") or job.get("strict_backend"):
         raise HybridStagingRefused(
@@ -2379,12 +2387,21 @@ def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | Non
     finally:
         client.close()
     if decision.mode == "hybrid":
+        components = staged.get("hybrid_components", [HYBRID_TEXT_ENCODER])
+        if any(component in ("video_vae", "audio_vae") for component in components):
+            # the route keeps the VAE decode + mux here (Z-129 multi-component hybrid):
+            # the core returns its final latents as output refs and the Python post-stage
+            # turns them into the served artifact. Missing refs fail the job loudly -
+            # the route promised a post-stage, so a latent-less result is never returned
+            # as if it were a video.
+            from . import h3_hybrid
+            result = h3_hybrid.h3_poststage(job, result or {}, emit=emit)
         routes = dict((result or {}).get("component_routes") or {})
-        for component in staged.get("hybrid_components", [HYBRID_TEXT_ENCODER]):
+        for component in components:
             routes[component] = "python_compatibility"
         result = {**result, "execution_mode": "hybrid",
-                  "hybrid_components": staged.get("hybrid_components", [HYBRID_TEXT_ENCODER]),
-                  "component_routes": routes, "staging": staged.get("staging"),
+                  "hybrid_components": components, "component_routes": routes,
+                  "staging": staged.get("staging"),
                   "staging_flush": staged.get("flush")}
     if result and not result.get("video_url") and result.get("output_file"):
         from pathlib import Path

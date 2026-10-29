@@ -92,6 +92,19 @@ REGISTRY: dict[str, dict[int, tuple[str, str]]] = {
         22: ("negative_text_hidden_states", "m:PayloadRef"),
         23: ("camera_motion", "s"),
         24: ("loras", "*m:LoraSpec"),
+        # v1.2 (Z-131): the H3 hybrid handoff - the encoder's per-token tags, the deterministic
+        # CPU noise tape, the attention contract and the first/end frame conditioning latents
+        25: ("text_token_tags", "m:PayloadRef"),
+        26: ("initial_video_noise", "m:PayloadRef"),
+        27: ("initial_audio_noise", "m:PayloadRef"),
+        28: ("attention_mode", "s"),
+        # the .proto spells this float (fixed32). wire.py decodes a fixed32 frame natively for
+        # any float kind; the Python encoder writes a double, which a float-spelled peer skips
+        # as an unknown field - safe for the default 0.0 (absent under proto3), and a nonzero
+        # override only travels once wire.py grows a fixed32 kind
+        29: ("attention_sparsity", "d"),
+        30: ("first_frame_latent", "m:PayloadRef"),
+        31: ("end_frame_latent", "m:PayloadRef"),
     },
     "LoraSpec": {
         1: ("name", "s"),
@@ -191,6 +204,11 @@ REGISTRY: dict[str, dict[int, tuple[str, str]]] = {
         4: ("cancel_latency_ms", "d"),
         5: ("flag_set_ms", "d"),
         6: ("wall_s", "d"),
+        # v1.2 (Z-131): the core's final denoised latents as staged safetensors refs, which the
+        # Python post-stage decodes. They travel typed, NOT inside result_json, so a 1.1 gateway
+        # finds result_json without them (it has no post-stage to run anyway)
+        7: ("output_video_latent", "m:PayloadRef"),
+        8: ("output_audio_latent", "m:PayloadRef"),
     },
     "GenericEvent": {
         1: ("json", "b"),                      # the whole original event dict minus event/job_id/ts
@@ -307,12 +325,14 @@ def _outcome_dict(oc: dict) -> dict:
         out.update(extra)
     if oc.get("error"):
         out["error"] = oc["error"]
-    if "cancel_latency_ms" in oc:
-        out["cancel_latency_ms"] = oc["cancel_latency_ms"]
-    if "flag_set_ms" in oc:
-        out["flag_set_ms"] = oc["flag_set_ms"]
-    if "wall_s" in oc:
-        out["wall_s"] = oc["wall_s"]
+    for src in ("cancel_latency_ms", "flag_set_ms", "wall_s"):
+        if src in oc:
+            out[src] = oc[src]
+    # v1.2 typed latent refs (Z-131): a 1.2 core sets them here instead of inside result_json;
+    # a hand-built frame that carries both is resolved in favour of the typed field
+    for name in ("output_video_latent", "output_audio_latent"):
+        if oc.get(name) is not None:
+            out[name] = oc[name]
     return out
 
 
@@ -347,6 +367,11 @@ def dict_to_event(event: dict, *, mode: str = "native", reason: str = "") -> dic
                   "worker_stopped", "settings_queued"):
         oc: dict = {"status": name}
         rest = {k: v for k, v in event.items() if k not in ("event", "job_id", "ts")}
+        # v1.2 (Z-131): the two latent refs leave result_json and travel typed - a 1.1
+        # gateway must find result_json without them (it has no post-stage to run)
+        for latent_field in ("output_video_latent", "output_audio_latent"):
+            if isinstance(rest.get(latent_field), dict):
+                oc[latent_field] = rest.pop(latent_field)
         oc["result_json"] = json.dumps(rest, separators=(",", ":")).encode("utf-8")
         if "error" in event:
             oc["error"] = str(event["error"])
