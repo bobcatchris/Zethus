@@ -276,6 +276,17 @@ class EngineWorker:
     # ---- plumbing ---------------------------------------------------------
     def emit(self, event: dict):
         event.setdefault("ts", time.time())
+        # Z-132: every event states the engine's active modes and the last WDDM figures, so any single
+        # event in a receipt tells what was configured and what the OS charges the card. Module-global
+        # reads only - emit() is on the per-step path and must stay free of I/O.
+        event.setdefault("attention", config.attention_mode())
+        event.setdefault("memory_profile", config.MEMORY_PROFILE)
+        try:
+            from . import rocm_pacing
+            event.setdefault("vram_dedicated_os_mb", round(rocm_pacing.last_process_dedicated_mb, 1))
+            event.setdefault("vram_shared_process_mb", round(rocm_pacing.last_process_shared_mb, 1))
+        except Exception:                       # a telemetry stamp must never break the event
+            pass
         try:
             self.evt_q.put(event, timeout=2)
         except Exception:                       # gateway gone: drop, never block the GPU loop
@@ -828,8 +839,12 @@ class EngineWorker:
         try:
             applied = self._apply_pending_settings()
             hardware = self.describe_gpu()
+            # Z-132: name the attention backend the job's family will really use (for h3 families
+            # "auto" resolves to veda), so a receipt's first event already says what ran.
+            job_family = engine_bridge.resolve_family(job.get("model_id") or "")
             self.emit({"event": "job_started", "job_id": job_id, "dispatch_ms": round(job.get("dispatch_ms", 0.0), 1),
                        "kind": job.get("kind", "generate"), **({"settings_applied": applied} if applied else {}),
+                       **({"attention_resolved": config.attention_for(job_family)} if job_family else {}),
                        **hardware})
             if job.get("kind") == "benchmark":
                 result = self._benchmark_gemm(flag)

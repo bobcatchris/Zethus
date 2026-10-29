@@ -585,6 +585,44 @@ def test_post_unload_health_contract():
           isinstance(live, str) and live != "", live)
 
 
+# --------------------------------------------------------------- 13. per-event mode + WDDM telemetry (Z-132)
+def test_event_mode_stamp():
+    """Every worker event must state the active attention mode, the memory profile and the last WDDM
+    figures (Z-132): any single event in a receipt then says what was configured and what the OS
+    charges the card, without the reader having to correlate with worker_ready."""
+    w = _fresh_worker()
+    saved_attn, saved_hm = rocm_pacing.last_process_dedicated_mb, rocm_pacing.last_process_shared_mb
+    try:
+        rocm_pacing.last_process_dedicated_mb = 3822.0
+        rocm_pacing.last_process_shared_mb = 130.9
+        w.emit({"event": "step_progress", "job_id": "zethus_job_z132"})
+        evt = _drain(w)[0]
+        check("a plain event carries the attention mode and the memory profile",
+              evt.get("attention") == config.attention_mode() and evt.get("memory_profile") == config.MEMORY_PROFILE,
+              f"attention={evt.get('attention')} profile={evt.get('memory_profile')}")
+        check("a plain event carries the WDDM OS dedicated and shared figures",
+              evt.get("vram_dedicated_os_mb") == 3822.0 and evt.get("vram_shared_process_mb") == 130.9,
+              f"os={evt.get('vram_dedicated_os_mb')} shared={evt.get('vram_shared_process_mb')}")
+
+        # an event that already carries the figures keeps its own value (the monitor's reading wins)
+        w.emit({"event": "vram", "job_id": "zethus_job_z132", "vram_dedicated_os_mb": 111.0})
+        evt = _drain(w)[0]
+        check("an event's own reading is not overwritten by the stamp", evt.get("vram_dedicated_os_mb") == 111.0)
+
+        # the resolved attention mode for a family that resolves away from the configured default
+        config.set_attention_mode("auto")
+        check("an h3 family resolves to its veda default under 'auto'",
+              config.attention_for("h3_fl2va") == "veda", config.attention_for("h3_fl2va"))
+        check("a non-h3 family resolves to the platform default under 'auto'",
+              config.attention_for("wan22") == config.attention_for("not-a-family"))
+        config.set_attention_mode("flash")
+        check("an explicit mode wins for every family",
+              config.attention_for("h3_fl2va") == "flash" and config.attention_for("wan22") == "flash")
+    finally:
+        config.set_attention_mode("auto")
+        rocm_pacing.last_process_dedicated_mb, rocm_pacing.last_process_shared_mb = saved_attn, saved_hm
+
+
 def main() -> int:
     test_flush_polls_cancel()
     test_paced_matmul_aborts_mid_flight()
@@ -597,6 +635,7 @@ def main() -> int:
     test_dedicated_os_guard()
     test_serve_loop_idle_unload()
     test_serve_loop_worker_exit()
+    test_event_mode_stamp()
     test_post_unload_health_contract()
     print(f"\n{len(PASS)} PASS / {len(FAIL)} FAIL")
     if FAIL:
