@@ -62,8 +62,43 @@ export function rackPayload(
   };
 }
 
-/** "Last frame · 24 control frames (V)": what the rack holds, in one line. */
-export function rackSummary(endUrl: string | null, guideFrames: readonly string[], guideMode: GuideMode): string {
+// -----------------------------------------------------------------------------------------------------------
+// The rack's width budget (Z-133)
+//
+// The rack has to fit a 360 px phone without a horizontal scrollbar (`scrollWidth == innerWidth`), which means
+// its columns must be able to shrink to nothing and its slots must be allowed to truncate. The stylesheet does
+// that with `grid-template-columns: repeat(2, minmax(0, 1fr))` and `min-width: 0` on the pick; these numbers
+// are the same budget written down, so `tools/ops/probe_h3_rack.mjs` can prove the arithmetic against the CSS
+// instead of trusting a screenshot taken on one machine.
+// -----------------------------------------------------------------------------------------------------------
+
+/** The narrowest viewport the rack must survive, in CSS px (the phone sheet). */
+export const RACK_NARROW_VIEWPORT_PX = 360;
+
+/** `.deck-body`'s horizontal padding, each side. */
+export const DECK_BODY_PAD_PX = 16;
+
+/** The deck's own left border, which sits inside the sheet's width. */
+export const DECK_BORDER_PX = 1;
+
+/** `.rack`'s column gap. */
+export const RACK_GAP_PX = 6;
+
+/** Columns in `.rack`'s grid (first frame, last frame; the control clip spans both). */
+export const RACK_COLUMNS = 2;
+
+/** Width the rack's grid may occupy at `viewport` px, after the deck's padding and border. */
+export function rackContentWidth(viewport: number = RACK_NARROW_VIEWPORT_PX): number {
+  return viewport - DECK_BODY_PAD_PX * 2 - DECK_BORDER_PX;
+}
+
+/** Width of one rack column at `viewport` px: the tracks are `1fr`, so this is what each slot really gets. */
+export function rackColumnWidth(viewport: number = RACK_NARROW_VIEWPORT_PX): number {
+  const tracks = rackContentWidth(viewport) - RACK_GAP_PX * (RACK_COLUMNS - 1);
+  return tracks / RACK_COLUMNS;
+}
+
+/** "Last frame · 24 control frames (V)": what the rack holds, in one line. */export function rackSummary(endUrl: string | null, guideFrames: readonly string[], guideMode: GuideMode): string {
   const parts: string[] = [];
   if (endUrl) parts.push("last frame");
   if (guideFrames.length > 0) {

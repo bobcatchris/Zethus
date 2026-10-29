@@ -8,7 +8,10 @@ import { useEffect } from "react";
 import { Cpu } from "lucide-react";
 import {
   activeProfileLabel,
+  attentionChipLabel,
+  attentionHint,
   attentionOptions,
+  attentionResolutionNote,
   describeBackend,
   describeVram,
   pendingNote,
@@ -16,6 +19,7 @@ import {
   profileOptions,
 } from "@/lib/engineSettings";
 import { useEngineStore } from "@/store/useEngineStore";
+import { useModelStore } from "@/store/useModelStore";
 import { cn } from "@/lib/utils";
 
 export function HardwareSettings() {
@@ -24,6 +28,12 @@ export function HardwareSettings() {
   const fetchSettings = useEngineStore((s) => s.fetchSettings);
   const setMemoryProfile = useEngineStore((s) => s.setMemoryProfile);
   const setAttention = useEngineStore((s) => s.setAttention);
+  // The selected checkpoint's family is what Auto resolves against, so the note under the chips names it
+  // instead of describing the rule in the abstract (Z-134).
+  const selectedModelId = useModelStore((s) => s.selectedModelId);
+  const family = useModelStore(
+    (s) => s.models.find((m) => m.model_id === selectedModelId)?.engine_family ?? null
+  );
 
   useEffect(() => {
     void fetchSettings();
@@ -85,17 +95,18 @@ export function HardwareSettings() {
               type="button"
               role="radio"
               aria-checked={settings.attention === option.id}
+              aria-label={attentionChipLabel(option.id)}
               disabled={saving}
-              title={option.label}
+              title={`${attentionChipLabel(option.id)} - ${attentionHint(option.id)}`}
               onClick={() => void setAttention(option.id)}
               className={cn("tool sm", settings.attention === option.id && "on")}
             >
-              {option.id === "auto" ? "Auto" : option.id.toUpperCase()}
+              {attentionChipLabel(option.id)}
             </button>
           ))}
         </div>
-        <p className="text-[11px] leading-snug text-muted-foreground">
-          {attentions.find((option) => option.id === settings.attention)?.label ?? "Auto"}
+        <p className="text-[11px] leading-snug text-muted-foreground" role="status">
+          {attentionResolutionNote(settings, family)}
         </p>
       </div>
 

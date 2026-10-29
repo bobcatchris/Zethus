@@ -16,6 +16,7 @@
  *   - a component's route is reported in the gateway's own word. `python_compatibility` is the plan's term for
  *     "this component still runs on the Python worker while the rest is native", and it is shown as such.
  */
+import { readAttentionResolved, readShotTiming, type ShotTiming } from "@/lib/shotTiming";
 
 /** How a job ran: on the native core, split between the two engines, or entirely on the Python worker. */
 export type ExecutionMode = "native" | "hybrid" | "legacy";
@@ -32,6 +33,13 @@ export interface ShotProvenance {
   componentRoutes?: Record<string, string>;
   /** Kernel identifiers the core used, when it reported any. */
   kernelIds?: string[];
+  /** What the run cost, per phase and per step (Z-134), when the job reported it. */
+  timing?: ShotTiming;
+  /**
+   * The attention backend the family really used (`attention_resolved`, Z-132). The worker resolves it, so it
+   * is a fact about the run rather than the panel's setting; absent on a gateway that predates the field.
+   */
+  attentionResolved?: string;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -94,11 +102,18 @@ export function readProvenance(source: unknown): ShotProvenance | null {
 
   const kernelIds = stringList(wire.kernel_ids) ?? stringList(result?.kernel_ids) ?? undefined;
 
+  // the run's cost and the backend it resolved to (Z-134). Both are read from the terminal event's own report
+  // and from a job record alike, and both are left out rather than defaulted when the job said nothing.
+  const timing = readShotTiming(wire) ?? undefined;
+  const attentionResolved = readAttentionResolved(wire) ?? undefined;
+
   if (
     executionMode === null &&
     routeReason === undefined &&
     componentRoutes === undefined &&
-    kernelIds === undefined
+    kernelIds === undefined &&
+    timing === undefined &&
+    attentionResolved === undefined
   ) {
     return null;
   }
@@ -107,6 +122,8 @@ export function readProvenance(source: unknown): ShotProvenance | null {
     ...(routeReason !== undefined ? { routeReason } : {}),
     ...(componentRoutes !== undefined ? { componentRoutes } : {}),
     ...(kernelIds !== undefined ? { kernelIds } : {}),
+    ...(timing !== undefined ? { timing } : {}),
+    ...(attentionResolved !== undefined ? { attentionResolved } : {}),
   };
 }
 
@@ -124,6 +141,8 @@ export function mergeProvenance(
   if (next?.routeReason !== undefined) merged.routeReason = next.routeReason;
   if (next?.componentRoutes !== undefined) merged.componentRoutes = next.componentRoutes;
   if (next?.kernelIds !== undefined) merged.kernelIds = next.kernelIds;
+  if (next?.timing !== undefined) merged.timing = next.timing;
+  if (next?.attentionResolved !== undefined) merged.attentionResolved = next.attentionResolved;
   return merged;
 }
 
@@ -138,6 +157,8 @@ export function provenanceOf(item: ShotProvenance | null | undefined): ShotProve
   if (item.routeReason !== undefined) out.routeReason = item.routeReason;
   if (item.componentRoutes !== undefined) out.componentRoutes = item.componentRoutes;
   if (item.kernelIds !== undefined) out.kernelIds = item.kernelIds;
+  if (item.timing !== undefined) out.timing = item.timing;
+  if (item.attentionResolved !== undefined) out.attentionResolved = item.attentionResolved;
   return Object.keys(out).length > 0 ? out : null;
 }
 

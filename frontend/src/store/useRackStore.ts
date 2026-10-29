@@ -7,12 +7,31 @@ if (import.meta.hot) {
 }
 
 /**
- * The conditioning rack's contents (owner msg-010, Z-051): the last frame and the control clip's sampled
- * frames. Kept in memory only - both are pictures of a file the user dropped in, and a stored data URL for 64
- * frames would fill the browser's quota. "+ New" clears them with the session.
+ * The conditioning rack's contents (owner msg-010, Z-051; H3 slots Z-133): the clip's two ends, the control
+ * clip's sampled frames, and - for a MiniMax H3 checkpoint - the shape and length the rack pins.
+ *
+ * Both ends are slots of their own. The first frame is normally the composer's conditioning still (a shot on
+ * the stage, a dropped photo), so `startUrl` is only set when the director drops one *here*; `swap()` is the
+ * move that matters in practice ("I had them the wrong way round"), and it exchanges the two without
+ * re-reading either file. A slot is cleared on its own, and `clear()` empties the rack with the session.
+ *
+ * `shape` and `frames` are the rack's H3 choices, kept as the preset's own spelling so the request and the
+ * chip cannot drift: `shape` is a `H3_SIZE_PRESETS` id and `frames` a count from `H3_FRAME_PRESETS`. Both are
+ * null until the director picks one, and null means "whatever the inspector would have sent", so a rack that
+ * was never touched changes nothing about a run.
+ *
+ * Kept in memory only: the slots hold pictures of files the user dropped in, and a stored data URL for 64
+ * sampled frames would fill the browser's quota.
  */
+export interface RackEnds {
+  startUrl: string | null;
+  endUrl: string | null;
+}
+
 interface RackState {
-  /** Last frame of the clip, as a data URL (the first frame lives in the composer's conditioning slot). */
+  /** First frame of the clip as a data URL. Null = the composer's conditioning slot is the first frame. */
+  startUrl: string | null;
+  /** Last frame of the clip, as a data URL (image_end). */
   endUrl: string | null;
   /** Control/source clip, sampled into stills by the browser. */
   guideFrames: string[];
@@ -21,22 +40,72 @@ interface RackState {
   guideName: string;
   /** True while the browser is sampling a clip. */
   sampling: boolean;
+  /** H3 shape preset id ("832x480"), or null to leave the inspector's own shape alone. */
+  shape: string | null;
+  /** H3 frame count from the 17 + 5k lattice, or null to leave the inspector's own length alone. */
+  frames: number | null;
+  setStart: (url: string | null) => void;
   setEnd: (url: string | null) => void;
+  /** Exchange the two ends. Neither file is re-read; the slots just trade places. */
+  swap: () => void;
+  /** Clear one end ("start" or "end"), leaving the other alone. */
+  clearEnd: (slot: "start" | "end") => void;
   setGuide: (frames: string[], name: string) => void;
   setGuideMode: (mode: GuideMode) => void;
   setSampling: (on: boolean) => void;
+  /** Pick an H3 shape by preset id; null clears the choice. */
+  setShape: (id: string | null) => void;
+  /** Pick an H3 length; null clears the choice. */
+  setFrames: (frames: number | null) => void;
   clear: () => void;
 }
 
-export const useRackStore = create<RackState>()((set) => ({
+/**
+ * The two ends after a swap, as a pure function so the rule can be probed without a store
+ * (`tools/ops/probe_h3_rack.mjs`). Swapping an empty pair stays empty; swapping one filled slot moves it.
+ */
+export function swapEnds(ends: RackEnds): RackEnds {
+  return { startUrl: ends.endUrl, endUrl: ends.startUrl };
+}
+
+/** One end cleared, the other untouched. */
+export function clearEndOf(ends: RackEnds, slot: "start" | "end"): RackEnds {
+  return slot === "start" ? { ...ends, startUrl: null } : { ...ends, endUrl: null };
+}
+
+export const useRackStore = create<RackState>()((set, get) => ({
+  startUrl: null,
   endUrl: null,
   guideFrames: [],
   guideMode: "",
   guideName: "",
   sampling: false,
+  shape: null,
+  frames: null,
+  setStart: (startUrl) => set({ startUrl }),
   setEnd: (endUrl) => set({ endUrl }),
+  swap: () => {
+    const { startUrl, endUrl } = get();
+    set(swapEnds({ startUrl, endUrl }));
+  },
+  clearEnd: (slot) => {
+    const { startUrl, endUrl } = get();
+    set(clearEndOf({ startUrl, endUrl }, slot));
+  },
   setGuide: (guideFrames, guideName) => set({ guideFrames, guideName }),
   setGuideMode: (guideMode) => set({ guideMode }),
   setSampling: (sampling) => set({ sampling }),
-  clear: () => set({ endUrl: null, guideFrames: [], guideName: "", guideMode: "", sampling: false }),
+  setShape: (shape) => set({ shape }),
+  setFrames: (frames) => set({ frames }),
+  clear: () =>
+    set({
+      startUrl: null,
+      endUrl: null,
+      guideFrames: [],
+      guideName: "",
+      guideMode: "",
+      sampling: false,
+      shape: null,
+      frames: null,
+    }),
 }));

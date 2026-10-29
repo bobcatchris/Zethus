@@ -43,6 +43,13 @@ import {
   receiptRows,
   type ShotProvenance,
 } from "@/lib/engineProvenance";
+import {
+  attentionBadge,
+  formatMs,
+  phaseShare,
+  stepReadout,
+  withLiveSteps,
+} from "@/lib/shotTiming";
 import { noticeLabel } from "@/lib/jobFeatures";
 import { focusPrompt } from "@/lib/promptFocus";
 import { longestEdge, upscaleLabel } from "@/lib/upscaleChoice";
@@ -115,19 +122,39 @@ function PromptPlusChip({ text }: { text: string }) {
 }
 
 /**
- * The shot's receipt (Z-119): which engine rendered it, in one word, and - on a click - where each component of
- * the pipeline ran. `Native` is the core end to end, `Hybrid` is the core with part of the pipeline still on the
- * Python compatibility path, `Worker` is the Python worker alone. The breakdown is the only place the split is
- * spelled out, so a hybrid shot says exactly which components were native instead of leaving the word to imply
- * that all of them were.
+ * The shot's receipt (Z-119 / Z-134): which engine rendered it, in one word, and - on a click - where each
+ * component of the pipeline ran, what the run cost phase by phase, and which attention backend the family
+ * really resolved to. `Native` is the core end to end, `Hybrid` is the core with part of the pipeline still on
+ * the Python compatibility path, `Worker` is the Python worker alone. The breakdown is the only place the split
+ * is spelled out, so a hybrid shot says exactly which components were native instead of leaving the word to
+ * imply that all of them were.
  *
- * A shot the gateway never described shows nothing: no pill, no popover, no claim.
+ * A shot the gateway never described shows nothing: no pill, no popover, no claim. The same rule governs the
+ * timing: a phase the job did not report is not drawn as a zero, and a job that reported no step time shows no
+ * step line - the receipt never turns "unknown" into a number.
  */
-function ShotReceipt({ provenance }: { provenance: ShotProvenance }) {
+function ShotReceipt({
+  provenance,
+  liveSteps = [],
+  liveAttention = null,
+}: {
+  provenance: ShotProvenance;
+  /** The running job's step history, for the live s/step readout (empty once it has finished). */
+  liveSteps?: number[];
+  /** The running job's own `attention_resolved`, when the socket has carried it. */
+  liveAttention?: string | null;
+}) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLSpanElement>(null);
   const label = provenanceLabel(provenance);
   const rows = receiptRows(provenance);
+  // The live history is the freshest figure while a job runs; the stored timing is what it reported.
+  const timing = withLiveSteps(provenance.timing ?? null, liveSteps);
+  const step = timing ? stepReadout(timing) : null;
+  const attention = attentionBadge(liveAttention ?? provenance.attentionResolved);
+  // A shot can have a step time and no component routes (an older gateway, a still); the popover opens for
+  // anything there is to show rather than only for the route list.
+  const hasDetail = rows.length > 0 || step !== null || attention !== null;
 
   // Close the receipt when a click lands anywhere outside it, like the hardware flyout.
   useEffect(() => {
@@ -147,36 +174,65 @@ function ShotReceipt({ provenance }: { provenance: ShotProvenance }) {
         type="button"
         className="mode prov"
         data-provenance={provenance.executionMode}
-        aria-expanded={rows.length > 0 ? open : undefined}
-        aria-haspopup={rows.length > 0 ? "dialog" : undefined}
+        aria-expanded={hasDetail ? open : undefined}
+        aria-haspopup={hasDetail ? "dialog" : undefined}
         title={provenanceDetail(provenance)}
-        onClick={rows.length > 0 ? () => setOpen((value) => !value) : undefined}
+        onClick={hasDetail ? () => setOpen((value) => !value) : undefined}
       >
         {label}
-        {rows.length > 0 && (
+        {hasDetail && (
           <span className="prov-caret" aria-hidden="true">
             {open ? "▴" : "▾"}
           </span>
         )}
       </button>
 
-      {open && rows.length > 0 && (
+      {open && hasDetail && (
         <div role="dialog" aria-label="Shot receipt" className="receipt">
           <div className="receipt-head">
             <span className="receipt-title">Shot receipt</span>
+            {attention && (
+              <span className="receipt-attn" data-attn={attention.mode} title="Attention backend this family resolved to">
+                {attention.label}
+              </span>
+            )}
             <span className="receipt-mode" data-provenance={provenance.executionMode}>
               {label}
             </span>
           </div>
           {provenance.routeReason && <p className="receipt-reason">{provenance.routeReason}</p>}
-          <ul className="receipt-rows">
-            {rows.map((row) => (
-              <li key={row.component} className="receipt-row" data-where={row.compatibility ? "compat" : "native"}>
-                <span className="receipt-component">{row.component}</span>
-                <span className="receipt-where">{row.where}</span>
-              </li>
-            ))}
-          </ul>
+
+          {step && (
+            <div className="receipt-step">
+              <span className="receipt-step-value">{step.value}</span>
+              <span className="receipt-step-label">{step.caption}</span>
+            </div>
+          )}
+
+          {timing && timing.phases.length > 0 && (
+            <ul className="receipt-phases" aria-label="Phase breakdown">
+              {timing.phases.map((phase) => (
+                <li key={phase.key} className="receipt-phase" data-phase={phase.key}>
+                  <span className="receipt-phase-name">{phase.label}</span>
+                  <span className="receipt-phase-ms">{formatMs(phase.ms)}</span>
+                  <span className="receipt-phase-bar" aria-hidden="true">
+                    <span style={{ width: `${Math.round(phaseShare(phase, timing.totalMs) * 100)}%` }} />
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {rows.length > 0 && (
+            <ul className="receipt-rows">
+              {rows.map((row) => (
+                <li key={row.component} className="receipt-row" data-where={row.compatibility ? "compat" : "native"}>
+                  <span className="receipt-component">{row.component}</span>
+                  <span className="receipt-where">{row.where}</span>
+                </li>
+              ))}
+            </ul>
+          )}
           {provenance.kernelIds && provenance.kernelIds.length > 0 && (
             <p className="receipt-kernels" title={provenance.kernelIds.join("\n")}>
               {provenance.kernelIds.length} kernel id
@@ -224,6 +280,9 @@ export function Stage({ className }: { className?: string }) {
   const steps = useSettingsStore((s) => s.steps);
 
   const telemetry = useZethusStore((s) => s.telemetry);
+  // The receipt's live figures (Z-134): the step history behind the converged s/step, and the backend this
+  // job's family resolved to, which the worker stamps on the job's own first event (Z-132).
+  const stepTimes = useZethusStore((s) => s.stepTimes);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const heroVideoRef = useRef<HTMLVideoElement>(null);
@@ -827,7 +886,13 @@ export function Stage({ className }: { className?: string }) {
           <div className="stage-meta">
             <span className="ver">#{itemIndex + 1}</span>
             {modeLabel && <span className="mode">{modeLabel}</span>}
-            {receipt && <ShotReceipt provenance={receipt} />}
+            {receipt && (
+              <ShotReceipt
+                provenance={receipt}
+                liveSteps={live ? stepTimes : []}
+                liveAttention={live ? telemetry?.attention_resolved ?? null : null}
+              />
+            )}
             {activeItem.promptUsed && <PromptPlusChip text={activeItem.promptUsed} />}
             {notice && (
               <span className="mode note" title={(activeItem.notes ?? []).join("\n")}>

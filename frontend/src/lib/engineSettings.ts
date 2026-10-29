@@ -120,3 +120,94 @@ export function pendingNote(settings: EngineSettings): string | null {
   }
   return parts.length > 0 ? `${parts.join(" and ")} takes effect at the next job (nothing is unloaded now)` : null;
 }
+
+// -----------------------------------------------------------------------------------------------------------
+// The attention selector (Z-134)
+//
+// The wire's four backends, in the words the panel shows them in. The label carries the trade, because "Veda"
+// and "Flash" mean nothing on their own to someone choosing: Veda is the learned *sparse* path (H3's own,
+// 3.75 ms vs 5.40 ms dense on this card), Flash is the dense fused WMMA kernel, SDPA is the portable fallback.
+// "Auto" is not "let the engine pick at random" - it resolves per family, and on MiniMax H3 it resolves to
+// Veda. The resolution table below mirrors `config.attention_for` in the worker so the panel can say what
+// Auto will really do before a job runs; `probe_attention_telemetry_ui.mjs` pins the two against each other.
+// -----------------------------------------------------------------------------------------------------------
+
+/** The chip label for one backend id. An id this build does not know is shown as the wire sent it. */
+export function attentionChipLabel(id: string): string {
+  switch (id) {
+    case "auto":
+      return "Auto (Veda on H3)";
+    case "veda":
+      return "Veda (Sparse)";
+    case "flash":
+      return "Flash (Dense)";
+    case "sage":
+      return "Sage (Quantized)";
+    case "sdpa":
+      return "SDPA";
+    default:
+      return id.toUpperCase();
+  }
+}
+
+/** One line on what a backend is, for the chip's tooltip. */
+export function attentionHint(id: string): string {
+  switch (id) {
+    case "auto":
+      return "Each family's own best: Veda on MiniMax H3, the platform's fused kernel everywhere else.";
+    case "veda":
+      return "Learned sparse attention - MiniMax H3's own path, and the fastest of the four on this card.";
+    case "flash":
+      return "Dense fused attention: the WMMA kernel. Every token attends to every token.";
+    case "sage":
+      return "Quantized attention. Needs its own runtime, so it is only offered when the worker reports it.";
+    case "sdpa":
+      return "PyTorch's portable fallback: correct everywhere, the slowest of the four.";
+    default:
+      return id;
+  }
+}
+
+/** Families whose own attention path Auto selects (mirrors `config.ATTENTION_FAMILY_AUTO`). */
+export const ATTENTION_FAMILY_AUTO: Readonly<Record<string, string>> = {
+  h3_eros: "veda",
+  h3_fl2va: "veda",
+};
+
+/** The backend the worker would pick for a family on this machine, as `config.attention_for` does. */
+export function resolveAttention(
+  mode: string,
+  family: string | null | undefined,
+  platform: string
+): string {
+  if (mode !== "auto") return mode;
+  return (family !== null && family !== undefined && ATTENTION_FAMILY_AUTO[family]) || platform;
+}
+
+/**
+ * What this card runs when nothing is chosen: the first fused backend the worker reported, else SDPA. This is
+ * the worker's own `_PLATFORM_ATTENTION` read from the health rather than assumed.
+ */
+export function platformAttention(hardware: HardwareInfo | null): string {
+  const modes = hardware?.attention_modes ?? [];
+  if (modes.includes("flash")) return "flash";
+  if (modes.includes("veda")) return "veda";
+  return "sdpa";
+}
+
+/**
+ * The panel's own sentence about what the current choice resolves to: "Auto -> Veda on MiniMax H3, Flash
+ * elsewhere" or "Veda (Sparse) on every family". Null while the hardware has not reported, because the
+ * resolution of Auto depends on it.
+ */
+export function attentionResolutionNote(settings: EngineSettings, family?: string | null): string | null {
+  if (settings.hardware === null) return null;
+  const platform = platformAttention(settings.hardware);
+  if (settings.attention !== "auto") {
+    return `${attentionChipLabel(settings.attention)} on every family.`;
+  }
+  if (family) {
+    return `Auto resolves to ${attentionChipLabel(resolveAttention("auto", family, platform))} on ${family}.`;
+  }
+  return `Auto resolves to Veda on MiniMax H3, ${attentionChipLabel(platform)} everywhere else.`;
+}

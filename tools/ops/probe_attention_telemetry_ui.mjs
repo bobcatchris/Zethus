@@ -1,0 +1,335 @@
+// CPU-only probe for the attention selector and the shot receipt's telemetry (Z-134).
+//
+//   node tools/ops/probe_attention_telemetry_ui.mjs
+//
+// Two things are checked, both against something outside the UI that could disagree with it:
+//
+//   A. The attention chips. The four labels the panel must show are pinned exactly, and the resolution of
+//      "auto" is compared with the worker's own rule: `config.ATTENTION_FAMILY_AUTO` and `config.attention_for`
+//      are read out of backend/app/config.py and the table the panel uses must agree with them key for key.
+//      A UI that says "Auto (Veda on H3)" while the worker resolves auto to flash on H3 would be worse than no
+//      label at all, so that is what this section is for.
+//
+//   B. The receipt's timing. The Phase 2 exit receipt on disk
+//      (outputs/receipts/20261029-091140_z094_phase2_exit_pass.json) is the ground truth: the five phase
+//      figures are compared with the receipt's own numbers, and the converged step time is compared with the
+//      receipt's own `step_times_s` history - including the claim that dropping the cold first step changes the
+//      figure, which is the whole reason the readout is a median over the tail rather than a mean.
+//
+// No browser, no GPU, no gateway. Exit code 0 = every check passed.
+import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
+import path from "node:path";
+import fs from "node:fs";
+
+const root = path.resolve(import.meta.dirname, "..", "..");
+const frontend = path.join(root, "frontend");
+const require = createRequire(path.join(frontend, "package.json"));
+const esbuild = require("esbuild");
+
+const out = path.join(root, "Temp", `attnTelemetryProbe.${process.pid}.bundle.mjs`);
+fs.mkdirSync(path.join(root, "Temp"), { recursive: true });
+process.on("exit", () => {
+  try {
+    fs.rmSync(out, { force: true });
+  } catch {
+    /* already gone */
+  }
+});
+await esbuild.build({
+  stdin: {
+    contents: [
+      'export * from "@/lib/engineSettings";',
+      'export * from "@/lib/shotTiming";',
+      'export * from "@/lib/engineProvenance";',
+      'export * from "@/store/useZethusStore";',
+    ].join("\n"),
+    resolveDir: path.join(frontend, "src"),
+    loader: "ts",
+  },
+  bundle: true,
+  platform: "node",
+  format: "esm",
+  alias: { "@": path.join(frontend, "src") },
+  nodePaths: [path.join(frontend, "node_modules")],
+  outfile: out,
+  logLevel: "silent",
+});
+const lib = await import(pathToFileURL(out).href + `?t=${Date.now()}`);
+
+let failures = 0;
+function check(name, ok, detail = "") {
+  if (!ok) failures += 1;
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${ok ? "" : `   ${detail}`}`);
+}
+const show = (v) => JSON.stringify(v);
+
+// -----------------------------------------------------------------------------------------------------------
+// A. The attention selector (Z-134)
+// -----------------------------------------------------------------------------------------------------------
+console.log("== the four chips ==");
+check("auto reads 'Auto (Veda on H3)'", lib.attentionChipLabel("auto") === "Auto (Veda on H3)", lib.attentionChipLabel("auto"));
+check("veda reads 'Veda (Sparse)'", lib.attentionChipLabel("veda") === "Veda (Sparse)", lib.attentionChipLabel("veda"));
+check("flash reads 'Flash (Dense)'", lib.attentionChipLabel("flash") === "Flash (Dense)", lib.attentionChipLabel("flash"));
+check("sdpa reads 'SDPA'", lib.attentionChipLabel("sdpa") === "SDPA", lib.attentionChipLabel("sdpa"));
+check("an unknown backend is shown as the wire sent it", lib.attentionChipLabel("triton") === "TRITON");
+check(
+  "each of the four has a hint that says what it trades",
+  ["auto", "veda", "flash", "sdpa"].every((id) => lib.attentionHint(id).length > 30)
+);
+
+const base = lib.DEFAULT_ENGINE_SETTINGS;
+const hw = {
+  vendor: "AMD",
+  backend: "rocm",
+  device: "AMD Radeon RX 7900 XTX",
+  total_vram_mb: 24560,
+  vram_cap_mb: 20876,
+  attention_modes: ["auto", "veda", "flash", "sdpa"],
+};
+const settings = { ...base, hardware: hw, attention_modes: base.attention_modes };
+const offered = lib.attentionOptions(settings).map((o) => o.id);
+check("a machine with veda/flash/sdpa is offered all four, auto first", show(offered) === show(["auto", "veda", "flash", "sdpa"]), show(offered));
+const sageBox = { ...settings, hardware: { ...hw, attention_modes: ["auto", "veda", "flash", "sage", "sdpa"] } };
+check(
+  "sage appears only when the worker reports it",
+  lib.attentionOptions(sageBox).some((o) => o.id === "sage") && !offered.includes("sage")
+);
+check(
+  "the chips the panel shows for this machine are the four the ticket names",
+  show(offered.map((id) => lib.attentionChipLabel(id))) ===
+    show(["Auto (Veda on H3)", "Veda (Sparse)", "Flash (Dense)", "SDPA"]),
+  show(offered.map((id) => lib.attentionChipLabel(id)))
+);
+
+console.log("\n== auto's resolution, against the worker's own rule ==");
+const configPy = fs.readFileSync(path.join(root, "backend", "app", "config.py"), "utf8");
+const tableMatch = /ATTENTION_FAMILY_AUTO\s*=\s*\{([^}]*)\}/.exec(configPy);
+const workerTable = {};
+if (tableMatch) {
+  for (const pair of tableMatch[1].split(",")) {
+    const m = /"([^"]+)"\s*:\s*"([^"]+)"/.exec(pair);
+    if (m) workerTable[m[1]] = m[2];
+  }
+}
+check("the worker's auto table was found in config.py", Object.keys(workerTable).length > 0, show(workerTable));
+check(
+  "the panel's auto table is the worker's, key for key",
+  show(Object.entries(lib.ATTENTION_FAMILY_AUTO).sort()) === show(Object.entries(workerTable).sort()),
+  `ui=${show(lib.ATTENTION_FAMILY_AUTO)} worker=${show(workerTable)}`
+);
+check(
+  "config.py still resolves auto per family (the rule this mirrors)",
+  /def attention_for\(/.test(configPy) && /ATTENTION_FAMILY_AUTO\.get\(family/.test(configPy)
+);
+check("auto on h3_fl2va resolves to veda", lib.resolveAttention("auto", "h3_fl2va", "flash") === "veda");
+check("auto on h3_eros resolves to veda", lib.resolveAttention("auto", "h3_eros", "flash") === "veda");
+check("auto on wan22 resolves to the platform kernel", lib.resolveAttention("auto", "wan22", "flash") === "flash");
+check("auto with no family resolves to the platform kernel", lib.resolveAttention("auto", null, "flash") === "flash");
+check("an explicit choice wins on every family", ["veda", "flash", "sdpa"].every((m) => lib.resolveAttention(m, "h3_fl2va", "flash") === m));
+check("the platform kernel is read from the health, not assumed", lib.platformAttention({ ...hw, attention_modes: ["auto", "sdpa"] }) === "sdpa");
+check("flash wins when the health reports it", lib.platformAttention(hw) === "flash");
+check("nothing reported means sdpa, the portable one", lib.platformAttention(null) === "sdpa");
+check(
+  "the note names the H3 resolution under auto",
+  lib.attentionResolutionNote(settings) === "Auto resolves to Veda on MiniMax H3, Flash (Dense) everywhere else.",
+  String(lib.attentionResolutionNote(settings))
+);
+check(
+  "the note names the family on screen when there is one",
+  lib.attentionResolutionNote(settings, "h3_fl2va") === "Auto resolves to Veda (Sparse) on h3_fl2va.",
+  String(lib.attentionResolutionNote(settings, "h3_fl2va"))
+);
+check(
+  "an explicit choice reads as applying everywhere",
+  lib.attentionResolutionNote({ ...settings, attention: "sdpa" }) === "SDPA on every family.",
+  String(lib.attentionResolutionNote({ ...settings, attention: "sdpa" }))
+);
+check("no hardware reported means no resolution claim", lib.attentionResolutionNote({ ...base, hardware: null }) === null);
+
+console.log("\n== the panel writes the setting to the gateway ==");
+const hardwareSrc = fs.readFileSync(path.join(frontend, "src", "components", "shell", "HardwareSettings.tsx"), "utf8");
+check("the panel renders the chip label helper", /attentionChipLabel\(option\.id\)/.test(hardwareSrc));
+check("pressing a chip calls the store's setAttention", /onClick=\{\(\) => void setAttention\(option\.id\)\}/.test(hardwareSrc));
+check("the panel states what auto resolves to", /attentionResolutionNote\(settings, family\)/.test(hardwareSrc));
+const engineSrc = fs.readFileSync(path.join(frontend, "src", "store", "useEngineStore.ts"), "utf8");
+check("setAttention PUTs /api/v1/settings", /setAttention:[\s\S]{0,600}method: "PUT"[\s\S]{0,400}attention: id/.test(engineSrc));
+check("the PUT body carries the chosen backend", /JSON\.stringify\(\{ attention: id \}\)/.test(engineSrc));
+
+// -----------------------------------------------------------------------------------------------------------
+// B. The receipt's timing, against the Phase 2 exit receipt
+// -----------------------------------------------------------------------------------------------------------
+console.log("\n== the phase names match the gate's ==");
+const gatePy = fs.readFileSync(path.join(root, "tools", "ops", "probe_phase2_gate.py"), "utf8");
+const gateList = /PLAN_TIMING_BREAKDOWN\s*=\s*\[([^\]]*)\]/.exec(gatePy);
+const gateNames = gateList ? [...gateList[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]) : [];
+check("the gate's timing breakdown was found", gateNames.length > 0, show(gateNames));
+check(
+  "the receipt's five phases are the gate's five (total excluded)",
+  show(lib.SHOT_PHASES.map((p) => p.wire)) === show(gateNames.filter((n) => n !== "total_ms")),
+  `ui=${show(lib.SHOT_PHASES.map((p) => p.wire))} gate=${show(gateNames)}`
+);
+
+console.log("\n== the receipt on disk ==");
+const receiptPath = path.join(root, "outputs", "receipts", "20261029-091140_z094_phase2_exit_pass.json");
+check("the Phase 2 exit receipt is on disk", fs.existsSync(receiptPath), receiptPath);
+const receipt = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
+const timing = lib.readShotTiming(receipt);
+check("the receipt's timing is read", timing !== null);
+if (timing !== null) {
+  const wire = receipt.timing;
+  check(
+    "all five phases are read, in pipeline order",
+    show(timing.phases.map((p) => p.key)) === show(["prestage", "denoise", "vae", "audio", "mux"]),
+    show(timing.phases.map((p) => p.key))
+  );
+  check(
+    "each phase carries the receipt's own milliseconds",
+    timing.phases[0].ms === wire.prestage_ms &&
+      timing.phases[1].ms === wire.denoise_ms &&
+      timing.phases[2].ms === wire.vae_decode_ms &&
+      timing.phases[3].ms === wire.audio_vae_ms &&
+      timing.phases[4].ms === wire.mux_ms,
+    show(timing.phases.map((p) => p.ms))
+  );
+  check("the total is the receipt's own total_ms", timing.totalMs === wire.total_ms, `${timing.totalMs} vs ${wire.total_ms}`);
+  check("the step count is the receipt's", timing.stepCount === receipt.result.steps, `${timing.stepCount} vs ${receipt.result.steps}`);
+  check("the step figure is a converged one", timing.stepSource === "converged", String(timing.stepSource));
+
+  const raw = wire.step_times_s.filter((v) => typeof v === "number" && v > 0);
+  const cold = raw[0];
+  const tail = raw.slice(1);
+  const meanAll = raw.reduce((a, b) => a + b, 0) / raw.length;
+  check("the history has the cold first step and a warm tail", cold > tail[tail.length - 1] * 2, `first ${cold} vs tail ${tail.slice(-3)}`);
+  check(
+    "the converged figure sits inside the warm tail's range",
+    timing.stepSeconds >= Math.min(...tail) - 0.01 && timing.stepSeconds <= Math.max(...tail) + 0.01,
+    `${timing.stepSeconds} vs ${Math.min(...tail)}..${Math.max(...tail)}`
+  );
+  check(
+    "it is below the mean that includes the cold step (the cold load is not charged per step)",
+    timing.stepSeconds < meanAll,
+    `${timing.stepSeconds} vs mean ${meanAll.toFixed(2)}`
+  );
+  check(
+    "the Phase 2 exit run's converged step is the 12-14.5 s the receipt reported",
+    timing.stepSeconds >= 12 && timing.stepSeconds <= 14.5,
+    String(timing.stepSeconds)
+  );
+  const shares = timing.phases.map((p) => lib.phaseShare(p, timing.totalMs));
+  check("the shares are fractions", shares.every((s) => s >= 0 && s <= 1), show(shares));
+  check("the shares sum to about one", Math.abs(shares.reduce((a, b) => a + b, 0) - 1) < 0.01, String(shares.reduce((a, b) => a + b, 0)));
+  check("denoise dominates the run, as it should", shares[1] > 0.8, String(shares[1]));
+}
+
+console.log("\n== the converged rule ==");
+check("an empty history has no step time", lib.convergedStepSeconds([]) === null);
+check("a single step is its own figure", lib.convergedStepSeconds([12.5]) === 12.5);
+check("the cold first step is dropped", lib.convergedStepSeconds([31.8, 12.0, 12.6]) === 12.3, String(lib.convergedStepSeconds([31.8, 12.0, 12.6])));
+check(
+  "the median, not the mean: one stalled step does not move it",
+  lib.convergedStepSeconds([31.8, 12.0, 12.4, 40.0, 12.6]) === 12.5,
+  String(lib.convergedStepSeconds([31.8, 12.0, 12.4, 40.0, 12.6]))
+);
+check("a zero or a NaN is not a step", lib.convergedStepSeconds([0, Number.NaN, -1]) === null);
+check("a two-step history averages its tail", lib.convergedStepSeconds([30, 12]) === 12);
+
+console.log("\n== the readout's wording ==");
+check("a 448 ms phase reads in milliseconds", lib.formatMs(447.752) === "448 ms", lib.formatMs(447.752));
+check("a 3.9 s phase reads in seconds", lib.formatMs(3914.651) === "3.91 s", lib.formatMs(3914.651));
+check("a 164.9 s phase keeps one decimal", lib.formatMs(164930.821) === "164.9 s", lib.formatMs(164930.821));
+check("a step time reads 's/step'", lib.formatStepSeconds(12.35) === "12.35 s/step", lib.formatStepSeconds(12.35));
+const readout = lib.stepReadout({
+  phases: [],
+  totalMs: null,
+  stepSeconds: 12.35,
+  stepSource: "converged",
+  stepCount: 16,
+});
+check("the headline names the figure and the step count", readout?.value === "12.35 s/step" && readout?.caption.includes("16 steps"), show(readout));
+check(
+  "a converged figure says the cold step was left out",
+  readout?.caption.includes("cold load") === true,
+  readout?.caption
+);
+const single = lib.stepReadout({ phases: [], totalMs: null, stepSeconds: 12.5, stepSource: "reported", stepCount: 1 });
+check("a single reported step is not called converged", single?.caption.includes("the one step time") === true, single?.caption);
+check("no step figure means no headline", lib.stepReadout({ phases: [], totalMs: null, stepSeconds: null, stepSource: null, stepCount: null }) === null);
+
+console.log("\n== the attention badge ==");
+check("veda reads 'Veda'", lib.attentionBadge("veda")?.label === "Veda");
+check("flash reads 'Flash'", lib.attentionBadge("flash")?.label === "Flash");
+check("sdpa reads 'SDPA'", lib.attentionBadge("sdpa")?.label === "SDPA");
+check("the badge carries the mode for its styling", lib.attentionBadge("VEDA")?.mode === "veda");
+check("nothing reported means no badge", lib.attentionBadge(null) === null && lib.attentionBadge("") === null);
+check("an unknown backend is shown as sent", lib.attentionBadge("triton")?.label === "triton");
+
+console.log("\n== the wire carries it ==");
+check(
+  "a job_started event's attention_resolved is read",
+  lib.readAttentionResolved({ event: "job_started", attention_resolved: "veda" }) === "veda"
+);
+check("a bare attention stamp is read too", lib.readAttentionResolved({ attention: "Flash" }) === "flash");
+check("an event with neither says nothing", lib.readAttentionResolved({ event: "vram" }) === null);
+check("the result block is read as a fallback", lib.readAttentionResolved({ result: { attention_resolved: "sdpa" } }) === "sdpa");
+
+const packet = lib.normalizeTelemetryPacket({ event: "job_started", attention: "auto", attention_resolved: "VEDA" });
+check("the packet keeps both stamps, lowercased", packet.attention === "auto" && packet.attention_resolved === "veda", show(packet));
+const bare = lib.normalizeTelemetryPacket({ event: "vram" });
+check("a packet without them carries neither key", !("attention" in bare) && !("attention_resolved" in bare), show(bare));
+
+console.log("\n== the provenance carries the timing ==");
+const provenance = lib.readProvenance(receipt);
+check("the receipt's provenance has the timing", provenance?.timing !== undefined);
+// The Phase 2 exit run predates Z-132: its events carry no `attention_resolved`, so the UI must claim none
+// rather than assume the setting. A shot from a run that does report it must carry it.
+check(
+  "a run that never reported a backend yields no badge claim",
+  provenance?.attentionResolved === undefined && lib.attentionBadge(provenance?.attentionResolved) === null
+);
+const withAttention = lib.readProvenance({
+  execution_mode: "hybrid",
+  attention_resolved: "veda",
+  timing: receipt.timing,
+});
+check("a run that did report one carries it", withAttention?.attentionResolved === "veda", String(withAttention?.attentionResolved));
+check("its timing is read as well", withAttention?.timing?.phases.length === 5);
+check(
+  "the timing survives a merge",
+  lib.mergeProvenance(null, withAttention)?.timing?.phases.length === 5
+);
+check(
+  "a later report without timing does not erase it",
+  lib.mergeProvenance(withAttention, { executionMode: "native" })?.timing?.phases.length === 5 &&
+    lib.mergeProvenance(withAttention, { executionMode: "native" })?.attentionResolved === "veda"
+);
+check(
+  "the item's own fields are read back",
+  lib.provenanceOf({ ...withAttention })?.attentionResolved === "veda" &&
+    lib.provenanceOf({ ...withAttention })?.timing?.phases.length === 5
+);
+
+console.log("\n== the live readout ==");
+const live = lib.withLiveSteps(null, [31.8, 12.0, 12.4, 12.6]);
+check("a live history produces a converged figure", live?.stepSeconds === 12.4, String(live?.stepSeconds));
+check("the live figure is marked converged", live?.stepSource === "converged");
+check("no history leaves the stored timing alone", lib.withLiveSteps(null, []) === null);
+
+console.log("\n== the receipt popover draws it ==");
+const stageSrc = fs.readFileSync(path.join(frontend, "src", "components", "stage", "Stage.tsx"), "utf8");
+check("the receipt draws the step readout", /receipt-step-value/.test(stageSrc) && /stepReadout\(/.test(stageSrc));
+check("the receipt draws a row per phase", /timing\.phases\.map/.test(stageSrc) && /receipt-phase-ms/.test(stageSrc));
+check("each phase row carries a share bar", /phaseShare\(phase, timing\.totalMs\)/.test(stageSrc));
+check("the receipt draws the attention badge", /receipt-attn/.test(stageSrc) && /attentionBadge\(/.test(stageSrc));
+check("the stage passes the live step history", /liveSteps=\{live \? stepTimes : \[\]\}/.test(stageSrc));
+check("the stage passes the live resolved backend", /liveAttention=\{live \? telemetry\?\.attention_resolved \?\? null : null\}/.test(stageSrc));
+check("the popover opens when there is any detail, not only routes", /const hasDetail = rows\.length > 0 \|\| step !== null \|\| attention !== null/.test(stageSrc));
+check("a job that reported no timing draws no step line", /timing && timing\.phases\.length > 0/.test(stageSrc));
+
+const css = fs.readFileSync(path.join(frontend, "src", "index.css"), "utf8");
+check("the phase rows have a style", css.includes(".receipt-phase {") && css.includes(".receipt-phase-bar {"));
+check("the badge has a style", css.includes(".receipt-attn {") && css.includes('.receipt-attn[data-attn="veda"]'));
+check("the popover keeps its 360 px-safe width", /width:\s*min\(320px,\s*calc\(100vw - 32px\)\)/.test(css));
+
+console.log(`\n${failures === 0 ? "PASS" : "FAIL"}  probe_attention_telemetry_ui: ${failures} failure${failures === 1 ? "" : "s"}`);
+process.exit(failures === 0 ? 0 : 1);

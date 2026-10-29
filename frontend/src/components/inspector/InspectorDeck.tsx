@@ -46,7 +46,8 @@ import { ModelSelector } from "@/components/models/ModelSelector";
 import { ConditioningRack } from "@/components/inspector/ConditioningRack";
 import { rackPayload } from "@/lib/conditioning";
 import { AddPhotoButton } from "@/components/stage/AddPhotoButton";
-import { clipChoice, clipOptions, describeClip, describeGrid, formatSeconds } from "@/lib/clipLength";
+import { clipChoice, clipOptions, describeClip, describeGrid, formatSeconds, isH3Frames, isH3Family, sizePresetById } from "@/lib/clipLength";
+import { attentionChipLabel, attentionHint } from "@/lib/engineSettings";
 import { dispatchEnhancePrompt, dispatchGenerate } from "@/lib/gateway";
 import { composeStyledNegative, composeStyledPrompt } from "@/lib/stylePresets";
 import { loraPayload } from "@/lib/lora";
@@ -198,8 +199,12 @@ export function InspectorDeck({
 
   // --- Conditioning rack (Z-051): last frame, control clip, guide mode ---
   const rackEnd = useRackStore((s) => s.endUrl);
+  const rackStart = useRackStore((s) => s.startUrl);
   const rackGuide = useRackStore((s) => s.guideFrames);
   const rackMode = useRackStore((s) => s.guideMode);
+  const rackShapeId = useRackStore((s) => s.shape);
+  const rackFrames = useRackStore((s) => s.frames);
+  const setRackFrames = useRackStore((s) => s.setFrames);
   const rack = rackPayload(rackEnd, rackGuide, rackMode);
 
   // --- Generation defaults ---
@@ -349,6 +354,16 @@ export function InspectorDeck({
   const shape = imageMode ? resolveImageShape(imageAspect, tier, prompt) : null;
   const videoPreset = ASPECT_RATIO_PRESETS.find((p) => p.label === videoAspect) ?? null;
 
+  // The H3 rack's own shape and length (Z-133), honoured only on an H3 checkpoint: a shape picked for H3 must
+  // not leak into a Wan run after the model changes. `rackShape` is the exact pixel shape the run will ask
+  // for (the aspect chip row cannot express 1280x720, whose aspect label is still 16:9).
+  const h3Run = isH3Family(selectedModel?.engine_family ?? null);
+  const rackShape = h3Run ? sizePresetById(rackShapeId) : null;
+  const rackResolution = rackShape ? `${rackShape.width}x${rackShape.height}` : null;
+  // The rack's length wins over the length chip when both are set: it is the more specific control, and the
+  // rack writes the chip's own choice as well, so the two agree unless one was set from a stale build.
+  const rackFrameCount = h3Run && rackFrames !== null && isH3Frames(rackFrames) ? rackFrames : null;
+
   // Selecting a completed still loads it into the conditioning slot, so the
   // animate workflow is one click ready. A manual clear is respected only
   // while that same still stays active — moving the selection (or "+ New")
@@ -475,14 +490,15 @@ export function InspectorDeck({
       return true;
     }
     // the length travels as the frame count the chips name, already on the checkpoint's own grid
-    const frames = clip ? clipChoice(clip, clipSeconds).frames : undefined;
+    const frames = rackFrameCount ?? (clip ? clipChoice(clip, clipSeconds).frames : undefined);
     const videoOptions = {
       ...(promptPlus && promptPlusState === "ready" ? { promptEnhancer: true } : {}),
     };
     const item: StudioItem = {
       ...base,
       type: "video",
-      aspectRatio: videoAspect,
+      aspectRatio: rackShape?.aspect ?? videoAspect,
+      ...(rackShape ? { width: rackShape.width, height: rackShape.height } : {}),
       ...(frames ? { frames } : {}),
       ...videoOptions,
     };
@@ -492,12 +508,14 @@ export function InspectorDeck({
       negativePrompt: styledNegative,
       cameraMotion,
       loras: loraPayload(loraStack),
-      aspectRatio: videoAspect,
+      ...(rackResolution ? { resolution: rackResolution } : { aspectRatio: videoAspect }),
       seed: item.seed,
       cfg: cfgScale,
       denoisingStrength,
       ...videoOptions,
       ...(frames ? { frames } : {}),
+      // the rack's first frame is image_start; without one the run is text-to-video
+      ...(rackStart ? { imageStartUrl: rackStart } : {}),
       ...(rack ? { imageEndUrl: rack.imageEndUrl, guideFrames: rack.guideFrames, guideMode: rack.guideMode } : {}),
     });
     return true;
@@ -513,8 +531,14 @@ export function InspectorDeck({
     const styledNegative = typed ? composeStyledNegative(negativePrompt, styleIds) : negativePrompt;
     const modelId = selectVideoModel();
     // the clip runs on the video checkpoint just chosen, which has its own frame grid
-    const runClip = (models.find((m) => m.model_id === modelId) ?? selectedModel)?.clip ?? null;
-    const frames = runClip ? clipChoice(runClip, clipSeconds).frames : undefined;
+    const runModel = models.find((m) => m.model_id === modelId) ?? selectedModel;
+    const runClip = runModel?.clip ?? null;
+    // the rack's H3 shape and length follow the checkpoint this run really lands on, not the one that was
+    // selected when the chips were pressed (Animate switches the model itself)
+    const runH3 = isH3Family(runModel?.engine_family ?? null);
+    const runShape = runH3 ? sizePresetById(rackShapeId) : null;
+    const runResolution = runShape ? `${runShape.width}x${runShape.height}` : null;
+    const frames = (runH3 ? rackFrameCount : null) ?? (runClip ? clipChoice(runClip, clipSeconds).frames : undefined);
     const runSeed = seedLocked && seed !== null && seed >= 0 ? seed : randomSeed();
     if (!seedLocked) {
       setSeed(runSeed);
@@ -530,7 +554,8 @@ export function InspectorDeck({
       prompt: text,
       negativePrompt: styledNegative,
       seed: runSeed,
-      aspectRatio: conditioning.aspectRatio,
+      aspectRatio: runShape?.aspect ?? conditioning.aspectRatio,
+      ...(runShape ? { width: runShape.width, height: runShape.height } : {}),
       cameraMotion,
       parentId: conditioning.itemId,
       status: "generating",
@@ -547,12 +572,13 @@ export function InspectorDeck({
       negativePrompt: styledNegative,
       cameraMotion,
       loras: loraPayload(loraStack),
-      aspectRatio: item.aspectRatio,
+      ...(runResolution ? { resolution: runResolution } : { aspectRatio: item.aspectRatio }),
       seed: item.seed,
       cfg: cfgScale,
       denoisingStrength,
       ...videoOptions,
-      imageStartUrl: conditioning.url,
+      // a picture dropped in the rack's first-frame slot is image_start; the stage's still is the fallback
+      imageStartUrl: rackStart ?? conditioning.url,
       ...(modelId ? { modelId } : {}),
       ...(frames ? { frames } : {}),
       ...(rack ? { imageEndUrl: rack.imageEndUrl, guideFrames: rack.guideFrames, guideMode: rack.guideMode } : {}),
@@ -605,7 +631,14 @@ export function InspectorDeck({
       ? `${videoPreset.width} × ${videoPreset.height}`
       : null;
 
-  const snappedFrames = clip ? clipChoice(clip, clipSeconds).frames : null;
+  // The rack's H3 length is the same choice the Length chips make, so it wins here too and both rows read the
+  // count the run will really ask for.
+  const snappedFrames =
+    h3Run && rackFrameCount !== null
+      ? rackFrameCount
+      : clip
+        ? clipChoice(clip, clipSeconds).frames
+        : null;
 
   return (
     <aside
@@ -1167,11 +1200,12 @@ export function InspectorDeck({
                   type="button"
                   role="radio"
                   aria-checked={engineSettings.attention === modeOpt.id}
-                  title={modeOpt.label}
+                  aria-label={attentionChipLabel(modeOpt.id)}
+                  title={`${attentionChipLabel(modeOpt.id)} - ${attentionHint(modeOpt.id)}`}
                   onClick={() => void setAttention(modeOpt.id)}
                   className={cn("tool sm", engineSettings.attention === modeOpt.id && "on")}
                 >
-                  {modeOpt.id === "auto" ? "Auto" : modeOpt.id.toUpperCase()}
+                  {attentionChipLabel(modeOpt.id)}
                 </button>
               ))}
             </div>
@@ -1195,7 +1229,11 @@ export function InspectorDeck({
                       role="radio"
                       aria-checked={active}
                       title={`${option.preset} s - ${describeClip(clip, option.frames)} (${formatSeconds(option.seconds)})`}
-                      onClick={() => setClipSeconds(option.preset)}
+                      onClick={() => {
+                        setClipSeconds(option.preset);
+                        // the rack's H3 chips are the same choice, so they are kept on the count this row picks
+                        setRackFrames(option.frames);
+                      }}
                       className={cn("tool", "length", active && "on")}
                     >
                       {option.preset} s
@@ -1218,6 +1256,7 @@ export function InspectorDeck({
               family={selectedModel?.engine_family ?? null}
               frames={snappedFrames}
               fps={clip?.fps ?? null}
+              firstFrameUrl={conditioning?.url ?? null}
             />
           )}
 

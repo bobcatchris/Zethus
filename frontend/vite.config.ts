@@ -53,6 +53,24 @@ export default defineConfig(({ mode }) => {
         "@": fileURLToPath(new URL("./src", import.meta.url)),
       },
     },
+    build: {
+      rollupOptions: {
+        output: {
+          // Two chunks, not one. The framework (React, React DOM, zustand) is what the studio never edits and
+          // the browser caches longest, and keeping it apart leaves the app chunk real headroom: as a single
+          // bundle the studio had reached 493 kB against Vite's 500 kB warning line, so the next feature of any
+          // size turned `ci_check` red for a reason that had nothing to do with it. The gateway serves every
+          // hashed file under assets/ with an immutable cache (backend/app/main.py `StudioFiles`), so splitting
+          // costs nothing on the wire.
+          manualChunks(id) {
+            // The framework packages by their resolved paths: React, its DOM renderer, its scheduler and the
+            // store. Everything else (the studio, lucide's tree-shaken icons) stays in the app chunk.
+            if (/[\\/]node_modules[\\/](react|react-dom|scheduler|zustand)[\\/]/.test(id)) return "vendor";
+            return undefined;
+          },
+        },
+      },
+    },
     server: {
       port: FRONTEND_PORT,
       strictPort: true,

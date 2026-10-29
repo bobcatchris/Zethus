@@ -575,6 +575,105 @@
     overflow-wrap: anywhere;
   }
 
+  /* The run's own timing (Z-134): the converged step time and the phase split behind the shot. Numbers only -
+     a job that reported none shows no line rather than a zero dressed up as a measurement. */
+  .receipt-step {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    margin: 8px 0 0;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-2);
+  }
+
+  .receipt-step-value {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .receipt-step-label {
+    min-width: 0;
+    font-size: 10px;
+    line-height: 1.3;
+    color: var(--text-3);
+  }
+
+  .receipt-phases {
+    margin: 6px 0 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .receipt-phase {
+    display: grid;
+    grid-template-columns: minmax(0, 64px) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    color: var(--text-3);
+  }
+
+  .receipt-phase-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .receipt-phase-ms {
+    color: var(--text-2);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+
+  /* The share of the run each phase took: one bar per row, the same width budget, so the split reads at a glance */
+  .receipt-phase-bar {
+    height: 3px;
+    border-radius: 2px;
+    background: var(--border-2);
+    overflow: hidden;
+  }
+
+  .receipt-phase-bar span {
+    display: block;
+    height: 100%;
+    background: var(--text-3);
+  }
+
+  .receipt-phase[data-phase="denoise"] .receipt-phase-bar span {
+    background: #06b6d4;
+  }
+
+  /* Which attention backend the family really used (Z-132's `attention_resolved`), beside the mode word */
+  .receipt-attn {
+    flex: none;
+    padding: 1px 5px;
+    border: 1px solid var(--border-2);
+    border-radius: 5px;
+    font-family: var(--font-mono);
+    font-size: 8.5px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-3);
+  }
+
+  .receipt-attn[data-attn="veda"] {
+    border-color: rgba(168, 85, 247, 0.45);
+    color: #a855f7;
+  }
+
+  .receipt-attn[data-attn="flash"] {
+    border-color: rgba(6, 182, 212, 0.45);
+    color: #06b6d4;
+  }
+
   .receipt-close {
     margin-top: 8px;
     font-size: 10px;
@@ -3308,23 +3407,28 @@
 ::-webkit-scrollbar-thumb:active {
   background-color: var(--scroll-hi);
 }
+  /* The rack's three slots (Z-133): first frame and last frame side by side, the control clip across both.
+     A grid of `minmax(0, 1fr)` columns is what makes 360 px safe: the tracks shrink to the container, so no
+     thumbnail, label or min-width can push the row past the viewport (scrollWidth stays == innerWidth). */
   .rack {
-    display: flex;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
+    min-width: 0;
   }
 
   .rack-slot {
     position: relative;
-    flex: 0 0 auto;
+    min-width: 0;
   }
 
   .rack-slot.wide {
-    flex: 1 1 auto;
-    min-width: 0;
+    grid-column: 1 / -1;
   }
 
   .rack-pick {
     width: 100%;
+    min-width: 0;
     height: 46px;
     display: flex;
     align-items: center;
@@ -3341,8 +3445,13 @@
     white-space: nowrap;
   }
 
-  .rack-slot .rack-pick {
-    min-width: 118px;
+  /* a slot holding a dropped picture reads as filled, and one that overrides the stage's own still says so */
+  .rack-slot.filled .rack-pick {
+    border-style: solid;
+  }
+
+  .rack-slot.override .rack-pick {
+    border-color: var(--text-3);
   }
 
   .rack-pick:hover:not(:disabled) {
@@ -3364,6 +3473,7 @@
   }
 
   .rack-pick span {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }
@@ -3386,5 +3496,26 @@
 
   .rack-clear:hover {
     color: var(--text);
+  }
+
+  /* Swap the two ends: the one move a first/last-frame rack needs, so it sits in the section label */
+  .rack-swap {
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 7px;
+    color: var(--text-3);
+  }
+
+  /* The second line of an H3 chip ("16:9", "0.9 s"): the count is the choice, the unit is the gloss */
+  .chip-sub {
+    margin-left: 5px;
+    font-family: var(--font-mono);
+    font-size: 9px;
+    letter-spacing: 0;
+    color: var(--text-3);
+  }
+
+  .tool.on .chip-sub {
+    color: var(--text-2);
   }
 

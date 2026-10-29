@@ -48,6 +48,16 @@ export interface TelemetryPacket {
   vram_dedicated_used_mb?: number;
   /** How fresh the OS figure is: "live" | "last_sample" | "unavailable" (Z-104). */
   vram_dedicated_os_source?: string;
+  /**
+   * The attention backend this event was stamped with (`attention`, Z-132): the mode the studio chose, which is
+   * "auto" until it chooses one.
+   */
+  attention?: string;
+  /**
+   * The backend the job's family really resolved to (`attention_resolved` on `job_started`, Z-132). On MiniMax
+   * H3 an "auto" choice resolves to veda, so this is the field a receipt can honestly name.
+   */
+  attention_resolved?: string;
 }
 
 /**

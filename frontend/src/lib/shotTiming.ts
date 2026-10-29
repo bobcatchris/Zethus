@@ -1,0 +1,208 @@
+// What a shot's run cost, per phase and per step (Z-134).
+//
+// The worker reports a phase breakdown when a job ends (`prestage_ms`, `denoise_ms`, `vae_decode_ms`,
+// `audio_vae_ms`, `mux_ms` - the same five the Phase 2 gate reads) and a per-step duration while it runs
+// (`step_time_s` on every `step_progress`). Both were already on the wire and the Studio drew neither: a
+// receipt said which engine ran a shot, never how long any part of it took, so "the first step pays the cold
+// load" was folklore rather than something a receipt showed.
+//
+// The one figure that has to be defined rather than read is the step time. A raw mean over the steps is
+// dominated by the first one (31.8 s against 12.0-12.7 s on the Phase 2 exit run), so "converged" here means:
+// drop the first step, then take the median of the rest. The median, not the mean, because one stall (a
+// texture upload, the desktop compositor) should not move the number the gate judges.
+//
+// No React and no store: the rules can be probed without a browser (`tools/ops/probe_attention_telemetry_ui.mjs`).
+
+/** The five phases of a video job, in pipeline order, with the label the receipt prints. */
+export const SHOT_PHASES = [
+  { key: "prestage", label: "Prestage", wire: "prestage_ms" },
+  { key: "denoise", label: "Denoise", wire: "denoise_ms" },
+  { key: "vae", label: "VAE", wire: "vae_decode_ms" },
+  { key: "audio", label: "Audio", wire: "audio_vae_ms" },
+  { key: "mux", label: "Mux", wire: "mux_ms" },
+] as const;
+
+export type ShotPhaseKey = (typeof SHOT_PHASES)[number]["key"];
+
+export interface ShotPhase {
+  key: ShotPhaseKey;
+  label: string;
+  ms: number;
+}
+
+export interface ShotTiming {
+  /** The phases the job reported, in pipeline order. Empty when it reported none. */
+  phases: ShotPhase[];
+  /** `total_ms` when the job reported it; the sum of the phases otherwise. Null when neither exists. */
+  totalMs: number | null;
+  /** The converged step duration in seconds, or the job's own `step_time_s` when it reported only one. */
+  stepSeconds: number | null;
+  /** How `stepSeconds` was obtained, so a receipt never presents an average as a measurement. */
+  stepSource: "reported" | "converged" | null;
+  /** Steps the run took, when it said. */
+  stepCount: number | null;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function num(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/**
+ * The converged step time from a run's per-step history, in seconds.
+ *
+ * The first sample is dropped when there is more than one: it carries the cold load (weights staged, kernels
+ * built), which is a cost the run pays once and not what "s/step" means to anyone reading it. The median of
+ * what is left is returned, so a single stalled step does not move the figure.
+ */
+export function convergedStepSeconds(times: readonly number[]): number | null {
+  const clean = times.filter((t) => Number.isFinite(t) && t > 0);
+  if (clean.length === 0) return null;
+  const steady = clean.length > 1 ? clean.slice(1) : clean;
+  const sorted = [...steady].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const median = sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  return Math.round(median * 100) / 100;
+}
+
+/** The step durations a job reported, as numbers (an array of numbers, or of numeric strings). */
+export function stepTimesOf(source: unknown): number[] {
+  const wire = asRecord(source);
+  if (wire === null) return [];
+  const raw = wire.step_times_s ?? asRecord(wire.timing)?.step_times_s ?? asRecord(wire.result)?.step_times_s;
+  if (!Array.isArray(raw)) return [];
+  return raw.map((v) => (typeof v === "string" ? Number(v) : v)).filter((v): v is number => num(v) !== null);
+}
+
+/**
+ * Read one job object's timing: a terminal event (`{timing, result}`), a job record from
+ * `GET /api/v1/jobs/<id>`, or a flat result. Null when it carries no phase and no step figure - a still, a
+ * cancelled job and an older gateway all land there, and the receipt then shows no timing at all.
+ */
+export function readShotTiming(source: unknown): ShotTiming | null {
+  const wire = asRecord(source);
+  if (wire === null) return null;
+  const timing = asRecord(wire.timing) ?? asRecord(asRecord(wire.result)?.timing) ?? {};
+  const result = asRecord(wire.result) ?? {};
+  const pickMs = (key: string): number | null => {
+    const candidates = [timing[key], wire[key], result[key]];
+    for (const candidate of candidates) {
+      const value = num(candidate);
+      if (value !== null && value >= 0) return value;
+    }
+    return null;
+  };
+
+  const phases: ShotPhase[] = [];
+  for (const phase of SHOT_PHASES) {
+    const ms = pickMs(phase.wire);
+    if (ms !== null) phases.push({ key: phase.key, label: phase.label, ms });
+  }
+
+  const reportedTotal = pickMs("total_ms");
+  const totalMs = reportedTotal ?? (phases.length > 0 ? phases.reduce((sum, p) => sum + p.ms, 0) : null);
+
+  // the converged figure wins when the history is there; a single reported step is still a measurement
+  const times = stepTimesOf(wire);
+  const converged = convergedStepSeconds(times);
+  const single = num(timing.step_time_s) ?? num(wire.step_time_s) ?? num(result.step_time_s);
+  const stepSeconds = converged ?? single;
+  const stepSource: ShotTiming["stepSource"] =
+    converged !== null ? "converged" : single !== null ? "reported" : null;
+  const stepCount = num(timing.steps) ?? num(result.steps) ?? (times.length > 0 ? times.length : null);
+
+  if (phases.length === 0 && stepSeconds === null) return null;
+  return { phases, totalMs, stepSeconds, stepSource, stepCount };
+}
+
+/**
+ * A running job's timing: the stored phases (if the job reported any) plus the converged figure from the live
+ * step history. Null when there is neither - a shot that has reported nothing yet shows no timing line.
+ */
+export function withLiveSteps(timing: ShotTiming | null, stepTimes: readonly number[]): ShotTiming | null {
+  const converged = convergedStepSeconds(stepTimes);
+  if (converged === null) return timing;
+  const base: ShotTiming = timing ?? {
+    phases: [],
+    totalMs: null,
+    stepSeconds: null,
+    stepSource: null,
+    stepCount: null,
+  };
+  return { ...base, stepSeconds: converged, stepSource: "converged", stepCount: stepTimes.length };
+}
+
+/** A phase's share of the run, 0..1; 0 when the total is unknown. */export function phaseShare(phase: ShotPhase, totalMs: number | null): number {
+  if (totalMs === null || totalMs <= 0) return 0;
+  return Math.min(1, Math.max(0, phase.ms / totalMs));
+}
+
+/** "14.3 s", "1.64 s", "448 ms": seconds above one, milliseconds below, so no row reads "0.0 s". */
+export function formatMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "-";
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  return `${(ms / 1000).toFixed(ms < 10000 ? 2 : 1)} s`;
+}
+
+/** "12.05 s/step": the converged figure with the unit the HUD uses. */
+export function formatStepSeconds(seconds: number): string {
+  return `${seconds.toFixed(2)} s/step`;
+}
+
+/**
+ * The receipt's headline: the converged step time and the line under it. The caption says how the figure was
+ * obtained, because "converged" and "one reported step" are not the same claim.
+ */
+export function stepReadout(timing: ShotTiming): { value: string; caption: string } | null {
+  if (timing.stepSeconds === null) return null;
+  const value = formatStepSeconds(timing.stepSeconds);
+  const steps = timing.stepCount !== null && timing.stepCount > 0 ? `${timing.stepCount} steps` : "the run";
+  const caption =
+    timing.stepSource === "converged"
+      ? `converged over ${steps} (the first step's cold load is left out)`
+      : `the one step time ${steps} reported`;
+  return { value, caption };
+}
+
+/** The four attention backends a receipt can name; anything else is shown as the wire sent it. */
+const ATTENTION_LABELS: Record<string, string> = {
+  auto: "Auto",
+  veda: "Veda",
+  flash: "Flash",
+  sage: "Sage",
+  sdpa: "SDPA",
+};
+
+export interface AttentionBadge {
+  /** The backend's id, for the badge's own styling ("veda", "flash"). */
+  mode: string;
+  /** "Veda", "Flash", "SDPA": what the badge prints. */
+  label: string;
+}
+
+/**
+ * The badge for `attention_resolved` (Z-132): the backend the family really used, which is the worker's own
+ * resolution and not the panel's setting. Null when the job never said - a badge is a claim, and a shot whose
+ * gateway predates the field has nothing to claim.
+ */
+export function attentionBadge(resolved: string | null | undefined): AttentionBadge | null {
+  if (typeof resolved !== "string") return null;
+  const mode = resolved.trim().toLowerCase();
+  if (mode === "") return null;
+  return { mode, label: ATTENTION_LABELS[mode] ?? resolved.trim() };
+}
+
+/** The `attention_resolved` (or the active `attention`) one job object carries, lowercased. */
+export function readAttentionResolved(source: unknown): string | null {
+  const wire = asRecord(source);
+  if (wire === null) return null;
+  const result = asRecord(wire.result) ?? {};
+  const raw = wire.attention_resolved ?? result.attention_resolved ?? wire.attention ?? result.attention;
+  if (typeof raw !== "string" || raw.trim() === "") return null;
+  return raw.trim().toLowerCase();
+}

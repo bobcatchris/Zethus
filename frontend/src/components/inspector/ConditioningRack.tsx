@@ -1,14 +1,22 @@
-// The conditioning rack (owner msg-010, Z-051). What the clip starts from and what it should follow:
+// The conditioning rack (owner msg-010, Z-051; H3 slots and presets Z-133). What the clip starts from and
+// what it should follow:
 //
-//   First frame  - already the composer's conditioning slot (a still on the stage, a dropped photo)
-//   Last frame   - a dropzone of its own: first-to-last-frame video (Wan FLF2V, MiniMax H3 FL2VA)
+//   First frame  - image_start. Normally the composer's conditioning slot (a still on the stage, a dropped
+//                  photo); a dropzone here overrides it, and clearing puts the composer's still back.
+//   Last frame   - image_end. A dropzone of its own: first-to-last-frame video (Wan FLF2V, MiniMax H3 FL2VA).
 //   Control clip - a video the browser samples into stills (motion, pose, depth); sent as `guide_frames`
 //   Guide mode   - No control / Control image / Control with masked denoising (the wire's video_prompt_type)
 //
+// On a MiniMax H3 checkpoint the rack also pins the two rules of the family that a director cannot be left to
+// approximate: the shape (both sides a multiple of 16 - `size_snap`) and the length (a count on the 17 + 5k
+// lattice). The length chips are the exact counts the family is measured at, and 45 is not one of them: it
+// reads like two seconds and is off the lattice, so a run asked for it would come back a different length
+// than the chip promised.
+//
 // The rack says what the selected checkpoint can take before the run, so a control that a family would
 // silently ignore is refused here rather than looking accepted and doing nothing.
-import { useRef } from "react";
-import { Film, Flag, ImagePlus, Trash2 } from "lucide-react";
+import { useRef, type DragEvent as ReactDragEvent } from "react";
+import { ArrowLeftRight, Film, Flag, ImagePlus, Trash2, X } from "lucide-react";
 import {
   GUIDE_MODES,
   clampSampleCount,
@@ -17,6 +25,15 @@ import {
   sampleVideoFrames,
   type GuideMode,
 } from "@/lib/conditioning";
+import {
+  H3_FRAME_PRESETS,
+  H3_SIZE_PRESETS,
+  framePresetFor,
+  framePresetLabel,
+  isH3Family,
+  sizePresetById,
+} from "@/lib/clipLength";
+import { useComposerStore } from "@/store/useComposerStore";
 import { useRackStore } from "@/store/useRackStore";
 import { cn } from "@/lib/utils";
 
@@ -31,30 +48,67 @@ export interface ConditioningRackProps {
   /** Clip length in frames and the family's rate, for how many stills to sample. */
   frames: number | null;
   fps: number | null;
+  /** The composer's own first frame (the conditioning still), when the stage has one. */
+  firstFrameUrl?: string | null;
 }
 
-export function ConditioningRack({ family, frames, fps }: ConditioningRackProps) {
+/** Read one dropped or picked picture into a data URL. */
+function readPicture(file: File | undefined, done: (url: string) => void): void {
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    if (typeof reader.result === "string") done(reader.result);
+  };
+  reader.readAsDataURL(file);
+}
+
+export function ConditioningRack({ family, frames, fps, firstFrameUrl = null }: ConditioningRackProps) {
+  const startUrl = useRackStore((s) => s.startUrl);
   const endUrl = useRackStore((s) => s.endUrl);
   const guideFrames = useRackStore((s) => s.guideFrames);
   const guideMode = useRackStore((s) => s.guideMode);
   const guideName = useRackStore((s) => s.guideName);
   const sampling = useRackStore((s) => s.sampling);
+  const shapeId = useRackStore((s) => s.shape);
+  const pinnedFrames = useRackStore((s) => s.frames);
+  const setStart = useRackStore((s) => s.setStart);
   const setEnd = useRackStore((s) => s.setEnd);
+  const swap = useRackStore((s) => s.swap);
+  const clearEnd = useRackStore((s) => s.clearEnd);
   const setGuide = useRackStore((s) => s.setGuide);
   const setGuideMode = useRackStore((s) => s.setGuideMode);
   const setSampling = useRackStore((s) => s.setSampling);
+  const setShape = useRackStore((s) => s.setShape);
+  const setPinnedFrames = useRackStore((s) => s.setFrames);
+  const setAspect = useComposerStore((s) => s.setAspect);
+  const setClipSeconds = useComposerStore((s) => s.setClipSeconds);
   const endInput = useRef<HTMLInputElement>(null);
+  const startInput = useRef<HTMLInputElement>(null);
   const guideInput = useRef<HTMLInputElement>(null);
 
   const takesEnd = family !== null && END_FAMILIES.has(family);
   const takesGuide = family !== null && GUIDE_FAMILIES.has(family);
   const takesMasked = family !== null && MASKED_FAMILIES.has(family);
+  const h3 = isH3Family(family);
 
-  const readPicture = (file: File | undefined) => {
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => setEnd(typeof reader.result === "string" ? reader.result : null);
-    reader.readAsDataURL(file);
+  // The first frame the run will really use: the rack's own drop, else the composer's conditioning still.
+  const effectiveStart = startUrl ?? firstFrameUrl;
+  const startOverridden = startUrl !== null;
+  const activeShape = sizePresetById(shapeId);
+  const activeFrames = framePresetFor(pinnedFrames);
+
+  const pickShape = (id: string) => {
+    const preset = sizePresetById(id);
+    setShape(id);
+    // the composer's aspect follows the shape, so the two rows never disagree about what is being framed
+    if (preset) setAspect(preset.aspect);
+  };
+
+  const pickFrames = (count: number) => {
+    const preset = framePresetFor(count);
+    setPinnedFrames(count);
+    // the length chips read seconds, so the count is stored on both sides of the same choice
+    if (preset) setClipSeconds(preset.seconds);
   };
 
   const readClip = async (file: File | undefined) => {
@@ -70,24 +124,158 @@ export function ConditioningRack({ family, frames, fps }: ConditioningRackProps)
     }
   };
 
+  /** A slot takes a dropped picture: drag-and-drop is the gesture the slots are named for. */
+  const dropOn = (slot: "start" | "end") => (event: ReactDragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const file = event.dataTransfer.files?.[0];
+    if (!file || !file.type.startsWith("image/")) return;
+    readPicture(file, slot === "start" ? setStart : setEnd);
+  };
+
   return (
     <section className="deck-sec" aria-label="Conditioning rack">
       <div className="deck-label">
         <span>Conditioning rack</span>
         <span className="spacer" />
+        {takesEnd && (effectiveStart !== null || endUrl !== null) && (
+          <button
+            type="button"
+            className="tool sm rack-swap"
+            title="Swap the first and last frame"
+            aria-label="Swap the first and last frame"
+            onClick={swap}
+          >
+            <ArrowLeftRight className="size-3" aria-hidden="true" />
+          </button>
+        )}
         <span className="deck-meta">{rackSummary(endUrl, guideFrames, guideMode)}</span>
       </div>
 
+      {/* H3 pins its own shape and length (Z-133): size_snap 16, and the 17 + 5k lattice */}
+      {h3 && (
+        <>
+          <div className="deck-label sub">
+            <span>Shape</span>
+            <span className="spacer" />
+            <span className="deck-meta">
+              {activeShape ? `${activeShape.label} · 16 px snap` : "the inspector's shape"}
+            </span>
+          </div>
+          <div className="chips" role="radiogroup" aria-label="H3 frame shape">
+            {H3_SIZE_PRESETS.map((preset) => {
+              const active = shapeId === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  data-shape={preset.id}
+                  title={`${preset.title} (${preset.aspect}, both sides a multiple of 16)`}
+                  onClick={() => pickShape(preset.id)}
+                  className={cn("tool sm", active && "on")}
+                >
+                  {preset.label}
+                  <span className="chip-sub">{preset.aspect}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="deck-label sub">
+            <span>Length</span>
+            <span className="spacer" />
+            <span className="deck-meta">
+              {activeFrames
+                ? `${activeFrames.frames}f on the 17 + 5k lattice`
+                : "the inspector's length"}
+            </span>
+          </div>
+          <div className="chips" role="radiogroup" aria-label="H3 frame count">
+            {H3_FRAME_PRESETS.map((preset) => {
+              const active = pinnedFrames === preset.frames;
+              return (
+                <button
+                  key={preset.frames}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  data-frames={preset.frames}
+                  title={`${preset.frames} frames = 17 + 5x${(preset.frames - 17) / 5} at 24 fps (${framePresetLabel(preset)})`}
+                  onClick={() => pickFrames(preset.frames)}
+                  className={cn("tool sm", active && "on")}
+                >
+                  {preset.label}
+                  <span className="chip-sub">{preset.seconds.toFixed(1)} s</span>
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
+
       <div className="rack">
-        {/* Last frame */}
-        <div className={cn("rack-slot", endUrl && "filled")}>
+        {/* First frame (image_start) */}
+        <div
+          className={cn("rack-slot", effectiveStart && "filled", startOverridden && "override")}
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={dropOn("start")}
+        >
           <button
             type="button"
             className="rack-pick"
             disabled={!takesEnd}
             title={
               takesEnd
-                ? "Use a picture as the clip's last frame (first-to-last-frame video)"
+                ? startOverridden
+                  ? "Drop a picture here to replace the first frame (image_start)"
+                  : firstFrameUrl
+                    ? "The first frame comes from the stage's conditioning still; drop a picture here to use another"
+                    : "Drop a picture here to set the clip's first frame (image_start)"
+                : "This checkpoint cannot take a first frame"
+            }
+            onClick={() => startInput.current?.click()}
+          >
+            {effectiveStart ? <img src={effectiveStart} alt="First frame" /> : <ImagePlus className="size-4" aria-hidden="true" />}
+            <span>{effectiveStart ? "First frame" : "Add first frame"}</span>
+          </button>
+          {startOverridden && (
+            <button
+              type="button"
+              className="rack-clear"
+              title={firstFrameUrl ? "Clear the drop (the stage's still becomes the first frame again)" : "Clear the first frame"}
+              aria-label="Clear the first frame"
+              onClick={() => clearEnd("start")}
+            >
+              <X className="size-3.5" />
+            </button>
+          )}
+          <input
+            ref={startInput}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            hidden
+            onChange={(e) => {
+              readPicture(e.target.files?.[0], setStart);
+              e.currentTarget.value = "";
+            }}
+          />
+        </div>
+
+        {/* Last frame (image_end) */}
+        <div
+          className={cn("rack-slot", endUrl && "filled")}
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={dropOn("end")}
+        >
+          <button
+            type="button"
+            className="rack-pick"
+            disabled={!takesEnd}
+            title={
+              takesEnd
+                ? "Drop a picture here to set the clip's last frame (first-to-last-frame video)"
                 : "This checkpoint cannot take a last frame; pick a family that does (Wan 2.2, MiniMax H3, LTX, Sulphur)"
             }
             onClick={() => endInput.current?.click()}
@@ -101,9 +289,9 @@ export function ConditioningRack({ family, frames, fps }: ConditioningRackProps)
               className="rack-clear"
               title="Clear the last frame"
               aria-label="Clear the last frame"
-              onClick={() => setEnd(null)}
+              onClick={() => clearEnd("end")}
             >
-              <Trash2 className="size-3.5" />
+              <X className="size-3.5" />
             </button>
           )}
           <input
@@ -111,7 +299,10 @@ export function ConditioningRack({ family, frames, fps }: ConditioningRackProps)
             type="file"
             accept="image/png,image/jpeg,image/webp"
             hidden
-            onChange={(e) => readPicture(e.target.files?.[0])}
+            onChange={(e) => {
+              readPicture(e.target.files?.[0], setEnd);
+              e.currentTarget.value = "";
+            }}
           />
         </div>
 
@@ -157,7 +348,10 @@ export function ConditioningRack({ family, frames, fps }: ConditioningRackProps)
             type="file"
             accept="video/mp4,video/webm,video/quicktime"
             hidden
-            onChange={(e) => void readClip(e.target.files?.[0])}
+            onChange={(e) => {
+              void readClip(e.target.files?.[0]);
+              e.currentTarget.value = "";
+            }}
           />
         </div>
       </div>
@@ -183,9 +377,11 @@ export function ConditioningRack({ family, frames, fps }: ConditioningRackProps)
       </div>
 
       <p className="deck-note">
-        {guideFrames.length > 0
-          ? "The clip is sampled into stills in this browser; the engine follows them, it does not re-read the video."
-          : "First frame comes from the conditioning slot or a dropped photo. A control clip is sampled into stills here, frame by frame."}
+        {h3
+          ? "H3 takes 17 + 5k frames and sides that are multiples of 16: the chips above are the exact counts, and 45 is not one of them."
+          : guideFrames.length > 0
+            ? "The clip is sampled into stills in this browser; the engine follows them, it does not re-read the video."
+            : "First frame comes from the conditioning slot or a dropped photo. A control clip is sampled into stills here, frame by frame."}
       </p>
     </section>
   );

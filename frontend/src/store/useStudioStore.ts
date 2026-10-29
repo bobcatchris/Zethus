@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { debouncedStorage } from "@/lib/debouncedStorage";
 import type { ExecutionMode } from "@/lib/engineProvenance";
+import type { ShotTiming } from "@/lib/shotTiming";
 import { focusPrompt } from "@/lib/promptFocus";
 import {
   cleanName,
@@ -103,6 +104,13 @@ export interface StudioItem {
   componentRoutes?: Record<string, string>;
   /** Kernel ids the core reported for this shot. */
   kernelIds?: string[];
+  /**
+   * What the run cost (Z-134): the phase breakdown the job reported and the converged step time. Absent on a
+   * shot whose job reported no timing, and the receipt then shows no timing line at all.
+   */
+  timing?: ShotTiming;
+  /** The attention backend the family really used, as the worker resolved it (Z-132 / Z-134). */
+  attentionResolved?: string;
   /** "cancelled": stopped on purpose (the Stop control), which is not a failure and keeps the prompt. */
   status: "idle" | "generating" | "completed" | "error" | "cancelled";
   step?: number;

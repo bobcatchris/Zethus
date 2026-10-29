@@ -171,6 +171,14 @@ export function normalizeTelemetryPacket(raw: Record<string, unknown>): Telemetr
     // a live packet's OS reading is a measurement taken now, or none was ever taken
     packet.vram_dedicated_os_source = raw.vram_dedicated_os_sampled ? "live" : "unavailable";
   }
+  // Z-132's attention stamps: every event carries the chosen mode, `job_started` also the resolved backend.
+  // Absent keys stay absent, so the receipt can tell "veda" from "nobody said".
+  if (typeof raw.attention === "string" && raw.attention.trim() !== "") {
+    packet.attention = raw.attention.trim().toLowerCase();
+  }
+  if (typeof raw.attention_resolved === "string" && raw.attention_resolved.trim() !== "") {
+    packet.attention_resolved = raw.attention_resolved.trim().toLowerCase();
+  }
   return packet;
 }
 
@@ -386,6 +394,10 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
         break;
       }
       case "job_started":
+        // A new job's step history starts empty: the receipt's converged s/step (Z-134) and the HUD sparkline
+        // must not mix one run's steps into the next, and the step guard has to see step 0 as a new step.
+        lastStep = -1;
+        set({ stepTimes: [] });
         get().ingestPacket({ ...normalizeTelemetryPacket(raw), status: "loading" });
         break;
       case "job_completed":
