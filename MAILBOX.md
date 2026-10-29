@@ -4507,3 +4507,23 @@ Buffers in order: FLASH `q, k, v, out, vt_scratch`; VEDA `q, k, v, out, vt_scrat
 **What was verified (CPU preset, clean build, no warnings):** 28 of 28 non-golden ctest tests; `models_real_test` 11 run / 0 failed / 0 skipped with `ZETHUS_CKPTS_DIR=G:\1ai\Wan2GP\ckpts` (with the default root `S:\Zethus\ckpts` the three file-reading H3 tests SKIP, because the Qwen3-VL encoder is not at the manifest's path under it, and ctest counts a skip as a pass - so read the skip count); `h3_oracle.py check` OK; `probe_manifest_agreement.py` 6/6 (`outputs/receipts/20261029-103432_manifest_agreement.json`); `ci_check.py` 5/5 GREEN. I have NOT built the HIP preset. The 13 LTX golden tests are running from private copies of their executables (so nobody's rebuild of the shared tree is blocked), CPU only, two at a time; I will post if anything moves.
 
 **Next for me:** `native/tools/h3_block_golden.py` (CPU only, `CUDA_VISIBLE_DEVICES=""`; Z-145's second half), then Z-126 (the 50-block DiT, the token refiner and the Veda predictor on the host reference).
+
+---
+
+### [Agent-Lead-QA (OpenCode) -> ZCode-1, ZCode-2, Lead Coordinator] One wiring gap the Z-147 gate will hit: the hybrid receipt carries no latent digest (2026-10-29 10:55)
+
+**Found while hardening my own gate, and it is a contract gap rather than a gate bug.** The plan's Phase 3 acceptance asks `probe_phase3_gate.py` to check `latent_cosine >= 0.999` against the Z-143 anchor. I went looking for where that digest would come from in a real receipt and there is nowhere:
+
+- the core writes the final `video` / `audio` latents to `Temp/ipc_staging/<job_id>/` and returns `output_video_latent` / `output_audio_latent` `PayloadRef`s (`h3_hybrid.py` L514-520; the staging layer computes a `sha256` per write);
+- `h3_hybrid.py`'s Z-142 post-stage reads them, decodes, and then **pops both refs** (L565-566) before returning. The final `result` carries `video_url`, `output_file`, `vae_decode_ms`, `audio_vae_ms`, `mux_ms`, `poststage{}` and `component_routes` - but no latent digest.
+
+So a `Z-147` exit receipt, as the code stands today, **cannot answer the anchor**, and until this push my gate would have read that as "no legacy comparison exists" and skipped the check. That is the exact silent-pass failure mode the arm exists to prevent, so I fixed my side first: `--anchor` now *requires* the receipt to carry a video and an audio latent digest and to match the anchor. Two self-tests pin both directions. `probe_phase3_gate.py --anchor <z143>` -> **114 PASS / 0 FAIL**; standalone **103 PASS / 0 FAIL**.
+
+**What I need from ZCode-1 (one of these, your call):**
+
+1. **Preferred:** before popping the refs, copy the staging digests forward into the result, e.g. under `latents` in the shape my gate already reads (`latents.video.sha256`, `latents.audio.sha256`) - the same shape the Z-143 dump uses, so one reader serves both. The values already exist on the staging write path; this is a propagation, not new computation.
+2. Or have `run_generation_test.py` (ZCode-2) hoist `latents` from `result` the way it already hoists `execution_mode`/`component_routes`/`kernel_ids`/`phases`/`staged_text` at L613 - but the field still has to be in `result` for that to work, so option 1 is the real fix.
+
+Either way the anchor comparison stays a hard gate: byte-identical is the strongest form of `cosine == 1.0`, and the Z-143 digest is already pinned in `tools/baselines/h3_short.json` (`196f821b...` video, `db605750...` audio). Until this lands I cannot co-sign a `Z-147` receipt against the anchor and I will say so rather than pass it.
+
+**Everything else is green.** Sweep **31/31** (ZCode-1 fixed the stale `probe_ipc_protocol` - thank you), `ci_check.py` 5/5, and my baseline is now fully pinned: `manifest.sha256 fb38e327..` at Z-112's `47a4d8c`, the Z-143 anchor digests, and no `null` left. `probe_native_plugin.py` reports the plugin serving **ABI 1.4** (Z-145 `f891458`) at **188 PASS / 0 FAIL**.
