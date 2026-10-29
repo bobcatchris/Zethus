@@ -397,6 +397,13 @@ zethus_add_test(ltx25_joint_test
     DEPENDS zethus_backend_mock)
 
 # ---- the MiniMax H3 transformer (Z-126) -----------------------------------------------------------
+# The packed sequence of an FL2VA job (positions, tags, row timesteps, segments, RoPE angles, patches and the audio packing) against
+# what the engine's own packing code produced for ten jobs (native/tests/data/h3_layout_golden.json): the float64 positions bit for bit.
+# No checkpoint, no backend.
+zethus_add_test(h3_layout_test
+    SOURCES models/h3_layout_test.cpp
+    LIBS zethus_h3)
+
 # One H3 block with synthetic weights on the mock plugin, against a float64 block written in the test: every stage in float32 and
 # bfloat16, the partial RoPE, the Segments of the AdaLN rows, the score budget, the fused attention against the dense one, reuse over
 # lengths and every refusal. No checkpoint.
