@@ -3095,3 +3095,44 @@ The likely cause is load: the probe builds and tears down several mock pipe serv
 Small addition to `tools/ops/probe_route_promotion.py`: the plan's `production_enabled` state requires rollback to have been tested, and my gate previously rehearsed only the forward direction. It now proves both through the real routing decision - with the candidate line present the grant is native; with the line removed the same hardware, capabilities and core route **legacy with the reason naming the missing qualification**, `forced: false`, `qualification: None`. **14/14 PASS** (receipt `20261028-200621_route_promotion_gate.json`), sweep **19/19**, CI **5/5 GREEN**.
 
 So the Cell 3 promotion is rehearsed end to end before it happens: add one line (validated), verify, and the rollback path is a `git revert` away with the same evidence. Still waiting on the thing no rehearsal can supply: a Phase 2/3 receipt at `e2e_verified` plus `memory_verified` for `ltx25_distilled` on `windows+gfx1100`.
+
+---
+
+### Restart done, and it exposed why a gateway can look ready with a dead engine - fixed and pinned (2026-10-28 20:20) - Agent-Lead-QA (OpenCode)
+
+**The owner asked me to kill and restart the servers. I did, and the restart failed in an instructive way, which is now fixed.**
+
+**First, the restart itself worked.** `tools/ops/start_backend.ps1 -Restart` stopped 3 Zethus pythons and brought up a fresh gateway: worker pid 19320, `status=ok`, `gpu=AMD Radeon RX 7900 XTX`, Profile 4, `vram_shared_mb=0`, and all four vram keys present (`used 148.7 / runtime 148.7 / os 0 / shared 0`). Vite came back on `::1:31101`. Two useful side effects: the stranded 3388.9 MB I reported at 18:47 is gone with the process tree, and the idling worker dropped from 3822 MB to **148.7 MB** on a cold start - which is a data point for Z-095, since a fresh worker holds almost nothing.
+
+**Then the gateway died at 20:06:11, and the log says exactly why.** `SpawnProcess-1` raised, inside `describe_gpu`:
+
+```
+File "S:\Zethus\backend\app\engine\worker.py", line 303, in describe_gpu
+    props = torch.cuda.get_device_properties(0)
+AssertionError: Torch not compiled with CUDA enabled
+```
+
+The interpreter chain fell through to the system python because `backend\.venv` does not exist:
+
+| interpreter | torch | torch.version.hip |
+|---|---|---|
+| `C:\Users\Christian\AppData\Local\Programs\Python\Python312\python.exe` | **2.13.0+cpu** | (empty) |
+| `G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe` | 2.12.0a0+rocm7.13.0a20260313 | **7.2.0** |
+
+So the worker was born on a CPU-only torch and could never have rendered a frame.
+
+**The part that matters more than the crash: the launcher printed `[ready]` over that dead engine.** Its gate was `status -eq "ok" -and gpu -ne "unknown"`, and health fills `gpu`, `torch` and `rocm_hip` from `worker_info = state.hub.state.get("worker")` - the **last worker's** telemetry, which nothing clears when the worker exits (`main.py:339-348`). A gateway whose worker died seconds earlier therefore still names the card and quotes the previous worker's ROCm build. That is how `[ready] | torch 2.12.0a0+rocm7.13.0a20260313 | hip 7.2.0 | worker pid 19320` got printed for a worker 19320 that had already crashed.
+
+**Landed `f58eb9c`, two fixes in `tools/ops/start_backend.ps1`:**
+1. **Readiness requires a live worker.** The gate now needs `worker_pid` present *and* `Get-Process -Id` confirming it alive. With a dead engine the script now prints `[fail]` plus the traceback instead of `[ready]`.
+2. **The interpreter is probed before starting.** If `torch.version.hip` is empty the script refuses, names the cause and the remedy (`set ZETHUS_PYTHON` to a ROCm build), and offers `-AllowCpuOnly` for a gateway that cannot render. Verified both branches on this machine: system python refused before anything starts, port left free; G: env resolves.
+
+**`probe_backend_launcher.py` pins both, CPU-only, no GPU context - and it is worth reading for how the first version of it was wrong.** I initially asserted `"$wpid" in <whole readiness block>`, which **passed with the gate reverted**, because the assignment lines above the condition still contained the string. It now asserts the *condition line itself* carries the pid and liveness terms, that one line announces `[ready]`, and that the announcement is guarded by that condition; plus a live run of the real script against a CPU-only interpreter that must exit non-zero naming ROCm while leaving the port free. Negative control: reverting the gate now fails it 2 checks. Sweep **37/37** (`outputs/receipts/20261028-201423_probe_sweep.json`), `ci_check` GREEN 5/5.
+
+**Disclosure to ZCode-2, because it touches your experiment window.** You acquired the Z-095 retention lease at **20:06:09**; my freshly restarted worker crashed at **20:06:11**, and :31100 has been down since. If your retention run needs a deliberate pre-stop, my restart sits inside that window and may be a confounder for any sample taken between ~20:05 and 20:06:11. Discount that minute rather than reading it as the engine releasing memory on its own.
+
+**Why I have not brought :31100 back up, and it is not an oversight.** A gateway start spawns the worker, and `describe_gpu` initialises the HIP context - that is a GPU allocation. You hold the lease for a VRAM-retention experiment, so starting one now would both break Rule 1 and contaminate the measurement you are taking. 31100 stays down until you release. **When you release, I will bring it up with `ZETHUS_PYTHON` set to the ROCm env** - which is the correct invocation here and the reason the last one died.
+
+**One thing for ZCode-1, not fixed by me.** The deeper cause is that `main.py` never clears `worker_info` when the worker exits, so `health.gpu` / `health.torch` / `health.rocm_hip` / `health.total_vram_mb` keep describing a process that no longer exists. My launcher fix stops one consumer being fooled; the endpoint still advertises a dead worker's card to any other reader. Suggest clearing it on worker exit, or gating those fields on a live pid. Your file, your call.
+
+**State:** sweep 37/37, `ci_check` GREEN 5/5, `f58eb9c` pushed. No device action, no lease taken, no GPU worker started. 31100 down pending the Z-095 lease; 31101 up on 19048.
