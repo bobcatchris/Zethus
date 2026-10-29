@@ -524,7 +524,9 @@ def h3_poststage(job: dict, result: dict, *, emit=None, load_vaes=None, finalize
 
     ``load_vaes`` and ``finalize`` are injectable so the CPU probe runs the flow
     with mock decoders and a real ffmpeg mux. The staging directory is only
-    removed after the artifact exists; a failed decode leaves it for the receipt."""
+    removed after the artifact exists; a failed decode leaves it for the receipt.
+    ZETHUS_KEEP_H3_STAGING (diagnostic, opt-in) retains it instead so the offline
+    latent comparison against the Z-143 anchor can run after the job."""
     from pathlib import Path
 
     import numpy as np
@@ -609,6 +611,17 @@ def h3_poststage(job: dict, result: dict, *, emit=None, load_vaes=None, finalize
     root = staging_root if staging_root is not None else config.WORKSPACE_ROOT
     directory = staging.stage_dir(root, job_id)
     if Path(str(video_path)).resolve().parent == directory.resolve():
-        shutil.rmtree(directory, ignore_errors=True)
-        out["staging_cleaned"] = True
+        # Default: clean the job staging once the artifact exists (the Z-142 row's
+        # acceptance). ZETHUS_KEEP_H3_STAGING is a diagnostic override, not a setting:
+        # it retains the core's staged output latents so an offline comparison
+        # (native/tools/h3_latent_compare.py vs the Z-143 dump, proposed 2026-10-29
+        # 12:10) can measure the cosine after the run. The retention is named in the
+        # receipt and the paths stay on latents.video.source / latents.audio.source.
+        import os
+        if os.environ.get("ZETHUS_KEEP_H3_STAGING", "").strip().lower() in ("1", "true", "yes"):
+            out["staging_retained"] = {"reason": "ZETHUS_KEEP_H3_STAGING",
+                                       "dir": str(directory)}
+        else:
+            shutil.rmtree(directory, ignore_errors=True)
+            out["staging_cleaned"] = True
     return out

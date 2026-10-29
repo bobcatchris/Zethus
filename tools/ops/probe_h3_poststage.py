@@ -194,6 +194,49 @@ def section_refusals() -> None:
     shutil.rmtree(directory, ignore_errors=True)
 
 
+def section_staging_retention() -> None:
+    """ZETHUS_KEEP_H3_STAGING (Cursor's 12:10 proposal needs the core's staged latents
+    on disk for the offline cosine measurement): the diagnostic override retains the
+    job staging instead of cleaning it, names the retention in the receipt, and keeps
+    the staged paths readable on latents.*.source. The default stays cleanup."""
+    import shutil
+
+    job_id = "h3_post_5"
+    video_path, audio_path = stage_core_latents(job_id)
+    job = {"job_id": job_id, "model_id": "MiniMax-H3-FL2VA_int8_convrot",
+           "resolution": "832x480", "frames": FRAMES, "geometry": GEOMETRY}
+    result = {"job_id": job_id, "output_video_latent": {"path": video_path},
+              "output_audio_latent": {"path": audio_path}}
+    from app.engine import h3_hybrid
+    os.environ["ZETHUS_KEEP_H3_STAGING"] = "1"
+    try:
+        out = h3_hybrid.h3_poststage(job, result, emit=lambda e: None, load_vaes=mock_vaes,
+                                     staging_root=ROOT)
+        check("the override retains the staging dir and names the reason in the receipt",
+              out.get("staging_retained", {}).get("reason") == "ZETHUS_KEEP_H3_STAGING"
+              and out.get("staging_retained", {}).get("dir") == str(staging.stage_dir(ROOT, job_id))
+              and "staging_cleaned" not in out,
+              json.dumps(out.get("staging_retained", {})))
+        check("the retained latents are readable for the offline comparison",
+              staging.read_safetensors(video_path)["video_latent"].shape
+              == (1, 24, GEOMETRY["latent_t"], GEOMETRY["latent_h"], GEOMETRY["latent_w"])
+              and out["latents"]["video"]["source"] == video_path,
+              str(out["latents"]["video"]["source"]))
+    finally:
+        os.environ.pop("ZETHUS_KEEP_H3_STAGING", None)
+        shutil.rmtree(staging.stage_dir(ROOT, job_id), ignore_errors=True)
+    # and without the env the default still cleans (the existing checks prove it; this
+    # makes the two modes explicit back to back) - fresh latents, the retained set was
+    # just removed with the override's directory
+    video_path, audio_path = stage_core_latents(job_id)
+    out = h3_hybrid.h3_poststage(job, {"job_id": job_id,
+                                       "output_video_latent": {"path": video_path},
+                                       "output_audio_latent": {"path": audio_path}},
+                                 emit=lambda e: None, load_vaes=mock_vaes, staging_root=ROOT)
+    check("without the override the staging is cleaned as the Z-142 row accepts",
+          out.get("staging_cleaned") is True and "staging_retained" not in out)
+
+
 def section_dispatch_hook() -> None:
     """A promoted multi-component hybrid entry drives the post-stage through
     dispatch_generate; the mock core's latent-less completion fails loudly, and a
@@ -336,6 +379,7 @@ def main() -> int:
     section_decode_and_artifact()
     section_decode_contract()
     section_refusals()
+    section_staging_retention()
     section_latent_digests()
     section_dispatch_hook()
     failed = [r for r in results if not r["pass"]]
