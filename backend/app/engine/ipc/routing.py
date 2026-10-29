@@ -24,6 +24,7 @@ import json
 import os
 import sys
 import threading
+import time
 from dataclasses import dataclass, field
 
 MANIFEST_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "native_routes.json")
@@ -135,6 +136,61 @@ def _diagnostic_route(manifest: dict, family: str | None) -> dict | None:
         if entry.get("family") in (None, "*", family):
             return entry
     return None
+
+
+# --- production dispatch support (Z-102) ------------------------------------------------
+# The negotiation is cached so a legacy job never pays a pipe connect per dispatch,
+# while a health poll (every ~10 s) still sees a state at most CORE_CAPS_TTL_S old.
+CORE_CAPS_TTL_S = 5.0
+_core_caps_cache: dict = {"at": 0.0, "capabilities": None}
+
+
+def production_route_for(family: str | None, hardware: dict | None = None,
+                         manifest_path: str | None = None) -> dict | None:
+    """The manifest's production entry for this family on this machine, or None.
+
+    A cheap predicate for the dispatch seam: only when one exists is it worth
+    negotiating with a core at all."""
+    if family is None:
+        return None
+    manifest = load_manifest(manifest_path)
+    cell = capability_cell(hardware)
+    minimum = manifest.get("minimum_qualification", DEFAULT_MINIMUM_QUALIFICATION)
+    for entry in manifest.get("routes", []):
+        if entry.get("family") != family:
+            continue
+        if entry.get("capability_cell") and entry["capability_cell"] != cell:
+            continue
+        if _rank(entry.get("qualification")) < _rank(minimum):
+            continue
+        return entry
+    return None
+
+
+def connected_core_capabilities(timeout_s: float = 0.5, *, refresh: bool = False,
+                                ttl_s: float | None = None) -> dict[str, str] | None:
+    """The connected core's advertised capabilities, or None when nothing answers.
+
+    TTL-cached (default CORE_CAPS_TTL_S): the dispatch seam calls it per job and
+    health per poll, and neither should open a pipe connection every time."""
+    global _core_caps_cache
+    now = time.monotonic()
+    ttl = CORE_CAPS_TTL_S if ttl_s is None else ttl_s
+    if not refresh and _core_caps_cache["capabilities"] is not None \
+            and (now - _core_caps_cache["at"]) < ttl:
+        return _core_caps_cache["capabilities"]
+    capabilities = None
+    try:
+        from .native_client import ZethusCoreClient
+        client = ZethusCoreClient.connect(timeout_s=timeout_s)
+        try:
+            capabilities = dict(client.capabilities)
+        finally:
+            client.close()
+    except Exception:
+        capabilities = None
+    _core_caps_cache = {"at": now, "capabilities": capabilities}
+    return capabilities
 
 
 def route_for(model_id: str, family: str | None, hardware: dict | None = None,

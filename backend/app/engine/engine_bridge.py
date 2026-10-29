@@ -119,6 +119,8 @@ def prepare_environment() -> dict:
             return _modules
         _install_wgp_stub()
         _alias_backend_kernels()
+        from .triton_hip_shims import install as install_triton_shims
+        install_triton_shims()       # HIP libdevice *_rn shims: fused RoPE kernels otherwise fail to compile
         from shared.native_runtime import preload_preferred_libstdcxx
         preload_preferred_libstdcxx()
         from shared.cuda_memory import apply_startup_settings
@@ -1975,6 +1977,14 @@ def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | Non
     it never degrades into a legacy run (plan section 1.1: no silent fallback).
     """
     family = resolve_family(job.get("model_id") or "")
+    # Z-102 priority 2: when the manifest qualifies this family on this machine, ask a
+    # connected core for its capabilities (TTL-cached) so the grant can happen without
+    # the caller passing them. FORCE_ROUTE still wins inside route_for (priority 1);
+    # no manifest route at all means no negotiation is attempted (priority 3).
+    if core_capabilities is None:
+        from .ipc import force_route, production_route_for, connected_core_capabilities
+        if force_route() is None and production_route_for(family, hardware) is not None:
+            core_capabilities = connected_core_capabilities()
     decision = route_for(job.get("model_id") or "", family, hardware=hardware,
                          core_capabilities=core_capabilities)
     emit({"event": "route_selected", "job_id": job.get("job_id"), "route": decision.as_dict()})

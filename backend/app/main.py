@@ -334,6 +334,21 @@ app.add_middleware(
 app.mount("/outputs", StaticFiles(directory=str(config.OUTPUTS_ROOT)), name="outputs")
 
 
+def _native_routes_summary() -> dict:
+    """What production dispatch is configured to do (Z-102): the canonical manifest's
+    routes, its qualification floor, and whether a core answers right now (TTL-cached)."""
+    from .engine.ipc import routing
+    manifest = routing.load_manifest()
+    capabilities = routing.connected_core_capabilities()
+    families = sorted({r.get("family") for r in manifest.get("routes", []) if r.get("family")})
+    return {"manifest": os.path.basename(str(routing.MANIFEST_PATH)),
+            "minimum_qualification": manifest.get("minimum_qualification"),
+            "routes": len(manifest.get("routes", [])),
+            "families": families,
+            "core_connected": capabilities is not None,
+            "core_families": sorted(k for k in (capabilities or {}) if k.startswith("model."))}
+
+
 @app.get("/api/v1/system/health")
 async def system_health():
     worker_info = state.hub.state.get("worker") or {}
@@ -350,6 +365,8 @@ async def system_health():
         # (python_worker | native_core), with the native core's connection details
         "engine_kind": execution.get("engine") or "python_worker",
         "native_core": execution.get("native_core"),
+        # Z-102: the production dispatch wiring, as the gateway itself sees it
+        "native_routes": _native_routes_summary(),
         "capability_cell": execution.get("capability_cell"),
         "native_qualified_families": execution.get("native_qualified_families") or [],
         # Dedicated VRAM, honestly (QA's 17:5x finding): the runtime's own view ignores
