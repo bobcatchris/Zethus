@@ -21,7 +21,10 @@ Result<DType> dtype_from_code(const char* field, std::int32_t code) {
 }
 
 constexpr std::uint32_t kRowNormFlags = ZETHUS_ROWNORM_RMS | ZETHUS_ROWNORM_WEIGHT | ZETHUS_ROWNORM_SCALE |
-                                        ZETHUS_ROWNORM_SHIFT | ZETHUS_ROWNORM_SCALE_PLUS_ONE;
+                                        ZETHUS_ROWNORM_SHIFT | ZETHUS_ROWNORM_SCALE_PLUS_ONE | ZETHUS_ROWNORM_SILU;
+constexpr std::uint32_t kConvFlags = ZETHUS_CONV_BIAS | ZETHUS_CONV_REPLICATE_AXIS0 | ZETHUS_CONV_REPLICATE_AXIS1 |
+                                     ZETHUS_CONV_REPLICATE_AXIS2;
+constexpr std::uint32_t kDepthToSpaceFlags = ZETHUS_DEPTH_TO_SPACE_DROP_FIRST | ZETHUS_DEPTH_TO_SPACE_WIDTH_FIRST;
 
 std::uint32_t defined_flags(OpKind kind) noexcept {
   switch (kind) {
@@ -29,6 +32,8 @@ std::uint32_t defined_flags(OpKind kind) noexcept {
     case OpKind::HeadsSplit: return ZETHUS_HEADS_SPLIT_ROPE;
     case OpKind::HeadsMerge: return ZETHUS_HEADS_MERGE_GATE;
     case OpKind::SoftmaxRows: return ZETHUS_SOFTMAX_OUTPUT_AUX;
+    case OpKind::Conv: return kConvFlags;
+    case OpKind::DepthToSpace: return kDepthToSpaceFlags;
     default: return 0;
   }
 }
@@ -36,15 +41,20 @@ std::uint32_t defined_flags(OpKind kind) noexcept {
 bool uses_heads(OpKind kind) noexcept { return kind == OpKind::HeadsSplit || kind == OpKind::HeadsMerge; }
 }  // namespace
 
+bool op_uses_geometry(OpKind kind) noexcept { return kind == OpKind::Conv || kind == OpKind::DepthToSpace; }
+
 bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept {
   switch (kind) {
     case OpKind::RowNorm: return (flags & (ZETHUS_ROWNORM_WEIGHT | ZETHUS_ROWNORM_SCALE | ZETHUS_ROWNORM_SHIFT)) != 0;
     case OpKind::BiasAdd:
-    case OpKind::GatedResidual: return true;
+    case OpKind::GatedResidual:
+    case OpKind::Conv: return true;  // CONV: the weight (and the bias) have the aux type
     case OpKind::HeadsSplit: return (flags & ZETHUS_HEADS_SPLIT_ROPE) != 0;
     case OpKind::HeadsMerge: return (flags & ZETHUS_HEADS_MERGE_GATE) != 0;
     case OpKind::SoftmaxRows: return (flags & ZETHUS_SOFTMAX_OUTPUT_AUX) != 0;  // aux_dtype is the type of y
-    case OpKind::GeluTanh: return false;
+    case OpKind::GeluTanh:
+    case OpKind::Add:
+    case OpKind::DepthToSpace: return false;
   }
   return false;
 }
@@ -81,6 +91,119 @@ Result<OpBuffer> buffer(const char* name, DType type, std::initializer_list<std:
   return out;
 }
 
+// True when every 1.2 geometry field of the descriptor is 0 (what an operation that does not use them requires).
+bool geometry_fields_zero(const zethus_op_desc& d) noexcept {
+  const auto zero3 = [](const std::int64_t (&v)[3]) { return v[0] == 0 && v[1] == 0 && v[2] == 0; };
+  return zero3(d.extent) && d.channels_in == 0 && d.channels_out == 0 && d.groups == 0 && zero3(d.kernel) && zero3(d.stride) &&
+         zero3(d.dilation) && zero3(d.pad_before) && zero3(d.pad_after);
+}
+
+// Reads the 1.2 geometry of a CONV or DEPTH_TO_SPACE descriptor into p.geometry and works out the extents of the result. The
+// caller has checked that the descriptor carries the fields.
+Status read_geometry(const zethus_op_desc& d, OpProblem& p) {
+  OpGeometry& g = p.geometry;
+  const char* kind_name = op_kind_name(p.kind);
+  const bool conv = p.kind == OpKind::Conv;
+
+  const auto at_least_one = [&](const char* field, int axis, std::int64_t value) -> Status {
+    if (value >= 1) return {};
+    if (axis < 0) return invalid(strf("op: %s needs %s of at least 1 (got %lld)", kind_name, field, static_cast<long long>(value)));
+    return invalid(strf("op: %s needs %s[%d] of at least 1 (got %lld)", kind_name, field, axis, static_cast<long long>(value)));
+  };
+  const auto not_negative = [&](const char* field, int axis, std::int64_t value) -> Status {
+    if (value >= 0) return {};
+    return invalid(strf("op: %s needs %s[%d] of at least 0 (got %lld)", kind_name, field, axis, static_cast<long long>(value)));
+  };
+  const auto unused = [&](const char* field, int axis, std::int64_t value) -> Status {
+    if (value == 0) return {};
+    if (axis < 0) return invalid(strf("op: %s does not use %s, it must be 0 (got %lld)", kind_name, field, static_cast<long long>(value)));
+    return invalid(strf("op: %s does not use %s[%d], it must be 0 (got %lld)", kind_name, field, axis, static_cast<long long>(value)));
+  };
+
+  for (int a = 0; a < 3; ++a) {
+    if (Status s = at_least_one("extent", a, d.extent[a]); !s.ok()) return s;
+    if (Status s = at_least_one("stride", a, d.stride[a]); !s.ok()) return s;
+    g.extent[a] = d.extent[a];
+    g.stride[a] = d.stride[a];
+  }
+  if (Status s = at_least_one("channels_in", -1, d.channels_in); !s.ok()) return s;
+  if (Status s = at_least_one("channels_out", -1, d.channels_out); !s.ok()) return s;
+  g.channels_in = d.channels_in;
+  g.channels_out = d.channels_out;
+
+  if (!conv) {
+    // DEPTH_TO_SPACE: stride is the block; the channels in are the channels out times the block.
+    if (Status s = unused("groups", -1, d.groups); !s.ok()) return s;
+    for (int a = 0; a < 3; ++a) {
+      if (Status s = unused("kernel", a, d.kernel[a]); !s.ok()) return s;
+      if (Status s = unused("dilation", a, d.dilation[a]); !s.ok()) return s;
+      if (Status s = unused("pad_before", a, d.pad_before[a]); !s.ok()) return s;
+      if (Status s = unused("pad_after", a, d.pad_after[a]); !s.ok()) return s;
+    }
+    std::uint64_t block = static_cast<std::uint64_t>(d.channels_out);
+    for (int a = 0; a < 3; ++a) {
+      const auto next = checked::mul(block, static_cast<std::uint64_t>(d.stride[a]));
+      if (!next) return invalid("op: DEPTH_TO_SPACE channels_out times the block overflows 64 bits");
+      block = *next;
+    }
+    if (block != static_cast<std::uint64_t>(d.channels_in)) {
+      return invalid(strf("op: DEPTH_TO_SPACE channels_in must be channels_out * stride[0] * stride[1] * stride[2] = %llu (got %lld)",
+                          static_cast<unsigned long long>(block), static_cast<long long>(d.channels_in)));
+    }
+    const bool drop = p.has(ZETHUS_DEPTH_TO_SPACE_DROP_FIRST);
+    for (int a = 0; a < 3; ++a) {
+      const auto product = checked::mul(static_cast<std::uint64_t>(d.extent[a]), static_cast<std::uint64_t>(d.stride[a]));
+      const auto dropped = (a == 0 && drop && product) ? checked::sub(*product, 1) : product;
+      const auto out = dropped ? checked::to_i64(*dropped) : std::nullopt;
+      if (!out) return invalid(strf("op: DEPTH_TO_SPACE extent[%d] times stride[%d] overflows 64 bits", a, a));
+      if (*out < 1) {
+        return invalid(strf("op: DEPTH_TO_SPACE with DROP_FIRST needs extent[0] * stride[0] of at least 2 (got %lld)",
+                            static_cast<long long>(d.extent[0]) * static_cast<long long>(d.stride[0])));
+      }
+      g.out_extent[a] = *out;
+    }
+    return {};
+  }
+
+  // CONV
+  if (Status s = at_least_one("groups", -1, d.groups); !s.ok()) return s;
+  g.groups = d.groups;
+  if (d.channels_in % d.groups != 0) {
+    return invalid(strf("op: CONV channels_in (%lld) is not a multiple of groups (%lld)", static_cast<long long>(d.channels_in),
+                        static_cast<long long>(d.groups)));
+  }
+  if (d.channels_out % d.groups != 0) {
+    return invalid(strf("op: CONV channels_out (%lld) is not a multiple of groups (%lld)", static_cast<long long>(d.channels_out),
+                        static_cast<long long>(d.groups)));
+  }
+  for (int a = 0; a < 3; ++a) {
+    if (Status s = at_least_one("kernel", a, d.kernel[a]); !s.ok()) return s;
+    if (Status s = at_least_one("dilation", a, d.dilation[a]); !s.ok()) return s;
+    if (Status s = not_negative("pad_before", a, d.pad_before[a]); !s.ok()) return s;
+    if (Status s = not_negative("pad_after", a, d.pad_after[a]); !s.ok()) return s;
+    g.kernel[a] = d.kernel[a];
+    g.dilation[a] = d.dilation[a];
+    g.pad_before[a] = d.pad_before[a];
+    g.pad_after[a] = d.pad_after[a];
+
+    // O = (pad_before + E + pad_after - dilation * (K - 1) - 1) / stride + 1, every step checked.
+    const auto padded = checked::add(static_cast<std::uint64_t>(d.pad_before[a]), static_cast<std::uint64_t>(d.extent[a]));
+    const auto padded_all = padded ? checked::add(*padded, static_cast<std::uint64_t>(d.pad_after[a])) : std::nullopt;
+    const auto reach = checked::mul(static_cast<std::uint64_t>(d.dilation[a]), static_cast<std::uint64_t>(d.kernel[a] - 1));
+    const auto span = reach ? checked::add(*reach, 1) : std::nullopt;
+    if (!padded_all || !span) return invalid(strf("op: CONV axis %d: the padded extent or the dilated kernel overflows 64 bits", a));
+    if (*padded_all < *span) {
+      return invalid(strf("op: CONV axis %d: the dilated kernel spans %llu elements but the padded input has only %llu", a,
+                          static_cast<unsigned long long>(*span), static_cast<unsigned long long>(*padded_all)));
+    }
+    const std::uint64_t out = (*padded_all - *span) / static_cast<std::uint64_t>(d.stride[a]) + 1;
+    const auto out_signed = checked::to_i64(out);
+    if (!out_signed) return invalid(strf("op: CONV axis %d: the output extent overflows 64 bits", a));
+    g.out_extent[a] = *out_signed;
+  }
+  return {};
+}
+
 }  // namespace
 
 const char* op_kind_name(OpKind kind) noexcept {
@@ -92,19 +215,22 @@ const char* op_kind_name(OpKind kind) noexcept {
     case OpKind::HeadsSplit: return "HEADS_SPLIT";
     case OpKind::HeadsMerge: return "HEADS_MERGE";
     case OpKind::GatedResidual: return "GATED_RESIDUAL";
+    case OpKind::Add: return "ADD";
+    case OpKind::DepthToSpace: return "DEPTH_TO_SPACE";
+    case OpKind::Conv: return "CONV";
   }
   return "unknown";
 }
 
 Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   if (desc == nullptr) return invalid("op: the descriptor is null");
-  if (desc->struct_size < sizeof(zethus_op_desc)) {
-    return invalid(strf("op: descriptor struct_size %u is smaller than the 1.1 layout (%zu bytes)",
-                        static_cast<unsigned>(desc->struct_size), sizeof(zethus_op_desc)));
+  if (desc->struct_size < ZETHUS_OP_DESC_SIZE_1_1) {
+    return invalid(strf("op: descriptor struct_size %u is smaller than the 1.1 layout (%u bytes)",
+                        static_cast<unsigned>(desc->struct_size), static_cast<unsigned>(ZETHUS_OP_DESC_SIZE_1_1)));
   }
   if (desc->reserved != 0) return invalid(strf("op: reserved must be 0 (got %d)", static_cast<int>(desc->reserved)));
   if (desc->kind <= ZETHUS_OP_INVALID) return invalid(strf("op: kind must be set (got %d)", static_cast<int>(desc->kind)));
-  if (desc->kind > ZETHUS_OP_GATED_RESIDUAL) {
+  if (desc->kind > ZETHUS_OP_CONV) {
     return make_error(Errc::Unsupported, strf("op: kind %d is not an operation this backend knows", static_cast<int>(desc->kind)));
   }
 
@@ -132,12 +258,13 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
 
   // Extents: the ones the operation uses are at least 1, the others are 0.
   const bool heads_op = uses_heads(p.kind);
+  const bool geometry_op = op_uses_geometry(p.kind);  // CONV and DEPTH_TO_SPACE keep their extents in the 1.2 fields
   const struct {
     const char* name;
     std::int64_t value;
     bool used;
-  } extents[] = {{"rows", desc->rows, true},
-                 {"cols", desc->cols, !heads_op},
+  } extents[] = {{"rows", desc->rows, !geometry_op},
+                 {"cols", desc->cols, !heads_op && !geometry_op},
                  {"heads", desc->heads, heads_op},
                  {"head_dim", desc->head_dim, heads_op}};
   for (const auto& e : extents) {
@@ -181,6 +308,21 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
     p.scalar = scalar.value();
   } else if (desc->scalar != 0.0) {
     return invalid(strf("op: %s without a gate does not use scalar, it must be 0 (got %g)", kind_name, desc->scalar));
+  }
+
+  // The 1.2 geometry fields: read only when the descriptor carries them, required by CONV and DEPTH_TO_SPACE, zero for the rest.
+  const bool carries_geometry = desc->struct_size >= sizeof(zethus_op_desc);
+  if (geometry_op) {
+    if (!carries_geometry) {
+      return invalid(strf("op: %s takes its geometry in the ABI 1.2 fields of the descriptor; struct_size %u ends before them (it must be at "
+                          "least %zu)",
+                          kind_name, static_cast<unsigned>(desc->struct_size), sizeof(zethus_op_desc)));
+    }
+    if (Status s = read_geometry(*desc, p); !s.ok()) return std::move(s).take_error();
+  } else if (carries_geometry && !geometry_fields_zero(*desc)) {
+    return invalid(strf("op: %s does not use the ABI 1.2 geometry fields (extent, channels_in, channels_out, groups, kernel, stride, dilation, "
+                        "pad_before, pad_after), they must be 0",
+                        kind_name));
   }
   return p;
 }
@@ -251,6 +393,40 @@ Result<std::vector<OpBuffer>> op_buffers(const OpProblem& p) {
       if (Status s = add(buffer("y", p.dtype, {rows, cols}, true, 0)); !s.ok()) return std::move(s).take_error();
       break;
     }
+    case OpKind::Add: {
+      if (Status s = add(buffer("x", p.dtype, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("a", p.dtype, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("y", p.dtype, {rows, cols}, true, 0)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
+    case OpKind::DepthToSpace: {
+      const OpGeometry& g = p.geometry;
+      if (Status s = add(buffer("x", p.dtype, {g.extent[0], g.extent[1], g.extent[2], g.channels_in}, false, -1)); !s.ok()) {
+        return std::move(s).take_error();
+      }
+      if (Status s = add(buffer("y", p.dtype, {g.out_extent[0], g.out_extent[1], g.out_extent[2], g.channels_out}, true, -1)); !s.ok()) {
+        return std::move(s).take_error();
+      }
+      break;
+    }
+    case OpKind::Conv: {
+      const OpGeometry& g = p.geometry;
+      if (Status s = add(buffer("x", p.dtype, {g.extent[0], g.extent[1], g.extent[2], g.channels_in}, false, -1)); !s.ok()) {
+        return std::move(s).take_error();
+      }
+      if (Status s = add(buffer("y", p.dtype, {g.out_extent[0], g.out_extent[1], g.out_extent[2], g.channels_out}, true, -1)); !s.ok()) {
+        return std::move(s).take_error();
+      }
+      if (Status s = add(buffer("weight", p.aux_dtype,
+                                {g.channels_out, g.kernel[0], g.kernel[1], g.kernel[2], g.channels_in / g.groups}, false, -1));
+          !s.ok()) {
+        return std::move(s).take_error();
+      }
+      if (p.has(ZETHUS_CONV_BIAS)) {
+        if (Status s = add(buffer("bias", p.aux_dtype, {g.channels_out}, false, -1)); !s.ok()) return std::move(s).take_error();
+      }
+      break;
+    }
   }
   return out;
 }
@@ -269,14 +445,45 @@ std::string describe_op(const OpProblem& p) {
       note(p.has(ZETHUS_ROWNORM_SCALE), "SCALE");
       note(p.has(ZETHUS_ROWNORM_SCALE_PLUS_ONE), "SCALE_PLUS_ONE");
       note(p.has(ZETHUS_ROWNORM_SHIFT), "SHIFT");
+      note(p.has(ZETHUS_ROWNORM_SILU), "SILU");
       break;
     case OpKind::HeadsSplit: note(p.has(ZETHUS_HEADS_SPLIT_ROPE), "ROPE_SPLIT"); break;
     case OpKind::HeadsMerge: note(p.has(ZETHUS_HEADS_MERGE_GATE), "GATE"); break;
     case OpKind::SoftmaxRows: note(p.has(ZETHUS_SOFTMAX_OUTPUT_AUX), "OUTPUT_AUX"); break;
+    case OpKind::Conv:
+      note(p.has(ZETHUS_CONV_BIAS), "BIAS");
+      note(p.has(ZETHUS_CONV_REPLICATE_AXIS0), "REPLICATE_AXIS0");
+      note(p.has(ZETHUS_CONV_REPLICATE_AXIS1), "REPLICATE_AXIS1");
+      note(p.has(ZETHUS_CONV_REPLICATE_AXIS2), "REPLICATE_AXIS2");
+      break;
+    case OpKind::DepthToSpace:
+      note(p.has(ZETHUS_DEPTH_TO_SPACE_DROP_FIRST), "DROP_FIRST");
+      note(p.has(ZETHUS_DEPTH_TO_SPACE_WIDTH_FIRST), "WIDTH_FIRST");
+      break;
     default: break;
   }
   std::string text = strf("%s %s", op_kind_name(p.kind), dtype_name(p.dtype));
   if (op_uses_aux(p.kind, p.flags)) text += strf(" (aux %s)", dtype_name(p.aux_dtype));
+  if (op_uses_geometry(p.kind)) {
+    const OpGeometry& g = p.geometry;
+    text += strf(" x=[%lld,%lld,%lld,%lld] y=[%lld,%lld,%lld,%lld]", static_cast<long long>(g.extent[0]), static_cast<long long>(g.extent[1]),
+                 static_cast<long long>(g.extent[2]), static_cast<long long>(g.channels_in), static_cast<long long>(g.out_extent[0]),
+                 static_cast<long long>(g.out_extent[1]), static_cast<long long>(g.out_extent[2]), static_cast<long long>(g.channels_out));
+    if (p.kind == OpKind::Conv) {
+      text += strf(" kernel=%lldx%lldx%lld stride=%lldx%lldx%lld dilation=%lldx%lldx%lld groups=%lld", static_cast<long long>(g.kernel[0]),
+                   static_cast<long long>(g.kernel[1]), static_cast<long long>(g.kernel[2]), static_cast<long long>(g.stride[0]),
+                   static_cast<long long>(g.stride[1]), static_cast<long long>(g.stride[2]), static_cast<long long>(g.dilation[0]),
+                   static_cast<long long>(g.dilation[1]), static_cast<long long>(g.dilation[2]), static_cast<long long>(g.groups));
+      text += strf(" pad=%lld+%lld,%lld+%lld,%lld+%lld", static_cast<long long>(g.pad_before[0]), static_cast<long long>(g.pad_after[0]),
+                   static_cast<long long>(g.pad_before[1]), static_cast<long long>(g.pad_after[1]), static_cast<long long>(g.pad_before[2]),
+                   static_cast<long long>(g.pad_after[2]));
+    } else {
+      text += strf(" block=%lldx%lldx%lld", static_cast<long long>(g.stride[0]), static_cast<long long>(g.stride[1]),
+                   static_cast<long long>(g.stride[2]));
+    }
+    if (!flags.empty()) text += " flags=" + flags;
+    return text;
+  }
   if (uses_heads(p.kind)) {
     text += strf(" tokens=%lld heads=%lld head_dim=%lld", static_cast<long long>(p.rows), static_cast<long long>(p.heads),
                  static_cast<long long>(p.head_dim));

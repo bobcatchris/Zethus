@@ -48,8 +48,11 @@ static_assert(offsetof(zethus_gemm_desc, alpha) == 112);
 static_assert(offsetof(zethus_gemm_desc, implementation) == 128);
 static_assert(sizeof(zethus_gemm_report) == 56);
 static_assert(offsetof(zethus_backend_api, gemm_run) == 16 + 12 * 8);  // the last 1.0 entry
-// ABI 1.1 appended these; nothing before them moved.
-static_assert(sizeof(zethus_op_desc) == 72);
+// ABI 1.1 appended these; nothing before them moved. ABI 1.2 added the geometry of CONV and DEPTH_TO_SPACE to the end of
+// the descriptor, after the 72 bytes of 1.1.
+static_assert(ZETHUS_OP_DESC_SIZE_1_1 == 72);
+static_assert(offsetof(zethus_op_desc, extent) == 72);
+static_assert(sizeof(zethus_op_desc) == 240);
 static_assert(offsetof(zethus_op_desc, rows) == 24);
 static_assert(offsetof(zethus_op_desc, eps) == 56);
 static_assert(offsetof(zethus_backend_api, op_check) == 16 + 13 * 8);
@@ -987,4 +990,130 @@ ZT_TEST(kit_ops, describe_names_the_operation_and_its_shape) {
   ZT_REQUIRE_OK(ph);
   const std::string heads = describe_op(ph.value());
   ZT_CHECK(heads.find("tokens=9") != std::string::npos && heads.find("heads=4") != std::string::npos && heads.find("head_dim=16") != std::string::npos);
+}
+
+// ABI 1.2: ADD, DEPTH_TO_SPACE and CONV, and the geometry that the last two carry.
+ZT_TEST(kit_ops, add_lists_x_a_y_and_y_may_be_x) {
+  const zethus_op_desc d = op_desc(ZETHUS_OP_ADD, 0, DType::BF16, DType::Invalid, 3, 7);
+  const auto p = validate_op_desc(&d);
+  ZT_REQUIRE_OK(p);
+  const auto b = op_buffers(p.value());
+  ZT_REQUIRE_OK(b);
+  ZT_REQUIRE_EQ(b.value().size(), 3u);
+  ZT_CHECK_EQ(std::string(b.value()[0].name), std::string("x"));
+  ZT_CHECK_EQ(std::string(b.value()[1].name), std::string("a"));
+  ZT_CHECK_EQ(std::string(b.value()[2].name), std::string("y"));
+  ZT_CHECK_EQ(b.value()[1].elements, 21u);
+  ZT_CHECK(b.value()[2].written && !b.value()[1].written);
+  ZT_CHECK_EQ(b.value()[2].in_place_with, 0);
+  ZT_CHECK(!op_uses_aux(OpKind::Add, 0) && !op_uses_aux(OpKind::DepthToSpace, 0) && op_uses_aux(OpKind::Conv, 0));
+  ZT_CHECK(op_uses_geometry(OpKind::Conv) && op_uses_geometry(OpKind::DepthToSpace) && !op_uses_geometry(OpKind::Add));
+}
+
+ZT_TEST(kit_ops, conv_works_out_its_output_and_lists_its_buffers) {
+  zethus_op_desc d = op_desc(ZETHUS_OP_CONV, ZETHUS_CONV_BIAS | ZETHUS_CONV_REPLICATE_AXIS0, DType::BF16, DType::F32, 0, 0);
+  d.channels_in = 4;
+  d.channels_out = 6;
+  d.groups = 2;
+  const std::int64_t extent[3] = {5, 8, 9}, stride[3] = {1, 2, 2};
+  for (int a = 0; a < 3; ++a) {
+    d.extent[a] = extent[a];
+    d.stride[a] = stride[a];
+    d.kernel[a] = 3;
+    d.dilation[a] = 1;
+    d.pad_before[a] = 1;
+    d.pad_after[a] = 1;
+  }
+  const auto p = validate_op_desc(&d);
+  ZT_REQUIRE_OK(p);
+  // (pad_before + extent + pad_after - dilation * (kernel - 1) - 1) / stride + 1 on each axis.
+  ZT_CHECK_EQ(p.value().geometry.out_extent[0], 5);
+  ZT_CHECK_EQ(p.value().geometry.out_extent[1], 4);
+  ZT_CHECK_EQ(p.value().geometry.out_extent[2], 5);
+  ZT_CHECK_EQ(p.value().geometry.groups, 2);
+  const auto b = op_buffers(p.value());
+  ZT_REQUIRE_OK(b);
+  ZT_REQUIRE_EQ(b.value().size(), 4u);
+  ZT_CHECK_EQ(std::string(b.value()[0].name), std::string("x"));
+  ZT_CHECK(b.value()[0].type == DType::BF16 && b.value()[0].elements == 5u * 8u * 9u * 4u);
+  ZT_CHECK_EQ(std::string(b.value()[1].name), std::string("y"));
+  ZT_CHECK(b.value()[1].type == DType::BF16 && b.value()[1].elements == 5u * 4u * 5u * 6u);
+  ZT_CHECK_EQ(b.value()[1].in_place_with, -1);
+  ZT_CHECK_EQ(std::string(b.value()[2].name), std::string("weight"));
+  ZT_CHECK(b.value()[2].type == DType::F32 && b.value()[2].elements == 6u * 27u * 2u);  // [cout, kT, kH, kW, cin / groups]
+  ZT_CHECK_EQ(std::string(b.value()[3].name), std::string("bias"));
+  ZT_CHECK(b.value()[3].type == DType::F32 && b.value()[3].elements == 6u);
+  const std::string text = describe_op(p.value());
+  ZT_CHECK(text.find("CONV") != std::string::npos && text.find("BIAS") != std::string::npos && text.find("REPLICATE") != std::string::npos);
+  ZT_CHECK(text.find("groups=2") != std::string::npos);
+
+  // Without the bias the list has three entries, and a valid convolution can shrink to one position.
+  d.flags = 0;
+  d.groups = 1;
+  for (int a = 0; a < 3; ++a) {
+    d.stride[a] = 1;
+    d.pad_before[a] = 0;
+    d.pad_after[a] = 0;
+    d.extent[a] = 3;
+  }
+  const auto q = validate_op_desc(&d);
+  ZT_REQUIRE_OK(q);
+  ZT_CHECK_EQ(q.value().geometry.out_extent[0] * q.value().geometry.out_extent[1] * q.value().geometry.out_extent[2], 1);
+  ZT_CHECK_EQ(op_buffers(q.value()).value().size(), 3u);
+
+  // A dilated kernel that does not fit, and negative padding, are refused with the axis named.
+  zethus_op_desc wide = d;
+  wide.dilation[1] = 2;  // spans 5 on an extent of 3
+  ZT_CHECK_ERR_MSG(validate_op_desc(&wide), Errc::InvalidArgument, "axis 1");
+  zethus_op_desc negative = d;
+  negative.pad_after[2] = -1;
+  ZT_CHECK_ERR_MSG(validate_op_desc(&negative), Errc::InvalidArgument, "pad_after[2]");
+}
+
+ZT_TEST(kit_ops, depth_to_space_works_out_its_output_and_lists_its_buffers) {
+  zethus_op_desc d = op_desc(ZETHUS_OP_DEPTH_TO_SPACE, ZETHUS_DEPTH_TO_SPACE_DROP_FIRST, DType::F32, DType::Invalid, 0, 0);
+  d.channels_out = 5;
+  d.channels_in = 5 * 2 * 2 * 2;
+  const std::int64_t extent[3] = {2, 3, 4};
+  for (int a = 0; a < 3; ++a) {
+    d.extent[a] = extent[a];
+    d.stride[a] = 2;
+  }
+  const auto p = validate_op_desc(&d);
+  ZT_REQUIRE_OK(p);
+  // The time axis loses its first frame: 2 * 2 - 1.
+  ZT_CHECK_EQ(p.value().geometry.out_extent[0], 3);
+  ZT_CHECK_EQ(p.value().geometry.out_extent[1], 6);
+  ZT_CHECK_EQ(p.value().geometry.out_extent[2], 8);
+  const auto b = op_buffers(p.value());
+  ZT_REQUIRE_OK(b);
+  ZT_REQUIRE_EQ(b.value().size(), 2u);
+  ZT_CHECK_EQ(b.value()[0].elements, 2u * 3u * 4u * 40u);
+  ZT_CHECK_EQ(b.value()[1].elements, 3u * 6u * 8u * 5u);
+  ZT_CHECK_EQ(b.value()[1].in_place_with, -1);  // y is never x: the two are different sizes and the elements move
+  ZT_CHECK(describe_op(p.value()).find("DROP_FIRST") != std::string::npos);
+
+  // Without DROP_FIRST the time axis keeps every frame.
+  d.flags = ZETHUS_DEPTH_TO_SPACE_WIDTH_FIRST;
+  const auto q = validate_op_desc(&d);
+  ZT_REQUIRE_OK(q);
+  ZT_CHECK_EQ(q.value().geometry.out_extent[0], 4);
+  ZT_CHECK(describe_op(q.value()).find("WIDTH_FIRST") != std::string::npos);
+}
+
+ZT_TEST(kit_ops, the_geometry_fields_belong_to_conv_and_depth_to_space_only) {
+  // A descriptor of an older operation carries zeros there, and a 1.1 sized one is read without them.
+  zethus_op_desc d = op_desc(ZETHUS_OP_GELU_TANH, 0, DType::F32, DType::Invalid, 2, 3);
+  const auto p = validate_op_desc(&d);
+  ZT_REQUIRE_OK(p);
+  ZT_CHECK_EQ(p.value().geometry.channels_in, 0);
+  d.extent[0] = 1;
+  ZT_CHECK_ERR_MSG(validate_op_desc(&d), Errc::InvalidArgument, "geometry");
+  d.extent[0] = 0;
+  d.struct_size = ZETHUS_OP_DESC_SIZE_1_1;
+  ZT_CHECK_OK(validate_op_desc(&d));
+  // CONV cannot be described by a descriptor that ends where the 1.1 layout does.
+  zethus_op_desc conv = op_desc(ZETHUS_OP_CONV, 0, DType::F32, DType::F32, 0, 0);
+  conv.struct_size = ZETHUS_OP_DESC_SIZE_1_1;
+  ZT_CHECK_ERR_MSG(validate_op_desc(&conv), Errc::InvalidArgument, "1.2");
 }

@@ -1,5 +1,5 @@
-// The operation cases of the backend conformance suite (ABI 1.1): ROW_NORM, BIAS_ADD, GELU_TANH,
-// SOFTMAX_ROWS, HEADS_SPLIT, HEADS_MERGE and GATED_RESIDUAL.
+// The operation cases of the backend conformance suite (ABI 1.1 and 1.2): ROW_NORM (with its SILU flag),
+// BIAS_ADD, GELU_TANH, SOFTMAX_ROWS, HEADS_SPLIT, HEADS_MERGE, GATED_RESIDUAL, ADD, DEPTH_TO_SPACE and CONV.
 //
 // The arrangement is the GEMM suite's: one set of cases, run through the C ABI against every plugin, the
 // host-only mock on every build and the vendor plugins when a GPU is available. The expected values come
@@ -37,9 +37,16 @@ inline constexpr std::uint32_t kNormWeight = ZETHUS_ROWNORM_WEIGHT;
 inline constexpr std::uint32_t kNormScale = ZETHUS_ROWNORM_SCALE;
 inline constexpr std::uint32_t kNormShift = ZETHUS_ROWNORM_SHIFT;
 inline constexpr std::uint32_t kNormScalePlusOne = ZETHUS_ROWNORM_SCALE_PLUS_ONE;
+inline constexpr std::uint32_t kNormSilu = ZETHUS_ROWNORM_SILU;
 inline constexpr std::uint32_t kSplitRope = ZETHUS_HEADS_SPLIT_ROPE;
 inline constexpr std::uint32_t kMergeGate = ZETHUS_HEADS_MERGE_GATE;
 inline constexpr std::uint32_t kSoftmaxOutputAux = ZETHUS_SOFTMAX_OUTPUT_AUX;
+inline constexpr std::uint32_t kConvBias = ZETHUS_CONV_BIAS;
+inline constexpr std::uint32_t kConvReplicate0 = ZETHUS_CONV_REPLICATE_AXIS0;
+inline constexpr std::uint32_t kConvReplicate1 = ZETHUS_CONV_REPLICATE_AXIS1;
+inline constexpr std::uint32_t kConvReplicate2 = ZETHUS_CONV_REPLICATE_AXIS2;
+inline constexpr std::uint32_t kShuffleDropFirst = ZETHUS_DEPTH_TO_SPACE_DROP_FIRST;
+inline constexpr std::uint32_t kShuffleWidthFirst = ZETHUS_DEPTH_TO_SPACE_WIDTH_FIRST;
 
 inline std::uint64_t as_u64(std::int64_t v) { return static_cast<std::uint64_t>(v); }
 inline std::size_t as_size(std::uint64_t v) { return static_cast<std::size_t>(v); }
@@ -53,12 +60,33 @@ struct OpSpec {
   DType aux{DType::Invalid};  // Invalid: the operation takes no vectors or tables
   std::int64_t rows{1}, cols{0}, heads{0}, head_dim{0};
   double eps{0.0}, scalar{0.0};
+  // The geometry of CONV and DEPTH_TO_SPACE (ABI 1.2); the other operations leave it alone. For DEPTH_TO_SPACE `stride` is the block, `cin`
+  // must be cout times its volume and the rest is unused.
+  std::int64_t extent[3]{1, 1, 1};
+  std::int64_t cin{0}, cout{0}, groups{1};
+  std::int64_t kernel[3]{1, 1, 1}, stride[3]{1, 1, 1}, dilation[3]{1, 1, 1}, pad_before[3]{0, 0, 0}, pad_after[3]{0, 0, 0};
   bool in_place{false};     // y is x: the same buffer at the same offset
   std::uint64_t offset{0};  // guard elements before every operand
   std::uint64_t tail{0};    // guard elements after every operand
   double magnitude{2.0};    // inputs are uniform in [-magnitude, magnitude]
   std::uint64_t seed{1};
 };
+
+inline bool spec_has_geometry(zethus_op_kind kind) { return kind == ZETHUS_OP_CONV || kind == ZETHUS_OP_DEPTH_TO_SPACE; }
+
+// The extent of the result along axis a, from the formulas in zethus/abi/backend.h (written again here, not taken from the plugin kit).
+inline std::int64_t spec_out_extent(const OpSpec& s, int a) {
+  if (s.kind == ZETHUS_OP_DEPTH_TO_SPACE) {
+    return s.extent[a] * s.stride[a] - ((a == 0 && (s.flags & kShuffleDropFirst) != 0) ? 1 : 0);
+  }
+  return (s.pad_before[a] + s.extent[a] + s.pad_after[a] - s.dilation[a] * (s.kernel[a] - 1) - 1) / s.stride[a] + 1;
+}
+
+// The number of products that make up one element of y: what the float32 arithmetic of a device accumulates.
+inline double spec_terms(const OpSpec& s) {
+  if (s.kind != ZETHUS_OP_CONV) return 1.0;
+  return static_cast<double>(s.kernel[0] * s.kernel[1] * s.kernel[2]) * static_cast<double>(s.cin / s.groups);
+}
 
 inline const char* op_label(zethus_op_kind kind) {
   switch (kind) {
@@ -69,17 +97,29 @@ inline const char* op_label(zethus_op_kind kind) {
     case ZETHUS_OP_HEADS_SPLIT: return "HEADS_SPLIT";
     case ZETHUS_OP_HEADS_MERGE: return "HEADS_MERGE";
     case ZETHUS_OP_GATED_RESIDUAL: return "GATED_RESIDUAL";
+    case ZETHUS_OP_ADD: return "ADD";
+    case ZETHUS_OP_DEPTH_TO_SPACE: return "DEPTH_TO_SPACE";
+    case ZETHUS_OP_CONV: return "CONV";
     default: return "?";
   }
 }
 
 inline std::string describe_op_spec(const OpSpec& s) {
-  return strf("%s flags=0x%x %s/aux %s rows=%lld cols=%lld heads=%lld head_dim=%lld eps=%g scalar=%g in_place=%d offset=%llu "
-              "tail=%llu magnitude=%g",
-              op_label(s.kind), static_cast<unsigned>(s.flags), dtype_name(s.dtype), dtype_name(s.aux),
-              static_cast<long long>(s.rows), static_cast<long long>(s.cols), static_cast<long long>(s.heads),
-              static_cast<long long>(s.head_dim), s.eps, s.scalar, s.in_place ? 1 : 0, static_cast<unsigned long long>(s.offset),
-              static_cast<unsigned long long>(s.tail), s.magnitude);
+  std::string text = strf("%s flags=0x%x %s/aux %s rows=%lld cols=%lld heads=%lld head_dim=%lld eps=%g scalar=%g in_place=%d offset=%llu "
+                          "tail=%llu magnitude=%g",
+                          op_label(s.kind), static_cast<unsigned>(s.flags), dtype_name(s.dtype), dtype_name(s.aux),
+                          static_cast<long long>(s.rows), static_cast<long long>(s.cols), static_cast<long long>(s.heads),
+                          static_cast<long long>(s.head_dim), s.eps, s.scalar, s.in_place ? 1 : 0,
+                          static_cast<unsigned long long>(s.offset), static_cast<unsigned long long>(s.tail), s.magnitude);
+  if (spec_has_geometry(s.kind)) {
+    auto triple = [](const std::int64_t (&v)[3]) {
+      return strf("%lld,%lld,%lld", static_cast<long long>(v[0]), static_cast<long long>(v[1]), static_cast<long long>(v[2]));
+    };
+    text += strf(" extent=%s cin=%lld cout=%lld groups=%lld kernel=%s stride=%s dilation=%s pad_before=%s pad_after=%s", triple(s.extent).c_str(),
+                 static_cast<long long>(s.cin), static_cast<long long>(s.cout), static_cast<long long>(s.groups), triple(s.kernel).c_str(),
+                 triple(s.stride).c_str(), triple(s.dilation).c_str(), triple(s.pad_before).c_str(), triple(s.pad_after).c_str());
+  }
+  return text;
 }
 
 // The ABI descriptor of a spec.
@@ -95,6 +135,22 @@ inline zethus_op_desc to_op_desc(const OpSpec& s) {
   d.head_dim = s.head_dim;
   d.eps = s.eps;
   d.scalar = s.scalar;
+  if (spec_has_geometry(s.kind)) {
+    d.rows = d.cols = d.heads = d.head_dim = 0;  // the geometry replaces them
+    d.channels_in = s.cin;
+    d.channels_out = s.cout;
+    d.groups = s.kind == ZETHUS_OP_CONV ? s.groups : 0;
+    for (int a = 0; a < 3; ++a) {
+      d.extent[a] = s.extent[a];
+      d.stride[a] = s.stride[a];
+      if (s.kind == ZETHUS_OP_CONV) {
+        d.kernel[a] = s.kernel[a];
+        d.dilation[a] = s.dilation[a];
+        d.pad_before[a] = s.pad_before[a];
+        d.pad_after[a] = s.pad_after[a];
+      }
+    }
+  }
   return d;
 }
 
@@ -154,12 +210,33 @@ inline std::vector<OpOperand> op_operands(const OpSpec& s) {
       aux("gate", cols);
       act("y", rows * cols, true);
       break;
+    case ZETHUS_OP_ADD:
+      act("x", rows * cols, false);
+      act("a", rows * cols, false);
+      act("y", rows * cols, true);
+      break;
+    case ZETHUS_OP_DEPTH_TO_SPACE:
+      act("x", as_u64(s.extent[0] * s.extent[1] * s.extent[2] * s.cin), false);
+      act("y", as_u64(spec_out_extent(s, 0) * spec_out_extent(s, 1) * spec_out_extent(s, 2) * s.cout), true);
+      break;
+    case ZETHUS_OP_CONV:
+      act("x", as_u64(s.extent[0] * s.extent[1] * s.extent[2] * s.cin), false);
+      act("y", as_u64(spec_out_extent(s, 0) * spec_out_extent(s, 1) * spec_out_extent(s, 2) * s.cout), true);
+      aux("weight", as_u64(s.cout * s.kernel[0] * s.kernel[1] * s.kernel[2] * (s.cin / s.groups)));
+      if ((s.flags & kConvBias) != 0) aux("bias", as_u64(s.cout));
+      break;
     default: break;
   }
   return v;
 }
 
-inline std::size_t op_output_index(const OpSpec& s) { return s.kind == ZETHUS_OP_GATED_RESIDUAL ? 3u : 1u; }
+inline std::size_t op_output_index(const OpSpec& s) {
+  switch (s.kind) {
+    case ZETHUS_OP_GATED_RESIDUAL: return 3u;
+    case ZETHUS_OP_ADD: return 2u;
+    default: return 1u;
+  }
+}
 
 // ----------------------------------------------------------------------------------------- the oracle
 
@@ -201,6 +278,7 @@ inline std::vector<double> op_oracle(const OpSpec& s, const std::vector<std::vec
           if (weight != 0) v *= at(weight, c);
           if (scale != 0) v *= plus_one ? 1.0 + at(scale, c) : at(scale, c);
           if (shift != 0) v += at(shift, c);
+          if ((s.flags & kNormSilu) != 0) v *= sigmoid_reference(v);
           y[as_size(r * cols + c)] = v;
         }
       }
@@ -268,6 +346,80 @@ inline std::vector<double> op_oracle(const OpSpec& s, const std::vector<std::vec
         for (std::uint64_t c = 0; c < cols; ++c) y[as_size(r * cols + c)] = at(0, r * cols + c) + at(1, r * cols + c) * at(2, c);
       }
       break;
+    case ZETHUS_OP_ADD:
+      y.resize(as_size(rows * cols));
+      for (std::uint64_t i = 0; i < rows * cols; ++i) y[as_size(i)] = at(0, i) + at(1, i);
+      break;
+    case ZETHUS_OP_DEPTH_TO_SPACE: {
+      // A gather: every element of y is looked up in x, which is the inverse of the scatter the plugin kit writes.
+      const std::int64_t out0 = spec_out_extent(s, 0), out1 = spec_out_extent(s, 1), out2 = spec_out_extent(s, 2);
+      const std::int64_t drop = (s.flags & kShuffleDropFirst) != 0 ? 1 : 0;
+      const bool width_first = (s.flags & kShuffleWidthFirst) != 0;
+      y.resize(as_size(as_u64(out0 * out1 * out2 * s.cout)));
+      for (std::int64_t t = 0; t < out0; ++t) {
+        for (std::int64_t h = 0; h < out1; ++h) {
+          for (std::int64_t w = 0; w < out2; ++w) {
+            const std::int64_t frame = t + drop;
+            const std::int64_t i0 = frame / s.stride[0], a = frame % s.stride[0];
+            const std::int64_t i1 = h / s.stride[1], b = h % s.stride[1];
+            const std::int64_t i2 = w / s.stride[2], g = w % s.stride[2];
+            for (std::int64_t c = 0; c < s.cout; ++c) {
+              const std::int64_t channel = width_first ? ((c * s.stride[0] + a) * s.stride[2] + g) * s.stride[1] + b
+                                                       : ((c * s.stride[0] + a) * s.stride[1] + b) * s.stride[2] + g;
+              const std::int64_t from = ((i0 * s.extent[1] + i1) * s.extent[2] + i2) * s.cin + channel;
+              y[as_size(as_u64(((t * out1 + h) * out2 + w) * s.cout + c))] = at(0, as_u64(from));
+            }
+          }
+        }
+      }
+      break;
+    }
+    case ZETHUS_OP_CONV: {
+      const std::int64_t out[3] = {spec_out_extent(s, 0), spec_out_extent(s, 1), spec_out_extent(s, 2)};
+      const std::int64_t cin_group = s.cin / s.groups, cout_group = s.cout / s.groups;
+      const bool replicate[3] = {(s.flags & kConvReplicate0) != 0, (s.flags & kConvReplicate1) != 0, (s.flags & kConvReplicate2) != 0};
+      const bool has_bias = (s.flags & kConvBias) != 0;
+      y.resize(as_size(as_u64(out[0] * out[1] * out[2] * s.cout)));
+      for (std::int64_t o0 = 0; o0 < out[0]; ++o0) {
+        for (std::int64_t o1 = 0; o1 < out[1]; ++o1) {
+          for (std::int64_t o2 = 0; o2 < out[2]; ++o2) {
+            for (std::int64_t co = 0; co < s.cout; ++co) {
+              const std::int64_t group = co / cout_group;
+              double sum = has_bias ? at(3, as_u64(co)) : 0.0;
+              for (std::int64_t k0 = 0; k0 < s.kernel[0]; ++k0) {
+                for (std::int64_t k1 = 0; k1 < s.kernel[1]; ++k1) {
+                  for (std::int64_t k2 = 0; k2 < s.kernel[2]; ++k2) {
+                    const std::int64_t position[3] = {o0 * s.stride[0] + k0 * s.dilation[0] - s.pad_before[0],
+                                                      o1 * s.stride[1] + k1 * s.dilation[1] - s.pad_before[1],
+                                                      o2 * s.stride[2] + k2 * s.dilation[2] - s.pad_before[2]};
+                    std::int64_t at_axis[3];
+                    bool zero = false;
+                    for (int a = 0; a < 3; ++a) {
+                      at_axis[a] = position[a];
+                      if (position[a] < 0 || position[a] >= s.extent[a]) {
+                        if (replicate[a]) {
+                          at_axis[a] = position[a] < 0 ? 0 : s.extent[a] - 1;
+                        } else {
+                          zero = true;
+                        }
+                      }
+                    }
+                    if (zero) continue;
+                    for (std::int64_t ci = 0; ci < cin_group; ++ci) {
+                      const std::int64_t x_index = ((at_axis[0] * s.extent[1] + at_axis[1]) * s.extent[2] + at_axis[2]) * s.cin + group * cin_group + ci;
+                      const std::int64_t w_index = (((co * s.kernel[0] + k0) * s.kernel[1] + k1) * s.kernel[2] + k2) * cin_group + ci;
+                      sum += at(0, as_u64(x_index)) * at(2, as_u64(w_index));
+                    }
+                  }
+                }
+              }
+              y[as_size(as_u64(((o0 * out[1] + o1) * out[2] + o2) * s.cout + co))] = sum;
+            }
+          }
+        }
+      }
+      break;
+    }
     default: break;
   }
   return y;
@@ -285,13 +437,14 @@ inline double ulp_of(DType t, double v) {
 
 // Whether `got` is what a correct implementation may produce for `want`, which is already rounded to t.
 // `scale` is the largest magnitude among the outputs (at least 1): the float32 arithmetic of a row has an
-// absolute error proportional to it.
-inline bool op_close(DType t, double got, double want, double scale) {
+// absolute error proportional to it. `terms` is the number of products in one output element (CONV): the float32 sum of that many
+// products drifts by about the square root of it, so the noise allowance grows with it past 64 terms.
+inline bool op_close(DType t, double got, double want, double scale, double terms = 1.0) {
   if (std::isnan(want)) return std::isnan(got);
   if (std::isnan(got)) return false;
   if (std::isinf(want) || std::isinf(got)) return got == want;
   const double diff = std::fabs(got - want);
-  const double noise = 2e-6 * scale;
+  const double noise = 2e-6 * scale * std::max(1.0, std::sqrt(terms / 64.0));
   switch (t) {
     case DType::F32: return diff <= 4e-6 * std::fabs(want) + noise;
     case DType::BF16:
@@ -393,9 +546,10 @@ inline OpOutcome run_op(Fixture& f, const OpSpec& s) {
       const bool inside = i >= s.offset && i < s.offset + ops[k].elements;
       if (is_output && inside) {
         const double expected = want[i - as_size(s.offset)];
-        if (!op_close(out_type, got[i], expected, scale)) {
-          note(strf("y[%zu] = %.9g, expected %.9g", i - as_size(s.offset), got[i], expected));
-        }
+        // DEPTH_TO_SPACE only moves elements: it is judged exactly.
+        const bool good = s.kind == ZETHUS_OP_DEPTH_TO_SPACE ? same_value(got[i], expected)
+                                                             : op_close(out_type, got[i], expected, scale, spec_terms(s));
+        if (!good) note(strf("y[%zu] = %.9g, expected %.9g", i - as_size(s.offset), got[i], expected));
       } else if (!same_value(got[i], host[k][i])) {
         note(strf("%s: element %zu (%s) changed from %.9g to %.9g", ops[k].name, i,
                   inside ? "an input" : "outside the operand", host[k][i], got[i]));
@@ -487,7 +641,13 @@ inline void op_row_norm(Fixture& f) {
                                   kNormScale | kNormScalePlusOne | kNormShift,
                                   kNormRms | kNormScale | kNormScalePlusOne | kNormShift,
                                   kNormRms | kNormWeight | kNormScale | kNormShift,
-                                  kNormRms | kNormWeight | kNormScale | kNormScalePlusOne | kNormShift};
+                                  kNormRms | kNormWeight | kNormScale | kNormScalePlusOne | kNormShift,
+                                  // SILU (ABI 1.2): after the shift, alone or with the rest
+                                  kNormSilu,
+                                  kNormShift | kNormSilu,
+                                  kNormRms | kNormSilu,
+                                  kNormRms | kNormWeight | kNormSilu,
+                                  kNormRms | kNormScale | kNormScalePlusOne | kNormShift | kNormSilu};
   std::uint64_t seed = 100;
   for (const OpTypes& types : op_type_pairs(f)) {
     for (const std::uint32_t flags : combos) {
@@ -659,6 +819,234 @@ inline void op_gated_residual(Fixture& f) {
   }
 }
 
+// ADD: y = x + a, in float32 with one rounding. In place with x is allowed.
+inline void op_add(Fixture& f) {
+  std::size_t shape_count = 0;
+  const Shape2* shapes = op_shapes(shape_count);
+  std::uint64_t seed = 1000;
+  for (const DType t : op_act_types(f)) {
+    for (std::size_t i = 0; i < shape_count; ++i) {
+      OpSpec s = rows_cols(ZETHUS_OP_ADD, t, DType::Invalid, shapes[i], ++seed);
+      check_op(f, s);
+      s.in_place = true;
+      check_op(f, s);
+    }
+  }
+}
+
+// ------------------------------------------------------------------------------ DEPTH_TO_SPACE and CONV
+
+struct Triple {
+  std::int64_t v[3];
+};
+
+inline OpSpec shuffle_spec(DType act, const Triple& extent, std::int64_t cout, const Triple& block, std::uint32_t flags, std::uint64_t seed) {
+  OpSpec s;
+  s.kind = ZETHUS_OP_DEPTH_TO_SPACE;
+  s.flags = flags;
+  s.dtype = act;
+  s.cout = cout;
+  s.cin = cout * block.v[0] * block.v[1] * block.v[2];
+  for (int a = 0; a < 3; ++a) {
+    s.extent[a] = extent.v[a];
+    s.stride[a] = block.v[a];
+  }
+  s.seed = seed;
+  return s;
+}
+
+// The elements are only moved, so the check is exact, and every block and both channel orders are covered, with and without the dropped
+// first frame the video decoder uses.
+inline void op_depth_to_space(Fixture& f) {
+  struct Case {
+    Triple extent;
+    std::int64_t cout;
+    Triple block;
+  };
+  const Case cases[] = {
+      {{{1, 1, 1}}, 1, {{2, 2, 2}}},  // one position, every offset of a 2x2x2 block
+      {{{2, 3, 2}}, 3, {{2, 2, 2}}},  {{{3, 2, 4}}, 4, {{2, 1, 1}}},  // time only
+      {{{2, 3, 3}}, 5, {{1, 2, 2}}},                                  // space only
+      {{{2, 2, 2}}, 2, {{2, 1, 2}}},  {{{1, 2, 3}}, 1, {{1, 1, 1}}},  // a block of one: a copy
+      {{{2, 4, 3}}, 7, {{3, 2, 2}}},                                  // odd factors, 7 channels
+      {{{2, 2, 5}}, 130, {{2, 2, 2}}},                                // channel counts past a tile
+  };
+  std::uint64_t seed = 1100;
+  for (const DType t : op_act_types(f)) {
+    for (const Case& c : cases) {
+      for (const std::uint32_t order : {0u, kShuffleWidthFirst}) {
+        check_op(f, shuffle_spec(t, c.extent, c.cout, c.block, order, ++seed));
+        if (c.extent.v[0] * c.block.v[0] >= 2) check_op(f, shuffle_spec(t, c.extent, c.cout, c.block, order | kShuffleDropFirst, ++seed));
+      }
+    }
+  }
+}
+
+inline OpSpec conv_spec(DType act, DType aux, const Triple& extent, std::int64_t cin, std::int64_t cout, const Triple& kernel, std::uint32_t flags,
+                        std::uint64_t seed) {
+  OpSpec s;
+  s.kind = ZETHUS_OP_CONV;
+  s.flags = flags;
+  s.dtype = act;
+  s.aux = aux;
+  s.cin = cin;
+  s.cout = cout;
+  s.groups = 1;
+  for (int a = 0; a < 3; ++a) {
+    s.extent[a] = extent.v[a];
+    s.kernel[a] = kernel.v[a];
+  }
+  s.magnitude = 1.0;
+  s.seed = seed;
+  return s;
+}
+
+// The same padding on both ends of every axis.
+inline void pad_all(OpSpec& s, const Triple& pad) {
+  for (int a = 0; a < 3; ++a) s.pad_before[a] = s.pad_after[a] = pad.v[a];
+}
+
+// CONV through the types a decoder meets, on the layer shape of the video VAE (3x3x3, padding 1 on every axis, the time axis replicated).
+inline void op_conv(Fixture& f) {
+  std::uint64_t seed = 1200;
+  for (const OpTypes& types : op_type_pairs(f)) {
+    for (const std::uint32_t flags : {kConvBias, 0u, kConvBias | kConvReplicate0, kConvReplicate0 | kConvReplicate1 | kConvReplicate2 | kConvBias}) {
+      OpSpec s = conv_spec(types.act, types.aux, {{3, 4, 5}}, 5, 7, {{3, 3, 3}}, flags, ++seed);
+      pad_all(s, {{1, 1, 1}});
+      check_op(f, s);
+    }
+    OpSpec point = conv_spec(types.act, types.aux, {{2, 3, 3}}, 6, 5, {{1, 1, 1}}, kConvBias, ++seed);
+    check_op(f, point);
+    OpSpec spatial = conv_spec(types.act, types.aux, {{2, 5, 4}}, 3, 8, {{1, 3, 3}}, kConvBias, ++seed);
+    pad_all(spatial, {{0, 1, 1}});
+    check_op(f, spatial);
+    OpSpec temporal = conv_spec(types.act, types.aux, {{6, 2, 3}}, 4, 4, {{3, 1, 1}}, kConvBias | kConvReplicate0, ++seed);
+    pad_all(temporal, {{1, 0, 0}});
+    check_op(f, temporal);
+  }
+}
+
+// The rest of the geometry: valid convolutions, strides, dilations, groups, padding that differs on the two sides and padding wider than the
+// input (so a replicated edge is read several times).
+inline void op_conv_geometry(Fixture& f) {
+  std::uint64_t seed = 1300;
+  for (const OpTypes& types : {OpTypes{DType::F32, DType::F32}, OpTypes{DType::BF16, DType::BF16}}) {
+    auto emit = [&](OpSpec s) {
+      s.seed = ++seed;
+      check_op(f, s);
+    };
+    {  // no padding at all: the output shrinks
+      OpSpec s = conv_spec(types.act, types.aux, {{4, 5, 6}}, 3, 4, {{3, 3, 3}}, kConvBias, 0);
+      emit(s);
+    }
+    {  // strides
+      OpSpec s = conv_spec(types.act, types.aux, {{4, 7, 8}}, 3, 5, {{3, 3, 3}}, kConvBias, 0);
+      pad_all(s, {{1, 1, 1}});
+      s.stride[0] = 1;
+      s.stride[1] = 2;
+      s.stride[2] = 3;
+      emit(s);
+      s.stride[0] = 2;
+      s.stride[1] = 2;
+      s.stride[2] = 2;
+      emit(s);
+    }
+    {  // dilation
+      OpSpec s = conv_spec(types.act, types.aux, {{5, 6, 7}}, 4, 3, {{3, 3, 3}}, kConvBias, 0);
+      s.dilation[0] = 2;
+      s.dilation[1] = 1;
+      s.dilation[2] = 3;
+      pad_all(s, {{2, 1, 3}});
+      emit(s);
+    }
+    {  // groups: two of three channels each, and one per channel
+      OpSpec s = conv_spec(types.act, types.aux, {{2, 3, 4}}, 6, 4, {{3, 3, 3}}, kConvBias, 0);
+      pad_all(s, {{1, 1, 1}});
+      s.groups = 2;
+      emit(s);
+      s = conv_spec(types.act, types.aux, {{2, 3, 4}}, 6, 6, {{3, 3, 3}}, 0, 0);
+      pad_all(s, {{1, 1, 1}});
+      s.groups = 3;
+      emit(s);
+      s = conv_spec(types.act, types.aux, {{3, 4, 4}}, 5, 5, {{3, 3, 3}}, kConvBias | kConvReplicate0, 0);
+      pad_all(s, {{1, 1, 1}});
+      s.groups = 5;  // depthwise
+      emit(s);
+      s = conv_spec(types.act, types.aux, {{3, 4, 4}}, 4, 8, {{3, 3, 3}}, kConvBias, 0);  // depthwise with a multiplier of 2
+      pad_all(s, {{1, 1, 1}});
+      s.groups = 4;
+      emit(s);
+    }
+    {  // padding that differs on the two sides, and kernels of other sizes
+      OpSpec s = conv_spec(types.act, types.aux, {{4, 4, 4}}, 3, 3, {{2, 3, 1}}, kConvBias | kConvReplicate0 | kConvReplicate2, 0);
+      s.pad_before[0] = 1;
+      s.pad_after[0] = 0;
+      s.pad_before[1] = 0;
+      s.pad_after[1] = 2;
+      s.pad_before[2] = 2;
+      s.pad_after[2] = 1;
+      emit(s);
+      s = conv_spec(types.act, types.aux, {{9, 2, 2}}, 2, 3, {{5, 1, 1}}, kConvBias | kConvReplicate0, 0);
+      pad_all(s, {{2, 0, 0}});
+      emit(s);
+    }
+    {  // padding wider than the input, with and without replication
+      OpSpec s = conv_spec(types.act, types.aux, {{1, 2, 1}}, 3, 4, {{3, 3, 3}}, kConvBias | kConvReplicate0 | kConvReplicate1 | kConvReplicate2, 0);
+      pad_all(s, {{2, 2, 2}});
+      emit(s);
+      s.flags = kConvBias;
+      emit(s);
+      s.flags = kConvBias | kConvReplicate1;
+      emit(s);
+    }
+    {  // a single output position
+      OpSpec s = conv_spec(types.act, types.aux, {{3, 3, 3}}, 4, 2, {{3, 3, 3}}, kConvBias, 0);
+      emit(s);
+    }
+  }
+}
+
+// Sizes that cross every tile of a blocked implementation: channel counts that are not multiples of anything, one that is wide, and a few
+// positions more than a tile holds.
+inline void op_conv_tiles(Fixture& f) {
+  std::uint64_t seed = 1400;
+  struct Case {
+    Triple extent;
+    std::int64_t cin, cout;
+    Triple kernel;
+  };
+  const Case cases[] = {
+      {{{3, 5, 5}}, 130, 70, {{3, 3, 3}}}, {{{2, 9, 9}}, 33, 129, {{1, 3, 3}}}, {{{1, 1, 80}}, 257, 3, {{1, 1, 1}}},
+      {{{2, 4, 4}}, 1, 130, {{3, 3, 3}}},  {{{4, 3, 3}}, 129, 1, {{3, 1, 1}}},
+  };
+  for (const OpTypes& types : {OpTypes{DType::BF16, DType::BF16}, OpTypes{DType::F32, DType::F32}, OpTypes{DType::BF16, DType::F32}}) {
+    for (const Case& c : cases) {
+      OpSpec s = conv_spec(types.act, types.aux, c.extent, c.cin, c.cout, c.kernel, kConvBias | kConvReplicate0, ++seed);
+      for (int a = 0; a < 3; ++a) s.pad_before[a] = s.pad_after[a] = (c.kernel.v[a] - 1) / 2;
+      check_op(f, s);
+    }
+  }
+}
+
+// The layers of the video decoder at a small size: a wide convolution, a step to four times the channels (the shape in front of a depth
+// to space shuffle) and the output convolution with 48 channels, in BF16 as the decoder runs them.
+inline void op_conv_block_shapes(Fixture& f) {
+  const DType act = DType::BF16, aux = DType::BF16;
+  OpSpec wide = conv_spec(act, aux, {{3, 4, 4}}, 128, 128, {{3, 3, 3}}, kConvBias | kConvReplicate0, 31);
+  pad_all(wide, {{1, 1, 1}});
+  check_op(f, wide);
+  OpSpec expand = conv_spec(act, aux, {{2, 4, 4}}, 64, 512, {{3, 3, 3}}, kConvBias | kConvReplicate0, 32);
+  pad_all(expand, {{1, 1, 1}});
+  check_op(f, expand);
+  OpSpec out = conv_spec(act, aux, {{3, 8, 8}}, 128, 48, {{3, 3, 3}}, kConvBias | kConvReplicate0, 33);
+  pad_all(out, {{1, 1, 1}});
+  check_op(f, out);
+  OpSpec add = rows_cols(ZETHUS_OP_ADD, act, DType::Invalid, {64, 4096}, 34);
+  add.in_place = true;
+  check_op(f, add);
+  check_op(f, shuffle_spec(act, {{2, 4, 4}}, 128, {{2, 2, 2}}, kShuffleDropFirst, 35));
+}
+
 // Operands that start inside their buffer and end before it does: the element offsets and the guards.
 inline void op_offsets_and_guards(Fixture& f) {
   std::uint64_t seed = 900;
@@ -691,6 +1079,14 @@ inline void op_offsets_and_guards(Fixture& f) {
         merge.flags = kMergeGate;
         merge.scalar = 2.0;
         place(merge);
+        OpSpec add = rows_cols(ZETHUS_OP_ADD, types.act, DType::Invalid, {3, 33}, 1);
+        place(add);
+        add.in_place = true;
+        place(add);
+        place(shuffle_spec(types.act, {{2, 2, 3}}, 3, {{2, 2, 2}}, kShuffleDropFirst, 1));
+        OpSpec conv = conv_spec(types.act, types.aux, {{3, 3, 3}}, 4, 5, {{3, 3, 3}}, kConvBias | kConvReplicate0, 1);
+        pad_all(conv, {{1, 1, 1}});
+        place(conv);
       }
     }
   }
@@ -893,6 +1289,50 @@ inline void op_run_rejects_invalid(Fixture& f) {
     ZT_CHECK_OK(out.value().free());
   }
   {
+    // The 1.2 operations: ADD may be in place with x only, DEPTH_TO_SPACE and CONV never are. One buffer of 1024 floats holds every
+    // operand, so the bounds pass and it is the aliasing rule that answers.
+    auto big = f.ctx().allocate(4096);
+    ZT_REQUIRE_OK(big);
+    const std::vector<float> fill(1024, 1.0f);
+    ZT_REQUIRE_OK(f.ctx().upload(big.value(), 0, std::as_bytes(std::span<const float>(fill))));
+    const host::Buffer& whole = big.value();
+    const auto at = [&](std::size_t element) { return host::BufferRef{&whole, element * sizeof(float)}; };
+
+    const zethus_op_desc d_add = to_op_desc(rows_cols(ZETHUS_OP_ADD, DType::F32, DType::Invalid, {4, 8}, 1));
+    const host::BufferRef add_y_is_a[] = {at(0), at(64), at(64)};
+    expect_op_rejected(f, d_add, add_y_is_a, Errc::InvalidArgument, "ADD with y == a", "overlap");
+    const host::BufferRef add_in_place[] = {at(0), at(64), at(0)};
+    ZT_CHECK_OK(f.ctx().op(d_add, add_in_place));
+    const host::BufferRef add_apart[] = {at(0), at(64), at(128)};
+    ZT_CHECK_OK(f.ctx().op(d_add, add_apart));
+
+    // x holds 8 elements and so does y.
+    const zethus_op_desc d_shuffle = to_op_desc(shuffle_spec(DType::F32, {{1, 1, 1}}, 2, {{2, 2, 1}}, 0, 1));
+    const host::BufferRef shuffle_in_place[] = {at(0), at(0)};
+    expect_op_rejected(f, d_shuffle, shuffle_in_place, Errc::InvalidArgument, "DEPTH_TO_SPACE with y == x", "overlap");
+    const host::BufferRef shuffle_shifted[] = {at(0), at(4)};
+    expect_op_rejected(f, d_shuffle, shuffle_shifted, Errc::InvalidArgument, "DEPTH_TO_SPACE with y overlapping x", "overlap");
+    const host::BufferRef shuffle_apart[] = {at(0), at(8)};
+    ZT_CHECK_OK(f.ctx().op(d_shuffle, shuffle_apart));
+
+    // x holds 2 elements, y 2, the weight 4 and the bias 2.
+    const zethus_op_desc d_conv = to_op_desc(conv_spec(DType::F32, DType::F32, {{1, 1, 1}}, 2, 2, {{1, 1, 1}}, kConvBias, 1));
+    const host::BufferRef conv_in_place[] = {at(0), at(0), at(16), at(32)};
+    expect_op_rejected(f, d_conv, conv_in_place, Errc::InvalidArgument, "CONV with y == x", "overlap");
+    const host::BufferRef conv_y_is_weight[] = {at(0), at(16), at(16), at(32)};
+    expect_op_rejected(f, d_conv, conv_y_is_weight, Errc::InvalidArgument, "CONV with y == weight", "overlap");
+    const host::BufferRef conv_y_is_bias[] = {at(0), at(32), at(16), at(32)};
+    expect_op_rejected(f, d_conv, conv_y_is_bias, Errc::InvalidArgument, "CONV with y == bias", "overlap");
+    const host::BufferRef conv_fine[] = {at(0), at(8), at(16), at(32)};
+    ZT_CHECK_OK(f.ctx().op(d_conv, conv_fine));
+    // Three buffers where CONV with a bias takes four, and four where it takes three.
+    const host::BufferRef conv_short[] = {at(0), at(8), at(16)};
+    expect_op_rejected(f, d_conv, conv_short, Errc::InvalidArgument, "CONV with a bias given three buffers", "takes");
+    const zethus_op_desc d_conv_plain = to_op_desc(conv_spec(DType::F32, DType::F32, {{1, 1, 1}}, 2, 2, {{1, 1, 1}}, 0, 1));
+    expect_op_rejected(f, d_conv_plain, conv_fine, Errc::InvalidArgument, "CONV without a bias given four buffers", "takes");
+    ZT_CHECK_OK(big.value().free());
+  }
+  {
     // A freed buffer is a dead handle, and the call says so.
     auto doomed = f.ctx().allocate(full);
     ZT_REQUIRE_OK(doomed);
@@ -952,13 +1392,44 @@ inline zethus_op_desc valid_desc(zethus_op_kind kind) {
       d.head_dim = 8;
       d.scalar = kind == ZETHUS_OP_HEADS_MERGE ? 2.0 : 0.0;
       break;
-    default: break;  // GELU_TANH, SOFTMAX_ROWS: nothing more
+    case ZETHUS_OP_DEPTH_TO_SPACE:
+      d.rows = 0;
+      d.cols = 0;
+      d.dtype = static_cast<zethus_dtype>(DType::BF16);
+      d.channels_out = 3;
+      d.channels_in = 24;
+      for (int a = 0; a < 3; ++a) {
+        d.extent[a] = 2;
+        d.stride[a] = 2;
+      }
+      break;
+    case ZETHUS_OP_CONV:
+      d.rows = 0;
+      d.cols = 0;
+      d.flags = kConvBias;
+      d.aux_dtype = static_cast<zethus_dtype>(DType::F32);
+      d.channels_in = 4;
+      d.channels_out = 6;
+      d.groups = 1;
+      d.extent[0] = 3;
+      d.extent[1] = 4;
+      d.extent[2] = 5;
+      for (int a = 0; a < 3; ++a) {
+        d.kernel[a] = 3;
+        d.stride[a] = 1;
+        d.dilation[a] = 1;
+        d.pad_before[a] = 1;
+        d.pad_after[a] = 1;
+      }
+      break;
+    default: break;  // GELU_TANH, SOFTMAX_ROWS, ADD: nothing more
   }
   return d;
 }
 
-inline const zethus_op_kind kAllKinds[] = {ZETHUS_OP_ROW_NORM,   ZETHUS_OP_BIAS_ADD,   ZETHUS_OP_GELU_TANH,     ZETHUS_OP_SOFTMAX_ROWS,
-                                           ZETHUS_OP_HEADS_SPLIT, ZETHUS_OP_HEADS_MERGE, ZETHUS_OP_GATED_RESIDUAL};
+inline const zethus_op_kind kAllKinds[] = {ZETHUS_OP_ROW_NORM,     ZETHUS_OP_BIAS_ADD,   ZETHUS_OP_GELU_TANH,     ZETHUS_OP_SOFTMAX_ROWS,
+                                           ZETHUS_OP_HEADS_SPLIT,   ZETHUS_OP_HEADS_MERGE, ZETHUS_OP_GATED_RESIDUAL, ZETHUS_OP_ADD,
+                                           ZETHUS_OP_DEPTH_TO_SPACE, ZETHUS_OP_CONV};
 
 inline void expect_check(Fixture& f, const zethus_op_desc& d, zethus_status want, const char* what, const char* mentions = nullptr) {
   const zethus_backend_api& api = f.plugin.api();
@@ -1064,12 +1535,84 @@ inline void op_check_rules(Fixture& f) {
   bad(ZETHUS_OP_HEADS_MERGE, "scalar without GATE", "scalar", [](zethus_op_desc& d) { d.flags = 0; d.aux_dtype = 0; d.scalar = 2.0; });
   bad(ZETHUS_OP_GELU_TANH, "scalar on GELU_TANH", "scalar", [](zethus_op_desc& d) { d.scalar = 2.0; });
 
+  // ---- ABI 1.2: ADD, DEPTH_TO_SPACE, CONV and the geometry fields
+  bad(ZETHUS_OP_ADD, "ADD with a flag", "flag", [](zethus_op_desc& d) { d.flags = 1; });
+  bad(ZETHUS_OP_ADD, "ADD with an aux_dtype", "aux_dtype", [&](zethus_op_desc& d) { d.aux_dtype = f32; });
+  bad(ZETHUS_OP_ADD, "ADD with zero rows", "rows", [](zethus_op_desc& d) { d.rows = 0; });
+  bad(ZETHUS_OP_ADD, "ADD with zero cols", "cols", [](zethus_op_desc& d) { d.cols = 0; });
+  bad(ZETHUS_OP_ROW_NORM, "ROW_NORM flag bit 6", "flag", [](zethus_op_desc& d) { d.flags |= 1u << 6; });
+
+  // The geometry fields belong to CONV and DEPTH_TO_SPACE; any other operation leaves them 0.
+  bad(ZETHUS_OP_GELU_TANH, "extent set on GELU_TANH", "geometry", [](zethus_op_desc& d) { d.extent[1] = 4; });
+  bad(ZETHUS_OP_GELU_TANH, "channels_in set on GELU_TANH", "geometry", [](zethus_op_desc& d) { d.channels_in = 4; });
+  bad(ZETHUS_OP_ROW_NORM, "groups set on ROW_NORM", "geometry", [](zethus_op_desc& d) { d.groups = 1; });
+  bad(ZETHUS_OP_HEADS_SPLIT, "pad_after set on HEADS_SPLIT", "geometry", [](zethus_op_desc& d) { d.pad_after[2] = 1; });
+  bad(ZETHUS_OP_ADD, "stride set on ADD", "geometry", [](zethus_op_desc& d) { d.stride[0] = 1; });
+  // A descriptor that stops at the 1.1 layout cannot carry the geometry that CONV and DEPTH_TO_SPACE need.
+  bad(ZETHUS_OP_CONV, "CONV with a 1.1 sized descriptor", "1.2", [](zethus_op_desc& d) { d.struct_size = ZETHUS_OP_DESC_SIZE_1_1; });
+  bad(ZETHUS_OP_DEPTH_TO_SPACE, "DEPTH_TO_SPACE with a 1.1 sized descriptor", "1.2",
+      [](zethus_op_desc& d) { d.struct_size = ZETHUS_OP_DESC_SIZE_1_1; });
+  bad(ZETHUS_OP_CONV, "CONV with a descriptor that ends inside the geometry", "1.2",
+      [](zethus_op_desc& d) { d.struct_size = ZETHUS_OP_DESC_SIZE_1_1 + 16; });
+
+  bad(ZETHUS_OP_CONV, "CONV flag bit 4", "flag", [](zethus_op_desc& d) { d.flags |= 1u << 4; });
+  bad(ZETHUS_OP_CONV, "CONV with no aux_dtype", "aux_dtype", [](zethus_op_desc& d) { d.aux_dtype = 0; });
+  bad(ZETHUS_OP_CONV, "CONV with aux_dtype 99", "aux_dtype", [](zethus_op_desc& d) { d.aux_dtype = 99; });
+  bad(ZETHUS_OP_CONV, "rows set on CONV", "rows", [](zethus_op_desc& d) { d.rows = 1; });
+  bad(ZETHUS_OP_CONV, "cols set on CONV", "cols", [](zethus_op_desc& d) { d.cols = 1; });
+  bad(ZETHUS_OP_CONV, "heads set on CONV", "heads", [](zethus_op_desc& d) { d.heads = 1; });
+  bad(ZETHUS_OP_CONV, "zero extent[0]", "extent", [](zethus_op_desc& d) { d.extent[0] = 0; });
+  bad(ZETHUS_OP_CONV, "negative extent[2]", "extent", [](zethus_op_desc& d) { d.extent[2] = -1; });
+  bad(ZETHUS_OP_CONV, "zero channels_in", "channels_in", [](zethus_op_desc& d) { d.channels_in = 0; });
+  bad(ZETHUS_OP_CONV, "negative channels_out", "channels_out", [](zethus_op_desc& d) { d.channels_out = -6; });
+  bad(ZETHUS_OP_CONV, "zero groups", "groups", [](zethus_op_desc& d) { d.groups = 0; });
+  bad(ZETHUS_OP_CONV, "channels_in not a multiple of groups", "multiple", [](zethus_op_desc& d) { d.groups = 3; });
+  bad(ZETHUS_OP_CONV, "channels_out not a multiple of groups", "multiple", [](zethus_op_desc& d) { d.groups = 4; });  // 4 in, 6 out
+  bad(ZETHUS_OP_CONV, "zero kernel[1]", "kernel", [](zethus_op_desc& d) { d.kernel[1] = 0; });
+  bad(ZETHUS_OP_CONV, "zero stride[0]", "stride", [](zethus_op_desc& d) { d.stride[0] = 0; });
+  bad(ZETHUS_OP_CONV, "negative stride[2]", "stride", [](zethus_op_desc& d) { d.stride[2] = -1; });
+  bad(ZETHUS_OP_CONV, "zero dilation[2]", "dilation", [](zethus_op_desc& d) { d.dilation[2] = 0; });
+  bad(ZETHUS_OP_CONV, "negative pad_before[0]", "pad_before", [](zethus_op_desc& d) { d.pad_before[0] = -1; });
+  bad(ZETHUS_OP_CONV, "negative pad_after[1]", "pad_after", [](zethus_op_desc& d) { d.pad_after[1] = -1; });
+  bad(ZETHUS_OP_CONV, "a dilated kernel wider than the padded input", "spans", [](zethus_op_desc& d) {
+    d.dilation[0] = 2;
+    d.pad_before[0] = 0;
+    d.pad_after[0] = 0;
+    d.extent[0] = 4;  // spans 5 elements, the input has 4
+  });
+  bad(ZETHUS_OP_CONV, "an extent that overflows 64 bits", "overflow", [](zethus_op_desc& d) {
+    d.extent[0] = std::int64_t{1} << 40;
+    d.extent[1] = std::int64_t{1} << 40;
+    d.channels_in = 1 << 20;
+  });
+  bad(ZETHUS_OP_CONV, "a kernel and dilation whose product overflows", "overflow", [](zethus_op_desc& d) {
+    d.kernel[0] = std::int64_t{1} << 40;
+    d.dilation[0] = std::int64_t{1} << 40;
+  });
+
+  bad(ZETHUS_OP_DEPTH_TO_SPACE, "DEPTH_TO_SPACE flag bit 2", "flag", [](zethus_op_desc& d) { d.flags |= 1u << 2; });
+  bad(ZETHUS_OP_DEPTH_TO_SPACE, "DEPTH_TO_SPACE with an aux_dtype", "aux_dtype", [&](zethus_op_desc& d) { d.aux_dtype = f32; });
+  bad(ZETHUS_OP_DEPTH_TO_SPACE, "rows set on DEPTH_TO_SPACE", "rows", [](zethus_op_desc& d) { d.rows = 1; });
+  bad(ZETHUS_OP_DEPTH_TO_SPACE, "channels_in that is not channels_out times the block", "channels_in", [](zethus_op_desc& d) { d.channels_in = 25; });
+  bad(ZETHUS_OP_DEPTH_TO_SPACE, "zero block", "stride", [](zethus_op_desc& d) { d.stride[1] = 0; });
+  bad(ZETHUS_OP_DEPTH_TO_SPACE, "groups set on DEPTH_TO_SPACE", "groups", [](zethus_op_desc& d) { d.groups = 1; });
+  bad(ZETHUS_OP_DEPTH_TO_SPACE, "kernel set on DEPTH_TO_SPACE", "kernel", [](zethus_op_desc& d) { d.kernel[0] = 1; });
+  bad(ZETHUS_OP_DEPTH_TO_SPACE, "dilation set on DEPTH_TO_SPACE", "dilation", [](zethus_op_desc& d) { d.dilation[2] = 1; });
+  bad(ZETHUS_OP_DEPTH_TO_SPACE, "pad_before set on DEPTH_TO_SPACE", "pad_before", [](zethus_op_desc& d) { d.pad_before[1] = 1; });
+  bad(ZETHUS_OP_DEPTH_TO_SPACE, "pad_after set on DEPTH_TO_SPACE", "pad_after", [](zethus_op_desc& d) { d.pad_after[0] = 1; });
+  bad(ZETHUS_OP_DEPTH_TO_SPACE, "DROP_FIRST that leaves no frame", "DROP_FIRST", [](zethus_op_desc& d) {
+    d.flags = kShuffleDropFirst;
+    d.extent[0] = 1;
+    d.stride[0] = 1;
+    d.channels_in = 12;  // 3 * 1 * 2 * 2
+  });
+
   // ---- well formed, not this backend's to run: Unsupported
   {
     zethus_op_desc d = valid_desc(ZETHUS_OP_GELU_TANH);
     d.kind = 99;
     expect_check(f, d, kUnsupportedStatus, "an unknown kind", "kind");
-    d.kind = ZETHUS_OP_GATED_RESIDUAL + 1;
+    d.kind = ZETHUS_OP_CONV + 1;
     expect_check(f, d, kUnsupportedStatus, "the first unassigned kind", "kind");
     d = valid_desc(ZETHUS_OP_GELU_TANH);
     d.dtype = static_cast<zethus_dtype>(DType::F64);
@@ -1140,6 +1683,59 @@ inline void op_check_rules(Fixture& f) {
     expect_check(f, d, kOk, "negative scalar");
     d.scalar = 0.0;
     expect_check(f, d, kOk, "scalar 0 with a gate");
+
+    // ABI 1.2: SILU alone is a SiLU activation; a descriptor that stops at the 1.1 layout still serves every 1.1 operation.
+    d = valid_desc(ZETHUS_OP_ROW_NORM);
+    d.flags = kNormSilu;
+    d.aux_dtype = 0;
+    d.eps = 0.0;
+    expect_check(f, d, kOk, "ROW_NORM SILU alone");
+    for (const zethus_op_kind kind : {ZETHUS_OP_ROW_NORM, ZETHUS_OP_BIAS_ADD, ZETHUS_OP_GELU_TANH, ZETHUS_OP_SOFTMAX_ROWS, ZETHUS_OP_HEADS_SPLIT,
+                                      ZETHUS_OP_HEADS_MERGE, ZETHUS_OP_GATED_RESIDUAL}) {
+      d = valid_desc(kind);
+      d.struct_size = ZETHUS_OP_DESC_SIZE_1_1;
+      expect_check(f, d, kOk, op_label(kind));
+    }
+    d = valid_desc(ZETHUS_OP_ADD);
+    d.struct_size = ZETHUS_OP_DESC_SIZE_1_1;
+    expect_check(f, d, kOk, "ADD with a 1.1 sized descriptor");
+
+    d = valid_desc(ZETHUS_OP_DEPTH_TO_SPACE);
+    d.flags = kShuffleDropFirst | kShuffleWidthFirst;
+    expect_check(f, d, kOk, "DEPTH_TO_SPACE with both flags");
+    d = valid_desc(ZETHUS_OP_DEPTH_TO_SPACE);
+    d.extent[0] = 1;
+    d.extent[1] = 1;
+    d.extent[2] = 1;
+    d.stride[0] = d.stride[1] = d.stride[2] = 1;
+    d.channels_in = d.channels_out;
+    expect_check(f, d, kOk, "DEPTH_TO_SPACE with a block of one");
+
+    d = valid_desc(ZETHUS_OP_CONV);
+    d.flags = kConvReplicate0 | kConvReplicate1 | kConvReplicate2;  // no bias
+    d.aux_dtype = static_cast<zethus_dtype>(DType::BF16);
+    expect_check(f, d, kOk, "CONV without a bias, every axis replicated");
+    d = valid_desc(ZETHUS_OP_CONV);
+    d.groups = 2;
+    d.channels_in = 4;
+    d.channels_out = 6;
+    d.stride[1] = 2;
+    d.stride[2] = 3;
+    d.dilation[0] = 2;
+    d.pad_before[0] = 2;
+    d.pad_after[0] = 2;
+    expect_check(f, d, kOk, "CONV with groups, strides and a dilation");
+    d = valid_desc(ZETHUS_OP_CONV);
+    for (int a = 0; a < 3; ++a) {
+      d.kernel[a] = 1;
+      d.pad_before[a] = 0;
+      d.pad_after[a] = 0;
+    }
+    expect_check(f, d, kOk, "CONV with a 1x1x1 kernel");
+    d = valid_desc(ZETHUS_OP_CONV);
+    d.pad_before[0] = 5;  // padding wider than the input is fine
+    d.pad_after[2] = 7;
+    expect_check(f, d, kOk, "CONV with padding wider than the input");
   }
 
   // ---- a descriptor from a later revision: a larger struct_size, extra bytes left alone
@@ -1187,6 +1783,12 @@ inline void op_run_without_a_context(Fixture& f) {
   X(op_heads_split)                       \
   X(op_heads_merge)                       \
   X(op_gated_residual)                    \
+  X(op_add)                               \
+  X(op_depth_to_space)                    \
+  X(op_conv)                              \
+  X(op_conv_geometry)                     \
+  X(op_conv_tiles)                        \
+  X(op_conv_block_shapes)                 \
   X(op_offsets_and_guards)                \
   X(op_block_shapes)                      \
   X(op_run_rejects_invalid)

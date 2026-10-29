@@ -1,4 +1,5 @@
-// The operations of backend ABI 1.1 as GPU kernels.
+// The operations of backend ABI 1.1 and 1.2 as GPU kernels. The 1.2 operations ADD, DEPTH_TO_SPACE and CONV are in
+// zethus_conv_kernels.hpp, which is included at the end of this file; ROW_NORM's SILU flag (also 1.2) is handled here.
 //
 // The HIP plugin's CMake compiles this file with the HIP SDK's clang into one device code object for one GPU
 // architecture (clang -x hip --offload-device-only), embeds the bytes in the plugin and loads them with
@@ -36,6 +37,7 @@ constexpr uint32_t kWeight = 1u << 1;
 constexpr uint32_t kScale = 1u << 2;
 constexpr uint32_t kShift = 1u << 3;
 constexpr uint32_t kScalePlusOne = 1u << 4;
+constexpr uint32_t kSilu = 1u << 5;  // ABI 1.2: after the shift, v = v * sigmoid(v)
 
 // ------------------------------------------------------------------------------------------------ storage types
 
@@ -112,6 +114,7 @@ __device__ __forceinline__ void row_norm(const void* x, void* y, const void* wei
       v *= (flags & kScalePlusOne) != 0u ? 1.0f + s : s;
     }
     if ((flags & kShift) != 0u) v += X::load(shift, c);
+    if ((flags & kSilu) != 0u) v *= 1.0f / (1.0f + expf(-v));
     A::store(y, base + c, v);
   }
 }
@@ -275,3 +278,6 @@ ZETHUS_GELU_TANH(BF16, bf16)
 ZETHUS_SOFTMAX_ROWS(F32, f32)
 ZETHUS_SOFTMAX_ROWS(BF16, bf16)
 ZETHUS_FOR_EVERY_PAIR(ZETHUS_SOFTMAX_ROWS_TO)
+
+// ABI 1.2: ADD, DEPTH_TO_SPACE and CONV.
+#include "zethus_conv_kernels.hpp"

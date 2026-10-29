@@ -1,5 +1,6 @@
-// The ABI 1.1 operations of the HIP backend plugin (native/backends/hip): the runner that maps an operation request
-// onto the kernels in zethus_ops_kernels.hip and enqueues them on the context's stream.
+// The ABI 1.1 and 1.2 operations of the HIP backend plugin (native/backends/hip): the runner that maps an operation
+// request onto the kernels in zethus_ops_kernels.hip (and zethus_conv_kernels.hpp, which it includes) and enqueues them
+// on the context's stream.
 //
 // The definitions of the operations, their buffers and their aliasing rules are in zethus/abi/backend.h; the plugin
 // adapter has already validated the descriptor, checked every buffer extent and enforced the aliasing rule before
@@ -13,8 +14,13 @@
 //
 // The kernels are looked up by name in the device image the build embedded (HipContext::kernel); the names are
 // zethus_<operation>_<activation>_<vector type>, spelled f32 or bf16, and an operation that takes no vector uses f32
-// in the last position. SOFTMAX_ROWS with OUTPUT_AUX is zethus_softmax_rows_<activation>_to_<output type>. This file
-// computes those names and never a mangled one.
+// in the last position (ADD and DEPTH_TO_SPACE are of that kind; CONV's "vector type" is the type of its filter and
+// bias). SOFTMAX_ROWS with OUTPUT_AUX is zethus_softmax_rows_<activation>_to_<output type>. This file computes those
+// names and never a mangled one.
+//
+// CONV and DEPTH_TO_SPACE take their launch arguments as one struct (zethus_conv_args.h) and run on a grid worked out
+// here: CONV one block per tile of 64 output positions by 64 output channels of one group. Everything the ABI allows
+// runs (strides, dilations, groups, padding); what the kernels cannot index is refused in plan().
 #include <algorithm>
 #include <cstdint>
 #include <string>
@@ -24,6 +30,7 @@
 #include "zethus/hip/hip_context.hpp"
 #include "zethus/hip/runners.hpp"
 #include "zethus/runtime/strutil.hpp"
+#include "zethus_conv_args.h"
 
 namespace zethus::hip {
 namespace {
@@ -39,8 +46,12 @@ constexpr std::uint64_t kMaxBlocks = std::uint64_t{1} << 20;
 
 // The kernels carry their own copies of the row-norm flag bits (they cannot include the ABI header).
 static_assert(ZETHUS_ROWNORM_RMS == (1u << 0) && ZETHUS_ROWNORM_WEIGHT == (1u << 1) && ZETHUS_ROWNORM_SCALE == (1u << 2) &&
-                  ZETHUS_ROWNORM_SHIFT == (1u << 3) && ZETHUS_ROWNORM_SCALE_PLUS_ONE == (1u << 4),
+                  ZETHUS_ROWNORM_SHIFT == (1u << 3) && ZETHUS_ROWNORM_SCALE_PLUS_ONE == (1u << 4) && ZETHUS_ROWNORM_SILU == (1u << 5),
               "zethus_ops_kernels.hip mirrors these flag values");
+
+// The tile CONV computes per block (kConvTileM and kConvTileN in zethus_conv_kernels.hpp).
+constexpr std::uint64_t kConvTileM = 64;
+constexpr std::uint64_t kConvTileN = 64;
 
 const char* storage_name(DType type) noexcept {
   switch (type) {
@@ -68,9 +79,16 @@ std::string kernel_name(const OpProblem& p) {
     case OpKind::HeadsSplit: return strf("zethus_heads_split_%s_%s", activation, vector_name(p));
     case OpKind::HeadsMerge: return strf("zethus_heads_merge_%s_%s", activation, vector_name(p));
     case OpKind::GatedResidual: return strf("zethus_gated_residual_%s_%s", activation, vector_name(p));
+    case OpKind::Add: return strf("zethus_add_%s_f32", activation);
+    case OpKind::DepthToSpace: return strf("zethus_depth_to_space_%s_f32", activation);
+    case OpKind::Conv: return strf("zethus_conv_%s_%s", activation, vector_name(p));
   }
   return {};
 }
+
+std::uint32_t u32(std::int64_t value) noexcept { return static_cast<std::uint32_t>(value); }  // plan() checked the range
+
+std::uint64_t ceil_div(std::uint64_t a, std::uint64_t b) noexcept { return (a + b - 1) / b; }
 
 std::uint32_t blocks_for(std::uint64_t elements) noexcept {
   const std::uint64_t needed = (elements + kThreads - 1) / kThreads;
@@ -149,6 +167,56 @@ class HipOpRunner final : public backend::OpRunner {
       case OpKind::GatedResidual:
         return enqueue(ctx, function.value(), blocks_for(elements), static_cast<const void*>(o.ptr[0]),
                        static_cast<const void*>(o.ptr[1]), static_cast<const void*>(o.ptr[2]), o.ptr[3], elements, cols);
+      case OpKind::Add:
+        return enqueue(ctx, function.value(), blocks_for(elements), static_cast<const void*>(o.ptr[0]), static_cast<const void*>(o.ptr[1]),
+                       o.ptr[2], elements);
+      case OpKind::DepthToSpace: {
+        const backend::OpGeometry& g = p.geometry;
+        ZethusShuffleArgs args{};
+        args.x = o.ptr[0];
+        args.y = o.ptr[1];
+        args.count = u32(g.out_extent[0] * g.out_extent[1] * g.out_extent[2] * g.channels_out);
+        args.extent1 = u32(g.extent[1]);
+        args.extent2 = u32(g.extent[2]);
+        args.out1 = u32(g.out_extent[1]);
+        args.out2 = u32(g.out_extent[2]);
+        args.cin = u32(g.channels_in);
+        args.cout = u32(g.channels_out);
+        args.block0 = u32(g.stride[0]);
+        args.block1 = u32(g.stride[1]);
+        args.block2 = u32(g.stride[2]);
+        args.drop = p.has(ZETHUS_DEPTH_TO_SPACE_DROP_FIRST) ? 1u : 0u;
+        args.width_first = p.has(ZETHUS_DEPTH_TO_SPACE_WIDTH_FIRST) ? 1u : 0u;
+        return enqueue(ctx, function.value(), blocks_for(args.count), args);
+      }
+      case OpKind::Conv: {
+        const backend::OpGeometry& g = p.geometry;
+        ZethusConvArgs args{};
+        args.x = o.ptr[0];
+        args.y = o.ptr[1];
+        args.weight = o.ptr[2];
+        args.bias = p.has(ZETHUS_CONV_BIAS) ? o.ptr[3] : nullptr;
+        for (int axis = 0; axis < 3; ++axis) {
+          args.extent[axis] = u32(g.extent[axis]);
+          args.out_extent[axis] = u32(g.out_extent[axis]);
+          args.kernel[axis] = u32(g.kernel[axis]);
+          args.stride[axis] = u32(g.stride[axis]);
+          args.dilation[axis] = u32(g.dilation[axis]);
+          args.pad_before[axis] = u32(g.pad_before[axis]);
+        }
+        args.replicate = (p.has(ZETHUS_CONV_REPLICATE_AXIS0) ? 1u : 0u) | (p.has(ZETHUS_CONV_REPLICATE_AXIS1) ? 2u : 0u) |
+                         (p.has(ZETHUS_CONV_REPLICATE_AXIS2) ? 4u : 0u);
+        args.cin = u32(g.channels_in);
+        args.cout = u32(g.channels_out);
+        args.groups = u32(g.groups);
+        args.cin_group = u32(g.channels_in / g.groups);
+        args.cout_group = u32(g.channels_out / g.groups);
+        args.positions = u32(g.out_extent[0] * g.out_extent[1] * g.out_extent[2]);
+        args.tiles_m = static_cast<std::uint32_t>(ceil_div(args.positions, kConvTileM));
+        args.tiles_n = static_cast<std::uint32_t>(ceil_div(args.cout_group, kConvTileN));
+        const std::uint64_t blocks = std::uint64_t{args.tiles_m} * args.tiles_n * args.groups;  // plan() checked it fits
+        return enqueue(ctx, function.value(), static_cast<std::uint32_t>(blocks), args);
+      }
     }
     return make_error(Errc::Unsupported, strf("the HIP plugin has no kernel for %s", describe_op_text(p).c_str()));
   }
@@ -178,6 +246,29 @@ class HipOpRunner final : public backend::OpRunner {
                              "operation is not split or truncated)",
                              describe_op_text(p).c_str(), static_cast<unsigned long long>(largest),
                              static_cast<unsigned long long>(backend::kOpInt32Elements)));
+    }
+    if (p.kind == OpKind::Conv) {
+      // The kernel computes input coordinates in 32-bit signed integers: the padded extent of every axis (which bounds the
+      // coordinates, the stride and the dilated kernel) has to fit, and so does the number of blocks.
+      const backend::OpGeometry& g = p.geometry;
+      for (int axis = 0; axis < 3; ++axis) {
+        const std::uint64_t padded = static_cast<std::uint64_t>(g.pad_before[axis]) + static_cast<std::uint64_t>(g.extent[axis]) +
+                                     static_cast<std::uint64_t>(g.pad_after[axis]);
+        if (padded > backend::kOpInt32Elements) {
+          return make_error(Errc::Unsupported,
+                            strf("the HIP CONV kernel indexes with 32 bits; %s has a padded extent of %llu along axis %d, more than %llu",
+                                 describe_op_text(p).c_str(), static_cast<unsigned long long>(padded), axis,
+                                 static_cast<unsigned long long>(backend::kOpInt32Elements)));
+        }
+      }
+      const std::uint64_t positions = static_cast<std::uint64_t>(g.out_extent[0] * g.out_extent[1] * g.out_extent[2]);
+      const std::uint64_t blocks = ceil_div(positions, kConvTileM) * ceil_div(static_cast<std::uint64_t>(g.channels_out / g.groups), kConvTileN) *
+                                   static_cast<std::uint64_t>(g.groups);
+      if (blocks > backend::kOpInt32Elements) {
+        return make_error(Errc::Unsupported, strf("the HIP CONV kernel would need %llu blocks, more than %llu: %s",
+                                                  static_cast<unsigned long long>(blocks),
+                                                  static_cast<unsigned long long>(backend::kOpInt32Elements), describe_op_text(p).c_str()));
+      }
     }
     return std::move(buffers).value();
   }

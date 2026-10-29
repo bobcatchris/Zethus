@@ -1,5 +1,5 @@
 /*
- * Zethus backend plugin ABI, version 1.1.
+ * Zethus backend plugin ABI, version 1.2.
  *
  * A backend plugin is a shared library (zethus_backend_<name>.dll or libzethus_backend_<name>.so)
  * that exports exactly one symbol, zethus_backend_get_api. The host calls it with the ABI revision it
@@ -43,6 +43,10 @@
  *        operations are new zethus_op_kind values and do not change the table again. Neither does a flag
  *        an operation gains later (SOFTMAX_ROWS OUTPUT_AUX): a backend that does not know it rejects the
  *        descriptor from op_check, which is how a host finds out what a plugin carries.
+ *   1.2  What a convolutional decoder is made of: CONV (a cross-correlation over up to three spatial axes),
+ *        DEPTH_TO_SPACE (the pixel shuffle of its upsampling blocks and of its last unpatchify), ADD, and the SILU
+ *        flag of ROW_NORM. zethus_op_desc grew at its end by the geometry the two new shapes need; struct_size
+ *        tells a backend whether the host sent those fields. The function table did not change.
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -55,7 +59,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 1u
+#define ZETHUS_ABI_VERSION_MINOR 2u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -293,6 +297,7 @@ typedef struct zethus_gemm_report {
  *                  WEIGHT:  v = v * weight[c]
  *                  SCALE:   v = v * scale[c], or v * (1 + scale[c]) with SCALE_PLUS_ONE
  *                  SHIFT:   v = v + shift[c]
+ *                  SILU:    v = v * sigmoid(v)                                              (ABI 1.2)
  *                  y = v
  *                SCALE_PLUS_ONE without SCALE is rejected, and so is a descriptor with no flag at all
  *                (it would be a copy). y may be x.
@@ -316,6 +321,41 @@ typedef struct zethus_gemm_report {
  *                y may not be x.
  * GATED_RESIDUAL rows x cols. Buffers: x, a, gate, y. x, a and y are [rows, cols]; gate is [cols].
  *                y = x + a * gate[c]. y may be x, and may not be a.
+ *
+ * ABI 1.2. The two operations below carry their geometry in the fields that 1.2 appended to zethus_op_desc
+ * (extent, channels_in, channels_out, groups, kernel, stride, dilation, pad_before, pad_after); rows, cols, heads
+ * and head_dim are 0 for them. A descriptor whose struct_size ends before those fields is rejected for them: a
+ * host that does not send the geometry cannot ask for these operations. Axis 0 is the frames of a video (1 for
+ * anything that has none), axis 1 the rows and axis 2 the columns; a one- or two-dimensional operation is the
+ * same one with extent 1, kernel 1, stride 1 and no padding on the axes it does not use. Tensors are channels
+ * last, one sample: [E0, E1, E2, C] row-major.
+ *
+ * ADD            rows x cols. Buffers: x, a, y. x, a and y are [rows, cols]. y = x + a. y may be x, and may not be a.
+ * DEPTH_TO_SPACE The pixel shuffle of a decoder's upsampling blocks and of its last unpatchify. extent is the input's
+ *                [E0, E1, E2], channels_out is C and stride is the block [S0, S1, S2] one input position expands to;
+ *                channels_in is C * S0 * S1 * S2, the other geometry fields are 0. Buffers: x, y. x is [E0, E1, E2,
+ *                channels_in]; y is [E0*S0 - d, E1*S1, E2*S2, C], where d is 1 with DROP_FIRST (the first slice of
+ *                axis 0 of the result is dropped, as the video upsamplers do after doubling the frame count; E0*S0
+ *                must then be at least 2) and 0 without. With t, h, w a position of x and a, b, g the offsets inside
+ *                the block along axes 0, 1, 2:
+ *                  y[t*S0 + a - d, h*S1 + b, w*S2 + g, c] = x[t, h, w, ((c*S0 + a)*S1 + b)*S2 + g]
+ *                and with WIDTH_FIRST (the channel order of an unpatchify, the width offset before the height offset):
+ *                  y[t*S0 + a - d, h*S1 + b, w*S2 + g, c] = x[t, h, w, ((c*S0 + a)*S2 + g)*S1 + b]
+ *                Data movement only: every result is a value of the input, whatever the type. y may not be x.
+ * CONV           A cross-correlation, in the sense of a deep-learning library's convolution. extent is the input's
+ *                [E0, E1, E2], channels_in is Cin, channels_out is Cout, groups divides both, kernel [K0, K1, K2],
+ *                stride, dilation (all >= 1), pad_before and pad_after (>= 0) per axis. Buffers: x, y, weight, then
+ *                bias with BIAS. x is [E0, E1, E2, Cin]; weight is [Cout, K0, K1, K2, Cin / groups] with the input
+ *                channels contiguous, and has the type aux_dtype like the bias [Cout]; y is [O0, O1, O2, Cout] with
+ *                  O_a = (pad_before_a + E_a + pad_after_a - dilation_a * (K_a - 1) - 1) / stride_a + 1
+ *                (integer division; every O_a must be at least 1). With p = (p0, p1, p2) an output position, k a tap, ci
+ *                an input channel of the group of co (the group is co / (Cout / groups)):
+ *                  y[p, co] = bias[co] + sum over k and ci of weight[co, k, ci] * xp[p_a * stride_a + k_a * dilation_a - pad_before_a, ..., ci]
+ *                where xp is x extended past its edges along each axis: with zeros, or with REPLICATE_AXIS<a> with the
+ *                nearest element of that axis (a temporal convolution that repeats the first and the last frame, a
+ *                spatial one that pads with zeros). Products are float32 and so is the sum, or wider (the order of
+ *                accumulation is the backend's); the bias joins the sum before the one rounding. y may overlap no
+ *                other buffer.
  */
 typedef int32_t zethus_op_kind;
 
@@ -327,7 +367,11 @@ enum {
   ZETHUS_OP_SOFTMAX_ROWS = 4,
   ZETHUS_OP_HEADS_SPLIT = 5,
   ZETHUS_OP_HEADS_MERGE = 6,
-  ZETHUS_OP_GATED_RESIDUAL = 7
+  ZETHUS_OP_GATED_RESIDUAL = 7,
+  /* ABI 1.2 */
+  ZETHUS_OP_ADD = 8,
+  ZETHUS_OP_DEPTH_TO_SPACE = 9,
+  ZETHUS_OP_CONV = 10
 };
 
 /* Flags. Their meaning belongs to the kind named in the prefix; a bit that kind does not define is rejected. */
@@ -337,12 +381,23 @@ enum {
   ZETHUS_ROWNORM_SCALE = 1u << 2,
   ZETHUS_ROWNORM_SHIFT = 1u << 3,
   ZETHUS_ROWNORM_SCALE_PLUS_ONE = 1u << 4,
+  ZETHUS_ROWNORM_SILU = 1u << 5, /* ABI 1.2 */
   ZETHUS_SOFTMAX_OUTPUT_AUX = 1u << 0,
   ZETHUS_HEADS_SPLIT_ROPE = 1u << 0,
-  ZETHUS_HEADS_MERGE_GATE = 1u << 0
+  ZETHUS_HEADS_MERGE_GATE = 1u << 0,
+  /* ABI 1.2 */
+  ZETHUS_CONV_BIAS = 1u << 0,
+  ZETHUS_CONV_REPLICATE_AXIS0 = 1u << 1,
+  ZETHUS_CONV_REPLICATE_AXIS1 = 1u << 2,
+  ZETHUS_CONV_REPLICATE_AXIS2 = 1u << 3,
+  ZETHUS_DEPTH_TO_SPACE_DROP_FIRST = 1u << 0,
+  ZETHUS_DEPTH_TO_SPACE_WIDTH_FIRST = 1u << 1
 };
 
 #define ZETHUS_OP_MAX_BUFFERS 8u
+
+/* The size of the 1.1 layout of zethus_op_desc: up to and including scalar. The smallest struct_size a backend accepts. */
+#define ZETHUS_OP_DESC_SIZE_1_1 72u
 
 typedef struct zethus_op_desc {
   uint32_t struct_size;
@@ -357,6 +412,18 @@ typedef struct zethus_op_desc {
   int64_t head_dim;
   double eps;
   double scalar;
+  /* ---- ABI 1.2: the geometry of CONV and DEPTH_TO_SPACE (their definitions say which field means what). A descriptor
+     whose struct_size ends before these fields has them as 0, and a backend reads them only when struct_size covers
+     them. Every other operation needs them to be 0. ---- */
+  int64_t extent[3];     /* input extents of axes 0, 1, 2 */
+  int64_t channels_in;
+  int64_t channels_out;
+  int64_t groups;
+  int64_t kernel[3];
+  int64_t stride[3];
+  int64_t dilation[3];
+  int64_t pad_before[3];
+  int64_t pad_after[3];
 } zethus_op_desc;
 
 /* ----------------------------------------------------------------------------------- function table */

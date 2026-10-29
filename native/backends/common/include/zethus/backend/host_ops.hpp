@@ -3,7 +3,9 @@
 // Each operation reads its tensors a row at a time into float32, does the arithmetic of the definition in
 // zethus/abi/backend.h in float32 (row sums in double), and rounds each result once to the output type.
 // There is no vectorisation trick and no fusion; it is meant to be read. The mock backend serves it, and the
-// block-level tests run on it before any device is involved.
+// block-level tests run on it before any device is involved. CONV (ABI 1.2) sums its window in double and
+// splits the output positions over a few threads when the work is large; each output element is still one
+// fixed-order sum, so the result does not depend on the threads.
 #pragma once
 
 #include "zethus/backend/ops.hpp"

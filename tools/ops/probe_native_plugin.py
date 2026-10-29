@@ -90,18 +90,25 @@ TABLE_FIELDS = [
 ]
 
 
-class OpDesc(ctypes.Structure):
-    """zethus_op_desc, ABI 1.1."""
+class OpDesc11(ctypes.Structure):
+    """zethus_op_desc as ABI 1.1 laid it out (72 bytes): what a 1.1 host sends, still valid for every 1.1 operation."""
     _fields_ = [("struct_size", c_uint32), ("flags", c_uint32), ("kind", c_int32), ("dtype", c_int32),
                 ("aux_dtype", c_int32), ("reserved", c_int32),
                 ("rows", c_int64), ("cols", c_int64), ("heads", c_int64), ("head_dim", c_int64),
                 ("eps", c_double), ("scalar", c_double)]
 
 
+class OpDesc(OpDesc11):
+    """zethus_op_desc, ABI 1.2 (240 bytes): the 1.1 layout plus the geometry of CONV and DEPTH_TO_SPACE."""
+    _fields_ = [("extent", c_int64 * 3), ("channels_in", c_int64), ("channels_out", c_int64), ("groups", c_int64),
+                ("kernel", c_int64 * 3), ("stride", c_int64 * 3), ("dilation", c_int64 * 3),
+                ("pad_before", c_int64 * 3), ("pad_after", c_int64 * 3)]
+
+
 # What 1.1 appends after gemm_run. A 1.0 host never reads past gemm_run, so ApiTable (1.0) stays valid on a 1.1 plugin.
 TABLE_FIELDS_1_1 = TABLE_FIELDS + [
-    ("op_check", ctypes.CFUNCTYPE(c_int32, POINTER(OpDesc), ERROR_FN)),
-    ("op_run", ctypes.CFUNCTYPE(c_int32, c_void_p, POINTER(OpDesc), POINTER(BufferRef), c_uint32, ERROR_FN)),
+    ("op_check", ctypes.CFUNCTYPE(c_int32, POINTER(OpDesc11), ERROR_FN)),
+    ("op_run", ctypes.CFUNCTYPE(c_int32, c_void_p, POINTER(OpDesc11), POINTER(BufferRef), c_uint32, ERROR_FN)),
 ]
 
 
@@ -118,7 +125,11 @@ class ApiTable11(ctypes.Structure):
 
 
 OP_ROW_NORM, OP_BIAS_ADD, OP_GELU_TANH, OP_SOFTMAX_ROWS, OP_HEADS_SPLIT, OP_HEADS_MERGE, OP_GATED_RESIDUAL = 1, 2, 3, 4, 5, 6, 7
-NORM_RMS, NORM_WEIGHT = 1, 2
+OP_ADD, OP_DEPTH_TO_SPACE, OP_CONV = 8, 9, 10  # ABI 1.2
+NORM_RMS, NORM_WEIGHT, NORM_SILU = 1, 2, 1 << 5
+CONV_BIAS, CONV_REPLICATE_AXIS0 = 1, 1 << 1
+D2S_DROP_FIRST, D2S_WIDTH_FIRST = 1, 1 << 1
+OP_DESC_SIZE_1_1 = 72
 F64 = 4
 
 
@@ -173,14 +184,17 @@ def main():
     err = new_err()
     rc = get_api(1, 0, byref(table_ptr), byref(err))
     check(rc == OK and table_ptr.value, "zethus_backend_get_api(1.0) returns a table", f"rc={rc} {err_text(err)}")
-    # Every GEMM check below reads the table through the 1.0 layout: the minor bump only appended entries.
+    # Every GEMM check below reads the table through the 1.0 layout: the minor bumps only appended entries (1.1) or descriptor fields (1.2).
     api = ctypes.cast(table_ptr, POINTER(ApiTable)).contents
     api11 = ctypes.cast(table_ptr, POINTER(ApiTable11)).contents
-    check(api.abi_major == 1 and api.abi_minor == 1, "the table declares ABI 1.1 (a 1.0 request is served by it)",
+    check(api.abi_major == 1 and api.abi_minor == 2, "the table declares ABI 1.2 (a 1.0 request is served by it)",
           f"{api.abi_major}.{api.abi_minor}")
-    check(api.struct_size == ctypes.sizeof(ApiTable11), "the table's struct_size covers the 1.1 entries",
+    check(api.struct_size == ctypes.sizeof(ApiTable11), "the table's struct_size covers the 1.1 entries (1.2 added none)",
           f"{api.struct_size} vs {ctypes.sizeof(ApiTable11)}")
     check(bool(api11.op_check) and bool(api11.op_run), "op_check and op_run are present")
+    check(ctypes.sizeof(OpDesc11) == OP_DESC_SIZE_1_1 and ctypes.sizeof(OpDesc) == 240,
+          "the probe's descriptor layouts are the header's (72 bytes for 1.1, 240 for 1.2)",
+          f"{ctypes.sizeof(OpDesc11)} / {ctypes.sizeof(OpDesc)}")
 
     err = new_err()
     bad = c_void_p()
@@ -192,7 +206,11 @@ def main():
     err = new_err()
     bad = c_void_p()
     rc = get_api(1, 2, byref(bad), byref(err))
-    check(rc == VERSION and not bad.value, "a 1.2 request is refused with VERSION", f"rc={rc}")
+    check(rc == OK and bad.value == table_ptr.value, "a 1.2 request is served with the same table", f"rc={rc} {err_text(err)}")
+    err = new_err()
+    bad = c_void_p()
+    rc = get_api(1, 3, byref(bad), byref(err))
+    check(rc == VERSION and not bad.value, "a 1.3 request is refused with VERSION", f"rc={rc}")
 
     d = BackendDesc()
     d.struct_size = ctypes.sizeof(BackendDesc)
@@ -289,11 +307,22 @@ def main():
     check(all(abs(x - y) < 1e-5 for x, y in zip(got, want)), "trans_b row-major y = x*W^T through the plugin", f"got={got} want={want}")
 
     # -- the 1.1 operations through the same context, against float64 arithmetic written here ---------------------
-    def op_desc(kind, rows=0, cols=0, heads=0, head_dim=0, flags=0, dtype=F32, aux=0, eps=0.0, scalar=0.0):
-        d = OpDesc()
-        d.struct_size = ctypes.sizeof(OpDesc)
+    def op_desc(kind, rows=0, cols=0, heads=0, head_dim=0, flags=0, dtype=F32, aux=0, eps=0.0, scalar=0.0, full=False):
+        """A descriptor of the 1.1 size (72 bytes, what every 1.1 host sends) unless `full` asks for the 1.2 size."""
+        d = OpDesc() if full else OpDesc11()
+        d.struct_size = ctypes.sizeof(d)
         d.kind, d.flags, d.dtype, d.aux_dtype = kind, flags, dtype, aux
         d.rows, d.cols, d.heads, d.head_dim, d.eps, d.scalar = rows, cols, heads, head_dim, eps, scalar
+        return d
+
+    def geometry_desc(kind, extent, cin, cout, flags=0, groups=0, kernel=(0, 0, 0), stride=(0, 0, 0), dilation=(0, 0, 0),
+                      pad_before=(0, 0, 0), pad_after=(0, 0, 0), dtype=F32, aux=0):
+        """A 1.2 descriptor of CONV or DEPTH_TO_SPACE: the geometry fields, rows/cols/heads/head_dim zero."""
+        d = op_desc(kind, flags=flags, dtype=dtype, aux=aux, full=True)
+        for field, value in (("extent", extent), ("kernel", kernel), ("stride", stride), ("dilation", dilation),
+                             ("pad_before", pad_before), ("pad_after", pad_after)):
+            getattr(d, field)[:] = list(value)
+        d.channels_in, d.channels_out, d.groups = cin, cout, groups
         return d
 
     def op_check(d):
@@ -368,6 +397,126 @@ def main():
     got = run_op(op_desc(OP_GATED_RESIDUAL, rows, cols, aux=F32), [x, a, vec, zeros], 3)
     close(got, [x[r * cols + c] + a[r * cols + c] * vec[c] for r in range(rows) for c in range(cols)],
           "GATED_RESIDUAL through the plugin")
+
+    # -- the 1.2 operations: ADD, the SILU flag of ROW_NORM, DEPTH_TO_SPACE and CONV, against references written here -----
+    def f32(values):
+        """The values as the plugin sees them: rounded to float32."""
+        return [struct.unpack("f", struct.pack("f", v))[0] for v in values]
+
+    got = run_op(op_desc(OP_ADD, rows, cols), [x, a, zeros], 2)
+    close(got, [u + v for u, v in zip(x, a)], "ADD through the plugin (a 72-byte descriptor: ADD needs no geometry)")
+    got = run_op(op_desc(OP_ADD, rows, cols, full=True), [x, a, zeros], 2)
+    close(got, [u + v for u, v in zip(x, a)], "ADD through the plugin (a 240-byte descriptor)")
+
+    want = []
+    for r in range(rows):
+        row = x[r * cols:(r + 1) * cols]
+        scale = 1.0 / math.sqrt(sum(v * v for v in row) / cols + eps)
+        want += [(v * scale) / (1.0 + math.exp(-(v * scale))) for v in row]
+    got = run_op(op_desc(OP_ROW_NORM, rows, cols, flags=NORM_RMS | NORM_SILU, eps=eps), [x, zeros], 1)  # no vectors: aux_dtype 0
+    close(got, want, "ROW_NORM (RMS, SILU, no vectors) through the plugin")
+
+    def depth_to_space_reference(xv, extent, channels, block, drop, width_first):
+        e0, e1, e2 = extent
+        s0, s1, s2 = block
+        cin = channels * s0 * s1 * s2
+        d = 1 if drop else 0
+        o0, o1, o2 = e0 * s0 - d, e1 * s1, e2 * s2
+        y = [0.0] * (o0 * o1 * o2 * channels)
+        for t in range(e0):
+            for h in range(e1):
+                for w in range(e2):
+                    for a_ in range(s0):
+                        ot = t * s0 + a_ - d
+                        if ot < 0:
+                            continue
+                        for b_ in range(s1):
+                            for g_ in range(s2):
+                                for ch in range(channels):
+                                    src = ((ch * s0 + a_) * s2 + g_) * s1 + b_ if width_first else ((ch * s0 + a_) * s1 + b_) * s2 + g_
+                                    y[((ot * o1 + h * s1 + b_) * o2 + w * s2 + g_) * channels + ch] = xv[((t * e1 + h) * e2 + w) * cin + src]
+        return y
+
+    extent, channels, block = (2, 2, 3), 2, (2, 2, 2)
+    x_d2s = f32([math.sin(0.37 * i + 0.1) for i in range(2 * 2 * 3 * channels * 8)])
+    for drop, width_first in ((False, False), (True, False), (True, True)):
+        flags = (D2S_DROP_FIRST if drop else 0) | (D2S_WIDTH_FIRST if width_first else 0)
+        out_count = (extent[0] * block[0] - (1 if drop else 0)) * extent[1] * block[1] * extent[2] * block[2] * channels
+        d = geometry_desc(OP_DEPTH_TO_SPACE, extent, channels * 8, channels, flags=flags, stride=block)
+        got = run_op(d, [x_d2s, [0.0] * out_count], 1)
+        want = depth_to_space_reference(x_d2s, extent, channels, block, drop, width_first)
+        check(len(got) == len(want) and all(g == w for g, w in zip(got, want)),
+              f"DEPTH_TO_SPACE through the plugin (drop first {drop}, width first {width_first}) moves every value exactly")
+
+    def conv_reference(xv, extent, cin, cout, groups, kernel, stride, dilation, pad_before, pad_after, replicate, wv, bv):
+        out = [(pad_before[i] + extent[i] + pad_after[i] - dilation[i] * (kernel[i] - 1) - 1) // stride[i] + 1 for i in range(3)]
+        cin_group, cout_group = cin // groups, cout // groups
+        y = []
+        for p0 in range(out[0]):
+            for p1 in range(out[1]):
+                for p2 in range(out[2]):
+                    for co in range(cout):
+                        group = co // cout_group
+                        acc = bv[co] if bv else 0.0
+                        for k0 in range(kernel[0]):
+                            for k1 in range(kernel[1]):
+                                for k2 in range(kernel[2]):
+                                    pos = [p0 * stride[0] + k0 * dilation[0] - pad_before[0],
+                                           p1 * stride[1] + k1 * dilation[1] - pad_before[1],
+                                           p2 * stride[2] + k2 * dilation[2] - pad_before[2]]
+                                    inside = True
+                                    for axis in range(3):
+                                        if pos[axis] < 0 or pos[axis] >= extent[axis]:
+                                            if replicate[axis]:
+                                                pos[axis] = min(max(pos[axis], 0), extent[axis] - 1)
+                                            else:
+                                                inside = False
+                                    if not inside:
+                                        continue
+                                    base = ((pos[0] * extent[1] + pos[1]) * extent[2] + pos[2]) * cin + group * cin_group
+                                    wbase = (((co * kernel[0] + k0) * kernel[1] + k1) * kernel[2] + k2) * cin_group
+                                    for ci in range(cin_group):
+                                        acc += wv[wbase + ci] * xv[base + ci]
+                        y.append(acc)
+        return y, out
+
+    extent, cin, cout, groups, kernel = (3, 3, 4), 4, 6, 2, (3, 3, 3)
+    pad = (1, 1, 1)
+    x_conv = f32([math.sin(0.23 * i + 0.4) for i in range(3 * 3 * 4 * cin)])
+    w_conv = f32([0.5 * math.cos(0.11 * i + 0.2) for i in range(cout * 27 * (cin // groups))])
+    b_conv = f32([0.1 * (j - 2) for j in range(cout)])
+    for replicate_axis0 in (False, True):
+        want, out = conv_reference(x_conv, extent, cin, cout, groups, kernel, (1, 1, 1), (1, 1, 1), pad, pad,
+                                   (replicate_axis0, False, False), w_conv, b_conv)
+        flags = CONV_BIAS | (CONV_REPLICATE_AXIS0 if replicate_axis0 else 0)
+        d = geometry_desc(OP_CONV, extent, cin, cout, flags=flags, groups=groups, kernel=kernel, stride=(1, 1, 1), dilation=(1, 1, 1),
+                          pad_before=pad, pad_after=pad, aux=F32)
+        got = run_op(d, [x_conv, [0.0] * (out[0] * out[1] * out[2] * cout), w_conv, b_conv], 1)
+        close(got, want, f"CONV 3x3x3, groups 2, bias, zero padding{' with the first and last frame repeated' if replicate_axis0 else ''} "
+                         "through the plugin", rtol=1e-5, atol=1e-5)
+    # a strided, dilated convolution padded on one side only, without a bias
+    w_strided = (w_conv * 4)[:cout * 12 * cin]
+    want, out = conv_reference(x_conv, extent, cin, cout, 1, (2, 2, 3), (1, 2, 1), (2, 1, 1), (0, 1, 0), (0, 0, 1), (False,) * 3,
+                               w_strided, None)
+    d = geometry_desc(OP_CONV, extent, cin, cout, flags=0, groups=1, kernel=(2, 2, 3), stride=(1, 2, 1), dilation=(2, 1, 1),
+                      pad_before=(0, 1, 0), pad_after=(0, 0, 1), aux=F32)
+    got = run_op(d, [x_conv, [0.0] * (out[0] * out[1] * out[2] * cout), w_strided], 1)
+    close(got, want, "CONV with stride, dilation and one-sided padding, no bias, through the plugin", rtol=1e-5, atol=1e-5)
+
+    # the geometry rules
+    rc_short, msg = op_check(op_desc(OP_CONV, flags=CONV_BIAS, aux=F32))
+    check(rc_short == INVALID and "ABI 1.2" in msg, "a CONV descriptor of the 1.1 size is refused and the message names ABI 1.2",
+          f"rc={rc_short} {msg}")
+    rc_short, msg = op_check(op_desc(OP_DEPTH_TO_SPACE))
+    check(rc_short == INVALID and "ABI 1.2" in msg, "a DEPTH_TO_SPACE descriptor of the 1.1 size is refused and the message names ABI 1.2",
+          f"rc={rc_short} {msg}")
+    stray = op_desc(OP_GELU_TANH, rows=2, cols=3, full=True)
+    stray.channels_in = 4
+    rc_stray, msg = op_check(stray)
+    check(rc_stray == INVALID and "geometry" in msg, "a 1.1 operation that carries geometry is refused", f"rc={rc_stray} {msg}")
+    rc_f16, _ = op_check(geometry_desc(OP_CONV, (3, 3, 4), 4, 6, groups=1, kernel=(1, 1, 1), stride=(1, 1, 1), dilation=(1, 1, 1),
+                                       dtype=F16, aux=F16))
+    check(rc_f16 in (OK, UNSUPPORTED), "CONV on F16 is either served or UNSUPPORTED by name, never INVALID", f"rc={rc_f16}")
 
     err = new_err()
     check(api.context_destroy(ctx, byref(err)) == OK, "context_destroy", err_text(err))

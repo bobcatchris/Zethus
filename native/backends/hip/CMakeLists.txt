@@ -34,7 +34,8 @@ message(STATUS "HIP SDK headers: ${ZETHUS_HIP_INCLUDE_DIR}")
 set(_zethus_kernels_src "${ZETHUS_REPO_ROOT}/backend/app/kernels/src")
 
 # ---- the operation kernels -------------------------------------------------------------------------------------
-# zethus_ops_kernels.hip (the ABI 1.1 operations as GPU kernels) is compiled with the SDK's own clang into one device
+# zethus_ops_kernels.hip (the ABI 1.1 and 1.2 operations as GPU kernels; the 1.2 convolution kernels are in
+# zethus_conv_kernels.hpp, which it includes) is compiled with the SDK's own clang into one device
 # code object per architecture in ZETHUS_HIP_OFFLOAD_ARCH, and the bytes are embedded in the plugin as a generated
 # source. Building needs no GPU; a context loads the image for its device the first time it runs an operation, and a
 # device whose architecture was not built is Unsupported with a message that says which were.
@@ -63,7 +64,7 @@ foreach(_zethus_arch IN LISTS ZETHUS_HIP_OFFLOAD_ARCH)
       COMMAND "${ZETHUS_HIP_CLANG}" -x hip "--offload-arch=${_zethus_arch}" --offload-device-only --no-gpu-bundle-output
               -O3 -std=c++17 "--rocm-path=${_zethus_hip_sdk}" -Wall -Wextra -Werror
               "${_zethus_ops_source}" -o "${_zethus_image}"
-      DEPENDS "${_zethus_ops_source}"
+      DEPENDS "${_zethus_ops_source}" "${_zethus_kernels_src}/zethus_conv_kernels.hpp" "${_zethus_kernels_src}/zethus_conv_args.h"
       COMMENT "Compiling the HIP operation kernels for ${_zethus_arch}"
       VERBATIM)
   list(APPEND _zethus_ops_images "${_zethus_arch}=${_zethus_image}")

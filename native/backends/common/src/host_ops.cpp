@@ -1,8 +1,11 @@
 #include "zethus/backend/host_ops.hpp"
 
+#include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 #include "zethus/runtime/float_convert.hpp"
@@ -78,6 +81,7 @@ Status run_row_norm(const OpProblem& p, const OpOperands& o) {
   if (p.has(ZETHUS_ROWNORM_SHIFT)) shift = load_vector(p.aux_dtype, o.ptr[at++], cols);
   const bool rms = p.has(ZETHUS_ROWNORM_RMS);
   const bool plus_one = p.has(ZETHUS_ROWNORM_SCALE_PLUS_ONE);
+  const bool silu = p.has(ZETHUS_ROWNORM_SILU);
   std::vector<float> row(static_cast<std::size_t>(cols));
   for (std::int64_t r = 0; r < p.rows; ++r) {
     const std::uint64_t first = static_cast<std::uint64_t>(r) * cols;
@@ -95,6 +99,7 @@ Status run_row_norm(const OpProblem& p, const OpOperands& o) {
       if (!weight.empty()) v *= weight[c];
       if (!scale.empty()) v *= plus_one ? 1.0f + scale[c] : scale[c];
       if (!shift.empty()) v += shift[c];
+      if (silu) v *= sigmoid(v);
       row[c] = v;
     }
     store_row(p.dtype, o.ptr[1], first, cols, row.data());
@@ -212,6 +217,157 @@ Status run_gated_residual(const OpProblem& p, const OpOperands& o) {
   return {};
 }
 
+Status run_add(const OpProblem& p, const OpOperands& o) {
+  const auto cols = static_cast<std::uint64_t>(p.cols);
+  std::vector<float> x(static_cast<std::size_t>(cols)), a(static_cast<std::size_t>(cols));
+  for (std::int64_t r = 0; r < p.rows; ++r) {
+    const std::uint64_t first = static_cast<std::uint64_t>(r) * cols;
+    load_row(p.dtype, o.ptr[0], first, cols, x.data());
+    load_row(p.dtype, o.ptr[1], first, cols, a.data());
+    for (std::size_t c = 0; c < x.size(); ++c) x[c] += a[c];
+    store_row(p.dtype, o.ptr[2], first, cols, x.data());
+  }
+  return {};
+}
+
+// Moves every element of x to its place in y; the elements are copied as they are (2 or 4 bytes each), so the type does not matter.
+Status run_depth_to_space(const OpProblem& p, const OpOperands& o) {
+  const OpGeometry& g = p.geometry;
+  const std::size_t element = dtype_size(p.dtype);
+  const auto* x = static_cast<const unsigned char*>(o.ptr[0]);
+  auto* y = static_cast<unsigned char*>(o.ptr[1]);
+  const std::int64_t s0 = g.stride[0], s1 = g.stride[1], s2 = g.stride[2];
+  const std::int64_t drop = p.has(ZETHUS_DEPTH_TO_SPACE_DROP_FIRST) ? 1 : 0;
+  const bool width_first = p.has(ZETHUS_DEPTH_TO_SPACE_WIDTH_FIRST);
+  const std::int64_t channels = g.channels_out;
+  for (std::int64_t t = 0; t < g.extent[0]; ++t) {
+    for (std::int64_t h = 0; h < g.extent[1]; ++h) {
+      for (std::int64_t w = 0; w < g.extent[2]; ++w) {
+        const std::int64_t source = ((t * g.extent[1] + h) * g.extent[2] + w) * g.channels_in;
+        for (std::int64_t a = 0; a < s0; ++a) {
+          const std::int64_t frame = t * s0 + a - drop;
+          if (frame < 0) continue;
+          for (std::int64_t b = 0; b < s1; ++b) {
+            for (std::int64_t q = 0; q < s2; ++q) {
+              const std::int64_t row = h * s1 + b, column = w * s2 + q;
+              const std::int64_t destination = ((frame * g.out_extent[1] + row) * g.out_extent[2] + column) * channels;
+              for (std::int64_t c = 0; c < channels; ++c) {
+                const std::int64_t channel = width_first ? ((c * s0 + a) * s2 + q) * s1 + b : ((c * s0 + a) * s1 + b) * s2 + q;
+                std::memcpy(y + static_cast<std::size_t>(destination + c) * element, x + static_cast<std::size_t>(source + channel) * element,
+                            element);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return {};
+}
+
+// A tensor of `count` elements of type t as float32.
+std::vector<float> load_all(DType t, const void* base, std::uint64_t count) {
+  std::vector<float> out(static_cast<std::size_t>(count));
+  load_row(t, base, 0, count, out.data());
+  return out;
+}
+
+// Runs body(first, last) over [0, count) in contiguous pieces, on several threads when the work is large. Every piece writes its own
+// outputs and reads nothing another piece writes, so the result does not depend on how the work is cut.
+template <class Body>
+void parallel_pieces(std::int64_t count, double work, Body body) {
+  unsigned threads = std::thread::hardware_concurrency();
+  threads = std::min(threads == 0 ? 1u : threads, 16u);
+  if (work < 2.0e7 || count < 2 || threads < 2) {
+    body(std::int64_t{0}, count);
+    return;
+  }
+  const std::int64_t pieces = std::min<std::int64_t>(count, static_cast<std::int64_t>(threads) * 4);
+  std::atomic<std::int64_t> next{0};
+  const auto worker = [&]() {
+    for (;;) {
+      const std::int64_t piece = next.fetch_add(1);
+      if (piece >= pieces) return;
+      const std::int64_t first = count * piece / pieces, last = count * (piece + 1) / pieces;
+      body(first, last);
+    }
+  };
+  std::vector<std::thread> pool;
+  pool.reserve(threads - 1);
+  for (unsigned i = 1; i < threads; ++i) pool.emplace_back(worker);
+  worker();
+  for (std::thread& t : pool) t.join();
+}
+
+// The sum of a convolution in double: one output element is the bias plus the products of its window, taken in a fixed order
+// (taps in order, channels in order), then rounded once to the output type.
+Status run_conv(const OpProblem& p, const OpOperands& o) {
+  const OpGeometry& g = p.geometry;
+  const std::int64_t cin = g.channels_in, cout = g.channels_out;
+  const std::int64_t cin_group = cin / g.groups, cout_group = cout / g.groups;
+  const std::int64_t taps = g.kernel[0] * g.kernel[1] * g.kernel[2];
+  const std::int64_t positions_in = g.extent[0] * g.extent[1] * g.extent[2];
+  const std::int64_t positions_out = g.out_extent[0] * g.out_extent[1] * g.out_extent[2];
+
+  const std::vector<float> x = load_all(p.dtype, o.ptr[0], static_cast<std::uint64_t>(positions_in * cin));
+  const std::vector<float> weight = load_all(p.aux_dtype, o.ptr[2], static_cast<std::uint64_t>(cout * taps * cin_group));
+  std::vector<float> bias;
+  if (p.has(ZETHUS_CONV_BIAS)) bias = load_all(p.aux_dtype, o.ptr[3], static_cast<std::uint64_t>(cout));
+  const bool replicate[3] = {p.has(ZETHUS_CONV_REPLICATE_AXIS0), p.has(ZETHUS_CONV_REPLICATE_AXIS1), p.has(ZETHUS_CONV_REPLICATE_AXIS2)};
+
+  const double work = static_cast<double>(positions_out) * static_cast<double>(cout) * static_cast<double>(taps) * static_cast<double>(cin_group);
+  parallel_pieces(positions_out, work, [&](std::int64_t first, std::int64_t last) {
+    std::vector<const float*> window(static_cast<std::size_t>(taps));  // the input row of each tap that reads one, in tap order
+    std::vector<std::int64_t> window_tap(static_cast<std::size_t>(taps));
+    std::vector<float> row(static_cast<std::size_t>(cout));
+    for (std::int64_t position = first; position < last; ++position) {
+      const std::int64_t o2 = position % g.out_extent[2];
+      const std::int64_t o1 = (position / g.out_extent[2]) % g.out_extent[1];
+      const std::int64_t o0 = position / (g.out_extent[2] * g.out_extent[1]);
+      const std::int64_t origin[3] = {o0 * g.stride[0] - g.pad_before[0], o1 * g.stride[1] - g.pad_before[1], o2 * g.stride[2] - g.pad_before[2]};
+      std::size_t reads = 0;
+      std::int64_t tap = 0;
+      for (std::int64_t k0 = 0; k0 < g.kernel[0]; ++k0) {
+        for (std::int64_t k1 = 0; k1 < g.kernel[1]; ++k1) {
+          for (std::int64_t k2 = 0; k2 < g.kernel[2]; ++k2, ++tap) {
+            const std::int64_t at[3] = {origin[0] + k0 * g.dilation[0], origin[1] + k1 * g.dilation[1], origin[2] + k2 * g.dilation[2]};
+            std::int64_t index[3];
+            bool inside = true;
+            for (int a = 0; a < 3; ++a) {
+              index[a] = at[a];
+              if (index[a] < 0 || index[a] >= g.extent[a]) {
+                if (!replicate[a]) {
+                  inside = false;
+                  break;
+                }
+                index[a] = std::clamp<std::int64_t>(index[a], 0, g.extent[a] - 1);
+              }
+            }
+            if (!inside) continue;  // zero padding: the tap contributes nothing
+            window[reads] = x.data() + ((index[0] * g.extent[1] + index[1]) * g.extent[2] + index[2]) * cin;
+            window_tap[reads] = tap;
+            ++reads;
+          }
+        }
+      }
+      for (std::int64_t co = 0; co < cout; ++co) {
+        const std::int64_t group = co / cout_group;
+        const float* filter = weight.data() + co * taps * cin_group;
+        double sum = 0.0;
+        for (std::size_t r = 0; r < reads; ++r) {
+          const float* in = window[r] + group * cin_group;
+          const float* w = filter + window_tap[r] * cin_group;
+          for (std::int64_t ci = 0; ci < cin_group; ++ci) sum += static_cast<double>(in[ci]) * static_cast<double>(w[ci]);
+        }
+        if (!bias.empty()) sum += static_cast<double>(bias[static_cast<std::size_t>(co)]);
+        row[static_cast<std::size_t>(co)] = static_cast<float>(sum);
+      }
+      store_row(p.dtype, o.ptr[1], static_cast<std::uint64_t>(position * cout), static_cast<std::uint64_t>(cout), row.data());
+    }
+  });
+  return {};
+}
+
 }  // namespace
 
 bool host_ops_dtype_supported(DType type) noexcept {
@@ -243,6 +399,9 @@ Status host_op_run(const OpProblem& p, const OpOperands& o) {
     case OpKind::HeadsSplit: return run_heads_split(p, o);
     case OpKind::HeadsMerge: return run_heads_merge(p, o);
     case OpKind::GatedResidual: return run_gated_residual(p, o);
+    case OpKind::Add: return run_add(p, o);
+    case OpKind::DepthToSpace: return run_depth_to_space(p, o);
+    case OpKind::Conv: return run_conv(p, o);
   }
   return make_error(Errc::Unsupported, strf("the host reference has no implementation of %s", describe_op(p).c_str()));
 }

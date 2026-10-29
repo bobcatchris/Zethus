@@ -1,5 +1,5 @@
-// The plugin's compiled device code, read as a file and never loaded: the GPU kernels of the ABI 1.1 operations as the
-// build produced them for each architecture in ZETHUS_HIP_OFFLOAD_ARCH.
+// The plugin's compiled device code, read as a file and never loaded: the GPU kernels of the ABI 1.1 and 1.2 operations as
+// the build produced them for each architecture in ZETHUS_HIP_OFFLOAD_ARCH.
 //
 // No GPU, no vendor library and no plugin is involved: the build hands this test the path of every code object, and the
 // test parses the ELF. It answers the questions that would otherwise only show up on a device, as a failed
@@ -123,6 +123,10 @@ std::vector<std::string> expected_kernels() {
     names.push_back(std::string("zethus_softmax_rows_") + activation + "_f32");
     // SOFTMAX_ROWS with OUTPUT_AUX is named for its input and its output type.
     for (const char* output : {"f32", "bf16"}) names.push_back(std::string("zethus_softmax_rows_") + activation + "_to_" + output);
+    // ABI 1.2: ADD and DEPTH_TO_SPACE take no vector; CONV is named for the type of its activations and of its filter and bias.
+    names.push_back(std::string("zethus_add_") + activation + "_f32");
+    names.push_back(std::string("zethus_depth_to_space_") + activation + "_f32");
+    for (const char* filter : {"f32", "bf16"}) names.push_back(std::string("zethus_conv_") + activation + "_" + filter);
   }
   return names;
 }
@@ -159,8 +163,9 @@ ZT_TEST(hip_image, every_image_is_an_amd_gpu_code_object_for_its_architecture) {
 ZT_TEST(hip_image, every_image_defines_every_kernel_the_runner_launches) {
   const std::vector<std::string> wanted = expected_kernels();
   // five operations over four type pairs (20), two without a vector over two activations (4), SOFTMAX_ROWS with an output type over
-  // the four pairs of input and output types (4)
-  ZT_CHECK_EQ(wanted.size(), 28u);
+  // the four pairs of input and output types (4); of ABI 1.2, two without a vector over two activations (4) and CONV over the four
+  // pairs of activation and filter types (4)
+  ZT_CHECK_EQ(wanted.size(), 36u);
   for (const Image& image : images()) {
     const std::set<std::string> defined = symbol_names(load(image));
     IMAGE_CHECK(!defined.empty(), image.architecture + ": no symbol table found");

@@ -1,4 +1,4 @@
-// Host-side model of an operation request (ABI 1.1, zethus_op_desc): validation of the C descriptor, the
+// Host-side model of an operation request (ABI 1.1 and 1.2, zethus_op_desc): validation of the C descriptor, the
 // list of buffers the operation takes with their byte extents, and the aliasing rule.
 //
 // The operations are the element-wise and row-wise steps between the GEMMs of a transformer block; their
@@ -24,14 +24,32 @@ enum class OpKind : std::int32_t {
   HeadsSplit = ZETHUS_OP_HEADS_SPLIT,
   HeadsMerge = ZETHUS_OP_HEADS_MERGE,
   GatedResidual = ZETHUS_OP_GATED_RESIDUAL,
+  Add = ZETHUS_OP_ADD,
+  DepthToSpace = ZETHUS_OP_DEPTH_TO_SPACE,
+  Conv = ZETHUS_OP_CONV,
 };
 
 const char* op_kind_name(OpKind kind) noexcept;
 
 // Whether the operation, with these flags, takes vectors or tables (weight, scale, shift, bias, gate, cos,
-// sin), or names the type of its output in aux_dtype (SOFTMAX_ROWS with OUTPUT_AUX), and so needs an
-// aux_dtype. When it does not, the descriptor's aux_dtype must be 0.
+// sin; the filter and bias of CONV), or names the type of its output in aux_dtype (SOFTMAX_ROWS with
+// OUTPUT_AUX), and so needs an aux_dtype. When it does not, the descriptor's aux_dtype must be 0.
 bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept;
+
+// The geometry of CONV and DEPTH_TO_SPACE (ABI 1.2), as validated, plus the extents of the result that follow from it. All
+// zero for every other kind.
+struct OpGeometry {
+  std::int64_t extent[3]{};      // input extents, axis 0 (frames) first
+  std::int64_t channels_in{0};
+  std::int64_t channels_out{0};
+  std::int64_t groups{0};        // CONV only
+  std::int64_t kernel[3]{};      // CONV only
+  std::int64_t stride[3]{};      // CONV: the stride; DEPTH_TO_SPACE: the block each input position expands to
+  std::int64_t dilation[3]{};    // CONV only
+  std::int64_t pad_before[3]{};  // CONV only
+  std::int64_t pad_after[3]{};   // CONV only
+  std::int64_t out_extent[3]{};  // the result's extents: CONV's O_a, DEPTH_TO_SPACE's E*S minus the dropped slice
+};
 
 // A validated request. Every field has been checked against the ABI rules; nothing here says that a
 // particular backend supports the dtypes or extents.
@@ -43,9 +61,13 @@ struct OpProblem {
   std::int64_t rows{0}, cols{0}, heads{0}, head_dim{0};
   float eps{0.0f};     // the descriptor's value rounded to float32
   float scalar{0.0f};  // likewise
+  OpGeometry geometry; // CONV and DEPTH_TO_SPACE
 
   bool has(std::uint32_t flag) const noexcept { return (flags & flag) != 0; }
 };
+
+// Whether the operation's geometry lives in the 1.2 fields of the descriptor (CONV, DEPTH_TO_SPACE).
+bool op_uses_geometry(OpKind kind) noexcept;
 
 // One buffer of an operation, in the order op_run takes them.
 struct OpBuffer {
