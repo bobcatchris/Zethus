@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { modalOwnsKeyboard } from "@/lib/modalGuard";
 
 // Store modules must never hot-swap in place: React Fast Refresh would keep
 // the component tree on the old store instance while module-level side
@@ -59,7 +60,9 @@ export const useLayoutStore = create<LayoutState>()(
 );
 
 // Global Cinema Zen Mode hotkey (Shift+Z). Never hijack keystrokes while the
-// user is typing in a field or holding a modifier other than Shift.
+// user is typing in a field, holding a modifier other than Shift, or while an
+// overlay owns the keyboard (Z-122: the mask editor, All Media, a library - the
+// dialog is what the user is looking at, and the panels behind it must stay put).
 //
 // HMR-safe by design: the listener is registered exactly once and reaches the
 // store through a window-level indirection that each module version refreshes,
@@ -85,6 +88,8 @@ if (typeof window !== "undefined") {
       }
       // Shift+Z only: Tab belongs to the browser's focus order, and a bare Z belongs to the user's typing.
       if (e.shiftKey && e.key.toLowerCase() === "z") {
+        // the same rule the shell's own chords use (lib/useShell.ts re-exports it)
+        if (modalOwnsKeyboard()) return;
         e.preventDefault();
         w.__zethusToggleZen?.();
       }

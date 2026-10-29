@@ -4,8 +4,9 @@ import { useZethusStore } from "@/store/useZethusStore";
 
 /**
  * The hardware status card at the foot of the sidebar. The run's phase and step come from the live telemetry
- * socket; the three figures the card prints (memory in use, shared-memory spill, sustained TFLOP/s) come from
- * the engine store, which accepts both wire names for them (Z-055).
+ * socket; the figures the card prints (the effective dedicated memory, the shared-memory spill, sustained
+ * TFLOP/s, and since Z-122 the runtime and OS views behind the bar) come from the engine store, which accepts
+ * both wire names for them (Z-055) and keeps the two memory views apart instead of collapsing them.
  */
 export function HardwareDock() {
   const telemetry = useZethusStore((s) => s.telemetry);
@@ -22,9 +23,7 @@ export function HardwareDock() {
       currentStep={telemetry?.step ?? 0}
       totalSteps={telemetry?.total_steps ?? 0}
       stepTime={telemetry?.step_time_s ?? 0}
-      dedicatedVramMb={metrics.vram_allocated_mb}
-      sharedVramMb={metrics.vram_shared_mb}
-      tflops={metrics.tflops}
+      metrics={metrics}
     />
   );
 }

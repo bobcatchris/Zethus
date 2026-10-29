@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { Activity, ShieldCheck } from "lucide-react";
 import { counterLabel } from "@/lib/develop";
+import {
+  vramRetentionSuspected,
+  vramViewsLabel,
+  type EngineMetrics,
+  type VramOsSource,
+} from "@/store/useEngineStore";
 import { cn } from "@/lib/utils";
 
 /**
@@ -8,10 +14,22 @@ import { cn } from "@/lib/utils";
  * memory in use against the budget with a thin gauge, and the shared-memory spill, which must read 0.0 MB.
  * While a job runs the second line is its live step throughput instead. Any shared-memory spill turns the card
  * into a pulsing crimson alert. A click opens the diagnostic flyout above it for the deep telemetry.
+ *
+ * Since Z-122 the card carries **two** memory views, because Windows has two and they disagree after an unload
+ * (Z-089 / Z-095): the bar stays on the effective figure the memory guard and the lease judge - the larger of
+ * the runtime's own accounting and the process's OS commit - while the tooltip and the flyout spell both out,
+ * and a flyout note explains the gap as WDDM segment retention rather than leaving a number that looks wrong.
  */
 
 /** Dedicated memory the studio holds itself to, in MB (20.8 GB). */
 const VRAM_BUDGET_MB = 21280;
+
+/** How a carried-forward OS reading reads: measured now, carried forward, or never measured. */
+function osFreshnessWord(source: VramOsSource): string {
+  if (source === "live") return "measured now";
+  if (source === "last_sample") return "carried forward";
+  return "not measured";
+}
 
 export function HardwareStatusPill({
   isGenerating,
@@ -19,9 +37,7 @@ export function HardwareStatusPill({
   currentStep,
   totalSteps,
   stepTime,
-  dedicatedVramMb,
-  sharedVramMb,
-  tflops,
+  metrics,
 }: {
   isGenerating: boolean;
   /** Telemetry phase: names what the counter counts (layers while loading, tiles while decoding). */
@@ -29,15 +45,19 @@ export function HardwareStatusPill({
   currentStep: number;
   totalSteps: number;
   stepTime: number;
-  dedicatedVramMb: number;
-  sharedVramMb: number;
-  tflops: number;
+  /** The engine store's figures: the effective dedicated memory, the spill, the throughput and both views. */
+  metrics: EngineMetrics;
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const dedicatedVramMb = metrics.vram_allocated_mb;
+  const sharedVramMb = metrics.vram_shared_mb;
+  const tflops = metrics.tflops;
   const isPagingViolated = sharedVramMb > 0.0;
   const vramGb = (dedicatedVramMb / 1024).toFixed(1);
   const gaugePct = Math.min(100, (dedicatedVramMb / VRAM_BUDGET_MB) * 100);
+  const views = vramViewsLabel(metrics);
+  const retention = vramRetentionSuspected(metrics);
 
   // Close the flyout when clicking anywhere outside it.
   useEffect(() => {
@@ -61,7 +81,7 @@ export function HardwareStatusPill({
         aria-haspopup="dialog"
         data-tone={tone}
         className={cn("hw-pill", isPagingViolated && "animate-pulse")}
-        title="Hardware diagnostics"
+        title={`Hardware diagnostics\n${views}`}
       >
         <span className="hw-dot" aria-hidden="true" />
         <span className="hw-text">
@@ -95,7 +115,7 @@ export function HardwareStatusPill({
             <span className="text-[10px] text-[var(--text-3)]">Navi 31 - gfx1100</span>
           </div>
 
-          {/* VRAM breakdown */}
+          {/* VRAM breakdown: the bar reads the effective figure; the two views behind it are named below */}
           <div className="space-y-1.5">
             <div className="flex justify-between text-[var(--text-3)]">
               <span>Dedicated VRAM</span>
@@ -114,6 +134,25 @@ export function HardwareStatusPill({
                 style={{ width: `${gaugePct}%` }}
               />
             </div>
+            <div className="flex justify-between text-[var(--text-3)]">
+              <span>Runtime view</span>
+              <span className="text-[var(--text)]">{Math.round(metrics.vram_runtime_mb)} MB</span>
+            </div>
+            <div className="flex justify-between text-[var(--text-3)]">
+              <span>OS view</span>
+              <span className="text-[var(--text)]">
+                {metrics.vram_os_source === "unavailable"
+                  ? "not measured"
+                  : `${Math.round(metrics.vram_os_mb)} MB`}{" "}
+                <span className="text-[var(--text-3)]">({osFreshnessWord(metrics.vram_os_source)})</span>
+              </span>
+            </div>
+            <p className="text-[10px] leading-relaxed text-[var(--text-3)]">
+              The bar reads the larger of the two, which is what the memory guard judges.
+              {retention
+                ? " The OS view sits above the runtime view because Windows keeps committed segments charged to the process after an unload: they are reusable by it, and only the process exiting returns them."
+                : ""}
+            </p>
           </div>
 
           {/* Shared memory guard */}

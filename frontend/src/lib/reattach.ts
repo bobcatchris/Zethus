@@ -11,6 +11,7 @@
  * (no store, no fetch) so the rules can be probed without a browser.
  */
 import { INTERRUPTED_NOTE } from "@/lib/sessions";
+import { readProvenance } from "@/lib/engineProvenance";
 import type { StudioItem } from "@/store/useStudioStore";
 
 /** How a gateway job record reads. "unknown" means the gateway does not know this job (or did not answer). */
@@ -150,6 +151,9 @@ export function planReattach(
       if (artifact.url === null) {
         return { ...base, action: "leave", patch: {}, note: "completed, but the record carries no file" };
       }
+      // The job's own report of how it ran survives in the record even when the page never saw the socket
+      // (Z-119 / Z-122): a shot that finished while the tab was away still reopens with its receipt.
+      const provenance = readProvenance(gateway.job);
       return {
         ...base,
         action: "complete",
@@ -162,6 +166,7 @@ export function planReattach(
             ? { width: artifact.width, height: artifact.height }
             : {}),
           failure: undefined,
+          ...(provenance ?? {}),
         },
         note: `finished while the page was away per ${source}: completed`,
       };

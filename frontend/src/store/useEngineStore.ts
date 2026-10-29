@@ -62,18 +62,37 @@ interface EngineStoreState {
 }
 
 /**
- * The HUD's three figures, under the wire's own names. `vram_allocated_mb` is what the native backend plan
- * calls the dedicated memory the engine holds (`vram_dedicated_mb` on the Python worker's packets); the two
- * are the same reading and both are accepted. `updated_at` is epoch ms, 0 until something reported.
+ * The HUD's figures, under the wire's own names. `vram_allocated_mb` is what the native backend plan calls the
+ * dedicated memory the engine holds (`vram_dedicated_mb` on the Python worker's packets); the two are the same
+ * reading and both are accepted. `updated_at` is epoch ms, 0 until something reported.
+ *
+ * Since Z-089 there are **two** dedicated views and the HUD shows both (Z-122). `vram_runtime_mb` is the
+ * runtime's own accounting - what the engine believes it holds. `vram_os_mb` is the process's OS (WDDM) commit,
+ * which keeps charged segments after an unload: they are reusable by the process, but only process exit returns
+ * them to the OS, so a worker that unloaded a pipeline still reads gigabytes in this view. The bar stays on
+ * `vram_allocated_mb`, the effective figure the memory guard and the hardware lease judge (`max` of the two);
+ * the pair is what the tooltip and the flyout explain.
  */
 export interface EngineMetrics {
+  /** The effective dedicated figure the guard and the lease judge: `max(runtime, os)`. */
   vram_allocated_mb: number;
   vram_shared_mb: number;
   tflops: number;
   updated_at: number;
   /** "socket" once a live packet carried a figure; "health" when only the health's last sample has; "none". */
   source: "socket" | "health" | "none";
+  /** The runtime's own dedicated view (`vram_dedicated_runtime_mb`, or `vram_dedicated_mb`). */
+  vram_runtime_mb: number;
+  /** The OS (WDDM) commit of the process (`vram_dedicated_os_mb`); 0 when the gateway published none. */
+  vram_os_mb: number;
+  /** How fresh the OS figure is; a missing provenance key reads `unavailable`, never `live` (Z-104). */
+  vram_os_source: VramOsSource;
+  /** Age of a carried-forward OS figure, in seconds; null when the gateway did not say. */
+  vram_os_age_s: number | null;
 }
+
+/** How fresh the OS (WDDM) reading is: measured now, carried forward, or never measured. */
+export type VramOsSource = "live" | "last_sample" | "unavailable";
 
 export const EMPTY_ENGINE_METRICS: EngineMetrics = {
   vram_allocated_mb: 0,
@@ -81,6 +100,10 @@ export const EMPTY_ENGINE_METRICS: EngineMetrics = {
   tflops: 0,
   updated_at: 0,
   source: "none",
+  vram_runtime_mb: 0,
+  vram_os_mb: 0,
+  vram_os_source: "unavailable",
+  vram_os_age_s: null,
 };
 
 const finite = (value: unknown): number | null =>
@@ -96,17 +119,59 @@ function pick(raw: Record<string, unknown>, keys: readonly string[]): number | n
 }
 
 /**
+ * The freshness of an OS reading, from whichever name the wire used: `vram_dedicated_os_source` when the gateway
+ * publishes it (Z-104), else the worker's own `vram_dedicated_os_sampled` flag on a live `vram` event. A missing
+ * key is not a measurement, so the caller falls back to `unavailable` rather than to `live`.
+ */
+function osSourceOf(raw: Record<string, unknown>): VramOsSource | null {
+  const word = raw.vram_dedicated_os_source;
+  if (word === "live" || word === "last_sample" || word === "unavailable") return word;
+  const sampled = raw.vram_dedicated_os_sampled;
+  if (typeof sampled === "boolean") return sampled ? "live" : "unavailable";
+  return null;
+}
+
+type VramView = Pick<
+  EngineMetrics,
+  "vram_allocated_mb" | "vram_runtime_mb" | "vram_os_mb" | "vram_os_source" | "vram_os_age_s"
+>;
+
+/**
+ * The dual memory view of one packet, or null when it carries no memory reading at all. The effective figure is
+ * the gateway's own when it publishes one, else the larger of the two views - never the runtime figure alone,
+ * which under-reports by whatever the OS still holds.
+ */
+function vramView(raw: Record<string, unknown>, previous: EngineMetrics): VramView | null {
+  const runtime = pick(raw, ["vram_dedicated_runtime_mb", "vram_dedicated_mb"]);
+  const os = pick(raw, ["vram_dedicated_os_mb"]);
+  const effective = pick(raw, ["vram_dedicated_used_mb", "vram_dedicated_effective_mb", "vram_allocated_mb"]);
+  if (runtime === null && os === null && effective === null) return null;
+  const nextRuntime = runtime ?? previous.vram_runtime_mb;
+  const nextOs = os ?? previous.vram_os_mb;
+  const source = osSourceOf(raw) ?? (os !== null ? "live" : previous.vram_os_source);
+  const age = pick(raw, ["vram_dedicated_os_age_s"]);
+  return {
+    vram_allocated_mb: effective ?? Math.max(nextRuntime, nextOs),
+    vram_runtime_mb: nextRuntime,
+    vram_os_mb: nextOs,
+    vram_os_source: source,
+    vram_os_age_s: age ?? (source === "last_sample" ? previous.vram_os_age_s : null),
+  };
+}
+
+/**
  * One packet's figures against what the HUD already shows. A packet that carries no throughput (the worker's
  * 1 Hz `vram` sample, a lifecycle event) leaves the last reading standing instead of dropping the gauge to
  * zero; a packet that carries nothing at all leaves the whole record untouched.
  */
 export function readEngineMetrics(raw: Record<string, unknown>, previous: EngineMetrics): EngineMetrics {
-  const allocated = pick(raw, ["vram_allocated_mb", "vram_dedicated_mb", "vram_dedicated_used_mb"]);
+  const view = vramView(raw, previous);
   const shared = pick(raw, ["vram_shared_mb"]);
   const tflops = pick(raw, ["tflops", "tflops_sustained"]);
-  if (allocated === null && shared === null && tflops === null) return previous;
+  if (view === null && shared === null && tflops === null) return previous;
   return {
-    vram_allocated_mb: allocated ?? previous.vram_allocated_mb,
+    ...previous,
+    ...(view ?? {}),
     vram_shared_mb: shared ?? previous.vram_shared_mb,
     tflops: tflops ?? previous.tflops,
     updated_at: Date.now(),
@@ -115,24 +180,52 @@ export function readEngineMetrics(raw: Record<string, unknown>, previous: Engine
 }
 
 /**
- * The health's own last VRAM sample (the worker's most recent `vram` event, relayed by the gateway). Only
- * used before the socket has said anything: a 10 s poll must never overwrite a fresher live reading.
+ * The health's own last VRAM sample (the worker's most recent `vram` event, relayed by the gateway), with the
+ * dual view and the OS figure's provenance. Only used before the socket has said anything: a 10 s poll must
+ * never overwrite a fresher live reading.
  */
 export function readHealthMetrics(
   health: Record<string, unknown>,
   previous: EngineMetrics,
 ): EngineMetrics {
   if (previous.source === "socket") return previous;
-  const allocated = pick(health, ["vram_dedicated_used_mb", "vram_allocated_mb", "vram_dedicated_mb"]);
+  const view = vramView(health, previous);
   const shared = pick(health, ["vram_shared_mb"]);
-  if (allocated === null && shared === null) return previous;
+  if (view === null && shared === null) return previous;
   return {
-    vram_allocated_mb: allocated ?? previous.vram_allocated_mb,
+    ...previous,
+    ...(view ?? {}),
     vram_shared_mb: shared ?? previous.vram_shared_mb,
-    tflops: previous.tflops,
     updated_at: Date.now(),
     source: "health",
   };
+}
+
+/**
+ * The two views in one line: "Runtime 409 MB · OS 3570 MB (last sample, 600 s old)". An OS figure nobody
+ * measured says so instead of printing a zero as if it were a reading.
+ */
+export function vramViewsLabel(metrics: EngineMetrics): string {
+  const runtime = `${Math.round(metrics.vram_runtime_mb)} MB`;
+  if (metrics.vram_os_source === "unavailable") {
+    return `Runtime ${runtime} · OS not measured`;
+  }
+  const os = `${Math.round(metrics.vram_os_mb)} MB`;
+  const age =
+    metrics.vram_os_source === "last_sample"
+      ? ` (last sample${metrics.vram_os_age_s !== null ? `, ${Math.round(metrics.vram_os_age_s)} s old` : ""})`
+      : "";
+  return `Runtime ${runtime} · OS ${os}${age}`;
+}
+
+/**
+ * True when the OS view sits more than half a gigabyte above the runtime view: the shape a post-unload worker
+ * has (committed segments the runtime no longer counts), which is retention, not a leak. The HUD explains it
+ * instead of showing a number that looks like one.
+ */
+export function vramRetentionSuspected(metrics: EngineMetrics): boolean {
+  if (metrics.vram_os_source === "unavailable") return false;
+  return metrics.vram_os_mb > metrics.vram_runtime_mb + 512;
 }
 
 /** The `hardware` block, with the flat fields of an older gateway filled in (msg-011 item 2). */
