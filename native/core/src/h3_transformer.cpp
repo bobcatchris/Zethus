@@ -1,0 +1,737 @@
+#include "zethus/core/h3_transformer.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstring>
+#include <optional>
+#include <utility>
+
+#include "ltx25_device.hpp"
+#include "ltx25_stage_ops.hpp"
+#include "zethus/runtime/strutil.hpp"
+
+namespace zethus::h3 {
+namespace {
+
+using host::BufferRef;
+using ltx25::detail::code;
+using ltx25::detail::decode;
+using ltx25::detail::encode;
+using ltx25::detail::kAux;
+using ltx25::detail::kAuxBytes;
+using ltx25::detail::LinearDevice;
+using ltx25::detail::StageOps;
+
+using Clock = std::chrono::steady_clock;
+
+double seconds_since(Clock::time_point from) { return std::chrono::duration<double>(Clock::now() - from).count(); }
+
+// The checkpoint's names for what lives outside the blocks.
+constexpr const char* kVideoPatch = "video_patch_proj";
+constexpr const char* kAudioPatch = "audio_patch_proj";
+constexpr const char* kConditionProj = "condition_proj";
+constexpr const char* kTimeIn = "time_embedder.proj_in";
+constexpr const char* kTimeOut = "time_embedder.proj_out";
+constexpr const char* kFinalAdaln = "final_layer.adaln_proj.linear";
+constexpr const char* kVideoHead = "final_layer.video_out";
+constexpr const char* kAudioHead = "final_layer.audio_out";
+constexpr const char* kFinalNorm = "final_layer.norm.weight";
+constexpr const char* kRefinerNorm = "token_refiner.final_norm.weight";
+constexpr const char* kInvFreq = "rope.inv_freq";
+
+constexpr std::uint32_t kNone = 0xFFFFFFFFu;  // no block's weights are in the streaming block
+
+Status check_dims(const TransformerDims& d) {
+  if (d.blocks == 0) return make_error(Errc::InvalidArgument, "H3 transformer: a model needs at least one block");
+  if (d.text_dim == 0 || d.time_hidden == 0) return make_error(Errc::InvalidArgument, "H3 transformer: every dimension must be non-zero");
+  if (d.time_freq == 0 || d.time_freq % 2 != 0) {
+    return make_error(Errc::InvalidArgument, strf("H3 transformer: the time sinusoid has %u values, an even count is needed", d.time_freq));
+  }
+  if (!(d.final_norm_eps >= 0.0F) || !std::isfinite(d.final_norm_eps)) {
+    return make_error(Errc::InvalidArgument, "H3 transformer: final_norm_eps must be finite and not negative");
+  }
+  return {};
+}
+
+// silu(x) = x / (1 + e^-x) in float32 values computed in double, rounded once.
+float silu32(float x) noexcept {
+  const double v = static_cast<double>(x);
+  return static_cast<float>(v / (1.0 + std::exp(-v)));
+}
+
+// Asks the cancel callback at every layer a block's weights are read in: the decode of a layer is the longest stretch of host work between
+// two polls of the block loop, so this is what makes a cancel visible within about one layer.
+class PollingSource final : public BlockWeightSource {
+ public:
+  PollingSource(BlockWeightSource& inner, const std::function<bool()>& cancel, std::string where)
+      : inner_(inner), cancel_(cancel), where_(std::move(where)) {}
+
+  Result<LinearWeights> linear(LinearSlot slot) override {
+    if (Status s = poll(); !s.ok()) return std::move(s).take_error();
+    return inner_.linear(slot);
+  }
+  Result<EncodedLinear> linear_encoded(LinearSlot slot, DType storage) override {
+    if (Status s = poll(); !s.ok()) return std::move(s).take_error();
+    return inner_.linear_encoded(slot, storage);
+  }
+  Result<std::vector<float>> vector(VectorSlot slot) override {
+    if (Status s = poll(); !s.ok()) return std::move(s).take_error();
+    return inner_.vector(slot);
+  }
+
+ private:
+  Status poll() {
+    if (cancel_ && cancel_()) return make_error(Errc::Cancelled, "H3 transformer: cancelled " + where_);
+    return {};
+  }
+
+  BlockWeightSource& inner_;
+  const std::function<bool()>& cancel_;
+  std::string where_;
+};
+
+}  // namespace
+
+// ------------------------------------------------------------------------------------------ the checkpoint source
+
+Result<LinearWeights> CheckpointTransformerWeights::layer(std::string_view stem) { return ltx25::read_linear(file_, std::string(stem)); }
+
+Result<std::vector<float>> CheckpointTransformerWeights::vector(std::string_view key) { return ltx25::read_vector(file_, std::string(key)); }
+
+std::unique_ptr<BlockWeightSource> CheckpointTransformerWeights::refiner_source(std::uint32_t index) {
+  return std::make_unique<CheckpointBlockSource>(file_, "token_refiner.blocks." + std::to_string(index) + ".");
+}
+
+std::unique_ptr<BlockWeightSource> CheckpointTransformerWeights::block_source(std::uint32_t index) {
+  return std::make_unique<CheckpointBlockSource>(file_, index);
+}
+
+// ---------------------------------------------------------------------------------------------------- the model
+
+struct H3Transformer::Impl {
+  Impl(host::Context& context, const TransformerDims& d, DType activation, TransformerWeights& w, TransformerOptions o)
+      : ctx(&context),
+        dims(d),
+        act(activation),
+        weights(&w),
+        options(std::move(o)),
+        ops(context, activation, options.block, 1, 1, d.final_norm_eps, "H3 transformer"),
+        ops32(context, DType::F32, options.block, 1, 1, d.final_norm_eps, "H3 transformer") {}
+
+  host::Context* ctx;
+  TransformerDims dims;
+  DType act;
+  TransformerWeights* weights;
+  TransformerOptions options;
+  StageOps ops;    // the activation type: the final layer's AdaLN and norm
+  StageOps ops32;  // float32: the patch projections, the time embedder and the two heads
+
+  // resident
+  std::vector<float> inv_freq;
+  std::optional<LinearDevice> video_patch, audio_patch, video_head, audio_head;  // float32
+  std::optional<LinearDevice> time_in, time_out;                                 // float32
+  std::optional<LinearDevice> final_adaln;                                       // the activation type
+  std::optional<host::Buffer> final_norm;                                        // float32 [hidden]
+  std::optional<H3Block> block;
+  std::uint32_t loaded{kNone};  // the index of the model block whose weights the streaming block holds
+
+  struct Slot {
+    std::optional<host::Buffer> buffer;
+    std::uint64_t bytes{0};
+  };
+  // Device scratch that outlives a step: grown when a job needs more, never shrunk.
+  struct Slots {
+    Slot in32, out32;                  // float32 operands of the small linears
+    Slot head_in, head_ada, head_mod;  // the final layer's AdaLN
+    Slot norm_a, norm_v;               // the normalized rows of the audio and the video heads, in the activation type
+    Slot norm32_a, norm32_v;           // the same as float32 (a narrow activation type only)
+  } slots;
+
+  struct Job {
+    LayoutSpec spec;
+    PackedLayout layout;
+    VedaLayout veda;
+    std::optional<RopeTables> rope;
+    std::vector<std::byte> staging;  // [tokens, hidden] in the activation type: text and keyframe rows final, the rest filled by each step
+    std::optional<host::Buffer> hidden;
+  };
+  std::optional<Job> job;
+
+  Error wrap(const char* what, Error e) const { return ops.stage_error(what, std::move(e)); }
+  bool cancelled() const { return options.cancel && options.cancel(); }
+  std::uint64_t hidden_width() const noexcept { return dims.block.hidden; }
+  std::uint64_t row_bytes() const noexcept { return hidden_width() * dtype_size(act); }
+
+  Status note(std::string_view name, std::span<const float> values) {
+    if (!options.observe) return {};
+    return options.observe(name, values);
+  }
+
+  Result<const host::Buffer*> ensure(Slot& slot, std::uint64_t bytes);
+  Result<std::vector<float>> download(const host::Buffer& buffer, DType type, std::uint64_t elements);
+  Result<std::vector<float>> linear32(const LinearDevice& layer, std::span<const float> input, std::uint64_t rows);
+  Result<std::vector<float>> head32(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows);
+  Status put_rows(Job& j, std::uint64_t first_row, std::span<const float> values);
+  Result<std::vector<float>> embed_time(std::span<const float> timesteps);
+  Result<LinearDevice> upload_small(StageOps& stage, const char* stem, std::uint32_t out, std::uint32_t in);
+  Status load_resident();
+  Status refine_text(Job& j, std::span<const float> states);
+  Status begin_job(const JobInputs& in);
+  Status stream_block(std::uint32_t index, StepTimings& timings);
+  Status final_layer(Job& j, std::span<const float> temb, std::uint32_t rows, std::uint32_t audio_row, std::uint32_t video_row, StepOutputs& out);
+  Result<StepOutputs> forward(const StepInputs& step);
+};
+
+// ------------------------------------------------------------------------------------------------------ helpers
+
+Result<const host::Buffer*> H3Transformer::Impl::ensure(Slot& slot, std::uint64_t bytes) {
+  bytes = std::max<std::uint64_t>(bytes, 16);
+  if (slot.buffer && slot.bytes >= bytes) return &*slot.buffer;
+  // The old buffer may still be named by work on the stream (a resident block run, a head); it is released only once that has finished.
+  if (slot.buffer) {
+    if (Status s = ctx->synchronize(); !s.ok()) return std::move(s).take_error();
+  }
+  Result<host::Buffer> fresh = ctx->allocate(bytes);
+  if (!fresh) return std::move(fresh).take_error();
+  slot.buffer.emplace(std::move(fresh).value());
+  slot.bytes = bytes;
+  return &*slot.buffer;
+}
+
+Result<std::vector<float>> H3Transformer::Impl::download(const host::Buffer& buffer, DType type, std::uint64_t elements) {
+  std::vector<std::byte> bytes(static_cast<std::size_t>(elements * dtype_size(type)));
+  if (Status s = ctx->download(buffer, 0, bytes); !s.ok()) return std::move(s).take_error();
+  return decode(type, bytes);
+}
+
+// out[rows, layer.out] = input[rows, layer.in] . weight^T + bias, all float32, through the float32 scratch.
+Result<std::vector<float>> H3Transformer::Impl::linear32(const LinearDevice& layer, std::span<const float> input, std::uint64_t rows) {
+  Result<const host::Buffer*> in = ensure(slots.in32, rows * layer.in * sizeof(float));
+  if (!in) return std::move(in).take_error();
+  Result<const host::Buffer*> out = ensure(slots.out32, rows * layer.out * sizeof(float));
+  if (!out) return std::move(out).take_error();
+  if (Status s = ops32.upload_into(*in.value(), DType::F32, input); !s.ok()) return std::move(s).take_error();
+  if (Status s = ops32.linear(layer, *in.value(), rows, *out.value(), DType::F32); !s.ok()) return std::move(s).take_error();
+  return download(*out.value(), DType::F32, rows * layer.out);
+}
+
+// The same for an operand that is already on the device (float32).
+Result<std::vector<float>> H3Transformer::Impl::head32(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows) {
+  Result<const host::Buffer*> out = ensure(slots.out32, rows * layer.out * sizeof(float));
+  if (!out) return std::move(out).take_error();
+  if (Status s = ops32.linear(layer, src, rows, *out.value(), DType::F32); !s.ok()) return std::move(s).take_error();
+  return download(*out.value(), DType::F32, rows * layer.out);
+}
+
+// float32 rows into the job's staging, rounded to the activation type.
+Status H3Transformer::Impl::put_rows(Job& j, std::uint64_t first_row, std::span<const float> values) {
+  const std::vector<std::byte> bytes = encode(act, values);
+  const std::uint64_t at = first_row * row_bytes();
+  if (at + bytes.size() > j.staging.size()) {
+    return make_error(Errc::Internal, strf("H3 transformer: %zu bytes of rows at row %llu overrun the staging of %zu bytes", bytes.size(),
+                                           static_cast<unsigned long long>(first_row), j.staging.size()));
+  }
+  std::memcpy(j.staging.data() + at, bytes.data(), bytes.size());
+  return {};
+}
+
+// The engine's TimeEmbedder on every distinct timestep, in float32: cos|sin of (t * exp(-ln(10000) * j / half)), Linear, SiLU, Linear.
+Result<std::vector<float>> H3Transformer::Impl::embed_time(std::span<const float> timesteps) {
+  const std::uint32_t half = dims.time_freq / 2;
+  std::vector<float> frequencies(half);
+  const float scale = static_cast<float>(-std::log(10000.0));
+  for (std::uint32_t i = 0; i < half; ++i) {
+    frequencies[i] = std::exp(scale * static_cast<float>(i) / static_cast<float>(half));
+  }
+  const std::size_t rows = timesteps.size();
+  std::vector<float> sinusoid(rows * dims.time_freq);
+  for (std::size_t r = 0; r < rows; ++r) {
+    float* row = sinusoid.data() + r * dims.time_freq;
+    for (std::uint32_t i = 0; i < half; ++i) {
+      const float angle = timesteps[r] * frequencies[i];
+      row[i] = std::cos(angle);
+      row[half + i] = std::sin(angle);
+    }
+  }
+  Result<std::vector<float>> hidden = linear32(*time_in, sinusoid, rows);
+  if (!hidden) return std::move(hidden).take_error();
+  for (float& v : hidden.value()) v = silu32(v);
+  return linear32(*time_out, hidden.value(), rows);
+}
+
+// ----------------------------------------------------------------------------------------------- resident weights
+
+Result<LinearDevice> H3Transformer::Impl::upload_small(StageOps& stage, const char* stem, std::uint32_t out, std::uint32_t in) {
+  Result<LinearWeights> layer = weights->layer(stem);
+  if (!layer) {
+    Error e = std::move(layer).take_error();
+    e.message = strf("layer '%s': %s", stem, e.message.c_str());
+    return e;
+  }
+  Result<LinearDevice> device = stage.upload_layer(strf("layer '%s'", stem), layer.value(), out, in);
+  if (!device) return std::move(device).take_error();
+  return device;
+}
+
+Status H3Transformer::Impl::load_resident() {
+  const BlockDims& b = dims.block;
+  const std::uint32_t D = b.hidden;
+  {
+    Result<std::vector<float>> freq = weights->vector(kInvFreq);
+    if (!freq) {
+      Error e = std::move(freq).take_error();
+      e.message = strf("vector '%s': %s", kInvFreq, e.message.c_str());
+      return e;
+    }
+    if (freq.value().empty() || freq.value().size() * kRopeAxes != b.rope_pairs) {
+      return make_error(Errc::InvalidArgument, strf("H3 transformer: rope.inv_freq holds %zu frequencies, the block rotates %u pairs over %u axes",
+                                                    freq.value().size(), b.rope_pairs, kRopeAxes));
+    }
+    inv_freq = std::move(freq).value();
+  }
+
+  struct Item {
+    std::optional<LinearDevice>* slot;
+    StageOps* stage;
+    const char* stem;
+    std::uint32_t out, in;
+  };
+  const Item items[] = {
+      {&video_patch, &ops32, kVideoPatch, D, kVideoTokenWidth},
+      {&audio_patch, &ops32, kAudioPatch, D, kAudioLatentChannels},
+      {&video_head, &ops32, kVideoHead, kVideoTokenWidth, D},
+      {&audio_head, &ops32, kAudioHead, kAudioLatentChannels, D},
+      {&time_in, &ops32, kTimeIn, dims.time_hidden, dims.time_freq},
+      {&time_out, &ops32, kTimeOut, b.time_dim, dims.time_hidden},
+      {&final_adaln, &ops, kFinalAdaln, 2 * D, b.time_dim},
+  };
+  for (const Item& item : items) {
+    Result<LinearDevice> device = upload_small(*item.stage, item.stem, item.out, item.in);
+    if (!device) return std::move(device).take_error();
+    item.slot->emplace(std::move(device).value());
+  }
+
+  Result<std::vector<float>> norm = weights->vector(kFinalNorm);
+  if (!norm) {
+    Error e = std::move(norm).take_error();
+    e.message = strf("vector '%s': %s", kFinalNorm, e.message.c_str());
+    return e;
+  }
+  if (norm.value().size() != D) {
+    return make_error(Errc::InvalidArgument, strf("H3 transformer: vector '%s' has %zu values, expected %u", kFinalNorm, norm.value().size(), D));
+  }
+  Result<host::Buffer> uploaded = ops.upload_new(kAux, norm.value());
+  if (!uploaded) return std::move(uploaded).take_error();
+  final_norm.emplace(std::move(uploaded).value());
+  return {};
+}
+
+// ------------------------------------------------------------------------------------------------------- the job
+
+// The text states through condition_proj and the token refiner: one block of its own at a time, built from the refiner's weights (plain
+// layers, no AdaLN, no rotation) and dropped with the function, so the device holds it only while the job is made. Runs on the device and
+// writes the refined rows into the job's staging.
+Status H3Transformer::Impl::refine_text(Job& j, std::span<const float> states) {
+  const std::uint64_t Nt = j.layout.text_rows;
+  const std::uint64_t D = hidden_width();
+
+  Result<host::Buffer> text = ctx->allocate(std::max<std::uint64_t>(Nt * row_bytes(), 16));
+  if (!text) return wrap("text buffer", std::move(text).take_error());
+  {
+    Result<LinearWeights> layer = weights->layer(kConditionProj);
+    if (!layer) {
+      Error e = std::move(layer).take_error();
+      e.message = strf("layer '%s': %s", kConditionProj, e.message.c_str());
+      return e;
+    }
+    Result<LinearDevice> proj = ops.upload_layer(strf("layer '%s'", kConditionProj), layer.value(), static_cast<std::uint32_t>(D), dims.text_dim);
+    if (!proj) return std::move(proj).take_error();
+    Result<host::Buffer> input = ops.upload_new(act, states);
+    if (!input) return wrap("text states", std::move(input).take_error());
+    if (Status s = ops.linear(proj.value(), input.value(), Nt, text.value(), act); !s.ok()) return wrap("condition projection", std::move(s).take_error());
+    if (Status s = ctx->synchronize(); !s.ok()) return wrap("condition projection", std::move(s).take_error());
+  }  // the projection's weights and the raw states are released here
+
+  if (dims.refiner_blocks > 0) {
+    // The refiner does not rotate: identity RoPE tables; and nothing modulates: shift 0, scale 0, gate 1 on its one AdaLN row.
+    const std::vector<float> ones(static_cast<std::size_t>(Nt) * dims.block.rope_pairs, 1.0F);
+    const std::vector<float> zeros(ones.size(), 0.0F);
+    Result<RopeTables> rope = RopeTables::create(*ctx, dims.block, act, static_cast<std::uint32_t>(Nt), ones, zeros);
+    if (!rope) return wrap("refiner RoPE", std::move(rope).take_error());
+    std::vector<float> modulation(static_cast<std::size_t>(kAdaChunks) * D, 0.0F);
+    for (std::uint32_t chunk : {2u, 5u}) std::fill_n(modulation.begin() + static_cast<std::ptrdiff_t>(chunk * D), D, 1.0F);
+    const Segment whole{0, static_cast<std::uint32_t>(Nt), 0};
+
+    BlockInputs run;
+    run.tokens = static_cast<std::uint32_t>(Nt);
+    run.hidden = &text.value();
+    run.modulation = modulation;
+    run.segments = std::span<const Segment>(&whole, 1);
+    run.rope = &rope.value();
+    // never the provider's: the sparse module is the packed sequence's attention, not the text's
+    run.attention = act == DType::BF16 && options.attention != Attention::Dense ? Attention::Flash : Attention::Dense;
+
+    std::optional<H3Block> refiner;
+    for (std::uint32_t i = 0; i < dims.refiner_blocks; ++i) {
+      if (cancelled()) {
+        (void)ctx->synchronize();
+        return make_error(Errc::Cancelled, strf("H3 transformer: cancelled before refiner block %u", i));
+      }
+      const std::unique_ptr<BlockWeightSource> source = weights->refiner_source(i);
+      PollingSource polled(*source, options.cancel, strf("while reading refiner block %u", i));
+      if (!refiner) {
+        Result<H3Block> made = H3Block::create(*ctx, dims.block, act, polled, options.block, false);
+        if (!made) return wrap(strf("refiner block %u", i).c_str(), std::move(made).take_error());
+        refiner.emplace(std::move(made).value());
+      } else if (Status s = refiner->reload(polled); !s.ok()) {
+        return wrap(strf("refiner block %u", i).c_str(), std::move(s).take_error());
+      }
+      run.layer = i;
+      Result<BlockResult> done = refiner->run(run, false);
+      if (!done) return wrap(strf("refiner block %u", i).c_str(), std::move(done).take_error());
+    }
+    if (Status s = ctx->synchronize(); !s.ok()) return wrap("refiner", std::move(s).take_error());
+  }
+
+  {
+    Result<std::vector<float>> norm = weights->vector(kRefinerNorm);
+    if (!norm) {
+      Error e = std::move(norm).take_error();
+      e.message = strf("vector '%s': %s", kRefinerNorm, e.message.c_str());
+      return e;
+    }
+    if (norm.value().size() != D) {
+      return make_error(Errc::InvalidArgument, strf("H3 transformer: vector '%s' has %zu values, expected %llu", kRefinerNorm, norm.value().size(),
+                                                    static_cast<unsigned long long>(D)));
+    }
+    Result<host::Buffer> weight = ops.upload_new(kAux, norm.value());
+    if (!weight) return wrap("refiner norm", std::move(weight).take_error());
+    if (Status s = ops.rms_weighted(text.value(), Nt, D, weight.value()); !s.ok()) return wrap("refiner norm", std::move(s).take_error());
+  }
+
+  // the refined rows are already in the activation type: straight into the staging
+  const std::uint64_t bytes = Nt * row_bytes();
+  if (Status s = ctx->download(text.value(), 0, std::span<std::byte>(j.staging.data(), static_cast<std::size_t>(bytes))); !s.ok()) {
+    return wrap("refined text", std::move(s).take_error());
+  }
+  if (options.observe) {
+    return note("text_embeds", decode(act, std::span<const std::byte>(j.staging.data(), static_cast<std::size_t>(bytes))));
+  }
+  return {};
+}
+
+Status H3Transformer::Impl::begin_job(const JobInputs& in) {
+  job.reset();
+  const std::uint64_t D = hidden_width();
+
+  Job j;
+  j.spec = in.layout;
+  Result<PackedLayout> layout = build_packed_layout(j.spec);
+  if (!layout) return std::move(layout).take_error();
+  j.layout = std::move(layout).value();
+  j.veda = build_veda_layout(j.spec, j.layout);
+  const std::uint64_t T = j.layout.tokens;
+  const std::uint64_t Nt = j.layout.text_rows;
+  const std::uint64_t Nc = j.layout.condition_video_rows;
+
+  // what the caller handed in must be what the layout counts
+  const bool refine = dims.text_dim != D && in.text_states.size() == Nt * dims.text_dim;
+  if (!refine && in.text_states.size() != Nt * D) {
+    return make_error(Errc::InvalidArgument,
+                      strf("H3 transformer: %llu text tokens need %llu text values (width %u, refined by the token refiner) or %llu (width %llu, already refined), got %zu",
+                           static_cast<unsigned long long>(Nt), static_cast<unsigned long long>(Nt * dims.text_dim), dims.text_dim,
+                           static_cast<unsigned long long>(Nt * D), static_cast<unsigned long long>(D), in.text_states.size()));
+  }
+  if (in.condition_rows.size() != Nc * kVideoTokenWidth) {
+    return make_error(Errc::InvalidArgument, strf("H3 transformer: %llu keyframe rows need %llu values (%u per row), got %zu",
+                                                  static_cast<unsigned long long>(Nc), static_cast<unsigned long long>(Nc * kVideoTokenWidth),
+                                                  kVideoTokenWidth, in.condition_rows.size()));
+  }
+
+  Result<RopeAngles> angles = build_rope_angles(j.layout, inv_freq);
+  if (!angles) return std::move(angles).take_error();
+  if (angles.value().pairs != dims.block.rope_pairs) {
+    return make_error(Errc::InvalidArgument, strf("H3 transformer: the RoPE angles have %u pairs, the block rotates %u", angles.value().pairs,
+                                                  dims.block.rope_pairs));
+  }
+  Result<RopeTables> rope = RopeTables::create(*ctx, dims.block, act, static_cast<std::uint32_t>(T), angles.value().cos, angles.value().sin);
+  if (!rope) return wrap("RoPE tables", std::move(rope).take_error());
+  j.rope.emplace(std::move(rope).value());
+
+  j.staging.assign(static_cast<std::size_t>(T * row_bytes()), std::byte{0});
+  Result<host::Buffer> hidden = ctx->allocate(std::max<std::uint64_t>(T * row_bytes(), 16));
+  if (!hidden) return wrap("hidden buffer", std::move(hidden).take_error());
+  j.hidden.emplace(std::move(hidden).value());
+
+  // keyframe rows: the video patch projection of what the pipeline mixed
+  if (Nc > 0) {
+    Result<std::vector<float>> embeds = linear32(*video_patch, in.condition_rows, Nc);
+    if (!embeds) return wrap("keyframe embedding", std::move(embeds).take_error());
+    if (Status s = put_rows(j, j.layout.condition_video_start, embeds.value()); !s.ok()) return s;
+    if (Status s = note("cond_embeds", embeds.value()); !s.ok()) return s;
+  }
+
+  // text rows
+  if (refine) {
+    if (Status s = refine_text(j, in.text_states); !s.ok()) return s;
+  } else {
+    if (Status s = put_rows(j, 0, in.text_states); !s.ok()) return s;
+    if (Status s = note("text_embeds", in.text_states); !s.ok()) return s;
+  }
+
+  job.emplace(std::move(j));
+  return {};
+}
+
+// ---------------------------------------------------------------------------------------------------- one step
+
+Status H3Transformer::Impl::stream_block(std::uint32_t index, StepTimings& timings) {
+  if (loaded != index) {
+    // what the device still has to do with the weights it holds is waited for here, so that the time it costs is its own
+    const auto waited = Clock::now();
+    if (Status s = ctx->synchronize(); !s.ok()) return wrap(strf("block %u", index).c_str(), std::move(s).take_error());
+    timings.compute_s += seconds_since(waited);
+
+    const auto decoding = Clock::now();
+    const std::unique_ptr<BlockWeightSource> source = weights->block_source(index);
+    PollingSource polled(*source, options.cancel, strf("while reading block %u", index));
+    loaded = kNone;  // part of the new weights may be in place if this fails
+    if (Status s = block->reload(polled); !s.ok()) return std::move(s).take_error();
+    loaded = index;
+    timings.decode_s += seconds_since(decoding);
+  }
+  return {};
+}
+
+Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
+  if (!job) return make_error(Errc::InvalidArgument, "H3 transformer: forward needs a job (begin_job)");
+  const auto started = Clock::now();
+  Job& j = *job;
+  const LayoutSpec& spec = j.spec;
+  const PackedLayout& layout = j.layout;
+  const std::uint32_t F = spec.latent_frames, H = spec.latent_height, W = spec.latent_width, A = spec.audio_latents;
+  const std::uint64_t D = hidden_width();
+  const std::uint64_t T = layout.tokens;
+
+  const std::uint64_t video_values = static_cast<std::uint64_t>(kVideoLatentChannels) * F * H * W;
+  const std::uint64_t audio_values = static_cast<std::uint64_t>(kAudioLatentChannels) * kAudioChannels * A;
+  if (step.video.size() != video_values) {
+    return make_error(Errc::InvalidArgument, strf("H3 transformer: the video latent is %u x %u x %u x %u = %llu values, got %zu", kVideoLatentChannels, F, H, W,
+                                                  static_cast<unsigned long long>(video_values), step.video.size()));
+  }
+  if (step.audio.size() != audio_values) {
+    return make_error(Errc::InvalidArgument, strf("H3 transformer: the audio latent is %u x %u x %u = %llu values, got %zu", kAudioLatentChannels,
+                                                  kAudioChannels, A, static_cast<unsigned long long>(audio_values), step.audio.size()));
+  }
+  if (!std::isfinite(step.sigma_video) || !std::isfinite(step.sigma_audio)) {
+    return make_error(Errc::InvalidArgument, "H3 transformer: the noise levels must be finite");
+  }
+
+  StepOutputs result;
+  StepTimings& timings = result.timings;
+
+  // The timestep of every row, as the engine's float32 `1 - sigma` (the keyframe rows keep at least kKeyframeTimestep).
+  const float video_timestep = 1.0F - step.sigma_video;
+  const float audio_timestep = 1.0F - step.sigma_audio;
+  Result<RowTimesteps> rows = build_row_timesteps(spec, layout, video_timestep, audio_timestep, condition_video_timestep(video_timestep));
+  if (!rows) return std::move(rows).take_error();
+  const std::vector<Segment> segments = build_segments(layout, rows.value());
+  if (segments.size() > kMaxSegments) {
+    return make_error(Errc::LimitExceeded, strf("H3 transformer: the sequence has %zu segments, a block takes %u", segments.size(), kMaxSegments));
+  }
+
+  Result<std::vector<float>> temb = embed_time(rows.value().values);
+  if (!temb) return wrap("time embedding", std::move(temb).take_error());
+  if (Status s = note("time_embedding", temb.value()); !s.ok()) return std::move(s).take_error();
+
+  // the target's patch embeddings go into the staging beside the text and keyframe rows, and the whole sequence to the device
+  {
+    Result<std::vector<float>> tokens = patchify_video(step.video, F, H, W);
+    if (!tokens) return std::move(tokens).take_error();
+    Result<std::vector<float>> embeds = linear32(*video_patch, tokens.value(), layout.video_rows);
+    if (!embeds) return wrap("video embedding", std::move(embeds).take_error());
+    if (Status s = put_rows(j, layout.video_start, embeds.value()); !s.ok()) return std::move(s).take_error();
+    if (Status s = note("video_embeds", embeds.value()); !s.ok()) return std::move(s).take_error();
+  }
+  {
+    Result<std::vector<float>> tokens = pack_audio(step.audio, A);
+    if (!tokens) return std::move(tokens).take_error();
+    Result<std::vector<float>> embeds = linear32(*audio_patch, tokens.value(), layout.audio_rows);
+    if (!embeds) return wrap("audio embedding", std::move(embeds).take_error());
+    if (Status s = put_rows(j, layout.audio_start, embeds.value()); !s.ok()) return std::move(s).take_error();
+    if (Status s = note("audio_embeds", embeds.value()); !s.ok()) return std::move(s).take_error();
+  }
+  if (Status s = ctx->upload(*j.hidden, 0, j.staging); !s.ok()) return wrap("hidden", std::move(s).take_error());
+  if (options.observe) {
+    if (Status s = note("hidden", decode(act, j.staging)); !s.ok()) return std::move(s).take_error();
+  }
+  timings.embed_s = seconds_since(started);
+
+  // the blocks, one set of device buffers, each reloaded from the checkpoint; the residual stream never leaves the device
+  BlockInputs run;
+  run.tokens = static_cast<std::uint32_t>(T);
+  run.hidden = &*j.hidden;
+  run.time_embedding = temb.value();
+  run.segments = segments;
+  run.rope = &*j.rope;
+  run.attention = options.attention;
+  run.provider = options.provider;
+  for (std::uint32_t i = 0; i < dims.blocks; ++i) {
+    if (cancelled()) {
+      (void)ctx->synchronize();  // leave nothing queued behind the caller
+      return make_error(Errc::Cancelled, strf("H3 transformer: cancelled before block %u", i));
+    }
+    if (Status s = stream_block(i, timings); !s.ok()) {
+      if (s.error().code == Errc::Cancelled) (void)ctx->synchronize();
+      return std::move(s).take_error();
+    }
+    run.layer = i;
+    Result<BlockResult> done = block->run(run, false);
+    if (!done) return wrap(strf("block %u", i).c_str(), std::move(done).take_error());
+    if (options.observe) {
+      Result<std::vector<float>> values = download(*j.hidden, act, T * D);
+      if (!values) return wrap(strf("block %u", i).c_str(), std::move(values).take_error());
+      if (Status s = note(strf("block.%u", i), values.value()); !s.ok()) return std::move(s).take_error();
+    }
+  }
+  {
+    const auto waited = Clock::now();
+    if (Status s = ctx->synchronize(); !s.ok()) return wrap("blocks", std::move(s).take_error());
+    timings.compute_s += seconds_since(waited);
+  }
+
+  // the final layer
+  const auto heading = Clock::now();
+  const std::uint32_t audio_row = rows.value().index[layout.audio_start];
+  const std::uint32_t video_row = rows.value().index[layout.video_start];
+  if (Status s = final_layer(j, temb.value(), static_cast<std::uint32_t>(rows.value().values.size()), audio_row, video_row, result); !s.ok()) {
+    return std::move(s).take_error();
+  }
+  timings.head_s = seconds_since(heading);
+  timings.total_s = seconds_since(started);
+  return result;
+}
+
+Status H3Transformer::Impl::final_layer(Job& j, std::span<const float> temb, std::uint32_t rows, std::uint32_t audio_row, std::uint32_t video_row,
+                                        StepOutputs& out) {
+  const std::uint64_t D = hidden_width();
+  const std::uint64_t Na = j.layout.audio_rows, Nv = j.layout.video_rows;
+
+  // the head's AdaLN: silu(time embedding) in the activation type, one Linear, shift then scale of every row
+  std::vector<float> activated(temb.size());
+  for (std::size_t i = 0; i < activated.size(); ++i) activated[i] = silu32(temb[i]);
+  Result<const host::Buffer*> head_in = ensure(slots.head_in, static_cast<std::uint64_t>(rows) * dims.block.time_dim * dtype_size(act));
+  if (!head_in) return wrap("head AdaLN", std::move(head_in).take_error());
+  Result<const host::Buffer*> head_ada = ensure(slots.head_ada, static_cast<std::uint64_t>(rows) * 2 * D * dtype_size(act));
+  if (!head_ada) return wrap("head AdaLN", std::move(head_ada).take_error());
+  if (Status s = ops.upload_into(*head_in.value(), act, activated); !s.ok()) return wrap("head AdaLN", std::move(s).take_error());
+  if (Status s = ops.linear(*final_adaln, *head_in.value(), rows, *head_ada.value(), act); !s.ok()) return wrap("head AdaLN", std::move(s).take_error());
+  Result<std::vector<float>> ada = download(*head_ada.value(), act, static_cast<std::uint64_t>(rows) * 2 * D);
+  if (!ada) return wrap("head AdaLN", std::move(ada).take_error());
+
+  // [shift audio | scale audio | shift video | scale video]
+  std::vector<float> modulation(4 * D);
+  const auto copy_row = [&](std::uint32_t row, std::uint64_t shift_at) {
+    std::memcpy(modulation.data() + shift_at * D, ada.value().data() + static_cast<std::uint64_t>(row) * 2 * D, 2 * D * sizeof(float));
+  };
+  copy_row(audio_row, 0);
+  copy_row(video_row, 2);
+  Result<const host::Buffer*> mod = ensure(slots.head_mod, 4 * D * kAuxBytes);
+  if (!mod) return wrap("head modulation", std::move(mod).take_error());
+  if (Status s = ops.upload_into(*mod.value(), kAux, modulation); !s.ok()) return wrap("head modulation", std::move(s).take_error());
+
+  // the normalized rows of each head (the hidden rows are read where they lie), as the engine rounds them to the activation type
+  struct Head {
+    Slot* norm;
+    Slot* norm32;
+    std::uint64_t first, rows, scale_row;
+    const LinearDevice* layer;
+    const char* what;
+  };
+  const Head heads[] = {{&slots.norm_a, &slots.norm32_a, j.layout.audio_start, Na, 1, &*audio_head, "audio head"},
+                        {&slots.norm_v, &slots.norm32_v, j.layout.video_start, Nv, 3, &*video_head, "video head"}};
+  std::vector<float> outputs[2];
+  for (int h = 0; h < 2; ++h) {
+    const Head& head = heads[h];
+    Result<const host::Buffer*> norm = ensure(*head.norm, head.rows * row_bytes());
+    if (!norm) return wrap(head.what, std::move(norm).take_error());
+    zethus_op_desc d = ops.op_desc(ZETHUS_OP_ROW_NORM, act, head.rows, D);
+    d.flags = ZETHUS_ROWNORM_RMS | ZETHUS_ROWNORM_WEIGHT | ZETHUS_ROWNORM_SCALE | ZETHUS_ROWNORM_SCALE_PLUS_ONE | ZETHUS_ROWNORM_SHIFT;
+    d.aux_dtype = code(kAux);
+    d.eps = static_cast<double>(dims.final_norm_eps);
+    if (Status s = ops.run_op(d, {{&*j.hidden, head.first * row_bytes()},
+                                  {norm.value(), 0},
+                                  {&*final_norm, 0},
+                                  {mod.value(), head.scale_row * D * kAuxBytes},
+                                  {mod.value(), (head.scale_row - 1) * D * kAuxBytes}});
+        !s.ok()) {
+      return wrap(head.what, std::move(s).take_error());
+    }
+    const host::Buffer* source = norm.value();
+    if (act != DType::F32) {
+      // the engine takes the narrow normalized rows to float32 before the float32 head
+      Result<std::vector<float>> wide = download(*norm.value(), act, head.rows * D);
+      if (!wide) return wrap(head.what, std::move(wide).take_error());
+      Result<const host::Buffer*> staged = ensure(*head.norm32, head.rows * D * sizeof(float));
+      if (!staged) return wrap(head.what, std::move(staged).take_error());
+      if (Status s = ops32.upload_into(*staged.value(), DType::F32, wide.value()); !s.ok()) return wrap(head.what, std::move(s).take_error());
+      source = staged.value();
+    }
+    Result<std::vector<float>> values = head32(*head.layer, *source, head.rows);
+    if (!values) return wrap(head.what, std::move(values).take_error());
+    outputs[h] = std::move(values).value();
+  }
+  if (Status s = note("audio_rows", outputs[0]); !s.ok()) return s;
+  if (Status s = note("video_rows", outputs[1]); !s.ok()) return s;
+
+  Result<std::vector<float>> video = unpatchify_video(outputs[1], j.spec.latent_frames, j.spec.latent_height, j.spec.latent_width);
+  if (!video) return std::move(video).take_error();
+  Result<std::vector<float>> audio = unpack_audio(outputs[0], j.spec.audio_latents);
+  if (!audio) return std::move(audio).take_error();
+  out.video = std::move(video).value();
+  out.audio = std::move(audio).value();
+  return {};
+}
+
+// ====================================================================================================== public
+
+H3Transformer::H3Transformer(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+H3Transformer::H3Transformer(H3Transformer&&) noexcept = default;
+H3Transformer& H3Transformer::operator=(H3Transformer&&) noexcept = default;
+H3Transformer::~H3Transformer() = default;
+
+const TransformerDims& H3Transformer::dims() const noexcept { return impl_->dims; }
+DType H3Transformer::activation() const noexcept { return impl_->act; }
+
+Status H3Transformer::begin_job(const JobInputs& job) { return impl_->begin_job(job); }
+bool H3Transformer::has_job() const noexcept { return impl_->job.has_value(); }
+const PackedLayout& H3Transformer::layout() const { return impl_->job->layout; }
+const VedaLayout& H3Transformer::veda_layout() const { return impl_->job->veda; }
+void H3Transformer::end_job() { impl_->job.reset(); }
+
+Result<StepOutputs> H3Transformer::forward(const StepInputs& step) { return impl_->forward(step); }
+
+Result<H3Transformer> H3Transformer::create(host::Context& context, const TransformerDims& dims, DType activation, TransformerWeights& weights,
+                                            TransformerOptions options) {
+  if (activation != DType::F32 && activation != DType::BF16) {
+    return make_error(Errc::Unsupported, strf("H3 transformer: activations of type %s are not supported (F32 or BF16)", dtype_name(activation)));
+  }
+  if (Status s = check_dims(dims); !s.ok()) return std::move(s).take_error();
+
+  auto impl = std::make_unique<Impl>(context, dims, activation, weights, std::move(options));
+  if (Status s = impl->load_resident(); !s.ok()) return std::move(s).take_error();
+
+  // the streaming block starts as block 0
+  {
+    const std::unique_ptr<BlockWeightSource> source = weights.block_source(0);
+    Result<H3Block> made = H3Block::create(context, dims.block, activation, *source, impl->options.block);
+    if (!made) return impl->wrap("block 0", std::move(made).take_error());
+    impl->block.emplace(std::move(made).value());
+    impl->loaded = 0;
+  }
+  return H3Transformer(std::move(impl));
+}
+
+}  // namespace zethus::h3

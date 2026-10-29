@@ -7,8 +7,9 @@
 #                        distilled sampler around it (schedules, denoised estimate, Euler and ancestral steps),
 #                        for the video stream and for the joint audio/video pass (one forward, two states)
 #   zethus_h3            the MiniMax H3 transformer through the plugin ABI (Z-126): the packed sequence of a job
-#                        (layout, row timesteps, RoPE angles, patches) and one block's graph, on the LTX stage
-#                        operations and weight reader
+#                        (layout, row timesteps, RoPE angles, patches), one block's graph, and the whole model call
+#                        (patch projections, time embedder, token refiner, the streamed blocks, the final layer), on
+#                        the LTX stage operations and weight reader
 #   zethus_ipc           the gateway <-> core protocol: the wire codec, the message set, the framed channel,
 #                        the job engine, the server and the named-pipe transport
 #   zethus_cli           the command-line front end (static, so the tests can drive it)
@@ -46,7 +47,8 @@ zethus_target_defaults(zethus_ltx25)
 # device operation the transformers share, in zethus_ltx25's private src/), and reads its weights with the same ConvRot decoder.
 add_library(zethus_h3 STATIC
     src/h3_layout.cpp
-    src/h3_block.cpp)
+    src/h3_block.cpp
+    src/h3_transformer.cpp)
 target_include_directories(zethus_h3 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(zethus_h3 PUBLIC zethus_ltx25 zethus_backend_host zethus_formats zethus_runtime)
 zethus_target_defaults(zethus_h3)

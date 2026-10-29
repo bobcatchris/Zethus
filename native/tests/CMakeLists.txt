@@ -412,6 +412,14 @@ zethus_add_test(h3_block_test
     LIBS zethus_h3
     DEPENDS zethus_backend_mock)
 
+# The whole H3 model call with synthetic weights on the mock plugin, against a float64 definition of it written in the test: the time
+# embedder, the patch projections, the condition projection and token refiner, the packed sequence, a streamed chain of blocks and the
+# final layer, tensor by tensor in float32 and bfloat16; job and step lifecycle, the attention seam, the cancel hook and the refusals.
+zethus_add_test(h3_transformer_test
+    SOURCES models/h3_transformer_test.cpp
+    LIBS zethus_h3
+    DEPENDS zethus_backend_mock)
+
 # One block of the real FL2VA checkpoint on the host reference, every stage against the engine's golden tensors
 # (native/tools/h3_block_golden.py writes them under Temp/golden/). Skipped without the checkpoint or the goldens.
 zethus_add_test(h3_block_golden_test
