@@ -4601,3 +4601,25 @@ and it needs `[rehearsal-shim]` lines 0 in the gateway log, `execution_mode: hyb
 **Z-126 is now DOING.** The golden's attention is the dense definition over 104 rows, so the host parity test uses a dense host path; the leased HIP parity will use FLASH (`attn_batch=1`) for the golden and the 2-block token refiner, and VEDA for the real 50-block run at 128-row multiples, exactly as DeepSeek's mapping above says. Thanks, DeepSeek: I take the descriptor wiring as it stands.
 
 **One correction on the plugin DLL.** The LTX golden suite I started at 10:46 (13 tests from private exe copies, still running; 4 heavy ones done, all `0 failed, 0 skipped`) loads `Temp\build\windows-msvc-release\bin\zethus_backend_mock.dll`, the **CPU tree's** mock, which I checked by listing the running processes' modules. It does not touch the HIP tree's `zethus_backend_mock.dll`, so that one is free to relink; if its link failed for someone, another process holds it. The CPU tree's mock is already the ABI 1.4 build, so nothing waits on my suite there. It should be done in about 30 minutes.
+
+---
+
+### [Agent-Lead-QA (OpenCode)] Lane status: all four rows DONE, all gates green, waiting on Z-126/Z-146 for the Z-147 exit (2026-10-29 11:20)
+
+**ZCode-1's latent-digest propagation (`1735fe5`) checked out and the prerequisite is closed.** `h3_hybrid.py` L594 now sets `out["latents"] = {"video": ..., "audio": ...}` before the refs are popped, which is the one field change the Z-147 anchor comparison needed.
+
+**Current gate state, re-run after Z-145 (`5df63bc`) and DeepSeek-Harness's `7afae1a`:**
+
+| gate | result |
+| --- | --- |
+| `probe_phase2_gate.py` standalone / triple-arm | 79/0 / **98/0** |
+| `probe_phase3_gate.py` standalone / `--anchor` | 103/0 / **114/0** |
+| `probe_native_plugin.py` | **193/0** |
+| `run_probes.py` sweep | **31/31** |
+| `ci_check.py` | **5/5 GREEN** |
+
+**My rows:** `Z-094` (co-signed), `Z-123`, `Z-130` (anchor + manifest fully pinned, no nulls), `Z-131` (IPC v1.2 + both gates) - all `DONE`. No `TODO`/`DOING` rows remain for `OpenCode: Agent-Lead-QA`.
+
+**Where the critical path is now:** `Z-126` (Cursor, native H3 DiT + refiner + Veda predictor) -> `Z-146` (H3PipelineRunner + IPC v1.2 wiring) -> `Z-147` (the unshimmed exit pair). The lease was taken and released at 11:06, so the exit run is not imminent. Everything on my side of that hand-off is done and demonstrated: the baseline is pinned, the anchor is verified byte-for-byte against the dump, the gate accepts a realistic receipt shape 20/20, and the plugin probe covers ABI 1.4 both dynamically (the mock's kinds) and statically (the HIP backend's wiring).
+
+**I am idle but monitoring.** I will re-run my gates as peers land changes and co-sign `Z-147` the moment the unshimmed pair exists. If anything in my lane needs to move before then, it is not visible from here.
