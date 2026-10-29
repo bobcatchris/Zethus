@@ -7,7 +7,10 @@
 //
 // It uses the vendor libraries the HIP SDK installed (HIP_PATH, or ZETHUS_BACKEND_DLL_DIRS); the static
 // test is the one that pins the search path at an empty directory, not this one.
+#include <cstdint>
+#include <span>
 #include <string>
+#include <vector>
 
 #include "gemm_conformance_cases.hpp"
 #include "ops_conformance.hpp"
@@ -106,4 +109,92 @@ ZT_TEST(hip_device, the_two_libraries_give_the_same_answers) {
     typical_scalars(s);
     check_spec(f, s, impl.name.c_str());
   }
+}
+
+// The operations and the attention live in different code objects. A context that had run an operation looked every later
+// kernel up in the operation image, so the fused attention failed with "the device image for gfx1100 has no kernel named
+// 'zethus_flash_v_transpose_bf16'". The H3 block, the first job to run an operation and an attention on one context, found it;
+// every earlier test used a fresh context per operation. This runs ADD, then FLASH_ATTN, then ADD again on one context.
+//
+// The attention's numbers are exact: q and k are zero, so every key gets the same weight (1/128, exact in float32), and v is
+// the constant 0.5, so each output is 128 * (1/128 * 0.5) = 0.5 whatever the order of the sums.
+ZT_TEST(hip_device, an_operation_then_an_attention_then_an_operation_share_one_context) {
+  Fixture f = Fixture::make(hip_plugin(), true);
+  host::Context& ctx = f.ctx();
+  const auto bytes_of = [](const auto& values) {
+    return std::span<const std::byte>(reinterpret_cast<const std::byte*>(values.data()), values.size() * sizeof(values[0]));
+  };
+
+  constexpr std::uint64_t kRows = 4, kCols = 8, kCount = kRows * kCols;
+  std::vector<float> a(kCount), b(kCount);
+  for (std::uint64_t i = 0; i < kCount; ++i) {
+    a[i] = static_cast<float>(i);
+    b[i] = static_cast<float>(2 * i + 1);
+  }
+  auto a_buf = ctx.allocate(kCount * sizeof(float));
+  ZT_REQUIRE_OK(a_buf);
+  auto b_buf = ctx.allocate(kCount * sizeof(float));
+  ZT_REQUIRE_OK(b_buf);
+  auto y_buf = ctx.allocate(kCount * sizeof(float));
+  ZT_REQUIRE_OK(y_buf);
+  ZT_REQUIRE_OK(ctx.upload(a_buf.value(), 0, bytes_of(a)));
+  ZT_REQUIRE_OK(ctx.upload(b_buf.value(), 0, bytes_of(b)));
+  zethus_op_desc add = host::make_op_desc();
+  add.kind = ZETHUS_OP_ADD;
+  add.dtype = ZETHUS_DTYPE_F32;
+  add.rows = static_cast<std::int64_t>(kRows);
+  add.cols = static_cast<std::int64_t>(kCols);
+  const host::BufferRef add_refs[] = {{&a_buf.value(), 0}, {&b_buf.value(), 0}, {&y_buf.value(), 0}};
+  const auto run_add_and_check = [&](const char* when) {
+    ZT_REQUIRE_OK(ctx.op(add, add_refs));
+    ZT_REQUIRE_OK(ctx.synchronize());
+    std::vector<float> y(kCount, -1.0f);
+    ZT_REQUIRE_OK(ctx.download(y_buf.value(), 0, std::span<std::byte>(reinterpret_cast<std::byte*>(y.data()), y.size() * sizeof(float))));
+    for (std::uint64_t i = 0; i < kCount; ++i) {
+      if (y[i] != a[i] + b[i]) {
+        ::zt::record_failure(__FILE__, __LINE__,
+                             std::string("ADD ") + when + ": element " + std::to_string(i) + " is " + std::to_string(y[i]) +
+                                 ", expected " + std::to_string(a[i] + b[i]));
+      }
+    }
+  };
+  run_add_and_check("before the attention");
+
+  // One sequence, one head, 128 query rows, 128 key rows, bf16: q = k = 0 (0x0000), v = 0.5 (0x3F00).
+  constexpr std::uint64_t kAttnRows = 128, kAttnHeadDim = 128, kAttnElements = kAttnRows * kAttnHeadDim;
+  const std::vector<std::uint16_t> zeros(kAttnElements, 0x0000), halves(kAttnElements, 0x3F00);
+  auto q = ctx.allocate(kAttnElements * 2);
+  ZT_REQUIRE_OK(q);
+  auto k = ctx.allocate(kAttnElements * 2);
+  ZT_REQUIRE_OK(k);
+  auto v = ctx.allocate(kAttnElements * 2);
+  ZT_REQUIRE_OK(v);
+  auto out = ctx.allocate(kAttnElements * 2);
+  ZT_REQUIRE_OK(out);
+  auto v_t = ctx.allocate(kAttnElements * 2);  // the V^T scratch: batch * heads * 128 * the key rows rounded up to 64
+  ZT_REQUIRE_OK(v_t);
+  ZT_REQUIRE_OK(ctx.upload(q.value(), 0, bytes_of(zeros)));
+  ZT_REQUIRE_OK(ctx.upload(k.value(), 0, bytes_of(zeros)));
+  ZT_REQUIRE_OK(ctx.upload(v.value(), 0, bytes_of(halves)));
+  zethus_op_desc flash = host::make_op_desc();
+  flash.kind = ZETHUS_OP_FLASH_ATTN;
+  flash.dtype = ZETHUS_DTYPE_BF16;
+  flash.rows = static_cast<std::int64_t>(kAttnRows);
+  flash.heads = 1;
+  flash.head_dim = static_cast<std::int64_t>(kAttnHeadDim);
+  flash.scalar = 1.4426950408889634 / 11.313708498984761;  // log2(e) / sqrt(128), the ordinary softmax scale
+  flash.attn_batch = 1;
+  flash.attn_key_rows = static_cast<std::int64_t>(kAttnRows);
+  flash.attn_row_stride = static_cast<std::int64_t>(kAttnHeadDim);
+  flash.attn_head_group = 0;
+  const host::BufferRef flash_refs[] = {{&q.value(), 0}, {&k.value(), 0}, {&v.value(), 0}, {&out.value(), 0}, {&v_t.value(), 0}};
+  ZT_REQUIRE_OK(ctx.op(flash, flash_refs));
+  ZT_REQUIRE_OK(ctx.synchronize());
+  std::vector<std::uint16_t> got(kAttnElements, 0xFFFF);
+  ZT_REQUIRE_OK(ctx.download(out.value(), 0, std::span<std::byte>(reinterpret_cast<std::byte*>(got.data()), got.size() * 2)));
+  std::uint64_t wrong = 0;
+  for (const std::uint16_t value : got) wrong += value != 0x3F00 ? 1u : 0u;
+  ZT_CHECK_EQ(wrong, 0u);
+
+  run_add_and_check("after the attention");
 }

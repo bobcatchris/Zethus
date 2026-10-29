@@ -52,10 +52,13 @@ class HipContext final : public backend::DeviceContext {
   Result<HipblasHandle> hipblas();
 
   // For the operation runner: a kernel of the plugin's own device code. The image for this device's architecture is
-  // picked from `images` and loaded into this context the first time any kernel is asked for (so a machine that never
-  // runs an operation never reads it); the module is unloaded with the context. A device whose architecture has no
-  // image is Unsupported, and the message names the architectures that were built. The handle belongs to the context
-  // and stays valid until the context is destroyed.
+  // picked from `images` and loaded into this context the first time a kernel of THAT list is asked for (so a machine
+  // that never runs an operation never reads it); the modules are unloaded with the context. The plugin has more than
+  // one code object (the operation kernels, and the attention kernels, which are built with their own flags), so a
+  // module is kept per image list: a context that has run an operation must still find the attention kernels in the
+  // attention image and not search the operation module for them. A device whose architecture has no image is
+  // Unsupported, and the message names the architectures that were built. The handle belongs to the context and stays
+  // valid until the context is destroyed.
   Result<hipFunction_t> kernel(std::span<const DeviceImage> images, const std::string& name);
 
   // Enqueues `function` on stream() over `blocks` blocks of `threads` threads (one-dimensional). `args` holds one
@@ -70,7 +73,14 @@ class HipContext final : public backend::DeviceContext {
  private:
   HipContext(const HipRuntime& hip, std::int32_t ordinal) : hip_(hip), ordinal_(ordinal) {}
 
-  Status load_device_image(std::span<const DeviceImage> images);
+  // Picks this device's image from `images` and loads it as a module.
+  Result<hipModule_t> load_device_image(std::span<const DeviceImage> images);
+
+  // One loaded code object and the kernels already looked up in it.
+  struct LoadedImage {
+    hipModule_t module{nullptr};
+    std::unordered_map<std::string, hipFunction_t> kernels;
+  };
 
   const HipRuntime& hip_;
   std::int32_t ordinal_;
@@ -78,8 +88,8 @@ class HipContext final : public backend::DeviceContext {
   RocblasHandle rocblas_{};
   HipblasHandle hipblas_{};
   std::string architecture_;  // of this device, read the first time device code is needed
-  hipModule_t module_{nullptr};
-  std::unordered_map<std::string, hipFunction_t> kernels_;
+  // Keyed by the storage of the image list the caller passed (each list is a static array, so its address is its identity).
+  std::unordered_map<const void*, LoadedImage> images_;
 };
 
 }  // namespace zethus::hip

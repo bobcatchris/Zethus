@@ -153,6 +153,18 @@ if(ZETHUS_ENABLE_HIP)
       SKIPPABLE
       TIMEOUT 1800)
 
+  # One real MiniMax-H3 DiT block of the checkpoint on the GPU (Z-126), every stage against the engine's golden tensors
+  # with the dense attention and with the plugin's fused FLASH_ATTN, plus one timing case at a realistic length. Skipped
+  # without the lease, and without the checkpoint or the goldens.
+  zethus_add_test(h3_block_hip_test
+      SOURCES models/h3_block_hip_test.cpp
+      LIBS zethus_h3 zethus_models
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
+
   # The whole video transformer of the checkpoint on the GPU: the blocks and the head each given the engine's own input, and
   # the free-running chain, against the engine's golden tensors. Skipped without the lease, and without the checkpoint or the
   # golden file.

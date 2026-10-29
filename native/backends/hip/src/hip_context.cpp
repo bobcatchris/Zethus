@@ -65,7 +65,10 @@ HipContext::~HipContext() {
   if (rocblas_.handle != nullptr) (void)rocblas_.api->destroy_handle(rocblas_.handle);
   if (hipblas_.handle != nullptr) (void)hipblas_.api->destroy(hipblas_.handle);
   (void)hip_.stream_synchronize(stream_);
-  if (module_ != nullptr) (void)hip_.module_unload(module_);  // the stream is idle: nothing is running its kernels
+  for (const auto& [key, loaded] : images_) {
+    (void)key;
+    if (loaded.module != nullptr) (void)hip_.module_unload(loaded.module);  // the stream is idle: nothing is running its kernels
+  }
   (void)hip_.stream_destroy(stream_);
 }
 
@@ -108,7 +111,7 @@ Result<HipblasHandle> HipContext::hipblas() {
   return hipblas_;
 }
 
-Status HipContext::load_device_image(std::span<const DeviceImage> images) {
+Result<hipModule_t> HipContext::load_device_image(std::span<const DeviceImage> images) {
   if (architecture_.empty()) {
     hipDeviceProp_t prop{};
     if (const hipError_t e = hip_.get_device_properties(&prop, ordinal_); e != hipSuccess) {
@@ -135,24 +138,32 @@ Status HipContext::load_device_image(std::span<const DeviceImage> images) {
   if (const hipError_t e = hip_.module_load_data(&module, match->data); e != hipSuccess) {
     return hip_failure(hip_, e, "hipModuleLoadData");
   }
-  module_ = module;
-  return {};
+  return module;
 }
 
 Result<hipFunction_t> HipContext::kernel(std::span<const DeviceImage> images, const std::string& name) {
-  if (const auto found = kernels_.find(name); found != kernels_.end()) return found->second;
+  // The module is chosen by the image list the caller names, never by what this context loaded first: the operation
+  // kernels and the attention kernels are separate code objects, and a block that runs an operation and then an
+  // attention must find each kernel in its own image.
+  const void* const key = images.data();
+  if (const auto image = images_.find(key); image != images_.end()) {
+    if (const auto found = image->second.kernels.find(name); found != image->second.kernels.end()) return found->second;
+  }
   if (Status current = make_current(); !current.ok()) return std::move(current).take_error();
-  if (module_ == nullptr) {
-    if (Status loaded = load_device_image(images); !loaded.ok()) return std::move(loaded).take_error();
+  auto image = images_.find(key);
+  if (image == images_.end()) {
+    Result<hipModule_t> module = load_device_image(images);
+    if (!module) return std::move(module).take_error();
+    image = images_.emplace(key, LoadedImage{module.value(), {}}).first;
   }
   hipFunction_t function = nullptr;
-  if (const hipError_t e = hip_.module_get_function(&function, module_, name.c_str()); e != hipSuccess) {
+  if (const hipError_t e = hip_.module_get_function(&function, image->second.module, name.c_str()); e != hipSuccess) {
     Error failure = hip_failure(hip_, e, "hipModuleGetFunction");
     failure.message = strf("the device image for %s has no kernel named '%s' (%s)", architecture_.c_str(), name.c_str(),
                            failure.message.c_str());
     return failure;
   }
-  kernels_.emplace(name, function);
+  image->second.kernels.emplace(name, function);
   return function;
 }
 
