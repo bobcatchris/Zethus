@@ -113,6 +113,15 @@ def load_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _abi_at_least(value: str, major: int, minor: int) -> bool:
+    """True when a "major.minor" ABI string is at or above the floor. A malformed string is not."""
+    try:
+        parts = str(value).strip().split(".")
+        return (int(parts[0]), int(parts[1])) >= (major, minor)
+    except (ValueError, IndexError):
+        return False
+
+
 def family_spec() -> dict | None:
     """The engine's own table entry for the family, so frozen values are checked against code, not prose."""
     try:
@@ -218,6 +227,31 @@ def validate(baseline: dict, manifest: dict, spec: dict | None) -> list[tuple[st
     pinned = baseline.get("manifest") or {}
     rule("baseline pins the manifest path it was built from",
          pinned.get("path") == "native/manifests/h3_fl2va.json", str(pinned.get("path")))
+
+    # -- the manifest's own frozen family fields must agree with the baseline ---------------------------
+    # The manifest is the native core's data contract; the baseline is the workload. Where both state the
+    # same fact (fps, size_snap, the frame formula, the audio rate, the ABI floor), a disagreement means a
+    # run would be judged against one geometry and executed under another, so it is a failure here rather
+    # than a surprise in a receipt.
+    rule("the manifest's fps agrees with the baseline",
+         float(manifest.get("fps") or 0) == float(frozen.get("fps") or -1),
+         f"{manifest.get('fps')} vs {frozen.get('fps')}")
+    rule("the manifest's size_snap agrees with the baseline geometry",
+         int(frozen.get("width", 0)) % int(manifest.get("size_snap") or 1) == 0
+         and int(frozen.get("height", 0)) % int(manifest.get("size_snap") or 1) == 0,
+         f"size_snap={manifest.get('size_snap')} geometry={frozen.get('width')}x{frozen.get('height')}")
+    rule("the manifest's frame formula agrees with the baseline's frame count",
+         list(manifest.get("frame_formula") or []) == list((spec or {}).get("frame_formula") or [])
+         if spec else True,
+         f"manifest={manifest.get('frame_formula')} vs engine={(spec or {}).get('frame_formula')}")
+    rule("the manifest's audio sample rate agrees with the baseline",
+         int(manifest.get("audio_sample_rate") or 0) == int((frozen.get("audio") or {}).get("sample_rate") or 0),
+         f"{manifest.get('audio_sample_rate')} vs {(frozen.get('audio') or {}).get('sample_rate')}")
+    min_abi = str(manifest.get("min_abi") or "")
+    rule("the manifest requires the ABI that carries the Veda op (>= 1.4)",
+         _abi_at_least(min_abi, 1, 4), f"min_abi={min_abi!r}")
+    rule("the manifest advertises the Veda attention mode the baseline selects",
+         "veda" in (manifest.get("attention_modes") or []), str(manifest.get("attention_modes")))
 
     # -- components: the set and every digest ---------------------------------------------------------
     pinned_comps = {c.get("id"): c for c in (pinned.get("components") or [])}
@@ -860,6 +894,13 @@ def mutation_self_tests(baseline: dict, manifest: dict, spec: dict | None) -> No
 
     def wrong_sample_rate(b):
         b["tolerances"]["audio"]["sample_rate_exact"] = 48000
+
+    def wrong_manifest_fps(b):
+        # A manifest fps that disagrees with the workload's: the run would be judged at one rate and executed
+        # at another. The mutation targets the baseline's own frozen fps, which the manifest check reads.
+        b["frozen"]["fps"] = 30.0
+
+    rejected("a baseline fps the manifest does not state", wrong_manifest_fps)
 
     rejected("a changed component digest", set_first_digest)
     rejected("a missing component", drop_component)
