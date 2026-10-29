@@ -1,4 +1,4 @@
-// The launch arguments of the CONV and DEPTH_TO_SPACE kernels (backend ABI 1.2), shared by the host-side runner
+// The launch arguments of the CONV, DEPTH_TO_SPACE and CONV_TRANSPOSE kernels (backend ABI 1.2 and 1.3), shared by the host-side runner
 // (zethus_ops_hip.cpp) and the device code (zethus_conv_kernels.hpp, included by zethus_ops_kernels.hip).
 //
 // Each struct is passed to a kernel by value as its one argument. Both sides compile this header, so the layout is one

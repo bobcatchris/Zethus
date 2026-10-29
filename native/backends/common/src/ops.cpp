@@ -24,6 +24,8 @@ constexpr std::uint32_t kRowNormFlags = ZETHUS_ROWNORM_RMS | ZETHUS_ROWNORM_WEIG
                                         ZETHUS_ROWNORM_SHIFT | ZETHUS_ROWNORM_SCALE_PLUS_ONE | ZETHUS_ROWNORM_SILU;
 constexpr std::uint32_t kConvFlags = ZETHUS_CONV_BIAS | ZETHUS_CONV_REPLICATE_AXIS0 | ZETHUS_CONV_REPLICATE_AXIS1 |
                                      ZETHUS_CONV_REPLICATE_AXIS2;
+constexpr std::uint32_t kConvTransposeFlags = ZETHUS_CONV_TRANSPOSE_BIAS | ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS0 |
+                                              ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS1 | ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS2;
 constexpr std::uint32_t kDepthToSpaceFlags = ZETHUS_DEPTH_TO_SPACE_DROP_FIRST | ZETHUS_DEPTH_TO_SPACE_WIDTH_FIRST;
 
 std::uint32_t defined_flags(OpKind kind) noexcept {
@@ -33,6 +35,7 @@ std::uint32_t defined_flags(OpKind kind) noexcept {
     case OpKind::HeadsMerge: return ZETHUS_HEADS_MERGE_GATE;
     case OpKind::SoftmaxRows: return ZETHUS_SOFTMAX_OUTPUT_AUX;
     case OpKind::Conv: return kConvFlags;
+    case OpKind::ConvTranspose: return kConvTransposeFlags;
     case OpKind::DepthToSpace: return kDepthToSpaceFlags;
     default: return 0;
   }
@@ -41,7 +44,9 @@ std::uint32_t defined_flags(OpKind kind) noexcept {
 bool uses_heads(OpKind kind) noexcept { return kind == OpKind::HeadsSplit || kind == OpKind::HeadsMerge; }
 }  // namespace
 
-bool op_uses_geometry(OpKind kind) noexcept { return kind == OpKind::Conv || kind == OpKind::DepthToSpace; }
+bool op_uses_geometry(OpKind kind) noexcept {
+  return kind == OpKind::Conv || kind == OpKind::DepthToSpace || kind == OpKind::ConvTranspose;
+}
 
 bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept {
   switch (kind) {
@@ -49,11 +54,17 @@ bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept {
     case OpKind::BiasAdd:
     case OpKind::GatedResidual:
     case OpKind::Conv: return true;  // CONV: the weight (and the bias) have the aux type
+    case OpKind::ConvTranspose: return true;  // the weight (and the bias) have the aux type
+    case OpKind::Snake: return true;          // alpha and beta have the aux type
     case OpKind::HeadsSplit: return (flags & ZETHUS_HEADS_SPLIT_ROPE) != 0;
     case OpKind::HeadsMerge: return (flags & ZETHUS_HEADS_MERGE_GATE) != 0;
     case OpKind::SoftmaxRows: return (flags & ZETHUS_SOFTMAX_OUTPUT_AUX) != 0;  // aux_dtype is the type of y
     case OpKind::GeluTanh:
     case OpKind::Add:
+    case OpKind::Clamp:
+    case OpKind::Mul:
+    case OpKind::Sqrt:
+    case OpKind::Log:
     case OpKind::DepthToSpace: return false;
   }
   return false;
@@ -104,6 +115,7 @@ Status read_geometry(const zethus_op_desc& d, OpProblem& p) {
   OpGeometry& g = p.geometry;
   const char* kind_name = op_kind_name(p.kind);
   const bool conv = p.kind == OpKind::Conv;
+  const bool transpose = p.kind == OpKind::ConvTranspose;
 
   const auto at_least_one = [&](const char* field, int axis, std::int64_t value) -> Status {
     if (value >= 1) return {};
@@ -131,7 +143,7 @@ Status read_geometry(const zethus_op_desc& d, OpProblem& p) {
   g.channels_in = d.channels_in;
   g.channels_out = d.channels_out;
 
-  if (!conv) {
+  if (!conv && !transpose) {
     // DEPTH_TO_SPACE: stride is the block; the channels in are the channels out times the block.
     if (Status s = unused("groups", -1, d.groups); !s.ok()) return s;
     for (int a = 0; a < 3; ++a) {
@@ -165,16 +177,45 @@ Status read_geometry(const zethus_op_desc& d, OpProblem& p) {
     return {};
   }
 
-  // CONV
+  // CONV and CONV_TRANSPOSE share the group rules; their per-axis rules differ.
   if (Status s = at_least_one("groups", -1, d.groups); !s.ok()) return s;
   g.groups = d.groups;
   if (d.channels_in % d.groups != 0) {
-    return invalid(strf("op: CONV channels_in (%lld) is not a multiple of groups (%lld)", static_cast<long long>(d.channels_in),
-                        static_cast<long long>(d.groups)));
+    return invalid(strf("op: %s channels_in (%lld) is not a multiple of groups (%lld)", kind_name,
+                        static_cast<long long>(d.channels_in), static_cast<long long>(d.groups)));
   }
   if (d.channels_out % d.groups != 0) {
-    return invalid(strf("op: CONV channels_out (%lld) is not a multiple of groups (%lld)", static_cast<long long>(d.channels_out),
-                        static_cast<long long>(d.groups)));
+    return invalid(strf("op: %s channels_out (%lld) is not a multiple of groups (%lld)", kind_name,
+                        static_cast<long long>(d.channels_out), static_cast<long long>(d.groups)));
+  }
+  if (transpose) {
+    for (int a = 0; a < 3; ++a) {
+      if (Status s = at_least_one("kernel", a, d.kernel[a]); !s.ok()) return s;
+      if (Status s = at_least_one("dilation", a, d.dilation[a]); !s.ok()) return s;
+      if (Status s = not_negative("pad_before", a, d.pad_before[a]); !s.ok()) return s;
+      if (Status s = not_negative("pad_after", a, d.pad_after[a]); !s.ok()) return s;
+      g.kernel[a] = d.kernel[a];
+      g.dilation[a] = d.dilation[a];
+      g.pad_before[a] = d.pad_before[a];
+      g.pad_after[a] = d.pad_after[a];
+
+      // O = (E - 1) * stride + dilation * (K - 1) + 1 - pad_before - pad_after, every step checked.
+      const auto spread = checked::mul(static_cast<std::uint64_t>(d.extent[a] - 1), static_cast<std::uint64_t>(d.stride[a]));
+      const auto reach = checked::mul(static_cast<std::uint64_t>(d.dilation[a]), static_cast<std::uint64_t>(d.kernel[a] - 1));
+      const auto grown = spread ? checked::add(*spread, *reach) : std::nullopt;
+      const auto full = grown ? checked::add(*grown, 1) : std::nullopt;
+      if (!full) return invalid(strf("op: CONV_TRANSPOSE axis %d: the upsampled extent overflows 64 bits", a));
+      const auto crops = checked::add(static_cast<std::uint64_t>(d.pad_before[a]), static_cast<std::uint64_t>(d.pad_after[a]));
+      if (!crops || *crops >= *full) {
+        return invalid(strf("op: CONV_TRANSPOSE axis %d: the crops (%lld + %lld) leave nothing of the upsampled extent %llu", a,
+                            static_cast<long long>(d.pad_before[a]), static_cast<long long>(d.pad_after[a]),
+                            static_cast<unsigned long long>(*full)));
+      }
+      const auto out_signed = checked::to_i64(*full - *crops);
+      if (!out_signed) return invalid(strf("op: CONV_TRANSPOSE axis %d: the output extent overflows 64 bits", a));
+      g.out_extent[a] = *out_signed;
+    }
+    return {};
   }
   for (int a = 0; a < 3; ++a) {
     if (Status s = at_least_one("kernel", a, d.kernel[a]); !s.ok()) return s;
@@ -218,6 +259,12 @@ const char* op_kind_name(OpKind kind) noexcept {
     case OpKind::Add: return "ADD";
     case OpKind::DepthToSpace: return "DEPTH_TO_SPACE";
     case OpKind::Conv: return "CONV";
+    case OpKind::ConvTranspose: return "CONV_TRANSPOSE";
+    case OpKind::Snake: return "SNAKE";
+    case OpKind::Clamp: return "CLAMP";
+    case OpKind::Mul: return "MUL";
+    case OpKind::Sqrt: return "SQRT";
+    case OpKind::Log: return "LOG";
   }
   return "unknown";
 }
@@ -230,7 +277,7 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   }
   if (desc->reserved != 0) return invalid(strf("op: reserved must be 0 (got %d)", static_cast<int>(desc->reserved)));
   if (desc->kind <= ZETHUS_OP_INVALID) return invalid(strf("op: kind must be set (got %d)", static_cast<int>(desc->kind)));
-  if (desc->kind > ZETHUS_OP_CONV) {
+  if (desc->kind > ZETHUS_OP_LOG) {
     return make_error(Errc::Unsupported, strf("op: kind %d is not an operation this backend knows", static_cast<int>(desc->kind)));
   }
 
@@ -282,8 +329,9 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   p.head_dim = desc->head_dim;
 
   // Kind specific rules.
-  const bool wants_eps = p.kind == OpKind::RowNorm && p.has(ZETHUS_ROWNORM_RMS);
-  const bool wants_scalar = p.kind == OpKind::HeadsMerge && p.has(ZETHUS_HEADS_MERGE_GATE);
+  const bool clamp = p.kind == OpKind::Clamp;
+  const bool wants_eps = (p.kind == OpKind::RowNorm && p.has(ZETHUS_ROWNORM_RMS)) || clamp;
+  const bool wants_scalar = (p.kind == OpKind::HeadsMerge && p.has(ZETHUS_HEADS_MERGE_GATE)) || clamp;
   if (p.kind == OpKind::RowNorm) {
     if (p.flags == 0) return invalid("op: ROW_NORM with no flag would be a copy; it is rejected");
     if (p.has(ZETHUS_ROWNORM_SCALE_PLUS_ONE) && !p.has(ZETHUS_ROWNORM_SCALE)) {
@@ -297,7 +345,7 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   if (wants_eps) {
     auto eps = to_float32("eps", desc->eps);
     if (!eps) return std::move(eps).take_error();
-    if (eps.value() < 0.0f) return invalid(strf("op: eps must be >= 0 (got %g)", desc->eps));
+    if (!clamp && eps.value() < 0.0f) return invalid(strf("op: eps must be >= 0 (got %g)", desc->eps));
     p.eps = eps.value();
   } else if (desc->eps != 0.0) {
     return invalid(strf("op: %s without RMS does not use eps, it must be 0 (got %g)", kind_name, desc->eps));
@@ -308,6 +356,9 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
     p.scalar = scalar.value();
   } else if (desc->scalar != 0.0) {
     return invalid(strf("op: %s without a gate does not use scalar, it must be 0 (got %g)", kind_name, desc->scalar));
+  }
+  if (clamp && p.eps > p.scalar) {
+    return invalid(strf("op: CLAMP needs eps (its lower bound, %g) at most scalar (its upper bound, %g)", desc->eps, desc->scalar));
   }
 
   // The 1.2 geometry fields: read only when the descriptor carries them, required by CONV and DEPTH_TO_SPACE, zero for the rest.
@@ -427,6 +478,52 @@ Result<std::vector<OpBuffer>> op_buffers(const OpProblem& p) {
       }
       break;
     }
+    case OpKind::ConvTranspose: {
+      const OpGeometry& g = p.geometry;
+      if (Status s = add(buffer("x", p.dtype, {g.extent[0], g.extent[1], g.extent[2], g.channels_in}, false, -1)); !s.ok()) {
+        return std::move(s).take_error();
+      }
+      if (Status s = add(buffer("y", p.dtype, {g.out_extent[0], g.out_extent[1], g.out_extent[2], g.channels_out}, true, -1)); !s.ok()) {
+        return std::move(s).take_error();
+      }
+      if (Status s = add(buffer("weight", p.aux_dtype,
+                                {g.channels_in, g.kernel[0], g.kernel[1], g.kernel[2], g.channels_out / g.groups}, false, -1));
+          !s.ok()) {
+        return std::move(s).take_error();
+      }
+      if (p.has(ZETHUS_CONV_TRANSPOSE_BIAS)) {
+        if (Status s = add(buffer("bias", p.aux_dtype, {g.channels_out}, false, -1)); !s.ok()) return std::move(s).take_error();
+      }
+      break;
+    }
+    case OpKind::Snake: {
+      if (Status s = add(buffer("x", p.dtype, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("y", p.dtype, {rows, cols}, true, 0)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("alpha", p.aux_dtype, {cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("beta", p.aux_dtype, {cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
+    case OpKind::Clamp: {
+      if (Status s = add(buffer("x", p.dtype, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("y", p.dtype, {rows, cols}, true, 0)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
+    case OpKind::Mul: {
+      if (Status s = add(buffer("x", p.dtype, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("a", p.dtype, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("y", p.dtype, {rows, cols}, true, 0)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
+    case OpKind::Sqrt: {
+      if (Status s = add(buffer("x", p.dtype, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("y", p.dtype, {rows, cols}, true, 0)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
+    case OpKind::Log: {
+      if (Status s = add(buffer("x", p.dtype, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("y", p.dtype, {rows, cols}, true, 0)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
   }
   return out;
 }
@@ -456,6 +553,12 @@ std::string describe_op(const OpProblem& p) {
       note(p.has(ZETHUS_CONV_REPLICATE_AXIS1), "REPLICATE_AXIS1");
       note(p.has(ZETHUS_CONV_REPLICATE_AXIS2), "REPLICATE_AXIS2");
       break;
+    case OpKind::ConvTranspose:
+      note(p.has(ZETHUS_CONV_TRANSPOSE_BIAS), "BIAS");
+      note(p.has(ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS0), "REPLICATE_AXIS0");
+      note(p.has(ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS1), "REPLICATE_AXIS1");
+      note(p.has(ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS2), "REPLICATE_AXIS2");
+      break;
     case OpKind::DepthToSpace:
       note(p.has(ZETHUS_DEPTH_TO_SPACE_DROP_FIRST), "DROP_FIRST");
       note(p.has(ZETHUS_DEPTH_TO_SPACE_WIDTH_FIRST), "WIDTH_FIRST");
@@ -469,7 +572,7 @@ std::string describe_op(const OpProblem& p) {
     text += strf(" x=[%lld,%lld,%lld,%lld] y=[%lld,%lld,%lld,%lld]", static_cast<long long>(g.extent[0]), static_cast<long long>(g.extent[1]),
                  static_cast<long long>(g.extent[2]), static_cast<long long>(g.channels_in), static_cast<long long>(g.out_extent[0]),
                  static_cast<long long>(g.out_extent[1]), static_cast<long long>(g.out_extent[2]), static_cast<long long>(g.channels_out));
-    if (p.kind == OpKind::Conv) {
+    if (p.kind == OpKind::Conv || p.kind == OpKind::ConvTranspose) {
       text += strf(" kernel=%lldx%lldx%lld stride=%lldx%lldx%lld dilation=%lldx%lldx%lld groups=%lld", static_cast<long long>(g.kernel[0]),
                    static_cast<long long>(g.kernel[1]), static_cast<long long>(g.kernel[2]), static_cast<long long>(g.stride[0]),
                    static_cast<long long>(g.stride[1]), static_cast<long long>(g.stride[2]), static_cast<long long>(g.dilation[0]),

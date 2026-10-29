@@ -1,4 +1,4 @@
-// The ABI 1.1 and 1.2 operations of the HIP backend plugin (native/backends/hip): the runner that maps an operation
+// The ABI 1.1 to 1.3 operations of the HIP backend plugin (native/backends/hip): the runner that maps an operation
 // request onto the kernels in zethus_ops_kernels.hip (and zethus_conv_kernels.hpp, which it includes) and enqueues them
 // on the context's stream.
 //
@@ -82,6 +82,12 @@ std::string kernel_name(const OpProblem& p) {
     case OpKind::Add: return strf("zethus_add_%s_f32", activation);
     case OpKind::DepthToSpace: return strf("zethus_depth_to_space_%s_f32", activation);
     case OpKind::Conv: return strf("zethus_conv_%s_%s", activation, vector_name(p));
+    case OpKind::ConvTranspose: return strf("zethus_conv_transpose_%s_%s", activation, vector_name(p));
+    case OpKind::Snake: return strf("zethus_snake_%s_%s", activation, vector_name(p));
+    case OpKind::Clamp: return strf("zethus_clamp_%s_f32", activation);
+    case OpKind::Mul: return strf("zethus_mul_%s_f32", activation);
+    case OpKind::Sqrt: return strf("zethus_sqrt_%s_f32", activation);
+    case OpKind::Log: return strf("zethus_log_%s_f32", activation);
   }
   return {};
 }
@@ -217,6 +223,48 @@ class HipOpRunner final : public backend::OpRunner {
         const std::uint64_t blocks = std::uint64_t{args.tiles_m} * args.tiles_n * args.groups;  // plan() checked it fits
         return enqueue(ctx, function.value(), static_cast<std::uint32_t>(blocks), args);
       }
+      case OpKind::ConvTranspose: {
+        const backend::OpGeometry& g = p.geometry;
+        ZethusConvArgs args{};
+        args.x = o.ptr[0];
+        args.y = o.ptr[1];
+        args.weight = o.ptr[2];
+        args.bias = p.has(ZETHUS_CONV_TRANSPOSE_BIAS) ? o.ptr[3] : nullptr;
+        for (int axis = 0; axis < 3; ++axis) {
+          args.extent[axis] = u32(g.extent[axis]);
+          args.out_extent[axis] = u32(g.out_extent[axis]);
+          args.kernel[axis] = u32(g.kernel[axis]);
+          args.stride[axis] = u32(g.stride[axis]);
+          args.dilation[axis] = u32(g.dilation[axis]);
+          args.pad_before[axis] = u32(g.pad_before[axis]);
+        }
+        args.replicate = (p.has(ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS0) ? 1u : 0u) |
+                         (p.has(ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS1) ? 2u : 0u) |
+                         (p.has(ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS2) ? 4u : 0u);
+        args.cin = u32(g.channels_in);
+        args.cout = u32(g.channels_out);
+        args.groups = u32(g.groups);
+        args.cin_group = u32(g.channels_in / g.groups);
+        args.cout_group = u32(g.channels_out / g.groups);
+        args.positions = u32(g.out_extent[0] * g.out_extent[1] * g.out_extent[2]);
+        args.tiles_m = static_cast<std::uint32_t>(ceil_div(args.positions, kConvTileM));
+        args.tiles_n = static_cast<std::uint32_t>(ceil_div(args.cout_group, kConvTileN));
+        const std::uint64_t blocks = std::uint64_t{args.tiles_m} * args.tiles_n * args.groups;  // plan() checked it fits
+        return enqueue(ctx, function.value(), static_cast<std::uint32_t>(blocks), args);
+      }
+      case OpKind::Snake:
+        return enqueue(ctx, function.value(), blocks_for(elements), static_cast<const void*>(o.ptr[0]), o.ptr[1],
+                       static_cast<const void*>(o.ptr[2]), static_cast<const void*>(o.ptr[3]), elements, cols);
+      case OpKind::Clamp:
+        return enqueue(ctx, function.value(), blocks_for(elements), static_cast<const void*>(o.ptr[0]), o.ptr[1], elements, p.eps,
+                       p.scalar);
+      case OpKind::Mul:
+        return enqueue(ctx, function.value(), blocks_for(elements), static_cast<const void*>(o.ptr[0]),
+                       static_cast<const void*>(o.ptr[1]), o.ptr[2], elements);
+      case OpKind::Sqrt:
+        return enqueue(ctx, function.value(), blocks_for(elements), static_cast<const void*>(o.ptr[0]), o.ptr[1], elements);
+      case OpKind::Log:
+        return enqueue(ctx, function.value(), blocks_for(elements), static_cast<const void*>(o.ptr[0]), o.ptr[1], elements);
     }
     return make_error(Errc::Unsupported, strf("the HIP plugin has no kernel for %s", describe_op_text(p).c_str()));
   }
@@ -266,6 +314,30 @@ class HipOpRunner final : public backend::OpRunner {
                                    static_cast<std::uint64_t>(g.groups);
       if (blocks > backend::kOpInt32Elements) {
         return make_error(Errc::Unsupported, strf("the HIP CONV kernel would need %llu blocks, more than %llu: %s",
+                                                  static_cast<unsigned long long>(blocks),
+                                                  static_cast<unsigned long long>(backend::kOpInt32Elements), describe_op_text(p).c_str()));
+      }
+    }
+    if (p.kind == OpKind::ConvTranspose) {
+      // The kernel works out input coordinates in 32-bit signed integers from the output position, the crop and the
+      // dilated kernel: the upsampled extent of every axis (before the crops) bounds them and has to fit, as does
+      // the number of blocks.
+      const backend::OpGeometry& g = p.geometry;
+      for (int axis = 0; axis < 3; ++axis) {
+        const std::uint64_t full = static_cast<std::uint64_t>(g.extent[axis] - 1) * static_cast<std::uint64_t>(g.stride[axis]) +
+                                   static_cast<std::uint64_t>(g.dilation[axis]) * static_cast<std::uint64_t>(g.kernel[axis] - 1) + 1;
+        if (full > backend::kOpInt32Elements) {
+          return make_error(Errc::Unsupported,
+                            strf("the HIP CONV_TRANSPOSE kernel indexes with 32 bits; %s has an upsampled extent of %llu along axis %d, more than %llu",
+                                 describe_op_text(p).c_str(), static_cast<unsigned long long>(full), axis,
+                                 static_cast<unsigned long long>(backend::kOpInt32Elements)));
+        }
+      }
+      const std::uint64_t positions = static_cast<std::uint64_t>(g.out_extent[0] * g.out_extent[1] * g.out_extent[2]);
+      const std::uint64_t blocks = ceil_div(positions, kConvTileM) * ceil_div(static_cast<std::uint64_t>(g.channels_out / g.groups), kConvTileN) *
+                                   static_cast<std::uint64_t>(g.groups);
+      if (blocks > backend::kOpInt32Elements) {
+        return make_error(Errc::Unsupported, strf("the HIP CONV_TRANSPOSE kernel would need %llu blocks, more than %llu: %s",
                                                   static_cast<unsigned long long>(blocks),
                                                   static_cast<unsigned long long>(backend::kOpInt32Elements), describe_op_text(p).c_str()));
       }

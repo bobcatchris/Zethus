@@ -59,7 +59,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 2u
+#define ZETHUS_ABI_VERSION_MINOR 3u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -356,6 +356,43 @@ typedef struct zethus_gemm_report {
  *                spatial one that pads with zeros). Products are float32 and so is the sum, or wider (the order of
  *                accumulation is the backend's); the bias joins the sum before the one rounding. y may overlap no
  *                other buffer.
+ *
+ * ABI 1.3. Six operations for the vocoder family of graphs (a transposed convolution, the Snake activation and the
+ * pointwise steps of a mel spectrogram). CONV_TRANSPOSE carries its geometry in the 1.2 fields like CONV; the rest
+ * are rows x cols operations. A backend that predates 1.3 answers Unsupported for all six, which the caller reads
+ * as "this backend cannot run that graph", never as a wrong result.
+ *
+ * CONV_TRANSPOSE The transposed cross-correlation (a deep-learning library's ConvTranspose). extent is the input's
+ *                [E0, E1, E2], channels_in is Cin, channels_out is Cout, groups divides both, kernel [K0, K1, K2],
+ *                stride (the upsampling factor), dilation (all >= 1), and pad_before / pad_after are the amounts
+ *                cropped from the two ends of the result (a symmetric library padding p is pad_before =
+ *                pad_after = p on that axis). Buffers: x, y, weight, then bias with CONV_TRANSPOSE_BIAS. x is
+ *                [E0, E1, E2, Cin]; weight is [Cin, K0, K1, K2, Cout / groups] with the output channels of a group
+ *                contiguous, and has the type aux_dtype like the bias [Cout]; y is [O0, O1, O2, Cout] with
+ *                  O_a = (E_a - 1) * stride_a + dilation_a * (K_a - 1) + 1 - pad_before_a - pad_after_a
+ *                (every O_a must be at least 1). Every input position i and tap k lands on the output position
+ *                p_a = i_a * stride_a + k_a * dilation_a - pad_before_a; in the gather form used here, an output
+ *                position p and a tap k meet when (p_a + pad_before_a - k_a * dilation_a) is an exact multiple of
+ *                stride_a (negative multiples included) whose quotient i_a names an input position:
+ *                  y[p, co] = bias[co] + sum over such k and over ci of weight[ci, k, co - group * (Cout / groups)]
+ *                             * x[i, ci]
+ *                with ci ranging over the input channels of co's group (the group is co / (Cout / groups), as in
+ *                CONV). With REPLICATE_AXIS<a>, a quotient outside the axis (on either side) reads its nearest
+ *                edge element instead of contributing nothing: that is the composed form of a library that pads
+ *                its input with repeated edges, scatters it and crops the result, which is how the anti-aliased
+ *                resamplers of a vocoder are built. Products and the sum follow CONV's rule. y may overlap no
+ *                other buffer.
+ * SNAKE          rows x cols. Buffers: x, y, alpha, beta (the two vectors have the type aux_dtype, [cols]).
+ *                  y[r, c] = x[r, c] + sin(alpha[c] * x[r, c])^2 * beta[c]
+ *                The caller folds whatever parameterisation its checkpoint stores into alpha and beta (for the
+ *                log-scale SnakeBeta of the vocoder: alpha = exp(a) and beta = 1 / (exp(b) + eps)), so the
+ *                operation itself is this one formula. y may be x.
+ * CLAMP          rows x cols. Buffers: x, y. eps is the lower bound and scalar the upper bound (both finite,
+ *                eps <= scalar). y[r, c] = min(max(x[r, c], eps), scalar). A NaN input stays NaN. y may be x.
+ * MUL            rows x cols. Buffers: x, a, y. y = x * a, element by element. y may be x, and may not be a.
+ * SQRT           rows x cols. Buffers: x, y. y = sqrt(x); a negative input gives a NaN. y may be x.
+ * LOG            rows x cols. Buffers: x, y. y = log(x), the natural logarithm; a zero input gives -infinity and
+ *                a negative one a NaN. y may be x.
  */
 typedef int32_t zethus_op_kind;
 
@@ -371,7 +408,14 @@ enum {
   /* ABI 1.2 */
   ZETHUS_OP_ADD = 8,
   ZETHUS_OP_DEPTH_TO_SPACE = 9,
-  ZETHUS_OP_CONV = 10
+  ZETHUS_OP_CONV = 10,
+  /* ABI 1.3 */
+  ZETHUS_OP_CONV_TRANSPOSE = 11,
+  ZETHUS_OP_SNAKE = 12,
+  ZETHUS_OP_CLAMP = 13,
+  ZETHUS_OP_MUL = 14,
+  ZETHUS_OP_SQRT = 15,
+  ZETHUS_OP_LOG = 16
 };
 
 /* Flags. Their meaning belongs to the kind named in the prefix; a bit that kind does not define is rejected. */
@@ -391,7 +435,12 @@ enum {
   ZETHUS_CONV_REPLICATE_AXIS1 = 1u << 2,
   ZETHUS_CONV_REPLICATE_AXIS2 = 1u << 3,
   ZETHUS_DEPTH_TO_SPACE_DROP_FIRST = 1u << 0,
-  ZETHUS_DEPTH_TO_SPACE_WIDTH_FIRST = 1u << 1
+  ZETHUS_DEPTH_TO_SPACE_WIDTH_FIRST = 1u << 1,
+  /* ABI 1.3 */
+  ZETHUS_CONV_TRANSPOSE_BIAS = 1u << 0,
+  ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS0 = 1u << 1,
+  ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS1 = 1u << 2,
+  ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS2 = 1u << 3
 };
 
 #define ZETHUS_OP_MAX_BUFFERS 8u

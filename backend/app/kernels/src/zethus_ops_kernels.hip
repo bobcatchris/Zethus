@@ -208,6 +208,46 @@ __device__ __forceinline__ void gated_residual(const void* x, const void* a, con
   }
 }
 
+// ABI 1.3. y = x + sin(alpha[c] * x)^2 * beta[c]; y may be x.
+template <class A, class X>
+__device__ __forceinline__ void snake(const void* x, void* y, const void* alpha, const void* beta, uint32_t count, uint32_t cols) {
+  const uint32_t stride = gridDim.x * kThreads;
+  for (uint32_t i = blockIdx.x * kThreads + threadIdx.x; i < count; i += stride) {
+    const float v = A::load(x, i);
+    const float s = sinf(X::load(alpha, i % cols) * v);
+    A::store(y, i, v + s * s * X::load(beta, i % cols));
+  }
+}
+
+// y = min(max(x, lo), hi); a NaN stays NaN (the comparisons are written so that it does, not left to fminf/fmaxf).
+template <class A>
+__device__ __forceinline__ void clamp_op(const void* x, void* y, uint32_t count, float lo, float hi) {
+  const uint32_t stride = gridDim.x * kThreads;
+  for (uint32_t i = blockIdx.x * kThreads + threadIdx.x; i < count; i += stride) {
+    const float v = A::load(x, i);
+    A::store(y, i, isnan(v) ? v : fminf(fmaxf(v, lo), hi));
+  }
+}
+
+// y = x * a; y may be x.
+template <class A>
+__device__ __forceinline__ void mul(const void* x, const void* a, void* y, uint32_t count) {
+  const uint32_t stride = gridDim.x * kThreads;
+  for (uint32_t i = blockIdx.x * kThreads + threadIdx.x; i < count; i += stride) A::store(y, i, A::load(x, i) * A::load(a, i));
+}
+
+template <class A>
+__device__ __forceinline__ void sqrt_op(const void* x, void* y, uint32_t count) {
+  const uint32_t stride = gridDim.x * kThreads;
+  for (uint32_t i = blockIdx.x * kThreads + threadIdx.x; i < count; i += stride) A::store(y, i, sqrtf(A::load(x, i)));
+}
+
+template <class A>
+__device__ __forceinline__ void log_op(const void* x, void* y, uint32_t count) {
+  const uint32_t stride = gridDim.x * kThreads;
+  for (uint32_t i = blockIdx.x * kThreads + threadIdx.x; i < count; i += stride) A::store(y, i, logf(A::load(x, i)));
+}
+
 }  // namespace
 
 // ------------------------------------------------------------------------------------------------ entry points
@@ -279,5 +319,38 @@ ZETHUS_SOFTMAX_ROWS(F32, f32)
 ZETHUS_SOFTMAX_ROWS(BF16, bf16)
 ZETHUS_FOR_EVERY_PAIR(ZETHUS_SOFTMAX_ROWS_TO)
 
-// ABI 1.2: ADD, DEPTH_TO_SPACE and CONV.
+// ABI 1.3: SNAKE takes the two per-channel vectors; CLAMP, MUL, SQRT and LOG take none.
+#define ZETHUS_SNAKE(A, an, X, xn)                                                                                   \
+  ZETHUS_KERNEL void zethus_snake_##an##_##xn(const void* x, void* y, const void* alpha, const void* beta,             \
+                                              uint32_t count, uint32_t cols) {                                       \
+    snake<A, X>(x, y, alpha, beta, count, cols);                                                                     \
+  }
+
+#define ZETHUS_CLAMP(A, an)                                                                                  \
+  ZETHUS_KERNEL void zethus_clamp_##an##_f32(const void* x, void* y, uint32_t count, float lo, float hi) {    \
+    clamp_op<A>(x, y, count, lo, hi);                                                                        \
+  }
+
+#define ZETHUS_MUL(A, an)                                                                                  \
+  ZETHUS_KERNEL void zethus_mul_##an##_f32(const void* x, const void* a, void* y, uint32_t count) {          \
+    mul<A>(x, a, y, count);                                                                                \
+  }
+
+#define ZETHUS_SQRT(A, an)                                                                                  \
+  ZETHUS_KERNEL void zethus_sqrt_##an##_f32(const void* x, void* y, uint32_t count) { sqrt_op<A>(x, y, count); }
+
+#define ZETHUS_LOG(A, an)                                                                                  \
+  ZETHUS_KERNEL void zethus_log_##an##_f32(const void* x, void* y, uint32_t count) { log_op<A>(x, y, count); }
+
+ZETHUS_FOR_EVERY_PAIR(ZETHUS_SNAKE)
+ZETHUS_CLAMP(F32, f32)
+ZETHUS_CLAMP(BF16, bf16)
+ZETHUS_MUL(F32, f32)
+ZETHUS_MUL(BF16, bf16)
+ZETHUS_SQRT(F32, f32)
+ZETHUS_SQRT(BF16, bf16)
+ZETHUS_LOG(F32, f32)
+ZETHUS_LOG(BF16, bf16)
+
+// ABI 1.2: ADD, DEPTH_TO_SPACE and CONV. ABI 1.3: CONV_TRANSPOSE.
 #include "zethus_conv_kernels.hpp"

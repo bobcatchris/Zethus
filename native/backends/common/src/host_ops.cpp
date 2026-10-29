@@ -368,6 +368,141 @@ Status run_conv(const OpProblem& p, const OpOperands& o) {
   return {};
 }
 
+// The transposed convolution in the gather form of its ABI definition: an output position and a tap meet when
+// (p + pad_before - k * dilation) is an exact multiple of stride; the quotient is the input position, clamped to
+// the edge on either side with REPLICATE_AXIS. The sum is in double and rounded once, as in run_conv.
+Status run_conv_transpose(const OpProblem& p, const OpOperands& o) {
+  const OpGeometry& g = p.geometry;
+  const std::int64_t cin = g.channels_in, cout = g.channels_out;
+  const std::int64_t cin_group = cin / g.groups, cout_group = cout / g.groups;
+  const std::int64_t taps = g.kernel[0] * g.kernel[1] * g.kernel[2];
+  const std::int64_t positions_in = g.extent[0] * g.extent[1] * g.extent[2];
+  const std::int64_t positions_out = g.out_extent[0] * g.out_extent[1] * g.out_extent[2];
+
+  const std::vector<float> x = load_all(p.dtype, o.ptr[0], static_cast<std::uint64_t>(positions_in * cin));
+  const std::vector<float> weight = load_all(p.aux_dtype, o.ptr[2], static_cast<std::uint64_t>(cin * taps * cout_group));
+  std::vector<float> bias;
+  if (p.has(ZETHUS_CONV_TRANSPOSE_BIAS)) bias = load_all(p.aux_dtype, o.ptr[3], static_cast<std::uint64_t>(cout));
+  const bool replicate[3] = {p.has(ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS0), p.has(ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS1),
+                             p.has(ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS2)};
+
+  const double work = static_cast<double>(positions_out) * static_cast<double>(cout) * static_cast<double>(taps) * static_cast<double>(cin_group);
+  parallel_pieces(positions_out, work, [&](std::int64_t first, std::int64_t last) {
+    std::vector<float> row(static_cast<std::size_t>(cout));
+    for (std::int64_t position = first; position < last; ++position) {
+      const std::int64_t o2 = position % g.out_extent[2];
+      const std::int64_t o1 = (position / g.out_extent[2]) % g.out_extent[1];
+      const std::int64_t o0 = position / (g.out_extent[2] * g.out_extent[1]);
+      const std::int64_t out_at[3] = {o0, o1, o2};
+      for (std::int64_t co = 0; co < cout; ++co) {
+        const std::int64_t group = co / cout_group;
+        double sum = 0.0;
+        std::int64_t tap = 0;
+        for (std::int64_t k0 = 0; k0 < g.kernel[0]; ++k0) {
+          for (std::int64_t k1 = 0; k1 < g.kernel[1]; ++k1) {
+            for (std::int64_t k2 = 0; k2 < g.kernel[2]; ++k2, ++tap) {
+              const std::int64_t k[3] = {k0, k1, k2};
+              std::int64_t index[3];
+              bool meets = true;
+              for (int a = 0; a < 3; ++a) {
+                const std::int64_t numerator = out_at[a] + g.pad_before[a] - k[a] * g.dilation[a];
+                if (numerator % g.stride[a] != 0) {
+                  meets = false;
+                  break;
+                }
+                index[a] = numerator / g.stride[a];  // exact; may be negative (a tap reaching before the first input)
+                if (index[a] < 0 || index[a] >= g.extent[a]) {
+                  if (!replicate[a]) {
+                    meets = false;
+                    break;
+                  }
+                  index[a] = std::clamp<std::int64_t>(index[a], 0, g.extent[a] - 1);
+                }
+              }
+              if (!meets) continue;
+              const float* in = x.data() + ((index[0] * g.extent[1] + index[1]) * g.extent[2] + index[2]) * cin + group * cin_group;
+              const std::int64_t tap_offset = tap * cout_group + (co - group * cout_group);
+              for (std::int64_t ci = 0; ci < cin_group; ++ci) {
+                sum += static_cast<double>(in[ci]) * static_cast<double>(weight[static_cast<std::size_t>((group * cin_group + ci) * taps * cout_group + tap_offset)]);
+              }
+            }
+          }
+        }
+        if (!bias.empty()) sum += static_cast<double>(bias[static_cast<std::size_t>(co)]);
+        row[static_cast<std::size_t>(co)] = static_cast<float>(sum);
+      }
+      store_row(p.dtype, o.ptr[1], static_cast<std::uint64_t>(position * cout), static_cast<std::uint64_t>(cout), row.data());
+    }
+  });
+  return {};
+}
+
+Status run_snake(const OpProblem& p, const OpOperands& o) {
+  const auto cols = static_cast<std::uint64_t>(p.cols);
+  const std::vector<float> alpha = load_vector(p.aux_dtype, o.ptr[2], cols);
+  const std::vector<float> beta = load_vector(p.aux_dtype, o.ptr[3], cols);
+  std::vector<float> row(static_cast<std::size_t>(cols));
+  for (std::int64_t r = 0; r < p.rows; ++r) {
+    const std::uint64_t first = static_cast<std::uint64_t>(r) * cols;
+    load_row(p.dtype, o.ptr[0], first, cols, row.data());
+    for (std::size_t c = 0; c < row.size(); ++c) {
+      const float s = std::sin(alpha[c] * row[c]);
+      row[c] += s * s * beta[c];
+    }
+    store_row(p.dtype, o.ptr[1], first, cols, row.data());
+  }
+  return {};
+}
+
+Status run_clamp(const OpProblem& p, const OpOperands& o) {
+  const auto cols = static_cast<std::uint64_t>(p.cols);
+  std::vector<float> row(static_cast<std::size_t>(cols));
+  for (std::int64_t r = 0; r < p.rows; ++r) {
+    const std::uint64_t first = static_cast<std::uint64_t>(r) * cols;
+    load_row(p.dtype, o.ptr[0], first, cols, row.data());
+    for (float& v : row) v = v < p.eps ? p.eps : (v > p.scalar ? p.scalar : v);  // a NaN fails both tests and stays NaN
+    store_row(p.dtype, o.ptr[1], first, cols, row.data());
+  }
+  return {};
+}
+
+Status run_mul(const OpProblem& p, const OpOperands& o) {
+  const auto cols = static_cast<std::uint64_t>(p.cols);
+  std::vector<float> x(static_cast<std::size_t>(cols)), a(static_cast<std::size_t>(cols));
+  for (std::int64_t r = 0; r < p.rows; ++r) {
+    const std::uint64_t first = static_cast<std::uint64_t>(r) * cols;
+    load_row(p.dtype, o.ptr[0], first, cols, x.data());
+    load_row(p.dtype, o.ptr[1], first, cols, a.data());
+    for (std::size_t c = 0; c < x.size(); ++c) x[c] *= a[c];
+    store_row(p.dtype, o.ptr[2], first, cols, x.data());
+  }
+  return {};
+}
+
+Status run_sqrt(const OpProblem& p, const OpOperands& o) {
+  const auto cols = static_cast<std::uint64_t>(p.cols);
+  std::vector<float> row(static_cast<std::size_t>(cols));
+  for (std::int64_t r = 0; r < p.rows; ++r) {
+    const std::uint64_t first = static_cast<std::uint64_t>(r) * cols;
+    load_row(p.dtype, o.ptr[0], first, cols, row.data());
+    for (float& v : row) v = std::sqrt(v);
+    store_row(p.dtype, o.ptr[1], first, cols, row.data());
+  }
+  return {};
+}
+
+Status run_log(const OpProblem& p, const OpOperands& o) {
+  const auto cols = static_cast<std::uint64_t>(p.cols);
+  std::vector<float> row(static_cast<std::size_t>(cols));
+  for (std::int64_t r = 0; r < p.rows; ++r) {
+    const std::uint64_t first = static_cast<std::uint64_t>(r) * cols;
+    load_row(p.dtype, o.ptr[0], first, cols, row.data());
+    for (float& v : row) v = std::log(v);
+    store_row(p.dtype, o.ptr[1], first, cols, row.data());
+  }
+  return {};
+}
+
 }  // namespace
 
 bool host_ops_dtype_supported(DType type) noexcept {
@@ -402,6 +537,12 @@ Status host_op_run(const OpProblem& p, const OpOperands& o) {
     case OpKind::Add: return run_add(p, o);
     case OpKind::DepthToSpace: return run_depth_to_space(p, o);
     case OpKind::Conv: return run_conv(p, o);
+    case OpKind::ConvTranspose: return run_conv_transpose(p, o);
+    case OpKind::Snake: return run_snake(p, o);
+    case OpKind::Clamp: return run_clamp(p, o);
+    case OpKind::Mul: return run_mul(p, o);
+    case OpKind::Sqrt: return run_sqrt(p, o);
+    case OpKind::Log: return run_log(p, o);
   }
   return make_error(Errc::Unsupported, strf("the host reference has no implementation of %s", describe_op(p).c_str()));
 }

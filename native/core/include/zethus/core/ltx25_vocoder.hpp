@@ -1,0 +1,133 @@
+// The LTX 2.5 audio vocoder: what the engine runs after the audio VAE decoder to turn a mel spectrogram into the
+// 48 kHz stereo waveform of a clip (audio_vae/vocoder.py: VocoderWithBWE over two BigVGAN generators, a causal
+// mel STFT between them). The mel of the audio decoder ([frames, 64 bins, 2 channels], the layout of
+// ltx25_audio_vae.hpp) goes in; interleaved float32 samples come out.
+//
+//   base = BigVGAN(mel)                       128 -> 1536 channels, six transposed-conv stages (x160), at 16 kHz
+//   mel2 = log_mel(base)                      a causal STFT (512 taps, hop 80) and the checkpoint's mel basis
+//   wave = clamp(bwe(mel2) + resample3(base)) the second BigVGAN (512 channels, x240) predicts the residual over
+//                                             a sinc-resampled copy of the base waveform; 48 kHz out
+//
+// A BigVGAN stage is a transposed convolution that halves the channels, then three residual blocks in parallel
+// (kernels 3, 7 and 11; each block is three snake-activated dilated convolution pairs) whose outputs are
+// averaged; the stack ends with one more snake activation block and a 7-tap convolution to the two output
+// channels. Every snake is the anti-aliased kind: the activation is evaluated at twice the rate between a
+// depthwise sinc upsample and a depthwise low-pass downsample, both with the filters the checkpoint stores.
+// The stage mean sums the block outputs (each carries its own residual) and scales by 1/blocks with a
+// depthwise 1x1 convolution; folding the scale into the blocks instead would change what the later
+// convolution pairs of a block see, so the scale stays a separate exact step.
+//
+// Everything runs through the backend plugin: the convolutions and the pointwise steps are ABI 1.3 operations
+// (CONV, CONV_TRANSPOSE, SNAKE, CLAMP, ADD), in the activation type (F32 or BF16). Two small things run on the
+// host in float32 between device calls, as elsewhere in this library: the magnitude, mel projection and
+// logarithm of the STFT (a few hundred values per frame), and the hann filter of the 3x resampler, which the
+// engine also computes at construction rather than storing. Weights are uploaded once by create(). Not thread
+// safe. The context and the weight source must outlive the vocoder.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "zethus/core/backend_host.hpp"
+#include "zethus/formats/dtype.hpp"
+#include "zethus/formats/safetensors.hpp"
+#include "zethus/runtime/result.hpp"
+
+namespace zethus::ltx25 {
+
+// One BigVGAN generator stack (the base vocoder, or the bandwidth-extension generator).
+struct BigVganDims {
+  std::uint32_t in_channels{128};         // stereo mel bins flattened (2 x 64)
+  std::uint32_t initial_channel{1536};    // channels after the first convolution
+  std::vector<std::uint32_t> upsample_rates{5, 2, 2, 2, 2, 2};
+  std::vector<std::uint32_t> upsample_kernels{11, 4, 4, 4, 4, 4};
+  std::vector<std::uint32_t> resblock_kernels{3, 7, 11};
+  // The dilations of the three convolution pairs of the block with the same index in resblock_kernels.
+  std::vector<std::array<std::uint32_t, 3>> resblock_dilations{{1, 3, 5}, {1, 3, 5}, {1, 3, 5}};
+  bool apply_final_activation{true};   // clamp to [-1, 1] (or tanh) after the last convolution
+  bool tanh_at_final{false};
+  bool bias_at_final{false};
+
+  std::uint32_t stages() const noexcept { return static_cast<std::uint32_t>(upsample_rates.size()); }
+  std::uint32_t final_channel() const noexcept {
+    return initial_channel >> stages();  // every stage halves the channels; create() checks the division is exact
+  }
+  std::uint64_t upsample_factor() const noexcept {
+    std::uint64_t f = 1;
+    for (std::uint32_t r : upsample_rates) f *= r;
+    return f;
+  }
+};
+
+// The whole vocoder the family ships: two generators and the mel STFT between them.
+struct VocoderDims {
+  BigVganDims base;  // mel -> 16 kHz waveform
+  BigVganDims bwe;   // log-mel of that waveform -> the 48 kHz residual
+  std::uint32_t stft_filter{512};
+  std::uint32_t stft_hop{80};
+  std::uint32_t mel_bins{64};
+  std::uint32_t input_sample_rate{16000};
+  std::uint32_t output_sample_rate{48000};
+};
+
+// The shipped architecture of the family's vocoder checkpoint (read from its embedded config; the loader checks
+// every tensor against these numbers and refuses a checkpoint that differs).
+VocoderDims ltx25_vocoder_dims();
+
+// A tensor of the vocoder checkpoint by its name inside the component ("vocoder.conv_pre.weight",
+// "bwe_generator.ups.0.weight", "mel_stft.mel_basis"), with the shape it must have. Float32 values.
+class VocoderWeightSource {
+ public:
+  virtual ~VocoderWeightSource() = default;
+  virtual Result<std::vector<float>> tensor(const std::string& name, std::span<const std::uint64_t> shape) = 0;
+};
+
+// Reads the vocoder from its checkpoint. The file's keys carry the component prefix "vocoder." (the manifest's
+// VOCODER_COMFY_KEYS_FILTER strips it for the engine); this source strips it the same way. `file` must outlive
+// the source and everything made from it.
+class CheckpointVocoderSource final : public VocoderWeightSource {
+ public:
+  explicit CheckpointVocoderSource(const SafetensorsFile& file) : file_(file) {}
+
+  Result<std::vector<float>> tensor(const std::string& name, std::span<const std::uint64_t> shape) override;
+
+ private:
+  const SafetensorsFile& file_;
+};
+
+struct VocoderResult {
+  std::vector<float> waveform;       // interleaved stereo [samples, 2] at the output sample rate
+  std::uint32_t samples{0};          // per channel
+  std::uint32_t sample_rate{48000};
+  std::vector<float> base_waveform;  // the 16 kHz base generator's output, interleaved; only when asked
+  double seconds{0.0};
+};
+
+class Ltx25Vocoder {
+ public:
+  // Reads and uploads every weight. `activation` is F32 or BF16.
+  static Result<Ltx25Vocoder> create(host::Context& context, const VocoderDims& dims, DType activation, VocoderWeightSource& weights);
+
+  Ltx25Vocoder(Ltx25Vocoder&&) noexcept;
+  Ltx25Vocoder& operator=(Ltx25Vocoder&&) noexcept;
+  Ltx25Vocoder(const Ltx25Vocoder&) = delete;
+  Ltx25Vocoder& operator=(const Ltx25Vocoder&) = delete;
+  ~Ltx25Vocoder();
+
+  const VocoderDims& dims() const noexcept;
+  DType activation() const noexcept;
+
+  // One clip: `mel` is [frames, mel_bins, 2] (time, bins, stereo channels), the audio decoder's output layout.
+  Result<VocoderResult> run(std::span<const float> mel, std::uint32_t frames, bool capture_base = false);
+
+ private:
+  struct Impl;
+  explicit Ltx25Vocoder(std::unique_ptr<Impl> impl);
+  std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace zethus::ltx25

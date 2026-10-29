@@ -241,6 +241,17 @@ if(ZETHUS_ENABLE_HIP)
       LABELS real-files
       SKIPPABLE
       TIMEOUT 3600)
+
+  # The vocoder (Z-093) with the real checkpoint on the HIP plugin, against the engine's own golden: the float32 run
+  # and the bfloat16 production path. Skipped without the lease, the file or the golden.
+  zethus_add_test(ltx25_vocoder_hip_test
+      SOURCES models/ltx25_vocoder_hip_test.cpp
+      LIBS zethus_ltx25 zethus_models
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
 endif()
 
 if(ZETHUS_ENABLE_CUDA)
@@ -299,6 +310,14 @@ zethus_add_test(ltx25_video_vae_test
 # lengths, and every refusal. No checkpoint.
 zethus_add_test(ltx25_audio_vae_test
     SOURCES models/ltx25_audio_vae_test.cpp
+    LIBS zethus_ltx25
+    DEPENDS zethus_backend_mock)
+
+# The vocoder (Z-093) on the mock plugin with synthetic weights: the family dimensions, small BigVGAN generators with the
+# bandwidth extension against a float64 reference written in the test (transposed convolutions, the anti-aliased snake
+# activations, the causal STFT and log-mel, the hann resampler), reuse over lengths, the checkpoint reader and the refusals.
+zethus_add_test(ltx25_vocoder_test
+    SOURCES models/ltx25_vocoder_test.cpp
     LIBS zethus_ltx25
     DEPENDS zethus_backend_mock)
 
@@ -456,6 +475,17 @@ zethus_add_test(ltx25_video_vae_golden_test
 # cases take about two seconds together. Skipped without the file or the golden.
 zethus_add_test(ltx25_audio_vae_golden_test
     SOURCES models/ltx25_audio_vae_golden_test.cpp
+    LIBS zethus_ltx25 zethus_models
+    DEPENDS zethus_backend_mock
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 3600)
+
+# The vocoder (Z-093) with the real checkpoint on the host reference, against the golden tensors of the engine's own
+# VocoderWithBWE: the base waveform and the 48 kHz waveform in float32, then the bfloat16 production path. Skipped
+# without the file or the golden.
+zethus_add_test(ltx25_vocoder_golden_test
+    SOURCES models/ltx25_vocoder_golden_test.cpp
     LIBS zethus_ltx25 zethus_models
     DEPENDS zethus_backend_mock
     LABELS real-files

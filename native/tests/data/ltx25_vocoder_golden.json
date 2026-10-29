@@ -1,0 +1,213 @@
+{
+  "schema": "zethus.native.ltx_vocoder_golden/1",
+  "reference": {
+    "engine_sources": {
+      "models/ltx2/ltx_core/model/audio_vae/vocoder.py": "7bb061d67bb10a63031d4e70b1e867b40b770f000a53f19ac82486b6203c7112",
+      "models/ltx2/ltx_core/model/audio_vae/model_configurator.py": "2367c9676ac78a0dd3878d23228a4b4646cd2ceba8877bd81fff3504e83c931b"
+    },
+    "manifest": {
+      "path": "ltx_video/ltx_2_5/ltx-2.5-22b_vocoder_bf16.safetensors",
+      "file_size": 258355696,
+      "tensor_count": 1227,
+      "tensor_table_sha256": "674a15c5313af2dd511d926724f1c105a829a1239038f8619f84d7c001457276",
+      "binding_table_sha256": "769802e8c404f0c04923b9b325cbb1f8ce6a1f44df050d2f67b5c33985f208ee",
+      "config_sha256": "038dd668a738e4c60cde537925b1763bd28e767879bce776272b3d6e12418b46"
+    }
+  },
+  "goldens": {
+    "ltx25_vocoder_t9": {
+      "golden_file": {
+        "name": "ltx25_vocoder_t9.safetensors",
+        "bytes": 83696,
+        "sha256": "6a79d9c491543f940d0d7f33802be84294510fbf1063e062ae83e48132779cc8"
+      },
+      "params": {
+        "mel_frames": 9,
+        "mel_bins": 64,
+        "seed": 20261029,
+        "threads": 8,
+        "input": "seeded normal mel, standard deviation 1 (a labelled test input, not a decoder result)",
+        "stages": [
+          "base",
+          "log_mel",
+          "final"
+        ],
+        "vocoder_config": {
+          "vocoder": {
+            "upsample_initial_channel": 1536,
+            "resblock": "AMP1",
+            "upsample_rates": [
+              5,
+              2,
+              2,
+              2,
+              2,
+              2
+            ],
+            "resblock_kernel_sizes": [
+              3,
+              7,
+              11
+            ],
+            "upsample_kernel_sizes": [
+              11,
+              4,
+              4,
+              4,
+              4,
+              4
+            ],
+            "resblock_dilation_sizes": [
+              [
+                1,
+                3,
+                5
+              ],
+              [
+                1,
+                3,
+                5
+              ],
+              [
+                1,
+                3,
+                5
+              ]
+            ],
+            "stereo": true,
+            "use_tanh_at_final": false,
+            "activation": "snakebeta",
+            "use_bias_at_final": false
+          },
+          "bwe": {
+            "upsample_initial_channel": 512,
+            "resblock": "AMP1",
+            "upsample_rates": [
+              6,
+              5,
+              2,
+              2,
+              2
+            ],
+            "resblock_kernel_sizes": [
+              3,
+              7,
+              11
+            ],
+            "upsample_kernel_sizes": [
+              12,
+              11,
+              4,
+              4,
+              4
+            ],
+            "resblock_dilation_sizes": [
+              [
+                1,
+                3,
+                5
+              ],
+              [
+                1,
+                3,
+                5
+              ],
+              [
+                1,
+                3,
+                5
+              ]
+            ],
+            "stereo": true,
+            "use_tanh_at_final": false,
+            "activation": "snakebeta",
+            "use_bias_at_final": false,
+            "apply_final_activation": false,
+            "input_sampling_rate": 16000,
+            "output_sampling_rate": 48000,
+            "hop_length": 80,
+            "n_fft": 512,
+            "win_size": 512,
+            "num_mels": 64
+          }
+        }
+      },
+      "tensors": {
+        "mel": {
+          "shape": [
+            9,
+            64,
+            2
+          ],
+          "l2": 33.72622223675292,
+          "absmax": 3.260560989379883,
+          "mean": 0.0038103168525493755,
+          "std": 0.9940926039135506,
+          "sha256_f32": "537efc7ebf0f9c914c2810b818fd3f48d24aae0e5a7343cf7bf6369252502b79"
+        },
+        "base": {
+          "shape": [
+            1440,
+            2
+          ],
+          "l2": 15.301127359694684,
+          "absmax": 1.0,
+          "mean": 0.0012523158154686422,
+          "std": 0.28516643634603667,
+          "sha256_f32": "cf9cf5ac4a8a73dec75bb062d376ad42668b96267ff6d67d7182e8651dacd92e"
+        },
+        "log_mel": {
+          "shape": [
+            18,
+            128
+          ],
+          "l2": 144.451610505908,
+          "absmax": 7.731190204620361,
+          "mean": -2.7424925517989323,
+          "std": 1.2393308995234582,
+          "sha256_f32": "ebd852573cb66af7af5e6be7726c16b1d4e15e4c0c4bf88e944e2989cc13a2f1"
+        },
+        "final": {
+          "shape": [
+            4320,
+            2
+          ],
+          "l2": 26.61355142840694,
+          "absmax": 1.0,
+          "mean": 0.0013116478603748235,
+          "std": 0.28632979236280365,
+          "sha256_f32": "da8fd5c8b43740327acb75772e074c8a1cf8080fa47b010ebb3e1b3b613c1c54"
+        }
+      },
+      "engine_bf16_vs_f32": {
+        "base": {
+          "rel_l2": 0.12428244011414753,
+          "max_abs": 0.21746744960546494
+        },
+        "log_mel": {
+          "rel_l2": 0.028325879035776477,
+          "max_abs": 0.7067363262176514
+        },
+        "final": {
+          "rel_l2": 0.17461529656765212,
+          "max_abs": 0.2351551502943039
+        }
+      },
+      "engine_f32_vs_f64": {
+        "base": {
+          "rel_l2": 6.825081729977097e-06,
+          "max_abs": 8.486939875373967e-06
+        },
+        "log_mel": {
+          "rel_l2": 1.5409103421382516e-06,
+          "max_abs": 3.778825520805995e-05
+        },
+        "final": {
+          "rel_l2": 6.883804562679556e-06,
+          "max_abs": 8.294171218392599e-06
+        }
+      },
+      "seconds_last_run": 12.0
+    }
+  }
+}

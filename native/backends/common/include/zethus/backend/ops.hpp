@@ -1,4 +1,4 @@
-// Host-side model of an operation request (ABI 1.1 and 1.2, zethus_op_desc): validation of the C descriptor, the
+// Host-side model of an operation request (ABI 1.1 to 1.3, zethus_op_desc): validation of the C descriptor, the
 // list of buffers the operation takes with their byte extents, and the aliasing rule.
 //
 // The operations are the element-wise and row-wise steps between the GEMMs of a transformer block; their
@@ -27,6 +27,12 @@ enum class OpKind : std::int32_t {
   Add = ZETHUS_OP_ADD,
   DepthToSpace = ZETHUS_OP_DEPTH_TO_SPACE,
   Conv = ZETHUS_OP_CONV,
+  ConvTranspose = ZETHUS_OP_CONV_TRANSPOSE,
+  Snake = ZETHUS_OP_SNAKE,
+  Clamp = ZETHUS_OP_CLAMP,
+  Mul = ZETHUS_OP_MUL,
+  Sqrt = ZETHUS_OP_SQRT,
+  Log = ZETHUS_OP_LOG,
 };
 
 const char* op_kind_name(OpKind kind) noexcept;
@@ -36,8 +42,8 @@ const char* op_kind_name(OpKind kind) noexcept;
 // OUTPUT_AUX), and so needs an aux_dtype. When it does not, the descriptor's aux_dtype must be 0.
 bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept;
 
-// The geometry of CONV and DEPTH_TO_SPACE (ABI 1.2), as validated, plus the extents of the result that follow from it. All
-// zero for every other kind.
+// The geometry of CONV, DEPTH_TO_SPACE (ABI 1.2) and CONV_TRANSPOSE (ABI 1.3), as validated, plus the extents of the
+// result that follow from it. All zero for every other kind.
 struct OpGeometry {
   std::int64_t extent[3]{};      // input extents, axis 0 (frames) first
   std::int64_t channels_in{0};
@@ -66,7 +72,7 @@ struct OpProblem {
   bool has(std::uint32_t flag) const noexcept { return (flags & flag) != 0; }
 };
 
-// Whether the operation's geometry lives in the 1.2 fields of the descriptor (CONV, DEPTH_TO_SPACE).
+// Whether the operation's geometry lives in the 1.2 fields of the descriptor (CONV, DEPTH_TO_SPACE, CONV_TRANSPOSE).
 bool op_uses_geometry(OpKind kind) noexcept;
 
 // One buffer of an operation, in the order op_run takes them.

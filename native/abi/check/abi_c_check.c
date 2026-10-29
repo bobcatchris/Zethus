@@ -10,7 +10,7 @@
 #define ZT_ABI_ASSERT(cond) _Static_assert(cond, #cond)
 
 ZT_ABI_ASSERT(sizeof(void*) == 8);
-ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 2u);
+ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 3u);
 
 ZT_ABI_ASSERT(sizeof(zethus_error) == 320);
 ZT_ABI_ASSERT(offsetof(zethus_error, status) == 4);
@@ -93,6 +93,11 @@ ZT_ABI_ASSERT(ZETHUS_ROWNORM_SILU == (1u << 5));
 ZT_ABI_ASSERT(offsetof(zethus_backend_api, op_check) == 16 + 13 * 8);
 ZT_ABI_ASSERT(offsetof(zethus_backend_api, op_run) == 16 + 14 * 8);
 ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 15 * 8);
+
+/* ---- 1.3 additions: six new kinds and the transposed convolution's flags; no layout moved ---- */
+ZT_ABI_ASSERT(ZETHUS_OP_CONV_TRANSPOSE == 11 && ZETHUS_OP_SNAKE == 12 && ZETHUS_OP_CLAMP == 13 && ZETHUS_OP_MUL == 14 &&
+              ZETHUS_OP_SQRT == 15 && ZETHUS_OP_LOG == 16);
+ZT_ABI_ASSERT(ZETHUS_CONV_TRANSPOSE_BIAS == (1u << 0) && ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS2 == (1u << 3));
 
 /* A C translation unit can also drive the error helper. */
 int zethus_abi_c_check_error_init(void) {

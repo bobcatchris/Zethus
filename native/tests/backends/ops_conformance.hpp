@@ -47,6 +47,10 @@ inline constexpr std::uint32_t kConvReplicate1 = ZETHUS_CONV_REPLICATE_AXIS1;
 inline constexpr std::uint32_t kConvReplicate2 = ZETHUS_CONV_REPLICATE_AXIS2;
 inline constexpr std::uint32_t kShuffleDropFirst = ZETHUS_DEPTH_TO_SPACE_DROP_FIRST;
 inline constexpr std::uint32_t kShuffleWidthFirst = ZETHUS_DEPTH_TO_SPACE_WIDTH_FIRST;
+inline constexpr std::uint32_t kTransposeBias = ZETHUS_CONV_TRANSPOSE_BIAS;
+inline constexpr std::uint32_t kTransposeReplicate0 = ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS0;
+inline constexpr std::uint32_t kTransposeReplicate1 = ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS1;
+inline constexpr std::uint32_t kTransposeReplicate2 = ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS2;
 
 inline std::uint64_t as_u64(std::int64_t v) { return static_cast<std::uint64_t>(v); }
 inline std::size_t as_size(std::uint64_t v) { return static_cast<std::size_t>(v); }
@@ -72,19 +76,24 @@ struct OpSpec {
   std::uint64_t seed{1};
 };
 
-inline bool spec_has_geometry(zethus_op_kind kind) { return kind == ZETHUS_OP_CONV || kind == ZETHUS_OP_DEPTH_TO_SPACE; }
+inline bool spec_has_geometry(zethus_op_kind kind) {
+  return kind == ZETHUS_OP_CONV || kind == ZETHUS_OP_DEPTH_TO_SPACE || kind == ZETHUS_OP_CONV_TRANSPOSE;
+}
 
 // The extent of the result along axis a, from the formulas in zethus/abi/backend.h (written again here, not taken from the plugin kit).
 inline std::int64_t spec_out_extent(const OpSpec& s, int a) {
   if (s.kind == ZETHUS_OP_DEPTH_TO_SPACE) {
     return s.extent[a] * s.stride[a] - ((a == 0 && (s.flags & kShuffleDropFirst) != 0) ? 1 : 0);
   }
+  if (s.kind == ZETHUS_OP_CONV_TRANSPOSE) {
+    return (s.extent[a] - 1) * s.stride[a] + s.dilation[a] * (s.kernel[a] - 1) + 1 - s.pad_before[a] - s.pad_after[a];
+  }
   return (s.pad_before[a] + s.extent[a] + s.pad_after[a] - s.dilation[a] * (s.kernel[a] - 1) - 1) / s.stride[a] + 1;
 }
 
 // The number of products that make up one element of y: what the float32 arithmetic of a device accumulates.
 inline double spec_terms(const OpSpec& s) {
-  if (s.kind != ZETHUS_OP_CONV) return 1.0;
+  if (s.kind != ZETHUS_OP_CONV && s.kind != ZETHUS_OP_CONV_TRANSPOSE) return 1.0;
   return static_cast<double>(s.kernel[0] * s.kernel[1] * s.kernel[2]) * static_cast<double>(s.cin / s.groups);
 }
 
@@ -100,6 +109,12 @@ inline const char* op_label(zethus_op_kind kind) {
     case ZETHUS_OP_ADD: return "ADD";
     case ZETHUS_OP_DEPTH_TO_SPACE: return "DEPTH_TO_SPACE";
     case ZETHUS_OP_CONV: return "CONV";
+    case ZETHUS_OP_CONV_TRANSPOSE: return "CONV_TRANSPOSE";
+    case ZETHUS_OP_SNAKE: return "SNAKE";
+    case ZETHUS_OP_CLAMP: return "CLAMP";
+    case ZETHUS_OP_MUL: return "MUL";
+    case ZETHUS_OP_SQRT: return "SQRT";
+    case ZETHUS_OP_LOG: return "LOG";
     default: return "?";
   }
 }
@@ -139,11 +154,11 @@ inline zethus_op_desc to_op_desc(const OpSpec& s) {
     d.rows = d.cols = d.heads = d.head_dim = 0;  // the geometry replaces them
     d.channels_in = s.cin;
     d.channels_out = s.cout;
-    d.groups = s.kind == ZETHUS_OP_CONV ? s.groups : 0;
+    d.groups = s.kind == ZETHUS_OP_DEPTH_TO_SPACE ? 0 : s.groups;
     for (int a = 0; a < 3; ++a) {
       d.extent[a] = s.extent[a];
       d.stride[a] = s.stride[a];
-      if (s.kind == ZETHUS_OP_CONV) {
+      if (s.kind != ZETHUS_OP_DEPTH_TO_SPACE) {
         d.kernel[a] = s.kernel[a];
         d.dilation[a] = s.dilation[a];
         d.pad_before[a] = s.pad_before[a];
@@ -225,6 +240,35 @@ inline std::vector<OpOperand> op_operands(const OpSpec& s) {
       aux("weight", as_u64(s.cout * s.kernel[0] * s.kernel[1] * s.kernel[2] * (s.cin / s.groups)));
       if ((s.flags & kConvBias) != 0) aux("bias", as_u64(s.cout));
       break;
+    case ZETHUS_OP_CONV_TRANSPOSE:
+      act("x", as_u64(s.extent[0] * s.extent[1] * s.extent[2] * s.cin), false);
+      act("y", as_u64(spec_out_extent(s, 0) * spec_out_extent(s, 1) * spec_out_extent(s, 2) * s.cout), true);
+      aux("weight", as_u64(s.cin * s.kernel[0] * s.kernel[1] * s.kernel[2] * (s.cout / s.groups)));
+      if ((s.flags & kTransposeBias) != 0) aux("bias", as_u64(s.cout));
+      break;
+    case ZETHUS_OP_SNAKE:
+      act("x", rows * cols, false);
+      act("y", rows * cols, true);
+      aux("alpha", cols);
+      aux("beta", cols);
+      break;
+    case ZETHUS_OP_CLAMP:
+      act("x", rows * cols, false);
+      act("y", rows * cols, true);
+      break;
+    case ZETHUS_OP_MUL:
+      act("x", rows * cols, false);
+      act("a", rows * cols, false);
+      act("y", rows * cols, true);
+      break;
+    case ZETHUS_OP_SQRT:
+      act("x", rows * cols, false);
+      act("y", rows * cols, true);
+      break;
+    case ZETHUS_OP_LOG:
+      act("x", rows * cols, false);
+      act("y", rows * cols, true);
+      break;
     default: break;
   }
   return v;
@@ -234,6 +278,7 @@ inline std::size_t op_output_index(const OpSpec& s) {
   switch (s.kind) {
     case ZETHUS_OP_GATED_RESIDUAL: return 3u;
     case ZETHUS_OP_ADD: return 2u;
+    case ZETHUS_OP_MUL: return 2u;
     default: return 1u;
   }
 }
@@ -420,6 +465,93 @@ inline std::vector<double> op_oracle(const OpSpec& s, const std::vector<std::vec
       }
       break;
     }
+    case ZETHUS_OP_CONV_TRANSPOSE: {
+      // A scatter: every input element adds its products into the outputs it lands on (the implementations gather
+      // instead, so the two reach the same sums by a different road).
+      const std::int64_t out[3] = {spec_out_extent(s, 0), spec_out_extent(s, 1), spec_out_extent(s, 2)};
+      const std::int64_t cin_group = s.cin / s.groups, cout_group = s.cout / s.groups;
+      const bool replicate[3] = {(s.flags & kTransposeReplicate0) != 0, (s.flags & kTransposeReplicate1) != 0,
+                                 (s.flags & kTransposeReplicate2) != 0};
+      y.assign(as_size(as_u64(out[0] * out[1] * out[2] * s.cout)), 0.0);
+      if ((s.flags & kTransposeBias) != 0) {
+        for (std::int64_t i = 0; i < out[0] * out[1] * out[2]; ++i) {
+          for (std::int64_t co = 0; co < s.cout; ++co) y[as_size(as_u64(i * s.cout + co))] = at(3, as_u64(co));
+        }
+      }
+      // With replication the input exists past its edges (the edge value repeated): the scatter walks the virtual
+      // positions the taps can reach from an output and reads the clamped input there.
+      std::int64_t reach[3], first[3], last[3];
+      for (int a = 0; a < 3; ++a) {
+        reach[a] = replicate[a] ? s.dilation[a] * (s.kernel[a] - 1) + s.pad_before[a] + s.pad_after[a] : 0;
+        first[a] = -reach[a];
+        last[a] = s.extent[a] - 1 + reach[a];
+      }
+      for (std::int64_t i0 = first[0]; i0 <= last[0]; ++i0) {
+        for (std::int64_t i1 = first[1]; i1 <= last[1]; ++i1) {
+          for (std::int64_t i2 = first[2]; i2 <= last[2]; ++i2) {
+            const std::int64_t read[3] = {std::clamp<std::int64_t>(i0, 0, s.extent[0] - 1), std::clamp<std::int64_t>(i1, 0, s.extent[1] - 1),
+                                          std::clamp<std::int64_t>(i2, 0, s.extent[2] - 1)};
+            for (std::int64_t ci = 0; ci < s.cin; ++ci) {
+              const std::int64_t group = ci / cin_group;
+              const double xv = at(0, as_u64(((read[0] * s.extent[1] + read[1]) * s.extent[2] + read[2]) * s.cin + ci));
+              for (std::int64_t k0 = 0; k0 < s.kernel[0]; ++k0) {
+                for (std::int64_t k1 = 0; k1 < s.kernel[1]; ++k1) {
+                  for (std::int64_t k2 = 0; k2 < s.kernel[2]; ++k2) {
+                    const std::int64_t at_in[3] = {i0, i1, i2};
+                    const std::int64_t tap_at[3] = {k0, k1, k2};
+                    std::int64_t position[3];
+                    bool lands = true;
+                    for (int a = 0; a < 3; ++a) {
+                      position[a] = at_in[a] * s.stride[a] + tap_at[a] * s.dilation[a] - s.pad_before[a];
+                      if (position[a] < 0 || position[a] >= out[a]) lands = false;
+                    }
+                    if (!lands) continue;
+                    for (std::int64_t co = 0; co < cout_group; ++co) {
+                      const std::int64_t w_index = (((ci * s.kernel[0] + k0) * s.kernel[1] + k1) * s.kernel[2] + k2) * cout_group + co;
+                      y[as_size(as_u64(((position[0] * out[1] + position[1]) * out[2] + position[2]) * s.cout + group * cout_group + co))] +=
+                          xv * at(2, as_u64(w_index));
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      break;
+    }
+    case ZETHUS_OP_SNAKE:
+      y.resize(as_size(rows * cols));
+      for (std::uint64_t r = 0; r < rows; ++r) {
+        for (std::uint64_t c = 0; c < cols; ++c) {
+          const double v = at(0, r * cols + c);
+          const double sn = std::sin(at(2, c) * v);
+          y[as_size(r * cols + c)] = v + sn * sn * at(3, c);
+        }
+      }
+      break;
+    case ZETHUS_OP_CLAMP: {
+      y.resize(as_size(rows * cols));
+      const double lo = static_cast<double>(static_cast<float>(s.eps));
+      const double hi = static_cast<double>(static_cast<float>(s.scalar));
+      for (std::uint64_t i = 0; i < rows * cols; ++i) {
+        const double v = at(0, i);
+        y[as_size(i)] = std::isnan(v) ? v : (v < lo ? lo : (v > hi ? hi : v));
+      }
+      break;
+    }
+    case ZETHUS_OP_MUL:
+      y.resize(as_size(rows * cols));
+      for (std::uint64_t i = 0; i < rows * cols; ++i) y[as_size(i)] = at(0, i) * at(1, i);
+      break;
+    case ZETHUS_OP_SQRT:
+      y.resize(as_size(rows * cols));
+      for (std::uint64_t i = 0; i < rows * cols; ++i) y[as_size(i)] = std::sqrt(at(0, i));
+      break;
+    case ZETHUS_OP_LOG:
+      y.resize(as_size(rows * cols));
+      for (std::uint64_t i = 0; i < rows * cols; ++i) y[as_size(i)] = std::log(at(0, i));
+      break;
     default: break;
   }
   return y;
@@ -1083,6 +1215,126 @@ inline void op_conv_audio_shapes(Fixture& f) {
   }
 }
 
+inline OpSpec transpose_spec(DType act, DType aux, const Triple& extent, std::int64_t cin, std::int64_t cout, const Triple& kernel,
+                             const Triple& stride, std::uint32_t flags, std::uint64_t seed) {
+  OpSpec s;
+  s.kind = ZETHUS_OP_CONV_TRANSPOSE;
+  s.flags = flags;
+  s.dtype = act;
+  s.aux = aux;
+  s.cin = cin;
+  s.cout = cout;
+  s.groups = 1;
+  for (int a = 0; a < 3; ++a) {
+    s.extent[a] = extent.v[a];
+    s.kernel[a] = kernel.v[a];
+    s.stride[a] = stride.v[a];
+  }
+  s.magnitude = 1.0;
+  s.seed = seed;
+  return s;
+}
+
+// The layers of a vocoder: the upsampling transposed convolutions (stride 5 with an 11 tap kernel, then stride 2 with 4),
+// the depthwise anti-alias filters (one channel per group, stride 2, a 12 tap kernel, replicated edges) and a grouped case.
+inline void op_conv_transpose(Fixture& f) {
+  std::uint64_t seed = 1600;
+  for (const OpTypes& types : {OpTypes{DType::BF16, DType::BF16}, OpTypes{DType::F32, DType::F32}, OpTypes{DType::BF16, DType::F32}}) {
+    OpSpec first = transpose_spec(types.act, types.aux, {{1, 1, 9}}, 6, 3, {{1, 1, 11}}, {{1, 1, 5}}, kTransposeBias, ++seed);
+    first.pad_before[2] = first.pad_after[2] = 3;  // (kernel - stride) / 2
+    check_op(f, first);
+    OpSpec second = transpose_spec(types.act, types.aux, {{1, 1, 40}}, 8, 4, {{1, 1, 4}}, {{1, 1, 2}}, kTransposeBias, ++seed);
+    second.pad_before[2] = second.pad_after[2] = 1;
+    check_op(f, second);
+    OpSpec no_bias = transpose_spec(types.act, types.aux, {{1, 1, 7}}, 5, 5, {{1, 1, 4}}, {{1, 1, 2}}, 0, ++seed);
+    no_bias.pad_before[2] = no_bias.pad_after[2] = 1;
+    check_op(f, no_bias);
+    // the anti-alias upsample: depthwise, replicated edges, no crop (pad_before counts the crop of the composition)
+    OpSpec depthwise = transpose_spec(types.act, types.aux, {{1, 1, 13}}, 7, 7, {{1, 1, 12}}, {{1, 1, 2}},
+                                      kTransposeReplicate2, ++seed);
+    depthwise.groups = 7;
+    depthwise.pad_before[2] = depthwise.pad_after[2] = 5;
+    check_op(f, depthwise);
+    // groups of two, dilated, asymmetric crops
+    OpSpec grouped = transpose_spec(types.act, types.aux, {{2, 3, 5}}, 6, 10, {{1, 2, 3}}, {{1, 1, 3}}, kTransposeBias, ++seed);
+    grouped.groups = 2;
+    grouped.dilation[2] = 2;
+    grouped.pad_before[2] = 2;
+    grouped.pad_after[2] = 0;
+    grouped.pad_before[1] = 1;
+    check_op(f, grouped);
+    // one input position: only the taps that survive the crop land
+    OpSpec single = transpose_spec(types.act, types.aux, {{1, 1, 1}}, 4, 3, {{1, 1, 11}}, {{1, 1, 5}}, kTransposeBias, ++seed);
+    single.pad_before[2] = single.pad_after[2] = 3;
+    check_op(f, single);
+  }
+}
+
+// SNAKE with the two per-channel vectors, in place and not.
+inline void op_snake(Fixture& f) {
+  std::size_t shape_count = 0;
+  const Shape2* shapes = op_shapes(shape_count);
+  std::uint64_t seed = 1700;
+  for (const OpTypes& types : op_type_pairs(f)) {
+    for (std::size_t i = 0; i < shape_count; ++i) {
+      OpSpec s = rows_cols(ZETHUS_OP_SNAKE, types.act, types.aux, shapes[i], ++seed);
+      check_op(f, s);
+      s.in_place = true;
+      check_op(f, s);
+    }
+  }
+}
+
+// CLAMP: the bounds ride in eps and scalar; a case at the bounds and a case of huge values.
+inline void op_clamp(Fixture& f) {
+  std::uint64_t seed = 1750;
+  for (const DType t : op_act_types(f)) {
+    for (const auto& bounds : {std::pair{-1.0, 1.0}, std::pair{-0.25, 0.5}, std::pair{0.0, 30.0}}) {
+      OpSpec s = rows_cols(ZETHUS_OP_CLAMP, t, DType::Invalid, {3, 129}, ++seed);
+      s.eps = bounds.first;
+      s.scalar = bounds.second;
+      check_op(f, s);
+      s.in_place = true;
+      check_op(f, s);
+    }
+    OpSpec wide = rows_cols(ZETHUS_OP_CLAMP, t, DType::Invalid, {2, 65}, ++seed);
+    wide.eps = -1.0;
+    wide.scalar = 1.0;
+    wide.magnitude = 1000.0;
+    check_op(f, wide);
+  }
+}
+
+inline void op_mul(Fixture& f) {
+  std::size_t shape_count = 0;
+  const Shape2* shapes = op_shapes(shape_count);
+  std::uint64_t seed = 1800;
+  for (const DType t : op_act_types(f)) {
+    for (std::size_t i = 0; i < shape_count; ++i) {
+      OpSpec s = rows_cols(ZETHUS_OP_MUL, t, DType::Invalid, shapes[i], ++seed);
+      check_op(f, s);
+      s.in_place = true;
+      check_op(f, s);
+    }
+  }
+}
+
+// SQRT and LOG over the general input range: negative inputs judge the NaN the ABI promises, zero the -infinity of LOG.
+inline void op_sqrt_log(Fixture& f) {
+  std::uint64_t seed = 1850;
+  for (const DType t : op_act_types(f)) {
+    for (const zethus_op_kind kind : {ZETHUS_OP_SQRT, ZETHUS_OP_LOG}) {
+      OpSpec s = rows_cols(kind, t, DType::Invalid, {3, 129}, ++seed);
+      check_op(f, s);
+      s.in_place = true;
+      check_op(f, s);
+      OpSpec big = rows_cols(kind, t, DType::Invalid, {2, 1000}, ++seed);
+      big.magnitude = 40.0;
+      check_op(f, big);
+    }
+  }
+}
+
 // Operands that start inside their buffer and end before it does: the element offsets and the guards.
 inline void op_offsets_and_guards(Fixture& f) {
   std::uint64_t seed = 900;
@@ -1123,6 +1375,17 @@ inline void op_offsets_and_guards(Fixture& f) {
         OpSpec conv = conv_spec(types.act, types.aux, {{3, 3, 3}}, 4, 5, {{3, 3, 3}}, kConvBias | kConvReplicate0, 1);
         pad_all(conv, {{1, 1, 1}});
         place(conv);
+        OpSpec transpose = transpose_spec(types.act, types.aux, {{1, 2, 6}}, 4, 6, {{1, 1, 4}}, {{1, 1, 2}}, kTransposeBias, 1);
+        transpose.pad_before[2] = transpose.pad_after[2] = 1;
+        place(transpose);
+        place(rows_cols(ZETHUS_OP_SNAKE, types.act, types.aux, {3, 33}, 1));
+        OpSpec clamp = rows_cols(ZETHUS_OP_CLAMP, types.act, DType::Invalid, {3, 33}, 1);
+        clamp.eps = -0.5;
+        clamp.scalar = 0.75;
+        place(clamp);
+        place(rows_cols(ZETHUS_OP_MUL, types.act, DType::Invalid, {3, 33}, 1));
+        place(rows_cols(ZETHUS_OP_SQRT, types.act, DType::Invalid, {3, 33}, 1));
+        place(rows_cols(ZETHUS_OP_LOG, types.act, DType::Invalid, {3, 33}, 1));
       }
     }
   }
@@ -1458,14 +1721,39 @@ inline zethus_op_desc valid_desc(zethus_op_kind kind) {
         d.pad_after[a] = 1;
       }
       break;
-    default: break;  // GELU_TANH, SOFTMAX_ROWS, ADD: nothing more
+    case ZETHUS_OP_CONV_TRANSPOSE:
+      d.rows = 0;
+      d.cols = 0;
+      d.flags = kTransposeBias;
+      d.aux_dtype = static_cast<zethus_dtype>(DType::F32);
+      d.channels_in = 4;
+      d.channels_out = 6;
+      d.groups = 1;
+      d.extent[0] = 3;
+      d.extent[1] = 4;
+      d.extent[2] = 5;
+      for (int a = 0; a < 3; ++a) {
+        d.kernel[a] = 3;
+        d.stride[a] = 2;
+        d.dilation[a] = 1;
+        d.pad_before[a] = 1;
+        d.pad_after[a] = 1;
+      }
+      break;
+    case ZETHUS_OP_SNAKE: d.aux_dtype = static_cast<zethus_dtype>(DType::F32); break;
+    case ZETHUS_OP_CLAMP:
+      d.eps = -1.0;
+      d.scalar = 1.0;
+      break;
+    default: break;  // GELU_TANH, SOFTMAX_ROWS, ADD, MUL, SQRT, LOG: nothing more
   }
   return d;
 }
 
 inline const zethus_op_kind kAllKinds[] = {ZETHUS_OP_ROW_NORM,     ZETHUS_OP_BIAS_ADD,   ZETHUS_OP_GELU_TANH,     ZETHUS_OP_SOFTMAX_ROWS,
                                            ZETHUS_OP_HEADS_SPLIT,   ZETHUS_OP_HEADS_MERGE, ZETHUS_OP_GATED_RESIDUAL, ZETHUS_OP_ADD,
-                                           ZETHUS_OP_DEPTH_TO_SPACE, ZETHUS_OP_CONV};
+                                           ZETHUS_OP_DEPTH_TO_SPACE, ZETHUS_OP_CONV,       ZETHUS_OP_CONV_TRANSPOSE, ZETHUS_OP_SNAKE,
+                                           ZETHUS_OP_CLAMP,        ZETHUS_OP_MUL,        ZETHUS_OP_SQRT,         ZETHUS_OP_LOG};
 
 inline void expect_check(Fixture& f, const zethus_op_desc& d, zethus_status want, const char* what, const char* mentions = nullptr) {
   const zethus_backend_api& api = f.plugin.api();
@@ -1626,6 +1914,24 @@ inline void op_check_rules(Fixture& f) {
     d.dilation[0] = std::int64_t{1} << 40;
   });
 
+  bad(ZETHUS_OP_CONV_TRANSPOSE, "CONV_TRANSPOSE with a 1.1 sized descriptor", "1.2", [](zethus_op_desc& d) { d.struct_size = ZETHUS_OP_DESC_SIZE_1_1; });
+  bad(ZETHUS_OP_CONV_TRANSPOSE, "CONV_TRANSPOSE flag bit 4", "flag", [](zethus_op_desc& d) { d.flags |= 1u << 4; });
+  bad(ZETHUS_OP_CONV_TRANSPOSE, "rows set on CONV_TRANSPOSE", "rows", [](zethus_op_desc& d) { d.rows = 1; });
+  bad(ZETHUS_OP_CONV_TRANSPOSE, "channels_in not a multiple of groups", "multiple", [](zethus_op_desc& d) { d.groups = 3; });
+  bad(ZETHUS_OP_CONV_TRANSPOSE, "zero stride[1]", "stride", [](zethus_op_desc& d) { d.stride[1] = 0; });
+  bad(ZETHUS_OP_CONV_TRANSPOSE, "crops that leave nothing", "crops", [](zethus_op_desc& d) {
+    d.pad_before[0] = 40;
+    d.pad_after[0] = 40;
+  });
+  bad(ZETHUS_OP_CLAMP, "CLAMP with eps above scalar", "CLAMP", [](zethus_op_desc& d) {
+    d.eps = 2.0;
+    d.scalar = -2.0;
+  });
+  bad(ZETHUS_OP_CLAMP, "CLAMP with an aux_dtype", "aux_dtype", [&](zethus_op_desc& d) { d.aux_dtype = f32; });
+  bad(ZETHUS_OP_SNAKE, "SNAKE flag bit 0", "flag", [](zethus_op_desc& d) { d.flags |= 1u << 0; });
+  bad(ZETHUS_OP_SNAKE, "SNAKE with eps set", "eps", [](zethus_op_desc& d) { d.eps = 1e-6; });
+  bad(ZETHUS_OP_MUL, "MUL with scalar set", "scalar", [](zethus_op_desc& d) { d.scalar = 2.0; });
+
   bad(ZETHUS_OP_DEPTH_TO_SPACE, "DEPTH_TO_SPACE flag bit 2", "flag", [](zethus_op_desc& d) { d.flags |= 1u << 2; });
   bad(ZETHUS_OP_DEPTH_TO_SPACE, "DEPTH_TO_SPACE with an aux_dtype", "aux_dtype", [&](zethus_op_desc& d) { d.aux_dtype = f32; });
   bad(ZETHUS_OP_DEPTH_TO_SPACE, "rows set on DEPTH_TO_SPACE", "rows", [](zethus_op_desc& d) { d.rows = 1; });
@@ -1648,7 +1954,7 @@ inline void op_check_rules(Fixture& f) {
     zethus_op_desc d = valid_desc(ZETHUS_OP_GELU_TANH);
     d.kind = 99;
     expect_check(f, d, kUnsupportedStatus, "an unknown kind", "kind");
-    d.kind = ZETHUS_OP_CONV + 1;
+    d.kind = ZETHUS_OP_LOG + 1;
     expect_check(f, d, kUnsupportedStatus, "the first unassigned kind", "kind");
     d = valid_desc(ZETHUS_OP_GELU_TANH);
     d.dtype = static_cast<zethus_dtype>(DType::F64);
@@ -1826,6 +2132,11 @@ inline void op_run_without_a_context(Fixture& f) {
   X(op_conv_tiles)                        \
   X(op_conv_block_shapes)                 \
   X(op_conv_audio_shapes)                 \
+  X(op_conv_transpose)                    \
+  X(op_snake)                             \
+  X(op_clamp)                             \
+  X(op_mul)                               \
+  X(op_sqrt_log)                          \
   X(op_offsets_and_guards)                \
   X(op_block_shapes)                      \
   X(op_run_rejects_invalid)
