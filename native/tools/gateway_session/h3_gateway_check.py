@@ -39,7 +39,8 @@ sys.path.insert(0, str(ROOT / "backend"))
 ap = argparse.ArgumentParser()
 ap.add_argument("--real", action="store_true", help="the card: the HIP core, the real text encode (the caller holds the GPU lease)")
 ap.add_argument("--poststage", action="store_true",
-                help="after the job, run h3_hybrid.h3_poststage on its result (dispatch_generate does not, see the output)")
+                help="after the job, run h3_hybrid.h3_poststage on its result, unless dispatch_generate already did (it does when the "
+                     "pre-stage names a VAE component; the output says which)")
 ap.add_argument("--core", default="", help="the core executable (default: the host build, or the HIP build with --real)")
 ap.add_argument("--keyframes", default="none", choices=("none", "first", "last", "both"))
 ap.add_argument("--watch", type=float, default=12.0, help="CPU mode: seconds to let the admitted job run before the cancel")
@@ -119,6 +120,14 @@ core = subprocess.Popen(core_cmd, env=env, stdout=subprocess.PIPE, stderr=subpro
 verdict: dict = {"admitted": False}
 failed = True
 samplers: list = []
+# what the session receipt (--real) is written from; filled as the run goes
+core_version = ""
+os_counters: dict = {}
+cancel_info: dict = {}
+compare_files: list = []
+summary: dict | None = None
+post_keys = ("video_url", "output_file", "file_size_bytes", "frames", "duration_s", "vae_decode_ms", "audio_vae_ms", "mux_ms",
+             "staging_retained", "staging_cleaned")
 
 
 def stop_core() -> None:
@@ -137,7 +146,8 @@ try:
         print("the core did not become ready:", (core.stderr.read() if core.poll() is not None else "")[:800])
         sys.exit(2)
     try:
-        print("core version:", subprocess.run([str(core_exe), "--version"], capture_output=True, text=True, timeout=30).stdout.strip()[:200])
+        core_version = subprocess.run([str(core_exe), "--version"], capture_output=True, text=True, timeout=30).stdout.strip()
+        print("core version:", core_version[:200])
     except Exception:  # noqa: BLE001
         pass
 
@@ -313,6 +323,10 @@ try:
         latency_ms = (min(t for t in terminal_at if t >= cancel_requested_at[0]) - cancel_requested_at[0]) * 1000.0
         print(f"CANCEL: requested after {steps_done[0]} denoise steps; the terminal event came {latency_ms:.0f} ms later "
               f"(measured here at the gateway side, the pipe included)")
+        core_latency = next((e.get("cancel_latency_ms") for e in events if e.get("event") == "job_cancelled"), None)
+        cancel_info.update(requested_after_denoise_steps=steps_done[0], gateway_terminal_latency_ms=round(latency_ms, 1),
+                           core_cancel_latency_ms=core_latency, law_ms=250,
+                           within_law=(latency_ms <= 250.0 and (core_latency is None or core_latency <= 250.0)))
 
     for who, path, _proc in samplers:
         peak_ded = peak_shared = None
@@ -324,6 +338,7 @@ try:
         except OSError:
             pass
         print(f"OS COUNTERS ({who} process, sampled every ~5 s): peak dedicated {peak_ded} MB, peak shared {peak_shared} MB  [{path}]")
+        os_counters[who] = {"peak_dedicated_mb": peak_ded, "peak_shared_mb": peak_shared}
 
     result = verdict.get("result")
     if args.real and isinstance(result, dict):
@@ -339,7 +354,14 @@ try:
         steps_s = timing.get("step_times_s") or []
         if steps_s:
             print(f"STEP TIMES: {steps_s}  (last {steps_s[-1]:.3f} s; the gate's dense-flash ceiling is 10.54 s, converged 7.47 s)")
-        if args.poststage and not poststage_calls:
+        # --real installs no recorder, so whether the dispatch ran the post-stage is read from what it leaves: the pre-stage named a
+        # VAE component (will_run_poststage) and the result carries the decoded file. Running it again would find the latents popped.
+        ran_in_dispatch = bool(poststage_calls) or (will_run_poststage and bool(result.get("output_file") or result.get("video_url")))
+        if ran_in_dispatch:
+            print("POSTSTAGE (ran inside dispatch_generate):",
+                  json.dumps({k: result.get(k) for k in post_keys if result.get(k) is not None}, default=str))
+            verdict["poststage"] = {k: result.get(k) for k in post_keys}
+        elif args.poststage:
             # dispatch_generate did not run it (see above); the script does, with the same function and arguments the dispatch would
             merged = {**job, **prestage_seen}
             try:
@@ -360,6 +382,7 @@ try:
                                        "--out", str(out_json)], capture_output=True, text=True, timeout=300)
                 print("LATENT COMPARE (vs the Z-143 legacy anchor):")
                 print((proc.stdout or "")[-3500:], (proc.stderr or "")[-800:])
+                compare_files.append({"against": "z143_legacy_anchor", "receipt": str(out_json)})
                 golden = ROOT / "Temp" / "golden"
                 golden.mkdir(parents=True, exist_ok=True)
                 if args.save_latents_as:
@@ -379,11 +402,42 @@ try:
                                            "--out", str(out_other)], capture_output=True, text=True, timeout=300)
                     print(f"LATENT COMPARE (vs {name}):")
                     print((proc.stdout or "")[-3500:], (proc.stderr or "")[-800:])
+                    compare_files.append({"against": name, "receipt": str(out_other)})
             else:
                 print("LATENT COMPARE: the latents were not kept under", staged_dir)
     sys.stdout.flush()
     failed = (refused or not verdict["admitted"] or any(e.get("event") == "job_failed" for e in events)
               or (args.real and not isinstance(result, dict) and not args.cancel_after_steps))
+    if args.real:
+        # one receipt per leased session, written from what this run saw (the comparison receipts it made are listed, not copied)
+        try:
+            ready_event = json.loads(ready)
+        except ValueError:
+            ready_event = {}
+        post_seen = verdict.get("poststage") or {}
+        steps_seen = ((summary or {}).get("timing") or {}).get("step_times_s") or []
+        session = {
+            "schema": "zethus.native.h3_session/1",
+            "tag": args.tag, "job_id": JOB_ID, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "request": {"model": MODEL, "frames": args.frames, "resolution": args.resolution, "steps": args.steps, "seed": args.seed,
+                        "attention": args.attention or "auto", "keyframes": args.keyframes,
+                        "cancel_after_steps": args.cancel_after_steps, "activation": args.activation or "bf16",
+                        "poststage_requested": args.poststage, "reused_text": args.reuse_text or None},
+            "core": {"version": core_version, **{k: ready_event.get(k) for k in ("engine_kind", "protocol", "version", "commit", "backend",
+                                                                                   "gemm_implementation")}},
+            "outcome": verdict.get("outcome"),
+            "door": "REFUSED" if refused else ("ADMITTED" if verdict["admitted"] else "NOT ADMITTED"),
+            "cancel": cancel_info or None,
+            "os_counters": os_counters,
+            "result": summary,
+            "step_times_s": steps_seen, "last_step_s": steps_seen[-1] if steps_seen else None,
+            "poststage": {k: post_seen.get(k) for k in post_keys if post_seen.get(k) is not None} or None,
+            "latent_compare_receipts": compare_files,
+            "events": trace,
+        }
+        session_path = ROOT / "outputs" / "receipts" / f"{time.strftime('%Y%m%d-%H%M%S')}_{args.tag}_session.json"
+        session_path.write_text(json.dumps(session, indent=2, default=str), encoding="utf-8")
+        print(f"SESSION RECEIPT: {session_path}")
 finally:
     stop_core()
     if not args.keep:

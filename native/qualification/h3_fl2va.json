@@ -1,0 +1,15 @@
+{
+  "schema": "zethus.qualification/1",
+  "family": "h3_fl2va",
+  "state": "e2e_verified",
+  "backend": "hip",
+  "cell": "windows+gfx1100",
+  "receipts": [
+    "outputs/receipts/20261029-183552_z146_h3_complete_session.json",
+    "outputs/receipts/20261029-183719_z146_h3_cancel_leg_session.json",
+    "outputs/receipts/20261029-183552_z146_h3_complete_vs_native_det_a.json",
+    "outputs/receipts/20261029-182835_z146_h3_abi17_vs_native_host_det.json",
+    "outputs/receipts/20261029-183550_z146_h3_complete_latent_compare.json"
+  ],
+  "note": "A fixed-seed 832x480, 22-frame, 8-step job completes through the gateway's own functions on the hybrid route: the product's text pre-stage and CPU noise tape, the HIP core's 50-block DiT under Profile 4 with dense flash attention, and the Python VAE post-stage, which decodes 22 frames and the audio into a coherent prompt-faithful clip. The converged step is 4.64 s (the gate's ceiling is 7.47 s), the core's peak is 2.72 GB dedicated and 41 MB shared (under the runtime's 256 MiB floor, so 0.0 MB of spill), the output latents are byte-identical across five sessions and two builds, with the weights decoded on the device or on the host, and a cancel at denoise step 3 unwinds in 68 ms. It does not assert the Veda sparse attention (the core refuses veda by name and runs dense flash on auto; veda_predictor is not_used), nor the numeric floor of the Phase 3 gate: the latent cosine against the Z-143 anchor is 0.959 for the video and 0.995 for the audio, the 0.999 floor is not met, and the reference engine's own flash path against its Veda anchor is 0.934 and 0.987, so the form of that gate is Z-147's and Lead's decision. The official unshimmed run is Z-147 and routing stays at build_verified in native_routes.json until it passes. To withdraw the claim, set state to build_verified."
+}
