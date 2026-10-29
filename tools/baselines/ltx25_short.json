@@ -1,0 +1,245 @@
+{
+  "schema": "zethus.baseline/1",
+  "workload": "ltx25-short",
+  "family": "ltx25_distilled",
+  "reviewed": {
+    "author": "Agent-Lead-QA (OpenCode)",
+    "date": "2026-10-28",
+    "status": "frozen",
+    "plan": {
+      "doc": "docs/NATIVE_BACKEND_ARCHITECTURE_PLAN.md",
+      "sections": [
+        "2.1",
+        "12.3"
+      ],
+      "also": [
+        "2.2 Performance claim",
+        "13.3 Graph and output quality"
+      ]
+    },
+    "note": "Canonical workload ltx25-short per plan section 2.1: LTX 2.5 Distilled, fixed prompt and conditioning, fixed seed, 640x384, 17 frames, the exact distilled schedule, audio enabled. This file is the frozen record an optimization may not move; it is not a performance claim."
+  },
+  "frozen": {
+    "prompt": "a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air",
+    "negative_prompt": "",
+    "seed": 424242,
+    "width": 640,
+    "height": 384,
+    "frames": 17,
+    "fps": 24.0,
+    "steps": 8,
+    "solver": "distilled_8_steps_ancestral",
+    "guide_scale": 1.0,
+    "guide_phases": 2,
+    "alt_guide_scale": 1.0,
+    "alt_scale": 0.0,
+    "attention": "auto",
+    "memory_profile": 4,
+    "vram_shared_limit_mb": 0.0,
+    "audio": {
+      "enabled": true,
+      "sample_rate": 48000
+    },
+    "cfg_cache": {
+      "enabled": true,
+      "start_ratio": 0.65,
+      "interval": 2,
+      "norm_scale": 1
+    },
+    "export": {
+      "container": "mp4",
+      "codec": "h264",
+      "encoder": "libx264",
+      "preset": "medium",
+      "crf": 18,
+      "pix_fmt": "yuv420p",
+      "faststart": true
+    }
+  },
+  "frozen_sources": {
+    "geometry": "plan section 2.1 (640x384, 17 frames, audio enabled)",
+    "fps": "engine FAMILY_SPECS['ltx25_distilled'].fps",
+    "steps": "engine FAMILY_SPECS['ltx25_distilled'].steps",
+    "solver": "engine FAMILY_SPECS['ltx25_distilled'].gen_defaults.solver",
+    "guide_scale": "engine FAMILY_SPECS['ltx25_distilled'].gen_defaults.guide_scale",
+    "attention": "worker attention default",
+    "memory_profile": "config.MEMORY_PROFILE_VIDEO_DEFAULT == 4 (video pipelines stream blocks)",
+    "vram_shared_limit_mb": "config.VRAM_SHARED_LIMIT_MB (AGENTS.md rule 4)",
+    "audio_sample_rate": "engine FAMILY_SPECS['ltx25_distilled'].audio_sample_rate",
+    "cfg_cache": "engine_bridge worker env defaults",
+    "export": "backend/app/engine/exporter.py h264 defaults",
+    "seed": "chosen once and fixed; not tuned against any result"
+  },
+  "manifest": {
+    "path": "native/manifests/ltx2_5_distilled.json",
+    "sha256": "c9af8e8720174f05c0a593a37528efef0c2c17a5dd3b107ac93885f0fae0f5af",
+    "component_digest_scope": "tensor_table_sha256, binding_table_sha256 and config_sha256 as the manifest records them: these hash the tensor and binding tables and the embedded config, not the whole file, so they detect structural drift but cannot prove the weights on disk are untouched. A whole-file digest belongs in the content-addressed artifact store per plan 12.3 and is deliberately absent here rather than faked.",
+    "whole_file_digest": null,
+    "components": [
+      {
+        "id": "transformer",
+        "path": "ltx_video/ltx_2_5/ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors",
+        "rule": "LTXV_MODEL_COMFY_PREFIX_MAP",
+        "file_size": 19483116168,
+        "tensor_count": 6779,
+        "tensor_table_sha256": "3e2310324e00b5f66b4a15443a9467c3251540d4d1d8681f4d8215bd89cc8f3e",
+        "binding_table_sha256": "cd8be3179b4862417c34c908fa6eef4fa1ec2690e6f125f6970dc74e09b48dcd",
+        "config_sha256": "13be9edf16635af90dfb02881d87383256e20583ccdd825dd424a2d7b6923855"
+      },
+      {
+        "id": "video_vae",
+        "path": "ltx_video/ltx_2_5/ltx-2.5-22b_video_vae_bf16.safetensors",
+        "rule": "VIDEO_VAE_SPLIT",
+        "file_size": 1452269922,
+        "tensor_count": 170,
+        "tensor_table_sha256": "ad6d2b0ddb0e9c81dd4a4111d7fa1f921f9719eb0f9690e5a1863ad3a55c61f9",
+        "binding_table_sha256": "7c202cc96f40ac0527f45c7c6e3eefce234cc6ed8deece30a3e91afe58649e95",
+        "config_sha256": "5c73682dd43168e289a93a93cceb8f38e05a495496da10a90ed1873f0bf0838f"
+      },
+      {
+        "id": "audio_vae",
+        "path": "ltx_video/ltx_2_5/ltx-2.5-22b_audio_vae_bf16.safetensors",
+        "rule": "AUDIO_VAE_SPLIT",
+        "file_size": 106546028,
+        "tensor_count": 102,
+        "tensor_table_sha256": "10ac9388275943f5765f8d7466e7cb5ac579d214087faa645348a0d19c06cf2c",
+        "binding_table_sha256": "4a7e62e0a749539a74b1ceec7311ede324d024318616e5e4131ed737ac270ef3",
+        "config_sha256": "038dd668a738e4c60cde537925b1763bd28e767879bce776272b3d6e12418b46"
+      },
+      {
+        "id": "vocoder",
+        "path": "ltx_video/ltx_2_5/ltx-2.5-22b_vocoder_bf16.safetensors",
+        "rule": "VOCODER_COMFY_KEYS_FILTER",
+        "file_size": 258355696,
+        "tensor_count": 1227,
+        "tensor_table_sha256": "674a15c5313af2dd511d926724f1c105a829a1239038f8619f84d7c001457276",
+        "binding_table_sha256": "769802e8c404f0c04923b9b325cbb1f8ce6a1f44df050d2f67b5c33985f208ee",
+        "config_sha256": "038dd668a738e4c60cde537925b1763bd28e767879bce776272b3d6e12418b46"
+      },
+      {
+        "id": "text_embedding_projection",
+        "path": "ltx_video/ltx_2_5/ltx-2.5-22b_text_embedding_projection_bf16.safetensors",
+        "rule": "TEXT_EMBEDDING_PROJECTION_KEY_OPS",
+        "file_size": 2312126712,
+        "tensor_count": 4,
+        "tensor_table_sha256": "7bc3c947676669b6521f5b35be6dea211c6bb5fd3dd9213feb207837e9e00fad",
+        "binding_table_sha256": "d268f616415b9dbb370e7e9facf80bf8575fd995d19ec82cedeaf12db4318f29",
+        "config_sha256": "a00b19479d6e73b6a757b846d633490b363d701950bffd2cc5d160e0fec35a59"
+      },
+      {
+        "id": "video_connector",
+        "path": "ltx_video/ltx_2_5/ltx-2.5-22b_video_embeddings_connector_int8_convrot.safetensors",
+        "rule": "VIDEO_EMBEDDINGS_CONNECTOR_KEY_OPS",
+        "file_size": 1615737560,
+        "tensor_count": 225,
+        "tensor_table_sha256": "3c86a0fa4c29d00a0eb8caa4727ecbea9be2ae1c28c00aa5e137a0b9ab5a9204",
+        "binding_table_sha256": "940ce45f3af23a523a4232c00e857c3eecd53b67ce902bc0a7f9f1fd04f162f7",
+        "config_sha256": "13be9edf16635af90dfb02881d87383256e20583ccdd825dd424a2d7b6923855"
+      },
+      {
+        "id": "audio_connector",
+        "path": "ltx_video/ltx_2_5/ltx-2.5-22b_audio_embeddings_connector_int8_convrot.safetensors",
+        "rule": "AUDIO_EMBEDDINGS_CONNECTOR_KEY_OPS",
+        "file_size": 405254656,
+        "tensor_count": 225,
+        "tensor_table_sha256": "347e66e51bb499afcd53d25cb724fc16db39ed05633e9f835ae4748caef31ada",
+        "binding_table_sha256": "6a3255156b75d903729f8bcec8972db273217c66c0ac7df264510f8dae0ebe0d",
+        "config_sha256": "13be9edf16635af90dfb02881d87383256e20583ccdd825dd424a2d7b6923855"
+      },
+      {
+        "id": "spatial_upscaler",
+        "path": "ltx_video/upscalers/ltx-2.5-spatial-upscaler-x2-1.0_bf16.safetensors",
+        "rule": "IDENTITY",
+        "file_size": 995778752,
+        "tensor_count": 72,
+        "tensor_table_sha256": "9bfcb6f6b7c130a0b3e081ede052d3ecfd2a29a0a05109295c784ad0443c6040",
+        "binding_table_sha256": "60f58751bef858e8a9a96cf9b49841c82449f42bdbb1094abef5cca8550b6b3b",
+        "config_sha256": "643826c3dc22a3627768ee4245554ee9aad293f3f7746e1bd486c92ec1b8b03d"
+      },
+      {
+        "id": "temporal_upscaler",
+        "path": "ltx_video/upscalers/ltx-2.5-temporal-upscaler-x2-1.0_bf16.safetensors",
+        "rule": "IDENTITY",
+        "file_size": 261944000,
+        "tensor_count": 72,
+        "tensor_table_sha256": "57fe4408a9c8baffc733b14042a9512961851a6811f69935a18fecce5955b4a0",
+        "binding_table_sha256": "60f58751bef858e8a9a96cf9b49841c82449f42bdbb1094abef5cca8550b6b3b",
+        "config_sha256": "3835f1f41144bb96252779d1511373fc8e14d4a9fffff605a27fa500e9f8ac02"
+      },
+      {
+        "id": "text_encoder",
+        "path": "encoders/gemma4-12b-ltx-v1/gemma4-12b-ltx-v1_int8_convrot.safetensors",
+        "rule": "IDENTITY",
+        "file_size": 12923893224,
+        "tensor_count": 1322,
+        "tensor_table_sha256": "b6900fd5de80a0a2a66e02b9bdec3553da5014b26a91cc053a127a555292bdcb",
+        "binding_table_sha256": "c39a752a9bc22148ef54dd140f03f90c6c93a1dbab594b1c8356001ec095f9e1",
+        "config_sha256": "a00b19479d6e73b6a757b846d633490b363d701950bffd2cc5d160e0fec35a59"
+      }
+    ]
+  },
+  "tolerances": {
+    "provisional": true,
+    "ratification": "These are fixed before optimization, as the plan requires, but no hybrid receipt exists yet, so they are provisional until the first Phase 2 gate receipt. Changing them afterwards is a baseline update under plan 12.3: reason, affected capability cells, old and new values, before/after receipts, reviewer approval. An optimization may never widen its own tolerance.",
+    "video": {
+      "psnr_db_min": 32.0,
+      "ssim_min": 0.96,
+      "frame_count_exact": true,
+      "width_exact": true,
+      "height_exact": true,
+      "duration_seconds_tolerance": 0.05
+    },
+    "tensor": {
+      "latent_cosine_min": 0.999,
+      "connector_cosine_min": 0.999,
+      "vae_output_psnr_db_min": 32.0
+    },
+    "audio": {
+      "rms_relative_tolerance": 0.02,
+      "sample_rate_exact": 48000,
+      "duration_seconds_tolerance": 0.05
+    },
+    "memory": {
+      "vram_shared_mb_max": 0.0,
+      "vram_dedicated_peak_mb_max": 21280
+    },
+    "cancel": {
+      "cancel_latency_ms_max": 250
+    }
+  },
+  "phases": {
+    "contract": "plan section 2.2 requires separate cold load, text encode, denoise, VAE, audio/vocoder, export and end-to-end timings. A receipt that reports only end-to-end cannot support a 1.5x claim.",
+    "required": [
+      "cold_load",
+      "text_encode",
+      "denoise",
+      "vae_decode",
+      "audio_vocoder",
+      "export",
+      "end_to_end"
+    ],
+    "rules": {
+      "every_phase_seconds_positive": true,
+      "component_sum_lte_end_to_end": true,
+      "end_to_end_gte_largest_phase": true,
+      "end_to_end_slack_seconds_max": 2.0
+    }
+  },
+  "claim": {
+    "warmup_runs": 2,
+    "measured_runs_min": 5,
+    "cv_max_percent": 3.0,
+    "target_speedup": 1.5,
+    "non_target_slowdown_budget_percent": 5.0,
+    "no_unreported_fallback": true,
+    "requires_execution_mode": "hybrid",
+    "receipt_fields": [
+      "execution_mode",
+      "component_routes",
+      "kernel_ids",
+      "vram_shared_mb",
+      "cancel_latency_ms",
+      "phases"
+    ]
+  }
+}
