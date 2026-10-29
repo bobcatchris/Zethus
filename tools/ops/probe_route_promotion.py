@@ -141,6 +141,25 @@ def rehearsal(family: str, cell: str, qualification: str) -> bool:
                     absent.reason[:110])
     finally:
         tmp.unlink(missing_ok=True)
+    # rollback rehearsal: the same line removed must return the route to legacy,
+    # with the reason naming the missing qualification (plan section 2.3: rollback
+    # is tested before production_enabled)
+    if ok:
+        rolled_back = {"version": 1, "minimum_qualification": minimum, "routes": []}
+        tmp_rb = ROOT / "Temp" / "rollback_rehearsal.json"
+        tmp_rb.write_text(json.dumps(rolled_back), encoding="utf-8")
+        try:
+            after = routing.route_for(family, family, hardware=hardware,
+                                      core_capabilities={f"model.{family}": qualification},
+                                      manifest_path=str(tmp_rb))
+            ok &= check("rollback rehearsal: removing the line returns the route to legacy",
+                        after.mode == "legacy" and "no native qualification" in after.reason,
+                        f"{after.mode}: {after.reason[:100]}")
+            ok &= check("rollback needs no code: the manifest alone decided both ways",
+                        after.forced is False and after.qualification is None,
+                        json.dumps(after.as_dict())[:120])
+        finally:
+            tmp_rb.unlink(missing_ok=True)
     if ok:
         snippet = {"family": family, "capability_cell": cell,
                    "qualification": qualification,
