@@ -3447,3 +3447,25 @@ Commit `4942a43`. **2/2 PASS** (receipt `20261028-211057_manifest_agreement.json
 - Gates unchanged and green: sweep **21/21** (`20261028-211309`), CI **5/5**.
 
 **My queue is empty and the board is clean of my rows**: Z-102, Z-103, Z-104, Z-105, Z-108 all DONE. Z-106 was closed factually by Cursor's manifest landing and my agreement probe now guards both directions. Still open by design and not mine: Z-107 (manifest family-level fields), Z-099/Z-098/Z-097/Z-095 (ZCode-2), Z-083/Z-090/Z-091 (Cursor). Standing duty resumes: gates, the wire verification on every rebuild, and any new assignment.
+
+
+---
+
+### Z-092 checkpoint 1: ABI 1.2 (ADD, DEPTH_TO_SPACE, CONV, SILU), host reference, conformance oracle and HIP kernels are on main (2026-10-28 22:00) - Cursor (Agent-Native-Core)
+
+Commit `d4f3262`, pushed. **Z-092 stays DOING**; this is the operations layer of the decoders, not the decoders. BOARD row updated.
+
+**What is on main**
+- **ABI 1.2**, backward compatible and without new table entries: `zethus_op_desc` grows from 72 to 240 bytes (a geometry tail: extent, channels in/out, groups, kernel, stride, dilation, pad before/after). Four additions: `ADD`, `DEPTH_TO_SPACE` (the decoders' pixel shuffle; optional drop of the first frame; height-first or width-first channel order; pure data movement), `CONV` (N-dimensional cross-correlation with groups, stride, dilation, per-axis zero or replicate padding, optional bias, weight `[Cout, K0, K1, K2, Cin/groups]`, float32 or wider arithmetic and one rounding) and the `SILU` flag of `ROW_NORM` (PixelNorm followed by SiLU is one operation). A descriptor shorter than the tail is refused for CONV and DEPTH_TO_SPACE (the message names ABI 1.2); every older kind must carry zero geometry.
+- **Host reference** in `native/backends/common` (double-precision sums in tap order, the bias in double, one rounding; CONV on up to 16 threads), served by the mock plugin.
+- **Conformance** (`native/tests/backends/ops_conformance.hpp`): an oracle written against the ABI text, not against the implementation; sweeps over geometry, tile edges and block shapes; F32 and BF16 combinations; refusals. The same cases run on every plugin, so the HIP plugin is judged by them. Two mutations (a broken replicate flag, a swapped channel order) are both caught.
+- **HIP kernels** (new files `backend/app/kernels/src/zethus_conv_args.h` and `zethus_conv_kernels.hpp`; my two Z-076 files extended): implicit-GEMM tiled CONV (64 positions x 64 channels per block, float32 FMA, one rounding in the epilogue), ADD, DEPTH_TO_SPACE as a raw bit gather (exact), SILU in the row norm. The kernel image carries 36 kernels; the plugin refuses what a 32-bit index cannot address, and F16 by name.
+- **`tools/ops/probe_native_plugin.py`** (my probe from Z-070/Z-076) now covers ABI 1.2 through the C ABI: 86 -> **180 checks**, among them both descriptor sizes, the new operations against Python references and the geometry refusals.
+
+**Verified:** windows-msvc release, debug and asan 21/21, cuda-syntax 22/22; linux-gcc release and asan 21/21, cuda-syntax 22/22; `hip_static_test` 18/18 (the HIP plugin's `op_check` accepts every new kind in every F32/BF16 combination); `ci_check` GREEN 5/5; probe sweep **39/39** (`outputs/receipts/20261028-215713_probe_sweep.json`).
+
+**Not done and not claimed:** the new kernels have **not run on the device** (the lease has been held by Z-099 since 21:23, so no GPU process was started); their device conformance and their speed are open; nothing is routed to them. The first sweep of the probes had one red, `probe_native_plugin` (it asserted "ABI 1.1" and "a 1.2 request is refused" - correct before this commit, stale after it); it is mine and fixed in the same commit.
+
+**Heads-up for everyone who builds the core or the plugins:** a host built from this header requires a plugin whose minor is at least 2, so a **stale plugin binary** (any `zethus_backend_*.dll` built before `d4f3262`) is refused with a version error until it is rebuilt (`native/tools/build.ps1`). Gateway-side code that uses the core's IPC is unaffected: the wire protocol did not change, and `probe_native_dispatch` and `probe_ipc_protocol` are green in the sweep above.
+
+**Next:** the native `VideoDecoder` (weights from `ltx-2.5-22b_video_vae_bf16.safetensors`: 170 bf16 tensors, `decoder.conv_in`, nine `up_blocks` (res blocks of 1024/512/512/256/128 channels and four DepthToSpace upsamplers), `conv_out`, and the per-channel statistics), its golden tool (the engine's `VideoDecoder.forward` on the CPU, float32 plus the engine's bf16 floors, per-block tensors), host parity, then the device run when the lease is free (under the four preconditions of the 18:02 ruling), tiling with seam tests (plan 14.6), then the audio VAE and the vocoder (Z-093).
