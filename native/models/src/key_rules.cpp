@@ -125,6 +125,14 @@ KeyRule KeyRule::vae_split(std::string name, std::string prefix) {
   return r;
 }
 
+KeyRule KeyRule::function(std::string name, FileRule apply) {
+  KeyRule r;
+  r.kind_ = Kind::Function;
+  r.name_ = std::move(name);
+  r.function_ = apply;
+  return r;
+}
+
 MappedNames map_names(const KeyRule& rule, std::span<const std::string_view> names) {
   MappedNames out;
   out.mappings.reserve(names.size());
@@ -184,6 +192,12 @@ MappedNames map_names(const KeyRule& rule, std::span<const std::string_view> nam
           out.mappings.push_back({i, std::move(key)});
         }
       }
+      break;
+    }
+
+    case KeyRule::Kind::Function: {
+      // The function is the reference's own preprocessing and sees the names exactly as the file stores them.
+      if (rule.file_rule() != nullptr) out = rule.file_rule()(names);
       break;
     }
   }

@@ -16,6 +16,8 @@
 
 #include "zethus/formats/json.hpp"
 #include "zethus/formats/safetensors.hpp"
+#include "zethus/models/binding.hpp"
+#include "zethus/models/h3.hpp"
 #include "zethus/models/ltx25.hpp"
 #include "zethus/models/manifest.hpp"
 #include "zethus/runtime/paths.hpp"
@@ -218,4 +220,171 @@ ZT_TEST(real, a_ranged_copy_agrees_with_the_mapping_and_chunks_cover_a_large_ten
   Sha256 whole;
   whole.update(*mapped);
   ZT_CHECK_EQ(digest_hex(pieces.finish()), digest_hex(whole.finish()));
+}
+
+// ------------------------------------------------------------------------------ MiniMax H3 FL2VA
+// The family's six files (about 54 GB) and its committed manifest. The expected values were produced by
+// native/tests/oracle/h3_oracle.py (`check` recomputes the whole manifest from the files with the reference
+// loader's own functions), and `zethus-core manifest verify` agrees with it.
+
+namespace {
+
+// Skips the calling case unless all six files of the H3 family are present.
+void need_all_h3_files() {
+  for (const h3::FileSpec& f : h3::fl2va_files()) {
+    if (!locate_checkpoint(root(), f.path)) {
+      ZT_SKIP("'" + std::string(f.path) + "' is not under " + path_to_utf8(root()) + " (set ZETHUS_CKPTS_DIR)");
+    }
+  }
+}
+
+std::filesystem::path h3_file_of(std::string_view id) {
+  for (const h3::FileSpec& f : h3::fl2va_files()) {
+    if (f.id == id) return locate_checkpoint(root(), f.path).value();
+  }
+  zt::fatal(__FILE__, __LINE__, "unknown H3 component " + std::string(id));
+}
+
+}  // namespace
+
+ZT_TEST(real_h3, the_committed_manifest_matches_every_file) {
+  need_all_h3_files();
+  const Result<Manifest> m = load_manifest(repo_file("native/manifests/h3_fl2va.json"));
+  ZT_REQUIRE_OK(m);
+  ZT_CHECK_EQ(m->family, "h3_fl2va");
+  ZT_REQUIRE(m->components.size() == h3::fl2va_files().size());
+  for (const h3::FileSpec& f : h3::fl2va_files()) {
+    const ManifestComponent* c = m->find(f.id);
+    ZT_REQUIRE(c != nullptr);
+    ZT_CHECK_EQ(c->path, f.path);
+  }
+
+  for (const ComponentVerdict& v : verify_manifest(*m, root(), false)) {
+    if (v.verdict != Verdict::Match) {
+      std::string why;
+      for (const std::string& p : v.problems) why += "\n    " + p;
+      zt::record_failure(__FILE__, __LINE__, "component " + v.id + " does not match the manifest:" + why);
+    }
+  }
+}
+
+ZT_TEST(real_h3, the_committed_manifest_declares_the_section_73_family_fields) {
+  // The values the gateway's family table and the reference schedule declare for this family;
+  // probe_manifest_agreement.py and h3_oracle.py hold the manifest to the same numbers from the other side.
+  const Result<Manifest> m = load_manifest(repo_file("native/manifests/h3_fl2va.json"));
+  ZT_REQUIRE_OK(m);
+  ZT_REQUIRE(m->family_fields.has_value());
+  const ManifestFamilyFields& f = m->family_fields.value();
+  ZT_CHECK_EQ(f.scheduler, std::string("shifted_flow_20_steps_euler"));
+  ZT_REQUIRE_EQ(f.stage_1_sigmas.size(), 21u);  // twenty steps
+  ZT_CHECK(f.stage_1_sigmas.front() == 1.0 && f.stage_1_sigmas.back() == 0.0);
+  ZT_CHECK(f.stage_2_sigmas.empty() && f.stage_2_compact_sigmas.empty());  // one stage
+  ZT_CHECK(f.shift == 12.0 && f.audio_shift == 3.0);  // the video stream's (family table) and the audio stream's (reference)
+  ZT_CHECK(f.fps == 24.0);
+  ZT_CHECK_EQ(f.size_snap, 16u);
+  ZT_CHECK((f.frame_formula == std::array<std::uint32_t, 2>{17, 5}));
+  ZT_CHECK_EQ(f.frame_min, 22u);
+  ZT_CHECK_EQ(f.audio_sample_rate, 32000u);
+  ZT_CHECK_EQ(f.quant.size(), m->components.size());
+  ZT_CHECK_EQ(f.min_abi, std::string("1.4"));
+  ZT_CHECK(f.golden_workloads.empty());
+  // what the seeder writes for this family is what the file declares
+  const ManifestFamilyFields seeded = h3_fl2va_family_fields();
+  ZT_CHECK(seeded.scheduler == f.scheduler && seeded.stage_1_sigmas == f.stage_1_sigmas && seeded.fps == f.fps &&
+           seeded.shift == f.shift && seeded.audio_shift == f.audio_shift && seeded.min_abi == f.min_abi &&
+           seeded.quant == f.quant && seeded.golden_workloads == f.golden_workloads &&
+           seeded.backend_capabilities == f.backend_capabilities && seeded.attention_modes == f.attention_modes &&
+           seeded.cache_modes == f.cache_modes);
+}
+
+ZT_TEST(real_h3, no_file_needs_the_fallback_and_only_the_video_vae_drops_tensors) {
+  const Result<Manifest> m = load_manifest(repo_file("native/manifests/h3_fl2va.json"));
+  ZT_REQUIRE_OK(m);
+  for (const ManifestComponent& c : m->components) {
+    ZT_CHECK(!c.passthrough);
+    // the video VAE's two latent statistics are the reference's to pop; every other tensor is bound exactly once
+    ZT_CHECK_EQ(c.skipped, c.id == "video_vae" ? 2u : 0u);
+    ZT_CHECK_EQ(c.binding_count, c.tensor_count - c.skipped);
+  }
+}
+
+ZT_TEST(real_h3, the_rules_rename_what_the_reference_renames_in_the_real_files) {
+  need_all_h3_files();
+
+  // the text encoder: the file holds model.embed_tokens.weight, so every "model." key moves under language_model.
+  {
+    const Result<SafetensorsFile> file = SafetensorsFile::open(h3_file_of("text_encoder"));
+    ZT_REQUIRE_OK(file);
+    ZT_CHECK(file->index().find("model.embed_tokens.weight") != nullptr);
+    std::size_t under_model = 0;
+    for (const TensorInfo& t : file->index().tensors) under_model += t.name.rfind("model.", 0) == 0 ? 1 : 0;
+    ZT_CHECK(under_model > 0);
+    const Result<BindingSet> b = bind_tensors(h3::rule_for(h3::Component::TextEncoder), file->index());
+    ZT_REQUIRE_OK(b);
+    std::size_t under_language_model = 0;
+    for (const Binding& x : b->bindings) {
+      ZT_CHECK(x.target.rfind("model.", 0) != 0);
+      under_language_model += x.target.rfind("language_model.", 0) == 0 ? 1 : 0;
+    }
+    ZT_CHECK_EQ(under_language_model, under_model);
+  }
+
+  // the audio VAE: each weight-norm pair moves to the parametrization names, one for one
+  {
+    const Result<SafetensorsFile> file = SafetensorsFile::open(h3_file_of("audio_vae"));
+    ZT_REQUIRE_OK(file);
+    std::size_t pairs = 0;
+    for (const TensorInfo& t : file->index().tensors) {
+      const bool g = t.name.size() > 9 && t.name.compare(t.name.size() - 9, 9, ".weight_g") == 0;
+      const bool v = t.name.size() > 9 && t.name.compare(t.name.size() - 9, 9, ".weight_v") == 0;
+      pairs += (g || v) ? 1 : 0;
+    }
+    ZT_CHECK(pairs > 0);
+    const Result<BindingSet> b = bind_tensors(h3::rule_for(h3::Component::AudioVae), file->index());
+    ZT_REQUIRE_OK(b);
+    std::size_t renamed = 0;
+    for (const Binding& x : b->bindings) renamed += x.target.find(".parametrizations.weight.original") != std::string::npos ? 1 : 0;
+    ZT_CHECK_EQ(renamed, pairs);
+    ZT_CHECK_EQ(b->skipped, 0u);
+  }
+
+  // the transformer and the predictor: no wrapper prefix survives, and the three attention modules sit under blocks.
+  for (const char* id : {"transformer", "veda_predictor"}) {
+    const Result<SafetensorsFile> file = SafetensorsFile::open(h3_file_of(id));
+    ZT_REQUIRE_OK(file);
+    const Result<BindingSet> b = bind_tensors(h3::rule_for(std::string_view(id) == "transformer" ? h3::Component::Transformer
+                                                                                               : h3::Component::VedaPredictor),
+                                              file->index());
+    ZT_REQUIRE_OK(b);
+    ZT_CHECK_EQ(b->bindings.size(), file->index().tensors.size());
+    for (const Binding& x : b->bindings) {
+      ZT_CHECK(x.target.rfind("model.diffusion_model.", 0) != 0 && x.target.rfind("diffusion_model.", 0) != 0);
+      ZT_CHECK(x.target.find(".attn.linear_attention.") == std::string::npos ||
+               x.target.find(".attn.vdn.linear_attention.") != std::string::npos);
+    }
+  }
+}
+
+ZT_TEST(real_h3, every_tensor_is_addressable_and_both_of_its_ends_are_readable) {
+  need_all_h3_files();
+  std::uint64_t total_tensors = 0;
+  for (const h3::FileSpec& f : h3::fl2va_files()) {
+    const Result<SafetensorsFile> file = SafetensorsFile::open(h3_file_of(f.id));
+    ZT_REQUIRE_OK(file);
+    const SafetensorsIndex& ix = file->index();
+    ZT_CHECK_EQ(ix.file_size, std::filesystem::file_size(file->path()));
+    std::uint64_t sum = 0;
+    for (const TensorInfo& t : ix.tensors) {
+      const Result<std::span<const std::byte>> bytes = file->tensor_bytes(t);
+      ZT_REQUIRE_OK(bytes);
+      ZT_REQUIRE(bytes->size() == t.nbytes);
+      if (t.nbytes > 0) {
+        sum += static_cast<std::uint8_t>(bytes->front());
+        sum += static_cast<std::uint8_t>(bytes->back());
+      }
+      ++total_tensors;
+    }
+    ZT_CHECK(sum != 0);  // an all-zero checkpoint would be a read failure, not a model
+  }
+  ZT_CHECK_EQ(total_tensors, 1035u + 16800 + 2054 + 850 + 1087 + 322);
 }

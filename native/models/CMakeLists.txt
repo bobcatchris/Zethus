@@ -1,8 +1,9 @@
 # Model-family knowledge: the key rules that map checkpoint tensor names onto component names, the
-# LTX 2.5 Distilled file set, and the manifests that pin it.
+# LTX 2.5 Distilled and MiniMax H3 FL2VA file sets, and the manifests that pin them.
 add_library(zethus_models STATIC
     src/binding.cpp
     src/digest.cpp
+    src/h3.cpp
     src/key_rules.cpp
     src/ltx25.cpp
     src/manifest.cpp

@@ -2,13 +2,18 @@
 // model's parameters have.
 //
 // These are ports of the reference loader's rules, kept byte-for-byte equivalent so a native load
-// binds exactly the tensors the reference load binds. Three things are ported:
+// binds exactly the tensors the reference load binds. Four things are ported:
 //
 //   SdOps              the reference "state dict ops": an ordered list of key matchers (prefix and
 //                      suffix), key replacements and key-rewriting operations.
 //   strip_model_prefix a wrapper prefix ("model." / "velocity_model.") some exporters add, removed
 //                      from the front as many times as it repeats.
 //   VAE splitting      a combined encoder/decoder file whose per-channel statistics belong to both.
+//   FileRule           a rule written as a function over every name of the file, for a reference loader
+//                      that decides per file and not per key (the MiniMax H3 loaders: a root that is
+//                      renamed or removed depending on which keys the file holds, statistics that are
+//                      dropped by name). The function is a direct port of the reference's own and is
+//                      not preceded by the wrapper-prefix strip above.
 //
 // Quirks that are kept on purpose because the reference files rely on them:
 //   * A key is accepted when it satisfies ANY matcher. With no matcher at all nothing is accepted
@@ -89,28 +94,6 @@ class SdOps {
   std::vector<KeyRewriteOp> rewrites_;
 };
 
-// A named way to turn the names in one file into the names a component expects.
-class KeyRule {
- public:
-  enum class Kind { Identity, SdOps, VaeSplit };
-
-  static KeyRule identity(std::string name);
-  static KeyRule sd_ops(SdOps ops);
-  // prefix is the component prefix of the combined file ("vae." or "audio_vae.").
-  static KeyRule vae_split(std::string name, std::string prefix);
-
-  Kind kind() const noexcept { return kind_; }
-  const std::string& name() const noexcept { return name_; }
-  const std::string& vae_prefix() const noexcept { return vae_prefix_; }
-  const SdOps* ops() const noexcept { return ops_ ? &*ops_ : nullptr; }
-
- private:
-  Kind kind_{Kind::Identity};
-  std::string name_;
-  std::string vae_prefix_;
-  std::optional<SdOps> ops_;
-};
-
 // One source tensor reaching one target name. A source can reach several targets (the VAE statistics).
 struct NameMapping {
   std::uint32_t source;  // index into the names that were passed in
@@ -121,6 +104,36 @@ struct MappedNames {
   std::vector<NameMapping> mappings;  // in source order, then target order
   std::uint32_t skipped = 0;          // sources the rule does not claim
   bool passthrough = false;           // the "already in the model's own naming" fallback was taken
+};
+
+// A rule written as a function over every name of the file. It returns the whole mapping, so it can decide
+// from the file (which keys it holds) as well as from one key; `skipped` counts the names it drops and
+// `passthrough` stays false unless the function itself takes a fallback and says so.
+using FileRule = MappedNames (*)(std::span<const std::string_view> names);
+
+// A named way to turn the names in one file into the names a component expects.
+class KeyRule {
+ public:
+  enum class Kind { Identity, SdOps, VaeSplit, Function };
+
+  static KeyRule identity(std::string name);
+  static KeyRule sd_ops(SdOps ops);
+  // prefix is the component prefix of the combined file ("vae." or "audio_vae.").
+  static KeyRule vae_split(std::string name, std::string prefix);
+  static KeyRule function(std::string name, FileRule apply);
+
+  Kind kind() const noexcept { return kind_; }
+  const std::string& name() const noexcept { return name_; }
+  const std::string& vae_prefix() const noexcept { return vae_prefix_; }
+  const SdOps* ops() const noexcept { return ops_ ? &*ops_ : nullptr; }
+  FileRule file_rule() const noexcept { return function_; }
+
+ private:
+  Kind kind_{Kind::Identity};
+  std::string name_;
+  std::string vae_prefix_;
+  std::optional<SdOps> ops_;
+  FileRule function_ = nullptr;
 };
 
 // Applies the rule to every name. The names are the keys exactly as stored in the file.

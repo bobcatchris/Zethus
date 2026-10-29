@@ -133,13 +133,15 @@ void print_help(std::ostream& out) {
   out << "zethus-core: native checkpoint tooling (no GPU is touched)\n"
          "\n"
          "  version                                        build information\n"
-         "  components                                     the LTX 2.5 Distilled components and their key rules\n"
+         "  components [--family KEY]                      a family's components and their key rules\n"
+         "                                                 (ltx25_distilled when --family is not given)\n"
          "  inspect <file> [--tensors] [--json]            header summary of a .safetensors file\n"
-         "  bind <file> --component <id> [--list]          how the loader binds the file's tensors\n"
+         "  bind <file> --component <id> [--family KEY] [--list]\n"
+         "                                                 how the loader binds the file's tensors\n"
          "  hash <file>                                    SHA-256 of a whole file\n"
          "  backends [--plugin-dir DIR] [--json]           the backend plugins beside this program: what each says\n"
          "                                                 it is and which GEMM combinations it lists (static only)\n"
-         "  manifest seed [--ckpts DIR] [--out FILE] [--file-digest]\n"
+         "  manifest seed [--family KEY] [--ckpts DIR] [--out FILE] [--file-digest]\n"
          "                                                 measure the family's files into a manifest\n"
          "  manifest verify [--manifest FILE] [--ckpts DIR] [--file-digest]\n"
          "                                                 compare the files with a manifest\n"
@@ -174,9 +176,22 @@ int cmd_version(std::ostream& out) {
   return kExitOk;
 }
 
-int cmd_components(std::ostream& out) {
+// The family a command works on: --family, else LTX 2.5 Distilled (the first family this tool measured).
+// A spelling the manifests accept (ltx2_5_distilled) is the same family as its canonical key.
+std::string family_arg(const Parsed& p) { return p.value("family", "ltx25_distilled"); }
+
+std::string unknown_family_message(const std::string& family) {
+  std::string known;
+  for (const std::string_view key : models::known_families()) known += (known.empty() ? "" : ", ") + std::string(key);
+  return "unknown family '" + family + "' (known: " + known + ")";
+}
+
+int cmd_components(const Parsed& p, std::ostream& out, std::ostream& err) {
+  const std::string family = family_arg(p);
+  const std::vector<models::FamilyComponent> list = models::family_components(family);
+  if (list.empty()) return usage_error(err, unknown_family_message(family));
   out << "component                   shipped  rule\n";
-  for (const models::ltx25::ComponentSpec& c : models::ltx25::components()) {
+  for (const models::FamilyComponent& c : list) {
     out << strf("%-27s %-8s %s\n", std::string(c.id).c_str(), c.shipped ? "yes" : "no", std::string(c.rule).c_str());
   }
   return kExitOk;
@@ -262,20 +277,24 @@ int cmd_inspect(const Parsed& p, std::ostream& out, std::ostream& err) {
 // -------------------------------------------------------------------------------------------- bind
 
 int cmd_bind(const Parsed& p, std::ostream& out, std::ostream& err) {
+  const std::string family = family_arg(p);
   const std::string id = p.value("component");
   if (id.empty()) return usage_error(err, "bind needs --component <id> (see 'zethus-core components')");
-  const models::ltx25::ComponentSpec* spec = models::ltx25::find_component(id);
-  if (spec == nullptr) return usage_error(err, "unknown component '" + id + "' (see 'zethus-core components')");
+  if (models::family_components(family).empty()) return usage_error(err, unknown_family_message(family));
+  const models::KeyRule* found = models::component_rule(family, id);
+  if (found == nullptr) {
+    return usage_error(err, "unknown component '" + id + "' (see 'zethus-core components --family " + family + "')");
+  }
 
   Result<SafetensorsFile> opened = SafetensorsFile::open(path_from_utf8(p.positional[0]));
   if (!opened) return fail(err, opened.error());
   const SafetensorsIndex& ix = opened->index();
-  const models::KeyRule& rule = models::ltx25::rule_for(spec->component);
+  const models::KeyRule& rule = *found;
 
   Result<models::BindingSet> bound = models::bind_tensors(rule, ix);
   if (!bound) return fail(err, bound.error());
 
-  out << "component:  " << spec->id << "\n"
+  out << "component:  " << id << "\n"
       << "rule:       " << rule.name() << "\n"
       << "tensors:    " << grouped(ix.tensors.size()) << "\n"
       << "bindings:   " << grouped(bound->bindings.size()) << "\n"
@@ -326,9 +345,11 @@ models::ProgressFn file_progress(std::ostream& err) {
 }
 
 int cmd_manifest_seed(const Parsed& p, std::ostream& out, std::ostream& err) {
+  const std::string family = family_arg(p);
+  if (models::family_components(family).empty()) return usage_error(err, unknown_family_message(family));
   const fs::path root = ckpts_dir(p);
-  err << "measuring the LTX 2.5 Distilled files under " << path_to_utf8(root) << "\n";
-  Result<models::Manifest> m = models::seed_ltx25_distilled(root, p.flag("file-digest"), file_progress(err));
+  err << "measuring the " << family << " files under " << path_to_utf8(root) << "\n";
+  Result<models::Manifest> m = models::seed_manifest(family, root, p.flag("file-digest"), file_progress(err));
   if (!m) return fail(err, m.error());
   const std::string text = models::manifest_to_json(*m);
   const std::string target = p.value("out");
@@ -843,9 +864,9 @@ int run(const std::vector<std::string>& args, std::ostream& out, std::ostream& e
     return cmd_version(out);
   }
   if (command == "components") {
-    Result<Parsed> p = parse_args(args, 1, Spec{});
+    Result<Parsed> p = parse_args(args, 1, Spec{{}, {"family"}, 0, 0});
     if (!p) return usage_error(err, p.error().message);
-    return cmd_components(out);
+    return cmd_components(*p, out, err);
   }
   if (command == "inspect") {
     Result<Parsed> p = parse_args(args, 1, Spec{{"tensors", "json"}, {}, 1, 1});
@@ -853,7 +874,7 @@ int run(const std::vector<std::string>& args, std::ostream& out, std::ostream& e
     return cmd_inspect(*p, out, err);
   }
   if (command == "bind") {
-    Result<Parsed> p = parse_args(args, 1, Spec{{"list"}, {"component"}, 1, 1});
+    Result<Parsed> p = parse_args(args, 1, Spec{{"list"}, {"component", "family"}, 1, 1});
     if (!p) return usage_error(err, p.error().message);
     return cmd_bind(*p, out, err);
   }
@@ -881,7 +902,7 @@ int run(const std::vector<std::string>& args, std::ostream& out, std::ostream& e
   if (command == "manifest") {
     if (args.size() < 2) return usage_error(err, "manifest needs 'seed' or 'verify'");
     if (args[1] == "seed") {
-      Result<Parsed> p = parse_args(args, 2, Spec{{"file-digest"}, {"ckpts", "out"}, 0, 0});
+      Result<Parsed> p = parse_args(args, 2, Spec{{"file-digest"}, {"ckpts", "out", "family"}, 0, 0});
       if (!p) return usage_error(err, p.error().message);
       return cmd_manifest_seed(*p, out, err);
     }

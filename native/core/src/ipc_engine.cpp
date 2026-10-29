@@ -80,6 +80,12 @@ std::optional<Resolved> resolve(const EngineConfig& config, std::string_view id)
   return std::nullopt;
 }
 
+// The families this core has a native pipeline for. A manifest can describe a family whose pipeline is not written
+// yet (MiniMax H3 FL2VA: its files, key rules and section 7.3 declarations are pinned; its forward pass is a later
+// task). That is catalogue knowledge, not a capability: the core does not advertise such a family as a model, and a
+// job for it is refused for that reason rather than run through another family's pipeline.
+bool has_native_pipeline(std::string_view family) { return models::canonical_family(family) == "ltx25_distilled"; }
+
 // ------------------------------------------------------------------------------------------ workload
 
 // One GEMM per step: C[64x64] = A[64x64] * B[64x64] in F32, row-major, on inputs derived from the seed. The
@@ -325,6 +331,8 @@ Capabilities JobEngine::capabilities() const {
   add("conformance_model_ids", "mock,conformance");
   for (const models::Manifest& manifest : config_.manifests) {
     const std::string family(models::canonical_family(manifest.family));
+    // Only a family the core can run is a model it advertises: the gateway routes on this key.
+    if (!has_native_pipeline(family)) continue;
     add("model." + family, qualification_for(family));
   }
   return caps;
@@ -344,10 +352,16 @@ std::string JobEngine::validate(const GenerateSpec& spec) const {
   if (!resolve(config_, spec.model_id)) {
     std::string carried;
     for (const models::Manifest& manifest : config_.manifests) {
+      if (!has_native_pipeline(manifest.family)) continue;
       carried += (carried.empty() ? "" : ", ") + std::string(models::canonical_family(manifest.family));
     }
     return "unknown model '" + spec.model_id + "': this core carries " + (carried.empty() ? "no model family" : carried) +
            " (the conformance workload also runs for the ids 'mock' and 'conformance')";
+  }
+  // A family a manifest describes but this core cannot run yet is named for what it is, not called unknown.
+  if (const std::optional<Resolved> found = resolve(config_, spec.model_id);
+      found && !found->reserved && !has_native_pipeline(found->family)) {
+    return "the family '" + found->family + "' is described by a manifest, but this core has no native pipeline for it yet";
   }
   // A family job runs the family's native pipeline, which defines exactly what it accepts; anything
   // the route does not define is refused here rather than silently ignored in the run.
@@ -399,8 +413,12 @@ std::string JobEngine::validate(const GenerateSpec& spec) const {
     }
     if (manifest != nullptr && manifest->family_fields) {
       const auto& fields = *manifest->family_fields;
-      const std::uint32_t stage_1_steps = static_cast<std::uint32_t>(fields.stage_1_sigmas.size()) - 1;
-      const std::uint32_t total_steps = stage_1_steps + static_cast<std::uint32_t>(fields.stage_2_sigmas.size()) - 1;
+      // A schedule of n sigmas is n - 1 steps; a family with no second stage has none of them.
+      const auto steps_of = [](const std::vector<double>& sigmas) {
+        return sigmas.empty() ? 0u : static_cast<std::uint32_t>(sigmas.size()) - 1u;
+      };
+      const std::uint32_t stage_1_steps = steps_of(fields.stage_1_sigmas);
+      const std::uint32_t total_steps = stage_1_steps + steps_of(fields.stage_2_sigmas);
       if (spec.steps != 0 && spec.steps != stage_1_steps && spec.steps != total_steps) {
         return strf("steps %u contradicts the family's locked schedules (%u + %u steps; 0 takes them)", spec.steps,
                     stage_1_steps, total_steps - stage_1_steps);
@@ -802,12 +820,20 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
     fail("the manifest of family '" + job->model.family + "' is gone");
     return;
   }
+  if (!has_native_pipeline(job->model.family)) {
+    fail("the family '" + job->model.family + "' has no native pipeline in this core");
+    return;
+  }
   if (!manifest->family_fields) {
     fail("the manifest of family '" + job->model.family +
          "' declares no family fields (plan section 7.3); the native pipeline has no schedule to run");
     return;
   }
   const models::ManifestFamilyFields& fields = *manifest->family_fields;
+  if (fields.stage_2_sigmas.empty()) {
+    fail("the manifest of family '" + job->model.family + "' declares no second stage; the native pipeline runs two");
+    return;
+  }
 
   const auto component_file = [&](std::string_view id) -> std::optional<std::filesystem::path> {
     const models::ManifestComponent* component = manifest->find(id);

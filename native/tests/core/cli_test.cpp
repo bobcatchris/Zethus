@@ -86,6 +86,24 @@ ZT_TEST(cli, help_version_and_components) {
   ZT_CHECK_EQ(c.code, 0);
   ZT_CHECK(contains(c.out, "transformer"));
   ZT_CHECK(contains(c.out, "VOCODER_COMFY_KEYS_FILTER"));
+  ZT_CHECK(!contains(c.out, "veda_predictor"));  // with no --family the list is LTX 2.5 Distilled's
+
+  // --family names another family's components, by its canonical key or by the older spelling a manifest accepts
+  const Run h3 = run_cli({"components", "--family", "h3_fl2va"});
+  ZT_CHECK_EQ(h3.code, 0);
+  ZT_CHECK(contains(h3.out, "veda_predictor"));
+  ZT_CHECK(contains(h3.out, "latent_upscaler"));
+  ZT_CHECK(contains(h3.out, "_strip_text_encoder_wrapper"));
+  ZT_CHECK(!contains(h3.out, "vocoder"));
+  const Run ltx_alias = run_cli({"components", "--family=ltx2_5_distilled"});
+  ZT_CHECK_EQ(ltx_alias.code, 0);
+  ZT_CHECK_EQ(ltx_alias.out, c.out);
+
+  const Run nope = run_cli({"components", "--family", "nonsense"});
+  ZT_CHECK_EQ(nope.code, zethus::cli::kExitUsage);
+  ZT_CHECK(contains(nope.err, "unknown family 'nonsense'"));
+  ZT_CHECK(contains(nope.err, "h3_fl2va"));  // the error lists what is known
+  ZT_CHECK(nope.out.empty());
 }
 
 ZT_TEST(cli, usage_errors_exit_2_and_name_the_problem) {
@@ -102,6 +120,9 @@ ZT_TEST(cli, usage_errors_exit_2_and_name_the_problem) {
            {"manifest"},
            {"manifest", "polish"},
            {"manifest", "seed", "extra"},
+           {"manifest", "seed", "--family"},
+           {"components", "--family"},
+           {"components", "extra"},
            {"version", "extra"},
            {"backends", "extra"},
            {"backends", "--nonsense"},
@@ -184,7 +205,7 @@ ZT_TEST(cli, manifest_verify_reports_match_and_mismatch_with_the_exit_status) {
       models::measure_component("transformer", "t.safetensors", file, models::ltx25::rule_for(models::ltx25::Component::Transformer), false);
   ZT_REQUIRE_OK(c);
   models::Manifest m;
-  m.family = "f";
+  m.family = "ltx25_distilled";  // `manifest verify` binds each component with the rules of the manifest's family
   m.components.push_back(*c);
   const std::filesystem::path manifest = zt::scratch_dir() / "cli_manifest.json";
   const std::string text = models::manifest_to_json(m);
@@ -220,6 +241,43 @@ ZT_TEST(cli, manifest_seed_fails_clearly_when_the_files_are_absent) {
   ZT_CHECK_EQ(r.code, 1);
   ZT_CHECK(contains(r.err, "cannot find"));
   ZT_CHECK(r.out.empty());
+}
+
+ZT_TEST(cli, the_family_option_selects_the_rules_and_the_files) {
+  // bind: the same file is bound by the rule of the family named, and a component the family lacks is a usage error
+  const std::filesystem::path path = zt::scratch_dir() / "cli_h3_bind.safetensors";
+  zt::write_file(path, fixtures::build_file({make_tensor("model.diffusion_model.transformer_blocks.2.attn.softmax_gate.w",
+                                                         DType::F32, {4}, 1),
+                                             make_tensor("diffusion_model.final_layer.video_out.weight", DType::BF16, {2, 2}, 2)}));
+  const Run h3 = run_cli({"bind", path_to_utf8(path), "--component", "veda_predictor", "--family", "h3_fl2va", "--list"});
+  ZT_CHECK_EQ(h3.code, 0);
+  ZT_CHECK(contains(h3.out, "component:  veda_predictor"));
+  ZT_CHECK(contains(h3.out, "rule:       H3_STRIP_WRAPPERS"));
+  ZT_CHECK(contains(h3.out, "bindings:   2"));
+  ZT_CHECK(contains(h3.out, "skipped:    0"));
+  ZT_CHECK(contains(h3.out, "blocks.2.attn.vdn.softmax_gate.w <- model.diffusion_model.transformer_blocks.2.attn.softmax_gate.w"));
+  ZT_CHECK(contains(h3.out, "final_layer.video_out.weight <- diffusion_model.final_layer.video_out.weight"));
+
+  const Run lacks = run_cli({"bind", path_to_utf8(path), "--component", "vocoder", "--family", "h3_fl2va"});
+  ZT_CHECK_EQ(lacks.code, zethus::cli::kExitUsage);
+  ZT_CHECK(contains(lacks.err, "unknown component 'vocoder'"));
+  ZT_CHECK(contains(lacks.err, "--family h3_fl2va"));
+  const Run other = run_cli({"bind", path_to_utf8(path), "--component", "transformer", "--family", "nonsense"});
+  ZT_CHECK_EQ(other.code, zethus::cli::kExitUsage);
+  ZT_CHECK(contains(other.err, "unknown family 'nonsense'"));
+
+  // manifest seed: the family's own files are looked for, and a family nobody knows is a usage error
+  const std::filesystem::path empty_root = zt::scratch_dir() / "cli_h3_empty_root";
+  std::filesystem::remove_all(empty_root);
+  std::filesystem::create_directories(empty_root);
+  const Run seed = run_cli({"manifest", "seed", "--family", "h3_fl2va", "--ckpts", path_to_utf8(empty_root)});
+  ZT_CHECK_EQ(seed.code, 1);
+  ZT_CHECK(contains(seed.err, "measuring the h3_fl2va files"));
+  ZT_CHECK(contains(seed.err, "MiniMax-H3-FL2VA_int8_convrot.safetensors"));  // the first file it looks for
+  ZT_CHECK(seed.out.empty());
+  const Run nobody = run_cli({"manifest", "seed", "--family", "nonsense", "--ckpts", path_to_utf8(empty_root)});
+  ZT_CHECK_EQ(nobody.code, zethus::cli::kExitUsage);
+  ZT_CHECK(contains(nobody.err, "unknown family 'nonsense'"));
 }
 
 // ------------------------------------------------------------------------------------------- backends

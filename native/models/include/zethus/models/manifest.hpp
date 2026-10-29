@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -51,8 +52,16 @@ struct ManifestFamilyFields {
   std::string scheduler;  // the sampler schedule the family is locked to, by its engine name
   // The schedule's sigma vectors, first to last (steps + 1 values each, strictly descending, ending at 0).
   std::vector<double> stage_1_sigmas;
-  std::vector<double> stage_2_sigmas;          // the second stage's schedule
-  std::vector<double> stage_2_compact_sigmas;  // its shorter variant; empty when the family has only one
+  std::vector<double> stage_2_sigmas;          // the second stage's schedule; empty for a family that runs one stage
+  std::vector<double> stage_2_compact_sigmas;  // its shorter variant; empty when the family has only one (and
+                                               // never set on a family without a second stage)
+  // A family whose schedule is a flow-shifted one declares the shift, so a pipeline can derive the schedule for
+  // the step count of its own job (the vectors above are the family's default one): sigma' = shift * s /
+  // (1 + (shift - 1) * s) over a linear grid from 1 to 0. `shift` is the video stream's; `audio_shift` is the
+  // audio stream's, for a family that denoises audio on a schedule of its own, and needs `shift` declared with
+  // it. 0 means not declared (a family whose vectors are fixed tables declares neither).
+  double shift{0.0};
+  double audio_shift{0.0};
   double fps{0.0};                             // the rate the family's videos are stamped with
   std::uint32_t size_snap{0};                  // width and height snap to multiples of this
   std::array<std::uint32_t, 2> frame_formula{0, 0};  // frames = a * k + b
@@ -63,14 +72,28 @@ struct ManifestFamilyFields {
   std::string min_abi;  // the lowest backend ABI that can run the family, "major.minor"
   // What a backend must offer beyond that ABI, by the names the conformance cases use ("op.conv", "gemm").
   std::vector<std::string> backend_capabilities;
-  std::vector<std::string> golden_workloads;  // the golden workload IDs this family is qualified against
-  std::vector<std::string> attention_modes;   // the attention modes the family may run
-  std::vector<std::string> cache_modes;       // the cache modes the family may run
+  // The golden workload IDs this family is qualified against. Empty means it has none yet: a family with no
+  // golden workload cannot be qualified past build_verified, and the manifest says so instead of naming goldens
+  // that do not exist.
+  std::vector<std::string> golden_workloads;
+  std::vector<std::string> attention_modes;  // the attention modes the family may run
+  std::vector<std::string> cache_modes;      // the cache modes the family may run
 };
 
 // The section 7.3 fields of LTX 2.5 Distilled, as the engine declares them (its pipeline constants and its
 // family table). seed_ltx25_distilled writes them; they are here so every reader shares one statement.
 ManifestFamilyFields ltx25_distilled_family_fields();
+
+// The section 7.3 fields of MiniMax H3 FL2VA: one stage, whose schedule is the engine's own (the shifted flow
+// schedule of minimax_h3/pipeline.py, shift 12 over the family's 20 default steps, computed here in double
+// where the engine computes it in float32), the audio stream's own shift (3, a constant of the reference
+// pipeline), and the rate, snap, frame grid and audio rate of its family table. It needs ABI 1.4, the revision
+// that adds the two attention operators the transformer runs on.
+// One stage because the engine runs this family with guide_phases 1. The reference also has a two-phase mode (a
+// low-resolution phase, the latent upscaler, a short second phase); the engine does not select it for this
+// family, so no second stage is declared. The latent upscaler is in the file set all the same: it is the
+// family's file, loaded with it, and a manifest pins every file the family loads.
+ManifestFamilyFields h3_fl2va_family_fields();
 
 struct Manifest {
   std::string schema = kManifestSchema;
@@ -105,9 +128,35 @@ std::filesystem::path checkpoint_root(const std::filesystem::path& repo_root);
 std::optional<std::filesystem::path> locate_checkpoint(const std::filesystem::path& root,
                                                        std::string_view relative_path);
 
+// The families this library can measure and verify, by canonical key. A manifest's key rules, and the files a
+// seed measures, come from its family; there is no default family.
+std::span<const std::string_view> known_families() noexcept;
+
+// One component of a known family: the id a manifest and a job use, the reference function its key rule ports
+// (for reports), and whether the family's files include one for it. Empty for a family that is not known.
+struct FamilyComponent {
+  std::string_view id;
+  std::string_view rule;
+  bool shipped = false;
+};
+std::vector<FamilyComponent> family_components(std::string_view family);
+
+// The key rule a family binds a component with; nullptr when the family or the component is not known. The
+// family is compared by its canonical key.
+const KeyRule* component_rule(std::string_view family, std::string_view component_id);
+
+// Measures the family's files under root and declares its section 7.3 fields. Fails with InvalidArgument for a
+// family that is not known and NotFound for a file that is not under root.
+Result<Manifest> seed_manifest(std::string_view family, const std::filesystem::path& root, bool with_file_digest,
+                               const ProgressFn& progress = {});
+
 // Measures the ten LTX 2.5 Distilled files under root (see ltx25.hpp).
 Result<Manifest> seed_ltx25_distilled(const std::filesystem::path& root, bool with_file_digest,
                                       const ProgressFn& progress = {});
+
+// Measures the six MiniMax H3 FL2VA files under root (see h3.hpp).
+Result<Manifest> seed_h3_fl2va(const std::filesystem::path& root, bool with_file_digest,
+                               const ProgressFn& progress = {});
 
 enum class Verdict { Match, Mismatch, Missing, Failed };
 
@@ -118,7 +167,9 @@ struct ComponentVerdict {
   std::vector<std::string> problems;
 };
 
-// Checks every manifest component against the files under root.
+// Checks every manifest component against the files under root, binding each with the key rule of the
+// manifest's family. A manifest of a family that is not known fails every component (Verdict::Failed, "no key
+// rules are defined for the family"): there is no family whose rules are assumed.
 std::vector<ComponentVerdict> verify_manifest(const Manifest& manifest, const std::filesystem::path& root,
                                               bool with_file_digest, const ProgressFn& progress = {});
 

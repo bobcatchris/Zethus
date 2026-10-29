@@ -619,6 +619,101 @@ ZT_TEST(manifest, half_declared_or_wrong_family_fields_are_refused) {
   ZT_CHECK_ERR_MSG(parse_manifest(mutated("\"size_snap\": 32", "\"size_snap\": 0")), Errc::Corrupt, "size_snap");
 }
 
+ZT_TEST(manifest, a_family_that_runs_one_stage_declares_no_second_one) {
+  Manifest one_stage = sample_manifest();
+  one_stage.family_fields->stage_2_sigmas.clear();
+  one_stage.family_fields->stage_2_compact_sigmas.clear();
+  const std::string text = manifest_to_json(one_stage);
+  ZT_CHECK(text.find("\"stage_1\"") != std::string::npos);
+  ZT_CHECK(text.find("\"stage_2\"") == std::string::npos);  // absent, not an empty list
+  ZT_CHECK(text.find("\"stage_2_compact\"") == std::string::npos);
+
+  const Result<Manifest> back = parse_manifest(text);
+  ZT_REQUIRE_OK(back);
+  ZT_REQUIRE(back->family_fields.has_value());
+  ZT_CHECK_EQ(back->family_fields->stage_1_sigmas.size(), 9u);
+  ZT_CHECK(back->family_fields->stage_2_sigmas.empty());
+  ZT_CHECK(back->family_fields->stage_2_compact_sigmas.empty());
+  ZT_CHECK_EQ(manifest_to_json(*back), text);  // and it round-trips byte for byte
+
+  // the shorter variant is of the second stage, so it cannot stand without it
+  Manifest orphan = sample_manifest();
+  orphan.family_fields->stage_2_sigmas.clear();
+  ZT_CHECK_ERR_MSG(parse_manifest(manifest_to_json(orphan)), Errc::Corrupt, "'stage_2_compact' is the shorter variant of 'stage_2'");
+
+  // a stage that is declared is still held to the schedule's rules
+  ZT_CHECK_ERR_MSG(parse_manifest(mutated("0.421875", "0.8")), Errc::Corrupt, "strictly descend");
+}
+
+ZT_TEST(manifest, a_family_with_no_golden_workload_says_so) {
+  Manifest none = sample_manifest();
+  none.family_fields->golden_workloads.clear();
+  const std::string text = manifest_to_json(none);
+  ZT_CHECK(text.find("\"golden_workloads\": []") != std::string::npos);  // declared, and empty
+  const Result<Manifest> back = parse_manifest(text);
+  ZT_REQUIRE_OK(back);
+  ZT_REQUIRE(back->family_fields.has_value());
+  ZT_CHECK(back->family_fields->golden_workloads.empty());
+  ZT_CHECK_EQ(manifest_to_json(*back), text);
+
+  // the list itself is part of the group: leaving it out is a half-declared group
+  std::string without = text;
+  const std::size_t at = without.find("\"golden_workloads\": []");
+  ZT_REQUIRE(at != std::string::npos);
+  without.replace(at, std::string("\"golden_workloads\": []").size(), "\"golden_workload\": []");
+  ZT_CHECK_ERR_MSG(parse_manifest(without), Errc::Corrupt, "golden_workload");
+}
+
+ZT_TEST(manifest, a_family_that_shifts_its_schedule_declares_the_shifts) {
+  // a family whose vectors are fixed tables declares neither shift, and the document says nothing of them
+  const std::string fixed = manifest_to_json(sample_manifest());
+  ZT_CHECK(fixed.find("\"shift\"") == std::string::npos);
+  ZT_CHECK(fixed.find("\"audio_shift\"") == std::string::npos);
+  const Result<Manifest> fixed_back = parse_manifest(fixed);
+  ZT_REQUIRE_OK(fixed_back);
+  ZT_REQUIRE(fixed_back->family_fields.has_value());
+  ZT_CHECK(fixed_back->family_fields->shift == 0.0 && fixed_back->family_fields->audio_shift == 0.0);
+
+  // the video shift alone, then both, each round-tripping byte for byte
+  Manifest shifted = sample_manifest();
+  shifted.family_fields->shift = 12.0;
+  const std::string video_only = manifest_to_json(shifted);
+  ZT_CHECK(video_only.find("\"shift\": 12") != std::string::npos);
+  ZT_CHECK(video_only.find("\"audio_shift\"") == std::string::npos);
+  const Result<Manifest> video_back = parse_manifest(video_only);
+  ZT_REQUIRE_OK(video_back);
+  ZT_CHECK(video_back->family_fields->shift == 12.0 && video_back->family_fields->audio_shift == 0.0);
+  ZT_CHECK_EQ(manifest_to_json(*video_back), video_only);
+
+  shifted.family_fields->audio_shift = 3.0;
+  const std::string both = manifest_to_json(shifted);
+  ZT_CHECK(both.find("\"audio_shift\": 3") != std::string::npos);
+  const Result<Manifest> both_back = parse_manifest(both);
+  ZT_REQUIRE_OK(both_back);
+  ZT_CHECK(both_back->family_fields->shift == 12.0 && both_back->family_fields->audio_shift == 3.0);
+  ZT_CHECK_EQ(manifest_to_json(*both_back), both);
+
+  // the audio shift is the counterpart of the video one, so it cannot stand alone
+  Manifest orphan = sample_manifest();
+  orphan.family_fields->audio_shift = 3.0;
+  ZT_CHECK_ERR_MSG(parse_manifest(manifest_to_json(orphan)), Errc::Corrupt,
+                   "'audio_shift' is the audio stream's counterpart of 'shift'");
+
+  // a shift is a positive number: a hand-edited zero or negative one is refused, not read as "none"
+  const auto edited = [&both](const std::string& what, const std::string& with) {
+    std::string text = both;
+    const std::size_t at = text.find(what);
+    ZT_REQUIRE(at != std::string::npos);
+    text.replace(at, what.size(), with);
+    return text;
+  };
+  ZT_CHECK_ERR_MSG(parse_manifest(edited("\"shift\": 12", "\"shift\": 0")), Errc::Corrupt, "'shift' must be above zero");
+  ZT_CHECK_ERR_MSG(parse_manifest(edited("\"shift\": 12", "\"shift\": -12")), Errc::Corrupt, "'shift' must be above zero");
+  ZT_CHECK_ERR_MSG(parse_manifest(edited("\"audio_shift\": 3", "\"audio_shift\": 0")), Errc::Corrupt,
+                   "'audio_shift' must be above zero");
+  ZT_CHECK_ERR_MSG(parse_manifest(edited("\"audio_shift\": 3", "\"audio_shift\": \"3\"")), Errc::Corrupt, "audio_shift");
+}
+
 ZT_TEST(manifest, the_canonical_family_key_is_the_one_the_gateway_uses) {
   // The spelling used before the key was settled maps to the settled one; every other key maps to itself.
   ZT_CHECK_EQ(std::string(canonical_family("ltx2_5_distilled")), std::string("ltx25_distilled"));
@@ -787,7 +882,7 @@ ZT_TEST(manifest, verify_reports_each_component_separately) {
   ZT_REQUIRE_OK(measured);
 
   Manifest m;
-  m.family = "f";
+  m.family = "ltx25_distilled";  // the rules a component is verified with come from its manifest's family
   ManifestComponent match = *measured;
   ManifestComponent altered = *measured;  // same id and rule as the file it points at, but pins the 4-element tensor
   altered.id = "vocoder";

@@ -16,6 +16,13 @@ zethus_add_test(models_test
     SOURCES models/models_test.cpp
     LIBS zethus_models)
 
+# The MiniMax H3 FL2VA family: its key rules (replayed against cases the reference functions produced), its file
+# table against the engine's, its section 7.3 declarations, the family registry the manifest tools use, and a
+# manifest seeded from and verified against a synthetic six-file set.
+zethus_add_test(h3_test
+    SOURCES models/h3_test.cpp
+    LIBS zethus_models)
+
 # What a core claims for a family (models/qualification.hpp): the file format and its refusals, the binding to
 # the backend the evidence was earned on, the directory loader, and the repository's own claims checked against
 # the manifests they name and the receipts they cite.

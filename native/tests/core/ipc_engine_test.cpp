@@ -501,6 +501,49 @@ ZT_TEST(ipc_engine, an_unknown_model_is_refused_by_name_and_released) {
   ZT_CHECK(!f.engine.busy());
 }
 
+ZT_TEST(ipc_engine, a_manifest_for_a_family_with_no_native_pipeline_is_catalogue_knowledge_not_a_capability) {
+  // MiniMax H3 FL2VA has a manifest (its files and rules are pinned) and no native pipeline yet. The core loads the
+  // manifest, resolves the family's ids, and says so when asked to run it; it never advertises the family as a model
+  // (the gateway routes on that key) and never runs it through another family's pipeline.
+  EngineConfig config = zt::rig::engine_config();
+  models::Manifest h3;
+  h3.family = "h3_fl2va";
+  h3.family_fields = models::h3_fl2va_family_fields();
+  models::ManifestComponent transformer;
+  transformer.id = "transformer";
+  transformer.path = "MiniMax-H3-FL2VA_int8_convrot.safetensors";
+  h3.components.push_back(transformer);
+  config.manifests.push_back(h3);
+  Fixture f(std::move(config));
+
+  const Capabilities caps = f.engine.capabilities();
+  ZT_CHECK(find_capability(caps, "model.ltx25_distilled").has_value());
+  ZT_CHECK(!find_capability(caps, "model.h3_fl2va").has_value());
+
+  // the family and its files still resolve, so a request for them is answered for what it is
+  ZT_CHECK_EQ(f.engine.resolve_family("h3_fl2va"), std::string("h3_fl2va"));
+  ZT_CHECK_EQ(f.engine.resolve_family("MiniMax-H3-FL2VA_int8_convrot"), std::string("h3_fl2va"));
+  ZT_CHECK_EQ(f.engine.resolve_family("ltx25_distilled"), std::string("ltx25_distilled"));
+
+  f.engine.submit(1, "job-h3", zt::rig::generate_spec("h3_fl2va", 2, 1));
+  ZT_REQUIRE(f.sink.wait_for("job_released", "job-h3", kLong));
+  ZT_CHECK_EQ(f.sink.names("job-h3"), (std::vector<std::string>{"job_rejected", "job_released"}));
+  const std::optional<Event> rejected = f.sink.find("job_rejected", "job-h3");
+  ZT_REQUIRE(rejected.has_value());
+  ZT_CHECK(contains(rejected->reason, "h3_fl2va"));
+  ZT_CHECK(contains(rejected->reason, "no native pipeline"));
+  ZT_CHECK(!contains(rejected->reason, "unknown model"));
+
+  // an unknown id lists only the families the core can run
+  f.engine.submit(1, "job-unknown", zt::rig::generate_spec("wan-2.2", 2, 1));
+  ZT_REQUIRE(f.sink.wait_for("job_released", "job-unknown", kLong));
+  const std::optional<Event> unknown = f.sink.find("job_rejected", "job-unknown");
+  ZT_REQUIRE(unknown.has_value());
+  ZT_CHECK(contains(unknown->reason, "ltx25_distilled"));
+  ZT_CHECK(!contains(unknown->reason, "h3_fl2va"));
+  ZT_CHECK(!f.engine.busy());
+}
+
 ZT_TEST(ipc_engine, a_value_out_of_range_is_refused_with_the_reason) {
   EngineConfig config = zt::rig::engine_config();
   config.max_steps = 10;

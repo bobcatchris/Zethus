@@ -12,6 +12,7 @@
 #include "zethus/formats/json.hpp"
 #include "zethus/formats/safetensors.hpp"
 #include "zethus/models/binding.hpp"
+#include "zethus/models/h3.hpp"
 #include "zethus/models/ltx25.hpp"
 #include "zethus/runtime/paths.hpp"
 #include "zethus/runtime/sha256.hpp"
@@ -245,10 +246,28 @@ Result<ManifestFamilyFields> parse_family_fields(const json::Value& root, const 
   const Fields sig_fields(*sigmas, "sigmas", {"stage_1", "stage_2", "stage_2_compact"});
   if (Status s = sig_fields.finish(); !s) return s.error();
   { ZT_TRY_ASSIGN(x, sigma_vector(*sigmas, "stage_1", true)); f.stage_1_sigmas = x; }
-  { ZT_TRY_ASSIGN(x, sigma_vector(*sigmas, "stage_2", true)); f.stage_2_sigmas = x; }
+  // A family that runs one stage declares no second one; the shorter variant is of the second stage, so it
+  // needs it.
+  { ZT_TRY_ASSIGN(x, sigma_vector(*sigmas, "stage_2", false)); f.stage_2_sigmas = x; }
   { ZT_TRY_ASSIGN(x, sigma_vector(*sigmas, "stage_2_compact", false)); f.stage_2_compact_sigmas = x; }
+  if (!f.stage_2_compact_sigmas.empty() && f.stage_2_sigmas.empty()) {
+    return bad("sigmas", "field 'stage_2_compact' is the shorter variant of 'stage_2', which is missing");
+  }
 
   const Fields top(root, "document", {});
+  // The flow shifts the vectors were derived from, when the family's schedule is a shifted one. The audio
+  // stream's is the counterpart of the video stream's, so it cannot be declared alone.
+  if (root.find("shift") != nullptr) {
+    ZT_TRY_ASSIGN(x, top.real("shift"));
+    if (!(x > 0.0)) return bad("document", "field 'shift' must be above zero");
+    f.shift = x;
+  }
+  if (root.find("audio_shift") != nullptr) {
+    ZT_TRY_ASSIGN(x, top.real("audio_shift"));
+    if (!(x > 0.0)) return bad("document", "field 'audio_shift' must be above zero");
+    if (f.shift == 0.0) return bad("document", "field 'audio_shift' is the audio stream's counterpart of 'shift', which is missing");
+    f.audio_shift = x;
+  }
   { ZT_TRY_ASSIGN(x, top.real("fps")); f.fps = x; }
   if (!(f.fps > 0.0)) return bad("document", "field 'fps' must be above zero");
   { ZT_TRY_ASSIGN(x, top.count("size_snap")); f.size_snap = x; }
@@ -289,8 +308,8 @@ Result<ManifestFamilyFields> parse_family_fields(const json::Value& root, const 
   { ZT_TRY_ASSIGN(x, top.text("min_abi")); f.min_abi = x; }
   if (!is_abi_version(f.min_abi)) return bad("document", "field 'min_abi' is not a 'major.minor' version");
   { ZT_TRY_ASSIGN(x, string_list(root, "backend_capabilities", false)); f.backend_capabilities = x; }
+  // The list must be declared; it may be empty, which says the family has no golden workload yet.
   { ZT_TRY_ASSIGN(x, string_list(root, "golden_workloads", true)); f.golden_workloads = x; }
-  if (f.golden_workloads.empty()) return bad("document", "field 'golden_workloads' is empty");
   { ZT_TRY_ASSIGN(x, string_list(root, "attention_modes", true)); f.attention_modes = x; }
   if (f.attention_modes.empty()) return bad("document", "field 'attention_modes' is empty");
   { ZT_TRY_ASSIGN(x, string_list(root, "cache_modes", true)); f.cache_modes = x; }
@@ -308,9 +327,9 @@ Result<Manifest> parse_manifest(std::string_view json_text) {
 
   Manifest m;
   const Fields top(root, "document",
-                   {"schema", "family", "note", "components", "scheduler", "sigmas", "fps", "size_snap", "frame_formula",
-                    "frame_min", "audio_sample_rate", "quant", "min_abi", "backend_capabilities", "golden_workloads",
-                    "attention_modes", "cache_modes"});
+                   {"schema", "family", "note", "components", "scheduler", "sigmas", "shift", "audio_shift", "fps",
+                    "size_snap", "frame_formula", "frame_min", "audio_sample_rate", "quant", "min_abi",
+                    "backend_capabilities", "golden_workloads", "attention_modes", "cache_modes"});
   if (Status s = top.finish(); !s) return s.error();
   {
     ZT_TRY_ASSIGN(x, top.text("schema"));
@@ -332,9 +351,10 @@ Result<Manifest> parse_manifest(std::string_view json_text) {
   }
 
   // The section 7.3 group: declared whole or not at all.
-  static constexpr std::array<std::string_view, 13> kFamilyKeys = {
-      "scheduler", "sigmas", "fps", "size_snap", "frame_formula", "frame_min", "audio_sample_rate", "quant",
-      "min_abi", "backend_capabilities", "golden_workloads", "attention_modes", "cache_modes"};
+  static constexpr std::array<std::string_view, 15> kFamilyKeys = {
+      "scheduler", "sigmas", "shift", "audio_shift", "fps", "size_snap", "frame_formula", "frame_min",
+      "audio_sample_rate", "quant", "min_abi", "backend_capabilities", "golden_workloads", "attention_modes",
+      "cache_modes"};
   const bool declares_family =
       std::any_of(kFamilyKeys.begin(), kFamilyKeys.end(), [&](std::string_view k) { return root.find(k) != nullptr; });
   if (declares_family) {
@@ -389,9 +409,11 @@ std::string manifest_to_json(const Manifest& manifest) {
       w.end_array();
     };
     sigmas("stage_1", f.stage_1_sigmas);
-    sigmas("stage_2", f.stage_2_sigmas);
+    if (!f.stage_2_sigmas.empty()) sigmas("stage_2", f.stage_2_sigmas);
     if (!f.stage_2_compact_sigmas.empty()) sigmas("stage_2_compact", f.stage_2_compact_sigmas);
     w.end_object();
+    if (f.shift != 0.0) w.key("shift").raw(json_number(f.shift));
+    if (f.audio_shift != 0.0) w.key("audio_shift").raw(json_number(f.audio_shift));
     w.key("fps").raw(json_number(f.fps));
     w.key("size_snap").value(static_cast<std::uint64_t>(f.size_snap));
     w.key("frame_formula").begin_array();
@@ -440,10 +462,11 @@ std::string manifest_to_json(const Manifest& manifest) {
 
 namespace {
 
-// Where a checkpoint keeps the configuration it was saved with: the LTX files under "config", the text
-// encoder's under "gemma_config". A file with neither has no configuration to digest.
+// Where a checkpoint keeps the configuration it was saved with: the LTX files under "config", the LTX text
+// encoder's under "gemma_config", the MiniMax H3 video VAE's (its latent statistics among it) under
+// "minimax_h3_video_vae". A file with none of them has no configuration to digest.
 const std::string* embedded_config(const SafetensorsIndex& index) {
-  for (const char* key : {"config", "gemma_config"}) {
+  for (const char* key : {"config", "gemma_config", "minimax_h3_video_vae"}) {
     if (const std::string* value = index.find_metadata(key)) return value;
   }
   return nullptr;
@@ -586,40 +609,205 @@ ManifestFamilyFields ltx25_distilled_family_fields() {
   return f;
 }
 
-Result<Manifest> seed_ltx25_distilled(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
+namespace {
+
+// The schedule minimax_h3/pipeline.py builds from a flow shift and a step count: base sigmas run from 1 to 0 in
+// `steps` even steps (torch.linspace(1, 0, steps + 1)) and each goes through the shift,
+// s' = shift * s / (1 + (shift - 1) * s). The engine does it in float32; this is the same arithmetic in double,
+// which is what a manifest can state exactly. The first value is exactly 1 and the last exactly 0.
+std::vector<double> shifted_flow_sigmas(std::uint32_t steps, double shift) {
+  std::vector<double> out;
+  out.reserve(steps + 1u);
+  for (std::uint32_t i = 0; i <= steps; ++i) {
+    const double base = static_cast<double>(steps - i) / static_cast<double>(steps);
+    out.push_back(shift * base / (1.0 + (shift - 1.0) * base));
+  }
+  return out;
+}
+
+}  // namespace
+
+// The family's section 7.3 declarations, from the engine's family table (rate, snap, frame grid, audio rate,
+// default steps and flow shift: backend/app/engine/engine_bridge.py FAMILY_SPECS["h3_fl2va"]) and the files'
+// own quantization (the metadata and dtypes of each checkpoint). The frame minimum is the grid's first step
+// above the offset (22), which is what the engine's clip_spec returns for a family with no explicit minimum.
+//
+// The flow shifts: the video stream's is the family table's default (gen_defaults shift, 12) and the audio
+// stream's is the constant the reference pipeline hard-codes for its audio schedule (3.0 * s / (1 + 2 * s)).
+// Both are parameters, not a fixed table, because a job chooses its own step count (the 8-step h3-short
+// workload against the family's 20); the stage_1 vector is the video schedule at the family's default.
+//
+// Two declarations are deliberately short. golden_workloads is empty: the family has none yet, and naming
+// goldens that do not exist would make the field a promise. backend_capabilities names the operators the
+// family shares with the LTX paths (gemm, int8 gemm, row norm, bias, softmax, head split and merge, add,
+// convolution) and the two attention operators ABI 1.4 adds (flash attention, and Veda's block-sparse one),
+// which the transformer runs on; the operators only H3 uses besides (the SiLU-gated MLP, its rotary
+// embedding) are named by their conformance cases when the forward pass adds them.
+//
+// The attention modes are the three the gateway offers for this family: the dense composition (sdpa), the
+// fused dense kernel (flash) and Veda's sparse one (veda).
+ManifestFamilyFields h3_fl2va_family_fields() {
+  ManifestFamilyFields f;
+  f.scheduler = "shifted_flow_20_steps_euler";
+  f.stage_1_sigmas = shifted_flow_sigmas(20, 12.0);
+  f.shift = 12.0;
+  f.audio_shift = 3.0;
+  f.fps = 24.0;
+  f.size_snap = 16;
+  f.frame_formula = {17, 5};
+  f.frame_min = 22;
+  f.audio_sample_rate = 32000;
+  f.quant = {{"transformer", "int8_convrot"}, {"veda_predictor", "int8_convrot"}, {"text_encoder", "nvfp4_awq"},
+             {"video_vae", "int8_convrot"},   {"audio_vae", "fp32"},              {"latent_upscaler", "bf16"}};
+  f.min_abi = "1.4";
+  f.backend_capabilities = {"gemm",           "gemm.int8",      "op.row_norm", "op.bias_add",
+                            "op.softmax_rows", "op.heads_split", "op.heads_merge", "op.add",
+                            "op.conv",         "op.flash_attn",  "op.veda_sparse_attn"};
+  f.attention_modes = {"sdpa", "flash", "veda"};
+  f.cache_modes = {"none"};
+  return f;
+}
+
+// ----------------------------------------------------------------------------------------- the families
+
+namespace {
+
+using FileList = std::vector<std::pair<std::string_view, std::string_view>>;  // component id, path under the root
+
+// What the library knows about one family: its section 7.3 declaration, its files, and the key rule of each
+// component. The two families are described by their own modules (ltx25.hpp, h3.hpp); this is the one place
+// that lines them up.
+struct FamilyKit {
+  std::string_view key;  // canonical
+  ManifestFamilyFields (*fields)();
+  FileList (*files)();
+  const KeyRule* (*rule)(std::string_view component_id);
+  std::vector<FamilyComponent> (*components)();
+};
+
+FileList ltx25_file_list() {
+  FileList out;
+  for (const ltx25::FileSpec& f : ltx25::distilled_files()) out.emplace_back(f.id, f.path);
+  return out;
+}
+
+const KeyRule* ltx25_rule(std::string_view id) {
+  const ltx25::ComponentSpec* c = ltx25::find_component(id);
+  return c != nullptr ? &ltx25::rule_for(c->component) : nullptr;
+}
+
+std::vector<FamilyComponent> ltx25_component_list() {
+  std::vector<FamilyComponent> out;
+  for (const ltx25::ComponentSpec& c : ltx25::components()) out.push_back({c.id, c.rule, c.shipped});
+  return out;
+}
+
+FileList h3_file_list() {
+  FileList out;
+  for (const h3::FileSpec& f : h3::fl2va_files()) out.emplace_back(f.id, f.path);
+  return out;
+}
+
+const KeyRule* h3_rule(std::string_view id) {
+  const h3::ComponentSpec* c = h3::find_component(id);
+  return c != nullptr ? &h3::rule_for(c->component) : nullptr;
+}
+
+std::vector<FamilyComponent> h3_component_list() {
+  std::vector<FamilyComponent> out;
+  for (const h3::ComponentSpec& c : h3::components()) out.push_back({c.id, c.rule, c.shipped});
+  return out;
+}
+
+constexpr std::array<std::string_view, 2> kKnownFamilies = {"ltx25_distilled", "h3_fl2va"};
+
+const FamilyKit* kit_for(std::string_view family) {
+  static const std::array<FamilyKit, 2> kits{{
+      {kKnownFamilies[0], &ltx25_distilled_family_fields, &ltx25_file_list, &ltx25_rule, &ltx25_component_list},
+      {kKnownFamilies[1], &h3_fl2va_family_fields, &h3_file_list, &h3_rule, &h3_component_list},
+  }};
+  const std::string_view key = canonical_family(family);
+  for (const FamilyKit& kit : kits) {
+    if (kit.key == key) return &kit;
+  }
+  return nullptr;
+}
+
+std::string known_family_list() {
+  std::string out;
+  for (const std::string_view key : kKnownFamilies) out += (out.empty() ? "" : ", ") + std::string(key);
+  return out;
+}
+
+}  // namespace
+
+std::span<const std::string_view> known_families() noexcept { return kKnownFamilies; }
+
+std::vector<FamilyComponent> family_components(std::string_view family) {
+  const FamilyKit* kit = kit_for(family);
+  return kit != nullptr ? kit->components() : std::vector<FamilyComponent>{};
+}
+
+const KeyRule* component_rule(std::string_view family, std::string_view component_id) {
+  const FamilyKit* kit = kit_for(family);
+  return kit != nullptr ? kit->rule(component_id) : nullptr;
+}
+
+Result<Manifest> seed_manifest(std::string_view family, const fs::path& root, bool with_file_digest,
+                               const ProgressFn& progress) {
+  const FamilyKit* kit = kit_for(family);
+  if (kit == nullptr) {
+    return make_error(Errc::InvalidArgument,
+                      "no family '" + std::string(family) + "' is known (known: " + known_family_list() + ")");
+  }
   Manifest m;
-  m.family = "ltx25_distilled";
-  m.family_fields = ltx25_distilled_family_fields();
+  m.family = std::string(kit->key);
+  m.family_fields = kit->fields();
   m.note =
       "Measured from the files present when the manifest was generated. It records structure (names, types, "
       "shapes, sizes), the key binding the loader applies, and the embedded config; it is not a licence or a "
       "provenance statement.";
-  for (const ltx25::FileSpec& spec : ltx25::distilled_files()) {
-    const ltx25::ComponentSpec* component = ltx25::find_component(spec.id);
-    if (component == nullptr) {
-      return make_error(Errc::Internal, "no key rule is defined for component '" + std::string(spec.id) + "'");
+  for (const auto& [id, path] : kit->files()) {
+    const KeyRule* rule = kit->rule(id);
+    if (rule == nullptr) {
+      return make_error(Errc::Internal, "no key rule is defined for component '" + std::string(id) + "'");
     }
-    const std::optional<fs::path> file = locate_checkpoint(root, spec.path);
+    const std::optional<fs::path> file = locate_checkpoint(root, path);
     if (!file) {
-      return make_error(Errc::NotFound, "cannot find '" + std::string(spec.path) + "' under '" + path_to_utf8(root) + "'");
+      return make_error(Errc::NotFound, "cannot find '" + std::string(path) + "' under '" + path_to_utf8(root) + "'");
     }
-    Result<ManifestComponent> c = measure_component(spec.id, spec.path, *file, ltx25::rule_for(component->component),
-                                                    with_file_digest, progress);
+    Result<ManifestComponent> c = measure_component(id, path, *file, *rule, with_file_digest, progress);
     if (!c) return std::move(c).take_error();
     m.components.push_back(std::move(c).value());
   }
   return m;
 }
 
+Result<Manifest> seed_ltx25_distilled(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
+  return seed_manifest("ltx25_distilled", root, with_file_digest, progress);
+}
+
+Result<Manifest> seed_h3_fl2va(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
+  return seed_manifest("h3_fl2va", root, with_file_digest, progress);
+}
+
 std::vector<ComponentVerdict> verify_manifest(const Manifest& manifest, const fs::path& root, bool with_file_digest,
                                               const ProgressFn& progress) {
+  const FamilyKit* kit = kit_for(manifest.family);
   std::vector<ComponentVerdict> out;
   for (const ManifestComponent& want : manifest.components) {
     ComponentVerdict v;
     v.id = want.id;
 
-    const ltx25::ComponentSpec* component = ltx25::find_component(want.id);
-    if (component == nullptr) {
+    if (kit == nullptr) {
+      v.verdict = Verdict::Failed;
+      v.problems.push_back("no key rules are defined for the family '" + manifest.family + "' (known: " +
+                           known_family_list() + ")");
+      out.push_back(std::move(v));
+      continue;
+    }
+    const KeyRule* rule = kit->rule(want.id);
+    if (rule == nullptr) {
       v.verdict = Verdict::Failed;
       v.problems.push_back("no key rule is defined for component '" + want.id + "'");
       out.push_back(std::move(v));
@@ -634,8 +822,8 @@ std::vector<ComponentVerdict> verify_manifest(const Manifest& manifest, const fs
     }
     v.file = *file;
 
-    Result<ManifestComponent> got = measure_component(want.id, want.path, *file, ltx25::rule_for(component->component),
-                                                      with_file_digest && !want.file_sha256.empty(), progress);
+    Result<ManifestComponent> got =
+        measure_component(want.id, want.path, *file, *rule, with_file_digest && !want.file_sha256.empty(), progress);
     if (!got) {
       v.verdict = Verdict::Failed;
       v.problems.push_back(std::string(errc_name(got.error().code)) + ": " + got.error().message);
