@@ -37,6 +37,7 @@
 #include "zethus/backend/attn.hpp"
 #include "zethus/backend/attn_bind.hpp"
 #include "zethus/backend/host_attn.hpp"
+#include "zethus/backend/host_ops.hpp"
 #include "zethus/backend/ops.hpp"
 #include "zethus/core/backend_host.hpp"
 #include "zethus/formats/json.hpp"
@@ -945,8 +946,47 @@ ZT_TEST(hip_veda_device, the_production_shape_runs_at_the_kernels_measured_throu
 }
 
 // ------------------------------------------------------------------------------------------------ CPU: ABI 1.4
-// The whole path the core takes for a Veda call, on the mock backend (the host reference behind the ABI): the
-// descriptor's 1.4 geometry, the eight buffers, the validation and the dispatch, with no GPU involved.
+// The descriptor path on its own, with no plugin at all: validation, the buffer table, the operand order and the host
+// reference. This is what a backend's op_check/op_run is built on, so it is checked even when the mock plugin in the
+// build tree is being rebuilt by another job.
+ZT_TEST(hip_veda_abi, the_veda_descriptor_and_its_buffers_reach_the_golden_through_the_host_reference) {
+  const Summary summary = load_summary();
+  const std::vector<CaseData> cases = load_cases(summary);
+  for (const CaseData& data : cases) {
+    const zethus_op_desc desc = veda_desc(data);
+    zethus::Result<zethus::backend::OpProblem> problem = zethus::backend::validate_op_desc(&desc);
+    ZT_REQUIRE_OK(problem);
+    zethus::Result<std::vector<zethus::backend::OpBuffer>> buffers = zethus::backend::op_buffers(problem.value());
+    ZT_REQUIRE_OK(buffers);
+    ZT_REQUIRE_EQ(buffers.value().size(), 8u);
+    const zethus::backend::OpBuffer& out_buffer = buffers.value()[3];
+    const zethus::backend::OpBuffer& scratch = buffers.value()[4];
+    ZT_CHECK_EQ(std::string(out_buffer.name), std::string("out"));
+    ZT_CHECK(out_buffer.written);
+    ZT_CHECK_EQ(scratch.elements,
+                static_cast<std::uint64_t>(zethus::backend::veda_v_transpose_elements(data.geometry)));
+    std::vector<std::uint16_t> out(static_cast<std::size_t>(out_buffer.elements), 0);
+    std::vector<std::uint16_t> scratch_values(static_cast<std::size_t>(scratch.elements), 0);
+    zethus::backend::OpOperands operands;
+    operands.ptr[0] = const_cast<std::uint16_t*>(data.q.data());
+    operands.ptr[1] = const_cast<std::uint16_t*>(data.k.data());
+    operands.ptr[2] = const_cast<std::uint16_t*>(data.v.data());
+    operands.ptr[3] = out.data();
+    operands.ptr[4] = scratch_values.data();
+    operands.ptr[5] = const_cast<std::int32_t*>(data.index.data());
+    operands.ptr[6] = const_cast<std::int32_t*>(data.count.data());
+    operands.ptr[7] = const_cast<std::int32_t*>(data.valid.data());
+    operands.count = 8;
+    ZT_REQUIRE_OK(zethus::backend::host_op_run(problem.value(), operands));
+    const std::vector<std::uint8_t> keep = zethus::backend::attn_output_rows(data.geometry, data.valid.data());
+    const AttnComparison c = zethus::backend::compare_bf16(out.data(), data.reference.data(), keep.data(), out.size());
+    const std::string line = describe(data.meta.name.c_str(), c, 0.0);
+    std::printf("    [abi] %s\n", line.c_str());
+    ZT_CHECK_EQ(c.differing_bits, 0u);  // the same host reference the golden was generated from
+  }
+}
+
+// The same path through a real plugin: descriptor, buffers, the adapter's validation and the backend's dispatch.
 ZT_TEST(hip_veda_abi, the_veda_operation_runs_through_the_c_abi_on_the_host_reference) {
   const Summary summary = load_summary();
   const std::vector<CaseData> cases = load_cases(summary);
