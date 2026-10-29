@@ -650,12 +650,13 @@ ZT_TEST(ipc_golden, the_decoded_fields_are_the_ones_the_gateway_meant) {
   ZT_REQUIRE_OK(hello);
   ZT_CHECK_EQ(hello->implementation, std::string("zethus-gateway"));
   ZT_CHECK_EQ(hello->major, 1u);
-  ZT_CHECK_EQ(hello->minor, 0u);
+  ZT_CHECK_EQ(hello->minor, 1u);  // protocol 1.1 (the hybrid text pre-stage)
   ZT_CHECK(find_capability(hello->capabilities, "protocol").value_or("") == "1.0");
 
   const Result<HelloOk> hello_ok = decode_hello_ok(golden(entries, "hello_ok_core").payload);
   ZT_REQUIRE_OK(hello_ok);
   ZT_CHECK_EQ(hello_ok->major, 1u);
+  ZT_CHECK_EQ(hello_ok->minor, 1u);
   ZT_CHECK_EQ(hello_ok->capability_epoch, 1u);
   ZT_CHECK(find_capability(hello_ok->capabilities, "implementation").value_or("") == "zethus-core");
   ZT_CHECK(find_capability(hello_ok->capabilities, "model.ltx25_distilled").value_or("") == "e2e_verified");
@@ -692,6 +693,32 @@ ZT_TEST(ipc_golden, the_decoded_fields_are_the_ones_the_gateway_meant) {
   ZT_CHECK_EQ(reject->code, static_cast<std::uint32_t>(RejectCode::SequenceReplayed));
   ZT_CHECK_EQ(reject->detail, std::string("sequence 1 replays 1"));
   ZT_CHECK_EQ(reject->offending_sequence, std::uint64_t{1});
+
+  // The 1.1 hybrid generate: the worked frame Z-110 staged for the core (the acceptance case of the
+  // pre-stage). Everything the gateway put in must be here, under the field numbers the proto assigns.
+  const Result<Command> hybrid = decode_command(golden(entries, "command_generate_hybrid").payload);
+  ZT_REQUIRE_OK(hybrid);
+  const auto* spec = std::get_if<GenerateSpec>(&hybrid->body);
+  ZT_REQUIRE(spec != nullptr);
+  ZT_CHECK_EQ(spec->model_id, std::string("ltx25_distilled"));
+  ZT_CHECK_EQ(spec->prompt, std::string("a lighthouse in fog"));
+  ZT_CHECK_EQ(spec->steps, 8u);
+  ZT_CHECK_EQ(spec->width, 640u);
+  ZT_CHECK_EQ(spec->height, 384u);
+  ZT_CHECK_EQ(spec->seed, std::int64_t{1234});
+  ZT_REQUIRE(spec->text_hidden_states.has_value());
+  ZT_CHECK_EQ(spec->text_hidden_states->path, std::string("S:/Zethus/Temp/ipc_staging/job/text_hidden_states.safetensors"));
+  ZT_CHECK(!spec->text_hidden_states->inline_bytes.has_value() && !spec->text_hidden_states->region.has_value());
+  ZT_REQUIRE(spec->negative_text_hidden_states.has_value());
+  ZT_CHECK_EQ(spec->negative_text_hidden_states->path,
+              std::string("S:/Zethus/Temp/ipc_staging/job/negative_text_hidden_states.safetensors"));
+  ZT_CHECK_EQ(spec->camera_motion, std::string("zoomin"));
+  ZT_REQUIRE_EQ(spec->loras.size(), 1u);
+  ZT_CHECK_EQ(spec->loras[0].name, std::string("style.safetensors"));
+  ZT_CHECK(spec->loras[0].strength == 0.8);
+  // and nothing the frame did not carry was invented on the way in
+  ZT_CHECK(spec->negative_prompt.empty() && spec->cfg == 0.0 && spec->frames == 0u && !spec->teacache && !spec->rgba);
+  ZT_CHECK(!spec->image_start.has_value() && spec->guide_frames.empty() && !spec->mask.has_value());
 }
 
 ZT_TEST(ipc_golden, messages_built_from_fields_encode_to_the_gateways_bytes) {
@@ -700,11 +727,13 @@ ZT_TEST(ipc_golden, messages_built_from_fields_encode_to_the_gateways_bytes) {
   Hello hello;
   hello.implementation = "zethus-gateway";
   hello.major = 1;
+  hello.minor = 1;
   hello.capabilities = {{"protocol", "1.0"}};
   ZT_CHECK(encode_hello(hello) == golden(entries, "hello_gateway").payload);
 
   HelloOk ok;
   ok.major = 1;
+  ok.minor = 1;
   ok.capability_epoch = 1;
   ok.capabilities = {{"implementation", "zethus-core"}, {"protocol", "1.0"}, {"model.ltx25_distilled", "e2e_verified"}};
   ZT_CHECK(encode_hello_ok(ok) == golden(entries, "hello_ok_core").payload);
@@ -740,6 +769,25 @@ ZT_TEST(ipc_golden, messages_built_from_fields_encode_to_the_gateways_bytes) {
   reject.detail = "sequence 1 replays 1";
   reject.offending_sequence = 1;
   ZT_CHECK(encode_reject(reject) == golden(entries, "reject_sequence_replayed").payload);
+
+  // The hybrid generate built from its fields is the gateway's frame byte for byte.
+  GenerateSpec hybrid_spec;
+  hybrid_spec.model_id = "ltx25_distilled";
+  hybrid_spec.prompt = "a lighthouse in fog";
+  hybrid_spec.steps = 8;
+  hybrid_spec.width = 640;
+  hybrid_spec.height = 384;
+  hybrid_spec.seed = 1234;
+  PayloadRef staged;
+  staged.path = "S:/Zethus/Temp/ipc_staging/job/text_hidden_states.safetensors";
+  hybrid_spec.text_hidden_states = staged;
+  staged.path = "S:/Zethus/Temp/ipc_staging/job/negative_text_hidden_states.safetensors";
+  hybrid_spec.negative_text_hidden_states = staged;
+  hybrid_spec.camera_motion = "zoomin";
+  hybrid_spec.loras = {{"style.safetensors", 0.8}};
+  Command hybrid;
+  hybrid.body = hybrid_spec;
+  ZT_CHECK(encode_command(hybrid) == golden(entries, "command_generate_hybrid").payload);
 }
 
 // ============================================================================================ hostility

@@ -1,6 +1,8 @@
-// The messages of the gateway <-> core protocol, version 1.0: the C++ mirror of
+// The messages of the gateway <-> core protocol, version 1.1: the C++ mirror of
 // backend/app/engine/ipc/proto/zethus_ipc.proto. The field numbers in messages.cpp are that file's, and the
 // golden frames in backend/app/engine/ipc/proto/golden_frames.json pin the bytes they produce.
+// 1.1 is minor-additive over 1.0: GenerateSpec gained the staged text states, the camera motion and the
+// LoRAs (fields 21 to 24); a 1.0 peer ignores them, and only a major mismatch fails the handshake.
 //
 // Every message has an encode_* that gives its serialized form and a decode_* that takes untrusted bytes.
 // A decode_* fails with Errc::Corrupt on anything that is not a well formed message of that type; it never
@@ -20,7 +22,7 @@
 namespace zethus::ipc {
 
 inline constexpr std::uint32_t kProtocolMajor = 1;
-inline constexpr std::uint32_t kProtocolMinor = 0;
+inline constexpr std::uint32_t kProtocolMinor = 1;
 inline constexpr std::uint32_t kSchemaRevision = 1;
 inline constexpr std::string_view kCoreImplementation = "zethus-core";
 inline constexpr std::string_view kGatewayImplementation = "zethus-gateway";
@@ -130,6 +132,12 @@ struct PayloadRef {
   std::string path;
 };
 
+// One LoRA the generate asks for: a file in the workspace's LoRA store and its strength.
+struct LoraSpec {
+  std::string name;
+  double strength{0.0};
+};
+
 struct GenerateSpec {
   std::string model_id;
   std::string prompt;
@@ -151,6 +159,13 @@ struct GenerateSpec {
   std::optional<PayloadRef> base_image;
   std::string prompt_enhancer;
   bool rgba{false};
+  // 1.1: the hybrid text pre-stage. The gateway runs the text encoder, stages its hidden states to disk and
+  // references them here; the core runs everything downstream. The negative states are absent when the job
+  // has no negative conditioning.
+  std::optional<PayloadRef> text_hidden_states;
+  std::optional<PayloadRef> negative_text_hidden_states;
+  std::string camera_motion;  // the Studio's motion preset id; empty = none
+  std::vector<LoraSpec> loras;
 };
 
 struct CancelCmd {

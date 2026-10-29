@@ -1,4 +1,4 @@
-// The session layer: a server and gateway-side clients joined by in-memory streams, so every rule of protocol v1.0
+// The session layer: a server and gateway-side clients joined by in-memory streams, so every rule of protocol v1.1
 // that the core applies is exercised on every platform and under the sanitizers, with no pipe and no GPU.
 //
 // The clients here are written from the protocol (backend/app/engine/ipc/CONFORMANCE.md), not from the server's
@@ -215,7 +215,7 @@ ZT_TEST(ipc_server, hello_is_answered_with_hello_ok_and_the_core_says_what_it_is
   const auto value = [&](std::string_view key) { return std::string(find_capability(ok.capabilities, key).value_or("<absent>")); };
   ZT_CHECK_EQ(value("implementation"), std::string("zethus-core"));
   ZT_CHECK_EQ(value("engine_kind"), std::string("native_core"));
-  ZT_CHECK_EQ(value("protocol"), std::string("1.0"));
+  ZT_CHECK_EQ(value("protocol"), std::string("1.1"));
   ZT_CHECK(value("version") != "<absent>");
   ZT_CHECK(value("commit") != "<absent>");
   ZT_CHECK_EQ(value("backend"), std::string("mock"));

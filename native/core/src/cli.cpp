@@ -144,7 +144,7 @@ void print_help(std::ostream& out) {
          "                                                 compare the files with a manifest\n"
          "  serve [--pipe-base NAME] [--backend NAME] [--gemm-impl NAME] [--plugin-dir DIR] [--manifests DIR]\n"
          "        [--step-delay-ms N] [--max-frame-mb N] [--max-sessions N] [--quiet]\n"
-         "                                                 speak the gateway protocol v1.0 on two named pipes,\n"
+         "                                                 speak the gateway protocol v1.1 on two named pipes,\n"
          "                                                 \\\\.\\pipe\\<base>-control and \\\\.\\pipe\\<base>-events\n"
          "                                                 (base: $ZETHUS_CORE_PIPE_BASE, else zethus-core).\n"
          "                                                 GENERATE is a protocol-conformance workload on the\n"
@@ -745,7 +745,7 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
   ready.begin_object();
   ready.key("event").value("core_ready");
   ready.key("engine_kind").value("native_core");
-  ready.key("protocol").value("1.0");
+  ready.key("protocol").value(strf("%u.%u", ipc::kProtocolMajor, ipc::kProtocolMinor));
   ready.key("pid").value(static_cast<std::uint64_t>(current_process_id()));
   ready.key("version").value(build_info::version);
   ready.key("commit").value(build_info::git_commit);

@@ -13,6 +13,7 @@ namespace {
 // not turn a few megabytes of input into millions of allocations.
 constexpr std::size_t kMaxCapabilities = 4096;
 constexpr std::size_t kMaxGuideFrames = 4096;
+constexpr std::size_t kMaxLoras = 4096;
 
 Error corrupt(std::string message) { return make_error(Errc::Corrupt, std::move(message)); }
 
@@ -159,6 +160,25 @@ Result<PayloadRef> decode_payload_ref(std::span<const std::uint8_t> bytes) {
 
 // ------------------------------------------------------------------------------------------ commands
 
+std::vector<std::uint8_t> encode_lora_spec(const LoraSpec& lora) {
+  wire::Writer w;
+  w.put_string(1, lora.name).put_double(2, lora.strength);
+  return std::move(w).take();
+}
+
+Result<LoraSpec> decode_lora_spec(std::span<const std::uint8_t> bytes) {
+  LoraSpec out;
+  Status st = for_each_field(bytes, [&](const wire::Field& f) -> Status {
+    switch (f.number) {
+      case 1: return take(wire::as_string(f), &out.name);
+      case 2: return take(wire::as_double(f), &out.strength);
+      default: return {};
+    }
+  });
+  if (!st) return std::move(st).take_error();
+  return out;
+}
+
 std::vector<std::uint8_t> encode_generate_spec(const GenerateSpec& s) {
   wire::Writer w;
   w.put_string(1, s.model_id)
@@ -180,6 +200,10 @@ std::vector<std::uint8_t> encode_generate_spec(const GenerateSpec& s) {
   if (s.mask.has_value()) w.put_message(17, encode_payload_ref(*s.mask));
   if (s.base_image.has_value()) w.put_message(18, encode_payload_ref(*s.base_image));
   w.put_string(19, s.prompt_enhancer).put_bool(20, s.rgba);
+  if (s.text_hidden_states.has_value()) w.put_message(21, encode_payload_ref(*s.text_hidden_states));
+  if (s.negative_text_hidden_states.has_value()) w.put_message(22, encode_payload_ref(*s.negative_text_hidden_states));
+  w.put_string(23, s.camera_motion);
+  for (const LoraSpec& lora : s.loras) w.put_message(24, encode_lora_spec(lora));
   return std::move(w).take();
 }
 
@@ -213,6 +237,16 @@ Result<GenerateSpec> decode_generate_spec(std::span<const std::uint8_t> bytes) {
       case 18: return take_message(f, decode_payload_ref, &out.base_image);
       case 19: return take(wire::as_string(f), &out.prompt_enhancer);
       case 20: return take(wire::as_bool(f), &out.rgba);
+      case 21: return take_message(f, decode_payload_ref, &out.text_hidden_states);
+      case 22: return take_message(f, decode_payload_ref, &out.negative_text_hidden_states);
+      case 23: return take(wire::as_string(f), &out.camera_motion);
+      case 24: {
+        if (out.loras.size() >= kMaxLoras) return corrupt(strf("more than %zu loras", kMaxLoras));
+        LoraSpec lora;
+        Status taken = take_message(f, decode_lora_spec, &lora);
+        if (taken) out.loras.push_back(std::move(lora));
+        return taken;
+      }
       default: return {};
     }
   });
