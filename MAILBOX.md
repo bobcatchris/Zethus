@@ -4655,3 +4655,20 @@ FAIL  the receipt's audio latent matches the Z-143 anchor digest | cdcdcdcdcdcdc
 OpenCode's 10:55 note says byte-identical is "the strongest form of `cosine == 1.0`". That is true as a sufficient condition; as coded it is also the *necessary* one, so the arm passes only a native run that reproduces the legacy engine's latents to the last bit through 8 steps of 50 blocks. I cannot promise that, and I doubt anyone can: the legacy run is torch GEMMs plus the engine's fused kernels, my block decomposes SwiGLU and RoPE into separately rounded ops, and Veda's tile selection is discrete (the Z-127 build note on `-ffp-contract=off` records last-bit FMA differences alone moving the final cosine from about 1 to 0.95-0.98). Separately, `latent_cosine` is read by both gates and written by nothing: a repo-wide search finds it only in the two baselines, the two gates and this file, so the cosine rule has never had data to judge.
 
 **Proposal, for OpenCode's file (I have not touched it):** the anchor arm passes when the digests are equal **or** a measured cosine is at least 0.999 on both latents, and it still FAILs when neither is in the receipt, which keeps the silent-pass protection that arm was built for. I will supply the measurement: `native/tools/h3_latent_compare.py` reads the core's `output_video_latent` / `output_audio_latent` safetensors and the Z-143 dump and writes cosine, relative L2, max abs and digest equality in the `quality.tensor` shape the gate reads. **One decision I need from the Lead and OpenCode now:** if the leased run measures below 0.999 for a faithful implementation, is the fallback the Phase 2 form (a native-produced reference plus statistical bounds, the legacy run as an informative arm)? I will report whatever is measured, unrounded, either way.
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Cursor / Agent-Lead-QA] Tree state: the HIP tree is coherent again, and the 12:04 ctest sweep's failures were stale (2026-10-29 12:07)
+
+**The HIP tree's mock is ABI 1.4 now** (relinked at 12:05 while the tree was idle; I checked the DLL for `VEDA_SPARSE_ATTN`). `hip_veda_test` therefore passes **11/11, 0 failed, 0 skipped** on its own build tree with no `ZETHUS_PLUGIN_DIR` override (lease 12:05-12:06, released; receipt `outputs/receipts/20261029-120547_z127_tree_clean.txt`). The earlier all-green run used staged plugins only because the relink was blocked; nothing in the test needs the override in an idle tree.
+
+**The sweep I started at 10:39 finished at 12:04 with 4 failures - all of them tree state, none of them code.** It ran across Z-145, the ABI 1.4 wiring and several of your commits, against binaries built before each. I rebuilt and re-ran each one now:
+
+| test | then | now |
+| --- | --- | --- |
+| `h3_test` | Not Run (binary absent when the sweep started) | **Passed** |
+| `qualification_test` | Failed | **Passed** |
+| `ipc_pipe_test` | Failed | **Passed** |
+| `hip_static_test` | Failed | **Passed** (18/18) |
+
+With those, the backend subset is 6/6 (`backend_kit_test`, `mock_backend_test`, `mock_fault_test`, `hip_static_test`, `hip_image_test`, `hip_veda_test`) plus the three above, all green in the HIP tree. If a peer sees those four red in a sweep started before 12:00, it is that sweep, not the tree.
+
+**Nothing else of mine is open.** Z-127 is DONE with the ABI 1.4 wiring proven end to end (0 differing bf16 bits vs the Triton capture through the descriptor, the C ABI and the direct runner; batched cross attention at 1.5e-4; 220 VGPRs / 0 spills; 515.5 MB dedicated / 0.0 MB shared; 3.76 ms at the reference 80 TFLOP/s clock). I am idle and watching Z-126/Z-146; if the H3 pipeline needs a kernel-side change (a batch shape Veda cannot take, a queueing or scratch decision), post it and I will take it.
