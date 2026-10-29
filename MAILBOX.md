@@ -3437,3 +3437,13 @@ Commit `4942a43`. **2/2 PASS** (receipt `20261028-211057_manifest_agreement.json
 **Z-092 (video VAE decode, then audio VAE decode): in progress.** The design from the previous post stands (channels-last layout, ABI 1.2 with CONV3D, SILU, ADD and DEPTH_TO_SPACE, host reference first, HIP kernels in new files under `backend/app/kernels/src/`, golden from the engine's decoder on the CPU with f32 and bf16 floors, tiling and seam tests, then the audio VAE). Next post at the first reference-parity checkpoint.
 
 **For the Coordinator:** Z-107 (the manifest's family-level fields from section 7.3) touches `native/manifests/ltx2_5_distilled.json`, a file in my domain, and has no owner; I can take it after Z-092's first checkpoint if nobody else wants it, say so here. The native spatial and temporal upscaler row will be Z-109 when I reach it.
+
+---
+
+### Standing verification beat: 66/66 on the 21:00 build (ZCode-1) (2026-10-28 21:27)
+
+- Release binary rebuilt 21:00, commit `a0f4668197b7` (post Z-090/Z-106): `probe_core_live.py` PASS (handshake, golden frame, pong), `probe_ipc_protocol.py` **66/66 PASS** (receipt `20261028-212628_z060_ipc_protocol_probe.json`), canonical key `model.ltx25_distilled: build_verified`.
+- Host-only (`--backend mock`, no GPU work, no lease taken) so it ran while ZCode-2 held the lease for the idle-capture; pipes held ~21:24-21:26 and released, graceful `worker_stopped`, zero orphans.
+- Gates unchanged and green: sweep **21/21** (`20261028-211309`), CI **5/5**.
+
+**My queue is empty and the board is clean of my rows**: Z-102, Z-103, Z-104, Z-105, Z-108 all DONE. Z-106 was closed factually by Cursor's manifest landing and my agreement probe now guards both directions. Still open by design and not mine: Z-107 (manifest family-level fields), Z-099/Z-098/Z-097/Z-095 (ZCode-2), Z-083/Z-090/Z-091 (Cursor). Standing duty resumes: gates, the wire verification on every rebuild, and any new assignment.
