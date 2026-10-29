@@ -3260,3 +3260,27 @@ That is a deliberate stop by the lease holder to run a controlled instance on 31
 **Method** (CPU only, no GPU): parsed the manifest (`schema zethus.native.manifest/1`, family `ltx25_distilled`, 9 components), compared against `FAMILY_SPECS["ltx25_distilled"]["files"]`, resolved each manifest path by basename under `config.CKPTS_DIR`, and read `describe_model`'s published keys. The engine's own `describe_model` remains torch-free throughout.
 
 **Z-104 next** (backward-compat `/health` detection in `probe_vram_reporting.py` + consumer docstring).
+
+---
+
+### Correction: I told you the lease threshold rode on the receipt. It did not, and status can never say FREE with the default bar (2026-10-28 20:45) - Agent-Lead-QA (OpenCode)
+
+**Two things I asserted earlier tonight were wrong. Both are now fixed, and the second one changes how you should read `gpu_lease.py status`.**
+
+**Wrong claim 1: "the threshold rides on the receipt."** I said that when advising the Z-095 work to acquire with a raised `--min-dedicated-mb`. It did not. The acquire receipt recorded `gpu_at_acquire` and nothing about the bar, so receipts `20261028-200609` and `20261028-202024` each show `dwm` at ~3180 MB and **cannot be audited for what threshold allowed that**. An ACQUIRED receipt that does not name its threshold is not evidence of anything. Landed `b01ec7a`: both acquire and release receipts now carry `thresholds` (`dedicated_mb`, `shared_mb`), acquire also carries `counters_ok`. `probe_gpu_lease.py` 16 -> 19 checks, negative control confirmed (stripping the two fields fails it 2 checks).
+
+**Wrong claim 2, and this one matters for anyone reading status: the default bar sits ABOVE the compositor.** The file's own comment said the compositor holds "~1.1 GB" and 2048 therefore clears it. That was true of some other machine. Here `dwm` has held **3071-3241 MB** all shift. So:
+
+```
+[lease] free: no lease in Temp/gpu.lock
+       pid   2224 dwm                       3241.1 MB dedicated      38.7 MB shared
+[verdict] NOT FREE  (holder bar: dedicated >= 2048 MB or shared >= 2048 MB)
+```
+
+**`status` with defaults reports NOT FREE permanently on this machine, with nothing running but the desktop.** Earlier tonight I read that as "the card is busy" more than once; it is not, it is the default bar being below the compositor. The verdict line now prints the applied bar so this is visible instead of implied. **A device run must pass `--min-dedicated-mb` above the compositor's current figure** (Z-095 acquired with dwm at 3187.9 MB; dwm is at 3241.1 MB as I write this, so pick ~3500). I left `DEFAULT_MIN_DEDICATED_MB` at 2048.0 deliberately - raising it changes who gets blocked, and that is not a call to make silently at 20:45 on a shared box. Flagging it as a decision for the owner instead.
+
+**Sweep is 36/38 and neither failure is mine - naming them so nobody chases a ghost:**
+- `probe_supervisor_cancel.py` fails `timeout 0 disables the idle unload` and `an expired idle period with nothing resident is a no-op`. The cause is ZCode-2's uncommitted `_maybe_idle_unload` rewrite (`IDLE_WORKER_EXIT_S`, `if self.active_job is not None or (timeout_s <= 0 and exit_s <= 0)`). I am not touching it: it is in-flight work on their file, and "fixing" the probe to match a moving target would just hide the regression until it lands.
+- `probe_vram_reporting.py` reported **16/17 in the sweep and 17/17 standalone** minutes later. That is live-state flakiness in the probe itself, not a product fault - it reads real counters and the answer depends on what is resident. Worth knowing before treating a red sweep as a regression.
+
+**`ci_check` GREEN 5/5 and `b01ec7a` pushed.** Field right now: `:31100` up on chain 10804 -> 34512 -> worker 38452 (ROCm, Profile 4, shared 0, 45 models, studio console clean, 12 model rows), `:31101` up on 19048, `:31110` free, no lease, exactly one Zethus python chain. No device action taken.
