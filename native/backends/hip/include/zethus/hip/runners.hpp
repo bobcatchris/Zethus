@@ -29,6 +29,10 @@ std::unique_ptr<backend::OpRunner> make_hip_op_runner();
 // operations above. The attention kernels are their own code object (attn_device_images below).
 std::unique_ptr<backend::OpRunner> make_hip_op_runner_with_attention();
 
+// The plugin's actual runner: the ABI 1.5 tile-order operations (zethus_veda_hip.cpp), then the attention ones, then the
+// operation code object's. HipBackend::op_runner() returns this one.
+std::unique_ptr<backend::OpRunner> make_hip_op_runner_all();
+
 // One compiled image of the plugin's own device code, for one GPU architecture ("gfx1100"). The build compiles
 // zethus_ops_kernels.hip once per architecture in ZETHUS_HIP_OFFLOAD_ARCH and embeds the bytes; nothing reads
 // them until a context asks for a kernel.
@@ -45,5 +49,9 @@ std::span<const DeviceImage> ops_device_images() noexcept;
 // -ffp-contract=off into their own code object per architecture. A separate image on purpose: the operation code
 // object above is built with the default contraction, and a fused score multiply changes the kernels' bits.
 std::span<const DeviceImage> attn_device_images() noexcept;
+
+// The Veda tile-order kernels (zethus_veda_kernels.hip): GATHER_TILES, SCATTER_TILES and TRIP_POOL of ABI 1.5, their own
+// code object because they are their own module of the Veda work.
+std::span<const DeviceImage> veda_device_images() noexcept;
 
 }  // namespace zethus::hip

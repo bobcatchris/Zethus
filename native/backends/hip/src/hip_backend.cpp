@@ -26,7 +26,7 @@ class HipBackend final : public backend::Backend {
     runners_.push_back(make_rocblas_gemm_runner());  // listed first: an unnamed request takes rocBLAS
     runners_.push_back(make_hipblas_gemm_runner());
     for (const auto& runner : runners_) runner_ptrs_.push_back(runner.get());
-    ops_ = make_hip_op_runner_with_attention();  // static: a device image is read the first time a context runs an operation
+    ops_ = make_hip_op_runner_all();  // static: a device image is read the first time a context runs an operation
   }
 
   backend::BackendInfo describe() const override {

@@ -129,6 +129,41 @@ add_custom_command(
 # The attention code objects, for hip_veda_test (native/tests/backends/hip_veda_test.cpp).
 set_property(GLOBAL PROPERTY ZETHUS_HIP_ATTN_IMAGES "${_zethus_attn_images_arg}")
 
+# ---- the Veda tile-order kernels --------------------------------------------------------------------------------
+# The ABI 1.5 operations (GATHER_TILES, SCATTER_TILES, TRIP_POOL) in their own code object: they move and pool the packed
+# sequence, they share nothing with the attention kernels' arithmetic, and keeping them apart keeps each object's flags
+# and its measurements readable.
+set(_zethus_veda_source "${_zethus_kernels_src}/zethus_veda_kernels.hip")
+set(_zethus_veda_images "")
+set(_zethus_veda_image_files "")
+foreach(_zethus_arch IN LISTS ZETHUS_HIP_OFFLOAD_ARCH)
+  set(_zethus_veda_image "${CMAKE_CURRENT_BINARY_DIR}/zethus_veda_${_zethus_arch}.co")
+  add_custom_command(
+      OUTPUT "${_zethus_veda_image}"
+      COMMAND "${ZETHUS_HIP_CLANG}" -x hip "--offload-arch=${_zethus_arch}" --offload-device-only --no-gpu-bundle-output
+              -O3 -std=c++17 -ffp-contract=off "--rocm-path=${_zethus_hip_sdk}" -Wall -Wextra -Werror
+              -Wno-unused-parameter -Wno-unused-variable
+              -I${_zethus_kernels_src}
+              "${_zethus_veda_source}" -o "${_zethus_veda_image}"
+      DEPENDS "${_zethus_veda_source}" "${_zethus_kernels_src}/zethus_veda_args.h"
+      COMMENT "Compiling the HIP Veda tile-order kernels for ${_zethus_arch}"
+      VERBATIM)
+  list(APPEND _zethus_veda_images "${_zethus_arch}=${_zethus_veda_image}")
+  list(APPEND _zethus_veda_image_files "${_zethus_veda_image}")
+endforeach()
+list(JOIN _zethus_veda_images "|" _zethus_veda_images_arg)
+
+set(_zethus_veda_images_cpp "${CMAKE_CURRENT_BINARY_DIR}/zethus_veda_images.cpp")
+add_custom_command(
+    OUTPUT "${_zethus_veda_images_cpp}"
+    COMMAND "${CMAKE_COMMAND}" "-DIMAGES=${_zethus_veda_images_arg}" "-DOUTPUT=${_zethus_veda_images_cpp}"
+            "-DFUNCTION=veda_device_images" "-DSOURCE=zethus_veda_kernels.hip"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_device_images.cmake"
+    DEPENDS ${_zethus_veda_image_files} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_device_images.cmake"
+    COMMENT "Embedding the HIP Veda tile-order kernels in the plugin"
+    VERBATIM)
+set_property(GLOBAL PROPERTY ZETHUS_HIP_VEDA_IMAGES "${_zethus_veda_images_arg}")
+
 # ---- the plugin ------------------------------------------------------------------------------------------------
 # The implementation is an object library so that the attention test can link the very same objects the DLL is made
 # of: the plugin exports one symbol (zethus_backend_get_api) and nothing else, by design, so a test that needs the
@@ -141,8 +176,10 @@ add_library(zethus_hip_impl OBJECT
     "${_zethus_kernels_src}/zethus_gemm_hipblas.cpp"
     "${_zethus_kernels_src}/zethus_ops_hip.cpp"
     "${_zethus_kernels_src}/zethus_attn_hip.cpp"
+    "${_zethus_kernels_src}/zethus_veda_hip.cpp"
     "${_zethus_ops_images_cpp}"
-    "${_zethus_attn_images_cpp}")
+    "${_zethus_attn_images_cpp}"
+    "${_zethus_veda_images_cpp}")
 target_include_directories(zethus_hip_impl PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 # The runner translates between the ABI's descriptor and the kernels' arguments; both headers are in-tree.
 target_include_directories(zethus_hip_impl PRIVATE "${_zethus_kernels_src}")

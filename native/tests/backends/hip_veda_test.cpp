@@ -19,6 +19,7 @@
 // The GPU cases skip themselves (and the binary reports a skip, never a pass) when no lease is held
 // (ZETHUS_GPU_LEASE_HELD != 1) or when the capture is absent; the CPU cases run on every machine.
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -1627,6 +1628,198 @@ ZT_TEST(hip_veda_abi, trip_pool_matches_the_golden_through_the_c_abi) {
     }
     const double rel = norm > 0.0 ? std::sqrt(diff / norm) : std::sqrt(diff);
     std::printf("    [abi] TRIP_POOL %s: rel L2 %.3e, max |d| %.3e\n", text_of(doc, "shape", "shape").c_str(), rel, max_abs);
+    ZT_CHECK(rel <= 1e-6);
+  }
+}
+
+// ------------------------------------------------------------------------------------------------ GPU: ABI 1.5
+// The three tile-order operations on the card, through the C ABI on the HIP plugin: gather against the same mapping the
+// host reference does (exact), scatter back to the packed tensor (exact), and TRIP_POOL against the golden's features
+// (the sum order may differ in the last bits; the maximum and minimum are exact).
+ZT_TEST(hip_veda_device, the_tile_order_operations_are_exact_through_the_c_abi) {
+  if (!lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+  const fs::path summary = fs::path(ZETHUS_REPO_ROOT_DIR) / "native" / "tests" / "data" / "h3_veda_layer_golden.json";
+  if (!fs::is_regular_file(summary)) ZT_SKIP("the layer golden summary " + summary.string() + " is absent");
+  std::ifstream in(summary, std::ios::binary);
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  zethus::Result<zethus::json::Value> parsed = zethus::json::parse(text);
+  ZT_REQUIRE_OK(parsed);
+  const zethus::json::Value& root = parsed.value();
+  const fs::path cases_path = golden_dir() / "veda_layer" / text_of(root, "cases_file", "layer summary");
+  if (!fs::is_regular_file(cases_path)) ZT_SKIP("the layer golden tensors " + cases_path.string() + " are absent");
+  zethus::Result<zethus::SafetensorsFile> opened = zethus::SafetensorsFile::open(cases_path);
+  ZT_REQUIRE_OK(opened);
+  const zethus::SafetensorsFile& file = opened.value();
+  const auto record_of = [](const zethus::json::Value& owner, const char* key) {
+    const zethus::json::Value& t = member(owner, key, "tensor");
+    TensorRecord record;
+    record.name = text_of(t, "name", "tensor");
+    record.dtype = text_of(t, "dtype", "tensor");
+    record.sha256 = text_of(t, "sha256", "tensor");
+    for (const zethus::json::Value& d : member(t, "shape", "tensor").as_array()) {
+      record.shape.push_back(static_cast<std::uint64_t>(d.as_number().u64));
+    }
+    return record;
+  };
+
+  const zethus::json::Value& doc = member(root, "shapes", "layer summary").as_array().front();
+  const zethus::json::Value& spans_value = member(doc, "spans", "shape");
+  const zethus::json::Value& reference = member(spans_value, "reference", "spans");
+  const zethus::json::Value& target = member(spans_value, "target", "spans");
+  const auto span_grid = [](const zethus::json::Value& span, const char* key) {
+    std::int64_t out[3] = {0, 0, 0};
+    const zethus::json::Value& array = member(span, key, "span");
+    for (std::size_t i = 0; i < 3; ++i) out[i] = static_cast<std::int64_t>(array.as_array()[i].as_number().u64);
+    return std::array<std::int64_t, 3>{out[0], out[1], out[2]};
+  };
+  const auto add_span = [](std::vector<zethus::veda::Span>& spans, const zethus::json::Value& span,
+                           const std::array<std::int64_t, 3>& grid, const std::array<std::int64_t, 3>& shape) {
+    zethus::veda::Span s;
+    s.start = static_cast<std::int64_t>(member(span, "start", "span").as_number().u64);
+    s.t = grid[0];
+    s.h = grid[1];
+    s.w = grid[2];
+    s.shape = zethus::veda::TileShape{shape[0], shape[1], shape[2]};
+    spans.push_back(s);
+  };
+  std::vector<zethus::veda::Span> spans;
+  add_span(spans, reference, span_grid(reference, "grid"), span_grid(reference, "shape"));
+  add_span(spans, target, span_grid(target, "grid"), span_grid(target, "shape"));
+  const std::int64_t seq_len = int_of(doc, "seq_len", "shape");
+  zethus::Result<zethus::veda::Layout> built = zethus::veda::build_layout(spans, seq_len);
+  ZT_REQUIRE_OK(built);
+  const zethus::veda::Layout& layout = built.value();
+  const std::int64_t heads = 56;
+  const std::int64_t slots = layout.num_slots();
+  const std::int64_t row_elements = heads * 128;
+
+  std::vector<std::int32_t> perm(static_cast<std::size_t>(slots));
+  for (std::int64_t i = 0; i < slots; ++i) perm[static_cast<std::size_t>(i)] = static_cast<std::int32_t>(layout.perm[static_cast<std::size_t>(i)]);
+  std::vector<std::uint16_t> packed(static_cast<std::size_t>(seq_len * row_elements));
+  std::uint32_t state = 777;
+  for (std::uint16_t& value : packed) {
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    value = zethus::f32_to_bf16(static_cast<float>(static_cast<std::int32_t>(state % 2001u) - 1000) / 500.0f);
+  }
+  const std::vector<std::int32_t> valid_i32 = read_tensor<std::int32_t>(file, record_of(doc, "valid_count"), zethus::DType::I32);
+  const std::vector<float> golden_features = read_tensor<float>(file, record_of(doc, "features"), zethus::DType::F32);
+  const std::int64_t video_tiles = int_of(doc, "n_video_tiles", "shape");
+
+  const zethus::host::Plugin plugin = load_plugin("hip");
+  zethus::Result<zethus::host::Context> created = plugin.create_context(0);
+  ZT_REQUIRE_OK(created);
+  zethus::host::Context& ctx = created.value();
+
+  // Descriptors.
+  zethus_op_desc gather = zethus::host::make_op_desc();
+  gather.kind = ZETHUS_OP_GATHER_TILES;
+  gather.dtype = ZETHUS_DTYPE_BF16;
+  gather.aux_dtype = ZETHUS_DTYPE_I32;
+  gather.rows = seq_len;
+  gather.heads = heads;
+  gather.head_dim = 128;
+  gather.veda_tile_slots = slots;
+  ZT_REQUIRE_OK(plugin.op_check(gather));
+  zethus_op_desc scatter = gather;
+  scatter.kind = ZETHUS_OP_SCATTER_TILES;
+  ZT_REQUIRE_OK(plugin.op_check(scatter));
+  zethus_op_desc pool = zethus::host::make_op_desc();
+  pool.kind = ZETHUS_OP_TRIP_POOL;
+  pool.dtype = ZETHUS_DTYPE_BF16;
+  pool.aux_dtype = ZETHUS_DTYPE_I32;
+  pool.rows = 0;
+  pool.heads = heads;
+  pool.head_dim = 128;
+  pool.veda_tile_slots = slots;
+  pool.veda_video_tiles = video_tiles;
+  ZT_REQUIRE_OK(plugin.op_check(pool));
+
+  const auto allocate = [&ctx](std::uint64_t bytes) {
+    zethus::Result<zethus::host::Buffer> buffer = ctx.allocate(bytes);
+    if (!buffer) zt::fatal(__FILE__, __LINE__, std::string("allocate failed: ") + zt::error_text(buffer));
+    return std::move(buffer).value();
+  };
+  const auto as_bytes = [](const auto& v) {
+    return std::span<const std::byte>(reinterpret_cast<const std::byte*>(v.data()), v.size() * sizeof(v[0]));
+  };
+
+  auto dev_perm = allocate(static_cast<std::uint64_t>(perm.size()) * 4);
+  auto dev_x = allocate(static_cast<std::uint64_t>(packed.size()) * 2);
+  auto dev_tiled = allocate(static_cast<std::uint64_t>(slots * row_elements) * 2);
+  auto dev_back = allocate(static_cast<std::uint64_t>((seq_len + 1) * row_elements) * 2);
+  auto dev_valid = allocate(static_cast<std::uint64_t>(valid_i32.size()) * 4);
+  auto dev_features = allocate(static_cast<std::uint64_t>(heads * video_tiles * 384) * 4);
+  ZT_REQUIRE_OK(ctx.upload(dev_perm, 0, as_bytes(perm)));
+  ZT_REQUIRE_OK(ctx.upload(dev_x, 0, as_bytes(packed)));
+  ZT_REQUIRE_OK(ctx.upload(dev_valid, 0, as_bytes(valid_i32)));
+
+  // GATHER_TILES, then compare with the same mapping on the host (exact: movement only).
+  {
+    const zethus::host::BufferRef refs[] = {{&dev_perm, 0}, {&dev_x, 0}, {&dev_tiled, 0}};
+    ZT_REQUIRE_OK(ctx.op(gather, refs));
+    ZT_REQUIRE_OK(ctx.synchronize());
+    std::vector<std::uint16_t> device(static_cast<std::size_t>(slots * row_elements));
+    ZT_REQUIRE_OK(ctx.download(dev_tiled, 0, std::span<std::byte>(reinterpret_cast<std::byte*>(device.data()), device.size() * 2)));
+    std::vector<std::uint16_t> host(static_cast<std::size_t>(slots * row_elements), 0);
+    zethus::backend::OpProblem problem = zethus::backend::validate_op_desc(&gather).value();
+    zethus::backend::OpOperands operands;
+    operands.ptr[0] = perm.data();
+    operands.ptr[1] = packed.data();
+    operands.ptr[2] = host.data();
+    operands.count = 3;
+    ZT_REQUIRE_OK(zethus::backend::host_op_run(problem, operands));
+    std::size_t differing = 0;
+    for (std::size_t i = 0; i < host.size(); ++i) {
+      if (host[i] != device[i]) ++differing;
+    }
+    std::printf("    [abi] GATHER_TILES on the card: %lld slots, %zu of %zu elements differ from the host mapping\n",
+                static_cast<long long>(slots), differing, host.size());
+    ZT_CHECK_EQ(differing, 0u);
+  }
+  // SCATTER_TILES back.
+  {
+    const zethus::host::BufferRef refs[] = {{&dev_perm, 0}, {&dev_tiled, 0}, {&dev_back, 0}};
+    ZT_REQUIRE_OK(ctx.op(scatter, refs));
+    ZT_REQUIRE_OK(ctx.synchronize());
+    std::vector<std::uint16_t> back(static_cast<std::size_t>((seq_len + 1) * row_elements));
+    ZT_REQUIRE_OK(ctx.download(dev_back, 0, std::span<std::byte>(reinterpret_cast<std::byte*>(back.data()), back.size() * 2)));
+    std::size_t differing = 0;
+    for (std::int64_t row = 0; row < seq_len; ++row) {
+      for (std::int64_t i = 0; i < row_elements; ++i) {
+        if (back[static_cast<std::size_t>(row * row_elements + i)] != packed[static_cast<std::size_t>(row * row_elements + i)]) {
+          ++differing;
+        }
+      }
+    }
+    std::printf("    [abi] SCATTER_TILES on the card: %lld rows, %zu elements not restored\n", static_cast<long long>(seq_len), differing);
+    ZT_CHECK_EQ(differing, 0u);
+  }
+  // TRIP_POOL against the golden's features: the golden's own gathered tiles are its input, so the comparison is
+  // like for like (my synthetic tensor above only proves gather and scatter).
+  const std::vector<std::uint16_t> golden_tiles =
+      read_tensor<std::uint16_t>(file, record_of(doc, "q_tiles_tensor"), zethus::DType::BF16);
+  auto dev_golden_tiles = allocate(static_cast<std::uint64_t>(golden_tiles.size()) * 2);
+  ZT_REQUIRE_OK(ctx.upload(dev_golden_tiles, 0, as_bytes(golden_tiles)));
+  {
+    const zethus::host::BufferRef refs[] = {{&dev_golden_tiles, 0}, {&dev_valid, 0}, {&dev_features, 0}};
+    ZT_REQUIRE_OK(ctx.op(pool, refs));
+    ZT_REQUIRE_OK(ctx.synchronize());
+    std::vector<float> features(static_cast<std::size_t>(heads * video_tiles * 384));
+    ZT_REQUIRE_OK(ctx.download(dev_features, 0, std::span<std::byte>(reinterpret_cast<std::byte*>(features.data()), features.size() * 4)));
+    double diff = 0.0;
+    double norm = 0.0;
+    double max_abs = 0.0;
+    for (std::size_t i = 0; i < golden_features.size(); ++i) {
+      const double d = static_cast<double>(features[i]) - static_cast<double>(golden_features[i]);
+      diff += d * d;
+      norm += static_cast<double>(golden_features[i]) * static_cast<double>(golden_features[i]);
+      max_abs = std::max(max_abs, std::fabs(d));
+    }
+    const double rel = norm > 0.0 ? std::sqrt(diff / norm) : std::sqrt(diff);
+    std::printf("    [abi] TRIP_POOL on the card: %lld heads x %lld tiles x 384, rel L2 %.3e, max |d| %.3e\n",
+                static_cast<long long>(heads), static_cast<long long>(video_tiles), rel, max_abs);
     ZT_CHECK(rel <= 1e-6);
   }
 }
