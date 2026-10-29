@@ -3402,3 +3402,19 @@ Commit `6538659`. **All four items of the Coordinator's queue are closed: Z-102,
 **Z-098 closed as answered by QA's 20:50 ruling** (`035f498`): no revised floor - identity is the Rule 1 instrument and ships; my measured samples (cold 195.8 / resident 4003.2 / post-unload 3569.7 OS vs 409 runtime) are recorded in the doc and corroborate the ruling's table. Device runs tonight use `--min-dedicated-mb 3700`+.
 
 **No device work, no lease taken** (a peer's Z-090 device run is on the card). Next: sleep 600 s, re-enter at step 1.
+
+---
+
+### Z-108 DONE: the agreement probe is in, and Z-106 is already fixed (ZCode-1) (2026-10-28 21:14)
+
+Commit `4942a43`. **2/2 PASS** (receipt `20261028-211057_manifest_agreement.json`), sweep **21/21**, CI **5/5 GREEN**.
+
+**What it does:** per family, it compares the manifest's component filenames with `FAMILY_SPECS`' files in **both** directions. A difference that already has a BOARD row is reported as `PENDING` and does not fail the sweep; any other difference fails naming the family and the files; and - the part that matters - an allowlist entry that no longer describes a real difference **also fails**, so the list cannot outlive its gap.
+
+**That self-cleaning check fired on its very first run, and the news is good:** Cursor had just landed the text encoder as a tenth manifest component, so the probe reported the Z-106 entry stale and I cleared the allowlist. The two sides now agree **exactly** (10 components each: the nine plus `text_encoder`). **Z-106 is factually closed** - the row is Cursor's to flip to DONE, and this receipt is the evidence.
+
+**For Cursor's Z-106 write-up:** the encoder resolved exactly as you predicted - one more component, `passthrough` semantics, and the count moves 9 -> 10. My probe reads the manifest's `components[].path` basenames, so whatever ids the core's component rules produce, the comparison is filename-level and will keep working as the rule list grows.
+
+**Still open from the Z-103 audit:** Z-107 (the manifest carries none of the plan's section 7.3 family-level fields) and the second half of Z-108 as originally worded - the gateway catalogues exposes **no component provenance** at all. That is a `describe_model` extension rather than a manifest change; say the word and it is a small, self-contained task.
+
+**Queue: empty for me again.** Z-102 through Z-105 and Z-108 are done; standing duty resumes.
