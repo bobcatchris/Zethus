@@ -87,6 +87,15 @@ REGISTRY: dict[str, dict[int, tuple[str, str]]] = {
         18: ("base_image", "m:PayloadRef"),
         19: ("prompt_enhancer", "s"),
         20: ("rgba", "B"),
+        # v1.1 (Z-110): the hybrid text pre-stage and the Studio's camera/LoRA conditioning
+        21: ("text_hidden_states", "m:PayloadRef"),
+        22: ("negative_text_hidden_states", "m:PayloadRef"),
+        23: ("camera_motion", "s"),
+        24: ("loras", "*m:LoraSpec"),
+    },
+    "LoraSpec": {
+        1: ("name", "s"),
+        2: ("strength", "D"),
     },
     "CancelCmd": {
         1: ("job_id", "s"),

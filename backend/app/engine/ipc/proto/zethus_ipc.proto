@@ -19,6 +19,8 @@
 
 syntax = "proto3";
 package zethus.ipc.v1;
+// Protocol 1.1: minor-additive over 1.0 (Z-110). A 1.0 peer ignores the new
+// optional fields; a major mismatch still fails the handshake.
 
 message Envelope {
   uint32 protocol_major   = 1;   // 1; a mismatch fails the handshake
@@ -118,6 +120,17 @@ message GenerateSpec {
   PayloadRef base_image    = 18;  // inpaint: the picture the mask covers
   string prompt_enhancer   = 19;  // "" | "T"
   bool   rgba              = 20;
+  // v1.1 (Z-110): the hybrid text pre-stage stages the text encoder's hidden states to
+  // disk and references them here; the core runs everything downstream natively.
+  PayloadRef text_hidden_states          = 21;
+  PayloadRef negative_text_hidden_states = 22;
+  string     camera_motion               = 23;  // the Studio's motion preset id
+  repeated LoraSpec loras                = 24;
+}
+
+message LoraSpec {
+  string name     = 1;   // a filename inside the workspace ckpts/loras store
+  double strength = 2;   // -1.0 .. 2.0
 }
 
 message CancelCmd {

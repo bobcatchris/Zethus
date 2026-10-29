@@ -15,7 +15,7 @@ import os
 import sys
 
 PROTOCOL_MAJOR = 1
-PROTOCOL_MINOR = 0
+PROTOCOL_MINOR = 1                 # 1.1: hybrid staging fields on GenerateSpec (Z-110)
 SCHEMA_REVISION = 1
 
 # Envelope.kind — every frame on either channel carries exactly one of these.

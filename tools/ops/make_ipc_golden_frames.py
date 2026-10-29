@@ -130,6 +130,15 @@ def main() -> int:
                               "eta_seconds": 1.75, "tflops_sustained": 91.9,
                               "vram_dedicated_mb": 4096.0, "vram_shared_mb": 0.0},
         }, sequence=3, job_id="zethus_job_example"),
+        # --- v1.1 (Z-110): a hybrid generate with staged text states ----------------
+        "command_generate_hybrid": frame(P.MESSAGE_KIND_COMMAND, "Command", {
+            "generate": {"model_id": "ltx25_distilled", "prompt": "a lighthouse in fog",
+                         "steps": 8, "width": 640, "height": 384, "seed": 1234,
+                         "text_hidden_states": {"path": "S:/Zethus/Temp/ipc_staging/job/text_hidden_states.safetensors"},
+                         "negative_text_hidden_states": {"path": "S:/Zethus/Temp/ipc_staging/job/negative_text_hidden_states.safetensors"},
+                         "camera_motion": "zoomin",
+                         "loras": [{"name": "style.safetensors", "strength": 0.8}]},
+        }, sequence=2, job_id="zethus_job_hybrid_example"),
         # --- either side: REJECT of a replayed sequence --------------------------
         "reject_sequence_replayed": frame(P.MESSAGE_KIND_REJECT, "Reject", {
             "code": P.REJECT_CODE_SEQUENCE_REPLAYED,

@@ -345,6 +345,18 @@ class ZethusCoreClient:
         if job.get("guide_frames"):
             spec["guide_frames"] = [{"inline_bytes": _b64_to_bytes(frame)}
                                     for frame in job["guide_frames"]]
+        # v1.1 (Z-110): staged hybrid states, the camera preset and the LoRA stack. The
+        # staged tensors travel as store paths - the core reads them itself.
+        if job.get("text_hidden_states_path"):
+            spec["text_hidden_states"] = {"path": job["text_hidden_states_path"]}
+        if job.get("negative_text_hidden_states_path"):
+            spec["negative_text_hidden_states"] = {"path": job["negative_text_hidden_states_path"]}
+        if job.get("camera_motion"):
+            spec["camera_motion"] = str(job["camera_motion"])
+        if job.get("loras"):
+            spec["loras"] = [{"name": str(entry.get("name", "")),
+                              "strength": float(entry.get("strength", 0.0))}
+                             for entry in job["loras"]]
         return spec
 
     # ---- event consumption ----------------------------------------------------

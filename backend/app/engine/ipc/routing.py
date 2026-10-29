@@ -51,7 +51,7 @@ _cache: dict = {"path": None, "mtime": None, "manifest": None}
 
 @dataclass
 class RouteDecision:
-    mode: str                     # "native" | "legacy"
+    mode: str                     # "native" | "hybrid" | "legacy"
     reason: str                   # why; travels to the catalogue, health and the job receipt
     family: str | None = None
     cell: str | None = None
@@ -247,10 +247,17 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
         base.reason = (f"{family}: the connected core reports {core_state}, below the required "
                        f"{minimum}; the supervised Python worker runs it")
         return base
+    mode = str(entry.get("mode") or "native")
+    if mode not in ("native", "hybrid"):
+        base.reason = f"{family}: manifest names an unknown route mode {mode!r}"
+        return base
     reason = entry.get("reason") or f"{family} is {qualification} on {cell}"
     if spelling != family:
         reason = f"{reason} (core advertises it as {spelling})"
-    return RouteDecision(mode="native", reason=reason,
+    if mode == "hybrid":
+        hybrid = entry.get("hybrid_components") or ["text_encoder"]
+        reason = f"{reason} (hybrid: {', '.join(hybrid)} stays on the Python worker)"
+    return RouteDecision(mode=mode, reason=reason,
                          family=family, cell=cell, qualification=qualification,
                          manifest_path=manifest_path)
 

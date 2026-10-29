@@ -39,6 +39,7 @@ import sys
 import threading
 import time
 import types
+import weakref
 from pathlib import Path
 
 from .. import config, inpaint
@@ -1041,11 +1042,34 @@ _LOADERS = {
 
 
 class PipelineCache:
-    """One resident pipeline per worker process; family switches release the old one."""
+    """One resident pipeline per worker process; family switches release the old one.
+
+    Every instance registers itself so the hybrid pre-stage can release the worker's
+    resident pipeline without reaching into the worker (`release_all`): the pre-stage
+    must free VRAM before the native core is handed the job (Z-110)."""
+
+    # WeakSet: the worker's single long-lived cache stays registered while it is alive
+    # (a list pruned after release would forget it and a later release_all would miss it),
+    # and dead objects drop out on their own.
+    _instances: "weakref.WeakSet[PipelineCache]" = weakref.WeakSet()
 
     def __init__(self):
         self.key: str | None = None
         self.handle: dict | None = None
+        PipelineCache._instances.add(self)
+
+    @classmethod
+    def release_all(cls) -> int:
+        """Release every live cache in this process; returns how many held something."""
+        released = 0
+        for cache in list(cls._instances):
+            if cache.key is not None or cache.handle is not None:
+                released += 1
+            try:
+                cache.release()
+            except Exception:
+                pass
+        return released
 
     def ensure(self, family: str, load_note=None) -> dict:
         if self.key == family and self.handle is not None:
@@ -1963,6 +1987,109 @@ def native_execution_report(hardware: dict | None = None) -> dict:
             "native_qualified_families": qualified}
 
 
+HYBRID_TEXT_ENCODER = "text_encoder"
+
+
+class HybridStagingRefused(RuntimeError):
+    """A hybrid job that must not run in this mode (benchmark/strict runs refuse compatibility
+    routes: a benchmark that delegates its text stage is not measuring one backend)."""
+
+
+def _flush_worker_vram(note=None) -> dict:
+    """Release the resident pipeline and flush VRAM, in the order the directive names.
+    Torch is imported lazily: this runs in the worker process, never in the gateway."""
+    facts = {"pipelines_released": 0, "gc_collected": False, "cache_emptied": False}
+    facts["pipelines_released"] = PipelineCache.release_all()
+    if note:
+        note(f"hybrid: released {facts['pipelines_released']} resident pipeline(s)")
+    import gc
+    gc.collect()
+    facts["gc_collected"] = True
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+            torch.cuda.empty_cache()
+            facts["cache_emptied"] = True
+    except Exception:
+        pass
+    return facts
+
+
+def _encode_text_hidden_states_worker(job: dict, note=None) -> dict:
+    """The real encoder path: run the family's text encoder on the resident pipeline and
+    return its hidden states. Only callable inside the worker (torch + the pipeline)."""
+    import torch                                                    # noqa: PLC0415
+    family = resolve_family(job.get("model_id") or "")
+    cache = next((c for c in PipelineCache._instances if c.key == family and c.handle), None)
+    if cache is None:
+        raise RuntimeError(f"hybrid pre-stage needs a resident {family} pipeline to encode with")
+    handle = cache.ensure(family, note)
+    encoder = (handle.get("pipe") or {}).get("text_encoder")
+    if encoder is None:
+        raise RuntimeError(f"{family}: no text encoder in the resident pipeline")
+    prompt = job.get("prompt") or ""
+    negative = job.get("negative_prompt") or ""
+    with torch.no_grad():
+        positive = encoder(prompt) if callable(encoder) else prompt
+        negative_states = encoder(negative) if (callable(encoder) and negative) else None
+    to_numpy = lambda value: value.detach().cpu().float().numpy() if hasattr(value, "detach") else value
+    return {"text_hidden_states": to_numpy(positive),
+            "negative_text_hidden_states": (to_numpy(negative_states)
+                                            if negative_states is not None else None),
+            "prompt": prompt, "negative_prompt": negative, "family": family}
+
+
+def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=None) -> dict:
+    """The explicit hybrid text pre-stage (Z-110).
+
+    1. encode the prompt (and the negative prompt) with the Python-resident text encoder;
+    2. stage the hidden states as safetensors under ``Temp/ipc_staging/<job>/``;
+    3. release the resident pipeline and flush VRAM (release -> gc -> empty_cache);
+    4. return the GenerateSpec additions the handoff needs.
+
+    ``encode`` and ``flush`` are injectable so the probe runs this on the CPU with no torch
+    and no model. A benchmark/strict job is refused here, not silently hybridised.
+    """
+    from .ipc import staging
+
+    job_id = job.get("job_id") or "unnamed"
+    if job.get("benchmark") or job.get("strict_backend"):
+        raise HybridStagingRefused(
+            "a benchmark/strict run refuses the hybrid route: its text stage would run on a "
+            "different backend than the part being measured")
+    root = staging_root if staging_root is not None else config.WORKSPACE_ROOT
+    directory = staging.stage_dir(root, job_id)
+    note = None if emit is None else (lambda message: emit({"event": "model_load",
+                                                            "job_id": job_id, "phase": message}))
+    states = (encode or _encode_text_hidden_states_worker)(job, note)
+    import numpy as np                                                # noqa: PLC0415
+    positive = np.asarray(states["text_hidden_states"], dtype="<f4")
+    write = staging.write_safetensors(directory / "text_hidden_states.safetensors",
+                                      {"hidden_states": positive})
+    result = {"text_hidden_states_path": write["path"],
+              "hybrid_components": [HYBRID_TEXT_ENCODER],
+              "staging": {"dir": str(directory),
+                          "text_hidden_states": {"shape": list(positive.shape),
+                                                 "sha256": write["sha256"],
+                                                 "bytes": write["bytes"]},
+                          "prompt": states.get("prompt"), "family": states.get("family")}}
+    negative = states.get("negative_text_hidden_states")
+    if negative is not None:
+        negative = np.asarray(negative, dtype="<f4")
+        write_n = staging.write_safetensors(directory / "negative_text_hidden_states.safetensors",
+                                            {"hidden_states": negative})
+        result["negative_text_hidden_states_path"] = write_n["path"]
+        result["staging"]["negative_text_hidden_states"] = {"shape": list(negative.shape),
+                                                           "sha256": write_n["sha256"],
+                                                           "bytes": write_n["bytes"]}
+    kept = (directory / "manifest.json")
+    kept.write_text(json.dumps({"job_id": job_id, **result["staging"]}, indent=2), encoding="utf-8")
+    # stage first, then free: the core is handed the job only after the VRAM is back
+    result["flush"] = (flush or _flush_worker_vram)(note)
+    return result
+
+
 def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | None = None,
                       core_capabilities: dict[str, str] | None = None) -> dict | None:
     """Dispatch one generate request to its executor (the engine's single routing seam).
@@ -1988,11 +2115,26 @@ def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | Non
     decision = route_for(job.get("model_id") or "", family, hardware=hardware,
                          core_capabilities=core_capabilities)
     emit({"event": "route_selected", "job_id": job.get("job_id"), "route": decision.as_dict()})
-    if decision.mode != "native":
+    if decision.mode == "legacy":
         return None
+    staged = {}
+    if decision.mode == "hybrid":
+        # the text encoder stays here; everything downstream runs on the core. The staged
+        # states and the VRAM flush happen BEFORE the handoff (Z-110).
+        staged = hybrid_prestage(job, emit=emit)
+        job = {**job, **staged}
     from .ipc import ZethusCoreClient
     client = ZethusCoreClient.connect()
     try:
-        return client.run_generate(job, emit=emit, cancel_flag=cancel_flag)
+        result = client.run_generate(job, emit=emit, cancel_flag=cancel_flag)
     finally:
         client.close()
+    if decision.mode == "hybrid":
+        routes = dict((result or {}).get("component_routes") or {})
+        for component in staged.get("hybrid_components", [HYBRID_TEXT_ENCODER]):
+            routes[component] = "python_compatibility"
+        result = {**result, "execution_mode": "hybrid",
+                  "hybrid_components": staged.get("hybrid_components", [HYBRID_TEXT_ENCODER]),
+                  "component_routes": routes, "staging": staged.get("staging"),
+                  "staging_flush": staged.get("flush")}
+    return result
