@@ -9,7 +9,8 @@
 #   zethus_h3            the MiniMax H3 transformer through the plugin ABI (Z-126): the packed sequence of a job
 #                        (layout, row timesteps, RoPE angles, patches), one block's graph, and the whole model call
 #                        (patch projections, time embedder, token refiner, the streamed blocks, the final layer), on
-#                        the LTX stage operations and weight reader
+#                        the LTX stage operations and weight reader; and the first/last-frame job as one run (Z-146):
+#                        the staged inputs read and checked, the shifted flow schedules, the Euler loop, the two latents out
 #   zethus_ipc           the gateway <-> core protocol: the wire codec, the message set, the framed channel,
 #                        the job engine, the server and the named-pipe transport
 #   zethus_cli           the command-line front end (static, so the tests can drive it)
@@ -48,7 +49,8 @@ zethus_target_defaults(zethus_ltx25)
 add_library(zethus_h3 STATIC
     src/h3_layout.cpp
     src/h3_block.cpp
-    src/h3_transformer.cpp)
+    src/h3_transformer.cpp
+    src/h3_pipeline.cpp)
 target_include_directories(zethus_h3 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(zethus_h3 PUBLIC zethus_ltx25 zethus_backend_host zethus_formats zethus_runtime)
 zethus_target_defaults(zethus_h3)
@@ -67,7 +69,7 @@ else()
   target_sources(zethus_ipc PRIVATE src/ipc_pipe_stub.cpp)
 endif()
 target_include_directories(zethus_ipc PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(zethus_ipc PUBLIC zethus_backend_host zethus_ltx25 zethus_models zethus_formats zethus_runtime
+target_link_libraries(zethus_ipc PUBLIC zethus_backend_host zethus_ltx25 zethus_h3 zethus_models zethus_formats zethus_runtime
                                         zethus_build_info Threads::Threads)
 zethus_target_defaults(zethus_ipc)
 

@@ -432,6 +432,15 @@ zethus_add_test(h3_transformer_test
     LIBS zethus_h3
     DEPENDS zethus_backend_mock)
 
+# The MiniMax H3 pipeline (Z-146) on the mock plugin with the synthetic model: the sampler (flow schedules, Euler update, keyframe mix, Veda
+# tau) against the engine's own float32 arithmetic (native/tests/data/h3_sampler_golden.json), the staged-file reader and each of its
+# refusals, a whole sampled run against a float64 sampler built on the float64 definition of the model call, the job held to the request it
+# came from, the sparse attention seam and a cancel at every poll. No checkpoint.
+zethus_add_test(h3_pipeline_test
+    SOURCES core/h3_pipeline_test.cpp
+    LIBS zethus_h3 zethus_models
+    DEPENDS zethus_backend_mock)
+
 # One block of the real FL2VA checkpoint on the host reference, every stage against the engine's golden tensors
 # (native/tools/h3_block_golden.py writes them under Temp/golden/). Skipped without the checkpoint or the goldens.
 zethus_add_test(h3_block_golden_test

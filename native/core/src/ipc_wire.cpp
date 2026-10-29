@@ -3,6 +3,8 @@
 #include <array>
 #include <bit>
 #include <cassert>
+#include <cmath>
+#include <limits>
 
 #include "zethus/formats/utf8.hpp"
 #include "zethus/runtime/strutil.hpp"
@@ -75,6 +77,10 @@ void Writer::put_fixed64(std::uint64_t bits) {
   for (std::size_t i = 0; i < 8; ++i) buf_.push_back(static_cast<std::uint8_t>(bits >> (8 * i)));
 }
 
+void Writer::put_fixed32(std::uint32_t bits) {
+  for (std::size_t i = 0; i < 4; ++i) buf_.push_back(static_cast<std::uint8_t>(bits >> (8 * i)));
+}
+
 void Writer::put_tag(std::uint32_t field, WireType type) {
   assert(field >= 1 && field <= kMaxFieldNumber);
   put_varint((static_cast<std::uint64_t>(field) << 3) | static_cast<std::uint64_t>(type));
@@ -106,6 +112,14 @@ Writer& Writer::put_double(std::uint32_t field, double value) {
   if (bits == 0) return *this;
   put_tag(field, WireType::Fixed64);
   put_fixed64(bits);
+  return *this;
+}
+
+Writer& Writer::put_float(std::uint32_t field, float value) {
+  const std::uint32_t bits = std::bit_cast<std::uint32_t>(value);
+  if (bits == 0) return *this;
+  put_tag(field, WireType::Fixed32);
+  put_fixed32(bits);
   return *this;
 }
 
@@ -218,6 +232,17 @@ Result<bool> as_bool(const Field& field) {
 Result<double> as_double(const Field& field) {
   if (field.type != WireType::Fixed64) return wrong_type(field, "a fixed64");
   return std::bit_cast<double>(field.scalar);
+}
+
+Result<float> as_float(const Field& field) {
+  if (field.type == WireType::Fixed32) return std::bit_cast<float>(static_cast<std::uint32_t>(field.scalar));
+  if (field.type != WireType::Fixed64) return wrong_type(field, "a fixed32 (or a fixed64 double)");
+  const double wide = std::bit_cast<double>(field.scalar);
+  // An infinity or a NaN keeps its meaning in a float; a finite value the float cannot hold has no defined conversion.
+  if (std::isfinite(wide) && std::fabs(wide) > static_cast<double>(std::numeric_limits<float>::max())) {
+    return corrupt(strf("field %u: the double does not fit in a float", field.number));
+  }
+  return static_cast<float>(wide);
 }
 
 Result<std::string> as_string(const Field& field) {

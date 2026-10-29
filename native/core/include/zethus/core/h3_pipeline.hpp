@@ -1,0 +1,305 @@
+// The MiniMax H3 first/last-frame job as one native run: what the engine's generate() does once its text encoder has run and its noise
+// tape is drawn (backend/engine/models/minimax_h3/pipeline.py, the Euler branch of run_denoising for a guide-1.0 job without control,
+// masks, references or history), composed from the transformer of h3_transformer.hpp. In the order it runs:
+//
+//   staged    the gateway's pre-stage (backend/app/engine/h3_hybrid.py) ran the text encoder, drew the CPU noise tape with the job's
+//             seed and encoded the keyframes, and left the inputs as files: the text states and their per-token tags, the video and
+//             audio noise, and for each keyframe its latent and the noise draw that blends into it. The core has no random generator
+//             in this route: every value that a seed decides arrives in a file, which is what lets a native run be held against the
+//             engine's on the same tape. Everything staged is checked before the first byte reaches a device.
+//   setup     the transformer is created (the patch projections, the time embedder and the final layer resident, one streaming block),
+//             the keyframes become condition rows (latent * 0.999 + noise * 0.001, patchified) and the job is begun: the packed
+//             layout, its RoPE tables and the text run through the condition projection and the token refiner.
+//   denoise   `steps` Euler steps over the shifted flow schedule (video shift 12, audio shift 3; each schedule goes through
+//             unique_consecutive, and the two must keep the same number of points, as the engine requires). A step is one model call
+//             (50 streamed blocks) and then, for video and audio alike,
+//                 denoised = velocity * sigma + x;   x = x * (sigma_next / sigma) + denoised * (1 - sigma_next / sigma)
+//             in float32, one rounding per operation, the order of the engine's tensor arithmetic. The Veda sparse attention, when it
+//             runs, is told the step's tau, tau_start + (0.8 - tau_start) * step / max(1, steps - 1).
+//   export    the two final latents as one-tensor float32 safetensors files, written whole and renamed into place: the video latent
+//             [1, 24, frames, height, width] and the audio latent [1, 32, 2, audio latents], what the gateway's post-stage reads to
+//             decode with the standalone VAEs and mux. Each comes back with the digest of its float32 bytes (the digest the gateway's
+//             receipts compute over the same bytes) and the statistics a receipt records.
+//
+// What the attention is: "flash" runs the fused FLASH_ATTN operation (bfloat16), "sdpa" the dense reference (scores, softmax, values as
+// separate operations, any activation type), "veda" the sparse module behind SparseAttention, and "auto" the sparse module when this
+// build has one and flash otherwise; the result says which ran. A mode the build cannot run is refused by name, never answered with
+// another mode's output. The route's guide is fixed at 1.0 (no classifier-free guidance), so there is one model call per step.
+//
+// Not thread safe; one run at a time, as the job engine runs them. The context and the weight source must outlive the runner.
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "zethus/core/backend_host.hpp"
+#include "zethus/core/h3_transformer.hpp"
+#include "zethus/formats/dtype.hpp"
+#include "zethus/formats/safetensors.hpp"
+#include "zethus/runtime/result.hpp"
+
+namespace zethus::h3 {
+
+// ------------------------------------------------------------------------------------------------------ the family's numbers
+
+// The noise level every keyframe row is mixed at: latent * kKeyframeTimestep + noise * (1 - kKeyframeTimestep) (the engine's
+// _prepare_condition_rows with the default VISUAL_COND_TIMESTEP; a softened keyframe is not carried by the protocol).
+// kKeyframeTimestep itself is in h3_layout.hpp.
+
+// The Veda schedule's two ends: the engine's tau starts at the job's attention_sparsity (1.0 unless overridden) and ends at
+// SOL_ATTN_TAU_END.
+inline constexpr double kAttentionTauStart = 1.0;
+inline constexpr double kAttentionTauEnd = 0.8;
+
+// The family's audio shift (the engine's hard-coded 3.0) and video shift default.
+inline constexpr double kDefaultVideoShift = 12.0;
+inline constexpr double kDefaultAudioShift = 3.0;
+
+// The audio latent's rate (columns per second of video, the engine's AUDIO_LATENT_FPS) and the tail of columns a video job keeps past its
+// last frame (H3_AUDIO_TAIL_LATENTS): the decoder's last latent and the AAC end of the mux then lie after the picture.
+inline constexpr double kAudioLatentRate = 40.0;
+inline constexpr std::uint32_t kAudioTailLatents = 5;
+
+// The names of the staged tensors: the files the pre-stage writes, and the two it reads back.
+inline constexpr std::string_view kTextTensor = "hidden_states";
+inline constexpr std::string_view kTagsTensor = "token_tags";
+inline constexpr std::string_view kVideoNoiseTensor = "video_noise";
+inline constexpr std::string_view kAudioNoiseTensor = "audio_noise";
+inline constexpr std::string_view kKeyframeLatentTensor = "latent";
+inline constexpr std::string_view kKeyframeNoiseTensor = "cond_noise";
+inline constexpr std::string_view kVideoLatentTensor = "video_latent";
+inline constexpr std::string_view kAudioLatentTensor = "audio_latent";
+inline constexpr std::string_view kVideoLatentFile = "video_latent.safetensors";
+inline constexpr std::string_view kAudioLatentFile = "audio_latent.safetensors";
+
+// ------------------------------------------------------------------------------------------------------------- the attention
+
+enum class AttentionChoice : std::uint8_t {
+  Auto,   // the sparse module when this build has one, else flash
+  Flash,  // the fused FLASH_ATTN operation; bfloat16 activations
+  Veda,   // the learned sparse attention behind SparseAttention
+  Dense,  // "sdpa": the dense reference, any activation type
+};
+
+// "" and "auto" are Auto; "flash", "veda"; "sdpa" is Dense. Anything else (the gateway's "sage" included) is refused by name.
+Result<AttentionChoice> parse_attention_choice(std::string_view text);
+// "auto" | "flash" | "veda" | "sdpa".
+const char* attention_choice_name(AttentionChoice choice) noexcept;
+
+// The sparse attention of a job. It is an AttentionProvider (the blocks ask it for every layer) that also has the state of a job and of
+// a step: the pipeline tells it the packed sequence once (so that it can tile it) and each step's tau before the model call. The module
+// that implements it lives behind this interface; this build's pipeline does not need to know its kernels.
+class SparseAttention : public AttentionProvider {
+ public:
+  // The job's packed layout and the spans the module tiles; called after the transformer has begun the job.
+  virtual Status begin_job(const PackedLayout& layout, const VedaLayout& veda) = 0;
+  // Before each model call: the step's index (from 0), the number of steps, and tau.
+  virtual Status begin_step(std::uint32_t step, std::uint32_t steps, double tau) = 0;
+  // The job is over (finished, failed or cancelled): the module's per-job device state can go.
+  virtual void end_job() noexcept = 0;
+  // The operation family the kernels belong to, for the receipt ("veda").
+  virtual std::string kernel() const = 0;
+};
+
+using SparseAttentionFactory = std::function<Result<std::unique_ptr<SparseAttention>>(host::Context& context)>;
+
+// -------------------------------------------------------------------------------------------------------------- the sampler
+
+// The flow schedules of one job: `steps + 1` values each, descending, ending at 0, after unique_consecutive.
+struct Schedule {
+  std::vector<float> video;
+  std::vector<float> audio;
+  // The number of model calls: video.size() - 1.
+  std::uint32_t steps() const noexcept { return static_cast<std::uint32_t>(video.size() - 1); }
+};
+
+// base = torch.linspace(1, 0, steps + 1) in float32; video = shift * base / (1 + (shift - 1) * base) and audio likewise with
+// `audio_shift`, each operation rounded to float32 as torch rounds it; then torch.unique_consecutive on both. Refused: no steps, a
+// shift that is not finite and positive, and a shift pair that collapses a different number of points in the two schedules.
+Result<Schedule> make_schedule(std::uint32_t steps, double shift, double audio_shift = kDefaultAudioShift);
+
+// The Veda tau of a step: tau_start + (kAttentionTauEnd - tau_start) * step / max(1, steps - 1), in double as the engine's python.
+double attention_tau(double tau_start, std::uint32_t step, std::uint32_t steps) noexcept;
+// The schedule's start for the job's `attention_sparsity` field: 0 is the trained schedule (kAttentionTauStart), a fraction overrides it.
+double resolve_tau_start(float attention_sparsity) noexcept;
+
+// The frame ladder and the latent grids a request implies (pipeline.py video_latent_frames and L1168; the gateway's latent_geometry
+// computes the same): a frame count snaps up to `frame_offset + frame_step * k` (the family's frame_formula, 5 + 17k), the video latent
+// has 2 + 5 * k frames (1 for a single frame) and the audio latent round(aligned / fps * 40) + 5 columns, Python's round (half to even).
+std::uint32_t video_frames_aligned(std::uint32_t frames, std::uint32_t frame_step = 17, std::uint32_t frame_offset = 5) noexcept;
+std::uint32_t video_latent_frames(std::uint32_t frames, std::uint32_t frame_step = 17, std::uint32_t frame_offset = 5) noexcept;
+std::uint32_t audio_latent_count(std::uint32_t aligned_frames, double fps) noexcept;
+
+// One Euler update of `x` in place, the engine's
+//     denoised = velocity.mul_(sigma).add_(x);  x.mul_(ratio).add_(denoised, alpha = 1 - ratio)   (ratio = sigma_next / sigma, float32)
+// over `x.size()` values; `velocity` is not changed. The same size on both spans.
+void euler_update(std::span<float> x, std::span<const float> velocity, float sigma, float sigma_next);
+
+// ---------------------------------------------------------------------------------------------------------------- the staged job
+
+// Where the pre-stage left the job's inputs. Paths of one staging directory.
+struct StagedFiles {
+  std::filesystem::path text_hidden_states;   // "hidden_states": BF16 or F32 [tokens, text_dim] or [1, tokens, text_dim]
+  std::filesystem::path text_token_tags;      // "token_tags": I32 (or I64) [tokens] or [1, tokens]; 0 video, 1 text, 2 audio
+  std::filesystem::path video_noise;          // "video_noise": F32 [1, 24, frames, height, width]
+  std::filesystem::path audio_noise;          // "audio_noise": F32 [1, 32, 2, audio latents]
+  std::filesystem::path first_frame_latent;   // empty = no first keyframe; "latent" and "cond_noise": F32 [1, 24, 1, height, width]
+  std::filesystem::path end_frame_latent;     // empty = no last keyframe; likewise
+};
+
+// The staged job, read, checked and canonicalised: tensors in float32 in the layouts the transformer takes.
+struct StagedJob {
+  std::uint32_t text_tokens{0};
+  std::uint32_t text_dim{0};
+  std::vector<float> text_states;             // [text_tokens, text_dim]
+  std::vector<std::uint8_t> text_tags;        // [text_tokens]
+  std::uint32_t latent_frames{0};
+  std::uint32_t latent_height{0};
+  std::uint32_t latent_width{0};
+  std::uint32_t audio_latents{0};
+  std::vector<float> video_noise;             // [24, frames, height, width]
+  std::vector<float> audio_noise;             // [32, 2, audio latents]
+  // The keyframes in the packed order (first, then last): each one's patch tokens with the noise already mixed in.
+  struct Keyframe {
+    Anchor anchor{Anchor::First};
+    std::vector<float> rows;                  // [rows per frame, 96]
+  };
+  std::vector<Keyframe> keyframes;
+};
+
+// Reads and checks the staged files against the model's `text_dim`. What it refuses, each by name: a missing file or tensor, a dtype
+// outside the list above, a shape that is not the one the other tensors imply (every spatial extent must agree and be even; the
+// audio latent has two stereo rows; the tags are as long as the text), a tag that is not 0, 1 or 2, a value that is not finite (the
+// refusal counts them), a keyframe without its noise draw (this route has no generator of its own to make one up).
+Result<StagedJob> read_staged_job(const StagedFiles& files, std::uint32_t text_dim);
+
+// The keyframe mix of the engine's _prepare_condition_rows: patchify(latent) * 0.999 + patchify(noise) * (1 - 0.999), rounded to
+// float32 per operation. `latent` and `noise` are [24, 1, height, width].
+Result<std::vector<float>> keyframe_rows(std::span<const float> latent, std::span<const float> noise, std::uint32_t height,
+                                         std::uint32_t width);
+
+// ------------------------------------------------------------------------------------------------------------------- the run
+
+// One job, resolved by the caller (the IPC layer fills it from the generate spec and the manifest and has validated it).
+struct PipelineJob {
+  StagedFiles staged;
+  std::uint32_t steps{0};
+  double shift{kDefaultVideoShift};
+  double audio_shift{kDefaultAudioShift};
+  double fps{24.0};               // the time axis of the video rows is scaled by 24 / fps
+  std::int64_t seed{0};           // recorded in the result only: the noise is staged
+  AttentionChoice attention{AttentionChoice::Auto};
+  float attention_sparsity{0.0F}; // the Veda schedule's start; 0 = the trained one
+  DType activation{DType::BF16};
+  // The directory the two output latents are written to: the job's staging directory, where the gateway's post-stage looks for
+  // them and cleans up after. Empty: the directory of the staged text file.
+  std::filesystem::path output_dir;
+  // What the request named, to be held against the staged tape (0 = not checked): the latent grid is ceil(size / size_snap) on each
+  // axis, the latent frames video_latent_frames(frames) and the audio latents audio_latent_count(video_frames_aligned(frames), fps).
+  std::uint32_t width{0};
+  std::uint32_t height{0};
+  std::uint32_t size_snap{16};
+  std::uint32_t frames{0};
+  std::uint32_t frame_step{17};
+  std::uint32_t frame_offset{5};
+};
+
+struct PipelineCallbacks {
+  std::function<void(const char* phase)> phase;  // "cold_load", "text_encode", "denoise", "export", "end_to_end"
+  std::function<void(std::uint32_t step, std::uint32_t total, std::uint32_t pass_no, double step_seconds)> step;  // step is 1-based
+  std::function<void(double dedicated_mb)> vram;  // device memory in use, sampled at phase boundaries and after every step
+  std::function<bool()> cancelled;                // asked before every block of every step and between phases
+};
+
+// The phase timings of the run, milliseconds. text_encode is the job's setup (the condition rows, the text refiner and the embeddings
+// of the keyframes); export is the two latent files.
+struct PipelineTimings {
+  double cold_load_ms{0.0};
+  double text_encode_ms{0.0};
+  double denoise_ms{0.0};
+  double export_ms{0.0};
+  double total_ms{0.0};
+  // Summed over the steps: where the denoise went (see StepTimings).
+  double embed_s{0.0};
+  double decode_s{0.0};
+  double compute_s{0.0};
+  double head_s{0.0};
+
+  double prestage_ms() const noexcept { return cold_load_ms + text_encode_ms; }
+  double component_sum_ms() const noexcept { return prestage_ms() + denoise_ms + export_ms; }
+};
+
+// What a finished job records about a latent file it left behind.
+struct LatentFacts {
+  std::filesystem::path path;
+  std::string tensor;                     // "video_latent" | "audio_latent"
+  std::vector<std::uint64_t> shape;
+  std::string sha256;                     // of the tensor's float32 bytes, lower-case hex
+  std::uint64_t bytes{0};                 // of the tensor
+  bool finite{true};
+  double abs_max{0.0};
+  double mean{0.0};
+  double std{0.0};
+};
+
+struct PipelineResult {
+  LatentFacts video;
+  LatentFacts audio;
+  PipelineTimings timings;
+  std::vector<double> step_seconds;       // the wall time of each model call, in order
+  double vram_dedicated_peak_mb{0.0};     // total minus free device memory, the peak the run sampled
+  std::uint32_t steps{0};                 // the model calls made (the schedule's length, after unique_consecutive)
+  AttentionChoice attention{AttentionChoice::Flash};  // what ran: Flash, Veda or Dense, never Auto
+  std::string kernel;                     // "flash" | "veda" | "sdpa": the operation family the attention ran
+  std::uint32_t text_tokens{0};
+  std::uint32_t packed_tokens{0};         // the sequence every block attended over
+  std::uint32_t latent_frames{0};
+  std::uint32_t latent_height{0};
+  std::uint32_t latent_width{0};
+  std::uint32_t audio_latents{0};
+  std::uint32_t keyframes{0};
+  double tau_start{0.0};                  // the Veda schedule's start, when Veda ran (0 otherwise)
+};
+
+class H3PipelineRunner {
+ public:
+  // Over a weight source the caller owns (the tests' synthetic models, a checkpoint the caller opened).
+  H3PipelineRunner(host::Context& context, const TransformerDims& dims, TransformerWeights& weights,
+                   SparseAttentionFactory sparse = {}, BlockOptions block = {});
+  // Opens the transformer checkpoint (a safetensors file in the ConvRot layout) and owns it for the runner's lifetime.
+  static Result<H3PipelineRunner> from_checkpoint(host::Context& context, const TransformerDims& dims,
+                                                  const std::filesystem::path& transformer, SparseAttentionFactory sparse = {},
+                                                  BlockOptions block = {});
+
+  H3PipelineRunner(H3PipelineRunner&&) noexcept;
+  H3PipelineRunner(const H3PipelineRunner&) = delete;
+  H3PipelineRunner& operator=(const H3PipelineRunner&) = delete;
+  H3PipelineRunner& operator=(H3PipelineRunner&&) = delete;
+  ~H3PipelineRunner();
+
+  // True when this runner can run the sparse attention (a factory was given).
+  bool has_sparse_attention() const noexcept;
+
+  Result<PipelineResult> run(const PipelineJob& job, const PipelineCallbacks& callbacks);
+
+ private:
+  struct Owned;
+  H3PipelineRunner(host::Context& context, const TransformerDims& dims, TransformerWeights* weights, std::unique_ptr<Owned> owned,
+                   SparseAttentionFactory sparse, BlockOptions block);
+
+  host::Context* context_;
+  TransformerDims dims_;
+  TransformerWeights* weights_;
+  std::unique_ptr<Owned> owned_;
+  SparseAttentionFactory sparse_;
+  BlockOptions block_;
+};
+
+}  // namespace zethus::h3

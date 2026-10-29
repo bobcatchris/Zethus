@@ -179,7 +179,7 @@ def main() -> int:
                         f"exit={proc.poll()}; stderr: {tail(chr(10).join(stderr_lines), 10)}")
             return finish(receipt, args, exe, ready, None, proc, stderr_lines, started_at)
         problems = []
-        want = {"event": "core_ready", "engine_kind": "native_core", "protocol": "1.1", "workload": "protocol_conformance",
+        want = {"event": "core_ready", "engine_kind": "native_core", "protocol": "1.2", "workload": "protocol_conformance",
                 "control": control, "events": events, "produces_media": False}
         for key, value in want.items():
             if ready.get(key) != value:
@@ -232,7 +232,7 @@ def client_steps(receipt: Receipt, control: str, events: str, ready: dict) -> No
         return
     try:
         caps = client.capabilities
-        wanted = {"implementation": "zethus-core", "engine_kind": "native_core", "protocol": "1.1", "workload": "protocol_conformance",
+        wanted = {"implementation": "zethus-core", "engine_kind": "native_core", "protocol": "1.2", "workload": "protocol_conformance",
                   "produces_media": "false"}
         wrong = [f"{k}={caps.get(k)!r}" for k, v in wanted.items() if caps.get(k) != v]
         overclaim = [f"{k}={v}" for k, v in caps.items() if v in ("e2e_verified", "production_enabled")]

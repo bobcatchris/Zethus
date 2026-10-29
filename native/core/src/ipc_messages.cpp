@@ -204,6 +204,12 @@ std::vector<std::uint8_t> encode_generate_spec(const GenerateSpec& s) {
   if (s.negative_text_hidden_states.has_value()) w.put_message(22, encode_payload_ref(*s.negative_text_hidden_states));
   w.put_string(23, s.camera_motion);
   for (const LoraSpec& lora : s.loras) w.put_message(24, encode_lora_spec(lora));
+  if (s.text_token_tags.has_value()) w.put_message(25, encode_payload_ref(*s.text_token_tags));
+  if (s.initial_video_noise.has_value()) w.put_message(26, encode_payload_ref(*s.initial_video_noise));
+  if (s.initial_audio_noise.has_value()) w.put_message(27, encode_payload_ref(*s.initial_audio_noise));
+  w.put_string(28, s.attention_mode).put_float(29, s.attention_sparsity);
+  if (s.first_frame_latent.has_value()) w.put_message(30, encode_payload_ref(*s.first_frame_latent));
+  if (s.end_frame_latent.has_value()) w.put_message(31, encode_payload_ref(*s.end_frame_latent));
   return std::move(w).take();
 }
 
@@ -247,6 +253,13 @@ Result<GenerateSpec> decode_generate_spec(std::span<const std::uint8_t> bytes) {
         if (taken) out.loras.push_back(std::move(lora));
         return taken;
       }
+      case 25: return take_message(f, decode_payload_ref, &out.text_token_tags);
+      case 26: return take_message(f, decode_payload_ref, &out.initial_video_noise);
+      case 27: return take_message(f, decode_payload_ref, &out.initial_audio_noise);
+      case 28: return take(wire::as_string(f), &out.attention_mode);
+      case 29: return take(wire::as_float(f), &out.attention_sparsity);
+      case 30: return take_message(f, decode_payload_ref, &out.first_frame_latent);
+      case 31: return take_message(f, decode_payload_ref, &out.end_frame_latent);
       default: return {};
     }
   });
@@ -420,6 +433,8 @@ std::vector<std::uint8_t> encode_outcome(const JobOutcome& s) {
       .put_double(4, s.cancel_latency_ms)
       .put_double(5, s.flag_set_ms)
       .put_double(6, s.wall_s);
+  if (s.output_video_latent.has_value()) w.put_message(7, encode_payload_ref(*s.output_video_latent));
+  if (s.output_audio_latent.has_value()) w.put_message(8, encode_payload_ref(*s.output_audio_latent));
   return std::move(w).take();
 }
 
@@ -433,6 +448,8 @@ Result<JobOutcome> decode_outcome(std::span<const std::uint8_t> bytes) {
       case 4: return take(wire::as_double(f), &out.cancel_latency_ms);
       case 5: return take(wire::as_double(f), &out.flag_set_ms);
       case 6: return take(wire::as_double(f), &out.wall_s);
+      case 7: return take_message(f, decode_payload_ref, &out.output_video_latent);
+      case 8: return take_message(f, decode_payload_ref, &out.output_audio_latent);
       default: return {};
     }
   });

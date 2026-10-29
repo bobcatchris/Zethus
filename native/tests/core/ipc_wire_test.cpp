@@ -2,6 +2,7 @@
 // input, and the golden frames the gateway's own codec wrote (backend/app/engine/ipc/proto/golden_frames.json).
 // A frame that this codec decodes and encodes again to the identical bytes is a frame the gateway will read.
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -162,6 +163,47 @@ ZT_TEST(ipc_wire, doubles_follow_proto3_presence_rules) {
   ZT_CHECK_EQ(hex_of(wire::Writer().put_double_if_set(7, 0.0)), std::string("390000000000000000"));
   ZT_CHECK_EQ(hex_of(wire::Writer().put_double_if_set(7, std::nullopt)), std::string(""));
   ZT_CHECK_EQ(hex_of(wire::Writer().put_double_if_set(3, 0.25)), std::string("19000000000000d03f"));
+}
+
+ZT_TEST(ipc_wire, floats_follow_proto3_presence_rules_and_are_read_from_either_fixed_width) {
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_float(1, 0.0F)), std::string(""));
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_float(1, 1.0F)), std::string("0d0000803f"));
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_float(29, 0.5F)), std::string("ed010000003f"));  // GenerateSpec.attention_sparsity
+  ZT_CHECK_EQ(hex_of(wire::Writer().put_float(1, -0.0F)), std::string("0d00000080"));
+
+  const auto read_one = [](const wire::Writer& w) {
+    wire::Reader r(w.bytes());
+    wire::Field f;
+    const Result<bool> more = r.next(&f);
+    ZT_REQUIRE_OK(more);
+    return f;
+  };
+
+  // The schema's own width.
+  const wire::Writer narrow = wire::Writer().put_float(29, 0.3F);
+  ZT_CHECK_EQ(wire::as_float(read_one(narrow)).value(), 0.3F);
+
+  // The gateway's encoder spells the field a double (backend/app/engine/ipc/messages.py, kind "d"): that is read too, narrowed.
+  const wire::Writer wide = wire::Writer().put_double(29, 0.5);
+  ZT_CHECK_EQ(wire::as_float(read_one(wide)).value(), 0.5F);
+  const wire::Writer wide_inexact = wire::Writer().put_double(29, 0.3);
+  ZT_CHECK_EQ(wire::as_float(read_one(wide_inexact)).value(), static_cast<float>(0.3));
+
+  // A double that no float holds is refused; the values with no magnitude to lose keep their meaning.
+  const wire::Writer too_big = wire::Writer().put_double(29, 1e300);
+  ZT_CHECK_ERR_MSG(wire::as_float(read_one(too_big)), Errc::Corrupt, "does not fit");
+  const wire::Writer infinite = wire::Writer().put_double(29, std::numeric_limits<double>::infinity());
+  ZT_CHECK(std::isinf(wire::as_float(read_one(infinite)).value()));
+  const wire::Writer not_a_number = wire::Writer().put_double(29, std::numeric_limits<double>::quiet_NaN());
+  ZT_CHECK(std::isnan(wire::as_float(read_one(not_a_number)).value()));
+  const wire::Writer fixed32_nan = wire::Writer().put_float(29, std::numeric_limits<float>::quiet_NaN());
+  ZT_CHECK(std::isnan(wire::as_float(read_one(fixed32_nan)).value()));
+
+  // Any other wire type is not a float.
+  const wire::Writer varint = wire::Writer().put_uint(29, 3);
+  ZT_CHECK_ERR_MSG(wire::as_float(read_one(varint)), Errc::Corrupt, "field 29");
+  const wire::Writer text = wire::Writer().put_string(29, "0.5");
+  ZT_CHECK_ERR(wire::as_float(read_one(text)), Errc::Corrupt);
 }
 
 ZT_TEST(ipc_wire, an_embedded_message_is_written_even_when_empty) {
@@ -369,6 +411,226 @@ ZT_TEST(ipc_messages, a_full_generate_command_round_trips_with_every_field) {
   ZT_CHECK_EQ(got->prompt_enhancer, std::string("T"));
   ZT_CHECK(got->rgba);
   ZT_CHECK(encode_command(*back) == encoded);
+}
+
+// ------------------------------------------------------------------------------------- protocol 1.2
+
+namespace {
+
+constexpr std::string_view kStage = "S:/Zethus/Temp/ipc_staging/job";
+
+PayloadRef staged_file(std::string_view name) {
+  PayloadRef ref;
+  ref.path = std::string(kStage) + "/" + std::string(name);
+  return ref;
+}
+
+// The H3 hybrid generate the way h3_hybrid.h3_prestage stages it for a short clip.
+GenerateSpec h3_spec() {
+  GenerateSpec spec;
+  spec.model_id = "h3_fl2va";
+  spec.prompt = "a heron lifts off a pond";
+  spec.steps = 8;
+  spec.width = 832;
+  spec.height = 480;
+  spec.seed = 1234;
+  spec.frames = 22;
+  spec.format = "h264";
+  spec.text_hidden_states = staged_file("text_hidden_states.safetensors");
+  spec.text_token_tags = staged_file("text_token_tags.safetensors");
+  spec.initial_video_noise = staged_file("video_noise.safetensors");
+  spec.initial_audio_noise = staged_file("audio_noise.safetensors");
+  spec.first_frame_latent = staged_file("first_frame_latent.safetensors");
+  spec.end_frame_latent = staged_file("end_frame_latent.safetensors");
+  return spec;
+}
+
+// What backend/app/engine/ipc/messages.py (the gateway's codec) writes for h3_spec() with attention "veda" and sparsity 0.5, as
+// wire.encode_message(REGISTRY, "Command", {"generate": ...}) printed it. Field 29 is a fixed64 double there.
+constexpr std::string_view kGatewayH3Command =
+    "0ac1030a0868335f666c327661121861206865726f6e206c69667473206f6666206120706f6e64200828c00630e00338d20950165a0468323634aa013f1a3d533a2f5a"
+    "65746875732f54656d702f6970635f73746167696e672f6a6f622f746578745f68696464656e5f7374617465732e7361666574656e736f7273ca013c1a3a533a2f5a6574"
+    "6875732f54656d702f6970635f73746167696e672f6a6f622f746578745f746f6b656e5f746167732e7361666574656e736f7273d201381a36533a2f5a65746875732f54"
+    "656d702f6970635f73746167696e672f6a6f622f766964656f5f6e6f6973652e7361666574656e736f7273da01381a36533a2f5a65746875732f54656d702f6970635f"
+    "73746167696e672f6a6f622f617564696f5f6e6f6973652e7361666574656e736f7273e2010476656461e901000000000000e03ff2013f1a3d533a2f5a65746875732f"
+    "54656d702f6970635f73746167696e672f6a6f622f66697273745f6672616d655f6c6174656e742e7361666574656e736f7273fa013d1a3b533a2f5a65746875732f5465"
+    "6d702f6970635f73746167696e672f6a6f622f656e645f6672616d655f6c6174656e742e7361666574656e736f7273";
+
+// The same spec with the attention fields left at their defaults (empty mode, 0.0 sparsity): the bytes are the ones a C++ encoder gives.
+constexpr std::string_view kGatewayH3CommandDefaultAttention =
+    "0ab0030a0868335f666c327661121861206865726f6e206c69667473206f6666206120706f6e64200828c00630e00338d20950165a0468323634aa013f1a3d533a2f5a"
+    "65746875732f54656d702f6970635f73746167696e672f6a6f622f746578745f68696464656e5f7374617465732e7361666574656e736f7273ca013c1a3a533a2f5a6574"
+    "6875732f54656d702f6970635f73746167696e672f6a6f622f746578745f746f6b656e5f746167732e7361666574656e736f7273d201381a36533a2f5a65746875732f54"
+    "656d702f6970635f73746167696e672f6a6f622f766964656f5f6e6f6973652e7361666574656e736f7273da01381a36533a2f5a65746875732f54656d702f6970635f"
+    "73746167696e672f6a6f622f617564696f5f6e6f6973652e7361666574656e736f7273f2013f1a3d533a2f5a65746875732f54656d702f6970635f73746167696e672f"
+    "6a6f622f66697273745f6672616d655f6c6174656e742e7361666574656e736f7273fa013d1a3b533a2f5a65746875732f54656d702f6970635f73746167696e672f6a"
+    "6f622f656e645f6672616d655f6c6174656e742e7361666574656e736f7273";
+
+// The job_completed event of that job as the gateway's codec writes it with both typed latent refs.
+constexpr std::string_view kGatewayH3Completed =
+    "0a0d6a6f625f636f6d706c6574656412036a6f621880ded9bce0a2c6f11822066e61746976656ac3010a0d6a6f625f636f6d706c6574656412337b22726573756c74223a"
+    "7b22657865637574696f6e5f6d6f6465223a22687962726964227d2c2277616c6c5f73223a322e357d3100000000000004403a391a37533a2f5a65746875732f54656d70"
+    "2f6970635f73746167696e672f6a6f622f766964656f5f6c6174656e742e7361666574656e736f727342391a37533a2f5a65746875732f54656d702f6970635f73746167"
+    "696e672f6a6f622f617564696f5f6c6174656e742e7361666574656e736f7273";
+
+}  // namespace
+
+ZT_TEST(ipc_messages, the_h3_generate_of_protocol_1_2_round_trips_with_every_new_field) {
+  GenerateSpec spec = h3_spec();
+  spec.attention_mode = "veda";
+  spec.attention_sparsity = 0.625F;
+  Command command;
+  command.body = spec;
+  const Bytes encoded = encode_command(command);
+  const Result<Command> back = decode_command(encoded);
+  ZT_REQUIRE_OK(back);
+  const auto* got = std::get_if<GenerateSpec>(&back->body);
+  ZT_REQUIRE(got != nullptr);
+  ZT_CHECK_EQ(got->model_id, std::string("h3_fl2va"));
+  ZT_CHECK_EQ(got->steps, 8u);
+  ZT_CHECK_EQ(got->seed, std::int64_t{1234});
+  ZT_REQUIRE(got->text_hidden_states.has_value());
+  ZT_REQUIRE(got->text_token_tags.has_value());
+  ZT_CHECK_EQ(got->text_token_tags->path, std::string(kStage) + "/text_token_tags.safetensors");
+  ZT_REQUIRE(got->initial_video_noise.has_value());
+  ZT_CHECK_EQ(got->initial_video_noise->path, std::string(kStage) + "/video_noise.safetensors");
+  ZT_REQUIRE(got->initial_audio_noise.has_value());
+  ZT_CHECK_EQ(got->initial_audio_noise->path, std::string(kStage) + "/audio_noise.safetensors");
+  ZT_CHECK_EQ(got->attention_mode, std::string("veda"));
+  ZT_CHECK_EQ(got->attention_sparsity, 0.625F);
+  ZT_REQUIRE(got->first_frame_latent.has_value());
+  ZT_CHECK_EQ(got->first_frame_latent->path, std::string(kStage) + "/first_frame_latent.safetensors");
+  ZT_REQUIRE(got->end_frame_latent.has_value());
+  ZT_CHECK_EQ(got->end_frame_latent->path, std::string(kStage) + "/end_frame_latent.safetensors");
+  ZT_CHECK(encode_command(*back) == encoded);
+
+  // Where the sparsity is written as the schema says: fixed32, field 29 (tag ed01).
+  ZT_CHECK(hex_encode(encoded).find("ed010000203f") != std::string::npos);
+
+  // A spec without the new fields (every other family, and the H3 default attention) writes none of them.
+  GenerateSpec plain;
+  plain.model_id = "ltx25_distilled";
+  plain.steps = 8;
+  Command plain_command;
+  plain_command.body = plain;
+  const Result<Command> plain_back = decode_command(encode_command(plain_command));
+  ZT_REQUIRE_OK(plain_back);
+  const auto* plain_got = std::get_if<GenerateSpec>(&plain_back->body);
+  ZT_REQUIRE(plain_got != nullptr);
+  ZT_CHECK(!plain_got->text_token_tags.has_value() && !plain_got->initial_video_noise.has_value() &&
+           !plain_got->initial_audio_noise.has_value() && !plain_got->first_frame_latent.has_value() &&
+           !plain_got->end_frame_latent.has_value());
+  ZT_CHECK(plain_got->attention_mode.empty() && plain_got->attention_sparsity == 0.0F);
+}
+
+ZT_TEST(ipc_messages, the_gateways_own_h3_generate_decodes_including_a_sparsity_it_wrote_as_a_double) {
+  const Result<Command> command = decode_command(from_hex(kGatewayH3Command));
+  ZT_REQUIRE_OK(command);
+  const auto* spec = std::get_if<GenerateSpec>(&command->body);
+  ZT_REQUIRE(spec != nullptr);
+  ZT_CHECK_EQ(spec->model_id, std::string("h3_fl2va"));
+  ZT_CHECK_EQ(spec->prompt, std::string("a heron lifts off a pond"));
+  ZT_CHECK_EQ(spec->steps, 8u);
+  ZT_CHECK_EQ(spec->width, 832u);
+  ZT_CHECK_EQ(spec->height, 480u);
+  ZT_CHECK_EQ(spec->seed, std::int64_t{1234});
+  ZT_CHECK_EQ(spec->frames, 22u);
+  ZT_CHECK_EQ(spec->format, std::string("h264"));
+  ZT_REQUIRE(spec->text_hidden_states.has_value() && spec->text_token_tags.has_value() && spec->initial_video_noise.has_value() &&
+             spec->initial_audio_noise.has_value() && spec->first_frame_latent.has_value() && spec->end_frame_latent.has_value());
+  ZT_CHECK_EQ(spec->text_hidden_states->path, std::string(kStage) + "/text_hidden_states.safetensors");
+  ZT_CHECK_EQ(spec->text_token_tags->path, std::string(kStage) + "/text_token_tags.safetensors");
+  ZT_CHECK_EQ(spec->initial_video_noise->path, std::string(kStage) + "/video_noise.safetensors");
+  ZT_CHECK_EQ(spec->initial_audio_noise->path, std::string(kStage) + "/audio_noise.safetensors");
+  ZT_CHECK_EQ(spec->first_frame_latent->path, std::string(kStage) + "/first_frame_latent.safetensors");
+  ZT_CHECK_EQ(spec->end_frame_latent->path, std::string(kStage) + "/end_frame_latent.safetensors");
+  ZT_CHECK_EQ(spec->attention_mode, std::string("veda"));
+  ZT_CHECK_EQ(spec->attention_sparsity, 0.5F);  // arrived as the fixed64 double 0.5
+
+  // With the attention fields at their defaults the C++ encoder writes the gateway's bytes exactly.
+  GenerateSpec plain = h3_spec();
+  Command rebuilt;
+  rebuilt.body = plain;
+  ZT_CHECK(encode_command(rebuilt) == from_hex(kGatewayH3CommandDefaultAttention));
+  const Result<Command> defaults = decode_command(from_hex(kGatewayH3CommandDefaultAttention));
+  ZT_REQUIRE_OK(defaults);
+  const auto* default_spec = std::get_if<GenerateSpec>(&defaults->body);
+  ZT_REQUIRE(default_spec != nullptr);
+  ZT_CHECK(default_spec->attention_mode.empty() && default_spec->attention_sparsity == 0.0F);
+}
+
+ZT_TEST(ipc_messages, the_h3_completion_carries_both_latents_typed_and_matches_the_gateways_bytes) {
+  const Result<Event> event = decode_event(from_hex(kGatewayH3Completed));
+  ZT_REQUIRE_OK(event);
+  ZT_CHECK_EQ(event->name, std::string("job_completed"));
+  ZT_CHECK_EQ(event->job_id, std::string("job"));
+  ZT_CHECK_EQ(event->mode, std::string("native"));
+  const auto* outcome = std::get_if<JobOutcome>(&event->body);
+  ZT_REQUIRE(outcome != nullptr);
+  ZT_CHECK_EQ(outcome->status, std::string("job_completed"));
+  ZT_CHECK_EQ(outcome->wall_s, 2.5);
+  ZT_REQUIRE(outcome->output_video_latent.has_value());
+  ZT_CHECK_EQ(outcome->output_video_latent->path, std::string(kStage) + "/video_latent.safetensors");
+  ZT_REQUIRE(outcome->output_audio_latent.has_value());
+  ZT_CHECK_EQ(outcome->output_audio_latent->path, std::string(kStage) + "/audio_latent.safetensors");
+
+  JobOutcome built;
+  built.status = "job_completed";
+  built.result_json = R"({"result":{"execution_mode":"hybrid"},"wall_s":2.5})";
+  built.wall_s = 2.5;
+  built.output_video_latent = staged_file("video_latent.safetensors");
+  built.output_audio_latent = staged_file("audio_latent.safetensors");
+  Event rebuilt;
+  rebuilt.name = "job_completed";
+  rebuilt.job_id = "job";
+  rebuilt.ts_unix_ns = event->ts_unix_ns;
+  rebuilt.mode = "native";
+  rebuilt.body = built;
+  ZT_CHECK(encode_event(rebuilt) == from_hex(kGatewayH3Completed));
+
+  // An outcome that returns no latents writes neither field.
+  JobOutcome bare;
+  bare.status = "job_failed";
+  Event bare_event;
+  bare_event.name = "job_failed";
+  bare_event.body = bare;
+  const Result<Event> bare_back = decode_event(encode_event(bare_event));
+  ZT_REQUIRE_OK(bare_back);
+  const auto* bare_outcome = std::get_if<JobOutcome>(&bare_back->body);
+  ZT_REQUIRE(bare_outcome != nullptr);
+  ZT_CHECK(!bare_outcome->output_video_latent.has_value() && !bare_outcome->output_audio_latent.has_value());
+}
+
+ZT_TEST(ipc_messages, the_new_h3_fields_refuse_a_wrong_wire_type_instead_of_guessing) {
+  const auto command_with = [](const wire::Writer& generate) {
+    wire::Writer command;
+    command.put_message(1, generate);
+    return command;
+  };
+  wire::Writer tags_as_varint;
+  tags_as_varint.put_uint(25, 7);
+  ZT_CHECK_ERR_MSG(decode_command(command_with(tags_as_varint).bytes()), Errc::Corrupt, "field 25");
+  wire::Writer mode_as_varint;
+  mode_as_varint.put_uint(28, 1);
+  ZT_CHECK_ERR_MSG(decode_command(command_with(mode_as_varint).bytes()), Errc::Corrupt, "field 28");
+  wire::Writer sparsity_as_varint;
+  sparsity_as_varint.put_uint(29, 1);
+  ZT_CHECK_ERR_MSG(decode_command(command_with(sparsity_as_varint).bytes()), Errc::Corrupt, "field 29");
+  wire::Writer sparsity_out_of_range;
+  sparsity_out_of_range.put_double(29, 1e300);
+  ZT_CHECK_ERR_MSG(decode_command(command_with(sparsity_out_of_range).bytes()), Errc::Corrupt, "does not fit");
+
+  // Outcome fields 7 and 8 are messages.
+  wire::Writer outcome;
+  outcome.put_string(1, "job_completed").put_uint(7, 1);
+  wire::Writer event;
+  event.put_string(1, "job_completed").put_message(13, outcome);
+  ZT_CHECK_ERR_MSG(decode_event(event.bytes()), Errc::Corrupt, "field 7");
+}
+
+ZT_TEST(ipc_messages, the_core_speaks_protocol_1_2) {
+  ZT_CHECK_EQ(kProtocolMajor, 1u);
+  ZT_CHECK_EQ(kProtocolMinor, 2u);
 }
 
 ZT_TEST(ipc_messages, the_other_commands_round_trip_and_unimplemented_ones_keep_only_their_identity) {

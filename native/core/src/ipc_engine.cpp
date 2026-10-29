@@ -81,10 +81,15 @@ std::optional<Resolved> resolve(const EngineConfig& config, std::string_view id)
 }
 
 // The families this core has a native pipeline for. A manifest can describe a family whose pipeline is not written
-// yet (MiniMax H3 FL2VA: its files, key rules and section 7.3 declarations are pinned; its forward pass is a later
-// task). That is catalogue knowledge, not a capability: the core does not advertise such a family as a model, and a
-// job for it is refused for that reason rather than run through another family's pipeline.
-bool has_native_pipeline(std::string_view family) { return models::canonical_family(family) == "ltx25_distilled"; }
+// yet. That is catalogue knowledge, not a capability: the core does not advertise such a family as a model, and a
+// job for it is refused for that reason rather than run through another family's pipeline. Both families a manifest
+// describes today have one: the LTX 2.5 distilled two-stage pipeline and, since IPC 1.2, MiniMax H3 FL2VA (the
+// transformer and the sampler; its text encoder, noise tape and VAEs are the gateway's stages around it).
+bool is_h3_family(std::string_view family) { return models::canonical_family(family) == "h3_fl2va"; }
+
+bool has_native_pipeline(std::string_view family) {
+  return models::canonical_family(family) == "ltx25_distilled" || is_h3_family(family);
+}
 
 // ------------------------------------------------------------------------------------------ workload
 
@@ -334,6 +339,10 @@ Capabilities JobEngine::capabilities() const {
     // Only a family the core can run is a model it advertises: the gateway routes on this key.
     if (!has_native_pipeline(family)) continue;
     add("model." + family, qualification_for(family));
+    // The attention modes an H3 job may ask for here, so that the gateway can pick one this core runs (a mode that is not listed is
+    // refused by name). "veda" is listed only when this build carries the sparse module; "auto" is that module when it is there and
+    // flash when it is not.
+    if (is_h3_family(family)) add("attention." + family, config_.h3_sparse_attention ? "auto,flash,sdpa,veda" : "auto,flash,sdpa");
   }
   return caps;
 }
@@ -346,6 +355,153 @@ std::string JobEngine::resolve_family(std::string_view model_id) const {
   const std::optional<Resolved> found = resolve(config_, model_id);
   return found ? found->family : std::string{};
 }
+
+// ------------------------------------------------------------------------------------------ validation
+
+namespace {
+
+bool staged_by_path(const std::optional<PayloadRef>& ref) { return ref && !ref->path.empty(); }
+
+// What the route's text-to-video request carries that a family job does not define. Each family's native pipeline defines exactly what
+// it accepts; anything the route does not define is refused here rather than silently ignored in the run.
+
+// The two-stage LTX route.
+std::string validate_two_stage_job(const GenerateSpec& spec, const std::string& family, const models::Manifest* manifest) {
+  if (!spec.text_hidden_states || spec.text_hidden_states->path.empty()) {
+    return "a " + family + " job runs the native pipeline from staged text: text_hidden_states must name the staged file";
+  }
+  if (spec.width == 0 || spec.height == 0 || spec.width % 64 != 0 || spec.height % 64 != 0) {
+    return strf("%ux%u is not a two-stage size: width and height must be nonzero multiples of 64", spec.width, spec.height);
+  }
+  std::uint32_t frame_step = 8, frame_base = 1, frame_min = 17;
+  if (manifest != nullptr && manifest->family_fields) {
+    frame_step = manifest->family_fields->frame_formula[0];
+    frame_base = manifest->family_fields->frame_formula[1];
+    frame_min = manifest->family_fields->frame_min;
+  }
+  if (spec.frames != 0 && (spec.frames < frame_min || (spec.frames - frame_base) % frame_step != 0)) {
+    return strf("frames %u is not a frame count of this family (a multiple of %u plus %u, at least %u; 0 takes the minimum)",
+                spec.frames, frame_step, frame_base, frame_min);
+  }
+  if (spec.cfg != 0.0 && std::fabs(spec.cfg - 1.0) > 1e-9) {
+    return "cfg must be 1.0 for the distilled route (its guide is fixed); 0 takes the route's guide";
+  }
+  // This route generates from noise. The gateway sends denoising_strength 1.0 on every job (a full denoise,
+  // its request default) and 0 means unset: both are that. A partial strength would start from an input
+  // clip, which the route does not define.
+  if (spec.denoising_strength != 0.0 && std::fabs(spec.denoising_strength - 1.0) > 1e-9) {
+    return "denoising_strength is not defined by the text-to-video route (it generates from noise: 1.0, or 0 for unset)";
+  }
+  if (spec.image_start || spec.image_end || spec.mask || spec.base_image || !spec.guide_frames.empty() ||
+      !spec.loras.empty()) {
+    return "conditioning inputs (images, guides, mask, LoRAs) are not defined by this route";
+  }
+  // The Director's camera move. The gateway puts camera_motion "static" (no move) on every job, so the field is
+  // always present. A move is conditioning the video families read out of the prompt; under the hybrid route the
+  // gateway encodes that prompt, so the staged text would have to carry the move, and nothing in the staged file
+  // says whether it does. "static" and empty are no move; any other id is refused, not silently dropped.
+  if (const std::string move = folded_move_id(spec.camera_motion); !move.empty() && move != "static") {
+    return "the camera move '" + move + "' is not defined by this route (only 'static': the staged text carries no move)";
+  }
+  // The gateway names the export by its codec ("h264"); the route's one mux is libx264 into an
+  // mp4 container (the frozen baseline's export block), so both names denote the same output.
+  if (!spec.format.empty() && spec.format != "mp4" && spec.format != "h264") {
+    return "the route produces mp4 (h264) only, not '" + spec.format + "'";
+  }
+  if (manifest != nullptr && manifest->family_fields) {
+    const auto& fields = *manifest->family_fields;
+    // A schedule of n sigmas is n - 1 steps; a family with no second stage has none of them.
+    const auto steps_of = [](const std::vector<double>& sigmas) {
+      return sigmas.empty() ? 0u : static_cast<std::uint32_t>(sigmas.size()) - 1u;
+    };
+    const std::uint32_t stage_1_steps = steps_of(fields.stage_1_sigmas);
+    const std::uint32_t total_steps = stage_1_steps + steps_of(fields.stage_2_sigmas);
+    if (spec.steps != 0 && spec.steps != stage_1_steps && spec.steps != total_steps) {
+      return strf("steps %u contradicts the family's locked schedules (%u + %u steps; 0 takes them)", spec.steps,
+                  stage_1_steps, total_steps - stage_1_steps);
+    }
+  }
+  return {};
+}
+
+// The MiniMax H3 first/last-frame route (IPC 1.2): the gateway stages the encoded text and its token tags, the noise tape and the
+// keyframe latents; the core samples. Everything the staged inputs decide is not a request field here.
+std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* manifest, bool sparse_attention_available) {
+  struct Required {
+    const std::optional<PayloadRef>* ref;
+    const char* field;
+  };
+  for (const Required& need : {Required{&spec.text_hidden_states, "text_hidden_states"}, Required{&spec.text_token_tags, "text_token_tags"},
+                               Required{&spec.initial_video_noise, "initial_video_noise"},
+                               Required{&spec.initial_audio_noise, "initial_audio_noise"}}) {
+    if (!staged_by_path(*need.ref)) {
+      return strf("an h3_fl2va job runs the native pipeline from its staged inputs: %s must name the staged file", need.field);
+    }
+  }
+  if (!staged_by_path(spec.first_frame_latent) && !staged_by_path(spec.end_frame_latent)) {
+    return "an h3_fl2va job is conditioned on its first and/or last frame: first_frame_latent or end_frame_latent must name the staged latent";
+  }
+  // The gateway forwards the raw keyframe images next to their staged latents. The core conditions from the latents; an image
+  // without one would be silently dropped, so it is refused.
+  if (spec.image_start && !staged_by_path(spec.first_frame_latent)) {
+    return "image_start is conditioned through its staged latent (first_frame_latent), which this job does not carry";
+  }
+  if (spec.image_end && !staged_by_path(spec.end_frame_latent)) {
+    return "image_end is conditioned through its staged latent (end_frame_latent), which this job does not carry";
+  }
+  if (spec.negative_text_hidden_states) {
+    return "negative conditioning is not defined by this route (its guide is fixed at 1.0: one model call per step)";
+  }
+  if (spec.mask || spec.base_image || !spec.guide_frames.empty() || !spec.loras.empty()) {
+    return "conditioning inputs (guides, mask, base image, LoRAs) are not defined by this route";
+  }
+
+  const models::ManifestFamilyFields* fields = manifest != nullptr && manifest->family_fields ? &*manifest->family_fields : nullptr;
+  const std::uint32_t snap = fields != nullptr && fields->size_snap != 0 ? fields->size_snap : 16;
+  if (spec.width == 0 || spec.height == 0) {
+    return strf("width and height are required: the latent grid is ceil(size / %u) on each axis", snap);
+  }
+  const std::uint32_t grid_w = (spec.width + snap - 1) / snap;
+  const std::uint32_t grid_h = (spec.height + snap - 1) / snap;
+  if (grid_w % 2 != 0 || grid_h % 2 != 0) {
+    return strf("%ux%u is a %ux%u latent grid; both extents must be even (the transformer's patch is 2x2)", spec.width, spec.height, grid_w, grid_h);
+  }
+  if (const std::uint32_t frame_min = fields != nullptr ? fields->frame_min : 0; spec.frames != 0 && spec.frames < frame_min) {
+    return strf("frames %u is below this family's shortest clip (%u; 0 takes it)", spec.frames, frame_min);
+  }
+  if (spec.cfg != 0.0 && std::fabs(spec.cfg - 1.0) > 1e-9) {
+    return "cfg must be 1.0 for this route (no classifier-free guidance: one model call per step); 0 takes the route's guide";
+  }
+  if (spec.denoising_strength != 0.0 && std::fabs(spec.denoising_strength - 1.0) > 1e-9) {
+    return "denoising_strength is not defined by this route (it generates from the staged noise: 1.0, or 0 for unset)";
+  }
+  if (const std::string move = folded_move_id(spec.camera_motion); !move.empty() && move != "static") {
+    return "the camera move '" + move + "' is not defined by this route (only 'static': the staged text carries no move)";
+  }
+  if (!spec.format.empty() && spec.format != "mp4" && spec.format != "h264") {
+    return "the route produces mp4 (h264) only, not '" + spec.format + "'";
+  }
+
+  const Result<h3::AttentionChoice> choice = h3::parse_attention_choice(spec.attention_mode);
+  if (!choice) return choice.error().message;
+  if (*choice == h3::AttentionChoice::Veda && !sparse_attention_available) {
+    return "attention 'veda' was asked for and this core has no sparse attention module (ask for 'auto', 'flash' or 'sdpa'; there is no silent fallback)";
+  }
+  if (*choice != h3::AttentionChoice::Auto && fields != nullptr && !fields->attention_modes.empty()) {
+    const std::string name = h3::attention_choice_name(*choice);
+    if (std::find(fields->attention_modes.begin(), fields->attention_modes.end(), name) == fields->attention_modes.end()) {
+      std::string listed;
+      for (const std::string& mode : fields->attention_modes) listed += (listed.empty() ? "" : ", ") + mode;
+      return "attention '" + name + "' is not one of this family's modes (" + listed + ")";
+    }
+  }
+  if (!std::isfinite(spec.attention_sparsity) || spec.attention_sparsity < 0.0F || spec.attention_sparsity > 1.0F) {
+    return strf("attention_sparsity must be 0 (the trained schedule) or a fraction up to 1, not %g", static_cast<double>(spec.attention_sparsity));
+  }
+  return {};
+}
+
+}  // namespace
 
 std::string JobEngine::validate(const GenerateSpec& spec) const {
   if (spec.model_id.empty()) return "model_id is required";
@@ -370,60 +526,10 @@ std::string JobEngine::validate(const GenerateSpec& spec) const {
     for (const models::Manifest& m : config_.manifests) {
       if (models::canonical_family(m.family) == found->family) manifest = &m;
     }
-    if (!spec.text_hidden_states || spec.text_hidden_states->path.empty()) {
-      return "a " + found->family + " job runs the native pipeline from staged text: text_hidden_states must name the staged file";
-    }
-    if (spec.width == 0 || spec.height == 0 || spec.width % 64 != 0 || spec.height % 64 != 0) {
-      return strf("%ux%u is not a two-stage size: width and height must be nonzero multiples of 64", spec.width, spec.height);
-    }
-    std::uint32_t frame_step = 8, frame_base = 1, frame_min = 17;
-    if (manifest != nullptr && manifest->family_fields) {
-      frame_step = manifest->family_fields->frame_formula[0];
-      frame_base = manifest->family_fields->frame_formula[1];
-      frame_min = manifest->family_fields->frame_min;
-    }
-    if (spec.frames != 0 && (spec.frames < frame_min || (spec.frames - frame_base) % frame_step != 0)) {
-      return strf("frames %u is not a frame count of this family (a multiple of %u plus %u, at least %u; 0 takes the minimum)",
-                  spec.frames, frame_step, frame_base, frame_min);
-    }
-    if (spec.cfg != 0.0 && std::fabs(spec.cfg - 1.0) > 1e-9) {
-      return "cfg must be 1.0 for the distilled route (its guide is fixed); 0 takes the route's guide";
-    }
-    // This route generates from noise. The gateway sends denoising_strength 1.0 on every job (a full denoise,
-    // its request default) and 0 means unset: both are that. A partial strength would start from an input
-    // clip, which the route does not define.
-    if (spec.denoising_strength != 0.0 && std::fabs(spec.denoising_strength - 1.0) > 1e-9) {
-      return "denoising_strength is not defined by the text-to-video route (it generates from noise: 1.0, or 0 for unset)";
-    }
-    if (spec.image_start || spec.image_end || spec.mask || spec.base_image || !spec.guide_frames.empty() ||
-        !spec.loras.empty()) {
-      return "conditioning inputs (images, guides, mask, LoRAs) are not defined by this route";
-    }
-    // The Director's camera move. The gateway puts camera_motion "static" (no move) on every job, so the field is
-    // always present. A move is conditioning the video families read out of the prompt; under the hybrid route the
-    // gateway encodes that prompt, so the staged text would have to carry the move, and nothing in the staged file
-    // says whether it does. "static" and empty are no move; any other id is refused, not silently dropped.
-    if (const std::string move = folded_move_id(spec.camera_motion); !move.empty() && move != "static") {
-      return "the camera move '" + move + "' is not defined by this route (only 'static': the staged text carries no move)";
-    }
-    // The gateway names the export by its codec ("h264"); the route's one mux is libx264 into an
-    // mp4 container (the frozen baseline's export block), so both names denote the same output.
-    if (!spec.format.empty() && spec.format != "mp4" && spec.format != "h264") {
-      return "the route produces mp4 (h264) only, not '" + spec.format + "'";
-    }
-    if (manifest != nullptr && manifest->family_fields) {
-      const auto& fields = *manifest->family_fields;
-      // A schedule of n sigmas is n - 1 steps; a family with no second stage has none of them.
-      const auto steps_of = [](const std::vector<double>& sigmas) {
-        return sigmas.empty() ? 0u : static_cast<std::uint32_t>(sigmas.size()) - 1u;
-      };
-      const std::uint32_t stage_1_steps = steps_of(fields.stage_1_sigmas);
-      const std::uint32_t total_steps = stage_1_steps + steps_of(fields.stage_2_sigmas);
-      if (spec.steps != 0 && spec.steps != stage_1_steps && spec.steps != total_steps) {
-        return strf("steps %u contradicts the family's locked schedules (%u + %u steps; 0 takes them)", spec.steps,
-                    stage_1_steps, total_steps - stage_1_steps);
-      }
-    }
+    const std::string problem = is_h3_family(found->family)
+                                    ? validate_h3_job(spec, manifest, static_cast<bool>(config_.h3_sparse_attention))
+                                    : validate_two_stage_job(spec, found->family, manifest);
+    if (!problem.empty()) return problem;
   }
   if (spec.steps > config_.max_steps) return strf("steps %u is above the limit of %u", spec.steps, config_.max_steps);
   if (spec.frames > config_.max_frames) return strf("frames %u is above the limit of %u", spec.frames, config_.max_frames);
@@ -808,6 +914,10 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
                            const std::function<void(const std::string&)>& fail,
                            const std::function<std::optional<Clock::time_point>()>& cancelled_at,
                            const std::function<void(Clock::time_point)>& finish_cancelled, std::int64_t seed) {
+  if (is_h3_family(job->model.family)) {
+    run_h3(job, finish, fail, cancelled_at, finish_cancelled, seed);
+    return;
+  }
   const GenerateSpec& spec = job->spec;
   const auto begun = Clock::now();
   const auto wall = [&] { return rounded(seconds_of(Clock::now() - begun), 1000.0); };
@@ -1096,6 +1206,277 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   w.end_object();
   w.end_object();
   finish(make_outcome_event("job_completed", job->id, w.str(), {}, 0.0, 0.0, wall_s));
+}
+
+// ------------------------------------------------------------------------------------------------ H3
+
+namespace {
+
+// A latent file the job left behind, as the gateway's post-stage reads it (`path` first) and as a receipt records it.
+void write_latent_ref(json::Writer& w, const h3::LatentFacts& f) {
+  w.begin_object();
+  w.key("path").value(f.path.string());
+  w.key("tensor").value(f.tensor);
+  w.key("dtype").value("F32");
+  w.key("shape").begin_array();
+  for (const std::uint64_t extent : f.shape) w.value(extent);
+  w.end_array();
+  w.key("bytes").value(f.bytes);
+  w.key("sha256").value(f.sha256);
+  w.key("finite").value(f.finite);
+  if (f.finite) {
+    w.key("abs_max").raw(json_number(rounded(f.abs_max, 1e6)));
+    w.key("mean").raw(json_number(rounded(f.mean, 1e6)));
+    w.key("std").raw(json_number(rounded(f.std, 1e6)));
+  }
+  w.end_object();
+}
+
+}  // namespace
+
+void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void(Event)>& finish,
+                       const std::function<void(const std::string&)>& fail,
+                       const std::function<std::optional<Clock::time_point>()>& cancelled_at,
+                       const std::function<void(Clock::time_point)>& finish_cancelled, std::int64_t seed) {
+  const GenerateSpec& spec = job->spec;
+  const auto begun = Clock::now();
+  const auto wall = [&] { return rounded(seconds_of(Clock::now() - begun), 1000.0); };
+
+  const models::Manifest* manifest = nullptr;
+  for (const models::Manifest& m : config_.manifests) {
+    if (models::canonical_family(m.family) == job->model.family) manifest = &m;
+  }
+  if (manifest == nullptr) {
+    fail("the manifest of family '" + job->model.family + "' is gone");
+    return;
+  }
+  if (!manifest->family_fields) {
+    fail("the manifest of family '" + job->model.family +
+         "' declares no family fields (plan section 7.3); the native pipeline has no schedule or geometry to run");
+    return;
+  }
+  const models::ManifestFamilyFields& fields = *manifest->family_fields;
+  if (!staged_by_path(spec.text_hidden_states) || !staged_by_path(spec.text_token_tags) || !staged_by_path(spec.initial_video_noise) ||
+      !staged_by_path(spec.initial_audio_noise)) {
+    fail("the job's staged inputs are not all named by path");  // validate() refuses this first; a job that got here has a defect
+    return;
+  }
+
+  const models::ManifestComponent* component = manifest->find("transformer");
+  std::optional<std::filesystem::path> transformer;
+  if (component != nullptr) transformer = models::locate_checkpoint(config_.checkpoint_root, component->path);
+  if (!transformer) {
+    fail("the checkpoint of component 'transformer' was not found under '" + config_.checkpoint_root.string() + "'");
+    return;
+  }
+
+  const Result<h3::AttentionChoice> attention = h3::parse_attention_choice(spec.attention_mode);
+  if (!attention) {
+    fail(attention.error().message);
+    return;
+  }
+
+  Result<host::Context> context = plugin_->create_context(0);
+  if (!context) {
+    fail("the backend could not create a context: " + context.error().message);
+    return;
+  }
+  Result<h3::H3PipelineRunner> runner =
+      config_.h3_runner ? config_.h3_runner(*context, *transformer)
+                        : h3::H3PipelineRunner::from_checkpoint(*context, h3::TransformerDims{}, *transformer, config_.h3_sparse_attention);
+  if (!runner) {
+    fail("the native pipeline could not be built: " + runner.error().message);
+    return;
+  }
+
+  h3::PipelineJob pjob;
+  pjob.staged.text_hidden_states = spec.text_hidden_states->path;
+  pjob.staged.text_token_tags = spec.text_token_tags->path;
+  pjob.staged.video_noise = spec.initial_video_noise->path;
+  pjob.staged.audio_noise = spec.initial_audio_noise->path;
+  if (staged_by_path(spec.first_frame_latent)) pjob.staged.first_frame_latent = spec.first_frame_latent->path;
+  if (staged_by_path(spec.end_frame_latent)) pjob.staged.end_frame_latent = spec.end_frame_latent->path;
+  const std::uint32_t schedule_steps = fields.stage_1_sigmas.size() > 1 ? static_cast<std::uint32_t>(fields.stage_1_sigmas.size()) - 1u : 0u;
+  pjob.steps = spec.steps != 0 ? spec.steps : (schedule_steps != 0 ? schedule_steps : config_.default_steps);
+  pjob.shift = fields.shift > 0.0 ? fields.shift : h3::kDefaultVideoShift;
+  pjob.audio_shift = fields.audio_shift > 0.0 ? fields.audio_shift : h3::kDefaultAudioShift;
+  pjob.fps = fields.fps > 0.0 ? fields.fps : 24.0;
+  pjob.seed = seed;
+  pjob.attention = *attention;
+  pjob.attention_sparsity = spec.attention_sparsity;
+  pjob.activation = DType::BF16;
+  pjob.width = spec.width;
+  pjob.height = spec.height;
+  pjob.size_snap = fields.size_snap != 0 ? fields.size_snap : 16;
+  pjob.frames = spec.frames != 0 ? spec.frames : fields.frame_min;
+  pjob.frame_step = fields.frame_formula[0] != 0 ? fields.frame_formula[0] : 17;
+  pjob.frame_offset = fields.frame_formula[1] != 0 ? fields.frame_formula[1] : 5;
+
+  const auto publish_progress = [&](std::uint32_t step, std::uint32_t total, std::uint32_t pass_no, const char* phase,
+                                    std::optional<double> step_s) {
+    StepProgress progress;
+    progress.step = step;
+    progress.total_steps = total;
+    progress.step_time_s = step_s;
+    progress.phase = phase;
+    progress.status = phase;
+    progress.pass_no = pass_no;
+    Event event;
+    event.name = "step_progress";
+    event.job_id = job->id;
+    event.ts_unix_ns = unix_time_ns();
+    event.mode = "native";
+    event.body = std::move(progress);
+    publish(job->owner, std::move(event));
+  };
+
+  std::uint32_t current_step = 0;
+  std::uint32_t current_total = pjob.steps;
+  h3::PipelineCallbacks callbacks;
+  callbacks.phase = [&](const char* name) { publish_progress(current_step, current_total, 1, name, std::nullopt); };
+  callbacks.step = [&](std::uint32_t step, std::uint32_t total, std::uint32_t pass_no, double seconds) {
+    current_step = step;
+    current_total = total;
+    publish_progress(step, total, pass_no, "denoise", rounded(seconds, 1e6));
+  };
+  callbacks.vram = [&](double dedicated_mb) {
+    VramSample sample;
+    sample.vram_dedicated_mb = rounded(dedicated_mb, 10.0);
+    if (!description_.device) sample.vram_shared_mb = 0.0;  // a host backend has no GPU memory to spill from
+    Event event;
+    event.name = "vram";
+    event.job_id = job->id;
+    event.ts_unix_ns = unix_time_ns();
+    event.mode = "native";
+    event.body = std::move(sample);
+    publish(job->owner, std::move(event));
+  };
+  callbacks.cancelled = [&] { return cancelled_at().has_value(); };
+
+  Result<h3::PipelineResult> done = runner->run(pjob, callbacks);
+  if (!done) {
+    if (done.error().code == Errc::Cancelled) {
+      const std::optional<Clock::time_point> flagged = cancelled_at();
+      finish_cancelled(flagged.value_or(Clock::now()));
+      return;
+    }
+    fail("the native pipeline failed: " + done.error().message);
+    return;
+  }
+
+  const double wall_s = wall();
+  const h3::PipelineTimings& t = done->timings;
+  const bool veda = done->attention == h3::AttentionChoice::Veda;
+  json::Writer w(false);
+  w.begin_object();
+  w.key("wall_s").raw(json_number(wall_s));
+  w.key("result").begin_object();
+  w.key("family").value(job->model.family);
+  w.key("model_id").value(spec.model_id);
+  w.key("seed").value(seed);
+  w.key("steps").value(done->steps);
+  w.key("steps_requested").value(pjob.steps);
+  w.key("frames").value(pjob.frames);
+  w.key("width").value(spec.width);
+  w.key("height").value(spec.height);
+  w.key("execution_mode").value("hybrid");
+  w.key("engine").value("zethus-core");
+  w.key("workload").value(fields.scheduler);
+  w.key("qualification").value(qualification_for(job->model.family));
+  // The core's product is the two latents; the gateway's post-stage decodes and muxes them into the media that job_completed finally
+  // reports, so this half of the route produced none.
+  w.key("produced_media").value(false);
+  w.key("backend").begin_object();
+  w.key("name").value(config_.backend);
+  w.key("vendor").value(description_.vendor);
+  w.key("version").value(description_.version);
+  w.key("device").value(description_.device);
+  w.end_object();
+  w.key("kernel_ids").begin_array().value(config_.backend + ".gemm").value(config_.backend + ".ops").value(config_.backend + "." + done->kernel).end_array();
+  w.key("component_routes").begin_object();
+  w.key("transformer").value("native");
+  w.key("veda_predictor").value(veda ? "native" : "not_used");
+  w.end_object();
+  w.key("attention").begin_object();
+  w.key("requested").value(h3::attention_choice_name(*attention));
+  w.key("ran").value(h3::attention_choice_name(done->attention));
+  w.key("kernel").value(done->kernel);
+  w.key("tau_start").raw(json_number(done->tau_start));
+  w.key("tau_end").raw(json_number(h3::kAttentionTauEnd));
+  w.end_object();
+  w.key("timing").begin_object();
+  w.key("prestage_ms").raw(json_number(rounded(t.prestage_ms(), 1000.0)));
+  w.key("denoise_ms").raw(json_number(rounded(t.denoise_ms, 1000.0)));
+  w.key("total_ms").raw(json_number(rounded(t.total_ms, 1000.0)));
+  w.key("cold_load_ms").raw(json_number(rounded(t.cold_load_ms, 1000.0)));
+  w.key("setup_ms").raw(json_number(rounded(t.text_encode_ms, 1000.0)));
+  w.key("latent_export_ms").raw(json_number(rounded(t.export_ms, 1000.0)));
+  w.key("step_times_s").begin_array();
+  for (const double seconds : done->step_seconds) w.raw(json_number(rounded(seconds, 1e6)));
+  w.end_array();
+  w.key("embed_s").raw(json_number(rounded(t.embed_s, 1e6)));
+  w.key("decode_s").raw(json_number(rounded(t.decode_s, 1e6)));
+  w.key("compute_s").raw(json_number(rounded(t.compute_s, 1e6)));
+  w.key("head_s").raw(json_number(rounded(t.head_s, 1e6)));
+  w.end_object();
+  w.key("phases").begin_array();
+  for (const char* name : {"cold_load", "text_encode", "denoise", "export", "end_to_end"}) w.value(name);
+  w.end_array();
+  w.key("phase_ms").begin_object();
+  w.key("cold_load").raw(json_number(rounded(t.cold_load_ms, 1000.0)));
+  w.key("text_encode").raw(json_number(rounded(t.text_encode_ms, 1000.0)));
+  w.key("denoise").raw(json_number(rounded(t.denoise_ms, 1000.0)));
+  w.key("export").raw(json_number(rounded(t.export_ms, 1000.0)));
+  w.key("end_to_end").raw(json_number(rounded(t.total_ms, 1000.0)));
+  w.end_object();
+  w.key("vram_dedicated_peak_mb").raw(json_number(rounded(done->vram_dedicated_peak_mb, 10.0)));
+  if (!description_.device) w.key("vram_shared_mb").raw("0.0");
+  // Where the two latents are (the gateway's post-stage reads `path`) and what they are; the same two refs ride on the event's typed
+  // fields (JobOutcome 7 and 8) for a client that reads those.
+  w.key("output_video_latent");
+  write_latent_ref(w, done->video);
+  w.key("output_audio_latent");
+  write_latent_ref(w, done->audio);
+  w.key("latents").begin_object();
+  w.key("video");
+  write_latent_ref(w, done->video);
+  w.key("audio");
+  write_latent_ref(w, done->audio);
+  w.end_object();
+  w.key("staged").begin_object();
+  w.key("text_tokens").value(done->text_tokens);
+  w.key("packed_tokens").value(done->packed_tokens);
+  w.key("keyframes").value(done->keyframes);
+  w.key("latent_frames").value(done->latent_frames);
+  w.key("latent_height").value(done->latent_height);
+  w.key("latent_width").value(done->latent_width);
+  w.key("audio_latents").value(done->audio_latents);
+  w.end_object();
+  w.key("features").begin_object();
+  w.key("prompt_enhancer_applied").value(false);
+  w.key("rgba_applied").value(false);
+  w.key("inpaint_applied").value(false);
+  w.key("notes").begin_array();
+  w.value("the text encoder, the noise tape and the keyframe latents were staged by the gateway and the two VAEs are its post-stage; "
+          "the core ran the token refiner, the transformer and the Euler sampler");
+  w.value("the core draws no random numbers in this route: the noise is the gateway's tape, drawn with the job's seed");
+  if (veda) {
+    w.value("attention: the learned sparse module (veda), tau stepped from the job's start to the family's end value");
+  } else {
+    w.value(std::string("attention: ") + (done->attention == h3::AttentionChoice::Flash ? "dense flash" : "the dense reference (sdpa)") +
+            "; the learned sparse module did not run, so the veda predictor route is not_used");
+  }
+  w.end_array();
+  w.end_object();
+  w.end_object();
+  w.end_object();
+
+  Event completed = make_outcome_event("job_completed", job->id, w.str(), {}, 0.0, 0.0, wall_s);
+  if (JobOutcome* outcome = std::get_if<JobOutcome>(&completed.body)) {
+    outcome->output_video_latent = PayloadRef{std::nullopt, std::nullopt, done->video.path.string()};
+    outcome->output_audio_latent = PayloadRef{std::nullopt, std::nullopt, done->audio.path.string()};
+  }
+  finish(std::move(completed));
 }
 
 }  // namespace zethus::ipc

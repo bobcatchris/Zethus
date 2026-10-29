@@ -1,8 +1,11 @@
-// The messages of the gateway <-> core protocol, version 1.1: the C++ mirror of
+// The messages of the gateway <-> core protocol, version 1.2: the C++ mirror of
 // backend/app/engine/ipc/proto/zethus_ipc.proto. The field numbers in messages.cpp are that file's, and the
 // golden frames in backend/app/engine/ipc/proto/golden_frames.json pin the bytes they produce.
 // 1.1 is minor-additive over 1.0: GenerateSpec gained the staged text states, the camera motion and the
 // LoRAs (fields 21 to 24); a 1.0 peer ignores them, and only a major mismatch fails the handshake.
+// 1.2 is minor-additive over 1.1 in the same way: GenerateSpec gained the staged tensors of the H3 hybrid route (token tags, the
+// two noise tapes, the two keyframe latents) and the attention choice (fields 25 to 31), and JobOutcome the two output latents
+// (fields 7 and 8).
 //
 // Every message has an encode_* that gives its serialized form and a decode_* that takes untrusted bytes.
 // A decode_* fails with Errc::Corrupt on anything that is not a well formed message of that type; it never
@@ -22,7 +25,7 @@
 namespace zethus::ipc {
 
 inline constexpr std::uint32_t kProtocolMajor = 1;
-inline constexpr std::uint32_t kProtocolMinor = 1;
+inline constexpr std::uint32_t kProtocolMinor = 2;
 inline constexpr std::uint32_t kSchemaRevision = 1;
 inline constexpr std::string_view kCoreImplementation = "zethus-core";
 inline constexpr std::string_view kGatewayImplementation = "zethus-gateway";
@@ -166,6 +169,16 @@ struct GenerateSpec {
   std::optional<PayloadRef> negative_text_hidden_states;
   std::string camera_motion;  // the Studio's motion preset id; empty = none
   std::vector<LoraSpec> loras;
+  // 1.2: the H3 hybrid route (backend/app/engine/h3_hybrid.py). The gateway encodes the prompt, draws the CPU noise tape with the
+  // job's seed and stages every input of the denoise loop; the core runs the token refiner, the 50-block DiT and the sampler, and
+  // answers with the two final latents (JobOutcome 7 and 8).
+  std::optional<PayloadRef> text_token_tags;       // I32 [1, text tokens], aligned to text_hidden_states
+  std::optional<PayloadRef> initial_video_noise;   // F32 [1, 24, latent_t, latent_h, latent_w]
+  std::optional<PayloadRef> initial_audio_noise;   // F32 [1, 32, 2, audio_t]
+  std::string attention_mode;                      // "auto" | "veda" | "flash" | "sdpa"; empty = the family's default
+  float attention_sparsity{0.0F};                  // 0 = the trained schedule; a fraction overrides its start (diagnostic)
+  std::optional<PayloadRef> first_frame_latent;    // F32 {latent, cond_noise} [1, 24, 1, latent_h, latent_w]: image_start
+  std::optional<PayloadRef> end_frame_latent;      // likewise: image_end
 };
 
 struct CancelCmd {
@@ -244,6 +257,10 @@ struct JobOutcome {
   double cancel_latency_ms{0.0};
   double flag_set_ms{0.0};
   double wall_s{0.0};
+  // 1.2: the H3 core's two final latents as staged files for the gateway's post-stage (video F32 [1, 24, latent_t, latent_h,
+  // latent_w], audio F32 [1, 32, 2, audio_t]). Unset on every other outcome and on a completion that produced neither.
+  std::optional<PayloadRef> output_video_latent;
+  std::optional<PayloadRef> output_audio_latent;
 };
 
 // Every other event (pong, ...): the event's fields, minus name/job_id/ts, as compact JSON.

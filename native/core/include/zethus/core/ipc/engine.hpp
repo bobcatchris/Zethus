@@ -4,11 +4,15 @@
 // WHAT A JOB DOES. Two kinds of GENERATE run here. The reserved ids (mock, conformance) run the protocol
 // conformance workload: each step is one real GEMM through the backend plugin on inputs derived from the
 // seed, checked against a host reference, so a step is measured work with a verifiable result, not a
-// sleep; it produces no media and its receipt says so. A job that names a carried family (today
-// ltx25_distilled) runs that family's native pipeline instead (ltx25_pipeline.hpp): the staged text
-// states through the native text head, the two distilled denoising stages, the upsampler between them,
-// the VAE decoders and the vocoder, muxed to a real video file; its receipt declares the hybrid
-// execution (the text encoder ran gateway-side) and names every component route that served.
+// sleep; it produces no media and its receipt says so. A job that names a carried family runs that family's
+// native pipeline instead. ltx25_distilled (ltx25_pipeline.hpp): the staged text states through the native
+// text head, the two distilled denoising stages, the upsampler between them, the VAE decoders and the
+// vocoder, muxed to a real video file; its receipt declares the hybrid execution (the text encoder ran
+// gateway-side) and names every component route that served. h3_fl2va (h3_pipeline.hpp, IPC 1.2): the
+// gateway stages the encoded text, its token tags, the noise tape and the keyframe latents; the core runs
+// the token refiner, the 50-block transformer and the Euler sampler and answers with the two final latents
+// as files (the gateway's post-stage decodes them with the standalone VAEs and muxes); the receipt is
+// hybrid too, and the attention that ran is named in it.
 //
 // THE QUALIFICATION. A run is evidence for a claim, never the claim. What the core advertises as
 // model.<family>, and what a family job's receipt reports, is the claim in EngineConfig::qualifications
@@ -34,6 +38,7 @@
 #include <vector>
 
 #include "zethus/core/backend_host.hpp"
+#include "zethus/core/h3_pipeline.hpp"
 #include "zethus/core/ipc/messages.hpp"
 #include "zethus/models/manifest.hpp"
 #include "zethus/models/qualification.hpp"
@@ -98,6 +103,13 @@ struct EngineConfig {
   // step that cannot be stopped half way (a kernel sequence on a device), which is how every real job ends a cancel, and it exists so a
   // test can see what the server does with a job that ends well after the cancel was raised.
   std::chrono::milliseconds cancel_delay{0};
+  // MiniMax H3 (h3_fl2va). The sparse attention behind "veda" (and "auto"), when this build has one; empty means the dense routes
+  // (flash, sdpa) only, and a job that asks for "veda" is refused by name instead of answered with flash.
+  h3::SparseAttentionFactory h3_sparse_attention;
+  // Builds the H3 pipeline runner for a job, in place of opening the transformer checkpoint with the real model's dimensions. A seam for
+  // tests (a tiny synthetic model on the mock backend); empty in production. It is called with the checkpoint's path when the manifest's
+  // file was found, so the file must exist whatever the factory does with it.
+  std::function<Result<h3::H3PipelineRunner>(host::Context& context, const std::filesystem::path& transformer)> h3_runner;
   std::uint32_t default_steps{8};  // when the request names none
   std::uint32_t max_steps{2048};
   std::uint32_t max_frames{4096};
@@ -172,6 +184,11 @@ class JobEngine {
                   const std::function<void(const std::string&)>& fail,
                   const std::function<std::optional<std::chrono::steady_clock::time_point>()>& cancelled_at,
                   const std::function<void(std::chrono::steady_clock::time_point)>& finish_cancelled, std::int64_t seed);
+  // The h3_fl2va path of run_family: the staged inputs through the native H3 pipeline to two latent files.
+  void run_h3(const std::shared_ptr<Job>& job, const std::function<void(Event)>& finish,
+              const std::function<void(const std::string&)>& fail,
+              const std::function<std::optional<std::chrono::steady_clock::time_point>()>& cancelled_at,
+              const std::function<void(std::chrono::steady_clock::time_point)>& finish_cancelled, std::int64_t seed);
   std::string validate(const GenerateSpec& spec) const;
   void request_cancel(const std::shared_ptr<Job>& job, const std::string& reason);
 

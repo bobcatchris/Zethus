@@ -1,15 +1,21 @@
 // The job engine: what a GENERATE does today (a protocol-conformance workload on the backend, and nothing it
 // does not do), the events it publishes in order, and how it refuses, cancels and shuts down. It runs on the
-// mock backend plugin beside this program, so it needs no GPU and runs on every machine.
+// mock backend plugin beside this program, so it needs no GPU and runs on every machine. The MiniMax H3 route is
+// run for real at the end: its staged inputs, its refusals and the two latents it answers with, over the small
+// synthetic model of ../models/h3_synthetic.hpp that the engine's h3_runner seam stands in for the checkpoint.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
+#include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "../models/h3_synthetic.hpp"
 #include "ipc_rig.hpp"
 #include "zethus/core/backend_host.hpp"
 #include "zt_test.hpp"
@@ -502,35 +508,34 @@ ZT_TEST(ipc_engine, an_unknown_model_is_refused_by_name_and_released) {
 }
 
 ZT_TEST(ipc_engine, a_manifest_for_a_family_with_no_native_pipeline_is_catalogue_knowledge_not_a_capability) {
-  // MiniMax H3 FL2VA has a manifest (its files and rules are pinned) and no native pipeline yet. The core loads the
-  // manifest, resolves the family's ids, and says so when asked to run it; it never advertises the family as a model
-  // (the gateway routes on that key) and never runs it through another family's pipeline.
+  // A family that a manifest describes and this core has no native pipeline for (a made-up one here) is catalogue knowledge: the core
+  // loads the manifest, resolves the family's ids, and says so when asked to run it; it never advertises the family as a model (the
+  // gateway routes on that key) and never runs it through another family's pipeline.
   EngineConfig config = zt::rig::engine_config();
-  models::Manifest h3;
-  h3.family = "h3_fl2va";
-  h3.family_fields = models::h3_fl2va_family_fields();
+  models::Manifest future;
+  future.family = "wan2_2";
   models::ManifestComponent transformer;
   transformer.id = "transformer";
-  transformer.path = "MiniMax-H3-FL2VA_int8_convrot.safetensors";
-  h3.components.push_back(transformer);
-  config.manifests.push_back(h3);
+  transformer.path = "wan/wan22_t2v_14b_int8.safetensors";
+  future.components.push_back(transformer);
+  config.manifests.push_back(future);
   Fixture f(std::move(config));
 
   const Capabilities caps = f.engine.capabilities();
   ZT_CHECK(find_capability(caps, "model.ltx25_distilled").has_value());
-  ZT_CHECK(!find_capability(caps, "model.h3_fl2va").has_value());
+  ZT_CHECK(!find_capability(caps, "model.wan2_2").has_value());
 
   // the family and its files still resolve, so a request for them is answered for what it is
-  ZT_CHECK_EQ(f.engine.resolve_family("h3_fl2va"), std::string("h3_fl2va"));
-  ZT_CHECK_EQ(f.engine.resolve_family("MiniMax-H3-FL2VA_int8_convrot"), std::string("h3_fl2va"));
+  ZT_CHECK_EQ(f.engine.resolve_family("wan2_2"), std::string("wan2_2"));
+  ZT_CHECK_EQ(f.engine.resolve_family("wan22_t2v_14b_int8"), std::string("wan2_2"));
   ZT_CHECK_EQ(f.engine.resolve_family("ltx25_distilled"), std::string("ltx25_distilled"));
 
-  f.engine.submit(1, "job-h3", zt::rig::generate_spec("h3_fl2va", 2, 1));
-  ZT_REQUIRE(f.sink.wait_for("job_released", "job-h3", kLong));
-  ZT_CHECK_EQ(f.sink.names("job-h3"), (std::vector<std::string>{"job_rejected", "job_released"}));
-  const std::optional<Event> rejected = f.sink.find("job_rejected", "job-h3");
+  f.engine.submit(1, "job-future", zt::rig::generate_spec("wan2_2", 2, 1));
+  ZT_REQUIRE(f.sink.wait_for("job_released", "job-future", kLong));
+  ZT_CHECK_EQ(f.sink.names("job-future"), (std::vector<std::string>{"job_rejected", "job_released"}));
+  const std::optional<Event> rejected = f.sink.find("job_rejected", "job-future");
   ZT_REQUIRE(rejected.has_value());
-  ZT_CHECK(contains(rejected->reason, "h3_fl2va"));
+  ZT_CHECK(contains(rejected->reason, "wan2_2"));
   ZT_CHECK(contains(rejected->reason, "no native pipeline"));
   ZT_CHECK(!contains(rejected->reason, "unknown model"));
 
@@ -540,8 +545,377 @@ ZT_TEST(ipc_engine, a_manifest_for_a_family_with_no_native_pipeline_is_catalogue
   const std::optional<Event> unknown = f.sink.find("job_rejected", "job-unknown");
   ZT_REQUIRE(unknown.has_value());
   ZT_CHECK(contains(unknown->reason, "ltx25_distilled"));
-  ZT_CHECK(!contains(unknown->reason, "h3_fl2va"));
+  ZT_CHECK(!contains(unknown->reason, "wan2_2"));
   ZT_CHECK(!f.engine.busy());
+}
+
+// ------------------------------------------------------------------------------------------------------- the H3 route
+
+namespace {
+
+// The family as the engine carries it: the real manifest's family fields and file name, a transformer file that is only a placeholder (the
+// runner seam below never opens it) under a scratch checkpoint root, and a runner built over the small synthetic model on the mock backend.
+struct H3Rig {
+  EngineConfig config;
+  std::shared_ptr<h3::ref::SyntheticModel> model;
+  std::filesystem::path root;  // the case's scratch directory: the checkpoint root and the staging directory sit under it
+};
+
+H3Rig h3_rig(const std::string& name) {
+  H3Rig rig;
+  rig.root = zt::scratch_dir() / name;
+  std::error_code ignored;
+  std::filesystem::remove_all(rig.root, ignored);
+  std::filesystem::create_directories(rig.root / "checkpoints");
+
+  rig.config = zt::rig::engine_config();
+  models::Manifest manifest;
+  manifest.family = "h3_fl2va";
+  manifest.family_fields = models::h3_fl2va_family_fields();
+  models::ManifestComponent transformer;
+  transformer.id = "transformer";
+  transformer.path = "MiniMax-H3-FL2VA_int8_convrot.safetensors";
+  manifest.components.push_back(transformer);
+  rig.config.manifests.push_back(manifest);
+  zt::write_file(rig.root / "checkpoints" / transformer.path, std::vector<std::uint8_t>(16, 0));
+  rig.config.checkpoint_root = rig.root / "checkpoints";
+
+  rig.model = std::make_shared<h3::ref::SyntheticModel>(h3::ref::small_model());
+  rig.config.h3_runner = [model = rig.model](host::Context& context, const std::filesystem::path&) -> Result<h3::H3PipelineRunner> {
+    return h3::H3PipelineRunner(context, model->dims, *model);
+  };
+  return rig;
+}
+
+// A scene on the 22 frame rung of a 32 x 32 job (7 latent frames, a 2 x 2 grid, 42 audio latents) staged under the case's directory.
+h3::StagedFiles h3_stage(const H3Rig& rig, std::uint64_t seed, bool first = true, bool last = true) {
+  const h3::ref::Scene scene = h3::ref::make_scene(h3::ref::small_model(), seed, first, last, 7, 2, 2, 42);
+  return h3::ref::stage_scene(rig.root / "staging", scene);
+}
+
+// The GENERATE the gateway sends for them (protocol 1.2).
+GenerateSpec h3_spec(const h3::StagedFiles& files, std::uint32_t steps, const std::string& attention = "sdpa") {
+  const auto named = [](const std::filesystem::path& path) {
+    PayloadRef ref;
+    ref.path = path.string();
+    return std::optional<PayloadRef>(std::move(ref));
+  };
+  GenerateSpec spec = zt::rig::generate_spec("h3_fl2va", steps, 1234);
+  spec.width = 32;
+  spec.height = 32;
+  spec.frames = 22;
+  spec.text_hidden_states = named(files.text_hidden_states);
+  spec.text_token_tags = named(files.text_token_tags);
+  spec.initial_video_noise = named(files.video_noise);
+  spec.initial_audio_noise = named(files.audio_noise);
+  if (!files.first_frame_latent.empty()) spec.first_frame_latent = named(files.first_frame_latent);
+  if (!files.end_frame_latent.empty()) spec.end_frame_latent = named(files.end_frame_latent);
+  spec.attention_mode = attention;
+  return spec;
+}
+
+std::uint64_t whole_number(const json::Value& root, std::initializer_list<std::string_view> keys) {
+  const json::Value* v = zt::rig::at_path(root, keys);
+  if (v == nullptr || !v->is_number() || !v->as_number().fits_u64) return ~std::uint64_t{0};
+  return v->as_number().u64;
+}
+
+}  // namespace
+
+ZT_TEST(ipc_engine, an_h3_family_is_advertised_with_the_attention_modes_this_core_runs) {
+  {
+    Fixture f(h3_rig("h3_caps_dense").config);
+    const Capabilities caps = f.engine.capabilities();
+    ZT_REQUIRE(find_capability(caps, "model.h3_fl2va").has_value());
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "model.h3_fl2va")), std::string("build_verified"));
+    ZT_REQUIRE(find_capability(caps, "attention.h3_fl2va").has_value());
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "attention.h3_fl2va")), std::string("auto,flash,sdpa"));  // no sparse module in this build
+    ZT_CHECK_EQ(f.engine.resolve_family("h3_fl2va"), std::string("h3_fl2va"));
+    ZT_CHECK_EQ(f.engine.resolve_family("MiniMax-H3-FL2VA_int8_convrot"), std::string("h3_fl2va"));
+    // the older family stays what it was, and an unknown id lists both families the core can run
+    ZT_CHECK(find_capability(caps, "model.ltx25_distilled").has_value());
+    f.engine.submit(1, "job-unknown", zt::rig::generate_spec("wan-2.2", 2, 1));
+    ZT_REQUIRE(f.sink.wait_for("job_released", "job-unknown", kLong));
+    const std::optional<Event> unknown = f.sink.find("job_rejected", "job-unknown");
+    ZT_REQUIRE(unknown.has_value());
+    ZT_CHECK(contains(unknown->reason, "ltx25_distilled"));
+    ZT_CHECK(contains(unknown->reason, "h3_fl2va"));
+  }
+  {
+    H3Rig rig = h3_rig("h3_caps_sparse");
+    rig.config.h3_sparse_attention = [](host::Context&) -> Result<std::unique_ptr<h3::SparseAttention>> {
+      return make_error(Errc::Unsupported, "not built in this test");
+    };
+    Fixture f(rig.config);
+    const Capabilities caps = f.engine.capabilities();
+    ZT_REQUIRE(find_capability(caps, "attention.h3_fl2va").has_value());
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "attention.h3_fl2va")), std::string("auto,flash,sdpa,veda"));
+  }
+}
+
+ZT_TEST(ipc_engine, an_h3_job_runs_the_native_pipeline_and_answers_with_both_latents) {
+  H3Rig rig = h3_rig("h3_run");
+  Fixture f(rig.config);
+  const h3::StagedFiles files = h3_stage(rig, 5);
+  const std::vector<std::string> names = run_to_release(f, "job-h3", h3_spec(files, 3));
+  ZT_REQUIRE(names.size() >= 6);
+  ZT_CHECK_EQ(names.front(), std::string("job_started"));
+  ZT_CHECK_EQ(names.back(), std::string("job_released"));
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-h3"), 1u);
+  ZT_CHECK_EQ(f.sink.count("job_failed", "job-h3"), 0u);
+  ZT_CHECK_EQ(f.sink.count("job_rejected", "job-h3"), 0u);
+
+  // the phases and the steps the gateway shows, in order
+  std::vector<std::string> phases;
+  std::vector<std::uint32_t> steps_done;
+  for (const Collector::Item& item : f.sink.snapshot()) {
+    if (item.event.job_id != "job-h3") continue;
+    if (const auto* progress = std::get_if<StepProgress>(&item.event.body)) {
+      if (phases.empty() || phases.back() != progress->phase) phases.push_back(progress->phase);
+      if (progress->step_time_s) {
+        steps_done.push_back(progress->step);
+        ZT_CHECK(*progress->step_time_s > 0.0);
+        ZT_CHECK_EQ(progress->total_steps, 3u);
+      }
+    }
+    if (const auto* sample = std::get_if<VramSample>(&item.event.body)) {
+      ZT_REQUIRE(sample->vram_dedicated_mb.has_value());
+      ZT_CHECK(*sample->vram_dedicated_mb >= 0.0);
+      ZT_REQUIRE(sample->vram_shared_mb.has_value());
+      ZT_CHECK_EQ(*sample->vram_shared_mb, 0.0);  // a host backend has no GPU memory to spill from
+    }
+  }
+  ZT_CHECK_EQ(phases, (std::vector<std::string>{"cold_load", "text_encode", "denoise", "export", "end_to_end"}));
+  ZT_CHECK_EQ(steps_done, (std::vector<std::uint32_t>{1, 2, 3}));
+  ZT_CHECK(f.sink.count("vram", "job-h3") >= 3u);
+
+  // the receipt the gateway's post-stage and the exit gate read
+  const json::Value done = outcome_of(f.sink, "job_completed", "job-h3");
+  const auto text = [&](std::initializer_list<std::string_view> keys) { return zt::rig::string_at(done, keys); };
+  ZT_CHECK_EQ(text({"result", "family"}), std::string("h3_fl2va"));
+  ZT_CHECK_EQ(text({"result", "engine"}), std::string("zethus-core"));
+  ZT_CHECK_EQ(text({"result", "execution_mode"}), std::string("hybrid"));
+  ZT_CHECK_EQ(text({"result", "qualification"}), std::string("build_verified"));
+  ZT_CHECK_EQ(whole_number(done, {"result", "steps"}), 3u);
+  ZT_CHECK_EQ(whole_number(done, {"result", "frames"}), 22u);
+  ZT_CHECK_EQ(whole_number(done, {"result", "seed"}), 1234u);
+  const json::Value* produced = zt::rig::at_path(done, {"result", "produced_media"});
+  ZT_REQUIRE(produced != nullptr && produced->is_bool());
+  ZT_CHECK(!produced->as_bool());  // the gateway's post-stage makes the media
+  ZT_CHECK_EQ(text({"result", "component_routes", "transformer"}), std::string("native"));
+  ZT_CHECK_EQ(text({"result", "component_routes", "veda_predictor"}), std::string("not_used"));  // dense attention ran
+  ZT_CHECK_EQ(text({"result", "attention", "requested"}), std::string("sdpa"));
+  ZT_CHECK_EQ(text({"result", "attention", "ran"}), std::string("sdpa"));
+  ZT_CHECK_EQ(text({"result", "attention", "kernel"}), std::string("sdpa"));
+  const json::Value* kernels = zt::rig::at_path(done, {"result", "kernel_ids"});
+  ZT_REQUIRE(kernels != nullptr && kernels->is_array());
+  std::vector<std::string> kernel_ids;
+  for (const json::Value& id : kernels->as_array()) kernel_ids.push_back(id.as_string());
+  ZT_CHECK(std::find(kernel_ids.begin(), kernel_ids.end(), "mock.sdpa") != kernel_ids.end());
+  const json::Value* shared = zt::rig::at_path(done, {"result", "vram_shared_mb"});
+  ZT_REQUIRE(shared != nullptr && shared->is_number());
+  ZT_CHECK_EQ(shared->as_number().f64, 0.0);
+
+  const json::Value* step_times = zt::rig::at_path(done, {"result", "timing", "step_times_s"});
+  ZT_REQUIRE(step_times != nullptr && step_times->is_array());
+  ZT_CHECK_EQ(step_times->as_array().size(), 3u);
+  for (const char* key : {"prestage_ms", "denoise_ms", "total_ms", "cold_load_ms", "setup_ms", "latent_export_ms", "embed_s", "decode_s", "compute_s", "head_s"}) {
+    const json::Value* v = zt::rig::at_path(done, {"result", "timing", key});
+    ZT_CHECK(v != nullptr && v->is_number());
+  }
+  const json::Value* phase_names = zt::rig::at_path(done, {"result", "phases"});
+  ZT_REQUIRE(phase_names != nullptr && phase_names->is_array());
+  ZT_CHECK_EQ(phase_names->as_array().size(), 5u);
+
+  ZT_CHECK_EQ(whole_number(done, {"result", "staged", "text_tokens"}), 6u);
+  ZT_CHECK_EQ(whole_number(done, {"result", "staged", "keyframes"}), 2u);
+  ZT_CHECK_EQ(whole_number(done, {"result", "staged", "latent_frames"}), 7u);
+  ZT_CHECK_EQ(whole_number(done, {"result", "staged", "latent_height"}), 2u);
+  ZT_CHECK_EQ(whole_number(done, {"result", "staged", "latent_width"}), 2u);
+  ZT_CHECK_EQ(whole_number(done, {"result", "staged", "audio_latents"}), 42u);
+
+  // the two latents: beside the staged inputs (where the gateway's post-stage looks and cleans up), named in the JSON the gateway reads
+  // and on the event's typed fields, with what a receipt records about them
+  const std::filesystem::path staging = rig.root / "staging";
+  const std::optional<Event> completed = f.sink.find("job_completed", "job-h3");
+  ZT_REQUIRE(completed.has_value());
+  const JobOutcome* outcome = outcome_body(*completed);
+  ZT_REQUIRE(outcome != nullptr);
+  ZT_REQUIRE(outcome->output_video_latent.has_value() && outcome->output_audio_latent.has_value());
+  struct Latent {
+    const char* key;
+    const PayloadRef* typed;
+    const char* tensor;
+    const char* file;
+    std::vector<std::uint64_t> shape;
+  };
+  for (const Latent& want : {Latent{"output_video_latent", &*outcome->output_video_latent, "video_latent", "video_latent.safetensors", {1, 24, 7, 2, 2}},
+                             Latent{"output_audio_latent", &*outcome->output_audio_latent, "audio_latent", "audio_latent.safetensors", {1, 32, 2, 42}}}) {
+    const std::string path = text({"result", want.key, "path"});
+    ZT_CHECK_EQ(path, want.typed->path);
+    ZT_CHECK(std::filesystem::path(path) == staging / want.file);
+    ZT_CHECK(std::filesystem::is_regular_file(path));
+    ZT_CHECK_EQ(text({"result", want.key, "tensor"}), std::string(want.tensor));
+    ZT_CHECK_EQ(text({"result", want.key, "dtype"}), std::string("F32"));
+    ZT_CHECK_EQ(text({"result", want.key, "sha256"}).size(), 64u);
+    const json::Value* shape = zt::rig::at_path(done, {"result", want.key, "shape"});
+    ZT_REQUIRE(shape != nullptr && shape->is_array());
+    std::vector<std::uint64_t> got;
+    for (const json::Value& extent : shape->as_array()) got.push_back(extent.as_number().u64);
+    ZT_CHECK(got == want.shape);
+    std::uint64_t elements = 1;
+    for (const std::uint64_t extent : want.shape) elements *= extent;
+    ZT_CHECK_EQ(whole_number(done, {"result", want.key, "bytes"}), elements * 4);
+    const json::Value* finite = zt::rig::at_path(done, {"result", want.key, "finite"});
+    ZT_REQUIRE(finite != nullptr && finite->is_bool());
+    ZT_CHECK(finite->as_bool());
+    // the same facts sit under result.latents, the block the gateway's post-stage replaces with its own digests
+    ZT_CHECK_EQ(text({"result", "latents", want.key[7] == 'v' ? "video" : "audio", "sha256"}), text({"result", want.key, "sha256"}));
+  }
+  ZT_CHECK_EQ(text({"result", "output_video_latent", "sha256"}).size(), 64u);
+  ZT_CHECK(text({"result", "output_video_latent", "sha256"}) != text({"result", "output_audio_latent", "sha256"}));
+  ZT_CHECK(!f.engine.busy());
+}
+
+ZT_TEST(ipc_engine, an_h3_job_with_one_keyframe_runs_with_that_one) {
+  for (const bool first : {true, false}) {
+    H3Rig rig = h3_rig(first ? "h3_first_only" : "h3_last_only");
+    Fixture f(rig.config);
+    const h3::StagedFiles files = h3_stage(rig, 6, first, !first);
+    (void)run_to_release(f, "job-one", h3_spec(files, 2));
+    ZT_CHECK_EQ(f.sink.count("job_completed", "job-one"), 1u);
+    const json::Value done = outcome_of(f.sink, "job_completed", "job-one");
+    ZT_CHECK_EQ(whole_number(done, {"result", "staged", "keyframes"}), 1u);
+  }
+}
+
+ZT_TEST(ipc_engine, an_h3_job_is_refused_for_what_the_route_does_not_define) {
+  H3Rig rig = h3_rig("h3_refusals");
+  Fixture f(rig.config);
+  const h3::StagedFiles files = h3_stage(rig, 7);
+  int case_no = 0;
+  const auto refused = [&](const char* what, const std::function<void(GenerateSpec&)>& edit, const char* reason_part) {
+    GenerateSpec spec = h3_spec(files, 2);
+    edit(spec);
+    const std::string id = "job-r" + std::to_string(++case_no);
+    const std::vector<std::string> names = run_to_release(f, id, std::move(spec));
+    const std::optional<Event> rejected = f.sink.find("job_rejected", id);
+    if (names != std::vector<std::string>{"job_rejected", "job_released"} || !rejected || !contains(rejected->reason, reason_part)) {
+      zt::record_failure(__FILE__, __LINE__, std::string("case '") + what + "': expected a refusal containing \"" + reason_part + "\"; got events " + std::to_string(names.size()) +
+                                                 " and reason \"" + (rejected ? rejected->reason : std::string("<none>")) + "\"");
+    }
+  };
+  refused("no staged text", [](GenerateSpec& s) { s.text_hidden_states.reset(); }, "text_hidden_states must name the staged file");
+  refused("no staged tags", [](GenerateSpec& s) { s.text_token_tags.reset(); }, "text_token_tags must name the staged file");
+  refused("no video noise", [](GenerateSpec& s) { s.initial_video_noise.reset(); }, "initial_video_noise must name the staged file");
+  refused("no audio noise", [](GenerateSpec& s) { s.initial_audio_noise.reset(); }, "initial_audio_noise must name the staged file");
+  refused("a staged input that is not a path", [](GenerateSpec& s) { s.text_hidden_states = PayloadRef{std::vector<std::uint8_t>{1, 2, 3}, std::nullopt, {}}; },
+          "text_hidden_states must name the staged file");
+  refused("no keyframe at all", [](GenerateSpec& s) { s.first_frame_latent.reset(); s.end_frame_latent.reset(); }, "first_frame_latent or end_frame_latent");
+  refused("a start image without its latent", [](GenerateSpec& s) { s.first_frame_latent.reset(); s.image_start = PayloadRef{std::nullopt, std::nullopt, "start.png"}; },
+          "image_start is conditioned through its staged latent");
+  refused("an end image without its latent", [](GenerateSpec& s) { s.end_frame_latent.reset(); s.image_end = PayloadRef{std::nullopt, std::nullopt, "end.png"}; },
+          "image_end is conditioned through its staged latent");
+  refused("negative conditioning", [](GenerateSpec& s) { s.negative_text_hidden_states = PayloadRef{std::nullopt, std::nullopt, "negative.safetensors"}; },
+          "negative conditioning is not defined");
+  refused("a mask", [](GenerateSpec& s) { s.mask = PayloadRef{std::nullopt, std::nullopt, "mask.png"}; }, "conditioning inputs");
+  refused("a LoRA", [](GenerateSpec& s) { s.loras.push_back(LoraSpec{"style", 0.8}); }, "conditioning inputs");
+  refused("no width", [](GenerateSpec& s) { s.width = 0; }, "width and height are required");
+  refused("an odd latent grid", [](GenerateSpec& s) { s.width = 48; }, "must be even");
+  refused("a clip shorter than the family's", [](GenerateSpec& s) { s.frames = 5; }, "shortest clip");
+  refused("a guide scale", [](GenerateSpec& s) { s.cfg = 4.0; }, "cfg must be 1.0");
+  refused("a partial strength", [](GenerateSpec& s) { s.denoising_strength = 0.5; }, "denoising_strength");
+  refused("a camera move", [](GenerateSpec& s) { s.camera_motion = "zoom_in"; }, "camera move 'zoom_in'");
+  refused("another container", [](GenerateSpec& s) { s.format = "webm"; }, "mp4 (h264) only");
+  refused("an attention mode of the gateway's that this core does not run", [](GenerateSpec& s) { s.attention_mode = "sage"; }, "'sage'");
+  refused("veda without the module", [](GenerateSpec& s) { s.attention_mode = "veda"; }, "no sparse attention module");
+  refused("a sparsity above 1", [](GenerateSpec& s) { s.attention_sparsity = 2.0F; }, "attention_sparsity");
+  refused("a sparsity below 0", [](GenerateSpec& s) { s.attention_sparsity = -0.5F; }, "attention_sparsity");
+  ZT_CHECK(!f.engine.busy());
+
+  // what the gateway puts on every job is let in: a full denoise, no camera move, an mp4 by its codec's name, no attention named
+  GenerateSpec gateway = h3_spec(files, 2, "");
+  gateway.denoising_strength = 1.0;
+  gateway.camera_motion = "  Static ";
+  gateway.format = "h264";
+  gateway.cfg = 1.0;
+  const std::vector<std::string> names = run_to_release(f, "job-gateway", std::move(gateway));
+  ZT_CHECK_EQ(f.sink.count("job_rejected", "job-gateway"), 0u);
+  // "auto" with no sparse module is flash, which the mock does not run on float32 activations... here it is bfloat16: it must either
+  // complete or fail by name, never be refused at the door
+  ZT_CHECK(f.sink.count("job_completed", "job-gateway") + f.sink.count("job_failed", "job-gateway") == 1u);
+  ZT_CHECK_EQ(names.back(), std::string("job_released"));
+}
+
+ZT_TEST(ipc_engine, an_h3_job_whose_staged_file_is_missing_or_wrong_fails_by_name_and_the_next_job_runs) {
+  H3Rig rig = h3_rig("h3_failures");
+  Fixture f(rig.config);
+  const h3::StagedFiles files = h3_stage(rig, 8);
+
+  // a staged file that is not there
+  GenerateSpec gone = h3_spec(files, 2);
+  gone.initial_audio_noise = PayloadRef{std::nullopt, std::nullopt, (rig.root / "staging" / "gone.safetensors").string()};
+  const std::vector<std::string> a = run_to_release(f, "job-gone", std::move(gone));
+  ZT_CHECK_EQ(a.front(), std::string("job_started"));
+  ZT_CHECK_EQ(f.sink.count("job_failed", "job-gone"), 1u);
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-gone"), 0u);
+  const std::optional<Event> failed = f.sink.find("job_failed", "job-gone");
+  ZT_REQUIRE(failed.has_value());
+  const JobOutcome* o = outcome_body(*failed);
+  ZT_REQUIRE(o != nullptr);
+  ZT_CHECK(contains(o->error, "audio noise"));
+  ZT_CHECK(!f.engine.busy());
+
+  // a staged tape that belongs to another request: the job says 22 frames, the tape was drawn for 39
+  const h3::ref::Scene longer = h3::ref::make_scene(h3::ref::small_model(), 9, true, true, 12, 2, 2, 70);
+  const h3::StagedFiles other = h3::ref::stage_scene(rig.root / "staging_39", longer);
+  const std::vector<std::string> b = run_to_release(f, "job-other", h3_spec(other, 2));
+  ZT_CHECK_EQ(f.sink.count("job_failed", "job-other"), 1u);
+  const std::optional<Event> mismatch = f.sink.find("job_failed", "job-other");
+  ZT_REQUIRE(mismatch.has_value());
+  ZT_CHECK(contains(outcome_body(*mismatch)->error, "12 latent frames; a 22 frame job has 7"));
+  ZT_CHECK(!std::filesystem::exists(rig.root / "staging_39" / "video_latent.safetensors"));
+
+  // a transformer file that is not under the checkpoint root
+  {
+    H3Rig bare = h3_rig("h3_no_checkpoint");
+    std::filesystem::remove(bare.config.checkpoint_root / "MiniMax-H3-FL2VA_int8_convrot.safetensors");
+    Fixture g(bare.config);
+    const h3::StagedFiles staged = h3_stage(bare, 10);
+    (void)run_to_release(g, "job-nockpt", h3_spec(staged, 2));
+    ZT_CHECK_EQ(g.sink.count("job_failed", "job-nockpt"), 1u);
+    const std::optional<Event> missing = g.sink.find("job_failed", "job-nockpt");
+    ZT_REQUIRE(missing.has_value());
+    ZT_CHECK(contains(outcome_body(*missing)->error, "transformer"));
+  }
+
+  // the engine is as good as new
+  (void)run_to_release(f, "job-after", h3_spec(files, 2));
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-after"), 1u);
+}
+
+ZT_TEST(ipc_engine, an_h3_job_is_cancelled_between_steps_and_leaves_no_latent_behind) {
+  H3Rig rig = h3_rig("h3_cancel");
+  Fixture f(rig.config);
+  const h3::StagedFiles files = h3_stage(rig, 11);
+  f.engine.submit(1, "job-c", h3_spec(files, 400));  // seconds of work on the mock, far longer than the cancel takes
+  ZT_REQUIRE(f.sink.wait_for("step_progress", "job-c", kLong));
+  f.engine.cancel(1, "job-c", "operator");
+  ZT_REQUIRE(f.sink.wait_for("job_released", "job-c", kLong));
+  ZT_CHECK_EQ(f.sink.count("job_cancelled", "job-c"), 1u);
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-c"), 0u);
+  ZT_CHECK_EQ(f.sink.count("job_failed", "job-c"), 0u);
+  const std::optional<Event> cancelled = f.sink.find("job_cancelled", "job-c");
+  ZT_REQUIRE(cancelled.has_value());
+  const JobOutcome* o = outcome_body(*cancelled);
+  ZT_REQUIRE(o != nullptr);
+  ZT_CHECK(o->cancel_latency_ms >= 0.0);
+  ZT_CHECK(o->cancel_latency_ms < 5000.0);  // seen within about one block, never after the whole run
+  ZT_CHECK(!o->output_video_latent.has_value() && !o->output_audio_latent.has_value());
+  ZT_CHECK(!std::filesystem::exists(rig.root / "staging" / "video_latent.safetensors"));
+  ZT_CHECK(!std::filesystem::exists(rig.root / "staging" / "audio_latent.safetensors"));
+  ZT_CHECK(f.engine.wait_idle(kLong));
+  ZT_CHECK(f.sink.count("step_progress", "job-c") < 400u);
 }
 
 ZT_TEST(ipc_engine, a_value_out_of_range_is_refused_with_the_reason) {

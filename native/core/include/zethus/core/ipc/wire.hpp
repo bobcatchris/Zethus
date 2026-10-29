@@ -46,6 +46,9 @@ class Writer {
   Writer& put_string(std::uint32_t field, std::string_view value);
   Writer& put_bytes(std::uint32_t field, std::span<const std::uint8_t> value);
 
+  // `float` (fixed32), the one the protocol has is GenerateSpec.attention_sparsity: written when its bits are not all zero.
+  Writer& put_float(std::uint32_t field, float value);
+
   // `optional double`: written when the value is set, including 0.0.
   Writer& put_double_if_set(std::uint32_t field, const std::optional<double>& value);
 
@@ -61,6 +64,7 @@ class Writer {
   void put_tag(std::uint32_t field, WireType type);
   void put_varint(std::uint64_t value);
   void put_fixed64(std::uint64_t bits);
+  void put_fixed32(std::uint32_t bits);
 
   std::vector<std::uint8_t> buf_;
 };
@@ -93,6 +97,11 @@ Result<std::uint64_t> as_u64(const Field& field);
 Result<std::int64_t> as_i64(const Field& field);
 Result<bool> as_bool(const Field& field);
 Result<double> as_double(const Field& field);
+// A `float`: a fixed32 as the schema says, or a fixed64 holding a double, which the gateway's own encoder writes for the one float
+// field of the protocol (GenerateSpec.attention_sparsity, protocol 1.2; backend/app/engine/ipc/messages.py spells it "d"). A peer that
+// read only the schema's wire type would skip that field as unknown, so a nonzero override would never arrive; this reads both. A
+// double that is finite but beyond the float range is refused, not rounded to an infinity.
+Result<float> as_float(const Field& field);
 Result<std::string> as_string(const Field& field);  // valid UTF-8 only, as `string` requires
 Result<std::vector<std::uint8_t>> as_bytes(const Field& field);  // `bytes`: any octets
 Result<std::string> as_byte_string(const Field& field);          // `bytes` that hold text (JSON), kept as is

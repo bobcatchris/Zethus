@@ -621,7 +621,7 @@ ZT_TEST(ipc_pipe, serve_hosts_the_pipes_prints_one_ready_line_and_stops_on_shutd
   ZT_REQUIRE_OK(ready);
   ZT_CHECK_EQ(zt::rig::string_at(*ready, {"event"}), std::string("core_ready"));
   ZT_CHECK_EQ(zt::rig::string_at(*ready, {"engine_kind"}), std::string("native_core"));
-  ZT_CHECK_EQ(zt::rig::string_at(*ready, {"protocol"}), std::string("1.1"));
+  ZT_CHECK_EQ(zt::rig::string_at(*ready, {"protocol"}), std::string("1.2"));
   ZT_CHECK_EQ(zt::rig::string_at(*ready, {"backend"}), std::string("mock"));
   ZT_CHECK_EQ(zt::rig::string_at(*ready, {"workload"}), std::string("protocol_conformance"));
   ZT_CHECK_EQ(zt::rig::string_at(*ready, {"control"}), names->control);
