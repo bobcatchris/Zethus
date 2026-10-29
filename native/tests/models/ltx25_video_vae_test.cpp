@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <span>
 #include <string>
 #include <vector>
@@ -780,6 +781,290 @@ ZT_TEST(ltx25_video_vae, a_decoder_is_reused_over_latents_of_different_extents) 
   ZT_CHECK(identical(a.value().pixels, b.value().pixels));
 }
 
+// ============================================================================================================== tiling
+
+namespace {
+
+// The intervals of one axis as the engine's tiling cuts them, and the output positions they cover: the test's own copy of the
+// arithmetic of video_vae/tiling.py (split_in_spatial, split_in_temporal, map_temporal_slice, map_spatial_slice), from the engine
+// sources, not from the decoder under test. Along one axis, an output position covered by more than one interval is a seam.
+std::vector<int> axis_coverage(std::uint32_t length, std::uint32_t tile, std::uint32_t overlap, std::uint32_t scale, bool temporal) {
+  std::vector<std::array<std::uint32_t, 2>> intervals;
+  if (tile == 0 || length <= tile) {
+    intervals.push_back({0, length});
+  } else {
+    const std::uint32_t amount = (length + tile - 2 * overlap - 1) / (tile - overlap);
+    for (std::uint32_t i = 0; i < amount; ++i) {
+      std::uint32_t begin = i * (tile - overlap);
+      intervals.push_back({begin, i + 1 == amount ? length : begin + tile});
+      if (temporal && i > 0) intervals.back()[0] -= 1;
+    }
+  }
+  const std::uint32_t out_length = temporal ? scale * (length - 1) + 1 : length * scale;
+  std::vector<int> coverage(out_length, 0);
+  for (const auto& interval : intervals) {
+    const std::uint32_t begin = interval[0] * scale;
+    const std::uint32_t end = temporal ? 1 + (interval[1] - 1) * scale : interval[1] * scale;
+    for (std::uint32_t p = begin; p < end; ++p) coverage[p] += 1;
+  }
+  return coverage;
+}
+
+// Worst per-position error of the tiled decode against the untiled one, split by whether the position is covered by more than one
+// tile (a seam) or by exactly one, in units of the video's peak value.
+std::array<double, 2> seam_errors(const std::vector<float>& tiled, const std::vector<float>& whole, VideoExtent video,
+                                  std::uint32_t channels, const std::vector<int>& frames_cov, const std::vector<int>& rows_cov,
+                                  const std::vector<int>& cols_cov) {
+  ZT_REQUIRE_EQ(tiled.size(), whole.size());
+  double peak = 0.0;
+  for (const float v : whole) peak = std::max(peak, std::fabs(static_cast<double>(v)));
+  double seam = 0.0, interior = 0.0;
+  for (std::uint32_t f = 0; f < video.frames; ++f) {
+    for (std::uint32_t h = 0; h < video.height; ++h) {
+      for (std::uint32_t w = 0; w < video.width; ++w) {
+        double err = 0.0;
+        const std::size_t base = (std::size_t{f} * video.height + h) * video.width + w;
+        for (std::uint32_t c = 0; c < channels; ++c) {
+          err = std::max(err, std::fabs(static_cast<double>(tiled[base * channels + c]) - static_cast<double>(whole[base * channels + c])));
+        }
+        if (frames_cov[f] > 1 || rows_cov[h] > 1 || cols_cov[w] > 1) {
+          seam = std::max(seam, err);
+        } else {
+          interior = std::max(interior, err);
+        }
+      }
+    }
+  }
+  const double unit = peak > 0.0 ? peak : 1.0;
+  return {seam / unit, interior / unit};
+}
+
+VideoDecoder build_decoder(host::Context& ctx, const Synthetic& model, DType activation, const std::string& file_name,
+                           std::unique_ptr<SafetensorsFile>& keep_file, std::unique_ptr<CheckpointVideoVaeSource>& keep_source) {
+  Result<SafetensorsFile> file = SafetensorsFile::open(write_safetensors(file_name, model.tensors));
+  ZT_REQUIRE_OK(file);
+  keep_file = std::make_unique<SafetensorsFile>(std::move(file).value());
+  keep_source = std::make_unique<CheckpointVideoVaeSource>(*keep_file);
+  Result<VideoDecoder> decoder = VideoDecoder::create(ctx, model.plan, activation, *keep_source);
+  ZT_REQUIRE_OK(decoder);
+  return std::move(decoder).value();
+}
+
+// A decoder whose weights read only the centre tap of every convolution: each output position then depends on exactly one latent
+// position (the norms and residuals are per position, the shuffles rearrange inside one position's block), so a tiled decode of it
+// must reproduce the untiled one to float precision however it is cut. What this isolates is the tiling itself - the slicing of
+// the latent, where each tile lands, the masks and their normalisation - from the boundary approximation any real decoder makes.
+Synthetic make_pointwise(const VideoDecoderPlan& plan, DType storage, std::uint64_t seed) {
+  Lcg rng(seed);
+  Synthetic m;
+  m.plan = plan;
+  const bool narrow = storage == DType::BF16;
+  const char* type = narrow ? "BF16" : "F32";
+  const auto keep = [narrow](std::vector<float> v) {
+    if (narrow) {
+      for (float& x : v) x = bf16_to_f32(f32_to_bf16(x));
+    }
+    return v;
+  };
+  const auto bytes = [narrow](const std::vector<float>& v) { return narrow ? bf16_bytes(v) : f32_bytes(v); };
+  for (const VaeConvSpec& spec : plan.convs) {
+    std::vector<float> weight(static_cast<std::size_t>(spec.out_channels) * spec.in_channels * 27, 0.0f);
+    for (std::uint32_t co = 0; co < spec.out_channels; ++co) {
+      weight[(static_cast<std::size_t>(co) * spec.in_channels + (co % spec.in_channels)) * 27 + 13] = 0.7f;  // the centre tap
+    }
+    weight = keep(std::move(weight));
+    const std::vector<float> bias = keep(random_floats(rng, spec.out_channels, 0.2));
+    ConvRef ref;
+    ref.out = spec.out_channels;
+    ref.in = spec.in_channels;
+    ref.weight = widen(weight);
+    ref.bias = widen(bias);
+    m.convs[spec.stem] = std::move(ref);
+    m.tensors.push_back({"decoder." + spec.stem + ".conv.weight", type, {spec.out_channels, spec.in_channels, 3, 3, 3}, bytes(weight)});
+    m.tensors.push_back({"decoder." + spec.stem + ".conv.bias", type, {spec.out_channels}, bytes(bias)});
+  }
+  std::vector<float> std_values(plan.latent_channels), mean_values(plan.latent_channels);
+  for (std::uint32_t c = 0; c < plan.latent_channels; ++c) {
+    std_values[c] = static_cast<float>(1.0 + 0.5 * rng.next());
+    mean_values[c] = static_cast<float>(0.5 * rng.next());
+  }
+  std_values = keep(std_values);
+  mean_values = keep(mean_values);
+  m.std_of_means = widen(std_values);
+  m.mean_of_means = widen(mean_values);
+  m.tensors.push_back({"per_channel_statistics.std-of-means", type, {plan.latent_channels}, bytes(std_values)});
+  m.tensors.push_back({"per_channel_statistics.mean-of-means", type, {plan.latent_channels}, bytes(mean_values)});
+  return m;
+}
+
+// One exactness case on the pointwise decoder: tiled against untiled (rel), tiled against the float64 reference, and the worst
+// errors at seams and away from them, all of the video's peak.
+std::array<double, 3> pointwise_case(DType activation, VideoExtent extent, const VideoTiling& tiling, std::uint64_t seed,
+                                     const std::string& file_name) {
+  const VideoDecoderPlan plan = small_plan();
+  const Synthetic model = make_pointwise(plan, activation, seed);
+  host::Context ctx = mock_context();
+  std::unique_ptr<SafetensorsFile> keep_file;
+  std::unique_ptr<CheckpointVideoVaeSource> keep_source;
+  VideoDecoder decoder = build_decoder(ctx, model, activation, file_name, keep_file, keep_source);
+  Lcg rng(seed + 1);
+  const std::vector<float> latent = random_floats(rng, extent.positions() * plan.latent_channels, 1.0);
+
+  Result<VideoDecodeResult> whole = decoder.decode(latent, extent);
+  ZT_REQUIRE_OK(whole);
+  Result<VideoDecodeResult> tiled = decoder.decode_tiled(latent, extent, tiling);
+  ZT_REQUIRE_OK(tiled);
+  ZT_CHECK(tiled.value().extent == whole.value().extent);
+  ZT_REQUIRE_EQ(tiled.value().pixels.size(), whole.value().pixels.size());
+
+  const double rel = rel_l2(tiled.value().pixels, widen(whole.value().pixels));
+  const std::vector<Stage> ref = reference_decode(model, latent, extent);
+  const double ref_err = rel_l2(tiled.value().pixels, ref.back().values);
+  const VideoExtent video = whole.value().extent;
+  const std::uint32_t scale_f = plan.output_extent({2, 1, 1}).frames - plan.output_extent({1, 1, 1}).frames;
+  const std::uint32_t scale_h = plan.output_extent({1, 1, 1}).height;
+  const std::uint32_t scale_w = plan.output_extent({1, 1, 1}).width;
+  const auto seams = seam_errors(tiled.value().pixels, whole.value().pixels, video, plan.pixel_channels,
+                                 axis_coverage(extent.frames, tiling.tile_frames, tiling.overlap_frames, scale_f, true),
+                                 axis_coverage(extent.height, tiling.tile_rows, tiling.overlap_rows, scale_h, false),
+                                 axis_coverage(extent.width, tiling.tile_cols, tiling.overlap_cols, scale_w, false));
+  std::printf("[ltx25_video_vae] pointwise tiled %s latent %ux%ux%u tiles f%u/%u r%u/%u c%u/%u: vs whole rel %.3e, vs reference %.3e, "
+              "seam %.3e, interior %.3e (of peak)\n",
+              dtype_name(activation), extent.frames, extent.height, extent.width, tiling.tile_frames, tiling.overlap_frames,
+              tiling.tile_rows, tiling.overlap_rows, tiling.tile_cols, tiling.overlap_cols, rel, ref_err, seams[0], seams[1]);
+  return {rel, seams[0], seams[1]};
+}
+
+}  // namespace
+
+ZT_TEST(ltx25_video_vae, a_tiling_that_cuts_nothing_is_the_decode_bit_for_bit) {
+  const VideoDecoderPlan plan = small_plan();
+  const Synthetic model = make_synthetic(plan, DType::F32, 130);
+  host::Context ctx = mock_context();
+  std::unique_ptr<SafetensorsFile> keep_file;
+  std::unique_ptr<CheckpointVideoVaeSource> keep_source;
+  VideoDecoder decoder = build_decoder(ctx, model, DType::F32, "vae_tiling_identity.safetensors", keep_file, keep_source);
+  const VideoExtent extent{3, 4, 5};
+  Lcg rng(131);
+  const std::vector<float> latent = random_floats(rng, extent.positions() * plan.latent_channels, 1.0);
+  Result<VideoDecodeResult> whole = decoder.decode(latent, extent);
+  ZT_REQUIRE_OK(whole);
+  // no tile sizes at all, and tile sizes that still leave every axis in one piece: both are the decode itself
+  for (const VideoTiling tiling : {VideoTiling{}, VideoTiling{9, 2, 9, 2, 9, 2}, VideoTiling{3, 1, 4, 1, 5, 1}}) {
+    Result<VideoDecodeResult> tiled = decoder.decode_tiled(latent, extent, tiling);
+    ZT_REQUIRE_OK(tiled);
+    ZT_CHECK(tiled.value().extent == whole.value().extent);
+    ZT_CHECK(identical(tiled.value().pixels, whole.value().pixels));
+  }
+}
+
+// With a decoder that sees one latent position at a time, any tiling must give the untiled decode: this is the seam test proper.
+// (A real decoder's convolutions reach about seven latent positions, so on real weights the tiles near a cut are approximations
+// the masks blend; that is measured by the overlap test below, as it is in the engine.)
+ZT_TEST(ltx25_video_vae, on_a_pointwise_decoder_every_tiling_is_the_untiled_decode) {
+  const std::array<double, 3> worst = [&] {
+    std::array<double, 3> w{0, 0, 0};
+    const auto take = [&](std::array<double, 3> got) {
+      for (std::size_t i = 0; i < 3; ++i) w[i] = std::max(w[i], got[i]);
+    };
+    take(pointwise_case(DType::F32, {4, 5, 6}, VideoTiling{0, 0, 3, 1, 4, 1}, 140, "vae_tiling_pw_spatial.safetensors"));
+    take(pointwise_case(DType::F32, {4, 5, 6}, VideoTiling{3, 1, 0, 0, 0, 0}, 141, "vae_tiling_pw_temporal.safetensors"));
+    take(pointwise_case(DType::F32, {4, 5, 6}, VideoTiling{3, 1, 3, 1, 4, 1}, 142, "vae_tiling_pw_all.safetensors"));
+    take(pointwise_case(DType::F32, {5, 6, 7}, VideoTiling{2, 1, 2, 1, 3, 2}, 143, "vae_tiling_pw_small.safetensors"));
+    take(pointwise_case(DType::F32, {1, 5, 6}, VideoTiling{0, 0, 2, 1, 2, 1}, 144, "vae_tiling_pw_one_frame.safetensors"));
+    take(pointwise_case(DType::F32, {3, 4, 1}, VideoTiling{2, 1, 3, 1, 0, 0}, 145, "vae_tiling_pw_one_column.safetensors"));
+    return w;
+  }();
+  // measured: every case is exact to float rounding (worst rel and seam printed above); the bounds keep two orders of room
+  ZT_CHECK(worst[0] <= 1e-5);
+  ZT_CHECK(worst[1] <= 1e-5);
+  ZT_CHECK(worst[2] <= 1e-5);
+  const std::array<double, 3> bf = pointwise_case(DType::BF16, {4, 5, 6}, VideoTiling{3, 1, 3, 1, 4, 1}, 146, "vae_tiling_pw_bf16.safetensors");
+  ZT_CHECK(bf[0] <= 1e-4);
+  ZT_CHECK(bf[1] <= 1e-4);
+  ZT_CHECK(bf[2] <= 1e-4);
+}
+
+// On real weights the overlap is what stands between the seams and the convolutions' reach: with none, neighbouring tiles are cut
+// hard and their boundary errors stand; each added latent position of overlap must buy error down, everywhere including the seams.
+ZT_TEST(ltx25_video_vae, the_overlap_is_what_keeps_the_seams_quiet) {
+  const VideoDecoderPlan plan = small_plan();
+  const Synthetic model = make_synthetic(plan, DType::F32, 160);
+  host::Context ctx = mock_context();
+  std::unique_ptr<SafetensorsFile> keep_file;
+  std::unique_ptr<CheckpointVideoVaeSource> keep_source;
+  VideoDecoder decoder = build_decoder(ctx, model, DType::F32, "vae_tiling_overlap.safetensors", keep_file, keep_source);
+  const VideoExtent extent{6, 9, 9};
+  Lcg rng(161);
+  const std::vector<float> latent = random_floats(rng, extent.positions() * plan.latent_channels, 1.0);
+  Result<VideoDecodeResult> whole = decoder.decode(latent, extent);
+  ZT_REQUIRE_OK(whole);
+  const VideoExtent video = whole.value().extent;
+  const std::uint32_t scale_f = plan.output_extent({2, 1, 1}).frames - plan.output_extent({1, 1, 1}).frames;
+  const std::uint32_t scale_h = plan.output_extent({1, 1, 1}).height;
+
+  std::array<double, 3> rels{};
+  std::array<std::array<double, 2>, 3> splits{};
+  const std::array<VideoTiling, 3> tilings{VideoTiling{4, 0, 4, 0, 4, 0}, VideoTiling{4, 1, 4, 1, 4, 1}, VideoTiling{4, 3, 4, 3, 4, 3}};
+  for (std::size_t i = 0; i < tilings.size(); ++i) {
+    Result<VideoDecodeResult> tiled = decoder.decode_tiled(latent, extent, tilings[i]);
+    ZT_REQUIRE_OK(tiled);
+    rels[i] = rel_l2(tiled.value().pixels, widen(whole.value().pixels));
+    splits[i] = seam_errors(tiled.value().pixels, whole.value().pixels, video, plan.pixel_channels,
+                            axis_coverage(extent.frames, tilings[i].tile_frames, tilings[i].overlap_frames, scale_f, true),
+                            axis_coverage(extent.height, tilings[i].tile_rows, tilings[i].overlap_rows, scale_h, false),
+                            axis_coverage(extent.width, tilings[i].tile_cols, tilings[i].overlap_cols, scale_h, false));
+    std::printf("[ltx25_video_vae] overlap %u: vs whole rel %.3e, seam %.3e, interior %.3e (of peak)\n", tilings[i].overlap_frames,
+                rels[i], splits[i][0], splits[i][1]);
+  }
+  // Measured on this decoder (the printed lines are the record): no overlap 1.02, one latent position 0.87, three 0.66 of
+  // relative L2 error, and at three the worst seam is 0.93 of the peak against 0.53 away from the seams. This little decoder's
+  // convolutions reach about seven latent positions while its tiles here are four, so no overlap makes the seams exact - the
+  // checks keep what the tiling promises: every added position of overlap buys error down, and the seams end up the same kind
+  // of wrong as the rest of a tile, not a different kind.
+  ZT_CHECK(rels[1] < rels[0]);
+  ZT_CHECK(rels[2] < rels[1]);
+  ZT_CHECK(rels[2] <= 0.75);
+  ZT_CHECK(splits[2][0] <= 2.5 * splits[2][1]);
+}
+
+ZT_TEST(ltx25_video_vae, a_tiling_that_cannot_be_used_is_refused) {
+  const VideoDecoderPlan plan = small_plan();
+  const Synthetic model = make_synthetic(plan, DType::F32, 150);
+  host::Context ctx = mock_context();
+  std::unique_ptr<SafetensorsFile> keep_file;
+  std::unique_ptr<CheckpointVideoVaeSource> keep_source;
+  VideoDecoder decoder = build_decoder(ctx, model, DType::F32, "vae_tiling_refused.safetensors", keep_file, keep_source);
+  const VideoExtent extent{3, 4, 5};
+  Lcg rng(151);
+  const std::vector<float> latent = random_floats(rng, extent.positions() * plan.latent_channels, 1.0);
+
+  VideoDecodeOptions capture;
+  capture.capture_stages = true;
+  ZT_CHECK_ERR_MSG(decoder.decode_tiled(latent, extent, VideoTiling{}, capture), Errc::InvalidArgument, "neither stages nor step times");
+  VideoDecodeOptions timed;
+  timed.time_steps = true;
+  ZT_CHECK_ERR_MSG(decoder.decode_tiled(latent, extent, VideoTiling{}, timed), Errc::InvalidArgument, "neither stages nor step times");
+  ZT_CHECK_ERR_MSG(decoder.decode_tiled(latent, extent, VideoTiling{0, 1, 0, 0, 0, 0}), Errc::InvalidArgument, "no frame tile size");
+  ZT_CHECK_ERR_MSG(decoder.decode_tiled(latent, extent, VideoTiling{2, 2, 0, 0, 0, 0}), Errc::InvalidArgument, "not smaller than the frame tile");
+  ZT_CHECK_ERR_MSG(decoder.decode_tiled(latent, extent, VideoTiling{0, 0, 3, 3, 0, 0}), Errc::InvalidArgument, "not smaller than the row tile");
+  ZT_CHECK_ERR_MSG(decoder.decode_tiled(latent, extent, VideoTiling{0, 0, 0, 0, 1, 1}), Errc::InvalidArgument, "not smaller than the column tile");
+  ZT_CHECK_ERR_MSG(decoder.decode_tiled({}, {0, 4, 5}, VideoTiling{}), Errc::InvalidArgument, "zero axis");
+  ZT_CHECK_ERR_MSG(decoder.decode_tiled(std::span<const float>(latent).first(latent.size() - 1), extent, VideoTiling{2, 1, 2, 1, 2, 1}),
+                   Errc::InvalidArgument, "latent values");
+  // a tile that still passes the operations' element index is refused by geometry, before any latent data is needed: the whole
+  // extent does not fit, tiles of a quarter of it do (the plan's own arithmetic says so, checked here, not assumed)
+  const VideoExtent big{24, 400, 400};
+  const std::uint64_t limit = (1ull << 31) - 1;
+  ZT_CHECK(plan.peak_elements(big) > limit);
+  ZT_CHECK(plan.peak_elements({24, 100, 100}) <= limit);
+  ZT_CHECK_ERR_MSG(decoder.decode_tiled({}, big, VideoTiling{24, 0, 400, 0, 400, 0}), Errc::LimitExceeded, "make the tiles smaller");
+  ZT_CHECK_ERR_MSG(decoder.decode_tiled({}, big, VideoTiling{24, 0, 100, 0, 100, 0}), Errc::InvalidArgument, "latent values");
+  // and after every refusal the decoder still decodes
+  ZT_CHECK_OK(decoder.decode(latent, extent));
+  Result<VideoDecodeResult> tiled = decoder.decode_tiled(latent, extent, VideoTiling{2, 1, 3, 1, 4, 1});
+  ZT_REQUIRE_OK(tiled);
+}
 // ============================================================================================================== refusals
 
 namespace {

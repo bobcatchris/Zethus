@@ -64,6 +64,62 @@ Status check_extent(const char* what, VideoExtent e) {
   return {};
 }
 
+// ------------------------------------------------------------------------------------------------------------- tiling
+// The engine's tiling (video_vae/tiling.py), in latent units: how one axis is cut into intervals, and the trapezoidal mask an
+// interval blends with. An interval's ramps are the lengths, in output units, over which its mask rises and falls.
+
+struct AxisIntervals {
+  std::vector<std::uint32_t> starts, ends, left_ramps, right_ramps;
+  std::size_t size() const noexcept { return starts.size(); }
+};
+
+AxisIntervals one_interval(std::uint32_t length) { return {{0}, {length}, {0}, {0}}; }
+
+// split_in_spatial: tiles of `size`, each starting `overlap` before the one before it ended.
+AxisIntervals split_spatial(std::uint32_t length, std::uint32_t size, std::uint32_t overlap) {
+  if (length <= size) return one_interval(length);
+  const std::uint32_t amount = (length + size - 2 * overlap - 1) / (size - overlap);
+  AxisIntervals out;
+  for (std::uint32_t i = 0; i < amount; ++i) {
+    out.starts.push_back(i * (size - overlap));
+    out.ends.push_back(out.starts.back() + size);
+    out.left_ramps.push_back(i == 0 ? 0 : overlap);
+    out.right_ramps.push_back(i + 1 == amount ? 0 : overlap);
+  }
+  out.ends.back() = length;
+  return out;
+}
+
+// split_in_temporal: the spatial split, then every tile but the first starts one latent frame earlier and ramps over one more:
+// the extra frame is the past its first output frames are blended from.
+AxisIntervals split_temporal(std::uint32_t length, std::uint32_t size, std::uint32_t overlap) {
+  AxisIntervals out = split_spatial(length, size, overlap);
+  for (std::size_t i = 1; i < out.size(); ++i) {
+    out.starts[i] -= 1;
+    out.left_ramps[i] += 1;
+  }
+  return out;
+}
+
+// compute_trapezoidal_mask_1d: ones with a linear rise over the first `ramp_left` entries and a fall over the last `ramp_right`.
+// A temporal tile's rise starts at 0 (its first frame is all context); a spatial one's starts at the first step inside (0, 1).
+std::vector<float> trapezoidal_mask(std::uint32_t length, std::int64_t ramp_left, std::int64_t ramp_right, bool left_starts_from_0) {
+  const std::int64_t len = static_cast<std::int64_t>(length);
+  ramp_left = std::clamp<std::int64_t>(ramp_left, 0, len);
+  ramp_right = std::clamp<std::int64_t>(ramp_right, 0, len);
+  std::vector<float> mask(length, 1.0F);
+  for (std::int64_t i = 0; i < ramp_left; ++i) {
+    const double fade = left_starts_from_0 ? static_cast<double>(i) / static_cast<double>(ramp_left)
+                                           : static_cast<double>(i + 1) / static_cast<double>(ramp_left + 1);
+    mask[static_cast<std::size_t>(i)] = static_cast<float>(fade);
+  }
+  for (std::int64_t i = 0; i < ramp_right; ++i) {
+    const double fade = static_cast<double>(ramp_right - i) / static_cast<double>(ramp_right + 1);
+    mask[static_cast<std::size_t>(len - ramp_right + i)] *= static_cast<float>(fade);
+  }
+  return mask;
+}
+
 }  // namespace
 
 // ============================================================================================================================ plan
@@ -398,6 +454,150 @@ struct VideoDecoder::Impl {
     return result;
   }
 
+  Result<VideoDecodeResult> decode_tiled(std::span<const float> latent, VideoExtent extent, const VideoTiling& tiling,
+                                         const VideoDecodeOptions& options) {
+    const auto started = std::chrono::steady_clock::now();
+    if (options.capture_stages || options.time_steps) {
+      return make_error(Errc::InvalidArgument, "LTX 2.5 video decoder: a tiled decode reports neither stages nor step times (they are per tile)");
+    }
+    const auto check_axis = [](const char* name, std::uint32_t tile, std::uint32_t overlap) -> Status {
+      if (tile == 0 && overlap != 0) {
+        return make_error(Errc::InvalidArgument, strf("LTX 2.5 video decoder: the %s overlap is %u but no %s tile size is set", name, overlap, name));
+      }
+      if (tile != 0 && overlap >= tile) {
+        return make_error(Errc::InvalidArgument, strf("LTX 2.5 video decoder: the %s overlap %u is not smaller than the %s tile %u", name, overlap, name, tile));
+      }
+      return {};
+    };
+    if (Status s = check_axis("frame", tiling.tile_frames, tiling.overlap_frames); !s.ok()) return std::move(s).take_error();
+    if (Status s = check_axis("row", tiling.tile_rows, tiling.overlap_rows); !s.ok()) return std::move(s).take_error();
+    if (Status s = check_axis("column", tiling.tile_cols, tiling.overlap_cols); !s.ok()) return std::move(s).take_error();
+    if (Status s = check_extent("latent", extent); !s.ok()) return std::move(s).take_error();
+
+    // The output geometry of the plan: how many output frames, rows and columns one latent unit makes. Time composes only when a
+    // single latent frame decodes to a single frame (the family's dropped duplicates), which the placement below relies on.
+    const VideoExtent full = plan.output_extent(extent);
+    const VideoExtent one = plan.output_extent({1, 1, 1});
+    const VideoExtent two = plan.output_extent({2, 1, 1});
+    const std::uint32_t frames_per_latent = two.frames - one.frames;
+    if (tiling.tile_frames != 0 && one.frames != 1) {
+      return make_error(Errc::Unsupported, strf("LTX 2.5 video decoder: one latent frame decodes to %u frames, so the decode cannot be "
+                                                "tiled in time (the tiles would not compose)", one.frames));
+    }
+    const AxisIntervals frames = tiling.tile_frames != 0 ? split_temporal(extent.frames, tiling.tile_frames, tiling.overlap_frames)
+                                                         : one_interval(extent.frames);
+    const AxisIntervals rows = tiling.tile_rows != 0 ? split_spatial(extent.height, tiling.tile_rows, tiling.overlap_rows) : one_interval(extent.height);
+    const AxisIntervals cols = tiling.tile_cols != 0 ? split_spatial(extent.width, tiling.tile_cols, tiling.overlap_cols) : one_interval(extent.width);
+
+    // Every tile must fit before anything runs: the tiling exists to keep the largest tensor under the operations' index.
+    for (std::size_t fi = 0; fi < frames.size(); ++fi) {
+      for (std::size_t ri = 0; ri < rows.size(); ++ri) {
+        for (std::size_t ci = 0; ci < cols.size(); ++ci) {
+          const VideoExtent tile{frames.ends[fi] - frames.starts[fi], rows.ends[ri] - rows.starts[ri], cols.ends[ci] - cols.starts[ci]};
+          const std::uint64_t peak = plan.peak_elements(tile);
+          if (peak > kVaeMaxElements) {
+            return make_error(Errc::LimitExceeded,
+                              strf("LTX 2.5 video decoder: a tile of %u x %u x %u still needs a tensor of %llu elements, more than the operations "
+                                   "index (%llu); make the tiles smaller", tile.frames, tile.height, tile.width,
+                                   static_cast<unsigned long long>(peak), static_cast<unsigned long long>(kVaeMaxElements)));
+          }
+        }
+      }
+    }
+    const std::uint64_t want = extent.positions() * plan.latent_channels;
+    if (latent.size() != want) {
+      return make_error(Errc::InvalidArgument, strf("LTX 2.5 video decoder: %zu latent values for an extent of %u x %u x %u x %u channels, expected %llu",
+                                                    latent.size(), extent.frames, extent.height, extent.width, plan.latent_channels,
+                                                    static_cast<unsigned long long>(want)));
+    }
+
+    // Where each interval lands in the video, and the mask it lands with (the engine's map_temporal_slice / map_spatial_slice).
+    struct Placed {
+      std::uint32_t begin{0};
+      std::vector<float> mask;
+    };
+    std::vector<Placed> placed_frames(frames.size()), placed_rows(rows.size()), placed_cols(cols.size());
+    for (std::size_t i = 0; i < frames.size(); ++i) {
+      const std::uint32_t b = frames.starts[i], e = frames.ends[i];
+      placed_frames[i].begin = b * frames_per_latent;
+      const std::uint32_t length = tiling.tile_frames != 0 ? frames_per_latent * (e - b - 1) + 1 : full.frames;
+      const std::int64_t left = 1 + (static_cast<std::int64_t>(frames.left_ramps[i]) - 1) * static_cast<std::int64_t>(frames_per_latent);
+      placed_frames[i].mask = trapezoidal_mask(length, left, static_cast<std::int64_t>(frames.right_ramps[i]) * frames_per_latent, true);
+    }
+    const auto place_spatial = [](const AxisIntervals& axis, std::uint32_t scale, std::vector<Placed>& placed) {
+      for (std::size_t i = 0; i < axis.size(); ++i) {
+        placed[i].begin = axis.starts[i] * scale;
+        placed[i].mask = trapezoidal_mask((axis.ends[i] - axis.starts[i]) * scale,
+                                          static_cast<std::int64_t>(axis.left_ramps[i]) * scale,
+                                          static_cast<std::int64_t>(axis.right_ramps[i]) * scale, false);
+      }
+    };
+    place_spatial(rows, one.height, placed_rows);
+    place_spatial(cols, one.width, placed_cols);
+
+    const std::uint32_t channels = plan.pixel_channels;
+    std::vector<float> blended(static_cast<std::size_t>(full.positions()) * channels, 0.0F);
+    std::vector<float> weights(static_cast<std::size_t>(full.positions()), 0.0F);
+    std::vector<float> tile_latent;
+    for (std::size_t fi = 0; fi < frames.size(); ++fi) {
+      for (std::size_t ri = 0; ri < rows.size(); ++ri) {
+        for (std::size_t ci = 0; ci < cols.size(); ++ci) {
+          const VideoExtent tile{frames.ends[fi] - frames.starts[fi], rows.ends[ri] - rows.starts[ri], cols.ends[ci] - cols.starts[ci]};
+          tile_latent.assign(static_cast<std::size_t>(tile.positions()) * plan.latent_channels, 0.0F);
+          for (std::uint32_t f = 0; f < tile.frames; ++f) {
+            for (std::uint32_t h = 0; h < tile.height; ++h) {
+              const float* from = latent.data() + ((std::size_t{frames.starts[fi] + f} * extent.height + (rows.starts[ri] + h)) * extent.width +
+                                                   cols.starts[ci]) * plan.latent_channels;
+              float* to = tile_latent.data() + (std::size_t{f} * tile.height + h) * tile.width * plan.latent_channels;
+              std::copy(from, from + std::size_t{tile.width} * plan.latent_channels, to);
+            }
+          }
+          Result<VideoDecodeResult> part = decode(tile_latent, tile, {});
+          if (!part) {
+            Error e = std::move(part).take_error();
+            e.message = strf("LTX 2.5 video decoder, tile at latent frame %u, row %u, column %u: ", frames.starts[fi], rows.starts[ri],
+                             cols.starts[ci]) + e.message;
+            return e;
+          }
+          const VideoDecodeResult& decoded = part.value();
+          const Placed& pf = placed_frames[fi];
+          const Placed& pr = placed_rows[ri];
+          const Placed& pc = placed_cols[ci];
+          if (decoded.extent.frames != pf.mask.size() || decoded.extent.height != pr.mask.size() || decoded.extent.width != pc.mask.size() ||
+              pf.begin + decoded.extent.frames > full.frames || pr.begin + decoded.extent.height > full.height ||
+              pc.begin + decoded.extent.width > full.width) {
+            return make_error(Errc::Internal, "LTX 2.5 video decoder: a tile's output does not land where the tiling put it");
+          }
+          for (std::uint32_t f = 0; f < decoded.extent.frames; ++f) {
+            const float wf = pf.mask[f];
+            for (std::uint32_t h = 0; h < decoded.extent.height; ++h) {
+              const float wfh = wf * pr.mask[h];
+              const std::size_t out_row = (std::size_t{pf.begin + f} * full.height + (pr.begin + h)) * full.width;
+              const std::size_t in_row = (std::size_t{f} * decoded.extent.height + h) * decoded.extent.width;
+              for (std::uint32_t w = 0; w < decoded.extent.width; ++w) {
+                const float weight = wfh * pc.mask[w];
+                const std::size_t out_pos = out_row + (pc.begin + w);
+                const std::size_t in_pos = in_row + w;
+                weights[out_pos] += weight;
+                for (std::uint32_t c = 0; c < channels; ++c) blended[out_pos * channels + c] += decoded.pixels[in_pos * channels + c] * weight;
+              }
+            }
+          }
+        }
+      }
+    }
+    for (std::size_t p = 0; p < weights.size(); ++p) {
+      if (!(weights[p] > 0.0F)) return make_error(Errc::Internal, "LTX 2.5 video decoder: a position of the video is covered by no tile");
+      const float inv = 1.0F / weights[p];
+      for (std::uint32_t c = 0; c < channels; ++c) blended[p * channels + c] *= inv;
+    }
+    VideoDecodeResult result;
+    result.extent = full;
+    result.pixels = std::move(blended);
+    result.seconds = seconds_since(started);
+    return result;
+  }
+
   Result<VideoStepResult> run_step(std::size_t index, VideoExtent in, std::span<const float> input) {
     const auto started = std::chrono::steady_clock::now();
     if (index >= plan.steps.size()) {
@@ -516,6 +716,11 @@ Result<std::vector<float>> VideoDecoder::un_normalise(std::span<const float> lat
 
 Result<VideoDecodeResult> VideoDecoder::decode(std::span<const float> latent, VideoExtent latent_extent, const VideoDecodeOptions& options) {
   return impl_->decode(latent, latent_extent, options);
+}
+
+Result<VideoDecodeResult> VideoDecoder::decode_tiled(std::span<const float> latent, VideoExtent latent_extent, const VideoTiling& tiling,
+                                                     const VideoDecodeOptions& options) {
+  return impl_->decode_tiled(latent, latent_extent, tiling, options);
 }
 
 Result<VideoStepResult> VideoDecoder::run_step(std::size_t step, VideoExtent input_extent, std::span<const float> input) {

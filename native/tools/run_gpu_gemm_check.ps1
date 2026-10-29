@@ -37,6 +37,11 @@
   threshold, and the receipt records the one used. The lease tool still refuses when any other process holds the
   device or a lock exists.
 
+.PARAMETER MinSharedMb
+  Forwarded to the lease tool as --min-shared-mb when above zero: shared GPU memory above which another process
+  counts as a holder. A desktop browser can hold gigabytes of shared memory that is ordinary system RAM, not
+  spill; the dispatch for a run may raise this bar, and the receipt records the one used.
+
 .PARAMETER Filter
   Substring of suite.name forwarded to the test binary (for example "hip_device.gemm_transposes").
 
@@ -69,6 +74,7 @@ param(
     [string]$Task = 'Z-054',
     [string]$Test = 'hip_gpu_test',
     [int]$MinDedicatedMb = 0,
+    [int]$MinSharedMb = 0,
     [int]$TimeoutMinutes = 15,
     [int]$SampleMs = 100,
     [string]$DryRunWith = '',
@@ -86,7 +92,8 @@ $binDir = Join-Path $repo "Temp\build\$Preset\bin"
 $testExe = Join-Path $binDir "$Test.exe"
 $pluginDll = Join-Path $binDir 'zethus_backend_hip.dll'
 $leaseThreshold = @()
-if ($MinDedicatedMb -gt 0) { $leaseThreshold = @('--min-dedicated-mb', "$MinDedicatedMb") }
+if ($MinDedicatedMb -gt 0) { $leaseThreshold += @('--min-dedicated-mb', "$MinDedicatedMb") }
+if ($MinSharedMb -gt 0) { $leaseThreshold += @('--min-shared-mb', "$MinSharedMb") }
 
 # Rule: nothing is written to the system drive.
 $scratch = Join-Path $repo 'Temp\tmp'
@@ -361,6 +368,7 @@ $receipt = [ordered]@{
     filter            = $Filter
     test              = $Test
     lease_min_dedicated_mb = $(if ($MinDedicatedMb -gt 0) { $MinDedicatedMb } else { $null })
+    lease_min_shared_mb = $(if ($MinSharedMb -gt 0) { $MinSharedMb } else { $null })
     device_filters_inherited_and_cleared = $(if ($dryRun) { $null } else { $inheritedFilters })
     commit            = $commit
     native_sources_modified_since_commit = $dirty

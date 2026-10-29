@@ -26,6 +26,11 @@
 // smaller decoder in a test and checks every weight's shape against what the plan needs; a checkpoint whose layers differ is refused
 // by name. Weights are uploaded once by create() (about 0.8 GB in bfloat16 for the 22B decoder) and stay on the device, so decode()
 // can be called for every tile or clip. Not thread safe. The context and the weight source must outlive what is made from them.
+//
+// A latent too large for one decode (a step's tensor would pass the operations' element index) is decoded by decode_tiled(), which
+// cuts the latent into overlapping tiles, decodes each on its own and blends the pixels with the engine's trapezoidal masks
+// (video_vae/tiling.py: the same split of each axis, the same output slices, the same ramps, in latent units here). decode() itself
+// never tiles silently; it refuses and says so.
 #pragma once
 
 #include <array>
@@ -153,6 +158,19 @@ struct VideoDecodeOptions {
   bool time_steps{false};      // synchronise after every step and report its wall time (a profile, at some cost)
 };
 
+// A tiling of a decode, in latent units: the size of one tile and the overlap with the next along each axis. A zero tile size
+// leaves that axis whole (its overlap must then be zero). The engine's default (512-pixel tiles with 64 of overlap, 64-frame
+// chunks with 24) is 16 x 2 latent units spatially and, at eight frames per latent frame, 8 x 3 in time; what fits is a memory
+// question, so the sizes are the caller's.
+struct VideoTiling {
+  std::uint32_t tile_frames{0};
+  std::uint32_t overlap_frames{0};
+  std::uint32_t tile_rows{0};
+  std::uint32_t overlap_rows{0};
+  std::uint32_t tile_cols{0};
+  std::uint32_t overlap_cols{0};
+};
+
 struct VideoDecodeResult {
   VideoExtent extent;                // the video: frames, height, width
   std::vector<float> pixels;         // [frames, height, width, pixel_channels], float32
@@ -192,6 +210,14 @@ class VideoDecoder {
 
   // The whole decode: un_normalise, every step, download. `latent` is [frames, height, width, latent_channels] float32.
   Result<VideoDecodeResult> decode(std::span<const float> latent, VideoExtent latent_extent, const VideoDecodeOptions& options = {});
+
+  // The decode in overlapping tiles, blended with trapezoidal masks (see the top of this file): the only way to decode a latent
+  // whose largest tensor passes the operations' element index, and the way a long or large clip keeps its working set at one
+  // tile's. Each tile is a plain decode() of its slice of the latent. A tile that still does not fit is refused before anything
+  // runs. Stage captures and step timings are refused here (they are per tile, not per decode); the result's seconds covers all
+  // of it. A tiling that cuts nothing gives decode()'s result bit for bit.
+  Result<VideoDecodeResult> decode_tiled(std::span<const float> latent, VideoExtent latent_extent, const VideoTiling& tiling,
+                                         const VideoDecodeOptions& options = {});
 
   // One step of the plan on its own, from a given input ([frames, height, width, in_channels] float32): a test judges every step
   // from the engine's own input this way. Step 0 takes the un-normalised latent.
