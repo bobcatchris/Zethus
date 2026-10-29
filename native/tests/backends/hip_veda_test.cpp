@@ -2062,3 +2062,266 @@ ZT_TEST(hip_veda_device, the_tile_order_operations_are_exact_through_the_c_abi) 
     ZT_CHECK(rel <= 1e-6);
   }
 }
+
+
+// TILE_SCORES (ABI 1.7) on the card, against the same golden the host predictor is checked against. The weights ride
+// up as INT8 plus their scales and are decoded by the device's own DEQUANT_INT8, so what the score kernel reads is the
+// chain the glue will run rather than a stand-in assembled here. Two comparisons, both required: the scores against
+// the host reference and against the engine's recorded scores (a bf16 matmul keeps only 8 mantissa bits, so the bound
+// there is a tolerance), and the selection tables each set of scores produces, which must be identical. A score that
+// is within tolerance but keeps a different tile is not the predictor the anchor used.
+ZT_TEST(hip_veda_tile_scores, the_device_scores_keep_the_same_tiles_as_the_host_reference) {
+  if (!lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+  const fs::path summary = fs::path(ZETHUS_REPO_ROOT_DIR) / "native" / "tests" / "data" / "h3_veda_layer_golden.json";
+  if (!fs::is_regular_file(summary)) ZT_SKIP("the layer golden summary " + summary.string() + " is absent");
+  std::ifstream in(summary, std::ios::binary);
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  zethus::Result<zethus::json::Value> parsed = zethus::json::parse(text);
+  ZT_REQUIRE_OK(parsed);
+  const zethus::json::Value& root = parsed.value();
+  const fs::path cases_path = golden_dir() / "veda_layer" / text_of(root, "cases_file", "layer summary");
+  if (!fs::is_regular_file(cases_path)) ZT_SKIP("the layer golden tensors " + cases_path.string() + " are absent");
+  zethus::Result<zethus::SafetensorsFile> opened = zethus::SafetensorsFile::open(cases_path);
+  ZT_REQUIRE_OK(opened);
+  const zethus::SafetensorsFile& file = opened.value();
+  const auto record_of = [](const zethus::json::Value& owner, const char* key) {
+    const zethus::json::Value& t = member(owner, key, "tensor");
+    TensorRecord record;
+    record.name = text_of(t, "name", "tensor");
+    record.dtype = text_of(t, "dtype", "tensor");
+    record.sha256 = text_of(t, "sha256", "tensor");
+    for (const zethus::json::Value& d : member(t, "shape", "tensor").as_array()) {
+      record.shape.push_back(static_cast<std::uint64_t>(d.as_number().u64));
+    }
+    return record;
+  };
+  const auto spread = [](const std::vector<float>& got, const std::vector<float>& want) {
+    double difference = 0.0;
+    double magnitude = 0.0;
+    double max_abs = 0.0;
+    for (std::size_t i = 0; i < got.size(); ++i) {
+      const double d = static_cast<double>(got[i]) - static_cast<double>(want[i]);
+      difference += d * d;
+      magnitude += static_cast<double>(want[i]) * static_cast<double>(want[i]);
+      max_abs = std::max(max_abs, std::fabs(d));
+    }
+    const double rel = magnitude > 0.0 ? std::sqrt(difference / magnitude) : (difference > 0.0 ? 1.0 : 0.0);
+    return std::pair<double, double>(rel, max_abs);
+  };
+  const auto ints = [](const zethus::json::Value& array) {
+    std::vector<std::int64_t> out;
+    for (const zethus::json::Value& d : array.as_array()) out.push_back(static_cast<std::int64_t>(d.as_number().u64));
+    return out;
+  };
+
+  const zethus::host::Plugin plugin = load_plugin("hip");
+  zethus::Result<zethus::host::Context> created = plugin.create_context(0);
+  ZT_REQUIRE_OK(created);
+  zethus::host::Context& ctx = created.value();
+  const auto allocate = [&ctx](std::uint64_t bytes) {
+    zethus::Result<zethus::host::Buffer> buffer = ctx.allocate(bytes);
+    if (!buffer) zt::fatal(__FILE__, __LINE__, std::string("allocate failed: ") + zt::error_text(buffer));
+    return std::move(buffer).value();
+  };
+  const auto as_bytes = [](const auto& v) {
+    return std::span<const std::byte>(reinterpret_cast<const std::byte*>(v.data()), v.size() * sizeof(v[0]));
+  };
+
+  constexpr double kScoreRelL2 = 1.0e-4;  // a bf16 matmul: only the accumulation order may differ
+  for (const zethus::json::Value& doc : member(root, "shapes", "layer summary").as_array()) {
+    const std::string key = text_of(doc, "shape", "shape");
+    const zethus::json::Value& spans_value = member(doc, "spans", "shape");
+    const zethus::json::Value& budget = member(doc, "budgets", "shape");
+    const double reference_ratio = number_of(budget, "reference_ratio", "budgets");
+    const double generated_ratio = number_of(budget, "generated_ratio", "budgets");
+    const auto add_span = [](std::vector<zethus::veda::Span>& spans, const zethus::json::Value& span,
+                             const std::vector<std::int64_t>& grid, const std::vector<std::int64_t>& shape) {
+      zethus::veda::Span s;
+      s.start = static_cast<std::int64_t>(member(span, "start", "span").as_number().u64);
+      s.t = grid[0];
+      s.h = grid[1];
+      s.w = grid[2];
+      s.shape = zethus::veda::TileShape{shape[0], shape[1], shape[2]};
+      spans.push_back(s);
+    };
+    std::vector<zethus::veda::Span> spans;
+    const zethus::json::Value& reference = member(spans_value, "reference", "spans");
+    const zethus::json::Value& target = member(spans_value, "target", "spans");
+    if (reference_ratio < 1.0) {
+      add_span(spans, reference, ints(member(reference, "grid", "reference")), ints(member(reference, "shape", "reference")));
+    }
+    add_span(spans, target, ints(member(target, "grid", "target")), ints(member(target, "shape", "target")));
+    zethus::Result<zethus::veda::Layout> built = zethus::veda::build_layout(spans, int_of(doc, "seq_len", "shape"));
+    ZT_REQUIRE_OK(built);
+    const zethus::veda::Layout& layout = built.value();
+    const std::vector<zethus::veda::ColumnBlock> blocks = zethus::veda::column_blocks(
+        layout, zethus::veda::Budget::of_ratio(generated_ratio), zethus::veda::Budget::of_ratio(reference_ratio));
+
+    const TensorRecord features_record = record_of(doc, "features");
+    const TensorRecord features_k_record = record_of(doc, "features_k");
+    const std::vector<float> features_q = read_tensor<float>(file, features_record, zethus::DType::F32);
+    const std::vector<float> features_k = read_tensor<float>(file, features_k_record, zethus::DType::F32);
+    const std::int64_t heads = static_cast<std::int64_t>(features_record.shape[0]);
+    const std::int64_t tiles = static_cast<std::int64_t>(features_record.shape[1]);
+    ZT_REQUIRE_EQ(tiles, layout.n_video_tiles);
+    const std::size_t weight_elements =
+        static_cast<std::size_t>(heads * zethus::veda::kPredictorHeadDim * zethus::veda::kPredictorFeatures);
+
+    auto dev_features_q = allocate(static_cast<std::uint64_t>(features_q.size()) * 4);
+    auto dev_features_k = allocate(static_cast<std::uint64_t>(features_k.size()) * 4);
+    ZT_REQUIRE_OK(ctx.upload(dev_features_q, 0, as_bytes(features_q)));
+    ZT_REQUIRE_OK(ctx.upload(dev_features_k, 0, as_bytes(features_k)));
+
+    zethus_op_desc scores = zethus::host::make_op_desc();
+    scores.kind = ZETHUS_OP_TILE_SCORES;
+    scores.dtype = ZETHUS_DTYPE_F32;
+    scores.cols = zethus::veda::kPredictorFeatures;
+    scores.heads = heads;
+    scores.head_dim = zethus::veda::kPredictorHeadDim;
+    scores.scalar = 64.0;  // the bundled predictor rotates its features in groups of 64
+    scores.veda_video_tiles = tiles;
+    ZT_REQUIRE_OK(plugin.op_check(scores));  // the HIP plugin claims the kind now
+
+    zethus_op_desc decode = zethus::host::make_op_desc();
+    decode.kind = ZETHUS_OP_DEQUANT_INT8;
+    decode.dtype = ZETHUS_DTYPE_BF16;
+    decode.aux_dtype = ZETHUS_DTYPE_F32;
+    decode.rows = heads * zethus::veda::kPredictorHeadDim;
+    decode.cols = zethus::veda::kPredictorFeatures;
+    ZT_REQUIRE_OK(plugin.op_check(decode));
+
+    const zethus::json::Value* tensors = root.find("predictor_tensors");
+    if (tensors == nullptr) {
+      std::printf("    [tile_scores] %s: this golden recorded no predictor tensors\n", key.c_str());
+      continue;
+    }
+    for (const zethus::json::Value& entry : member(doc, "by_layer", "shape").as_array()) {
+      const std::int64_t layer = int_of(entry, "layer", "by_layer");
+      const std::string label = std::to_string(layer);
+      const zethus::json::Value* per = tensors->find(label.c_str());
+      if (per == nullptr) continue;
+      const std::vector<std::int8_t> wq = read_tensor<std::int8_t>(file, record_of(*per, "wq_int8"), zethus::DType::I8);
+      const std::vector<float> wq_scale = read_tensor<float>(file, record_of(*per, "wq_scale"), zethus::DType::F32);
+      const std::vector<std::int8_t> wk = read_tensor<std::int8_t>(file, record_of(*per, "wk_int8"), zethus::DType::I8);
+      const std::vector<float> wk_scale = read_tensor<float>(file, record_of(*per, "wk_scale"), zethus::DType::F32);
+      const std::vector<float> golden_scores = read_tensor<float>(file, record_of(entry, "scores"), zethus::DType::F32);
+      ZT_REQUIRE_EQ(wq.size(), weight_elements);
+      ZT_REQUIRE_EQ(golden_scores.size(), static_cast<std::size_t>(heads * tiles * tiles));
+
+      // The device decodes the projections it multiplies, the way the glue will feed them. The decode cannot write
+      // into the buffer it reads: a row of bf16 is twice as wide as the row of INT8 it came from, so it would land on
+      // the next row's input.
+      auto dev_wq = allocate(static_cast<std::uint64_t>(weight_elements));
+      auto dev_wk = allocate(static_cast<std::uint64_t>(weight_elements));
+      auto dev_wq_bf16 = allocate(static_cast<std::uint64_t>(weight_elements) * 2);
+      auto dev_wk_bf16 = allocate(static_cast<std::uint64_t>(weight_elements) * 2);
+      auto dev_scale_q = allocate(static_cast<std::uint64_t>(wq_scale.size()) * 4);
+      auto dev_scale_k = allocate(static_cast<std::uint64_t>(wk_scale.size()) * 4);
+      ZT_REQUIRE_OK(ctx.upload(dev_wq, 0, as_bytes(wq)));
+      ZT_REQUIRE_OK(ctx.upload(dev_wk, 0, as_bytes(wk)));
+      ZT_REQUIRE_OK(ctx.upload(dev_scale_q, 0, as_bytes(wq_scale)));
+      ZT_REQUIRE_OK(ctx.upload(dev_scale_k, 0, as_bytes(wk_scale)));
+      const zethus::host::BufferRef decoded_q[] = {{&dev_wq, 0}, {&dev_scale_q, 0}, {&dev_wq_bf16, 0}};
+      const zethus::host::BufferRef decoded_k[] = {{&dev_wk, 0}, {&dev_scale_k, 0}, {&dev_wk_bf16, 0}};
+      ZT_REQUIRE_OK(ctx.op(decode, decoded_q));
+      ZT_REQUIRE_OK(ctx.op(decode, decoded_k));
+
+      auto dev_scores = allocate(static_cast<std::uint64_t>(heads * tiles * tiles) * 4);
+      const zethus::host::BufferRef scored[] = {{&dev_features_q, 0}, {&dev_features_k, 0}, {&dev_wq_bf16, 0},
+                                                {&dev_wk_bf16, 0}, {&dev_scores, 0}};
+      const auto started = std::chrono::steady_clock::now();
+      ZT_REQUIRE_OK(ctx.op(scores, scored));
+      ZT_REQUIRE_OK(ctx.synchronize());
+      const double device_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+
+      std::vector<float> device_scores(static_cast<std::size_t>(heads * tiles * tiles), 0.0f);
+      ZT_REQUIRE_OK(ctx.download(dev_scores, 0,
+                                 std::span<std::byte>(reinterpret_cast<std::byte*>(device_scores.data()),
+                                                      device_scores.size() * 4)));
+
+      const zethus::veda::PredictorWeights weights{heads, wq.data(), wq_scale.data(), wk.data(), wk_scale.data()};
+      const auto host_started = std::chrono::steady_clock::now();
+      zethus::Result<zethus::veda::Prediction> predicted =
+          zethus::veda::predict_scores(weights, features_q.data(), features_k.data(), heads, tiles);
+      ZT_REQUIRE_OK(predicted);
+      const double host_ms =
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - host_started).count();
+      const auto against_reference = spread(device_scores, predicted.value().scores);
+      const auto against_engine = spread(device_scores, golden_scores);
+
+      // The tiles each set of scores keeps, not just the numbers: the selection is discrete and the anchor's tables
+      // are the thing the sparse attention consumes.
+      const auto tables = [&layout, &blocks, heads](const float* source) {
+        zethus::Result<zethus::veda::Selection> selection = zethus::veda::select(source, heads, layout, blocks);
+        ZT_REQUIRE_OK(selection);
+        return std::vector<std::int32_t>(selection.value().index);
+      };
+      const std::vector<std::int32_t> device_table = tables(device_scores.data());
+      const std::vector<std::int32_t> reference_table = tables(predicted.value().scores.data());
+      const std::vector<std::int32_t> engine_table = tables(golden_scores.data());
+      std::size_t entries_vs_reference = 0;
+      std::size_t entries_vs_engine = 0;
+      for (std::size_t i = 0; i < device_table.size(); ++i) {
+        if (device_table[i] != reference_table[i]) ++entries_vs_reference;
+        if (device_table[i] != engine_table[i]) ++entries_vs_engine;
+      }
+
+      std::printf("    [tile_scores] %s layer %lld: %lld heads x %lld tiles, scores rel %.3e max |d| %.3e against the "
+                  "host reference and rel %.3e against the engine; selection %zu entries %zu different against the "
+                  "reference and %zu against the engine; card %.2f ms, host reference %.2f ms\n",
+                  key.c_str(), static_cast<long long>(layer), static_cast<long long>(heads),
+                  static_cast<long long>(tiles), against_reference.first, against_reference.second, against_engine.first,
+                  device_table.size(), entries_vs_reference, entries_vs_engine, device_ms, host_ms);
+      ZT_CHECK(against_reference.first <= kScoreRelL2);
+      ZT_CHECK(against_engine.first <= kScoreRelL2);
+      ZT_CHECK_EQ(entries_vs_reference, 0u);
+      ZT_CHECK_EQ(entries_vs_engine, 0u);
+    }
+  }
+}
+
+
+// Routing, without touching the card. The host decides between the device op and its own reference from the plugin's
+// op_check answer alone, so a plugin that carries the kernel has to claim the kind here; the ABI's validation would
+// say kOk for a well formed descriptor whichever way the plugin routes it, which is why the case asks the HIP plugin
+// and not the kit. TILE_SCORES is deliberately outside op_is_veda_tiles, so this is also the check that the router
+// tests the kind on its own.
+ZT_TEST(hip_veda_routing, the_plugin_claims_the_predictors_scores_kind) {
+  const zethus::host::Plugin plugin = load_plugin("hip");
+  const zethus_op_desc scores = [] {
+    zethus_op_desc d = zethus::host::make_op_desc();
+    d.kind = ZETHUS_OP_TILE_SCORES;
+    d.dtype = ZETHUS_DTYPE_F32;
+    d.cols = 384;
+    d.heads = 2;
+    d.head_dim = 128;
+    d.scalar = 64.0;
+    d.veda_video_tiles = 3;
+    return d;
+  }();
+  auto answer = plugin.op_check(scores);
+  if (!answer.ok()) {
+    std::printf("    [routing] the HIP plugin does not claim TILE_SCORES: %s\n", zt::error_text(answer).c_str());
+  }
+  ZT_REQUIRE_OK(answer);
+
+  // An unrotated bundle is the other half of the contract, and a rotation group of 32 is nobody's.
+  zethus_op_desc plain = scores;
+  plain.scalar = 0.0;
+  ZT_REQUIRE_OK(plugin.op_check(plain));
+  zethus_op_desc wrong = scores;
+  wrong.scalar = 32.0;
+  auto refused = plugin.op_check(wrong);
+  ZT_CHECK(!refused.ok());
+
+  // The three tile-order operations of ABI 1.5 ride on the same code object and must still be claimed.
+  zethus_op_desc gather = zethus::host::make_op_desc();
+  gather.kind = ZETHUS_OP_GATHER_TILES;
+  gather.dtype = ZETHUS_DTYPE_BF16;
+  gather.aux_dtype = ZETHUS_DTYPE_I32;
+  gather.rows = 130;
+  gather.heads = 2;
+  gather.head_dim = 128;
+  gather.veda_tile_slots = 256;  // a whole number of 128-row tiles
+  ZT_REQUIRE_OK(plugin.op_check(gather));
+}

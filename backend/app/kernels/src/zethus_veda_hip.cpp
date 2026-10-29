@@ -1,8 +1,10 @@
-// The HIP runner of the Veda tile-order operations (ABI 1.5: GATHER_TILES, SCATTER_TILES, TRIP_POOL), launched from
-// the plugin's own code object zethus_veda_<arch>.co.
+// The HIP runner of the Veda tile-order operations (ABI 1.5: GATHER_TILES, SCATTER_TILES, TRIP_POOL) and of the
+// predictor's scores (ABI 1.7: TILE_SCORES), launched from the plugin's own code object zethus_veda_<arch>.co.
 //
 // One launch per operation, no host synchronisation: the work is enqueued on the context's stream, as every other
 // runner in this plugin does, so a failure of the work itself is reported by the next synchronize or download.
+// TILE_SCORES is the exception it has to make for its own scratch: see tile_scores below.
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -27,7 +29,7 @@ using backend::TileOrderGeometry;
 template <class... Args>
 Status enqueue(HipContext& ctx, hipFunction_t function, const veda::LaunchPlan& plan, Args... args) {
   void* params[] = {static_cast<void*>(&args)...};
-  return ctx.launch(function, plan.blocks_x, plan.blocks_y, 1, plan.threads, 0, params);
+  return ctx.launch(function, plan.blocks_x, plan.blocks_y, plan.blocks_z, plan.threads, 0, params);
 }
 
 Status ranges(const OpProblem& p) {
@@ -61,14 +63,39 @@ class HipVedaOpRunner final : public backend::OpRunner {
     auto& ctx = static_cast<HipContext&>(base);
     if (p.kind == OpKind::GatherTiles) return runner_.gather(ctx, p.tiles, p.heads, o.ptr[0], o.ptr[1], o.ptr[2]);
     if (p.kind == OpKind::ScatterTiles) return runner_.scatter(ctx, p.rows, p.tiles, p.heads, o.ptr[0], o.ptr[1], o.ptr[2]);
+    if (p.kind == OpKind::TileScores) {
+      // The ABI's validation put the tile count in veda_video_tiles and the rotation group in scalar; 64 rotates, 0 is
+      // a bundle whose predictor is not rotated, and nothing else reaches here.
+      return runner_.tile_scores(ctx, p.heads, p.tiles.video_tiles, p.scalar != 0.0f, o.ptr[0], o.ptr[1], o.ptr[2],
+                                 o.ptr[3], o.ptr[4]);
+    }
     return runner_.trip_pool(ctx, p.tiles, p.heads, o.ptr[0], o.ptr[1], o.ptr[2]);
   }
 
  private:
   // The number of buffers, and the rules the kernels add to the ABI's.
   static zethus::Result<std::size_t> plan(const OpProblem& p) {
-    if (!backend::op_is_veda_tiles(p.kind)) {
+    if (!backend::op_is_veda_tiles(p.kind) && p.kind != OpKind::TileScores) {
       return make_error(Errc::Unsupported, strf("%s is not a tile-order operation", backend::describe_op(p).c_str()));
+    }
+    if (p.kind == OpKind::TileScores) {
+      // The features TRIP_POOL wrote are float32 and so are the scores; only the projections are bf16, and the kernel
+      // reads them as such. 384 is the width TRIP_POOL writes, so the pair is the pipeline's own.
+      if (p.dtype != DType::F32 || p.head_dim != backend::kAttnHeadDim ||
+          static_cast<std::int64_t>(p.cols) != static_cast<std::int64_t>(veda::kFeatureWidth)) {
+        return make_error(Errc::Unsupported,
+                          strf("the HIP tile-score kernel takes float32 features and scores of 128-wide heads and 384 "
+                               "columns (%s)",
+                               backend::describe_op(p).c_str()));
+      }
+      constexpr std::int64_t kIntMax = std::numeric_limits<std::int32_t>::max();
+      const std::int64_t rows = p.heads * p.tiles.video_tiles;
+      if (p.heads > kIntMax || p.tiles.video_tiles > kIntMax || rows > kIntMax ||
+          p.tiles.video_tiles > std::numeric_limits<std::uint32_t>::max()) {
+        return make_error(Errc::Unsupported, strf("tile scores: %s does not fit the kernels' 32-bit launch fields (%s)",
+                                                  backend::op_kind_name(p.kind), backend::describe_op(p).c_str()));
+      }
+      return std::size_t{5};
     }
     if (p.dtype != DType::BF16 || p.aux_dtype != DType::I32 || p.head_dim != backend::kAttnHeadDim) {
       return make_error(Errc::Unsupported, strf("the HIP tile-order kernels take bf16 tensors, I32 tables and 128-wide heads (%s)",
@@ -81,23 +108,26 @@ class HipVedaOpRunner final : public backend::OpRunner {
   HipVedaRunner runner_;
 };
 
-// The plugin's one operation runner: the ABI 1.5 tile-order operations first, then whatever runner this one wraps (the
-// attention operations of ABI 1.4 and the operation code object's runner).
+// The plugin's one operation runner: the ABI 1.5 tile-order operations and ABI 1.7's TILE_SCORES first (all four ride
+// on the same code object), then whatever runner this one wraps (the attention operations of ABI 1.4 and the
+// operation code object's runner).
 class HipVedaOpRunnerWithAttention final : public backend::OpRunner {
  public:
   explicit HipVedaOpRunnerWithAttention(std::unique_ptr<backend::OpRunner> ops) : ops_(std::move(ops)) {}
 
   Status supports(const OpProblem& p) const override {
-    if (backend::op_is_veda_tiles(p.kind)) return veda_.supports(p);
+    if (claims(p.kind)) return veda_.supports(p);
     return ops_->supports(p);
   }
 
   Status run(backend::DeviceContext& base, const OpProblem& p, const OpOperands& o) override {
-    if (backend::op_is_veda_tiles(p.kind)) return veda_.run(base, p, o);
+    if (claims(p.kind)) return veda_.run(base, p, o);
     return ops_->run(base, p, o);
   }
 
  private:
+  static bool claims(OpKind kind) noexcept { return backend::op_is_veda_tiles(kind) || kind == OpKind::TileScores; }
+
   std::unique_ptr<backend::OpRunner> ops_;
   HipVedaOpRunner veda_;
 };
@@ -140,6 +170,67 @@ Status HipVedaRunner::trip_pool(HipContext& ctx, const TileOrderGeometry& g, std
   const int video_tiles = static_cast<int>(g.video_tiles);
   return enqueue(ctx, kernel.value(), veda::trip_pool_plan(g.video_tiles, heads), static_cast<const std::uint16_t*>(tiles),
                  static_cast<const std::int32_t*>(valid), static_cast<float*>(out), heads_i, video_tiles, g.out_stride);
+}
+
+// TILE_SCORES (ABI 1.7): the predictor's scores, in three launches.
+//
+// The five buffers of the call are not enough to hold what the score stage multiplies: q_hat and k_hat are a whole
+// tensor of intermediates (2 * heads * tiles * 128 float32) and the ABI names no scratch buffer for this kind the way
+// VEDA_SPARSE_ATTN names vt_scratch. So the plugin allocates its own for the call and releases it after the launches
+// are queued. That is the one place this operation touches the device synchronously (hipFree is documented to wait
+// for the work already queued on the device), which is why it is written here rather than hidden: a runner that would
+// rather keep the stream clean should ask for the ABI to name the scratch, not paper over it.
+Status HipVedaRunner::tile_scores(HipContext& ctx, std::int64_t heads, std::int64_t tiles, bool rotate,
+                                  const void* features_q, const void* features_k, const void* wq, const void* wk,
+                                  void* scores) {
+  if (features_q == nullptr || features_k == nullptr || wq == nullptr || wk == nullptr || scores == nullptr) {
+    return make_error(Errc::InvalidArgument, "tile scores: a pointer is null");
+  }
+  auto rotate_kernel = ctx.kernel(veda_device_images(), "zethus_veda_tile_rotate_f32");
+  if (!rotate_kernel) return std::move(rotate_kernel).take_error();
+  auto hat_kernel = ctx.kernel(veda_device_images(), "zethus_veda_tile_hat_f32");
+  if (!hat_kernel) return std::move(hat_kernel).take_error();
+  auto scores_kernel = ctx.kernel(veda_device_images(), "zethus_veda_tile_scores_f32");
+  if (!scores_kernel) return std::move(scores_kernel).take_error();
+
+  const std::int64_t rows = heads * tiles;
+  auto scratch = ctx.allocate(veda::tile_scores_scratch(heads, tiles));
+  if (!scratch) return std::move(scratch).take_error();
+  void* handle = scratch.value();
+  char* base = static_cast<char*>(handle);
+  const std::uint64_t operand_bytes = static_cast<std::uint64_t>(rows) * veda::kFeatureWidth * 2ull;
+  std::uint16_t* operand_q = reinterpret_cast<std::uint16_t*>(base);
+  std::uint16_t* operand_k = reinterpret_cast<std::uint16_t*>(base + operand_bytes);
+  float* hat_q = reinterpret_cast<float*>(base + 2ull * operand_bytes);
+  float* hat_k = hat_q + rows * static_cast<std::int64_t>(veda::kHeadDimWidth);
+
+  const int rows_i = static_cast<int>(rows);
+  const int heads_i = static_cast<int>(heads);
+  const int tiles_i = static_cast<int>(tiles);
+  const int group = rotate ? 64 : 0;
+  const float divisor = static_cast<float>(std::sqrt(128.0));
+
+  auto abort = [&ctx, handle](Status failed) -> Status {
+    (void)ctx.release(handle);  // the work already queued writes through it, but the call is failing anyway
+    return failed;
+  };
+
+  Status staged = enqueue(ctx, rotate_kernel.value(), veda::tile_rotate_plan(rows), static_cast<const float*>(features_q),
+                          operand_q, rows_i, group);
+  if (!staged.ok()) return abort(std::move(staged));
+  staged = enqueue(ctx, rotate_kernel.value(), veda::tile_rotate_plan(rows), static_cast<const float*>(features_k),
+                   operand_k, rows_i, group);
+  if (!staged.ok()) return abort(std::move(staged));
+  staged = enqueue(ctx, hat_kernel.value(), veda::tile_hat_plan(heads), operand_q, static_cast<const std::uint16_t*>(wq),
+                   static_cast<const float*>(features_q), hat_q, heads_i, tiles_i);
+  if (!staged.ok()) return abort(std::move(staged));
+  staged = enqueue(ctx, hat_kernel.value(), veda::tile_hat_plan(heads), operand_k, static_cast<const std::uint16_t*>(wk),
+                   static_cast<const float*>(features_k), hat_k, heads_i, tiles_i);
+  if (!staged.ok()) return abort(std::move(staged));
+  staged = enqueue(ctx, scores_kernel.value(), veda::tile_scores_plan(tiles, heads), hat_q, hat_k,
+                   static_cast<float*>(scores), heads_i, tiles_i, divisor);
+  if (!staged.ok()) return abort(std::move(staged));
+  return ctx.release(handle);
 }
 
 std::unique_ptr<backend::OpRunner> make_hip_op_runner_all() {

@@ -1,6 +1,6 @@
-// The Veda tile-order operations of the HIP plugin (ABI 1.5): the packed sequence gathered into tile order, scattered
-// back, and pooled into the predictor's features. The kernels live in zethus_veda_kernels.hip, compiled into their own
-// code object with the permutation the caller's layout builds (zethus/veda/layout.hpp).
+// The HIP plugin's Veda tile-order operations (ABI 1.5: GATHER_TILES, SCATTER_TILES, TRIP_POOL) and the predictor's
+// scores (ABI 1.7: TILE_SCORES), launched from their own code object compiled with the permutation the caller's layout
+// builds (zethus/veda/layout.hpp).
 #pragma once
 
 #include <cstdint>
@@ -21,6 +21,12 @@ class HipVedaRunner final {
   // TRIP_POOL: mean / max / min over the real rows of the leading video tiles, [heads, video tiles, 384] float32.
   Status trip_pool(HipContext& ctx, const backend::TileOrderGeometry& geometry, std::int64_t heads, const void* tiles,
                    const void* valid, void* out);
+
+  // TILE_SCORES (ABI 1.7): the predictor's scores from TRIP_POOL's features and the bf16 projections DEQUANT_INT8
+  // writes. `rotate` is what the descriptor's scalar says: rotate the features in groups of 64, or leave them
+  // pre-rotated. The hats the score stage multiplies are the plugin's own device memory, not a buffer of the call.
+  Status tile_scores(HipContext& ctx, std::int64_t heads, std::int64_t tiles, bool rotate, const void* features_q,
+                     const void* features_k, const void* wq, const void* wk, void* scores);
 };
 
 }  // namespace zethus::hip
