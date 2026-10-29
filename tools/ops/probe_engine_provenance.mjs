@@ -138,8 +138,8 @@ check(
 
 id = identity({ engine_kind: "python_worker", native_routes: { core_connected: true, core_families: ["model.ltx25"] } });
 check(
-  "an older gateway publishing only native_routes.core_connected is read the same way",
-  id.kind === "hybrid" && id.coreConnected === true && id.field === "engine_kind",
+  "a gateway publishing only native_routes.core_connected is read the same way",
+  id.kind === "hybrid" && id.coreConnected === true && id.field === "native_routes.core_connected",
   show(id)
 );
 check(
@@ -159,6 +159,45 @@ id = identity({ engine_kind: "python_worker", native_core: { engine_kind: "hybri
 check(
   "a core that calls itself hybrid makes the gateway hybrid",
   id.kind === "hybrid" && id.field === "native_core.engine_kind",
+  show(id)
+);
+
+// -- the live gateway's own shape: native_core.connected is a constant false (ZCode-2, Z-100) ----------------
+id = identity({
+  engine_kind: "python_worker",
+  native_core: { connected: false },
+  native_routes: { core_connected: true, core_families: ["model.ltx25_distilled"] },
+});
+check(
+  "a hardcoded native_core.connected=false does not hide a core the route probe reports connected (Z-100)",
+  id.kind === "hybrid" && id.coreConnected === true && id.field === "native_routes.core_connected",
+  show(id)
+);
+check(
+  "...and the disagreement is reported, not silently resolved",
+  id.coreConflict === true && id.detail.includes("disagree") && id.detail.includes("native_routes.core_connected"),
+  id.detail
+);
+
+id = identity({
+  engine_kind: "native_core",
+  native_core: { connected: false },
+  native_routes: { core_connected: true },
+});
+check(
+  "a declared native engine is honoured when the measured probe says the core is up",
+  id.kind === "native" && id.declared === true,
+  show(id)
+);
+
+id = identity({
+  engine_kind: "native_core",
+  native_core: { connected: true },
+  native_routes: { core_connected: false },
+});
+check(
+  "...and the measured probe wins the other way too: a core it cannot reach is not drawn as native",
+  id.kind === "unknown" && id.coreConflict === true,
   show(id)
 );
 

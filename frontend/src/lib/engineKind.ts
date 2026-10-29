@@ -31,12 +31,19 @@ export interface EngineResolution {
   kind: EngineKind;
   /** True when the gateway named the engine; false when the kind was inferred from other fields. */
   declared: boolean;
-  /** The health field the answer came from ("engine_kind", "native_core.connected", ...), for the tooltip. */
+  /** The health field the answer came from ("engine_kind", "native_routes.core_connected", ...), for the tooltip. */
   field: string | null;
   /** True/false when the gateway reports a native core's connection; absent when it says nothing about one. */
   coreConnected?: boolean;
   /** How many families the route manifest qualifies for the core (`native_routes.core_families`). */
   nativeFamilies?: number;
+  /**
+   * True when the two connection fields disagree. `native_core.connected` is a constant `false` in today's
+   * gateway (`native_execution_report` never wires it - found by ZCode-2 in Z-100), while
+   * `native_routes.core_connected` is a real TTL-cached probe, so the pill follows the route summary and the
+   * tooltip says the two disagree rather than silently preferring one.
+   */
+  coreConflict?: boolean;
 }
 
 export interface EngineIdentity extends EngineResolution {
@@ -87,6 +94,8 @@ interface CoreState {
   kind: EngineKind | null;
   field: string | null;
   families: number | null;
+  /** The two connection fields disagree (Z-100: `native_core.connected` is not wired in today's gateway). */
+  conflict: boolean;
 }
 
 function readCore(health: Record<string, unknown>): CoreState {
@@ -97,23 +106,29 @@ function readCore(health: Record<string, unknown>): CoreState {
     ? familiesRaw.filter((entry) => typeof entry === "string").length
     : null;
 
+  const fromCore = core !== null && typeof core.connected === "boolean" ? core.connected : null;
+  const fromRoutes = routes !== null && typeof routes.core_connected === "boolean" ? routes.core_connected : null;
+
+  // The route summary is the measured one: `native_routes.core_connected` comes from the TTL-cached probe the
+  // dispatcher itself uses, while `native_core.connected` is a constant `false` in the gateway as it stands
+  // (ZCode-2, Z-100 - both states were observed on the live probe). So when the two are both published, the
+  // probe wins and a disagreement is reported rather than hidden.
   let connected: boolean | null = null;
   let field: string | null = null;
-  let kind: EngineKind | null = null;
-  if (core !== null) {
-    if (typeof core.connected === "boolean") {
-      connected = core.connected;
-      field = "native_core.connected";
-    }
-    // the core's own word for what it is; only meaningful while it is connected
-    if (typeof core.engine_kind === "string") kind = kindOfWord(core.engine_kind);
-  }
-  // an older gateway may publish only the dispatch summary; its `core_connected` is the same fact
-  if (connected === null && routes !== null && typeof routes.core_connected === "boolean") {
-    connected = routes.core_connected;
+  if (fromRoutes !== null) {
+    connected = fromRoutes;
     field = "native_routes.core_connected";
+  } else if (fromCore !== null) {
+    connected = fromCore;
+    field = "native_core.connected";
   }
-  return { connected, kind, field, families };
+  const conflict = fromCore !== null && fromRoutes !== null && fromCore !== fromRoutes;
+
+  let kind: EngineKind | null = null;
+  // the core's own word for what it is; only meaningful while it is connected
+  if (core !== null && typeof core.engine_kind === "string") kind = kindOfWord(core.engine_kind);
+
+  return { connected, kind, field, families, conflict };
 }
 
 /** The Python worker's own evidence, when the gateway published no engine word. */
@@ -131,9 +146,10 @@ export function resolveEngineKind(health: Record<string, unknown> | null | undef
   if (!health) return { kind: "unknown", declared: false, field: null };
   const core = readCore(health);
   const declared = declaredKind(health);
-  const facts: Pick<EngineResolution, "coreConnected" | "nativeFamilies"> = {
+  const facts: Pick<EngineResolution, "coreConnected" | "nativeFamilies" | "coreConflict"> = {
     ...(core.connected !== null ? { coreConnected: core.connected } : {}),
     ...(core.families !== null ? { nativeFamilies: core.families } : {}),
+    ...(core.conflict ? { coreConflict: true } : {}),
   };
 
   // 1. the gateway's own word for a split run, or the core naming itself hybrid
@@ -149,11 +165,12 @@ export function resolveEngineKind(health: Record<string, unknown> | null | undef
     if (declared?.kind === "native") {
       return { kind: "native", declared: true, field: declared.field, ...facts };
     }
-    // the Python worker declared (or nothing declared) with a core beside it: both engines are behind this gateway
+    // The Python worker declared (or nothing declared) with a core beside it: both engines are behind this
+    // gateway. The connection is the decisive fact, so it is the field the identity names.
     return {
       kind: "hybrid",
       declared: true,
-      field: declared?.kind === "python" ? declared.field : (core.field ?? "native_core.connected"),
+      field: core.field ?? "native_core.connected",
       ...facts,
     };
   }
@@ -214,11 +231,16 @@ export function engineIdentity(resolution: EngineResolution): EngineIdentity {
       resolution.field !== null &&
       !resolution.field.startsWith("native_")
     ) {
-      parts.push("A native core reports connected (`native_core.connected`).");
+      parts.push("A native core reports connected.");
     }
   }
   if (resolution.kind === "unknown" && resolution.coreConnected === false) {
     parts.push("It names a native engine but reports the core disconnected.");
+  }
+  if (resolution.coreConflict === true) {
+    parts.push(
+      "Its two connection fields disagree: `native_routes.core_connected` is the measured one and is followed here."
+    );
   }
   if (typeof resolution.nativeFamilies === "number" && resolution.nativeFamilies > 0) {
     const n = resolution.nativeFamilies;
