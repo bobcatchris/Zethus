@@ -187,7 +187,7 @@ def main():
     # Every GEMM check below reads the table through the 1.0 layout: the minor bumps only appended entries (1.1) or descriptor fields (1.2).
     api = ctypes.cast(table_ptr, POINTER(ApiTable)).contents
     api11 = ctypes.cast(table_ptr, POINTER(ApiTable11)).contents
-    check(api.abi_major == 1 and api.abi_minor == 2, "the table declares ABI 1.2 (a 1.0 request is served by it)",
+    check(api.abi_major == 1 and api.abi_minor == 3, "the table declares ABI 1.3 (a 1.0 request is served by it)",
           f"{api.abi_major}.{api.abi_minor}")
     check(api.struct_size == ctypes.sizeof(ApiTable11), "the table's struct_size covers the 1.1 entries (1.2 added none)",
           f"{api.struct_size} vs {ctypes.sizeof(ApiTable11)}")
@@ -210,7 +210,11 @@ def main():
     err = new_err()
     bad = c_void_p()
     rc = get_api(1, 3, byref(bad), byref(err))
-    check(rc == VERSION and not bad.value, "a 1.3 request is refused with VERSION", f"rc={rc}")
+    check(rc == OK and bad.value == table_ptr.value, "a 1.3 request is served with the same table", f"rc={rc} {err_text(err)}")
+    err = new_err()
+    bad = c_void_p()
+    rc = get_api(1, 4, byref(bad), byref(err))
+    check(rc == VERSION and not bad.value, "a 1.4 request is refused with VERSION", f"rc={rc}")
 
     d = BackendDesc()
     d.struct_size = ctypes.sizeof(BackendDesc)

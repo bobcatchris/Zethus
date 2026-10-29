@@ -53,7 +53,8 @@ KNOWN_GAPS: list[tuple[str, str, str]] = []
 # Families whose plan-section-7.3 family fields are known-absent from the manifest,
 # with the row that tracks it. Same self-cleaning rule as KNOWN_GAPS: once the fields
 # land, this entry is stale and the probe fails until it is removed.
-PENDING_FIELD_GAPS: dict[str, str] = {"ltx25_distilled": "Z-107"}
+# (empty: Z-107 landed all Section 7.3 fields into native/manifests/ltx2_5_distilled.json)
+PENDING_FIELD_GAPS: dict[str, str] = {}
 field_gaps_confirmed: set[str] = set()
 
 results: list[dict] = []
