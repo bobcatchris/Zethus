@@ -685,11 +685,21 @@ std::vector<std::uint16_t> run_flash_abi(zethus::host::Context& ctx, const zethu
   return got;
 }
 
+// The plugins this test loads sit beside it by default. ZETHUS_PLUGIN_DIR points it at another build tree's plugins,
+// which is how the CPU half of the ABI path is checked while this tree's mock is being relinked by another job (a
+// loaded DLL cannot be replaced, but it can be loaded from wherever it already lives).
+fs::path plugin_dir() {
+  const char* env = std::getenv("ZETHUS_PLUGIN_DIR");
+  if (env != nullptr && *env != '\0') return fs::path(env);
+  return fs::path(ZETHUS_BIN_DIR);
+}
+
 zethus::host::Plugin load_plugin(const char* name) {
-  zethus::Result<zethus::host::Plugin> plugin = zethus::host::Plugin::load(zethus::host::plugin_path(ZETHUS_BIN_DIR, name));
+  zethus::Result<zethus::host::Plugin> plugin = zethus::host::Plugin::load(zethus::host::plugin_path(plugin_dir(), name));
   if (!plugin) {
     if (plugin.error().code == zethus::Errc::Version) {
-      ZT_SKIP(std::string("the ") + name + " plugin in the build tree was built for another ABI revision (" + plugin.error().message +
+      ZT_SKIP(std::string("the ") + name + " plugin in " + plugin_dir().string() +
+              " was built for another ABI revision (" + plugin.error().message +
               "); rebuild it with native/tools/build.ps1 -Preset windows-msvc-hip-release");
     }
     zt::fatal(__FILE__, __LINE__, std::string("loading the ") + name + " plugin failed: " + zt::error_text(plugin));
