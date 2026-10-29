@@ -1,0 +1,304 @@
+{
+  "schema": "zethus.baseline/1",
+  "workload": "h3-short",
+  "family": "h3_fl2va",
+  "reviewed": {
+    "author": "Agent-Lead-QA (OpenCode)",
+    "date": "2026-10-29",
+    "status": "frozen",
+    "plan": {
+      "doc": "C:\\Users\\Christian\\.gemini\\antigravity\\brain\\b15d7048-2354-493e-bfc6-d888aa6f99f9\\phase3_architecture_and_swarm_wave_plan.md",
+      "sections": [
+        "2.1",
+        "3.2",
+        "4.3"
+      ],
+      "also": [
+        "docs/NATIVE_BACKEND_ARCHITECTURE_PLAN.md 2.2 Performance claim",
+        "docs/NATIVE_BACKEND_ARCHITECTURE_PLAN.md 12.3 Baselines and thresholds",
+        "AGENTS.md rule 4 (shared GPU memory stays at 0.0 MB)"
+      ]
+    },
+    "note": "Canonical Phase 3 workload h3-short: MiniMax H3 FL2VA int8 ConvRot, fixed prompt, fixed seed, 832x480, 22 frames, 8 Euler steps with the dual video/audio shift (12.0 / 3.0), 32 kHz audio, Profile 4 block streaming. This file is the frozen record an optimization may not move; it is not a performance claim. It mirrors the geometry Z-050 measured (MiniMax-H3-FL2VA_int8_convrot, 832x480, 22 frames, 8 steps, seed 1234) so the ceilings in `tolerances.speed` are read against the same job the timings came from."
+  },
+  "frozen": {
+    "prompt": "a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air",
+    "negative_prompt": "",
+    "seed": 1234,
+    "width": 832,
+    "height": 480,
+    "frames": 22,
+    "fps": 24.0,
+    "steps": 8,
+    "solver": "euler",
+    "shift": 12.0,
+    "audio_shift": 3.0,
+    "guide_scale": 1.0,
+    "attention": "auto",
+    "attention_resolution": "auto resolves to veda for h3_fl2va (config.ATTENTION_FAMILY_AUTO)",
+    "memory_profile": 4,
+    "vram_shared_limit_mb": 0.0,
+    "audio": {
+      "enabled": true,
+      "sample_rate": 32000,
+      "channels": 2
+    },
+    "execution_mode": "hybrid",
+    "hybrid_components": [
+      "text_encoder",
+      "video_vae",
+      "audio_vae"
+    ],
+    "export": {
+      "container": "mp4",
+      "codec": "h264",
+      "encoder": "libx264",
+      "preset": "medium",
+      "crf": 18,
+      "pix_fmt": "yuv420p",
+      "faststart": true
+    }
+  },
+  "frozen_sources": {
+    "geometry": "Z-050 measured conditions and the Phase 3 plan 2.1 (832x480 at size_snap 16, 22 frames = 17 + 5, 8 steps, seed 1234)",
+    "fps": "engine FAMILY_SPECS['h3_fl2va'].fps",
+    "size_snap": "engine FAMILY_SPECS['h3_fl2va'].size_snap and native/manifests/h3_fl2va.json",
+    "frame_formula": "engine FAMILY_SPECS['h3_fl2va'].frame_formula == [17, 5]; 22 = 17 + 5 * 1",
+    "steps": "the canonical Phase 3 exit workload (8 steps). The engine family default is 20 (FAMILY_SPECS['h3_fl2va'].steps); h3-short fixes the shorter converging run Z-050 timed.",
+    "solver": "engine FAMILY_SPECS['h3_fl2va'].gen_defaults.solver",
+    "shift": "engine FAMILY_SPECS['h3_fl2va'].gen_defaults.shift and the Phase 3 plan 2.1 (shift_video=12.0)",
+    "audio_shift": "the Phase 3 plan 2.1 (shift_audio=3.0); the H3 audio sigma schedule",
+    "audio_sample_rate": "engine FAMILY_SPECS['h3_fl2va'].audio_sample_rate and pipeline.py 1767-1809",
+    "memory_profile": "config.MEMORY_PROFILE_VIDEO_DEFAULT == 4 (video pipelines stream blocks)",
+    "vram_shared_limit_mb": "config.VRAM_SHARED_LIMIT_MB (AGENTS.md rule 4)",
+    "attention": "Z-050 run A (auto -> veda on h3_fl2va); the dense arm is run B (flash)",
+    "export": "backend/app/engine/exporter.py h264 defaults",
+    "seed": "chosen once (the Z-050 anchor seed) and fixed; not tuned against any result"
+  },
+  "manifest": {
+    "path": "native/manifests/h3_fl2va.json",
+    "sha256": null,
+    "sha256_note": "Pinned once Cursor's Z-112 h3_fl2va manifest is frozen; hashing a manifest still under edit would freeze a moving target. The probe re-reads this on every run and reports the live digest beside it.",
+    "component_digest_scope": "tensor_table_sha256, binding_table_sha256 and config_sha256 as the manifest records them: these hash the tensor and binding tables and the embedded config, not the whole file, so they detect structural drift but cannot prove the weights on disk are untouched. A whole-file digest belongs in the content-addressed artifact store per plan 12.3 and is deliberately absent here rather than faked.",
+    "whole_file_digest": null,
+    "components": [
+      {
+        "id": "transformer",
+        "path": "MiniMax-H3-FL2VA_int8_convrot.safetensors",
+        "rule": "H3_STRIP_WRAPPERS",
+        "file_size": 34038903007,
+        "tensor_count": 1035,
+        "tensor_table_sha256": "00c21b2a9c9d7b8148f948e0c4e0981fa46ad1fcca4c0b543b723453f3aa3fd1",
+        "binding_count": 1035,
+        "binding_table_sha256": "021bf3325975265b0205b89b2d413750e3624984362f90e43e1bfb8d1b3a7734",
+        "config_sha256": ""
+      },
+      {
+        "id": "veda_predictor",
+        "path": "minimax_h3/minimax_h3_t2va_veda_predictor_int8_convrot.safetensors",
+        "rule": "H3_STRIP_WRAPPERS",
+        "file_size": 280726251,
+        "tensor_count": 16800,
+        "tensor_table_sha256": "88be8979c3c2ac2a70ec0565f4167fbbc4d0e060ae79ff8d1c1a3c18bd9c693f",
+        "binding_count": 16800,
+        "binding_table_sha256": "05e142a0986951ab1cd0d6cbf749f2612634734a4450a0371e5bf2dd02fdca07",
+        "config_sha256": ""
+      },
+      {
+        "id": "text_encoder",
+        "path": "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "rule": "H3_STRIP_TEXT_ENCODER_WRAPPER",
+        "file_size": 15687142551,
+        "tensor_count": 2054,
+        "tensor_table_sha256": "e018a857ec8d622996be43e51b79e6f4142200cdf9b83323e9f16edc4bb326ea",
+        "binding_count": 2054,
+        "binding_table_sha256": "00f9f1ab9ca2d48886dde609641e1b31c2aa7179ba8cba0bde0fed130283ed95",
+        "config_sha256": ""
+      },
+      {
+        "id": "video_vae",
+        "path": "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors",
+        "rule": "H3_VIDEO_VAE_PREPROCESS",
+        "file_size": 2811065256,
+        "tensor_count": 850,
+        "tensor_table_sha256": "0945e45988f710c115afe5e1469659a203d2b26f0d36fecf0dee361429359346",
+        "binding_count": 848,
+        "binding_table_sha256": "385e728d388b9417b287e2f9492196cfb879262ffe0fb6d573d1263189a02db8",
+        "config_sha256": "603160dfd5464b11f13ffb3f25b2af9fd6b6a97732d2d8fad90cfbd877e7ebf4"
+      },
+      {
+        "id": "audio_vae",
+        "path": "MiniMax-H3-audio_vae_fp32.safetensors",
+        "rule": "H3_AUDIO_VAE_PREPROCESS",
+        "file_size": 605429308,
+        "tensor_count": 1087,
+        "tensor_table_sha256": "406e4307fb8baa4a526d4991516a2d3235a811cb5d3af84e21acdefc71b7989e",
+        "binding_count": 1087,
+        "binding_table_sha256": "addd1f9fbf45833c76cb20055901ebb7d2f99becefb1c69d366a047ea61c7403",
+        "config_sha256": ""
+      },
+      {
+        "id": "latent_upscaler",
+        "path": "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors",
+        "rule": "IDENTITY",
+        "file_size": 690592992,
+        "tensor_count": 322,
+        "tensor_table_sha256": "c48b212360bd7bc796ae640a2f39a366395fe5f12e314b18aa401b895719b30a",
+        "binding_count": 322,
+        "binding_table_sha256": "ae68b1510e00921121b701d2d1d3c2cfd53f9edd5a719cd28366bbc8d4475827",
+        "config_sha256": ""
+      }
+    ]
+  },
+  "anchor": {
+    "kind": "staged native reference latents",
+    "producer": "ZCode-2 (Agent-Supervisor), Z-143: the canonical h3-short legacy Veda reference run",
+    "recipe": "MiniMax-H3-FL2VA_int8_convrot, 832x480, 22 frames, 8 steps, seed 1234, WGP_H3_DUMP_LATENTS=S:\\Zethus\\Temp\\golden\\h3_short_legacy_latents.pt, under a GPU lease",
+    "receipt": null,
+    "receipt_note": "Pinned once Z-143 lands its dump receipt (outputs/receipts/<stamp>_z143_h3_legacy_anchor.json). Until then the gate treats a missing anchor as informative, not blocking: a receipt that carries no legacy comparison is judged on its own native evidence.",
+    "video_latent_sha256": null,
+    "audio_latent_sha256": null,
+    "video_latent_shape": [
+      1,
+      24,
+      6,
+      30,
+      52
+    ],
+    "shape_note": "latent_t = video_latent_frames(22), latent_h = ceil(480/16) = 30, latent_w = ceil(832/16) = 52, channels 24, batch 1. latent_t is recorded by the dump; the [6] here is the plan's expectation, not a measured value.",
+    "audio_latent_shape": [
+      1,
+      128,
+      74
+    ],
+    "noise_tape": {
+      "generator": "torch.Generator(device=\"cpu\").manual_seed(int(seed))",
+      "video_noise_shape": [
+        1,
+        24,
+        6,
+        30,
+        52
+      ],
+      "audio_noise_shape": [
+        1,
+        128,
+        74
+      ],
+      "determinism": "the same generator stream feeds the video draw then the audio draw, per pipeline.py 1169-1186; staging the exact CPU tensors is what lets the native core match PyTorch tensor-for-tensor"
+    }
+  },
+  "tolerances": {
+    "provisional": true,
+    "ratification": "These are fixed before the native H3 DiT is optimized, as plan 12.3 requires, but no h3-short hybrid receipt exists yet, so they are provisional until the first Phase 3 gate receipt. Changing them afterwards is a baseline update under plan 12.3: reason, affected capability cells, old and new values, before/after receipts, reviewer approval. An optimization may never widen its own tolerance.",
+    "video": {
+      "psnr_db_min": 32.0,
+      "ssim_min": 0.96,
+      "frame_count_exact": true,
+      "width_exact": true,
+      "height_exact": true,
+      "duration_seconds_tolerance": 0.05
+    },
+    "tensor": {
+      "latent_cosine_min": 0.999,
+      "vae_output_psnr_db_min": 32.0
+    },
+    "audio": {
+      "rms_relative_tolerance": 0.02,
+      "sample_rate_exact": 32000,
+      "duration_seconds_tolerance": 0.05
+    },
+    "memory": {
+      "vram_shared_mb_max": 0.0,
+      "vram_dedicated_peak_mb_max": 20876,
+      "core_shared_mb_max": 256.0
+    },
+    "cancel": {
+      "cancel_latency_ms_max": 250
+    },
+    "speed": {
+      "converged_step_s_max": 7.47,
+      "converged_step_s_stretch": 6.50,
+      "dense_flash_step_s_max": 10.54,
+      "source": "outputs/receipts/20261028_z050_h3_veda_timing_pass.json: Veda last reported step 7.4706 s, dense flash 10.5388 s, on this exact geometry and seed",
+      "caveat": "both arms decay monotonically and neither flattened in 8 steps, so 7.47 / 10.54 are the best converged samples; the 8-step means are 8.95 / 12.65. The gate reads the converged sample, matching Z-050's own verdict."
+    }
+  },
+  "phases": {
+    "contract": "The Phase 3 hybrid route times the Python pre-stage, the native denoise, and the Python post-stage separately: a receipt that reports only end-to-end cannot support a speed claim, and the pre/post stages are Python work the native core does not own.",
+    "required": [
+      "prestage",
+      "denoise",
+      "poststage",
+      "end_to_end"
+    ],
+    "rules": {
+      "every_phase_seconds_positive": true,
+      "component_sum_lte_end_to_end": true,
+      "end_to_end_gte_largest_phase": true,
+      "end_to_end_slack_seconds_max": 2.0
+    },
+    "timing_breakdown": {
+      "schema": "zethus.phase_timing/1",
+      "required": [
+        "prestage_ms",
+        "denoise_ms",
+        "vae_decode_ms",
+        "audio_vae_ms",
+        "mux_ms",
+        "total_ms"
+      ],
+      "rules": {
+        "every_phase_nonnegative": true,
+        "component_sum_lte_end_to_end": true,
+        "end_to_end_gte_largest_phase": true,
+        "end_to_end_slack_seconds_max": 2.0
+      },
+      "note": "The post-stage splits into the two VAE decodes and the mux, so poststage_ms has a breakdown of its own rather than one opaque number; ZCode-1's Z-142 merges vae_decode_ms, audio_vae_ms and mux_ms into the receipt."
+    }
+  },
+  "claim": {
+    "warmup_runs": 2,
+    "measured_runs_min": 5,
+    "cv_max_percent": 3.0,
+    "non_target_slowdown_budget_percent": 5.0,
+    "no_unreported_fallback": true,
+    "requires_execution_mode": "hybrid",
+    "requires_native_components": [
+      "transformer",
+      "veda_predictor"
+    ],
+    "requires_hybrid_components": [
+      "text_encoder",
+      "video_vae",
+      "audio_vae"
+    ],
+    "receipt_fields": [
+      "execution_mode",
+      "component_routes",
+      "kernel_ids",
+      "vram_shared_mb",
+      "cancel_latency_ms",
+      "phases"
+    ]
+  },
+  "gate": {
+    "probe": "tools/ops/probe_phase3_gate.py",
+    "accepts": [
+      "--receipt <completion receipt>",
+      "--cancel-receipt <cancel receipt>",
+      "--anchor <Z-143 dump summary>"
+    ],
+    "rules": [
+      "outcome is a completed job",
+      "execution_mode is hybrid",
+      "component_routes.name is native for transformer and veda_predictor, python_compatibility for the pre/post components",
+      "kernel_ids are non-empty and name hip.veda or hip.flash",
+      "latent_cosine >= 0.999 against the Z-143 staged-noise legacy dump when an anchor is supplied",
+      "PSNR >= 32 dB and SSIM >= 0.96 where a legacy video comparison exists",
+      "vram_shared_mb == 0.0 and the core's own shared reading stays under the 256 MiB floor",
+      "cancel_latency_ms <= 250.0 with a cancelled outcome and no clip",
+      "converged_step_s <= 7.47 (stretch 6.50), dense flash <= 10.54"
+    ]
+  }
+}

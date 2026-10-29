@@ -1,0 +1,885 @@
+"""CPU probe for the frozen ``h3-short`` Phase 3 baseline (Z-131). No GPU, no torch, no model load.
+
+The baseline file (`tools/baselines/h3_short.json`) is the record of what a Phase 3 optimization may not
+move: the MiniMax H3 FL2VA workload (`832x480`, `22f`, `8` Euler steps, `shift=12.0` / `audio_shift=3.0`,
+`seed 1234`, `32 kHz` audio, Profile 4), the six manifest component digests, the Z-143 legacy Veda anchor,
+and the Z-050 converged step ceilings. This probe is the enforcement: it checks the baseline against the
+manifest it pins and against the engine's own family table, and it refuses a baseline that has drifted.
+
+It mirrors `probe_phase2_gate.py` because the two workloads answer the same two questions - "is the frozen
+contract intact?" and "does this receipt honour it?" - and the same three deliberate choices apply:
+
+  * It validates the *pinned digests against the manifest on disk*, so a regenerated manifest with different
+    tensor tables fails here instead of silently redefining the workload between two receipts.
+  * It runs *mutation self-tests*: it corrupts a copy of the baseline ten ways and asserts the validator
+    rejects every one. A validator that cannot fail is not a gate.
+  * It judges a receipt on both arms: `--receipt` for a completion (converged step ceiling, latent cosine
+    against the anchor, nonzero native routes) and `--cancel-receipt` for a cancellation (the unwind budget,
+    zero spill, no clip). A completion-only rule cannot hold for a job stopped mid-denoise.
+
+What it cannot prove, stated rather than implied: the pinned component digests are the manifest's
+`tensor_table_sha256` / `binding_table_sha256` / `config_sha256`, which hash the tables and embedded config,
+not the file bytes, so they detect structural drift but do not prove the weights on disk are untouched. The
+legacy anchor is null until Z-143 dumps it, and a receipt with no legacy comparison is judged on its own
+native evidence rather than against a cosine that was never measured.
+
+    python tools/ops/probe_phase3_gate.py            # baseline vs manifest + mutation self-tests + disk checks
+    python tools/ops/probe_phase3_gate.py --receipt outputs/receipts/<stamp>_z147_h3_short_exit.json
+    python tools/ops/probe_phase3_gate.py --receipt <completion> --cancel-receipt <cancel> --anchor <z143>
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+BASELINE = ROOT / "tools" / "baselines" / "h3_short.json"
+PASS = 0
+FAIL = 0
+
+# The canonical Phase 3 workload, written out rather than read from the baseline, so a baseline that
+# redefines the workload is caught instead of agreeing with itself.
+PLAN_GEOMETRY = {"width": 832, "height": 480, "frames": 22, "fps": 24.0, "steps": 8, "seed": 1234}
+PLAN_SHIFT = 12.0
+PLAN_AUDIO_SHIFT = 3.0
+PLAN_AUDIO_RATE = 32000
+PLAN_MEMORY_PROFILE = 4
+PLAN_PHASES = {"prestage", "denoise", "poststage", "end_to_end"}
+PLAN_CANCEL_MS_MAX = 250
+
+# The Z-050 converged ceilings (outputs/receipts/20261028_z050_h3_veda_timing_pass.json). Held here rather
+# than read from the baseline, because a baseline cannot police itself: a validator that only asks "is 7.47
+# a plausible step time" happily accepts an edit that raised it to 20. Loosening has to touch this table too.
+PLAN_CONVERGED_STEP_S_MAX = 7.47
+PLAN_CONVERGED_STEP_S_STRETCH = 6.50
+PLAN_DENSE_FLASH_STEP_S_MAX = 10.54
+
+PLAN_TIMING_BREAKDOWN = ["prestage_ms", "denoise_ms", "vae_decode_ms", "audio_vae_ms", "mux_ms", "total_ms"]
+PLAN_TIMING_SCHEMA = "zethus.phase_timing/1"
+PLAN_TIMING_RULES = {
+    "every_phase_nonnegative": True,
+    "component_sum_lte_end_to_end": True,
+    "end_to_end_gte_largest_phase": True,
+    "end_to_end_slack_seconds_max": 2.0,
+}
+
+# The floors this gate was reviewed with ("path", "min"|"max", floor). min -> may not go below; max -> not
+# above. Tightening is always allowed and never needs this edit.
+REVIEWED_FLOORS = [
+    ("video.psnr_db_min", "min", 32.0),
+    ("video.ssim_min", "min", 0.96),
+    ("tensor.latent_cosine_min", "min", 0.999),
+    ("tensor.vae_output_psnr_db_min", "min", 32.0),
+    ("audio.rms_relative_tolerance", "max", 0.02),
+    ("memory.vram_shared_mb_max", "max", 0.0),
+    ("memory.vram_dedicated_peak_mb_max", "max", 20876.0),
+    ("memory.core_shared_mb_max", "max", 256.0),
+    ("cancel.cancel_latency_ms_max", "max", 250.0),
+]
+
+# The components the native core must own, and the ones Python keeps. A hybrid h3-short receipt that runs
+# the transformer or the Veda predictor on Python has not exercised the Phase 3 code at all.
+NATIVE_COMPONENTS = ("transformer", "veda_predictor")
+HYBRID_COMPONENTS = ("text_encoder", "video_vae", "audio_vae")
+CANCEL_OUTCOMES = {"job_cancelled", "cancelled"}
+
+
+def dig(table: dict, dotted: str):
+    node = table
+    for part in dotted.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return None
+        node = node[part]
+    return node
+
+
+def check(label: str, ok: bool, detail: str = "") -> bool:
+    global PASS, FAIL
+    if ok:
+        PASS += 1
+        print(f"PASS  {label}")
+    else:
+        FAIL += 1
+        print(f"FAIL  {label}" + (f"  [{detail}]" if detail else ""))
+    return ok
+
+
+def load_json(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def family_spec() -> dict | None:
+    """The engine's own table entry for the family, so frozen values are checked against code, not prose."""
+    try:
+        sys.path.insert(0, str(ROOT / "backend"))
+        from app.engine import engine_bridge  # noqa: PLC0415 - deliberately late and optional
+        return engine_bridge.FAMILY_SPECS.get("h3_fl2va")
+    except Exception:
+        return None
+
+
+def validate(baseline: dict, manifest: dict, spec: dict | None) -> list[tuple[str, bool, str]]:
+    """Every baseline rule the gate asserts. Returns (label, ok, detail) so the probe and the mutation tests share it."""
+    out: list[tuple[str, bool, str]] = []
+
+    def rule(label: str, ok: bool, detail: str = "") -> None:
+        out.append((label, bool(ok), detail))
+
+    frozen = baseline.get("frozen") or {}
+    tolerances = baseline.get("tolerances") or {}
+
+    # -- identity of the workload -------------------------------------------------------------------
+    rule("baseline declares the zethus.baseline/1 schema", baseline.get("schema") == "zethus.baseline/1",
+         str(baseline.get("schema")))
+    rule("baseline names the canonical workload h3-short", baseline.get("workload") == "h3-short",
+         str(baseline.get("workload")))
+    rule("baseline family is h3_fl2va", baseline.get("family") == "h3_fl2va", str(baseline.get("family")))
+    rule("baseline family matches the pinned manifest", baseline.get("family") == manifest.get("family"),
+         f"{baseline.get('family')} vs {manifest.get('family')}")
+
+    # -- the plan's geometry, fps, steps and seed ----------------------------------------------------
+    geometry_ok = all(frozen.get(k) == v for k, v in PLAN_GEOMETRY.items())
+    rule("frozen geometry is the plan's 832x480, 22 frames, 24 fps, 8 steps, seed 1234", geometry_ok,
+         f"{frozen.get('width')}x{frozen.get('height')} @ {frozen.get('frames')}f "
+         f"{frozen.get('fps')} fps {frozen.get('steps')} steps seed {frozen.get('seed')}")
+    rule("the video shift is the plan's 12.0", float(frozen.get("shift") or 0.0) == PLAN_SHIFT,
+         str(frozen.get("shift")))
+    rule("the audio shift is the plan's 3.0", float(frozen.get("audio_shift") or 0.0) == PLAN_AUDIO_SHIFT,
+         str(frozen.get("audio_shift")))
+    rule("the solver is a plain Euler sampler", frozen.get("solver") == "euler", str(frozen.get("solver")))
+    rule("audio is enabled at the family's 32 kHz", (frozen.get("audio") or {}).get("enabled") is True
+         and int((frozen.get("audio") or {}).get("sample_rate") or 0) == PLAN_AUDIO_RATE,
+         str(frozen.get("audio")))
+    rule("the prompt is fixed and non-empty", bool((frozen.get("prompt") or "").strip()))
+
+    if spec:
+        snap = int(spec.get("size_snap") or 1)
+        rule(f"geometry snaps to the family's size_snap ({snap})",
+             frozen.get("width", 0) % snap == 0 and frozen.get("height", 0) % snap == 0,
+             f"{frozen.get('width')}x{frozen.get('height')}")
+        mult, offset = spec.get("frame_formula") or (1, 0)
+        frames = int(frozen.get("frames") or 0)
+        rule(f"frame count satisfies the family's formula ({mult}k+{offset})",
+             (frames - offset) % mult == 0 and frames >= offset,
+             f"({frames}-{offset}) % {mult} = {(frames - offset) % mult}")
+        defaults = spec.get("gen_defaults") or {}
+        rule("fps matches the engine family table",
+             float(frozen.get("fps") or 0) == float(spec.get("fps") or -1),
+             f"{frozen.get('fps')} vs {spec.get('fps')}")
+        rule("the video shift matches the engine family table",
+             float(frozen.get("shift") or 0.0) == float(defaults.get("shift") or -1.0),
+             f"{frozen.get('shift')} vs {defaults.get('shift')}")
+        rule("the solver matches the engine family table",
+             frozen.get("solver") == defaults.get("solver"),
+             f"{frozen.get('solver')} vs {defaults.get('solver')}")
+        rule("guide scale matches the engine family table",
+             float(frozen.get("guide_scale") if frozen.get("guide_scale") is not None else -1)
+             == float(defaults.get("guide_scale") if defaults.get("guide_scale") is not None else -2),
+             f"{frozen.get('guide_scale')} vs {defaults.get('guide_scale')}")
+        rule("audio sample rate matches the engine family table",
+             int((frozen.get("audio") or {}).get("sample_rate") or 0)
+             == int(spec.get("audio_sample_rate") or -1),
+             f"{(frozen.get('audio') or {}).get('sample_rate')} vs {spec.get('audio_sample_rate')}")
+        rule("the 8-step run is not longer than the family's own default",
+             int(frozen.get("steps") or 0) <= int(spec.get("steps") or 0),
+             f"{frozen.get('steps')} vs family {spec.get('steps')}")
+
+    # h3-short streams blocks under Profile 4; a baseline that moved to 1 or 2 would hold the whole model resident
+    rule("frozen memory profile is 4 (video pipelines stream blocks)",
+         frozen.get("memory_profile") == PLAN_MEMORY_PROFILE, str(frozen.get("memory_profile")))
+
+    # -- rule 4: shared spill is a bug, not a knob ----------------------------------------------------
+    rule("frozen shared-VRAM limit is 0.0 (AGENTS.md rule 4)",
+         frozen.get("vram_shared_limit_mb") == 0.0, str(frozen.get("vram_shared_limit_mb")))
+    rule("tolerance for shared spill is 0.0, not a budget",
+         (tolerances.get("memory") or {}).get("vram_shared_mb_max") == 0.0,
+         str((tolerances.get("memory") or {}).get("vram_shared_mb_max")))
+
+    # -- the hybrid split: the plan's pre-stage / native / post-stage boundary -------------------------
+    rule("the execution mode is hybrid (Python pre- and post-stage around a native denoise)",
+         frozen.get("execution_mode") == "hybrid", str(frozen.get("execution_mode")))
+    rule("the hybrid components are the plan's text encoder and the two VAEs",
+         set(frozen.get("hybrid_components") or []) == set(HYBRID_COMPONENTS),
+         str(frozen.get("hybrid_components")))
+    claim = baseline.get("claim") or {}
+    rule("the claim requires the transformer and the Veda predictor on the native side",
+         set(claim.get("requires_native_components") or []) == set(NATIVE_COMPONENTS),
+         str(claim.get("requires_native_components")))
+    rule("the claim requires the plan's hybrid components on the Python side",
+         set(claim.get("requires_hybrid_components") or []) == set(HYBRID_COMPONENTS),
+         str(claim.get("requires_hybrid_components")))
+
+    # -- the pinned manifest must be the manifest on disk ---------------------------------------------
+    pinned = baseline.get("manifest") or {}
+    rule("baseline pins the manifest path it was built from",
+         pinned.get("path") == "native/manifests/h3_fl2va.json", str(pinned.get("path")))
+
+    # -- components: the set and every digest ---------------------------------------------------------
+    pinned_comps = {c.get("id"): c for c in (pinned.get("components") or [])}
+    real_comps = {c.get("id"): c for c in (manifest.get("components") or [])}
+    rule("pinned component set equals the manifest's", set(pinned_comps) == set(real_comps),
+         f"only pinned={sorted(set(pinned_comps) - set(real_comps))} "
+         f"only manifest={sorted(set(real_comps) - set(pinned_comps))}")
+    digest_fields = ("tensor_table_sha256", "binding_table_sha256")
+    disagreements = []
+    for cid, real in real_comps.items():
+        pin = pinned_comps.get(cid)
+        if not pin:
+            disagreements.append(f"{cid}: not pinned")
+            continue
+        for field in digest_fields:
+            if pin.get(field) != real.get(field):
+                disagreements.append(f"{cid}.{field}")
+        if pin.get("file_size") != real.get("file_size"):
+            disagreements.append(f"{cid}.file_size")
+    rule("every pinned digest and size still matches the manifest", not disagreements,
+         ", ".join(disagreements[:4]))
+    rule("every pinned component carries the tensor and binding digests",
+         all(all(pin.get(f) for f in digest_fields) for pin in pinned_comps.values()),
+         str([cid for cid, pin in pinned_comps.items()
+              if not all(pin.get(f) for f in digest_fields)])[:120])
+
+    # -- tolerances: present, ordered, and never widened silently -------------------------------------
+    video = tolerances.get("video") or {}
+    tens = tolerances.get("tensor") or {}
+    audio = tolerances.get("audio") or {}
+    rule("a video PSNR floor is fixed and plausible",
+         0 < float(video.get("psnr_db_min") or 0) <= 60, str(video.get("psnr_db_min")))
+    rule("a video SSIM floor is fixed and plausible",
+         0 < float(video.get("ssim_min") or 0) <= 1.0, str(video.get("ssim_min")))
+    rule("a latent cosine floor is fixed and plausible",
+         0 < float(tens.get("latent_cosine_min") or 0) <= 1.0, str(tens.get("latent_cosine_min")))
+    rule("an audio RMS tolerance is fixed and tight",
+         0 < float(audio.get("rms_relative_tolerance") or 0) <= 0.1,
+         str(audio.get("rms_relative_tolerance")))
+    rule("the audio sample rate is exact at the family's 32 kHz",
+         int(audio.get("sample_rate_exact") or 0) == PLAN_AUDIO_RATE, str(audio.get("sample_rate_exact")))
+    rule("the dedicated-peak ceiling is a real cap under the 24 GB card",
+         0 < float((tolerances.get("memory") or {}).get("vram_dedicated_peak_mb_max") or 0) <= 24576,
+         str((tolerances.get("memory") or {}).get("vram_dedicated_peak_mb_max")))
+    loosened = []
+    for dotted, kind, floor in REVIEWED_FLOORS:
+        value = dig(tolerances, dotted)
+        if value is None:
+            loosened.append(f"{dotted}: missing")
+        elif kind == "min" and float(value) < floor:
+            loosened.append(f"{dotted}: {value} < {floor}")
+        elif kind == "max" and float(value) > floor:
+            loosened.append(f"{dotted}: {value} > {floor}")
+    rule("no tolerance is looser than the floor this gate was reviewed with", not loosened,
+         ", ".join(loosened[:4]))
+
+    # -- the speed ceilings (Z-050) ---------------------------------------------------------------------
+    speed = tolerances.get("speed") or {}
+    rule(f"the converged Veda ceiling is at most the Z-050 {PLAN_CONVERGED_STEP_S_MAX} s/step",
+         float(speed.get("converged_step_s_max") or 0.0) <= PLAN_CONVERGED_STEP_S_MAX,
+         str(speed.get("converged_step_s_max")))
+    rule(f"the stretch target is at most {PLAN_CONVERGED_STEP_S_STRETCH} s/step",
+         float(speed.get("converged_step_s_stretch") or 0.0) <= PLAN_CONVERGED_STEP_S_STRETCH,
+         str(speed.get("converged_step_s_stretch")))
+    rule("the stretch target is tighter than the exit ceiling",
+         float(speed.get("converged_step_s_stretch") or 0.0)
+         <= float(speed.get("converged_step_s_max") or 0.0),
+         f"{speed.get('converged_step_s_stretch')} vs {speed.get('converged_step_s_max')}")
+    rule(f"the dense-flash ceiling is at most the Z-050 {PLAN_DENSE_FLASH_STEP_S_MAX} s/step",
+         float(speed.get("dense_flash_step_s_max") or 0.0) <= PLAN_DENSE_FLASH_STEP_S_MAX,
+         str(speed.get("dense_flash_step_s_max")))
+
+    # -- cancellation and the phase contract ----------------------------------------------------------
+    rule(f"cancel latency budget is at most {PLAN_CANCEL_MS_MAX} ms",
+         0 < int((tolerances.get("cancel") or {}).get("cancel_latency_ms_max") or 0) <= PLAN_CANCEL_MS_MAX,
+         str((tolerances.get("cancel") or {}).get("cancel_latency_ms_max")))
+    phases = baseline.get("phases") or {}
+    required = set(phases.get("required") or [])
+    rule("the phase contract covers the hybrid route's four phases",
+         required == PLAN_PHASES,
+         f"missing={sorted(PLAN_PHASES - required)} extra={sorted(required - PLAN_PHASES)}")
+    rule("the contract requires the component phases to sum within end-to-end",
+         (phases.get("rules") or {}).get("component_sum_lte_end_to_end") is True, str(sorted(phases.get("rules") or {})))
+
+    # -- the mandatory phase timing breakdown ------------------------------------------------------------
+    timing_breakdown = phases.get("timing_breakdown") or {}
+    rule("the phase timing breakdown schema is the mandatory zethus.phase_timing/1",
+         timing_breakdown.get("schema") == PLAN_TIMING_SCHEMA, str(timing_breakdown.get("schema")))
+    rule("the phase timing breakdown declares the mandatory phase set",
+         timing_breakdown.get("required") == PLAN_TIMING_BREAKDOWN,
+         f"declared={sorted(timing_breakdown.get('required') or [])}")
+    timing_rules = timing_breakdown.get("rules") or {}
+    for key, floor in PLAN_TIMING_RULES.items():
+        rule(f"the phase timing breakdown keeps the reviewed {key}",
+             timing_rules.get(key) == floor, f"{timing_rules.get(key)} (reviewed floor {floor})")
+
+    # -- the claim contract ---------------------------------------------------------------------------
+    rule("two warmups then at least five measured runs",
+         claim.get("warmup_runs") == 2 and int(claim.get("measured_runs_min") or 0) >= 5,
+         f"{claim.get('warmup_runs')} warmup / {claim.get('measured_runs_min')} measured")
+    rule("variation ceiling is 3 percent",
+         float(claim.get("cv_max_percent") or 0) <= 3.0, str(claim.get("cv_max_percent")))
+    rule("a non-target workload may not be slower by more than 5 percent",
+         float(claim.get("non_target_slowdown_budget_percent") or 0) <= 5.0,
+         str(claim.get("non_target_slowdown_budget_percent")))
+    rule("the gate receipt must declare execution_mode hybrid",
+         claim.get("requires_execution_mode") == "hybrid", str(claim.get("requires_execution_mode")))
+    rule("the gate receipt must carry routes, kernel ids, shared VRAM and phases",
+         {"component_routes", "kernel_ids", "vram_shared_mb", "phases"}
+         <= set(claim.get("receipt_fields") or []),
+         str(claim.get("receipt_fields")))
+
+    return out
+
+
+def hoist(receipt: dict) -> dict:
+    """Lift the runner's nested result fields to the top level, as Z-138 did for the Phase 2 gate."""
+    res = receipt.get("result") or {}
+    for k in ("execution_mode", "component_routes", "kernel_ids", "phases", "latents", "staged_text",
+              "output_video_latent", "output_audio_latent"):
+        if k not in receipt and k in res:
+            receipt[k] = res[k]
+    if isinstance(res.get("timing"), dict):
+        receipt_timing = receipt.setdefault("timing", {})
+        for tk, tv in res["timing"].items():
+            receipt_timing.setdefault(tk, tv)
+    if "vram_shared_mb" not in receipt:
+        receipt["vram_shared_mb"] = (receipt.get("vram") or {}).get("peak_shared_spill_mb", 0.0)
+    if "cancel_latency_ms" not in receipt and receipt.get("cancel"):
+        sec = receipt["cancel"].get("seconds_to_terminal_event")
+        if sec is not None:
+            receipt["cancel_latency_ms"] = round(sec * 1000.0, 1)
+    return receipt
+
+
+def receipt_phase_ms(receipt: dict) -> dict:
+    """The receipt's phase timing breakdown in milliseconds, keyed by the mandatory phase set."""
+    timing = receipt.get("timing") or {}
+    out: dict[str, float | None] = {}
+    for phase in PLAN_TIMING_BREAKDOWN:
+        value = timing.get(phase)
+        out[phase] = float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    return out
+
+
+def converged_step_s(receipt: dict) -> float | None:
+    """The converged step time: the last non-null step the worker reported, matching Z-050's own verdict."""
+    timing = receipt.get("timing") or {}
+    series = timing.get("step_times_s")
+    if not isinstance(series, list):
+        return None
+    samples = [float(v) for v in series if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    if not samples:
+        return None
+    return samples[-1]
+
+
+def validate_receipt(baseline: dict, receipt: dict, anchor: dict | None = None) -> list[tuple[str, bool, str]]:
+    """Structural, timing, quality and speed gates for one h3-short completion receipt against the baseline."""
+    out: list[tuple[str, bool, str]] = []
+
+    def rule(label: str, ok: bool, detail: str = "") -> None:
+        out.append((label, bool(ok), detail))
+
+    hoist(receipt)
+    tolerances = baseline.get("tolerances") or {}
+    claim = baseline.get("claim") or {}
+    speed = tolerances.get("speed") or {}
+
+    rule("the receipt names the zethus.generation-proof/v1 schema",
+         receipt.get("receipt") == "zethus.generation-proof/v1", str(receipt.get("receipt")))
+    rule("the h3-short receipt records a completed job",
+         receipt.get("outcome") == "job_completed", str(receipt.get("outcome")))
+    rule("the h3-short receipt declares the hybrid execution mode",
+         receipt.get("execution_mode") == "hybrid", str(receipt.get("execution_mode")))
+
+    missing_fields = sorted(set(claim.get("receipt_fields") or []) - set(receipt))
+    rule("the h3-short receipt carries the claim's receipt fields", not missing_fields,
+         f"missing={missing_fields}")
+
+    # -- the hybrid split: native where it must be, Python where it must be -----------------------------
+    routes = receipt.get("component_routes") or {}
+    if isinstance(routes, dict) and routes:
+        wrong_native = [c for c in NATIVE_COMPONENTS if routes.get(c) != "native"]
+        wrong_hybrid = [c for c in HYBRID_COMPONENTS if routes.get(c) != "python_compatibility"]
+        rule("the transformer and the Veda predictor route natively",
+             not wrong_native, f"{[(c, routes.get(c)) for c in wrong_native]}")
+        rule("the text encoder and the two VAEs route through Python",
+             not wrong_hybrid, f"{[(c, routes.get(c)) for c in wrong_hybrid]}")
+    else:
+        rule("the receipt carries component routes", bool(routes), f"component_routes={routes!r}")
+
+    kernels = receipt.get("kernel_ids") or []
+    rule("the receipt names a Veda or Flash kernel",
+         any("veda" in str(k) or "flash" in str(k) for k in kernels), str(kernels))
+    rule("the receipt names at least one HIP kernel",
+         any(str(k).startswith("hip.") for k in kernels), str(kernels))
+
+    # -- phase timing breakdown (plan 2.1/12.3) ---------------------------------------------------------
+    values = receipt_phase_ms(receipt)
+    for phase in PLAN_TIMING_BREAKDOWN:
+        if values.get(phase) is None:
+            rule(f"the timing breakdown phase {phase} is present in milliseconds", False, "missing or not numeric")
+        elif values[phase] < 0:
+            rule(f"the timing breakdown phase {phase} is non-negative", False, str(values[phase]))
+    components = [values.get(p) for p in PLAN_TIMING_BREAKDOWN if p != "total_ms" and values.get(p) is not None]
+    total = values.get("total_ms")
+    if total is None:
+        rule("the timing breakdown phase total_ms is present in milliseconds", False, "missing or not numeric")
+    elif components:
+        rule("the phase timing breakdown sums within end-to-end", sum(components) <= total + 1e-9,
+             f"sum={sum(components)} total={total}")
+        rule("the end-to-end phase is at least the largest phase", total >= max(components) - 1e-9,
+             f"total={total} largest={max(components)}")
+        slack_s = (total - sum(components)) / 1000.0
+        rule(f"the end-to-end slack stays within {PLAN_TIMING_RULES['end_to_end_slack_seconds_max']} s",
+             slack_s <= PLAN_TIMING_RULES["end_to_end_slack_seconds_max"], f"{slack_s:.3f} s")
+
+    # -- the converged speed ceiling (Z-050) ------------------------------------------------------------
+    converged = converged_step_s(receipt)
+    ceiling = float(speed.get("converged_step_s_max") or PLAN_CONVERGED_STEP_S_MAX)
+    if converged is None:
+        rule("the receipt reports per-step times so the converged step can be read", False, "no step_times_s")
+    else:
+        mode = str(receipt.get("attention_mode") or (receipt.get("settings") or {}).get("attention") or "auto")
+        is_dense = mode == "flash"
+        limit = float(speed.get("dense_flash_step_s_max") or PLAN_DENSE_FLASH_STEP_S_MAX) if is_dense else ceiling
+        rule(f"the converged step time is within the {'dense flash' if is_dense else 'Veda'} "
+             f"{limit} s/step ceiling",
+             converged <= limit, f"mode={mode} converged={converged} <= {limit}")
+        if not is_dense:
+            stretch = float(speed.get("converged_step_s_stretch") or PLAN_CONVERGED_STEP_S_STRETCH)
+            # The stretch target is an aspiration, not a gate: Z-050's own verdict read 7.47 as the pass and
+            # 6.50 as the stretch. Blocking on it would fail a run that legitimately met the exit ceiling, so
+            # it is reported rather than asserted.
+            print(f"[speed] converged {converged} s/step vs the {stretch} s/step stretch target "
+                  f"({'met' if converged <= stretch else 'not met, exit ceiling still held'})")
+
+    # -- quality (legacy comparison, when one exists) ---------------------------------------------------
+    tolerances_video = tolerances.get("video") or {}
+    tolerances_tensor = tolerances.get("tensor") or {}
+    tolerances_audio = tolerances.get("audio") or {}
+    quality = receipt.get("quality") or {}
+    video = quality.get("video") or {}
+    tens = quality.get("tensor") or {}
+    audio = quality.get("audio") or {}
+
+    has_legacy_comparison = bool(video.get("psnr_db") is not None or tens.get("latent_cosine") is not None)
+    if has_legacy_comparison:
+        rule("the video PSNR meets the frozen floor",
+             float(video.get("psnr_db") or 0.0) >= float(tolerances_video.get("psnr_db_min") or 0.0),
+             f"{video.get('psnr_db')} >= {tolerances_video.get('psnr_db_min')}")
+        rule("the video SSIM meets the frozen floor",
+             float(video.get("ssim") or 0.0) >= float(tolerances_video.get("ssim_min") or 0.0),
+             f"{video.get('ssim')} >= {tolerances_video.get('ssim_min')}")
+        rule("the latent cosine meets the frozen floor",
+             float(tens.get("latent_cosine") or 0.0) >= float(tolerances_tensor.get("latent_cosine_min") or 0.0),
+             f"{tens.get('latent_cosine')} >= {tolerances_tensor.get('latent_cosine_min')}")
+        rule("the audio RMS stays within the frozen tolerance",
+             float(audio.get("rms_relative") or 0.0) <= float(tolerances_audio.get("rms_relative_tolerance") or 0.0),
+             f"{audio.get('rms_relative')} <= {tolerances_audio.get('rms_relative_tolerance')}")
+
+    # -- the Z-143 legacy anchor: the staged-noise cosine, where the anchor is pinned ---------------------
+    anchor_lat = (anchor or {}).get("latents") or {}
+    rec_lat = receipt.get("latents") or (receipt.get("result") or {}).get("latents") or {}
+    if anchor_lat.get("video_latent_sha256"):
+        rule("the receipt's video latent matches the Z-143 anchor digest",
+             rec_lat.get("video_latent_sha256") == anchor_lat.get("video_latent_sha256"),
+             f"{str(rec_lat.get('video_latent_sha256'))[:16]} vs {str(anchor_lat.get('video_latent_sha256'))[:16]}")
+    if anchor_lat.get("audio_latent_sha256"):
+        rule("the receipt's audio latent matches the Z-143 anchor digest",
+             rec_lat.get("audio_latent_sha256") == anchor_lat.get("audio_latent_sha256"),
+             f"{str(rec_lat.get('audio_latent_sha256'))[:16]} vs {str(anchor_lat.get('audio_latent_sha256'))[:16]}")
+    if tens.get("latent_cosine") is not None:
+        rule("the latent cosine reaches the anchor's 0.999 floor",
+             float(tens.get("latent_cosine") or 0.0) >= float(tolerances_tensor.get("latent_cosine_min") or 0.999),
+             f"{tens.get('latent_cosine')}")
+
+    # -- memory gate (rule 4) ---------------------------------------------------------------------------
+    vram = receipt.get("vram") or {}
+    spill_max = float((tolerances.get("memory") or {}).get("vram_shared_mb_max") or 0.0)
+    rule("the h3-short receipt keeps shared spill at the frozen 0.0 MB ceiling",
+         float(vram.get("peak_shared_spill_mb") or 0.0) <= spill_max,
+         f"{vram.get('peak_shared_spill_mb')} <= {spill_max}")
+    if receipt.get("vram_shared_mb") is not None:
+        rule("the hoisted vram_shared_mb agrees with the spill ceiling",
+             float(receipt.get("vram_shared_mb") or 0.0) <= spill_max, str(receipt.get("vram_shared_mb")))
+    core_shared = vram.get("core_shared_mb")
+    core_shared_max = float((tolerances.get("memory") or {}).get("core_shared_mb_max") or 256.0)
+    if core_shared is not None:
+        rule(f"the native core's own shared reading stays under the {core_shared_max} MiB floor",
+             float(core_shared) <= core_shared_max, f"{core_shared} <= {core_shared_max}")
+
+    # -- cancellation gate -------------------------------------------------------------------------------
+    cancel_max = float((tolerances.get("cancel") or {}).get("cancel_latency_ms_max") or 0.0)
+    if receipt.get("cancel_latency_ms") is not None:
+        rule("the h3-short cancel latency stays within the frozen budget",
+             float(receipt.get("cancel_latency_ms")) <= cancel_max,
+             f"{receipt.get('cancel_latency_ms')} <= {cancel_max}")
+
+    return out
+
+
+def validate_cancel_receipt(baseline: dict, receipt: dict) -> list[tuple[str, bool, str]]:
+    """The cancel arm: the cancel invariants alone, and nothing a cancelled job cannot show."""
+    out: list[tuple[str, bool, str]] = []
+
+    def rule(label: str, ok: bool, detail: str = "") -> None:
+        out.append((label, bool(ok), detail))
+
+    hoist(receipt)
+    tolerances = baseline.get("tolerances") or {}
+    cancel_max = float((tolerances.get("cancel") or {}).get("cancel_latency_ms_max") or 0.0)
+    spill_max = float((tolerances.get("memory") or {}).get("vram_shared_mb_max") or 0.0)
+
+    rule("the cancel receipt names the zethus.generation-proof/v1 schema",
+         receipt.get("receipt") == "zethus.generation-proof/v1", str(receipt.get("receipt")))
+    rule("the cancel receipt ends in a cancellation, not a completion or a failure",
+         receipt.get("outcome") in CANCEL_OUTCOMES, f"{receipt.get('outcome')!r}")
+
+    cancel = receipt.get("cancel") or {}
+    trigger = cancel.get("trigger") or {}
+    requested = str(cancel.get("requested") or "")
+    rule("the cancel request is recorded (the run reached the trigger point)", bool(requested), requested)
+    if ":" in requested:
+        want_phase, _, want_step = requested.partition(":")
+        rule("the cancel fired on the phase the run asked for",
+             str(trigger.get("phase") or trigger.get("status") or "") == want_phase,
+             f"wanted {want_phase!r}, fired on {trigger.get('phase') or trigger.get('status')!r}")
+        try:
+            wanted_step = int(want_step)
+        except ValueError:
+            wanted_step = None
+        if wanted_step is not None:
+            rule(f"the cancel fired on step {wanted_step} of the denoise loop",
+                 int(trigger.get("step") or -1) == wanted_step,
+                 f"wanted {wanted_step}, fired on {trigger.get('step')}")
+
+    latency = receipt.get("cancel_latency_ms")
+    if latency is None and cancel.get("seconds_to_terminal_event") is not None:
+        latency = round(float(cancel["seconds_to_terminal_event"]) * 1000.0, 1)
+    rule("the cancel latency is recorded in milliseconds",
+         isinstance(latency, (int, float)) and not isinstance(latency, bool), str(latency))
+    if isinstance(latency, (int, float)) and not isinstance(latency, bool):
+        rule(f"the cancel unwound within the frozen {cancel_max:g} ms budget",
+             float(latency) <= cancel_max, f"{latency} <= {cancel_max}")
+    seconds = cancel.get("seconds_to_terminal_event")
+    if seconds is not None and isinstance(latency, (int, float)) and not isinstance(latency, bool):
+        derived = round(float(seconds) * 1000.0, 1)
+        rule("the receipt's cancel latency agrees with its own seconds_to_terminal_event",
+             abs(derived - float(latency)) <= 1.0, f"derived {derived} vs recorded {latency}")
+
+    vram = receipt.get("vram") or {}
+    rule("the cancel receipt keeps shared spill at the frozen 0.0 MB ceiling",
+         float(vram.get("peak_shared_spill_mb") or 0.0) <= spill_max,
+         f"{vram.get('peak_shared_spill_mb')} <= {spill_max}")
+
+    clips = receipt.get("outputs") or receipt.get("output_file") or receipt.get("video_url")
+    if not clips:
+        res = receipt.get("result") or {}
+        clips = res.get("output_file") or res.get("video_url")
+    rule("no clip was written by a cancelled job", not clips, f"found {clips!r}")
+    runner_no_clip = [c for c in (receipt.get("checks") or []) if c.get("name") == "no clip was produced"]
+    if runner_no_clip:
+        rule("the runner's own no-clip check passed", bool(runner_no_clip[0].get("ok")),
+             str(runner_no_clip[0].get("detail")))
+
+    return out
+
+
+def validate_anchor(anchor: dict, baseline: dict) -> list[tuple[str, bool, str]]:
+    """The Z-143 dump summary must pin both latents and match the baseline's recorded geometry."""
+    out: list[tuple[str, bool, str]] = []
+
+    def rule(label: str, ok: bool, detail: str = "") -> None:
+        out.append((label, bool(ok), detail))
+
+    latents = anchor.get("latents") or {}
+    rule("the anchor pins a video latent digest",
+         isinstance(latents.get("video_latent_sha256"), str) and len(latents["video_latent_sha256"]) == 64,
+         str(latents.get("video_latent_sha256"))[:16])
+    rule("the anchor pins an audio latent digest",
+         isinstance(latents.get("audio_latent_sha256"), str) and len(latents["audio_latent_sha256"]) == 64,
+         str(latents.get("audio_latent_sha256"))[:16])
+    frozen = baseline.get("frozen") or {}
+    req = anchor.get("request") or {}
+    if req:
+        rule("the anchor ran the baseline's seed", int(req.get("seed") or 0) == int(frozen.get("seed") or -1),
+             f"{req.get('seed')} vs {frozen.get('seed')}")
+        rule("the anchor ran the baseline's step count",
+             int(req.get("steps") or 0) == int(frozen.get("steps") or -1),
+             f"{req.get('steps')} vs {frozen.get('steps')}")
+        rule("the anchor ran the baseline's frame count",
+             int(req.get("frames") or 0) == int(frozen.get("frames") or -1),
+             f"{req.get('frames')} vs {frozen.get('frames')}")
+    return out
+
+
+def receipt_self_tests(baseline: dict) -> None:
+    """Synthetic completion vectors: the valid one must pass, every defect must fail."""
+    good = {
+        "receipt": "zethus.generation-proof/v1",
+        "outcome": "job_completed",
+        "execution_mode": "hybrid",
+        "attention_mode": "auto",
+        "component_routes": {
+            "transformer": "native", "veda_predictor": "native",
+            "text_encoder": "python_compatibility", "video_vae": "python_compatibility",
+            "audio_vae": "python_compatibility",
+        },
+        "kernel_ids": ["hip.gemm", "hip.ops", "hip.veda"],
+        "vram_shared_mb": 0.0,
+        "phases": list(PLAN_TIMING_BREAKDOWN),
+        "cancel_latency_ms": 148.0,
+        "vram": {"peak_shared_spill_mb": 0.0, "core_shared_mb": 39.0},
+        "quality": {
+            "video": {"psnr_db": 33.1, "ssim": 0.98},
+            "tensor": {"latent_cosine": 0.9996},
+            "audio": {"rms_relative": 0.011},
+        },
+        "timing": {
+            "prestage_ms": 19000.0,
+            "denoise_ms": 71000.0,
+            "vae_decode_ms": 4200.0,
+            "audio_vae_ms": 1200.0,
+            "mux_ms": 400.0,
+            "total_ms": 96000.0,
+            "step_times_s": [28.4, 20.5, 15.8, 12.5, 10.5, 9.1, 8.2, 7.4],
+        },
+    }
+    good_results = validate_receipt(baseline, copy.deepcopy(good))
+    check("accepts the synthetic h3-short receipt (valid pass vector)",
+          all(ok for _label, ok, _detail in good_results),
+          "; ".join(f"{l} [{d}]" for l, ok, d in good_results if not ok))
+
+    def broken(label: str, mutate) -> None:
+        broken_receipt = copy.deepcopy(good)
+        mutate(broken_receipt)
+        results = validate_receipt(baseline, broken_receipt)
+        failures = [name for name, ok, _detail in results if not ok]
+        check(f"rejects {label}", bool(failures), "no rule fired")
+
+    broken("a converged step above the Veda ceiling",
+           lambda r: r["timing"]["step_times_s"].__setitem__(-1, 9.2))
+    broken("a transformer routed to Python",
+           lambda r: r["component_routes"].__setitem__("transformer", "python_compatibility"))
+    broken("a receipt with no Veda or Flash kernel",
+           lambda r: r.__setitem__("kernel_ids", ["hip.gemm", "hip.ops"]))
+    broken("a missing timing phase", lambda r: r["timing"].pop("denoise_ms"))
+    broken("a drifted PSNR", lambda r: r["quality"]["video"].__setitem__("psnr_db", 18.0))
+    broken("a nonzero shared spill", lambda r: r["vram"].__setitem__("peak_shared_spill_mb", 64.0))
+    broken("a failed job outcome", lambda r: r.__setitem__("outcome", "job_failed"))
+    broken("a non-hybrid execution mode", lambda r: r.__setitem__("execution_mode", "native"))
+    broken("a dense-flash run above its wider ceiling",
+           lambda r: (r.__setitem__("attention_mode", "flash"), r["timing"]["step_times_s"].__setitem__(-1, 11.0)))
+
+
+def cancel_receipt_self_tests(baseline: dict) -> None:
+    """Synthetic cancel vectors: the valid one must pass, every defect must fail."""
+    good = {
+        "receipt": "zethus.generation-proof/v1",
+        "outcome": "job_cancelled",
+        "cancel": {
+            "requested": "denoise:3",
+            "trigger": {"status": "denoise", "step": 3, "total_steps": 8, "phase": "denoise"},
+            "http": 200,
+            "seconds_to_terminal_event": 0.03,
+        },
+        "vram": {"peak_shared_spill_mb": 0.0},
+        "vram_shared_mb": 0.0,
+        "cancel_latency_ms": 30.0,
+        "result": {},
+        "checks": [{"name": "no clip was produced", "ok": True, "detail": "None"}],
+    }
+    good_results = validate_cancel_receipt(baseline, copy.deepcopy(good))
+    check("accepts the synthetic h3-short cancel receipt (valid pass vector)",
+          all(ok for _label, ok, _detail in good_results),
+          "; ".join(f"{l} [{d}]" for l, ok, d in good_results if not ok))
+
+    def broken(label: str, mutate) -> None:
+        broken_receipt = copy.deepcopy(good)
+        mutate(broken_receipt)
+        results = validate_cancel_receipt(baseline, broken_receipt)
+        failures = [name for name, ok, _detail in results if not ok]
+        check(f"rejects {label}", bool(failures), "no rule fired")
+
+    broken("a 400 ms unwind",
+           lambda r: (r.__setitem__("cancel_latency_ms", 400.0), r["cancel"].__setitem__("seconds_to_terminal_event", 0.4)))
+    broken("a nonzero shared spill",
+           lambda r: (r["vram"].__setitem__("peak_shared_spill_mb", 64.0), r.__setitem__("vram_shared_mb", 64.0)))
+    broken("a completed outcome on a cancel run", lambda r: r.__setitem__("outcome", "job_completed"))
+    broken("a clip written by a cancelled job", lambda r: r.__setitem__("output_file", "/outputs/videos/x.mp4"))
+    broken("a cancel that fired on the wrong step", lambda r: r["cancel"]["trigger"].__setitem__("step", 6))
+
+
+def mutation_self_tests(baseline: dict, manifest: dict, spec: dict | None) -> None:
+    """A validator that cannot reject anything is decoration. Each mutation must produce at least one failure."""
+    def rejected(label: str, mutate) -> None:
+        broken = copy.deepcopy(baseline)
+        mutate(broken)
+        results = validate(broken, manifest, spec)
+        failures = [name for name, ok, _ in results if not ok]
+        check(f"rejects {label}", bool(failures), "no rule fired")
+
+    def set_first_digest(b):
+        b["manifest"]["components"][0]["tensor_table_sha256"] = "0" * 64
+
+    def drop_component(b):
+        b["manifest"]["components"].pop()
+
+    def widen_psnr(b):
+        b["tolerances"]["video"]["psnr_db_min"] = 18.0
+
+    def widen_step_ceiling(b):
+        b["tolerances"]["speed"]["converged_step_s_max"] = 12.0
+
+    def widen_dense_ceiling(b):
+        b["tolerances"]["speed"]["dense_flash_step_s_max"] = 20.0
+
+    def wrong_geometry(b):
+        b["frozen"]["width"] = 640
+
+    def wrong_shift(b):
+        b["frozen"]["shift"] = 6.0
+
+    def wrong_audio_shift(b):
+        b["frozen"]["audio_shift"] = 1.0
+
+    def drop_phase(b):
+        b["phases"]["required"].remove("denoise")
+
+    def slow_cancel(b):
+        b["tolerances"]["cancel"]["cancel_latency_ms_max"] = 500
+
+    def allow_spill(b):
+        b["tolerances"]["memory"]["vram_shared_mb_max"] = 512.0
+
+    def python_transformer(b):
+        b["claim"]["requires_native_components"] = ["veda_predictor"]
+
+    def profile_one(b):
+        b["frozen"]["memory_profile"] = 1
+
+    def loose_cv(b):
+        b["claim"]["cv_max_percent"] = 10.0
+
+    def wrong_sample_rate(b):
+        b["tolerances"]["audio"]["sample_rate_exact"] = 48000
+
+    rejected("a changed component digest", set_first_digest)
+    rejected("a missing component", drop_component)
+    rejected("a widened PSNR floor", widen_psnr)
+    rejected("a loosened converged step ceiling", widen_step_ceiling)
+    rejected("a loosened dense-flash ceiling", widen_dense_ceiling)
+    rejected("off-plan geometry", wrong_geometry)
+    rejected("a wrong video shift", wrong_shift)
+    rejected("a wrong audio shift", wrong_audio_shift)
+    rejected("a dropped phase", drop_phase)
+    rejected("a 500 ms cancel budget", slow_cancel)
+    rejected("a nonzero shared-VRAM budget", allow_spill)
+    rejected("the transformer allowed to leave the native side", python_transformer)
+    rejected("Profile 1 in place of the streaming Profile 4", profile_one)
+    rejected("a loosened variation ceiling", loose_cv)
+    rejected("a 48 kHz sample rate", wrong_sample_rate)
+
+
+def disk_checks(baseline: dict) -> None:
+    """Cheap on-disk agreement: the H3 components are 34 GiB of weights, so report rather than assume."""
+    comps = (baseline.get("manifest") or {}).get("components") or []
+    present, missing, size_bad = 0, 0, []
+    for comp in comps:
+        candidates = [ROOT / "ckpts" / comp.get("path", ""),
+                      ROOT / "ckpts" / "minimax_h3" / comp.get("path", "")]
+        found = next((p for p in candidates if p.is_file()), None)
+        if found is None:
+            missing += 1
+            continue
+        present += 1
+        actual = found.stat().st_size
+        if actual != comp.get("file_size"):
+            size_bad.append(f"{comp.get('id')}: {actual} vs {comp.get('file_size')}")
+    print(f"\n[disk] h3 components on disk: {present} present, {missing} not yet materialised "
+          f"(Z-144 materialises the three VAE/predictor files onto S:)")
+    if size_bad:
+        check("a component file whose size disagrees with the pinned size is caught", False,
+              ", ".join(size_bad[:3]))
+    else:
+        print("[disk] every readable component matches its pinned file_size")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--receipt", default="",
+                    help="validate one h3-short completion receipt (structural, route, timing, speed, quality gates)")
+    ap.add_argument("--cancel-receipt", default="",
+                    help="validate one h3-short cancel receipt (cancelled outcome, unwind budget, zero spill, no clip)")
+    ap.add_argument("--anchor", default="",
+                    help="a Z-143 legacy dump summary: its latent digests are checked against the receipt and the baseline")
+    args = ap.parse_args()
+
+    if not check("the baseline file exists", BASELINE.is_file(), str(BASELINE)):
+        print(f"\n[{FAIL} FAILED]")
+        return 1
+
+    baseline = load_json(BASELINE)
+    manifest_path = ROOT / ((baseline.get("manifest") or {}).get("path") or "")
+    if not check("the pinned manifest exists", manifest_path.is_file(), str(manifest_path)):
+        print(f"\n[{FAIL} FAILED]")
+        return 1
+    manifest = load_json(manifest_path)
+
+    raw = manifest_path.read_bytes()
+    actual = hashlib.sha256(raw).hexdigest()
+    pinned = (baseline.get("manifest") or {}).get("sha256")
+    if pinned:
+        check("the pinned manifest sha256 matches the file on disk", pinned == actual,
+              f"pinned {str(pinned)[:16]} actual {actual[:16]}")
+    else:
+        print(f"[manifest] sha256 not yet pinned (Z-112 manifest still under edit); live digest {actual[:16]}")
+
+    spec = family_spec()
+    if spec is None:
+        print("[SKIP] the engine family table is unavailable, so frozen fps/shift/solver are unchecked")
+    else:
+        print(f"[engine] FAMILY_SPECS['h3_fl2va'] loaded: fps {spec.get('fps')}, steps {spec.get('steps')}, "
+              f"{len(spec.get('files') or {})} files")
+
+    for label, ok, detail in validate(baseline, manifest, spec):
+        check(label, ok, detail)
+
+    anchor = None
+    if args.anchor:
+        if not Path(args.anchor).is_file():
+            check("the Z-143 anchor file exists", False, args.anchor)
+        else:
+            anchor = load_json(Path(args.anchor))
+            for label, ok, detail in validate_anchor(anchor, baseline):
+                check(label, ok, detail)
+
+    if args.receipt:
+        if not Path(args.receipt).is_file():
+            check("the h3-short receipt file exists", False, args.receipt)
+        else:
+            for label, ok, detail in validate_receipt(baseline, load_json(Path(args.receipt)), anchor):
+                check(label, ok, detail)
+    else:
+        receipt_self_tests(baseline)
+
+    if args.cancel_receipt:
+        if not Path(args.cancel_receipt).is_file():
+            check("the h3-short cancel receipt file exists", False, args.cancel_receipt)
+        else:
+            for label, ok, detail in validate_cancel_receipt(baseline, load_json(Path(args.cancel_receipt))):
+                check(label, ok, detail)
+    else:
+        cancel_receipt_self_tests(baseline)
+
+    mutation_self_tests(baseline, manifest, spec)
+    disk_checks(baseline)
+
+    print(f"\n[{PASS} PASS / {FAIL} FAIL]")
+    return 0 if FAIL == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

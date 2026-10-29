@@ -126,6 +126,9 @@ class ApiTable11(ctypes.Structure):
 
 OP_ROW_NORM, OP_BIAS_ADD, OP_GELU_TANH, OP_SOFTMAX_ROWS, OP_HEADS_SPLIT, OP_HEADS_MERGE, OP_GATED_RESIDUAL = 1, 2, 3, 4, 5, 6, 7
 OP_ADD, OP_DEPTH_TO_SPACE, OP_CONV = 8, 9, 10  # ABI 1.2
+# ABI 1.4 (Z-145): the Veda sparse and Flash dense attention operations Z-127 embeds as extern "C" kernels.
+OP_FLASH_ATTN, OP_VEDA_SPARSE_ATTN = 17, 18  # ABI 1.4
+ABI_MAX_BUFFERS = 8  # ZETHUS_OP_MAX_BUFFERS, unchanged by 1.4
 NORM_RMS, NORM_WEIGHT, NORM_SILU = 1, 2, 1 << 5
 CONV_BIAS, CONV_REPLICATE_AXIS0 = 1, 1 << 1
 D2S_DROP_FIRST, D2S_WIDTH_FIRST = 1, 1 << 1
@@ -187,8 +190,14 @@ def main():
     # Every GEMM check below reads the table through the 1.0 layout: the minor bumps only appended entries (1.1) or descriptor fields (1.2).
     api = ctypes.cast(table_ptr, POINTER(ApiTable)).contents
     api11 = ctypes.cast(table_ptr, POINTER(ApiTable11)).contents
-    check(api.abi_major == 1 and api.abi_minor == 3, "the table declares ABI 1.3 (a 1.0 request is served by it)",
+    # The plugin's own minor is whatever the header froze; the probe accepts any minor at or above the 1.3 it
+    # was written against and reports which one it found. A later minor only appends to the table (1.1) or the
+    # descriptor (1.2), so the 1.0/1.1/1.2 arithmetic below reads valid fields either way.
+    check(api.abi_major == 1 and api.abi_minor >= 3,
+          "the table declares ABI 1.x with minor >= 3 (a 1.0 request is served by it)",
           f"{api.abi_major}.{api.abi_minor}")
+    print(f"[abi] the plugin serves ABI {api.abi_major}.{api.abi_minor} "
+          f"(probe floor 1.3; ABI 1.4 ops are {'present' if api.abi_minor >= 4 else 'not yet on this build'})")
     check(api.struct_size == ctypes.sizeof(ApiTable11), "the table's struct_size covers the 1.1 entries (1.2 added none)",
           f"{api.struct_size} vs {ctypes.sizeof(ApiTable11)}")
     check(bool(api11.op_check) and bool(api11.op_run), "op_check and op_run are present")
@@ -211,10 +220,21 @@ def main():
     bad = c_void_p()
     rc = get_api(1, 3, byref(bad), byref(err))
     check(rc == OK and bad.value == table_ptr.value, "a 1.3 request is served with the same table", f"rc={rc} {err_text(err)}")
+    # A 1.4 request: served once Cursor's Z-145 header lands, and still a minor-additive amend before then, so
+    # a build that has not frozen 1.4 must refuse it with VERSION rather than serve a table it cannot honour.
     err = new_err()
     bad = c_void_p()
     rc = get_api(1, 4, byref(bad), byref(err))
-    check(rc == VERSION and not bad.value, "a 1.4 request is refused with VERSION", f"rc={rc}")
+    if api.abi_minor >= 4:
+        check(rc == OK and bad.value == table_ptr.value, "a 1.4 request is served with the same table", f"rc={rc} {err_text(err)}")
+    else:
+        check(rc == VERSION and not bad.value,
+              "a 1.4 request is refused with VERSION while this build still freezes 1.3", f"rc={rc}")
+    err = new_err()
+    bad = c_void_p()
+    rc = get_api(1, api.abi_minor + 1, byref(bad), byref(err))
+    check(rc == VERSION and not bad.value,
+          f"a request one minor above the build's own (1.{api.abi_minor + 1}) is refused with VERSION", f"rc={rc}")
 
     d = BackendDesc()
     d.struct_size = ctypes.sizeof(BackendDesc)
@@ -521,6 +541,27 @@ def main():
     rc_f16, _ = op_check(geometry_desc(OP_CONV, (3, 3, 4), 4, 6, groups=1, kernel=(1, 1, 1), stride=(1, 1, 1), dilation=(1, 1, 1),
                                        dtype=F16, aux=F16))
     check(rc_f16 in (OK, UNSUPPORTED), "CONV on F16 is either served or UNSUPPORTED by name, never INVALID", f"rc={rc_f16}")
+
+    # -- ABI 1.4 readiness: the Veda/Flash attention operations (Z-145 header, Z-127 kernel + runner) ----------
+    # The op kinds Z-145 freezes are FLASH_ATTN = 17 and VEDA_SPARSE_ATTN = 18. Until the header and the runner
+    # land they must be UNSUPPORTED, never INVALID and never silently swapped for another operation; once this
+    # build's minor reaches 4 they must be accepted by the reference the two backends share. The geometry fields
+    # Z-145 appends (attn_n_tiles, attn_s_m, attn_i_h, attn_i_q, attn_head_group) are carried past the 1.2
+    # layout, so a 1.3 descriptor that stops at CONV's fields still parses and the tail reads as zero.
+    for kind, name in ((OP_FLASH_ATTN, "FLASH_ATTN"), (OP_VEDA_SPARSE_ATTN, "VEDA_SPARSE_ATTN")):
+        rc_attn, msg = op_check(op_desc(kind, rows=2, cols=3, heads=4, head_dim=128))
+        if api.abi_minor >= 4:
+            check(rc_attn in (OK, UNSUPPORTED),
+                  f"{name} (kind {kind}) is served or UNSUPPORTED by name on ABI 1.4, never INVALID",
+                  f"rc={rc_attn} {msg}")
+        else:
+            check(rc_attn == UNSUPPORTED,
+                  f"{name} (kind {kind}) is UNSUPPORTED before ABI 1.4, never substituted", f"rc={rc_attn} {msg}")
+    check(OP_FLASH_ATTN == 17 and OP_VEDA_SPARSE_ATTN == 18,
+          "the probe pins the two 1.4 attention kinds to Z-145's 17 and 18",
+          f"{OP_FLASH_ATTN} / {OP_VEDA_SPARSE_ATTN}")
+    check(ABI_MAX_BUFFERS == 8,
+          "ZETHUS_OP_MAX_BUFFERS stays 8 (Veda's q, k, v, out, vt_scratch, index, count, valid)", str(ABI_MAX_BUFFERS))
 
     err = new_err()
     check(api.context_destroy(ctx, byref(err)) == OK, "context_destroy", err_text(err))

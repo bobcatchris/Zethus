@@ -24,6 +24,12 @@ is null here rather than filled with a hash that was never computed.
 
     python tools/ops/probe_phase2_gate.py            # baseline vs manifest + mutation self-tests + disk checks
     python tools/ops/probe_phase2_gate.py --receipt outputs/receipts/<stamp>_z094_phase2_exit.json
+    python tools/ops/probe_phase2_gate.py --receipt <completion> --cancel-receipt <cancel>
+
+The cancel arm judges the cancel invariants the completion arm cannot: a cancelled outcome, the terminal
+event inside the frozen budget, a zero spill and no clip. The two arms share the frozen tolerances but not
+the rules - a completion-only rule (a finished job, the hybrid mode, the phase breakdown) cannot hold for a
+job that was stopped mid-denoise, so it must not be asserted against the cancel receipt.
 """
 from __future__ import annotations
 
@@ -421,6 +427,167 @@ def validate_receipt(baseline: dict, receipt: dict) -> list[tuple[str, bool, str
     return out
 
 
+# The terminal outcome a cancel receipt carries. The core and the gateway have both used the word: the
+# product's own cancellation path emits `job_cancelled`, and a receipt written by a route that normalises
+# outcomes may say `cancelled`. Both are the same fact, so both are accepted and anything else is not.
+CANCEL_OUTCOMES = {"job_cancelled", "cancelled"}
+
+
+def validate_cancel_receipt(baseline: dict, receipt: dict) -> list[tuple[str, bool, str]]:
+    """The cancel arm: what a cancel receipt must show, and nothing a cancelled job cannot show.
+
+    A cancel receipt is not a degraded completion receipt. The completion rules that depend on the job
+    finishing (a completed outcome, the hybrid execution mode, the claim's receipt fields such as the
+    phase breakdown, the numeric quality floors) cannot hold for a job stopped mid-denoise, so this arm
+    asserts the cancel invariants alone:
+
+      * the receipt is a Phase 2 generation proof whose outcome is a cancellation,
+      * the cancel request fired on the progress event the run asked for,
+      * the terminal event followed inside the frozen `cancel_latency_ms_max` budget,
+      * shared spill stayed at the frozen 0.0 MB ceiling (AGENTS.md rule 4),
+      * the formula-derived latency (`cancel.seconds_to_terminal_event` * 1000) agrees with the receipt's
+        own `cancel_latency_ms` where both are present, so neither can drift from the other,
+      * no clip was produced, and the request carried the cancel fields.
+    """
+    out: list[tuple[str, bool, str]] = []
+
+    def rule(label: str, ok: bool, detail: str = "") -> None:
+        out.append((label, bool(ok), detail))
+
+    tolerances = baseline.get("tolerances") or {}
+    cancel_max = float((tolerances.get("cancel") or {}).get("cancel_latency_ms_max") or 0.0)
+    spill_max = float((tolerances.get("memory") or {}).get("vram_shared_mb_max") or 0.0)
+
+    rule("the cancel receipt names the zethus.generation-proof/v1 schema",
+         receipt.get("receipt") == "zethus.generation-proof/v1", str(receipt.get("receipt")))
+
+    outcome = receipt.get("outcome")
+    rule("the cancel receipt ends in a cancellation, not a completion or a failure",
+         outcome in CANCEL_OUTCOMES, f"{outcome!r} not in {sorted(CANCEL_OUTCOMES)}")
+
+    # -- the cancel request and the phase it fired in --------------------------------------------------
+    cancel = receipt.get("cancel") or {}
+    trigger = cancel.get("trigger") or {}
+    requested = str(cancel.get("requested") or "")
+    rule("the cancel request is recorded (the run reached the trigger point)", bool(requested),
+         f"requested={requested!r}")
+    if ":" in requested:
+        want_phase, _, want_step = requested.partition(":")
+        rule("the cancel fired on the phase the run asked for",
+             str(trigger.get("phase") or trigger.get("status") or "") == want_phase,
+             f"wanted {want_phase!r}, fired on {trigger.get('phase') or trigger.get('status')!r}")
+        try:
+            wanted_step = int(want_step)
+        except ValueError:
+            wanted_step = None
+        if wanted_step is not None:
+            rule(f"the cancel fired on step {wanted_step} of the denoise loop",
+                 int(trigger.get("step") or -1) == wanted_step,
+                 f"wanted step {wanted_step}, fired on {trigger.get('step')}")
+
+    # -- the unwind budget and the spill law -----------------------------------------------------------
+    latency = receipt.get("cancel_latency_ms")
+    if latency is None and cancel.get("seconds_to_terminal_event") is not None:
+        latency = round(float(cancel["seconds_to_terminal_event"]) * 1000.0, 1)
+    rule("the cancel latency is recorded in milliseconds",
+         isinstance(latency, (int, float)) and not isinstance(latency, bool), str(latency))
+    if isinstance(latency, (int, float)) and not isinstance(latency, bool):
+        rule(f"the cancel unwound within the frozen {cancel_max:g} ms budget",
+             float(latency) <= cancel_max, f"{latency} <= {cancel_max}")
+
+    seconds = cancel.get("seconds_to_terminal_event")
+    if seconds is not None and isinstance(latency, (int, float)) and not isinstance(latency, bool):
+        derived = round(float(seconds) * 1000.0, 1)
+        rule("the receipt's cancel latency agrees with its own seconds_to_terminal_event",
+             abs(derived - float(latency)) <= 1.0, f"derived {derived} vs recorded {latency}")
+
+    vram = receipt.get("vram") or {}
+    rule("the cancel receipt keeps shared spill at the frozen 0.0 MB ceiling",
+         float(vram.get("peak_shared_spill_mb") or 0.0) <= spill_max,
+         f"{vram.get('peak_shared_spill_mb')} <= {spill_max}")
+    if receipt.get("vram_shared_mb") is not None:
+        rule("the hoisted vram_shared_mb agrees with the spill ceiling",
+             float(receipt.get("vram_shared_mb") or 0.0) <= spill_max, str(receipt.get("vram_shared_mb")))
+
+    # -- a cancelled job writes nothing ------------------------------------------------------------------
+    clips = receipt.get("outputs") or receipt.get("output_file") or receipt.get("video_url")
+    result = receipt.get("result") or {}
+    if not clips:
+        clips = result.get("output_file") or result.get("video_url")
+    rule("no clip was written by a cancelled job", not clips, f"found {clips!r}")
+    failed = [c for c in (receipt.get("checks") or [])
+              if c.get("name") == "no clip was produced"]
+    if failed:
+        rule("the runner's own no-clip check passed", bool(failed[0].get("ok")), str(failed[0].get("detail")))
+
+    return out
+
+
+def cancel_receipt_self_tests(baseline: dict) -> None:
+    """Synthetic cancel vectors: the valid one must pass, every defect must fail."""
+    good = {
+        "receipt": "zethus.generation-proof/v1",
+        "outcome": "job_cancelled",
+        "job_id": "zethus_job_deadbeef",
+        "request": {"model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot"},
+        "cancel": {
+            "requested": "denoise:3",
+            "trigger": {"status": "denoise", "step": 3, "total_steps": 11, "phase": "denoise"},
+            "http": 200,
+            "seconds_to_terminal_event": 0.03,
+        },
+        "vram": {"peak_shared_spill_mb": 0.0},
+        "vram_shared_mb": 0.0,
+        "cancel_latency_ms": 30.0,
+        "result": {},
+        "checks": [{"name": "no clip was produced", "ok": True, "detail": "None"}],
+    }
+    good_results = validate_cancel_receipt(baseline, good)
+    check("accepts the synthetic cancel receipt (valid pass vector)",
+          all(ok for _label, ok, _detail in good_results),
+          "; ".join(f"{l} [{d}]" for l, ok, d in good_results if not ok))
+
+    def broken(label: str, mutate) -> None:
+        broken_receipt = copy.deepcopy(good)
+        mutate(broken_receipt)
+        results = validate_cancel_receipt(baseline, broken_receipt)
+        failures = [name for name, ok, _detail in results if not ok]
+        check(f"rejects {label}", bool(failures), "no rule fired")
+
+    def slow_unwind(r):
+        r["cancel_latency_ms"] = 400.0
+        r["cancel"]["seconds_to_terminal_event"] = 0.4
+
+    def spill(r):
+        r["vram"]["peak_shared_spill_mb"] = 64.0
+        r["vram_shared_mb"] = 64.0
+
+    def completed(r):
+        r["outcome"] = "job_completed"
+
+    def failed_outcome(r):
+        r["outcome"] = "job_failed"
+
+    def clip_written(r):
+        r["output_file"] = "/outputs/videos/some.mp4"
+
+    def wrong_step(r):
+        r["cancel"]["trigger"]["step"] = 5
+
+    def drift_latency(r):
+        r["cancel"]["seconds_to_terminal_event"] = 0.03
+        r["cancel_latency_ms"] = 30.0
+        r["cancel_latency_ms"] = 250.0
+
+    broken("a 400 ms unwind", slow_unwind)
+    broken("a nonzero shared spill", spill)
+    broken("a completed outcome on a cancel run", completed)
+    broken("a failed outcome on a cancel run", failed_outcome)
+    broken("a clip written by a cancelled job", clip_written)
+    broken("a cancel that fired on the wrong step", wrong_step)
+    broken("a recorded latency that disagrees with the derived one", drift_latency)
+
+
 def receipt_self_tests(baseline: dict) -> None:
     """Synthetic Phase 2 receipt vectors: the valid one must pass, every defect must fail."""
     good = {
@@ -574,6 +741,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--receipt", default="",
                     help="validate one Phase 2 execution receipt against the frozen baseline (structural, digest, timing, numeric gates)")
+    ap.add_argument("--cancel-receipt", default="",
+                    help="validate one Phase 2 cancel receipt against the frozen baseline (cancelled outcome, unwind budget, zero spill, no clip)")
     args = ap.parse_args()
 
     if not check("the baseline file exists", BASELINE.is_file(), str(BASELINE)):
@@ -611,6 +780,15 @@ def main() -> int:
                 check(label, ok, detail)
     else:
         receipt_self_tests(baseline)
+
+    if args.cancel_receipt:
+        if not Path(args.cancel_receipt).is_file():
+            check("the Phase 2 cancel receipt file exists", False, args.cancel_receipt)
+        else:
+            for label, ok, detail in validate_cancel_receipt(baseline, load_json(Path(args.cancel_receipt))):
+                check(label, ok, detail)
+    else:
+        cancel_receipt_self_tests(baseline)
 
     mutation_self_tests(baseline, manifest, spec)
     disk_checks(baseline)
