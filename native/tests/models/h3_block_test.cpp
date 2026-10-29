@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <numbers>
 #include <string>
 #include <vector>
 
@@ -399,7 +400,7 @@ struct Run {
 };
 
 Run run_block(host::Context& ctx, const BlockDims& d, DType act, BlockWeightSource& weights, const Sequence& s, Attention attention,
-              BlockOptions options = {}, bool capture = true) {
+              BlockOptions options = {}, bool capture = true, AttentionProvider* provider = nullptr, std::uint32_t layer = 0) {
   Result<H3Block> block = H3Block::create(ctx, d, act, weights, options);
   ZT_REQUIRE_OK(block);
   Result<RopeTables> rope = RopeTables::create(ctx, d, act, s.tokens, s.cos, s.sin);
@@ -411,6 +412,8 @@ Run run_block(host::Context& ctx, const BlockDims& d, DType act, BlockWeightSour
   in.segments = s.segments;
   in.rope = &rope.value();
   in.attention = attention;
+  in.provider = provider;
+  in.layer = layer;
   Result<BlockResult> result = block.value().run(in, capture);
   ZT_REQUIRE_OK(result);
   Run run;
@@ -571,6 +574,96 @@ ZT_TEST(h3_block, the_fused_attention_agrees_with_the_dense_definition) {
   const Stages want = reference_stages(d, weights, s);
   ZT_CHECK(rel_l2(dense32.stages.at("out"), want.by_name.at("out")) <= 2e-5);
   ZT_CHECK(rel_l2(fused.result.x, want.by_name.at("out")) <= 5e-2);
+}
+
+// An attention provider that asks the backend for the fused operation itself and keeps what it was told: the seam the sparse module
+// plugs into, in miniature. Its result must be the block's own FLASH result to the bit, because it is the same operation on the same
+// buffers.
+class FlashProvider final : public AttentionProvider {
+ public:
+  Status attend(const AttentionCall& call) override {
+    ++calls;
+    last = call;
+    if (call.context == nullptr || call.q == nullptr || call.k == nullptr || call.v == nullptr || call.out == nullptr) {
+      return make_error(Errc::InvalidArgument, "the block handed the provider an empty call");
+    }
+    const std::uint64_t rounded = (static_cast<std::uint64_t>(call.tokens) + 63u) / 64u * 64u;
+    Result<host::Buffer> scratch = call.context->allocate(static_cast<std::uint64_t>(call.heads) * call.head_dim * rounded * sizeof(std::uint16_t));
+    if (!scratch) return std::move(scratch).take_error();
+    zethus_op_desc d = host::make_op_desc();
+    d.kind = ZETHUS_OP_FLASH_ATTN;
+    d.dtype = ZETHUS_DTYPE_BF16;
+    d.rows = call.tokens;
+    d.heads = call.heads;
+    d.head_dim = call.head_dim;
+    d.scalar = std::numbers::log2e / std::sqrt(static_cast<double>(call.head_dim));
+    d.attn_batch = 1;
+    d.attn_key_rows = call.tokens;
+    const host::BufferRef refs[] = {{call.q, 0}, {call.k, 0}, {call.v, 0}, {call.out, 0}, {&scratch.value(), 0}};
+    if (Status s = call.context->op(d, refs); !s.ok()) return s;
+    return call.context->synchronize();  // the scratch is freed when this function returns
+  }
+
+  int calls{0};
+  AttentionCall last;
+};
+
+ZT_TEST(h3_block, a_provided_attention_is_told_its_layer_and_shape_and_matches_the_fused_one) {
+  const BlockDims d = flash_dims();
+  SyntheticWeights weights(d, 18);
+  const Sequence s = make_sequence(d, 70, 2, {{0, 20, 1}, {20, 50, 2}}, 107);
+  host::Context ctx = mock_context();
+  const Run fused = run_block(ctx, d, DType::BF16, weights, s, Attention::Flash, {}, false);
+  FlashProvider provider;
+  const Run provided = run_block(ctx, d, DType::BF16, weights, s, Attention::Provided, {}, false, &provider, 37);
+  ZT_CHECK_EQ(provider.calls, 1);
+  ZT_CHECK_EQ(provider.last.layer, 37u);
+  ZT_CHECK_EQ(provider.last.tokens, 70u);
+  ZT_CHECK_EQ(provider.last.heads, d.heads);
+  ZT_CHECK_EQ(provider.last.head_dim, d.head_dim);
+  ZT_CHECK(provider.last.activation == DType::BF16);
+  ZT_REQUIRE_EQ(provided.result.x.size(), fused.result.x.size());
+  std::size_t differing = 0;
+  for (std::size_t i = 0; i < fused.result.x.size(); ++i) differing += provided.result.x[i] != fused.result.x[i] ? 1u : 0u;
+  ZT_CHECK_EQ(differing, 0u);  // the same operation on the same buffers
+
+  // a second run asks again, with the layer it is given
+  const Run again = run_block(ctx, d, DType::BF16, weights, s, Attention::Provided, {}, false, &provider, 3);
+  ZT_CHECK_EQ(provider.calls, 2);
+  ZT_CHECK_EQ(provider.last.layer, 3u);
+  (void)again;
+}
+
+ZT_TEST(h3_block, a_provided_attention_without_a_provider_is_refused_and_a_provider_failure_names_the_attention) {
+  const BlockDims d = flash_dims();
+  SyntheticWeights weights(d, 19);
+  const Sequence s = make_sequence(d, 40, 1, {{0, 40, 0}}, 108);
+  host::Context ctx = mock_context();
+  Result<H3Block> block = H3Block::create(ctx, d, DType::BF16, weights);
+  ZT_REQUIRE_OK(block);
+  Result<RopeTables> rope = RopeTables::create(ctx, d, DType::BF16, s.tokens, s.cos, s.sin);
+  ZT_REQUIRE_OK(rope);
+  BlockInputs in;
+  in.tokens = s.tokens;
+  in.x = s.x;
+  in.time_embedding = s.temb;
+  in.segments = s.segments;
+  in.rope = &rope.value();
+  in.attention = Attention::Provided;
+  ZT_CHECK_ERR_MSG(block.value().run(in, false), Errc::InvalidArgument, "provider");
+
+  // a provider that fails: the error comes back through the block with the stage that was running
+  class Failing final : public AttentionProvider {
+   public:
+    Status attend(const AttentionCall&) override { return make_error(Errc::Unsupported, "no sparse tables for this layer"); }
+  } failing;
+  in.provider = &failing;
+  Result<BlockResult> result = block.value().run(in, false);
+  ZT_CHECK(!result);
+  if (!result) {
+    ZT_CHECK(result.error().message.find("no sparse tables for this layer") != std::string::npos);
+    ZT_CHECK(result.error().message.find("attention") != std::string::npos);
+  }
 }
 
 ZT_TEST(h3_block, runs_again_over_other_lengths_and_layouts) {

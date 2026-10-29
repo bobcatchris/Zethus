@@ -252,6 +252,7 @@ struct H3Block::Impl : StageOps {
   Status ensure_flash(std::uint32_t tokens);
   Status dense_attention(std::uint64_t tokens, std::vector<BlockStage>* capture);
   Status flash_attention(std::uint64_t tokens);
+  Status provided_attention(const BlockInputs& in);
 
   Status prepare(const BlockInputs& in);
   Status begin(const BlockInputs& in);
@@ -553,6 +554,24 @@ Status H3Block::Impl::flash_attention(std::uint64_t tokens) {
   return run_op(d, {{&*scratch.q, 0}, {&*scratch.k, 0}, {&*scratch.v, 0}, {&*scratch.core, 0}, {&*flash.vt, 0}});
 }
 
+// The attention is somebody else's (the sparse module): it is handed the rotated query, key and value and the buffer for its result,
+// and runs on the same context, so its operations are ordered between the projections and the output projection by the one stream.
+Status H3Block::Impl::provided_attention(const BlockInputs& in) {
+  rotation.valid = false;  // the provider is free to use any operation; the cached rotation of the norm output is not its to keep
+  AttentionCall call;
+  call.context = ctx;
+  call.layer = in.layer;
+  call.tokens = in.tokens;
+  call.heads = heads;
+  call.head_dim = head_dim;
+  call.activation = act;
+  call.q = &*scratch.q;
+  call.k = &*scratch.k;
+  call.v = &*scratch.v;
+  call.out = &*scratch.core;
+  return in.provider->attend(call);
+}
+
 // ---------------------------------------------------------------------------------------------------- run
 
 Status H3Block::Impl::prepare(const BlockInputs& in) {
@@ -606,15 +625,18 @@ Status H3Block::Impl::prepare(const BlockInputs& in) {
   if (in.attention == Attention::Flash && (act != DType::BF16 || head_dim != 128)) {
     return make_error(Errc::Unsupported, "H3 block: the fused attention is a bfloat16 operation on heads of 128 channels");
   }
+  if (in.attention == Attention::Provided && in.provider == nullptr) {
+    return make_error(Errc::InvalidArgument, "H3 block: Attention::Provided needs an attention provider");
+  }
 
   if (Status s = ensure_scratch(in.tokens, static_cast<std::uint32_t>(temb_rows)); !s.ok()) {
     return stage_error("scratch buffers", std::move(s).take_error());
   }
   if (in.attention == Attention::Dense) {
     if (Status s = ensure_dense(in.tokens); !s.ok()) return stage_error("attention scratch", std::move(s).take_error());
-  } else {
+  } else if (in.attention == Attention::Flash) {
     if (Status s = ensure_flash(in.tokens); !s.ok()) return stage_error("attention scratch", std::move(s).take_error());
-  }
+  }  // Provided: the provider owns whatever scratch it needs
   return {};
 }
 
@@ -691,8 +713,10 @@ Status H3Block::Impl::attention_phase(const BlockInputs& in, bool capture, Block
 
   if (in.attention == Attention::Dense) {
     ZB_TRY("attention", dense_attention(T, capture ? &result.stages : nullptr));
-  } else {
+  } else if (in.attention == Attention::Flash) {
     ZB_TRY("attention", flash_attention(T));
+  } else {
+    ZB_TRY("attention", provided_attention(in));
   }
   if (capture) ZB_TRY("capture core", take(result.stages, "core", *s.core, T * inn, act));
 

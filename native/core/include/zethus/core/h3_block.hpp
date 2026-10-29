@@ -155,9 +155,37 @@ class RopeTables {
   std::unique_ptr<Impl> impl_;
 };
 
+// What an attention provider is handed for one layer: the query, key and value of the packed sequence after their per-head norm and RoPE,
+// each [tokens, heads * head_dim] in the block's activation type with a row stride of heads * head_dim, and the buffer the weighted sum
+// goes to ([tokens, heads * head_dim], every element written). The buffers are the block's own scratch: valid for the call, never kept.
+// The provider may run any operation on `context` (the block's stream orders them after the projections and before the output
+// projection); it must leave q, k and v readable by nothing that outlives the call.
+struct AttentionCall {
+  host::Context* context{nullptr};
+  std::uint32_t layer{0};     // the block's index in the transformer, BlockInputs::layer
+  std::uint32_t tokens{0};
+  std::uint32_t heads{0};
+  std::uint32_t head_dim{0};
+  DType activation{DType::BF16};
+  const host::Buffer* q{nullptr};
+  const host::Buffer* k{nullptr};
+  const host::Buffer* v{nullptr};
+  const host::Buffer* out{nullptr};
+};
+
+// The attention of one layer, supplied by whoever owns it: the sparse (Veda) module lives behind this. State that spans a forward or a
+// job (the tile layouts of the packed sequence, the step's sparsity) belongs to the provider and is set by the caller of the transformer
+// before the forward, not through the block.
+class AttentionProvider {
+ public:
+  virtual ~AttentionProvider() = default;
+  virtual Status attend(const AttentionCall& call) = 0;
+};
+
 enum class Attention : std::uint8_t {
-  Dense,  // scores, softmax and values as separate operations: any activation type, the float32 reference
-  Flash,  // the fused FLASH_ATTN operation: bfloat16 activations only
+  Dense,     // scores, softmax and values as separate operations: any activation type, the float32 reference
+  Flash,     // the fused FLASH_ATTN operation: bfloat16 activations only
+  Provided,  // BlockInputs::provider decides (what it needs of the activation type is its own to check)
 };
 
 struct BlockInputs {
@@ -168,6 +196,9 @@ struct BlockInputs {
   std::span<const Segment> segments;      // in order, covering [0, T) exactly
   const RopeTables* rope{nullptr};        // for this sequence, in this block's activation type
   Attention attention{Attention::Dense};
+  // Attention::Provided: the provider (not owned; must outlive the call) and the block's index in the transformer, which it is told.
+  AttentionProvider* provider{nullptr};
+  std::uint32_t layer{0};
 };
 
 class H3Block {
