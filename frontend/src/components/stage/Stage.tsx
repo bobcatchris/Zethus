@@ -34,6 +34,7 @@ import {
   resolutionForAspect,
 } from "@/lib/gateway";
 import { stopGeneration } from "@/lib/stopJob";
+import { CORE_DISCONNECT_CODE, retryReadiness, type CoreDisconnect } from "@/lib/coreDisconnect";
 import { counterLabel, type DevelopSample } from "@/lib/develop";
 import {
   provenanceDetail,
@@ -50,6 +51,7 @@ import { useFit } from "@/lib/useFit";
 import { useShellMode } from "@/lib/useShell";
 import { useStageView } from "@/lib/useStageView";
 import { useComposerStore } from "@/store/useComposerStore";
+import { useEngineStore } from "@/store/useEngineStore";
 import { useReelStore } from "@/store/useReelStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useShellStore } from "@/store/useShellStore";
@@ -307,6 +309,7 @@ export function Stage({ className }: { className?: string }) {
         scale: factor,
         status: "generating",
         failure: undefined,
+        failureKind: undefined,
         step: 0,
         totalSteps: 0,
         thumbnailUrl: source.type === "image" ? source.url : source.thumbnailUrl || source.url,
@@ -332,15 +335,19 @@ export function Stage({ className }: { className?: string }) {
 
   /** Regenerate: identical prompt and configuration under a randomized seed. An enlargement has no prompt
    *  to render from (and a size no model renders at): it repeats the upscale of its source instead. A repaint
-   *  redraws the same painted area of the same picture, which is all it was made from. */
+   *  redraws the same painted area of the same picture, which is all it was made from.
+   *
+   *  `seedMode` is the one difference Retry Shot makes (Z-125): a shot the core dropped is retried **as it was**,
+   *  same seed, because "the same shot again" is what the banner promises - Regenerate is the button that varies
+   *  the seed. */
   const handleRegenerate = useCallback(
-    (item: StudioItem) => {
+    (item: StudioItem, seedMode: "new" | "same" = "new") => {
       if (item.action === "upscale") {
         const source = useStudioStore.getState().items.find((i) => i.id === item.parentId);
         if (source?.url) runUpscale(item.id, source, item.scale ?? FAST_UPSCALE_SCALE[source.type]);
         return;
       }
-      const seed = randomSeed();
+      const seed = seedMode === "same" ? item.seed : randomSeed();
       if (item.action === "inpaint") {
         if (!item.inpaint) return;
         updateItem(item.id, {
@@ -350,6 +357,7 @@ export function Stage({ className }: { className?: string }) {
           thumbnailUrl: item.url || item.inpaint.baseUrl,
           seed,
           failure: undefined,
+          failureKind: undefined,
           promptUsed: undefined,
           notes: undefined,
         });
@@ -370,6 +378,7 @@ export function Stage({ className }: { className?: string }) {
         thumbnailUrl: item.url,
         seed,
         failure: undefined,
+        failureKind: undefined,
         promptUsed: undefined, // what the last run wrote and said belongs to that run alone
         notes: undefined,
       });
@@ -565,6 +574,14 @@ export function Stage({ className }: { className?: string }) {
     : null;
   // Which engine rendered this shot, when the gateway said (Z-119). Absent means no pill, never a guess.
   const receipt = activeItem ? provenanceOf(activeItem) : null;
+  // A shot the native core dropped (Z-125): the banner keeps the worker's words and offers Retry Shot, which only
+  // arms once the gateway reports the core connected again - a dead button would just fail the same way twice.
+  const engine = useEngineStore((s) => s.engine);
+  const disconnect: CoreDisconnect | null =
+    activeItem?.failureKind === "core_disconnect"
+      ? { code: CORE_DISCONNECT_CODE, message: activeItem.failure ?? "The native core disconnected." }
+      : null;
+  const readiness = retryReadiness(disconnect, engine.coreConnected);
   const zoomedBox: CSSProperties | undefined = stageView.transform
     ? { position: "absolute", left: 0, top: 0, transformOrigin: "0 0", transform: stageView.transform }
     : undefined;
@@ -771,6 +788,32 @@ export function Stage({ className }: { className?: string }) {
           >
             <Square size={9} strokeWidth={2.8} fill="currentColor" aria-hidden="true" />
             Stop
+          </button>
+        </div>
+      )}
+
+      {/* The native core dropped this shot (Z-125): the worker's own words, and the one action that can fix it. */}
+      {disconnect !== null && activeItem && (
+        <div className="stage-recover" role="alert" data-core-disconnect="true">
+          <span className="stage-recover-icon" aria-hidden="true">
+            <AlertTriangle className="size-4" />
+          </span>
+          <span className="stage-recover-text">
+            <strong>The native core dropped this shot</strong>
+            <span className="stage-recover-why" title={disconnect.message}>
+              {disconnect.message}
+            </span>
+            <span className="stage-recover-note">{readiness.reason}</span>
+          </span>
+          <button
+            type="button"
+            className="stage-recover-act"
+            disabled={!readiness.enabled}
+            onClick={() => handleRegenerate(activeItem, "same")}
+            title={readiness.reason}
+          >
+            <RefreshCw className="size-3.5" aria-hidden="true" />
+            {readiness.label}
           </button>
         </div>
       )}

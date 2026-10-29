@@ -1,0 +1,130 @@
+/**
+ * When the native core drops a job, and what the Studio can honestly offer afterwards (Z-125).
+ *
+ * Z-100 proved the shape of the failure: a forced-native dispatch runs, the core dies mid-denoise, and the worker
+ * lands a terminal `job_failed` naming the disconnect —
+ * `"ProtocolError: native core protocol: peer closed the channel mid-frame"` — with no silent fallback to the
+ * Python generator. A route that names the core with no reachable core raises `NativeCoreUnavailable`, which lands
+ * the same way.
+ *
+ * The gateway publishes **no error code** for that yet, so the Studio cannot read `NATIVE_CORE_DISCONNECTED` off
+ * the wire: it recognises the worker's own words, and will prefer an explicit `code` / `error_code` the moment one
+ * exists (the constant is here so the two sides agree on the spelling). Everything about the classification is in
+ * this module, so the banner, the retry gate and the probe cannot disagree about what a disconnect is.
+ *
+ * The retry rule is the other half: a retry is only offered once it can work. While the gateway reports the core
+ * still down, the button waits; when the health poll reports it connected, the button arms itself. That is what
+ * "1-click Retry Shot once core reconnects" means in practice - no dead button, no silent second failure.
+ */
+
+/** The code this Studio classifies a dropped core under, and the spelling to use when the gateway publishes one. */
+export const CORE_DISCONNECT_CODE = "NATIVE_CORE_DISCONNECTED";
+
+export interface CoreDisconnect {
+  /** Always `CORE_DISCONNECT_CODE` for now: the gateway's own code when it sends one, ours when it does not. */
+  code: string;
+  /** The worker's words, exactly as they arrived, for the banner's detail line. */
+  message: string;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
+}
+
+function text(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/**
+ * The phrases the worker and the bridge use when the core is gone. They are matched against the failure text, not
+ * against a category, because that text is the only thing the gateway sends today.
+ */
+const DISCONNECT_PATTERNS: ReadonlyArray<RegExp> = [
+  /native[\s_-]?core/i,
+  /zethus[\s_-]?core/i,
+  /NativeCoreUnavailable/,
+  /peer closed the channel/i,
+  /core (?:disconnected|unavailable|not connected|is down)/i,
+];
+
+/**
+ * The core disconnect a failed job carries, or null when the failure is something else (a VRAM refusal, a cancel,
+ * a bad prompt). Reads a terminal event (`{event, error, code?}`) or a job record; never throws.
+ */
+export function readCoreDisconnect(raw: unknown): CoreDisconnect | null {
+  const wire = asRecord(raw);
+  if (wire === null) return null;
+  const code = text(wire.code) || text(wire.error_code) || text(wire.kind);
+  const message = text(wire.error) || text(wire.message) || text(wire.detail);
+  if (code === CORE_DISCONNECT_CODE) {
+    return { code, message: message || "The native core disconnected." };
+  }
+  if (message !== "" && DISCONNECT_PATTERNS.some((pattern) => pattern.test(message))) {
+    return { code: CORE_DISCONNECT_CODE, message };
+  }
+  return null;
+}
+
+/**
+ * The patch a terminal `job_failed` puts on its shot. A core disconnect keeps the worker's words and marks the
+ * shot's `failureKind`, which is what makes the banner appear; every other failure is left exactly as it was
+ * (the stage's own plain-language line), so this cannot change how an ordinary error reads.
+ */
+export function failurePatchOf(raw: unknown): {
+  status: "error";
+  failure?: string;
+  failureKind?: "core_disconnect";
+} {
+  const disconnect = readCoreDisconnect(raw);
+  if (disconnect === null) return { status: "error" };
+  return { status: "error", failure: disconnect.message, failureKind: "core_disconnect" };
+}
+
+export interface RetryReadiness {
+  /** True when pressing Retry Shot can do something. */
+  enabled: boolean;
+  /** What the button reads. */
+  label: string;
+  /** Why, in one line: the banner shows it under the button. */
+  reason: string;
+}
+
+/**
+ * Whether Retry Shot may be pressed, from the shot's failure and what the gateway says about the core.
+ *
+ * `coreConnected` is `undefined` when the gateway publishes nothing about a core (an older build, or one with no
+ * routing at all). A retry is still offered then: pressing it re-sends the same shot, and the route decides again
+ * - what the Studio must not do is claim the core is back when nobody said so.
+ */
+export function retryReadiness(
+  disconnect: CoreDisconnect | null | undefined,
+  coreConnected: boolean | undefined
+): RetryReadiness {
+  if (!disconnect) {
+    return {
+      enabled: false,
+      label: "Retry Shot",
+      reason: "This shot did not fail on the native core.",
+    };
+  }
+  if (coreConnected === false) {
+    return {
+      enabled: false,
+      label: "Waiting for the core",
+      reason:
+        "The gateway still reports the native core disconnected. Retry Shot arms itself as soon as it is back.",
+    };
+  }
+  if (coreConnected === true) {
+    return {
+      enabled: true,
+      label: "Retry Shot",
+      reason: "The native core is connected again; this runs the same prompt, seed and settings.",
+    };
+  }
+  return {
+    enabled: true,
+    label: "Retry Shot",
+    reason: "The gateway does not report the core's state; Retry Shot sends the same request again.",
+  };
+}

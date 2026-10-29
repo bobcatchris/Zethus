@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { Activity, ShieldCheck } from "lucide-react";
 import { counterLabel } from "@/lib/develop";
 import {
+  modelBadgeOf,
   vramRetentionSuspected,
   vramViewsLabel,
   type EngineMetrics,
+  type EngineModelState,
   type VramOsSource,
 } from "@/store/useEngineStore";
 import { cn } from "@/lib/utils";
@@ -38,6 +40,7 @@ export function HardwareStatusPill({
   totalSteps,
   stepTime,
   metrics,
+  model,
 }: {
   isGenerating: boolean;
   /** Telemetry phase: names what the counter counts (layers while loading, tiles while decoding). */
@@ -47,6 +50,8 @@ export function HardwareStatusPill({
   stepTime: number;
   /** The engine store's figures: the effective dedicated memory, the spill, the throughput and both views. */
   metrics: EngineMetrics;
+  /** What is resident (Z-125): the badge says `UNLOADED (IDLE)` after an idle unload rather than nothing. */
+  model: EngineModelState;
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -58,6 +63,7 @@ export function HardwareStatusPill({
   const gaugePct = Math.min(100, (dedicatedVramMb / VRAM_BUDGET_MB) * 100);
   const views = vramViewsLabel(metrics);
   const retention = vramRetentionSuspected(metrics);
+  const badge = modelBadgeOf(model);
 
   // Close the flyout when clicking anywhere outside it.
   useEffect(() => {
@@ -85,7 +91,18 @@ export function HardwareStatusPill({
       >
         <span className="hw-dot" aria-hidden="true" />
         <span className="hw-text">
-          <span className="hw-name">RX 7900 XTX</span>
+          <span className="hw-name-row">
+            <span className="hw-name">RX 7900 XTX</span>
+            {badge !== null && (
+              <span
+                className={cn("hw-model", `is-${badge.tone}`)}
+                data-model-state={model.state}
+                title={badge.detail}
+              >
+                {badge.label}
+              </span>
+            )}
+          </span>
           <span className="hw-line">
             {isGenerating ? (
               <>

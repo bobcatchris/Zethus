@@ -11,6 +11,7 @@ import { useZethusStore } from "@/store/useZethusStore";
 export function HardwareDock() {
   const telemetry = useZethusStore((s) => s.telemetry);
   const metrics = useEngineStore((s) => s.metrics);
+  const model = useEngineStore((s) => s.model);
   const isGenerating =
     telemetry?.status === "loading" ||
     telemetry?.status === "enhancing" ||
@@ -24,6 +25,7 @@ export function HardwareDock() {
       totalSteps={telemetry?.total_steps ?? 0}
       stepTime={telemetry?.step_time_s ?? 0}
       metrics={metrics}
+      model={model}
     />
   );
 }

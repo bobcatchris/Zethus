@@ -589,6 +589,85 @@
     color: var(--text);
   }
 
+  /* The native core dropped the shot (Z-125): what the worker said, and the one action that can fix it. */
+  .stage-recover {
+    position: absolute;
+    top: 52px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(560px, calc(100% - 32px));
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 9px 12px;
+    border-radius: 12px;
+    border: 1px solid rgba(245, 158, 11, 0.45);
+    background: var(--surface);
+    box-shadow: var(--lift);
+  }
+
+  .stage-recover-icon {
+    display: flex;
+    flex: none;
+    color: #f59e0b;
+  }
+
+  .stage-recover-text {
+    flex: 1 1 220px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .stage-recover-text strong {
+    font-size: 12px;
+    font-weight: 620;
+    color: var(--text);
+  }
+
+  .stage-recover-why {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .stage-recover-note {
+    font-size: 10.5px;
+    line-height: 1.35;
+    color: var(--text-3);
+  }
+
+  .stage-recover-act {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 11px;
+    border-radius: 9px;
+    border: 1px solid rgba(245, 158, 11, 0.5);
+    background: rgba(245, 158, 11, 0.12);
+    color: #f59e0b;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .stage-recover-act:hover:not(:disabled) {
+    background: rgba(245, 158, 11, 0.2);
+  }
+
+  .stage-recover-act:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+
   /* On a phone the meta line wraps instead of pushing the prompt off the edge (360 px). */
   @media (max-width: 560px) {
     .stage-meta {
@@ -2513,10 +2592,47 @@
     gap: 1px;
   }
 
+  .hw-name-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
   .hw-name {
     font-size: 11.5px;
     font-weight: 650;
     letter-spacing: 0.02em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* What is resident (Z-125): LOADED, UNLOADED (IDLE) after an idle unload, WORKER EXITED after an idle exit. */
+  .hw-model {
+    flex: none;
+    padding: 0 5px;
+    border-radius: 999px;
+    border: 1px solid var(--border-2);
+    font-size: 8.5px;
+    font-weight: 650;
+    letter-spacing: 0.05em;
+    color: var(--text-3);
+    white-space: nowrap;
+  }
+
+  .hw-model.is-loaded {
+    border-color: rgba(16, 185, 129, 0.45);
+    color: #10b981;
+  }
+
+  .hw-model.is-idle {
+    border-color: rgba(245, 158, 11, 0.45);
+    color: #f59e0b;
+  }
+
+  .hw-model.is-gone {
+    border-style: dashed;
   }
 
   .hw-line {

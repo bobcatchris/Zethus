@@ -80,6 +80,22 @@ export interface RouteAnnouncement {
 /** Rolling iteration-time history (s/it) feeding the HUD sparkline. */
 export const MAX_STEP_HISTORY = 240;
 
+/**
+ * A worker event about what is resident in the engine rather than about a step: the pipeline loading, the idle
+ * unload (Z-034/Z-099) and the idle exit (Z-095). Kept apart from `telemetry` because none of them is a progress
+ * report - a `idle_unload` arriving mid-HUD must not reset the step counter, and the HUD's model badge is the only
+ * thing that reads it.
+ */
+export interface EngineLoadEvent {
+  event: "model_loaded" | "idle_unload" | "worker_idle_exit";
+  /** The family the worker named, when it named one. */
+  family: string | null;
+  /** Seconds the worker had been idle (the unload and the exit both say). */
+  idleS: number | null;
+  /** Monotonic bump so an effect can depend on the event's identity. */
+  version: number;
+}
+
 interface ZethusState {
   connection: ConnectionState;
   telemetry: TelemetryPacket | null;
@@ -90,6 +106,8 @@ interface ZethusState {
   jobOutcome: JobOutcome | null;
   /** The last routing decision the gateway announced, with the job it belongs to (Z-119). */
   route: RouteAnnouncement | null;
+  /** The last load/unload/exit event the worker emitted (Z-099 / Z-125). */
+  loadEvent: EngineLoadEvent | null;
   connect: () => void;
   disconnect: () => void;
   ingestPacket: (packet: TelemetryPacket) => void;
@@ -187,6 +205,7 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
   frameVersion: 0,
   jobOutcome: null,
   route: null,
+  loadEvent: null,
 
   connect: () => {
     if (
@@ -346,6 +365,22 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
             jobId: typeof raw.job_id === "string" ? raw.job_id : "",
             provenance,
             version: (state.route?.version ?? 0) + 1,
+          },
+        }));
+        break;
+      }
+      case "model_loaded":
+      case "idle_unload":
+      case "worker_idle_exit": {
+        // What is resident, not how far the job got: the HUD's model badge reads this, and the step counter is
+        // left alone. A `model_loaded` before the first packet still seeds an idle HUD, as it always did.
+        if (get().telemetry === null) get().ingestPacket(normalizeTelemetryPacket(raw));
+        set((state) => ({
+          loadEvent: {
+            event: raw.event as EngineLoadEvent["event"],
+            family: typeof raw.family === "string" && raw.family !== "" ? raw.family : null,
+            idleS: optNum(raw.idle_s) ?? null,
+            version: (state.loadEvent?.version ?? 0) + 1,
           },
         }));
         break;

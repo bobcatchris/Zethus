@@ -46,6 +46,8 @@ interface EngineStoreState {
   metrics: EngineMetrics;
   /** Which process runs the models: the Python worker today, `zethus-core` once the native backend lands. */
   engine: EngineIdentity;
+  /** What is resident in the engine right now (Z-125): loaded, idle-unloaded, or the worker gone. */
+  model: EngineModelState;
   fetchSettings: () => Promise<void>;
   /** Re-read the health alone (the pill's poll): hardware, engine and, if the socket is silent, the memory. */
   refreshHealth: () => Promise<void>;
@@ -228,6 +230,103 @@ export function vramRetentionSuspected(metrics: EngineMetrics): boolean {
   return metrics.vram_os_mb > metrics.vram_runtime_mb + 512;
 }
 
+// -----------------------------------------------------------------------------------------------------------
+// What is resident (Z-125)
+//
+// The worker says when it loads a pipeline (`model_loaded`), when it unloads one after being idle (`idle_unload`,
+// Z-034/Z-099) and when it exits so Windows can reclaim the segments it still holds (`worker_idle_exit`, Z-095).
+// Those are facts about the process, not about a job, so they live beside the metrics and drive one badge: the
+// card in the sidebar says `LOADED`, `UNLOADED (IDLE)` or `WORKER EXITED` instead of leaving the user to guess why
+// the next render is slow.
+// -----------------------------------------------------------------------------------------------------------
+
+export type ModelLoadState = "unknown" | "loaded" | "unloaded" | "exited";
+
+export interface EngineModelState {
+  state: ModelLoadState;
+  /** The family the worker named, when it named one. */
+  family: string | null;
+  /** Seconds the worker had been idle when it unloaded or exited. */
+  idleS: number | null;
+  /** The event that set this ("model_loaded", "idle_unload", "worker_idle_exit"). */
+  event: string | null;
+  updated_at: number;
+}
+
+export const UNKNOWN_MODEL_STATE: EngineModelState = {
+  state: "unknown",
+  family: null,
+  idleS: null,
+  event: null,
+  updated_at: 0,
+};
+
+/** The state one load event puts the badge in; an event this build does not know leaves it where it was. */
+export function readModelState(
+  event: { event: string; family: string | null; idleS: number | null } | null | undefined,
+  previous: EngineModelState
+): EngineModelState {
+  if (!event) return previous;
+  const state: ModelLoadState | null =
+    event.event === "model_loaded"
+      ? "loaded"
+      : event.event === "idle_unload"
+        ? "unloaded"
+        : event.event === "worker_idle_exit"
+          ? "exited"
+          : null;
+  if (state === null) return previous;
+  return {
+    state,
+    family: event.family ?? previous.family,
+    idleS: event.idleS,
+    event: event.event,
+    updated_at: Date.now(),
+  };
+}
+
+export interface ModelBadge {
+  /** What the card prints. */
+  label: string;
+  tone: "loaded" | "idle" | "gone";
+  /** One line for the tooltip: what happened and what the next job will do about it. */
+  detail: string;
+}
+
+/**
+ * The card's model badge, or null while nothing has reported. `UNLOADED (IDLE)` is the state that matters: the
+ * weights are gone from the card, the next job pays the load again, and the reason is the idle timeout rather
+ * than a failure.
+ */
+export function modelBadgeOf(state: EngineModelState): ModelBadge | null {
+  const idle = state.idleS !== null && Number.isFinite(state.idleS) ? ` after ${Math.round(state.idleS)} s idle` : "";
+  const family = state.family ?? "The model";
+  switch (state.state) {
+    case "loaded":
+      return {
+        label: "LOADED",
+        tone: "loaded",
+        detail: `${family} is resident; the next job reuses it.`,
+      };
+    case "unloaded":
+      return {
+        label: "UNLOADED (IDLE)",
+        tone: "idle",
+        detail: `${family} was unloaded${idle}; the next job loads it again.`,
+      };
+    case "exited":
+      return {
+        label: "WORKER EXITED",
+        tone: "gone",
+        detail:
+          `The worker exited${idle} so Windows reclaims the segments it still held; the gateway respawns it ` +
+          "on the next job.",
+      };
+    default:
+      return null;
+  }
+}
+
 /** The `hardware` block, with the flat fields of an older gateway filled in (msg-011 item 2). */
 function readHardware(health: Record<string, unknown>): HardwareInfo | null {
   const limits = (health.limits ?? {}) as Record<string, unknown>;
@@ -293,6 +392,7 @@ export const useEngineStore = create<EngineStoreState>()((set, get) => ({
   saving: false,
   metrics: EMPTY_ENGINE_METRICS,
   engine: UNKNOWN_ENGINE,
+  model: UNKNOWN_MODEL_STATE,
 
   fetchSettings: async () => {
     set({ status: get().status === "ready" ? "ready" : "loading", error: null });
@@ -376,6 +476,10 @@ export const useEngineStore = create<EngineStoreState>()((set, get) => ({
     if (detachTelemetry !== null) return detachTelemetry;
     // The socket store keeps one telemetry object; every change to it carries whatever figures arrived.
     const unsubscribe = useZethusStore.subscribe((state, previous) => {
+      // what is resident rides on the same socket, but is not a step: the model badge follows it (Z-125)
+      if (state.loadEvent !== null && state.loadEvent !== previous.loadEvent) {
+        set((current) => ({ model: readModelState(state.loadEvent, current.model) }));
+      }
       if (state.telemetry === null || state.telemetry === previous.telemetry) return;
       get().ingestTelemetry(state.telemetry as unknown as Record<string, unknown>);
     });

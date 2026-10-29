@@ -22,6 +22,7 @@ import {
 } from "@/lib/gateway";
 import { closestAspectPreset } from "@/components/stage/ingest";
 import { isFurtherAlong } from "@/lib/develop";
+import { failurePatchOf } from "@/lib/coreDisconnect";
 import { interruptedShots, planReattach } from "@/lib/reattach";
 import { canDock } from "@/lib/shellLayout";
 import { useShellMode, useShellWindow } from "@/lib/useShell";
@@ -200,7 +201,9 @@ export default function App() {
     const provenance = jobOutcome.provenance ? { ...jobOutcome.provenance } : {};
     for (const item of running) {
       if (jobOutcome.event === "job_failed") {
-        store.updateItem(item.id, { status: "error", ...provenance });
+        // A dropped native core is not an ordinary refusal: the worker's own words are kept and the shot is marked
+        // so the stage can offer Retry Shot (Z-125). Every other failure stays exactly as it was.
+        store.updateItem(item.id, { ...failurePatchOf({ error: jobOutcome.error }), ...provenance });
         continue;
       }
       const mediaUrl = jobOutcome.videoUrl ?? jobOutcome.imageUrl;
