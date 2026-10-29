@@ -1,7 +1,7 @@
 // Probe for the reel's export frame rate (BOARD Z-033):
-//   frontend/src/lib/reel.ts            the three rates, the readout at each, and the request body
+//   frontend/src/lib/reel.ts            the three rates (24 / 48 / 60 since Z-124), the readout at each, the body
 //   frontend/src/store/useReelStore.ts  the chosen rate, kept under zethus-reel
-//   backend/app/engine/exporter.py      what the gateway does with it: resample at 30, interpolate at 60
+//   backend/app/engine/exporter.py      what the gateway does with it: resample at 24, interpolate above 30 (48, 60)
 //
 //   node tools/ops/probe_exporter_fps.mjs
 //
@@ -94,27 +94,29 @@ const reel = [clip("a"), clip("b")];
 
 // -- 1. the rates the tray offers -----------------------------------------------------------------------------------
 console.log("\n# the rates");
-check("three choices: 24, 30, 60", show(REEL_FPS_CHOICES) === show([24, 30, 60]), show(REEL_FPS_CHOICES));
+check("three choices: 24, 48, 60", show(REEL_FPS_CHOICES) === show([24, 48, 60]), show(REEL_FPS_CHOICES));
 check("the default is the clips' own rate", DEFAULT_EXPORT_FPS === 24);
 check("a stored rate is brought back to a choice",
-  [24, 30, 60].every((fps) => normalizeExportFps(fps) === fps));
+  [24, 48, 60].every((fps) => normalizeExportFps(fps) === fps));
+check("a reel saved while 30 was offered comes back at 24", normalizeExportFps(30) === 24);
 check("anything else falls back to 24",
   [0, 25, -60, 120, "60", null, undefined, Number.NaN].every((value) => normalizeExportFps(value) === 24),
   show([0, 25, -60, 120, "60", null, undefined].map(normalizeExportFps)));
 check("a stored 59.94 is the nearest choice (60), not a rejection", normalizeExportFps(59.94) === 60,
   String(normalizeExportFps(59.94)));
-check("60 is the rate that has to invent frames; 30 only resamples",
-  interpolatesAt(60) === true && interpolatesAt(30) === false && interpolatesAt(24) === false);
+check("48 and 60 are the rates that have to invent frames; 24 only resamples",
+  interpolatesAt(48) === true && interpolatesAt(60) === true && interpolatesAt(24) === false);
+check("...and the line is the exporter's own (> 30), not the chip list", interpolatesAt(30) === false);
 
 // -- 2. the readout ---------------------------------------------------------------------------------------------------
 console.log("\n# the readout");
 const at24 = reelTotals(reel, 24);
-const at30 = reelTotals(reel, 30);
+const at48 = reelTotals(reel, 48);
 const at60 = reelTotals(reel, 60);
 check("the duration does not change with the rate",
-  at24.seconds === at30.seconds && at30.seconds === at60.seconds && at24.seconds === 4, show([at24.seconds, at60.seconds]));
-check("the frame count does", at24.frames === 96 && at30.frames === 120 && at60.frames === 240,
-  show([at24.frames, at30.frames, at60.frames]));
+  at24.seconds === at48.seconds && at48.seconds === at60.seconds && at24.seconds === 4, show([at24.seconds, at60.seconds]));
+check("the frame count does", at24.frames === 96 && at48.frames === 192 && at60.frames === 240,
+  show([at24.frames, at48.frames, at60.frames]));
 check("the readout names the rate it will be written at",
   describeReel(reel, 24) === "2 clips · 4.0s · 96 frames at 24 fps" && describeReel(reel, 60) === "2 clips · 4.0s · 240 frames at 60 fps",
   `${describeReel(reel, 24)} | ${describeReel(reel, 60)}`);
@@ -123,11 +125,11 @@ check("the default readout is unchanged", describeReel(reel) === "2 clips · 4.0
 // -- 3. the request body -----------------------------------------------------------------------------------------------
 console.log("\n# the request body");
 const body24 = concatPayload(reel, 24);
-const body30 = concatPayload(reel, 30);
+const body48 = concatPayload(reel, 48);
 const body60 = concatPayload(reel, 60);
-check("the body carries the rate", body24.fps === 24 && body30.fps === 30 && body60.fps === 60);
-check("24 and 30 ask for no interpolation", body24.interpolate === false && body30.interpolate === false);
-check("60 asks for it", body60.interpolate === true);
+check("the body carries the rate", body24.fps === 24 && body48.fps === 48 && body60.fps === 60);
+check("24 asks for no interpolation", body24.interpolate === false);
+check("48 and 60 ask for it", body48.interpolate === true && body60.interpolate === true);
 check("a junk rate is normalised on the way out", concatPayload(reel, 25).fps === 24);
 check("the clips are unchanged by the rate", show(body60.clips) === show(body24.clips), show(body60.clips[0]));
 check("the body is JSON-serialisable as it stands", (() => {

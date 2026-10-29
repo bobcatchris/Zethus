@@ -35,14 +35,20 @@ export interface ReelClip {
 /** The rate a clip is assumed to run at when the catalogue does not say (Wan 2.2 and LTX-2.5 are 24/25). */
 export const DEFAULT_REEL_FPS = 24;
 
-/** The rates a reel can be exported at (Z-033): the clip's own, a broadcast 30, and 60 with frame interpolation. */
-export const REEL_FPS_CHOICES = [24, 30, 60] as const;
+/**
+ * The rates a reel can be exported at (Z-033, re-cut to 24 / 48 / 60 by Z-124): the clip's own rate, a 48 fps
+ * cut, and 60 fps. Both above 30 ask the exporter to invent the frames between the clip's own (`minterpolate`),
+ * which is the exporter's own rule (`target_fps > 30`), so the tray's label and the ffmpeg call cannot disagree.
+ * 30 is gone: a broadcast rate was the old middle choice, and the reel's other two are the ones people cut at.
+ */
+export const REEL_FPS_CHOICES = [24, 48, 60] as const;
 export type ReelFps = (typeof REEL_FPS_CHOICES)[number];
 export const DEFAULT_EXPORT_FPS: ReelFps = 24;
 
 /**
- * A stored or clicked rate brought back to one of the three choices: 60 is the only one that asks the exporter to
- * interpolate (below it, the frames are resampled, not invented), and anything unrecognised is the default.
+ * A stored or clicked rate brought back to one of the three choices: 48 and 60 are the ones that ask the exporter
+ * to interpolate (below 31 the frames are resampled, not invented), and anything unrecognised — including a reel
+ * saved while 30 was still offered — is the default.
  */
 export function normalizeExportFps(value: unknown): ReelFps {
   const fps = typeof value === "number" ? Math.round(value) : Number.NaN;
@@ -50,10 +56,11 @@ export function normalizeExportFps(value: unknown): ReelFps {
 }
 
 /**
- * True when the rate asks the exporter to invent frames rather than resample them. 60 is that rate: 30 fps from a
- * 24 fps clip is a resample (each frame is still a real one), while 60 has to interpolate between them. This is the
- * same line the exporter draws (`target_fps > 30`), so the tray's "interpolated" label cannot promise something the
- * gateway will not do.
+ * True when the rate asks the exporter to invent frames rather than resample them. 48 and 60 are those rates:
+ * 48 fps from a 24 fps clip is not a resample the exporter can do by dropping or repeating frames in its join, so
+ * `concat_clips` interpolates at anything above 30. This is the same line the exporter draws
+ * (`interpolate = interpolate or target_fps > 30`), so the tray's label cannot promise something the gateway
+ * will not do.
  */
 export function interpolatesAt(fps: number): boolean {
   return fps > 30;
@@ -239,6 +246,149 @@ export interface ConcatClipPayload {
   url: string;
   start_frame: number;
   end_frame: number;
+}
+
+// -----------------------------------------------------------------------------------------------------------
+// The trim handles (Z-124)
+//
+// The tray draws the clip's whole length as a bar and the playing part as a lit window between two handles. The
+// arithmetic that decides where a handle sits, and which frame a pointer at a given place on the bar means, is
+// here rather than in the component: the bar can be probed, and a handle cannot drift off the frame the payload
+// says it is on.
+// -----------------------------------------------------------------------------------------------------------
+
+/** Where the two handles sit on the bar, as percentages of the clip's own length. */
+export function trimWindow(clip: Pick<ReelClip, "frames" | "startFrame" | "endFrame">): {
+  startPct: number;
+  endPct: number;
+} {
+  const frames = Math.max(1, whole(clip.frames, 1));
+  const start = Math.min(Math.max(0, whole(clip.startFrame, 0)), frames);
+  const end = Math.min(Math.max(start, whole(clip.endFrame, frames)), frames);
+  const pct = (frame: number) => Math.round((frame / frames) * 10000) / 100;
+  return { startPct: pct(start), endPct: pct(end) };
+}
+
+/**
+ * The frame a pointer at `fraction` of the bar lands on: 0 at the left edge, `frames` at the right one, whole
+ * frames in between, clamped so a drag that runs off the bar cannot produce a frame the clip does not have.
+ */
+export function frameAtFraction(frames: number, fraction: number): number {
+  const total = Math.max(1, whole(frames, 1));
+  const clamped = Number.isFinite(fraction) ? Math.min(1, Math.max(0, fraction)) : 0;
+  return Math.min(total, Math.max(0, Math.round(clamped * total)));
+}
+
+/** How far a handle moved, in frames, for a drag across `pixels` of a bar `barPixels` wide. */
+export function framesForPixels(frames: number, pixels: number, barPixels: number): number {
+  if (!Number.isFinite(barPixels) || barPixels <= 0) return 0;
+  return Math.round((pixels / barPixels) * Math.max(1, whole(frames, 1)));
+}
+
+/**
+ * One clip's audio track, as measured in the browser (`lib/waveform.ts` decodes the file and reads its peaks).
+ * "unreadable" is a clip whose audio could not be decoded — a clip with no audio track and a clip in a codec the
+ * decoder does not know look the same from here, so the tray says "no readable audio" rather than "silent".
+ */
+export type ClipAudioState = "unknown" | "audio" | "silent" | "unreadable";
+
+/** What the reel knows about the audio of the clips on it, and what the exporter will therefore do with it. */
+export interface ReelAudioSummary {
+  total: number;
+  /** Clips whose file carries a readable audio track. */
+  withAudio: number;
+  /** Clips measured and found to carry no readable audio. */
+  withoutAudio: number;
+  /** Clips not measured yet. */
+  unknown: number;
+  /**
+   * What the join will do with the sound, from the exporter's own rule (`exporter.concat_clips`): audio rides
+   * along only when **every** clip has it; a mixed reel is joined picture-only rather than given a silent track
+   * that pretends to be sound.
+   */
+  mode: "joined" | "picture_only" | "silent" | "measuring";
+  /** The badge's words. */
+  label: string;
+  /** The badge's tooltip: what was measured, and what the exporter will do about it. */
+  detail: string;
+}
+
+/**
+ * The reel's audio badge, from the per-clip measurements. A clip nobody measured counts as unknown, so the badge
+ * says "measuring" rather than guessing; once every clip is measured the mode mirrors `concat_clips`'s rule, and
+ * the detail names the clips' count instead of claiming a sync the exporter does not promise.
+ */
+export function reelAudioSummary(
+  clips: readonly ReelClip[],
+  states: Readonly<Record<string, ClipAudioState>> = {}
+): ReelAudioSummary {
+  const total = clips.length;
+  let withAudio = 0;
+  let unknown = 0;
+  for (const clip of clips) {
+    const state = states[clip.id] ?? "unknown";
+    if (state === "audio") withAudio += 1;
+    else if (state === "unknown") unknown += 1;
+  }
+  const withoutAudio = total - withAudio - unknown;
+
+  if (total === 0) {
+    return {
+      total,
+      withAudio,
+      withoutAudio,
+      unknown,
+      mode: "silent",
+      label: "AUDIO -",
+      detail: "No clips on the reel yet.",
+    };
+  }
+  if (unknown > 0) {
+    return {
+      total,
+      withAudio,
+      withoutAudio,
+      unknown,
+      mode: "measuring",
+      label: "AUDIO ...",
+      detail: `Reading the clips' audio tracks (${unknown} of ${total} still to measure).`,
+    };
+  }
+  if (withAudio === total) {
+    return {
+      total,
+      withAudio,
+      withoutAudio,
+      unknown,
+      mode: "joined",
+      label: `AUDIO ${withAudio}/${total}`,
+      detail:
+        `All ${total} clip${total === 1 ? " carries" : "s carry"} a readable audio track; the exporter joins the ` +
+        "pictures and their sound together, each trimmed to the same frames.",
+    };
+  }
+  if (withAudio === 0) {
+    return {
+      total,
+      withAudio,
+      withoutAudio,
+      unknown,
+      mode: "silent",
+      label: `AUDIO 0/${total}`,
+      detail: `None of the ${total} clips reports a readable audio track, so the export has no sound.`,
+    };
+  }
+  return {
+    total,
+    withAudio,
+    withoutAudio,
+    unknown,
+    mode: "picture_only",
+    label: `AUDIO ${withAudio}/${total}`,
+    detail:
+      `${withAudio} of ${total} clips carry audio. The exporter joins a reel like this picture-only rather than ` +
+      "giving it a silent track that pretends to be sound, so this export will have no sound.",
+  };
 }
 
 /**
