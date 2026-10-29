@@ -4,9 +4,9 @@
   "engine": "backend/engine/models/minimax_h3/veda",
   "rules": {
     "layout": "tiling.build_tile_layout, read through backend/engine/models/minimax_h3/veda/tiling.py",
-    "pool": "attention.pool_tiles: FP32 mean / max / min over a tile's real rows, padding excluded from the extrema",
+    "pool": "attention.pool_tiles: FP32 mean / max / min over a tile's real rows, padding excluded from the extrema; the q side rides under /features and the k side the predictor reads under /features_k",
     "selection": "selection.column_blocks + select + block_mask + tile_index_list (the Torch path; --capture compares it with the Triton preprocess.indices production actually runs)",
-    "scores": "the predictor's own scores: rotate the pooled features by the checkpoint's group Hadamard, multiply by the dequantised INT8 weight, add the pooled mean back, dot in FP32 over sqrt(128) (attention.PredictorHead.forward). /scores_stand_in holds the old pooled-mean stand-in, which is recorded only to show the two paths differ and is not what the selection tables come from. Every layer asked for gets its own /scores@<layer>, /index@<layer> and /count@<layer>, listed under by_layer; the plain /scores, /index and /count are the first of them."
+    "scores": "the predictor's own scores: rotate the pooled features by the checkpoint's group Hadamard, multiply by the dequantised INT8 weight, add the pooled mean back, dot in FP32 over sqrt(128) (attention.PredictorHead.forward). /scores_stand_in holds the old pooled-mean stand-in, which is recorded only to show the two paths differ and is not what the selection tables come from. Every layer asked for gets its own /scores@<layer>, /index@<layer> and /count@<layer>, listed under by_layer; the plain /scores, /index and /count are the first of them. Each layer also carries what the predictor multiplied, under predictor_tensors keyed by layer: /wq_int8 and /wk_int8 (I8, [heads, 128, 384]) with their /wq_scale and /wk_scale (F32, [heads, 128]), /rotated_q and /rotated_k (BF16, the group Hadamard of the pooled features) and /q_hat and /k_hat (F32, after the linear and the residual)."
   },
   "predictor": {
     "path": "ckpts\\minimax_h3\\minimax_h3_t2va_veda_predictor_int8_convrot.safetensors",
@@ -15,6 +15,7 @@
     "keep_ratio": "0.1",
     "used": true,
     "rule": "int8_convrot, group Hadamard 64, weight dequantised as INT8 x FP32 row scale",
+    "group_hadamard": 64,
     "tensors_per_layer": 112,
     "weight_shape": [
       128,
@@ -140,6 +141,17 @@
         "sha256": "8d3ef947c6b96cfe44431bb2040e579ed8081d63f22eebce274a0eb938fff812",
         "bytes": 2752512
       },
+      "features_k": {
+        "name": "2x8x8/features_k",
+        "dtype": "F32",
+        "shape": [
+          56,
+          32,
+          384
+        ],
+        "sha256": "28e7ec7be4d0ba01789b0116ee1a337c81711b4537980590f5f630dad49a216a",
+        "bytes": 2752512
+      },
       "perm": {
         "name": "2x8x8/perm",
         "dtype": "I64",
@@ -201,6 +213,184 @@
         "bytes": 229376
       },
       "predictor_layer": 0,
+      "predictor_tensors": {
+        "0": {
+          "wq_int8": {
+            "name": "2x8x8/wq_int8@0",
+            "dtype": "I8",
+            "shape": [
+              56,
+              128,
+              384
+            ],
+            "sha256": "189a77cefb01c26f3db116dbbf39c6307db2ceaf4b462ed6202cbc9331934bcb",
+            "bytes": 2752512
+          },
+          "wq_scale": {
+            "name": "2x8x8/wq_scale@0",
+            "dtype": "F32",
+            "shape": [
+              56,
+              128
+            ],
+            "sha256": "2e34fd1a6cf5592ccebbbc2d85f8a2a48564814de57c17d9ff7ea4a866689453",
+            "bytes": 28672
+          },
+          "wk_int8": {
+            "name": "2x8x8/wk_int8@0",
+            "dtype": "I8",
+            "shape": [
+              56,
+              128,
+              384
+            ],
+            "sha256": "a8b73296b59f85495f756bc2879434b4e6256c42039f009b5c5e5651bd14bc1c",
+            "bytes": 2752512
+          },
+          "wk_scale": {
+            "name": "2x8x8/wk_scale@0",
+            "dtype": "F32",
+            "shape": [
+              56,
+              128
+            ],
+            "sha256": "4d32518ab6be0e0222bba30478a1e52d38d7fcc06eab748e91eb3e50dcefe049",
+            "bytes": 28672
+          },
+          "rotated_q": {
+            "name": "2x8x8/rotated_q@0",
+            "dtype": "BF16",
+            "shape": [
+              56,
+              32,
+              384
+            ],
+            "sha256": "61718874b596dbfa54ff80021ac7dba288cfa24e2da7aeaf058f2a00c5a79df7",
+            "bytes": 1376256
+          },
+          "rotated_k": {
+            "name": "2x8x8/rotated_k@0",
+            "dtype": "BF16",
+            "shape": [
+              56,
+              32,
+              384
+            ],
+            "sha256": "5bdcb9747b2ca3a9d9514dc2aeb752436973d45aac96ee95136f74e2f20bc897",
+            "bytes": 1376256
+          },
+          "q_hat": {
+            "name": "2x8x8/q_hat@0",
+            "dtype": "F32",
+            "shape": [
+              56,
+              32,
+              128
+            ],
+            "sha256": "2d09f183649df2d10f0903104cc2c3557d1036fd9770a282d837ad86fd29e5ef",
+            "bytes": 917504
+          },
+          "k_hat": {
+            "name": "2x8x8/k_hat@0",
+            "dtype": "F32",
+            "shape": [
+              56,
+              32,
+              128
+            ],
+            "sha256": "ff9ba7a82b59d5e9a901a397f547ebc0805d9adcf597aa28f3c36b7c0e6b2ac9",
+            "bytes": 917504
+          }
+        },
+        "49": {
+          "wq_int8": {
+            "name": "2x8x8/wq_int8@49",
+            "dtype": "I8",
+            "shape": [
+              56,
+              128,
+              384
+            ],
+            "sha256": "422dd9f7667a873e9519ebd409a2a1bf8614b84a811313b601defb3f7ac5df27",
+            "bytes": 2752512
+          },
+          "wq_scale": {
+            "name": "2x8x8/wq_scale@49",
+            "dtype": "F32",
+            "shape": [
+              56,
+              128
+            ],
+            "sha256": "6401dd8275d5a07fa088d1461aeb114c5dc46c01706e4fe84169ad50e7d23874",
+            "bytes": 28672
+          },
+          "wk_int8": {
+            "name": "2x8x8/wk_int8@49",
+            "dtype": "I8",
+            "shape": [
+              56,
+              128,
+              384
+            ],
+            "sha256": "44541d613c1591472d99fc2a5b36fd78124974f023d10d7d64fc6ff32e5debba",
+            "bytes": 2752512
+          },
+          "wk_scale": {
+            "name": "2x8x8/wk_scale@49",
+            "dtype": "F32",
+            "shape": [
+              56,
+              128
+            ],
+            "sha256": "680d605048792a2bed08d06f12ae2c32c2aebd12da1dc2583550d64857147c24",
+            "bytes": 28672
+          },
+          "rotated_q": {
+            "name": "2x8x8/rotated_q@49",
+            "dtype": "BF16",
+            "shape": [
+              56,
+              32,
+              384
+            ],
+            "sha256": "61718874b596dbfa54ff80021ac7dba288cfa24e2da7aeaf058f2a00c5a79df7",
+            "bytes": 1376256
+          },
+          "rotated_k": {
+            "name": "2x8x8/rotated_k@49",
+            "dtype": "BF16",
+            "shape": [
+              56,
+              32,
+              384
+            ],
+            "sha256": "5bdcb9747b2ca3a9d9514dc2aeb752436973d45aac96ee95136f74e2f20bc897",
+            "bytes": 1376256
+          },
+          "q_hat": {
+            "name": "2x8x8/q_hat@49",
+            "dtype": "F32",
+            "shape": [
+              56,
+              32,
+              128
+            ],
+            "sha256": "c68524bd56b1d9751c7adfd1c8f1458a968f89f8223d222fcf41e848b3281351",
+            "bytes": 917504
+          },
+          "k_hat": {
+            "name": "2x8x8/k_hat@49",
+            "dtype": "F32",
+            "shape": [
+              56,
+              32,
+              128
+            ],
+            "sha256": "c42b43df141c062813e8f3481824a5dde6a26a2c7fa05ce475f2597bd9049978",
+            "bytes": 917504
+          }
+        }
+      },
       "by_layer": [
         {
           "layer": 0,
@@ -375,6 +565,17 @@
         "sha256": "85b2eb434237687b029fbacb8d8dbc150cda6a499899f9e10f3b1c808610c6f1",
         "bytes": 2752512
       },
+      "features_k": {
+        "name": "8x2x8/features_k",
+        "dtype": "F32",
+        "shape": [
+          56,
+          32,
+          384
+        ],
+        "sha256": "3affed053dd3735d2eb91d1a407e2256d4648f8834962bce956f8f0c63c962d7",
+        "bytes": 2752512
+      },
       "perm": {
         "name": "8x2x8/perm",
         "dtype": "I64",
@@ -436,6 +637,184 @@
         "bytes": 229376
       },
       "predictor_layer": 0,
+      "predictor_tensors": {
+        "0": {
+          "wq_int8": {
+            "name": "8x2x8/wq_int8@0",
+            "dtype": "I8",
+            "shape": [
+              56,
+              128,
+              384
+            ],
+            "sha256": "189a77cefb01c26f3db116dbbf39c6307db2ceaf4b462ed6202cbc9331934bcb",
+            "bytes": 2752512
+          },
+          "wq_scale": {
+            "name": "8x2x8/wq_scale@0",
+            "dtype": "F32",
+            "shape": [
+              56,
+              128
+            ],
+            "sha256": "2e34fd1a6cf5592ccebbbc2d85f8a2a48564814de57c17d9ff7ea4a866689453",
+            "bytes": 28672
+          },
+          "wk_int8": {
+            "name": "8x2x8/wk_int8@0",
+            "dtype": "I8",
+            "shape": [
+              56,
+              128,
+              384
+            ],
+            "sha256": "a8b73296b59f85495f756bc2879434b4e6256c42039f009b5c5e5651bd14bc1c",
+            "bytes": 2752512
+          },
+          "wk_scale": {
+            "name": "8x2x8/wk_scale@0",
+            "dtype": "F32",
+            "shape": [
+              56,
+              128
+            ],
+            "sha256": "4d32518ab6be0e0222bba30478a1e52d38d7fcc06eab748e91eb3e50dcefe049",
+            "bytes": 28672
+          },
+          "rotated_q": {
+            "name": "8x2x8/rotated_q@0",
+            "dtype": "BF16",
+            "shape": [
+              56,
+              32,
+              384
+            ],
+            "sha256": "ba5074e6b982eea153610c08ea3b24ca3a6526f01f9243bf3d4939181e1e9723",
+            "bytes": 1376256
+          },
+          "rotated_k": {
+            "name": "8x2x8/rotated_k@0",
+            "dtype": "BF16",
+            "shape": [
+              56,
+              32,
+              384
+            ],
+            "sha256": "858855a2a1223f192f5489fb6fe57f8f8912af32b465063df411c61eca30bf7f",
+            "bytes": 1376256
+          },
+          "q_hat": {
+            "name": "8x2x8/q_hat@0",
+            "dtype": "F32",
+            "shape": [
+              56,
+              32,
+              128
+            ],
+            "sha256": "68b7a4d5bf81f1a29facd78c212ad56b52a5560a662b4d72bdbd25cbe17d940d",
+            "bytes": 917504
+          },
+          "k_hat": {
+            "name": "8x2x8/k_hat@0",
+            "dtype": "F32",
+            "shape": [
+              56,
+              32,
+              128
+            ],
+            "sha256": "4fd4e261997db37890098935b09c2398d8f861129898dce54a5d0d8472348877",
+            "bytes": 917504
+          }
+        },
+        "49": {
+          "wq_int8": {
+            "name": "8x2x8/wq_int8@49",
+            "dtype": "I8",
+            "shape": [
+              56,
+              128,
+              384
+            ],
+            "sha256": "422dd9f7667a873e9519ebd409a2a1bf8614b84a811313b601defb3f7ac5df27",
+            "bytes": 2752512
+          },
+          "wq_scale": {
+            "name": "8x2x8/wq_scale@49",
+            "dtype": "F32",
+            "shape": [
+              56,
+              128
+            ],
+            "sha256": "6401dd8275d5a07fa088d1461aeb114c5dc46c01706e4fe84169ad50e7d23874",
+            "bytes": 28672
+          },
+          "wk_int8": {
+            "name": "8x2x8/wk_int8@49",
+            "dtype": "I8",
+            "shape": [
+              56,
+              128,
+              384
+            ],
+            "sha256": "44541d613c1591472d99fc2a5b36fd78124974f023d10d7d64fc6ff32e5debba",
+            "bytes": 2752512
+          },
+          "wk_scale": {
+            "name": "8x2x8/wk_scale@49",
+            "dtype": "F32",
+            "shape": [
+              56,
+              128
+            ],
+            "sha256": "680d605048792a2bed08d06f12ae2c32c2aebd12da1dc2583550d64857147c24",
+            "bytes": 28672
+          },
+          "rotated_q": {
+            "name": "8x2x8/rotated_q@49",
+            "dtype": "BF16",
+            "shape": [
+              56,
+              32,
+              384
+            ],
+            "sha256": "ba5074e6b982eea153610c08ea3b24ca3a6526f01f9243bf3d4939181e1e9723",
+            "bytes": 1376256
+          },
+          "rotated_k": {
+            "name": "8x2x8/rotated_k@49",
+            "dtype": "BF16",
+            "shape": [
+              56,
+              32,
+              384
+            ],
+            "sha256": "858855a2a1223f192f5489fb6fe57f8f8912af32b465063df411c61eca30bf7f",
+            "bytes": 1376256
+          },
+          "q_hat": {
+            "name": "8x2x8/q_hat@49",
+            "dtype": "F32",
+            "shape": [
+              56,
+              32,
+              128
+            ],
+            "sha256": "9fd8d1b57bb1459adf3abf728389522c6b772e76d08f3d02b2638352964c42c5",
+            "bytes": 917504
+          },
+          "k_hat": {
+            "name": "8x2x8/k_hat@49",
+            "dtype": "F32",
+            "shape": [
+              56,
+              32,
+              128
+            ],
+            "sha256": "114b04b863e141fcff1d18be499b7d23635686a2300e39acbaa6ed75daae878f",
+            "bytes": 917504
+          }
+        }
+      },
       "by_layer": [
         {
           "layer": 0,
@@ -526,102 +905,8 @@
     }
   ],
   "cases_file": "h3_veda_layer_cases.safetensors",
-  "cases_sha256": "b930b15e093ab473824c42ca57e48660a046a30f1c8fe27b22fb4a2ca9a55978",
+  "cases_sha256": "b1937fdaa736aacfeffe9357f0b7a8b64d612cc3e5485805159a8cec5d9619b8",
   "capture": {
-    "present": true,
-    "file": "h3_veda_layer_triton.safetensors",
-    "file_sha256": "3c2dfcdb913dcf559e290e2cad96f42fb0b1d16c18a1abe7d0aae5cca08219b7",
-    "engine": "G:\\1ai\\Wan2GP",
-    "device": "AMD Radeon RX 7900 XTX",
-    "torch": "2.12.0a0+rocm7.13.0a20260313",
-    "hip": "7.2.0",
-    "compared_with_the_torch_path": {
-      "2x8x8": {
-        "heads": 56,
-        "tiles": 33,
-        "count_equal": 1848,
-        "count_total": 1848,
-        "index_rows_equal": 1848,
-        "index_rows_total": 1848,
-        "kept_entries_equal": 9352,
-        "kept_entries_total": 9352
-      },
-      "8x2x8": {
-        "heads": 56,
-        "tiles": 33,
-        "count_equal": 1848,
-        "count_total": 1848,
-        "index_rows_equal": 1848,
-        "index_rows_total": 1848,
-        "kept_entries_equal": 9352,
-        "kept_entries_total": 9352
-      }
-    },
-    "tensors": [
-      {
-        "name": "2x8x8/triton_index",
-        "dtype": "I32",
-        "shape": [
-          56,
-          33,
-          33
-        ],
-        "sha256": "ff558c8446f41eeb5f98f89b4eba103982465b866cad0a5648c5b8aa58f87316",
-        "bytes": 243936
-      },
-      {
-        "name": "2x8x8/triton_count",
-        "dtype": "I32",
-        "shape": [
-          56,
-          33
-        ],
-        "sha256": "3fbc58474430da59d630726085793b83c89e6b2ac374aacfc2a33444ff8cec4b",
-        "bytes": 7392
-      },
-      {
-        "name": "2x8x8/triton_out",
-        "dtype": "BF16",
-        "shape": [
-          4224,
-          56,
-          128
-        ],
-        "sha256": "df10496f43aacd1fa473816a825ce35d89fa2f27e689862129ba538800278034",
-        "bytes": 60555264
-      },
-      {
-        "name": "8x2x8/triton_index",
-        "dtype": "I32",
-        "shape": [
-          56,
-          33,
-          33
-        ],
-        "sha256": "b5bed4ae0b7fc05c0368bc82bcd7e0f4ed059bd6619684864bb3be7f159533fe",
-        "bytes": 243936
-      },
-      {
-        "name": "8x2x8/triton_count",
-        "dtype": "I32",
-        "shape": [
-          56,
-          33
-        ],
-        "sha256": "3fbc58474430da59d630726085793b83c89e6b2ac374aacfc2a33444ff8cec4b",
-        "bytes": 7392
-      },
-      {
-        "name": "8x2x8/triton_out",
-        "dtype": "BF16",
-        "shape": [
-          4224,
-          56,
-          128
-        ],
-        "sha256": "ccbe91ad7b5cfecb9e97fc866a71f09f0199be521e7956949aede9c51cfe2aca",
-        "bytes": 60555264
-      }
-    ]
+    "present": false
   }
 }

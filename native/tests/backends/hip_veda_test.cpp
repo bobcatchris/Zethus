@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -42,6 +43,7 @@
 #include "zethus/veda/layout.hpp"
 #include "zethus/veda/plan.hpp"
 #include "zethus/veda/pool.hpp"
+#include "zethus/veda/predictor.hpp"
 #include "zethus/veda/selection.hpp"
 #include "zethus/backend/ops.hpp"
 #include "zethus/core/backend_host.hpp"
@@ -1393,6 +1395,223 @@ ZT_TEST(hip_veda_selection, the_tile_tables_match_the_engines_selection) {
     ++shapes_checked;
   }
   ZT_CHECK(shapes_checked > 0);
+}
+
+// ------------------------------------------------------------------------------------------------ CPU: the predictor
+// The predictor's arithmetic on the host, against the intermediates the golden recorded for it: the group Hadamard
+// rotation of the pooled features, proj_q / proj_k as the checkpoint keeps them (INT8 with one FP32 scale per output
+// row), the residual the pool already wrote, and the scaled dot product. The rotation is held to bit identity, because
+// every Hadamard entry is +/- 1/8 and every feature is a bf16 value, so each product and the whole 64-term sum are
+// exactly representable in FP32 and no summation order can change the bf16 result. From the projection on, the
+// contract is a tolerance: torch blocks its accumulation differently, so the last bits of q_hat, k_hat and the scores
+// can differ. What the pipeline consumes is the table, so the selection also runs on the scores this code produced and
+// its Index / Count are compared with the golden's. It is timed as well, because the cost per layer is what decides
+// whether the scores belong on the device (the TILE_SCORES kind) or in the host decode path.
+ZT_TEST(hip_veda_predictor, the_predictors_scores_reproduce_the_tables_of_its_own_layer) {
+  const fs::path summary = fs::path(ZETHUS_REPO_ROOT_DIR) / "native" / "tests" / "data" / "h3_veda_layer_golden.json";
+  if (!fs::is_regular_file(summary)) {
+    ZT_SKIP("the layer golden summary " + summary.string() + " is absent (run native/tools/h3_veda_layer_golden.py)");
+  }
+  std::ifstream in(summary, std::ios::binary);
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  zethus::Result<zethus::json::Value> parsed = zethus::json::parse(text);
+  ZT_REQUIRE_OK(parsed);
+  const zethus::json::Value& root = parsed.value();
+  const fs::path cases_path = golden_dir() / "veda_layer" / text_of(root, "cases_file", "layer summary");
+  if (!fs::is_regular_file(cases_path)) {
+    ZT_SKIP("the layer golden tensors " + cases_path.string() + " are absent (run native/tools/h3_veda_layer_golden.py)");
+  }
+  zethus::Result<zethus::SafetensorsFile> opened = zethus::SafetensorsFile::open(cases_path);
+  ZT_REQUIRE_OK(opened);
+  const zethus::SafetensorsFile& file = opened.value();
+  const auto record_of = [](const zethus::json::Value& owner, const char* key) {
+    const zethus::json::Value& t = member(owner, key, "tensor");
+    TensorRecord record;
+    record.name = text_of(t, "name", "tensor");
+    record.dtype = text_of(t, "dtype", "tensor");
+    record.sha256 = text_of(t, "sha256", "tensor");
+    for (const zethus::json::Value& d : member(t, "shape", "tensor").as_array()) {
+      record.shape.push_back(static_cast<std::uint64_t>(d.as_number().u64));
+    }
+    return record;
+  };
+  const auto ints = [](const zethus::json::Value& v, const char* where) {
+    if (!v.is_array()) zt::fatal(__FILE__, __LINE__, std::string(where) + ": not an array");
+    std::vector<std::int64_t> out;
+    for (const zethus::json::Value& item : v.as_array()) out.push_back(static_cast<std::int64_t>(item.as_number().u64));
+    return out;
+  };
+  const auto spread = [](const std::vector<float>& got, const std::vector<float>& want) {
+    double difference = 0.0;
+    double magnitude = 0.0;
+    double max_abs = 0.0;
+    for (std::size_t i = 0; i < got.size(); ++i) {
+      const double d = static_cast<double>(got[i]) - static_cast<double>(want[i]);
+      difference += d * d;
+      magnitude += static_cast<double>(want[i]) * static_cast<double>(want[i]);
+      max_abs = std::max(max_abs, std::fabs(d));
+    }
+    const double rel = magnitude > 0.0 ? std::sqrt(difference / magnitude) : (difference > 0.0 ? 1.0 : 0.0);
+    return std::pair<double, double>(rel, max_abs);
+  };
+  const zethus::json::Value* predictor_root = root.find("predictor");
+  const std::int64_t num_layers =
+      (predictor_root != nullptr && predictor_root->is_object()) ? int_of(*predictor_root, "num_layers", "predictor") : 50;
+
+  // A bf16 matmul rounds its output to 8 mantissa bits; everything that differs past that point here is accumulation
+  // order, so the bound is far looser than what is actually observed.
+  constexpr double kPredictorRelL2 = 1.0e-4;
+  std::size_t layers_checked = 0;
+  for (const zethus::json::Value& doc : member(root, "shapes", "layer summary").as_array()) {
+    const std::string key = text_of(doc, "shape", "shape");
+    const zethus::json::Value& spans_value = member(doc, "spans", "shape");
+    const zethus::json::Value& reference = member(spans_value, "reference", "spans");
+    const zethus::json::Value& target = member(spans_value, "target", "spans");
+    const zethus::json::Value& budget = member(doc, "budgets", "shape");
+    const double reference_ratio = number_of(budget, "reference_ratio", "budgets");
+    const double generated_ratio = number_of(budget, "generated_ratio", "budgets");
+    std::vector<zethus::veda::Span> spans;
+    const auto add_span = [&spans](const zethus::json::Value& span, const std::vector<std::int64_t>& grid,
+                                   const std::vector<std::int64_t>& shape) {
+      zethus::veda::Span s;
+      s.start = static_cast<std::int64_t>(member(span, "start", "span").as_number().u64);
+      s.t = grid[0];
+      s.h = grid[1];
+      s.w = grid[2];
+      s.shape = zethus::veda::TileShape{shape[0], shape[1], shape[2]};
+      spans.push_back(s);
+    };
+    if (reference_ratio < 1.0) {
+      add_span(reference, ints(member(reference, "grid", "reference"), "reference grid"),
+               ints(member(reference, "shape", "reference"), "reference shape"));
+    }
+    add_span(target, ints(member(target, "grid", "target"), "target grid"),
+             ints(member(target, "shape", "target"), "target shape"));
+    zethus::Result<zethus::veda::Layout> built = zethus::veda::build_layout(spans, int_of(doc, "seq_len", "shape"));
+    ZT_REQUIRE_OK(built);
+    const zethus::veda::Layout& layout = built.value();
+    const std::vector<zethus::veda::ColumnBlock> blocks = zethus::veda::column_blocks(
+        layout, zethus::veda::Budget::of_ratio(generated_ratio), zethus::veda::Budget::of_ratio(reference_ratio));
+
+    // The predictor reads the pooled features of the q side and of the k side; both ride in the golden.
+    const TensorRecord features_record = record_of(doc, "features");
+    const TensorRecord features_k_record = record_of(doc, "features_k");
+    const std::vector<float> features_q = read_tensor<float>(file, features_record, zethus::DType::F32);
+    const std::vector<float> features_k = read_tensor<float>(file, features_k_record, zethus::DType::F32);
+    const std::int64_t heads = static_cast<std::int64_t>(features_record.shape[0]);
+    const std::int64_t video_tiles = static_cast<std::int64_t>(features_record.shape[1]);
+    ZT_REQUIRE_EQ(video_tiles, layout.n_video_tiles);
+    ZT_REQUIRE_EQ(static_cast<std::int64_t>(features_record.shape[2]), zethus::veda::kPredictorFeatures);
+    const zethus::json::Value* tensors = doc.find("predictor_tensors");
+    if (tensors == nullptr) {
+      std::printf("    [predictor] %s: this golden recorded no predictor tensors\n", key.c_str());
+      continue;
+    }
+    bool scale_measured = false;
+    for (const zethus::json::Value& entry : member(doc, "by_layer", "shape").as_array()) {
+      const std::int64_t layer = int_of(entry, "layer", "by_layer");
+      const std::string label = std::to_string(layer);
+      const zethus::json::Value& per = member(*tensors, label.c_str(), "predictor_tensors");
+      const std::vector<std::int8_t> wq = read_tensor<std::int8_t>(file, record_of(per, "wq_int8"), zethus::DType::I8);
+      const std::vector<float> wq_scale = read_tensor<float>(file, record_of(per, "wq_scale"), zethus::DType::F32);
+      const std::vector<std::int8_t> wk = read_tensor<std::int8_t>(file, record_of(per, "wk_int8"), zethus::DType::I8);
+      const std::vector<float> wk_scale = read_tensor<float>(file, record_of(per, "wk_scale"), zethus::DType::F32);
+      const std::vector<std::uint16_t> golden_rotated_q =
+          read_tensor<std::uint16_t>(file, record_of(per, "rotated_q"), zethus::DType::BF16);
+      const std::vector<std::uint16_t> golden_rotated_k =
+          read_tensor<std::uint16_t>(file, record_of(per, "rotated_k"), zethus::DType::BF16);
+      const std::vector<float> golden_q_hat = read_tensor<float>(file, record_of(per, "q_hat"), zethus::DType::F32);
+      const std::vector<float> golden_k_hat = read_tensor<float>(file, record_of(per, "k_hat"), zethus::DType::F32);
+      const std::vector<float> golden_scores = read_tensor<float>(file, record_of(entry, "scores"), zethus::DType::F32);
+      const std::vector<std::int32_t> golden_index = read_tensor<std::int32_t>(file, record_of(entry, "index"), zethus::DType::I32);
+      const std::vector<std::int32_t> golden_count = read_tensor<std::int32_t>(file, record_of(entry, "count"), zethus::DType::I32);
+      const std::size_t weight_elements =
+          static_cast<std::size_t>(heads * zethus::veda::kPredictorHeadDim * zethus::veda::kPredictorFeatures);
+      ZT_REQUIRE_EQ(wq.size(), weight_elements);
+      ZT_REQUIRE_EQ(wk.size(), weight_elements);
+      ZT_REQUIRE_EQ(golden_scores.size(), static_cast<std::size_t>(heads * video_tiles * video_tiles));
+
+      const zethus::veda::PredictorWeights weights{heads, wq.data(), wq_scale.data(), wk.data(), wk_scale.data()};
+      const auto started = std::chrono::steady_clock::now();
+      zethus::Result<zethus::veda::Prediction> predicted =
+          zethus::veda::predict_scores(weights, features_q.data(), features_k.data(), heads, video_tiles);
+      ZT_REQUIRE_OK(predicted);
+      const double elapsed_ms =
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+      const zethus::veda::Prediction& p = predicted.value();
+      ZT_REQUIRE_EQ(p.scores.size(), golden_scores.size());
+
+      std::size_t rotated_bad = 0;
+      for (std::size_t i = 0; i < golden_rotated_q.size(); ++i) {
+        if (p.rotated_q[i] != golden_rotated_q[i]) ++rotated_bad;
+        if (p.rotated_k[i] != golden_rotated_k[i]) ++rotated_bad;
+      }
+      const auto q_hat_spread = spread(p.q_hat, golden_q_hat);
+      const auto k_hat_spread = spread(p.k_hat, golden_k_hat);
+      const auto score_spread = spread(p.scores, golden_scores);
+
+      // The tables the pipeline would use, chosen from the scores this code computed.
+      zethus::Result<zethus::veda::Selection> selection = zethus::veda::select(p.scores.data(), heads, layout, blocks);
+      ZT_REQUIRE_OK(selection);
+      std::size_t count_bad = 0;
+      std::size_t entries_bad = 0;
+      std::size_t entries_total = 0;
+      for (std::int64_t head = 0; head < heads; ++head) {
+        for (std::int64_t row = 0; row < layout.n_tiles(); ++row) {
+          const std::size_t flat = static_cast<std::size_t>(head * layout.n_tiles() + row);
+          const std::int32_t want = golden_count[flat];
+          const std::int32_t got = selection.value().count[flat];
+          if (want != got) ++count_bad;
+          const std::int64_t base = (head * layout.n_tiles() + row) * layout.n_tiles();
+          for (std::int64_t i = 0; i < std::min<std::int64_t>(want, got); ++i) {
+            ++entries_total;
+            if (golden_index[static_cast<std::size_t>(base + i)] !=
+                selection.value().index[static_cast<std::size_t>(base + i)]) {
+              ++entries_bad;
+            }
+          }
+        }
+      }
+      std::printf("    [predictor] %s layer %lld: rotated %zu of %zu bf16 bits different, q_hat rel %.3e max |d| %.3e, "
+                  "k_hat rel %.3e, scores rel %.3e max |d| %.3e; tables %zu counts %zu different, %zu kept entries "
+                  "%zu different; %.2f ms for %lld heads x %lld tiles\n",
+                  key.c_str(), static_cast<long long>(layer), rotated_bad, golden_rotated_q.size() * 2,
+                  q_hat_spread.first, q_hat_spread.second, k_hat_spread.first, score_spread.first, score_spread.second,
+                  golden_count.size(), count_bad, entries_total, entries_bad, elapsed_ms,
+                  static_cast<long long>(heads), static_cast<long long>(video_tiles));
+      ZT_CHECK_EQ(rotated_bad, 0u);
+      ZT_CHECK(q_hat_spread.first <= kPredictorRelL2);
+      ZT_CHECK(k_hat_spread.first <= kPredictorRelL2);
+      ZT_CHECK(score_spread.first <= kPredictorRelL2);
+      ZT_CHECK_EQ(count_bad, 0u);
+      ZT_CHECK_EQ(entries_bad, 0u);
+      ++layers_checked;
+
+      if (!scale_measured) {
+        // What the same code costs at the tile count the production shape has (15360 slots / 128 = 120 video tiles).
+        // The features are the golden's cycled, because it is the cost being measured, not the content.
+        const std::int64_t production_tiles = 120;
+        std::vector<float> big_q(static_cast<std::size_t>(heads * production_tiles * zethus::veda::kPredictorFeatures));
+        std::vector<float> big_k(big_q.size());
+        for (std::size_t i = 0; i < big_q.size(); ++i) {
+          big_q[i] = features_q[i % features_q.size()];
+          big_k[i] = features_k[i % features_k.size()];
+        }
+        const auto scale_started = std::chrono::steady_clock::now();
+        zethus::Result<zethus::veda::Prediction> big =
+            zethus::veda::predict_scores(weights, big_q.data(), big_k.data(), heads, production_tiles);
+        ZT_REQUIRE_OK(big);
+        const double scale_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - scale_started).count();
+        std::printf("    [predictor] %s scale: %lld heads x %lld tiles (the production tile count) takes %.1f ms on "
+                    "one host thread, which is %.1f ms across the %lld layers of a block\n",
+                    key.c_str(), static_cast<long long>(heads), static_cast<long long>(production_tiles), scale_ms,
+                    scale_ms * static_cast<double>(num_layers), static_cast<long long>(num_layers));
+        scale_measured = true;
+      }
+    }
+  }
+  ZT_CHECK(layers_checked > 0);
 }
 
 // ------------------------------------------------------------------------------------------------ CPU: the pool

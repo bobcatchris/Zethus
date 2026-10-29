@@ -140,13 +140,18 @@ def make_predictor(torch):
             cache[layer] = (stacked(0), stacked(1))
         return cache[layer]
 
-    def scores(features_q, features_k, layer: int):
+    def predict(features_q, features_k, layer: int):
+        """(scores, rotated_q, rotated_k, q_hat, k_hat): the intermediates are recorded as well, so a host
+        implementation can be held to each step and not only to the final numbers."""
         wq, wk = weights(layer)
-        q_hat = torch.bmm(rotate(features_q.to(torch.bfloat16), group), wq.transpose(1, 2)).float() + features_q[:, :, :HEAD_DIM]
-        k_hat = torch.bmm(rotate(features_k.to(torch.bfloat16), group), wk.transpose(1, 2)).float() + features_k[:, :, :HEAD_DIM]
-        return torch.bmm(q_hat, k_hat.transpose(1, 2)) / math.sqrt(HEAD_DIM)
+        rotated_q = rotate(features_q.to(torch.bfloat16), group)
+        rotated_k = rotate(features_k.to(torch.bfloat16), group)
+        q_hat = torch.bmm(rotated_q, wq.transpose(1, 2)).float() + features_q[:, :, :HEAD_DIM]
+        k_hat = torch.bmm(rotated_k, wk.transpose(1, 2)).float() + features_k[:, :, :HEAD_DIM]
+        return (torch.bmm(q_hat, k_hat.transpose(1, 2)) / math.sqrt(HEAD_DIM),
+                rotated_q, rotated_k, q_hat, k_hat)
 
-    return scores, f"int8_convrot, group Hadamard {group}, weight dequantised as INT8 x FP32 row scale"
+    return predict, f"int8_convrot, group Hadamard {group}, weight dequantised as INT8 x FP32 row scale", group
 
 
 # ------------------------------------------------------------------------------------------------ the engine's rules
@@ -291,8 +296,12 @@ def case_tensors(tiling, case, shape, predictor=None, layer: int = 0, layers=Non
     # layer that shares this head-group shape gets its own tables, so a host implementation is held to more than one.
     by_layer: dict[int, dict] = {}
     for layer_index in ([layer] if layers is None else list(layers)):
-        layer_scores = predictor(features_q, features_k, layer_index) if predictor is not None else stand_in
-        by_layer[layer_index] = chosen(layer_scores)
+        parts = predictor(features_q, features_k, layer_index) if predictor is not None else None
+        layer_scores = parts[0] if parts is not None else stand_in
+        entry = chosen(layer_scores)
+        if parts is not None:
+            entry["rotated_q"], entry["rotated_k"], entry["q_hat"], entry["k_hat"] = parts[1], parts[2], parts[3], parts[4]
+        by_layer[layer_index] = entry
     primary = by_layer[[layer] if layers is None else list(layers)[0]]
     scores, index, keep, mask, table, count = (primary[k] for k in ("scores", "index", "keep", "mask", "table", "count"))
     return dict(layout=layout, q_tiles=q_tiles, q_tiles_bits=q_tiles.view(torch.int16).numpy().view(np.uint16),
@@ -399,8 +408,8 @@ def main() -> int:
         for shape_index in case["plan"].head_shape[layer]:
             layer_of_shape.setdefault(str(case["plan"].shapes[shape_index]), layer)
     import torch  # noqa: PLC0415
-    predictor, predictor_rule = (make_predictor(torch) if not args.no_predictor
-                                 else (None, "disabled (--no-predictor)"))
+    predictor, predictor_rule, predictor_group = (make_predictor(torch) if not args.no_predictor
+                                                  else (None, "disabled (--no-predictor)", 0))
     if predictor is None:
         print(f"[predictor] {predictor_rule}; the stand-in scores stand in for the real ones")
     else:
@@ -413,6 +422,7 @@ def main() -> int:
     for key, data in per_shape.items():
         layout = data["layout"]
         features_q = data["features_q"].numpy()
+        features_k = data["features_k"].numpy()
         scores = data["scores"].numpy()
         stand_in_np = data["scores_stand_in"].numpy()
         table = data["table"].numpy().astype(np.int32)
@@ -425,11 +435,13 @@ def main() -> int:
             (f"{key}/q_tiles", "BF16", (data["q_tiles"].shape[0], data["q_tiles"].shape[1], data["q_tiles"].shape[2]),
              data["q_tiles_bits"].tobytes()),
             (f"{key}/features_q", "F32", features_q.shape, features_q.astype(np.float32).tobytes()),
+            (f"{key}/features_k", "F32", features_k.shape, features_k.astype(np.float32).tobytes()),
             (f"{key}/scores", "F32", scores.shape, scores.astype(np.float32).tobytes()),
             (f"{key}/scores_stand_in", "F32", stand_in_np.shape, stand_in_np.astype(np.float32).tobytes()),
             (f"{key}/index", "I32", table.shape, table.tobytes()),
             (f"{key}/count", "I32", count.shape, count.tobytes()),
         ]
+        per_layer_tensors: dict[str, dict] = {}
         for where_layer, per in data["by_layer"].items():
             layer_scores = per["scores"].numpy().astype(np.float32)
             layer_table = per["table"].numpy().astype(np.int32)
@@ -439,6 +451,24 @@ def main() -> int:
                 (f"{key}/index@{where_layer}", "I32", layer_table.shape, layer_table.tobytes()),
                 (f"{key}/count@{where_layer}", "I32", layer_count.shape, layer_count.tobytes()),
             ]
+            if per.get("rotated_q") is not None:
+                rows = predictor_tensors(PREDICTOR, where_layer, HEADS)
+                parts = {"wq_int8": np.stack([rows[h][0][0] for h in range(HEADS)]).astype(np.int8),
+                         "wq_scale": np.stack([rows[h][0][1] for h in range(HEADS)]).reshape(HEADS, HEAD_DIM).astype(np.float32),
+                         "wk_int8": np.stack([rows[h][1][0] for h in range(HEADS)]).astype(np.int8),
+                         "wk_scale": np.stack([rows[h][1][1] for h in range(HEADS)]).reshape(HEADS, HEAD_DIM).astype(np.float32)}
+                for name, source in (("rotated_q", per["rotated_q"]), ("rotated_k", per["rotated_k"])):
+                    parts[name] = source.view(torch.int16).numpy().view(np.uint16)
+                parts["q_hat"] = per["q_hat"].numpy().astype(np.float32)
+                parts["k_hat"] = per["k_hat"].numpy().astype(np.float32)
+                layer_tensors = {}
+                for name, values in parts.items():
+                    tag = f"{key}/{name}@{where_layer}"
+                    kind = "BF16" if name.startswith("rotated") else ("I8" if name.endswith("int8") else "F32")
+                    flat = np.ascontiguousarray(values).reshape(-1)
+                    records.append((tag, kind, values.shape, flat.tobytes()))
+                    layer_tensors[name] = tensor_record(tag, kind, tuple(values.shape), flat.tobytes())
+                per_layer_tensors[str(where_layer)] = layer_tensors
         ref_shape = tiling.least_padding_shape(case["keyframe_grid"])
         shape_docs.append({
             "shape": key,
@@ -470,6 +500,7 @@ def main() -> int:
                                             (int(data["q_tiles"].shape[0]), int(data["q_tiles"].shape[1]), int(data["q_tiles"].shape[2])),
                                             data["q_tiles_bits"].tobytes()),
             "features": tensor_record(f"{key}/features_q", "F32", features_q.shape, features_q.astype(np.float32).tobytes()),
+            "features_k": tensor_record(f"{key}/features_k", "F32", features_k.shape, features_k.astype(np.float32).tobytes()),
             "perm": tensor_record(f"{key}/perm", "I64", (layout.perm.numel(),), layout.perm.numpy().astype(np.int64).tobytes()),
             "gather_index": tensor_record(f"{key}/gather_index", "I64", (layout.gather_index.numel(),),
                                           layout.gather_index.numpy().astype(np.int64).tobytes()),
@@ -482,6 +513,7 @@ def main() -> int:
             "scores_stand_in": tensor_record(f"{key}/scores_stand_in", "F32", stand_in_np.shape,
                                             stand_in_np.astype(np.float32).tobytes()),
             "predictor_layer": layer_of_shape[key],
+            "predictor_tensors": per_layer_tensors,
             "by_layer": [{"layer": l,
                           "scores": tensor_record(f"{key}/scores@{l}", "F32", per["scores"].shape,
                                                   per["scores"].numpy().astype(np.float32).tobytes()),
@@ -508,7 +540,8 @@ def main() -> int:
         "engine": "backend/engine/models/minimax_h3/veda",
         "rules": {
             "layout": "tiling.build_tile_layout, read through backend/engine/models/minimax_h3/veda/tiling.py",
-            "pool": "attention.pool_tiles: FP32 mean / max / min over a tile's real rows, padding excluded from the extrema",
+            "pool": ("attention.pool_tiles: FP32 mean / max / min over a tile's real rows, padding excluded from the "
+                     "extrema; the q side rides under /features and the k side the predictor reads under /features_k"),
             "selection": "selection.column_blocks + select + block_mask + tile_index_list (the Torch path; --capture "
                          "compares it with the Triton preprocess.indices production actually runs)",
             "scores": "the predictor's own scores: rotate the pooled features by the checkpoint's group Hadamard, "
@@ -516,12 +549,16 @@ def main() -> int:
                       "(attention.PredictorHead.forward). /scores_stand_in holds the old pooled-mean stand-in, which "
                       "is recorded only to show the two paths differ and is not what the selection tables come from. "
                       "Every layer asked for gets its own /scores@<layer>, /index@<layer> and /count@<layer>, listed "
-                      "under by_layer; the plain /scores, /index and /count are the first of them.",
+                      "under by_layer; the plain /scores, /index and /count are the first of them. Each layer also "
+                      "carries what the predictor multiplied, under predictor_tensors keyed by layer: /wq_int8 and "
+                      "/wk_int8 (I8, [heads, 128, 384]) with their /wq_scale and /wk_scale (F32, [heads, 128]), "
+                      "/rotated_q and /rotated_k (BF16, the group Hadamard of the pooled features) and /q_hat and "
+                      "/k_hat (F32, after the linear and the residual).",
         },
         "predictor": {"path": str(PREDICTOR.relative_to(REPO)), "sha256": sha256_of(PREDICTOR),
                       "format": case["metadata"].get("format"), "keep_ratio": case["metadata"].get("keep_ratio"),
                       "used": predictor is not None, "rule": predictor_rule,
-                      "tensors_per_layer": HEADS * 2, "weight_shape": [HEAD_DIM, 3 * HEAD_DIM],
+                      "group_hadamard": predictor_group, "tensors_per_layer": HEADS * 2, "weight_shape": [HEAD_DIM, 3 * HEAD_DIM],
                       "num_layers": int(case["metadata"].get("num_layers") or 0),
                       "head_dim": int(case["metadata"].get("head_dim") or 0)},
         "case": {
