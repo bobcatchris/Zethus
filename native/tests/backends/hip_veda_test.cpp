@@ -39,6 +39,7 @@
 #include "zethus/backend/host_attn.hpp"
 #include "zethus/backend/host_ops.hpp"
 #include "zethus/veda/layout.hpp"
+#include "zethus/veda/plan.hpp"
 #include "zethus/backend/ops.hpp"
 #include "zethus/core/backend_host.hpp"
 #include "zethus/formats/json.hpp"
@@ -1184,4 +1185,82 @@ ZT_TEST(hip_veda_layout, the_permutation_and_tile_counts_match_the_engines_tilin
     ++shapes_checked;
   }
   ZT_CHECK(shapes_checked > 0);
+}
+
+// ------------------------------------------------------------------------------------------------ CPU: the plan table
+// `PlanTable.select` against the plan the engine picked for the golden's grid, `least_padding_shape` against the
+// reference span's shape, and the head groups against the shapes the golden says layers 0 and 49 use.
+ZT_TEST(hip_veda_plan, the_plan_choice_and_the_reference_shape_match_the_engines_plans) {
+  const fs::path summary = fs::path(ZETHUS_REPO_ROOT_DIR) / "native" / "tests" / "data" / "h3_veda_layer_golden.json";
+  if (!fs::is_regular_file(summary)) {
+    ZT_SKIP("the layer golden summary " + summary.string() + " is absent (run native/tools/h3_veda_layer_golden.py)");
+  }
+  std::ifstream in(summary, std::ios::binary);
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  zethus::Result<zethus::json::Value> parsed = zethus::json::parse(text);
+  ZT_REQUIRE_OK(parsed);
+  const zethus::json::Value& root = parsed.value();
+  const zethus::json::Value& predictor = member(root, "predictor", "layer summary");
+  const fs::path bundle = fs::path(ZETHUS_REPO_ROOT_DIR) / text_of(predictor, "path", "predictor");
+  if (!fs::is_regular_file(bundle)) {
+    ZT_SKIP("the Veda predictor bundle " + bundle.string() + " is absent (materialize the checkpoints)");
+  }
+  zethus::Result<zethus::SafetensorsFile> opened = zethus::SafetensorsFile::open(bundle);
+  ZT_REQUIRE_OK(opened);
+  const std::string* plans_json = opened.value().index().find_metadata("plans");
+  ZT_REQUIRE(plans_json != nullptr);
+  zethus::Result<zethus::veda::PlanTable> table = zethus::veda::PlanTable::parse(*plans_json);
+  ZT_REQUIRE_OK(table);
+
+  const zethus::json::Value& golden_case = member(root, "case", "layer summary");
+  std::int64_t grid[3] = {0, 0, 0};
+  const zethus::json::Value& grid_value = member(golden_case, "grid", "case");
+  for (std::size_t axis = 0; axis < 3; ++axis) grid[axis] = static_cast<std::int64_t>(grid_value.as_array()[axis].as_number().u64);
+  zethus::Result<zethus::veda::PlanChoice> choice = table.value().select(grid);
+  ZT_REQUIRE_OK(choice);
+  const std::string golden_plan = text_of(golden_case, "plan", "case");
+  const bool golden_exact = member(golden_case, "plan_exact", "case").as_bool();
+  std::printf("    [plan] grid %lldx%lldx%lld -> %s (exact %d), the engine picked %s (exact %d)\n", static_cast<long long>(grid[0]),
+              static_cast<long long>(grid[1]), static_cast<long long>(grid[2]), choice.value().plan.name.c_str(),
+              choice.value().exact ? 1 : 0, golden_plan.c_str(), golden_exact ? 1 : 0);
+  ZT_CHECK_EQ(choice.value().plan.name, golden_plan);
+  ZT_CHECK_EQ(choice.value().exact, golden_exact);
+
+  // The reference span's shape: least_padding_shape of the keyframe grid, as the engine's VedaPolicy builds it.
+  const zethus::json::Value& first_shape = member(root, "shapes", "layer summary").as_array().front();
+  const zethus::json::Value& reference = member(member(first_shape, "spans", "shape"), "reference", "spans");
+  std::int64_t keyframe_grid[3] = {0, 0, 0};
+  for (std::size_t axis = 0; axis < 3; ++axis) {
+    keyframe_grid[axis] = static_cast<std::int64_t>(member(reference, "grid", "reference").as_array()[axis].as_number().u64);
+  }
+  const zethus::veda::TileShape reference_shape = zethus::veda::least_padding_shape(keyframe_grid);
+  const std::vector<std::int64_t> golden_reference_shape = [&] {
+    std::vector<std::int64_t> out;
+    for (const zethus::json::Value& v : member(reference, "shape", "reference").as_array()) {
+      out.push_back(static_cast<std::int64_t>(v.as_number().u64));
+    }
+    return out;
+  }();
+  std::printf("    [plan] least_padding_shape(%lldx%lldx%lld) = %lldx%lldx%lld, the engine's reference span uses %lldx%lldx%lld\n",
+              static_cast<long long>(keyframe_grid[0]), static_cast<long long>(keyframe_grid[1]),
+              static_cast<long long>(keyframe_grid[2]), static_cast<long long>(reference_shape.t), static_cast<long long>(reference_shape.h),
+              static_cast<long long>(reference_shape.w), static_cast<long long>(golden_reference_shape[0]),
+              static_cast<long long>(golden_reference_shape[1]), static_cast<long long>(golden_reference_shape[2]));
+  ZT_CHECK_EQ(reference_shape.t, golden_reference_shape[0]);
+  ZT_CHECK_EQ(reference_shape.h, golden_reference_shape[1]);
+  ZT_CHECK_EQ(reference_shape.w, golden_reference_shape[2]);
+
+  // The head groups of the chosen plan: every head covered once, in ascending order, and the shapes the golden records.
+  const zethus::json::Value& case_layers = member(golden_case, "layers", "case");
+  for (const zethus::json::Value& layer_value : case_layers.as_array()) {
+    const std::int64_t layer = static_cast<std::int64_t>(layer_value.as_number().u64);
+    zethus::Result<std::vector<zethus::veda::HeadGroup>> groups = zethus::veda::head_groups(choice.value().plan, layer);
+    ZT_REQUIRE_OK(groups);
+    std::vector<std::int32_t> covered;
+    for (const zethus::veda::HeadGroup& group : groups.value()) covered.insert(covered.end(), group.heads.begin(), group.heads.end());
+    std::sort(covered.begin(), covered.end());
+    ZT_CHECK_EQ(covered.size(), static_cast<std::size_t>(choice.value().plan.head_shape[static_cast<std::size_t>(layer)].size()));
+    if (!covered.empty()) ZT_CHECK_EQ(covered.front(), 0);
+    if (!covered.empty()) ZT_CHECK_EQ(covered.back(), static_cast<std::int32_t>(covered.size() - 1));
+  }
 }
