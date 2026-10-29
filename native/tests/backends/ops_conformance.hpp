@@ -1880,6 +1880,22 @@ inline void op_check_rules(Fixture& f) {
       [](zethus_op_desc& d) { d.attn_index_head_stride = 1; });
   bad(ZETHUS_OP_ADD, "attn_index_query_stride set on ADD", "attention", [](zethus_op_desc& d) { d.attn_index_query_stride = 1; });
   bad(ZETHUS_OP_DEPTH_TO_SPACE, "attn_head_group set on DEPTH_TO_SPACE", "attention", [](zethus_op_desc& d) { d.attn_head_group = 2; });
+  // The Veda fields of 1.5 belong to the three tile-order operations; every operation above leaves them 0.
+  bad(ZETHUS_OP_GELU_TANH, "veda_head_first set on GELU_TANH", "Veda", [](zethus_op_desc& d) { d.veda_head_first = 1; });
+  bad(ZETHUS_OP_ROW_NORM, "veda_tile_slots set on ROW_NORM", "Veda", [](zethus_op_desc& d) { d.veda_tile_slots = 128; });
+  bad(ZETHUS_OP_CONV, "veda_row_stride set on CONV", "Veda", [](zethus_op_desc& d) { d.veda_row_stride = 128; });
+  bad(ZETHUS_OP_HEADS_SPLIT, "veda_out_stride set on HEADS_SPLIT", "Veda", [](zethus_op_desc& d) { d.veda_out_stride = 128; });
+  bad(ZETHUS_OP_ADD, "veda_video_tiles set on ADD", "Veda", [](zethus_op_desc& d) { d.veda_video_tiles = 1; });
+  // The three tile-order kinds take their geometry in the 1.5 fields: a descriptor that ends before them cannot ask for one.
+  for (const zethus_op_kind kind : {ZETHUS_OP_GATHER_TILES, ZETHUS_OP_SCATTER_TILES, ZETHUS_OP_TRIP_POOL}) {
+    const std::string name = kind == ZETHUS_OP_GATHER_TILES ? "GATHER_TILES" : kind == ZETHUS_OP_SCATTER_TILES ? "SCATTER_TILES" : "TRIP_POOL";
+    zethus_op_desc d = valid_desc(ZETHUS_OP_GELU_TANH);  // the dtype and the extents of a plain descriptor: the kind is what is tested
+    d.kind = kind;
+    d.struct_size = ZETHUS_OP_DESC_SIZE_1_4;
+    expect_check(f, d, kInvalidArg, (name + " with a 1.4 sized descriptor").c_str(), "1.5");
+    d.struct_size = ZETHUS_OP_DESC_SIZE_1_1;
+    expect_check(f, d, kInvalidArg, (name + " with a 1.1 sized descriptor").c_str(), "1.5");
+  }
   // A descriptor that stops at the 1.1 layout cannot carry the geometry that CONV and DEPTH_TO_SPACE need.
   bad(ZETHUS_OP_CONV, "CONV with a 1.1 sized descriptor", "1.2", [](zethus_op_desc& d) { d.struct_size = ZETHUS_OP_DESC_SIZE_1_1; });
   bad(ZETHUS_OP_DEPTH_TO_SPACE, "DEPTH_TO_SPACE with a 1.1 sized descriptor", "1.2",
@@ -1962,8 +1978,10 @@ inline void op_check_rules(Fixture& f) {
     zethus_op_desc d = valid_desc(ZETHUS_OP_GELU_TANH);
     d.kind = 99;
     expect_check(f, d, kUnsupportedStatus, "an unknown kind", "kind");
-    d.kind = ZETHUS_OP_VEDA_SPARSE_ATTN + 1;  // 1.4 assigned 17 and 18 (the attention operations); the next one is free
+    d.kind = ZETHUS_OP_VEDA_SPARSE_ATTN + 1;  // 1.4 assigned 17 and 18 (the attention operations); 19 is kept for the next revision
     expect_check(f, d, kUnsupportedStatus, "the first unassigned kind", "kind");
+    d.kind = ZETHUS_OP_TRIP_POOL + 1;  // 1.5 assigned 20 to 22 (the tile-order operations)
+    expect_check(f, d, kUnsupportedStatus, "the kind past the last assigned one", "kind");
     d = valid_desc(ZETHUS_OP_GELU_TANH);
     d.dtype = static_cast<zethus_dtype>(DType::F64);
     expect_check(f, d, kUnsupportedStatus, "F64 activations");

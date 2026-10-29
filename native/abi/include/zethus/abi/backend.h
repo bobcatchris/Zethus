@@ -1,5 +1,5 @@
 /*
- * Zethus backend plugin ABI, version 1.4.
+ * Zethus backend plugin ABI, version 1.5.
  *
  * A backend plugin is a shared library (zethus_backend_<name>.dll or libzethus_backend_<name>.so)
  * that exports exactly one symbol, zethus_backend_get_api. The host calls it with the ABI revision it
@@ -54,6 +54,12 @@
  *        (attn_batch ... attn_head_group); struct_size tells a backend whether the host sent them, and the 1.2
  *        geometry is still read by a descriptor that ends at ZETHUS_OP_DESC_SIZE_1_2. The function table did not
  *        change.
+ *   1.5  The tile-order operations of the Veda module: GATHER_TILES and SCATTER_TILES (rows of the packed sequence
+ *        moved into and out of tile order) and TRIP_POOL (the mean, maximum and minimum of every video tile). Only
+ *        TRIP_POOL's sums are arithmetic. zethus_op_desc grew at its end by the five fields their geometry needs
+ *        (veda_head_first ... veda_video_tiles); struct_size tells a backend whether the host sent them (they are
+ *        read when it reaches ZETHUS_OP_DESC_SIZE_1_5), and a 1.4 descriptor is still read as it was. The function
+ *        table did not change. Kind 19 is not assigned.
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -66,7 +72,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 4u
+#define ZETHUS_ABI_VERSION_MINOR 5u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -477,6 +483,59 @@ typedef struct zethus_gemm_report {
  *                structure and rounding points but cannot reproduce a matrix core's accumulation, which is not a
  *                correctly rounded sum, so it agrees with the reference to about 1e-4 relative L2 and is good for what
  *                the CPU tests and a parity run on the host need, not for bit identity. out may overlap no other buffer.
+ *
+ * ABI 1.5. The tile-order operations of the Veda module. VEDA_SPARSE_ATTN works on a copy of the packed sequence in which the
+ * rows of every tile of 128 lie together; GATHER_TILES and SCATTER_TILES move the sequence into that order and back, and
+ * TRIP_POOL pools the tiles the predictor scores. Of the three only TRIP_POOL's sums are arithmetic. They use rows, heads,
+ * head_dim, dtype, aux_dtype and the fields that 1.5 appended to zethus_op_desc (veda_head_first, veda_tile_slots,
+ * veda_row_stride, veda_out_stride, veda_video_tiles); cols, eps, scalar and flags are 0, and so is every 1.2 geometry field
+ * and every 1.4 attention field. A descriptor whose struct_size ends before the 1.5 fields is rejected for them: a host that
+ * does not send the geometry cannot ask for these operations. A backend that predates 1.5 answers Unsupported for all three,
+ * which the caller reads as "this backend cannot run that graph", never as a wrong result. They are bf16 operations on heads
+ * of 128 (dtype BF16, head_dim 128) over I32 tables (aux_dtype I32): any other dtype or head_dim is answered with
+ * Unsupported, not as an invalid descriptor. The permutation is the caller's (zethus/veda/layout.hpp builds it); a backend
+ * never builds one, and the operations are the same for every permutation.
+ *
+ * A packed row holds the heads one after the other, 128 elements each, and a call may cover only some of them: heads is how
+ * many (H'), veda_head_first the first. The rows of the packed tensor are veda_row_stride elements apart (0 means heads *
+ * head_dim, the dense layout, and then veda_head_first is 0; a call that covers a part of the heads gives the stride of the
+ * whole row, which is at least (veda_head_first + heads) * head_dim), the rows of the tiled side veda_out_stride apart (0
+ * means heads * head_dim, and otherwise at least that). veda_tile_slots is N, the rows of the tiled side: a whole number of
+ * tiles, n_tiles * 128. Element (row r, head h, channel d) of a tensor at a stride is at r * stride + h * 128 + d.
+ *
+ * GATHER_TILES   Rows of a packed tensor copied into tile order, padding zeroed. rows = S, the packed rows (the bound of perm),
+ *                heads = H', head_dim = 128, veda_tile_slots = N; veda_video_tiles is 0. Buffers: perm, x, out.
+ *                  perm   I32 [N]; perm[i] is the packed row of slot i, or a negative value for a padding slot
+ *                  x      bf16, S rows at veda_row_stride
+ *                  out    bf16, N rows at veda_out_stride, of which H' * 128 elements are written
+ *                For a slot i with perm[i] >= 0, head h < H' and channel d < 128:
+ *                  out[i * veda_out_stride + h * 128 + d] = x[perm[i] * veda_row_stride + (veda_head_first + h) * 128 + d]
+ *                and the H' * 128 elements of a padding slot are written as zeros. A perm entry that is not negative and not
+ *                below rows never makes a backend read outside a buffer of the call: the result for that slot is unspecified.
+ *                out may overlap no other buffer.
+ *
+ * SCATTER_TILES  The inverse, tile order back into packed order. Same descriptor fields as GATHER_TILES. Buffers: perm, tiled,
+ *                out.
+ *                  perm   I32 [N], as above
+ *                  tiled  bf16, N rows at veda_out_stride, of which H' * 128 elements are read
+ *                  out    bf16, rows + 1 rows at veda_row_stride: the packed tensor and one spare row
+ *                For a slot i with perm[i] >= 0, head h < H' and channel d < 128:
+ *                  out[perm[i] * veda_row_stride + (veda_head_first + h) * 128 + d] = tiled[i * veda_out_stride + h * 128 + d]
+ *                A padding slot is written to the spare row, the row with index rows, so the caller allocates one row more than
+ *                the packed sequence has and needs no mask; what the spare row holds on return is unspecified. The heads of out
+ *                outside [veda_head_first, veda_head_first + H') are not touched. A permutation names a packed row at most once;
+ *                which of two slots that name one is stored is unspecified. out may overlap no other buffer.
+ *
+ * TRIP_POOL      The mean, maximum and minimum over the real rows of every video tile, in float32. rows is 0 (the call is
+ *                described by veda_tile_slots = N, the rows of the tiled side, and veda_video_tiles = V, the leading tiles to
+ *                pool: the video tiles come first and the global tiles follow, so V * 128 <= N); heads = H', head_dim = 128;
+ *                veda_head_first and veda_row_stride are 0. Buffers: tiles, valid, out.
+ *                  tiles  bf16, N rows at veda_out_stride (the tiled side GATHER_TILES wrote), of which H' * 128 are read
+ *                  valid  I32 [N / 128]: the real rows of every tile, 0 to 128 (they are the first rows of the tile)
+ *                  out    F32 [H', V, 384]: head major, then tile, then 384 = mean (128) | maximum (128) | minimum (128)
+ *                For head h and tile t < V the real rows are the first valid[t] of the tile. The maximum and the minimum are
+ *                taken over those rows only, the mean is their float32 sum divided by valid[t], and a tile with valid[t] = 0
+ *                writes zeros for all three. out may overlap no other buffer.
  */
 typedef int32_t zethus_op_kind;
 
@@ -502,7 +561,11 @@ enum {
   ZETHUS_OP_LOG = 16,
   /* ABI 1.4 */
   ZETHUS_OP_FLASH_ATTN = 17,
-  ZETHUS_OP_VEDA_SPARSE_ATTN = 18
+  ZETHUS_OP_VEDA_SPARSE_ATTN = 18,
+  /* ABI 1.5. Kind 19 is not assigned. */
+  ZETHUS_OP_GATHER_TILES = 20,
+  ZETHUS_OP_SCATTER_TILES = 21,
+  ZETHUS_OP_TRIP_POOL = 22
 };
 
 /* Flags. Their meaning belongs to the kind named in the prefix; a bit that kind does not define is rejected. */
@@ -534,11 +597,13 @@ enum {
 
 /* The size of the 1.1 layout of zethus_op_desc: up to and including scalar. The smallest struct_size a backend accepts. */
 #define ZETHUS_OP_DESC_SIZE_1_1 72u
-/* The 1.2 layout (CONV and DEPTH_TO_SPACE geometry, unchanged by 1.3), up to and including pad_after, and the 1.4 layout, up to
-   and including attn_head_group. A descriptor carries a revision's fields when its struct_size reaches that revision's size;
-   a backend asks this, never sizeof(zethus_op_desc), which grows with every revision. */
+/* The 1.2 layout (CONV and DEPTH_TO_SPACE geometry, unchanged by 1.3), up to and including pad_after, the 1.4 layout, up to
+   and including attn_head_group, and the 1.5 layout, up to and including veda_video_tiles. A descriptor carries a revision's
+   fields when its struct_size reaches that revision's size; a backend asks this, never sizeof(zethus_op_desc), which grows with
+   every revision. */
 #define ZETHUS_OP_DESC_SIZE_1_2 240u
 #define ZETHUS_OP_DESC_SIZE_1_4 288u
+#define ZETHUS_OP_DESC_SIZE_1_5 328u
 
 typedef struct zethus_op_desc {
   uint32_t struct_size;
@@ -574,6 +639,14 @@ typedef struct zethus_op_desc {
   int64_t attn_index_head_stride;  /* VEDA_SPARSE_ATTN: elements between two heads' selection tables; 0 means T * the query stride */
   int64_t attn_index_query_stride; /* VEDA_SPARSE_ATTN: elements between two rows of one head's table; 0 means T */
   int64_t attn_head_group;         /* heads swept together; 0 leaves it to the backend, and no value changes the result */
+  /* ---- ABI 1.5: the geometry of GATHER_TILES, SCATTER_TILES and TRIP_POOL (their definitions say which field means what). A
+     descriptor whose struct_size ends before these fields has them as 0, and a backend reads them only when struct_size covers
+     them. Every other operation needs them to be 0, and so does each of the three for a field it does not use. ---- */
+  int64_t veda_head_first;  /* GATHER_TILES, SCATTER_TILES: the first head of the packed tensor the call covers; 0 when it covers every head */
+  int64_t veda_tile_slots;  /* the three: N, the rows of the tiled side (n_tiles * 128), and the entries of perm */
+  int64_t veda_row_stride;  /* GATHER_TILES, SCATTER_TILES: elements between two rows of the packed tensor; 0 means heads * head_dim */
+  int64_t veda_out_stride;  /* the three: elements between two rows of the tiled side; 0 means heads * head_dim */
+  int64_t veda_video_tiles; /* TRIP_POOL: the leading tiles to pool (the video tiles; the global tiles follow) */
 } zethus_op_desc;
 
 /* ----------------------------------------------------------------------------------- function table */

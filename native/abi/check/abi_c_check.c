@@ -10,7 +10,7 @@
 #define ZT_ABI_ASSERT(cond) _Static_assert(cond, #cond)
 
 ZT_ABI_ASSERT(sizeof(void*) == 8);
-ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 4u);
+ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 5u);
 
 ZT_ABI_ASSERT(sizeof(zethus_error) == 320);
 ZT_ABI_ASSERT(offsetof(zethus_error, status) == 4);
@@ -108,7 +108,18 @@ ZT_ABI_ASSERT(offsetof(zethus_op_desc, attn_row_stride) == 256);
 ZT_ABI_ASSERT(offsetof(zethus_op_desc, attn_index_head_stride) == 264);
 ZT_ABI_ASSERT(offsetof(zethus_op_desc, attn_index_query_stride) == 272);
 ZT_ABI_ASSERT(offsetof(zethus_op_desc, attn_head_group) == 280);
-ZT_ABI_ASSERT(ZETHUS_OP_DESC_SIZE_1_4 == 288u && sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_4);
+ZT_ABI_ASSERT(ZETHUS_OP_DESC_SIZE_1_4 == 288u); /* the 1.4 layout ends here; the struct has grown since (see 1.5 below) */
+ZT_ABI_ASSERT(offsetof(zethus_op_desc, attn_head_group) + sizeof(int64_t) == ZETHUS_OP_DESC_SIZE_1_4);
+ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 15 * 8); /* the function table did not change */
+
+/* ---- 1.5 additions: the three tile-order kinds (19 is not assigned) and the Veda geometry appended to zethus_op_desc ---- */
+ZT_ABI_ASSERT(ZETHUS_OP_GATHER_TILES == 20 && ZETHUS_OP_SCATTER_TILES == 21 && ZETHUS_OP_TRIP_POOL == 22);
+ZT_ABI_ASSERT(offsetof(zethus_op_desc, veda_head_first) == ZETHUS_OP_DESC_SIZE_1_4); /* appended after attn_head_group */
+ZT_ABI_ASSERT(offsetof(zethus_op_desc, veda_tile_slots) == 296);
+ZT_ABI_ASSERT(offsetof(zethus_op_desc, veda_row_stride) == 304);
+ZT_ABI_ASSERT(offsetof(zethus_op_desc, veda_out_stride) == 312);
+ZT_ABI_ASSERT(offsetof(zethus_op_desc, veda_video_tiles) == 320);
+ZT_ABI_ASSERT(ZETHUS_OP_DESC_SIZE_1_5 == 328u && sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 15 * 8); /* the function table did not change */
 
 /* A C translation unit can also drive the error helper. */

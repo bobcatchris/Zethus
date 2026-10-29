@@ -129,6 +129,22 @@ bool attention_fields_zero(const zethus_op_desc& d) noexcept {
          d.attn_index_query_stride == 0 && d.attn_head_group == 0;
 }
 
+// True when every 1.5 Veda field of the descriptor is 0 (what every operation but the three tile-order ones requires). Only
+// meaningful for a descriptor whose struct_size covers them.
+bool veda_fields_zero(const zethus_op_desc& d) noexcept {
+  return d.veda_head_first == 0 && d.veda_tile_slots == 0 && d.veda_row_stride == 0 && d.veda_out_stride == 0 &&
+         d.veda_video_tiles == 0;
+}
+
+// True for the kinds ABI 1.5 added (GATHER_TILES, SCATTER_TILES, TRIP_POOL). Kind 19 is not one of them: it is not assigned.
+constexpr bool is_tile_order_kind(std::int32_t kind) noexcept {
+  return kind >= ZETHUS_OP_GATHER_TILES && kind <= ZETHUS_OP_TRIP_POOL;
+}
+
+const char* tile_order_kind_name(std::int32_t kind) noexcept {
+  return kind == ZETHUS_OP_GATHER_TILES ? "GATHER_TILES" : kind == ZETHUS_OP_SCATTER_TILES ? "SCATTER_TILES" : "TRIP_POOL";
+}
+
 // Reads the 1.2 geometry of a CONV or DEPTH_TO_SPACE descriptor into p.geometry and works out the extents of the result. The
 // caller has checked that the descriptor carries the fields.
 Status read_geometry(const zethus_op_desc& d, OpProblem& p) {
@@ -366,7 +382,19 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   }
   if (desc->reserved != 0) return invalid(strf("op: reserved must be 0 (got %d)", static_cast<int>(desc->reserved)));
   if (desc->kind <= ZETHUS_OP_INVALID) return invalid(strf("op: kind must be set (got %d)", static_cast<int>(desc->kind)));
-  if (desc->kind > ZETHUS_OP_VEDA_SPARSE_ATTN) {
+  if (is_tile_order_kind(desc->kind)) {
+    // The three ABI 1.5 operations take their geometry in the 1.5 fields, so a descriptor that ends before them cannot ask for
+    // one. The shared validator does not describe their buffers: a backend that serves them reads the descriptor itself, and
+    // until one does, a well formed request is Unsupported, never Invalid and never answered by another operation.
+    if (desc->struct_size < ZETHUS_OP_DESC_SIZE_1_5) {
+      return invalid(strf("op: %s takes its geometry in the ABI 1.5 fields of the descriptor; struct_size %u ends before them (it must be at "
+                          "least %u)",
+                          tile_order_kind_name(desc->kind), static_cast<unsigned>(desc->struct_size),
+                          static_cast<unsigned>(ZETHUS_OP_DESC_SIZE_1_5)));
+    }
+    return make_error(Errc::Unsupported, strf("op: %s (ABI 1.5) is not served by this backend", tile_order_kind_name(desc->kind)));
+  }
+  if (desc->kind > ZETHUS_OP_VEDA_SPARSE_ATTN) {  // 19 is not assigned, and nothing above 22 is
     return make_error(Errc::Unsupported, strf("op: kind %d is not an operation this backend knows", static_cast<int>(desc->kind)));
   }
 
@@ -491,6 +519,13 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   } else if (desc->struct_size >= ZETHUS_OP_DESC_SIZE_1_4 && !attention_fields_zero(*desc)) {
     return invalid(strf("op: %s does not use the ABI 1.4 attention geometry fields (attn_batch, attn_key_rows, attn_row_stride, "
                         "attn_index_head_stride, attn_index_query_stride, attn_head_group), they must be 0",
+                        kind_name));
+  }
+  // The 1.5 Veda fields belong to the three tile-order operations (handled above), so every operation that gets here needs them to
+  // be 0 (a descriptor that ends before them has them as 0).
+  if (desc->struct_size >= ZETHUS_OP_DESC_SIZE_1_5 && !veda_fields_zero(*desc)) {
+    return invalid(strf("op: %s does not use the ABI 1.5 Veda geometry fields (veda_head_first, veda_tile_slots, veda_row_stride, "
+                        "veda_out_stride, veda_video_tiles), they must be 0",
                         kind_name));
   }
   return p;
