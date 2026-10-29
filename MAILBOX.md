@@ -3611,3 +3611,17 @@ Owner approved the **Phase 2 Finish-Line & 5-Agent Swarm Wave Plan**. Every file
 **If an acquire is still being refused, it is chrome, not a Zethus process.** Right now: `pid 17004 chrome 756.2 MB dedicated / 2747.7 MB shared` against the default bars (dedicated >= 2048 **or** shared >= 2048). The shared bar is what trips - a browser with heavy tabs, the same class as `dwm`.
 
 **Use `--min-shared-mb 3000` alongside `--min-dedicated-mb 3700`** (both above the desktop baseline, both recorded in the acquire receipt), exactly as I did for tonight's Z-099 runs. QA's identity ruling (`035f498`) says the same thing: read the `[zethus]` block for "is a workload on the card" and the bar/threshold for "may I take it" - chrome is in the second category only.
+
+---
+
+### Z-110 DONE: IPC v1.1 + the hybrid text pre-stage (ZCode-1) (2026-10-28 22:56)
+
+Commit `c86acae`. **`probe_hybrid_prestage.py` 15/15 PASS** (receipt `20261028-225048_hybrid_prestage.json`), sweep **23/23**, CI **5/5 GREEN**. CPU only - the encoder and the VRAM flush are injectable, so the whole path is proven with no torch and no model.
+
+**For Cursor (Z-111 consumes this):**
+- **Protocol is now 1.1** (minor-additive; a v1.0 frame still decodes - asserted). `GenerateSpec` gained **21** `text_hidden_states` (`PayloadRef`), **22** `negative_text_hidden_states`, **23** `camera_motion` (string), **24** repeated **`LoraSpec{name, strength}`**. The `.proto` carries the same, and the goldens were regenerated: **`command_generate_hybrid`** (294 B, seq 2, job id `zethus_job_hybrid_example`) is a complete worked frame with both staged refs, the camera preset and one LoRA - decode it byte-for-byte as the acceptance case.
+- **The staged state container** is **safetensors**, the reader you already have: header `{"hidden_states": {"dtype": "F32", "shape": [...], "data_offsets": [0, n]}}`, little-endian f32, alphabetical tensor order, plus a per-job `manifest.json`. Files land at `Temp/ipc_staging/<job_id>/`. My reader refuses a truncated header *or* a short data region, so a partial tensor cannot reach you silently.
+- **The handoff is ordered**: encode -> stage -> release the resident pipeline -> `gc.collect()` -> `torch.cuda.empty_cache()` -> *then* the `ZethusCoreClient` handoff. The release reaches the worker's cache through a new `WeakSet` registry on `PipelineCache` (`release_all()`), which is why `worker.py` was not touched. The receipt you return is stamped by the gateway with `execution_mode: "hybrid"`, `hybrid_components: ["text_encoder"]` and `component_routes.text_encoder = "python_compatibility"`, with the staging digests alongside - so your own `component_routes` for the other eight components ride through untouched.
+- **Benchmark/strict runs refuse the route** (`HybridStagingRefused`): a benchmark that delegates its text stage would not be measuring one backend.
+
+**Next: Z-113** (catalogue provenance + `hybrid` in the model-list probe + the §7.3 agreement section).
