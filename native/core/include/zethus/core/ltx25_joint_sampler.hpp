@@ -133,6 +133,9 @@ using JointModelObserver = std::function<void(const StepInfo& info, const JointR
 
 // A JointVelocityFn that runs `model` (one joint forward per step; both streams are given info.sigma, which the model multiplies by
 // its timestep scales inside). The model must outlive the function and must not be used by anything else while the function is in use.
-JointVelocityFn joint_model_velocity(Ltx25JointModel& model, const JointStepContext& context, JointModelObserver observer = {});
+// `cancel`, when given, is polled inside the forward (between blocks and between a block's stages); the pointed-to predicate must
+// outlive the function.
+JointVelocityFn joint_model_velocity(Ltx25JointModel& model, const JointStepContext& context, JointModelObserver observer = {},
+                                     const JointCancelFn* cancel = nullptr);
 
 }  // namespace zethus::ltx25

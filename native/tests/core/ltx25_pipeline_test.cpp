@@ -718,6 +718,43 @@ ZT_TEST(ltx25_pipeline, a_tiny_run_composes_end_to_end) {
   ZT_CHECK(zt::read_file(result.latent_frames[0]) == zt::read_file(second.latent_frames[0]));
 }
 
+ZT_TEST(ltx25_pipeline, a_cancel_lands_inside_a_forward_not_at_the_next_step) {
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+
+  PipelineJob job;
+  job.width = 64;
+  job.height = 64;
+  job.frames = 9;
+  job.fps = 24.0;
+  job.seed = 1;
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+  job.stage_1_sigmas = sigmas_1;
+  job.stage_2_sigmas = sigmas_2;
+  job.text = &text;
+  job.activation = DType::F32;
+  job.work_dir = zt::scratch_dir() / "pipeline_run_cancel_forward";
+  job.output_file = job.work_dir / "out.mp4";
+
+  // The predicate is asked between phases, before the step and then inside the forward (between
+  // blocks, between a block's stages, between its uploads). Allowing six answers and then refusing
+  // lands the refusal inside the first forward: no step completes, yet the run is cancelled.
+  std::uint32_t polls = 0;
+  std::uint32_t seen_steps = 0;
+  PipelineCallbacks callbacks;
+  callbacks.step = [&seen_steps](std::uint32_t, std::uint32_t, std::uint32_t, double) { ++seen_steps; };
+  callbacks.cancelled = [&polls] { return ++polls > 6; };
+  Result<PipelineResult> done = runner.run(job, callbacks);
+  ZT_CHECK_ERR_MSG(done, Errc::Cancelled, "cancelled");
+  ZT_CHECK_EQ(seen_steps, 0u);
+  ZT_CHECK(polls > 6);
+}
+
 ZT_TEST(ltx25_pipeline, a_cancel_stops_the_run_between_steps) {
   RunFixture fixture;
   host::Context ctx = mock_context();

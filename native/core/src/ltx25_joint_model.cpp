@@ -164,10 +164,15 @@ struct Ltx25JointModel::Impl {
     return out;
   }
 
-  Result<JointResult> run(const JointInputs& in, bool capture);
+  Result<JointResult> run(const JointInputs& in, bool capture, const JointCancelFn* cancel);
 };
 
-Result<JointResult> Ltx25JointModel::Impl::run(const JointInputs& in, bool capture) {
+Result<JointResult> Ltx25JointModel::Impl::run(const JointInputs& in, bool capture, const JointCancelFn* cancel) {
+  // The cancel poll: asked before each block is loaded and run, and between the phases of each block.
+  const auto stop = [&]() -> Result<std::monostate> {
+    if (cancel != nullptr && (*cancel)()) return make_error(Errc::Cancelled, "cancelled");
+    return std::monostate{};
+  };
   const auto started = std::chrono::steady_clock::now();
   const auto since = [](std::chrono::steady_clock::time_point from) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count();
@@ -209,6 +214,7 @@ Result<JointResult> Ltx25JointModel::Impl::run(const JointInputs& in, bool captu
 
   // ---- the blocks, one at a time: both streams' weights and the cross attention's, loaded, run, freed
   for (std::uint32_t i = 0; i < dims.video.layers; ++i) {
+    if (auto s = stop(); !s) return std::move(s).take_error();
     const std::string what = strf("block %u", i);
     const auto load_started = std::chrono::steady_clock::now();
     Result<std::unique_ptr<BlockWeightSource>> video_source = source->stream(Stream::Video).block(i);
@@ -218,7 +224,7 @@ Result<JointResult> Ltx25JointModel::Impl::run(const JointInputs& in, bool captu
     Result<std::unique_ptr<CrossWeightSource>> cross_source = source->cross_block(i);
     if (!cross_source) return stage_error(what.c_str(), std::move(cross_source).take_error());
     Result<Ltx25JointBlock> block = Ltx25JointBlock::create(*ctx, dims.video.block, dims.audio.block, dims.cross, act, *video_source.value(),
-                                                            *audio_source.value(), *cross_source.value(), options);
+                                                            *audio_source.value(), *cross_source.value(), options, cancel);
     if (!block) return stage_error(what.c_str(), std::move(block).take_error());
     result.block_load_seconds += since(load_started);
 
@@ -244,7 +250,7 @@ Result<JointResult> Ltx25JointModel::Impl::run(const JointInputs& in, bool captu
     inputs.audio.run_rows = as.run_rows;
     inputs.video_cross = {video_cross.value().scale_shift, video_cross.value().gate, video_cross.value().cos, video_cross.value().sin};
     inputs.audio_cross = {audio_cross.value().scale_shift, audio_cross.value().gate, audio_cross.value().cos, audio_cross.value().sin};
-    Result<JointBlockResult> ran = block.value().run(inputs, capture);
+    Result<JointBlockResult> ran = block.value().run(inputs, capture, cancel);
     if (!ran) return stage_error(what.c_str(), std::move(ran).take_error());
     JointBlockResult& done = ran.value();
     result.block_run_seconds += since(run_started);
@@ -271,6 +277,8 @@ Result<JointResult> Ltx25JointModel::Impl::run(const JointInputs& in, bool captu
     video_x = std::move(done.video);
     audio_x = std::move(done.audio);
   }
+
+  if (auto s = stop(); !s) return std::move(s).take_error();
 
   // ---- each stream's output head
   Result<HeadResult> video_head = video->output_head(video_x, vs.embedded_timestep, in.video.tokens, vs.run_rows);
@@ -302,7 +310,9 @@ Ltx25JointModel::~Ltx25JointModel() = default;
 const JointDims& Ltx25JointModel::dims() const noexcept { return impl_->dims; }
 DType Ltx25JointModel::activation() const noexcept { return impl_->act; }
 
-Result<JointResult> Ltx25JointModel::run(const JointInputs& inputs, bool capture_stages) { return impl_->run(inputs, capture_stages); }
+Result<JointResult> Ltx25JointModel::run(const JointInputs& inputs, bool capture_stages, const JointCancelFn* cancel) {
+  return impl_->run(inputs, capture_stages, cancel);
+}
 
 Result<Ltx25JointModel> Ltx25JointModel::create(host::Context& context, const JointDims& dims, DType activation, JointModelWeightSource& weights,
                                                 BlockOptions options) {

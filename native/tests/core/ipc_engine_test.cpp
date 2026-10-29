@@ -343,7 +343,7 @@ ZT_TEST(ipc_engine, a_family_job_is_refused_for_what_the_route_does_not_define) 
   refused(conditioned, "not defined by this route");
   GenerateSpec bad_format = family_spec();
   bad_format.format = "webm";
-  refused(bad_format, "mp4 only");
+  refused(bad_format, "mp4 (h264) only");
 }
 
 ZT_TEST(ipc_engine, the_seed_is_reported_and_a_negative_one_is_replaced_by_a_chosen_one) {

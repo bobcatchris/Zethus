@@ -314,10 +314,10 @@ struct Ltx25JointBlock::Impl {
         audio(std::move(audio_stream)),
         cross(context, activation, std::move(options), cross_shape, video_block.dim, audio_block.dim) {}
 
-  Result<JointBlockResult> run(const JointBlockInputs& in, bool capture);
+  Result<JointBlockResult> run(const JointBlockInputs& in, bool capture, const JointCancelFn* cancel);
 };
 
-Result<JointBlockResult> Ltx25JointBlock::Impl::run(const JointBlockInputs& in, bool capture) {
+Result<JointBlockResult> Ltx25JointBlock::Impl::run(const JointBlockInputs& in, bool capture, const JointCancelFn* cancel) {
   const auto started = std::chrono::steady_clock::now();
   if (in.video.run_rows.size() > 1 || in.audio.run_rows.size() > 1) {
     return make_error(Errc::Unsupported, strf("LTX 2.5 joint block: one run of tokens per stream (the video stream has %zu, the audio stream %zu)",
@@ -325,6 +325,11 @@ Result<JointBlockResult> Ltx25JointBlock::Impl::run(const JointBlockInputs& in, 
   }
   BlockImpl& v = detail::BlockAccess::impl(video);
   BlockImpl& a = detail::BlockAccess::impl(audio);
+  // The cancel poll: asked between the block's stages, so a request lands within one stage.
+  const auto stop = [&]() -> Result<std::monostate> {
+    if (cancel != nullptr && (*cancel)()) return make_error(Errc::Cancelled, "cancelled");
+    return std::monostate{};
+  };
 
   // everything is checked and sized before anything runs
   if (Status s = v.prepare(in.video); !s.ok()) return joint_error("video stream", std::move(s).take_error());
@@ -333,13 +338,20 @@ Result<JointBlockResult> Ltx25JointBlock::Impl::run(const JointBlockInputs& in, 
   if (Status s = cross.ensure_scratch(in.video.tokens, in.audio.tokens); !s.ok()) return joint_error("cross attention scratch buffers", std::move(s).take_error());
 
   BlockResult vres, ares;
+  if (auto s = stop(); !s) return std::move(s).take_error();
   if (Status s = v.begin(in.video); !s.ok()) return joint_error("video stream", std::move(s).take_error());
   if (Status s = a.begin(in.audio); !s.ok()) return joint_error("audio stream", std::move(s).take_error());
+  if (auto s = stop(); !s) return std::move(s).take_error();
   if (Status s = v.attention_phase(in.video, capture, vres); !s.ok()) return joint_error("video stream", std::move(s).take_error());
+  if (auto s = stop(); !s) return std::move(s).take_error();
   if (Status s = a.attention_phase(in.audio, capture, ares); !s.ok()) return joint_error("audio stream", std::move(s).take_error());
+  if (auto s = stop(); !s) return std::move(s).take_error();
   if (Status s = cross.run(v, a, in, capture, vres.stages, ares.stages); !s.ok()) return std::move(s).take_error();
+  if (auto s = stop(); !s) return std::move(s).take_error();
   if (Status s = v.feed_forward_phase(in.video, capture, vres); !s.ok()) return joint_error("video stream", std::move(s).take_error());
+  if (auto s = stop(); !s) return std::move(s).take_error();
   if (Status s = a.feed_forward_phase(in.audio, capture, ares); !s.ok()) return joint_error("audio stream", std::move(s).take_error());
+  if (auto s = stop(); !s) return std::move(s).take_error();
   if (Status s = v.finish(capture, vres); !s.ok()) return joint_error("video stream", std::move(s).take_error());
   if (Status s = a.finish(capture, ares); !s.ok()) return joint_error("audio stream", std::move(s).take_error());
 
@@ -364,11 +376,18 @@ const BlockDims& Ltx25JointBlock::audio_dims() const noexcept { return impl_->au
 const CrossDims& Ltx25JointBlock::cross_dims() const noexcept { return impl_->cross_dims; }
 DType Ltx25JointBlock::activation() const noexcept { return impl_->act; }
 
-Result<JointBlockResult> Ltx25JointBlock::run(const JointBlockInputs& inputs, bool capture_stages) { return impl_->run(inputs, capture_stages); }
+Result<JointBlockResult> Ltx25JointBlock::run(const JointBlockInputs& inputs, bool capture_stages, const JointCancelFn* cancel) {
+  return impl_->run(inputs, capture_stages, cancel);
+}
 
 Result<Ltx25JointBlock> Ltx25JointBlock::create(host::Context& context, const BlockDims& video, const BlockDims& audio, const CrossDims& cross,
                                                 DType activation, BlockWeightSource& video_weights, BlockWeightSource& audio_weights,
-                                                CrossWeightSource& cross_weights, BlockOptions options) {
+                                                CrossWeightSource& cross_weights, BlockOptions options, const JointCancelFn* cancel) {
+  // The cancel poll during a load: asked between the uploads, so a request is not held for a whole block.
+  const auto stop = [&]() -> Result<std::monostate> {
+    if (cancel != nullptr && (*cancel)()) return make_error(Errc::Cancelled, "cancelled");
+    return std::monostate{};
+  };
   if (activation != DType::F32 && activation != DType::BF16) {
     return make_error(Errc::Unsupported, strf("LTX 2.5 joint block: activations of type %s are not supported (F32 or BF16)", dtype_name(activation)));
   }
@@ -382,8 +401,10 @@ Result<Ltx25JointBlock> Ltx25JointBlock::create(host::Context& context, const Bl
     return make_error(Errc::InvalidArgument, "LTX 2.5 joint block: the cross attention's norm_eps must be finite and not negative");
   }
 
+  if (auto s = stop(); !s) return std::move(s).take_error();
   Result<Ltx25Block> video_block = Ltx25Block::create(context, video, activation, video_weights, options);
   if (!video_block) return joint_error("video stream", std::move(video_block).take_error());
+  if (auto s = stop(); !s) return std::move(s).take_error();
   Result<Ltx25Block> audio_block = Ltx25Block::create(context, audio, activation, audio_weights, options);
   if (!audio_block) return joint_error("audio stream", std::move(audio_block).take_error());
 
@@ -402,6 +423,7 @@ Result<Ltx25JointBlock> Ltx25JointBlock::create(host::Context& context, const Bl
       {CrossDirection::VideoToAudio, &attention.v2a, audio.dim, video.dim},
   };
   for (const DirectionSpec& spec : directions) {
+    if (auto s = stop(); !s) return std::move(s).take_error();
     spec.into->linears.reserve(kCrossLinearSlotCount);
     for (std::size_t i = 0; i < kCrossLinearSlotCount; ++i) {
       const auto slot = static_cast<CrossLinearSlot>(i);

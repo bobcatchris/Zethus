@@ -78,11 +78,11 @@
     "frames that are not 8k + 1 with k >= 2 (the manifest frame formula; 0 frames means the family minimum, 17)",
     "width or height not divisible by 64 (the engine's two-stage resolution assert)",
     "a generate without staged text_hidden_states, or a staged tensor that is not the contract above",
-    "conditioning the route does not define: image_start, image_end, guide_frames, mask, base_image, loras, camera_motion, a denoising_strength other than 0, an output format other than mp4",
+    "conditioning the route does not define: image_start, image_end, guide_frames, mask, base_image, loras, camera_motion, a denoising_strength other than 0, an output format other than mp4/h264 (the gateway names the same libx264-in-mp4 export by its codec)",
     "a schedule in the job (steps) is not accepted as an override: the family's schedules are locked; a step count that contradicts them is refused, 0 means the locked schedules"
   ],
   "known_limits": [
-    "cancellation is honoured before every sampler step and between phases; a transformer forward already running runs to the end of its step (the joint model takes no cancel callback). The 250 ms cancel budget is measured at Z-094.",
+    "cancellation is honoured before every sampler step and between phases, and polled inside the transformer forward (between blocks, between a block's stages, and between a block's weight uploads), so a request lands within one stage of the work in flight. The 250 ms cancel budget is measured at Z-094.",
     "the temporal upscaler is carried by the family but is not used by this two-stage route and does not appear in its component_routes",
     "one batch, one job at a time, as the engine runs them"
   ]

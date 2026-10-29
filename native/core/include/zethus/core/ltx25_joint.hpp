@@ -40,6 +40,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -147,6 +148,11 @@ struct JointBlockInputs {
   CrossStreamInputs audio_cross;
 };
 
+// Asked between the stages of a block and between blocks; true asks the run to stop with
+// Errc::Cancelled as soon as the current stage ends (the pipeline polls it so a cancel lands
+// inside a step, not at the next one). A null predicate never cancels.
+using JointCancelFn = std::function<bool()>;
+
 struct JointBlockResult {
   std::vector<float> video;  // [video tokens, video width]
   std::vector<float> audio;  // [audio tokens, audio width]
@@ -171,7 +177,8 @@ class Ltx25JointBlock {
   // context width must equal its width (see Ltx25Block).
   static Result<Ltx25JointBlock> create(host::Context& context, const BlockDims& video, const BlockDims& audio, const CrossDims& cross,
                                         DType activation, BlockWeightSource& video_weights, BlockWeightSource& audio_weights,
-                                        CrossWeightSource& cross_weights, BlockOptions options = {});
+                                        CrossWeightSource& cross_weights, BlockOptions options = {},
+                                        const JointCancelFn* cancel = nullptr);
 
   Ltx25JointBlock(Ltx25JointBlock&&) noexcept;
   Ltx25JointBlock& operator=(Ltx25JointBlock&&) noexcept;
@@ -185,7 +192,7 @@ class Ltx25JointBlock {
   DType activation() const noexcept;
 
   // One block of both streams. The inputs are checked before anything runs; a failed run leaves the block usable.
-  Result<JointBlockResult> run(const JointBlockInputs& inputs, bool capture_stages = false);
+  Result<JointBlockResult> run(const JointBlockInputs& inputs, bool capture_stages = false, const JointCancelFn* cancel = nullptr);
 
  private:
   struct Impl;
@@ -286,7 +293,7 @@ class Ltx25JointModel {
   DType activation() const noexcept;
 
   // One forward of both streams: one velocity for each. Every block is loaded when it is needed and freed after it has run.
-  Result<JointResult> run(const JointInputs& inputs, bool capture_stages = false);
+  Result<JointResult> run(const JointInputs& inputs, bool capture_stages = false, const JointCancelFn* cancel = nullptr);
 
  private:
   struct Impl;

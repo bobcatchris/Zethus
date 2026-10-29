@@ -552,7 +552,10 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
     step_context.audio_positions = positions_audio;
     step_context.audio_context = audio_context;
     JointSamplerCallbacks sampler_callbacks;
-    sampler_callbacks.velocity = joint_model_velocity(*model, step_context);
+    // The job's cancel predicate is polled inside the forward as well as between steps, so a
+    // cancel lands within a stage of the block that is running when it arrives.
+    const JointCancelFn forward_cancel = [&is_cancelled] { return is_cancelled(); };
+    sampler_callbacks.velocity = joint_model_velocity(*model, step_context, {}, &forward_cancel);
     sampler_callbacks.noise = [&ancestral_rng](const StepInfo&, std::span<float> video, std::span<float> audio) {
       ancestral_rng.fill_gaussian(video);
       ancestral_rng.fill_gaussian(audio);

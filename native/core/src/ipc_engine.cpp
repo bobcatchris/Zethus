@@ -363,7 +363,11 @@ std::string JobEngine::validate(const GenerateSpec& spec) const {
         !spec.loras.empty() || !spec.camera_motion.empty()) {
       return "conditioning inputs (images, guides, mask, LoRAs, camera motion) are not defined by this route";
     }
-    if (!spec.format.empty() && spec.format != "mp4") return "the route produces mp4 only, not '" + spec.format + "'";
+    // The gateway names the export by its codec ("h264"); the route's one mux is libx264 into an
+    // mp4 container (the frozen baseline's export block), so both names denote the same output.
+    if (!spec.format.empty() && spec.format != "mp4" && spec.format != "h264") {
+      return "the route produces mp4 (h264) only, not '" + spec.format + "'";
+    }
     if (manifest != nullptr && manifest->family_fields) {
       const auto& fields = *manifest->family_fields;
       const std::uint32_t stage_1_steps = static_cast<std::uint32_t>(fields.stage_1_sigmas.size()) - 1;

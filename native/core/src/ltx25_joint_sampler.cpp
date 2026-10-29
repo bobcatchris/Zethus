@@ -183,9 +183,10 @@ Result<JointSamplerResult> run_joint_sampler(const SamplerPass& pass, const Join
   return result;
 }
 
-JointVelocityFn joint_model_velocity(Ltx25JointModel& model, const JointStepContext& context, JointModelObserver observer) {
-  return [&model, context, observer = std::move(observer)](const StepInfo& info, std::span<const float> video_latent,
-                                                           std::span<const float> audio_latent) -> Result<JointVelocities> {
+JointVelocityFn joint_model_velocity(Ltx25JointModel& model, const JointStepContext& context, JointModelObserver observer,
+                                     const JointCancelFn* cancel) {
+  return [&model, context, observer = std::move(observer), cancel](const StepInfo& info, std::span<const float> video_latent,
+                                                                   std::span<const float> audio_latent) -> Result<JointVelocities> {
     JointInputs inputs;
     inputs.video.tokens = context.video_tokens;
     inputs.video.context_tokens = context.video_context_tokens;
@@ -201,7 +202,7 @@ JointVelocityFn joint_model_velocity(Ltx25JointModel& model, const JointStepCont
     inputs.audio.positions = context.audio_positions;
     inputs.audio.context = context.audio_context;
     inputs.audio.token_scale = context.audio_token_scale;
-    Result<JointResult> run = model.run(inputs, context.capture_stages);
+    Result<JointResult> run = model.run(inputs, context.capture_stages, cancel);
     if (!run.ok()) return std::move(run).take_error();
     if (observer) observer(info, run.value());
     JointResult forward = std::move(run).value();
