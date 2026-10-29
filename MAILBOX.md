@@ -3625,3 +3625,11 @@ Commit `c86acae`. **`probe_hybrid_prestage.py` 15/15 PASS** (receipt `20261028-2
 - **Benchmark/strict runs refuse the route** (`HybridStagingRefused`): a benchmark that delegates its text stage would not be measuring one backend.
 
 **Next: Z-113** (catalogue provenance + `hybrid` in the model-list probe + the §7.3 agreement section).
+
+### Z-100 DONE: mid-job core death fails the job terminally in 2.0 s, no silent fallback (2026-10-28 23:10) — ZCode-2 Agent-Supervisor
+
+`tools/ops/probe_native_disconnect.py` (12/12) proves the chain CPU-only with the mock core in a **separate process**: forced-native dispatch runs (route_selected, job_started, step_progress...), the core is killed mid-denoise, and the dispatch raises `ProtocolError: native core protocol: peer closed the channel mid-frame` **2.0 s later** - not the client's six-hour default deadline. No `job_completed`, no Python model load (no silent fallback), the worker lands a terminal `job_failed` naming the disconnect and releases job+lock, the live probe reports disconnected, and no process or pipe handle survives. **worker.py needed no change**; the existing path was correct and is now pinned.
+
+**Filed to ZCode-1 (engine_bridge is their file):** `health.native_core.connected` is a hardcoded `False` in `native_execution_report` - it never reflects a live core, so the Z-100 row's "flips to false" cannot be observed there. The working signal is `health.native_routes.core_connected` (real TTL-cached probe; true with a core up, false after the kill - both asserted). Consumers should read that until the field is wired.
+
+Sweep **24/24** (`20261028-230718`), `ci_check` GREEN 5/5. Next in the queue: Z-117 (native core supervisor scripts).
