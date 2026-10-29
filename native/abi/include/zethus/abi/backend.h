@@ -1,5 +1,5 @@
 /*
- * Zethus backend plugin ABI, version 1.2.
+ * Zethus backend plugin ABI, version 1.4.
  *
  * A backend plugin is a shared library (zethus_backend_<name>.dll or libzethus_backend_<name>.so)
  * that exports exactly one symbol, zethus_backend_get_api. The host calls it with the ABI revision it
@@ -47,6 +47,13 @@
  *        DEPTH_TO_SPACE (the pixel shuffle of its upsampling blocks and of its last unpatchify), ADD, and the SILU
  *        flag of ROW_NORM. zethus_op_desc grew at its end by the geometry the two new shapes need; struct_size
  *        tells a backend whether the host sent those fields. The function table did not change.
+ *   1.3  Six operations for the vocoder family of graphs: CONV_TRANSPOSE, SNAKE, CLAMP, MUL, SQRT and LOG. No layout
+ *        moved.
+ *   1.4  The two attention operations of the MiniMax H3 transformer: FLASH_ATTN (dense) and VEDA_SPARSE_ATTN (the keys
+ *        of every query tile chosen by tables). zethus_op_desc grew at its end by the six fields their geometry needs
+ *        (attn_batch ... attn_head_group); struct_size tells a backend whether the host sent them, and the 1.2
+ *        geometry is still read by a descriptor that ends at ZETHUS_OP_DESC_SIZE_1_2. The function table did not
+ *        change.
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -59,7 +66,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 3u
+#define ZETHUS_ABI_VERSION_MINOR 4u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -271,7 +278,8 @@ typedef struct zethus_gemm_report {
  * change the function table.
  *
  * Rules that hold for every operation:
- *   - Tensors are dense and row-major, with no padding between rows. Activation tensors (x, y, a) have
+ *   - Tensors are dense and row-major, with no padding between rows (the two attention operations of 1.4 say
+ *     otherwise of their own tensors, below). Activation tensors (x, y, a) have
  *     the type `dtype` (the one exception is y of SOFTMAX_ROWS with OUTPUT_AUX, below). Vectors and
  *     tables (weight, scale, shift, bias, gate, cos, sin) have the type `aux_dtype`, which is 0
  *     (ZETHUS_DTYPE_INVALID) for an operation that takes none, and a valid dtype for one that does.
@@ -393,6 +401,78 @@ typedef struct zethus_gemm_report {
  * SQRT           rows x cols. Buffers: x, y. y = sqrt(x); a negative input gives a NaN. y may be x.
  * LOG            rows x cols. Buffers: x, y. y = log(x), the natural logarithm; a zero input gives -infinity and
  *                a negative one a NaN. y may be x.
+ *
+ * ABI 1.4. The two attention operations of the MiniMax H3 transformer. They use rows, heads, head_dim and scalar, and
+ * the fields that 1.4 appended to zethus_op_desc (attn_batch, attn_key_rows, attn_row_stride, attn_index_head_stride,
+ * attn_index_query_stride, attn_head_group); cols and eps are 0, and so is every 1.2 geometry field. A descriptor whose
+ * struct_size ends before the 1.4 fields is rejected for them: a host that does not send the geometry cannot ask for
+ * these operations. A backend that predates 1.4 answers Unsupported for both, which the caller reads as "this backend
+ * cannot run that graph", never as a wrong result. They are bf16 operations on heads of 128: any other dtype or head_dim
+ * is answered with Unsupported (well formed, but not what the kernels are written for), not as an invalid descriptor.
+ *
+ * Two things differ from the operations above, and both are the point of them. First, rows of q, k, v and out are not
+ * packed: attn_row_stride is the distance, in elements, between two consecutive rows of each of the four (0 means
+ * heads * head_dim, which is the dense layout), and otherwise at least heads * head_dim, so a projection that leaves q,
+ * k and v side by side in one wider row is read where it lies. A row holds the heads one after the other, 128 elements
+ * each: element (row r, head h, channel d) of a tensor is at r * stride + h * 128 + d. Second, `scalar` is not the scale
+ * of the scores but the factor a raw q.k product is multiplied by before the base-2 exponential, log2(e) / sqrt(head_dim)
+ * for an ordinary softmax attention (0.12751743082459868 for head_dim 128, which is LOG2E / 128 ** 0.5 as the reference
+ * computes it in double); it is finite and above 0, and it is rounded to float32 once. The caller computes it, so that
+ * every backend multiplies by the same float32 the reference does.
+ *
+ * Each operation takes a scratch buffer, vt_scratch: the transposed copy of v that its kernels read as an operand. It
+ * belongs to the call (its contents on return are unspecified, it may not overlap any other buffer, and it is the
+ * caller's to allocate so that the memory is accounted for where the weights and activations are).
+ *
+ * FLASH_ATTN     Dense attention over whole sequences. rows = Sq (the query rows of one sequence), attn_key_rows = Sk
+ *                (its key and value rows), attn_batch = B (the sequences), heads = H, head_dim = 128; all >= 1.
+ *                attn_index_head_stride and attn_index_query_stride are 0 (it has no tables); attn_head_group is as below.
+ *                aux_dtype is 0. Buffers: q, k, v, out, vt_scratch.
+ *                  q, out       B sequences of Sq rows, sequence b starting at row b * Sq
+ *                  k, v         B sequences of Sk rows, sequence b starting at row b * Sk
+ *                  vt_scratch   [B, H, 128, Sk rounded up to a multiple of 64], bf16
+ *                With s[i, j] = the sum over d of q[i, d] * k[j, d] (bf16 products, float32 sum), m[i] the maximum over j of
+ *                scale * s[i, j], and p[i, j] = exp2(scale * s[i, j] - m[i]) / the sum over j of exp2(scale * s[i, j] - m[i]):
+ *                  out[i, :] = the sum over j of p[i, j] * v[j, :]            (per sequence and head)
+ *                Accumulation is float32. The order of accumulation, and the rounding of the probabilities to bf16 between
+ *                the two products, are the backend's, so the result agrees with the exact one to bf16 resolution and is
+ *                not bit-identical across backends (VEDA_SPARSE_ATTN is). out is rounded once, to nearest even, and may
+ *                overlap no other buffer.
+ *
+ * VEDA_SPARSE_ATTN  Block-sparse self attention over tiles of 128 rows. The sequence is padded into whole tiles: rows = S, a
+ *                multiple of 128 and so T = S / 128 tiles, and T is at most 256; heads = H, head_dim = 128; attn_batch and
+ *                attn_key_rows are 0 (one sequence, whose keys are its own rows). The real rows of a tile are a prefix of
+ *                it, and the caller has zeroed the rest of q, k and v there. aux_dtype is I32, the type of the three
+ *                tables. Buffers: q, k, v, out, vt_scratch, index, count, valid.
+ *                  q, k, v, out   [S, rows of H * 128 at the stride], bf16
+ *                  vt_scratch     [H, 128, S], bf16
+ *                  index          I32; row (h, t) starts at h * attn_index_head_stride + t * attn_index_query_stride and holds
+ *                                 the key tiles that query tile t of head h keeps
+ *                  count          I32 [H, T]: how many entries of that row are used
+ *                  valid          I32 [T]: the real rows of every tile, 0 to 128
+ *                The table's layout is given by two strides, in elements. Q = attn_index_query_stride (0 means T) is the
+ *                distance between two rows of one head's table, G = attn_index_head_stride (0 means T * Q) the distance
+ *                between two heads' tables, so 0 and 0 is the dense [H, T, T] table; any positive pair is read as given
+ *                (an interleaved [T, H, T] table is G = T, Q = H * T). A row may be R = min(Q, T) entries long: count[h, t] is
+ *                at most R, and index holds at least (H - 1) * G + (T - 1) * Q + R elements.
+ *                attn_head_group, 0 or more, is how many heads a backend sweeps together to keep their tiles in cache (both
+ *                operations take it); 0 leaves it to the backend, and no value changes the result.
+ *                The entries of a used row are ascending, distinct key tiles in [0, T), none of them with valid 0.
+ *                The keys of query tile t of head h are the first count[h, t] tiles of its row, and of each such tile k its
+ *                first valid[k] rows (the rest of the tile is padding, masked as if its score were -infinity). The scores, the
+ *                running maximum, the exp2 and the row sum are FLASH_ATTN's, taken over those keys only, in the order the row
+ *                lists the tiles and 32 keys at a time. out[i, :] is rounded once, to nearest even.
+ *                The rows of a tile past valid[t] are not defined by this operation and never read. An entry outside [0, T), or
+ *                a count above R, never makes a backend read outside a buffer of the call: the result for that tile is
+ *                unspecified.
+ *                The arithmetic is not left to the backend. The tiles the next layer keeps are a discrete top-k of what this
+ *                operation produced, so a result that differs in a last bit changes later selections, and a latent that
+ *                has gone through fifty layers of them is no longer the reference's. The operation is therefore defined
+ *                bit for bit by backend/engine/models/minimax_h3/veda/sparse_bf16.py (fp32 scores, the scale as one
+ *                separately rounded float32 multiply, exp2, the bf16 probability matrix, acc / l with an IEEE division),
+ *                reproduced by the host reference in native/backends/common; a backend that does not produce those bits
+ *                answers Unsupported. A device kernel built for it must not contract the scale multiply into a fused
+ *                multiply-add (-ffp-contract=off). out may overlap no other buffer.
  */
 typedef int32_t zethus_op_kind;
 
@@ -415,7 +495,10 @@ enum {
   ZETHUS_OP_CLAMP = 13,
   ZETHUS_OP_MUL = 14,
   ZETHUS_OP_SQRT = 15,
-  ZETHUS_OP_LOG = 16
+  ZETHUS_OP_LOG = 16,
+  /* ABI 1.4 */
+  ZETHUS_OP_FLASH_ATTN = 17,
+  ZETHUS_OP_VEDA_SPARSE_ATTN = 18
 };
 
 /* Flags. Their meaning belongs to the kind named in the prefix; a bit that kind does not define is rejected. */
@@ -447,6 +530,11 @@ enum {
 
 /* The size of the 1.1 layout of zethus_op_desc: up to and including scalar. The smallest struct_size a backend accepts. */
 #define ZETHUS_OP_DESC_SIZE_1_1 72u
+/* The 1.2 layout (CONV and DEPTH_TO_SPACE geometry, unchanged by 1.3), up to and including pad_after, and the 1.4 layout, up to
+   and including attn_head_group. A descriptor carries a revision's fields when its struct_size reaches that revision's size;
+   a backend asks this, never sizeof(zethus_op_desc), which grows with every revision. */
+#define ZETHUS_OP_DESC_SIZE_1_2 240u
+#define ZETHUS_OP_DESC_SIZE_1_4 288u
 
 typedef struct zethus_op_desc {
   uint32_t struct_size;
@@ -473,6 +561,15 @@ typedef struct zethus_op_desc {
   int64_t dilation[3];
   int64_t pad_before[3];
   int64_t pad_after[3];
+  /* ---- ABI 1.4: the geometry of FLASH_ATTN and VEDA_SPARSE_ATTN (their definitions say which field means what). A descriptor
+     whose struct_size ends before these fields has them as 0, and a backend reads them only when struct_size covers them.
+     Every other operation needs them to be 0. ---- */
+  int64_t attn_batch;              /* FLASH_ATTN: the sequences; VEDA_SPARSE_ATTN: 0 */
+  int64_t attn_key_rows;           /* FLASH_ATTN: key and value rows of one sequence; VEDA_SPARSE_ATTN: 0 */
+  int64_t attn_row_stride;         /* elements between two rows of q, k, v and out; 0 means heads * head_dim */
+  int64_t attn_index_head_stride;  /* VEDA_SPARSE_ATTN: elements between two heads' selection tables; 0 means T * the query stride */
+  int64_t attn_index_query_stride; /* VEDA_SPARSE_ATTN: elements between two rows of one head's table; 0 means T */
+  int64_t attn_head_group;         /* heads swept together; 0 leaves it to the backend, and no value changes the result */
 } zethus_op_desc;
 
 /* ----------------------------------------------------------------------------------- function table */

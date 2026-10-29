@@ -109,6 +109,13 @@ bool geometry_fields_zero(const zethus_op_desc& d) noexcept {
          zero3(d.dilation) && zero3(d.pad_before) && zero3(d.pad_after);
 }
 
+// True when every 1.4 attention field of the descriptor is 0 (what every operation but the two attention ones requires). Only
+// meaningful for a descriptor whose struct_size covers them.
+bool attention_fields_zero(const zethus_op_desc& d) noexcept {
+  return d.attn_batch == 0 && d.attn_key_rows == 0 && d.attn_row_stride == 0 && d.attn_index_head_stride == 0 &&
+         d.attn_index_query_stride == 0 && d.attn_head_group == 0;
+}
+
 // Reads the 1.2 geometry of a CONV or DEPTH_TO_SPACE descriptor into p.geometry and works out the extents of the result. The
 // caller has checked that the descriptor carries the fields.
 Status read_geometry(const zethus_op_desc& d, OpProblem& p) {
@@ -362,17 +369,26 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   }
 
   // The 1.2 geometry fields: read only when the descriptor carries them, required by CONV and DEPTH_TO_SPACE, zero for the rest.
-  const bool carries_geometry = desc->struct_size >= sizeof(zethus_op_desc);
+  // The revision's own size, never sizeof(zethus_op_desc): the struct grows with every revision, and a 1.2 or 1.3 host's descriptor
+  // still carries the 1.2 geometry.
+  const bool carries_geometry = desc->struct_size >= ZETHUS_OP_DESC_SIZE_1_2;
   if (geometry_op) {
     if (!carries_geometry) {
       return invalid(strf("op: %s takes its geometry in the ABI 1.2 fields of the descriptor; struct_size %u ends before them (it must be at "
-                          "least %zu)",
-                          kind_name, static_cast<unsigned>(desc->struct_size), sizeof(zethus_op_desc)));
+                          "least %u)",
+                          kind_name, static_cast<unsigned>(desc->struct_size), static_cast<unsigned>(ZETHUS_OP_DESC_SIZE_1_2)));
     }
     if (Status s = read_geometry(*desc, p); !s.ok()) return std::move(s).take_error();
   } else if (carries_geometry && !geometry_fields_zero(*desc)) {
     return invalid(strf("op: %s does not use the ABI 1.2 geometry fields (extent, channels_in, channels_out, groups, kernel, stride, dilation, "
                         "pad_before, pad_after), they must be 0",
+                        kind_name));
+  }
+  // The 1.4 attention fields belong to the two attention operations, which this validator answers Unsupported for above; every
+  // operation it does describe needs them to be 0 (a descriptor that ends before them has them as 0).
+  if (desc->struct_size >= ZETHUS_OP_DESC_SIZE_1_4 && !attention_fields_zero(*desc)) {
+    return invalid(strf("op: %s does not use the ABI 1.4 attention geometry fields (attn_batch, attn_key_rows, attn_row_stride, "
+                        "attn_index_head_stride, attn_index_query_stride, attn_head_group), they must be 0",
                         kind_name));
   }
   return p;

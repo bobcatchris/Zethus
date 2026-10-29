@@ -1,7 +1,7 @@
 /*
  * Compile-time check of the plugin ABI header: it must be valid C11, and the version 1.x layout is frozen.
- * The structs and table entries that 1.0 defined keep their offsets in 1.1 and 1.2 (the new ones are appended);
- * the 1.1 and 1.2 additions are pinned below the 1.0 block. If one of these assertions fails after an edit to backend.h,
+ * The structs and table entries that 1.0 defined keep their offsets in every later 1.x (the new ones are appended);
+ * the additions of each revision are pinned below the 1.0 block. If one of these assertions fails after an edit to backend.h,
  * the edit changed the ABI: bump ZETHUS_ABI_VERSION_MAJOR (or make the change append-only and bump the
  * minor) and update the numbers here deliberately.
  */
@@ -10,7 +10,7 @@
 #define ZT_ABI_ASSERT(cond) _Static_assert(cond, #cond)
 
 ZT_ABI_ASSERT(sizeof(void*) == 8);
-ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 3u);
+ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 4u);
 
 ZT_ABI_ASSERT(sizeof(zethus_error) == 320);
 ZT_ABI_ASSERT(offsetof(zethus_error, status) == 4);
@@ -78,7 +78,8 @@ ZT_ABI_ASSERT(offsetof(zethus_op_desc, scalar) == 64);
 ZT_ABI_ASSERT(ZETHUS_OP_MAX_BUFFERS == 8u);
 
 /* ---- 1.2 additions: the geometry appended to zethus_op_desc, and the new kinds ---- */
-ZT_ABI_ASSERT(sizeof(zethus_op_desc) == 240);
+ZT_ABI_ASSERT(ZETHUS_OP_DESC_SIZE_1_2 == 240u); /* the 1.2 layout ends here; the struct has grown since (see 1.4 below) */
+ZT_ABI_ASSERT(offsetof(zethus_op_desc, pad_after) + 3 * sizeof(int64_t) == ZETHUS_OP_DESC_SIZE_1_2);
 ZT_ABI_ASSERT(offsetof(zethus_op_desc, extent) == 72);
 ZT_ABI_ASSERT(offsetof(zethus_op_desc, channels_in) == 96);
 ZT_ABI_ASSERT(offsetof(zethus_op_desc, channels_out) == 104);
@@ -98,6 +99,17 @@ ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 15 * 8);
 ZT_ABI_ASSERT(ZETHUS_OP_CONV_TRANSPOSE == 11 && ZETHUS_OP_SNAKE == 12 && ZETHUS_OP_CLAMP == 13 && ZETHUS_OP_MUL == 14 &&
               ZETHUS_OP_SQRT == 15 && ZETHUS_OP_LOG == 16);
 ZT_ABI_ASSERT(ZETHUS_CONV_TRANSPOSE_BIAS == (1u << 0) && ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS2 == (1u << 3));
+
+/* ---- 1.4 additions: the two attention kinds and the geometry appended to zethus_op_desc; no table entry moved ---- */
+ZT_ABI_ASSERT(ZETHUS_OP_FLASH_ATTN == 17 && ZETHUS_OP_VEDA_SPARSE_ATTN == 18);
+ZT_ABI_ASSERT(offsetof(zethus_op_desc, attn_batch) == ZETHUS_OP_DESC_SIZE_1_2); /* appended after pad_after */
+ZT_ABI_ASSERT(offsetof(zethus_op_desc, attn_key_rows) == 248);
+ZT_ABI_ASSERT(offsetof(zethus_op_desc, attn_row_stride) == 256);
+ZT_ABI_ASSERT(offsetof(zethus_op_desc, attn_index_head_stride) == 264);
+ZT_ABI_ASSERT(offsetof(zethus_op_desc, attn_index_query_stride) == 272);
+ZT_ABI_ASSERT(offsetof(zethus_op_desc, attn_head_group) == 280);
+ZT_ABI_ASSERT(ZETHUS_OP_DESC_SIZE_1_4 == 288u && sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_4);
+ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 15 * 8); /* the function table did not change */
 
 /* A C translation unit can also drive the error helper. */
 int zethus_abi_c_check_error_init(void) {

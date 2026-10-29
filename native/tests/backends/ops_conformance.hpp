@@ -1872,6 +1872,14 @@ inline void op_check_rules(Fixture& f) {
   bad(ZETHUS_OP_ROW_NORM, "groups set on ROW_NORM", "geometry", [](zethus_op_desc& d) { d.groups = 1; });
   bad(ZETHUS_OP_HEADS_SPLIT, "pad_after set on HEADS_SPLIT", "geometry", [](zethus_op_desc& d) { d.pad_after[2] = 1; });
   bad(ZETHUS_OP_ADD, "stride set on ADD", "geometry", [](zethus_op_desc& d) { d.stride[0] = 1; });
+  // The attention fields of 1.4 belong to the two attention operations; every operation above leaves them 0.
+  bad(ZETHUS_OP_GELU_TANH, "attn_batch set on GELU_TANH", "attention", [](zethus_op_desc& d) { d.attn_batch = 1; });
+  bad(ZETHUS_OP_ROW_NORM, "attn_key_rows set on ROW_NORM", "attention", [](zethus_op_desc& d) { d.attn_key_rows = 128; });
+  bad(ZETHUS_OP_CONV, "attn_row_stride set on CONV", "attention", [](zethus_op_desc& d) { d.attn_row_stride = 128; });
+  bad(ZETHUS_OP_HEADS_SPLIT, "attn_index_head_stride set on HEADS_SPLIT", "attention",
+      [](zethus_op_desc& d) { d.attn_index_head_stride = 1; });
+  bad(ZETHUS_OP_ADD, "attn_index_query_stride set on ADD", "attention", [](zethus_op_desc& d) { d.attn_index_query_stride = 1; });
+  bad(ZETHUS_OP_DEPTH_TO_SPACE, "attn_head_group set on DEPTH_TO_SPACE", "attention", [](zethus_op_desc& d) { d.attn_head_group = 2; });
   // A descriptor that stops at the 1.1 layout cannot carry the geometry that CONV and DEPTH_TO_SPACE need.
   bad(ZETHUS_OP_CONV, "CONV with a 1.1 sized descriptor", "1.2", [](zethus_op_desc& d) { d.struct_size = ZETHUS_OP_DESC_SIZE_1_1; });
   bad(ZETHUS_OP_DEPTH_TO_SPACE, "DEPTH_TO_SPACE with a 1.1 sized descriptor", "1.2",
@@ -1954,7 +1962,7 @@ inline void op_check_rules(Fixture& f) {
     zethus_op_desc d = valid_desc(ZETHUS_OP_GELU_TANH);
     d.kind = 99;
     expect_check(f, d, kUnsupportedStatus, "an unknown kind", "kind");
-    d.kind = ZETHUS_OP_LOG + 1;
+    d.kind = ZETHUS_OP_VEDA_SPARSE_ATTN + 1;  // 1.4 assigned 17 and 18 (the attention operations); the next one is free
     expect_check(f, d, kUnsupportedStatus, "the first unassigned kind", "kind");
     d = valid_desc(ZETHUS_OP_GELU_TANH);
     d.dtype = static_cast<zethus_dtype>(DType::F64);
@@ -2041,6 +2049,13 @@ inline void op_check_rules(Fixture& f) {
     d = valid_desc(ZETHUS_OP_ADD);
     d.struct_size = ZETHUS_OP_DESC_SIZE_1_1;
     expect_check(f, d, kOk, "ADD with a 1.1 sized descriptor");
+
+    // ABI 1.4 grew the struct, and a host built against 1.2 or 1.3 still sends the 1.2 layout: the geometry it carries is read.
+    for (const zethus_op_kind kind : {ZETHUS_OP_CONV, ZETHUS_OP_DEPTH_TO_SPACE, ZETHUS_OP_CONV_TRANSPOSE}) {
+      d = valid_desc(kind);
+      d.struct_size = ZETHUS_OP_DESC_SIZE_1_2;
+      expect_check(f, d, kOk, (std::string(op_label(kind)) + " with a 1.2 sized descriptor").c_str());
+    }
 
     d = valid_desc(ZETHUS_OP_DEPTH_TO_SPACE);
     d.flags = kShuffleDropFirst | kShuffleWidthFirst;

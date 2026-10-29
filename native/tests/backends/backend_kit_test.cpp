@@ -49,10 +49,12 @@ static_assert(offsetof(zethus_gemm_desc, implementation) == 128);
 static_assert(sizeof(zethus_gemm_report) == 56);
 static_assert(offsetof(zethus_backend_api, gemm_run) == 16 + 12 * 8);  // the last 1.0 entry
 // ABI 1.1 appended these; nothing before them moved. ABI 1.2 added the geometry of CONV and DEPTH_TO_SPACE to the end of
-// the descriptor, after the 72 bytes of 1.1.
+// the descriptor, after the 72 bytes of 1.1 (240 in all); ABI 1.4 appended the attention geometry after that (288).
 static_assert(ZETHUS_OP_DESC_SIZE_1_1 == 72);
 static_assert(offsetof(zethus_op_desc, extent) == 72);
-static_assert(sizeof(zethus_op_desc) == 240);
+static_assert(ZETHUS_OP_DESC_SIZE_1_2 == 240);
+static_assert(offsetof(zethus_op_desc, attn_batch) == ZETHUS_OP_DESC_SIZE_1_2);
+static_assert(ZETHUS_OP_DESC_SIZE_1_4 == 288 && sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_4);
 static_assert(offsetof(zethus_op_desc, rows) == 24);
 static_assert(offsetof(zethus_op_desc, eps) == 56);
 static_assert(offsetof(zethus_backend_api, op_check) == 16 + 13 * 8);
