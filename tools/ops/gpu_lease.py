@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import json
+import math
 import os
 import subprocess
 import sys
@@ -136,6 +137,59 @@ def gpu_holders() -> list[dict]:
     return sorted(rows, key=lambda item: item["total_mb"], reverse=True)
 
 
+# The desktop shell is always on the card and is never a GPU job. This set is for REPORTING only - it does
+# not change what blocks (see the note on the bar above). It exists because a status read that says only
+# "NOT FREE" cannot distinguish "the compositor is resident" from "somebody is rendering", and on this
+# machine the compositor alone is above the default bar, so that distinction is the whole question.
+DESKTOP_SHELL = {"dwm", "explorer", "winlogon", "csrss"}
+
+_PS_WORKLOADS = r"""
+$ErrorActionPreference = 'SilentlyContinue'
+$rows = Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe' OR Name='zethus-core.exe'" |
+    Where-Object { $_.CommandLine -match 'uvicorn app\.main|multiprocessing\.spawn|app\.engine|zethus-core' } |
+    ForEach-Object {
+        [pscustomobject]@{
+            pid         = [int]$_.ProcessId
+            parent      = [int]$_.ParentProcessId
+            process     = $_.Name
+            commandline = if ($_.CommandLine) { $_.CommandLine.Substring(0, [Math]::Min(120, $_.CommandLine.Length)) } else { '' }
+        }
+    }
+ConvertTo-Json -InputObject @($rows) -Compress
+"""
+
+
+def zethus_workloads() -> list[dict]:
+    """Zethus GPU processes, found by identity rather than by memory.
+
+    Rule 1 is about Zethus work, and no memory threshold can find that work on this machine: a cold but
+    live gateway worker holds ~196 MB of OS dedicated memory while the desktop shell holds ~3.2 GB, so a
+    bar low enough to see the worker also catches dwm, and a bar high enough to clear dwm is blind to the
+    worker. Measured 2026-10-28: dwm 3244.9 MB against a cold worker at 195.8 MB, while the same worker
+    holding a resident model read 3822.0 MB. Only identity is stable across those three cases.
+    """
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", _PS_WORKLOADS],
+            capture_output=True, text=True, timeout=60,
+        )
+        data = json.loads((res.stdout or "").strip() or "[]")
+    except Exception:
+        return []
+    if isinstance(data, dict):
+        data = [data]
+    out = []
+    for row in data or []:
+        try:
+            out.append({"pid": int(row.get("pid") or 0),
+                        "parent": int(row.get("parent") or 0),
+                        "process": row.get("process") or "?",
+                        "commandline": row.get("commandline") or ""})
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 def active_holders(holders: list[dict], min_dedicated: float, min_shared: float,
                    ignore_pids: set[int]) -> list[dict]:
     busy = []
@@ -207,6 +261,23 @@ def status_payload(min_dedicated: float, min_shared: float) -> dict:
     if lock and lock.get("pid"):
         ignore.add(int(lock["pid"]))
     busy = active_holders(holders, min_dedicated, min_shared, ignore)
+    workloads = zethus_workloads()
+    # the identity signal, joined to the counters so a caller can see whether a Zethus workload is also
+    # holding memory - and, when it is a cold worker, that it is holding almost none
+    by_pid = {row["pid"]: row for row in holders}
+    for job in workloads:
+        row = by_pid.get(job["pid"]) or {}
+        job["dedicated_mb"] = row.get("dedicated_mb", 0.0)
+        job["shared_mb"] = row.get("shared_mb", 0.0)
+    # "everything on the card is the desktop shell" - the state in which a memory bar can never read FREE
+    baseline_only = bool(busy) and all(row["process"].lower() in DESKTOP_SHELL for row in busy)
+    suggestion = None
+    if baseline_only:
+        # the largest desktop holder plus 10%, rounded up to the next 100 MB. Rounding keeps the printed
+        # number from looking measured-to-the-megabyte when it is a floor, and 10% clears the compositor's
+        # own spread (3071-3245 MB across this shift) while staying under a model-resident worker (3822 MB).
+        largest = max(row["dedicated_mb"] for row in busy)
+        suggestion = math.ceil(largest * 1.1 / 100.0) * 100.0
     return {
         "when": now_iso(),
         "host": HOST,
@@ -216,6 +287,9 @@ def status_payload(min_dedicated: float, min_shared: float) -> dict:
         "counters_ok": bool(holders),
         "thresholds": {"dedicated_mb": min_dedicated, "shared_mb": min_shared},
         "gpu_holders": holders[:12],
+        "workloads": workloads,
+        "baseline_only": baseline_only,
+        "suggested_min_dedicated_mb": suggestion,
         "busy": busy,
         "free": state == "free" and not busy,
     }
@@ -249,6 +323,27 @@ def cmd_status(args) -> int:
         print(f"[verdict] {'FREE' if payload['free'] else 'NOT FREE'}"
               f"  (holder bar: dedicated >= {payload['thresholds']['dedicated_mb']:.0f} MB"
               f" or shared >= {payload['thresholds']['shared_mb']:.0f} MB)")
+        # The identity signal. Rule 1 is about Zethus work, and on this machine the compositor outweighs a
+        # cold worker, so a memory bar can be silent about a live gateway or loud about an empty one. Say
+        # which Zethus processes are alive whether or not they hold memory, and say when the card's only
+        # occupant is the desktop.
+        jobs = payload.get("workloads") or []
+        if jobs:
+            print("[zethus] live Zethus GPU processes (identity, not memory):")
+            for job in jobs:
+                print(f"         pid {job['pid']:>6} {job['process']:<14} "
+                      f"{job['dedicated_mb']:>9.1f} MB dedicated {job['shared_mb']:>7.1f} MB shared  "
+                      f"{job['commandline'][:70]}")
+        else:
+            print("[zethus] no live Zethus GPU process")
+        if payload.get("baseline_only"):
+            largest = max(row["dedicated_mb"] for row in payload["busy"])
+            print(f"[note] the only memory above the bar belongs to the desktop shell "
+                  f"({', '.join(sorted({row['process'] for row in payload['busy']}))}, {largest:.1f} MB). "
+                  f"This bar cannot read FREE here.")
+            if payload.get("suggested_min_dedicated_mb"):
+                print(f"       for a device run pass --min-dedicated-mb "
+                      f"{payload['suggested_min_dedicated_mb']:.0f} or higher.")
     if payload["state"] == "stale":
         return 4
     return 0 if payload["free"] else 3
@@ -282,6 +377,20 @@ def cmd_acquire(args) -> int:
         "ttl_minutes": args.ttl,
         "gpu_at_acquire": payload["gpu_holders"][:6],
     }
+    # A lease answers "may I take the GPU", not "is the GPU idle". Live Zethus processes are invisible to the
+    # memory bar once its threshold sits above the compositor - a cold worker shows 195.8 MB against dwm's
+    # 3241.1 MB - so a raised bar can read FREE with a gateway, a worker and a native core all running. Say
+    # so at acquire time and record it, rather than letting the acquirer believe the card is empty.
+    jobs = payload.get("workloads") or []
+    if jobs:
+        print("[rule 1] live Zethus GPU processes are already running; a lease does not stop them:")
+        for job in jobs:
+            print(f"          pid {job['pid']:>6} {job['process']:<14} "
+                  f"{job['dedicated_mb']:>9.1f} MB dedicated  {job['commandline'][:70]}")
+        lock["zethus_workloads_at_acquire"] = [
+            {"pid": job["pid"], "process": job["process"], "dedicated_mb": job["dedicated_mb"]}
+            for job in jobs
+        ]
     LOCK.parent.mkdir(parents=True, exist_ok=True)
     LOCK.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
     receipt = write_receipt("acquire", {"action": "acquire", "verdict": "ACQUIRED", "lease": lock,
@@ -289,6 +398,7 @@ def cmd_acquire(args) -> int:
                                         # an ACQUIRED receipt cannot be audited for what it was allowed to ignore
                                         "thresholds": payload["thresholds"],
                                         "counters_ok": payload["counters_ok"],
+                                        "zethus_workloads_at_acquire": payload.get("workloads") or [],
                                         "gpu_at_acquire": payload["gpu_holders"][:12]})
     print(f"[acquired] {args.agent} / {args.app} on {args.task}; lease at {LOCK}")
     print(f"[receipt] {receipt}")

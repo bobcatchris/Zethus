@@ -56,6 +56,8 @@ def main():
     gl.RECEIPTS = scratch / "receipts"
     real_holders = gl.gpu_holders
     gl.gpu_holders = lambda: []          # the state machine is what this probe tests
+    real_workloads = gl.zethus_workloads
+    gl.zethus_workloads = lambda: []     # identity is queried live; pin it so the checks are deterministic
 
     try:
         check("no lock reads as free", gl.lease_state(gl.read_lock()) == "free")
@@ -109,8 +111,44 @@ def main():
             values = [row["dedicated_mb"] for row in holders] + [row["shared_mb"] for row in holders]
             check("counter values are read in MB, not bytes (all under 64 GB)", all(0 <= v < 65536 for v in values))
             check("the largest holder is plausible for a desktop", holders[0]["total_mb"] < 262144)
+
+        # -- the memory bar cannot see a cold worker; identity can ------------------------------------
+        # On this machine the desktop shell (3071-3245 MB) outweighs a cold gateway worker (195.8 MB), so no
+        # --min-dedicated-mb value separates "compositor only" from "a gateway is live": too low and the bar
+        # never clears, too high and it reports FREE over a running worker. The payload must therefore carry
+        # both signals, and the baseline note must only fire when the card's whole occupancy is the shell.
+        gl.gpu_holders = lambda: [
+            {"pid": 4242, "process": "dwm", "dedicated_mb": 3244.9, "shared_mb": 38.7, "total_mb": 3283.6},
+        ]
+        gl.zethus_workloads = lambda: [
+            {"pid": 4343, "parent": 1, "process": "python.exe", "commandline": "uvicorn app.main:app"},
+        ]
+        payload = gl.status_payload(2048.0, 2048.0)
+        check("status reports the desktop shell as the only memory holder",
+              [row["process"] for row in payload["busy"]] == ["dwm"], str(payload["busy"]))
+        check("status flags a baseline-only occupancy", payload["baseline_only"] is True)
+        check("status suggests a bar above the compositor, not the default",
+              (payload.get("suggested_min_dedicated_mb") or 0) > 3244.9,
+              str(payload.get("suggested_min_dedicated_mb")))
+        jobs = payload.get("workloads") or []
+        check("status lists the live Zethus workload even though it holds no memory above the bar",
+              any(job["process"] == "python.exe" for job in jobs), str(jobs))
+        check("the workload row is joined to its counters (0.0 when the counters do not list it)",
+              bool(jobs) and jobs[0]["dedicated_mb"] == 0.0, str(jobs[:1]))
+        check("status carries a workloads key at all (a missing one must fail here, not as a KeyError)",
+              "workloads" in payload, str(sorted(payload)))
+        check("a raised bar still reports FREE - which is why the workload line has to exist",
+              gl.status_payload(3600.0, 2048.0)["free"] is True)
+
+        gl.zethus_workloads = lambda: []
+        check("baseline_only is False once no Zethus workload is claimed",
+              gl.status_payload(2048.0, 2048.0)["baseline_only"] is True)  # still only dwm above the bar
+        gl.gpu_holders = lambda: []
+        check("an empty card reports no workloads and no baseline note",
+              gl.status_payload(2048.0, 2048.0)["baseline_only"] is False)
     finally:
         gl.gpu_holders = real_holders
+        gl.zethus_workloads = real_workloads
         for leftover in scratch.rglob("*"):
             if leftover.is_file():
                 leftover.unlink()
