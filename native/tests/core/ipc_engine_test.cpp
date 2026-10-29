@@ -777,15 +777,29 @@ ZT_TEST(ipc_engine, an_h3_job_runs_the_native_pipeline_and_answers_with_both_lat
   ZT_CHECK(!f.engine.busy());
 }
 
-ZT_TEST(ipc_engine, an_h3_job_with_one_keyframe_runs_with_that_one) {
-  for (const bool first : {true, false}) {
-    H3Rig rig = h3_rig(first ? "h3_first_only" : "h3_last_only");
+// What the gateway stages is what the job is conditioned on: a first frame, a last frame, both (the first test) or neither, a job from
+// the prompt alone (the reference's own h3-short anchor is one: no picture, 22 frames, seed 1234).
+ZT_TEST(ipc_engine, an_h3_job_runs_with_a_first_frame_a_last_frame_or_none) {
+  struct Case {
+    const char* name;
+    bool first, last;
+    std::uint64_t keyframes;
+  };
+  for (const Case c : {Case{"h3_first_only", true, false, 1}, Case{"h3_last_only", false, true, 1}, Case{"h3_prompt_only", false, false, 0}}) {
+    H3Rig rig = h3_rig(c.name);
     Fixture f(rig.config);
-    const h3::StagedFiles files = h3_stage(rig, 6, first, !first);
-    (void)run_to_release(f, "job-one", h3_spec(files, 2));
+    const h3::StagedFiles files = h3_stage(rig, 6, c.first, c.last);
+    const GenerateSpec spec = h3_spec(files, 2);
+    ZT_CHECK_EQ(spec.first_frame_latent.has_value(), c.first);
+    ZT_CHECK_EQ(spec.end_frame_latent.has_value(), c.last);
+    (void)run_to_release(f, "job-one", spec);
+    ZT_CHECK_EQ(f.sink.count("job_rejected", "job-one"), 0u);
     ZT_CHECK_EQ(f.sink.count("job_completed", "job-one"), 1u);
     const json::Value done = outcome_of(f.sink, "job_completed", "job-one");
-    ZT_CHECK_EQ(whole_number(done, {"result", "staged", "keyframes"}), 1u);
+    ZT_CHECK_EQ(whole_number(done, {"result", "staged", "keyframes"}), c.keyframes);
+    ZT_CHECK_EQ(whole_number(done, {"result", "staged", "latent_frames"}), 7u);
+    ZT_CHECK(std::filesystem::is_regular_file(rig.root / "staging" / "video_latent.safetensors"));
+    ZT_CHECK(std::filesystem::is_regular_file(rig.root / "staging" / "audio_latent.safetensors"));
   }
 }
 
@@ -811,7 +825,6 @@ ZT_TEST(ipc_engine, an_h3_job_is_refused_for_what_the_route_does_not_define) {
   refused("no audio noise", [](GenerateSpec& s) { s.initial_audio_noise.reset(); }, "initial_audio_noise must name the staged file");
   refused("a staged input that is not a path", [](GenerateSpec& s) { s.text_hidden_states = PayloadRef{std::vector<std::uint8_t>{1, 2, 3}, std::nullopt, {}}; },
           "text_hidden_states must name the staged file");
-  refused("no keyframe at all", [](GenerateSpec& s) { s.first_frame_latent.reset(); s.end_frame_latent.reset(); }, "first_frame_latent or end_frame_latent");
   refused("a start image without its latent", [](GenerateSpec& s) { s.first_frame_latent.reset(); s.image_start = PayloadRef{std::nullopt, std::nullopt, "start.png"}; },
           "image_start is conditioned through its staged latent");
   refused("an end image without its latent", [](GenerateSpec& s) { s.end_frame_latent.reset(); s.image_end = PayloadRef{std::nullopt, std::nullopt, "end.png"}; },

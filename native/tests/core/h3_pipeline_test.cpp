@@ -683,7 +683,8 @@ ZT_TEST(h3_pipeline, a_whole_run_is_the_float64_sampler_and_leaves_the_two_laten
   ZT_CHECK_EQ(second.value().audio.sha256, r.audio.sha256);
 }
 
-ZT_TEST(h3_pipeline, a_job_with_a_single_keyframe_is_the_same_arithmetic_with_one_anchor) {
+// One anchor, the other one, or none (text to video, the reference's own h3-short anchor): the same arithmetic over fewer rows.
+ZT_TEST(h3_pipeline, a_job_with_one_keyframe_or_none_is_the_same_arithmetic_over_fewer_rows) {
   Rig rig;
   struct Case {
     bool first, last;

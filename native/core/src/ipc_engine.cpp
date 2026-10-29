@@ -425,7 +425,7 @@ std::string validate_two_stage_job(const GenerateSpec& spec, const std::string& 
 }
 
 // The MiniMax H3 first/last-frame route (IPC 1.2): the gateway stages the encoded text and its token tags, the noise tape and the
-// keyframe latents; the core samples. Everything the staged inputs decide is not a request field here.
+// keyframe latents (none for a text-to-video job); the core samples. Everything the staged inputs decide is not a request field here.
 std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* manifest, bool sparse_attention_available) {
   struct Required {
     const std::optional<PayloadRef>* ref;
@@ -438,11 +438,9 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
       return strf("an h3_fl2va job runs the native pipeline from its staged inputs: %s must name the staged file", need.field);
     }
   }
-  if (!staged_by_path(spec.first_frame_latent) && !staged_by_path(spec.end_frame_latent)) {
-    return "an h3_fl2va job is conditioned on its first and/or last frame: first_frame_latent or end_frame_latent must name the staged latent";
-  }
-  // The gateway forwards the raw keyframe images next to their staged latents. The core conditions from the latents; an image
-  // without one would be silently dropped, so it is refused.
+  // A job with a first frame, a last frame, both or neither (text to video: the reference's own h3-short anchor has none) is one job; what
+  // it carries is what it is conditioned on. The gateway forwards the raw keyframe images next to their staged latents. The core
+  // conditions from the latents; an image without one would be silently dropped, so it is refused.
   if (spec.image_start && !staged_by_path(spec.first_frame_latent)) {
     return "image_start is conditioned through its staged latent (first_frame_latent), which this job does not carry";
   }
