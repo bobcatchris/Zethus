@@ -16,7 +16,18 @@
     "windows+sm120+single, linux+sm120+single, linux+sm120+tp2"
   ],
   "minimum_qualification": "e2e_verified",
-  "routes": [],
+  "routes": [
+    {
+      "family": "ltx25_distilled",
+      "capability_cell": "windows+gfx1100",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder"
+      ],
+      "qualification": "e2e_verified",
+      "reason": "LTX 2.5 distilled native proof, 5 runs 640x384 17f, zero spill, <250ms cancel (receipt 20261029_z094_native_proof.json)"
+    }
+  ],
   "diagnostic_routes": [
     {
       "route_id": "mock-differential-v1",
@@ -26,4 +37,4 @@
       "reason": "mock-core differential A/B (Z-072 diagnostic route; consulted only while ZETHUS_FORCE_ROUTE is set, never a production route)"
     }
   ]
-}
+}
