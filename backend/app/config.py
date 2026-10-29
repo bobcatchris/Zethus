@@ -143,6 +143,10 @@ def attention_for(family: str) -> str:
 # of host RAM the weights hold (and the VRAM their pinned staging locks) goes back to the OS; the
 # next job reloads on demand. 0 disables the unload. ZETHUS_IDLE_UNLOAD_TIMEOUT_S overrides.
 IDLE_UNLOAD_TIMEOUT_S = int(os.environ.get("ZETHUS_IDLE_UNLOAD_TIMEOUT_S", "600"))
+# After this many idle seconds the worker process EXITS entirely (Z-095): the HIP runtime on Windows
+# retains ~3.2 GB of committed segments even after a correct unload, and only process exit returns them
+# to the OS. The gateway respawns a fresh worker on the next job (ensure_worker). 0 disables.
+IDLE_WORKER_EXIT_S = int(os.environ.get("ZETHUS_IDLE_WORKER_EXIT_S", "3600"))
 
 
 # --- VRAM policy (PRD 5.1 / ARCH 3.1) -------------------------------------------------------------

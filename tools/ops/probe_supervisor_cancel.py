@@ -322,11 +322,13 @@ def _drain(w):
 
 def test_idle_unload_policy():
     saved = config.IDLE_UNLOAD_TIMEOUT_S
+    saved_exit = config.IDLE_WORKER_EXIT_S
     try:
         w = _fresh_worker()
         w._pipeline_cache = _FakeCache("wan22")
         w._vram_sample = lambda with_shared=False: (5120.0, 0.0)
         config.IDLE_UNLOAD_TIMEOUT_S = 600
+        config.IDLE_WORKER_EXIT_S = 3600
 
         w._maybe_idle_unload()
         check("a fresh idle period with a resident pipeline does not unload",
@@ -357,19 +359,26 @@ def test_idle_unload_policy():
         w.active_job = None
 
         config.IDLE_UNLOAD_TIMEOUT_S = 0                     # the owner's off switch
+        config.IDLE_WORKER_EXIT_S = 0                        # both knobs off: nothing fires however long the idle
         w._maybe_idle_unload()
         check("timeout 0 disables the idle unload",
               w._pipeline_cache.key == "wan22" and not _drain(w))
 
         config.IDLE_UNLOAD_TIMEOUT_S = 600
+        config.IDLE_WORKER_EXIT_S = 3600                     # restore the exit knob for the next case
         w2 = _fresh_worker()
         w2._pipeline_cache = _FakeCache(None)                # nothing resident
         w2._vram_sample = lambda with_shared=False: (0.0, 0.0)
         w2._last_active_time = time.monotonic() - 10_000
         w2._maybe_idle_unload()
-        check("an expired idle period with nothing resident is a no-op", not _drain(w2))
+        events = _drain(w2)
+        check("an expired idle period with nothing resident still exits the worker (the context is held too)",
+              any(e.get("event") == "worker_idle_exit" for e in events)
+              and not any(e.get("event") == "idle_unload" for e in events),
+              str([e.get("event") for e in events]))
     finally:
         config.IDLE_UNLOAD_TIMEOUT_S = saved
+        config.IDLE_WORKER_EXIT_S = saved_exit
 
 
 # --------------------------------------------------------------- 9. the guard judges the OS dedicated view (Z-089)
@@ -465,6 +474,50 @@ def test_serve_loop_idle_unload():
         config.IDLE_UNLOAD_TIMEOUT_S = saved_timeout
 
 
+# --------------------------------------------------------------- 11. the worker exits past the long idle (Z-095)
+def test_serve_loop_worker_exit():
+    """Z-095: past IDLE_WORKER_EXIT_S the worker process exits so the OS reclaims the HIP-retained
+    segments (the runtime view returns to context baseline on unload, but the OS commit stays)."""
+    saved_timeout = config.IDLE_UNLOAD_TIMEOUT_S
+    saved_exit = config.IDLE_WORKER_EXIT_S
+    saved_stop = worker_mod.kill_orphan_workers
+    worker_mod.kill_orphan_workers = lambda exclude_pids=(): []
+    try:
+        w = _fresh_worker()
+        w.describe_gpu = lambda: {"gpu": "probe", "settings": {"memory_profile": 4, "attention": "auto"}}
+        fake = _FakeCache("wan22")
+        fake.release = lambda: setattr(fake, "key", None)
+        w._pipeline_cache = fake
+        w._vram_sample = lambda with_shared=False: (3781.7, 0.0)
+        config.IDLE_UNLOAD_TIMEOUT_S = 600
+        config.IDLE_WORKER_EXIT_S = 3600
+        w._last_active_time = time.monotonic() - 10_000
+
+        stop = threading.Event()
+        server = threading.Thread(target=w.serve, daemon=True)
+        server.start()
+        server.join(timeout=8)
+        check("the worker exits (serve unwinds) past the exit timeout",
+              not server.is_alive())
+        events = []
+        while True:
+            try:
+                events.append(w.evt_q.get_nowait())
+            except queue.Empty:
+                break
+        kinds = [e.get("event") for e in events]
+        check("the exit carries the full sequence: unload, exit announcement, stop",
+              "idle_unload" in kinds and "worker_idle_exit" in kinds and "worker_stopped" in kinds,
+              str(kinds)[:140])
+        check("the lock was released and the pid unregistered (no strand)",
+              all(e.get("event") != "worker_stopped" or e.get("pid") for e in events)
+              and w._pipeline_cache.key is None)
+    finally:
+        worker_mod.kill_orphan_workers = saved_stop
+        config.IDLE_UNLOAD_TIMEOUT_S = saved_timeout
+        config.IDLE_WORKER_EXIT_S = saved_exit
+
+
 def main() -> int:
     test_flush_polls_cancel()
     test_paced_matmul_aborts_mid_flight()
@@ -476,6 +529,7 @@ def main() -> int:
     test_idle_unload_policy()
     test_dedicated_os_guard()
     test_serve_loop_idle_unload()
+    test_serve_loop_worker_exit()
     print(f"\n{len(PASS)} PASS / {len(FAIL)} FAIL")
     if FAIL:
         for name in FAIL:

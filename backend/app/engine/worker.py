@@ -733,16 +733,54 @@ class EngineWorker:
 
         threading.Thread(target=sample, daemon=True).start()
 
-    def _maybe_idle_unload(self) -> None:
+    def _maybe_idle_unload(self, stop: threading.Event | None = None) -> None:
         """Z-034 (owner msg-007 item 8): after IDLE_UNLOAD_TIMEOUT_S without a job, unload the
         resident pipeline so the 25-40 GB of host RAM its weights hold (and the VRAM their pinned
         staging locks) goes back to the OS; the next job reloads on demand (PipelineCache.ensure).
-        0 disables. A running job is never touched — the serve loop only gets here between jobs,
-        and the idle clock restarts at every teardown."""
+        Z-095: past IDLE_WORKER_EXIT_S of idleness the worker EXITS entirely - the HIP runtime on
+        Windows keeps ~3.2 GB of committed segments after a correct unload (the runtime view returns
+        to the context baseline, the OS commit does not move), and only process exit returns them to
+        the OS; the gateway respawns a fresh worker on the next job (ensure_worker). 0 on either knob
+        disables that knob. A running job is never touched - the serve loop only gets here between
+        jobs, and the idle clock restarts at every teardown."""
         timeout_s = int(config.IDLE_UNLOAD_TIMEOUT_S)
-        if timeout_s <= 0 or self.active_job is not None or self._pipeline_cache.key is None:
+        exit_s = int(config.IDLE_WORKER_EXIT_S)
+        if self.active_job is not None or (timeout_s <= 0 and exit_s <= 0):
             return
         idle_s = time.monotonic() - self._last_active_time
+        if exit_s > 0 and idle_s >= exit_s:
+            # the exit subsumes the unload: everything the process holds goes back
+            family = self._pipeline_cache.key
+            if family is not None:
+                t0 = time.perf_counter()
+                try:
+                    before_mb, _shared = self._vram_sample()
+                except Exception:
+                    before_mb = None
+                self._pipeline_cache.release()
+                gc.collect()
+                try:
+                    torch = self.torch()
+                    if torch.cuda.is_initialized():
+                        torch.cuda.empty_cache()
+                except Exception:
+                    pass
+                try:
+                    after_mb, _shared = self._vram_sample()
+                except Exception:
+                    after_mb = None
+                self.emit({"event": "idle_unload", "family": family,
+                           "idle_s": round(idle_s, 1), "unload_s": round(time.perf_counter() - t0, 2),
+                           "vram_before_mb": round(before_mb, 1) if before_mb is not None else None,
+                           "vram_after_mb": round(after_mb, 1) if after_mb is not None else None})
+            self._last_active_time = time.monotonic()
+            self.emit({"event": "worker_idle_exit", "idle_s": round(idle_s, 1),
+                       "note": "worker exits so the OS reclaims the HIP-retained segments; the gateway respawns on demand"})
+            if stop is not None:
+                stop.set()                              # serve() unwinds: lock released, pid unregistered
+            return
+        if timeout_s <= 0 or self._pipeline_cache.key is None:
+            return
         if idle_s <= timeout_s:
             return
         family = self._pipeline_cache.key
@@ -912,7 +950,7 @@ class EngineWorker:
                     cmd = jobs.get(timeout=0.5)
                 except _queue.Empty:
                     self._maybe_idle_vram_sample()      # keep the honest VRAM figures fresh while idle
-                    self._maybe_idle_unload()           # Z-034: idle past the timeout -> give the RAM back
+                    self._maybe_idle_unload(stop)       # Z-034/Z-095: idle unload, then worker exit past the longer timeout
                     continue
                 # AGENTS.md Rule 1 / PRD 5.3: orphan cleanup, then strictly-one-run lock.
                 killed = kill_orphan_workers(exclude_pids=(os.getpid(),))

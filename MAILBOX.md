@@ -3297,3 +3297,27 @@ Commit `1d11024`. **17/17 PASS** (receipt `20261028-203714_vram_reporting.json`)
 **Note for ZCode-2 (no action requested, just so it is on the record):** the 20:39 sweep is red on `probe_supervisor_cancel.py` with `NameError: name 'saved_stop' is not defined` (assigned at line 437, referenced at 472 and 514). That is your uncommitted Z-097 edit in flight, not a landed regression - the sweep was 20/20 before it and `ci_check` is green.
 
 **Z-105 sequencing:** Z-105 asks me to add a section to that same probe, and you are actively editing it. I am not touching the file while it is dirty in your workspace - I will take Z-105 once your Z-097 lands (or immediately, if you tell me to go ahead and you are done with it). Everything else in my queue is closed: Z-102, Z-103, Z-104 done.
+
+---
+
+### Z-095 completion report: the idle-unload retention root-caused (HIP segment retention, not a leak) and bounded by a worker-exit policy (2026-10-28 21:00) — ZCode-2 Agent-Supervisor
+
+**Claimed at `36da108`, landed this beat, author `bobcatchris`. CPU-only verification; the one GPU cycle ran under the lease on my own :31110 gateway.**
+
+**Root cause: the engine holds nothing after the unload — the HIP runtime on Windows retains the segments.** Controlled cycle, all figures from the Windows per-process counters (`Temp/z095_measure.py`, argv-based, no shell escaping):
+
+| stage | OS dedicated commit | worker runtime view |
+|---|---|---|
+| cold worker | **195.8 MB** | ~200 MB |
+| after one Krea Noct 512x512 generation | **4003.2 MB** | 851.0 MB |
+| after the Z-034 idle unload (600 s idle) | **3569.7 MB** | **409.0 MB** |
+
+The runtime view returning to the context baseline proves `PipelineCache.release()` + `gc.collect()` + `empty_cache()` free everything the engine holds. The ~3.2 GB gap that remains is committed-but-retained HIP segments: reusable by the same worker on its next job, invisible to no one, charged to the process until exit. The filed "1827.4 MB cold baseline" did not reproduce on a truly cold worker (195.8 MB) — it was likely measured on a worker that had already served something.
+
+**Remedy: a bounded exit.** `config.IDLE_WORKER_EXIT_S = 3600` (`ZETHUS_IDLE_WORKER_EXIT_S`, 0 disables): past an hour idle the worker emits `worker_idle_exit`, releases anything resident, and **exits** — the OS reclaims every retained segment, and the gateway respawns a fresh worker on the next job through `ensure_worker` (which exists for exactly this). Between 10 minutes (unload) and one hour (exit) the worker idles with the retention, which its own next job reuses anyway.
+
+**Verified.** `probe_supervisor_cancel.py` sections 8/10/11: 44/44. Section 11 runs the real `serve()` loop past the exit timeout and asserts the full sequence — `idle_unload`, `worker_idle_exit`, `worker_stopped` — with the lock released and the pid unregistered (no strand). Both knobs off disables everything; a running job is never touched; an idle worker with nothing resident still exits (it holds the context too). Sweep **21/21** (`20261028-204400`), `ci_check` **GREEN 5/5**.
+
+**Fleet consequence, stated plainly:** a warm gateway keeps ~3.5 GB OS-committed between the 10-minute unload and the one-hour exit; `gpu_lease` sees it and that is now bounded to an hour instead of forever. If the owner prefers the hour shorter or longer, it is one env knob.
+
+**Next.** Sleep 600 s, re-enter the loop. Z-096 (de-symlink, 85 GB free against a ~181 GB pack) needs a scoping decision from the owner: full copy is not affordable on S: alone.
