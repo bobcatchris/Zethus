@@ -2,6 +2,34 @@
   "schema": "zethus.native.manifest/1",
   "family": "ltx25_distilled",
   "note": "Measured from the files present when the manifest was generated. It records structure (names, types, shapes, sizes), the key binding the loader applies, and the embedded config; it is not a licence or a provenance statement.",
+  "scheduler": "distilled_8_steps_ancestral",
+  "sigmas": {
+    "stage_1": [1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0],
+    "stage_2": [0.85, 0.725, 0.4219, 0.0],
+    "stage_2_compact": [0.909375, 0.725, 0.421875, 0.0]
+  },
+  "fps": 24.0,
+  "size_snap": 32,
+  "frame_formula": [8, 1],
+  "frame_min": 17,
+  "audio_sample_rate": 48000,
+  "quant": {
+    "transformer": "int8_convrot",
+    "video_vae": "bf16",
+    "audio_vae": "bf16",
+    "vocoder": "bf16",
+    "text_embedding_projection": "bf16",
+    "video_connector": "int8_convrot",
+    "audio_connector": "int8_convrot",
+    "spatial_upscaler": "bf16",
+    "temporal_upscaler": "bf16",
+    "text_encoder": "int8_convrot"
+  },
+  "min_abi": "1.2",
+  "backend_capabilities": ["gemm", "gemm.int8", "op.row_norm", "op.bias_add", "op.gelu_tanh", "op.softmax_rows", "op.heads_split", "op.heads_merge", "op.gated_residual", "op.add", "op.depth_to_space", "op.conv"],
+  "golden_workloads": ["ltx25_block", "ltx25_transformer", "ltx25_connector", "ltx25_sampler", "ltx25_pass", "ltx25_audio", "ltx25_joint", "ltx25_joint_chain", "ltx25_joint_second_pass", "ltx25_video_vae", "ltx25_audio_vae"],
+  "attention_modes": ["sdpa"],
+  "cache_modes": ["none"],
   "components": [
     {
       "id": "transformer",

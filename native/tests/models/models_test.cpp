@@ -5,6 +5,7 @@
 // (native/tests/oracle/ltx_oracle.py golden), and a check that the file set matches the engine's own
 // family table. Tests that need the real checkpoints live in models_real_test.cpp.
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -525,6 +526,10 @@ Manifest sample_manifest() {
   Manifest m;
   m.family = "family";
   m.note = "a note with \"quotes\" and a newline\n";
+  // The family's real section 7.3 declarations, with the quant map cut down to this fixture's two components.
+  ManifestFamilyFields fields = ltx25_distilled_family_fields();
+  fields.quant = {{"transformer", "int8_convrot"}, {"vocoder", "bf16"}};
+  m.family_fields = fields;
   ManifestComponent c;
   c.id = "transformer";
   c.path = "ltx_video/ltx_2_5/t.safetensors";
@@ -574,6 +579,44 @@ ZT_TEST(manifest, json_round_trips_exactly) {
   ZT_CHECK(back->find("vocoder") != nullptr);
   ZT_CHECK(back->find("missing") == nullptr);
   ZT_CHECK(diff_components(m.components[0], back->components[0]).empty());
+
+  // the section 7.3 group survived the round trip, value for value
+  ZT_REQUIRE(back->family_fields.has_value());
+  const ManifestFamilyFields& f = back->family_fields.value();
+  ZT_CHECK_EQ(f.scheduler, std::string("distilled_8_steps_ancestral"));
+  ZT_REQUIRE_EQ(f.stage_1_sigmas.size(), 9u);
+  ZT_CHECK(f.stage_1_sigmas.front() == 1.0 && f.stage_1_sigmas.back() == 0.0);
+  ZT_REQUIRE_EQ(f.stage_2_sigmas.size(), 4u);
+  ZT_CHECK(f.stage_2_sigmas.front() == 0.85);
+  ZT_REQUIRE_EQ(f.stage_2_compact_sigmas.size(), 4u);
+  ZT_CHECK(f.fps == 24.0);
+  ZT_CHECK_EQ(f.size_snap, 32u);
+  ZT_CHECK((f.frame_formula == std::array<std::uint32_t, 2>{8, 1}));
+  ZT_CHECK_EQ(f.frame_min, 17u);
+  ZT_CHECK_EQ(f.audio_sample_rate, 48000u);
+  ZT_REQUIRE_EQ(f.quant.size(), 2u);
+  ZT_CHECK_EQ(f.quant[0].second, std::string("int8_convrot"));
+  ZT_CHECK_EQ(f.min_abi, std::string("1.2"));
+  ZT_CHECK_EQ(f.golden_workloads.size(), 11u);
+  ZT_CHECK_EQ(f.attention_modes.size(), 1u);
+  ZT_CHECK_EQ(f.cache_modes.size(), 1u);
+
+  // and a manifest that declares none of the group parses with none of it
+  Manifest bare;
+  bare.family = "f";
+  const Result<Manifest> bare_back = parse_manifest(manifest_to_json(bare));
+  ZT_REQUIRE_OK(bare_back);
+  ZT_CHECK(!bare_back->family_fields.has_value());
+}
+
+ZT_TEST(manifest, half_declared_or_wrong_family_fields_are_refused) {
+  // the group is declared whole or not at all, and every value must be the kind of value it claims to be
+  ZT_CHECK_ERR_MSG(parse_manifest(mutated("\"scheduler\":", "\"schedule\":")), Errc::Corrupt, "unknown field 'schedule'");
+  ZT_CHECK_ERR_MSG(parse_manifest(mutated("\"fps\": 24", "\"fps\": 0")), Errc::Corrupt, "fps");
+  ZT_CHECK_ERR_MSG(parse_manifest(mutated("0.421875", "0.8")), Errc::Corrupt, "strictly descend");
+  ZT_CHECK_ERR_MSG(parse_manifest(mutated("\"vocoder\": \"bf16\"", "\"vocoder2\": \"bf16\"")), Errc::Corrupt, "not a component");
+  ZT_CHECK_ERR_MSG(parse_manifest(mutated("\"min_abi\": \"1.2\"", "\"min_abi\": \"1\"")), Errc::Corrupt, "major.minor");
+  ZT_CHECK_ERR_MSG(parse_manifest(mutated("\"size_snap\": 32", "\"size_snap\": 0")), Errc::Corrupt, "size_snap");
 }
 
 ZT_TEST(manifest, the_canonical_family_key_is_the_one_the_gateway_uses) {
@@ -598,8 +641,9 @@ ZT_TEST(manifest, a_malformed_manifest_is_rejected_with_a_reason) {
   ZT_CHECK_ERR_MSG(parse_manifest(mutated(std::string(64, 'a'), std::string(63, 'a'))), Errc::Corrupt, "64 lowercase hex");
   ZT_CHECK_ERR_MSG(parse_manifest(mutated(std::string(64, 'a'), std::string(63, 'a') + "A")), Errc::Corrupt, "64 lowercase hex");
   ZT_CHECK_ERR_MSG(parse_manifest(mutated(std::string(64, 'f'), std::string(63, 'f') + "g")), Errc::Corrupt, "config_sha256");
-  ZT_CHECK_ERR_MSG(parse_manifest(mutated("\"vocoder\"", "\"transformer\"")), Errc::Corrupt, "duplicate id");
-  ZT_CHECK_ERR_MSG(parse_manifest(mutated("\"vocoder\"", "\"\"")), Errc::Corrupt, "id is empty");
+  ZT_CHECK_ERR_MSG(parse_manifest(mutated("\"id\": \"vocoder\"", "\"id\": \"transformer\"")), Errc::Corrupt,
+                   "duplicate id");
+  ZT_CHECK_ERR_MSG(parse_manifest(mutated("\"id\": \"vocoder\"", "\"id\": \"\"")), Errc::Corrupt, "id is empty");
 
   for (const char* bad_path : {"/abs/t.safetensors", "..\\\\t.safetensors", "a/../t.safetensors", "a//t.safetensors",
                                "./t.safetensors", "C:/t.safetensors", "a/", ""}) {

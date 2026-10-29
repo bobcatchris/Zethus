@@ -1,6 +1,9 @@
 #include "zethus/models/manifest.hpp"
 
 #include <algorithm>
+#include <array>
+#include <charconv>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -79,6 +82,22 @@ class Fields {
     return v->as_number().u64;
   }
 
+  Result<std::uint32_t> count(std::string_view key) const {
+    Result<std::uint64_t> v = number(key);
+    if (!v) return std::move(v).take_error();
+    if (v.value() > 0xFFFFFFFFull) return bad(where_, "field '" + std::string(key) + "' is out of range");
+    return static_cast<std::uint32_t>(v.value());
+  }
+
+  Result<double> real(std::string_view key) const {
+    const json::Value* v = object_.find(key);
+    if (v == nullptr) return bad(where_, "missing field '" + std::string(key) + "'");
+    if (!v->is_number() || !std::isfinite(v->as_number().f64)) {
+      return bad(where_, "field '" + std::string(key) + "' is not a finite number");
+    }
+    return v->as_number().f64;
+  }
+
   Result<bool> boolean(std::string_view key) const {
     const json::Value* v = object_.find(key);
     if (v == nullptr) return bad(where_, "missing field '" + std::string(key) + "'");
@@ -155,6 +174,130 @@ Result<ManifestComponent> parse_component(const json::Value& v, std::size_t inde
   return c;
 }
 
+// --------------------------------------------------------------------------------- the family fields
+
+Result<std::vector<double>> sigma_vector(const json::Value& sigmas, std::string_view key, bool required) {
+  const std::string where = "sigmas";
+  const json::Value* v = sigmas.find(key);
+  if (v == nullptr) {
+    if (!required) return std::vector<double>();
+    return bad(where, "missing field '" + std::string(key) + "'");
+  }
+  if (!v->is_array()) return bad(where, "field '" + std::string(key) + "' is not an array");
+  std::vector<double> out;
+  for (const json::Value& entry : v->as_array()) {
+    if (!entry.is_number() || !std::isfinite(entry.as_number().f64)) {
+      return bad(where, "field '" + std::string(key) + "' holds a value that is not a finite number");
+    }
+    out.push_back(entry.as_number().f64);
+  }
+  if (out.size() < 2) return bad(where, "field '" + std::string(key) + "' needs at least a first and a last sigma");
+  if (!(out.front() > 0.0) || out.back() != 0.0) {
+    return bad(where, "field '" + std::string(key) + "' must start above zero and end at zero");
+  }
+  for (std::size_t i = 1; i < out.size(); ++i) {
+    if (!(out[i] < out[i - 1])) return bad(where, "field '" + std::string(key) + "' must strictly descend");
+  }
+  return out;
+}
+
+Result<std::vector<std::string>> string_list(const json::Value& root, std::string_view key, bool required) {
+  const std::string where = "document";
+  const json::Value* v = root.find(key);
+  if (v == nullptr) {
+    if (!required) return std::vector<std::string>();
+    return bad(where, "missing field '" + std::string(key) + "'");
+  }
+  if (!v->is_array()) return bad(where, "field '" + std::string(key) + "' is not an array");
+  std::vector<std::string> out;
+  for (const json::Value& entry : v->as_array()) {
+    if (!entry.is_string() || entry.as_string().empty()) {
+      return bad(where, "field '" + std::string(key) + "' holds an empty or non-string entry");
+    }
+    if (std::find(out.begin(), out.end(), entry.as_string()) != out.end()) {
+      return bad(where, "field '" + std::string(key) + "' lists '" + entry.as_string() + "' twice");
+    }
+    out.push_back(entry.as_string());
+  }
+  return out;
+}
+
+// "major.minor", both numeric.
+bool is_abi_version(const std::string& s) {
+  const std::size_t dot = s.find('.');
+  if (dot == std::string::npos || dot == 0 || dot + 1 >= s.size()) return false;
+  const auto digits = [](std::string_view part) {
+    return !part.empty() && std::all_of(part.begin(), part.end(), [](char c) { return c >= '0' && c <= '9'; });
+  };
+  return digits(std::string_view(s).substr(0, dot)) && digits(std::string_view(s).substr(dot + 1));
+}
+
+// The section 7.3 group, when the document declares any of it. `components` are the ids the quant specs
+// must name (every component exactly once: a spec for a file the manifest does not carry, or a component
+// with no spec, is a manifest that disagrees with itself).
+Result<ManifestFamilyFields> parse_family_fields(const json::Value& root, const Manifest& so_far) {
+  ManifestFamilyFields f;
+  { ZT_TRY_ASSIGN(x, Fields(root, "document", {}).text("scheduler")); f.scheduler = x; }
+  if (f.scheduler.empty()) return bad("document", "field 'scheduler' is empty");
+
+  const json::Value* sigmas = root.find("sigmas");
+  if (sigmas == nullptr || !sigmas->is_object()) return bad("document", "field 'sigmas' is missing or not an object");
+  const Fields sig_fields(*sigmas, "sigmas", {"stage_1", "stage_2", "stage_2_compact"});
+  if (Status s = sig_fields.finish(); !s) return s.error();
+  { ZT_TRY_ASSIGN(x, sigma_vector(*sigmas, "stage_1", true)); f.stage_1_sigmas = x; }
+  { ZT_TRY_ASSIGN(x, sigma_vector(*sigmas, "stage_2", true)); f.stage_2_sigmas = x; }
+  { ZT_TRY_ASSIGN(x, sigma_vector(*sigmas, "stage_2_compact", false)); f.stage_2_compact_sigmas = x; }
+
+  const Fields top(root, "document", {});
+  { ZT_TRY_ASSIGN(x, top.real("fps")); f.fps = x; }
+  if (!(f.fps > 0.0)) return bad("document", "field 'fps' must be above zero");
+  { ZT_TRY_ASSIGN(x, top.count("size_snap")); f.size_snap = x; }
+  if (f.size_snap == 0) return bad("document", "field 'size_snap' must be at least 1");
+  {
+    const json::Value* v = root.find("frame_formula");
+    if (v == nullptr || !v->is_array() || v->as_array().size() != 2) {
+      return bad("document", "field 'frame_formula' is not a pair [a, b] (frames = a * k + b)");
+    }
+    for (std::size_t i = 0; i < 2; ++i) {
+      const json::Value& entry = v->as_array()[i];
+      if (!entry.is_number() || !entry.as_number().fits_u64 || entry.as_number().u64 > 0xFFFFFFFFull) {
+        return bad("document", "field 'frame_formula' holds a value that is not a non-negative integer");
+      }
+      f.frame_formula[i] = static_cast<std::uint32_t>(entry.as_number().u64);
+    }
+  }
+  if (f.frame_formula[0] == 0) return bad("document", "field 'frame_formula' must count at least one frame per step");
+  if (root.find("frame_min") != nullptr) { ZT_TRY_ASSIGN(x, top.count("frame_min")); f.frame_min = x; }
+  { ZT_TRY_ASSIGN(x, top.count("audio_sample_rate")); f.audio_sample_rate = x; }
+
+  {
+    const json::Value* v = root.find("quant");
+    if (v == nullptr || !v->is_object()) return bad("document", "field 'quant' is missing or not an object");
+    for (const json::Member& member : v->as_object()) {
+      if (member.key.empty() || !member.value.is_string() || member.value.as_string().empty()) {
+        return bad("document", "field 'quant' must map every component id to a non-empty spec");
+      }
+      if (so_far.find(member.key) == nullptr) {
+        return bad("document", "field 'quant' names '" + member.key + "', which is not a component of this manifest");
+      }
+      f.quant.emplace_back(member.key, member.value.as_string());
+    }
+    if (f.quant.size() != so_far.components.size()) {
+      return bad("document", "field 'quant' must give a spec for every component (and only those)");
+    }
+  }
+  { ZT_TRY_ASSIGN(x, top.text("min_abi")); f.min_abi = x; }
+  if (!is_abi_version(f.min_abi)) return bad("document", "field 'min_abi' is not a 'major.minor' version");
+  { ZT_TRY_ASSIGN(x, string_list(root, "backend_capabilities", false)); f.backend_capabilities = x; }
+  { ZT_TRY_ASSIGN(x, string_list(root, "golden_workloads", true)); f.golden_workloads = x; }
+  if (f.golden_workloads.empty()) return bad("document", "field 'golden_workloads' is empty");
+  { ZT_TRY_ASSIGN(x, string_list(root, "attention_modes", true)); f.attention_modes = x; }
+  if (f.attention_modes.empty()) return bad("document", "field 'attention_modes' is empty");
+  { ZT_TRY_ASSIGN(x, string_list(root, "cache_modes", true)); f.cache_modes = x; }
+  if (f.cache_modes.empty()) return bad("document", "field 'cache_modes' is empty");
+  return f;
+}
+
 }  // namespace
 
 Result<Manifest> parse_manifest(std::string_view json_text) {
@@ -164,7 +307,10 @@ Result<Manifest> parse_manifest(std::string_view json_text) {
   if (!root.is_object()) return bad("document", "is not an object");
 
   Manifest m;
-  const Fields top(root, "document", {"schema", "family", "note", "components"});
+  const Fields top(root, "document",
+                   {"schema", "family", "note", "components", "scheduler", "sigmas", "fps", "size_snap", "frame_formula",
+                    "frame_min", "audio_sample_rate", "quant", "min_abi", "backend_capabilities", "golden_workloads",
+                    "attention_modes", "cache_modes"});
   if (Status s = top.finish(); !s) return s.error();
   {
     ZT_TRY_ASSIGN(x, top.text("schema"));
@@ -183,6 +329,18 @@ Result<Manifest> parse_manifest(std::string_view json_text) {
     if (!c) return std::move(c).take_error();
     if (m.find(c.value().id) != nullptr) return bad(strf("components[%zu]", i), "duplicate id '" + c.value().id + "'");
     m.components.push_back(std::move(c).value());
+  }
+
+  // The section 7.3 group: declared whole or not at all.
+  static constexpr std::array<std::string_view, 13> kFamilyKeys = {
+      "scheduler", "sigmas", "fps", "size_snap", "frame_formula", "frame_min", "audio_sample_rate", "quant",
+      "min_abi", "backend_capabilities", "golden_workloads", "attention_modes", "cache_modes"};
+  const bool declares_family =
+      std::any_of(kFamilyKeys.begin(), kFamilyKeys.end(), [&](std::string_view k) { return root.find(k) != nullptr; });
+  if (declares_family) {
+    Result<ManifestFamilyFields> f = parse_family_fields(root, m);
+    if (!f) return std::move(f).take_error();
+    m.family_fields = std::move(f).value();
   }
   return m;
 }
@@ -204,12 +362,58 @@ Result<Manifest> load_manifest(const fs::path& path) {
   return m;
 }
 
+namespace {
+
+// The shortest decimal that reads back as exactly this double (the writer has no double value()).
+std::string json_number(double v) {
+  char buf[32];
+  const auto res = std::to_chars(buf, buf + sizeof buf, v);
+  return std::string(buf, res.ptr);
+}
+
+}  // namespace
+
 std::string manifest_to_json(const Manifest& manifest) {
   json::Writer w(true, 2);
   w.begin_object();
   w.key("schema").value(manifest.schema);
   w.key("family").value(manifest.family);
   w.key("note").value(manifest.note);
+  if (manifest.family_fields.has_value()) {
+    const ManifestFamilyFields& f = manifest.family_fields.value();
+    w.key("scheduler").value(f.scheduler);
+    w.key("sigmas").begin_object();
+    const auto sigmas = [&w](const char* key, const std::vector<double>& values) {
+      w.key(key).begin_array();
+      for (const double v : values) w.raw(json_number(v));
+      w.end_array();
+    };
+    sigmas("stage_1", f.stage_1_sigmas);
+    sigmas("stage_2", f.stage_2_sigmas);
+    if (!f.stage_2_compact_sigmas.empty()) sigmas("stage_2_compact", f.stage_2_compact_sigmas);
+    w.end_object();
+    w.key("fps").raw(json_number(f.fps));
+    w.key("size_snap").value(static_cast<std::uint64_t>(f.size_snap));
+    w.key("frame_formula").begin_array();
+    w.value(static_cast<std::uint64_t>(f.frame_formula[0]));
+    w.value(static_cast<std::uint64_t>(f.frame_formula[1]));
+    w.end_array();
+    w.key("frame_min").value(static_cast<std::uint64_t>(f.frame_min));
+    w.key("audio_sample_rate").value(static_cast<std::uint64_t>(f.audio_sample_rate));
+    w.key("quant").begin_object();
+    for (const auto& [id, spec] : f.quant) w.key(id).value(spec);
+    w.end_object();
+    w.key("min_abi").value(f.min_abi);
+    const auto list = [&w](const char* key, const std::vector<std::string>& values) {
+      w.key(key).begin_array();
+      for (const std::string& v : values) w.value(v);
+      w.end_array();
+    };
+    list("backend_capabilities", f.backend_capabilities);
+    list("golden_workloads", f.golden_workloads);
+    list("attention_modes", f.attention_modes);
+    list("cache_modes", f.cache_modes);
+  }
   w.key("components").begin_array();
   for (const ManifestComponent& c : manifest.components) {
     w.begin_object();
@@ -346,9 +550,46 @@ std::string_view canonical_family(std::string_view key) noexcept {
   return key;
 }
 
+// The family's section 7.3 declarations. The values are the engine's own: its pipeline constants (the sigma
+// schedules), its family table (rate, snap, frame grid, audio rate) and the golden workloads on disk; the
+// quant specs are what the component filenames carry (an int8 ConvRot file, a bf16 file).
+ManifestFamilyFields ltx25_distilled_family_fields() {
+  ManifestFamilyFields f;
+  f.scheduler = "distilled_8_steps_ancestral";
+  f.stage_1_sigmas = {1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0};
+  f.stage_2_sigmas = {0.85, 0.725, 0.4219, 0.0};
+  f.stage_2_compact_sigmas = {0.909375, 0.725, 0.421875, 0.0};
+  f.fps = 24.0;
+  f.size_snap = 32;
+  f.frame_formula = {8, 1};
+  f.frame_min = 17;
+  f.audio_sample_rate = 48000;
+  f.quant = {{"transformer", "int8_convrot"},
+             {"video_vae", "bf16"},
+             {"audio_vae", "bf16"},
+             {"vocoder", "bf16"},
+             {"text_embedding_projection", "bf16"},
+             {"video_connector", "int8_convrot"},
+             {"audio_connector", "int8_convrot"},
+             {"spatial_upscaler", "bf16"},
+             {"temporal_upscaler", "bf16"},
+             {"text_encoder", "int8_convrot"}};
+  f.min_abi = "1.2";
+  f.backend_capabilities = {"gemm",       "gemm.int8",   "op.row_norm",     "op.bias_add",  "op.gelu_tanh",
+                            "op.softmax_rows", "op.heads_split", "op.heads_merge", "op.gated_residual",
+                            "op.add",     "op.depth_to_space", "op.conv"};
+  f.golden_workloads = {"ltx25_block",     "ltx25_transformer", "ltx25_connector", "ltx25_sampler", "ltx25_pass",
+                        "ltx25_audio",     "ltx25_joint",       "ltx25_joint_chain", "ltx25_joint_second_pass",
+                        "ltx25_video_vae", "ltx25_audio_vae"};
+  f.attention_modes = {"sdpa"};
+  f.cache_modes = {"none"};
+  return f;
+}
+
 Result<Manifest> seed_ltx25_distilled(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
   Manifest m;
   m.family = "ltx25_distilled";
+  m.family_fields = ltx25_distilled_family_fields();
   m.note =
       "Measured from the files present when the manifest was generated. It records structure (names, types, "
       "shapes, sizes), the key binding the loader applies, and the embedded config; it is not a licence or a "

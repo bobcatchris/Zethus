@@ -7,6 +7,7 @@
 // The expected values were produced by native/tests/oracle/ltx_oracle.py, which reads the headers with
 // struct + json (not with this code) and runs the reference loader's own functions for the key rules.
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -73,6 +74,34 @@ ZT_TEST(real, the_committed_manifest_matches_every_file) {
       zt::record_failure(__FILE__, __LINE__, "component " + v.id + " does not match the manifest:" + why);
     }
   }
+}
+
+ZT_TEST(real, the_committed_manifest_declares_the_section_73_family_fields) {
+  // The values the gateway's family table and the engine's pipeline constants declare for this family;
+  // probe_manifest_agreement.py holds the manifest to the same numbers from the other side.
+  const Result<Manifest> m = load_manifest(repo_file("native/manifests/ltx2_5_distilled.json"));
+  ZT_REQUIRE_OK(m);
+  ZT_REQUIRE(m->family_fields.has_value());
+  const ManifestFamilyFields& f = m->family_fields.value();
+  ZT_CHECK_EQ(f.scheduler, std::string("distilled_8_steps_ancestral"));
+  ZT_REQUIRE_EQ(f.stage_1_sigmas.size(), 9u);  // eight locked steps
+  ZT_CHECK(f.stage_1_sigmas.front() == 1.0 && f.stage_1_sigmas.back() == 0.0);
+  ZT_REQUIRE_EQ(f.stage_2_sigmas.size(), 4u);
+  ZT_CHECK(f.stage_2_sigmas.front() == 0.85);
+  ZT_REQUIRE_EQ(f.stage_2_compact_sigmas.size(), 4u);
+  ZT_CHECK(f.fps == 24.0);
+  ZT_CHECK_EQ(f.size_snap, 32u);
+  ZT_CHECK((f.frame_formula == std::array<std::uint32_t, 2>{8, 1}));
+  ZT_CHECK_EQ(f.frame_min, 17u);
+  ZT_CHECK_EQ(f.audio_sample_rate, 48000u);
+  ZT_CHECK_EQ(f.quant.size(), m->components.size());
+  ZT_CHECK_EQ(f.min_abi, std::string("1.2"));
+  ZT_CHECK(std::find(f.golden_workloads.begin(), f.golden_workloads.end(), "ltx25_video_vae") != f.golden_workloads.end());
+  ZT_CHECK(std::find(f.golden_workloads.begin(), f.golden_workloads.end(), "ltx25_audio_vae") != f.golden_workloads.end());
+  // what the seeder writes for this family is what the file declares
+  const ManifestFamilyFields seeded = ltx25_distilled_family_fields();
+  ZT_CHECK(seeded.scheduler == f.scheduler && seeded.stage_1_sigmas == f.stage_1_sigmas && seeded.fps == f.fps &&
+           seeded.quant == f.quant && seeded.golden_workloads == f.golden_workloads);
 }
 
 ZT_TEST(real, no_file_needs_the_fallback_and_none_leaves_a_tensor_unclaimed) {

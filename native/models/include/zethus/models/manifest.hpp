@@ -6,11 +6,13 @@
 // provenance record; it does not replace the model's own license metadata, which stays in the file.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "zethus/models/digest.hpp"
@@ -42,10 +44,39 @@ struct ManifestComponent {
   std::string file_sha256;    // of the whole file; empty when it was not recorded
 };
 
+// The family-level declarations the plan's ModelManifest asks for (section 7.3): how the family is run, as
+// opposed to which files it is loaded from. A manifest declares them as one group or not at all; the parser
+// refuses a half-declared group rather than inventing the missing half.
+struct ManifestFamilyFields {
+  std::string scheduler;  // the sampler schedule the family is locked to, by its engine name
+  // The schedule's sigma vectors, first to last (steps + 1 values each, strictly descending, ending at 0).
+  std::vector<double> stage_1_sigmas;
+  std::vector<double> stage_2_sigmas;          // the second stage's schedule
+  std::vector<double> stage_2_compact_sigmas;  // its shorter variant; empty when the family has only one
+  double fps{0.0};                             // the rate the family's videos are stamped with
+  std::uint32_t size_snap{0};                  // width and height snap to multiples of this
+  std::array<std::uint32_t, 2> frame_formula{0, 0};  // frames = a * k + b
+  std::uint32_t frame_min{0};                        // the smallest frame count the formula admits
+  std::uint32_t audio_sample_rate{0};                // Hz of the waveform the family's vocoder makes
+  // The quant spec of every component, by component id (the same ids as Manifest::components).
+  std::vector<std::pair<std::string, std::string>> quant;
+  std::string min_abi;  // the lowest backend ABI that can run the family, "major.minor"
+  // What a backend must offer beyond that ABI, by the names the conformance cases use ("op.conv", "gemm").
+  std::vector<std::string> backend_capabilities;
+  std::vector<std::string> golden_workloads;  // the golden workload IDs this family is qualified against
+  std::vector<std::string> attention_modes;   // the attention modes the family may run
+  std::vector<std::string> cache_modes;       // the cache modes the family may run
+};
+
+// The section 7.3 fields of LTX 2.5 Distilled, as the engine declares them (its pipeline constants and its
+// family table). seed_ltx25_distilled writes them; they are here so every reader shares one statement.
+ManifestFamilyFields ltx25_distilled_family_fields();
+
 struct Manifest {
   std::string schema = kManifestSchema;
   std::string family;
   std::string note;
+  std::optional<ManifestFamilyFields> family_fields;  // the section 7.3 group, when declared
   std::vector<ManifestComponent> components;
 
   const ManifestComponent* find(std::string_view id) const noexcept;
