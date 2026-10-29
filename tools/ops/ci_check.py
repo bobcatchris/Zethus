@@ -195,6 +195,33 @@ def check_memory_profile():
     if not re.search(r"config\.set_profile_for_kind\(", bridge):
         problems.append("backend/app/engine/engine_bridge.py: the loader must apply the per-kind default "
                         "(config.set_profile_for_kind) before every job")
+
+    # Z-101: the split policy is enforced by BEHAVIOUR, not only by the presence of the constants.
+    def _fn_body(src: str, header: str) -> str:
+        start = src.find(header)
+        if start < 0:
+            return ""
+        nxt = src.find("\ndef ", start + len(header))
+        return src[start:] if nxt < 0 else src[start:nxt]
+
+    selector = _fn_body(cfg, "def set_profile_for_kind(")
+    if selector:
+        if "_USER_MEMORY_PROFILE is not None" not in selector:
+            problems.append("backend/app/config.py: set_profile_for_kind must honour the operator override first")
+        if "MEMORY_PROFILE_IMAGE_DEFAULT" not in selector or "MEMORY_PROFILE_VIDEO_DEFAULT" not in selector:
+            problems.append("backend/app/config.py: set_profile_for_kind must set the image default for 'image' "
+                            "and the video default otherwise (the split, owner msg-011)")
+    cap_fn = _fn_body(cfg, "def set_vram_cap_from_total(")
+    if "MEMORY_PROFILE_VIDEO_DEFAULT" in cap_fn:
+        problems.append("backend/app/config.py: set_vram_cap_from_total must never move the VIDEO default - "
+                        "video pipelines stay on Profile 4; only the image default scales down on small cards")
+    for py in sorted(app.rglob("*.py")):
+        if py.name == "config.py":
+            continue
+        for lno, line in enumerate(py.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
+            if re.search(r"\bconfig\.MEMORY_PROFILE\s*=(?!=)", line.split("#", 1)[0]):
+                problems.append(f"{py.relative_to(ROOT)}:{lno}: nothing outside config.py may assign "
+                                f"config.MEMORY_PROFILE (use set_memory_profile / set_profile_for_kind)")
     # Z-052: the cap is derived from the installed card; the launcher must not pin it back to a constant.
     # (A synthetic tree from probe_profile_lock has no tools/ops, so the check only runs where it exists.)
     launcher = ROOT / "tools" / "ops" / "start_backend.ps1"

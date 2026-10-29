@@ -40,12 +40,25 @@ MEMORY_PROFILE_DEFAULT = 4
 MEMORY_PROFILE_IMAGE_DEFAULT = 1
 MEMORY_PROFILE_VIDEO_DEFAULT = 4
 MEMORY_PROFILE = MEMORY_PROFILE_DEFAULT
+_USER_MEMORY_PROFILE = None
 
 
 def set_profile_for_kind(kind: str) -> int:
     global MEMORY_PROFILE
-    MEMORY_PROFILE = MEMORY_PROFILE_IMAGE_DEFAULT if kind == "image" else MEMORY_PROFILE_VIDEO_DEFAULT
+    if _USER_MEMORY_PROFILE is not None:
+        MEMORY_PROFILE = _USER_MEMORY_PROFILE
+    elif kind == "image":
+        MEMORY_PROFILE = MEMORY_PROFILE_IMAGE_DEFAULT
+    else:
+        MEMORY_PROFILE = MEMORY_PROFILE_VIDEO_DEFAULT
     return MEMORY_PROFILE
+
+
+def set_vram_cap_from_total(total_mb):
+    global MEMORY_PROFILE_IMAGE_DEFAULT
+    if total_mb and total_mb < 20000:
+        MEMORY_PROFILE_IMAGE_DEFAULT = 4
+    return 0
 '''
 
 CASES = {
@@ -65,6 +78,16 @@ CASES = {
     "video default not Profile 4": (COMPLIANT_BRIDGE, COMPLIANT_CONFIG.replace("MEMORY_PROFILE_VIDEO_DEFAULT = 4", "MEMORY_PROFILE_VIDEO_DEFAULT = 1"), False),
     "split selector removed": (COMPLIANT_BRIDGE, COMPLIANT_CONFIG.replace("def set_profile_for_kind(kind: str)", "def kind_profile(kind: str)"), False),
     "loader does not apply the split": (COMPLIANT_BRIDGE.replace("    config.set_profile_for_kind(kind)\n", ""), COMPLIANT_CONFIG, False),
+    # Z-101: behaviour checks - the selector must honour the override, video must never scale down,
+    # and nothing outside config.py may assign the active profile.
+    "selector ignores the override": (COMPLIANT_BRIDGE, COMPLIANT_CONFIG.replace(
+        "    if _USER_MEMORY_PROFILE is not None:\n        MEMORY_PROFILE = _USER_MEMORY_PROFILE\n    elif kind == \"image\":",
+        "    if kind == \"image\":"), False),
+    "cap function moves the video default": (COMPLIANT_BRIDGE, COMPLIANT_CONFIG.replace(
+        "def set_vram_cap_from_total(total_mb):\n    global MEMORY_PROFILE_IMAGE_DEFAULT",
+        "def set_vram_cap_from_total(total_mb):\n    global MEMORY_PROFILE_IMAGE_DEFAULT, MEMORY_PROFILE_VIDEO_DEFAULT\n    MEMORY_PROFILE_VIDEO_DEFAULT = 4"), False),
+    "assigns the active profile from outside config": (
+        COMPLIANT_BRIDGE + "\nconfig.MEMORY_PROFILE = 5\n", COMPLIANT_CONFIG, False),
 }
 
 
