@@ -2388,5 +2388,7 @@ def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | Non
                   "staging_flush": staged.get("flush")}
     if result and not result.get("video_url") and result.get("output_file"):
         from pathlib import Path
-        result["video_url"] = f"/outputs/{Path(result['output_file']).name}"
+        out = Path(result["output_file"])
+        # same URL shape the legacy path serves (/outputs/videos/<name>); the core writes under outputs/videos
+        result["video_url"] = f"/outputs/{out.parent.name}/{out.name}" if out.parent.name else f"/outputs/{out.name}"
     return result
