@@ -513,12 +513,14 @@ bool host_ops_dtype_supported(DType type) noexcept {
 }
 
 Status host_ops_supports(const OpProblem& p) {
-  if (op_is_attention(p.kind) || op_is_veda_tiles(p.kind)) {  // bf16 tensors and int32 tables only
+  if (op_is_attention(p.kind) || op_is_veda_tiles(p.kind)) {  // bf16 tensors, and I32 tables where there are tables
     if (p.dtype != DType::BF16) {
       return make_error(Errc::Unsupported, strf("the host reference is written for bf16 attention tensors; %s is not one of them (%s)",
                                                 dtype_name(p.dtype), describe_op(p).c_str()));
     }
-    if (p.aux_dtype != DType::I32) {
+    // FLASH_ATTN has no selection tables, so its aux dtype is not a type at all; the Veda operations and the sparse
+    // attention read I32 tables.
+    if ((p.kind == OpKind::VedaSparseAttn || op_is_veda_tiles(p.kind)) && p.aux_dtype != DType::I32) {
       return make_error(Errc::Unsupported, strf("the host reference reads I32 selection tables; %s is not one of them (%s)",
                                                 dtype_name(p.aux_dtype), describe_op(p).c_str()));
     }

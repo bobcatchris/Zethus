@@ -439,7 +439,8 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
                         tile_order_kind_name(desc->kind), static_cast<unsigned>(desc->struct_size),
                         static_cast<unsigned>(ZETHUS_OP_DESC_SIZE_1_5)));
   }
-  if (desc->kind > ZETHUS_OP_TRIP_POOL) {  // 19 is not assigned, and nothing above 22 is
+  // 19 is the hole between the two attention kinds and 1.5; nothing above 22 is assigned either.
+  if (desc->kind > ZETHUS_OP_TRIP_POOL || desc->kind == ZETHUS_OP_VEDA_SPARSE_ATTN + 1) {
     return make_error(Errc::Unsupported, strf("op: kind %d is not an operation this backend knows", static_cast<int>(desc->kind)));
   }
 
