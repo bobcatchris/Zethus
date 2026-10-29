@@ -1,0 +1,86 @@
+"""CPU-only unit probe (Z-118): the generation runner's engine-expectation and cancel-budget audits.
+
+Exercises the two helpers `run_generation_test.py` exposes for the Z-094 qualification receipts on
+synthetic results - no gateway, no GPU, no model. Also pins that importing the runner stays
+torch-free (it is a gateway-side tool).
+
+    python tools/ops/probe_generation_runner.py
+"""
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(HERE))
+
+PASS, FAIL = [], []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    (PASS if ok else FAIL).append(name)
+    print(f"[{'PASS' if ok else 'FAIL'}] {name}" + (f"  -- {detail}" if detail else ""))
+
+
+def main() -> int:
+    import run_generation_test as R
+
+    check("importing the runner does not pull in torch (gateway-side tool)",
+          "torch" not in sys.modules)
+
+    rows = R.engine_expectation_checks("legacy", {"execution_mode": "legacy"})
+    check("legacy: one row, and it passes", len(rows) == 1 and all(ok for _n, ok, _d in rows), str(rows))
+
+    rows = R.engine_expectation_checks("native", {"execution_mode": "native",
+                                                  "component_routes": {"denoise": "native"},
+                                                  "kernel_ids": ["zethus.conv.v1"]})
+    check("native with provenance: three rows, all pass", len(rows) == 3 and all(ok for _n, ok, _d in rows),
+          str([n for n, _o, _d in rows]))
+
+    rows = R.engine_expectation_checks("native", {"execution_mode": "legacy"})
+    check("native expected but legacy reported: the mode row fails and names what it saw",
+          rows and not rows[0][1] and "legacy" in rows[0][2], rows[0][2])
+
+    rows = R.engine_expectation_checks("native", {"execution_mode": "native"})
+    oks = [ok for _n, ok, _d in rows]
+    check("native without component_routes/kernel_ids: those rows fail (a label is not provenance)",
+          len(rows) == 3 and oks[0] and not oks[1] and not oks[2], str(oks))
+
+    rows = R.engine_expectation_checks("hybrid", {"execution_mode": "hybrid",
+                                                  "component_routes": {"text_encoder": "python_compatibility"},
+                                                  "kernel_ids": []})
+    check("hybrid with routes but no kernel ids: the kernel row fails",
+          not rows[2][1], rows[2][2])
+    rows = R.engine_expectation_checks("hybrid", {"execution_mode": "hybrid",
+                                                  "component_routes": {"text_encoder": "python_compatibility"},
+                                                  "kernel_ids": ["zethus.conv.v1"]})
+    check("hybrid with routes and kernel ids: all three pass", all(ok for _n, ok, _d in rows))
+
+    name, ok, detail = R.cancel_budget_check(250.0, 0.02)
+    check("a 20 ms unwind passes the owner's 250 ms budget", ok and "250 ms" in name, detail)
+    name, ok, detail = R.cancel_budget_check(250.0, 0.9)
+    check("a 900 ms unwind fails it", not ok, detail)
+    name, ok, detail = R.cancel_budget_check(250.0, None)
+    check("no terminal event fails it", not ok, detail)
+
+    help_text = subprocess.run([sys.executable, str(HERE / "run_generation_test.py"), "--help"],
+                               capture_output=True, text=True, timeout=60).stdout
+    check("the CLI exposes --expect-engine and --test-cancel-ms",
+          "--expect-engine" in help_text and "--test-cancel-ms" in help_text)
+
+    rows = R.engine_expectation_checks("native", None)
+    check("a missing result is a failure, not a crash", rows and not rows[0][1], rows[0][2])
+
+    print(f"\n{len(PASS)} PASS / {len(FAIL)} FAIL")
+    if FAIL:
+        for n in FAIL:
+            print(f"  FAILED: {n}")
+        return 1
+    print("[VERDICT: GREEN]")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

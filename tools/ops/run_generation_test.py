@@ -48,6 +48,32 @@ OUTPUTS = ROOT / "outputs"
 TERMINAL = ("job_completed", "job_failed", "job_cancelled", "job_rejected")
 
 
+def engine_expectation_checks(expect: str, result: dict) -> list[tuple[str, bool, str]]:
+    """The ``--expect-engine`` audit (Z-118, for the Z-094 qualification receipts).
+
+    A native or hybrid run must publish its provenance - ``component_routes`` (which components ran
+    where) and ``kernel_ids`` (which native kernels did the work) - so a receipt can be judged
+    without trusting a label. A legacy run only has to say so.
+    """
+    result = result or {}
+    engine = result.get("execution_mode")
+    rows: list[tuple[str, bool, str]] = [(f"execution_mode is '{expect}'", engine == expect, f"got {engine!r}")]
+    if expect in ("native", "hybrid"):
+        routes = result.get("component_routes") or {}
+        rows.append(("component_routes published for a native/hybrid run", bool(routes), json.dumps(routes)[:220]))
+        kernels = result.get("kernel_ids") or []
+        rows.append(("kernel_ids published for a native/hybrid run", bool(kernels), json.dumps(kernels)[:220]))
+    return rows
+
+
+def cancel_budget_check(budget_ms: float, seconds_to_terminal) -> tuple[str, bool, str]:
+    """The ``--test-cancel-ms`` budget (Z-118): the unwind from the cancel request to the terminal
+    event must fit the owner's sub-250 ms cancellation law."""
+    ms = None if seconds_to_terminal is None else float(seconds_to_terminal) * 1000.0
+    return (f"cancel unwound within {budget_ms:.0f} ms", ms is not None and ms <= budget_ms,
+            f"{ms:.1f} ms" if ms is not None else "no terminal event")
+
+
 # -------------------------------------------------------------------------------- http helpers
 def http(method: str, url: str, payload: dict | None = None, headers: dict | None = None,
          timeout: float = 30.0, read: bool = True):
@@ -636,6 +662,13 @@ async def run(args) -> int:
             check("Prompt+ reported as applied with a rewritten prompt",
                   bool(features.get("prompt_enhancer_applied")) and bool(used) and used.strip() != args.prompt.strip(),
                   f"applied {features.get('prompt_enhancer_applied')} | notes {features.get('notes')}")
+    if args.expect_engine:
+        check(f"engine expectation given: {args.expect_engine}", True)
+        for name, ok, detail in engine_expectation_checks(args.expect_engine, result):
+            check(name, ok, detail)
+    if args.test_cancel_ms:
+        lag = (receipt.get("cancel") or {}).get("seconds_to_terminal_event")
+        check(*cancel_budget_check(args.test_cancel_ms, lag))
     if previews is not None:
         receipt["previews"] = previews
         check("latent previews arrived", previews["count"] >= 1, f"{previews['count']} frames in {previews['dir']}")
@@ -702,6 +735,11 @@ def main() -> int:
     ap.add_argument("--expect-audio", action="store_true", help="fail unless the clip carries an audio track")
     ap.add_argument("--timeout", type=float, default=2700.0, help="seconds from dispatch to a terminal event")
     ap.add_argument("--wait-ready", type=float, default=240.0, help="seconds to wait for the gateway + worker")
+    ap.add_argument("--expect-engine", default="", choices=("", "native", "hybrid", "legacy"),
+                    help="fail the receipt unless result.execution_mode matches, and require component_routes/kernel_ids "
+                         "for a native/hybrid run (Z-094 qualification)")
+    ap.add_argument("--test-cancel-ms", type=float, default=0.0,
+                    help="fail the receipt unless the cancel unwind fits this budget in ms (owner law: 250)")
     ap.add_argument("--tag", default="")
     args = ap.parse_args()
     if bool(args.base_image) != bool(args.mask_image):

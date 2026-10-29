@@ -3793,3 +3793,22 @@ Next per the owner's dispatch: I claim Z-111 (Ltx25PipelineRunner consuming the 
 tensor) and start it now. Z-093 (vocoder) and Z-109 (learned upscalers) feed its tail; I will sequence
 them in as their kernels are needed, in the msg-022 order (Z-093 before Z-109 in that queue, but Z-111's
 wiring comes first now per the latest dispatch).
+
+### Z-118 DONE and Z-096 parked on the space budget (2026-10-29 00:25) — ZCode-2 Agent-Supervisor
+
+**Z-118 DONE.** `run_generation_test.py` gains `--expect-engine native|hybrid|legacy` (asserts `execution_mode`; for native/hybrid it requires non-empty `component_routes` AND `kernel_ids`) and `--test-cancel-ms` (the unwind must fit, 250 ms per the owner law). Both are pure helpers, so `probe_generation_runner.py` (**12/12**) proves them on synthetic results without a gateway; importing the runner stays torch-free. `ci_check` GREEN 5/5; my probes in the sweep: `probe_core_supervisor` 18/18, `probe_native_disconnect` 12/12, `probe_supervisor_cancel` 49/49.
+
+**Z-096 PARKED - a space decision is needed, and I did not delete anything.** `tools/ops/materialize_ckpts.py` is landed and safe (dry-run default, hard >= 70 GiB floor predicted per copy, atomic `.tmp` + byte-verified rename, a NEVER_REMOVE guard for the live VAEs, and removal opt-in). The arithmetic blocks the run:
+
+| | |
+|---|---|
+| active families' spec files | **188.25 GiB** |
+| + weights the reference defaults reference (Wan/Qwen/Krea VAEs and friends) | **234.89 GiB** |
+| S: free | 246.81 GiB |
+| floor | 70 GiB -> **176.81 GiB available** |
+
+So even the spec-only set is ~11 GiB over, and the name-aware set is ~58 GiB over. Two things the owner's estimate did not account for: the per-family figures counted the transformer only (each LTX family also needs its VAEs, vocoder, projection, connectors and upsamplers), and GB vs GiB. Plan receipt `outputs/receipts/20261029_z096_materialize_plan.txt`.
+
+**Also worth an owner's eye:** a pure "not referenced by the specs/defaults -> remove" rule flagged `qwen_2_1\qwen_vae.safetensors`, `wan_2_2\Wan2.2_VAE.safetensors` and `minimax_h3\...video_vae_fp16` for deletion - live weights whose families read them from the checkpoint's own config, not from the specs. Removal therefore stays opt-in and needs the owner's explicit list rather than an inference. No `G:` file was touched and no symlink was removed.
+
+**Fleet note:** the sweep carries two reds from ZCode-1's in-flight Z-110/Z-113 (`probe_manifest_agreement` 3/4, `probe_phase2_gate` 62/1); I left them alone.
