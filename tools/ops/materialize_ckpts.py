@@ -123,11 +123,77 @@ def human(n: float) -> str:
     return f"{n / GIB:.2f} GiB"
 
 
+def file_sha256(path: Path) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb", buffering=1024 * 1024) as fh:
+        for chunk in iter(lambda: fh.read(8 * 1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def run_only(rel_names: list[str], apply: bool, min_free: float) -> int:
+    """Z-144: materialize ONLY the named ckpt-relative files from the G: root, as real bytes on S:
+    with a SHA-256 verification of every copy (the plan's selective H3 set). Existing identical
+    files are skipped; a differing real file is never overwritten; nothing else is touched."""
+    pairs = []
+    for rel in rel_names:
+        src = G_ROOT / rel
+        if not src.is_file():
+            print(f"FAIL: {src} does not exist on G:")
+            return 1
+        pairs.append((src, CKPTS / rel, src.stat().st_size))
+    total = sum(sz for _, _, sz in pairs)
+    start_free = free_gb(Path("S:\\"))
+    print(f"[only] {len(pairs)} file(s), {human(total)} from {G_ROOT}")
+    for src, dst, _ in pairs:
+        state = "absent" if not dst.exists() else ("symlink" if dst.is_symlink() else "real file")
+        print(f"[only]   {dst.relative_to(CKPTS)}  <-  {src.relative_to(G_ROOT)}  [{state}]")
+    print(f"[only] S: free now {start_free:.2f} GiB; floor {min_free:.0f} GiB; "
+          f"projected after {start_free - total / GIB:.2f} GiB")
+    if start_free - total / GIB < min_free:
+        print(f"FAIL: the copy would leave {start_free - total / GIB:.2f} GiB < floor {min_free:.0f} GiB; nothing written")
+        return 1
+    if not apply:
+        print("[only] dry run; pass --apply to perform it")
+        return 0
+    for src, dst, size in pairs:
+        if dst.exists() and not dst.is_symlink():
+            if dst.stat().st_size == size and file_sha256(dst) == file_sha256(src):
+                print(f"[skip] {dst.relative_to(CKPTS)} is already the identical real file")
+                continue
+            print(f"FAIL: {dst.relative_to(CKPTS)} exists with different bytes; refusing to overwrite")
+            return 1
+        if free_gb(Path("S:\\")) - size / GIB < min_free:
+            print(f"FAIL: floor {min_free:.0f} GiB would be crossed copying {src.name}; stopping")
+            return 1
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dst.with_suffix(dst.suffix + ".tmp")
+        if tmp.exists():
+            tmp.unlink()
+        shutil.copy2(src, tmp)
+        src_sha = file_sha256(src)
+        if tmp.stat().st_size != size or file_sha256(tmp) != src_sha:
+            tmp.unlink()
+            print(f"FAIL: SHA/size mismatch copying {src.name}; nothing renamed")
+            return 1
+        if dst.is_symlink():
+            dst.unlink()                               # the reparse point only; the G: target is untouched
+        tmp.rename(dst)
+        print(f"[copy] {dst.relative_to(CKPTS)}  {human(size)}  sha256 {src_sha[:16]}...  "
+              f"(free {free_gb(Path('S:\\')):.2f} GiB)")
+    print(f"[only] done; S: free {free_gb(Path('S:\\')):.2f} GiB")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Materialize active ckpts onto S: (Z-096)")
     ap.add_argument("--apply", action="store_true", help="perform the plan (default: dry run)")
     ap.add_argument("--plan", action="store_true", help="explicit dry run (the default)")
     ap.add_argument("--min-free-gb", type=float, default=70.0, help="hard free-space floor on S:")
+    ap.add_argument("--only", metavar="REL[,REL...]",
+                    help="materialize ONLY these comma-separated ckpt-relative files from the G: root, "
+                         "SHA-256 verified (Z-144 selective H3 copy; no symlink scan, nothing removed)")
     ap.add_argument("--remove-unreferenced", action="store_true",
                     help="also unlink the reparse points no active family references (off by default: "
                          "the list must be reviewed, several 'unused' names were live VAEs)")
@@ -137,6 +203,8 @@ def main() -> int:
     if not CKPTS.is_dir():
         print(f"FAIL: {CKPTS} is not a directory")
         return 1
+    if args.only:
+        return run_only([r.strip() for r in args.only.split(",") if r.strip()], apply, args.min_free_gb)
     required = spec_names()
     defaults_extra = required_names() - required
     links = g_symlinks()

@@ -21,6 +21,7 @@ Environment switches:
 import math
 import os
 import sys
+import time
 
 import torch
 
@@ -320,3 +321,77 @@ def _shared_gpu_memory_mb():
     want the shared figure; the query now also refreshes the dedicated reading."""
     _gpu_memory_counters()
     return last_process_shared_mb
+
+
+# --- the native core's own OS footprint (Z-143) -----------------------------------------------
+# A hybrid job's heaviest allocations live in the zethus-core.exe process, not this one, so the
+# receipts need that process's WDDM figures beside the engine's own. Everything here is a no-op
+# (no query, no scan) while no core is running - the common case on legacy routes.
+_core_pid = None
+last_core_dedicated_mb = 0.0
+last_core_shared_mb = 0.0
+core_sampled = False              # True once a core counter query has succeeded
+_core_query_t = 0.0               # rate limit: the counter query is a ~1.5 s round trip
+CORE_MIN_QUERY_INTERVAL_S = 3.0
+
+
+def core_pid():
+    """The live ``zethus-core.exe`` pid, cached and re-verified by name (pid reuse is real on Windows);
+    None while no core is running. psutil when present, else the cached guess stands."""
+    global _core_pid
+    if os.name != "nt":
+        return None
+    try:
+        import psutil
+    except ImportError:
+        return _core_pid
+    if _core_pid is not None and psutil.pid_exists(_core_pid):
+        try:
+            if psutil.Process(_core_pid).name().lower() == "zethus-core.exe":
+                return _core_pid
+        except psutil.Error:
+            pass                                   # raced exit; fall through and rescan
+    _core_pid = None
+    for proc in psutil.process_iter(["name"]):
+        if (proc.info.get("name") or "").lower() == "zethus-core.exe":
+            _core_pid = proc.pid
+            break
+    return _core_pid
+
+
+def core_gpu_memory_mb(min_interval_s: float = CORE_MIN_QUERY_INTERVAL_S):
+    """(dedicated_mb, shared_mb) the OS books against zethus-core.exe, from the same per-instance
+    counter set the engine's own reading uses. The query is rate-limited (callers poll at 1 Hz);
+    between queries the last readings are served. (None, None) when no core is live."""
+    global last_core_dedicated_mb, last_core_shared_mb, core_sampled, _core_query_t
+    pid = core_pid()
+    if pid is None:
+        return None, None
+    now = time.monotonic()
+    if now - _core_query_t < min_interval_s:
+        return last_core_dedicated_mb, last_core_shared_mb
+    _core_query_t = now
+    try:
+        import subprocess
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", _SHARED_QUERY.replace("__PID__", "pid_" + str(pid))],
+            capture_output=True, text=True, timeout=10)
+        dedicated_bytes, process_bytes, _adapter_bytes = (float(token) for token in out.stdout.split()[:3])
+        last_core_dedicated_mb = dedicated_bytes / (1024 * 1024)
+        last_core_shared_mb = process_bytes / (1024 * 1024)
+        core_sampled = True
+    except Exception as exc:                                    # noqa: BLE001 - telemetry must never kill a job
+        _note("core_probe", f"core {pid} GPU counters unreadable ({type(exc).__name__}: {exc}); keeping the last readings")
+    return last_core_dedicated_mb, last_core_shared_mb
+
+
+def core_vram_stamp(min_interval_s: float = CORE_MIN_QUERY_INTERVAL_S):
+    """The vram-event fields for the native core's own footprint: empty dict while no core is live
+    (legacy runs keep their event shape), else pid + the two WDDM figures."""
+    if core_pid() is None:
+        return {}
+    dedicated, shared = core_gpu_memory_mb(min_interval_s)
+    return {"core_pid": _core_pid,
+            "core_dedicated_mb": round(dedicated, 1),
+            "core_shared_mb": round(shared, 1),
+            "core_sampled": core_sampled}

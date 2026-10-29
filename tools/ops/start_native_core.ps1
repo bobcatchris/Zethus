@@ -10,6 +10,7 @@
 #     GPU workload (the desktop compositor may hold the card; the bar to pass is printed).
 #
 #   powershell -File tools\ops\start_native_core.ps1 [-PipeBase zethus-core] [-Backend mock|hip]
+#   powershell -File tools\ops\start_native_core.ps1 -RequireAbiMinor 4     # H3 flash/veda ops (ABI 1.4)
 #   powershell -File tools\ops\start_native_core.ps1 -Status
 param(
     [string]$PipeBase = "zethus-core",
@@ -17,6 +18,7 @@ param(
     [string]$CoreExe = "",
     [string]$PluginDir = "",
     [int]$WaitSeconds = 20,
+    [int]$RequireAbiMinor = 2,     # Z-144: default accepts ABI 1.2+ (so 1.3/1.4 pass); raise to 4 for the H3 op set
     [switch]$Status
 )
 $ErrorActionPreference = "Stop"
@@ -102,8 +104,9 @@ foreach ($p in $plugins) {
     $abi = (& python -c $abiCode $p.FullName 2>$null | Select-Object -Last 1)
     if ($abi -match '^\s*(\d+)\s+(\d+)\s*$') {
         $major = [int]$Matches[1]; $minor = [int]$Matches[2]
-        if ($major -ne 1 -or $minor -lt 2) {
-            throw ("plugin $($p.Name) declares ABI $major.$minor; this core requires 1.2 or later. " +
+        if ($major -ne 1 -or $minor -lt $RequireAbiMinor) {
+            throw ("plugin $($p.Name) declares ABI $major.$minor; this start requires 1.$RequireAbiMinor or later " +
+                   "(1.3/1.4 are accepted by the default; -RequireAbiMinor 4 gates the H3 flash/veda ops). " +
                    "Rebuild: powershell -File native\tools\build.ps1")
         }
         Write-Host "[guard] $($p.Name) declares ABI $major.$minor"

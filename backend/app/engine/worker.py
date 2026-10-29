@@ -399,7 +399,9 @@ class EngineWorker:
                        "vram_shared_system_mb": round(rocm_pacing.last_system_shared_mb, 1),
                        "vram_pinned_registered_mb": rocm_pacing.pinned_registered_mb(),
                        "vram_pinned_allocator_mb": rocm_pacing.pinned_allocator_mb(),
-                       "vram_shared_allowance_mb": round(rocm_pacing.last_shared_allowance_mb, 1)})
+                       "vram_shared_allowance_mb": round(rocm_pacing.last_shared_allowance_mb, 1),
+                       # Z-143: the native core's own WDDM footprint beside the engine's, when a core is live
+                       **rocm_pacing.core_vram_stamp()})
             breach = (effective_used > config.VRAM_DEDICATED_CAP_MB + 128        # one measurement interval of slack for the DWM's own traffic
                       or shared_mb > config.VRAM_SHARED_LIMIT_MB)
             if breach:
@@ -822,8 +824,31 @@ class EngineWorker:
                    "vram_before_mb": round(before_mb, 1) if before_mb is not None else None,
                    "vram_after_mb": round(after_mb, 1) if after_mb is not None else None})
 
+    # Z-139: the lifecycle names this worker emits itself, once per job, from the path that carries
+    # the gateway's own view (the merged result included). A native route relays the core's own
+    # copies of the same names through the callback, so they are filtered out of the relay: every
+    # lifecycle event fires exactly once, and the single job_completed is the merged one.
+    LIFECYCLE_EVENTS = frozenset((
+        "job_started", "job_completed", "job_failed", "job_cancelled", "job_rejected", "job_released",
+    ))
+
+    def _relay_emit(self):
+        """The emit handed to the native handoff: the core's progress events pass through, its
+        lifecycle events do not - this worker owns those (it emits job_started before the handoff,
+        the merged job_completed / job_cancelled / job_failed after it, and job_released on teardown).
+        A direct dispatch_generate caller (a probe) passes its own emit and still sees every event."""
+        def relay(event: dict):
+            if event.get("event") in self.LIFECYCLE_EVENTS:
+                return
+            self.emit(event)
+        return relay
+
     def run_job(self, job: dict):
         from .rocm_pacing import Cancelled as LaunchCancelled   # raised by flush() mid-launch-chunk
+        # Z-140: the native client raises ipc.native_client.JobCancelled when the core unwinds a
+        # job. engine_bridge lists the name in __all__ but never imports it, so the class is taken
+        # from its home module - the same object the future re-export will be.
+        from .ipc.native_client import JobCancelled as NativeJobCancelled
         job_id = job["job_id"]
         flag = threading.Event()
         self._cancel_flags[job_id] = flag
@@ -865,7 +890,7 @@ class EngineWorker:
                     # Python worker runs it. A native route with no reachable core
                     # raises NativeCoreUnavailable -> job_failed, never a silent
                     # downgrade (plan section 1.1).
-                    native = engine_bridge.dispatch_generate(job, emit=self.emit,
+                    native = engine_bridge.dispatch_generate(job, emit=self._relay_emit(),
                                                              cancel_flag=flag, hardware=hardware)
                     if native is not None:
                         self.lock.release()      # the core owns the hardware lease from here
@@ -880,8 +905,11 @@ class EngineWorker:
             self.emit({"event": "job_completed", "job_id": job_id, "result": result,
                        "cancel_latency_ms": self._cancel_latency_ms(job_id),
                        "wall_s": round(time.perf_counter() - t_start, 3)})
-        except (JobCancelled, LaunchCancelled, engine_bridge.GenerationCancelled):
+        except (JobCancelled, LaunchCancelled, engine_bridge.GenerationCancelled,
+                NativeJobCancelled) as exc:
             latency = self._cancel_latency_ms(job_id)
+            if latency is None:      # the core unwound on its own: its measurement is the receipt's
+                latency = getattr(exc, "cancel_latency_ms", None)
             self.emit({"event": "job_cancelled", "job_id": job_id, "cancel_latency_ms": latency,
                        "wall_s": round(time.perf_counter() - t_start, 3)})
         except Exception as exc:

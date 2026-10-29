@@ -331,7 +331,37 @@ def adapter_counters() -> dict:
         out = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True, timeout=30)
         dedicated, shared = (float(t) for t in out.stdout.split()[:2])
         return {"dedicated_mb": round(dedicated / 1048576, 1), "shared_mb": round(shared / 1048576, 1)}
-    except Exception as exc:                                        # noqa: BLE001
+    except Exception as exc:                                    # noqa: BLE001
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
+def core_counters() -> dict:
+    """The zethus-core.exe process's own WDDM figures (pid, dedicated_mb, shared_mb, MiB) from the Windows
+    per-instance GPU counters ({} off Windows or while no core is running). Z-143: a hybrid job's heaviest
+    allocations sit in that process, so the receipt carries its footprint beside the engine's own."""
+    if os.name != "nt":
+        return {}
+    try:
+        task = subprocess.run(["tasklist", "/FI", "IMAGENAME eq zethus-core.exe", "/FO", "CSV", "/NH"],
+                              capture_output=True, text=True, timeout=10)
+        pid = None
+        for line in task.stdout.splitlines():
+            fields = [f.strip('"') for f in line.split('","')]
+            if len(fields) >= 2 and fields[0].lower() == "zethus-core.exe":
+                pid = int(fields[1])
+                break
+        if pid is None:
+            return {}
+        pid_tag = "pid_" + str(pid) + "_*"
+        script = ("$d=(Get-Counter '\\GPU Process Memory(*)\\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples |"
+                  f" Where-Object {{ $_.InstanceName -like '{pid_tag}' }} | Measure-Object CookedValue -Sum;"
+                  "$s=(Get-Counter '\\GPU Process Memory(*)\\Shared Usage' -ErrorAction SilentlyContinue).CounterSamples |"
+                  f" Where-Object {{ $_.InstanceName -like '{pid_tag}' }} | Measure-Object CookedValue -Sum;"
+                  "'{0} {1}' -f [double]($d.Sum + 0),[double]($s.Sum + 0)")
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", script], capture_output=True, text=True, timeout=30)
+        dedicated, shared = (float(t) for t in out.stdout.split()[:2])
+        return {"pid": pid, "dedicated_mb": round(dedicated / 1048576, 1), "shared_mb": round(shared / 1048576, 1)}
+    except Exception as exc:                                    # noqa: BLE001
         return {"error": f"{type(exc).__name__}: {exc}"}
 
 
@@ -449,18 +479,20 @@ async def run(args) -> int:
 
     # ---- follow the job
     terminal = None
+    terminal_at = 0.0
     last_print, seen_steps, last_label = 0.0, 0, None
     cancel = {"at": None, "http": None, "body": None, "trigger": None}
+    core_samples: list[dict] = []          # Z-143: zethus-core.exe's own WDDM footprint, sampled beside the job
     cancel_status, _, cancel_step = args.cancel_at.partition(":")
     while time.time() - t_dispatch < args.timeout:
         await asyncio.sleep(0.5)
         mine = [e for e in events if e.get("job_id") == job_id]
-        for e in mine:
-            if e["event"] in TERMINAL:
-                terminal = e
-                break
-        if terminal:
-            break
+        latest = next((e for e in reversed(mine) if e["event"] in TERMINAL), None)
+        if latest is not None and latest.get("_t") != (terminal or {}).get("_t"):
+            # Z-139: a native route can carry more than one terminal event (the core relays its own
+            # result, then the worker emits the merged one). Keep the LAST - that is the gateway's
+            # merged payload - and stop once the job is released, or a short grace after the terminal.
+            terminal, terminal_at = latest, time.time()
         steps = [e for e in mine if e["event"] == "step_progress"]
         for e in steps[seen_steps:]:
             label = (e.get("status"), e.get("phase"))
@@ -486,15 +518,21 @@ async def run(args) -> int:
         if any(e["event"] == "vram_violation" for e in mine):
             print("  [vram_violation] " + json.dumps([e for e in mine if e["event"] == "vram_violation"][-1]))
         if int(time.time() - t_dispatch) % 5 == 0:                  # poll the hub record: survives a dropped socket
+            core = core_counters()                                  # Z-143: the native core's own footprint
+            if core.get("pid"):
+                core_samples.append({"t": round(time.time() - t_dispatch, 1), **core})
             try:
                 rec = get_json(f"{base}/api/v1/jobs/{job_id}", timeout=5)
-                if rec.get("status") in ("completed", "failed", "cancelled", "rejected") and not terminal:
+                if rec.get("status") in ("completed", "failed", "cancelled", "rejected") and terminal is None:
                     terminal = {"event": {"completed": "job_completed", "failed": "job_failed",
                                           "cancelled": "job_cancelled", "rejected": "job_rejected"}[rec["status"]],
                                 "job_id": job_id, "result": rec.get("result"), "error": rec.get("error"), "_t": time.time()}
-                    break
+                    terminal_at = time.time()
             except Exception:
                 pass
+        if terminal is not None and (any(e["event"] == "job_released" for e in mine)
+                                     or time.time() - terminal_at > 3.0):
+            break
     t_end = time.time()
     await asyncio.sleep(2.5)                                         # let job_released + trailing vram land
     stop.set()
@@ -503,6 +541,15 @@ async def run(args) -> int:
     mine = [e for e in events if e.get("job_id") == job_id]
     vram = summarise_vram(events, job_id)
     post = adapter_counters()
+    core_vram = None
+    if core_samples:
+        core_vram = {"pid": core_samples[0].get("pid"), "samples": len(core_samples),
+                     "peak_dedicated_mb": max(s.get("dedicated_mb") or 0.0 for s in core_samples),
+                     "peak_shared_mb": max(s.get("shared_mb") or 0.0 for s in core_samples),
+                     "timeline": [{"t": s["t"], "dedicated_mb": s.get("dedicated_mb"),
+                                   "shared_mb": s.get("shared_mb")} for s in core_samples],
+                     "note": "the zethus-core.exe process's own OS WDDM counters, sampled every 5 s beside the job "
+                             "(Z-143); empty on legacy runs, where no core is live"}
     previews = None
     if args.save_previews:
         wanted = zlib.crc32(job_id.encode()) & 0xFFFFFFFF
@@ -536,6 +583,7 @@ async def run(args) -> int:
                          "peak_shared_process_mb = the raw process figure; peak_shared_system_mb / adapter_* include every "
                          "other process on the card"},
         "event_counts": {},
+        "core_vram": core_vram,
     }
     for e in events:
         receipt["event_counts"][e["event"]] = receipt["event_counts"].get(e["event"], 0) + 1
