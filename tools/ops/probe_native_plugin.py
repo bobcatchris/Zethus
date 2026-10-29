@@ -551,9 +551,16 @@ def main():
     for kind, name in ((OP_FLASH_ATTN, "FLASH_ATTN"), (OP_VEDA_SPARSE_ATTN, "VEDA_SPARSE_ATTN")):
         rc_attn, msg = op_check(op_desc(kind, rows=2, cols=3, heads=4, head_dim=128))
         if api.abi_minor >= 4:
+            # The kinds are frozen in Z-145's header. Whether a given backend implements attention is its own
+            # business (the mock does not; the HIP plugin will once Z-127 lands), so UNSUPPORTED is a pass - but
+            # it must be UNSUPPORTED *by name*, never INVALID and never silently served by another operation.
             check(rc_attn in (OK, UNSUPPORTED),
                   f"{name} (kind {kind}) is served or UNSUPPORTED by name on ABI 1.4, never INVALID",
                   f"rc={rc_attn} {msg}")
+            if rc_attn == UNSUPPORTED:
+                check(str(kind) in msg or name in msg.upper(),
+                      f"{name}'s UNSUPPORTED message names the kind it refused, not a generic rejection",
+                      msg[:80])
         else:
             check(rc_attn == UNSUPPORTED,
                   f"{name} (kind {kind}) is UNSUPPORTED before ABI 1.4, never substituted", f"rc={rc_attn} {msg}")

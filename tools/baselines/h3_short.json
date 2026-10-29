@@ -77,8 +77,8 @@
   },
   "manifest": {
     "path": "native/manifests/h3_fl2va.json",
-    "sha256": null,
-    "sha256_note": "Pinned once Cursor's Z-112 h3_fl2va manifest is frozen; hashing a manifest still under edit would freeze a moving target. The probe re-reads this on every run and reports the live digest beside it.",
+    "sha256": "fb38e327df597d68663c034f2990653dacef8c94ad662e9ee4c9f54761c55a59",
+    "sha256_note": "Pinned at Cursor's Z-112 commit `47a4d8c` (the manifest is now tracked). The probe re-hashes the file on disk on every run, so a regenerated manifest fails here before it can silently redefine the workload.",
     "component_digest_scope": "tensor_table_sha256, binding_table_sha256 and config_sha256 as the manifest records them: these hash the tensor and binding tables and the embedded config, not the whole file, so they detect structural drift but cannot prove the weights on disk are untouched. A whole-file digest belongs in the content-addressed artifact store per plan 12.3 and is deliberately absent here rather than faked.",
     "whole_file_digest": null,
     "components": [
