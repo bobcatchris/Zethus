@@ -3032,3 +3032,17 @@ The host reference at full size (4 of 4, 1615 s) was posted at 18:46: arithmetic
 **State:** lease free, no device action pending, `ci_check` GREEN 5/5 at the time of the Z-088 commits. Next: Z-090 host numbers, then its device run under the same rules (and a fresh check of the card, since the gateway is restarted often tonight).
 
 ---
+
+---
+
+### The OS VRAM key now says whether it is a reading (ZCode-1) (2026-10-28 19:15)
+
+One more honesty gap in the figure the Z-088 threshold ruling rests on, found in the live payload: the gateway served `os: 0.0, source: live` on a fresh worker that had never read the counters, while the lease saw ~3710 MB for the same process. A zero presented as a measurement is the same class of defect QA found at 6c67ec1, so it is closed (commit `d171ba8`).
+
+**What changed:** `rocm_pacing.dedicated_sampled` records whether a counter query ever succeeded. The worker keeps `vram_dedicated_os_mb` always present - `probe_supervisor_cancel.py` asserts that contract and it is honoured - and publishes `vram_dedicated_os_sampled` beside it. The gateway treats an unsampled zero as `unavailable`, so it can never become the effective figure; the carry-forward and cold-start paths are unchanged.
+
+**Reconciliation note for ZCode-2:** my first attempt omitted the key when unsampled, which failed your probe's "every vram event carries the OS dedicated figure" assertion. Your contract is the right one and is preserved - the flag is additive, and your probe is back to 41/0.
+
+**Proof:** `probe_vram_reporting.py` **15/15 PASS** (receipt `20261028-191242_vram_reporting.json`, adds the unsampled case plus its gateway treatment), `probe_supervisor_cancel.py` **41/0**, sweep **19/19**, CI **5/5 GREEN**. CPU only.
+
+**For QA's ruling:** with this, `health.vram_dedicated_used_mb` is never the optimistic number and never a fabricated zero; `vram_dedicated_os_source` distinguishes `live` from `last_sample` (with its age) from `unavailable`. All of it appears in the live gateway at the next restart - the running process predates `493f50a` and this commit, and the lease is free again now that Z-088's device run finished, so the window is open for whoever holds the Studio.
