@@ -86,6 +86,7 @@ struct StagedText {
   std::uint32_t real_tokens{0};   // the staged count before padding
   std::vector<float> hidden;      // [tokens, 3840, 49]
   std::vector<std::uint8_t> mask; // [tokens]
+  float abs_max{0.0F};            // the largest magnitude among the hidden states (all of them finite)
 };
 
 // Reads the file a job's text_hidden_states reference names and canonicalises it. The contract: a
@@ -105,9 +106,16 @@ struct StagedText {
 // the fixed length and pads only up to a multiple of register_period (the connector's), which is
 // what the tiny-dimension tests use. The defaults are the production projection's (ProjectionDims),
 // the connector's register count and the tokenizer's length.
-Result<StagedText> read_staged_text(const std::filesystem::path& path, std::uint32_t source_dim = 3840,
-                                    std::uint32_t layers = 49, std::uint32_t register_period = 128,
-                                    std::uint32_t padded_tokens = 1024);
+//
+// A staged state that is not finite (NaN or an infinity) is refused, not carried: a text stager is
+// another process, and one bad value would reach every token through attention and leave a picture
+// that looks like a model failure. The refusal names how many values were bad.
+inline constexpr std::uint32_t kTextSourceDim = 3840;     // the feature extractor's embedding width
+inline constexpr std::uint32_t kTextLayers = 49;           // the embedding output plus 48 layers
+inline constexpr std::uint32_t kTextFixedTokens = 1024;    // the engine tokenizer's fixed length
+Result<StagedText> read_staged_text(const std::filesystem::path& path, std::uint32_t source_dim = kTextSourceDim,
+                                    std::uint32_t layers = kTextLayers, std::uint32_t register_period = 128,
+                                    std::uint32_t padded_tokens = kTextFixedTokens);
 
 // The token positions of one stage, as the engine's patchifiers form them (patch size 1):
 // video [3, tokens, 2] over the latent grid (frames, height, width of the latent), audio [1, tokens,
@@ -185,6 +193,19 @@ struct PipelineResult {
   double vram_dedicated_peak_mb{0.0};  // total minus free device memory, the peak the run sampled
   std::vector<std::filesystem::path> latent_frames;
 };
+
+// What a finished job records about a latent file it left behind, so that two runs can be held
+// against each other from their results alone: the digest and size of the whole file, and the
+// extents of its one tensor. The digest is the regression anchor of the native reference
+// (byte-identical stage latents across runs); it is taken from the file as it lies on disk.
+struct LatentFileFacts {
+  std::string name;                  // "stage1", "stage2": the file's stem without its "latent_" prefix
+  std::filesystem::path path;
+  std::string sha256;                // of the whole file, lower-case hex
+  std::uint64_t bytes{0};
+  std::vector<std::uint64_t> shape;  // [channels, frames, height, width]
+};
+Result<LatentFileFacts> latent_file_facts(const std::filesystem::path& path);
 
 class Ltx25PipelineRunner {
  public:

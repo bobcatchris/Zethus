@@ -932,6 +932,19 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
     return;
   }
 
+  // The native reference's regression anchor is the digest of every stage latent the run left on
+  // disk. A core that cannot read back what it just wrote has an I/O fault a receipt must not hide,
+  // so that fails the job here rather than shipping a result nobody can verify.
+  std::vector<ltx25::LatentFileFacts> latent_facts;
+  for (const std::filesystem::path& file : done->latent_frames) {
+    Result<ltx25::LatentFileFacts> facts = ltx25::latent_file_facts(file);
+    if (!facts) {
+      fail("the stage latent '" + file.string() + "' could not be recorded: " + facts.error().message);
+      return;
+    }
+    latent_facts.push_back(std::move(*facts));
+  }
+
   const double wall_s = wall();
   const ltx25::PipelineTimings& t = done->timings;
   json::Writer w(false);
@@ -1000,6 +1013,34 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   w.key("latent_frames").begin_array();
   for (const std::filesystem::path& file : done->latent_frames) w.value(file.string());
   w.end_array();
+  // Evidence for the Phase 2 gate's native-reference arm (Option N): the stage latents by digest,
+  // and what the staged text was. read_staged_text refuses a non-finite state, so a job that got this
+  // far held only finite ones.
+  w.key("latents").begin_object();
+  for (const ltx25::LatentFileFacts& f : latent_facts) {
+    w.key(f.name).begin_object();
+    w.key("file").value(f.path.string());
+    w.key("sha256").value(f.sha256);
+    w.key("bytes").value(f.bytes);
+    w.key("dtype").value("F32");
+    w.key("shape").begin_array();
+    for (const std::uint64_t extent : f.shape) w.value(extent);
+    w.end_array();
+    w.end_object();
+  }
+  w.end_object();
+  w.key("staged_text").begin_object();
+  w.key("hidden_states").begin_object();
+  w.key("shape").begin_array().value(text->tokens).value(ltx25::kTextSourceDim).value(ltx25::kTextLayers).end_array();
+  w.key("staged_rows").value(text->real_tokens);
+  w.key("all_finite").value(true);
+  w.key("abs_max").raw(json_number(static_cast<double>(text->abs_max)));
+  w.end_object();
+  w.key("attention_mask").begin_object();
+  w.key("tokens").value(text->tokens);
+  w.key("prompt_tokens").value(static_cast<std::uint64_t>(std::count(text->mask.begin(), text->mask.end(), std::uint8_t{1})));
+  w.end_object();
+  w.end_object();
   w.key("features").begin_object();
   w.key("prompt_enhancer_applied").value(false);
   w.key("rgba_applied").value(false);

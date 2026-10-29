@@ -6,10 +6,12 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <optional>
 #include <utility>
 
 #include "zethus/formats/dtype.hpp"
+#include "zethus/runtime/sha256.hpp"
 #include "zethus/runtime/strutil.hpp"
 
 #ifdef _WIN32
@@ -234,13 +236,32 @@ Result<StagedText> read_staged_text(const std::filesystem::path& path, std::uint
   // Source strides of the (token, hidden, layer) axes, in elements.
   const std::uint64_t stride[3] = {d[1] * d[2], d[2], 1};
   const std::uint64_t axis_stride[3] = {stride[axis_of[0]], stride[axis_of[1]], stride[axis_of[2]]};
+  // Every value is checked on its way in: `a <= max` is false for NaN and for either infinity.
+  constexpr float kFloatMax = std::numeric_limits<float>::max();
+  std::uint64_t non_finite = 0;
+  float abs_max = 0.0F;
   for (std::uint32_t t = 0; t < tokens; ++t) {
     for (std::uint32_t h = 0; h < source_dim; ++h) {
       const float* from = src + t * axis_stride[0] + h * axis_stride[1];
       float* to = out.hidden.data() + (static_cast<std::size_t>(pad + t) * source_dim + h) * layers;
-      for (std::uint32_t l = 0; l < layers; ++l) to[l] = from[l * axis_stride[2]];
+      for (std::uint32_t l = 0; l < layers; ++l) {
+        const float v = from[l * axis_stride[2]];
+        const float a = std::fabs(v);
+        if (!(a <= kFloatMax)) {
+          ++non_finite;
+          continue;  // left at zero: the whole staging is refused below
+        }
+        if (a > abs_max) abs_max = a;
+        to[l] = v;
+      }
     }
   }
+  if (non_finite != 0) {
+    return make_error(Errc::InvalidArgument,
+                      "the staged 'hidden_states' holds " + std::to_string(non_finite) +
+                          " value(s) that are not finite (NaN or an infinity); a text stager must not stage them");
+  }
+  out.abs_max = abs_max;
 
   const TensorInfo* mask = file.index().find("attention_mask");
   if (mask == nullptr) {
@@ -281,6 +302,44 @@ Result<StagedText> read_staged_text(const std::filesystem::path& path, std::uint
     }
     out.mask[pad + t] = static_cast<std::uint8_t>(value);
   }
+  return out;
+}
+
+// --------------------------------------------------------------------------------------- job evidence
+
+Result<LatentFileFacts> latent_file_facts(const std::filesystem::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) return make_error(Errc::Io, "cannot open the latent file '" + path.string() + "'");
+  Sha256 hash;
+  std::uint64_t bytes = 0;
+  std::array<char, 1 << 16> buffer;
+  while (in) {
+    in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+    const std::streamsize got = in.gcount();
+    if (got <= 0) break;
+    hash.update(buffer.data(), static_cast<std::size_t>(got));
+    bytes += static_cast<std::uint64_t>(got);
+  }
+  if (in.bad()) return make_error(Errc::Io, "cannot read the latent file '" + path.string() + "'");
+
+  Result<SafetensorsFile> opened = SafetensorsFile::open(path);
+  if (!opened) return std::move(opened).take_error();
+  const TensorInfo* latent = opened->index().find("latent");
+  if (latent == nullptr) {
+    return make_error(Errc::NotFound, "the latent file '" + path.string() + "' holds no 'latent' tensor");
+  }
+  if (latent->dtype != DType::F32) {
+    return make_error(Errc::Unsupported, "the latent file '" + path.string() + "' holds " +
+                                             std::string(dtype_name(latent->dtype)) + ", not float32");
+  }
+  LatentFileFacts out;
+  const std::string stem = path.stem().string();
+  constexpr std::string_view kPrefix = "latent_";
+  out.name = stem.compare(0, kPrefix.size(), kPrefix) == 0 ? stem.substr(kPrefix.size()) : stem;
+  out.path = path;
+  out.sha256 = digest_hex(hash.finish());
+  out.bytes = bytes;
+  out.shape.assign(latent->dims.begin(), latent->dims.begin() + latent->rank);
   return out;
 }
 

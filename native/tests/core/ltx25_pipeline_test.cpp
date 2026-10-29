@@ -10,12 +10,16 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <map>
+#include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../models/ltx25_vae_test_util.hpp"
 #include "zethus/core/ltx25_pipeline.hpp"
+#include "zethus/runtime/sha256.hpp"
 #include "zt_test.hpp"
 
 using namespace zethus;
@@ -528,6 +532,37 @@ ZT_TEST(ltx25_pipeline, staged_text_refuses_what_is_not_the_contract) {
   ZT_CHECK_ERR_MSG(read_staged_text(short_mask, 8, 3, 4, 0), Errc::InvalidArgument, "one value per token");
 }
 
+// A text stager is another process. One NaN would reach every token through attention and leave a
+// picture that looks like a model failure, so the reader refuses it and says how many were bad. The
+// largest magnitude it reports is the receipt's cheap check that the states are the right scale.
+ZT_TEST(ltx25_pipeline, staged_text_refuses_non_finite_states_and_reports_the_largest_magnitude) {
+  Lcg rng(13);
+  std::vector<float> values = random_floats(rng, 5 * 8 * 3, 1.0);
+  values[7] = -42.5F;  // the largest magnitude, and a negative one
+  const std::filesystem::path good = write_safetensors(
+      "pipeline_text_range.safetensors", {{"hidden_states", "F32", {5, 8, 3}, f32_bytes(values)}});
+  Result<StagedText> staged = read_staged_text(good, 8, 3, 4, 0);
+  ZT_REQUIRE_OK(staged);
+  ZT_CHECK_EQ(staged->abs_max, 42.5F);
+
+  // The magnitude is of the states as staged: padding rows are zeros and cannot raise it.
+  Result<StagedText> padded = read_staged_text(good, 8, 3, 4, 16);
+  ZT_REQUIRE_OK(padded);
+  ZT_CHECK_EQ(padded->abs_max, 42.5F);
+
+  const float inf = std::numeric_limits<float>::infinity();
+  const std::vector<std::pair<std::string, float>> poisons{
+      {"nan", std::numeric_limits<float>::quiet_NaN()}, {"inf", inf}, {"neg_inf", -inf}};
+  for (const auto& [label, bad] : poisons) {
+    std::vector<float> poisoned = values;
+    poisoned[60] = bad;
+    poisoned[61] = bad;
+    const std::filesystem::path file = write_safetensors(
+        "pipeline_text_" + label + ".safetensors", {{"hidden_states", "F32", {5, 8, 3}, f32_bytes(poisoned)}});
+    ZT_CHECK_ERR_MSG(read_staged_text(file, 8, 3, 4, 0), Errc::InvalidArgument, "2 value(s) that are not finite");
+  }
+}
+
 // The engine's tokenizer pads every prompt on the left to one fixed length and the connector's
 // registers fill the padded rows, so the context length is the fixed length, not the prompt's.
 ZT_TEST(ltx25_pipeline, staged_text_is_padded_to_the_engines_fixed_length) {
@@ -791,6 +826,45 @@ ZT_TEST(ltx25_pipeline, a_tiny_run_composes_end_to_end) {
   ZT_REQUIRE_EQ(second.latent_frames.size(), std::size_t{2});
   ZT_CHECK(zt::read_file(result.latent_frames[1]) == zt::read_file(second.latent_frames[1]));
   ZT_CHECK(zt::read_file(result.latent_frames[0]) == zt::read_file(second.latent_frames[0]));
+
+  // The facts a job result carries for the native reference: each stage latent's digest is the digest
+  // of the file as it lies on disk, so equal digests across the two runs are the same byte-identity
+  // the comparison above shows, and a verifier needs nothing but the results.
+  const std::vector<std::string> want_names{"stage1", "stage2"};
+  for (std::size_t i = 0; i < 2; ++i) {
+    Result<LatentFileFacts> facts = latent_file_facts(result.latent_frames[i]);
+    ZT_REQUIRE_OK(facts);
+    Result<LatentFileFacts> again = latent_file_facts(second.latent_frames[i]);
+    ZT_REQUIRE_OK(again);
+    const std::vector<std::uint8_t> bytes = zt::read_file(result.latent_frames[i]);
+    ZT_CHECK_EQ(facts->name, want_names[i]);
+    ZT_CHECK_EQ(facts->bytes, static_cast<std::uint64_t>(bytes.size()));
+    ZT_CHECK_EQ(facts->sha256, sha256_hex(std::span<const std::uint8_t>(bytes)));
+    ZT_CHECK_EQ(facts->sha256, again->sha256);
+    ZT_CHECK_EQ(facts->shape.size(), std::size_t{4});  // [channels, frames, height, width]
+    ZT_CHECK_EQ(facts->path, result.latent_frames[i]);
+  }
+  // Stage 2 runs on the upscaled grid: twice the stage-1 extents in height and width, the same frames.
+  Result<LatentFileFacts> first_stage = latent_file_facts(result.latent_frames[0]);
+  Result<LatentFileFacts> second_stage = latent_file_facts(result.latent_frames[1]);
+  ZT_REQUIRE_OK(first_stage);
+  ZT_REQUIRE_OK(second_stage);
+  ZT_CHECK_EQ(first_stage->shape[0], second_stage->shape[0]);
+  ZT_CHECK_EQ(first_stage->shape[1], second_stage->shape[1]);
+  ZT_CHECK_EQ(second_stage->shape[2], 2 * first_stage->shape[2]);
+  ZT_CHECK_EQ(second_stage->shape[3], 2 * first_stage->shape[3]);
+  // The facts of a file that is not a latent say so, and a flipped byte changes the digest.
+  const std::filesystem::path stray = zt::scratch_dir() / "not_a_latent.safetensors";
+  zt::write_file(stray, std::vector<std::uint8_t>{1, 2, 3});
+  ZT_CHECK(!latent_file_facts(stray));
+  ZT_CHECK(!latent_file_facts(zt::scratch_dir() / "no_such_latent.safetensors"));
+  std::vector<std::uint8_t> flipped = zt::read_file(result.latent_frames[1]);
+  flipped.back() ^= 0x01;
+  const std::filesystem::path flipped_file = zt::scratch_dir() / "latent_stage2.safetensors";
+  zt::write_file(flipped_file, flipped);
+  Result<LatentFileFacts> flipped_facts = latent_file_facts(flipped_file);
+  ZT_REQUIRE_OK(flipped_facts);
+  ZT_CHECK(flipped_facts->sha256 != second_stage->sha256);
 }
 
 ZT_TEST(ltx25_pipeline, a_cancel_lands_inside_a_forward_not_at_the_next_step) {
