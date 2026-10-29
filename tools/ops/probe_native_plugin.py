@@ -572,7 +572,46 @@ def main():
 
     err = new_err()
     check(api.context_destroy(ctx, byref(err)) == OK, "context_destroy", err_text(err))
+    static_attn_wiring_checks()
     return finish()
+
+
+def static_attn_wiring_checks():
+    """CPU-only source checks for the ABI 1.4 attention ops on the HIP backend.
+
+    The probe loads only the mock plugin, because loading zethus_backend_hip.dll would open a GPU context and
+    this probe is host-only. But the mock is a reference backend that implements no attention, so a passing
+    mock proves the *kinds* are understood, not that the real plugin wires them. These checks close that gap
+    statically: the HIP backend's op dispatch must name both kinds, and the entry kernels must exist, so a
+    header bump without the corresponding wiring fails here rather than at the first leased run.
+    """
+    src_root = ROOT / "backend" / "app" / "kernels" / "src"
+    dispatch = src_root / "zethus_ops_hip.cpp"
+    entry = src_root / "zethus_attn_entry.hip"
+    runner = src_root / "zethus_attn_hip.cpp"
+
+    def read(path: Path) -> str:
+        try:
+            return path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+
+    ops = read(dispatch)
+    check(bool(ops) and "OpKind::FlashAttn" in ops and "OpKind::VedaSparseAttn" in ops,
+          "the HIP backend's op dispatch names both ABI 1.4 attention kinds",
+          f"{dispatch.name}: {'missing' if not ops else 'present'}")
+    ent = read(entry)
+    check(bool(ent) and "zethus_flash_fwd_bf16" in ent and "zethus_flash_v_transpose_bf16" in ent,
+          "the flash attention entry kernels are declared extern \"C\" in their own code object",
+          f"{entry.name}")
+    check("zethus_veda_fwd_bf16" not in ent or 'extern "C" __global__' in ent,
+          "the Veda entry kernels, where present, follow the same extern \"C\" convention", f"{entry.name}")
+    runner_src = read(runner)
+    check(bool(runner_src) and "FlashAttn" in runner_src,
+          "the attention runner dispatches FlashAttn through the HIP context", f"{runner.name}")
+    check('extern "C" __global__' in ent and "zethus_flash_fwd_bf16" in ent,
+          "the flash forward kernel is declared extern \"C\" __global__, as the module launch requires",
+          f"{entry.name}")
 
 
 def finish():
