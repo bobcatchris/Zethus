@@ -194,6 +194,18 @@ if(ZETHUS_ENABLE_HIP)
       LABELS real-files
       SKIPPABLE
       TIMEOUT 7200)
+
+  # The JOINT second pass on the GPU: stage two's three plain Euler steps over the larger video grid, both streams denoised together
+  # around the joint forward, every step against the engine's own states of both streams (float32 teacher-forced and free-running,
+  # bfloat16). Skipped without the lease, and without the checkpoint or the golden file.
+  zethus_add_test(ltx25_joint_second_pass_hip_test
+      SOURCES models/ltx25_joint_second_pass_hip_test.cpp
+      LIBS zethus_ltx25 zethus_models
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 7200)
 endif()
 
 if(ZETHUS_ENABLE_CUDA)
@@ -333,6 +345,19 @@ zethus_add_test(ltx25_joint_golden_test
 # Skipped without the checkpoint or the golden.
 zethus_add_test(ltx25_joint_chain_golden_test
     SOURCES models/ltx25_joint_chain_golden_test.cpp
+    LIBS zethus_ltx25 zethus_models
+    DEPENDS zethus_backend_mock
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 7200)
+
+# The JOINT second pass on the host reference: stage two's three plain Euler steps over a 256-token video grid (the stage-one result
+# enlarged 2x, a labelled synthetic stand-in for the spatial upsampler) with both streams denoised together around the joint forward,
+# judged after every step against the engine's own states of both streams (native/tools/ltx_joint_pass_golden.py writes the golden under
+# Temp/golden/, from the stage-one golden of the chain test): the noised starting states, the sampler's arithmetic given the engine's
+# velocities, and the pass in float32 (teacher-forced and free-running) and in bfloat16. Skipped without the checkpoint or the golden.
+zethus_add_test(ltx25_joint_second_pass_golden_test
+    SOURCES models/ltx25_joint_second_pass_golden_test.cpp
     LIBS zethus_ltx25 zethus_models
     DEPENDS zethus_backend_mock
     LABELS real-files
