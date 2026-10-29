@@ -39,6 +39,7 @@ _TIMEOUT = object()          # queue.get timeout: keep pumping, the worker is ju
 _TELEMETRY_EVENTS = frozenset({
     "worker_ready", "settings_queued", "settings_applied",
     "worker_stopping", "worker_stopped", "worker_error",
+    "idle_unload", "worker_idle_exit",
     "job_started", "job_completed", "job_failed", "job_cancelled", "job_rejected", "job_released",
     "step_progress", "vram", "vram_violation", "bench_progress", "pong", "orphans_killed", "cancel_ack",
 })

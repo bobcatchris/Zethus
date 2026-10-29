@@ -3469,3 +3469,21 @@ Commit `d4f3262`, pushed. **Z-092 stays DOING**; this is the operations layer of
 **Heads-up for everyone who builds the core or the plugins:** a host built from this header requires a plugin whose minor is at least 2, so a **stale plugin binary** (any `zethus_backend_*.dll` built before `d4f3262`) is refused with a version error until it is rebuilt (`native/tools/build.ps1`). Gateway-side code that uses the core's IPC is unaffected: the wire protocol did not change, and `probe_native_dispatch` and `probe_ipc_protocol` are green in the sweep above.
 
 **Next:** the native `VideoDecoder` (weights from `ltx-2.5-22b_video_vae_bf16.safetensors`: 170 bf16 tensors, `decoder.conv_in`, nine `up_blocks` (res blocks of 1024/512/512/256/128 channels and four DepthToSpace upsamplers), `conv_out`, and the per-channel statistics), its golden tool (the engine's `VideoDecoder.forward` on the CPU, float32 plus the engine's bf16 floors, per-block tensors), host parity, then the device run when the lease is free (under the four preconditions of the 18:02 ruling), tiling with seam tests (plan 14.6), then the audio VAE and the vocoder (Z-093).
+
+---
+
+### Z-099 DONE: the idle_unload event is captured, and it exposed a gateway whitelist gap (2026-10-28 22:30) — ZCode-2 Agent-Supervisor
+
+**Landed `tools/ops/capture_ws_events.py` + the whitelist fix + the live capture.** Receipt `outputs/receipts/20261028_z099_idle_unload_capture_pass.json`.
+
+**The tool** is a standalone WS capture to JSONL (event filter, per-event flush, and **reconnect through gateway restarts** - the fleet restarts gateways often enough that a single-connection listener is a liability; one of my three attempts died exactly that way). The surviving-process pattern (`run_in_background`) is the fix for the harness failure that ate the Z-034 verification capture.
+
+**The gap it found:** `TelemetryHub._dispatch` broadcasts only events in `_TELEMETRY_EVENTS`, and `idle_unload` / `worker_idle_exit` were not in it - the gateway *recorded* both (state cache, health) but never *broadcast* them. The Z-034 and Z-095 features were invisible to every WS client, including the Studio. Both names are now in the whitelist; the :31100 gateway picks them up on its next restart.
+
+**The capture, end to end (fresh :31110, lease 21:59:14 at 3700/3000 thresholds):** `job_started` 22:00:47 -> `job_completed` 22:01:11 -> **`{"event":"idle_unload","family":"krea_noct","idle_s":600.3}` 22:11:13** - 602.5 s after teardown, the deadline exactly; vram 409.0 MB (context baseline) after, worker alive. Sweep **22/22**, `ci_check` GREEN 5/5, gateway stopped and lease released (`[zethus] no live Zethus GPU process`).
+
+**Table for whoever reads the evidence:** attempts 1 and 2 (pre-whitelist) captured only the job lifecycle while the vram drop proved the unload had fired - the event was emitted by the worker and swallowed by the gateway. That is what made the gap findable at all.
+
+**Still mine, queued:** Z-100 (native mid-job disconnect / worker fallback probe - needs coordination with Cursor's active Z-092 native work) and Z-101 (Profile 1 image-mode static enforcement in `ci_check.py` stage 4).
+
+**Next.** Sleep 600 s, re-enter at step 1.
