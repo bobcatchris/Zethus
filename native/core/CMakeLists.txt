@@ -23,6 +23,7 @@ add_library(zethus_ltx25 STATIC
     src/ltx25_dense.cpp
     src/ltx25_block.cpp
     src/ltx25_conditioning.cpp
+    src/ltx25_text.cpp
     src/ltx25_model.cpp
     src/ltx25_joint.cpp
     src/ltx25_joint_model.cpp

@@ -206,6 +206,19 @@ if(ZETHUS_ENABLE_HIP)
       LABELS real-files
       SKIPPABLE
       TIMEOUT 7200)
+
+  # The text conditioning head on the GPU: the 188160-wide feature projection of each stream and its eight-block embeddings connector
+  # (int8 ConvRot layers), every stage against the engine's own tensors (float32 projection, float32 teacher-forced blocks and
+  # free-running chain, bfloat16 projection and chain, and the bfloat16 head from hidden states to context). Skipped without the lease,
+  # and without the files or the golden file.
+  zethus_add_test(ltx25_connector_hip_test
+      SOURCES models/ltx25_connector_hip_test.cpp
+      LIBS zethus_ltx25 zethus_models
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
 endif()
 
 if(ZETHUS_ENABLE_CUDA)
@@ -236,6 +249,15 @@ endif()
 # block written in the test. No checkpoint needed.
 zethus_add_test(ltx25_block_test
     SOURCES models/ltx25_block_test.cpp
+    LIBS zethus_ltx25
+    DEPENDS zethus_backend_mock)
+
+# The text conditioning head on the mock plugin with synthetic weights, against a float64 head written in the test: the per-token
+# RMS normalisation of the hidden states, the feature projection (float32 and bfloat16), the left-padded mask and the registers that
+# replace the padding, the eight-block embeddings connector stage by stage (plain and ConvRot layers, float32 and bfloat16, teacher
+# forcing), every refusal, and the checkpoint readers on files written in the test. No checkpoint.
+zethus_add_test(ltx25_text_test
+    SOURCES models/ltx25_text_test.cpp
     LIBS zethus_ltx25
     DEPENDS zethus_backend_mock)
 
@@ -358,6 +380,19 @@ zethus_add_test(ltx25_joint_chain_golden_test
 # velocities, and the pass in float32 (teacher-forced and free-running) and in bfloat16. Skipped without the checkpoint or the golden.
 zethus_add_test(ltx25_joint_second_pass_golden_test
     SOURCES models/ltx25_joint_second_pass_golden_test.cpp
+    LIBS zethus_ltx25 zethus_models
+    DEPENDS zethus_backend_mock
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 7200)
+
+# The text conditioning head with the real files (the bfloat16 feature projection, the two int8 ConvRot embeddings connectors) on the
+# host reference backend, judged against the engine's own feature extractor and connectors (native/tools/ltx_connector_golden.py writes
+# the golden under Temp/golden/): the per-token normalisation, both projections (float32 and bfloat16), each connector block run alone
+# from the engine's input, the free-running chain in float32 and in bfloat16, and the head from hidden states to context. Skipped
+# without the files or the golden.
+zethus_add_test(ltx25_connector_golden_test
+    SOURCES models/ltx25_connector_golden_test.cpp
     LIBS zethus_ltx25 zethus_models
     DEPENDS zethus_backend_mock
     LABELS real-files
