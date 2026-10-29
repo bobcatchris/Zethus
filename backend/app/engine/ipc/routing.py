@@ -85,12 +85,18 @@ class RouteDecision:
     qualification: str | None = None
     manifest_path: str = field(default="")
     forced: bool = False          # ZETHUS_FORCE_ROUTE decided this, not the manifest
+    # a hybrid grant carries the route's own component split (Z-129/Cursor 17:50):
+    # the single source of truth for what stays on the Python worker, consumed by
+    # the dispatch's pre-stage and post-stage hooks
+    hybrid_components: tuple[str, ...] = ()
 
     def as_dict(self) -> dict:
         out = {"mode": self.mode, "reason": self.reason, "forced": self.forced}
         for name in ("family", "cell", "qualification"):
             if getattr(self, name):
                 out[name] = getattr(self, name)
+        if self.hybrid_components:
+            out["hybrid_components"] = list(self.hybrid_components)
         return out
 
 
@@ -287,11 +293,14 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
         except ValueError as exc:
             base.reason = f"{family}: {exc}; fix the manifest entry before routing traffic to it"
             return base
+        components = tuple(pre + post)
         stayed = ", ".join([*(f"{c} (pre-stage)" for c in pre), *(f"{c} (post-stage)" for c in post)])
         reason = f"{reason} (hybrid: {stayed or 'text_encoder (pre-stage)'} stays on the Python worker)"
+    else:
+        components = ()
     return RouteDecision(mode=mode, reason=reason,
                          family=family, cell=cell, qualification=qualification,
-                         manifest_path=manifest_path)
+                         manifest_path=manifest_path, hybrid_components=components)
 
 
 # The core may spell a family with the hyphen form until its canonical alias

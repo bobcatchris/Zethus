@@ -2278,7 +2278,7 @@ def _encode_text_hidden_states_worker(job: dict, note=None) -> dict:
 
 
 def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=None,
-                    conditions=None) -> dict:
+                    conditions=None, hybrid_components=None) -> dict:
     """The explicit hybrid pre-stage (Z-110; the H3 family has its own, Z-141).
 
     1. encode the prompt (and the negative prompt) with the Python-resident text encoder;
@@ -2287,9 +2287,12 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
     4. return the GenerateSpec additions the handoff needs.
 
     ``h3_fl2va`` dispatches to :func:`app.engine.h3_hybrid.h3_prestage`, which stages the
-    Qwen3-VL context and token tags plus the deterministic CPU noise tape. ``encode``,
-    ``conditions`` and ``flush`` are injectable so the probes run this on the CPU with no
-    torch and no model. A benchmark/strict job is refused here, not silently hybridised.
+    Qwen3-VL context and token tags plus the deterministic CPU noise tape. The route's
+    own component split arrives as ``hybrid_components`` (Cursor 17:50: the staged list
+    must be the manifest entry's, never a hardcoded subset - the dispatch runs the
+    post-stage only for the components the route names). ``encode``, ``conditions`` and
+    ``flush`` are injectable so the probes run this on the CPU with no torch and no
+    model. A benchmark/strict job is refused here, not silently hybridised.
     """
     from .ipc import staging
 
@@ -2297,7 +2300,8 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
     if family == "h3_fl2va":
         from . import h3_hybrid
         return h3_hybrid.h3_prestage(job, emit=emit, encode=encode, flush=flush,
-                                     conditions=conditions, staging_root=staging_root)
+                                     conditions=conditions, staging_root=staging_root,
+                                     hybrid_components=hybrid_components)
     job_id = job.get("job_id") or "unnamed"
     if job.get("benchmark") or job.get("strict_backend"):
         raise HybridStagingRefused(
@@ -2315,7 +2319,11 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
         tensors["attention_mask"] = np.asarray(states["text_attention_mask"], dtype="<f4")
     write = staging.write_safetensors(directory / "text_hidden_states.safetensors", tensors)
     result = {"text_hidden_states_path": write["path"],
-              "hybrid_components": [HYBRID_TEXT_ENCODER],
+              # the route's own split when the dispatch hands it in (the text pre-stage
+              # can only ever own the encoder side, so a post-stage component here would
+              # be a manifest lie - but the list still comes from the route, not code)
+              "hybrid_components": [c for c in (hybrid_components or [HYBRID_TEXT_ENCODER])
+                                    if c in (HYBRID_TEXT_ENCODER,)] or [HYBRID_TEXT_ENCODER],
               "staging": {"dir": str(directory),
                           "text_hidden_states": {"shape": list(positive.shape),
                                                  "sha256": write["sha256"],
@@ -2378,7 +2386,11 @@ def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | Non
     if decision.mode == "hybrid":
         # the text encoder stays here; everything downstream runs on the core. The staged
         # states and the VRAM flush happen BEFORE the handoff (Z-110).
-        staged = hybrid_prestage(job, emit=emit)
+        # the route decision is the single source of truth for the component split
+        # (Cursor 17:50 item A): the pre-stage records what the manifest entry names,
+        # and the post-stage below fires for the components the route keeps here
+        staged = hybrid_prestage(job, emit=emit,
+                                 hybrid_components=tuple(decision.hybrid_components) or None)
         job = {**job, **staged}
     from .ipc import ZethusCoreClient
     client = ZethusCoreClient.connect()

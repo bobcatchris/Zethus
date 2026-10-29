@@ -302,7 +302,7 @@ def section_order_and_dispatch() -> None:
                                                     "reason": "probe hybrid"}]}), encoding="utf-8")
         os.environ["ZETHUS_NATIVE_ROUTES"] = str(manifest)
         real_prestage = engine_bridge.hybrid_prestage
-        engine_bridge.hybrid_prestage = lambda job, *, emit: real_prestage(
+        engine_bridge.hybrid_prestage = lambda job, *, emit, **_kwargs: real_prestage(
             job, emit=emit, encode=fake_encode, flush=fake_flush, staging_root=ROOT)
         try:
             ctl, evt = P.control_endpoint(), P.event_endpoint()
@@ -519,9 +519,24 @@ def section_h3_prestage() -> None:
           manifest["job_id"] == "h3_pre_1" and manifest["prompt"] == job["prompt"]
           and manifest["seed"] == 1234 and manifest["geometry"]["latent_t"] == 7
           and manifest["geometry"]["audio_t"] == 42)
-    check("the staged dict carries the hybrid components and the resolved attention",
-          staged["hybrid_components"] == ["text_encoder"] and staged["attention_mode"] in
-          ("veda", "flash", "sdpa"), staged.get("attention_mode"))
+    check("the default component list is the pre-stage's own and veda resolves to auto on the wire",
+          staged["hybrid_components"] == ["text_encoder"]
+          and staged["attention_mode"] == "auto"
+          and staged["attention_requested"] == "veda"
+          and manifest.get("attention_requested") == "veda"
+          and manifest.get("attention_mode") == "auto",
+          f"wire {staged.get('attention_mode')} / asked {staged.get('attention_requested')}")
+    # the route's own split flows through when the dispatch hands it in (Cursor 17:50 A):
+    staged_routed = h3_hybrid.h3_prestage(job, emit=lambda e: None, encode=fake_encode,
+                                          draw=fake_draw, flush=fake_flush,
+                                          conditions=[], staging_root=ROOT,
+                                          hybrid_components=("text_encoder", "video_vae",
+                                                             "audio_vae"))
+    check("a route-driven component list is carried verbatim into the staged dict",
+          staged_routed["hybrid_components"] == ["text_encoder", "video_vae", "audio_vae"],
+          str(staged_routed["hybrid_components"]))
+    import shutil
+    shutil.rmtree(staged_routed["staging"]["dir"], ignore_errors=True)
     spec = ZethusCoreClient._generate_spec(ZethusCoreClient.__new__(ZethusCoreClient),
                                            {**job, **staged})
     check("the handoff spec carries the v1.2 refs (tags, both noise tapes, condition, attention)",
@@ -615,11 +630,12 @@ def section_h3_dispatch() -> None:
                   route["mode"] == "hybrid" and "text_encoder" in route["reason"],
                   route["reason"][:110])
             spec = mock.received_specs[-1]
-            check("the core received the v1.2 spec (tape refs + attention)",
+            check("the core received the v1.2 spec (tape refs + a servable attention mode)",
                   spec.get("initial_video_noise", {}).get("path", "").endswith("video_noise.safetensors")
                   and spec.get("initial_audio_noise", {}).get("path", "").endswith("audio_noise.safetensors")
                   and spec.get("text_token_tags", {}).get("path", "").endswith("text_token_tags.safetensors")
-                  and spec.get("attention_mode") in ("veda", "flash", "sdpa"),
+                  and spec.get("attention_mode") in ("auto", "flash", "sdpa")
+                  and spec.get("attention_mode") != "veda",
                   json.dumps({k: spec.get(k) for k in ("initial_video_noise", "attention_mode")},
                              default=str))
             check("the receipt says hybrid with the component route",
@@ -638,6 +654,99 @@ def section_h3_dispatch() -> None:
         shutil.rmtree(ROOT / "Temp" / "ipc_staging" / "h3_dispatch_1", ignore_errors=True)
 
 
+def section_h3_route_components() -> None:
+    """Cursor 17:50 item A, proven end to end: with the REAL pre-stage path (only the
+    heavy encoders injected), a route naming all three components drives the dispatch's
+    post-stage hook - the core's latents are decoded, the receipt carries all three
+    component routes, and the RouteDecision itself carries the manifest's split."""
+    import numpy as np
+    from app.engine import engine_bridge, h3_hybrid
+    from app.engine.ipc import mock_core
+
+    manifest = ROOT / "Temp" / "h3_route_components_routes.json"
+    manifest.write_text(json.dumps({"version": 1, "minimum_qualification": "e2e_verified",
+                                    "routes": [{"family": "h3_fl2va",
+                                                "capability_cell": "windows+gfx1100",
+                                                "mode": "hybrid",
+                                                "hybrid_components": ["text_encoder", "video_vae",
+                                                                      "audio_vae"],
+                                                "qualification": "e2e_verified",
+                                                "reason": "probe route components"}]}),
+                       encoding="utf-8")
+    os.environ["ZETHUS_NATIVE_ROUTES"] = str(manifest)
+    from app.engine.ipc import routing
+    routing._core_caps_cache["capabilities"] = None
+    real_prestage, real_poststage = engine_bridge.hybrid_prestage, h3_hybrid.h3_poststage
+    real_encode, real_draw, real_flush = (h3_hybrid._encode_prompt_worker,
+                                          h3_hybrid.draw_initial_noise,
+                                          engine_bridge._flush_worker_vram)
+    poststage_calls: list[dict] = []
+
+    def cpu_encode(job, note=None, items=()):
+        return {"context": np.ones((1, 6, 8), dtype="<u2"),
+                "token_tags": np.ones((1, 6), dtype="<i8"),
+                "prompt": job.get("prompt"), "family": "h3_fl2va"}
+
+    def cpu_draw(seed, geometry, shapes=None):
+        return {"video_noise": np.zeros((1, 24, geometry["latent_t"], geometry["latent_h"],
+                                         geometry["latent_w"]), dtype="<f4"),
+                "audio_noise": np.zeros((1, 32, 2, geometry["audio_t"]), dtype="<f4"),
+                "condition_noises": []}
+
+    def cpu_flush(note=None):
+        return {"pipelines_released": 0, "gc_collected": True, "cache_emptied": False}
+
+    def recording_poststage(job, result, **kwargs):
+        poststage_calls.append({"result_keys": sorted(result)})
+        return {**result, "video_url": "/outputs/videos/route_components.mp4",
+                "frames": 22, "vae_decode_ms": 1.0, "audio_vae_ms": 0.5, "mux_ms": 2.0}
+
+    h3_hybrid._encode_prompt_worker = cpu_encode
+    h3_hybrid.draw_initial_noise = cpu_draw
+    engine_bridge._flush_worker_vram = cpu_flush
+    h3_hybrid.h3_poststage = recording_poststage
+    try:
+        ctl, evt = P.control_endpoint(), P.event_endpoint()
+        mock = mock_core.MockZethusCore(ctl, evt, capabilities={"model.h3_fl2va": "e2e_verified"},
+                                        steps=1, step_seconds=0.02)
+        mock.start()
+        time.sleep(0.2)
+        try:
+            events: list[dict] = []
+            job = {"job_id": "h3_route_components_1",
+                   "model_id": "MiniMax-H3-FL2VA_int8_convrot", "prompt": "p",
+                   "resolution": "832x480", "frames": 22, "steps": 1, "seed": 1234}
+            result = engine_bridge.dispatch_generate(job, emit=events.append,
+                                                     hardware={"vendor": "AMD", "backend": "rocm",
+                                                               "device": "AMD Radeon RX 7900 XTX"})
+            route = next(e for e in events if e.get("event") == "route_selected")["route"]
+            check("the RouteDecision carries the manifest's own component split",
+                  route.get("hybrid_components") == ["text_encoder", "video_vae", "audio_vae"],
+                  str(route.get("hybrid_components")))
+            check("the pre-stage staged the route's three components and the post-stage fired",
+                  result.get("hybrid_components") == ["text_encoder", "video_vae", "audio_vae"]
+                  and len(poststage_calls) == 1,
+                  json.dumps({"components": result.get("hybrid_components"),
+                              "poststage_calls": len(poststage_calls)}))
+            routes = result.get("component_routes") or {}
+            check("the receipt carries all three python_compatibility routes",
+                  all(routes.get(name) == "python_compatibility"
+                      for name in ("text_encoder", "video_vae", "audio_vae")),
+                  json.dumps(routes))
+        finally:
+            mock.stop()
+    finally:
+        engine_bridge.hybrid_prestage = real_prestage
+        h3_hybrid.h3_poststage = real_poststage
+        h3_hybrid._encode_prompt_worker = real_encode
+        h3_hybrid.draw_initial_noise = real_draw
+        engine_bridge._flush_worker_vram = real_flush
+        os.environ.pop("ZETHUS_NATIVE_ROUTES", None)
+        manifest.unlink(missing_ok=True)
+        import shutil
+        shutil.rmtree(ROOT / "Temp" / "ipc_staging" / "h3_route_components_1", ignore_errors=True)
+
+
 def main() -> int:
     started = time.time()
     print("== Z-110 + Z-141 hybrid pre-stage probe ==")
@@ -650,6 +759,7 @@ def main() -> int:
     section_h3_noise()
     section_h3_prestage()
     section_h3_dispatch()
+    section_h3_route_components()
     failed = [r for r in results if not r["pass"]]
     RECEIPTS.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")

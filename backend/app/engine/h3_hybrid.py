@@ -270,7 +270,7 @@ def encode_conditioning_latents(job: dict, *, height: int, width: int, note=None
 
 # --- the pre-stage -------------------------------------------------------------------------
 def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
-                conditions=None, staging_root=None) -> dict:
+                conditions=None, staging_root=None, hybrid_components=None) -> dict:
     """The explicit H3 hybrid pre-stage (Z-141 + Z-128).
 
     1. encode the first/last frame conditioning latents when the job carries them
@@ -283,9 +283,13 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     5. release the resident pipeline and flush VRAM, in that order, BEFORE the
        handoff (same contract as the Z-110 text pre-stage).
 
-    ``encode`` (``(job, note, items) -> states``), ``draw``, ``conditions`` and
-    ``flush`` are injectable so the CPU probe runs the whole flow with no torch
-    model. A benchmark/strict job is refused here, not silently hybridised.
+    ``hybrid_components`` is the route decision's own split (Cursor 17:50 item A):
+    the staged list must be the manifest entry's - the dispatch runs the post-stage
+    only for the components the route names, so a hardcoded subset here would leave
+    the core's latents undecoded. ``encode`` (``(job, note, items) -> states``),
+    ``draw``, ``conditions`` and ``flush`` are injectable so the CPU probe runs the
+    whole flow with no torch model. A benchmark/strict job is refused here, not
+    silently hybridised.
     """
     from pathlib import Path
 
@@ -351,8 +355,26 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
         raise RuntimeError(f"{H3_FAMILY}: the drawn video noise has shape "
                            f"{noises['video_noise'].shape}, the geometry says {expected_video}")
 
+    # what the job (or the family default) asks for, recorded for the receipt...
+    attention_requested = str(job.get("attention") or config.attention_for(H3_FAMILY))
+    # ...and what goes on the wire: the native core has no sparse attention module yet
+    # and refuses a veda request BY NAME (no silent fallback, Cursor 17:50 item B), so
+    # a native-routed job stages "auto" (dense flash on today's core) until the native
+    # Veda module lands; an explicit flash/sdpa choice passes through untouched
+    attention_mode = attention_requested.strip().lower()
+    if attention_mode not in ("veda", "flash", "sdpa", "auto"):
+        attention_mode = "auto"
+    if attention_mode == "veda":
+        attention_mode = "auto"
+
     staged: dict = {"staging": {"dir": str(directory), "prompt": states.get("prompt"),
-                                "family": H3_FAMILY, "seed": seed, "geometry": geometry}}
+                                "family": H3_FAMILY, "seed": seed, "geometry": geometry,
+                                "attention_mode": attention_mode,
+                                "attention_requested": attention_requested}}
+    # top-level: the dispatch merges staged into the job, and the spec builder reads
+    # attention_mode from there; the manifest copies ride for the receipt
+    staged["attention_mode"] = attention_mode
+    staged["attention_requested"] = attention_requested
     write = staging.write_safetensors(directory / "text_hidden_states.safetensors",
                                       {"hidden_states": context_bits},
                                       dtype="BF16" if context_bits.dtype.itemsize == 2 else "F32")
@@ -390,11 +412,12 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
                 "anchor": entry["anchor"], "timestep": entry.get("timestep", VISUAL_COND_TIMESTEP),
                 "shape": list(entry["latent"].shape), "sha256": write["sha256"],
                 "bytes": write["bytes"]}
-    staged["attention_mode"] = str(job.get("attention") or config.attention_for(H3_FAMILY))
     (directory / "manifest.json").write_text(json.dumps(
         {"job_id": job_id, **staged["staging"]}, indent=2), encoding="utf-8")
-    # stage first, then free: the core is handed the job only after the VRAM is back
-    staged["hybrid_components"] = ["text_encoder"]
+    # the route's own split, not a hardcoded subset (Cursor 17:50 item A): the
+    # dispatch runs the VAE post-stage only for the components this list names
+    staged["hybrid_components"] = (list(hybrid_components) if hybrid_components
+                                   else ["text_encoder"])
     staged["geometry"] = geometry
     staged["flush"] = (flush or engine_bridge._flush_worker_vram)(note)
     return staged
