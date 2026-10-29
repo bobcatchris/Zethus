@@ -470,7 +470,7 @@ ZT_TEST(ltx25_pipeline, staged_text_is_canonicalised_and_front_padded) {
       "pipeline_text_canonical.safetensors",
       {{"hidden_states", "F32", {5, 8, 3}, f32_bytes(values)}, {"attention_mask", "I64", {5}, mask_bytes}});
 
-  Result<StagedText> staged = read_staged_text(file, 8, 3, 4);
+  Result<StagedText> staged = read_staged_text(file, 8, 3, 4, 0);
   ZT_REQUIRE_OK(staged);
   ZT_CHECK_EQ(staged->real_tokens, 5u);
   ZT_CHECK_EQ(staged->tokens, 8u);  // 5 padded at the front to a multiple of 4
@@ -495,7 +495,7 @@ ZT_TEST(ltx25_pipeline, staged_text_is_canonicalised_and_front_padded) {
   const std::filesystem::path file2 = write_safetensors(
       "pipeline_text_permuted.safetensors",
       {{"hidden_states", "F32", {3, 5, 8}, f32_bytes(permuted)}, {"attention_mask", "I64", {1, 5}, mask_bytes}});
-  Result<StagedText> staged2 = read_staged_text(file2, 8, 3, 4);
+  Result<StagedText> staged2 = read_staged_text(file2, 8, 3, 4, 0);
   ZT_REQUIRE_OK(staged2);
   ZT_CHECK(staged2->hidden == staged->hidden);
   ZT_CHECK(staged2->mask == staged->mask);
@@ -504,28 +504,103 @@ ZT_TEST(ltx25_pipeline, staged_text_is_canonicalised_and_front_padded) {
 ZT_TEST(ltx25_pipeline, staged_text_refuses_what_is_not_the_contract) {
   const std::filesystem::path no_tensor =
       write_safetensors("pipeline_text_none.safetensors", {{"other", "F32", {2}, f32_bytes({1.0F, 2.0F})}});
-  ZT_CHECK_ERR_MSG(read_staged_text(no_tensor, 8, 3, 4), Errc::NotFound, "hidden_states");
+  ZT_CHECK_ERR_MSG(read_staged_text(no_tensor, 8, 3, 4, 0), Errc::NotFound, "hidden_states");
 
   const std::filesystem::path wrong_dtype = write_safetensors(
       "pipeline_text_bf16.safetensors", {{"hidden_states", "BF16", {5, 8, 3}, bf16_bytes(std::vector<float>(120, 0.5F))}});
-  ZT_CHECK_ERR_MSG(read_staged_text(wrong_dtype, 8, 3, 4), Errc::Unsupported, "float32");
+  ZT_CHECK_ERR_MSG(read_staged_text(wrong_dtype, 8, 3, 4, 0), Errc::Unsupported, "float32");
 
   // Extents (8, 8, 3): either leading axis could be the tokens.
   const std::filesystem::path ambiguous = write_safetensors(
       "pipeline_text_ambiguous.safetensors", {{"hidden_states", "F32", {8, 8, 3}, f32_bytes(std::vector<float>(192, 0.0F))}});
-  ZT_CHECK_ERR_MSG(read_staged_text(ambiguous, 8, 3, 4), Errc::InvalidArgument, "unambiguous");
+  ZT_CHECK_ERR_MSG(read_staged_text(ambiguous, 8, 3, 4, 0), Errc::InvalidArgument, "unambiguous");
 
   const std::filesystem::path bad_mask = write_safetensors(
       "pipeline_text_badmask.safetensors",
       {{"hidden_states", "F32", {5, 8, 3}, f32_bytes(std::vector<float>(120, 0.0F))},
        {"attention_mask", "F32", {5}, f32_bytes({0.0F, 1.0F, 2.0F, 1.0F, 0.0F})}});
-  ZT_CHECK_ERR_MSG(read_staged_text(bad_mask, 8, 3, 4), Errc::InvalidArgument, "not 0 or 1");
+  ZT_CHECK_ERR_MSG(read_staged_text(bad_mask, 8, 3, 4, 0), Errc::InvalidArgument, "not 0 or 1");
 
   const std::filesystem::path short_mask = write_safetensors(
       "pipeline_text_shortmask.safetensors",
       {{"hidden_states", "F32", {5, 8, 3}, f32_bytes(std::vector<float>(120, 0.0F))},
        {"attention_mask", "F32", {4}, f32_bytes({0.0F, 1.0F, 1.0F, 1.0F})}});
-  ZT_CHECK_ERR_MSG(read_staged_text(short_mask, 8, 3, 4), Errc::InvalidArgument, "one value per token");
+  ZT_CHECK_ERR_MSG(read_staged_text(short_mask, 8, 3, 4, 0), Errc::InvalidArgument, "one value per token");
+}
+
+// The engine's tokenizer pads every prompt on the left to one fixed length and the connector's
+// registers fill the padded rows, so the context length is the fixed length, not the prompt's.
+ZT_TEST(ltx25_pipeline, staged_text_is_padded_to_the_engines_fixed_length) {
+  const auto i64_bytes = [](const std::vector<std::int64_t>& values) {
+    std::vector<std::uint8_t> bytes(values.size() * 8);
+    std::memcpy(bytes.data(), values.data(), bytes.size());
+    return bytes;
+  };
+  Lcg rng(12);
+  const std::vector<float> values = random_floats(rng, 5 * 8 * 3, 1.0);
+
+  // Five prompt rows and a fixed length of 16 (a multiple of the register period 4): eleven zero rows in front.
+  const std::filesystem::path file = write_safetensors(
+      "pipeline_text_fixed.safetensors",
+      {{"hidden_states", "F32", {5, 8, 3}, f32_bytes(values)}, {"attention_mask", "I64", {5}, i64_bytes({1, 1, 1, 1, 1})}});
+  Result<StagedText> staged = read_staged_text(file, 8, 3, 4, 16);
+  ZT_REQUIRE_OK(staged);
+  ZT_CHECK_EQ(staged->tokens, 16u);
+  ZT_CHECK_EQ(staged->real_tokens, 5u);
+  for (std::uint32_t t = 0; t < 16; ++t) ZT_CHECK_EQ(staged->mask[t], t >= 11 ? 1 : 0);
+  for (std::size_t i = 0; i < 11u * 8 * 3; ++i) ZT_CHECK_EQ(staged->hidden[i], 0.0F);
+  for (std::size_t i = 0; i < values.size(); ++i) ZT_CHECK_EQ(staged->hidden[11u * 8 * 3 + i], values[i]);
+
+  // The engine's own stack keeps a leading batch axis of 1: the canonical form is the same.
+  const std::filesystem::path batched = write_safetensors(
+      "pipeline_text_batched.safetensors",
+      {{"hidden_states", "F32", {1, 5, 8, 3}, f32_bytes(values)},
+       {"attention_mask", "I64", {1, 5}, i64_bytes({1, 1, 1, 1, 1})}});
+  Result<StagedText> from_batched = read_staged_text(batched, 8, 3, 4, 16);
+  ZT_REQUIRE_OK(from_batched);
+  ZT_CHECK(from_batched->hidden == staged->hidden);
+  ZT_CHECK(from_batched->mask == staged->mask);
+
+  // Fewer rows than the fixed length and no mask: the stager sent only the prompt's rows, all real.
+  const std::filesystem::path unmasked =
+      write_safetensors("pipeline_text_unmasked.safetensors", {{"hidden_states", "F32", {5, 8, 3}, f32_bytes(values)}});
+  Result<StagedText> from_unmasked = read_staged_text(unmasked, 8, 3, 4, 16);
+  ZT_REQUIRE_OK(from_unmasked);
+  ZT_CHECK(from_unmasked->hidden == staged->hidden);
+  ZT_CHECK(from_unmasked->mask == staged->mask);
+
+  // A fixed length that is not a multiple of the period rounds up to it (10 -> 12).
+  Result<StagedText> rounded = read_staged_text(unmasked, 8, 3, 4, 10);
+  ZT_REQUIRE_OK(rounded);
+  ZT_CHECK_EQ(rounded->tokens, 12u);
+
+  // A batch axis other than 1 is not one prompt.
+  const std::filesystem::path two_batches = write_safetensors(
+      "pipeline_text_two_batches.safetensors",
+      {{"hidden_states", "F32", {2, 5, 8, 3}, f32_bytes(std::vector<float>(240, 0.0F))}});
+  ZT_CHECK_ERR_MSG(read_staged_text(two_batches, 8, 3, 4, 16), Errc::InvalidArgument, "3-axis");
+
+  // The full padded length needs its mask: the trailing rows are padding and nothing else says which.
+  const std::filesystem::path full_unmasked = write_safetensors(
+      "pipeline_text_full_unmasked.safetensors",
+      {{"hidden_states", "F32", {16, 8, 3}, f32_bytes(std::vector<float>(16 * 8 * 3, 0.25F))}});
+  ZT_CHECK_ERR_MSG(read_staged_text(full_unmasked, 8, 3, 4, 16), Errc::InvalidArgument, "full padded length");
+  std::vector<std::int64_t> full_mask(16, 0);
+  for (std::size_t t = 13; t < 16; ++t) full_mask[t] = 1;
+  const std::filesystem::path full_masked = write_safetensors(
+      "pipeline_text_full_masked.safetensors",
+      {{"hidden_states", "F32", {16, 8, 3}, f32_bytes(std::vector<float>(16 * 8 * 3, 0.25F))},
+       {"attention_mask", "I64", {16}, i64_bytes(full_mask)}});
+  Result<StagedText> full = read_staged_text(full_masked, 8, 3, 4, 16);
+  ZT_REQUIRE_OK(full);
+  ZT_CHECK_EQ(full->tokens, 16u);
+  for (std::size_t t = 0; t < 16; ++t) ZT_CHECK_EQ(full->mask[t], t >= 13 ? 1 : 0);
+
+  // More rows than the tokenizer ever keeps cannot come from the engine.
+  const std::filesystem::path too_long = write_safetensors(
+      "pipeline_text_too_long.safetensors",
+      {{"hidden_states", "F32", {17, 8, 3}, f32_bytes(std::vector<float>(17 * 8 * 3, 0.0F))}});
+  ZT_CHECK_ERR_MSG(read_staged_text(too_long, 8, 3, 4, 16), Errc::InvalidArgument, "truncates");
 }
 
 // -------------------------------------------------------------------------------------------- positions
@@ -635,7 +710,7 @@ StagedText staged_tiny_text() {
   const std::filesystem::path file = write_safetensors(
       "pipeline_text_run.safetensors",
       {{"hidden_states", "F32", {5, 8, 3}, f32_bytes(values)}, {"attention_mask", "I64", {5}, mask_bytes}});
-  Result<StagedText> staged = read_staged_text(file, 8, 3, 4);
+  Result<StagedText> staged = read_staged_text(file, 8, 3, 4, 0);
   ZT_REQUIRE_OK(staged);
   return std::move(staged).value();
 }

@@ -80,9 +80,9 @@ struct PipelineWeights {
 
 // The staged text of one job, canonicalised: the hidden states [tokens, 3840, 49] with the layer
 // index fastest, the mask [tokens] (0 padded, 1 real), the token count already padded at the front
-// to a multiple of the connector's register period. Produced by read_staged_text().
+// to the engine's fixed text length. Produced by read_staged_text().
 struct StagedText {
-  std::uint32_t tokens{0};        // after padding: a multiple of 128
+  std::uint32_t tokens{0};        // after padding: the engine's fixed length (1024), a multiple of 128
   std::uint32_t real_tokens{0};   // the staged count before padding
   std::vector<float> hidden;      // [tokens, 3840, 49]
   std::vector<std::uint8_t> mask; // [tokens]
@@ -90,12 +90,24 @@ struct StagedText {
 
 // Reads the file a job's text_hidden_states reference names and canonicalises it. The contract: a
 // tensor "hidden_states", float32, whose extents are an unambiguous permutation of (tokens,
-// source_dim, layers); an optional "attention_mask" ([tokens] or [1, tokens], values 0 or 1; absent
-// means every token is real). The token count is padded at the front to a multiple of
-// register_period (the connector's). Anything else is refused with the reason. The defaults are the
-// production projection's (ProjectionDims) and the connector's register count.
+// source_dim, layers), with one optional leading batch axis of extent 1 (the engine's own
+// [1, tokens, source_dim, layers] stack is accepted as staged); an optional "attention_mask"
+// ([tokens] or [1, tokens], values 0 or 1).
+//
+// The engine's tokenizer left-pads every prompt to a fixed length and truncates beyond it, and the
+// connector's learned registers fill the padded rows, so the number of context tokens the
+// transformer attends over is that fixed length, not the prompt's. padded_tokens is that length
+// (1024 for this family); a shorter staged tensor is padded at the front with zero rows (mask 0) to
+// it, so a stager may send either the full padded states or only the prompt's rows and the
+// conditioning is the same. A staged tensor longer than it is refused. A mask is required when the
+// staged tensor already has the full length (its trailing rows are padding and only the mask says
+// which); with fewer rows an absent mask means every staged row is real. padded_tokens 0 disables
+// the fixed length and pads only up to a multiple of register_period (the connector's), which is
+// what the tiny-dimension tests use. The defaults are the production projection's (ProjectionDims),
+// the connector's register count and the tokenizer's length.
 Result<StagedText> read_staged_text(const std::filesystem::path& path, std::uint32_t source_dim = 3840,
-                                    std::uint32_t layers = 49, std::uint32_t register_period = 128);
+                                    std::uint32_t layers = 49, std::uint32_t register_period = 128,
+                                    std::uint32_t padded_tokens = 1024);
 
 // The token positions of one stage, as the engine's patchifiers form them (patch size 1):
 // video [3, tokens, 2] over the latent grid (frames, height, width of the latent), audio [1, tokens,

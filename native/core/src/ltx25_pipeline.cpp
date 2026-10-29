@@ -165,7 +165,7 @@ void normalise(std::span<float> latent, std::span<const float> std_of_means, std
 // --------------------------------------------------------------------------------------- staged text
 
 Result<StagedText> read_staged_text(const std::filesystem::path& path, std::uint32_t source_dim, std::uint32_t layers,
-                                    std::uint32_t register_period) {
+                                    std::uint32_t register_period, std::uint32_t padded_tokens) {
   Result<SafetensorsFile> opened = SafetensorsFile::open(path);
   if (!opened) return std::move(opened).take_error();
   const SafetensorsFile& file = *opened;
@@ -177,13 +177,18 @@ Result<StagedText> read_staged_text(const std::filesystem::path& path, std::uint
     return make_error(Errc::Unsupported, "the staged 'hidden_states' must be float32, not " +
                                              std::string(dtype_name(hidden->dtype)));
   }
-  if (hidden->rank != 3) {
+  // One leading batch axis of extent 1 is the engine's own stack ([1, tokens, 3840, 49]) and is dropped.
+  const bool batched = hidden->rank == 4 && hidden->dims[0] == 1;
+  if (hidden->rank != 3 && !batched) {
     return make_error(Errc::InvalidArgument, "the staged 'hidden_states' must be a 3-axis tensor of (tokens, " +
-                                                 std::to_string(source_dim) + ", " + std::to_string(layers) + ")");
+                                                 std::to_string(source_dim) + ", " + std::to_string(layers) +
+                                                 "), optionally with a leading batch axis of 1");
   }
+  const std::size_t first_axis = batched ? 1 : 0;
   // The axis assignment must be the only one that fits: an extent equal to another axis's extent
   // (a prompt of exactly source_dim tokens, say) makes the permutation ambiguous and is refused.
-  const std::array<std::uint64_t, 3> d{hidden->dims[0], hidden->dims[1], hidden->dims[2]};
+  const std::array<std::uint64_t, 3> d{hidden->dims[first_axis], hidden->dims[first_axis + 1],
+                                       hidden->dims[first_axis + 2]};
   std::array<std::uint32_t, 3> axis_of{};  // axis_of[0] = token axis, [1] = hidden axis, [2] = layer axis
   int assignments = 0;
   std::array<std::uint32_t, 3> perm{0, 1, 2};
@@ -205,14 +210,25 @@ Result<StagedText> read_staged_text(const std::filesystem::path& path, std::uint
   }
   const std::uint32_t tokens = static_cast<std::uint32_t>(tokens64);
 
+  // The context the transformer attends over has the engine's fixed length, whatever the prompt's:
+  // the tokenizer left-pads to it and the connector fills the padded rows with its registers, so a
+  // shorter staged tensor is padded up to it here and a longer one cannot come from the engine.
+  const std::uint32_t period = register_period == 0 ? 1 : register_period;
+  const std::uint32_t fixed = padded_tokens == 0 ? 0 : (padded_tokens + period - 1) / period * period;
+  if (fixed != 0 && tokens > fixed) {
+    return make_error(Errc::InvalidArgument, "the staged text holds " + std::to_string(tokens) +
+                                                 " tokens but the engine's tokenizer truncates a prompt at " +
+                                                 std::to_string(fixed));
+  }
+  const std::uint32_t target = fixed != 0 ? fixed : (tokens + period - 1) / period * period;
+  const std::uint32_t pad = target - tokens;
+
   Result<std::span<const std::byte>> raw = file.tensor_bytes(*hidden);
   if (!raw) return std::move(raw).take_error();
   const float* src = reinterpret_cast<const float*>(raw->data());
   StagedText out;
   out.real_tokens = tokens;
-  const std::uint32_t period = register_period == 0 ? 1 : register_period;
-  const std::uint32_t pad = (period - tokens % period) % period;
-  out.tokens = tokens + pad;
+  out.tokens = target;
   out.hidden.assign(static_cast<std::size_t>(out.tokens) * source_dim * layers, 0.0F);
   out.mask.assign(out.tokens, 0);
   // Source strides of the (token, hidden, layer) axes, in elements.
@@ -228,6 +244,14 @@ Result<StagedText> read_staged_text(const std::filesystem::path& path, std::uint
 
   const TensorInfo* mask = file.index().find("attention_mask");
   if (mask == nullptr) {
+    // A tensor with the full padded length came from the engine's encoder and its trailing rows are
+    // padding: without the mask the prompt's rows cannot be told from them, and guessing would stage
+    // a plausible but wrong conditioning. With fewer rows the stager sent only the prompt's.
+    if (fixed != 0 && tokens == fixed) {
+      return make_error(Errc::InvalidArgument,
+                        "the staged text has the engine's full padded length (" + std::to_string(fixed) +
+                            " tokens) and no 'attention_mask': the mask says which rows are the prompt's");
+    }
     std::fill(out.mask.begin() + pad, out.mask.end(), std::uint8_t{1});
     return out;
   }

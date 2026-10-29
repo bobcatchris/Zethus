@@ -55,9 +55,9 @@
   },
   "text": {
     "staged_input": "the gateway stages the text encoder's hidden states; the core reads the file the job's text_hidden_states payload reference names",
-    "tensor": "hidden_states, float32, extents an unambiguous permutation of (tokens, 3840, 49); canonicalised to [tokens, 3840, 49] with the layer index fastest. Anything else is refused.",
-    "mask": "optional attention_mask in the same file ([tokens] or [1, tokens], 0/1); absent means every token is real. Padded rows are zeroed by the projection.",
-    "padding": "the token count is padded at the front with zero rows (mask 0) up to a multiple of 128, the connector's register period; the connector moves the real rows to the front and fills the rest with its learned registers",
+    "tensor": "hidden_states, float32, extents an unambiguous permutation of (tokens, 3840, 49), with at most one leading batch axis of 1 (the engine's own [1, tokens, 3840, 49] stack); canonicalised to [tokens, 3840, 49] with the layer index fastest. Anything else is refused.",
+    "mask": "optional attention_mask in the same file ([tokens] or [1, tokens], 0/1). Absent means every staged row is real, except that a tensor with the full padded length (1024 rows) must carry its mask: its trailing rows are the engine's padding and nothing else says which rows are the prompt's. Padded rows are zeroed by the projection.",
+    "padding": "the engine's tokenizer left-pads every prompt to 1024 tokens (padding max_length, truncation on) and the connector fills the padded rows with its learned registers (period 128), so the context the transformer attends over is 1024 tokens whatever the prompt's length; a shorter staged tensor is padded at the front with zero rows (mask 0) up to 1024, a longer one is refused; the connector moves the real rows to the front and fills the rest with its learned registers",
     "chain": "per stream (video 4096, audio 2048): feature projection (per-(token, layer) RMS normalisation, flatten layer-fastest, rescale, one Linear) then the 8-block embeddings connector; the two contexts feed the joint transformer",
     "negative": "negative_text_hidden_states, when staged, is not read on this route (guide 1.0)"
   },
