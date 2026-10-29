@@ -1,0 +1,172 @@
+{
+  "schema": "zethus.native.ltx_upscaler_golden/1",
+  "reference": {
+    "engine_sources": {
+      "models/ltx2/ltx_core/model/upsampler/model.py": "eaae598778512c14ac5821840cd156739d74d3ad2a94e8a6c21a6ca299e5f872",
+      "models/ltx2/ltx_core/model/upsampler/res_block.py": "00ccec62acff9ccb47fabdd177ed214841d2015ed6936bdb02ce748b1cd67194",
+      "models/ltx2/ltx_core/model/upsampler/pixel_shuffle.py": "9bee7d05742f5f7a710cde122aab9d9ec5014a93ead428cff649e5bb83a26be1",
+      "models/ltx2/ltx_core/model/upsampler/model_configurator.py": "70dac9a90f81a4a7390bce71474c6d3e7065517f976e4523fe3bce28d84f3c47",
+      "models/ltx2/ltx_core/model/upsampler/spatial_rational_resampler.py": "1dd88177a9d2010f0c171325aefe07b87bf80cc635ce4c2d8f352ea8c0474446"
+    },
+    "manifest": {
+      "spatial_upscaler": {
+        "path": "ltx_video/upscalers/ltx-2.5-spatial-upscaler-x2-1.0_bf16.safetensors",
+        "file_size": 995778752,
+        "tensor_count": 72,
+        "tensor_table_sha256": "9bfcb6f6b7c130a0b3e081ede052d3ecfd2a29a0a05109295c784ad0443c6040",
+        "binding_table_sha256": "60f58751bef858e8a9a96cf9b49841c82449f42bdbb1094abef5cca8550b6b3b",
+        "config_sha256": "643826c3dc22a3627768ee4245554ee9aad293f3f7746e1bd486c92ec1b8b03d"
+      },
+      "temporal_upscaler": {
+        "path": "ltx_video/upscalers/ltx-2.5-temporal-upscaler-x2-1.0_bf16.safetensors",
+        "file_size": 261944000,
+        "tensor_count": 72,
+        "tensor_table_sha256": "57fe4408a9c8baffc733b14042a9512961851a6811f69935a18fecce5955b4a0",
+        "binding_table_sha256": "60f58751bef858e8a9a96cf9b49841c82449f42bdbb1094abef5cca8550b6b3b",
+        "config_sha256": "3835f1f41144bb96252779d1511373fc8e14d4a9fffff605a27fa500e9f8ac02"
+      }
+    }
+  },
+  "goldens": {
+    "ltx25_spatial_upscaler_f3": {
+      "golden_file": {
+        "name": "ltx25_spatial_upscaler_f3.safetensors",
+        "bytes": 215536,
+        "sha256": "68d03b77cffe3910b3cbf85ac06d3c35d62c3132dc3d6a36aa88e0e2ddfbfb2c"
+      },
+      "params": {
+        "component": "spatial_upscaler",
+        "frames": 3,
+        "height": 4,
+        "width": 5,
+        "out_frames": 3,
+        "out_height": 8,
+        "out_width": 10,
+        "seed": 20261029,
+        "threads": 8,
+        "input": "seeded normal latent, standard deviation 1 (a labelled test input, not a stage-one result)",
+        "config": {
+          "in_channels": 128,
+          "mid_channels": 1024,
+          "num_blocks_per_stage": 4,
+          "dims": 3,
+          "spatial_upsample": true,
+          "temporal_upsample": false,
+          "spatial_scale": 2.0,
+          "rational_resampler": false
+        }
+      },
+      "tensors": {
+        "latent": {
+          "shape": [
+            3,
+            4,
+            5,
+            128
+          ],
+          "l2": 88.04149511150071,
+          "absmax": 3.6214048862457275,
+          "mean": -0.0009052235809036801,
+          "std": 1.004696522338316,
+          "sha256_f32": "e7e2f417b976b9ee1c823f351139a4a4adff1bcdbabf167941ab4639bbfb1717"
+        },
+        "final": {
+          "shape": [
+            3,
+            8,
+            10,
+            128
+          ],
+          "l2": 103.52554456975267,
+          "absmax": 3.9994094371795654,
+          "mean": -0.03196630836891927,
+          "std": 0.5898030869459447,
+          "sha256_f32": "82770e6f90c25979f3441099a460f767d476cb88e21c551f2cf40531ace218f8"
+        }
+      },
+      "engine_bf16_vs_f32": {
+        "final": {
+          "rel_l2": 0.012338390244840122,
+          "max_abs": 0.04240594804286957
+        }
+      },
+      "engine_f32_vs_f64": {
+        "final": {
+          "rel_l2": 6.971637511886445e-07,
+          "max_abs": 2.3716910728666107e-06
+        }
+      },
+      "seconds_last_run": 16.2
+    },
+    "ltx25_temporal_upscaler_f3": {
+      "golden_file": {
+        "name": "ltx25_temporal_upscaler_f3.safetensors",
+        "bytes": 108008,
+        "sha256": "769b01b79c5153a66013b1951cd843f67bd14a3e9508d3316e17d732a903ad74"
+      },
+      "params": {
+        "component": "temporal_upscaler",
+        "frames": 3,
+        "height": 4,
+        "width": 5,
+        "out_frames": 5,
+        "out_height": 4,
+        "out_width": 5,
+        "seed": 20261029,
+        "threads": 8,
+        "input": "seeded normal latent, standard deviation 1 (a labelled test input, not a stage-one result)",
+        "config": {
+          "in_channels": 128,
+          "mid_channels": 512,
+          "num_blocks_per_stage": 4,
+          "dims": 3,
+          "spatial_upsample": false,
+          "temporal_upsample": true,
+          "spatial_scale": 1.0,
+          "rational_resampler": true
+        }
+      },
+      "tensors": {
+        "latent": {
+          "shape": [
+            3,
+            4,
+            5,
+            128
+          ],
+          "l2": 88.04149511150071,
+          "absmax": 3.6214048862457275,
+          "mean": -0.0009052235809036801,
+          "std": 1.004696522338316,
+          "sha256_f32": "e7e2f417b976b9ee1c823f351139a4a4adff1bcdbabf167941ab4639bbfb1717"
+        },
+        "final": {
+          "shape": [
+            5,
+            4,
+            5,
+            128
+          ],
+          "l2": 71.38917698759663,
+          "absmax": 3.9591526985168457,
+          "mean": 0.0018233581176673396,
+          "std": 0.631019154622983,
+          "sha256_f32": "a3efd40a89addc2575dd1761308ce8cbfd4326c5f63493866c0ae7a58cb277fa"
+        }
+      },
+      "engine_bf16_vs_f32": {
+        "final": {
+          "rel_l2": 0.017575146572364517,
+          "max_abs": 0.05963420867919922
+        }
+      },
+      "engine_f32_vs_f64": {
+        "final": {
+          "rel_l2": 8.618138367234959e-07,
+          "max_abs": 2.621846546035922e-06
+        }
+      },
+      "seconds_last_run": 18.9
+    }
+  }
+}

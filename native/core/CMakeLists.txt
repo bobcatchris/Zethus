@@ -28,6 +28,7 @@ add_library(zethus_ltx25 STATIC
     src/ltx25_video_vae.cpp
     src/ltx25_audio_vae.cpp
     src/ltx25_vocoder.cpp
+    src/ltx25_upscaler.cpp
     src/ltx25_model.cpp
     src/ltx25_joint.cpp
     src/ltx25_joint_model.cpp

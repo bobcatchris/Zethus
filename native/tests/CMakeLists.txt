@@ -252,6 +252,17 @@ if(ZETHUS_ENABLE_HIP)
       LABELS real-files
       SKIPPABLE
       TIMEOUT 3600)
+
+  # The latent upscalers (Z-109) with the real checkpoints on the HIP plugin, against the engine's own goldens: both
+  # upscalers in float32 and the bfloat16 production path. Skipped without the lease, the files or the goldens.
+  zethus_add_test(ltx25_upscaler_hip_test
+      SOURCES models/ltx25_upscaler_hip_test.cpp
+      LIBS zethus_ltx25 zethus_models
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
 endif()
 
 if(ZETHUS_ENABLE_CUDA)
@@ -318,6 +329,14 @@ zethus_add_test(ltx25_audio_vae_test
 # activations, the causal STFT and log-mel, the hann resampler), reuse over lengths, the checkpoint reader and the refusals.
 zethus_add_test(ltx25_vocoder_test
     SOURCES models/ltx25_vocoder_test.cpp
+    LIBS zethus_ltx25
+    DEPENDS zethus_backend_mock)
+
+# The latent upscalers (Z-109) on the mock plugin with synthetic weights: the family dimensions, small spatial and
+# temporal upscalers against a float64 reference written in the test (3D convolutions, GroupNorm by way of the grouped
+# full-grid reduction, both pixel shuffles), reuse over grids, the checkpoint reader and the refusals.
+zethus_add_test(ltx25_upscaler_test
+    SOURCES models/ltx25_upscaler_test.cpp
     LIBS zethus_ltx25
     DEPENDS zethus_backend_mock)
 
@@ -486,6 +505,17 @@ zethus_add_test(ltx25_audio_vae_golden_test
 # without the file or the golden.
 zethus_add_test(ltx25_vocoder_golden_test
     SOURCES models/ltx25_vocoder_golden_test.cpp
+    LIBS zethus_ltx25 zethus_models
+    DEPENDS zethus_backend_mock
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 3600)
+
+# The latent upscalers (Z-109) with the real checkpoints on the host reference, against the golden tensors of the
+# engine's own LatentUpsampler: the spatial and the temporal upscaler in float32, then the bfloat16 production path.
+# Skipped without the files or the goldens.
+zethus_add_test(ltx25_upscaler_golden_test
+    SOURCES models/ltx25_upscaler_golden_test.cpp
     LIBS zethus_ltx25 zethus_models
     DEPENDS zethus_backend_mock
     LABELS real-files
