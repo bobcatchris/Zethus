@@ -34,8 +34,9 @@ CKPTS = Path(r"S:\Zethus\ckpts")
 G_ROOT = Path(r"G:\1ai\Wan2GP\ckpts")
 
 # The production families whose checkpoints must become real local files (owner's Z-096 list).
+# The owner's Z-096 list. sulphur is deliberately ABSENT: the same message names it unreferenced.
 ACTIVE_FAMILIES = ("ltx25_distilled", "qwen21_turbo", "krea_noct", "h3_fl2va",
-                   "ltx25_uncensored", "h3_eros", "wan22", "ltx23_uncensored", "sulphur")
+                   "ltx25_uncensored", "h3_eros", "wan22", "ltx23_uncensored")
 DUPLICATE_ROOT_VAE = "qwen_vae.safetensors"          # root link -> qwen_2_1\ copy (hardlink)
 # Never unlink these, whatever the name inference says: they are live weights whose family spec does
 # not name them (the loader reads them from the checkpoint's own config). Found the hard way - the
@@ -49,14 +50,10 @@ def free_gb(path: Path) -> float:
     return shutil.disk_usage(str(path)).free / GIB
 
 
-def required_names() -> set[str]:
-    """Every file the active families' loaders need: the names in their specs (transformer, text
-    encoder, VAEs, connectors, upscalers) UNION every weight filename the reference defaults JSONs
-    mention (the Wan/Qwen/Krea VAEs are named there, not in the specs - flagging them unreferenced
-    would delete a live family's weights)."""
+def spec_names() -> set[str]:
+    """The files the ACTIVE families' specs name (transformer, text encoder, VAEs, connectors,
+    upscalers). This is the materialization set - the owner's list, per family."""
     from app.engine import engine_bridge as eb
-    import json
-    import re
     names: set[str] = set()
     for family in ACTIVE_FAMILIES:
         spec = eb.FAMILY_SPECS.get(family)
@@ -65,6 +62,15 @@ def required_names() -> set[str]:
         for value in (spec.get("files") or {}).values():
             if isinstance(value, str):
                 names.add(Path(value).name)
+    return names
+
+
+def required_names() -> set[str]:
+    """spec_names() UNION every weight filename the reference defaults JSONs mention. Used only to
+    WARN: a name outside both sets is a candidate for the (opt-in) removal list, and a name only in
+    the defaults may still be live (families read some weights from the checkpoint's own config)."""
+    import re
+    names = set(spec_names())
     defaults_dir = BACKEND / "engine" / "defaults"
     token = re.compile(r"[\w.\-]+\.(?:safetensors|gguf|pkl|pt|json)")
     if defaults_dir.is_dir():
@@ -75,6 +81,26 @@ def required_names() -> set[str]:
                 continue
             names.update(token.findall(text))
     return names
+
+
+def family_breakdown(links: list[Path]) -> dict[str, tuple[int, int]]:
+    """{family: (bytes, files)} for the G: links whose name a family's spec lists - the table that
+    makes a subset decision possible when the full set does not fit under the floor."""
+    from app.engine import engine_bridge as eb
+    out: dict[str, tuple[int, int]] = {}
+    for family in ACTIVE_FAMILIES:
+        spec = eb.FAMILY_SPECS.get(family) or {}
+        names = {Path(v).name for v in (spec.get("files") or {}).values() if isinstance(v, str)}
+        total = count = 0
+        for p in links:
+            if p.name in names:
+                try:
+                    total += Path(os.readlink(p)).stat().st_size
+                    count += 1
+                except OSError:
+                    pass
+        out[family] = (total, count)
+    return out
 
 
 def g_symlinks() -> list[Path]:
@@ -111,7 +137,8 @@ def main() -> int:
     if not CKPTS.is_dir():
         print(f"FAIL: {CKPTS} is not a directory")
         return 1
-    required = required_names()
+    required = spec_names()
+    defaults_extra = required_names() - required
     links = g_symlinks()
     to_materialize, to_remove = [], []
     for p in links:
@@ -137,6 +164,11 @@ def main() -> int:
     print(f"[plan] remove {len(to_remove)} unreferenced symlink reparse point(s)")
     print(f"[plan] S: free now {start_free:.2f} GiB; floor {args.min_free_gb:.0f} GiB; "
           f"projected after {start_free - total / GIB:.2f} GiB")
+
+    print("[plan] per family (spec files only, G: links):")
+    for family, (nbytes, nfiles) in family_breakdown(links).items():
+        if nfiles:
+            print(f"        {family:<18} {nfiles:>2} file(s)  {human(nbytes)}")
 
     if to_remove:
         print("[plan] unreferenced links to remove:")
