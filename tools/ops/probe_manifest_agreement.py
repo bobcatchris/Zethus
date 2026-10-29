@@ -50,6 +50,12 @@ RECEIPTS = ROOT / "outputs" / "receipts"
 # stale the moment the two sides agreed)
 KNOWN_GAPS: list[tuple[str, str, str]] = []
 
+# Families whose plan-section-7.3 family fields are known-absent from the manifest,
+# with the row that tracks it. Same self-cleaning rule as KNOWN_GAPS: once the fields
+# land, this entry is stale and the probe fails until it is removed.
+PENDING_FIELD_GAPS: dict[str, str] = {"ltx25_distilled": "Z-107"}
+field_gaps_confirmed: set[str] = set()
+
 results: list[dict] = []
 
 
@@ -117,6 +123,57 @@ def main() -> int:
         if not only_manifest and not only_table:
             check(f"{family}: manifest and family table agree exactly", True,
                   f"{len(declared)} components")
+
+    # ---- §7.3 family-level fields (Z-113) -------------------------------------------------
+    # The plan asks a ModelManifest to declare these at the family level; today the manifest
+    # carries none of them (filed as Z-107) while some live in the engine's family table.
+    # Missing-because-filed does not fail; a field that IS declared must agree with the table.
+    SECTION_73 = ("scheduler", "sigmas", "fps", "size_snap", "frame_formula",
+                  "audio_sample_rate", "quant", "min_abi", "golden_workloads",
+                  "attention_modes", "cache_modes")
+    COMPARABLE = {"fps": "fps", "size_snap": "size_snap", "frame_formula": "frame_formula",
+                  "audio_sample_rate": "audio_sample_rate"}
+    for manifest_path in sorted(MANIFESTS.glob("*.json")):
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        family = engine_bridge.resolve_family(manifest.get("family")) or manifest.get("family")
+        if family not in engine_bridge.FAMILY_SPECS:
+            continue
+        declared = [field for field in SECTION_73 if field in manifest]
+        missing = [field for field in SECTION_73 if field not in manifest]
+        if missing:
+            row = PENDING_FIELD_GAPS.get(family)
+            print(f"[PENDING] {family}: {len(missing)} of the plan's section 7.3 family fields are "
+                  f"still absent from the manifest" + (f" (filed as {row})" if row else ""),
+                  flush=True)
+            if row:
+                field_gaps_confirmed.add(family)
+            else:
+                check(f"{family}: the manifest declares the plan's section 7.3 family fields",
+                      False, f"missing: {missing}")
+        mismatched = []
+        spec = engine_bridge.FAMILY_SPECS[family]
+        for field in declared:
+            table_key = COMPARABLE.get(field)
+            if table_key and field in manifest and table_key in spec:
+                manifest_value = manifest[field]
+                table_value = spec[table_key]
+                if field == "frame_formula" and isinstance(manifest_value, (list, tuple)):
+                    manifest_value = tuple(manifest_value)
+                    table_value = tuple(table_value)
+                if manifest_value != table_value:
+                    mismatched.append(f"{field}: manifest {manifest_value} != table {table_value}")
+        check(f"{family}: every declared section 7.3 field agrees with the family table",
+              not mismatched, "; ".join(mismatched)[:140] or "all declared fields agree")
+
+    for family, row in PENDING_FIELD_GAPS.items():
+        still_open = family in field_gaps_confirmed
+        check(f"the filed field gap {row} ({family}) is still open", still_open,
+              "fields still absent (as filed)" if still_open else
+              "the manifest now declares the section 7.3 fields - remove the allowlist entry "
+              "and close the row")
 
     # the allowlist must not outlive its gaps
     for fam, fname, row in KNOWN_GAPS:

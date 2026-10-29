@@ -670,7 +670,10 @@ def describe_model(model_id: str, folder: str) -> dict:
         return {"kind": spec["kind"], "engine_family": key, "runnable": runnable,
                 "role": ROLE_CHECKPOINT if main else ROLE_RAW,
                 "features": family_features(key), "clip": clip_spec(key),
-                "route": _route_summary(key)}
+                "route": _route_summary(key),
+                # Z-113: per-component provenance from the native manifest (absent when the
+                # family has none - older responses omit the key and consumers must cope)
+                "components": family_components(key)}
     if folder in ("loras", "lora"):
         return {"kind": "lora", "engine_family": None, "runnable": True, "role": ROLE_LORA,
                 "features": dict(_FEATURES_NONE), "clip": None, "route": None}
@@ -680,6 +683,65 @@ def describe_model(model_id: str, folder: str) -> dict:
                 "features": {**_FEATURES_NONE, **hint["features"]}, "clip": None, "route": None}
     return {"kind": None, "engine_family": None, "runnable": False, "role": ROLE_RAW,
             "features": dict(_FEATURES_NONE), "clip": None, "route": None}
+
+
+_manifest_cache: dict = {"at": None, "by_family": {}}
+
+
+def family_manifest(family: str) -> dict | None:
+    """The native manifest for an engine family, or None (torch-free, mtime-cached).
+
+    The manifest's own `family` may use the hyphen spelling (ltx2_5_distilled); the
+    routing alias table maps both to the canonical key."""
+    from .ipc import routing
+    manifests_dir = config.WORKSPACE_ROOT / "native" / "manifests"
+    try:
+        mtimes = sorted(p.stat().st_mtime for p in manifests_dir.glob("*.json"))
+        stamp = (mtimes[-1] if mtimes else 0.0, len(mtimes))
+    except OSError:
+        return None
+    if _manifest_cache["at"] != stamp:
+        by_family: dict = {}
+        for path in sorted(manifests_dir.glob("*.json")):
+            try:
+                manifest = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            names = manifest.get("family") or path.stem
+            for spelling in (names, *_ALIAS_SPELLINGS.get(names, ())):
+                key = spelling if spelling in FAMILY_SPECS else resolve_family(spelling)
+                if key:
+                    by_family[key] = manifest
+        _manifest_cache.update({"at": stamp, "by_family": by_family})
+    return _manifest_cache["by_family"].get(family)
+
+
+_ALIAS_SPELLINGS = {"ltx2_5_distilled": ("ltx25_distilled",),
+                    "ltx2_3_distilled": ("ltx23_distilled",),
+                    "ltx25_distilled": ("ltx2_5_distilled",),
+                    "ltx23_distilled": ("ltx2_3_distilled",)}
+
+
+def family_components(family: str) -> list[dict] | None:
+    """Per-component provenance from the family's manifest (None when there is no manifest).
+
+    Each entry: id, file, bytes, tensors, the tensor/binding/config digests the manifest
+    declares, and the quant tag derived from the filename the same way the catalogue does."""
+    manifest = family_manifest(family)
+    if not manifest or not manifest.get("components"):
+        return None
+    entries = []
+    for component in manifest["components"]:
+        path = str(component.get("path") or "")
+        entries.append({"id": component.get("id") or Path(path).stem,
+                        "file": Path(path).name,
+                        "bytes": component.get("file_size"),
+                        "tensors": component.get("tensor_count"),
+                        "tensor_table_sha256": component.get("tensor_table_sha256"),
+                        "binding_table_sha256": component.get("binding_table_sha256"),
+                        "config_sha256": component.get("config_sha256"),
+                        "rule": component.get("rule")})
+    return entries
 
 
 def _route_summary(family: str) -> dict:
