@@ -74,7 +74,7 @@ std::filesystem::path checkpoint_root(const std::filesystem::path& repo_root);
 std::optional<std::filesystem::path> locate_checkpoint(const std::filesystem::path& root,
                                                        std::string_view relative_path);
 
-// Measures the nine LTX 2.5 Distilled files under root (see ltx25.hpp).
+// Measures the ten LTX 2.5 Distilled files under root (see ltx25.hpp).
 Result<Manifest> seed_ltx25_distilled(const std::filesystem::path& root, bool with_file_digest,
                                       const ProgressFn& progress = {});
 

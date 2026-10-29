@@ -66,7 +66,7 @@
       "binding_table_sha256": "d268f616415b9dbb370e7e9facf80bf8575fd995d19ec82cedeaf12db4318f29",
       "skipped": 0,
       "passthrough": false,
-      "config_sha256": ""
+      "config_sha256": "a00b19479d6e73b6a757b846d633490b363d701950bffd2cc5d160e0fec35a59"
     },
     {
       "id": "video_connector",
@@ -119,6 +119,19 @@
       "skipped": 0,
       "passthrough": false,
       "config_sha256": "3835f1f41144bb96252779d1511373fc8e14d4a9fffff605a27fa500e9f8ac02"
+    },
+    {
+      "id": "text_encoder",
+      "path": "encoders/gemma4-12b-ltx-v1/gemma4-12b-ltx-v1_int8_convrot.safetensors",
+      "rule": "IDENTITY",
+      "file_size": 12923893224,
+      "tensor_count": 1322,
+      "tensor_table_sha256": "b6900fd5de80a0a2a66e02b9bdec3553da5014b26a91cc053a127a555292bdcb",
+      "binding_count": 1322,
+      "binding_table_sha256": "c39a752a9bc22148ef54dd140f03f90c6c93a1dbab594b1c8356001ec095f9e1",
+      "skipped": 0,
+      "passthrough": false,
+      "config_sha256": "a00b19479d6e73b6a757b846d633490b363d701950bffd2cc5d160e0fec35a59"
     }
   ]
 }

@@ -234,6 +234,19 @@ std::string manifest_to_json(const Manifest& manifest) {
 
 // ------------------------------------------------------------------------------------- measuring
 
+namespace {
+
+// Where a checkpoint keeps the configuration it was saved with: the LTX files under "config", the text
+// encoder's under "gemma_config". A file with neither has no configuration to digest.
+const std::string* embedded_config(const SafetensorsIndex& index) {
+  for (const char* key : {"config", "gemma_config"}) {
+    if (const std::string* value = index.find_metadata(key)) return value;
+  }
+  return nullptr;
+}
+
+}  // namespace
+
 Result<ManifestComponent> measure_component(std::string_view id, std::string_view relative_path, const fs::path& file,
                                             const KeyRule& rule, bool with_file_digest, const ProgressFn& progress) {
   Result<SafetensorsFile> opened = SafetensorsFile::open(file);
@@ -258,7 +271,7 @@ Result<ManifestComponent> measure_component(std::string_view id, std::string_vie
   c.binding_table_sha256 = binding_table_digest(*bound, index);
   c.skipped = bound->skipped;
   c.passthrough = bound->passthrough;
-  if (const std::string* config = index.find_metadata("config")) c.config_sha256 = sha256_hex(std::string_view(*config));
+  if (const std::string* config = embedded_config(index)) c.config_sha256 = sha256_hex(std::string_view(*config));
 
   if (with_file_digest) {
     Result<std::string> d = file_digest(file, progress);

@@ -1,6 +1,6 @@
-// The LTX 2.5 Distilled family as the engine ships it: nine checkpoint files under
-// ckpts/ltx_video/, each loaded into one component, each with the key rule the reference loader
-// applies to it (backend/engine/models/ltx2/ltx2.py, _init_models).
+// The LTX 2.5 Distilled family as the engine ships it: ten checkpoint files (nine under
+// ckpts/ltx_video/, the text encoder under ckpts/encoders/), each loaded into one component, each with
+// the key rule the reference loader applies to it (backend/engine/models/ltx2/ltx2.py, _init_models).
 //
 // The file names and component ids below are the same ones backend/app/engine/engine_bridge.py
 // lists in FAMILY_SPECS; a native test fails if the two ever drift apart.
@@ -25,6 +25,7 @@ enum class Component : unsigned char {
   TextConnector,  // the combined connector file; not part of the distilled file set
   SpatialUpscaler,
   TemporalUpscaler,
+  TextEncoder,  // the language model whose hidden states feed the text projection; its names are its own
 };
 
 struct ComponentSpec {

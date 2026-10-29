@@ -1,4 +1,4 @@
-// Tests against the REAL LTX 2.5 Distilled checkpoints (about 41 GB under ckpts/, never committed).
+// Tests against the REAL LTX 2.5 Distilled checkpoints (about 54 GB under ckpts/, never committed).
 //
 // Every case skips itself when a file it needs is absent, and the binary then exits 77 so CTest
 // reports it as skipped rather than passed. Nothing here touches a GPU: it parses headers, maps files
@@ -36,7 +36,7 @@ std::string read_text(const std::filesystem::path& path) {
 
 std::filesystem::path root() { return checkpoint_root(ZETHUS_REPO_ROOT_DIR); }
 
-// Skips the calling case unless all nine files of the family are present.
+// Skips the calling case unless all ten files of the family are present.
 void need_all_files() {
   for (const ltx25::FileSpec& f : ltx25::distilled_files()) {
     if (!locate_checkpoint(root(), f.path)) {
@@ -109,7 +109,7 @@ ZT_TEST(real, every_tensor_is_addressable_and_both_of_its_ends_are_readable) {
     }
     ZT_CHECK(sum != 0);  // an all-zero checkpoint would be a read failure, not a model
   }
-  ZT_CHECK_EQ(total_tensors, 6779u + 170 + 102 + 1227 + 4 + 225 + 225 + 72 + 72);
+  ZT_CHECK_EQ(total_tensors, 6779u + 170 + 102 + 1227 + 4 + 225 + 225 + 72 + 72 + 1322);
 }
 
 ZT_TEST(real, sampled_tensor_windows_match_the_independent_hashes) {
@@ -156,7 +156,7 @@ ZT_TEST(real, sampled_tensor_windows_match_the_independent_hashes) {
     ZT_CHECK_EQ(digest_hex(tail.finish()), s.find("tail_sha256")->as_string());
     ++per_component[component];
   }
-  ZT_CHECK_EQ(per_component.size(), 9u);
+  ZT_CHECK_EQ(per_component.size(), 10u);
 }
 
 ZT_TEST(real, a_ranged_copy_agrees_with_the_mapping_and_chunks_cover_a_large_tensor) {

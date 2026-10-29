@@ -277,9 +277,37 @@ ZT_TEST(key_rules, upscaler_names_are_taken_as_they_are) {
   }
 }
 
+ZT_TEST(key_rules, the_text_encoder_is_a_component_of_its_own_and_keeps_its_names) {
+  const ltx25::ComponentSpec* spec = ltx25::find_component("text_encoder");
+  ZT_REQUIRE(spec != nullptr);
+  ZT_CHECK(spec->component == ltx25::Component::TextEncoder);
+  ZT_CHECK(spec->shipped);
+  ZT_CHECK_EQ(&ltx25::spec_of(ltx25::Component::TextEncoder), spec);
+  ZT_CHECK_EQ(rule(ltx25::Component::TextEncoder).name(), "IDENTITY");
+
+  // its file sits under encoders/, not under ltx_video/, and it is the last file of the family
+  const auto files = ltx25::distilled_files();
+  ZT_REQUIRE(files.size() == 10);
+  ZT_CHECK_EQ(files.back().id, "text_encoder");
+  ZT_CHECK_EQ(files.back().path, "encoders/gemma4-12b-ltx-v1/gemma4-12b-ltx-v1_int8_convrot.safetensors");
+
+  // the names of a Gemma checkpoint go through untouched: no prefix is stripped, none is claimed
+  const Mapped m = run(rule(ltx25::Component::TextEncoder),
+                       {"model.embed_tokens.weight", "model.layers.0.self_attn.q_proj.weight",
+                        "model.layers.0.self_attn.q_proj.weight_scale", "model.layers.47.layer_scalar", "model.norm.weight"});
+  ZT_CHECK(!m.passthrough);
+  ZT_CHECK_EQ(m.skipped, 0u);
+  ZT_CHECK_EQ(text_of(m.pairs),
+              "model.embed_tokens.weight <- model.embed_tokens.weight\n"
+              "model.layers.0.self_attn.q_proj.weight <- model.layers.0.self_attn.q_proj.weight\n"
+              "model.layers.0.self_attn.q_proj.weight_scale <- model.layers.0.self_attn.q_proj.weight_scale\n"
+              "model.layers.47.layer_scalar <- model.layers.47.layer_scalar\n"
+              "model.norm.weight <- model.norm.weight\n");
+}
+
 ZT_TEST(key_rules, the_component_table_is_complete_and_consistent) {
   const auto comps = ltx25::components();
-  ZT_CHECK_EQ(comps.size(), 10u);
+  ZT_CHECK_EQ(comps.size(), 11u);
   std::set<std::string_view> ids;
   for (const ltx25::ComponentSpec& c : comps) {
     ZT_CHECK(ids.insert(c.id).second);
@@ -350,7 +378,7 @@ ZT_TEST(key_rules, the_native_rules_replay_the_reference_oracle) {
     ++per_rule[id];
     passthrough_cases += c.find("passthrough")->as_bool() ? 1 : 0;
   }
-  ZT_CHECK_EQ(per_rule.size(), 10u);
+  ZT_CHECK_EQ(per_rule.size(), 11u);
   for (const auto& [id, n] : per_rule) ZT_CHECK(n >= 25);
   ZT_CHECK(passthrough_cases >= 50);  // the fallback path is covered too
 }
@@ -360,10 +388,21 @@ ZT_TEST(key_rules, the_file_set_is_the_one_the_engine_lists) {
   const std::string text = read_text(bridge);
   ZT_REQUIRE(!text.empty());
   for (const ltx25::FileSpec& f : ltx25::distilled_files()) {
-    const std::string name = std::string(f.path.substr(f.path.rfind('/') + 1));
-    const std::string expected = "\"" + std::string(f.id) + "\": \"" + name + "\"";
-    if (text.find(expected) == std::string::npos) {
-      zt::record_failure(__FILE__, __LINE__, "engine_bridge.py no longer lists " + expected + " (family table drift)");
+    // The engine lists a file by its name, or by its name behind the one directory it sits in (the text
+    // encoder is "gemma4-12b-ltx-v1/gemma4-12b-ltx-v1_int8_convrot.safetensors"). Either spelling counts as
+    // listed; anything else is drift.
+    const std::size_t last = f.path.rfind('/');
+    const std::string name = std::string(f.path.substr(last + 1));
+    std::string in_directory = name;
+    if (last != std::string_view::npos && last > 0) {
+      const std::size_t before = f.path.rfind('/', last - 1);
+      in_directory = std::string(f.path.substr(before == std::string_view::npos ? 0 : before + 1));
+    }
+    const std::string plain = "\"" + std::string(f.id) + "\": \"" + name + "\"";
+    const std::string nested = "\"" + std::string(f.id) + "\": \"" + in_directory + "\"";
+    if (text.find(plain) == std::string::npos && text.find(nested) == std::string::npos) {
+      zt::record_failure(__FILE__, __LINE__,
+                         "engine_bridge.py no longer lists " + plain + " or " + nested + " (family table drift)");
     }
   }
 }
@@ -632,6 +671,42 @@ ZT_TEST(manifest, measuring_a_file_records_what_a_manifest_pins) {
                                                                       make_tensor("model.diffusion_model.a", DType::F32, {1}, 2)});
   ZT_CHECK_ERR_MSG(measure_component("x", "y", clash.path(), rule(ltx25::Component::Transformer), false), Errc::Corrupt,
                    "clash.safetensors");
+}
+
+ZT_TEST(manifest, the_config_digest_comes_from_config_or_else_from_gemma_config) {
+  // the LTX files keep the configuration they were saved with under "config", the text encoder's under "gemma_config"
+  const SafetensorsFile gemma = write_and_open("gemma_config.safetensors",
+                                               {make_tensor("model.norm.weight", DType::BF16, {4}, 3)},
+                                               {{"gemma_config", "{\"k\":2}"}, {"license", "open"}});
+  const Result<ManifestComponent> g = measure_component("text_encoder", "encoders/g/gemma.safetensors", gemma.path(),
+                                                        rule(ltx25::Component::TextEncoder), false);
+  ZT_REQUIRE_OK(g);
+  ZT_CHECK_EQ(g->id, "text_encoder");
+  ZT_CHECK_EQ(g->rule, "IDENTITY");
+  ZT_CHECK_EQ(g->tensor_count, 1u);
+  ZT_CHECK_EQ(g->binding_count, 1u);
+  ZT_CHECK_EQ(g->skipped, 0u);
+  ZT_CHECK(!g->passthrough);
+  ZT_CHECK_EQ(g->config_sha256, sha256_hex(std::string_view("{\"k\":2}")));
+
+  // "config" is read first when a file carries both, and the two digests differ
+  const SafetensorsFile both = write_and_open("both_configs.safetensors",
+                                              {make_tensor("model.norm.weight", DType::BF16, {4}, 3)},
+                                              {{"config", "{\"k\":1}"}, {"gemma_config", "{\"k\":2}"}});
+  const Result<ManifestComponent> b = measure_component("text_encoder", "encoders/g/gemma.safetensors", both.path(),
+                                                        rule(ltx25::Component::TextEncoder), false);
+  ZT_REQUIRE_OK(b);
+  ZT_CHECK_EQ(b->config_sha256, sha256_hex(std::string_view("{\"k\":1}")));
+  ZT_CHECK(b->config_sha256 != g->config_sha256);
+
+  // a configuration under any other key is not a configuration the manifest knows
+  const SafetensorsFile other = write_and_open("other_config.safetensors",
+                                               {make_tensor("model.norm.weight", DType::BF16, {4}, 3)},
+                                               {{"format", "pt"}, {"license", "open"}});
+  const Result<ManifestComponent> o = measure_component("text_encoder", "encoders/g/gemma.safetensors", other.path(),
+                                                        rule(ltx25::Component::TextEncoder), false);
+  ZT_REQUIRE_OK(o);
+  ZT_CHECK(o->config_sha256.empty());
 }
 
 ZT_TEST(manifest, files_are_located_by_path_then_by_name) {

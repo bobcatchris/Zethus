@@ -6,7 +6,7 @@ namespace zethus::models::ltx25 {
 
 namespace {
 
-constexpr std::array<ComponentSpec, 10> kComponents{{
+constexpr std::array<ComponentSpec, 11> kComponents{{
     {Component::Transformer, "transformer", "LTXV_MODEL_COMFY_RENAMING_MAP", true},
     {Component::VideoVae, "video_vae", "vae. split (_split_vae_state_dict)", true},
     {Component::AudioVae, "audio_vae", "audio_vae. split (_split_vae_state_dict)", true},
@@ -17,9 +17,10 @@ constexpr std::array<ComponentSpec, 10> kComponents{{
     {Component::TextConnector, "text_connector", "TEXT_EMBEDDINGS_CONNECTOR_KEY_OPS", false},
     {Component::SpatialUpscaler, "spatial_upscaler", "no key rule (names are the model's own)", true},
     {Component::TemporalUpscaler, "temporal_upscaler", "no key rule (names are the model's own)", true},
+    {Component::TextEncoder, "text_encoder", "no key rule (names are the model's own)", true},
 }};
 
-constexpr std::array<FileSpec, 9> kDistilledFiles{{
+constexpr std::array<FileSpec, 10> kDistilledFiles{{
     {"transformer", "ltx_video/ltx_2_5/ltx-2.5-22b-distilled_diffusion_model_int8_convrot.safetensors"},
     {"video_vae", "ltx_video/ltx_2_5/ltx-2.5-22b_video_vae_bf16.safetensors"},
     {"audio_vae", "ltx_video/ltx_2_5/ltx-2.5-22b_audio_vae_bf16.safetensors"},
@@ -29,6 +30,7 @@ constexpr std::array<FileSpec, 9> kDistilledFiles{{
     {"audio_connector", "ltx_video/ltx_2_5/ltx-2.5-22b_audio_embeddings_connector_int8_convrot.safetensors"},
     {"spatial_upscaler", "ltx_video/upscalers/ltx-2.5-spatial-upscaler-x2-1.0_bf16.safetensors"},
     {"temporal_upscaler", "ltx_video/upscalers/ltx-2.5-temporal-upscaler-x2-1.0_bf16.safetensors"},
+    {"text_encoder", "encoders/gemma4-12b-ltx-v1/gemma4-12b-ltx-v1_int8_convrot.safetensors"},
 }};
 
 KeyRule build(Component c) {
@@ -98,18 +100,19 @@ KeyRule build(Component c) {
 
     case Component::SpatialUpscaler:
     case Component::TemporalUpscaler:
+    case Component::TextEncoder:
       return KeyRule::identity("IDENTITY");
   }
   return KeyRule::identity("IDENTITY");
 }
 
 struct RuleTable {
-  std::array<KeyRule, 10> rules;
+  std::array<KeyRule, 11> rules;
   RuleTable()
       : rules{build(Component::Transformer),     build(Component::VideoVae),        build(Component::AudioVae),
               build(Component::Vocoder),         build(Component::TextProjection),  build(Component::VideoConnector),
               build(Component::AudioConnector),  build(Component::TextConnector),   build(Component::SpatialUpscaler),
-              build(Component::TemporalUpscaler)} {}
+              build(Component::TemporalUpscaler), build(Component::TextEncoder)} {}
 };
 
 }  // namespace

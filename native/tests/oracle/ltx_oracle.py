@@ -114,6 +114,7 @@ RULES = {
     "text_connector": ("sd_ops", "TEXT_EMBEDDINGS_CONNECTOR_KEY_OPS"),
     "spatial_upscaler": ("identity", None),
     "temporal_upscaler": ("identity", None),
+    "text_encoder": ("identity", None),
 }
 
 VAE_RULE_NAMES = {"video_vae": "VIDEO_VAE_SPLIT", "audio_vae": "AUDIO_VAE_SPLIT"}
@@ -128,7 +129,20 @@ FILES = {
     "audio_connector": "ltx_video/ltx_2_5/ltx-2.5-22b_audio_embeddings_connector_int8_convrot.safetensors",
     "spatial_upscaler": "ltx_video/upscalers/ltx-2.5-spatial-upscaler-x2-1.0_bf16.safetensors",
     "temporal_upscaler": "ltx_video/upscalers/ltx-2.5-temporal-upscaler-x2-1.0_bf16.safetensors",
+    "text_encoder": "encoders/gemma4-12b-ltx-v1/gemma4-12b-ltx-v1_int8_convrot.safetensors",
 }
+
+# Where a checkpoint keeps the configuration it was saved with: the LTX files under "config", the text encoder's under
+# "gemma_config". A file with neither has no configuration to digest.
+CONFIG_METADATA_KEYS = ("config", "gemma_config")
+
+
+def embedded_config(meta: dict) -> str | None:
+    for key in CONFIG_METADATA_KEYS:
+        value = meta.get(key)
+        if isinstance(value, str):
+            return value
+    return None
 
 
 def rule_name(component: str) -> str:
@@ -315,7 +329,7 @@ def measure(component: str, root: Path, with_file_digest: bool) -> dict:
     if len({t for t, _ in pairs}) != len(pairs):
         raise SystemExit(f"{component}: two tensors bind to one name; the native binding rejects that")
     claimed = {src for _, src in pairs}
-    config = meta.get("config")
+    config = embedded_config(meta)
     entry = {
         "id": component,
         "path": FILES[component],
