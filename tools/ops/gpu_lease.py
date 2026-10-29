@@ -41,8 +41,13 @@ RECEIPTS = ROOT / "outputs" / "receipts"
 HOST = os.environ.get("COMPUTERNAME", "unknown")
 
 DEFAULT_TTL_MIN = 240
-# The desktop compositor alone holds ~1.1 GB of dedicated memory on this machine, so the bar sits above it:
-# a holder is another workload (a model resident, a render, a benchmark), not the window manager.
+# The bar is meant to sit above the desktop compositor, so that a holder is another workload (a model
+# resident, a render, a benchmark) and not the window manager. Measured on this machine on 2026-10-28, dwm
+# held 3071-3220 MB, so the 2048 default now sits BELOW dwm and `status` reports NOT FREE permanently: the
+# default can no longer distinguish "compositor only" from "somebody is rendering". Until the default is
+# re-chosen, status prints the thresholds it applied so the bar in play is visible, and a device run passes
+# --min-dedicated-mb above the compositor's figure (a lease acquired for Z-095 at 20:20:24 recorded dwm at
+# 3187.9 MB). This comment is the record; the number is left alone because changing it changes who is blocked.
 DEFAULT_MIN_DEDICATED_MB = 2048.0
 DEFAULT_MIN_SHARED_MB = 2048.0
 STALE_WITHOUT_PID_S = 30 * 60  # a no-PID lock older than this, past its TTL, is stale
@@ -241,7 +246,9 @@ def cmd_status(args) -> int:
             print("[gpu] no process above the lease thresholds")
         else:
             print("[gpu] WARNING: GPU counters could not be read; the lock is the only evidence")
-        print(f"[verdict] {'FREE' if payload['free'] else 'NOT FREE'}")
+        print(f"[verdict] {'FREE' if payload['free'] else 'NOT FREE'}"
+              f"  (holder bar: dedicated >= {payload['thresholds']['dedicated_mb']:.0f} MB"
+              f" or shared >= {payload['thresholds']['shared_mb']:.0f} MB)")
     if payload["state"] == "stale":
         return 4
     return 0 if payload["free"] else 3
@@ -278,6 +285,10 @@ def cmd_acquire(args) -> int:
     LOCK.parent.mkdir(parents=True, exist_ok=True)
     LOCK.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
     receipt = write_receipt("acquire", {"action": "acquire", "verdict": "ACQUIRED", "lease": lock,
+                                        # the bar that cleared the compositor belongs ON the receipt: without it
+                                        # an ACQUIRED receipt cannot be audited for what it was allowed to ignore
+                                        "thresholds": payload["thresholds"],
+                                        "counters_ok": payload["counters_ok"],
                                         "gpu_at_acquire": payload["gpu_holders"][:12]})
     print(f"[acquired] {args.agent} / {args.app} on {args.task}; lease at {LOCK}")
     print(f"[receipt] {receipt}")
@@ -297,6 +308,8 @@ def cmd_release(args) -> int:
             print(f"[refused] lease is held by {holder}, not {args.agent}; use --force only if you are sure")
             return 3
     receipt = write_receipt("release", {"action": "release", "verdict": "RELEASED", "lease": lock,
+                                        "thresholds": {"dedicated_mb": getattr(args, "min_dedicated_mb", DEFAULT_MIN_DEDICATED_MB),
+                                                       "shared_mb": getattr(args, "min_shared_mb", DEFAULT_MIN_SHARED_MB)},
                                         "released_by": args.agent, "state_before": state})
     try:
         LOCK.unlink()

@@ -67,6 +67,19 @@ def main():
         check("lock names the agent and task", lock.get("agent") == "probe" and lock.get("task") == "Z-TEST")
         check("fresh no-pid lock reads as held", gl.lease_state(lock) == "held")
 
+        # an ACQUIRED receipt has to record the bar it was granted under: dwm alone sits above the 2048
+        # default on this machine, so every real lease is acquired with a raised --min-dedicated-mb, and a
+        # receipt without that number cannot be audited for what it was allowed to overlook.
+        acquired = sorted(gl.RECEIPTS.glob("*_gpu_lease_acquire.json"))
+        check("acquire wrote a receipt", bool(acquired), str(gl.RECEIPTS))
+        if acquired:
+            body = json.loads(acquired[-1].read_text(encoding="utf-8"))
+            th = body.get("thresholds") or {}
+            check("the acquire receipt records the thresholds applied",
+                  th.get("dedicated_mb") == 2048.0 and th.get("shared_mb") == 2048.0, json.dumps(th))
+            check("the acquire receipt records whether the counters were readable",
+                  "counters_ok" in body, str(sorted(body)))
+
         code = gl.cmd_acquire(Acquire())
         check("a second acquire is refused with exit 3", code == 3, f"exit {code}")
 
