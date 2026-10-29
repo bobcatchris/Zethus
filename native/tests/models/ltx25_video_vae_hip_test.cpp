@@ -1,0 +1,53 @@
+// The LTX 2.5 video decoder with the REAL checkpoint on the GPU: the HIP plugin, the 13 steps of the decoder (3x3x3 convolutions as
+// implicit GEMMs, PixelNorm + SiLU, the residual adds, the two pixel shuffles), judged stage by stage against the golden tensors that the
+// engine's own VideoDecoder produced (native/tools/ltx_video_vae_golden.py writes them under Temp/golden/; they are never committed).
+//
+// This is the device half of the decoder's validation. The host half (ltx25_video_vae_golden_test) pins the graph, the weight reader and
+// the layouts on the host reference; what can still be wrong here is the device: the convolution kernel on the real shapes (up to 4096
+// output channels, 1024 input channels), the row norm over 128 to 1024 channels, the shuffles, and the memory the run holds (the
+// runner's memory timeline judges the shared GPU memory against the 256 MiB floor). The comparison is the same code
+// (ltx25_video_vae_golden.hpp) with the same stated tolerances:
+//
+//   float32, teacher-forced   each step alone from the engine's own input: relative L2 <= max(2e-5, 3 * the engine's own float32 noise),
+//                             largest absolute error <= 1e-4 * the stage's peak
+//   float32, free-running     every stage of the chain: relative L2 <= max(1.5e-4, 3 * the engine's float32 noise)
+//   bfloat16                  every stage within three times the engine's own bfloat16 error of that stage (floor 2e-3)
+//
+// This binary creates a HIP context, so it needs the GPU lease. Without it (ZETHUS_GPU_LEASE_HELD != 1) it exits 77 and CTest reports it
+// skipped, never passed. Run it through native/tools/run_gpu_gemm_check.ps1 -Test ltx25_video_vae_hip_test, which takes the lease,
+// exports the variable, samples the process' GPU memory and releases the lease afterwards. A case without the file or the golden file is
+// skipped the same way, before the device is touched.
+#include "ltx25_video_vae_golden.hpp"
+
+namespace {
+
+zethus::host::Context hip_context() {
+  static const zethus::Result<zethus::host::Plugin> plugin = zethus::host::Plugin::load(zethus::host::plugin_path(ZETHUS_BIN_DIR, "hip"));
+  ZT_REQUIRE_OK(plugin);
+  zethus::Result<zethus::host::Context> ctx = plugin.value().create_context(0);
+  ZT_REQUIRE_OK(ctx);
+  return std::move(ctx).value();
+}
+
+}  // namespace
+
+namespace gv = golden::vae;
+
+ZT_TEST(ltx25_video_vae_hip, float32_steps_fed_the_engines_own_inputs_match_the_engines_steps) {
+  gv::require_files();
+  zethus::host::Context ctx = hip_context();
+  gv::verify_teacher_forced(ctx);
+}
+
+ZT_TEST(ltx25_video_vae_hip, float32_decode_follows_the_engines_decode) {
+  gv::require_files();
+  zethus::host::Context ctx = hip_context();
+  gv::verify_decode(ctx, zethus::DType::F32, golden::Mode::F32);
+}
+
+// The production path: bfloat16 weights and activations.
+ZT_TEST(ltx25_video_vae_hip, bfloat16_decode_stays_within_the_engines_own_noise) {
+  gv::require_files();
+  zethus::host::Context ctx = hip_context();
+  gv::verify_decode(ctx, zethus::DType::BF16, golden::Mode::Bf16);
+}

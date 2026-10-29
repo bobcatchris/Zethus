@@ -219,6 +219,17 @@ if(ZETHUS_ENABLE_HIP)
       LABELS real-files
       SKIPPABLE
       TIMEOUT 3600)
+
+  # The video decoder (Z-092) with the real checkpoint on the HIP plugin, every one of its 13 steps against the engine's own golden:
+  # float32 teacher-forced and free-running, and the bfloat16 production path. Skipped without the lease, the file or the golden.
+  zethus_add_test(ltx25_video_vae_hip_test
+      SOURCES models/ltx25_video_vae_hip_test.cpp
+      LIBS zethus_ltx25 zethus_models
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 7200)
 endif()
 
 if(ZETHUS_ENABLE_CUDA)
@@ -258,6 +269,15 @@ zethus_add_test(ltx25_block_test
 # forcing), every refusal, and the checkpoint readers on files written in the test. No checkpoint.
 zethus_add_test(ltx25_text_test
     SOURCES models/ltx25_text_test.cpp
+    LIBS zethus_ltx25
+    DEPENDS zethus_backend_mock)
+
+# The video decoder (Z-092) on the mock plugin with synthetic weights: the plan of the 22B model, the checkpoint reader, a small
+# decoder stage by stage in float32 and bfloat16 against a float64 reference written in the test (convolution with the frame axis
+# replicated, PixelNorm + SiLU, the residual block, both pixel shuffles, the unpatchify), a step on its own against the chain, reuse
+# over extents, and every refusal. No checkpoint.
+zethus_add_test(ltx25_video_vae_test
+    SOURCES models/ltx25_video_vae_test.cpp
     LIBS zethus_ltx25
     DEPENDS zethus_backend_mock)
 
@@ -393,6 +413,17 @@ zethus_add_test(ltx25_joint_second_pass_golden_test
 # without the files or the golden.
 zethus_add_test(ltx25_connector_golden_test
     SOURCES models/ltx25_connector_golden_test.cpp
+    LIBS zethus_ltx25 zethus_models
+    DEPENDS zethus_backend_mock
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 7200)
+
+# The video decoder (Z-092) with the real checkpoint on the host reference, against the golden tensors of the engine's own decoder:
+# the 13 steps float32 teacher-forced, the float32 decode, the bfloat16 decode. Slow (the host reference is a plain loop over about
+# 49 billion multiply-adds per pass), so the matrix scripts leave it out. Skipped without the file or the golden.
+zethus_add_test(ltx25_video_vae_golden_test
+    SOURCES models/ltx25_video_vae_golden_test.cpp
     LIBS zethus_ltx25 zethus_models
     DEPENDS zethus_backend_mock
     LABELS real-files

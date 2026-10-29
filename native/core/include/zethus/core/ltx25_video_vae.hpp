@@ -1,0 +1,227 @@
+// The LTX 2.5 video VAE decoder: what the engine runs between the sampler's video latent and the pixels (video_vae/video_vae.py
+// VideoDecoder, with sampling.py, resnet.py, convolution.py, ops.py, normalization.py; the checkpoint's own config says which variant).
+// The decoder of the 22B model is a non-causal 3D convolutional network without timestep conditioning or noise injection:
+//
+//   x = latent * std-of-means + mean-of-means                 per channel (the latent is stored normalised)
+//   x = conv_in(x)                                            128 -> 1024 channels, 3x3x3 convolution with a bias
+//   nine up blocks, in the order they run:
+//     res_x(2) at 1024 channels, then an upsample 1024 -> 4096 -> 512 (pixel shuffle (2, 2, 2), first frame dropped),
+//     res_x(2) at 512, an upsample 512 -> 4096 -> 512 (shuffle (2, 2, 2), first frame dropped), res_x(4) at 512,
+//     an upsample 512 -> 512 -> 256 (shuffle (2, 1, 1), first frame dropped), res_x(6) at 256,
+//     an upsample 256 -> 512 -> 128 (shuffle (1, 2, 2)), res_x(4) at 128
+//   x = silu(pixel_norm(x));  x = conv_out(x)                 128 -> 48 channels
+//   x = unpatchify(x)                                         48 = 3 x 4 x 4 channels back into a 4 x 4 pixel patch
+//
+// a res_x block is n residual blocks, each  x + conv2(silu(pixel_norm(conv1(silu(pixel_norm(x))))))  with 3x3x3 convolutions.
+// PixelNorm is x / sqrt(mean over the channels of x^2 + 1e-8). Every convolution pads the temporal axis by repeating the first and the
+// last frame (the decoder is not causal) and the two spatial axes with zeros. A latent of F' x H' x W' decodes to
+// (8 (F' - 1) + 1) x 32 H' x 32 W' pixels of three channels.
+//
+// The graph is made of four ABI 1.2 operations (CONV, ROW_NORM with the SILU flag, ADD, DEPTH_TO_SPACE), so it runs on the host
+// reference backend and on a device alike. Tensors are channels last, one sample: [frames, height, width, channels], row-major, which
+// is also the layout of the sampler's latent ([tokens, 128] with the tokens in (frame, row, column) order). Convolution weights are
+// uploaded as [out, k0, k1, k2, in] (the checkpoint stores [out, in, k0, k1, k2]; the checkpoint source permutes).
+//
+// The plan (VideoDecoderPlan) is data: a list of steps with the channel counts and the layers each needs, so the same class runs a
+// smaller decoder in a test and checks every weight's shape against what the plan needs; a checkpoint whose layers differ is refused
+// by name. Weights are uploaded once by create() (about 0.8 GB in bfloat16 for the 22B decoder) and stay on the device, so decode()
+// can be called for every tile or clip. Not thread safe. The context and the weight source must outlive what is made from them.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "zethus/core/backend_host.hpp"
+#include "zethus/core/ltx25_block.hpp"
+#include "zethus/formats/dtype.hpp"
+#include "zethus/formats/safetensors.hpp"
+#include "zethus/runtime/result.hpp"
+
+namespace zethus::ltx25 {
+
+// The extents of a tensor along the three axes of the operations: frames (axis 0), rows (axis 1), columns (axis 2).
+struct VideoExtent {
+  std::uint32_t frames{0};
+  std::uint32_t height{0};
+  std::uint32_t width{0};
+
+  std::uint64_t positions() const noexcept {
+    return std::uint64_t{frames} * std::uint64_t{height} * std::uint64_t{width};
+  }
+  friend bool operator==(const VideoExtent&, const VideoExtent&) = default;
+};
+
+// ------------------------------------------------------------------------------------------------------------------------- plan
+
+enum class VaeStepKind : std::uint8_t {
+  ConvIn,      // the first convolution, on the un-normalised latent
+  ResBlocks,   // `layers` residual blocks at one channel count
+  Upsample,    // a convolution followed by the pixel shuffle
+  NormAct,     // PixelNorm followed by SiLU
+  ConvOut,     // the last convolution
+  Unpatchify,  // the final pixel shuffle, channels into a pixel patch
+};
+
+// "conv_in", "res_blocks", ... for messages.
+const char* vae_step_kind_name(VaeStepKind kind) noexcept;
+
+// One convolution of the decoder: the key stem inside the file (without the decoder prefix and the trailing ".conv": "conv_in",
+// "up_blocks.0.res_blocks.1.conv2", "up_blocks.1.conv", "conv_out") and the channel counts the plan needs of it. Every convolution is
+// 3x3x3 and has a bias.
+struct VaeConvSpec {
+  std::string stem;
+  std::uint32_t in_channels{0};
+  std::uint32_t out_channels{0};
+};
+
+struct VaeStep {
+  VaeStepKind kind{VaeStepKind::ConvIn};
+  std::string name;                       // what a capture calls the step's output: "conv_in", "u0", ..., "act", "conv_out", "final"
+  std::uint32_t in_channels{0};           // channels of the step's input tensor
+  std::uint32_t out_channels{0};          // channels of the step's output tensor
+  std::uint32_t first_conv{0};            // index into VideoDecoderPlan::convs of the step's first convolution
+  std::uint32_t layers{0};                // ResBlocks: residual blocks (two convolutions each, conv1 then conv2)
+  std::uint32_t conv_out_channels{0};     // Upsample: the convolution's output channels, before the shuffle
+  std::array<std::uint32_t, 3> block{1, 1, 1};  // Upsample, Unpatchify: the pixel shuffle's block along frames, rows, columns
+  bool drop_first{false};                 // Upsample: the first frame of the shuffled result is dropped
+  bool width_first{false};                // Unpatchify: the channel order puts the width offset before the height offset
+};
+
+struct VideoDecoderPlan {
+  std::uint32_t latent_channels{128};
+  std::uint32_t pixel_channels{3};
+  std::uint32_t patch{4};   // the final unpatchify: patch x patch pixels per output position
+  float norm_eps{1e-8F};    // PixelNorm
+  std::vector<VaeConvSpec> convs;
+  std::vector<VaeStep> steps;
+
+  // Extent of the tensor a step produces from one of extent `in`.
+  VideoExtent step_output_extent(std::size_t step, VideoExtent in) const noexcept;
+  // Extent of the decoded video for a latent of extent `latent`.
+  VideoExtent output_extent(VideoExtent latent) const noexcept;
+  // The largest tensor, in elements, any step (the convolutions' outputs included) holds for a latent of extent `latent`.
+  std::uint64_t peak_elements(VideoExtent latent) const noexcept;
+};
+
+// One block of a decoder, in the order it runs.
+struct VaeBlockSpec {
+  enum class Kind : std::uint8_t { Res, Upsample };
+  Kind kind{Kind::Res};
+  std::uint32_t layers{1};                  // Res: residual blocks
+  std::array<std::uint32_t, 3> stride{1, 1, 1};  // Upsample: the pixel shuffle's block
+  std::uint32_t multiplier{1};              // Upsample: the channel count is divided by this on top of the shuffle (the engine's
+                                            // out_channels_reduction_factor); the convolution has prod(stride) * channels / multiplier outputs
+};
+
+// A decoder from its blocks, as the engine builds one from the checkpoint's `decoder_blocks`: conv_in to `feature_channels`, the blocks
+// (the channel count changes at every upsample; an upsample whose first stride is 2 drops the first frame of its result, as the
+// engine's does), PixelNorm + SiLU, conv_out to pixel_channels * patch^2 channels, unpatchify. The refusals are the shapes that cannot
+// be built (a channel count that does not divide, a zero extent).
+Result<VideoDecoderPlan> make_video_decoder_plan(std::uint32_t latent_channels, std::uint32_t feature_channels,
+                                                 std::span<const VaeBlockSpec> blocks, std::uint32_t pixel_channels, std::uint32_t patch,
+                                                 float norm_eps = 1e-8F);
+
+// The 22B model's decoder (see the top of this file): feature channels 1024, patch 4, three pixel channels.
+VideoDecoderPlan ltx25_video_decoder_plan();
+
+// --------------------------------------------------------------------------------------------------------------------- weights
+
+// One convolution as the weight source decodes it, in the layout the operations take: weight [out, k0, k1, k2, in], bias [out].
+struct ConvWeights {
+  std::uint32_t out_channels{0};
+  std::uint32_t in_channels{0};
+  std::array<std::uint32_t, 3> kernel{3, 3, 3};
+  std::vector<float> weight;
+  std::vector<float> bias;
+};
+
+enum class VaeStatistic : std::uint8_t { StdOfMeans, MeanOfMeans };
+
+class VideoVaeWeightSource {
+ public:
+  virtual ~VideoVaeWeightSource() = default;
+  // The convolution named by `stem` (a VaeConvSpec::stem).
+  virtual Result<ConvWeights> conv(const std::string& stem) = 0;
+  // The latent's per-channel statistics, [latent_channels] each.
+  virtual Result<std::vector<float>> statistic(VaeStatistic which) = 0;
+};
+
+// Reads the decoder from its checkpoint file: "<decoder_prefix><stem>.conv.weight" ([out, in, k0, k1, k2], permuted to the native layout
+// here) and "<decoder_prefix><stem>.conv.bias", "<statistics_prefix>std-of-means" and "<statistics_prefix>mean-of-means". Float
+// tensors of any float type are read as they are; anything else is refused by name. `file` must outlive the source.
+class CheckpointVideoVaeSource final : public VideoVaeWeightSource {
+ public:
+  explicit CheckpointVideoVaeSource(const SafetensorsFile& file, std::string decoder_prefix = "decoder.",
+                                    std::string statistics_prefix = "per_channel_statistics.");
+
+  Result<ConvWeights> conv(const std::string& stem) override;
+  Result<std::vector<float>> statistic(VaeStatistic which) override;
+
+ private:
+  const SafetensorsFile& file_;
+  std::string decoder_prefix_;
+  std::string statistics_prefix_;
+};
+
+// ------------------------------------------------------------------------------------------------------------------------ decoder
+
+struct VideoDecodeOptions {
+  bool capture_stages{false};  // return every step's output (the un-normalised latent first) in VideoDecodeResult::stages
+  bool time_steps{false};      // synchronise after every step and report its wall time (a profile, at some cost)
+};
+
+struct VideoDecodeResult {
+  VideoExtent extent;                // the video: frames, height, width
+  std::vector<float> pixels;         // [frames, height, width, pixel_channels], float32
+  // With capture: "unnorm", then every step's name in the plan ("conv_in", "u0", ..., "act", "conv_out", "final"), each [frames, height,
+  // width, channels] of that step, float32.
+  std::vector<BlockStage> stages;
+  std::vector<double> step_seconds;  // with time_steps: the wall time of each step of the plan
+  double seconds{0.0};               // wall time of the decode: the statistics, the upload, every step and the download
+};
+
+struct VideoStepResult {
+  VideoExtent extent;           // of the step's output
+  std::vector<float> values;    // [frames, height, width, channels]
+  double seconds{0.0};
+};
+
+class VideoDecoder {
+ public:
+  // Checks the plan, reads every convolution from `weights` (each checked against the plan's channel counts), uploads them in the
+  // activation type (F32 or BF16) and reads the statistics. Returns an error naming the layer when one does not fit.
+  static Result<VideoDecoder> create(host::Context& context, const VideoDecoderPlan& plan, DType activation, VideoVaeWeightSource& weights);
+
+  VideoDecoder(VideoDecoder&&) noexcept;
+  VideoDecoder& operator=(VideoDecoder&&) noexcept;
+  VideoDecoder(const VideoDecoder&) = delete;
+  VideoDecoder& operator=(const VideoDecoder&) = delete;
+  ~VideoDecoder();
+
+  const VideoDecoderPlan& plan() const noexcept;
+  DType activation() const noexcept;
+  // Bytes of weights on the device.
+  std::uint64_t weight_bytes() const noexcept;
+
+  // The first step's input from a latent [frames, height, width, latent_channels]: x * std + mean per channel, each operation rounded
+  // in the activation type (bfloat16 rounds the input, the product and the sum, as the engine's tensors do).
+  Result<std::vector<float>> un_normalise(std::span<const float> latent, VideoExtent extent) const;
+
+  // The whole decode: un_normalise, every step, download. `latent` is [frames, height, width, latent_channels] float32.
+  Result<VideoDecodeResult> decode(std::span<const float> latent, VideoExtent latent_extent, const VideoDecodeOptions& options = {});
+
+  // One step of the plan on its own, from a given input ([frames, height, width, in_channels] float32): a test judges every step
+  // from the engine's own input this way. Step 0 takes the un-normalised latent.
+  Result<VideoStepResult> run_step(std::size_t step, VideoExtent input_extent, std::span<const float> input);
+
+ private:
+  struct Impl;
+  explicit VideoDecoder(std::unique_ptr<Impl> impl);
+  std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace zethus::ltx25
