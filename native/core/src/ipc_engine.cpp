@@ -392,14 +392,21 @@ void JobEngine::submit(std::uint64_t owner, std::string job_id, GenerateSpec spe
 
   std::thread previous;
   std::string holder;
+  bool closed = false;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (active_) {
+    if (closed_) {
+      closed = true;
+    } else if (active_) {
       holder = active_->id;
     } else {
       active_ = job;
       previous = std::move(worker_);
     }
+  }
+  if (closed) {
+    reject(owner, job_id, "the core is stopping and takes no new job");
+    return;
   }
   if (!holder.empty()) {
     reject(owner, job_id, "one job runs at a time and job " + holder + " holds the engine");
@@ -471,6 +478,16 @@ bool JobEngine::wait_idle(std::chrono::milliseconds timeout) {
   return idle_cv_.wait_for(lock, timeout, [this] { return active_ == nullptr; });
 }
 
+void JobEngine::close() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  closed_ = true;
+}
+
+bool JobEngine::closed() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return closed_;
+}
+
 // ------------------------------------------------------------------------------------------------ run
 
 void JobEngine::run(const std::shared_ptr<Job>& job) {
@@ -510,6 +527,7 @@ void JobEngine::run(const std::shared_ptr<Job>& job) {
     return job->cancel_at;
   };
   const auto finish_cancelled = [&](Clock::time_point flagged) {
+    if (config_.cancel_delay.count() > 0) std::this_thread::sleep_for(config_.cancel_delay);
     const double wall_s = wall();
     const double latency_ms = rounded(seconds_of(Clock::now() - flagged) * 1000.0, 100.0);
     json::Writer rest(false);

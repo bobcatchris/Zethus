@@ -500,6 +500,53 @@ ZT_TEST(ipc_engine, a_cancel_is_acknowledged_and_ends_the_job_between_steps) {
   ZT_CHECK(f.engine.wait_idle(kLong));
 }
 
+ZT_TEST(ipc_engine, a_cancel_delay_holds_the_answer_back_and_is_counted_in_the_latency) {
+  EngineConfig config = zt::rig::engine_config(40ms);
+  config.cancel_delay = 150ms;
+  Fixture f(std::move(config));
+  f.engine.submit(1, "job-d", zt::rig::generate_spec("mock", 500, 1));
+  ZT_REQUIRE(f.sink.wait_for("step_progress", "job-d", kLong));
+  const auto asked = std::chrono::steady_clock::now();
+  f.engine.cancel(1, "job-d", "operator");
+  ZT_REQUIRE(f.sink.wait_for("job_released", "job-d", kLong));
+  ZT_CHECK(std::chrono::steady_clock::now() - asked >= 150ms);  // not interruptible: the answer comes after the whole pause
+
+  const std::optional<Event> cancelled = f.sink.find("job_cancelled", "job-d");
+  ZT_REQUIRE(cancelled.has_value());
+  const JobOutcome* o = outcome_body(*cancelled);
+  ZT_REQUIRE(o != nullptr);
+  ZT_CHECK(o->cancel_latency_ms >= 149.0);
+  ZT_CHECK(f.engine.wait_idle(kLong));
+}
+
+ZT_TEST(ipc_engine, a_closed_engine_refuses_every_job_and_leaves_a_running_one_alone) {
+  Fixture f(zt::rig::engine_config(30ms));
+  f.engine.submit(1, "job-a", zt::rig::generate_spec("mock", 500, 1));
+  ZT_REQUIRE(f.sink.wait_for("step_progress", "job-a", kLong));
+  ZT_CHECK(!f.engine.closed());
+  f.engine.close();
+  ZT_CHECK(f.engine.closed());
+  ZT_CHECK(f.engine.busy());  // closing does not touch the job that is running
+
+  f.engine.submit(2, "job-b", zt::rig::generate_spec("mock", 1, 1));
+  ZT_REQUIRE(f.sink.wait_for("job_released", "job-b", kLong));
+  ZT_CHECK_EQ(f.sink.names("job-b"), (std::vector<std::string>{"job_rejected", "job_released"}));
+  const std::optional<Event> rejected = f.sink.find("job_rejected", "job-b");
+  ZT_REQUIRE(rejected.has_value());
+  ZT_CHECK(contains(rejected->reason, "stopping"));
+  ZT_CHECK_EQ(f.engine.active_job(), std::string("job-a"));
+
+  f.engine.cancel_all("test over");
+  ZT_CHECK(f.engine.wait_idle(kLong));
+  ZT_CHECK_EQ(f.sink.count("job_cancelled", "job-a"), 1u);
+
+  // Idle and closed: still refused, and nothing starts.
+  f.engine.submit(2, "job-c", zt::rig::generate_spec("mock", 1, 1));
+  ZT_REQUIRE(f.sink.wait_for("job_released", "job-c", kLong));
+  ZT_CHECK_EQ(f.sink.names("job-c"), (std::vector<std::string>{"job_rejected", "job_released"}));
+  ZT_CHECK(!f.engine.busy());
+}
+
 ZT_TEST(ipc_engine, a_cancel_for_another_job_leaves_the_running_one_alone) {
   Fixture f(zt::rig::engine_config(20ms));
   f.engine.submit(1, "job-a", zt::rig::generate_spec("mock", 6, 1));

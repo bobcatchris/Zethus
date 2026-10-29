@@ -77,6 +77,10 @@ struct EngineConfig {
   // A pause after every step. It is real time, interruptible by a cancel, and exists so a cancel can be seen
   // against a job that would otherwise finish in a few milliseconds.
   std::chrono::milliseconds step_delay{0};
+  // A pause between the job seeing its cancel and the job_cancelled event. It is real time and NOT interruptible: it stands for a
+  // step that cannot be stopped half way (a kernel sequence on a device), which is how every real job ends a cancel, and it exists so a
+  // test can see what the server does with a job that ends well after the cancel was raised.
+  std::chrono::milliseconds cancel_delay{0};
   std::uint32_t default_steps{8};  // when the request names none
   std::uint32_t max_steps{2048};
   std::uint32_t max_frames{4096};
@@ -129,6 +133,12 @@ class JobEngine {
   // Waits until no job is running. False when the wait ran out.
   bool wait_idle(std::chrono::milliseconds timeout);
 
+  // The engine takes no new job from now on: submit() answers every request with job_rejected then job_released and starts nothing.
+  // A job that is running is left alone (cancel_all ends it). The server closes the engine first when it stops, so that a request
+  // that arrives while the last job is being cancelled cannot start another one behind the cancellation. One-way, thread safe.
+  void close();
+  bool closed() const;
+
  private:
   struct Job;
   void publish(std::uint64_t owner, Event event);
@@ -148,6 +158,7 @@ class JobEngine {
   std::shared_ptr<Job> active_;
   std::thread worker_;
   SettingsRequest pending_;
+  bool closed_{false};  // guarded by mutex_
 };
 
 }  // namespace zethus::ipc

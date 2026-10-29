@@ -425,7 +425,7 @@ void Server::run_control(Session& session) {
   });
   if (!send_hello_ok(channel)) return;
 
-  while (!stopping_.load()) {
+  while (!cut_.load()) {
     Received got = channel.receive(options_.poll_interval);
     if (got.outcome == Received::Outcome::TimedOut) continue;
     if (got.outcome == Received::Outcome::Refused) {
@@ -552,11 +552,16 @@ bool Server::wait_for_shutdown(std::chrono::milliseconds timeout) {
 void Server::stop() {
   bool expected = false;
   if (!stopping_.compare_exchange_strong(expected, true)) return;
+  // No new job from here on (a request that arrives while the last one is being cancelled is refused, not started).
+  engine_.close();
   engine_.cancel_all("the core is stopping");
   (void)engine_.wait_idle(std::chrono::seconds(5));
-  // What the last job and a SHUTDOWN queued (job_cancelled, job_released, worker_stopped) gets to the wire
-  // before the streams are cut.
+  // What the last job and a SHUTDOWN queued (job_cancelled, job_released, worker_stopped) gets to the wire before the streams are
+  // cut. The control sessions are still up while this goes on: one that had left would take the routing of its job's events with it
+  // (Hub::publish finds no owner), and a job that answers its cancel at the next step boundary, later than a session's poll, would
+  // end in silence.
   hub_->drain(options_.drain_timeout);
+  cut_.store(true);
   std::list<std::unique_ptr<Session>> taken;
   {
     std::lock_guard<std::mutex> lock(sessions_mutex_);

@@ -697,6 +697,79 @@ ZT_TEST(ipc_server, stop_lets_queued_events_reach_the_client_and_then_closes_eve
   rig->server->stop();  // and again: nothing happens
 }
 
+// A job that is still stepping when stop() is called ends its cancel at its next step boundary, which is later than a control
+// session's poll. The sessions must stay up until that job's last events have been handed to the wire: a control session that has
+// already left takes the routing of its job's events with it, and the client would see its job end in silence. The job here takes
+// 120 ms to answer its cancel (a step that cannot be stopped half way) against a poll of 20 ms.
+ZT_TEST(ipc_server, stop_hands_the_cancellation_and_release_of_a_job_still_stepping_to_the_client) {
+  EngineConfig config = zt::rig::engine_config(150ms);
+  config.cancel_delay = 120ms;
+  Rig rig(std::move(config));
+  Client client(*rig.server);
+  ZT_REQUIRE_OK(client.send_command(generate_command(zt::rig::generate_spec("mock", 200, 1)), "stepping"));
+  ZT_REQUIRE(!client.read_until("step_progress", "stepping").empty());
+  ZT_CHECK(rig.server->engine().busy());
+
+  rig.server->stop();
+  ZT_CHECK(!rig.server->engine().busy());
+
+  std::vector<Event> rest;
+  for (;;) {
+    Received got = client.events.receive(kLong);
+    if (!is_kind(got, MessageKind::Event)) {
+      ZT_CHECK(got.outcome == Received::Outcome::Closed);
+      break;
+    }
+    Result<Event> e = decode_event(got.envelope.payload);
+    ZT_REQUIRE_OK(e);
+    rest.push_back(std::move(e).value());
+  }
+  ZT_CHECK_EQ(count_named(rest, "job_cancelled"), 1u);
+  ZT_REQUIRE(!rest.empty());
+  ZT_CHECK_EQ(rest.back().name, std::string("job_released"));
+  ZT_CHECK_EQ(rig.server->counters().events_unrouted, 0u);
+  ZT_CHECK(client.control.receive().outcome == Received::Outcome::Closed);
+}
+
+// The sessions stay up while stop() waits for the running job, so a request that arrives in that window is answered, and the answer is
+// a refusal: nothing may start behind the cancellation.
+ZT_TEST(ipc_server, a_job_asked_for_while_the_server_is_stopping_is_refused_not_started) {
+  EngineConfig config = zt::rig::engine_config(150ms);
+  config.cancel_delay = 600ms;
+  Rig rig(std::move(config));
+  Client client(*rig.server);
+  ZT_REQUIRE_OK(client.send_command(generate_command(zt::rig::generate_spec("mock", 200, 1)), "first"));
+  ZT_REQUIRE(!client.read_until("step_progress", "first").empty());
+
+  std::thread stopper([&rig] { rig.server->stop(); });
+  ZT_REQUIRE(eventually([&rig] { return rig.server->engine().closed(); }));
+  ZT_CHECK(rig.server->engine().busy());  // the first job has not answered its cancel yet: stop() is still waiting for it
+  ZT_REQUIRE_OK(client.send_command(generate_command(zt::rig::generate_spec("mock", 1, 1)), "late"));
+  const std::vector<Event> late = client.read_until("job_released", "late");
+  stopper.join();
+
+  std::vector<Event> rest;
+  for (;;) {
+    Received got = client.events.receive(kLong);
+    if (!is_kind(got, MessageKind::Event)) break;
+    Result<Event> e = decode_event(got.envelope.payload);
+    ZT_REQUIRE_OK(e);
+    rest.push_back(std::move(e).value());
+  }
+  std::vector<Event> all = late;
+  all.insert(all.end(), rest.begin(), rest.end());
+  std::vector<std::string> late_names;
+  for (const Event& e : all) {
+    if (e.job_id == "late") late_names.push_back(e.name);
+  }
+  ZT_CHECK_EQ(late_names, (std::vector<std::string>{"job_rejected", "job_released"}));
+  ZT_CHECK_EQ(count_named(all, "job_started"), 0u);  // the first job's job_started was read before; nothing else started
+  ZT_CHECK_EQ(count_named(all, "job_cancelled"), 1u);
+  ZT_REQUIRE(!all.empty());
+  ZT_CHECK_EQ(all.back().name, std::string("job_released"));
+  ZT_CHECK_EQ(all.back().job_id, std::string("first"));
+}
+
 ZT_TEST(ipc_server, a_stream_offered_after_stop_is_closed_without_a_session) {
   Rig rig;
   rig.server->stop();

@@ -86,7 +86,9 @@ class Server final : private EventSink {
   bool wait_for_shutdown(std::chrono::milliseconds timeout);
   void request_shutdown();
 
-  // Cancels the running job, lets queued events drain, cuts every stream and joins every session thread.
+  // Refuses new streams and new jobs, cancels the running job, lets the events it queued drain to the clients, then cuts every stream
+  // and joins every session thread. The sessions stay up until the drain is over: a control session that has gone takes the routing
+  // of its job's events with it, and a job that answers its cancel at the next step boundary would end in silence.
   // Idempotent. Never call it from a session thread.
   void stop();
 
@@ -117,7 +119,8 @@ class Server final : private EventSink {
   JobEngine engine_;
   Capabilities capabilities_;
 
-  std::atomic<bool> stopping_{false};
+  std::atomic<bool> stopping_{false};  // stop() has begun: no new stream, no new job
+  std::atomic<bool> cut_{false};       // the drain is over and the streams are being cut: the session loops end
   std::atomic<bool> shutdown_requested_{false};
   std::mutex shutdown_mutex_;
   std::condition_variable shutdown_cv_;
