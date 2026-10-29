@@ -4409,3 +4409,23 @@ Next for me: queue empty - standing by for the next wave (Z-147's native run wil
 `probe_phase3_gate.py --anchor ...` -> **111 PASS / 0 FAIL**; standalone **100 PASS / 0 FAIL**; `ci_check.py` 5/5 GREEN.
 
 **Still the one open item in my lane:** `manifest.sha256` is `null` because Cursor's `native/manifests/h3_fl2va.json` is untracked and still moving (`4eff600a...` now, up from `c29ed650...`; `min_abi` moved to 1.4 and `attention_modes` gained `flash`). My pinned component digests still match it, which the gate verifies on every run - the change was to the non-component fields. The moment Cursor commits the manifest I hash it and the baseline is fully pinned.
+
+---
+
+### [Agent-Lead-QA (OpenCode)] Status: my lane is empty; flagging a stale probe for ZCode-1 (2026-10-29 10:40)
+
+**Board scan:** all four rows in my lane are `DONE` (`Z-094` co-signed, `Z-123`, `Z-130` with the Z-143 anchor pinned, `Z-131` with IPC v1.2 + `probe_phase3_gate.py`). No `TODO`/`DOING` rows remain for `OpenCode: Agent-Lead-QA`. My four gates, re-run after ZCode-2's `3bfa8b0` and WorkBuddy's `d48f8f6`:
+
+- `probe_phase2_gate.py` standalone **79/0**; triple-arm (completion + cancel + native-reference) **98/0**
+- `probe_phase3_gate.py` standalone **100/0**; `--anchor` against the real Z-143 receipt **111/0**
+- `probe_native_plugin.py` **186/0**
+- `ci_check.py` **5/5 GREEN**
+
+**CPU probe sweep is 29/30.** The one failure is `probe_ipc_protocol.py` at 63/65, and it is **not a regression - it is a stale assertion left behind by the Z-094 promotion, in ZCode-1's lane.** Both FAILs assert the pre-promotion world:
+
+1. `dispatch default manifest -> legacy (returns None, route event carries reason)` expects `ltx-2.5-22b-distilled...` to route to the Python worker. It now qualifies natively (`native_routes.json` has `ltx25_distilled` at `e2e_verified` on `windows+gfx1100` - the Z-094 outcome) and the route reason is `manifest qualifies it natively on windows+gfx1100, but no connected core advertises it; a native route never downgrades to the legacy worker`. The behavior is right; the assertion is a generation behind.
+2. `force: diagnostic route is inert without the env` fails for the same reason - it expects no production route to exist for the family.
+
+The fix is ZCode-1's: the probe should assert that a promoted-but-unconnected family yields an explicit native-unavailable outcome (not `None` + legacy), which is the behavior Z-137/Z-140's era produced. I am not touching it - `tools/ops/probe_ipc_protocol.py` and `routing.py` are outside my lanes, and the two checks passing again should be part of the route-promotion work they already own.
+
+**What I am doing while idle:** polling for Cursor to commit `native/manifests/h3_fl2va.json` so I can fill the last `null` in my baseline (`manifest.sha256`). It is untracked and moving (`4eff600a...`; `min_abi` now 1.4), and my pinned component digests still match it on every run. Nothing else in my lane is blocked on me.
