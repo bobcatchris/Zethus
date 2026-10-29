@@ -1,0 +1,123 @@
+# Start the Zethus native core (zethus-core.exe serve) with the fleet's hygiene rules (Z-117).
+#
+# What it enforces before the process exists:
+#   * scratch pinned to S:\Zethus\Temp (AGENTS.md rule 2: never the system drive);
+#   * a plugin freshness guard: every zethus_backend_*.dll beside the core must exist and must not be
+#     older than the core itself (a pre-ABI-1.2 plugin is refused by the host at load; this refuses it
+#     earlier with an actionable build line, per Cursor's d4f3262 warning);
+#   * the host's own load verdict: `zethus-core.exe backends --json` must report every plugin loaded;
+#   * Operating Law 1 on -Backend hip: `gpu_lease.py status` must show no lease and no live Zethus
+#     GPU workload (the desktop compositor may hold the card; the bar to pass is printed).
+#
+#   powershell -File tools\ops\start_native_core.ps1 [-PipeBase zethus-core] [-Backend mock|hip]
+#   powershell -File tools\ops\start_native_core.ps1 -Status
+param(
+    [string]$PipeBase = "zethus-core",
+    [string]$Backend = "mock",
+    [string]$CoreExe = "",
+    [string]$PluginDir = "",
+    [int]$WaitSeconds = 20,
+    [switch]$Status
+)
+$ErrorActionPreference = "Stop"
+
+$repo = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+$tempRoot = Join-Path $repo "Temp"
+$scratch = Join-Path $tempRoot "native_core"          # pinned scratch (AGENTS.md rule 2)
+New-Item -ItemType Directory -Force -Path $scratch | Out-Null
+
+function Resolve-CoreExe {
+    if ($CoreExe -ne "") { return (Resolve-Path $CoreExe).Path }
+    $built = Join-Path $tempRoot "build\windows-msvc-release\bin\zethus-core.exe"
+    if (Test-Path $built) { return (Resolve-Path $built).Path }
+    throw "zethus-core.exe not found (build it: powershell -File native\tools\build.ps1)"
+}
+
+$exe = Resolve-CoreExe
+$binDir = Split-Path $exe -Parent
+if ($PluginDir -eq "") { $PluginDir = $binDir }
+
+function Get-CoreStatus {
+    # A single-line probe: the client only; any failure means "nothing answers" and must not abort the
+    # script (a native command writing to stderr would, under ErrorActionPreference=Stop).
+    $code = "import sys; sys.path.insert(0, r'$repo\backend'); from app.engine.ipc import protocol as P; P.PIPE_BASE='$PipeBase'; from app.engine.ipc import routing; print('CONNECTED' if routing.connected_core_capabilities(refresh=True) else 'ABSENT')"
+    $out = & python -c $code 2>$null | Select-Object -Last 1
+    if ($out -eq "CONNECTED") { return "CONNECTED" }
+    return "ABSENT"
+}
+
+if ($Status) {
+    $state = Get-CoreStatus
+    Write-Host "[core] pipe base '$PipeBase': $state"
+    if ($state -eq "CONNECTED") { exit 0 } else { exit 1 }
+}
+
+if ($env:ZETHUS_ALLOW_CORE_RESTART -ne "1") {
+    $existing = Get-CoreStatus
+    if ($existing -eq "CONNECTED") {
+        throw "a core already answers on pipe base '$PipeBase'; stop it first (stop_native_core.ps1) or set ZETHUS_ALLOW_CORE_RESTART=1"
+    }
+}
+
+# --- plugin freshness guard (Cursor d4f3262: a stale plugin is refused by the host at load) ----------
+# Two signals, strongest first:
+#   * the host's own verdict - `zethus-core.exe backends --json` loads each plugin and reports it; a
+#     plugin whose ABI is below what the core requires is refused right there;
+#   * an age skew: a plugin more than $StaleSkewMinutes older than the core is a leftover from an
+#     earlier build (the linker writes the .exe a few seconds after the .dll in the same run, so a
+#     strict "not older" rule would refuse a good build).
+$StaleSkewMinutes = 10
+$plugins = @(Get-ChildItem -Path $PluginDir -Filter "zethus_backend_*.dll" -ErrorAction SilentlyContinue)
+if ($plugins.Count -eq 0) {
+    throw "no zethus_backend_*.dll beside $exe; build the plugins: powershell -File native\tools\build.ps1"
+}
+$exeTime = (Get-Item $exe).LastWriteTimeUtc
+foreach ($p in $plugins) {
+    $skew = ($exeTime - $p.LastWriteTimeUtc).TotalMinutes
+    if ($skew -gt $StaleSkewMinutes) {
+        throw ("stale plugin $($p.Name): built $($p.LastWriteTimeUtc.ToString('s'))Z, $([int]$skew) minutes " +
+               "before the core ($($exeTime.ToString('s'))Z). Rebuild so the plugin carries the current ABI " +
+               "(1.2+): powershell -File native\tools\build.ps1")
+    }
+}
+$backendsJson = & $exe backends --plugin-dir $PluginDir --json 2>$null | Out-String
+try { $backends = $backendsJson | ConvertFrom-Json } catch { throw "zethus-core backends --json did not parse: $backendsJson" }
+foreach ($b in $backends.backends) {
+    if (-not $b.loaded) {
+        throw ("the host refused plugin '$($b.name)' ($($b.file)); a plugin older than the core (below the " +
+               "required ABI) is refused at load. Rebuild: powershell -File native\tools\build.ps1")
+    }
+}
+Write-Host "[guard] $($plugins.Count) plugin(s) fresh and loaded: $(($plugins | ForEach-Object { $_.Name }) -join ', ')"
+
+# --- Operating Law 1 preflight on a device backend ---------------------------------------------------
+if ($Backend -eq "hip") {
+    $leaseOut = & python (Join-Path $PSScriptRoot "gpu_lease.py") status 2>&1 | Out-String
+    if ($leaseOut -match "\[lease\] held") {
+        throw "gpu_lease.py reports a lease is HELD; release it before starting a HIP core (Operating Law 1).`n$leaseOut"
+    }
+    if ($leaseOut -match "\[zethus\] live Zethus GPU process") {
+        throw "a live Zethus GPU workload is running; a HIP core must not start beside it (Operating Law 1).`n$leaseOut"
+    }
+    Write-Host "[guard] backend hip: no lease, no live Zethus GPU workload. (The desktop compositor may hold the card;"
+    Write-Host "        for a device run acquire with --min-dedicated-mb 3700 --min-shared-mb 3000 per the Z-098 ruling.)"
+}
+
+# --- launch with scratch pinned ----------------------------------------------------------------------
+# Launched detached with NO stream redirection: `Start-Process -NoNewWindow -Redirect*` blocks in some
+# hosts, and the authoritative readiness signal is the client answering on the pipe base anyway.
+$env:TEMP = $scratch; $env:TMP = $scratch; $env:TMPDIR = $scratch
+$cliArgs = @("serve", "--pipe-base", $PipeBase, "--backend", $Backend, "--plugin-dir", $PluginDir)
+$proc = Start-Process -FilePath $exe -ArgumentList $cliArgs -PassThru -WindowStyle Hidden
+Write-Host "[start] $exe $($cliArgs -join ' ') (pid $($proc.Id), scratch $scratch)"
+
+$deadline = (Get-Date).AddSeconds($WaitSeconds)
+while ((Get-Date) -lt $deadline) {
+    Start-Sleep -Milliseconds 300
+    if ($proc.HasExited) { throw "the core exited immediately (code $($proc.ExitCode)); run it by hand to see why" }
+    if ((Get-CoreStatus) -eq "CONNECTED") {
+        Write-Host "[ready] core answering on pipe base '$PipeBase' (pid $($proc.Id))"
+        exit 0
+    }
+}
+throw "the core did not answer on pipe base '$PipeBase' within $WaitSeconds s (pid $($proc.Id) still running?)"

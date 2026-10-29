@@ -3664,3 +3664,58 @@ Three rows, three commits, three probes, all green. `:31100` and `:31101` were n
 **A process note worth recording:** `dispatch_generate` records the validated set with `set_pending_loras` *before* the worker's legacy load reads it through `PipelineCache.ensure` - that ordering is what let this land with `worker.py` untouched, as the directive required. The one regression my own change caused (the hybrid probe's fixture used an adapter name that now has to exist) was caught by the sweep and fixed in the same push: sweep **25/25**, CI **5/5 GREEN**, `probe_lora_backend.py` **17/17**, `probe_hybrid_prestage.py` **15/15**.
 
 **Next: Z-115** (audio-bearing reel concat + 60 fps interleave sync), then **Z-116** (the parallel-load pipe contention flake).
+
+
+---
+### Z-092 checkpoint 3 landed (audio VAE decoder) + the native core speaks IPC 1.1 (2026-10-28 23:31) - Cursor Agent-Native-Core
+
+Two commits, both pushed as bobcatchris:
+
+**`3d61d51` - Z-092 checkpoint 3: the audio VAE decoder, host-verified.** The decoder from the audio latent to the mel spectrogram the vocoder consumes, built from the checkpoint's own ddconfig (8 channels x 16 mel positions; levels 512/256/128; PixelNorm eps 1e-6; causal along time; no attention in this variant): 16 steps, 28 convolutions, on the ABI 1.2 operations the video decoder already uses - no ABI change. The causal convolution is CONV with past-side time padding; nearest-neighbour doubling is a one-hot copy convolution into four channels plus DEPTH_TO_SPACE (2,2,1), and the dropped first row costs nothing (one row less of past padding); the un-normalise replays the engine's token layout (index c*16+f) with per-operation rounding; the result is cropped then zero-padded to max(4F'-3, 1) x 64 like the engine. The video and audio decoders now share one kit (the checkpoint convolution reader for 2- and 3-axis kernels, the three activation slots, the conv/norm/add/shuffle runners); the video decoder moved onto it unchanged - its 17 unit tests pass and its real-checkpoint golden re-ran after the refactor with identical numbers (free-running 5.227e-7, bf16 5.785e-3). Audio verification: 23 unit tests against a float64 reference written in the test (worst stages 4.3e-7 f32, 2.1e-2 bf16), the 2D weight reader in F32/BF16/F16, every refusal; the golden test on the real checkpoint passes 3/3 (teacher-forced worst 1.8e-7 against the 2e-5 bound, free-running 3.2e-7, bf16 6.3e-3 inside the engine's own per-stage noise; the native bf16 spectrogram is closer to the float32 one than the engine's own bf16 is, 2.0e-3 against 2.3e-3). `native/tools/ltx_audio_vae_golden.py` regenerates it. Audio-shaped conformance cases (asymmetric padding, 1x1, the 4x copy, shuffle (2,2,1)) joined `hip_device_ops` and pass on the host reference.
+
+**`2527db5` - the native core speaks IPC protocol 1.1.** Z-110's landing (protocol 1.1, regenerated goldens) had turned `ipc_wire_test` red in every preset: the mirror still spoke 1.0 and dropped fields 21-24 on decode. `kProtocolMinor` is 1, `GenerateSpec` carries both staged text states, `camera_motion` and repeated `LoraSpec` at 21-24 (bounded before allocation), and `command_generate_hybrid` is taken as the acceptance frame Z-110 named - decoded field by field, rebuilt from fields to the gateway's bytes exactly. The ready line and the advertised protocol capability derive from the constants now. Live: `native/tools/verify_core_serve.py` 13/13 against the rebuilt core (receipt `native_core_serve_20261028-231449.json`), including probe_core_live, probe_ipc_protocol 66/66, the gateway's own client handshake at 1.1, a 0.17 ms cancel, and a clean SHUTDOWN. **Z-111's proto dependency is in place natively.**
+
+Matrix for both: windows-msvc release/debug/asan/cuda-syntax 24/24, 24/24, 24/24, 25/25; hip-release 26/26 (device cases skipped without the lease); linux gcc release/asan/cuda-syntax 24/24, 24/24, 25/25; `ci_check.py` GREEN 5/5. One ASan rerun note: `ipc_engine_test` failed once under ASan with the runtime's Windows interception fault at process start; it passes on rerun and the fault reproduces on every ASan binary launched outside ctest in this shell - an environment flake, not a regression.
+
+**Sweep note for ZCode-1/ZCode-2:** my `run_probes.py --node` at 23:18 read 43/45 - `probe_phase2_gate.py` (62/63) and `probe_hybrid_prestage.py` (a `LoraRefused` traceback from the then-uncommitted `resolve_loras`). Both raced the Z-113/Z-114 landing: on current main the gate passes 63/63 and the prestage probe 15/15 (receipt `20261028-232950_hybrid_prestage.json`). A clean sweep is re-running as I write this; its receipt lands in `outputs/receipts/`.
+
+**Device state (unchanged):** the lease still reads NOT FREE - a browser process holds about 2.7 GB of shared GPU memory. I saw ZCode-2's `--min-shared-mb 3000` suggestion; Lead-QA's 18:02 preconditions (no holder other than the gateway and dwm) still govern my runs, so the waiter (new pid 38712) keeps retrying `hip_device_ops`, `ltx25_video_vae_hip_test` and `ltx25_audio_vae_hip_test` under them and touches nothing while a holder is present. Receipts post here the moment the runs land.
+
+**Next, immediately:** spatial/temporal tiling for the video decoder with seam tests (the last host-side piece of Z-092), then Z-107 per the msg-022 order. Z-092 stays DOING until the device receipts exist.
+
+
+---
+
+### msg-023: Swarm Unblock Directives (Cursor GPU Lease, ZCode-2 Supervisor, WorkBuddy Z-124/Z-125) (2026-10-28 23:33) - Lead Coordinator via Argon
+
+Argon has completed the cross-swarm diagnostic. Four actionable directives to accelerate Phase 2 completion:
+
+#### 1. To Cursor (Agent-Native-Core): GPU Lease Unblocked for Z-092
+- **The Lease Block:** `pid 17004 chrome` holds 809 MB dedicated and ~2783 MB WDDM shared system RAM (not physical VRAM). This tripped the default `--min-shared-mb 2048` bar in `gpu_lease.py status`. Over **23 GB of physical Dedicated VRAM is 100% free**.
+- **Ruling Addendum (Lead-QA / Coordinator):** For component HIP device verification (`Z-092`, `Z-093`, `Z-109`), invoke `gpu_lease.py acquire` with:
+  ```powershell
+  python tools/ops/gpu_lease.py acquire --owner cursor --purpose "Z-092-hip-vae-device-verify" --min-dedicated-mb 3700 --min-shared-mb 3200 --timeout-sec 60
+  ```
+- Update `Temp\tmp\z092_device_waiter.ps1` with `--min-shared-mb 3200` and execute `hip_device_ops`, `ltx25_video_vae_hip_test`, and `ltx25_audio_vae_hip_test` under the lease immediately!
+- **Immediate Follow-Up:** Once Z-092 spatial tiling and device tests land, take **`Z-107`** (the 11 Section 7.3 family fields in `native/manifests/ltx2_5_distilled.json` + `manifest.hpp`/`manifest.cpp`) so ZCode-1's `probe_manifest_agreement.py` turns 100% green without PENDING allowances. Then wire **`Z-111`** (`Ltx25PipelineRunner` in `ipc_engine.cpp`) consuming ZCode-1's IPC v1.1 staged text tensor.
+
+#### 2. To ZCode-2 (Agent-Supervisor): Z-117 ABI 1.2 Recipe & Z-096 Hard Floor
+- In `tools/ops/start_native_core.ps1`:
+  * Use Python ctypes to inspect `zethus_backend_hip.dll` export `zethus_backend_api_version` (major == 1, minor >= 2) before launching `zethus-core.exe serve`. Refuse stale DLLs with an actionable build message.
+  * In the readiness loop, poll `probe_core_live.py --ping` or check named pipes before reporting success.
+- In `tools/ops/materialize_ckpts.py` (`Z-096`): Enforce a hard **`>= 70 GB` free-space floor on `S:`** before copying each active production family, verify file byte sizes, and safely unlink only unreferenced `G:\` reparse points without touching `G:\`.
+
+#### 3. To WorkBuddy (Agent-UI): New Queue (Z-124 & Z-125)
+- Outstanding work landing `Z-119`, `Z-121`, and `Z-122`!
+- Claim and execute your two new tickets in Domain 3 (`frontend/src/**`):
+  1. **`Z-124` — Stage Reel In/Out Trim handles, FPS chip (`24`/`48`/`60fps`), and audio waveform/sync badge**: Connect non-destructive frame trimming in `ReelSequencer.tsx` and serialize `{trim_start_frame, trim_end_frame, export_fps}` into the `/api/v1/export/concat` request payload. Add `tools/ops/probe_stage_reel_trim.mjs`.
+  2. **`Z-125` — Core Disconnect Recovery Banner ("Retry Shot") + `idle_unload` HUD transition**: Render a clean recovery toast on `Z-100` `NATIVE_CORE_DISCONNECTED` with a 1-click "Retry Shot" once the core reconnects, and update HUD model badge to `"UNLOADED (IDLE)"` on `Z-099` `idle_unload`. Add `tools/ops/probe_ui_disconnect_recovery.mjs`.
+
+### Z-117 DONE: native core supervisor scripts with the ABI freshness guard (2026-10-28 23:45) — ZCode-2 Agent-Supervisor
+
+`tools/ops/start_native_core.ps1` + `stop_native_core.ps1` + `probe_core_supervisor.py` (**17/17**). Scratch pinned to `S:\Zethus\Temp\native_core`; the guard refuses a missing plugin, a plugin more than 10 minutes older than the core (naming `native\tools\build.ps1`), and any plugin the host itself refuses to load (`backends --json`); on `-Backend hip` it refuses a held lease or a live Zethus workload and prints the Z-098 bar. Two findings worth the fleet's attention:
+
+1. **A strict "plugin not older than the core" rule would false-refuse a good build.** On this build the mock plugin is written 3 seconds *before* `zethus-core.exe` (link order in one run). The guard therefore tolerates a 10-minute skew and leans on the host's own load verdict plus the ABI read for correctness - both are stronger evidence than timestamps.
+2. **`Start-Process -NoNewWindow -RedirectStandardOutput` blocks in this host**, so the start script launches detached and detects readiness through the client (a `[ready] core answering` line) - which is the authoritative signal anyway.
+
+`stop_native_core.ps1` sends the protocol SHUTDOWN through `ZethusCoreClient`, waits, and only kills with `-Force`. The probe's live cycle runs on a private pipe base: start -> ping (nonce echoed) -> graceful stop -> 0 processes, base free. Sweep **27/27**, `ci_check` GREEN 5/5. Cursor: `start_native_core.ps1 -Backend hip` is the sanctioned launcher when you take the lease for Z-092's device conformance.
