@@ -386,28 +386,35 @@ ZT_TEST(ipc_engine, a_family_job_is_refused_for_what_the_route_does_not_define) 
   refused(bad_format, "mp4 (h264) only");
 }
 
-ZT_TEST(ipc_engine, a_full_denoise_strength_is_what_the_route_does_and_is_not_refused) {
+ZT_TEST(ipc_engine, what_the_gateway_puts_on_every_job_is_not_refused_at_the_door) {
   Fixture f(zt::rig::engine_config());
-  GenerateSpec spec = zt::rig::generate_spec("ltx25_distilled", 0, 5);
-  spec.text_hidden_states = PayloadRef{};
-  spec.text_hidden_states->path = "nowhere/text.safetensors";
-  // The gateway puts denoising_strength 1.0 on every job: its request default, a full denoise from noise, which
-  // is exactly what this route does. The first gateway run was refused here for it; the door must let it in. This
-  // rig carries no checkpoints, so the job gets past validation and fails later, reading what it needs.
-  const auto outcome_names = [&](double strength, const std::string& id) {
-    GenerateSpec s = spec;
-    s.denoising_strength = strength;
-    return run_to_release(f, id, std::move(s));
+  int case_no = 0;
+  // The gateway's request model fills denoising_strength 1.0 (a full denoise from noise: what this route does) and
+  // camera_motion "static" (no move) on every job, and its spec builder forwards both. The first two gateway
+  // rehearsals were refused here for them, one after the other. This rig carries no checkpoints, so a job that
+  // passes the door fails later, reading what it needs: the outcome that proves the door let it in.
+  const auto door = [&](double strength, const std::string& move) {
+    GenerateSpec spec = zt::rig::generate_spec("ltx25_distilled", 0, 5);
+    spec.text_hidden_states = PayloadRef{};
+    spec.text_hidden_states->path = "nowhere/text.safetensors";
+    spec.denoising_strength = strength;
+    spec.camera_motion = move;
+    return run_to_release(f, "job-door-" + std::to_string(++case_no), std::move(spec));
   };
-  for (const double strength : {0.0, 1.0}) {
-    const std::string id = "job-strength-" + std::to_string(static_cast<int>(strength));
-    const std::vector<std::string> names = outcome_names(strength, id);
-    ZT_CHECK(std::find(names.begin(), names.end(), "job_rejected") == names.end());
-    ZT_CHECK(std::find(names.begin(), names.end(), "job_failed") != names.end());
-  }
-  // A partial strength starts from an input clip, which the route does not define: still refused.
-  const std::vector<std::string> partial = outcome_names(0.5, "job-strength-partial");
-  ZT_CHECK_EQ(partial, (std::vector<std::string>{"job_rejected", "job_released"}));
+  const auto let_in = [](const std::vector<std::string>& names) {
+    return std::find(names.begin(), names.end(), "job_rejected") == names.end() &&
+           std::find(names.begin(), names.end(), "job_failed") != names.end();
+  };
+  ZT_CHECK(let_in(door(1.0, "static")));   // the gateway's own defaults
+  ZT_CHECK(let_in(door(0.0, "")));         // both fields unset
+  ZT_CHECK(let_in(door(1.0, "  Static ")));  // the id is read trimmed and case-folded, as the gateway reads it
+  // What the route does not define stays refused, with the reason named: a partial strength starts from an input
+  // clip, and a real camera move would have to be in the staged text, which the core cannot see.
+  ZT_CHECK_EQ(door(0.5, "static"), (std::vector<std::string>{"job_rejected", "job_released"}));
+  ZT_CHECK_EQ(door(1.0, "zoom_in"), (std::vector<std::string>{"job_rejected", "job_released"}));
+  const std::optional<Event> move = f.sink.find("job_rejected", "job-door-5");
+  ZT_REQUIRE(move.has_value());
+  ZT_CHECK(contains(move->reason, "camera move 'zoom_in'"));
 }
 
 ZT_TEST(ipc_engine, the_seed_is_reported_and_a_negative_one_is_replaced_by_a_chosen_one) {

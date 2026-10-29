@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
@@ -31,6 +32,17 @@ struct Resolved {
 };
 
 constexpr std::string_view kReservedIds[] = {"mock", "conformance"};
+
+// The Director's camera move id as the gateway reads it: trimmed and lower case ("  Zoom_In " -> "zoom_in").
+std::string folded_move_id(std::string_view id) {
+  std::size_t begin = 0;
+  std::size_t end = id.size();
+  while (begin < end && std::isspace(static_cast<unsigned char>(id[begin])) != 0) ++begin;
+  while (end > begin && std::isspace(static_cast<unsigned char>(id[end - 1])) != 0) --end;
+  std::string folded(id.substr(begin, end - begin));
+  for (char& c : folded) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return folded;
+}
 
 // The last element of a manifest path ("a/b/c.safetensors" -> "c.safetensors").
 std::string_view file_name(std::string_view path) {
@@ -370,8 +382,15 @@ std::string JobEngine::validate(const GenerateSpec& spec) const {
       return "denoising_strength is not defined by the text-to-video route (it generates from noise: 1.0, or 0 for unset)";
     }
     if (spec.image_start || spec.image_end || spec.mask || spec.base_image || !spec.guide_frames.empty() ||
-        !spec.loras.empty() || !spec.camera_motion.empty()) {
-      return "conditioning inputs (images, guides, mask, LoRAs, camera motion) are not defined by this route";
+        !spec.loras.empty()) {
+      return "conditioning inputs (images, guides, mask, LoRAs) are not defined by this route";
+    }
+    // The Director's camera move. The gateway puts camera_motion "static" (no move) on every job, so the field is
+    // always present. A move is conditioning the video families read out of the prompt; under the hybrid route the
+    // gateway encodes that prompt, so the staged text would have to carry the move, and nothing in the staged file
+    // says whether it does. "static" and empty are no move; any other id is refused, not silently dropped.
+    if (const std::string move = folded_move_id(spec.camera_motion); !move.empty() && move != "static") {
+      return "the camera move '" + move + "' is not defined by this route (only 'static': the staged text carries no move)";
     }
     // The gateway names the export by its codec ("h264"); the route's one mux is libx264 into an
     // mp4 container (the frozen baseline's export block), so both names denote the same output.
