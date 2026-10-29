@@ -26,6 +26,18 @@
       ],
       "qualification": "e2e_verified",
       "reason": "LTX 2.5 distilled native proof, 5 runs 640x384 17f, zero spill, <250ms cancel (receipt 20261029_z094_native_proof.json)"
+    },
+    {
+      "family": "h3_fl2va",
+      "capability_cell": "windows+gfx1100",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder",
+        "video_vae",
+        "audio_vae"
+      ],
+      "qualification": "build_verified",
+      "reason": "H3 FL2VA hybrid pre-registration (Z-129): text encoder pre-stage + video/audio VAE post-stage on the Python worker, DiT on the core; below the minimum until the Z-147 e2e run promotes it to e2e_verified"
     }
   ],
   "diagnostic_routes": [
@@ -37,4 +49,4 @@
       "reason": "mock-core differential A/B (Z-072 diagnostic route; consulted only while ZETHUS_FORCE_ROUTE is set, never a production route)"
     }
   ]
-}
+}

@@ -37,6 +37,33 @@ QUALIFICATION_ORDER = (
 )
 DEFAULT_MINIMUM_QUALIFICATION = "e2e_verified"
 
+# Hybrid routes split their components around the core handoff (Z-129): the pre-stage
+# group runs in the Python worker BEFORE the job is handed over (the text encoder whose
+# output crosses as staged safetensors), the post-stage group runs AFTER the core returns
+# (the VAE decode + mux of the latents the core writes back). Every component a hybrid
+# entry names must belong to one of the two groups - a name outside both is a manifest
+# typo the worker would otherwise silently skip, so the route refuses it loudly.
+HYBRID_PRESTAGE_COMPONENTS = ("text_encoder",)
+HYBRID_POSTSTAGE_COMPONENTS = ("video_vae", "audio_vae")
+
+
+def hybrid_stages(entry: dict | None) -> tuple[list[str], list[str]]:
+    """(pre-stage, post-stage) component lists of one hybrid route entry, in manifest order.
+
+    Raises ``ValueError`` naming the first component that belongs to neither group; the
+    caller turns that into a legacy-with-reason decision, never a silent partial hybrid."""
+    pre: list[str] = []
+    post: list[str] = []
+    for component in (entry or {}).get("hybrid_components") or ["text_encoder"]:
+        if component in HYBRID_PRESTAGE_COMPONENTS:
+            pre.append(component)
+        elif component in HYBRID_POSTSTAGE_COMPONENTS:
+            post.append(component)
+        else:
+            raise ValueError(f"unknown hybrid component {component!r} (known: "
+                             f"{', '.join(HYBRID_PRESTAGE_COMPONENTS + HYBRID_POSTSTAGE_COMPONENTS)})")
+    return pre, post
+
 # ZETHUS_FORCE_ROUTE is a diagnostic override, never a setting: a forced route
 # names its reason in every receipt, and benchmark runs must refuse it. Read
 # lazily so a running process honours the env at dispatch time and tests can
@@ -255,8 +282,13 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
     if spelling != family:
         reason = f"{reason} (core advertises it as {spelling})"
     if mode == "hybrid":
-        hybrid = entry.get("hybrid_components") or ["text_encoder"]
-        reason = f"{reason} (hybrid: {', '.join(hybrid)} stays on the Python worker)"
+        try:
+            pre, post = hybrid_stages(entry)
+        except ValueError as exc:
+            base.reason = f"{family}: {exc}; fix the manifest entry before routing traffic to it"
+            return base
+        stayed = ", ".join([*(f"{c} (pre-stage)" for c in pre), *(f"{c} (post-stage)" for c in post)])
+        reason = f"{reason} (hybrid: {stayed or 'text_encoder (pre-stage)'} stays on the Python worker)"
     return RouteDecision(mode=mode, reason=reason,
                          family=family, cell=cell, qualification=qualification,
                          manifest_path=manifest_path)

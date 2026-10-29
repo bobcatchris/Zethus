@@ -63,10 +63,24 @@ def section_shipped_manifest() -> None:
     check("production routes is a list (empty is the shipped, staged state)",
           isinstance(routes, list), f"{len(routes or [])} route(s)")
     for entry in routes or []:
-        ok = (entry.get("family") and routing._rank(entry.get("qualification"))
-              >= routing._rank(minimum))
-        check(f"shipped route {entry.get('family')} is at/above the minimum", bool(ok),
-              f"qualification {entry.get('qualification')} vs minimum {minimum}")
+        family = entry.get("family")
+        qualification = entry.get("qualification")
+        if routing._rank(qualification) >= routing._rank(minimum):
+            check(f"shipped route {family} is at/above the minimum", True,
+                  f"qualification {qualification} vs minimum {minimum}")
+            continue
+        # a below-minimum entry is a staged pre-registration (Z-129): it lands in the file
+        # now so promotion at the qualification flip is a one-word edit, but until then it
+        # must NOT grant anything - the route refuses it and the dispatch never negotiates
+        hardware = {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX"}
+        decision = routing.route_for(str(family), family, hardware=hardware,
+                                     core_capabilities={f"model.{family}": "production_enabled"},
+                                     manifest_path=str(MANIFEST))
+        check(f"shipped route {family} is a staged pre-registration that grants nothing",
+              decision.mode == "legacy" and "below the required" in decision.reason,
+              decision.reason[:110])
+        check(f"staged route {family} is skipped by the dispatch negotiation",
+              routing.production_route_for(family, hardware, manifest_path=str(MANIFEST)) is None)
     diag = raw.get("diagnostic_routes") or []
     check("diagnostic routes exist and are marked diagnostic-only",
           any(r.get("route_id") == "mock-differential-v1" for r in diag),
@@ -74,6 +88,59 @@ def section_shipped_manifest() -> None:
     loaded = routing.load_manifest(str(MANIFEST), refresh=True)
     check("routing loads the same manifest the file holds",
           loaded.get("minimum_qualification") == minimum)
+
+
+def section_hybrid_routes() -> None:
+    """Every shipped hybrid entry splits its components around the core handoff (Z-129):
+    the pre-stage group (text encoder) runs before the handoff, the post-stage group
+    (video/audio VAE decode + mux) after the core returns its latents. An entry naming a
+    component outside both groups is a manifest typo and must route legacy with the
+    reason naming it - never a silent partial hybrid."""
+    raw = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    hybrids = [entry for entry in raw.get("routes") or [] if entry.get("mode") == "hybrid"]
+    check("the manifest carries hybrid routes", bool(hybrids),
+          ", ".join(f"{e.get('family')}[{','.join(e.get('hybrid_components') or [])}]"
+                    for e in hybrids))
+    h3 = next((entry for entry in hybrids if entry.get("family") == "h3_fl2va"), None)
+    if h3 is not None:
+        pre, post = routing.hybrid_stages(h3)
+        check("h3_fl2va is a multi-component hybrid: text pre-stage + VAE post-stage",
+              pre == ["text_encoder"] and post == ["video_vae", "audio_vae"],
+              f"pre {pre} / post {post}")
+    for entry in hybrids:
+        family = entry.get("family")
+        hardware = {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX"}
+        granted = routing.route_for(str(family), family, hardware=hardware,
+                                    core_capabilities={f"model.{family}": "e2e_verified"},
+                                    manifest_path=str(MANIFEST))
+        if routing._rank(entry.get("qualification")) >= routing._rank(raw.get("minimum_qualification")):
+            expect_pre = bool((routing.hybrid_stages(entry) or ([], []))[0])
+            expect_post = bool((routing.hybrid_stages(entry) or ([], []))[1])
+            check(f"hybrid {family} grants hybrid mode with the reason naming its stages",
+                  granted.mode == "hybrid"
+                  and ("pre-stage" in granted.reason) == expect_pre
+                  and ("post-stage" in granted.reason) == expect_post,
+                  granted.reason[:120])
+        else:
+            check(f"hybrid {family} at {entry.get('qualification')} stays legacy until promoted",
+                  granted.mode == "legacy" and "below the required" in granted.reason,
+                  granted.reason[:110])
+    # an unknown component name is refused with the reason, not silently skipped
+    tmp = ROOT / "Temp" / "hybrid_typo_rehearsal.json"
+    tmp.write_text(json.dumps({"version": 1, "minimum_qualification": "e2e_verified",
+                               "routes": [{"family": "h3_fl2va", "capability_cell": "windows+gfx1100",
+                                           "mode": "hybrid", "hybrid_components": ["text_encoder", "vidoe_vae"],
+                                           "qualification": "e2e_verified"}]}), encoding="utf-8")
+    try:
+        hardware = {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX"}
+        typo = routing.route_for("h3_fl2va", "h3_fl2va", hardware=hardware,
+                                 core_capabilities={"model.h3_fl2va": "e2e_verified"},
+                                 manifest_path=str(tmp))
+        check("a hybrid entry naming an unknown component routes legacy and says why",
+              typo.mode == "legacy" and "unknown hybrid component" in typo.reason,
+              typo.reason[:120])
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def rehearsal(family: str, cell: str, qualification: str) -> bool:
@@ -184,6 +251,7 @@ def main() -> int:
     print(f"== promotion gate (candidate {args.family} / {args.cell} / "
           f"{args.qualification}) ==")
     section_shipped_manifest()
+    section_hybrid_routes()
     ready = rehearsal(args.family, args.cell, args.qualification)
     failed = [r for r in results if not r["pass"]]
     RECEIPTS.mkdir(parents=True, exist_ok=True)
