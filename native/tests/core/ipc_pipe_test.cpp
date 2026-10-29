@@ -680,4 +680,142 @@ ZT_TEST(ipc_pipe, serve_names_a_backend_it_cannot_load_and_a_directory_that_is_n
               cli::kExitFailure);
 }
 
+// ------------------------------------------------------------------------------------ what the core claims
+
+namespace {
+
+void write_text_file(const std::filesystem::path& path, const std::string& text) {
+  zt::write_file(path, std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(text.data()), text.size()));
+}
+
+struct ServeDirs {
+  std::filesystem::path manifests;
+  std::filesystem::path qualifications;
+};
+
+// A manifests directory holding the test family, and a directory of claims holding `claims` (file name, text).
+ServeDirs serve_dirs(const std::string& tag, const std::vector<std::pair<std::string, std::string>>& claims) {
+  const std::filesystem::path root = zt::scratch_dir() / ("claims_" + tag);
+  std::error_code ec;
+  std::filesystem::remove_all(root, ec);
+  std::filesystem::create_directories(root / "manifests", ec);
+  std::filesystem::create_directories(root / "claims", ec);
+  write_text_file(root / "manifests" / "ltx2_5_distilled.json", models::manifest_to_json(zt::rig::test_manifest()));
+  for (const auto& [name, text] : claims) write_text_file(root / "claims" / name, text);
+  return {root / "manifests", root / "claims"};
+}
+
+std::string claim_text(const std::string& family, const std::string& state, const std::string& backend) {
+  std::string text = R"({"schema": "zethus.qualification/1", "family": ")" + family + R"(", "state": ")" + state +
+                     R"(", "backend": ")" + backend + R"(")";
+  if (state != "build_verified") text += R"(, "cell": "test+cell", "receipts": ["outputs/receipts/example.json"])";
+  return text + "}";
+}
+
+// Runs `serve` with `args`, waits until it serves, asks it to shut down, and returns the one line it printed ("" when it
+// never served).
+std::string serve_and_stop(const std::vector<std::string>& args, const std::string& base) {
+  std::ostringstream out;
+  std::ostringstream err;
+  std::atomic<int> code{-1};
+  std::thread server([&] { code.store(cli::run(args, out, err)); });
+  Result<PipeNames> names = pipe_names(base);
+  ZT_REQUIRE_OK(names);
+  bool shut_down = false;
+  {
+    bool serving = false;
+    const auto until = std::chrono::steady_clock::now() + kLong;
+    while (!serving && code.load() < 0 && std::chrono::steady_clock::now() < until) {
+      serving = connect_pipe(names->control, 100ms).ok();
+    }
+    if (serving) {
+      PipeClient client(*names);
+      Command shutdown;
+      shutdown.body = ShutdownCmd{true};
+      shut_down = client.send_command(shutdown).ok() && !client.read_until("worker_stopped").empty();
+    }
+  }
+  server.join();
+  if (!shut_down) zt::record_failure(__FILE__, __LINE__, "serve exited " + std::to_string(code.load()) + "; it said: " + err.str());
+  return shut_down ? out.str() : std::string();
+}
+
+}  // namespace
+
+ZT_TEST(ipc_pipe, serve_refuses_a_claim_it_cannot_load_or_one_for_a_family_it_does_not_carry) {
+  const ServeDirs unknown = serve_dirs("unknown", {{"x.json", claim_text("no_such_family", "build_verified", "mock")}});
+  std::string unknown_err;
+  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("claimunknown"), "--manifests", path_to_utf8(unknown.manifests),
+                       "--qualifications", path_to_utf8(unknown.qualifications)},
+                      nullptr, &unknown_err),
+              cli::kExitFailure);
+  ZT_CHECK(contains(unknown_err, "no_such_family"));
+  ZT_CHECK(contains(unknown_err, "no manifest here carries"));
+
+  // A state outside the ladder: the core does not start, and the file is named.
+  const ServeDirs broken = serve_dirs("broken", {{"bad.json", claim_text("ltx25_distilled", "e2e_verifed", "mock")}});
+  std::string broken_err;
+  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("claimbroken"), "--manifests", path_to_utf8(broken.manifests),
+                       "--qualifications", path_to_utf8(broken.qualifications)},
+                      nullptr, &broken_err),
+              cli::kExitFailure);
+  ZT_CHECK(contains(broken_err, "bad.json"));
+  ZT_CHECK(contains(broken_err, "is not one of"));
+
+  std::string missing_err;
+  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("claimnodir"), "--manifests", path_to_utf8(unknown.manifests),
+                       "--qualifications", "Z:/there/is/no/such/directory"},
+                      nullptr, &missing_err),
+              cli::kExitFailure);
+  ZT_CHECK(contains(missing_err, "not a directory"));
+}
+
+ZT_TEST(ipc_pipe, serve_says_in_its_ready_line_what_it_claims_and_claims_only_on_the_backend_named) {
+  struct Case {
+    const char* tag;
+    const char* claim_backend;
+    const char* advertised;
+  };
+  for (const Case c : {Case{"here", "mock", "e2e_verified"}, Case{"elsewhere", "hip", "build_verified"}}) {
+    const ServeDirs dirs = serve_dirs(c.tag, {{"a.json", claim_text("ltx25_distilled", "e2e_verified", c.claim_backend)}});
+    const std::string base = unique_base(c.tag);
+    const std::string line = serve_and_stop({"serve", "--pipe-base", base, "--manifests", path_to_utf8(dirs.manifests),
+                                             "--qualifications", path_to_utf8(dirs.qualifications), "--step-delay-ms", "1"},
+                                            base);
+    ZT_REQUIRE(!line.empty());
+    Result<json::Value> ready = json::parse(line);
+    ZT_REQUIRE_OK(ready);
+    ZT_CHECK_EQ(zt::rig::string_at(*ready, {"backend"}), std::string("mock"));
+    ZT_CHECK_EQ(zt::rig::string_at(*ready, {"qualifications", "ltx25_distilled"}), std::string(c.advertised));
+  }
+}
+
+ZT_TEST(ipc_pipe, serve_finds_the_claims_beside_the_manifests_and_says_build_verified_without_any) {
+  // No claims anywhere: every carried family is claimed at the baseline.
+  const ServeDirs none = serve_dirs("none", {});
+  std::filesystem::remove_all(none.qualifications);
+  const std::string base_none = unique_base("none");
+  const std::string line_none = serve_and_stop({"serve", "--pipe-base", base_none, "--manifests", path_to_utf8(none.manifests)}, base_none);
+  ZT_REQUIRE(!line_none.empty());
+  Result<json::Value> ready_none = json::parse(line_none);
+  ZT_REQUIRE_OK(ready_none);
+  ZT_CHECK_EQ(zt::rig::string_at(*ready_none, {"qualifications", "ltx25_distilled"}), std::string("build_verified"));
+
+  // A `qualification` directory beside the manifests directory is found without being named.
+  const std::filesystem::path root = zt::scratch_dir() / "claims_beside";
+  std::error_code ec;
+  std::filesystem::remove_all(root, ec);
+  std::filesystem::create_directories(root / "manifests", ec);
+  std::filesystem::create_directories(root / "qualification", ec);
+  write_text_file(root / "manifests" / "ltx2_5_distilled.json", models::manifest_to_json(zt::rig::test_manifest()));
+  write_text_file(root / "qualification" / "a.json", claim_text("ltx25_distilled", "e2e_verified", "mock"));
+  const std::string base_beside = unique_base("beside");
+  const std::string line_beside =
+      serve_and_stop({"serve", "--pipe-base", base_beside, "--manifests", path_to_utf8(root / "manifests")}, base_beside);
+  ZT_REQUIRE(!line_beside.empty());
+  Result<json::Value> ready_beside = json::parse(line_beside);
+  ZT_REQUIRE_OK(ready_beside);
+  ZT_CHECK_EQ(zt::rig::string_at(*ready_beside, {"qualifications", "ltx25_distilled"}), std::string("e2e_verified"));
+}
+
 #endif  // _WIN32

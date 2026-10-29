@@ -10,8 +10,11 @@
 // the VAE decoders and the vocoder, muxed to a real video file; its receipt declares the hybrid
 // execution (the text encoder ran gateway-side) and names every component route that served.
 //
-// The qualification this earns is `build_verified` and nothing more (plan section 3): no model route is
-// enabled by any of this, and backend/app/engine/ipc/native_routes.json is not touched.
+// THE QUALIFICATION. A run is evidence for a claim, never the claim. What the core advertises as
+// model.<family>, and what a family job's receipt reports, is the claim in EngineConfig::qualifications
+// (native/qualification, models/qualification.hpp): build_verified unless a file there says more for this
+// backend and cites the receipts that earn it. No model route is enabled by any of this: routing is the
+// gateway's, and backend/app/engine/ipc/native_routes.json is not touched.
 //
 // Events are handed to an EventSink tagged with the control session that issued the command; the sink decides
 // which events channel carries them. The engine never blocks on a consumer.
@@ -33,6 +36,7 @@
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/ipc/messages.hpp"
 #include "zethus/models/manifest.hpp"
+#include "zethus/models/qualification.hpp"
 #include "zethus/runtime/result.hpp"
 
 namespace zethus::ipc {
@@ -74,8 +78,11 @@ struct EngineConfig {
   // The GEMM implementation the workload asks the backend for, by the name the backend lists for it. Empty: the
   // first one that supports the workload's types.
   std::string gemm_implementation;
-  // The model families this core carries. Each is advertised as model.<family>=build_verified.
+  // The model families this core carries. Each is advertised as model.<family>=<its claimed state>.
   std::vector<models::Manifest> manifests;
+  // What the core claims for those families (native/qualification, models/qualification.hpp). A family
+  // with no entry, or whose entry names another backend than `backend`, is claimed at build_verified.
+  std::vector<models::Qualification> qualifications;
   // Where the families' checkpoint files live: a manifest component's path resolves under this root
   // (models::checkpoint_root's convention). A family job reads its weights from here.
   std::filesystem::path checkpoint_root;
@@ -118,6 +125,11 @@ class JobEngine {
   // What the engine says about itself in HELLO_OK: the backend, the commands it implements, one
   // model.<family> per manifest.
   Capabilities capabilities() const;
+
+  // The qualification state this core claims for `family` on its backend: the claim in
+  // EngineConfig::qualifications that names both, else build_verified. It is the state the capabilities
+  // advertise and a family job's receipt reports.
+  std::string qualification_for(std::string_view family) const;
 
   // True for an id the engine will run a job for, with the family it resolves to ("" when it is not one).
   std::string resolve_family(std::string_view model_id) const;

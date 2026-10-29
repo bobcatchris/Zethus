@@ -34,6 +34,7 @@
 #include "zethus/models/digest.hpp"
 #include "zethus/models/ltx25.hpp"
 #include "zethus/models/manifest.hpp"
+#include "zethus/models/qualification.hpp"
 #include "zethus/runtime/paths.hpp"
 #include "zethus/runtime/strutil.hpp"
 
@@ -143,7 +144,7 @@ void print_help(std::ostream& out) {
          "  manifest verify [--manifest FILE] [--ckpts DIR] [--file-digest]\n"
          "                                                 compare the files with a manifest\n"
          "  serve [--pipe-base NAME] [--backend NAME] [--gemm-impl NAME] [--plugin-dir DIR] [--manifests DIR]\n"
-         "        [--step-delay-ms N] [--max-frame-mb N] [--max-sessions N] [--quiet]\n"
+         "        [--qualifications DIR] [--step-delay-ms N] [--max-frame-mb N] [--max-sessions N] [--quiet]\n"
          "                                                 speak the gateway protocol v1.1 on two named pipes,\n"
          "                                                 \\\\.\\pipe\\<base>-control and \\\\.\\pipe\\<base>-events\n"
          "                                                 (base: $ZETHUS_CORE_PIPE_BASE, else zethus-core).\n"
@@ -151,6 +152,11 @@ void print_help(std::ostream& out) {
          "                                                 chosen backend (default mock): it produces no media.\n"
          "                                                 A backend that runs on an accelerator needs the GPU\n"
          "                                                 lease (ZETHUS_GPU_LEASE_HELD=1).\n"
+         "                                                 The state each family is advertised at comes from\n"
+         "                                                 the claims in --qualifications (else\n"
+         "                                                 $ZETHUS_QUALIFICATIONS_DIR, else the qualification\n"
+         "                                                 directory beside the manifests): build_verified\n"
+         "                                                 unless a claim names this backend.\n"
          "\n"
          "The checkpoint root defaults to $ZETHUS_CKPTS_DIR, else ./ckpts.\n"
          "Exit status: 0 ok, 1 failed or differs, 2 usage.\n";
@@ -702,6 +708,39 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
   std::vector<std::string> families;
   for (const models::Manifest& m : manifests) families.push_back(std::string(models::canonical_family(m.family)));
 
+  // What the core claims for those families: --qualifications; else $ZETHUS_QUALIFICATIONS_DIR; else the
+  // `qualification` directory beside the manifests directory (native/manifests -> native/qualification).
+  // None found is not an error, the core then claims build_verified for every family. A claim that does not
+  // load is: a core that cannot say what it claims does not start. So is a claim for a family no manifest
+  // here carries, which can only be a misspelling.
+  std::vector<models::Qualification> qualifications;
+  std::optional<fs::path> qualification_dir;
+  {
+    std::string requested = p.value("qualifications");
+    if (requested.empty()) requested = env_text("ZETHUS_QUALIFICATIONS_DIR");
+    if (!requested.empty()) {
+      const fs::path named = path_from_utf8(requested);
+      if (!fs::is_directory(named, ec)) return fail(err, make_error(Errc::NotFound, "'" + requested + "' is not a directory"));
+      qualification_dir = absolute_or_same(named);
+    } else if (manifest_dir) {
+      const fs::path beside = manifest_dir->parent_path() / "qualification";
+      if (fs::is_directory(beside, ec)) qualification_dir = absolute_or_same(beside);
+    }
+  }
+  if (qualification_dir) {
+    Result<std::vector<models::Qualification>> loaded = models::load_qualifications(*qualification_dir);
+    if (!loaded) return fail(err, loaded.error());
+    qualifications = std::move(loaded).value();
+    for (const models::Qualification& q : qualifications) {
+      const std::string_view claimed = models::canonical_family(q.family);
+      if (std::find(families.begin(), families.end(), claimed) == families.end()) {
+        return fail(err, make_error(Errc::InvalidArgument,
+                                    "the claim for the family '" + q.family + "' in '" + path_to_utf8(*qualification_dir) +
+                                        "' names a family that no manifest here carries"));
+      }
+    }
+  }
+
   const bool quiet = p.flag("quiet");
   ipc::ServerOptions options;
   options.auth_token = env_text("ZETHUS_CORE_TOKEN");
@@ -722,6 +761,7 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
   engine.gemm_implementation = p.value("gemm-impl");
   engine.step_delay = std::chrono::milliseconds(static_cast<long long>(*delay));
   engine.manifests = std::move(manifests);
+  engine.qualifications = qualifications;
   engine.checkpoint_root = models::checkpoint_root(fs::current_path());
   engine.output_dir = fs::path("outputs");
   const std::string ffmpeg_given = env_text("ZETHUS_FFMPEG");
@@ -762,6 +802,12 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
   ready.key("families").begin_array();
   for (const std::string& family : families) ready.value(family);
   ready.end_array();
+  // The state each carried family is advertised at on this backend, so a log shows what the core claims.
+  ready.key("qualifications").begin_object();
+  for (const std::string& family : families) {
+    ready.key(family).value(std::string(models::claimed_state(qualifications, family, backend)));
+  }
+  ready.end_object();
   ready.key("manifests_dir");
   if (manifest_dir) {
     ready.value(path_to_utf8(*manifest_dir));
@@ -825,7 +871,8 @@ int run(const std::vector<std::string>& args, std::ostream& out, std::ostream& e
     Result<Parsed> p = parse_args(
         args, 1,
         Spec{{"quiet"},
-             {"pipe-base", "backend", "gemm-impl", "plugin-dir", "manifests", "step-delay-ms", "max-frame-mb", "max-sessions"},
+             {"pipe-base", "backend", "gemm-impl", "plugin-dir", "manifests", "qualifications", "step-delay-ms",
+              "max-frame-mb", "max-sessions"},
              0,
              0});
     if (!p) return usage_error(err, p.error().message);

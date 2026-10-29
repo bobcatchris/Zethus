@@ -1,0 +1,12 @@
+{
+  "schema": "zethus.qualification/1",
+  "family": "ltx25_distilled",
+  "state": "e2e_verified",
+  "backend": "hip",
+  "cell": "windows+gfx1100",
+  "receipts": [
+    "outputs/receipts/20261029_z094_native_proof.json",
+    "outputs/receipts/20261029_z094_real_content.json"
+  ],
+  "note": "A fixed-seed 640x384, 17-frame job completes on the HIP core with byte-identical stage latents across runs, produces a coherent prompt-faithful video from the engine's own encoded text, and stays inside the memory bar with 0.0 MB of shared-memory spill. It does not assert the numeric floors of the Phase 2 gate (latent cosine, PSNR against a legacy reference): the core's noise stream is not the engine's, and the gate's form and its co-sign are Z-123's. To withdraw the claim, set state to build_verified."
+}

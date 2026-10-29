@@ -16,6 +16,13 @@ zethus_add_test(models_test
     SOURCES models/models_test.cpp
     LIBS zethus_models)
 
+# What a core claims for a family (models/qualification.hpp): the file format and its refusals, the binding to
+# the backend the evidence was earned on, the directory loader, and the repository's own claims checked against
+# the manifests they name and the receipts they cite.
+zethus_add_test(qualification_test
+    SOURCES models/qualification_test.cpp
+    LIBS zethus_models)
+
 # The "backends" command loads the plugins built beside the program, so the mock plugin must exist first.
 zethus_add_test(cli_test
     SOURCES core/cli_test.cpp

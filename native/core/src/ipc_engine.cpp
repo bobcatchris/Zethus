@@ -312,9 +312,14 @@ Capabilities JobEngine::capabilities() const {
   add("unsupported_commands", "upscale,enhance_prompt,benchmark");
   add("conformance_model_ids", "mock,conformance");
   for (const models::Manifest& manifest : config_.manifests) {
-    add("model." + std::string(models::canonical_family(manifest.family)), "build_verified");
+    const std::string family(models::canonical_family(manifest.family));
+    add("model." + family, qualification_for(family));
   }
   return caps;
+}
+
+std::string JobEngine::qualification_for(std::string_view family) const {
+  return std::string(models::claimed_state(config_.qualifications, family, config_.backend));
 }
 
 std::string JobEngine::resolve_family(std::string_view model_id) const {
@@ -943,7 +948,7 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   w.key("execution_mode").value("hybrid");
   w.key("engine").value("zethus-core");
   w.key("workload").value(fields.scheduler);
-  w.key("qualification").value("build_verified");
+  w.key("qualification").value(qualification_for(job->model.family));
   w.key("produced_media").value(true);
   w.key("output_file").value(done->output_file.string());
   w.key("video_url").null();

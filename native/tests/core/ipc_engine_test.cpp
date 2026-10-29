@@ -123,6 +123,46 @@ ZT_TEST(ipc_engine, it_says_what_it_is_and_which_families_it_carries) {
   for (const Capability& c : caps) ZT_CHECK(c.value != "e2e_verified" && c.value != "production_enabled");
 }
 
+ZT_TEST(ipc_engine, a_family_is_advertised_at_the_state_its_claim_names_on_the_backend_the_claim_names) {
+  EngineConfig config = zt::rig::engine_config();
+  models::Qualification claim;
+  claim.family = "ltx2_5_distilled";  // the older spelling is the same family
+  claim.state = "e2e_verified";
+  claim.backend = "mock";
+  claim.cell = "test+cell";
+  claim.receipts = {"outputs/receipts/example.json"};
+  config.qualifications.push_back(claim);
+  {
+    Fixture f(config);
+    const Capabilities caps = f.engine.capabilities();
+    ZT_REQUIRE(find_capability(caps, "model.ltx25_distilled").has_value());
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "model.ltx25_distilled")), std::string("e2e_verified"));
+    ZT_CHECK_EQ(f.engine.qualification_for("ltx25_distilled"), std::string("e2e_verified"));
+    ZT_CHECK_EQ(f.engine.qualification_for("ltx2_5_distilled"), std::string("e2e_verified"));
+    ZT_CHECK_EQ(f.engine.qualification_for("some_other_family"), std::string("build_verified"));
+  }
+  // The same claim, earned on another backend, does not hold on this one: a core never advertises more
+  // than the backend it runs has been shown to do.
+  config.qualifications[0].backend = "hip";
+  {
+    Fixture f(config);
+    const Capabilities caps = f.engine.capabilities();
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "model.ltx25_distilled")), std::string("build_verified"));
+    ZT_CHECK_EQ(f.engine.qualification_for("ltx25_distilled"), std::string("build_verified"));
+  }
+  // The conformance workload is not a family and is never claimed at more than build_verified.
+  config.qualifications[0].backend = "mock";
+  {
+    Fixture f(config);
+    const std::vector<std::string> events = run_to_release(f, "claim-conformance", zt::rig::generate_spec("mock", 1, 7));
+    ZT_CHECK(!events.empty());
+    const json::Value done = outcome_of(f.sink, "job_completed", "claim-conformance");
+    const json::Value* result = done.find("result");
+    ZT_REQUIRE(result != nullptr);
+    ZT_CHECK_EQ(zt::rig::string_at(*result, {"qualification"}), std::string("build_verified"));
+  }
+}
+
 ZT_TEST(ipc_engine, a_model_id_resolves_by_family_by_file_or_by_a_reserved_name) {
   Fixture f(zt::rig::engine_config());
   ZT_CHECK_EQ(f.engine.resolve_family("ltx25_distilled"), std::string("ltx25_distilled"));
