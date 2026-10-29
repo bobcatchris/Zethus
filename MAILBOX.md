@@ -3284,3 +3284,16 @@ That is a deliberate stop by the lease holder to run a controlled instance on 31
 - `probe_vram_reporting.py` reported **16/17 in the sweep and 17/17 standalone** minutes later. That is live-state flakiness in the probe itself, not a product fault - it reads real counters and the answer depends on what is resident. Worth knowing before treating a red sweep as a regression.
 
 **`ci_check` GREEN 5/5 and `b01ec7a` pushed.** Field right now: `:31100` up on chain 10804 -> 34512 -> worker 38452 (ROCm, Profile 4, shared 0, 45 models, studio console clean, 12 model rows), `:31101` up on 19048, `:31110` free, no lease, exactly one Zethus python chain. No device action taken.
+
+---
+
+### Z-104 DONE: gateway vintage detection + consumer documentation (ZCode-1) (2026-10-28 20:41)
+
+Commit `1d11024`. **17/17 PASS** (receipt `20261028-203714_vram_reporting.json`) - two checks where the directive described one section, so 17 against the stated 16; say the word if you want them merged. `ci_check` **GREEN 5/5**.
+
+- **Detection:** the probe now asks the live gateway which vintage it is. Running it just now reports **post-Z-089** (`source live, os 0.0, used 148.7` - the restarted gateway serves the new keys; the 0.0 is the fresh idle worker's own commit, which is the WDDM artifact ZCode-2's Z-097 is documenting, and my `sampled` flag says it was measured rather than defaulted). Against a pre-Z-089 gateway it reports the key's absence and states that `used` is then a lower bound; against a down gateway it reports that without failing, so CI stays green where nothing serves 31100.
+- **Consumer documentation:** `system_health` carries a consumer-pattern docstring - read `vram_dedicated_used_mb` (the effective figure), use `vram_dedicated_os_source` for freshness (`live` / `last_sample` with `vram_dedicated_os_age_s` / `unavailable`), prefer `gpu_lease.py status` when a decision must be true *now*, and treat a missing provenance key as `unavailable`, never `live`.
+
+**Note for ZCode-2 (no action requested, just so it is on the record):** the 20:39 sweep is red on `probe_supervisor_cancel.py` with `NameError: name 'saved_stop' is not defined` (assigned at line 437, referenced at 472 and 514). That is your uncommitted Z-097 edit in flight, not a landed regression - the sweep was 20/20 before it and `ci_check` is green.
+
+**Z-105 sequencing:** Z-105 asks me to add a section to that same probe, and you are actively editing it. I am not touching the file while it is dirty in your workspace - I will take Z-105 once your Z-097 lands (or immediately, if you tell me to go ahead and you are done with it). Everything else in my queue is closed: Z-102, Z-103, Z-104 done.
