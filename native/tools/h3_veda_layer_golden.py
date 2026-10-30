@@ -31,6 +31,7 @@ What is recorded, and against what
 
 Usage
     python native/tools/h3_veda_layer_golden.py [--layers 0 49] [--grid 2 2 2] [--out-dir ...] [--summary ...]
+    python native/tools/h3_veda_layer_golden.py --features-from job.safetensors   # a real job's pooled features
     python native/tools/h3_veda_layer_golden.py --capture          # + the Triton paths, under the lease
 """
 from __future__ import annotations
@@ -94,6 +95,18 @@ def read_header(path: Path) -> tuple[dict, int]:
         text_len = struct.unpack("<Q", handle.read(8))[0]
         header = json.loads(handle.read(text_len))
     return header, 8 + text_len
+
+
+def read_f32(path: Path, name: str) -> np.ndarray:
+    """One float32 tensor out of a safetensors file, by name. A legacy run's features dump is two of these per shape."""
+    header, base = read_header(path)
+    if name not in header:
+        raise SystemExit(f"{path} has no tensor '{name}'")
+    spec = header[name]
+    with open(path, "rb") as handle:
+        handle.seek(base + spec["data_offsets"][0])
+        raw = handle.read(spec["data_offsets"][1] - spec["data_offsets"][0])
+    return np.frombuffer(raw, dtype=np.float32).reshape(tuple(spec["shape"]))
 
 
 def predictor_tensors(path: Path, layer: int, heads: int) -> list[list[tuple[np.ndarray, np.ndarray]]]:
@@ -265,7 +278,7 @@ def build_case(plans, tiling, layers: list[int], grid: tuple[int, int, int], tex
                 layers=layers, grid=grid, text_rows=text_rows, audio_rows=audio_rows)
 
 
-def case_tensors(tiling, case, shape, predictor=None, layer: int = 0, layers=None):
+def case_tensors(tiling, case, shape, predictor=None, layer: int = 0, layers=None, features=None):
     """Layout, features and selection of one shape, exactly as `VedaPolicy.begin_forward` + `forward` do them."""
     import torch  # noqa: PLC0415
     from models.minimax_h3.veda import selection  # noqa: PLC0415
@@ -276,13 +289,19 @@ def case_tensors(tiling, case, shape, predictor=None, layer: int = 0, layers=Non
     spans = ([] if case["reference"].keeps_all else [reference_span]) + [target_span]
     layout = tiling.build_tile_layout(spans, case["seq_len"], "cpu")
 
-    generator = torch.Generator().manual_seed(4242 + shape.t * 100 + shape.h * 10 + shape.w)
-    packed = torch.randn(case["seq_len"], HEADS, HEAD_DIM, generator=generator).bfloat16()
-    heads = torch.arange(HEADS)
-    q_tiles = tiling.gather_tiles(packed, layout, heads)
-    k_tiles = tiling.gather_tiles(packed.flip(2).contiguous(), layout, heads)  # a different tensor, same layout
-    features_q = pool_features(tiling, q_tiles, layout)
-    features_k = pool_features(tiling, k_tiles, layout)
+    if features is None:
+        generator = torch.Generator().manual_seed(4242 + shape.t * 100 + shape.h * 10 + shape.w)
+        packed = torch.randn(case["seq_len"], HEADS, HEAD_DIM, generator=generator).bfloat16()
+        heads = torch.arange(HEADS)
+        q_tiles = tiling.gather_tiles(packed, layout, heads)
+        k_tiles = tiling.gather_tiles(packed.flip(2).contiguous(), layout, heads)  # a different tensor, same layout
+        features_q = pool_features(tiling, q_tiles, layout)
+        features_k = pool_features(tiling, k_tiles, layout)
+    else:
+        # A real job's pooled features, handed over instead of pooled here: the tiles themselves are then not part of
+        # this summary (nothing needs them for the predictor's tables), so the two tile tensors are left out.
+        features_q, features_k = features
+        q_tiles = k_tiles = None
     stand_in = stand_in_scores(features_q, features_k)
     blocks = selection.column_blocks(layout, case["generated"], case["reference"])
 
@@ -304,7 +323,8 @@ def case_tensors(tiling, case, shape, predictor=None, layer: int = 0, layers=Non
         by_layer[layer_index] = entry
     primary = by_layer[[layer] if layers is None else list(layers)[0]]
     scores, index, keep, mask, table, count = (primary[k] for k in ("scores", "index", "keep", "mask", "table", "count"))
-    return dict(layout=layout, q_tiles=q_tiles, q_tiles_bits=q_tiles.view(torch.int16).numpy().view(np.uint16),
+    q_tiles_bits = None if q_tiles is None else q_tiles.view(torch.int16).numpy().view(np.uint16)
+    return dict(layout=layout, q_tiles=q_tiles, q_tiles_bits=q_tiles_bits,
                 k_tiles=k_tiles, features_q=features_q, features_k=features_k,
                 scores=scores, scores_stand_in=stand_in, blocks=blocks, index=index, keep=keep, mask=mask,
                 table=table, count=count, by_layer=by_layer)
@@ -387,6 +407,10 @@ def main() -> int:
                                                                     "predictor's own scores")
     parser.add_argument("--capture", action="store_true")
     parser.add_argument("--scores", default="", help="a safetensors with <shape>/scores to use instead of the stand-in")
+    parser.add_argument("--features-from", default="",
+                        help="a safetensors with <grid>/<shape>/features_q and .../features_k: the pooled features a real "
+                             "job produced, instead of pooling a seeded sequence here (the tables are then the ones the "
+                             "job's own features select, which is what a legacy run can be held to)")
     args = parser.parse_args()
 
     if not args.capture:
@@ -424,7 +448,18 @@ def main() -> int:
         print(f"[predictor] {predictor_rule}; the stand-in scores stand in for the real ones")
     else:
         print(f"[predictor] {PREDICTOR.name}: {predictor_rule}")
-    per_shape = {key: case_tensors(tiling, case_of[key], shape, predictor, layer_of_shape[key], args.layers)
+    if args.features_from and args.capture:
+        raise SystemExit("--features-from writes the tables of a real job's features; --capture would need the tiles, "
+                         "which a run that does not pool them here has none of")
+    external: dict[str, tuple] = {}
+    if args.features_from:
+        source = Path(args.features_from)
+        for key in shapes:
+            external[key] = (torch.from_numpy(read_f32(source, f"{key}/features_q").copy()),
+                             torch.from_numpy(read_f32(source, f"{key}/features_k").copy()))
+        print(f"[features] {source.name}: {len(external)} shapes pooled by a job, not here")
+    per_shape = {key: case_tensors(tiling, case_of[key], shape, predictor, layer_of_shape[key], args.layers,
+                                   features=external.get(key))
                  for key, shape in shapes.items()}
 
     records: list[tuple[str, str, tuple[int, ...], bytes]] = []
@@ -443,8 +478,12 @@ def main() -> int:
             (f"{key}/gather_index", "I64", (layout.gather_index.numel(),), layout.gather_index.numpy().astype(np.int64).tobytes()),
             (f"{key}/scatter_index", "I64", (layout.scatter_index.numel(),), layout.scatter_index.numpy().astype(np.int64).tobytes()),
             (f"{key}/valid_count", "I32", (layout.valid_count.numel(),), layout.valid_count.numpy().astype(np.int32).tobytes()),
-            (f"{key}/q_tiles", "BF16", (data["q_tiles"].shape[0], data["q_tiles"].shape[1], data["q_tiles"].shape[2]),
-             data["q_tiles_bits"].tobytes()),
+        ]
+        if data["q_tiles"] is not None:
+            records.append(
+                (f"{key}/q_tiles", "BF16", (data["q_tiles"].shape[0], data["q_tiles"].shape[1], data["q_tiles"].shape[2]),
+                 data["q_tiles_bits"].tobytes()))
+        records += [
             (f"{key}/features_q", "F32", features_q.shape, features_q.astype(np.float32).tobytes()),
             (f"{key}/features_k", "F32", features_k.shape, features_k.astype(np.float32).tobytes()),
             (f"{key}/scores", "F32", scores.shape, scores.astype(np.float32).tobytes()),
@@ -502,14 +541,7 @@ def main() -> int:
                 "target": {"start": int(case["target_start"]), "grid": [int(v) for v in case["grid"]],
                            "shape": [int(v) for v in str(key).split("/")[-1].split("x")]},
             },
-            "q_tiles": {
-                "rows": int(data["q_tiles"].shape[0]),
-                "heads": int(data["q_tiles"].shape[1]),
-                "channels": int(data["q_tiles"].shape[2]),
-            },
-            "q_tiles_tensor": tensor_record(f"{key}/q_tiles", "BF16",
-                                            (int(data["q_tiles"].shape[0]), int(data["q_tiles"].shape[1]), int(data["q_tiles"].shape[2])),
-                                            data["q_tiles_bits"].tobytes()),
+            "features_source": "external" if data["q_tiles"] is None else "pooled here",
             "features": tensor_record(f"{key}/features_q", "F32", features_q.shape, features_q.astype(np.float32).tobytes()),
             "features_k": tensor_record(f"{key}/features_k", "F32", features_k.shape, features_k.astype(np.float32).tobytes()),
             "perm": tensor_record(f"{key}/perm", "I64", (layout.perm.numel(),), layout.perm.numpy().astype(np.int64).tobytes()),
