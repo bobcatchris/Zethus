@@ -47,6 +47,9 @@
 #include "zethus/veda/selection.hpp"
 #include "zethus/backend/ops.hpp"
 #include "zethus/core/backend_host.hpp"
+#include "zethus/core/h3_layout.hpp"
+#include "zethus/core/h3_vsa.hpp"
+#include "zethus/core/vsa_layout.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/formats/safetensors.hpp"
 #include "zethus/hip/attn.hpp"
@@ -2879,4 +2882,161 @@ ZT_TEST(hip_veda_vsa_bench, the_per_layer_operations_at_the_product_envelope) {
                 gated_ms, total, 50.0 * total / 1000.0);
     ZT_CHECK(total > 0.0);
   }
+}
+
+
+// ------------------------------------------------------------------------------------------------ VSA on the card (Z-148 C)
+// Cursor's VSA provider drives every layer from the plugin ABI, so the card half of stage C is this: one provider, one job,
+// one layer, run through the mock plugin (the host reference) and through the HIP plugin, and compared the way the two
+// implementations can be compared - the kept-tile counts and the tiles themselves, and the output within the noise of two
+// different GEMM orders and a 32-key sparse kernel against Triton's 64-key one, not bit for bit.
+ZT_TEST(hip_veda_vsa_card, the_provider_runs_the_same_layer_on_the_card_as_on_the_host) {
+  if (!lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+
+  constexpr std::uint32_t kDim = 128;
+  constexpr std::uint32_t kHeads = 2;
+
+  // A job small enough to hold the whole layer: 14 text rows and the audio, two keyframes of one frame each, and a target
+  // video of 4 x 8 x 16 tokens, which is 8 tiles of 4 x 4 x 8.
+  zethus::h3::LayoutSpec spec;
+  spec.text_tags.assign(20, static_cast<std::uint8_t>(zethus::h3::kModalityText));
+  spec.latent_frames = 4;
+  spec.latent_height = 8;
+  spec.latent_width = 16;
+  spec.audio_latents = 6;
+  zethus::h3::Keyframe first;
+  first.anchor = zethus::h3::Anchor::First;
+  zethus::h3::Keyframe last;
+  last.anchor = zethus::h3::Anchor::Last;
+  spec.keyframes = {first, last};
+  zethus::Result<zethus::h3::PackedLayout> packed = zethus::h3::build_packed_layout(spec);
+  ZT_REQUIRE_OK(packed);
+  const zethus::h3::VedaLayout veda = zethus::h3::build_veda_layout(spec, packed.value());
+
+  const zethus::vsa::JobSpans spans = zethus::vsa::job_spans(packed.value(), veda);
+  zethus::Result<zethus::vsa::TileLayout> layout =
+      zethus::vsa::build_tile_layout(packed.value().tokens, spans.dense, spans.regions, 128, 0.5, 0.1);
+  ZT_REQUIRE_OK(layout);
+  ZT_CHECK(layout.value().n_tiles() > 1);
+
+  const std::size_t tokens = packed.value().tokens;
+  const std::size_t row = static_cast<std::size_t>(kHeads) * kDim;
+  std::vector<std::uint16_t> q(tokens * row), k(tokens * row), v(tokens * row), gate(tokens * row);
+  std::uint32_t state = 7717u;
+  const auto next = [&state]() {
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    return state;
+  };
+  const auto noise = [&next]() { return static_cast<float>(static_cast<std::int32_t>(next() % 20001u) - 10000) / 10000.0f; };
+  // Rows of one tile share an offset in q and in k, so the tile means differ widely and the selection has something to choose.
+  std::vector<std::uint32_t> tile_of(tokens, 0);
+  for (std::size_t slot = 0; slot < layout.value().perm.size(); ++slot) {
+    if (layout.value().perm[slot] >= 0) {
+      tile_of[static_cast<std::size_t>(layout.value().perm[slot])] = static_cast<std::uint32_t>(slot / 128);
+    }
+  }
+  std::vector<float> a(layout.value().n_tiles() * row), b(a.size());
+  for (float& x : a) x = noise() * 1.2f;
+  for (float& x : b) x = noise() * 1.2f;
+  for (std::size_t r = 0; r < tokens; ++r) {
+    for (std::size_t i = 0; i < row; ++i) {
+      const std::size_t at = r * row + i;
+      q[at] = zethus::f32_to_bf16(noise() * 0.6f + a[tile_of[r] * row + i]);
+      k[at] = zethus::f32_to_bf16(noise() * 0.6f + b[tile_of[r] * row + i]);
+      v[at] = zethus::f32_to_bf16(noise() * 1.5f);
+      gate[at] = zethus::f32_to_bf16(noise());
+    }
+  }
+
+  // The layer through one backend: the provider, its job, the call, and the output read back as float32.
+  struct Run {
+    std::vector<float> out;
+    std::uint32_t kept_tiles{0};
+    std::uint32_t chunks{0};
+    double ms{0.0};
+  };
+  const auto run_on = [&](const char* backend) {
+    const zethus::host::Plugin plugin = load_plugin(backend);
+    zethus::Result<zethus::host::Context> created = plugin.create_context(0);
+    ZT_REQUIRE_OK(created);
+    zethus::host::Context& ctx = created.value();
+    zethus::h3::VsaOptions options;
+    options.sparsity = 0.5;
+    zethus::Result<std::unique_ptr<zethus::h3::H3VsaAttention>> made =
+        zethus::h3::H3VsaAttention::create(ctx, options);
+    ZT_REQUIRE_OK(made);
+    zethus::h3::H3VsaAttention& module = *made.value();
+    ZT_REQUIRE_OK(module.begin_job(packed.value(), veda));
+    ZT_REQUIRE_OK(module.begin_step(0, 8, 0.0));
+    const auto upload = [&ctx](const auto& values) {
+      zethus::Result<zethus::host::Buffer> buffer =
+          ctx.allocate(std::max<std::uint64_t>(values.size() * sizeof(values[0]), 16));
+      ZT_REQUIRE_OK(buffer);
+      ZT_REQUIRE_OK(ctx.upload(buffer.value(), 0,
+                               std::span<const std::byte>(reinterpret_cast<const std::byte*>(values.data()),
+                                                          values.size() * sizeof(values[0]))));
+      return std::move(buffer).value();
+    };
+    zethus::host::Buffer dev_q = upload(q);
+    zethus::host::Buffer dev_k = upload(k);
+    zethus::host::Buffer dev_v = upload(v);
+    zethus::host::Buffer dev_gate = upload(gate);
+    // The output starts as NaN in every row, the spare row included, so a row nothing wrote cannot pass for a result.
+    const std::vector<std::uint16_t> nan(tokens * row + row, 0x7FC0);
+    zethus::host::Buffer dev_out = upload(nan);
+
+    zethus::h3::AttentionCall call;
+    call.context = &ctx;
+    call.layer = 3;
+    call.tokens = static_cast<std::uint32_t>(tokens);
+    call.heads = kHeads;
+    call.head_dim = kDim;
+    call.activation = zethus::DType::BF16;
+    call.q = &dev_q;
+    call.k = &dev_k;
+    call.v = &dev_v;
+    call.out = &dev_out;
+    call.gate = &dev_gate;
+    // Twice: the first call carries the plugin's module loads and the provider's own first allocations, the second is
+    // what a layer costs once the job is warm. Both are layers of the same job and the same call.
+    ZT_REQUIRE_OK(module.attend(call));
+    ZT_REQUIRE_OK(ctx.synchronize());
+    const auto started = std::chrono::steady_clock::now();
+    ZT_REQUIRE_OK(module.attend(call));
+    ZT_REQUIRE_OK(ctx.synchronize());
+    Run run;
+    run.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    std::vector<std::uint16_t> bits(tokens * row + row, 0);
+    ZT_REQUIRE_OK(ctx.download(dev_out, 0,
+                               std::span<std::byte>(reinterpret_cast<std::byte*>(bits.data()), bits.size() * 2)));
+    run.out.resize(tokens * row);
+    for (std::size_t i = 0; i < run.out.size(); ++i) run.out[i] = zethus::bf16_to_f32(bits[i]);
+    run.kept_tiles = static_cast<std::uint32_t>(module.stats().kept_tiles);
+    run.chunks = static_cast<std::uint32_t>(module.stats().chunks);
+    return run;
+  };
+
+  const Run host = run_on("mock");
+  const Run card = run_on("hip");
+  ZT_REQUIRE_EQ(card.out.size(), host.out.size());
+  double difference = 0.0, magnitude = 0.0, max_abs = 0.0;
+  for (std::size_t i = 0; i < host.out.size(); ++i) {
+    const double d = static_cast<double>(card.out[i]) - static_cast<double>(host.out[i]);
+    difference += d * d;
+    magnitude += static_cast<double>(host.out[i]) * static_cast<double>(host.out[i]);
+    max_abs = std::max(max_abs, std::fabs(d));
+  }
+  const double rel = magnitude > 0.0 ? std::sqrt(difference / magnitude) : 0.0;
+  std::printf("    [vsa card] %zu tokens x %u heads, %u tiles: the card kept %u tiles in %u chunks against the host's %u in "
+              "%u, output rel L2 %.3e max |d| %.3e, %.2f ms on the card against %.2f ms on the host\n",
+              tokens, kHeads, layout.value().n_tiles(), card.kept_tiles, card.chunks, host.kept_tiles, host.chunks, rel,
+              max_abs, card.ms, host.ms);
+  // The tile counts are the provider's own accounting and must agree; the kept tiles may differ only where a score sits
+  // inside the two GEMMs' difference, and the output is held to the bf16 noise of two implementations of the same
+  // attention rather than to bits.
+  ZT_CHECK_EQ(card.chunks, host.chunks);
+  ZT_CHECK_EQ(card.kept_tiles, host.kept_tiles);
+  ZT_CHECK(rel <= 5e-3);
 }
