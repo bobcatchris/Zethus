@@ -204,7 +204,32 @@
       "latent_std_rel_dev_max": 0.004,
       "latent_abs_max_rel_dev_max": 0.074,
       "ruling": "2026-10-29 Lead ruling 19:52 (MAILBOX 2bc772c), Option (N) ratified for Phase 3; carried to Z-148 unchanged. The FastH3 anchor arm accepts byte-identical reproducibility across repeat sessions paired with statistical parity against the Z-148 anchor (the same ruled form, held against this family's own measured reference).",
-      "vae_output_psnr_db_min": 32.0
+      "vae_output_psnr_db_min": 32.0,
+      "applies_to": "a dense pair. It is NOT the bound for a sparse (VSA) pair: Z-148 stage E measured the engine failing these three numbers against its own anchor when a handful of bf16 values move by one ulp (MAILBOX 07:46), so a bound only a bit-identical run can meet is not a parity bound. The sparse pair is judged against latent_envelope below."
+    },
+    "latent_envelope": {
+      "status": "proposed",
+      "applies_to": "the VSA pair: a native FastH3 Omni run under vsa against the Z-148 legacy VSA anchor. It does not apply to a dense pair (tensor.* above governs those) and it does not promote anything.",
+      "provenance": "native/tests/data/h3_fasth3_noise_floor.json",
+      "provenance_commit": "8c2e134",
+      "derivation": "A bound is admitted only where two measured populations separate, and it is placed as close to the population it must accept as the separation allows. Population 1 is the engine against its own VSA anchor with one-ulp bf16 noise on every block (five draws at sigma 4e-4 and 1.6e-3; the sigma 1e-4 draw is bit-identical and is excluded as a control). Population 2 is the same job run on the wrong attention path (engine dense vs engine VSA, native dense vs native VSA): if VSA were silently swapped for dense, the latents land here. A bound between the two separates 'the sparse path ran and noise moved it' from 'the sparse path did not run'. The numbers are computed from the provenance file by probe_phase3_gate.py on every run, so they cannot be hand-edited into agreement.",
+      "video_cosine_min": 0.7,
+      "audio_cosine_min": 0.99,
+      "std_rel_dev_max": 0.01,
+      "abs_max_rel_dev_max": null,
+      "abs_max_note": "DELIBERATELY ABSENT. On this family the abs_max relative deviation is a one-value statistic whose noise population (up to 0.1972 across five engine draws) reaches above every wrong-attention-path draw (0.1372-0.1549), so it cannot separate the two populations. A bound that both a right and a wrong implementation can pass is worse than no bound: it reads as a check. The statistic stays in the receipt as evidence and is not judged here.",
+      "dense_control_cosine_min": 0.9,
+      "dense_control_note": "Native dense against engine dense, >= 0.90. This is the DiT/W8A8/sampler evidence independent of the sparse path: native 0.9286 against the engine's own dense noise floor of 0.9206. It is a diagnostic run (the pinned manifest declares vsa only), so it is evidence and never a pass condition on the VSA job.",
+      "separating_interval": {
+        "noise_floor_video_min": 0.7254484253219708,
+        "noise_floor_audio_min": 0.993729723041009,
+        "noise_floor_std_max": 0.008546644602133153,
+        "wrong_mode_video_max": 0.40664811289429,
+        "wrong_mode_audio_max": 0.8096512860843985,
+        "wrong_mode_std_min": 0.06331500909992127,
+        "dense_self_video_cosine": 0.9206284395347029
+      },
+      "ratification": "PROPOSED by QA (ZCode-QA) from the measured populations; NOT in force. Until the Lead ratifies it (status becomes 'ratified'), probe_phase3_gate.py reports the sparse pair against it but grants nothing: no e2e_verified, no qualification file, native_routes.json unchanged. Ratifying it does not promote the family either - promotion is the Lead's cell and its evidence is the bit-exact selection contract plus the dense control, never a latent cosine alone."
     },
     "audio": {
       "rms_relative_tolerance": 0.02,

@@ -118,8 +118,8 @@ class OpDesc15(OpDesc14):
     Only the field names and order matter to this probe: it builds a descriptor of the right size and lets the
     backend judge the values, which is what the struct_size guard is for.
     """
-    _fields_ = [("veda_head_first", c_int64), ("veda_tile_slots", c_int64), ("veda_video_tiles", c_int64),
-                ("veda_in_stride", c_int64), ("veda_out_stride", c_int64)]
+    _fields_ = [("veda_head_first", c_int64), ("veda_tile_slots", c_int64), ("veda_row_stride", c_int64),
+                ("veda_out_stride", c_int64), ("veda_video_tiles", c_int64)]
 
 
 # What 1.1 appends after gemm_run. A 1.0 host never reads past gemm_run, so ApiTable (1.0) stays valid on a 1.1 plugin.
@@ -141,19 +141,55 @@ class ApiTable11(ctypes.Structure):
                 ("reserved", c_uint32)] + TABLE_FIELDS_1_1
 
 
+# What ABI 1.10 appends after op_run: a mark on the stream, an upload ordered after a mark, and the fence that waits
+# for the uploads to land. A host that only needs 1.9 never reads past op_run, so ApiTable11 stays valid on a 1.10
+# plugin, and nothing after 1.10 appended to the table - 1.11 through 1.14 added operation kinds only.
+TABLE_FIELDS_1_10 = TABLE_FIELDS_1_1 + [
+    ("context_mark", ctypes.CFUNCTYPE(c_int32, c_void_p, POINTER(c_uint64), ERROR_FN)),
+    ("buffer_upload_async", ctypes.CFUNCTYPE(c_int32, c_void_p, c_uint64, c_uint64, c_void_p, c_uint64, c_uint64,
+                                             ERROR_FN)),
+    ("context_fence_uploads", ctypes.CFUNCTYPE(c_int32, c_void_p, ERROR_FN)),
+]
+
+
+class ApiTable110(ctypes.Structure):
+    """The 1.10 view: the 1.1 prefix plus op_check/op_run and the three upload entries."""
+    _fields_ = [("struct_size", c_uint32), ("abi_major", c_uint32), ("abi_minor", c_uint32),
+                ("reserved", c_uint32)] + TABLE_FIELDS_1_10
+
+
 OP_ROW_NORM, OP_BIAS_ADD, OP_GELU_TANH, OP_SOFTMAX_ROWS, OP_HEADS_SPLIT, OP_HEADS_MERGE, OP_GATED_RESIDUAL = 1, 2, 3, 4, 5, 6, 7
 OP_ADD, OP_DEPTH_TO_SPACE, OP_CONV = 8, 9, 10  # ABI 1.2
 # ABI 1.4 (Z-145): the Veda sparse and Flash dense attention operations Z-127 embeds as extern "C" kernels.
 OP_FLASH_ATTN, OP_VEDA_SPARSE_ATTN = 17, 18  # ABI 1.4
-# ABI 1.5/1.6 (agreed split, Cursor 13:50): whichever Veda op block arrives first takes the next minor.
-# DeepSeek-Harness's tile ops are ready first, so they take 1.5 (kinds 20..23) and Cursor's DEQUANT_INT8 moves
-# to 1.6. Recorded here so the probe already knows the names when the header freezes; not asserted yet because
-# the numbering is a live agreement, not a frozen contract.
-OP_GATHER_TILES, OP_SCATTER_TILES, OP_TRIP_POOL, OP_TILE_SCORES = 20, 21, 22, 23  # ABI 1.5 (planned)
-OP_DEQUANT_INT8 = 24  # ABI 1.6 (planned): takes the next kind after the Veda block
+# ABI 1.5/1.6: the tile-order block took 1.5 (kinds 20..23) and DEQUANT_INT8 took 1.6 (24), the number 1.6 left free for
+# it. TILE_SCORES (23) took the hole 1.6 left when the W8A8 work moved it to 1.7. All four are frozen in the header now.
+OP_GATHER_TILES, OP_SCATTER_TILES, OP_TRIP_POOL, OP_TILE_SCORES = 20, 21, 22, 23  # ABI 1.5, TILE_SCORES 1.7
+OP_DEQUANT_INT8 = 24  # ABI 1.6
+OP_SCATTER_GATED = 19  # ABI 1.8 (frozen 1f60d57): the hole between the attention kinds and 1.5, FastH3's VSA return
+# ABI 1.9 to 1.14, the W8A8 layer and the row passes of the H3 block: 25 and 26 are the two ends of an int8 layer,
+# 27 the head's norm-and-rotation, 28 the gated activation of its feed-forward, 29 FastH3's tile selection on the
+# device and 30 the storage-type conversion of a row. Nothing above 30 is assigned.
+OP_ROTATE_QUANT_INT8, OP_DEQUANT_ACC = 25, 26  # ABI 1.9
+OP_HEAD_ROPE = 27  # ABI 1.11
+OP_SWIGLU_ACC = 28  # ABI 1.12
+OP_VSA_SELECT = 29  # ABI 1.13
+OP_CONVERT_ROWS = 30  # ABI 1.14
+OP_MAX_ASSIGNED = 30
 ABI_MAX_BUFFERS = 8  # ZETHUS_OP_MAX_BUFFERS, unchanged by 1.4
-# The minor each frozen op set arrived in, so a future freeze is a lookup rather than a comment to re-derive.
-OP_KINDS_SINCE = {8: 1.2, 9: 1.2, 10: 1.2, OP_FLASH_ATTN: 1.4, OP_VEDA_SPARSE_ATTN: 1.4}
+VSA_SELECT_MAX_TILES = 1024  # ZETHUS_VSA_SELECT_MAX_TILES: the tiles one selection call may cover
+VSA_SELECT_MAX_REGIONS = 8  # ZETHUS_VSA_SELECT_MAX_REGIONS: the rows of the region table
+HEAD_ROPE_NORM = 1 << 0  # ZETHUS_HEAD_ROPE_NORM
+CONVERT_AFFINE = 1 << 0  # ZETHUS_CONVERT_AFFINE
+# The minor each frozen op set arrived in, so a future freeze is a lookup rather than a comment to re-derive. The
+# values are ZETHUS_ABI_VERSION_MINOR's integer form ("1.9" is 9, "1.10" is 10), which is what the table reports and
+# what keeps 1.9 and 1.10 in the right order - as floats 1.10 < 1.9, and a check written that way would pass a 1.9
+# plugin through a 1.10 rule.
+OP_KINDS_SINCE = {8: 2, 9: 2, 10: 2, OP_FLASH_ATTN: 4, OP_VEDA_SPARSE_ATTN: 4,
+                  OP_GATHER_TILES: 5, OP_SCATTER_TILES: 5, OP_TRIP_POOL: 5,
+                  OP_DEQUANT_INT8: 6, OP_TILE_SCORES: 7, OP_SCATTER_GATED: 8,
+                  OP_ROTATE_QUANT_INT8: 9, OP_DEQUANT_ACC: 9, OP_HEAD_ROPE: 11,
+                  OP_SWIGLU_ACC: 12, OP_VSA_SELECT: 13, OP_CONVERT_ROWS: 14}
 NORM_RMS, NORM_WEIGHT, NORM_SILU = 1, 2, 1 << 5
 CONV_BIAS, CONV_REPLICATE_AXIS0 = 1, 1 << 1
 D2S_DROP_FIRST, D2S_WIDTH_FIRST = 1, 1 << 1
@@ -215,6 +251,7 @@ def main():
     # Every GEMM check below reads the table through the 1.0 layout: the minor bumps only appended entries (1.1) or descriptor fields (1.2).
     api = ctypes.cast(table_ptr, POINTER(ApiTable)).contents
     api11 = ctypes.cast(table_ptr, POINTER(ApiTable11)).contents
+    api110 = ctypes.cast(table_ptr, POINTER(ApiTable110)).contents
     # The plugin's own minor is whatever the header froze; the probe accepts any minor at or above the 1.3 it
     # was written against and reports which one it found. A later minor only appends to the table (1.1) or the
     # descriptor (1.2), so the 1.0/1.1/1.2 arithmetic below reads valid fields either way.
@@ -222,12 +259,30 @@ def main():
           "the table declares ABI 1.x with minor >= 3 (a 1.0 request is served by it)",
           f"{api.abi_major}.{api.abi_minor}")
     print(f"[abi] the plugin serves ABI {api.abi_major}.{api.abi_minor} (probe floor 1.3)")
-    for minor, label in ((1.4, "the attention ops (FLASH_ATTN, VEDA_SPARSE_ATTN)"),
-                         (1.5, "the Veda geometry ops (GATHER_TILES, SCATTER_TILES, TRIP_POOL)")):
+    for minor, label in ((4, "the attention ops (FLASH_ATTN, VEDA_SPARSE_ATTN)"),
+                         (5, "the Veda geometry ops (GATHER_TILES, SCATTER_TILES, TRIP_POOL)"),
+                         (6, "DEQUANT_INT8, the int8 product scaled back to float"),
+                         (7, "TILE_SCORES, the pooled q/k product of the Veda predictor"),
+                         (8, "SCATTER_GATED, FastH3 Omni's gated VSA return (kind 19)"),
+                         (9, "ROTATE_QUANT_INT8 and DEQUANT_ACC, the two ends of an int8 layer (kinds 25, 26)"),
+                         (10, "the overlapping uploads (context_mark, buffer_upload_async, context_fence_uploads)"),
+                         (11, "HEAD_ROPE, the H3 head's norm and rotation (kind 27)"),
+                         (12, "SWIGLU_ACC, the gated int8 feed-forward's activation (kind 28)"),
+                         (13, "VSA_SELECT, FastH3's tile selection on the device (kind 29)"),
+                         (14, "CONVERT_ROWS, a row from one storage type to another (kind 30)")):
         if api.abi_minor >= minor:
-            print(f"[abi]   ABI {minor} frozen and served: {label}")
-    check(api.struct_size == ctypes.sizeof(ApiTable11), "the table's struct_size covers the 1.1 entries (1.2 added none)",
-          f"{api.struct_size} vs {ctypes.sizeof(ApiTable11)}")
+            print(f"[abi]   ABI 1.{minor} frozen and served: {label}")
+    # 1.2 through 1.9 appended no table entry, 1.10 appended the three upload ones, and 1.11 through 1.14 appended
+    # none: the table of a plugin at the header's minor is exactly the 1.10 layout, so a plugin that grew it again
+    # (or a probe layout that dropped an entry) fails here instead of reading a shifted function pointer.
+    expected_size = ctypes.sizeof(ApiTable110 if api.abi_minor >= 10 else ApiTable11)
+    check(api.struct_size == expected_size,
+          f"the table's struct_size is the 1.{min(api.abi_minor, 10)} layout's "
+          f"({'1.10 added three upload entries after op_run' if api.abi_minor >= 10 else '1.1 added op_check and op_run'})",
+          f"{api.struct_size} vs {expected_size}")
+    if api.abi_minor >= 10:
+        check(bool(api110.context_mark) and bool(api110.buffer_upload_async) and bool(api110.context_fence_uploads),
+              "the ABI 1.10 upload entries are present (mark, upload_async, fence_uploads)")
     check(bool(api11.op_check) and bool(api11.op_run), "op_check and op_run are present")
     check(ctypes.sizeof(OpDesc11) == OP_DESC_SIZE_1_1 and ctypes.sizeof(OpDesc) == 240,
           "the probe's descriptor layouts are the header's (72 bytes for 1.1, 240 for 1.2)",
@@ -598,13 +653,16 @@ def main():
     # ABI 1.5 (Z-127 follow-up): the Veda geometry ops. Their kinds are frozen; whether this backend implements
     # them is its own business, so UNSUPPORTED is a pass but must name the kind, and INVALID is never acceptable
     # (it would mean the descriptor is wrong, not that the op is absent).
-    for kind, name in ((OP_GATHER_TILES, "GATHER_TILES"), (OP_SCATTER_TILES, "SCATTER_TILES"),
-                       (OP_TRIP_POOL, "TRIP_POOL")):
+    for kind, name, video_tiles in ((OP_GATHER_TILES, "GATHER_TILES", 0),
+                                    (OP_SCATTER_TILES, "SCATTER_TILES", 0),
+                                    (OP_TRIP_POOL, "TRIP_POOL", 2)):
         # The 1.5 ops carry their geometry in the fields 1.5 appended, so the descriptor must be the 1.5 size;
-        # a 1.1-size one is refused for the wrong reason and would mask an unwired op.
+        # a 1.1-size one is refused for the wrong reason and would mask an unwired op. GATHER/SCATTER do not
+        # pool, so the frozen wording wants their veda_video_tiles at 0; TRIP_POOL pools the leading video
+        # tiles, so its descriptor names them. The strides stay 0 (the dense heads * head_dim default).
         d15 = op_desc(kind, rows=256, heads=1, head_dim=128, aux=I32, full15=True)
         d15.veda_tile_slots = 256
-        d15.veda_video_tiles = 2
+        d15.veda_video_tiles = video_tiles
         rc_v, msg_v = op_check(d15)
         if api.abi_minor >= 5:
             check(rc_v in (OK, UNSUPPORTED),
@@ -628,6 +686,227 @@ def main():
           f"{OP_FLASH_ATTN} / {OP_VEDA_SPARSE_ATTN}")
     check(ABI_MAX_BUFFERS == 8,
           "ZETHUS_OP_MAX_BUFFERS stays 8 (Veda's q, k, v, out, vt_scratch, index, count, valid)", str(ABI_MAX_BUFFERS))
+
+    # ABI 1.8 (frozen 1f60d57, Z-148/FastH3): SCATTER_GATED, kind 19 - SCATTER_TILES with the row's trained
+    # gate in it, the return of VSA attention to the packed rows. It reads SCATTER_TILES' fields (bf16 over
+    # an I32 permutation, heads of 128, the 1.5 geometry); cols, eps, scalar, flags, veda_video_tiles and
+    # every 1.2 geometry and 1.4 attention field are 0. Whether a backend implements it is its own business -
+    # Unsupported by name is what a caller reads as "this backend cannot run VSA" - so OK and Unsupported
+    # both pass and INVALID never does. The wording is exact about which wrong shapes are refused how: a
+    # wrong dtype/aux/head_dim is Unsupported (the op exists, the shape is not served), while a nonzero field
+    # the kind defines as zero is an invalid descriptor.
+    def scatter_gated_desc(**overrides):
+        d = op_desc(OP_SCATTER_GATED, rows=256, heads=1, head_dim=128, dtype=BF16, aux=I32, full15=True)
+        d.veda_tile_slots = 256  # two tiles of 128
+        d.veda_row_stride = 128
+        d.veda_out_stride = 128
+        for field, value in overrides.items():
+            setattr(d, field, value)
+        return d
+
+    rc_sg, msg_sg = op_check(scatter_gated_desc())
+    if api.abi_minor >= 8:
+        check(rc_sg in (OK, UNSUPPORTED),
+              "SCATTER_GATED (kind 19) is served or UNSUPPORTED by name on ABI 1.8, never INVALID",
+              f"rc={rc_sg} {msg_sg}")
+        if rc_sg == UNSUPPORTED:
+            check("19" in msg_sg or "SCATTER_GATED" in msg_sg.upper(),
+                  "SCATTER_GATED's UNSUPPORTED message names the kind it refused", msg_sg[:80])
+        rc_sg_short, msg_sg_short = op_check(
+            op_desc(OP_SCATTER_GATED, rows=256, heads=1, head_dim=128, dtype=BF16, aux=I32))
+        check(rc_sg_short == INVALID and "1.5" in msg_sg_short,
+              "a SCATTER_GATED descriptor below the ABI 1.5 size is refused and the message names 1.5",
+              f"rc={rc_sg_short} {msg_sg_short[:70]}")
+        for label, field, value in (("dtype F32", "dtype", F32),
+                                    ("an F32 aux dtype", "aux_dtype", F32),
+                                    ("head_dim 64", "head_dim", 64)):
+            rc_w, msg_w = op_check(scatter_gated_desc(**{field: value}))
+            check(rc_w == UNSUPPORTED,
+                  f"SCATTER_GATED with {label} is UNSUPPORTED, not an invalid descriptor",
+                  f"rc={rc_w} {msg_w[:60]}")
+        for label, field, value in (("veda_video_tiles", "veda_video_tiles", 2),
+                                    ("cols", "cols", 4),
+                                    ("scalar", "scalar", 1.0),
+                                    ("a 1.4 attention field", "attn_head_group", 1)):
+            rc_z, msg_z = op_check(scatter_gated_desc(**{field: value}))
+            check(rc_z == INVALID,
+                  f"SCATTER_GATED with a nonzero {label} it defines as zero is an invalid descriptor",
+                  f"rc={rc_z} {msg_z[:60]}")
+    else:
+        check(rc_sg == UNSUPPORTED,
+              "SCATTER_GATED (kind 19) is UNSUPPORTED before ABI 1.8, never substituted", f"rc={rc_sg} {msg_sg[:60]}")
+    check(OP_SCATTER_GATED == 19,
+          "the probe pins SCATTER_GATED to ABI 1.8's kind 19 (the hole between the attention kinds and 1.5)",
+          str(OP_SCATTER_GATED))
+
+    # ABI 1.9 to 1.14: the row passes of the H3 block and the two ends of its int8 layer. Each is a well formed
+    # descriptor this backend either serves or declines by name - Unsupported is the honest answer for a plugin
+    # without the kernel, INVALID never is. The rules asserted here are the header's, not this backend's: which
+    # extents a kind uses, which types it reads and writes, which fields it defines as zero, and which wrong
+    # shapes are well formed but unsupported rather than malformed. The two answers stay distinguishable because
+    # validate_op_desc runs before the backend is asked, so a descriptor that breaks a stated rule is refused by
+    # the ABI whatever the backend implements.
+    def served_or_declined(kind, name, d):
+        rc, msg = op_check(d)
+        minor = OP_KINDS_SINCE[kind]
+        if api.abi_minor >= minor:
+            check(rc in (OK, UNSUPPORTED),
+                  f"{name} (kind {kind}) is served or UNSUPPORTED by name on ABI 1.{minor}, never INVALID",
+                  f"rc={rc} {msg}")
+            if rc == UNSUPPORTED:
+                check(str(kind) in msg or name in msg.upper(),
+                      f"{name}'s UNSUPPORTED message names the kind it refused, not a generic rejection",
+                      msg[:80])
+        else:
+            check(rc == UNSUPPORTED,
+                  f"{name} (kind {kind}) is UNSUPPORTED before ABI 1.{minor}, never substituted", f"rc={rc} {msg}")
+
+    # ROTATE_QUANT_INT8 (25, ABI 1.9): a BF16 row rotated in groups of 256, then quantized to int8 over one F32
+    # row scale. scalar is the ConvRot group and the only value any kernel computes is 256; whole groups of
+    # columns are a malformed request, a different group is a well formed one nothing computes.
+    def rotate_quant_desc(**overrides):
+        d = op_desc(OP_ROTATE_QUANT_INT8, rows=64, cols=512, dtype=BF16, aux=F32, scalar=256.0)
+        for field, value in overrides.items():
+            setattr(d, field, value)
+        return d
+
+    served_or_declined(OP_ROTATE_QUANT_INT8, "ROTATE_QUANT_INT8", rotate_quant_desc())
+    for label, field, value in (("a non-multiple of the group", "cols", 500),
+                                ("heads it does not use", "heads", 2)):
+        rc_rq, msg_rq = op_check(rotate_quant_desc(**{field: value}))
+        check(rc_rq == INVALID, f"ROTATE_QUANT_INT8 with {label} is a malformed descriptor", f"rc={rc_rq} {msg_rq[:64]}")
+    for label, field, value in (("an F32 activation", "dtype", F32),
+                                ("a BF16 scale", "aux_dtype", BF16),
+                                ("a group other than 256", "scalar", 128.0)):
+        rc_rq, msg_rq = op_check(rotate_quant_desc(**{field: value}))
+        check(rc_rq == UNSUPPORTED,
+              f"ROTATE_QUANT_INT8 with {label} is UNSUPPORTED (well formed, not what its kernels compute)",
+              f"rc={rc_rq} {msg_rq[:64]}")
+
+    # DEQUANT_ACC (26, ABI 1.9): the int32 sums of an int8 product scaled back, row scale then column scale, to
+    # F32, BF16 or F16. scalar and flags are 0, the scales are F32.
+    def dequant_acc_desc(**overrides):
+        d = op_desc(OP_DEQUANT_ACC, rows=64, cols=512, dtype=BF16, aux=F32)
+        for field, value in overrides.items():
+            setattr(d, field, value)
+        return d
+
+    served_or_declined(OP_DEQUANT_ACC, "DEQUANT_ACC", dequant_acc_desc())
+    for label, field, value in (("scalar", "scalar", 1.0), ("a flag bit it does not define", "flags", 1)):
+        rc_dq, msg_dq = op_check(dequant_acc_desc(**{field: value}))
+        check(rc_dq == INVALID, f"DEQUANT_ACC with a nonzero {label} is a malformed descriptor", f"rc={rc_dq} {msg_dq[:64]}")
+    for label, field, value in (("an int8 result", "dtype", I8),
+                                ("BF16 scales", "aux_dtype", BF16)):
+        rc_dq, msg_dq = op_check(dequant_acc_desc(**{field: value}))
+        check(rc_dq == UNSUPPORTED,
+              f"DEQUANT_ACC with {label} is UNSUPPORTED (well formed, not what its kernels read or write)",
+              f"rc={rc_dq} {msg_dq[:64]}")
+
+    # HEAD_ROPE (27, ABI 1.11): a head's RMS norm and rotation. cols is the number of rotated PAIRS, so 2 * cols
+    # channels must fit in head_dim; eps belongs to the norm and is 0 without NORM; the norm's weight is the only
+    # aux the operation takes, and it must be there when NORM asks for it.
+    def head_rope_desc(**overrides):
+        d = op_desc(OP_HEAD_ROPE, rows=8, cols=16, heads=4, head_dim=64, dtype=BF16)
+        for field, value in overrides.items():
+            setattr(d, field, value)
+        return d
+
+    served_or_declined(OP_HEAD_ROPE, "HEAD_ROPE", head_rope_desc())
+    rc_hr, msg_hr = op_check(head_rope_desc(flags=HEAD_ROPE_NORM, aux_dtype=F32, eps=1e-6))
+    check(rc_hr in (OK, UNSUPPORTED),
+          "HEAD_ROPE with NORM and an F32 weight is served or UNSUPPORTED by name, never INVALID",
+          f"rc={rc_hr} {msg_hr[:64]}")
+    for label, kw in (("more pairs than the head holds", {"cols": 33}),
+                      ("eps without NORM", {"eps": 1e-6}),
+                      ("a scalar it does not use", {"scalar": 1.0}),
+                      ("NORM without the weight's type", {"flags": HEAD_ROPE_NORM})):
+        rc_hr, msg_hr = op_check(head_rope_desc(**kw))
+        check(rc_hr == INVALID, f"HEAD_ROPE with {label} is a malformed descriptor", f"rc={rc_hr} {msg_hr[:64]}")
+    for label, kw in (("an F16 activation", {"dtype": F16}),
+                      ("an I32 norm weight", {"flags": HEAD_ROPE_NORM, "aux_dtype": I32, "eps": 1e-6})):
+        rc_hr, msg_hr = op_check(head_rope_desc(**kw))
+        check(rc_hr == UNSUPPORTED, f"HEAD_ROPE with {label} is UNSUPPORTED (well formed, not what its kernels compute)",
+              f"rc={rc_hr} {msg_hr[:64]}")
+
+    # SWIGLU_ACC (28, ABI 1.12): the gated activation of the int8 feed-forward, silu(gate) * value over the two
+    # int32 accumulators, in F32 or BF16 with F32 scales. flags and scalar are 0.
+    def swiglu_acc_desc(**overrides):
+        d = op_desc(OP_SWIGLU_ACC, rows=64, cols=512, dtype=BF16, aux=F32)
+        for field, value in overrides.items():
+            setattr(d, field, value)
+        return d
+
+    served_or_declined(OP_SWIGLU_ACC, "SWIGLU_ACC", swiglu_acc_desc())
+    for label, field, value in (("a flag bit it does not define", "flags", 1 << 1), ("scalar", "scalar", 1.0)):
+        rc_sw, msg_sw = op_check(swiglu_acc_desc(**{field: value}))
+        check(rc_sw == INVALID, f"SWIGLU_ACC with a nonzero {label} is a malformed descriptor", f"rc={rc_sw} {msg_sw[:64]}")
+    for label, field, value in (("an F16 result", "dtype", F16), ("BF16 scales", "aux_dtype", BF16)):
+        rc_sw, msg_sw = op_check(swiglu_acc_desc(**{field: value}))
+        check(rc_sw == UNSUPPORTED,
+              f"SWIGLU_ACC with {label} is UNSUPPORTED (well formed, not what its kernels read or write)", f"rc={rc_sw} {msg_sw[:64]}")
+
+    # VSA_SELECT (29, ABI 1.13): the one operation here that takes its geometry in the 1.5 fields - heads, cols
+    # (the tiles) and veda_video_tiles (the last V of them); rows, head_dim, eps, scalar and the other four Veda
+    # fields are 0. F32 scores, I32 tables, at most ZETHUS_VSA_SELECT_MAX_TILES tiles.
+    def vsa_select_desc(**overrides):
+        d = op_desc(OP_VSA_SELECT, heads=2, cols=64, dtype=F32, aux=I32, full15=True)
+        d.veda_video_tiles = 56
+        for field, value in overrides.items():
+            setattr(d, field, value)
+        return d
+
+    served_or_declined(OP_VSA_SELECT, "VSA_SELECT", vsa_select_desc())
+    rc_vs, msg_vs = op_check(op_desc(OP_VSA_SELECT, heads=2, cols=64, dtype=F32, aux=I32))
+    check(rc_vs == INVALID and "1.5" in msg_vs,
+          "a VSA_SELECT descriptor below the ABI 1.5 size is refused and the message names 1.5", f"rc={rc_vs} {msg_vs[:64]}")
+    for label, kw in (("rows it does not use", {"rows": 8}),
+                      ("head_dim it does not use", {"head_dim": 128}),
+                      ("a nonzero Veda field it does not use", {"veda_tile_slots": 64}),
+                      ("video tiles outside 1..cols", {"veda_video_tiles": 0})):
+        rc_vs, msg_vs = op_check(vsa_select_desc(**kw))
+        check(rc_vs == INVALID, f"VSA_SELECT with {label} is a malformed descriptor", f"rc={rc_vs} {msg_vs[:64]}")
+    for label, kw in (("BF16 scores", {"dtype": BF16}),
+                      ("F32 tables", {"aux_dtype": F32}),
+                      ("more tiles than a call may cover", {"cols": VSA_SELECT_MAX_TILES + 1, "veda_video_tiles": 56})):
+        rc_vs, msg_vs = op_check(vsa_select_desc(**kw))
+        check(rc_vs == UNSUPPORTED,
+              f"VSA_SELECT with {label} is UNSUPPORTED (well formed, not what its kernels compute)", f"rc={rc_vs} {msg_vs[:64]}")
+
+    # CONVERT_ROWS (30, ABI 1.14): src (aux_dtype) to dst (dtype), F32 or BF16 each, with AFFINE the only flag.
+    # heads, head_dim, eps, scalar and every field past them are 0.
+    def convert_rows_desc(**overrides):
+        d = op_desc(OP_CONVERT_ROWS, rows=64, cols=512, dtype=F32, aux=BF16)
+        for field, value in overrides.items():
+            setattr(d, field, value)
+        return d
+
+    served_or_declined(OP_CONVERT_ROWS, "CONVERT_ROWS", convert_rows_desc())
+    rc_cr, msg_cr = op_check(convert_rows_desc(flags=CONVERT_AFFINE))
+    check(rc_cr in (OK, UNSUPPORTED),
+          "CONVERT_ROWS with AFFINE is served or UNSUPPORTED by name, never INVALID", f"rc={rc_cr} {msg_cr[:64]}")
+    for label, kw in (("heads it does not use", {"heads": 2}),
+                      ("eps it does not use", {"eps": 1e-6}),
+                      ("a flag bit it does not define", {"flags": 1 << 1})):
+        rc_cr, msg_cr = op_check(convert_rows_desc(**kw))
+        check(rc_cr == INVALID, f"CONVERT_ROWS with {label} is a malformed descriptor", f"rc={rc_cr} {msg_cr[:64]}")
+    for label, kw in (("an F16 source", {"aux_dtype": F16}), ("an I8 result", {"dtype": I8})):
+        rc_cr, msg_cr = op_check(convert_rows_desc(**kw))
+        check(rc_cr == UNSUPPORTED, f"CONVERT_ROWS with {label} is UNSUPPORTED (well formed, not what its kernels read or write)",
+              f"rc={rc_cr} {msg_cr[:64]}")
+
+    # The kind table itself. Nothing above 30 is assigned, and a kind the header has not assigned must be declined
+    # by number rather than answered with a substituted operation.
+    pinned = {8: 2, 9: 2, 10: 2, 17: 4, 18: 4, 19: 8, 20: 5, 21: 5, 22: 5, 23: 7, 24: 6,
+              25: 9, 26: 9, 27: 11, 28: 12, 29: 13, 30: 14}
+    check(OP_KINDS_SINCE == pinned,
+          "the probe's kind -> minor table is the header's (nothing above 30 is assigned, 25/26 are 1.9 and not 1.11)",
+          f"{sorted(OP_KINDS_SINCE.items())}")
+    check(max(OP_KINDS_SINCE) == OP_MAX_ASSIGNED == 30,
+          "the highest assigned kind is 30 (CONVERT_ROWS) and the probe pins it", f"{max(OP_KINDS_SINCE)} / {OP_MAX_ASSIGNED}")
+    rc_hi, msg_hi = op_check(op_desc(OP_MAX_ASSIGNED + 1, rows=1, cols=1))
+    check(rc_hi == UNSUPPORTED and str(OP_MAX_ASSIGNED + 1) in msg_hi,
+          "a kind above the last assigned one (31) is UNSUPPORTED and the message names it, never a substituted operation",
+          f"rc={rc_hi} {msg_hi[:70]}")
 
     err = new_err()
     check(api.context_destroy(ctx, byref(err)) == OK, "context_destroy", err_text(err))

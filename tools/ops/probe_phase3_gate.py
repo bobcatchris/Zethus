@@ -198,6 +198,51 @@ def plan_for(baseline: dict) -> dict:
     return FAMILY_PLANS[family]
 
 
+def sparse_populations(provenance: dict) -> dict:
+    """The two measured populations a sparse-pair latent bound has to separate, read off the provenance file.
+
+    Population 1 is the engine against its own VSA anchor with one-ulp bf16 noise (the sigma 1e-4 draw is
+    bit-identical and is the control, so it is excluded). Population 2 is the same job on the wrong attention
+    path - dense where VSA should have run - which is what a bound that only asked "is the number big enough"
+    would silently accept. A bound is evidence only if it sits between the two.
+    """
+    pairs = provenance.get("pairs") or []
+
+    def values(match, field, exclude=None):
+        out = []
+        for p in pairs:
+            label = p.get("label") or ""
+            if match(label) and not (exclude and exclude(label)):
+                v = p.get(field)
+                if isinstance(v, (int, float)):
+                    out.append(float(v))
+        return out
+
+    noise = lambda label: label.startswith("VSA: engine + noise")
+    control = lambda label: "1e-4" in label  # the bit-identical draw: a control, not a sample
+    wrong = lambda label: "dense vs" in label and "VSA" in label
+    dense_self = lambda label: label.startswith("dense: engine + noise")
+
+    noise_video = values(noise, "cosine_video", control)
+    noise_audio = values(noise, "cosine_audio", control)
+    noise_std = values(noise, "std_rel_dev", control)
+    wrong_video = values(wrong, "cosine_video")
+    wrong_audio = values(wrong, "cosine_audio")
+    wrong_std = values(wrong, "std_rel_dev")
+    dense_cos = values(dense_self, "cosine_video")
+    return {
+        "noise_floor_video_min": min(noise_video) if noise_video else None,
+        "noise_floor_audio_min": min(noise_audio) if noise_audio else None,
+        "noise_floor_std_max": max(noise_std) if noise_std else None,
+        "wrong_mode_video_max": max(wrong_video) if wrong_video else None,
+        "wrong_mode_audio_max": max(wrong_audio) if wrong_audio else None,
+        "wrong_mode_std_min": min(wrong_std) if wrong_std else None,
+        "dense_self_video_cosine": min(dense_cos) if dense_cos else None,
+        "noise_draws": len(noise_video),
+        "wrong_mode_draws": len(wrong_video),
+    }
+
+
 def validate(baseline: dict, manifest: dict, spec: dict | None, plan: dict | None = None) -> list[tuple[str, bool, str]]:
     """Every baseline rule the gate asserts. Returns (label, ok, detail) so the probe and the mutation tests share it."""
     out: list[tuple[str, bool, str]] = []
@@ -390,6 +435,82 @@ def validate(baseline: dict, manifest: dict, spec: dict | None, plan: dict | Non
             loosened.append(f"{dotted}: {value} > {floor}")
     rule("no tolerance is looser than the floor this gate was reviewed with", not loosened,
          ", ".join(loosened[:4]))
+
+    # -- the sparse-pair latent envelope: a bound admitted only between two measured populations -----------
+    # A sparse-attention pair cannot be held to a dense parity floor: with one-ulp bf16 noise in a forward the
+    # engine misses 0.95 against its own anchor (MAILBOX 07:46). The replacement is not a looser number picked to
+    # fit the native core - it is a bound placed inside the interval the two populations leave open, computed
+    # from the provenance file on every run so the interval cannot be hand-edited into agreement.
+    env = tolerances.get("latent_envelope")
+    if not env:
+        print("[envelope] no sparse-pair latent envelope declared (dense families are judged by tensor.* alone)")
+    else:
+        status = env.get("status") or ""
+        rule("the sparse-pair envelope declares whether it is in force (proposed or ratified)",
+             status in ("proposed", "ratified"), status)
+        prov_path = ROOT / (env.get("provenance") or "")
+        prov = load_json(prov_path) if prov_path.is_file() else {}
+        rule("the sparse-pair envelope's provenance file is on disk", bool(prov), str(prov_path))
+        declared = env.get("separating_interval") or {}
+        pops = sparse_populations(prov) if prov else {}
+        if pops:
+            drift = [f"{k}: declared {declared.get(k)!r} vs computed {pops.get(k)!r}"
+                     for k in ("noise_floor_video_min", "noise_floor_audio_min", "noise_floor_std_max",
+                               "wrong_mode_video_max", "wrong_mode_audio_max", "wrong_mode_std_min",
+                               "dense_self_video_cosine")
+                     if declared.get(k) is None or pops.get(k) is None
+                     or abs(float(declared[k]) - float(pops[k])) > 1e-6]
+            rule("the envelope's separating interval is what the provenance file computes, not a hand-typed guess",
+                 not drift, "; ".join(drift[:3]))
+            rule("the provenance file carries both populations (a bound with one population separates nothing)",
+                 pops.get("noise_draws", 0) >= 3 and pops.get("wrong_mode_draws", 0) >= 2,
+                 f"{pops.get('noise_draws')} noise draws, {pops.get('wrong_mode_draws')} wrong-mode draws")
+
+        def between(name, floor, low, high, strict_low=True):
+            """A floor has to accept the noise population and still reject the wrong-attention one."""
+            if floor is None or low is None or high is None:
+                rule(f"the {name} floor is declared and its interval is measured", False,
+                     f"floor={floor} low={low} high={high}")
+                return
+            ok_low = float(floor) > float(low) if strict_low else float(floor) >= float(low)
+            rule(f"the {name} floor ({floor}) sits above the wrong-attention population ({low}) "
+                 f"and no higher than the noise floor ({high}), so it separates them",
+                 ok_low and float(floor) <= float(high),
+                 f"floor={floor} low={low} high={high}")
+
+        between("video cosine", env.get("video_cosine_min"),
+                declared.get("wrong_mode_video_max"), declared.get("noise_floor_video_min"))
+        between("audio cosine", env.get("audio_cosine_min"),
+                declared.get("wrong_mode_audio_max"), declared.get("noise_floor_audio_min"))
+
+        std_floor, std_lo, std_hi = env.get("std_rel_dev_max"), declared.get("noise_floor_std_max"), \
+            declared.get("wrong_mode_std_min")
+        if std_floor is None or std_lo is None or std_hi is None:
+            rule("the std rel dev bound is declared and its interval is measured", False,
+                 f"bound={std_floor} noise={std_lo} wrong={std_hi}")
+        else:
+            rule(f"the std rel dev bound ({std_floor}) accepts the noise population ({std_lo}) and still rejects "
+                 f"the wrong-attention one ({std_hi})", float(std_lo) <= float(std_floor) < float(std_hi),
+                 f"bound={std_floor} noise={std_lo} wrong={std_hi}")
+
+        rule("the abs_max deviation is NOT judged on this pair (a one-value statistic whose noise reaches above "
+             "the wrong-attention draws carries no evidence either way)",
+             env.get("abs_max_rel_dev_max") is None, str(env.get("abs_max_rel_dev_max")))
+
+        dense_ctrl = env.get("dense_control_cosine_min")
+        dense_self = declared.get("dense_self_video_cosine")
+        rule("a dense control floor is fixed, reachable by the engine against itself and well clear of noise",
+             dense_ctrl is not None and dense_self is not None
+             and 0.5 < float(dense_ctrl) <= float(dense_self), f"{dense_ctrl} vs engine-self {dense_self}")
+
+        if prov:
+            gate_block = prov.get("gate") or {}
+            same = (float(gate_block.get("cosine_floor") or -1) == float(tens.get("latent_cosine_min") or -2)
+                    and float(gate_block.get("std_rel_dev_bound") or -1) == float(tens.get("latent_std_rel_dev_max") or -2)
+                    and float(gate_block.get("abs_max_rel_dev_bound") or -1)
+                    == float(tens.get("latent_abs_max_rel_dev_max") or -2))
+            rule("the provenance file's 'gate' block is the baseline's dense-parity block (the file measured the "
+                 "gate this baseline states, not an older one)", same, str(gate_block))
 
     # -- the speed ceilings (Z-050 for h3_fl2va; FastH3's are set from its own reference run) --------------
     speed = tolerances.get("speed") or {}
@@ -1308,6 +1429,24 @@ def mutation_self_tests(baseline: dict, manifest: dict | None, spec: dict | None
         # at another. The mutation targets the baseline's own frozen fps, which the manifest check reads.
         b["frozen"]["fps"] = 30.0
 
+    def envelope_floor_below_wrong_mode(b):
+        b["tolerances"]["latent_envelope"]["video_cosine_min"] = 0.30
+
+    def envelope_floor_above_noise(b):
+        b["tolerances"]["latent_envelope"]["video_cosine_min"] = 0.80
+
+    def envelope_absmax_readded(b):
+        b["tolerances"]["latent_envelope"]["abs_max_rel_dev_max"] = 0.25
+
+    def envelope_interval_forged(b):
+        # Widen the declared wrong-attention population so the loose 0.30 floor looks separated. The rule
+        # recomputes the interval from the provenance file, so the forgery is what fails, not the floor.
+        b["tolerances"]["latent_envelope"]["video_cosine_min"] = 0.30
+        b["tolerances"]["latent_envelope"]["separating_interval"]["wrong_mode_video_max"] = 0.20
+
+    def envelope_no_provenance(b):
+        b["tolerances"]["latent_envelope"]["provenance"] = "native/tests/data/not_a_file.json"
+
     # Manifest-dependent mutations only apply when the manifest is pinned (a pending FastH3 manifest has no
     # component table to corrupt yet); the rest apply to both arms.
     if manifest is not None:
@@ -1329,6 +1468,12 @@ def mutation_self_tests(baseline: dict, manifest: dict | None, spec: dict | None
     rejected("Profile 1 in place of the streaming Profile 4", profile_one)
     rejected("a loosened variation ceiling", loose_cv)
     rejected("a 48 kHz sample rate", wrong_sample_rate)
+    if (baseline.get("tolerances") or {}).get("latent_envelope"):
+        rejected("a sparse-pair cosine floor below the wrong-attention population", envelope_floor_below_wrong_mode)
+        rejected("a sparse-pair cosine floor above the noise floor (a bound the engine cannot meet)", envelope_floor_above_noise)
+        rejected("an abs_max bound re-added to a pair it cannot separate", envelope_absmax_readded)
+        rejected("a hand-edited separating interval that makes a loose floor look legal", envelope_interval_forged)
+        rejected("a sparse-pair envelope with no provenance file", envelope_no_provenance)
 
 
 def disk_checks(baseline: dict) -> None:
