@@ -3275,7 +3275,10 @@ ZT_TEST(hip_veda_flash_bench, the_dense_forward_at_a_124_frame_step) {
   if (std::getenv("ZETHUS_FLASH_BENCH") == nullptr) ZT_SKIP("ZETHUS_FLASH_BENCH is not set: this is a benchmark, not a test");
 
   constexpr std::int64_t kHeads = 56;
-  constexpr std::int64_t kRows = 214 * zethus::backend::kAttnTile;  // 27,392 rows: a 124-frame job's packed length
+  // The 124-frame FL2VA job's packed length, from its own `staged.packed_tokens`: 14,430 video + 424 audio + 30 text
+  // = 14,884 rows, which is 117 tiles of 128. (214 tiles is the 175-frame FastH3 job, which runs `vsa` and never this
+  // operation - the first version of this bench measured that length by mistake.)
+  constexpr std::int64_t kRows = 14884;
   const CaseData data = make_dense_case(kHeads, kRows, kRows, 1, 20261030);
   const zethus::host::Plugin plugin = load_plugin("hip");
   zethus::Result<zethus::host::Context> created = plugin.create_context(0);
@@ -3313,8 +3316,10 @@ ZT_TEST(hip_veda_flash_bench, the_dense_forward_at_a_124_frame_step) {
     ZT_REQUIRE_OK(ctx.synchronize());
     ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
   }
-  // 2 * heads * rows^2 * head_dim, the dense forward's arithmetic.
-  const double flops = 2.0 * static_cast<double>(kHeads) * static_cast<double>(kRows) * static_cast<double>(kRows) *
+  // Dense attention is two products of rows^2 * head_dim multiply-adds each - QK^T and P V - so it is FOUR operations
+  // per (head, query row, key row, channel), the figure `effective_flops` in the production case uses. Counting two
+  // halves the rate: the first version of this bench reported 38.2 TFLOP/s for what is 76.4.
+  const double flops = 4.0 * static_cast<double>(kHeads) * static_cast<double>(kRows) * static_cast<double>(kRows) *
                        static_cast<double>(zethus::backend::kAttnHeadDim);
   const double tflops = flops / (ms * 1e-3) / 1e12;
   std::printf("    [flash bench] %lld heads x %lld rows (%.2f TFLOP of dense attention): %.2f ms, %.1f TFLOP/s, "
