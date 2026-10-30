@@ -536,6 +536,17 @@ zethus_add_test(h3_transformer_golden_test
     SKIPPABLE
     TIMEOUT 3600)
 
+# FastH3 Omni's real checkpoint through the native readers (Z-148): its metadata against the code, the manifest and the VSA module's defaults,
+# every tensor the transformer reads by name, dtype and shape (all 50 blocks, the AdaLN curve table, the stacked PDD heads), and the streaming
+# block with the VSA gate layer made from the real int8 rows on the mock backend. Skipped without the checkpoint.
+zethus_add_test(h3_fasth3_real_test
+    SOURCES models/h3_fasth3_real_test.cpp
+    LIBS zethus_h3 zethus_h3_vsa zethus_models
+    DEPENDS zethus_backend_mock
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 3600)
+
 # The distilled sampler without a checkpoint: its schedules, its arithmetic and its loop against the engine's own loop (a
 # committed golden of seeded tensors, bit-identical expected) and against float64 definitions. See the file's header.
 zethus_add_test(ltx25_sampler_test

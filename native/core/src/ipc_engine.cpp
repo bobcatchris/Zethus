@@ -84,12 +84,27 @@ std::optional<Resolved> resolve(const EngineConfig& config, std::string_view id)
 // The families this core has a native pipeline for. A manifest can describe a family whose pipeline is not written
 // yet. That is catalogue knowledge, not a capability: the core does not advertise such a family as a model, and a
 // job for it is refused for that reason rather than run through another family's pipeline. Both families a manifest
-// describes today have one: the LTX 2.5 distilled two-stage pipeline and, since IPC 1.2, MiniMax H3 FL2VA (the
-// transformer and the sampler; its text encoder, noise tape and VAEs are the gateway's stages around it).
-bool is_h3_family(std::string_view family) { return models::canonical_family(family) == "h3_fl2va"; }
+// describes today have one: the LTX 2.5 distilled two-stage pipeline and, since IPC 1.2, the two MiniMax H3 families, FL2VA
+// and FastH3 Omni (the transformer and the sampler; the text encoder, noise tape and VAEs are the gateway's stages around them).
+bool is_fasth3_family(std::string_view family) { return models::canonical_family(family) == "h3_fasth3_omni"; }
+
+bool is_h3_family(std::string_view family) { return models::canonical_family(family) == "h3_fl2va" || is_fasth3_family(family); }
 
 bool has_native_pipeline(std::string_view family) {
   return models::canonical_family(family) == "ltx25_distilled" || is_h3_family(family);
+}
+
+// What `auto` is for a family whose manifest declares attention modes and no dense one: FastH3 Omni lists only "vsa", its dense flash is
+// not a mode of that model, so `auto` never falls to it and is the family's own sparse mode. For every family that declares a dense mode
+// (or none at all) `auto` stays `auto`, which the pipeline resolves by the sparse module's advice.
+h3::AttentionChoice auto_for_family(const models::ManifestFamilyFields& fields) {
+  const auto declares = [&fields](const char* mode) {
+    return std::find(fields.attention_modes.begin(), fields.attention_modes.end(), mode) != fields.attention_modes.end();
+  };
+  if (fields.attention_modes.empty() || declares("flash") || declares("sdpa")) return h3::AttentionChoice::Auto;
+  if (declares("vsa")) return h3::AttentionChoice::Vsa;
+  if (declares("veda")) return h3::AttentionChoice::Veda;
+  return h3::AttentionChoice::Auto;
 }
 
 // ------------------------------------------------------------------------------------------ workload
@@ -337,13 +352,20 @@ Capabilities JobEngine::capabilities() const {
   add("conformance_model_ids", "mock,conformance");
   for (const models::Manifest& manifest : config_.manifests) {
     const std::string family(models::canonical_family(manifest.family));
-    // Only a family the core can run is a model it advertises: the gateway routes on this key.
+    // Only a family the core can run is a model it advertises: the gateway routes on this key. FastH3 Omni runs on its VSA attention and
+    // nothing else, so a core without that module does not carry it.
     if (!has_native_pipeline(family)) continue;
+    if (is_fasth3_family(family) && !config_.h3_vsa_attention) continue;
     add("model." + family, qualification_for(family));
     // The attention modes an H3 job may ask for here, so that the gateway can pick one this core runs (a mode that is not listed is
     // refused by name). "veda" is listed only when this build carries the sparse module; "auto" is that module when it is there and its
-    // advice serves the job, and flash when it is not (the Veda module's advice is flash until a quality gate approves it).
-    if (is_h3_family(family)) add("attention." + family, config_.h3_sparse_attention ? "auto,flash,sdpa,veda" : "auto,flash,sdpa");
+    // advice serves the job, and flash when it is not (the Veda module's advice is flash until a quality gate approves it). FastH3 Omni's
+    // one mode is "vsa", which is also what `auto` is for it: the family declares no dense mode.
+    if (is_fasth3_family(family)) {
+      add("attention." + family, "auto,vsa");
+    } else if (is_h3_family(family)) {
+      add("attention." + family, config_.h3_sparse_attention ? "auto,flash,sdpa,veda" : "auto,flash,sdpa");
+    }
   }
   return caps;
 }
@@ -427,7 +449,8 @@ std::string validate_two_stage_job(const GenerateSpec& spec, const std::string& 
 
 // The MiniMax H3 first/last-frame route (IPC 1.2): the gateway stages the encoded text and its token tags, the noise tape and the
 // keyframe latents (none for a text-to-video job); the core samples. Everything the staged inputs decide is not a request field here.
-std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* manifest, bool sparse_attention_available) {
+std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* manifest, std::string_view family,
+                            bool sparse_attention_available) {
   struct Required {
     const std::optional<PayloadRef>* ref;
     const char* field;
@@ -436,7 +459,8 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
                                Required{&spec.initial_video_noise, "initial_video_noise"},
                                Required{&spec.initial_audio_noise, "initial_audio_noise"}}) {
     if (!staged_by_path(*need.ref)) {
-      return strf("an h3_fl2va job runs the native pipeline from its staged inputs: %s must name the staged file", need.field);
+      return strf("an %s job runs the native pipeline from its staged inputs: %s must name the staged file",
+                  std::string(models::canonical_family(family)).c_str(), need.field);
     }
   }
   // A job with a first frame, a last frame, both or neither (text to video: the reference's own h3-short anchor has none) is one job; what
@@ -483,9 +507,7 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
 
   const Result<h3::AttentionChoice> choice = h3::parse_attention_choice(spec.attention_mode);
   if (!choice) return choice.error().message;
-  if (*choice == h3::AttentionChoice::Veda && !sparse_attention_available) {
-    return "attention 'veda' was asked for and this core has no sparse attention module (ask for 'auto', 'flash' or 'sdpa'; there is no silent fallback)";
-  }
+  // A mode the family does not declare is refused by name first (FL2VA is not asked for VSA, FastH3 Omni is not asked for flash).
   if (*choice != h3::AttentionChoice::Auto && fields != nullptr && !fields->attention_modes.empty()) {
     const std::string name = h3::attention_choice_name(*choice);
     if (std::find(fields->attention_modes.begin(), fields->attention_modes.end(), name) == fields->attention_modes.end()) {
@@ -494,8 +516,35 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
       return "attention '" + name + "' is not one of this family's modes (" + listed + ")";
     }
   }
+  // A mode the family declares and this core cannot run is refused by name, never answered with another mode's output. `auto` is the
+  // family's own sparse mode when it declares no dense one (auto_for_family), so a core without that module cannot run it either.
+  const h3::AttentionChoice effective =
+      *choice == h3::AttentionChoice::Auto && fields != nullptr ? auto_for_family(*fields) : *choice;
+  if ((effective == h3::AttentionChoice::Veda || effective == h3::AttentionChoice::Vsa) && !sparse_attention_available) {
+    if (effective == h3::AttentionChoice::Vsa) {
+      return "attention 'vsa' " + std::string(*choice == h3::AttentionChoice::Auto ? "(what `auto` is for this family) " : "") +
+             "was asked for and this core has no VSA attention module (there is no silent fallback: this family has no other attention)";
+    }
+    return "attention 'veda' was asked for and this core has no sparse attention module (ask for 'auto', 'flash' or 'sdpa'; there is no silent fallback)";
+  }
   if (!std::isfinite(spec.attention_sparsity) || spec.attention_sparsity < 0.0F || spec.attention_sparsity > 1.0F) {
     return strf("attention_sparsity must be 0 (the trained schedule) or a fraction up to 1, not %g", static_cast<double>(spec.attention_sparsity));
+  }
+  // The sparsity setting is the Veda module's tau schedule start. VSA keeps the trained share of tiles (the checkpoint's vsa_sparsity, 0.9)
+  // and has no such setting: a value would be dropped without a word, so it is refused.
+  if (is_fasth3_family(family) && spec.attention_sparsity != 0.0F) {
+    return strf("attention_sparsity is the Veda module's tau schedule; this family's VSA keeps its trained tiles and takes no sparsity setting "
+                "(0 takes the trained one), not %g",
+                static_cast<double>(spec.attention_sparsity));
+  }
+  // A family with PDD heads (its scheduler is a distilled one) runs the number of steps its heads were distilled for and no other; the
+  // pipeline refuses any other count, and a job should not have to start for that.
+  if (fields != nullptr && fields->scheduler.rfind("pdd", 0) == 0 && fields->stage_1_sigmas.size() > 1) {
+    const std::uint32_t distilled = static_cast<std::uint32_t>(fields->stage_1_sigmas.size()) - 1u;
+    if (spec.steps != 0 && spec.steps != distilled) {
+      return strf("steps %u contradicts this family's distilled schedule (its PDD heads were distilled for exactly %u steps; 0 takes them)",
+                  spec.steps, distilled);
+    }
   }
   return {};
 }
@@ -525,9 +574,11 @@ std::string JobEngine::validate(const GenerateSpec& spec) const {
     for (const models::Manifest& m : config_.manifests) {
       if (models::canonical_family(m.family) == found->family) manifest = &m;
     }
-    const std::string problem = is_h3_family(found->family)
-                                    ? validate_h3_job(spec, manifest, static_cast<bool>(config_.h3_sparse_attention))
-                                    : validate_two_stage_job(spec, found->family, manifest);
+    const std::string problem =
+        is_h3_family(found->family)
+            ? validate_h3_job(spec, manifest, found->family,
+                              static_cast<bool>(is_fasth3_family(found->family) ? config_.h3_vsa_attention : config_.h3_sparse_attention))
+            : validate_two_stage_job(spec, found->family, manifest);
     if (!problem.empty()) return problem;
   }
   if (spec.steps > config_.max_steps) return strf("steps %u is above the limit of %u", spec.steps, config_.max_steps);
@@ -1280,9 +1331,13 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
     fail("the backend could not create a context: " + context.error().message);
     return;
   }
+  // The family decides the transformer's dimensions and which sparse attention it has: FastH3 Omni's is the VSA module and takes no file,
+  // FL2VA's is the Veda module behind its predictor bundle.
+  const bool fasth3 = is_fasth3_family(job->model.family);
   Result<h3::H3PipelineRunner> runner =
       config_.h3_runner ? config_.h3_runner(*context, *transformer)
-                        : h3::H3PipelineRunner::from_checkpoint(*context, h3::TransformerDims{}, *transformer, config_.h3_sparse_attention);
+                        : h3::H3PipelineRunner::from_checkpoint(*context, fasth3 ? h3::fasth3_transformer_dims() : h3::TransformerDims{}, *transformer,
+                                                                fasth3 ? config_.h3_vsa_attention : config_.h3_sparse_attention);
   if (!runner) {
     fail("the native pipeline could not be built: " + runner.error().message);
     return;
@@ -1301,7 +1356,12 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   pjob.audio_shift = fields.audio_shift > 0.0 ? fields.audio_shift : h3::kDefaultAudioShift;
   pjob.fps = fields.fps > 0.0 ? fields.fps : 24.0;
   pjob.seed = seed;
-  pjob.attention = *attention;
+  // The top of the schedule's grid is the manifest's first sigma: 1 for FL2VA, FastH3 Omni's 0.999 (the checkpoint's grid_max_t). The staged
+  // noise is the unscaled draw; the run scales it, as the engine does.
+  pjob.grid_max_t = fields.stage_1_sigmas.empty() ? 1.0 : fields.stage_1_sigmas.front();
+  // `auto` for a family that declares no dense mode is the family's own sparse mode (auto_for_family); the receipt keeps what was asked.
+  const h3::AttentionChoice auto_resolved = *attention == h3::AttentionChoice::Auto ? auto_for_family(fields) : h3::AttentionChoice::Auto;
+  pjob.attention = auto_resolved != h3::AttentionChoice::Auto ? auto_resolved : *attention;
   pjob.attention_sparsity = spec.attention_sparsity;
   // ZETHUS_H3_ACTIVATION=f32 is the precision reference (a diagnostic, not a setting, like ZETHUS_SHARED_ALLOWANCE_MB): the same job in
   // float32 end to end, which only the dense attention can run (FLASH_ATTN is a bf16 operation). It exists to measure how far a bf16
@@ -1382,6 +1442,7 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   const double wall_s = wall();
   const h3::PipelineTimings& t = done->timings;
   const bool veda = done->attention == h3::AttentionChoice::Veda;
+  const bool vsa = done->attention == h3::AttentionChoice::Vsa;
   json::Writer w(false);
   w.begin_object();
   w.key("wall_s").raw(json_number(wall_s));
@@ -1397,6 +1458,9 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   w.key("execution_mode").value("hybrid");
   w.key("engine").value("zethus-core");
   w.key("workload").value(fields.scheduler);
+  // The top of the schedule's grid the run scaled by (FastH3 Omni: 0.999, 1 for FL2VA) and the PDD plans its steps were run with, per stream.
+  w.key("grid_max_t").raw(json_number(done->grid_max_t));
+  if (done->pdd_plans != 0) w.key("pdd_plans").value(done->pdd_plans);
   w.key("qualification").value(qualification_for(job->model.family));
   // The core's product is the two latents; the gateway's post-stage decodes and muxes them into the media that job_completed finally
   // reports, so this half of the route produced none.
@@ -1417,10 +1481,18 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   w.key("requested").value(h3::attention_choice_name(*attention));
   w.key("ran").value(h3::attention_choice_name(done->attention));
   w.key("kernel").value(done->kernel);
-  w.key("tau_start").raw(json_number(done->tau_start));
-  w.key("tau_end").raw(json_number(h3::kAttentionTauEnd));
-  // An `auto` request that ran flash says why (the sparse module's budget for this clip, or that the build has none).
+  // The Sol-Attn tau schedule belongs to the Veda module; VSA has none.
+  if (!vsa) {
+    w.key("tau_start").raw(json_number(done->tau_start));
+    w.key("tau_end").raw(json_number(h3::kAttentionTauEnd));
+  }
+  // An `auto` request that ran flash says why (the sparse module's budget for this clip, or that the build has none); one that ran the
+  // family's own sparse mode says that.
   if (*attention == h3::AttentionChoice::Auto && !done->attention_note.empty()) w.key("auto_reason").value(done->attention_note);
+  if (*attention == h3::AttentionChoice::Auto && auto_resolved != h3::AttentionChoice::Auto) {
+    w.key("auto_reason").value(std::string("this family declares only the sparse attention mode '") + h3::attention_choice_name(auto_resolved) +
+                               "' (its manifest's attention_modes), so `auto` is that mode");
+  }
   if (done->attention_budget_tiles > 0.0) w.key("auto_budget_tiles").raw(json_number(rounded(done->attention_budget_tiles, 100.0)));
   // What the sparse module made of the job (for Veda: the tile plan, the share of tile pairs it kept, where it scored them).
   if (!done->attention_report.empty()) w.key("sparse").raw(done->attention_report);
@@ -1491,6 +1563,10 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   if (veda) {
     w.value("attention: the learned sparse module (veda): each query tile attended to the key tiles its predictor scored highest, the budget the "
             "predictor bundle carries; the Sol-Attn tau schedule is not Veda's and was not applied");
+  } else if (vsa) {
+    w.value("attention: the trained video sparse attention (vsa): each video query tile attended to the prefix tiles (text, audio, keyframe "
+            "references) and to its own best tiles of every video region by the pooled-feature scores, plus the gated coarse branch over all tiles; "
+            "the family has no Veda predictor, so that route is not_used");
   } else {
     w.value(std::string("attention: ") + (done->attention == h3::AttentionChoice::Flash ? "dense flash" : "the dense reference (sdpa)") +
             "; the learned sparse module did not run, so the veda predictor route is not_used");

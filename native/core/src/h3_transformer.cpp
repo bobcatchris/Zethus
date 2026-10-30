@@ -998,6 +998,16 @@ Status H3Transformer::Impl::final_layer(Job& j, std::span<const float> temb, std
 
 // ====================================================================================================== public
 
+TransformerDims fasth3_transformer_dims() {
+  TransformerDims dims;  // the base model's block and counts
+  dims.block.time_dim = 8;
+  dims.adaln_curve_grid = 1025;
+  dims.pdd_steps = 32;
+  dims.pdd_sampler_steps = 8;
+  dims.attention_gate = true;
+  return dims;
+}
+
 H3Transformer::H3Transformer(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 H3Transformer::H3Transformer(H3Transformer&&) noexcept = default;
 H3Transformer& H3Transformer::operator=(H3Transformer&&) noexcept = default;

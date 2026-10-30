@@ -18,6 +18,7 @@
 #include "../models/h3_synthetic.hpp"
 #include "ipc_rig.hpp"
 #include "zethus/core/backend_host.hpp"
+#include "zethus/core/h3_vsa.hpp"
 #include "zt_test.hpp"
 
 using namespace zethus;
@@ -587,6 +588,45 @@ H3Rig h3_rig(const std::string& name) {
   return rig;
 }
 
+// FastH3 Omni as the engine carries it: the family's own manifest fields (one stage on the 8 step PDD grid whose first sigma is its
+// grid_max_t, 0.999; VSA the one attention mode), a placeholder transformer file, and a runner over a small gated synthetic model whose
+// heads are 128 channels wide, behind the real VSA module on the mock backend. The seam stands in for the checkpoint and the model's
+// dimensions, never for the attention. `with_vsa` false is a core built without the module.
+h3::TransformerDims gated_small_model() {
+  h3::TransformerDims t = h3::ref::small_model();
+  t.block = h3::ref::flash_dims();
+  t.blocks = 2;
+  t.attention_gate = true;
+  return t;
+}
+
+H3Rig fasth3_rig(const std::string& name, bool with_vsa = true) {
+  H3Rig rig;
+  rig.root = zt::scratch_dir() / name;
+  std::error_code ignored;
+  std::filesystem::remove_all(rig.root, ignored);
+  std::filesystem::create_directories(rig.root / "checkpoints");
+
+  rig.config = zt::rig::engine_config();
+  models::Manifest manifest;
+  manifest.family = "h3_fasth3_omni";
+  manifest.family_fields = models::h3_fasth3_omni_family_fields();
+  models::ManifestComponent transformer;
+  transformer.id = "transformer";
+  transformer.path = "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot.safetensors";
+  manifest.components.push_back(transformer);
+  rig.config.manifests.push_back(manifest);
+  zt::write_file(rig.root / "checkpoints" / transformer.path, std::vector<std::uint8_t>(16, 0));
+  rig.config.checkpoint_root = rig.root / "checkpoints";
+
+  rig.model = std::make_shared<h3::ref::SyntheticModel>(gated_small_model());
+  if (with_vsa) rig.config.h3_vsa_attention = h3::make_vsa_factory(h3::VsaOptions{});
+  rig.config.h3_runner = [model = rig.model, with_vsa](host::Context& context, const std::filesystem::path&) -> Result<h3::H3PipelineRunner> {
+    return h3::H3PipelineRunner(context, model->dims, *model, with_vsa ? h3::make_vsa_factory(h3::VsaOptions{}) : h3::SparseAttentionFactory{});
+  };
+  return rig;
+}
+
 // A scene on the 22 frame rung of a 32 x 32 job (7 latent frames, a 2 x 2 grid, 42 audio latents) staged under the case's directory.
 h3::StagedFiles h3_stage(const H3Rig& rig, std::uint64_t seed, bool first = true, bool last = true) {
   const h3::ref::Scene scene = h3::ref::make_scene(h3::ref::small_model(), seed, first, last, 7, 2, 2, 42);
@@ -594,13 +634,14 @@ h3::StagedFiles h3_stage(const H3Rig& rig, std::uint64_t seed, bool first = true
 }
 
 // The GENERATE the gateway sends for them (protocol 1.2).
-GenerateSpec h3_spec(const h3::StagedFiles& files, std::uint32_t steps, const std::string& attention = "sdpa") {
+GenerateSpec h3_spec(const h3::StagedFiles& files, std::uint32_t steps, const std::string& attention = "sdpa",
+                     const std::string& family = "h3_fl2va") {
   const auto named = [](const std::filesystem::path& path) {
     PayloadRef ref;
     ref.path = path.string();
     return std::optional<PayloadRef>(std::move(ref));
   };
-  GenerateSpec spec = zt::rig::generate_spec("h3_fl2va", steps, 1234);
+  GenerateSpec spec = zt::rig::generate_spec(family, steps, 1234);
   spec.width = 32;
   spec.height = 32;
   spec.frames = 22;
@@ -852,6 +893,8 @@ ZT_TEST(ipc_engine, an_h3_job_is_refused_for_what_the_route_does_not_define) {
   refused("another container", [](GenerateSpec& s) { s.format = "webm"; }, "mp4 (h264) only");
   refused("an attention mode of the gateway's that this core does not run", [](GenerateSpec& s) { s.attention_mode = "sage"; }, "'sage'");
   refused("veda without the module", [](GenerateSpec& s) { s.attention_mode = "veda"; }, "no sparse attention module");
+  refused("vsa, which is FastH3 Omni's attention and not this family's", [](GenerateSpec& s) { s.attention_mode = "vsa"; },
+          "not one of this family's modes (sdpa, flash, veda)");
   refused("a sparsity above 1", [](GenerateSpec& s) { s.attention_sparsity = 2.0F; }, "attention_sparsity");
   refused("a sparsity below 0", [](GenerateSpec& s) { s.attention_sparsity = -0.5F; }, "attention_sparsity");
   ZT_CHECK(!f.engine.busy());
@@ -868,6 +911,131 @@ ZT_TEST(ipc_engine, an_h3_job_is_refused_for_what_the_route_does_not_define) {
   // complete or fail by name, never be refused at the door
   ZT_CHECK(f.sink.count("job_completed", "job-gateway") + f.sink.count("job_failed", "job-gateway") == 1u);
   ZT_CHECK_EQ(names.back(), std::string("job_released"));
+}
+
+// ------------------------------------------------------------------------------------------ FastH3 Omni on the H3 route
+
+ZT_TEST(ipc_engine, fasth3_is_advertised_with_its_vsa_attention_and_only_with_it) {
+  {
+    Fixture f(fasth3_rig("fh3_caps").config);
+    const Capabilities caps = f.engine.capabilities();
+    ZT_REQUIRE(find_capability(caps, "model.h3_fasth3_omni").has_value());
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "model.h3_fasth3_omni")), std::string("build_verified"));
+    ZT_REQUIRE(find_capability(caps, "attention.h3_fasth3_omni").has_value());
+    ZT_CHECK_EQ(std::string(*find_capability(caps, "attention.h3_fasth3_omni")), std::string("auto,vsa"));  // the family's one mode
+    ZT_CHECK_EQ(f.engine.resolve_family("h3_fasth3_omni"), std::string("h3_fasth3_omni"));
+    ZT_CHECK_EQ(f.engine.resolve_family("FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot"), std::string("h3_fasth3_omni"));
+  }
+  {
+    // a core without the module does not carry the family (its one attention is VSA): no model, no attention, and a job for it is refused
+    // by what the core lacks, never run on another attention
+    H3Rig rig = fasth3_rig("fh3_caps_bare", false);
+    Fixture f(rig.config);
+    const Capabilities caps = f.engine.capabilities();
+    ZT_CHECK(!find_capability(caps, "model.h3_fasth3_omni").has_value());
+    ZT_CHECK(!find_capability(caps, "attention.h3_fasth3_omni").has_value());
+    const h3::StagedFiles files = h3_stage(rig, 3);
+    for (const char* mode : {"vsa", "auto", ""}) {
+      const std::string id = std::string("job-bare-") + (*mode == '\0' ? "unset" : mode);
+      const std::vector<std::string> names = run_to_release(f, id, h3_spec(files, 8, mode, "h3_fasth3_omni"));
+      ZT_CHECK_EQ(names, (std::vector<std::string>{"job_rejected", "job_released"}));
+      const std::optional<Event> rejected = f.sink.find("job_rejected", id);
+      ZT_REQUIRE(rejected.has_value());
+      ZT_CHECK(contains(rejected->reason, "no VSA attention module"));
+    }
+  }
+}
+
+ZT_TEST(ipc_engine, a_fasth3_job_runs_vsa_on_the_manifests_grid_max_t_and_the_receipt_says_so) {
+  H3Rig rig = fasth3_rig("fh3_run");
+  Fixture f(rig.config);
+  const h3::StagedFiles files = h3_stage(rig, 11);
+  const std::uint32_t blocks = rig.model->dims.blocks;
+
+  // 'vsa' by name, `auto` (the family declares no dense mode, so it is VSA) and nothing named at all (the gateway's default) run the same
+  for (const char* mode : {"vsa", "auto", ""}) {
+    const std::string id = std::string("job-fh3-") + (*mode == '\0' ? "unset" : mode);
+    (void)run_to_release(f, id, h3_spec(files, 8, mode, "h3_fasth3_omni"));
+    ZT_CHECK_EQ(f.sink.count("job_rejected", id), 0u);
+    ZT_CHECK_EQ(f.sink.count("job_failed", id), 0u);
+    ZT_REQUIRE_EQ(f.sink.count("job_completed", id), 1u);
+    const json::Value done = outcome_of(f.sink, "job_completed", id);
+    const auto text = [&](std::initializer_list<std::string_view> keys) { return zt::rig::string_at(done, keys); };
+    ZT_CHECK_EQ(text({"result", "family"}), std::string("h3_fasth3_omni"));
+    ZT_CHECK_EQ(text({"result", "workload"}), std::string("pdd_shifted_flow_8_steps_euler"));
+    ZT_CHECK_EQ(whole_number(done, {"result", "steps"}), 8u);
+    ZT_CHECK_EQ(text({"result", "attention", "requested"}), std::string(*mode == '\0' ? "auto" : mode));
+    ZT_CHECK_EQ(text({"result", "attention", "ran"}), std::string("vsa"));
+    ZT_CHECK_EQ(text({"result", "attention", "kernel"}), std::string("vsa"));
+    ZT_CHECK_EQ(text({"result", "component_routes", "transformer"}), std::string("native"));
+    ZT_CHECK_EQ(text({"result", "component_routes", "veda_predictor"}), std::string("not_used"));  // the family has no predictor
+    // the kernel ids the exit gate reads name the family's attention path
+    const json::Value* kernels = zt::rig::at_path(done, {"result", "kernel_ids"});
+    ZT_REQUIRE(kernels != nullptr && kernels->is_array());
+    std::vector<std::string> kernel_ids;
+    for (const json::Value& kernel : kernels->as_array()) kernel_ids.push_back(kernel.as_string());
+    ZT_CHECK(std::find(kernel_ids.begin(), kernel_ids.end(), "mock.vsa") != kernel_ids.end());
+    // the schedule's first sigma is the grid_max_t the run scaled by; the synthetic model has no PDD heads, so no plans
+    const json::Value* grid = zt::rig::at_path(done, {"result", "grid_max_t"});
+    ZT_REQUIRE(grid != nullptr && grid->is_number());
+    ZT_CHECK_EQ(grid->as_number().f64, 0.999);
+    ZT_CHECK(zt::rig::at_path(done, {"result", "pdd_plans"}) == nullptr);
+    // VSA has no tau schedule; its own account of the job is the report: a layer of it for every block of every step
+    ZT_CHECK(zt::rig::at_path(done, {"result", "attention", "tau_start"}) == nullptr);
+    ZT_CHECK_EQ(whole_number(done, {"result", "attention", "sparse", "layers"}), static_cast<std::uint64_t>(8u * blocks));
+    ZT_CHECK_EQ(whole_number(done, {"result", "attention", "sparse", "tile"}), 128u);
+    // `auto` says that it is VSA because the family declares nothing else; a name says nothing of the kind
+    const json::Value* reason = zt::rig::at_path(done, {"result", "attention", "auto_reason"});
+    if (std::string(mode) == "vsa") {
+      ZT_CHECK(reason == nullptr);
+    } else {
+      ZT_REQUIRE(reason != nullptr && reason->is_string());
+      ZT_CHECK(contains(reason->as_string(), "declares only the sparse attention mode 'vsa'"));
+    }
+    ZT_CHECK(std::filesystem::is_regular_file(rig.root / "staging" / "video_latent.safetensors"));
+  }
+  ZT_CHECK(!f.engine.busy());
+}
+
+ZT_TEST(ipc_engine, a_fasth3_job_is_refused_for_what_its_family_does_not_define) {
+  H3Rig rig = fasth3_rig("fh3_refusals");
+  Fixture f(rig.config);
+  const h3::StagedFiles files = h3_stage(rig, 12);
+  int case_no = 0;
+  const auto refused = [&](const char* what, const std::function<void(GenerateSpec&)>& edit, const char* reason_part) {
+    GenerateSpec spec = h3_spec(files, 8, "vsa", "h3_fasth3_omni");
+    edit(spec);
+    const std::string id = "job-f" + std::to_string(++case_no);
+    const std::vector<std::string> names = run_to_release(f, id, std::move(spec));
+    const std::optional<Event> rejected = f.sink.find("job_rejected", id);
+    if (names != std::vector<std::string>{"job_rejected", "job_released"} || !rejected || !contains(rejected->reason, reason_part)) {
+      zt::record_failure(__FILE__, __LINE__, std::string("case '") + what + "': expected a refusal containing \"" + reason_part +
+                                                 "\"; got events " + std::to_string(names.size()) + " and reason \"" +
+                                                 (rejected ? rejected->reason : std::string("<none>")) + "\"");
+    }
+  };
+  // the family's modes are the manifest's: its dense routes and the other family's sparse one are not among them
+  refused("flash", [](GenerateSpec& s) { s.attention_mode = "flash"; }, "not one of this family's modes (vsa)");
+  refused("sdpa", [](GenerateSpec& s) { s.attention_mode = "sdpa"; }, "not one of this family's modes (vsa)");
+  refused("veda", [](GenerateSpec& s) { s.attention_mode = "veda"; }, "not one of this family's modes (vsa)");
+  refused("a sparsity setting", [](GenerateSpec& s) { s.attention_sparsity = 0.5F; }, "takes no sparsity setting");
+  // the PDD heads were distilled for eight steps and no other count
+  for (const std::uint32_t steps : {1u, 4u, 5u, 9u, 16u}) {
+    const std::string label = "steps " + std::to_string(steps);
+    refused(label.c_str(), [steps](GenerateSpec& s) { s.steps = steps; }, "distilled for exactly 8 steps");
+  }
+  refused("a guide scale", [](GenerateSpec& s) { s.cfg = 4.0; }, "cfg must be 1.0");
+  refused("no staged text", [](GenerateSpec& s) { s.text_hidden_states.reset(); }, "an h3_fasth3_omni job runs the native pipeline");
+  ZT_CHECK(!f.engine.busy());
+
+  // the schedule's own count, spelled out or left at 0, runs
+  for (const std::uint32_t steps : {0u, 8u}) {
+    const std::string id = "job-ok" + std::to_string(steps);
+    (void)run_to_release(f, id, h3_spec(files, steps, "vsa", "h3_fasth3_omni"));
+    ZT_CHECK_EQ(f.sink.count("job_rejected", id), 0u);
+    ZT_CHECK_EQ(f.sink.count("job_completed", id), 1u);
+    ZT_CHECK_EQ(whole_number(outcome_of(f.sink, "job_completed", id), {"result", "steps"}), 8u);
+  }
 }
 
 ZT_TEST(ipc_engine, an_h3_job_whose_staged_file_is_missing_or_wrong_fails_by_name_and_the_next_job_runs) {

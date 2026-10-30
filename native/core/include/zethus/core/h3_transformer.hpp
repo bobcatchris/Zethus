@@ -76,6 +76,12 @@ struct TransformerDims {
   bool attention_gate{false};
 };
 
+// FastH3 Omni's transformer (Z-148): the base model's block and counts (hidden 5376, 56 heads of 128, ffn 14336, 48 rotated pairs, 50 blocks,
+// 2 refiner blocks) with the AdaLN curve table in place of the time embedder (grid 1025; the curve's width, 8, is the AdaLN linear's input),
+// the 32 stacked PDD heads distilled for 8 sampler steps, and the VSA gate layer in every block. The checkpoint's own metadata
+// ("adaln_curve_grid", "fasth3_inference") says the same; a file that disagrees fails on the first tensor shape it is asked for, by name.
+TransformerDims fasth3_transformer_dims();
+
 // The weights of the transformer by the checkpoint's names. A layer outside the blocks is read by its stem ("video_patch_proj",
 // "audio_patch_proj", "condition_proj", "time_embedder.proj_in", "time_embedder.proj_out", "final_layer.adaln_proj.linear",
 // "final_layer.video_out", "final_layer.audio_out") and decoded to float32 with its bias; a vector by its key

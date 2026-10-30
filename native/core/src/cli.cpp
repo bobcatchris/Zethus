@@ -28,6 +28,7 @@
 #include "zethus/build_info.hpp"
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/h3_veda.hpp"
+#include "zethus/core/h3_vsa.hpp"
 #include "zethus/core/ipc/pipe.hpp"
 #include "zethus/core/ipc/server.hpp"
 #include "zethus/formats/json.hpp"
@@ -868,6 +869,17 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
     } else if (!quiet) {
       err << "[core] H3 sparse attention: no Veda predictor '" << predictor->path << "' under '"
           << path_to_utf8(engine.checkpoint_root) << "'; attention 'veda' is not offered\n";
+    }
+  }
+  // FastH3 Omni's attention is VSA, the trained tile selection with a gated coarse branch. It reads no file (the tables come from the clip's
+  // own layout and the pooled-feature scores of each layer), so there is nothing to look for: a core that carries the manifest carries the
+  // module, and a backend that lacks one of the operations it is built from refuses the job by that operation's name when the module is
+  // made. The family declares no dense mode, so `auto` is VSA for it (the engine resolves that, not the module's advice).
+  for (const models::Manifest& m : engine.manifests) {
+    if (models::canonical_family(m.family) != "h3_fasth3_omni") continue;
+    engine.h3_vsa_attention = h3::make_vsa_factory(h3::VsaOptions{});
+    if (!quiet) {
+      err << "[core] H3 sparse attention (h3_fasth3_omni): VSA, no file; the family's one mode, so 'auto' runs it\n";
     }
   }
   engine.output_dir = fs::path("outputs");

@@ -106,6 +106,10 @@ struct EngineConfig {
   // MiniMax H3 (h3_fl2va). The sparse attention behind "veda" (and "auto"), when this build has one; empty means the dense routes
   // (flash, sdpa) only, and a job that asks for "veda" is refused by name instead of answered with flash.
   h3::SparseAttentionFactory h3_sparse_attention;
+  // MiniMax H3 FastH3 Omni (h3_fasth3_omni). The VSA attention behind "vsa" (and "auto": the family declares no dense mode). It reads no
+  // file, its tile tables come from the clip's own layout and the pooled-feature scores of each layer, so a core carries it wherever the
+  // backend runs its operations. Empty: the family is not advertised and a job for it is refused, because it has no other attention.
+  h3::SparseAttentionFactory h3_vsa_attention;
   // Builds the H3 pipeline runner for a job, in place of opening the transformer checkpoint with the real model's dimensions. A seam for
   // tests (a tiny synthetic model on the mock backend); empty in production. It is called with the checkpoint's path when the manifest's
   // file was found, so the file must exist whatever the factory does with it.
