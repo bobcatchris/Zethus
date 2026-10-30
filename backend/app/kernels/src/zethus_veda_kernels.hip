@@ -250,3 +250,36 @@ extern "C" __global__ __launch_bounds__(kHeadDim) void zethus_veda_tile_scores_f
     __syncthreads();
   }
 }
+
+// SCATTER_GATED (ABI 1.8): SCATTER_TILES with VSA's coarse branch folded in on the way out. One block per slot, one
+// thread per element of the slot's heads: the element written is bf16(fma(coarse, gate, fine)) - the fused multiply-add,
+// so the product is not rounded before the sum, and then one round-to-nearest-even to bf16. That is what holds this
+// operation to the bit; a multiply followed by an add differs on cancelling data. A padding slot goes to the spare row
+// with its fine values, exactly as SCATTER_TILES writes it.
+extern "C" __global__ __launch_bounds__(256) void zethus_scatter_gated_bf16(
+    const int32_t* __restrict__ perm, const uint16_t* __restrict__ tiled, const float* __restrict__ coarse,
+    const uint16_t* __restrict__ gate, uint16_t* __restrict__ out, int rows, int slots, int heads, int head_first,
+    int64_t row_stride, int64_t out_stride) {
+  const int slot = blockIdx.x;
+  if (slot >= slots) return;
+  const int elements = heads * kHeadDim;
+  const int32_t row = perm[slot];
+  const bool padding = row < 0 || row >= rows;
+  const int64_t dest = padding ? rows : row;
+  const int tile = slot / kHeadDim;          // 128 slots to a tile, so the coarse branch is indexed by tile
+  const int tiles = slots / kHeadDim;
+  const uint16_t* fine = tiled + static_cast<int64_t>(slot) * out_stride;
+  uint16_t* dst = out + dest * row_stride + static_cast<int64_t>(head_first) * kHeadDim;
+  for (int i = threadIdx.x; i < elements; i += blockDim.x) {
+    if (padding) {
+      dst[i] = fine[i];
+      continue;
+    }
+    const int h = i / kHeadDim;
+    const int d = i - h * kHeadDim;
+    const float c = coarse[(static_cast<int64_t>(h) * tiles + tile) * kHeadDim + d];
+    const float g = f32_of(gate[static_cast<int64_t>(row) * row_stride +
+                                 (static_cast<int64_t>(head_first) + h) * kHeadDim + d]);
+    dst[i] = bf16_of(__fmaf_rn(c, g, f32_of(fine[i])));
+  }
+}

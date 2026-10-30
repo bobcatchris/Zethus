@@ -31,6 +31,11 @@ constexpr LaunchPlan scatter_plan(std::int64_t slots) noexcept {
   return LaunchPlan{static_cast<std::uint32_t>(slots), 1u, kCopyThreads};
 }
 
+// SCATTER_GATED (ABI 1.8) is the same shape of launch as SCATTER_TILES: one block per slot, a thread per element.
+constexpr LaunchPlan scatter_gated_plan(std::int64_t slots) noexcept {
+  return LaunchPlan{static_cast<std::uint32_t>(slots), 1u, kCopyThreads};
+}
+
 // One block per (tile, head), one thread per channel.
 constexpr LaunchPlan trip_pool_plan(std::int64_t video_tiles, std::int64_t heads) noexcept {
   return LaunchPlan{static_cast<std::uint32_t>(video_tiles), static_cast<std::uint32_t>(heads), 128u};

@@ -63,6 +63,9 @@ class HipVedaOpRunner final : public backend::OpRunner {
     auto& ctx = static_cast<HipContext&>(base);
     if (p.kind == OpKind::GatherTiles) return runner_.gather(ctx, p.tiles, p.heads, o.ptr[0], o.ptr[1], o.ptr[2]);
     if (p.kind == OpKind::ScatterTiles) return runner_.scatter(ctx, p.rows, p.tiles, p.heads, o.ptr[0], o.ptr[1], o.ptr[2]);
+    if (p.kind == OpKind::ScatterGated) {
+      return runner_.scatter_gated(ctx, p.rows, p.tiles, p.heads, o.ptr[0], o.ptr[1], o.ptr[2], o.ptr[3], o.ptr[4]);
+    }
     if (p.kind == OpKind::TileScores) {
       // The ABI's validation put the tile count in veda_video_tiles and the rotation group in scalar; 64 rotates, 0 is
       // a bundle whose predictor is not rotated, and nothing else reaches here.
@@ -102,6 +105,8 @@ class HipVedaOpRunner final : public backend::OpRunner {
                                                 backend::describe_op(p).c_str()));
     }
     if (Status checked = ranges(p); !checked.ok()) return std::move(checked).take_error();
+    // SCATTER_GATED (ABI 1.8) adds the coarse branch and the gate to SCATTER_TILES' three buffers.
+    if (p.kind == OpKind::ScatterGated) return std::size_t{5};
     return std::size_t{3};
   }
 
@@ -126,11 +131,12 @@ class HipVedaOpRunnerWithAttention final : public backend::OpRunner {
   }
 
  private:
-  // SCATTER_GATED (ABI 1.8) is a tile-order operation for the kit's validation, but this code object has no kernel for it yet, so it
-  // is not claimed here: the base runner answers Unsupported for it (zethus_ops_hip.cpp). When the kernel lands, this is the line
-  // that takes the kind and run() above gains its branch (a default that fell to trip_pool would run the wrong operation).
+  // SCATTER_GATED (ABI 1.8) rides the same code object: the kernel is in zethus_veda_kernels.hip beside the tile-order
+  // ones, and it is a tile-order operation for the kit's validation, so this runner takes it before the base runner is
+  // asked (the base runner would otherwise fall through to another kernel, which is why the kind is tested here by
+  // the group it belongs to rather than by name).
   static bool claims(OpKind kind) noexcept {
-    return (backend::op_is_veda_tiles(kind) && kind != OpKind::ScatterGated) || kind == OpKind::TileScores;
+    return backend::op_is_veda_tiles(kind) || kind == OpKind::TileScores;
   }
 
   std::unique_ptr<backend::OpRunner> ops_;
@@ -166,9 +172,25 @@ Status HipVedaRunner::scatter(HipContext& ctx, std::int64_t rows, const TileOrde
                  g.row_stride, g.out_stride);
 }
 
+Status HipVedaRunner::scatter_gated(HipContext& ctx, std::int64_t rows, const TileOrderGeometry& g, std::int64_t heads,
+                                    const void* perm, const void* tiled, const void* coarse, const void* gate, void* out) {
+  if (perm == nullptr || tiled == nullptr || coarse == nullptr || gate == nullptr || out == nullptr) {
+    return make_error(Errc::InvalidArgument, "veda tiles: a pointer is null");
+  }
+  auto kernel = ctx.kernel(veda_device_images(), "zethus_scatter_gated_bf16");
+  if (!kernel) return std::move(kernel).take_error();
+  const int rows_i = static_cast<int>(rows);
+  const int slots = static_cast<int>(g.slots);
+  const int heads_i = static_cast<int>(heads);
+  const int head_first = static_cast<int>(g.head_first);
+  return enqueue(ctx, kernel.value(), veda::scatter_gated_plan(g.slots), static_cast<const std::int32_t*>(perm),
+                 static_cast<const std::uint16_t*>(tiled), static_cast<const float*>(coarse),
+                 static_cast<const std::uint16_t*>(gate), static_cast<std::uint16_t*>(out), rows_i, slots, heads_i, head_first,
+                 g.row_stride, g.out_stride);
+}
+
 Status HipVedaRunner::trip_pool(HipContext& ctx, const TileOrderGeometry& g, std::int64_t heads, const void* tiles, const void* valid,
-                                void* out) {
-  if (tiles == nullptr || valid == nullptr || out == nullptr) return make_error(Errc::InvalidArgument, "veda tiles: a pointer is null");
+                                void* out) {  if (tiles == nullptr || valid == nullptr || out == nullptr) return make_error(Errc::InvalidArgument, "veda tiles: a pointer is null");
   auto kernel = ctx.kernel(veda_device_images(), "zethus_trip_pool_bf16");
   if (!kernel) return std::move(kernel).take_error();
   const int heads_i = static_cast<int>(heads);

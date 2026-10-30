@@ -1,6 +1,6 @@
-// The HIP plugin's Veda tile-order operations (ABI 1.5: GATHER_TILES, SCATTER_TILES, TRIP_POOL) and the predictor's
-// scores (ABI 1.7: TILE_SCORES), launched from their own code object compiled with the permutation the caller's layout
-// builds (zethus/veda/layout.hpp).
+// The HIP plugin's Veda tile-order operations (ABI 1.5: GATHER_TILES, SCATTER_TILES, TRIP_POOL), the predictor's scores
+// (ABI 1.7: TILE_SCORES) and VSA's gated return (ABI 1.8: SCATTER_GATED), launched from their own code object compiled
+// with the permutation the caller's layout builds (zethus/veda/layout.hpp).
 #pragma once
 
 #include <cstdint>
@@ -18,6 +18,10 @@ class HipVedaRunner final {
   // SCATTER_TILES: the inverse; `out` has rows + 1 rows, the spare one receiving the padding.
   Status scatter(HipContext& ctx, std::int64_t rows, const backend::TileOrderGeometry& geometry, std::int64_t heads, const void* perm,
                  const void* tiled, void* out);
+  // SCATTER_GATED (ABI 1.8): SCATTER_TILES with VSA's coarse branch folded in, out[r] = bf16(fma(coarse, gate, fine)).
+  // Held to the bit, so the elementwise form is one fused multiply-add and one rounding, as the host reference is.
+  Status scatter_gated(HipContext& ctx, std::int64_t rows, const backend::TileOrderGeometry& geometry, std::int64_t heads,
+                       const void* perm, const void* tiled, const void* coarse, const void* gate, void* out);
   // TRIP_POOL: mean / max / min over the real rows of the leading video tiles, [heads, video tiles, 384] float32.
   Status trip_pool(HipContext& ctx, const backend::TileOrderGeometry& geometry, std::int64_t heads, const void* tiles,
                    const void* valid, void* out);

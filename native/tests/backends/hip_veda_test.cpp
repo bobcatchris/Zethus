@@ -2413,6 +2413,25 @@ ZT_TEST(hip_veda_routing, the_plugin_claims_the_predictors_scores_kind) {
   auto refused = plugin.op_check(wrong);
   ZT_CHECK(!refused.ok());
 
+  // ABI 1.8's gated scatter rides the same code object: the plugin has to claim it, because the VSA provider reads an
+  // Unsupported answer as "this backend cannot run FastH3's vsa" and would fall back to the legacy route.
+  zethus_op_desc gated = zethus::host::make_op_desc();
+  gated.kind = ZETHUS_OP_SCATTER_GATED;
+  gated.dtype = ZETHUS_DTYPE_BF16;
+  gated.aux_dtype = ZETHUS_DTYPE_I32;
+  gated.rows = 130;
+  gated.heads = 4;
+  gated.head_dim = 128;
+  gated.veda_tile_slots = 256;
+  gated.veda_head_first = 8;
+  gated.veda_row_stride = 16 * 128;
+  gated.veda_out_stride = 4 * 128;
+  ZT_REQUIRE_OK(plugin.op_check(gated));
+  // A descriptor that names the wrong dtype is still the ABI's answer, not a claim: bf16 and I32 only.
+  zethus_op_desc gated_f32 = gated;
+  gated_f32.dtype = ZETHUS_DTYPE_F32;
+  ZT_CHECK(!plugin.op_check(gated_f32).ok());
+
   // The three tile-order operations of ABI 1.5 ride on the same code object and must still be claimed.
   zethus_op_desc gather = zethus::host::make_op_desc();
   gather.kind = ZETHUS_OP_GATHER_TILES;
@@ -2446,4 +2465,132 @@ ZT_TEST(hip_veda_routing, a_well_formed_scatter_gated_is_ok_or_unsupported_never
     std::printf("    [routing] the HIP plugin declines SCATTER_GATED: %s\n", zt::error_text(answer).c_str());
     ZT_CHECK(answer.error().code == zethus::Errc::Unsupported);
   }
+}
+
+
+// SCATTER_GATED (ABI 1.8) on the card: VSA's gated return, held to the bit against the host reference. The operation is
+// one fused multiply-add and one rounding to bf16 per element, so a kernel that multiplies and then adds disagrees with
+// the reference on cancelling data; every element the operation names must come back identical. The heads of `out`
+// outside veda_head_first .. + heads - 1 are not part of it, so they must keep what the caller left there.
+//
+// The permutation names every packed row at most once, which the ABI requires: two slots that name one row leave the
+// result unspecified, and the spare row that padding slots land in is unspecified too, so neither is compared.
+ZT_TEST(hip_veda_scatter_gated, the_gated_return_matches_the_host_reference_bit_for_bit) {
+  if (!lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+
+  constexpr std::int64_t kRows = 130;      // the packed rows perm indexes
+  constexpr std::int64_t kSlots = 256;     // two tiles of 128
+  constexpr std::int64_t kHeads = 4;       // H', the VSA chunk
+  constexpr std::int64_t kHeadFirst = 8;   // where the chunk sits among the packed rows' heads
+  constexpr std::int64_t kRowWidth = 16;   // row_stride / 128: the chunk plus the heads around it
+  constexpr std::int64_t kRowStride = kRowWidth * 128;
+  constexpr std::int64_t kOutStride = kHeads * 128;  // the tiled rows follow one another
+  constexpr std::int64_t kTiles = kSlots / 128;
+  const std::uint16_t sentinel = zethus::f32_to_bf16(-3.5f);
+
+  std::uint32_t state = 20261030u;
+  const auto next = [&state]() {
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    return state;
+  };
+  const auto noise = [&next]() { return static_cast<float>(static_cast<std::int32_t>(next() % 4001u) - 2000) / 500.0f; };
+
+  std::vector<std::int32_t> perm(static_cast<std::size_t>(kSlots), -1);
+  for (std::int64_t slot = 0; slot < kRows; ++slot) {
+    // 61 and 130 are coprime, so these 130 slots name 130 different rows, and the rest are padding (each of which the
+    // reference sends to the spare row, where the result is unspecified).
+    perm[static_cast<std::size_t>(slot)] = static_cast<std::int32_t>((slot * 61 + 17) % kRows);
+  }
+  std::vector<std::uint16_t> tiled(static_cast<std::size_t>(kSlots * kOutStride));
+  for (std::uint16_t& value : tiled) value = zethus::f32_to_bf16(noise());
+  std::vector<float> coarse(static_cast<std::size_t>(kHeads * kTiles * 128));
+  for (float& value : coarse) value = noise();
+  std::vector<std::uint16_t> gate(static_cast<std::size_t>(kRows * kRowStride));
+  for (std::uint16_t& value : gate) value = zethus::f32_to_bf16(noise());
+  std::vector<std::uint16_t> start(static_cast<std::size_t>((kRows + 1) * kRowStride), sentinel);
+
+  const zethus::host::Plugin plugin = load_plugin("hip");
+  zethus::Result<zethus::host::Context> created = plugin.create_context(0);
+  ZT_REQUIRE_OK(created);
+  zethus::host::Context& ctx = created.value();
+
+  zethus_op_desc desc = zethus::host::make_op_desc();
+  desc.kind = ZETHUS_OP_SCATTER_GATED;
+  desc.dtype = ZETHUS_DTYPE_BF16;
+  desc.aux_dtype = ZETHUS_DTYPE_I32;
+  desc.rows = kRows;
+  desc.heads = kHeads;
+  desc.head_dim = 128;
+  desc.veda_tile_slots = kSlots;
+  desc.veda_head_first = kHeadFirst;
+  desc.veda_row_stride = kRowStride;
+  desc.veda_out_stride = kOutStride;
+  ZT_REQUIRE_OK(plugin.op_check(desc));  // the Veda code object carries the kernel, so the plugin claims the kind
+
+  const auto allocate = [&ctx](std::uint64_t bytes) {
+    zethus::Result<zethus::host::Buffer> buffer = ctx.allocate(bytes);
+    if (!buffer) zt::fatal(__FILE__, __LINE__, std::string("allocate failed: ") + zt::error_text(buffer));
+    return std::move(buffer).value();
+  };
+  const auto as_bytes = [](const auto& v) {
+    return std::span<const std::byte>(reinterpret_cast<const std::byte*>(v.data()), v.size() * sizeof(v[0]));
+  };
+
+  auto dev_perm = allocate(static_cast<std::uint64_t>(perm.size()) * 4);
+  auto dev_tiled = allocate(static_cast<std::uint64_t>(tiled.size()) * 2);
+  auto dev_coarse = allocate(static_cast<std::uint64_t>(coarse.size()) * 4);
+  auto dev_gate = allocate(static_cast<std::uint64_t>(gate.size()) * 2);
+  auto dev_out = allocate(static_cast<std::uint64_t>(start.size()) * 2);
+  ZT_REQUIRE_OK(ctx.upload(dev_perm, 0, as_bytes(perm)));
+  ZT_REQUIRE_OK(ctx.upload(dev_tiled, 0, as_bytes(tiled)));
+  ZT_REQUIRE_OK(ctx.upload(dev_coarse, 0, as_bytes(coarse)));
+  ZT_REQUIRE_OK(ctx.upload(dev_gate, 0, as_bytes(gate)));
+  ZT_REQUIRE_OK(ctx.upload(dev_out, 0, as_bytes(start)));
+
+  const zethus::host::BufferRef refs[] = {
+      {&dev_perm, 0}, {&dev_tiled, 0}, {&dev_coarse, 0}, {&dev_gate, 0}, {&dev_out, 0}};
+  ZT_REQUIRE_OK(ctx.op(desc, refs));
+  ZT_REQUIRE_OK(ctx.synchronize());
+  std::vector<std::uint16_t> card(start.size(), 0);
+  ZT_REQUIRE_OK(ctx.download(dev_out, 0,
+                             std::span<std::byte>(reinterpret_cast<std::byte*>(card.data()), card.size() * 2)));
+
+  // The same call through the host reference: the oracle this operation is defined by.
+  std::vector<std::uint16_t> reference(start);
+  zethus::backend::OpProblem problem = zethus::backend::validate_op_desc(&desc).value();
+  zethus::backend::OpOperands operands;
+  operands.ptr[0] = perm.data();
+  operands.ptr[1] = tiled.data();
+  operands.ptr[2] = coarse.data();
+  operands.ptr[3] = gate.data();
+  operands.ptr[4] = reference.data();
+  operands.count = 5;
+  ZT_REQUIRE_OK(zethus::backend::host_op_run(problem, operands));
+
+  std::size_t differing = 0;
+  std::size_t named = 0;
+  for (std::int64_t row = 0; row < kRows; ++row) {
+    for (std::int64_t h = 0; h < kHeads; ++h) {
+      for (std::int64_t d = 0; d < 128; ++d) {
+        const std::size_t at = static_cast<std::size_t>(row * kRowStride + (kHeadFirst + h) * 128 + d);
+        ++named;
+        if (card[at] != reference[at]) ++differing;
+      }
+    }
+  }
+  std::size_t untouched_bad = 0;
+  for (std::int64_t row = 0; row < kRows; ++row) {
+    for (const std::int64_t h : {std::int64_t{0}, kHeadFirst - 1, kHeadFirst + kHeads, kRowWidth - 1}) {
+      for (std::int64_t d = 0; d < 128; ++d) {
+        if (card[static_cast<std::size_t>(row * kRowStride + h * 128 + d)] != sentinel) ++untouched_bad;
+      }
+    }
+  }
+  std::printf("    [scatter_gated] %lld slots x %lld heads: %zu of %zu named elements differ from the host reference "
+              "(a fused multiply-add and one rounding, bit for bit), %zu elements outside the chunk changed\n",
+              static_cast<long long>(kSlots), static_cast<long long>(kHeads), differing, named, untouched_bad);
+  ZT_CHECK_EQ(differing, 0u);
+  ZT_CHECK_EQ(untouched_bad, 0u);
 }
