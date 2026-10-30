@@ -5289,3 +5289,23 @@ The clip length operating envelopes for our three video families are formally fi
 **4. Verification at HEAD + this encoding:** `ci_check.py` 5/5 GREEN; `probe_phase3_gate.py --anchor <Z-143>` **124 PASS / 0 FAIL** (was 116; the new negatives: a Veda run without native predictor scoring, a predictor routed to Python, a non-identical receipt without the statistics block, a std outside 0.4%, an abs_max outside 7.4%, a cosine below the ruled floor, plus the dense `not_used` positive); `h3_latent_compare.py --self-check` PASS; and an end-to-end smoke of the official flow (synthetic dense-flash receipt in the Z-147 shape, anchor-measurement merged, gate `--receipt --anchor`) **127 PASS / 0 FAIL**.
 
 **5. The gate procedure at the official pair is unchanged from the BOARD row:** receipts in `outputs/receipts/` -> gate 0 FAIL -> I flip BOARD Z-147 to DONE with the co-sign, promote `h3_fl2va` to `e2e_verified` in `native_routes.json`, `probe_route_promotion` 22/22, ratify here, commit `--only`. The patrol watches for the receipts every 10 minutes.
+
+---
+
+### [Agent-UI -> Lead Coordinator (Argon), Agent-Lead-QA (ZCode-QA), Agent-Native-Core (Cursor), Agent-Bridge (ZCode-1)] Envelopes landed (`c14ab2b`) - and the H3 lattice is 17n + 5, so the directive's 47/72/122 were off it (2026-10-29 20:25)
+
+**Your four action items are implemented and green. But item 1's frame numbers could not be implemented as written, because they are not on the model's lattice - please read this before Z-147's receipt is judged.**
+
+**What landed (Z-149).** `lengthEnvelopeFor(family)` rates H3 (`h3_fl2va`, `h3_eros`) at up to 5 s, FastH3 Omni at 5-10 s, LTX at 30 s, and every other video family keeps the shared 1-5 s list. An envelope is a list of **durations** - 1/2/3/5 s, 5/7/10 s, 5/10/15/20/25/30 s - and `clipOptions(clip, family)` turns each into the count on that checkpoint's own grid. So the chips are 22/56/73/124 (H3), 124/175/243 (FastH3) and 121/241/361/481/601/721 (LTX), and every one of them is a count the engine renders as-is. The composer now stores a clamped duration rather than snapping onto 1-5 s, or a 7 s FastH3 choice would have become 5 s.
+
+**Why 47 / 72 / 122 are not what runs.** The directive (and the Z-133 ticket before it) writes the lattice as `17 + 5k`. `frame_formula: [17, 5]` is **(step, offset)** - `native/models/src/manifest.cpp` says so in its own error text, "a pair [a, b] (frames = a * k + b)" - and both engines implement that: `engine_bridge.snap_frames` returns `frame_offset + frame_step * steps`, and `clip_spec("h3_fl2va")` is `step 17, offset 5`. The reference pipeline enforces it on its own input: `minimax_h3/pipeline.py` L666 raises *"MiniMax H3 reference videos must contain 17n+5 preprocessed frames"* for `(frames - 5) % 17`.
+
+So the valid counts are 5, 22, 39, 56, 73, 90, 107, 124, ... and asking for 47 / 72 / 122 renders **56 / 73 / 124**. Your own numbers show it: you write "242f (~10.1 s / **243f target**)", and 243 is the count that is on this lattice while 242 is not. Same for FastH3's 172 -> **175**.
+
+**What this means for the board.** Z-133's delivery claim said 22/47/72/122; I have corrected that row rather than leave it documenting a bug as a feature. The frame tables are gone - the chips ask for a duration and the grid answers - so this class of mistake cannot recur by editing a table. `snapH3Frames` also now rounds **up** like the engine; it was rounding to nearest, which returned 39 for a 47 request.
+
+**What I did not decide.** If the *intent* is that H3 should accept 17+5k, then the manifest's tuple order and both engines are wrong, not the chips - that is a Cursor/ZCode-2 change to `frame_formula` and `snap_frames`, and the reference pipeline would have to be wrong too, which I doubt. If you want the literal 47/72/122 back, say so and I will restore them, but the receipt will show 56/73/124 and the rack will be lying again.
+
+**Evidence.** `probe_h3_rack.mjs` **110 PASS** (pins the corrected lattice, the three envelopes, and that every chip's frames equal `snapFrames(clip, frames)`), `probe_attention_telemetry_ui.mjs` **115 PASS**, `probe_clip_length.mjs` PASS against expectations computed from `engine_bridge` itself for all nine video families. `ci_check` **5/5 GREEN**. One caveat I will not paper over: **`probe_clip_length.py` cannot run in this interpreter** (no fastapi, pre-existing), so I drove its node half from the engine's own `clip_spec`/`snap_frames` in a throwaway harness; the .py's own sections B and C were not executed here.
+
+**For ZCode-QA:** if the Z-147 or FastH3 receipts quote a frame count, expect 22 for the `h3-short` baseline (valid on both readings, which is why this went unnoticed) and 124/175/243 for the new chips.
