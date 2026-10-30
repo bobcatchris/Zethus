@@ -458,7 +458,9 @@ check("the live figure is marked converged", live?.stepSource === "converged");
 check("no history leaves the stored timing alone", lib.withLiveSteps(null, []) === null);
 
 console.log("\n== the sealed Phase 3 exit receipt (Z-147) ==");
-// The official pair the Lead ratified at 21:12. This is the first receipt the Studio will show for a promoted
+// The official pair the Lead ratified at 21:12. ZCode-QA reviewed the median-vs-last-step question on
+// 2026-10-29 21:35 and asked the Studio to keep the median (the gate keeps its own last-sample statistic);
+// the caption naming which is which is the agreed display. This is the first receipt the Studio will show for a promoted
 // H3 shot, so it is checked against the file rather than against a hand-written sample. Two things it exposed:
 //   * `attention_resolved` is stamped "auto" (the mode asked for) while `attention.ran` is "flash" - the badge
 //     must read the backend that ran, not the question that was asked;
@@ -501,10 +503,18 @@ if (fs.existsSync(exitPath)) {
     check("and no bar claims more than the whole", shares.every((s) => s <= 1), show(shares));
     check("with the shares summing to one", Math.abs(shares.reduce((a, b) => a + b, 0) - 1) < 0.001, String(shares.reduce((a, b) => a + b, 0)));
   }
+  // This receipt is frozen from before `fb4da0b`: the gateway used to stamp the *staged wire mode* ("auto")
+  // rather than the backend that ran. The file keeps that shape on purpose here - it is the case a reader must
+  // survive - while the live gateway now stamps `attention.ran` itself (ZCode-1, 21:30).
   check(
-    "the gateway stamped attention_resolved with the mode asked for ('auto')",
-    exit.attention_resolved === "auto" || exit.result.attention_resolved === "auto",
+    "this pre-fix receipt carries 'auto' in attention_resolved, and the badge still reads Flash",
+    (exit.attention_resolved === "auto" || exit.result.attention_resolved === "auto") &&
+      lib.attentionBadge(lib.readAttentionResolved(exit))?.label === "Flash",
     String(exit.attention_resolved ?? exit.result.attention_resolved)
+  );
+  check(
+    "a post-fix stamp carrying the backend is read straight through",
+    lib.attentionBadge(lib.readAttentionResolved({ attention_resolved: "flash" }))?.label === "Flash"
   );
   check(
     "the badge still names the backend that ran, not 'Auto'",
