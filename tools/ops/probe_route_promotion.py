@@ -107,6 +107,17 @@ def section_hybrid_routes() -> None:
         check("h3_fl2va is a multi-component hybrid: text pre-stage + VAE post-stage",
               pre == ["text_encoder"] and post == ["video_vae", "audio_vae"],
               f"pre {pre} / post {post}")
+    fasth3 = next((entry for entry in hybrids if entry.get("family") == "h3_fasth3_omni"), None)
+    if fasth3 is not None:
+        from app.engine import engine_bridge
+        spec = engine_bridge.FAMILY_SPECS.get("h3_fasth3_omni") or {}
+        check("the FastH3 Omni pre-registration mirrors the h3 split and ships no veda predictor",
+              fasth3.get("hybrid_components") == ["text_encoder", "video_vae", "audio_vae"]
+              and spec.get("files") is not None and "veda_predictor" not in spec["files"]
+              and spec.get("model_type") == "minimax_h3_ref2va_pruned"
+              and engine_bridge.config.ATTENTION_FAMILY_AUTO.get("h3_fasth3_omni") == "vsa"
+              and "vsa" in engine_bridge.config.ATTENTION_MODES,
+              f"files {sorted(spec.get('files') or {})}")
     for entry in hybrids:
         family = entry.get("family")
         hardware = {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX"}

@@ -139,6 +139,8 @@ export function attentionChipLabel(id: string): string {
       return "Auto (Veda on H3)";
     case "veda":
       return "Veda (Sparse)";
+    case "vsa":
+      return "VSA (Sparse)";
     case "flash":
       return "Flash (Dense)";
     case "sage":
@@ -154,9 +156,11 @@ export function attentionChipLabel(id: string): string {
 export function attentionHint(id: string): string {
   switch (id) {
     case "auto":
-      return "Each family's own best: Veda on MiniMax H3, the platform's fused kernel everywhere else.";
+      return "Each family's own best: Veda on MiniMax H3, VSA on FastH3 Omni, the platform's fused kernel everywhere else.";
     case "veda":
       return "Learned sparse attention - MiniMax H3's own path, and the fastest of the four on this card.";
+    case "vsa":
+      return "Video Sparse Attention - FastH3 Omni's own path; no predictor bundle, dense prefix plus sparse reference tiles.";
     case "flash":
       return "Dense fused attention: the WMMA kernel. Every token attends to every token.";
     case "sage":
@@ -172,6 +176,7 @@ export function attentionHint(id: string): string {
 export const ATTENTION_FAMILY_AUTO: Readonly<Record<string, string>> = {
   h3_eros: "veda",
   h3_fl2va: "veda",
+  h3_fasth3_omni: "vsa",
 };
 
 /** The backend the worker would pick for a family on this machine, as `config.attention_for` does. */

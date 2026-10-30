@@ -388,13 +388,16 @@ FAMILY_SPECS: dict[str, dict] = {
         "frame_formula": (17, 5),
         "files": {
             "transformer": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot.safetensors",
-            "veda_predictor": "minimax_h3/minimax_h3_t2va_veda_predictor_int8_convrot.safetensors",
+            # FastH3 Omni is a VSA student (Lead directive 2026-10-29 19:30): it ships
+            # NO veda predictor bundle - VSA attends through its own kernels
+            # (vsa_sparse_rdna3), so a predictor lookup here would be a wrong-model load
             "text_encoder": "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
             "video_vae": "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors",
             "audio_vae": "MiniMax-H3-audio_vae_fp32.safetensors",
             "latent_upscaler": "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors",
         },
-        "gen_defaults": {"shift": 12.0, "solver": "euler", "guide_scale": 1.0, "guide_phases": 1},
+        "gen_defaults": {"shift": 12.0, "audio_shift": 3.0, "solver": "euler",
+                         "guide_scale": 1.0, "guide_phases": 1},
         "model_type": "minimax_h3_ref2va_pruned",
         "audio_sample_rate": 32000,
         "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "none"},
@@ -911,12 +914,15 @@ def _load_wan22(load_note, loras=None) -> dict:
 
 def _load_h3(family: str, load_note, loras=None) -> dict:
     import torch
+    from models.minimax_h3 import pdd as h3_pdd
     from models.minimax_h3.minimax_h3_main import model_factory
     spec = FAMILY_SPECS[family]
     # Attention is a load-time choice on this family: the Veda sparse path is a separate transformer
     # wiring plus its trained predictor, so "veda" loads it and "flash" loads the dense one.
-    # config.attention_for() answers with the studio's choice, or the family's own default (veda).
-    veda = config.attention_for(family) == "veda"
+    # config.attention_for() answers with the studio's choice, or the family's own default
+    # (veda for FL2VA, vsa for the FastH3 Omni student). A family that ships no predictor
+    # file can never take the veda wiring, whatever the studio picked globally.
+    veda = config.attention_for(family) == "veda" and "veda_predictor" in spec["files"]
     transformer_files = [_ck(spec["files"]["transformer"])]
     if veda:
         transformer_files.append(_ck(spec["files"]["veda_predictor"]))
@@ -925,8 +931,15 @@ def _load_h3(family: str, load_note, loras=None) -> dict:
         # the Veda profile the RDNA3 fast paths are keyed on (rocm_tuning): same transformer weights,
         # sparse attention and the predictor it needs
         model_type = "minimax_h3_fl2va_veda"
+    # the FastH3 Omni student is a Ref2VA PDD pruned model: the reference handler
+    # (minimax_h3_handler.load_model) builds it reference_mode=True with pdd=True, the
+    # distillation schedule PDD_NUM_STEPS/PDD_BLOCK_SIZE (32/4 - the "8" of the 8-step
+    # student is the Euler SAMPLING step count, which gen_defaults carries), and
+    # vsa=True from the model_def's fasth3 flag
+    fasth3 = family == "h3_fasth3_omni"
     load_note(f"{family}: transformer" + (" + veda predictor" if veda else "")
-              + f" (attention {'veda' if veda else 'flash'})")
+              + (" (attention vsa, pdd schedule)" if fasth3
+                 else f" (attention {'veda' if veda else 'flash'})"))
     pipeline = model_factory(
         transformer_files,
         _ck(spec["files"]["text_encoder"]),
@@ -938,6 +951,9 @@ def _load_h3(family: str, load_note, loras=None) -> dict:
         audio_vae_filename=spec["files"]["audio_vae"],
         latent_upscaler_filename=spec["files"]["latent_upscaler"],
         veda=veda,
+        **(dict(reference_mode=True, pdd=True,
+                pdd_num_steps=h3_pdd.PDD_NUM_STEPS, pdd_block_size=h3_pdd.PDD_BLOCK_SIZE,
+                vsa=True) if fasth3 else {}),
     )
     load_note(f"{family}: video/audio VAE + latent upscaler + Qwen3-VL text encoder")
     pipe = {"transformer": pipeline.transformer, "vae": pipeline.video_decoder,
@@ -2420,4 +2436,11 @@ def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | Non
         out = Path(result["output_file"])
         # same URL shape the legacy path serves (/outputs/videos/<name>); the core writes under outputs/videos
         result["video_url"] = f"/outputs/{out.parent.name}/{out.name}" if out.parent.name else f"/outputs/{out.name}"
+    if result:
+        # the attention that actually ran, on the terminal payload (Agent-UI 19:25):
+        # job_started carries attention_resolved only while the session lives, so a
+        # receipt loses its attention badge on reload unless the terminal event has it
+        # too. A hybrid job reports the mode the pre-stage actually put on the wire.
+        result.setdefault("attention_resolved",
+                          (staged or {}).get("attention_mode") or config.attention_for(family))
     return result

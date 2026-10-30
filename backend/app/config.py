@@ -90,16 +90,17 @@ def set_profile_for_kind(kind: str) -> int:
 # "auto" is each family's own best: the two MiniMax H3 checkpoints have a Veda sparse-attention path
 # (trained predictor + sparse tile kernel, the one their reference defaults ship), everything else runs
 # the RDNA3 WMMA flash kernel. An explicit mode overrides that for every family.
-ATTENTION_MODES = ("auto", "veda", "flash", "sage", "sdpa")
+ATTENTION_MODES = ("auto", "veda", "vsa", "flash", "sage", "sdpa")
 ATTENTION_DEFAULT = "auto"
 ATTENTION_LABELS = {
-    "auto": "Auto - each family's own best (Veda on MiniMax H3, flash elsewhere)",
-    "veda": "Veda - learned sparse attention (MiniMax H3's own path)",
+    "auto": "Auto - each family's own best (Veda on MiniMax H3, VSA on FastH3 Omni, flash elsewhere)",
+    "veda": "Veda - learned sparse attention (MiniMax H3 FL2VA's own path)",
+    "vsa": "VSA - Video Sparse Attention (FastH3 Omni's own path; no predictor bundle)",
     "flash": "Flash - dense fused attention (the WMMA kernel on this card)",
     "sage": "Sage - quantized attention (needs its own runtime)",
     "sdpa": "SDPA - PyTorch's portable fallback",
 }
-ATTENTION_FAMILY_AUTO = {"h3_eros": "veda", "h3_fl2va": "veda"}
+ATTENTION_FAMILY_AUTO = {"h3_eros": "veda", "h3_fl2va": "veda", "h3_fasth3_omni": "vsa"}
 _ATTENTION = ATTENTION_DEFAULT
 # What the platform can run, filled in by the worker once it has probed the card (the gateway never
 # imports torch, so it reads this from the worker's state instead of probing anything itself).
