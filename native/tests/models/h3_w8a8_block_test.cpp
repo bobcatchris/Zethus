@@ -217,9 +217,11 @@ class Rig {
     return make_sequence(dims, tokens, 2, {{0, a, 1}, {a, b, 0}, {a + b, tokens - a - b, 5}}, 141 + tokens);
   }
 
-  Result<H3Block> make(BlockWeightSource& from, Mode mode, bool with_gate = false) {
+  Result<H3Block> make(BlockWeightSource& from, Mode mode, bool with_gate = false,
+                       BlockOptions::SwigluAcc swiglu = BlockOptions::SwigluAcc::Auto) {
     BlockOptions options;
     options.int8_linear = mode;
+    options.swiglu_acc = swiglu;
     return H3Block::create(ctx, dims, act, from, options, true, with_gate);
   }
 
@@ -319,6 +321,70 @@ ZT_TEST(h3_w8a8, the_gate_layer_is_a_w8a8_layer_too) {
   ZT_CHECK_EQ(counts.int8_layers, 5u);
   ZT_CHECK_EQ(counts.device_layers, 5u);
   ZT_CHECK_EQ(counts.host_layers, 1u);
+}
+
+// ABI 1.12: the SwiGLU of fc1 as one SWIGLU_ACC over the two int32 products, against the chain the block runs when it is asked not to (or when the run
+// captures stages): two DEQUANT_ACC, a ROW_NORM with SILU and a MUL. The operation rounds where the chain rounds, so the block's output is the same
+// bits, whole or in chunks of rows.
+ZT_TEST(h3_w8a8, the_fused_swiglu_is_the_chain_of_four_operations_to_the_bit) {
+  using Swiglu = BlockOptions::SwigluAcc;
+  const BlockDims d = w8a8_dims();
+  for (const std::uint64_t seed : {51u, 52u, 53u}) {
+    W8A8Weights weights(d, seed);
+    Rig rig(DType::BF16);
+    Result<H3Block> chain = rig.make(weights, Mode::W8A8, false, Swiglu::Off);
+    Result<H3Block> fused = rig.make(weights, Mode::W8A8, false, Swiglu::On);  // insists: create fails where the backend has none
+    ZT_REQUIRE_OK(chain);
+    ZT_REQUIRE_OK(fused);
+    const std::vector<float> a = rig.x(chain.value()), b = rig.x(fused.value());
+    ZT_REQUIRE_EQ(a.size(), b.size());
+    ZT_CHECK(a == b);
+
+    // the run is not all zeros: another input gives another result
+    Sequence other = rig.seq;
+    for (float& v : other.x) v = -v;
+    Result<BlockResult> shifted = rig.run(fused.value(), other);
+    ZT_REQUIRE_OK(shifted);
+    ZT_CHECK(shifted.value().x != b);
+
+    // a run that captures takes the chain (it reads the two halves and the activation between them): the stages are the chain's, and the
+    // fused block's output is the same with and without the capture
+    Result<BlockResult> chain_stages = rig.run(chain.value(), rig.seq, true), fused_stages = rig.run(fused.value(), rig.seq, true);
+    ZT_REQUIRE_OK(chain_stages);
+    ZT_REQUIRE_OK(fused_stages);
+    for (const char* name : {"fc1", "act", "mlp_out", "out"}) ZT_CHECK(stage_of(fused_stages.value(), name) == stage_of(chain_stages.value(), name));
+    ZT_CHECK(fused_stages.value().x == b);
+
+    // the chunked products (a diagnostic knob) are the same bits: three rows at a time makes chunks of 3, 3, 3 and 1 of the 10 tokens
+    EnvVariable chunk("ZETHUS_H3_INT8_CHUNK_ROWS", "3");
+    Result<H3Block> chunked = rig.make(weights, Mode::W8A8, false, Swiglu::On);
+    ZT_REQUIRE_OK(chunked);
+    ZT_CHECK(rig.x(chunked.value()) == b);
+  }
+
+  // Auto uses it where the block runs W8A8 (the same bits again), and the diagnostic variable can turn it off
+  {
+    W8A8Weights weights(d, 54);
+    Rig rig(DType::BF16);
+    Result<H3Block> off = rig.make(weights, Mode::W8A8, false, Swiglu::Off);
+    ZT_REQUIRE_OK(off);
+    const std::vector<float> want = rig.x(off.value());
+    Result<H3Block> automatic = rig.make(weights, Mode::W8A8);
+    ZT_REQUIRE_OK(automatic);
+    ZT_CHECK(rig.x(automatic.value()) == want);
+    EnvVariable variable("ZETHUS_H3_SWIGLU_ACC", "off");
+    Result<H3Block> disabled = rig.make(weights, Mode::W8A8);
+    ZT_REQUIRE_OK(disabled);
+    ZT_CHECK(rig.x(disabled.value()) == want);
+  }
+
+  // where the block has no W8A8 layers there is nothing for it to fuse: insisting is an error that says why
+  {
+    W8A8Weights weights(d, 55);
+    Rig rig(DType::BF16), f32(DType::F32);
+    ZT_CHECK_ERR_MSG(rig.make(weights, Mode::W8A16, false, Swiglu::On), Errc::Unsupported, "W8A8");
+    ZT_CHECK_ERR_MSG(f32.make(weights, Mode::Auto, false, Swiglu::On), Errc::Unsupported, "W8A8");
+  }
 }
 
 ZT_TEST(h3_w8a8, the_choice_follows_the_source_the_group_the_activation_and_the_switches) {

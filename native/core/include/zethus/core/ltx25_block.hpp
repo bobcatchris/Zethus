@@ -95,6 +95,17 @@ struct BlockOptions {
   // variable ZETHUS_H3_HEAD_ROPE ("off" or "on") decides, a diagnostic knob and not a setting.
   enum class HeadRope : std::uint8_t { Auto, Off, On };
   HeadRope head_rope{HeadRope::Auto};
+
+  // The SwiGLU of the H3 feed-forward as one operation over the two int32 products of fc1 (ABI 1.12, W8A8 layers only). The chain is a
+  // DEQUANT_ACC for the gate half and one for the value half (each writing the activations to memory), a SiLU over the gate and a product of
+  // the two (each reading and writing them once more): four passes over [tokens, ffn] activations plus the int32 sums. SWIGLU_ACC reads both
+  // sums and writes the activated product once, rounding to the activation type where each of those stored its result, so the results are
+  // the same bits. It needs the sums of both halves at once (a second int32 scratch the size of the first). Auto uses it when fc1 runs W8A8,
+  // the backend has the operation (a probe at create asks) and the run does not capture stages (the capture reads the two halves and the
+  // activation between them); Off keeps the chain; On insists (create fails when the backend cannot). When this is Auto the environment
+  // variable ZETHUS_H3_SWIGLU_ACC ("off" or "on") decides, a diagnostic knob and not a setting.
+  enum class SwigluAcc : std::uint8_t { Auto, Off, On };
+  SwigluAcc swiglu_acc{SwigluAcc::Auto};
 };
 
 struct BlockInputs {

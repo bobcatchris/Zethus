@@ -10,7 +10,7 @@
 #define ZT_ABI_ASSERT(cond) _Static_assert(cond, #cond)
 
 ZT_ABI_ASSERT(sizeof(void*) == 8);
-ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 11u);
+ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 12u);
 
 ZT_ABI_ASSERT(sizeof(zethus_error) == 320);
 ZT_ABI_ASSERT(offsetof(zethus_error, status) == 4);
@@ -164,6 +164,12 @@ ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
    dtype, aux_dtype, eps, flags), so no field, no layout and no table entry moved ---- */
 ZT_ABI_ASSERT(ZETHUS_OP_HEAD_ROPE == 27 && ZETHUS_OP_HEAD_ROPE == ZETHUS_OP_DEQUANT_ACC + 1);
 ZT_ABI_ASSERT(ZETHUS_HEAD_ROPE_NORM == (1u << 0));
+ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 18 * 8);
+ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
+
+/* ---- 1.12 additions: SWIGLU_ACC takes the kind after HEAD_ROPE and no flag; it reads the 1.1 fields (rows, cols, dtype, aux_dtype), so no
+   field, no layout and no table entry moved ---- */
+ZT_ABI_ASSERT(ZETHUS_OP_SWIGLU_ACC == 28 && ZETHUS_OP_SWIGLU_ACC == ZETHUS_OP_HEAD_ROPE + 1);
 ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 18 * 8);
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 

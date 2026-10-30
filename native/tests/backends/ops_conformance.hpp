@@ -122,6 +122,7 @@ inline const char* op_label(zethus_op_kind kind) {
     case ZETHUS_OP_ROTATE_QUANT_INT8: return "ROTATE_QUANT_INT8";
     case ZETHUS_OP_DEQUANT_ACC: return "DEQUANT_ACC";
     case ZETHUS_OP_HEAD_ROPE: return "HEAD_ROPE";
+    case ZETHUS_OP_SWIGLU_ACC: return "SWIGLU_ACC";
     default: return "?";
   }
 }
@@ -1859,6 +1860,7 @@ inline zethus_op_desc valid_desc(zethus_op_kind kind) {
     case ZETHUS_OP_SNAKE: d.aux_dtype = static_cast<zethus_dtype>(DType::F32); break;
     case ZETHUS_OP_DEQUANT_INT8: d.aux_dtype = static_cast<zethus_dtype>(DType::F32); break;  // the row scales; dtype is the result
     case ZETHUS_OP_DEQUANT_ACC: d.aux_dtype = static_cast<zethus_dtype>(DType::F32); break;   // ABI 1.9: the two scale vectors; dtype is the result
+    case ZETHUS_OP_SWIGLU_ACC: d.aux_dtype = static_cast<zethus_dtype>(DType::F32); break;    // ABI 1.12: the scales of the two products; dtype is the result
     case ZETHUS_OP_ROTATE_QUANT_INT8:  // ABI 1.9: a bf16 activation, F32 scales, whole groups of 256 columns, the group in scalar
       d.aux_dtype = static_cast<zethus_dtype>(DType::F32);
       d.cols = 512;
@@ -2186,6 +2188,24 @@ inline void op_check_rules(Fixture& f) {
     d.head_dim = std::int64_t{1} << 10;
     d.cols = 2;
   });
+  // ABI 1.12: SWIGLU_ACC uses rows, cols, dtype and aux_dtype (the scales) of the 1.1 layout; flags, scalar, heads, head_dim, eps and every field
+  // past them are 0.
+  expect_check(f, valid_desc(ZETHUS_OP_SWIGLU_ACC), kOk, "SWIGLU_ACC");
+  bad(ZETHUS_OP_SWIGLU_ACC, "SWIGLU_ACC with a flag", "flag", [](zethus_op_desc& d) { d.flags = 1; });
+  bad(ZETHUS_OP_SWIGLU_ACC, "SWIGLU_ACC with no aux_dtype", "aux_dtype", [](zethus_op_desc& d) { d.aux_dtype = 0; });
+  bad(ZETHUS_OP_SWIGLU_ACC, "SWIGLU_ACC with aux_dtype 99", "aux_dtype", [](zethus_op_desc& d) { d.aux_dtype = 99; });
+  bad(ZETHUS_OP_SWIGLU_ACC, "SWIGLU_ACC with zero rows", "rows", [](zethus_op_desc& d) { d.rows = 0; });
+  bad(ZETHUS_OP_SWIGLU_ACC, "SWIGLU_ACC with zero cols", "cols", [](zethus_op_desc& d) { d.cols = 0; });
+  bad(ZETHUS_OP_SWIGLU_ACC, "heads set on SWIGLU_ACC", "heads", [](zethus_op_desc& d) { d.heads = 1; });
+  bad(ZETHUS_OP_SWIGLU_ACC, "eps set on SWIGLU_ACC", "eps", [](zethus_op_desc& d) { d.eps = 1e-6; });
+  bad(ZETHUS_OP_SWIGLU_ACC, "scalar set on SWIGLU_ACC", "scalar", [](zethus_op_desc& d) { d.scalar = 2.0; });
+  bad(ZETHUS_OP_SWIGLU_ACC, "channels_in set on SWIGLU_ACC", "geometry", [](zethus_op_desc& d) { d.channels_in = 4; });
+  bad(ZETHUS_OP_SWIGLU_ACC, "attn_batch set on SWIGLU_ACC", "attention", [](zethus_op_desc& d) { d.attn_batch = 1; });
+  bad(ZETHUS_OP_SWIGLU_ACC, "veda_tile_slots set on SWIGLU_ACC", "Veda", [](zethus_op_desc& d) { d.veda_tile_slots = 128; });
+  bad(ZETHUS_OP_SWIGLU_ACC, "an accumulator matrix whose extent overflows 64 bits", "overflow", [](zethus_op_desc& d) {
+    d.rows = std::int64_t{1} << 62;
+    d.cols = 1 << 20;
+  });
   // A descriptor that stops at the 1.1 layout cannot carry the geometry that CONV and DEPTH_TO_SPACE need.
   bad(ZETHUS_OP_CONV, "CONV with a 1.1 sized descriptor", "1.2", [](zethus_op_desc& d) { d.struct_size = ZETHUS_OP_DESC_SIZE_1_1; });
   bad(ZETHUS_OP_DEPTH_TO_SPACE, "DEPTH_TO_SPACE with a 1.1 sized descriptor", "1.2",
@@ -2269,12 +2289,21 @@ inline void op_check_rules(Fixture& f) {
     d.kind = 99;
     expect_check(f, d, kUnsupportedStatus, "an unknown kind", "kind");
     // 1.4 assigned 17 and 18 (the attention operations) and left 19, which 1.8 gave to SCATTER_GATED; 1.5 assigned 20 to 22, 1.6 took 24
-    // and left 23, which 1.7 gave to TILE_SCORES; 1.9 took 25 and 26, 1.11 took 27. Nothing above 27 is assigned, so the first kind nothing
-    // owns is 28.
-    d.kind = ZETHUS_OP_HEAD_ROPE + 1;
+    // and left 23, which 1.7 gave to TILE_SCORES; 1.9 took 25 and 26, 1.11 took 27 and 1.12 took 28. Nothing above 28 is assigned, so the
+    // first kind nothing owns is 29.
+    d.kind = ZETHUS_OP_SWIGLU_ACC + 1;
     expect_check(f, d, kUnsupportedStatus, "the kind past the last assigned one", "kind");
-    d.kind = ZETHUS_OP_HEAD_ROPE + 1000;
+    d.kind = ZETHUS_OP_SWIGLU_ACC + 1000;
     expect_check(f, d, kUnsupportedStatus, "a kind far past the last assigned one", "kind");
+    // SWIGLU_ACC reads F32 scales and writes F32 or BF16: a well formed descriptor with another type is not malformed, only not done.
+    d = valid_desc(ZETHUS_OP_SWIGLU_ACC);
+    d.dtype = static_cast<zethus_dtype>(DType::F16);
+    expect_check(f, d, kUnsupportedStatus, "SWIGLU_ACC into F16", "SWIGLU_ACC");
+    d.dtype = static_cast<zethus_dtype>(DType::I8);
+    expect_check(f, d, kUnsupportedStatus, "SWIGLU_ACC into I8", "SWIGLU_ACC");
+    d = valid_desc(ZETHUS_OP_SWIGLU_ACC);
+    d.aux_dtype = static_cast<zethus_dtype>(DType::BF16);
+    expect_check(f, d, kUnsupportedStatus, "SWIGLU_ACC with BF16 scales", "F32");
     // HEAD_ROPE computes F32 or BF16 heads and takes an F32 or BF16 weight for the norm: a well formed descriptor with another type is not
     // malformed, only not done.
     d = valid_desc(ZETHUS_OP_HEAD_ROPE);
@@ -2449,6 +2478,10 @@ inline void op_check_rules(Fixture& f) {
     d = valid_desc(ZETHUS_OP_HEAD_ROPE);
     d.struct_size = ZETHUS_OP_DESC_SIZE_1_1;
     expect_check(f, d, kOk, "HEAD_ROPE with a 1.1 sized descriptor");
+    // ABI 1.12: SWIGLU_ACC needs nothing past the 1.1 fields either.
+    d = valid_desc(ZETHUS_OP_SWIGLU_ACC);
+    d.struct_size = ZETHUS_OP_DESC_SIZE_1_1;
+    expect_check(f, d, kOk, "SWIGLU_ACC with a 1.1 sized descriptor");
 
     // ABI 1.4 grew the struct, and a host built against 1.2 or 1.3 still sends the 1.2 layout: the geometry it carries is read.
     for (const zethus_op_kind kind : {ZETHUS_OP_CONV, ZETHUS_OP_DEPTH_TO_SPACE, ZETHUS_OP_CONV_TRANSPOSE}) {

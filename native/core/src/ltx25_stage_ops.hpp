@@ -180,6 +180,10 @@ class StageOps {
   std::uint64_t qact_bytes{0}, qscale_bytes{0}, acc_bytes{0};
   Status ensure_quant(std::uint64_t rows, std::uint64_t cols);
   Status ensure_acc(std::uint64_t elements);
+  // The second int32 scratch, for int8_swiglu (the sums of the value half beside the gate half's in `acc`); grown like `acc`.
+  std::optional<host::Buffer> acc2;
+  std::uint64_t acc2_bytes{0};
+  Status ensure_acc2(std::uint64_t elements);
   // The checks both of the layer functions make: the shape the stage needs, the sizes, no bias and a ConvRot group of 256 (those two are
   // Errc::Unsupported: the layer then runs the other way), the group dividing the input width.
   Status check_int8_layer(const std::string& what, const QuantizedLinear& w, std::uint32_t want_out, std::uint32_t want_in) const;
@@ -199,6 +203,26 @@ class StageOps {
   // one DEQUANT_ACC per chunk of rows. A layer whose product is cut into parts (the qkv projection) is applied part by part.
   Status int8_product(const LinearDevice& layer, const BufferRef& input, std::uint64_t rows, std::uint64_t part_row0, std::uint64_t part_rows,
                       const BufferRef& dst, DType dst_type);
+  // The I8 x I8 -> I32 GEMM of int8_product, for rows r0 .. r0 + n of the input and rows part_row0 .. part_row0 + part_rows of the weight: the
+  // exact sums land in `sums` ([n, part_rows] int32, from its first byte).
+  Status int8_sums(const LinearDevice& layer, const BufferRef& input, std::uint64_t r0, std::uint64_t n, std::uint64_t part_row0,
+                   std::uint64_t part_rows, const host::Buffer& sums);
+
+  // ABI 1.12's SWIGLU_ACC: the chain DEQUANT_ACC, DEQUANT_ACC, SiLU, MUL of a SwiGLU feed-forward in one pass over the int32 sums of its two
+  // halves. out[rows, cols] = silu(deq(gate_sums)) * deq(value_sums), the sums scaled by the row scales (`row_scale`, [rows]) and each half's
+  // column scales ([cols]), every step rounded to the activation type where the chain stores it. Errc::Unsupported means the backend does not
+  // run this shape (probe_swiglu has said so before).
+  Status swiglu_acc(const BufferRef& gate_sums, const BufferRef& value_sums, const BufferRef& row_scale, const BufferRef& gate_scale,
+                    const BufferRef& value_scale, const BufferRef& out, std::uint64_t rows, std::uint64_t cols);
+  // Whether the backend has SWIGLU_ACC for this activation type: unknown until probe_swiglu has asked. It asks with one small operation on
+  // scratch buffers (whose contents it does not set) and never fails because the operation is missing, only when the scratch cannot be allocated.
+  enum class SwigluSupport : std::uint8_t { Unknown, Yes, No };
+  SwigluSupport swiglu_support{SwigluSupport::Unknown};
+  Status probe_swiglu();
+  // dst[rows, ffn] = silu(gate) * value for a W8A8 layer of 2 * ffn output rows whose first `ffn` rows are the gate half and the last `ffn` the
+  // value half (fc1): the two int32 products land in `acc` and `acc2` (ensure_acc and ensure_acc2 have sized them, for a chunk of rows) and one
+  // SWIGLU_ACC per chunk of rows forms the activation. The bits are those of int8_product for each half, a SiLU and a product.
+  Status int8_swiglu(const LinearDevice& layer, const BufferRef& input, std::uint64_t rows, std::uint64_t ffn, const BufferRef& dst);
 
   // ------------------------------------------------------------------------------------------------ capture
   Status take(std::vector<BlockStage>& sink, const std::string& name, const host::Buffer& buffer, std::uint64_t elements, DType type);

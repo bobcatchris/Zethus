@@ -126,6 +126,13 @@ zethus_add_test(head_rope_test
     SOURCES backends/head_rope_test.cpp
     LIBS zethus_backend_kit)
 
+# SWIGLU_ACC (ABI 1.12), the SwiGLU of a FastH3 feed-forward as one operation over the two int32 products of fc1: the descriptor rules, the buffer
+# list, the host reference held to the definition of the header written again and, bit for bit (the signs of zeros included), to the chain it
+# replaces run operation by operation on the host reference (DEQUANT_ACC, DEQUANT_ACC, ROW_NORM with SILU, MUL). CPU only, no plugin, no lease.
+zethus_add_test(swiglu_acc_test
+    SOURCES backends/swiglu_acc_test.cpp
+    LIBS zethus_backend_kit)
+
 # The conformance suite against the host-only mock plugin, on every build and every machine.
 zethus_add_test(mock_backend_test
     SOURCES backends/mock_backend_test.cpp
@@ -190,6 +197,17 @@ if(ZETHUS_ENABLE_HIP)
   # FastH3 step's shape. Skipped (exit 77) unless the lease-gated runner holds the lease.
   zethus_add_test(hip_head_rope_test
       SOURCES backends/hip_head_rope_test.cpp
+      LIBS zethus_backend_host
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 900)
+
+  # SWIGLU_ACC (ABI 1.12) on the card, held to the chain it replaces (DEQUANT_ACC, DEQUANT_ACC, ROW_NORM with SILU, MUL) run on the same card:
+  # every word the same, for widths that take the four-columns-a-thread path and ones that do not, both storage types, in buffers at odd
+  # addresses, with zeros of both signs and extreme sums among the values. Prints what the operation and each step of the chain cost at a FastH3
+  # step's shape. Skipped (exit 77) unless the lease-gated runner holds the lease.
+  zethus_add_test(hip_swiglu_acc_test
+      SOURCES backends/hip_swiglu_acc_test.cpp
       LIBS zethus_backend_host
       DEPENDS zethus_backend_hip
       GPU

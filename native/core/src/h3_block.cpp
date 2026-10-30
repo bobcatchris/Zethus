@@ -233,6 +233,9 @@ struct H3Block::Impl : StageOps {
   bool gated{false};       // the block has the gate layer (and the scratch for its product)
   bool gate_ready{false};  // this run's gate product is in scratch.gate (the provider wants it)
   bool fused_head_rope{false};  // q and k's norm and RoPE are one HEAD_ROPE each (ABI 1.11), decided at create (BlockOptions::head_rope)
+  // fc1's two int32 products and the SwiGLU over them are one SWIGLU_ACC (ABI 1.12): decided at create (BlockOptions::swiglu_acc); it applies to
+  // a run that does not capture stages, when the fc1 layer is W8A8 (the second int32 scratch exists only then)
+  bool fused_swiglu{false};
   // What the current run works on: the residual stream (the caller's `hidden`, or scratch.x) and how many AdaLN rows the run has.
   const host::Buffer* stream{nullptr};
   std::uint64_t ada_rows{0};
@@ -496,8 +499,14 @@ Status H3Block::Impl::ensure_scratch(std::uint32_t tokens, std::uint32_t temb_ro
     if (Status s = ensure_rot(rot_needed); !s.ok()) return s;
   }
   if (any_int8) {
+    const std::uint64_t chunk_rows = int8_chunk_rows == 0 ? T : std::min<std::uint64_t>(T, int8_chunk_rows);
     if (Status s = ensure_quant(T, quant_cols); !s.ok()) return s;
-    if (Status s = ensure_acc((int8_chunk_rows == 0 ? T : std::min<std::uint64_t>(T, int8_chunk_rows)) * product_cols); !s.ok()) return s;
+    if (Status s = ensure_acc(chunk_rows * product_cols); !s.ok()) return s;
+    // SWIGLU_ACC reads the sums of both halves of fc1 at once: the second half's go in a second scratch of the first's size
+    const std::optional<LinearDevice>& fc1 = linears[index_of(LinearSlot::Fc1)];
+    if (fused_swiglu && fc1 && fc1->int8) {
+      if (Status s = ensure_acc2(chunk_rows * F); !s.ok()) return s;
+    }
   }
   scratch = std::move(fresh);
   return {};
@@ -879,24 +888,31 @@ Status H3Block::Impl::feed_forward_phase(const BlockInputs& in, bool capture, Bl
 
   Result<BufferRef> input = input_for(layer(LinearSlot::Fc1), *s.n, T);
   if (!input) return stage_error("fc1 rotation", std::move(input).take_error());
-  ZB_TRY("fc1 projection", project_fc1(input.value(), T));
-  if (capture) {
-    Result<std::vector<float>> g = fetch(*s.g, T * F, act), u = fetch(*s.u, T * F, act);
-    if (!g) return stage_error("capture fc1", std::move(g).take_error());
-    if (!u) return stage_error("capture fc1", std::move(u).take_error());
-    std::vector<float> merged(static_cast<std::size_t>(T * 2 * F));
-    for (std::uint64_t t = 0; t < T; ++t) {
-      float* row = merged.data() + t * 2 * F;
-      std::memcpy(row, g.value().data() + t * F, F * sizeof(float));
-      std::memcpy(row + F, u.value().data() + t * F, F * sizeof(float));
+  if (fused_swiglu && !capture && layer(LinearSlot::Fc1).int8) {
+    // ABI 1.12: the two products' int32 sums and the SwiGLU over them, silu(gate) * value with the gate being the first half of fc1's rows, in
+    // one pass that rounds where the four operations below store their results (the capture needs the halves and the activation between them,
+    // so a capturing run takes those)
+    ZB_TRY("fc1 projection and swiglu", int8_swiglu(layer(LinearSlot::Fc1), input.value(), T, F, {&*s.g, 0}));
+  } else {
+    ZB_TRY("fc1 projection", project_fc1(input.value(), T));
+    if (capture) {
+      Result<std::vector<float>> g = fetch(*s.g, T * F, act), u = fetch(*s.u, T * F, act);
+      if (!g) return stage_error("capture fc1", std::move(g).take_error());
+      if (!u) return stage_error("capture fc1", std::move(u).take_error());
+      std::vector<float> merged(static_cast<std::size_t>(T * 2 * F));
+      for (std::uint64_t t = 0; t < T; ++t) {
+        float* row = merged.data() + t * 2 * F;
+        std::memcpy(row, g.value().data() + t * F, F * sizeof(float));
+        std::memcpy(row + F, u.value().data() + t * F, F * sizeof(float));
+      }
+      result.stages.push_back({"fc1", std::move(merged)});
     }
-    result.stages.push_back({"fc1", std::move(merged)});
-  }
 
-  // SwiGLU: silu(gate) * value, the gate being the first half of fc1's rows
-  ZB_TRY("swiglu gate", silu(*s.g, T, F));
-  ZB_TRY("swiglu product", multiply(*s.g, *s.u, T, F));
-  if (capture) ZB_TRY("capture act", take(result.stages, "act", *s.g, T * F, act));
+    // SwiGLU: silu(gate) * value, the gate being the first half of fc1's rows
+    ZB_TRY("swiglu gate", silu(*s.g, T, F));
+    ZB_TRY("swiglu product", multiply(*s.g, *s.u, T, F));
+    if (capture) ZB_TRY("capture act", take(result.stages, "act", *s.g, T * F, act));
+  }
 
   // Half way: the first product and the activation are the larger half of the feed-forward, so a caller that can cancel waits for them here and
   // asks, which leaves at most the second half (and the residual) queued when the block returns.
@@ -1217,6 +1233,30 @@ Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, D
                           strf("H3 block: HEAD_ROPE was asked for, and the backend has none for %s activations and heads of %u channels with %u rotated pairs",
                                dtype_name(activation), dims.head_dim, dims.rope_pairs));
       }
+    }
+  }
+
+  // The SwiGLU over fc1's two int32 products as one operation (ABI 1.12): the option, else the diagnostic environment variable, else where the
+  // layers can run W8A8 and the backend has the operation for this activation type. It only applies to a layer that does run W8A8 (see
+  // feed_forward_phase), and the bits are the chain's either way.
+  {
+    using Mode = BlockOptions::SwigluAcc;
+    Mode mode = impl->options.swiglu_acc;
+    if (mode == Mode::Auto) {
+      if (const char* text = std::getenv("ZETHUS_H3_SWIGLU_ACC"); text != nullptr) {
+        const std::string_view named(text);
+        if (named == "off") mode = Mode::Off;
+        if (named == "on") mode = Mode::On;
+      }
+    }
+    if (mode != Mode::Off && int8_layers) {
+      if (Status s = impl->probe_swiglu(); !s.ok()) return std::move(s).take_error();
+      impl->fused_swiglu = impl->swiglu_support == StageOps::SwigluSupport::Yes;
+    }
+    if (mode == Mode::On && !impl->fused_swiglu) {
+      if (!int8_layers) return make_error(Errc::Unsupported, "H3 block: SWIGLU_ACC was asked for, and the block does not run W8A8 layers");
+      return make_error(Errc::Unsupported,
+                        strf("H3 block: SWIGLU_ACC was asked for, and the backend has none for %s activations", dtype_name(activation)));
     }
   }
 

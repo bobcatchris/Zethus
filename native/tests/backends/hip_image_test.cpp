@@ -129,6 +129,8 @@ std::vector<std::string> expected_kernels() {
     names.push_back(std::string("zethus_add_") + activation + "_f32");
     names.push_back(std::string("zethus_depth_to_space_") + activation + "_f32");
     for (const char* filter : {"f32", "bf16"}) names.push_back(std::string("zethus_conv_") + activation + "_" + filter);
+    // ABI 1.12: SWIGLU_ACC takes float32 scales (the last name position, as the operations that take no vector).
+    names.push_back(std::string("zethus_swiglu_acc_") + activation + "_f32");
   }
   return names;
 }
@@ -166,8 +168,8 @@ ZT_TEST(hip_image, every_image_defines_every_kernel_the_runner_launches) {
   const std::vector<std::string> wanted = expected_kernels();
   // seven operations over four type pairs (28: the five of ABI 1.1, the wave-a-row ROW_NORM and ABI 1.11's HEAD_ROPE), two without a vector over two activations (4),
   // SOFTMAX_ROWS with an output type over the four pairs of input and output types (4); of ABI 1.2, two without a vector over two
-  // activations (4) and CONV over the four pairs of activation and filter types (4)
-  ZT_CHECK_EQ(wanted.size(), 44u);
+  // activations (4) and CONV over the four pairs of activation and filter types (4); of ABI 1.12, SWIGLU_ACC over two activations (2)
+  ZT_CHECK_EQ(wanted.size(), 46u);
   for (const Image& image : images()) {
     const std::set<std::string> defined = symbol_names(load(image));
     IMAGE_CHECK(!defined.empty(), image.architecture + ": no symbol table found");

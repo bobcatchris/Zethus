@@ -756,6 +756,35 @@ Status run_dequant_acc(const OpProblem& p, const OpOperands& o) {
   return {};
 }
 
+// SWIGLU_ACC (ABI 1.12): the two DEQUANT_ACC, the SILU of the gate and the multiplication, with the rounding point of each step of the chain it
+// replaces (each stored its result in the activation type), so that the chain on this reference and this operation give the same values. The
+// sigmoid is the one ROW_NORM's SILU uses.
+Status run_swiglu_acc(const OpProblem& p, const OpOperands& o) {
+  const auto* gate_acc = static_cast<const std::int32_t*>(o.ptr[0]);
+  const auto* value_acc = static_cast<const std::int32_t*>(o.ptr[1]);
+  const auto* row_scale = static_cast<const float*>(o.ptr[2]);
+  const auto* gate_scale = static_cast<const float*>(o.ptr[3]);
+  const auto* value_scale = static_cast<const float*>(o.ptr[4]);
+  const auto rows = static_cast<std::uint64_t>(p.rows);
+  const auto cols = static_cast<std::uint64_t>(p.cols);
+  const DType type = p.dtype;
+  std::vector<float> row(static_cast<std::size_t>(cols));
+  for (std::uint64_t r = 0; r < rows; ++r) {
+    const float s = row_scale[r];
+    const std::int32_t* gates = gate_acc + r * cols;
+    const std::int32_t* values = value_acc + r * cols;
+    for (std::uint64_t c = 0; c < cols; ++c) {
+      const float gate = round_to(type, (static_cast<float>(gates[c]) * s) * gate_scale[c]);
+      const float value = round_to(type, (static_cast<float>(values[c]) * s) * value_scale[c]);
+      float activated = gate;
+      activated *= sigmoid(activated);
+      row[static_cast<std::size_t>(c)] = round_to(type, activated) * value;
+    }
+    store_row(type, o.ptr[5], r * cols, cols, row.data());
+  }
+  return {};
+}
+
 // TILE_SCORES (ABI 1.7): the Veda predictor's scores from the pooled features and the bf16 projection weights. The arithmetic is
 // ::zethus::veda::predict_scores_bf16, the computation the Veda golden holds to the engine, so the operation has one definition in
 // the tree and this is the reference a device kernel is measured against. scalar is the rotation group (validate_op_desc allowed 64
@@ -871,6 +900,7 @@ Status host_op_run(const OpProblem& p, const OpOperands& o) {
     case OpKind::RotateQuantInt8: return run_rotate_quant_int8(p, o);
     case OpKind::DequantAcc: return run_dequant_acc(p, o);
     case OpKind::HeadRope: return run_head_rope(p, o);
+    case OpKind::SwigluAcc: return run_swiglu_acc(p, o);
   }
   return make_error(Errc::Unsupported, strf("the host reference has no implementation of %s", describe_op(p).c_str()));
 }

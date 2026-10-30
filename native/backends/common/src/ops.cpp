@@ -68,6 +68,7 @@ bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept {
     case OpKind::TripPool: return true;  // the permutation, and TRIP_POOL's valid counts, are I32
     case OpKind::DequantInt8: return true;  // the row scales (F32)
     case OpKind::RotateQuantInt8:           // ABI 1.9: the row scales it writes (F32)
+    case OpKind::SwigluAcc:                 // ABI 1.12: the same scales, for the two products it reads
     case OpKind::DequantAcc: return true;   // ABI 1.9: the row and column scales it reads (F32)
     case OpKind::TileScores: return false;  // the weights are bf16 by definition, and there are no tables
     case OpKind::HeadRope: return (flags & ZETHUS_HEAD_ROPE_NORM) != 0;  // ABI 1.11: the norm's weight; cos and sin have the type of x
@@ -459,6 +460,7 @@ const char* op_kind_name(OpKind kind) noexcept {
     case OpKind::RotateQuantInt8: return "ROTATE_QUANT_INT8";
     case OpKind::DequantAcc: return "DEQUANT_ACC";
     case OpKind::HeadRope: return "HEAD_ROPE";
+    case OpKind::SwigluAcc: return "SWIGLU_ACC";
   }
   return "unknown";
 }
@@ -481,8 +483,9 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
                         static_cast<unsigned>(ZETHUS_OP_DESC_SIZE_1_5)));
   }
   // 19, the hole between the two attention kinds and 1.5, is SCATTER_GATED since 1.8; 23, which 1.6 left free, is TILE_SCORES since
-  // 1.7; 25 and 26 are ROTATE_QUANT_INT8 and DEQUANT_ACC since 1.9, 27 is HEAD_ROPE since 1.11. Nothing above 27 is assigned.
-  if (desc->kind > ZETHUS_OP_HEAD_ROPE) {
+  // 1.7; 25 and 26 are ROTATE_QUANT_INT8 and DEQUANT_ACC since 1.9, 27 is HEAD_ROPE since 1.11 and 28 SWIGLU_ACC since 1.12. Nothing above
+  // 28 is assigned.
+  if (desc->kind > ZETHUS_OP_SWIGLU_ACC) {
     return make_error(Errc::Unsupported, strf("op: kind %d is not an operation this backend knows", static_cast<int>(desc->kind)));
   }
 
@@ -576,6 +579,16 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
     if (p.has(ZETHUS_HEAD_ROPE_NORM) && p.aux_dtype != DType::F32 && p.aux_dtype != DType::BF16) {
       return make_error(Errc::Unsupported, strf("op: HEAD_ROPE's norm weight is F32 or BF16; %s is not something its kernels read",
                                                 dtype_name(p.aux_dtype)));
+    }
+  }
+  // SWIGLU_ACC (ABI 1.12): float32 scales over int32 sums, and a result in F32 or BF16 (the types the H3 block runs in). A well formed
+  // descriptor with another type is Unsupported, not malformed.
+  if (p.kind == OpKind::SwigluAcc) {
+    if (p.aux_dtype != DType::F32) {
+      return make_error(Errc::Unsupported, strf("op: SWIGLU_ACC's scales are F32; %s is not something its kernels read", dtype_name(p.aux_dtype)));
+    }
+    if (p.dtype != DType::F32 && p.dtype != DType::BF16) {
+      return make_error(Errc::Unsupported, strf("op: SWIGLU_ACC writes F32 or BF16; %s is not something its kernels produce", dtype_name(p.dtype)));
     }
   }
   // TILE_SCORES (ABI 1.7): F32 features and scores over bf16 weights. A well formed descriptor with another type is Unsupported
@@ -952,6 +965,17 @@ Result<std::vector<OpBuffer>> op_buffers(const OpProblem& p) {
       if (Status s = add(buffer("acc", DType::I32, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("row_scale", p.aux_dtype, {rows}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("col_scale", p.aux_dtype, {cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("out", p.dtype, {rows, cols}, true, -1)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
+    case OpKind::SwigluAcc: {
+      // the two int32 products, the activation's row scales and the two halves' column scales in, the result in `dtype` out; nothing is in
+      // place (the accumulators are 4 bytes, the result at most as wide, and two of them are read)
+      if (Status s = add(buffer("gate_acc", DType::I32, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("value_acc", DType::I32, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("row_scale", p.aux_dtype, {rows}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("gate_scale", p.aux_dtype, {cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("value_scale", p.aux_dtype, {cols}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("out", p.dtype, {rows, cols}, true, -1)); !s.ok()) return std::move(s).take_error();
       break;
     }

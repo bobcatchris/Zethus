@@ -1,5 +1,5 @@
 /*
- * Zethus backend plugin ABI, version 1.10.
+ * Zethus backend plugin ABI, version 1.12.
  *
  * A backend plugin is a shared library (zethus_backend_<name>.dll or libzethus_backend_<name>.so)
  * that exports exactly one symbol, zethus_backend_get_api. The host calls it with the ABI revision it
@@ -90,6 +90,11 @@
  *        intermediate result in the type of the activations) are part of its definition, so a host that has the chain and one that has
  *        the operation get the same values. It uses the 1.1 fields of zethus_op_desc, so the descriptor and the function table did
  *        not change. A host that finds the kind Unsupported runs the chain.
+ *   1.12 SWIGLU_ACC (kind 28), the activation of a gated feed-forward whose two halves are W8A8 products: the int32 sums of the gate
+ *        and of the value rows are scaled (DEQUANT_ACC twice), the gate goes through SILU and the two are multiplied, in one pass over
+ *        the two accumulators instead of the four the chain takes over matrices of the activation type. The roundings of the chain are
+ *        part of its definition, as in 1.11. It uses the 1.1 fields of zethus_op_desc, so the descriptor and the function table did
+ *        not change. A host that finds the kind Unsupported runs the chain.
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -102,7 +107,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 11u
+#define ZETHUS_ABI_VERSION_MINOR 12u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -752,6 +757,31 @@ typedef struct zethus_gemm_report {
  *                head, which this operation does not. As in ROW_NORM, the order in which the squares are summed is the backend's, so two
  *                backends can differ in the last bit of the norm; a backend is expected to give the values of its own chain, which is
  *                what lets a host take either without changing a result. y may be x (the same range) and may overlap no other buffer.
+ *
+ * ABI 1.12. SWIGLU_ACC uses the 1.1 fields of the descriptor (rows, cols, dtype, aux_dtype); flags, scalar and the fields past them are 0.
+ *
+ * SWIGLU_ACC     rows x cols. The activation of a gated feed-forward (silu(gate) * value) on the int32 sums of its two W8A8 products: the two
+ *                DEQUANT_ACC, the SILU of the gate and the product of the two, in one pass. dtype is the type of the result (F32 or BF16;
+ *                anything else is Unsupported), aux_dtype the type of the scales (F32, any other Unsupported); flags and scalar are 0.
+ *                Buffers: gate_acc, value_acc, row_scale, gate_scale, value_scale, out.
+ *                  gate_acc     I32 [rows, cols]: the exact int32 product of the int8 activation and the gate's int8 rows
+ *                  value_acc    I32 [rows, cols]: the same for the value's rows
+ *                  row_scale    F32 [rows]: the activation's scale, what ROTATE_QUANT_INT8 wrote (both products read the same activation)
+ *                  gate_scale   F32 [cols]: the scales of the gate's rows, one per output feature
+ *                  value_scale  F32 [cols]: the scales of the value's rows
+ *                  out          dtype [rows, cols]
+ *                With rnd the rounding to dtype (to nearest even, the identity for F32):
+ *                  g = rnd( (float32(gate_acc[r, c]) * row_scale[r]) * gate_scale[c] )              as DEQUANT_ACC
+ *                  u = rnd( (float32(value_acc[r, c]) * row_scale[r]) * value_scale[c] )            as DEQUANT_ACC
+ *                  s = rnd( g * sigmoid(g) )                                                       as ROW_NORM with SILU
+ *                  out[r, c] = rnd( s * u )                                                        as MUL
+ *                sigmoid(g) is 1 / (1 + exp(-g)) in float32, each step one float32 operation with nothing fused into it. The operation is
+ *                the chain of the four it replaces with the roundings where that chain stored its results, so a host that runs the chain
+ *                and one that runs this operation get the same values (held to the bit, on a backend, against its own chain). As for
+ *                ROW_NORM's SILU the exponential is the backend's: two backends can differ in the last bit of it, and so of the result. The
+ *                scales are taken as finite. A weight whose output features are split among several products (fc1: the gate and the value
+ *                halves) passes the matching slices of the weight's scales as two buffers (offsets into one). out may overlap no other
+ *                buffer; the accumulators and the scales are not written.
  */
 typedef int32_t zethus_op_kind;
 
@@ -792,7 +822,9 @@ enum {
   ZETHUS_OP_ROTATE_QUANT_INT8 = 25,
   ZETHUS_OP_DEQUANT_ACC = 26,
   /* ABI 1.11 */
-  ZETHUS_OP_HEAD_ROPE = 27
+  ZETHUS_OP_HEAD_ROPE = 27,
+  /* ABI 1.12 */
+  ZETHUS_OP_SWIGLU_ACC = 28
 };
 
 /* Flags. Their meaning belongs to the kind named in the prefix; a bit that kind does not define is rejected. */

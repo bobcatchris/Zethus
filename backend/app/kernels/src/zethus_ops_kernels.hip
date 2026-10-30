@@ -56,11 +56,15 @@ __device__ __forceinline__ uint16_t round_bf16(float value) {
 
 // `round` is what a store followed by a load gives: the value as the type holds it (HEAD_ROPE keeps its intermediate results in registers but
 // rounds them where the chain of operations it replaces stored them).
-// `store_rounded` stores a value that `round` has already returned (the type holds it exactly), without rounding it a second time.
+// `store_rounded` stores a value that `round` has already returned (the type holds it exactly), without rounding it a second time; `store_quad`
+// stores four of them, the first at `index` (a multiple of 4, in a tensor whose base is 16-byte aligned).
 struct F32 {
   __device__ __forceinline__ static float load(const void* base, uint32_t index) { return static_cast<const float*>(base)[index]; }
   __device__ __forceinline__ static void store(void* base, uint32_t index, float value) { static_cast<float*>(base)[index] = value; }
   __device__ __forceinline__ static void store_rounded(void* base, uint32_t index, float value) { static_cast<float*>(base)[index] = value; }
+  __device__ __forceinline__ static void store_quad(void* base, uint32_t index, float a, float b, float c, float d) {
+    *reinterpret_cast<float4*>(static_cast<float*>(base) + index) = make_float4(a, b, c, d);
+  }
   __device__ __forceinline__ static float round(float value) { return value; }
 };
 
@@ -73,6 +77,12 @@ struct BF16 {
   }
   __device__ __forceinline__ static void store_rounded(void* base, uint32_t index, float value) {
     static_cast<uint16_t*>(base)[index] = static_cast<uint16_t>(__float_as_uint(value) >> 16);
+  }
+  __device__ __forceinline__ static void store_quad(void* base, uint32_t index, float a, float b, float c, float d) {
+    uint2 packed;
+    packed.x = (__float_as_uint(a) >> 16) | (__float_as_uint(b) & 0xffff0000u);
+    packed.y = (__float_as_uint(c) >> 16) | (__float_as_uint(d) & 0xffff0000u);
+    *reinterpret_cast<uint2*>(static_cast<uint16_t*>(base) + index) = packed;
   }
   __device__ __forceinline__ static float round(float value) { return __uint_as_float(static_cast<uint32_t>(round_bf16(value)) << 16); }
 };
@@ -437,6 +447,59 @@ __device__ __forceinline__ void dequant_acc(const void* acc, const void* row_sca
   }
 }
 
+// ABI 1.12, SWIGLU_ACC: the chain DEQUANT_ACC (the gate), DEQUANT_ACC (the value), SILU of the gate (ROW_NORM's SILU), MUL, in one pass over the two
+// int32 products. It rounds to the type of the activations where each of those stored its result (`A::round`), and each step is the one float32
+// operation it is in the chain: the scales multiply the converted sum one after the other, the sigmoid is the expression ROW_NORM's SILU evaluates,
+// and no multiplication is fused into an addition (there is no addition but the one inside the sigmoid, and the exponential's own). Where the
+// tensors allow it a thread takes four columns with 16-byte loads and one 8- or 16-byte store; otherwise one column.
+template <class A>
+__device__ __forceinline__ float swiglu_value(int32_t gate_sum, int32_t value_sum, float row_scale, float gate_scale, float value_scale) {
+  const float gate = A::round((static_cast<float>(gate_sum) * row_scale) * gate_scale);
+  const float value = A::round((static_cast<float>(value_sum) * row_scale) * value_scale);
+  float activated = gate;
+  activated *= 1.0f / (1.0f + expf(-activated));
+  return A::round(A::round(activated) * value);
+}
+
+template <class A>
+__device__ __forceinline__ void swiglu_acc(const void* gate_acc, const void* value_acc, const void* row_scale, const void* gate_scale,
+                                           const void* value_scale, void* out, uint32_t rows, uint32_t cols) {
+  const int32_t* gate_sums = static_cast<const int32_t*>(gate_acc);
+  const int32_t* value_sums = static_cast<const int32_t*>(value_acc);
+  const float* row_scales = static_cast<const float*>(row_scale);
+  const float* gate_scales = static_cast<const float*>(gate_scale);
+  const float* value_scales = static_cast<const float*>(value_scale);
+  const uintptr_t addresses = reinterpret_cast<uintptr_t>(gate_acc) | reinterpret_cast<uintptr_t>(value_acc) |
+                              reinterpret_cast<uintptr_t>(gate_scale) | reinterpret_cast<uintptr_t>(value_scale) | reinterpret_cast<uintptr_t>(out);
+  const uint32_t stride = gridDim.x * kThreads;
+  if ((addresses & 15u) == 0u && (cols & 3u) == 0u) {
+    const uint32_t quads_per_row = cols >> 2;
+    const uint32_t quads = rows * quads_per_row;  // fits: the runner refused a tensor of more than 2^31 - 1 elements
+    for (uint32_t quad = blockIdx.x * kThreads + threadIdx.x; quad < quads; quad += stride) {
+      const uint32_t row = quad / quads_per_row;
+      const uint32_t c = (quad - row * quads_per_row) << 2;
+      const uint32_t at = row * cols + c;
+      const int4 gs = *reinterpret_cast<const int4*>(gate_sums + at);
+      const int4 vs = *reinterpret_cast<const int4*>(value_sums + at);
+      const float4 gc = *reinterpret_cast<const float4*>(gate_scales + c);
+      const float4 vc = *reinterpret_cast<const float4*>(value_scales + c);
+      const float s = row_scales[row];
+      const float r0 = swiglu_value<A>(gs.x, vs.x, s, gc.x, vc.x);
+      const float r1 = swiglu_value<A>(gs.y, vs.y, s, gc.y, vc.y);
+      const float r2 = swiglu_value<A>(gs.z, vs.z, s, gc.z, vc.z);
+      const float r3 = swiglu_value<A>(gs.w, vs.w, s, gc.w, vc.w);
+      A::store_quad(out, at, r0, r1, r2, r3);  // each is a value of the type already
+    }
+    return;
+  }
+  const uint32_t count = rows * cols;
+  for (uint32_t i = blockIdx.x * kThreads + threadIdx.x; i < count; i += stride) {
+    const uint32_t row = i / cols;
+    const uint32_t c = i - row * cols;
+    A::store_rounded(out, i, swiglu_value<A>(gate_sums[i], value_sums[i], row_scales[row], gate_scales[c], value_scales[c]));
+  }
+}
+
 // ABI 1.9, ROTATE_QUANT_INT8: the ConvRot rotation of a row of bf16 activations in groups of 256, the row's scale and the int8 rows. The
 // definition (the butterfly, the association, the rounding to bf16, the scale, the reciprocal) is in zethus/abi/backend.h; the host reference
 // in host_ops.cpp is the same arithmetic written one group at a time.
@@ -695,6 +758,18 @@ ZETHUS_DEQUANT_INT8(BF16, bf16)
 
 ZETHUS_DEQUANT_ACC(F32, f32)
 ZETHUS_DEQUANT_ACC(BF16, bf16)
+
+// ABI 1.12: SWIGLU_ACC (float32 scales, the result F32 or BF16). A thread takes four columns when the tensors allow it, so the host launches
+// ceil(rows * cols / 4 / 256) blocks (one thread a column when they do not: the grid-stride loop covers it either way).
+#define ZETHUS_SWIGLU_ACC(A, an)                                                                                                 \
+  ZETHUS_KERNEL void zethus_swiglu_acc_##an##_f32(const void* gate_acc, const void* value_acc, const void* row_scale,             \
+                                                  const void* gate_scale, const void* value_scale, void* out, uint32_t rows,     \
+                                                  uint32_t cols) {                                                               \
+    swiglu_acc<A>(gate_acc, value_acc, row_scale, gate_scale, value_scale, out, rows, cols);                                      \
+  }
+
+ZETHUS_SWIGLU_ACC(F32, f32)
+ZETHUS_SWIGLU_ACC(BF16, bf16)
 
 // ABI 1.9: ROTATE_QUANT_INT8 (bf16 activations, float32 scales). One entry point per LDS size (the row of rotated values lives in LDS: a
 // row of at most 8192 columns takes 16 KB, one of at most 16384 takes 32 KB).

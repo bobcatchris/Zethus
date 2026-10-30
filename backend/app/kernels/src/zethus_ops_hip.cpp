@@ -1,4 +1,4 @@
-// The ABI 1.1 to 1.3 operations (and 1.6's DEQUANT_INT8, 1.9's ROTATE_QUANT_INT8 and DEQUANT_ACC, 1.11's HEAD_ROPE) of the HIP backend plugin (native/backends/hip): the runner that maps an operation
+// The ABI 1.1 to 1.3 operations (and 1.6's DEQUANT_INT8, 1.9's ROTATE_QUANT_INT8 and DEQUANT_ACC, 1.11's HEAD_ROPE, 1.12's SWIGLU_ACC) of the HIP backend plugin (native/backends/hip): the runner that maps an operation
 // request onto the kernels in zethus_ops_kernels.hip (and zethus_conv_kernels.hpp, which it includes) and enqueues them
 // on the context's stream.
 //
@@ -122,6 +122,7 @@ std::string kernel_name(const OpProblem& p) {
     case OpKind::Log: return strf("zethus_log_%s_f32", activation);
     case OpKind::DequantInt8: return strf("zethus_dequant_int8_%s_f32", activation);  // the scales are F32, the result `activation`
     case OpKind::DequantAcc: return strf("zethus_dequant_acc_%s_f32", activation);    // ABI 1.9: the scales are F32, the result `activation`
+    case OpKind::SwigluAcc: return strf("zethus_swiglu_acc_%s_f32", activation);      // ABI 1.12: the same
     case OpKind::HeadRope: return strf("zethus_head_rope_%s_%s", activation, vector_name(p));  // ABI 1.11: the vector is the norm's weight
     case OpKind::RotateQuantInt8:
       // ABI 1.9: bf16 in, float32 scales; the entry point is chosen by the row's width (the LDS it holds)
@@ -324,6 +325,12 @@ class HipOpRunner final : public backend::OpRunner {
         return enqueue(ctx, function.value(), static_cast<std::uint32_t>(std::min<std::uint64_t>(rows, kMaxBlocks)),
                        static_cast<const void*>(o.ptr[0]), static_cast<const void*>(o.ptr[1]), static_cast<const void*>(o.ptr[2]), o.ptr[3],
                        rows, cols);
+      case OpKind::SwigluAcc:
+        // gate_acc, value_acc, row_scale, gate_scale, value_scale, out: a thread takes four columns (one when the tensors are not 16-byte aligned or
+        // the width is not a multiple of 4; the kernel's grid-stride loop covers the rest)
+        return enqueue(ctx, function.value(), blocks_for(ceil_div(elements, 4)), static_cast<const void*>(o.ptr[0]),
+                       static_cast<const void*>(o.ptr[1]), static_cast<const void*>(o.ptr[2]), static_cast<const void*>(o.ptr[3]),
+                       static_cast<const void*>(o.ptr[4]), o.ptr[5], rows, cols);
       case OpKind::RotateQuantInt8:
         // x, q, scale: one block per row (the kernel steps through the rows when there are more of them than the cap)
         return enqueue(ctx, function.value(), static_cast<std::uint32_t>(std::min<std::uint64_t>(rows, kMaxBlocks)),

@@ -528,6 +528,16 @@ Status StageOps::ensure_acc(std::uint64_t elements) {
   return {};
 }
 
+Status StageOps::ensure_acc2(std::uint64_t elements) {
+  const std::uint64_t need = std::max<std::uint64_t>(elements * 4, 16);
+  if (acc2 && acc2_bytes >= need) return {};
+  Result<host::Buffer> buffer = ctx->allocate(need);
+  if (!buffer) return std::move(buffer).take_error();
+  acc2.emplace(std::move(buffer).value());
+  acc2_bytes = need;
+  return {};
+}
+
 Status StageOps::check_int8_layer(const std::string& what, const QuantizedLinear& w, std::uint32_t want_out, std::uint32_t want_in) const {
   if (w.out_features != want_out || w.in_features != want_in) {
     return make_error(Errc::InvalidArgument, strf("%s is [%u, %u], the block's dimensions need [%u, %u]", what.c_str(), w.out_features,
@@ -643,30 +653,91 @@ Status StageOps::int8_product(const LinearDevice& layer, const BufferRef& input,
                                            static_cast<unsigned long long>(chunk), static_cast<unsigned long long>(part_rows),
                                            static_cast<unsigned long long>(chunk * part_rows)));
   }
-  const std::uint64_t in = layer.in;
   const std::uint64_t out_bytes = dtype_size(dst_type);
   for (std::uint64_t r0 = 0; r0 < rows; r0 += chunk) {
     const std::uint64_t n = std::min(chunk, rows - r0);
-    GemmShape g;
-    g.m = static_cast<std::int64_t>(n);
-    g.n = static_cast<std::int64_t>(part_rows);
-    g.k = static_cast<std::int64_t>(in);
-    g.trans_b = true;
-    g.a = g.b = DType::I8;
-    g.c = DType::I32;
-    g.compute = DType::I32;
-    g.lda = g.ldb = static_cast<std::int64_t>(in);
-    g.ldc = static_cast<std::int64_t>(part_rows);
-    if (Status s = detail::run_gemm(*ctx, int8_gemm, g, {input.buffer, input.offset_bytes + r0 * in}, {&layer.weight, part_row0 * in}, {&*acc, 0});
-        !s.ok()) {
-      return s;
-    }
+    if (Status s = int8_sums(layer, input, r0, n, part_row0, part_rows, *acc); !s.ok()) return s;
     zethus_op_desc d = op_desc(ZETHUS_OP_DEQUANT_ACC, dst_type, n, part_rows);
     d.aux_dtype = code(kAux);
     if (Status s = run_op(d, {{&*acc, 0},
                               {&*qscale, r0 * kAuxBytes},
                               {&*layer.wscale, part_row0 * kAuxBytes},
                               {dst.buffer, dst.offset_bytes + r0 * part_rows * out_bytes}});
+        !s.ok()) {
+      return s;
+    }
+  }
+  return {};
+}
+
+Status StageOps::int8_sums(const LinearDevice& layer, const BufferRef& input, std::uint64_t r0, std::uint64_t n, std::uint64_t part_row0,
+                           std::uint64_t part_rows, const host::Buffer& sums) {
+  const std::uint64_t in = layer.in;
+  GemmShape g;
+  g.m = static_cast<std::int64_t>(n);
+  g.n = static_cast<std::int64_t>(part_rows);
+  g.k = static_cast<std::int64_t>(in);
+  g.trans_b = true;
+  g.a = g.b = DType::I8;
+  g.c = DType::I32;
+  g.compute = DType::I32;
+  g.lda = g.ldb = static_cast<std::int64_t>(in);
+  g.ldc = static_cast<std::int64_t>(part_rows);
+  return detail::run_gemm(*ctx, int8_gemm, g, {input.buffer, input.offset_bytes + r0 * in}, {&layer.weight, part_row0 * in}, {&sums, 0});
+}
+
+Status StageOps::swiglu_acc(const BufferRef& gate_sums, const BufferRef& value_sums, const BufferRef& row_scale, const BufferRef& gate_scale,
+                            const BufferRef& value_scale, const BufferRef& out, std::uint64_t rows, std::uint64_t cols) {
+  rotation.valid = false;  // `out` may be a buffer whose rotation is cached
+  zethus_op_desc d = op_desc(ZETHUS_OP_SWIGLU_ACC, act, rows, cols);
+  d.aux_dtype = code(kAux);
+  return run_op(d, {gate_sums, value_sums, row_scale, gate_scale, value_scale, out});
+}
+
+Status StageOps::probe_swiglu() {
+  if (swiglu_support != SwigluSupport::Unknown) return {};
+  swiglu_support = SwigluSupport::No;
+  if (act != DType::F32 && act != DType::BF16) return {};
+
+  // 16 rows of 16 columns: the width is a loop; what is asked is whether the backend takes the operation for this type. The scratch is not
+  // initialised (the conformance suites hold what it computes).
+  constexpr std::uint64_t kRows = 16, kCols = 16;
+  const auto make = [this](std::uint64_t bytes) { return ctx->allocate(std::max<std::uint64_t>(bytes, 16)); };
+  Result<host::Buffer> gate = make(kRows * kCols * 4), value = make(kRows * kCols * 4), row = make(kRows * kAuxBytes),
+                       gate_scale = make(kCols * kAuxBytes), value_scale = make(kCols * kAuxBytes), out = make(kRows * kCols * act_bytes());
+  for (const Result<host::Buffer>* buffer : {&gate, &value, &row, &gate_scale, &value_scale, &out}) {
+    if (!*buffer) return Status(Error(buffer->error()));
+  }
+  if (swiglu_acc({&gate.value(), 0}, {&value.value(), 0}, {&row.value(), 0}, {&gate_scale.value(), 0}, {&value_scale.value(), 0}, {&out.value(), 0},
+                 kRows, kCols)
+          .ok()) {
+    swiglu_support = SwigluSupport::Yes;
+  }
+  // the probe's work is queued on the stream and reads the scratch about to go
+  return ctx->synchronize();
+}
+
+Status StageOps::int8_swiglu(const LinearDevice& layer, const BufferRef& input, std::uint64_t rows, std::uint64_t ffn, const BufferRef& dst) {
+  if (!layer.int8 || !layer.wscale) return make_error(Errc::Internal, "int8_swiglu was asked of a layer that is not a W8A8 layer");
+  if (!acc || !acc2 || !qscale) return make_error(Errc::Internal, "the W8A8 scratch (the two int32 sums, the row scales) does not exist");
+  if (layer.out != 2 * ffn) {
+    return make_error(Errc::Internal, strf("int8_swiglu: a layer of %u rows is not a gate and a value half of %llu", layer.out,
+                                           static_cast<unsigned long long>(ffn)));
+  }
+  const std::uint64_t chunk = int8_chunk_rows == 0 ? rows : std::min(rows, int8_chunk_rows);
+  if (acc_bytes < chunk * ffn * 4 || acc2_bytes < chunk * ffn * 4) {
+    return make_error(Errc::Internal, strf("the int32 scratches hold %llu and %llu sums, a chunk of %llu rows by %llu needs %llu",
+                                           static_cast<unsigned long long>(acc_bytes / 4), static_cast<unsigned long long>(acc2_bytes / 4),
+                                           static_cast<unsigned long long>(chunk), static_cast<unsigned long long>(ffn),
+                                           static_cast<unsigned long long>(chunk * ffn)));
+  }
+  const std::uint64_t out_bytes = act_bytes();
+  for (std::uint64_t r0 = 0; r0 < rows; r0 += chunk) {
+    const std::uint64_t n = std::min(chunk, rows - r0);
+    if (Status s = int8_sums(layer, input, r0, n, 0, ffn, *acc); !s.ok()) return s;
+    if (Status s = int8_sums(layer, input, r0, n, ffn, ffn, *acc2); !s.ok()) return s;
+    if (Status s = swiglu_acc({&*acc, 0}, {&*acc2, 0}, {&*qscale, r0 * kAuxBytes}, {&*layer.wscale, 0}, {&*layer.wscale, ffn * kAuxBytes},
+                              {dst.buffer, dst.offset_bytes + r0 * ffn * out_bytes}, n, ffn);
         !s.ok()) {
       return s;
     }
