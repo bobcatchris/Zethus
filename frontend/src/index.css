@@ -2977,6 +2977,30 @@
     overflow: hidden;
   }
 
+  /* the Prompt+ rewrite while it waits to be accepted (Z-159): a bordered block under the prompt field, so
+     it reads as a proposal rather than as the field's own text */
+  .enhanced-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 10px;
+    border: 1px solid var(--border-2);
+    border-radius: 10px;
+    background: var(--surface);
+  }
+
+  .enhanced-card-text {
+    width: 100%;
+    min-height: 84px;
+    resize: vertical;
+    font-size: 11.5px;
+    line-height: 1.45;
+  }
+
+  .enhanced-card-stale {
+    color: var(--warn, #f59e0b);
+  }
+
   .deck-row {
     display: flex;
     align-items: center;

@@ -1,13 +1,15 @@
 // Hardware & Compute panel of the Studio settings popover (Z-050 / Z-052, owner msg-010).
 //
 // It shows what the worker probed on this machine (card, driver backend, installed VRAM and the cap the
-// VRAM guard uses) and the two engine-wide choices: the memory profile and the attention backend. A choice
-// is sent to the gateway, which hands it to the worker; it takes effect at the next job start, so the panel
-// says so instead of pretending a running render changed under itself.
+// VRAM guard uses) and one engine-wide choice: the attention backend. A choice is sent to the gateway,
+// which hands it to the worker; it takes effect at the next job start, so the panel says so instead of
+// pretending a running render changed under itself.
+//
+// The memory profile is a readout here, not a control (Z-165): the engine picks it per family kind
+// (`config.set_profile_for_kind`), and the panel states which one is in force.
 import { useEffect } from "react";
 import { Cpu } from "lucide-react";
 import {
-  activeProfileLabel,
   attentionChipLabel,
   attentionHint,
   attentionOptions,
@@ -16,7 +18,7 @@ import {
   describeVram,
   pendingNote,
   profileHint,
-  profileOptions,
+  profileLockNote,
 } from "@/lib/engineSettings";
 import { useEngineStore } from "@/store/useEngineStore";
 import { useModelStore } from "@/store/useModelStore";
@@ -26,7 +28,6 @@ export function HardwareSettings() {
   const settings = useEngineStore((s) => s.settings);
   const saving = useEngineStore((s) => s.saving);
   const fetchSettings = useEngineStore((s) => s.fetchSettings);
-  const setMemoryProfile = useEngineStore((s) => s.setMemoryProfile);
   const setAttention = useEngineStore((s) => s.setAttention);
   // The selected checkpoint's family is what Auto resolves against, so the note under the chips names it
   // instead of describing the rule in the abstract (Z-134).
@@ -40,7 +41,6 @@ export function HardwareSettings() {
   }, [fetchSettings]);
 
   const hardware = settings.hardware;
-  const profiles = profileOptions(settings);
   const attentions = attentionOptions(settings);
   const pending = pendingNote(settings);
 
@@ -65,22 +65,11 @@ export function HardwareSettings() {
         <span className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground">
           Memory profile
         </span>
-        <div className="chips" role="radiogroup" aria-label="Memory profile">
-          {profiles.map((option) => (
-            <button
-              key={option.id}
-              type="button"
-              role="radio"
-              aria-checked={settings.memory_profile === option.id}
-              disabled={saving}
-              title={`${option.label} - ${profileHint(option.id)}`}
-              onClick={() => void setMemoryProfile(option.id)}
-              className={cn("tool sm", settings.memory_profile === option.id && "on")}
-            >
-              {activeProfileLabel({ ...settings, memory_profile: option.id })}
-            </button>
-          ))}
-        </div>
+        {/* A readout, not a control (Z-165, owner msg-024 item 7): the engine enforces the profile per family
+            kind, so offering a switch here promised a tuning knob the platform does not want turned. */}
+        <p className="text-[11px] leading-snug text-foreground" role="status">
+          {profileLockNote(settings)}
+        </p>
         <p className="text-[11px] leading-snug text-muted-foreground">{profileHint(settings.memory_profile)}</p>
       </div>
 

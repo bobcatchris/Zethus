@@ -111,6 +111,24 @@ export function activeProfileLabel(settings: EngineSettings): string {
   return profileShortName(settings.memory_profile);
 }
 
+/**
+ * What the panel says in place of a profile switch (Z-165, owner msg-024 item 7).
+ *
+ * It names the profile the engine applied and the rule behind it, rather than a fixed "Profile 4": that
+ * badge would be false twice over. Stills run Profile 1 (`config.MEMORY_PROFILE_IMAGE_DEFAULT`), and on a
+ * card under 20 GB even stills run 4 (`config.set_vram_cap_from_total`), so the panel reads the applied
+ * profile out of the gateway and states the split instead of pinning one number.
+ *
+ * The chips are gone from the Studio; `PUT /api/v1/settings` still honours an operator override, which is
+ * what `config.set_profile_for_kind` is written to respect and `ci_check` stage 4 pins.
+ */
+export function profileLockNote(settings: EngineSettings): string {
+  return (
+    `${profileShortName(settings.memory_profile)} - enforced by the engine: video 4, stills 1 ` +
+    "(stills 4 on a card under 20 GB). No switch here."
+  );
+}
+
 /** What the panel says about a change that is waiting for the next job. */
 export function pendingNote(settings: EngineSettings): string | null {
   const pending = settings.pending;

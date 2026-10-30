@@ -367,6 +367,9 @@ export interface EnhancePromptResult {
  * Dispatch standalone Prompt+ enhancement (POST /api/v1/prompt/enhance).
  * Supports text-only and text+image (multimodal vision tower) enhancement.
  */
+/** How long the standalone rewrite waits before its one retry when the gateway reports no worker yet. */
+const ENHANCE_RETRY_MS = 500;
+
 export async function dispatchEnhancePrompt(
   prompt: string,
   mode: "text" | "text_image" = "text",
@@ -388,11 +391,22 @@ export async function dispatchEnhancePrompt(
     }
   }
   try {
-    const res = await fetch("/api/v1/prompt/enhance", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
+    const send = () =>
+      fetch("/api/v1/prompt/enhance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    let res = await send();
+    // 503 is the gateway saying it has no worker yet (`ensure_worker` refused): the process is booting, and
+    // one retry half a second later is what turns the owner's first-run failure into a first run that works.
+    // A 504 is deliberately not retried: the gateway already waited its own 120 s for the worker
+    // (`main.py`, enhance_prompt_endpoint) and gave up, so a second wait is two more minutes of a dead
+    // button rather than a recovery.
+    if (res.status === 503) {
+      await new Promise((resolve) => setTimeout(resolve, ENHANCE_RETRY_MS));
+      res = await send();
+    }
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
       return { ok: false, error: err.detail || "Enhancement failed" };

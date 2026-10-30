@@ -58,11 +58,18 @@ import {
   sizePresetById,
 } from "@/lib/clipLength";
 import { attentionChipLabel, attentionHint } from "@/lib/engineSettings";
+import {
+  canEnhance,
+  draftIsStale,
+  enhanceActionLabel,
+  type EnhanceDraft,
+} from "@/lib/enhancedPrompt";
 import { dispatchEnhancePrompt, dispatchGenerate } from "@/lib/gateway";
 import { composeStyledNegative, composeStyledPrompt } from "@/lib/stylePresets";
 import { loraPayload } from "@/lib/lora";
 import { StyleMatrix } from "@/components/inspector/StyleMatrix";
 import { LoraDrawer } from "@/components/inspector/LoraDrawer";
+import { EnhancedPromptCard } from "@/components/inspector/EnhancedPromptCard";
 import { usePromptStore } from "@/store/usePromptStore";
 import {
   AUTO_ASPECT,
@@ -302,6 +309,10 @@ export function InspectorDeck({
   const [isEnhancingPrompt, setIsEnhancingPrompt] = useState(false);
   const [enhanceMode, setEnhanceMode] = useState<"text" | "text_image">("text");
   const [enhanceError, setEnhanceError] = useState<string | null>(null);
+  // The rewrite waits here until it is accepted (Z-159). It is deliberately not written into the prompt
+  // field on arrival: the user's own words are theirs until they say otherwise.
+  const [enhanceDraft, setEnhanceDraft] = useState<EnhanceDraft | null>(null);
+  const [enhanceSavedNote, setEnhanceSavedNote] = useState<string | null>(null);
   const [savePromptStatus, setSavePromptStatus] = useState<string | null>(null);
   const { prompts: savedPrompts, savePrompt, deletePrompt } = usePromptStore();
 
@@ -317,12 +328,16 @@ export function InspectorDeck({
     (rackGuide && rackGuide[0]) ||
     (activeItem?.url?.endsWith(".mp4") ? undefined : activeItem?.url);
   const hasControlImage = !!controlImageUrl;
+  // A rewrite of text the field no longer holds: the card says so, and the re-run control offers itself
+  // instead of sitting there looking like it is still describing what is on screen (Z-161).
+  const enhanceStale = draftIsStale(enhanceDraft, prompt);
 
   const handleEnhance = async (enhanceModeChoice: "text" | "text_image") => {
     if (!prompt.trim() && enhanceModeChoice === "text") return;
     setIsEnhancingPrompt(true);
     setEnhanceMode(enhanceModeChoice);
     setEnhanceError(null);
+    setEnhanceSavedNote(null);
     try {
       const res = await dispatchEnhancePrompt(
         prompt,
@@ -331,15 +346,39 @@ export function InspectorDeck({
         seed ?? 42
       );
       if (res.ok && res.enhancedPrompt) {
-        setPrompt(res.enhancedPrompt);
+        // Into the card, not into the prompt field: Accept is the only path from here to the field.
+        setEnhanceDraft({
+          text: res.enhancedPrompt,
+          source: prompt,
+          seconds: typeof res.seconds === "number" && res.seconds > 0 ? res.seconds : null,
+        });
       } else {
         setEnhanceError(res.error || "Enhancement failed");
       }
     } catch (err: unknown) {
       setEnhanceError(err instanceof Error ? err.message : String(err));
     } finally {
+      // The button comes back whatever happened, including a throw from the call itself (Z-161): the only
+      // thing that may leave it disabled is a call still in flight.
       setIsEnhancingPrompt(false);
     }
+  };
+
+  const handleAcceptDraft = () => {
+    if (!enhanceDraft) return;
+    setPrompt(enhanceDraft.text.trim());
+    setEnhanceDraft(null);
+    setEnhanceSavedNote(null);
+  };
+
+  const handleSaveDraft = () => {
+    if (!enhanceDraft || !enhanceDraft.text.trim()) return;
+    const text = enhanceDraft.text.trim();
+    const title = text.slice(0, 32) + (text.length > 32 ? "..." : "");
+    savePrompt(title, text, negativePrompt, undefined, aspect);
+    setEnhanceSavedNote("Saved to the prompt library.");
+    setSavePromptStatus("Saved rewrite to library!");
+    setTimeout(() => setSavePromptStatus(null), 2500);
   };
 
   const handleSaveCurrentPrompt = () => {
@@ -763,6 +802,32 @@ export function InspectorDeck({
               aria-label="Prompt"
               className="field prompt-field"
             />
+            {/* The rewrite, docked under the field it belongs to (Z-159): editable, acceptable, copyable,
+                saveable, dismissable. Accepting is the only thing that touches the prompt field. */}
+            {enhanceDraft && (
+              <EnhancedPromptCard
+                draft={enhanceDraft}
+                prompt={prompt}
+                busy={isEnhancingPrompt}
+                onChange={(text) => setEnhanceDraft((d) => (d ? { ...d, text } : d))}
+                onAccept={handleAcceptDraft}
+                onSave={handleSaveDraft}
+                onDismiss={() => {
+                  setEnhanceDraft(null);
+                  setEnhanceSavedNote(null);
+                }}
+                onRerun={() => void handleEnhance(enhanceMode)}
+                savedNote={enhanceSavedNote}
+              />
+            )}
+            {/* A failed rewrite says so here rather than inside the Advanced drawer: the drawer can be
+                closed, and a silent failure is what a greyed-out button looks like from the outside
+                (Z-161). */}
+            {enhanceError && (
+              <p className="deck-note" role="alert" style={{ color: "var(--danger, #ef4444)" }}>
+                {enhanceError}
+              </p>
+            )}
             {/* Advanced Prompt Drawer / Panel */}
             {showAdvancedPrompt && (
               <div className="deck-rewrite" style={{ padding: "10px", gap: "8px" }}>
@@ -783,7 +848,7 @@ export function InspectorDeck({
                   <button
                     type="button"
                     className="tool sm"
-                    disabled={isEnhancingPrompt}
+                    disabled={!canEnhance({ busy: isEnhancingPrompt, hasPrompt: !!prompt.trim(), mode: "text", hasImage: hasControlImage })}
                     title="Generate an enhanced description from your prompt text"
                     onClick={() => handleEnhance("text")}
                   >
@@ -792,13 +857,13 @@ export function InspectorDeck({
                     ) : (
                       <Wand2 className="size-3.5" />
                     )}
-                    Generate (Text only)
+                    {enhanceActionLabel({ busy: isEnhancingPrompt && enhanceMode === "text", mode: "text", stale: enhanceStale })}
                   </button>
 
                   <button
                     type="button"
                     className="tool sm"
-                    disabled={isEnhancingPrompt || !hasControlImage}
+                    disabled={!canEnhance({ busy: isEnhancingPrompt, hasPrompt: !!prompt.trim(), mode: "text_image", hasImage: hasControlImage })}
                     title={
                       hasControlImage
                         ? "Generate an enhanced prompt describing the control/start image and text"
@@ -811,7 +876,7 @@ export function InspectorDeck({
                     ) : (
                       <ImageIcon className="size-3.5" />
                     )}
-                    Generate (Text + Image)
+                    {enhanceActionLabel({ busy: isEnhancingPrompt && enhanceMode === "text_image", mode: "text_image", stale: enhanceStale })}
                   </button>
 
                   <button
@@ -825,12 +890,6 @@ export function InspectorDeck({
                     Save prompt
                   </button>
                 </div>
-
-                {enhanceError && (
-                  <p className="deck-note" style={{ color: "var(--danger, #ef4444)" }}>
-                    {enhanceError}
-                  </p>
-                )}
 
                 {savePromptStatus && (
                   <p className="deck-note" style={{ color: "var(--accent, #10b981)" }}>
