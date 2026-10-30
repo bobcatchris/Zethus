@@ -383,7 +383,8 @@ def hoist(receipt: dict) -> dict:
     """Lift the runner's nested result fields to the top level, as Z-138 did for the Phase 2 gate."""
     res = receipt.get("result") or {}
     for k in ("execution_mode", "component_routes", "kernel_ids", "phases", "latents", "staged_text",
-              "output_video_latent", "output_audio_latent"):
+              "output_video_latent", "output_audio_latent", "attention_mode", "attention_resolved",
+              "attention"):
         if k not in receipt and k in res:
             receipt[k] = res[k]
     if isinstance(res.get("timing"), dict):
@@ -433,6 +434,29 @@ def converged_step_s(receipt: dict) -> float | None:
     return samples[-1]
 
 
+def resolved_attention_mode(receipt: dict) -> str:
+    """The attention mode that actually ran, in the receipt's own vocabulary.
+
+    The gate judges by what ran, not what was asked: under ``auto`` the clip's own budget decides
+    (Z-126), so the same wire mode resolves to veda on a long clip and flash on a short one, and the
+    component rule and the dense/Veda ceiling split must follow the resolution. Preference order: the
+    terminal stamp ``attention_resolved`` (which names what ran since ZCode-1's fb4da0b - an "auto"
+    there is the pre-fix wire echo and is skipped), the core's own ``attention.ran`` block, the job's
+    ``attention_mode``, then the settings echo. "auto" is the answer only when nothing concrete is
+    recorded, and a receipt that resolves to auto is judged under the stricter Veda ceiling.
+    """
+    att = receipt.get("attention")
+    candidates = [receipt.get("attention_resolved"),
+                  att.get("ran") if isinstance(att, dict) else None,
+                  receipt.get("attention_mode"),
+                  (receipt.get("settings") or {}).get("attention")]
+    for cand in candidates:
+        text = str(cand or "").strip().lower()
+        if text and text != "auto":
+            return text
+    return "auto"
+
+
 def validate_receipt(baseline: dict, receipt: dict, anchor: dict | None = None) -> list[tuple[str, bool, str]]:
     """Structural, timing, quality and speed gates for one h3-short completion receipt against the baseline."""
     out: list[tuple[str, bool, str]] = []
@@ -462,16 +486,25 @@ def validate_receipt(baseline: dict, receipt: dict, anchor: dict | None = None) 
     # -- the hybrid split: native where it must be, Python where it must be -----------------------------
     routes = receipt.get("component_routes") or {}
     if isinstance(routes, dict) and routes:
-        mode = str(receipt.get("attention_mode") or (receipt.get("settings") or {}).get("attention") or "auto")
-        rule("the transformer routes natively", routes.get("transformer") == "native",
-             str(routes.get("transformer")))
-        if mode == "veda":
-            rule("a Veda-attention run scores the Veda predictor natively",
-                 routes.get("veda_predictor") == "native", str(routes.get("veda_predictor")))
-        else:
-            rule(f"the {mode} run does not route the Veda predictor through Python "
-                 "(native when exercised, not_used on a dense run)",
-                 routes.get("veda_predictor") in ("native", "not_used"), str(routes.get("veda_predictor")))
+        # Family-aware (Z-148): the mandated native components come from the baseline's own claim - the
+        # h3-short claim is (transformer, veda_predictor); a FastH3 baseline will carry transformer only,
+        # because that family has no predictor. The predictor's treatment is the Lead's 19:52 ruling (b):
+        # native when the run's attention mode exercises it, not_used on a dense run, never Python.
+        required_native = [c for c in (claim.get("requires_native_components") or list(NATIVE_COMPONENTS))]
+        mode = resolved_attention_mode(receipt)
+        others = [c for c in required_native if c != "veda_predictor"]
+        wrong_others = [c for c in others if routes.get(c) != "native"]
+        others_label = "the transformer routes natively" if others == ["transformer"] else \
+            f"the mandated native components route natively ({', '.join(others) or 'none'})"
+        rule(others_label, not wrong_others, f"{[(c, routes.get(c)) for c in wrong_others]}")
+        if "veda_predictor" in required_native:
+            if mode == "veda":
+                rule("a Veda-attention run scores the Veda predictor natively",
+                     routes.get("veda_predictor") == "native", str(routes.get("veda_predictor")))
+            else:
+                rule(f"the {mode} run does not route the Veda predictor through Python "
+                     "(native when exercised, not_used on a dense run)",
+                     routes.get("veda_predictor") in ("native", "not_used"), str(routes.get("veda_predictor")))
         wrong_hybrid = [c for c in HYBRID_COMPONENTS if routes.get(c) != "python_compatibility"]
         rule("the text encoder and the two VAEs route through Python",
              not wrong_hybrid, f"{[(c, routes.get(c)) for c in wrong_hybrid]}")
@@ -510,7 +543,7 @@ def validate_receipt(baseline: dict, receipt: dict, anchor: dict | None = None) 
     if converged is None:
         rule("the receipt reports per-step times so the converged step can be read", False, "no step_times_s")
     else:
-        mode = str(receipt.get("attention_mode") or (receipt.get("settings") or {}).get("attention") or "auto")
+        mode = resolved_attention_mode(receipt)
         is_dense = mode == "flash"
         limit = float(speed.get("dense_flash_step_s_max") or PLAN_DENSE_FLASH_STEP_S_MAX) if is_dense else ceiling
         rule(f"the converged step time is within the {'dense flash' if is_dense else 'Veda'} "
@@ -978,6 +1011,34 @@ def receipt_self_tests(baseline: dict) -> None:
     veda_failures = [n for n, ok, _d in validate_receipt(baseline, veda_idle) if not ok]
     check("a Veda-attention run without native predictor scoring fails (Lead ruling b)",
           any("scores the Veda predictor natively" in f for f in veda_failures), str(veda_failures[:3]))
+
+    # The mode the gate judges by is the one that RAN (ZCode-1 fb4da0b: attention_resolved names it; the
+    # core's own attention.ran block is the pre-stamp record). A veda resolution must engage the predictor
+    # rule even when the wire asked for auto, and a flash resolution must take the dense ceiling even when
+    # the wire echo still says auto - the sealed Z-147 pair carries exactly that shape.
+    ran_veda = copy.deepcopy(good)
+    ran_veda["attention_resolved"] = "veda"
+    ran_veda["component_routes"]["veda_predictor"] = "not_used"
+    ran_veda_failures = [n for n, ok, _d in validate_receipt(baseline, ran_veda) if not ok]
+    check("a receipt whose attention_resolved names veda engages the predictor rule (the mode that ran)",
+          any("scores the Veda predictor natively" in f for f in ran_veda_failures), str(ran_veda_failures[:3]))
+
+    ran_flash_slow = copy.deepcopy(good)
+    ran_flash_slow["attention"] = {"requested": "auto", "ran": "flash"}
+    ran_flash_slow["component_routes"]["veda_predictor"] = "not_used"
+    ran_flash_slow["timing"]["step_times_s"][-1] = 8.0  # over the 7.47 Veda ceiling, inside dense 10.54
+    ran_flash_results = validate_receipt(baseline, ran_flash_slow)
+    check("a receipt whose attention.ran names flash takes the dense 10.54 ceiling (8.0 s passes there)",
+          all(ok for _l, ok, _d in ran_flash_results),
+          "; ".join(f"{l} [{d}]" for l, ok, d in ran_flash_results if not ok))
+
+    ran_veda_slow = copy.deepcopy(good)
+    ran_veda_slow["attention_resolved"] = "veda"
+    ran_veda_slow["component_routes"]["veda_predictor"] = "native"
+    ran_veda_slow["timing"]["step_times_s"][-1] = 8.0
+    ran_veda_slow_failures = [n for n, ok, _d in validate_receipt(baseline, ran_veda_slow) if not ok]
+    check("a veda-resolved run at 8.0 s fails the 7.47 Veda ceiling (the dense ceiling does not apply)",
+          any("Veda" in f and "ceiling" in f for f in ran_veda_slow_failures), str(ran_veda_slow_failures[:3]))
 
     # An anchor supplied against a receipt carrying no digest must FAIL, not skip: the hybrid post-stage pops
     # the refs, so this is the shape a real receipt has, and a silent skip would defeat the arm. The anchor
