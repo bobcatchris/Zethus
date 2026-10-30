@@ -46,6 +46,10 @@ FAIL = 0
 # The canonical Phase 3 workload, written out rather than read from the baseline, so a baseline that
 # redefines the workload is caught instead of agreeing with itself.
 PLAN_GEOMETRY = {"width": 832, "height": 480, "frames": 22, "fps": 24.0, "steps": 8, "seed": 1234}
+# The FastH3 Omni arm (Z-148): the same gate ladder, but the reference run is the Z-148 legacy VSA anchor
+# (832x480, 175f mid-envelope, 8 PDD steps, seed 1234) and the model ships NO veda predictor, so the native
+# claim is transformer only.
+PLAN_FH3_GEOMETRY = {"width": 832, "height": 480, "frames": 175, "fps": 24.0, "steps": 8, "seed": 1234}
 PLAN_SHIFT = 12.0
 PLAN_AUDIO_SHIFT = 3.0
 PLAN_AUDIO_RATE = 32000
@@ -100,6 +104,47 @@ NATIVE_COMPONENTS = ("transformer", "veda_predictor")
 HYBRID_COMPONENTS = ("text_encoder", "video_vae", "audio_vae")
 CANCEL_OUTCOMES = {"job_cancelled", "cancelled"}
 
+# Per-family canonical workloads (Z-148). The probe validates ONE baseline at a time; `--baseline` selects
+# it, and the family's plan is written out here rather than read from the baseline, so a baseline that
+# redefines its own workload is caught instead of agreeing with itself. h3_fl2va is the sealed Z-147 arm
+# (PLAN_* constants unchanged); h3_fasth3_omni is the Z-148 arm - same geometry shape, transformer only
+# (no predictor), its own manifest, and speed bounds derived from its own measured reference run.
+FAMILY_PLANS = {
+    "h3_fl2va": {
+        "workload": "h3-short",
+        "geometry": PLAN_GEOMETRY,
+        "manifest_path": "native/manifests/h3_fl2va.json",
+        "native_components": ("transformer", "veda_predictor"),
+        "hybrid_components": HYBRID_COMPONENTS,
+        "min_abi": (1, 4),
+        "attention_modes": ("veda",),
+        "speed": {
+            "converged_step_s_max": PLAN_CONVERGED_STEP_S_MAX,
+            "converged_step_s_stretch": PLAN_CONVERGED_STEP_S_STRETCH,
+            "dense_flash_step_s_max": PLAN_DENSE_FLASH_STEP_S_MAX,
+        },
+    },
+    "h3_fasth3_omni": {
+        "workload": "h3-fasth3-omni-short",
+        "geometry": PLAN_FH3_GEOMETRY,
+        "manifest_path": "native/manifests/h3_fasth3_omni.json",
+        "native_components": ("transformer",),
+        "hybrid_components": HYBRID_COMPONENTS,
+        "min_abi": (1, 8),
+        "attention_modes": ("vsa",),
+        "speed": {
+            # Set from the first measured FastH3 reference run (Z-148 plan stage E: the step-time bound is
+            # set from the first measured reference run, as 7.47 was set from Z-050 / Z-143's anchor - not
+            # guessed). The legacy reference converged at 14.2958 s/step (receipt 20261029-233848_z148_
+            # fasth3_ref_pass.json); no native run exists yet, so ceiling and stretch are the same measured
+            # number until the first native FastH3 run refines them.
+            "converged_step_s_max": 14.2958,
+            "converged_step_s_stretch": 14.2958,
+            "dense_flash_step_s_max": 14.2958,
+        },
+    },
+}
+
 
 def dig(table: dict, dotted: str):
     node = table
@@ -134,19 +179,32 @@ def _abi_at_least(value: str, major: int, minor: int) -> bool:
         return False
 
 
-def family_spec() -> dict | None:
+def family_spec(family: str) -> dict | None:
     """The engine's own table entry for the family, so frozen values are checked against code, not prose."""
     try:
         sys.path.insert(0, str(ROOT / "backend"))
         from app.engine import engine_bridge  # noqa: PLC0415 - deliberately late and optional
-        return engine_bridge.FAMILY_SPECS.get("h3_fl2va")
+        return engine_bridge.FAMILY_SPECS.get(family)
     except Exception:
         return None
 
 
-def validate(baseline: dict, manifest: dict, spec: dict | None) -> list[tuple[str, bool, str]]:
+def plan_for(baseline: dict) -> dict:
+    """The family plan a baseline is judged against, written out per family so a baseline cannot redefine
+    its own workload. An unknown family is refused rather than silently measured against h3-short."""
+    family = baseline.get("family")
+    if family not in FAMILY_PLANS:
+        raise ValueError(f"baseline family {family!r} has no gate plan (known: {sorted(FAMILY_PLANS)})")
+    return FAMILY_PLANS[family]
+
+
+def validate(baseline: dict, manifest: dict, spec: dict | None, plan: dict | None = None) -> list[tuple[str, bool, str]]:
     """Every baseline rule the gate asserts. Returns (label, ok, detail) so the probe and the mutation tests share it."""
     out: list[tuple[str, bool, str]] = []
+    plan = plan or plan_for(baseline)
+    family = baseline.get("family")
+    workload = plan["workload"]
+    geometry = plan["geometry"]
 
     def rule(label: str, ok: bool, detail: str = "") -> None:
         out.append((label, bool(ok), detail))
@@ -157,15 +215,19 @@ def validate(baseline: dict, manifest: dict, spec: dict | None) -> list[tuple[st
     # -- identity of the workload -------------------------------------------------------------------
     rule("baseline declares the zethus.baseline/1 schema", baseline.get("schema") == "zethus.baseline/1",
          str(baseline.get("schema")))
-    rule("baseline names the canonical workload h3-short", baseline.get("workload") == "h3-short",
+    rule(f"baseline names the canonical workload {workload}", baseline.get("workload") == workload,
          str(baseline.get("workload")))
-    rule("baseline family is h3_fl2va", baseline.get("family") == "h3_fl2va", str(baseline.get("family")))
-    rule("baseline family matches the pinned manifest", baseline.get("family") == manifest.get("family"),
-         f"{baseline.get('family')} vs {manifest.get('family')}")
+    rule(f"baseline family is {family}", baseline.get("family") == family, str(baseline.get("family")))
+    if manifest is not None:
+        rule("baseline family matches the pinned manifest", baseline.get("family") == manifest.get("family"),
+             f"{baseline.get('family')} vs {manifest.get('family')}")
+    else:
+        print("[manifest] family match deferred until the manifest lands")
 
     # -- the plan's geometry, fps, steps and seed ----------------------------------------------------
-    geometry_ok = all(frozen.get(k) == v for k, v in PLAN_GEOMETRY.items())
-    rule("frozen geometry is the plan's 832x480, 22 frames, 24 fps, 8 steps, seed 1234", geometry_ok,
+    geometry_ok = all(frozen.get(k) == v for k, v in geometry.items())
+    rule(f"frozen geometry is the plan's {geometry['width']}x{geometry['height']}, {geometry['frames']} frames, "
+         f"{geometry['fps']} fps, {geometry['steps']} steps, seed {geometry['seed']}", geometry_ok,
          f"{frozen.get('width')}x{frozen.get('height')} @ {frozen.get('frames')}f "
          f"{frozen.get('fps')} fps {frozen.get('steps')} steps seed {frozen.get('seed')}")
     rule("the video shift is the plan's 12.0", float(frozen.get("shift") or 0.0) == PLAN_SHIFT,
@@ -228,67 +290,76 @@ def validate(baseline: dict, manifest: dict, spec: dict | None) -> list[tuple[st
          set(frozen.get("hybrid_components") or []) == set(HYBRID_COMPONENTS),
          str(frozen.get("hybrid_components")))
     claim = baseline.get("claim") or {}
-    rule("the claim requires the transformer and the Veda predictor on the native side",
-         set(claim.get("requires_native_components") or []) == set(NATIVE_COMPONENTS),
+    rule("the claim requires the family's mandated native components on the native side",
+         set(claim.get("requires_native_components") or []) == set(plan["native_components"]),
          str(claim.get("requires_native_components")))
     rule("the claim requires the plan's hybrid components on the Python side",
-         set(claim.get("requires_hybrid_components") or []) == set(HYBRID_COMPONENTS),
+         set(claim.get("requires_hybrid_components") or []) == set(plan["hybrid_components"]),
          str(claim.get("requires_hybrid_components")))
 
     # -- the pinned manifest must be the manifest on disk ---------------------------------------------
     pinned = baseline.get("manifest") or {}
     rule("baseline pins the manifest path it was built from",
-         pinned.get("path") == "native/manifests/h3_fl2va.json", str(pinned.get("path")))
+         pinned.get("path") == plan["manifest_path"], str(pinned.get("path")))
 
     # -- the manifest's own frozen family fields must agree with the baseline ---------------------------
     # The manifest is the native core's data contract; the baseline is the workload. Where both state the
     # same fact (fps, size_snap, the frame formula, the audio rate, the ABI floor), a disagreement means a
     # run would be judged against one geometry and executed under another, so it is a failure here rather
-    # than a surprise in a receipt.
-    rule("the manifest's fps agrees with the baseline",
-         float(manifest.get("fps") or 0) == float(frozen.get("fps") or -1),
-         f"{manifest.get('fps')} vs {frozen.get('fps')}")
-    rule("the manifest's size_snap agrees with the baseline geometry",
-         int(frozen.get("width", 0)) % int(manifest.get("size_snap") or 1) == 0
-         and int(frozen.get("height", 0)) % int(manifest.get("size_snap") or 1) == 0,
-         f"size_snap={manifest.get('size_snap')} geometry={frozen.get('width')}x{frozen.get('height')}")
-    rule("the manifest's frame formula agrees with the baseline's frame count",
-         list(manifest.get("frame_formula") or []) == list((spec or {}).get("frame_formula") or [])
-         if spec else True,
-         f"manifest={manifest.get('frame_formula')} vs engine={(spec or {}).get('frame_formula')}")
-    rule("the manifest's audio sample rate agrees with the baseline",
-         int(manifest.get("audio_sample_rate") or 0) == int((frozen.get("audio") or {}).get("sample_rate") or 0),
-         f"{manifest.get('audio_sample_rate')} vs {(frozen.get('audio') or {}).get('sample_rate')}")
-    min_abi = str(manifest.get("min_abi") or "")
-    rule("the manifest requires the ABI that carries the Veda op (>= 1.4)",
-         _abi_at_least(min_abi, 1, 4), f"min_abi={min_abi!r}")
-    rule("the manifest advertises the Veda attention mode the baseline selects",
-         "veda" in (manifest.get("attention_modes") or []), str(manifest.get("attention_modes")))
+    # than a surprise in a receipt. A baseline whose manifest is pending (the FastH3 manifest lands with
+    # Cursor's Wave 4 item 1) reports PENDING rather than failing; the rules bind once the file exists.
+    if manifest is None:
+        print("[manifest] pin pending (the family's manifest has not landed); manifest rules deferred")
+    else:
+        rule("the manifest's fps agrees with the baseline",
+             float(manifest.get("fps") or 0) == float(frozen.get("fps") or -1),
+             f"{manifest.get('fps')} vs {frozen.get('fps')}")
+        rule("the manifest's size_snap agrees with the baseline geometry",
+             int(frozen.get("width", 0)) % int(manifest.get("size_snap") or 1) == 0
+             and int(frozen.get("height", 0)) % int(manifest.get("size_snap") or 1) == 0,
+             f"size_snap={manifest.get('size_snap')} geometry={frozen.get('width')}x{frozen.get('height')}")
+        rule("the manifest's frame formula agrees with the baseline's frame count",
+             list(manifest.get("frame_formula") or []) == list((spec or {}).get("frame_formula") or [])
+             if spec else True,
+             f"manifest={manifest.get('frame_formula')} vs engine={(spec or {}).get('frame_formula')}")
+        rule("the manifest's audio sample rate agrees with the baseline",
+             int(manifest.get("audio_sample_rate") or 0) == int((frozen.get("audio") or {}).get("sample_rate") or 0),
+             f"{manifest.get('audio_sample_rate')} vs {(frozen.get('audio') or {}).get('sample_rate')}")
+        min_abi = str(manifest.get("min_abi") or "")
+        rule(f"the manifest requires the ABI that carries the family's attention op (>= {plan['min_abi'][0]}.{plan['min_abi'][1]})",
+             _abi_at_least(min_abi, *plan["min_abi"]), f"min_abi={min_abi!r}")
+        rule(f"the manifest advertises the family's attention mode the baseline selects "
+             f"({', '.join(plan['attention_modes'])})",
+             any(m in (manifest.get("attention_modes") or []) for m in plan["attention_modes"]),
+             str(manifest.get("attention_modes")))
 
     # -- components: the set and every digest ---------------------------------------------------------
     pinned_comps = {c.get("id"): c for c in (pinned.get("components") or [])}
-    real_comps = {c.get("id"): c for c in (manifest.get("components") or [])}
-    rule("pinned component set equals the manifest's", set(pinned_comps) == set(real_comps),
-         f"only pinned={sorted(set(pinned_comps) - set(real_comps))} "
-         f"only manifest={sorted(set(real_comps) - set(pinned_comps))}")
-    digest_fields = ("tensor_table_sha256", "binding_table_sha256")
-    disagreements = []
-    for cid, real in real_comps.items():
-        pin = pinned_comps.get(cid)
-        if not pin:
-            disagreements.append(f"{cid}: not pinned")
-            continue
-        for field in digest_fields:
-            if pin.get(field) != real.get(field):
-                disagreements.append(f"{cid}.{field}")
-        if pin.get("file_size") != real.get("file_size"):
-            disagreements.append(f"{cid}.file_size")
-    rule("every pinned digest and size still matches the manifest", not disagreements,
-         ", ".join(disagreements[:4]))
-    rule("every pinned component carries the tensor and binding digests",
-         all(all(pin.get(f) for f in digest_fields) for pin in pinned_comps.values()),
-         str([cid for cid, pin in pinned_comps.items()
-              if not all(pin.get(f) for f in digest_fields)])[:120])
+    if manifest is None:
+        print(f"[manifest] {len(pinned_comps)} pinned components deferred until the manifest lands")
+    else:
+        real_comps = {c.get("id"): c for c in (manifest.get("components") or [])}
+        rule("pinned component set equals the manifest's", set(pinned_comps) == set(real_comps),
+             f"only pinned={sorted(set(pinned_comps) - set(real_comps))} "
+             f"only manifest={sorted(set(real_comps) - set(pinned_comps))}")
+        digest_fields = ("tensor_table_sha256", "binding_table_sha256")
+        disagreements = []
+        for cid, real in real_comps.items():
+            pin = pinned_comps.get(cid)
+            if not pin:
+                disagreements.append(f"{cid}: not pinned")
+                continue
+            for field in digest_fields:
+                if pin.get(field) != real.get(field):
+                    disagreements.append(f"{cid}.{field}")
+            if pin.get("file_size") != real.get("file_size"):
+                disagreements.append(f"{cid}.file_size")
+        rule("every pinned digest and size still matches the manifest", not disagreements,
+             ", ".join(disagreements[:4]))
+        rule("every pinned component carries the tensor and binding digests",
+             all(all(pin.get(f) for f in digest_fields) for pin in pinned_comps.values()),
+             str([cid for cid, pin in pinned_comps.items()
+                  if not all(pin.get(f) for f in digest_fields)])[:120])
 
     # -- tolerances: present, ordered, and never widened silently -------------------------------------
     video = tolerances.get("video") or {}
@@ -320,21 +391,29 @@ def validate(baseline: dict, manifest: dict, spec: dict | None) -> list[tuple[st
     rule("no tolerance is looser than the floor this gate was reviewed with", not loosened,
          ", ".join(loosened[:4]))
 
-    # -- the speed ceilings (Z-050) ---------------------------------------------------------------------
+    # -- the speed ceilings (Z-050 for h3_fl2va; FastH3's are set from its own reference run) --------------
     speed = tolerances.get("speed") or {}
-    rule(f"the converged Veda ceiling is at most the Z-050 {PLAN_CONVERGED_STEP_S_MAX} s/step",
-         float(speed.get("converged_step_s_max") or 0.0) <= PLAN_CONVERGED_STEP_S_MAX,
-         str(speed.get("converged_step_s_max")))
-    rule(f"the stretch target is at most {PLAN_CONVERGED_STEP_S_STRETCH} s/step",
-         float(speed.get("converged_step_s_stretch") or 0.0) <= PLAN_CONVERGED_STEP_S_STRETCH,
-         str(speed.get("converged_step_s_stretch")))
-    rule("the stretch target is tighter than the exit ceiling",
-         float(speed.get("converged_step_s_stretch") or 0.0)
-         <= float(speed.get("converged_step_s_max") or 0.0),
-         f"{speed.get('converged_step_s_stretch')} vs {speed.get('converged_step_s_max')}")
-    rule(f"the dense-flash ceiling is at most the Z-050 {PLAN_DENSE_FLASH_STEP_S_MAX} s/step",
-         float(speed.get("dense_flash_step_s_max") or 0.0) <= PLAN_DENSE_FLASH_STEP_S_MAX,
-         str(speed.get("dense_flash_step_s_max")))
+    plan_speed = plan["speed"]
+    if plan_speed.get("converged_step_s_max"):
+        rule(f"the converged Veda ceiling is at most the plan's {plan_speed['converged_step_s_max']} s/step",
+             float(speed.get("converged_step_s_max") or 0.0) <= float(plan_speed["converged_step_s_max"]),
+             str(speed.get("converged_step_s_max")))
+        rule(f"the stretch target is at most {plan_speed['converged_step_s_stretch']} s/step",
+             float(speed.get("converged_step_s_stretch") or 0.0) <= float(plan_speed["converged_step_s_stretch"]),
+             str(speed.get("converged_step_s_stretch")))
+        rule("the stretch target is tighter than the exit ceiling",
+             float(speed.get("converged_step_s_stretch") or 0.0)
+             <= float(speed.get("converged_step_s_max") or 0.0),
+             f"{speed.get('converged_step_s_stretch')} vs {speed.get('converged_step_s_max')}")
+        rule(f"the dense-flash ceiling is at most the plan's {plan_speed['dense_flash_step_s_max']} s/step",
+             float(speed.get("dense_flash_step_s_max") or 0.0) <= float(plan_speed["dense_flash_step_s_max"]),
+             str(speed.get("dense_flash_step_s_max")))
+    else:
+        # FastH3 (Z-148): the speed bounds are set from the first measured reference run, never guessed.
+        # The baseline carries the measured legacy converged step; a native ceiling is added when the
+        # first native FastH3 run exists. Until then the speed section may be empty but must be present.
+        print("[speed] FastH3 speed bounds come from the first measured reference run "
+              "(Z-148 plan stage E); a native ceiling lands with the first native run")
 
     # -- cancellation and the phase contract ----------------------------------------------------------
     rule(f"cancel latency budget is at most {PLAN_CANCEL_MS_MAX} ms",
@@ -457,9 +536,11 @@ def resolved_attention_mode(receipt: dict) -> str:
     return "auto"
 
 
-def validate_receipt(baseline: dict, receipt: dict, anchor: dict | None = None) -> list[tuple[str, bool, str]]:
-    """Structural, timing, quality and speed gates for one h3-short completion receipt against the baseline."""
+def validate_receipt(baseline: dict, receipt: dict, anchor: dict | None = None,
+                     plan: dict | None = None) -> list[tuple[str, bool, str]]:
+    """Structural, timing, quality and speed gates for one completion receipt against the baseline."""
     out: list[tuple[str, bool, str]] = []
+    plan = plan or plan_for(baseline)
 
     def rule(label: str, ok: bool, detail: str = "") -> None:
         out.append((label, bool(ok), detail))
@@ -471,16 +552,16 @@ def validate_receipt(baseline: dict, receipt: dict, anchor: dict | None = None) 
 
     rule("the receipt names the zethus.generation-proof/v1 schema",
          receipt.get("receipt") == "zethus.generation-proof/v1", str(receipt.get("receipt")))
-    rule("the h3-short receipt records a completed job",
+    rule("the receipt records a completed job",
          receipt.get("outcome") == "job_completed", str(receipt.get("outcome")))
-    rule("the h3-short receipt declares the hybrid execution mode",
+    rule("the receipt declares the hybrid execution mode",
          receipt.get("execution_mode") == "hybrid", str(receipt.get("execution_mode")))
 
     expected_fields = set(claim.get("receipt_fields") or [])
     if receipt.get("outcome") == "job_completed":
         expected_fields -= {"cancel_latency_ms"}
     missing_fields = sorted(expected_fields - set(receipt))
-    rule("the h3-short receipt carries the claim's receipt fields", not missing_fields,
+    rule("the receipt carries the claim's receipt fields", not missing_fields,
          f"missing={missing_fields}")
 
     # -- the hybrid split: native where it must be, Python where it must be -----------------------------
@@ -505,15 +586,19 @@ def validate_receipt(baseline: dict, receipt: dict, anchor: dict | None = None) 
                 rule(f"the {mode} run does not route the Veda predictor through Python "
                      "(native when exercised, not_used on a dense run)",
                      routes.get("veda_predictor") in ("native", "not_used"), str(routes.get("veda_predictor")))
-        wrong_hybrid = [c for c in HYBRID_COMPONENTS if routes.get(c) != "python_compatibility"]
+        wrong_hybrid = [c for c in plan["hybrid_components"] if routes.get(c) != "python_compatibility"]
         rule("the text encoder and the two VAEs route through Python",
              not wrong_hybrid, f"{[(c, routes.get(c)) for c in wrong_hybrid]}")
     else:
         rule("the receipt carries component routes", bool(routes), f"component_routes={routes!r}")
 
     kernels = receipt.get("kernel_ids") or []
-    rule("the receipt names a Veda or Flash kernel",
-         any("veda" in str(k) or "flash" in str(k) for k in kernels), str(kernels))
+    family = baseline.get("family") or ""
+    # FastH3 (Z-148) runs VSA attention on its own kernels; the h3_fl2va arm names veda/flash. A receipt
+    # must name the family's attention path and at least one HIP kernel.
+    attn_tokens = ("veda", "flash") if family != "h3_fasth3_omni" else ("vsa", "scatter_gated", "flash")
+    rule("the receipt names the family's attention kernel",
+         any(any(tok in str(k).lower() for tok in attn_tokens) for k in kernels), str(kernels))
     rule("the receipt names at least one HIP kernel",
          any(str(k).startswith("hip.") for k in kernels), str(kernels))
 
@@ -780,12 +865,16 @@ def validate_native_reference(baseline: dict, reference: dict) -> list[tuple[str
 
 def native_reference_self_tests(baseline: dict) -> None:
     """Synthetic determinism vectors: the valid one must pass, every defect must fail."""
+    frozen = baseline.get("frozen") or {}
+    frames = int(frozen.get("frames") or 22)
+    sample_rate = int(((frozen.get("audio") or {}).get("sample_rate")) or 32000)
+
     def job(video="c" * 64, audio="d" * 64, mp4="e" * 64, vlat="a" * 64, alat="b" * 64):
         return {
             "output_video_latent": {"file_sha256": vlat, "finite": True},
             "output_audio_latent": {"file_sha256": alat, "finite": True},
-            "video": {"file_sha256": video, "width": 832, "height": 480, "frames": 22},
-            "audio": {"file_sha256": audio, "sample_rate": 32000},
+            "video": {"file_sha256": video, "width": 832, "height": 480, "frames": frames},
+            "audio": {"file_sha256": audio, "sample_rate": sample_rate},
             "mp4": {"sha256": mp4},
         }
 
@@ -795,7 +884,7 @@ def native_reference_self_tests(baseline: dict) -> None:
         "verdict": {"byte_identical_runs": True, "latents_finite": True},
     }
     good_results = validate_native_reference(baseline, copy.deepcopy(good))
-    check("accepts the synthetic h3-short native reference (valid pass vector)",
+    check("accepts the synthetic native reference (valid pass vector)",
           all(ok for _label, ok, _detail in good_results),
           "; ".join(f"{l} [{d}]" for l, ok, d in good_results if not ok))
 
@@ -935,19 +1024,26 @@ def validate_anchor(anchor: dict, baseline: dict) -> list[tuple[str, bool, str]]
     return out
 
 
-def receipt_self_tests(baseline: dict) -> None:
+def receipt_self_tests(baseline: dict, plan: dict | None = None) -> None:
     """Synthetic completion vectors: the valid one must pass, every defect must fail."""
+    plan = plan or plan_for(baseline)
+    claim = baseline.get("claim") or {}
+    native = list(claim.get("requires_native_components") or plan["native_components"])
+    hybrid = list(claim.get("requires_hybrid_components") or plan["hybrid_components"])
+    routes = {c: "native" for c in native}
+    routes.update({c: "python_compatibility" for c in hybrid})
+    if "veda_predictor" not in native:
+        routes["veda_predictor"] = "not_used"  # a family with no predictor reports it not_used
+    family = baseline.get("family") or ""
+    kernels = ["hip.gemm", "hip.ops", "hip.veda"] if family != "h3_fasth3_omni" \
+        else ["hip.gemm", "hip.ops", "hip.vsa"]
     good = {
         "receipt": "zethus.generation-proof/v1",
         "outcome": "job_completed",
         "execution_mode": "hybrid",
         "attention_mode": "auto",
-        "component_routes": {
-            "transformer": "native", "veda_predictor": "native",
-            "text_encoder": "python_compatibility", "video_vae": "python_compatibility",
-            "audio_vae": "python_compatibility",
-        },
-        "kernel_ids": ["hip.gemm", "hip.ops", "hip.veda"],
+        "component_routes": routes,
+        "kernel_ids": kernels,
         "vram_shared_mb": 0.0,
         "phases": list(PLAN_TIMING_BREAKDOWN),
         "cancel_latency_ms": 148.0,
@@ -967,25 +1063,27 @@ def receipt_self_tests(baseline: dict) -> None:
             "step_times_s": [28.4, 20.5, 15.8, 12.5, 10.5, 9.1, 8.2, 7.4],
         },
     }
-    good_results = validate_receipt(baseline, copy.deepcopy(good))
-    check("accepts the synthetic h3-short receipt (valid pass vector)",
+    good_results = validate_receipt(baseline, copy.deepcopy(good), plan=plan)
+    check("accepts the synthetic receipt (valid pass vector)",
           all(ok for _label, ok, _detail in good_results),
           "; ".join(f"{l} [{d}]" for l, ok, d in good_results if not ok))
+
+    plan_speed = plan["speed"]
+    ceiling_max = float(plan_speed.get("converged_step_s_max") or PLAN_CONVERGED_STEP_S_MAX)
+    dense_flash_max = float(plan_speed.get("dense_flash_step_s_max") or PLAN_DENSE_FLASH_STEP_S_MAX)
 
     def broken(label: str, mutate) -> None:
         broken_receipt = copy.deepcopy(good)
         mutate(broken_receipt)
-        results = validate_receipt(baseline, broken_receipt)
+        results = validate_receipt(baseline, broken_receipt, plan=plan)
         failures = [name for name, ok, _detail in results if not ok]
         check(f"rejects {label}", bool(failures), "no rule fired")
 
-    broken("a converged step above the Veda ceiling",
-           lambda r: r["timing"]["step_times_s"].__setitem__(-1, 9.2))
+    broken("a converged step above the family ceiling",
+           lambda r: r["timing"]["step_times_s"].__setitem__(-1, ceiling_max * 1.3))
     broken("a transformer routed to Python",
            lambda r: r["component_routes"].__setitem__("transformer", "python_compatibility"))
-    broken("a Veda predictor routed to Python",
-           lambda r: r["component_routes"].__setitem__("veda_predictor", "python_compatibility"))
-    broken("a receipt with no Veda or Flash kernel",
+    broken("a receipt with no family attention kernel",
            lambda r: r.__setitem__("kernel_ids", ["hip.gemm", "hip.ops"]))
     broken("a missing timing phase", lambda r: r["timing"].pop("denoise_ms"))
     broken("a drifted PSNR", lambda r: r["quality"]["video"].__setitem__("psnr_db", 18.0))
@@ -993,52 +1091,66 @@ def receipt_self_tests(baseline: dict) -> None:
     broken("a failed job outcome", lambda r: r.__setitem__("outcome", "job_failed"))
     broken("a non-hybrid execution mode", lambda r: r.__setitem__("execution_mode", "native"))
     broken("a dense-flash run above its wider ceiling",
-           lambda r: (r.__setitem__("attention_mode", "flash"), r["timing"]["step_times_s"].__setitem__(-1, 11.0)))
+           lambda r: (r.__setitem__("attention_mode", "flash"),
+                      r["timing"]["step_times_s"].__setitem__(-1, dense_flash_max * 1.3)))
 
-    # The Lead's 19:52 ruling (b): the predictor is mandated native only when the run's attention mode
-    # exercises it. A dense run reporting `not_used` is the truthful shape and passes; a Veda run without
-    # native scoring does not.
-    dense_auto = copy.deepcopy(good)
-    dense_auto["component_routes"]["veda_predictor"] = "not_used"
-    dense_results = validate_receipt(baseline, copy.deepcopy(dense_auto))
-    check("accepts a dense run that reports the Veda predictor not_used (Lead ruling b)",
-          all(ok for _l, ok, _d in dense_results),
-          "; ".join(f"{l} [{d}]" for l, ok, d in dense_results if not ok))
+    # The Lead's 19:52 ruling (b) applies only to families whose claim mandates the predictor. A family with
+    # no predictor (FastH3) reports it not_used and never routes it through Python.
+    if "veda_predictor" in native:
+        broken("a Veda predictor routed to Python",
+               lambda r: r["component_routes"].__setitem__("veda_predictor", "python_compatibility"))
 
-    veda_idle = copy.deepcopy(good)
-    veda_idle["attention_mode"] = "veda"
-    veda_idle["component_routes"]["veda_predictor"] = "not_used"
-    veda_failures = [n for n, ok, _d in validate_receipt(baseline, veda_idle) if not ok]
-    check("a Veda-attention run without native predictor scoring fails (Lead ruling b)",
-          any("scores the Veda predictor natively" in f for f in veda_failures), str(veda_failures[:3]))
+        # A dense run reporting `not_used` is the truthful shape and passes; a Veda run without native
+        # scoring does not.
+        dense_auto = copy.deepcopy(good)
+        dense_auto["component_routes"]["veda_predictor"] = "not_used"
+        dense_results = validate_receipt(baseline, copy.deepcopy(dense_auto), plan=plan)
+        check("accepts a dense run that reports the Veda predictor not_used (Lead ruling b)",
+              all(ok for _l, ok, _d in dense_results),
+              "; ".join(f"{l} [{d}]" for l, ok, d in dense_results if not ok))
 
-    # The mode the gate judges by is the one that RAN (ZCode-1 fb4da0b: attention_resolved names it; the
-    # core's own attention.ran block is the pre-stamp record). A veda resolution must engage the predictor
-    # rule even when the wire asked for auto, and a flash resolution must take the dense ceiling even when
-    # the wire echo still says auto - the sealed Z-147 pair carries exactly that shape.
-    ran_veda = copy.deepcopy(good)
-    ran_veda["attention_resolved"] = "veda"
-    ran_veda["component_routes"]["veda_predictor"] = "not_used"
-    ran_veda_failures = [n for n, ok, _d in validate_receipt(baseline, ran_veda) if not ok]
-    check("a receipt whose attention_resolved names veda engages the predictor rule (the mode that ran)",
-          any("scores the Veda predictor natively" in f for f in ran_veda_failures), str(ran_veda_failures[:3]))
+        veda_idle = copy.deepcopy(good)
+        veda_idle["attention_mode"] = "veda"
+        veda_idle["component_routes"]["veda_predictor"] = "not_used"
+        veda_failures = [n for n, ok, _d in validate_receipt(baseline, veda_idle, plan=plan) if not ok]
+        check("a Veda-attention run without native predictor scoring fails (Lead ruling b)",
+              any("scores the Veda predictor natively" in f for f in veda_failures), str(veda_failures[:3]))
 
-    ran_flash_slow = copy.deepcopy(good)
-    ran_flash_slow["attention"] = {"requested": "auto", "ran": "flash"}
-    ran_flash_slow["component_routes"]["veda_predictor"] = "not_used"
-    ran_flash_slow["timing"]["step_times_s"][-1] = 8.0  # over the 7.47 Veda ceiling, inside dense 10.54
-    ran_flash_results = validate_receipt(baseline, ran_flash_slow)
-    check("a receipt whose attention.ran names flash takes the dense 10.54 ceiling (8.0 s passes there)",
-          all(ok for _l, ok, _d in ran_flash_results),
-          "; ".join(f"{l} [{d}]" for l, ok, d in ran_flash_results if not ok))
+        # The mode the gate judges by is the one that RAN (ZCode-1 fb4da0b: attention_resolved names it; the
+        # core's own attention.ran block is the pre-stamp record). A veda resolution must engage the predictor
+        # rule even when the wire asked for auto, and a flash resolution must take the dense ceiling even when
+        # the wire echo still says auto - the sealed Z-147 pair carries exactly that shape.
+        ran_veda = copy.deepcopy(good)
+        ran_veda["attention_resolved"] = "veda"
+        ran_veda["component_routes"]["veda_predictor"] = "not_used"
+        ran_veda_failures = [n for n, ok, _d in validate_receipt(baseline, ran_veda, plan=plan) if not ok]
+        check("a receipt whose attention_resolved names veda engages the predictor rule (the mode that ran)",
+              any("scores the Veda predictor natively" in f for f in ran_veda_failures), str(ran_veda_failures[:3]))
 
-    ran_veda_slow = copy.deepcopy(good)
-    ran_veda_slow["attention_resolved"] = "veda"
-    ran_veda_slow["component_routes"]["veda_predictor"] = "native"
-    ran_veda_slow["timing"]["step_times_s"][-1] = 8.0
-    ran_veda_slow_failures = [n for n, ok, _d in validate_receipt(baseline, ran_veda_slow) if not ok]
-    check("a veda-resolved run at 8.0 s fails the 7.47 Veda ceiling (the dense ceiling does not apply)",
-          any("Veda" in f and "ceiling" in f for f in ran_veda_slow_failures), str(ran_veda_slow_failures[:3]))
+        ran_flash_slow = copy.deepcopy(good)
+        ran_flash_slow["attention"] = {"requested": "auto", "ran": "flash"}
+        ran_flash_slow["component_routes"]["veda_predictor"] = "not_used"
+        ran_flash_slow["timing"]["step_times_s"][-1] = 8.0  # over the 7.47 Veda ceiling, inside dense 10.54
+        ran_flash_results = validate_receipt(baseline, ran_flash_slow, plan=plan)
+        check("a receipt whose attention.ran names flash takes the dense 10.54 ceiling (8.0 s passes there)",
+              all(ok for _l, ok, _d in ran_flash_results),
+              "; ".join(f"{l} [{d}]" for l, ok, d in ran_flash_results if not ok))
+
+        ran_veda_slow = copy.deepcopy(good)
+        ran_veda_slow["attention_resolved"] = "veda"
+        ran_veda_slow["component_routes"]["veda_predictor"] = "native"
+        ran_veda_slow["timing"]["step_times_s"][-1] = 8.0
+        ran_veda_slow_failures = [n for n, ok, _d in validate_receipt(baseline, ran_veda_slow, plan=plan) if not ok]
+        check("a veda-resolved run at 8.0 s fails the 7.47 Veda ceiling (the dense ceiling does not apply)",
+              any("Veda" in f and "ceiling" in f for f in ran_veda_slow_failures), str(ran_veda_slow_failures[:3]))
+    else:
+        ran_flash_slow = copy.deepcopy(good)
+        ran_flash_slow["attention"] = {"requested": "auto", "ran": "flash"}
+        ran_flash_slow["timing"]["step_times_s"][-1] = 8.0  # over the 7.47 Veda ceiling, inside dense 10.54
+        ran_flash_results = validate_receipt(baseline, ran_flash_slow, plan=plan)
+        check("a receipt whose attention.ran names flash takes the dense ceiling (8.0 s passes there)",
+              all(ok for _l, ok, _d in ran_flash_results),
+              "; ".join(f"{l} [{d}]" for l, ok, d in ran_flash_results if not ok))
 
     # An anchor supplied against a receipt carrying no digest must FAIL, not skip: the hybrid post-stage pops
     # the refs, so this is the shape a real receipt has, and a silent skip would defeat the arm. The anchor
@@ -1135,12 +1247,14 @@ def cancel_receipt_self_tests(baseline: dict) -> None:
     broken("a cancel that fired on the wrong step", lambda r: r["cancel"]["trigger"].__setitem__("step", 6))
 
 
-def mutation_self_tests(baseline: dict, manifest: dict, spec: dict | None) -> None:
+def mutation_self_tests(baseline: dict, manifest: dict | None, spec: dict | None, plan: dict | None = None) -> None:
     """A validator that cannot reject anything is decoration. Each mutation must produce at least one failure."""
+    plan = plan or plan_for(baseline)
+
     def rejected(label: str, mutate) -> None:
         broken = copy.deepcopy(baseline)
         mutate(broken)
-        results = validate(broken, manifest, spec)
+        results = validate(broken, manifest, spec, plan)
         failures = [name for name, ok, _ in results if not ok]
         check(f"rejects {label}", bool(failures), "no rule fired")
 
@@ -1194,13 +1308,17 @@ def mutation_self_tests(baseline: dict, manifest: dict, spec: dict | None) -> No
         # at another. The mutation targets the baseline's own frozen fps, which the manifest check reads.
         b["frozen"]["fps"] = 30.0
 
-    rejected("a baseline fps the manifest does not state", wrong_manifest_fps)
+    # Manifest-dependent mutations only apply when the manifest is pinned (a pending FastH3 manifest has no
+    # component table to corrupt yet); the rest apply to both arms.
+    if manifest is not None:
+        rejected("a changed component digest", set_first_digest)
+        rejected("a missing component", drop_component)
+        rejected("a baseline fps the manifest does not state", wrong_manifest_fps)
+    if plan["speed"]:
+        rejected("a loosened converged step ceiling", widen_step_ceiling)
+        rejected("a loosened dense-flash ceiling", widen_dense_ceiling)
 
-    rejected("a changed component digest", set_first_digest)
-    rejected("a missing component", drop_component)
     rejected("a widened PSNR floor", widen_psnr)
-    rejected("a loosened converged step ceiling", widen_step_ceiling)
-    rejected("a loosened dense-flash ceiling", widen_dense_ceiling)
     rejected("off-plan geometry", wrong_geometry)
     rejected("a wrong video shift", wrong_shift)
     rejected("a wrong audio shift", wrong_audio_shift)
@@ -1214,8 +1332,11 @@ def mutation_self_tests(baseline: dict, manifest: dict, spec: dict | None) -> No
 
 
 def disk_checks(baseline: dict) -> None:
-    """Cheap on-disk agreement: the H3 components are 34 GiB of weights, so report rather than assume."""
+    """Cheap on-disk agreement: the H3 components are tens of GiB of weights, so report rather than assume."""
     comps = (baseline.get("manifest") or {}).get("components") or []
+    if not comps:
+        print("[disk] no pinned components to check (the FastH3 manifest lands with Cursor's Wave 4 item 1)")
+        return
     present, missing, size_bad = 0, 0, []
     for comp in comps:
         candidates = [ROOT / "ckpts" / comp.get("path", ""),
@@ -1239,6 +1360,9 @@ def disk_checks(baseline: dict) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--baseline", default=str(BASELINE),
+                    help="the baseline file to validate (default h3_short.json; --baseline h3_fasth3_omni_short.json "
+                         "validates the Z-148 FastH3 Omni arm)")
     ap.add_argument("--receipt", default="",
                     help="validate one h3-short completion receipt (structural, route, timing, speed, quality gates)")
     ap.add_argument("--cancel-receipt", default="",
@@ -1249,34 +1373,49 @@ def main() -> int:
                     help="an Option (N) determinism reference: byte-identical output latents, frames, audio and mp4 across drive paths")
     args = ap.parse_args()
 
-    if not check("the baseline file exists", BASELINE.is_file(), str(BASELINE)):
+    if not check("the baseline file exists", Path(args.baseline).is_file(), str(args.baseline)):
         print(f"\n[{FAIL} FAILED]")
         return 1
 
-    baseline = load_json(BASELINE)
+    baseline = load_json(Path(args.baseline))
+    try:
+        plan = plan_for(baseline)
+    except ValueError as error:
+        check("the baseline declares a family the gate has a plan for", False, str(error))
+        print(f"\n[{FAIL} FAILED]")
+        return 1
+    family = baseline.get("family") or ""
+
+    # The FastH3 manifest lands with Cursor's Wave 4 item 1; a baseline may declare it pending and the
+    # manifest-dependent rules report PENDING rather than FAIL until the file exists.
     manifest_path = ROOT / ((baseline.get("manifest") or {}).get("path") or "")
-    if not check("the pinned manifest exists", manifest_path.is_file(), str(manifest_path)):
-        print(f"\n[{FAIL} FAILED]")
-        return 1
-    manifest = load_json(manifest_path)
-
-    raw = manifest_path.read_bytes()
-    actual = hashlib.sha256(raw).hexdigest()
-    pinned = (baseline.get("manifest") or {}).get("sha256")
-    if pinned:
-        check("the pinned manifest sha256 matches the file on disk", pinned == actual,
-              f"pinned {str(pinned)[:16]} actual {actual[:16]}")
+    pending_manifest = (baseline.get("manifest") or {}).get("pending") is True
+    if pending_manifest and not manifest_path.is_file():
+        print(f"[manifest] {manifest_path} not on disk yet (declared pending); manifest rules deferred")
+        manifest = None
     else:
-        print(f"[manifest] sha256 not yet pinned (Z-112 manifest still under edit); live digest {actual[:16]}")
+        if not check("the pinned manifest exists", manifest_path.is_file(), str(manifest_path)):
+            print(f"\n[{FAIL} FAILED]")
+            return 1
+        manifest = load_json(manifest_path)
 
-    spec = family_spec()
+        raw = manifest_path.read_bytes()
+        actual = hashlib.sha256(raw).hexdigest()
+        pinned = (baseline.get("manifest") or {}).get("sha256")
+        if pinned:
+            check("the pinned manifest sha256 matches the file on disk", pinned == actual,
+                  f"pinned {str(pinned)[:16]} actual {actual[:16]}")
+        else:
+            print(f"[manifest] sha256 not yet pinned (Z-112 manifest still under edit); live digest {actual[:16]}")
+
+    spec = family_spec(family)
     if spec is None:
-        print("[SKIP] the engine family table is unavailable, so frozen fps/shift/solver are unchecked")
+        print(f"[SKIP] the engine family table is unavailable for {family}, so frozen fps/shift/solver are unchecked")
     else:
-        print(f"[engine] FAMILY_SPECS['h3_fl2va'] loaded: fps {spec.get('fps')}, steps {spec.get('steps')}, "
+        print(f"[engine] FAMILY_SPECS['{family}'] loaded: fps {spec.get('fps')}, steps {spec.get('steps')}, "
               f"{len(spec.get('files') or {})} files")
 
-    for label, ok, detail in validate(baseline, manifest, spec):
+    for label, ok, detail in validate(baseline, manifest, spec, plan):
         check(label, ok, detail)
 
     anchor = None
@@ -1290,12 +1429,12 @@ def main() -> int:
 
     if args.receipt:
         if not Path(args.receipt).is_file():
-            check("the h3-short receipt file exists", False, args.receipt)
+            check("the receipt file exists", False, args.receipt)
         else:
-            for label, ok, detail in validate_receipt(baseline, load_json(Path(args.receipt)), anchor):
+            for label, ok, detail in validate_receipt(baseline, load_json(Path(args.receipt)), anchor, plan):
                 check(label, ok, detail)
     else:
-        receipt_self_tests(baseline)
+        receipt_self_tests(baseline, plan)
 
     if args.cancel_receipt:
         if not Path(args.cancel_receipt).is_file():
@@ -1315,7 +1454,7 @@ def main() -> int:
     else:
         native_reference_self_tests(baseline)
 
-    mutation_self_tests(baseline, manifest, spec)
+    mutation_self_tests(baseline, manifest, spec, plan)
     disk_checks(baseline)
 
     print(f"\n[{PASS} PASS / {FAIL} FAIL]")

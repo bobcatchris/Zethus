@@ -1,0 +1,252 @@
+{
+  "schema": "zethus.baseline/1",
+  "workload": "h3-fasth3-omni-short",
+  "family": "h3_fasth3_omni",
+  "reviewed": {
+    "author": "Agent-Lead-QA (OpenCode)",
+    "date": "2026-10-29",
+    "status": "frozen",
+    "plan": {
+      "doc": "C:\\Users\\Christian\\.gemini\\antigravity\\brain\\b15d7048-2354-493e-bfc6-d888aa6f99f9\\phase3_architecture_and_swarm_wave_plan.md",
+      "sections": [
+        "2.1",
+        "3.2",
+        "4.3"
+      ],
+      "also": [
+        "docs/NATIVE_BACKEND_ARCHITECTURE_PLAN.md 2.2 Performance claim",
+        "docs/NATIVE_BACKEND_ARCHITECTURE_PLAN.md 12.3 Baselines and thresholds",
+        "AGENTS.md rule 4 (shared GPU memory stays at 0.0 MB)",
+        "MAILBOX 19:35 Z-148 FastH3 Omni VSA test plan"
+      ]
+    },
+    "note": "Canonical Z-148 workload h3-fasth3-omni-short: FastH3 Omni 8-Step int8 ConvRot, fixed prompt, fixed seed, 832x480, 175 frames (mid-envelope of the 5-10 s product envelope at 24 fps), 8 PDD Euler steps with the dual video/audio shift (12.0 / 3.0), grid_max_t 0.999 from the checkpoint's own fasth3_inference contract, 32 kHz audio, Profile 4 block streaming, VSA attention (the family ships no Veda predictor). The frame count is the mid-envelope point of the family's 17k+5 lattice (175 = 17*10+5), per Cursor's 21:58 note that a mid-envelope frame count is more informative than the shortest clip. This file is the frozen record an optimization may not move; it is not a performance claim. The reference run (Z-148, receipt 20261029-233848) is the first measured run of the model: it genuinely executed VSA attention ([MiniMax H3] VSA Attention (Triton exact BF16), 21/208 tiles kept per query tile, 90% sparse) and converged at 14.2958 s/step; the speed section is set from that run, per Z-148 plan stage E (the step-time bound is set from the first measured reference run, not guessed)."
+  },
+  "frozen": {
+    "prompt": "a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air",
+    "negative_prompt": "",
+    "seed": 1234,
+    "width": 832,
+    "height": 480,
+    "frames": 175,
+    "fps": 24.0,
+    "steps": 8,
+    "solver": "euler",
+    "shift": 12.0,
+    "audio_shift": 3.0,
+    "grid_max_t": 0.999,
+    "guide_scale": 1.0,
+    "attention": "vsa",
+    "attention_resolution": "h3_fasth3_omni is a VSA student: its attention mode is vsa (config.ATTENTION_FAMILY_AUTO resolves auto to vsa for this family), and the reference run's own log confirms VSA attention ran",
+    "memory_profile": 4,
+    "vram_shared_limit_mb": 0.0,
+    "audio": {
+      "enabled": true,
+      "sample_rate": 32000,
+      "channels": 2
+    },
+    "execution_mode": "hybrid",
+    "hybrid_components": [
+      "text_encoder",
+      "video_vae",
+      "audio_vae"
+    ],
+    "export": {
+      "container": "mp4",
+      "codec": "h264",
+      "encoder": "libx264",
+      "preset": "medium",
+      "crf": 18,
+      "pix_fmt": "yuv420p",
+      "faststart": true
+    }
+  },
+  "frozen_sources": {
+    "geometry": "engine FAMILY_SPECS['h3_fasth3_omni'] (832x480 at size_snap 16; 175 frames = 17*10+5, mid-envelope per Cursor's 21:58 note)",
+    "fps": "engine FAMILY_SPECS['h3_fasth3_omni'].fps == 24.0",
+    "size_snap": "engine FAMILY_SPECS['h3_fasth3_omni'].size_snap == 16",
+    "frame_formula": "engine FAMILY_SPECS['h3_fasth3_omni'].frame_formula == [17, 5]; 175 = 17 * 10 + 5",
+    "steps": "the FastH3 Omni checkpoint's own contract (pipeline.py FastH3 branch): exactly 8 PDD inference steps with the Euler sampler (pdd_step_indices length 9)",
+    "solver": "engine FAMILY_SPECS['h3_fasth3_omni'].gen_defaults.solver == euler",
+    "shift": "engine FAMILY_SPECS['h3_fasth3_omni'].gen_defaults.shift == 12.0 and the checkpoint's fasth3_inference metadata",
+    "audio_shift": "the FastH3 contract audio shift 3.0 (pipeline.py FastH3 branch)",
+    "grid_max_t": "the checkpoint's fasth3_inference metadata: the whole sigma grid is scaled to 0.999, and so is the initial noise (pipeline.py 1201-1224)",
+    "audio_sample_rate": "engine FAMILY_SPECS['h3_fasth3_omni'].audio_sample_rate == 32000",
+    "memory_profile": "config.MEMORY_PROFILE_VIDEO_DEFAULT == 4 (video pipelines stream blocks)",
+    "vram_shared_limit_mb": "config.VRAM_SHARED_LIMIT_MB (AGENTS.md rule 4)",
+    "attention": "the Z-148 family attention: VSA (no Veda predictor bundle exists for FastH3 Omni, per the 19:30 directive)",
+    "export": "backend/app/engine/exporter.py h264 defaults",
+    "seed": "chosen once (the h3-short anchor seed 1234) and fixed; not tuned against any result"
+  },
+  "manifest": {
+    "path": "native/manifests/h3_fasth3_omni.json",
+    "pending": true,
+    "sha256": null,
+    "sha256_note": "PENDING: the FastH3 Omni manifest lands with Cursor's Wave 4 item 1 (Z-148). The gate reports the manifest-dependent rules as PENDING until the file exists, then the digests pin exactly as Z-130 pins h3_fl2va's. No invented digests here.",
+    "component_digest_scope": "tensor_table_sha256, binding_table_sha256 and config_sha256 as the manifest records them",
+    "whole_file_digest": null,
+    "components": []
+  },
+  "anchor": {
+    "kind": "first measured reference latents (Z-148, legacy VSA run)",
+    "producer": "Agent-Lead-QA (ZCode-QA), Z-148: the canonical h3-fasth3-omni-short legacy VSA reference run",
+    "recipe": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot, 832x480, 175 frames, 8 steps, seed 1234, WGP_H3_DUMP_LATENTS=S:\\Zethus\\Temp\\golden\\h3_fasth3_omni_short_latents.pt, under a GPU lease (ZCode-QA, lease 20261029-233543)",
+    "receipt": "outputs/receipts/20261029-233848_z148_fasth3_ref_pass.json",
+    "runner_verdict": "PASS",
+    "attention_confirmed": "[MiniMax H3] VSA Attention (Triton exact BF16) - 128-token tiles, 6 prefix tiles, generated video: 21/208 tiles kept per query tile (90% sparse) in backend/logs/backend-31100.log; Cursor's 22:47 requirement for the freeze (grep the first FastH3 run's gateway.log for VSA Attention) is met: the run genuinely executed VSA, not dense flash",
+    "video_latent_sha256": "a35ea2a97736296a3b512fbde7ad4549a736831484b411519fb87a06f2d1ad79",
+    "audio_latent_sha256": "8ee959c8ea62b493e64a6d9686b064c566f59df905e763c9e14c270ea1fded7b",
+    "output_mp4_sha256": "d4db51917ba6da9c374ff27240b0703389733032b2a259a980c1dd1ee631a8fa",
+    "video_latent_shape": [
+      1,
+      24,
+      52,
+      30,
+      52
+    ],
+    "shape_note": "MEASURED by Z-148: latent_t = 52 for 175 frames (the FastH3 lattice), latent_h = 30, latent_w = 52 (480/16, 832/16), channels 24, batch 1. The dump is the final denoised video latent exactly as the video VAE receives it.",
+    "audio_latent_shape": [
+      1,
+      32,
+      2,
+      297
+    ],
+    "audio_shape_note": "MEASURED by Z-148: [1, 32, 2, 297] is the FastH3 joint audio latent the audio VAE consumes at 175 frames.",
+    "legacy_converged_step_s": 14.2958,
+    "legacy_step_times_s": [
+      26.634,
+      19.6106,
+      17.2255,
+      16.0476,
+      15.3427,
+      14.8748,
+      14.5401,
+      14.2958
+    ],
+    "legacy_converged_note": "the first measured FastH3 run decayed 26.634 -> 14.2958 s and the converged sample (14.2958) is what the speed section's ceiling and stretch are set from, per Z-148 plan stage E (the step-time bound is set from the first measured reference run, not guessed). A native FastH3 run must meet or beat the legacy reference; the ceiling is refined when the first native run exists.",
+    "legacy_peak_dedicated_mb": 14864.1,
+    "legacy_spill_mb": 0.0,
+    "noise_tape": {
+      "generator": "torch.Generator(device=\"cpu\").manual_seed(int(seed))",
+      "grid_max_t": 0.999,
+      "determinism": "the pre-stage stages unscaled N(0, 1) noise and the core scales by grid_max_t (Lead directive 22:38, Cursor 21:58): the reference engine scales the staged noise by 0.999 itself (pipeline.py 1221-1224)"
+    }
+  },
+  "tolerances": {
+    "provisional": true,
+    "ratification": "These are fixed before the native FastH3 DiT is optimized, as plan 12.3 requires, but no h3-fasth3-omni hybrid receipt exists yet, so they are provisional until the first Z-148 exit gate receipt. Changing them afterwards is a baseline update under plan 12.3: reason, affected capability cells, old and new values, before/after receipts, reviewer approval. An optimization may never widen its own tolerance.",
+    "video": {
+      "psnr_db_min": 32.0,
+      "ssim_min": 0.96,
+      "frame_count_exact": true,
+      "width_exact": true,
+      "height_exact": true,
+      "duration_seconds_tolerance": 0.05
+    },
+    "tensor": {
+      "latent_cosine_min": 0.95,
+      "latent_std_rel_dev_max": 0.004,
+      "latent_abs_max_rel_dev_max": 0.074,
+      "ruling": "2026-10-29 Lead ruling 19:52 (MAILBOX 2bc772c), Option (N) ratified for Phase 3; carried to Z-148 unchanged. The FastH3 anchor arm accepts byte-identical reproducibility across repeat sessions paired with statistical parity against the Z-148 anchor (the same ruled form, held against this family's own measured reference).",
+      "vae_output_psnr_db_min": 32.0
+    },
+    "audio": {
+      "rms_relative_tolerance": 0.02,
+      "sample_rate_exact": 32000,
+      "duration_seconds_tolerance": 0.05
+    },
+    "memory": {
+      "vram_shared_mb_max": 0.0,
+      "vram_dedicated_peak_mb_max": 20876,
+      "core_shared_mb_max": 256.0
+    },
+    "cancel": {
+      "cancel_latency_ms_max": 250
+    },
+    "speed": {
+      "converged_step_s_max": 14.2958,
+      "converged_step_s_stretch": 14.2958,
+      "dense_flash_step_s_max": 14.2958,
+      "legacy_reference_converged_step_s": 14.2958,
+      "source": "outputs/receipts/20261029-233848_z148_fasth3_ref_pass.json: the first measured FastH3 run's converged step (14.2958 s/step, decayed 26.634 -> 14.2958). Z-148 plan stage E: the step-time bound is set from the first measured reference run, not guessed. The ceiling will be refined when the first native FastH3 run exists.",
+      "caveat": "the reference run decayed monotonically and the converged sample (the last of 8) is what the gate reads, matching Z-050's own verdict rule. Native FastH3 must meet or beat the legacy reference's 14.2958 s/step; the stretch equals the ceiling because no faster native sample exists yet to justify a tighter bound."
+    }
+  },
+  "phases": {
+    "contract": "The Phase 3 hybrid route times the Python pre-stage, the native denoise, and the Python post-stage separately: a receipt that reports only end-to-end cannot support a speed claim, and the pre/post stages are Python work the native core does not own.",
+    "required": [
+      "prestage",
+      "denoise",
+      "poststage",
+      "end_to_end"
+    ],
+    "rules": {
+      "every_phase_seconds_positive": true,
+      "component_sum_lte_end_to_end": true,
+      "end_to_end_gte_largest_phase": true,
+      "end_to_end_slack_seconds_max": 2.0
+    },
+    "timing_breakdown": {
+      "schema": "zethus.phase_timing/1",
+      "required": [
+        "prestage_ms",
+        "denoise_ms",
+        "vae_decode_ms",
+        "audio_vae_ms",
+        "mux_ms",
+        "total_ms"
+      ],
+      "rules": {
+        "every_phase_nonnegative": true,
+        "component_sum_lte_end_to_end": true,
+        "end_to_end_gte_largest_phase": true,
+        "end_to_end_slack_seconds_max": 2.0
+      },
+      "note": "The post-stage splits into the two VAE decodes and the mux; ZCode-1's Z-142 merges vae_decode_ms, audio_vae_ms and mux_ms into the receipt."
+    }
+  },
+  "claim": {
+    "warmup_runs": 2,
+    "measured_runs_min": 5,
+    "cv_max_percent": 3.0,
+    "non_target_slowdown_budget_percent": 5.0,
+    "no_unreported_fallback": true,
+    "requires_execution_mode": "hybrid",
+    "requires_native_components": [
+      "transformer"
+    ],
+    "requires_hybrid_components": [
+      "text_encoder",
+      "video_vae",
+      "audio_vae"
+    ],
+    "receipt_fields": [
+      "execution_mode",
+      "component_routes",
+      "kernel_ids",
+      "vram_shared_mb",
+      "cancel_latency_ms",
+      "phases"
+    ]
+  },
+  "gate": {
+    "probe": "tools/ops/probe_phase3_gate.py",
+    "accepts": [
+      "--baseline tools/baselines/h3_fasth3_omni_short.json",
+      "--receipt <completion receipt>",
+      "--cancel-receipt <cancel receipt>",
+      "--anchor <Z-148 dump summary>"
+    ],
+    "rules": [
+      "outcome is a completed job",
+      "execution_mode is hybrid",
+      "component_routes.transformer is native and the text encoder / two VAEs route through Python; the family ships no Veda predictor, so veda_predictor is not required (Lead ruling b: native when the run's attention mode exercises it, never Python)",
+      "kernel_ids are non-empty and name hip.* plus the family's attention path",
+      "when an anchor is supplied, the receipt's latents are byte-identical to the Z-148 dump OR a measured quality.tensor.latent_cosine is >= 0.95 with the ruled statistics; a receipt offering neither FAILs",
+      "PSNR >= 32 dB and SSIM >= 0.96 where a legacy video comparison exists",
+      "vram_shared_mb == 0.0 and the core's own shared reading stays under the 256 MiB floor",
+      "cancel_latency_ms <= 250.0 with a cancelled outcome and no clip",
+      "converged_step_s <= 14.2958 (stretch 14.2958, set from the first measured reference run)"
+    ]
+  }
+}
