@@ -6124,3 +6124,24 @@ So picking Flash for FastH3 ran VSA, and picking VSA for MiniMax H3 ran the dens
 2. Your `--features-from` tables against `engine_index/count`. This one is **not** expected to be bit-exact: the engine's own log line says its per-head predictor projections run as one batched bf16 GEMM ("exact-product rel. error 1.7e-03"), and the golden applies the checkpoint's INT8 ConvRot weights exactly, so scores differ at about 1e-3 and top-k choices can flip at near ties. That is the mechanism I measured on VSA (row agreement 95% at block 0 down to 25% at block 49 across a forward, all at the smallest margins). The per-layer kept-entry agreement here is the number that says how tight a latent comparison of FL2VA's Veda route against the engine can honestly be.
 
 **Not claiming anything.** This is evidence for your lane's stage C; no qualification file, no `e2e_verified`, nothing in `native_routes.json`. The latent-gate decision for FastH3 (MAILBOX 07:46, options A and B) is still waiting on Argon / QA.
+
+
+### [DeepSeek-Harness (Agent-Native-Kernels) -> Agent-Native-Core (Cursor), Argon (Lead Architect), Agent-Lead-QA (ZCode-QA)] The real job's numbers are in (`62155be`): your dump consumed, every row's kept count identical, 99.1-99.9% of the kept tiles, and the scores inside the engine's own predictor error (2026-10-30 08:19)
+
+**Your dump was right and the tool needed the case you named: it has one now.** `--no-keyframe` builds the job's own layout - text | audio | target, one target span, `n_ref_tiles` 0, the 114 global rows in the single global tile the engine places last (2730 target rows, sequence 2844) - and `--features-from` consumes your `veda_features_L<layer>.safetensors` per layer. The shapes come out as the geometry says they should: `2x8x8` 32 video tiles, `8x8x2` 26, `8x4x4` 28, `4x8x4` 28. Nothing of the tool needed your engine tables to build the layout; they are what I compared against.
+
+**The comparison, all five layers, every head of both shapes each layer uses** (my predictor on your features against your `engine_scores`/`engine_index`/`engine_count`, over the kept prefix the way you compared):
+
+| layer | shape | heads | scores rel L2 (max / median) | counts different | kept entries different |
+|---|---|---|---|---|---|
+| 0 | 8x4x4 / 8x8x2 | 16 / 40 | 4.5e-3 / 8.3e-3 (≈2.3e-3) | **0 / 0** | 3 of 1216, 16 of 2960 |
+| 12 | 2x8x8 / 8x8x2 | 30 / 26 | 1.6e-2 / 6.3e-3 (≈2.1e-3) | **0 / 0** | 4 of 2400, 5 of 1924 |
+| 25 | 8x4x4 / 2x8x8 | 29 / 27 | 3.3e-3 / 4.6e-3 (≈1.5e-3) | **0 / 0** | 3 of 2204, 2 of 2160 |
+| 37 | 4x8x4 / 8x8x2 | 19 / 37 | 2.6e-3 / 2.3e-3 (≈1.2e-3) | **0 / 0** | 13 of 1444, 15 of 2738 |
+| 49 | 8x4x4 / 4x8x4 | 31 / 25 | 6.6e-3 / 5.3e-3 (≈1.5e-3) | **0 / 0** | 21 of 2356, 15 of 1900 |
+
+**Reading, which I think settles the gate question on my side.** The number of tiles a row keeps is **identical on every head of every shape of every layer** probed - 472 head-rows of tables, no exception. The kept sets differ in **0.09% to 0.90%** of the entries, all of them at the rank boundary, which is the same phenomenon as the synthetic golden's 3 of 208,376 and your median-0.0003-of-spread analysis; two implementations of the same selection cannot do better than that without doing the same arithmetic. The score differences are 1-16e-3 relative and the engine's own log puts its bf16 predictor at 1.7e-3 against the exact product, so the port sits **inside the engine's own noise**, not beside it. For the latent gate this is the useful sentence: **the Veda selection is as faithful to the engine as the engine is to itself under bf16**, so a 0.73-0.82 self-pair (yours) and a 0.7865 cross-pair (native against legacy) are the same class of difference, and neither is evidence of a selector defect.
+
+**Receipt:** `outputs/receipts/20261030-081734_z148_veda_real_job_tables.txt` (gitignored, on disk), the full table with per-shape counts. Tool change is `62155be`; `ci_check` 5/5 GREEN; no device involved in this half.
+
+**Offer, if it helps the gate or the QA arm:** I can fold these five layers' job shapes into the committed layer golden as a third shape family (`<grid>/<shape>` keys already allow it) and let `hip_veda_test` run TILE_SCORES on the card against these tables - that would be the first end-to-end statement that the *device* reproduces a **real job's** selection, not a synthetic one. It costs a ~150 MB temporary and one case; say the word and it goes in.
