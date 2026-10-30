@@ -338,7 +338,12 @@ FAMILY_SPECS: dict[str, dict] = {
         "frame_min": 17,
         "files": {
             "transformer": "ltx25_uncensored_v1.1-Q6_K.gguf",
-            "video_vae": "ltx-2.5-22b_diffusion_video_vae_bf16.safetensors",
+            # the uncensored checkpoint is a distilled pipeline (reference recipe preloads
+            # ltx2_25_22B_distilled), so its companion VAE is the standard one the engine's own
+            # ltx2_25_22B arch spec names - not the optional NAD diffusion decoder, which is a
+            # user-selectable system config (ltx2_handler "NAD Diffusion Decoder") and is not
+            # part of a default distilled load
+            "video_vae": "ltx-2.5-22b_video_vae_bf16.safetensors",
             "audio_vae": "ltx-2.5-22b_audio_vae_bf16.safetensors",
             "vocoder": "ltx-2.5-22b_vocoder_bf16.safetensors",
             "text_embedding_projection": "ltx-2.5-22b_text_embedding_projection_bf16.safetensors",
@@ -1195,20 +1200,20 @@ def _load_qwen21(family: str, load_note, loras=None) -> dict:
 
 _LOADERS = {
     "wan22": _load_wan22,
-    "h3_eros": lambda note: _load_h3("h3_eros", note),
-    "h3_fl2va": lambda note: _load_h3("h3_fl2va", note),
-    "ltx25_uncensored": lambda note: _load_ltx("ltx25_uncensored", note),
-    "ltx23_uncensored": lambda note: _load_ltx("ltx23_uncensored", note),
-    "h3_fasth3_omni": lambda note: _load_h3("h3_fasth3_omni", note),
-    "qwen21_noctq": lambda note: _load_qwen21("qwen21_noctq", note),
-    "ltx25_distilled": lambda note: _load_ltx("ltx25_distilled", note),
-    "ltx23_distilled": lambda note: _load_ltx("ltx23_distilled", note),
-    "sulphur": lambda note: _load_ltx("sulphur", note),
-    "krea_noct": lambda note: _load_krea("krea_noct", note),
-    "krea2_turbo": lambda note: _load_krea("krea2_turbo", note),
-    "krea2_raw": lambda note: _load_krea("krea2_raw", note),
-    "qwen21_turbo": lambda note: _load_qwen21("qwen21_turbo", note),
-    "qwen21_base": lambda note: _load_qwen21("qwen21_base", note),
+    "h3_eros": lambda note, *a, **kw: _load_h3("h3_eros", note, *a, **kw),
+    "h3_fl2va": lambda note, *a, **kw: _load_h3("h3_fl2va", note, *a, **kw),
+    "ltx25_uncensored": lambda note, *a, **kw: _load_ltx("ltx25_uncensored", note, *a, **kw),
+    "ltx23_uncensored": lambda note, *a, **kw: _load_ltx("ltx23_uncensored", note, *a, **kw),
+    "h3_fasth3_omni": lambda note, *a, **kw: _load_h3("h3_fasth3_omni", note, *a, **kw),
+    "qwen21_noctq": lambda note, *a, **kw: _load_qwen21("qwen21_noctq", note, *a, **kw),
+    "ltx25_distilled": lambda note, *a, **kw: _load_ltx("ltx25_distilled", note, *a, **kw),
+    "ltx23_distilled": lambda note, *a, **kw: _load_ltx("ltx23_distilled", note, *a, **kw),
+    "sulphur": lambda note, *a, **kw: _load_ltx("sulphur", note, *a, **kw),
+    "krea_noct": lambda note, *a, **kw: _load_krea("krea_noct", note, *a, **kw),
+    "krea2_turbo": lambda note, *a, **kw: _load_krea("krea2_turbo", note, *a, **kw),
+    "krea2_raw": lambda note, *a, **kw: _load_krea("krea2_raw", note, *a, **kw),
+    "qwen21_turbo": lambda note, *a, **kw: _load_qwen21("qwen21_turbo", note, *a, **kw),
+    "qwen21_base": lambda note, *a, **kw: _load_qwen21("qwen21_base", note, *a, **kw),
 }
 
 
