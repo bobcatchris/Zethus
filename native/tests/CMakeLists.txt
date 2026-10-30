@@ -441,6 +441,13 @@ zethus_add_test(h3_layout_test
     SOURCES models/h3_layout_test.cpp
     LIBS zethus_h3)
 
+# The tile layout of FastH3's VSA attention (Z-148): the permutation of the packed rows into 64- or 128-row tiles, the real rows of every
+# tile and block, the regions and their keep budgets, the refusals, and the layouts of the first/last-frame jobs, against what the
+# engine's vsa/tiling.py produced (native/tests/data/vsa_layout_golden.json). No checkpoint, no backend.
+zethus_add_test(vsa_layout_test
+    SOURCES models/vsa_layout_test.cpp
+    LIBS zethus_h3)
+
 # One H3 block with synthetic weights on the mock plugin, against a float64 block written in the test: every stage in float32 and
 # bfloat16, the partial RoPE, the Segments of the AdaLN rows, the score budget, the fused attention against the dense one, reuse over
 # lengths and every refusal. No checkpoint.

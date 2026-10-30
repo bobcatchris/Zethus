@@ -50,6 +50,7 @@ zethus_target_defaults(zethus_ltx25)
 # device operation the transformers share, in zethus_ltx25's private src/), and reads its weights with the same ConvRot decoder.
 add_library(zethus_h3 STATIC
     src/h3_layout.cpp
+    src/vsa_layout.cpp
     src/h3_block.cpp
     src/h3_transformer.cpp
     src/h3_pipeline.cpp)
