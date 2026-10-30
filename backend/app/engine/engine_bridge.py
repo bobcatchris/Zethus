@@ -78,7 +78,7 @@ _ROCM_ENV_DEFAULTS = {
     "WGP_WAN_LIGHT_VAE": "1",         # decode-only LightVAE swap for the Wan 2.1 VAE
     "WGP_LAZY_IMPORTS": "1",
     "WGP_PREIMPORT": "1",
-    "WGP_LLM_GRAPHS": "0",            # ROCm HIP: graphs break GGUF pointers; eager + Triton paged is ~60 tok/s
+    "WGP_LLM_GRAPHS": "1",            # ROCm HIP: enable whole-model HIP graphs for resident models (Prompt+)
     "WGP_PAGED_DECODE_TRITON": "1",   # length-aware Triton paged decode on gfx1100
     "WGP_WAN_CROSS_KV": "1",
     "WGP_WAN_CFG_CACHE": "1",

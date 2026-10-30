@@ -52,9 +52,10 @@ def _load(with_vision: bool = False):
     """Language model + its own Profile 4 manager, loaded under the CPU default device like every family."""
     import torch
     from shared.prompt_enhancer.qwen35_text import load_qwen35_text_prompt_enhancer
-    from shared.prompt_enhancer.qwen35_vl import (enhancer_quantization_GGUF, get_qwen35_assets_dir_name,
-                                                  get_qwen35_prompt_enhancer_variant, get_qwen35_text_gguf_path,
-                                                  alias_qwen35_text_embedding_for_mmgp, load_qwen35_vl_prompt_enhancer)
+    from shared.prompt_enhancer.qwen35_vl import (enhancer_quantization_GGUF, enhancer_quantization_QUANTO_INT8,
+                                                  get_qwen35_assets_dir_name, get_qwen35_prompt_enhancer_variant,
+                                                  get_qwen35_text_gguf_path, alias_qwen35_text_embedding_for_mmgp,
+                                                  load_qwen35_vl_prompt_enhancer)
     from shared.qtypes.gguf import get_gguf_compute_dtype
     from shared.utils import files_locator as fl
     from . import engine_bridge
@@ -63,9 +64,15 @@ def _load(with_vision: bool = False):
     assets_dir = fl.locate_folder(get_qwen35_assets_dir_name(variant), error_if_none=False)
     if not assets_dir:
         raise PromptPlusUnavailable("the Prompt+ language model files are not installed")
-    weights = get_qwen35_text_gguf_path(assets_dir, variant=variant, backend=enhancer_quantization_GGUF)
-    if not os.path.isfile(weights):
-        raise PromptPlusUnavailable(f"Prompt+ language model weights missing: {os.path.basename(weights)}")
+    backend = enhancer_quantization_QUANTO_INT8 if MODEL_NO == 4 else enhancer_quantization_GGUF
+    if backend == enhancer_quantization_GGUF:
+        weights = get_qwen35_text_gguf_path(assets_dir, variant=variant, backend=backend)
+        if not weights or not os.path.isfile(weights):
+            raise PromptPlusUnavailable(f"Prompt+ language model weights missing: {os.path.basename(weights or '')}")
+        default_dtype = get_gguf_compute_dtype()
+    else:
+        weights = None
+        default_dtype = torch.bfloat16
     previous = torch.get_default_device()
     torch.set_default_device(None)
     try:
@@ -74,8 +81,8 @@ def _load(with_vision: bool = False):
         call_kwargs = {
             "model_path": weights,
             "assets_dir": assets_dir,
-            "default_dtype": get_gguf_compute_dtype(),
-            "backend": enhancer_quantization_GGUF,
+            "default_dtype": default_dtype,
+            "backend": backend,
             "attn_implementation": "sdpa",
             "variant": variant,
             "speculative_decoding": False,
@@ -86,9 +93,11 @@ def _load(with_vision: bool = False):
         filtered = {k: v for k, v in call_kwargs.items() if k in sig.parameters}
         model = load_qwen35_text_prompt_enhancer(**filtered)
         model.eval()
-        # ROCm HIP optimization: disable CUDA graphs so LMGP routes directly
-        # to length-aware Triton paged decode attention (_hip_paged_decode)
-        model._prompt_enhancer_enable_cudagraph = False
+        # ROCm HIP optimization: whole-model static graph replay for single-token decode.
+        # model._budget = 0 keeps all weights resident in VRAM (~5.4 GB within cap, 0.0 MB spill),
+        # so TextEngine captures and replays the whole model in 1 driver call (eliminating 800+ CPU launches).
+        model._prompt_enhancer_enable_cudagraph = True
+        model._prompt_enhancer_speculative_decoding = False
         model._lm_engine_mmgp_graphs = False
         # Argon Z-151: Prompt+ is a transient pre-stage running before DiT denoise.
         # Setting _budget = 0 directs MMGP to keep all Qwen weights resident in VRAM (~5.4 GB

@@ -155,7 +155,7 @@ class ModelRunner:
             runtime.ensure_loaded(self.model)  # the base block's addresses are those the engine's graphs capture
         elif not self.enforce_eager:
             from mmgp import runtime
-            if runtime.requires_layer_offload(self.model):
+            if getattr(self.model, "_budget", None) != 0 and runtime.requires_layer_offload(self.model):
                 self.enforce_eager = True
                 self._note_guard("layer_offload", "Whole-model CUDA graphs disabled while MMGP can move layers; decoder kernels are unchanged")
         if self._runtime_ready:

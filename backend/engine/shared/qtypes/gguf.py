@@ -1144,14 +1144,18 @@ def _q4k_triton_weight(weight_tensor, device_tensor):
     """(q4k_triton, raw, n_rows, n_cols) when `weight_tensor` is a Q4_K weight the HIP Triton path can serve for `device_tensor`, else None."""
     if torch.version.hip is None or not torch.is_tensor(device_tensor) or not device_tensor.is_cuda:
         return None
-    if _gguf_qtype_name(getattr(weight_tensor, "_tensor_type", None)) != "Q4_K":
+    qtype = _gguf_qtype_name(getattr(weight_tensor, "_tensor_type", None))
+    if qtype not in ("Q4_K", "Q6_K"):
         return None
     shape = getattr(weight_tensor, "_tensor_shape", None)
     raw = getattr(weight_tensor, "_data", None)
     if shape is None or len(shape) != 2 or not torch.is_tensor(raw):
         return None
     try:
-        from shared.kernels import q4k_triton
+        if qtype == "Q6_K":
+            from shared.kernels import q6k_triton as q4k_triton
+        else:
+            from shared.kernels import q4k_triton
     except Exception:
         return None
     n_rows, n_cols = int(shape[0]), int(shape[1])
@@ -1177,7 +1181,7 @@ def _q4k_triton_linear(weight_tensor, input_tensor, bias):
     except Exception as exc:
         q4k_triton.disable(f"{type(exc).__name__}: {exc}")
         return None
-    _gguf_log_once("q4k_triton_linear", "[GGUF] linear backend=Triton Q4_K on HIP (decode GEMV on the packed blocks, transient dequantisation for prefill, no dense weight copies).")
+    _gguf_log_once("q4k_triton_linear", "[GGUF] linear backend=Triton Q4_K/Q6_K on HIP (decode GEMV on the packed blocks, transient dequantisation for prefill, no dense weight copies).")
     return out
 
 
@@ -1622,6 +1626,9 @@ class GGUFWeightTensor(QTensor):
             fast_out = _try_llamacpp_cuda_linear(self, input, bias, target_dtype)
             if fast_out is not None:
                 return fast_out
+        fast = _q4k_triton_linear(self, input, bias)
+        if fast is not None:
+            return fast
         _gguf_log_once(f"torch_linear_{self._tensor_type.name}", f"[GGUF] linear backend=PyTorch dense weight materialization for {self._tensor_type.name}.")
         weight = self._materialized_weight(dtype=target_dtype, device=target_device)
         if torch.is_tensor(input) and input.dtype != weight.dtype:
