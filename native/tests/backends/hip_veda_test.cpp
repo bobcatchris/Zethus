@@ -2700,3 +2700,183 @@ ZT_TEST(hip_veda_device, a_kept_list_longer_than_the_old_bound_still_matches_the
   ZT_CHECK(c.rel_l2 <= kLongListRelL2);
   ZT_CHECK_EQ(c.elements, static_cast<std::uint64_t>(elements));
 }
+
+
+// The VSA-shaped card benchmark (Z-148 stages C/D): the operations FastH3's attention runs per layer, at the sizes the
+// product envelope reaches, timed on the device with no host reference in the loop. The tables follow VSA's selection in
+// shape rather than in value: the prefix tiles are attended by every query and every query attends them, and the
+// generated video keeps the trained 10% of its tiles, so a row's list is `prefix + ceil(0.1 * video)` entries long in a
+// table padded to the tile count, as the engine's `tile_index_list` writes it. This is the number a stage C/D budget is
+// set against before the composite path is assembled, and it is gated because a benchmark is not a test:
+// ZETHUS_VSA_BENCH=1 runs it.
+ZT_TEST(hip_veda_vsa_bench, the_per_layer_operations_at_the_product_envelope) {
+  if (!lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+  if (std::getenv("ZETHUS_VSA_BENCH") == nullptr) ZT_SKIP("ZETHUS_VSA_BENCH is not set: this is a benchmark, not a test");
+
+  constexpr std::int64_t kHeads = 56;   // the H3 head count: one layer's whole attention width
+  constexpr std::int64_t kPrefix = 4;   // text, audio and the image references: attended by every query
+  constexpr double kKeep = 0.1;         // the sparsity the FastH3 checkpoint was trained with
+  // 175 frames is ~186 tiles after the 7x15x26 packing and 243 frames ~266: the 10 s end of the H3Fast envelope.
+  for (const std::int64_t tiles : {std::int64_t{186}, std::int64_t{266}}) {
+    const std::int64_t rows = tiles * zethus::backend::kAttnTile;
+    const std::int64_t video = tiles - kPrefix;
+    const std::int64_t kept_per_row = kPrefix + static_cast<std::int64_t>(std::ceil(kKeep * static_cast<double>(video)));
+
+    CaseData data;
+    data.meta.name = "vsa";
+    data.meta.heads = kHeads;
+    data.meta.slots = rows;
+    data.geometry.heads = kHeads;
+    data.geometry.query_rows = rows;
+    data.geometry.query_tiles = tiles;
+    data.geometry.key_rows = rows;
+    data.geometry.batch = 1;
+    data.geometry.slot_stride = kHeads * kHeadDim;
+    data.geometry.index_head_stride = tiles * tiles;  // the table is padded to the tile count, as the engine's is
+    data.geometry.index_query_stride = tiles;
+    data.geometry.scale_log2e = zethus::backend::attn_default_scale_log2e();
+    data.geometry.head_group = 1;
+
+    std::uint32_t state = 99173u;
+    const std::size_t elements = static_cast<std::size_t>(rows * kHeads * kHeadDim);
+    const auto fill = [&state](std::size_t count, std::vector<std::uint16_t>& out) {
+      out.resize(count);
+      for (std::uint16_t& value : out) {
+        const std::int32_t centred = static_cast<std::int32_t>(xorshift(state) % 2001u) - 1000;
+        value = zethus::f32_to_bf16(static_cast<float>(centred) / 500.0f);
+      }
+    };
+    fill(elements, data.q);
+    fill(elements, data.k);
+    fill(elements, data.v);
+
+    // Every row keeps the prefix and ten percent of the generated tiles, ascending, in a row of `tiles` entries.
+    data.index.assign(static_cast<std::size_t>(kHeads * tiles * tiles), 0);
+    for (std::int64_t head = 0; head < kHeads; ++head) {
+      for (std::int64_t query = 0; query < tiles; ++query) {
+        std::int32_t* row = data.index.data() + (head * tiles + query) * tiles;
+        for (std::int64_t kept = 0; kept < kept_per_row; ++kept) {
+          row[kept] = static_cast<std::int32_t>(kept < kPrefix ? kept : kPrefix + (query + kept) % video);
+        }
+      }
+    }
+    data.count.assign(static_cast<std::size_t>(kHeads * tiles), static_cast<std::int32_t>(kept_per_row));
+    data.valid.assign(static_cast<std::size_t>(tiles), static_cast<std::int32_t>(zethus::backend::kAttnTile));
+
+    const zethus::host::Plugin plugin = load_plugin("hip");
+    zethus::Result<zethus::host::Context> created = plugin.create_context(0);
+    ZT_REQUIRE_OK(created);
+    zethus::host::Context& ctx = created.value();
+
+    zethus_op_desc gather = zethus::host::make_op_desc();
+    gather.kind = ZETHUS_OP_GATHER_TILES;
+    gather.dtype = ZETHUS_DTYPE_BF16;
+    gather.aux_dtype = ZETHUS_DTYPE_I32;
+    gather.rows = rows;
+    gather.heads = kHeads;
+    gather.head_dim = 128;
+    gather.veda_tile_slots = rows;
+
+    zethus_op_desc pool = zethus::host::make_op_desc();
+    pool.kind = ZETHUS_OP_TRIP_POOL;
+    pool.dtype = ZETHUS_DTYPE_BF16;
+    pool.aux_dtype = ZETHUS_DTYPE_I32;
+    pool.rows = 0;
+    pool.heads = kHeads;
+    pool.head_dim = 128;
+    pool.veda_tile_slots = rows;
+    pool.veda_video_tiles = tiles;
+
+    zethus_op_desc gated = zethus::host::make_op_desc();
+    gated.kind = ZETHUS_OP_SCATTER_GATED;
+    gated.dtype = ZETHUS_DTYPE_BF16;
+    gated.aux_dtype = ZETHUS_DTYPE_I32;
+    gated.rows = rows;
+    gated.heads = kHeads;
+    gated.head_dim = 128;
+    gated.veda_tile_slots = rows;
+    gated.veda_head_first = 0;
+    gated.veda_row_stride = kHeads * kHeadDim;
+    gated.veda_out_stride = kHeads * kHeadDim;
+
+    ZT_REQUIRE_OK(plugin.op_check(gather));
+    ZT_REQUIRE_OK(plugin.op_check(pool));
+    ZT_REQUIRE_OK(plugin.op_check(gated));
+    const zethus_op_desc attend_desc = veda_desc(data);
+    ZT_REQUIRE_OK(plugin.op_check(attend_desc));
+
+    const auto allocate = [&ctx](std::uint64_t bytes) {
+      zethus::Result<zethus::host::Buffer> buffer = ctx.allocate(bytes);
+      if (!buffer) zt::fatal(__FILE__, __LINE__, std::string("allocate failed: ") + zt::error_text(buffer));
+      return std::move(buffer).value();
+    };
+    const auto as_bytes = [](const auto& v) {
+      return std::span<const std::byte>(reinterpret_cast<const std::byte*>(v.data()), v.size() * sizeof(v[0]));
+    };
+    // The ABI's own extents, so the buffers are exactly what the operation names (out is one row larger than the packed
+    // sequence, as the tile padding needs).
+    const zethus::backend::AttnExtents extents = zethus::backend::attn_extents(data.geometry);
+    auto dev_perm = allocate(static_cast<std::uint64_t>(rows) * 4);
+    auto dev_q = allocate(extents.q * 2);
+    auto dev_k = allocate(extents.k * 2);
+    auto dev_v = allocate(extents.v * 2);
+    auto dev_qt = allocate(extents.q * 2);
+    auto dev_kt = allocate(extents.k * 2);
+    auto dev_vt_tiles = allocate(extents.v * 2);
+    auto dev_attn_out = allocate(extents.out * 2);
+    auto dev_packed = allocate(static_cast<std::uint64_t>((rows + 1) * kHeads * kHeadDim) * 2);  // the spare row SCATTER_GATED writes
+    auto dev_pool_q = allocate(static_cast<std::uint64_t>(kHeads * tiles * 384) * 4);
+    auto dev_pool_k = allocate(static_cast<std::uint64_t>(kHeads * tiles * 384) * 4);
+    auto dev_coarse = allocate(static_cast<std::uint64_t>(kHeads * tiles * 128) * 4);
+    auto dev_index = allocate(extents.index * 4);
+    auto dev_count = allocate(extents.count * 4);
+    auto dev_valid = allocate(extents.valid * 4);
+    auto dev_scratch = allocate(static_cast<std::uint64_t>(zethus::backend::veda_v_transpose_elements(data.geometry)) * 2);
+
+    std::vector<std::int32_t> perm(static_cast<std::size_t>(rows));
+    for (std::int64_t i = 0; i < rows; ++i) perm[static_cast<std::size_t>(i)] = static_cast<std::int32_t>(i);
+    ZT_REQUIRE_OK(ctx.upload(dev_perm, 0, as_bytes(perm)));
+    ZT_REQUIRE_OK(ctx.upload(dev_q, 0, as_bytes(data.q)));
+    ZT_REQUIRE_OK(ctx.upload(dev_k, 0, as_bytes(data.k)));
+    ZT_REQUIRE_OK(ctx.upload(dev_v, 0, as_bytes(data.v)));
+    ZT_REQUIRE_OK(ctx.upload(dev_index, 0, as_bytes(data.index)));
+    ZT_REQUIRE_OK(ctx.upload(dev_count, 0, as_bytes(data.count)));
+    ZT_REQUIRE_OK(ctx.upload(dev_valid, 0, as_bytes(data.valid)));
+    std::vector<float> zeros(static_cast<std::size_t>(kHeads * tiles * 128), 0.0f);
+    ZT_REQUIRE_OK(ctx.upload(dev_coarse, 0, std::span<const std::byte>(reinterpret_cast<const std::byte*>(zeros.data()),
+                                                                      zeros.size() * 4)));
+
+    const auto timed = [&ctx](const zethus_op_desc& desc, const std::vector<zethus::host::BufferRef>& refs) {
+      const auto started = std::chrono::steady_clock::now();
+      ZT_REQUIRE_OK(ctx.op(desc, refs));
+      ZT_REQUIRE_OK(ctx.synchronize());
+      return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    };
+
+    const std::vector<zethus::host::BufferRef> gather_q = {{&dev_perm, 0}, {&dev_q, 0}, {&dev_qt, 0}};
+    const std::vector<zethus::host::BufferRef> gather_k = {{&dev_perm, 0}, {&dev_k, 0}, {&dev_kt, 0}};
+    const std::vector<zethus::host::BufferRef> gather_v = {{&dev_perm, 0}, {&dev_v, 0}, {&dev_vt_tiles, 0}};
+    const std::vector<zethus::host::BufferRef> pool_q = {{&dev_qt, 0}, {&dev_valid, 0}, {&dev_pool_q, 0}};
+    const std::vector<zethus::host::BufferRef> pool_k = {{&dev_kt, 0}, {&dev_valid, 0}, {&dev_pool_k, 0}};
+    const std::vector<zethus::host::BufferRef> attend = {{&dev_qt, 0}, {&dev_kt, 0}, {&dev_vt_tiles, 0}, {&dev_attn_out, 0},
+                                                         {&dev_scratch, 0}, {&dev_index, 0}, {&dev_count, 0},
+                                                         {&dev_valid, 0}};
+    const std::vector<zethus::host::BufferRef> gated_refs = {
+        {&dev_perm, 0}, {&dev_attn_out, 0}, {&dev_coarse, 0}, {&dev_q, 0}, {&dev_packed, 0}};
+
+    double gather_ms = 0.0, pool_ms = 0.0, attend_ms = 0.0, gated_ms = 0.0;
+    for (int pass = 0; pass < 3; ++pass) {  // three passes, the first warm, the third reported
+      gather_ms = timed(gather, gather_q) + timed(gather, gather_k) + timed(gather, gather_v);
+      pool_ms = timed(pool, pool_q) + timed(pool, pool_k);
+      attend_ms = timed(attend_desc, attend);
+      gated_ms = timed(gated, gated_refs);
+    }
+    const double total = gather_ms + pool_ms + attend_ms + gated_ms;
+    std::printf("    [vsa bench] %lld tiles (%lld rows) x %lld heads, %lld of %lld kept a row: gather %.2f ms, pool %.2f "
+                "ms, sparse attend %.2f ms, gated scatter %.2f ms = %.2f ms a layer chunk, %.2f s across 50 layers\n",
+                static_cast<long long>(tiles), static_cast<long long>(rows), static_cast<long long>(kHeads),
+                static_cast<long long>(kept_per_row), static_cast<long long>(tiles), gather_ms, pool_ms, attend_ms,
+                gated_ms, total, 50.0 * total / 1000.0);
+    ZT_CHECK(total > 0.0);
+  }
+}
