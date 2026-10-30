@@ -227,3 +227,100 @@ ZT_TEST(h3_hip, block_timing_flash_3840_rows) {
   std::printf("  => 50 blocks: %.2f s compute per step if the weights were resident; +%.2f s per step to load every block once\n",
               50.0 * steady, 50.0 * load_seconds);
 }
+
+// The AdaLN tables of a job's plan (H3Block::adaln_tables) on the REAL AdaLN layers of two blocks of the checkpoint (ConvRot group 64 with a bias:
+// the layer the W8A8 path cannot take), on the device. A run that brings the table of a time embedding is the run that makes its own AdaLN from it,
+// bit for bit, for one, two and three timestep rows (the product is the same GEMM at the same row count either way); and a block reloaded under the
+// skip, its AdaLN layer left alone, runs with the tables of the block it was reloaded to as that block runs itself.
+ZT_TEST(h3_hip, the_adaln_tables_of_real_blocks_are_the_adaln_a_run_makes_itself_bit_for_bit) {
+  constexpr std::uint32_t kRows = 384;
+  const std::filesystem::path checkpoint_path = h3_golden::need_checkpoint();
+  zethus::host::Context ctx = hip_context();
+  zethus::Result<zethus::SafetensorsFile> checkpoint = zethus::SafetensorsFile::open(checkpoint_path);
+  ZT_REQUIRE_OK(checkpoint);
+  const zethus::h3::BlockDims dims{};
+  zethus::h3::CheckpointBlockSource source_a(checkpoint.value(), 24);
+  zethus::h3::CheckpointBlockSource source_b(checkpoint.value(), 25);
+  zethus::Result<zethus::h3::H3Block> block = zethus::h3::H3Block::create(ctx, dims, zethus::DType::BF16, source_a);
+  ZT_REQUIRE_OK(block);
+  zethus::Result<zethus::h3::H3Block> other = zethus::h3::H3Block::create(ctx, dims, zethus::DType::BF16, source_b);
+  ZT_REQUIRE_OK(other);
+  ZT_CHECK(!block.value().adaln_skipped());
+
+  Stream stream;
+  std::vector<float> x(static_cast<std::size_t>(kRows) * dims.hidden);
+  for (float& v : x) v = stream.next();
+  std::vector<float> cos_table(static_cast<std::size_t>(kRows) * dims.rope_pairs);
+  std::vector<float> sin_table(cos_table.size());
+  for (std::uint32_t i = 0; i < kRows; ++i) {
+    for (std::uint32_t p = 0; p < dims.rope_pairs; ++p) {
+      const double inv_freq = 1.0 / std::pow(10000.0, static_cast<double>(2 * (p % 16)) / 32.0);
+      cos_table[static_cast<std::size_t>(i) * dims.rope_pairs + p] = static_cast<float>(std::cos(static_cast<double>(i) * inv_freq));
+      sin_table[static_cast<std::size_t>(i) * dims.rope_pairs + p] = static_cast<float>(std::sin(static_cast<double>(i) * inv_freq));
+    }
+  }
+  zethus::Result<zethus::h3::RopeTables> rope = zethus::h3::RopeTables::create(ctx, dims, zethus::DType::BF16, kRows, cos_table, sin_table);
+  ZT_REQUIRE_OK(rope);
+
+  // one, two and three timestep rows: the segments name the rows of the embedding (a row's AdaLN is three, one for each modality)
+  const std::vector<zethus::h3::Segment> one_row = {{0, 64, 0 * 3 + zethus::h3::kModalityText},
+                                                    {64, 64, 0 * 3 + zethus::h3::kModalityAudio},
+                                                    {128, kRows - 128, 0 * 3 + zethus::h3::kModalityVideo}};
+  const std::vector<zethus::h3::Segment> two_rows = {{0, 64, 0 * 3 + zethus::h3::kModalityText},
+                                                     {64, 64, 1 * 3 + zethus::h3::kModalityAudio},
+                                                     {128, kRows - 128, 1 * 3 + zethus::h3::kModalityVideo}};
+  const std::vector<zethus::h3::Segment> three_rows = {{0, 64, 0 * 3 + zethus::h3::kModalityText},
+                                                       {64, 64, 1 * 3 + zethus::h3::kModalityAudio},
+                                                       {128, kRows - 128, 2 * 3 + zethus::h3::kModalityVideo}};
+  const std::vector<const std::vector<zethus::h3::Segment>*> layouts = {&one_row, &two_rows, &three_rows};
+  std::vector<std::vector<float>> embeddings;
+  for (std::uint32_t rows = 1; rows <= 3; ++rows) {
+    embeddings.emplace_back(static_cast<std::size_t>(rows) * dims.time_dim);
+    for (float& v : embeddings.back()) v = 0.5F * stream.next();
+  }
+  std::vector<std::span<const float>> spans(embeddings.begin(), embeddings.end());
+
+  const auto run = [&](zethus::h3::H3Block& b, std::size_t which, std::span<const float> modulation) {
+    zethus::h3::BlockInputs inputs;
+    inputs.tokens = kRows;
+    inputs.x = x;
+    if (modulation.empty()) inputs.time_embedding = embeddings[which];
+    inputs.modulation = modulation;
+    inputs.segments = *layouts[which];
+    inputs.rope = &rope.value();
+    inputs.attention = zethus::h3::Attention::Dense;
+    return b.run(inputs, false);
+  };
+
+  // block 24: the tables of the three embeddings in one call, and each run that brings its table
+  zethus::Result<std::vector<std::vector<float>>> tables = block.value().adaln_tables(spans);
+  ZT_REQUIRE_OK(tables);
+  ZT_REQUIRE_EQ(tables.value().size(), 3u);
+  for (std::size_t i = 0; i < 3; ++i) {
+    ZT_CHECK_EQ(tables.value()[i].size(), (i + 1) * zethus::h3::kModalities * zethus::h3::kAdaChunks * dims.hidden);
+    zethus::Result<zethus::h3::BlockResult> own = run(block.value(), i, {});
+    ZT_REQUIRE_OK(own);
+    zethus::Result<zethus::h3::BlockResult> brought = run(block.value(), i, tables.value()[i]);
+    ZT_REQUIRE_OK(brought);
+    ZT_REQUIRE_EQ(brought.value().x.size(), own.value().x.size());
+    if (!(brought.value().x == own.value().x)) {
+      zt::record_failure(__FILE__, __LINE__, zethus::strf("block 24, %zu timestep row(s): the run with the table is not the run with its own AdaLN", i + 1));
+    }
+  }
+
+  // block 25 as the block that was reloaded under the skip: its other four layers, block 24's AdaLN layer left where it was
+  zethus::Result<std::vector<std::vector<float>>> other_tables = other.value().adaln_tables(spans);
+  ZT_REQUIRE_OK(other_tables);
+  block.value().set_adaln_skipped(true);
+  ZT_CHECK(block.value().can_prefetch());
+  ZT_REQUIRE_OK(block.value().reload(source_b));
+  for (std::size_t i = 0; i < 3; ++i) {
+    zethus::Result<zethus::h3::BlockResult> want = run(other.value(), i, {});
+    ZT_REQUIRE_OK(want);
+    zethus::Result<zethus::h3::BlockResult> got = run(block.value(), i, other_tables.value()[i]);
+    ZT_REQUIRE_OK(got);
+    if (!(got.value().x == want.value().x)) {
+      zt::record_failure(__FILE__, __LINE__, zethus::strf("block 25 reloaded under the skip, %zu timestep row(s): not the block's own run", i + 1));
+    }
+  }
+}

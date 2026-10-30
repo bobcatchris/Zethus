@@ -230,6 +230,11 @@ struct H3Block::Impl : StageOps {
   std::vector<std::optional<LinearDevice>> linears;  // by LinearSlot; the AdaLN slot is empty in a block made without AdaLN, the gate slot without a gate
   std::vector<host::Buffer> vectors;                  // by VectorSlot, float32
   bool adaln{true};
+  // H3Block::set_adaln_skipped: reload and prefetch leave the AdaLN layer's buffers as they are, and a run takes its modulation from the caller
+  bool adaln_skipped{false};
+  // A reload that skipped the AdaLN layer left in its buffers the weights of some earlier block (until a reload that reads it): the layer is not
+  // to be applied, and no table is to be made from it
+  bool adaln_stale{false};
   bool gated{false};       // the block has the gate layer (and the scratch for its product)
   bool gate_ready{false};  // this run's gate product is in scratch.gate (the provider wants it)
   bool fused_head_rope{false};  // q and k's norm and RoPE are one HEAD_ROPE each (ABI 1.11), decided at create (BlockOptions::head_rope)
@@ -299,6 +304,20 @@ struct H3Block::Impl : StageOps {
   bool standby_ready{false};                                  // a prefetch's uploads are queued and the set has not been activated
   Status prefetch(BlockWeightSource& weights, std::uint64_t after_mark);
   Status activate_prefetched();
+  // The first layer a prefetch would have to refuse: one that is not a W8A8 layer (the AdaLN layer is passed over while it is skipped).
+  std::optional<LinearSlot> unstreamable_layer() const;
+  // Whether prefetch and activate_prefetched leave the layer in slot `i` where it is: the AdaLN layer, while it is skipped.
+  bool adaln_left_alone(std::size_t i) const noexcept { return adaln_skipped && i == index_of(LinearSlot::Adaln); }
+
+  // H3Block::adaln_tables: silu of a time embedding, rounded to the activation type, and then the AdaLN linear into `out` (float32). The run's
+  // own AdaLN is this, on the run's scratch; the tables are this, on scratch of their own (grown to the largest embedding asked for).
+  static std::vector<float> activated_time_embedding(std::span<const float> time_embedding);
+  Status adaln_product(std::span<const float> activated, const host::Buffer& temb, const host::Buffer& out, std::uint64_t rows);
+  struct AdalnScratch {
+    std::uint64_t rows{0};
+    std::optional<host::Buffer> temb, ada;
+  } adaln_scratch;
+  Result<std::vector<std::vector<float>>> adaln_tables(std::span<const std::span<const float>> time_embeddings);
 
   // Where the layers of the reloads were decoded (H3Block::weight_decode_counts).
   H3Block::WeightDecodeCounts decoded;
@@ -703,6 +722,11 @@ Status H3Block::Impl::prepare(const BlockInputs& in) {
     if (!adaln) {
       return make_error(Errc::InvalidArgument, "H3 block: this block has no AdaLN weights, every run must bring the modulation");
     }
+    if (adaln_skipped || adaln_stale) {
+      return make_error(Errc::InvalidArgument, adaln_skipped
+                                                   ? "H3 block: the AdaLN weights are skipped (set_adaln_skipped), every run must bring the modulation"
+                                                   : "H3 block: the AdaLN layer holds the weights of an earlier block (a reload skipped it), reload before running");
+    }
     if (in.time_embedding.empty() || in.time_embedding.size() % dims.time_dim != 0) {
       return make_error(Errc::InvalidArgument, strf("H3 block: the time embedding has %zu values, a whole number of rows of %u is needed",
                                                     in.time_embedding.size(), dims.time_dim));
@@ -781,15 +805,75 @@ Status H3Block::Impl::begin(const BlockInputs& in) {
   }
 
   // silu(time embedding) in the activation type, then the AdaLN linear: its product is kept in float32 (the modulation tables are)
-  std::vector<float> activated(in.time_embedding.size());
-  for (std::size_t i = 0; i < activated.size(); ++i) {
-    const double v = static_cast<double>(in.time_embedding[i]);
-    activated[i] = static_cast<float>(v / (1.0 + std::exp(-v)));
-  }
+  const std::vector<float> activated = activated_time_embedding(in.time_embedding);
   ZB_TRY("upload time embedding", upload_into(*s.temb, act, activated));
   rotation.valid = false;
   ZB_TRY("AdaLN", linear(layer(LinearSlot::Adaln), *s.temb, s.temb_rows, *s.ada, kAux));
   return {};
+}
+
+std::vector<float> H3Block::Impl::activated_time_embedding(std::span<const float> time_embedding) {
+  std::vector<float> activated(time_embedding.size());
+  for (std::size_t i = 0; i < activated.size(); ++i) {
+    const double v = static_cast<double>(time_embedding[i]);
+    activated[i] = static_cast<float>(v / (1.0 + std::exp(-v)));
+  }
+  return activated;
+}
+
+// The AdaLN of a time embedding that is not the run's: the run's own two operations (the activated embedding up, the linear), on buffers of the
+// caller's. The ConvRot rotation of a dense layer goes through `rot`, which the runs share: it is grown to the rows asked for (a replacement the
+// runs' own sizing finds large enough, or replaces again), and its cache is dropped on both sides, since what it holds is this embedding's.
+Status H3Block::Impl::adaln_product(std::span<const float> activated, const host::Buffer& temb, const host::Buffer& out, std::uint64_t rows) {
+  ZB_TRY("upload time embedding", upload_into(temb, act, activated));
+  if (layer(LinearSlot::Adaln).group != 0 && (!rot || rot_elements < rows * dims.time_dim)) {
+    ZB_TRY("AdaLN", ctx->synchronize());  // a run may have left work queued that reads the rotation buffer about to be replaced
+    ZB_TRY("AdaLN", ensure_rot(rows * dims.time_dim));
+  }
+  rotation.valid = false;
+  ZB_TRY("AdaLN", linear(layer(LinearSlot::Adaln), temb, rows, out, kAux));
+  rotation.valid = false;
+  return {};
+}
+
+Result<std::vector<std::vector<float>>> H3Block::Impl::adaln_tables(std::span<const std::span<const float>> time_embeddings) {
+  if (!adaln || !linears[index_of(LinearSlot::Adaln)]) {
+    return make_error(Errc::InvalidArgument, "H3 block: this block has no AdaLN weights to make tables from");
+  }
+  if (adaln_skipped || adaln_stale) {
+    return make_error(Errc::InvalidArgument, "H3 block: the AdaLN layer does not hold this block's weights (skipped, or left by a reload that skipped it)");
+  }
+  const std::uint64_t width = static_cast<std::uint64_t>(kModalities) * kAdaChunks * dims.hidden;
+  std::uint64_t most = 0;
+  for (const std::span<const float>& embedding : time_embeddings) {
+    if (embedding.empty() || embedding.size() % dims.time_dim != 0) {
+      return make_error(Errc::InvalidArgument, strf("H3 block: a time embedding of %zu values, a whole number of rows of %u is needed",
+                                                    embedding.size(), dims.time_dim));
+    }
+    most = std::max<std::uint64_t>(most, embedding.size() / dims.time_dim);
+  }
+  if (!adaln_scratch.ada || adaln_scratch.rows < most) {
+    // replaced, not grown in place; the work queued on the old buffers is finished first (a resident run leaves its work queued)
+    if (Status s = ctx->synchronize(); !s.ok()) return stage_error("AdaLN tables", std::move(s).take_error());
+    Result<host::Buffer> temb = ctx->allocate(std::max<std::uint64_t>(most * dims.time_dim * act_bytes(), 16));
+    if (!temb) return stage_error("AdaLN tables", std::move(temb).take_error());
+    Result<host::Buffer> ada = ctx->allocate(std::max<std::uint64_t>(most * width * kAuxBytes, 16));
+    if (!ada) return stage_error("AdaLN tables", std::move(ada).take_error());
+    adaln_scratch.temb.emplace(std::move(temb).value());
+    adaln_scratch.ada.emplace(std::move(ada).value());
+    adaln_scratch.rows = most;
+  }
+  std::vector<std::vector<float>> tables;
+  tables.reserve(time_embeddings.size());
+  for (const std::span<const float>& embedding : time_embeddings) {
+    const std::uint64_t rows = embedding.size() / dims.time_dim;
+    const std::vector<float> activated = activated_time_embedding(embedding);
+    if (Status s = adaln_product(activated, *adaln_scratch.temb, *adaln_scratch.ada, rows); !s.ok()) return std::move(s).take_error();
+    Result<std::vector<float>> product = fetch(*adaln_scratch.ada, rows * width, kAux);  // waits for the device
+    if (!product) return stage_error("AdaLN tables", std::move(product).take_error());
+    tables.push_back(std::move(product).value());
+  }
+  return tables;
 }
 
 Status H3Block::Impl::attention_phase(const BlockInputs& in, bool capture, BlockResult& result) {
@@ -985,6 +1069,10 @@ Status H3Block::Impl::reload(BlockWeightSource& weights) {
 
   for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
     if (!linears[i]) continue;
+    if (adaln_skipped && i == index_of(LinearSlot::Adaln)) {  // its modulation comes as tables: the layer is not read
+      adaln_stale = true;
+      continue;
+    }
     const auto slot = static_cast<LinearSlot>(i);
     const std::string what = strf("layer '%s'", linear_slot_name(slot));
     const LayerShape shape = expected_shape(slot, dims);
@@ -1056,15 +1144,24 @@ Status H3Block::Impl::reload(BlockWeightSource& weights) {
       return e;
     }
   }
+  if (!adaln_skipped) adaln_stale = false;  // every layer, the AdaLN one included, is this block's
   return {};
+}
+
+std::optional<LinearSlot> H3Block::Impl::unstreamable_layer() const {
+  for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
+    if (!linears[i] || linears[i]->int8) continue;
+    if (adaln_skipped && i == index_of(LinearSlot::Adaln)) continue;  // not read, so not asked to stream
+    return static_cast<LinearSlot>(i);
+  }
+  return std::nullopt;
 }
 
 Status H3Block::Impl::prefetch(BlockWeightSource& weights, std::uint64_t after_mark) {
   standby_ready = false;  // what an earlier prefetch staged is being replaced (and is lost if this one fails part way)
-  for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
-    if (!linears[i] || linears[i]->int8) continue;
+  if (const std::optional<LinearSlot> refused = unstreamable_layer()) {
     return make_error(Errc::Unsupported, strf("H3 block: layer '%s' is not a W8A8 layer, and only a block of W8A8 layers streams ahead of its run",
-                                              linear_slot_name(static_cast<LinearSlot>(i))));
+                                              linear_slot_name(*refused)));
   }
 
   if (standby_linears.empty()) {  // the second set, shaped like the first; its contents come from the copies below
@@ -1075,7 +1172,9 @@ Status H3Block::Impl::prefetch(BlockWeightSource& weights, std::uint64_t after_m
     };
     standby_linears.reserve(kLinearSlotCount);
     for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
-      if (!linears[i]) {
+      // a layer that is not a W8A8 layer has no place in the second set: only the AdaLN layer can be one here, with the block's streaming ahead
+      // allowed because it is skipped (unstreamable_layer), and it never changes places
+      if (!linears[i] || !linears[i]->int8) {
         standby_linears.emplace_back(std::nullopt);
         continue;
       }
@@ -1097,7 +1196,7 @@ Status H3Block::Impl::prefetch(BlockWeightSource& weights, std::uint64_t after_m
   }
 
   for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
-    if (!linears[i]) continue;
+    if (!linears[i] || adaln_left_alone(i)) continue;
     const auto slot = static_cast<LinearSlot>(i);
     const std::string what = strf("layer '%s'", linear_slot_name(slot));
     const LayerShape shape = expected_shape(slot, dims);
@@ -1135,13 +1234,19 @@ Status H3Block::Impl::prefetch(BlockWeightSource& weights, std::uint64_t after_m
 Status H3Block::Impl::activate_prefetched() {
   if (!standby_ready) return make_error(Errc::Internal, "H3 block: activate_prefetched without a prefetched block");
   if (Status s = ctx->fence_uploads(); !s.ok()) return stage_error("activate_prefetched", std::move(s).take_error());
-  std::swap(linears, standby_linears);
+  // every layer changes places but the AdaLN one while it is skipped: that one stays where it is, holding what an earlier block left (a reload that
+  // reads it, or a prefetch of a block that is not skipped, brings it back)
+  for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
+    if (!adaln_left_alone(i)) std::swap(linears[i], standby_linears[i]);
+  }
+  if (adaln_skipped && linears[index_of(LinearSlot::Adaln)]) adaln_stale = true;
+  if (!adaln_skipped) adaln_stale = false;  // every layer, the AdaLN one included, is the prefetched block's
   std::swap(vectors, standby_vectors);
   standby_ready = false;
   rotation.valid = false;
   std::uint64_t layers = 0;
-  for (const std::optional<LinearDevice>& layer : linears) {
-    if (layer) ++layers;
+  for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
+    if (linears[i] && !adaln_left_alone(i)) ++layers;
   }
   decoded.device_layers += layers;  // the same count a reload gives a block of W8A8 layers
   decoded.int8_layers += layers;
@@ -1165,6 +1270,17 @@ Status H3Block::reload(BlockWeightSource& weights) { return impl_->reload(weight
 Status H3Block::prefetch(BlockWeightSource& weights, std::uint64_t after_mark) { return impl_->prefetch(weights, after_mark); }
 Status H3Block::activate_prefetched() { return impl_->activate_prefetched(); }
 bool H3Block::has_prefetched() const noexcept { return impl_->standby_ready; }
+bool H3Block::can_prefetch() const noexcept { return !impl_->unstreamable_layer().has_value(); }
+
+Result<std::vector<std::vector<float>>> H3Block::adaln_tables(std::span<const std::span<const float>> time_embeddings) {
+  return impl_->adaln_tables(time_embeddings);
+}
+void H3Block::set_adaln_skipped(bool skipped) noexcept {
+  if (impl_->adaln_skipped == skipped) return;
+  impl_->adaln_skipped = skipped;
+  impl_->standby_ready = false;  // what was staged was staged for the other setting
+}
+bool H3Block::adaln_skipped() const noexcept { return impl_->adaln_skipped; }
 
 H3Block::WeightDecodeCounts H3Block::weight_decode_counts() const noexcept { return impl_->decoded; }
 

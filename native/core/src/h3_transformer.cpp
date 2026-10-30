@@ -257,6 +257,14 @@ struct H3Transformer::Impl {
     std::optional<RopeTables> rope;
     std::vector<std::byte> staging;  // [tokens, hidden] in the activation type: text and keyframe rows final, the rest filled by each step
     std::optional<host::Buffer> hidden;
+    // plan_steps (TransformerOptions::adaln_ahead): the steps the job will run, in order, and how many forwards have been matched against them.
+    // The first step makes `tables` while each block's AdaLN layer is on the device: tables[step][block], the modulation of that block at that
+    // step, [rows * 3, 6, hidden] float32 (the first step's own are never made, it runs the layer; a step's are released once it has run).
+    // `tables_made` says every block of every later step has its table.
+    std::vector<PlannedStep> plan;
+    std::uint32_t planned_next{0};
+    std::vector<std::vector<std::vector<float>>> tables;
+    bool tables_made{false};
   };
   std::optional<Job> job;
 
@@ -320,6 +328,10 @@ struct H3Transformer::Impl {
   Status load_resident();
   Status refine_text(Job& j, std::span<const float> states);
   Status begin_job(const JobInputs& in);
+  // The timestep of every distinct row of the sequence for a step's noise levels, as the engine's call makes them: `1 - sigma`, each through the
+  // engine's casts (engine_call_casts) when the activation type is narrow. forward and the plan's later steps take their rows from here.
+  Result<RowTimesteps> row_timesteps(float sigma_video, float sigma_audio) const;
+  Status plan_steps(std::span<const PlannedStep> steps);
   Status stream_block(std::uint32_t index, StepTimings& timings);
   // The streaming that overlaps the compute: queues block `index`'s weights behind the work already queued (the copies begin after `after_mark`)
   // and returns at once; Unsupported when the block's layers are not all W8A8 layers (prefetch_refused is then set). activate_block switches the
@@ -843,6 +855,50 @@ Status H3Transformer::Impl::begin_job(const JobInputs& in) {
   return {};
 }
 
+Result<RowTimesteps> H3Transformer::Impl::row_timesteps(float sigma_video, float sigma_audio) const {
+  if (!job) return make_error(Errc::InvalidArgument, "H3 transformer: the timesteps of a step need a job (begin_job)");
+  const bool casts = options.engine_call_casts && act == DType::BF16;
+  if (casts) {
+    sigma_video = narrow_to_bf16(sigma_video);
+    sigma_audio = narrow_to_bf16(sigma_audio);
+  }
+  const float video_timestep = casts ? narrow_to_bf16(1.0F - sigma_video) : 1.0F - sigma_video;
+  const float audio_timestep = casts ? narrow_to_bf16(1.0F - sigma_audio) : 1.0F - sigma_audio;
+  return build_row_timesteps(job->spec, job->layout, video_timestep, audio_timestep, condition_video_timestep(video_timestep));
+}
+
+Status H3Transformer::Impl::plan_steps(std::span<const PlannedStep> steps) {
+  if (!job) return make_error(Errc::InvalidArgument, "H3 transformer: plan_steps needs a job (begin_job)");
+  Job& j = *job;
+  j.plan.clear();
+  j.planned_next = 0;
+  j.tables.clear();
+  j.tables_made = false;
+  for (std::size_t i = 0; i < steps.size(); ++i) {
+    if (!std::isfinite(steps[i].sigma_video) || !std::isfinite(steps[i].sigma_audio)) {
+      return make_error(Errc::InvalidArgument, strf("H3 transformer: planned step %zu has a noise level that is not finite", i + 1));
+    }
+  }
+  // nothing to make ahead for one step, for blocks that have no AdaLN layer (the curves), or with the switch off
+  if (steps.size() < 2 || dims.adaln_curve_grid > 0 || !options.adaln_ahead) return {};
+  if (const char* text = std::getenv("ZETHUS_H3_ADALN_AHEAD"); text != nullptr && std::string_view(text) == "0") return {};  // a diagnostic
+  // The tables of the later steps wait in host memory (a timestep row is 387 KB a block at 5376 wide, 50 blocks, one to three rows a step, 40 MB of a
+  // step at two): a plan that would hold more than the budget is cut where it runs out, and a step past the cut is no planned step (the plan ends
+  // there, as it does when the job runs longer than it announced).
+  const std::uint64_t per_row = static_cast<std::uint64_t>(kModalities) * kAdaChunks * hidden_width() * sizeof(float) * dims.blocks;
+  std::uint64_t held = 0;
+  std::size_t keep = 1;  // the first step makes the tables and holds none
+  for (; keep < steps.size(); ++keep) {
+    Result<RowTimesteps> rows = row_timesteps(steps[keep].sigma_video, steps[keep].sigma_audio);
+    if (!rows) return wrap(strf("planned step %zu", keep + 1).c_str(), std::move(rows).take_error());
+    held += static_cast<std::uint64_t>(rows.value().values.size()) * per_row;
+    if (held > options.adaln_tables_bytes) break;
+  }
+  if (keep < 2) return {};
+  j.plan.assign(steps.begin(), steps.begin() + static_cast<std::ptrdiff_t>(keep));
+  return {};
+}
+
 // ---------------------------------------------------------------------------------------------------- one step
 
 Status H3Transformer::Impl::stream_block(std::uint32_t index, StepTimings& timings) {
@@ -920,14 +976,10 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
   // What the memory manager's hook does to the arguments of the engine's call (TransformerOptions::engine_call_casts): the two latents and the
   // two noise levels become bfloat16 before the model runs, and the model's `1 - sigma` is then a bfloat16 subtraction.
   const bool casts = options.engine_call_casts && act == DType::BF16;
-  float sigma_video = step.sigma_video;
-  float sigma_audio = step.sigma_audio;
   std::span<const float> video_latent = step.video;
   std::span<const float> audio_latent = step.audio;
   std::vector<float> video_cast, audio_cast;
   if (casts) {
-    sigma_video = narrow_to_bf16(sigma_video);
-    sigma_audio = narrow_to_bf16(sigma_audio);
     video_cast.resize(step.video.size());
     std::transform(step.video.begin(), step.video.end(), video_cast.begin(), narrow_to_bf16);
     audio_cast.resize(step.audio.size());
@@ -937,9 +989,7 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
   }
 
   // The timestep of every row, as the engine's `1 - sigma` (the keyframe rows keep at least kKeyframeTimestep).
-  const float video_timestep = casts ? narrow_to_bf16(1.0F - sigma_video) : 1.0F - sigma_video;
-  const float audio_timestep = casts ? narrow_to_bf16(1.0F - sigma_audio) : 1.0F - sigma_audio;
-  Result<RowTimesteps> rows = build_row_timesteps(spec, layout, video_timestep, audio_timestep, condition_video_timestep(video_timestep));
+  Result<RowTimesteps> rows = row_timesteps(step.sigma_video, step.sigma_audio);
   if (!rows) return std::move(rows).take_error();
   const std::vector<Segment> segments = build_segments(layout, rows.value());
   if (segments.size() > kMaxSegments) {
@@ -1028,7 +1078,6 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
   BlockInputs run;
   run.tokens = static_cast<std::uint32_t>(T);
   run.hidden = &*j.hidden;
-  if (!curves) run.time_embedding = temb.value();  // with curves the modulation of each block is brought instead
   run.segments = segments;
   run.rope = &*j.rope;
   run.attention = options.attention;
@@ -1038,10 +1087,49 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
   std::vector<float> modulation_ahead;  // the next block's, made while the device is still on this one
   std::uint32_t modulation_ahead_for = kNone;
   const std::size_t timestep_rows = rows.value().values.size();
+
+  // Where this call stands in the job's plan (plan_steps): the next planned step, when its noise levels are this call's; any other call ends the
+  // plan, and the model goes on the way it does without one. The first planned step makes the AdaLN tables of every later step, a block at a
+  // time, while that block's AdaLN layer is on the device (it reloads the layer as it always did); a later step, once the tables are made,
+  // brings them to the blocks and does not read the layer at all (H3Block::set_adaln_skipped).
+  std::uint32_t planned = kNone;
+  if (!j.plan.empty()) {
+    if (j.planned_next < j.plan.size() && j.plan[j.planned_next].sigma_video == step.sigma_video &&
+        j.plan[j.planned_next].sigma_audio == step.sigma_audio) {
+      planned = j.planned_next++;
+    } else {
+      j.plan.clear();
+      j.tables.clear();
+      j.tables_made = false;
+    }
+  }
+  const bool make_tables = planned == 0 && !j.tables_made;
+  const bool use_tables = planned != kNone && planned > 0 && j.tables_made;
+  std::vector<std::vector<float>> later_temb;  // the time embedding of planned steps 1 .., what the tables are made from
+  if (make_tables) {
+    later_temb.reserve(j.plan.size() - 1);
+    for (std::size_t s = 1; s < j.plan.size(); ++s) {
+      Result<RowTimesteps> later_rows = row_timesteps(j.plan[s].sigma_video, j.plan[s].sigma_audio);
+      if (!later_rows) return wrap("planned time embedding", std::move(later_rows).take_error());
+      Result<std::vector<float>> later = embed_time(later_rows.value().values);
+      if (!later) return wrap("planned time embedding", std::move(later).take_error());
+      later_temb.push_back(std::move(later).value());
+    }
+    j.tables.assign(j.plan.size(), std::vector<std::vector<float>>(dims.blocks));
+    host::trace_mark("plan_temb");
+  }
+  if (!curves) {
+    if (block->adaln_skipped() != use_tables) {
+      block->set_adaln_skipped(use_tables);
+      loaded = kNone;  // what the block holds was loaded under the other setting
+    }
+    if (!use_tables) run.time_embedding = temb.value();  // with curves, and with the tables, the modulation of each block is brought instead
+  }
+
   // Streaming that overlaps the compute: block i + 1's weights are queued as soon as block i's work is, into the set block i - 1 read, so its
   // copies wait for what the mark taken after block i - 1's run stands for. Block 0 is always loaded the original way (the device is idle at
   // the start of a step), and a block that cannot stream ahead turns the rest of the step back to the original sequence.
-  bool ahead = prefetch_wanted();
+  bool ahead = prefetch_wanted() && block->can_prefetch();
   std::uint64_t mark_before = 0;
   for (std::uint32_t i = 0; i < dims.blocks; ++i) {
     if (cancelled("before a block")) {
@@ -1061,6 +1149,7 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
       }
       run.modulation = modulation;
     }
+    if (use_tables) run.modulation = j.tables[planned][i];  // the layer is not read: the modulation this step needs of the block, made in the first
     host::trace_mark("blk_mod", i);
     if (ahead && i > 0 && block->has_prefetched()) {
       if (Status s = activate_block(i, timings); !s.ok()) return std::move(s).take_error();
@@ -1069,6 +1158,24 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
       return std::move(s).take_error();
     }
     host::trace_mark("blk_ready", i);
+    if (make_tables) {
+      // the AdaLN of every later step, now that this block's AdaLN layer is on the device: a few products of one to three rows each
+      std::vector<std::span<const float>> embeddings;
+      embeddings.reserve(later_temb.size());
+      for (const std::vector<float>& e : later_temb) embeddings.emplace_back(e);
+      Result<std::vector<std::vector<float>>> made = block->adaln_tables(embeddings);
+      if (!made) {
+        if (made.error().code == Errc::Cancelled) (void)ctx->synchronize();
+        return wrap(strf("block %u AdaLN tables", i).c_str(), std::move(made).take_error());
+      }
+      for (std::size_t s = 1; s < j.plan.size(); ++s) j.tables[s][i] = std::move(made.value()[s - 1]);
+      host::trace_mark("blk_tables", i);
+      // the products are done and fetched, the queue is empty: a cancel is not made to wait for the block's run as well
+      if (cancelled("after the AdaLN tables")) {
+        (void)ctx->synchronize();
+        return make_error(Errc::Cancelled, strf("H3 transformer: cancelled after block %u's AdaLN tables", i));
+      }
+    }
     run.layer = i;
     Result<BlockResult> done = block->run(run, false);
     host::trace_mark("blk_run_end", i);
@@ -1124,6 +1231,8 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
     timings.compute_s += seconds_since(waited);
   }
   host::trace_mark("blocks_end");
+  if (make_tables) j.tables_made = true;
+  if (use_tables) std::vector<std::vector<float>>().swap(j.tables[planned]);  // this step's tables are spent (the blocks copied theirs to the device)
 
   // the final layer
   const auto heading = Clock::now();
@@ -1363,6 +1472,7 @@ const TransformerDims& H3Transformer::dims() const noexcept { return impl_->dims
 DType H3Transformer::activation() const noexcept { return impl_->act; }
 
 Status H3Transformer::begin_job(const JobInputs& job) { return impl_->begin_job(job); }
+Status H3Transformer::plan_steps(std::span<const PlannedStep> steps) { return impl_->plan_steps(steps); }
 bool H3Transformer::has_job() const noexcept { return impl_->job.has_value(); }
 const PackedLayout& H3Transformer::layout() const { return impl_->job->layout; }
 const VedaLayout& H3Transformer::veda_layout() const { return impl_->job->veda; }

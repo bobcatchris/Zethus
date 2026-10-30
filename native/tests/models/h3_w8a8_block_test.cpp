@@ -93,7 +93,10 @@ class W8A8Weights final : public BlockWeightSource {
   }
 
   Result<LinearWeights> linear(LinearSlot slot) override {
-    if (slot == LinearSlot::Adaln) return base_.linear(slot);
+    if (slot == LinearSlot::Adaln) {
+      ++adaln_reads;
+      return base_.linear(slot);
+    }
     const Stored& st = stored_[index_of(slot)];
     LinearWeights w;
     w.out_features = st.out;
@@ -126,6 +129,7 @@ class W8A8Weights final : public BlockWeightSource {
   std::array<std::uint32_t, kLinearSlotCount> groups{{16, 256, 256, 256, 256, 256}};
   Status (*edit)(LinearSlot, ltx25::QuantizedLinear&){nullptr};  // changes what the rows say: damage, another shape, a bias
   int rows_asked{0};
+  int adaln_reads{0};  // how often the AdaLN layer was asked for (the one layer the source stores as floats)
 
  private:
   struct Stored {
@@ -1329,6 +1333,546 @@ ZT_TEST(h3_w8a8, the_embeddings_and_the_heads_inputs_formed_on_the_device_are_th
     ZT_CHECK(std::find(seen.begin(), seen.end(), "video_embeds") != seen.end());
     ZT_CHECK(std::find(seen.begin(), seen.end(), "hidden") != seen.end());
     ZT_CHECK(polls > device_polls + 8);
+  }
+}
+
+// ----------------------------------------------------------------------------------------- the AdaLN made ahead (the job's plan)
+
+// A run of `block` over `s` with the modulation brought instead of the time embedding.
+Result<BlockResult> run_with_modulation(Rig& rig, H3Block& block, const Sequence& s, std::span<const float> modulation) {
+  Result<RopeTables> rope = RopeTables::create(rig.ctx, rig.dims, rig.act, s.tokens, s.cos, s.sin);
+  ZT_REQUIRE_OK(rope);
+  BlockInputs in;
+  in.tokens = s.tokens;
+  in.x = s.x;
+  in.modulation = modulation;
+  in.segments = s.segments;
+  in.rope = &rope.value();
+  in.attention = Attention::Dense;
+  return block.run(in, false);
+}
+
+ZT_TEST(h3_w8a8, the_tables_of_a_block_are_its_own_adaln_bit_for_bit_and_a_skipped_layer_is_not_read) {
+  const BlockDims d = w8a8_dims();
+  W8A8Weights w0(d, 120), w1(d, 121), w2(d, 122);
+  Rig rig(DType::BF16);
+  // three sequences whose time embeddings have one, two and three rows (a segment's AdaLN row is the embedding's row times three, and a modality)
+  const Sequence one = make_sequence(d, 8, 1, {{0, 3, 0}, {3, 5, 2}}, 300);
+  const Sequence& two = rig.seq;
+  const Sequence three = make_sequence(d, 9, 3, {{0, 2, 8}, {2, 4, 4}, {6, 3, 1}}, 301);
+  const std::array<const Sequence*, 3> sequences{&one, &two, &three};
+  const std::array<std::span<const float>, 3> embeddings{std::span<const float>(one.temb), std::span<const float>(two.temb),
+                                                         std::span<const float>(three.temb)};
+
+  Result<H3Block> block = rig.make(w0, Mode::W8A8);
+  ZT_REQUIRE_OK(block);
+  ZT_CHECK(!block.value().adaln_skipped());
+  ZT_CHECK(!block.value().can_prefetch());  // the AdaLN layer is a float layer: it is read, and it is no W8A8 layer
+
+  // the AdaLN each run makes itself
+  std::vector<std::vector<float>> own;
+  for (const Sequence* s : sequences) {
+    Result<BlockResult> r = rig.run(block.value(), *s);
+    ZT_REQUIRE_OK(r);
+    own.push_back(r.value().x);
+    ZT_CHECK(!own.back().empty());
+  }
+  // the tables of the three embeddings, in one call: a run that brings one is the run that made its own, bit for bit
+  Result<std::vector<std::vector<float>>> tables = block.value().adaln_tables(embeddings);
+  ZT_REQUIRE_OK(tables);
+  ZT_REQUIRE_EQ(tables.value().size(), 3u);
+  for (std::size_t i = 0; i < 3; ++i) {
+    ZT_CHECK_EQ(tables.value()[i].size(), static_cast<std::size_t>(sequences[i]->temb_rows) * kModalities * kAdaChunks * d.hidden);
+    Result<BlockResult> r = run_with_modulation(rig, block.value(), *sequences[i], tables.value()[i]);
+    ZT_REQUIRE_OK(r);
+    ZT_CHECK(r.value().x == own[i]);
+  }
+  // asked again, in another order and by one at a time, the tables are the same ones (the scratch is reused: nothing of the first is left in it)
+  for (std::size_t i = 3; i-- > 0;) {
+    const std::array<std::span<const float>, 1> alone{embeddings[i]};
+    Result<std::vector<std::vector<float>>> again = block.value().adaln_tables(alone);
+    ZT_REQUIRE_OK(again);
+    ZT_REQUIRE_EQ(again.value().size(), 1u);
+    ZT_CHECK(again.value()[0] == tables.value()[i]);
+  }
+  {
+    const std::vector<float> not_a_row(d.time_dim + 1, 0.5F);
+    const std::array<std::span<const float>, 1> bad{std::span<const float>(not_a_row)};
+    ZT_CHECK_ERR_MSG(block.value().adaln_tables(bad), Errc::InvalidArgument, "whole number of rows");
+  }
+
+  // skipped: a reload does not read the layer, no table is made from it, and a run must bring the modulation
+  block.value().set_adaln_skipped(true);
+  ZT_CHECK(block.value().adaln_skipped());
+  ZT_CHECK(block.value().can_prefetch());
+  const H3Block::WeightDecodeCounts before = block.value().weight_decode_counts();
+  ZT_REQUIRE_OK(block.value().reload(w1));
+  const H3Block::WeightDecodeCounts after = block.value().weight_decode_counts();
+  ZT_CHECK_EQ(w1.adaln_reads, 0);
+  ZT_CHECK_EQ(after.host_layers, before.host_layers);  // the AdaLN layer is the one a reload decodes on the host
+  ZT_CHECK_EQ(after.int8_layers, before.int8_layers + 4);
+  ZT_CHECK_ERR_MSG(block.value().adaln_tables(embeddings), Errc::InvalidArgument, "does not hold");
+  ZT_CHECK_ERR_MSG(rig.run(block.value(), two), Errc::InvalidArgument, "skipped");
+  // the block reloaded under the skip is the block made from the new weights, run with the tables made from them
+  Result<H3Block> fresh = rig.make(w1, Mode::W8A8);
+  ZT_REQUIRE_OK(fresh);
+  Result<std::vector<std::vector<float>>> fresh_tables = fresh.value().adaln_tables(embeddings);
+  ZT_REQUIRE_OK(fresh_tables);
+  for (std::size_t i = 0; i < 3; ++i) {
+    Result<BlockResult> want = rig.run(fresh.value(), *sequences[i]);
+    ZT_REQUIRE_OK(want);
+    Result<BlockResult> got = run_with_modulation(rig, block.value(), *sequences[i], fresh_tables.value()[i]);
+    ZT_REQUIRE_OK(got);
+    ZT_CHECK(got.value().x == want.value().x);
+    ZT_CHECK(got.value().x != own[i]);  // another block: the weights really changed
+  }
+
+  // the block streams ahead while the layer is skipped, the AdaLN layer staying where it is
+  ZT_REQUIRE_OK(block.value().prefetch(w2, 0));
+  ZT_CHECK(block.value().has_prefetched());
+  ZT_REQUIRE_OK(block.value().activate_prefetched());
+  ZT_CHECK(!block.value().has_prefetched());
+  ZT_CHECK_EQ(w2.adaln_reads, 0);
+  Result<H3Block> fresh2 = rig.make(w2, Mode::W8A8);
+  ZT_REQUIRE_OK(fresh2);
+  Result<std::vector<std::vector<float>>> fresh2_tables = fresh2.value().adaln_tables(embeddings);
+  ZT_REQUIRE_OK(fresh2_tables);
+  for (std::size_t i = 0; i < 3; ++i) {
+    Result<BlockResult> want = rig.run(fresh2.value(), *sequences[i]);
+    ZT_REQUIRE_OK(want);
+    Result<BlockResult> got = run_with_modulation(rig, block.value(), *sequences[i], fresh2_tables.value()[i]);
+    ZT_REQUIRE_OK(got);
+    ZT_CHECK(got.value().x == want.value().x);
+  }
+  // and on to the next one, as a chain does
+  ZT_REQUIRE_OK(block.value().prefetch(w1, 0));
+  ZT_REQUIRE_OK(block.value().activate_prefetched());
+  {
+    Result<BlockResult> want = rig.run(fresh.value(), two);
+    ZT_REQUIRE_OK(want);
+    Result<BlockResult> got = run_with_modulation(rig, block.value(), two, fresh_tables.value()[1]);
+    ZT_REQUIRE_OK(got);
+    ZT_CHECK(got.value().x == want.value().x);
+  }
+
+  // the setting changed back drops the block that was staged, and the layer holds an earlier block's weights until a reload reads it
+  ZT_REQUIRE_OK(block.value().prefetch(w2, 0));
+  ZT_CHECK(block.value().has_prefetched());
+  block.value().set_adaln_skipped(false);
+  ZT_CHECK(!block.value().has_prefetched());
+  ZT_CHECK(!block.value().can_prefetch());
+  ZT_CHECK_ERR_MSG(rig.run(block.value(), two), Errc::InvalidArgument, "reload before running");
+  ZT_CHECK_ERR_MSG(block.value().adaln_tables(embeddings), Errc::InvalidArgument, "does not hold");
+  const int reads = w2.adaln_reads;
+  ZT_REQUIRE_OK(block.value().reload(w2));
+  ZT_CHECK_EQ(w2.adaln_reads, reads + 1);
+  Result<BlockResult> mended = rig.run(block.value(), two);
+  ZT_REQUIRE_OK(mended);
+  Result<BlockResult> want = rig.run(fresh2.value(), two);
+  ZT_REQUIRE_OK(want);
+  ZT_CHECK(mended.value().x == want.value().x);
+
+  // a block that was never reloaded under the skip, only streamed ahead, holds an earlier block's AdaLN weights just the same
+  {
+    Result<H3Block> streamed = rig.make(w0, Mode::W8A8);
+    ZT_REQUIRE_OK(streamed);
+    streamed.value().set_adaln_skipped(true);
+    ZT_REQUIRE_OK(streamed.value().prefetch(w1, 0));
+    ZT_REQUIRE_OK(streamed.value().activate_prefetched());
+    streamed.value().set_adaln_skipped(false);
+    ZT_CHECK_ERR_MSG(rig.run(streamed.value(), two), Errc::InvalidArgument, "reload before running");
+    ZT_CHECK_ERR_MSG(streamed.value().adaln_tables(embeddings), Errc::InvalidArgument, "does not hold");
+    ZT_REQUIRE_OK(streamed.value().reload(w1));  // and a reload that reads the layer is what mends it
+    Result<BlockResult> mended_run = rig.run(streamed.value(), two);
+    ZT_REQUIRE_OK(mended_run);
+    Result<BlockResult> block1_run = rig.run(fresh.value(), two);  // block 1's own run: `fresh` was made from w1
+    ZT_REQUIRE_OK(block1_run);
+    ZT_CHECK(mended_run.value().x == block1_run.value().x);
+  }
+
+  // a block made without AdaLN has no tables to make
+  Result<H3Block> bare = make_streaming_block(rig, w0, Mode::W8A8);
+  ZT_REQUIRE_OK(bare);
+  ZT_CHECK_ERR_MSG(bare.value().adaln_tables(embeddings), Errc::InvalidArgument, "no AdaLN weights");
+}
+
+// The streaming model with its blocks' AdaLN layers (what the FL2VA checkpoint's blocks carry), not the curves'.
+TransformerDims adaln_dims() {
+  TransformerDims t = streaming_dims();
+  t.adaln_curve_grid = 0;
+  return t;
+}
+
+int adaln_reads(StreamingModel& model, const TransformerDims& dims) {
+  int total = 0;
+  for (std::uint32_t i = 0; i < dims.blocks; ++i) total += model.block(i).adaln_reads;
+  return total;
+}
+
+// One transformer, one job over `latents`, and a forward for each of `forwards` (their noise levels, the latents the same); `announce`, when
+// given, is the job's plan, handed over before the first.
+Steps run_sigmas(host::Context& ctx, StreamingModel& model, const TransformerDims& dims, const JobData& job, const StepData& latents,
+                 const std::vector<PlannedStep>& forwards, const TransformerOptions& options, const std::vector<PlannedStep>* announce) {
+  Result<H3Transformer> t = H3Transformer::create(ctx, dims, DType::BF16, model, options);
+  ZT_REQUIRE_OK(t);
+  JobInputs in;
+  in.layout = job.spec;
+  in.text_states = job.text;
+  in.condition_rows = job.condition;
+  ZT_REQUIRE_OK(t.value().begin_job(in));
+  if (announce != nullptr) ZT_REQUIRE_OK(t.value().plan_steps(*announce));
+  StepInputs si;
+  si.video = latents.video;
+  si.audio = latents.audio;
+  Steps steps;
+  for (const PlannedStep& sigma : forwards) {
+    si.sigma_video = sigma.sigma_video;
+    si.sigma_audio = sigma.sigma_audio;
+    Result<StepOutputs> out = t.value().forward(si);
+    ZT_REQUIRE_OK(out);
+    steps.video.push_back(out.value().video);
+    steps.audio.push_back(out.value().audio);
+    steps.prefetched.push_back(out.value().timings.prefetched_blocks);
+    steps.device_layers.push_back(out.value().timings.device_decoded_layers);
+    steps.host_layers.push_back(out.value().timings.host_decoded_layers);
+  }
+  return steps;
+}
+
+void check_same_values(const Steps& got, const Steps& want) {
+  ZT_REQUIRE_EQ(got.video.size(), want.video.size());
+  for (std::size_t i = 0; i < want.video.size(); ++i) {
+    if (!(got.video[i] == want.video[i]) || !(got.audio[i] == want.audio[i])) {
+      zt::record_failure(__FILE__, __LINE__, strf("step %zu is not the step the model makes without the plan", i + 1));
+    }
+  }
+}
+
+ZT_TEST(h3_w8a8, a_job_that_announces_its_steps_reads_each_blocks_adaln_layer_once_and_streams_the_rest_ahead_with_the_same_values) {
+  const TransformerDims dims = adaln_dims();
+  const JobData job = make_job(dims, 91);
+  const StepData latents = make_step(job.spec, 92, 0.0F, 0.0F);
+  host::Context ctx = mock_context();
+  // four steps, the audio's level equal to the video's in the second (a timestep row fewer in the embedding)
+  const std::vector<PlannedStep> sigmas{{0.7F, 0.45F}, {0.6F, 0.6F}, {0.3F, 0.2F}, {0.1F, 0.05F}};
+  const std::uint64_t blocks = dims.blocks;
+  const int steps = static_cast<int>(sigmas.size());
+
+  StreamingModel plain_model(dims, 12), planned_model(dims, 12);
+  const Steps plain = run_sigmas(ctx, plain_model, dims, job, latents, sigmas, streaming_options(true), nullptr);
+  const Steps planned = run_sigmas(ctx, planned_model, dims, job, latents, sigmas, streaming_options(true), &sigmas);
+  check_same_values(planned, plain);
+  ZT_REQUIRE_EQ(plain.video.size(), sigmas.size());
+  ZT_CHECK(std::any_of(plain.video[0].begin(), plain.video[0].end(), [](float v) { return v != 0.0F; }));
+  ZT_CHECK(plain.video[1] != plain.video[0]);  // the steps differ: their noise levels do
+
+  // without the plan the AdaLN layer rides with every block of every step, and the block that carries it does not stream ahead
+  ZT_CHECK_EQ(adaln_reads(plain_model, dims), static_cast<int>(blocks) * steps);
+  for (std::size_t i = 0; i < sigmas.size(); ++i) {
+    ZT_CHECK_EQ(plain.prefetched[i], 0u);
+    ZT_CHECK_EQ(plain.host_layers[i], i == 0 ? blocks - 1 : blocks);  // the first step's first block is the one create made
+  }
+  // with it the first step is that same sequence, and no later step reads the layer: its other four layers stream ahead
+  ZT_CHECK_EQ(adaln_reads(planned_model, dims), static_cast<int>(blocks));
+  ZT_CHECK_EQ(planned.prefetched[0], 0u);
+  ZT_CHECK_EQ(planned.host_layers[0], blocks - 1);
+  for (std::size_t i = 1; i < sigmas.size(); ++i) {
+    ZT_CHECK_EQ(planned.prefetched[i], blocks - 1);
+    ZT_CHECK_EQ(planned.host_layers[i], 0u);
+  }
+  for (std::size_t i = 0; i < sigmas.size(); ++i) ZT_CHECK_EQ(planned.device_layers[i], plain.device_layers[i]);  // counted the same either way
+
+  // every way the layers can be taken, with and without streaming ahead and with the engine's call casts: the plan changes no value
+  for (const bool prefetch : {true, false}) {
+    for (const Mode mode : {Mode::W8A8, Mode::W8A16}) {
+      for (const bool casts : {false, true}) {
+        TransformerOptions options = streaming_options(prefetch, mode);
+        options.engine_call_casts = casts;
+        StreamingModel a(dims, 13), b(dims, 13);
+        const Steps want = run_sigmas(ctx, a, dims, job, latents, sigmas, options, nullptr);
+        const Steps got = run_sigmas(ctx, b, dims, job, latents, sigmas, options, &sigmas);
+        check_same_values(got, want);
+        ZT_CHECK_EQ(adaln_reads(b, dims), static_cast<int>(blocks));
+        ZT_CHECK_EQ(adaln_reads(a, dims), static_cast<int>(blocks) * steps);
+        for (std::size_t i = 0; i < sigmas.size(); ++i) {
+          ZT_CHECK_EQ(want.prefetched[i], 0u);
+          ZT_CHECK_EQ(got.prefetched[i], prefetch && mode == Mode::W8A8 && i > 0 ? blocks - 1 : 0u);
+        }
+      }
+    }
+  }
+
+  // the switches: the option, and the diagnostic variable (a value other than "0" is no switch)
+  {
+    TransformerOptions off = streaming_options(true);
+    off.adaln_ahead = false;
+    StreamingModel m(dims, 12);
+    const Steps got = run_sigmas(ctx, m, dims, job, latents, sigmas, off, &sigmas);
+    check_same_values(got, plain);
+    ZT_CHECK_EQ(adaln_reads(m, dims), static_cast<int>(blocks) * steps);
+    for (std::size_t i = 0; i < sigmas.size(); ++i) ZT_CHECK_EQ(got.prefetched[i], 0u);
+  }
+  {
+    EnvVariable variable("ZETHUS_H3_ADALN_AHEAD", "0");
+    StreamingModel m(dims, 12);
+    const Steps got = run_sigmas(ctx, m, dims, job, latents, sigmas, streaming_options(true), &sigmas);
+    check_same_values(got, plain);
+    ZT_CHECK_EQ(adaln_reads(m, dims), static_cast<int>(blocks) * steps);
+  }
+  {
+    EnvVariable variable("ZETHUS_H3_ADALN_AHEAD", "1");
+    StreamingModel m(dims, 12);
+    const Steps got = run_sigmas(ctx, m, dims, job, latents, sigmas, streaming_options(true), &sigmas);
+    check_same_values(got, plain);
+    ZT_CHECK_EQ(adaln_reads(m, dims), static_cast<int>(blocks));
+  }
+
+  // a job of one step has nothing to make ahead; the same step twice in a plan is two planned steps
+  {
+    StreamingModel m(dims, 12);
+    const std::vector<PlannedStep> first{sigmas[0]};
+    const Steps got = run_sigmas(ctx, m, dims, job, latents, first, streaming_options(true), &first);
+    ZT_CHECK_EQ(adaln_reads(m, dims), static_cast<int>(blocks));
+    ZT_CHECK_EQ(got.prefetched[0], 0u);
+  }
+  {
+    const std::vector<PlannedStep> twice{sigmas[0], sigmas[0], sigmas[2]};
+    StreamingModel a(dims, 12), b(dims, 12);
+    const Steps want = run_sigmas(ctx, a, dims, job, latents, twice, streaming_options(true), nullptr);
+    const Steps got = run_sigmas(ctx, b, dims, job, latents, twice, streaming_options(true), &twice);
+    check_same_values(got, want);
+    ZT_CHECK_EQ(adaln_reads(b, dims), static_cast<int>(blocks));
+    ZT_CHECK_EQ(got.prefetched[1], blocks - 1);
+    ZT_CHECK_EQ(got.prefetched[2], blocks - 1);
+  }
+}
+
+ZT_TEST(h3_w8a8, a_forward_that_is_not_the_next_planned_step_ends_the_plan_and_the_model_goes_on_without_one) {
+  const TransformerDims dims = adaln_dims();
+  const JobData job = make_job(dims, 93);
+  const StepData latents = make_step(job.spec, 94, 0.0F, 0.0F);
+  host::Context ctx = mock_context();
+  const std::vector<PlannedStep> sigmas{{0.7F, 0.45F}, {0.6F, 0.6F}, {0.3F, 0.2F}, {0.1F, 0.05F}};
+  const std::uint64_t blocks = dims.blocks;
+  const int steps = static_cast<int>(sigmas.size());
+
+  // the second call is the third planned step: the plan ends there, and the layer is read again from then on
+  {
+    const std::vector<PlannedStep> order{sigmas[0], sigmas[2], sigmas[1], sigmas[3]};
+    StreamingModel a(dims, 14), b(dims, 14);
+    const Steps want = run_sigmas(ctx, a, dims, job, latents, order, streaming_options(true), nullptr);
+    const Steps got = run_sigmas(ctx, b, dims, job, latents, order, streaming_options(true), &sigmas);
+    check_same_values(got, want);
+    ZT_CHECK_EQ(adaln_reads(b, dims), static_cast<int>(blocks) * steps);
+    for (std::size_t i = 1; i < order.size(); ++i) {
+      ZT_CHECK_EQ(got.prefetched[i], 0u);
+      ZT_CHECK_EQ(got.host_layers[i], blocks);
+    }
+  }
+  // fewer steps announced than run: the planned ones take their tables, and the call after the last of them ends the plan
+  {
+    const std::vector<PlannedStep> two{sigmas[0], sigmas[1]};
+    StreamingModel a(dims, 14), b(dims, 14);
+    const Steps want = run_sigmas(ctx, a, dims, job, latents, sigmas, streaming_options(true), nullptr);
+    const Steps got = run_sigmas(ctx, b, dims, job, latents, sigmas, streaming_options(true), &two);
+    check_same_values(got, want);
+    ZT_CHECK_EQ(got.host_layers[1], 0u);
+    ZT_CHECK_EQ(got.prefetched[1], blocks - 1);
+    for (std::size_t i = 2; i < sigmas.size(); ++i) {
+      ZT_CHECK_EQ(got.prefetched[i], 0u);
+      ZT_CHECK_EQ(got.host_layers[i], blocks);
+    }
+  }
+  // a step the plan has already passed is no planned step either
+  {
+    const std::vector<PlannedStep> replay{sigmas[0], sigmas[1], sigmas[1], sigmas[2]};
+    StreamingModel a(dims, 14), b(dims, 14);
+    const Steps want = run_sigmas(ctx, a, dims, job, latents, replay, streaming_options(true), nullptr);
+    const Steps got = run_sigmas(ctx, b, dims, job, latents, replay, streaming_options(true), &sigmas);
+    check_same_values(got, want);
+    ZT_CHECK_EQ(got.host_layers[1], 0u);
+    ZT_CHECK_EQ(got.host_layers[2], blocks);
+    ZT_CHECK_EQ(got.host_layers[3], blocks);
+  }
+
+  // what the plan is handed is checked: a job, finite noise levels
+  {
+    StreamingModel model(dims, 14);
+    Result<H3Transformer> t = H3Transformer::create(ctx, dims, DType::BF16, model, streaming_options(true));
+    ZT_REQUIRE_OK(t);
+    ZT_CHECK_ERR_MSG(t.value().plan_steps(sigmas), Errc::InvalidArgument, "needs a job");
+    JobInputs in;
+    in.layout = job.spec;
+    in.text_states = job.text;
+    in.condition_rows = job.condition;
+    ZT_REQUIRE_OK(t.value().begin_job(in));
+    const std::vector<PlannedStep> broken{{0.5F, 0.5F}, {std::numeric_limits<float>::quiet_NaN(), 0.4F}};
+    ZT_CHECK_ERR_MSG(t.value().plan_steps(broken), Errc::InvalidArgument, "planned step 2");
+    ZT_CHECK_OK(t.value().plan_steps(sigmas));
+  }
+
+  // a model with AdaLN curves has no layer to skip: the plan changes nothing there, and its blocks stream ahead as they did
+  {
+    const TransformerDims curves = streaming_dims();
+    const JobData curve_job = make_job(curves, 95);
+    const StepData curve_latents = make_step(curve_job.spec, 96, 0.0F, 0.0F);
+    StreamingModel a(curves, 15), b(curves, 15);
+    const Steps want = run_sigmas(ctx, a, curves, curve_job, curve_latents, sigmas, streaming_options(true), nullptr);
+    const Steps got = run_sigmas(ctx, b, curves, curve_job, curve_latents, sigmas, streaming_options(true), &sigmas);
+    check_same_values(got, want);
+    for (std::size_t i = 0; i < sigmas.size(); ++i) {
+      ZT_CHECK_EQ(got.prefetched[i], static_cast<std::uint64_t>(curves.blocks) - 1);
+      ZT_CHECK_EQ(want.prefetched[i], static_cast<std::uint64_t>(curves.blocks) - 1);
+    }
+  }
+}
+
+ZT_TEST(h3_w8a8, a_cancel_in_the_step_that_makes_the_tables_leaves_a_transformer_whose_next_job_is_the_unplanned_one) {
+  const TransformerDims dims = adaln_dims();
+  const JobData job = make_job(dims, 97);
+  const StepData latents = make_step(job.spec, 98, 0.0F, 0.0F);
+  host::Context ctx = mock_context();
+  const std::vector<PlannedStep> sigmas{{0.7F, 0.45F}, {0.6F, 0.6F}, {0.3F, 0.2F}};
+
+  StreamingModel reference(dims, 16);
+  const Steps want = run_sigmas(ctx, reference, dims, job, latents, sigmas, streaming_options(true), nullptr);
+
+  StreamingModel model(dims, 16);
+  int polls = 0, cancel_at = 0;
+  TransformerOptions options = streaming_options(true);
+  options.cancel = [&]() { return ++polls == cancel_at; };
+  Result<H3Transformer> t = H3Transformer::create(ctx, dims, DType::BF16, model, options);
+  ZT_REQUIRE_OK(t);
+  JobInputs in;
+  in.layout = job.spec;
+  in.text_states = job.text;
+  in.condition_rows = job.condition;
+  StepInputs si;
+  si.video = latents.video;
+  si.audio = latents.audio;
+  const auto set_step = [&si, &sigmas](std::size_t i) {
+    si.sigma_video = sigmas[i].sigma_video;
+    si.sigma_audio = sigmas[i].sigma_audio;
+  };
+
+  // one job, planned, whose first step is cancelled at `point` (the polls are counted from the step's start); then, with no cancel, what follows
+  // is run twice: the same job going on, and a new job on the same transformer. Both are the job that was never cancelled.
+  const auto check_job = [&](const char* what, int point) {
+    for (std::size_t i = 0; i < sigmas.size(); ++i) {
+      set_step(i);
+      Result<StepOutputs> next = t.value().forward(si);
+      ZT_REQUIRE_OK(next);
+      if (!(next.value().video == want.video[i]) || !(next.value().audio == want.audio[i])) {
+        zt::record_failure(__FILE__, __LINE__, strf("step %zu of %s after a cancel at poll %d differs from the unplanned job", i + 1, what, point));
+      }
+    }
+  };
+  int cancelled = 0, completed_at = -1;
+  for (int point = 1; point <= 300; ++point) {
+    cancel_at = 0;  // no point is the cancel's while a job begins
+    ZT_REQUIRE_OK(t.value().begin_job(in));
+    ZT_REQUIRE_OK(t.value().plan_steps(sigmas));
+    cancel_at = point;
+    polls = 0;
+    set_step(0);
+    Result<StepOutputs> out = t.value().forward(si);
+    if (out.ok()) {  // the point is past the last poll of the step that makes the tables: every earlier point has been tried
+      completed_at = point;
+      ZT_CHECK(out.value().video == want.video[0]);
+      break;
+    }
+    ZT_CHECK_EQ(static_cast<int>(out.error().code), static_cast<int>(Errc::Cancelled));
+    ++cancelled;
+    cancel_at = 0;
+    check_job("the same job", point);
+    ZT_REQUIRE_OK(t.value().begin_job(in));
+    ZT_REQUIRE_OK(t.value().plan_steps(sigmas));
+    check_job("a new job", point);
+  }
+  std::printf("  cancelled at %d points of the step that makes the tables, which polls %d times\n", cancelled, completed_at - 1);
+  ZT_CHECK(cancelled >= 8);
+  ZT_CHECK(completed_at > 0);
+
+  // and in the step after it, which brings its tables to blocks whose AdaLN layer is skipped and streams their other layers ahead
+  int cancelled_later = 0, later_completed_at = -1;
+  for (int point = 1; point <= 300; ++point) {
+    cancel_at = 0;
+    ZT_REQUIRE_OK(t.value().begin_job(in));
+    ZT_REQUIRE_OK(t.value().plan_steps(sigmas));
+    set_step(0);
+    Result<StepOutputs> first = t.value().forward(si);
+    ZT_REQUIRE_OK(first);
+    cancel_at = point;
+    polls = 0;
+    set_step(1);
+    Result<StepOutputs> out = t.value().forward(si);
+    if (out.ok()) {
+      later_completed_at = point;
+      ZT_CHECK(out.value().video == want.video[1]);
+      break;
+    }
+    ZT_CHECK_EQ(static_cast<int>(out.error().code), static_cast<int>(Errc::Cancelled));
+    ++cancelled_later;
+    cancel_at = 0;
+    check_job("the same job (a later step)", point);
+    ZT_REQUIRE_OK(t.value().begin_job(in));
+    ZT_REQUIRE_OK(t.value().plan_steps(sigmas));
+    check_job("a new job (a later step)", point);
+  }
+  std::printf("  cancelled at %d points of the step after it, which polls %d times\n", cancelled_later, later_completed_at - 1);
+  ZT_CHECK(cancelled_later >= 8);
+  ZT_CHECK(later_completed_at > 0);
+}
+
+ZT_TEST(h3_w8a8, a_plan_that_needs_more_host_memory_than_its_budget_is_cut_where_it_runs_out_and_the_steps_past_the_cut_run_without_one) {
+  const TransformerDims dims = adaln_dims();
+  const JobData job = make_job(dims, 99);
+  const StepData latents = make_step(job.spec, 100, 0.0F, 0.0F);
+  host::Context ctx = mock_context();
+  // six steps, five after the first, none of them with equal levels (a timestep row each for the video and the audio, at least two a step)
+  const std::vector<PlannedStep> sigmas{{0.9F, 0.8F}, {0.7F, 0.45F}, {0.6F, 0.5F}, {0.3F, 0.2F}, {0.1F, 0.05F}, {0.08F, 0.03F}};
+  const std::uint64_t blocks = dims.blocks;
+  const int steps = static_cast<int>(sigmas.size());
+  // a timestep row of every block's table: kModalities * kAdaChunks * hidden floats
+  const std::uint64_t row_bytes = static_cast<std::uint64_t>(kModalities) * kAdaChunks * dims.block.hidden * sizeof(float) * blocks;
+
+  StreamingModel reference(dims, 17);
+  const Steps want = run_sigmas(ctx, reference, dims, job, latents, sigmas, streaming_options(true), nullptr);
+
+  // room for five timestep rows: two steps of two rows, or one of three (a step has two or three rows); never the five steps
+  {
+    TransformerOptions options = streaming_options(true);
+    options.adaln_tables_bytes = row_bytes * 5;
+    StreamingModel m(dims, 17);
+    const Steps got = run_sigmas(ctx, m, dims, job, latents, sigmas, options, &sigmas);
+    check_same_values(got, want);
+    int planned_steps = 0;  // the steps after the first that did not read the layer: they come first, and the cut ends them
+    while (planned_steps + 1 < steps && got.host_layers[planned_steps + 1] == 0) ++planned_steps;
+    ZT_CHECK(planned_steps >= 1);
+    ZT_CHECK(planned_steps <= 2);
+    for (int i = planned_steps + 1; i < steps; ++i) {
+      ZT_CHECK_EQ(got.host_layers[i], blocks);
+      ZT_CHECK_EQ(got.prefetched[i], 0u);
+    }
+    for (int i = 1; i <= planned_steps; ++i) ZT_CHECK_EQ(got.prefetched[i], blocks - 1);
+    ZT_CHECK_EQ(adaln_reads(m, dims), static_cast<int>(blocks) * (steps - planned_steps));
+  }
+  // no room for a step: no plan at all
+  {
+    TransformerOptions options = streaming_options(true);
+    options.adaln_tables_bytes = 0;
+    StreamingModel m(dims, 17);
+    const Steps got = run_sigmas(ctx, m, dims, job, latents, sigmas, options, &sigmas);
+    check_same_values(got, want);
+    ZT_CHECK_EQ(adaln_reads(m, dims), static_cast<int>(blocks) * steps);
+    for (int i = 0; i < steps; ++i) ZT_CHECK_EQ(got.prefetched[i], 0u);
+  }
+  // the default holds all five
+  {
+    StreamingModel m(dims, 17);
+    const Steps got = run_sigmas(ctx, m, dims, job, latents, sigmas, streaming_options(true), &sigmas);
+    check_same_values(got, want);
+    ZT_CHECK_EQ(adaln_reads(m, dims), static_cast<int>(blocks));
   }
 }
 

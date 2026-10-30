@@ -301,6 +301,26 @@ class H3Block {
   Status prefetch(BlockWeightSource& weights, std::uint64_t after_mark);
   Status activate_prefetched();
   bool has_prefetched() const noexcept;
+  // Whether prefetch would take the block's layers: every layer it reloads is a W8A8 layer (the AdaLN layer not counted while it is skipped).
+  // False is what prefetch says as Errc::Unsupported, asked without the attempt.
+  bool can_prefetch() const noexcept;
+
+  // The AdaLN layer is the largest of a block of the real checkpoint (260 of its 645 MB) and a step reads it with one to three rows of time
+  // embedding, a product of a few hundred microseconds. It is also the one layer of the block that is not a W8A8 layer, so a block that carries
+  // it reloads the layer every step and cannot stream ahead. What the AdaLN makes depends on the time embedding alone, and a job knows the time
+  // embedding of every one of its steps before the first begins, so its products for all the steps are made once, while the weights are on the
+  // device:
+  //
+  //   adaln_tables(embeddings)   for each entry (one step's time embedding, [rows, time_dim]) the modulation a run with it would make,
+  //                              [rows * kModalities, kAdaChunks, hidden] float32: the shape of BlockInputs::modulation. The operations are
+  //                              the run's own, in the shapes the run gives them, on the same weights, so the values are the run's bit for
+  //                              bit. The block must hold its AdaLN weights (not skipped, made with AdaLN). The device is waited for.
+  //   set_adaln_skipped(true)    from now on reload and prefetch leave the AdaLN layer alone (its device buffers keep what they hold) and
+  //                              every run must bring BlockInputs::modulation, which it does with the tables above. false makes the next
+  //                              reload read the layer again, and the caller reloads before running. Discards a prefetched block.
+  Result<std::vector<std::vector<float>>> adaln_tables(std::span<const std::span<const float>> time_embeddings);
+  void set_adaln_skipped(bool skipped) noexcept;
+  bool adaln_skipped() const noexcept;
 
   // Runs the block on one sequence. With capture_stages the intermediate tensors come back too, in the order the engine golden lists
   // them ("adaln" as [6, rows, hidden], "n1", "qkv" as [T, 3 * inner], "qn", "kn", "qr", "kr", "probs" [heads, T, T] for the dense

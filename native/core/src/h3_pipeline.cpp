@@ -1042,6 +1042,13 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
   inputs.text_states = input.text_states;
   inputs.condition_rows = condition_rows;
   if (Status s = transformer.begin_job(inputs); !s.ok()) return std::move(s).take_error();
+  {
+    // The steps are known before the first begins: what depends on them alone (the blocks' AdaLN products, for a model that has the layer) the
+    // transformer makes once, in the first step, instead of reading the layer again in every one (TransformerOptions::adaln_ahead).
+    std::vector<PlannedStep> planned(steps);
+    for (std::uint32_t s = 0; s < steps; ++s) planned[s] = PlannedStep{schedule->video[s], schedule->audio[s]};
+    if (Status s = transformer.plan_steps(planned); !s.ok()) return std::move(s).take_error();
+  }
   result.packed_tokens = transformer.layout().tokens;
   double tau_start = 0.0;
   if (sparse) {

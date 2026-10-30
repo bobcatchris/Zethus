@@ -162,6 +162,25 @@ struct TransformerOptions {
   // values are the same either way, bit for bit.
   enum class ConvertRows : std::uint8_t { Auto, Off, On };
   ConvertRows convert_rows{ConvertRows::Auto};
+  // A block of the real FL2VA checkpoint carries an AdaLN layer, 260 of its 645 MB, that is read with one to three rows of time embedding, and
+  // is no W8A8 layer: every step reloads it with the rest and the block cannot stream ahead (the weights wait ~73 ms a block, 3.7 s of a step of
+  // 13.5 s at 124 frames, and all of a step of 3.9 s at 22). What it makes depends on the time embedding alone, which a job that announced its
+  // steps (H3Transformer::plan_steps) knows for every one of them: the first step makes the AdaLN products of all the steps while each block's
+  // layer is on the device for its own, and from the second step on the layer is not read at all, the other four layers stream ahead, and the
+  // blocks take their modulation from the tables. The values are the same either way, bit for bit. false, or ZETHUS_H3_ADALN_AHEAD=0 in the
+  // environment (a diagnostic, read when the steps are announced), keeps the layer in every step. Ignored for a model with AdaLN curves, whose
+  // blocks have no such layer.
+  bool adaln_ahead{true};
+  // What the job's AdaLN tables may hold in host memory (the tables of every step after the first, for every block: a timestep row is 387 KB a block
+  // at 5376 wide, and a step has one to three rows). A plan that needs more is cut where it runs out, and the steps past the cut run the way a job
+  // without a plan runs them.
+  std::uint64_t adaln_tables_bytes{std::uint64_t{2} << 30};
+};
+
+// The noise levels of one step of a job, the pair StepInputs carries.
+struct PlannedStep {
+  float sigma_video{0.0F};
+  float sigma_audio{0.0F};
 };
 
 struct JobInputs {
@@ -227,6 +246,12 @@ class H3Transformer {
   // Prepares a job: the layout, the RoPE tables, the text and keyframe embeddings. Replaces the previous job. The text is refined
   // here, so this is the call that streams the two refiner blocks.
   Status begin_job(const JobInputs& job);
+  // Announces the steps the current job will run, in order (the pipeline has its schedule before the first step); call it after begin_job and
+  // before the first forward. A model whose blocks carry their own AdaLN layers (no AdaLN curves) then makes the AdaLN products of all the steps
+  // in the first one and does not read those layers again (TransformerOptions::adaln_ahead). Each forward is matched against the plan, in order,
+  // on its two noise levels; one that is not the next planned step ends the plan, and the model goes on the way it does without one. A job of
+  // fewer than two steps, a model with curves and a transformer with the option off take the plan and do nothing with it.
+  Status plan_steps(std::span<const PlannedStep> steps);
   bool has_job() const noexcept;
   // The current job's packed layout and the spans the Veda module tiles (an attention provider sets its per-job state from them).
   const PackedLayout& layout() const;
