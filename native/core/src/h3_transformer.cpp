@@ -1,6 +1,7 @@
 #include "zethus/core/h3_transformer.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -10,7 +11,17 @@
 
 #include "ltx25_device.hpp"
 #include "ltx25_stage_ops.hpp"
+#include "zethus/core/h3_pdd.hpp"
 #include "zethus/runtime/strutil.hpp"
+
+// The float32 arithmetic done on the host here (the curve embedding, the AdaLN of the curves, the final layer's modulation) is written in
+// the order the engine's tensor operations do it, one rounding per operation; a fused multiply-add of the compiler's choosing would round
+// differently. The two places that do fuse (torch.lerp's) call std::fma themselves.
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#elif defined(_MSC_VER)
+#pragma fp_contract(off)
+#endif
 
 namespace zethus::h3 {
 namespace {
@@ -40,17 +51,69 @@ constexpr const char* kAudioHead = "final_layer.audio_out";
 constexpr const char* kFinalNorm = "final_layer.norm.weight";
 constexpr const char* kRefinerNorm = "token_refiner.final_norm.weight";
 constexpr const char* kInvFreq = "rope.inv_freq";
+// FastH3's: the AdaLN curve table, each block's AdaLN layer (by block index) and the stacked PDD heads.
+constexpr const char* kCurveTable = "adaln_t_table";
+constexpr const char* kPddVideo = "pdd_heads.video_out";
+constexpr const char* kPddAudio = "pdd_heads.audio_out";
 
 constexpr std::uint32_t kNone = 0xFFFFFFFFu;  // no block's weights are in the streaming block
 
 Status check_dims(const TransformerDims& d) {
   if (d.blocks == 0) return make_error(Errc::InvalidArgument, "H3 transformer: a model needs at least one block");
-  if (d.text_dim == 0 || d.time_hidden == 0) return make_error(Errc::InvalidArgument, "H3 transformer: every dimension must be non-zero");
-  if (d.time_freq == 0 || d.time_freq % 2 != 0) {
-    return make_error(Errc::InvalidArgument, strf("H3 transformer: the time sinusoid has %u values, an even count is needed", d.time_freq));
+  if (d.text_dim == 0) return make_error(Errc::InvalidArgument, "H3 transformer: every dimension must be non-zero");
+  if (d.adaln_curve_grid == 0) {
+    // the time embedder's own dimensions: the curves have none
+    if (d.time_hidden == 0) return make_error(Errc::InvalidArgument, "H3 transformer: every dimension must be non-zero");
+    if (d.time_freq == 0 || d.time_freq % 2 != 0) {
+      return make_error(Errc::InvalidArgument, strf("H3 transformer: the time sinusoid has %u values, an even count is needed", d.time_freq));
+    }
+  } else if (d.adaln_curve_grid < 2 || d.block.time_dim == 0) {
+    return make_error(Errc::InvalidArgument, strf("H3 transformer: an AdaLN curve table needs at least two rows of at least one value, got %u rows of %u",
+                                                  d.adaln_curve_grid, d.block.time_dim));
+  }
+  if (d.pdd_steps == 1) {
+    return make_error(Errc::InvalidArgument, "H3 transformer: a PDD head stack needs at least two heads (0 is a plain head)");
   }
   if (!(d.final_norm_eps >= 0.0F) || !std::isfinite(d.final_norm_eps)) {
     return make_error(Errc::InvalidArgument, "H3 transformer: final_norm_eps must be finite and not negative");
+  }
+  return {};
+}
+
+// out[r, o] = float32(sum_k weight[o, k] * input[r, k] + bias[o]): the float32 Linear of an AdaLN curve layer with a float64 accumulator,
+// rounded once. (The engine's float32 GEMM rounds as it goes, so the two agree to a few float32 ulp.)
+std::vector<float> host_linear(const LinearWeights& layer, std::span<const float> input, std::size_t rows) {
+  const std::size_t in = layer.in_features, out = layer.out_features;
+  std::vector<double> x(input.begin(), input.end());
+  std::vector<float> result(rows * out);
+  for (std::size_t r = 0; r < rows; ++r) {
+    const double* xr = x.data() + r * in;
+    for (std::size_t o = 0; o < out; ++o) {
+      const float* w = layer.weight.data() + o * in;
+      double acc = layer.bias.empty() ? 0.0 : static_cast<double>(layer.bias[o]);
+      for (std::size_t k = 0; k < in; ++k) acc += static_cast<double>(w[k]) * xr[k];
+      result[r * out + o] = static_cast<float>(acc);
+    }
+  }
+  return result;
+}
+
+// A curve layer as the host reads it: float32, the shape the model needs, nothing to rotate.
+Status check_curve_layer(const LinearWeights& layer, const std::string& name, std::uint64_t out, std::uint32_t in) {
+  if (layer.out_features != out || layer.in_features != in) {
+    return make_error(Errc::InvalidArgument, strf("H3 transformer: AdaLN layer '%s' is %u x %u, the model needs %llu x %u", name.c_str(), layer.out_features,
+                                                  layer.in_features, static_cast<unsigned long long>(out), in));
+  }
+  if (layer.rotation_group != 0) {
+    return make_error(Errc::Unsupported, strf("H3 transformer: AdaLN layer '%s' is a ConvRot layer; the curves' layers are plain float32", name.c_str()));
+  }
+  if (layer.weight.size() != out * in) {
+    return make_error(Errc::InvalidArgument, strf("H3 transformer: AdaLN layer '%s' holds %zu weights for %llu x %u", name.c_str(), layer.weight.size(),
+                                                  static_cast<unsigned long long>(out), in));
+  }
+  if (!layer.bias.empty() && layer.bias.size() != out) {
+    return make_error(Errc::InvalidArgument, strf("H3 transformer: AdaLN layer '%s' has %zu biases for %llu outputs", name.c_str(), layer.bias.size(),
+                                                  static_cast<unsigned long long>(out)));
   }
   return {};
 }
@@ -145,10 +208,15 @@ struct H3Transformer::Impl {
 
   // resident
   std::vector<float> inv_freq;
-  std::optional<LinearDevice> video_patch, audio_patch, video_head, audio_head;  // float32
-  std::optional<LinearDevice> time_in, time_out;                                 // float32
-  std::optional<LinearDevice> final_adaln;                                       // the activation type
+  std::optional<LinearDevice> video_patch, audio_patch, video_head, audio_head;  // float32; with PDD heads the base head (head 0)
+  std::optional<LinearDevice> time_in, time_out;                                 // float32 (the base model's time embedder)
+  std::optional<LinearDevice> final_adaln;                                       // the activation type (the base model's)
   std::optional<host::Buffer> final_norm;                                        // float32 [hidden]
+  // FastH3: the curve table [adaln_curve_grid, time_dim] and the final layer's AdaLN layer, both on the host in float32 (the curves are
+  // made on the host: the blocks' own AdaLN layers are read per block and step); the PDD heads' deltas against the base head.
+  std::vector<float> curve_table;
+  std::optional<LinearWeights> final_curve;
+  std::optional<PddHead> video_pdd, audio_pdd;
   std::optional<H3Block> block;
   std::uint32_t loaded{kNone};  // the index of the model block whose weights the streaming block holds
   H3Block::WeightDecodeCounts counted;  // the block's decode counts already put into a step's timings
@@ -191,12 +259,18 @@ struct H3Transformer::Impl {
   Result<std::vector<float>> head32(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows);
   Status put_rows(Job& j, std::uint64_t first_row, std::span<const float> values);
   Result<std::vector<float>> embed_time(std::span<const float> timesteps);
+  std::vector<float> curve_embedding(std::span<const float> timesteps) const;
+  Result<std::vector<float>> block_modulation(std::uint32_t index, std::span<const float> temb, std::size_t timesteps);
   Result<LinearDevice> upload_small(StageOps& stage, const char* stem, std::uint32_t out, std::uint32_t in);
+  Result<PddHead> load_pdd_head(const char* stem, std::uint32_t out);
   Status load_resident();
   Status refine_text(Job& j, std::span<const float> states);
   Status begin_job(const JobInputs& in);
   Status stream_block(std::uint32_t index, StepTimings& timings);
-  Status final_layer(Job& j, std::span<const float> temb, std::uint32_t rows, std::uint32_t audio_row, std::uint32_t video_row, StepOutputs& out);
+  Status check_plans(const StepInputs& step) const;
+  Result<std::vector<float>> run_head(int which, const host::Buffer& source, std::uint64_t rows, std::span<const double> plan);
+  Status final_layer(Job& j, std::span<const float> temb, std::uint32_t rows, std::uint32_t audio_row, std::uint32_t video_row, const StepInputs& step,
+                     StepOutputs& out);
   Result<StepOutputs> forward(const StepInputs& step);
 };
 
@@ -253,8 +327,47 @@ Status H3Transformer::Impl::put_rows(Job& j, std::uint64_t first_row, std::span<
   return {};
 }
 
+// The engine's MiniMaxH3Model._time_embedding with an AdaLN curve table, on every distinct timestep, in float32:
+//   position = clamp(t, 0, 1) * (grid - 1);  lower = min(floor(position), grid - 2);  torch.lerp(table[lower], table[lower + 1], position - lower)
+// where lerp is start + w * (end - start) for |w| < 0.5 and end - (end - start) * (1 - w) otherwise, each as one fused multiply-add (what the
+// engine's vectorized and device kernels do).
+std::vector<float> H3Transformer::Impl::curve_embedding(std::span<const float> timesteps) const {
+  const std::uint32_t grid = dims.adaln_curve_grid, rank = dims.block.time_dim;
+  std::vector<float> out(timesteps.size() * rank);
+  for (std::size_t r = 0; r < timesteps.size(); ++r) {
+    const float t = std::min(std::max(timesteps[r], 0.0F), 1.0F);
+    const float position = t * static_cast<float>(grid - 1);
+    const std::uint32_t lower = std::min(static_cast<std::uint32_t>(std::floor(position)), grid - 2);
+    const float weight = position - static_cast<float>(lower);
+    const float* start = curve_table.data() + static_cast<std::size_t>(lower) * rank;
+    const float* end = start + rank;
+    float* row = out.data() + r * rank;
+    for (std::uint32_t j = 0; j < rank; ++j) {
+      const float span = end[j] - start[j];
+      row[j] = std::fabs(weight) < 0.5F ? std::fma(weight, span, start[j]) : std::fma(weight - 1.0F, span, end[j]);
+    }
+  }
+  return out;
+}
+
+// The six vectors of every (timestep, modality) row of block `index`: its float32 AdaLN layer applied to the time embedding, no SiLU in
+// front (the curves' AdaLN has none), as BlockInputs::modulation takes them: row t * 3 + m of [timesteps * 3, 6, hidden].
+Result<std::vector<float>> H3Transformer::Impl::block_modulation(std::uint32_t index, std::span<const float> temb, std::size_t timesteps) {
+  const std::string stem = strf("blocks.%u.adaln_proj.linear", index);
+  Result<LinearWeights> layer = weights->layer(stem);
+  if (!layer) {
+    Error e = std::move(layer).take_error();
+    e.message = strf("layer '%s': %s", stem.c_str(), e.message.c_str());
+    return e;
+  }
+  const std::uint64_t out = static_cast<std::uint64_t>(kModalities) * kAdaChunks * hidden_width();
+  if (Status s = check_curve_layer(layer.value(), stem, out, dims.block.time_dim); !s.ok()) return std::move(s).take_error();
+  return host_linear(layer.value(), temb, timesteps);
+}
+
 // The engine's TimeEmbedder on every distinct timestep, in float32: cos|sin of (t * exp(-ln(10000) * j / half)), Linear, SiLU, Linear.
 Result<std::vector<float>> H3Transformer::Impl::embed_time(std::span<const float> timesteps) {
+  if (dims.adaln_curve_grid > 0) return curve_embedding(timesteps);
   const std::uint32_t half = dims.time_freq / 2;
   std::vector<float> frequencies(half);
   const float scale = static_cast<float>(-std::log(10000.0));
@@ -278,6 +391,29 @@ Result<std::vector<float>> H3Transformer::Impl::embed_time(std::span<const float
 }
 
 // ----------------------------------------------------------------------------------------------- resident weights
+
+// The stacked heads of "<stem>.weight" [steps, out, hidden] and "<stem>.bias" [steps, out], as a base head and deltas against it.
+Result<PddHead> H3Transformer::Impl::load_pdd_head(const char* stem, std::uint32_t out) {
+  Result<std::vector<float>> weight = weights->vector(strf("%s.weight", stem));
+  if (!weight) {
+    Error e = std::move(weight).take_error();
+    e.message = strf("vector '%s.weight': %s", stem, e.message.c_str());
+    return e;
+  }
+  Result<std::vector<float>> bias = weights->vector(strf("%s.bias", stem));
+  if (!bias) {
+    Error e = std::move(bias).take_error();
+    e.message = strf("vector '%s.bias': %s", stem, e.message.c_str());
+    return e;
+  }
+  Result<PddHead> head = make_pdd_head(weight.value(), bias.value(), dims.pdd_steps, out, dims.block.hidden);
+  if (!head) {
+    Error e = std::move(head).take_error();
+    e.message = strf("heads '%s': %s", stem, e.message.c_str());
+    return e;
+  }
+  return head;
+}
 
 Result<LinearDevice> H3Transformer::Impl::upload_small(StageOps& stage, const char* stem, std::uint32_t out, std::uint32_t in) {
   Result<LinearWeights> layer = weights->layer(stem);
@@ -314,19 +450,71 @@ Status H3Transformer::Impl::load_resident() {
     const char* stem;
     std::uint32_t out, in;
   };
-  const Item items[] = {
+  std::vector<Item> items = {
       {&video_patch, &ops32, kVideoPatch, D, kVideoTokenWidth},
       {&audio_patch, &ops32, kAudioPatch, D, kAudioLatentChannels},
-      {&video_head, &ops32, kVideoHead, kVideoTokenWidth, D},
-      {&audio_head, &ops32, kAudioHead, kAudioLatentChannels, D},
-      {&time_in, &ops32, kTimeIn, dims.time_hidden, dims.time_freq},
-      {&time_out, &ops32, kTimeOut, b.time_dim, dims.time_hidden},
-      {&final_adaln, &ops, kFinalAdaln, 2 * D, b.time_dim},
   };
+  if (dims.pdd_steps == 0) {
+    items.push_back({&video_head, &ops32, kVideoHead, kVideoTokenWidth, D});
+    items.push_back({&audio_head, &ops32, kAudioHead, kAudioLatentChannels, D});
+  }
+  if (dims.adaln_curve_grid == 0) {
+    items.push_back({&time_in, &ops32, kTimeIn, dims.time_hidden, dims.time_freq});
+    items.push_back({&time_out, &ops32, kTimeOut, b.time_dim, dims.time_hidden});
+    items.push_back({&final_adaln, &ops, kFinalAdaln, 2 * D, b.time_dim});
+  }
   for (const Item& item : items) {
     Result<LinearDevice> device = upload_small(*item.stage, item.stem, item.out, item.in);
     if (!device) return std::move(device).take_error();
     item.slot->emplace(std::move(device).value());
+  }
+
+  if (dims.adaln_curve_grid > 0) {
+    Result<std::vector<float>> table = weights->vector(kCurveTable);
+    if (!table) {
+      Error e = std::move(table).take_error();
+      e.message = strf("vector '%s': %s", kCurveTable, e.message.c_str());
+      return e;
+    }
+    const std::uint64_t wanted = static_cast<std::uint64_t>(dims.adaln_curve_grid) * b.time_dim;
+    if (table.value().size() != wanted) {
+      return make_error(Errc::InvalidArgument, strf("H3 transformer: vector '%s' has %zu values, the curve grid of %u rows of %u needs %llu", kCurveTable,
+                                                    table.value().size(), dims.adaln_curve_grid, b.time_dim, static_cast<unsigned long long>(wanted)));
+    }
+    curve_table = std::move(table).value();
+
+    Result<LinearWeights> layer = weights->layer(kFinalAdaln);
+    if (!layer) {
+      Error e = std::move(layer).take_error();
+      e.message = strf("layer '%s': %s", kFinalAdaln, e.message.c_str());
+      return e;
+    }
+    if (Status s = check_curve_layer(layer.value(), kFinalAdaln, 2ULL * D, b.time_dim); !s.ok()) return s;
+    final_curve.emplace(std::move(layer).value());
+  }
+  if (dims.pdd_steps > 0) {
+    Result<PddHead> video = load_pdd_head(kPddVideo, kVideoTokenWidth);
+    if (!video) return std::move(video).take_error();
+    Result<PddHead> audio = load_pdd_head(kPddAudio, kAudioLatentChannels);
+    if (!audio) return std::move(audio).take_error();
+    // head 0 is the base Linear, resident like the plain head it replaces; the deltas stay on the host until a step's plan fuses them
+    const struct {
+      PddHead* head;
+      std::optional<LinearDevice>* slot;
+      const char* stem;
+    } stacks[] = {{&video.value(), &video_head, kPddVideo}, {&audio.value(), &audio_head, kPddAudio}};
+    for (const auto& stack : stacks) {
+      LinearWeights base;
+      base.out_features = stack.head->out_features;
+      base.in_features = stack.head->in_features;
+      base.weight = stack.head->base_weight;
+      base.bias = stack.head->base_bias;
+      Result<LinearDevice> device = ops32.upload_layer(strf("layer '%s' (head 0)", stack.stem), base, base.out_features, base.in_features);
+      if (!device) return std::move(device).take_error();
+      stack.slot->emplace(std::move(device).value());
+    }
+    video_pdd.emplace(std::move(video).value());
+    audio_pdd.emplace(std::move(audio).value());
   }
 
   Result<std::vector<float>> norm = weights->vector(kFinalNorm);
@@ -548,6 +736,7 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
   if (!std::isfinite(step.sigma_video) || !std::isfinite(step.sigma_audio)) {
     return make_error(Errc::InvalidArgument, "H3 transformer: the noise levels must be finite");
   }
+  if (Status s = check_plans(step); !s.ok()) return std::move(s).take_error();
 
   StepOutputs result;
   StepTimings& timings = result.timings;
@@ -590,18 +779,28 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
   timings.embed_s = seconds_since(started);
 
   // the blocks, one set of device buffers, each reloaded from the checkpoint; the residual stream never leaves the device
+  const bool curves = dims.adaln_curve_grid > 0;
   BlockInputs run;
   run.tokens = static_cast<std::uint32_t>(T);
   run.hidden = &*j.hidden;
-  run.time_embedding = temb.value();
+  if (!curves) run.time_embedding = temb.value();  // with curves the modulation of each block is brought instead
   run.segments = segments;
   run.rope = &*j.rope;
   run.attention = options.attention;
   run.provider = options.provider;
+  std::vector<float> modulation;
+  const std::size_t timestep_rows = rows.value().values.size();
   for (std::uint32_t i = 0; i < dims.blocks; ++i) {
     if (cancelled()) {
       (void)ctx->synchronize();  // leave nothing queued behind the caller
       return make_error(Errc::Cancelled, strf("H3 transformer: cancelled before block %u", i));
+    }
+    if (curves) {
+      // the host's share, made while the device is still on the block before (the wait for it is the first thing stream_block does)
+      Result<std::vector<float>> made = block_modulation(i, temb.value(), timestep_rows);
+      if (!made) return wrap(strf("block %u AdaLN", i).c_str(), std::move(made).take_error());
+      modulation = std::move(made).value();
+      run.modulation = modulation;
     }
     if (Status s = stream_block(i, timings); !s.ok()) {
       if (s.error().code == Errc::Cancelled) (void)ctx->synchronize();
@@ -626,7 +825,7 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
   const auto heading = Clock::now();
   const std::uint32_t audio_row = rows.value().index[layout.audio_start];
   const std::uint32_t video_row = rows.value().index[layout.video_start];
-  if (Status s = final_layer(j, temb.value(), static_cast<std::uint32_t>(rows.value().values.size()), audio_row, video_row, result); !s.ok()) {
+  if (Status s = final_layer(j, temb.value(), static_cast<std::uint32_t>(timestep_rows), audio_row, video_row, step, result); !s.ok()) {
     return std::move(s).take_error();
   }
   timings.head_s = seconds_since(heading);
@@ -634,72 +833,154 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
   return result;
 }
 
+Status H3Transformer::Impl::check_plans(const StepInputs& step) const {
+  const struct {
+    const char* what;
+    std::span<const double> plan;
+  } plans[] = {{"video", step.plan_video}, {"audio", step.plan_audio}};
+  for (const auto& p : plans) {
+    if (p.plan.empty()) continue;
+    if (dims.pdd_steps == 0) {
+      return make_error(Errc::InvalidArgument, strf("H3 transformer: a PDD plan was given for the %s head, but this model's heads are plain Linears", p.what));
+    }
+    if (p.plan.size() != dims.pdd_steps) {
+      return make_error(Errc::InvalidArgument, strf("H3 transformer: the %s head's plan has %zu weights, the model's PDD heads number %u", p.what, p.plan.size(),
+                                                    dims.pdd_steps));
+    }
+    for (const double share : p.plan) {
+      if (!std::isfinite(share)) return make_error(Errc::InvalidArgument, strf("H3 transformer: the %s head's plan holds a value that is not finite", p.what));
+    }
+  }
+  return {};
+}
+
+// One output head on rows that are already on the device (float32). A plain head is one Linear. A PDD head (MiniMaxH3ParallelHead.forward) is
+// the base Linear plus a second float32 Linear of the same rows by the plan's fusion of the deltas, the two products added.
+Result<std::vector<float>> H3Transformer::Impl::run_head(int which, const host::Buffer& source, std::uint64_t rows, std::span<const double> plan) {
+  Result<std::vector<float>> values = head32(which == 0 ? *audio_head : *video_head, source, rows);
+  if (!values || plan.empty()) return values;
+
+  const PddHead& stack = which == 0 ? *audio_pdd : *video_pdd;
+  Result<PddFused> fused = fuse_pdd_head(stack, plan);
+  if (!fused) return std::move(fused).take_error();
+  LinearWeights delta;
+  delta.out_features = stack.out_features;
+  delta.in_features = stack.in_features;
+  delta.weight = std::move(fused.value().weight);
+  delta.bias = std::move(fused.value().bias);
+  Result<LinearDevice> device = ops32.upload_layer(which == 0 ? "audio PDD heads, fused" : "video PDD heads, fused", delta, delta.out_features, delta.in_features);
+  if (!device) return std::move(device).take_error();
+  Result<std::vector<float>> extra = head32(device.value(), source, rows);
+  if (!extra) return extra;
+  if (extra.value().size() != values.value().size()) return make_error(Errc::Internal, "H3 transformer: the fused PDD head's rows do not match the base head's");
+  for (std::size_t i = 0; i < values.value().size(); ++i) values.value()[i] += extra.value()[i];
+  return values;
+}
+
 Status H3Transformer::Impl::final_layer(Job& j, std::span<const float> temb, std::uint32_t rows, std::uint32_t audio_row, std::uint32_t video_row,
-                                        StepOutputs& out) {
+                                        const StepInputs& step, StepOutputs& out) {
   const std::uint64_t D = hidden_width();
   const std::uint64_t Na = j.layout.audio_rows, Nv = j.layout.video_rows;
-
-  // the head's AdaLN: silu(time embedding) in the activation type, one Linear, shift then scale of every row
-  std::vector<float> activated(temb.size());
-  for (std::size_t i = 0; i < activated.size(); ++i) activated[i] = silu32(temb[i]);
-  Result<const host::Buffer*> head_in = ensure(slots.head_in, static_cast<std::uint64_t>(rows) * dims.block.time_dim * dtype_size(act));
-  if (!head_in) return wrap("head AdaLN", std::move(head_in).take_error());
-  Result<const host::Buffer*> head_ada = ensure(slots.head_ada, static_cast<std::uint64_t>(rows) * 2 * D * dtype_size(act));
-  if (!head_ada) return wrap("head AdaLN", std::move(head_ada).take_error());
-  if (Status s = ops.upload_into(*head_in.value(), act, activated); !s.ok()) return wrap("head AdaLN", std::move(s).take_error());
-  if (Status s = ops.linear(*final_adaln, *head_in.value(), rows, *head_ada.value(), act); !s.ok()) return wrap("head AdaLN", std::move(s).take_error());
-  Result<std::vector<float>> ada = download(*head_ada.value(), act, static_cast<std::uint64_t>(rows) * 2 * D);
-  if (!ada) return wrap("head AdaLN", std::move(ada).take_error());
+  const bool curves = dims.adaln_curve_grid > 0;
 
   // [shift audio | scale audio | shift video | scale video]
   std::vector<float> modulation(4 * D);
-  const auto copy_row = [&](std::uint32_t row, std::uint64_t shift_at) {
-    std::memcpy(modulation.data() + shift_at * D, ada.value().data() + static_cast<std::uint64_t>(row) * 2 * D, 2 * D * sizeof(float));
-  };
-  copy_row(audio_row, 0);
-  copy_row(video_row, 2);
-  Result<const host::Buffer*> mod = ensure(slots.head_mod, 4 * D * kAuxBytes);
-  if (!mod) return wrap("head modulation", std::move(mod).take_error());
-  if (Status s = ops.upload_into(*mod.value(), kAux, modulation); !s.ok()) return wrap("head modulation", std::move(s).take_error());
+  const host::Buffer* mod = nullptr;
+  if (curves) {
+    // the head's AdaLN of the curves: one float32 Linear of the embedding of the two rows the heads read, no SiLU, shift then scale
+    const std::uint32_t rank = dims.block.time_dim;
+    for (int h = 0; h < 2; ++h) {
+      const std::uint32_t row = h == 0 ? audio_row : video_row;
+      if (row >= rows) return make_error(Errc::Internal, strf("H3 transformer: the head reads timestep row %u of %u", row, rows));
+      const std::vector<float> ada = host_linear(*final_curve, temb.subspan(static_cast<std::size_t>(row) * rank, rank), 1);
+      std::copy(ada.begin(), ada.end(), modulation.begin() + static_cast<std::ptrdiff_t>(h * 2 * D));
+    }
+  } else {
+    // the head's AdaLN: silu(time embedding) in the activation type, one Linear, shift then scale of every row
+    std::vector<float> activated(temb.size());
+    for (std::size_t i = 0; i < activated.size(); ++i) activated[i] = silu32(temb[i]);
+    Result<const host::Buffer*> head_in = ensure(slots.head_in, static_cast<std::uint64_t>(rows) * dims.block.time_dim * dtype_size(act));
+    if (!head_in) return wrap("head AdaLN", std::move(head_in).take_error());
+    Result<const host::Buffer*> head_ada = ensure(slots.head_ada, static_cast<std::uint64_t>(rows) * 2 * D * dtype_size(act));
+    if (!head_ada) return wrap("head AdaLN", std::move(head_ada).take_error());
+    if (Status s = ops.upload_into(*head_in.value(), act, activated); !s.ok()) return wrap("head AdaLN", std::move(s).take_error());
+    if (Status s = ops.linear(*final_adaln, *head_in.value(), rows, *head_ada.value(), act); !s.ok()) return wrap("head AdaLN", std::move(s).take_error());
+    Result<std::vector<float>> ada = download(*head_ada.value(), act, static_cast<std::uint64_t>(rows) * 2 * D);
+    if (!ada) return wrap("head AdaLN", std::move(ada).take_error());
+
+    const auto copy_row = [&](std::uint32_t row, std::uint64_t shift_at) {
+      std::memcpy(modulation.data() + shift_at * D, ada.value().data() + static_cast<std::uint64_t>(row) * 2 * D, 2 * D * sizeof(float));
+    };
+    copy_row(audio_row, 0);
+    copy_row(video_row, 2);
+    Result<const host::Buffer*> uploaded = ensure(slots.head_mod, 4 * D * kAuxBytes);
+    if (!uploaded) return wrap("head modulation", std::move(uploaded).take_error());
+    if (Status s = ops.upload_into(*uploaded.value(), kAux, modulation); !s.ok()) return wrap("head modulation", std::move(s).take_error());
+    mod = uploaded.value();
+  }
 
   // the normalized rows of each head (the hidden rows are read where they lie), as the engine rounds them to the activation type
   struct Head {
     Slot* norm;
     Slot* norm32;
     std::uint64_t first, rows, scale_row;
-    const LinearDevice* layer;
     const char* what;
   };
-  const Head heads[] = {{&slots.norm_a, &slots.norm32_a, j.layout.audio_start, Na, 1, &*audio_head, "audio head"},
-                        {&slots.norm_v, &slots.norm32_v, j.layout.video_start, Nv, 3, &*video_head, "video head"}};
+  const Head heads[] = {{&slots.norm_a, &slots.norm32_a, j.layout.audio_start, Na, 1, "audio head"},
+                        {&slots.norm_v, &slots.norm32_v, j.layout.video_start, Nv, 3, "video head"}};
+  const std::span<const double> plans[2] = {step.plan_audio, step.plan_video};
   std::vector<float> outputs[2];
   for (int h = 0; h < 2; ++h) {
     const Head& head = heads[h];
     Result<const host::Buffer*> norm = ensure(*head.norm, head.rows * row_bytes());
     if (!norm) return wrap(head.what, std::move(norm).take_error());
     zethus_op_desc d = ops.op_desc(ZETHUS_OP_ROW_NORM, act, head.rows, D);
-    d.flags = ZETHUS_ROWNORM_RMS | ZETHUS_ROWNORM_WEIGHT | ZETHUS_ROWNORM_SCALE | ZETHUS_ROWNORM_SCALE_PLUS_ONE | ZETHUS_ROWNORM_SHIFT;
     d.aux_dtype = code(kAux);
     d.eps = static_cast<double>(dims.final_norm_eps);
-    if (Status s = ops.run_op(d, {{&*j.hidden, head.first * row_bytes()},
-                                  {norm.value(), 0},
-                                  {&*final_norm, 0},
-                                  {mod.value(), head.scale_row * D * kAuxBytes},
-                                  {mod.value(), (head.scale_row - 1) * D * kAuxBytes}});
-        !s.ok()) {
-      return wrap(head.what, std::move(s).take_error());
-    }
     const host::Buffer* source = norm.value();
-    if (act != DType::F32) {
-      // the engine takes the narrow normalized rows to float32 before the float32 head
+    if (curves) {
+      // The engine's norm_modulate with a float32 modulation: the norm rounded to the activation type, taken to float32, then
+      // x * (1 + scale) + shift as three float32 operations (mul_ then add_). The device op rounds once and fuses; the host does it as the
+      // engine does, on the downloaded rows, and the float32 result is the head's input as it is.
+      d.flags = ZETHUS_ROWNORM_RMS | ZETHUS_ROWNORM_WEIGHT;
+      if (Status s = ops.run_op(d, {{&*j.hidden, head.first * row_bytes()}, {norm.value(), 0}, {&*final_norm, 0}}); !s.ok()) {
+        return wrap(head.what, std::move(s).take_error());
+      }
       Result<std::vector<float>> wide = download(*norm.value(), act, head.rows * D);
       if (!wide) return wrap(head.what, std::move(wide).take_error());
+      const float* shift = modulation.data() + (head.scale_row - 1) * D;
+      const float* scale = modulation.data() + head.scale_row * D;
+      std::vector<float> factor(D);
+      for (std::uint64_t c = 0; c < D; ++c) factor[c] = 1.0F + scale[c];
+      for (std::uint64_t r = 0; r < head.rows; ++r) {
+        float* row = wide.value().data() + r * D;
+        for (std::uint64_t c = 0; c < D; ++c) row[c] = row[c] * factor[c] + shift[c];
+      }
       Result<const host::Buffer*> staged = ensure(*head.norm32, head.rows * D * sizeof(float));
       if (!staged) return wrap(head.what, std::move(staged).take_error());
       if (Status s = ops32.upload_into(*staged.value(), DType::F32, wide.value()); !s.ok()) return wrap(head.what, std::move(s).take_error());
       source = staged.value();
+    } else {
+      d.flags = ZETHUS_ROWNORM_RMS | ZETHUS_ROWNORM_WEIGHT | ZETHUS_ROWNORM_SCALE | ZETHUS_ROWNORM_SCALE_PLUS_ONE | ZETHUS_ROWNORM_SHIFT;
+      if (Status s = ops.run_op(d, {{&*j.hidden, head.first * row_bytes()},
+                                    {norm.value(), 0},
+                                    {&*final_norm, 0},
+                                    {mod, head.scale_row * D * kAuxBytes},
+                                    {mod, (head.scale_row - 1) * D * kAuxBytes}});
+          !s.ok()) {
+        return wrap(head.what, std::move(s).take_error());
+      }
+      if (act != DType::F32) {
+        // the engine takes the narrow normalized rows to float32 before the float32 head
+        Result<std::vector<float>> wide = download(*norm.value(), act, head.rows * D);
+        if (!wide) return wrap(head.what, std::move(wide).take_error());
+        Result<const host::Buffer*> staged = ensure(*head.norm32, head.rows * D * sizeof(float));
+        if (!staged) return wrap(head.what, std::move(staged).take_error());
+        if (Status s = ops32.upload_into(*staged.value(), DType::F32, wide.value()); !s.ok()) return wrap(head.what, std::move(s).take_error());
+        source = staged.value();
+      }
     }
-    Result<std::vector<float>> values = head32(*head.layer, *source, head.rows);
+    Result<std::vector<float>> values = run_head(h, *source, head.rows, plans[h]);
     if (!values) return wrap(head.what, std::move(values).take_error());
     outputs[h] = std::move(values).value();
   }
@@ -746,7 +1027,8 @@ Result<H3Transformer> H3Transformer::create(host::Context& context, const Transf
   // the streaming block starts as block 0
   {
     const std::unique_ptr<BlockWeightSource> source = weights.block_source(0);
-    Result<H3Block> made = H3Block::create(context, dims.block, activation, *source, impl->options.block);
+    // with AdaLN curves the blocks carry no AdaLN layer on the device: each step brings the modulation of the block it runs
+    Result<H3Block> made = H3Block::create(context, dims.block, activation, *source, impl->options.block, dims.adaln_curve_grid == 0);
     if (!made) return impl->wrap("block 0", std::move(made).take_error());
     impl->block.emplace(std::move(made).value());
     impl->loaded = 0;

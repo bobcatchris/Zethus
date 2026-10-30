@@ -20,6 +20,11 @@
 // Everything the engine runs in float32 here runs in float32 (the patch projections, the time embedder, the two heads); the rest runs
 // in the activation type (F32 or BF16), which is also the type the layers sit in on the device. Not thread safe: one context, one job
 // at a time. The context and the weight source must outlive the transformer.
+//
+// FastH3 (TransformerDims::adaln_curve_grid and pdd_steps, Z-148) is the same model with two parts exchanged, both float32 and both
+// decided by the checkpoint: the time embedder becomes a table that is interpolated at 1 - sigma, with every AdaLN a float32 Linear of
+// that embedding (no SiLU) made on the host, one block's at a time, and handed to the block as its modulation; and each output head
+// becomes a stack of heads, of which a step's plan fuses the deltas into a second Linear that is added to the base head's product.
 #pragma once
 
 #include <cstdint>
@@ -46,13 +51,29 @@ struct TransformerDims {
   std::uint32_t time_freq{256};       // the width of the time sinusoid, the time embedder's input
   std::uint32_t time_hidden{5376};    // the time embedder's hidden width
   float final_norm_eps{1e-5F};        // the final layer's norm and the token refiner's closing norm
+
+  // FastH3 (Z-148), the model distilled from the base one. Both fields are 0 for the base model, which changes nothing above.
+  //
+  // adaln_curve_grid > 0: there is no time embedder. The embedding of a timestep is the interpolation of the table "adaln_t_table"
+  // ([adaln_curve_grid, block.time_dim], float32) at clamp(t, 0, 1) * (grid - 1), and every AdaLN (each block's, the final layer's) is a
+  // float32 Linear of it with no SiLU in front, run on the host: the six vectors of every (timestep, modality) row are made once per
+  // block and step and handed to the block as BlockInputs::modulation, so the streamed block carries no AdaLN layer. time_freq and
+  // time_hidden are not read. FastH3: grid 1025, block.time_dim 8.
+  std::uint32_t adaln_curve_grid{0};
+  // pdd_steps > 0: each of the two output heads is `pdd_steps` stacked heads ("pdd_heads.video_out.weight" [steps, 96, hidden] and the
+  // bias [steps, 96]; "pdd_heads.audio_out.*" [steps, 32, hidden]) fused by the plan of the step (StepInputs::plan_video/plan_audio):
+  // head 0 is the base Linear, the others are held as deltas against it. FastH3: 32.
+  std::uint32_t pdd_steps{0};
 };
 
 // The weights of the transformer by the checkpoint's names. A layer outside the blocks is read by its stem ("video_patch_proj",
 // "audio_patch_proj", "condition_proj", "time_embedder.proj_in", "time_embedder.proj_out", "final_layer.adaln_proj.linear",
 // "final_layer.video_out", "final_layer.audio_out") and decoded to float32 with its bias; a vector by its key
 // ("final_layer.norm.weight", "token_refiner.final_norm.weight", "rope.inv_freq"). The blocks come as sources the block decodes one
-// layer at a time: the refiner's carry no AdaLN layer.
+// layer at a time: the refiner's carry no AdaLN layer. With AdaLN curves there is no time embedder: the table is the vector
+// "adaln_t_table", the final layer's AdaLN layer is read as before and each block's AdaLN layer by its stem
+// ("blocks.<i>.adaln_proj.linear"), not through the block source; with PDD heads the stacks are the vectors "pdd_heads.video_out.weight",
+// ".bias" and "pdd_heads.audio_out.weight", ".bias" (head 0 first) in place of the two final_layer heads.
 class TransformerWeights {
  public:
   virtual ~TransformerWeights() = default;
@@ -106,6 +127,11 @@ struct StepInputs {
   std::span<const float> audio;  // the noisy audio latent, [32, 2, audio latents]
   float sigma_video{0.0F};       // the noise levels of the call, as the sampler holds them (float32)
   float sigma_audio{0.0F};
+  // PDD heads (dims.pdd_steps > 0): the plan of this step for the video and for the audio head, `pdd_steps` weights each that sum to
+  // one (pdd_sampling_plans_for_sigmas makes them), as the engine's set_plan is told. Empty: the base head alone, which is what a
+  // head that was never given a plan computes. Not read when the model has no PDD heads.
+  std::span<const double> plan_video;
+  std::span<const double> plan_audio;
 };
 
 struct StepTimings {

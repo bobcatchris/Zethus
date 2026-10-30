@@ -455,6 +455,15 @@ zethus_add_test(h3_pdd_test
     SOURCES models/h3_pdd_test.cpp
     LIBS zethus_h3)
 
+# FastH3's transformer mode (Z-148 stage B): the AdaLN curves (no time embedder; the interpolated table and every AdaLN a host float32
+# Linear of it) and the PDD heads fused by the step's plan, on the mock plugin, against the tensors of the engine's own MiniMaxH3Model.forward
+# for a small model of that shape: two sampler steps, every stage, float32 and bfloat16, the empty plan, step independence and the refusals
+# (native/tools/h3_fasth3_golden.py; native/tests/data/h3_fasth3_tiny_*). No checkpoint, no GPU.
+zethus_add_test(h3_fasth3_golden_test
+    SOURCES models/h3_fasth3_golden_test.cpp
+    LIBS zethus_h3
+    DEPENDS zethus_backend_mock)
+
 # One H3 block with synthetic weights on the mock plugin, against a float64 block written in the test: every stage in float32 and
 # bfloat16, the partial RoPE, the Segments of the AdaLN rows, the score budget, the fused attention against the dense one, reuse over
 # lengths and every refusal. No checkpoint.
