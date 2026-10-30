@@ -88,10 +88,18 @@ Result<EncodedLinear> CheckpointCrossSource::linear_encoded(CrossDirection direc
   return read_linear_encoded(file_, prefix_ + cross_module_name(direction) + "." + cross_linear_slot_name(slot), storage);
 }
 
+Result<QuantizedLinear> CheckpointCrossSource::linear_quantized(CrossDirection direction, CrossLinearSlot slot) {
+  return read_linear_quantized(file_, prefix_ + cross_module_name(direction) + "." + cross_linear_slot_name(slot));
+}
+
 Result<EncodedLinear> CrossWeightSource::linear_encoded(CrossDirection direction, CrossLinearSlot slot, DType storage) {
   Result<LinearWeights> layer = linear(direction, slot);
   if (!layer) return std::move(layer).take_error();
   return encode_linear_weights(layer.value(), storage);
+}
+
+Result<QuantizedLinear> CrossWeightSource::linear_quantized(CrossDirection, CrossLinearSlot) {
+  return make_error(Errc::Unsupported, "this weight source supplies decoded values only");
 }
 
 Result<std::vector<float>> CheckpointCrossSource::vector(CrossDirection direction, CrossVectorSlot slot) {
@@ -131,6 +139,7 @@ class CrossAttention final : public detail::StageOps {
   Direction v2a;                        // audio queries, video keys and values
   std::vector<float> video_table;       // [5, video_dim]
   std::vector<float> audio_table;       // [5, audio_dim]
+  WeightDecodeCounts decoded;           // where the layers of the reloads so far were decoded
 
   struct Scratch {
     std::uint32_t video_tokens{0};
@@ -325,7 +334,90 @@ struct Ltx25JointBlock::Impl {
         cross(context, activation, std::move(options), cross_shape, video_block.dim, audio_block.dim) {}
 
   Result<JointBlockResult> run(const JointBlockInputs& in, bool capture, const JointCancelFn* cancel);
+  Status reload(BlockWeightSource& video_weights, BlockWeightSource& audio_weights, CrossWeightSource& cross_weights, const JointCancelFn* cancel);
 };
+
+Status Ltx25JointBlock::Impl::reload(BlockWeightSource& video_weights, BlockWeightSource& audio_weights, CrossWeightSource& cross_weights,
+                                     const JointCancelFn* cancel) {
+  // The cancel poll during a load: asked between the three parts, so a request is not held for a whole block.
+  const auto stop = [&]() -> Status {
+    if (cancel != nullptr && (*cancel)()) return make_error(Errc::Cancelled, "cancelled");
+    return {};
+  };
+  if (Status s = stop(); !s.ok()) return s;
+  if (Status s = video.reload(video_weights); !s.ok()) return joint_error("video stream", std::move(s).take_error());
+  if (Status s = stop(); !s.ok()) return s;
+  if (Status s = audio.reload(audio_weights); !s.ok()) return joint_error("audio stream", std::move(s).take_error());
+  if (Status s = stop(); !s.ok()) return s;
+
+  // the cross attention's layers into the buffers create made (each stream's block has synchronized the context, and the queue is in order)
+  cross.rotation.valid = false;
+  struct DirectionSpec {
+    CrossDirection direction;
+    CrossAttention::Direction* into;
+    std::uint32_t query_width;
+    std::uint32_t key_width;
+  };
+  const DirectionSpec directions[] = {
+      {CrossDirection::AudioToVideo, &cross.a2v, video_dims.dim, audio_dims.dim},
+      {CrossDirection::VideoToAudio, &cross.v2a, audio_dims.dim, video_dims.dim},
+  };
+  for (const DirectionSpec& spec : directions) {
+    for (std::size_t i = 0; i < kCrossLinearSlotCount; ++i) {
+      const auto slot = static_cast<CrossLinearSlot>(i);
+      const std::string what = strf("layer '%s.%s'", cross_module_name(spec.direction), cross_linear_slot_name(slot));
+      const LayerShape want = expected_shape(slot, cross_dims, spec.query_width, spec.key_width);
+      if (Status s = cross.reload_layer(
+              spec.into->linears[i], what, want.out, want.in, [&] { return cross_weights.linear_quantized(spec.direction, slot); },
+              [&] { return cross_weights.linear_encoded(spec.direction, slot, act); }, cross.decoded);
+          !s.ok()) {
+        return s;
+      }
+    }
+    for (const CrossVectorSlot slot : {CrossVectorSlot::QueryNorm, CrossVectorSlot::KeyNorm}) {
+      const std::string what = strf("vector '%s.%s'", cross_module_name(spec.direction), cross_vector_slot_name(slot));
+      Result<std::vector<float>> values = cross_weights.vector(spec.direction, slot);
+      if (!values) {
+        Error e = std::move(values).take_error();
+        e.message = what + ": " + e.message;
+        return e;
+      }
+      if (values.value().size() != cross_dims.inner()) {
+        return make_error(Errc::InvalidArgument, strf("%s has %llu values, expected %u", what.c_str(),
+                                                      static_cast<unsigned long long>(values.value().size()), cross_dims.inner()));
+      }
+      if (Status s = cross.upload_into(spec.into->norms[index_of(slot)], kAux, values.value()); !s.ok()) {
+        Error e = std::move(s).take_error();
+        e.message = what + ": " + e.message;
+        return e;
+      }
+    }
+  }
+  const struct {
+    Stream stream;
+    std::uint64_t width;
+    std::vector<float>* into;
+  } tables[] = {
+      {Stream::Video, static_cast<std::uint64_t>(kCrossTableRows) * video_dims.dim, &cross.video_table},
+      {Stream::Audio, static_cast<std::uint64_t>(kCrossTableRows) * audio_dims.dim, &cross.audio_table},
+  };
+  for (const auto& table : tables) {
+    const std::string what = strf("vector '%s'", cross_table_name(table.stream));
+    Result<std::vector<float>> values = cross_weights.table(table.stream);
+    if (!values) {
+      Error e = std::move(values).take_error();
+      e.message = what + ": " + e.message;
+      return e;
+    }
+    if (values.value().size() != table.width) {
+      return make_error(Errc::InvalidArgument, strf("%s has %llu values, expected %llu", what.c_str(),
+                                                    static_cast<unsigned long long>(values.value().size()),
+                                                    static_cast<unsigned long long>(table.width)));
+    }
+    *table.into = std::move(values).value();
+  }
+  return {};
+}
 
 Result<JointBlockResult> Ltx25JointBlock::Impl::run(const JointBlockInputs& in, bool capture, const JointCancelFn* cancel) {
   const auto started = std::chrono::steady_clock::now();
@@ -388,6 +480,18 @@ DType Ltx25JointBlock::activation() const noexcept { return impl_->act; }
 
 Result<JointBlockResult> Ltx25JointBlock::run(const JointBlockInputs& inputs, bool capture_stages, const JointCancelFn* cancel) {
   return impl_->run(inputs, capture_stages, cancel);
+}
+
+Status Ltx25JointBlock::reload(BlockWeightSource& video_weights, BlockWeightSource& audio_weights, CrossWeightSource& cross_weights,
+                               const JointCancelFn* cancel) {
+  return impl_->reload(video_weights, audio_weights, cross_weights, cancel);
+}
+
+WeightDecodeCounts Ltx25JointBlock::weight_decode_counts() const noexcept {
+  const WeightDecodeCounts video = impl_->video.weight_decode_counts();
+  const WeightDecodeCounts audio = impl_->audio.weight_decode_counts();
+  const WeightDecodeCounts& cross = impl_->cross.decoded;
+  return {video.device_layers + audio.device_layers + cross.device_layers, video.host_layers + audio.host_layers + cross.host_layers};
 }
 
 Result<Ltx25JointBlock> Ltx25JointBlock::create(host::Context& context, const BlockDims& video, const BlockDims& audio, const CrossDims& cross,

@@ -2,10 +2,12 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -91,6 +93,25 @@ struct Ltx25JointModel::Impl {
   std::optional<Ltx25Model> video;  // the video stream: input projection, conditioning, tables and output head
   std::optional<Ltx25Model> audio;
   std::array<std::vector<detail::Dense>, 2> cross_heads;  // by stream, by CrossHeadLinear
+
+  // The block every forward streams through (BlockOptions::Residency::Resident): made with the first block of the first forward, then given the
+  // weights of each later block. Empty until then, and again when the model runs the reference path.
+  std::optional<Ltx25JointBlock> resident;
+
+  // Whether blocks stay resident: the option, else the diagnostic environment variable, else yes (read at every forward, so a test can change it
+  // between two).
+  bool resident_blocks() const {
+    using Choice = BlockOptions::Residency;
+    Choice choice = options.residency;
+    if (choice == Choice::Auto) {
+      if (const char* text = std::getenv("ZETHUS_LTX_STREAM"); text != nullptr) {
+        const std::string_view named(text);
+        if (named == "recreate") choice = Choice::Recreate;
+        if (named == "resident") choice = Choice::Resident;
+      }
+    }
+    return choice != Choice::Recreate;
+  }
 
   // What a stream hands the cross attention of every block for the pass.
   struct CrossConditioning {
@@ -212,7 +233,10 @@ Result<JointResult> Ltx25JointModel::Impl::run(const JointInputs& in, bool captu
   std::vector<float> video_x = std::move(vs.x);
   std::vector<float> audio_x = std::move(as.x);
 
-  // ---- the blocks, one at a time: both streams' weights and the cross attention's, loaded, run, freed
+  // ---- the blocks, one at a time: both streams' weights and the cross attention's. Resident (the default): one block, made for the first
+  // use and every later block's weights written into its buffers. Recreate: a block made for each use and freed after its run.
+  const bool keep_resident = resident_blocks();
+  if (!keep_resident) resident.reset();  // a model switched to the reference path gives its block back
   for (std::uint32_t i = 0; i < dims.video.layers; ++i) {
     if (auto s = stop(); !s) return std::move(s).take_error();
     const std::string what = strf("block %u", i);
@@ -223,9 +247,22 @@ Result<JointResult> Ltx25JointModel::Impl::run(const JointInputs& in, bool captu
     if (!audio_source) return stage_error(what.c_str(), std::move(audio_source).take_error());
     Result<std::unique_ptr<CrossWeightSource>> cross_source = source->cross_block(i);
     if (!cross_source) return stage_error(what.c_str(), std::move(cross_source).take_error());
-    Result<Ltx25JointBlock> block = Ltx25JointBlock::create(*ctx, dims.video.block, dims.audio.block, dims.cross, act, *video_source.value(),
-                                                            *audio_source.value(), *cross_source.value(), options, cancel);
-    if (!block) return stage_error(what.c_str(), std::move(block).take_error());
+    std::optional<Ltx25JointBlock> made;  // the Recreate path's block: freed when the iteration ends
+    Ltx25JointBlock* block = nullptr;
+    if (keep_resident && resident) {
+      // every use writes the whole block (a failure part way leaves weights that no run reads: the next use writes them again)
+      if (Status s = resident->reload(*video_source.value(), *audio_source.value(), *cross_source.value(), cancel); !s.ok()) {
+        return stage_error(what.c_str(), std::move(s).take_error());
+      }
+      block = &*resident;
+    } else {
+      Result<Ltx25JointBlock> created = Ltx25JointBlock::create(*ctx, dims.video.block, dims.audio.block, dims.cross, act, *video_source.value(),
+                                                                *audio_source.value(), *cross_source.value(), options, cancel);
+      if (!created) return stage_error(what.c_str(), std::move(created).take_error());
+      std::optional<Ltx25JointBlock>& home = keep_resident ? resident : made;
+      home.emplace(std::move(created).value());
+      block = &*home;
+    }
     result.block_load_seconds += since(load_started);
 
     const auto run_started = std::chrono::steady_clock::now();
@@ -250,7 +287,7 @@ Result<JointResult> Ltx25JointModel::Impl::run(const JointInputs& in, bool captu
     inputs.audio.run_rows = as.run_rows;
     inputs.video_cross = {video_cross.value().scale_shift, video_cross.value().gate, video_cross.value().cos, video_cross.value().sin};
     inputs.audio_cross = {audio_cross.value().scale_shift, audio_cross.value().gate, audio_cross.value().cos, audio_cross.value().sin};
-    Result<JointBlockResult> ran = block.value().run(inputs, capture, cancel);
+    Result<JointBlockResult> ran = block->run(inputs, capture, cancel);
     if (!ran) return stage_error(what.c_str(), std::move(ran).take_error());
     JointBlockResult& done = ran.value();
     result.block_run_seconds += since(run_started);
@@ -309,6 +346,10 @@ Ltx25JointModel::~Ltx25JointModel() = default;
 
 const JointDims& Ltx25JointModel::dims() const noexcept { return impl_->dims; }
 DType Ltx25JointModel::activation() const noexcept { return impl_->act; }
+
+WeightDecodeCounts Ltx25JointModel::weight_decode_counts() const noexcept {
+  return impl_->resident ? impl_->resident->weight_decode_counts() : WeightDecodeCounts{};
+}
 
 Result<JointResult> Ltx25JointModel::run(const JointInputs& inputs, bool capture_stages, const JointCancelFn* cancel) {
   return impl_->run(inputs, capture_stages, cancel);

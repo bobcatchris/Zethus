@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <string_view>
 #include <utility>
 
 #include "zethus/runtime/strutil.hpp"
@@ -421,6 +422,55 @@ Status StageOps::refill_quantized_layer(LinearDevice& device, const std::string&
       if (Status s = upload_into(*device.bias_act, act, w.bias); !s.ok()) return fail(std::move(s));
     }
   }
+  return {};
+}
+
+Status StageOps::reload_layer(LinearDevice& device, const std::string& what, std::uint32_t want_out, std::uint32_t want_in,
+                              const std::function<Result<QuantizedLinear>()>& quantized,
+                              const std::function<Result<EncodedLinear>()>& encoded, WeightDecodeCounts& counts) {
+  // Where the layer is decoded: the option, else the diagnostic environment variable, else the device where it can be (read again at every
+  // reload, so a test can change it between two).
+  using Choice = BlockOptions::WeightDecode;
+  Choice choice = options.weight_decode;
+  if (choice == Choice::Auto) {
+    if (const char* text = std::getenv("ZETHUS_WEIGHT_DECODE"); text != nullptr) {
+      const std::string_view named(text);
+      if (named == "host") choice = Choice::Host;
+      if (named == "device") choice = Choice::Device;
+    }
+  }
+
+  if (choice != Choice::Host) {
+    // The int8 rows as the checkpoint stores them go up and DEQUANT_INT8 forms the weight on the device. Unsupported (a layer that is not
+    // int8, a source with nothing but decoded values, a backend without the operation) falls through to the host decode below.
+    Result<QuantizedLinear> rows = quantized();
+    const bool rows_read = rows.ok();
+    Status placed = rows_read ? refill_quantized_layer(device, what, rows.value(), want_out, want_in) : Status(std::move(rows).take_error());
+    if (placed.ok()) {
+      ++counts.device_layers;
+      return {};
+    }
+    Error why = std::move(placed).take_error();
+    if (why.code != Errc::Unsupported) {
+      if (!rows_read) why.message = what + ": " + why.message;  // refill_quantized_layer names the layer itself
+      return why;
+    }
+    if (choice == Choice::Device) {
+      why.message = strf("%s cannot be decoded on the device, and the weight decode is set to the device (ZETHUS_WEIGHT_DECODE=device or "
+                         "BlockOptions::weight_decode): %s",
+                         what.c_str(), why.message.c_str());
+      return why;
+    }
+  }
+
+  Result<EncodedLinear> layer = encoded();
+  if (!layer) {
+    Error e = std::move(layer).take_error();
+    e.message = what + ": " + e.message;
+    return e;
+  }
+  if (Status s = refill_encoded_layer(device, what, layer.value(), want_out, want_in); !s.ok()) return s;
+  ++counts.host_layers;
   return {};
 }
 

@@ -10,6 +10,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
 #include <map>
 #include <optional>
@@ -151,6 +152,14 @@ class StageOps {
   // would have uploaded. The checks are refill_encoded_layer's. Errc::Unsupported, with nothing written, means the backend has no such
   // operation for this activation type (it is remembered: the next calls answer at once); the caller decodes that layer on the host.
   Status refill_quantized_layer(LinearDevice& device, const std::string& what, const QuantizedLinear& w, std::uint32_t want_out, std::uint32_t want_in);
+  // One layer of a reload (Ltx25Block::reload, the joint block's cross attention): written into the buffers of `device`, decoded where
+  // options.weight_decode says (when it is Auto, ZETHUS_WEIGHT_DECODE does: "host" or "device"): on the device from the int8 rows `quantized`
+  // supplies, falling back to the host decode `encoded` supplies when the layer is not an int8 one, the source has no rows or the backend has no
+  // DEQUANT_INT8 for the activation type (all of them Errc::Unsupported); Device makes that fall back an error. `counts` gets the layer, where it
+  // was decoded. The bytes on the device are the same whichever way the layer went.
+  Status reload_layer(LinearDevice& device, const std::string& what, std::uint32_t want_out, std::uint32_t want_in,
+                      const std::function<Result<QuantizedLinear>()>& quantized, const std::function<Result<EncodedLinear>()>& encoded,
+                      WeightDecodeCounts& counts);
   // Whether refill_quantized_layer has found the backend able to decode on the device: unknown until the first layer has tried.
   enum class DeviceDecode : std::uint8_t { Unknown, Yes, No };
   DeviceDecode device_decode{DeviceDecode::Unknown};

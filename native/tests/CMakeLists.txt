@@ -404,6 +404,18 @@ if(ZETHUS_ENABLE_HIP)
       SKIPPABLE
       TIMEOUT 7200)
 
+  # The joint forward on the GPU with the real weights, the model holding its blocks the two ways (a block made for each use and freed after it,
+  # every layer decoded on the host; one resident block that each use writes over, the int8 layers decoded on the device): the velocities must be
+  # the same bits, and the test prints what a forward costs each way. Skipped without the lease, and without the checkpoint.
+  zethus_add_test(ltx25_joint_stream_hip_test
+      SOURCES models/ltx25_joint_stream_hip_test.cpp
+      LIBS zethus_ltx25 zethus_models
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
+
   # The text conditioning head on the GPU: the 188160-wide feature projection of each stream and its eight-block embeddings connector
   # (int8 ConvRot layers), every stage against the engine's own tensors (float32 projection, float32 teacher-forced blocks and
   # free-running chain, bfloat16 projection and chain, and the bfloat16 head from hidden states to context). Skipped without the lease,

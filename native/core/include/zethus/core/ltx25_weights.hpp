@@ -148,6 +148,11 @@ class BlockWeightSource {
   // supplies float32 values (a test's) needs nothing more; the checkpoint source overrides it to dequantize straight into
   // `storage` on every core, with the same bytes.
   virtual Result<EncodedLinear> linear_encoded(LinearSlot slot, DType storage);
+  // The layer as the checkpoint stores it (QuantizedLinear), for a device that forms the weights itself (ABI 1.6's DEQUANT_INT8; see
+  // BlockOptions::weight_decode and Ltx25Block::reload): the int8 rows as a view into the mapped file, their scales, the bias. The default
+  // is Errc::Unsupported, because a source of decoded values has no int8 rows; so is a layer that is not an int8 ConvRot one. The caller then
+  // reads linear_encoded, as it always did.
+  virtual Result<QuantizedLinear> linear_quantized(LinearSlot slot);
   virtual Result<std::vector<float>> vector(VectorSlot slot) = 0;
 };
 
@@ -198,6 +203,7 @@ class CheckpointBlockSource final : public BlockWeightSource {
 
   Result<LinearWeights> linear(LinearSlot slot) override;
   Result<EncodedLinear> linear_encoded(LinearSlot slot, DType storage) override;
+  Result<QuantizedLinear> linear_quantized(LinearSlot slot) override;
   Result<std::vector<float>> vector(VectorSlot slot) override;
 
  private:

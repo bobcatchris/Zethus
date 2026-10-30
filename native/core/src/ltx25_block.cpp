@@ -306,6 +306,73 @@ DType Ltx25Block::activation() const noexcept { return impl_->act; }
 
 Result<BlockResult> Ltx25Block::run(const BlockInputs& inputs, bool capture_stages) { return impl_->run(inputs, capture_stages); }
 
+Status Ltx25Block::reload(BlockWeightSource& weights) { return impl_->reload(weights); }
+
+WeightDecodeCounts Ltx25Block::weight_decode_counts() const noexcept { return impl_->decoded; }
+
+Status Ltx25Block::Impl::reload(BlockWeightSource& weights) {
+  // The device buffers are about to be overwritten: the work queued on the stream reads the old ones.
+  if (Status s = ctx->synchronize(); !s.ok()) return stage_error("reload", std::move(s).take_error());
+  rotation.valid = false;
+
+  // layers, one at a time, into the buffers create made: decoded on the device from the int8 rows where it can be, on the host otherwise
+  for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
+    const auto slot = static_cast<LinearSlot>(i);
+    const std::string what = strf("layer '%s'", linear_slot_name(slot));
+    const LayerShape shape = expected_shape(slot, dims);
+    if (Status s = reload_layer(
+            linears[i], what, shape.out, shape.in, [&] { return weights.linear_quantized(slot); },
+            [&] { return weights.linear_encoded(slot, act); }, decoded);
+        !s.ok()) {
+      return s;
+    }
+  }
+
+  // the four norm weights go into their buffers; the two modulation tables replace the host copies
+  for (const VectorSlot slot : {VectorSlot::Attn1QNorm, VectorSlot::Attn1KNorm, VectorSlot::Attn2QNorm, VectorSlot::Attn2KNorm}) {
+    const std::string what = strf("vector '%s'", vector_slot_name(slot));
+    Result<std::vector<float>> values = weights.vector(slot);
+    if (!values) {
+      Error e = std::move(values).take_error();
+      e.message = what + ": " + e.message;
+      return e;
+    }
+    if (values.value().size() != dims.inner()) {
+      return make_error(Errc::InvalidArgument, strf("%s has %llu values, expected %u", what.c_str(),
+                                                    static_cast<unsigned long long>(values.value().size()), dims.inner()));
+    }
+    if (Status s = upload_into(norm_weights[index_of(slot)], kAux, values.value()); !s.ok()) {
+      Error e = std::move(s).take_error();
+      e.message = what + ": " + e.message;
+      return e;
+    }
+  }
+  const struct {
+    VectorSlot slot;
+    std::uint64_t width;
+    std::vector<float>* into;
+  } tables[] = {
+      {VectorSlot::ScaleShiftTable, 9ull * dims.dim, &scale_shift_table},
+      {VectorSlot::PromptScaleShiftTable, 2ull * dims.context_dim, &prompt_scale_shift_table},
+  };
+  for (const auto& table : tables) {
+    const std::string what = strf("vector '%s'", vector_slot_name(table.slot));
+    Result<std::vector<float>> values = weights.vector(table.slot);
+    if (!values) {
+      Error e = std::move(values).take_error();
+      e.message = what + ": " + e.message;
+      return e;
+    }
+    if (values.value().size() != table.width) {
+      return make_error(Errc::InvalidArgument, strf("%s has %llu values, expected %llu", what.c_str(),
+                                                    static_cast<unsigned long long>(values.value().size()),
+                                                    static_cast<unsigned long long>(table.width)));
+    }
+    *table.into = std::move(values).value();
+  }
+  return {};
+}
+
 Result<Ltx25Block> Ltx25Block::create(host::Context& context, const BlockDims& dims, DType activation, BlockWeightSource& weights,
                                       BlockOptions options) {
   if (activation != DType::F32 && activation != DType::BF16) {

@@ -1,0 +1,269 @@
+// The joint forward of LTX 2.5 on the GPU with the REAL checkpoint, run the way the pipeline runs it (all 48 blocks of both streams and the
+// cross attention between them, the two output heads, bfloat16 activations) in the two ways the model can hold its blocks, and judged against
+// itself rather than against the engine (the golden tests do that): the weights a block runs with are the same bytes whichever way they got to
+// the device, so the velocities must be the same bits.
+//
+//   reference   BlockOptions::Residency::Recreate (ZETHUS_LTX_STREAM=recreate): every block is made when it is needed, every layer decoded on the
+//               host, the block freed after its run. This is how the first native route was verified. Run twice: the first forward of a process
+//               also reads the checkpoint off the disk, the second is what a step costs.
+//   resident    the default: one block kept by the model, each later block's weights written into its buffers, the int8 layers decoded on the
+//               device (ABI 1.6's DEQUANT_INT8) from the rows as the checkpoint stores them.
+//   host-fed    resident again, with every layer decoded on the host (ZETHUS_WEIGHT_DECODE=host): the bytes the device decode has to reproduce.
+//
+// The inputs are synthetic and deterministic (a fixed generator): a forward's cost does not depend on the values, and the comparison is of one
+// path against another on the same inputs. What the test prints is the cost of a forward in each way: the whole, the part that loads the blocks'
+// weights and the part that runs them. ZETHUS_LTX_STREAM_CASES="<video tokens>:<audio tokens>:<context tokens>,..." picks the sizes (the default
+// is stage one of the 640x384, 17-frame proof: 180 video tokens, 1024 text tokens, and a stand-in audio length).
+//
+// This binary creates a HIP context, so it needs the GPU lease. Without it (ZETHUS_GPU_LEASE_HELD != 1) it exits 77 and CTest reports it
+// skipped, never passed. Run it through native/tools/run_gpu_gemm_check.ps1 -Test ltx25_joint_stream_hip_test. A case without the checkpoint
+// is skipped the same way, before the device is touched.
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "ltx25_golden.hpp"
+#include "zethus/core/ltx25_joint.hpp"
+
+namespace {
+
+using zethus::ltx25::BlockOptions;
+using zethus::ltx25::JointDims;
+using zethus::ltx25::JointInputs;
+using zethus::ltx25::JointResult;
+using zethus::ltx25::Ltx25JointModel;
+using zethus::ltx25::WeightDecodeCounts;
+
+zethus::host::Context hip_context() {
+  static const zethus::Result<zethus::host::Plugin> plugin = zethus::host::Plugin::load(zethus::host::plugin_path(ZETHUS_BIN_DIR, "hip"));
+  ZT_REQUIRE_OK(plugin);
+  zethus::Result<zethus::host::Context> ctx = plugin.value().create_context(0);
+  ZT_REQUIRE_OK(ctx);
+  return std::move(ctx).value();
+}
+
+// An environment variable for the length of a scope (an empty value removes it).
+class EnvVariable {
+ public:
+  EnvVariable(const char* name, const std::string& value) : name_(name) { set(value); }
+  ~EnvVariable() { set(""); }
+  EnvVariable(const EnvVariable&) = delete;
+  EnvVariable& operator=(const EnvVariable&) = delete;
+
+ private:
+  void set(const std::string& value) {
+#if defined(_WIN32)
+    (void)_putenv_s(name_, value.c_str());
+#else
+    if (value.empty()) {
+      (void)unsetenv(name_);
+    } else {
+      (void)setenv(name_, value.c_str(), 1);
+    }
+#endif
+  }
+  const char* name_;
+};
+
+// xorshift64*: values in [-1, 1), the same on every platform.
+class Generator {
+ public:
+  explicit Generator(std::uint64_t seed) : state_(seed) {}
+  float next() {
+    state_ ^= state_ >> 12;
+    state_ ^= state_ << 25;
+    state_ ^= state_ >> 27;
+    const std::uint64_t mixed = state_ * 0x2545F4914F6CDD1DULL;
+    return static_cast<float>(static_cast<double>(mixed >> 40) / 8388608.0 - 1.0);
+  }
+  std::vector<float> values(std::size_t count, float scale) {
+    std::vector<float> out(count);
+    for (float& v : out) v = next() * scale;
+    return out;
+  }
+
+ private:
+  std::uint64_t state_;
+};
+
+struct Case {
+  std::uint32_t video_tokens{180};
+  std::uint32_t audio_tokens{25};
+  std::uint32_t context_tokens{1024};
+};
+
+std::vector<Case> cases() {
+  std::vector<Case> out;
+  const char* text = std::getenv("ZETHUS_LTX_STREAM_CASES");
+  if (text == nullptr || *text == '\0') return {Case{}};
+  std::string rest(text);
+  while (!rest.empty()) {
+    const std::size_t comma = rest.find(',');
+    const std::string item = rest.substr(0, comma);
+    rest = comma == std::string::npos ? std::string() : rest.substr(comma + 1);
+    Case c;
+    unsigned v = 0, a = 0, s = 0;
+    if (std::sscanf(item.c_str(), "%u:%u:%u", &v, &a, &s) != 3 || v == 0 || a == 0 || s == 0) {
+      zt::fatal(__FILE__, __LINE__, "ZETHUS_LTX_STREAM_CASES entries are <video tokens>:<audio tokens>:<context tokens>");
+    }
+    c.video_tokens = v;
+    c.audio_tokens = a;
+    c.context_tokens = s;
+    out.push_back(c);
+  }
+  return out;
+}
+
+// What a forward is given: both streams' latents, positions and text context at the sizes of the case.
+struct Inputs {
+  std::vector<float> video_latent, video_positions, video_context;
+  std::vector<float> audio_latent, audio_positions, audio_context;
+
+  explicit Inputs(const Case& c) {
+    Generator gen(0x5DEECE66DULL + c.video_tokens * 131ULL + c.audio_tokens * 17ULL + c.context_tokens);
+    video_latent = gen.values(static_cast<std::size_t>(c.video_tokens) * 128, 1.0F);
+    audio_latent = gen.values(static_cast<std::size_t>(c.audio_tokens) * 128, 1.0F);
+    video_context = gen.values(static_cast<std::size_t>(c.context_tokens) * 4096, 0.5F);
+    audio_context = gen.values(static_cast<std::size_t>(c.context_tokens) * 2048, 0.5F);
+    // Patch bounds, lower then upper, along time, height and width (the video), time alone (the audio): a grid of the tokens.
+    video_positions.resize(static_cast<std::size_t>(c.video_tokens) * 3 * 2);
+    for (std::uint32_t axis = 0; axis < 3; ++axis) {
+      for (std::uint32_t t = 0; t < c.video_tokens; ++t) {
+        const std::uint32_t coordinate = axis == 0 ? t / 60 : (axis == 1 ? (t / 10) % 6 : t % 10);
+        const float scale = axis == 0 ? 0.333F : 32.0F;
+        const std::size_t at = (static_cast<std::size_t>(axis) * c.video_tokens + t) * 2;
+        video_positions[at] = static_cast<float>(coordinate) * scale;
+        video_positions[at + 1] = static_cast<float>(coordinate + 1) * scale;
+      }
+    }
+    audio_positions.resize(static_cast<std::size_t>(c.audio_tokens) * 2);
+    for (std::uint32_t t = 0; t < c.audio_tokens; ++t) {
+      audio_positions[static_cast<std::size_t>(t) * 2] = static_cast<float>(t) * 0.04F;
+      audio_positions[static_cast<std::size_t>(t) * 2 + 1] = static_cast<float>(t + 1) * 0.04F;
+    }
+  }
+
+  JointInputs joint(const Case& c) const {
+    JointInputs in;
+    in.video.tokens = c.video_tokens;
+    in.video.context_tokens = c.context_tokens;
+    in.video.sigma = 0.85F;
+    in.video.latent = video_latent;
+    in.video.positions = video_positions;
+    in.video.context = video_context;
+    in.audio.tokens = c.audio_tokens;
+    in.audio.context_tokens = c.context_tokens;
+    in.audio.sigma = 0.85F;
+    in.audio.latent = audio_latent;
+    in.audio.positions = audio_positions;
+    in.audio.context = audio_context;
+    return in;
+  }
+};
+
+bool same_bits(const std::vector<float>& a, const std::vector<float>& b) {
+  return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0);
+}
+
+// The largest difference between two velocities, for the message of a failure (zero when the bits agree).
+double largest_difference(const std::vector<float>& a, const std::vector<float>& b) {
+  double worst = 0.0;
+  for (std::size_t i = 0; i < a.size() && i < b.size(); ++i) {
+    const double d = std::fabs(static_cast<double>(a[i]) - static_cast<double>(b[i]));
+    if (!(d <= worst)) worst = d;
+  }
+  return worst;
+}
+
+struct Timed {
+  JointResult result;
+  double wall{0.0};
+};
+
+Timed forward(Ltx25JointModel& model, const JointInputs& inputs) {
+  const auto started = std::chrono::steady_clock::now();
+  zethus::Result<JointResult> ran = model.run(inputs);
+  ZT_REQUIRE_OK(ran);
+  Timed out;
+  out.wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+  out.result = std::move(ran).value();
+  return out;
+}
+
+void report(const char* what, const Case& c, const Timed& t, const WeightDecodeCounts& decoded) {
+  std::printf("  %-22s video %5u audio %4u text %4u: %7.3f s  (blocks: load %7.3f s, run %7.3f s)  layers decoded on the device %llu, on the host %llu\n",
+              what, c.video_tokens, c.audio_tokens, c.context_tokens, t.wall, t.result.block_load_seconds, t.result.block_run_seconds,
+              static_cast<unsigned long long>(decoded.device_layers), static_cast<unsigned long long>(decoded.host_layers));
+}
+
+void expect_same(const char* what, const JointResult& want, const JointResult& got) {
+  if (!same_bits(want.video_velocity, got.video_velocity)) {
+    zt::record_failure(__FILE__, __LINE__, zethus::strf("%s: the video velocity differs from the reference (largest difference %.3g)", what,
+                                                         largest_difference(want.video_velocity, got.video_velocity)));
+  }
+  if (!same_bits(want.audio_velocity, got.audio_velocity)) {
+    zt::record_failure(__FILE__, __LINE__, zethus::strf("%s: the audio velocity differs from the reference (largest difference %.3g)", what,
+                                                         largest_difference(want.audio_velocity, got.audio_velocity)));
+  }
+}
+
+}  // namespace
+
+ZT_TEST(ltx25_joint_stream_hip, resident_block_gives_the_reference_velocities_bit_for_bit) {
+  const std::filesystem::path checkpoint_path = golden::need_checkpoint();
+  zethus::host::Context ctx = hip_context();
+  zethus::Result<zethus::SafetensorsFile> checkpoint = zethus::SafetensorsFile::open(checkpoint_path);
+  ZT_REQUIRE_OK(checkpoint);
+  zethus::ltx25::CheckpointJointSource source(checkpoint.value());
+  const JointDims dims;  // the 22B model's, 48 blocks of both streams
+
+  for (const Case& c : cases()) {
+    const Inputs inputs(c);
+    const JointInputs joint = inputs.joint(c);
+    std::printf("LTX 2.5 joint forward, bfloat16, real weights, %u blocks:\n", dims.video.layers);
+
+    zethus::Result<Ltx25JointModel> made = Ltx25JointModel::create(ctx, dims, zethus::DType::BF16, source);
+    ZT_REQUIRE_OK(made);
+    Ltx25JointModel model = std::move(made).value();
+
+    // The first forward of a process also pays for reading the checkpoint off the disk, which no step after the first does: the reference
+    // is the second one.
+    Timed reference;
+    {
+      const EnvVariable recreate("ZETHUS_LTX_STREAM", "recreate");
+      const Timed cold = forward(model, joint);
+      report("reference, first", c, cold, model.weight_decode_counts());
+      reference = forward(model, joint);
+      report("reference, again", c, reference, model.weight_decode_counts());
+      expect_same("reference, again", cold.result, reference.result);
+    }
+
+    // The resident path twice: the first forward makes the block, the second only reloads it (what every step after the first costs).
+    const Timed first = forward(model, joint);
+    report("resident, first", c, first, model.weight_decode_counts());
+    const Timed second = forward(model, joint);
+    report("resident, second", c, second, model.weight_decode_counts());
+    expect_same("resident, first forward", reference.result, first.result);
+    expect_same("resident, second forward", reference.result, second.result);
+
+    // Every int8 layer of a block went up as the checkpoint stores it and was decoded on the device: only the layers that are not int8 (a
+    // gate's logits) are decoded on the host.
+    const WeightDecodeCounts decoded = model.weight_decode_counts();
+    ZT_CHECK(decoded.device_layers > 0);
+    ZT_CHECK(decoded.device_layers > decoded.host_layers);
+
+    // The bytes the device decode has to reproduce: the same resident path with the host decoding every layer.
+    {
+      const EnvVariable host("ZETHUS_WEIGHT_DECODE", "host");
+      const Timed fed = forward(model, joint);
+      expect_same("resident, host-decoded layers", reference.result, fed.result);
+      report("resident, host decode", c, fed, model.weight_decode_counts());
+    }
+    std::printf("  speed-up of a resident forward over the reference: %.2fx\n", reference.wall / second.wall);
+  }
+}

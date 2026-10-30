@@ -217,10 +217,18 @@ Result<EncodedLinear> CheckpointBlockSource::linear_encoded(LinearSlot slot, DTy
   return read_linear_encoded(file_, prefix_ + stream_prefix(stream_) + linear_slot_name(slot), storage);
 }
 
+Result<QuantizedLinear> CheckpointBlockSource::linear_quantized(LinearSlot slot) {
+  return read_linear_quantized(file_, prefix_ + stream_prefix(stream_) + linear_slot_name(slot));
+}
+
 Result<EncodedLinear> BlockWeightSource::linear_encoded(LinearSlot slot, DType storage) {
   Result<LinearWeights> layer = linear(slot);
   if (!layer) return std::move(layer).take_error();
   return encode_linear_weights(layer.value(), storage);
+}
+
+Result<QuantizedLinear> BlockWeightSource::linear_quantized(LinearSlot) {
+  return make_error(Errc::Unsupported, "this weight source supplies decoded values only");
 }
 
 Result<EncodedLinear> encode_linear_weights(const LinearWeights& w, DType storage) {

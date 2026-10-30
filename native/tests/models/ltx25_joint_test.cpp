@@ -14,6 +14,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -272,6 +273,114 @@ class RandomCross final : public CrossWeightSource {
   std::array<std::array<LinearWeights, kCrossLinearSlotCount>, 2> linears_;
   std::array<std::array<std::vector<float>, kCrossVectorSlotCount>, 2> vectors_;
   std::array<std::vector<float>, 2> tables_;
+};
+
+// ------------------------------------------------------------------------------------- weights as the checkpoint stores them
+
+// The layers that rotate as the checkpoint stores them: int8 rows with one float32 scale per row (the gates stay plain floats, and say so when
+// asked for rows), and the values those rows decode to, which is the product the host's decode forms, float32(q) * float32(scale). linear gives
+// the decoded layer (what the host route uploads), linear_quantized the rows as stored (what the device route uploads).
+struct StoredRows {
+  std::vector<std::int8_t> q;
+  std::vector<float> scale;
+};
+
+// Rows for a layer of shape `s`: every kind of value, the edge -128 included.
+StoredRows make_rows(Lcg& rng, Shape s) {
+  StoredRows rows;
+  rows.q.resize(static_cast<std::size_t>(s.out) * s.in);
+  for (std::size_t k = 0; k < rows.q.size(); ++k) {
+    rows.q[k] = k % 89 == 0 ? static_cast<std::int8_t>(-128) : static_cast<std::int8_t>(std::lround(rng.next() * 127.0));
+  }
+  rows.scale.resize(s.out);
+  for (float& v : rows.scale) v = static_cast<float>(0.004 + 0.02 * std::fabs(rng.next()));
+  return rows;
+}
+
+// `plain` with its weight replaced by what `rows` decode to.
+LinearWeights decoded_layer(const LinearWeights& plain, const StoredRows& rows) {
+  LinearWeights w = plain;
+  for (std::size_t r = 0; r < w.out_features; ++r) {
+    for (std::size_t c = 0; c < w.in_features; ++c) {
+      w.weight[r * w.in_features + c] = static_cast<float>(rows.q[r * w.in_features + c]) * rows.scale[r];
+    }
+  }
+  return w;
+}
+
+QuantizedLinear quantized_view(const LinearWeights& layer, const StoredRows& rows) {
+  QuantizedLinear w;
+  w.out_features = layer.out_features;
+  w.in_features = layer.in_features;
+  w.rotation_group = layer.rotation_group;
+  w.q = rows.q;
+  w.scale = rows.scale;
+  w.bias = layer.bias;
+  return w;
+}
+
+class Int8Block final : public BlockWeightSource {
+ public:
+  Int8Block(const BlockDims& d, std::uint64_t seed, bool ff_bias) : base_(d, seed, ff_bias) {
+    Lcg rng(seed * 13 + 5);
+    for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
+      const LinearWeights plain = base_.linear(static_cast<LinearSlot>(i)).value();
+      if (plain.rotation_group != 0) rows_[i] = make_rows(rng, {plain.out_features, plain.in_features});
+    }
+  }
+  Result<LinearWeights> linear(LinearSlot slot) override {
+    const LinearWeights plain = base_.linear(slot).value();
+    const auto& rows = rows_[static_cast<std::size_t>(slot)];
+    return rows ? decoded_layer(plain, *rows) : plain;
+  }
+  Result<QuantizedLinear> linear_quantized(LinearSlot slot) override {
+    ++rows_asked;
+    const auto& rows = rows_[static_cast<std::size_t>(slot)];
+    if (!rows) return make_error(Errc::Unsupported, "this layer is stored as floats");
+    QuantizedLinear w = quantized_view(base_.linear(slot).value(), *rows);
+    if (edit != nullptr) {
+      if (Status s = edit(slot, w); !s.ok()) return std::move(s).take_error();
+    }
+    return w;
+  }
+  Result<std::vector<float>> vector(VectorSlot slot) override { return base_.vector(slot); }
+
+  int rows_asked{0};
+  Status (*edit)(LinearSlot, QuantizedLinear&){nullptr};  // changes what the rows say: damage, another shape
+
+ private:
+  RandomBlock base_;
+  std::array<std::optional<StoredRows>, kLinearSlotCount> rows_;
+};
+
+class Int8Cross final : public CrossWeightSource {
+ public:
+  Int8Cross(const BlockDims& video, const BlockDims& audio, const CrossDims& cross, std::uint64_t seed) : base_(video, audio, cross, seed) {
+    Lcg rng(seed * 13 + 7);
+    for (const CrossDirection direction : {CrossDirection::AudioToVideo, CrossDirection::VideoToAudio}) {
+      for (std::size_t i = 0; i < kCrossLinearSlotCount; ++i) {
+        const LinearWeights plain = base_.linear(direction, static_cast<CrossLinearSlot>(i)).value();
+        if (plain.rotation_group != 0) rows_[index(direction)][i] = make_rows(rng, {plain.out_features, plain.in_features});
+      }
+    }
+  }
+  Result<LinearWeights> linear(CrossDirection direction, CrossLinearSlot slot) override {
+    const LinearWeights plain = base_.linear(direction, slot).value();
+    const auto& rows = rows_[index(direction)][static_cast<std::size_t>(slot)];
+    return rows ? decoded_layer(plain, *rows) : plain;
+  }
+  Result<QuantizedLinear> linear_quantized(CrossDirection direction, CrossLinearSlot slot) override {
+    const auto& rows = rows_[index(direction)][static_cast<std::size_t>(slot)];
+    if (!rows) return make_error(Errc::Unsupported, "this layer is stored as floats");
+    return quantized_view(base_.linear(direction, slot).value(), *rows);
+  }
+  Result<std::vector<float>> vector(CrossDirection direction, CrossVectorSlot slot) override { return base_.vector(direction, slot); }
+  Result<std::vector<float>> table(Stream stream) override { return base_.table(stream); }
+
+ private:
+  static std::size_t index(CrossDirection d) { return d == CrossDirection::AudioToVideo ? 0 : 1; }
+  RandomCross base_;
+  std::array<std::array<std::optional<StoredRows>, kCrossLinearSlotCount>, 2> rows_;
 };
 
 // ----------------------------------------------------------------------------------------------------------- inputs
@@ -1072,7 +1181,8 @@ LinearWeights random_dense(Lcg& rng, Shape s, double scale) {
 // One stream's model weights: the head layers, the output table, and a block per index (the same weights for the same index).
 class RandomStream final : public ModelWeightSource {
  public:
-  RandomStream(const ModelDims& m, std::uint64_t seed, bool ff_bias) : dims_(m), seed_(seed), ff_bias_(ff_bias) {
+  // `int8`: the blocks' layers that rotate are stored as int8 rows (Int8Block), so a reload can decode them on the device.
+  RandomStream(const ModelDims& m, std::uint64_t seed, bool ff_bias, bool int8 = false) : dims_(m), seed_(seed), ff_bias_(ff_bias), int8_(int8) {
     Lcg rng(seed ^ 0x5eedULL);
     for (std::size_t i = 0; i < kHeadLinearCount; ++i) head_[i] = random_dense(rng, head_shape(static_cast<HeadLinear>(i), m), 1.2);
     table_ = random_floats(rng, 2ULL * m.block.dim, 0.3);
@@ -1082,6 +1192,7 @@ class RandomStream final : public ModelWeightSource {
   Result<std::unique_ptr<BlockWeightSource>> block(std::uint32_t index) override {
     requested.push_back(index);
     if (index == fail_block) return make_error(Errc::Io, "synthetic block failure");
+    if (int8_) return std::unique_ptr<BlockWeightSource>(std::make_unique<Int8Block>(dims_.block, seed_ * 1009 + index, ff_bias_));
     return std::unique_ptr<BlockWeightSource>(std::make_unique<RandomBlock>(dims_.block, seed_ * 1009 + index, ff_bias_));
   }
   std::vector<std::uint32_t> requested;
@@ -1091,6 +1202,7 @@ class RandomStream final : public ModelWeightSource {
   ModelDims dims_;
   std::uint64_t seed_;
   bool ff_bias_;
+  bool int8_;
   std::array<LinearWeights, kHeadLinearCount> head_;
   std::vector<float> table_;
 };
@@ -1098,7 +1210,8 @@ class RandomStream final : public ModelWeightSource {
 // The whole joint model's weights.
 class RandomJoint final : public JointModelWeightSource {
  public:
-  RandomJoint(const JointDims& d, std::uint64_t seed) : dims_(d), seed_(seed), video_(d.video, seed ^ 0x11, false), audio_(d.audio, seed ^ 0x22, true) {
+  RandomJoint(const JointDims& d, std::uint64_t seed, bool int8 = false)
+      : dims_(d), seed_(seed), int8_(int8), video_(d.video, seed ^ 0x11, false, int8), audio_(d.audio, seed ^ 0x22, true, int8) {
     Lcg rng(seed ^ 0xc055ULL);
     for (std::size_t i = 0; i < kCrossHeadLinearCount; ++i) {
       cross_head_[0][i] = random_dense(rng, cross_head_shape(static_cast<CrossHeadLinear>(i), d.video), 1.2);
@@ -1114,6 +1227,7 @@ class RandomJoint final : public JointModelWeightSource {
   Result<std::unique_ptr<CrossWeightSource>> cross_block(std::uint32_t index) override {
     requested_cross.push_back(index);
     if (index == fail_cross) return make_error(Errc::Io, "synthetic cross block failure");
+    if (int8_) return std::unique_ptr<CrossWeightSource>(std::make_unique<Int8Cross>(dims_.video.block, dims_.audio.block, dims_.cross, cross_seed(index)));
     return std::unique_ptr<CrossWeightSource>(std::make_unique<RandomCross>(dims_.video.block, dims_.audio.block, dims_.cross, cross_seed(index)));
   }
 
@@ -1133,6 +1247,7 @@ class RandomJoint final : public JointModelWeightSource {
  private:
   JointDims dims_;
   std::uint64_t seed_;
+  bool int8_;
   RandomStream video_;
   RandomStream audio_;
   std::array<std::array<LinearWeights, kCrossHeadLinearCount>, 2> cross_head_;
@@ -1800,4 +1915,265 @@ ZT_TEST(ltx25_joint, the_checkpoint_sources_read_the_cross_keys) {
   Result<std::unique_ptr<CrossWeightSource>> block_source = joint.cross_block(1);
   ZT_REQUIRE_OK(block_source);
   ZT_REQUIRE_OK(block_source.value()->table(Stream::Video));
+}
+
+// ====================================================================================================== reloading in place
+
+namespace {
+
+// An environment variable for the length of a scope; an empty value removes it.
+class EnvVariable {
+ public:
+  EnvVariable(const char* name, const std::string& value) : name_(name) { set(value); }
+  ~EnvVariable() { set(""); }
+  EnvVariable(const EnvVariable&) = delete;
+  EnvVariable& operator=(const EnvVariable&) = delete;
+
+ private:
+  void set(const std::string& value) const {
+#if defined(_WIN32)
+    (void)_putenv_s(name_, value.c_str());
+#else
+    if (value.empty()) {
+      (void)unsetenv(name_);
+    } else {
+      (void)setenv(name_, value.c_str(), 1);
+    }
+#endif
+  }
+  const char* name_;
+};
+
+JointBlockResult run_joint(Ltx25JointBlock& block, const JointData& data) {
+  Result<JointBlockResult> r = block.run(data.view(), false);
+  ZT_REQUIRE_OK(r);
+  return std::move(r).value();
+}
+
+bool same_output(const JointBlockResult& a, const JointBlockResult& b) { return same_bits(a.video, b.video) && same_bits(a.audio, b.audio); }
+
+// The linear layers of one block: twelve in each stream and five in each direction of the cross attention. Of them 28 rotate (and are int8 in
+// an Int8Block / Int8Cross) and the six gates do not.
+constexpr std::uint64_t kBlockLayers = 2 * kLinearSlotCount + 2 * kCrossLinearSlotCount;
+constexpr std::uint64_t kBlockInt8Layers = kBlockLayers - 6;
+
+bool decoded_as(const WeightDecodeCounts& counts, std::uint64_t device_layers, std::uint64_t host_layers) {
+  return counts.device_layers == device_layers && counts.host_layers == host_layers;
+}
+
+}  // namespace
+
+ZT_TEST(ltx25_joint, a_reloaded_block_is_the_block_made_from_the_other_weights_and_refuses_what_does_not_fit) {
+  const JointShape shape = small_shape();
+  const JointData data = make_joint(shape, 5, 3, 4, 2, 91);
+  for (DType act : {DType::F32, DType::BF16}) {
+    host::Context ctx = mock_context();
+    RandomBlock va(shape.video, 11, false), aa(shape.audio, 12, true), vb(shape.video, 21, false), ab(shape.audio, 22, true);
+    RandomCross ca(shape.video, shape.audio, shape.cross, 13), cb(shape.video, shape.audio, shape.cross, 23);
+
+    Result<Ltx25JointBlock> fresh_a = make_block(ctx, shape, act, va, aa, ca);
+    Result<Ltx25JointBlock> fresh_b = make_block(ctx, shape, act, vb, ab, cb);
+    ZT_REQUIRE_OK(fresh_a);
+    ZT_REQUIRE_OK(fresh_b);
+    const JointBlockResult out_a = run_joint(fresh_a.value(), data), out_b = run_joint(fresh_b.value(), data);
+    ZT_CHECK(!same_output(out_a, out_b));
+
+    // a block made from a, reloaded with b, is the block made from b, bit for bit; and back
+    Result<Ltx25JointBlock> block = make_block(ctx, shape, act, va, aa, ca);
+    ZT_REQUIRE_OK(block);
+    ZT_CHECK(same_output(run_joint(block.value(), data), out_a));
+    ZT_REQUIRE_OK(block.value().reload(vb, ab, cb));
+    ZT_CHECK(same_output(run_joint(block.value(), data), out_b));
+    ZT_REQUIRE_OK(block.value().reload(va, aa, ca));
+    ZT_CHECK(same_output(run_joint(block.value(), data), out_a));
+    // sources that hold decoded values only are decoded on the host, every layer
+    ZT_CHECK(decoded_as(block.value().weight_decode_counts(), 0, 2 * kBlockLayers));
+
+    // a layer of another shape in either stream or the cross attention, a norm of another width, a table that is missing: refused by name
+    {
+      BlockDims wider = shape.video;
+      wider.ff_dim += 4;
+      RandomBlock wide_video(wider, 24, false);
+      ZT_CHECK_ERR_MSG(block.value().reload(wide_video, ab, cb), Errc::InvalidArgument, "ff.net.0.proj");
+      ZT_CHECK_ERR_MSG(block.value().reload(wide_video, ab, cb), Errc::InvalidArgument, "video stream");
+      BlockDims audio_wider = shape.audio;
+      audio_wider.ff_dim += 4;
+      RandomBlock wide_audio(audio_wider, 25, true);
+      ZT_CHECK_ERR_MSG(block.value().reload(vb, wide_audio, cb), Errc::InvalidArgument, "ff.net.0.proj");
+      ZT_CHECK_ERR_MSG(block.value().reload(vb, wide_audio, cb), Errc::InvalidArgument, "audio stream");
+    }
+    {
+      RandomCross wide(shape.video, shape.audio, shape.cross, 26);
+      wide.edit_direction = CrossDirection::VideoToAudio;
+      wide.edit_slot = CrossLinearSlot::Key;
+      wide.edit_linear = [](LinearWeights& w) {
+        w.out_features += 1;
+        w.weight.resize(static_cast<std::size_t>(w.out_features) * w.in_features);
+        w.bias.resize(w.out_features);
+      };
+      ZT_CHECK_ERR_MSG(block.value().reload(vb, ab, wide), Errc::InvalidArgument, "video_to_audio_attn.to_k");
+      RandomCross short_norm(shape.video, shape.audio, shape.cross, 27);
+      short_norm.edit_direction = CrossDirection::AudioToVideo;
+      short_norm.edit_vector_slot = CrossVectorSlot::KeyNorm;
+      short_norm.edit_vector = [](std::vector<float>& v) { v.pop_back(); };
+      ZT_CHECK_ERR_MSG(block.value().reload(vb, ab, short_norm), Errc::InvalidArgument, "audio_to_video_attn.k_norm.weight");
+      RandomCross no_table(shape.video, shape.audio, shape.cross, 28);
+      no_table.fail_table = true;
+      ZT_CHECK_ERR_MSG(block.value().reload(vb, ab, no_table), Errc::NotFound, "synthetic missing table");
+    }
+    // a stop request is honoured between the parts of the reload
+    {
+      const JointCancelFn stop = [] { return true; };
+      ZT_CHECK_ERR(block.value().reload(vb, ab, cb, &stop), Errc::Cancelled);
+    }
+    // after a refusal part of the new weights may be in place; a reload from good weights makes the block whole again
+    ZT_REQUIRE_OK(block.value().reload(vb, ab, cb));
+    ZT_CHECK(same_output(run_joint(block.value(), data), out_b));
+    ZT_REQUIRE_OK(block.value().reload(va, aa, ca));
+    ZT_CHECK(same_output(run_joint(block.value(), data), out_a));
+  }
+}
+
+ZT_TEST(ltx25_joint, a_reload_decoded_on_the_device_is_the_one_decoded_on_the_host_bit_for_bit) {
+  using Decode = BlockOptions::WeightDecode;
+  const JointShape shape = small_shape();
+  const JointData data = make_joint(shape, 5, 3, 4, 2, 93);
+  for (DType act : {DType::F32, DType::BF16}) {
+    host::Context ctx = mock_context();
+    Int8Block va(shape.video, 31, false), aa(shape.audio, 32, true), vb(shape.video, 41, false), ab(shape.audio, 42, true);
+    Int8Cross ca(shape.video, shape.audio, shape.cross, 33), cb(shape.video, shape.audio, shape.cross, 43);
+    const auto make = [&](Int8Block& v, Int8Block& a, Int8Cross& c, Decode decode) {
+      BlockOptions options;
+      options.weight_decode = decode;
+      return Ltx25JointBlock::create(ctx, shape.video, shape.audio, shape.cross, act, v, a, c, options);
+    };
+
+    // the blocks made from a and from b (create decodes on the host): what the reloads below have to become
+    Result<Ltx25JointBlock> fresh_a = make(va, aa, ca, Decode::Host);
+    Result<Ltx25JointBlock> fresh_b = make(vb, ab, cb, Decode::Host);
+    ZT_REQUIRE_OK(fresh_a);
+    ZT_REQUIRE_OK(fresh_b);
+    const JointBlockResult out_a = run_joint(fresh_a.value(), data), out_b = run_joint(fresh_b.value(), data);
+    ZT_CHECK(!same_output(out_a, out_b));
+
+    Result<Ltx25JointBlock> on_device = make(va, aa, ca, Decode::Auto);
+    Result<Ltx25JointBlock> on_host = make(va, aa, ca, Decode::Host);
+    ZT_REQUIRE_OK(on_device);
+    ZT_REQUIRE_OK(on_host);
+    ZT_CHECK(same_output(run_joint(on_device.value(), data), out_a));
+    ZT_CHECK(decoded_as(on_device.value().weight_decode_counts(), 0, 0));  // the counts are of reloads
+
+    ZT_REQUIRE_OK(on_device.value().reload(vb, ab, cb));
+    ZT_REQUIRE_OK(on_host.value().reload(vb, ab, cb));
+    // the bytes the device forms are the bytes the host forms, so the block computes the same bits
+    ZT_CHECK(same_output(run_joint(on_device.value(), data), out_b));
+    ZT_CHECK(same_output(run_joint(on_host.value(), data), out_b));
+    ZT_CHECK(decoded_as(on_device.value().weight_decode_counts(), kBlockInt8Layers, kBlockLayers - kBlockInt8Layers));  // the gates are floats
+    ZT_CHECK(decoded_as(on_host.value().weight_decode_counts(), 0, kBlockLayers));
+
+    // back and forth: the scratch the first reload grew serves the later ones
+    ZT_REQUIRE_OK(on_device.value().reload(va, aa, ca));
+    ZT_CHECK(same_output(run_joint(on_device.value(), data), out_a));
+    ZT_REQUIRE_OK(on_device.value().reload(vb, ab, cb));
+    ZT_CHECK(same_output(run_joint(on_device.value(), data), out_b));
+    ZT_CHECK(decoded_as(on_device.value().weight_decode_counts(), 3 * kBlockInt8Layers, 3 * (kBlockLayers - kBlockInt8Layers)));
+
+    // asking for the device where a layer is stored as floats is an error that names the layer and the switch, not a quiet fall back
+    Result<Ltx25JointBlock> strict = make(va, aa, ca, Decode::Device);
+    ZT_REQUIRE_OK(strict);
+    ZT_CHECK_ERR_MSG(strict.value().reload(vb, ab, cb), Errc::Unsupported, "attn1.to_gate_logits");
+    ZT_CHECK_ERR_MSG(strict.value().reload(vb, ab, cb), Errc::Unsupported, "ZETHUS_WEIGHT_DECODE=device");
+
+    // the diagnostic variable moves the Auto choice and nothing else
+    {
+      const WeightDecodeCounts before = on_device.value().weight_decode_counts();
+      EnvVariable variable("ZETHUS_WEIGHT_DECODE", "host");
+      ZT_REQUIRE_OK(on_device.value().reload(va, aa, ca));
+      ZT_CHECK(same_output(run_joint(on_device.value(), data), out_a));
+      ZT_CHECK(decoded_as(on_device.value().weight_decode_counts(), before.device_layers, before.host_layers + kBlockLayers));
+      EnvVariable forced("ZETHUS_WEIGHT_DECODE", "device");
+      ZT_REQUIRE_OK(on_host.value().reload(va, aa, ca));  // an option that is not Auto wins over the variable
+      ZT_CHECK(decoded_as(on_host.value().weight_decode_counts(), 0, 2 * kBlockLayers));
+    }
+
+    // rows that cannot be read are the source's error to report, named by the layer and not hidden behind the host decode; rows of another
+    // shape, with scales missing, or a layer that gains a bias, are refused by the layer's name
+    {
+      Int8Block damaged(shape.video, 51, false);
+      damaged.edit = [](LinearSlot slot, QuantizedLinear&) -> Status {
+        if (slot == LinearSlot::Attn1Q) return make_error(Errc::Corrupt, "the rows are damaged");
+        return {};
+      };
+      ZT_CHECK_ERR_MSG(on_device.value().reload(damaged, ab, cb), Errc::Corrupt, "attn1.to_q");
+      ZT_CHECK_ERR_MSG(on_device.value().reload(damaged, ab, cb), Errc::Corrupt, "the rows are damaged");
+      damaged.edit = [](LinearSlot slot, QuantizedLinear& w) -> Status {
+        if (slot == LinearSlot::Attn2K) w.out_features += 1;
+        return {};
+      };
+      ZT_CHECK_ERR_MSG(on_device.value().reload(damaged, ab, cb), Errc::InvalidArgument, "attn2.to_k");
+      damaged.edit = [](LinearSlot slot, QuantizedLinear& w) -> Status {
+        if (slot == LinearSlot::Attn2Out) w.scale.pop_back();
+        return {};
+      };
+      ZT_CHECK_ERR_MSG(on_device.value().reload(damaged, ab, cb), Errc::InvalidArgument, "attn2.to_out.0");
+      damaged.edit = [](LinearSlot slot, QuantizedLinear& w) -> Status {
+        if (slot == LinearSlot::FfIn) w.bias.assign(w.out_features, 0.5F);
+        return {};
+      };
+      ZT_CHECK_ERR_MSG(on_device.value().reload(damaged, ab, cb), Errc::InvalidArgument, "has a bias");
+    }
+
+    // after a refusal part of the new weights may be in place; a reload from good weights makes the block whole again
+    ZT_REQUIRE_OK(on_device.value().reload(vb, ab, cb));
+    ZT_CHECK(same_output(run_joint(on_device.value(), data), out_b));
+  }
+}
+
+ZT_TEST(ltx25_joint, the_model_streams_its_blocks_through_one_resident_block_and_the_velocities_are_the_references) {
+  const JointDims dims = small_joint();
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 103);
+  for (const bool int8 : {false, true}) {
+    for (DType act : {DType::F32, DType::BF16}) {
+      RandomJoint weights(dims, 101, int8);
+      host::Context ctx = mock_context();
+
+      // the reference: every block made new, as the engine did before (which the variable asks for)
+      JointResult reference;
+      {
+        EnvVariable variable("ZETHUS_LTX_STREAM", "recreate");
+        Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, act, weights);
+        ZT_REQUIRE_OK(model);
+        Result<JointResult> run = model.value().run(data.view(), false);
+        ZT_REQUIRE_OK(run);
+        reference = std::move(run).value();
+        ZT_CHECK(decoded_as(model.value().weight_decode_counts(), 0, 0));  // nothing is kept to reload
+      }
+
+      // the default: one block, made for the first index and reloaded for each of the others and for the next run
+      Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, act, weights);
+      ZT_REQUIRE_OK(model);
+      Result<JointResult> first = model.value().run(data.view(), false);
+      ZT_REQUIRE_OK(first);
+      ZT_CHECK(same_bits(first.value().video_velocity, reference.video_velocity));
+      ZT_CHECK(same_bits(first.value().audio_velocity, reference.audio_velocity));
+      const std::uint64_t int8_layers = int8 ? kBlockInt8Layers : 0, other_layers = kBlockLayers - int8_layers;
+      ZT_CHECK(decoded_as(model.value().weight_decode_counts(), (kLayers - 1) * int8_layers, (kLayers - 1) * other_layers));
+      Result<JointResult> second = model.value().run(data.view(), false);
+      ZT_REQUIRE_OK(second);
+      ZT_CHECK(same_bits(second.value().video_velocity, reference.video_velocity));
+      ZT_CHECK(same_bits(second.value().audio_velocity, reference.audio_velocity));
+      ZT_CHECK(decoded_as(model.value().weight_decode_counts(), (2 * kLayers - 1) * int8_layers, (2 * kLayers - 1) * other_layers));
+
+      // the option wins over the variable, and "recreate" is the old path for good
+      BlockOptions recreate;
+      recreate.residency = BlockOptions::Residency::Recreate;
+      Result<Ltx25JointModel> remade = Ltx25JointModel::create(ctx, dims, act, weights, recreate);
+      ZT_REQUIRE_OK(remade);
+      EnvVariable variable("ZETHUS_LTX_STREAM", "resident");
+      Result<JointResult> third = remade.value().run(data.view(), false);
+      ZT_REQUIRE_OK(third);
+      ZT_CHECK(same_bits(third.value().video_velocity, reference.video_velocity));
+      ZT_CHECK(decoded_as(remade.value().weight_decode_counts(), 0, 0));
+    }
+  }
 }

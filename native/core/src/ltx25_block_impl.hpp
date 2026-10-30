@@ -50,6 +50,11 @@ struct Ltx25Block::Impl : detail::StageOps {
       : StageOps(context, activation, std::move(block_options), block_dims.heads, block_dims.head_dim, block_dims.norm_eps, "LTX 2.5 block"),
         dims(block_dims) {}
 
+  // Where the layers of the reloads so far were decoded (Ltx25Block::weight_decode_counts).
+  WeightDecodeCounts decoded;
+  // The weights of another block written into this block's buffers (Ltx25Block::reload).
+  Status reload(BlockWeightSource& weights);
+
   Status ensure_scratch(std::uint32_t tokens, std::uint32_t context_tokens, std::uint32_t run_count);
   Status prepare(const BlockInputs& in);
   Status begin(const BlockInputs& in);

@@ -114,6 +114,9 @@ class CrossWeightSource {
   // The layer stored as `storage`, which is what the block uploads (see BlockWeightSource::linear_encoded): the default reads linear()
   // and encodes it, the checkpoint source dequantizes straight into `storage` with the same bytes.
   virtual Result<EncodedLinear> linear_encoded(CrossDirection direction, CrossLinearSlot slot, DType storage);
+  // The layer as the checkpoint stores it, for a device that forms the weights itself (see BlockWeightSource::linear_quantized): Unsupported
+  // for a source of decoded values and for a layer that is not an int8 ConvRot one, and the caller reads linear_encoded.
+  virtual Result<QuantizedLinear> linear_quantized(CrossDirection direction, CrossLinearSlot slot);
   virtual Result<std::vector<float>> vector(CrossDirection direction, CrossVectorSlot slot) = 0;
   // The stream's cross modulation table, [5, the stream's width] float32: scale and shift of a2v, scale and shift of v2a, gate.
   virtual Result<std::vector<float>> table(Stream stream) = 0;
@@ -128,6 +131,7 @@ class CheckpointCrossSource final : public CrossWeightSource {
 
   Result<LinearWeights> linear(CrossDirection direction, CrossLinearSlot slot) override;
   Result<EncodedLinear> linear_encoded(CrossDirection direction, CrossLinearSlot slot, DType storage) override;
+  Result<QuantizedLinear> linear_quantized(CrossDirection direction, CrossLinearSlot slot) override;
   Result<std::vector<float>> vector(CrossDirection direction, CrossVectorSlot slot) override;
   Result<std::vector<float>> table(Stream stream) override;
 
@@ -194,6 +198,15 @@ class Ltx25JointBlock {
   const BlockDims& audio_dims() const noexcept;
   const CrossDims& cross_dims() const noexcept;
   DType activation() const noexcept;
+
+  // Replaces the weights of this block, the two streams' and the cross attention's, with another block's, in place (Ltx25Block::reload for each
+  // stream, and the same for the cross attention): the device buffers are the ones create made, so a forward streams its blocks through one set of
+  // weights and one set of scratch. Same checks as create; on a failure (or a cancel, which is asked between the three parts) part of the new
+  // weights may already be in place, and the block must be reloaded before it runs again. The context is synchronized first.
+  Status reload(BlockWeightSource& video_weights, BlockWeightSource& audio_weights, CrossWeightSource& cross_weights,
+                const JointCancelFn* cancel = nullptr);
+  // Where the layers of the reloads so far were decoded, the two streams' and the cross attention's together.
+  WeightDecodeCounts weight_decode_counts() const noexcept;
 
   // One block of both streams. The inputs are checked before anything runs; a failed run leaves the block usable.
   Result<JointBlockResult> run(const JointBlockInputs& inputs, bool capture_stages = false, const JointCancelFn* cancel = nullptr);
@@ -296,7 +309,12 @@ class Ltx25JointModel {
   const JointDims& dims() const noexcept;
   DType activation() const noexcept;
 
-  // One forward of both streams: one velocity for each. Every block is loaded when it is needed and freed after it has run.
+  // Where the layers of the resident block's reloads were decoded (zero while the model has no resident block).
+  WeightDecodeCounts weight_decode_counts() const noexcept;
+
+  // One forward of both streams: one velocity for each. Every block's weights are loaded when the block is needed: by default into the one
+  // block the model keeps (made for the first use, then written over for each later one), or, with BlockOptions::Residency::Recreate, into a
+  // block made for the purpose and freed after it has run. The velocities are the same bits either way.
   Result<JointResult> run(const JointInputs& inputs, bool capture_stages = false, const JointCancelFn* cancel = nullptr);
 
  private:

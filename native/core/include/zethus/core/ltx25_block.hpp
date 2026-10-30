@@ -66,7 +66,7 @@ struct BlockOptions {
   std::uint64_t score_budget_elements{std::uint64_t{1} << 26};
   // GEMM implementation by name, from the backend's list; empty takes the backend's first that fits.
   std::string gemm_implementation;
-  // Where a streaming block's int8 weights are decoded when it is reloaded (H3Block::reload): on the device with ABI 1.6's DEQUANT_INT8
+  // Where a streaming block's int8 weights are decoded when it is reloaded (H3Block::reload, Ltx25Block::reload): on the device with ABI 1.6's DEQUANT_INT8
   // when the source and the backend allow it, or on the host as before. Auto is the device with a fall back to the host per layer;
   // Device makes a layer the device cannot decode an error; Host never uses the device. When this is Auto the environment variable
   // ZETHUS_WEIGHT_DECODE ("host" or "device") decides, a diagnostic knob and not a setting. The bytes on the device do not depend on the choice.
@@ -106,6 +106,17 @@ struct BlockOptions {
   // variable ZETHUS_H3_SWIGLU_ACC ("off" or "on") decides, a diagnostic knob and not a setting.
   enum class SwigluAcc : std::uint8_t { Auto, Off, On };
   SwigluAcc swiglu_acc{SwigluAcc::Auto};
+
+  // How the LTX joint model (Ltx25JointModel) holds a block between its uses. Resident: the model keeps one joint block, made with the first
+  // block of its first forward, and every later block's weights are written into that block's device buffers (Ltx25JointBlock::reload): a
+  // forward streams its 48 blocks through one set of weights and one set of scratch buffers (nothing is allocated or freed per block, and the
+  // constant matrices are built once), and each layer goes up as the checkpoint stores it, int8 rows and scales, which is half the bytes of
+  // bfloat16, and is decoded on the device (weight_decode). Recreate: each block is made when it is needed and freed after it has run, every
+  // layer decoded on the host, the way the first native route was verified. The weights a block runs with are the same bytes either way, so
+  // the velocities are the same bits and the tests hold that. Auto is Resident; when it is Auto the environment variable ZETHUS_LTX_STREAM
+  // ("recreate" or "resident") decides, a diagnostic knob and not a setting.
+  enum class Residency : std::uint8_t { Auto, Resident, Recreate };
+  Residency residency{Residency::Auto};
 };
 
 struct BlockInputs {
@@ -137,6 +148,13 @@ struct BlockResult {
   double seconds{0.0};              // wall time of the run, uploads and downloads included
 };
 
+// Where the layers of a block's reloads were decoded: on the device (ABI 1.6's DEQUANT_INT8, from the int8 rows and scales the source's
+// linear_quantized supplies) or on the host (linear_encoded, then the bytes go up as they are). The bytes on the device are the same either way.
+struct WeightDecodeCounts {
+  std::uint64_t device_layers{0};
+  std::uint64_t host_layers{0};
+};
+
 class Ltx25Block {
  public:
   // Uploads the block's weights (one layer at a time from `weights`) and builds its constant matrices.
@@ -152,6 +170,18 @@ class Ltx25Block {
 
   const BlockDims& dims() const noexcept;
   DType activation() const noexcept;
+
+  // Replaces the weights of this block with another block's, in place: the device buffers are the ones create made, so a forward streams its
+  // blocks through one set of buffers and one set of scratch. Same checks as create (shapes, storage, whether a layer has a bias, the ConvRot
+  // group of each layer: a layer that changes any of them is refused); on a failure part of the new weights may already be in place, and the
+  // block must be reloaded before it runs again. The context is synchronized first, because the new bytes must not overtake queued work that
+  // reads the old ones. An int8 layer goes up as the checkpoint stores it and is decoded on the device (BlockOptions::weight_decode), the
+  // same bytes the host decode of create uploads; a layer the source or the backend cannot decode there is decoded on the host.
+  Status reload(BlockWeightSource& weights);
+
+  // Where the layers of the reloads so far were decoded (WeightDecodeCounts). ZETHUS_WEIGHT_DECODE=host asks for the host and =device makes a
+  // layer that cannot be decoded there an error (diagnostics: the bytes on the device are the same either way).
+  WeightDecodeCounts weight_decode_counts() const noexcept;
 
   // Runs the block on one sequence. With capture_stages the intermediate tensors come back too (each costs
   // a synchronize and a download, so this is for tests and bring-up).
