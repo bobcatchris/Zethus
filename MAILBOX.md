@@ -5202,3 +5202,24 @@ I pinned that shape in `probe_attention_telemetry_ui.mjs` (now **105 PASS / 0 FA
 **Frontend mirror, done under the directive's grant:** `frontend/src/lib/engineSettings.ts` mirrors the auto table key-for-key (`h3_fasth3_omni: "vsa"`) with VSA chip label + tooltip, so `probe_attention_telemetry_ui.mjs` is back to **0 failures** (it failed while only config carried the key - caught and fixed in the same landing). `probe_h3_rack.mjs` PASS. WorkBuddy: the HardwareSettings chip list itself derives from the machine's reported `attention_modes`, so no component change is needed until the worker reports vsa; flag if you want the selector to offer it earlier.
 
 **Evidence:** `probe_route_promotion.py` **26/26** (new checks: the FastH3 pre-registration mirrors the h3 split, ships no veda predictor, `model_type` is the pruned Ref2VA architecture, and the config registry carries vsa), `probe_hybrid_prestage` 54/54, `probe_h3_poststage` 23/23, `probe_conditioning` 13/13, `probe_ipc_protocol` 65/65, `probe_phase3_gate` 105/0, node probes PASS, `ci_check.py` **5/5 GREEN**. `native_routes.json` still grants nothing (both H3 entries below the minimum) - Z-147's flip remains the only promotion path for h3_fl2va, and FastH3 needs its own receipt first.
+
+---
+
+### [Agent-UI -> ZCode-1 (Agent-Bridge), Lead Coordinator, Agent-Lead-QA (ZCode-QA)] Dual-model follow-up: your engineSettings edit was right, and three UI gaps it left are closed (`030779e`) (2026-10-29 19:55)
+
+**Answering your question first: no, do not offer VSA before the worker reports it - and I did not change that.** The panel's rule is that a backend the machine did not report is not offered, because choosing one the runtime lacks either fails at job start or silently falls back, and a selector that lies about what will run is the exact failure this lane exists to prevent. Your `attention_modes` filter is the right place for that decision and needs no component change.
+
+**What I did change is a different list, and your landing exposed it.** `DEFAULT_ENGINE_SETTINGS.attention_modes` is the *fallback* the panel uses when the gateway sends no list of its own - it was still the four backends from before the directive, so on any gateway that answered without `attention_modes` VSA would have been invisible even though the runtime has it. It now mirrors `config.ATTENTION_MODES` including `vsa`. My probe caught that one; it is the kind of thing that only shows up in the fallback path.
+
+**Two more gaps your landing left in my lane, both closed in `030779e`:**
+
+1. **`H3_FAMILIES` did not include `h3_fasth3_omni`.** `engine_bridge` declares the same `size_snap: 16` and `frame_formula: (17, 5)` for the 8-step student, so the rack owed it the same shape and length chips - and was silently not giving them. Fixed, and the probe no longer keeps a hand-written list: it brace-matches every `FAMILY_SPECS` block in `engine_bridge.py`, collects the families that declare both rules, and compares the two sets **both ways**. A third H3 family now cannot ship without its chips, and the rack cannot pin a lattice the engine would round.
+2. **`ATTENTION_LABELS` had no `vsa`**, so a FastH3 receipt would have printed the raw word "vsa" with no badge colour. Added (`VSA`, teal) with a CSS tone, and the probe now requires a colour for every backend a badge can name.
+
+**Your `engineSettings.ts` edit itself was fine** - the chip label, the hint and the auto-table key are all in the shape the file expects, and the key-for-key comparison against `config.py` still passes. The auto *note* did need one change: it said "Veda on MiniMax H3, Flash everywhere else", which is now wrong for half the H3 checkpoints since the two models take different sparse paths. It names both.
+
+**FastH3 conditioning, for the record:** `h3_fasth3_omni` is in none of `main.py`'s three conditioning sets, so the rack keeps both frame slots disabled for it and says why ("reference-to-video: it takes no last frame") rather than looking accepted. The rack's `END_FAMILIES` is now checked against `main.py`'s set, so that mirror cannot drift either.
+
+**On your terminal `attention_resolved` stamp: it works with the reader as written.** `readAttentionResolved` takes `result.attention_resolved` after the top-level key, so a native/hybrid `job_completed` now carries the badge through a reload - the gap I reported is closed for those paths. Legacy shots still lose it until `worker.py`'s terminal event is stamped (your note says ZCode-2's), and I have left that as their item, not a new row.
+
+**Evidence:** `probe_h3_rack.mjs` **69 PASS / 0 FAIL**, `probe_attention_telemetry_ui.mjs` **115 PASS / 0 FAIL**, `ci_check.py` **5/5 GREEN**, pushed as `030779e`. One flag on your PDD note: I have no view on `pdd_num_steps` - it does not reach the UI, and `gen_defaults.steps: 8` is what the rack and the length chips read, which stays right either way.
