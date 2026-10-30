@@ -44,6 +44,7 @@ await esbuild.build({
       'export * from "@/lib/engineProvenance";',
       'export * from "@/lib/enhancedPrompt";',
       'export * from "@/lib/unloadOutcome";',
+      'export * from "@/lib/startFrame";',
       'export * from "@/store/useZethusStore";',
     ].join("\n"),
     resolveDir: path.join(frontend, "src"),
@@ -884,6 +885,56 @@ check("both panels use the same rules", /unloadOutcome\(res\)/.test(dockSrc) && 
 check(
   "neither panel hardcodes a success sentence",
   !/GPU unloaded/.test(hardwareSrc) && !/GPU unloaded/.test(dockSrc)
+);
+
+// --- Z-169: what a run starts from ---------------------------------------------------------------------------
+// Z-168 taught image mode to send its still as a reference photo. Two things went wrong with it, both
+// measurable here: the deck fell back to the stage's selected item as a third source (so Clear removed the
+// card but not the picture that travelled), and `animating` became mode-gated while the "hop to a video
+// checkpoint" effect kept its old condition - which can no longer be true - so the Stage's Animate action
+// primed the slot and then generated another still. The copy is checked against the engine, not restated.
+console.log("\n== what a run starts from (Z-169) ==");
+const bridgeSrc = fs.readFileSync(path.join(root, "backend", "app", "engine", "engine_bridge.py"), "utf8");
+const rack = lib.startFrameFor("blob:rack", "blob:slot");
+check("the rack's first frame wins over the slot", rack?.url === "blob:rack" && rack?.source === "rack", JSON.stringify(rack));
+const slot = lib.startFrameFor(null, "blob:slot");
+check("with no rack picture the slot's still is the start frame", slot?.url === "blob:slot" && slot?.source === "slot", JSON.stringify(slot));
+check(
+  "no picture at all is a text-only run, not an empty address",
+  lib.startFrameFor(null, null) === null &&
+    lib.startFrameFor("", "") === null &&
+    lib.startFrameFor("   ", undefined) === null
+);
+check("both branches resolve the start frame through that rule", (deckSrc.match(/startFrameFor\(rackStart, conditioning\?\.url\)/g) || []).length === 2);
+check("neither branch hands the rule the stage's item as a third source", !/startFrameFor\([^)]*activeItem/.test(deckSrc));
+check("both branches send the rule's own url as image_start", (deckSrc.match(/imageStartUrl: startImage\.url/g) || []).length === 2);
+check(
+  "the dead hop is gone: image mode is not an animation request",
+  !/mode === "image" && animating/.test(deckSrc)
+);
+const animateBlock = (stageSrc.match(/const handleAnimate = useCallback\(([\s\S]*?)\n  \);/) || [""])[1];
+check(
+  "the Stage's Animate action switches to a video checkpoint before it primes the slot",
+  animateBlock.indexOf("selectVideoModel()") >= 0 && animateBlock.indexOf("selectVideoModel()") < animateBlock.indexOf("setConditioning({")
+);
+check(
+  "the engine still reads a reference image on the Krea image path",
+  /if image is not None:\s*\n\s*extra_img = \{"input_frames": image, "input_ref_images": \[image\]/.test(bridgeSrc)
+);
+check(
+  "the engine still reads a reference image on the Qwen Image path",
+  /elif image is not None:\s*\n\s*masked = \{"input_ref_images": \[image\]\}/.test(bridgeSrc)
+);
+// The panel says "the next run is conditioned on this image" on every image checkpoint, so every runnable
+// image family has to be one of the two branches above - a new family would make that sentence false.
+const imageFamilies = [...bridgeSrc.matchAll(/\n    "([a-z0-9_]+)": \{\n([\s\S]*?)\n    \},/g)]
+  .filter((m) => /"kind": "image"/.test(m[2]) && /"matches":/.test(m[2]))
+  .map((m) => m[1]);
+const covered = imageFamilies.filter((f) => f === "krea_noct" || f === "krea2_turbo" || f === "krea2_raw" || f.startsWith("qwen21"));
+check(
+  "every runnable image family is one the reference photo reaches",
+  imageFamilies.length > 0 && covered.length === imageFamilies.length,
+  `${covered.join(",")} of ${imageFamilies.join(",")}`
 );
 
 

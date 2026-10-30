@@ -47,6 +47,7 @@ import { ConditioningRack } from "@/components/inspector/ConditioningRack";
 import { PresetManager } from "@/components/inspector/PresetManager";
 import { applyPreset, captureConfig, type UserPreset } from "@/lib/presets";
 import { rackPayload } from "@/lib/conditioning";
+import { startFrameFor } from "@/lib/startFrame";
 import { AddPhotoButton } from "@/components/stage/AddPhotoButton";
 import {
   clipChoice,
@@ -489,8 +490,9 @@ export function InspectorDeck({
   // animate workflow is one click ready. A manual clear is respected only
   // while that same still stays active — moving the selection (or "+ New")
   // forgets it, so re-selecting the still primes the slot again. Image mode
-  // never auto-primes: the user is making stills, so Animate stays explicit
-  // (the Stage action) instead of hijacking the next Enter.
+  // primes it too: there the slot is the reference photo the next still is
+  // drawn from (Z-168). That does not hijack Enter - `animating` is
+  // mode-gated, so a primed slot in image mode still reads "Generate image".
   const lastClearedRef = useRef<string | null>(null);
   useEffect(() => {
     if (lastClearedRef.current !== activeItemId) lastClearedRef.current = null;
@@ -509,11 +511,10 @@ export function InspectorDeck({
     });
   }, [activeItem, conditioning, setConditioning]);
 
-  // Animate to Video runs on a video checkpoint: when the slot is primed
-  // while in video mode or when Animate action was invoked, hop to the preferred video model.
-  useEffect(() => {
-    if (conditioning !== null && mode === "image" && animating) selectVideoModel();
-  }, [conditioning, mode, animating, selectVideoModel]);
+  // Animate to Video runs on a video checkpoint, and the hop to one belongs to whoever asked for the
+  // animation: the Stage's Animate action switches the model before it primes the slot (Z-169). An effect
+  // here cannot decide it - `animating` is mode-gated, so "primed while in image mode" is never an animation
+  // request; it is a still chosen as a reference photo.
 
   // "+ New" resets the stage to its empty state; the deck returns to
   // plain Generate mode with it.
@@ -583,7 +584,8 @@ export function InspectorDeck({
     if (imageMode) {
       // Auto aspect follows the user's words, not the style clauses they did not type.
       const resolved = resolveImageShape(imageAspect, tier, typed);
-      const startImage = rackStart ?? conditioning?.url ?? (activeItem?.type === "image" && activeItem.url ? activeItem.url : null);
+      // the rack's first frame, else the slot: a cleared slot means a text-only still (Z-169)
+      const startImage = startFrameFor(rackStart, conditioning?.url);
       // an option only travels when the checkpoint can run it right now
       const options = {
         ...(promptPlus && promptPlusState === "ready" ? { promptEnhancer: true } : {}),
@@ -595,7 +597,7 @@ export function InspectorDeck({
         aspectRatio: resolved.aspectLabel,
         width: resolved.width,
         height: resolved.height,
-        ...(startImage ? { thumbnailUrl: startImage } : {}),
+        ...(startImage ? { thumbnailUrl: startImage.url } : {}),
         ...options,
       };
       addItem(item);
@@ -607,14 +609,15 @@ export function InspectorDeck({
         seed: item.seed,
         cfg: cfgScale,
         denoisingStrength,
-        ...(startImage ? { imageStartUrl: startImage } : {}),
+        ...(startImage ? { imageStartUrl: startImage.url } : {}),
         ...options,
       });
       return true;
     }
     // the length travels as the frame count the chips name, already on the checkpoint's own grid
     const frames = rackFrameCount ?? (clip ? clipChoice(clip, clipSeconds, family).frames : undefined);
-    const startImage = rackStart ?? conditioning?.url ?? (activeItem?.type === "image" && activeItem.url ? activeItem.url : null);
+    // the rack's first frame, else the slot: a cleared slot means text-to-video (Z-169)
+    const startImage = startFrameFor(rackStart, conditioning?.url);
     const videoOptions = {
       ...(promptPlus && promptPlusState === "ready" ? { promptEnhancer: true } : {}),
     };
@@ -623,7 +626,7 @@ export function InspectorDeck({
       type: "video",
       aspectRatio: rackShape?.aspect ?? videoAspect,
       ...(rackShape ? { width: rackShape.width, height: rackShape.height } : {}),
-      ...(startImage ? { thumbnailUrl: startImage } : {}),
+      ...(startImage ? { thumbnailUrl: startImage.url } : {}),
       ...(frames ? { frames } : {}),
       ...videoOptions,
     };
@@ -639,8 +642,8 @@ export function InspectorDeck({
       denoisingStrength,
       ...videoOptions,
       ...(frames ? { frames } : {}),
-      // the rack's first frame, conditioning slot, or stage photo is image_start; without one the run is text-to-video
-      ...(startImage ? { imageStartUrl: startImage } : {}),
+      // the rack's first frame, or the slot's still, is image_start; with neither the run is text-to-video
+      ...(startImage ? { imageStartUrl: startImage.url } : {}),
       ...(rack ? { imageEndUrl: rack.imageEndUrl, guideFrames: rack.guideFrames, guideMode: rack.guideMode } : {}),
     });
     return true;

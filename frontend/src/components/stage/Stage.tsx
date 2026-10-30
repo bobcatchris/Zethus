@@ -60,6 +60,7 @@ import { useFit } from "@/lib/useFit";
 import { useShellMode } from "@/lib/useShell";
 import { useStageView } from "@/lib/useStageView";
 import { useComposerStore } from "@/store/useComposerStore";
+import { useModelStore } from "@/store/useModelStore";
 import { useEngineStore } from "@/store/useEngineStore";
 import { useReelStore } from "@/store/useReelStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
@@ -391,8 +392,13 @@ export function Stage({ className }: { className?: string }) {
    *  slot — the camera pills appear there and the primary CTA morphs to
    *  "Animate to Video"; dispatch happens on the inspector's terms. */
   const setConditioning = useComposerStore((s) => s.setConditioning);
+  const selectVideoModel = useModelStore((s) => s.selectVideoModel);
   const handleAnimate = useCallback(
     (item: StudioItem) => {
+      // This click is the animation request, so the checkpoint switch belongs here (Z-169). The deck used to
+      // hop on a primed slot, but a still selected in image mode primes the same slot as a reference photo,
+      // and hopping there would drop the user out of image mode without being asked.
+      selectVideoModel();
       setConditioning({
         itemId: item.id,
         url: item.url,
@@ -402,7 +408,7 @@ export function Stage({ className }: { className?: string }) {
       // the camera pills and the Animate button are in the inspector: show it
       useShellStore.getState().open("inspector");
     },
-    [setConditioning]
+    [selectVideoModel, setConditioning]
   );
 
   /** Enlarge `source` into the item `itemId` with the fast sharp upscaler (`scale` times for a still, 2x for a
