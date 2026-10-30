@@ -117,6 +117,7 @@ inline const char* op_label(zethus_op_kind kind) {
     case ZETHUS_OP_LOG: return "LOG";
     case ZETHUS_OP_DEQUANT_INT8: return "DEQUANT_INT8";
     case ZETHUS_OP_TILE_SCORES: return "TILE_SCORES";
+    case ZETHUS_OP_SCATTER_GATED: return "SCATTER_GATED";
     default: return "?";
   }
 }
@@ -1862,6 +1863,14 @@ inline zethus_op_desc valid_desc(zethus_op_kind kind) {
       d.scalar = 64.0;
       d.veda_video_tiles = 3;
       break;
+    case ZETHUS_OP_SCATTER_GATED:  // ABI 1.8: bf16 tensors over an I32 permutation; rows, heads, head_dim 128, one tile of slots
+      d.aux_dtype = static_cast<zethus_dtype>(DType::I32);
+      d.rows = 3;
+      d.cols = 0;
+      d.heads = 2;
+      d.head_dim = 128;
+      d.veda_tile_slots = 128;
+      break;
     case ZETHUS_OP_CLAMP:
       d.eps = -1.0;
       d.scalar = 1.0;
@@ -2007,11 +2016,14 @@ inline void op_check_rules(Fixture& f) {
   bad(ZETHUS_OP_CONV, "veda_row_stride set on CONV", "Veda", [](zethus_op_desc& d) { d.veda_row_stride = 128; });
   bad(ZETHUS_OP_HEADS_SPLIT, "veda_out_stride set on HEADS_SPLIT", "Veda", [](zethus_op_desc& d) { d.veda_out_stride = 128; });
   bad(ZETHUS_OP_ADD, "veda_video_tiles set on ADD", "Veda", [](zethus_op_desc& d) { d.veda_video_tiles = 1; });
-  // The three tile-order kinds take their geometry in the 1.5 fields: a descriptor that ends before them cannot ask for one.
-  for (const zethus_op_kind kind : {ZETHUS_OP_GATHER_TILES, ZETHUS_OP_SCATTER_TILES, ZETHUS_OP_TRIP_POOL, ZETHUS_OP_TILE_SCORES}) {
+  // The tile-order kinds (and SCATTER_GATED of 1.8) take their geometry in the 1.5 fields: a descriptor that ends before them cannot
+  // ask for one.
+  for (const zethus_op_kind kind :
+       {ZETHUS_OP_GATHER_TILES, ZETHUS_OP_SCATTER_TILES, ZETHUS_OP_TRIP_POOL, ZETHUS_OP_TILE_SCORES, ZETHUS_OP_SCATTER_GATED}) {
     const std::string name = kind == ZETHUS_OP_GATHER_TILES    ? "GATHER_TILES"
                              : kind == ZETHUS_OP_SCATTER_TILES ? "SCATTER_TILES"
                              : kind == ZETHUS_OP_TILE_SCORES   ? "TILE_SCORES"
+                             : kind == ZETHUS_OP_SCATTER_GATED ? "SCATTER_GATED"
                                                                : "TRIP_POOL";
     zethus_op_desc d = valid_desc(ZETHUS_OP_GELU_TANH);  // the dtype and the extents of a plain descriptor: the kind is what is tested
     d.kind = kind;
@@ -2043,6 +2055,25 @@ inline void op_check_rules(Fixture& f) {
     d.heads = std::int64_t{1} << 40;
     d.veda_video_tiles = std::int64_t{1} << 40;
   });
+  // ABI 1.8: SCATTER_GATED reads the fields SCATTER_TILES reads (rows, heads, head_dim, dtype, aux_dtype, veda_head_first,
+  // veda_tile_slots, veda_row_stride, veda_out_stride) and nothing else. Rules of the descriptor, so every backend answers them the same.
+  bad(ZETHUS_OP_SCATTER_GATED, "SCATTER_GATED with a flag", "flag", [](zethus_op_desc& d) { d.flags = 1; });
+  bad(ZETHUS_OP_SCATTER_GATED, "SCATTER_GATED with no aux_dtype", "aux_dtype", [](zethus_op_desc& d) { d.aux_dtype = 0; });
+  bad(ZETHUS_OP_SCATTER_GATED, "SCATTER_GATED with no rows", "rows", [](zethus_op_desc& d) { d.rows = 0; });
+  bad(ZETHUS_OP_SCATTER_GATED, "SCATTER_GATED with cols", "cols", [](zethus_op_desc& d) { d.cols = 8; });
+  bad(ZETHUS_OP_SCATTER_GATED, "SCATTER_GATED with zero heads", "heads", [](zethus_op_desc& d) { d.heads = 0; });
+  bad(ZETHUS_OP_SCATTER_GATED, "SCATTER_GATED with zero head_dim", "head_dim", [](zethus_op_desc& d) { d.head_dim = 0; });
+  bad(ZETHUS_OP_SCATTER_GATED, "SCATTER_GATED with eps", "eps", [](zethus_op_desc& d) { d.eps = 1e-6; });
+  bad(ZETHUS_OP_SCATTER_GATED, "SCATTER_GATED with scalar", "scalar", [](zethus_op_desc& d) { d.scalar = 1.0; });
+  bad(ZETHUS_OP_SCATTER_GATED, "SCATTER_GATED with no slots", "veda_tile_slots", [](zethus_op_desc& d) { d.veda_tile_slots = 0; });
+  bad(ZETHUS_OP_SCATTER_GATED, "SCATTER_GATED with a part tile of slots", "veda_tile_slots", [](zethus_op_desc& d) { d.veda_tile_slots = 200; });
+  bad(ZETHUS_OP_SCATTER_GATED, "SCATTER_GATED pooling video tiles", "veda_video_tiles", [](zethus_op_desc& d) { d.veda_video_tiles = 1; });
+  bad(ZETHUS_OP_SCATTER_GATED, "SCATTER_GATED with a negative first head", "veda_head_first", [](zethus_op_desc& d) { d.veda_head_first = -1; });
+  bad(ZETHUS_OP_SCATTER_GATED, "SCATTER_GATED with a row stride that does not cover its heads", "veda_row_stride",
+      [](zethus_op_desc& d) { d.veda_head_first = 1; d.veda_row_stride = 256; });
+  bad(ZETHUS_OP_SCATTER_GATED, "SCATTER_GATED with a tiled stride below its heads", "veda_out_stride", [](zethus_op_desc& d) { d.veda_out_stride = 128; });
+  bad(ZETHUS_OP_SCATTER_GATED, "attn_batch set on SCATTER_GATED", "attention", [](zethus_op_desc& d) { d.attn_batch = 1; });
+  bad(ZETHUS_OP_SCATTER_GATED, "channels_in set on SCATTER_GATED", "geometry", [](zethus_op_desc& d) { d.channels_in = 4; });
   // ABI 1.6: DEQUANT_INT8 uses rows, cols, dtype and aux_dtype and nothing else, and every unused field is 0.
   expect_check(f, valid_desc(ZETHUS_OP_DEQUANT_INT8), kOk, "DEQUANT_INT8");
   bad(ZETHUS_OP_DEQUANT_INT8, "DEQUANT_INT8 with a flag", "flag", [](zethus_op_desc& d) { d.flags = 1; });
@@ -2142,10 +2173,23 @@ inline void op_check_rules(Fixture& f) {
     zethus_op_desc d = valid_desc(ZETHUS_OP_GELU_TANH);
     d.kind = 99;
     expect_check(f, d, kUnsupportedStatus, "an unknown kind", "kind");
-    d.kind = ZETHUS_OP_VEDA_SPARSE_ATTN + 1;  // 1.4 assigned 17 and 18 (the attention operations); 19 is kept for the next revision
-    expect_check(f, d, kUnsupportedStatus, "the first unassigned kind", "kind");
-    d.kind = ZETHUS_OP_DEQUANT_INT8 + 1;  // 1.5 assigned 20 to 22, 1.6 took 24 and left 23, which 1.7 gave to TILE_SCORES; nothing above 24 is assigned
+    // 1.4 assigned 17 and 18 (the attention operations) and left 19, which 1.8 gave to SCATTER_GATED; 1.5 assigned 20 to 22, 1.6 took 24
+    // and left 23, which 1.7 gave to TILE_SCORES. Nothing above 24 is assigned, so the first kind nothing owns is 25.
+    d.kind = ZETHUS_OP_DEQUANT_INT8 + 1;
     expect_check(f, d, kUnsupportedStatus, "the kind past the last assigned one", "kind");
+    d.kind = ZETHUS_OP_DEQUANT_INT8 + 1000;
+    expect_check(f, d, kUnsupportedStatus, "a kind far past the last assigned one", "kind");
+    // SCATTER_GATED is bf16 over an I32 permutation on heads of 128: a well formed descriptor with another type or head size is not
+    // malformed, only not done. (Every backend says so from the descriptor alone.)
+    d = valid_desc(ZETHUS_OP_SCATTER_GATED);
+    d.dtype = f32;
+    expect_check(f, d, kUnsupportedStatus, "SCATTER_GATED in F32", "SCATTER_GATED");
+    d = valid_desc(ZETHUS_OP_SCATTER_GATED);
+    d.aux_dtype = bf16;
+    expect_check(f, d, kUnsupportedStatus, "SCATTER_GATED over a bf16 permutation", "SCATTER_GATED");
+    d = valid_desc(ZETHUS_OP_SCATTER_GATED);
+    d.head_dim = 64;
+    expect_check(f, d, kUnsupportedStatus, "SCATTER_GATED with heads of 64", "head_dim");
     // TILE_SCORES is a F32 operation over 128-wide heads, 384 features and a rotation group of 64 or none: a well formed descriptor with
     // another type or extent is not malformed, only not done. (Every backend says so from the descriptor alone.)
     d = valid_desc(ZETHUS_OP_TILE_SCORES);

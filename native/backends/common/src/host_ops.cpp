@@ -585,6 +585,38 @@ Status run_scatter_tiles(const OpProblem& p, const OpOperands& o) {
   return {};
 }
 
+// SCATTER_GATED (ABI 1.8): SCATTER_TILES with VSA's gated coarse branch added to the fine output on the way, in the packed rows
+// out[r] = bf16(fma(coarse[tile of the slot], gate[r], fine[slot])): one fused multiply-add in float32 and one rounding to bf16 per
+// element, which is all the operation is, so a device kernel can be held to its bits.
+Status run_scatter_gated(const OpProblem& p, const OpOperands& o) {
+  const TileOrderGeometry& g = p.tiles;
+  const auto* perm = static_cast<const std::int32_t*>(o.ptr[0]);
+  const auto* tiled = static_cast<const std::uint16_t*>(o.ptr[1]);
+  const auto* coarse = static_cast<const float*>(o.ptr[2]);
+  const auto* gate = static_cast<const std::uint16_t*>(o.ptr[3]);
+  auto* out = static_cast<std::uint16_t*>(o.ptr[4]);
+  const std::int64_t heads = p.heads, d = p.head_dim, tiles = g.slots / 128;
+  for (std::int64_t slot = 0; slot < g.slots; ++slot) {
+    const std::int32_t row = perm[slot];
+    const std::int64_t tile = slot / 128;
+    // A padding slot goes to the spare row (what it holds is unspecified): its fine rows, as SCATTER_TILES stores them. So does an entry
+    // past the packed rows, which the ABI leaves unspecified but never lets reach outside a buffer.
+    const bool padding = row < 0 || row >= p.rows;
+    for (std::int64_t h = 0; h < heads; ++h) {
+      const std::uint16_t* fine = tiled + slot * g.out_stride + h * d;
+      if (padding) {
+        std::memcpy(out + p.rows * g.row_stride + (g.head_first + h) * d, fine, static_cast<std::size_t>(d) * sizeof(std::uint16_t));
+        continue;
+      }
+      const float* branch = coarse + (h * tiles + tile) * d;
+      const std::uint16_t* gates = gate + static_cast<std::int64_t>(row) * g.row_stride + (g.head_first + h) * d;
+      std::uint16_t* dst = out + static_cast<std::int64_t>(row) * g.row_stride + (g.head_first + h) * d;
+      for (std::int64_t c = 0; c < d; ++c) dst[c] = f32_to_bf16(std::fma(branch[c], bf16_to_f32(gates[c]), bf16_to_f32(fine[c])));
+    }
+  }
+  return {};
+}
+
 Status run_trip_pool(const OpProblem& p, const OpOperands& o) {
   const TileOrderGeometry& g = p.tiles;
   const auto* tiles = static_cast<const std::uint16_t*>(o.ptr[0]);
@@ -689,6 +721,7 @@ Status host_op_run(const OpProblem& p, const OpOperands& o) {
     case OpKind::VedaSparseAttn: return run_attention(p, o);
     case OpKind::GatherTiles: return run_gather_tiles(p, o);
     case OpKind::ScatterTiles: return run_scatter_tiles(p, o);
+    case OpKind::ScatterGated: return run_scatter_gated(p, o);
     case OpKind::TripPool: return run_trip_pool(p, o);
     case OpKind::DequantInt8: return run_dequant_int8(p, o);
     case OpKind::TileScores: return run_tile_scores(p, o);

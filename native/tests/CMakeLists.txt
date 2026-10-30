@@ -103,6 +103,13 @@ zethus_add_test(tile_scores_test
     SOURCES backends/tile_scores_test.cpp
     LIBS zethus_backend_kit)
 
+# SCATTER_GATED (ABI 1.8), the gated return of FastH3 Omni's VSA attention to the packed rows: the descriptor rules, the buffer list, and the
+# host reference held to the definition written again (one fused multiply-add, one rounding), to SCATTER_TILES, and to the layout it names.
+# CPU only, no plugin, no lease.
+zethus_add_test(scatter_gated_test
+    SOURCES backends/scatter_gated_test.cpp
+    LIBS zethus_backend_kit)
+
 # The conformance suite against the host-only mock plugin, on every build and every machine.
 zethus_add_test(mock_backend_test
     SOURCES backends/mock_backend_test.cpp

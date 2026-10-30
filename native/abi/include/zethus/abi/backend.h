@@ -1,5 +1,5 @@
 /*
- * Zethus backend plugin ABI, version 1.7.
+ * Zethus backend plugin ABI, version 1.8.
  *
  * A backend plugin is a shared library (zethus_backend_<name>.dll or libzethus_backend_<name>.so)
  * that exports exactly one symbol, zethus_backend_get_api. The host calls it with the ABI revision it
@@ -59,7 +59,7 @@
  *        TRIP_POOL's sums are arithmetic. zethus_op_desc grew at its end by the five fields their geometry needs
  *        (veda_head_first ... veda_video_tiles); struct_size tells a backend whether the host sent them (they are
  *        read when it reaches ZETHUS_OP_DESC_SIZE_1_5), and a 1.4 descriptor is still read as it was. The function
- *        table did not change. Kind 19 is not assigned.
+ *        table did not change. (Kind 19 was left unassigned here; 1.8 took it.)
  *   1.6  DEQUANT_INT8, the decode of a quantized weight on the device: int8 values and one float32 scale per row become
  *        float32, bfloat16 or float16 weights in one operation, so a host streams a layer to the card as it lies in its
  *        checkpoint (a quarter of the bytes of float32, half of bfloat16) and never decodes it. It uses only the 1.1
@@ -67,7 +67,10 @@
  *   1.7  TILE_SCORES, the Veda predictor's scores on the device: the pooled features of the video tiles (what TRIP_POOL writes)
  *        and the layer's bf16 predictor weights (what DEQUANT_INT8 writes) become the score of every pair of tiles, the numbers
  *        the next sparse attention's selection is made from, so a host never computes them. It reads the 1.1 fields and
- *        veda_video_tiles of the 1.5 layout, so the descriptor and the function table did not change. Kind 19 is not assigned.
+ *        veda_video_tiles of the 1.5 layout, so the descriptor and the function table did not change.
+ *   1.8  SCATTER_GATED (kind 19), the return of FastH3 Omni's VSA attention to the packed rows: the fine attention output of
+ *        a tile plus the coarse branch of that tile times the trained gate of the row, in one pass. It is SCATTER_TILES with
+ *        the gate, reads the 1.5 fields as SCATTER_TILES does, and changes no layout and no table entry.
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -80,7 +83,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 7u
+#define ZETHUS_ABI_VERSION_MINOR 8u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -607,6 +610,41 @@ typedef struct zethus_gemm_report {
  *                backend's scores are within 1e-4 relative L2 of the host reference's (at the scale of a checkpoint's features), and
  *                the selection made from them has the same counts and the same kept entries; the Veda layer golden measures both. A
  *                DEVICE backend that cannot meet that answers Unsupported. scores may overlap no other buffer.
+ *
+ * ABI 1.8. The gated scatter of FastH3 Omni's VSA attention. The engine's VSA (backend/engine/models/minimax_h3/vsa/attention.py)
+ * attends every video query tile to the key tiles it keeps (VEDA_SPARSE_ATTN, over the tables of VSA's own selection), runs a coarse
+ * branch beside it (the softmax of the pooled tile scores times the pooled values: one row of 128 channels for every tile and head),
+ * and returns the two to the packed rows as one sum: the fine output of the row plus the coarse output of the row's tile times the
+ * row's trained gate (vsa/preprocess.py, scatter_gated). SCATTER_GATED is that return: SCATTER_TILES with the gate in it. It reads
+ * the descriptor fields SCATTER_TILES reads (rows, heads, head_dim, dtype, aux_dtype and the 1.5 fields veda_head_first,
+ * veda_tile_slots, veda_row_stride, veda_out_stride); cols, eps, scalar, flags and veda_video_tiles are 0, and so is every 1.2
+ * geometry field and every 1.4 attention field. A descriptor that ends before the 1.5 fields is rejected, as for the other tile-order
+ * operations, and a backend that predates 1.8 answers Unsupported ("not an operation this backend knows"), which the caller reads as
+ * "this backend cannot run VSA", never as a wrong result. bf16 over an I32 permutation and heads of 128, as the other tile-order
+ * operations: any other dtype, aux_dtype or head_dim is Unsupported, not an invalid descriptor.
+ *
+ * SCATTER_GATED  rows = S, the packed rows (the bound of perm), heads = H', head_dim = 128, veda_tile_slots = N, a whole number of
+ *                tiles of 128. Buffers: perm, tiled, coarse, gate, out.
+ *                  perm    I32 [N]; perm[i] is the packed row of slot i, or a negative value for a padding slot
+ *                  tiled   bf16, N rows at veda_out_stride, of which H' * 128 elements are read: the fine attention output, in tile order
+ *                  coarse  F32 [H', N / 128, 128], head major, then the tile, then the channel: the coarse branch of every tile and head
+ *                  gate    bf16, S rows at veda_row_stride, of which the heads veda_head_first .. veda_head_first + H' - 1 are read
+ *                  out     bf16, rows + 1 rows at veda_row_stride (the packed tensor and one spare row), as SCATTER_TILES
+ *                For a slot i with perm[i] >= 0, its tile t = i / 128, a head h < H', a channel d < 128, and r = perm[i]:
+ *                  x = float32(tiled[i * veda_out_stride + h * 128 + d])                          (exact)
+ *                  c = coarse[(h * (N / 128) + t) * 128 + d]
+ *                  g = float32(gate[r * veda_row_stride + (veda_head_first + h) * 128 + d])      (exact)
+ *                  out[r * veda_row_stride + (veda_head_first + h) * 128 + d] = bf16(fma(c, g, x))
+ *                fma(c, g, x) is the fused multiply-add, c * g + x with one rounding to float32 (the product is not rounded first);
+ *                that float32 is rounded once to bf16, to nearest even. A padding slot is written to the spare
+ *                row, the row with index rows, so the caller allocates one row more than the packed sequence has and needs no mask;
+ *                what the spare row holds on return is unspecified. The heads of out outside veda_head_first .. + H' - 1 are not
+ *                touched. A permutation names a packed row at most once; which of two slots that name one is stored is unspecified.
+ *                A perm entry that is not negative and not below rows never makes a backend read or write outside a buffer of the
+ *                call: the result for that slot is unspecified. out may overlap no other buffer.
+ *                The operation is held to the bit, like the other data movement operations and unlike the arithmetic ones above:
+ *                one IEEE float32 fused multiply-add and one rounding per element, the same bytes on every backend. A device kernel
+ *                must therefore use the fused instruction and not a multiply followed by an add.
  */
 typedef int32_t zethus_op_kind;
 
@@ -633,7 +671,9 @@ enum {
   /* ABI 1.4 */
   ZETHUS_OP_FLASH_ATTN = 17,
   ZETHUS_OP_VEDA_SPARSE_ATTN = 18,
-  /* ABI 1.5. Kind 19 is not assigned. */
+  /* ABI 1.8 took kind 19, the hole between the two attention kinds and 1.5. */
+  ZETHUS_OP_SCATTER_GATED = 19,
+  /* ABI 1.5 */
   ZETHUS_OP_GATHER_TILES = 20,
   ZETHUS_OP_SCATTER_TILES = 21,
   ZETHUS_OP_TRIP_POOL = 22,

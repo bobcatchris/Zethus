@@ -126,7 +126,12 @@ class HipVedaOpRunnerWithAttention final : public backend::OpRunner {
   }
 
  private:
-  static bool claims(OpKind kind) noexcept { return backend::op_is_veda_tiles(kind) || kind == OpKind::TileScores; }
+  // SCATTER_GATED (ABI 1.8) is a tile-order operation for the kit's validation, but this code object has no kernel for it yet, so it
+  // is not claimed here: the base runner answers Unsupported for it (zethus_ops_hip.cpp). When the kernel lands, this is the line
+  // that takes the kind and run() above gains its branch (a default that fell to trip_pool would run the wrong operation).
+  static bool claims(OpKind kind) noexcept {
+    return (backend::op_is_veda_tiles(kind) && kind != OpKind::ScatterGated) || kind == OpKind::TileScores;
+  }
 
   std::unique_ptr<backend::OpRunner> ops_;
   HipVedaOpRunner veda_;

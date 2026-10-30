@@ -1,4 +1,4 @@
-// Host-side model of an operation request (ABI 1.1 to 1.7, zethus_op_desc): validation of the C descriptor, the
+// Host-side model of an operation request (ABI 1.1 to 1.8, zethus_op_desc): validation of the C descriptor, the
 // list of buffers the operation takes with their byte extents, and the aliasing rule.
 //
 // The operations are the element-wise and row-wise steps between the GEMMs of a transformer block; their
@@ -35,6 +35,7 @@ enum class OpKind : std::int32_t {
   Log = ZETHUS_OP_LOG,
   FlashAttn = ZETHUS_OP_FLASH_ATTN,
   VedaSparseAttn = ZETHUS_OP_VEDA_SPARSE_ATTN,
+  ScatterGated = ZETHUS_OP_SCATTER_GATED,
   GatherTiles = ZETHUS_OP_GATHER_TILES,
   ScatterTiles = ZETHUS_OP_SCATTER_TILES,
   TripPool = ZETHUS_OP_TRIP_POOL,
@@ -42,9 +43,10 @@ enum class OpKind : std::int32_t {
   TileScores = ZETHUS_OP_TILE_SCORES,
 };
 
-// The tile-order operations of ABI 1.5 (the Veda module's movement and pooling of the packed sequence).
+// The tile-order operations of ABI 1.5 (the Veda module's movement and pooling of the packed sequence), and SCATTER_GATED
+// (ABI 1.8), which returns VSA's tiles to the packed rows with its gated coarse branch added: it reads the same descriptor fields.
 constexpr bool op_is_veda_tiles(OpKind kind) noexcept {
-  return kind == OpKind::GatherTiles || kind == OpKind::ScatterTiles || kind == OpKind::TripPool;
+  return kind == OpKind::GatherTiles || kind == OpKind::ScatterTiles || kind == OpKind::TripPool || kind == OpKind::ScatterGated;
 }
 
 // The two operations of ABI 1.4 (the attention of the MiniMax H3 transformer).
@@ -108,7 +110,7 @@ struct OpProblem {
   float scalar{0.0f};  // likewise
   OpGeometry geometry; // CONV and DEPTH_TO_SPACE
   AttentionGeometry attention;  // FLASH_ATTN and VEDA_SPARSE_ATTN
-  TileOrderGeometry tiles;      // GATHER_TILES, SCATTER_TILES and TRIP_POOL; TILE_SCORES keeps its tile count in video_tiles
+  TileOrderGeometry tiles;      // GATHER_TILES, SCATTER_TILES, SCATTER_GATED and TRIP_POOL; TILE_SCORES keeps its tile count in video_tiles
 
   bool has(std::uint32_t flag) const noexcept { return (flags & flag) != 0; }
 };

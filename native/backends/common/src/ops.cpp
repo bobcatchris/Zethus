@@ -63,6 +63,7 @@ bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept {
     case OpKind::VedaSparseAttn: return true;  // the index, count and valid tables are the aux tensors
     case OpKind::GatherTiles:
     case OpKind::ScatterTiles:
+    case OpKind::ScatterGated:  // ABI 1.8: the permutation is I32 as for SCATTER_TILES
     case OpKind::TripPool: return true;  // the permutation, and TRIP_POOL's valid counts, are I32
     case OpKind::DequantInt8: return true;  // the row scales (F32)
     case OpKind::TileScores: return false;  // the weights are bf16 by definition, and there are no tables
@@ -144,9 +145,10 @@ bool veda_fields_zero(const zethus_op_desc& d) noexcept {
          d.veda_video_tiles == 0;
 }
 
-// True for the kinds ABI 1.5 added (GATHER_TILES, SCATTER_TILES, TRIP_POOL). Kind 19 is not one of them: it is not assigned.
+// True for the kinds ABI 1.5 added (GATHER_TILES, SCATTER_TILES, TRIP_POOL) and for SCATTER_GATED (1.8, kind 19, which sits below them
+// in the numbering and reads the same descriptor fields as SCATTER_TILES).
 constexpr bool is_tile_order_kind(std::int32_t kind) noexcept {
-  return kind >= ZETHUS_OP_GATHER_TILES && kind <= ZETHUS_OP_TRIP_POOL;
+  return (kind >= ZETHUS_OP_GATHER_TILES && kind <= ZETHUS_OP_TRIP_POOL) || kind == ZETHUS_OP_SCATTER_GATED;
 }
 
 // True for the kinds that read the 1.5 Veda fields of the descriptor: the three above, and TILE_SCORES (ABI 1.7), which reads
@@ -156,6 +158,7 @@ constexpr bool takes_veda_fields(std::int32_t kind) noexcept { return is_tile_or
 const char* tile_order_kind_name(std::int32_t kind) noexcept {
   return kind == ZETHUS_OP_GATHER_TILES    ? "GATHER_TILES"
          : kind == ZETHUS_OP_SCATTER_TILES ? "SCATTER_TILES"
+         : kind == ZETHUS_OP_SCATTER_GATED ? "SCATTER_GATED"
          : kind == ZETHUS_OP_TILE_SCORES   ? "TILE_SCORES"
                                            : "TRIP_POOL";
 }
@@ -445,6 +448,7 @@ const char* op_kind_name(OpKind kind) noexcept {
     case OpKind::VedaSparseAttn: return "VEDA_SPARSE_ATTN";
     case OpKind::GatherTiles: return "GATHER_TILES";
     case OpKind::ScatterTiles: return "SCATTER_TILES";
+    case OpKind::ScatterGated: return "SCATTER_GATED";
     case OpKind::TripPool: return "TRIP_POOL";
     case OpKind::DequantInt8: return "DEQUANT_INT8";
     case OpKind::TileScores: return "TILE_SCORES";
@@ -461,16 +465,17 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   if (desc->reserved != 0) return invalid(strf("op: reserved must be 0 (got %d)", static_cast<int>(desc->reserved)));
   if (desc->kind <= ZETHUS_OP_INVALID) return invalid(strf("op: kind must be set (got %d)", static_cast<int>(desc->kind)));
   if (takes_veda_fields(desc->kind) && desc->struct_size < ZETHUS_OP_DESC_SIZE_1_5) {
-    // The three ABI 1.5 operations and TILE_SCORES (1.7) take their geometry in the 1.5 fields, so a descriptor that ends before
-    // them cannot ask for one. The geometry itself is read below (read_tile_order_geometry, read_tile_scores_geometry).
+    // The three ABI 1.5 operations, TILE_SCORES (1.7) and SCATTER_GATED (1.8) take their geometry in the 1.5 fields, so a descriptor
+    // that ends before them cannot ask for one. The geometry itself is read below (read_tile_order_geometry,
+    // read_tile_scores_geometry).
     return invalid(strf("op: %s takes its geometry in the ABI 1.5 fields of the descriptor; struct_size %u ends before them (it must be at "
                         "least %u)",
                         tile_order_kind_name(desc->kind), static_cast<unsigned>(desc->struct_size),
                         static_cast<unsigned>(ZETHUS_OP_DESC_SIZE_1_5)));
   }
-  // 19 is the hole between the two attention kinds and 1.5; 23, which 1.6 left free, is TILE_SCORES since 1.7. Nothing above 24
-  // is assigned.
-  if (desc->kind > ZETHUS_OP_DEQUANT_INT8 || desc->kind == ZETHUS_OP_VEDA_SPARSE_ATTN + 1) {
+  // 19, the hole between the two attention kinds and 1.5, is SCATTER_GATED since 1.8; 23, which 1.6 left free, is TILE_SCORES since
+  // 1.7. Nothing above 24 is assigned.
+  if (desc->kind > ZETHUS_OP_DEQUANT_INT8) {
     return make_error(Errc::Unsupported, strf("op: kind %d is not an operation this backend knows", static_cast<int>(desc->kind)));
   }
 
@@ -519,7 +524,8 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
       return make_error(Errc::Unsupported, strf("op: %s's permutation and valid counts are I32; %s is not", kind_name,
                                                 dtype_name(p.aux_dtype)));
     }
-    if (desc->head_dim != kAttnHeadDim) {
+    // A head width that is a width but not 128 is not done; a width of 0 or less is malformed, and the extents below say so.
+    if (desc->head_dim >= 1 && desc->head_dim != kAttnHeadDim) {
       return make_error(Errc::Unsupported, strf("op: %s is written for heads of %lld; head_dim %lld is not something its kernels compute",
                                                 kind_name, static_cast<long long>(kAttnHeadDim), static_cast<long long>(desc->head_dim)));
     }
@@ -650,12 +656,13 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
                           kind_name, static_cast<unsigned>(desc->struct_size), static_cast<unsigned>(ZETHUS_OP_DESC_SIZE_1_4)));
     }
     if (Status s = read_attention_geometry(*desc, p); !s.ok()) return std::move(s).take_error();
-  } else if (op_is_veda_tiles(p.kind)) {
-    if (Status s = read_tile_order_geometry(*desc, p); !s.ok()) return std::move(s).take_error();
   } else if (desc->struct_size >= ZETHUS_OP_DESC_SIZE_1_4 && !attention_fields_zero(*desc)) {
+    // Every operation but the two attention ones, the tile-order ones included (the ABI says so for them too): the fields are 0.
     return invalid(strf("op: %s does not use the ABI 1.4 attention geometry fields (attn_batch, attn_key_rows, attn_row_stride, "
                         "attn_index_head_stride, attn_index_query_stride, attn_head_group), they must be 0",
                         kind_name));
+  } else if (op_is_veda_tiles(p.kind)) {
+    if (Status s = read_tile_order_geometry(*desc, p); !s.ok()) return std::move(s).take_error();
   }
   // The 1.5 Veda fields belong to the three tile-order operations (read above) and, for veda_video_tiles alone, to TILE_SCORES
   // (read here), so every other operation that gets here needs them to be 0 (a descriptor that ends before them has them as 0).
@@ -845,6 +852,19 @@ Result<std::vector<OpBuffer>> op_buffers(const OpProblem& p) {
         if (Status s = add(span_buffer("tiled", p.dtype, g.slots, g.out_stride, heads * d, false)); !s.ok()) return std::move(s).take_error();
         if (Status s = add(span_buffer("out", p.dtype, rows + 1, g.row_stride, covered, true)); !s.ok()) return std::move(s).take_error();
       }
+      break;
+    }
+    case OpKind::ScatterGated: {
+      // SCATTER_TILES with the gate in it (ABI 1.8): the fine output in tile order, the coarse branch of every tile (F32, one row of
+      // 128 channels per head and tile, contiguous), the gate of every packed row (bf16, the packed layout) and the packed output with
+      // its spare row. Nothing is in place.
+      const TileOrderGeometry& g = p.tiles;
+      const std::int64_t covered = (g.head_first + p.heads) * d;
+      if (Status s = add(buffer("perm", p.aux_dtype, {g.slots}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(span_buffer("tiled", p.dtype, g.slots, g.out_stride, heads * d, false)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("coarse", DType::F32, {p.heads, g.slots / kAttnTile, d}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(span_buffer("gate", p.dtype, rows, g.row_stride, covered, false)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(span_buffer("out", p.dtype, rows + 1, g.row_stride, covered, true)); !s.ok()) return std::move(s).take_error();
       break;
     }
     case OpKind::TripPool: {

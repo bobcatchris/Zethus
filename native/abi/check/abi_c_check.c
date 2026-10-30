@@ -10,7 +10,7 @@
 #define ZT_ABI_ASSERT(cond) _Static_assert(cond, #cond)
 
 ZT_ABI_ASSERT(sizeof(void*) == 8);
-ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 7u);
+ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 8u);
 
 ZT_ABI_ASSERT(sizeof(zethus_error) == 320);
 ZT_ABI_ASSERT(offsetof(zethus_error, status) == 4);
@@ -112,7 +112,8 @@ ZT_ABI_ASSERT(ZETHUS_OP_DESC_SIZE_1_4 == 288u); /* the 1.4 layout ends here; the
 ZT_ABI_ASSERT(offsetof(zethus_op_desc, attn_head_group) + sizeof(int64_t) == ZETHUS_OP_DESC_SIZE_1_4);
 ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 15 * 8); /* the function table did not change */
 
-/* ---- 1.5 additions: the three tile-order kinds (19 is not assigned) and the Veda geometry appended to zethus_op_desc ---- */
+/* ---- 1.5 additions: the three tile-order kinds (19 was left unassigned; 1.8 took it) and the Veda geometry appended to
+   zethus_op_desc ---- */
 ZT_ABI_ASSERT(ZETHUS_OP_GATHER_TILES == 20 && ZETHUS_OP_SCATTER_TILES == 21 && ZETHUS_OP_TRIP_POOL == 22);
 ZT_ABI_ASSERT(offsetof(zethus_op_desc, veda_head_first) == ZETHUS_OP_DESC_SIZE_1_4); /* appended after attn_head_group */
 ZT_ABI_ASSERT(offsetof(zethus_op_desc, veda_tile_slots) == 296);
@@ -133,6 +134,14 @@ ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 15 * 8);
 ZT_ABI_ASSERT(ZETHUS_OP_TILE_SCORES == 23 && ZETHUS_OP_TILE_SCORES == ZETHUS_OP_TRIP_POOL + 1 &&
               ZETHUS_OP_TILE_SCORES + 1 == ZETHUS_OP_DEQUANT_INT8);
 ZT_ABI_ASSERT(ZETHUS_DTYPE_F32 == 1 && ZETHUS_DTYPE_BF16 == 3); /* the features and the scores, and the weights */
+ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
+ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 15 * 8);
+
+/* ---- 1.8 additions: SCATTER_GATED takes kind 19, the hole between the attention kinds and the tile-order kinds; it reads the
+   fields SCATTER_TILES reads, so no field, no layout and no table entry moved ---- */
+ZT_ABI_ASSERT(ZETHUS_OP_SCATTER_GATED == 19 && ZETHUS_OP_SCATTER_GATED == ZETHUS_OP_VEDA_SPARSE_ATTN + 1 &&
+              ZETHUS_OP_SCATTER_GATED + 1 == ZETHUS_OP_GATHER_TILES);
+ZT_ABI_ASSERT(ZETHUS_DTYPE_F32 == 1 && ZETHUS_DTYPE_BF16 == 3 && ZETHUS_DTYPE_I32 == 9); /* the coarse branch, the tensors, the permutation */
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 15 * 8);
 

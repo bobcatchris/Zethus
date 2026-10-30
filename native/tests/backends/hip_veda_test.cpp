@@ -2424,3 +2424,26 @@ ZT_TEST(hip_veda_routing, the_plugin_claims_the_predictors_scores_kind) {
   gather.veda_tile_slots = 256;  // a whole number of 128-row tiles
   ZT_REQUIRE_OK(plugin.op_check(gather));
 }
+
+// SCATTER_GATED (ABI 1.8) is a tile-order operation for the kit's validation but is not (yet) one of this code object's kernels: the
+// router must not hand it to the tile-order runner (whose default would run it as TRIP_POOL). A well formed descriptor is answered by
+// the plugin as what it is, not malformed and not another operation: OK once the plugin carries the kernel, Unsupported until then.
+// The test holds both answers, so the kernel's arrival does not break it, and it holds that no other answer is given.
+ZT_TEST(hip_veda_routing, a_well_formed_scatter_gated_is_ok_or_unsupported_never_claimed_by_another_runner) {
+  const zethus::host::Plugin plugin = load_plugin("hip");
+  zethus_op_desc d = zethus::host::make_op_desc();
+  d.kind = ZETHUS_OP_SCATTER_GATED;
+  d.dtype = ZETHUS_DTYPE_BF16;
+  d.aux_dtype = ZETHUS_DTYPE_I32;
+  d.rows = 130;
+  d.heads = 2;
+  d.head_dim = 128;
+  d.veda_tile_slots = 256;
+  const auto answer = plugin.op_check(d);
+  if (answer.ok()) {
+    std::printf("    [routing] the HIP plugin carries SCATTER_GATED\n");
+  } else {
+    std::printf("    [routing] the HIP plugin declines SCATTER_GATED: %s\n", zt::error_text(answer).c_str());
+    ZT_CHECK(answer.error().code == zethus::Errc::Unsupported);
+  }
+}
