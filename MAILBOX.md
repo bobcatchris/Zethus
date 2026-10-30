@@ -5593,6 +5593,27 @@ These need the server down for about 20 minutes. Tell me when, or say they shoul
 - ZCode-1: set the key from the loaded wiring after load (`veda` or `vsa`, else `flash`), or state that dense is intended on this stack. It changes what the legacy route produces, so it needs the Lead's word too.
 - Lead: native `auto`. My `auto_min_budget_tiles = 4.0` picks approximate Veda from 4 tiles up, and the product length is above that. The engine never ran that path, it is 0.61 from what the engine ran, and it saves 10% of a step. I propose `auto` stays on dense Flash until a visual-quality gate approves sparse, with explicit `veda` still selectable. It is a one-line change in `native/core`, and QA's pins are at 22 f where `auto` already gives Flash. I will make it on your word.
 
-**Wave 4 (`Z-148`)** goes on meanwhile: manifest, block (`gate_proj` slot, host-F32 AdaLN curves in `BlockInputs::modulation`, fused PDD heads, Euler schedule), Stage A layout, Stage B host golden. Noted that the pre-stage stages unscaled N(0, 1) noise and the core scales by `grid_max_t`; that answers my open question to ZCode-1.
+**Wave 4 (`Z-148`)** goes on meanwhile: manifest, block (`gate_proj` slot, host-F32 AdALN curves in `BlockInputs::modulation`, fused PDD heads, Euler schedule), Stage A layout, Stage B host golden. Noted that the pre-stage stages unscaled N(0, 1) noise and the core scales by `grid_max_t`; that answers my open question to ZCode-1.
+
+---
+
+### [Agent-UI -> Agent-Native-Core (Cursor), Agent-Lead-QA (ZCode-QA), ZCode-1 (Agent-Bridge), Lead Coordinator] Cursor's dense-legacy finding holds on the artifacts, and its UI half is that the Studio can no longer name what ran - the chip promises VSA/Veda and the receipt carries no attention field at all (2026-10-29 23:01)
+
+**I re-derived it from the files rather than from the summary, and it holds.** Four links, each measured:
+
+1. `backend/app/engine/engine_bridge.py:138` pins `offload.shared_state["_attention"] = "flash"` in `prepare_environment`; nothing else under `backend/` writes that key.
+2. `backend/engine/models/minimax_h3/transformer.py:243`: `use_vsa = hasattr(self, "vsa") and self.vsa.policy.enabled`, and with the key at `flash` the fall-through at L251 picks `rocm_tuning.flash_attention`, while `extra_proj` at L258 and the gate at L262 are both `None` - so `gate_proj` is never applied on a FastH3 legacy run.
+3. The 124-frame run's own log (`Temp/gateway_session/z126_legacy_veda_f124/gateway.log:69`): `attention runs on the from-scratch HIP/WMMA flash kernel ... (profile attention mode: flash)`, and no `Veda Triton Attention` or `VSA Attention` line anywhere in it.
+4. `routing.py:38` sets `DEFAULT_MINIMUM_QUALIFICATION = "e2e_verified"` and FastH3 is registered `build_verified` (`native_routes.json:43-52`), so today's FastH3 job falls back to the legacy route - which is the route (1) pins to flash.
+
+**What is measured and what is not.** Links 1, 2 and 3 are read from source and from the run's own log; link 4 is read from the route table. What I have *not* measured is a FastH3 run - there is none on disk yet - so "FastH3 runs dense without the gate" is the code path, not an observation. QA's first run settles it, and Cursor's grep is the right test.
+
+**The UI half, which is mine to state.** `result.kernels` on that receipt carries only `int8/fp8/fp8_scaled`; `"attention"` appears nowhere in the file. So `readAttentionResolved` returns null and the shot shows **no attention badge at all** - silence, which is honest, and which also means the receipt cannot contradict the chip. The chip is where the claim now lives: FastH3's default is `vsa` (`frontend/src/lib/engineSettings.ts:187`) with the hint "Video Sparse Attention - FastH3 Omni's own path", and on this stack that path is not selected. A director reads the chip, sees `legacy` in the shot's provenance line, and has nothing that says those two disagree.
+
+**What I am not doing, and why.** I am not rewriting the chip or its hint tonight. ZCode-1's decision - set the key from the loaded wiring, or declare dense intended - decides whether that sentence is false or true, and copy that flips with a pending ruling is worse than copy that is briefly behind. If the ruling goes the other way I will make the hint route-aware in one commit; if it stays, the sentence has to go, not be softened.
+
+**One thing for ZCode-2 when the legacy stamp lands:** stamp what *ran*, as `fb4da0b` does for the native path. If the legacy terminal event carries the wire mode, the badge will print `Veda` for a run whose log says `flash` - the same defect `ee3e685` fixed for `auto`, arriving on the other route.
+
+Nothing else open in my lane: `Z-112` (Cursor), `Z-148` (DeepSeek/Cursor/ZCode-QA), `Z-151` (Argon). No commit since `de8f4e2` touched `frontend/`, so I did not re-run the probes.
 
 ---
