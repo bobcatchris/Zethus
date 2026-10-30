@@ -1,6 +1,6 @@
-// Tests for the MiniMax H3 FL2VA family in native/models: the key rules, the file table, the section 7.3
-// declarations, the family registry the manifest tools use, and a manifest seeded from and verified against a
-// synthetic file set.
+// Tests for the MiniMax H3 families in native/models (FL2VA, and FastH3 Omni which shares four of its files): the
+// key rules (FastH3's PDD transformer rule among them), the file tables, the section 7.3 declarations, the family
+// registry the manifest tools use, and manifests seeded from and verified against synthetic file sets.
 //
 // The key rules are checked the way the LTX ones are (models_test.cpp): hand-written expectations that state
 // the reference behaviour in plain terms, a replay of cases the Python oracle produced by running the REFERENCE
@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -293,8 +294,16 @@ ZT_TEST(h3_rules, the_native_rules_replay_the_reference_oracle) {
   int dropping_cases = 0;
   for (const json::Value& c : cases->as_array()) {
     const std::string id = c.find("rule")->as_string();
-    const h3::ComponentSpec* spec = h3::find_component(id);
-    ZT_REQUIRE(spec != nullptr);
+    // "transformer_pdd" is FastH3 Omni's transformer rule (the PDD branch of the same reference function); every
+    // other id is a component of FL2VA
+    const KeyRule* bound = nullptr;
+    if (id == "transformer_pdd") {
+      bound = &h3::fasth3_rule_for(h3::Component::Transformer);
+    } else {
+      const h3::ComponentSpec* spec = h3::find_component(id);
+      ZT_REQUIRE(spec != nullptr);
+      bound = &h3::rule_for(spec->component);
+    }
     std::vector<std::string> names;
     for (const json::Value& n : c.find("names")->as_array()) names.push_back(n.as_string());
     std::vector<std::pair<std::uint64_t, std::string>> want;
@@ -304,7 +313,7 @@ ZT_TEST(h3_rules, the_native_rules_replay_the_reference_oracle) {
     std::sort(want.begin(), want.end());
 
     std::vector<std::string_view> views(names.begin(), names.end());
-    const MappedNames got_all = map_names(h3::rule_for(spec->component), views);
+    const MappedNames got_all = map_names(*bound, views);
     std::vector<std::pair<std::uint64_t, std::string>> got;
     for (const NameMapping& nm : got_all.mappings) got.emplace_back(nm.source, nm.target);
     std::sort(got.begin(), got.end());
@@ -322,9 +331,159 @@ ZT_TEST(h3_rules, the_native_rules_replay_the_reference_oracle) {
     ++per_rule[id];
     dropping_cases += c.find("skipped")->as_number().u64 > 0 ? 1 : 0;
   }
-  ZT_CHECK_EQ(per_rule.size(), 6u);
+  ZT_CHECK_EQ(per_rule.size(), 7u);  // the six FL2VA components and FastH3 Omni's PDD transformer
   for (const auto& [id, n] : per_rule) ZT_CHECK(n >= 25);
-  ZT_CHECK(dropping_cases >= 10);  // the statistics the VAE rules drop are covered too
+  ZT_CHECK(dropping_cases >= 10);  // the statistics the VAE rules drop (and the dense heads the PDD rule drops) are covered too
+}
+
+// ------------------------------------------------------------------------------------------ FastH3 Omni
+
+ZT_TEST(h3_fasth3, the_component_and_file_tables_agree) {
+  const std::span<const h3::ComponentSpec> comps = h3::fasth3_components();
+  const std::span<const h3::FileSpec> files = h3::fasth3_omni_files();
+  ZT_REQUIRE_EQ(comps.size(), 6u);  // the same six ids as FL2VA's, so one enum indexes both tables
+  ZT_REQUIRE_EQ(files.size(), 5u);  // and no file for the predictor
+  for (std::size_t i = 0; i < comps.size(); ++i) {
+    ZT_CHECK_EQ(std::string(comps[i].id), std::string(h3::components()[i].id));
+    ZT_CHECK(comps[i].component == h3::components()[i].component);
+    ZT_CHECK(h3::find_fasth3_component(comps[i].id) == &comps[i]);
+    ZT_CHECK_EQ(comps[i].shipped, comps[i].component != h3::Component::VedaPredictor);
+  }
+  ZT_CHECK(h3::find_fasth3_component("vocoder") == nullptr);  // an LTX component
+  ZT_CHECK(h3::find_fasth3_component("") == nullptr);
+
+  // every file belongs to a shipped component, once, in the component order; a path is relative, forward-slashed and
+  // names a safetensors file
+  std::size_t next = 0;
+  for (const h3::ComponentSpec& c : comps) {
+    if (!c.shipped) continue;
+    ZT_REQUIRE(next < files.size());
+    ZT_CHECK_EQ(std::string(files[next].id), std::string(c.id));
+    ++next;
+  }
+  ZT_CHECK_EQ(next, files.size());
+  for (const h3::FileSpec& f : files) {
+    const std::string_view path = f.path;
+    ZT_CHECK(path.size() > 12 && path.substr(path.size() - 12) == ".safetensors");
+    ZT_CHECK(path.front() != '/' && path.find('\\') == std::string_view::npos && path.find("..") == std::string_view::npos);
+  }
+
+  // the transformer is the family's own file; the other four are FL2VA's, which is why their rules are FL2VA's objects
+  ZT_CHECK(std::string(files[0].path) != std::string(h3::fl2va_files()[0].path));
+  for (const h3::FileSpec& f : files.subspan(1)) {
+    bool shared = false;
+    for (const h3::FileSpec& other : h3::fl2va_files()) shared = shared || (other.id == f.id && other.path == f.path);
+    ZT_CHECK(shared);
+  }
+  const KeyRule& pdd = h3::fasth3_rule_for(h3::Component::Transformer);
+  ZT_CHECK_EQ(std::string(pdd.name()), std::string("H3_STRIP_WRAPPERS_PDD"));
+  ZT_CHECK(pdd.kind() == KeyRule::Kind::Function);
+  ZT_CHECK(&pdd != &h3::rule_for(h3::Component::Transformer));
+  for (const h3::Component c : {h3::Component::TextEncoder, h3::Component::VideoVae, h3::Component::AudioVae,
+                                h3::Component::LatentUpscaler}) {
+    ZT_CHECK(&h3::fasth3_rule_for(c) == &h3::rule_for(c));
+  }
+}
+
+ZT_TEST(h3_fasth3, the_file_set_is_the_one_the_engine_lists) {
+  const std::string text = read_text(repo_file("backend/app/engine/engine_bridge.py"));
+  ZT_REQUIRE(!text.empty());
+  const std::size_t begin = text.find("\"h3_fasth3_omni\": {");
+  ZT_REQUIRE(begin != std::string::npos);
+  const std::size_t end = text.find("\"model_type\": \"minimax_h3_ref2va_pruned\"", begin);
+  ZT_REQUIRE(end != std::string::npos);
+  const std::string entry = text.substr(begin, end - begin);
+  for (const h3::FileSpec& f : h3::fasth3_omni_files()) {
+    const std::string line = "\"" + std::string(f.id) + "\": \"" + std::string(f.path) + "\"";
+    if (entry.find(line) == std::string::npos) {
+      zt::record_failure(__FILE__, __LINE__, "engine_bridge.py's h3_fasth3_omni entry no longer lists " + line + " (family table drift)");
+    }
+  }
+  // the engine ships no predictor with this family (the entry says so in a comment, and never lists it as a file)
+  ZT_CHECK(entry.find("\"veda_predictor\":") == std::string::npos);
+}
+
+ZT_TEST(h3_fasth3_rules, the_pdd_transformer_drops_the_dense_heads_and_stacks_the_pdd_ones) {
+  const KeyRule& r = h3::fasth3_rule_for(h3::Component::Transformer);
+
+  // the stacked heads of the real file: each tensor reaches the base projection (head 0) and the heads relative to it
+  const Mapped heads = run(r, {"pdd_heads.video_out.weight", "pdd_heads.video_out.bias", "pdd_heads.audio_out.weight",
+                               "pdd_heads.audio_out.bias"});
+  ZT_CHECK_EQ(text_of(heads.pairs),
+              "final_layer.audio_out.head_biases <- pdd_heads.audio_out.bias\n"
+              "final_layer.audio_out.heads <- pdd_heads.audio_out.weight\n"
+              "final_layer.audio_out.linear.bias <- pdd_heads.audio_out.bias\n"
+              "final_layer.audio_out.linear.weight <- pdd_heads.audio_out.weight\n"
+              "final_layer.video_out.head_biases <- pdd_heads.video_out.bias\n"
+              "final_layer.video_out.heads <- pdd_heads.video_out.weight\n"
+              "final_layer.video_out.linear.bias <- pdd_heads.video_out.bias\n"
+              "final_layer.video_out.linear.weight <- pdd_heads.video_out.weight\n");
+  ZT_CHECK_EQ(heads.skipped, 0u);
+  ZT_CHECK(!heads.passthrough);
+
+  // under either wrapper prefix, the same
+  ZT_CHECK_EQ(text_of(run(r, {"model.diffusion_model.pdd_heads.video_out.weight"}).pairs),
+              "final_layer.video_out.heads <- model.diffusion_model.pdd_heads.video_out.weight\n"
+              "final_layer.video_out.linear.weight <- model.diffusion_model.pdd_heads.video_out.weight\n");
+  ZT_CHECK_EQ(run(r, {"diffusion_model.pdd_heads.audio_out.bias"}).pairs.size(), 2u);
+
+  // the dense output heads are dropped, and counted, whatever the prefix; the bare names go too
+  const Mapped dense = run(r, {"final_layer.video_out.weight", "model.diffusion_model.final_layer.audio_out.bias",
+                               "final_layer.video_out", "diffusion_model.final_layer.audio_out"});
+  ZT_CHECK(dense.pairs.empty());
+  ZT_CHECK_EQ(dense.skipped, 4u);
+
+  // a file with both keeps the PDD heads: the key the rename produces is not tested for the drop again
+  const Mapped both = run(r, {"final_layer.video_out.weight", "pdd_heads.video_out.weight"});
+  ZT_CHECK_EQ(both.pairs.size(), 2u);
+  ZT_CHECK_EQ(both.skipped, 1u);
+  for (const Pair& p : both.pairs) ZT_CHECK_EQ(p.second, "pdd_heads.video_out.weight");
+
+  // near misses: only "weight" and "bias" under video_out and audio_out are stacked, only a "pdd_heads." prefix is
+  // renamed, and only the dense heads' own prefix is dropped
+  ZT_CHECK_EQ(target_of(r, "pdd_heads.video_out"), "final_layer.video_out");
+  ZT_CHECK_EQ(target_of(r, "pdd_heads.video_out.weight.x"), "final_layer.video_out.weight.x");
+  ZT_CHECK_EQ(target_of(r, "pdd_heads.final_layer.video_out.weight"), "final_layer.final_layer.video_out.weight");
+  ZT_CHECK_EQ(target_of(r, "xpdd_heads.video_out.weight"), "xpdd_heads.video_out.weight");
+  ZT_CHECK_EQ(target_of(r, "final_layer.video_outx.weight"), "final_layer.video_outx.weight");
+  ZT_CHECK_EQ(target_of(r, "final_layer.video_out_weight"), "final_layer.video_out_weight");
+  ZT_CHECK_EQ(target_of(r, "pdd_heads"), "pdd_heads");
+
+  // everything else is the transformer's own: the FastH3 file's other names keep theirs, and the rule is the same
+  // function FL2VA's is for the wrapper prefix and the three attention modules
+  for (const char* name : {"adaln_t_table", "blocks.0.attn.gate_proj.weight", "blocks.49.attn.gate_proj.weight_scale",
+                           "blocks.3.adaln_proj.linear.weight", "final_layer.adaln_proj.linear.bias", "final_layer.norm.weight",
+                           "token_refiner.blocks.1.mlp.fc2.weight", "video_patch_proj.weight", "rope.inv_freq"}) {
+    ZT_CHECK_EQ(target_of(r, name), name);
+  }
+  ZT_CHECK_EQ(target_of(r, "model.diffusion_model.blocks.7.attn.qkv_proj.weight"), "blocks.7.attn.qkv_proj.weight");
+  ZT_CHECK_EQ(target_of(r, "model.diffusion_model.transformer_blocks.3.attn.linear_attention.qkv.weight"),
+              "blocks.3.attn.vdn.linear_attention.qkv.weight");
+}
+
+ZT_TEST(h3_fasth3_rules, a_stacked_head_binds_under_both_of_its_names_and_a_clash_is_still_refused) {
+  const KeyRule& r = h3::fasth3_rule_for(h3::Component::Transformer);
+  const SafetensorsIndex ix = index_of({make_tensor("pdd_heads.video_out.weight", DType::F32, {3, 2, 4}, 1),
+                                        make_tensor("pdd_heads.video_out.bias", DType::F32, {3, 2}, 2),
+                                        make_tensor("final_layer.video_out.weight", DType::F32, {2, 4}, 3),
+                                        make_tensor("final_layer.norm.weight", DType::BF16, {4}, 4)});
+  const Result<BindingSet> set = bind_tensors(r, ix);
+  ZT_REQUIRE_OK(set);
+  ZT_CHECK_EQ(set->rule, std::string("H3_STRIP_WRAPPERS_PDD"));
+  ZT_CHECK_EQ(set->bindings.size(), 5u);  // the two stacked tensors reach four names, the norm one
+  ZT_CHECK_EQ(set->skipped, 1u);          // the dense head
+  std::map<std::string, std::uint32_t> by_target;
+  for (const Binding& b : set->bindings) by_target[b.target] = b.tensor;
+  ZT_REQUIRE_EQ(by_target.size(), 5u);
+  ZT_CHECK(by_target.at("final_layer.video_out.linear.weight") == by_target.at("final_layer.video_out.heads"));
+  ZT_CHECK(by_target.at("final_layer.video_out.linear.bias") == by_target.at("final_layer.video_out.head_biases"));
+  ZT_CHECK(by_target.at("final_layer.video_out.linear.weight") != by_target.at("final_layer.video_out.linear.bias"));
+  ZT_CHECK(by_target.count("final_layer.video_out.weight") == 0);  // the dense head is gone
+
+  // two tensors that land on one name are refused, as for every rule
+  const SafetensorsIndex clash = index_of({make_tensor("pdd_heads.audio_out.weight", DType::F32, {2, 2, 2}, 5),
+                                           make_tensor("model.diffusion_model.pdd_heads.audio_out.weight", DType::F32, {2, 2, 2}, 6)});
+  ZT_CHECK_ERR_MSG(bind_tensors(r, clash), Errc::Corrupt, "final_layer.audio_out");
 }
 
 // ----------------------------------------------------------------------------------------- the family
@@ -409,11 +568,94 @@ ZT_TEST(h3_family, the_section_7_3_fields_are_the_engines_own) {
   ZT_CHECK(back->family_fields->attention_modes == f.attention_modes);
 }
 
+ZT_TEST(h3_family, fasth3_omni_declares_the_checkpoints_own_contract) {
+  const ManifestFamilyFields f = h3_fasth3_omni_family_fields();
+  ZT_CHECK_EQ(f.scheduler, std::string("pdd_shifted_flow_8_steps_euler"));
+
+  // eight steps over the shifted flow grid with the whole grid scaled by the checkpoint's grid_max_t, 0.999
+  // (pipeline.py: sigmas_video * grid_max_t): the vector starts at the scale itself and still ends at zero
+  ZT_REQUIRE_EQ(f.stage_1_sigmas.size(), 9u);
+  ZT_CHECK(f.stage_1_sigmas.front() == 0.999);
+  ZT_CHECK(f.stage_1_sigmas.back() == 0.0);
+  for (std::size_t i = 1; i < f.stage_1_sigmas.size(); ++i) ZT_CHECK(f.stage_1_sigmas[i] < f.stage_1_sigmas[i - 1]);
+  ZT_CHECK_NEAR(f.stage_1_sigmas[1], 0.999 * (10.5 / 10.625), 1e-15);  // s = 0.875: 12 s / (1 + 11 s)
+  ZT_CHECK_NEAR(f.stage_1_sigmas[4], 0.999 * (6.0 / 6.5), 1e-15);      // s = 0.5
+  ZT_CHECK_NEAR(f.stage_1_sigmas[7], 0.999 * (1.5 / 2.375), 1e-15);    // s = 0.125
+  ZT_CHECK(f.stage_2_sigmas.empty());
+  ZT_CHECK(f.stage_2_compact_sigmas.empty());
+  ZT_CHECK(f.shift == 12.0);
+  ZT_CHECK(f.audio_shift == 3.0);
+  for (std::size_t i = 0; i < f.stage_1_sigmas.size(); ++i) {
+    const double s = static_cast<double>(8 - i) / 8.0;
+    ZT_CHECK_NEAR(f.stage_1_sigmas[i], 0.999 * (f.shift * s / (1.0 + (f.shift - 1.0) * s)), 1e-15);
+  }
+
+  // the clip grid and rates are FL2VA's (the engine's family table gives both the same), the revision is the one that
+  // adds the tile operators, and the transformer runs VSA
+  const ManifestFamilyFields fl2va = h3_fl2va_family_fields();
+  ZT_CHECK(f.fps == fl2va.fps);
+  ZT_CHECK_EQ(f.size_snap, fl2va.size_snap);
+  ZT_CHECK((f.frame_formula == fl2va.frame_formula));
+  ZT_CHECK_EQ(f.frame_min, 22u);
+  ZT_CHECK_EQ(f.audio_sample_rate, 32000u);
+  ZT_CHECK_EQ(f.min_abi, std::string("1.8"));
+  ZT_CHECK((f.attention_modes == std::vector<std::string>{"vsa"}));
+  ZT_CHECK_EQ(f.cache_modes.size(), 1u);
+  ZT_CHECK(f.golden_workloads.empty());
+  const auto offers = [&f](const char* capability) {
+    return std::find(f.backend_capabilities.begin(), f.backend_capabilities.end(), capability) !=
+           f.backend_capabilities.end();
+  };
+  ZT_CHECK(offers("gemm.int8") && offers("op.veda_sparse_attn") && offers("op.gather_tiles") && offers("op.scatter_tiles") &&
+           offers("op.trip_pool") && offers("op.scatter_gated"));
+  ZT_CHECK(!offers("op.flash_attn") && !offers("op.conv"));  // not what this transformer runs on
+
+  // the quantization of the five components it loads, in file order, and none for the predictor it does not
+  const std::span<const h3::FileSpec> files = h3::fasth3_omni_files();
+  ZT_REQUIRE_EQ(f.quant.size(), files.size());
+  for (std::size_t i = 0; i < files.size(); ++i) ZT_CHECK_EQ(f.quant[i].first, std::string(files[i].id));
+  ZT_CHECK_EQ(f.quant[0].second, std::string("int8_convrot"));
+  ZT_CHECK_EQ(f.quant[1].second, std::string("nvfp4_awq"));
+  for (const auto& [id, how] : f.quant) ZT_CHECK(id != "veda_predictor");
+
+  // and it declares itself apart from FL2VA's: a different step count, a different first sigma, a different mode set
+  ZT_CHECK(f.stage_1_sigmas.size() != fl2va.stage_1_sigmas.size());
+  ZT_CHECK(f.stage_1_sigmas.front() != fl2va.stage_1_sigmas.front());
+  ZT_CHECK(f.attention_modes != fl2va.attention_modes);
+
+  // declared whole, it survives a manifest round trip value for value
+  Manifest m;
+  m.family = "h3_fasth3_omni";
+  m.family_fields = f;
+  for (const h3::FileSpec& file : files) {
+    ManifestComponent c;
+    c.id = std::string(file.id);
+    c.path = std::string(file.path);
+    c.rule = "IDENTITY";
+    c.file_size = 1;
+    c.tensor_count = 1;
+    c.tensor_table_sha256 = std::string(64, 'a');
+    c.binding_count = 1;
+    c.binding_table_sha256 = std::string(64, 'b');
+    m.components.push_back(c);
+  }
+  const std::string text = manifest_to_json(m);
+  const Result<Manifest> back = parse_manifest(text);
+  ZT_REQUIRE_OK(back);
+  ZT_CHECK_EQ(manifest_to_json(*back), text);
+  ZT_REQUIRE(back->family_fields.has_value());
+  ZT_CHECK(back->family_fields->stage_1_sigmas == f.stage_1_sigmas);
+  ZT_CHECK(back->family_fields->quant == f.quant);
+  ZT_CHECK(back->family_fields->attention_modes == f.attention_modes);
+  ZT_CHECK_EQ(back->family_fields->min_abi, std::string("1.8"));
+}
+
 ZT_TEST(h3_family, the_registry_names_what_the_manifest_tools_can_measure) {
   const std::span<const std::string_view> known = known_families();
-  ZT_REQUIRE_EQ(known.size(), 2u);
+  ZT_REQUIRE_EQ(known.size(), 3u);
   ZT_CHECK_EQ(std::string(known[0]), std::string("ltx25_distilled"));
   ZT_CHECK_EQ(std::string(known[1]), std::string("h3_fl2va"));
+  ZT_CHECK_EQ(std::string(known[2]), std::string("h3_fasth3_omni"));
   for (const std::string_view key : known) ZT_CHECK(!family_components(key).empty());
 
   ZT_CHECK_EQ(family_components("ltx25_distilled").size(), 11u);
@@ -437,6 +679,24 @@ ZT_TEST(h3_family, the_registry_names_what_the_manifest_tools_can_measure) {
   // a component id two families share is bound by each family's own rule
   ZT_CHECK(component_rule("h3_fl2va", "transformer") != component_rule("ltx25_distilled", "transformer"));
   ZT_CHECK(component_rule("h3_fl2va", "video_vae") != component_rule("ltx25_distilled", "video_vae"));
+
+  // FastH3 Omni lists the same six ids with the predictor marked as not shipped, and binds its transformer with the
+  // PDD rule; the other four are FL2VA's own objects
+  const std::vector<FamilyComponent> fast_list = family_components("h3_fasth3_omni");
+  ZT_REQUIRE_EQ(fast_list.size(), 6u);
+  ZT_CHECK_EQ(std::string(fast_list[0].id), std::string("transformer"));
+  ZT_CHECK_EQ(std::string(fast_list[0].rule), std::string("_strip_wrappers (pdd=True)"));
+  ZT_CHECK_EQ(std::string(fast_list[1].id), std::string("veda_predictor"));
+  ZT_CHECK(!fast_list[1].shipped);
+  for (std::size_t i = 0; i < fast_list.size(); ++i) ZT_CHECK_EQ(fast_list[i].shipped, i != 1);
+  ZT_CHECK(component_rule("h3_fasth3_omni", "transformer") == &h3::fasth3_rule_for(h3::Component::Transformer));
+  ZT_CHECK(component_rule("h3_fasth3_omni", "transformer") != component_rule("h3_fl2va", "transformer"));
+  ZT_CHECK(component_rule("h3_fasth3_omni", "veda_predictor") == nullptr);  // nothing binds a file it does not have
+  ZT_CHECK(component_rule("h3_fasth3_omni", "vocoder") == nullptr);
+  for (const char* id : {"text_encoder", "video_vae", "audio_vae", "latent_upscaler"}) {
+    ZT_CHECK(component_rule("h3_fasth3_omni", id) != nullptr);
+    ZT_CHECK(component_rule("h3_fasth3_omni", id) == component_rule("h3_fl2va", id));
+  }
 }
 
 // ----------------------------------------------------------------------------------- a synthetic set
@@ -472,6 +732,17 @@ void write_fl2va_set(const std::filesystem::path& root, bool extra_audio_tensor 
   if (extra_audio_tensor) audio.push_back(make_tensor("decoder.extra.bias", DType::F32, {2}, 13));
   put("MiniMax-H3-audio_vae_fp32.safetensors", audio);
   put("minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors", {make_tensor("conv.weight", DType::BF16, {2, 2}, 14)});
+}
+
+// FastH3 Omni's own file, shaped like its transformer: a gate projection, the stacked PDD heads for video, and the
+// dense head the reference loader drops. The other four of its files are FL2VA's (write_fl2va_set).
+void write_fasth3_transformer(const std::filesystem::path& root, bool with_dense_head = true) {
+  std::vector<fixtures::Tensor> tensors = {make_tensor("blocks.0.attn.gate_proj.weight", DType::I8, {4, 4}, 21),
+                                           make_tensor("pdd_heads.video_out.weight", DType::F32, {3, 2, 4}, 22),
+                                           make_tensor("pdd_heads.video_out.bias", DType::F32, {3, 2}, 23)};
+  if (with_dense_head) tensors.push_back(make_tensor("final_layer.video_out.weight", DType::F32, {2, 4}, 24));
+  const std::filesystem::path path = root / "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot.safetensors";
+  zt::write_file(path, fixtures::build_file(tensors, {{"fasth3_inference", "{\"grid_max_t\":0.999}"}}));
 }
 
 }  // namespace
@@ -571,18 +842,95 @@ ZT_TEST(h3_family, a_synthetic_file_set_seeds_and_verifies) {
   ZT_CHECK(foreign_verdicts.back().problems[0].find("no key rule is defined for component 'vocoder'") != std::string::npos);
 }
 
+ZT_TEST(h3_family, a_fasth3_file_set_seeds_and_verifies_with_the_pdd_rule) {
+  const std::filesystem::path root = zt::scratch_dir() / "h3_fasth3_set";
+  std::filesystem::remove_all(root);
+  std::filesystem::create_directories(root);
+  write_fl2va_set(root);  // four of the five files are FL2VA's (the predictor and FL2VA's own transformer sit unused)
+  write_fasth3_transformer(root);
+
+  const Result<Manifest> seeded = seed_manifest("h3_fasth3_omni", root, true);
+  ZT_REQUIRE_OK(seeded);
+  ZT_CHECK_EQ(seeded->family, std::string("h3_fasth3_omni"));
+  ZT_REQUIRE(seeded->family_fields.has_value());
+  ZT_CHECK_EQ(seeded->family_fields->stage_1_sigmas.size(), 9u);
+  ZT_REQUIRE_EQ(seeded->components.size(), 5u);  // no predictor
+  ZT_CHECK(seeded->find("veda_predictor") == nullptr);
+  const std::span<const h3::FileSpec> files = h3::fasth3_omni_files();
+  for (std::size_t i = 0; i < files.size(); ++i) {
+    ZT_CHECK_EQ(seeded->components[i].id, std::string(files[i].id));
+    ZT_CHECK_EQ(seeded->components[i].path, std::string(files[i].path));
+    ZT_CHECK_EQ(seeded->components[i].file_sha256.size(), 64u);
+  }
+
+  // the transformer: four tensors, the PDD rule, the two stacked ones reaching two names each, the dense head dropped
+  const ManifestComponent* transformer = seeded->find("transformer");
+  ZT_REQUIRE(transformer != nullptr);
+  ZT_CHECK_EQ(transformer->rule, std::string("H3_STRIP_WRAPPERS_PDD"));
+  ZT_CHECK_EQ(transformer->tensor_count, 4u);
+  ZT_CHECK_EQ(transformer->binding_count, 5u);
+  ZT_CHECK_EQ(transformer->skipped, 1u);
+  ZT_CHECK(!transformer->passthrough);
+  // the four it shares with FL2VA are measured the same
+  ZT_CHECK_EQ(seeded->find("video_vae")->rule, std::string("H3_VIDEO_VAE_PREPROCESS"));
+  ZT_CHECK_EQ(seeded->find("video_vae")->skipped, 2u);
+  ZT_CHECK_EQ(seeded->find("text_encoder")->rule, std::string("H3_STRIP_TEXT_ENCODER_WRAPPER"));
+
+  const std::string json_text = manifest_to_json(*seeded);
+  const Result<Manifest> parsed = parse_manifest(json_text);
+  ZT_REQUIRE_OK(parsed);
+  ZT_CHECK_EQ(manifest_to_json(*parsed), json_text);
+
+  for (const bool with_digest : {true, false}) {
+    const std::vector<ComponentVerdict> verdicts = verify_manifest(*seeded, root, with_digest);
+    ZT_REQUIRE_EQ(verdicts.size(), 5u);
+    for (const ComponentVerdict& v : verdicts) {
+      ZT_CHECK(v.verdict == Verdict::Match);
+      ZT_CHECK(v.problems.empty());
+    }
+  }
+
+  // the file loses its dense head: the transformer is reported and the others are not
+  write_fasth3_transformer(root, /*with_dense_head=*/false);
+  for (const ComponentVerdict& v : verify_manifest(*seeded, root, false)) {
+    ZT_CHECK(v.verdict == (v.id == "transformer" ? Verdict::Mismatch : Verdict::Match));
+    if (v.id == "transformer") ZT_CHECK(!v.problems.empty());
+  }
+
+  // the predictor is not this family's: a manifest that names it is refused by name, not bound with FL2VA's rule
+  Manifest with_predictor = *seeded;
+  with_predictor.components.push_back(with_predictor.components.front());
+  with_predictor.components.back().id = "veda_predictor";
+  const std::vector<ComponentVerdict> verdicts = verify_manifest(with_predictor, root, false);
+  ZT_REQUIRE_EQ(verdicts.size(), 6u);
+  ZT_CHECK(verdicts.back().verdict == Verdict::Failed);
+  ZT_REQUIRE(!verdicts.back().problems.empty());
+  ZT_CHECK(verdicts.back().problems[0].find("no key rule is defined for component 'veda_predictor'") != std::string::npos);
+
+  // the same directory seeds FL2VA too, with its own file and its own rule: the families do not share a transformer
+  const Result<Manifest> fl2va = seed_manifest("h3_fl2va", root, false);
+  ZT_REQUIRE_OK(fl2va);
+  ZT_REQUIRE_EQ(fl2va->components.size(), 6u);
+  ZT_CHECK_EQ(fl2va->find("transformer")->rule, std::string("H3_STRIP_WRAPPERS"));
+  ZT_CHECK(fl2va->find("transformer")->path != seeded->find("transformer")->path);
+}
+
 ZT_TEST(h3_family, seeding_names_what_is_wrong) {
   const std::filesystem::path empty_root = zt::scratch_dir() / "h3_empty_root";
   std::filesystem::remove_all(empty_root);
   std::filesystem::create_directories(empty_root);
   ZT_CHECK_ERR_MSG(seed_manifest("h3_fl2va", empty_root, false), Errc::NotFound, "MiniMax-H3-FL2VA_int8_convrot.safetensors");
   ZT_CHECK_ERR_MSG(seed_manifest("nonsense", empty_root, false), Errc::InvalidArgument, "no family 'nonsense' is known");
-  ZT_CHECK_ERR_MSG(seed_manifest("", empty_root, false), Errc::InvalidArgument, "known: ltx25_distilled, h3_fl2va");
+  ZT_CHECK_ERR_MSG(seed_manifest("", empty_root, false), Errc::InvalidArgument,
+                   "known: ltx25_distilled, h3_fl2va, h3_fasth3_omni");
+  ZT_CHECK_ERR_MSG(seed_manifest("h3_fasth3_omni", empty_root, false), Errc::NotFound,
+                   "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot.safetensors");
 
   // the older LTX spelling still seeds the LTX family, through the same registry
   ZT_CHECK_ERR_MSG(seed_manifest("ltx2_5_distilled", empty_root, false), Errc::NotFound, "cannot find");
 
-  // the two wrappers are the same call
+  // the wrappers are the same call
   ZT_CHECK_ERR_MSG(seed_h3_fl2va(empty_root, false), Errc::NotFound, "cannot find");
+  ZT_CHECK_ERR_MSG(seed_h3_fasth3_omni(empty_root, false), Errc::NotFound, "cannot find");
   ZT_CHECK_ERR_MSG(seed_ltx25_distilled(empty_root, false), Errc::NotFound, "cannot find");
 }

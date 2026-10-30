@@ -8,9 +8,11 @@
 // What the rules are, and what they leave to the loader:
 //   * They are rules about NAMES. The reference also changes tensor values and layout while it loads: the video
 //     VAE's q/k/v row grouping, the fused-projection splits the memory manager applies, the stacked heads of a
-//     PDD checkpoint, the AdaLN table a hybrid Ref2VA checkpoint adds. None of that is a name rule and none is
-//     represented here; the transformer's PDD and Ref2VA branches are not ported because an FL2VA checkpoint
-//     takes neither. A file that needs one cannot be mistaken for a supported one.
+//     PDD checkpoint (the subtraction that makes heads 1.. relative to head 0), the AdaLN table a hybrid Ref2VA
+//     checkpoint adds. None of that is a name rule and none is represented here. The transformer's Ref2VA branch
+//     is not ported because neither family takes it; its PDD branch is, for FastH3 Omni (the second family
+//     below), as the names it produces. A file that needs a branch that is not ported cannot be mistaken for a
+//     supported one.
 //   * The rules are ports of the reference's functions, kept equivalent for every name: native/tests/oracle/
 //     h3_oracle.py extracts those functions from the reference source and cross-checks every real file.
 #pragma once
@@ -53,5 +55,22 @@ std::span<const FileSpec> fl2va_files() noexcept;
 
 // Built once; the reference is valid for the life of the program.
 const KeyRule& rule_for(Component c);
+
+// MiniMax H3 FastH3 Omni (engine family "h3_fasth3_omni"): the 8-step VSA student of the same architecture. Its
+// files are FL2VA's but for the transformer, and it ships no Veda predictor (VSA selects its tiles from the
+// attention's own pooled scores, so a predictor lookup would be a wrong-model load; engine_bridge.py says so beside
+// the family's file list). The checkpoint is a PDD one: the reference loads it through `_strip_wrappers` with
+// pdd=True, which drops the dense output heads, renames "pdd_heads." under "final_layer.", and turns each stacked
+// head tensor [steps, out, in] into the base projection (head 0) and the other heads relative to it. As with the
+// FL2VA rules, only the NAMES are ported here; the subtraction is the loader's.
+//
+// The six ids are the same as FL2VA's so one component table indexes both; the predictor is listed as not shipped.
+std::span<const ComponentSpec> fasth3_components() noexcept;
+const ComponentSpec* find_fasth3_component(std::string_view id) noexcept;
+// Five files, in the order engine_bridge.py's FAMILY_SPECS["h3_fasth3_omni"] lists them.
+std::span<const FileSpec> fasth3_omni_files() noexcept;
+// The transformer's rule is the PDD one ("H3_STRIP_WRAPPERS_PDD"); every other component is bound by the very
+// rule object FL2VA binds it with, because the two families load the same files.
+const KeyRule& fasth3_rule_for(Component c);
 
 }  // namespace zethus::models::h3

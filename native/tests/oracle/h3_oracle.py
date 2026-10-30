@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Reference oracle for the native MiniMax H3 FL2VA key rules and checkpoint manifest.
+"""Reference oracle for the native MiniMax H3 key rules and checkpoint manifests (FL2VA and FastH3 Omni).
 
 The native loader (native/models, h3.cpp) re-implements, in C++, how the reference loader renames checkpoint
-tensors for the H3 family. This script is the independent side of that comparison, built like ltx_oracle.py. It
+tensors for the H3 families. This script is the independent side of that comparison, built like ltx_oracle.py. It
 never imports the engine or torch:
 
   * the reference functions are taken straight from their source files by AST extraction and executed against
     a stand-in tensor type that only remembers which key it came from:
-      - `_strip_wrappers` and `_strip_text_encoder_wrapper` of minimax_h3/minimax_h3_main.py,
+      - `_strip_wrappers` (with pdd=False for FL2VA, pdd=True for FastH3 Omni, whose golden rule is
+        "transformer_pdd") and `_strip_text_encoder_wrapper` of minimax_h3/minimax_h3_main.py,
       - the `preprocess` closures of `_load_video_vae` and `_load_audio_vae` in the same file (the closure
         variables the loader gives them are supplied here: qkv splitting off, no upsampling; see QKV below),
       - `map_state_dict` of the memory manager (backend/app/memory/mmgp/offload.py), which the text-encoder
@@ -19,10 +20,12 @@ never imports the engine or torch:
 Subcommands
   golden    Write native/tests/data/h3_key_rules_golden.json: cases (a list of tensor names, a rule) with the
             bindings the REFERENCE functions produce. The C++ test (h3_test) replays every case.
-  manifest  Measure the checkpoint files and print the components of a manifest in the native schema.
+  manifest  Measure the checkpoint files and print the components of a manifest in the native schema
+            (--family h3_fl2va, the default, or h3_fasth3_omni).
   check     Recompute every component field of a native manifest from the files, and check its section 7.3
-            declarations against the engine's family table and the reference schedule; report each difference.
-            Exit status 0 only when the manifest is exactly right. This is the cross-implementation gate.
+            declarations against the engine's family table and the reference schedule (for FastH3 Omni, the
+            checkpoint's own "fasth3_inference" contract); report each difference. Exit status 0 only when the
+            manifest is exactly right. This is the cross-implementation gate.
 
 QKV: the video VAE's preprocess calls group_qkv_rows(state_dict) when the loader splits q/k/v. That function
 (backend/engine/models/minimax_h3/components/video_autoencoder.py) reassigns the VALUES of keys that already
@@ -57,12 +60,27 @@ FAMILY = "h3_fl2va"
 
 # --------------------------------------------------------------------------------- reference loading
 class Val:
-    """Stands in for a tensor: remembers the key it was read under."""
+    """Stands in for a tensor: remembers the key it was read under.
+
+    The PDD branch of `_strip_wrappers` slices a stacked head tensor, converts it and subtracts one slice from another
+    (`stacked[1:].float() - base`). None of that is a name operation, so each of those steps hands back a Val that
+    still remembers the one source tensor every result was made from."""
 
     __slots__ = ("name",)
 
     def __init__(self, name: str) -> None:
         self.name = name
+
+    def __getitem__(self, _index) -> "Val":
+        return Val(self.name)
+
+    def float(self) -> "Val":
+        return Val(self.name)
+
+    def __sub__(self, other: "Val") -> "Val":
+        if not isinstance(other, Val) or other.name != self.name:
+            raise AssertionError("the PDD branch must subtract slices of one stacked tensor")
+        return Val(self.name)
 
 
 def _parse(path: Path) -> ast.Module:
@@ -128,12 +146,16 @@ RULES = {
     "video_vae": "video_vae",
     "audio_vae": "audio_vae",
     "latent_upscaler": "identity",
+    # FastH3 Omni's transformer: the same function with pdd=True. It is a golden rule of its own ("transformer_pdd");
+    # the family's manifest binds its "transformer" component with it (FASTH3_RULE_OF).
+    "transformer_pdd": "strip_wrappers_pdd",
 }
 
 # The native rule names. The reference has no names for these (they are inline functions), so the manifest
 # records the ones native/models/src/h3.cpp gives its ports.
 RULE_NAMES = {
     "transformer": "H3_STRIP_WRAPPERS",
+    "transformer_pdd": "H3_STRIP_WRAPPERS_PDD",
     "veda_predictor": "H3_STRIP_WRAPPERS",
     "text_encoder": "H3_STRIP_TEXT_ENCODER_WRAPPER",
     "video_vae": "H3_VIDEO_VAE_PREPROCESS",
@@ -157,6 +179,38 @@ FILES = {
     "latent_upscaler": "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors",
 }
 
+# FastH3 Omni: the FL2VA files but for the transformer, and no predictor (the engine's family table says why).
+FASTH3_FAMILY = "h3_fasth3_omni"
+FASTH3_FILES = {
+    "transformer": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot.safetensors",
+    "text_encoder": FILES["text_encoder"],
+    "video_vae": FILES["video_vae"],
+    "audio_vae": FILES["audio_vae"],
+    "latent_upscaler": FILES["latent_upscaler"],
+}
+# Which golden rule binds each of the family's components (the transformer is the PDD one; the rest are shared).
+FASTH3_RULE_OF = {"transformer": "transformer_pdd"}
+
+
+class Family:
+    """What the manifest commands need to know about one family: its key, its files, and the rule of each."""
+
+    def __init__(self, key: str, files: dict, rule_of: dict | None = None) -> None:
+        self.key = key
+        self.files = files
+        self.rule_of = rule_of or {}
+
+    def rule(self, component: str) -> str:
+        return self.rule_of.get(component, component)
+
+
+FL2VA = Family("h3_fl2va", FILES)
+FASTH3 = Family(FASTH3_FAMILY, FASTH3_FILES, FASTH3_RULE_OF)
+FAMILIES = {f.key: f for f in (FL2VA, FASTH3)}
+
+# The files the golden's real-header cases read, by golden rule id (the PDD rule reads the FastH3 transformer).
+GOLDEN_FILES = {**FILES, "transformer_pdd": FASTH3_FILES["transformer"]}
+
 # Where a checkpoint keeps the configuration it was saved with: the LTX files under "config", the LTX text
 # encoder's under "gemma_config", the H3 video VAE's under "minimax_h3_video_vae". A file with none has no
 # configuration to digest.
@@ -179,6 +233,8 @@ def run_reference(component: str, names: list[str]) -> list[tuple[str, str]]:
         out = values
     elif kind == "strip_wrappers":
         out = NS["strip_wrappers"](values)[0]
+    elif kind == "strip_wrappers_pdd":
+        out = NS["strip_wrappers"](values, pdd=True)[0]
     elif kind == "text_encoder":
         out = NS["text_encoder"](values)[0]
     else:
@@ -186,10 +242,22 @@ def run_reference(component: str, names: list[str]) -> list[tuple[str, str]]:
     return sorted(((t, v.name) for t, v in out.items()), key=lambda p: (p[0].encode(), p[1].encode()))
 
 
+def pdd_drops(name: str) -> bool:
+    """Whether the PDD branch drops this name on purpose: the dense output heads, after the wrapper prefix is stripped."""
+    for prefix in ("model.diffusion_model.", "diffusion_model."):
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+            break
+    return name.startswith(("final_layer.video_out.", "final_layer.audio_out.")) or name in ("final_layer.video_out", "final_layer.audio_out")
+
+
 def has_collision(component: str, names: list[str]) -> bool:
     """The reference keeps the last of two tensors bound to one name; the native binding rejects that."""
-    sources = {src for _, src in run_reference(component, names)}
+    pairs = run_reference(component, names)
+    sources = {src for _, src in pairs}
     dropped = DROPPED_BY_DESIGN.get(component, set())
+    if component == "transformer_pdd":
+        return any(n not in sources and not pdd_drops(n) for n in names)
     return any(n not in sources and n not in dropped for n in names)
 
 
@@ -219,6 +287,25 @@ TRANSFORMER_EXTRA = [
     "model.diffusion_model.model.diffusion_model.k", "diffusion_model.model.diffusion_model.k",
     "transformer_blocks.2attn.linear_attention.q", "transformer_blocks..attn.linear_attention.q",
 ]
+
+# The PDD rule reaches the same prefixes and tails, and adds the head names it drops, renames and stacks. The focus
+# names are the ones that exercise those branches; random draws from the whole corpus rarely pick them, so a share of
+# the cases is built around them (make_golden).
+PDD_TAILS = TRANSFORMER_TAILS + [
+    "video_out", "audio_out", "video_out.bias", "audio_out.weight", "video_out.linear.weight", "audio_out.head_biases",
+    "video_out.heads", "video_out.weight.x", "adaln_proj.linear.weight",
+]
+PDD_FOCUS = [
+    "pdd_heads.video_out.weight", "pdd_heads.video_out.bias", "pdd_heads.audio_out.weight", "pdd_heads.audio_out.bias",
+    "model.diffusion_model.pdd_heads.video_out.weight", "diffusion_model.pdd_heads.audio_out.bias",
+    "final_layer.video_out.weight", "final_layer.video_out.bias", "final_layer.audio_out.weight",
+    "final_layer.audio_out.bias", "final_layer.video_out", "final_layer.audio_out",
+    "model.diffusion_model.final_layer.video_out.weight", "diffusion_model.final_layer.audio_out",
+    "pdd_heads.video_out", "pdd_heads", "pdd_heads.video_out.weight.x", "xpdd_heads.video_out.weight",
+    "final_layer.video_outx.weight", "final_layer.video_out_weight", "pdd_heads.final_layer.video_out.weight",
+    "final_layer.norm.weight", "final_layer.adaln_proj.linear.weight",
+]
+PDD_EXTRA = TRANSFORMER_EXTRA + PDD_FOCUS
 
 ENCODER_PREFIXES = [
     "", "model.", "model.model.", "model.language_model.", "model.visual.", "visual.", "lm_head.",
@@ -265,6 +352,27 @@ FIXED_CASES = {
         ],
         ["diffusion_model.transformer_blocks.0.attn.linear_attention.a", "transformer_blocks.0.attn.softmax_gate.b"],
     ],
+    "transformer_pdd": [
+        # the shape of the real FastH3 Omni transformer file: AdaLN curve and projections, VSA gate, final layer, PDD heads
+        [
+            "adaln_t_table", "blocks.0.attn.gate_proj.weight", "blocks.0.attn.gate_proj.weight_scale",
+            "final_layer.adaln_proj.linear.weight", "final_layer.norm.weight", "pdd_heads.audio_out.bias",
+            "pdd_heads.audio_out.weight", "pdd_heads.video_out.bias", "pdd_heads.video_out.weight",
+            "video_patch_proj.weight",
+        ],
+        # under each wrapper prefix
+        ["model.diffusion_model.pdd_heads.video_out.weight", "model.diffusion_model.pdd_heads.video_out.bias",
+         "model.diffusion_model.final_layer.norm.weight"],
+        ["diffusion_model.pdd_heads.audio_out.weight", "diffusion_model.pdd_heads.audio_out.bias"],
+        # the dense heads the rule drops, beside the stacked ones it keeps
+        ["final_layer.video_out.weight", "final_layer.video_out.bias", "pdd_heads.video_out.weight",
+         "pdd_heads.video_out.bias", "final_layer.audio_out", "final_layer.video_out"],
+        # bare names and near misses
+        ["pdd_heads.video_out", "pdd_heads", "final_layer.video_outx.weight", "pdd_heads.video_out.weight.x",
+         "xpdd_heads.video_out.weight", "model.diffusion_model.final_layer.audio_out.weight"],
+        # a transformer_blocks key beside the heads (the other branches of the function still apply)
+        ["model.diffusion_model.transformer_blocks.3.attn.linear_attention.qkv.weight", "pdd_heads.video_out.weight"],
+    ],
     "text_encoder": [
         [
             "model.embed_tokens.weight", "model.layers.0.self_attn.q_proj.weight", "model.norm.weight",
@@ -299,12 +407,13 @@ CORPORA = {
     "latent_upscaler": corpus(UPSCALER_PREFIXES, UPSCALER_TAILS, UPSCALER_EXTRA),
 }
 CORPORA["veda_predictor"] = CORPORA["transformer"]
+CORPORA["transformer_pdd"] = corpus(TRANSFORMER_PREFIXES, PDD_TAILS, PDD_EXTRA)
 
 
 def real_header_names(component: str, root: Path | None) -> list[str] | None:
     if root is None:
         return None
-    path = locate(root, FILES[component])
+    path = locate(root, GOLDEN_FILES[component])
     if path is None:
         return None
     _, _, header, _ = read_header(path)
@@ -322,6 +431,9 @@ def make_golden(root: Path | None, cases_per_rule: int) -> dict:
             names = rng.sample(keys, rng.randint(1, min(7, len(keys))))
             if component == "text_encoder" and rng.random() < 0.5 and ENCODER_SENTINEL not in names:
                 names.append(ENCODER_SENTINEL)  # the root the rule renames to follows this tensor
+            if component == "transformer_pdd" and rng.random() < 0.7:
+                # most cases carry head names, or the drop, rename and stack branches would be reached by chance only
+                names.extend(n for n in rng.sample(PDD_FOCUS, rng.randint(1, 4)) if n not in names)
             rng.shuffle(names)
             candidates.append(names)
         real = real_header_names(component, root)
@@ -413,21 +525,23 @@ def file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def measure(component: str, root: Path, with_file_digest: bool) -> dict:
-    path = locate(root, FILES[component])
+def measure(component: str, root: Path, with_file_digest: bool, family: Family = FL2VA) -> dict:
+    relative = family.files[component]
+    rule_id = family.rule(component)  # the golden rule that binds this family's component
+    path = locate(root, relative)
     if path is None:
-        raise SystemExit(f"{component}: '{FILES[component]}' not found under '{root}'")
+        raise SystemExit(f"{component}: '{relative}' not found under '{root}'")
     size, _, header, meta = read_header(path)
     names = list(header)
-    pairs = run_reference(component, names)
-    if len({t for t, _ in pairs}) != len(pairs) or has_collision(component, names):
+    pairs = run_reference(rule_id, names)
+    if len({t for t, _ in pairs}) != len(pairs) or has_collision(rule_id, names):
         raise SystemExit(f"{component}: two tensors bind to one name; the native binding rejects that")
     claimed = {src for _, src in pairs}
     config = embedded_config(meta)
     entry = {
         "id": component,
-        "path": FILES[component],
-        "rule": RULE_NAMES[component],
+        "path": relative,
+        "rule": RULE_NAMES[rule_id],
         "file_size": size,
         "tensor_count": len(header),
         "tensor_table_sha256": tensor_table_digest(header),
@@ -444,10 +558,11 @@ def measure(component: str, root: Path, with_file_digest: bool) -> dict:
 
 def cmd_manifest(args) -> int:
     root = Path(args.ckpt_root)
+    family = FAMILIES[args.family]
     doc = {
         "schema": SCHEMA,
-        "family": FAMILY,
-        "components": [measure(c, root, args.file_digest) for c in FILES],
+        "family": family.key,
+        "components": [measure(c, root, args.file_digest, family) for c in family.files],
     }
     text = json.dumps(doc, indent=2) + "\n"
     if args.out:
@@ -506,7 +621,29 @@ def reference_sigmas(steps: int, shift: float) -> list[float]:
     return values
 
 
-def check_family_fields(manifest: dict) -> int:
+# What a FastH3 student's schedule adds to the shared lines above: its video shift and grid scale come from the checkpoint's
+# own contract, the whole shifted grid is multiplied by grid_max_t, and so is the initial noise.
+FASTH3_SCHEDULE_LINES = (
+    'shift, grid_max_t = float(fasth3["video_scheduler_shift"]), float(fasth3.get("grid_max_t", 1.0))',
+    "sigmas_video, sigmas_audio = sigmas_video * grid_max_t, sigmas_audio * grid_max_t",
+    "video.mul_(grid_max_t)",
+    "audio.mul_(grid_max_t)",
+)
+
+
+def fasth3_contract(root: Path) -> dict:
+    """The "fasth3_inference" metadata of the FastH3 transformer file: the contract the student was trained to run."""
+    relative = FASTH3.files["transformer"]
+    path = locate(root, relative)
+    if path is None:
+        raise SystemExit(f"transformer: '{relative}' not found under '{root}'")
+    meta = read_header(path)[3]
+    if "fasth3_inference" not in meta:
+        raise SystemExit(f"{path}: no 'fasth3_inference' metadata, so it is not a FastH3 checkpoint")
+    return json.loads(meta["fasth3_inference"])
+
+
+def check_family_fields(manifest: dict, family: Family = FL2VA, root: Path | None = None) -> int:
     problems = 0
 
     def differ(what: str, have, want) -> None:
@@ -514,12 +651,15 @@ def check_family_fields(manifest: dict) -> int:
         print(f"family: {what}: manifest has {have!r}, the reference says {want!r}")
         problems += 1
 
-    spec = engine_family_spec(FAMILY)
+    spec = engine_family_spec(family.key)
     pipeline_text = PIPELINE.read_text(encoding="utf-8")
-    for line in SCHEDULE_LINES:
+    lines = SCHEDULE_LINES + (FASTH3_SCHEDULE_LINES if family is FASTH3 else ())
+    for line in lines:
         if line not in pipeline_text:
             print(f"family: pipeline.py no longer contains the schedule line {line!r}; re-derive the schedule")
             problems += 1
+    if set(manifest.get("quant", {})) != set(family.files):
+        differ("quant components", sorted(manifest.get("quant", {})), sorted(family.files))
 
     for key in ("fps", "size_snap", "audio_sample_rate"):
         if manifest.get(key) != spec[key]:
@@ -535,9 +675,22 @@ def check_family_fields(manifest: dict) -> int:
     if "stage_2" in sigmas or "stage_2_compact" in sigmas:
         differ("sigmas", sorted(sigmas), ["stage_1"])  # the engine runs this family with guide_phases 1
     if spec.get("gen_defaults", {}).get("guide_phases") != 1:
-        print(f"family: the engine no longer runs {FAMILY} with guide_phases 1; a second stage may be due")
+        print(f"family: the engine no longer runs {family.key} with guide_phases 1; a second stage may be due")
         problems += 1
-    steps, shift = int(spec["steps"]), float(spec["gen_defaults"]["shift"])
+    steps, shift, scale = int(spec["steps"]), float(spec["gen_defaults"]["shift"]), 1.0
+    contract_audio_shift = None
+    if family is FASTH3:
+        if root is None:
+            raise SystemExit("checking a FastH3 manifest needs --ckpt-root: its schedule is the checkpoint's own contract")
+        contract = fasth3_contract(root)
+        contract_steps = len(contract["pdd_step_indices"]) - 1
+        if steps != contract_steps:
+            differ("steps (engine table against the checkpoint's PDD indices)", steps, contract_steps)
+        if shift != float(contract["video_scheduler_shift"]):
+            differ("shift (engine table against the checkpoint's contract)", shift, float(contract["video_scheduler_shift"]))
+        steps, shift = contract_steps, float(contract["video_scheduler_shift"])
+        scale = float(contract.get("grid_max_t", 1.0))
+        contract_audio_shift = float(contract["audio_scheduler_shift"])
     if manifest.get("shift") != shift:
         differ("shift", manifest.get("shift"), shift)
     audio_shift = reference_audio_shift(pipeline_text)
@@ -546,44 +699,50 @@ def check_family_fields(manifest: dict) -> int:
         problems += 1
     elif manifest.get("audio_shift") != audio_shift:
         differ("audio_shift", manifest.get("audio_shift"), audio_shift)
-    want = reference_sigmas(steps, shift)
+    if contract_audio_shift is not None and manifest.get("audio_shift") != contract_audio_shift:
+        differ("audio_shift (against the checkpoint's contract)", manifest.get("audio_shift"), contract_audio_shift)
+    want = [v * scale for v in reference_sigmas(steps, shift)]
     got = sigmas.get("stage_1", [])
     if len(got) != len(want):
         differ("sigmas.stage_1 length", len(got), len(want))
     else:
         worst = max(abs(g - w) for g, w in zip(got, want))
-        if worst > SIGMA_TOLERANCE or got[0] != 1.0 or got[-1] != 0.0:
-            differ("sigmas.stage_1", f"max error {worst:.3g}, ends {got[0]}..{got[-1]}", f"within {SIGMA_TOLERANCE}, ends 1.0..0.0")
+        first_exact = scale != 1.0 or got[0] == 1.0  # an unscaled grid starts at exactly 1
+        if worst > SIGMA_TOLERANCE or not first_exact or got[-1] != 0.0:
+            differ("sigmas.stage_1", f"max error {worst:.3g}, ends {got[0]}..{got[-1]}",
+                   f"within {SIGMA_TOLERANCE}, ends {want[0]}..0.0")
     return problems
 
 
 def cmd_check(args) -> int:
     root = Path(args.ckpt_root)
-    manifest = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
+    family = FAMILIES[args.family]
+    manifest_path = Path(args.manifest) if args.manifest else REPO / "native" / "manifests" / f"{family.key}.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     problems = 0
     if manifest.get("schema") != SCHEMA:
         print(f"schema is {manifest.get('schema')!r}, expected {SCHEMA!r}")
         problems += 1
-    if manifest.get("family") != FAMILY:
-        print(f"family is {manifest.get('family')!r}, expected {FAMILY!r}")
+    if manifest.get("family") != family.key:
+        print(f"family is {manifest.get('family')!r}, expected {family.key!r}")
         problems += 1
     listed = {c["id"]: c for c in manifest["components"]}
-    for component in FILES:
+    for component in family.files:
         if component not in listed:
             print(f"{component}: missing from the manifest")
             problems += 1
             continue
         want = listed[component]
-        got = measure(component, root, with_file_digest=bool(want.get("file_sha256")) and args.file_digest)
+        got = measure(component, root, with_file_digest=bool(want.get("file_sha256")) and args.file_digest, family=family)
         for key, value in got.items():
             if want.get(key) != value:
                 print(f"{component}: {key}: manifest has {want.get(key)!r}, oracle computed {value!r}")
                 problems += 1
         print(f"{component}: checked ({got['tensor_count']} tensors, {got['binding_count']} bindings)")
-    for extra in set(listed) - set(FILES):
+    for extra in set(listed) - set(family.files):
         print(f"{extra}: listed in the manifest but unknown to the oracle")
         problems += 1
-    problems += check_family_fields(manifest)
+    problems += check_family_fields(manifest, family, root)
     print("OK: every field agrees" if problems == 0 else f"{problems} difference(s)")
     return 0 if problems == 0 else 1
 
@@ -612,13 +771,15 @@ def main(argv=None) -> int:
 
     m = sub.add_parser("manifest")
     m.add_argument("--ckpt-root", required=True)
+    m.add_argument("--family", choices=sorted(FAMILIES), default=FAMILY, help="the family whose files are measured")
     m.add_argument("--out", default=None)
     m.add_argument("--file-digest", action="store_true")
     m.set_defaults(fn=cmd_manifest)
 
     c = sub.add_parser("check")
     c.add_argument("--ckpt-root", required=True)
-    c.add_argument("--manifest", default=str(REPO / "native" / "manifests" / "h3_fl2va.json"))
+    c.add_argument("--family", choices=sorted(FAMILIES), default=FAMILY, help="the family the manifest declares")
+    c.add_argument("--manifest", default=None, help="default: native/manifests/<family>.json")
     c.add_argument("--file-digest", action="store_true")
     c.set_defaults(fn=cmd_check)
 

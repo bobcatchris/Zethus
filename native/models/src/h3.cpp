@@ -28,6 +28,27 @@ constexpr std::array<FileSpec, 6> kFl2vaFiles{{
     {"latent_upscaler", "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors"},
 }};
 
+// FastH3 Omni: the same six ids (so the component table indexes by the same enum), the predictor not shipped, and
+// the transformer bound by the PDD branch of the reference's _strip_wrappers.
+constexpr std::array<ComponentSpec, 6> kFasth3Components{{
+    {Component::Transformer, "transformer", "_strip_wrappers (pdd=True)", true},
+    {Component::VedaPredictor, "veda_predictor", "_strip_wrappers", false},
+    {Component::TextEncoder, "text_encoder", "_strip_text_encoder_wrapper", true},
+    {Component::VideoVae, "video_vae", "_load_video_vae preprocess", true},
+    {Component::AudioVae, "audio_vae", "_load_audio_vae preprocess", true},
+    {Component::LatentUpscaler, "latent_upscaler", "no key rule (names are the model's own)", true},
+}};
+
+// engine_bridge.py FAMILY_SPECS["h3_fasth3_omni"]["files"], in its order: the pruned rank-8 transformer, then the
+// text encoder, the two VAEs and the latent upscaler it shares with FL2VA. There is no predictor entry.
+constexpr std::array<FileSpec, 5> kFasth3Files{{
+    {"transformer", "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot.safetensors"},
+    {"text_encoder", "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"},
+    {"video_vae", "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors"},
+    {"audio_vae", "MiniMax-H3-audio_vae_fp32.safetensors"},
+    {"latent_upscaler", "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors"},
+}};
+
 bool starts_with(std::string_view s, std::string_view p) noexcept {
   return s.size() >= p.size() && s.compare(0, p.size(), p) == 0;
 }
@@ -86,6 +107,63 @@ MappedNames strip_wrappers(std::span<const std::string_view> names) {
   MappedNames out;
   out.mappings.reserve(names.size());
   for (std::uint32_t i = 0; i < names.size(); ++i) out.mappings.push_back({i, strip_wrappers_key(names[i])});
+  return out;
+}
+
+// _strip_wrappers with pdd=True, as the names it produces. Per key, in the reference's order: the wrapper prefix and
+// the transformer_blocks move (strip_wrappers_key); the dense output heads "final_layer.video_out." and
+// "final_layer.audio_out." (and those two bare names) are dropped; "pdd_heads." becomes "final_layer." (and the
+// renamed key is not tested against the drop again). Then, for video_out then audio_out and weight then bias, a
+// key "final_layer.<head>.<weight|bias>" that is present is replaced by two: the base projection
+// "final_layer.<head>.linear.<weight|bias>" (head 0) and the other heads relative to it, "final_layer.<head>.heads"
+// for the weight and "final_layer.<head>.head_biases" for the bias. Both come from the one stacked tensor, which is
+// why a source can reach two targets here. The subtraction that makes them relative is the loader's.
+bool is_dense_output_head(std::string_view key) noexcept {
+  return starts_with(key, "final_layer.video_out.") || starts_with(key, "final_layer.audio_out.") ||
+         key == "final_layer.video_out" || key == "final_layer.audio_out";
+}
+
+struct StackedHead {
+  std::string_view head;    // "video_out" | "audio_out"
+  std::string_view suffix;  // "weight" | "bias"
+};
+
+// The stacked-head key the reference looks for, or false when the key is not one of the four.
+bool stacked_head_of(std::string_view key, StackedHead& found) noexcept {
+  constexpr std::string_view kPrefix = "final_layer.";
+  for (const std::string_view head : {std::string_view("video_out"), std::string_view("audio_out")}) {
+    for (const std::string_view suffix : {std::string_view("weight"), std::string_view("bias")}) {
+      if (key.size() == kPrefix.size() + head.size() + 1 + suffix.size() && starts_with(key, kPrefix) &&
+          key.compare(kPrefix.size(), head.size(), head) == 0 && key[kPrefix.size() + head.size()] == '.' &&
+          key.compare(kPrefix.size() + head.size() + 1, suffix.size(), suffix) == 0) {
+        found = {head, suffix};
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+MappedNames strip_wrappers_pdd(std::span<const std::string_view> names) {
+  MappedNames out;
+  out.mappings.reserve(names.size() + 4);
+  for (std::uint32_t i = 0; i < names.size(); ++i) {
+    std::string key = strip_wrappers_key(names[i]);
+    if (is_dense_output_head(key)) {
+      ++out.skipped;
+      continue;
+    }
+    constexpr std::string_view kPddHeads = "pdd_heads.";
+    if (starts_with(key, kPddHeads)) key = "final_layer." + key.substr(kPddHeads.size());
+    StackedHead stacked{};
+    if (!stacked_head_of(key, stacked)) {
+      out.mappings.push_back({i, std::move(key)});
+      continue;
+    }
+    const std::string base = "final_layer." + std::string(stacked.head);
+    out.mappings.push_back({i, base + ".linear." + std::string(stacked.suffix)});
+    out.mappings.push_back({i, base + (stacked.suffix == "weight" ? ".heads" : ".head_biases")});
+  }
   return out;
 }
 
@@ -187,6 +265,22 @@ const ComponentSpec& spec_of(Component c) noexcept { return kComponents[static_c
 const KeyRule& rule_for(Component c) {
   static const RuleTable table;
   return table.rules[static_cast<std::size_t>(c)];
+}
+
+std::span<const ComponentSpec> fasth3_components() noexcept { return kFasth3Components; }
+
+const ComponentSpec* find_fasth3_component(std::string_view id) noexcept {
+  for (const ComponentSpec& c : kFasth3Components) {
+    if (c.id == id) return &c;
+  }
+  return nullptr;
+}
+
+std::span<const FileSpec> fasth3_omni_files() noexcept { return kFasth3Files; }
+
+const KeyRule& fasth3_rule_for(Component c) {
+  static const KeyRule pdd = KeyRule::function("H3_STRIP_WRAPPERS_PDD", &strip_wrappers_pdd);
+  return c == Component::Transformer ? pdd : rule_for(c);
 }
 
 }  // namespace zethus::models::h3

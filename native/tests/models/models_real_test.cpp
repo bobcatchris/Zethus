@@ -12,6 +12,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "zethus/formats/json.hpp"
@@ -387,4 +388,100 @@ ZT_TEST(real_h3, every_tensor_is_addressable_and_both_of_its_ends_are_readable) 
     ZT_CHECK(sum != 0);  // an all-zero checkpoint would be a read failure, not a model
   }
   ZT_CHECK_EQ(total_tensors, 1035u + 16800 + 2054 + 850 + 1087 + 322);
+}
+
+// ------------------------------------------------------------------------------ MiniMax H3 FastH3 Omni
+// The student's own transformer (23 GB); its other four files are FL2VA's and are covered above. The expected numbers
+// are the oracle's (`h3_oracle.py manifest --family h3_fasth3_omni`, which runs the reference's _strip_wrappers with
+// pdd=True over the same header).
+
+namespace {
+
+std::optional<std::filesystem::path> fasth3_transformer_file() {
+  return locate_checkpoint(root(), h3::fasth3_omni_files()[0].path);
+}
+
+}  // namespace
+
+ZT_TEST(real_fasth3, the_pdd_rule_binds_the_real_transformer_the_way_the_reference_does) {
+  const std::optional<std::filesystem::path> path = fasth3_transformer_file();
+  if (!path) {
+    ZT_SKIP("'" + std::string(h3::fasth3_omni_files()[0].path) + "' is not under " + path_to_utf8(root()) +
+            " (set ZETHUS_CKPTS_DIR)");
+  }
+  const Result<SafetensorsFile> file = SafetensorsFile::open(*path);
+  ZT_REQUIRE_OK(file);
+  const SafetensorsIndex& ix = file->index();
+  ZT_CHECK_EQ(ix.file_size, 23071232174ull);
+  ZT_CHECK_EQ(ix.tensors.size(), 1082u);
+
+  // the file carries the stacked heads under their own names and no dense output head: nothing is dropped, and each of
+  // the four stacked tensors is bound twice
+  for (const char* name : {"pdd_heads.video_out.weight", "pdd_heads.video_out.bias", "pdd_heads.audio_out.weight",
+                           "pdd_heads.audio_out.bias", "adaln_t_table", "condition_proj.weight", "video_patch_proj.weight"}) {
+    ZT_CHECK(ix.find(name) != nullptr);
+  }
+  ZT_CHECK(ix.find("final_layer.video_out.weight") == nullptr);
+  ZT_CHECK(ix.find("final_layer.audio_out.weight") == nullptr);
+
+  const Result<BindingSet> b = bind_tensors(h3::fasth3_rule_for(h3::Component::Transformer), ix);
+  ZT_REQUIRE_OK(b);
+  ZT_CHECK_EQ(b->rule, std::string("H3_STRIP_WRAPPERS_PDD"));
+  ZT_CHECK_EQ(b->bindings.size(), 1086u);
+  ZT_CHECK_EQ(b->skipped, 0u);
+  ZT_CHECK(!b->passthrough);
+
+  std::map<std::string, std::uint32_t> by_target;
+  std::size_t gates = 0;
+  for (const Binding& x : b->bindings) {
+    by_target[x.target] = x.tensor;
+    ZT_CHECK(x.target.rfind("pdd_heads.", 0) != 0);  // renamed under final_layer.
+    ZT_CHECK(x.target.rfind("model.diffusion_model.", 0) != 0 && x.target.rfind("diffusion_model.", 0) != 0);
+    constexpr std::string_view kGate = ".attn.gate_proj.weight";
+    gates += x.target.size() > kGate.size() && x.target.compare(x.target.size() - kGate.size(), kGate.size(), kGate) == 0 ? 1 : 0;
+  }
+  ZT_CHECK_EQ(gates, 50u);  // one gate projection per block
+  for (const char* head : {"video_out", "audio_out"}) {
+    const std::string base = std::string("final_layer.") + head;
+    ZT_REQUIRE(by_target.count(base + ".linear.weight") == 1 && by_target.count(base + ".heads") == 1);
+    ZT_REQUIRE(by_target.count(base + ".linear.bias") == 1 && by_target.count(base + ".head_biases") == 1);
+    ZT_CHECK(by_target.at(base + ".linear.weight") == by_target.at(base + ".heads"));
+    ZT_CHECK(by_target.at(base + ".linear.bias") == by_target.at(base + ".head_biases"));
+    const TensorInfo& stacked = ix.tensors[by_target.at(base + ".heads")];
+    ZT_CHECK_EQ(stacked.rank, 3u);  // [heads, out, in]: the base projection is the first of the heads
+    ZT_CHECK_EQ(stacked.dims[0], 32u);
+  }
+}
+
+ZT_TEST(real_fasth3, the_declared_schedule_is_the_checkpoints_own_contract) {
+  const std::optional<std::filesystem::path> path = fasth3_transformer_file();
+  if (!path) {
+    ZT_SKIP("'" + std::string(h3::fasth3_omni_files()[0].path) + "' is not under " + path_to_utf8(root()) +
+            " (set ZETHUS_CKPTS_DIR)");
+  }
+  const Result<SafetensorsFile> file = SafetensorsFile::open(*path);
+  ZT_REQUIRE_OK(file);
+  const std::string* text = file->index().find_metadata("fasth3_inference");
+  ZT_REQUIRE(text != nullptr);
+  const Result<json::Value> contract = json::parse(*text);
+  ZT_REQUIRE_OK(contract);
+  const auto number = [&contract](const char* key) {
+    const json::Value* v = contract->find(key);
+    if (v == nullptr || !v->is_number()) zt::fatal(__FILE__, __LINE__, std::string("fasth3_inference has no number '") + key + "'");
+    return v->as_number().f64;
+  };
+  const json::Value* indices = contract->find("pdd_step_indices");
+  ZT_REQUIRE(indices != nullptr && indices->is_array());
+
+  const ManifestFamilyFields f = h3_fasth3_omni_family_fields();
+  ZT_CHECK_EQ(f.stage_1_sigmas.size(), indices->as_array().size());  // one sigma per PDD index: eight steps, nine values
+  ZT_CHECK(f.stage_1_sigmas.front() == number("grid_max_t"));        // the grid is scaled to it
+  ZT_CHECK(f.stage_1_sigmas.back() == 0.0);
+  ZT_CHECK(f.shift == number("video_scheduler_shift"));
+  ZT_CHECK(f.audio_shift == number("audio_scheduler_shift"));
+  ZT_CHECK_EQ(static_cast<std::size_t>(number("num_inference_steps")), f.stage_1_sigmas.size() - 1);
+  ZT_CHECK_EQ(static_cast<std::size_t>(number("transformer_forwards")), f.stage_1_sigmas.size() - 1);
+  ZT_CHECK(number("guidance_scale") == 1.0);  // one forward per step: no classifier-free guidance pass
+  ZT_CHECK(number("vsa_sparsity") == 0.9);
+  ZT_CHECK_EQ(static_cast<std::uint32_t>(number("vsa_tile_size")), 128u);
 }

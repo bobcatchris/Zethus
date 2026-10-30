@@ -614,13 +614,16 @@ namespace {
 // The schedule minimax_h3/pipeline.py builds from a flow shift and a step count: base sigmas run from 1 to 0 in
 // `steps` even steps (torch.linspace(1, 0, steps + 1)) and each goes through the shift,
 // s' = shift * s / (1 + (shift - 1) * s). The engine does it in float32; this is the same arithmetic in double,
-// which is what a manifest can state exactly. The first value is exactly 1 and the last exactly 0.
-std::vector<double> shifted_flow_sigmas(std::uint32_t steps, double shift) {
+// which is what a manifest can state exactly. With the default scale the first value is exactly 1 and the last
+// exactly 0. A FastH3 student scales the whole grid by its checkpoint's grid_max_t (the pipeline multiplies the
+// shifted sigmas by it), so its first value is the scale itself and the last is still 0.
+std::vector<double> shifted_flow_sigmas(std::uint32_t steps, double shift, double scale = 1.0) {
   std::vector<double> out;
   out.reserve(steps + 1u);
   for (std::uint32_t i = 0; i <= steps; ++i) {
     const double base = static_cast<double>(steps - i) / static_cast<double>(steps);
-    out.push_back(shift * base / (1.0 + (shift - 1.0) * base));
+    const double shifted = shift * base / (1.0 + (shift - 1.0) * base);
+    out.push_back(scale == 1.0 ? shifted : shifted * scale);
   }
   return out;
 }
@@ -668,6 +671,43 @@ ManifestFamilyFields h3_fl2va_family_fields() {
   return f;
 }
 
+// FastH3 Omni's section 7.3 declarations. The clip grid, snap, rates and the two flow shifts are the engine's family
+// table (engine_bridge.py FAMILY_SPECS["h3_fasth3_omni"]: 24 fps, snap 16, frames 17 k + 5, shift 12, audio shift 3,
+// 8 steps, one guide phase, Euler) and the reference's own audio constant; the schedule is minimax_h3/pipeline.py's
+// FastH3 branch: a student runs its trained contract, so the video shift is the checkpoint's (12), the step count is
+// its PDD indices' (8) and the grid is scaled to grid_max_t (0.999, the checkpoint's "fasth3_inference" metadata).
+// The vector therefore starts at 0.999 and ends at 0.
+//
+// The quant map has the five components the family loads (no predictor). backend_capabilities names the operators
+// the native transformer runs on: the dense building blocks FL2VA's transformer uses, the tile operators VSA
+// gathers and pools with, the sparse attention it ends the fine branch in and the gated scatter that ends the
+// coarse one. Convolution is not named: the VAEs run on the Python side of the hybrid route. golden_workloads is
+// empty for the reason FL2VA's is: none exists yet, and the manifest does not name goldens that do not.
+ManifestFamilyFields h3_fasth3_omni_family_fields() {
+  ManifestFamilyFields f;
+  f.scheduler = "pdd_shifted_flow_8_steps_euler";
+  f.stage_1_sigmas = shifted_flow_sigmas(8, 12.0, 0.999);
+  f.shift = 12.0;
+  f.audio_shift = 3.0;
+  f.fps = 24.0;
+  f.size_snap = 16;
+  f.frame_formula = {17, 5};
+  f.frame_min = 22;
+  f.audio_sample_rate = 32000;
+  f.quant = {{"transformer", "int8_convrot"},
+             {"text_encoder", "nvfp4_awq"},
+             {"video_vae", "int8_convrot"},
+             {"audio_vae", "fp32"},
+             {"latent_upscaler", "bf16"}};
+  f.min_abi = "1.8";
+  f.backend_capabilities = {"gemm",           "gemm.int8",     "op.row_norm",    "op.bias_add",     "op.softmax_rows",
+                            "op.heads_split", "op.heads_merge", "op.add",         "op.gather_tiles", "op.scatter_tiles",
+                            "op.trip_pool",   "op.veda_sparse_attn", "op.scatter_gated"};
+  f.attention_modes = {"vsa"};
+  f.cache_modes = {"none"};
+  return f;
+}
+
 // ----------------------------------------------------------------------------------------- the families
 
 namespace {
@@ -675,8 +715,8 @@ namespace {
 using FileList = std::vector<std::pair<std::string_view, std::string_view>>;  // component id, path under the root
 
 // What the library knows about one family: its section 7.3 declaration, its files, and the key rule of each
-// component. The two families are described by their own modules (ltx25.hpp, h3.hpp); this is the one place
-// that lines them up.
+// component. The families are described by their own modules (ltx25.hpp, h3.hpp, which holds both MiniMax H3
+// ones); this is the one place that lines them up.
 struct FamilyKit {
   std::string_view key;  // canonical
   ManifestFamilyFields (*fields)();
@@ -719,12 +759,32 @@ std::vector<FamilyComponent> h3_component_list() {
   return out;
 }
 
-constexpr std::array<std::string_view, 2> kKnownFamilies = {"ltx25_distilled", "h3_fl2va"};
+FileList h3_fasth3_file_list() {
+  FileList out;
+  for (const h3::FileSpec& f : h3::fasth3_omni_files()) out.emplace_back(f.id, f.path);
+  return out;
+}
+
+// A component FastH3 does not ship (the predictor) has no rule: nothing is bound with it, and a manifest naming it
+// fails verification with "no key rule" rather than being bound by the other family's.
+const KeyRule* h3_fasth3_rule(std::string_view id) {
+  const h3::ComponentSpec* c = h3::find_fasth3_component(id);
+  return c != nullptr && c->shipped ? &h3::fasth3_rule_for(c->component) : nullptr;
+}
+
+std::vector<FamilyComponent> h3_fasth3_component_list() {
+  std::vector<FamilyComponent> out;
+  for (const h3::ComponentSpec& c : h3::fasth3_components()) out.push_back({c.id, c.rule, c.shipped});
+  return out;
+}
+
+constexpr std::array<std::string_view, 3> kKnownFamilies = {"ltx25_distilled", "h3_fl2va", "h3_fasth3_omni"};
 
 const FamilyKit* kit_for(std::string_view family) {
-  static const std::array<FamilyKit, 2> kits{{
+  static const std::array<FamilyKit, 3> kits{{
       {kKnownFamilies[0], &ltx25_distilled_family_fields, &ltx25_file_list, &ltx25_rule, &ltx25_component_list},
       {kKnownFamilies[1], &h3_fl2va_family_fields, &h3_file_list, &h3_rule, &h3_component_list},
+      {kKnownFamilies[2], &h3_fasth3_omni_family_fields, &h3_fasth3_file_list, &h3_fasth3_rule, &h3_fasth3_component_list},
   }};
   const std::string_view key = canonical_family(family);
   for (const FamilyKit& kit : kits) {
@@ -789,6 +849,10 @@ Result<Manifest> seed_ltx25_distilled(const fs::path& root, bool with_file_diges
 
 Result<Manifest> seed_h3_fl2va(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
   return seed_manifest("h3_fl2va", root, with_file_digest, progress);
+}
+
+Result<Manifest> seed_h3_fasth3_omni(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
+  return seed_manifest("h3_fasth3_omni", root, with_file_digest, progress);
 }
 
 std::vector<ComponentVerdict> verify_manifest(const Manifest& manifest, const fs::path& root, bool with_file_digest,

@@ -95,6 +95,16 @@ ManifestFamilyFields ltx25_distilled_family_fields();
 // family's file, loaded with it, and a manifest pins every file the family loads.
 ManifestFamilyFields h3_fl2va_family_fields();
 
+// The section 7.3 fields of MiniMax H3 FastH3 Omni, the 8-step VSA student: one stage on the engine's own FastH3
+// schedule (minimax_h3/pipeline.py: the shifted flow schedule, shift 12 over eight even steps, the whole grid then
+// scaled by the checkpoint's grid_max_t of 0.999, so the first noise level is 0.999 and the initial noise is scaled
+// the same way), the audio stream's shift of 3, and the clip grid, snap, rate and audio rate of its family table
+// (the same as FL2VA's). It runs the one attention mode it was trained for, VSA, and needs ABI 1.8, the revision
+// that adds the gated scatter VSA's coarse branch ends in. The vector is in double where the engine computes it in
+// float32; grid_max_t itself is the checkpoint's ("fasth3_inference" metadata), not a manifest field, because the
+// manifest records the family and the file is what states its own training contract.
+ManifestFamilyFields h3_fasth3_omni_family_fields();
+
 struct Manifest {
   std::string schema = kManifestSchema;
   std::string family;
@@ -157,6 +167,11 @@ Result<Manifest> seed_ltx25_distilled(const std::filesystem::path& root, bool wi
 // Measures the six MiniMax H3 FL2VA files under root (see h3.hpp).
 Result<Manifest> seed_h3_fl2va(const std::filesystem::path& root, bool with_file_digest,
                                const ProgressFn& progress = {});
+
+// Measures the five MiniMax H3 FastH3 Omni files under root (see h3.hpp): the FL2VA set without its predictor and
+// with the pruned PDD transformer.
+Result<Manifest> seed_h3_fasth3_omni(const std::filesystem::path& root, bool with_file_digest,
+                                     const ProgressFn& progress = {});
 
 enum class Verdict { Match, Mismatch, Missing, Failed };
 
