@@ -33,8 +33,12 @@ namespace zethus::backend {
 inline constexpr std::int64_t kAttnHeadDim = 128;
 inline constexpr std::int64_t kAttnTile = 128;          // rows per Veda tile
 inline constexpr std::int64_t kAttnBlockN = 32;         // keys of one softmax/probability step
-inline constexpr std::int64_t kAttnMaxKeptTiles = 256;  // kept tiles per (head, query tile) the device list holds
-inline constexpr std::int64_t kAttnMaxTiles = 256;      // query tiles of the Veda operation (ABI 1.4)
+// 512, not 256, for the top of the FastH3 envelope: its clip runs to 10 s, which at 832x480 is about 266 query tiles
+// (246 at 226 frames, 186 at 175), and a prefix query tile attends every tile, so its list is as long as the tile count.
+// At 256 a 243-frame job was declined by name and fell back to the legacy route; the LDS the list costs is four bytes a
+// kept tile (the descriptors), so the kernel's budget moved by about 4 KB of its 64.
+inline constexpr std::int64_t kAttnMaxKeptTiles = 512;  // kept tiles per (head, query tile) the device list holds
+inline constexpr std::int64_t kAttnMaxTiles = 512;      // query tiles of the Veda operation (ABI 1.4)
 
 // The shape, the strides and the scale of one call. Everything is in elements, never bytes.
 struct AttnGeometry {

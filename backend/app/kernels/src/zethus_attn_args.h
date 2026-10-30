@@ -21,9 +21,9 @@ namespace zethus::attn {
 
 // ---- the Veda block-sparse kernel (veda_sparse_rdna3.hip) ----------------------------------------
 inline constexpr int kVedaTile = 128;      // tokens of one tile
-inline constexpr int kVedaMaxList = 256;   // kept key tiles per (head, query tile) the LDS list holds
+inline constexpr int kVedaMaxList = 512;   // kept key tiles per (head, query tile) the LDS list holds
 inline constexpr int kVedaBlockN = 32;     // keys of one softmax step
-inline constexpr int kVedaMaxDesc = 1024;  // 32-key LDS tiles one CTA can walk
+inline constexpr int kVedaMaxDesc = 2048;  // 32-key LDS tiles one CTA can walk, four per kept tile
 inline constexpr int kVedaKStride = 272;   // K row stride in LDS, bytes
 inline constexpr int kVedaVStride = 80;    // V^T row stride in LDS, bytes
 inline constexpr int kVedaKBuf = kVedaBlockN * kVedaKStride;

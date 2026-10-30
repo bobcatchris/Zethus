@@ -52,7 +52,7 @@ typedef uint32_t v4u __attribute__((ext_vector_type(4)));
 typedef uint32_t v8u __attribute__((ext_vector_type(8)));
 
 constexpr int TILE = 128;                    // tokens per Veda tile
-constexpr int MAX_LIST = 256;                // kept key tiles per (head, query tile) the LDS list can hold (the host declines larger problems)
+constexpr int MAX_LIST = 512;                // kept key tiles per (head, query tile) the LDS list can hold (the host declines larger problems)
 constexpr int BN = 32;                       // keys per LDS tile
 constexpr int MAX_DESC = MAX_LIST * (TILE / BN);   // 32-key LDS tiles one CTA can walk
 constexpr int K_STRIDE = 272;                // K row stride in LDS (bytes): 256 + 16 pad -> conflict-free b128 fragment reads

@@ -790,7 +790,10 @@ ZT_TEST(hip_veda_image, the_code_object_defines_the_four_entry_points_for_its_ar
                 static_cast<long long>(*vgpr), static_cast<long long>(*spills));
     ZT_CHECK(*vgpr >= 200 && *vgpr <= 232);  // measured 220; the band catches a lost launch bound
     ZT_CHECK_EQ(*spills, std::int64_t{0});
-    ZT_CHECK_EQ(zethus::attn::veda_shared_bytes() / 1024, 41u);  // the 42 KB of LDS the measurements were taken with
+    // The LDS the forward asks for: two K tiles, two V^T tiles and the descriptor list. ABI 1.8's FastH3 envelope needed
+    // the list at 512 kept tiles instead of 256, which is four more bytes a tile and so 45 KB here instead of 41; the
+    // kernel's registers and time did not move with it (220 VGPRs, 3.756 ms at the reference clock).
+    ZT_CHECK_EQ(zethus::attn::veda_shared_bytes() / 1024, 45u);
   }
 }
 
