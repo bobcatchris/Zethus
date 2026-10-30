@@ -943,19 +943,24 @@ Status H3Block::Impl::finish(const BlockInputs& in, bool capture, BlockResult& r
 
 Result<BlockResult> H3Block::Impl::run(const BlockInputs& in, bool capture) {
   const auto started = std::chrono::steady_clock::now();
+  host::trace_mark("run_begin", in.layer);
   if (Status s = prepare(in); !s.ok()) return std::move(s).take_error();
   BlockResult result;
   if (Status s = begin(in); !s.ok()) return std::move(s).take_error();
+  host::trace_mark("run_began", in.layer);
   if (Status s = attention_phase(in, capture, result); !s.ok()) return std::move(s).take_error();
+  host::trace_mark("run_attn_end", in.layer);
   // The feed-forward is the longest stretch the block queues in one go (two projections of the sequence by the widest layers): a cancel
   // that arrived while the attention was queued is answered here, with that stretch not yet in the queue. A caller that can cancel has the
   // device finish the attention first (the queue is in order, so the feed-forward starts the moment the host queues it: the device idles for
   // the host's few launches, and the cancel is answered with nothing queued to wait for).
   if (bounded(in)) ZB_TRY("attention", ctx->synchronize());
+  host::trace_mark("run_attn_drained", in.layer);
   if (ask_cancel(in.cancel, "between the attention and the feed-forward")) {
     return stage_error("feed-forward", make_error(Errc::Cancelled, "cancelled before the feed-forward"));
   }
   if (Status s = feed_forward_phase(in, capture, result); !s.ok()) return std::move(s).take_error();
+  host::trace_mark("run_ffn_end", in.layer);
   if (Status s = finish(in, capture, result); !s.ok()) return std::move(s).take_error();
   result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
   return result;

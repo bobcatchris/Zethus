@@ -132,6 +132,12 @@ std::vector<std::string> expected_kernels() {
     // ABI 1.12: SWIGLU_ACC takes float32 scales (the last name position, as the operations that take no vector).
     names.push_back(std::string("zethus_swiglu_acc_") + activation + "_f32");
   }
+  // ABI 1.13: VSA_SELECT reads float32 scores and writes int32 tables, so there is one kernel and its name carries no activation.
+  names.push_back("zethus_vsa_select_f32");
+  // ABI 1.14: CONVERT_ROWS is named for the type it reads and the type it writes, over the four pairs (AFFINE is a flag, not a kernel).
+  for (const char* from : {"f32", "bf16"}) {
+    for (const char* to : {"f32", "bf16"}) names.push_back(std::string("zethus_convert_rows_") + from + "_to_" + to);
+  }
   return names;
 }
 
@@ -168,8 +174,9 @@ ZT_TEST(hip_image, every_image_defines_every_kernel_the_runner_launches) {
   const std::vector<std::string> wanted = expected_kernels();
   // seven operations over four type pairs (28: the five of ABI 1.1, the wave-a-row ROW_NORM and ABI 1.11's HEAD_ROPE), two without a vector over two activations (4),
   // SOFTMAX_ROWS with an output type over the four pairs of input and output types (4); of ABI 1.2, two without a vector over two
-  // activations (4) and CONV over the four pairs of activation and filter types (4); of ABI 1.12, SWIGLU_ACC over two activations (2)
-  ZT_CHECK_EQ(wanted.size(), 46u);
+  // activations (4) and CONV over the four pairs of activation and filter types (4); of ABI 1.12, SWIGLU_ACC over two activations (2); of ABI 1.13,
+  // VSA_SELECT (1); of ABI 1.14, CONVERT_ROWS over the four pairs of source and result types (4)
+  ZT_CHECK_EQ(wanted.size(), 51u);
   for (const Image& image : images()) {
     const std::set<std::string> defined = symbol_names(load(image));
     IMAGE_CHECK(!defined.empty(), image.architecture + ": no symbol table found");

@@ -1,5 +1,5 @@
 /*
- * Zethus backend plugin ABI, version 1.12.
+ * Zethus backend plugin ABI, version 1.13.
  *
  * A backend plugin is a shared library (zethus_backend_<name>.dll or libzethus_backend_<name>.so)
  * that exports exactly one symbol, zethus_backend_get_api. The host calls it with the ABI revision it
@@ -95,6 +95,21 @@
  *        the two accumulators instead of the four the chain takes over matrices of the activation type. The roundings of the chain are
  *        part of its definition, as in 1.11. It uses the 1.1 fields of zethus_op_desc, so the descriptor and the function table did
  *        not change. A host that finds the kind Unsupported runs the chain.
+ *   1.13 VSA_SELECT (kind 29), the tile selection of FastH3 Omni's VSA attention on the device: of the float32 tile scores the pooled means
+ *        leave, the key tiles every video query tile keeps (the best `keep` of each region, ties to the lower tile), written into the
+ *        selection table VEDA_SPARSE_ATTN reads. A host that has to select on its own downloads the scores of every chunk of heads,
+ *        waits for the device to reach them, selects and uploads the table, so the card idles for all of it; with the operation the
+ *        selection is queued like any other and the host never waits for it. It is a comparison and a copy, so every backend selects the
+ *        same tiles for the same scores. It uses heads and cols of the 1.1 layout and veda_video_tiles of the 1.5 layout, so the
+ *        descriptor and the function table did not change. A host that finds the kind Unsupported selects on the host.
+ *   1.14 CONVERT_ROWS (kind 30), a matrix taken from one storage type to another (float32 and bfloat16), with an optional affine step per
+ *        column on the way (x * factor + shift, two float32 operations): what a host does on its own processor for the rows that cross
+ *        between the type of the activations and float32, by downloading them, converting them and uploading them again, while the
+ *        card idles for all of it (the embeddings of the H3 transformer on their way into the residual stream, and the normalised rows
+ *        of its head on their way into the float32 head with the modulation applied). With the operation the conversion is queued like
+ *        any other and the host never waits for it. Every output element is one rounding of a value that is a function of its own
+ *        element, so every backend returns the same bits. It uses the 1.1 fields of zethus_op_desc, so the descriptor and the function
+ *        table did not change. A host that finds the kind Unsupported converts on its own.
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -107,7 +122,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 12u
+#define ZETHUS_ABI_VERSION_MINOR 14u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -782,6 +797,60 @@ typedef struct zethus_gemm_report {
  *                scales are taken as finite. A weight whose output features are split among several products (fc1: the gate and the value
  *                halves) passes the matching slices of the weight's scales as two buffers (offsets into one). out may overlap no other
  *                buffer; the accumulators and the scales are not written.
+ *
+ * ABI 1.13. VSA_SELECT reads heads and cols of the 1.1 fields, dtype and aux_dtype, and veda_video_tiles of the fields 1.5 appended to
+ * zethus_op_desc; rows, head_dim, eps, scalar and flags are 0, and so are the other four Veda fields, every 1.2 geometry field and every 1.4
+ * attention field. A descriptor whose struct_size ends before the 1.5 fields is rejected, as for the tile-order operations. A backend that
+ * predates 1.13 answers Unsupported ("not an operation this backend knows"), which a host reads as "select on the host".
+ *
+ * VSA_SELECT     The key tiles each video query tile attends, chosen from the tile scores (FastH3 Omni's VSA attention keeps, for every video query
+ *                tile and every region of the video, the `keep` key tiles of the region with the highest score), written into the selection table
+ *                that VEDA_SPARSE_ATTN reads. heads = H' (the heads of this call), cols = N (the tiles: the rows and the columns of a head's
+ *                scores), veda_video_tiles = V (the video tiles, the last V of the N, 1 <= V <= N; the first P = N - V are the prefix tiles,
+ *                which every query attends and which are not selected). dtype is F32 (the scores) and aux_dtype I32 (the tables): any other type,
+ *                and a call of more than ZETHUS_VSA_SELECT_MAX_TILES tiles, is Unsupported (well formed, not what the kernels are written for).
+ *                Buffers: scores, regions, index.
+ *                  scores   F32 [H', N, N]: head major, then the query tile, then the key tile (what the batched product of the pooled means leaves)
+ *                  regions  I32 [ZETHUS_VSA_SELECT_MAX_REGIONS, 3]: up to eight regions of the video tiles, each (start, stop, keep): the key tiles
+ *                           start .. stop - 1 and how many of them every video query tile keeps. An entry that is not a region (stop <= start,
+ *                           start < P, stop > N or keep < 1) is skipped, so a caller with fewer regions leaves the others zero. A region is taken on
+ *                           its own, so the table's meaning does not depend on the regions being disjoint or ascending (those of a layout are).
+ *                  index    I32 [H', N, N]: row (h, q) lists, ascending, the key tiles query tile q of head h attends. The operation writes the
+ *                           entries of the selection only (below); every other entry, the rows of the prefix tiles and the first P entries of a
+ *                           video row (the prefix tiles themselves) included, is the caller's and is read by nobody here and written by nobody.
+ *                For a head h < H' and a video query tile q (P <= q < N), with s = scores[h, q, 0 .. N - 1] and
+ *                  key(t) = s[t], or -infinity where s[t] is a NaN
+ *                  better(a, b) = key(a) > key(b), or key(a) == key(b) and a < b             (a strict total order: equal scores go to the lower tile)
+ *                the valid regions are taken in the order of the table. Of the region (start, stop, keep), n = stop - start tiles, the
+ *                min(keep, n) best tiles under better (all of them when keep >= n) are its selection. They are written ascending by tile number,
+ *                one after the other regions' selections, at index[h, q, P + w], index[h, q, P + w + 1], ... where w is the number of tiles the
+ *                regions before it selected. A tile whose position would be N or more is not written (a table whose regions keep more tiles than
+ *                the video has is cut at the end of the row, not overrun). The operation is a comparison and a copy, so it is held to the bit:
+ *                every backend selects the same tiles for the same scores. index may overlap no other buffer.
+ *
+ * ABI 1.14. CONVERT_ROWS uses rows, cols, dtype, aux_dtype and flags of the 1.1 fields; heads, head_dim, eps and scalar are 0, and so is every
+ * field past them. A backend that predates 1.14 answers Unsupported ("not an operation this backend knows"), which a host reads as "convert
+ * on the host".
+ *
+ * CONVERT_ROWS   rows x cols. A matrix taken from one storage type to another, with the option of an affine step per column on the way.
+ *                dtype is the type of the result and aux_dtype the type of the source (F32 or BF16 each: any other type is Unsupported, well
+ *                formed but not what the kernels are written for); flags is 0 or ZETHUS_CONVERT_AFFINE. Buffers: src, dst, then factor and
+ *                shift when AFFINE is set.
+ *                  src      aux_dtype [rows, cols]
+ *                  dst      dtype [rows, cols]
+ *                  factor   F32 [cols]      (AFFINE)
+ *                  shift    F32 [cols]      (AFFINE)
+ *                With x = float32(src[r, c]) (the widening of a BF16 is exact) and rnd the rounding to dtype (to nearest even, a NaN kept a NaN
+ *                with its sign and its payload quieted, the identity for F32):
+ *                  y = x                                    without AFFINE
+ *                  y = (x * factor[c]) + shift[c]           with AFFINE: two float32 operations, each rounded, nothing fused into the other
+ *                  dst[r, c] = rnd(y)
+ *                Every element depends on its own source element and its own column's two numbers, so this is held to the bit: every backend
+ *                returns the same bytes, whatever the order it visits the elements in. The one exception is the payload of a NaN that the
+ *                affine step itself yields (a NaN in is a NaN out, its payload and sign are whatever the arithmetic of the processor makes
+ *                of it); a conversion without AFFINE keeps every payload the type holds, quieted for BF16. A source and a result of the same
+ *                type is a copy (with AFFINE, a modulation applied to it). dst may overlap no other buffer; src, factor and shift are not
+ *                written.
  */
 typedef int32_t zethus_op_kind;
 
@@ -824,8 +893,17 @@ enum {
   /* ABI 1.11 */
   ZETHUS_OP_HEAD_ROPE = 27,
   /* ABI 1.12 */
-  ZETHUS_OP_SWIGLU_ACC = 28
+  ZETHUS_OP_SWIGLU_ACC = 28,
+  /* ABI 1.13 */
+  ZETHUS_OP_VSA_SELECT = 29,
+  /* ABI 1.14 */
+  ZETHUS_OP_CONVERT_ROWS = 30
 };
+
+/* VSA_SELECT's limits: the regions its table holds and the tiles of one call (the sparse attention runs at most 512, so this is not the
+   bound that matters in practice). */
+#define ZETHUS_VSA_SELECT_MAX_REGIONS 8u
+#define ZETHUS_VSA_SELECT_MAX_TILES 1024u
 
 /* Flags. Their meaning belongs to the kind named in the prefix; a bit that kind does not define is rejected. */
 enum {
@@ -851,7 +929,9 @@ enum {
   ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS1 = 1u << 2,
   ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS2 = 1u << 3,
   /* ABI 1.11 */
-  ZETHUS_HEAD_ROPE_NORM = 1u << 0
+  ZETHUS_HEAD_ROPE_NORM = 1u << 0,
+  /* ABI 1.14 */
+  ZETHUS_CONVERT_AFFINE = 1u << 0
 };
 
 #define ZETHUS_OP_MAX_BUFFERS 8u

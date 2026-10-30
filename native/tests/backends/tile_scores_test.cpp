@@ -369,12 +369,12 @@ ZT_TEST(tile_scores, the_other_operations_leave_veda_video_tiles_alone) {
   ZT_CHECK_OK(validate_op_desc(&gelu));
   gelu.veda_video_tiles = 3;
   ZT_CHECK_ERR_MSG(validate_op_desc(&gelu), Errc::InvalidArgument, "Veda");
-  // The kind between TRIP_POOL and DEQUANT_INT8 is TILE_SCORES now; the first kind nothing owns is 29 (1.9 took 25 and 26, 1.11 took 27 and
-  // 1.12 took 28).
+  // The kind between TRIP_POOL and DEQUANT_INT8 is TILE_SCORES now; the first kind nothing owns is 31 (1.9 took 25 and 26, 1.11 took 27, 1.12
+  // took 28, 1.13 took 29 and 1.14 took 30).
   ZT_CHECK_EQ(static_cast<int>(OpKind::TileScores), static_cast<int>(ZETHUS_OP_TRIP_POOL) + 1);
   ZT_CHECK_EQ(static_cast<int>(OpKind::TileScores) + 1, static_cast<int>(ZETHUS_OP_DEQUANT_INT8));
   gelu.veda_video_tiles = 0;
-  gelu.kind = ZETHUS_OP_SWIGLU_ACC + 1;
+  gelu.kind = ZETHUS_OP_CONVERT_ROWS + 1;
   ZT_CHECK_ERR_MSG(validate_op_desc(&gelu), Errc::Unsupported, "kind");
 }
 

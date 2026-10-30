@@ -1067,6 +1067,7 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
   host::op_profile_reset();  // a diagnostic (ZETHUS_OP_PROFILE): the table of this job's denoise loop alone
   for (std::uint32_t step = 0; step < steps; ++step) {
     if (is_cancelled("pipeline: before a step")) return cancel_error();
+    host::trace_mark("pipe_step", step);
     if (sparse) {
       if (Status s = sparse->begin_step(step, steps, attention_tau(tau_start, step, steps)); !s.ok()) return std::move(s).take_error();
     }
@@ -1081,6 +1082,7 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
       step_inputs.plan_audio = plans_audio[step];
     }
     Result<StepOutputs> out = transformer.forward(step_inputs);
+    host::trace_mark("pipe_forward", step);
     if (!out) return std::move(out).take_error();
     if (out->video.size() != video.size() || out->audio.size() != audio.size()) {
       return make_error(Errc::Internal, strf("step %u: the model returned %zu video and %zu audio values for a %zu and %zu value latent",
@@ -1099,6 +1101,7 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
     }
     euler_update(video, out->video, schedule->video[step], schedule->video[step + 1]);
     euler_update(audio, out->audio, schedule->audio[step], schedule->audio[step + 1]);
+    host::trace_mark("pipe_euler", step);
     const double seconds = std::chrono::duration<double>(Clock::now() - step_begun).count();
     result.step_seconds.push_back(seconds);
     result.timings.embed_s += out->timings.embed_s;
@@ -1109,7 +1112,10 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
     result.timings.host_decoded_layers += out->timings.host_decoded_layers;
     if (callbacks.step) callbacks.step(step + 1, steps, 1, seconds);
     host::op_profile_flush();  // the table so far, after every step: a cancelled job leaves its steps' profile behind
+    host::trace_mark("pipe_step_end", step);
     sample_vram();
+    host::trace_mark("pipe_vram", step);
+    host::trace_flush();  // ZETHUS_STEP_TRACE: this step's marks, after the step so that writing them is nothing the step waits for
   }
   result.timings.denoise_ms = ms_between(denoise_begun, Clock::now());
   if (sparse) result.attention_report = sparse->report();

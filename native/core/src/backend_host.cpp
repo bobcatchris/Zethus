@@ -154,12 +154,68 @@ double profile_seconds_since(ProfileClock::time_point from) {
   return std::chrono::duration<double>(ProfileClock::now() - from).count();
 }
 
+// ---------------------------------------------------------------------------------------------- the step trace (a diagnostic)
+
+class StepTrace {
+ public:
+  StepTrace() {
+    if (const char* named = std::getenv("ZETHUS_STEP_TRACE"); named != nullptr && *named != '\0') {
+      file_ = path_from_utf8(named);
+      on_ = true;
+      begun_ = ProfileClock::now();
+      marks_.reserve(8192);
+      std::ofstream truncated(file_, std::ios::trunc);  // a trace is of one process: what an earlier run left is gone
+    }
+  }
+  bool on() const noexcept { return on_; }
+
+  void mark(const char* what, std::uint32_t a, std::uint32_t b) {
+    const std::int64_t micros = std::chrono::duration_cast<std::chrono::microseconds>(ProfileClock::now() - begun_).count();
+    const std::lock_guard<std::mutex> lock(mutex_);
+    marks_.push_back(Mark{micros, what, a, b});
+  }
+
+  void flush() {
+    std::vector<Mark> taken;
+    {
+      const std::lock_guard<std::mutex> lock(mutex_);
+      taken.swap(marks_);
+    }
+    if (taken.empty()) return;
+    std::ofstream out(file_, std::ios::app);
+    if (!out) return;
+    for (const Mark& m : taken) {
+      out << strf("%lld\t%s\t%u\t%u\n", static_cast<long long>(m.micros), m.what, static_cast<unsigned>(m.a), static_cast<unsigned>(m.b));
+    }
+  }
+
+ private:
+  struct Mark {
+    std::int64_t micros;
+    const char* what;
+    std::uint32_t a;
+    std::uint32_t b;
+  };
+  bool on_{false};
+  ProfileClock::time_point begun_{};
+  std::filesystem::path file_;
+  std::mutex mutex_;
+  std::vector<Mark> marks_;
+};
+
+StepTrace& step_trace() {
+  static StepTrace trace;
+  return trace;
+}
+
 std::string op_label(const zethus_op_desc& d) {
   static const char* const names[] = {"invalid",        "row_norm",         "bias_add",       "gelu_tanh",     "softmax_rows",
                                       "heads_split",    "heads_merge",      "gated_residual", "add",           "depth_to_space",
                                       "conv",           "conv_transpose",   "snake",          "clamp",         "mul",
                                       "sqrt",           "log",              "flash_attn",     "veda_sparse",   "scatter_gated",
-                                      "gather_tiles",   "scatter_tiles",    "trip_pool",      "tile_scores",   "dequant_int8"};
+                                      "gather_tiles",   "scatter_tiles",    "trip_pool",      "tile_scores",   "dequant_int8",
+                                      "rotate_quant",   "dequant_acc",      "head_rope",      "swiglu_acc",    "vsa_select",
+                                      "convert_rows"};
   const std::size_t kind = static_cast<std::size_t>(d.kind);
   const char* name = kind < sizeof names / sizeof *names ? names[kind] : "op?";
   std::string label = strf("op %s dtype=%d aux=%d rows=%lld cols=%lld heads=%lld hd=%lld", name, static_cast<int>(d.dtype),
@@ -587,6 +643,16 @@ void op_profile_reset() {
 }
 void op_profile_flush() {
   if (op_profile().on()) op_profile().flush();
+}
+
+bool trace_enabled() noexcept { return step_trace().on(); }
+void trace_mark(const char* what, std::uint32_t a, std::uint32_t b) {
+  StepTrace& trace = step_trace();
+  if (trace.on()) trace.mark(what, a, b);
+}
+void trace_flush() {
+  StepTrace& trace = step_trace();
+  if (trace.on()) trace.flush();
 }
 
 }  // namespace zethus::host

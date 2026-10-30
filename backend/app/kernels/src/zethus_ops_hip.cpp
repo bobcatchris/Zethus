@@ -1,4 +1,5 @@
-// The ABI 1.1 to 1.3 operations (and 1.6's DEQUANT_INT8, 1.9's ROTATE_QUANT_INT8 and DEQUANT_ACC, 1.11's HEAD_ROPE, 1.12's SWIGLU_ACC) of the HIP backend plugin (native/backends/hip): the runner that maps an operation
+// The ABI 1.1 to 1.3 operations (and 1.6's DEQUANT_INT8, 1.9's ROTATE_QUANT_INT8 and DEQUANT_ACC, 1.11's HEAD_ROPE, 1.12's SWIGLU_ACC, 1.13's VSA_SELECT,
+// 1.14's CONVERT_ROWS) of the HIP backend plugin (native/backends/hip): the runner that maps an operation
 // request onto the kernels in zethus_ops_kernels.hip (and zethus_conv_kernels.hpp, which it includes) and enqueues them
 // on the context's stream.
 //
@@ -67,8 +68,10 @@ bool row_norm_uses_wave(const OpProblem& p) { return p.cols <= kRowNormWaveCols 
 // The kernels carry their own copies of the row-norm flag bits (they cannot include the ABI header).
 static_assert(ZETHUS_ROWNORM_RMS == (1u << 0) && ZETHUS_ROWNORM_WEIGHT == (1u << 1) && ZETHUS_ROWNORM_SCALE == (1u << 2) &&
                   ZETHUS_ROWNORM_SHIFT == (1u << 3) && ZETHUS_ROWNORM_SCALE_PLUS_ONE == (1u << 4) && ZETHUS_ROWNORM_SILU == (1u << 5) &&
-                  ZETHUS_HEAD_ROPE_NORM == (1u << 0),
+                  ZETHUS_HEAD_ROPE_NORM == (1u << 0) && ZETHUS_CONVERT_AFFINE == (1u << 0),
               "zethus_ops_kernels.hip mirrors these flag values");
+// ... and VSA_SELECT's limits (kSelectMaxRegions and kSelectMaxTiles there: the regions of its table and the tiles whose keys fit its LDS).
+static_assert(ZETHUS_VSA_SELECT_MAX_REGIONS == 8u && ZETHUS_VSA_SELECT_MAX_TILES == 1024u, "zethus_ops_kernels.hip mirrors these limits");
 
 // HEAD_ROPE holds a head's row in registers, a lane to 4 or 8 channels (zethus_ops_kernels.hip: kSlots), so a head of up to 256 channels runs; a
 // wider one is Unsupported, not split. One group of 32 lanes a (token, head) row, as the narrow row norm: eight rows a block.
@@ -123,6 +126,9 @@ std::string kernel_name(const OpProblem& p) {
     case OpKind::DequantInt8: return strf("zethus_dequant_int8_%s_f32", activation);  // the scales are F32, the result `activation`
     case OpKind::DequantAcc: return strf("zethus_dequant_acc_%s_f32", activation);    // ABI 1.9: the scales are F32, the result `activation`
     case OpKind::SwigluAcc: return strf("zethus_swiglu_acc_%s_f32", activation);      // ABI 1.12: the same
+    case OpKind::VsaSelect: return "zethus_vsa_select_f32";                            // ABI 1.13: F32 scores and I32 tables, one kernel
+    case OpKind::ConvertRows:                                                          // ABI 1.14: named for the source's type and the result's
+      return strf("zethus_convert_rows_%s_to_%s", storage_name(p.aux_dtype), activation);
     case OpKind::HeadRope: return strf("zethus_head_rope_%s_%s", activation, vector_name(p));  // ABI 1.11: the vector is the norm's weight
     case OpKind::RotateQuantInt8:
       // ABI 1.9: bf16 in, float32 scales; the entry point is chosen by the row's width (the LDS it holds)
@@ -331,6 +337,23 @@ class HipOpRunner final : public backend::OpRunner {
         return enqueue(ctx, function.value(), blocks_for(ceil_div(elements, 4)), static_cast<const void*>(o.ptr[0]),
                        static_cast<const void*>(o.ptr[1]), static_cast<const void*>(o.ptr[2]), static_cast<const void*>(o.ptr[3]),
                        static_cast<const void*>(o.ptr[4]), o.ptr[5], rows, cols);
+      case OpKind::VsaSelect: {
+        // scores, regions, index: one block a (head, video query tile) row (the kernel steps through the rows when there are more of them than the cap).
+        // cols is the tiles, and the prefix tiles are the ones before the video's.
+        const std::uint32_t video = u32(p.tiles.video_tiles);
+        const std::uint64_t select_rows = std::uint64_t{heads} * video;
+        return enqueue(ctx, function.value(), static_cast<std::uint32_t>(std::clamp<std::uint64_t>(select_rows, 1, kMaxBlocks)),
+                       static_cast<const void*>(o.ptr[0]), static_cast<const void*>(o.ptr[1]), o.ptr[2], heads, cols, cols - video);
+      }
+      case OpKind::ConvertRows: {
+        // src, dst, [factor, shift]: a thread takes four columns (one when the tensors are not 16-byte aligned or the width is not a multiple of 4;
+        // the kernel's grid-stride loop covers the rest)
+        const bool affine = p.has(ZETHUS_CONVERT_AFFINE);
+        const void* factor = affine ? o.ptr[2] : none;
+        const void* shift = affine ? o.ptr[3] : none;
+        return enqueue(ctx, function.value(), blocks_for(ceil_div(elements, 4)), static_cast<const void*>(o.ptr[0]), o.ptr[1], factor, shift, rows,
+                       cols, p.flags);
+      }
       case OpKind::RotateQuantInt8:
         // x, q, scale: one block per row (the kernel steps through the rows when there are more of them than the cap)
         return enqueue(ctx, function.value(), static_cast<std::uint32_t>(std::min<std::uint64_t>(rows, kMaxBlocks)),
@@ -370,7 +393,8 @@ class HipOpRunner final : public backend::OpRunner {
                                                 "Nothing is converted behind the caller's back.",
                                                 dtype_name(p.dtype), describe_op_text(p).c_str()));
     }
-    if (backend::op_uses_aux(p.kind, p.flags) && storage_name(p.aux_dtype) == nullptr) {
+    // (VSA_SELECT's aux type is I32, its tables; validate_op_desc admitted nothing else.)
+    if (backend::op_uses_aux(p.kind, p.flags) && p.kind != OpKind::VsaSelect && storage_name(p.aux_dtype) == nullptr) {
       return make_error(Errc::Unsupported, strf("the HIP operation kernels store vectors and outputs as F32 or BF16; %s is not one of them (%s). "
                                                 "Nothing is converted behind the caller's back.",
                                                 dtype_name(p.aux_dtype), describe_op_text(p).c_str()));
@@ -384,6 +408,12 @@ class HipOpRunner final : public backend::OpRunner {
                              "operation is not split or truncated)",
                              describe_op_text(p).c_str(), static_cast<unsigned long long>(largest),
                              static_cast<unsigned long long>(backend::kOpInt32Elements)));
+    }
+    if (p.kind == OpKind::VsaSelect && p.cols > static_cast<std::int64_t>(ZETHUS_VSA_SELECT_MAX_TILES)) {
+      return make_error(Errc::Unsupported,
+                        strf("the HIP VSA_SELECT kernel keeps a row's keys in LDS, up to %u tiles; %s has %lld (the row is not split behind the "
+                             "caller's back)",
+                             static_cast<unsigned>(ZETHUS_VSA_SELECT_MAX_TILES), describe_op_text(p).c_str(), static_cast<long long>(p.cols)));
     }
     if (p.kind == OpKind::HeadRope && p.head_dim > kHeadRopeMaxHeadDim) {
       return make_error(Errc::Unsupported,

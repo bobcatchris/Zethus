@@ -190,4 +190,13 @@ bool op_profile_enabled() noexcept;
 void op_profile_reset();  // drops what was measured so far
 void op_profile_flush();  // writes the table so far, slowest first, to the file named by the variable (rewritten whole)
 
+// A second diagnostic, for the time the device spends with nothing queued (the profile above cannot show it: it synchronizes after every call): with
+// ZETHUS_STEP_TRACE=<file> in the environment, the host layers record when they pass the named points of a model step (a step's begin and end, each
+// block's begin, run, drain, and the VSA chunks' scores, selection and tables), one line "microseconds since the process began, point, a, b" each.
+// The queue is not touched, so the marks sit where an unprofiled step is: the gap between the point where the host drained the device and the point
+// where it queued the next kernel is time the card had nothing to do. Off (the variable unset or empty), a mark is one call and one branch.
+bool trace_enabled() noexcept;
+void trace_mark(const char* what, std::uint32_t a = 0, std::uint32_t b = 0);  // `what` is a string literal: only the pointer is kept
+void trace_flush();  // appends the marks so far to the file and drops them (the file is emptied when the process first reads the variable)
+
 }  // namespace zethus::host

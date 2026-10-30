@@ -133,6 +133,23 @@ zethus_add_test(swiglu_acc_test
     SOURCES backends/swiglu_acc_test.cpp
     LIBS zethus_backend_kit)
 
+# VSA_SELECT (ABI 1.13), the tile selection of FastH3 Omni's VSA attention as one operation over the float32 tile scores: the descriptor rules, the
+# buffer list, and the host reference held to the definition of the header written again as a different algorithm (counting the tiles that beat each
+# one where the reference sorts), over scores with ties, NaNs, infinities and zeros of both signs and over tables of every shape the layouts and the
+# edge cases make. CPU only, no plugin, no lease.
+zethus_add_test(vsa_select_test
+    SOURCES backends/vsa_select_test.cpp
+    LIBS zethus_backend_kit)
+
+# CONVERT_ROWS (ABI 1.14), the conversion of a matrix between float32 and bfloat16 with an optional per-column affine step, as one operation: the
+# descriptor rules, the buffer list, and the host reference held to the definition of the header written again as a different algorithm (the bf16
+# rounding by value, the affine step in double), for every pair of types with and without the step, over ordinary values and over the ones that give a
+# conversion trouble (zeros, infinities, NaNs of both signs, denormals, the ties of the rounding), and the affine step held to two roundings, not a
+# fused multiply-add. CPU only, no plugin, no lease.
+zethus_add_test(convert_rows_test
+    SOURCES backends/convert_rows_test.cpp
+    LIBS zethus_backend_kit)
+
 # The conformance suite against the host-only mock plugin, on every build and every machine.
 zethus_add_test(mock_backend_test
     SOURCES backends/mock_backend_test.cpp
@@ -209,6 +226,30 @@ if(ZETHUS_ENABLE_HIP)
   zethus_add_test(hip_swiglu_acc_test
       SOURCES backends/hip_swiglu_acc_test.cpp
       LIBS zethus_backend_host
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 900)
+
+  # VSA_SELECT (ABI 1.13) on the card, held to the host reference to the word: every layout the host test holds the reference to the definition with
+  # (regions that keep one tile, all of them or more than there are, entries that are not regions, overlapping regions, a table that keeps more than the
+  # video has) over scores with ties, NaNs of both signs, infinities and zeros of both signs, the tile counts and head counts of a FastH3 job and of the
+  # most tiles the kernel holds, tensors at odd offsets with guard bytes around them, and calls in a row with different region tables. Prints what the
+  # operation costs at a FastH3 step's shape. Skipped (exit 77) unless the lease-gated runner holds the lease.
+  zethus_add_test(hip_vsa_select_test
+      SOURCES backends/hip_vsa_select_test.cpp
+      LIBS zethus_backend_host zethus_backend_kit zethus_formats
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 900)
+
+  # CONVERT_ROWS (ABI 1.14) on the card, held to the definition the host test holds the reference to (the same inputs, the same words): every pair of
+  # storage types with and without the affine step, widths a thread takes four at a time and ones it does not, tensors at odd offsets with guard bytes
+  # around them, zeros of both signs, infinities, NaNs, denormals and the ties of the rounding among the values, and the case where a fused
+  # multiply-add would give another answer than the two operations. Prints what the operation costs at the two shapes a FastH3 step converts (the
+  # embeddings into the residual stream, the head's rows into float32). Skipped (exit 77) unless the lease-gated runner holds the lease.
+  zethus_add_test(hip_convert_rows_test
+      SOURCES backends/hip_convert_rows_test.cpp
+      LIBS zethus_backend_host zethus_formats
       DEPENDS zethus_backend_hip
       GPU
       TIMEOUT 900)

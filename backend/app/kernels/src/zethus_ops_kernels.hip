@@ -19,7 +19,8 @@
 //     (the plugin checks that) and may alias exactly where the ABI lets them (y is x), so no pointer is restrict.
 //   - Every entry point is extern "C" and named  zethus_<operation>_<activation>_<vector type>  with the types spelled
 //     f32 or bf16; an operation that takes no vector is built with f32 only. SOFTMAX_ROWS with OUTPUT_AUX names its two
-//     types instead, zethus_softmax_rows_<activation>_to_<output type>. The host looks the names up; it never computes a
+//     types instead, zethus_softmax_rows_<activation>_to_<output type>, and so does CONVERT_ROWS (ABI 1.14),
+//     zethus_convert_rows_<source type>_to_<result type>. The host looks the names up; it never computes a
 //     mangled one.
 //
 // One thread block is 256 threads. A row-wise operation (row norm, softmax) is one block per row; the others are one
@@ -44,6 +45,7 @@ constexpr uint32_t kShift = 1u << 3;
 constexpr uint32_t kScalePlusOne = 1u << 4;
 constexpr uint32_t kSilu = 1u << 5;  // ABI 1.2: after the shift, v = v * sigmoid(v)
 constexpr uint32_t kHeadRopeNorm = 1u << 0;  // ABI 1.11: HEAD_ROPE's flag, the head's RMS norm with a weight before the rotation
+constexpr uint32_t kConvertAffine = 1u << 0;  // ABI 1.14: CONVERT_ROWS' flag, x * factor[c] + shift[c] before the rounding to the result's type
 
 // ------------------------------------------------------------------------------------------------ storage types
 
@@ -57,9 +59,13 @@ __device__ __forceinline__ uint16_t round_bf16(float value) {
 // `round` is what a store followed by a load gives: the value as the type holds it (HEAD_ROPE keeps its intermediate results in registers but
 // rounds them where the chain of operations it replaces stored them).
 // `store_rounded` stores a value that `round` has already returned (the type holds it exactly), without rounding it a second time; `store_quad`
-// stores four of them, the first at `index` (a multiple of 4, in a tensor whose base is 16-byte aligned).
+// stores four of them, the first at `index` (a multiple of 4, in a tensor whose base is 16-byte aligned); `load_quad` loads four consecutive values
+// the same way (ABI 1.14, CONVERT_ROWS).
 struct F32 {
   __device__ __forceinline__ static float load(const void* base, uint32_t index) { return static_cast<const float*>(base)[index]; }
+  __device__ __forceinline__ static float4 load_quad(const void* base, uint32_t index) {
+    return *reinterpret_cast<const float4*>(static_cast<const float*>(base) + index);
+  }
   __device__ __forceinline__ static void store(void* base, uint32_t index, float value) { static_cast<float*>(base)[index] = value; }
   __device__ __forceinline__ static void store_rounded(void* base, uint32_t index, float value) { static_cast<float*>(base)[index] = value; }
   __device__ __forceinline__ static void store_quad(void* base, uint32_t index, float a, float b, float c, float d) {
@@ -71,6 +77,11 @@ struct F32 {
 struct BF16 {
   __device__ __forceinline__ static float load(const void* base, uint32_t index) {
     return __uint_as_float(static_cast<uint32_t>(static_cast<const uint16_t*>(base)[index]) << 16);
+  }
+  __device__ __forceinline__ static float4 load_quad(const void* base, uint32_t index) {
+    const uint2 packed = *reinterpret_cast<const uint2*>(static_cast<const uint16_t*>(base) + index);
+    return make_float4(__uint_as_float(packed.x << 16), __uint_as_float(packed.x & 0xffff0000u), __uint_as_float(packed.y << 16),
+                       __uint_as_float(packed.y & 0xffff0000u));
   }
   __device__ __forceinline__ static void store(void* base, uint32_t index, float value) {
     static_cast<uint16_t*>(base)[index] = round_bf16(value);
@@ -500,6 +511,55 @@ __device__ __forceinline__ void swiglu_acc(const void* gate_acc, const void* val
   }
 }
 
+// ABI 1.14, CONVERT_ROWS: dst[r, c] = rnd(affine ? (float(src[r, c]) * factor[c]) + shift[c] : float(src[r, c])), `S` the source's type and `D` the result's.
+// The affine step is two float32 operations, each rounded: no contraction in this function (the default contraction would turn the expression
+// into one fused multiply-add, whose result differs from the host's two operations in the last bit, and HIP's __fmul_rn and __fadd_rn are plain
+// operators that it fuses as well); the rounding to the result's type is `D::round`, once. Where the tensors allow it a thread takes four columns
+// (a 16-byte load of float32 or an 8-byte one of bf16, one 16- or 8-byte store); otherwise one column.
+template <class S, class D>
+__device__ __forceinline__ void convert_rows(const void* src, void* dst, const void* factor, const void* shift, uint32_t rows, uint32_t cols,
+                                             uint32_t flags) {
+#pragma clang fp contract(off)
+  const bool affine = (flags & kConvertAffine) != 0u;
+  const float* factors = static_cast<const float*>(factor);
+  const float* shifts = static_cast<const float*>(shift);
+  const uintptr_t addresses = reinterpret_cast<uintptr_t>(src) | reinterpret_cast<uintptr_t>(dst) |
+                              (affine ? (reinterpret_cast<uintptr_t>(factor) | reinterpret_cast<uintptr_t>(shift)) : uintptr_t{0});
+  const uint32_t stride = gridDim.x * kThreads;
+  if ((addresses & 15u) == 0u && (cols & 3u) == 0u) {
+    const uint32_t quads_per_row = cols >> 2;
+    const uint32_t quads = rows * quads_per_row;  // fits: the runner refused a tensor of more than 2^31 - 1 elements
+    for (uint32_t quad = blockIdx.x * kThreads + threadIdx.x; quad < quads; quad += stride) {
+      const uint32_t row = quad / quads_per_row;
+      const uint32_t c = (quad - row * quads_per_row) << 2;
+      const uint32_t at = row * cols + c;
+      float4 v = S::load_quad(src, at);
+      if (affine) {
+        const float4 f = *reinterpret_cast<const float4*>(factors + c);
+        const float4 s = *reinterpret_cast<const float4*>(shifts + c);
+        const float4 scaled = make_float4(v.x * f.x, v.y * f.y, v.z * f.z, v.w * f.w);  // each product rounded to float32 before the sum
+        v.x = scaled.x + s.x;
+        v.y = scaled.y + s.y;
+        v.z = scaled.z + s.z;
+        v.w = scaled.w + s.w;
+      }
+      D::store_quad(dst, at, D::round(v.x), D::round(v.y), D::round(v.z), D::round(v.w));  // each is a value of the type already
+    }
+    return;
+  }
+  const uint32_t count = rows * cols;
+  for (uint32_t i = blockIdx.x * kThreads + threadIdx.x; i < count; i += stride) {
+    float v = S::load(src, i);
+    if (affine) {
+      const uint32_t row = i / cols;
+      const uint32_t c = i - row * cols;
+      const float scaled = v * factors[c];  // rounded to float32 before the sum
+      v = scaled + shifts[c];
+    }
+    D::store(dst, i, v);  // rounds to the type
+  }
+}
+
 // ABI 1.9, ROTATE_QUANT_INT8: the ConvRot rotation of a row of bf16 activations in groups of 256, the row's scale and the int8 rows. The
 // definition (the butterfly, the association, the rounding to bf16, the scale, the reciprocal) is in zethus/abi/backend.h; the host reference
 // in host_ops.cpp is the same arithmetic written one group at a time.
@@ -605,6 +665,66 @@ __device__ __forceinline__ void rotate_quant_int8(const void* x, void* q, void* 
       }
     }
     __syncthreads();  // the next row rewrites the row in LDS
+  }
+}
+
+// ABI 1.13, VSA_SELECT: for every (head, video query tile) row of float32 tile scores, the `keep` best key tiles of every region, ascending by tile, into the
+// selection table. The definition (the order that picks the tiles, a NaN counting as -infinity, where the tiles go) is in zethus/abi/backend.h; the host
+// reference in host_ops.cpp is the same selection written as a partial sort.
+//
+// A block takes one row at a time. The scores of the row's video tiles go to LDS (a NaN becomes -infinity) and a region is taken in two passes over its tiles.
+// First every tile counts the tiles of the region that rank before it: the ones with a higher score and the ones with an equal score and a lower number. That
+// order is strict and total, so the ranks 0 .. n - 1 are all different and a tile is among the best `keep` exactly when its rank is below `keep`. Then every
+// chosen tile counts the chosen tiles before it, which is its place among the region's selection in ascending order. Every LDS read in the two loops is of one
+// address across the lanes of a wave (a broadcast), and nothing here is arithmetic: the result is the same on every backend and in every run. A region is taken
+// on its own, so the outcome does not depend on the regions being disjoint.
+constexpr uint32_t kSelectMaxRegions = 8u;   // ZETHUS_VSA_SELECT_MAX_REGIONS (zethus_ops_hip.cpp holds the two to it)
+constexpr uint32_t kSelectMaxTiles = 1024u;  // ZETHUS_VSA_SELECT_MAX_TILES
+
+__device__ __forceinline__ void vsa_select(const void* scores_in, const void* regions_in, void* index_out, uint32_t heads, uint32_t tiles,
+                                           uint32_t prefix, float* keys, uint8_t* chosen) {
+  const float* scores = static_cast<const float*>(scores_in);
+  const int32_t* regions = static_cast<const int32_t*>(regions_in);
+  int32_t* index = static_cast<int32_t*>(index_out);
+  const uint32_t video = tiles - prefix;
+  const uint32_t rows = heads * video;  // fits: the runner refused a tensor of more than 2^31 - 1 elements
+  const float lowest = -__builtin_inff();
+  for (uint32_t row = blockIdx.x; row < rows; row += gridDim.x) {
+    const uint32_t head = row / video;
+    const uint32_t first = (head * tiles + prefix + (row - head * video)) * tiles;  // the row's first entry, in the scores and in the table
+    for (uint32_t t = threadIdx.x; t < video; t += kThreads) {
+      const float score = scores[first + prefix + t];
+      keys[t] = score != score ? lowest : score;
+    }
+    __syncthreads();
+    uint32_t placed = 0;  // the tiles the regions before this one selected
+    for (uint32_t r = 0; r < kSelectMaxRegions; ++r) {
+      const int32_t start = regions[3u * r], stop = regions[3u * r + 1u], keep = regions[3u * r + 2u];
+      if (stop <= start || start < static_cast<int32_t>(prefix) || stop > static_cast<int32_t>(tiles) || keep < 1) continue;  // not a region (uniform)
+      const uint32_t n = static_cast<uint32_t>(stop - start);
+      const uint32_t base = static_cast<uint32_t>(start) - prefix;  // the region's first tile in `keys`
+      const uint32_t limit = static_cast<uint32_t>(keep);
+      for (uint32_t i = threadIdx.x; i < n; i += kThreads) {
+        const float mine = keys[base + i];
+        uint32_t ahead = 0;
+        for (uint32_t u = 0; u < n; ++u) {
+          const float other = keys[base + u];
+          ahead += (other > mine || (other == mine && u < i)) ? 1u : 0u;
+        }
+        chosen[i] = static_cast<uint8_t>(ahead < limit ? 1 : 0);
+      }
+      __syncthreads();
+      for (uint32_t i = threadIdx.x; i < n; i += kThreads) {
+        if (chosen[i] == 0) continue;
+        uint32_t before = 0;
+        for (uint32_t u = 0; u < i; ++u) before += chosen[u];
+        const uint32_t slot = prefix + placed + before;  // the table's entry of this tile
+        if (slot < tiles) index[first + slot] = start + static_cast<int32_t>(i);
+      }
+      placed += n < limit ? n : limit;
+      __syncthreads();  // the next region, or the next row, rewrites `chosen` and `keys`
+    }
+    __syncthreads();  // a row with no region reaches the next row's loads from here
   }
 }
 
@@ -770,6 +890,28 @@ ZETHUS_DEQUANT_ACC(BF16, bf16)
 
 ZETHUS_SWIGLU_ACC(F32, f32)
 ZETHUS_SWIGLU_ACC(BF16, bf16)
+
+// ABI 1.13: VSA_SELECT (float32 scores, int32 tables), one block a (head, video query tile) row: the host launches heads * video blocks (the grid-stride loop
+// covers the rest when there are more rows than the cap). The LDS is the row's keys (4 KB) and one byte a tile for the chosen ones (1 KB).
+ZETHUS_KERNEL void zethus_vsa_select_f32(const void* scores, const void* regions, void* index, uint32_t heads, uint32_t tiles, uint32_t prefix) {
+  __shared__ float keys[kSelectMaxTiles];
+  __shared__ uint8_t chosen[kSelectMaxTiles];
+  vsa_select(scores, regions, index, heads, tiles, prefix, keys, chosen);
+}
+
+// ABI 1.14: CONVERT_ROWS. Named for the type of the source and the type of the result (neither is an activation next to a vector); the factor and
+// shift are float32 and read only when the AFFINE flag is set. A thread takes four columns when the tensors allow it, so the host launches
+// ceil(rows * cols / 4 / 256) blocks (the grid-stride loop covers the rest either way).
+#define ZETHUS_CONVERT_ROWS(S, sn, D, dn)                                                                                              \
+  ZETHUS_KERNEL void zethus_convert_rows_##sn##_to_##dn(const void* src, void* dst, const void* factor, const void* shift,            \
+                                                        uint32_t rows, uint32_t cols, uint32_t flags) {                               \
+    convert_rows<S, D>(src, dst, factor, shift, rows, cols, flags);                                                                  \
+  }
+
+ZETHUS_CONVERT_ROWS(F32, f32, F32, f32)
+ZETHUS_CONVERT_ROWS(F32, f32, BF16, bf16)
+ZETHUS_CONVERT_ROWS(BF16, bf16, F32, f32)
+ZETHUS_CONVERT_ROWS(BF16, bf16, BF16, bf16)
 
 // ABI 1.9: ROTATE_QUANT_INT8 (bf16 activations, float32 scales). One entry point per LDS size (the row of rotated values lives in LDS: a
 // row of at most 8192 columns takes 16 KB, one of at most 16384 takes 32 KB).

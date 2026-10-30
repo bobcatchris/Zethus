@@ -10,7 +10,7 @@
 #define ZT_ABI_ASSERT(cond) _Static_assert(cond, #cond)
 
 ZT_ABI_ASSERT(sizeof(void*) == 8);
-ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 12u);
+ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 14u);
 
 ZT_ABI_ASSERT(sizeof(zethus_error) == 320);
 ZT_ABI_ASSERT(offsetof(zethus_error, status) == 4);
@@ -170,6 +170,20 @@ ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 /* ---- 1.12 additions: SWIGLU_ACC takes the kind after HEAD_ROPE and no flag; it reads the 1.1 fields (rows, cols, dtype, aux_dtype), so no
    field, no layout and no table entry moved ---- */
 ZT_ABI_ASSERT(ZETHUS_OP_SWIGLU_ACC == 28 && ZETHUS_OP_SWIGLU_ACC == ZETHUS_OP_HEAD_ROPE + 1);
+ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 18 * 8);
+ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
+
+/* ---- 1.13 additions: VSA_SELECT takes the kind after SWIGLU_ACC and no flag; it reads heads, cols and veda_video_tiles, which exist since 1.5,
+   so no field, no layout and no table entry moved ---- */
+ZT_ABI_ASSERT(ZETHUS_OP_VSA_SELECT == 29 && ZETHUS_OP_VSA_SELECT == ZETHUS_OP_SWIGLU_ACC + 1);
+ZT_ABI_ASSERT(ZETHUS_VSA_SELECT_MAX_REGIONS == 8u && ZETHUS_VSA_SELECT_MAX_TILES == 1024u);
+ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 18 * 8);
+ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
+
+/* ---- 1.14 additions: CONVERT_ROWS takes the kind after VSA_SELECT and one flag; it reads the 1.1 fields (rows, cols, dtype, aux_dtype, flags), so
+   no field, no layout and no table entry moved ---- */
+ZT_ABI_ASSERT(ZETHUS_OP_CONVERT_ROWS == 30 && ZETHUS_OP_CONVERT_ROWS == ZETHUS_OP_VSA_SELECT + 1);
+ZT_ABI_ASSERT(ZETHUS_CONVERT_AFFINE == (1u << 0));
 ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 18 * 8);
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 

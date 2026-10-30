@@ -39,13 +39,14 @@ std::uint32_t defined_flags(OpKind kind) noexcept {
     case OpKind::ConvTranspose: return kConvTransposeFlags;
     case OpKind::DepthToSpace: return kDepthToSpaceFlags;
     case OpKind::HeadRope: return ZETHUS_HEAD_ROPE_NORM;
+    case OpKind::ConvertRows: return ZETHUS_CONVERT_AFFINE;
     default: return 0;
   }
 }
 
 bool uses_heads(OpKind kind) noexcept {
   return kind == OpKind::HeadsSplit || kind == OpKind::HeadsMerge || op_is_attention(kind) || op_is_veda_tiles(kind) ||
-         kind == OpKind::TileScores || kind == OpKind::HeadRope;
+         kind == OpKind::TileScores || kind == OpKind::HeadRope || kind == OpKind::VsaSelect;
 }
 }  // namespace
 
@@ -71,6 +72,8 @@ bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept {
     case OpKind::SwigluAcc:                 // ABI 1.12: the same scales, for the two products it reads
     case OpKind::DequantAcc: return true;   // ABI 1.9: the row and column scales it reads (F32)
     case OpKind::TileScores: return false;  // the weights are bf16 by definition, and there are no tables
+    case OpKind::VsaSelect: return true;    // ABI 1.13: the region table and the selection table are I32
+    case OpKind::ConvertRows: return true;  // ABI 1.14: the type of the source (dtype is the type of the result)
     case OpKind::HeadRope: return (flags & ZETHUS_HEAD_ROPE_NORM) != 0;  // ABI 1.11: the norm's weight; cos and sin have the type of x
     case OpKind::FlashAttn: return false;
     case OpKind::HeadsSplit: return (flags & ZETHUS_HEADS_SPLIT_ROPE) != 0;
@@ -156,15 +159,18 @@ constexpr bool is_tile_order_kind(std::int32_t kind) noexcept {
   return (kind >= ZETHUS_OP_GATHER_TILES && kind <= ZETHUS_OP_TRIP_POOL) || kind == ZETHUS_OP_SCATTER_GATED;
 }
 
-// True for the kinds that read the 1.5 Veda fields of the descriptor: the three above, and TILE_SCORES (ABI 1.7), which reads
-// veda_video_tiles alone.
-constexpr bool takes_veda_fields(std::int32_t kind) noexcept { return is_tile_order_kind(kind) || kind == ZETHUS_OP_TILE_SCORES; }
+// True for the kinds that read the 1.5 Veda fields of the descriptor: the three above, and TILE_SCORES (ABI 1.7) and VSA_SELECT (ABI 1.13),
+// which read veda_video_tiles alone.
+constexpr bool takes_veda_fields(std::int32_t kind) noexcept {
+  return is_tile_order_kind(kind) || kind == ZETHUS_OP_TILE_SCORES || kind == ZETHUS_OP_VSA_SELECT;
+}
 
 const char* tile_order_kind_name(std::int32_t kind) noexcept {
   return kind == ZETHUS_OP_GATHER_TILES    ? "GATHER_TILES"
          : kind == ZETHUS_OP_SCATTER_TILES ? "SCATTER_TILES"
          : kind == ZETHUS_OP_SCATTER_GATED ? "SCATTER_GATED"
          : kind == ZETHUS_OP_TILE_SCORES   ? "TILE_SCORES"
+         : kind == ZETHUS_OP_VSA_SELECT    ? "VSA_SELECT"
                                            : "TRIP_POOL";
 }
 
@@ -429,6 +435,23 @@ Status read_tile_scores_geometry(const zethus_op_desc& d, OpProblem& p) {
   return {};
 }
 
+// Reads the 1.5 geometry of a VSA_SELECT descriptor (ABI 1.13) into p.tiles. It uses veda_video_tiles, the video tiles (the last of the cols
+// tiles), and none of the other four Veda fields.
+Status read_vsa_select_geometry(const zethus_op_desc& d, OpProblem& p) {
+  if (d.veda_head_first != 0 || d.veda_tile_slots != 0 || d.veda_row_stride != 0 || d.veda_out_stride != 0) {
+    return invalid(strf("op: VSA_SELECT uses only veda_video_tiles of the ABI 1.5 Veda fields; veda_head_first (%lld), veda_tile_slots (%lld), "
+                        "veda_row_stride (%lld) and veda_out_stride (%lld) must be 0",
+                        static_cast<long long>(d.veda_head_first), static_cast<long long>(d.veda_tile_slots),
+                        static_cast<long long>(d.veda_row_stride), static_cast<long long>(d.veda_out_stride)));
+  }
+  if (d.veda_video_tiles < 1 || d.veda_video_tiles > p.cols) {
+    return invalid(strf("op: VSA_SELECT needs veda_video_tiles (the video tiles, the last of the cols = %lld tiles) in 1..cols (got %lld)",
+                        static_cast<long long>(p.cols), static_cast<long long>(d.veda_video_tiles)));
+  }
+  p.tiles.video_tiles = d.veda_video_tiles;
+  return {};
+}
+
 }  // namespace
 
 const char* op_kind_name(OpKind kind) noexcept {
@@ -461,6 +484,8 @@ const char* op_kind_name(OpKind kind) noexcept {
     case OpKind::DequantAcc: return "DEQUANT_ACC";
     case OpKind::HeadRope: return "HEAD_ROPE";
     case OpKind::SwigluAcc: return "SWIGLU_ACC";
+    case OpKind::VsaSelect: return "VSA_SELECT";
+    case OpKind::ConvertRows: return "CONVERT_ROWS";
   }
   return "unknown";
 }
@@ -483,9 +508,9 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
                         static_cast<unsigned>(ZETHUS_OP_DESC_SIZE_1_5)));
   }
   // 19, the hole between the two attention kinds and 1.5, is SCATTER_GATED since 1.8; 23, which 1.6 left free, is TILE_SCORES since
-  // 1.7; 25 and 26 are ROTATE_QUANT_INT8 and DEQUANT_ACC since 1.9, 27 is HEAD_ROPE since 1.11 and 28 SWIGLU_ACC since 1.12. Nothing above
-  // 28 is assigned.
-  if (desc->kind > ZETHUS_OP_SWIGLU_ACC) {
+  // 1.7; 25 and 26 are ROTATE_QUANT_INT8 and DEQUANT_ACC since 1.9, 27 is HEAD_ROPE since 1.11, 28 SWIGLU_ACC since 1.12, 29 VSA_SELECT
+  // since 1.13 and 30 CONVERT_ROWS since 1.14. Nothing above 30 is assigned.
+  if (desc->kind > ZETHUS_OP_CONVERT_ROWS) {
     return make_error(Errc::Unsupported, strf("op: kind %d is not an operation this backend knows", static_cast<int>(desc->kind)));
   }
 
@@ -591,6 +616,26 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
       return make_error(Errc::Unsupported, strf("op: SWIGLU_ACC writes F32 or BF16; %s is not something its kernels produce", dtype_name(p.dtype)));
     }
   }
+  // VSA_SELECT (ABI 1.13): float32 scores, int32 tables. A well formed descriptor with another type is Unsupported, not malformed.
+  if (p.kind == OpKind::VsaSelect) {
+    if (p.dtype != DType::F32) {
+      return make_error(Errc::Unsupported, strf("op: VSA_SELECT reads F32 scores; %s is not something its kernels read", dtype_name(p.dtype)));
+    }
+    if (p.aux_dtype != DType::I32) {
+      return make_error(Errc::Unsupported, strf("op: VSA_SELECT's region and selection tables are I32; %s is not something its kernels read or write",
+                                                dtype_name(p.aux_dtype)));
+    }
+  }
+  // CONVERT_ROWS (ABI 1.14): the source (aux_dtype) and the result (dtype) are F32 or BF16, the two types the H3 block runs in. A well formed
+  // descriptor with another type is Unsupported, not malformed.
+  if (p.kind == OpKind::ConvertRows) {
+    if (p.aux_dtype != DType::F32 && p.aux_dtype != DType::BF16) {
+      return make_error(Errc::Unsupported, strf("op: CONVERT_ROWS reads F32 or BF16; %s is not something its kernels read", dtype_name(p.aux_dtype)));
+    }
+    if (p.dtype != DType::F32 && p.dtype != DType::BF16) {
+      return make_error(Errc::Unsupported, strf("op: CONVERT_ROWS writes F32 or BF16; %s is not something its kernels produce", dtype_name(p.dtype)));
+    }
+  }
   // TILE_SCORES (ABI 1.7): F32 features and scores over bf16 weights. A well formed descriptor with another type is Unsupported
   // (the pooled features and the scores are float32 in the engine the operation reproduces), not malformed.
   if (p.kind == OpKind::TileScores && p.dtype != DType::F32) {
@@ -605,15 +650,16 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   // heads and head_dim.
   const bool tile_scores = p.kind == OpKind::TileScores;
   const bool head_rope = p.kind == OpKind::HeadRope;  // cols is the number of rotated pairs
-  const bool rows_used = !geometry_op && p.kind != OpKind::TripPool && !tile_scores;
+  const bool vsa_select = p.kind == OpKind::VsaSelect;  // heads, cols (the tiles) and veda_video_tiles: no rows, no head width
+  const bool rows_used = !geometry_op && p.kind != OpKind::TripPool && !tile_scores && !vsa_select;
   const struct {
     const char* name;
     std::int64_t value;
     bool used;
   } extents[] = {{"rows", desc->rows, rows_used},
-                 {"cols", desc->cols, (!heads_op && !geometry_op) || tile_scores || head_rope},
+                 {"cols", desc->cols, (!heads_op && !geometry_op) || tile_scores || head_rope || vsa_select},
                  {"heads", desc->heads, heads_op},
-                 {"head_dim", desc->head_dim, heads_op}};
+                 {"head_dim", desc->head_dim, heads_op && !vsa_select}};
   for (const auto& e : extents) {
     if (e.used && e.value < 1) {
       return invalid(strf("op: %s needs %s of at least 1 (got %lld); a zero-sized operation is rejected", kind_name, e.name,
@@ -639,6 +685,12 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
                         strf("op: TILE_SCORES scores the %lld features TRIP_POOL pools (3 * head_dim); cols %lld is not something its kernels compute",
                              static_cast<long long>(3 * kAttnHeadDim), static_cast<long long>(p.cols)));
     }
+  }
+
+  // VSA_SELECT (ABI 1.13) keeps a key tile's row in LDS: a call of more tiles than the limit is a well formed request nothing computes.
+  if (vsa_select && p.cols > static_cast<std::int64_t>(ZETHUS_VSA_SELECT_MAX_TILES)) {
+    return make_error(Errc::Unsupported, strf("op: VSA_SELECT selects among at most %u tiles; cols %lld is not something its kernels compute",
+                                              static_cast<unsigned>(ZETHUS_VSA_SELECT_MAX_TILES), static_cast<long long>(p.cols)));
   }
 
   // HEAD_ROPE rotates pairs of channels (i, i + pairs) of a head: the 2 * pairs of them must lie inside the head.
@@ -739,6 +791,8 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   // (read here), so every other operation that gets here needs them to be 0 (a descriptor that ends before them has them as 0).
   if (tile_scores) {
     if (Status s = read_tile_scores_geometry(*desc, p); !s.ok()) return std::move(s).take_error();
+  } else if (vsa_select) {
+    if (Status s = read_vsa_select_geometry(*desc, p); !s.ok()) return std::move(s).take_error();
   } else if (!op_is_veda_tiles(p.kind) && desc->struct_size >= ZETHUS_OP_DESC_SIZE_1_5 && !veda_fields_zero(*desc)) {
     return invalid(strf("op: %s does not use the ABI 1.5 Veda geometry fields (veda_head_first, veda_tile_slots, veda_row_stride, "
                         "veda_out_stride, veda_video_tiles), they must be 0",
@@ -1002,6 +1056,30 @@ Result<std::vector<OpBuffer>> op_buffers(const OpProblem& p) {
       if (Status s = add(buffer("scores", p.dtype, {heads, n, n}, true, -1)); !s.ok()) return std::move(s).take_error();
       break;
     }
+    case OpKind::VsaSelect: {
+      // The tile scores [heads, N, N] (F32) and the region table [ZETHUS_VSA_SELECT_MAX_REGIONS, 3] (I32) in, the selection table
+      // [heads, N, N] (I32) out. The selection table is written only where the selection goes (its video rows after the prefix tiles); the
+      // buffer is the whole table, and nothing is in place (the scores are read while the selection is written).
+      const std::int64_t n = p.cols;
+      if (Status s = add(buffer("scores", p.dtype, {heads, n, n}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("regions", p.aux_dtype, {static_cast<std::int64_t>(ZETHUS_VSA_SELECT_MAX_REGIONS), 3}, false, -1)); !s.ok()) {
+        return std::move(s).take_error();
+      }
+      if (Status s = add(buffer("index", p.aux_dtype, {heads, n, n}, true, -1)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
+    case OpKind::ConvertRows: {
+      // The source (aux_dtype) in, the result (dtype) out, and with AFFINE the two column vectors (always F32: they are the modulation of the
+      // head's AdaLN, which the engine computes in float32). Nothing is in place: where the two types are the same the operation is a copy,
+      // and a copy over itself is not a conversion.
+      if (Status s = add(buffer("src", p.aux_dtype, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("dst", p.dtype, {rows, cols}, true, -1)); !s.ok()) return std::move(s).take_error();
+      if (p.has(ZETHUS_CONVERT_AFFINE)) {
+        if (Status s = add(buffer("factor", DType::F32, {cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+        if (Status s = add(buffer("shift", DType::F32, {cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      }
+      break;
+    }
     case OpKind::VedaSparseAttn: {
       const AttentionGeometry& a = p.attention;
       const std::int64_t row_elements = p.heads * d;
@@ -1066,6 +1144,7 @@ std::string describe_op(const OpProblem& p) {
       note(p.has(ZETHUS_DEPTH_TO_SPACE_WIDTH_FIRST), "WIDTH_FIRST");
       break;
     case OpKind::HeadRope: note(p.has(ZETHUS_HEAD_ROPE_NORM), "NORM"); break;
+    case OpKind::ConvertRows: note(p.has(ZETHUS_CONVERT_AFFINE), "AFFINE"); break;
     default: break;
   }
   std::string text = strf("%s %s", op_kind_name(p.kind), dtype_name(p.dtype));
@@ -1104,6 +1183,11 @@ std::string describe_op(const OpProblem& p) {
     text += strf(" heads=%lld head_dim=%lld tiles=%lld features=%lld rotation=%g", static_cast<long long>(p.heads),
                  static_cast<long long>(p.head_dim), static_cast<long long>(p.tiles.video_tiles), static_cast<long long>(p.cols),
                  static_cast<double>(p.scalar));
+    return text;
+  }
+  if (p.kind == OpKind::VsaSelect) {
+    text += strf(" heads=%lld tiles=%lld video_tiles=%lld", static_cast<long long>(p.heads), static_cast<long long>(p.cols),
+                 static_cast<long long>(p.tiles.video_tiles));
     return text;
   }
   if (op_is_attention(p.kind)) {

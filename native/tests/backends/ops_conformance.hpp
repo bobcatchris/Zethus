@@ -123,6 +123,8 @@ inline const char* op_label(zethus_op_kind kind) {
     case ZETHUS_OP_DEQUANT_ACC: return "DEQUANT_ACC";
     case ZETHUS_OP_HEAD_ROPE: return "HEAD_ROPE";
     case ZETHUS_OP_SWIGLU_ACC: return "SWIGLU_ACC";
+    case ZETHUS_OP_VSA_SELECT: return "VSA_SELECT";
+    case ZETHUS_OP_CONVERT_ROWS: return "CONVERT_ROWS";
     default: return "?";
   }
 }
@@ -1892,6 +1894,17 @@ inline zethus_op_desc valid_desc(zethus_op_kind kind) {
       d.head_dim = 128;
       d.veda_tile_slots = 128;
       break;
+    case ZETHUS_OP_VSA_SELECT:  // ABI 1.13: F32 scores over I32 tables; heads, the tiles in cols, the video's tiles (the last ones) in veda_video_tiles
+      d.dtype = static_cast<zethus_dtype>(DType::F32);
+      d.aux_dtype = static_cast<zethus_dtype>(DType::I32);
+      d.rows = 0;
+      d.cols = 16;
+      d.heads = 2;
+      d.veda_video_tiles = 12;
+      break;
+    case ZETHUS_OP_CONVERT_ROWS:  // ABI 1.14: dtype the result's type, aux_dtype the source's; rows and cols, nothing else
+      d.aux_dtype = static_cast<zethus_dtype>(DType::F32);
+      break;
     case ZETHUS_OP_CLAMP:
       d.eps = -1.0;
       d.scalar = 1.0;
@@ -2206,6 +2219,56 @@ inline void op_check_rules(Fixture& f) {
     d.rows = std::int64_t{1} << 62;
     d.cols = 1 << 20;
   });
+  // ABI 1.13: VSA_SELECT uses heads, cols (the tiles), dtype, aux_dtype and veda_video_tiles of the 1.5 fields; flags, rows, head_dim, eps, scalar
+  // and every other field are 0. A descriptor that ends before the 1.5 fields cannot ask for it.
+  expect_check(f, valid_desc(ZETHUS_OP_VSA_SELECT), kOk, "VSA_SELECT");
+  bad(ZETHUS_OP_VSA_SELECT, "VSA_SELECT with a flag", "flag", [](zethus_op_desc& d) { d.flags = 1; });
+  bad(ZETHUS_OP_VSA_SELECT, "VSA_SELECT with no aux_dtype", "aux_dtype", [](zethus_op_desc& d) { d.aux_dtype = 0; });
+  bad(ZETHUS_OP_VSA_SELECT, "VSA_SELECT with aux_dtype 99", "aux_dtype", [](zethus_op_desc& d) { d.aux_dtype = 99; });
+  bad(ZETHUS_OP_VSA_SELECT, "rows set on VSA_SELECT", "rows", [](zethus_op_desc& d) { d.rows = 1; });
+  bad(ZETHUS_OP_VSA_SELECT, "VSA_SELECT with zero tiles", "cols", [](zethus_op_desc& d) { d.cols = 0; });
+  bad(ZETHUS_OP_VSA_SELECT, "VSA_SELECT with zero heads", "heads", [](zethus_op_desc& d) { d.heads = 0; });
+  bad(ZETHUS_OP_VSA_SELECT, "head_dim set on VSA_SELECT", "head_dim", [](zethus_op_desc& d) { d.head_dim = 128; });
+  bad(ZETHUS_OP_VSA_SELECT, "eps set on VSA_SELECT", "eps", [](zethus_op_desc& d) { d.eps = 1e-6; });
+  bad(ZETHUS_OP_VSA_SELECT, "scalar set on VSA_SELECT", "scalar", [](zethus_op_desc& d) { d.scalar = 2.0; });
+  bad(ZETHUS_OP_VSA_SELECT, "channels_in set on VSA_SELECT", "geometry", [](zethus_op_desc& d) { d.channels_in = 4; });
+  bad(ZETHUS_OP_VSA_SELECT, "attn_batch set on VSA_SELECT", "attention", [](zethus_op_desc& d) { d.attn_batch = 1; });
+  bad(ZETHUS_OP_VSA_SELECT, "veda_tile_slots set on VSA_SELECT", "Veda", [](zethus_op_desc& d) { d.veda_tile_slots = 128; });
+  bad(ZETHUS_OP_VSA_SELECT, "veda_row_stride set on VSA_SELECT", "Veda", [](zethus_op_desc& d) { d.veda_row_stride = 128; });
+  bad(ZETHUS_OP_VSA_SELECT, "VSA_SELECT with no video tiles", "veda_video_tiles", [](zethus_op_desc& d) { d.veda_video_tiles = 0; });
+  bad(ZETHUS_OP_VSA_SELECT, "VSA_SELECT with more video tiles than tiles", "veda_video_tiles", [](zethus_op_desc& d) { d.veda_video_tiles = 17; });
+  bad(ZETHUS_OP_VSA_SELECT, "VSA_SELECT with a 1.1 sized descriptor", "1.5", [](zethus_op_desc& d) { d.struct_size = ZETHUS_OP_DESC_SIZE_1_1; });
+  bad(ZETHUS_OP_VSA_SELECT, "VSA_SELECT with a 1.4 sized descriptor", "1.5", [](zethus_op_desc& d) { d.struct_size = ZETHUS_OP_DESC_SIZE_1_4; });
+  bad(ZETHUS_OP_VSA_SELECT, "VSA_SELECT scores whose extent overflows 64 bits", "overflow", [](zethus_op_desc& d) {
+    d.heads = std::int64_t{1} << 50;
+    d.cols = 1000;
+    d.veda_video_tiles = 1;
+  });
+  // ABI 1.14: CONVERT_ROWS uses rows, cols, dtype (the result) and aux_dtype (the source) of the 1.1 layout and the one flag AFFINE; scalar,
+  // heads, head_dim, eps and every field past them are 0.
+  expect_check(f, valid_desc(ZETHUS_OP_CONVERT_ROWS), kOk, "CONVERT_ROWS");
+  {
+    zethus_op_desc affine = valid_desc(ZETHUS_OP_CONVERT_ROWS);
+    affine.flags = ZETHUS_CONVERT_AFFINE;
+    expect_check(f, affine, kOk, "CONVERT_ROWS with AFFINE");
+  }
+  bad(ZETHUS_OP_CONVERT_ROWS, "CONVERT_ROWS flag bit 1", "flag", [](zethus_op_desc& d) { d.flags = 1u << 1; });
+  bad(ZETHUS_OP_CONVERT_ROWS, "CONVERT_ROWS flag bit 1 next to AFFINE", "flag", [](zethus_op_desc& d) { d.flags = ZETHUS_CONVERT_AFFINE | (1u << 1); });
+  bad(ZETHUS_OP_CONVERT_ROWS, "CONVERT_ROWS with no aux_dtype", "aux_dtype", [](zethus_op_desc& d) { d.aux_dtype = 0; });
+  bad(ZETHUS_OP_CONVERT_ROWS, "CONVERT_ROWS with aux_dtype 99", "aux_dtype", [](zethus_op_desc& d) { d.aux_dtype = 99; });
+  bad(ZETHUS_OP_CONVERT_ROWS, "CONVERT_ROWS with zero rows", "rows", [](zethus_op_desc& d) { d.rows = 0; });
+  bad(ZETHUS_OP_CONVERT_ROWS, "CONVERT_ROWS with zero cols", "cols", [](zethus_op_desc& d) { d.cols = 0; });
+  bad(ZETHUS_OP_CONVERT_ROWS, "heads set on CONVERT_ROWS", "heads", [](zethus_op_desc& d) { d.heads = 1; });
+  bad(ZETHUS_OP_CONVERT_ROWS, "head_dim set on CONVERT_ROWS", "head_dim", [](zethus_op_desc& d) { d.head_dim = 128; });
+  bad(ZETHUS_OP_CONVERT_ROWS, "eps set on CONVERT_ROWS", "eps", [](zethus_op_desc& d) { d.eps = 1e-6; });
+  bad(ZETHUS_OP_CONVERT_ROWS, "scalar set on CONVERT_ROWS", "scalar", [](zethus_op_desc& d) { d.scalar = 2.0; });
+  bad(ZETHUS_OP_CONVERT_ROWS, "channels_in set on CONVERT_ROWS", "geometry", [](zethus_op_desc& d) { d.channels_in = 4; });
+  bad(ZETHUS_OP_CONVERT_ROWS, "attn_batch set on CONVERT_ROWS", "attention", [](zethus_op_desc& d) { d.attn_batch = 1; });
+  bad(ZETHUS_OP_CONVERT_ROWS, "veda_tile_slots set on CONVERT_ROWS", "Veda", [](zethus_op_desc& d) { d.veda_tile_slots = 128; });
+  bad(ZETHUS_OP_CONVERT_ROWS, "a matrix whose extent overflows 64 bits", "overflow", [](zethus_op_desc& d) {
+    d.rows = std::int64_t{1} << 62;
+    d.cols = 1 << 20;
+  });
   // A descriptor that stops at the 1.1 layout cannot carry the geometry that CONV and DEPTH_TO_SPACE need.
   bad(ZETHUS_OP_CONV, "CONV with a 1.1 sized descriptor", "1.2", [](zethus_op_desc& d) { d.struct_size = ZETHUS_OP_DESC_SIZE_1_1; });
   bad(ZETHUS_OP_DEPTH_TO_SPACE, "DEPTH_TO_SPACE with a 1.1 sized descriptor", "1.2",
@@ -2289,12 +2352,31 @@ inline void op_check_rules(Fixture& f) {
     d.kind = 99;
     expect_check(f, d, kUnsupportedStatus, "an unknown kind", "kind");
     // 1.4 assigned 17 and 18 (the attention operations) and left 19, which 1.8 gave to SCATTER_GATED; 1.5 assigned 20 to 22, 1.6 took 24
-    // and left 23, which 1.7 gave to TILE_SCORES; 1.9 took 25 and 26, 1.11 took 27 and 1.12 took 28. Nothing above 28 is assigned, so the
-    // first kind nothing owns is 29.
-    d.kind = ZETHUS_OP_SWIGLU_ACC + 1;
+    // and left 23, which 1.7 gave to TILE_SCORES; 1.9 took 25 and 26, 1.11 took 27, 1.12 took 28, 1.13 took 29 and 1.14 took 30. Nothing above
+    // 30 is assigned, so the first kind nothing owns is 31.
+    d.kind = ZETHUS_OP_CONVERT_ROWS + 1;
     expect_check(f, d, kUnsupportedStatus, "the kind past the last assigned one", "kind");
-    d.kind = ZETHUS_OP_SWIGLU_ACC + 1000;
+    d.kind = ZETHUS_OP_CONVERT_ROWS + 1000;
     expect_check(f, d, kUnsupportedStatus, "a kind far past the last assigned one", "kind");
+    // VSA_SELECT reads F32 scores and I32 tables, among at most ZETHUS_VSA_SELECT_MAX_TILES tiles: a well formed descriptor with another type
+    // or more tiles is not malformed, only not done.
+    d = valid_desc(ZETHUS_OP_VSA_SELECT);
+    d.dtype = static_cast<zethus_dtype>(DType::BF16);
+    expect_check(f, d, kUnsupportedStatus, "VSA_SELECT over BF16 scores", "VSA_SELECT");
+    d.dtype = static_cast<zethus_dtype>(DType::F16);
+    expect_check(f, d, kUnsupportedStatus, "VSA_SELECT over F16 scores", "VSA_SELECT");
+    d = valid_desc(ZETHUS_OP_VSA_SELECT);
+    d.aux_dtype = f32;
+    expect_check(f, d, kUnsupportedStatus, "VSA_SELECT with F32 tables", "I32");
+    d.aux_dtype = static_cast<zethus_dtype>(DType::I8);
+    expect_check(f, d, kUnsupportedStatus, "VSA_SELECT with I8 tables", "I32");
+    d = valid_desc(ZETHUS_OP_VSA_SELECT);
+    d.cols = static_cast<std::int64_t>(ZETHUS_VSA_SELECT_MAX_TILES) + 1;
+    expect_check(f, d, kUnsupportedStatus, "VSA_SELECT of more tiles than the kernels hold", "tiles");
+    d.cols = static_cast<std::int64_t>(ZETHUS_VSA_SELECT_MAX_TILES);
+    d.veda_video_tiles = static_cast<std::int64_t>(ZETHUS_VSA_SELECT_MAX_TILES);
+    d.heads = 1;
+    expect_check(f, d, kOk, "VSA_SELECT of the most tiles the kernels hold");
     // SWIGLU_ACC reads F32 scales and writes F32 or BF16: a well formed descriptor with another type is not malformed, only not done.
     d = valid_desc(ZETHUS_OP_SWIGLU_ACC);
     d.dtype = static_cast<zethus_dtype>(DType::F16);
@@ -2304,6 +2386,17 @@ inline void op_check_rules(Fixture& f) {
     d = valid_desc(ZETHUS_OP_SWIGLU_ACC);
     d.aux_dtype = static_cast<zethus_dtype>(DType::BF16);
     expect_check(f, d, kUnsupportedStatus, "SWIGLU_ACC with BF16 scales", "F32");
+    // CONVERT_ROWS reads and writes F32 or BF16: a well formed descriptor with another type is not malformed, only not done.
+    d = valid_desc(ZETHUS_OP_CONVERT_ROWS);
+    d.dtype = static_cast<zethus_dtype>(DType::F16);
+    expect_check(f, d, kUnsupportedStatus, "CONVERT_ROWS into F16", "CONVERT_ROWS");
+    d.dtype = static_cast<zethus_dtype>(DType::I8);
+    expect_check(f, d, kUnsupportedStatus, "CONVERT_ROWS into I8", "CONVERT_ROWS");
+    d = valid_desc(ZETHUS_OP_CONVERT_ROWS);
+    d.aux_dtype = static_cast<zethus_dtype>(DType::F16);
+    expect_check(f, d, kUnsupportedStatus, "CONVERT_ROWS from F16", "CONVERT_ROWS");
+    d.aux_dtype = static_cast<zethus_dtype>(DType::I32);
+    expect_check(f, d, kUnsupportedStatus, "CONVERT_ROWS from I32", "CONVERT_ROWS");
     // HEAD_ROPE computes F32 or BF16 heads and takes an F32 or BF16 weight for the norm: a well formed descriptor with another type is not
     // malformed, only not done.
     d = valid_desc(ZETHUS_OP_HEAD_ROPE);
@@ -2482,6 +2575,19 @@ inline void op_check_rules(Fixture& f) {
     d = valid_desc(ZETHUS_OP_SWIGLU_ACC);
     d.struct_size = ZETHUS_OP_DESC_SIZE_1_1;
     expect_check(f, d, kOk, "SWIGLU_ACC with a 1.1 sized descriptor");
+    // ABI 1.14: CONVERT_ROWS needs nothing past the 1.1 fields either, in every pair of the two types it converts between.
+    for (const DType from : {DType::F32, DType::BF16}) {
+      for (const DType to : {DType::F32, DType::BF16}) {
+        for (const std::uint32_t flags : {0u, static_cast<std::uint32_t>(ZETHUS_CONVERT_AFFINE)}) {
+          d = valid_desc(ZETHUS_OP_CONVERT_ROWS);
+          d.aux_dtype = static_cast<zethus_dtype>(from);
+          d.dtype = static_cast<zethus_dtype>(to);
+          d.flags = flags;
+          d.struct_size = ZETHUS_OP_DESC_SIZE_1_1;
+          expect_check(f, d, kOk, strf("CONVERT_ROWS %s to %s%s with a 1.1 sized descriptor", dtype_name(from), dtype_name(to), flags != 0 ? " AFFINE" : "").c_str());
+        }
+      }
+    }
 
     // ABI 1.4 grew the struct, and a host built against 1.2 or 1.3 still sends the 1.2 layout: the geometry it carries is read.
     for (const zethus_op_kind kind : {ZETHUS_OP_CONV, ZETHUS_OP_DEPTH_TO_SPACE, ZETHUS_OP_CONV_TRANSPOSE}) {

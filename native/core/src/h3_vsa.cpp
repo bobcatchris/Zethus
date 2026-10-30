@@ -14,6 +14,7 @@
 #include <numeric>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -191,6 +192,25 @@ void parallel_ranges(std::size_t total, std::size_t threads, const Work& work) {
   for (std::thread& t : pool) t.join();
 }
 
+// The regions of a layout as both selections (the host's, and VSA_SELECT on the device) take them: each inside the video tiles and keeping at
+// least one tile, and the budgets adding up to the layout's keep_total.
+Status check_selection_layout(const vsa::TileLayout& layout) {
+  const std::uint32_t tiles = layout.n_tiles();
+  const std::uint32_t prefix = layout.n_prefix_tiles;
+  const std::uint32_t keep_total = layout.keep_total();
+  std::uint32_t covered = 0;
+  for (const vsa::Region& region : layout.regions) {
+    if (region.start < prefix || region.stop > tiles || region.start >= region.stop || region.keep < 1) {
+      return make_error(Errc::InvalidArgument, "VSA selection: a region of the layout lies outside its video tiles or keeps nothing");
+    }
+    covered += std::min(region.keep, region.stop - region.start);
+  }
+  if (covered != keep_total || prefix + keep_total > tiles) {
+    return make_error(Errc::InvalidArgument, "VSA selection: the layout's keep budgets do not add up to its keep_total");
+  }
+  return {};
+}
+
 }  // namespace
 
 Status select_vsa_tiles(const vsa::TileLayout& layout, std::span<const float> scores, std::uint32_t heads, VsaTables& tables, std::uint32_t threads) {
@@ -208,16 +228,7 @@ Status select_vsa_tiles(const vsa::TileLayout& layout, std::span<const float> sc
                                                   static_cast<unsigned long long>(static_cast<std::size_t>(heads) * tiles * tiles),
                                                   static_cast<unsigned long long>(scores.size())));
   }
-  std::uint32_t covered = 0;
-  for (const vsa::Region& region : layout.regions) {
-    if (region.start < prefix || region.stop > tiles || region.start >= region.stop || region.keep < 1) {
-      return make_error(Errc::InvalidArgument, "VSA selection: a region of the layout lies outside its video tiles or keeps nothing");
-    }
-    covered += std::min(region.keep, region.stop - region.start);
-  }
-  if (covered != keep_total || prefix + keep_total > tiles) {
-    return make_error(Errc::InvalidArgument, "VSA selection: the layout's keep budgets do not add up to its keep_total");
-  }
+  if (Status s = check_selection_layout(layout); !s.ok()) return s;
   if (video == 0 || heads == 0) return {};
   if (tables.count[prefix] != static_cast<std::int32_t>(prefix + keep_total)) {
     return make_error(Errc::InvalidArgument, "VSA selection: the tables were not prepared for this layout (prepare_vsa_tables)");
@@ -291,6 +302,14 @@ struct H3VsaAttention::Impl {
   std::vector<float> scores_host;
   VsaTables tables;
 
+  // ---- where the selection runs (VsaOptions::device_select)
+  // The option, else the environment, read at begin_job; and whether the job's backend takes VSA_SELECT for this layout: unknown until the first
+  // chunk that can use it queues the operation (an operation a backend refuses is refused when it is queued, before anything of it runs).
+  VsaOptions::DeviceSelect select_mode{VsaOptions::DeviceSelect::Auto};
+  enum class Support : std::uint8_t { Unknown, Yes, No };
+  Support device_support{Support::Unknown};
+  std::optional<host::Buffer> regions;  // I32 [8, 3]: the layout's regions as VSA_SELECT takes them, (start, stop, keep) a row, the rest zero
+
   // ---- the selection tap, a diagnostic that is inert without its variable: ZETHUS_VSA_TAP_DIR names a directory and ZETHUS_VSA_TAP_LAYERS
   // (default 0,1,2,8,16,24,32,49: the layers the engine's step-0 probe records) the layers; the first model call's scores and tables of those
   // layers are written there, a set of files for each layer and chunk, so that the tiles the core chose can be set beside the engine's.
@@ -333,12 +352,22 @@ struct H3VsaAttention::Impl {
     tables = {};
     perm.reset();
     valid.reset();
+    regions.reset();
+    select_mode = VsaOptions::DeviceSelect::Auto;
+    device_support = Support::Unknown;
     layout.reset();
     active = false;
     step = 0;
   }
 
+  // Whether a chunk of this layer may be selected on the device: the job has not found its backend refusing the operation, and the tap (which reads
+  // the scores and the tables on the host) is not on for the layer.
+  bool device_selection_wanted(std::uint32_t layer) const {
+    return select_mode != VsaOptions::DeviceSelect::Off && device_support != Support::No && !tapping(layer);
+  }
+
   Status begin_job(const PackedLayout& packed, const VedaLayout& vl);
+  Status prepare_device_selection();
   Status ensure_scratch(std::uint32_t heads);
   Status run_chunk(const AttentionCall& call, std::uint32_t first, std::uint32_t count);
 };
@@ -412,7 +441,43 @@ Status H3VsaAttention::Impl::begin_job(const PackedLayout& packed, const VedaLay
   stats.video_tiles = l.n_video_tiles();
   stats.regions = l.regions;
   stats.keep_per_query_tile = l.keep_total();
+
+  // Where the keys are chosen: the option, else the diagnostic environment variable, else the device where the backend has the operation.
+  select_mode = options.device_select;
+  if (select_mode == VsaOptions::DeviceSelect::Auto) {
+    if (const char* text = std::getenv("ZETHUS_H3_VSA_SELECT"); text != nullptr) {
+      const std::string_view named(text);
+      if (named == "off") select_mode = VsaOptions::DeviceSelect::Off;
+      if (named == "on") select_mode = VsaOptions::DeviceSelect::On;
+    }
+  }
+  if (select_mode != VsaOptions::DeviceSelect::Off) return prepare_device_selection();
   return {};
+}
+
+// The regions table VSA_SELECT reads, on the device for the job. A layout the operation cannot take (more regions than its table has rows) leaves
+// the job on the host's selection, with the reason on the receipt, unless the device was insisted on.
+Status H3VsaAttention::Impl::prepare_device_selection() {
+  const vsa::TileLayout& l = *layout;
+  static_assert(kVsaMaxTiles <= ZETHUS_VSA_SELECT_MAX_TILES, "the operation takes every layout the sparse kernel runs");
+  if (Status s = check_selection_layout(l); !s.ok()) return s;
+  if (l.regions.size() > ZETHUS_VSA_SELECT_MAX_REGIONS) {
+    device_support = Support::No;
+    stats.select_refused = strf("the layout has %zu video regions; VSA_SELECT takes at most %u", l.regions.size(),
+                                static_cast<unsigned>(ZETHUS_VSA_SELECT_MAX_REGIONS));
+    if (select_mode == VsaOptions::DeviceSelect::On) return make_error(Errc::Unsupported, "VSA: the selection was asked for on the device, and " + stats.select_refused);
+    return {};
+  }
+  std::array<std::int32_t, 3 * ZETHUS_VSA_SELECT_MAX_REGIONS> table{};  // a row of zeros is a region that selects nothing
+  for (std::size_t i = 0; i < l.regions.size(); ++i) {
+    table[3 * i + 0] = static_cast<std::int32_t>(l.regions[i].start);
+    table[3 * i + 1] = static_cast<std::int32_t>(l.regions[i].stop);
+    table[3 * i + 2] = static_cast<std::int32_t>(l.regions[i].keep);
+  }
+  Result<host::Buffer> buffer = allocate(*ctx, table.size() * kI32Bytes);
+  if (!buffer) return std::move(buffer).take_error();
+  regions.emplace(std::move(buffer).value());
+  return ctx->upload(*regions, 0, bytes_of(table.data(), table.size()));
 }
 
 Status H3VsaAttention::Impl::ensure_scratch(std::uint32_t heads) {
@@ -452,6 +517,17 @@ Status H3VsaAttention::Impl::ensure_scratch(std::uint32_t heads) {
     targets[i]->emplace(std::move(b).value());
   }
   prepare_vsa_tables(l, chunk, tables);
+  // What the scores do not decide goes up now, once: the device selection writes the kept entries over it and nothing else, so every row's
+  // prefix tiles, a prefix row's whole list and the counts stay as they are for the job's every chunk. (The host's selection uploads the whole
+  // table each chunk, the same entries again.)
+  if (select_mode != VsaOptions::DeviceSelect::Off && device_support != Support::No) {
+    Status uploaded = ctx->upload(*scratch.index, 0, bytes_of(tables.index));
+    if (uploaded.ok()) uploaded = ctx->upload(*scratch.count, 0, bytes_of(tables.count));
+    if (!uploaded.ok()) {
+      scratch = {};
+      return uploaded;
+    }
+  }
   scores_host.assign(static_cast<std::size_t>(chunk) * tiles * tiles, 0.0F);
   max_chunk = chunk;
   scratch_heads = heads;
@@ -466,6 +542,7 @@ Status H3VsaAttention::Impl::run_chunk(const AttentionCall& call, std::uint32_t 
   const std::int64_t tiles = l.n_tiles();
   const std::int64_t packed_stride = static_cast<std::int64_t>(call.heads) * kVsaHeadDim;
   const std::int64_t tiled_stride = static_cast<std::int64_t>(count) * kVsaHeadDim;
+  host::trace_mark("vsa_begin", call.layer, first);
   const auto stage = [&](const char* what, Status s) -> Status {
     if (s.ok()) return s;
     return with_context(std::move(s).take_error(), strf("VSA layer %u heads %u..%u, %s", call.layer, first, first + count - 1, what));
@@ -519,22 +596,54 @@ Status H3VsaAttention::Impl::run_chunk(const AttentionCall& call, std::uint32_t 
     if (Status s = stage("tile scores", queued([&] { return product(*ctx, p, *features[0], *features[1], *scratch.scores); })); !s.ok()) return s;
   }
 
-  // The scores come to the host: the one place the layer waits for the device.
+  // The selection on the device (ABI 1.13), queued behind the scores and ahead of the softmax below, which overwrites them in place: the kept
+  // tiles of every video query tile are written over the index table, which already holds the rest. Nothing comes to the host, so the layer does
+  // not wait for the device, and no cancel is asked here (the block asks where it has the device catch up). A job finds out whether its backend
+  // takes the operation by queueing it: a refusal comes back before anything of it is queued, and leaves the job on the host's selection.
   const std::size_t score_count = static_cast<std::size_t>(count) * static_cast<std::size_t>(tiles) * static_cast<std::size_t>(tiles);
-  {
-    const auto started = std::chrono::steady_clock::now();
-    const Status downloaded = ctx->download(*scratch.scores, 0, std::span<std::byte>(reinterpret_cast<std::byte*>(scores_host.data()), score_count * kF32Bytes));
-    stats.wait_ms += milliseconds_since(started);
-    if (Status s = stage("scores download", downloaded); !s.ok()) return s;
-  }
-  // The device has just caught up with everything queued before the scores (the block's projections and this chunk's pooling): the one
-  // point of the layer where a cancel costs no queue to wait for, and the host's selection and the attention after it are still to come.
-  if (ask_cancel(call.cancel, "with the scores on the host")) {
-    return make_error(Errc::Cancelled, strf("VSA layer %u heads %u..%u: cancelled with the scores on the host", call.layer, first, first + count - 1));
+  bool selected_on_device = false;
+  if (device_selection_wanted(call.layer)) {
+    zethus_op_desc d = host::make_op_desc();
+    d.kind = ZETHUS_OP_VSA_SELECT;
+    d.dtype = ZETHUS_DTYPE_F32;
+    d.aux_dtype = ZETHUS_DTYPE_I32;
+    d.heads = count;
+    d.cols = tiles;
+    d.veda_video_tiles = l.n_video_tiles();
+    const Status issued = queued([&] { return issue(*ctx, d, {{&*scratch.scores, 0}, {&*regions, 0}, {&*scratch.index, 0}}); });
+    if (issued.ok()) {
+      device_support = Support::Yes;
+      selected_on_device = true;
+      ++stats.device_selected_chunks;
+      host::trace_mark("vsa_select_issued", call.layer, first);
+    } else if (device_support == Support::Unknown && select_mode != VsaOptions::DeviceSelect::On) {
+      --stats.ops;  // refused: nothing was queued
+      device_support = Support::No;
+      stats.select_refused = issued.error().message;
+    } else {
+      return stage("device selection", issued);
+    }
   }
 
-  // The coarse branch, queued now so that it runs on the device while the host selects: softmax over every tile of each score row (in
-  // place; the host has its copy) and the product with the pooled values, [heads, tiles, 128] float32.
+  if (!selected_on_device) {
+    // The scores come to the host: the one place the layer waits for the device.
+    {
+      const auto started = std::chrono::steady_clock::now();
+      const Status downloaded = ctx->download(*scratch.scores, 0, std::span<std::byte>(reinterpret_cast<std::byte*>(scores_host.data()), score_count * kF32Bytes));
+      stats.wait_ms += milliseconds_since(started);
+      if (Status s = stage("scores download", downloaded); !s.ok()) return s;
+    }
+    host::trace_mark("vsa_scores", call.layer, first);
+    // The device has just caught up with everything queued before the scores (the block's projections and this chunk's pooling): the one
+    // point of the layer where a cancel costs no queue to wait for, and the host's selection and the attention after it are still to come.
+    if (ask_cancel(call.cancel, "with the scores on the host")) {
+      return make_error(Errc::Cancelled, strf("VSA layer %u heads %u..%u: cancelled with the scores on the host", call.layer, first, first + count - 1));
+    }
+  }
+
+  // The coarse branch, queued now (on the host's selection, so that it runs on the device while the host selects): softmax over every tile of
+  // each score row (in place; the selection has read them, or the host has its copy) and the product with the pooled values, [heads, tiles, 128]
+  // float32.
   {
     zethus_op_desc d = host::make_op_desc();
     d.kind = ZETHUS_OP_SOFTMAX_ROWS;
@@ -556,22 +665,27 @@ Status H3VsaAttention::Impl::run_chunk(const AttentionCall& call, std::uint32_t 
     if (Status s = stage("coarse branch", queued([&] { return product(*ctx, p, *scratch.scores, *features[2], *scratch.coarse); })); !s.ok()) return s;
   }
 
-  // The selection, on the host: the key tiles every query tile attends, and the two tables that carry it up.
-  {
-    const auto started = std::chrono::steady_clock::now();
-    const Status selected = select_vsa_tiles(l, std::span<const float>(scores_host.data(), score_count), count, tables, options.selection_threads);
-    stats.select_ms += milliseconds_since(started);
-    if (Status s = stage("selection", selected); !s.ok()) return s;
-  }
-  if (tapping(call.layer)) {
-    if (Status s = stage("selection tap", tap_selection(call, first, count, score_count)); !s.ok()) return s;
-  }
-  {
-    const auto started = std::chrono::steady_clock::now();
-    Status uploaded = ctx->upload(*scratch.index, 0, bytes_of(tables.index.data(), score_count));
-    if (uploaded.ok()) uploaded = ctx->upload(*scratch.count, 0, bytes_of(tables.count.data(), static_cast<std::size_t>(count) * static_cast<std::size_t>(tiles)));
-    stats.upload_ms += milliseconds_since(started);
-    if (Status s = stage("tables upload", uploaded); !s.ok()) return s;
+  if (!selected_on_device) {
+    // The selection, on the host: the key tiles every query tile attends, and the two tables that carry it up.
+    {
+      const auto started = std::chrono::steady_clock::now();
+      const Status selected = select_vsa_tiles(l, std::span<const float>(scores_host.data(), score_count), count, tables, options.selection_threads);
+      stats.select_ms += milliseconds_since(started);
+      if (Status s = stage("selection", selected); !s.ok()) return s;
+    }
+    host::trace_mark("vsa_selected", call.layer, first);
+    if (tapping(call.layer)) {
+      if (Status s = stage("selection tap", tap_selection(call, first, count, score_count)); !s.ok()) return s;
+    }
+    {
+      const auto started = std::chrono::steady_clock::now();
+      Status uploaded = ctx->upload(*scratch.index, 0, bytes_of(tables.index.data(), score_count));
+      if (uploaded.ok()) uploaded = ctx->upload(*scratch.count, 0, bytes_of(tables.count.data(), static_cast<std::size_t>(count) * static_cast<std::size_t>(tiles)));
+      stats.upload_ms += milliseconds_since(started);
+      if (Status s = stage("tables upload", uploaded); !s.ok()) return s;
+    }
+    host::trace_mark("vsa_tables", call.layer, first);
+    ++stats.host_selected_chunks;
   }
   const std::uint64_t prefix = l.n_prefix_tiles, video = l.n_video_tiles();
   stats.kept_tiles += static_cast<std::uint64_t>(count) * (prefix * static_cast<std::uint64_t>(tiles) + video * (prefix + l.keep_total()));
@@ -611,6 +725,7 @@ Status H3VsaAttention::Impl::run_chunk(const AttentionCall& call, std::uint32_t 
       return s;
     }
   }
+  host::trace_mark("vsa_end", call.layer, first);
   return {};
 }
 
@@ -689,6 +804,11 @@ std::string H3VsaAttention::report() const {
   w.key("kept_tiles").value(s.kept_tiles);
   w.key("dense_tiles").value(s.dense_tiles);
   w.key("density").raw(strf("%.6f", s.density()));
+  w.key("selected_chunks").begin_object();
+  w.key("device").value(s.device_selected_chunks);
+  w.key("host").value(s.host_selected_chunks);
+  w.end_object();
+  if (!s.select_refused.empty()) w.key("device_select_refused").value(s.select_refused);
   w.key("host_ms").begin_object();
   w.key("scores_wait").raw(strf("%.1f", s.wait_ms));
   w.key("selection").raw(strf("%.1f", s.select_ms));

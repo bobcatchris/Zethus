@@ -9,7 +9,8 @@
 //   3. It carries fault injection (the mock_fault_* implementations, listed only when the process sets
 //      ZETHUS_MOCK_FAULTS=1) so the tests can prove that device failures, C++ exceptions and allocation
 //      failures surface as the right status with the vendor fields filled, and never unwind into the
-//      host.
+//      host. It can also be told not to have an operation (ZETHUS_MOCK_REFUSE_OPS=<kind numbers>), the
+//      way a backend that predates one would, so a caller's fallback is tested without such a plugin.
 //
 // It is not a fallback: nothing selects it unless the host loads it by name, it reports itself as a
 // non-device backend, and its arithmetic is a triple loop.
@@ -20,8 +21,13 @@
 #include <new>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
 #include <vector>
+
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 
 #include "zethus/backend/adapter.hpp"
 #include "zethus/backend/host_gemm.hpp"
@@ -48,6 +54,40 @@ std::uint64_t mock_memory_bytes() {
     if (end != text && *end == '\0' && mib > 0 && mib <= (1ull << 24)) return static_cast<std::uint64_t>(mib) << 20;
   }
   return kDefaultMockMemoryBytes;
+}
+
+// The operation kinds the process asks the mock not to have (ZETHUS_MOCK_REFUSE_OPS: kind numbers separated by commas or spaces, read at every
+// question so that a test can set it for the length of a scope): how a test stands in for a backend that lacks an operation, to watch the
+// caller fall back to what it does without. Nothing else changes: an operation not listed is served as ever.
+//
+// The plugin has its own C runtime (every Zethus binary links the static one), whose copy of the environment is the one the process had when
+// the plugin was loaded; a variable a test sets afterwards is in the process's block, which is what Windows is asked.
+std::string refused_ops_text() {
+#if defined(_WIN32)
+  char buffer[256];
+  const DWORD length = GetEnvironmentVariableA("ZETHUS_MOCK_REFUSE_OPS", buffer, static_cast<DWORD>(sizeof buffer));
+  if (length == 0 || length >= sizeof buffer) return {};
+  return std::string(buffer, length);
+#else
+  const char* text = std::getenv("ZETHUS_MOCK_REFUSE_OPS");
+  return text == nullptr ? std::string() : std::string(text);
+#endif
+}
+
+bool mock_refuses_op(int kind) {
+  const std::string list = refused_ops_text();
+  const char* text = list.c_str();
+  while (*text != '\0') {
+    if (*text < '0' || *text > '9') {
+      ++text;
+      continue;
+    }
+    char* end = nullptr;
+    const long value = std::strtol(text, &end, 10);
+    if (value == kind) return true;
+    text = end;
+  }
+  return false;
 }
 
 class MockContext final : public DeviceContext {
@@ -136,7 +176,13 @@ class ReferenceGemm final : public GemmRunner {
 // The operations of ABI 1.1, served by the host reference code.
 class ReferenceOps final : public OpRunner {
  public:
-  Status supports(const OpProblem& problem) const override { return host_ops_supports(problem); }
+  Status supports(const OpProblem& problem) const override {
+    if (mock_refuses_op(static_cast<int>(problem.kind))) {
+      return make_error(Errc::Unsupported, strf("the mock backend was told not to have operation kind %d (ZETHUS_MOCK_REFUSE_OPS)",
+                                                static_cast<int>(problem.kind)));
+    }
+    return host_ops_supports(problem);
+  }
   Status run(DeviceContext&, const OpProblem& problem, const OpOperands& operands) override {
     return host_op_run(problem, operands);
   }

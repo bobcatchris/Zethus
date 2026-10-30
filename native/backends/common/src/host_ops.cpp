@@ -8,6 +8,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
+#include <numeric>
 #include <thread>
 #include <vector>
 
@@ -532,6 +534,9 @@ Status host_ops_supports(const OpProblem& p) {
   if (p.kind == OpKind::TileScores) {  // F32 features and scores over bf16 weights, 128-wide heads and 384 features (validate_op_desc checked)
     return {};
   }
+  if (p.kind == OpKind::VsaSelect) {  // ABI 1.13: F32 scores, I32 tables, at most ZETHUS_VSA_SELECT_MAX_TILES tiles (validate_op_desc checked)
+    return {};
+  }
   if (op_is_attention(p.kind) || op_is_veda_tiles(p.kind)) {  // bf16 tensors, and I32 tables where there are tables
     if (p.dtype != DType::BF16) {
       return make_error(Errc::Unsupported, strf("the host reference is written for bf16 attention tensors; %s is not one of them (%s)",
@@ -803,6 +808,83 @@ Status run_tile_scores(const OpProblem& p, const OpOperands& o) {
   return {};
 }
 
+// VSA_SELECT (ABI 1.13): for every head and every video query tile, the best `keep` key tiles of each region of the table, ascending by tile,
+// into the selection table after the prefix tiles. The order that picks them is the one backend.h defines (a NaN counts as -infinity, an equal
+// score goes to the lower tile), a strict total order, so the set is the same whichever way it is found: this is the plain way, a partial sort
+// of the region's tile numbers, and the device kernel counts ranks instead. A region is taken on its own: it does not matter to the result
+// whether the regions of the table overlap.
+Status run_vsa_select(const OpProblem& p, const OpOperands& o) {
+  const auto* scores = static_cast<const float*>(o.ptr[0]);
+  const auto* regions = static_cast<const std::int32_t*>(o.ptr[1]);
+  auto* index = static_cast<std::int32_t*>(o.ptr[2]);
+  const auto heads = static_cast<std::uint64_t>(p.heads);
+  const auto tiles = static_cast<std::uint64_t>(p.cols);
+  const auto video = static_cast<std::uint64_t>(p.tiles.video_tiles);
+  const std::uint64_t prefix = tiles - video;
+  const float lowest = -std::numeric_limits<float>::infinity();
+  std::vector<std::int32_t> ids;
+  for (std::uint64_t h = 0; h < heads; ++h) {
+    for (std::uint64_t q = prefix; q < tiles; ++q) {
+      const float* row_scores = scores + (h * tiles + q) * tiles;
+      std::int32_t* out = index + (h * tiles + q) * tiles;
+      const auto key = [&](std::int32_t tile) {
+        const float s = row_scores[tile];
+        return std::isnan(s) ? lowest : s;
+      };
+      const auto better = [&](std::int32_t a, std::int32_t b) {
+        const float ka = key(a), kb = key(b);
+        return ka > kb || (ka == kb && a < b);
+      };
+      std::uint64_t placed = 0;  // the tiles the regions before this one selected
+      for (std::uint32_t r = 0; r < ZETHUS_VSA_SELECT_MAX_REGIONS; ++r) {
+        const std::int64_t start = regions[3 * r], stop = regions[3 * r + 1], keep = regions[3 * r + 2];
+        if (stop <= start || start < static_cast<std::int64_t>(prefix) || stop > static_cast<std::int64_t>(tiles) || keep < 1) continue;
+        ids.resize(static_cast<std::size_t>(stop - start));
+        std::iota(ids.begin(), ids.end(), static_cast<std::int32_t>(start));
+        const std::size_t kept = std::min<std::size_t>(static_cast<std::size_t>(keep), ids.size());
+        std::partial_sort(ids.begin(), ids.begin() + static_cast<std::ptrdiff_t>(kept), ids.end(), better);
+        std::sort(ids.begin(), ids.begin() + static_cast<std::ptrdiff_t>(kept));
+        for (std::size_t i = 0; i < kept; ++i) {
+          const std::uint64_t slot = prefix + placed + i;
+          if (slot < tiles) out[slot] = ids[i];  // a table that keeps more tiles than the video has is cut at the end of the row
+        }
+        placed += kept;
+      }
+    }
+  }
+  return {};
+}
+
+// CONVERT_ROWS (ABI 1.14): the source widened to float32 (exact for every type), the affine step when asked for, and one rounding to the type of
+// the result (store_row: nearest even, a NaN quieted). x * factor and the addition of shift are two float32 operations, each rounded, as the
+// definition in backend.h says and as the engine's own widening computes them, so contraction into a fused multiply-add is off for the function (a
+// fused result differs in the last bit; the device kernels switch it off for theirs, which HIP's __fmul_rn and __fadd_rn do not do by themselves).
+#if defined(_MSC_VER)
+#pragma fp_contract(off)
+#endif
+Status run_convert_rows(const OpProblem& p, const OpOperands& o) {
+  const auto rows = static_cast<std::uint64_t>(p.rows);
+  const auto cols = static_cast<std::uint64_t>(p.cols);
+  const bool affine = p.has(ZETHUS_CONVERT_AFFINE);
+  const float* factor = affine ? static_cast<const float*>(o.ptr[2]) : nullptr;
+  const float* shift = affine ? static_cast<const float*>(o.ptr[3]) : nullptr;
+  std::vector<float> row(static_cast<std::size_t>(cols));
+  for (std::uint64_t r = 0; r < rows; ++r) {
+    load_row(p.aux_dtype, o.ptr[0], r * cols, cols, row.data());
+    if (affine) {
+      for (std::size_t c = 0; c < row.size(); ++c) {
+        const float scaled = row[c] * factor[c];
+        row[c] = scaled + shift[c];
+      }
+    }
+    store_row(p.dtype, o.ptr[1], r * cols, cols, row.data());
+  }
+  return {};
+}
+#if defined(_MSC_VER)
+#pragma fp_contract(on)
+#endif
+
 // HEAD_ROPE (ABI 1.11): the head's weighted RMS norm and the partial rotation, with the rounding points of the chain it replaces
 // (ROW_NORM with RMS and WEIGHT, the exchange GEMM, MUL by cos, MUL by sin, ADD: each stores its result in the activation type), so that
 // the chain on this reference and this operation give the same values. The squares are summed in double and the mean is rounded to float32,
@@ -901,6 +983,8 @@ Status host_op_run(const OpProblem& p, const OpOperands& o) {
     case OpKind::DequantAcc: return run_dequant_acc(p, o);
     case OpKind::HeadRope: return run_head_rope(p, o);
     case OpKind::SwigluAcc: return run_swiglu_acc(p, o);
+    case OpKind::VsaSelect: return run_vsa_select(p, o);
+    case OpKind::ConvertRows: return run_convert_rows(p, o);
   }
   return make_error(Errc::Unsupported, strf("the host reference has no implementation of %s", describe_op(p).c_str()));
 }

@@ -1,5 +1,6 @@
 // The VSA attention of FastH3 Omni (Z-148), run natively: the glue between the transformer's attention seam (h3_block.hpp's
-// AttentionProvider, h3_pipeline.hpp's SparseAttention) and the device operations of ABI 1.4 to 1.8, with the selection on the host.
+// AttentionProvider, h3_pipeline.hpp's SparseAttention) and the device operations of ABI 1.4 to 1.8 and 1.13, with the selection on the device
+// where the backend has VSA_SELECT and on the host where it has not.
 //
 // What one layer's attention is, as backend/engine/models/minimax_h3/vsa/attention.py (VSAAttention._heads) defines it. The packed rows are
 // cut into tiles of 128 (vsa_layout.hpp: the dense segments first, each chunked on its own, then the video's boxes), and
@@ -20,11 +21,23 @@
 //   GATHER_TILES      the query, key and value rows move into tile order (padding zeroed)                           device
 //   TRIP_POOL         the mean, maximum and minimum of every tile of each of the three, float32 [heads, tiles, 384]  device
 //   GEMM (F32)        scores = alpha * Qmean . Kmean^T, one batched product over the heads, alpha = 128 ** -0.5      device
-//   (download)        the scores come to the host
-//   SOFTMAX_ROWS, GEMM (F32)  coarse = softmax(scores) . Vmean, queued behind the download so that it runs while the host selects   device
-//   (host)            the selection: the index table (the key tiles of every query tile, ascending) and its counts   host
+//   VSA_SELECT        the selection: the index table's kept entries (the key tiles of every video query tile, ascending),  device
+//                     read from the scores before the softmax below overwrites them (ABI 1.13)
+//   SOFTMAX_ROWS, GEMM (F32)  coarse = softmax(scores) . Vmean, in place over the scores                              device
 //   VEDA_SPARSE_ATTN  the fine attention over the kept tiles, defined by the reference's bits                       device
 //   SCATTER_GATED     the fine rows go back to the packed order with the gated coarse branch added, one rounding     device
+//
+// Nothing of that comes to the host, so a layer queues without waiting; the index table's other entries (every row's prefix tiles, and a
+// prefix row's whole list) and the counts are written once, when the first chunk of the job makes its scratch, and the operation writes only
+// the kept ones. The same layer with the selection on the host (VsaOptions::device_select, a backend that refuses VSA_SELECT, a layer the
+// selection tap reads) runs, after the scores,
+//
+//   (download)        the scores come to the host: the one place the layer waits for the device, and where a cancel is asked
+//   SOFTMAX_ROWS, GEMM (F32)  as above, queued behind the download so that it runs while the host selects             device
+//   (host)            the selection: the index table (the key tiles of every query tile, ascending) and its counts   host
+//   (upload)          the two tables go up
+//
+// and the tables are the same bits (VSA_SELECT is defined as the host's selection, and the backends' tests hold the two to the word).
 //
 // Not bit-identical to the engine and not meant to be: the engine runs its own Triton kernel for the fine part (64-row blocks, an online
 // softmax over 64 keys), the operation here is the 32-key sparse kernel the backend defines, so the two differ by the bf16 rounding of the
@@ -96,6 +109,13 @@ struct VsaOptions {
   std::uint64_t tiled_bytes{256ULL << 20};
   // Threads of the host selection; 0 is the machine's (select_vsa_tiles).
   std::uint32_t selection_threads{0};
+  // Where the key tiles are chosen; the tables are the same bits on both. Auto: on the device where the backend has VSA_SELECT, which a job
+  // finds out by queueing the operation for its first chunk (a backend that refuses it leaves the job on the host, and the receipt says why);
+  // a layer the selection tap reads is selected on the host, which has the scores. Off: on the host, always. On: on the device, and a job
+  // whose backend refuses the operation fails. While this is Auto the environment variable ZETHUS_H3_VSA_SELECT ("off" or "on") decides: a
+  // diagnostic knob and not a setting.
+  enum class DeviceSelect : std::uint8_t { Auto, Off, On };
+  DeviceSelect device_select{DeviceSelect::Auto};
   // What `auto` asks of the module (SparseAttention::advise). False, the default, is the Lead's ruling of 2026-10-29 (MAILBOX 23:05): `auto`
   // runs dense flash at every length until a visual-quality gate approves the sparse attention at product length, and says so on the receipt;
   // a job that asks for 'vsa' by name runs it. True serves every job the layout can tile (a diagnostic the core sets from the environment,
@@ -117,9 +137,15 @@ struct VsaStats {
   std::uint64_t chunks{0};               // launches of the sparse attention (one per chunk of heads)
   std::uint64_t kept_tiles{0};           // key tiles the tables listed, summed over every query tile of every head
   std::uint64_t dense_tiles{0};          // what dense attention over the same tiles lists: tiles * tiles per head
+  // Where the selection ran, in chunks: on the device (VSA_SELECT) or on the host (the scores downloaded, the tables uploaded). When a job that
+  // could have chosen the device did not because the backend or the layout refused the operation, the refusal as the job heard it.
+  std::uint64_t device_selected_chunks{0};
+  std::uint64_t host_selected_chunks{0};
+  std::string select_refused;
   // Where the host time went, summed over the job's chunks: waiting for the device through the scores' download (everything queued before
   // it: the layer's projections, the gathers, the pooling and the scores), the selection itself, the tables' upload, and inside the backend's
   // calls that queue an operation (`ops` of them: a plugin whose launches wait shows its cost here, per launch, apart from the device's work).
+  // The first three are the host selection's: a chunk selected on the device has none of them.
   double wait_ms{0.0};
   double select_ms{0.0};
   double upload_ms{0.0};
