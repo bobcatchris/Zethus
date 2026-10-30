@@ -267,3 +267,47 @@ ZT_TEST(ltx25_joint_stream_hip, resident_block_gives_the_reference_velocities_bi
     std::printf("  speed-up of a resident forward over the reference: %.2fx\n", reference.wall / second.wall);
   }
 }
+
+// A job maps the checkpoint afresh. The system's file cache may hold every page of it, and the new mapping still has none: the first touch of
+// each 4 KiB page is a fault the reading thread waits out, and a block is 0.4 GB. This is the first forward of a job, with the checkpoint's
+// pages in the cache and not in the new mapping, against the forward after it: what the pages cost, and (with the prefault hints) what the
+// helper threads take off the reader. The velocities must be the same bits in both.
+ZT_TEST(ltx25_joint_stream_hip, the_first_forward_on_a_fresh_mapping_gives_the_velocities_of_a_mapped_one) {
+  const std::filesystem::path checkpoint_path = golden::need_checkpoint();
+  zethus::host::Context ctx = hip_context();
+  const JointDims dims;
+
+  for (const Case& c : cases()) {
+    const Inputs inputs(c);
+    const JointInputs joint = inputs.joint(c);
+    std::printf("LTX 2.5 joint forward on a fresh mapping, bfloat16, real weights, %u blocks:\n", dims.video.layers);
+
+    JointResult warmed;
+    {
+      // Reads the file into the system's cache (and into this process' pages); the mapping is dropped at the end of the scope.
+      zethus::Result<zethus::SafetensorsFile> checkpoint = zethus::SafetensorsFile::open(checkpoint_path);
+      ZT_REQUIRE_OK(checkpoint);
+      zethus::ltx25::CheckpointJointSource source(checkpoint.value());
+      zethus::Result<Ltx25JointModel> made = Ltx25JointModel::create(ctx, dims, zethus::DType::BF16, source);
+      ZT_REQUIRE_OK(made);
+      Ltx25JointModel model = std::move(made).value();
+      const Timed first = forward(model, joint);
+      report("cache warming", c, first, model.weight_decode_counts());
+      warmed = first.result;
+    }
+
+    zethus::Result<zethus::SafetensorsFile> checkpoint = zethus::SafetensorsFile::open(checkpoint_path);
+    ZT_REQUIRE_OK(checkpoint);
+    zethus::ltx25::CheckpointJointSource source(checkpoint.value());
+    zethus::Result<Ltx25JointModel> made = Ltx25JointModel::create(ctx, dims, zethus::DType::BF16, source);
+    ZT_REQUIRE_OK(made);
+    Ltx25JointModel model = std::move(made).value();
+    const Timed fresh = forward(model, joint);
+    report("fresh mapping", c, fresh, model.weight_decode_counts());
+    const Timed mapped = forward(model, joint);
+    report("mapped, again", c, mapped, model.weight_decode_counts());
+    expect_same("fresh mapping", warmed, fresh.result);
+    expect_same("mapped, again", warmed, mapped.result);
+    std::printf("  what the fresh mapping cost the first forward: %.3f s\n", fresh.wall - mapped.wall);
+  }
+}

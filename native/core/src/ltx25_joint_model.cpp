@@ -81,6 +81,20 @@ Result<std::unique_ptr<CrossWeightSource>> CheckpointJointSource::cross_block(st
   return std::unique_ptr<CrossWeightSource>(std::make_unique<CheckpointCrossSource>(file_, index));
 }
 
+void CheckpointJointSource::will_need_block(std::uint32_t index) {
+  try {
+    if (!prefaulter_made_) {
+      prefaulter_made_ = true;
+      prefaulter_ = make_prefaulter("ZETHUS_LTX_PREFAULT");
+    }
+    if (!prefaulter_) return;
+    // "transformer_blocks.1." must not take block 10 along, hence the dot
+    prefault_tensors(*prefaulter_, file_, std::string(kKeyPrefix) + "transformer_blocks." + std::to_string(index) + ".");
+  } catch (...) {
+    // a hint: the reader faults the pages in itself
+  }
+}
+
 // ======================================================================================================== Impl
 
 struct Ltx25JointModel::Impl {
@@ -97,6 +111,20 @@ struct Ltx25JointModel::Impl {
   // The block every forward streams through (BlockOptions::Residency::Resident): made with the first block of the first forward, then given the
   // weights of each later block. Empty until then, and again when the model runs the reference path.
   std::optional<Ltx25JointBlock> resident;
+
+  // How many blocks the source has been told about (JointModelWeightSource::will_need_block): the blocks [0, hinted). The pages of a mapping
+  // are made ready once, ahead of the first forward's reads (the later forwards find them mapped), so each block is hinted once.
+  std::uint32_t hinted{0};
+  // BlockOptions::prefault_blocks, unless the diagnostic variable turns the hints off: how many blocks ahead of the one loaded the source is
+  // told about (0 = never).
+  std::uint32_t prefault_window() const {
+    const char* text = std::getenv("ZETHUS_LTX_PREFAULT");
+    return text != nullptr && std::string_view(text) == "0" ? 0U : options.prefault_blocks;
+  }
+  // Tells the source which blocks are wanted: [hinted, upto), at most the model's blocks.
+  void hint_blocks(std::uint32_t upto) {
+    for (; hinted < upto && hinted < dims.video.layers; ++hinted) source->will_need_block(hinted);
+  }
 
   // Whether blocks stay resident: the option, else the diagnostic environment variable, else yes (read at every forward, so a test can change it
   // between two).
@@ -237,9 +265,12 @@ Result<JointResult> Ltx25JointModel::Impl::run(const JointInputs& in, bool captu
   // use and every later block's weights written into its buffers. Recreate: a block made for each use and freed after its run.
   const bool keep_resident = resident_blocks();
   if (!keep_resident) resident.reset();  // a model switched to the reference path gives its block back
+  const std::uint32_t window = prefault_window();
   for (std::uint32_t i = 0; i < dims.video.layers; ++i) {
     if (auto s = stop(); !s) return std::move(s).take_error();
     const std::string what = strf("block %u", i);
+    // The pages of the blocks that come are made ready by the source's helper threads, a window of blocks ahead of the one loaded.
+    if (window != 0) hint_blocks(i + 1 + window);
     const auto load_started = std::chrono::steady_clock::now();
     Result<std::unique_ptr<BlockWeightSource>> video_source = source->stream(Stream::Video).block(i);
     if (!video_source) return stage_error(what.c_str(), std::move(video_source).take_error());
@@ -382,6 +413,8 @@ Result<Ltx25JointModel> Ltx25JointModel::create(host::Context& context, const Jo
   impl->act = activation;
   impl->options = options;
   impl->source = &weights;
+  // The first blocks' pages are made ready while the heads' layers are read, and the job's setup goes on after.
+  if (const std::uint32_t window = impl->prefault_window(); window != 0) impl->hint_blocks(window);
 
   Result<Ltx25Model> video = Ltx25Model::create(context, dims.video, activation, weights.stream(Stream::Video), options);
   if (!video) return stage_error("video stream", std::move(video).take_error());

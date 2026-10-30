@@ -311,7 +311,7 @@ Status StageOps::check_encoded_layer(const std::string& what, const EncodedLinea
                                                   dtype_name(act)));
   }
   const std::uint64_t want_bytes = static_cast<std::uint64_t>(w.out_features) * w.in_features * dtype_size(act);
-  if (w.weight == nullptr || w.weight_bytes != want_bytes) {
+  if (w.weight_data().data() == nullptr || w.weight_data().size() != want_bytes || w.weight_bytes != want_bytes) {
     return make_error(Errc::InvalidArgument, strf("%s holds %llu weight bytes, expected %llu", what.c_str(),
                                                   static_cast<unsigned long long>(w.weight_bytes),
                                                   static_cast<unsigned long long>(want_bytes)));

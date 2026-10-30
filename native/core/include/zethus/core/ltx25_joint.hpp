@@ -255,6 +255,10 @@ class JointModelWeightSource {
   virtual Result<LinearWeights> cross_head_linear(Stream which, CrossHeadLinear slot) = 0;
   // The cross attention's weights of block `index`; the source must stay valid until the block has been created.
   virtual Result<std::unique_ptr<CrossWeightSource>> cross_block(std::uint32_t index) = 0;
+  // A hint: block `index` (both streams' weights and the cross attention's) is wanted soon. A source over a memory-mapped checkpoint has helper
+  // threads read its pages (zethus::Prefaulter) so that the reader does not wait out a fault for each 4 KiB of them; any other source does
+  // nothing. It never fails and never changes what the reads return.
+  virtual void will_need_block(std::uint32_t index) { (void)index; }
 };
 
 // Reads the joint model from the distilled transformer checkpoint. `file` must outlive the source and everything made from it.
@@ -265,11 +269,16 @@ class CheckpointJointSource final : public JointModelWeightSource {
   ModelWeightSource& stream(Stream which) override { return which == Stream::Video ? static_cast<ModelWeightSource&>(video_) : audio_; }
   Result<LinearWeights> cross_head_linear(Stream which, CrossHeadLinear slot) override;
   Result<std::unique_ptr<CrossWeightSource>> cross_block(std::uint32_t index) override;
+  // The tensors under "model.diffusion_model.transformer_blocks.<index>." are queued on the source's helper threads (ZETHUS_LTX_PREFAULT: "0" has
+  // no hints, a number names the threads). The threads are made with the first hint and joined with the source.
+  void will_need_block(std::uint32_t index) override;
 
  private:
   const SafetensorsFile& file_;
   CheckpointModelSource video_;
   CheckpointModelSource audio_;
+  std::unique_ptr<Prefaulter> prefaulter_;
+  bool prefaulter_made_{false};
 };
 
 // What each stream is given for a pass: the single-stream inputs (the stream's own tokens, positions, text context and noise

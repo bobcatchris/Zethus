@@ -117,6 +117,13 @@ struct BlockOptions {
   // ("recreate" or "resident") decides, a diagnostic knob and not a setting.
   enum class Residency : std::uint8_t { Auto, Resident, Recreate };
   Residency residency{Residency::Auto};
+
+  // How many blocks ahead of the one being loaded the LTX joint model tells its weight source about (JointModelWeightSource::will_need_block), so
+  // that the source's helper threads read the pages of the memory-mapped checkpoint before the model gets to them. A job maps the checkpoint
+  // afresh: with every page in the system's cache and none in the new mapping, the first touch of each 4 KiB page is a fault the reading thread
+  // waits out, and 23 GB of blocks are six million of them (6 s of the first forward, 1.6 s of a forward once the pages are in). 0 turns the
+  // hints off; ZETHUS_LTX_PREFAULT ("0", or the number of helper threads) is the diagnostic switch. The reads return the same bytes either way.
+  std::uint32_t prefault_blocks{8};
 };
 
 struct BlockInputs {

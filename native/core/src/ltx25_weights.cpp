@@ -408,16 +408,29 @@ Status read_layer(const SafetensorsFile& file, const std::string& stem, std::opt
       return make_error(Errc::Unsupported, strf("the weight %s is stored as %s, not int8: there is nothing to decode on a device",
                                                 quoted(weight_key).c_str(), dtype_name(winfo.dtype)));
     }
-    Result<std::vector<float>> values = reader.floats(weight_key, winfo);
-    if (!values) return std::move(values).take_error();
-    out.weight = std::move(values).value();
     out.rotation_group = 0;
-    if (storage) {  // a layer stored in a float type is small next to the quantized ones; it is encoded after its read
-      const std::vector<std::byte> bytes = detail::encode(*storage, out.weight);
-      encoded.weight_bytes = bytes.size();
-      encoded.weight.reset(new std::byte[bytes.size()]);
-      std::memcpy(encoded.weight.get(), bytes.data(), bytes.size());
-      out.weight = {};
+    if (storage && winfo.dtype == *storage) {
+      // Stored in the type the stage holds: the values are already what the device is fed, so the bytes stay where the checkpoint has them
+      // (a view into the mapped file). Decoding to float32 and encoding back is the identity for these, at 8 bytes of traffic per value.
+      if (winfo.element_count > kMaxLayerElements) {
+        return make_error(Errc::LimitExceeded, strf("tensor %s has %llu elements, more than a block layer may have", quoted(weight_key).c_str(),
+                                                    static_cast<unsigned long long>(winfo.element_count)));
+      }
+      Result<std::span<const std::byte>> raw = reader.bytes(winfo);
+      if (!raw) return std::move(raw).take_error();
+      encoded.mapped = raw.value();
+      encoded.weight_bytes = raw.value().size();
+    } else {
+      Result<std::vector<float>> values = reader.floats(weight_key, winfo);
+      if (!values) return std::move(values).take_error();
+      out.weight = std::move(values).value();
+      if (storage) {  // a layer stored in a float type is small next to the quantized ones; it is encoded after its read
+        const std::vector<std::byte> bytes = detail::encode(*storage, out.weight);
+        encoded.weight_bytes = bytes.size();
+        encoded.weight.reset(new std::byte[bytes.size()]);
+        std::memcpy(encoded.weight.get(), bytes.data(), bytes.size());
+        out.weight = {};
+      }
     }
   }
 
@@ -479,6 +492,53 @@ Result<std::vector<float>> read_vector(const SafetensorsFile& file, const std::s
   Result<const TensorInfo*> info = reader.need(key);
   if (!info) return std::move(info).take_error();
   return reader.floats(key, *info.value());
+}
+
+// ------------------------------------------------------------------------------------------------ making the pages ready
+
+std::vector<std::pair<std::uint64_t, std::uint64_t>> tensor_ranges(const SafetensorsFile& file, std::string_view prefix) {
+  std::vector<std::pair<std::uint64_t, std::uint64_t>> runs;
+  for (const TensorInfo& tensor : file.index().tensors) {
+    if (tensor.nbytes == 0 || !std::string_view(tensor.name).starts_with(prefix)) continue;
+    runs.emplace_back(tensor.file_offset, tensor.nbytes);
+  }
+  // The index lists the tensors in the checkpoint's key order, which need not be the order they lie in the file.
+  std::sort(runs.begin(), runs.end());
+  std::vector<std::pair<std::uint64_t, std::uint64_t>> joined;
+  joined.reserve(runs.size());
+  for (const auto& [offset, length] : runs) {
+    if (!joined.empty() && joined.back().first + joined.back().second >= offset) {
+      const std::uint64_t end = std::max(joined.back().first + joined.back().second, offset + length);
+      joined.back().second = end - joined.back().first;
+    } else {
+      joined.emplace_back(offset, length);
+    }
+  }
+  return joined;
+}
+
+std::unique_ptr<Prefaulter> make_prefaulter(const char* variable) {
+  unsigned threads = 0;  // the machine's suggestion
+  if (const char* text = std::getenv(variable); text != nullptr && *text != '\0') {
+    if (std::string_view(text) == "0") return nullptr;
+    const unsigned long named = std::strtoul(text, nullptr, 10);
+    if (named > 0 && named <= 64) threads = static_cast<unsigned>(named);
+  }
+  try {
+    return std::make_unique<Prefaulter>(threads);
+  } catch (...) {
+    return nullptr;  // a hint: the reader faults the pages in itself
+  }
+}
+
+void prefault_tensors(Prefaulter& prefaulter, const SafetensorsFile& file, std::string_view prefix) noexcept {
+  try {
+    const std::shared_ptr<const MappedFile> mapping = file.mapping();
+    if (!mapping) return;
+    for (const auto& [offset, length] : tensor_ranges(file, prefix)) prefaulter.queue(mapping, offset, length);
+  } catch (...) {
+    // a hint: the reader reads what the helpers did not get to, a fault at a time
+  }
 }
 
 }  // namespace zethus::ltx25

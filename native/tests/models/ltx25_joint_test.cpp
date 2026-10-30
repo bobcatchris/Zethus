@@ -1226,6 +1226,7 @@ class RandomJoint final : public JointModelWeightSource {
   }
   Result<std::unique_ptr<CrossWeightSource>> cross_block(std::uint32_t index) override {
     requested_cross.push_back(index);
+    hinted_at_request.push_back(hinted.size());
     if (index == fail_cross) return make_error(Errc::Io, "synthetic cross block failure");
     if (int8_) return std::unique_ptr<CrossWeightSource>(std::make_unique<Int8Cross>(dims_.video.block, dims_.audio.block, dims_.cross, cross_seed(index)));
     return std::unique_ptr<CrossWeightSource>(std::make_unique<RandomCross>(dims_.video.block, dims_.audio.block, dims_.cross, cross_seed(index)));
@@ -1243,6 +1244,10 @@ class RandomJoint final : public JointModelWeightSource {
   void (*edit_head)(LinearWeights&){nullptr};
   std::uint32_t fail_cross{0xFFFFFFFFU};
   std::vector<std::uint32_t> requested_cross;
+  // The blocks the model said it would want, in the order it said so, and how many it had said when each block's cross weights were asked for.
+  void will_need_block(std::uint32_t index) override { hinted.push_back(index); }
+  std::vector<std::uint32_t> hinted;
+  std::vector<std::size_t> hinted_at_request;
 
  private:
   JointDims dims_;
@@ -2176,4 +2181,113 @@ ZT_TEST(ltx25_joint, the_model_streams_its_blocks_through_one_resident_block_and
       ZT_CHECK(decoded_as(remade.value().weight_decode_counts(), 0, 0));
     }
   }
+}
+
+// The pages of a mapped checkpoint are made ready ahead of the reads: the model tells its source which blocks come, a window ahead of the block
+// it loads and each block once, and what a forward computes does not depend on whether it did.
+ZT_TEST(ltx25_joint, the_model_tells_its_source_which_blocks_come_a_window_ahead_and_each_once) {
+  JointDims dims = small_joint();
+  dims.video.layers = dims.audio.layers = 5;
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 107);
+  host::Context ctx = mock_context();
+  const auto said = [](const std::vector<std::uint32_t>& got, std::vector<std::uint32_t> want) { return got == want; };
+
+  JointResult reference;
+  {  // a window of two: blocks [0, 2) when the model is made, then block i + 2 before block i is loaded
+    RandomJoint weights(dims, 111);
+    BlockOptions options;
+    options.prefault_blocks = 2;
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::F32, weights, options);
+    ZT_REQUIRE_OK(model);
+    ZT_CHECK(said(weights.hinted, {0, 1}));
+    Result<JointResult> first = model.value().run(data.view(), false);
+    ZT_REQUIRE_OK(first);
+    ZT_CHECK(said(weights.hinted, {0, 1, 2, 3, 4}));
+    ZT_CHECK((weights.hinted_at_request == std::vector<std::size_t>{3, 4, 5, 5, 5}));  // the window ahead of each block, then all there are
+    // the pages stay mapped for the forwards after the first: nothing is said again
+    Result<JointResult> second = model.value().run(data.view(), false);
+    ZT_REQUIRE_OK(second);
+    ZT_CHECK(said(weights.hinted, {0, 1, 2, 3, 4}));
+    ZT_CHECK(same_bits(second.value().video_velocity, first.value().video_velocity));
+    reference = std::move(first).value();
+  }
+  {  // the default window covers a model this small when it is made
+    RandomJoint weights(dims, 111);
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::F32, weights);
+    ZT_REQUIRE_OK(model);
+    ZT_CHECK(said(weights.hinted, {0, 1, 2, 3, 4}));
+  }
+  {  // no window: never, and the same velocities
+    RandomJoint weights(dims, 111);
+    BlockOptions options;
+    options.prefault_blocks = 0;
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::F32, weights, options);
+    ZT_REQUIRE_OK(model);
+    Result<JointResult> run = model.value().run(data.view(), false);
+    ZT_REQUIRE_OK(run);
+    ZT_CHECK(weights.hinted.empty());
+    ZT_CHECK(same_bits(run.value().video_velocity, reference.video_velocity));
+    ZT_CHECK(same_bits(run.value().audio_velocity, reference.audio_velocity));
+  }
+  {  // the diagnostic variable turns the hints off whatever the option says
+    const EnvVariable off("ZETHUS_LTX_PREFAULT", "0");
+    RandomJoint weights(dims, 111);
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::F32, weights);
+    ZT_REQUIRE_OK(model);
+    Result<JointResult> run = model.value().run(data.view(), false);
+    ZT_REQUIRE_OK(run);
+    ZT_CHECK(weights.hinted.empty());
+    ZT_CHECK(same_bits(run.value().video_velocity, reference.video_velocity));
+  }
+}
+
+// What a prefault is asked to read: the byte ranges of the tensors under a name prefix, in file order, joined where they touch, and nothing of
+// a neighbour whose name only starts the same ("blocks.1." is not "blocks.10.").
+ZT_TEST(ltx25_joint, the_ranges_of_a_blocks_tensors_are_the_blocks_and_only_the_blocks) {
+  const auto floats = [](std::size_t count, float value) { return f32_bytes(std::vector<float>(count, value)); };
+  // the file's order is not the model's: block 10 comes first, block 2 last, and an unrelated tensor sits inside block 1
+  const std::vector<TensorSpec> tensors = {
+      {"model.x.blocks.10.a", "F32", {100}, floats(100, 1.0F)}, {"model.x.blocks.10.b", "F32", {60}, floats(60, 2.0F)},
+      {"model.x.blocks.1.a", "F32", {10}, floats(10, 3.0F)},    {"model.x.other", "F32", {7}, floats(7, 4.0F)},
+      {"model.x.blocks.1.b", "F32", {20}, floats(20, 5.0F)},    {"model.x.blocks.2.a", "F32", {5}, floats(5, 6.0F)},
+  };
+  const std::filesystem::path path = write_safetensors("ranges.safetensors", tensors);
+  Result<SafetensorsFile> file = SafetensorsFile::open(path);
+  ZT_REQUIRE_OK(file);
+  const auto where = [&](const char* name) {
+    const TensorInfo* info = file.value().index().find(name);
+    ZT_REQUIRE(info != nullptr);
+    return *info;
+  };
+  const auto total = [](const std::vector<std::pair<std::uint64_t, std::uint64_t>>& ranges) {
+    std::uint64_t bytes = 0;
+    for (const auto& range : ranges) bytes += range.second;
+    return bytes;
+  };
+
+  // block 10's two tensors lie one after the other: one range
+  const auto block10 = tensor_ranges(file.value(), "model.x.blocks.10.");
+  ZT_CHECK_EQ(block10.size(), std::size_t{1});
+  if (block10.size() == 1) {
+    ZT_CHECK_EQ(block10[0].first, where("model.x.blocks.10.a").file_offset);
+    ZT_CHECK_EQ(block10[0].second, std::uint64_t{160} * 4);
+  }
+  // block 1's are two ranges with the unrelated tensor between them, and nothing of block 10's 160 floats
+  const auto block1 = tensor_ranges(file.value(), "model.x.blocks.1.");
+  ZT_CHECK_EQ(block1.size(), std::size_t{2});
+  ZT_CHECK_EQ(total(block1), std::uint64_t{30} * 4);
+  if (block1.size() == 2) {
+    ZT_CHECK_EQ(block1[0].first, where("model.x.blocks.1.a").file_offset);
+    ZT_CHECK_EQ(block1[0].second, std::uint64_t{10} * 4);
+    ZT_CHECK_EQ(block1[1].first, where("model.x.blocks.1.b").file_offset);
+    ZT_CHECK_EQ(block1[1].second, std::uint64_t{20} * 4);
+    ZT_CHECK_EQ(block1[1].first - (block1[0].first + block1[0].second), std::uint64_t{7} * 4);
+  }
+  ZT_CHECK_EQ(total(tensor_ranges(file.value(), "model.x.blocks.2.")), std::uint64_t{5} * 4);
+  // every tensor of the file is one run, with the whole file's data in it
+  const auto everything = tensor_ranges(file.value(), "model.x.");
+  ZT_CHECK_EQ(everything.size(), std::size_t{1});
+  ZT_CHECK_EQ(total(everything), std::uint64_t{202} * 4);
+  ZT_CHECK(tensor_ranges(file.value(), "model.y.").empty());
+  ZT_CHECK(tensor_ranges(file.value(), "model.x.blocks.3.").empty());
 }

@@ -25,9 +25,11 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "zethus/formats/safetensors.hpp"
+#include "zethus/runtime/prefault.hpp"
 #include "zethus/runtime/result.hpp"
 
 namespace zethus::ltx25 {
@@ -88,9 +90,15 @@ struct EncodedLinear {
   DType storage{DType::F32};
   std::uint64_t weight_bytes{0};
   std::unique_ptr<std::byte[]> weight;
+  // Instead of `weight`: the bytes where the checkpoint keeps them (a view into the memory-mapped file), for a float layer the file stores in
+  // the very type the device will hold it in. There is nothing to convert and nothing to copy: the 1.5 GB of a text projection layer go to the
+  // card from the mapping. Valid while the file's mapping is; like QuantizedLinear::q it must not outlive the file it was read from.
+  std::span<const std::byte> mapped;
   std::vector<float> bias;          // float32; empty when the layer has none
 
-  std::span<const std::byte> weight_data() const noexcept { return {weight.get(), static_cast<std::size_t>(weight_bytes)}; }
+  std::span<const std::byte> weight_data() const noexcept {
+    return weight != nullptr ? std::span<const std::byte>(weight.get(), static_cast<std::size_t>(weight_bytes)) : mapped;
+  }
 };
 
 // `w` stored as `storage` (F32, BF16 or F16); the bytes are what encoding LinearWeights::weight gives, one rounding per value.
@@ -211,5 +219,20 @@ class CheckpointBlockSource final : public BlockWeightSource {
   std::string prefix_;
   Stream stream_;
 };
+
+// ------------------------------------------------------------------------------------------------ making the pages ready
+
+// The byte ranges (offset, length) of the tensors of `file` whose names start with `prefix`, in the order they lie in the file, ranges that
+// touch joined into one. What a zethus::Prefaulter is asked for to have a mapped checkpoint's pages read before the reader gets to them
+// (zethus/runtime/prefault.hpp): the first touch of each 4 KiB page of a fresh mapping is a fault, and one reading thread pays for all of them.
+std::vector<std::pair<std::uint64_t, std::uint64_t>> tensor_ranges(const SafetensorsFile& file, std::string_view prefix);
+
+// Helper threads for the hints of one weight source: the environment variable `variable` ("0" = no hints at all, a number from 1 to 64 =
+// that many threads), else the machine's suggestion (Prefaulter's default). Null when the hints are off. A diagnostic knob and not a setting.
+std::unique_ptr<Prefaulter> make_prefaulter(const char* variable);
+
+// Queues the tensors of `file` under `prefix` on `prefaulter`, in file order. A hint: it never fails, and the reads return the same bytes
+// whether or not the helpers got to the pages first.
+void prefault_tensors(Prefaulter& prefaulter, const SafetensorsFile& file, std::string_view prefix) noexcept;
 
 }  // namespace zethus::ltx25
