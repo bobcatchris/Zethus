@@ -156,7 +156,7 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
             <ArrowLeftRight className="size-3" aria-hidden="true" />
           </button>
         )}
-        <span className="deck-meta">{rackSummary(endUrl, guideFrames, guideMode)}</span>
+        <span className="deck-meta">{rackSummary(endUrl, guideFrames, guideMode, startOverridden ? startUrl : null)}</span>
       </div>
 
       {/* H3 pins its own shape and length (Z-133): size_snap 16, and the 17n + 5 lattice */}

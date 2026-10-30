@@ -289,6 +289,27 @@ check(
     rack.getState().frames === null
 );
 
+console.log("\n== the rack's one-line summary ==");
+// A dropped first frame is a choice about the shot, so the summary has to count it: it used to read
+// "nothing but the prompt" with a picture sitting in the slot.
+check("an empty rack reads 'nothing but the prompt'", lib.rackSummary(null, [], "") === "nothing but the prompt");
+check("a first frame alone is named", lib.rackSummary(null, [], "", "data:x") === "first frame", lib.rackSummary(null, [], "", "data:x"));
+check(
+  "both ends are named, first before last",
+  lib.rackSummary("data:y", [], "", "data:x") === "first frame · last frame",
+  lib.rackSummary("data:y", [], "", "data:x")
+);
+check(
+  "the control clip still joins the line",
+  lib.rackSummary("data:y", ["a", "b"], "V", "data:x") === "first frame · last frame · 2 control frames (Control image)",
+  lib.rackSummary("data:y", ["a", "b"], "V", "data:x")
+);
+check(
+  "the older three-argument call is unchanged",
+  lib.rackSummary("data:y", [], "") === "last frame",
+  lib.rackSummary("data:y", [], "")
+);
+
 console.log("\n== the 360 px budget ==");
 const content = lib.rackContentWidth();
 const column = lib.rackColumnWidth();

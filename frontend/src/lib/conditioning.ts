@@ -98,8 +98,21 @@ export function rackColumnWidth(viewport: number = RACK_NARROW_VIEWPORT_PX): num
   return tracks / RACK_COLUMNS;
 }
 
-/** "Last frame · 24 control frames (V)": what the rack holds, in one line. */export function rackSummary(endUrl: string | null, guideFrames: readonly string[], guideMode: GuideMode): string {
+/**
+ * "First frame · last frame · 24 control frames (V)": what the rack holds, in one line.
+ *
+ * The first frame counts: a slot the director filled in the rack is a choice about the shot, and a summary that
+ * said "nothing but the prompt" while a first frame sat in the rack was simply wrong. `firstFrameUrl` is
+ * optional so the older two-argument call still reads as it did.
+ */
+export function rackSummary(
+  endUrl: string | null,
+  guideFrames: readonly string[],
+  guideMode: GuideMode,
+  firstFrameUrl: string | null = null
+): string {
   const parts: string[] = [];
+  if (firstFrameUrl) parts.push("first frame");
   if (endUrl) parts.push("last frame");
   if (guideFrames.length > 0) {
     const mode = GUIDE_MODES.find((m) => m.id === guideMode)?.label ?? "no control";
