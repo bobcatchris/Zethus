@@ -86,6 +86,15 @@ struct BlockOptions {
   // on the card, 104 to 128 and 102 to 123 TOPS at FastH3's shapes) and then the backend's first that fits. When it is empty the
   // environment variable ZETHUS_H3_INT8_GEMM names one.
   std::string int8_gemm_implementation;
+  // How an H3 block normalises and rotates its q and k (ABI 1.11). The reference is the chain of the engine's own graph, kept as separate
+  // operations: a weighted RMS norm over every head, a product with the exchange matrix, two products with the expanded cos and sin tables and
+  // a sum (five passes over q, and five over k, each of them a round trip through memory). HEAD_ROPE does all of it in one pass over each
+  // tensor and rounds where the chain rounds, so the results are the same bits. Auto uses it when the backend has the operation for this
+  // activation type and head width (it asks with a probe at create) and the run does not capture stages (the capture reads the tensor between
+  // the norm and the rotation); Off keeps the chain; On insists (create fails when the backend cannot). When this is Auto the environment
+  // variable ZETHUS_H3_HEAD_ROPE ("off" or "on") decides, a diagnostic knob and not a setting.
+  enum class HeadRope : std::uint8_t { Auto, Off, On };
+  HeadRope head_rope{HeadRope::Auto};
 };
 
 struct BlockInputs {

@@ -103,6 +103,19 @@ class StageOps {
                   const host::Buffer& vec, std::uint64_t scale_row, std::uint64_t shift_row);
   // In place: x = rms_norm(x) * weight over rows of `cols`.
   Status rms_weighted(const host::Buffer& x, std::uint64_t rows, std::uint64_t cols, const host::Buffer& weight);
+
+  // ABI 1.11's HEAD_ROPE: in place, over `tokens` rows of heads * head_dim, every head's weighted RMS norm (`weight`, [head_dim] float32) and
+  // then the split-half RoPE of its first 2 * pairs channels, from the angles `cos` and `sin` ([tokens, pairs] in the activation type).
+  // The same bits as rms_weighted over tokens * heads rows followed by the exchange-matrix product, the two products with the expanded
+  // tables and the sum. Errc::Unsupported means the backend does not run this shape (probe_head_rope has said so before).
+  Status head_rope(const host::Buffer& x, const host::Buffer& weight, const host::Buffer& cos, const host::Buffer& sin, std::uint64_t tokens,
+                   std::uint32_t pairs);
+  // Whether the backend has HEAD_ROPE for this activation type and `pairs` rotated pairs of a head: unknown until probe_head_rope has asked.
+  // It asks with one small operation on scratch buffers (whose contents it does not set: what is asked is what the backend accepts) and
+  // never fails because the operation is missing, only when the scratch cannot be allocated.
+  enum class HeadRopeSupport : std::uint8_t { Unknown, Yes, No };
+  HeadRopeSupport head_rope_support{HeadRopeSupport::Unknown};
+  Status probe_head_rope(std::uint32_t pairs);
   Status bias_add(const host::Buffer& x, DType type, std::uint64_t rows, std::uint64_t cols, const host::Buffer& bias);
   Status gelu(const host::Buffer& x, std::uint64_t rows, std::uint64_t cols);
   // [tokens, heads * head_dim] to head-major [heads, tokens, head_dim], with split RoPE when `cos` and `sin` (float32, [heads, tokens,

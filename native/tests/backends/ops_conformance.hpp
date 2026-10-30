@@ -51,6 +51,7 @@ inline constexpr std::uint32_t kTransposeBias = ZETHUS_CONV_TRANSPOSE_BIAS;
 inline constexpr std::uint32_t kTransposeReplicate0 = ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS0;
 inline constexpr std::uint32_t kTransposeReplicate1 = ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS1;
 inline constexpr std::uint32_t kTransposeReplicate2 = ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS2;
+inline constexpr std::uint32_t kHeadRopeNorm = ZETHUS_HEAD_ROPE_NORM;
 
 inline std::uint64_t as_u64(std::int64_t v) { return static_cast<std::uint64_t>(v); }
 inline std::size_t as_size(std::uint64_t v) { return static_cast<std::size_t>(v); }
@@ -120,6 +121,7 @@ inline const char* op_label(zethus_op_kind kind) {
     case ZETHUS_OP_SCATTER_GATED: return "SCATTER_GATED";
     case ZETHUS_OP_ROTATE_QUANT_INT8: return "ROTATE_QUANT_INT8";
     case ZETHUS_OP_DEQUANT_ACC: return "DEQUANT_ACC";
+    case ZETHUS_OP_HEAD_ROPE: return "HEAD_ROPE";
     default: return "?";
   }
 }
@@ -1862,6 +1864,15 @@ inline zethus_op_desc valid_desc(zethus_op_kind kind) {
       d.cols = 512;
       d.scalar = 256.0;
       break;
+    case ZETHUS_OP_HEAD_ROPE:  // ABI 1.11: bf16 heads (rows are tokens, cols the rotated pairs), the norm's weight over F32 and its eps
+      d.flags = kHeadRopeNorm;
+      d.aux_dtype = static_cast<zethus_dtype>(DType::F32);
+      d.rows = 3;
+      d.cols = 2;
+      d.heads = 2;
+      d.head_dim = 8;
+      d.eps = 1e-6;
+      break;
     case ZETHUS_OP_TILE_SCORES:  // ABI 1.7: F32 features over bf16 weights; heads, head_dim 128, cols 384, the rotation group in scalar
       d.dtype = static_cast<zethus_dtype>(DType::F32);
       d.rows = 0;
@@ -2134,6 +2145,47 @@ inline void op_check_rules(Fixture& f) {
     d.rows = std::int64_t{1} << 62;
     d.cols = 1 << 20;
   });
+  // ABI 1.11: HEAD_ROPE uses rows (the tokens), cols (the rotated pairs), heads, head_dim, dtype and, with NORM, aux_dtype (the norm's weight) and eps
+  // of the 1.1 layout; scalar and every field past it are 0.
+  expect_check(f, valid_desc(ZETHUS_OP_HEAD_ROPE), kOk, "HEAD_ROPE");
+  {
+    zethus_op_desc d = valid_desc(ZETHUS_OP_HEAD_ROPE);
+    d.flags = 0;
+    d.aux_dtype = 0;
+    d.eps = 0.0;
+    expect_check(f, d, kOk, "HEAD_ROPE without the norm");
+    d.cols = d.head_dim / 2;
+    expect_check(f, d, kOk, "HEAD_ROPE rotating every channel of the head");
+  }
+  bad(ZETHUS_OP_HEAD_ROPE, "HEAD_ROPE flag bit 1", "flag", [](zethus_op_desc& d) { d.flags |= 1u << 1; });
+  bad(ZETHUS_OP_HEAD_ROPE, "HEAD_ROPE with NORM and no aux_dtype", "aux_dtype", [](zethus_op_desc& d) { d.aux_dtype = 0; });
+  bad(ZETHUS_OP_HEAD_ROPE, "HEAD_ROPE with NORM and aux_dtype 99", "aux_dtype", [](zethus_op_desc& d) { d.aux_dtype = 99; });
+  bad(ZETHUS_OP_HEAD_ROPE, "HEAD_ROPE without NORM and with an aux_dtype", "aux_dtype", [](zethus_op_desc& d) {
+    d.flags = 0;
+    d.eps = 0.0;
+  });
+  bad(ZETHUS_OP_HEAD_ROPE, "HEAD_ROPE without NORM and with an eps", "eps", [](zethus_op_desc& d) {
+    d.flags = 0;
+    d.aux_dtype = 0;
+  });
+  bad(ZETHUS_OP_HEAD_ROPE, "HEAD_ROPE with a negative eps", "eps", [](zethus_op_desc& d) { d.eps = -1e-6; });
+  bad(ZETHUS_OP_HEAD_ROPE, "HEAD_ROPE with a NaN eps", "eps", [](zethus_op_desc& d) { d.eps = std::nan(""); });
+  bad(ZETHUS_OP_HEAD_ROPE, "HEAD_ROPE with zero rows", "rows", [](zethus_op_desc& d) { d.rows = 0; });
+  bad(ZETHUS_OP_HEAD_ROPE, "HEAD_ROPE with zero pairs", "cols", [](zethus_op_desc& d) { d.cols = 0; });
+  bad(ZETHUS_OP_HEAD_ROPE, "HEAD_ROPE with zero heads", "heads", [](zethus_op_desc& d) { d.heads = 0; });
+  bad(ZETHUS_OP_HEAD_ROPE, "HEAD_ROPE with zero head_dim", "head_dim", [](zethus_op_desc& d) { d.head_dim = 0; });
+  bad(ZETHUS_OP_HEAD_ROPE, "HEAD_ROPE with more pairs than half a head", "pairs", [](zethus_op_desc& d) { d.cols = d.head_dim / 2 + 1; });
+  bad(ZETHUS_OP_HEAD_ROPE, "HEAD_ROPE with a head of one channel", "pairs", [](zethus_op_desc& d) { d.head_dim = 1; });
+  bad(ZETHUS_OP_HEAD_ROPE, "scalar set on HEAD_ROPE", "scalar", [](zethus_op_desc& d) { d.scalar = 2.0; });
+  bad(ZETHUS_OP_HEAD_ROPE, "channels_in set on HEAD_ROPE", "geometry", [](zethus_op_desc& d) { d.channels_in = 4; });
+  bad(ZETHUS_OP_HEAD_ROPE, "attn_batch set on HEAD_ROPE", "attention", [](zethus_op_desc& d) { d.attn_batch = 1; });
+  bad(ZETHUS_OP_HEAD_ROPE, "veda_tile_slots set on HEAD_ROPE", "Veda", [](zethus_op_desc& d) { d.veda_tile_slots = 128; });
+  bad(ZETHUS_OP_HEAD_ROPE, "heads whose extent overflows 64 bits", "overflow", [](zethus_op_desc& d) {
+    d.rows = std::int64_t{1} << 40;
+    d.heads = std::int64_t{1} << 20;
+    d.head_dim = std::int64_t{1} << 10;
+    d.cols = 2;
+  });
   // A descriptor that stops at the 1.1 layout cannot carry the geometry that CONV and DEPTH_TO_SPACE need.
   bad(ZETHUS_OP_CONV, "CONV with a 1.1 sized descriptor", "1.2", [](zethus_op_desc& d) { d.struct_size = ZETHUS_OP_DESC_SIZE_1_1; });
   bad(ZETHUS_OP_DEPTH_TO_SPACE, "DEPTH_TO_SPACE with a 1.1 sized descriptor", "1.2",
@@ -2217,11 +2269,24 @@ inline void op_check_rules(Fixture& f) {
     d.kind = 99;
     expect_check(f, d, kUnsupportedStatus, "an unknown kind", "kind");
     // 1.4 assigned 17 and 18 (the attention operations) and left 19, which 1.8 gave to SCATTER_GATED; 1.5 assigned 20 to 22, 1.6 took 24
-    // and left 23, which 1.7 gave to TILE_SCORES; 1.9 took 25 and 26. Nothing above 26 is assigned, so the first kind nothing owns is 27.
-    d.kind = ZETHUS_OP_DEQUANT_ACC + 1;
+    // and left 23, which 1.7 gave to TILE_SCORES; 1.9 took 25 and 26, 1.11 took 27. Nothing above 27 is assigned, so the first kind nothing
+    // owns is 28.
+    d.kind = ZETHUS_OP_HEAD_ROPE + 1;
     expect_check(f, d, kUnsupportedStatus, "the kind past the last assigned one", "kind");
-    d.kind = ZETHUS_OP_DEQUANT_ACC + 1000;
+    d.kind = ZETHUS_OP_HEAD_ROPE + 1000;
     expect_check(f, d, kUnsupportedStatus, "a kind far past the last assigned one", "kind");
+    // HEAD_ROPE computes F32 or BF16 heads and takes an F32 or BF16 weight for the norm: a well formed descriptor with another type is not
+    // malformed, only not done.
+    d = valid_desc(ZETHUS_OP_HEAD_ROPE);
+    d.dtype = static_cast<zethus_dtype>(DType::F16);
+    expect_check(f, d, kUnsupportedStatus, "HEAD_ROPE over F16", "HEAD_ROPE");
+    d.dtype = static_cast<zethus_dtype>(DType::I8);
+    expect_check(f, d, kUnsupportedStatus, "HEAD_ROPE over I8", "HEAD_ROPE");
+    d = valid_desc(ZETHUS_OP_HEAD_ROPE);
+    d.aux_dtype = static_cast<zethus_dtype>(DType::F16);
+    expect_check(f, d, kUnsupportedStatus, "HEAD_ROPE with an F16 weight", "HEAD_ROPE");
+    d.aux_dtype = static_cast<zethus_dtype>(DType::I32);
+    expect_check(f, d, kUnsupportedStatus, "HEAD_ROPE with an I32 weight", "HEAD_ROPE");
     // ROTATE_QUANT_INT8 rotates a bf16 activation in groups of 256 over F32 scales, DEQUANT_ACC writes F32, BF16 or F16 over F32 scales: a
     // well formed descriptor with another type or group is not malformed, only not done. (Every backend says so from the descriptor alone.)
     d = valid_desc(ZETHUS_OP_ROTATE_QUANT_INT8);
@@ -2380,6 +2445,10 @@ inline void op_check_rules(Fixture& f) {
     d = valid_desc(ZETHUS_OP_ROTATE_QUANT_INT8);
     d.struct_size = ZETHUS_OP_DESC_SIZE_1_1;
     expect_check(f, d, kOk, "ROTATE_QUANT_INT8 with a 1.1 sized descriptor");
+    // ABI 1.11: HEAD_ROPE needs nothing past the 1.1 fields either.
+    d = valid_desc(ZETHUS_OP_HEAD_ROPE);
+    d.struct_size = ZETHUS_OP_DESC_SIZE_1_1;
+    expect_check(f, d, kOk, "HEAD_ROPE with a 1.1 sized descriptor");
 
     // ABI 1.4 grew the struct, and a host built against 1.2 or 1.3 still sends the 1.2 layout: the geometry it carries is read.
     for (const zethus_op_kind kind : {ZETHUS_OP_CONV, ZETHUS_OP_DEPTH_TO_SPACE, ZETHUS_OP_CONV_TRANSPOSE}) {

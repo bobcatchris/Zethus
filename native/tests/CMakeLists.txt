@@ -118,6 +118,14 @@ zethus_add_test(w8a8_ops_test
     SOURCES backends/w8a8_ops_test.cpp
     LIBS zethus_backend_kit)
 
+# HEAD_ROPE (ABI 1.11), the norm and the partial rotation of a FastH3 query or key head in one pass: the descriptor rules, the buffer list, the
+# host reference held to the definition of the header written again and, bit for bit (the signs of zeros included), to the chain it replaces run
+# operation by operation on the host reference (ROW_NORM, the exchange product through the host GEMM, MUL, MUL, ADD). CPU only, no plugin, no
+# lease.
+zethus_add_test(head_rope_test
+    SOURCES backends/head_rope_test.cpp
+    LIBS zethus_backend_kit)
+
 # The conformance suite against the host-only mock plugin, on every build and every machine.
 zethus_add_test(mock_backend_test
     SOURCES backends/mock_backend_test.cpp
@@ -171,6 +179,17 @@ if(ZETHUS_ENABLE_HIP)
   # holds the lease.
   zethus_add_test(hip_row_norm_test
       SOURCES backends/hip_row_norm_test.cpp
+      LIBS zethus_backend_host
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 900)
+
+  # HEAD_ROPE (ABI 1.11) on the card, held to the chain it replaces (ROW_NORM, the exchange GEMM, MUL, MUL, ADD) run on the same card: every
+  # word the same, for the head widths the model and the plugin's limits make interesting, both storage types, with and without the norm, in
+  # place and not, at odd addresses, with zeros of both signs among the values. Prints what the operation and each step of the chain cost at a
+  # FastH3 step's shape. Skipped (exit 77) unless the lease-gated runner holds the lease.
+  zethus_add_test(hip_head_rope_test
+      SOURCES backends/hip_head_rope_test.cpp
       LIBS zethus_backend_host
       DEPENDS zethus_backend_hip
       GPU

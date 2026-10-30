@@ -1,4 +1,4 @@
-// The ABI 1.1 to 1.3 operations (and 1.6's DEQUANT_INT8, 1.9's ROTATE_QUANT_INT8 and DEQUANT_ACC) of the HIP backend plugin (native/backends/hip): the runner that maps an operation
+// The ABI 1.1 to 1.3 operations (and 1.6's DEQUANT_INT8, 1.9's ROTATE_QUANT_INT8 and DEQUANT_ACC, 1.11's HEAD_ROPE) of the HIP backend plugin (native/backends/hip): the runner that maps an operation
 // request onto the kernels in zethus_ops_kernels.hip (and zethus_conv_kernels.hpp, which it includes) and enqueues them
 // on the context's stream.
 //
@@ -66,8 +66,13 @@ bool row_norm_uses_wave(const OpProblem& p) { return p.cols <= kRowNormWaveCols 
 
 // The kernels carry their own copies of the row-norm flag bits (they cannot include the ABI header).
 static_assert(ZETHUS_ROWNORM_RMS == (1u << 0) && ZETHUS_ROWNORM_WEIGHT == (1u << 1) && ZETHUS_ROWNORM_SCALE == (1u << 2) &&
-                  ZETHUS_ROWNORM_SHIFT == (1u << 3) && ZETHUS_ROWNORM_SCALE_PLUS_ONE == (1u << 4) && ZETHUS_ROWNORM_SILU == (1u << 5),
+                  ZETHUS_ROWNORM_SHIFT == (1u << 3) && ZETHUS_ROWNORM_SCALE_PLUS_ONE == (1u << 4) && ZETHUS_ROWNORM_SILU == (1u << 5) &&
+                  ZETHUS_HEAD_ROPE_NORM == (1u << 0),
               "zethus_ops_kernels.hip mirrors these flag values");
+
+// HEAD_ROPE holds a head's row in registers, a lane to 4 or 8 channels (zethus_ops_kernels.hip: kSlots), so a head of up to 256 channels runs; a
+// wider one is Unsupported, not split. One group of 32 lanes a (token, head) row, as the narrow row norm: eight rows a block.
+constexpr std::int64_t kHeadRopeMaxHeadDim = 256;
 
 // The tile CONV computes per block (kConvTileM and kConvTileN in zethus_conv_kernels.hpp).
 constexpr std::uint64_t kConvTileM = 64;
@@ -117,6 +122,7 @@ std::string kernel_name(const OpProblem& p) {
     case OpKind::Log: return strf("zethus_log_%s_f32", activation);
     case OpKind::DequantInt8: return strf("zethus_dequant_int8_%s_f32", activation);  // the scales are F32, the result `activation`
     case OpKind::DequantAcc: return strf("zethus_dequant_acc_%s_f32", activation);    // ABI 1.9: the scales are F32, the result `activation`
+    case OpKind::HeadRope: return strf("zethus_head_rope_%s_%s", activation, vector_name(p));  // ABI 1.11: the vector is the norm's weight
     case OpKind::RotateQuantInt8:
       // ABI 1.9: bf16 in, float32 scales; the entry point is chosen by the row's width (the LDS it holds)
       return strf("zethus_rotate_quant_int8_bf16_f32%s", p.cols > kQuantNarrowCols ? "_wide" : "");
@@ -322,6 +328,18 @@ class HipOpRunner final : public backend::OpRunner {
         // x, q, scale: one block per row (the kernel steps through the rows when there are more of them than the cap)
         return enqueue(ctx, function.value(), static_cast<std::uint32_t>(std::min<std::uint64_t>(rows, kMaxBlocks)),
                        static_cast<const void*>(o.ptr[0]), o.ptr[1], o.ptr[2], rows, cols);
+      case OpKind::HeadRope: {
+        // x, y, [weight], cos, sin: a 32-lane group a (token, head) row, eight rows a block; the kernel takes the number of rows (the last block may be
+        // partly empty). plan() checked that tokens * heads * head_dim fits in 32 bits, which bounds the row count.
+        std::size_t next = 2;
+        const void* weight = p.has(ZETHUS_HEAD_ROPE_NORM) ? o.ptr[next++] : none;
+        const void* cos_table = o.ptr[next++];
+        const void* sin_table = o.ptr[next++];
+        const auto head_rows = static_cast<std::uint32_t>(std::uint64_t{rows} * heads);
+        const auto blocks = static_cast<std::uint32_t>(std::max<std::uint64_t>(1, ceil_div(head_rows, kRowNormRowsPerBlock)));
+        return enqueue(ctx, function.value(), blocks, static_cast<const void*>(o.ptr[0]), o.ptr[1], weight, cos_table, sin_table, head_dim, cols,
+                       heads, head_rows, p.eps, p.flags);
+      }
       case OpKind::FlashAttn:
       case OpKind::VedaSparseAttn:
       case OpKind::GatherTiles:
@@ -359,6 +377,12 @@ class HipOpRunner final : public backend::OpRunner {
                              "operation is not split or truncated)",
                              describe_op_text(p).c_str(), static_cast<unsigned long long>(largest),
                              static_cast<unsigned long long>(backend::kOpInt32Elements)));
+    }
+    if (p.kind == OpKind::HeadRope && p.head_dim > kHeadRopeMaxHeadDim) {
+      return make_error(Errc::Unsupported,
+                        strf("the HIP HEAD_ROPE kernel keeps a head's row in registers, up to %lld channels; %s has %lld (the row is not split "
+                             "behind the caller's back)",
+                             static_cast<long long>(kHeadRopeMaxHeadDim), describe_op_text(p).c_str(), static_cast<long long>(p.head_dim)));
     }
     if (p.kind == OpKind::RotateQuantInt8 && p.cols > kQuantWideCols) {
       return make_error(Errc::Unsupported,

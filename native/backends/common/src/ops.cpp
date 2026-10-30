@@ -38,13 +38,14 @@ std::uint32_t defined_flags(OpKind kind) noexcept {
     case OpKind::Conv: return kConvFlags;
     case OpKind::ConvTranspose: return kConvTransposeFlags;
     case OpKind::DepthToSpace: return kDepthToSpaceFlags;
+    case OpKind::HeadRope: return ZETHUS_HEAD_ROPE_NORM;
     default: return 0;
   }
 }
 
 bool uses_heads(OpKind kind) noexcept {
   return kind == OpKind::HeadsSplit || kind == OpKind::HeadsMerge || op_is_attention(kind) || op_is_veda_tiles(kind) ||
-         kind == OpKind::TileScores;
+         kind == OpKind::TileScores || kind == OpKind::HeadRope;
 }
 }  // namespace
 
@@ -69,6 +70,7 @@ bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept {
     case OpKind::RotateQuantInt8:           // ABI 1.9: the row scales it writes (F32)
     case OpKind::DequantAcc: return true;   // ABI 1.9: the row and column scales it reads (F32)
     case OpKind::TileScores: return false;  // the weights are bf16 by definition, and there are no tables
+    case OpKind::HeadRope: return (flags & ZETHUS_HEAD_ROPE_NORM) != 0;  // ABI 1.11: the norm's weight; cos and sin have the type of x
     case OpKind::FlashAttn: return false;
     case OpKind::HeadsSplit: return (flags & ZETHUS_HEADS_SPLIT_ROPE) != 0;
     case OpKind::HeadsMerge: return (flags & ZETHUS_HEADS_MERGE_GATE) != 0;
@@ -456,6 +458,7 @@ const char* op_kind_name(OpKind kind) noexcept {
     case OpKind::TileScores: return "TILE_SCORES";
     case OpKind::RotateQuantInt8: return "ROTATE_QUANT_INT8";
     case OpKind::DequantAcc: return "DEQUANT_ACC";
+    case OpKind::HeadRope: return "HEAD_ROPE";
   }
   return "unknown";
 }
@@ -478,8 +481,8 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
                         static_cast<unsigned>(ZETHUS_OP_DESC_SIZE_1_5)));
   }
   // 19, the hole between the two attention kinds and 1.5, is SCATTER_GATED since 1.8; 23, which 1.6 left free, is TILE_SCORES since
-  // 1.7; 25 and 26 are ROTATE_QUANT_INT8 and DEQUANT_ACC since 1.9. Nothing above 26 is assigned.
-  if (desc->kind > ZETHUS_OP_DEQUANT_ACC) {
+  // 1.7; 25 and 26 are ROTATE_QUANT_INT8 and DEQUANT_ACC since 1.9, 27 is HEAD_ROPE since 1.11. Nothing above 27 is assigned.
+  if (desc->kind > ZETHUS_OP_HEAD_ROPE) {
     return make_error(Errc::Unsupported, strf("op: kind %d is not an operation this backend knows", static_cast<int>(desc->kind)));
   }
 
@@ -563,6 +566,18 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
     return make_error(Errc::Unsupported, strf("op: DEQUANT_ACC writes F32, BF16 or F16; %s is not something its kernels produce",
                                               dtype_name(p.dtype)));
   }
+  // HEAD_ROPE (ABI 1.11): the activations, cos and sin are F32 or BF16 (the types the H3 block runs in), and so is the norm's weight. A well
+  // formed descriptor with another type is Unsupported, not malformed.
+  if (p.kind == OpKind::HeadRope) {
+    if (p.dtype != DType::F32 && p.dtype != DType::BF16) {
+      return make_error(Errc::Unsupported, strf("op: HEAD_ROPE computes F32 or BF16 heads; %s is not something its kernels compute",
+                                                dtype_name(p.dtype)));
+    }
+    if (p.has(ZETHUS_HEAD_ROPE_NORM) && p.aux_dtype != DType::F32 && p.aux_dtype != DType::BF16) {
+      return make_error(Errc::Unsupported, strf("op: HEAD_ROPE's norm weight is F32 or BF16; %s is not something its kernels read",
+                                                dtype_name(p.aux_dtype)));
+    }
+  }
   // TILE_SCORES (ABI 1.7): F32 features and scores over bf16 weights. A well formed descriptor with another type is Unsupported
   // (the pooled features and the scores are float32 in the engine the operation reproduces), not malformed.
   if (p.kind == OpKind::TileScores && p.dtype != DType::F32) {
@@ -576,13 +591,14 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   // TRIP_POOL is described by its tile slots, TILE_SCORES by its tile count; TILE_SCORES also uses cols (the feature width) next to
   // heads and head_dim.
   const bool tile_scores = p.kind == OpKind::TileScores;
+  const bool head_rope = p.kind == OpKind::HeadRope;  // cols is the number of rotated pairs
   const bool rows_used = !geometry_op && p.kind != OpKind::TripPool && !tile_scores;
   const struct {
     const char* name;
     std::int64_t value;
     bool used;
   } extents[] = {{"rows", desc->rows, rows_used},
-                 {"cols", desc->cols, (!heads_op && !geometry_op) || tile_scores},
+                 {"cols", desc->cols, (!heads_op && !geometry_op) || tile_scores || head_rope},
                  {"heads", desc->heads, heads_op},
                  {"head_dim", desc->head_dim, heads_op}};
   for (const auto& e : extents) {
@@ -612,9 +628,15 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
     }
   }
 
+  // HEAD_ROPE rotates pairs of channels (i, i + pairs) of a head: the 2 * pairs of them must lie inside the head.
+  if (head_rope && p.cols > p.head_dim / 2) {
+    return invalid(strf("op: HEAD_ROPE rotates cols = %lld pairs, which take 2 * cols channels; a head has only head_dim = %lld",
+                        static_cast<long long>(p.cols), static_cast<long long>(p.head_dim)));
+  }
+
   // Kind specific rules.
   const bool clamp = p.kind == OpKind::Clamp;
-  const bool wants_eps = (p.kind == OpKind::RowNorm && p.has(ZETHUS_ROWNORM_RMS)) || clamp;
+  const bool wants_eps = (p.kind == OpKind::RowNorm && p.has(ZETHUS_ROWNORM_RMS)) || (head_rope && p.has(ZETHUS_HEAD_ROPE_NORM)) || clamp;
   const bool rotate_quant = p.kind == OpKind::RotateQuantInt8;  // scalar is the ConvRot group
   const bool wants_scalar = (p.kind == OpKind::HeadsMerge && p.has(ZETHUS_HEADS_MERGE_GATE)) || clamp || op_is_attention(p.kind) || tile_scores ||
                             rotate_quant;
@@ -933,6 +955,18 @@ Result<std::vector<OpBuffer>> op_buffers(const OpProblem& p) {
       if (Status s = add(buffer("out", p.dtype, {rows, cols}, true, -1)); !s.ok()) return std::move(s).take_error();
       break;
     }
+    case OpKind::HeadRope: {
+      // x and y are the tokens' heads [tokens, heads * head_dim] (y may be x), the norm's weight [head_dim] when asked for, then the angles
+      // of every token [tokens, pairs] in the type of x: one cos and one sin for all the heads of a token. cols is the number of pairs.
+      if (Status s = add(buffer("x", p.dtype, {rows, heads, d}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("y", p.dtype, {rows, heads, d}, true, 0)); !s.ok()) return std::move(s).take_error();
+      if (p.has(ZETHUS_HEAD_ROPE_NORM)) {
+        if (Status s = add(buffer("weight", p.aux_dtype, {d}, false, -1)); !s.ok()) return std::move(s).take_error();
+      }
+      if (Status s = add(buffer("cos", p.dtype, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("sin", p.dtype, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
     case OpKind::TileScores: {
       // The pooled features of the queries and of the keys (F32, as TRIP_POOL writes them), the two projections as the bf16
       // operands DEQUANT_INT8 writes, and the scores. Nothing is in place: the scores are N x N where the features are N x 384.
@@ -1007,6 +1041,7 @@ std::string describe_op(const OpProblem& p) {
       note(p.has(ZETHUS_DEPTH_TO_SPACE_DROP_FIRST), "DROP_FIRST");
       note(p.has(ZETHUS_DEPTH_TO_SPACE_WIDTH_FIRST), "WIDTH_FIRST");
       break;
+    case OpKind::HeadRope: note(p.has(ZETHUS_HEAD_ROPE_NORM), "NORM"); break;
     default: break;
   }
   std::string text = strf("%s %s", op_kind_name(p.kind), dtype_name(p.dtype));
@@ -1063,6 +1098,7 @@ std::string describe_op(const OpProblem& p) {
   if (uses_heads(p.kind)) {
     text += strf(" tokens=%lld heads=%lld head_dim=%lld", static_cast<long long>(p.rows), static_cast<long long>(p.heads),
                  static_cast<long long>(p.head_dim));
+    if (p.kind == OpKind::HeadRope) text += strf(" pairs=%lld", static_cast<long long>(p.cols));
   } else {
     text += strf(" rows=%lld cols=%lld", static_cast<long long>(p.rows), static_cast<long long>(p.cols));
     if (p.kind == OpKind::RotateQuantInt8) text += strf(" group=%g", static_cast<double>(p.scalar));

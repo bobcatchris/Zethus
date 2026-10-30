@@ -143,6 +143,9 @@ struct RopeTables::Impl {
   std::optional<host::Buffer> cos_ext;  // [tokens, inner]: the token's cos of angle i at channels i and i + pairs of every head, 1 elsewhere
   std::optional<host::Buffer> sin_ext;  // the same for sin, 0 elsewhere
   std::optional<host::Buffer> swap;     // [head_dim, head_dim]: x . swap puts -x[i + pairs] at channel i and x[i] at channel i + pairs, 0 elsewhere
+  // ABI 1.11's HEAD_ROPE reads the angles themselves, [tokens, pairs] in the activation type: the same roundings of the same floats as the
+  // expanded tables hold, in pairs / inner of their bytes (the expanded ones are [tokens, inner] each).
+  std::optional<host::Buffer> cos_compact, sin_compact;
 };
 
 RopeTables::RopeTables(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -202,7 +205,8 @@ Result<RopeTables> RopeTables::create(host::Context& context, const BlockDims& d
     std::optional<host::Buffer>* slot;
     const std::vector<float>* values;
   };
-  const Item items[] = {{&impl->cos_ext, &c}, {&impl->sin_ext, &s}, {&impl->swap, &swap}};
+  const std::vector<float> compact_cos(cos.begin(), cos.end()), compact_sin(sin.begin(), sin.end());
+  const Item items[] = {{&impl->cos_ext, &c}, {&impl->sin_ext, &s}, {&impl->swap, &swap}, {&impl->cos_compact, &compact_cos}, {&impl->sin_compact, &compact_sin}};
   for (const Item& item : items) {
     Result<host::Buffer> buffer = upload_values(context, activation, *item.values);
     if (!buffer) {
@@ -228,6 +232,7 @@ struct H3Block::Impl : StageOps {
   bool adaln{true};
   bool gated{false};       // the block has the gate layer (and the scratch for its product)
   bool gate_ready{false};  // this run's gate product is in scratch.gate (the provider wants it)
+  bool fused_head_rope{false};  // q and k's norm and RoPE are one HEAD_ROPE each (ABI 1.11), decided at create (BlockOptions::head_rope)
   // What the current run works on: the residual stream (the caller's `hidden`, or scratch.x) and how many AdaLN rows the run has.
   const host::Buffer* stream{nullptr};
   std::uint64_t ada_rows{0};
@@ -827,18 +832,25 @@ Status H3Block::Impl::attention_phase(const BlockInputs& in, bool capture, Block
   }
 
   // q and k: RMS over each head's channels with a learned weight [head_dim], then the partial RoPE
-  ZB_TRY("query norm", rms_weighted(*s.q, T * H, d, vec(VectorSlot::QNorm)));
-  ZB_TRY("key norm", rms_weighted(*s.k, T * H, d, vec(VectorSlot::KNorm)));
-  if (capture) {
-    ZB_TRY("capture query norm", take(result.stages, "qn", *s.q, T * inn, act));
-    ZB_TRY("capture key norm", take(result.stages, "kn", *s.k, T * inn, act));
-  }
   const RopeTables::Impl& rope = in.rope->state();
-  ZB_TRY("query rope", apply_rope(*s.q, rope, T));
-  ZB_TRY("key rope", apply_rope(*s.k, rope, T));
-  if (capture) {
-    ZB_TRY("capture rotated query", take(result.stages, "qr", *s.q, T * inn, act));
-    ZB_TRY("capture rotated key", take(result.stages, "kr", *s.k, T * inn, act));
+  if (fused_head_rope && !capture) {
+    // ABI 1.11: both of them in one pass over each tensor, rounding where the five operations below round (the capture needs the tensor
+    // between the two, so a capturing run takes them)
+    ZB_TRY("query norm and rope", head_rope(*s.q, vec(VectorSlot::QNorm), *rope.cos_compact, *rope.sin_compact, T, rope.pairs));
+    ZB_TRY("key norm and rope", head_rope(*s.k, vec(VectorSlot::KNorm), *rope.cos_compact, *rope.sin_compact, T, rope.pairs));
+  } else {
+    ZB_TRY("query norm", rms_weighted(*s.q, T * H, d, vec(VectorSlot::QNorm)));
+    ZB_TRY("key norm", rms_weighted(*s.k, T * H, d, vec(VectorSlot::KNorm)));
+    if (capture) {
+      ZB_TRY("capture query norm", take(result.stages, "qn", *s.q, T * inn, act));
+      ZB_TRY("capture key norm", take(result.stages, "kn", *s.k, T * inn, act));
+    }
+    ZB_TRY("query rope", apply_rope(*s.q, rope, T));
+    ZB_TRY("key rope", apply_rope(*s.k, rope, T));
+    if (capture) {
+      ZB_TRY("capture rotated query", take(result.stages, "qr", *s.q, T * inn, act));
+      ZB_TRY("capture rotated key", take(result.stages, "kr", *s.k, T * inn, act));
+    }
   }
 
   if (in.attention == Attention::Dense) {
@@ -1182,6 +1194,29 @@ Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, D
                           "H3 block: W8A8 layers were asked for, and the backend has no ROTATE_QUANT_INT8, DEQUANT_ACC or I8 x I8 -> I32 GEMM for this device");
       }
       int8_forced = mode == Mode::W8A8;
+    }
+  }
+
+  // q and k's norm and RoPE as one operation (ABI 1.11): the option, else the diagnostic environment variable, else where the backend has it
+  // for this activation type and head width. The bits are the chain's either way.
+  {
+    using Mode = BlockOptions::HeadRope;
+    Mode mode = impl->options.head_rope;
+    if (mode == Mode::Auto) {
+      if (const char* text = std::getenv("ZETHUS_H3_HEAD_ROPE"); text != nullptr) {
+        const std::string_view named(text);
+        if (named == "off") mode = Mode::Off;
+        if (named == "on") mode = Mode::On;
+      }
+    }
+    if (mode != Mode::Off) {
+      if (Status s = impl->probe_head_rope(dims.rope_pairs); !s.ok()) return std::move(s).take_error();
+      impl->fused_head_rope = impl->head_rope_support == StageOps::HeadRopeSupport::Yes;
+      if (!impl->fused_head_rope && mode == Mode::On) {
+        return make_error(Errc::Unsupported,
+                          strf("H3 block: HEAD_ROPE was asked for, and the backend has none for %s activations and heads of %u channels with %u rotated pairs",
+                               dtype_name(activation), dims.head_dim, dims.rope_pairs));
+      }
     }
   }
 

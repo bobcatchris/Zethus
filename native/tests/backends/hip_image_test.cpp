@@ -115,8 +115,9 @@ std::vector<std::string> expected_kernels() {
   std::vector<std::string> names;
   for (const char* activation : {"f32", "bf16"}) {
     for (const char* vector : {"f32", "bf16"}) {
-      // row_norm_wave is ROW_NORM of at most 256 columns, one group of 32 lanes a row (the same operation as row_norm, to the bit)
-      for (const char* operation : {"row_norm", "row_norm_wave", "bias_add", "heads_split", "heads_merge", "gated_residual"}) {
+      // row_norm_wave is ROW_NORM of at most 256 columns, one group of 32 lanes a row (the same operation as row_norm, to the bit); head_rope
+      // is ABI 1.11's norm and partial rotation of a head, one group of 32 lanes a (token, head) row
+      for (const char* operation : {"row_norm", "row_norm_wave", "head_rope", "bias_add", "heads_split", "heads_merge", "gated_residual"}) {
         names.push_back(std::string("zethus_") + operation + "_" + activation + "_" + vector);
       }
     }
@@ -163,10 +164,10 @@ ZT_TEST(hip_image, every_image_is_an_amd_gpu_code_object_for_its_architecture) {
 
 ZT_TEST(hip_image, every_image_defines_every_kernel_the_runner_launches) {
   const std::vector<std::string> wanted = expected_kernels();
-  // six operations over four type pairs (24: the five of ABI 1.1 and the wave-a-row ROW_NORM), two without a vector over two activations (4),
+  // seven operations over four type pairs (28: the five of ABI 1.1, the wave-a-row ROW_NORM and ABI 1.11's HEAD_ROPE), two without a vector over two activations (4),
   // SOFTMAX_ROWS with an output type over the four pairs of input and output types (4); of ABI 1.2, two without a vector over two
   // activations (4) and CONV over the four pairs of activation and filter types (4)
-  ZT_CHECK_EQ(wanted.size(), 40u);
+  ZT_CHECK_EQ(wanted.size(), 44u);
   for (const Image& image : images()) {
     const std::set<std::string> defined = symbol_names(load(image));
     IMAGE_CHECK(!defined.empty(), image.architecture + ": no symbol table found");

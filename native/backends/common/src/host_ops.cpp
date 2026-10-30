@@ -60,6 +60,15 @@ void store_row(DType t, void* base, std::uint64_t first, std::uint64_t n, const 
   }
 }
 
+// A float32 rounded to type t (nearest even): the value a store followed by a load gives.
+float round_to(DType t, float v) noexcept {
+  switch (t) {
+    case DType::BF16: return bf16_to_f32(f32_to_bf16(v));
+    case DType::F16: return f16_to_f32(f32_to_f16(v));
+    default: return v;
+  }
+}
+
 std::vector<float> load_vector(DType t, const void* base, std::uint64_t n) {
   std::vector<float> out(static_cast<std::size_t>(n));
   load_row(t, base, 0, n, out.data());
@@ -765,6 +774,62 @@ Status run_tile_scores(const OpProblem& p, const OpOperands& o) {
   return {};
 }
 
+// HEAD_ROPE (ABI 1.11): the head's weighted RMS norm and the partial rotation, with the rounding points of the chain it replaces
+// (ROW_NORM with RMS and WEIGHT, the exchange GEMM, MUL by cos, MUL by sin, ADD: each stores its result in the activation type), so that
+// the chain on this reference and this operation give the same values. The squares are summed in double and the mean is rounded to float32,
+// as run_row_norm does. A zero comes out positive, as it does in the chain: the exchange product is an exact zero (+0) on the channels it
+// does not fill, and x * 1 + 0 * 0 leaves x alone but for the sign of a zero.
+#if defined(_MSC_VER)
+#pragma fp_contract(off)
+#endif
+Status run_head_rope(const OpProblem& p, const OpOperands& o) {
+  const auto tokens = static_cast<std::uint64_t>(p.rows);
+  const auto heads = static_cast<std::uint64_t>(p.heads);
+  const auto d = static_cast<std::uint64_t>(p.head_dim);
+  const auto pairs = static_cast<std::uint64_t>(p.cols);
+  const bool norm = p.has(ZETHUS_HEAD_ROPE_NORM);
+  std::size_t at = 2;
+  std::vector<float> weight;
+  if (norm) weight = load_vector(p.aux_dtype, o.ptr[at++], d);
+  const void* cos_table = o.ptr[at++];
+  const void* sin_table = o.ptr[at++];
+  const DType type = p.dtype;
+  std::vector<float> n(static_cast<std::size_t>(d)), out(static_cast<std::size_t>(d));
+  std::vector<float> cosv(static_cast<std::size_t>(pairs)), sinv(static_cast<std::size_t>(pairs));
+  for (std::uint64_t t = 0; t < tokens; ++t) {
+    load_row(type, cos_table, t * pairs, pairs, cosv.data());
+    load_row(type, sin_table, t * pairs, pairs, sinv.data());
+    for (std::uint64_t h = 0; h < heads; ++h) {
+      const std::uint64_t first = (t * heads + h) * d;
+      load_row(type, o.ptr[0], first, d, n.data());
+      if (norm) {
+        double sum = 0.0;
+        for (float v : n) sum += static_cast<double>(v) * static_cast<double>(v);
+        const float mean = static_cast<float>(sum / static_cast<double>(d));
+        const float inv = 1.0f / std::sqrt(mean + p.eps);
+        for (std::size_t j = 0; j < n.size(); ++j) {
+          const float scaled = n[j] * inv;
+          n[j] = round_to(type, scaled * weight[j]);
+        }
+      }
+      for (std::size_t j = 0; j < out.size(); ++j) out[j] = n[j] + 0.0f;
+      for (std::uint64_t i = 0; i < pairs; ++i) {
+        const float a = n[static_cast<std::size_t>(i)], b = n[static_cast<std::size_t>(i + pairs)];
+        const float c = cosv[static_cast<std::size_t>(i)], s = sinv[static_cast<std::size_t>(i)];
+        const float first_half = round_to(type, a * c) + round_to(type, ((-b) + 0.0f) * s);
+        const float second_half = round_to(type, b * c) + round_to(type, (a + 0.0f) * s);
+        out[static_cast<std::size_t>(i)] = first_half;
+        out[static_cast<std::size_t>(i + pairs)] = second_half;
+      }
+      store_row(type, o.ptr[1], first, d, out.data());
+    }
+  }
+  return {};
+}
+#if defined(_MSC_VER)
+#pragma fp_contract(on)
+#endif
+
 Status run_attention(const OpProblem& p, const OpOperands& o) {
   const AttnGeometry g = attn_geometry_of(p);
   const AttnTensors t = attn_tensors_of(o);
@@ -805,6 +870,7 @@ Status host_op_run(const OpProblem& p, const OpOperands& o) {
     case OpKind::TileScores: return run_tile_scores(p, o);
     case OpKind::RotateQuantInt8: return run_rotate_quant_int8(p, o);
     case OpKind::DequantAcc: return run_dequant_acc(p, o);
+    case OpKind::HeadRope: return run_head_rope(p, o);
   }
   return make_error(Errc::Unsupported, strf("the host reference has no implementation of %s", describe_op(p).c_str()));
 }

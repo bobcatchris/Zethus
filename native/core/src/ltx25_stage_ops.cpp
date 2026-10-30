@@ -112,6 +112,34 @@ Status StageOps::rms_weighted(const host::Buffer& x, std::uint64_t rows, std::ui
   return run_op(d, {{&x, 0}, {&x, 0}, {&weight, 0}});
 }
 
+Status StageOps::head_rope(const host::Buffer& x, const host::Buffer& weight, const host::Buffer& cos, const host::Buffer& sin, std::uint64_t tokens,
+                           std::uint32_t pairs) {
+  rotation.valid = false;
+  zethus_op_desc d = op_desc(ZETHUS_OP_HEAD_ROPE, act, tokens, pairs);
+  d.flags = ZETHUS_HEAD_ROPE_NORM;
+  d.aux_dtype = code(kAux);
+  d.eps = static_cast<double>(norm_eps);
+  d.heads = heads;
+  d.head_dim = head_dim;
+  return run_op(d, {{&x, 0}, {&x, 0}, {&weight, 0}, {&cos, 0}, {&sin, 0}});
+}
+
+Status StageOps::probe_head_rope(std::uint32_t pairs) {
+  if (head_rope_support != HeadRopeSupport::Unknown) return {};
+  head_rope_support = HeadRopeSupport::No;
+
+  // One token over this stage's heads: the head's width and the rotated pairs are what a backend limits, the number of tokens is a loop.
+  const auto make = [this](std::uint64_t bytes) { return ctx->allocate(std::max<std::uint64_t>(bytes, 16)); };
+  Result<host::Buffer> x = make(std::uint64_t{heads} * head_dim * act_bytes()), weight = make(std::uint64_t{head_dim} * kAuxBytes),
+                       cos = make(std::uint64_t{pairs} * act_bytes()), sin = make(std::uint64_t{pairs} * act_bytes());
+  for (const Result<host::Buffer>* buffer : {&x, &weight, &cos, &sin}) {
+    if (!*buffer) return Status(Error(buffer->error()));
+  }
+  if (head_rope(x.value(), weight.value(), cos.value(), sin.value(), 1, pairs).ok()) head_rope_support = HeadRopeSupport::Yes;
+  // the probe's work is queued on the stream and reads the scratch about to go
+  return ctx->synchronize();
+}
+
 Status StageOps::bias_add(const host::Buffer& x, DType type, std::uint64_t rows, std::uint64_t cols, const host::Buffer& bias) {
   zethus_op_desc d = op_desc(ZETHUS_OP_BIAS_ADD, type, rows, cols);
   d.aux_dtype = code(kAux);

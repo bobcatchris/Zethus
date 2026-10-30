@@ -177,6 +177,31 @@ ZT_TEST(h3_block, the_score_budget_does_not_change_the_result) {
   ZT_CHECK(whole16.result.x == pieces16.result.x);
 }
 
+// ABI 1.11: the q and k norm and RoPE as one HEAD_ROPE each, against the chain of five operations (ROW_NORM, the exchange GEMM, MUL, MUL, ADD)
+// the block runs when it is asked not to (or when the run captures stages). The operation rounds where the chain rounds, so the block's output
+// is the same bits; the dims are the small ones (heads of 16 channels, 5 of 8 pairs rotated) and the model's (heads of 128, 48 pairs).
+ZT_TEST(h3_block, the_fused_head_rope_is_the_chain_of_five_operations_to_the_bit) {
+  BlockOptions chain, fused;
+  chain.head_rope = BlockOptions::HeadRope::Off;
+  fused.head_rope = BlockOptions::HeadRope::On;  // insists: create fails where the backend has none
+  for (const DType type : {DType::F32, DType::BF16}) {
+    for (const BlockDims& d : {small_dims(), flash_dims()}) {
+      SyntheticWeights weights(d, 41);
+      const Sequence s = make_sequence(d, 70, 2, {{0, 20, 1}, {20, 50, 2}}, 109);
+      host::Context ctx = mock_context();
+      const Run a = run_block(ctx, d, type, weights, s, Attention::Dense, chain, false);
+      const Run b = run_block(ctx, d, type, weights, s, Attention::Dense, fused, false);
+      ZT_REQUIRE_EQ(a.result.x.size(), b.result.x.size());
+      ZT_CHECK(a.result.x == b.result.x);
+      // the run is not all zeros or all the same: another angle table gives another result
+      Sequence other = s;
+      for (float& angle : other.sin) angle = -angle;
+      const Run c = run_block(ctx, d, type, weights, other, Attention::Dense, fused, false);
+      ZT_CHECK(c.result.x != b.result.x);
+    }
+  }
+}
+
 ZT_TEST(h3_block, the_fused_attention_agrees_with_the_dense_definition) {
   const BlockDims d = flash_dims();
   SyntheticWeights weights(d, 15);

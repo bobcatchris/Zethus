@@ -10,7 +10,7 @@
 #define ZT_ABI_ASSERT(cond) _Static_assert(cond, #cond)
 
 ZT_ABI_ASSERT(sizeof(void*) == 8);
-ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 10u);
+ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 11u);
 
 ZT_ABI_ASSERT(sizeof(zethus_error) == 320);
 ZT_ABI_ASSERT(offsetof(zethus_error, status) == 4);
@@ -157,6 +157,13 @@ ZT_ABI_ASSERT(offsetof(zethus_backend_api, op_run) + 8 == 16 + 15 * 8); /* the 1
 ZT_ABI_ASSERT(offsetof(zethus_backend_api, context_mark) == 16 + 15 * 8); /* the first entry past op_run */
 ZT_ABI_ASSERT(offsetof(zethus_backend_api, buffer_upload_async) == 16 + 16 * 8);
 ZT_ABI_ASSERT(offsetof(zethus_backend_api, context_fence_uploads) == 16 + 17 * 8);
+ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 18 * 8);
+ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
+
+/* ---- 1.11 additions: HEAD_ROPE takes the kind after DEQUANT_ACC and one flag; it reads the 1.1 fields (rows, cols, heads, head_dim,
+   dtype, aux_dtype, eps, flags), so no field, no layout and no table entry moved ---- */
+ZT_ABI_ASSERT(ZETHUS_OP_HEAD_ROPE == 27 && ZETHUS_OP_HEAD_ROPE == ZETHUS_OP_DEQUANT_ACC + 1);
+ZT_ABI_ASSERT(ZETHUS_HEAD_ROPE_NORM == (1u << 0));
 ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 18 * 8);
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 

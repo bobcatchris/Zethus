@@ -84,6 +84,12 @@
  *        second stream, ordered after a mark, whose source is read before the call returns) and context_fence_uploads (what is queued
  *        afterwards on the compute stream waits for the copies). Three entries appended to the function table. A backend with one
  *        stream satisfies the rules by making the copy at once, so the mock and any plugin built on the shared kit need no device code.
+ *   1.11 HEAD_ROPE (kind 27), what a query or key head of the MiniMax H3 attention goes through after its projection: the RMS norm
+ *        with a learned weight and the partial rotary embedding of its leading channels, in one pass over the tensor instead of the
+ *        six the chain of ROW_NORM, GEMM against an exchange matrix, MUL, MUL and ADD takes. The roundings of that chain (every
+ *        intermediate result in the type of the activations) are part of its definition, so a host that has the chain and one that has
+ *        the operation get the same values. It uses the 1.1 fields of zethus_op_desc, so the descriptor and the function table did
+ *        not change. A host that finds the kind Unsupported runs the chain.
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -96,7 +102,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 10u
+#define ZETHUS_ABI_VERSION_MINOR 11u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -716,6 +722,36 @@ typedef struct zethus_gemm_report {
  *                several products (the three projections of a fused qkv layer) is scaled part by part: the GEMM of a part writes a
  *                [rows, part] accumulator, and the part's col_scale is the matching slice of the weight's scales (a buffer offset).
  *                out may overlap no other buffer; acc and the scales are not written.
+ *
+ * ABI 1.11. HEAD_ROPE uses the 1.1 fields of the descriptor (rows, cols, heads, head_dim, dtype, aux_dtype, eps, flags); the geometry
+ * fields of 1.2, 1.4 and 1.5 are 0. The extents and the arithmetic follow.
+ *
+ * HEAD_ROPE      The head of a query or a key of the MiniMax H3 attention, normalised and rotated: rows = tokens T, heads H, head_dim D
+ *                and cols = the rotated pairs P, with 1 <= P and 2 P <= D (a larger P is malformed). dtype is the type of x, y, cos and
+ *                sin (F32 or BF16; anything else is Unsupported); with NORM aux_dtype is the type of weight (F32 or BF16), without it 0.
+ *                eps is the norm's, >= 0, and 0 without NORM; scalar is 0. Buffers: x, y, then weight when NORM is set, then cos and
+ *                sin. x and y are [T, H*D]; weight is [D], one weight for every head; cos and sin are [T, P], the angles of token t
+ *                shared by all of its heads (in dtype, so the caller has rounded them once). Per token t and head h, with the row
+ *                r = x[t, h*D .. h*D + D) taken as float32:
+ *                  n[j] = r[j]                                                   without NORM, or with NORM
+ *                  n[j] = rnd( (r[j] * inv) * weight[j] ),  inv = 1 / sqrt(mean over the row of r^2 + eps)
+ *                and then, for i < P, with a = n[i], b = n[i + P], c = cos[t, i], s = sin[t, i], and the two halves of the exchange
+ *                product e = 0 + (-b) and f = a + 0:
+ *                  y[t, h*D + i]     = rnd( rnd(a * c) + rnd(e * s) )
+ *                  y[t, h*D + i + P] = rnd( rnd(b * c) + rnd(f * s) )
+ *                  y[t, h*D + j]     = n[j] + 0                                  for 2 P <= j < D
+ *                rnd is the rounding to dtype, to nearest even, and the identity for F32. Unlike every other operation, then, the
+ *                definition has rounding points inside it, the ones of the chain it replaces (ROW_NORM with RMS and WEIGHT, a GEMM of the
+ *                rows against the exchange matrix of the rotation, MUL by the extended cos, MUL by the extended sin and ADD, each storing
+ *                its result in dtype): a host that runs the chain and one that runs this operation should get the same values. That
+ *                holds for the signs of zeros as well: the product with the exchange matrix is a sum that starts at +0, so e and f are +0
+ *                where -b or a is a zero of either sign (which is why they are written 0 + (-b) and a + 0); the channels past the rotated
+ *                ones are n[j] + 0, because the chain adds that product's +0, times the extended sin table's 0, to n[j] * 1, and that
+ *                turns a -0 into +0; and the sum of two negative zeros is a negative zero, as in any IEEE addition. The operands are
+ *                taken as finite: with a NaN or an infinity in x the chain's product with the exchange matrix spreads it over the whole
+ *                head, which this operation does not. As in ROW_NORM, the order in which the squares are summed is the backend's, so two
+ *                backends can differ in the last bit of the norm; a backend is expected to give the values of its own chain, which is
+ *                what lets a host take either without changing a result. y may be x (the same range) and may overlap no other buffer.
  */
 typedef int32_t zethus_op_kind;
 
@@ -754,7 +790,9 @@ enum {
   ZETHUS_OP_DEQUANT_INT8 = 24,
   /* ABI 1.9 */
   ZETHUS_OP_ROTATE_QUANT_INT8 = 25,
-  ZETHUS_OP_DEQUANT_ACC = 26
+  ZETHUS_OP_DEQUANT_ACC = 26,
+  /* ABI 1.11 */
+  ZETHUS_OP_HEAD_ROPE = 27
 };
 
 /* Flags. Their meaning belongs to the kind named in the prefix; a bit that kind does not define is rejected. */
@@ -779,7 +817,9 @@ enum {
   ZETHUS_CONV_TRANSPOSE_BIAS = 1u << 0,
   ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS0 = 1u << 1,
   ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS1 = 1u << 2,
-  ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS2 = 1u << 3
+  ZETHUS_CONV_TRANSPOSE_REPLICATE_AXIS2 = 1u << 3,
+  /* ABI 1.11 */
+  ZETHUS_HEAD_ROPE_NORM = 1u << 0
 };
 
 #define ZETHUS_OP_MAX_BUFFERS 8u

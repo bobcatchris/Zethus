@@ -25,6 +25,8 @@
 // One thread block is 256 threads. A row-wise operation (row norm, softmax) is one block per row; the others are one
 // thread per output element in a grid-stride loop. The exception is the row norm of at most 256 columns (zethus_row_norm_wave_<activation>_
 // <vector type>): one group of 32 lanes a row and eight rows a block, which forms the same sum in the same tree and so returns the same bits.
+// HEAD_ROPE (ABI 1.11, zethus_head_rope_<activation>_<vector type>) is built the same way: a group of 32 lanes a (token, head) row of at most 256
+// channels.
 #include <hip/hip_runtime.h>
 #include <stdint.h>
 
@@ -41,6 +43,7 @@ constexpr uint32_t kScale = 1u << 2;
 constexpr uint32_t kShift = 1u << 3;
 constexpr uint32_t kScalePlusOne = 1u << 4;
 constexpr uint32_t kSilu = 1u << 5;  // ABI 1.2: after the shift, v = v * sigmoid(v)
+constexpr uint32_t kHeadRopeNorm = 1u << 0;  // ABI 1.11: HEAD_ROPE's flag, the head's RMS norm with a weight before the rotation
 
 // ------------------------------------------------------------------------------------------------ storage types
 
@@ -51,9 +54,14 @@ __device__ __forceinline__ uint16_t round_bf16(float value) {
   return static_cast<uint16_t>((bits + rounding) >> 16);
 }
 
+// `round` is what a store followed by a load gives: the value as the type holds it (HEAD_ROPE keeps its intermediate results in registers but
+// rounds them where the chain of operations it replaces stored them).
+// `store_rounded` stores a value that `round` has already returned (the type holds it exactly), without rounding it a second time.
 struct F32 {
   __device__ __forceinline__ static float load(const void* base, uint32_t index) { return static_cast<const float*>(base)[index]; }
   __device__ __forceinline__ static void store(void* base, uint32_t index, float value) { static_cast<float*>(base)[index] = value; }
+  __device__ __forceinline__ static void store_rounded(void* base, uint32_t index, float value) { static_cast<float*>(base)[index] = value; }
+  __device__ __forceinline__ static float round(float value) { return value; }
 };
 
 struct BF16 {
@@ -63,6 +71,10 @@ struct BF16 {
   __device__ __forceinline__ static void store(void* base, uint32_t index, float value) {
     static_cast<uint16_t*>(base)[index] = round_bf16(value);
   }
+  __device__ __forceinline__ static void store_rounded(void* base, uint32_t index, float value) {
+    static_cast<uint16_t*>(base)[index] = static_cast<uint16_t>(__float_as_uint(value) >> 16);
+  }
+  __device__ __forceinline__ static float round(float value) { return __uint_as_float(static_cast<uint32_t>(round_bf16(value)) << 16); }
 };
 
 // ------------------------------------------------------------------------------------------------- reductions
@@ -181,6 +193,84 @@ __device__ __forceinline__ void row_norm_wave(const void* x, void* y, const void
     if ((flags & kShift) != 0u) t += X::load(shift, c);
     if ((flags & kSilu) != 0u) t *= 1.0f / (1.0f + expf(-t));
     A::store(y, base + c, t);
+  }
+}
+
+// HEAD_ROPE (ABI 1.11) for a head of at most 4 * kLanes (kSlots = 4) or 8 * kLanes (kSlots = 8) channels: the norm of row_norm_wave (the same tree,
+// so the same bits as ROW_NORM with RMS and WEIGHT) and the partial rotation of the chain it replaces, one pass over the tensor. One group of 32 lanes
+// a (token, head) row, eight rows a block; lane l holds channels l, l + 32, ... in registers, and the rotation's partner of a channel (the one
+// `pairs` away) is read from a copy of the normalised row in LDS, so the block has one barrier and every thread reaches it.
+//
+// The roundings are the chain's. ROW_NORM stored the normalised row in the activation type (one rounding of (x * inverse) * weight, as row_norm_wave
+// does it), the exchange GEMM wrote -b (or a) into the type exactly, MUL rounded each product and ADD rounded the sum; `A::round` after each of those
+// is that, and no contraction is allowed anywhere in this function (a fused multiply-add of a product into the sum would be one rounding less
+// for F32). The exchange product is an exact (+0) zero on the channels it does not fill and the multiplications by 1 and by 0 are exact, so a channel
+// that is not rotated is the normalised value plus +0, and the exchange product of a zero is a positive zero: `+ 0.0f` is how that comes out here,
+// which is what turns a negative zero into a positive one, as it does in the chain.
+template <class A, class X, uint32_t kSlots>
+__device__ __forceinline__ void head_rope(const void* x, void* y, const void* weight, const void* cos_table, const void* sin_table, uint32_t head_dim,
+                                          uint32_t pairs, uint32_t heads, uint32_t head_rows, float eps, uint32_t flags, float* staged) {
+#pragma clang fp contract(off)
+  constexpr uint32_t kStageStride = 8u * kLanes;  // the entry point's LDS holds a row of the widest head a row of this kernel can be
+  const uint32_t group = threadIdx.x / kLanes;
+  const uint32_t lane = threadIdx.x % kLanes;
+  const uint32_t row = blockIdx.x * kRowsPerBlock + group;
+  const bool live = row < head_rows;
+  const uint32_t base = row * head_dim;
+  const uint32_t angles = live ? (row / heads) * pairs : 0u;
+  // Every global load is issued before the first use of any of them: the head, the norm's weight and the angles of the channels this lane rotates
+  // (the table row of a token is shared by all of its heads, so after the first wave of a token these are cache hits).
+  float n[kSlots], w[kSlots], cosine[kSlots], sine[kSlots];
+#pragma unroll
+  for (uint32_t j = 0; j < kSlots; ++j) {
+    const uint32_t c = lane + kLanes * j;
+    n[j] = (live && c < head_dim) ? A::load(x, base + c) : 0.0f;
+    w[j] = ((flags & kHeadRopeNorm) != 0u && c < head_dim) ? X::load(weight, c) : 0.0f;
+    const bool rotated = live && c < 2u * pairs;
+    const uint32_t i = c < pairs ? c : c - pairs;
+    cosine[j] = rotated ? A::load(cos_table, angles + i) : 0.0f;
+    sine[j] = rotated ? A::load(sin_table, angles + i) : 0.0f;
+  }
+  if ((flags & kHeadRopeNorm) != 0u) {
+    float p[kSlots];
+#pragma unroll
+    for (uint32_t j = 0; j < kSlots; ++j) p[j] = n[j] * n[j];
+#pragma unroll
+    for (uint32_t distance = kSlots / 2u; distance > 0u; distance >>= 1) {
+#pragma unroll
+      for (uint32_t j = 0; j < distance; ++j) p[j] = p[j] + p[j + distance];
+    }
+    float total = p[0];
+#pragma unroll
+    for (uint32_t half = kLanes / 2u; half > 0u; half >>= 1) total = total + __shfl_down(total, half, static_cast<int>(kLanes));
+    total = __shfl(total, 0, static_cast<int>(kLanes));
+    const float inverse = 1.0f / sqrtf(total / static_cast<float>(head_dim) + eps);
+#pragma unroll
+    for (uint32_t j = 0; j < kSlots; ++j) {
+      const uint32_t c = lane + kLanes * j;
+      if (c >= head_dim) continue;
+      const float scaled = n[j] * inverse;
+      n[j] = A::round(scaled * w[j]);
+    }
+  }
+  float* mine = staged + group * kStageStride;
+#pragma unroll
+  for (uint32_t j = 0; j < kSlots; ++j) mine[lane + kLanes * j] = n[j];
+  __syncthreads();
+  if (!live) return;
+#pragma unroll
+  for (uint32_t j = 0; j < kSlots; ++j) {
+    const uint32_t c = lane + kLanes * j;
+    if (c >= head_dim) continue;
+    float result = n[j] + 0.0f;
+    if (c < 2u * pairs) {
+      const bool low = c < pairs;
+      const float partner = mine[low ? c + pairs : c - pairs];
+      // low: a = n[c], b = partner: rnd(rnd(a * cos) + rnd(-b * sin)); high: b = n[c], a = partner: rnd(rnd(b * cos) + rnd(a * sin))
+      const float exchanged = low ? ((-partner) + 0.0f) : (partner + 0.0f);
+      result = A::round(A::round(n[j] * cosine[j]) + A::round(exchanged * sine[j]));
+    }
+    A::store_rounded(y, base + c, result);  // n[j] and the rounded sum are values of the type already
   }
 }
 
@@ -480,6 +570,20 @@ __device__ __forceinline__ void rotate_quant_int8(const void* x, void* q, void* 
     }                                                                                                                                \
   }
 
+// HEAD_ROPE (ABI 1.11), one 32-lane group a (token, head) row (the host launches ceil(tokens * heads / 8) blocks): the runner names it. The
+// staging area holds eight rows of the widest head the kernel takes (256 channels).
+#define ZETHUS_HEAD_ROPE(A, an, X, xn)                                                                                                    \
+  ZETHUS_KERNEL void zethus_head_rope_##an##_##xn(const void* x, void* y, const void* weight, const void* cos_table,                      \
+                                                  const void* sin_table, uint32_t head_dim, uint32_t pairs, uint32_t heads,             \
+                                                  uint32_t head_rows, float eps, uint32_t flags) {                                       \
+    __shared__ float staged[kRowsPerBlock * 8u * kLanes];                                                                                 \
+    if (head_dim <= 4u * kLanes) {                                                                                                        \
+      head_rope<A, X, 4>(x, y, weight, cos_table, sin_table, head_dim, pairs, heads, head_rows, eps, flags, staged);                     \
+    } else {                                                                                                                              \
+      head_rope<A, X, 8>(x, y, weight, cos_table, sin_table, head_dim, pairs, heads, head_rows, eps, flags, staged);                     \
+    }                                                                                                                                     \
+  }
+
 #define ZETHUS_BIAS_ADD(A, an, X, xn)                                                                                      \
   ZETHUS_KERNEL void zethus_bias_add_##an##_##xn(const void* x, void* y, const void* bias, uint32_t count, uint32_t cols) { \
     bias_add<A, X>(x, y, bias, count, cols);                                                                               \
@@ -511,6 +615,7 @@ __device__ __forceinline__ void rotate_quant_int8(const void* x, void* q, void* 
 
 ZETHUS_FOR_EVERY_PAIR(ZETHUS_ROW_NORM)
 ZETHUS_FOR_EVERY_PAIR(ZETHUS_ROW_NORM_WAVE)
+ZETHUS_FOR_EVERY_PAIR(ZETHUS_HEAD_ROPE)
 ZETHUS_FOR_EVERY_PAIR(ZETHUS_BIAS_ADD)
 ZETHUS_FOR_EVERY_PAIR(ZETHUS_HEADS_SPLIT)
 ZETHUS_FOR_EVERY_PAIR(ZETHUS_HEADS_MERGE)
