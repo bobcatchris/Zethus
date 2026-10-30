@@ -1028,7 +1028,8 @@ Result<H3Transformer> H3Transformer::create(host::Context& context, const Transf
   {
     const std::unique_ptr<BlockWeightSource> source = weights.block_source(0);
     // with AdaLN curves the blocks carry no AdaLN layer on the device: each step brings the modulation of the block it runs
-    Result<H3Block> made = H3Block::create(context, dims.block, activation, *source, impl->options.block, dims.adaln_curve_grid == 0);
+    Result<H3Block> made =
+        H3Block::create(context, dims.block, activation, *source, impl->options.block, dims.adaln_curve_grid == 0, dims.attention_gate);
     if (!made) return impl->wrap("block 0", std::move(made).take_error());
     impl->block.emplace(std::move(made).value());
     impl->loaded = 0;

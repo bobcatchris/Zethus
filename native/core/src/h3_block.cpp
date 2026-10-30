@@ -37,7 +37,7 @@ constexpr std::uint32_t kShiftMsa = 0, kScaleMsa = 1, kGateMsa = 2;
 constexpr std::uint32_t kShiftMlp = 3, kScaleMlp = 4, kGateMlp = 5;
 
 constexpr std::array<const char*, kLinearSlotCount> kLinearNames = {"adaln_proj.linear", "attn.qkv_proj", "attn.out_proj", "mlp.fc1",
-                                                                    "mlp.fc2"};
+                                                                    "mlp.fc2",           "attn.gate_proj"};
 constexpr std::array<const char*, kVectorSlotCount> kVectorNames = {"norm1.weight", "norm2.weight", "attn.q_norm.weight",
                                                                     "attn.k_norm.weight"};
 
@@ -56,6 +56,7 @@ LayerShape expected_shape(LinearSlot slot, const BlockDims& d) {
     case LinearSlot::Out: return {d.hidden, d.inner()};
     case LinearSlot::Fc1: return {2 * d.ffn, d.hidden};
     case LinearSlot::Fc2: return {d.hidden, d.ffn};
+    case LinearSlot::Gate: return {d.inner(), d.hidden};
   }
   return {0, 0};
 }
@@ -217,9 +218,11 @@ struct H3Block::Impl : StageOps {
         dims(block_dims) {}
 
   BlockDims dims;
-  std::vector<std::optional<LinearDevice>> linears;  // by LinearSlot; the AdaLN slot is empty in a block made without AdaLN
+  std::vector<std::optional<LinearDevice>> linears;  // by LinearSlot; the AdaLN slot is empty in a block made without AdaLN, the gate slot without a gate
   std::vector<host::Buffer> vectors;                  // by VectorSlot, float32
   bool adaln{true};
+  bool gated{false};       // the block has the gate layer (and the scratch for its product)
+  bool gate_ready{false};  // this run's gate product is in scratch.gate (the provider wants it)
   // What the current run works on: the residual stream (the caller's `hidden`, or scratch.x) and how many AdaLN rows the run has.
   const host::Buffer* stream{nullptr};
   std::uint64_t ada_rows{0};
@@ -227,7 +230,7 @@ struct H3Block::Impl : StageOps {
   struct Scratch {
     std::uint32_t tokens{0};
     std::uint32_t temb_rows{0};
-    std::optional<host::Buffer> x, n, q, k, v, sw, core, delta, g, u, ada, temb;
+    std::optional<host::Buffer> x, n, q, k, v, sw, core, delta, g, u, ada, temb, gate;
   } scratch;
   struct DenseScratch {
     std::uint32_t tokens{0};
@@ -436,6 +439,11 @@ Status H3Block::Impl::ensure_scratch(std::uint32_t tokens, std::uint32_t temb_ro
     if (!buffer) return std::move(buffer).take_error();
     item.slot->emplace(std::move(buffer).value());
   }
+  if (gated) {  // the product of the gate layer, [T, inner]: what a VSA provider reads beside q, k and v
+    Result<host::Buffer> buffer = ctx->allocate(std::max<std::uint64_t>(T * in * a, 16));
+    if (!buffer) return std::move(buffer).take_error();
+    fresh.gate.emplace(std::move(buffer).value());
+  }
   if (Status s = ensure_rot(rot_needed); !s.ok()) return s;
   scratch = std::move(fresh);
   return {};
@@ -597,6 +605,7 @@ Status H3Block::Impl::provided_attention(const BlockInputs& in) {
   call.k = &*scratch.k;
   call.v = &*scratch.v;
   call.out = &*scratch.core;
+  call.gate = gate_ready ? &*scratch.gate : nullptr;
   return in.provider->attend(call);
 }
 
@@ -676,6 +685,10 @@ Status H3Block::Impl::prepare(const BlockInputs& in) {
   if (in.attention == Attention::Provided && in.provider == nullptr) {
     return make_error(Errc::InvalidArgument, "H3 block: Attention::Provided needs an attention provider");
   }
+  if (in.attention == Attention::Provided && in.provider->wants_gate() && !gated) {
+    return make_error(Errc::InvalidArgument,
+                      "H3 block: the attention provider reads the trained gate (attn.gate_proj) and this block was made without that layer");
+  }
 
   if (Status s = ensure_scratch(in.tokens, static_cast<std::uint32_t>(temb_rows)); !s.ok()) {
     return stage_error("scratch buffers", std::move(s).take_error());
@@ -753,6 +766,14 @@ Status H3Block::Impl::attention_phase(const BlockInputs& in, bool capture, Block
       std::memcpy(row + 2 * inn, v.value().data() + t * inn, inn * sizeof(float));
     }
     result.stages.push_back({"qkv", std::move(merged)});
+  }
+
+  // The gate of a VSA provider: one more product of the same rotated input (the rotation is cached for the layer that read it first, and
+  // the gate layer has the group of the qkv layer), before q and k are normalised in place. The capture above only read buffers.
+  gate_ready = in.attention == Attention::Provided && in.provider != nullptr && in.provider->wants_gate();
+  if (gate_ready) {
+    ZB_TRY("gate projection", linear(layer(LinearSlot::Gate), *s.n, T, *s.gate, act));
+    if (capture) ZB_TRY("capture gate", take(result.stages, "gate", *s.gate, T * inn, act));
   }
 
   // q and k: RMS over each head's channels with a learned weight [head_dim], then the partial RoPE
@@ -940,7 +961,7 @@ Status H3Block::reload(BlockWeightSource& weights) { return impl_->reload(weight
 H3Block::WeightDecodeCounts H3Block::weight_decode_counts() const noexcept { return impl_->decoded; }
 
 Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, DType activation, BlockWeightSource& weights,
-                                BlockOptions options, bool with_adaln) {
+                                BlockOptions options, bool with_adaln, bool with_gate) {
   if (activation != DType::F32 && activation != DType::BF16) {
     return make_error(Errc::Unsupported, strf("H3 block: activations of type %s are not supported (F32 or BF16)", dtype_name(activation)));
   }
@@ -956,12 +977,13 @@ Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, D
 
   auto impl = std::make_unique<Impl>(context, dims, activation, std::move(options));
   impl->adaln = with_adaln;
+  impl->gated = with_gate;
 
   // layers, one at a time: decode straight to the activation type, upload, drop the host copy
   impl->linears.reserve(kLinearSlotCount);
   for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
     const auto slot = static_cast<LinearSlot>(i);
-    if (slot == LinearSlot::Adaln && !with_adaln) {
+    if ((slot == LinearSlot::Adaln && !with_adaln) || (slot == LinearSlot::Gate && !with_gate)) {
       impl->linears.emplace_back(std::nullopt);
       continue;
     }

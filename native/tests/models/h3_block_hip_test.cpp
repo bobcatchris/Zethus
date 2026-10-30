@@ -82,6 +82,8 @@ ZT_TEST(h3_hip, the_device_decode_of_the_real_layers_is_the_host_decode_byte_for
     for (std::size_t i = 0; i < zethus::h3::kLinearSlotCount; ++i) {
       const auto slot = static_cast<zethus::h3::LinearSlot>(i);
       zethus::Result<zethus::ltx25::QuantizedLinear> rows = source.linear_quantized(slot);
+      // the VSA gate is FastH3's: a checkpoint without it (the FL2VA one) simply has no such layer
+      if (slot == zethus::h3::LinearSlot::Gate && !rows.ok() && rows.error().code == zethus::Errc::NotFound) continue;
       if (!rows.ok() && rows.error().code == zethus::Errc::Unsupported) {  // a layer the checkpoint stores in a float type: no device decode
         ++skipped;
         continue;

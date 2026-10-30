@@ -68,6 +68,11 @@ struct TransformerDims {
   // spanning pdd_steps / 8 = 4 fine intervals). The pipeline runs exactly this many Euler steps and refuses any other count, as the
   // engine does; 0 (no PDD heads) takes whatever the job asks.
   std::uint32_t pdd_sampler_steps{0};
+  // Every block of the model has the trained VSA compression gate ("blocks.<i>.attn.gate_proj", [inner, hidden]): FastH3's attention is VSA,
+  // a tile-selected sparse attention with a gated coarse branch, and the gate is its weights. The streaming block is made with the layer
+  // (H3Block::create's with_gate) and a provider that wants_gate() is handed the product; a dense or flash run never computes it. The token
+  // refiner's blocks have none. The base model has no such layer: false.
+  bool attention_gate{false};
 };
 
 // The weights of the transformer by the checkpoint's names. A layer outside the blocks is read by its stem ("video_patch_proj",

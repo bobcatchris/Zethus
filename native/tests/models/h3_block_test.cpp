@@ -49,6 +49,7 @@ ZT_TEST(h3_block, slot_names_are_the_checkpoints) {
   ZT_CHECK_EQ(std::string(linear_slot_name(LinearSlot::Out)), std::string("attn.out_proj"));
   ZT_CHECK_EQ(std::string(linear_slot_name(LinearSlot::Fc1)), std::string("mlp.fc1"));
   ZT_CHECK_EQ(std::string(linear_slot_name(LinearSlot::Fc2)), std::string("mlp.fc2"));
+  ZT_CHECK_EQ(std::string(linear_slot_name(LinearSlot::Gate)), std::string("attn.gate_proj"));
   ZT_CHECK_EQ(std::string(vector_slot_name(VectorSlot::Norm1)), std::string("norm1.weight"));
   ZT_CHECK_EQ(std::string(vector_slot_name(VectorSlot::Norm2)), std::string("norm2.weight"));
   ZT_CHECK_EQ(std::string(vector_slot_name(VectorSlot::QNorm)), std::string("attn.q_norm.weight"));
@@ -251,6 +252,105 @@ ZT_TEST(h3_block, a_provided_attention_is_told_its_layer_and_shape_and_matches_t
   ZT_CHECK_EQ(provider.calls, 2);
   ZT_CHECK_EQ(provider.last.layer, 3u);
   (void)again;
+}
+
+// A provider that keeps what the block handed it, the gate included, and returns the value rows as its result so that the block can go on:
+// the seam VSA plugs into, in miniature.
+class GateProvider final : public AttentionProvider {
+ public:
+  explicit GateProvider(bool wanted) : wanted_(wanted) {}
+  bool wants_gate() const override { return wanted_; }
+  Status attend(const AttentionCall& call) override {
+    ++calls;
+    handed_gate = call.gate != nullptr;
+    const std::uint64_t elements = static_cast<std::uint64_t>(call.tokens) * call.heads * call.head_dim;
+    const std::uint64_t bytes = elements * dtype_size(call.activation);
+    if (Status s = call.context->synchronize(); !s.ok()) return s;
+    std::vector<std::byte> raw(static_cast<std::size_t>(bytes));
+    if (call.gate != nullptr) {
+      if (Status s = call.context->download(*call.gate, 0, raw); !s.ok()) return s;
+      gate.assign(static_cast<std::size_t>(elements), 0.0F);
+      if (call.activation == DType::F32) {
+        std::memcpy(gate.data(), raw.data(), raw.size());
+      } else {
+        for (std::size_t i = 0; i < gate.size(); ++i) {
+          std::uint16_t bits;
+          std::memcpy(&bits, raw.data() + 2 * i, sizeof bits);
+          gate[i] = bf16_to_f32(bits);
+        }
+      }
+    }
+    if (Status s = call.context->download(*call.v, 0, raw); !s.ok()) return s;
+    return call.context->upload(*call.out, 0, raw);
+  }
+
+  int calls{0};
+  bool handed_gate{false};
+  std::vector<float> gate;
+
+ private:
+  bool wanted_;
+};
+
+// The gate of VSA is a fourth product of the input the query, key and value read: what the provider is handed, and what the capture reports,
+// is Linear(n1) of the gate layer by the float64 definition; a provider that does not want it is handed nothing and the block does not make it.
+ZT_TEST(h3_block, a_provider_that_wants_the_gate_is_handed_the_projection_of_the_attention_input) {
+  const BlockDims d = small_dims();
+  SyntheticWeights weights(d, 21);
+  const Sequence s = make_sequence(d, 10, 2, three_segments(), 121);
+  const Stages want = reference_stages(d, weights, s);
+  const Vec gate_want = linear_ref(weights.layer(LinearSlot::Gate), want.by_name.at("n1"), s.tokens);
+
+  const auto run = [&](DType act, bool with_gate, GateProvider& provider) -> Result<BlockResult> {
+    host::Context ctx = mock_context();
+    Result<H3Block> block = H3Block::create(ctx, d, act, weights, {}, true, with_gate);
+    ZT_REQUIRE_OK(block);
+    Result<RopeTables> rope = RopeTables::create(ctx, d, act, s.tokens, s.cos, s.sin);
+    ZT_REQUIRE_OK(rope);
+    BlockInputs in;
+    in.tokens = s.tokens;
+    in.x = s.x;
+    in.time_embedding = s.temb;
+    in.segments = s.segments;
+    in.rope = &rope.value();
+    in.attention = Attention::Provided;
+    in.provider = &provider;
+    return block.value().run(in, true);
+  };
+
+  for (const auto& [act, bound] : {std::pair<DType, double>{DType::F32, 2e-5}, {DType::BF16, 5e-2}}) {
+    GateProvider wanting(true);
+    Result<BlockResult> done = run(act, true, wanting);
+    ZT_REQUIRE_OK(done);
+    ZT_CHECK_EQ(wanting.calls, 1);
+    ZT_CHECK(wanting.handed_gate);
+    const double rel = rel_l2(wanting.gate, gate_want);
+    std::printf("  %s gate rel_l2 %.3e\n", dtype_name(act), rel);
+    ZT_CHECK(rel <= bound);
+    // the capture reports the buffer the provider read, right after the projections it was made with
+    std::vector<std::string> names;
+    for (const BlockStage& stage : done.value().stages) names.push_back(stage.name);
+    const auto qkv = std::find(names.begin(), names.end(), "qkv");
+    ZT_REQUIRE(qkv != names.end() && qkv + 1 != names.end());
+    ZT_CHECK_EQ(*(qkv + 1), std::string("gate"));
+    for (const BlockStage& stage : done.value().stages) {
+      if (stage.name == "gate") ZT_CHECK(stage.values == wanting.gate);
+    }
+
+    // a provider that does not want it is handed nothing, and the block neither makes it nor reports it
+    GateProvider declining(false);
+    Result<BlockResult> plain = run(act, true, declining);
+    ZT_REQUIRE_OK(plain);
+    ZT_CHECK(!declining.handed_gate);
+    for (const BlockStage& stage : plain.value().stages) ZT_CHECK(stage.name != "gate");
+    // ... and the attention's own output is the same whatever the gate did: the gate belongs to the provider
+    ZT_CHECK(plain.value().x == done.value().x);
+
+    // a block made without the layer refuses a provider that reads it, by the layer's name, before anything runs
+    GateProvider refused(true);
+    ZT_CHECK_ERR_MSG(run(act, false, refused), Errc::InvalidArgument, "attn.gate_proj");
+    ZT_CHECK_EQ(refused.calls, 0);
+  }
 }
 
 ZT_TEST(h3_block, a_provided_attention_without_a_provider_is_refused_and_a_provider_failure_names_the_attention) {
@@ -790,7 +890,7 @@ class Int8Weights final : public BlockWeightSource {
   }
   Result<std::vector<float>> vector(VectorSlot slot) override { return vectors_.vector(slot); }
 
-  std::array<bool, kLinearSlotCount> offered{{true, true, true, true, true}};  // false: Unsupported, as a layer stored in a float type
+  std::array<bool, kLinearSlotCount> offered{{true, true, true, true, true, true}};  // false: Unsupported, as a layer stored in a float type
   Status (*edit)(LinearSlot, ltx25::QuantizedLinear&){nullptr};                // changes what the rows say: damage, another shape
   int rows_asked{0};
 
@@ -868,7 +968,7 @@ bool decoded_as(const H3Block& block, std::uint64_t device_layers, std::uint64_t
 
 ZT_TEST(h3_block, a_reload_decoded_on_the_device_is_the_one_decoded_on_the_host_bit_for_bit) {
   using Decode = BlockOptions::WeightDecode;
-  const auto layers = static_cast<std::uint64_t>(kLinearSlotCount);
+  const auto layers = static_cast<std::uint64_t>(kLinearSlotCount - 1);  // a block made without the gate has the other five
   for (DType act : {DType::F32, DType::BF16}) {
     DecodeRig rig(act);
     Int8Weights a(rig.dims, 51), b(rig.dims, 52);
@@ -912,7 +1012,7 @@ ZT_TEST(h3_block, a_reload_decoded_on_the_device_is_the_one_decoded_on_the_host_
 
 ZT_TEST(h3_block, the_weight_decode_choice_falls_back_to_the_host_only_where_it_may) {
   using Decode = BlockOptions::WeightDecode;
-  const auto layers = static_cast<std::uint64_t>(kLinearSlotCount);
+  const auto layers = static_cast<std::uint64_t>(kLinearSlotCount - 1);
   for (DType act : {DType::F32, DType::BF16}) {
     DecodeRig rig(act);
     Int8Weights a(rig.dims, 61), b(rig.dims, 62);

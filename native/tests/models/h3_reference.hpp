@@ -85,6 +85,7 @@ inline Shape shape_of(LinearSlot slot, const BlockDims& d) {
     case LinearSlot::Out: return {d.hidden, inner};
     case LinearSlot::Fc1: return {2 * d.ffn, d.hidden};
     case LinearSlot::Fc2: return {d.hidden, d.ffn};
+    case LinearSlot::Gate: return {inner, d.hidden};
   }
   return {0, 0};
 }
@@ -107,20 +108,21 @@ class SyntheticWeights final : public BlockWeightSource {
  public:
   SyntheticWeights(const BlockDims& d, std::uint64_t seed) {
     Lcg rng(seed);
-    for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
-      const auto slot = static_cast<LinearSlot>(i);
+    const auto make_layer = [&](LinearSlot slot) {
       const Shape s = shape_of(slot, d);
-      LinearWeights& w = linears_[i];
+      LinearWeights& w = linears_[static_cast<std::size_t>(slot)];
       w.out_features = s.out;
       w.in_features = s.in;
       w.rotation_group = group_of(slot, d);
       w.weight = random_floats(rng, static_cast<std::size_t>(s.out) * s.in, 1.6 / std::sqrt(static_cast<double>(s.in)));
       if (slot == LinearSlot::Adaln) w.bias = random_floats(rng, s.out, 0.3);  // the checkpoint's only biased layer
-    }
+    };
+    for (const LinearSlot slot : {LinearSlot::Adaln, LinearSlot::Qkv, LinearSlot::Out, LinearSlot::Fc1, LinearSlot::Fc2}) make_layer(slot);
     for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
       vectors_[i] = random_floats(rng, width_of(static_cast<VectorSlot>(i), d), 0.2);
       for (float& v : vectors_[i]) v += 1.0F;
     }
+    make_layer(LinearSlot::Gate);  // drawn last, so the layers and vectors every older test was written against are what they were
   }
 
   Result<LinearWeights> linear(LinearSlot slot) override { return linears_[static_cast<std::size_t>(slot)]; }

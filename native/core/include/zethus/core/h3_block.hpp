@@ -9,6 +9,7 @@
 //   ada   = Linear(silu(time_embedding)) -> [rows, 6, hidden]: shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp
 //   n1    = rms_norm(x) * norm1 * (1 + scale_msa[row]) + shift_msa[row]            (per Segment)
 //   q,k,v = Linear(n1) as three row blocks [q | k | v] of heads x head_dim, heads major
+//   gate  = Linear(n1) of a fourth layer (attn.gate_proj), only in a model with VSA attention and only for a provider that reads it
 //   q,k   = rms_norm over each head's 128 channels with a learned weight [head_dim]
 //   q,k   = split-half RoPE of the first 2 * rope_pairs channels of every head: channel i (i < pairs) against channel i + pairs, by the
 //           token's (cos, sin) of angle i; the other channels are left alone
@@ -92,14 +93,16 @@ struct Segment {
   std::uint32_t row{0};
 };
 
-enum class LinearSlot : std::uint8_t { Adaln, Qkv, Out, Fc1, Fc2 };
-inline constexpr std::size_t kLinearSlotCount = 5;
+// Gate is FastH3's trained VSA compression gate, "attn.gate_proj" [inner, hidden]: one value per token and head channel, the product of the
+// same rotated input the query, key and value read. Only a block made with_gate has it, and only a provider that wants_gate() is given it.
+enum class LinearSlot : std::uint8_t { Adaln, Qkv, Out, Fc1, Fc2, Gate };
+inline constexpr std::size_t kLinearSlotCount = 6;
 
 enum class VectorSlot : std::uint8_t { Norm1, Norm2, QNorm, KNorm };
 inline constexpr std::size_t kVectorSlotCount = 4;
 
-// The name of a slot's layer or vector inside the block's key prefix: "adaln_proj.linear", "attn.qkv_proj", "attn.out_proj", "mlp.fc1" and
-// "mlp.fc2"; "norm1.weight", "norm2.weight", "attn.q_norm.weight" and "attn.k_norm.weight".
+// The name of a slot's layer or vector inside the block's key prefix: "adaln_proj.linear", "attn.qkv_proj", "attn.out_proj", "mlp.fc1",
+// "mlp.fc2" and "attn.gate_proj"; "norm1.weight", "norm2.weight", "attn.q_norm.weight" and "attn.k_norm.weight".
 const char* linear_slot_name(LinearSlot slot) noexcept;
 const char* vector_slot_name(VectorSlot slot) noexcept;
 
@@ -180,15 +183,23 @@ struct AttentionCall {
   const host::Buffer* k{nullptr};
   const host::Buffer* v{nullptr};
   const host::Buffer* out{nullptr};
+  // The trained gate of the layer (LinearSlot::Gate applied to the same normalised input as q, k and v), [tokens, heads * head_dim] in the
+  // block's activation type with the same row stride as q: set only when the provider said it wants it (AttentionProvider::wants_gate),
+  // null otherwise. Valid for the call, never kept.
+  const host::Buffer* gate{nullptr};
 };
 
-// The attention of one layer, supplied by whoever owns it: the sparse (Veda) module lives behind this. State that spans a forward or a
+// The attention of one layer, supplied by whoever owns it: the sparse (Veda, VSA) modules live behind this. State that spans a forward or a
 // job (the tile layouts of the packed sequence, the step's sparsity) belongs to the provider and is set by the caller of the transformer
 // before the forward, not through the block.
 class AttentionProvider {
  public:
   virtual ~AttentionProvider() = default;
   virtual Status attend(const AttentionCall& call) = 0;
+  // Whether the provider reads AttentionCall::gate. A block made without the gate layer (BlockInputs::attention Provided with such a
+  // provider) refuses the run by name instead of handing the provider nothing; a block that has the layer skips the product when this is
+  // false, so a model's dense runs do not pay for a projection they never read. Asked once per block run, before the attention.
+  virtual bool wants_gate() const { return false; }
 };
 
 enum class Attention : std::uint8_t {
@@ -222,9 +233,10 @@ class H3Block {
  public:
   // Uploads the block's weights (one layer at a time from `weights`) and builds its constant matrices. `activation` is F32 or BF16.
   // `with_adaln` false makes a block without the AdaLN linear (the token refiner's): `weights` is not asked for it, and every run
-  // must bring BlockInputs::modulation.
+  // must bring BlockInputs::modulation. `with_gate` true adds the VSA gate layer (LinearSlot::Gate): `weights` is asked for it, and a run
+  // whose provider wants_gate() gets the product in AttentionCall::gate.
   static Result<H3Block> create(host::Context& context, const BlockDims& dims, DType activation, BlockWeightSource& weights,
-                                BlockOptions options = {}, bool with_adaln = true);
+                                BlockOptions options = {}, bool with_adaln = true, bool with_gate = false);
 
   H3Block(H3Block&&) noexcept;
   H3Block& operator=(H3Block&&) noexcept;
