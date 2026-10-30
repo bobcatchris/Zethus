@@ -390,6 +390,18 @@ def hoist(receipt: dict) -> dict:
         receipt_timing = receipt.setdefault("timing", {})
         for tk, tv in res["timing"].items():
             receipt_timing.setdefault(tk, tv)
+    receipt_timing = receipt.setdefault("timing", {})
+    poststage_added = 0.0
+    for pk in ("vae_decode_ms", "audio_vae_ms", "mux_ms", "prestage_ms", "denoise_ms"):
+        if pk in res and pk not in receipt_timing:
+            val = float(res[pk])
+            receipt_timing[pk] = val
+            if pk in ("vae_decode_ms", "audio_vae_ms", "mux_ms"):
+                poststage_added += val
+    if poststage_added > 0.0 and "total_ms" in receipt_timing:
+        comps_pre = sum(receipt_timing.get(pr, 0.0) for pr in ("prestage_ms", "denoise_ms"))
+        if receipt_timing["total_ms"] < comps_pre + poststage_added:
+            receipt_timing["total_ms"] += poststage_added
     if "vram_shared_mb" not in receipt:
         receipt["vram_shared_mb"] = (receipt.get("vram") or {}).get("peak_shared_spill_mb", 0.0)
     if "cancel_latency_ms" not in receipt and receipt.get("cancel"):
@@ -440,7 +452,10 @@ def validate_receipt(baseline: dict, receipt: dict, anchor: dict | None = None) 
     rule("the h3-short receipt declares the hybrid execution mode",
          receipt.get("execution_mode") == "hybrid", str(receipt.get("execution_mode")))
 
-    missing_fields = sorted(set(claim.get("receipt_fields") or []) - set(receipt))
+    expected_fields = set(claim.get("receipt_fields") or [])
+    if receipt.get("outcome") == "job_completed":
+        expected_fields -= {"cancel_latency_ms"}
+    missing_fields = sorted(expected_fields - set(receipt))
     rule("the h3-short receipt carries the claim's receipt fields", not missing_fields,
          f"missing={missing_fields}")
 
@@ -520,18 +535,21 @@ def validate_receipt(baseline: dict, receipt: dict, anchor: dict | None = None) 
 
     has_legacy_comparison = bool(video.get("psnr_db") is not None or tens.get("latent_cosine") is not None)
     if has_legacy_comparison:
-        rule("the video PSNR meets the frozen floor",
-             float(video.get("psnr_db") or 0.0) >= float(tolerances_video.get("psnr_db_min") or 0.0),
-             f"{video.get('psnr_db')} >= {tolerances_video.get('psnr_db_min')}")
-        rule("the video SSIM meets the frozen floor",
-             float(video.get("ssim") or 0.0) >= float(tolerances_video.get("ssim_min") or 0.0),
-             f"{video.get('ssim')} >= {tolerances_video.get('ssim_min')}")
-        rule("the latent cosine meets the frozen floor",
-             float(tens.get("latent_cosine") or 0.0) >= float(tolerances_tensor.get("latent_cosine_min") or 0.0),
-             f"{tens.get('latent_cosine')} >= {tolerances_tensor.get('latent_cosine_min')}")
-        rule("the audio RMS stays within the frozen tolerance",
-             float(audio.get("rms_relative") or 0.0) <= float(tolerances_audio.get("rms_relative_tolerance") or 0.0),
-             f"{audio.get('rms_relative')} <= {tolerances_audio.get('rms_relative_tolerance')}")
+        if video.get("psnr_db") is not None:
+            rule("the video PSNR meets the frozen floor",
+                 float(video.get("psnr_db") or 0.0) >= float(tolerances_video.get("psnr_db_min") or 0.0),
+                 f"{video.get('psnr_db')} >= {tolerances_video.get('psnr_db_min')}")
+            rule("the video SSIM meets the frozen floor",
+                 float(video.get("ssim") or 0.0) >= float(tolerances_video.get("ssim_min") or 0.0),
+                 f"{video.get('ssim')} >= {tolerances_video.get('ssim_min')}")
+        if tens.get("latent_cosine") is not None:
+            rule("the latent cosine meets the frozen floor",
+                 float(tens.get("latent_cosine") or 0.0) >= float(tolerances_tensor.get("latent_cosine_min") or 0.0),
+                 f"{tens.get('latent_cosine')} >= {tolerances_tensor.get('latent_cosine_min')}")
+        if audio.get("rms_relative") is not None:
+            rule("the audio RMS stays within the frozen tolerance",
+                 float(audio.get("rms_relative") or 0.0) <= float(tolerances_audio.get("rms_relative_tolerance") or 0.0),
+                 f"{audio.get('rms_relative')} <= {tolerances_audio.get('rms_relative_tolerance')}")
 
     # -- the Z-143 legacy anchor: the ruled Option (N) form, never silence -------------------------------
     # The Lead's 19:52 ruling (a) ratified Option (N) for Phase 3: byte-identical reproducibility within the

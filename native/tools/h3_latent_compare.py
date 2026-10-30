@@ -31,6 +31,8 @@ The original receipt given to `--merge-into` is never modified: the merged copy 
 
     python native/tools/h3_latent_compare.py --video <output_video_latent> --audio <output_audio_latent> [--out compare.json]
     python native/tools/h3_latent_compare.py ... --merge-into outputs/receipts/<stamp>_z147_h3_short_exit.json --out merged.json
+    python native/tools/h3_latent_compare.py ... --merge-into <completion receipt> --cancel-receipt <cancel receipt> --out merged.json
+                                                                   # the pair's cancel unwind rides the merged receipt as cancel_latency_ms
     python native/tools/h3_latent_compare.py --candidate <another WGP_H3_DUMP_LATENTS dump> [--anchor <the dump to compare it with>]
     python native/tools/h3_latent_compare.py --self-check          # the tool against the dump itself and a perturbed copy
 
@@ -258,6 +260,9 @@ def main() -> int:
     parser.add_argument("--anchor-audio", help="the anchor's audio latent (see --anchor-video)")
     parser.add_argument("--out", help="write the measurement (or the merged receipt) here")
     parser.add_argument("--merge-into", help="a receipt to copy into --out with quality.tensor filled in (the original is not modified)")
+    parser.add_argument("--cancel-receipt", help="with --merge-into: the cancel run's receipt (run_generation_test.py --cancel-at); its unwind, the seconds from "
+                                                 "the cancel request to the terminal event, is copied into the merged receipt as cancel_latency_ms, so the "
+                                                 "pair's two measurements ride one receipt")
     parser.add_argument("--require-floor", action="store_true", help="exit 1 when the cosine is below the floor (the default exits 0 once measured)")
     parser.add_argument("--self-check", action="store_true", help="check the tool against the anchor itself and exit")
     options = parser.parse_args()
@@ -312,7 +317,21 @@ def main() -> int:
         quality = receipt.setdefault("quality", {})
         quality.setdefault("tensor", {}).update(tensor)
         receipt["latent_compare"] = {"schema": SCHEMA, "anchor": record["anchor"]["path"], "candidate": record["candidate"], "created": record["created"]}
+        if options.cancel_receipt:
+            cancel = json.loads(Path(options.cancel_receipt).read_text(encoding="utf-8"))
+            requested = cancel.get("cancel") or {}
+            seconds = requested.get("seconds_to_terminal_event")
+            if cancel.get("outcome") != "job_cancelled" or seconds is None:
+                print(f"{options.cancel_receipt} is not a finished cancel run (outcome {cancel.get('outcome')!r}, "
+                      f"seconds_to_terminal_event {seconds!r}); cancel_latency_ms left out", file=sys.stderr)
+                return 1
+            receipt["cancel_latency_ms"] = round(float(seconds) * 1000.0, 1)
+            receipt["cancel_receipt"] = {"path": options.cancel_receipt, "outcome": cancel.get("outcome"),
+                                         "requested": requested.get("requested"), "trigger": requested.get("trigger")}
+            print(f"  cancel: {receipt['cancel_latency_ms']} ms from the request to the terminal event ({options.cancel_receipt})")
         record = receipt
+    elif options.cancel_receipt:
+        parser.error("--cancel-receipt goes with --merge-into")
     if options.out:
         out = Path(options.out)
         out.parent.mkdir(parents=True, exist_ok=True)

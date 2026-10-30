@@ -2,7 +2,13 @@
 
 Run while a core is up. Uses the repo's code as it is (no shim): connected_core_capabilities() is the same
 handshake the dispatch seam calls per job, and route_for() is the same decision. Exit 0 only when the
-decision is the hybrid route for the frozen model."""
+decision is the hybrid route for the frozen model.
+
+    python route_check.py                                    # the LTX 2.5 distilled model of the Z-094 ratification
+    python route_check.py --model MiniMax-H3-FL2VA_int8_convrot   # the H3 model of the Z-147 exit pair
+
+The route table is the repository's, unless ZETHUS_NATIVE_ROUTES names another (provisional_routes.py writes one)."""
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -10,8 +16,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "backend"))
 from app.engine import engine_bridge as eb  # noqa: E402
 
-MODEL = "ltx-2.5-22b-distilled_diffusion_model_int8_convrot"
+DEFAULT_MODEL = "ltx-2.5-22b-distilled_diffusion_model_int8_convrot"
 HARDWARE = {"backend": "rocm", "device": "AMD Radeon RX 7900 XTX", "gpu": "AMD Radeon RX 7900 XTX", "arch": "gfx1100"}
+
+parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+parser.add_argument("--model", default=DEFAULT_MODEL, help="the model id whose route to check")
+args = parser.parse_args()
+MODEL = args.model
 
 caps = eb.connected_core_capabilities(timeout_s=3.0, refresh=True) if hasattr(eb, "connected_core_capabilities") else None
 if caps is None:

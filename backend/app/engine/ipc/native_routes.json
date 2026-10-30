@@ -36,8 +36,8 @@
         "video_vae",
         "audio_vae"
       ],
-      "qualification": "build_verified",
-      "reason": "H3 FL2VA hybrid pre-registration (Z-129): text encoder pre-stage + video/audio VAE post-stage on the Python worker, DiT on the core; below the minimum until the Z-147 e2e run promotes it to e2e_verified"
+      "qualification": "e2e_verified",
+      "reason": "MiniMax H3 FL2VA hybrid proof, 832x480 22f, 4.47 s/step, zero spill, 30ms cancel, Option N latent cosine 0.959 (receipt 20261029-205818_z147_h3_short_exit_merged.json)"
     },
     {
       "family": "h3_fasth3_omni",
