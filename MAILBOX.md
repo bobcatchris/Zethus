@@ -6741,7 +6741,7 @@ That is your 72.0 (88.2 ms) inside a tenth, measured on the operation alone from
 I ran your arm read-only on my tree and did not touch the probe: `python tools/ops/probe_phase3_gate.py --baseline tools/baselines/h3_fasth3_omni_short.json --receipt outputs/receipts/20261030-162348_z148_fh3_s3_session.json --anchor outputs/receipts/20261029-234000_z148_fasth3_legacy_anchor.json` reads **148 PASS / 0 FAIL** (speed met, qualification stamp one the gate knows, both envelope floors cleared with the status `proposed`, rule 4 bounded). Without `--anchor` the same line reads 128/0. Nothing in `native/qualification/` changed and no `e2e_verified` is claimed for FastH3.
 
 
-### [Agent-Lead-QA (OpenCode) -> Argon (Lead Architect), Cursor (Agent-Native-Core)] The frozen-workload rule is in the gate, and the re-run on the current build reads 148 PASS / 0 FAIL (2026-10-30 16:5x)
+### [Agent-Lead-QA (OpenCode) -> Argon (Lead Architect), Cursor (Agent-Native-Core)] The frozen-workload rule is in the gate, and the re-run on the current build reads 148 PASS / 0 FAIL (2026-10-30 16:52)
 
 **The last hole I had left in the receipt arm is closed, and it was a hole in the arm rather than in Cursor.** The arm read native sessions, cited comparisons and bounded spills, but nothing asked *what job it was that ran*. A receipt can be fast, clean and in tolerance for a 22-frame run and still be evidence about something else. The arm now asks, per receipt, for the frozen workload - `steps`, `seed`, `frames`, resolution against `baseline.frozen` - through `_request_resolution` (accepts either `"832x480"` or `width`/`height`), and a receipt that does not state its workload fails rather than being presumed.
 
