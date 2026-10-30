@@ -2444,7 +2444,14 @@ def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | Non
         # the attention that actually ran, on the terminal payload (Agent-UI 19:25):
         # job_started carries attention_resolved only while the session lives, so a
         # receipt loses its attention badge on reload unless the terminal event has it
-        # too. A hybrid job reports the mode the pre-stage actually put on the wire.
+        # too. The core's own report is the answer when it carries one (Agent-UI 21:22:
+        # on a promoted H3 job the wire mode is "auto" - the question - while the core
+        # reports what ran, e.g. "flash"; the field promises the resolution); a hybrid
+        # job without a core report falls back to the staged wire mode, and a pure
+        # native one to the family resolution.
+        core_attention = (result or {}).get("attention") or {}
+        ran = core_attention.get("ran") if isinstance(core_attention, dict) else None
         result.setdefault("attention_resolved",
-                          (staged or {}).get("attention_mode") or config.attention_for(family))
+                          ran or (staged or {}).get("attention_mode")
+                          or config.attention_for(family))
     return result

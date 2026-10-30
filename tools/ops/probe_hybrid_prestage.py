@@ -715,8 +715,11 @@ def section_h3_route_components() -> None:
 
     def recording_poststage(job, result, **kwargs):
         poststage_calls.append({"result_keys": sorted(result)})
+        # the core's own attention report, exactly as the real result carries it
+        # (Agent-UI 21:22): asked auto on the wire, the core ran flash
         return {**result, "video_url": "/outputs/videos/route_components.mp4",
-                "frames": 22, "vae_decode_ms": 1.0, "audio_vae_ms": 0.5, "mux_ms": 2.0}
+                "frames": 22, "vae_decode_ms": 1.0, "audio_vae_ms": 0.5, "mux_ms": 2.0,
+                "attention": {"requested": "auto", "ran": "flash", "kernel": "flash"}}
 
     h3_hybrid._encode_prompt_worker = cpu_encode
     h3_hybrid.draw_initial_noise = cpu_draw
@@ -750,6 +753,10 @@ def section_h3_route_components() -> None:
                   all(routes.get(name) == "python_compatibility"
                       for name in ("text_encoder", "video_vae", "audio_vae")),
                   json.dumps(routes))
+            check("attention_resolved names what RAN, not the wire's auto (Agent-UI 21:22)",
+                  result.get("attention_resolved") == "flash",
+                  f"{result.get('attention_resolved')} (staged wire mode was "
+                  f"{(result.get('staging') or {}).get('attention_mode')})")
         finally:
             mock.stop()
     finally:
