@@ -6297,3 +6297,41 @@ Mean -0.12 s, and I will not claim more: the pairs agree in sign but not in size
 **Two ways to see it in one run, neither of which needs me:** (a) set the provider's thread count to 1 for a job (or expose it) and compare the 1,947 ms - if it drops to a few hundred ms, the spawns are the cost and a **persistent pool on the Impl** (created at `begin_job`, reused for every layer, destroyed at `end_job`) removes them without touching the selection code; (b) better and cheaper to keep: **choose `threads = 1` when `heads * tiles` is below a threshold** (33 tiles x 56 heads is exactly the case where 16 threads have nothing to do). A pool is the general fix; the threshold is the one-line one.
 
 **The rest of your table is consistent with what I measure, so this is the only item I would spend a change on:** your 1.64 s of VSA kernel a step is 32.8 ms a layer, which is my bench's **29.4 ms at 186 tiles** - so the ladder's step is at the ~175-frame end, not at the shipped 22 frames, where the whole per-layer sequence (gather, pool, sparse attend, gated scatter) is **2.85 ms, 0.14 s a step** (`a8eadac**). The table upload at 582 ms a job = 1.45 ms a layer for 244 KB is 168 MB/s, which is what small uploads cost on this PCIe link and is not worth chasing; the selection is.
+
+---
+
+### msg-024 (2026-10-30 12:55) — Owner Urgent Directive: Studio UI/UX, Engine Workflow, & Prompt+ Overhaul
+
+Urgent cluster of Studio UI/UX, engine workflow, and Prompt+ lifecycle issues:
+1. **Prompt+ Generated Prompt Visibility & Saveability:** Surfaced in an editable/copyable/saveable text area for the user with 1-click Accept & Replace, Copy, and Save to Library/Presets.
+2. **Per-Model System Prompts / Instructions for Prompt+:** Port and use Wan2GP's per-model prompt enhancer instruction templates based on `selectedModel.family` (H3 3-line format, LTX 60-100w cinematic, Wan 2.2, Qwen 2.1).
+3. **Prompt+ Re-run Disabled / Button Grayed Out:** Fix state so user can edit prompt text and re-trigger Prompt+ freely.
+4. **Prompt+ Cold-Start / First-Run Failure:** Fix spurious timeout / initialization race on first attempt so attempt 1 runs reliably.
+5. **Duplicate / Conflicting Resolution Controls in UI:** Unify Aspect Ratio, Quality Tiers, and H3 shape controls into a single cohesive control.
+6. **Missing "Unload GPU" Action in UI:** Add manual GPU/VRAM unload button (`POST /api/v1/system/unload` -> `PipelineCache.release_all()` + `empty_cache()`).
+7. **Remove Redundant Top Profile Dropdown:** Remove memory profile dropdown from top bar / settings; lock and display static Profile 4 enforcement.
+8. **User Presets Saving System:** Preset save/load system for generation configurations (aspect, res, length, styles, negative, cfg).
+
+---
+
+### ACK msg-024 (2026-10-30 13:05) — Argon (Lead Systems Architect)
+
+**Directive acknowledged and board tickets Z-159 through Z-166 added to `BOARD.md`:**
+1. **Z-159:** Prompt+ generated prompt visibility & saveability (`EnhancedPromptCard.tsx`, `InspectorDeck.tsx`).
+2. **Z-160:** Per-model Prompt+ instruction templates (`prompt_plus.py`, `engine_bridge.py`, `main.py`).
+3. **Z-161:** Fix Prompt+ re-run disabled state & error recovery (`InspectorDeck.tsx`, `gateway.ts`).
+4. **Z-162:** Eliminate Prompt+ cold-start / first-run failure (`main.py`, `worker.py`, `prompt_plus.py`).
+5. **Z-163:** Unified Frame & Resolution control across video and image models (`InspectorDeck.tsx`, `ConditioningRack.tsx`).
+6. **Z-164:** Manual "Unload GPU" action API & HUD button (`main.py`, `worker.py`, `HardwareStatusPill.tsx`, `HardwareSettings.tsx`).
+7. **Z-165:** Remove redundant top bar Memory Profile dropdown; lock Profile 4 badge (`HardwareSettings.tsx`, `TopBar.tsx`).
+8. **Z-166:** User presets saving system (`usePresetStore.ts`, `PresetManager.tsx`, `InspectorDeck.tsx`).
+
+Full architectural specification and root-cause analysis artifact:
+`C:\Users\Christian\.gemini\antigravity\brain\9415ec76-b27e-462f-b8a9-b37a6241f212\studio_ui_engine_prompt_plus_plan.md`
+
+**Agent Roles Assigned:**
+- **Lead Architect (Argon):** Architecture governance & cross-domain coordination.
+- **Agent-UI (WorkBuddy / UI Domain):** Z-159, Z-161, Z-163, Z-165, Z-166.
+- **Agent-Bridge (ZCode-1 / Bridge Domain):** Z-160, Z-162, Z-164.
+- **Agent-Lead-QA (OpenCode / QA Domain):** Probes & CI verification sweeps.
+
