@@ -222,9 +222,24 @@ export const NATIVE_AUTO_SPARSE: Readonly<Record<string, string>> = {
 };
 
 /**
+ * Families whose loader forces a backend whatever the studio chose, so an explicit chip is a request and not a
+ * promise. Measured in `engine_bridge._load_h3`, which sets `offload.shared_state["_attention"]` from the wiring
+ * it just loaded rather than from the setting: `vsa` unconditionally for the FastH3 Omni student, `veda` only
+ * when the choice IS Veda *and* the family ships `veda_predictor`, `flash` for every other choice on the other
+ * H3 families. The non-H3 loaders (`_load_ltx*`, `_load_wan*`) never set the key at all. So "Flash (Dense) on
+ * every family" was false on both counts, in the same way the Auto note was before Z-152 / Z-156.
+ */
+export const ATTENTION_CHOICE_FORCED: Readonly<Record<string, string>> = {
+  h3_fasth3_omni: "vsa",
+};
+
+/** Families whose legacy loader takes the sparse path only when the choice is exactly Veda (see above). */
+export const H3_SPARSE_ONLY_BY_VEDA: readonly string[] = ["h3_eros", "h3_fl2va"];
+
+/**
  * The panel's own sentence about what the current choice resolves to: "Auto -> Veda on MiniMax H3, VSA on
- * FastH3 Omni, Flash elsewhere" or "Veda (Sparse) on every family". Null while the hardware has not reported,
- * because the resolution of Auto depends on it.
+ * FastH3 Omni, Flash elsewhere" under Auto, and what the family's loader will really load under an explicit
+ * chip. Null while the hardware has not reported, because the resolution of Auto depends on it.
  *
  * Since the 2026-10-29 19:30 dual-model directive there are two H3 paths, and they do not share a backend: the
  * FL2VA model takes Veda, the 8-step FastH3 Omni takes its own VSA student. A note that named only Veda would
@@ -244,7 +259,20 @@ export function attentionResolutionNote(settings: EngineSettings, family?: strin
   if (settings.hardware === null) return null;
   const platform = platformAttention(settings.hardware);
   if (settings.attention !== "auto") {
-    return `${attentionChipLabel(settings.attention)} on every family.`;
+    const chosen = attentionChipLabel(settings.attention);
+    // An explicit chip used to read "on every family", which is false: `_load_h3` overwrites the key from the
+    // loaded wiring, so FastH3 Omni runs VSA whatever is picked and the other H3 families run the dense wiring
+    // unless the pick is Veda. Name that instead of repeating the setting back.
+    const forced = family ? ATTENTION_CHOICE_FORCED[family] : undefined;
+    if (forced) {
+      return `${chosen} is a request: ${family} loads its own sparse wiring and runs ${attentionChipLabel(forced)} whatever is chosen here. The shot's receipt says which ran.`;
+    }
+    if (family && H3_SPARSE_ONLY_BY_VEDA.includes(family)) {
+      return settings.attention === "veda"
+        ? `${chosen} loads the Veda wiring on ${family}; the legacy loader takes the sparse path only for Veda. The shot's receipt says which ran.`
+        : `${chosen} is a request: the legacy loader takes the sparse wiring only for Veda, so ${family} runs Flash (Dense) there. The shot's receipt says which ran.`;
+    }
+    return `${chosen} is what the engine is asked for; each family's loader can override it, and the shot's receipt names what ran.`;
   }
   if (family) {
     const sparse = resolveAttention("auto", family, platform);

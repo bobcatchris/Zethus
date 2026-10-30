@@ -219,10 +219,44 @@ check(
     /no dense mode/i.test(lib.attentionHint("auto")),
   lib.attentionHint("auto")
 );
+// Z-158: `_load_h3` sets `offload.shared_state["_attention"]` from the wiring it loaded, not from the setting,
+// so an explicit chip is a request. "on every family" was false for FastH3 (always vsa) and for the other H3
+// families (dense unless the choice is Veda). Pin the table against the loader's own source.
+const bridgePy = fs.readFileSync(path.join(root, "backend", "app", "engine", "engine_bridge.py"), "utf8");
 check(
-  "an explicit choice reads as applying everywhere",
-  lib.attentionResolutionNote({ ...settings, attention: "sdpa" }) === "SDPA on every family.",
-  String(lib.attentionResolutionNote({ ...settings, attention: "sdpa" }))
+  "the loader forces vsa for the FastH3 student, as the panel's table says",
+  /if fasth3:\s*\n\s*offload\.shared_state\["_attention"\] = "vsa"/.test(bridgePy) &&
+    JSON.stringify(Object.entries(lib.ATTENTION_CHOICE_FORCED)) === JSON.stringify([["h3_fasth3_omni", "vsa"]]),
+  JSON.stringify(lib.ATTENTION_CHOICE_FORCED)
+);
+check(
+  "the loader takes the sparse wiring only for veda, which the panel's list mirrors",
+  /veda = config\.attention_for\(family\) == "veda"/.test(bridgePy) &&
+    JSON.stringify(lib.H3_SPARSE_ONLY_BY_VEDA) === JSON.stringify(["h3_eros", "h3_fl2va"]),
+  JSON.stringify(lib.H3_SPARSE_ONLY_BY_VEDA)
+);
+check(
+  "an explicit choice on FastH3 does not promise the backend that was picked",
+  !/on every family/.test(String(lib.attentionResolutionNote({ ...settings, attention: "flash" }, "h3_fasth3_omni"))) &&
+    /VSA \(Sparse\)/.test(String(lib.attentionResolutionNote({ ...settings, attention: "flash" }, "h3_fasth3_omni"))),
+  String(lib.attentionResolutionNote({ ...settings, attention: "flash" }, "h3_fasth3_omni"))
+);
+check(
+  "picking VSA on MiniMax H3 says it runs the dense kernel, not VSA",
+  /runs Flash \(Dense\)/.test(String(lib.attentionResolutionNote({ ...settings, attention: "vsa" }, "h3_fl2va"))) &&
+    !/VSA \(Sparse\) on h3_fl2va/.test(String(lib.attentionResolutionNote({ ...settings, attention: "vsa" }, "h3_fl2va"))),
+  String(lib.attentionResolutionNote({ ...settings, attention: "vsa" }, "h3_fl2va"))
+);
+check(
+  "picking Veda on MiniMax H3 still reads as Veda",
+  /Veda \(Sparse\) loads the Veda wiring/.test(String(lib.attentionResolutionNote({ ...settings, attention: "veda" }, "h3_fl2va"))),
+  String(lib.attentionResolutionNote({ ...settings, attention: "veda" }, "h3_fl2va"))
+);
+check(
+  "a family with no loader override still gets the plain sentence",
+  lib.attentionResolutionNote({ ...settings, attention: "sdpa" }, "wan22") ===
+    "SDPA is what the engine is asked for; each family's loader can override it, and the shot's receipt names what ran.",
+  String(lib.attentionResolutionNote({ ...settings, attention: "sdpa" }, "wan22"))
 );
 check("no hardware reported means no resolution claim", lib.attentionResolutionNote({ ...base, hardware: null }) === null);
 
