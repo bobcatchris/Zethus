@@ -288,6 +288,12 @@ export function InspectorDeck({
   // What Prompt+ wrote for the shot on the stage. The prompt field keeps the words as typed, so without
   // this the rewrite is only visible by hovering a chip on the Stage.
   const rewrittenPrompt = activeItem?.promptUsed?.trim() || null;
+  // How long that rewrite took, as the engine timed it. A fixed range used to stand here (removed with
+  // Z-157): the decode path changed underneath it, and the engine stamps the real figure on every
+  // Prompt+ job as `prompt_enhancer_seconds`, so the shot says what it cost instead of the panel guessing.
+  const rewrittenSeconds = activeItem?.promptEnhancerSeconds ?? null;
+  const lastRewriteSeconds =
+    items.find((it) => typeof it.promptEnhancerSeconds === "number")?.promptEnhancerSeconds ?? null;
   const animating = conditioning !== null;
   const canAnimate = !!conditioning?.url;
   const imageMode = mode === "image" && !animating;
@@ -920,11 +926,14 @@ export function InspectorDeck({
                 )}
               </div>
             )}
-            {/* Prompt+ armed: say what it will do and what it costs, before the run rather than after */}
+            {/* Prompt+ armed: say what it will do and what it costs, before the run rather than after.
+                The cost is the last rewrite this stage measured, when there is one: a fixed range went
+                stale the moment the decode path changed (Z-155), and the engine times it anyway. */}
             {promptPlus && promptPlusState === "ready" && !rewrittenPrompt && (
               <p className="deck-note" role="status">
                 Prompt+ will rewrite this before drawing. The rewrite is a language-model step of its own
-                (20-40 s at the start of the job), and the shot shows what it wrote.
+                {lastRewriteSeconds !== null ? ` (the last one here took ${formatSeconds(lastRewriteSeconds)})` : ""}
+                , and the shot shows what it wrote.
               </p>
             )}
             {/* What Prompt+ wrote for the shot on the stage: the one thing the prompt field cannot show,
@@ -946,6 +955,11 @@ export function InspectorDeck({
                 <p className="deck-rewrite-text" title={rewrittenPrompt}>
                   {rewrittenPrompt}
                 </p>
+                {rewrittenSeconds !== null && (
+                  <p className="deck-note" title="How long the rewrite took, as the engine timed it">
+                    Rewritten in {formatSeconds(rewrittenSeconds)}.
+                  </p>
+                )}
               </div>
             )}
             <div className="deck-label">

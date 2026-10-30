@@ -63,6 +63,8 @@ export interface StudioItem {
   rgba?: boolean;
   /** What Prompt+ wrote in place of `prompt` for this render (the prompt stays as typed). */
   promptUsed?: string;
+  /** How long that rewrite took, in seconds, as the engine timed it (absent when the job did not say). */
+  promptEnhancerSeconds?: number;
   /** What the job had to say about the optional features it was asked for. */
   notes?: string[];
   cameraMotion?: string;

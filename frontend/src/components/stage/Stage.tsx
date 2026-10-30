@@ -468,6 +468,7 @@ export function Stage({ className }: { className?: string }) {
           failure: undefined,
           failureKind: undefined,
           promptUsed: undefined,
+          promptEnhancerSeconds: undefined,
           notes: undefined,
         });
         runDispatch(item.id, {
@@ -489,6 +490,7 @@ export function Stage({ className }: { className?: string }) {
         failure: undefined,
         failureKind: undefined,
         promptUsed: undefined, // what the last run wrote and said belongs to that run alone
+        promptEnhancerSeconds: undefined,
         notes: undefined,
       });
       // a still repeats at the exact shape it rendered at, on the model that made it

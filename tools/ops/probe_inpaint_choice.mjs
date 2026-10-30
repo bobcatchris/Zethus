@@ -103,6 +103,25 @@ check("jobFeatures: inpaint_applied is read, and absent means false",
   && features.parseJobFeatures({}).inpaintApplied === false
   && features.parseJobFeatures({ inpaint_applied: "yes" }).inpaintApplied === false);
 
+// Z-157: the engine times the rewrite (`prompt_plus.rewrite` -> "seconds", stamped by
+// `engine_bridge.feature_outcome` as `prompt_enhancer_seconds`) and the panel used to answer with a
+// constant range instead. The measured figure must survive the parse, and a non-measurement must not.
+check("jobFeatures: prompt_enhancer_seconds is read as the rewrite's own time",
+  features.parseJobFeatures({ prompt_enhancer_seconds: 4.16 }).promptEnhancerSeconds === 4.16
+  && features.parseJobFeatures({ prompt_enhancer_seconds: 1.88 }).promptEnhancerSeconds === 1.88);
+check("jobFeatures: no measurement reads as null, never as an instant rewrite",
+  features.parseJobFeatures({}).promptEnhancerSeconds === null
+  && features.parseJobFeatures({ prompt_enhancer_seconds: 0 }).promptEnhancerSeconds === null
+  && features.parseJobFeatures({ prompt_enhancer_seconds: -1 }).promptEnhancerSeconds === null
+  && features.parseJobFeatures({ prompt_enhancer_seconds: "4.16" }).promptEnhancerSeconds === null
+  && features.parseJobFeatures({ prompt_enhancer_seconds: null }).promptEnhancerSeconds === null);
+
+const deckSource = fs.readFileSync(path.join(root, "frontend", "src", "components", "inspector", "InspectorDeck.tsx"), "utf8");
+check("the deck shows the measured rewrite time, and no longer promises a fixed 20-40 s",
+  deckSource.includes("Rewritten in {formatSeconds(rewrittenSeconds)}.")
+  && deckSource.includes("lastRewriteSeconds")
+  && !deckSource.includes("20-40 s"));
+
 const record = (raw) => {
   zethus.useZethusStore.getState().recordJobOutcome(raw);
   return zethus.useZethusStore.getState().jobOutcome;
@@ -123,6 +142,16 @@ check("an upscale still reports its size through the same field",
 const noSize = record({ event: "job_completed", job_id: "j4", result: {
   image_url: "/outputs/videos/d.png", codec: "png", features: { inpaint_applied: true, notes: [] } } });
 check("a repaint that reports no size leaves the item's own", noSize.resultSize === null);
+
+// The same field has to survive the terminal event the store records, not just the parser.
+const promptPlusRun = record({ event: "job_completed", job_id: "j5", result: {
+  image_url: "/outputs/videos/e.png", codec: "png",
+  features: { prompt_enhancer_applied: true, prompt_used: "a rewrite", prompt_enhancer_seconds: 4.16, notes: [] } } });
+check("a Prompt+ run carries what it wrote and how long it took",
+  promptPlusRun.features.promptUsed === "a rewrite" && promptPlusRun.features.promptEnhancerSeconds === 4.16);
+const noPromptPlus = record({ event: "job_completed", job_id: "j6", result: {
+  image_url: "/outputs/videos/f.png", codec: "png", features: { prompt_enhancer_applied: false, notes: [] } } });
+check("a run without Prompt+ reports no rewrite time", noPromptPlus.features.promptEnhancerSeconds === null);
 
 console.log(failures === 0 ? "ALL PASS" : `${failures} FAILED`);
 process.exit(failures === 0 ? 0 : 1);
