@@ -195,6 +195,46 @@ std::unique_ptr<BlockWeightSource> CheckpointTransformerWeights::block_source(st
   return std::make_unique<CheckpointBlockSource>(file_, index);
 }
 
+void CheckpointTransformerWeights::will_need_block(std::uint32_t index) {
+  try {
+    if (!ranges_built_) {
+      ranges_built_ = true;
+      // "blocks.<i>.": the index lists the tensors in the order they lie in the file, which is the checkpoint's key order and not the model's (a
+      // block is in one piece, and block 10 comes before block 2), so the ranges are found by name and joined where they touch.
+      constexpr std::string_view kPrefix = "blocks.";
+      constexpr std::size_t kMostBlocks = 4096;  // the names are the file's: a number past any model's is no block of this one
+      for (const TensorInfo& tensor : file_.index().tensors) {
+        const std::string_view name(tensor.name);
+        if (!name.starts_with(kPrefix) || tensor.nbytes == 0) continue;
+        std::size_t at = kPrefix.size();
+        std::size_t block = 0;
+        while (at < name.size() && name[at] >= '0' && name[at] <= '9' && block < kMostBlocks) block = block * 10 + static_cast<std::size_t>(name[at++] - '0');
+        if (at == kPrefix.size() || at >= name.size() || name[at] != '.' || block >= kMostBlocks) continue;
+        if (block_ranges_.size() <= block) block_ranges_.resize(block + 1);
+        std::vector<std::pair<std::uint64_t, std::uint64_t>>& runs = block_ranges_[block];
+        if (!runs.empty() && runs.back().first + runs.back().second == tensor.file_offset) {
+          runs.back().second += tensor.nbytes;
+        } else {
+          runs.emplace_back(tensor.file_offset, tensor.nbytes);
+        }
+      }
+    }
+    if (index >= block_ranges_.size() || block_ranges_[index].empty()) return;
+    if (!prefaulter_) {
+      unsigned threads = 0;  // the machine's suggestion
+      if (const char* text = std::getenv("ZETHUS_H3_PREFAULT"); text != nullptr && *text != '\0') {
+        const unsigned long named = std::strtoul(text, nullptr, 10);
+        if (named > 0 && named <= 64) threads = static_cast<unsigned>(named);
+      }
+      prefaulter_ = std::make_unique<Prefaulter>(threads);
+    }
+    const std::shared_ptr<const MappedFile> mapping = file_.mapping();
+    for (const auto& [offset, length] : block_ranges_[index]) prefaulter_->queue(mapping, offset, length);
+  } catch (...) {
+    // a hint: the stream reads what the helpers did not get to, a fault at a time
+  }
+}
+
 // ---------------------------------------------------------------------------------------------------- the model
 
 struct H3Transformer::Impl {
@@ -236,6 +276,16 @@ struct H3Transformer::Impl {
     if (!options.prefetch_blocks || prefetch_refused) return false;
     const char* text = std::getenv("ZETHUS_H3_PREFETCH");  // a diagnostic, read at every step
     return text == nullptr || std::string_view(text) != "0";
+  }
+  // TransformerOptions::prefault_blocks, unless the diagnostic variable turns the hints off: how many blocks ahead of the one streamed the
+  // weights are told about (0 = never).
+  std::uint32_t prefault_window() const {
+    const char* text = std::getenv("ZETHUS_H3_PREFAULT");
+    return text != nullptr && std::string_view(text) == "0" ? 0U : options.prefault_blocks;
+  }
+  // Tells the weights which blocks come: [hinted, upto), at most the model's blocks, each once (`hinted` is how many this pass has told).
+  void hint_blocks(std::uint32_t& hinted, std::uint32_t upto) const {
+    for (; hinted < upto && hinted < dims.blocks; ++hinted) weights->will_need_block(hinted);
   }
 
   struct Slot {
@@ -1131,11 +1181,17 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
   // the start of a step), and a block that cannot stream ahead turns the rest of the step back to the original sequence.
   bool ahead = prefetch_wanted() && block->can_prefetch();
   std::uint64_t mark_before = 0;
+  // The pages of the blocks that come are made ready by the weights' helper threads, a window of blocks ahead of the one streamed
+  // (TransformerOptions::prefault_blocks): the first touch of each page of a fresh mapping is a fault the stream would wait out.
+  const std::uint32_t window = prefault_window();
+  std::uint32_t hinted = 0;
+  if (window != 0) hint_blocks(hinted, window);
   for (std::uint32_t i = 0; i < dims.blocks; ++i) {
     if (cancelled("before a block")) {
       (void)ctx->synchronize();  // leave nothing queued behind the caller
       return make_error(Errc::Cancelled, strf("H3 transformer: cancelled before block %u", i));
     }
+    if (window != 0) hint_blocks(hinted, i + 1 + window);
     host::trace_mark("blk_top", i);
     if (curves) {
       if (modulation_ahead_for == i) {
@@ -1488,6 +1544,11 @@ Result<H3Transformer> H3Transformer::create(host::Context& context, const Transf
   if (Status s = check_dims(dims); !s.ok()) return std::move(s).take_error();
 
   auto impl = std::make_unique<Impl>(context, dims, activation, weights, std::move(options));
+  // The first blocks' pages are made ready while the resident layers and block 0 are read, and the job's setup goes on after.
+  if (const std::uint32_t window = impl->prefault_window(); window != 0) {
+    std::uint32_t hinted = 0;
+    impl->hint_blocks(hinted, window);
+  }
   if (Status s = impl->load_resident(); !s.ok()) return std::move(s).take_error();
 
   // ABI 1.14's CONVERT_ROWS (TransformerOptions::convert_rows): the option, else the diagnostic environment variable, else wherever the backend

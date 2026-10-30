@@ -7,14 +7,27 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <psapi.h>
+#endif
 
 #include "zethus/runtime/checked.hpp"
 #include "zethus/runtime/dynlib.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/mapped_file.hpp"
 #include "zethus/runtime/paths.hpp"
+#include "zethus/runtime/prefault.hpp"
 #include "zethus/runtime/sha256.hpp"
 #include "zethus/runtime/strutil.hpp"
 #include "zt_test.hpp"
@@ -377,6 +390,142 @@ ZT_TEST(mapped_file, a_mapped_file_cannot_be_opened_for_writing) {
   ZT_REQUIRE_OK(file);
   std::ofstream writer(path, std::ios::binary | std::ios::app);
   ZT_CHECK(!writer.is_open());  // weights that change under a reader are corrupt data, not a race
+}
+#endif
+
+// ------------------------------------------------------------------------------------- prefaulting a mapping
+
+namespace {
+
+// How many pages [offset, offset + length) touches, the first one being the page that holds `offset`.
+std::uint64_t pages_of(std::uint64_t offset, std::uint64_t length) {
+  const std::uint64_t page = Prefaulter::page_bytes();
+  return (offset + length - 1) / page - offset / page + 1;
+}
+
+std::shared_ptr<const MappedFile> map_pattern(const char* name, std::size_t bytes) {
+  const auto path = zt::scratch_dir() / name;
+  std::vector<std::uint8_t> data(bytes);
+  for (std::size_t i = 0; i < data.size(); ++i) data[i] = static_cast<std::uint8_t>((i * 131 + 17) & 0xff);
+  zt::write_file(path, data);
+  auto file = MappedFile::open(path);
+  return file.ok() ? file.value() : nullptr;
+}
+
+}  // namespace
+
+ZT_TEST(prefaulter, touches_each_page_of_a_range_once_and_the_wait_is_for_all_of_it) {
+  const std::uint64_t page = Prefaulter::page_bytes();
+  ZT_CHECK(page >= 4096 && (page & (page - 1)) == 0);
+  const std::size_t size = (9u << 20) + 123;  // two whole 4 MiB pieces and a short third
+  const auto file = map_pattern("prefault_pattern.bin", size);
+  ZT_REQUIRE(file != nullptr);
+
+  Prefaulter pool(3);
+  ZT_CHECK_EQ(pool.threads(), 3u);
+  ZT_CHECK_EQ(pool.pages_touched(), 0u);
+  pool.queue(file, 0, size);
+  pool.wait();
+  ZT_CHECK_EQ(pool.pages_touched(), pages_of(0, size));
+  // the same range again is the same pages again, and nothing in the file changed
+  pool.queue(file, 0, size);
+  pool.wait();
+  ZT_CHECK_EQ(pool.pages_touched(), 2 * pages_of(0, size));
+  ZT_CHECK_EQ(static_cast<unsigned>(file->bytes()[5]), (5u * 131u + 17u) & 0xffu);
+}
+
+ZT_TEST(prefaulter, a_range_starts_on_the_page_it_is_in_and_is_clamped_to_the_file) {
+  const std::size_t size = (1u << 20) + 77;
+  const auto file = map_pattern("prefault_clamp.bin", size);
+  ZT_REQUIRE(file != nullptr);
+  Prefaulter pool(2);
+
+  // 5000 bytes in, 20000 long: from the page that holds byte 5000 to the page that holds byte 24999
+  pool.queue(file, 5000, 20000);
+  pool.wait();
+  std::uint64_t expected = pages_of(5000, 20000);
+  ZT_CHECK_EQ(pool.pages_touched(), expected);
+
+  // past the end: only the part that is in the file
+  pool.queue(file, size - 100, std::uint64_t{1} << 40);
+  pool.wait();
+  expected += pages_of(size - 100, 100);
+  ZT_CHECK_EQ(pool.pages_touched(), expected);
+
+  // nothing to read: an empty range, a start at or past the end, no mapping at all
+  pool.queue(file, 10, 0);
+  pool.queue(file, size, 100);
+  pool.queue(file, size + 4096, 100);
+  pool.queue(file, std::numeric_limits<std::uint64_t>::max(), std::numeric_limits<std::uint64_t>::max());
+  pool.queue(nullptr, 0, 100);
+  pool.wait();
+  ZT_CHECK_EQ(pool.pages_touched(), expected);
+
+  // a range that would overflow its own end is clamped, not wrapped
+  pool.queue(file, 4096, std::numeric_limits<std::uint64_t>::max());
+  pool.wait();
+  expected += pages_of(4096, size - 4096);
+  ZT_CHECK_EQ(pool.pages_touched(), expected);
+}
+
+ZT_TEST(prefaulter, a_pool_with_nothing_queued_is_idle_and_the_machine_picks_the_threads_when_none_are_asked_for) {
+  Prefaulter pool;
+  ZT_CHECK(pool.threads() >= 2 && pool.threads() <= 6);
+  pool.wait();  // returns at once
+  ZT_CHECK_EQ(pool.pages_touched(), 0u);
+}
+
+ZT_TEST(prefaulter, queued_pieces_keep_the_mapping_alive_and_a_pool_that_goes_away_drops_the_rest) {
+  const std::size_t size = 6u << 20;
+  std::weak_ptr<const MappedFile> weak;
+  {
+    Prefaulter pool(1);
+    {
+      std::shared_ptr<const MappedFile> file = map_pattern("prefault_alive.bin", size);
+      ZT_REQUIRE(file != nullptr);
+      weak = file;
+      for (int i = 0; i < 4; ++i) pool.queue(file, 0, size);
+    }  // the caller's reference is gone; what is queued holds the mapping
+    pool.wait();
+    ZT_CHECK_EQ(pool.pages_touched(), 4 * pages_of(0, size));
+    ZT_CHECK(weak.expired());  // and lets it go once it is read
+  }
+  {
+    std::weak_ptr<const MappedFile> pending;
+    {
+      Prefaulter pool(1);
+      std::shared_ptr<const MappedFile> file = map_pattern("prefault_dropped.bin", size);
+      ZT_REQUIRE(file != nullptr);
+      pending = file;
+      for (int i = 0; i < 400; ++i) pool.queue(file, 0, size);
+    }  // the pool joins its helper and drops what it did not get to
+    ZT_CHECK(pending.expired());
+  }
+}
+
+#if defined(_WIN32)
+// What the helpers are for: after them, the reader finds the pages mapped. The working set says which pages of the mapping are valid in this
+// process (a page that is not is a fault for whoever touches it first).
+ZT_TEST(prefaulter, the_pages_it_read_are_valid_in_the_working_set_where_a_fresh_mapping_has_none) {
+  const std::uint64_t page = Prefaulter::page_bytes();
+  const std::size_t size = 24u << 20;
+  const auto file = map_pattern("prefault_working_set.bin", size);
+  ZT_REQUIRE(file != nullptr);
+  const std::size_t count = size / page;
+  const auto valid_pages = [&]() -> std::size_t {
+    std::vector<PSAPI_WORKING_SET_EX_INFORMATION> info(count);
+    for (std::size_t i = 0; i < count; ++i) info[i].VirtualAddress = const_cast<std::byte*>(file->bytes().data() + i * page);
+    if (!QueryWorkingSetEx(GetCurrentProcess(), info.data(), static_cast<DWORD>(count * sizeof(info[0])))) return 0;
+    std::size_t valid = 0;
+    for (const PSAPI_WORKING_SET_EX_INFORMATION& entry : info) valid += entry.VirtualAttributes.Valid ? 1U : 0U;
+    return valid;
+  };
+  ZT_CHECK(valid_pages() <= count / 4);  // nothing has read the mapping: its pages are not there yet
+
+  Prefaulter pool(4);
+  pool.queue(file, 0, size);
+  pool.wait();
+  ZT_CHECK(valid_pages() >= count - count / 20);  // the helpers read them, and this thread takes no fault on them now
 }
 #endif
 

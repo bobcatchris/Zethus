@@ -33,12 +33,14 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/h3_block.hpp"
 #include "zethus/core/h3_layout.hpp"
 #include "zethus/formats/safetensors.hpp"
+#include "zethus/runtime/prefault.hpp"
 #include "zethus/runtime/result.hpp"
 
 namespace zethus::h3 {
@@ -97,6 +99,10 @@ class TransformerWeights {
   virtual Result<std::vector<float>> vector(std::string_view key) = 0;
   virtual std::unique_ptr<BlockWeightSource> refiner_source(std::uint32_t index) = 0;
   virtual std::unique_ptr<BlockWeightSource> block_source(std::uint32_t index) = 0;
+  // A hint that block `index`'s tensors will be asked for soon (TransformerOptions::prefault_blocks says how far ahead the transformer gives it).
+  // A source over a memory-mapped file makes the pages ready on helper threads, so that the stream does not wait out the first touch of each
+  // of them; a source that has no such pages does nothing. It never changes a value and never fails.
+  virtual void will_need_block(std::uint32_t /*index*/) {}
 };
 
 // The checkpoint's tensors: "blocks.<i>.*", "token_refiner.blocks.<i>.*" and the rest by their names. `file` must outlive it.
@@ -108,9 +114,16 @@ class CheckpointTransformerWeights final : public TransformerWeights {
   Result<std::vector<float>> vector(std::string_view key) override;
   std::unique_ptr<BlockWeightSource> refiner_source(std::uint32_t index) override;
   std::unique_ptr<BlockWeightSource> block_source(std::uint32_t index) override;
+  // Queues the pages of the block's tensors on the helper threads of a Prefaulter, made when the first hint comes (ZETHUS_H3_PREFAULT=<n> sets
+  // its threads; the transformer does not hint at all under ZETHUS_H3_PREFAULT=0).
+  void will_need_block(std::uint32_t index) override;
 
  private:
   const SafetensorsFile& file_;
+  // [block][run]: the file's byte ranges (offset, length) of "blocks.<i>.*", adjacent tensors joined; built at the first hint.
+  std::vector<std::vector<std::pair<std::uint64_t, std::uint64_t>>> block_ranges_;
+  bool ranges_built_{false};
+  std::unique_ptr<Prefaulter> prefaulter_;
 };
 
 struct TransformerOptions {
@@ -175,6 +188,14 @@ struct TransformerOptions {
   // at 5376 wide, and a step has one to three rows). A plan that needs more is cut where it runs out, and the steps past the cut run the way a job
   // without a plan runs them.
   std::uint64_t adaln_tables_bytes{std::uint64_t{2} << 30};
+  // The first touch of each page of a memory-mapped checkpoint is a fault the reading thread waits out, a microsecond each when the file is in the
+  // system cache: the 31.7 GiB of the FL2VA transformer are 8.3 million of them, 14 of the 16.6 s of a job's first step at 22 frames (the later
+  // steps run on pages that are already mapped, and take 1.9 s). Faults on different pages run in parallel, so the transformer tells its weights
+  // (TransformerWeights::will_need_block) that blocks are coming this many blocks before it streams them, from the first turn of each step and
+  // from the moment it is made, and a source over a mapped file has helper threads read the pages of those blocks meanwhile. The values are the
+  // same either way, bit for bit; a step whose pages are all mapped already pays a thread's glance at each of them, in other threads. 0, or
+  // ZETHUS_H3_PREFAULT=0 in the environment (a diagnostic; a number above 0 there sets the helper threads), gives no hints.
+  std::uint32_t prefault_blocks{8};
 };
 
 // The noise levels of one step of a job, the pair StepInputs carries.

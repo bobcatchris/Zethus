@@ -904,11 +904,19 @@ class StreamingModel final : public TransformerWeights {
   std::unique_ptr<BlockWeightSource> refiner_source(std::uint32_t index) override { return base_.refiner_source(index); }
   std::unique_ptr<BlockWeightSource> block_source(std::uint32_t index) override {
     ++block_reads;
+    log.push_back({false, index});
     return std::make_unique<Forwarding>(int8_blocks_.at(index));
   }
+  void will_need_block(std::uint32_t index) override { log.push_back({true, index}); }
   W8A8Weights& block(std::uint32_t index) { return int8_blocks_.at(index); }
 
   int block_reads{0};
+  // what the transformer asked of the weights, in order: a block it said is coming (hint), or a block it asked for (source)
+  struct Event {
+    bool hint;
+    std::uint32_t block;
+  };
+  std::vector<Event> log;
 
  private:
   class Forwarding final : public BlockWeightSource {
@@ -1873,6 +1881,114 @@ ZT_TEST(h3_w8a8, a_plan_that_needs_more_host_memory_than_its_budget_is_cut_where
     const Steps got = run_sigmas(ctx, m, dims, job, latents, sigmas, streaming_options(true), &sigmas);
     check_same_values(got, want);
     ZT_CHECK_EQ(adaln_reads(m, dims), static_cast<int>(blocks));
+  }
+}
+
+// ------------------------------------------------------------------------------------------- the pages ahead of the stream
+
+ZT_TEST(h3_w8a8, the_weights_are_told_which_blocks_come_a_window_ahead_of_the_one_streamed_and_nothing_else_changes) {
+  const TransformerDims dims = streaming_dims();  // four blocks
+  const JobData job = make_job(dims, 91);
+  const StepData step = make_step(job.spec, 92, 0.65F, 0.4F);
+  host::Context ctx = mock_context();
+  const std::uint32_t blocks = dims.blocks;
+  ZT_CHECK_EQ(TransformerOptions{}.prefault_blocks, 8u);
+
+  using Log = std::vector<StreamingModel::Event>;
+  struct Run {
+    Log made;  // from the creation of the transformer: the hints it gave, and the block it was made with
+    std::vector<Log> forwards;
+    std::vector<std::vector<float>> video;
+  };
+  const auto run = [&](std::uint32_t window, bool prefetch, int count) {
+    StreamingModel model(dims, 9);
+    TransformerOptions options = streaming_options(prefetch);
+    options.prefault_blocks = window;
+    Result<H3Transformer> t = H3Transformer::create(ctx, dims, DType::BF16, model, options);
+    ZT_REQUIRE_OK(t);
+    Run out;
+    out.made = model.log;
+    JobInputs in;
+    in.layout = job.spec;
+    in.text_states = job.text;
+    in.condition_rows = job.condition;
+    ZT_REQUIRE_OK(t.value().begin_job(in));
+    StepInputs si;
+    si.video = step.video;
+    si.audio = step.audio;
+    si.sigma_video = step.sigma_video;
+    si.sigma_audio = step.sigma_audio;
+    for (int i = 0; i < count; ++i) {
+      model.log.clear();
+      Result<StepOutputs> o = t.value().forward(si);
+      ZT_REQUIRE_OK(o);
+      out.forwards.push_back(model.log);
+      out.video.push_back(o.value().video);
+    }
+    return out;
+  };
+  const auto hints_of = [](const Log& log) {
+    std::vector<std::uint32_t> hinted;
+    for (const StreamingModel::Event& e : log) {
+      if (e.hint) hinted.push_back(e.block);
+    }
+    return hinted;
+  };
+  const auto position = [](const Log& log, bool hint, std::uint32_t block) -> int {
+    for (std::size_t i = 0; i < log.size(); ++i) {
+      if (log[i].hint == hint && log[i].block == block) return static_cast<int>(i);
+    }
+    return -1;
+  };
+  std::vector<std::uint32_t> every_block;
+  for (std::uint32_t b = 0; b < blocks; ++b) every_block.push_back(b);
+
+  for (const bool prefetch : {false, true}) {
+    // a window of 0 says nothing to the weights, and is the reference for the values
+    const Run quiet = run(0, prefetch, 2);
+    ZT_CHECK(hints_of(quiet.made).empty());
+    for (const Log& f : quiet.forwards) ZT_CHECK(hints_of(f).empty());
+    ZT_CHECK(!quiet.forwards[0].empty());  // and the blocks were asked for all the same
+
+    for (const std::uint32_t window : {1U, 2U, 3U, 8U}) {
+      const Run told = run(window, prefetch, 2);
+      // when the transformer is made: the first blocks of the window, before it asks for any
+      std::vector<std::uint32_t> first;
+      for (std::uint32_t b = 0; b < std::min(window, blocks); ++b) first.push_back(b);
+      ZT_CHECK(hints_of(told.made) == first);
+      ZT_REQUIRE(!told.made.empty());
+      ZT_CHECK(told.made.front().hint);
+      // each step: every block once, in order, and each block is told before it is asked for, the one `window` before it before that
+      for (const Log& f : told.forwards) {
+        ZT_CHECK(hints_of(f) == every_block);
+        for (std::uint32_t b = 0; b < blocks; ++b) {
+          const int asked = position(f, false, b);
+          if (asked < 0) continue;  // block 0 of the first step is the one the transformer was made with
+          const int heard = position(f, true, b);
+          ZT_CHECK(heard >= 0 && heard < asked);
+          if (b >= 1) ZT_CHECK(position(f, true, std::min(b - 1 + window, blocks - 1)) < asked);
+        }
+      }
+      // what the weights were told changes no value
+      ZT_REQUIRE_EQ(told.video.size(), quiet.video.size());
+      for (std::size_t i = 0; i < told.video.size(); ++i) ZT_CHECK(told.video[i] == quiet.video[i]);
+    }
+
+    // the diagnostic variable gives no hints whatever the option says; a number above 0 is no switch
+    {
+      EnvVariable variable("ZETHUS_H3_PREFAULT", "0");
+      const Run off = run(4, prefetch, 1);
+      ZT_CHECK(hints_of(off.made).empty());
+      ZT_CHECK(hints_of(off.forwards[0]).empty());
+      ZT_CHECK(off.video[0] == quiet.video[0]);
+    }
+    {
+      EnvVariable variable("ZETHUS_H3_PREFAULT", "3");
+      const Run on = run(4, prefetch, 1);
+      ZT_CHECK(hints_of(on.made) == every_block);
+      ZT_CHECK(hints_of(on.forwards[0]) == every_block);
+      ZT_CHECK(on.video[0] == quiet.video[0]);
+    }
   }
 }
 
