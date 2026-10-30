@@ -650,12 +650,21 @@
     background: #06b6d4;
   }
 
-  /* The wall clock beside the phases: they can overlap, so this row is stated, not drawn */
+  /* The wall clock beside the phases: the end-to-end stops at latent export, so the post-stage is added to it
+     rather than counted twice, and this row is stated, not drawn */
   .receipt-phase-total {
     margin-top: 2px;
     padding-top: 3px;
     border-top: 1px solid var(--border-2);
     color: var(--text-2);
+  }
+
+  /* Why the wall is larger than the end-to-end: one line, the phases that ran after the stamp */
+  .receipt-phase-note {
+    font-family: var(--font-mono);
+    font-size: 8.5px;
+    line-height: 1.35;
+    color: var(--text-3);
   }
 
   /* Which attention backend the family really used (Z-132's `attention_resolved`), beside the mode word */

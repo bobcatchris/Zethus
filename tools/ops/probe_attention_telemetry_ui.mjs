@@ -261,6 +261,11 @@ if (timing !== null) {
   check("the shares sum to about one", Math.abs(shares.reduce((a, b) => a + b, 0) - 1) < 0.01, String(shares.reduce((a, b) => a + b, 0)));
   check("no phase bar can exceed the whole", shares.every((s) => s <= 1));
   check("denoise dominates the run, as it should", shares[1] > 0.8, String(shares[1]));
+  // On this run the total already covers all five phases (they sum to 1.07 s less than it), so nothing falls
+  // outside and the row keeps its plain "End to end" name rather than growing a post-stage note.
+  const wall2 = lib.phaseWall(timing);
+  check("the phases partition this run, so no phase falls outside the total", wall2.outside.length === 0, show(wall2.outside.map((p) => p.key)));
+  check("and the wall is the total itself", wall2.wallMs === timing.totalMs, `${wall2.wallMs} vs ${timing.totalMs}`);
 }
 
 // -----------------------------------------------------------------------------------------------------------
@@ -464,8 +469,10 @@ console.log("\n== the sealed Phase 3 exit receipt (Z-147) ==");
 // H3 shot, so it is checked against the file rather than against a hand-written sample. Two things it exposed:
 //   * `attention_resolved` is stamped "auto" (the mode asked for) while `attention.ran` is "flash" - the badge
 //     must read the backend that ran, not the question that was asked;
-//   * the phases overlap (the VAE decode runs inside the end-to-end), so sum(phases) > total and a share bar
-//     drawn against the total would exceed 100%.
+//   * the end-to-end is stamped at latent export (`h3_pipeline.cpp` takes `total_ms` across the core call and
+//     `ipc_engine.cpp` publishes it as `phase_ms.end_to_end`), so the VAE decode, audio VAE and mux run *after*
+//     it: sum(phases) > total. The phases do not overlap - the wall is the total plus the post-stage, and a bar
+//     drawn against the total alone would exceed 100%.
 const exitPath = path.join(root, "outputs", "receipts", "20261029-205818_z147_h3_short_exit_merged.json");
 check("the Phase 3 exit receipt is on disk", fs.existsSync(exitPath), exitPath);
 if (fs.existsSync(exitPath)) {
@@ -497,11 +504,33 @@ if (fs.existsSync(exitPath)) {
     );
     const basis = lib.phaseBasisMs(t);
     const sum = t.phases.reduce((a, p) => a + p.ms, 0);
-    check("the phases overlap (their sum is larger than the end-to-end)", sum > t.totalMs, `${sum} vs ${t.totalMs}`);
-    check("so the bar basis is their sum, not the end-to-end", basis === sum, `${basis} vs ${sum}`);
+    const wall = lib.phaseWall(t);
+    const post = exit.result.vae_decode_ms + exit.result.audio_vae_ms + exit.result.mux_ms;
+    check("the five phases sum to more than the end-to-end", sum > t.totalMs, `${sum} vs ${t.totalMs}`);
+    check(
+      "because the end-to-end stops at latent export: the phases outside it are exactly the post-stage",
+      show(wall.outside.map((p) => p.key)) === show(["vae", "audio", "mux"]),
+      show(wall.outside.map((p) => p.key))
+    );
+    check(
+      "and they are the receipt's own three figures, to the millisecond",
+      Math.abs(wall.outsideMs - post) < 0.01,
+      `${wall.outsideMs} vs ${post}`
+    );
+    check(
+      "so the wall is the end-to-end plus the post-stage (94,673.5 ms), not the end-to-end alone",
+      Math.abs(wall.wallMs - (t.totalMs + post)) < 0.01 && Math.abs(wall.wallMs - 94673.5) < 0.1,
+      String(wall.wallMs)
+    );
+    check("the bar basis is that wall", basis === wall.wallMs, `${basis} vs ${wall.wallMs}`);
     const shares = t.phases.map((p) => lib.phaseShare(p, basis));
-    check("and no bar claims more than the whole", shares.every((s) => s <= 1), show(shares));
-    check("with the shares summing to one", Math.abs(shares.reduce((a, b) => a + b, 0) - 1) < 0.001, String(shares.reduce((a, b) => a + b, 0)));
+    check("no bar claims more than the whole", shares.every((s) => s <= 1), show(shares));
+    check(
+      "and the five bars leave the 1.2 s of dispatch outside every phase (98.7% of the wall, not 100%)",
+      Math.abs(shares.reduce((a, b) => a + b, 0) - 0.9873) < 0.001,
+      String(shares.reduce((a, b) => a + b, 0))
+    );
+    check("denoise is still the bulk of the wall", shares[1] > 0.85 && shares[1] < 0.9, String(shares[1]));
   }
   // This receipt is frozen from before `fb4da0b`: the gateway used to stamp the *staged wire mode* ("auto")
   // rather than the backend that ran. The file keeps that shape on purpose here - it is the case a reader must
@@ -555,8 +584,17 @@ console.log("\n== the receipt popover draws it ==");
 const stageSrc = fs.readFileSync(path.join(frontend, "src", "components", "stage", "Stage.tsx"), "utf8");
 check("the receipt draws the step readout", /receipt-step-value/.test(stageSrc) && /stepReadout\(/.test(stageSrc));
 check("the receipt draws a row per phase", /timing\.phases\.map/.test(stageSrc) && /receipt-phase-ms/.test(stageSrc));
-check("each phase row carries a share bar, against the overlap-safe basis", /phaseShare\(phase, phaseBasis\)/.test(stageSrc));
+check("each phase row carries a share bar, against the whole job's clock", /phaseShare\(phase, phaseBasis\)/.test(stageSrc));
+check("and the basis is the wall the phases and the post-stage add up to", /phaseWall\(timing\)/.test(stageSrc) && /wall\?\.wallMs/.test(stageSrc));
 check("and the end-to-end figure is stated beside the phases", /receipt-phase-total/.test(stageSrc));
+check(
+  "the total row is named for what it measures: 'Wall clock' when the post-stage ran after the stamp, 'End to end' when it did not",
+  /wall\.outside\.length > 0 \? "Wall clock" : "End to end"/.test(stageSrc)
+);
+check(
+  "and a line says why the wall is larger than the end-to-end",
+  /receipt-phase-note/.test(stageSrc) && /stops at latent export/.test(stageSrc)
+);
 check("the receipt draws the attention badge", /receipt-attn/.test(stageSrc) && /attentionBadge\(/.test(stageSrc));
 check("and explains an `auto` that fell back, in the core's words", /readAttentionNote/.test(stageSrc) && /receipt-attn-why/.test(stageSrc));
 check("the explanation names what ran and the budget", /receipt-attn-auto/.test(stageSrc) && /receipt-attn-budget/.test(stageSrc));

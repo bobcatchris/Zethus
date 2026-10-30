@@ -46,8 +46,8 @@ import {
 import {
   attentionBadge,
   formatMs,
-  phaseBasisMs,
   phaseShare,
+  phaseWall,
   readAttentionNote,
   stepReadout,
   withLiveSteps,
@@ -157,9 +157,11 @@ function ShotReceipt({
   // Why `auto` picked it (Z-126): the core declines the sparse path when the clip's tile budget is too small.
   // Without this line a badge reading "Flash" beside a panel set to "Auto" looks like a bug.
   const attentionNote = provenance.attentionNote ?? null;
-  // Phases can overlap (the VAE decode runs inside the end-to-end), so the bars share one basis that is never
-  // smaller than their sum, and the run's own wall clock is stated once beside them.
-  const phaseBasis = timing ? phaseBasisMs(timing) : null;
+  // The phases do not overlap: the end-to-end is stamped when the core hands back the latent and the post-stage
+  // runs after it, so `phaseWall` puts the phases that fall outside that figure back on the clock. The bars and
+  // the total row then describe the whole job instead of a total smaller than its own parts.
+  const wall = timing ? phaseWall(timing) : null;
+  const phaseBasis = wall?.wallMs ?? null;
   // A shot can have a step time and no component routes (an older gateway, a still); the popover opens for
   // anything there is to show rather than only for the route list.
   const hasDetail = rows.length > 0 || step !== null || attention !== null;
@@ -246,11 +248,24 @@ function ShotReceipt({
                   </span>
                 </li>
               ))}
-              {timing.totalMs !== null && (
-                <li className="receipt-phase receipt-phase-total">
-                  <span className="receipt-phase-name">End to end</span>
-                  <span className="receipt-phase-ms">{formatMs(timing.totalMs)}</span>
+              {timing && wall && wall.wallMs !== null && (
+                <li
+                  className="receipt-phase receipt-phase-total"
+                  title={
+                    wall.outside.length > 0
+                      ? `the job's whole clock: ${formatMs(timing.totalMs ?? 0)} to latent export plus ${formatMs(wall.outsideMs)} of post-stage`
+                      : "the job's own end-to-end figure"
+                  }
+                >
+                  <span className="receipt-phase-name">{wall.outside.length > 0 ? "Wall clock" : "End to end"}</span>
+                  <span className="receipt-phase-ms">{formatMs(wall.wallMs)}</span>
                   <span className="receipt-phase-bar" aria-hidden="true" />
+                </li>
+              )}
+              {timing && wall && wall.outside.length > 0 && timing.totalMs !== null && (
+                <li className="receipt-phase-note">
+                  end to end {formatMs(timing.totalMs)} stops at latent export;{" "}
+                  {wall.outside.map((phase) => phase.label).join(", ")} run after it
                 </li>
               )}
             </ul>

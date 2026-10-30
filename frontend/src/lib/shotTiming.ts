@@ -138,17 +138,52 @@ export function withLiveSteps(timing: ShotTiming | null, stepTimes: readonly num
 }
 
 /**
- * The denominator for the phase bars.
+ * Where the run's wall clock goes, and which phases fall outside the figure the job called "end to end".
  *
- * The five phases do not always partition the run: on the Phase 3 exit receipt the VAE decode (5.4 s) and the
- * denoise (82.6 s) are both inside an 87.8 s end-to-end, so `sum(phases) > total` and a bar drawn against the
- * total would exceed 100%. The basis is the larger of the two, which is the total when the phases partition the
- * run and their sum when they overlap - either way no bar claims more than the whole.
+ * The phases do not overlap - they run one after another, prestage then denoise then the post-stage. What
+ * happens on a native H3 job is that the total is stamped when the core finishes: `h3_pipeline.cpp` takes
+ * `total_ms` across the core call and `ipc_engine.cpp` publishes that same number as `phase_ms.end_to_end`,
+ * *before* the Python post-stage decodes the latent. On the Phase 3 exit receipt the end-to-end reads 87.79 s
+ * while the VAE decode (5.36 s), the audio VAE (0.90 s) and the mux (0.63 s) run after it: the five phases sum
+ * to 93.47 s, 6.88 s more than the total, and a bar drawn against the total would exceed 100%.
+ *
+ * The rule is read off the data rather than a hardcoded list: the phases are in pipeline order, so the leading
+ * ones that fit inside the total are the ones it covers and the first one that does not fit (with everything
+ * after it) ran outside it. The wall is the total plus those. On the exit receipt that is
+ * 87,791.667 + 6,881.8 = 94,673.5 ms, which is what the job actually cost.
  */
-export function phaseBasisMs(timing: ShotTiming): number | null {
-  if (timing.phases.length === 0) return timing.totalMs;
+export interface ShotWall {
+  /** The whole job: the total plus the phases that ran after it was stamped. Null when nothing was reported. */
+  wallMs: number | null;
+  /** The phases that fall outside the total, in pipeline order. Empty when the phases partition it. */
+  outside: ShotPhase[];
+  /** What those phases cost together. */
+  outsideMs: number;
+}
+
+export function phaseWall(timing: ShotTiming): ShotWall {
   const sum = timing.phases.reduce((acc, phase) => acc + phase.ms, 0);
-  return Math.max(sum, timing.totalMs ?? 0);
+  if (timing.phases.length === 0) return { wallMs: timing.totalMs, outside: [], outsideMs: 0 };
+  const total = timing.totalMs;
+  if (total === null) return { wallMs: sum, outside: [], outsideMs: 0 };
+  if (sum <= total) return { wallMs: total, outside: [], outsideMs: 0 };
+  let inside = 0;
+  const outside: ShotPhase[] = [];
+  let outsideMs = 0;
+  for (const phase of timing.phases) {
+    if (outside.length === 0 && inside + phase.ms <= total) {
+      inside += phase.ms;
+      continue;
+    }
+    outside.push(phase);
+    outsideMs += phase.ms;
+  }
+  return { wallMs: total + outsideMs, outside, outsideMs };
+}
+
+/** The denominator for the phase bars: the whole job, so no bar claims more than the run cost. */
+export function phaseBasisMs(timing: ShotTiming): number | null {
+  return phaseWall(timing).wallMs;
 }
 
 /** A phase's share of the run, 0..1; 0 when the total is unknown. */export function phaseShare(phase: ShotPhase, totalMs: number | null): number {
