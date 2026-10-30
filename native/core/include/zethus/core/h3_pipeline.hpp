@@ -141,9 +141,15 @@ struct Schedule {
 };
 
 // base = torch.linspace(1, 0, steps + 1) in float32; video = shift * base / (1 + (shift - 1) * base) and audio likewise with
-// `audio_shift`, each operation rounded to float32 as torch rounds it; then torch.unique_consecutive on both. Refused: no steps, a
-// shift that is not finite and positive, and a shift pair that collapses a different number of points in the two schedules.
-Result<Schedule> make_schedule(std::uint32_t steps, double shift, double audio_shift = kDefaultAudioShift);
+// `audio_shift`, each operation rounded to float32 as torch rounds it; then torch.unique_consecutive on both. A student trained on a
+// grid that ends short of 1 (FastH3 Omni: grid_max_t 0.999) has the whole schedule scaled by it, one float32 multiplication per sigma,
+// and the job's initial noise is scaled by the same float32 factor (see scale_initial_noise). Refused: no steps, a shift that is not
+// finite and positive, a grid_max_t outside (0, 1], and a shift pair that collapses a different number of points in the two schedules.
+Result<Schedule> make_schedule(std::uint32_t steps, double shift, double audio_shift = kDefaultAudioShift, double grid_max_t = 1.0);
+
+// `noise.mul_(grid_max_t)` on a float32 tensor, in place: each value times float32(grid_max_t), one rounding. A grid_max_t of 1 is the
+// identity, as the engine skips it.
+void scale_initial_noise(std::span<float> noise, double grid_max_t) noexcept;
 
 // The Veda tau of a step: tau_start + (kAttentionTauEnd - tau_start) * step / max(1, steps - 1), in double as the engine's python.
 double attention_tau(double tau_start, std::uint32_t step, std::uint32_t steps) noexcept;

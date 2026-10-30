@@ -448,6 +448,13 @@ zethus_add_test(vsa_layout_test
     SOURCES models/vsa_layout_test.cpp
     LIBS zethus_h3)
 
+# The PDD arithmetic of FastH3 (Z-148 stage B): the fine time grid, the plans that fuse the output heads for a sampler step, the sigma
+# schedule scaled to the grid's last noise level (grid_max_t 0.999) and the initial noise scaled with it, and the fused head, against what
+# the engine's pdd.py and pipeline.py produced (native/tests/data/h3_pdd_golden.json). No checkpoint, no backend.
+zethus_add_test(h3_pdd_test
+    SOURCES models/h3_pdd_test.cpp
+    LIBS zethus_h3)
+
 # One H3 block with synthetic weights on the mock plugin, against a float64 block written in the test: every stage in float32 and
 # bfloat16, the partial RoPE, the Segments of the AdaLN rows, the score budget, the fused attention against the dense one, reuse over
 # lengths and every refusal. No checkpoint.

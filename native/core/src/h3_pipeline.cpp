@@ -344,10 +344,13 @@ const char* attention_choice_name(AttentionChoice choice) noexcept {
 
 // -------------------------------------------------------------------------------------------------------------- the sampler
 
-Result<Schedule> make_schedule(std::uint32_t steps, double shift, double audio_shift) {
+Result<Schedule> make_schedule(std::uint32_t steps, double shift, double audio_shift, double grid_max_t) {
   if (steps == 0) return bad("a sampling schedule needs at least one step");
   if (!std::isfinite(shift) || shift <= 0.0 || !std::isfinite(audio_shift) || audio_shift <= 0.0) {
     return bad(strf("the flow shifts must be finite and positive (video %g, audio %g)", shift, audio_shift));
+  }
+  if (!std::isfinite(grid_max_t) || grid_max_t <= 0.0 || grid_max_t > 1.0) {
+    return bad(strf("the grid's last noise level must be in (0, 1] (got %g)", grid_max_t));
   }
   const std::vector<float> base = linspace_one_to_zero(steps + 1);
   Schedule schedule;
@@ -355,6 +358,12 @@ Result<Schedule> make_schedule(std::uint32_t steps, double shift, double audio_s
   schedule.audio = unique_consecutive(shifted(base, audio_shift));
   if (schedule.video.size() != schedule.audio.size()) {
     return bad("The selected H3 flow shift collapses a different number of video and audio schedule points");
+  }
+  if (grid_max_t != 1.0) {
+    // `sigmas * grid_max_t` on a float32 tensor: the python scalar becomes a float32 operand, one rounding per value.
+    const float scale = static_cast<float>(grid_max_t);
+    for (float& sigma : schedule.video) sigma = sigma * scale;
+    for (float& sigma : schedule.audio) sigma = sigma * scale;
   }
   // Every model call divides by its own sigma: a schedule whose interior reaches 0 (a shift small enough to underflow) is no schedule.
   for (std::size_t i = 0; i + 1 < schedule.video.size(); ++i) {
@@ -364,6 +373,12 @@ Result<Schedule> make_schedule(std::uint32_t steps, double shift, double audio_s
     }
   }
   return schedule;
+}
+
+void scale_initial_noise(std::span<float> noise, double grid_max_t) noexcept {
+  if (grid_max_t == 1.0) return;
+  const float scale = static_cast<float>(grid_max_t);
+  for (float& value : noise) value = value * scale;
 }
 
 double attention_tau(double tau_start, std::uint32_t step, std::uint32_t steps) noexcept {

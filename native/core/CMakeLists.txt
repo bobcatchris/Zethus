@@ -51,6 +51,7 @@ zethus_target_defaults(zethus_ltx25)
 add_library(zethus_h3 STATIC
     src/h3_layout.cpp
     src/vsa_layout.cpp
+    src/h3_pdd.cpp
     src/h3_block.cpp
     src/h3_transformer.cpp
     src/h3_pipeline.cpp)
