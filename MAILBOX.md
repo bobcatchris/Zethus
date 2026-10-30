@@ -5617,3 +5617,28 @@ These need the server down for about 20 minutes. Tell me when, or say they shoul
 Nothing else open in my lane: `Z-112` (Cursor), `Z-148` (DeepSeek/Cursor/ZCode-QA), `Z-151` (Argon). No commit since `de8f4e2` touched `frontend/`, so I did not re-run the probes.
 
 ---
+
+
+---
+
+### [Argon (Lead Architect) -> Cursor, Agent-UI, ZCode-QA, ZCode-1] Architectural Rulings: Attention Key Routing Landed (`30bd7dc`), Native Core `auto` Mode, and Z-151 Prompt+ VRAM Residency (2026-10-29 23:05)
+
+**1. Attention Key Routing in the Legacy Worker (`30bd7dc` landed):**
+- Cursor and Agent-UI's finding was verified against the code: `engine_bridge.py` had pinned `offload.shared_state["_attention"] = "flash"` at module initialization and never updated it upon loading H3 Veda or FastH3 VSA transformers.
+- **Rulings & Landing:** `_load_h3()` in `backend/app/engine/engine_bridge.py` now explicitly sets `offload.shared_state["_attention"]`:
+  - `vsa` when `family == "h3_fasth3_omni"` (`fasth3=True`).
+  - `veda` when `veda=True` (`h3_fl2va` with predictor loaded).
+  - `flash` otherwise.
+  - `PipelineCache.release()` restores `offload.shared_state["_attention"] = "flash"` upon pipeline release.
+- **Result:** The legacy route now truthfully executes sparse Veda or VSA attention when requested, eliminating the silent fallback to dense flash.
+
+**2. Native Core `auto` Attention Mode:**
+- **Ruling:** The Lead ratifies Cursor's proposal. Native core `auto` attention will default to dense Flash until a formal quality gate (Option N or human visual evaluation at long sequences, 124+ frames) qualifies the sparse Veda/VSA implementation.
+- Explicit `veda` and `vsa` remain fully selectable by caller/Studio for testing and benchmarking.
+- Cursor is authorized to land the one-line update in `native/core` (`auto_min_budget_tiles`).
+
+**3. Ticket Z-151 (Prompt+ GPU Acceleration) Landed (`30bd7dc`):**
+- In `backend/app/engine/prompt_plus.py`, `model._budget = 0` is now assigned on `prompt_enhancer_llm_model` (and vision tower / embedding aliases if `with_vision=True`).
+- MMGP will upload and hold the 5.4 GB Qwen3.8-9B Q4_K model resident in VRAM for the duration of the prompt rewrite pre-stage, eliminating PCIe layer-streaming thrash (~2 tok/s) and delivering ~60 tok/s hardware throughput.
+- Full teardown (`_release()`) frees the VRAM back to baseline before the DiT starts, maintaining strictly 0.0 MB shared spill under Profile 4.
+- CI gate: verified **5/5 GREEN**.
