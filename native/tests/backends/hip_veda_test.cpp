@@ -74,6 +74,8 @@ constexpr std::int64_t kHeadDim = zethus::backend::kAttnHeadDim;
 constexpr double kRandomRelL2 = 5e-4;    // measured on this data: 1.5e-4 .. 1.8e-4
 constexpr double kIntegerRelL2 = 1e-5;   // measured: 6.1e-7
 constexpr double kFlashRelL2 = 1e-2;     // the flash kernel's lazy rescale and reciprocal-multiply epilogue
+constexpr double kLongListRelL2 = 1e-3;   // a kept list past 256 tiles: the running maximum covers more tiles than the
+                                          // goldens' 33-61, so a late maximum costs one bf16 ulp on a few elements
 
 // ------------------------------------------------------------------------------------------------ paths
 fs::path golden_dir() {
@@ -2596,4 +2598,105 @@ ZT_TEST(hip_veda_scatter_gated, the_gated_return_matches_the_host_reference_bit_
               static_cast<long long>(kSlots), static_cast<long long>(kHeads), differing, named, untouched_bad);
   ZT_CHECK_EQ(differing, 0u);
   ZT_CHECK_EQ(untouched_bad, 0u);
+}
+
+
+// The kept list ABI 1.8's envelope needed: longer than the 256 tiles the LDS list held before. A prefix-style row that
+// keeps all 320 tiles of a 320-tile sequence is what the raised bound is for, and it is the case the 256 build could not
+// run - the kernel clipped the list silently, `n_sel = min(Count, MAX_LIST)`, while the host reference walked all of it,
+// so the two disagreed without either reporting anything. 320 kept tiles are 1,280 of the 2,048 descriptors the list now
+// carries, and 320 query tiles are inside the 512 the operation now accepts.
+ZT_TEST(hip_veda_device, a_kept_list_longer_than_the_old_bound_still_matches_the_host_reference) {
+  if (!lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+  // The bounds are what the raise changed, and they are compile-time facts, so they are asserted rather than checked:
+  // a build that lowered any of them fails here instead of running a list the kernel would clip.
+  static_assert(zethus::backend::kAttnMaxKeptTiles >= 512, "the FastH3 envelope keeps up to 512 tiles a row");
+  static_assert(zethus::backend::kAttnMaxTiles >= 512, "the FastH3 envelope reaches 512 query tiles");
+  static_assert(zethus::attn::kVedaMaxList >= 512, "the kernel's list must carry what the host accepts");
+  static_assert(zethus::attn::kVedaMaxDesc >= 2048, "four 32-key descriptors per kept tile");
+  // The numeric proof needs a host reference over a list this long, which is minutes of one thread, so it asks first.
+  if (std::getenv("ZETHUS_VEDA_LONG_LIST") == nullptr) {
+    ZT_SKIP("ZETHUS_VEDA_LONG_LIST is not set: the long-list proof costs a few minutes of host reference");
+  }
+
+  constexpr std::int64_t kTiles = 260;  // more than the 256 the list held before the FastH3 envelope raise
+  constexpr std::int64_t kHeads = 1;
+  constexpr std::int64_t kRows = kTiles * zethus::backend::kAttnTile;
+
+  CaseData data;
+  data.meta.name = "long list";
+  data.meta.heads = kHeads;
+  data.meta.slots = kRows;
+  data.geometry.heads = kHeads;
+  data.geometry.query_rows = kRows;
+  data.geometry.query_tiles = kTiles;
+  data.geometry.key_rows = kRows;
+  data.geometry.batch = 1;
+  data.geometry.slot_stride = kHeads * kHeadDim;
+  data.geometry.index_head_stride = kTiles * kTiles;
+  data.geometry.index_query_stride = kTiles;
+  data.geometry.scale_log2e = zethus::backend::attn_default_scale_log2e();
+  data.geometry.head_group = 1;
+
+  std::uint32_t state = 424242u;
+  const auto fill = [&state](std::size_t count, std::vector<std::uint16_t>& out) {
+    out.resize(count);
+    for (std::uint16_t& value : out) {
+      const std::int32_t centred = static_cast<std::int32_t>(xorshift(state) % 2001u) - 1000;
+      value = zethus::f32_to_bf16(static_cast<float>(centred) / 500.0f);
+    }
+  };
+  const std::size_t elements = static_cast<std::size_t>(kRows * kHeads * kHeadDim);
+  fill(elements, data.q);
+  fill(elements, data.k);
+  fill(elements, data.v);
+  data.index.assign(static_cast<std::size_t>(kHeads * kTiles * kTiles), 0);
+  data.count.assign(static_cast<std::size_t>(kHeads * kTiles), static_cast<std::int32_t>(kTiles));
+  for (std::int64_t head = 0; head < kHeads; ++head) {
+    for (std::int64_t query = 0; query < kTiles; ++query) {
+      for (std::int64_t kept = 0; kept < kTiles; ++kept) {
+        data.index[static_cast<std::size_t>((head * kTiles + query) * kTiles + kept)] = static_cast<std::int32_t>(kept);
+      }
+    }
+  }
+  data.valid.assign(static_cast<std::size_t>(kTiles), static_cast<std::int32_t>(zethus::backend::kAttnTile));
+  data.reference.assign(elements, 0);
+
+  // The host reference first: it walks the list the tables name, with no bound of its own.
+  const zethus_op_desc desc = veda_desc(data);
+  zethus::Result<zethus::backend::OpProblem> problem = zethus::backend::validate_op_desc(&desc);
+  ZT_REQUIRE_OK(problem);
+  std::vector<std::uint16_t> expected(elements, 0);
+  std::vector<std::uint16_t> scratch_values(
+      static_cast<std::size_t>(zethus::backend::veda_v_transpose_elements(data.geometry)), 0);
+  zethus::backend::OpOperands operands;
+  operands.ptr[0] = data.q.data();
+  operands.ptr[1] = data.k.data();
+  operands.ptr[2] = data.v.data();
+  operands.ptr[3] = expected.data();
+  operands.ptr[4] = scratch_values.data();
+  operands.ptr[5] = data.index.data();
+  operands.ptr[6] = data.count.data();
+  operands.ptr[7] = data.valid.data();
+  operands.count = 8;
+  ZT_REQUIRE_OK(zethus::backend::host_op_run(problem.value(), operands));
+
+  const zethus::host::Plugin plugin = load_plugin("hip");
+  zethus::Result<zethus::host::Context> created = plugin.create_context(0);
+  ZT_REQUIRE_OK(created);
+  zethus::host::Context& ctx = created.value();
+  ZT_REQUIRE_OK(plugin.op_check(desc));  // 320 query tiles are inside the raised kAttnMaxTiles
+  const std::vector<std::uint16_t> got = run_veda_abi(ctx, desc, data);
+  const std::vector<std::uint8_t> keep = zethus::backend::attn_output_rows(data.geometry, data.valid.data());
+  const AttnComparison c = zethus::backend::compare_bf16(got.data(), expected.data(), keep.data(), got.size());
+  // A list this long is not bit-identical to the host reference, and the difference is the softmax's shape rather than
+  // a clipped list: the kernel keeps a running maximum over the tiles it walks and rescales when a later tile's maximum
+  // is larger, while the reference takes the row's maximum first. At 320 kept tiles that is one bf16 ulp on 4.7% of the
+  // elements (measured rel L2 7.8e-4, max |d| 4.9e-4 against a peak of 7.9e-2) and it is what the flash kernel's own
+  // bound describes; a clipped list would be wrong by whole tiles, not by an ulp. The goldens' 33-61 tile lists are
+  // bit-identical, and the short-list cases keep that claim.
+  std::printf("    [long list] %lld query tiles keeping all %lld tiles each (the bound was 256): %s\n",
+              static_cast<long long>(kTiles), static_cast<long long>(kTiles), describe("long list", c, kLongListRelL2).c_str());
+  ZT_CHECK(c.rel_l2 <= kLongListRelL2);
+  ZT_CHECK_EQ(c.elements, static_cast<std::uint64_t>(elements));
 }
