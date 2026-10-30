@@ -23,13 +23,16 @@
 //     mangled one.
 //
 // One thread block is 256 threads. A row-wise operation (row norm, softmax) is one block per row; the others are one
-// thread per output element in a grid-stride loop.
+// thread per output element in a grid-stride loop. The exception is the row norm of at most 256 columns (zethus_row_norm_wave_<activation>_
+// <vector type>): one group of 32 lanes a row and eight rows a block, which forms the same sum in the same tree and so returns the same bits.
 #include <hip/hip_runtime.h>
 #include <stdint.h>
 
 namespace {
 
 constexpr uint32_t kThreads = 256;
+constexpr uint32_t kLanes = 32;                       // the lanes that hold one row in the wave-a-row norm (row_norm_wave)
+constexpr uint32_t kRowsPerBlock = kThreads / kLanes;  // and the rows a block of it covers
 
 // Flag bits: the values of ZETHUS_ROWNORM_* in zethus/abi/backend.h.
 constexpr uint32_t kRms = 1u << 0;
@@ -116,6 +119,68 @@ __device__ __forceinline__ void row_norm(const void* x, void* y, const void* wei
     if ((flags & kShift) != 0u) v += X::load(shift, c);
     if ((flags & kSilu) != 0u) v *= 1.0f / (1.0f + expf(-v));
     A::store(y, base + c, v);
+  }
+}
+
+// ROW_NORM for a row of at most 4 * kLanes (kSlots = 4) or 8 * kLanes (kSlots = 8) columns: one group of 32 lanes a row, eight rows a block, the
+// row held in registers (lane l holds columns l, l + 32, ... so the row is read once and written once) and no barrier anywhere. For the q/k norm
+// (128 columns, 1.17 million rows a call) the block-a-row kernel above is five times the time of the data: a 256-thread block and eight barriers
+// for 256 bytes.
+//
+// It is the same operation to the bit. The block kernel's reduction is a tree over 256 thread values, one square a thread (zero past the row),
+// folded 128, 64, ..., 1; thread t of that tree is slot t / 32 of lane t % 32 here, so the folds at 128, 64 and 32 are additions of slots of the
+// same lane (slot j with slot j + 4, then j + 2, then j + 1) and the folds at 16, 8, 4, 2, 1 are additions across lanes (lane l with lane l + 16,
+// ...), the very pairs the block kernel adds, in the same float32 order. For a row of at most 128 columns the fold at 128 adds zeros, which
+// changes nothing, so kSlots = 4 starts one fold later. Past 256 columns the block kernel's strided partial sums come first and this kernel is
+// not used.
+//
+// No contraction in this function: the block kernel's thread has the one square rounded (a fused multiply-add into zero) and the tree adds
+// rounded squares, and a fused multiply-add of a square into the first fold would round the float32 rows of this kernel differently. The shuffles
+// carry a width of 32, so on a wave64 target the two halves of a wave are two independent rows.
+template <class A, class X, uint32_t kSlots>
+__device__ __forceinline__ void row_norm_wave(const void* x, void* y, const void* weight, const void* scale, const void* shift, uint32_t cols,
+                                              uint32_t rows, float eps, uint32_t flags) {
+#pragma clang fp contract(off)
+  const uint32_t row = blockIdx.x * kRowsPerBlock + threadIdx.x / kLanes;
+  if (row >= rows) return;
+  const uint32_t lane = threadIdx.x % kLanes;
+  const uint32_t base = row * cols;
+  float v[kSlots];
+#pragma unroll
+  for (uint32_t j = 0; j < kSlots; ++j) {
+    const uint32_t c = lane + kLanes * j;
+    v[j] = c < cols ? A::load(x, base + c) : 0.0f;
+  }
+  float inverse = 1.0f;
+  if ((flags & kRms) != 0u) {
+    float p[kSlots];
+#pragma unroll
+    for (uint32_t j = 0; j < kSlots; ++j) p[j] = v[j] * v[j];
+#pragma unroll
+    for (uint32_t distance = kSlots / 2u; distance > 0u; distance >>= 1) {
+#pragma unroll
+      for (uint32_t j = 0; j < distance; ++j) p[j] = p[j] + p[j + distance];
+    }
+    float total = p[0];
+#pragma unroll
+    for (uint32_t half = kLanes / 2u; half > 0u; half >>= 1) total = total + __shfl_down(total, half, static_cast<int>(kLanes));
+    total = __shfl(total, 0, static_cast<int>(kLanes));
+    inverse = 1.0f / sqrtf(total / static_cast<float>(cols) + eps);
+  }
+#pragma unroll
+  for (uint32_t j = 0; j < kSlots; ++j) {
+    const uint32_t c = lane + kLanes * j;
+    if (c >= cols) continue;
+    float t = v[j];
+    if ((flags & kRms) != 0u) t *= inverse;
+    if ((flags & kWeight) != 0u) t *= X::load(weight, c);
+    if ((flags & kScale) != 0u) {
+      const float s = X::load(scale, c);
+      t *= (flags & kScalePlusOne) != 0u ? 1.0f + s : s;
+    }
+    if ((flags & kShift) != 0u) t += X::load(shift, c);
+    if ((flags & kSilu) != 0u) t *= 1.0f / (1.0f + expf(-t));
+    A::store(y, base + c, t);
   }
 }
 
@@ -403,6 +468,18 @@ __device__ __forceinline__ void rotate_quant_int8(const void* x, void* q, void* 
     row_norm<A, X>(x, y, weight, scale, shift, cols, eps, flags, lds);                                                       \
   }
 
+// ROW_NORM of at most 256 columns, one 32-lane group a row (the host launches ceil(rows / 8) blocks): the runner names it for those rows.
+#define ZETHUS_ROW_NORM_WAVE(A, an, X, xn)                                                                                           \
+  ZETHUS_KERNEL void zethus_row_norm_wave_##an##_##xn(const void* x, void* y, const void* weight, const void* scale,                  \
+                                                      const void* shift, uint32_t cols, uint32_t rows, float eps,                    \
+                                                      uint32_t flags) {                                                              \
+    if (cols <= 4u * kLanes) {                                                                                                       \
+      row_norm_wave<A, X, 4>(x, y, weight, scale, shift, cols, rows, eps, flags);                                                    \
+    } else {                                                                                                                         \
+      row_norm_wave<A, X, 8>(x, y, weight, scale, shift, cols, rows, eps, flags);                                                    \
+    }                                                                                                                                \
+  }
+
 #define ZETHUS_BIAS_ADD(A, an, X, xn)                                                                                      \
   ZETHUS_KERNEL void zethus_bias_add_##an##_##xn(const void* x, void* y, const void* bias, uint32_t count, uint32_t cols) { \
     bias_add<A, X>(x, y, bias, count, cols);                                                                               \
@@ -433,6 +510,7 @@ __device__ __forceinline__ void rotate_quant_int8(const void* x, void* q, void* 
   OPERATION(BF16, bf16, BF16, bf16)
 
 ZETHUS_FOR_EVERY_PAIR(ZETHUS_ROW_NORM)
+ZETHUS_FOR_EVERY_PAIR(ZETHUS_ROW_NORM_WAVE)
 ZETHUS_FOR_EVERY_PAIR(ZETHUS_BIAS_ADD)
 ZETHUS_FOR_EVERY_PAIR(ZETHUS_HEADS_SPLIT)
 ZETHUS_FOR_EVERY_PAIR(ZETHUS_HEADS_MERGE)

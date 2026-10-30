@@ -164,6 +164,18 @@ if(ZETHUS_ENABLE_HIP)
       GPU
       TIMEOUT 900)
 
+  # ROW_NORM on the card, held to the 256-thread kernel's arithmetic to the bit (the reduction tree written again on the host): every width
+  # from 1 to 5376 columns, the flag sets the engine uses, both storage types, in place and from one buffer to another. The plugin has more than
+  # one kernel for the operation (a wave a row for the narrow rows, a block a row for the others); this is what says they are the same
+  # operation. Prints what the q/k norm and the modulation norm cost at a FastH3 step's shapes. Skipped (exit 77) unless the lease-gated runner
+  # holds the lease.
+  zethus_add_test(hip_row_norm_test
+      SOURCES backends/hip_row_norm_test.cpp
+      LIBS zethus_backend_host
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 900)
+
   # buffer_upload_async, context_mark and context_fence_uploads (ABI 1.10) on the card, what only a real second stream can break: the copy waits for
   # the int8 products the mark stands for (every product of the chain is the old weights' to the bit), the pinned staging ring turns over with every
   # byte arriving, and a copy and a chain of products queued together overlap (the numbers are printed). Skipped (exit 77) unless the lease-gated

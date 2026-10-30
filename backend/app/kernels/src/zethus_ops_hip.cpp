@@ -23,6 +23,7 @@
 // runs (strides, dilations, groups, padding); what the kernels cannot index is refused in plan().
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -43,6 +44,25 @@ using backend::OpProblem;
 constexpr std::uint32_t kThreads = 256;
 // A grid-stride kernel is correct for any grid of at least one block; the cap only keeps the launch modest.
 constexpr std::uint64_t kMaxBlocks = std::uint64_t{1} << 20;
+
+// ROW_NORM of a row of at most kRowNormWaveCols columns runs as zethus_row_norm_wave_*: one group of 32 lanes a row, kRowNormRowsPerBlock rows a
+// block, instead of one 256-thread block a row. The same sum in the same tree, so the same bits (native/tests/backends/hip_row_norm_test.cpp holds
+// the two to it); what changes is the cost: the q/k norm of FastH3 (1.17 million rows of 128 columns a call) took 4.2 ms with a block a row, which
+// is five times the time its data needs.
+constexpr std::int64_t kRowNormWaveCols = 256;
+constexpr std::uint64_t kRowNormRowsPerBlock = kThreads / 32;
+
+// ZETHUS_ROW_NORM_KERNEL=block takes the block-a-row kernel at every width, as a diagnostic (what a step costs with each; the bits are the same
+// either way). Read once, when the first operation runs.
+bool row_norm_wave_allowed() {
+  static const bool allowed = [] {
+    const char* text = std::getenv("ZETHUS_ROW_NORM_KERNEL");
+    return text == nullptr || std::string(text) != "block";
+  }();
+  return allowed;
+}
+
+bool row_norm_uses_wave(const OpProblem& p) { return p.cols <= kRowNormWaveCols && row_norm_wave_allowed(); }
 
 // The kernels carry their own copies of the row-norm flag bits (they cannot include the ABI header).
 static_assert(ZETHUS_ROWNORM_RMS == (1u << 0) && ZETHUS_ROWNORM_WEIGHT == (1u << 1) && ZETHUS_ROWNORM_SCALE == (1u << 2) &&
@@ -74,7 +94,9 @@ const char* vector_name(const OpProblem& p) noexcept {
 std::string kernel_name(const OpProblem& p) {
   const char* activation = storage_name(p.dtype);
   switch (p.kind) {
-    case OpKind::RowNorm: return strf("zethus_row_norm_%s_%s", activation, vector_name(p));
+    case OpKind::RowNorm:
+      if (row_norm_uses_wave(p)) return strf("zethus_row_norm_wave_%s_%s", activation, vector_name(p));
+      return strf("zethus_row_norm_%s_%s", activation, vector_name(p));
     case OpKind::BiasAdd: return strf("zethus_bias_add_%s_%s", activation, vector_name(p));
     case OpKind::GeluTanh: return strf("zethus_gelu_tanh_%s_f32", activation);
     case OpKind::SoftmaxRows:
@@ -162,6 +184,11 @@ class HipOpRunner final : public backend::OpRunner {
         if (p.has(ZETHUS_ROWNORM_SCALE)) scale = o.ptr[next++];
         if (p.has(ZETHUS_ROWNORM_SHIFT)) shift = o.ptr[next++];
         const std::uint32_t flags = p.flags;
+        if (row_norm_uses_wave(p)) {  // the wave kernel takes the number of rows too: its last block may be partly empty
+          const auto blocks = static_cast<std::uint32_t>(std::max<std::uint64_t>(1, ceil_div(rows, kRowNormRowsPerBlock)));
+          return enqueue(ctx, function.value(), blocks, static_cast<const void*>(o.ptr[0]), o.ptr[1], weight, scale, shift, cols, rows, p.eps,
+                         flags);
+        }
         return enqueue(ctx, function.value(), rows, static_cast<const void*>(o.ptr[0]), o.ptr[1], weight, scale, shift, cols, p.eps,
                        flags);
       }
