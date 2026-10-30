@@ -16,9 +16,17 @@
 #   line, i.e. it ran dense attention on the Veda-profile transformer. -ForceEngineAttention puts the engine's own sparse path on, through
 #   engine_attention_shim\sitecustomize.py (PYTHONPATH for this session's processes only; nothing under backend\ is edited):
 #                           legacy_session.ps1 -Tag z126_true_veda_f124 -Attention veda -ForceEngineAttention veda -Frames 124 -Native Temp\ipc_staging\h3-f124-veda
-#   FastH3 Omni (the frozen Z-148 workload, 175 frames) on the legacy engine with the attention the studio names (QA's anchor ran vsa):
+#   FastH3 Omni (the frozen Z-148 workload, 175 frames) on the legacy engine. This family ignores the studio's attention setting: its VSA is
+#   always on (QA's anchor ran vsa, and a run with -Attention flash is tensor-identical to it), so the dense reference needs the shim:
+#                           legacy_session.ps1 -Tag z148_legacy_vsa -Model FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot -Attention flash -Frames 175 `
+#                               -DumpName h3_fasth3_legacy_vsa -Native Temp\ipc_staging\z148-vsa
 #                           legacy_session.ps1 -Tag z148_legacy_dense -Model FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot -Attention flash -Frames 175 `
-#                               -DumpName h3_fasth3_legacy_flash -Native Temp\ipc_staging\z148-flash
+#                               -ForceEngineAttention flash -DumpName h3_fasth3_legacy_dense -Native Temp\ipc_staging\z148-dense
+#   The engine's noise floor: the same run with a relative noise of one bf16 rounding (0.0016) added to every block's output by the shim,
+#   to be held against the unperturbed engine (h3_fasth3_omni_short_latents.pt for VSA) by native\tools\h3_noise_floor.py; the draws are
+#   seeded (ZETHUS_ENGINE_NOISE_SEED), so a run repeats, and below sigma 1e-4 the bf16 rounding gives the stream back unchanged:
+#                           legacy_session.ps1 -Tag z148_legacy_noise16 -Model FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot -Attention flash -Frames 175 `
+#                               -EngineNoise 0.0016 -DumpName h3_fasth3_legacy_noise0016
 #
 # Needs the ROCm interpreter (ZETHUS_PYTHON, default G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe). Do not start a native core.
 param(
@@ -30,7 +38,8 @@ param(
     [int]$TimeoutSec = 1500,
     [string]$ForceEngineAttention = "", # veda, vsa or flash: the engine's offload.shared_state["_attention"] for the run (see the header)
     [string]$Model = "MiniMax-H3-FL2VA_int8_convrot",  # the model the gateway lists; the frozen job below is the H3 family's (832x480, seed 1234)
-    [string]$DumpName = ""             # a name for the latent dump (Temp\golden\<name>_latents.pt) when the default naming would be wrong for the model
+    [string]$DumpName = "",            # a name for the latent dump (Temp\golden\<name>_latents.pt) when the default naming would be wrong for the model
+    [double]$EngineNoise = 0           # sigma of a relative gaussian noise the shim adds to every block's output (about one bf16 rounding at 0.0016): the engine's noise floor
 )
 $ErrorActionPreference = 'Continue'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
@@ -42,6 +51,8 @@ if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = 'G:\1ai\Wan2GP
 # A forced engine attention is part of the name: it is a different function from the same studio setting left alone.
 $what = $Attention
 if ($ForceEngineAttention) { $what = "${Attention}_forced_${ForceEngineAttention}" }
+$noiseText = $EngineNoise.ToString("R", [System.Globalization.CultureInfo]::InvariantCulture)
+if ($EngineNoise -gt 0) { $what = "${what}_noise${noiseText}" }
 if ($DumpName) { $dump = Join-Path $root "Temp\golden\${DumpName}_latents.pt" }
 elseif ($Frames -eq 22) { $dump = Join-Path $root "Temp\golden\h3_short_legacy_${what}_latents.pt" }
 else { $dump = Join-Path $root "Temp\golden\h3_f${Frames}_legacy_${what}_latents.pt" }
@@ -63,8 +74,10 @@ try {
     $env:ZETHUS_PYTHON = $py
     $env:WGP_H3_DUMP_LATENTS = $dump
     $savedPythonPath = $env:PYTHONPATH
-    if ($ForceEngineAttention) {
-        $env:ZETHUS_ENGINE_ATTENTION = $ForceEngineAttention
+    $shimmed = [bool]$ForceEngineAttention -or $EngineNoise -gt 0
+    if ($ForceEngineAttention) { $env:ZETHUS_ENGINE_ATTENTION = $ForceEngineAttention }
+    if ($EngineNoise -gt 0) { $env:ZETHUS_ENGINE_NOISE = $noiseText }
+    if ($shimmed) {
         $env:PYTHONPATH = (Join-Path $PSScriptRoot "engine_attention_shim") + $(if ($savedPythonPath) { ";$savedPythonPath" } else { "" })
     }
     $env:TEMP = Join-Path $root 'Temp'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
@@ -88,8 +101,8 @@ try {
 finally {
     "--- teardown"
     Remove-Item Env:WGP_H3_DUMP_LATENTS -ErrorAction SilentlyContinue
-    Remove-Item Env:ZETHUS_ENGINE_ATTENTION -ErrorAction SilentlyContinue
-    if ($ForceEngineAttention) { if ($savedPythonPath) { $env:PYTHONPATH = $savedPythonPath } else { Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue } }
+    Remove-Item Env:ZETHUS_ENGINE_ATTENTION, Env:ZETHUS_ENGINE_NOISE -ErrorAction SilentlyContinue
+    if ($shimmed) { if ($savedPythonPath) { $env:PYTHONPATH = $savedPythonPath } else { Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue } }
     Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -match 'uvicorn app\.main' } |
         ForEach-Object { taskkill /PID $_.ProcessId /T /F *> $null }

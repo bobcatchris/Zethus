@@ -1,0 +1,143 @@
+{
+ "schema": "zethus.native.h3_noise_floor/1",
+ "note": "FastH3 Omni, the frozen job (832x480, 175 frames, seed 1234, 8 steps). 'engine + noise' is the legacy engine re-run with a seeded relative noise (sigma) on every block's output, rounded back to bf16 (native/tools/gateway_session/legacy_session.ps1 -EngineNoise); sigma 1e-4 leaves every bf16 value as it was (bit-identical), 4e-4 moves about five values per block by one ulp, 1.6e-3 about one in ten. 'VSA' pairs are held to the legacy VSA anchor (tools/baselines/h3_fasth3_omni_short.json), 'dense' pairs to the legacy engine forced to dense flash attention. The gate block is the bounds the baseline asks of the native core today.",
+ "gate": {
+  "cosine_floor": 0.95,
+  "std_rel_dev_bound": 0.004,
+  "abs_max_rel_dev_bound": 0.074
+ },
+ "pairs": [
+  {
+   "label": "VSA: engine + noise 1e-4 (seed 1) vs engine",
+   "candidate": "Temp/golden/h3_fasth3_legacy_noise0001_latents.pt",
+   "anchor": "Temp/golden/h3_fasth3_omni_short_latents.pt",
+   "cosine_video": 1.0,
+   "cosine_audio": 1.0,
+   "rel_l2_video": 0.0,
+   "rel_l2_audio": 0.0,
+   "std_rel_dev": 0.0,
+   "abs_max_rel_dev": 0.0,
+   "identical": true
+  },
+  {
+   "label": "VSA: engine + noise 4e-4 (seed 1) vs engine",
+   "candidate": "Temp/golden/h3_fasth3_legacy_noise0004_latents.pt",
+   "anchor": "Temp/golden/h3_fasth3_omni_short_latents.pt",
+   "cosine_video": 0.7254484253219708,
+   "cosine_audio": 0.9941469704742295,
+   "rel_l2_video": 0.7441067991407546,
+   "rel_l2_audio": 0.10814116767251498,
+   "std_rel_dev": 0.008546644602133153,
+   "abs_max_rel_dev": 0.1267605633802817,
+   "identical": false
+  },
+  {
+   "label": "VSA: engine + noise 4e-4 (seed 2) vs engine",
+   "candidate": "Temp/golden/h3_fasth3_legacy_noise0004_seed2_latents.pt",
+   "anchor": "Temp/golden/h3_fasth3_omni_short_latents.pt",
+   "cosine_video": 0.803643632961742,
+   "cosine_audio": 0.993729723041009,
+   "rel_l2_video": 0.6283969487127139,
+   "rel_l2_audio": 0.1118178352386938,
+   "std_rel_dev": 0.0056223431012723596,
+   "abs_max_rel_dev": 0.028169014084507043,
+   "identical": false
+  },
+  {
+   "label": "VSA: engine + noise 1.6e-3 (seed 1) vs engine",
+   "candidate": "Temp/golden/h3_fasth3_legacy_noise0016_latents.pt",
+   "anchor": "Temp/golden/h3_fasth3_omni_short_latents.pt",
+   "cosine_video": 0.7828576097169867,
+   "cosine_audio": 0.9953248172887001,
+   "rel_l2_video": 0.6615856636197951,
+   "rel_l2_audio": 0.09663355619907137,
+   "std_rel_dev": 0.007783584511898954,
+   "abs_max_rel_dev": 0.056338028169014086,
+   "identical": false
+  },
+  {
+   "label": "VSA: engine + noise 1.6e-3 (seed 2) vs engine",
+   "candidate": "Temp/golden/h3_fasth3_legacy_noise0016_seed2_latents.pt",
+   "anchor": "Temp/golden/h3_fasth3_omni_short_latents.pt",
+   "cosine_video": 0.7956103492490179,
+   "cosine_audio": 0.9955839025121698,
+   "rel_l2_video": 0.6408294683737588,
+   "rel_l2_audio": 0.09428731918000183,
+   "std_rel_dev": 0.004716744575651736,
+   "abs_max_rel_dev": 0.19718309859154928,
+   "identical": false
+  },
+  {
+   "label": "VSA: engine + noise 1.6e-3 (seed 3) vs engine",
+   "candidate": "Temp/golden/h3_fasth3_legacy_noise0016_seed3_latents.pt",
+   "anchor": "Temp/golden/h3_fasth3_omni_short_latents.pt",
+   "cosine_video": 0.8212229676304796,
+   "cosine_audio": 0.9960076923419922,
+   "rel_l2_video": 0.5992271828857654,
+   "rel_l2_audio": 0.08927142465957148,
+   "std_rel_dev": 0.005034243232549328,
+   "abs_max_rel_dev": 0.028169014084507043,
+   "identical": false
+  },
+  {
+   "label": "VSA: native W8A8 vs engine (the gate's pair)",
+   "candidate": "Temp/golden/native_w8a8_final_video_latent.safetensors,Temp/golden/native_w8a8_final_audio_latent.safetensors",
+   "anchor": "Temp/golden/h3_fasth3_omni_short_latents.pt",
+   "cosine_video": 0.7864787720324186,
+   "cosine_audio": 0.9941730307781826,
+   "rel_l2_video": 0.6544665751157798,
+   "rel_l2_audio": 0.10779619133805107,
+   "std_rel_dev": 0.006451978666908444,
+   "abs_max_rel_dev": 0.012555478224113806,
+   "identical": false
+  },
+  {
+   "label": "dense: engine + noise 1.6e-3 vs engine",
+   "candidate": "Temp/golden/h3_fasth3_legacy_flash_noise0016_latents.pt",
+   "anchor": "Temp/golden/h3_fasth3_legacy_dense_latents.pt",
+   "cosine_video": 0.9206284395347029,
+   "cosine_audio": 0.9943903081109484,
+   "rel_l2_video": 0.3987541232913886,
+   "rel_l2_audio": 0.10580744809921051,
+   "std_rel_dev": 0.003478472348292408,
+   "abs_max_rel_dev": 0.012295081967213115,
+   "identical": false
+  },
+  {
+   "label": "dense: native W8A8 vs engine",
+   "candidate": "Temp/golden/native_w8a8_flash_video_latent.safetensors,Temp/golden/native_w8a8_flash_audio_latent.safetensors",
+   "anchor": "Temp/golden/h3_fasth3_legacy_dense_latents.pt",
+   "cosine_video": 0.9286071344530403,
+   "cosine_audio": 0.9976173885957984,
+   "rel_l2_video": 0.3778760293052643,
+   "rel_l2_audio": 0.06907336809499016,
+   "std_rel_dev": 0.006264156744675739,
+   "abs_max_rel_dev": 0.01972524131216654,
+   "identical": false
+  },
+  {
+   "label": "engine dense vs engine VSA",
+   "candidate": "Temp/golden/h3_fasth3_legacy_dense_latents.pt",
+   "anchor": "Temp/golden/h3_fasth3_omni_short_latents.pt",
+   "cosine_video": 0.40149000397059675,
+   "cosine_audio": 0.8000107998111311,
+   "rel_l2_video": 1.1117323636508958,
+   "rel_l2_audio": 0.6180836458747754,
+   "std_rel_dev": 0.06349204807533053,
+   "abs_max_rel_dev": 0.15492957746478872,
+   "identical": false
+  },
+  {
+   "label": "native dense vs native VSA",
+   "candidate": "Temp/golden/native_w8a8_flash_video_latent.safetensors,Temp/golden/native_w8a8_flash_audio_latent.safetensors",
+   "anchor": "Temp/golden/native_w8a8_final_video_latent.safetensors,Temp/golden/native_w8a8_final_audio_latent.safetensors",
+   "cosine_video": 0.40664811289429,
+   "cosine_audio": 0.8096512860843985,
+   "rel_l2_video": 1.1052224458294106,
+   "rel_l2_audio": 0.6031578416029627,
+   "std_rel_dev": 0.06331500909992127,
+   "abs_max_rel_dev": 0.13724151955748187,
+   "identical": false
+  }
+ ]
+}
