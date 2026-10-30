@@ -2719,8 +2719,9 @@ ZT_TEST(hip_veda_vsa_bench, the_per_layer_operations_at_the_product_envelope) {
   constexpr std::int64_t kHeads = 56;   // the H3 head count: one layer's whole attention width
   constexpr std::int64_t kPrefix = 4;   // text, audio and the image references: attended by every query
   constexpr double kKeep = 0.1;         // the sparsity the FastH3 checkpoint was trained with
-  // 175 frames is ~186 tiles after the 7x15x26 packing and 243 frames ~266: the 10 s end of the H3Fast envelope.
-  for (const std::int64_t tiles : {std::int64_t{186}, std::int64_t{266}}) {
+  // 33 tiles is the 832x480 / 22 frame job this repo ships (the shapes of the layer golden: 32 video tiles plus the
+  // global one); 175 frames is ~186 tiles after the 7x15x26 packing and 243 frames ~266, the 10 s end of the envelope.
+  for (const std::int64_t tiles : {std::int64_t{33}, std::int64_t{186}, std::int64_t{266}}) {
     const std::int64_t rows = tiles * zethus::backend::kAttnTile;
     const std::int64_t video = tiles - kPrefix;
     const std::int64_t kept_per_row = kPrefix + static_cast<std::int64_t>(std::ceil(kKeep * static_cast<double>(video)));
