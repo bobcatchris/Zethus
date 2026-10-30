@@ -130,8 +130,16 @@ export const H3_FRAME_STEP = 5;
 /** H3 renders at 24 fps, which is what turns a frame count into the duration on a chip. */
 export const H3_FPS = 24;
 
-/** Engine families that obey the H3 rules above (the rack pins their shape and length; nothing else does). */
-export const H3_FAMILIES: readonly string[] = ["h3_eros", "h3_fl2va"];
+/**
+ * Engine families that obey the H3 rules above (the rack pins their shape and length; nothing else does).
+ *
+ * The list is not a guess: every family here declares `size_snap: 16` and `frame_formula: (17, 5)` in
+ * `engine_bridge.FAMILY_SPECS`, and `probe_h3_rack.mjs` compares the two sets both ways - a family the engine
+ * grids but the rack does not would silently lose its chips, and one the rack pins but the engine does not
+ * would offer a lattice the run would round. `h3_fasth3_omni` joined with the Lead's 2026-10-29 19:30
+ * dual-model directive (the 8-step VSA student): same grid, same 24 fps, no Veda predictor.
+ */
+export const H3_FAMILIES: readonly string[] = ["h3_eros", "h3_fl2va", "h3_fasth3_omni"];
 
 /** True when `family` is one of the H3 families. */
 export function isH3Family(family: string | null | undefined): boolean {

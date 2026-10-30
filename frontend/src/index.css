@@ -674,6 +674,12 @@
     color: #06b6d4;
   }
 
+  /* VSA: FastH3 Omni's own sparse path (the 8-step student, no Veda predictor) */
+  .receipt-attn[data-attn="vsa"] {
+    border-color: rgba(20, 184, 166, 0.45);
+    color: #14b8a6;
+  }
+
   .receipt-close {
     margin-top: 8px;
     font-size: 10px;

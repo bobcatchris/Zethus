@@ -233,7 +233,9 @@ export function ConditioningRack({ family, frames, fps, firstFrameUrl = null }: 
                   : firstFrameUrl
                     ? "The first frame comes from the stage's conditioning still; drop a picture here to use another"
                     : "Drop a picture here to set the clip's first frame (image_start)"
-                : "This checkpoint cannot take a first frame"
+                : h3
+                  ? "This H3 model is reference-to-video: the gateway refuses a first frame, so none is offered"
+                  : "This checkpoint cannot take a first frame"
             }
             onClick={() => startInput.current?.click()}
           >
@@ -276,7 +278,9 @@ export function ConditioningRack({ family, frames, fps, firstFrameUrl = null }: 
             title={
               takesEnd
                 ? "Drop a picture here to set the clip's last frame (first-to-last-frame video)"
-                : "This checkpoint cannot take a last frame; pick a family that does (Wan 2.2, MiniMax H3, LTX, Sulphur)"
+                : h3
+                  ? "FastH3 Omni is reference-to-video: it takes no last frame (image_end), and the gateway refuses one"
+                  : "This checkpoint cannot take a last frame; pick a family that does (Wan 2.2, MiniMax H3, LTX, Sulphur)"
             }
             onClick={() => endInput.current?.click()}
           >

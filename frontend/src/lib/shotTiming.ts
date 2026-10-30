@@ -169,10 +169,11 @@ export function stepReadout(timing: ShotTiming): { value: string; caption: strin
   return { value, caption };
 }
 
-/** The four attention backends a receipt can name; anything else is shown as the wire sent it. */
+/** The attention backends a receipt can name; anything else is shown as the wire sent it. */
 const ATTENTION_LABELS: Record<string, string> = {
   auto: "Auto",
   veda: "Veda",
+  vsa: "VSA",
   flash: "Flash",
   sage: "Sage",
   sdpa: "SDPA",

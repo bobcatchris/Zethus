@@ -40,9 +40,13 @@ export const DEFAULT_ENGINE_SETTINGS: EngineSettings = {
     { id: 4, label: "Profile 4 - safe streaming (Low RAM, Low VRAM)" },
   ],
   attention: "auto",
+  // The fallback list, in the gateway's own order (`config.ATTENTION_MODES`). It is only used before the gateway
+  // answers, but it must not be a stale subset: a build that defaulted to four backends would hide VSA from the
+  // panel on any gateway that sent no list of its own.
   attention_modes: [
     { id: "auto", label: "Auto" },
     { id: "veda", label: "Veda" },
+    { id: "vsa", label: "VSA" },
     { id: "flash", label: "Flash" },
     { id: "sage", label: "Sage" },
     { id: "sdpa", label: "SDPA" },
@@ -201,9 +205,13 @@ export function platformAttention(hardware: HardwareInfo | null): string {
 }
 
 /**
- * The panel's own sentence about what the current choice resolves to: "Auto -> Veda on MiniMax H3, Flash
- * elsewhere" or "Veda (Sparse) on every family". Null while the hardware has not reported, because the
- * resolution of Auto depends on it.
+ * The panel's own sentence about what the current choice resolves to: "Auto -> Veda on MiniMax H3, VSA on
+ * FastH3 Omni, Flash elsewhere" or "Veda (Sparse) on every family". Null while the hardware has not reported,
+ * because the resolution of Auto depends on it.
+ *
+ * Since the 2026-10-29 19:30 dual-model directive there are two H3 paths, and they do not share a backend: the
+ * FL2VA model takes Veda, the 8-step FastH3 Omni takes its own VSA student. A note that named only Veda would
+ * be wrong for half the H3 checkpoints, so it names both.
  */
 export function attentionResolutionNote(settings: EngineSettings, family?: string | null): string | null {
   if (settings.hardware === null) return null;
@@ -214,5 +222,5 @@ export function attentionResolutionNote(settings: EngineSettings, family?: strin
   if (family) {
     return `Auto resolves to ${attentionChipLabel(resolveAttention("auto", family, platform))} on ${family}.`;
   }
-  return `Auto resolves to Veda on MiniMax H3, ${attentionChipLabel(platform)} everywhere else.`;
+  return `Auto resolves to Veda on MiniMax H3 (FL2VA), VSA on FastH3 Omni, ${attentionChipLabel(platform)} everywhere else.`;
 }

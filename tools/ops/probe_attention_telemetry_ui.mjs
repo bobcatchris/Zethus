@@ -72,10 +72,13 @@ check("auto reads 'Auto (Veda on H3)'", lib.attentionChipLabel("auto") === "Auto
 check("veda reads 'Veda (Sparse)'", lib.attentionChipLabel("veda") === "Veda (Sparse)", lib.attentionChipLabel("veda"));
 check("flash reads 'Flash (Dense)'", lib.attentionChipLabel("flash") === "Flash (Dense)", lib.attentionChipLabel("flash"));
 check("sdpa reads 'SDPA'", lib.attentionChipLabel("sdpa") === "SDPA", lib.attentionChipLabel("sdpa"));
+// The fifth backend, added by the 2026-10-29 19:30 dual-model directive: FastH3 Omni's own sparse student.
+check("vsa reads 'VSA (Sparse)'", lib.attentionChipLabel("vsa") === "VSA (Sparse)", lib.attentionChipLabel("vsa"));
+check("vsa has a hint of its own", lib.attentionHint("vsa").length > 30 && /sparse/i.test(lib.attentionHint("vsa")), lib.attentionHint("vsa"));
 check("an unknown backend is shown as the wire sent it", lib.attentionChipLabel("triton") === "TRITON");
 check(
-  "each of the four has a hint that says what it trades",
-  ["auto", "veda", "flash", "sdpa"].every((id) => lib.attentionHint(id).length > 30)
+  "each of the five has a hint that says what it trades",
+  ["auto", "veda", "vsa", "flash", "sdpa"].every((id) => lib.attentionHint(id).length > 30)
 );
 
 const base = lib.DEFAULT_ENGINE_SETTINGS;
@@ -101,6 +104,17 @@ check(
     show(["Auto (Veda on H3)", "Veda (Sparse)", "Flash (Dense)", "SDPA"]),
   show(offered.map((id) => lib.attentionChipLabel(id)))
 );
+// VSA is a real backend the worker can run, so it appears exactly when the machine reports it - the same rule
+// as Sage, and the reason no component change was needed for the fifth mode.
+const vsaBox = { ...settings, hardware: { ...hw, attention_modes: ["auto", "veda", "vsa", "flash", "sdpa"] } };
+check(
+  "vsa appears once the worker reports it",
+  lib.attentionOptions(vsaBox).some((o) => o.id === "vsa") && !offered.includes("vsa")
+);
+check(
+  "vsa's chip reads 'VSA (Sparse)' in the panel's own list",
+  lib.attentionChipLabel(lib.attentionOptions(vsaBox).find((o) => o.id === "vsa").id) === "VSA (Sparse)"
+);
 
 console.log("\n== auto's resolution, against the worker's own rule ==");
 const configPy = fs.readFileSync(path.join(root, "backend", "app", "config.py"), "utf8");
@@ -125,20 +139,33 @@ check(
 check("auto on h3_fl2va resolves to veda", lib.resolveAttention("auto", "h3_fl2va", "flash") === "veda");
 check("auto on h3_eros resolves to veda", lib.resolveAttention("auto", "h3_eros", "flash") === "veda");
 check("auto on wan22 resolves to the platform kernel", lib.resolveAttention("auto", "wan22", "flash") === "flash");
+// The two H3 models take different sparse paths, which is the whole point of the dual-model directive.
+check("auto on h3_fasth3_omni resolves to vsa", lib.resolveAttention("auto", "h3_fasth3_omni", "flash") === "vsa", lib.resolveAttention("auto", "h3_fasth3_omni", "flash"));
 check("auto with no family resolves to the platform kernel", lib.resolveAttention("auto", null, "flash") === "flash");
-check("an explicit choice wins on every family", ["veda", "flash", "sdpa"].every((m) => lib.resolveAttention(m, "h3_fl2va", "flash") === m));
+check("an explicit choice wins on every family", ["veda", "vsa", "flash", "sdpa"].every((m) => lib.resolveAttention(m, "h3_fl2va", "flash") === m));
 check("the platform kernel is read from the health, not assumed", lib.platformAttention({ ...hw, attention_modes: ["auto", "sdpa"] }) === "sdpa");
 check("flash wins when the health reports it", lib.platformAttention(hw) === "flash");
 check("nothing reported means sdpa, the portable one", lib.platformAttention(null) === "sdpa");
 check(
   "the note names the H3 resolution under auto",
-  lib.attentionResolutionNote(settings) === "Auto resolves to Veda on MiniMax H3, Flash (Dense) everywhere else.",
+  lib.attentionResolutionNote(settings) ===
+    "Auto resolves to Veda on MiniMax H3 (FL2VA), VSA on FastH3 Omni, Flash (Dense) everywhere else.",
   String(lib.attentionResolutionNote(settings))
+);
+check(
+  "the note names both H3 paths, since they resolve differently",
+  /Veda on MiniMax H3/.test(lib.attentionResolutionNote(settings)) &&
+    /VSA on FastH3 Omni/.test(lib.attentionResolutionNote(settings))
 );
 check(
   "the note names the family on screen when there is one",
   lib.attentionResolutionNote(settings, "h3_fl2va") === "Auto resolves to Veda (Sparse) on h3_fl2va.",
   String(lib.attentionResolutionNote(settings, "h3_fl2va"))
+);
+check(
+  "and the other H3 path on screen resolves to VSA",
+  lib.attentionResolutionNote(settings, "h3_fasth3_omni") === "Auto resolves to VSA (Sparse) on h3_fasth3_omni.",
+  String(lib.attentionResolutionNote(settings, "h3_fasth3_omni"))
 );
 check(
   "an explicit choice reads as applying everywhere",
@@ -351,7 +378,9 @@ console.log("\n== the attention badge ==");
 check("veda reads 'Veda'", lib.attentionBadge("veda")?.label === "Veda");
 check("flash reads 'Flash'", lib.attentionBadge("flash")?.label === "Flash");
 check("sdpa reads 'SDPA'", lib.attentionBadge("sdpa")?.label === "SDPA");
+check("vsa reads 'VSA' (the fifth backend, FastH3 Omni's own)", lib.attentionBadge("vsa")?.label === "VSA", show(lib.attentionBadge("vsa")));
 check("the badge carries the mode for its styling", lib.attentionBadge("VEDA")?.mode === "veda");
+check("a vsa badge carries vsa as its mode", lib.attentionBadge("VSA")?.mode === "vsa");
 check("nothing reported means no badge", lib.attentionBadge(null) === null && lib.attentionBadge("") === null);
 check("an unknown backend is shown as sent", lib.attentionBadge("triton")?.label === "triton");
 
@@ -420,6 +449,12 @@ check("a job that reported no timing draws no step line", /timing && timing\.pha
 const css = fs.readFileSync(path.join(frontend, "src", "index.css"), "utf8");
 check("the phase rows have a style", css.includes(".receipt-phase {") && css.includes(".receipt-phase-bar {"));
 check("the badge has a style", css.includes(".receipt-attn {") && css.includes('.receipt-attn[data-attn="veda"]'));
+check(
+  "every backend a badge can name has its own colour (veda, flash, vsa)",
+  ['.receipt-attn[data-attn="veda"]', '.receipt-attn[data-attn="flash"]', '.receipt-attn[data-attn="vsa"]'].every((rule) =>
+    css.includes(rule)
+  )
+);
 check("the popover keeps its 360 px-safe width", /width:\s*min\(320px,\s*calc\(100vw - 32px\)\)/.test(css));
 
 console.log(`\n${failures === 0 ? "PASS" : "FAIL"}  probe_attention_telemetry_ui: ${failures} failure${failures === 1 ? "" : "s"}`);

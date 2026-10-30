@@ -292,6 +292,90 @@ check(
 );
 check("the chip rows wrap rather than overflow", /flex-wrap:\s*wrap/.test(rule(".chips")));
 
+console.log("\n== the rack's family list is the engine's, not a hand-kept copy ==");
+// The rack decides which checkpoints get the shape/length chips from `H3_FAMILIES`. That list must be exactly
+// the families the engine itself grids: every FAMILY_SPECS entry declaring `size_snap: 16` and
+// `frame_formula: (17, 5)`. Compared both ways, so a new H3 family cannot silently ship without its chips and
+// the rack cannot offer a lattice to a family that would round it.
+const bridgeSrc = fs.readFileSync(path.join(root, "backend", "app", "engine", "engine_bridge.py"), "utf8");
+function familyBlocks(text) {
+  const blocks = {};
+  const re = /"(h3_[a-z0-9_]+)"\s*:\s*\{/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    let i = re.lastIndex - 1;
+    let depth = 0;
+    let end = -1;
+    for (; i < text.length; i += 1) {
+      if (text[i] === "{") depth += 1;
+      else if (text[i] === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          end = i;
+          break;
+        }
+      }
+    }
+    if (end > 0) blocks[m[1]] = text.slice(m.index, end + 1);
+  }
+  return blocks;
+}
+const blocks = familyBlocks(bridgeSrc);
+const gridded = Object.entries(blocks)
+  .filter(([, body]) => /"size_snap":\s*16\b/.test(body) && /"frame_formula":\s*\(17,\s*5\)/.test(body))
+  .map(([family]) => family)
+  .sort();
+check("the engine's H3 grids were found in engine_bridge.py", gridded.length >= 2, show(gridded));
+check(
+  "every family the engine grids on 16 / 17+5 is in the rack's H3_FAMILIES",
+  gridded.every((family) => lib.isH3Family(family)),
+  `engine=${show(gridded)} rack=${show([...lib.H3_FAMILIES])}`
+);
+check(
+  "the rack pins no family the engine does not grid",
+  lib.H3_FAMILIES.every((family) => gridded.includes(family)),
+  `rack=${show([...lib.H3_FAMILIES])} engine=${show(gridded)}`
+);
+check(
+  "the two lists are the same set",
+  show([...lib.H3_FAMILIES].sort()) === show(gridded),
+  `rack=${show([...lib.H3_FAMILIES].sort())} engine=${show(gridded)}`
+);
+check(
+  "the 8-step FastH3 student is one of them (dual-model directive 19:30)",
+  lib.isH3Family("h3_fasth3_omni"),
+  show([...lib.H3_FAMILIES])
+);
+check(
+  "a non-H3 video family is not",
+  !lib.isH3Family("wan22") && !lib.isH3Family("ltx25_distilled") && !lib.isH3Family(null)
+);
+// FastH3 Omni is reference-to-video: it is in none of the gateway's conditioning sets, so the rack must keep
+// both frame slots disabled for it while still offering the grid chips (the two rules are independent).
+const mainPy = fs.readFileSync(path.join(root, "backend", "app", "main.py"), "utf8");
+const endSet = /CONDITIONING_IMAGE_END\s*=\s*\{([^}]*)\}/.exec(mainPy);
+const endFamilies = endSet ? [...endSet[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]) : [];
+check("the gateway's last-frame set was found", endFamilies.length > 0, show(endFamilies));
+check(
+  "FastH3 Omni takes no last frame, so the rack must not offer one",
+  !endFamilies.includes("h3_fasth3_omni")
+);
+const rackSource = fs.readFileSync(
+  path.join(frontend, "src", "components", "inspector", "ConditioningRack.tsx"),
+  "utf8"
+);
+const endMirror = /const END_FAMILIES = new Set\(\[([^\]]*)\]\)/.exec(rackSource);
+const rackEndFamilies = endMirror ? [...endMirror[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]) : [];
+check(
+  "the rack's last-frame list mirrors the gateway's",
+  show(rackEndFamilies.sort()) === show([...endFamilies].sort()),
+  `rack=${show(rackEndFamilies)} gateway=${show(endFamilies)}`
+);
+check(
+  "an H3 model without a last frame is refused in the checkpoint's own words",
+  /reference-to-video: it takes no last frame/.test(rackSource)
+);
+
 console.log("\n== the component offers only the lattice ==");
 const rackSrc = fs.readFileSync(path.join(frontend, "src", "components", "inspector", "ConditioningRack.tsx"), "utf8");
 check("the rack renders its lengths from H3_FRAME_PRESETS", /H3_FRAME_PRESETS\.map/.test(rackSrc));
