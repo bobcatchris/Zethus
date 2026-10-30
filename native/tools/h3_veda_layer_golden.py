@@ -254,11 +254,16 @@ def budgets(metadata: dict):
 
 
 # ------------------------------------------------------------------------------------------------ the case
-def build_case(plans, tiling, layers: list[int], grid: tuple[int, int, int], text_rows: int, audio_rows: int):
+def build_case(plans, tiling, layers: list[int], grid: tuple[int, int, int], text_rows: int, audio_rows: int,
+               keyframe: bool = True):
     """The packed sequence of the engine's `packing.build_packed_sequence`, reduced to one of each span kind.
 
     text | keyframe video | audio | target video. The keyframe is a real tiled span; text and audio are the global
     rows that make rules 1 (global tiles dense in both directions) and 5 (the forced diagonal) observable.
+
+    `keyframe=False` builds the job a studio run actually feeds this layer when it asks for no keyframe and no
+    reference: text | audio | target video, one target span, and the global rows in the single global tile the engine
+    places after the video tiles (`n_ref_tiles` 0). Its layout is the dump a legacy probe writes, not the synthetic one.
     """
     import torch  # noqa: PLC0415
 
@@ -266,16 +271,16 @@ def build_case(plans, tiling, layers: list[int], grid: tuple[int, int, int], tex
     plan_table = plans.PlanTable([plans.TilePlan.from_json(plan) for plan in json.loads(metadata["plans"]).values()])
     choice = plan_table.select(grid)
     plan = choice.plan
-    keyframe_grid = (grid[0], grid[1], grid[2])  # one keyframe of the same shape keeps the case small and real
+    keyframe_grid = (grid[0], grid[1], grid[2]) if keyframe else (0, 0, 0)
     keyframe_rows = keyframe_grid[0] * keyframe_grid[1] * keyframe_grid[2]
     target_rows = grid[0] * grid[1] * grid[2]
     keyframe_start = text_rows
     target_start = text_rows + keyframe_rows + audio_rows
     seq_len = target_start + target_rows
     generated, reference = budgets(metadata)
-    return dict(metadata=metadata, plan=plan, choice=choice, keyframe_grid=keyframe_grid, keyframe_start=keyframe_start,
-                target_start=target_start, seq_len=seq_len, generated=generated, reference=reference,
-                layers=layers, grid=grid, text_rows=text_rows, audio_rows=audio_rows)
+    return dict(metadata=metadata, plan=plan, choice=choice, keyframe_grid=keyframe_grid, keyframe_rows=keyframe_rows,
+                keyframe_start=keyframe_start, target_start=target_start, seq_len=seq_len, generated=generated,
+                reference=reference, layers=layers, grid=grid, text_rows=text_rows, audio_rows=audio_rows)
 
 
 def case_tensors(tiling, case, shape, predictor=None, layer: int = 0, layers=None, features=None):
@@ -283,10 +288,12 @@ def case_tensors(tiling, case, shape, predictor=None, layer: int = 0, layers=Non
     import torch  # noqa: PLC0415
     from models.minimax_h3.veda import selection  # noqa: PLC0415
 
-    reference_span = tiling.TiledSpan(case["keyframe_start"], case["keyframe_grid"],
-                                      tiling.least_padding_shape(case["keyframe_grid"]))
     target_span = tiling.TiledSpan(case["target_start"], case["grid"], shape)
-    spans = ([] if case["reference"].keeps_all else [reference_span]) + [target_span]
+    spans = []
+    if case["keyframe_rows"] > 0 and not case["reference"].keeps_all:
+        spans.append(tiling.TiledSpan(case["keyframe_start"], case["keyframe_grid"],
+                                      tiling.least_padding_shape(case["keyframe_grid"])))
+    spans.append(target_span)
     layout = tiling.build_tile_layout(spans, case["seq_len"], "cpu")
 
     if features is None:
@@ -401,6 +408,12 @@ def main() -> int:
                         help="a target grid (t h w); repeat it to record several, each keyed by its own grid")
     parser.add_argument("--text-rows", type=int, default=20)
     parser.add_argument("--audio-rows", type=int, default=12)
+    parser.add_argument("--no-keyframe", action="store_true",
+                        help="the job has no keyframe and no reference: text | audio | target, one target span, the "
+                             "global rows in the single global tile the engine places after the video tiles")
+    parser.add_argument("--global-rows", type=int, default=114,
+                        help="with --no-keyframe, the text + audio rows the job carries (the studio job of the "
+                             "7x15x26 grid has 114, which is what makes its sequence 2844)")
     parser.add_argument("--out-dir", default=str(GOLDEN_DIR))
     parser.add_argument("--summary", default=str(SUMMARY_PATH))
     parser.add_argument("--no-predictor", action="store_true", help="use the pooled-mean stand-in instead of the "
@@ -421,7 +434,12 @@ def main() -> int:
 
     plans, tiling, selection = engine_modules()
     grids = [tuple(int(v) for v in g) for g in (args.grid or [[8, 16, 16]])]
-    cases = {grid: build_case(plans, tiling, args.layers, grid, args.text_rows, args.audio_rows) for grid in grids}
+    text_rows, audio_rows = args.text_rows, args.audio_rows
+    if args.no_keyframe:
+        text_rows = min(args.text_rows, args.global_rows)
+        audio_rows = args.global_rows - text_rows
+    cases = {grid: build_case(plans, tiling, args.layers, grid, text_rows, audio_rows, keyframe=not args.no_keyframe)
+             for grid in grids}
     case = cases[grids[0]]  # the summary's `case` block describes the first grid; every shape carries its own
     if not PREDICTOR.is_file():
         raise SystemExit(f"the Veda predictor bundle is absent: {PREDICTOR}")
