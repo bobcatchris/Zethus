@@ -16,6 +16,9 @@
 #   line, i.e. it ran dense attention on the Veda-profile transformer. -ForceEngineAttention puts the engine's own sparse path on, through
 #   engine_attention_shim\sitecustomize.py (PYTHONPATH for this session's processes only; nothing under backend\ is edited):
 #                           legacy_session.ps1 -Tag z126_true_veda_f124 -Attention veda -ForceEngineAttention veda -Frames 124 -Native Temp\ipc_staging\h3-f124-veda
+#   FastH3 Omni (the frozen Z-148 workload, 175 frames) on the legacy engine with the attention the studio names (QA's anchor ran vsa):
+#                           legacy_session.ps1 -Tag z148_legacy_dense -Model FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot -Attention flash -Frames 175 `
+#                               -DumpName h3_fasth3_legacy_flash -Native Temp\ipc_staging\z148-flash
 #
 # Needs the ROCm interpreter (ZETHUS_PYTHON, default G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe). Do not start a native core.
 param(
@@ -25,7 +28,9 @@ param(
     [int]$Steps = 8,
     [int]$Frames = 22,                 # pixel frames; 22 is the Z-143 anchor's clip, 124 the 5 s product length (37 latent frames)
     [int]$TimeoutSec = 1500,
-    [string]$ForceEngineAttention = "" # veda, vsa or flash: the engine's offload.shared_state["_attention"] for the run (see the header)
+    [string]$ForceEngineAttention = "", # veda, vsa or flash: the engine's offload.shared_state["_attention"] for the run (see the header)
+    [string]$Model = "MiniMax-H3-FL2VA_int8_convrot",  # the model the gateway lists; the frozen job below is the H3 family's (832x480, seed 1234)
+    [string]$DumpName = ""             # a name for the latent dump (Temp\golden\<name>_latents.pt) when the default naming would be wrong for the model
 )
 $ErrorActionPreference = 'Continue'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
@@ -37,9 +42,10 @@ if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = 'G:\1ai\Wan2GP
 # A forced engine attention is part of the name: it is a different function from the same studio setting left alone.
 $what = $Attention
 if ($ForceEngineAttention) { $what = "${Attention}_forced_${ForceEngineAttention}" }
-if ($Frames -eq 22) { $dump = Join-Path $root "Temp\golden\h3_short_legacy_${what}_latents.pt" }
+if ($DumpName) { $dump = Join-Path $root "Temp\golden\${DumpName}_latents.pt" }
+elseif ($Frames -eq 22) { $dump = Join-Path $root "Temp\golden\h3_short_legacy_${what}_latents.pt" }
 else { $dump = Join-Path $root "Temp\golden\h3_f${Frames}_legacy_${what}_latents.pt" }
-$model = 'MiniMax-H3-FL2VA_int8_convrot'
+$model = $Model
 $prompt = 'a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air'
 
 if (Get-Process zethus-core -ErrorAction SilentlyContinue) { "a zethus-core is running: the job would take the native route; refusing"; exit 4 }
