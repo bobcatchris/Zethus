@@ -20,7 +20,7 @@
         "MAILBOX 19:35 Z-148 FastH3 Omni VSA test plan"
       ]
     },
-    "note": "Canonical Z-148 workload h3-fasth3-omni-short: FastH3 Omni 8-Step int8 ConvRot, fixed prompt, fixed seed, 832x480, 175 frames (mid-envelope of the 5-10 s product envelope at 24 fps), 8 PDD Euler steps with the dual video/audio shift (12.0 / 3.0), grid_max_t 0.999 from the checkpoint's own fasth3_inference contract, 32 kHz audio, Profile 4 block streaming, VSA attention (the family ships no Veda predictor). The frame count is the mid-envelope point of the family's 17k+5 lattice (175 = 17*10+5), per Cursor's 21:58 note that a mid-envelope frame count is more informative than the shortest clip. This file is the frozen record an optimization may not move; it is not a performance claim. The reference run (Z-148, receipt 20261029-233848) is the first measured run of the model: it genuinely executed VSA attention ([MiniMax H3] VSA Attention (Triton exact BF16), 21/208 tiles kept per query tile, 90% sparse) and converged at 14.2958 s/step; the speed section is set from that run, per Z-148 plan stage E (the step-time bound is set from the first measured reference run, not guessed)."
+    "note": "Canonical Z-148 workload h3-fasth3-omni-short: FastH3 Omni 8-Step int8 ConvRot, fixed prompt, fixed seed, 832x480, 175 frames (mid-envelope of the 5-10 s product envelope at 24 fps), 8 PDD Euler steps with the dual video/audio shift (12.0 / 3.0), grid_max_t 0.999 from the checkpoint's own fasth3_inference contract, 32 kHz audio, Profile 4 block streaming, VSA attention (the family ships no Veda predictor). The frame count is the mid-envelope point of the family's 17k+5 lattice (175 = 17*10+5), per Cursor's 21:58 note that a mid-envelope frame count is more informative than the shortest clip. This file is the frozen record an optimization may not move; it is not a performance claim. The reference run (Z-148, receipt 20261029-233848) is the first measured run of the model: it genuinely executed VSA attention ([MiniMax H3] VSA Attention (Triton exact BF16), 21/208 tiles kept per query tile, 90% sparse) and converged at 14.2958 s/step; the speed section is set from that run, per Z-148 plan stage E (the step-time bound is set from the first measured reference run, not guessed). The manifest pin was resolved at commit a79f80b (Cursor's Wave 4 item 1): all five component digests now bind against native/manifests/h3_fasth3_omni.json."
   },
   "frozen": {
     "prompt": "a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air",
@@ -80,12 +80,68 @@
   },
   "manifest": {
     "path": "native/manifests/h3_fasth3_omni.json",
-    "pending": true,
-    "sha256": null,
-    "sha256_note": "PENDING: the FastH3 Omni manifest lands with Cursor's Wave 4 item 1 (Z-148). The gate reports the manifest-dependent rules as PENDING until the file exists, then the digests pin exactly as Z-130 pins h3_fl2va's. No invented digests here.",
-    "component_digest_scope": "tensor_table_sha256, binding_table_sha256 and config_sha256 as the manifest records them",
+    "pending": false,
+    "sha256": "dfe6245a3f8d7e0e2c37cf99963652113c82d6dce90915735c2702e351fc5261",
+    "sha256_note": "Pinned at Cursor's Z-148 Wave 4 item 1 (commit a79f80b). The probe re-hashes the file on disk on every run, so a regenerated manifest fails here before it can silently redefine the workload.",
+    "component_digest_scope": "tensor_table_sha256, binding_table_sha256 and config_sha256 as the manifest records them: these hash the tensor and binding tables and the embedded config, not the whole file, so they detect structural drift but cannot prove the weights on disk are untouched.",
     "whole_file_digest": null,
-    "components": []
+    "components": [
+      {
+        "id": "transformer",
+        "path": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot.safetensors",
+        "rule": "H3_STRIP_WRAPPERS_PDD",
+        "file_size": 23071232174,
+        "tensor_count": 1082,
+        "tensor_table_sha256": "b0f6bea8b2be7050597939ebb32f8b15ed0d675bdacc47deac216a2d30443702",
+        "binding_count": 1086,
+        "binding_table_sha256": "ec22c4b639da3df53731bce33d2a13a298eb2022aabb3bd6c0e6af3217a4e432",
+        "config_sha256": ""
+      },
+      {
+        "id": "text_encoder",
+        "path": "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "rule": "H3_STRIP_TEXT_ENCODER_WRAPPER",
+        "file_size": 15687142551,
+        "tensor_count": 2054,
+        "tensor_table_sha256": "e018a857ec8d622996be43e51b79e6f4142200cdf9b83323e9f16edc4bb326ea",
+        "binding_count": 2054,
+        "binding_table_sha256": "00f9f1ab9ca2d48886dde609641e1b31c2aa7179ba8cba0bde0fed130283ed95",
+        "config_sha256": ""
+      },
+      {
+        "id": "video_vae",
+        "path": "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors",
+        "rule": "H3_VIDEO_VAE_PREPROCESS",
+        "file_size": 2811065256,
+        "tensor_count": 850,
+        "tensor_table_sha256": "0945e45988f710c115afe5e1469659a203d2b26f0d36fecf0dee361429359346",
+        "binding_count": 848,
+        "binding_table_sha256": "385e728d388b9417b287e2f9492196cfb879262ffe0fb6d573d1263189a02db8",
+        "config_sha256": "603160dfd5464b11f13ffb3f25b2af9fd6b6a97732d2d8fad90cfbd877e7ebf4"
+      },
+      {
+        "id": "audio_vae",
+        "path": "MiniMax-H3-audio_vae_fp32.safetensors",
+        "rule": "H3_AUDIO_VAE_PREPROCESS",
+        "file_size": 605429308,
+        "tensor_count": 1087,
+        "tensor_table_sha256": "406e4307fb8baa4a526d4991516a2d3235a811cb5d3af84e21acdefc71b7989e",
+        "binding_count": 1087,
+        "binding_table_sha256": "addd1f9fbf45833c76cb20055901ebb7d2f99becefb1c69d366a047ea61c7403",
+        "config_sha256": ""
+      },
+      {
+        "id": "latent_upscaler",
+        "path": "minimax_h3/minimax_h3_latent_upscaler_3d_bf16.safetensors",
+        "rule": "IDENTITY",
+        "file_size": 690592992,
+        "tensor_count": 322,
+        "tensor_table_sha256": "c48b212360bd7bc796ae640a2f39a366395fe5f12e314b18aa401b895719b30a",
+        "binding_count": 322,
+        "binding_table_sha256": "ae68b1510e00921121b701d2d1d3c2cfd53f9edd5a719cd28366bbc8d4475827",
+        "config_sha256": ""
+      }
+    ]
   },
   "anchor": {
     "kind": "first measured reference latents (Z-148, legacy VSA run)",
