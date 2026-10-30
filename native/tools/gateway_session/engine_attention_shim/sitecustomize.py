@@ -5,10 +5,12 @@
 The engine's sparse attentions (Veda on FL2VA, VSA on FastH3 Omni) switch themselves on from one value,
 `offload.shared_state["_attention"]`: VedaPolicy.begin_forward and VSA's policy both read `== "veda"` / `== "vsa"` at the start of every forward,
 and rocm_tuning's dense HIP flash route reads `== "flash"`. backend/app/engine/engine_bridge.prepare_environment() sets that value to
-"flash" and nothing else in backend/app or the H3 engine sets it again (the studio's attention choice only decides which transformer is
-LOADED: the Veda wiring and its predictor, or the VSA one). So a legacy job with attention "veda" loads the Veda transformer and then
-runs the dense flash kernel. This module lets a reference session run the engine's own sparse path anyway, without editing backend/:
-it wraps prepare_environment so the value is the one asked for after the engine has prepared itself.
+"flash", and until 30bd7dc nothing else did (the studio's attention choice only decides which transformer is LOADED: the Veda wiring and its
+predictor, or the VSA one), so a legacy job with attention "veda" loaded the Veda transformer and then ran the dense flash kernel. Since
+30bd7dc `_load_h3` sets the value to the wiring it loaded (vsa for FastH3 Omni, veda for FL2VA when the studio asks for it, else flash), so an
+unforced run takes the family's own path. This module is for forcing another mode (dense flash on FastH3, whose wiring is VSA, or the sparse
+path on a transformer loaded for the other): it wraps prepare_environment so the value is the one asked for after the engine has prepared
+itself, on every call. Measured: FastH3 forced to flash converges at about 16 s/step against the VSA's 12.7.
 
 2. ZETHUS_ENGINE_NOISE=<sigma> (and ZETHUS_ENGINE_NOISE_SEED) is the engine's noise floor (Z-148). After the worker's PipelineCache.ensure()
 returns a family whose transformer has `.blocks`, every block's output (the residual stream, video, audio and text rows) is multiplied by

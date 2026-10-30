@@ -12,8 +12,9 @@
 #                           legacy_session.ps1 -Tag z126_legacy_veda_f124 -Attention veda -Frames 124 -Native Temp\ipc_staging\h3-f124-veda
 #   What "-Attention veda" runs. The studio's choice only decides which transformer the engine LOADS (Veda wiring plus predictor); the
 #   switch that turns the sparse attention on is offload.shared_state["_attention"], which engine_bridge.prepare_environment() sets to
-#   "flash" and nothing else sets again. The 124-frame session above printed the HIP flash kernel's note and no "Veda Triton Attention"
-#   line, i.e. it ran dense attention on the Veda-profile transformer. -ForceEngineAttention puts the engine's own sparse path on, through
+#   "flash". Until 30bd7dc nothing else set it: the 124-frame session above printed the HIP flash kernel's note and no "Veda Triton
+#   Attention" line, i.e. it ran dense attention on the Veda-profile transformer. Since 30bd7dc the loader sets it to the wiring it loaded
+#   (vsa for FastH3, veda for FL2VA when asked), and -ForceEngineAttention is for forcing another mode, through
 #   engine_attention_shim\sitecustomize.py (PYTHONPATH for this session's processes only; nothing under backend\ is edited):
 #                           legacy_session.ps1 -Tag z126_true_veda_f124 -Attention veda -ForceEngineAttention veda -Frames 124 -Native Temp\ipc_staging\h3-f124-veda
 #   FastH3 Omni (the frozen Z-148 workload, 175 frames) on the legacy engine. This family ignores the studio's attention setting: its VSA is
