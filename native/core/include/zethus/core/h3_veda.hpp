@@ -38,6 +38,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -130,7 +131,11 @@ struct VedaOptions {
   // job runs flash. A budget is a share of the clip's own tiles (the bundle's 10% of a 28-tile 1 s clip is 1.7 tiles per query tile), and
   // a query keeps what the dense attention gave it only when its tiles are enough to hold the neighbours it attends to. 0 serves every
   // job (ZETHUS_VEDA_AUTO_MIN_TILES sets it for a measurement); an explicit `veda` is never asked.
-  double auto_min_budget_tiles{4.0};
+  //
+  // The default is infinity: `auto` runs dense flash at every length, until a visual-quality gate approves the sparse attention at product
+  // length (the Lead's ruling of 2026-10-29, MAILBOX 23:05). At 124 frames the sparse path is 0.61 cosine from the dense path the engine
+  // ran and saves a tenth of a step, and at 4.0 `auto` chose it from a 4-tile budget up, which a 124-frame clip has.
+  double auto_min_budget_tiles{std::numeric_limits<double>::infinity()};
 };
 
 // How far one layer's sparse attention is from the dense attention over the same query, key and value (VedaOptions::audit).
@@ -178,8 +183,9 @@ class H3VedaAttention final : public SparseAttention {
   Status begin_step(std::uint32_t step, std::uint32_t steps, double tau) override;
   void end_job() noexcept override;
   // The tile plan of the job on the host, nothing on the device: serves when the budget gives a video query tile
-  // VedaOptions::auto_min_budget_tiles key tiles or more (or keeps every tile), and says why when it does not. A job the plan cannot cover
-  // (a sequence of more tiles than the kernel runs) is declined with the module's own reason.
+  // VedaOptions::auto_min_budget_tiles key tiles or more (or keeps every tile), and says why when it does not. With the default minimum
+  // (infinity) it serves no job: `auto` is dense flash, and the budget is still reported. A job the plan cannot cover (a sequence of more
+  // tiles than the kernel runs) is declined with the module's own reason.
   SparseAdvice advise(const PackedLayout& layout, const VedaLayout& veda) const override;
   std::string kernel() const override { return "veda"; }
   // The job's VedaStats as the receipt's JSON object: {"plan", "plan_exact", "layouts", "tiles", "device_scores", "layers", "chunks",

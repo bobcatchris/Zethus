@@ -24,7 +24,8 @@
 //
 // What the attention is: "flash" runs the fused FLASH_ATTN operation (bfloat16), "sdpa" the dense reference (scores, softmax, values as
 // separate operations, any activation type), "veda" the sparse module behind SparseAttention, and "auto" the sparse module when this
-// build has one and flash otherwise; the result says which ran. A mode the build cannot run is refused by name, never answered with
+// build has one and its advice (SparseAttention::advise) serves the job, flash otherwise; the Veda module's advice is flash at every length
+// until a visual-quality gate approves its approximation (VedaOptions::auto_min_budget_tiles). The result says which ran. A mode the build cannot run is refused by name, never answered with
 // another mode's output. The route's guide is fixed at 1.0 (no classifier-free guidance), so there is one model call per step.
 //
 // Not thread safe; one run at a time, as the job engine runs them. The context and the weight source must outlive the runner.
@@ -83,7 +84,7 @@ inline constexpr std::string_view kAudioLatentFile = "audio_latent.safetensors";
 // ------------------------------------------------------------------------------------------------------------- the attention
 
 enum class AttentionChoice : std::uint8_t {
-  Auto,   // the sparse module when this build has one and the clip is long enough for its budget (SparseAttention::advise), else flash
+  Auto,   // the sparse module when this build has one and it advises serving the clip (SparseAttention::advise), else flash
   Flash,  // the fused FLASH_ATTN operation; bfloat16 activations
   Veda,   // the learned sparse attention behind SparseAttention
   Dense,  // "sdpa": the dense reference, any activation type

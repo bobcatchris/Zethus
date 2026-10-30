@@ -935,6 +935,43 @@ ZT_TEST(h3_veda, the_advice_for_auto_reads_the_budget_of_the_clips_own_tiles) {
   ZT_CHECK_ERR_MSG(open.value()->begin_job(c.packed, skewed), Errc::InvalidArgument, "tokens");
 }
 
+// The default is the Lead's ruling of 2026-10-29: `auto` runs dense flash at every length until a visual-quality gate approves the sparse
+// attention, so no job is served and the receipt says why, with the budget it did compute. A minimum set on purpose (the diagnostic
+// ZETHUS_VEDA_AUTO_MIN_TILES) works as before, and an explicit `veda` was never asked.
+ZT_TEST(h3_veda, auto_is_dense_flash_by_default_and_says_so) {
+  ZT_CHECK(std::isinf(VedaOptions{}.auto_min_budget_tiles) && VedaOptions{}.auto_min_budget_tiles > 0.0);
+  host::Context ctx = mock_context();
+  const Case c = make_case(4, 2, 4, 71, 32, /*with_data=*/false);
+
+  const auto advice_of = [&](const char* name, const BundleOptions& bundle_options, VedaOptions options) {
+    const std::shared_ptr<const VedaPredictor> predictor = open_bundle(write_bundle(name, bundle_options));
+    Result<std::unique_ptr<H3VedaAttention>> made = H3VedaAttention::create(ctx, predictor, options);
+    ZT_REQUIRE_OK(made);
+    return made.value()->advise(c.packed, c.veda);
+  };
+
+  BundleOptions lean;  // the bundle's own budgets
+  const SparseAdvice by_default = advice_of("h3_veda_auto_default", lean, VedaOptions{});
+  ZT_CHECK(!by_default.serves);
+  ZT_CHECK(by_default.budget_tiles > 0.0);  // the number is still the receipt's
+  ZT_CHECK(by_default.reason.find("dense flash") != std::string::npos);
+  ZT_CHECK(by_default.reason.find("key tiles per video query tile") != std::string::npos);
+  ZT_CHECK(by_default.reason.find("'veda' by name") != std::string::npos);
+
+  // a budget that keeps every tile is declined too: `auto` means dense flash, not "the sparse path when it happens to be harmless"
+  BundleOptions all;
+  all.keep_ratio = "1.0";
+  ZT_CHECK(!advice_of("h3_veda_auto_default_full", all, VedaOptions{}).serves);
+
+  // a minimum that was set serves what clears it, as the diagnostic always did
+  VedaOptions every_job;
+  every_job.auto_min_budget_tiles = 0.0;
+  const SparseAdvice measured = advice_of("h3_veda_auto_default_zero", lean, every_job);
+  ZT_CHECK(measured.serves);
+  ZT_CHECK(measured.reason.empty());
+  ZT_CHECK_NEAR(measured.budget_tiles, by_default.budget_tiles, 1e-12);
+}
+
 // ============================================================================================================== the refusals
 
 ZT_TEST(h3_veda, what_the_module_cannot_run_is_refused_by_name) {

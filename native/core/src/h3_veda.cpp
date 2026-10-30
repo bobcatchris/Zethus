@@ -941,7 +941,13 @@ SparseAdvice H3VedaAttention::advise(const PackedLayout& layout, const VedaLayou
     return advice;
   }
   advice.budget_tiles = planned->budget_tiles;
-  if (!planned->generated.keeps_all() && planned->budget_tiles < m.options.auto_min_budget_tiles) {
+  if (std::isinf(m.options.auto_min_budget_tiles) && m.options.auto_min_budget_tiles > 0.0) {
+    // the default: `auto` is dense flash until a visual-quality gate approves the sparse attention (VedaOptions::auto_min_budget_tiles)
+    advice.serves = false;
+    advice.reason = strf("'auto' runs dense flash until a visual-quality gate approves the sparse attention at product length (its budget keeps "
+                         "%.1f key tiles per video query tile on this clip, which has %lld video tiles); a job that asks for 'veda' by name runs it",
+                         planned->budget_tiles, static_cast<long long>(planned->shapes.front()->video));
+  } else if (!planned->generated.keeps_all() && planned->budget_tiles < m.options.auto_min_budget_tiles) {
     advice.serves = false;
     advice.reason = strf("the sparse attention's budget keeps %.1f key tiles per video query tile (this clip has %lld video tiles); under %.1f it "
                          "keeps too little of what the dense attention attends to, and a job that asks for 'veda' by name runs it anyway",

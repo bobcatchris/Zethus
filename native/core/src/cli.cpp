@@ -4,6 +4,7 @@
 #include <atomic>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdlib>
 #include <filesystem>
@@ -856,8 +857,11 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
         if (veda_options.residual_scores) err << ", the residual scores stand in for the predictor (ZETHUS_VEDA_SCORES)";
         if (veda_options.oracle_scores) err << ", dense attention's own tile weights select the tiles of the audited layers (ZETHUS_VEDA_SCORES)";
         if (veda_options.host_scores) err << ", the scores are made on the host (ZETHUS_VEDA_SCORES)";
-        err << ", 'auto' runs it from " << veda_options.auto_min_budget_tiles << " key tiles per video query tile"
-            << (veda_options.auto_min_budget_tiles != h3::VedaOptions{}.auto_min_budget_tiles ? " (ZETHUS_VEDA_AUTO_MIN_TILES)" : "");
+        if (std::isinf(veda_options.auto_min_budget_tiles)) {
+          err << ", 'auto' runs dense flash and only a job that asks for 'veda' by name runs it (ZETHUS_VEDA_AUTO_MIN_TILES lowers the bar)";
+        } else {
+          err << ", 'auto' runs it from " << veda_options.auto_min_budget_tiles << " key tiles per video query tile (ZETHUS_VEDA_AUTO_MIN_TILES)";
+        }
         if (veda_options.audit_all || !veda_options.audit_layers.empty()) err << ", audited against dense attention (ZETHUS_VEDA_AUDIT)";
         err << "\n";
       }

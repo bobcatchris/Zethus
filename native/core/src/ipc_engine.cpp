@@ -341,8 +341,8 @@ Capabilities JobEngine::capabilities() const {
     if (!has_native_pipeline(family)) continue;
     add("model." + family, qualification_for(family));
     // The attention modes an H3 job may ask for here, so that the gateway can pick one this core runs (a mode that is not listed is
-    // refused by name). "veda" is listed only when this build carries the sparse module; "auto" is that module when it is there and
-    // flash when it is not.
+    // refused by name). "veda" is listed only when this build carries the sparse module; "auto" is that module when it is there and its
+    // advice serves the job, and flash when it is not (the Veda module's advice is flash until a quality gate approves it).
     if (is_h3_family(family)) add("attention." + family, config_.h3_sparse_attention ? "auto,flash,sdpa,veda" : "auto,flash,sdpa");
   }
   return caps;
