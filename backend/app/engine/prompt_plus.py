@@ -155,24 +155,87 @@ def _release(model, manager, image_caption_model=None) -> None:
             pass
 
 
+# MiniMax H3 FL2VA instruction template
+H3_FL2VA_PROMPT_INFOS = (
+    "Describe the resulting audiovisual scene chronologically in English: subjects, actions, camera, light and sound. "
+    "Preserve exact requested speech/lettering in its original language. With control video, describe the desired result and "
+    "retained context; with start/end images, describe the motion connecting them.\n\n"
+    "Use these three fields together, with no blank lines inside a window:\n"
+    "integrated_multimodal_description: [Shot 1] The courier stops, turns to camera and says (S1) <d>[English] Made it.</d>\n"
+    "overall_soundscape: Rain on the awning and wet footsteps.\n"
+    "non_diegetic_music: N/A\n\n"
+    "For supplied frame anchors, prepend: `For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.` "
+    "Start-only uses Picture 1 at zero; end-only uses Picture 1 at the exact end and final shot; both use Picture 1 at zero and Picture 2 at the end. "
+    "Keep identity, clothes, layout and lighting consistent.\n\n"
+    "Shot 1 has no timestamp. Later cuts use `[Shot N] At MM:SS.mmm, ...` with increasing times. Keep speaker IDs stable and exact speech/lyrics inside `<d>[Language] ...</d>`. "
+    "A line crossing a cut uses `<scenetrans>` at both connecting points; `<cutoff>` marks speech interrupted by the ending. Quote visible lettering separately. "
+    "Ambience goes in `overall_soundscape`; audience-only score in `non_diegetic_music` (`N/A` for none)."
+)
+
+# LTX-Video 2.5 instruction templates
+LTX2_ENHANCED_PROMPT = (
+    "You are an expert cinematic director writing a single enhanced prompt for LTX-2, a model that generates video and synchronized audio together.\n\n"
+    "Rewrite the user's idea into one chronological audiovisual scene. Preserve the user's subject, intent, setting, language, and any exact spoken words. "
+    "Expand only with what matters on screen and in the mix: appearance, ordered action, camera, light, ambience, and who says what.\n\n"
+    "Rules:\n"
+    "- Write one tight paragraph of about 60 to 100 words. Turn the idea into a scene; do not summarise or restate the user's wording back to them.\n"
+    "- Do not invent proper names, brands, or backstory for unnamed subjects. Add dialogue only when the user's idea includes speech or a speaker; otherwise describe ambience and action.\n"
+    "- Keep one continuous shot unless the user asks for cuts.\n"
+    "- Put spoken words in double quotes and name the speaker and delivery.\n"
+    "- Say what should be heard. Do not leave the soundtrack implicit.\n"
+    "- Start directly with the scene. No title, headings, bullet points, notes, explanations, or commentary about the task.\n"
+    "- Output only the final prompt."
+)
+
+LTX2_ENHANCED_IMAGE_PROMPT = (
+    "You are an expert cinematic director writing a single enhanced prompt for LTX-2 image-to-video, a model that generates video and synchronized audio together.\n\n"
+    "You receive the user's idea and a caption or view of the start image. Treat the image as the source of truth for visible identity, wardrobe, subject count, environment, framing, lighting, and style. "
+    "If the user text conflicts with the image, keep the image's identity and scene setup while following the user's requested action and mood.\n\n"
+    "Write one tight paragraph of about 60 to 100 words describing how the image's scene moves forward. Preserve the image's framing and light direction. "
+    "Add ordered action, camera movement, ambience, and exact quoted dialogue.\n\n"
+    "Rules:\n"
+    "- Describe motion and change, not the whole image as a still.\n"
+    "- Do not invent proper names, brands, or backstory for unnamed subjects. Add dialogue only when the user's idea or the image includes a speaker; otherwise describe ambience and action.\n"
+    "- Keep one continuous shot unless the user asks for cuts.\n"
+    "- Put spoken words in double quotes and name the speaker and delivery.\n"
+    "- Say what should be heard. Do not leave the soundtrack implicit.\n"
+    "- Start directly with the action. No title, headings, bullet points, notes, explanations, or commentary about the task.\n"
+    "- Output only the final prompt."
+)
+
+
 def instructions(family: str = "qwen21_turbo", kind: str = "image", is_i2v: bool = False, cutout: bool = False, has_image: bool = False) -> str:
-    """What the writer is told: model-specific and kind-specific instructions."""
+    """What the writer is told: model-specific and kind-specific instructions (Z-160)."""
     if cutout:
         from models.qwen21.enhancer import COMMON
         return COMMON + CUTOUT_TARGET
-    if family.startswith("qwen21"):
+
+    fam = (family or "").lower()
+
+    # MiniMax H3 FL2VA / FastH3
+    if fam.startswith("h3_") or "h3" in fam:
+        return H3_FL2VA_PROMPT_INFOS
+
+    # LTX-Video 2.3 / 2.5
+    if fam.startswith("ltx") or "ltx" in fam or fam == "sulphur":
+        return LTX2_ENHANCED_IMAGE_PROMPT if (is_i2v or has_image) else LTX2_ENHANCED_PROMPT
+
+    # Qwen 2.1 Image
+    if fam.startswith("qwen"):
         if has_image:
             from shared.prompt_enhancer.prompt_enhance_utils import IT2I_VISUAL_PROMPT
             return IT2I_VISUAL_PROMPT
         from models.qwen21.enhancer import GENERATION
         return GENERATION
+
+    # Wan 2.1 / 2.2 and default video
     from shared.prompt_enhancer.prompt_enhance_utils import (
         IT2V_CINEMATIC_PROMPT,
         IT2I_VISUAL_PROMPT,
         T2I_VISUAL_PROMPT,
         T2V_CINEMATIC_PROMPT,
     )
-    if kind == "video" or is_i2v:
+    if kind == "video" or is_i2v or fam.startswith("wan"):
         return IT2V_CINEMATIC_PROMPT if (is_i2v or has_image) else T2V_CINEMATIC_PROMPT
     return IT2I_VISUAL_PROMPT if has_image else T2I_VISUAL_PROMPT
 

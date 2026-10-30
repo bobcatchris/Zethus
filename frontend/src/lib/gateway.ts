@@ -423,6 +423,40 @@ export async function dispatchEnhancePrompt(
   }
 }
 
+/** Ask the engine to unload any resident pipeline and free VRAM caches (Z-164). */
+export async function dispatchUnloadGpu(): Promise<{
+  ok: boolean;
+  status?: string;
+  family?: string | null;
+  unload_s?: number;
+  vram_before_mb?: number | null;
+  vram_after_mb?: number | null;
+  error?: string;
+}> {
+  try {
+    const res = await fetch("/api/v1/system/unload", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      return { ok: false, error: err.detail || "Unload failed" };
+    }
+    const data = await res.json();
+    return {
+      ok: true,
+      status: data.status,
+      family: data.family,
+      unload_s: data.unload_s,
+      vram_before_mb: data.vram_before_mb,
+      vram_after_mb: data.vram_after_mb,
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, error: msg };
+  }
+}
+
 /** What the concat export answered: the joined file, and what the gateway measured of it. */
 export interface ConcatResult {
   ok: boolean;

@@ -810,6 +810,24 @@ check("the profile list is no longer built for the panel", !/profileOptions\(set
 check("the store still carries the operator override", /setMemoryProfile: async/.test(engineSrc));
 check("ci_check still requires the override to be honoured first", /must honour the operator override first/.test(fs.readFileSync(path.join(root, "tools", "ops", "ci_check.py"), "utf8")));
 
+// -----------------------------------------------------------------------------------------------------------
+// G. Manual Unload GPU action in bottom-left dock (Z-164)
+// -----------------------------------------------------------------------------------------------------------
+console.log("\n== manual unload GPU action (Z-164) ==");
+const dockSrc = fs.readFileSync(path.join(frontend, "src", "components", "hud", "HardwareDock.tsx"), "utf8");
+const pillSrc = fs.readFileSync(path.join(frontend, "src", "components", "hud", "HardwareStatusPill.tsx"), "utf8");
+const mainPySrc = fs.readFileSync(path.join(root, "backend", "app", "main.py"), "utf8");
+const workerPySrc = fs.readFileSync(path.join(root, "backend", "app", "engine", "worker.py"), "utf8");
+
+check("gateway defines POST /api/v1/system/unload", /@app\.post\("\/api\/v1\/system\/unload"\)/.test(mainPySrc));
+check("worker serve loop handles unload command", /cmd\.get\("cmd"\) == "unload"/.test(workerPySrc));
+check("worker implements _manual_unload releasing pipeline cache", /def _manual_unload\(self\):/.test(workerPySrc) && /self\._pipeline_cache\.release\(\)/.test(workerPySrc));
+check("gateway.ts exports dispatchUnloadGpu", /export async function dispatchUnloadGpu/.test(gatewaySrc) && /\/api\/v1\/system\/unload/.test(gatewaySrc));
+check("HardwareDock renders 1-click Unload GPU button", /className="hw-unload-btn"[\s\S]{0,250}Unload GPU/.test(dockSrc));
+check("HardwareDock disables unload button during active generation", /disabled=\{isGenerating \|\| isUnloading\}/.test(dockSrc));
+check("HardwareStatusPill flyout also provides Unload GPU action", /onUnload && \(/.test(pillSrc) && /className="hw-unload-btn"[\s\S]{0,250}Unload GPU/.test(pillSrc));
+check("useEngineStore recognises manual_unload event", /event\.event === "manual_unload"/.test(engineSrc));
+
 
 console.log(`\n${failures === 0 ? "PASS" : "FAIL"}  probe_attention_telemetry_ui: ${failures} failure${failures === 1 ? "" : "s"}`);
 process.exit(failures === 0 ? 0 : 1);

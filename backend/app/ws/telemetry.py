@@ -39,7 +39,7 @@ _TIMEOUT = object()          # queue.get timeout: keep pumping, the worker is ju
 _TELEMETRY_EVENTS = frozenset({
     "worker_ready", "settings_queued", "settings_applied",
     "worker_stopping", "worker_stopped", "worker_error",
-    "idle_unload", "worker_idle_exit",
+    "idle_unload", "worker_idle_exit", "manual_unload",
     "job_started", "job_completed", "job_failed", "job_cancelled", "job_rejected", "job_released",
     "step_progress", "vram", "vram_violation", "bench_progress", "pong", "orphans_killed", "cancel_ack",
 })
@@ -54,6 +54,7 @@ class TelemetryHub:
         self.state: dict = {"worker": None, "last_vram": None, "last_job": None}
         self.job_status: dict[str, dict] = {}          # job_id -> latest lifecycle record
         self._pending_cancel_acks: dict[str, asyncio.Future] = {}
+        self._pending_unload_acks: list[asyncio.Future] = []
         self.event_tap = None                          # optional callback(evt) invoked on every worker event
 
     # ---- client registry ---------------------------------------------------
@@ -180,6 +181,11 @@ class TelemetryHub:
         ack = self._pending_cancel_acks.pop(evt.get("job_id"), None) if kind == "cancel_ack" else None
         if ack is not None and not ack.done():
             ack.set_result(evt)
+        if kind == "manual_unload":
+            for unload_fut in list(self._pending_unload_acks):
+                if not unload_fut.done():
+                    unload_fut.set_result(evt)
+            self._pending_unload_acks.clear()
     async def ingest(self, evt: dict):
         """One worker event -> state cache + fan-out (JSON telemetry or binary latent frame)."""
         if self.event_tap is not None:
@@ -242,3 +248,18 @@ class TelemetryHub:
     async def wait_cancel_ack(self, job_id: str, timeout: float = 1.0) -> dict | None:
         fut = self.prepare_cancel_ack(job_id)
         return await self.await_cancel_ack(fut, timeout)
+
+    def prepare_unload_ack(self) -> asyncio.Future:
+        """Register the waiter for a worker ``manual_unload`` event before sending the unload command."""
+        fut = asyncio.get_running_loop().create_future()
+        self._pending_unload_acks.append(fut)
+        return fut
+
+    async def await_unload_ack(self, fut: asyncio.Future, timeout: float = 5.0) -> dict | None:
+        try:
+            return await asyncio.wait_for(fut, timeout)
+        except asyncio.TimeoutError:
+            return None
+        finally:
+            if fut in self._pending_unload_acks:
+                self._pending_unload_acks.remove(fut)

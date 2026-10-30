@@ -2858,6 +2858,33 @@
     animation: pop-in 0.22s var(--ease) both;
   }
 
+  .hw-unload-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 9px;
+    font-size: 11px;
+    font-weight: 500;
+    font-family: var(--font-mono);
+    color: var(--text-2);
+    background: var(--surface);
+    border: 1px solid var(--border-2);
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .hw-unload-btn:hover:not(:disabled) {
+    color: var(--text);
+    background: var(--surface-2);
+    border-color: var(--border);
+  }
+
+  .hw-unload-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
   @keyframes hw-pulse {
     0%,
     100% {

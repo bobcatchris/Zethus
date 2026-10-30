@@ -7,8 +7,9 @@
 //
 // The memory profile is a readout here, not a control (Z-165): the engine picks it per family kind
 // (`config.set_profile_for_kind`), and the panel states which one is in force.
-import { useEffect } from "react";
-import { Cpu } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Cpu, PowerOff } from "lucide-react";
+import { dispatchUnloadGpu } from "@/lib/gateway";
 import {
   attentionChipLabel,
   attentionHint,
@@ -39,6 +40,26 @@ export function HardwareSettings() {
   useEffect(() => {
     void fetchSettings();
   }, [fetchSettings]);
+
+  const [isUnloading, setIsUnloading] = useState(false);
+  const [unloadStatus, setUnloadStatus] = useState<string | null>(null);
+
+  const handleUnload = async () => {
+    if (isUnloading) return;
+    setIsUnloading(true);
+    setUnloadStatus(null);
+    try {
+      const res = await dispatchUnloadGpu();
+      if (!res.ok) {
+        setUnloadStatus(res.error || "Unload failed");
+      } else {
+        setUnloadStatus("GPU unloaded");
+        await useEngineStore.getState().refreshHealth();
+      }
+    } finally {
+      setIsUnloading(false);
+    }
+  };
 
   const hardware = settings.hardware;
   const attentions = attentionOptions(settings);
@@ -71,6 +92,21 @@ export function HardwareSettings() {
           {profileLockNote(settings)}
         </p>
         <p className="text-[11px] leading-snug text-muted-foreground">{profileHint(settings.memory_profile)}</p>
+        <div className="pt-1 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleUnload}
+            disabled={isUnloading}
+            className="hw-unload-btn"
+            title="Unload resident pipeline and release VRAM (Z-164)"
+          >
+            <PowerOff className="size-3" aria-hidden="true" />
+            <span>{isUnloading ? "Unloading..." : "Unload GPU"}</span>
+          </button>
+          {unloadStatus && (
+            <span className="text-[10px] text-muted-foreground">{unloadStatus}</span>
+          )}
+        </div>
       </div>
 
       <div className="space-y-1.5">

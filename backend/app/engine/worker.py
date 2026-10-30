@@ -824,6 +824,38 @@ class EngineWorker:
                    "vram_before_mb": round(before_mb, 1) if before_mb is not None else None,
                    "vram_after_mb": round(after_mb, 1) if after_mb is not None else None})
 
+    def _manual_unload(self):
+        """Release resident diffusion pipeline and GPU scratchpad on operator request (Z-164)."""
+        family = self._pipeline_cache.key
+        t0 = time.perf_counter()
+        try:
+            before_mb, _shared = self._vram_sample()
+        except Exception:
+            before_mb = None
+        self._pipeline_cache.release()
+        gc.collect()
+        try:
+            torch = self.torch()
+            if torch.cuda.is_initialized():
+                torch.cuda.synchronize()
+                torch.cuda.empty_cache()
+                torch.cuda.ipc_collect()
+        except Exception:
+            pass
+        try:
+            after_mb, _shared = self._vram_sample()
+        except Exception:
+            after_mb = None
+        self._last_active_time = time.monotonic()
+        unload_s = round(time.perf_counter() - t0, 3)
+        self.emit({
+            "event": "manual_unload",
+            "family": family,
+            "unload_s": unload_s,
+            "vram_before_mb": round(before_mb, 1) if before_mb is not None else None,
+            "vram_after_mb": round(after_mb, 1) if after_mb is not None else None,
+        })
+
     # Z-139: the lifecycle names this worker emits itself, once per job, from the path that carries
     # the gateway's own view (the merged result included). A native route relays the core's own
     # copies of the same names through the callback, so they are filtered out of the relay: every
@@ -978,7 +1010,7 @@ class EngineWorker:
             elif kind == "shutdown":
                 stop.set()
                 return
-            elif kind in ("generate", "benchmark", "upscale", "enhance_prompt"):
+            elif kind in ("generate", "benchmark", "upscale", "enhance_prompt", "unload"):
                 jobs.put(cmd)
             else:
                 self.emit({"event": "worker_error", "error": f"unknown cmd {kind!r}"})
@@ -998,6 +1030,9 @@ class EngineWorker:
                 except _queue.Empty:
                     self._maybe_idle_vram_sample()      # keep the honest VRAM figures fresh while idle
                     self._maybe_idle_unload(stop)       # Z-034/Z-095: idle unload, then worker exit past the longer timeout
+                    continue
+                if cmd.get("cmd") == "unload":
+                    self._manual_unload()
                     continue
                 # AGENTS.md Rule 1 / PRD 5.3: orphan cleanup, then strictly-one-run lock.
                 killed = kill_orphan_workers(exclude_pids=(os.getpid(),))

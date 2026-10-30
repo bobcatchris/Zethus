@@ -270,7 +270,7 @@ export function readModelState(
   const state: ModelLoadState | null =
     event.event === "model_loaded"
       ? "loaded"
-      : event.event === "idle_unload"
+      : event.event === "idle_unload" || event.event === "manual_unload"
         ? "unloaded"
         : event.event === "worker_idle_exit"
           ? "exited"
@@ -308,12 +308,16 @@ export function modelBadgeOf(state: EngineModelState): ModelBadge | null {
         tone: "loaded",
         detail: `${family} is resident; the next job reuses it.`,
       };
-    case "unloaded":
+    case "unloaded": {
+      const isManual = state.event === "manual_unload";
       return {
-        label: "UNLOADED (IDLE)",
+        label: isManual ? "UNLOADED" : "UNLOADED (IDLE)",
         tone: "idle",
-        detail: `${family} was unloaded${idle}; the next job loads it again.`,
+        detail: isManual
+          ? `${family} was unloaded manually; the next job loads it again.`
+          : `${family} was unloaded${idle}; the next job loads it again.`,
       };
+    }
     case "exited":
       return {
         label: "WORKER EXITED",

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Activity, ShieldCheck } from "lucide-react";
+import { Activity, PowerOff, ShieldCheck } from "lucide-react";
 import { counterLabel } from "@/lib/develop";
 import {
   modelBadgeOf,
@@ -41,6 +41,8 @@ export function HardwareStatusPill({
   stepTime,
   metrics,
   model,
+  onUnload,
+  isUnloading = false,
 }: {
   isGenerating: boolean;
   /** Telemetry phase: names what the counter counts (layers while loading, tiles while decoding). */
@@ -52,6 +54,9 @@ export function HardwareStatusPill({
   metrics: EngineMetrics;
   /** What is resident (Z-125): the badge says `UNLOADED (IDLE)` after an idle unload rather than nothing. */
   model: EngineModelState;
+  /** Manual Unload GPU action (Z-164). */
+  onUnload?: () => void;
+  isUnloading?: boolean;
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -192,6 +197,26 @@ export function HardwareStatusPill({
               {tflops.toFixed(1)} TFLOP/s ({tflops > 0 ? ((tflops / 124.2) * 100).toFixed(0) : 0}% Peak)
             </span>
           </div>
+
+          {/* Manual Unload GPU action (Z-164) */}
+          {onUnload && (
+            <div className="flex items-center justify-between border-t border-[var(--border)] pt-2 mt-1">
+              <span className="text-[11px] text-[var(--text-3)]">Resident pipeline</span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onUnload();
+                }}
+                disabled={isGenerating || isUnloading}
+                className="hw-unload-btn"
+                title="Release resident pipeline and free VRAM"
+              >
+                <PowerOff className="size-3" aria-hidden="true" />
+                <span>{isUnloading ? "Unloading..." : "Unload GPU"}</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>

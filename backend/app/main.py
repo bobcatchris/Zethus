@@ -274,17 +274,30 @@ class GatewayState:
     def worker_alive(self) -> bool:
         return self.proc is not None and self.proc.is_alive()
 
-    async def ensure_worker(self):
-        """(Re)spawn the engine worker if it died, so the gateway self-heals."""
-        if self.worker_alive():
+    async def ensure_worker(self, timeout: float = 25.0) -> bool:
+        """(Re)spawn the engine worker if it died, and ensure it is ready (Z-162)."""
+        if self.pump_task is None or self.pump_task.done():
+            self.pump_task = asyncio.create_task(self.hub.pump(self.evt_q))
+        if self.worker_alive() and self.hub.state.get("worker") is not None:
             return True
-        if self.proc is not None:
-            with contextlib.suppress(Exception):
-                self.proc.join(timeout=2)
-        kill_orphan_workers()
-        self.proc = self.ctx.Process(target=worker_entry, args=(self.cmd_q, self.evt_q), daemon=True)
-        self.proc.start()
-        return self.proc.is_alive()
+        if not self.worker_alive():
+            if self.proc is not None:
+                with contextlib.suppress(Exception):
+                    self.proc.join(timeout=2)
+            kill_orphan_workers()
+            self.hub.state["worker"] = None
+            self.proc = self.ctx.Process(target=worker_entry, args=(self.cmd_q, self.evt_q), daemon=True)
+            self.proc.start()
+
+        # Await worker_ready from the hub
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < timeout:
+            if not self.proc.is_alive():
+                return False
+            if self.hub.state.get("worker") is not None:
+                return True
+            await asyncio.sleep(0.05)
+        return self.proc.is_alive() and self.hub.state.get("worker") is not None
 
     async def watch_worker(self):
         """Clear the active job when the worker dies unexpectedly (crash => job failed)."""
@@ -304,8 +317,8 @@ state.hub.event_tap = state.on_event
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
     killed = kill_orphan_workers()                       # PRD 5.3: orphan watchdog at startup
-    await state.ensure_worker()
     state.pump_task = asyncio.create_task(state.hub.pump(state.evt_q))
+    await state.ensure_worker()
     state.watch_task = asyncio.create_task(state.watch_worker())
     if killed:
         await state.hub.broadcast_json({"event": "orphans_killed", "pids": killed})
@@ -430,6 +443,27 @@ async def system_health():
                    "attention": applied.get("attention", config.attention_mode()),
                    "attention_modes": list(config.ATTENTION_MODES),
                    "cancel_latency_budget_ms": config.CANCEL_LATENCY_BUDGET_MS},
+    }
+
+
+@app.post("/api/v1/system/unload")
+async def manual_unload():
+    """Release any resident model pipeline and empty VRAM caches on demand (Z-164)."""
+    if not state.worker_alive():
+        return {"status": "no_worker", "unloaded": False, "message": "engine worker is not running"}
+    if state.active_job_id is not None:
+        raise HTTPException(status_code=409, detail=f"Cannot unload GPU while job {state.active_job_id} is running")
+    fut = state.hub.prepare_unload_ack()
+    state.cmd_q.put({"cmd": "unload", "sent_at": time.perf_counter()})
+    ack = await state.hub.await_unload_ack(fut, timeout=5.0)
+    if ack is None:
+        return {"status": "unload_dispatched", "unloaded": True}
+    return {
+        "status": "unloaded",
+        "family": ack.get("family"),
+        "unload_s": ack.get("unload_s"),
+        "vram_before_mb": ack.get("vram_before_mb"),
+        "vram_after_mb": ack.get("vram_after_mb"),
     }
 
 
