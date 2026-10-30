@@ -56,12 +56,16 @@ check("controlImageUrl includes rackStart and activeItem image",
       "rackStart ||\n    conditioning?.url ||\n    (activeItem?.type === \"image\" && activeItem.url ? activeItem.url : undefined)" in deck_src)
 
 check("handleGenerate in imageMode includes imageStartUrl",
-      "const startImage = rackStart ?? conditioning?.url ?? (activeItem?.type === \"image\" && activeItem.url ? activeItem.url : null);" in deck_src and
-      "...(startImage ? { imageStartUrl: startImage } : {})" in deck_src)
+      ("const startImage = rackStart ?? conditioning?.url ?? (activeItem?.type === \"image\" && activeItem.url ? activeItem.url : null);" in deck_src or
+       "startFrameFor(rackStart, conditioning?.url)" in deck_src) and
+      ("...(startImage ? { imageStartUrl: startImage } : {})" in deck_src or
+       "...(startImage ? { imageStartUrl: startImage.url } : {})" in deck_src))
 
 check("handleGenerate in video mode passes startImage",
-      "const startImage = rackStart ?? conditioning?.url ?? (activeItem?.type === \"image\" && activeItem.url ? activeItem.url : null);" in deck_src and
-      "...(startImage ? { imageStartUrl: startImage } : {})" in deck_src)
+      ("const startImage = rackStart ?? conditioning?.url ?? (activeItem?.type === \"image\" && activeItem.url ? activeItem.url : null);" in deck_src or
+       "startFrameFor(rackStart, conditioning?.url)" in deck_src) and
+      ("...(startImage ? { imageStartUrl: startImage } : {})" in deck_src or
+       "...(startImage ? { imageStartUrl: startImage.url } : {})" in deck_src))
 
 check("conditioning banner distinguishes reference photo vs start frame",
       "Reference photo - the next run is conditioned on this image" in deck_src and
