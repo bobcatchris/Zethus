@@ -47,6 +47,7 @@ import {
   attentionBadge,
   formatMs,
   phaseShare,
+  readAttentionNote,
   stepReadout,
   withLiveSteps,
 } from "@/lib/shotTiming";
@@ -152,6 +153,9 @@ function ShotReceipt({
   const timing = withLiveSteps(provenance.timing ?? null, liveSteps);
   const step = timing ? stepReadout(timing) : null;
   const attention = attentionBadge(liveAttention ?? provenance.attentionResolved);
+  // Why `auto` picked it (Z-126): the core declines the sparse path when the clip's tile budget is too small.
+  // Without this line a badge reading "Flash" beside a panel set to "Auto" looks like a bug.
+  const attentionNote = provenance.attentionNote ?? null;
   // A shot can have a step time and no component routes (an older gateway, a still); the popover opens for
   // anything there is to show rather than only for the route list.
   const hasDetail = rows.length > 0 || step !== null || attention !== null;
@@ -201,6 +205,24 @@ function ShotReceipt({
             </span>
           </div>
           {provenance.routeReason && <p className="receipt-reason">{provenance.routeReason}</p>}
+
+          {attentionNote && (
+            <p className="receipt-attn-note" title={attentionNote.reason ?? undefined}>
+              {attentionNote.requested === "auto" && attentionNote.ran ? (
+                <>
+                  <span className="receipt-attn-auto">auto → {attentionNote.ran}</span>
+                  {attentionNote.budgetTiles !== null && (
+                    <span className="receipt-attn-budget">
+                      {attentionNote.budgetTiles.toFixed(1)} key tiles per query tile
+                    </span>
+                  )}
+                  {attentionNote.reason && <span className="receipt-attn-why">{attentionNote.reason}</span>}
+                </>
+              ) : (
+                attentionNote.reason ?? null
+              )}
+            </p>
+          )}
 
           {step && (
             <div className="receipt-step">

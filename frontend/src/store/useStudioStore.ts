@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { debouncedStorage } from "@/lib/debouncedStorage";
 import type { ExecutionMode } from "@/lib/engineProvenance";
-import type { ShotTiming } from "@/lib/shotTiming";
+import type { AttentionNote, ShotTiming } from "@/lib/shotTiming";
 import { focusPrompt } from "@/lib/promptFocus";
 import {
   cleanName,
@@ -111,6 +111,8 @@ export interface StudioItem {
   timing?: ShotTiming;
   /** The attention backend the family really used, as the worker resolved it (Z-132 / Z-134). */
   attentionResolved?: string;
+  /** Why `auto` chose it, in the core's own words (Z-126), when it declined the sparse path. */
+  attentionNote?: AttentionNote;
   /** "cancelled": stopped on purpose (the Stop control), which is not a failure and keeps the prompt. */
   status: "idle" | "generating" | "completed" | "error" | "cancelled";
   step?: number;

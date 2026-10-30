@@ -158,14 +158,26 @@ check(
     /VSA on FastH3 Omni/.test(lib.attentionResolutionNote(settings))
 );
 check(
-  "the note names the family on screen when there is one",
-  lib.attentionResolutionNote(settings, "h3_fl2va") === "Auto resolves to Veda (Sparse) on h3_fl2va.",
+  "the note names the family on screen, and says the sparse path is budget-dependent",
+  lib.attentionResolutionNote(settings, "h3_fl2va") ===
+    "Auto resolves to Veda (Sparse) on h3_fl2va when the clip's tile budget allows it, Flash (Dense) on a short clip.",
   String(lib.attentionResolutionNote(settings, "h3_fl2va"))
 );
 check(
   "and the other H3 path on screen resolves to VSA",
-  lib.attentionResolutionNote(settings, "h3_fasth3_omni") === "Auto resolves to VSA (Sparse) on h3_fasth3_omni.",
+  lib.attentionResolutionNote(settings, "h3_fasth3_omni") ===
+    "Auto resolves to VSA (Sparse) on h3_fasth3_omni when the clip's tile budget allows it, Flash (Dense) on a short clip.",
   String(lib.attentionResolutionNote(settings, "h3_fasth3_omni"))
+);
+check(
+  "a dense family's note carries no budget caveat",
+  lib.attentionResolutionNote(settings, "wan22") === "Auto resolves to Flash (Dense) on wan22.",
+  String(lib.attentionResolutionNote(settings, "wan22"))
+);
+check(
+  "auto's hint names the short-clip fallback",
+  /fall back to Flash/i.test(lib.attentionHint("auto")),
+  lib.attentionHint("auto")
 );
 check(
   "an explicit choice reads as applying everywhere",
@@ -333,9 +345,17 @@ if (fs.existsSync(h3Path)) {
     lib.readAttentionResolved(h3Event) === null && lib.attentionBadge(null) === null
   );
   check(
-    "the run's own attention block is not misread as the resolved stamp",
-    h3.result.attention !== undefined && lib.readAttentionResolved({ result: h3.result }) === null,
+    "the core's own `attention.ran` is read as the backend that ran",
+    h3.result.attention !== undefined && lib.readAttentionResolved({ result: h3.result }) === h3.result.attention.ran,
     show(h3.result.attention)
+  );
+  check(
+    "an `auto` run that fell back reports flash as the backend that ran",
+    lib.readAttentionResolved({ result: { attention: { requested: "auto", ran: "flash" } } }) === "flash"
+  );
+  check(
+    "`requested` alone is never a badge (it is only what was asked for)",
+    lib.readAttentionResolved({ result: { attention: { requested: "auto" } } }) === null
   );
 }
 
@@ -435,12 +455,40 @@ check("a live history produces a converged figure", live?.stepSeconds === 12.4, 
 check("the live figure is marked converged", live?.stepSource === "converged");
 check("no history leaves the stored timing alone", lib.withLiveSteps(null, []) === null);
 
+console.log("\n== the auto22 run: `auto` that declined the sparse path (Z-126) ==");
+// The core now decides per clip: a 22-frame H3 clip leaves the sparse budget 1.7 key tiles per query tile, under
+// its 4.0 floor, so `auto` runs dense Flash and says why. The Studio has to show that, or a badge reading
+// "Flash" beside a panel set to "Auto" looks like a bug.
+const autoPath = path.join(root, "outputs", "receipts", "20261029-203849_z126_auto22_session.json");
+check("the Z-126 auto22 session receipt is on disk", fs.existsSync(autoPath), autoPath);
+if (fs.existsSync(autoPath)) {
+  const auto = JSON.parse(fs.readFileSync(autoPath, "utf8"));
+  const block = auto.result?.attention ?? {};
+  check("the run asked for auto", block.requested === "auto", String(block.requested));
+  check("and it ran flash", block.ran === "flash", String(block.ran));
+  check("the badge therefore reads 'Flash'", lib.attentionBadge(lib.readAttentionResolved(auto))?.label === "Flash", String(lib.readAttentionResolved(auto)));
+  const note = lib.readAttentionNote(auto);
+  check("the note is read from the core's block", note !== null);
+  if (note !== null) {
+    check("it names what was asked for and what ran", note.requested === "auto" && note.ran === "flash", show(note));
+    check("it carries the budget the core measured (1.71 tiles)", note.budgetTiles === 1.71, String(note.budgetTiles));
+    check("it carries the core's own reason, not a paraphrase", /key tiles per video query tile/.test(note.reason ?? ""), String(note.reason).slice(0, 80));
+    check("the reason names the floor it fell under", /under 4\.0/.test(note.reason ?? ""), String(note.reason).slice(0, 120));
+  }
+  check(
+    "a run that named a backend outright has no note to show",
+    lib.readAttentionNote({ result: { attention: { requested: "flash", ran: "flash" } } }) === null
+  );
+}
+
 console.log("\n== the receipt popover draws it ==");
 const stageSrc = fs.readFileSync(path.join(frontend, "src", "components", "stage", "Stage.tsx"), "utf8");
 check("the receipt draws the step readout", /receipt-step-value/.test(stageSrc) && /stepReadout\(/.test(stageSrc));
 check("the receipt draws a row per phase", /timing\.phases\.map/.test(stageSrc) && /receipt-phase-ms/.test(stageSrc));
 check("each phase row carries a share bar", /phaseShare\(phase, timing\.totalMs\)/.test(stageSrc));
 check("the receipt draws the attention badge", /receipt-attn/.test(stageSrc) && /attentionBadge\(/.test(stageSrc));
+check("and explains an `auto` that fell back, in the core's words", /readAttentionNote/.test(stageSrc) && /receipt-attn-why/.test(stageSrc));
+check("the explanation names what ran and the budget", /receipt-attn-auto/.test(stageSrc) && /receipt-attn-budget/.test(stageSrc));
 check("the stage passes the live step history", /liveSteps=\{live \? stepTimes : \[\]\}/.test(stageSrc));
 check("the stage passes the live resolved backend", /liveAttention=\{live \? telemetry\?\.attention_resolved \?\? null : null\}/.test(stageSrc));
 check("the popover opens when there is any detail, not only routes", /const hasDetail = rows\.length > 0 \|\| step !== null \|\| attention !== null/.test(stageSrc));
@@ -449,6 +497,10 @@ check("a job that reported no timing draws no step line", /timing && timing\.pha
 const css = fs.readFileSync(path.join(frontend, "src", "index.css"), "utf8");
 check("the phase rows have a style", css.includes(".receipt-phase {") && css.includes(".receipt-phase-bar {"));
 check("the badge has a style", css.includes(".receipt-attn {") && css.includes('.receipt-attn[data-attn="veda"]'));
+check(
+  "the fallback explanation has a style of its own",
+  css.includes(".receipt-attn-note {") && css.includes(".receipt-attn-why {") && css.includes(".receipt-attn-budget {")
+);
 check(
   "every backend a badge can name has its own colour (veda, flash, vsa)",
   ['.receipt-attn[data-attn="veda"]', '.receipt-attn[data-attn="flash"]', '.receipt-attn[data-attn="vsa"]'].every((rule) =>

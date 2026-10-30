@@ -198,12 +198,74 @@ export function attentionBadge(resolved: string | null | undefined): AttentionBa
   return { mode, label: ATTENTION_LABELS[mode] ?? resolved.trim() };
 }
 
-/** The `attention_resolved` (or the active `attention`) one job object carries, lowercased. */
+/**
+ * The backend that really ran, lowercased.
+ *
+ * Three sources, in order of authority: the gateway's `attention_resolved` stamp on the terminal event, then the
+ * core's own `attention.ran` in the result (the H3 session receipts carry it: `{requested, ran, kernel, ...}`),
+ * then a bare `attention` string. `ran` is a fact about the run, not a setting - which is exactly what the
+ * badge claims - so it is read; `requested` never is, because that is only what the studio asked for.
+ */
 export function readAttentionResolved(source: unknown): string | null {
   const wire = asRecord(source);
   if (wire === null) return null;
   const result = asRecord(wire.result) ?? {};
-  const raw = wire.attention_resolved ?? result.attention_resolved ?? wire.attention ?? result.attention;
-  if (typeof raw !== "string" || raw.trim() === "") return null;
-  return raw.trim().toLowerCase();
+  const fromBlock = (value: unknown): string | null => {
+    const block = asRecord(value);
+    const ran = block?.ran;
+    return typeof ran === "string" && ran.trim() !== "" ? ran.trim().toLowerCase() : null;
+  };
+  const candidates = [
+    wire.attention_resolved,
+    result.attention_resolved,
+    fromBlock(result.attention),
+    fromBlock(wire.attention),
+    wire.attention,
+    result.attention,
+  ];
+  for (const raw of candidates) {
+    if (typeof raw === "string" && raw.trim() !== "") return raw.trim().toLowerCase();
+  }
+  return null;
+}
+
+/**
+ * Why `auto` chose what it chose (Z-126's `attention.auto_reason` + `auto_budget_tiles`).
+ *
+ * The native core declines the sparse path when the clip's own tile budget leaves too few key tiles per query
+ * tile - a 22-frame clip gets 1.7 against a floor of 4.0 - and runs dense Flash instead. The badge then reads
+ * "Flash" while the panel said "Auto", which looks like a bug unless the receipt says why. This is that line:
+ * the core's own sentence, not a paraphrase. Null when the job never explained itself (an older gateway, or a
+ * run that named a backend outright).
+ */
+export interface AttentionNote {
+  /** What the job asked for ("auto"). */
+  requested: string | null;
+  /** What ran ("flash"). */
+  ran: string | null;
+  /** Key tiles the sparse budget kept per video query tile, when the core reported it. */
+  budgetTiles: number | null;
+  /** The core's own words for declining the sparse path. */
+  reason: string | null;
+}
+
+export function readAttentionNote(source: unknown): AttentionNote | null {
+  const wire = asRecord(source);
+  if (wire === null) return null;
+  const result = asRecord(wire.result) ?? {};
+  const block = asRecord(result.attention) ?? asRecord(wire.attention);
+  if (block === null) return null;
+  const text = (value: unknown): string | null =>
+    typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+  const reason = text(block.auto_reason);
+  const budgetTiles = typeof block.auto_budget_tiles === "number" && Number.isFinite(block.auto_budget_tiles)
+    ? block.auto_budget_tiles
+    : null;
+  if (reason === null && budgetTiles === null) return null;
+  return {
+    requested: text(block.requested)?.toLowerCase() ?? null,
+    ran: text(block.ran)?.toLowerCase() ?? null,
+    budgetTiles,
+    reason,
+  };
 }

@@ -680,6 +680,41 @@
     color: #14b8a6;
   }
 
+  /* Why `auto` landed on Flash (Z-126): the core's own sentence, so a badge that disagrees with the panel
+     reads as a measurement rather than a bug. */
+  .receipt-attn-note {
+    margin: 6px 0 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 6px;
+    font-size: 9.5px;
+    line-height: 1.35;
+    color: var(--text-3);
+  }
+
+  .receipt-attn-auto {
+    font-family: var(--font-mono);
+    font-size: 9px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-2);
+  }
+
+  .receipt-attn-budget {
+    font-family: var(--font-mono);
+    font-size: 9px;
+    color: var(--text-2);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .receipt-attn-why {
+    flex-basis: 100%;
+    color: var(--text-3);
+    overflow-wrap: anywhere;
+  }
+
   .receipt-close {
     margin-top: 8px;
     font-size: 10px;

@@ -160,7 +160,11 @@ export function attentionChipLabel(id: string): string {
 export function attentionHint(id: string): string {
   switch (id) {
     case "auto":
-      return "Each family's own best: Veda on MiniMax H3, VSA on FastH3 Omni, the platform's fused kernel everywhere else.";
+      return (
+        "Each family's own best: Veda on MiniMax H3, VSA on FastH3 Omni, the platform's fused kernel everywhere " +
+        "else. A short clip can fall back to Flash (Dense): the sparse paths need enough key tiles per query tile, " +
+        "and the core says so in the shot's receipt when it does."
+      );
     case "veda":
       return "Learned sparse attention - MiniMax H3's own path, and the fastest of the four on this card.";
     case "vsa":
@@ -220,7 +224,14 @@ export function attentionResolutionNote(settings: EngineSettings, family?: strin
     return `${attentionChipLabel(settings.attention)} on every family.`;
   }
   if (family) {
-    return `Auto resolves to ${attentionChipLabel(resolveAttention("auto", family, platform))} on ${family}.`;
+    const sparse = resolveAttention("auto", family, platform);
+    const label = attentionChipLabel(sparse);
+    // The two H3 families have a sparse path, and it is not unconditional: on a short clip the core's tile
+    // budget is too thin and `auto` runs dense Flash instead (Z-126). The note says so rather than promising
+    // Veda and delivering Flash.
+    return sparse === "veda" || sparse === "vsa"
+      ? `Auto resolves to ${label} on ${family} when the clip's tile budget allows it, Flash (Dense) on a short clip.`
+      : `Auto resolves to ${label} on ${family}.`;
   }
   return `Auto resolves to Veda on MiniMax H3 (FL2VA), VSA on FastH3 Omni, ${attentionChipLabel(platform)} everywhere else.`;
 }

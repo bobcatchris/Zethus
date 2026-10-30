@@ -16,7 +16,13 @@
  *   - a component's route is reported in the gateway's own word. `python_compatibility` is the plan's term for
  *     "this component still runs on the Python worker while the rest is native", and it is shown as such.
  */
-import { readAttentionResolved, readShotTiming, type ShotTiming } from "@/lib/shotTiming";
+import {
+  readAttentionNote,
+  readAttentionResolved,
+  readShotTiming,
+  type AttentionNote,
+  type ShotTiming,
+} from "@/lib/shotTiming";
 
 /** How a job ran: on the native core, split between the two engines, or entirely on the Python worker. */
 export type ExecutionMode = "native" | "hybrid" | "legacy";
@@ -36,10 +42,15 @@ export interface ShotProvenance {
   /** What the run cost, per phase and per step (Z-134), when the job reported it. */
   timing?: ShotTiming;
   /**
-   * The attention backend the family really used (`attention_resolved`, Z-132). The worker resolves it, so it
-   * is a fact about the run rather than the panel's setting; absent on a gateway that predates the field.
+   * The attention backend the family really used (`attention_resolved`, Z-132, or the core's `attention.ran`).
+   * A fact about the run rather than the panel's setting; absent on a gateway that predates the field.
    */
   attentionResolved?: string;
+  /**
+   * Why `auto` chose it (Z-126): the core declines the sparse path when the clip's tile budget is too small and
+   * runs dense Flash instead, and says so. Kept so a receipt can explain a badge that disagrees with the panel.
+   */
+  attentionNote?: AttentionNote;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -106,6 +117,7 @@ export function readProvenance(source: unknown): ShotProvenance | null {
   // and from a job record alike, and both are left out rather than defaulted when the job said nothing.
   const timing = readShotTiming(wire) ?? undefined;
   const attentionResolved = readAttentionResolved(wire) ?? undefined;
+  const attentionNote = readAttentionNote(wire) ?? undefined;
 
   if (
     executionMode === null &&
@@ -113,7 +125,8 @@ export function readProvenance(source: unknown): ShotProvenance | null {
     componentRoutes === undefined &&
     kernelIds === undefined &&
     timing === undefined &&
-    attentionResolved === undefined
+    attentionResolved === undefined &&
+    attentionNote === undefined
   ) {
     return null;
   }
@@ -124,6 +137,7 @@ export function readProvenance(source: unknown): ShotProvenance | null {
     ...(kernelIds !== undefined ? { kernelIds } : {}),
     ...(timing !== undefined ? { timing } : {}),
     ...(attentionResolved !== undefined ? { attentionResolved } : {}),
+    ...(attentionNote !== undefined ? { attentionNote } : {}),
   };
 }
 
@@ -143,6 +157,7 @@ export function mergeProvenance(
   if (next?.kernelIds !== undefined) merged.kernelIds = next.kernelIds;
   if (next?.timing !== undefined) merged.timing = next.timing;
   if (next?.attentionResolved !== undefined) merged.attentionResolved = next.attentionResolved;
+  if (next?.attentionNote !== undefined) merged.attentionNote = next.attentionNote;
   return merged;
 }
 
@@ -159,6 +174,7 @@ export function provenanceOf(item: ShotProvenance | null | undefined): ShotProve
   if (item.kernelIds !== undefined) out.kernelIds = item.kernelIds;
   if (item.timing !== undefined) out.timing = item.timing;
   if (item.attentionResolved !== undefined) out.attentionResolved = item.attentionResolved;
+  if (item.attentionNote !== undefined) out.attentionNote = item.attentionNote;
   return Object.keys(out).length > 0 ? out : null;
 }
 
