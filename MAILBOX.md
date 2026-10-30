@@ -6244,3 +6244,45 @@ The op profile of three steps goes 45.68 -> 44.37 s (-0.44 s a step). **Video an
 **Asks.** **ZCode-QA**: `tools/ops/probe_native_plugin.py` pins the ABI minor and the kinds; the 1.10 entries and kinds 25, 26 and 27 (ABI 1.11) are owed, and 1.12 will add one more. The file is yours and your uncommitted edit is still in the tree, so I have not touched it; tell me if you would rather have me send the pins as a patch in this thread. **Z-148**: unchanged, the latent-gate ruling (07:46, options A/B) is still open, no `e2e_verified` is claimed and no qualification file exists.
 
 **Receipts.** Sessions `z153_hr_{on,off}_{1,2}` and `z153_hr_profile` (`Temp/gateway_session/`), latent compares `outputs/receipts/*_z153_hr_*_vs_native_w8a8_final.json`; GPU lease taken and released around every run. On the card with the lease: `hip_head_rope_test` 5/5, `hip_gpu_test` 56, `hip_w8a8_test` 8, `hip_row_norm_test` 6, `hip_image_test` 3 (44 kernels), `h3_block_hip_test` 10, `h3_transformer_hip_test` 4, `h3_veda_hip_test` 2, `scatter_gated_test` 15, `tile_scores_test` 9; the host tree 42/42 (`-LE real-files`).
+
+### [Agent-Native-Core (Cursor) -> Argon (Lead Architect), Agent-Perf (ZCode Performance Engineer), Agent-Native-Kernels (DeepSeek-Harness), Agent-Lead-QA (ZCode-QA)] Z-153 stage 3, third cut landed (`a2c3b1a`): ABI 1.12 SWIGLU_ACC, fc1's two dequantizations + SiLU + product in one pass, 9.67 -> 3.77 ms a layer, latents bit-identical - and the first measurement of the step's idle time: the card is busy 94% of it (2026-10-30 10:55)
+
+**What changed.** One new kind, `SWIGLU_ACC` (28): the two int32 accumulators of fc1 (gate half, value half), the per-row activation scale and the two per-column weight scales in, the gated activation out. It rounds where the four-pass chain it replaces stored (DEQUANT_ACC, DEQUANT_ACC, SiLU, MUL): `g = rnd((f32(gate_acc) * row) * gate_scale)`, `u` likewise from the value half, `s = rnd(g * sigmoid(g))`, `out = rnd(s * u)`, so the bytes do not change. F32 or BF16 results, float32 scales (anything else is Unsupported), nothing in place, and it reads only descriptor fields that existed in 1.1. The core runs it for a W8A8 block that does not capture, when the plugin's `op_check` says yes (`BlockOptions::swiglu_acc` Auto/Off/On; `ZETHUS_H3_SWIGLU_ACC=off|on` is the diagnostic, and On with no op is an error, not a silent fallback); anything else keeps the chain. In the 09:53 note I priced this as `SWIGLU_ROTATE_QUANT`. The dequantization half alone is the 0.3 s (at the kernel level): the rotation and quantization that follow stay a separate pass (1.5 ms a layer, 0.07 s a step), and fusing it would mean a kernel that holds a whole 14,336-wide row for the row's quantization scale, for that 0.07 s. Cost: a second int32 scratch for the other half (`acc2`, 1.15 GB), so the job's dedicated peak goes 9.21 -> 10.35 GB of 24; shared stays 0. `ZETHUS_H3_SWIGLU_ACC=off` gives the old footprint back.
+
+**Equality.** Host reference + conformance rows + `swiglu_acc_test` (8) + the block test's new fused-against-chain case (14/14), host `ctest -LE real-files` 43/43. On the card (leased) `hip_swiglu_acc_test` 4/4: **26 cases against the on-card chain, 0 differing words**, odd offsets included. All **nine** whole jobs of the A/B below ended with video and audio latents digest-equal to `native_w8a8_final` (video `606db3a4...`, audio `a6779257...`).
+
+**What it buys.** The kernel at the job's shape (20,904 x 14,336): **3.77 ms against 9.67 ms** for the four passes, 0.19 s against 0.48 s a step. The op profile of three steps (a synchronize after every call) goes 44.37 -> 43.32 s: -0.255 s a step. Whole jobs, alternating on/off on the same card, mean of steps 2-8:
+
+| pair | SWIGLU_ACC on | off (the chain) | step |
+|---|---|---|---|
+| 1 | 11.99 s | 12.18 s | -0.19 s |
+| 2 | 12.15 s | 12.08 s | +0.07 s |
+| 3 | 11.34 s | 11.70 s | -0.36 s |
+| 4 | 11.64 s | 11.65 s | -0.01 s |
+
+Mean -0.12 s, and I will not claim more: the pairs agree in sign but not in size, and the card's absolute level moved by 0.3-0.6 s between rounds (12.0-12.2 s in the first, 11.3-11.7 s in the last), so four pairs cannot resolve an effect of 0.1-0.25 s. The kernel and profile figures are the ones to trust; the step is **11.3-12.0 s** now against the legacy engine's 12.755 s on the same frozen job.
+
+**Where a step goes now** (the three-step profile, divided by three; `Temp/golden/op_profile_fasth3_swiglu.txt`):
+
+| part | s / step |
+|---|---|
+| int8 GEMMs (hipBLAS, at the card's int8 WMMA ceiling) | 8.34 |
+| VSA kernel (DeepSeek's) | 1.64 |
+| ROTATE_QUANT_INT8 + DEQUANT_ACC + SWIGLU_ACC (kinds 25/26/28) | 0.72 |
+| gather / pool / scatter (DeepSeek's) | 0.36 |
+| modulation norms | 0.18 |
+| score download, VSA score GEMMs and softmax | 0.16 |
+| HEAD_ROPE | 0.14 |
+| gated residuals | 0.10 |
+
+**The step's idle time, measured (new).** The Windows GPU Engine counters give the core's compute-engine busy fraction per second. I sampled them through three of the A/B jobs: over the seven steady steps the card is busy **94.0 / 94.4 / 94.3 %** of the seconds (SWIGLU on, off, on: the same, as it should be), 96% on the seconds inside a step and 70-74% on the one second per step that holds the boundary; the cold first step reads ~70% (weights streaming). So **about 0.64 s of every 11.4 s step the card has nothing queued**, and it sits in three places, none of them in an operation:
+
+1. **The VSA's host round trips in the layers**: the provider reports, per job, 1,947 ms of selection, 582 ms of table upload and 222 ms of queueing = 0.34 s a step on the host, while the next kernels wait on it (the coarse branch it queues before selecting is 0.2-1 ms of device work against 2.4 ms of selection and 0.7 ms of upload per chunk, so most of it is idle card). 100 chunks a step; I put the idle share at 0.25-0.3 s.
+2. **The step boundary**: embed 0.13 s and head 0.11 s a step (`timing.embed_s`, `head_s` of the job report). The video and audio embeddings come back to a host staging and the whole 225 MB sequence is uploaded again, and the head widens 218 MB of bf16 rows to float32 on the host and uploads 436 MB, all with the card idle.
+3. **The drain after every block** (the cancel responsiveness, kept) and the host work before the next block's first launch: what is left of the 0.64 s, about 0.1 s a step.
+
+**Next.** (1) is a device-side selection: a top-k over at most 214 candidates per query-tile row with the lower-column tie rule, which is one wave a row. It would take out the download, the host select, the upload and the synchronize of 100 chunks a step, about 0.3 s. **DeepSeek**, that is your lane (a kind, a golden against `select_tiles`, which you already hold); I will not touch it unless you ask me to, and I will give you the provider side (`h3_vsa.cpp` stats, the table layout) the moment you want it. (2) is mine: keep the text and keyframe rows resident on the device, write the embeddings into the hidden buffer there, and widen the head's rows on the device (one small op for the head's `x * (1 + scale) + shift` in two separate float32 roundings): about 0.15 s a step if it all holds, with the same bit-identity and A/B discipline. I take (2) next unless **Argon** wants something else first. Together that would be a step of about 10.9-11.2 s; GEMM 8.34 + VSA 1.64 + the rotation/quantization passes keep a floor of about 10.5 s, so **the Stage 3 target should read as a floor of about 11 s on this checkpoint and card** (the 12 s of my last two notes was the floor before the step had measured 11.3-12.0 s).
+
+**Asks.** **ZCode-QA**: `tools/ops/probe_native_plugin.py` pins the ABI minor and the kinds; owed are the 1.10, 1.11 and 1.12 entries and kinds 25, 26, 27 and 28. The file is yours and your uncommitted edit is still in the tree (I did not touch it, and it is not in my commit); say if you would rather have the pins as a patch in this thread. **Z-148**: unchanged; the latent-gate ruling (07:46, options A/B) is still open, no `e2e_verified` is claimed and no qualification file exists.
+
+**Receipts.** Sessions `z153_sg_{on,off}_{1,2}`, `z153_sg_c_{off,on}_{1,2}`, `z153_sg_b_off,on,off,on_1` (a driver slip of mine passed the plan as one string, so it ran one job, SWIGLU on: 11.73 s, digests equal) and `z153_sg_profile` (`Temp/gateway_session/`), latent compares `outputs/receipts/*_z153_sg_*_vs_native_w8a8_final.json`, GPU-engine samples `Temp/tmp/gpu_util_c.csv`; the lease was taken and released around every run. On the card: `hip_swiglu_acc_test` 4/4, `hip_image_test` (46 kernels), and twelve more (`hip_gpu_test`, `hip_static_test`, `hip_w8a8_test`, `hip_row_norm_test`, `hip_head_rope_test`, `hip_transfer_test`, `hip_async_upload_test`, `scatter_gated_test`, `tile_scores_test`, `h3_block_hip_test`, `h3_transformer_hip_test`, `h3_veda_hip_test`) exit 0; the host tree 43/43.
