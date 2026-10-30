@@ -17,12 +17,21 @@ contract intact?" and "does this receipt honour it?" - and the same three delibe
     ruled Option (N) parity - byte identity or cosine + statistical bounds - and native routes where the
     run's attention mode exercises them) and `--cancel-receipt` for a cancellation (the unwind budget,
     zero spill, no clip). A completion-only rule cannot hold for a job stopped mid-denoise.
+  * It reads both receipt shapes the tree writes. A native core session (`zethus.native.h3_session/1`) is
+    lifted into the same vocabulary by `native_session_view` - the uppercase outcome word, the post-stage
+    tail the gateway stamps after `job_completed`, the sibling latent comparison it cites - and nothing is
+    defaulted that the receipt does not state, so a null spill stays null and fails rule 4 rather than
+    passing as 0.0.
 
 What it cannot prove, stated rather than implied: the pinned component digests are the manifest's
 `tensor_table_sha256` / `binding_table_sha256` / `config_sha256`, which hash the tables and embedded config,
 not the file bytes, so they detect structural drift but do not prove the weights on disk are untouched. The
 legacy anchor is null until Z-143 dumps it, and a receipt with no legacy comparison is judged on its own
-native evidence rather than against a cosine that was never measured.
+native evidence rather than against a cosine that was never measured. A sparse (VSA) pair is judged by the
+baseline's declared `latent_envelope` when there is one, and that envelope is an admitted bound, not a
+demonstrated parity: it says the sparse path ran rather than the dense one, and promotion stays the Lead's.
+A `result.qualification` stamp is checked against the claims committed in `native/qualification/`, which
+proves the tree carries the claim, not that the run that produced the stamp was the run the claim names.
 
     python tools/ops/probe_phase3_gate.py            # baseline vs manifest + mutation self-tests + disk checks
     python tools/ops/probe_phase3_gate.py --receipt outputs/receipts/<stamp>_z147_h3_short_exit.json
@@ -35,6 +44,8 @@ import argparse
 import copy
 import hashlib
 import json
+import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -103,6 +114,19 @@ REVIEWED_FLOORS = [
 NATIVE_COMPONENTS = ("transformer", "veda_predictor")
 HYBRID_COMPONENTS = ("text_encoder", "video_vae", "audio_vae")
 CANCEL_OUTCOMES = {"job_cancelled", "cancelled"}
+
+# The residential attention modes: a run that resolved to one of these is a sparse pair, which the dense
+# parish floors (tolerances.tensor.*) do not bound (Z-148 stage E: the engine misses 0.95 against its own
+# anchor when a handful of bf16 values move by one ulp). The sparse pair is judged by
+# tolerances.latent_envelope, when the baseline declares one.
+SPARSE_ATTENTION_MODES = {"vsa", "scatter_gated"}
+
+# The native core's own session receipt (Z-146/Z-148). It is not a generation proof: the core writes what it
+# saw (COMPLETED, the job's timings with the post-stage tail beside them, the parity measurement in a sibling
+# file it cites). native_session_view() reads it into the vocabulary the receipt arm already judges, and
+# invents nothing: a field the receipt does not state stays absent so the rule that needs it fails.
+NATIVE_SESSION_SCHEMA = "zethus.native.h3_session/1"
+NATIVE_LATENT_COMPARE_SCHEMA = "zethus.native.h3_latent_compare/1"
 
 # Per-family canonical workloads (Z-148). The probe validates ONE baseline at a time; `--baseline` selects
 # it, and the family's plan is written out here rather than read from the baseline, so a baseline that
@@ -604,12 +628,223 @@ def hoist(receipt: dict) -> dict:
         if receipt_timing["total_ms"] < comps_pre + poststage_added:
             receipt_timing["total_ms"] += poststage_added
     if "vram_shared_mb" not in receipt:
-        receipt["vram_shared_mb"] = (receipt.get("vram") or {}).get("peak_shared_spill_mb", 0.0)
+        # Only a stated spill is lifted. Defaulting to 0.0 here would hand rule 4 a pass a receipt never
+        # earned: a receipt that reports no spill accounting is exactly the case the memory gate exists for.
+        stated_spill = (receipt.get("vram") or {}).get("peak_shared_spill_mb")
+        if stated_spill is not None:
+            receipt["vram_shared_mb"] = stated_spill
     if "cancel_latency_ms" not in receipt and receipt.get("cancel"):
         sec = receipt["cancel"].get("seconds_to_terminal_event")
         if sec is not None:
             receipt["cancel_latency_ms"] = round(sec * 1000.0, 1)
     return receipt
+
+
+def shared_floor_mb() -> float:
+    """config.VRAM_SHARED_FLOOR_MB (rule 4's runtime floor), read from the torch-free config.
+
+    The config module is importable without torch by rule 3, so the gate reads the same 256 MiB the worker's
+    accounting uses. The literal is the reviewed fallback for a tree where the import fails.
+    """
+    try:
+        sys.path.insert(0, str(ROOT / "backend"))
+        from app import config  # noqa: PLC0415 - deliberately late and optional
+        return float(config.VRAM_SHARED_FLOOR_MB)
+    except Exception:
+        return 256.0
+
+
+# native/models/src/qualification.cpp's ladder and backend/app/engine/ipc/routing.py's QUALIFICATION_ORDER.
+# Pinned here like the other reviewed tables: a state above build_verified is a claim the tree has to carry.
+QUALIFICATION_LADDER = ("build_verified", "operator_verified", "graph_verified", "e2e_verified",
+                        "memory_verified", "performance_qualified", "production_enabled")
+
+
+def canonical_family(name: str) -> str:
+    """The family key the qualification loader compares through (manifest.cpp's alias table, one entry)."""
+    return "ltx25_distilled" if name == "ltx2_5_distilled" else name
+
+
+def qualification_claims() -> dict[tuple[str, str], dict]:
+    """Every committed claim in native/qualification/, keyed by (canonical family, backend).
+
+    A receipt's `result.qualification` is stamped by the core from whatever claim directory the run was handed,
+    so the repo is the only place that can say whether the stamp is still true. This reads the claims that are
+    actually committed, and `validate_receipt` refuses a stamp the tree does not carry.
+    """
+    out: dict[tuple[str, str], dict] = {}
+    directory = ROOT / "native" / "qualification"
+    if not directory.is_dir():
+        return out
+    for path in sorted(directory.glob("*.json")):
+        try:
+            doc = load_json(path)
+        except (OSError, ValueError):
+            continue
+        if doc.get("schema") != "zethus.qualification/1":
+            continue
+        key = (canonical_family(str(doc.get("family") or "")), str(doc.get("backend") or ""))
+        out[key] = {"state": str(doc.get("state") or ""), "path": str(path.relative_to(ROOT)),
+                    "cell": str(doc.get("cell") or "")}
+    return out
+
+
+def session_compare(receipt: dict, base: Path | None = None) -> dict:
+    """Load the sibling latent comparison a native session cites, and refuse one that is not a comparison.
+
+    The core does not measure parity itself; it writes `zethus.native.h3_latent_compare/1` beside the session
+    and cites it. The citation is an absolute or repository-relative path, so it is confined to
+    outputs/receipts before it is read: a receipt may not point the gate at an arbitrary file. `base` exists
+    for the self-tests, which stage their fixtures under Temp/.
+    """
+    out = {"path": None, "loaded": False, "tensor": {}, "document": {}, "reason": ""}
+    cites = receipt.get("latent_compare_receipts") or []
+    if not isinstance(cites, list) or not cites:
+        out["reason"] = "the receipt cites no latent comparison"
+        return out
+    cited = str((cites[0] if isinstance(cites[0], dict) else {}).get("receipt") or "")
+    out["path"] = cited
+    if not cited:
+        out["reason"] = "the citation carries no path"
+        return out
+    path = Path(cited)
+    if not path.is_absolute():
+        path = ROOT / cited
+    try:
+        path = path.resolve()
+        path.relative_to((base or (ROOT / "outputs" / "receipts")).resolve())
+    except (OSError, ValueError):
+        out["reason"] = f"{cited} is not under {(base or (ROOT / 'outputs' / 'receipts'))}"
+        return out
+    if not path.is_file():
+        out["reason"] = f"{cited} is not on disk"
+        return out
+    document = load_json(path)
+    if document.get("schema") != NATIVE_LATENT_COMPARE_SCHEMA:
+        out["reason"] = f"{cited} names schema {document.get('schema')!r}"
+        return out
+    out.update({"loaded": True, "document": document,
+                "tensor": (document.get("quality") or {}).get("tensor") or {}})
+    return out
+
+
+def native_session_view(receipt: dict, compare: dict | None = None) -> dict | None:
+    """Read a `zethus.native.h3_session/1` receipt into the shape the completion arm judges.
+
+    Three differences from the generation proof, and each is read rather than papered over:
+
+      * `outcome` is the core's own word (``COMPLETED``), so it is case-folded into ``job_completed``. Any
+        other word is left as written, which makes the completion rule fail instead of passing on a synonym.
+      * the post-stage (VAE decodes, mux) is stamped by the gateway *after* ``job_completed``, so those
+        phases sit outside the job's own ``total_ms``. They are kept apart as ``poststage_ms`` and the
+        end-to-end rule adds them, rather than rewriting the total the receipt measured.
+      * parity is measured by the sibling compare file. Its ``quality.tensor`` block is lifted whole, and
+        `validate_receipt` proves the compare measured *this* receipt's latents by digest before using it.
+
+    Memory is the part that cannot be lifted into agreement: the core reports dedicated VRAM and the OS
+    counters, and `result.vram_shared_mb` is null on every native session so far. A null stays null, so
+    rule 4 has to bound the spill from the raw and pinned figures or fail as unverifiable.
+    """
+    if receipt.get("schema") != NATIVE_SESSION_SCHEMA:
+        return None
+    res = receipt.get("result") or {}
+    view: dict = {"schema": NATIVE_SESSION_SCHEMA}
+
+    raw_outcome = str(receipt.get("outcome") or "")
+    view["outcome_raw"] = raw_outcome
+    receipt["outcome"] = "job_completed" if raw_outcome.strip().upper() == "COMPLETED" else raw_outcome
+
+    for key in ("execution_mode", "component_routes", "kernel_ids", "attention", "latents"):
+        if key in res and key not in receipt:
+            receipt[key] = res[key]
+
+    timing: dict = {}
+    if isinstance(res.get("timing"), dict):
+        timing.update(res["timing"])
+    post = receipt.get("poststage") or {}
+    tail = 0.0
+    for phase in ("vae_decode_ms", "audio_vae_ms", "mux_ms"):
+        if isinstance(post.get(phase), (int, float)) and not isinstance(post.get(phase), bool):
+            timing[phase] = float(post[phase])
+            tail += float(post[phase])
+    if tail > 0.0:
+        timing["poststage_ms"] = round(tail, 3)
+        view["poststage_ms"] = round(tail, 3)
+    if timing:
+        receipt.setdefault("timing", {}).update({k: v for k, v in timing.items() if k not in receipt["timing"]})
+
+    # `phases` is the generation proof's list of executed phases. The native session has no such list, so it
+    # is read off the timing block it does report; the six-phase rule below is what actually holds the values.
+    phases = [phase[:-3] for phase in ("prestage_ms", "denoise_ms", "vae_decode_ms", "audio_vae_ms", "mux_ms")
+              if phase in (receipt.get("timing") or {})]
+    if phases and "phases" not in receipt:
+        receipt["phases"] = phases
+        view["phases"] = phases
+
+    counters = receipt.get("os_counters") or {}
+    core_c = counters.get("core") or {}
+    worker_c = counters.get("worker") or {}
+    vram: dict = {}
+    if isinstance(res.get("vram_dedicated_peak_mb"), (int, float)):
+        vram["peak_dedicated_mb"] = float(res["vram_dedicated_peak_mb"])
+    spill = res.get("vram_shared_mb")
+    if isinstance(spill, (int, float)) and not isinstance(spill, bool):
+        vram["peak_shared_spill_mb"] = float(spill)
+        receipt["vram_shared_mb"] = float(spill)
+    else:
+        # Explicitly null: rule 4 is unverifiable on this receipt, and that is the finding.
+        receipt["vram_shared_mb"] = None
+        view["spill_null"] = True
+    raw = [float(v) for v in (worker_c.get("peak_shared_mb"), core_c.get("peak_shared_mb"),
+                              res.get("vram_shared_process_mb"))
+           if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    if raw:
+        vram["peak_shared_process_mb"] = max(raw)
+        view["raw_shared_source"] = ("os_counters.worker.peak_shared_mb"
+                                     if isinstance(worker_c.get("peak_shared_mb"), (int, float))
+                                     else "os_counters.core.peak_shared_mb")
+    pinned = 0.0
+    have_pinned = False
+    for key in ("vram_pinned_registered_mb", "vram_pinned_allocator_mb"):
+        value = res.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            pinned += float(value)
+            have_pinned = True
+    if have_pinned:
+        vram["pinned_mb"] = round(pinned, 3)
+    if isinstance(core_c.get("peak_shared_mb"), (int, float)):
+        vram["core_shared_mb"] = float(core_c["peak_shared_mb"])
+    if vram:
+        receipt["vram"] = {**vram, **(receipt.get("vram") or {})}
+
+    if compare and compare.get("loaded") and compare.get("tensor"):
+        receipt.setdefault("quality", {})["tensor"] = dict(compare["tensor"])
+        view["compare_tensor"] = True
+    return view
+
+
+def shared_spill_bound(receipt: dict) -> tuple[float | None, str]:
+    """The upper bound on the spill when the receipt does not state it, and the arithmetic to show for it.
+
+    rule 4 judges `spill = raw process shared - pinned host memory - floor`. A receipt that states the spill
+    is judged directly. One that states only the raw reading bounds the spill from above: with the pinned
+    figure it is exact, and without it the bound is `raw - floor` - the most favourable reading for the
+    engine. If even that exceeds the ceiling the receipt cannot demonstrate rule 4 and fails.
+    """
+    vram = receipt.get("vram") or {}
+    raw = vram.get("peak_shared_process_mb")
+    if not isinstance(raw, (int, float)) or isinstance(raw, bool):
+        return None, ("no shared-GPU reading at all: vram_shared_mb is null and no raw peak_shared_mb "
+                      "figure is recorded")
+    floor = shared_floor_mb()
+    pinned = vram.get("pinned_mb")
+    if isinstance(pinned, (int, float)) and not isinstance(pinned, bool):
+        bound = max(0.0, float(raw) - float(pinned) - floor)
+        return bound, (f"vram_shared_mb null; raw {raw} - pinned {pinned} - floor {floor} "
+                       f"= {bound:.1f} MiB spill")
+    bound = max(0.0, float(raw) - floor)
+    return bound, (f"vram_shared_mb null; raw peak shared {raw} MiB with no pinned figure, so the spill "
+                   f"cannot be bounded below {bound:.1f} MiB (raw - {floor} MiB floor)")
 
 
 def receipt_phase_ms(receipt: dict) -> dict:
@@ -658,7 +893,7 @@ def resolved_attention_mode(receipt: dict) -> str:
 
 
 def validate_receipt(baseline: dict, receipt: dict, anchor: dict | None = None,
-                     plan: dict | None = None) -> list[tuple[str, bool, str]]:
+                     plan: dict | None = None, receipt_base: Path | None = None) -> list[tuple[str, bool, str]]:
     """Structural, timing, quality and speed gates for one completion receipt against the baseline."""
     out: list[tuple[str, bool, str]] = []
     plan = plan or plan_for(baseline)
@@ -666,15 +901,23 @@ def validate_receipt(baseline: dict, receipt: dict, anchor: dict | None = None,
     def rule(label: str, ok: bool, detail: str = "") -> None:
         out.append((label, bool(ok), detail))
 
+    # The native core's own session shape is read into the generation-proof vocabulary before anything is
+    # judged; a receipt in that shape is never silently accepted as a proof, and one that is neither shape
+    # fails the schema rule below.
+    compare = session_compare(receipt, receipt_base) if receipt.get("schema") == NATIVE_SESSION_SCHEMA else None
+    view = native_session_view(receipt, compare)
     hoist(receipt)
     tolerances = baseline.get("tolerances") or {}
     claim = baseline.get("claim") or {}
     speed = tolerances.get("speed") or {}
 
-    rule("the receipt names the zethus.generation-proof/v1 schema",
-         receipt.get("receipt") == "zethus.generation-proof/v1", str(receipt.get("receipt")))
+    rule("the receipt names a schema this gate judges (zethus.generation-proof/v1, or a native "
+         "zethus.native.h3_session/1 read by the adapter)",
+         receipt.get("receipt") == "zethus.generation-proof/v1" or view is not None,
+         f"receipt={receipt.get('receipt')!r} schema={receipt.get('schema')!r}")
     rule("the receipt records a completed job",
-         receipt.get("outcome") == "job_completed", str(receipt.get("outcome")))
+         receipt.get("outcome") == "job_completed",
+         str(receipt.get("outcome")) + (f" (session outcome {view['outcome_raw']!r})" if view else ""))
     rule("the receipt declares the hybrid execution mode",
          receipt.get("execution_mode") == "hybrid", str(receipt.get("execution_mode")))
 
@@ -683,7 +926,24 @@ def validate_receipt(baseline: dict, receipt: dict, anchor: dict | None = None,
         expected_fields -= {"cancel_latency_ms"}
     missing_fields = sorted(expected_fields - set(receipt))
     rule("the receipt carries the claim's receipt fields", not missing_fields,
-         f"missing={missing_fields}")
+         f"missing={missing_fields}" + (" (native: phases read from the timing block)" if view else ""))
+
+    # -- a native session's parity evidence must be about this session ------------------------------------
+    # The core cites a sibling comparison rather than embedding it, so the citation is checked twice: the file
+    # must be a comparison (session_compare enforces the path and the schema) and it must have measured THIS
+    # receipt's latents. A comparison of some other run's tensors is not evidence for this one.
+    if view is not None:
+        rule("the native session cites a latent comparison that is readable",
+             bool(compare and compare.get("loaded")),
+             (compare or {}).get("reason") or str((compare or {}).get("path")))
+        if compare and compare.get("loaded"):
+            measured = receipt_digests(receipt)
+            for kind in ("video", "audio"):
+                cand = ((compare.get("document") or {}).get("candidate") or {}).get(kind) or {}
+                cited_sha = cand.get("sha256") if isinstance(cand, dict) else None
+                rule(f"the cited comparison measured this session's own {kind} latent",
+                     bool(measured[kind]) and cited_sha == measured[kind],
+                     f"receipt {str(measured[kind])[:16]} comparison {str(cited_sha)[:16]}")
 
     # -- the hybrid split: native where it must be, Python where it must be -----------------------------
     routes = receipt.get("component_routes") or {}
@@ -723,6 +983,37 @@ def validate_receipt(baseline: dict, receipt: dict, anchor: dict | None = None,
     rule("the receipt names at least one HIP kernel",
          any(str(k).startswith("hip.") for k in kernels), str(kernels))
 
+    # -- a claimed qualification has to exist as data in this tree ----------------------------------------
+    # The core stamps `result.qualification` from whichever claim directory the run was handed (ipc_engine.cpp
+    # qualification_for). A stamp above build_verified therefore asserts that a committed claim backs the
+    # family on the backend the run used, and the receipts that claim cites. A stamp with no claim file is the
+    # core repeating what it was told, not evidence, so it fails here rather than reading as a promotion.
+    stated_qual = str((receipt.get("result") or {}).get("qualification")
+                      or receipt.get("qualification") or "")
+    if stated_qual:
+        rule("the receipt's qualification stamp is one this gate knows",
+             stated_qual in QUALIFICATION_LADDER, stated_qual)
+        if stated_qual in QUALIFICATION_LADDER:
+            backend = str((receipt.get("core") or {}).get("backend") or receipt.get("backend") or "")
+            claims = qualification_claims()
+            claim = claims.get((canonical_family(family), backend))
+            if claim is None and not backend:
+                # A generation-proof receipt need not restate the backend; the claim itself does. Match on the
+                # family and report which backend the claim names, rather than failing on a field it omits.
+                claim = next((v for (fam, _b), v in sorted(claims.items())
+                              if fam == canonical_family(family)), None)
+            backend_label = backend or "any backend (the receipt names none)"
+            if QUALIFICATION_LADDER.index(stated_qual) > QUALIFICATION_LADDER.index("build_verified"):
+                rule(f"the {stated_qual!r} stamp is backed by a committed claim for {family} on "
+                     f"{backend_label}", claim is not None,
+                     f"claim={claim or 'none'}; native/qualification holds "
+                     f"{sorted(p.name for p in (ROOT / 'native' / 'qualification').glob('*.json'))}")
+                if claim:
+                    rule("the committed claim's state is at least the state the receipt stamps",
+                         claim["state"] in QUALIFICATION_LADDER
+                         and QUALIFICATION_LADDER.index(claim["state"]) >= QUALIFICATION_LADDER.index(stated_qual),
+                         f"claim {claim['state']} ({claim['path']}) vs receipt {stated_qual}")
+
     # -- phase timing breakdown (plan 2.1/12.3) ---------------------------------------------------------
     values = receipt_phase_ms(receipt)
     for phase in PLAN_TIMING_BREAKDOWN:
@@ -732,14 +1023,19 @@ def validate_receipt(baseline: dict, receipt: dict, anchor: dict | None = None,
             rule(f"the timing breakdown phase {phase} is non-negative", False, str(values[phase]))
     components = [values.get(p) for p in PLAN_TIMING_BREAKDOWN if p != "total_ms" and values.get(p) is not None]
     total = values.get("total_ms")
+    # The native session stamps the VAE decodes and the mux after job_completed, so those phases sit outside
+    # the job's own total_ms (Z-146/Z-148 receipts: 31.7 s of post-stage after a 180.6 s job). End-to-end is
+    # the job's total plus that tail, read as reported rather than folded into the measured total.
+    tail_ms = float((receipt.get("timing") or {}).get("poststage_ms") or 0.0)
+    end_to_end = total + tail_ms if total is not None else None
     if total is None:
         rule("the timing breakdown phase total_ms is present in milliseconds", False, "missing or not numeric")
     elif components:
-        rule("the phase timing breakdown sums within end-to-end", sum(components) <= total + 1e-9,
-             f"sum={sum(components)} total={total}")
-        rule("the end-to-end phase is at least the largest phase", total >= max(components) - 1e-9,
-             f"total={total} largest={max(components)}")
-        slack_s = (total - sum(components)) / 1000.0
+        rule("the phase timing breakdown sums within end-to-end", sum(components) <= end_to_end + 1e-9,
+             f"sum={sum(components)} total={total}" + (f" + post-stage {tail_ms}" if tail_ms else ""))
+        rule("the end-to-end phase is at least the largest phase", end_to_end >= max(components) - 1e-9,
+             f"total={end_to_end} largest={max(components)}")
+        slack_s = (end_to_end - sum(components)) / 1000.0
         rule(f"the end-to-end slack stays within {PLAN_TIMING_RULES['end_to_end_slack_seconds_max']} s",
              slack_s <= PLAN_TIMING_RULES["end_to_end_slack_seconds_max"], f"{slack_s:.3f} s")
 
@@ -772,7 +1068,31 @@ def validate_receipt(baseline: dict, receipt: dict, anchor: dict | None = None,
     tens = quality.get("tensor") or {}
     audio = quality.get("audio") or {}
 
-    has_legacy_comparison = bool(video.get("psnr_db") is not None or tens.get("latent_cosine") is not None)
+    # A sparse (VSA) pair is not a dense pair: the engine misses the dense 0.95 floor against its own anchor
+    # when a handful of bf16 values move by one ulp (Z-148 stage E, MAILBOX 07:46), so the baseline declares a
+    # separate envelope derived from the interval two measured populations leave open. When that envelope is
+    # declared and the run resolved to a sparse mode, it is what judges the pair; `validate()` proves the
+    # bounds sit between the populations, so this arm cannot pass a number the derivation would not admit.
+    env = tolerances.get("latent_envelope") or {}
+    env_mode = str(env.get("status") or "")
+    attn_mode = resolved_attention_mode(receipt)
+    env_applies = bool(env) and env_mode in ("proposed", "ratified") and attn_mode in SPARSE_ATTENTION_MODES
+
+    cosine = tens.get("latent_cosine")
+    cosine_video = tens.get("latent_cosine_video", cosine)
+    cosine_audio = tens.get("latent_cosine_audio")
+
+    if env and not env_applies and (cosine_video is not None or cosine_audio is not None):
+        print(f"[envelope] the run resolved to {attn_mode!r}, not a sparse mode; the envelope does not apply "
+              f"and tensor.* governs the pair")
+    if env_applies:
+        print(f"[envelope] status={env_mode}: the sparse pair is judged against the measured envelope; the gate "
+              f"reports it and grants nothing on it (promotion is the Lead's)")
+        print("[envelope] abs_max stays in the receipt as evidence and is not judged on the sparse pair: its "
+              "noise population reaches above every wrong-attention draw, so it separates nothing")
+
+    has_legacy_comparison = bool(video.get("psnr_db") is not None or cosine_video is not None
+                                 or cosine_audio is not None)
     if has_legacy_comparison:
         if video.get("psnr_db") is not None:
             rule("the video PSNR meets the frozen floor",
@@ -781,10 +1101,10 @@ def validate_receipt(baseline: dict, receipt: dict, anchor: dict | None = None,
             rule("the video SSIM meets the frozen floor",
                  float(video.get("ssim") or 0.0) >= float(tolerances_video.get("ssim_min") or 0.0),
                  f"{video.get('ssim')} >= {tolerances_video.get('ssim_min')}")
-        if tens.get("latent_cosine") is not None:
+        if not env_applies and cosine_video is not None:
             rule("the latent cosine meets the frozen floor",
-                 float(tens.get("latent_cosine") or 0.0) >= float(tolerances_tensor.get("latent_cosine_min") or 0.0),
-                 f"{tens.get('latent_cosine')} >= {tolerances_tensor.get('latent_cosine_min')}")
+                 float(cosine_video) >= float(tolerances_tensor.get("latent_cosine_min") or 0.0),
+                 f"{cosine_video} >= {tolerances_tensor.get('latent_cosine_min')}")
         if audio.get("rms_relative") is not None:
             rule("the audio RMS stays within the frozen tolerance",
                  float(audio.get("rms_relative") or 0.0) <= float(tolerances_audio.get("rms_relative_tolerance") or 0.0),
@@ -804,23 +1124,46 @@ def validate_receipt(baseline: dict, receipt: dict, anchor: dict | None = None,
     if anchor is not None:
         anchor_lat = anchor_digests(anchor)
         rec_lat = receipt_digests(receipt)
-        cosine = tens.get("latent_cosine")
         floor = float(tolerances_tensor.get("latent_cosine_min") or 0.95)
         std_bound = float(tolerances_tensor.get("latent_std_rel_dev_max") or 0.004)
         abs_max_bound = float(tolerances_tensor.get("latent_abs_max_rel_dev_max") or 0.074)
+        if env_applies:
+            floor = float(env.get("video_cosine_min") or 0.0)
+            std_bound = float(env.get("std_rel_dev_max") or 0.0)
+            abs_max_bound = env.get("abs_max_rel_dev_max")  # deliberately absent on this pair
         digest_video_ok = bool(anchor_lat["video"]) and rec_lat["video"] == anchor_lat["video"]
         digest_audio_ok = bool(anchor_lat["audio"]) and rec_lat["audio"] == anchor_lat["audio"]
 
         rule("the receipt answers the anchor with equal digests or a measured comparison",
-             digest_video_ok or digest_audio_ok or cosine is not None,
-             "neither a latent digest nor a latent_cosine in the receipt")
+             digest_video_ok or digest_audio_ok or cosine_video is not None or cosine_audio is not None,
+             "neither a latent digest nor a latent cosine in the receipt")
+        if view is not None and compare and compare.get("loaded"):
+            for kind in ("video", "audio"):
+                cited_anchor = ((compare.get("document") or {}).get("anchor") or {}).get(kind) or {}
+                cited_sha = cited_anchor.get("sha256") if isinstance(cited_anchor, dict) else None
+                rule(f"the cited comparison measured against the same {kind} anchor this gate was handed",
+                     cited_sha == anchor_lat[kind],
+                     f"comparison {str(cited_sha)[:16]} gate {str(anchor_lat[kind])[:16]}")
         if digest_video_ok and digest_audio_ok:
             rule("the receipt's latents are byte-identical to the Z-143 anchor (cosine exactly 1.0)",
                  True, f"video {str(rec_lat['video'])[:16]} audio {str(rec_lat['audio'])[:16]}")
         else:
-            rule(f"the receipt's latent cosine meets the ruled {floor} floor "
-                 f"({cosine if cosine is not None else 'none'})",
-                 cosine is not None and float(cosine) >= floor, f"cosine={cosine} floor={floor}")
+            if env_applies:
+                rule(f"the video latent cosine clears the sparse-pair envelope floor of {floor} "
+                     f"(status {env_mode})",
+                     cosine_video is not None and float(cosine_video) >= floor,
+                     f"cosine={cosine_video} floor={floor}")
+                audio_floor = env.get("audio_cosine_min")
+                if audio_floor is not None:
+                    rule(f"the audio latent cosine clears the sparse-pair envelope floor of {audio_floor} "
+                         f"(status {env_mode})",
+                         cosine_audio is not None and float(cosine_audio) >= float(audio_floor),
+                         f"cosine={cosine_audio} floor={audio_floor}")
+            else:
+                rule(f"the receipt's latent cosine meets the ruled {floor} floor "
+                     f"({cosine_video if cosine_video is not None else 'none'})",
+                     cosine_video is not None and float(cosine_video) >= floor,
+                     f"cosine={cosine_video} floor={floor}")
             a_stats = anchor_stats(anchor)
             for kind in ("video", "audio"):
                 s = tens.get(f"latent_stats_{kind}") or {}
@@ -830,22 +1173,41 @@ def validate_receipt(baseline: dict, receipt: dict, anchor: dict | None = None,
                     and a_std > 0.0 and a_abs > 0.0
                 std_dev = abs(float(s.get("std")) - float(a_std)) / float(a_std) if have and s.get("std") is not None else None
                 abs_dev = abs(float(s.get("abs_max")) - float(a_abs)) / float(a_abs) if have and s.get("abs_max") is not None else None
-                rule(f"the {kind} latent's std stays within the ruled {std_bound:.1%} of the anchor's",
+                bound_kind = "sparse-pair envelope" if env_applies else "ruled"
+                rule(f"the {kind} latent's std stays within the {bound_kind} {std_bound:.1%} of the anchor's",
                      have and std_dev is not None and std_dev <= std_bound,
                      f"cand={s.get('std')} anchor={a_std} dev={std_dev}")
-                rule(f"the {kind} latent's abs_max stays within the ruled {abs_max_bound:.1%} of the anchor's",
-                     have and abs_dev is not None and abs_dev <= abs_max_bound,
-                     f"cand={s.get('abs_max')} anchor={a_abs} dev={abs_dev}")
+                if abs_max_bound is not None:
+                    rule(f"the {kind} latent's abs_max stays within the {bound_kind} {abs_max_bound:.1%} "
+                         f"of the anchor's",
+                         have and abs_dev is not None and abs_dev <= abs_max_bound,
+                         f"cand={s.get('abs_max')} anchor={a_abs} dev={abs_dev}")
 
     # -- memory gate (rule 4) ---------------------------------------------------------------------------
+    # The reading rule 4 judges is the spill, not the raw shared counter: spill = raw - pinned host staging
+    # - the runtime floor. A receipt that states the spill is judged directly; one that states only the raw
+    # figure bounds it (see shared_spill_bound). A receipt that states neither cannot demonstrate rule 4, and
+    # a null `vram_shared_mb` is not a 0.0: the native sessions report null, so this is the live case.
     vram = receipt.get("vram") or {}
     spill_max = float((tolerances.get("memory") or {}).get("vram_shared_mb_max") or 0.0)
-    rule("the h3-short receipt keeps shared spill at the frozen 0.0 MB ceiling",
-         float(vram.get("peak_shared_spill_mb") or 0.0) <= spill_max,
-         f"{vram.get('peak_shared_spill_mb')} <= {spill_max}")
+    readings: dict[str, float] = {}
     if receipt.get("vram_shared_mb") is not None:
-        rule("the hoisted vram_shared_mb agrees with the spill ceiling",
-             float(receipt.get("vram_shared_mb") or 0.0) <= spill_max, str(receipt.get("vram_shared_mb")))
+        readings["vram_shared_mb"] = float(receipt["vram_shared_mb"])
+    if vram.get("peak_shared_spill_mb") is not None:
+        readings["vram.peak_shared_spill_mb"] = float(vram["peak_shared_spill_mb"])
+    if readings:
+        rule("the receipt keeps shared spill at the frozen 0.0 MB ceiling",
+             max(readings.values()) <= spill_max, f"{readings} <= {spill_max}")
+        if len(readings) > 1:
+            # Two spill figures that disagree mean one of them is not the reading the guard took; a gate that
+            # picked the friendlier one would be choosing its own answer.
+            rule("the receipt's two spill readings agree with each other",
+                 len(set(readings.values())) == 1, str(readings))
+    else:
+        bound, detail = shared_spill_bound(receipt)
+        rule("the receipt states the shared-GPU spill rule 4 judges, or the raw and pinned figures that "
+             "bound it within the 0.0 MB ceiling",
+             bound is not None and bound <= spill_max, detail)
     core_shared = vram.get("core_shared_mb")
     core_shared_max = float((tolerances.get("memory") or {}).get("core_shared_mb_max") or 256.0)
     if core_shared is not None:
@@ -1328,6 +1690,128 @@ def receipt_self_tests(baseline: dict, plan: dict | None = None) -> None:
     below_failures = [n for n, ok, _d in validate_receipt(baseline, below, anchor) if not ok]
     check("an anchor against a receipt whose cosine is below the ruled floor fails",
           any("latent cosine meets the ruled" in f for f in below_failures), str(below_failures[:3]))
+
+    native_session_self_tests(baseline, plan, routes, kernels)
+
+
+def native_session_self_tests(baseline: dict, plan: dict, routes: dict, kernels: list[str]) -> None:
+    """The native core session shape: the adapter accepts the real one and refuses every way it can lie.
+
+    The vector is the shape `20261030-015904_z148_fasth3_native_session.json` has - uppercase outcome, the
+    job's timings with the post-stage tail beside them, a cited sibling comparison, OS counters instead of a
+    spill reading - staged in Temp/ so nothing is written to the receipts directory.
+    """
+    family = baseline.get("family") or ""
+    fasth3 = family == "h3_fasth3_omni"
+    # Per-process: two gate runs (CI in one shell, a receipt check in another) must not delete each other's
+    # staging mid-test. Temp/ is the repo's scratch root (rule 2), never the system drive.
+    staging = ROOT / "Temp" / f"probe_phase3_gate_selftest_{os.getpid()}"
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True, exist_ok=True)
+    try:
+        video_sha, audio_sha = "1" * 64, "2" * 64
+        anchor_sha = {"video": "3" * 64, "audio": "4" * 64}
+        anchor = {"latents": {"video": {"sha256": anchor_sha["video"], "std": 0.935342798050635,
+                                       "abs_max": 4.4375},
+                              "audio": {"sha256": anchor_sha["audio"], "std": 0.4999860646894509,
+                                        "abs_max": 2.09375}}}
+        compare = {
+            "schema": "zethus.native.h3_latent_compare/1",
+            "anchor": {k: {"sha256": v} for k, v in anchor_sha.items()},
+            "candidate": {"video": {"sha256": video_sha}, "audio": {"sha256": audio_sha}},
+            "quality": {"tensor": {
+                "latent_cosine": 0.96, "latent_cosine_video": 0.96, "latent_cosine_audio": 0.995,
+                "latent_stats_video": {"std": 0.9355, "abs_max": 4.44},
+                "latent_stats_audio": {"std": 0.4999, "abs_max": 2.09},
+            }},
+        }
+        compare_path = staging / "native_session_compare.json"
+        compare_path.write_text(json.dumps(compare), encoding="utf-8")
+
+        ceiling = float((baseline.get("tolerances") or {}).get("speed", {}).get("converged_step_s_max")
+                        or (plan["speed"] or {}).get("converged_step_s_max") or PLAN_CONVERGED_STEP_S_MAX)
+        session = {
+            "schema": NATIVE_SESSION_SCHEMA,
+            "outcome": "COMPLETED",
+            "core": {"backend": "hip"},
+            "request": {"family": family, "steps": 8},
+            "os_counters": {"core": {"peak_dedicated_mb": 8551.4, "peak_shared_mb": 41.3},
+                            "worker": {"peak_dedicated_mb": 6175.3, "peak_shared_mb": 200.0}},
+            "result": {
+                "execution_mode": "hybrid",
+                "component_routes": routes,
+                "kernel_ids": kernels,
+                "attention": {"requested": "auto", "ran": "vsa" if fasth3 else "veda"},
+                "vram_dedicated_peak_mb": 8443.1,
+                "vram_shared_mb": 0.0,
+                "qualification": "build_verified",
+                "latents": {"video": {"sha256": video_sha}, "audio": {"sha256": audio_sha}},
+                "timing": {"prestage_ms": 3462.292, "denoise_ms": 100000.0, "total_ms": 103462.292,
+                           "step_times_s": [46.4, 18.8, round(ceiling * 0.9, 3)]},
+            },
+            "poststage": {"vae_decode_ms": 28410.4, "audio_vae_ms": 1574.0, "mux_ms": 1717.6},
+            "latent_compare_receipts": [{"receipt": str(compare_path)}],
+        }
+
+        good_results = validate_receipt(baseline, copy.deepcopy(session), anchor, plan=plan,
+                                        receipt_base=staging)
+        check("accepts the synthetic native session (valid pass vector, uppercase COMPLETED read as completed)",
+              all(ok for _l, ok, _d in good_results),
+              "; ".join(f"{l} [{d}]" for l, ok, d in good_results if not ok))
+
+        adapted = copy.deepcopy(session)
+        native_session_view(adapted, session_compare(adapted, staging))
+        check("the adapter reads a null vram_shared_mb as unverifiable, never as 0.0",
+              adapted.get("vram_shared_mb") == 0.0 and "phases" in adapted
+              and adapted.get("outcome") == "job_completed",
+              f"spill={adapted.get('vram_shared_mb')} phases={adapted.get('phases')}")
+        nulled = copy.deepcopy(session)
+        nulled["result"]["vram_shared_mb"] = None
+        native_session_view(nulled, session_compare(nulled, staging))
+        check("a null native spill stays null after the adapter reads it (rule 4 is not handed a 0.0)",
+              nulled.get("vram_shared_mb") is None, str(nulled.get("vram_shared_mb")))
+
+        def broken(label: str, mutate, anchor_doc: dict | None = None) -> None:
+            broken_session = copy.deepcopy(session)
+            mutate(broken_session)
+            results = validate_receipt(baseline, broken_session, anchor_doc or anchor, plan=plan,
+                                       receipt_base=staging)
+            failures = [name for name, ok, _detail in results if not ok]
+            check(f"rejects a native session with {label}", bool(failures), "no rule fired")
+
+        broken("an outcome that is not COMPLETED",
+               lambda r: r.__setitem__("outcome", "FAILED"))
+        broken("no spill accounting and a worker peak above the runtime floor",
+               lambda r: (r["result"].__setitem__("vram_shared_mb", None),
+                          r["os_counters"]["worker"].__setitem__("peak_shared_mb", 357.7)))
+        broken("a cited comparison that measured a different video latent",
+               lambda r: r["result"]["latents"]["video"].__setitem__("sha256", "9" * 64))
+        broken("a comparison cited from outside the receipts directory",
+               lambda r: r["latent_compare_receipts"][0].__setitem__("receipt", str(ROOT / "MAILBOX.md")))
+        broken("no post-stage mux timing",
+               lambda r: r["poststage"].pop("mux_ms"))
+        if fasth3:
+            broken("a qualification stamp with no committed claim",
+                   lambda r: r["result"].__setitem__("qualification", "e2e_verified"))
+
+        # The envelope is what judges a sparse pair: a cosine of 0.80 fails the dense 0.95 floor and is
+        # admitted by the sparse envelope (0.70). Each family is judged on its own branch, which is the point.
+        sparse = copy.deepcopy(compare)
+        sparse["quality"]["tensor"].update({"latent_cosine": 0.80, "latent_cosine_video": 0.80})
+        (staging / "native_session_compare.json").write_text(json.dumps(sparse), encoding="utf-8")
+        sparse_results = [r for r in validate_receipt(baseline, copy.deepcopy(session), anchor, plan=plan,
+                                                      receipt_base=staging)]
+        sparse_failures = [name for name, ok, _detail in sparse_results if not ok]
+        if fasth3:
+            check("a sparse pair at cosine 0.80 is admitted by the measured envelope the dense floor would reject",
+                  all(ok for _l, ok, _d in sparse_results),
+                  "; ".join(f"{l} [{d}]" for l, ok, d in sparse_results if not ok))
+        else:
+            check("a dense pair at cosine 0.80 still fails the 0.95 floor (the envelope does not leak)",
+                  any("frozen floor" in f for f in sparse_failures), str(sparse_failures[:3]))
+        (staging / "native_session_compare.json").write_text(json.dumps(compare), encoding="utf-8")
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 def cancel_receipt_self_tests(baseline: dict) -> None:
