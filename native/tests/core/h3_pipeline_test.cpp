@@ -379,7 +379,7 @@ ZT_TEST(h3_pipeline, an_attention_mode_is_one_the_core_runs_or_is_refused_by_nam
     AttentionChoice choice;
   };
   for (const Case& c : {Case{"", AttentionChoice::Auto}, Case{"auto", AttentionChoice::Auto}, Case{"flash", AttentionChoice::Flash},
-                        Case{"veda", AttentionChoice::Veda}, Case{"sdpa", AttentionChoice::Dense}}) {
+                        Case{"veda", AttentionChoice::Veda}, Case{"vsa", AttentionChoice::Vsa}, Case{"sdpa", AttentionChoice::Dense}}) {
     const Result<AttentionChoice> parsed = parse_attention_choice(c.text);
     ZT_REQUIRE_OK(parsed);
     ZT_CHECK(parsed.value() == c.choice);
@@ -387,6 +387,7 @@ ZT_TEST(h3_pipeline, an_attention_mode_is_one_the_core_runs_or_is_refused_by_nam
   ZT_CHECK_EQ(std::string(attention_choice_name(AttentionChoice::Auto)), std::string("auto"));
   ZT_CHECK_EQ(std::string(attention_choice_name(AttentionChoice::Flash)), std::string("flash"));
   ZT_CHECK_EQ(std::string(attention_choice_name(AttentionChoice::Veda)), std::string("veda"));
+  ZT_CHECK_EQ(std::string(attention_choice_name(AttentionChoice::Vsa)), std::string("vsa"));
   ZT_CHECK_EQ(std::string(attention_choice_name(AttentionChoice::Dense)), std::string("sdpa"));
   // the gateway has a "sage" mode; this core does not run it, and says so
   ZT_CHECK_ERR_MSG(parse_attention_choice("sage"), Errc::Unsupported, "'sage'");
@@ -850,6 +851,7 @@ struct ModuleLog {
   int advised{0};                  // how many times the pipeline asked whether the module serves the job
   bool decline{false};             // answer the advice with "no"
   std::uint32_t advised_tokens{0};  // the packed sequence the advice was asked about
+  std::string kernel{"veda"};       // what the module calls itself on the receipt
 };
 
 class RecordingModule final : public SparseAttention {
@@ -888,7 +890,7 @@ class RecordingModule final : public SparseAttention {
     }
     return advice;
   }
-  std::string kernel() const override { return "veda"; }
+  std::string kernel() const override { return log_->kernel; }
   std::string report() const override { return "{\"module\":\"recording\",\"begun_steps\":" + std::to_string(log_->taus.size()) + "}"; }
 
  private:
@@ -1009,6 +1011,63 @@ ZT_TEST(h3_pipeline, auto_asks_the_module_whether_the_clip_suits_it_and_a_named_
     ZT_CHECK_EQ(log.advised, 0);
     ZT_CHECK_EQ(log.factory_calls, 1);
     ZT_CHECK(done.value().attention_note.empty());
+  }
+}
+
+// The model decides which sparse attention it has: blocks that carry the trained VSA gate layer are FastH3's and run 'vsa', any other model
+// runs 'veda', `auto` is the model's own, and the other name is refused for the model by name before the module is built.
+ZT_TEST(h3_pipeline, the_sparse_attention_a_model_has_is_the_one_its_blocks_decide) {
+  TransformerDims gated = small_model();
+  gated.attention_gate = true;
+  struct Model {
+    const char* name;
+    TransformerDims dims;
+    AttentionChoice own, other;
+    const char* own_kernel;
+    const char* refusal;
+  };
+  const Model models[] = {
+      {"fl2va", small_model(), AttentionChoice::Veda, AttentionChoice::Vsa, "veda", "no VSA gate layer"},
+      {"fasth3", gated, AttentionChoice::Vsa, AttentionChoice::Veda, "vsa", "this model's sparse attention is VSA"},
+  };
+  for (const Model& m : models) {
+    Rig rig(m.dims);
+    const Scene scene = make_scene(rig.model.dims, 95);
+    const std::filesystem::path dir = fresh_dir(std::string("sparse_family_") + m.name);
+    const StagedFiles files = stage_scene(dir / "staged", scene);
+
+    // the model's own name and `auto` run the module, which calls itself what its family's kernel is
+    for (const AttentionChoice choice : {m.own, AttentionChoice::Auto}) {
+      ModuleLog log;
+      log.kernel = m.own_kernel;
+      H3PipelineRunner runner = rig.runner(module_factory(&log));
+      PipelineJob job = pipeline_job(files, 2, dir / (std::string("own_") + attention_choice_name(choice)));
+      job.attention = choice;
+      Result<PipelineResult> done = runner.run(job, {});
+      ZT_REQUIRE_OK(done);
+      ZT_CHECK(done.value().attention == m.own);
+      ZT_CHECK_EQ(done.value().kernel, std::string(m.own_kernel));
+      ZT_CHECK_EQ(log.factory_calls, 1);
+    }
+
+    // the other family's name is refused for this model, before the module is built, and the runner is usable after
+    ModuleLog log;
+    H3PipelineRunner runner = rig.runner(module_factory(&log));
+    PipelineJob wrong = pipeline_job(files, 2, dir / "wrong");
+    wrong.attention = m.other;
+    ZT_CHECK_ERR_MSG(runner.run(wrong, {}), Errc::Unsupported, m.refusal);
+    ZT_CHECK_EQ(log.factory_calls, 0);
+    ZT_CHECK(log.events.empty());
+    PipelineJob right = pipeline_job(files, 2, dir / "right");
+    right.attention = m.own;
+    ZT_CHECK_OK(runner.run(right, {}));
+
+    // without a module at all, each name says which one it wanted
+    H3PipelineRunner bare = rig.runner();
+    PipelineJob asked = pipeline_job(files, 2, dir / "bare");
+    asked.attention = m.own;
+    ZT_CHECK_ERR_MSG(bare.run(asked, {}), Errc::Unsupported, attention_choice_name(m.own));
+    ZT_CHECK_ERR_MSG(bare.run(asked, {}), Errc::Unsupported, "no silent fallback");
   }
 }
 

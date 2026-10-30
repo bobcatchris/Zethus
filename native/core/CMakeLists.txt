@@ -67,6 +67,13 @@ target_include_directories(zethus_h3_veda PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/in
 target_link_libraries(zethus_h3_veda PUBLIC zethus_h3 zethus_backend_kit zethus_backend_host zethus_formats zethus_runtime)
 zethus_target_defaults(zethus_h3_veda)
 
+# zethus_h3_vsa: FastH3 Omni's VSA attention behind the same seam (Z-148). The device operations of ABI 1.4 to 1.8 and two float32 products
+# carry the layer; the tile selection is host code of its own (threaded), so it needs the transformer's tile layout and nothing of Veda's.
+add_library(zethus_h3_vsa STATIC src/h3_vsa.cpp)
+target_include_directories(zethus_h3_vsa PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(zethus_h3_vsa PUBLIC zethus_h3 zethus_backend_host zethus_formats zethus_runtime Threads::Threads)
+zethus_target_defaults(zethus_h3_vsa)
+
 add_library(zethus_ipc STATIC
     src/ipc_wire.cpp
     src/ipc_messages.cpp

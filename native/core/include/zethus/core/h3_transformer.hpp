@@ -69,9 +69,10 @@ struct TransformerDims {
   // engine does; 0 (no PDD heads) takes whatever the job asks.
   std::uint32_t pdd_sampler_steps{0};
   // Every block of the model has the trained VSA compression gate ("blocks.<i>.attn.gate_proj", [inner, hidden]): FastH3's attention is VSA,
-  // a tile-selected sparse attention with a gated coarse branch, and the gate is its weights. The streaming block is made with the layer
-  // (H3Block::create's with_gate) and a provider that wants_gate() is handed the product; a dense or flash run never computes it. The token
-  // refiner's blocks have none. The base model has no such layer: false.
+  // a tile-selected sparse attention with a gated coarse branch, and the gate is its weights. A run whose provider wants_gate() makes the
+  // streaming block with the layer (H3Block::create's with_gate) and is handed the product; a dense or flash run (or a provider that does not
+  // want it) neither computes it nor streams the layer's weights through the card. The token refiner's blocks have none. The base model has
+  // no such layer: false.
   bool attention_gate{false};
 };
 

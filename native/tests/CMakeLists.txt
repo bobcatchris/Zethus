@@ -498,6 +498,23 @@ zethus_add_test(h3_veda_test
     LIBS zethus_h3_veda
     DEPENDS zethus_backend_mock)
 
+# FastH3's VSA attention (Z-148) on the mock plugin: the host selection against an ordering written again (best tiles per region, ascending
+# after the prefix, ties to the lower tile, every thread count), one layer against a float64 oracle that shares no code with the provider
+# (every tile kept is dense attention plus the gated coarse branch; a budget attends the kept tiles only), chunks of one head, a repeated
+# layer and a second job leaving the bits alone, and every refusal. No checkpoint, no GPU.
+zethus_add_test(h3_vsa_test
+    SOURCES core/h3_vsa_test.cpp
+    LIBS zethus_h3_vsa
+    DEPENDS zethus_backend_mock)
+
+# The same module behind the pipeline's sparse seam (Z-148): a small gated model of 128-channel heads, the junction between the block and the
+# provider (a zero gate with every tile kept is flash; the gate and a budget each move the answer), the run as a pure function with the
+# module's report on the result, the gate layer streamed for the VSA run and no other, and the choice of attention by name and by `auto`.
+zethus_add_test(h3_vsa_pipeline_test
+    SOURCES core/h3_vsa_pipeline_test.cpp
+    LIBS zethus_h3_vsa zethus_models
+    DEPENDS zethus_backend_mock)
+
 # One block of the real FL2VA checkpoint on the host reference, every stage against the engine's golden tensors
 # (native/tools/h3_block_golden.py writes them under Temp/golden/). Skipped without the checkpoint or the goldens.
 zethus_add_test(h3_block_golden_test

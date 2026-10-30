@@ -329,8 +329,9 @@ Result<AttentionChoice> parse_attention_choice(std::string_view text) {
   if (text.empty() || text == "auto") return AttentionChoice::Auto;
   if (text == "flash") return AttentionChoice::Flash;
   if (text == "veda") return AttentionChoice::Veda;
+  if (text == "vsa") return AttentionChoice::Vsa;
   if (text == "sdpa") return AttentionChoice::Dense;
-  return make_error(Errc::Unsupported, strf("attention mode '%s' is not one this core runs (auto, flash, veda or sdpa)", text_of(text).c_str()));
+  return make_error(Errc::Unsupported, strf("attention mode '%s' is not one this core runs (auto, flash, veda, vsa or sdpa)", text_of(text).c_str()));
 }
 
 const char* attention_choice_name(AttentionChoice choice) noexcept {
@@ -338,6 +339,7 @@ const char* attention_choice_name(AttentionChoice choice) noexcept {
     case AttentionChoice::Auto: return "auto";
     case AttentionChoice::Flash: return "flash";
     case AttentionChoice::Veda: return "veda";
+    case AttentionChoice::Vsa: return "vsa";
     case AttentionChoice::Dense: return "sdpa";
   }
   return "auto";
@@ -630,16 +632,28 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
   // The attention that will run. Auto is the sparse module when this runner has one and the clip's grid gives its budget enough tiles
   // (decided below, once the staged job says what the grid is), flash otherwise; the others are what they say, and one this build cannot
   // run ends the job by name rather than answering with another's output.
+  // The sparse module a model has is decided by the model: blocks that carry the trained VSA gate layer (FastH3 Omni) are the VSA's, every
+  // other model's is Veda's, and the factory the caller gave is the one for that family. The other name is refused for the model.
+  const AttentionChoice sparse_choice = dims_.attention_gate ? AttentionChoice::Vsa : AttentionChoice::Veda;
   AttentionChoice choice = job.attention;
   const bool automatic = choice == AttentionChoice::Auto;
   if (automatic) {
-    choice = has_sparse_attention() ? AttentionChoice::Veda : AttentionChoice::Flash;
+    choice = has_sparse_attention() ? sparse_choice : AttentionChoice::Flash;
     if (choice == AttentionChoice::Flash) result.attention_note = "this build has no sparse attention module";
   }
-  if (choice == AttentionChoice::Veda && !has_sparse_attention()) {
+  const bool sparse_asked = choice == AttentionChoice::Veda || choice == AttentionChoice::Vsa;
+  if (sparse_asked && !has_sparse_attention()) {
     return make_error(Errc::Unsupported,
-                      "attention 'veda' was asked for and this build has no sparse attention module; ask for 'flash' or 'sdpa' or "
-                      "install the module (there is no silent fallback)");
+                      strf("attention '%s' was asked for and this build has no sparse attention module; ask for 'flash' or 'sdpa' or "
+                           "install the module (there is no silent fallback)",
+                           attention_choice_name(choice)));
+  }
+  if (sparse_asked && choice != sparse_choice) {
+    return make_error(Errc::Unsupported,
+                      choice == AttentionChoice::Vsa
+                          ? "attention 'vsa' is FastH3 Omni's: this model has no VSA gate layer (attn.gate_proj); ask for 'veda', 'flash' or 'sdpa'"
+                          : "attention 'veda' is the FL2VA family's predictor-selected attention: this model's sparse attention is VSA (it carries "
+                            "the attn.gate_proj layer); ask for 'vsa', 'flash' or 'sdpa'");
   }
   if (choice == AttentionChoice::Flash && job.activation != DType::BF16) {
     return make_error(Errc::Unsupported, "attention 'flash' runs on bfloat16 activations; this job asked for float32 (use 'sdpa')");
@@ -698,7 +712,7 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
   // from the layouts the transformer will build, and Auto then runs flash. The question is asked of a module that has not begun a job,
   // and the one that is asked is the job's own when it serves.
   std::unique_ptr<SparseAttention> sparse;
-  if (automatic && choice == AttentionChoice::Veda) {
+  if (automatic && sparse_asked) {
     const LayoutSpec spec = layout_spec_of(input, job.fps);
     Result<PackedLayout> packed = build_packed_layout(spec);
     if (packed) {  // a layout the transformer refuses is its error to report, not the advice's
@@ -756,7 +770,7 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
       result.kernel = "sdpa";
       break;
     default: {
-      if (!sparse) {  // an explicit 'veda', or an `auto` whose layout the advice could not build
+      if (!sparse) {  // an explicit 'veda' or 'vsa', or an `auto` whose layout the advice could not build
         Result<std::unique_ptr<SparseAttention>> made = sparse_(*context_);
         if (!made) return std::move(made).take_error();
         sparse = std::move(made).value();

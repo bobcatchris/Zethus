@@ -26,10 +26,12 @@
 //             receipts compute over the same bytes) and the statistics a receipt records.
 //
 // What the attention is: "flash" runs the fused FLASH_ATTN operation (bfloat16), "sdpa" the dense reference (scores, softmax, values as
-// separate operations, any activation type), "veda" the sparse module behind SparseAttention, and "auto" the sparse module when this
-// build has one and its advice (SparseAttention::advise) serves the job, flash otherwise; the Veda module's advice is flash at every length
-// until a visual-quality gate approves its approximation (VedaOptions::auto_min_budget_tiles). The result says which ran. A mode the build cannot run is refused by name, never answered with
-// another mode's output. The route's guide is fixed at 1.0 (no classifier-free guidance), so there is one model call per step.
+// separate operations, any activation type), "veda" and "vsa" the sparse module behind SparseAttention ("veda" for a model of the FL2VA
+// family, "vsa" for one whose blocks carry the trained VSA gate layer, FastH3 Omni: the other name is refused for the model, by name), and
+// "auto" the sparse module the model has when this build has one and its advice (SparseAttention::advise) serves the job, flash otherwise;
+// both modules' advice is flash at every length until a visual-quality gate approves their approximation (VedaOptions::auto_min_budget_tiles,
+// VsaOptions::auto_serves). The result says which ran. A mode the build cannot run is refused by name, never answered with another mode's
+// output. The route's guide is fixed at 1.0 (no classifier-free guidance), so there is one model call per step.
 //
 // Not thread safe; one run at a time, as the job engine runs them. The context and the weight source must outlive the runner.
 #pragma once
@@ -89,13 +91,14 @@ inline constexpr std::string_view kAudioLatentFile = "audio_latent.safetensors";
 enum class AttentionChoice : std::uint8_t {
   Auto,   // the sparse module when this build has one and it advises serving the clip (SparseAttention::advise), else flash
   Flash,  // the fused FLASH_ATTN operation; bfloat16 activations
-  Veda,   // the learned sparse attention behind SparseAttention
+  Veda,   // the learned sparse attention of the FL2VA family behind SparseAttention (a model without VSA gate layers)
   Dense,  // "sdpa": the dense reference, any activation type
+  Vsa,    // FastH3 Omni's trained sparse attention behind SparseAttention (a model whose blocks carry the VSA gate layer)
 };
 
-// "" and "auto" are Auto; "flash", "veda"; "sdpa" is Dense. Anything else (the gateway's "sage" included) is refused by name.
+// "" and "auto" are Auto; "flash", "veda", "vsa"; "sdpa" is Dense. Anything else (the gateway's "sage" included) is refused by name.
 Result<AttentionChoice> parse_attention_choice(std::string_view text);
-// "auto" | "flash" | "veda" | "sdpa".
+// "auto" | "flash" | "veda" | "vsa" | "sdpa".
 const char* attention_choice_name(AttentionChoice choice) noexcept;
 
 // What a sparse module makes of a job's geometry, asked before the job begins and only for Auto: a budget is a share of the clip's own
@@ -294,10 +297,10 @@ struct PipelineResult {
   std::uint32_t steps{0};                 // the model calls made (the schedule's length, after unique_consecutive)
   double grid_max_t{1.0};                 // the scale the schedules and the initial noise carried (FastH3: 0.999)
   std::uint32_t pdd_plans{0};             // the PDD plans the steps were run with, per stream (0 for a model with no PDD heads)
-  AttentionChoice attention{AttentionChoice::Flash};  // what ran: Flash, Veda or Dense, never Auto
+  AttentionChoice attention{AttentionChoice::Flash};  // what ran: Flash, Veda, Vsa or Dense, never Auto
   std::string attention_note;             // why an `auto` request did not run the sparse module (empty when it did, or was not auto)
   double attention_budget_tiles{0.0};     // the sparse module's budget for the grid, as advised for an `auto` request (0 when not asked)
-  std::string kernel;                     // "flash" | "veda" | "sdpa": the operation family the attention ran
+  std::string kernel;                     // "flash" | "veda" | "vsa" | "sdpa": the operation family the attention ran
   std::uint32_t text_tokens{0};
   std::uint32_t packed_tokens{0};         // the sequence every block attended over
   std::uint32_t latent_frames{0};
