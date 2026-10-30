@@ -1,0 +1,995 @@
+{
+  "schema": "zethus.perf_record/1",
+  "title": "Z-153 performance ladder, measured step times: FastH3 Omni (stage 3) and H3 FL2VA (stage 2)",
+  "author": "Agent-Perf (ZCode Performance Engineer)",
+  "date": "2026-10-30",
+  "generated_by": "tools/ops/perf_record_z153.py",
+  "status": "RECORD, NOT A BASELINE. The frozen workload records are tools/baselines/h3_fasth3_omni_short.json and tools/baselines/ltx25_uncensored_short.json; this file is the honest step-time evidence the ladder produced and moves nothing in them.",
+  "method": {
+    "metric": "steady_s is the mean of the last four of the eight denoise steps; last_s is step 8. Step 1 carries load and weight staging, so it is reported but never used for a comparison.",
+    "workload": "every arm in every group runs the same request: 832x480, 8 steps, seed 1234, bf16 activations, attention 'auto'. The families' frozen resident fixtures are reused across arms.",
+    "pairing": "each cut is measured as an off/on pair at the same workload, minutes apart, and the pairs are repeated. A delta is only read inside a pair; no delta is read across groups.",
+    "source": "outputs/receipts/*_z153_*_session.json; the arms list below is generated from the receipts by tools/ops/perf_record_z153.py, so every figure can be re-derived.",
+    "lineage_note": "the 'base' arms of the stage-2 pair were taken at commit 98281df96709 and the 'new' arms at 338a9a7e3c75, between which the only code commit is 5b1e213 (ABI 1.14 CONVERT_ROWS). The receipts carry no per-arm flag, so the arm difference is a commit difference."
+  },
+  "workloads": [
+    {
+      "id": "fasth3-omni-175f",
+      "family": "h3_fasth3_omni",
+      "model": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot",
+      "frames": 175,
+      "resolution": "832x480",
+      "steps": 8,
+      "seed": 1234,
+      "tokens": 20904,
+      "attention": "auto -> VSA",
+      "role": "stage 3's stress point: the longest shipped clip"
+    },
+    {
+      "id": "h3-fl2va-22f",
+      "family": "h3_fl2va",
+      "model": "MiniMax-H3-FL2VA_int8_convrot",
+      "frames": 22,
+      "resolution": "832x480",
+      "steps": 8,
+      "seed": 1234,
+      "attention": "auto -> dense flash (veda_predictor not_used; the sparse path stays behind the quality gate at product length, 9.12 key tiles per video query tile over 140 video tiles)",
+      "role": "stage 2's target size (the plan's 22-frame claim) and the product's usual clip"
+    },
+    {
+      "id": "h3-fl2va-124f",
+      "family": "h3_fl2va",
+      "model": "MiniMax-H3-FL2VA_int8_convrot",
+      "frames": 124,
+      "resolution": "832x480",
+      "steps": 8,
+      "seed": 1234,
+      "attention": "auto -> dense flash",
+      "role": "stage 2's scale check: the same cut at 5.6x the tokens"
+    }
+  ],
+  "current_state": {
+    "as_of": "2026-10-30T14:12:50-0500, commit f8308045 (the same tree that produced fin22/fin124)",
+    "h3_fl2va_22f_steady_s": 1.919,
+    "h3_fl2va_124f_steady_s": 10.222,
+    "h3_fasth3_omni_175f_steady_s": 11.655,
+    "reproducibility": "the 22f cut reproduces inside 0.4% (new22 1.912, fin22 1.919 over runs 20 minutes apart) and the 124f cut inside 0.9% (new124 10.133, fin124 10.222)."
+  },
+  "targets": [
+    {
+      "rung": "stage 2 (MiniMax H3 FL2VA)",
+      "target_s_per_step": 6.5,
+      "measured_s_per_step": 1.919,
+      "verdict": "MET, 3.4x under the target, at the 22-frame size the plan names"
+    },
+    {
+      "rung": "stage 3 (FastH3 Omni, 175 frames)",
+      "target_s_per_step": 10.0,
+      "measured_s_per_step": 11.655,
+      "verdict": "NOT MET and not reachable with this checkpoint on this card: 8.4 s of the step is int8 GEMM at 86-106 TOPS against a 101-109 TOPS instruction peak, so the floor is ~9.7 s with attention free and every other pass free, which they cannot be. The restated end is ~11.3 s; the card is busy 99.4% of a steady step, so the remaining gap is the arithmetic, not idle."
+    }
+  ],
+  "pairs": [
+    {
+      "cut": "stage3-cut1-rownorm",
+      "arms": [
+        "z153_ab_block_1",
+        "z153_ab_wave_1"
+      ],
+      "off_steady_s": 13.052,
+      "on_steady_s": 12.781,
+      "delta_s": -0.271,
+      "pct": -2.1,
+      "note": "pair 1, block kernel then wave a row"
+    },
+    {
+      "cut": "stage3-cut1-rownorm",
+      "arms": [
+        "z153_ab_block_2",
+        "z153_ab_wave_2"
+      ],
+      "off_steady_s": 13.228,
+      "on_steady_s": 12.747,
+      "delta_s": -0.481,
+      "pct": -3.6,
+      "note": "pair 2"
+    },
+    {
+      "cut": "stage3-cut2-head-rope",
+      "arms": [
+        "z153_hr_off_1",
+        "z153_hr_on_1"
+      ],
+      "off_steady_s": 12.997,
+      "on_steady_s": 12.444,
+      "delta_s": -0.553,
+      "pct": -4.3,
+      "note": "pair 1, off then on"
+    },
+    {
+      "cut": "stage3-cut2-head-rope",
+      "arms": [
+        "z153_hr_off_2",
+        "z153_hr_on_2"
+      ],
+      "off_steady_s": 12.876,
+      "on_steady_s": 12.57,
+      "delta_s": -0.306,
+      "pct": -2.4,
+      "note": "pair 2"
+    },
+    {
+      "cut": "stage3-cut3a-swiglu",
+      "arms": [
+        "z153_sg_off_1",
+        "z153_sg_on_1"
+      ],
+      "off_steady_s": 12.246,
+      "on_steady_s": 11.989,
+      "delta_s": -0.257,
+      "pct": -2.1,
+      "note": "pair 1, on then off"
+    },
+    {
+      "cut": "stage3-cut3a-swiglu",
+      "arms": [
+        "z153_sg_off_2",
+        "z153_sg_on_2"
+      ],
+      "off_steady_s": 12.077,
+      "on_steady_s": 12.174,
+      "delta_s": 0.097,
+      "pct": 0.8,
+      "note": "pair 2"
+    },
+    {
+      "cut": "stage3-cut3b-swiglu-acc",
+      "arms": [
+        "z153_sg_c_off_1",
+        "z153_sg_c_on_1"
+      ],
+      "off_steady_s": 11.705,
+      "on_steady_s": 11.34,
+      "delta_s": -0.365,
+      "pct": -3.1,
+      "note": "pair 1, off then on"
+    },
+    {
+      "cut": "stage3-cut3b-swiglu-acc",
+      "arms": [
+        "z153_sg_c_off_2",
+        "z153_sg_c_on_2"
+      ],
+      "off_steady_s": 11.681,
+      "on_steady_s": 11.606,
+      "delta_s": -0.075,
+      "pct": -0.6,
+      "note": "pair 2"
+    },
+    {
+      "cut": "stage2-fl2va-22f",
+      "arms": [
+        "z153_s2_base22",
+        "z153_s2_new22"
+      ],
+      "off_steady_s": 3.844,
+      "on_steady_s": 1.912,
+      "delta_s": -1.932,
+      "pct": -50.3,
+      "note": "22 frames, base commit then the cut"
+    },
+    {
+      "cut": "stage2-fl2va-124f",
+      "arms": [
+        "z153_s2_base124",
+        "z153_s2_new124"
+      ],
+      "off_steady_s": 13.418,
+      "on_steady_s": 10.133,
+      "delta_s": -3.285,
+      "pct": -24.5,
+      "note": "124 frames, same pair"
+    }
+  ],
+  "arms": [
+    {
+      "tag": "z153_ab_block_1",
+      "receipt": "outputs/receipts/20261030-085205_z153_ab_block_1_session.json",
+      "created": "2026-10-30T08:52:05-0500",
+      "commit": "387e1d3",
+      "family": "h3_fasth3_omni",
+      "model": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot",
+      "frames": 175,
+      "resolution": "832x480",
+      "steps": 8,
+      "outcome": "COMPLETED",
+      "step_times_s": [
+        18.818,
+        13.169,
+        13.027,
+        13.098,
+        13.076,
+        12.993,
+        13.06,
+        13.079
+      ],
+      "steady_s": 13.052,
+      "last_s": 13.079,
+      "peak_dedicated_core_mb": 9361.0,
+      "peak_dedicated_worker_mb": 3763.3,
+      "group": "stage3-cut1-rownorm"
+    },
+    {
+      "tag": "z153_ab_wave_1",
+      "receipt": "outputs/receipts/20261030-085453_z153_ab_wave_1_session.json",
+      "created": "2026-10-30T08:54:53-0500",
+      "commit": "387e1d3",
+      "family": "h3_fasth3_omni",
+      "model": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot",
+      "frames": 175,
+      "resolution": "832x480",
+      "steps": 8,
+      "outcome": "COMPLETED",
+      "step_times_s": [
+        18.107,
+        12.769,
+        12.726,
+        12.735,
+        12.754,
+        12.762,
+        12.804,
+        12.804
+      ],
+      "steady_s": 12.781,
+      "last_s": 12.804,
+      "peak_dedicated_core_mb": 9361.0,
+      "peak_dedicated_worker_mb": 3763.3,
+      "group": "stage3-cut1-rownorm"
+    },
+    {
+      "tag": "z153_ab_block_2",
+      "receipt": "outputs/receipts/20261030-085745_z153_ab_block_2_session.json",
+      "created": "2026-10-30T08:57:45-0500",
+      "commit": "387e1d3",
+      "family": "h3_fasth3_omni",
+      "model": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot",
+      "frames": 175,
+      "resolution": "832x480",
+      "steps": 8,
+      "outcome": "COMPLETED",
+      "step_times_s": [
+        19.032,
+        13.323,
+        13.183,
+        13.26,
+        13.217,
+        13.251,
+        13.225,
+        13.218
+      ],
+      "steady_s": 13.228,
+      "last_s": 13.218,
+      "peak_dedicated_core_mb": 9361.0,
+      "peak_dedicated_worker_mb": 3763.3,
+      "group": "stage3-cut1-rownorm"
+    },
+    {
+      "tag": "z153_ab_wave_2",
+      "receipt": "outputs/receipts/20261030-090033_z153_ab_wave_2_session.json",
+      "created": "2026-10-30T09:00:33-0500",
+      "commit": "387e1d3",
+      "family": "h3_fasth3_omni",
+      "model": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot",
+      "frames": 175,
+      "resolution": "832x480",
+      "steps": 8,
+      "outcome": "COMPLETED",
+      "step_times_s": [
+        18.681,
+        12.963,
+        12.796,
+        12.746,
+        12.731,
+        12.753,
+        12.748,
+        12.755
+      ],
+      "steady_s": 12.747,
+      "last_s": 12.755,
+      "peak_dedicated_core_mb": 10219.9,
+      "peak_dedicated_worker_mb": 3763.3,
+      "group": "stage3-cut1-rownorm"
+    },
+    {
+      "tag": "z153_hr_off_1",
+      "receipt": "outputs/receipts/20261030-094105_z153_hr_off_1_session.json",
+      "created": "2026-10-30T09:41:05-0500",
+      "commit": "5fea784",
+      "family": "h3_fasth3_omni",
+      "model": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot",
+      "frames": 175,
+      "resolution": "832x480",
+      "steps": 8,
+      "outcome": "COMPLETED",
+      "step_times_s": [
+        18.394,
+        12.914,
+        12.987,
+        12.951,
+        13.057,
+        13.048,
+        12.952,
+        12.929
+      ],
+      "steady_s": 12.997,
+      "last_s": 12.929,
+      "peak_dedicated_core_mb": 9361.0,
+      "peak_dedicated_worker_mb": 3755.2,
+      "group": "stage3-cut2-head-rope"
+    },
+    {
+      "tag": "z153_hr_on_1",
+      "receipt": "outputs/receipts/20261030-093815_z153_hr_on_1_session.json",
+      "created": "2026-10-30T09:38:15-0500",
+      "commit": "5fea784",
+      "family": "h3_fasth3_omni",
+      "model": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot",
+      "frames": 175,
+      "resolution": "832x480",
+      "steps": 8,
+      "outcome": "COMPLETED",
+      "step_times_s": [
+        40.45,
+        12.51,
+        12.33,
+        12.359,
+        12.426,
+        12.429,
+        12.49,
+        12.433
+      ],
+      "steady_s": 12.444,
+      "last_s": 12.433,
+      "peak_dedicated_core_mb": 9361.0,
+      "peak_dedicated_worker_mb": 3763.3,
+      "group": "stage3-cut2-head-rope"
+    },
+    {
+      "tag": "z153_hr_off_2",
+      "receipt": "outputs/receipts/20261030-094642_z153_hr_off_2_session.json",
+      "created": "2026-10-30T09:46:42-0500",
+      "commit": "5fea784",
+      "family": "h3_fasth3_omni",
+      "model": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot",
+      "frames": 175,
+      "resolution": "832x480",
+      "steps": 8,
+      "outcome": "COMPLETED",
+      "step_times_s": [
+        18.321,
+        12.879,
+        12.828,
+        12.85,
+        12.943,
+        12.818,
+        12.884,
+        12.858
+      ],
+      "steady_s": 12.876,
+      "last_s": 12.858,
+      "peak_dedicated_core_mb": 9361.0,
+      "peak_dedicated_worker_mb": 3759.2,
+      "group": "stage3-cut2-head-rope"
+    },
+    {
+      "tag": "z153_hr_on_2",
+      "receipt": "outputs/receipts/20261030-094352_z153_hr_on_2_session.json",
+      "created": "2026-10-30T09:43:52-0500",
+      "commit": "5fea784",
+      "family": "h3_fasth3_omni",
+      "model": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot",
+      "frames": 175,
+      "resolution": "832x480",
+      "steps": 8,
+      "outcome": "COMPLETED",
+      "step_times_s": [
+        17.8,
+        12.613,
+        12.583,
+        12.587,
+        12.809,
+        12.481,
+        12.51,
+        12.481
+      ],
+      "steady_s": 12.57,
+      "last_s": 12.481,
+      "peak_dedicated_core_mb": 9361.0,
+      "peak_dedicated_worker_mb": 3747.1,
+      "group": "stage3-cut2-head-rope"
+    },
+    {
+      "tag": "z153_sg_off_1",
+      "receipt": "outputs/receipts/20261030-102423_z153_sg_off_1_session.json",
+      "created": "2026-10-30T10:24:23-0500",
+      "commit": "a8eadac",
+      "family": "h3_fasth3_omni",
+      "model": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot",
+      "frames": 175,
+      "resolution": "832x480",
+      "steps": 8,
+      "outcome": "COMPLETED",
+      "step_times_s": [
+        18.165,
+        12.279,
+        11.938,
+        12.055,
+        12.033,
+        12.093,
+        12.463,
+        12.395
+      ],
+      "steady_s": 12.246,
+      "last_s": 12.395,
+      "peak_dedicated_core_mb": 9361.0,
+      "peak_dedicated_worker_mb": 3739.1,
+      "group": "stage3-cut3a-swiglu"
+    },
+    {
+      "tag": "z153_sg_on_1",
+      "receipt": "outputs/receipts/20261030-102138_z153_sg_on_1_session.json",
+      "created": "2026-10-30T10:21:38-0500",
+      "commit": "a8eadac",
+      "family": "h3_fasth3_omni",
+      "model": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot",
+      "frames": 175,
+      "resolution": "832x480",
+      "steps": 8,
+      "outcome": "COMPLETED",
+      "step_times_s": [
+        42.468,
+        12.059,
+        11.924,
+        11.997,
+        12.15,
+        11.937,
+        11.932,
+        11.936
+      ],
+      "steady_s": 11.989,
+      "last_s": 11.936,
+      "peak_dedicated_core_mb": 10506.2,
+      "peak_dedicated_worker_mb": 3751.2,
+      "group": "stage3-cut3a-swiglu"
+    },
+    {
+      "tag": "z153_sg_off_2",
+      "receipt": "outputs/receipts/20261030-102953_z153_sg_off_2_session.json",
+      "created": "2026-10-30T10:29:53-0500",
+      "commit": "a8eadac",
+      "family": "h3_fasth3_omni",
+      "model": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot",
+      "frames": 175,
+      "resolution": "832x480",
+      "steps": 8,
+      "outcome": "COMPLETED",
+      "step_times_s": [
+        18.15,
+        12.354,
+        12.17,
+        11.715,
+        11.635,
+        11.82,
+        12.406,
+        12.444
+      ],
+      "steady_s": 12.077,
+      "last_s": 12.444,
+      "peak_dedicated_core_mb": 9361.0,
+      "peak_dedicated_worker_mb": 3739.1,
+      "group": "stage3-cut3a-swiglu"
+    },
+    {
+      "tag": "z153_sg_on_2",
+      "receipt": "outputs/receipts/20261030-102709_z153_sg_on_2_session.json",
+      "created": "2026-10-30T10:27:09-0500",
+      "commit": "a8eadac",
+      "family": "h3_fasth3_omni",
+      "model": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot",
+      "frames": 175,
+      "resolution": "832x480",
+      "steps": 8,
+      "outcome": "COMPLETED",
+      "step_times_s": [
+        17.386,
+        12.078,
+        12.035,
+        12.206,
+        12.259,
+        11.982,
+        12.206,
+        12.249
+      ],
+      "steady_s": 12.174,
+      "last_s": 12.249,
+      "peak_dedicated_core_mb": 10506.2,
+      "peak_dedicated_worker_mb": 3739.1,
+      "group": "stage3-cut3a-swiglu"
+    },
+    {
+      "tag": "z153_sg_c_off_1",
+      "receipt": "outputs/receipts/20261030-103852_z153_sg_c_off_1_session.json",
+      "created": "2026-10-30T10:38:52-0500",
+      "commit": "a8eadac",
+      "family": "h3_fasth3_omni",
+      "model": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot",
+      "frames": 175,
+      "resolution": "832x480",
+      "steps": 8,
+      "outcome": "COMPLETED",
+      "step_times_s": [
+        17.64,
+        11.783,
+        11.646,
+        11.647,
+        11.655,
+        11.757,
+        11.762,
+        11.644
+      ],
+      "steady_s": 11.705,
+      "last_s": 11.644,
+      "peak_dedicated_core_mb": 9361.0,
+      "peak_dedicated_worker_mb": 3755.2,
+      "group": "stage3-cut3b-swiglu-acc"
+    },
+    {
+      "tag": "z153_sg_c_on_1",
+      "receipt": "outputs/receipts/20261030-104129_z153_sg_c_on_1_session.json",
+      "created": "2026-10-30T10:41:29-0500",
+      "commit": "a8eadac",
+      "family": "h3_fasth3_omni",
+      "model": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot",
+      "frames": 175,
+      "resolution": "832x480",
+      "steps": 8,
+      "outcome": "COMPLETED",
+      "step_times_s": [
+        17.216,
+        11.439,
+        11.284,
+        11.302,
+        11.355,
+        11.327,
+        11.329,
+        11.348
+      ],
+      "steady_s": 11.34,
+      "last_s": 11.348,
+      "peak_dedicated_core_mb": 10506.2,
+      "peak_dedicated_worker_mb": 3755.2,
+      "group": "stage3-cut3b-swiglu-acc"
+    },
+    {
+      "tag": "z153_sg_c_off_2",
+      "receipt": "outputs/receipts/20261030-104408_z153_sg_c_off_2_session.json",
+      "created": "2026-10-30T10:44:08-0500",
+      "commit": "a8eadac",
+      "family": "h3_fasth3_omni",
+      "model": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot",
+      "frames": 175,
+      "resolution": "832x480",
+      "steps": 8,
+      "outcome": "COMPLETED",
+      "step_times_s": [
+        16.982,
+        11.697,
+        11.528,
+        11.6,
+        11.631,
+        11.605,
+        11.669,
+        11.818
+      ],
+      "steady_s": 11.681,
+      "last_s": 11.818,
+      "peak_dedicated_core_mb": 9361.0,
+      "peak_dedicated_worker_mb": 3755.2,
+      "group": "stage3-cut3b-swiglu-acc"
+    },
+    {
+      "tag": "z153_sg_c_on_2",
+      "receipt": "outputs/receipts/20261030-104646_z153_sg_c_on_2_session.json",
+      "created": "2026-10-30T10:46:46-0500",
+      "commit": "a8eadac",
+      "family": "h3_fasth3_omni",
+      "model": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot",
+      "frames": 175,
+      "resolution": "832x480",
+      "steps": 8,
+      "outcome": "COMPLETED",
+      "step_times_s": [
+        16.939,
+        11.389,
+        11.655,
+        12.027,
+        12.038,
+        11.601,
+        11.418,
+        11.365
+      ],
+      "steady_s": 11.606,
+      "last_s": 11.365,
+      "peak_dedicated_core_mb": 10506.2,
+      "peak_dedicated_worker_mb": 3755.2,
+      "group": "stage3-cut3b-swiglu-acc"
+    },
+    {
+      "tag": "z153_sg_b_off,on,off,on_1",
+      "receipt": "outputs/receipts/20261030-103521_z153_sg_b_off,on,off,on_1_session.json",
+      "created": "2026-10-30T10:35:21-0500",
+      "commit": "a8eadac",
+      "family": "h3_fasth3_omni",
+      "model": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot",
+      "frames": 175,
+      "resolution": "832x480",
+      "steps": 8,
+      "outcome": "COMPLETED",
+      "step_times_s": [
+        18.031,
+        12.041,
+        11.969,
+        11.668,
+        11.587,
+        11.403,
+        11.73,
+        11.698
+      ],
+      "steady_s": 11.605,
+      "last_s": 11.698,
+      "peak_dedicated_core_mb": 10506.2,
+      "peak_dedicated_worker_mb": 3755.2,
+      "group": "stage3-cut3-four-way"
+    },
+    {
+      "tag": "z153_s2_base22",
+      "receipt": "outputs/receipts/20261030-132616_z153_s2_base22_session.json",
+      "created": "2026-10-30T13:26:16-0500",
+      "commit": "98281df",
+      "family": "h3_fl2va",
+      "model": "MiniMax-H3-FL2VA_int8_convrot",
+      "frames": 22,
+      "resolution": "832x480",
+      "steps": 8,
+      "outcome": "COMPLETED",
+      "step_times_s": [
+        15.824,
+        4.07,
+        3.794,
+        3.852,
+        3.825,
+        3.807,
+        3.843,
+        3.901
+      ],
+      "steady_s": 3.844,
+      "last_s": 3.901,
+      "peak_dedicated_core_mb": 2747.6,
+      "peak_dedicated_worker_mb": 3737.2,
+      "group": "stage2-fl2va-cut"
+    },
+    {
+      "tag": "z153_s2_new22",
+      "receipt": "outputs/receipts/20261030-134223_z153_s2_new22_session.json",
+      "created": "2026-10-30T13:42:23-0500",
+      "commit": "338a9a7",
+      "family": "h3_fl2va",
+      "model": "MiniMax-H3-FL2VA_int8_convrot",
+      "frames": 22,
+      "resolution": "832x480",
+      "steps": 8,
+      "outcome": "COMPLETED",
+      "step_times_s": [
+        16.83,
+        1.964,
+        1.914,
+        1.909,
+        1.899,
+        1.925,
+        1.915,
+        1.908
+      ],
+      "steady_s": 1.912,
+      "last_s": 1.908,
+      "peak_dedicated_core_mb": 3171.8,
+      "peak_dedicated_worker_mb": 2958.5,
+      "group": "stage2-fl2va-cut"
+    },
+    {
+      "tag": "z153_s2_base124",
+      "receipt": "outputs/receipts/20261030-132911_z153_s2_base124_session.json",
+      "created": "2026-10-30T13:29:11-0500",
+      "commit": "98281df",
+      "family": "h3_fl2va",
+      "model": "MiniMax-H3-FL2VA_int8_convrot",
+      "frames": 124,
+      "resolution": "832x480",
+      "steps": 8,
+      "outcome": "COMPLETED",
+      "step_times_s": [
+        25.327,
+        13.449,
+        13.3,
+        13.383,
+        13.525,
+        13.39,
+        13.446,
+        13.309
+      ],
+      "steady_s": 13.418,
+      "last_s": 13.309,
+      "peak_dedicated_core_mb": 7654.8,
+      "peak_dedicated_worker_mb": 3763.3,
+      "group": "stage2-fl2va-cut"
+    },
+    {
+      "tag": "z153_s2_new124",
+      "receipt": "outputs/receipts/20261030-134527_z153_s2_new124_session.json",
+      "created": "2026-10-30T13:45:27-0500",
+      "commit": "338a9a7",
+      "family": "h3_fl2va",
+      "model": "MiniMax-H3-FL2VA_int8_convrot",
+      "frames": 124,
+      "resolution": "832x480",
+      "steps": 8,
+      "outcome": "COMPLETED",
+      "step_times_s": [
+        26.834,
+        10.198,
+        10.049,
+        10.089,
+        10.133,
+        10.133,
+        10.132,
+        10.135
+      ],
+      "steady_s": 10.133,
+      "last_s": 10.135,
+      "peak_dedicated_core_mb": 8080.0,
+      "peak_dedicated_worker_mb": 3755.2,
+      "group": "stage2-fl2va-cut"
+    },
+    {
+      "tag": "z153_s2_fin22",
+      "receipt": "outputs/receipts/20261030-140259_z153_s2_fin22_session.json",
+      "created": "2026-10-30T14:02:59-0500",
+      "commit": "f830804",
+      "family": "h3_fl2va",
+      "model": "MiniMax-H3-FL2VA_int8_convrot",
+      "frames": 22,
+      "resolution": "832x480",
+      "steps": 8,
+      "outcome": "COMPLETED",
+      "step_times_s": [
+        16.715,
+        1.968,
+        1.907,
+        1.909,
+        1.906,
+        1.937,
+        1.914,
+        1.918
+      ],
+      "steady_s": 1.919,
+      "last_s": 1.918,
+      "peak_dedicated_core_mb": 3171.8,
+      "peak_dedicated_worker_mb": 2958.5,
+      "group": "stage2-fl2va-current"
+    },
+    {
+      "tag": "z153_s2_fin124",
+      "receipt": "outputs/receipts/20261030-140531_z153_s2_fin124_session.json",
+      "created": "2026-10-30T14:05:31-0500",
+      "commit": "f830804",
+      "family": "h3_fl2va",
+      "model": "MiniMax-H3-FL2VA_int8_convrot",
+      "frames": 124,
+      "resolution": "832x480",
+      "steps": 8,
+      "outcome": "COMPLETED",
+      "step_times_s": [
+        26.66,
+        10.404,
+        10.33,
+        10.27,
+        10.323,
+        10.199,
+        10.18,
+        10.186
+      ],
+      "steady_s": 10.222,
+      "last_s": 10.186,
+      "peak_dedicated_core_mb": 8080.0,
+      "peak_dedicated_worker_mb": 3755.2,
+      "group": "stage2-fl2va-current"
+    },
+    {
+      "tag": "z153_s2_fh3_dev_1",
+      "receipt": "outputs/receipts/20261030-141250_z153_s2_fh3_dev_1_session.json",
+      "created": "2026-10-30T14:12:50-0500",
+      "commit": "f830804",
+      "family": "h3_fasth3_omni",
+      "model": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot",
+      "frames": 175,
+      "resolution": "832x480",
+      "steps": 8,
+      "outcome": "COMPLETED",
+      "step_times_s": [
+        41.664,
+        11.706,
+        11.608,
+        11.653,
+        11.677,
+        11.651,
+        11.667,
+        11.626
+      ],
+      "steady_s": 11.655,
+      "last_s": 11.626,
+      "peak_dedicated_core_mb": 10506.2,
+      "peak_dedicated_worker_mb": 3755.2,
+      "group": "stage3-current-175f"
+    },
+    {
+      "tag": "z153_rownorm",
+      "receipt": "outputs/receipts/20261030-084513_z153_rownorm_session.json",
+      "created": "2026-10-30T08:45:13-0500",
+      "commit": "387e1d3",
+      "family": "h3_fasth3_omni",
+      "model": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot",
+      "frames": 175,
+      "resolution": "832x480",
+      "steps": 8,
+      "outcome": "COMPLETED",
+      "step_times_s": [
+        18.123,
+        12.865,
+        12.781,
+        12.773,
+        12.782,
+        12.761,
+        12.756,
+        12.732
+      ],
+      "steady_s": 12.758,
+      "last_s": 12.732,
+      "peak_dedicated_core_mb": 9361.0,
+      "peak_dedicated_worker_mb": 3763.3,
+      "group": "profile-only"
+    }
+  ],
+  "cancelled_runs": [
+    {
+      "tag": "z153_s2_c22_1",
+      "receipt": "outputs/receipts/20261030-134807_z153_s2_c22_1_session.json",
+      "created": "2026-10-30T13:48:07-0500",
+      "outcome": "JobCancelled: native job z153-s2-c22-1 cancelled"
+    },
+    {
+      "tag": "z153_s2_c22_2",
+      "receipt": "outputs/receipts/20261030-134846_z153_s2_c22_2_session.json",
+      "created": "2026-10-30T13:48:46-0500",
+      "outcome": "JobCancelled: native job z153-s2-c22-2 cancelled"
+    },
+    {
+      "tag": "z153_s2_c22_3",
+      "receipt": "outputs/receipts/20261030-134925_z153_s2_c22_3_session.json",
+      "created": "2026-10-30T13:49:25-0500",
+      "outcome": "JobCancelled: native job z153-s2-c22-3 cancelled"
+    },
+    {
+      "tag": "z153_s2_c124_1",
+      "receipt": "outputs/receipts/20261030-135039_z153_s2_c124_1_session.json",
+      "created": "2026-10-30T13:50:39-0500",
+      "outcome": "JobCancelled: native job z153-s2-c124-1 cancelled"
+    },
+    {
+      "tag": "z153_s2_c124_2",
+      "receipt": "outputs/receipts/20261030-135127_z153_s2_c124_2_session.json",
+      "created": "2026-10-30T13:51:27-0500",
+      "outcome": "JobCancelled: native job z153-s2-c124-2 cancelled"
+    },
+    {
+      "tag": "z153_s2_c124_3",
+      "receipt": "outputs/receipts/20261030-135216_z153_s2_c124_3_session.json",
+      "created": "2026-10-30T13:52:16-0500",
+      "outcome": "JobCancelled: native job z153-s2-c124-3 cancelled"
+    },
+    {
+      "tag": "z153_s2_c124_4",
+      "receipt": "outputs/receipts/20261030-135305_z153_s2_c124_4_session.json",
+      "created": "2026-10-30T13:53:05-0500",
+      "outcome": "JobCancelled: native job z153-s2-c124-4 cancelled"
+    },
+    {
+      "tag": "z153_s2_c124_off_1",
+      "receipt": "outputs/receipts/20261030-135439_z153_s2_c124_off_1_session.json",
+      "created": "2026-10-30T13:54:39-0500",
+      "outcome": "JobCancelled: native job z153-s2-c124-off-1 cancelled"
+    },
+    {
+      "tag": "z153_s2_c124b_1",
+      "receipt": "outputs/receipts/20261030-140648_z153_s2_c124b_1_session.json",
+      "created": "2026-10-30T14:06:48-0500",
+      "outcome": "JobCancelled: native job z153-s2-c124b-1 cancelled"
+    },
+    {
+      "tag": "z153_s2_c124b_2",
+      "receipt": "outputs/receipts/20261030-140736_z153_s2_c124b_2_session.json",
+      "created": "2026-10-30T14:07:36-0500",
+      "outcome": "JobCancelled: native job z153-s2-c124b-2 cancelled"
+    },
+    {
+      "tag": "z153_s2_c124b_3",
+      "receipt": "outputs/receipts/20261030-140824_z153_s2_c124b_3_session.json",
+      "created": "2026-10-30T14:08:24-0500",
+      "outcome": "JobCancelled: native job z153-s2-c124b-3 cancelled"
+    }
+  ],
+  "caveats": [
+    "Absolute levels drift between groups. Inside the stage-3 session the 'off' arm of cut 3a measured 12.246 s steady at 10:24 and the 'off' arm of cut 3b measured 11.681 s at 10:44 - a 0.57 s difference with no committed code change between them - so the tree, not the code, moved the baseline between those arms. Only the within-pair deltas are usable, and a group's absolute number is only comparable to another arm taken in the same minutes.",
+    "The cuts are not additive across groups. Taking the four paired stage-3 cuts (eight pairs, mean -0.376, -0.430, -0.080, -0.220 s) plus the two cuts reported by Cursor without a pair receipt in this set (ABI 1.13 VSA_SELECT -0.56 s, ABI 1.14 CONVERT_ROWS -0.09 s) and subtracting from the 08:52 baseline (13.05 s steady) predicts 11.29 s, against the 11.655 s measured at 14:12. It over-predicts because cut 3a's second pair reverses (+0.097 s, its 'on' arm slower than its 'off' arm) and because each cut's saving lands partly on a step already limited by something else, so the sum of the deltas is not the reduction of the level.",
+    "The stage-2 cut's measured size (-1.925 s at 22f, -3.196 s at 124f) is far larger than the -0.09 s/step the same ABI 1.14 CONVERT_ROWS commit is credited with at 175 frames, and far larger than its own commit message (about 2 s a job, not 15.4 s a job). See open_questions.",
+    "Memory side, for the record: the 175f FastH3 arm peaks at 10,506 MB dedicated in the core and 3,755 MB in the worker; the 124f FL2VA arm at 8,080 MB and 3,755 MB; the 22f arm at 3,172 MB and 2,958 MB. Every arm is far under the 20,876 MB cap. Raw shared readings on these native arms are 116 MB core / 215 MB worker, which is pinned staging under the rule-4 accounting, not spill; the judged spill on the receipts that carry the guard event is 0.0 MB."
+  ],
+  "open_questions": [
+    {
+      "question": "What produced the stage-2 cut's 2x at 22 frames?",
+      "detail": "The base arms were taken on 98281df, the new arms three minutes later on 338a9a7, and the only code between them is 5b1e213 (CONVERT_ROWS). Its commit message prices the host passes it removes at about 2 s a job (embed_s and head_s), while the measured saving is 15.4 s a job at 22 frames (1.925 s a step x 8) and 25.6 s a job at 124 frames. The arithmetic does not close, so either the commit message understates the pass it replaced, or the working tree carried something else when the 'new' arms ran.",
+      "how_to_settle": "one clean tree-level A/B at 22 frames: stash the working tree, run twice, restore, run twice, and compare steady_s. Until then the 2x is a measured property of '338a9a7 vs 98281df', not of a named cut.",
+      "owner": "Agent-Native-Core (Cursor) - the code and the reverted state are in that lane"
+    },
+    {
+      "question": "Is the 175-frame FastH3 number affected by the stage-2 cut at all?",
+      "detail": "No receipt pairs the 175f workload across 98281df -> f830804. fh3_dev_1 (11.626 last, 11.655 steady) is a single arm at the new tree; the 11.5-11.65 s Cursor reported at 13:13 is the same range, so the honest reading is 'unchanged as far as the receipts show', not 'unaffected - measured'.",
+      "how_to_settle": "one 175f arm at 98281df for the pair.",
+      "owner": "Agent-Native-Core (Cursor)"
+    }
+  ],
+  "not_claimed": [
+    "No speed claim on either frozen baseline. tools/baselines/h3_fasth3_omni_short.json and tools/baselines/ltx25_uncensored_short.json are workload and tolerance records; this file does not move them.",
+    "No cumulative 'from 12.8 s to 11.5 s' figure is asserted as a sum of cuts; the receipt-backed statement is the set of paired deltas plus the current absolute arm.",
+    "The stage-3 'sub-10 s' aspiration is not retracted by this record either - it is reported as not met, with the GEMM-ceiling argument that says why, and the restated end of ~11.3 s."
+  ],
+  "provenance": {
+    "arms_source": [
+      "outputs/receipts/20261030-084513_z153_rownorm_session.json",
+      "outputs/receipts/20261030-085205_z153_ab_block_1_session.json",
+      "outputs/receipts/20261030-085453_z153_ab_wave_1_session.json",
+      "outputs/receipts/20261030-085745_z153_ab_block_2_session.json",
+      "outputs/receipts/20261030-090033_z153_ab_wave_2_session.json",
+      "outputs/receipts/20261030-093815_z153_hr_on_1_session.json",
+      "outputs/receipts/20261030-094105_z153_hr_off_1_session.json",
+      "outputs/receipts/20261030-094352_z153_hr_on_2_session.json",
+      "outputs/receipts/20261030-094642_z153_hr_off_2_session.json",
+      "outputs/receipts/20261030-102138_z153_sg_on_1_session.json",
+      "outputs/receipts/20261030-102423_z153_sg_off_1_session.json",
+      "outputs/receipts/20261030-102709_z153_sg_on_2_session.json",
+      "outputs/receipts/20261030-102953_z153_sg_off_2_session.json",
+      "outputs/receipts/20261030-103521_z153_sg_b_off,on,off,on_1_session.json",
+      "outputs/receipts/20261030-103852_z153_sg_c_off_1_session.json",
+      "outputs/receipts/20261030-104129_z153_sg_c_on_1_session.json",
+      "outputs/receipts/20261030-104408_z153_sg_c_off_2_session.json",
+      "outputs/receipts/20261030-104646_z153_sg_c_on_2_session.json",
+      "outputs/receipts/20261030-132616_z153_s2_base22_session.json",
+      "outputs/receipts/20261030-132911_z153_s2_base124_session.json",
+      "outputs/receipts/20261030-134223_z153_s2_new22_session.json",
+      "outputs/receipts/20261030-134527_z153_s2_new124_session.json",
+      "outputs/receipts/20261030-140259_z153_s2_fin22_session.json",
+      "outputs/receipts/20261030-140531_z153_s2_fin124_session.json",
+      "outputs/receipts/20261030-141250_z153_s2_fh3_dev_1_session.json"
+    ],
+    "generator": "tools/ops/perf_record_z153.py",
+    "regenerate": "python tools/ops/perf_record_z153.py"
+  }
+}
