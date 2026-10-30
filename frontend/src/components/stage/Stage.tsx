@@ -46,6 +46,7 @@ import {
 import {
   attentionBadge,
   formatMs,
+  phaseBasisMs,
   phaseShare,
   readAttentionNote,
   stepReadout,
@@ -156,6 +157,9 @@ function ShotReceipt({
   // Why `auto` picked it (Z-126): the core declines the sparse path when the clip's tile budget is too small.
   // Without this line a badge reading "Flash" beside a panel set to "Auto" looks like a bug.
   const attentionNote = provenance.attentionNote ?? null;
+  // Phases can overlap (the VAE decode runs inside the end-to-end), so the bars share one basis that is never
+  // smaller than their sum, and the run's own wall clock is stated once beside them.
+  const phaseBasis = timing ? phaseBasisMs(timing) : null;
   // A shot can have a step time and no component routes (an older gateway, a still); the popover opens for
   // anything there is to show rather than only for the route list.
   const hasDetail = rows.length > 0 || step !== null || attention !== null;
@@ -238,10 +242,17 @@ function ShotReceipt({
                   <span className="receipt-phase-name">{phase.label}</span>
                   <span className="receipt-phase-ms">{formatMs(phase.ms)}</span>
                   <span className="receipt-phase-bar" aria-hidden="true">
-                    <span style={{ width: `${Math.round(phaseShare(phase, timing.totalMs) * 100)}%` }} />
+                    <span style={{ width: `${Math.round(phaseShare(phase, phaseBasis) * 100)}%` }} />
                   </span>
                 </li>
               ))}
+              {timing.totalMs !== null && (
+                <li className="receipt-phase receipt-phase-total">
+                  <span className="receipt-phase-name">End to end</span>
+                  <span className="receipt-phase-ms">{formatMs(timing.totalMs)}</span>
+                  <span className="receipt-phase-bar" aria-hidden="true" />
+                </li>
+              )}
             </ul>
           )}
 

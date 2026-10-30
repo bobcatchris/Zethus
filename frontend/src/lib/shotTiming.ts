@@ -137,6 +137,20 @@ export function withLiveSteps(timing: ShotTiming | null, stepTimes: readonly num
   return { ...base, stepSeconds: converged, stepSource: "converged", stepCount: stepTimes.length };
 }
 
+/**
+ * The denominator for the phase bars.
+ *
+ * The five phases do not always partition the run: on the Phase 3 exit receipt the VAE decode (5.4 s) and the
+ * denoise (82.6 s) are both inside an 87.8 s end-to-end, so `sum(phases) > total` and a bar drawn against the
+ * total would exceed 100%. The basis is the larger of the two, which is the total when the phases partition the
+ * run and their sum when they overlap - either way no bar claims more than the whole.
+ */
+export function phaseBasisMs(timing: ShotTiming): number | null {
+  if (timing.phases.length === 0) return timing.totalMs;
+  const sum = timing.phases.reduce((acc, phase) => acc + phase.ms, 0);
+  return Math.max(sum, timing.totalMs ?? 0);
+}
+
 /** A phase's share of the run, 0..1; 0 when the total is unknown. */export function phaseShare(phase: ShotPhase, totalMs: number | null): number {
   if (totalMs === null || totalMs <= 0) return 0;
   return Math.min(1, Math.max(0, phase.ms / totalMs));
@@ -161,11 +175,16 @@ export function formatStepSeconds(seconds: number): string {
 export function stepReadout(timing: ShotTiming): { value: string; caption: string } | null {
   if (timing.stepSeconds === null) return null;
   const value = formatStepSeconds(timing.stepSeconds);
-  const steps = timing.stepCount !== null && timing.stepCount > 0 ? `${timing.stepCount} steps` : "the run";
+  const total = timing.stepCount !== null && timing.stepCount > 0 ? timing.stepCount : null;
+  // The median is taken over the steps that remain after the cold one is dropped, so the caption counts those -
+  // "median of the last 7" for an eight-step run, not "of the last 8" with one of them unused.
+  const used = total !== null ? Math.max(1, total - 1) : null;
   const caption =
     timing.stepSource === "converged"
-      ? `converged over ${steps} (the first step's cold load is left out)`
-      : `the one step time ${steps} reported`;
+      ? used !== null
+        ? `median of the last ${used} of ${total} steps (the first step's cold load is left out)`
+        : "median of the steps after the cold one (the first step's cold load is left out)"
+      : `the one step time${total !== null ? ` ${total} steps` : " the run"} reported`;
   return { value, caption };
 }
 
@@ -224,7 +243,14 @@ export function readAttentionResolved(source: unknown): string | null {
     result.attention,
   ];
   for (const raw of candidates) {
-    if (typeof raw === "string" && raw.trim() !== "") return raw.trim().toLowerCase();
+    if (typeof raw !== "string" || raw.trim() === "") continue;
+    const mode = raw.trim().toLowerCase();
+    // "auto" is the question, not an answer: the gateway stamps `attention_resolved` with the mode the studio
+    // asked for when the core resolved it per clip, and the Phase 3 exit receipt carries `attention_resolved:
+    // "auto"` beside `attention.ran: "flash"`. A badge reading "Auto" would hide the only fact the badge exists
+    // to state, so a concrete backend further down the list wins.
+    if (mode === "auto") continue;
+    return mode;
   }
   return null;
 }

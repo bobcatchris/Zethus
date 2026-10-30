@@ -650,6 +650,14 @@
     background: #06b6d4;
   }
 
+  /* The wall clock beside the phases: they can overlap, so this row is stated, not drawn */
+  .receipt-phase-total {
+    margin-top: 2px;
+    padding-top: 3px;
+    border-top: 1px solid var(--border-2);
+    color: var(--text-2);
+  }
+
   /* Which attention backend the family really used (Z-132's `attention_resolved`), beside the mode word */
   .receipt-attn {
     flex: none;

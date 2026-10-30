@@ -255,9 +255,11 @@ if (timing !== null) {
     timing.stepSeconds >= 12 && timing.stepSeconds <= 14.5,
     String(timing.stepSeconds)
   );
-  const shares = timing.phases.map((p) => lib.phaseShare(p, timing.totalMs));
+  const basis = lib.phaseBasisMs(timing);
+  const shares = timing.phases.map((p) => lib.phaseShare(p, basis));
   check("the shares are fractions", shares.every((s) => s >= 0 && s <= 1), show(shares));
   check("the shares sum to about one", Math.abs(shares.reduce((a, b) => a + b, 0) - 1) < 0.01, String(shares.reduce((a, b) => a + b, 0)));
+  check("no phase bar can exceed the whole", shares.every((s) => s <= 1));
   check("denoise dominates the run, as it should", shares[1] > 0.8, String(shares[1]));
 }
 
@@ -455,6 +457,64 @@ check("a live history produces a converged figure", live?.stepSeconds === 12.4, 
 check("the live figure is marked converged", live?.stepSource === "converged");
 check("no history leaves the stored timing alone", lib.withLiveSteps(null, []) === null);
 
+console.log("\n== the sealed Phase 3 exit receipt (Z-147) ==");
+// The official pair the Lead ratified at 21:12. This is the first receipt the Studio will show for a promoted
+// H3 shot, so it is checked against the file rather than against a hand-written sample. Two things it exposed:
+//   * `attention_resolved` is stamped "auto" (the mode asked for) while `attention.ran` is "flash" - the badge
+//     must read the backend that ran, not the question that was asked;
+//   * the phases overlap (the VAE decode runs inside the end-to-end), so sum(phases) > total and a share bar
+//     drawn against the total would exceed 100%.
+const exitPath = path.join(root, "outputs", "receipts", "20261029-205818_z147_h3_short_exit_merged.json");
+check("the Phase 3 exit receipt is on disk", fs.existsSync(exitPath), exitPath);
+if (fs.existsSync(exitPath)) {
+  const exit = JSON.parse(fs.readFileSync(exitPath, "utf8"));
+  const t = lib.readShotTiming(exit);
+  check("its timing is read", t !== null);
+  if (t !== null) {
+    check(
+      "all five phases are drawn, with the receipt's own milliseconds",
+      t.phases.length === 5 &&
+        t.phases[0].ms === exit.timing.prestage_ms &&
+        t.phases[1].ms === exit.timing.denoise_ms &&
+        t.phases[2].ms === exit.result.vae_decode_ms &&
+        t.phases[3].ms === exit.result.audio_vae_ms &&
+        t.phases[4].ms === exit.result.mux_ms,
+      show(t.phases.map((p) => [p.key, p.ms]))
+    );
+    check("the end-to-end figure is the receipt's", t.totalMs === exit.timing.total_ms, `${t.totalMs} vs ${exit.timing.total_ms}`);
+    check("the eight-step history is read", t.stepCount === 8, String(t.stepCount));
+    check(
+      "the converged figure is the median of the warm tail (4.60 s here)",
+      Math.abs(t.stepSeconds - 4.6) < 0.01,
+      String(t.stepSeconds)
+    );
+    check(
+      "and the caption says which statistic it is, so it cannot be read as the gate's 4.47 last-step figure",
+      /median of the last 7 of 8 steps/.test(lib.stepReadout(t)?.caption ?? ""),
+      lib.stepReadout(t)?.caption
+    );
+    const basis = lib.phaseBasisMs(t);
+    const sum = t.phases.reduce((a, p) => a + p.ms, 0);
+    check("the phases overlap (their sum is larger than the end-to-end)", sum > t.totalMs, `${sum} vs ${t.totalMs}`);
+    check("so the bar basis is their sum, not the end-to-end", basis === sum, `${basis} vs ${sum}`);
+    const shares = t.phases.map((p) => lib.phaseShare(p, basis));
+    check("and no bar claims more than the whole", shares.every((s) => s <= 1), show(shares));
+    check("with the shares summing to one", Math.abs(shares.reduce((a, b) => a + b, 0) - 1) < 0.001, String(shares.reduce((a, b) => a + b, 0)));
+  }
+  check(
+    "the gateway stamped attention_resolved with the mode asked for ('auto')",
+    exit.attention_resolved === "auto" || exit.result.attention_resolved === "auto",
+    String(exit.attention_resolved ?? exit.result.attention_resolved)
+  );
+  check(
+    "the badge still names the backend that ran, not 'Auto'",
+    lib.readAttentionResolved(exit) === "flash" && lib.attentionBadge(lib.readAttentionResolved(exit))?.label === "Flash",
+    String(lib.readAttentionResolved(exit))
+  );
+  const note = lib.readAttentionNote(exit);
+  check("and the receipt says why auto chose it", note?.requested === "auto" && note?.ran === "flash" && note?.budgetTiles === 1.71, show(note));
+}
+
 console.log("\n== the auto22 run: `auto` that declined the sparse path (Z-126) ==");
 // The core now decides per clip: a 22-frame H3 clip leaves the sparse budget 1.7 key tiles per query tile, under
 // its 4.0 floor, so `auto` runs dense Flash and says why. The Studio has to show that, or a badge reading
@@ -485,7 +545,8 @@ console.log("\n== the receipt popover draws it ==");
 const stageSrc = fs.readFileSync(path.join(frontend, "src", "components", "stage", "Stage.tsx"), "utf8");
 check("the receipt draws the step readout", /receipt-step-value/.test(stageSrc) && /stepReadout\(/.test(stageSrc));
 check("the receipt draws a row per phase", /timing\.phases\.map/.test(stageSrc) && /receipt-phase-ms/.test(stageSrc));
-check("each phase row carries a share bar", /phaseShare\(phase, timing\.totalMs\)/.test(stageSrc));
+check("each phase row carries a share bar, against the overlap-safe basis", /phaseShare\(phase, phaseBasis\)/.test(stageSrc));
+check("and the end-to-end figure is stated beside the phases", /receipt-phase-total/.test(stageSrc));
 check("the receipt draws the attention badge", /receipt-attn/.test(stageSrc) && /attentionBadge\(/.test(stageSrc));
 check("and explains an `auto` that fell back, in the core's words", /readAttentionNote/.test(stageSrc) && /receipt-attn-why/.test(stageSrc));
 check("the explanation names what ran and the budget", /receipt-attn-auto/.test(stageSrc) && /receipt-attn-budget/.test(stageSrc));
