@@ -14,8 +14,9 @@
 //             unique_consecutive, and the two must keep the same number of points, as the engine requires). A step is one model call
 //             (50 streamed blocks) and then, for video and audio alike,
 //                 denoised = velocity * sigma + x;   x = x * (sigma_next / sigma) + denoised * (1 - sigma_next / sigma)
-//             in float32, one rounding per operation, the order of the engine's tensor arithmetic. The Veda sparse attention, when it
-//             runs, is told the step's tau, tau_start + (0.8 - tau_start) * step / max(1, steps - 1).
+//             in float32, one rounding per operation, the order of the engine's tensor arithmetic. The sparse attention module, when
+//             one runs, is told the step's tau, tau_start + (0.8 - tau_start) * step / max(1, steps - 1); Veda ignores it (its
+//             budgets are the predictor bundle's, and the engine's Veda mode takes no sparsity setting), a Sol-Attn module would not.
 //   export    the two final latents as one-tensor float32 safetensors files, written whole and renamed into place: the video latent
 //             [1, 24, frames, height, width] and the audio latent [1, 32, 2, audio latents], what the gateway's post-stage reads to
 //             decode with the standalone VAEs and mux. Each comes back with the digest of its float32 bytes (the digest the gateway's
@@ -82,7 +83,7 @@ inline constexpr std::string_view kAudioLatentFile = "audio_latent.safetensors";
 // ------------------------------------------------------------------------------------------------------------- the attention
 
 enum class AttentionChoice : std::uint8_t {
-  Auto,   // the sparse module when this build has one, else flash
+  Auto,   // the sparse module when this build has one and the clip is long enough for its budget (SparseAttention::advise), else flash
   Flash,  // the fused FLASH_ATTN operation; bfloat16 activations
   Veda,   // the learned sparse attention behind SparseAttention
   Dense,  // "sdpa": the dense reference, any activation type
@@ -93,11 +94,26 @@ Result<AttentionChoice> parse_attention_choice(std::string_view text);
 // "auto" | "flash" | "veda" | "sdpa".
 const char* attention_choice_name(AttentionChoice choice) noexcept;
 
+// What a sparse module makes of a job's geometry, asked before the job begins and only for Auto: a budget is a share of the clip's own
+// tiles, so a short clip leaves the sparse attention too few of them to keep what the dense attention would have looked at.
+struct SparseAdvice {
+  bool serves{true};         // Auto resolves to the sparse module; false: it resolves to flash
+  double budget_tiles{0.0};  // key tiles a video query tile would keep, itself included (the module's own measure; 0 when it has none)
+  std::string reason;        // why it does not serve, for the receipt (empty when it does)
+};
+
 // The sparse attention of a job. It is an AttentionProvider (the blocks ask it for every layer) that also has the state of a job and of
 // a step: the pipeline tells it the packed sequence once (so that it can tile it) and each step's tau before the model call. The module
 // that implements it lives behind this interface; this build's pipeline does not need to know its kernels.
 class SparseAttention : public AttentionProvider {
  public:
+  // Does the module serve a job of this geometry? Called on a module that has not begun a job, with the layouts the transformer will build,
+  // for an `auto` request only: an explicit `veda` runs whatever it is and fails by name when it cannot. The default serves everything.
+  virtual SparseAdvice advise(const PackedLayout& layout, const VedaLayout& veda) const {
+    (void)layout;
+    (void)veda;
+    return {};
+  }
   // The job's packed layout and the spans the module tiles; called after the transformer has begun the job.
   virtual Status begin_job(const PackedLayout& layout, const VedaLayout& veda) = 0;
   // Before each model call: the step's index (from 0), the number of steps, and tau.
@@ -106,6 +122,9 @@ class SparseAttention : public AttentionProvider {
   virtual void end_job() noexcept = 0;
   // The operation family the kernels belong to, for the receipt ("veda").
   virtual std::string kernel() const = 0;
+  // What the job's attention did, as one JSON object for the receipt (the tile plan, how many tiles were kept, where the scores were
+  // made); empty when the module has nothing to say. Read after the job's last model call.
+  virtual std::string report() const { return {}; }
 };
 
 using SparseAttentionFactory = std::function<Result<std::unique_ptr<SparseAttention>>(host::Context& context)>;
@@ -260,6 +279,8 @@ struct PipelineResult {
   double vram_dedicated_peak_mb{0.0};     // total minus free device memory, the peak the run sampled
   std::uint32_t steps{0};                 // the model calls made (the schedule's length, after unique_consecutive)
   AttentionChoice attention{AttentionChoice::Flash};  // what ran: Flash, Veda or Dense, never Auto
+  std::string attention_note;             // why an `auto` request did not run the sparse module (empty when it did, or was not auto)
+  double attention_budget_tiles{0.0};     // the sparse module's budget for the grid, as advised for an `auto` request (0 when not asked)
   std::string kernel;                     // "flash" | "veda" | "sdpa": the operation family the attention ran
   std::uint32_t text_tokens{0};
   std::uint32_t packed_tokens{0};         // the sequence every block attended over
@@ -268,7 +289,8 @@ struct PipelineResult {
   std::uint32_t latent_width{0};
   std::uint32_t audio_latents{0};
   std::uint32_t keyframes{0};
-  double tau_start{0.0};                  // the Veda schedule's start, when Veda ran (0 otherwise)
+  double tau_start{0.0};                  // the sparse module's tau schedule start, when one ran (0 otherwise; Veda takes no tau)
+  std::string attention_report;           // the sparse module's own account of the job (a JSON object), empty when there is none
 };
 
 class H3PipelineRunner {

@@ -1419,6 +1419,11 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   w.key("kernel").value(done->kernel);
   w.key("tau_start").raw(json_number(done->tau_start));
   w.key("tau_end").raw(json_number(h3::kAttentionTauEnd));
+  // An `auto` request that ran flash says why (the sparse module's budget for this clip, or that the build has none).
+  if (*attention == h3::AttentionChoice::Auto && !done->attention_note.empty()) w.key("auto_reason").value(done->attention_note);
+  if (done->attention_budget_tiles > 0.0) w.key("auto_budget_tiles").raw(json_number(rounded(done->attention_budget_tiles, 100.0)));
+  // What the sparse module made of the job (for Veda: the tile plan, the share of tile pairs it kept, where it scored them).
+  if (!done->attention_report.empty()) w.key("sparse").raw(done->attention_report);
   w.end_object();
   w.key("timing").begin_object();
   w.key("prestage_ms").raw(json_number(rounded(t.prestage_ms(), 1000.0)));
@@ -1484,10 +1489,12 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
           "the core ran the token refiner, the transformer and the Euler sampler");
   w.value("the core draws no random numbers in this route: the noise is the gateway's tape, drawn with the job's seed");
   if (veda) {
-    w.value("attention: the learned sparse module (veda), tau stepped from the job's start to the family's end value");
+    w.value("attention: the learned sparse module (veda): each query tile attended to the key tiles its predictor scored highest, the budget the "
+            "predictor bundle carries; the Sol-Attn tau schedule is not Veda's and was not applied");
   } else {
     w.value(std::string("attention: ") + (done->attention == h3::AttentionChoice::Flash ? "dense flash" : "the dense reference (sdpa)") +
             "; the learned sparse module did not run, so the veda predictor route is not_used");
+    if (*attention == h3::AttentionChoice::Auto && !done->attention_note.empty()) w.value("attention auto: " + done->attention_note);
   }
   w.end_array();
   w.end_object();

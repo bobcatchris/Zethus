@@ -26,6 +26,7 @@
 
 #include "zethus/build_info.hpp"
 #include "zethus/core/backend_host.hpp"
+#include "zethus/core/h3_veda.hpp"
 #include "zethus/core/ipc/pipe.hpp"
 #include "zethus/core/ipc/server.hpp"
 #include "zethus/formats/json.hpp"
@@ -788,6 +789,83 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
   engine.manifests = std::move(manifests);
   engine.qualifications = qualifications;
   engine.checkpoint_root = models::checkpoint_root(fs::current_path());
+  // The sparse attention of the H3 family is the Veda module, and it reads the predictor bundle its manifest names beside the other
+  // checkpoints. Where the file is there the core runs 'veda' and 'auto' picks it; where it is not the capability is not advertised and a
+  // job that asks for 'veda' is refused by name. The bundle itself is opened by the first job that needs it.
+  //
+  // Two diagnostics ride on the environment, as ZETHUS_H3_ACTIVATION does: they measure the module and are not settings of it.
+  // ZETHUS_VEDA_KEEP_RATIO=1 keeps every tile, so the sparse attention is dense attention and the job must match the dense run;
+  // ZETHUS_VEDA_AUDIT=all (or a list of layers, "0,12,49") compares each audited layer's sparse result with the dense one at the job's
+  // first and last step and reports the figures in the receipt.
+  h3::VedaOptions veda_options;
+  if (const std::string keep = env_text("ZETHUS_VEDA_KEEP_RATIO"); !keep.empty()) {
+    char* end = nullptr;
+    const double ratio = std::strtod(keep.c_str(), &end);
+    if (end == keep.c_str() || *end != '\0' || !(ratio > 0.0 && ratio <= 1.0)) {
+      return usage_error(err, "ZETHUS_VEDA_KEEP_RATIO is '" + keep + "'; it is a keep ratio above 0 and at most 1");
+    }
+    veda_options.keep_ratio = ratio;
+  }
+  if (const std::string scores = env_text("ZETHUS_VEDA_SCORES"); !scores.empty() && scores != "device") {
+    if (scores == "host") {
+      veda_options.host_scores = true;
+    } else if (scores == "residual") {
+      veda_options.residual_scores = true;
+    } else if (scores == "oracle") {
+      veda_options.oracle_scores = true;
+    } else {
+      return usage_error(err, "ZETHUS_VEDA_SCORES is '" + scores + "'; it is 'device', 'host', 'residual' or 'oracle'");
+    }
+  }
+  if (env_text("ZETHUS_VEDA_MASS") == "1") veda_options.measure_mass = true;
+  if (const std::string minimum = env_text("ZETHUS_VEDA_AUTO_MIN_TILES"); !minimum.empty()) {
+    char* end = nullptr;
+    const double tiles = std::strtod(minimum.c_str(), &end);
+    if (end == minimum.c_str() || *end != '\0' || !(tiles >= 0.0)) {
+      return usage_error(err, "ZETHUS_VEDA_AUTO_MIN_TILES is '" + minimum + "'; it is a number of key tiles, 0 or more (0: 'auto' always runs the sparse attention)");
+    }
+    veda_options.auto_min_budget_tiles = tiles;
+  }
+  if (const std::string audit = env_text("ZETHUS_VEDA_AUDIT"); !audit.empty()) {
+    if (audit == "all") {
+      veda_options.audit_all = true;
+    } else {
+      std::size_t at = 0;
+      while (at <= audit.size()) {
+        const std::size_t comma = std::min(audit.find(',', at), audit.size());
+        const std::string item = audit.substr(at, comma - at);
+        std::uint32_t layer = 0;
+        const auto parsed = std::from_chars(item.data(), item.data() + item.size(), layer);
+        if (item.empty() || parsed.ec != std::errc{} || parsed.ptr != item.data() + item.size()) {
+          return usage_error(err, "ZETHUS_VEDA_AUDIT is '" + audit + "'; it is 'all' or a comma list of layer numbers");
+        }
+        veda_options.audit_layers.push_back(layer);
+        at = comma + 1;
+      }
+    }
+  }
+  for (const models::Manifest& m : engine.manifests) {
+    if (models::canonical_family(m.family) != "h3_fl2va") continue;
+    const models::ManifestComponent* predictor = m.find("veda_predictor");
+    if (predictor == nullptr) continue;
+    if (const std::optional<fs::path> bundle = models::locate_checkpoint(engine.checkpoint_root, predictor->path)) {
+      engine.h3_sparse_attention = h3::make_veda_factory(*bundle, veda_options);
+      if (!quiet) {
+        err << "[core] H3 sparse attention: the Veda predictor '" << path_to_utf8(*bundle) << "'";
+        if (veda_options.keep_ratio > 0.0) err << ", keep ratio forced to " << veda_options.keep_ratio << " (ZETHUS_VEDA_KEEP_RATIO)";
+        if (veda_options.residual_scores) err << ", the residual scores stand in for the predictor (ZETHUS_VEDA_SCORES)";
+        if (veda_options.oracle_scores) err << ", dense attention's own tile weights select the tiles of the audited layers (ZETHUS_VEDA_SCORES)";
+        if (veda_options.host_scores) err << ", the scores are made on the host (ZETHUS_VEDA_SCORES)";
+        err << ", 'auto' runs it from " << veda_options.auto_min_budget_tiles << " key tiles per video query tile"
+            << (veda_options.auto_min_budget_tiles != h3::VedaOptions{}.auto_min_budget_tiles ? " (ZETHUS_VEDA_AUTO_MIN_TILES)" : "");
+        if (veda_options.audit_all || !veda_options.audit_layers.empty()) err << ", audited against dense attention (ZETHUS_VEDA_AUDIT)";
+        err << "\n";
+      }
+    } else if (!quiet) {
+      err << "[core] H3 sparse attention: no Veda predictor '" << predictor->path << "' under '"
+          << path_to_utf8(engine.checkpoint_root) << "'; attention 'veda' is not offered\n";
+    }
+  }
   engine.output_dir = fs::path("outputs");
   const std::string ffmpeg_given = env_text("ZETHUS_FFMPEG");
   engine.ffmpeg = ffmpeg_given.empty() ? "ffmpeg" : ffmpeg_given;

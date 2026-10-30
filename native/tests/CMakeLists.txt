@@ -183,6 +183,18 @@ if(ZETHUS_ENABLE_HIP)
       SKIPPABLE
       TIMEOUT 7200)
 
+  # The Veda sparse attention (Z-126) on the card: the layer of h3_veda_test's synthetic bundle through the plugin's TILE_SCORES,
+  # GATHER_TILES, TRIP_POOL, VEDA_SPARSE_ATTN and SCATTER_TILES (heads that do not start at the first, chunks of one head, the scores on
+  # the host), against the host reference's answer to the same job and the float64 oracle. The same source as h3_veda_test with
+  # ZETHUS_H3_VEDA_HIP set. Skipped without the lease; needs no checkpoint.
+  zethus_add_test(h3_veda_hip_test
+      SOURCES core/h3_veda_test.cpp
+      LIBS zethus_h3_veda
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      TIMEOUT 900)
+  target_compile_definitions(h3_veda_hip_test PRIVATE ZETHUS_H3_VEDA_HIP=1)
+
   # The whole video transformer of the checkpoint on the GPU: the blocks and the head each given the engine's own input, and
   # the free-running chain, against the engine's golden tensors. Skipped without the lease, and without the checkpoint or the
   # golden file.
@@ -445,6 +457,15 @@ zethus_add_test(h3_transformer_test
 zethus_add_test(h3_pipeline_test
     SOURCES core/h3_pipeline_test.cpp
     LIBS zethus_h3 zethus_models
+    DEPENDS zethus_backend_mock)
+
+# The Veda sparse attention of the H3 transformer (Z-126) on the mock plugin with a small synthetic predictor bundle: the bundle's
+# format and each way it can be wrong, the projections decoded as DEQUANT_INT8 does, one layer against a float64 oracle (dense with every
+# tile kept, the kept tiles only under a budget, heads of a group not neighbours), the chunking, the route of the scores and a second job
+# not changing a bit, and every refusal. No checkpoint, no GPU.
+zethus_add_test(h3_veda_test
+    SOURCES core/h3_veda_test.cpp
+    LIBS zethus_h3_veda
     DEPENDS zethus_backend_mock)
 
 # One block of the real FL2VA checkpoint on the host reference, every stage against the engine's golden tensors

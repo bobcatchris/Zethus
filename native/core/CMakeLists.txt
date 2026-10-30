@@ -11,6 +11,8 @@
 #                        (patch projections, time embedder, token refiner, the streamed blocks, the final layer), on
 #                        the LTX stage operations and weight reader; and the first/last-frame job as one run (Z-146):
 #                        the staged inputs read and checked, the shifted flow schedules, the Euler loop, the two latents out
+#   zethus_h3_veda       the Veda sparse attention of that transformer (Z-126): the predictor bundle, the per-job tile layouts, and the
+#                        gather / pool / score / select / sparse attention / scatter sequence of one layer
 #   zethus_ipc           the gateway <-> core protocol: the wire codec, the message set, the framed channel,
 #                        the job engine, the server and the named-pipe transport
 #   zethus_cli           the command-line front end (static, so the tests can drive it)
@@ -55,6 +57,14 @@ target_include_directories(zethus_h3 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include
 target_link_libraries(zethus_h3 PUBLIC zethus_ltx25 zethus_backend_host zethus_formats zethus_runtime)
 zethus_target_defaults(zethus_h3)
 
+# zethus_h3_veda: the Veda sparse attention behind the H3 transformer's attention seam (Z-126). It drives the device operations of ABI 1.4 to 1.7
+# through the plugin and takes the module's host half (tile layout, plans, predictor, selection) from the backend kit, which carries it
+# until native/veda/ exists.
+add_library(zethus_h3_veda STATIC src/h3_veda.cpp)
+target_include_directories(zethus_h3_veda PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(zethus_h3_veda PUBLIC zethus_h3 zethus_backend_kit zethus_backend_host zethus_formats zethus_runtime)
+zethus_target_defaults(zethus_h3_veda)
+
 add_library(zethus_ipc STATIC
     src/ipc_wire.cpp
     src/ipc_messages.cpp
@@ -69,8 +79,8 @@ else()
   target_sources(zethus_ipc PRIVATE src/ipc_pipe_stub.cpp)
 endif()
 target_include_directories(zethus_ipc PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(zethus_ipc PUBLIC zethus_backend_host zethus_ltx25 zethus_h3 zethus_models zethus_formats zethus_runtime
-                                        zethus_build_info Threads::Threads)
+target_link_libraries(zethus_ipc PUBLIC zethus_backend_host zethus_ltx25 zethus_h3 zethus_h3_veda zethus_models zethus_formats
+                                        zethus_runtime zethus_build_info Threads::Threads)
 zethus_target_defaults(zethus_ipc)
 
 add_library(zethus_cli STATIC src/cli.cpp)

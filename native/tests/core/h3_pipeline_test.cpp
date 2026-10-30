@@ -847,6 +847,9 @@ struct ModuleLog {
   int ends{0};
   int factory_calls{0};
   int fail_step{-1};
+  int advised{0};                  // how many times the pipeline asked whether the module serves the job
+  bool decline{false};             // answer the advice with "no"
+  std::uint32_t advised_tokens{0};  // the packed sequence the advice was asked about
 };
 
 class RecordingModule final : public SparseAttention {
@@ -873,7 +876,20 @@ class RecordingModule final : public SparseAttention {
     log_->events.push_back("end_job");
     ++log_->ends;
   }
+  SparseAdvice advise(const PackedLayout& layout, const VedaLayout& veda) const override {
+    ++log_->advised;
+    log_->advised_tokens = layout.tokens;
+    ZT_CHECK_EQ(veda.sequence_length, layout.tokens);
+    SparseAdvice advice;
+    advice.budget_tiles = 3.5;
+    if (log_->decline) {
+      advice.serves = false;
+      advice.reason = "the recording module's budget is too small for this clip";
+    }
+    return advice;
+  }
   std::string kernel() const override { return "veda"; }
+  std::string report() const override { return "{\"module\":\"recording\",\"begun_steps\":" + std::to_string(log_->taus.size()) + "}"; }
 
  private:
   HostAttention inner_;
@@ -909,6 +925,8 @@ ZT_TEST(h3_pipeline, the_sparse_module_is_driven_in_the_engines_order_and_its_an
       const PipelineResult& r = done.value();
       ZT_CHECK(r.attention == AttentionChoice::Veda);
       ZT_CHECK_EQ(r.kernel, std::string("veda"));
+      // the module's account of the job rides on the result, read after its last model call
+      ZT_CHECK_EQ(r.attention_report, "{\"module\":\"recording\",\"begun_steps\":" + std::to_string(steps) + "}");
       ZT_CHECK_EQ(log.factory_calls, 1);
       ZT_CHECK_EQ(log.tokens, r.packed_tokens);
       ZT_CHECK_EQ(log.veda_tokens, r.packed_tokens);
@@ -937,6 +955,63 @@ ZT_TEST(h3_pipeline, the_sparse_module_is_driven_in_the_engines_order_and_its_an
   }
 }
 
+ZT_TEST(h3_pipeline, auto_asks_the_module_whether_the_clip_suits_it_and_a_named_veda_does_not) {
+  Rig rig;
+  const Scene scene = make_scene(rig.model.dims, 94);
+  const std::filesystem::path dir = fresh_dir("sparse_auto");
+  const StagedFiles files = stage_scene(dir / "staged", scene);
+
+  {
+    // The module serves: the module that was asked is the job's own (one build), the budget it named is on the result, nothing to explain.
+    ModuleLog log;
+    H3PipelineRunner runner = rig.runner(module_factory(&log));
+    PipelineJob job = pipeline_job(files, 2, dir / "serves");
+    job.attention = AttentionChoice::Auto;
+    Result<PipelineResult> done = runner.run(job, {});
+    ZT_REQUIRE_OK(done);
+    ZT_CHECK(done.value().attention == AttentionChoice::Veda);
+    ZT_CHECK_EQ(log.advised, 1);
+    ZT_CHECK_EQ(log.factory_calls, 1);
+    ZT_CHECK_EQ(log.advised_tokens, done.value().packed_tokens);
+    ZT_CHECK_EQ(done.value().attention_budget_tiles, 3.5);
+    ZT_CHECK(done.value().attention_note.empty());
+    ZT_CHECK_EQ(log.ends, 1);
+  }
+  {
+    // The module declines the clip: auto runs the dense attention (float32 here, so the reference; flash on bfloat16), the module never
+    // begins a job, and the result says why.
+    ModuleLog log;
+    log.decline = true;
+    H3PipelineRunner runner = rig.runner(module_factory(&log));
+    PipelineJob job = pipeline_job(files, 2, dir / "declines");
+    job.attention = AttentionChoice::Auto;
+    Result<PipelineResult> done = runner.run(job, {});
+    ZT_REQUIRE_OK(done);
+    ZT_CHECK(done.value().attention == AttentionChoice::Dense);
+    ZT_CHECK_EQ(done.value().kernel, std::string("sdpa"));
+    ZT_CHECK_EQ(done.value().attention_note, std::string("the recording module's budget is too small for this clip"));
+    ZT_CHECK_EQ(done.value().attention_budget_tiles, 3.5);
+    ZT_CHECK(done.value().attention_report.empty());
+    ZT_CHECK_EQ(log.advised, 1);
+    ZT_CHECK(log.events.empty());  // no begin_job, no step, no attend, no end_job
+    ZT_CHECK_EQ(log.ends, 0);
+  }
+  {
+    // A named 'veda' is not asked: it runs the module whatever the module thinks of the clip.
+    ModuleLog log;
+    log.decline = true;
+    H3PipelineRunner runner = rig.runner(module_factory(&log));
+    PipelineJob job = pipeline_job(files, 2, dir / "named");
+    job.attention = AttentionChoice::Veda;
+    Result<PipelineResult> done = runner.run(job, {});
+    ZT_REQUIRE_OK(done);
+    ZT_CHECK(done.value().attention == AttentionChoice::Veda);
+    ZT_CHECK_EQ(log.advised, 0);
+    ZT_CHECK_EQ(log.factory_calls, 1);
+    ZT_CHECK(done.value().attention_note.empty());
+  }
+}
+
 ZT_TEST(h3_pipeline, a_dense_or_flash_job_never_builds_the_sparse_module) {
   Rig rig;
   const Scene scene = make_scene(rig.model.dims, 92);
@@ -949,6 +1024,7 @@ ZT_TEST(h3_pipeline, a_dense_or_flash_job_never_builds_the_sparse_module) {
   ZT_CHECK(dense.value().attention == AttentionChoice::Dense);
   ZT_CHECK_EQ(dense.value().kernel, std::string("sdpa"));
   ZT_CHECK_EQ(dense.value().tau_start, 0.0);
+  ZT_CHECK(dense.value().attention_report.empty());  // no sparse module ran, so there is nothing to report
   PipelineJob flash = pipeline_job(files, 2, dir / "flash");
   flash.attention = AttentionChoice::Flash;  // on float32 activations: refused by name, before the module is built
   ZT_CHECK_ERR_MSG(runner.run(flash, {}), Errc::Unsupported, "runs on bfloat16");

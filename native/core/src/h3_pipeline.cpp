@@ -301,6 +301,25 @@ struct SparseJobGuard {
   }
 };
 
+// The layout spec of a staged job: what the transformer builds its packed sequence from, and what the sparse module is asked about.
+LayoutSpec layout_spec_of(const StagedJob& input, double fps) {
+  LayoutSpec spec;
+  spec.text_tags = input.text_tags;
+  spec.latent_frames = input.latent_frames;
+  spec.latent_height = input.latent_height;
+  spec.latent_width = input.latent_width;
+  spec.audio_latents = input.audio_latents;
+  spec.video_time_scale = 24.0 / fps;
+  spec.audio_time_offset = 0.0;
+  for (const StagedJob::Keyframe& keyframe : input.keyframes) {
+    Keyframe entry;
+    entry.anchor = keyframe.anchor;
+    entry.latent_frames = 1;
+    spec.keyframes.push_back(entry);
+  }
+  return spec;
+}
+
 }  // namespace
 
 // ------------------------------------------------------------------------------------------------------------- the attention
@@ -578,10 +597,15 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
                     static_cast<double>(job.attention_sparsity)));
   }
 
-  // The attention that will run. Auto is the sparse module when this runner has one and flash otherwise; the others are what they
-  // say, and one this build cannot run ends the job by name rather than answering with another's output.
+  // The attention that will run. Auto is the sparse module when this runner has one and the clip's grid gives its budget enough tiles
+  // (decided below, once the staged job says what the grid is), flash otherwise; the others are what they say, and one this build cannot
+  // run ends the job by name rather than answering with another's output.
   AttentionChoice choice = job.attention;
-  if (choice == AttentionChoice::Auto) choice = has_sparse_attention() ? AttentionChoice::Veda : AttentionChoice::Flash;
+  const bool automatic = choice == AttentionChoice::Auto;
+  if (automatic) {
+    choice = has_sparse_attention() ? AttentionChoice::Veda : AttentionChoice::Flash;
+    if (choice == AttentionChoice::Flash) result.attention_note = "this build has no sparse attention module";
+  }
   if (choice == AttentionChoice::Veda && !has_sparse_attention()) {
     return make_error(Errc::Unsupported,
                       "attention 'veda' was asked for and this build has no sparse attention module; ask for 'flash' or 'sdpa' or "
@@ -619,6 +643,32 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
   Result<Schedule> schedule = make_schedule(job.steps, job.shift, job.audio_shift);
   if (!schedule) return std::move(schedule).take_error();
   const std::uint32_t steps = schedule->steps();
+
+  // Auto and a sparse module: the grid decides. A module's budget is a share of the clip's own tiles, so a short clip leaves it too few
+  // to keep what the dense attention would have looked at (a 1 s clip keeps under two key tiles per query tile); the module says so
+  // from the layouts the transformer will build, and Auto then runs flash. The question is asked of a module that has not begun a job,
+  // and the one that is asked is the job's own when it serves.
+  std::unique_ptr<SparseAttention> sparse;
+  if (automatic && choice == AttentionChoice::Veda) {
+    const LayoutSpec spec = layout_spec_of(input, job.fps);
+    Result<PackedLayout> packed = build_packed_layout(spec);
+    if (packed) {  // a layout the transformer refuses is its error to report, not the advice's
+      Result<std::unique_ptr<SparseAttention>> asked = sparse_(*context_);
+      if (!asked) return std::move(asked).take_error();
+      sparse = std::move(asked).value();
+      if (!sparse) return make_error(Errc::Internal, "the sparse attention factory returned no module");
+      const SparseAdvice advice = sparse->advise(*packed, build_veda_layout(spec, *packed));
+      result.attention_budget_tiles = advice.budget_tiles;
+      if (!advice.serves) {
+        sparse.reset();
+        choice = job.activation == DType::BF16 ? AttentionChoice::Flash : AttentionChoice::Dense;
+        result.attention_note = advice.reason;
+      }
+    }
+  }
+  if (choice == AttentionChoice::Flash && job.activation != DType::BF16) {
+    return make_error(Errc::Unsupported, "attention 'flash' runs on bfloat16 activations; this job asked for float32 (use 'sdpa')");
+  }
   const double staged_read_ms = ms_between(staged_begun, Clock::now());
 
   std::filesystem::path out_dir = job.output_dir;
@@ -643,7 +693,6 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
   // ---- cold load: the attention module, then the transformer's resident layers and its streaming block
   phase("cold_load");
   const Clock::time_point cold_begun = Clock::now();
-  std::unique_ptr<SparseAttention> sparse;
   SparseJobGuard sparse_job;
   TransformerOptions options;
   options.block = block_;
@@ -658,10 +707,12 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
       result.kernel = "sdpa";
       break;
     default: {
-      Result<std::unique_ptr<SparseAttention>> made = sparse_(*context_);
-      if (!made) return std::move(made).take_error();
-      sparse = std::move(made).value();
-      if (!sparse) return make_error(Errc::Internal, "the sparse attention factory returned no module");
+      if (!sparse) {  // an explicit 'veda', or an `auto` whose layout the advice could not build
+        Result<std::unique_ptr<SparseAttention>> made = sparse_(*context_);
+        if (!made) return std::move(made).take_error();
+        sparse = std::move(made).value();
+        if (!sparse) return make_error(Errc::Internal, "the sparse attention factory returned no module");
+      }
       sparse_job.sparse = sparse.get();
       options.attention = Attention::Provided;
       options.provider = sparse.get();
@@ -680,19 +731,9 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
   phase("text_encode");
   const Clock::time_point setup_begun = Clock::now();
   JobInputs inputs;
-  inputs.layout.text_tags = input.text_tags;
-  inputs.layout.latent_frames = input.latent_frames;
-  inputs.layout.latent_height = input.latent_height;
-  inputs.layout.latent_width = input.latent_width;
-  inputs.layout.audio_latents = input.audio_latents;
-  inputs.layout.video_time_scale = 24.0 / job.fps;
-  inputs.layout.audio_time_offset = 0.0;
+  inputs.layout = layout_spec_of(input, job.fps);
   std::vector<float> condition_rows;
   for (const StagedJob::Keyframe& keyframe : input.keyframes) {
-    h3::Keyframe entry;
-    entry.anchor = keyframe.anchor;
-    entry.latent_frames = 1;
-    inputs.layout.keyframes.push_back(entry);
     condition_rows.insert(condition_rows.end(), keyframe.rows.begin(), keyframe.rows.end());
   }
   inputs.text_states = input.text_states;
@@ -758,6 +799,7 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
     sample_vram();
   }
   result.timings.denoise_ms = ms_between(denoise_begun, Clock::now());
+  if (sparse) result.attention_report = sparse->report();
   if (is_cancelled()) return cancel_error();
 
   // ---- export: the two latents, where the gateway's post-stage reads them

@@ -164,7 +164,9 @@ class RopeTables {
 
 // What an attention provider is handed for one layer: the query, key and value of the packed sequence after their per-head norm and RoPE,
 // each [tokens, heads * head_dim] in the block's activation type with a row stride of heads * head_dim, and the buffer the weighted sum
-// goes to ([tokens, heads * head_dim], every element written). The buffers are the block's own scratch: valid for the call, never kept.
+// goes to ([tokens, heads * head_dim], every element of the first `tokens` rows written; the buffer holds one row more, a spare that the
+// provider may use as scratch, which nothing reads and whose contents on return are unspecified: the tile-order scatter of the Veda module
+// sends the padding slots of a tile to it). The buffers are the block's own scratch: valid for the call, never kept.
 // The provider may run any operation on `context` (the block's stream orders them after the projections and before the output
 // projection); it must leave q, k and v readable by nothing that outlives the call.
 struct AttentionCall {

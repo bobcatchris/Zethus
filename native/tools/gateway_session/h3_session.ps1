@@ -16,6 +16,8 @@ param(
     [string]$Attention = "flash",     # the studio's attention setting for the run: flash, sdpa, veda or auto
     [string]$Keyframes = "none",      # none | first | last | both  (first/last use a 1x1 picture: for the door, not the look)
     [int]$Steps = 8,
+    [int]$Frames = 22,                # pixel frames: 22 is the Z-143 anchor's clip (7 latent frames); 145 is 37 latent frames, the Veda plan's t37
+    [string]$Resolution = "832x480",
     [int]$CancelAfterSteps = 0,
     [switch]$Poststage,
     [string]$JobId = "",              # the staging directory's name (Temp\ipc_staging\<JobId>); default h3-e2e
@@ -45,7 +47,7 @@ try {
     $env:ZETHUS_PYTHON = $py
     $env:TEMP = Join-Path $root 'Temp'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
     $argList = @("$PSScriptRoot\h3_gateway_check.py", '--real', '--tag', $Tag, '--attention', $Attention, '--keyframes', $Keyframes,
-                 '--steps', "$Steps", '--timeout', "$TimeoutSec")
+                 '--steps', "$Steps", '--frames', "$Frames", '--resolution', $Resolution, '--timeout', "$TimeoutSec")
     if ($Poststage) { $argList += '--poststage' }
     if ($CancelAfterSteps -gt 0) { $argList += @('--cancel-after-steps', "$CancelAfterSteps") }
     if ($JobId) { $argList += @('--job-id', $JobId) }

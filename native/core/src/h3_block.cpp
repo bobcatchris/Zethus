@@ -424,7 +424,7 @@ Status H3Block::Impl::ensure_scratch(std::uint32_t tokens, std::uint32_t temb_ro
       {&fresh.k, T * in * a},
       {&fresh.v, T * in * a},
       {&fresh.sw, T * in * a},
-      {&fresh.core, T * in * a},
+      {&fresh.core, (T + 1) * in * a},  // one row more than the sequence: the sparse attention's scatter parks padding slots in it
       {&fresh.delta, T * D * a},
       {&fresh.g, T * F * a},
       {&fresh.u, T * F * a},
