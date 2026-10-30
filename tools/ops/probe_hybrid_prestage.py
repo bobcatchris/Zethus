@@ -537,6 +537,23 @@ def section_h3_prestage() -> None:
           str(staged_routed["hybrid_components"]))
     import shutil
     shutil.rmtree(staged_routed["staging"]["dir"], ignore_errors=True)
+    # the FastH3 Omni student (Lead directive 19:30) rides the same pre-stage: its
+    # family default is vsa, which stages as auto on today's core with the request
+    # recorded, and the manifest names the fasth3 family
+    staged_fasth3 = h3_hybrid.h3_prestage(
+        {**job, "model_id": "fasth3-omni-8-step-v1-pruned_rank8_int8_convrot",
+         "job_id": "h3_pre_fasth3"},
+        emit=lambda e: None, encode=fake_encode, draw=fake_draw, flush=fake_flush,
+        conditions=[], staging_root=ROOT)
+    check("a FastH3 Omni job rides the same pre-stage: vsa requested, auto on the wire",
+          staged_fasth3["staging"]["family"] == "h3_fasth3_omni"
+          and staged_fasth3["attention_requested"] == "vsa"
+          and staged_fasth3["attention_mode"] == "auto"
+          and json.loads(Path(staged_fasth3["staging"]["dir"], "manifest.json")
+                         .read_text(encoding="utf-8"))["family"] == "h3_fasth3_omni",
+          f"family {staged_fasth3['staging']['family']} / "
+          f"wire {staged_fasth3['attention_mode']}")
+    shutil.rmtree(staged_fasth3["staging"]["dir"], ignore_errors=True)
     spec = ZethusCoreClient._generate_spec(ZethusCoreClient.__new__(ZethusCoreClient),
                                            {**job, **staged})
     check("the handoff spec carries the v1.2 refs (tags, both noise tapes, condition, attention)",

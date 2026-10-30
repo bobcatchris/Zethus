@@ -197,7 +197,7 @@ def encode_prompt_standalone(prompt: str, items=(), note=None) -> dict:
 
 def _encode_prompt_worker(job: dict, note=None, items=()) -> dict:
     """The real encoder path: reuse the resident pipeline's own Qwen3-VL when one is
-    loaded (it is the same checkpoint the standalone load would read), else load
+    loaded (either H3 family - the encoder checkpoint is the same file), else load
     standalone. Only callable inside the worker (torch + the reference engine)."""
     import torch
 
@@ -205,19 +205,19 @@ def _encode_prompt_worker(job: dict, note=None, items=()) -> dict:
 
     prompt = job.get("prompt") or ""
     cache = next((c for c in engine_bridge.PipelineCache._instances
-                  if c.key == H3_FAMILY and c.handle), None)
+                  if c.key in (H3_FAMILY, "h3_fasth3_omni") and c.handle), None)
     if cache is not None:
-        handle = cache.ensure(H3_FAMILY, note)
+        handle = cache.ensure(cache.key, note)
         pipeline = handle.get("pipeline") or {}
         encoder = getattr(pipeline, "text_encoder", None)
         if encoder is None or not hasattr(encoder, "encode"):
-            raise RuntimeError(f"{H3_FAMILY}: no Qwen3-VL encoder on the resident pipeline, "
+            raise RuntimeError(f"{cache.key}: no Qwen3-VL encoder on the resident pipeline, "
                                "so the hybrid pre-stage cannot reproduce the pipeline's material")
         with torch.no_grad():
             context, tags = encoder.encode(prompt, list(items or ()),
                                            pipeline.device, pipeline.dtype)
         return {"context": context.detach().to("cpu"), "token_tags": tags.detach().to("cpu"),
-                "prompt": prompt, "family": H3_FAMILY}
+                "prompt": prompt, "family": cache.key}
     return encode_prompt_standalone(prompt, items, note)
 
 
@@ -308,7 +308,14 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     directory = staging.stage_dir(root, job_id)
     note = None if emit is None else (lambda message: emit({"event": "model_load",
                                                             "job_id": job_id, "phase": message}))
-    spec = engine_bridge.FAMILY_SPECS[H3_FAMILY]
+    # the job's own family (h3_fl2va or h3_fasth3_omni): it decides the attention
+    # default and the manifest's family field; the staged components themselves are
+    # the same checkpoints for both (Qwen3-VL encoder, the two VAEs), so the fl2va
+    # spec's file names serve both
+    family = engine_bridge.resolve_family(job.get("model_id") or "") or H3_FAMILY
+    if family not in (H3_FAMILY, "h3_fasth3_omni"):
+        family = H3_FAMILY
+    spec = engine_bridge.FAMILY_SPECS.get(family) or engine_bridge.FAMILY_SPECS[H3_FAMILY]
     width, height = resolution_of(job, spec)
     fps = float(spec.get("fps") or 24.0)
     geometry = latent_geometry(job.get("frames"), height, width, fps)
@@ -356,19 +363,20 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
                            f"{noises['video_noise'].shape}, the geometry says {expected_video}")
 
     # what the job (or the family default) asks for, recorded for the receipt...
-    attention_requested = str(job.get("attention") or config.attention_for(H3_FAMILY))
-    # ...and what goes on the wire: the native core has no sparse attention module yet
-    # and refuses a veda request BY NAME (no silent fallback, Cursor 17:50 item B), so
-    # a native-routed job stages "auto" (dense flash on today's core) until the native
-    # Veda module lands; an explicit flash/sdpa choice passes through untouched
+    attention_requested = str(job.get("attention") or config.attention_for(family))
+    # ...and what goes on the wire: this core carries no sparse attention module yet
+    # and refuses veda AND vsa BY NAME (no silent fallback; Cursor 17:50 item B, the
+    # FastH3 directive adds vsa), so a native-routed job stages "auto" (dense flash on
+    # today's core) until the native Veda / VSA modules land; an explicit flash/sdpa
+    # choice passes through untouched
     attention_mode = attention_requested.strip().lower()
-    if attention_mode not in ("veda", "flash", "sdpa", "auto"):
+    if attention_mode not in ("veda", "vsa", "flash", "sdpa", "auto"):
         attention_mode = "auto"
-    if attention_mode == "veda":
+    if attention_mode in ("veda", "vsa"):
         attention_mode = "auto"
 
     staged: dict = {"staging": {"dir": str(directory), "prompt": states.get("prompt"),
-                                "family": H3_FAMILY, "seed": seed, "geometry": geometry,
+                                "family": family, "seed": seed, "geometry": geometry,
                                 "attention_mode": attention_mode,
                                 "attention_requested": attention_requested}}
     # top-level: the dispatch merges staged into the job, and the spec builder reads

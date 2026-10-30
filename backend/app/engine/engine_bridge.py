@@ -2313,7 +2313,11 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
     from .ipc import staging
 
     family = resolve_family(job.get("model_id") or "")
-    if family == "h3_fl2va":
+    # both H3 families share the hybrid handoff (Lead directive 2026-10-29 19:30):
+    # the same Qwen3-VL text encoder, token tags and CPU noise tape, staged by
+    # h3_hybrid for the FL2VA route and the FastH3 Omni route alike. A fasth3 job
+    # falling through to the Z-110 text-only path would stage the wrong material.
+    if family in ("h3_fl2va", "h3_fasth3_omni"):
         from . import h3_hybrid
         return h3_hybrid.h3_prestage(job, emit=emit, encode=encode, flush=flush,
                                      conditions=conditions, staging_root=staging_root,
