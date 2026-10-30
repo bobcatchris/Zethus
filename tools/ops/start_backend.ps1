@@ -118,6 +118,7 @@ $env:MIOPEN_CUSTOM_CACHE_DIR = Join-Path $T "miopen-cache"
 # Engine switches. The VRAM cap is deliberately NOT pinned here: the worker derives it from the installed
 # card (min(installed - 2048, 85 %), owner msg-010 item 3 / Z-052). ZETHUS_VRAM_CAP_MB still overrides it.
 if (-not $env:ZETHUS_HOLD_MARGIN_MB) { $env:ZETHUS_HOLD_MARGIN_MB = "2048" }
+if (-not $env:ZETHUS_SERVE_STUDIO) { $env:ZETHUS_SERVE_STUDIO = "1" }
 $env:ZETHUS_PORT = "$Port"
 $env:PYTHONUNBUFFERED = "1"
 
