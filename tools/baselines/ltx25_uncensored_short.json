@@ -1,0 +1,237 @@
+{
+  "schema": "zethus.baseline/1",
+  "workload": "ltx25-uncensored-short",
+  "family": "ltx25_uncensored",
+  "reviewed": {
+    "author": "Agent-Perf (ZCode Performance Engineer)",
+    "date": "2026-10-30",
+    "status": "frozen",
+    "plan": {
+      "doc": "ZETHUS-PERF-PLAN-Z153 (argon_performance_engineer_plan.md)",
+      "sections": [
+        "2.1 Checkpoint topology",
+        "2.2 Memory layout and Profile 4 streaming",
+        "2.4 Execution protocol",
+        "2.5 Baseline freeze specification"
+      ]
+    },
+    "note": "Frozen workload of the Z-153 Stage 1 bring-up: LTX 2.5 Extreme Uncensored Turbo v1.1 22B (GGUF Q6_K), the reference recipe's own prompt and geometry (defaults/ltx2_25_22B_uncensored_q6_k.json), fixed seed, 832x480, 17 frames, the locked distilled 8-step schedule, audio enabled, Profile 4. Like tools/baselines/ltx25_short.json this is the frozen record an optimization may not move; it is not a performance claim. The 'measured' block below is the evidence the bring-up produced, and the 'qualification' block records which of the plan's three Stage 1 invariants hold."
+  },
+  "frozen": {
+    "prompt": "A cinematic high-resolution close-up of a person standing on a foggy coastline during twilight, looking into the distance with subtle wind blowing through their hair, atmospheric lighting, photorealistic details.",
+    "negative_prompt": "",
+    "seed": 424242,
+    "width": 832,
+    "height": 480,
+    "frames": 17,
+    "fps": 24.0,
+    "steps": 8,
+    "solver": "distilled_8_steps_ancestral",
+    "guide_scale": 1.0,
+    "guide_phases": 2,
+    "alt_guide_scale": 1.0,
+    "alt_scale": 0.0,
+    "attention": "flash",
+    "memory_profile": 4,
+    "vram_shared_limit_mb": 0.0,
+    "audio": {
+      "enabled": true,
+      "sample_rate": 48000
+    },
+    "export": {
+      "container": "mp4",
+      "codec": "h264",
+      "pix_fmt": "yuv420p",
+      "audio_codec": "aac",
+      "faststart": true
+    }
+  },
+  "frozen_sources": {
+    "prompt": "defaults/ltx2_25_22B_uncensored_q6_k.json (the checkpoint's reference recipe)",
+    "geometry": "defaults/ltx2_25_22B_uncensored_q6_k.json (\"832x480 for fast tests\"), video_length 17",
+    "steps": "defaults/ltx2_25_22B_uncensored_q6_k.json num_inference_steps 8; engine FAMILY_SPECS['ltx25_uncensored'].steps == 8",
+    "fps": "engine FAMILY_SPECS['ltx25_uncensored'].fps",
+    "frame_formula": "engine FAMILY_SPECS['ltx25_uncensored'].frame_formula == (8, 1), frame_min 17",
+    "solver": "engine FAMILY_SPECS['ltx25_uncensored'].gen_defaults.solver",
+    "guide_scale": "engine FAMILY_SPECS['ltx25_uncensored'].gen_defaults.guide_scale",
+    "attention": "defaults/ltx2_25_22B_uncensored_q6_k.json override_attention \"flash\"",
+    "memory_profile": "config.MEMORY_PROFILE_VIDEO_DEFAULT == 4 (video pipelines stream blocks; AGENTS.md rule 6)",
+    "vram_shared_limit_mb": "config.VRAM_SHARED_LIMIT_MB (AGENTS.md rule 4)",
+    "audio_sample_rate": "engine FAMILY_SPECS['ltx25_uncensored'].audio_sample_rate",
+    "seed": "chosen once and fixed; not tuned against any result",
+    "export": "backend/app/engine/exporter.py h264 defaults"
+  },
+  "manifest": {
+    "scope": "file_size only: this family loads a single-file GGUF transformer plus the LTX-2.5 distilled companion set, and no native manifest exists for it, so tensor/binding/config digests are deliberately absent rather than faked (the same honesty note as tools/baselines/ltx25_short.json). The transformer file's whole-file digest belongs in the content-addressed artifact store per plan 12.3.",
+    "resolver": "backend/app/engine/engine_bridge.py _ck(); the workspace store S:\\Zethus\\ckpts wins, the vendored engine's tree is the fallback",
+    "components": [
+      {
+        "id": "transformer",
+        "path": "ltx_video/ltx_2_5/ltx25_uncensored_v1.1-Q6_K.gguf",
+        "quant": "GGUF Q6_K",
+        "file_size": 17759973824
+      },
+      {
+        "id": "video_vae",
+        "path": "ltx_video/ltx_2_5/ltx-2.5-22b_video_vae_bf16.safetensors",
+        "file_size": 1452269922
+      },
+      {
+        "id": "audio_vae",
+        "path": "ltx_video/ltx_2_5/ltx-2.5-22b_audio_vae_bf16.safetensors",
+        "file_size": 106546028
+      },
+      {
+        "id": "vocoder",
+        "path": "ltx_video/ltx_2_5/ltx-2.5-22b_vocoder_bf16.safetensors",
+        "file_size": 258355696
+      },
+      {
+        "id": "text_embedding_projection",
+        "path": "ltx_video/ltx_2_5/ltx-2.5-22b_text_embedding_projection_bf16.safetensors",
+        "file_size": 2312126712
+      },
+      {
+        "id": "video_connector",
+        "path": "ltx_video/ltx_2_5/ltx-2.5-22b_video_embeddings_connector_int8_convrot.safetensors",
+        "file_size": 1615737560
+      },
+      {
+        "id": "audio_connector",
+        "path": "ltx_video/ltx_2_5/ltx-2.5-22b_audio_embeddings_connector_int8_convrot.safetensors",
+        "file_size": 405254656
+      },
+      {
+        "id": "spatial_upscaler",
+        "path": "ltx_video/upscalers/ltx-2.5-spatial-upscaler-x2-1.0_bf16.safetensors",
+        "file_size": 995778752
+      },
+      {
+        "id": "temporal_upscaler",
+        "path": "ltx_video/upscalers/ltx-2.5-temporal-upscaler-x2-1.0_bf16.safetensors",
+        "file_size": 261944000
+      },
+      {
+        "id": "text_encoder",
+        "path": "encoders/gemma4-12b-ltx-v1/gemma4-12b-ltx-v1_int8_convrot.safetensors",
+        "file_size": 12923893224
+      }
+    ]
+  },
+  "tolerances": {
+    "provisional": false,
+    "ratification": "Fixed before any optimization, as the plan requires (Z-153 section 2.5). An optimization may never widen its own tolerance; a change is a baseline update under plan 12.3 (reason, affected cells, old and new values, before/after receipts, reviewer approval).",
+    "memory": {
+      "vram_shared_mb_max": 0.0,
+      "vram_dedicated_peak_mb_max": 20876
+    },
+    "cancel": {
+      "cancel_latency_ms_max": 250
+    },
+    "video": {
+      "frame_count_exact": true,
+      "width_exact": true,
+      "height_exact": true,
+      "fps_exact": 24.0,
+      "audio_sample_rate_exact": 48000
+    }
+  },
+  "measured": {
+    "runs": [
+      {
+        "receipt": "outputs/receipts/20261030-011725_z153_s1_ltx25_uncensored_pass.json",
+        "job_id": "zethus_job_40595941f84",
+        "clip": "outputs/videos/20261030-061719_40595941f84_audio.mp4",
+        "outcome": "job_completed",
+        "execution_mode": "legacy",
+        "end_to_end_s": 103.08,
+        "load_s": 11.2,
+        "denoise_span_s": 80.77,
+        "denoise_step_s": [26.5019, 14.5636, 10.5849, 8.6402, 7.4416, 6.6888, 6.1185, 5.7108],
+        "peak_dedicated_mb": 3787.3,
+        "peak_shared_spill_mb": 0.0,
+        "vram_samples": 130,
+        "clip_bytes": 105040,
+        "note": "first job after a fresh worker: the 26.5 s first denoise step carries the cold cost (kernel compile / MIOpen find / first per-block GGUF dequant); the plateau is 5.7 s/step"
+      },
+      {
+        "receipt": "outputs/receipts/20261030-012157_z153_s1_ltx25_uncensored_pass.json",
+        "job_id": "zethus_job_4788623d0ba",
+        "clip": "outputs/videos/20261030-062151_4788623d0ba_audio.mp4",
+        "outcome": "job_completed",
+        "execution_mode": "legacy",
+        "end_to_end_s": 67.59,
+        "load_s": 11.7,
+        "denoise_span_s": 46.91,
+        "denoise_step_s": [6.3944, 4.7817, 4.2465, 3.9892, 3.8298, 3.7216, 3.6446, 3.5903],
+        "peak_dedicated_mb": 3787.3,
+        "peak_shared_spill_mb": 0.0,
+        "vram_samples": 80,
+        "clip_bytes": 105040,
+        "note": "same workload on the warm worker; the 3.59 s last step is the plateau"
+      }
+    ],
+    "phase_shape": {
+      "source": "Temp/z153_s1_run5.log (the driver's per-step lines carry the engine's own phase labels)",
+      "phases": [
+        "-- loading: Encoding Text Prompt (48 rows, 1.50 s -> 0.52 s, ~20 s)",
+        "-- denoising: Denoising (8 steps)",
+        "unnamed stage after denoising (3 steps, 4.24 / 3.92 / 3.81 s)",
+        "-- decoding_vae: VAE Decoding (3 steps, 0.34 / 0.63 s)"
+      ],
+      "audio_mux": "AAC 48 kHz stereo track present (ffprobe); the engine reports the mux on the terminal result"
+    },
+    "variance": "Two completed runs at the same workload differ by 1.5x end-to-end (103.1 s cold vs 67.6 s warm) and 1.6x on the denoise plateau (5.71 vs 3.59 s/step). The memory figures do not move at all (peak dedicated 3787.3 MB and spill 0.0 MB in both). The plan's claim discipline for a *speed* claim (2 warmups, >=5 measured runs, CV <= 3%) is therefore NOT met by this bring-up and is not claimed here; what is frozen is the workload and the memory/cancel tolerances, which both runs satisfy identically."
+  },
+  "qualification": {
+    "scope": "Z-153 Stage 1 invariants (plan section 2.4 step 4) as actually observed",
+    "invariants": [
+      {
+        "invariant": "peak dedicated VRAM <= 20876 MB",
+        "verdict": "PASS",
+        "evidence": "peak 3787.3 MB in both runs (vram event stream, 130 and 80 samples); cap 20876 MB from GET /api/v1/system/health limits.vram_dedicated_cap_mb (vram_cap_source 'card')"
+      },
+      {
+        "invariant": "shared memory spill strictly 0.0 MB",
+        "verdict": "PASS",
+        "evidence": "peak_shared_spill_mb 0.0 in both receipts; accounting 'pinned' (spill = process shared GPU memory - pinned host memory held - 256 MiB floor), engine raw shared figure 0.0 MB, pinned held 288.0 MB, guard allowance 544.0 MB; no vram_violation event"
+      },
+      {
+        "invariant": "Profile 4 (MMGP LowRAM_LowVRAM) with pinnedMemory=False",
+        "verdict": "PASS",
+        "evidence": "worker log: '***** Applying MMGP Memory Profile 4 - LowRAM_LowVRAM (v4.4.1) *****'; health limits.memory_profile 4; per-block streaming plan ('Async loading plan for model transformer: base size of 677.40 MB will be preloaded with a 302.02 MB async circular shuttle, prefetch window 1')"
+      },
+      {
+        "invariant": "FlashAttention hip_flash kernel runs on gfx1100 during LTX2.forward",
+        "verdict": "FAIL (as stated)",
+        "evidence": "The kernel itself is healthy on this card: app.kernels.hip_flash.available() True, wangp_wmma.fa_fwd present, attention() on the LTX head shape (1x512x32x128 bf16) returned True with stats {'calls': 1, 'declined': 0, 'errors': 0} and max abs error 2e-3 vs SDPA. But the LTX pipeline never calls it: no '[zethus.hip] from-scratch WMMA flash attention is being used' notice in the run's worker stdout, and an in-process check with _attention='flash' shows pay_attention on the LTX shape calling the *reference* flash_attn package exactly once ('[WanGP][Triton] ... attn_fwd' compiled) while hip_flash.stats stays {'calls': 0}. The reference package here is flash_attn 2.8.4 whose ROCm/HIP extension is absent ('flash_attn_2_cuda (which has ROCm/HIP kernels) not found, falling back to Triton implementation'). hip_flash is reached only from models/minimax_h3/rocm_tuning.py (H3) and shared/kernels/triton_attention.py (the sage1 dense fallback), so no LTX attention is served by it.",
+        "consequence": "LTX attention runs the reference Triton kernel, i.e. the ~55 TFLOP/s ceiling the from-scratch kernel exists to lift (its own header measures 76 TFLOP/s at the H3 shape a size up). Wiring shared.attention's 'flash' branch to the native kernel is an optimization with its own numerics qualification, so it is recorded here as the first Stage 2 candidate rather than changed inside a bring-up."
+      }
+    ],
+    "kernels_reported": {
+      "int8": "kitchen (Comfy Kitchen HIP)",
+      "fp8": "triton",
+      "fp8_scaled": "triton",
+      "gguf_dequant": "[GGUF] caching materialized CUDA weights for repeated linear calls; [GGUF][llama.cpp CUDA] kernels unavailable, using fallback",
+      "dtype_guards": {
+        "text embedding projection": "bfloat16, 1 call, 0 casts",
+        "video embeddings connector": "bfloat16, 1 call, 0 casts",
+        "audio embeddings connector": "bfloat16, 1 call, 0 casts"
+      }
+    },
+    "wiring_fixes_required_by_this_bring_up": [
+      {
+        "defect": "FAMILY_SPECS['ltx25_uncensored'].files['video_vae'] named ltx-2.5-22b_diffusion_video_vae_bf16.safetensors, which resolves in no store this install has; that file is the engine's optional NAD Diffusion Decoder system config, not a default companion",
+        "fix": "ltx-2.5-22b_video_vae_bf16.safetensors - the file engine models/ltx2/ltx2_handler.py names as video_vae for the ltx2_25_22B arch spec, and the one the distilled pipeline (which this recipe preloads) uses",
+        "commit": "landed in ad0acbf",
+        "receipt": "outputs/receipts/20261030-004612_z153_s1_ltx25_uncensored_fail.json"
+      },
+      {
+        "defect": "the .gguf file extension was never registered: prepare_environment() called quant_router.register_handler('shared.qtypes.gguf'), which only records a module name, while the extension table is filled at import time by shared/qtypes/gguf.py; the Q6_K checkpoint was therefore handed to the safetensors reader and died with UnicodeDecodeError: 'utf-8' codec can't decode byte 0xfd in position 0",
+        "fix": "prepare_environment() now imports the handler and calls quant_router.register_file_extension('gguf', it), as the reference engine does at startup in wgp.py",
+        "commit": "this landing",
+        "receipt": "outputs/receipts/20261030-005008_z153_s1_ltx25_uncensored_fail.json"
+      }
+    ]
+  }
+}
