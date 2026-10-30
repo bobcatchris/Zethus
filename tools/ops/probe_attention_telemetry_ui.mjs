@@ -222,6 +222,97 @@ if (timing !== null) {
   check("denoise dominates the run, as it should", shares[1] > 0.8, String(shares[1]));
 }
 
+// -----------------------------------------------------------------------------------------------------------
+// The first H3 hybrid run (Z-146, 18:35). A different shape from the Phase 2 receipt, and the one H3 shots
+// will keep producing, so it is worth pinning separately:
+//
+//   * the three post-stage figures ride FLAT on the result (`h3_hybrid.py` L629: `out.update({"vae_decode_ms":
+//     ..., "audio_vae_ms": ..., "mux_ms": ..., "component_routes": ...})`), not in a `timing` block;
+//   * `prestage_ms` and `denoise_ms` do not exist for H3 at all - the native core does not report them, so the
+//     popover must draw three phase rows and leave the other two out rather than showing zeros;
+//   * the step history is top-level `step_times_s` with the same cold first step (43.9 s against a ~4.6 s tail).
+//
+// The numbers are the run's own (read from the session receipt, which is tracked); only the *placement* is
+// reconstructed from the gateway's merge, and that line is named in the comment so it can be re-checked.
+// -----------------------------------------------------------------------------------------------------------
+console.log("\n== the H3 hybrid run (Z-146) ==");
+const h3Path = path.join(root, "outputs", "receipts", "20261029-183552_z146_h3_complete_session.json");
+check("the Z-146 H3 session receipt is on disk", fs.existsSync(h3Path), h3Path);
+if (fs.existsSync(h3Path)) {
+  const h3 = JSON.parse(fs.readFileSync(h3Path, "utf8"));
+  const post = h3.poststage ?? {};
+  // the wire shape `h3_hybrid.py` L629 produces: the three figures flat on the result
+  const h3Event = {
+    event: "job_completed",
+    job_id: h3.job_id,
+    result: {
+      family: h3.result.family,
+      execution_mode: h3.result.execution_mode,
+      steps: h3.result.steps,
+      frames: h3.result.frames,
+      component_routes: h3.result.component_routes,
+      vae_decode_ms: post.vae_decode_ms,
+      audio_vae_ms: post.audio_vae_ms,
+      mux_ms: post.mux_ms,
+    },
+    step_times_s: h3.step_times_s,
+  };
+  const h3Timing = lib.readShotTiming(h3Event);
+  check("the H3 result's flat phase figures are read", h3Timing !== null);
+  if (h3Timing !== null) {
+    check(
+      "it draws three phases, not five",
+      show(h3Timing.phases.map((p) => p.key)) === show(["vae", "audio", "mux"]),
+      show(h3Timing.phases.map((p) => p.key))
+    );
+    check(
+      "the figures are the run's own",
+      h3Timing.phases[0].ms === post.vae_decode_ms &&
+        h3Timing.phases[1].ms === post.audio_vae_ms &&
+        h3Timing.phases[2].ms === post.mux_ms,
+      show(h3Timing.phases.map((p) => p.ms))
+    );
+    check(
+      "no prestage or denoise row is invented for H3",
+      !h3Timing.phases.some((p) => p.key === "prestage" || p.key === "denoise")
+    );
+    check(
+      "the total is the three phases' sum, not a fabricated five-phase total",
+      Math.abs(h3Timing.totalMs - (post.vae_decode_ms + post.audio_vae_ms + post.mux_ms)) < 0.01,
+      String(h3Timing.totalMs)
+    );
+    check(
+      "the eight-step history is read from the top-level step_times_s",
+      h3Timing.stepCount === 8,
+      String(h3Timing.stepCount)
+    );
+    check(
+      "the cold first step (43.9 s) is dropped, leaving the ~4.6 s tail",
+      h3Timing.stepSeconds > 4.5 && h3Timing.stepSeconds < 4.8,
+      String(h3Timing.stepSeconds)
+    );
+    check(
+      "the converged figure is below the Phase 3 budget (7.47 s/step)",
+      h3Timing.stepSeconds <= 7.47,
+      String(h3Timing.stepSeconds)
+    );
+    const readout3 = lib.stepReadout(h3Timing);
+    check("the headline names the eight steps", readout3?.caption.includes("8 steps") === true, readout3?.caption);
+  }
+  // `attention_resolved` is only on the worker's `job_started` (worker.py L876); the session receipt does not
+  // capture it, so this run must show no badge rather than borrowing `result.attention.ran`.
+  check(
+    "an H3 receipt without attention_resolved shows no badge",
+    lib.readAttentionResolved(h3Event) === null && lib.attentionBadge(null) === null
+  );
+  check(
+    "the run's own attention block is not misread as the resolved stamp",
+    h3.result.attention !== undefined && lib.readAttentionResolved({ result: h3.result }) === null,
+    show(h3.result.attention)
+  );
+}
+
+
 console.log("\n== the converged rule ==");
 check("an empty history has no step time", lib.convergedStepSeconds([]) === null);
 check("a single step is its own figure", lib.convergedStepSeconds([12.5]) === 12.5);
