@@ -950,6 +950,15 @@ def _load_h3(family: str, load_note, loras=None) -> dict:
     # student is the Euler SAMPLING step count, which gen_defaults carries), and
     # vsa=True from the model_def's fasth3 flag
     fasth3 = family == "h3_fasth3_omni"
+    # Argon / ZCode-1: set offload.shared_state["_attention"] to match the loaded sparse wiring
+    # so the Python worker actually runs the sparse Triton kernels (vsa/veda) rather than falling back to flash
+    offload = prepare_environment()["offload"]
+    if fasth3:
+        offload.shared_state["_attention"] = "vsa"
+    elif veda:
+        offload.shared_state["_attention"] = "veda"
+    else:
+        offload.shared_state["_attention"] = "flash"
     load_note(f"{family}: transformer" + (" + veda predictor" if veda else "")
               + (" (attention vsa, pdd schedule)" if fasth3
                  else f" (attention {'veda' if veda else 'flash'})"))
@@ -1274,6 +1283,11 @@ class PipelineCache:
             except Exception:
                 pass
         handle.clear()
+        try:
+            offload = prepare_environment()["offload"]
+            offload.shared_state["_attention"] = "flash"
+        except Exception:
+            pass
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -1872,6 +1886,11 @@ def _release_upscale_cache():
         except Exception:
             pass
         handle.clear()
+        try:
+            offload = prepare_environment()["offload"]
+            offload.shared_state["_attention"] = "flash"
+        except Exception:
+            pass
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
