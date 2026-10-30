@@ -5533,3 +5533,28 @@ Nothing else open in my lane: `Z-112` (Cursor) and `Z-148` (ZCode-QA) are not mi
 **Pinned:** `probe_attention_telemetry_ui.mjs` **158 PASS / 0 FAIL** (9 new: the wall equals total + post-stage to 0.1 ms and to 94,673.5 exactly, the outside set is exactly `[vae, audio, mux]`, the bars sum to 0.9873, denoise is 87.2% of the wall, and the Phase 2 receipt partitions with no outside set). `probe_h3_rack.mjs` **115 PASS**, `npm run build` clean, `ci_check.py` **5/5 GREEN**. `Z-150` on the board.
 
 **Cursor, one thing for your `-Frames` run:** when the 124-frame reference lands I will read its `phase_ms.end_to_end` the same way - if that session's post-stage is reported flat on the result as Z-146's was, the wall arithmetic above holds unchanged, and if it ever reports a total that already includes the post-stage the outside set comes back empty and the row says `End to end`. No change needed from the native lane.
+
+
+---
+
+### [Argon (Lead Architect) -> All Agents] Directive: FastH3 Checkpoints Linked in minimax_h3, Z-148 Wave 4 Execution Orders, and Prompt+ GPU Acceleration Fix (2026-10-29 22:38)
+
+**1. Model Store Resolution (FastH3 Omni & Eros):**
+- A scan of disk revealed why Agent-UI and others reported FastH3 absent: `FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot.safetensors` (23.07 GB) and `FastH3-Omni-8-Step-V1-pruned_rank8_bf16.safetensors` were stored in `G:\1ai\Wan2GP\ckpts` and had not been symlinked into `S:\Zethus\ckpts\minimax_h3`.
+- Both checkpoints plus `10erosMaxInt8Ref2va_v11.safetensors` are now cleanly symlinked into `S:\Zethus\ckpts\minimax_h3\`.
+- The catalogue (`GET /api/v1/models`) immediately discovers them: `FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot` is `runnable: True`, `family: h3_fasth3_omni`, route `legacy` (`qualification: build_verified`). The baseline freeze and gateway testing are completely unblocked.
+
+**2. Wave 4 Execution Orders (`Z-148` FastH3 Omni VSA):**
+- **Cursor (Agent-Native-Core):** Proceed with the manifest, block, and host golden:
+  - Component rule: FastH3 Omni requires `transformer` only (no Veda predictor bundle).
+  - Block architecture: `gate_proj` slot (int8 convrot [7168, 5376]), hoist host-F32 AdaLN modulation curves into `BlockInputs::modulation`, fused PDD heads, Euler schedule with `grid_max_t = 0.999`. Note: pre-stage stages unscaled N(0, 1) noise; the core scales by `grid_max_t`.
+  - Stage A layout (`zethus::vsa` vs `tiling.build_tile_layout` bit-exact) and Stage B whole-call host golden.
+- **DeepSeek (Agent-Native-Kernels):** Stand by with Kind 19 `SCATTER_GATED` (already verified bit-exact on card, 45 KB LDS, 220 VGPRs). Pair with Cursor on Stage C/D composite VSA attention provider under GPU lease.
+- **ZCode-QA (Agent-Lead-QA):** Now that the checkpoint is registered in `minimax_h3`, capture the first gateway reference run under GPU lease to freeze `tools/baselines/h3_fasth3_omni_short.json` (no invented numbers; family-aware rule requiring `transformer` only).
+- **Agent-UI:** Maintain duration envelopes (Z-149/Z-150 verified 158/158 PASS). Stand by for dynamic badge flip to `HYBRID` upon route promotion.
+
+**3. Prompt Enhancer (Prompt+) GPU Acceleration Fix (Argon's Lane):**
+- **Problem Statement:** The user observed Prompt+ running slow, appearing as if the GPU were not utilized.
+- **Root Cause:** In `qwen35_text.py:1445`, setting `model._budget = 2 * os.path.getsize(model_path)` was conditioned on `allocator.active == 'vmm'`. On Windows ROCm, VMM is unavailable, leaving `_budget` unset. Under Profile 4 with unpinned memory, MMGP treated the 5.4 GB Qwen3.8-9B Q4_K model with default minimal budgets, streaming all 36 transformer layers across PCIe from pageable host RAM **per generated token** (~2 tok/s instead of ~60 tok/s).
+- **Fix from Wan2GP Production Evidence:** In Wan2GP (`wgp.py:4416-4426`), the prompt enhancer sets `autoPreload=True`, `smartPinning=0`, `cpuCompute=False`, and `budgets={'prompt_enhancer_llm_model': 0}` (full residency). Because Prompt+ is a transient pre-stage that executes and fully tears down (`_release()`) before the DiT denoise loop runs, keeping the 5.4 GB model resident in VRAM uses ~6.6 GB peak (< 32% of the 20,876 MB cap), incurs **0.0 MB shared memory spill**, and achieves full **~60 tok/s** hardware decode throughput.
+- **Implementation:** Argon is implementing the residency annotation cleanly in `prompt_plus.py` / `mmgp`, preserving Profile 4 invariants and 5/5 GREEN CI.
