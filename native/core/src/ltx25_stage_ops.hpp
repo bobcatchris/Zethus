@@ -219,6 +219,19 @@ class StageOps {
   enum class SwigluSupport : std::uint8_t { Unknown, Yes, No };
   SwigluSupport swiglu_support{SwigluSupport::Unknown};
   Status probe_swiglu();
+
+  // ABI 1.14's CONVERT_ROWS: dst[rows, cols] (type `to`) = src[rows, cols] (type `from`), F32 or BF16 each. With `factor` and `shift` (float32,
+  // [cols] each) given, x * factor + shift in between, as two float32 operations rounded each, then one rounding to `to`: what the host passes
+  // over the embeddings and the heads' inputs compute, on rows that never leave the device. Errc::Unsupported means the backend does not run
+  // this pair of types (probe_convert_rows has said so before).
+  Status convert_rows(const BufferRef& src, DType from, const BufferRef& dst, DType to, std::uint64_t rows, std::uint64_t cols,
+                      const BufferRef* factor = nullptr, const BufferRef* shift = nullptr);
+  // Whether the backend has CONVERT_ROWS between float32 and the activation type, both ways and with the affine step: unknown until
+  // probe_convert_rows has asked. It asks with small operations on scratch buffers (whose contents it does not set) and never fails because
+  // the operation is missing, only when the scratch cannot be allocated.
+  enum class ConvertSupport : std::uint8_t { Unknown, Yes, No };
+  ConvertSupport convert_support{ConvertSupport::Unknown};
+  Status probe_convert_rows();
   // dst[rows, ffn] = silu(gate) * value for a W8A8 layer of 2 * ffn output rows whose first `ffn` rows are the gate half and the last `ffn` the
   // value half (fc1): the two int32 products land in `acc` and `acc2` (ensure_acc and ensure_acc2 have sized them, for a chunk of rows) and one
   // SWIGLU_ACC per chunk of rows forms the activation. The bits are those of int8_product for each half, a SiLU and a product.

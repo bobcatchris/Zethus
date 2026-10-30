@@ -260,6 +260,20 @@ struct H3Transformer::Impl {
   };
   std::optional<Job> job;
 
+  // ABI 1.14's CONVERT_ROWS in use (TransformerOptions::convert_rows), decided once when the transformer is made. The embeddings then stay on the
+  // device and the heads' inputs are formed there; a step with an observer takes the host passes whatever this says, since the observer is
+  // handed the host's copies of those tensors.
+  bool device_convert{false};
+  bool convert_on_device() const { return device_convert && !options.observe; }
+  // A run of rows of the sequence.
+  struct RowSpan {
+    std::uint64_t first;
+    std::uint64_t rows;
+  };
+  // The rows that are neither the audio's nor the target video's (the text and the keyframes, wherever the layout puts them): the staging holds
+  // them final, and the device path sends just these up at a step's start.
+  static std::vector<RowSpan> static_spans(const PackedLayout& layout);
+
   Error wrap(const char* what, Error e) const { return ops.stage_error(what, std::move(e)); }
   bool cancelled(const char* site) const { return ask_cancel(options.cancel, site); }
   // A poll inside the host's long stretches, the embeddings and the heads (each is a download of hundreds of megabytes and a loop over it,
@@ -452,6 +466,19 @@ Status H3Transformer::Impl::widen_rows(const host::Buffer& narrow, const host::B
   host::trace_mark("widen_down_decode_us", static_cast<std::uint32_t>(down_s * 1e6), static_cast<std::uint32_t>(decode_s * 1e6));
   host::trace_mark("widen_affine_up_us", static_cast<std::uint32_t>(affine_s * 1e6), static_cast<std::uint32_t>(up_s * 1e6));
   return {};
+}
+
+std::vector<H3Transformer::Impl::RowSpan> H3Transformer::Impl::static_spans(const PackedLayout& layout) {
+  std::array<RowSpan, 2> moving{{{layout.audio_start, layout.audio_rows}, {layout.video_start, layout.video_rows}}};
+  if (moving[1].first < moving[0].first) std::swap(moving[0], moving[1]);
+  std::vector<RowSpan> spans;
+  std::uint64_t at = 0;
+  for (const RowSpan& span : moving) {
+    if (span.first > at) spans.push_back({at, span.first - at});
+    at = std::max<std::uint64_t>(at, span.first + span.rows);
+  }
+  if (layout.tokens > at) spans.push_back({at, layout.tokens - at});
+  return spans;
 }
 
 // The engine's MiniMaxH3Model._time_embedding with an AdaLN curve table, on every distinct timestep, in float32:
@@ -924,8 +951,22 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
   if (Status s = note("time_embedding", temb.value()); !s.ok()) return std::move(s).take_error();
   host::trace_mark("emb_time");
 
-  // the target's patch embeddings go into the staging beside the text and keyframe rows, and the whole sequence to the device
-  // (the embeddings stay on the device after their product and come back a slice of rows at a time, into the staging: see stage_rows)
+  // The sequence is formed in the hidden buffer on the device. Two ways, with the same bits:
+  //   on the device (ABI 1.14's CONVERT_ROWS): the text and keyframe rows go up from the staging, where they are final, and each patch embedding
+  //   is rounded to the activation type straight into its place in the hidden buffer, behind the product that made it, with nothing leaving the
+  //   device (the embeddings are 440 MB of float32);
+  //   on the host: the embeddings come back a slice of rows at a time and are rounded into the staging beside the text and keyframe rows (see
+  //   stage_rows), and the whole sequence goes up. An observer, or a backend without the operation, has this.
+  const bool convert = convert_on_device();
+  if (convert) {
+    for (const RowSpan& span : static_spans(layout)) {
+      const std::uint64_t at = span.first * row_bytes();
+      const std::span<const std::byte> rows_bytes = std::span<const std::byte>(j.staging).subspan(static_cast<std::size_t>(at),
+                                                                                                   static_cast<std::size_t>(span.rows * row_bytes()));
+      if (Status s = ctx->upload(*j.hidden, at, rows_bytes); !s.ok()) return wrap("hidden", std::move(s).take_error());
+    }
+    host::trace_mark("emb_static");
+  }
   {
     Result<std::vector<float>> tokens = patchify_video(video_latent, F, H, W);
     if (!tokens) return std::move(tokens).take_error();
@@ -934,32 +975,50 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
     Result<const host::Buffer*> embeds = linear32_device(*video_patch, tokens.value(), layout.video_rows);
     if (!embeds) return wrap("video embedding", std::move(embeds).take_error());
     host::trace_mark("emb_gemm");
-    std::vector<float> kept;  // the observer's copy, made only for an observer
-    if (Status s = stage_rows(j, layout.video_start, *embeds.value(), layout.video_rows, "with video embeddings on the host",
-                              options.observe ? &kept : nullptr);
-        !s.ok()) {
-      return std::move(s).take_error();
+    if (convert) {
+      if (Status s = ops.convert_rows({embeds.value(), 0}, DType::F32, {&*j.hidden, layout.video_start * row_bytes()}, act, layout.video_rows, D);
+          !s.ok()) {
+        return wrap("video embedding", std::move(s).take_error());
+      }
+      host::trace_mark("emb_converted");
+    } else {
+      std::vector<float> kept;  // the observer's copy, made only for an observer
+      if (Status s = stage_rows(j, layout.video_start, *embeds.value(), layout.video_rows, "with video embeddings on the host",
+                                options.observe ? &kept : nullptr);
+          !s.ok()) {
+        return std::move(s).take_error();
+      }
+      host::trace_mark("emb_staged");
+      if (Status s = note("video_embeds", kept); !s.ok()) return std::move(s).take_error();
     }
-    host::trace_mark("emb_staged");
-    if (Status s = note("video_embeds", kept); !s.ok()) return std::move(s).take_error();
   }
   {
     Result<std::vector<float>> tokens = pack_audio(audio_latent, A);
     if (!tokens) return std::move(tokens).take_error();
+    // On the device the audio's tokens go up behind the video's product and its rounding (one stream: the upload waits for them).
     Result<const host::Buffer*> embeds = linear32_device(*audio_patch, tokens.value(), layout.audio_rows);
     if (!embeds) return wrap("audio embedding", std::move(embeds).take_error());
-    std::vector<float> kept;
-    if (Status s = stage_rows(j, layout.audio_start, *embeds.value(), layout.audio_rows, "with audio embeddings on the host",
-                              options.observe ? &kept : nullptr);
-        !s.ok()) {
-      return std::move(s).take_error();
+    if (convert) {
+      if (Status s = ops.convert_rows({embeds.value(), 0}, DType::F32, {&*j.hidden, layout.audio_start * row_bytes()}, act, layout.audio_rows, D);
+          !s.ok()) {
+        return wrap("audio embedding", std::move(s).take_error());
+      }
+    } else {
+      std::vector<float> kept;
+      if (Status s = stage_rows(j, layout.audio_start, *embeds.value(), layout.audio_rows, "with audio embeddings on the host",
+                                options.observe ? &kept : nullptr);
+          !s.ok()) {
+        return std::move(s).take_error();
+      }
+      if (Status s = note("audio_embeds", kept); !s.ok()) return std::move(s).take_error();
     }
-    if (Status s = note("audio_embeds", kept); !s.ok()) return std::move(s).take_error();
   }
-  if (Status s = cancel_point("before the sequence goes to the device"); !s.ok()) return std::move(s).take_error();
-  if (Status s = ctx->upload(*j.hidden, 0, j.staging); !s.ok()) return wrap("hidden", std::move(s).take_error());
-  if (options.observe) {
-    if (Status s = note("hidden", decode(act, j.staging)); !s.ok()) return std::move(s).take_error();
+  if (!convert) {
+    if (Status s = cancel_point("before the sequence goes to the device"); !s.ok()) return std::move(s).take_error();
+    if (Status s = ctx->upload(*j.hidden, 0, j.staging); !s.ok()) return wrap("hidden", std::move(s).take_error());
+    if (options.observe) {
+      if (Status s = note("hidden", decode(act, j.staging)); !s.ok()) return std::move(s).take_error();
+    }
   }
   timings.embed_s = seconds_since(started);
   host::trace_mark("embed_end");
@@ -1170,6 +1229,29 @@ Status H3Transformer::Impl::final_layer(Job& j, std::span<const float> temb, std
     mod = uploaded.value();
   }
 
+  // With the widening on the device (ABI 1.14's CONVERT_ROWS) the curves' heads take their x * (1 + scale) + shift as a table of two float32
+  // vectors a head, [factor audio | shift audio | factor video | shift video], made from the same float32 modulation by the same float32 sum
+  // that the host pass forms its factor with.
+  const bool convert = convert_on_device();
+  const host::Buffer* affine = nullptr;
+  if (convert && curves) {
+    std::vector<float> table(4 * D);
+    for (std::uint64_t h = 0; h < 2; ++h) {
+      const float* shift = modulation.data() + (2 * h) * D;
+      const float* scale = modulation.data() + (2 * h + 1) * D;
+      float* factor_out = table.data() + (2 * h) * D;
+      float* shift_out = table.data() + (2 * h + 1) * D;
+      for (std::uint64_t c = 0; c < D; ++c) {
+        factor_out[c] = 1.0F + scale[c];
+        shift_out[c] = shift[c];
+      }
+    }
+    Result<const host::Buffer*> uploaded = ensure(slots.head_mod, 4 * D * kAuxBytes);
+    if (!uploaded) return wrap("head modulation", std::move(uploaded).take_error());
+    if (Status s = ops.upload_into(*uploaded.value(), kAux, table); !s.ok()) return wrap("head modulation", std::move(s).take_error());
+    affine = uploaded.value();
+  }
+
   // the normalized rows of each head (the hidden rows are read where they lie), as the engine rounds them to the activation type
   struct Head {
     Slot* norm;
@@ -1199,14 +1281,22 @@ Status H3Transformer::Impl::final_layer(Job& j, std::span<const float> temb, std
         return wrap(head.what, std::move(s).take_error());
       }
       host::trace_mark("head_norm", static_cast<std::uint32_t>(h));
-      const float* shift = modulation.data() + (head.scale_row - 1) * D;
-      const float* scale = modulation.data() + head.scale_row * D;
-      std::vector<float> factor(D);
-      for (std::uint64_t c = 0; c < D; ++c) factor[c] = 1.0F + scale[c];
       Result<const host::Buffer*> staged = ensure(*head.norm32, head.rows * D * sizeof(float));
       if (!staged) return wrap(head.what, std::move(staged).take_error());
-      if (Status s = widen_rows(*norm.value(), *staged.value(), head.rows, factor.data(), shift, "with a head's rows on the host"); !s.ok()) {
-        return s;
+      if (convert) {
+        const BufferRef factor{affine, static_cast<std::uint64_t>(2 * h) * D * kAuxBytes};
+        const BufferRef shift{affine, static_cast<std::uint64_t>(2 * h + 1) * D * kAuxBytes};
+        if (Status s = ops.convert_rows({norm.value(), 0}, act, {staged.value(), 0}, DType::F32, head.rows, D, &factor, &shift); !s.ok()) {
+          return wrap(head.what, std::move(s).take_error());
+        }
+      } else {
+        const float* shift = modulation.data() + (head.scale_row - 1) * D;
+        const float* scale = modulation.data() + head.scale_row * D;
+        std::vector<float> factor(D);
+        for (std::uint64_t c = 0; c < D; ++c) factor[c] = 1.0F + scale[c];
+        if (Status s = widen_rows(*norm.value(), *staged.value(), head.rows, factor.data(), shift, "with a head's rows on the host"); !s.ok()) {
+          return s;
+        }
       }
       host::trace_mark("head_widen", static_cast<std::uint32_t>(h));
       source = staged.value();
@@ -1224,7 +1314,11 @@ Status H3Transformer::Impl::final_layer(Job& j, std::span<const float> temb, std
         // the engine takes the narrow normalized rows to float32 before the float32 head
         Result<const host::Buffer*> staged = ensure(*head.norm32, head.rows * D * sizeof(float));
         if (!staged) return wrap(head.what, std::move(staged).take_error());
-        if (Status s = widen_rows(*norm.value(), *staged.value(), head.rows, nullptr, nullptr, "with a head's rows on the host"); !s.ok()) {
+        if (convert) {
+          if (Status s = ops.convert_rows({norm.value(), 0}, act, {staged.value(), 0}, DType::F32, head.rows, D); !s.ok()) {
+            return wrap(head.what, std::move(s).take_error());
+          }
+        } else if (Status s = widen_rows(*norm.value(), *staged.value(), head.rows, nullptr, nullptr, "with a head's rows on the host"); !s.ok()) {
           return s;
         }
         source = staged.value();
@@ -1285,6 +1379,28 @@ Result<H3Transformer> H3Transformer::create(host::Context& context, const Transf
 
   auto impl = std::make_unique<Impl>(context, dims, activation, weights, std::move(options));
   if (Status s = impl->load_resident(); !s.ok()) return std::move(s).take_error();
+
+  // ABI 1.14's CONVERT_ROWS (TransformerOptions::convert_rows): the option, else the diagnostic environment variable, else wherever the backend
+  // has the operation between float32 and this activation type. A step that has an observer still takes the host passes (convert_on_device).
+  {
+    using Mode = TransformerOptions::ConvertRows;
+    Mode mode = impl->options.convert_rows;
+    if (mode == Mode::Auto) {
+      if (const char* text = std::getenv("ZETHUS_H3_CONVERT_ROWS"); text != nullptr) {
+        const std::string_view named(text);
+        if (named == "off") mode = Mode::Off;
+        if (named == "on") mode = Mode::On;
+      }
+    }
+    if (mode != Mode::Off) {
+      if (Status s = impl->ops.probe_convert_rows(); !s.ok()) return impl->wrap("CONVERT_ROWS", std::move(s).take_error());
+      impl->device_convert = impl->ops.convert_support == StageOps::ConvertSupport::Yes;
+      if (!impl->device_convert && mode == Mode::On) {
+        return make_error(Errc::Unsupported,
+                          strf("H3 transformer: CONVERT_ROWS was asked for, and the backend has none between float32 and %s", dtype_name(activation)));
+      }
+    }
+  }
 
   // the streaming block starts as block 0
   {

@@ -153,6 +153,15 @@ struct TransformerOptions {
   // for the whole of a pass over the matrix. 0 = a slice is about 24 MiB of float32 values; a test sets a small one to make a matrix many slices.
   // The values are the same whatever the size, bit for bit.
   std::uint64_t host_slice_bytes{0};
+  // ABI 1.14's CONVERT_ROWS. The patch embeddings stay on the device: the video's and the audio's rows are rounded to the activation type straight
+  // into the hidden buffer (the host passes brought them down a slice of rows at a time, rounded them into the staging and sent the whole
+  // sequence up again), and the heads' inputs are formed there too (the normalized rows widened to float32, with the head's x * (1 + scale) +
+  // shift: the host passes brought them down, widened them and sent them up again): 0.11 to 0.13 s a step each, the card idle. Auto = where the
+  // backend has the operation for the activation type and nothing observes the tensors (an `observe` callback wants the host's copies, and keeps
+  // the host passes); Off = the host passes, a diagnostic; On = the operation, or an error. ZETHUS_H3_CONVERT_ROWS=off|on settles an Auto. The
+  // values are the same either way, bit for bit.
+  enum class ConvertRows : std::uint8_t { Auto, Off, On };
+  ConvertRows convert_rows{ConvertRows::Auto};
 };
 
 struct JobInputs {

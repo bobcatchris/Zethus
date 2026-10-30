@@ -717,6 +717,43 @@ Status StageOps::probe_swiglu() {
   return ctx->synchronize();
 }
 
+Status StageOps::convert_rows(const BufferRef& src, DType from, const BufferRef& dst, DType to, std::uint64_t rows, std::uint64_t cols,
+                              const BufferRef* factor, const BufferRef* shift) {
+  if ((factor == nullptr) != (shift == nullptr)) {
+    return make_error(Errc::Internal, "convert_rows was given a factor without a shift, or a shift without a factor");
+  }
+  rotation.valid = false;  // `dst` may be a buffer whose rotation is cached
+  zethus_op_desc d = op_desc(ZETHUS_OP_CONVERT_ROWS, to, rows, cols);
+  d.aux_dtype = code(from);
+  if (factor == nullptr) return run_op(d, {src, dst});
+  d.flags = ZETHUS_CONVERT_AFFINE;
+  return run_op(d, {src, dst, *factor, *shift});
+}
+
+Status StageOps::probe_convert_rows() {
+  if (convert_support != ConvertSupport::Unknown) return {};
+  convert_support = ConvertSupport::No;
+  if (act != DType::F32 && act != DType::BF16) return {};
+
+  // 16 rows of 16 columns: the width is a loop; what is asked is whether the backend takes the operation for these types. The scratch is not
+  // initialised (the conformance suites hold what it computes).
+  constexpr std::uint64_t kRows = 16, kCols = 16;
+  const auto make = [this](std::uint64_t bytes) { return ctx->allocate(std::max<std::uint64_t>(bytes, 16)); };
+  Result<host::Buffer> narrow = make(kRows * kCols * act_bytes()), wide = make(kRows * kCols * sizeof(float)), factor = make(kCols * kAuxBytes),
+                       shift = make(kCols * kAuxBytes);
+  for (const Result<host::Buffer>* buffer : {&narrow, &wide, &factor, &shift}) {
+    if (!*buffer) return Status(Error(buffer->error()));
+  }
+  const BufferRef narrow_ref{&narrow.value(), 0}, wide_ref{&wide.value(), 0}, factor_ref{&factor.value(), 0}, shift_ref{&shift.value(), 0};
+  // the embeddings (float32 to the activation type), then the heads' rows (the activation type to float32: plain, and with the affine step)
+  if (convert_rows(wide_ref, DType::F32, narrow_ref, act, kRows, kCols).ok() && convert_rows(narrow_ref, act, wide_ref, DType::F32, kRows, kCols).ok() &&
+      convert_rows(narrow_ref, act, wide_ref, DType::F32, kRows, kCols, &factor_ref, &shift_ref).ok()) {
+    convert_support = ConvertSupport::Yes;
+  }
+  // the probe's work is queued on the stream and reads the scratch about to go
+  return ctx->synchronize();
+}
+
 Status StageOps::int8_swiglu(const LinearDevice& layer, const BufferRef& input, std::uint64_t rows, std::uint64_t ffn, const BufferRef& dst) {
   if (!layer.int8 || !layer.wscale) return make_error(Errc::Internal, "int8_swiglu was asked of a layer that is not a W8A8 layer");
   if (!acc || !acc2 || !qscale) return make_error(Errc::Internal, "the W8A8 scratch (the two int32 sums, the row scales) does not exist");

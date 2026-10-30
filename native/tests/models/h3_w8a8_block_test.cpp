@@ -1214,14 +1214,17 @@ ZT_TEST(h3_w8a8, a_matrix_that_crosses_between_the_device_and_the_host_in_slices
   host::Context ctx = mock_context();
 
   // the patch embeddings come back to the host, and the heads' inputs go from it, a matrix of the sequence's size each: the whole of it in the
-  // default (the slices are 24 MiB, far more than this model has), and a row at a time here
+  // default (the slices are 24 MiB, far more than this model has), and a row at a time here. (That is the host passes: ABI 1.14's CONVERT_ROWS does
+  // both on the device, and has the next test.)
   int whole_polls = 0, row_polls = 0;
   TransformerOptions whole = streaming_options(true);
+  whole.convert_rows = TransformerOptions::ConvertRows::Off;
   whole.cancel = [&] {
     ++whole_polls;
     return false;
   };
   TransformerOptions rows = streaming_options(true);
+  rows.convert_rows = TransformerOptions::ConvertRows::Off;
   rows.host_slice_bytes = 1;
   rows.cancel = [&] {
     ++row_polls;
@@ -1237,6 +1240,96 @@ ZT_TEST(h3_w8a8, a_matrix_that_crosses_between_the_device_and_the_host_in_slices
   // a poll after every slice but the last of each of the four matrices (the video and the audio embeddings, the two heads' inputs)
   ZT_CHECK(row_polls > whole_polls + 8);
   std::printf("  polls of two steps: %d whole, %d by the row\n", whole_polls, row_polls);
+}
+
+ZT_TEST(h3_w8a8, the_embeddings_and_the_heads_inputs_formed_on_the_device_are_the_host_passes_bit_for_bit) {
+  const TransformerDims dims = streaming_dims();
+  StreamingModel model(dims, 9);
+  const JobData job = make_job(dims, 89);
+  const StepData step = make_step(job.spec, 90, 0.65F, 0.4F);
+  host::Context ctx = mock_context();
+  using Convert = TransformerOptions::ConvertRows;
+
+  // The host passes ask the cancel callback after every slice of rows (a row a slice here); the device path has no stretch to ask in, so its
+  // count of asks is the proof of which way a run went.
+  int host_polls = 0, device_polls = 0, auto_polls = 0;
+  const auto counted = [](Convert mode, int& polls) {
+    TransformerOptions options = streaming_options(true);
+    options.convert_rows = mode;
+    options.host_slice_bytes = 1;
+    options.cancel = [&polls] {
+      ++polls;
+      return false;
+    };
+    return options;
+  };
+  const Steps by_host = run_steps(ctx, model, dims, job, step, counted(Convert::Off, host_polls), 2);
+  const Steps on_device = run_steps(ctx, model, dims, job, step, counted(Convert::On, device_polls), 2);
+  ZT_REQUIRE_EQ(by_host.video.size(), 2u);
+  ZT_REQUIRE_EQ(on_device.video.size(), 2u);
+  for (std::size_t i = 0; i < 2; ++i) {
+    ZT_CHECK(on_device.video[i] == by_host.video[i]);
+    ZT_CHECK(on_device.audio[i] == by_host.audio[i]);
+  }
+  ZT_CHECK(!by_host.video[0].empty());
+  ZT_CHECK(std::any_of(by_host.video[0].begin(), by_host.video[0].end(), [](float v) { return v != 0.0F; }));
+  ZT_CHECK(device_polls + 8 < host_polls);  // the four matrices of each step, a row at a time, are not crossed on the device
+  std::printf("  polls of two steps: %d on the host, %d on the device\n", host_polls, device_polls);
+
+  // Auto is the device path where the backend has the operation, and the diagnostic variable settles it
+  {
+    const Steps automatic = run_steps(ctx, model, dims, job, step, counted(Convert::Auto, auto_polls), 2);
+    for (std::size_t i = 0; i < 2; ++i) {
+      ZT_CHECK(automatic.video[i] == by_host.video[i]);
+      ZT_CHECK(automatic.audio[i] == by_host.audio[i]);
+    }
+    ZT_CHECK(auto_polls + 8 < host_polls);
+  }
+  {
+    EnvVariable variable("ZETHUS_H3_CONVERT_ROWS", "off");
+    int polls = 0;
+    const Steps off = run_steps(ctx, model, dims, job, step, counted(Convert::Auto, polls), 2);
+    ZT_CHECK(off.video[1] == by_host.video[1]);
+    ZT_CHECK(polls > device_polls + 8);  // the host passes
+  }
+  {
+    EnvVariable variable("ZETHUS_H3_CONVERT_ROWS", "off");
+    int polls = 0;
+    const Steps option_wins = run_steps(ctx, model, dims, job, step, counted(Convert::On, polls), 2);
+    ZT_CHECK(option_wins.video[1] == by_host.video[1]);
+    ZT_CHECK(polls + 8 < host_polls);  // an option that says so is not the variable's to undo
+  }
+
+  // a backend that lacks the operation: Auto keeps the host passes, On is an error that names it
+  {
+    EnvVariable refuse("ZETHUS_MOCK_REFUSE_OPS", std::to_string(static_cast<int>(ZETHUS_OP_CONVERT_ROWS)));
+    int polls = 0;
+    const Steps refused = run_steps(ctx, model, dims, job, step, counted(Convert::Auto, polls), 2);
+    for (std::size_t i = 0; i < 2; ++i) {
+      ZT_CHECK(refused.video[i] == by_host.video[i]);
+      ZT_CHECK(refused.audio[i] == by_host.audio[i]);
+    }
+    ZT_CHECK(polls > device_polls + 8);
+    int unused = 0;
+    Result<H3Transformer> asked = H3Transformer::create(ctx, dims, DType::BF16, model, counted(Convert::On, unused));
+    ZT_CHECK_ERR_MSG(asked, Errc::Unsupported, "CONVERT_ROWS");
+  }
+
+  // an observer is handed the host's copies of the embeddings and of the sequence, so it has the host passes whatever the option says
+  {
+    int polls = 0;
+    TransformerOptions options = counted(Convert::On, polls);
+    std::vector<std::string> seen;
+    options.observe = [&seen](std::string_view name, std::span<const float>) -> Status {
+      seen.emplace_back(name);
+      return {};
+    };
+    const Steps observed = run_steps(ctx, model, dims, job, step, options, 2);
+    for (std::size_t i = 0; i < 2; ++i) ZT_CHECK(observed.video[i] == by_host.video[i]);
+    ZT_CHECK(std::find(seen.begin(), seen.end(), "video_embeds") != seen.end());
+    ZT_CHECK(std::find(seen.begin(), seen.end(), "hidden") != seen.end());
+    ZT_CHECK(polls > device_polls + 8);
+  }
 }
 
 }  // namespace
