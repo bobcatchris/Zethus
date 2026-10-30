@@ -1,16 +1,21 @@
 # One leased LEGACY MiniMax H3 session with the latent dump on: lease -> gateway (no core, so the Python worker runs the job)
 # -> the studio's attention setting -> the frozen h3-short job through the runner -> teardown -> the dump compared with the
-# Z-143 anchor (Veda) and, when given, with a native run's latents.
+# Z-143 anchor (recorded as a Veda run; see "What -Attention veda runs" below) and, when given, with a native run's latents.
 #
-# Why it exists. Z-146's first native run (dense FLASH) came out at latent_cosine 0.979 against the Z-143 anchor, which is a Veda
-# run. The anchor cannot tell "the native pipeline differs from the engine" from "dense attention differs from Veda". The same
-# engine run with dense attention and the same seed can: native dense against legacy dense isolates the pipeline, legacy dense
-# against the Veda anchor measures the attention mode alone. Nothing in the repository is edited; the dump goes to Temp\golden.
+# Why it exists. Z-146's first native run (dense FLASH) came out at latent_cosine 0.979 against the Z-143 anchor. The anchor cannot
+# tell "the native pipeline differs from the engine" from "the attention mode differs". The same engine run with a known attention
+# and the same seed can: native dense against legacy dense isolates the pipeline, legacy against the anchor measures what the anchor
+# was run with. Nothing in the repository is edited; the dump goes to Temp\golden.
 #
 #   legacy dense (flash):   legacy_session.ps1 -Tag z146_legacy_flash -Attention flash -Native Temp\ipc_staging\h3-e2e
-#   legacy Veda at the 5 s product length (the engine's own sparse output, against which native Veda is measured; the Z-143 anchor
-#   is a 22-frame clip, so it is not used for another length):
+#   the legacy engine at the 5 s product length (the Z-143 anchor is a 22-frame clip, so it is not used for another length):
 #                           legacy_session.ps1 -Tag z126_legacy_veda_f124 -Attention veda -Frames 124 -Native Temp\ipc_staging\h3-f124-veda
+#   What "-Attention veda" runs. The studio's choice only decides which transformer the engine LOADS (Veda wiring plus predictor); the
+#   switch that turns the sparse attention on is offload.shared_state["_attention"], which engine_bridge.prepare_environment() sets to
+#   "flash" and nothing else sets again. The 124-frame session above printed the HIP flash kernel's note and no "Veda Triton Attention"
+#   line, i.e. it ran dense attention on the Veda-profile transformer. -ForceEngineAttention puts the engine's own sparse path on, through
+#   engine_attention_shim\sitecustomize.py (PYTHONPATH for this session's processes only; nothing under backend\ is edited):
+#                           legacy_session.ps1 -Tag z126_true_veda_f124 -Attention veda -ForceEngineAttention veda -Frames 124 -Native Temp\ipc_staging\h3-f124-veda
 #
 # Needs the ROCm interpreter (ZETHUS_PYTHON, default G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe). Do not start a native core.
 param(
@@ -19,7 +24,8 @@ param(
     [string]$Native = "",              # a directory holding the native run's video_latent.safetensors and audio_latent.safetensors
     [int]$Steps = 8,
     [int]$Frames = 22,                 # pixel frames; 22 is the Z-143 anchor's clip, 124 the 5 s product length (37 latent frames)
-    [int]$TimeoutSec = 1500
+    [int]$TimeoutSec = 1500,
+    [string]$ForceEngineAttention = "" # veda, vsa or flash: the engine's offload.shared_state["_attention"] for the run (see the header)
 )
 $ErrorActionPreference = 'Continue'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
@@ -28,8 +34,11 @@ $log = Join-Path $root "Temp\gateway_session\$Tag"
 New-Item -ItemType Directory -Force -Path $log | Out-Null
 if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = 'G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe' }
 # The 22-frame dump keeps its historical name; any other length gets the frame count in it, so a longer run never overwrites it.
-if ($Frames -eq 22) { $dump = Join-Path $root "Temp\golden\h3_short_legacy_${Attention}_latents.pt" }
-else { $dump = Join-Path $root "Temp\golden\h3_f${Frames}_legacy_${Attention}_latents.pt" }
+# A forced engine attention is part of the name: it is a different function from the same studio setting left alone.
+$what = $Attention
+if ($ForceEngineAttention) { $what = "${Attention}_forced_${ForceEngineAttention}" }
+if ($Frames -eq 22) { $dump = Join-Path $root "Temp\golden\h3_short_legacy_${what}_latents.pt" }
+else { $dump = Join-Path $root "Temp\golden\h3_f${Frames}_legacy_${what}_latents.pt" }
 $model = 'MiniMax-H3-FL2VA_int8_convrot'
 $prompt = 'a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air'
 
@@ -37,7 +46,7 @@ if (Get-Process zethus-core -ErrorAction SilentlyContinue) { "a zethus-core is r
 if (Get-NetTCPConnection -LocalPort 31100 -State Listen -ErrorAction SilentlyContinue) { "something already listens on 31100; refusing"; exit 4 }
 
 python tools/ops/gpu_lease.py status 2>&1 | Out-File "$log\lease_status_before.txt"
-python tools/ops/gpu_lease.py acquire --agent cursor --task "legacy H3 reference, attention $Attention, $Frames frames ($Tag)" --min-dedicated-mb 16000 --min-shared-mb 3500 --ttl 60
+python tools/ops/gpu_lease.py acquire --agent cursor --task "legacy H3 reference, attention $what, $Frames frames ($Tag)" --min-dedicated-mb 16000 --min-shared-mb 3500 --ttl 60
 if ($LASTEXITCODE -ne 0) { "lease not acquired (exit $LASTEXITCODE): not starting anything"; exit 3 }
 
 $failed = $false
@@ -47,6 +56,11 @@ try {
     $env:ZETHUS_GPU_LEASE_HELD = '1'
     $env:ZETHUS_PYTHON = $py
     $env:WGP_H3_DUMP_LATENTS = $dump
+    $savedPythonPath = $env:PYTHONPATH
+    if ($ForceEngineAttention) {
+        $env:ZETHUS_ENGINE_ATTENTION = $ForceEngineAttention
+        $env:PYTHONPATH = (Join-Path $PSScriptRoot "engine_attention_shim") + $(if ($savedPythonPath) { ";$savedPythonPath" } else { "" })
+    }
     $env:TEMP = Join-Path $root 'Temp'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
 
     "--- gateway"
@@ -68,6 +82,8 @@ try {
 finally {
     "--- teardown"
     Remove-Item Env:WGP_H3_DUMP_LATENTS -ErrorAction SilentlyContinue
+    Remove-Item Env:ZETHUS_ENGINE_ATTENTION -ErrorAction SilentlyContinue
+    if ($ForceEngineAttention) { if ($savedPythonPath) { $env:PYTHONPATH = $savedPythonPath } else { Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue } }
     Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
         Where-Object { $_.CommandLine -match 'uvicorn app\.main' } |
         ForEach-Object { taskkill /PID $_.ProcessId /T /F *> $null }
@@ -82,11 +98,11 @@ if (Test-Path $dump) {
     # The Z-143 anchor is a 22-frame clip: it is only a reference for a 22-frame run.
     if ($Frames -eq 22) {
         $anchor = Join-Path $root 'Temp\golden\h3_short_legacy_latents.pt'
-        "--- legacy $Attention against the Z-143 anchor (Veda): the attention mode alone"
+        "--- legacy $what against the Z-143 anchor"
         & $py native\tools\h3_latent_compare.py --candidate $dump --anchor $anchor --out (Join-Path $root "outputs\receipts\$(Get-Date -Format 'yyyyMMdd-HHmmss')_${Tag}_vs_veda_anchor.json")
     }
     if ($Native) {
-        "--- native run against legacy ${Attention}: the pipeline alone"
+        "--- native run against legacy ${what}: the pipeline alone"
         & $py native\tools\h3_latent_compare.py --video (Join-Path $Native 'video_latent.safetensors') --audio (Join-Path $Native 'audio_latent.safetensors') `
             --anchor $dump --out (Join-Path $root "outputs\receipts\$(Get-Date -Format 'yyyyMMdd-HHmmss')_${Tag}_native_vs_legacy.json")
     }
