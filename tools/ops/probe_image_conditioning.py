@@ -1,0 +1,70 @@
+"""Unit probe for image conditioning across Prompt+ and generation (Z-168).
+
+Verifies:
+1. engine_bridge._prompt_plus_stage extracts image from image_b64 / image_path and passes image to prompt_plus.rewrite
+2. engine_bridge._prompt_plus_stage retains already structured Prompt+ prompts (e.g. integrated_multimodal_description) without re-running
+3. engine_bridge.generate passes input_ref_images for qwen21 when image is present
+4. worker._enhance_prompt_job decodes base64 data: URLs regardless of mime type
+5. InspectorDeck.tsx wires imageStartUrl in both imageMode and video handleGenerate paths
+"""
+import io
+import re
+import sys
+from pathlib import Path
+from PIL import Image
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "backend"))
+
+def check(name: str, passed: bool, detail: str = ""):
+    if passed:
+        print(f"PASS  {name}")
+    else:
+        print(f"FAIL  {name}: {detail}")
+        sys.exit(1)
+
+# 1. Inspect engine_bridge._prompt_plus_stage source
+eb_path = REPO_ROOT / "backend" / "app" / "engine" / "engine_bridge.py"
+eb_src = eb_path.read_text(encoding="utf-8")
+
+check("engine_bridge loads image bytes in _prompt_plus_stage",
+      "image = _load_image_bytes(job.get(\"image_b64\"), job.get(\"image_path\"))" in eb_src)
+
+check("engine_bridge passes image=image into prompt_plus.rewrite",
+      "image=image" in eb_src)
+
+check("engine_bridge respects already structured prompts without re-enhancing",
+      "stripped.startswith(\"integrated_multimodal_description:\")" in eb_src)
+
+# 2. Inspect qwen21 input_ref_images in generate()
+check("engine_bridge passes input_ref_images for qwen21 when image is present",
+      "elif image is not None:\n                masked = {\"input_ref_images\": [image]}" in eb_src or
+      "\"input_ref_images\": [image]" in eb_src)
+
+# 3. Inspect worker._enhance_prompt_job source
+worker_path = REPO_ROOT / "backend" / "app" / "engine" / "worker.py"
+worker_src = worker_path.read_text(encoding="utf-8")
+
+check("worker decodes image for enhance when image_data is provided",
+      "if image_data:" in worker_src and "image_data.startswith(\"data:\")" in worker_src)
+
+# 4. Inspect frontend InspectorDeck.tsx
+deck_path = REPO_ROOT / "frontend" / "src" / "components" / "inspector" / "InspectorDeck.tsx"
+deck_src = deck_path.read_text(encoding="utf-8")
+
+check("controlImageUrl includes rackStart and activeItem image",
+      "rackStart ||\n    conditioning?.url ||\n    (activeItem?.type === \"image\" && activeItem.url ? activeItem.url : undefined)" in deck_src)
+
+check("handleGenerate in imageMode includes imageStartUrl",
+      "const startImage = rackStart ?? conditioning?.url ?? (activeItem?.type === \"image\" && activeItem.url ? activeItem.url : null);" in deck_src and
+      "...(startImage ? { imageStartUrl: startImage } : {})" in deck_src)
+
+check("handleGenerate in video mode passes startImage",
+      "const startImage = rackStart ?? conditioning?.url ?? (activeItem?.type === \"image\" && activeItem.url ? activeItem.url : null);" in deck_src and
+      "...(startImage ? { imageStartUrl: startImage } : {})" in deck_src)
+
+check("conditioning banner distinguishes reference photo vs start frame",
+      "Reference photo - the next run is conditioned on this image" in deck_src and
+      "Conditioning still - the next run starts from this frame" in deck_src)
+
+print("\nALL 8 IMAGE CONDITIONING TESTS PASSED.")

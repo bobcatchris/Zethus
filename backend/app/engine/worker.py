@@ -609,9 +609,9 @@ class EngineWorker:
         mode = job.get("mode", "text")
         image_data = job.get("image")
         image_obj = None
-        if mode == "text_image" and image_data:
+        if image_data:
             try:
-                if isinstance(image_data, str) and image_data.startswith("data:image"):
+                if isinstance(image_data, str) and image_data.startswith("data:"):
                     b64 = image_data.split(",", 1)[1]
                     image_obj = Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB")
                 elif isinstance(image_data, str) and os.path.isfile(image_data):

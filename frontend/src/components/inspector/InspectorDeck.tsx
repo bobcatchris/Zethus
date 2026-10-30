@@ -307,9 +307,9 @@ export function InspectorDeck({
   const rewrittenSeconds = activeItem?.promptEnhancerSeconds ?? null;
   const lastRewriteSeconds =
     items.find((it) => typeof it.promptEnhancerSeconds === "number")?.promptEnhancerSeconds ?? null;
-  const animating = conditioning !== null;
+  const animating = conditioning !== null && mode !== "image";
   const canAnimate = !!conditioning?.url;
-  const imageMode = mode === "image" && !animating;
+  const imageMode = mode === "image";
 
   const [showAdvancedPrompt, setShowAdvancedPrompt] = useState(false);
   const [isEnhancingPrompt, setIsEnhancingPrompt] = useState(false);
@@ -329,10 +329,12 @@ export function InspectorDeck({
     null;
 
   const controlImageUrl =
+    rackStart ||
     conditioning?.url ||
+    (activeItem?.type === "image" && activeItem.url ? activeItem.url : undefined) ||
     rackEnd ||
     (rackGuide && rackGuide[0]) ||
-    (activeItem?.url?.endsWith(".mp4") ? undefined : activeItem?.url);
+    (activeItem?.url && !activeItem.url.endsWith(".mp4") ? activeItem.url : undefined);
   const hasControlImage = !!controlImageUrl;
   // A rewrite of text the field no longer holds: the card says so, and the re-run control offers itself
   // instead of sitting there looking like it is still describing what is on screen (Z-161).
@@ -495,7 +497,7 @@ export function InspectorDeck({
   }, [activeItemId]);
 
   useEffect(() => {
-    if (conditioning !== null || mode === "image") return;
+    if (conditioning !== null) return;
     const still =
       activeItem?.type === "image" && activeItem.url ? activeItem : null;
     if (!still || lastClearedRef.current === still.id) return;
@@ -505,14 +507,13 @@ export function InspectorDeck({
       prompt: still.prompt,
       aspectRatio: still.aspectRatio,
     });
-  }, [activeItem, conditioning, mode, setConditioning]);
+  }, [activeItem, conditioning, setConditioning]);
 
   // Animate to Video runs on a video checkpoint: when the slot is primed
-  // while an image model is picked, hop to the preferred video model so the
-  // card and controls show what will actually run.
+  // while in video mode or when Animate action was invoked, hop to the preferred video model.
   useEffect(() => {
-    if (conditioning !== null && mode === "image") selectVideoModel();
-  }, [conditioning, mode, selectVideoModel]);
+    if (conditioning !== null && mode === "image" && animating) selectVideoModel();
+  }, [conditioning, mode, animating, selectVideoModel]);
 
   // "+ New" resets the stage to its empty state; the deck returns to
   // plain Generate mode with it.
@@ -582,6 +583,7 @@ export function InspectorDeck({
     if (imageMode) {
       // Auto aspect follows the user's words, not the style clauses they did not type.
       const resolved = resolveImageShape(imageAspect, tier, typed);
+      const startImage = rackStart ?? conditioning?.url ?? (activeItem?.type === "image" && activeItem.url ? activeItem.url : null);
       // an option only travels when the checkpoint can run it right now
       const options = {
         ...(promptPlus && promptPlusState === "ready" ? { promptEnhancer: true } : {}),
@@ -593,6 +595,7 @@ export function InspectorDeck({
         aspectRatio: resolved.aspectLabel,
         width: resolved.width,
         height: resolved.height,
+        ...(startImage ? { thumbnailUrl: startImage } : {}),
         ...options,
       };
       addItem(item);
@@ -604,12 +607,14 @@ export function InspectorDeck({
         seed: item.seed,
         cfg: cfgScale,
         denoisingStrength,
+        ...(startImage ? { imageStartUrl: startImage } : {}),
         ...options,
       });
       return true;
     }
     // the length travels as the frame count the chips name, already on the checkpoint's own grid
     const frames = rackFrameCount ?? (clip ? clipChoice(clip, clipSeconds, family).frames : undefined);
+    const startImage = rackStart ?? conditioning?.url ?? (activeItem?.type === "image" && activeItem.url ? activeItem.url : null);
     const videoOptions = {
       ...(promptPlus && promptPlusState === "ready" ? { promptEnhancer: true } : {}),
     };
@@ -618,6 +623,7 @@ export function InspectorDeck({
       type: "video",
       aspectRatio: rackShape?.aspect ?? videoAspect,
       ...(rackShape ? { width: rackShape.width, height: rackShape.height } : {}),
+      ...(startImage ? { thumbnailUrl: startImage } : {}),
       ...(frames ? { frames } : {}),
       ...videoOptions,
     };
@@ -633,8 +639,8 @@ export function InspectorDeck({
       denoisingStrength,
       ...videoOptions,
       ...(frames ? { frames } : {}),
-      // the rack's first frame is image_start; without one the run is text-to-video
-      ...(rackStart ? { imageStartUrl: rackStart } : {}),
+      // the rack's first frame, conditioning slot, or stage photo is image_start; without one the run is text-to-video
+      ...(startImage ? { imageStartUrl: startImage } : {}),
       ...(rack ? { imageEndUrl: rack.imageEndUrl, guideFrames: rack.guideFrames, guideMode: rack.guideMode } : {}),
     });
     return true;
@@ -799,7 +805,11 @@ export function InspectorDeck({
               </div>
               <div className="target-text">
                 <span className="what">{conditioning.prompt || "Imported still"}</span>
-                <span className="sub">Conditioning still - the next run starts from this frame</span>
+                <span className="sub">
+                  {mode === "image"
+                    ? "Reference photo - the next run is conditioned on this image"
+                    : "Conditioning still - the next run starts from this frame"}
+                </span>
               </div>
               <span className="spacer" />
               <button
@@ -808,8 +818,8 @@ export function InspectorDeck({
                   lastClearedRef.current = conditioning.itemId;
                   setConditioning(null);
                 }}
-                title="Clear the conditioning still"
-                aria-label="Clear conditioning still"
+                title={mode === "image" ? "Clear the reference photo" : "Clear the conditioning still"}
+                aria-label={mode === "image" ? "Clear reference photo" : "Clear conditioning still"}
                 className="icon-btn sm shrink-0"
               >
                 <X className="size-4" />

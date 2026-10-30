@@ -1626,11 +1626,19 @@ def _prompt_plus_stage(family: str, job: dict, prompt: str, seed: int, cancel_fl
               "step_time_s": 0.0, "eta_seconds": 0.0, "vram_dedicated_mb": round(used_mb, 1),
               "vram_shared_mb": round(shared_mb, 3), "status": "enhancing", "phase": title, "pass_no": 0})
 
+    # If the prompt is already structured or accepted from Prompt+, don't re-run and overwrite it
+    stripped = (prompt or "").strip()
+    if stripped.startswith("integrated_multimodal_description:") or \
+       stripped.startswith("overall_soundscape:") or \
+       stripped.startswith("<Picture 1>"):
+        return {"prompt": prompt, "applied": True, "seconds": 0.0, "notes": ["Using accepted Prompt+ rewrite"]}
+
+    image = _load_image_bytes(job.get("image_b64"), job.get("image_path"))
     try:
         kind = FAMILY_SPECS.get(family, {}).get("kind", "image")
-        is_i2v = bool(job.get("image_b64") or job.get("image_path"))
+        is_i2v = bool(image is not None or job.get("image_b64") or job.get("image_path"))
         written = prompt_plus.rewrite(prompt, seed, cancel_flag, progress, note, cutout=cutout,
-                                      family=family, kind=kind, is_i2v=is_i2v)
+                                      family=family, kind=kind, is_i2v=is_i2v, image=image)
     except prompt_plus.PromptPlusUnavailable as exc:
         outcome["notes"].append(f"Prompt+ could not run ({exc}); the original prompt was used")
         return outcome
@@ -1842,10 +1850,14 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample, stage: dic
             # one call for the three Krea 2 checkpoints: the reference pipeline reads "turbo" from the
             # base model type (it forces CFG 1 and its own schedule) and "raw" from the same field (it
             # keeps the CFG the request asked for)
+            extra_img = {}
+            if image is not None:
+                extra_img = {"input_frames": image, "input_ref_images": [image], "video_prompt_type": "I"}
             result = pipeline.generate(
                 seed=seed, input_prompt=prompt, n_prompt=negative or None,
                 sampling_steps=steps, width=width, height=height,
                 guide_scale=guide_scale_val, callback=callback,
+                **extra_img,
             )
             x = result.get("x") if isinstance(result, dict) else result
             return {"frames": _to_frame_list(x), "fps": 0.0, "audio": None,
@@ -1865,6 +1877,8 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample, stage: dic
                 masked = {"input_frames": torch.from_numpy(repaint.guide).permute(2, 0, 1).unsqueeze(1),
                           "input_masks": torch.from_numpy(repaint.cells).unsqueeze(0).unsqueeze(0),
                           "denoising_strength": denoise_strength_val, "masking_strength": 1.0, "model_mode": 0}
+            elif image is not None:
+                masked = {"input_ref_images": [image]}
             result = pipeline.generate(
                 input_prompt=rgba_prompt(prompt) if rgba else prompt, n_prompt=negative or None,
                 seed=seed, sampling_steps=steps, sample_solver=defaults["solver"],
