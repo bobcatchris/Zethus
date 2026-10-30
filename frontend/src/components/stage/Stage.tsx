@@ -154,9 +154,10 @@ function ShotReceipt({
   const timing = withLiveSteps(provenance.timing ?? null, liveSteps);
   const step = timing ? stepReadout(timing) : null;
   const attention = attentionBadge(liveAttention ?? provenance.attentionResolved);
-  // Why `auto` picked what ran: the native core declines the sparse path at every length until the quality gate
-  // and runs dense Flash (d15edd7). Without this line a badge reading "Flash" beside a panel set to "Auto" looks
-  // like a bug.
+  // Why `auto` picked what ran: on a family with a dense mode the native core declines the sparse path at every
+  // length until the quality gate and runs dense Flash (d15edd7); on FastH3 Omni, which declares no dense mode,
+  // auto is its VSA (a0aa46a) and the reason says so. Without this line a badge reading "Flash" beside a panel set
+  // to "Auto" looks like a bug.
   const attentionNote = provenance.attentionNote ?? null;
   // The phases do not overlap: the end-to-end is stamped when the core hands back the latent and the post-stage
   // runs after it, so `phaseWall` puts the phases that fall outside that figure back on the clock. The bars and

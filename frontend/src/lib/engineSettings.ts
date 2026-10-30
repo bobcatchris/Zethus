@@ -163,7 +163,8 @@ export function attentionHint(id: string): string {
       return (
         "Each family's own best: Veda on MiniMax H3, VSA on FastH3 Omni, the platform's fused kernel everywhere " +
         "else. The native core runs Flash (Dense) at every length until a visual-quality gate approves the sparse " +
-        "path, and the shot's receipt says which ran."
+        "path - except FastH3 Omni, whose manifest declares no dense mode, so auto is its VSA there too. The " +
+        "shot's receipt says which ran."
       );
     case "veda":
       return "Learned sparse attention - MiniMax H3's own path, and the fastest of the four on this card.";
@@ -209,6 +210,18 @@ export function platformAttention(hardware: HardwareInfo | null): string {
 }
 
 /**
+ * Families whose native manifest declares no dense attention mode, so the core's `auto` is that family's own
+ * sparse path instead of dense Flash. This mirrors `auto_for_family` (`native/core/src/ipc_engine.cpp:101`),
+ * which returns `Auto` when a manifest declares `flash` or `sdpa` (or no modes at all) and otherwise the sparse
+ * mode it does declare. Read off the manifests rather than assumed: `h3_fasth3_omni` declares `["vsa"]`,
+ * `h3_fl2va` declares `["sdpa", "flash", "veda"]`, `ltx2_5_distilled` declares `["sdpa"]` - only the first has
+ * nowhere dense to fall.
+ */
+export const NATIVE_AUTO_SPARSE: Readonly<Record<string, string>> = {
+  h3_fasth3_omni: "vsa",
+};
+
+/**
  * The panel's own sentence about what the current choice resolves to: "Auto -> Veda on MiniMax H3, VSA on
  * FastH3 Omni, Flash elsewhere" or "Veda (Sparse) on every family". Null while the hardware has not reported,
  * because the resolution of Auto depends on it.
@@ -222,8 +235,10 @@ export function platformAttention(hardware: HardwareInfo | null): string {
  * 30bd7dc): `vsa` for FastH3 Omni, `veda` for FL2VA when its predictor bundle is present, `flash` otherwise - at
  * every clip length, with no tile-budget test. The native core's `auto` is dense Flash at every length until a
  * visual-quality gate approves the sparse path (`VedaOptions::auto_min_budget_tiles` is infinity by default,
- * d15edd7, so `SparseAttention::advise` declines every job). A note reading "Flash on a short clip" would be
- * false on both routes: the legacy one never falls back, and the native one never stops.
+ * d15edd7, so `SparseAttention::advise` declines every job) - except on a family whose manifest declares no
+ * dense mode at all, where `auto_for_family` resolves to that family's sparse mode and a core without the module
+ * refuses the job by name (a0aa46a, `h3_fasth3_omni`). A note reading "Flash on a short clip" would be false on
+ * both routes: the legacy one never falls back, and the native one never stops.
  */
 export function attentionResolutionNote(settings: EngineSettings, family?: string | null): string | null {
   if (settings.hardware === null) return null;
@@ -236,7 +251,11 @@ export function attentionResolutionNote(settings: EngineSettings, family?: strin
     const label = attentionChipLabel(sparse);
     // The two H3 families have a sparse path, and which route runs decides whether `auto` takes it: the legacy
     // worker loads the sparse wiring and never falls back, the native core runs dense Flash at every length
-    // until the quality gate. The note says both rather than promising Veda and delivering Flash.
+    // until the quality gate - unless the manifest declares no dense mode, in which case both routes land on the
+    // same sparse path and the note says so instead of promising a dense run that cannot happen.
+    if (NATIVE_AUTO_SPARSE[family] === sparse) {
+      return `Auto resolves to ${label} on ${family} on both routes: the legacy worker loads its sparse wiring, and the native core declares no dense mode for this family, so auto is ${label} there too.`;
+    }
     return sparse === "veda" || sparse === "vsa"
       ? `Auto resolves to ${label} on ${family} on the legacy route; the native core runs Flash (Dense) at every length until a visual-quality gate approves the sparse path.`
       : `Auto resolves to ${label} on ${family}.`;

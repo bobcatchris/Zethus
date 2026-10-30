@@ -47,9 +47,11 @@ export interface ShotProvenance {
    */
   attentionResolved?: string;
   /**
-   * Why `auto` chose what it chose (Z-126, then the 2026-10-29 ruling): the native core declines the sparse path
-   * at every length until a visual-quality gate approves it and runs dense Flash instead, and says so. Kept so a
-   * receipt can explain a badge that disagrees with the panel.
+   * Why `auto` chose what it chose (Z-126, then the 2026-10-29 ruling): on a family that has a dense mode the
+   * native core declines the sparse path at every length until a visual-quality gate approves it and runs dense
+   * Flash instead, and says so; on a family whose manifest declares no dense mode (`h3_fasth3_omni`, a0aa46a) it
+   * runs the family's sparse path and the reason says that instead. Kept so a receipt can explain a badge that
+   * disagrees with the panel.
    */
   attentionNote?: AttentionNote;
 }

@@ -166,8 +166,29 @@ check(
 check(
   "and the other H3 path on screen resolves to VSA",
   lib.attentionResolutionNote(settings, "h3_fasth3_omni") ===
-    "Auto resolves to VSA (Sparse) on h3_fasth3_omni on the legacy route; the native core runs Flash (Dense) at every length until a visual-quality gate approves the sparse path.",
+    "Auto resolves to VSA (Sparse) on h3_fasth3_omni on both routes: the legacy worker loads its sparse wiring, and the native core declares no dense mode for this family, so auto is VSA (Sparse) there too.",
   String(lib.attentionResolutionNote(settings, "h3_fasth3_omni"))
+);
+// a0aa46a / `auto_for_family` (native/core/src/ipc_engine.cpp:101): a manifest that declares no dense mode never
+// gets a dense `auto`, and h3_fasth3_omni.json declares only ["vsa"]. The note promised Flash (Dense) there.
+check(
+  "FastH3's note does not promise a dense native run the manifest forbids",
+  !/native core runs Flash \(Dense\)/i.test(String(lib.attentionResolutionNote(settings, "h3_fasth3_omni"))) &&
+    /no dense mode/i.test(String(lib.attentionResolutionNote(settings, "h3_fasth3_omni"))),
+  String(lib.attentionResolutionNote(settings, "h3_fasth3_omni"))
+);
+// The mirror of `auto_for_family` reads the manifests: only FastH3 has nowhere dense to fall. If a manifest gains
+// a dense mode, this table and the note go stale together, so the probe pins the table against the files.
+check(
+  "the native-auto table names only the family whose manifest declares no dense mode",
+  JSON.stringify(Object.keys(lib.NATIVE_AUTO_SPARSE)) === JSON.stringify(["h3_fasth3_omni"]) &&
+    lib.NATIVE_AUTO_SPARSE.h3_fasth3_omni === "vsa",
+  JSON.stringify(lib.NATIVE_AUTO_SPARSE)
+);
+check(
+  "a dense-mode family still gets the dense caveat",
+  /native core runs Flash \(Dense\) at every length/.test(String(lib.attentionResolutionNote(settings, "h3_fl2va"))),
+  String(lib.attentionResolutionNote(settings, "h3_fl2va"))
 );
 // d15edd7: `auto` is dense flash at every length in the native core, and 30bd7dc sets the legacy key from the
 // loaded wiring with no tile-budget test. A note promising a short-clip fallback is false on both routes.
@@ -190,6 +211,12 @@ check(
 check(
   "auto's hint says the native core runs dense at every length",
   /native core runs Flash \(Dense\) at every length/i.test(lib.attentionHint("auto")),
+  lib.attentionHint("auto")
+);
+check(
+  "auto's hint carries the FastH3 exception with the dense rule",
+  /except FastH3 Omni/i.test(lib.attentionHint("auto")) &&
+    /no dense mode/i.test(lib.attentionHint("auto")),
   lib.attentionHint("auto")
 );
 check(
