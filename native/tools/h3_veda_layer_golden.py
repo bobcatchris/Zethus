@@ -377,7 +377,8 @@ def capture(case, per_shape, out_dir: Path) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description="The Veda layer's geometry and selection, as bit-exact goldens.")
     parser.add_argument("--layers", type=int, nargs="+", default=[0, 49])
-    parser.add_argument("--grid", type=int, nargs=3, default=[8, 16, 16])
+    parser.add_argument("--grid", type=int, nargs=3, action="append", default=None,
+                        help="a target grid (t h w); repeat it to record several, each keyed by its own grid")
     parser.add_argument("--text-rows", type=int, default=20)
     parser.add_argument("--audio-rows", type=int, default=12)
     parser.add_argument("--out-dir", default=str(GOLDEN_DIR))
@@ -395,18 +396,27 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     plans, tiling, selection = engine_modules()
-    case = build_case(plans, tiling, args.layers, tuple(args.grid), args.text_rows, args.audio_rows)
+    grids = [tuple(int(v) for v in g) for g in (args.grid or [[8, 16, 16]])]
+    cases = {grid: build_case(plans, tiling, args.layers, grid, args.text_rows, args.audio_rows) for grid in grids}
+    case = cases[grids[0]]  # the summary's `case` block describes the first grid; every shape carries its own
     if not PREDICTOR.is_file():
         raise SystemExit(f"the Veda predictor bundle is absent: {PREDICTOR}")
 
+    # A tile shape depends on the grid it was cut from, and the same shape recurs across grids (2x8x8 appears in both
+    # 8x16x16 and 7x15x26 with different sequence lengths), so a shape is keyed by "<grid>/<shape>".
     shapes: dict[str, object] = {}
-    for layer in args.layers:
-        for shape in sorted(set(case["plan"].head_shape[layer])):
-            shapes[str(case["plan"].shapes[shape])] = case["plan"].shapes[shape]
+    case_of: dict[str, dict] = {}
     layer_of_shape: dict[str, int] = {}
-    for layer in args.layers:
-        for shape_index in case["plan"].head_shape[layer]:
-            layer_of_shape.setdefault(str(case["plan"].shapes[shape_index]), layer)
+    for grid, one in cases.items():
+        prefix = "{}x{}x{}".format(*grid)
+        for layer in args.layers:
+            for shape in sorted(set(one["plan"].head_shape[layer])):
+                key = f"{prefix}/{one['plan'].shapes[shape]}"
+                shapes[key] = one["plan"].shapes[shape]
+                case_of[key] = one
+        for layer in args.layers:
+            for shape_index in one["plan"].head_shape[layer]:
+                layer_of_shape.setdefault(f"{prefix}/{one['plan'].shapes[shape_index]}", layer)
     import torch  # noqa: PLC0415
     predictor, predictor_rule, predictor_group = (make_predictor(torch) if not args.no_predictor
                                                   else (None, "disabled (--no-predictor)", 0))
@@ -414,12 +424,13 @@ def main() -> int:
         print(f"[predictor] {predictor_rule}; the stand-in scores stand in for the real ones")
     else:
         print(f"[predictor] {PREDICTOR.name}: {predictor_rule}")
-    per_shape = {key: case_tensors(tiling, case, shape, predictor, layer_of_shape[key], args.layers)
+    per_shape = {key: case_tensors(tiling, case_of[key], shape, predictor, layer_of_shape[key], args.layers)
                  for key, shape in shapes.items()}
 
     records: list[tuple[str, str, tuple[int, ...], bytes]] = []
     shape_docs: list[dict] = []
     for key, data in per_shape.items():
+        case = case_of[key]
         layout = data["layout"]
         features_q = data["features_q"].numpy()
         features_k = data["features_k"].numpy()
@@ -489,7 +500,7 @@ def main() -> int:
                 "reference": {"start": int(case["keyframe_start"]), "grid": [int(v) for v in case["keyframe_grid"]],
                               "shape": [int(v) for v in str(ref_shape).split("x")]},
                 "target": {"start": int(case["target_start"]), "grid": [int(v) for v in case["grid"]],
-                           "shape": [int(v) for v in str(key).split("x")]},
+                           "shape": [int(v) for v in str(key).split("/")[-1].split("x")]},
             },
             "q_tiles": {
                 "rows": int(data["q_tiles"].shape[0]),
@@ -525,8 +536,8 @@ def main() -> int:
             "count": tensor_record(f"{key}/count", "I32", count.shape, count.tobytes()),
         })
     # The tile shapes belong to the plan, not to the layout.
-    for doc, key in zip(shape_docs, shapes):
-        doc["tile_shape"] = [int(v) for v in str(key).split("x")]
+    for doc in shape_docs:
+        doc["tile_shape"] = [int(v) for v in str(doc["shape"]).split("/")[-1].split("x")]
 
     cases_path = out_dir / "h3_veda_layer_cases.safetensors"
     write_safetensors(cases_path, records)
@@ -564,6 +575,7 @@ def main() -> int:
         "case": {
             "packed_order": "text | keyframe video | audio | target video",
             "grid": list(case["grid"]), "keyframe_grid": list(case["keyframe_grid"]),
+            "grids": [list(g) for g in grids],
             "text_rows": case["text_rows"], "audio_rows": case["audio_rows"],
             "keyframe_start": case["keyframe_start"], "target_start": case["target_start"], "seq_len": case["seq_len"],
             "layers": args.layers, "plan": case["plan"].name, "plan_grid": list(case["plan"].grid),
