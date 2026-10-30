@@ -78,6 +78,11 @@ interface ComposerStoreState {
   setRgba: (on: boolean) => void;
   /** Press one style chip: on -> off, off -> on. */
   toggleStyle: (id: string) => void;
+  /**
+   * Set the whole active list (Z-166). A saved preset carries a *set* of styles, not a sequence of presses, and
+   * replaying `toggleStyle` for each id would toggle off any style the current setup already had on.
+   */
+  setStyles: (ids: string[]) => void;
   /** The "None" chip: clear every active preset. */
   clearStyles: () => void;
   setCameraMotion: (motion: CameraMotion) => void;
@@ -120,6 +125,7 @@ export const useComposerStore = create<ComposerStoreState>()(
       setPromptPlus: (promptPlus) => set({ promptPlus }),
       setRgba: (rgba) => set({ rgba }),
       toggleStyle: (id) => set((state) => ({ styleIds: toggleStyleId(state.styleIds, id) })),
+      setStyles: (ids) => set({ styleIds: normalizeStyleIds(ids) }),
       clearStyles: () => set({ styleIds: [] }),
       setCameraMotion: (cameraMotion) =>
         set({ cameraMotion: CAMERA_MOTIONS.includes(cameraMotion) ? cameraMotion : "static" }),

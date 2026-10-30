@@ -44,6 +44,8 @@ import {
 } from "lucide-react";
 import { ModelSelector } from "@/components/models/ModelSelector";
 import { ConditioningRack } from "@/components/inspector/ConditioningRack";
+import { PresetManager } from "@/components/inspector/PresetManager";
+import { applyPreset, captureConfig, type UserPreset } from "@/lib/presets";
 import { rackPayload } from "@/lib/conditioning";
 import { AddPhotoButton } from "@/components/stage/AddPhotoButton";
 import {
@@ -259,6 +261,7 @@ export function InspectorDeck({
   const prompt = useComposerStore((s) => s.prompt);
   const setPrompt = useComposerStore((s) => s.setPrompt);
   const styleIds = useComposerStore((s) => s.styleIds);
+  const setStyles = useComposerStore((s) => s.setStyles);
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const setPromptRef = useCallback((el: HTMLTextAreaElement | null) => {
     promptRef.current = el;
@@ -438,6 +441,47 @@ export function InspectorDeck({
   // the rack's length must be a count this checkpoint's grid renders as-is, or it is ignored
   const rackFrameCount =
     h3Run && rackFrames !== null && clip !== null && isOnClipGrid(clip, rackFrames) ? rackFrames : null;
+
+  // --- Saved presets (Z-166) ---
+  // What the panel saves is what this run would ask for, read from the stores that own each field rather than
+  // from a copy: a preset captured from stale local state is a preset that does not reproduce the shot. The
+  // frame is `h3Shape` on an H3 checkpoint (the same value the row and the request use) and null elsewhere,
+  // because on the other families the aspect is the frame.
+  const presetConfig = captureConfig({
+    aspect,
+    tier,
+    clipSeconds,
+    styleIds,
+    cameraMotion,
+    promptPlus,
+    rgba,
+    negativePrompt,
+    cfgScale,
+    denoisingStrength,
+    seedLocked,
+    shape: h3Shape ? h3Shape.id : null,
+    frames: rackFrameCount,
+  });
+
+  // Applying a preset writes the same fields back through their own setters - never through `setState`, so
+  // every store keeps its own normalization (clip seconds, style ids, the tier list). The calls live in
+  // `@/lib/presets` so the probe can apply one to these very stores in Node.
+  const onApplyPreset = (preset: UserPreset) =>
+    applyPreset(preset, {
+      setAspect,
+      setTier,
+      setClipSeconds,
+      setPromptPlus,
+      setRgba,
+      setStyles,
+      setCameraMotion,
+      setNegativePrompt,
+      setCfgScale,
+      setDenoisingStrength,
+      setSeedLocked,
+      setShape: setRackShape,
+      setFrames: setRackFrames,
+    });
 
   // Selecting a completed still loads it into the conditioning slot, so the
   // animate workflow is one click ready. A manual clear is respected only
@@ -1136,6 +1180,9 @@ export function InspectorDeck({
               )}
             </div>
           </section>
+
+          {/* Saved setups (Z-166): name what is set up here, and put it back in one click */}
+          <PresetManager current={presetConfig} onApply={onApplyPreset} />
 
           {/* Format: aspect ratio, and for stills the quality tier and RGBA */}
           <section className="deck-sec" aria-label="Format">
