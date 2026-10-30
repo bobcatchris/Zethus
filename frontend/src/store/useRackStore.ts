@@ -16,7 +16,7 @@ if (import.meta.hot) {
  * re-reading either file. A slot is cleared on its own, and `clear()` empties the rack with the session.
  *
  * `shape` and `frames` are the rack's H3 choices, kept as the preset's own spelling so the request and the
- * chip cannot drift: `shape` is a `H3_SIZE_PRESETS` id and `frames` a count from `H3_FRAME_PRESETS`. Both are
+ * chip cannot drift: `shape` is a `H3_SIZE_PRESETS` id and `frames` a count from the family's own envelope. Both are
  * null until the director picks one, and null means "whatever the inspector would have sent", so a rack that
  * was never touched changes nothing about a run.
  *
@@ -42,7 +42,7 @@ interface RackState {
   sampling: boolean;
   /** H3 shape preset id ("832x480"), or null to leave the inspector's own shape alone. */
   shape: string | null;
-  /** H3 frame count from the 17 + 5k lattice, or null to leave the inspector's own length alone. */
+  /** H3 frame count from the 17n + 5 lattice, or null to leave the inspector's own length alone. */
   frames: number | null;
   setStart: (url: string | null) => void;
   setEnd: (url: string | null) => void;

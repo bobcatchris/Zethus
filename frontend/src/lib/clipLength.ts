@@ -195,7 +195,7 @@ export function shapeId(width: number, height: number): string {
 /** Counts that read plausible and are off the lattice. Named so a probe can prove none of them is offered. */
 export const H3_OFF_LATTICE_FRAMES: readonly number[] = [45];
 
-/** True when `frames` is on the 17 + 5k lattice (17 itself included). */
+/** True when `frames` is on the 17n + 5 lattice (5 itself included). */
 export function isH3Frames(frames: number): boolean {
   if (!Number.isInteger(frames) || frames < H3_FRAME_OFFSET) return false;
   return (frames - H3_FRAME_OFFSET) % H3_FRAME_STEP === 0;

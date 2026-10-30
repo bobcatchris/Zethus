@@ -8,7 +8,7 @@
 //   Guide mode   - No control / Control image / Control with masked denoising (the wire's video_prompt_type)
 //
 // On a MiniMax H3 checkpoint the rack also pins the two rules of the family that a director cannot be left to
-// approximate: the shape (both sides a multiple of 16 - `size_snap`) and the length (a count on the 17 + 5k
+// approximate: the shape (both sides a multiple of 16 - `size_snap`) and the length (a count on the 17n + 5
 // lattice). The length chips are the exact counts the family is measured at, and 45 is not one of them: it
 // reads like two seconds and is off the lattice, so a run asked for it would come back a different length
 // than the chip promised.
@@ -159,7 +159,7 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
         <span className="deck-meta">{rackSummary(endUrl, guideFrames, guideMode)}</span>
       </div>
 
-      {/* H3 pins its own shape and length (Z-133): size_snap 16, and the 17 + 5k lattice */}
+      {/* H3 pins its own shape and length (Z-133): size_snap 16, and the 17n + 5 lattice */}
       {h3 && (
         <>
           <div className="deck-label sub">
@@ -195,7 +195,7 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
             <span className="spacer" />
             <span className="deck-meta">
               {activeFrames
-                ? `${activeFrames.frames}f on the 17 + 5k lattice`
+                ? `${activeFrames.frames}f on the 17n + 5 lattice`
                 : `the inspector's length (rated ${envelope.span})`}
             </span>
           </div>
@@ -389,7 +389,7 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
 
       <p className="deck-note">
         {h3
-          ? `H3 takes 17 + 5k frames and sides that are multiples of 16, and this family is rated ${envelope.span}: the chips above are the exact counts, and 45 is not one of them.`
+          ? `H3 takes 17n + 5 frames and sides that are multiples of 16, and this family is rated ${envelope.span}: the chips above are the exact counts, and 45 is not one of them.`
           : guideFrames.length > 0
             ? "The clip is sampled into stills in this browser; the engine follows them, it does not re-read the video."
             : "First frame comes from the conditioning slot or a dropped photo. A control clip is sampled into stills here, frame by frame."}
