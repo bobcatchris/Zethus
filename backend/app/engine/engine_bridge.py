@@ -750,8 +750,21 @@ def family_components(family: str) -> list[dict] | None:
 def _route_summary(family: str) -> dict:
     """Route + reason for one family as the catalogue publishes it (torch-free: the routing read is a
     small JSON manifest, and with no core connected every family is a legacy-with-reason route)."""
-    from .ipc import route_for
-    return route_for(family, family).as_dict()
+    from .ipc import route_for, routing
+    caps = routing.connected_core_capabilities(timeout_s=0.2)
+    hw = None
+    try:
+        from .. import main as gateway_main
+        if hasattr(gateway_main, "state") and gateway_main.state and getattr(gateway_main.state, "hub", None):
+            winfo = gateway_main.state.hub.state.get("worker") or {}
+            gpu_name = winfo.get("gpu") or ""
+            if gpu_name and gpu_name != "unknown":
+                hw = {"backend": "rocm" if winfo.get("hip") else "cuda",
+                      "device": gpu_name, "gpu": gpu_name,
+                      "arch": "gfx1100" if "7900" in gpu_name else ("gfx1201" if "9070" in gpu_name else "")}
+    except Exception:
+        pass
+    return route_for(family, family, hardware=hw, core_capabilities=caps).as_dict()
 
 
 def feature_outcome(family: str, job: dict, gen: dict | None = None) -> dict:
