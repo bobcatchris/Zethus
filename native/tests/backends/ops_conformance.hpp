@@ -118,6 +118,8 @@ inline const char* op_label(zethus_op_kind kind) {
     case ZETHUS_OP_DEQUANT_INT8: return "DEQUANT_INT8";
     case ZETHUS_OP_TILE_SCORES: return "TILE_SCORES";
     case ZETHUS_OP_SCATTER_GATED: return "SCATTER_GATED";
+    case ZETHUS_OP_ROTATE_QUANT_INT8: return "ROTATE_QUANT_INT8";
+    case ZETHUS_OP_DEQUANT_ACC: return "DEQUANT_ACC";
     default: return "?";
   }
 }
@@ -1854,6 +1856,12 @@ inline zethus_op_desc valid_desc(zethus_op_kind kind) {
       break;
     case ZETHUS_OP_SNAKE: d.aux_dtype = static_cast<zethus_dtype>(DType::F32); break;
     case ZETHUS_OP_DEQUANT_INT8: d.aux_dtype = static_cast<zethus_dtype>(DType::F32); break;  // the row scales; dtype is the result
+    case ZETHUS_OP_DEQUANT_ACC: d.aux_dtype = static_cast<zethus_dtype>(DType::F32); break;   // ABI 1.9: the two scale vectors; dtype is the result
+    case ZETHUS_OP_ROTATE_QUANT_INT8:  // ABI 1.9: a bf16 activation, F32 scales, whole groups of 256 columns, the group in scalar
+      d.aux_dtype = static_cast<zethus_dtype>(DType::F32);
+      d.cols = 512;
+      d.scalar = 256.0;
+      break;
     case ZETHUS_OP_TILE_SCORES:  // ABI 1.7: F32 features over bf16 weights; heads, head_dim 128, cols 384, the rotation group in scalar
       d.dtype = static_cast<zethus_dtype>(DType::F32);
       d.rows = 0;
@@ -2091,6 +2099,41 @@ inline void op_check_rules(Fixture& f) {
     d.rows = std::int64_t{1} << 62;
     d.cols = 1 << 20;
   });
+  // ABI 1.9: ROTATE_QUANT_INT8 uses rows, cols, dtype, aux_dtype and scalar (the rotation group) of the 1.1 layout, DEQUANT_ACC the same but
+  // scalar; every unused field is 0.
+  expect_check(f, valid_desc(ZETHUS_OP_ROTATE_QUANT_INT8), kOk, "ROTATE_QUANT_INT8");
+  expect_check(f, valid_desc(ZETHUS_OP_DEQUANT_ACC), kOk, "DEQUANT_ACC");
+  bad(ZETHUS_OP_ROTATE_QUANT_INT8, "ROTATE_QUANT_INT8 with a flag", "flag", [](zethus_op_desc& d) { d.flags = 1; });
+  bad(ZETHUS_OP_ROTATE_QUANT_INT8, "ROTATE_QUANT_INT8 with no aux_dtype", "aux_dtype", [](zethus_op_desc& d) { d.aux_dtype = 0; });
+  bad(ZETHUS_OP_ROTATE_QUANT_INT8, "ROTATE_QUANT_INT8 with aux_dtype 99", "aux_dtype", [](zethus_op_desc& d) { d.aux_dtype = 99; });
+  bad(ZETHUS_OP_ROTATE_QUANT_INT8, "ROTATE_QUANT_INT8 with zero rows", "rows", [](zethus_op_desc& d) { d.rows = 0; });
+  bad(ZETHUS_OP_ROTATE_QUANT_INT8, "ROTATE_QUANT_INT8 with zero cols", "cols", [](zethus_op_desc& d) { d.cols = 0; });
+  bad(ZETHUS_OP_ROTATE_QUANT_INT8, "ROTATE_QUANT_INT8 over part of a group", "multiple of 256", [](zethus_op_desc& d) { d.cols = 300; });
+  bad(ZETHUS_OP_ROTATE_QUANT_INT8, "heads set on ROTATE_QUANT_INT8", "heads", [](zethus_op_desc& d) { d.heads = 1; });
+  bad(ZETHUS_OP_ROTATE_QUANT_INT8, "eps set on ROTATE_QUANT_INT8", "eps", [](zethus_op_desc& d) { d.eps = 1e-6; });
+  bad(ZETHUS_OP_ROTATE_QUANT_INT8, "a NaN rotation group", "scalar", [](zethus_op_desc& d) { d.scalar = std::nan(""); });
+  bad(ZETHUS_OP_ROTATE_QUANT_INT8, "channels_in set on ROTATE_QUANT_INT8", "geometry", [](zethus_op_desc& d) { d.channels_in = 4; });
+  bad(ZETHUS_OP_ROTATE_QUANT_INT8, "attn_batch set on ROTATE_QUANT_INT8", "attention", [](zethus_op_desc& d) { d.attn_batch = 1; });
+  bad(ZETHUS_OP_ROTATE_QUANT_INT8, "veda_tile_slots set on ROTATE_QUANT_INT8", "Veda", [](zethus_op_desc& d) { d.veda_tile_slots = 128; });
+  bad(ZETHUS_OP_ROTATE_QUANT_INT8, "an activation whose extent overflows 64 bits", "overflow", [](zethus_op_desc& d) {
+    d.rows = std::int64_t{1} << 62;
+    d.cols = 1 << 20;
+  });
+  bad(ZETHUS_OP_DEQUANT_ACC, "DEQUANT_ACC with a flag", "flag", [](zethus_op_desc& d) { d.flags = 1; });
+  bad(ZETHUS_OP_DEQUANT_ACC, "DEQUANT_ACC with no aux_dtype", "aux_dtype", [](zethus_op_desc& d) { d.aux_dtype = 0; });
+  bad(ZETHUS_OP_DEQUANT_ACC, "DEQUANT_ACC with aux_dtype 99", "aux_dtype", [](zethus_op_desc& d) { d.aux_dtype = 99; });
+  bad(ZETHUS_OP_DEQUANT_ACC, "DEQUANT_ACC with zero rows", "rows", [](zethus_op_desc& d) { d.rows = 0; });
+  bad(ZETHUS_OP_DEQUANT_ACC, "DEQUANT_ACC with zero cols", "cols", [](zethus_op_desc& d) { d.cols = 0; });
+  bad(ZETHUS_OP_DEQUANT_ACC, "heads set on DEQUANT_ACC", "heads", [](zethus_op_desc& d) { d.heads = 1; });
+  bad(ZETHUS_OP_DEQUANT_ACC, "eps set on DEQUANT_ACC", "eps", [](zethus_op_desc& d) { d.eps = 1e-6; });
+  bad(ZETHUS_OP_DEQUANT_ACC, "scalar set on DEQUANT_ACC", "scalar", [](zethus_op_desc& d) { d.scalar = 2.0; });
+  bad(ZETHUS_OP_DEQUANT_ACC, "channels_in set on DEQUANT_ACC", "geometry", [](zethus_op_desc& d) { d.channels_in = 4; });
+  bad(ZETHUS_OP_DEQUANT_ACC, "attn_batch set on DEQUANT_ACC", "attention", [](zethus_op_desc& d) { d.attn_batch = 1; });
+  bad(ZETHUS_OP_DEQUANT_ACC, "veda_tile_slots set on DEQUANT_ACC", "Veda", [](zethus_op_desc& d) { d.veda_tile_slots = 128; });
+  bad(ZETHUS_OP_DEQUANT_ACC, "an accumulator matrix whose extent overflows 64 bits", "overflow", [](zethus_op_desc& d) {
+    d.rows = std::int64_t{1} << 62;
+    d.cols = 1 << 20;
+  });
   // A descriptor that stops at the 1.1 layout cannot carry the geometry that CONV and DEPTH_TO_SPACE need.
   bad(ZETHUS_OP_CONV, "CONV with a 1.1 sized descriptor", "1.2", [](zethus_op_desc& d) { d.struct_size = ZETHUS_OP_DESC_SIZE_1_1; });
   bad(ZETHUS_OP_DEPTH_TO_SPACE, "DEPTH_TO_SPACE with a 1.1 sized descriptor", "1.2",
@@ -2174,11 +2217,32 @@ inline void op_check_rules(Fixture& f) {
     d.kind = 99;
     expect_check(f, d, kUnsupportedStatus, "an unknown kind", "kind");
     // 1.4 assigned 17 and 18 (the attention operations) and left 19, which 1.8 gave to SCATTER_GATED; 1.5 assigned 20 to 22, 1.6 took 24
-    // and left 23, which 1.7 gave to TILE_SCORES. Nothing above 24 is assigned, so the first kind nothing owns is 25.
-    d.kind = ZETHUS_OP_DEQUANT_INT8 + 1;
+    // and left 23, which 1.7 gave to TILE_SCORES; 1.9 took 25 and 26. Nothing above 26 is assigned, so the first kind nothing owns is 27.
+    d.kind = ZETHUS_OP_DEQUANT_ACC + 1;
     expect_check(f, d, kUnsupportedStatus, "the kind past the last assigned one", "kind");
-    d.kind = ZETHUS_OP_DEQUANT_INT8 + 1000;
+    d.kind = ZETHUS_OP_DEQUANT_ACC + 1000;
     expect_check(f, d, kUnsupportedStatus, "a kind far past the last assigned one", "kind");
+    // ROTATE_QUANT_INT8 rotates a bf16 activation in groups of 256 over F32 scales, DEQUANT_ACC writes F32, BF16 or F16 over F32 scales: a
+    // well formed descriptor with another type or group is not malformed, only not done. (Every backend says so from the descriptor alone.)
+    d = valid_desc(ZETHUS_OP_ROTATE_QUANT_INT8);
+    d.dtype = f32;
+    expect_check(f, d, kUnsupportedStatus, "ROTATE_QUANT_INT8 over F32", "ROTATE_QUANT_INT8");
+    d = valid_desc(ZETHUS_OP_ROTATE_QUANT_INT8);
+    d.aux_dtype = bf16;
+    expect_check(f, d, kUnsupportedStatus, "ROTATE_QUANT_INT8 with BF16 scales", "F32");
+    d = valid_desc(ZETHUS_OP_ROTATE_QUANT_INT8);
+    d.scalar = 128.0;
+    expect_check(f, d, kUnsupportedStatus, "ROTATE_QUANT_INT8 with a group of 128", "scalar");
+    d.scalar = 0.0;
+    expect_check(f, d, kUnsupportedStatus, "ROTATE_QUANT_INT8 with no group", "scalar");
+    d = valid_desc(ZETHUS_OP_DEQUANT_ACC);
+    d.dtype = static_cast<zethus_dtype>(DType::F64);
+    expect_check(f, d, kUnsupportedStatus, "DEQUANT_ACC into F64", "DEQUANT_ACC");
+    d.dtype = static_cast<zethus_dtype>(DType::I8);
+    expect_check(f, d, kUnsupportedStatus, "DEQUANT_ACC into I8", "DEQUANT_ACC");
+    d = valid_desc(ZETHUS_OP_DEQUANT_ACC);
+    d.aux_dtype = bf16;
+    expect_check(f, d, kUnsupportedStatus, "DEQUANT_ACC with BF16 scales", "F32");
     // SCATTER_GATED is bf16 over an I32 permutation on heads of 128: a well formed descriptor with another type or head size is not
     // malformed, only not done. (Every backend says so from the descriptor alone.)
     d = valid_desc(ZETHUS_OP_SCATTER_GATED);
@@ -2307,7 +2371,15 @@ inline void op_check_rules(Fixture& f) {
       d.dtype = out;
       d.struct_size = ZETHUS_OP_DESC_SIZE_1_1;
       expect_check(f, d, kOk, "DEQUANT_INT8 with a 1.1 sized descriptor");
+      d = valid_desc(ZETHUS_OP_DEQUANT_ACC);
+      d.dtype = out;
+      d.struct_size = ZETHUS_OP_DESC_SIZE_1_1;
+      expect_check(f, d, kOk, "DEQUANT_ACC with a 1.1 sized descriptor");
     }
+    // ABI 1.9: ROTATE_QUANT_INT8 needs nothing past the 1.1 fields either.
+    d = valid_desc(ZETHUS_OP_ROTATE_QUANT_INT8);
+    d.struct_size = ZETHUS_OP_DESC_SIZE_1_1;
+    expect_check(f, d, kOk, "ROTATE_QUANT_INT8 with a 1.1 sized descriptor");
 
     // ABI 1.4 grew the struct, and a host built against 1.2 or 1.3 still sends the 1.2 layout: the geometry it carries is read.
     for (const zethus_op_kind kind : {ZETHUS_OP_CONV, ZETHUS_OP_DEPTH_TO_SPACE, ZETHUS_OP_CONV_TRANSPOSE}) {

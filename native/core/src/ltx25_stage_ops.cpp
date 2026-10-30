@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <utility>
 
@@ -158,7 +159,25 @@ Status StageOps::gated_residual(const host::Buffer& x, const host::Buffer& a, st
 Result<BufferRef> StageOps::input_for(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows) {
   if (layer.group == 0) return BufferRef{&src, 0};
   const std::uint64_t cols = layer.in;
-  if (!(rotation.valid && rotation.source == &src && rotation.rows == rows && rotation.cols == cols && rotation.group == layer.group)) {
+  if (layer.int8) {
+    // W8A8: rotate and quantize in one operation, once per source (the qkv and gate layers read the same normalised input)
+    if (!(rotation.valid && rotation.quantized && rotation.source == &src && rotation.rows == rows && rotation.cols == cols &&
+          rotation.group == layer.group)) {
+      if (!qact || !qscale || qact_bytes < rows * cols || qscale_bytes < rows * kAuxBytes) {
+        return make_error(Errc::Internal, strf("the quantization scratch holds %llu activations and %llu scales, the layer needs %llu and %llu",
+                                               static_cast<unsigned long long>(qact_bytes), static_cast<unsigned long long>(qscale_bytes / kAuxBytes),
+                                               static_cast<unsigned long long>(rows * cols), static_cast<unsigned long long>(rows)));
+      }
+      zethus_op_desc d = op_desc(ZETHUS_OP_ROTATE_QUANT_INT8, act, rows, cols);
+      d.aux_dtype = code(kAux);
+      d.scalar = static_cast<double>(layer.group);
+      if (Status s = run_op(d, {{&src, 0}, {&*qact, 0}, {&*qscale, 0}}); !s.ok()) return std::move(s).take_error();
+      rotation = {&src, rows, cols, layer.group, true, true};
+    }
+    return BufferRef{&*qact, 0};
+  }
+  if (!(rotation.valid && !rotation.quantized && rotation.source == &src && rotation.rows == rows && rotation.cols == cols &&
+        rotation.group == layer.group)) {
     const auto found = hadamard.find(layer.group);
     if (found == hadamard.end()) return make_error(Errc::Internal, strf("no rotation matrix for ConvRot group %u", layer.group));
     if (!rot || rot_elements < rows * cols) {
@@ -180,6 +199,7 @@ Result<BufferRef> StageOps::input_for(const LinearDevice& layer, const host::Buf
 Status StageOps::linear(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows, const host::Buffer& dst, DType dst_type) {
   Result<BufferRef> input = input_for(layer, src, rows);
   if (!input) return std::move(input).take_error();
+  if (layer.int8) return int8_product(layer, input.value(), rows, 0, layer.out, {&dst, 0}, dst_type);
   GemmShape g;
   g.m = static_cast<std::int64_t>(rows);
   g.n = layer.out;
@@ -394,6 +414,197 @@ Result<LinearDevice> StageOps::upload_encoded_layer(const std::string& what, con
   LinearDevice device{std::move(weight).value(), std::nullopt, std::nullopt, w.out_features, w.in_features, w.rotation_group};
   if (Status s = attach_bias(device, what, w.bias); !s.ok()) return std::move(s).take_error();
   return device;
+}
+
+// ------------------------------------------------------------------------------------------------------ W8A8
+
+Status StageOps::probe_int8() {
+  if (int8_support != Int8Support::Unknown) return {};
+  int8_support = Int8Support::No;
+  if (act != DType::BF16) return {};
+
+  // One group of 256 and a product of 16 x 16 x 256: the smallest shapes every int8 GEMM implementation accepts. The scratch is not
+  // initialised; what is asked is what the backend accepts (the conformance suites hold what it computes).
+  constexpr std::uint64_t kGroup = 256, kRows = 16, kOut = 16;
+  const auto make = [this](std::uint64_t bytes) { return ctx->allocate(std::max<std::uint64_t>(bytes, 16)); };
+  Result<host::Buffer> x = make(kRows * kGroup * 2), q = make(kRows * kGroup), scale = make(kRows * kAuxBytes), w = make(kOut * kGroup),
+                       wscale = make(kOut * kAuxBytes), sums = make(kRows * kOut * 4), out = make(kRows * kOut * 2);
+  for (const Result<host::Buffer>* buffer : {&x, &q, &scale, &w, &wscale, &sums, &out}) {
+    if (!*buffer) return Status(Error(buffer->error()));
+  }
+
+  zethus_op_desc rotate = op_desc(ZETHUS_OP_ROTATE_QUANT_INT8, act, kRows, kGroup);
+  rotate.aux_dtype = code(kAux);
+  rotate.scalar = static_cast<double>(kGroup);
+  if (!run_op(rotate, {{&x.value(), 0}, {&q.value(), 0}, {&scale.value(), 0}}).ok()) return {};
+  zethus_op_desc dequant = op_desc(ZETHUS_OP_DEQUANT_ACC, act, kRows, kOut);
+  dequant.aux_dtype = code(kAux);
+  if (!run_op(dequant, {{&sums.value(), 0}, {&scale.value(), 0}, {&wscale.value(), 0}, {&out.value(), 0}}).ok()) return {};
+
+  GemmShape g;
+  g.m = static_cast<std::int64_t>(kRows);
+  g.n = static_cast<std::int64_t>(kOut);
+  g.k = static_cast<std::int64_t>(kGroup);
+  g.trans_b = true;
+  g.a = g.b = DType::I8;
+  g.c = DType::I32;
+  g.compute = DType::I32;
+  g.lda = g.ldb = static_cast<std::int64_t>(kGroup);
+  g.ldc = static_cast<std::int64_t>(kOut);
+  std::vector<std::string> candidates;
+  if (!options.int8_gemm_implementation.empty()) {
+    candidates.push_back(options.int8_gemm_implementation);
+  } else if (const char* named = std::getenv("ZETHUS_H3_INT8_GEMM"); named != nullptr && *named != '\0') {
+    candidates.emplace_back(named);
+  } else {
+    candidates = {"hipblas_gemm_ex", "rocblas_gemm_ex", ""};
+  }
+  for (const std::string& name : candidates) {
+    if (detail::run_gemm(*ctx, name, g, {&q.value(), 0}, {&w.value(), 0}, {&sums.value(), 0}).ok()) {
+      int8_gemm = name;
+      int8_support = Int8Support::Yes;
+      break;
+    }
+  }
+  // the probe's work is queued on the stream and reads the scratch about to go
+  return ctx->synchronize();
+}
+
+Status StageOps::ensure_quant(std::uint64_t rows, std::uint64_t cols) {
+  const std::uint64_t need = std::max<std::uint64_t>(rows * cols, 16);
+  const std::uint64_t scale_need = std::max<std::uint64_t>(rows * kAuxBytes, 16);
+  if (qact && qscale && qact_bytes >= need && qscale_bytes >= scale_need) return {};
+  rotation.valid = false;
+  if (!qact || qact_bytes < need) {
+    Result<host::Buffer> buffer = ctx->allocate(need);
+    if (!buffer) return std::move(buffer).take_error();
+    qact.emplace(std::move(buffer).value());
+    qact_bytes = need;
+  }
+  if (!qscale || qscale_bytes < scale_need) {
+    Result<host::Buffer> buffer = ctx->allocate(scale_need);
+    if (!buffer) return std::move(buffer).take_error();
+    qscale.emplace(std::move(buffer).value());
+    qscale_bytes = scale_need;
+  }
+  return {};
+}
+
+Status StageOps::ensure_acc(std::uint64_t elements) {
+  const std::uint64_t need = std::max<std::uint64_t>(elements * 4, 16);
+  if (acc && acc_bytes >= need) return {};
+  Result<host::Buffer> buffer = ctx->allocate(need);
+  if (!buffer) return std::move(buffer).take_error();
+  acc.emplace(std::move(buffer).value());
+  acc_bytes = need;
+  return {};
+}
+
+Status StageOps::check_int8_layer(const std::string& what, const QuantizedLinear& w, std::uint32_t want_out, std::uint32_t want_in) const {
+  if (w.out_features != want_out || w.in_features != want_in) {
+    return make_error(Errc::InvalidArgument, strf("%s is [%u, %u], the block's dimensions need [%u, %u]", what.c_str(), w.out_features,
+                                                  w.in_features, want_out, want_in));
+  }
+  const std::uint64_t elements = static_cast<std::uint64_t>(w.out_features) * w.in_features;
+  if (w.q.size() != elements || w.scale.size() != w.out_features) {
+    return make_error(Errc::InvalidArgument, strf("%s holds %llu quantized weights and %llu scales, expected %llu and %u", what.c_str(),
+                                                  static_cast<unsigned long long>(w.q.size()),
+                                                  static_cast<unsigned long long>(w.scale.size()),
+                                                  static_cast<unsigned long long>(elements), w.out_features));
+  }
+  if (!w.bias.empty()) {
+    return make_error(Errc::Unsupported, strf("%s has a bias, and a W8A8 layer has none", what.c_str()));
+  }
+  if (w.rotation_group != 256) {
+    return make_error(Errc::Unsupported, strf("%s has ConvRot group %u, the W8A8 operations are for 256", what.c_str(), w.rotation_group));
+  }
+  if (w.in_features % w.rotation_group != 0) {
+    return make_error(Errc::InvalidArgument, strf("%s has %u input features, not a multiple of its ConvRot group %u", what.c_str(),
+                                                  w.in_features, w.rotation_group));
+  }
+  return {};
+}
+
+Result<LinearDevice> StageOps::upload_int8_layer(const std::string& what, const QuantizedLinear& w, std::uint32_t want_out,
+                                                 std::uint32_t want_in) {
+  if (Status s = check_int8_layer(what, w, want_out, want_in); !s.ok()) return std::move(s).take_error();
+  const auto fail = [&what](Error e) {
+    e.message = what + ": " + e.message;
+    return e;
+  };
+  Result<host::Buffer> weight = ctx->allocate(std::max<std::uint64_t>(w.q.size(), 16));
+  if (!weight) return fail(std::move(weight).take_error());
+  if (Status s = ctx->upload(weight.value(), 0, std::as_bytes(w.q)); !s.ok()) return fail(std::move(s).take_error());
+  Result<host::Buffer> scales = ctx->allocate(std::max<std::uint64_t>(static_cast<std::uint64_t>(w.out_features) * kAuxBytes, 16));
+  if (!scales) return fail(std::move(scales).take_error());
+  if (Status s = ctx->upload(scales.value(), 0, std::as_bytes(std::span<const float>(w.scale))); !s.ok()) return fail(std::move(s).take_error());
+  LinearDevice device{std::move(weight).value(), std::nullopt, std::nullopt, w.out_features, w.in_features, w.rotation_group};
+  device.wscale.emplace(std::move(scales).value());
+  device.int8 = true;
+  return device;
+}
+
+Status StageOps::refill_int8_layer(LinearDevice& device, const std::string& what, const QuantizedLinear& w, std::uint32_t want_out,
+                                   std::uint32_t want_in) {
+  if (Status s = check_int8_layer(what, w, want_out, want_in); !s.ok()) return s;
+  if (!device.int8 || !device.wscale || device.out != w.out_features || device.in != w.in_features || device.group != w.rotation_group) {
+    return make_error(Errc::InvalidArgument, strf("%s is [%u, %u] with ConvRot group %u, the W8A8 buffers it replaces hold [%u, %u] with group %u%s", what.c_str(),
+                                                  w.out_features, w.in_features, w.rotation_group, device.out, device.in, device.group,
+                                                  device.int8 ? "" : " (the layer is not a W8A8 layer)"));
+  }
+  const auto fail = [&what](Status s) {
+    Error e = std::move(s).take_error();
+    e.message = what + ": " + e.message;
+    return e;
+  };
+  if (Status s = ctx->upload(device.weight, 0, std::as_bytes(w.q)); !s.ok()) return fail(std::move(s));
+  if (Status s = ctx->upload(*device.wscale, 0, std::as_bytes(std::span<const float>(w.scale))); !s.ok()) return fail(std::move(s));
+  return {};
+}
+
+Status StageOps::int8_product(const LinearDevice& layer, const BufferRef& input, std::uint64_t rows, std::uint64_t part_row0,
+                              std::uint64_t part_rows, const BufferRef& dst, DType dst_type) {
+  if (!layer.int8 || !layer.wscale) return make_error(Errc::Internal, "int8_product was asked of a layer that is not a W8A8 layer");
+  if (!acc || !qscale) return make_error(Errc::Internal, "the W8A8 scratch (the int32 sums, the row scales) does not exist");
+  if (part_row0 + part_rows > layer.out) {
+    return make_error(Errc::Internal, strf("int8_product: rows %llu to %llu of a layer of %u", static_cast<unsigned long long>(part_row0),
+                                           static_cast<unsigned long long>(part_row0 + part_rows), layer.out));
+  }
+  const std::uint64_t chunk = int8_chunk_rows == 0 ? rows : std::min(rows, int8_chunk_rows);
+  if (acc_bytes < chunk * part_rows * 4) {
+    return make_error(Errc::Internal, strf("the int32 scratch holds %llu sums, a chunk of %llu rows by %llu needs %llu", static_cast<unsigned long long>(acc_bytes / 4),
+                                           static_cast<unsigned long long>(chunk), static_cast<unsigned long long>(part_rows),
+                                           static_cast<unsigned long long>(chunk * part_rows)));
+  }
+  const std::uint64_t in = layer.in;
+  const std::uint64_t out_bytes = dtype_size(dst_type);
+  for (std::uint64_t r0 = 0; r0 < rows; r0 += chunk) {
+    const std::uint64_t n = std::min(chunk, rows - r0);
+    GemmShape g;
+    g.m = static_cast<std::int64_t>(n);
+    g.n = static_cast<std::int64_t>(part_rows);
+    g.k = static_cast<std::int64_t>(in);
+    g.trans_b = true;
+    g.a = g.b = DType::I8;
+    g.c = DType::I32;
+    g.compute = DType::I32;
+    g.lda = g.ldb = static_cast<std::int64_t>(in);
+    g.ldc = static_cast<std::int64_t>(part_rows);
+    if (Status s = detail::run_gemm(*ctx, int8_gemm, g, {input.buffer, input.offset_bytes + r0 * in}, {&layer.weight, part_row0 * in}, {&*acc, 0});
+        !s.ok()) {
+      return s;
+    }
+    zethus_op_desc d = op_desc(ZETHUS_OP_DEQUANT_ACC, dst_type, n, part_rows);
+    d.aux_dtype = code(kAux);
+    if (Status s = run_op(d, {{&*acc, 0},
+                              {&*qscale, r0 * kAuxBytes},
+                              {&*layer.wscale, part_row0 * kAuxBytes},
+                              {dst.buffer, dst.offset_bytes + r0 * part_rows * out_bytes}});
+        !s.ok()) {
+      return s;
+    }
+  }
+  return {};
 }
 
 // ------------------------------------------------------------------------------------------------------ capture

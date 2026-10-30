@@ -1,5 +1,5 @@
 /*
- * Zethus backend plugin ABI, version 1.8.
+ * Zethus backend plugin ABI, version 1.9.
  *
  * A backend plugin is a shared library (zethus_backend_<name>.dll or libzethus_backend_<name>.so)
  * that exports exactly one symbol, zethus_backend_get_api. The host calls it with the ABI revision it
@@ -71,6 +71,12 @@
  *   1.8  SCATTER_GATED (kind 19), the return of FastH3 Omni's VSA attention to the packed rows: the fine attention output of
  *        a tile plus the coarse branch of that tile times the trained gate of the row, in one pass. It is SCATTER_TILES with
  *        the gate, reads the 1.5 fields as SCATTER_TILES does, and changes no layout and no table entry.
+ *   1.9  The two ends of a W8A8 linear layer, the product the engine's int8 layers are made of: ROTATE_QUANT_INT8 (kind 25), the
+ *        ConvRot rotation of an activation and its quantization to int8 with one scale per row, and DEQUANT_ACC (kind 26), the
+ *        int32 accumulators of the int8 product scaled by the row's and the column's scale into the output type. The product between
+ *        them is the GEMM of 1.0 over I8 x I8 -> I32, so a layer is never decoded to float weights: the int8 rows of the checkpoint
+ *        stay as they are on the card. Both use the 1.1 fields of zethus_op_desc, so the descriptor and the function table did not
+ *        change.
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -83,7 +89,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 8u
+#define ZETHUS_ABI_VERSION_MINOR 9u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -645,6 +651,64 @@ typedef struct zethus_gemm_report {
  *                The operation is held to the bit, like the other data movement operations and unlike the arithmetic ones above:
  *                one IEEE float32 fused multiply-add and one rounding per element, the same bytes on every backend. A device kernel
  *                must therefore use the fused instruction and not a multiply followed by an add.
+ *
+ * ABI 1.9. The two ends of a W8A8 linear layer. The engine's int8 layers (QLinearInt8ConvRot) never form a float weight: the weight stays
+ * int8, stored already rotated by the ConvRot matrix, with one float32 scale per output feature; the activation is rotated by the same
+ * matrix, quantized to int8 with one scale per row, and the product is an int8 matrix product with exact int32 accumulation whose
+ * accumulators are scaled back, row scale and then column scale. The matrix product is the GEMM of 1.0 over I8 x I8 -> I32 (the
+ * operands and the result are the types of the call, the compute type is I32; a backend that has such a GEMM implementation lists it,
+ * and the sums are exact whatever the order). The two operations here are everything around it. Both use rows, cols, dtype, aux_dtype
+ * and scalar of the 1.1 layout, so a descriptor of any struct_size from ZETHUS_OP_DESC_SIZE_1_1 up carries them; heads, head_dim, eps
+ * and flags are 0, and so is every 1.2, 1.4 and 1.5 field. A backend that predates 1.9 answers Unsupported ("not an operation this
+ * backend knows"), which a host reads as "keep the weights as float and rotate with a GEMM": the other way to form the same layer.
+ *
+ * ROTATE_QUANT_INT8  rows x cols. dtype is the type of x (BF16: any other is Unsupported, well formed but not what the kernels are
+ *                written for), aux_dtype the type of the scale (F32, any other Unsupported) and scalar the ConvRot group (256; any other
+ *                value is Unsupported). cols must be a multiple of the group (InvalidArgument otherwise). Buffers: x, q, scale.
+ *                  x      dtype [rows, cols]
+ *                  q      I8 [rows, cols]
+ *                  scale  F32 [rows]
+ *                The operation works on one row of x at a time, in three steps.
+ *                1. The rotation, applied to every group of 256 consecutive columns of the row on its own. With v the 256 values of a
+ *                   group as float32 and R = kron(h4, h4, h4, h4) / 16, h4 = [[1,1,1,-1],[1,1,-1,1],[1,-1,1,1],[-1,1,1,1]] (the
+ *                   checkpoint's own rotation, WanGP's form and not the Sylvester matrix), r[j] = bf16( sum over i of v[i] * R[i][j] ).
+ *                   The reference forms the sum with four radix-4 stages, the digit of the index in base 4 that a stage combines being
+ *                   the first, second, third and fourth from the least significant. A stage takes the four values a, b, c, d that differ
+ *                   in that digit (in the order of the digit) and writes, in float32,
+ *                     p = a + b;  m = a - b;  u = c + d;  w = c - d;      a' = p + w;  b' = p - w;  c' = m + u;  d' = u - m
+ *                   after the four stages every value is multiplied by 1/16 (exact) and rounded to bf16, to nearest even. A backend
+ *                   that adds in this association gets the reference's bits.
+ *                2. The scale. amax = max(max over c of |r[c]|, 1e-10), the maximum of the row's rotated values (every group of it) with
+ *                   the floor of 1e-10 in float32, and scale = amax * (1 / 127): one float32 multiplication with 1 / 127 rounded to
+ *                   float32. A row of zeros has the scale 1e-10 / 127 and quantizes to zeros.
+ *                3. The quantization. q[c] = clamp(rint(r[c] * inv), -128, 127) with inv = 127 * (1 / amax) in float32 and rint the
+ *                   rounding to nearest, ties to even.
+ *                What is exact and what is not. The scale is the product above for the rotated values it is given, and r is the same bf16
+ *                on every backend that adds in the reference's association (for bf16 inputs the float32 sums are exact in all but rare
+ *                cases, so any association gives the same r in practice). 1 / amax is the correctly rounded float32 quotient in the
+ *                reference and in the HIP plugin. A backend that forms it another way (a reciprocal instruction) can round the product
+ *                r * inv of an element that lies within a few ulps of a half integer the other way; q of such an element then differs
+ *                by one, about one element in ten thousand at the width of a trained model's rows. The engine's own kernel is such a
+ *                case: it returns the reference's scale for every row and the reference's q for all but about one value in ten
+ *                thousand, the others one step away, at elements whose scaled value is exactly k + 0.5 (a rotated value half of the
+ *                row's maximum, for one), where only the arithmetic of that kernel decides. x and q may overlap no other buffer; scale is
+ *                written for every row.
+ *
+ * DEQUANT_ACC    rows x cols. dtype is the type of the result (F32, BF16 or F16: a backend that does not store the type answers
+ *                Unsupported), aux_dtype the type of the scales (F32, any other Unsupported); scalar and flags are 0. Buffers:
+ *                acc, row_scale, col_scale, out.
+ *                  acc        I32 [rows, cols]: the exact int32 product of an int8 activation and an int8 weight
+ *                  row_scale  F32 [rows]: the activation's scale, what ROTATE_QUANT_INT8 wrote
+ *                  col_scale  F32 [cols]: the weight's scale, one per output feature
+ *                  out        dtype [rows, cols]
+ *                  out[r, c] = ( float32(acc[r, c]) * row_scale[r] ) * col_scale[c]
+ *                float32(acc) is the conversion to nearest even (exact for |acc| < 2^24), each of the two products is one float32
+ *                multiplication in that order, and the result is stored as dtype (rounded again, to nearest even, when dtype is
+ *                BF16 or F16). This is held to the bit, like DEQUANT_INT8: every backend returns the same bytes for finite scales.
+ *                Every element depends on its own accumulator and its two scales, so a weight whose output features are split among
+ *                several products (the three projections of a fused qkv layer) is scaled part by part: the GEMM of a part writes a
+ *                [rows, part] accumulator, and the part's col_scale is the matching slice of the weight's scales (a buffer offset).
+ *                out may overlap no other buffer; acc and the scales are not written.
  */
 typedef int32_t zethus_op_kind;
 
@@ -680,7 +744,10 @@ enum {
   /* ABI 1.7 took kind 23, which 1.6 left free for it (DEQUANT_INT8 was assigned first, as 24). */
   ZETHUS_OP_TILE_SCORES = 23,
   /* ABI 1.6 */
-  ZETHUS_OP_DEQUANT_INT8 = 24
+  ZETHUS_OP_DEQUANT_INT8 = 24,
+  /* ABI 1.9 */
+  ZETHUS_OP_ROTATE_QUANT_INT8 = 25,
+  ZETHUS_OP_DEQUANT_ACC = 26
 };
 
 /* Flags. Their meaning belongs to the kind named in the prefix; a bit that kind does not define is rejected. */

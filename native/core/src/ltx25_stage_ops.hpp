@@ -35,6 +35,11 @@ struct LinearDevice {
   std::uint32_t out{0};
   std::uint32_t in{0};
   std::uint32_t group{0};            // ConvRot group size; 0: the layer takes its input as it is
+  // A W8A8 layer (ABI 1.9, StageOps::upload_int8_layer): `weight` then holds the int8 rows as the checkpoint stores them (already rotated by
+  // the ConvRot matrix), [out, in], and `wscale` their float32 scales, [out]. Such a layer has no bias and a group of 256, and is applied by
+  // int8_product instead of the GEMM of the activation type.
+  std::optional<host::Buffer> wscale;
+  bool int8{false};
 };
 
 class StageOps {
@@ -59,6 +64,8 @@ class StageOps {
     std::uint64_t cols{0};
     std::uint32_t group{0};
     bool valid{false};
+    // What is cached: the rotated activations in `rot` (false) or, for W8A8 layers, the rotated and quantized ones in `qact` and `qscale` (true).
+    bool quantized{false};
   } rotation;
   std::optional<host::Buffer> rot;
   std::uint64_t rot_elements{0};
@@ -107,7 +114,8 @@ class StageOps {
   Status gated_residual(const host::Buffer& x, const host::Buffer& a, std::uint64_t row0, std::uint64_t rows, std::uint64_t cols,
                         const host::Buffer& vec, std::uint64_t gate_row);
 
-  // The input a layer's product reads: the source itself, or its ConvRot rotation (computed once per source).
+  // The input a layer's product reads: the source itself, or its ConvRot rotation (computed once per source), or, for a W8A8 layer, the
+  // rotated and quantized activation (an int8 [rows, in] buffer; its row scales are in `qscale`), computed once per source as well.
   Result<BufferRef> input_for(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows);
   // dst[rows, out] = input(src)[rows, in] . weight^T + bias, dst holding `dst_type`. A bias on a product stored in a narrow activation type
   // is summed into the product before its one rounding (run_biased_gemm); a result in float32 gets the float32 bias added after it.
@@ -138,6 +146,39 @@ class StageOps {
   std::uint64_t dequant_q_bytes{0}, dequant_scale_bytes{0};
   // The layer's bias, in float32 and (for a narrow activation type) in the activation type; nothing when the layer has none.
   Status attach_bias(LinearDevice& device, const std::string& what, const std::vector<float>& values);
+
+  // ------------------------------------------------------------------------------------------ W8A8 (ABI 1.9)
+  // A linear layer the way the engine's int8 layers run it: the weight stays int8 on the device, ROTATE_QUANT_INT8 rotates and quantizes the
+  // activation (once per source: input_for), an I8 x I8 -> I32 GEMM forms exact sums and DEQUANT_ACC scales them to the activation type.
+  //
+  // Whether the backend has what that takes (the two operations for this activation type and an int8 GEMM implementation): unknown until
+  // probe_int8 has asked. It asks with a few small operations on scratch buffers and never fails because something is missing, only when the
+  // scratch cannot be allocated.
+  enum class Int8Support : std::uint8_t { Unknown, Yes, No };
+  Int8Support int8_support{Int8Support::Unknown};
+  std::string int8_gemm;  // the implementation the probe found for I8 x I8 -> I32 (empty: the backend's first that fits)
+  Status probe_int8();
+  // The rows a product is split into: the int32 sums of one chunk are what `acc` holds, so a chunk of few rows keeps them in the GPU's cache
+  // between the GEMM and the epilogue. 0 is one chunk (the whole product); ZETHUS_H3_INT8_CHUNK_ROWS sets it (a diagnostic).
+  std::uint64_t int8_chunk_rows{0};
+  // The quantized activation [rows, cols], its row scales [rows] and the int32 sums of one chunk of one product; grown to the largest asked
+  // for (replaced, not grown in place; a replacement invalidates the cache of the quantized input).
+  std::optional<host::Buffer> qact, qscale, acc;
+  std::uint64_t qact_bytes{0}, qscale_bytes{0}, acc_bytes{0};
+  Status ensure_quant(std::uint64_t rows, std::uint64_t cols);
+  Status ensure_acc(std::uint64_t elements);
+  // The checks both of the layer functions make: the shape the stage needs, the sizes, no bias and a ConvRot group of 256 (those two are
+  // Errc::Unsupported: the layer then runs the other way), the group dividing the input width.
+  Status check_int8_layer(const std::string& what, const QuantizedLinear& w, std::uint32_t want_out, std::uint32_t want_in) const;
+  // The layer as the checkpoint stores it, uploaded as it is: the int8 rows and the scales, no host decode and no DEQUANT_INT8.
+  Result<LinearDevice> upload_int8_layer(const std::string& what, const QuantizedLinear& w, std::uint32_t want_out, std::uint32_t want_in);
+  // The same bytes written into the buffers of a W8A8 layer of the same shape (streaming blocks through one set of buffers).
+  Status refill_int8_layer(LinearDevice& device, const std::string& what, const QuantizedLinear& w, std::uint32_t want_out, std::uint32_t want_in);
+  // dst[rows, part_rows] at `dst` = the rotated-and-quantized `input` (input_for's, int8 [rows, in]) times rows part_row0 .. part_row0 +
+  // part_rows of the layer's weight, scaled by the row scales in `qscale` and the layer's scales for those rows, in `dst_type`: one GEMM and
+  // one DEQUANT_ACC per chunk of rows. A layer whose product is cut into parts (the qkv projection) is applied part by part.
+  Status int8_product(const LinearDevice& layer, const BufferRef& input, std::uint64_t rows, std::uint64_t part_row0, std::uint64_t part_rows,
+                      const BufferRef& dst, DType dst_type);
 
   // ------------------------------------------------------------------------------------------------ capture
   Status take(std::vector<BlockStage>& sink, const std::string& name, const host::Buffer& buffer, std::uint64_t elements, DType type);

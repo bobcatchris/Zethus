@@ -795,6 +795,59 @@ ZT_TEST(h3_pipeline, the_output_goes_beside_the_staged_inputs_unless_a_directory
   ZT_CHECK_EQ(names_in(dir), expected);  // the inputs are untouched and no .part file remains
 }
 
+// The diagnostic tap (ZETHUS_H3_TAPS in the core): the tensors of the first model call as flat files, once, the run itself unchanged.
+ZT_TEST(h3_pipeline, the_diagnostic_tap_writes_the_first_calls_tensors_once_and_leaves_the_run_alone) {
+  Rig rig;
+  const Scene scene = make_scene(rig.model.dims, 33);
+  const std::filesystem::path dir = fresh_dir("tap_run");
+  const StagedFiles files = stage_scene(dir / "staged", scene);
+  H3PipelineRunner runner = rig.runner();
+
+  Result<PipelineResult> plain = runner.run(pipeline_job(files, 3, dir / "plain"), {});
+  ZT_REQUIRE_OK(plain);
+
+  PipelineJob tapped = pipeline_job(files, 3, dir / "tapped");
+  tapped.tap_dir = dir / "taps";
+  tapped.tap_blocks = {1};
+  Result<PipelineResult> done = runner.run(tapped, {});
+  ZT_REQUIRE_OK(done);
+  ZT_CHECK_EQ(done.value().video.sha256, plain.value().video.sha256);  // a tap observes: it never changes a value
+  ZT_CHECK_EQ(done.value().audio.sha256, plain.value().audio.sha256);
+
+  // exactly the first call's tensors, the blocks asked for and no block more
+  const std::set<std::string> want{"audio_embeds.safetensors", "audio_rows.safetensors", "block.1.safetensors", "cond_embeds.safetensors",
+                                   "hidden.safetensors",       "text_embeds.safetensors", "time_embedding.safetensors",
+                                   "video_embeds.safetensors", "video_rows.safetensors"};
+  ZT_CHECK_EQ(names_in(dir / "taps"), want);  // no block.0, no .part
+
+  const std::uint64_t tokens = done.value().packed_tokens, hidden = rig.model.dims.block.hidden;
+  const LatentFile after_embedding = read_latent(dir / "taps" / "hidden.safetensors", "hidden");
+  const LatentFile after_block = read_latent(dir / "taps" / "block.1.safetensors", "block.1");
+  ZT_CHECK(after_embedding.shape == (std::vector<std::uint64_t>{tokens * hidden}));  // flat: the reader knows the width
+  ZT_CHECK(after_block.shape == (std::vector<std::uint64_t>{tokens * hidden}));
+  ZT_CHECK(rel_l2(after_block.values, to_double(after_embedding.values)) > 1e-3);  // two blocks moved the stream
+  const LatentFile text = read_latent(dir / "taps" / "text_embeds.safetensors", "text_embeds");
+  ZT_CHECK_EQ(text.values.size(), static_cast<std::size_t>(done.value().text_tokens) * hidden);
+
+  // it is the FIRST call: a one step run, whose only call that is, taps the same bytes
+  PipelineJob first_only = pipeline_job(files, 1, dir / "one");
+  first_only.tap_dir = dir / "taps_one";
+  first_only.tap_blocks = {1};
+  ZT_REQUIRE_OK(runner.run(first_only, {}));
+  const LatentFile alone = read_latent(dir / "taps_one" / "block.1.safetensors", "block.1");
+  ZT_CHECK(alone.raw == after_block.raw);
+
+  // no list means every block
+  PipelineJob every = pipeline_job(files, 1, dir / "every");
+  every.tap_dir = dir / "taps_every";
+  ZT_REQUIRE_OK(runner.run(every, {}));
+  std::set<std::string> blocks;
+  for (const std::string& name : names_in(dir / "taps_every")) {
+    if (name.rfind("block.", 0) == 0) blocks.insert(name);
+  }
+  ZT_CHECK_EQ(blocks.size(), static_cast<std::size_t>(rig.model.dims.blocks));
+}
+
 ZT_TEST(h3_pipeline, a_cancel_at_any_poll_ends_the_run_with_no_latent_and_leaves_the_runner_usable) {
   Rig rig;
   const Scene scene = make_scene(rig.model.dims, 81);

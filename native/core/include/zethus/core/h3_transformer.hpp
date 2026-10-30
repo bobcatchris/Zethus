@@ -126,6 +126,17 @@ struct TransformerOptions {
   // [target video rows, 96] and "audio_rows" [audio rows, 32] out of the heads. Each block's tensor costs a wait and a download. An
   // error from the callback ends the forward with that error.
   std::function<Status(std::string_view, std::span<const float>)> observe;
+  // With `observe` set: asked before each block's "block.<i>" tensor is downloaded; false skips the wait, the download and the report. Empty =
+  // every block. The other tensors are already on the host and are reported whatever this says.
+  std::function<bool(std::uint32_t)> observe_block;
+  // The engine does not call the model bare. Its call goes through the memory manager's hook (mmgp offload, check_change_module), which casts
+  // every float32 tensor argument of the forward to the model's dtype before the forward runs, and the model returns its outputs in the dtype
+  // of its inputs. With bfloat16 activations that is: the noisy latents and the two noise levels reach the model rounded to bfloat16 (the first
+  // step's 0.999 arrives as 1.0, so its timestep is 0, not 0.001; the timestep is then `1 - sigma` as a bfloat16 subtraction, rounded once more),
+  // and the two velocities leave it rounded to bfloat16. The keyframe rows ride in the payload, which is no tensor argument, and keep their
+  // float32. True makes this transformer that call, the arithmetic the engine's outputs are made with; false is the model alone, exact float32
+  // inputs and outputs, which is what a unit test against a float64 definition wants. Ignored for float32 activations (nothing to cast to).
+  bool engine_call_casts{false};
 };
 
 struct JobInputs {

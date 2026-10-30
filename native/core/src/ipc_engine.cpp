@@ -13,6 +13,7 @@
 
 #include "zethus/core/ltx25_pipeline.hpp"
 #include "zethus/formats/json.hpp"
+#include "zethus/runtime/paths.hpp"
 #include "zethus/runtime/strutil.hpp"
 
 namespace zethus::ipc {
@@ -1380,6 +1381,38 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
     fail("ZETHUS_H3_ACTIVATION=f32 runs the dense reference only: ask for attention 'sdpa' (the fused and the sparse attention are bf16 operations)");
     return;
   }
+  // The engine casts the model call's float32 arguments to bfloat16 and rounds the velocities back (TransformerOptions::engine_call_casts): the
+  // run does the same by default. ZETHUS_H3_ENGINE_CASTS=0 turns it off, to measure what it does; a diagnostic, not a setting.
+  if (const char* casts = std::getenv("ZETHUS_H3_ENGINE_CASTS"); casts != nullptr && *casts != '\0') {
+    const std::string_view named(casts);
+    if (named == "0") {
+      pjob.engine_call_casts = false;
+    } else if (named != "1") {
+      fail("ZETHUS_H3_ENGINE_CASTS is '" + std::string(named) + "'; it is 1 (the default) or 0");
+      return;
+    }
+  }
+  // ZETHUS_H3_TAPS=<directory> writes the tensors of the first model call there, one file each, and ZETHUS_H3_TAP_BLOCKS=0,1,24,49 names the
+  // blocks whose output is kept (the default is every block, which downloads the whole stream). Diagnostics like the one above: they let a
+  // run be held against the engine's own forward on the same inputs, layer by layer, and are not settings of the job.
+  if (const char* taps = std::getenv("ZETHUS_H3_TAPS"); taps != nullptr && *taps != '\0') {
+    pjob.tap_dir = path_from_utf8(taps);
+    if (const char* listed = std::getenv("ZETHUS_H3_TAP_BLOCKS"); listed != nullptr && *listed != '\0') {
+      std::string_view rest(listed);
+      while (!rest.empty()) {
+        const std::size_t comma = rest.find(',');
+        const std::string_view item = rest.substr(0, comma);
+        std::uint32_t block = 0;
+        const auto parsed = std::from_chars(item.data(), item.data() + item.size(), block);
+        if (item.empty() || parsed.ec != std::errc{} || parsed.ptr != item.data() + item.size()) {
+          fail("ZETHUS_H3_TAP_BLOCKS is '" + std::string(listed) + "'; it is a comma list of block numbers");
+          return;
+        }
+        pjob.tap_blocks.push_back(block);
+        rest = comma == std::string_view::npos ? std::string_view{} : rest.substr(comma + 1);
+      }
+    }
+  }
   pjob.width = spec.width;
   pjob.height = spec.height;
   pjob.size_snap = fields.size_snap != 0 ? fields.size_snap : 16;
@@ -1477,6 +1510,7 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   w.key("veda_predictor").value(veda ? "native" : "not_used");
   w.end_object();
   w.key("activation").value(pjob.activation == DType::F32 ? "f32" : "bf16");
+  w.key("engine_call_casts").value(pjob.engine_call_casts && pjob.activation == DType::BF16);
   w.key("attention").begin_object();
   w.key("requested").value(h3::attention_choice_name(*attention));
   w.key("ran").value(h3::attention_choice_name(done->attention));

@@ -71,6 +71,7 @@ struct GemmShape {
   std::int64_t m{0}, n{0}, k{0}, batch{1};
   bool trans_b{false};
   DType a{DType::F32}, b{DType::F32}, c{DType::F32};
+  DType compute{DType::F32};  // the arithmetic type: F32 for the floating products, I32 for I8 x I8 -> I32 (exact sums)
   std::int64_t lda{0}, ldb{0}, ldc{0};
   std::int64_t stride_a{0}, stride_b{0}, stride_c{0};
   double alpha{1.0};
@@ -89,7 +90,7 @@ inline Status run_gemm(host::Context& ctx, const std::string& implementation, co
   d.a_type = code(g.a);
   d.b_type = code(g.b);
   d.c_type = code(g.c);
-  d.compute_type = code(DType::F32);
+  d.compute_type = code(g.compute);
   d.lda = g.lda;
   d.ldb = g.ldb;
   d.ldc = g.ldc;

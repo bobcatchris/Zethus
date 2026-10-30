@@ -12,6 +12,7 @@
 #include "ltx25_device.hpp"
 #include "ltx25_stage_ops.hpp"
 #include "zethus/core/h3_pdd.hpp"
+#include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
 
 // The float32 arithmetic done on the host here (the curve embedding, the AdaLN of the curves, the final layer's modulation) is written in
@@ -38,6 +39,9 @@ using ltx25::detail::StageOps;
 using Clock = std::chrono::steady_clock;
 
 double seconds_since(Clock::time_point from) { return std::chrono::duration<double>(Clock::now() - from).count(); }
+
+// `tensor.to(torch.bfloat16)` and back: one rounding to the nearest even bfloat16.
+float narrow_to_bf16(float v) noexcept { return bf16_to_f32(f32_to_bf16(v)); }
 
 // The checkpoint's names for what lives outside the blocks.
 constexpr const char* kVideoPatch = "video_patch_proj";
@@ -741,9 +745,28 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
   StepOutputs result;
   StepTimings& timings = result.timings;
 
-  // The timestep of every row, as the engine's float32 `1 - sigma` (the keyframe rows keep at least kKeyframeTimestep).
-  const float video_timestep = 1.0F - step.sigma_video;
-  const float audio_timestep = 1.0F - step.sigma_audio;
+  // What the memory manager's hook does to the arguments of the engine's call (TransformerOptions::engine_call_casts): the two latents and the
+  // two noise levels become bfloat16 before the model runs, and the model's `1 - sigma` is then a bfloat16 subtraction.
+  const bool casts = options.engine_call_casts && act == DType::BF16;
+  float sigma_video = step.sigma_video;
+  float sigma_audio = step.sigma_audio;
+  std::span<const float> video_latent = step.video;
+  std::span<const float> audio_latent = step.audio;
+  std::vector<float> video_cast, audio_cast;
+  if (casts) {
+    sigma_video = narrow_to_bf16(sigma_video);
+    sigma_audio = narrow_to_bf16(sigma_audio);
+    video_cast.resize(step.video.size());
+    std::transform(step.video.begin(), step.video.end(), video_cast.begin(), narrow_to_bf16);
+    audio_cast.resize(step.audio.size());
+    std::transform(step.audio.begin(), step.audio.end(), audio_cast.begin(), narrow_to_bf16);
+    video_latent = video_cast;
+    audio_latent = audio_cast;
+  }
+
+  // The timestep of every row, as the engine's `1 - sigma` (the keyframe rows keep at least kKeyframeTimestep).
+  const float video_timestep = casts ? narrow_to_bf16(1.0F - sigma_video) : 1.0F - sigma_video;
+  const float audio_timestep = casts ? narrow_to_bf16(1.0F - sigma_audio) : 1.0F - sigma_audio;
   Result<RowTimesteps> rows = build_row_timesteps(spec, layout, video_timestep, audio_timestep, condition_video_timestep(video_timestep));
   if (!rows) return std::move(rows).take_error();
   const std::vector<Segment> segments = build_segments(layout, rows.value());
@@ -757,7 +780,7 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
 
   // the target's patch embeddings go into the staging beside the text and keyframe rows, and the whole sequence to the device
   {
-    Result<std::vector<float>> tokens = patchify_video(step.video, F, H, W);
+    Result<std::vector<float>> tokens = patchify_video(video_latent, F, H, W);
     if (!tokens) return std::move(tokens).take_error();
     Result<std::vector<float>> embeds = linear32(*video_patch, tokens.value(), layout.video_rows);
     if (!embeds) return wrap("video embedding", std::move(embeds).take_error());
@@ -765,7 +788,7 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
     if (Status s = note("video_embeds", embeds.value()); !s.ok()) return std::move(s).take_error();
   }
   {
-    Result<std::vector<float>> tokens = pack_audio(step.audio, A);
+    Result<std::vector<float>> tokens = pack_audio(audio_latent, A);
     if (!tokens) return std::move(tokens).take_error();
     Result<std::vector<float>> embeds = linear32(*audio_patch, tokens.value(), layout.audio_rows);
     if (!embeds) return wrap("audio embedding", std::move(embeds).take_error());
@@ -809,7 +832,7 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
     run.layer = i;
     Result<BlockResult> done = block->run(run, false);
     if (!done) return wrap(strf("block %u", i).c_str(), std::move(done).take_error());
-    if (options.observe) {
+    if (options.observe && (!options.observe_block || options.observe_block(i))) {
       Result<std::vector<float>> values = download(*j.hidden, act, T * D);
       if (!values) return wrap(strf("block %u", i).c_str(), std::move(values).take_error());
       if (Status s = note(strf("block.%u", i), values.value()); !s.ok()) return std::move(s).take_error();
@@ -827,6 +850,10 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
   const std::uint32_t video_row = rows.value().index[layout.video_start];
   if (Status s = final_layer(j, temb.value(), static_cast<std::uint32_t>(timestep_rows), audio_row, video_row, step, result); !s.ok()) {
     return std::move(s).take_error();
+  }
+  if (casts) {  // `_to_dtype([video], video_dtype)`: the model hands its velocities back in the dtype its inputs arrived in
+    for (float& v : result.video) v = narrow_to_bf16(v);
+    for (float& v : result.audio) v = narrow_to_bf16(v);
   }
   timings.head_s = seconds_since(heading);
   timings.total_s = seconds_since(started);

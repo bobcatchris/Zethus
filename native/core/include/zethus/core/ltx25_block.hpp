@@ -72,6 +72,20 @@ struct BlockOptions {
   // ZETHUS_WEIGHT_DECODE ("host" or "device") decides, a diagnostic knob and not a setting. The bytes on the device do not depend on the choice.
   enum class WeightDecode : std::uint8_t { Auto, Host, Device };
   WeightDecode weight_decode{WeightDecode::Auto};
+  // How an H3 block runs its int8 ConvRot layers (ABI 1.9). W8A16 is the reference path: the layer's weights are decoded to the activation
+  // type, the ConvRot rotation is a GEMM, and the product is a bfloat16 (or float32) GEMM. W8A8 is what the engine's own int8 layers do on a
+  // gfx1100 card: the weights stay int8 on the device (a quarter of the bytes of float32, half of bfloat16, so a streamed block moves half
+  // the data), the activation is rotated and quantized to int8 by ROTATE_QUANT_INT8, the product is an int8 GEMM with exact int32 sums, and
+  // DEQUANT_ACC scales it back to the activation type. Auto takes W8A8 for bfloat16 activations when the source can supply the quantized
+  // rows (BlockWeightSource::linear_quantized), the layer has no bias and a ConvRot group of 256, and the backend has both operations and an
+  // I8 x I8 -> I32 GEMM (it asks with a probe at create); anything else runs W8A16. W8A8 insists on it (create fails when it cannot). When
+  // this is Auto the environment variable ZETHUS_H3_LINEAR ("w8a8" or "w8a16") decides, a diagnostic knob and not a setting.
+  enum class Int8Linear : std::uint8_t { Auto, W8A16, W8A8 };
+  Int8Linear int8_linear{Int8Linear::Auto};
+  // GEMM implementation of the int8 products by name; empty tries "hipblas_gemm_ex" and "rocblas_gemm_ex" (the two that run int8 into int32
+  // on the card, 104 to 128 and 102 to 123 TOPS at FastH3's shapes) and then the backend's first that fits. When it is empty the
+  // environment variable ZETHUS_H3_INT8_GEMM names one.
+  std::string int8_gemm_implementation;
 };
 
 struct BlockInputs {

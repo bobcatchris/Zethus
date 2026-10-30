@@ -262,6 +262,10 @@ class H3Block {
   struct WeightDecodeCounts {
     std::uint64_t device_layers{0};
     std::uint64_t host_layers{0};
+    // W8A8 layers (BlockOptions::int8_linear): the int8 rows and their scales went up as they are, and nothing is decoded, on the host or on
+    // the device. Each is counted in device_layers too (it had no host decode), so int8_layers is the part of that count that needed no
+    // DEQUANT_INT8 either.
+    std::uint64_t int8_layers{0};
   };
   WeightDecodeCounts weight_decode_counts() const noexcept;
 

@@ -209,3 +209,25 @@ zethus_vendor_include(hip_veda_test "${ZETHUS_HIP_INCLUDE_DIR}")
 target_compile_definitions(hip_veda_test PRIVATE
     ZETHUS_HIP_ATTN_IMAGES="${_zethus_attn_images_arg}"
     ZETHUS_HIP_OPS_IMAGES="${_zethus_ops_images_arg}")
+
+# FastH3's VSA provider against the engine's own layer, on the inputs the engine ran it with (Z-148, native/tests/core/h3_vsa_legacy_test.cpp). It
+# loads the plugin through the C ABI as the pipeline does, so it links no HIP object; it is registered here because the card case needs the HIP
+# plugin built (and a GPU lease: the two CPU cases run without). It reads what native/tools/gateway_session/h3_probe.ps1 writes under
+# Temp/golden/ and is skipped without it.
+zethus_add_test(h3_vsa_legacy_test
+    SOURCES "${ZETHUS_REPO_ROOT}/native/tests/core/h3_vsa_legacy_test.cpp"
+    LIBS zethus_backend_host zethus_h3_vsa zethus_formats
+    DEPENDS zethus_backend_hip
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 3600)
+
+# What the card's GEMM implementations reach at the shapes FastH3 runs (native/tests/backends/hip_gemm_bench_test.cpp): a table, not a check. It
+# takes the GPU for a minute, so it carries the real-files label and runs only when asked for, under a lease.
+zethus_add_test(hip_gemm_bench_test
+    SOURCES "${ZETHUS_REPO_ROOT}/native/tests/backends/hip_gemm_bench_test.cpp"
+    LIBS zethus_backend_host
+    DEPENDS zethus_backend_hip
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 1800)

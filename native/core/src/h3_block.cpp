@@ -363,6 +363,13 @@ Status H3Block::Impl::project_qkv(const BufferRef& input, std::uint64_t tokens) 
   const std::uint64_t in = inner(), D = dims.hidden;
   const LinearDevice& qkv = layer(LinearSlot::Qkv);
   const host::Buffer* outputs[3] = {&*scratch.q, &*scratch.k, &*scratch.v};
+  if (qkv.int8) {
+    // W8A8: the three row blocks of the weight (and of its scales), each its own int8 product and its own epilogue
+    for (std::uint64_t part = 0; part < 3; ++part) {
+      if (Status s = int8_product(qkv, input, tokens, part * in, in, {outputs[part], 0}, act); !s.ok()) return s;
+    }
+    return {};
+  }
   GemmShape g;
   g.m = static_cast<std::int64_t>(tokens);
   g.n = static_cast<std::int64_t>(in);
@@ -381,6 +388,12 @@ Status H3Block::Impl::project_fc1(const BufferRef& input, std::uint64_t tokens) 
   const std::uint64_t F = dims.ffn, D = dims.hidden;
   const LinearDevice& fc1 = layer(LinearSlot::Fc1);
   const host::Buffer* outputs[2] = {&*scratch.g, &*scratch.u};
+  if (fc1.int8) {
+    for (std::uint64_t part = 0; part < 2; ++part) {
+      if (Status s = int8_product(fc1, input, tokens, part * F, F, {outputs[part], 0}, act); !s.ok()) return s;
+    }
+    return {};
+  }
   GemmShape g;
   g.m = static_cast<std::int64_t>(tokens);
   g.n = static_cast<std::int64_t>(F);
@@ -444,7 +457,30 @@ Status H3Block::Impl::ensure_scratch(std::uint32_t tokens, std::uint32_t temb_ro
     if (!buffer) return std::move(buffer).take_error();
     fresh.gate.emplace(std::move(buffer).value());
   }
-  if (Status s = ensure_rot(rot_needed); !s.ok()) return s;
+  // The scratch of the layers' inputs: a layer that rotates by GEMM needs the rotation buffer, a W8A8 layer the quantized activation, its row
+  // scales and the int32 sums of its products (of one chunk of rows, with int8_chunk_rows) and no rotation buffer at all.
+  bool dense_rotation = false, any_int8 = false;
+  std::uint64_t quant_cols = 0, product_cols = 0;
+  for (std::size_t i = 0; i < linears.size(); ++i) {
+    if (!linears[i]) continue;
+    const LinearDevice& l = *linears[i];
+    if (l.int8) {
+      any_int8 = true;
+      quant_cols = std::max<std::uint64_t>(quant_cols, l.in);
+      const auto slot = static_cast<LinearSlot>(i);
+      const std::uint64_t part = slot == LinearSlot::Qkv ? l.out / 3 : slot == LinearSlot::Fc1 ? l.out / 2 : l.out;
+      product_cols = std::max<std::uint64_t>(product_cols, part);
+    } else if (l.group != 0) {
+      dense_rotation = true;
+    }
+  }
+  if (dense_rotation || !any_int8) {
+    if (Status s = ensure_rot(rot_needed); !s.ok()) return s;
+  }
+  if (any_int8) {
+    if (Status s = ensure_quant(T, quant_cols); !s.ok()) return s;
+    if (Status s = ensure_acc((int8_chunk_rows == 0 ? T : std::min<std::uint64_t>(T, int8_chunk_rows)) * product_cols); !s.ok()) return s;
+  }
   scratch = std::move(fresh);
   return {};
 }
@@ -889,6 +925,21 @@ Status H3Block::Impl::reload(BlockWeightSource& weights) {
     const std::string what = strf("layer '%s'", linear_slot_name(slot));
     const LayerShape shape = expected_shape(slot, dims);
 
+    if (linears[i]->int8) {
+      // A W8A8 layer: the int8 rows and the scales go up as they are, nothing is decoded. The buffers hold int8, so a source that cannot supply
+      // the quantized rows now cannot supply this layer at all, and there is nothing to fall back to.
+      Result<QuantizedLinear> quantized = weights.linear_quantized(slot);
+      if (!quantized) {
+        Error e = std::move(quantized).take_error();
+        e.message = what + " (a W8A8 layer, which needs the quantized rows): " + e.message;
+        return e;
+      }
+      if (Status s = refill_int8_layer(*linears[i], what, quantized.value(), shape.out, shape.in); !s.ok()) return s;
+      ++decoded.device_layers;
+      ++decoded.int8_layers;
+      continue;
+    }
+
     if (choice != Choice::Host) {
       // The int8 rows as the checkpoint stores them go up and DEQUANT_INT8 forms the weight on the device. Unsupported (a layer that is not
       // int8, a source with nothing but decoded values, a backend without the operation) falls through to the host decode below.
@@ -979,6 +1030,37 @@ Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, D
   impl->adaln = with_adaln;
   impl->gated = with_gate;
 
+  // W8A8 or W8A16 for the int8 layers: the option, else the diagnostic environment variable, else W8A8 where the source and the backend allow
+  // it (decided once, here, because the two keep different bytes on the device).
+  bool int8_layers = false;  // the layers that can run W8A8 do
+  bool int8_forced = false;  // and one that cannot is an error
+  {
+    using Mode = BlockOptions::Int8Linear;
+    Mode mode = impl->options.int8_linear;
+    if (mode == Mode::Auto) {
+      if (const char* text = std::getenv("ZETHUS_H3_LINEAR"); text != nullptr) {
+        const std::string_view named(text);
+        if (named == "w8a8") mode = Mode::W8A8;
+        if (named == "w8a16") mode = Mode::W8A16;
+      }
+    }
+    if (const char* text = std::getenv("ZETHUS_H3_INT8_CHUNK_ROWS"); text != nullptr && *text != '\0') {
+      impl->int8_chunk_rows = std::strtoull(text, nullptr, 10);
+    }
+    if (mode == Mode::W8A8 && activation != DType::BF16) {
+      return make_error(Errc::Unsupported, strf("H3 block: W8A8 layers need bfloat16 activations, not %s", dtype_name(activation)));
+    }
+    if (mode != Mode::W8A16 && activation == DType::BF16) {
+      if (Status s = impl->probe_int8(); !s.ok()) return std::move(s).take_error();
+      int8_layers = impl->int8_support == StageOps::Int8Support::Yes;
+      if (!int8_layers && mode == Mode::W8A8) {
+        return make_error(Errc::Unsupported,
+                          "H3 block: W8A8 layers were asked for, and the backend has no ROTATE_QUANT_INT8, DEQUANT_ACC or I8 x I8 -> I32 GEMM for this device");
+      }
+      int8_forced = mode == Mode::W8A8;
+    }
+  }
+
   // layers, one at a time: decode straight to the activation type, upload, drop the host copy
   impl->linears.reserve(kLinearSlotCount);
   for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
@@ -988,13 +1070,32 @@ Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, D
       continue;
     }
     const std::string what = strf("layer '%s'", linear_slot_name(slot));
+    const LayerShape want = expected_shape(slot, dims);
+    if (int8_layers && slot != LinearSlot::Adaln) {
+      // the int8 rows as the checkpoint stores them, uploaded as they are; a layer the source or the operations cannot take runs W8A16
+      Result<QuantizedLinear> quantized = weights.linear_quantized(slot);
+      if (quantized) {
+        Result<LinearDevice> made = impl->upload_int8_layer(what, quantized.value(), want.out, want.in);
+        if (made) {
+          impl->linears.push_back(std::move(made).value());
+          continue;
+        }
+        Error why = std::move(made).take_error();  // upload_int8_layer names the layer
+        if (why.code != Errc::Unsupported || int8_forced) return why;
+      } else {
+        Error why = std::move(quantized).take_error();
+        if (why.code != Errc::Unsupported || int8_forced) {
+          why.message = what + ": " + why.message;
+          return why;
+        }
+      }
+    }
     Result<EncodedLinear> layer = weights.linear_encoded(slot, activation);
     if (!layer) {
       Error e = std::move(layer).take_error();
       e.message = what + ": " + e.message;
       return e;
     }
-    const LayerShape want = expected_shape(slot, dims);
     Result<LinearDevice> device = impl->upload_encoded_layer(what, layer.value(), want.out, want.in);
     if (!device) return std::move(device).take_error();
     impl->linears.push_back(std::move(device).value());
@@ -1022,7 +1123,7 @@ Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, D
 
   // one rotation matrix per ConvRot group in use, in the activation type (its entries are exact in every float type)
   for (const std::optional<LinearDevice>& layer : impl->linears) {
-    if (!layer) continue;
+    if (!layer || layer->int8) continue;  // a W8A8 layer rotates inside ROTATE_QUANT_INT8
     if (Status s = impl->ensure_hadamard(layer->group); !s.ok()) return std::move(s).take_error();
   }
   return H3Block(std::move(impl));

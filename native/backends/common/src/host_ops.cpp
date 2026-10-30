@@ -517,6 +517,9 @@ Status host_ops_supports(const OpProblem& p) {
   if (p.kind == OpKind::DequantInt8) {  // int8 in, float32 scales, the result in any of the three float types (validate_op_desc checked)
     return {};
   }
+  if (p.kind == OpKind::RotateQuantInt8 || p.kind == OpKind::DequantAcc) {  // ABI 1.9: bf16 and int8 over float32 scales; int32 accumulators
+    return {};
+  }
   if (p.kind == OpKind::TileScores) {  // F32 features and scores over bf16 weights, 128-wide heads and 384 features (validate_op_desc checked)
     return {};
   }
@@ -669,6 +672,81 @@ Status run_dequant_int8(const OpProblem& p, const OpOperands& o) {
   return {};
 }
 
+// The ConvRot rotation of one group of 256 values (ABI 1.9, ROTATE_QUANT_INT8), in place: four radix-4 stages over the digits of the
+// index in base 4, least significant first, each one the butterfly the header gives, then the exact 1/16. The result is the rotation as
+// float32 sums in this association; the caller rounds it to bf16.
+void rotate_group_256(float* v) noexcept {
+  for (int stride = 1; stride < 256; stride *= 4) {
+    for (int base = 0; base < 256; base += 4 * stride) {
+      for (int i = 0; i < stride; ++i) {
+        float* t = v + base + i;
+        const float a = t[0], b = t[stride], c = t[2 * stride], d = t[3 * stride];
+        const float p = a + b, m = a - b, u = c + d, w = c - d;
+        t[0] = p + w;
+        t[stride] = p - w;
+        t[2 * stride] = m + u;
+        t[3 * stride] = u - m;
+      }
+    }
+  }
+  for (int i = 0; i < 256; ++i) v[i] *= 0.0625f;
+}
+
+// ROTATE_QUANT_INT8 (ABI 1.9): the rotation of every group of 256 columns of a row, rounded to bf16; the row's scale from the largest
+// rotated magnitude (floored at 1e-10) times 1/127; and the rotated values quantized with the reciprocal of that maximum, to nearest even.
+// The definition in the header and nothing else, so a device kernel can be held to its bits (to the bit of the scale, and to the bit of q
+// but for an element at a rounding tie of its own reciprocal).
+Status run_rotate_quant_int8(const OpProblem& p, const OpOperands& o) {
+  const auto* x = static_cast<const std::uint16_t*>(o.ptr[0]);
+  auto* q = static_cast<std::int8_t*>(o.ptr[1]);
+  auto* scale = static_cast<float*>(o.ptr[2]);
+  const auto rows = static_cast<std::uint64_t>(p.rows);
+  const auto cols = static_cast<std::uint64_t>(p.cols);
+  std::vector<float> row(static_cast<std::size_t>(cols));
+  for (std::uint64_t r = 0; r < rows; ++r) {
+    const std::uint16_t* source = x + r * cols;
+    float amax = 1e-10f;
+    for (std::uint64_t g = 0; g < cols; g += 256) {
+      float* v = row.data() + g;
+      for (std::uint64_t i = 0; i < 256; ++i) v[i] = bf16_to_f32(source[g + i]);
+      rotate_group_256(v);
+      for (std::uint64_t i = 0; i < 256; ++i) {
+        v[i] = bf16_to_f32(f32_to_bf16(v[i]));
+        amax = std::max(amax, std::fabs(v[i]));
+      }
+    }
+    scale[r] = amax * (1.0f / 127.0f);
+    const float inverse = 127.0f * (1.0f / amax);
+    std::int8_t* target = q + r * cols;
+    for (std::uint64_t c = 0; c < cols; ++c) {
+      const float rounded = std::nearbyint(row[static_cast<std::size_t>(c)] * inverse);
+      target[c] = static_cast<std::int8_t>(std::min(std::max(rounded, -128.0f), 127.0f));
+    }
+  }
+  return {};
+}
+
+// DEQUANT_ACC (ABI 1.9): (float32(acc[r, c]) * row_scale[r]) * col_scale[c], two float32 multiplications in that order, rounded once to the
+// result's type. The definition and nothing else, so a device kernel can be held to its bits.
+Status run_dequant_acc(const OpProblem& p, const OpOperands& o) {
+  const auto* acc = static_cast<const std::int32_t*>(o.ptr[0]);
+  const auto* row_scale = static_cast<const float*>(o.ptr[1]);
+  const auto* col_scale = static_cast<const float*>(o.ptr[2]);
+  const auto rows = static_cast<std::uint64_t>(p.rows);
+  const auto cols = static_cast<std::uint64_t>(p.cols);
+  std::vector<float> row(static_cast<std::size_t>(cols));
+  for (std::uint64_t r = 0; r < rows; ++r) {
+    const float s = row_scale[r];
+    const std::int32_t* source = acc + r * cols;
+    for (std::uint64_t c = 0; c < cols; ++c) {
+      const float product = static_cast<float>(source[c]) * s;
+      row[static_cast<std::size_t>(c)] = product * col_scale[c];
+    }
+    store_row(p.dtype, o.ptr[3], r * cols, cols, row.data());
+  }
+  return {};
+}
+
 // TILE_SCORES (ABI 1.7): the Veda predictor's scores from the pooled features and the bf16 projection weights. The arithmetic is
 // ::zethus::veda::predict_scores_bf16, the computation the Veda golden holds to the engine, so the operation has one definition in
 // the tree and this is the reference a device kernel is measured against. scalar is the rotation group (validate_op_desc allowed 64
@@ -725,6 +803,8 @@ Status host_op_run(const OpProblem& p, const OpOperands& o) {
     case OpKind::TripPool: return run_trip_pool(p, o);
     case OpKind::DequantInt8: return run_dequant_int8(p, o);
     case OpKind::TileScores: return run_tile_scores(p, o);
+    case OpKind::RotateQuantInt8: return run_rotate_quant_int8(p, o);
+    case OpKind::DequantAcc: return run_dequant_acc(p, o);
   }
   return make_error(Errc::Unsupported, strf("the host reference has no implementation of %s", describe_op(p).c_str()));
 }

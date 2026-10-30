@@ -234,6 +234,10 @@ struct PipelineJob {
   AttentionChoice attention{AttentionChoice::Auto};
   float attention_sparsity{0.0F}; // the Veda schedule's start; 0 = the trained one
   DType activation{DType::BF16};
+  // Run the model calls as the engine makes them (TransformerOptions::engine_call_casts): with bfloat16 activations the noisy latents and the
+  // noise levels reach the model rounded to bfloat16 and the velocities leave it so. The sampler's own state stays float32. A diagnostic can
+  // turn it off (ZETHUS_H3_ENGINE_CASTS=0, from the environment, in the core) to measure what it does; it is the engine's behaviour, so on.
+  bool engine_call_casts{true};
   // The directory the two output latents are written to: the job's staging directory, where the gateway's post-stage looks for
   // them and cleans up after. Empty: the directory of the staged text file.
   std::filesystem::path output_dir;
@@ -245,6 +249,13 @@ struct PipelineJob {
   std::uint32_t frames{0};
   std::uint32_t frame_step{17};
   std::uint32_t frame_offset{5};
+  // A diagnostic, set from the environment by the core (ZETHUS_H3_TAPS, ZETHUS_H3_TAP_BLOCKS) the way ZETHUS_H3_ACTIVATION is: the tensors of
+  // the FIRST model call (see TransformerOptions::observe) written to this directory, one single-tensor safetensors file per tap named
+  // "<tap>.safetensors", flat (1-D), so a run can be held against the engine's own forward on the same inputs, layer by layer. The hidden
+  // state and each block's output are exact bfloat16 values and are written as BF16, the others as float32. `tap_blocks` names the blocks
+  // whose output is written (empty = every one, which downloads the whole stream: a long call). Empty `tap_dir`: nothing is written.
+  std::filesystem::path tap_dir;
+  std::vector<std::uint32_t> tap_blocks;
 };
 
 struct PipelineCallbacks {

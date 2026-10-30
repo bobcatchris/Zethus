@@ -7,6 +7,10 @@
 # -Preset windows-msvc-hip-release); do not rebuild the HIP core while this runs (the exe is locked).
 #
 #   dense flash, the whole job:      h3_session.ps1 -Tag z146_h3_direct -Attention flash -Poststage
+#   FastH3 Omni (VSA), the whole job: h3_session.ps1 -Tag z148_fasth3 -Family h3_fasth3_omni -Attention auto -Poststage
+#   FastH3's first call, layer by layer (the native half of native/tools/h3_step0_compare.py):
+#                                    h3_session.ps1 -Tag z148_taps -Family h3_fasth3_omni -Attention auto -CancelAfterSteps 1 `
+#                                      -ReuseText Temp\ipc_staging\h3-e2e -Taps Temp\golden\taps_native -TapBlocks 0,1,2,3,5,8,12,16,24,32,40,49
 #   cancel at the third step:        h3_session.ps1 -Tag z146_h3_cancel -Attention flash -CancelAfterSteps 3
 #   the f32 precision reference on the staged text of an earlier run:
 #                                    h3_session.ps1 -Tag z146_h3_f32 -Attention sdpa -Activation f32 -JobId h3-e2e-f32 `
@@ -26,6 +30,9 @@ param(
     [string]$Activation = "",         # f32: the exact-arithmetic reference (needs -Attention sdpa); default bf16
     [string]$SaveLatentsAs = "",      # keep the two output latents as Temp\golden\<name>_{video,audio}_latent.safetensors
     [string[]]$AlsoCompare = @(),     # compare them with latents saved earlier under these names
+    [string]$Taps = "",               # a directory: the core writes the first model call's tensors there (ZETHUS_H3_TAPS), one file each
+    [string]$TapBlocks = "",          # the blocks whose output the taps keep, "0,1,2,24,49"; empty = every block (a long call)
+    [string]$OpProfile = "",          # a file: the core measures every GEMM, operation and transfer of the denoise loop there (ZETHUS_OP_PROFILE); every call is followed by a synchronize, so the steps are slower
     [int]$TimeoutSec = 1500
 )
 $ErrorActionPreference = 'Continue'
@@ -47,6 +54,9 @@ try {
     $env:ZETHUS_GPU_LEASE_HELD = '1'
     $env:ZETHUS_PYTHON = $py
     $env:TEMP = Join-Path $root 'Temp'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
+    Remove-Item Env:ZETHUS_H3_TAPS, Env:ZETHUS_H3_TAP_BLOCKS, Env:ZETHUS_OP_PROFILE -ErrorAction SilentlyContinue
+    if ($Taps) { $env:ZETHUS_H3_TAPS = $Taps; if ($TapBlocks) { $env:ZETHUS_H3_TAP_BLOCKS = $TapBlocks } }
+    if ($OpProfile) { $env:ZETHUS_OP_PROFILE = (Join-Path $root $OpProfile) }
     $argList = @("$PSScriptRoot\h3_gateway_check.py", '--real', '--tag', $Tag, '--family', $Family, '--attention', $Attention, '--keyframes', $Keyframes,
                  '--steps', "$Steps", '--frames', "$Frames", '--resolution', $Resolution, '--timeout', "$TimeoutSec")
     if ($Poststage) { $argList += '--poststage' }
@@ -66,6 +76,8 @@ finally {
     Get-Process zethus-core -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$root*" } | Stop-Process -Force
     Start-Sleep -Seconds 2
     python tools/ops/gpu_lease.py release --agent cursor
+    # the lease is gone: a shell that kept these would let a later test believe it still held one, and tap the next run
+    Remove-Item Env:ZETHUS_GPU_LEASE_HELD, Env:ZETHUS_H3_TAPS, Env:ZETHUS_H3_TAP_BLOCKS, Env:ZETHUS_OP_PROFILE -ErrorAction SilentlyContinue
     python tools/ops/gpu_lease.py status 2>&1 | Out-File "$log\lease_status_after.txt"
     "session done; exit=$exit; logs: $log"
 }

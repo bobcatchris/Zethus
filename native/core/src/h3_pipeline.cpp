@@ -8,6 +8,9 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <memory>
+#include <span>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
@@ -288,6 +291,52 @@ Result<LatentFacts> write_latent(const std::filesystem::path& path, std::string_
   facts.mean = m.mean;
   facts.std = m.std;
   return facts;
+}
+
+// One flat tensor of a diagnostic tap as a safetensors file: BF16 (the values are exact bfloat16 numbers, so the high half of each float
+// is the whole value) or float32. Written whole beside its destination and renamed, as a latent is.
+Status write_tap_file(const std::filesystem::path& path, std::string_view tensor, bool bf16, std::span<const float> values) {
+  const std::uint64_t nbytes = static_cast<std::uint64_t>(values.size()) * (bf16 ? 2u : 4u);
+  const std::string header = strf("{\"%s\":{\"dtype\":\"%s\",\"shape\":[%zu],\"data_offsets\":[0,%llu]}}", text_of(tensor).c_str(),
+                                  bf16 ? "BF16" : "F32", values.size(), static_cast<unsigned long long>(nbytes));
+  const std::uint64_t padded = (header.size() + 7) / 8 * 8;
+  std::filesystem::path part = path;
+  part += ".part";
+  {
+    std::ofstream out(part, std::ios::binary | std::ios::trunc);
+    if (!out) return make_error(Errc::Io, strf("cannot open '%s' for writing", part.string().c_str()));
+    std::array<std::uint8_t, 8> length{};
+    for (std::size_t i = 0; i < 8; ++i) length[i] = static_cast<std::uint8_t>(padded >> (8 * i));
+    out.write(reinterpret_cast<const char*>(length.data()), static_cast<std::streamsize>(length.size()));
+    out.write(header.data(), static_cast<std::streamsize>(header.size()));
+    const std::string fill(static_cast<std::size_t>(padded - header.size()), ' ');
+    out.write(fill.data(), static_cast<std::streamsize>(fill.size()));
+    if (bf16) {
+      std::vector<std::uint16_t> halves(std::min<std::size_t>(values.size(), std::size_t{1} << 20));
+      for (std::size_t begin = 0; begin < values.size(); begin += halves.size()) {
+        const std::size_t count = std::min(halves.size(), values.size() - begin);
+        for (std::size_t i = 0; i < count; ++i) halves[i] = static_cast<std::uint16_t>(std::bit_cast<std::uint32_t>(values[begin + i]) >> 16);
+        out.write(reinterpret_cast<const char*>(halves.data()), static_cast<std::streamsize>(count * 2));
+      }
+    } else {
+      out.write(reinterpret_cast<const char*>(values.data()), static_cast<std::streamsize>(nbytes));
+    }
+    out.flush();
+    if (!out) {
+      out.close();
+      std::error_code ignored;
+      std::filesystem::remove(part, ignored);
+      return make_error(Errc::Io, strf("writing '%s' failed", part.string().c_str()));
+    }
+  }
+  std::error_code ec;
+  std::filesystem::rename(part, path, ec);
+  if (ec) {
+    std::error_code ignored;
+    std::filesystem::remove(part, ignored);
+    return make_error(Errc::Io, strf("cannot move '%s' into place: %s", path.string().c_str(), ec.message().c_str()));
+  }
+  return {};
 }
 
 // Scoped end of a Veda job: the module's per-job state goes however the run ends.
@@ -760,6 +809,26 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
   TransformerOptions options;
   options.block = block_;
   options.cancel = callbacks.cancelled;
+  options.engine_call_casts = job.engine_call_casts;
+  if (!job.tap_dir.empty()) {
+    // the diagnostic tap: the first model call's tensors, one file each (with the job's refined text rows, which the job setup reports
+    // before the first call). The call counter is moved by the first tensor of a call ("time_embedding"), which comes before any block,
+    // so the blocks of the later calls are never downloaded.
+    std::error_code made;
+    std::filesystem::create_directories(job.tap_dir, made);
+    if (made) return make_error(Errc::Io, strf("cannot create the tap directory '%s': %s", job.tap_dir.string().c_str(), made.message().c_str()));
+    const auto calls = std::make_shared<std::uint32_t>(0);
+    const bool exact_bf16 = job.activation == DType::BF16;
+    options.observe = [calls, exact_bf16, dir = job.tap_dir](std::string_view name, std::span<const float> values) -> Status {
+      if (name == "time_embedding") ++*calls;
+      if (*calls > 1) return {};
+      const bool half = exact_bf16 && (name == "hidden" || name.starts_with("block."));
+      return write_tap_file(dir / (std::string(name) + ".safetensors"), name, half, values);
+    };
+    options.observe_block = [calls, blocks = job.tap_blocks](std::uint32_t block) {
+      return *calls == 1 && (blocks.empty() || std::find(blocks.begin(), blocks.end(), block) != blocks.end());
+    };
+  }
   switch (choice) {
     case AttentionChoice::Flash:
       options.attention = Attention::Flash;
@@ -824,6 +893,7 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
   scale_initial_noise(video, job.grid_max_t);
   scale_initial_noise(audio, job.grid_max_t);
   result.step_seconds.reserve(steps);
+  host::op_profile_reset();  // a diagnostic (ZETHUS_OP_PROFILE): the table of this job's denoise loop alone
   for (std::uint32_t step = 0; step < steps; ++step) {
     if (is_cancelled()) return cancel_error();
     if (sparse) {
@@ -867,6 +937,7 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
     result.timings.device_decoded_layers += out->timings.device_decoded_layers;
     result.timings.host_decoded_layers += out->timings.host_decoded_layers;
     if (callbacks.step) callbacks.step(step + 1, steps, 1, seconds);
+    host::op_profile_flush();  // the table so far, after every step: a cancelled job leaves its steps' profile behind
     sample_vram();
   }
   result.timings.denoise_ms = ms_between(denoise_begun, Clock::now());

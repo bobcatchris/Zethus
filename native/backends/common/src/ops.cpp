@@ -66,6 +66,8 @@ bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept {
     case OpKind::ScatterGated:  // ABI 1.8: the permutation is I32 as for SCATTER_TILES
     case OpKind::TripPool: return true;  // the permutation, and TRIP_POOL's valid counts, are I32
     case OpKind::DequantInt8: return true;  // the row scales (F32)
+    case OpKind::RotateQuantInt8:           // ABI 1.9: the row scales it writes (F32)
+    case OpKind::DequantAcc: return true;   // ABI 1.9: the row and column scales it reads (F32)
     case OpKind::TileScores: return false;  // the weights are bf16 by definition, and there are no tables
     case OpKind::FlashAttn: return false;
     case OpKind::HeadsSplit: return (flags & ZETHUS_HEADS_SPLIT_ROPE) != 0;
@@ -452,6 +454,8 @@ const char* op_kind_name(OpKind kind) noexcept {
     case OpKind::TripPool: return "TRIP_POOL";
     case OpKind::DequantInt8: return "DEQUANT_INT8";
     case OpKind::TileScores: return "TILE_SCORES";
+    case OpKind::RotateQuantInt8: return "ROTATE_QUANT_INT8";
+    case OpKind::DequantAcc: return "DEQUANT_ACC";
   }
   return "unknown";
 }
@@ -474,8 +478,8 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
                         static_cast<unsigned>(ZETHUS_OP_DESC_SIZE_1_5)));
   }
   // 19, the hole between the two attention kinds and 1.5, is SCATTER_GATED since 1.8; 23, which 1.6 left free, is TILE_SCORES since
-  // 1.7. Nothing above 24 is assigned.
-  if (desc->kind > ZETHUS_OP_DEQUANT_INT8) {
+  // 1.7; 25 and 26 are ROTATE_QUANT_INT8 and DEQUANT_ACC since 1.9. Nothing above 26 is assigned.
+  if (desc->kind > ZETHUS_OP_DEQUANT_ACC) {
     return make_error(Errc::Unsupported, strf("op: kind %d is not an operation this backend knows", static_cast<int>(desc->kind)));
   }
 
@@ -542,6 +546,23 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
                                                 dtype_name(p.dtype)));
     }
   }
+  // ROTATE_QUANT_INT8 and DEQUANT_ACC (ABI 1.9): float32 scales, a bf16 activation to rotate and quantize, and a result in F32, BF16 or
+  // F16. A well formed descriptor with another type is Unsupported (the activations of the engine's int8 layers are bf16 and their
+  // scales float32), not malformed.
+  if (p.kind == OpKind::RotateQuantInt8 || p.kind == OpKind::DequantAcc) {
+    if (p.aux_dtype != DType::F32) {
+      return make_error(Errc::Unsupported, strf("op: %s's scales are F32; %s is not something its kernels read or write", kind_name,
+                                                dtype_name(p.aux_dtype)));
+    }
+  }
+  if (p.kind == OpKind::RotateQuantInt8 && p.dtype != DType::BF16) {
+    return make_error(Errc::Unsupported, strf("op: ROTATE_QUANT_INT8 rotates a BF16 activation; %s is not something its kernels read",
+                                              dtype_name(p.dtype)));
+  }
+  if (p.kind == OpKind::DequantAcc && p.dtype != DType::F32 && p.dtype != DType::BF16 && p.dtype != DType::F16) {
+    return make_error(Errc::Unsupported, strf("op: DEQUANT_ACC writes F32, BF16 or F16; %s is not something its kernels produce",
+                                              dtype_name(p.dtype)));
+  }
   // TILE_SCORES (ABI 1.7): F32 features and scores over bf16 weights. A well formed descriptor with another type is Unsupported
   // (the pooled features and the scores are float32 in the engine the operation reproduces), not malformed.
   if (p.kind == OpKind::TileScores && p.dtype != DType::F32) {
@@ -594,7 +615,9 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   // Kind specific rules.
   const bool clamp = p.kind == OpKind::Clamp;
   const bool wants_eps = (p.kind == OpKind::RowNorm && p.has(ZETHUS_ROWNORM_RMS)) || clamp;
-  const bool wants_scalar = (p.kind == OpKind::HeadsMerge && p.has(ZETHUS_HEADS_MERGE_GATE)) || clamp || op_is_attention(p.kind) || tile_scores;
+  const bool rotate_quant = p.kind == OpKind::RotateQuantInt8;  // scalar is the ConvRot group
+  const bool wants_scalar = (p.kind == OpKind::HeadsMerge && p.has(ZETHUS_HEADS_MERGE_GATE)) || clamp || op_is_attention(p.kind) || tile_scores ||
+                            rotate_quant;
   if (p.kind == OpKind::RowNorm) {
     if (p.flags == 0) return invalid("op: ROW_NORM with no flag would be a copy; it is rejected");
     if (p.has(ZETHUS_ROWNORM_SCALE_PLUS_ONE) && !p.has(ZETHUS_ROWNORM_SCALE)) {
@@ -629,6 +652,19 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
     return make_error(Errc::Unsupported, strf("op: TILE_SCORES rotates in groups of 64 or not at all (scalar 64 or 0); a group of %g is not something its "
                                               "kernels compute",
                                               static_cast<double>(p.scalar)));
+  }
+
+  // ROTATE_QUANT_INT8 (ABI 1.9): scalar is the ConvRot group. 256 is the group of the checkpoints' int8 layers; any other group is a well
+  // formed request nothing computes. The columns must be whole groups, which is a malformed request when they are not.
+  if (rotate_quant) {
+    if (p.scalar != 256.0f) {
+      return make_error(Errc::Unsupported, strf("op: ROTATE_QUANT_INT8 rotates in groups of 256 (scalar 256); a group of %g is not something its kernels "
+                                                "compute",
+                                                static_cast<double>(p.scalar)));
+    }
+    if (p.cols % 256 != 0) {
+      return invalid(strf("op: ROTATE_QUANT_INT8 rotates whole groups of 256 columns; cols %lld is not a multiple of 256", static_cast<long long>(p.cols)));
+    }
   }
 
   // The 1.2 geometry fields: read only when the descriptor carries them, required by CONV and DEPTH_TO_SPACE, zero for the rest.
@@ -882,6 +918,21 @@ Result<std::vector<OpBuffer>> op_buffers(const OpProblem& p) {
       if (Status s = add(buffer("out", p.dtype, {rows, cols}, true, -1)); !s.ok()) return std::move(s).take_error();
       break;
     }
+    case OpKind::RotateQuantInt8: {
+      // the activation in, the int8 rows and one float32 scale per row out; nothing is in place (the result is not the operand's type)
+      if (Status s = add(buffer("x", p.dtype, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("q", DType::I8, {rows, cols}, true, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("scale", p.aux_dtype, {rows}, true, -1)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
+    case OpKind::DequantAcc: {
+      // the int32 accumulators and the two scale vectors in, the result in `dtype` out; nothing is in place (the accumulators are 4 bytes)
+      if (Status s = add(buffer("acc", DType::I32, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("row_scale", p.aux_dtype, {rows}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("col_scale", p.aux_dtype, {cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("out", p.dtype, {rows, cols}, true, -1)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
     case OpKind::TileScores: {
       // The pooled features of the queries and of the keys (F32, as TRIP_POOL writes them), the two projections as the bf16
       // operands DEQUANT_INT8 writes, and the scores. Nothing is in place: the scores are N x N where the features are N x 384.
@@ -1014,6 +1065,7 @@ std::string describe_op(const OpProblem& p) {
                  static_cast<long long>(p.head_dim));
   } else {
     text += strf(" rows=%lld cols=%lld", static_cast<long long>(p.rows), static_cast<long long>(p.cols));
+    if (p.kind == OpKind::RotateQuantInt8) text += strf(" group=%g", static_cast<double>(p.scalar));
   }
   if (!flags.empty()) text += " flags=" + flags;
   return text;

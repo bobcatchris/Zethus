@@ -43,9 +43,12 @@ TransformerOptions observing(Observed* seen, Attention attention = Attention::De
   return o;
 }
 
-Run run_step(host::Context& ctx, SyntheticModel& model, DType act, const JobData& job, const StepData& step, Attention attention = Attention::Dense) {
+Run run_step(host::Context& ctx, SyntheticModel& model, DType act, const JobData& job, const StepData& step, Attention attention = Attention::Dense,
+             bool engine_call_casts = false) {
   Run run;
-  Result<H3Transformer> t = H3Transformer::create(ctx, model.dims, act, model, observing(&run.seen, attention));
+  TransformerOptions options = observing(&run.seen, attention);
+  options.engine_call_casts = engine_call_casts;
+  Result<H3Transformer> t = H3Transformer::create(ctx, model.dims, act, model, options);
   ZT_REQUIRE_OK(t);
   JobInputs in;
   in.layout = job.spec;
@@ -125,6 +128,64 @@ ZT_TEST(h3_transformer, the_whole_call_stays_near_the_definition_in_bfloat16) {
   ZT_CHECK(rel_l2(run.seen.at("time_embedding"), want.named.at("time_embedding")) <= 1e-6);
   ZT_CHECK(rel_l2(run.seen.at("video_embeds"), want.named.at("video_embeds")) <= 1e-6);
   ZT_CHECK(rel_l2(run.seen.at("audio_embeds"), want.named.at("audio_embeds")) <= 1e-6);
+}
+
+// The engine's model call (TransformerOptions::engine_call_casts): the memory manager's hook casts the latents and the noise levels to bfloat16
+// before the model runs, the model subtracts in bfloat16, and its velocities leave in bfloat16. Held to the same call made by hand: inputs
+// rounded here, noise levels chosen so that the model's float32 `1 - sigma` is the rounded timestep, outputs rounded here.
+ZT_TEST(h3_transformer, the_engines_call_casts_round_the_latents_the_noise_levels_and_the_velocities_to_bfloat16) {
+  const auto narrow = [](float v) { return bf16_to_f32(f32_to_bf16(v)); };
+  const TransformerDims dims = small_model();
+  SyntheticModel model(dims);
+  const JobData job = make_job(dims, 56);
+  // two levels that bfloat16 cannot hold: 0.999 is the first step of FastH3 (it becomes 1.0, a timestep of 0), 0.3 has a timestep (0.7) that is
+  // rounded again after the subtraction
+  const StepData raw = make_step(job.spec, 65, 0.999F, 0.3F);
+  host::Context ctx = mock_context();
+
+  const Run cast = run_step(ctx, model, DType::BF16, job, raw, Attention::Dense, true);
+
+  StepData by_hand = raw;
+  for (float& v : by_hand.video) v = narrow(v);
+  for (float& v : by_hand.audio) v = narrow(v);
+  by_hand.sigma_video = 1.0F - narrow(1.0F - narrow(raw.sigma_video));  // its float32 `1 - sigma` is the engine's timestep exactly
+  by_hand.sigma_audio = 1.0F - narrow(1.0F - narrow(raw.sigma_audio));
+  const Run manual = run_step(ctx, model, DType::BF16, job, by_hand);
+
+  ZT_CHECK_EQ(cast.seen.size(), manual.seen.size());
+  for (const auto& [name, values] : manual.seen) {
+    const auto found = cast.seen.find(name);
+    ZT_REQUIRE(found != cast.seen.end());
+    ZT_CHECK(found->second == values);  // every tensor the model reports, bit for bit, from the time embedding to the heads' rows
+  }
+  ZT_REQUIRE_EQ(cast.outputs.video.size(), manual.outputs.video.size());
+  bool velocities_are_bf16 = true, same_as_rounded = true;
+  for (std::size_t i = 0; i < cast.outputs.video.size(); ++i) {
+    velocities_are_bf16 = velocities_are_bf16 && cast.outputs.video[i] == narrow(cast.outputs.video[i]);
+    same_as_rounded = same_as_rounded && cast.outputs.video[i] == narrow(manual.outputs.video[i]);
+  }
+  for (std::size_t i = 0; i < cast.outputs.audio.size(); ++i) {
+    velocities_are_bf16 = velocities_are_bf16 && cast.outputs.audio[i] == narrow(cast.outputs.audio[i]);
+    same_as_rounded = same_as_rounded && cast.outputs.audio[i] == narrow(manual.outputs.audio[i]);
+  }
+  ZT_CHECK(velocities_are_bf16);
+  ZT_CHECK(same_as_rounded);
+
+  // and it is a different call from the bare model's: a timestep of 0 against 0.001 moves the time embedding, the output moves with it
+  const Run bare = run_step(ctx, model, DType::BF16, job, raw);
+  const double moved = rel_l2(cast.seen.at("time_embedding"), bare.seen.at("time_embedding"));
+  const double output_moved = rel_l2(cast.outputs.video, bare.outputs.video);
+  std::printf("  casts against the bare model: time embedding %.3e, video velocity %.3e\n", moved, output_moved);
+  ZT_CHECK(moved > 1e-4);
+  ZT_CHECK(output_moved > 1e-4);
+  ZT_CHECK(output_moved < 3e-2);
+
+  // float32 activations have nothing to cast to: the option changes nothing
+  const Run f32_cast = run_step(ctx, model, DType::F32, job, raw, Attention::Dense, true);
+  const Run f32_bare = run_step(ctx, model, DType::F32, job, raw);
+  ZT_CHECK(f32_cast.outputs.video == f32_bare.outputs.video);
+  ZT_CHECK(f32_cast.outputs.audio == f32_bare.outputs.audio);
+  ZT_CHECK(f32_cast.seen.at("time_embedding") == f32_bare.seen.at("time_embedding"));
 }
 
 ZT_TEST(h3_transformer, a_second_step_and_a_second_job_reuse_the_device_state) {

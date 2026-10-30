@@ -110,6 +110,14 @@ zethus_add_test(scatter_gated_test
     SOURCES backends/scatter_gated_test.cpp
     LIBS zethus_backend_kit)
 
+# ROTATE_QUANT_INT8 and DEQUANT_ACC (ABI 1.9), the two ends of FastH3 Omni's W8A8 linear layer (the engine's int8 path: rotate and quantize
+# the activations, an exact int32 product, a dequantizing epilogue): the descriptor rules, the buffer lists, and the host reference held to
+# the matrix the header names, to the definition written again, and to the engine's own kernels' outputs (tests/data/h3_w8a8_golden).
+# CPU only, no plugin, no lease.
+zethus_add_test(w8a8_ops_test
+    SOURCES backends/w8a8_ops_test.cpp
+    LIBS zethus_backend_kit)
+
 # The conformance suite against the host-only mock plugin, on every build and every machine.
 zethus_add_test(mock_backend_test
     SOURCES backends/mock_backend_test.cpp
@@ -142,6 +150,16 @@ if(ZETHUS_ENABLE_HIP)
   zethus_add_test(hip_gpu_test
       SOURCES backends/hip_gpu_test.cpp
       LIBS zethus_backend_host zethus_formats
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 900)
+
+  # ROTATE_QUANT_INT8 and DEQUANT_ACC on the card (ABI 1.9), held to the host reference, to the engine's own quantizer and Argon epilogue
+  # (tests/data/h3_w8a8_golden.safetensors, and Temp/golden/h3_w8a8_big.safetensors when the probe wrote it), and the int8 product between
+  # them; prints what each costs at the baseline job's 20,904 rows. Skipped (exit 77) unless the lease-gated runner holds the lease.
+  zethus_add_test(hip_w8a8_test
+      SOURCES backends/hip_w8a8_test.cpp
+      LIBS zethus_backend_host zethus_backend_kit zethus_formats
       DEPENDS zethus_backend_hip
       GPU
       TIMEOUT 900)
@@ -469,6 +487,14 @@ zethus_add_test(h3_fasth3_golden_test
 # lengths and every refusal. No checkpoint.
 zethus_add_test(h3_block_test
     SOURCES models/h3_block_test.cpp
+    LIBS zethus_h3
+    DEPENDS zethus_backend_mock)
+
+# The same block with W8A8 linear layers (Z-148, ABI 1.9): synthetic int8 layers of ConvRot group 256 on the mock plugin, the rotate-quantize /
+# int8 product / dequantize chain against the W8A16 float32 block stage by stage, the choice between the two (source, group, activation, the
+# option and ZETHUS_H3_LINEAR), the product in chunks of rows, the scratch over other lengths, and the reload of int8 rows with its refusals.
+zethus_add_test(h3_w8a8_block_test
+    SOURCES models/h3_w8a8_block_test.cpp
     LIBS zethus_h3
     DEPENDS zethus_backend_mock)
 

@@ -1,10 +1,15 @@
 #include "zethus/core/backend_host.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <map>
 #include <mutex>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "zethus/runtime/dynlib.hpp"
 #include "zethus/runtime/paths.hpp"
@@ -80,6 +85,97 @@ Status call_abi(const char* name, Fn&& fn) {
 
 Status moved_from(const char* what) {
   return make_error(Errc::InvalidHandle, strf("%s was moved from or already destroyed", what));
+}
+
+// ---------------------------------------------------------------------------------------------- the op profile (a diagnostic)
+
+using ProfileClock = std::chrono::steady_clock;
+
+class OpProfile {
+ public:
+  OpProfile() {
+    if (const char* named = std::getenv("ZETHUS_OP_PROFILE"); named != nullptr && *named != '\0') {
+      file_ = path_from_utf8(named);
+      on_ = true;
+    }
+  }
+  bool on() const noexcept { return on_; }
+
+  void add(std::string key, double seconds, std::uint64_t bytes) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    Entry& entry = entries_[std::move(key)];
+    ++entry.calls;
+    entry.seconds += seconds;
+    entry.bytes += bytes;
+  }
+
+  void reset() {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    entries_.clear();
+  }
+
+  void flush() {
+    std::vector<std::pair<std::string, Entry>> rows;
+    {
+      const std::lock_guard<std::mutex> lock(mutex_);
+      rows.assign(entries_.begin(), entries_.end());
+    }
+    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.second.seconds > b.second.seconds; });
+    double total = 0.0;
+    for (const auto& row : rows) total += row.second.seconds;
+    std::ofstream out(file_, std::ios::trunc);
+    if (!out) return;
+    out << "# ZETHUS_OP_PROFILE: seconds, calls, bytes, what; every call followed by a synchronize\n";
+    out << strf("total %.6f s over %zu kinds\n", total, rows.size());
+    for (const auto& row : rows) {
+      out << strf("%10.6f s  %8llu calls  %14llu bytes  %s\n", row.second.seconds, static_cast<unsigned long long>(row.second.calls),
+                  static_cast<unsigned long long>(row.second.bytes), row.first.c_str());
+    }
+  }
+
+ private:
+  struct Entry {
+    std::uint64_t calls{0};
+    double seconds{0.0};
+    std::uint64_t bytes{0};
+  };
+  bool on_{false};
+  std::filesystem::path file_;
+  std::mutex mutex_;
+  std::map<std::string, Entry> entries_;
+};
+
+OpProfile& op_profile() {
+  static OpProfile profile;
+  return profile;
+}
+
+double profile_seconds_since(ProfileClock::time_point from) {
+  return std::chrono::duration<double>(ProfileClock::now() - from).count();
+}
+
+std::string op_label(const zethus_op_desc& d) {
+  static const char* const names[] = {"invalid",        "row_norm",         "bias_add",       "gelu_tanh",     "softmax_rows",
+                                      "heads_split",    "heads_merge",      "gated_residual", "add",           "depth_to_space",
+                                      "conv",           "conv_transpose",   "snake",          "clamp",         "mul",
+                                      "sqrt",           "log",              "flash_attn",     "veda_sparse",   "scatter_gated",
+                                      "gather_tiles",   "scatter_tiles",    "trip_pool",      "tile_scores",   "dequant_int8"};
+  const std::size_t kind = static_cast<std::size_t>(d.kind);
+  const char* name = kind < sizeof names / sizeof *names ? names[kind] : "op?";
+  std::string label = strf("op %s dtype=%d aux=%d rows=%lld cols=%lld heads=%lld hd=%lld", name, static_cast<int>(d.dtype),
+                           static_cast<int>(d.aux_dtype), static_cast<long long>(d.rows), static_cast<long long>(d.cols),
+                           static_cast<long long>(d.heads), static_cast<long long>(d.head_dim));
+  if (d.struct_size >= ZETHUS_OP_DESC_SIZE_1_5 && (d.veda_tile_slots != 0 || d.veda_video_tiles != 0)) {
+    label += strf(" slots=%lld video_tiles=%lld", static_cast<long long>(d.veda_tile_slots), static_cast<long long>(d.veda_video_tiles));
+  }
+  if (d.flags != 0) label += strf(" flags=0x%x", d.flags);
+  return label;
+}
+
+std::string gemm_label(const zethus_gemm_desc& d, const std::string& implementation) {
+  return strf("gemm m=%lld n=%lld k=%lld batch=%lld ta=%u tb=%u a=%d b=%d c=%d [%s]", static_cast<long long>(d.m), static_cast<long long>(d.n),
+              static_cast<long long>(d.k), static_cast<long long>(d.batch), d.trans_a, d.trans_b, static_cast<int>(d.a_type),
+              static_cast<int>(d.b_type), static_cast<int>(d.c_type), implementation.c_str());
 }
 
 // Vendor libraries are found by the plugin, by absolute path, in these directories. Registering them
@@ -343,16 +439,27 @@ Result<Buffer> Context::allocate(std::uint64_t size_bytes) {
 
 Status Context::upload(const Buffer& dst, std::uint64_t dst_offset_bytes, std::span<const std::byte> data) {
   if (raw() == nullptr) return moved_from("the context");
-  return call_abi("buffer_upload", [&](zethus_error* err) {
+  OpProfile& profile = op_profile();
+  const ProfileClock::time_point begun = profile.on() ? ProfileClock::now() : ProfileClock::time_point{};
+  Status status = call_abi("buffer_upload", [&](zethus_error* err) {
     return api().buffer_upload(raw(), dst.raw(), dst_offset_bytes, data.data(), data.size(), err);
   });
+  if (profile.on() && status.ok()) {
+    status = synchronize();
+    profile.add("upload", profile_seconds_since(begun), data.size());
+  }
+  return status;
 }
 
 Status Context::download(const Buffer& src, std::uint64_t src_offset_bytes, std::span<std::byte> out) {
   if (raw() == nullptr) return moved_from("the context");
-  return call_abi("buffer_download", [&](zethus_error* err) {
+  OpProfile& profile = op_profile();
+  const ProfileClock::time_point begun = profile.on() ? ProfileClock::now() : ProfileClock::time_point{};
+  Status status = call_abi("buffer_download", [&](zethus_error* err) {
     return api().buffer_download(raw(), src.raw(), src_offset_bytes, out.data(), out.size(), err);
   });
+  if (profile.on() && status.ok()) profile.add("download", profile_seconds_since(begun), out.size());
+  return status;
 }
 
 Result<GemmRunReport> Context::gemm(const zethus_gemm_desc& desc, const BufferRef& a, const BufferRef& b, const BufferRef& c) {
@@ -366,6 +473,8 @@ Result<GemmRunReport> Context::gemm(const zethus_gemm_desc& desc, const BufferRe
   zethus_gemm_report report;
   std::memset(&report, 0, sizeof report);
   report.struct_size = static_cast<std::uint32_t>(sizeof report);
+  OpProfile& profile = op_profile();
+  const ProfileClock::time_point begun = profile.on() ? ProfileClock::now() : ProfileClock::time_point{};
   if (Status s = call_abi("gemm_run", [&](zethus_error* err) { return api().gemm_run(raw(), &desc, &ra, &rb, &rc, &report, err); });
       !s.ok()) {
     return std::move(s).take_error();
@@ -373,6 +482,10 @@ Result<GemmRunReport> Context::gemm(const zethus_gemm_desc& desc, const BufferRe
   GemmRunReport out;
   out.implementation_index = report.implementation_index;
   out.implementation = field_text(report.implementation);
+  if (profile.on()) {
+    if (Status s = synchronize(); !s.ok()) return std::move(s).take_error();
+    profile.add(gemm_label(desc, out.implementation), profile_seconds_since(begun), 0);
+  }
   return out;
 }
 
@@ -387,9 +500,16 @@ Status Context::op(const zethus_op_desc& desc, std::span<const BufferRef> buffer
     if (buffers[i].buffer == nullptr) return make_error(Errc::InvalidArgument, strf("op: buffer %zu has no buffer", i));
     refs[i] = zethus_buffer_ref{buffers[i].buffer->raw(), buffers[i].offset_bytes};
   }
-  return call_abi("op_run", [&](zethus_error* err) {
+  OpProfile& profile = op_profile();
+  const ProfileClock::time_point begun = profile.on() ? ProfileClock::now() : ProfileClock::time_point{};
+  Status status = call_abi("op_run", [&](zethus_error* err) {
     return api().op_run(raw(), &desc, refs, static_cast<std::uint32_t>(buffers.size()), err);
   });
+  if (profile.on() && status.ok()) {
+    status = synchronize();
+    profile.add(op_label(desc), profile_seconds_since(begun), 0);
+  }
+  return status;
 }
 
 Status Context::destroy() {
@@ -426,6 +546,16 @@ Status Buffer::free() {
   handle_ = 0;
   if (owner_->ctx == nullptr) return {};  // the context already freed everything it held
   return call_abi("buffer_free", [&](zethus_error* err) { return owner_->plugin->api->buffer_free(owner_->ctx, handle, err); });
+}
+
+// ------------------------------------------------------------------------------------------ the op profile
+
+bool op_profile_enabled() noexcept { return op_profile().on(); }
+void op_profile_reset() {
+  if (op_profile().on()) op_profile().reset();
+}
+void op_profile_flush() {
+  if (op_profile().on()) op_profile().flush();
 }
 
 }  // namespace zethus::host

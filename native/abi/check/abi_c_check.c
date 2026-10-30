@@ -10,7 +10,7 @@
 #define ZT_ABI_ASSERT(cond) _Static_assert(cond, #cond)
 
 ZT_ABI_ASSERT(sizeof(void*) == 8);
-ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 8u);
+ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 9u);
 
 ZT_ABI_ASSERT(sizeof(zethus_error) == 320);
 ZT_ABI_ASSERT(offsetof(zethus_error, status) == 4);
@@ -142,6 +142,14 @@ ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 15 * 8);
 ZT_ABI_ASSERT(ZETHUS_OP_SCATTER_GATED == 19 && ZETHUS_OP_SCATTER_GATED == ZETHUS_OP_VEDA_SPARSE_ATTN + 1 &&
               ZETHUS_OP_SCATTER_GATED + 1 == ZETHUS_OP_GATHER_TILES);
 ZT_ABI_ASSERT(ZETHUS_DTYPE_F32 == 1 && ZETHUS_DTYPE_BF16 == 3 && ZETHUS_DTYPE_I32 == 9); /* the coarse branch, the tensors, the permutation */
+ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
+ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 15 * 8);
+
+/* ---- 1.9 additions: ROTATE_QUANT_INT8 and DEQUANT_ACC take the two kinds after DEQUANT_INT8; they read the 1.1 fields (rows,
+   cols, dtype, aux_dtype, scalar), so no field, no layout and no table entry moved ---- */
+ZT_ABI_ASSERT(ZETHUS_OP_ROTATE_QUANT_INT8 == 25 && ZETHUS_OP_ROTATE_QUANT_INT8 == ZETHUS_OP_DEQUANT_INT8 + 1 &&
+              ZETHUS_OP_DEQUANT_ACC == 26 && ZETHUS_OP_DEQUANT_ACC == ZETHUS_OP_ROTATE_QUANT_INT8 + 1);
+ZT_ABI_ASSERT(ZETHUS_DTYPE_I8 == 5 && ZETHUS_DTYPE_I32 == 9 && ZETHUS_DTYPE_F32 == 1 && ZETHUS_DTYPE_BF16 == 3); /* q, acc, the scales, x */
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 15 * 8);
 

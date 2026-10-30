@@ -1,4 +1,4 @@
-// The ABI 1.1 to 1.3 operations (and 1.6's DEQUANT_INT8) of the HIP backend plugin (native/backends/hip): the runner that maps an operation
+// The ABI 1.1 to 1.3 operations (and 1.6's DEQUANT_INT8, 1.9's ROTATE_QUANT_INT8 and DEQUANT_ACC) of the HIP backend plugin (native/backends/hip): the runner that maps an operation
 // request onto the kernels in zethus_ops_kernels.hip (and zethus_conv_kernels.hpp, which it includes) and enqueues them
 // on the context's stream.
 //
@@ -53,6 +53,11 @@ static_assert(ZETHUS_ROWNORM_RMS == (1u << 0) && ZETHUS_ROWNORM_WEIGHT == (1u <<
 constexpr std::uint64_t kConvTileM = 64;
 constexpr std::uint64_t kConvTileN = 64;
 
+// ROTATE_QUANT_INT8 keeps the rotated row in LDS: the narrow entry point holds up to kQuantNarrowCols columns, the wide one up to
+// kQuantWideCols (zethus_ops_kernels.hip); a wider row is Unsupported, not split.
+constexpr std::int64_t kQuantNarrowCols = 8192;
+constexpr std::int64_t kQuantWideCols = 16384;
+
 const char* storage_name(DType type) noexcept {
   switch (type) {
     case DType::F32: return "f32";
@@ -89,6 +94,17 @@ std::string kernel_name(const OpProblem& p) {
     case OpKind::Sqrt: return strf("zethus_sqrt_%s_f32", activation);
     case OpKind::Log: return strf("zethus_log_%s_f32", activation);
     case OpKind::DequantInt8: return strf("zethus_dequant_int8_%s_f32", activation);  // the scales are F32, the result `activation`
+    case OpKind::DequantAcc: return strf("zethus_dequant_acc_%s_f32", activation);    // ABI 1.9: the scales are F32, the result `activation`
+    case OpKind::RotateQuantInt8:
+      // ABI 1.9: bf16 in, float32 scales; the entry point is chosen by the row's width (the LDS it holds)
+      return strf("zethus_rotate_quant_int8_bf16_f32%s", p.cols > kQuantNarrowCols ? "_wide" : "");
+    case OpKind::FlashAttn:
+    case OpKind::VedaSparseAttn:
+    case OpKind::GatherTiles:
+    case OpKind::ScatterTiles:
+    case OpKind::ScatterGated:
+    case OpKind::TripPool:
+    case OpKind::TileScores: break;  // the attention and Veda code objects name their own kernels
   }
   return {};
 }
@@ -270,6 +286,15 @@ class HipOpRunner final : public backend::OpRunner {
         // q, scale, out: one block per row (the kernel steps through the rows when there are more of them than the cap)
         return enqueue(ctx, function.value(), static_cast<std::uint32_t>(std::min<std::uint64_t>(rows, kMaxBlocks)),
                        static_cast<const void*>(o.ptr[0]), static_cast<const void*>(o.ptr[1]), o.ptr[2], rows, cols);
+      case OpKind::DequantAcc:
+        // acc, row_scale, col_scale, out: one block per row, as DEQUANT_INT8
+        return enqueue(ctx, function.value(), static_cast<std::uint32_t>(std::min<std::uint64_t>(rows, kMaxBlocks)),
+                       static_cast<const void*>(o.ptr[0]), static_cast<const void*>(o.ptr[1]), static_cast<const void*>(o.ptr[2]), o.ptr[3],
+                       rows, cols);
+      case OpKind::RotateQuantInt8:
+        // x, q, scale: one block per row (the kernel steps through the rows when there are more of them than the cap)
+        return enqueue(ctx, function.value(), static_cast<std::uint32_t>(std::min<std::uint64_t>(rows, kMaxBlocks)),
+                       static_cast<const void*>(o.ptr[0]), o.ptr[1], o.ptr[2], rows, cols);
       case OpKind::FlashAttn:
       case OpKind::VedaSparseAttn:
       case OpKind::GatherTiles:
@@ -307,6 +332,12 @@ class HipOpRunner final : public backend::OpRunner {
                              "operation is not split or truncated)",
                              describe_op_text(p).c_str(), static_cast<unsigned long long>(largest),
                              static_cast<unsigned long long>(backend::kOpInt32Elements)));
+    }
+    if (p.kind == OpKind::RotateQuantInt8 && p.cols > kQuantWideCols) {
+      return make_error(Errc::Unsupported,
+                        strf("the HIP ROTATE_QUANT_INT8 kernel keeps the rotated row in LDS, up to %lld columns; %s has %lld (the row is not split "
+                             "behind the caller's back)",
+                             static_cast<long long>(kQuantWideCols), describe_op_text(p).c_str(), static_cast<long long>(p.cols)));
     }
     if (p.kind == OpKind::Conv) {
       // The kernel computes input coordinates in 32-bit signed integers: the padded extent of every axis (which bounds the

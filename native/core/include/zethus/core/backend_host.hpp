@@ -168,4 +168,13 @@ class Buffer {
   std::uint64_t size_{0};
 };
 
+// A diagnostic, not a setting (like ZETHUS_SHARED_ALLOWANCE_MB): with ZETHUS_OP_PROFILE=<file> in the environment, every GEMM, operation, upload and
+// download this layer submits is followed by a synchronize, and its wall time is added to a table keyed by what it was (a GEMM's shape and types,
+// an operation's kind and extents, a transfer's direction). The queue is drained after every call, so each entry is that call's own device time plus
+// one launch and one synchronize (tens of microseconds), which makes the sum of a step longer than an unprofiled step and the large entries
+// trustworthy. Off (the variable unset or empty), nothing is measured and the layer behaves exactly as before.
+bool op_profile_enabled() noexcept;
+void op_profile_reset();  // drops what was measured so far
+void op_profile_flush();  // writes the table so far, slowest first, to the file named by the variable (rewritten whole)
+
 }  // namespace zethus::host

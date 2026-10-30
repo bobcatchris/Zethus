@@ -263,6 +263,133 @@ __device__ __forceinline__ void dequant_int8(const void* q, const void* scale, v
   }
 }
 
+// ABI 1.9, DEQUANT_ACC: out[r, c] = (float(acc[r, c]) * row_scale[r]) * col_scale[c]. One block per row, as DEQUANT_INT8 (the row's scale
+// is one load, the column scales are read by every row and stay in the cache). Two float32 multiplications in the order the header gives and
+// nothing to be fused into; the store rounds to the output type. The integer-to-float conversion is to nearest even, as the host's.
+template <class A>
+__device__ __forceinline__ void dequant_acc(const void* acc, const void* row_scale, const void* col_scale, void* out, uint32_t rows,
+                                            uint32_t cols) {
+  const int32_t* sums = static_cast<const int32_t*>(acc);
+  const float* row_scales = static_cast<const float*>(row_scale);
+  const float* col_scales = static_cast<const float*>(col_scale);
+  for (uint32_t row = blockIdx.x; row < rows; row += gridDim.x) {
+    const float s = row_scales[row];
+    const uint32_t base = row * cols;  // fits: the runner refused a tensor of more than 2^31 - 1 elements
+    for (uint32_t c = threadIdx.x; c < cols; c += kThreads) {
+      const float product = static_cast<float>(sums[base + c]) * s;
+      A::store(out, base + c, product * col_scales[c]);
+    }
+  }
+}
+
+// ABI 1.9, ROTATE_QUANT_INT8: the ConvRot rotation of a row of bf16 activations in groups of 256, the row's scale and the int8 rows. The
+// definition (the butterfly, the association, the rounding to bf16, the scale, the reciprocal) is in zethus/abi/backend.h; the host reference
+// in host_ops.cpp is the same arithmetic written one group at a time.
+//
+// A block takes one row at a time. The row is rotated sixteen groups together: 16 threads work on a group, and a thread holds 16 values of
+// it through the four radix-4 stages (digits 0 and 1 over its 16 consecutive values, then, after one exchange through LDS, digits 2 and 3
+// over the 16 values a stride of 16 apart), so a group costs two barriers however many there are. The rotated bf16 values stay in LDS
+// (2 bytes a column), the block's maximum gives the scale, and a second pass quantizes four columns to a thread.
+// LDS is one row (MaxCols * 2 bytes) and the exchange (16 groups of 16 threads x 17 floats: the pad keeps both the writes and the reads
+// free of bank conflicts), so a narrow instantiation lets more blocks share a compute unit.
+__device__ __forceinline__ void butterfly4(float& a, float& b, float& c, float& d) {
+  const float p = a + b, m = a - b, u = c + d, w = c - d;
+  a = p + w;
+  b = p - w;
+  c = m + u;
+  d = u - m;
+}
+
+constexpr uint32_t kExchangeStride = 17u;                    // floats a thread's 16 values take in the exchange: one pad against bank conflicts
+constexpr uint32_t kExchangeGroup = 16u * kExchangeStride;  // floats one group takes
+
+__device__ __forceinline__ int quantize_value(float rotated, float inverse) {
+  const float t = rintf(rotated * inverse);  // to nearest, ties to even
+  return static_cast<int>(fminf(fmaxf(t, -128.0f), 127.0f));
+}
+
+__device__ __forceinline__ void rotate_quant_int8(const void* x, void* q, void* scale_out, uint32_t rows, uint32_t cols, uint16_t* row_lds,
+                                                  float* exchange, float* lds) {
+  const uint16_t* source = static_cast<const uint16_t*>(x);
+  int8_t* target = static_cast<int8_t*>(q);
+  float* scales = static_cast<float*>(scale_out);
+  const uint32_t slot = threadIdx.x >> 4;  // which of the 16 groups in flight this thread works on
+  const uint32_t t = threadIdx.x & 15u;    // its place in the group
+  float* mine = exchange + slot * kExchangeGroup;
+  const uint32_t groups = cols >> 8;
+  for (uint32_t row = blockIdx.x; row < rows; row += gridDim.x) {
+    const uint16_t* in = source + static_cast<uint64_t>(row) * cols;
+    const bool vector_loads = (reinterpret_cast<uintptr_t>(in) & 15u) == 0u;
+    float peak = 0.0f;
+    for (uint32_t g0 = 0; g0 < groups; g0 += 16) {
+      const uint32_t g = g0 + slot;
+      const bool active = g < groups;  // the barriers below are reached by every thread; only the work is skipped
+      float v[16];
+      if (active) {
+        // phase 1: digits 0 and 1, over the 16 consecutive values 16 * t .. 16 * t + 15 of the group
+        const uint16_t* p = in + g * 256u + t * 16u;
+        if (vector_loads) {
+          const uint4 lo = reinterpret_cast<const uint4*>(p)[0];
+          const uint4 hi = reinterpret_cast<const uint4*>(p)[1];
+          const uint32_t words[8] = {lo.x, lo.y, lo.z, lo.w, hi.x, hi.y, hi.z, hi.w};
+#pragma unroll
+          for (int i = 0; i < 8; ++i) {
+            v[2 * i] = __uint_as_float(words[i] << 16);
+            v[2 * i + 1] = __uint_as_float(words[i] & 0xffff0000u);
+          }
+        } else {
+#pragma unroll
+          for (int i = 0; i < 16; ++i) v[i] = __uint_as_float(static_cast<uint32_t>(p[i]) << 16);
+        }
+#pragma unroll
+        for (int k = 0; k < 4; ++k) butterfly4(v[4 * k], v[4 * k + 1], v[4 * k + 2], v[4 * k + 3]);  // digit 0
+#pragma unroll
+        for (int k = 0; k < 4; ++k) butterfly4(v[k], v[k + 4], v[k + 8], v[k + 12]);  // digit 1
+#pragma unroll
+        for (int i = 0; i < 16; ++i) mine[kExchangeStride * t + i] = v[i];
+      }
+      __syncthreads();
+      if (active) {
+        // phase 2: digits 2 and 3, over the 16 values t, t + 16, ... of the group (the ones that share digits 0 and 1)
+#pragma unroll
+        for (int k = 0; k < 16; ++k) v[k] = mine[kExchangeStride * k + t];
+#pragma unroll
+        for (int h = 0; h < 4; ++h) butterfly4(v[4 * h], v[4 * h + 1], v[4 * h + 2], v[4 * h + 3]);  // digit 2
+#pragma unroll
+        for (int l = 0; l < 4; ++l) butterfly4(v[l], v[l + 4], v[l + 8], v[l + 12]);  // digit 3
+#pragma unroll
+        for (int k = 0; k < 16; ++k) {
+          const uint16_t bits = round_bf16(v[k] * 0.0625f);  // the exact 1/16, then the one rounding to bf16
+          row_lds[g * 256u + 16u * static_cast<uint32_t>(k) + t] = bits;
+          peak = fmaxf(peak, fabsf(__uint_as_float(static_cast<uint32_t>(bits) << 16)));
+        }
+      }
+      __syncthreads();  // the exchange is written again by the next sixteen groups
+    }
+    const float amax = fmaxf(block_max(peak, lds), 1e-10f);  // the barrier inside makes every rotated value visible
+    if (threadIdx.x == 0) scales[row] = amax * (1.0f / 127.0f);
+    // 127 * (1 / amax), the correctly rounded division the host reference uses (zethus/abi/backend.h): the device multiplies by this, it does
+    // not divide each value.
+    const float inverse = 127.0f * (1.0f / amax);
+    int8_t* out = target + static_cast<uint64_t>(row) * cols;
+    const bool word_stores = (reinterpret_cast<uintptr_t>(out) & 3u) == 0u;
+    for (uint32_t c = threadIdx.x * 4u; c < cols; c += kThreads * 4u) {
+      int values[4];
+#pragma unroll
+      for (int i = 0; i < 4; ++i) values[i] = quantize_value(__uint_as_float(static_cast<uint32_t>(row_lds[c + static_cast<uint32_t>(i)]) << 16), inverse);
+      if (word_stores) {
+        const uint32_t word = static_cast<uint32_t>(values[0] & 0xff) | (static_cast<uint32_t>(values[1] & 0xff) << 8) |
+                              (static_cast<uint32_t>(values[2] & 0xff) << 16) | (static_cast<uint32_t>(values[3] & 0xff) << 24);
+        *reinterpret_cast<uint32_t*>(out + c) = word;
+      } else {
+#pragma unroll
+        for (int i = 0; i < 4; ++i) out[c + static_cast<uint32_t>(i)] = static_cast<int8_t>(values[i]);
+      }
+    }
+    __syncthreads();  // the next row rewrites the row in LDS
+  }
+}
+
 }  // namespace
 
 // ------------------------------------------------------------------------------------------------ entry points
@@ -375,6 +502,29 @@ ZETHUS_LOG(BF16, bf16)
 
 ZETHUS_DEQUANT_INT8(F32, f32)
 ZETHUS_DEQUANT_INT8(BF16, bf16)
+
+// ABI 1.9: DEQUANT_ACC (float32 scales, the result F32 or BF16).
+#define ZETHUS_DEQUANT_ACC(A, an)                                                                                          \
+  ZETHUS_KERNEL void zethus_dequant_acc_##an##_f32(const void* acc, const void* row_scale, const void* col_scale, void* out, \
+                                                   uint32_t rows, uint32_t cols) {                                          \
+    dequant_acc<A>(acc, row_scale, col_scale, out, rows, cols);                                                              \
+  }
+
+ZETHUS_DEQUANT_ACC(F32, f32)
+ZETHUS_DEQUANT_ACC(BF16, bf16)
+
+// ABI 1.9: ROTATE_QUANT_INT8 (bf16 activations, float32 scales). One entry point per LDS size (the row of rotated values lives in LDS: a
+// row of at most 8192 columns takes 16 KB, one of at most 16384 takes 32 KB).
+#define ZETHUS_ROTATE_QUANT_INT8(name, max_cols)                                                              \
+  ZETHUS_KERNEL void name(const void* x, void* q, void* scale, uint32_t rows, uint32_t cols) {                \
+    __shared__ uint16_t row_lds[max_cols];                                                                    \
+    __shared__ float exchange[16 * kExchangeGroup];                                                           \
+    __shared__ float lds[kThreads];                                                                           \
+    rotate_quant_int8(x, q, scale, rows, cols, row_lds, exchange, lds);                                       \
+  }
+
+ZETHUS_ROTATE_QUANT_INT8(zethus_rotate_quant_int8_bf16_f32, 8192)
+ZETHUS_ROTATE_QUANT_INT8(zethus_rotate_quant_int8_bf16_f32_wide, 16384)
 
 // ABI 1.2: ADD, DEPTH_TO_SPACE and CONV. ABI 1.3: CONV_TRANSPOSE.
 #include "zethus_conv_kernels.hpp"

@@ -385,8 +385,8 @@ ZT_TEST(scatter_gated, a_malformed_descriptor_is_invalid_and_names_the_field) {
   ZT_CHECK_ERR_MSG(op_buffers(p.value()), Errc::InvalidArgument, "overflows");
 }
 
-ZT_TEST(scatter_gated, the_first_kind_nothing_owns_is_still_25) {
-  // 1.8 took 19 and moved nothing: every kind from 1 to 24 is assigned now, and what is past 24 is still not an operation.
+ZT_TEST(scatter_gated, the_first_kind_nothing_owns_is_27) {
+  // 1.8 took 19 and moved nothing, 1.9 took 25 and 26: every kind from 1 to 26 is assigned now, and what is past 26 is still not an operation.
   zethus_op_desc gelu;
   std::memset(&gelu, 0, sizeof gelu);
   gelu.struct_size = sizeof gelu;
@@ -395,7 +395,7 @@ ZT_TEST(scatter_gated, the_first_kind_nothing_owns_is_still_25) {
   gelu.rows = 2;
   gelu.cols = 8;
   ZT_CHECK_OK(validate_op_desc(&gelu));
-  gelu.kind = ZETHUS_OP_DEQUANT_INT8 + 1;
+  gelu.kind = ZETHUS_OP_DEQUANT_ACC + 1;
   ZT_CHECK_ERR_MSG(validate_op_desc(&gelu), Errc::Unsupported, "kind");
   gelu.kind = 99;
   ZT_CHECK_ERR_MSG(validate_op_desc(&gelu), Errc::Unsupported, "kind");
