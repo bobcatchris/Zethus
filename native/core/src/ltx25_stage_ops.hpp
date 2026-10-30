@@ -244,7 +244,8 @@ class StageOps {
 
   // ---------------------------------------------------------------------------------------------- attention
   // The buffers one attention works in. Sized for `q_tokens` queries and up to `key_tokens` keys; one scratch serves any number of
-  // attentions that run one after another. The scores are always float32 (the engine's attention never rounds them); `probs` holds the
+  // attentions that run one after another, each with that many keys or fewer (the scores buffer holds the largest piece of any of them: see
+  // ensure_attention). The scores are always float32 (the engine's attention never rounds them); `probs` holds the
   // probabilities in the activation type when that is narrower than float32, and is empty otherwise (the softmax then runs in place).
   struct AttentionScratch {
     std::uint64_t q_tokens{0};

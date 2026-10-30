@@ -1113,8 +1113,10 @@ ZT_TEST(ltx25_block, the_score_budget_changes_nothing) {
   Result<BlockResult> want = whole.value().run(inputs.view(), true);
   ZT_REQUIRE_OK(want);
 
-  // 2 heads x 7 key tokens = 14 elements per query row: budgets of one row, three rows, and less than a row
-  for (const std::uint64_t budget : {std::uint64_t{14}, std::uint64_t{42}, std::uint64_t{1}, std::uint64_t{0}}) {
+  // 2 heads x 7 key tokens = 14 elements per query row (the self-attention's), 2 x 4 = 8 (the text cross-attention's): budgets of one row, three
+  // rows, and less than a row; and 27 and 55, where the cross-attention fits more rows than the self-attention and so makes the larger piece (24
+  // scores against 14, 48 against 42), which the scratch of the longer one has to hold as well
+  for (const std::uint64_t budget : {std::uint64_t{14}, std::uint64_t{42}, std::uint64_t{27}, std::uint64_t{55}, std::uint64_t{1}, std::uint64_t{0}}) {
     BlockOptions options;
     options.score_budget_elements = budget;
     Result<Ltx25Block> pieces = Ltx25Block::create(ctx, dims, DType::F32, weights, options);

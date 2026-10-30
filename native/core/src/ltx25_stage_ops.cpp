@@ -820,7 +820,12 @@ Status StageOps::ensure_attention(AttentionScratch& scratch, std::uint64_t q_tok
   const std::uint64_t a = act_bytes();
   const std::uint64_t T = q_tokens, key_max = key_tokens;
   const std::uint64_t in = inner(), H = heads, d = head_dim;
-  const std::uint64_t score_elements = H * score_rows(T, key_max) * key_max;
+  // The scores of the largest piece any attention with `key_max` keys or fewer makes. Not the piece of `key_max` keys itself: a block's
+  // self-attention has T keys and its text cross-attention has the (shorter) context's, and with fewer keys a piece has more rows, so the
+  // piece of the shorter attention is the larger once T is past what the budget holds (3500 video tokens against 1024 text tokens: 2048 rows
+  // of 1024 scores, not the 599 rows of 3500 the longer attention takes). Every piece is the budget or less, or one row where a row alone is
+  // more; and when all T rows fit in one piece the buffer is those T rows of key_max keys.
+  const std::uint64_t score_elements = std::min(H * T * key_max, std::max<std::uint64_t>(options.score_budget_elements, H * key_max));
   struct Item {
     std::optional<host::Buffer>* slot;
     std::uint64_t bytes;
