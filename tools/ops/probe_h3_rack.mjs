@@ -448,8 +448,40 @@ check(
 
 console.log("\n== the component offers only the lattice ==");
 const rackSrc = fs.readFileSync(path.join(frontend, "src", "components", "inspector", "ConditioningRack.tsx"), "utf8");
-check("the rack renders its lengths from the clip grid (clipOptions), not a hand-kept table", /frameRows\.map/.test(rackSrc) && /clipOptions\(clip, family\)/.test(rackSrc));
-check("the rack renders its shapes from H3_SIZE_PRESETS", /H3_SIZE_PRESETS\.map/.test(rackSrc));
+const deckSrc = fs.readFileSync(path.join(frontend, "src", "components", "inspector", "InspectorDeck.tsx"), "utf8");
+
+// Z-163: the frame is one control, in Format, and the rack no longer keeps a second copy of it. The rack used
+// to render both rows; its shape chip wrote the composer's aspect but nothing moved the rack's shape when an
+// aspect chip was pressed, so on an H3 checkpoint the Format row stayed lit on a frame the run did not use.
+check(
+  "the inspector renders the H3 shapes from H3_SIZE_PRESETS (the one frame control, Z-163)",
+  /H3_SIZE_PRESETS\.map/.test(deckSrc) && /aria-label="Frame shape"/.test(deckSrc)
+);
+check(
+  "the rack renders no second H3 shape or length control (Z-163)",
+  !/H3_SIZE_PRESETS\.map/.test(rackSrc) &&
+    !/aria-label="H3 frame shape"/.test(rackSrc) &&
+    !/aria-label="H3 frame count"/.test(rackSrc)
+);
+check(
+  "the deck's H3 chip writes the store the run reads (setRackShape, sizePresetById(rackShapeId))",
+  /setRackShape\(preset\.id\)/.test(deckSrc) && /sizePresetById\(rackShapeId\)/.test(deckSrc)
+);
+check(
+  "the deck's H3 row is a branch of its own, so the generic aspect chips are not shown on H3",
+  /\) : h3Run \? \(/.test(deckSrc)
+);
+check(
+  "the readout and the request come from the same derived shape (h3Shape)",
+  /const rackShape = h3Shape/.test(deckSrc) &&
+    /h3Shape\s*\n?\s*\? `\$\{h3Shape\.width\} × \$\{h3Shape\.height\}/.test(deckSrc) &&
+    /rackResolution = rackShape \? `\$\{rackShape\.width\}x\$\{rackShape\.height\}`/.test(deckSrc)
+);
+check(
+  "the length row still writes the rack's count, so the two length rows cannot disagree",
+  /setRackFrames\(option\.frames\)/.test(deckSrc)
+);
+check("the deck renders its lengths from the clip grid (clipOptions), not a hand-kept table", /clipOptions\(clip, family\)\.map/.test(deckSrc));
 check("no hardcoded 45-frame chip in the rack", !/["'`]45f["'`]/.test(rackSrc) && !/frames:\s*45\b/.test(rackSrc));
 check("the rack has a first-frame slot (image_start)", /setStart/.test(rackSrc) && /First frame/.test(rackSrc));
 check("the rack has a last-frame slot (image_end)", /setEnd/.test(rackSrc) && /Last frame/.test(rackSrc));

@@ -7,11 +7,12 @@
 //   Control clip - a video the browser samples into stills (motion, pose, depth); sent as `guide_frames`
 //   Guide mode   - No control / Control image / Control with masked denoising (the wire's video_prompt_type)
 //
-// On a MiniMax H3 checkpoint the rack also pins the two rules of the family that a director cannot be left to
-// approximate: the shape (both sides a multiple of 16 - `size_snap`) and the length (a count on the 17n + 5
-// lattice). The length chips are the exact counts the family is measured at, and 45 is not one of them: it
-// reads like two seconds and is off the lattice, so a run asked for it would come back a different length
-// than the chip promised.
+// The rack used to pin the H3 shape and length here too (Z-133). It does not any more (Z-163): those are the
+// inspector's own Format and Length rows, and a second copy of a control is a second thing that can disagree
+// with the first. The rack set the composer's aspect when its shape chip was pressed, but nothing moved the
+// rack's shape when an aspect chip was pressed - so on an H3 checkpoint the Format row stayed lit on a frame
+// the run did not use, and offered 1:1, 4:3 and 2.39:1, which are legal pixels for H3 but not among the three
+// frames its own table offers. The frame is chosen where it is read out; the rack conditions that frame.
 //
 // The rack says what the selected checkpoint can take before the run, so a control that a family would
 // silently ignore is refused here rather than looking accepted and doing nothing.
@@ -25,17 +26,8 @@ import {
   sampleVideoFrames,
   type GuideMode,
 } from "@/lib/conditioning";
-import {
-  H3_SIZE_PRESETS,
-  clipOptions,
-  formatSeconds,
-  isH3Family,
-  lengthEnvelopeFor,
-  sizePresetById,
-  type ClipOption,
-} from "@/lib/clipLength";
+import { isH3Family } from "@/lib/clipLength";
 import type { ClipSpec } from "@/types/zethus";
-import { useComposerStore } from "@/store/useComposerStore";
 import { useRackStore } from "@/store/useRackStore";
 import { cn } from "@/lib/utils";
 
@@ -73,8 +65,6 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
   const guideMode = useRackStore((s) => s.guideMode);
   const guideName = useRackStore((s) => s.guideName);
   const sampling = useRackStore((s) => s.sampling);
-  const shapeId = useRackStore((s) => s.shape);
-  const pinnedFrames = useRackStore((s) => s.frames);
   const setStart = useRackStore((s) => s.setStart);
   const setEnd = useRackStore((s) => s.setEnd);
   const swap = useRackStore((s) => s.swap);
@@ -82,10 +72,6 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
   const setGuide = useRackStore((s) => s.setGuide);
   const setGuideMode = useRackStore((s) => s.setGuideMode);
   const setSampling = useRackStore((s) => s.setSampling);
-  const setShape = useRackStore((s) => s.setShape);
-  const setPinnedFrames = useRackStore((s) => s.setFrames);
-  const setAspect = useComposerStore((s) => s.setAspect);
-  const setClipSeconds = useComposerStore((s) => s.setClipSeconds);
   const endInput = useRef<HTMLInputElement>(null);
   const startInput = useRef<HTMLInputElement>(null);
   const guideInput = useRef<HTMLInputElement>(null);
@@ -98,25 +84,6 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
   // The first frame the run will really use: the rack's own drop, else the composer's conditioning still.
   const effectiveStart = startUrl ?? firstFrameUrl;
   const startOverridden = startUrl !== null;
-  const activeShape = sizePresetById(shapeId);
-  // The lengths this family is rated for, each turned into the count its own grid will really render (H3 up to
-  // 5 s, FastH3 Omni 5 to 10 s). One source of truth for the chips and the request.
-  const frameRows = clip ? clipOptions(clip, family) : [];
-  const activeFrames = frameRows.find((row) => row.frames === pinnedFrames) ?? null;
-  const envelope = lengthEnvelopeFor(family);
-
-  const pickShape = (id: string) => {
-    const preset = sizePresetById(id);
-    setShape(id);
-    // the composer's aspect follows the shape, so the two rows never disagree about what is being framed
-    if (preset) setAspect(preset.aspect);
-  };
-
-  const pickFrames = (row: ClipOption) => {
-    setPinnedFrames(row.frames);
-    // the inspector's Length row reads the same choice, so both sides store the same duration
-    setClipSeconds(row.preset);
-  };
 
   const readClip = async (file: File | undefined) => {
     if (!file) return;
@@ -158,69 +125,6 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
         )}
         <span className="deck-meta">{rackSummary(endUrl, guideFrames, guideMode, startOverridden ? startUrl : null)}</span>
       </div>
-
-      {/* H3 pins its own shape and length (Z-133): size_snap 16, and the 17n + 5 lattice */}
-      {h3 && (
-        <>
-          <div className="deck-label sub">
-            <span>Shape</span>
-            <span className="spacer" />
-            <span className="deck-meta">
-              {activeShape ? `${activeShape.label} · 16 px snap` : "the inspector's shape"}
-            </span>
-          </div>
-          <div className="chips" role="radiogroup" aria-label="H3 frame shape">
-            {H3_SIZE_PRESETS.map((preset) => {
-              const active = shapeId === preset.id;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
-                  data-shape={preset.id}
-                  title={`${preset.title} (${preset.aspect}, both sides a multiple of 16)`}
-                  onClick={() => pickShape(preset.id)}
-                  className={cn("tool sm", active && "on")}
-                >
-                  {preset.label}
-                  <span className="chip-sub">{preset.aspect}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="deck-label sub">
-            <span>Length</span>
-            <span className="spacer" />
-            <span className="deck-meta">
-              {activeFrames
-                ? `${activeFrames.frames}f on the 17n + 5 lattice`
-                : `the inspector's length (rated ${envelope.span})`}
-            </span>
-          </div>
-          <div className="chips" role="radiogroup" aria-label="H3 frame count">
-            {frameRows.map((row) => {
-              const active = pinnedFrames === row.frames;
-              return (
-                <button
-                  key={row.frames}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
-                  data-frames={row.frames}
-                  title={`${row.preset} s asks for ${row.frames} frames on this grid (${formatSeconds(row.seconds)} of clip)`}
-                  onClick={() => pickFrames(row)}
-                  className={cn("tool sm", active && "on")}
-                >
-                  {row.frames}f
-                  <span className="chip-sub">{formatSeconds(row.seconds)}</span>
-                </button>
-              );
-            })}
-          </div>
-        </>
-      )}
 
       <div className="rack">
         {/* First frame (image_start) */}
@@ -389,7 +293,7 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
 
       <p className="deck-note">
         {h3
-          ? `H3 takes 17n + 5 frames and sides that are multiples of 16, and this family is rated ${envelope.span}: the chips above are the exact counts, and 45 is not one of them.`
+          ? "H3 takes 17n + 5 frames and sides that are multiples of 16. The frame and the length are chosen in Format and Length above; this rack conditions that frame, and 45 is not a count on this grid."
           : guideFrames.length > 0
             ? "The clip is sampled into stills in this browser; the engine follows them, it does not re-read the video."
             : "First frame comes from the conditioning slot or a dropped photo. A control clip is sampled into stills here, frame by frame."}

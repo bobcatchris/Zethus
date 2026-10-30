@@ -52,10 +52,12 @@ import {
   describeClip,
   describeGrid,
   formatSeconds,
+  H3_SIZE_PRESETS,
   isH3Family,
   isOnClipGrid,
   lengthEnvelopeFor,
   sizePresetById,
+  sizePresetFor,
 } from "@/lib/clipLength";
 import { attentionChipLabel, attentionHint } from "@/lib/engineSettings";
 import {
@@ -222,6 +224,7 @@ export function InspectorDeck({
   const rackShapeId = useRackStore((s) => s.shape);
   const rackFrames = useRackStore((s) => s.frames);
   const setRackFrames = useRackStore((s) => s.setFrames);
+  const setRackShape = useRackStore((s) => s.setShape);
   const rack = rackPayload(rackEnd, rackGuide, rackMode);
 
   // --- Generation defaults ---
@@ -414,11 +417,21 @@ export function InspectorDeck({
   const shape = imageMode ? resolveImageShape(imageAspect, tier, prompt) : null;
   const videoPreset = ASPECT_RATIO_PRESETS.find((p) => p.label === videoAspect) ?? null;
 
-  // The H3 rack's own shape and length (Z-133), honoured only on an H3 checkpoint: a shape picked for H3 must
-  // not leak into a Wan run after the model changes. `rackShape` is the exact pixel shape the run will ask
-  // for (the aspect chip row cannot express 1280x720, whose aspect label is still 16:9).
+  // The H3 frame, honoured only on an H3 checkpoint: a shape picked for H3 must not leak into a Wan run after
+  // the model changes. One value is derived here and used for the row, the readout and the request (Z-163), so
+  // the three cannot drift: the picked shape, else the shape the current aspect resolves to on this family
+  // (16:9 -> 832x480, 9:16 -> 480x832), else the family's own measured landscape frame. Before Z-163 the row
+  // was the generic aspect list and the request was the rack's shape, so a 1:1 chip stayed lit over a 832x480
+  // run. The three presets are the family's own validated frames; 1:1 (640x640), 4:3 (768x576) and 2.39:1
+  // (832x352) are legal pixels for H3 - both sides a multiple of 16 - but they are not presets of its table,
+  // so the merge narrows the H3 row to the three. Widening it is a change to H3_SIZE_PRESETS, in one place.
   const h3Run = isH3Family(selectedModel?.engine_family ?? null);
-  const rackShape = h3Run ? sizePresetById(rackShapeId) : null;
+  const h3Shape = h3Run
+    ? sizePresetById(rackShapeId) ??
+      (videoPreset ? sizePresetFor(videoPreset.width, videoPreset.height) : null) ??
+      sizePresetById("832x480")
+    : null;
+  const rackShape = h3Shape;
   const rackResolution = rackShape ? `${rackShape.width}x${rackShape.height}` : null;
   // The rack's length wins over the length chip when both are set: it is the more specific control, and the
   // rack writes the chip's own choice as well, so the two agree unless one was set from a stale build.
@@ -598,7 +611,8 @@ export function InspectorDeck({
     // the rack's H3 shape and length follow the checkpoint this run really lands on, not the one that was
     // selected when the chips were pressed (Animate switches the model itself)
     const runH3 = isH3Family(runModel?.engine_family ?? null);
-    const runShape = runH3 ? sizePresetById(rackShapeId) : null;
+    // the same rule the Format row reads: the picked shape, else the family's own landscape frame
+    const runShape = runH3 ? sizePresetById(rackShapeId) ?? sizePresetById("832x480") : null;
     const runResolution = runShape ? `${runShape.width}x${runShape.height}` : null;
     const frames = (runH3 ? rackFrameCount : null) ?? (runClip ? clipChoice(runClip, clipSeconds, runModel?.engine_family ?? null).frames : undefined);
     const runSeed = seedLocked && seed !== null && seed >= 0 ? seed : randomSeed();
@@ -686,12 +700,17 @@ export function InspectorDeck({
       ? `${items.length} in this project`
       : null;
 
-  // The shape the format section reads out: the still's exact size, or the video preset's token shape.
+  // The shape the format section reads out: the still's exact size, or - on video - the exact frame the run
+  // will ask for. On H3 that is the derived shape, not the aspect preset: the two are different frames for
+  // 16:9 (1280x720 against 832x480), and reading out the preset while sending the shape was the readout's own
+  // half of the Z-163 conflict.
   const shapeReadout = shape
     ? `${imageAspect === AUTO_ASPECT ? "Auto " : ""}${shape.aspectLabel} · ${formatShape(shape.width, shape.height)}`
-    : videoPreset
-      ? `${videoPreset.width} × ${videoPreset.height}`
-      : null;
+    : h3Shape
+      ? `${h3Shape.width} × ${h3Shape.height} · 16 px snap`
+      : videoPreset
+        ? `${videoPreset.width} × ${videoPreset.height}`
+        : null;
 
   // The rack's H3 length is the same choice the Length chips make, so it wins here too and both rows read the
   // count the run will really ask for.
@@ -1185,6 +1204,35 @@ export function InspectorDeck({
                   )}
                 </div>
               </>
+            ) : h3Run ? (
+              /* H3's frame, and the only control that sets it (Z-163). The three shapes are the ones the
+                 family renders (both sides on the 16 px snap); 1:1, 4:3 and 2.39:1 are not offered because H3
+                 has no preset for them and the request sends the shape, so an aspect chip could only have been
+                 a claim the run would not keep. Same store as the run: one choice, one row. */
+              <div role="radiogroup" aria-label="Frame shape" className="chips">
+                {H3_SIZE_PRESETS.map((preset) => {
+                  const active = preset.id === h3Shape?.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      data-shape={preset.id}
+                      title={`${preset.title} (${preset.aspect}, both sides a multiple of 16)`}
+                      onClick={() => {
+                        setRackShape(preset.id);
+                        // the composer's aspect follows the shape, so the shot's own label matches its pixels
+                        setAspect(preset.aspect);
+                      }}
+                      className={cn("tool", active && "on")}
+                    >
+                      {preset.label}
+                      <span className="chip-sub">{preset.aspect}</span>
+                    </button>
+                  );
+                })}
+              </div>
             ) : (
               /* 1-click aspect chips: optimal gfx1100 token shapes (video) */
               <div role="radiogroup" aria-label="Aspect ratio" className="chips">
