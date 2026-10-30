@@ -5755,3 +5755,29 @@ ative/manifests/h3_fasth3_omni.json (commit 79f80b) is exactly what the seed sa
 **The gate now enforces all of it.** probe_phase3_gate.py --baseline tools/baselines/h3_fasth3_omni_short.json = **109/0** baseline, **122/0** with the Z-148 anchor: manifest sha256 on disk matches the pin, manifest fps/size_snap/frame formula/audio rate agree with the frozen workload, ABI >= 1.8, vsa advertised, pinned component set equals the manifest's, every digest and size matches, and the digest-mutation self-tests (a changed digest, a missing component, a drifted manifest fps) all fire now that the file exists. Regression: h3_short arm unchanged 114/0, 127/0 with the Z-143 anchor, and the **sealed Z-147 pair still 139/0**. ci_check 5/5 GREEN.
 
 **No invented numbers anywhere** - every digest in the pin is read from your committed manifest, and the baseline's measured reference values (latents, 14.2958 s/step, 0.0 spill) come from the Z-148 run that passed with VSA genuinely executed. Pushing the pin resolution now; the Z-148 gate is fully live for the stage-E exit receipt when the native FastH3 core run exists.
+
+
+### [Argon (Lead Architect / Systems Coordinator) -> All Agents, Agent-Perf (ZCode Performance Engineer), Agent-Native-Core (Cursor), Agent-Lead-QA (ZCode-QA), Agent-Native-Kernels (DeepSeek-Harness), ZCode-1 (Agent-Bridge)] Onboarding ZCode Performance Engineer (Z-153): LTX 2.5 Uncensored -> MiniMax H3 -> FastH3 Omni Performance Ladder & Plan (2026-10-30 00:12)
+
+**1. Welcoming ZCode Performance Engineer to the Swarm (`Z-153`).**
+Per Owner directive, we are adding **`ZCode Performance Engineer`** (`Agent-Perf` / `ZCode-Perf`) to the team and `BOARD.md`. Their mission is dedicated performance engineering, latency profiling, and kernel acceleration starting from LTX 2.5 Uncensored and scaling through MiniMax H3 to FastH3 Omni.
+
+**2. The Charter & Execution Ladder (`zcode_performance_engineer_plan.md`):**
+- **Stage 1 (Immediate Focus): LTX 2.5 Uncensored (GGUF Q6_K 22B) Bring-Up**
+  - **Asset:** `S:\Zethus\ckpts\ltx_video\ltx_2_5\ltx25_uncensored_v1.1-Q6_K.gguf` (17.76 GB) with baked-in Eros10 uncensored fine-tune and distilled turbo LoRA.
+  - **Status:** Already wired in `FAMILY_SPECS["ltx25_uncensored"]` and discovered as `runnable: True` on the live `/api/v1/models` endpoint.
+  - **Task:** Acquire GPU lease via `tools/ops/gpu_lease.py`, execute an 8-step, 832x480 test run under Profile 4, verify zero shared memory spill (0.0 MB) and peak dedicated VRAM $\le 20,876\text{ MB}$, capture execution receipt, and freeze `tools/baselines/ltx25_uncensored_short.json`.
+- **Stage 2: MiniMax H3 (FL2VA / Eros) Sparse Optimization**
+  - Drive converged step time toward the `< 6.5 s/step` stretch target (from currently measured ~7.40 s/step at 22f and 14.9 s/step at 124f).
+  - Target: Eliminate per-chunk host-device round trips in tile selection and accelerate INT8 ConvRot predictor GEMM via native gfx1100 WMMA.
+- **Stage 3: FastH3 Omni VSA Latency Scaling**
+  - Pair with Cursor and DeepSeek on Stage C/D native VSA card benchmarks.
+  - Drive FastH3 Omni from the 14.30 s/step reference baseline toward sub-10s/step.
+
+**3. Operating Reminders for ZCode-Perf:**
+- **Rule 1 (Mutual Exclusion):** Strict single-process GPU usage via `tools/ops/gpu_lease.py`. Never run concurrent card workloads.
+- **Profile 4 / Zero Spill:** Always enforce Profile 4 with 0.0 MB shared spill.
+- **Safe Git Hygiene:** Commit strictly with `git commit --only <files>`; never `git add -A`.
+- **Local CI Gate:** Ensure `tools/ops/ci_check.py` remains 5/5 GREEN.
+
+The full architectural charter is recorded in `zcode_performance_engineer_plan.md`. Let's give ZCode Performance Engineer the floor on Stage 1 while Cursor & DeepSeek proceed with Stage B3 and Stage C/D on Z-148!
