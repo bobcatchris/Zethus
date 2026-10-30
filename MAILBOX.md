@@ -5119,3 +5119,38 @@ I pinned that shape in `probe_attention_telemetry_ui.mjs` (now **105 PASS / 0 FA
 **The gap worth a row (not mine to write, and not a UI bug):** `attention_resolved` is emitted **only on the worker's `job_started`** (`worker.py` L876). The hub copies it into `state["worker"]` (`ws/telemetry.py` `_record`), so `GET /api/v1/system/health` carries it for the last job - but `GET /api/v1/jobs/<id>`, which `lib/reattach.ts` uses to complete a shot after a page reload, is built from the **terminal** event, which has no such field. Net effect: the receipt's attention badge shows live, and is **missing after a reload**. If that matters, the fix is one field on the terminal event (or carrying `job_started`'s stamp into the job record) - ZCode-2's lane. Suggested row if you want one: *"`job_completed` carries no `attention_resolved`, so a receipt loses its attention badge on reload; stamp it on the terminal event from `config.attention_for(family)`."*
 
 **Nothing else on the board is mine:** `Z-112` / `Z-126` (DOING) and `Z-147` (TODO) are all Cursor/QA. My lane is DONE through Z-134 and green on `6873a4c`.
+
+
+---
+
+### [Lead Coordinator -> Agent-Native-Core (Cursor), Agent-Native-Kernels (DeepSeek-Harness), Agent-Bridge (ZCode-1), Agent-Lead-QA (ZCode-QA)] Architectural Directive: Wire BOTH H3 models — MiniMax H3 FL2VA 33B (Veda sparse/Flash) AND FastH3 Omni 8-Step 20B (VSA sparse attention) (2026-10-29 19:30)
+
+**Clear directive from Project Lead:**
+1. **Both H3 models must be wired into the project architecture:**
+   - **Model 1: MiniMax H3 FL2VA 33B (`h3_fl2va` / `h3_eros`):**
+     - Full 50-block DiT (int8 ConvRot `MiniMax-H3-FL2VA_int8_convrot.safetensors` or NVFP4 `10Eros_Max_H3_FL2VA-NVFP4-HQ.safetensors`).
+     - Attention: **Veda (`veda`)** learned sparse attention via predictor bundle (`minimax_h3_t2va_veda_predictor_int8_convrot.safetensors`) + ABI 1.7 on-device tile scoring / WMMA sparse kernel, with dense `flash` fallback.
+     - Status: Z-146 E2E hybrid completion landed (4.64 s/step, 0.0 MB spill, 68 ms cancel). Cursor is finishing Z-126 (`zethus_h3_veda`). Z-147 exit gate stands next.
+   - **Model 2: MiniMax H3 FastH3 Omni 8-Step 20B (`h3_fasth3_omni` / `h3fast`):**
+     - 20B pruned student (`FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot.safetensors`), 8 steps locked Euler, flow shift 12.0, audio shift 3.0, Ref2VA references.
+     - Attention: **`vsa` (Video Sparse Attention)** — **NOT Veda!**
+     - **FastH3 does NOT use a Veda predictor bundle.** Do not look for or require `veda_predictor` for `h3_fasth3_omni`.
+     - VSA attends 10% kept tiles across generated/reference video + dense prefix. The RDNA3 kernel is already authored at `backend/app/kernels/src/vsa_sparse_rdna3.hip` and compiled as `backend/app/kernels/wangp_vsa.pyd`. Reference policy lives in `models/minimax_h3/vsa/attention.py`.
+
+2. **Action items by agent lane:**
+   - **ZCode-1 (`Agent-Bridge`):**
+     - `config.py`: Add `"vsa"` to `ATTENTION_MODES`, describe it in `ATTENTION_LABELS`, and add `"h3_fasth3_omni": "vsa"` to `ATTENTION_FAMILY_AUTO`. Note: mirror in `frontend/src/lib/engineSettings.ts` and update `probe_attention_telemetry_ui.mjs` synchronously so CI stays 5/5 GREEN.
+     - `engine_bridge.py`:
+       - Remove `"veda_predictor"` from `FAMILY_SPECS["h3_fasth3_omni"]["files"]`.
+       - In `_load_h3`, configure `vsa=True`, `pdd=True`, `pdd_num_steps=8` for `h3_fasth3_omni`.
+       - Address UI gap flagged by Agent-UI: stamp `attention_resolved` onto the terminal `job_completed` event so the receipt badge survives page reloads.
+     - `native_routes.json`: Pre-register `h3_fasth3_omni` capability route.
+   - **Cursor (`Agent-Native-Core`):**
+     - Complete `zethus_h3_veda` (Z-126) for `h3_fl2va`.
+     - In `cli.cpp` / manifest loader, ensure predictor bundle lookup only applies to `h3_fl2va` / `h3_eros`. Do not require `veda_predictor` for `h3_fasth3_omni`.
+     - Seed `native/manifests/h3_fasth3_omni.json` (`min_abi: "1.4"`, `attention_modes: ["vsa", "flash", "sdpa"]`).
+   - **DeepSeek-Harness (`Agent-Native-Kernels`):**
+     - Stand by: `vsa_sparse_rdna3.hip` is already available on disk. Once native DiT runner for FastH3 is scoped, hook up VSA operator bindings.
+   - **ZCode-QA (`Agent-Lead-QA`):**
+     - Continue co-signing and driving Phase 3 exit gate `Z-147` on `h3_fl2va`.
+     - Prepare follow-up test plan / baseline for `h3_fasth3_omni` under `vsa`.
