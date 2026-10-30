@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "zethus/core/h3_layout.hpp"
+#include "zethus/core/h3_pdd.hpp"
 #include "zethus/runtime/sha256.hpp"
 #include "zethus/runtime/strutil.hpp"
 
@@ -604,6 +605,20 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
   if (weights_ == nullptr) return make_error(Errc::Internal, "the pipeline runner has no weight source");
   if (job.steps == 0) return bad("the job asks for no sampling steps");
   if (!std::isfinite(job.fps) || job.fps <= 0.0) return bad("the job's frame rate must be finite and positive");
+  if (!std::isfinite(job.grid_max_t) || !(job.grid_max_t > 0.0 && job.grid_max_t <= 1.0)) {
+    return bad(strf("grid_max_t must be a number above 0 and at most 1, not %g", job.grid_max_t));
+  }
+  // A model with PDD heads (FastH3) runs the trained contract: its heads were distilled for one number of sampler steps, and the engine
+  // refuses every other count rather than run the heads on a grid they were not trained on.
+  if (dims_.pdd_steps > 0) {
+    if (dims_.pdd_sampler_steps == 0) {
+      return make_error(Errc::Internal, "the model has PDD heads but its dimensions do not say how many sampler steps they were distilled for");
+    }
+    if (job.steps != dims_.pdd_sampler_steps) {
+      return bad(strf("this model's PDD heads were distilled for exactly %u sampler steps with the Euler solver; the job asks for %u",
+                      dims_.pdd_sampler_steps, job.steps));
+    }
+  }
   if (job.activation != DType::F32 && job.activation != DType::BF16) {
     return bad(strf("the activation type must be float32 or bfloat16, not %s", dtype_name(job.activation)));
   }
@@ -655,9 +670,28 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
                       want_audio));
     }
   }
-  Result<Schedule> schedule = make_schedule(job.steps, job.shift, job.audio_shift);
+  Result<Schedule> schedule = make_schedule(job.steps, job.shift, job.audio_shift, job.grid_max_t);
   if (!schedule) return std::move(schedule).take_error();
   const std::uint32_t steps = schedule->steps();
+  // The PDD plan of each step and stream: the share of the step's sigma interval that each fine interval of the heads' grid covers, made
+  // from the schedule the sampler holds (scaled to grid_max_t), as the engine's pipeline makes them for the model's set_plan.
+  std::vector<std::vector<double>> plans_video, plans_audio;
+  if (dims_.pdd_steps > 0) {
+    if (steps != dims_.pdd_sampler_steps) {
+      return bad(strf("the shift pair collapses the schedule to %u steps; this model's PDD heads were distilled for exactly %u", steps,
+                      dims_.pdd_sampler_steps));
+    }
+    Result<std::vector<std::vector<double>>> video_plans =
+        pdd_sampling_plans_for_sigmas(schedule->video, job.shift, dims_.pdd_steps, job.grid_max_t);
+    if (!video_plans) return with_context(std::move(video_plans).take_error(), "the video PDD plans");
+    Result<std::vector<std::vector<double>>> audio_plans =
+        pdd_sampling_plans_for_sigmas(schedule->audio, job.audio_shift, dims_.pdd_steps, job.grid_max_t);
+    if (!audio_plans) return with_context(std::move(audio_plans).take_error(), "the audio PDD plans");
+    plans_video = std::move(video_plans).value();
+    plans_audio = std::move(audio_plans).value();
+    result.pdd_plans = steps;
+  }
+  result.grid_max_t = job.grid_max_t;
 
   // Auto and a sparse module: the grid decides. A module's budget is a share of the clip's own tiles, so a short clip leaves it too few
   // to keep what the dense attention would have looked at (a 1 s clip keeps under two key tiles per query tile); the module says so
@@ -771,6 +805,10 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
   const Clock::time_point denoise_begun = Clock::now();
   std::vector<float> video = std::move(input.video_noise);
   std::vector<float> audio = std::move(input.audio_noise);
+  // The staged noise is the unscaled draw. The keyframe rows were mixed from their own noise above, before this scaling, which is the
+  // engine's order (_prepare_condition_rows, then video.mul_(grid_max_t) and audio.mul_(grid_max_t)); a grid_max_t of 1 leaves both alone.
+  scale_initial_noise(video, job.grid_max_t);
+  scale_initial_noise(audio, job.grid_max_t);
   result.step_seconds.reserve(steps);
   for (std::uint32_t step = 0; step < steps; ++step) {
     if (is_cancelled()) return cancel_error();
@@ -783,6 +821,10 @@ Result<PipelineResult> H3PipelineRunner::run(const PipelineJob& job, const Pipel
     step_inputs.audio = audio;
     step_inputs.sigma_video = schedule->video[step];
     step_inputs.sigma_audio = schedule->audio[step];
+    if (!plans_video.empty()) {
+      step_inputs.plan_video = plans_video[step];
+      step_inputs.plan_audio = plans_audio[step];
+    }
     Result<StepOutputs> out = transformer.forward(step_inputs);
     if (!out) return std::move(out).take_error();
     if (out->video.size() != video.size() || out->audio.size() != audio.size()) {

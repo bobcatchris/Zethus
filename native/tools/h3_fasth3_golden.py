@@ -13,7 +13,8 @@ layout with a PDD plan set the way the pipeline sets it, and records every tenso
     rounded to the activation type, and its two output heads are one head per fine interval of the PDD grid, fused by the plan of the step;
   * the checkpoint stores the 32 heads stacked, absolute (pdd_heads.video_out.weight [32, 96, hidden]); the engine turns them into a base
     Linear and 31 deltas against it when it loads;
-  * the schedule is scaled by grid_max_t, and so is the initial noise (checked by h3_pdd_golden.py, not here).
+  * the schedule is scaled by grid_max_t, and so is the initial noise: the plans of the two steps above are the schedule's own, and the
+    sampler golden below runs the whole thing (the schedule, the scaled noise, the plans, eight Euler steps) on the engine's model.
 
 What is the engine's and what is this script's
   * The model is the engine's MiniMaxH3Model, constructed through its own constructor with FastH3's arguments (only the sizes are small:
@@ -32,7 +33,13 @@ Run it with the reference engine's interpreter (it needs torch and the engine's 
     <reference python> native/tools/h3_fasth3_golden.py
 
 It writes native/tests/data/h3_fasth3_tiny_weights.safetensors (the weights, under checkpoint names), h3_fasth3_tiny_golden.safetensors
-(the inputs and every recorded tensor, per step) and h3_fasth3_tiny_golden.json (the run's parameters and statistics), all committed.
+(the inputs and every recorded tensor, per step), h3_fasth3_sampler_golden.safetensors (the whole eight-step Euler run on the same weights:
+the job as the gateway's pre-stage leaves it, and the latents after every step) and h3_fasth3_tiny_golden.json (the run's parameters and
+statistics), all committed.
+
+The sampler golden runs the engine's own model call at each step and the lines of MiniMaxH3Pipeline.generate around it: the keyframe rows of
+_prepare_condition_rows, the initial noise scaled by grid_max_t, the PDD plans of the scaled schedule set on the heads, and the "euler"
+update. MiniMaxH3Pipeline itself cannot be called (it needs the text encoder and the VAEs); those lines are copied, with their line numbers.
 """
 from __future__ import annotations
 
@@ -48,6 +55,7 @@ sys.path.insert(0, str(HERE))
 import h3_block_golden as bg  # noqa: E402  (the engine loader, the CPU-only environment and the layout of a first/last-frame job)
 
 SCHEMA = "zethus.native.h3_fasth3_golden/1"
+SAMPLER_SCHEMA = "zethus.native.h3_fasth3_sampler_golden/1"
 
 # The engine files whose content defines "the reference" here; their digests are recorded so a stale golden is detectable.
 REFERENCE_SOURCES = bg.REFERENCE_SOURCES + ("models/minimax_h3/pdd.py", "models/minimax_h3/pipeline.py", "models/minimax_h3/minimax_h3_main.py")
@@ -173,12 +181,52 @@ def run_step(engine, model, inputs: dict, payload: dict, cond_rows: int, step: i
     return records
 
 
+def keyframe_mix(engine, latent, noise):
+    """MiniMaxH3Pipeline._prepare_condition_rows for one keyframe (pipeline.py L769-L775): the engine's own lines, which the pipeline
+    cannot be called for without its text encoder: patchify the latent and its noise draw, mix at the keyframe timestep."""
+    transformer = engine.transformer
+    rows = transformer.patchify_video(latent.float(), engine.patch_size)
+    noise_rows = transformer.patchify_video(noise, engine.patch_size)
+    timestep = transformer.VISUAL_COND_TIMESTEP
+    return rows.mul(timestep).add_(noise_rows, alpha=1.0 - timestep)
+
+
+def run_sampler(engine, model, pdd, inputs: dict, payload: dict) -> dict:
+    """The whole FastH3 sampler on the engine's own model: the lines of MiniMaxH3Pipeline.generate that scale the initial noise (L1221-L1224)
+    and run the Euler solver over a PDD student's schedule (L1297-L1362), around the model's own forward. Returns the video and audio latents
+    after every step ("x.video.k", "x.audio.k"; k = 8 is the finished clip)."""
+    torch = engine.torch
+    video_sigmas, audio_sigmas, video_plans, audio_plans = sampler_schedule(torch, pdd)
+    video = inputs["video_x"].clone().mul_(GRID_MAX_T)  # the first noise level is grid_max_t, so is the initial noise
+    audio = inputs["audio_x"].clone().mul_(GRID_MAX_T)
+    context = inputs["context"].to(torch.float32).clone()
+    run_payload = {key: value for key, value in payload.items() if key not in ("rope", "layout", "layout_signature")}
+    trace = {}
+    for step in range(len(video_sigmas) - 1):
+        model.final_layer.video_out.set_plan(video_plans[step:step + 1])
+        model.final_layer.audio_out.set_plan(audio_plans[step:step + 1])
+        sigma_video, sigma_video_next = video_sigmas[step], video_sigmas[step + 1]
+        with torch.no_grad():
+            video_velocity, audio_velocity = model(video, audio, sigma_video.flatten(), audio_sigmas[step:step + 1], context, run_payload)
+        # the "euler" branch, a job with no target conditioning (the whole audio latent is the tail)
+        video_ratio = sigma_video_next / sigma_video
+        video_denoised = video_velocity.mul_(sigma_video).add_(video)
+        video.mul_(video_ratio).add_(video_denoised, alpha=1.0 - video_ratio)
+        audio_ratio = audio_sigmas[step + 1] / audio_sigmas[step]
+        audio_velocity.mul_(audio_sigmas[step]).add_(audio)
+        audio.mul_(audio_ratio).add_(audio_velocity, alpha=1.0 - audio_ratio)
+        trace[f"x.video.{step + 1}"] = video[0].detach().to(torch.float32).clone()
+        trace[f"x.audio.{step + 1}"] = audio[0].detach().to(torch.float32).clone()
+    return trace
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
     data = bg.REPO / "native" / "tests" / "data"
     parser.add_argument("--weights", default=str(data / "h3_fasth3_tiny_weights.safetensors"))
     parser.add_argument("--golden", default=str(data / "h3_fasth3_tiny_golden.safetensors"))
     parser.add_argument("--summary", default=str(data / "h3_fasth3_tiny_golden.json"))
+    parser.add_argument("--sampler", default=str(data / "h3_fasth3_sampler_golden.safetensors"))
     options = parser.parse_args()
 
     bg.prepare_cpu_environment()
@@ -223,6 +271,19 @@ def main() -> int:
               f"{[round(float(t), 6) for t in timestep]}; video_out |max| {float(records['video_out'].abs().max()):.3f}")
         per_step[step] = (timestep, records)
 
+    # -------------------------------------------------- the whole sampler: eight Euler steps from the unscaled noise, keyframes mixed
+    keyframe_tensors, mixed = {}, []
+    for index, _ in enumerate(shared["keyframes"]):
+        keyframe_latent = bg.seeded_normal(torch, (1, latents, 1, height, width), SEED + 2000 + 2 * index)
+        keyframe_noise = bg.seeded_normal(torch, (1, latents, 1, height, width), SEED + 2001 + 2 * index)
+        keyframe_tensors[f"keyframe.{index}.latent"], keyframe_tensors[f"keyframe.{index}.noise"] = keyframe_latent, keyframe_noise
+        mixed.append(keyframe_mix(engine, keyframe_latent, keyframe_noise))
+    sampler_condition = torch.cat(mixed)
+    assert sampler_condition.shape == condition_rows.shape
+    trace = run_sampler(engine, model, pdd, inputs, dict(payload, cond_video_rows=sampler_condition))
+    print(f"[fasth3] sampler: {SAMPLER_STEPS} Euler steps; final video |max| {float(trace[f'x.video.{SAMPLER_STEPS}'].abs().max()):.4f}, "
+          f"audio |max| {float(trace[f'x.audio.{SAMPLER_STEPS}'].abs().max()):.4f}")
+
     # ----------------------------------------------------------------------------------------------------------- files
     from safetensors.torch import save_file
 
@@ -253,6 +314,20 @@ def main() -> int:
     Path(options.golden).parent.mkdir(parents=True, exist_ok=True)
     save_file({key: value.contiguous() for key, value in golden.items()}, options.golden, metadata=golden_meta)
 
+    # the sampler golden: what a gateway pre-stage leaves for the job (the unscaled noise tape, the text and its tags, each keyframe's latent
+    # and noise draw) and the engine's latents after every Euler step
+    sampler_golden = {
+        "text_states": text_states, "text_tags": shared["text_tags"].to(torch.long),
+        "video_noise": video_latent, "audio_noise": audio_latent, "condition_rows": sampler_condition,
+        **keyframe_tensors, **trace,
+    }
+    sampler_meta = {"zethus": json.dumps({"schema": SAMPLER_SCHEMA, "grid_frames_height_width": list(GRID), "text_tokens": TEXT,
+                                          "audio_latents": AUDIO, "fps": FPS, "grid_max_t": GRID_MAX_T, "video_shift": VIDEO_SHIFT,
+                                          "audio_shift": AUDIO_SHIFT, "sampler_steps": SAMPLER_STEPS, "keyframes": shared["keyframes"],
+                                          "weights": Path(options.weights).name}, sort_keys=True)}
+    Path(options.sampler).parent.mkdir(parents=True, exist_ok=True)
+    save_file({key: value.contiguous() for key, value in sampler_golden.items()}, options.sampler, metadata=sampler_meta)
+
     import numpy
 
     summary = {
@@ -261,13 +336,15 @@ def main() -> int:
                  "seeded weights, over a real packed first/last-frame layout, for two sampler steps with their PDD plans. "
                  "native/tests/models/h3_fasth3_golden_test.cpp judges the native transformer against it."),
         "files": {"weights": {"name": Path(options.weights).name, "bytes": Path(options.weights).stat().st_size, "sha256": bg.sha256_of(Path(options.weights))},
-                  "golden": {"name": Path(options.golden).name, "bytes": Path(options.golden).stat().st_size, "sha256": bg.sha256_of(Path(options.golden))}},
+                  "golden": {"name": Path(options.golden).name, "bytes": Path(options.golden).stat().st_size, "sha256": bg.sha256_of(Path(options.golden))},
+                  "sampler": {"name": Path(options.sampler).name, "bytes": Path(options.sampler).stat().st_size, "sha256": bg.sha256_of(Path(options.sampler))}},
         "model": MODEL,
         "parameters": {"grid_frames_height_width": list(GRID), "text_tokens": TEXT, "audio_latents": AUDIO, "fps": FPS, "seed": SEED,
                        "steps": list(STEPS), "grid_max_t": GRID_MAX_T, "video_shift": VIDEO_SHIFT, "audio_shift": AUDIO_SHIFT,
                        "sampler_steps": SAMPLER_STEPS, "sigmas_video": [float(v) for v in video_sigmas], "sigmas_audio": [float(v) for v in audio_sigmas]},
         "layout": description,
         "tensors": stats,
+        "sampler_tensors": {key: bg.stats(value) for key, value in trace.items()},
         "environment": {"python": sys.version.split()[0], "numpy": numpy.__version__, "torch": torch.__version__},
         "engine_sources_sha256": {rel: bg.sha256_of(bg.ENGINE / rel) for rel in REFERENCE_SOURCES},
     }

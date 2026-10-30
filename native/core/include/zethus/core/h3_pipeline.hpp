@@ -11,8 +11,11 @@
 //             the keyframes become condition rows (latent * 0.999 + noise * 0.001, patchified) and the job is begun: the packed
 //             layout, its RoPE tables and the text run through the condition projection and the token refiner.
 //   denoise   `steps` Euler steps over the shifted flow schedule (video shift 12, audio shift 3; each schedule goes through
-//             unique_consecutive, and the two must keep the same number of points, as the engine requires). A step is one model call
-//             (50 streamed blocks) and then, for video and audio alike,
+//             unique_consecutive, and the two must keep the same number of points, as the engine requires). A FastH3 student (a model with
+//             PDD heads) runs its trained contract instead: both schedules scaled by the job's grid_max_t (0.999), the initial noise scaled
+//             by the same float32 factor, exactly TransformerDims::pdd_sampler_steps steps (any other count is refused, as the engine
+//             refuses it), and the PDD plans of every step's sigma interval, made from the scaled schedules, in the model call. A step is
+//             one model call (50 streamed blocks) and then, for video and audio alike,
 //                 denoised = velocity * sigma + x;   x = x * (sigma_next / sigma) + denoised * (1 - sigma_next / sigma)
 //             in float32, one rounding per operation, the order of the engine's tensor arithmetic. The sparse attention module, when
 //             one runs, is told the step's tau, tau_start + (0.8 - tau_start) * step / max(1, steps - 1); Veda ignores it (its
@@ -219,6 +222,10 @@ struct PipelineJob {
   std::uint32_t steps{0};
   double shift{kDefaultVideoShift};
   double audio_shift{kDefaultAudioShift};
+  // The top of the schedule's grid (FastH3 Omni: 0.999, the checkpoint's own grid_max_t; 1 for every other model). Both schedules are
+  // scaled by it and so is the initial noise: the staged noise is the unscaled N(0, 1) draw and the run scales it, after the keyframe rows
+  // (which are mixed from their own staged noise) have been made from the unscaled values, in the engine's order.
+  double grid_max_t{1.0};
   double fps{24.0};               // the time axis of the video rows is scaled by 24 / fps
   std::int64_t seed{0};           // recorded in the result only: the noise is staged
   AttentionChoice attention{AttentionChoice::Auto};
@@ -285,6 +292,8 @@ struct PipelineResult {
   std::vector<double> step_seconds;       // the wall time of each model call, in order
   double vram_dedicated_peak_mb{0.0};     // total minus free device memory, the peak the run sampled
   std::uint32_t steps{0};                 // the model calls made (the schedule's length, after unique_consecutive)
+  double grid_max_t{1.0};                 // the scale the schedules and the initial noise carried (FastH3: 0.999)
+  std::uint32_t pdd_plans{0};             // the PDD plans the steps were run with, per stream (0 for a model with no PDD heads)
   AttentionChoice attention{AttentionChoice::Flash};  // what ran: Flash, Veda or Dense, never Auto
   std::string attention_note;             // why an `auto` request did not run the sparse module (empty when it did, or was not auto)
   double attention_budget_tiles{0.0};     // the sparse module's budget for the grid, as advised for an `auto` request (0 when not asked)

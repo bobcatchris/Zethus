@@ -12,20 +12,27 @@
 // The limits are the strict float32 ones of the real-checkpoint transformer golden (h3_golden.hpp: relative L2 <= 2e-5, largest absolute
 // error <= 1e-4 of the stage's peak), for every stage of a model three blocks deep; the bfloat16 run is judged against the engine's float32
 // tensors like the synthetic transformer test does (the noise of the type). No checkpoint, no GPU.
+//
+// The second half (h3_fasth3_sampler) runs the whole job through H3PipelineRunner against the engine's latents after each of the eight Euler
+// steps of the same model (h3_fasth3_sampler_golden.safetensors): the schedule scaled to grid_max_t, the scaled noise, the keyframe mix and
+// the plan of every step, and the refusals of a model that was distilled for one number of steps.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "h3_synthetic.hpp"
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/h3_layout.hpp"
 #include "zethus/core/h3_pdd.hpp"
+#include "zethus/core/h3_pipeline.hpp"
 #include "zethus/core/h3_transformer.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/formats/safetensors.hpp"
@@ -129,6 +136,7 @@ class Tiny {
     d.final_norm_eps = 1e-5F;
     d.adaln_curve_grid = u32(*model, "adaln_curve_grid");
     d.pdd_steps = u32(*model, "pdd_num_steps");
+    d.pdd_sampler_steps = u32(meta_, "sampler_steps");  // the checkpoint's fasth3_inference: len(pdd_step_indices) - 1
     return d;
   }
 
@@ -443,4 +451,237 @@ ZT_TEST(h3_fasth3_golden, refusals) {
   ZT_CHECK_ERR_MSG(run_with(not_finite, {}), Errc::InvalidArgument, "not finite");
   // and the transformer still answers after a refusal
   ZT_CHECK_OK(run_with(good, {}));
+}
+
+// ----------------------------------------------------------------------------------------------------------------------- the sampler
+//
+// The whole job: what the gateway's pre-stage leaves (the unscaled noise tape, the text and its tags, each keyframe's latent and noise draw)
+// run through H3PipelineRunner against the engine's latents after every Euler step (h3_fasth3_sampler_golden.safetensors). The pipeline makes
+// the schedule scaled to grid_max_t, scales the noise, makes the PDD plans of every step and runs the eight steps; the engine side runs the
+// same lines of MiniMaxH3Pipeline.generate around its own model call.
+
+namespace {
+
+// The committed sampler run.
+class SamplerGolden {
+ public:
+  SamplerGolden() {
+    Result<SafetensorsFile> file = SafetensorsFile::open(data_file("h3_fasth3_sampler_golden.safetensors"));
+    ZT_REQUIRE_OK(file);
+    file_.emplace(std::move(file).value());
+    const std::string* text = file_->index().find_metadata("zethus");
+    ZT_REQUIRE(text != nullptr);
+    Result<json::Value> parsed = json::parse(*text);
+    ZT_REQUIRE_OK(parsed);
+    const json::Value* schema = parsed.value().find("schema");
+    ZT_REQUIRE(schema != nullptr && schema->is_string());
+    ZT_REQUIRE_EQ(schema->as_string(), std::string("zethus.native.h3_fasth3_sampler_golden/1"));
+  }
+
+  std::vector<float> f32(const std::string& name) const {
+    const TensorInfo& info = need(name);
+    if (info.dtype != DType::F32) zt::fatal(__FILE__, __LINE__, "sampler golden tensor '" + name + "' is not float32");
+    std::vector<float> out(static_cast<std::size_t>(info.element_count));
+    std::memcpy(out.data(), bytes(info).data(), out.size() * sizeof(float));
+    return out;
+  }
+  std::vector<std::int64_t> i64(const std::string& name) const {
+    const TensorInfo& info = need(name);
+    if (info.dtype != DType::I64) zt::fatal(__FILE__, __LINE__, "sampler golden tensor '" + name + "' is not int64");
+    std::vector<std::int64_t> out(static_cast<std::size_t>(info.element_count));
+    std::memcpy(out.data(), bytes(info).data(), out.size() * sizeof(std::int64_t));
+    return out;
+  }
+  std::vector<std::uint64_t> shape(const std::string& name) const {
+    const TensorInfo& info = need(name);
+    return std::vector<std::uint64_t>(info.dims.begin(), info.dims.begin() + info.rank);
+  }
+
+ private:
+  const TensorInfo& need(const std::string& name) const {
+    const TensorInfo* info = file_->index().find(name);
+    if (info == nullptr) zt::fatal(__FILE__, __LINE__, "the sampler golden has no tensor '" + name + "'");
+    return *info;
+  }
+  std::span<const std::byte> bytes(const TensorInfo& info) const {
+    Result<std::span<const std::byte>> data = file_->tensor_bytes(info);
+    ZT_REQUIRE_OK(data);
+    return data.value();
+  }
+  std::optional<SafetensorsFile> file_;
+};
+
+const SamplerGolden& sampler_golden() {
+  static const SamplerGolden golden;
+  return golden;
+}
+
+std::filesystem::path fresh_dir(const std::string& name) {
+  const std::filesystem::path dir = zt::scratch_dir() / name;
+  std::error_code ignored;
+  std::filesystem::remove_all(dir, ignored);
+  std::filesystem::create_directories(dir);
+  return dir;
+}
+
+// The golden's job as the files the pre-stage writes (float32 text: the engine's states are not bfloat16 values).
+StagedFiles stage_sampler_job(const SamplerGolden& golden, const TransformerDims& dims, const std::filesystem::path& dir) {
+  ref::Scene scene;
+  scene.text_dim = dims.text_dim;
+  for (const std::int64_t tag : golden.i64("text_tags")) scene.tags.push_back(static_cast<std::uint8_t>(tag));
+  scene.text = golden.f32("text_states");
+  const std::vector<std::uint64_t> grid = golden.shape("video_noise");  // [1, 24, frames, height, width]
+  ZT_REQUIRE_EQ(grid.size(), std::size_t{5});
+  scene.frames = static_cast<std::uint32_t>(grid[2]);
+  scene.height = static_cast<std::uint32_t>(grid[3]);
+  scene.width = static_cast<std::uint32_t>(grid[4]);
+  scene.audio_latents = static_cast<std::uint32_t>(golden.shape("audio_noise")[3]);
+  scene.video_noise = golden.f32("video_noise");
+  scene.audio_noise = golden.f32("audio_noise");
+  scene.first.present = true;
+  scene.first.latent = golden.f32("keyframe.0.latent");
+  scene.first.noise = golden.f32("keyframe.0.noise");
+  scene.last.present = true;
+  scene.last.latent = golden.f32("keyframe.1.latent");
+  scene.last.noise = golden.f32("keyframe.1.noise");
+  return ref::stage_scene(dir, scene, /*bf16_text=*/false);
+}
+
+// FastH3's job: the trained contract (eight Euler steps, video shift 12, audio shift 3, grid_max_t 0.999) on the dense reference attention in
+// float32, the pair the engine's CPU golden is.
+PipelineJob sampler_job(const StagedFiles& files, const std::filesystem::path& out_dir) {
+  PipelineJob job;
+  job.staged = files;
+  job.steps = 8;
+  job.shift = 12.0;
+  job.audio_shift = 3.0;
+  job.grid_max_t = 0.999;
+  job.fps = 24.0;
+  job.seed = 1234;
+  job.attention = AttentionChoice::Dense;
+  job.activation = DType::F32;
+  job.output_dir = out_dir;
+  return job;
+}
+
+// The one float32 tensor of a latent file the run left.
+std::vector<float> read_latent(const std::filesystem::path& path, const char* tensor, std::vector<std::uint64_t>* shape = nullptr) {
+  Result<SafetensorsFile> file = SafetensorsFile::open(path);
+  ZT_REQUIRE_OK(file);
+  ZT_REQUIRE_EQ(file.value().index().tensors.size(), std::size_t{1});
+  const TensorInfo* info = file.value().index().find(tensor);
+  ZT_REQUIRE(info != nullptr);
+  ZT_REQUIRE(info->dtype == DType::F32);
+  Result<std::span<const std::byte>> data = file.value().tensor_bytes(*info);
+  ZT_REQUIRE_OK(data);
+  std::vector<float> out(static_cast<std::size_t>(info->element_count));
+  std::memcpy(out.data(), data.value().data(), out.size() * sizeof(float));
+  if (shape != nullptr) shape->assign(info->dims.begin(), info->dims.begin() + info->rank);
+  return out;
+}
+
+}  // namespace
+
+// The eight-step run on the engine's own model, from the unscaled tape: the final video and audio latents against the engine's. A mistake in
+// any of the schedule, the noise scale, the plans, the keyframe mix or the update shows as a difference far above the float32 noise of the
+// model call (4e-7 per call), so the limit is the one of a single call.
+ZT_TEST(h3_fasth3_sampler, eight_euler_steps_from_the_unscaled_tape_are_the_engines_run) {
+  const Tiny& files = tiny();
+  const SamplerGolden& golden = sampler_golden();
+  const TransformerDims dims = files.dims();
+  host::Context ctx = mock_context();
+  CheckpointTransformerWeights weights(files.weights());
+  const std::filesystem::path dir = fresh_dir("fasth3_sampler");
+  const StagedFiles staged = stage_sampler_job(golden, dims, dir / "staged");
+
+  H3PipelineRunner runner(ctx, dims, weights);
+  const Result<PipelineResult> done = runner.run(sampler_job(staged, dir / "out"), {});
+  ZT_REQUIRE_OK(done);
+  const PipelineResult& result = done.value();
+  ZT_CHECK_EQ(result.steps, 8u);
+  ZT_CHECK_EQ(result.pdd_plans, 8u);
+  ZT_CHECK(result.grid_max_t == 0.999);
+  ZT_CHECK(result.attention == AttentionChoice::Dense);
+  ZT_CHECK_EQ(result.keyframes, 2u);
+
+  std::vector<std::uint64_t> video_shape, audio_shape;
+  const std::vector<float> video = read_latent(result.video.path, "video_latent", &video_shape);
+  const std::vector<float> audio = read_latent(result.audio.path, "audio_latent", &audio_shape);
+  ZT_CHECK((video_shape == std::vector<std::uint64_t>{1, 24, 3, 4, 6}));
+  ZT_CHECK((audio_shape == std::vector<std::uint64_t>{1, 32, 2, 4}));
+  const Distance dv = distance(video, golden.f32("x.video.8"));
+  const Distance da = distance(audio, golden.f32("x.audio.8"));
+  std::printf("  finished clip: video rel_l2 %.3e max_abs %.3e (peak %.3e); audio rel_l2 %.3e max_abs %.3e (peak %.3e)\n", dv.rel_l2, dv.max_abs,
+              dv.peak, da.rel_l2, da.max_abs, da.peak);
+  ZT_CHECK(dv.rel_l2 <= kRelL2);
+  ZT_CHECK(da.rel_l2 <= kRelL2);
+  ZT_CHECK(dv.max_abs <= kMaxAbsOfPeak * dv.peak);
+  ZT_CHECK(da.max_abs <= kMaxAbsOfPeak * da.peak);
+  // the clip is not the noise it started as, and it is the engine's to the figures above, not merely finite
+  ZT_CHECK(dv.peak > 1.0 && da.peak > 1.0);
+}
+
+// The scale is what the contract says it is: the same job with the grid at 1 (the schedule, the noise and the plans unscaled) is another
+// run, far from the engine's. A grid_max_t that did nothing would pass the case above on a model whose output ignores it; this one does not.
+ZT_TEST(h3_fasth3_sampler, the_grid_scale_is_applied_to_the_schedule_the_noise_and_the_plans) {
+  const Tiny& files = tiny();
+  const SamplerGolden& golden = sampler_golden();
+  const TransformerDims dims = files.dims();
+  host::Context ctx = mock_context();
+  CheckpointTransformerWeights weights(files.weights());
+  const std::filesystem::path dir = fresh_dir("fasth3_sampler_unscaled");
+  const StagedFiles staged = stage_sampler_job(golden, dims, dir / "staged");
+
+  H3PipelineRunner runner(ctx, dims, weights);
+  PipelineJob job = sampler_job(staged, dir / "out");
+  job.grid_max_t = 1.0;
+  const Result<PipelineResult> done = runner.run(job, {});
+  ZT_REQUIRE_OK(done);
+  ZT_CHECK(done.value().grid_max_t == 1.0);
+  const Distance dv = distance(read_latent(done.value().video.path, "video_latent"), golden.f32("x.video.8"));
+  std::printf("  grid_max_t 1: video rel_l2 %.3e from the engine's run\n", dv.rel_l2);
+  ZT_CHECK(dv.rel_l2 > 1e-3);
+}
+
+// What the pipeline refuses for a model with PDD heads, each before the staged tape is read or anything is written.
+ZT_TEST(h3_fasth3_sampler, the_pipeline_refuses_what_the_trained_contract_does_not_allow) {
+  const Tiny& files = tiny();
+  const SamplerGolden& golden = sampler_golden();
+  const TransformerDims dims = files.dims();
+  host::Context ctx = mock_context();
+  CheckpointTransformerWeights weights(files.weights());
+  const std::filesystem::path dir = fresh_dir("fasth3_sampler_refusals");
+  const StagedFiles staged = stage_sampler_job(golden, dims, dir / "staged");
+
+  H3PipelineRunner runner(ctx, dims, weights);
+  int n = 0;
+  const auto refuses = [&](const char* what, const std::function<void(PipelineJob&)>& edit, Errc code, const char* text) {
+    PipelineJob job = sampler_job(staged, dir / ("out_" + std::to_string(++n)));
+    edit(job);
+    const Result<PipelineResult> got = runner.run(job, {});
+    const bool right = !got.ok() && got.error().code == code && got.error().message.find(text) != std::string::npos;
+    if (!right) {
+      zt::record_failure(__FILE__, __LINE__, std::string("case '") + what + "': expected a refusal containing \"" + text + "\"; got " + zt::error_text(got));
+    }
+    ZT_CHECK(!std::filesystem::exists(job.output_dir));  // nothing written, not even the directory a started job would make
+  };
+  // the engine: "MiniMax H3 FastH3 requires exactly 8 PDD inference steps with the Euler sampler"
+  refuses("fewer steps than the heads were distilled for", [](PipelineJob& j) { j.steps = 7; }, Errc::InvalidArgument, "exactly 8 sampler steps");
+  refuses("more steps", [](PipelineJob& j) { j.steps = 9; }, Errc::InvalidArgument, "exactly 8 sampler steps");
+  refuses("the thirty steps of the base model", [](PipelineJob& j) { j.steps = 30; }, Errc::InvalidArgument, "exactly 8 sampler steps");
+  refuses("a grid of zero", [](PipelineJob& j) { j.grid_max_t = 0.0; }, Errc::InvalidArgument, "grid_max_t");
+  refuses("a grid above one", [](PipelineJob& j) { j.grid_max_t = 1.001; }, Errc::InvalidArgument, "grid_max_t");
+  refuses("a NaN grid", [](PipelineJob& j) { j.grid_max_t = std::nan(""); }, Errc::InvalidArgument, "grid_max_t");
+  // dimensions that name PDD heads and not the step count they were distilled for are a defect of the caller's, said as one
+  {
+    TransformerDims unlocked = dims;
+    unlocked.pdd_sampler_steps = 0;
+    H3PipelineRunner other(ctx, unlocked, weights);
+    PipelineJob job = sampler_job(staged, dir / "out_unlocked");
+    const Result<PipelineResult> got = other.run(job, {});
+    ZT_CHECK_ERR_MSG(got, Errc::Internal, "sampler steps");
+    ZT_CHECK(!std::filesystem::exists(job.output_dir));
+  }
+  // the runner is as usable after its refusals as before them
+  ZT_CHECK_OK(runner.run(sampler_job(staged, dir / "out_fine"), {}));
 }

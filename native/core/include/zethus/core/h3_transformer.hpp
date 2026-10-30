@@ -64,6 +64,10 @@ struct TransformerDims {
   // bias [steps, 96]; "pdd_heads.audio_out.*" [steps, 32, hidden]) fused by the plan of the step (StepInputs::plan_video/plan_audio):
   // head 0 is the base Linear, the others are held as deltas against it. FastH3: 32.
   std::uint32_t pdd_steps{0};
+  // The sampler steps the heads were distilled for (the checkpoint's own "fasth3_inference": len(pdd_step_indices) - 1; FastH3: 8, each
+  // spanning pdd_steps / 8 = 4 fine intervals). The pipeline runs exactly this many Euler steps and refuses any other count, as the
+  // engine does; 0 (no PDD heads) takes whatever the job asks.
+  std::uint32_t pdd_sampler_steps{0};
 };
 
 // The weights of the transformer by the checkpoint's names. A layer outside the blocks is read by its stem ("video_patch_proj",
