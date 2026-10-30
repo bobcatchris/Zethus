@@ -17,10 +17,14 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <numeric>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -692,6 +696,106 @@ ZT_TEST(h3_vsa, a_cancel_is_answered_once_a_chunks_scores_are_on_the_host_and_th
   ZT_REQUIRE_OK(unasked.status);
   ZT_CHECK(unasked.out == plain.out);
   module->end_job();
+}
+
+// An environment variable for the length of a scope (an empty value removes it).
+class ScopedEnv {
+ public:
+  ScopedEnv(const char* name, const std::string& value) : name_(name) { set(value); }
+  ~ScopedEnv() { set(""); }
+  ScopedEnv(const ScopedEnv&) = delete;
+  ScopedEnv& operator=(const ScopedEnv&) = delete;
+
+ private:
+  void set(const std::string& value) {
+#if defined(_WIN32)
+    (void)_putenv_s(name_, value.c_str());
+#else
+    if (value.empty()) {
+      (void)unsetenv(name_);
+    } else {
+      (void)setenv(name_, value.c_str(), 1);
+    }
+#endif
+  }
+  const char* name_;
+};
+
+std::vector<char> file_bytes(const std::filesystem::path& file) {
+  std::ifstream in(file, std::ios::binary);
+  return std::vector<char>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+ZT_TEST(h3_vsa, the_selection_tap_writes_the_first_calls_tables_of_the_layers_asked_for_and_nothing_without_its_variable) {
+  host::Context ctx = mock_context();
+  const Case c = make_case(2, 35);
+  const vsa::TileLayout layout = layout_of(c, 0.5);
+  const std::uint64_t one_head = layout.num_slots() * kDim * 2;
+  const std::size_t tiles = layout.n_tiles();
+  const std::filesystem::path dir = std::filesystem::temp_directory_path() / "zethus_vsa_tap_test";
+  std::error_code ignored;
+  std::filesystem::remove_all(dir, ignored);
+
+  // without the variable: nothing is written, and the layer is the plain layer's
+  Outcome plain;
+  {
+    std::unique_ptr<H3VsaAttention> module = make_module(ctx, 0.5, one_head);  // one head a launch: two chunks a layer
+    ZT_REQUIRE_OK(module->begin_job(c.packed, c.veda));
+    ZT_REQUIRE_OK(module->begin_step(0, 8, 0.0));
+    plain = attend_layer(ctx, *module, c);
+    ZT_REQUIRE_OK(plain.status);
+    module->end_job();
+    ZT_CHECK(!std::filesystem::exists(dir));
+  }
+
+  // with it, for layer 3 (the layer the helper calls) and layer 7 (never called): step 0's two chunks are written, step 1's are not
+  const ScopedEnv where("ZETHUS_VSA_TAP_DIR", dir.string());
+  const ScopedEnv which("ZETHUS_VSA_TAP_LAYERS", "7, 3");
+  std::unique_ptr<H3VsaAttention> module = make_module(ctx, 0.5, one_head);
+  ZT_REQUIRE_OK(module->begin_job(c.packed, c.veda));
+  ZT_REQUIRE_OK(module->begin_step(0, 8, 0.0));
+  const Outcome tapped = attend_layer(ctx, *module, c);
+  ZT_REQUIRE_OK(tapped.status);
+  ZT_CHECK(tapped.out == plain.out);  // looking changes nothing
+
+  for (std::uint32_t first : {0U, 1U}) {
+    const std::string stem = strf("vsa.3.%u", first);
+    const std::vector<char> scores = file_bytes(dir / (stem + ".scores.f32"));
+    const std::vector<char> index = file_bytes(dir / (stem + ".index.i32"));
+    const std::vector<char> count = file_bytes(dir / (stem + ".count.i32"));
+    ZT_CHECK_EQ(scores.size(), tiles * tiles * sizeof(float));
+    ZT_CHECK_EQ(index.size(), tiles * tiles * sizeof(std::int32_t));
+    ZT_CHECK_EQ(count.size(), tiles * sizeof(std::int32_t));
+    const std::vector<char> text = file_bytes(dir / (stem + ".json"));
+    Result<json::Value> meta = json::parse(std::string(text.data(), text.size()));
+    ZT_REQUIRE_OK(meta);
+    ZT_CHECK_EQ(meta->find("layer")->as_number().u64, std::uint64_t{3});
+    ZT_CHECK_EQ(meta->find("first_head")->as_number().u64, static_cast<std::uint64_t>(first));
+    ZT_CHECK_EQ(meta->find("heads")->as_number().u64, std::uint64_t{1});
+    ZT_CHECK_EQ(meta->find("tiles")->as_number().u64, static_cast<std::uint64_t>(tiles));
+    ZT_CHECK_EQ(meta->find("keep_total")->as_number().u64, static_cast<std::uint64_t>(layout.keep_total()));
+    if (index.size() == tiles * tiles * sizeof(std::int32_t)) {
+      // the first video query tile's row holds, after the prefix columns, the tiles its regions kept: inside the video tiles and ascending
+      const auto* rows = reinterpret_cast<const std::int32_t*>(index.data());
+      const std::size_t query = layout.n_prefix_tiles;
+      const std::int32_t* row = rows + query * tiles + layout.n_prefix_tiles;
+      for (std::uint32_t i = 0; i < layout.keep_total(); ++i) {
+        ZT_CHECK(row[i] >= static_cast<std::int32_t>(layout.n_prefix_tiles) && row[i] < static_cast<std::int32_t>(tiles));
+        if (i != 0) ZT_CHECK(row[i] > row[i - 1]);
+      }
+    }
+  }
+  ZT_CHECK(!std::filesystem::exists(dir / "vsa.7.0.json"));  // a layer that was not called
+
+  // the next model call is not tapped
+  std::filesystem::remove_all(dir, ignored);
+  ZT_REQUIRE_OK(module->begin_step(1, 8, 0.0));
+  const Outcome later = attend_layer(ctx, *module, c);
+  ZT_REQUIRE_OK(later.status);
+  ZT_CHECK(later.out == plain.out);
+  ZT_CHECK(!std::filesystem::exists(dir));
+  module->end_job();
+  std::filesystem::remove_all(dir, ignored);
 }
 
 // A warm layer's cost at a size where the kernels do nothing: the call as a block makes it (the buffers already on the device), timed per

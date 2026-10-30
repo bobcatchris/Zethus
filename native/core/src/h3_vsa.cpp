@@ -6,15 +6,22 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <numbers>
 #include <numeric>
 #include <optional>
+#include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "zethus/core/poll_site.hpp"
 #include "zethus/formats/json.hpp"
+#include "zethus/runtime/paths.hpp"
 #include "zethus/runtime/strutil.hpp"
 
 namespace zethus::h3 {
@@ -284,6 +291,39 @@ struct H3VsaAttention::Impl {
   std::vector<float> scores_host;
   VsaTables tables;
 
+  // ---- the selection tap, a diagnostic that is inert without its variable: ZETHUS_VSA_TAP_DIR names a directory and ZETHUS_VSA_TAP_LAYERS
+  // (default 0,1,2,8,16,24,32,49: the layers the engine's step-0 probe records) the layers; the first model call's scores and tables of those
+  // layers are written there, a set of files for each layer and chunk, so that the tiles the core chose can be set beside the engine's.
+  std::filesystem::path tap_dir;
+  std::vector<std::uint32_t> tap_layers;
+  std::uint32_t step{0};  // the model call the module is in (begin_step); the tap writes step 0's
+
+  void read_tap_environment() {
+    tap_dir.clear();
+    tap_layers.clear();
+    const char* dir = std::getenv("ZETHUS_VSA_TAP_DIR");
+    if (dir == nullptr || *dir == '\0') return;
+    tap_dir = path_from_utf8(dir);
+    std::string text = "0,1,2,8,16,24,32,49";
+    if (const char* given = std::getenv("ZETHUS_VSA_TAP_LAYERS"); given != nullptr && *given != '\0') text = given;
+    std::uint64_t value = 0;
+    bool digits = false;
+    for (std::size_t i = 0; i <= text.size(); ++i) {
+      if (i < text.size() && text[i] >= '0' && text[i] <= '9') {
+        value = value * 10 + static_cast<std::uint64_t>(text[i] - '0');
+        digits = true;
+      } else if (digits) {
+        tap_layers.push_back(static_cast<std::uint32_t>(value));
+        value = 0;
+        digits = false;
+      }
+    }
+  }
+  bool tapping(std::uint32_t layer) const {
+    return !tap_dir.empty() && step == 0 && std::find(tap_layers.begin(), tap_layers.end(), layer) != tap_layers.end();
+  }
+  Status tap_selection(const AttentionCall& call, std::uint32_t first, std::uint32_t count, std::size_t score_count) const;
+
   void release() noexcept {
     if (ctx != nullptr && active) (void)ctx->synchronize();  // queued work may still read what is about to go
     scratch = {};
@@ -295,6 +335,7 @@ struct H3VsaAttention::Impl {
     valid.reset();
     layout.reset();
     active = false;
+    step = 0;
   }
 
   Status begin_job(const PackedLayout& packed, const VedaLayout& vl);
@@ -302,9 +343,53 @@ struct H3VsaAttention::Impl {
   Status run_chunk(const AttentionCall& call, std::uint32_t first, std::uint32_t count);
 };
 
+// The tap's files for one chunk of one layer, in `<dir>/vsa.<layer>.<first head>`: `.scores.f32` (float32 [heads, tiles, tiles], the tile scores
+// the selection read), `.index.i32` (int32 [heads, tiles, tiles], a row's tiles from the prefix on: the tiles each region kept, ascending, after
+// the prefix), `.count.i32` (int32 [heads, tiles]) and `.json` (the layout's numbers), all little-endian as the host holds them.
+Status H3VsaAttention::Impl::tap_selection(const AttentionCall& call, std::uint32_t first, std::uint32_t count, std::size_t score_count) const {
+  const vsa::TileLayout& l = *layout;
+  std::error_code made;
+  std::filesystem::create_directories(tap_dir, made);
+  if (made) return make_error(Errc::Io, strf("VSA tap: cannot create '%s': %s", tap_dir.string().c_str(), made.message().c_str()));
+  const std::string stem = strf("vsa.%u.%u", call.layer, first);
+  const auto put = [&](const char* suffix, const void* data, std::size_t bytes) -> Status {
+    const std::filesystem::path file = tap_dir / (stem + suffix);
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    if (bytes != 0) out.write(static_cast<const char*>(data), static_cast<std::streamsize>(bytes));
+    if (!out) return make_error(Errc::Io, strf("VSA tap: cannot write '%s'", file.string().c_str()));
+    return {};
+  };
+  const std::size_t tiles = l.n_tiles();
+  if (Status s = put(".scores.f32", scores_host.data(), score_count * kF32Bytes); !s.ok()) return s;
+  if (Status s = put(".index.i32", tables.index.data(), score_count * kI32Bytes); !s.ok()) return s;
+  if (Status s = put(".count.i32", tables.count.data(), static_cast<std::size_t>(count) * tiles * kI32Bytes); !s.ok()) return s;
+  json::Writer w(false);
+  w.begin_object();
+  w.key("layer").value(call.layer);
+  w.key("first_head").value(first);
+  w.key("heads").value(count);
+  w.key("tiles").value(l.n_tiles());
+  w.key("prefix_tiles").value(l.n_prefix_tiles);
+  w.key("video_tiles").value(l.n_video_tiles());
+  w.key("keep_total").value(l.keep_total());
+  w.key("regions").begin_array();
+  for (const vsa::Region& r : l.regions) {
+    w.begin_object();
+    w.key("start").value(r.start);
+    w.key("stop").value(r.stop);
+    w.key("keep").value(r.keep);
+    w.end_object();
+  }
+  w.end_array();
+  w.end_object();
+  const std::string meta = w.str();
+  return put(".json", meta.data(), meta.size());
+}
+
 Status H3VsaAttention::Impl::begin_job(const PackedLayout& packed, const VedaLayout& vl) {
   release();
   stats = {};
+  read_tap_environment();
   Result<vsa::TileLayout> planned = plan_layout(options, packed, vl);
   if (!planned) return std::move(planned).take_error();
   layout.emplace(std::move(planned).value());
@@ -478,6 +563,9 @@ Status H3VsaAttention::Impl::run_chunk(const AttentionCall& call, std::uint32_t 
     stats.select_ms += milliseconds_since(started);
     if (Status s = stage("selection", selected); !s.ok()) return s;
   }
+  if (tapping(call.layer)) {
+    if (Status s = stage("selection tap", tap_selection(call, first, count, score_count)); !s.ok()) return s;
+  }
   {
     const auto started = std::chrono::steady_clock::now();
     Status uploaded = ctx->upload(*scratch.index, 0, bytes_of(tables.index.data(), score_count));
@@ -549,7 +637,10 @@ Result<std::unique_ptr<H3VsaAttention>> H3VsaAttention::create(host::Context& co
 
 Status H3VsaAttention::begin_job(const PackedLayout& layout, const VedaLayout& veda) { return impl_->begin_job(layout, veda); }
 
-Status H3VsaAttention::begin_step(std::uint32_t /*step*/, std::uint32_t /*steps*/, double /*tau*/) { return {}; }
+Status H3VsaAttention::begin_step(std::uint32_t step, std::uint32_t /*steps*/, double /*tau*/) {
+  impl_->step = step;
+  return {};
+}
 
 void H3VsaAttention::end_job() noexcept { impl_->release(); }
 
