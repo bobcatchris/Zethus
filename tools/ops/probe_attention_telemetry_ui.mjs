@@ -42,6 +42,7 @@ await esbuild.build({
       'export * from "@/lib/engineSettings";',
       'export * from "@/lib/shotTiming";',
       'export * from "@/lib/engineProvenance";',
+      'export * from "@/lib/enhancedPrompt";',
       'export * from "@/store/useZethusStore";',
     ].join("\n"),
     resolveDir: path.join(frontend, "src"),
@@ -691,6 +692,124 @@ check(
   )
 );
 check("the popover keeps its 360 px-safe width", /width:\s*min\(320px,\s*calc\(100vw - 32px\)\)/.test(css));
+
+// -----------------------------------------------------------------------------------------------------------
+// E. The Prompt+ rewrite card (Z-159 / Z-161)
+//
+// The defect was measured, not assumed: `handleEnhance` used to end in `setPrompt(res.enhancedPrompt)`, so
+// the words the user typed were replaced by the language model's answer with no preview and no way back.
+// What follows pins the new contract - the rewrite lands in a card and only Accept writes the field - and
+// the dirty-state rules that make the re-run control honest. There is no jsdom in this tree, so the card's
+// own rendering is pinned by its source shape rather than by a DOM; the state rules are the real logic and
+// they are exercised directly.
+// -----------------------------------------------------------------------------------------------------------
+console.log("\n== the rewrite card (Z-159) ==");
+const deckSrc = fs.readFileSync(path.join(frontend, "src", "components", "inspector", "InspectorDeck.tsx"), "utf8");
+const cardSrc = fs.readFileSync(
+  path.join(frontend, "src", "components", "inspector", "EnhancedPromptCard.tsx"),
+  "utf8"
+);
+
+check(
+  "a finished rewrite is not written into the prompt field",
+  !/setPrompt\(\s*res\.enhancedPrompt\s*\)/.test(deckSrc)
+);
+check("the rewrite is held as a draft instead", /setEnhanceDraft\(\{/.test(deckSrc) && /text: res\.enhancedPrompt/.test(deckSrc));
+check("Accept is the only thing that writes the prompt field", /setPrompt\(enhanceDraft\.text\.trim\(\)\)/.test(deckSrc));
+check("the draft is rendered under the prompt field", /<EnhancedPromptCard/.test(deckSrc) && /\{enhanceDraft && \(/.test(deckSrc));
+check("the card edits the draft rather than showing it read-only", /<textarea/.test(cardSrc) && /onChange=\{\(e\) => onChange\(e\.target\.value\)\}/.test(cardSrc));
+check("Copy writes the clipboard", /navigator\.clipboard\.writeText\(draft\.text\)/.test(cardSrc));
+check("Save goes to the prompt library", /savePrompt\(title, text, negativePrompt, undefined, aspect\)/.test(deckSrc));
+check("Dismiss clears the card", /onDismiss=\{\(\) => \{[\s\S]{0,120}setEnhanceDraft\(null\)/.test(deckSrc));
+check("the card has a style of its own", css.includes(".enhanced-card {") && css.includes(".enhanced-card-text {"));
+
+console.log("\n== the rewrite's own state rules ==");
+const draftOf = (text, source, seconds = 4.16) => ({ text, source, seconds });
+check("no draft is never stale", lib.draftIsStale(null, "a cat") === false);
+check("the same text is not stale", lib.draftIsStale(draftOf("rewrite", "a cat on a sofa"), "a cat on a sofa") === false);
+check(
+  "whitespace around the same text is not a change",
+  lib.draftIsStale(draftOf("rewrite", "  a cat on a sofa "), "a cat on a sofa") === false
+);
+check("an edited prompt makes the rewrite stale", lib.draftIsStale(draftOf("rewrite", "a cat"), "a dog") === true);
+check("the stale card says what accepting would do", lib.acceptLabel(draftOf("r", "a cat"), "a dog") === "Accept & Replace my edit");
+check("a fresh card just says Accept", lib.acceptLabel(draftOf("r", "a cat"), "a cat") === "Accept & Replace");
+check("an empty rewrite cannot be accepted", lib.acceptLabel(draftOf("   ", "a cat"), "a cat") === "Accept & Replace");
+
+check("text mode needs a prompt", lib.canEnhance({ busy: false, hasPrompt: true, mode: "text", hasImage: false }) === true);
+check("text mode with no prompt cannot fire", lib.canEnhance({ busy: false, hasPrompt: false, mode: "text", hasImage: false }) === false);
+check("vision mode needs an image", lib.canEnhance({ busy: false, hasPrompt: true, mode: "text_image", hasImage: false }) === false);
+check("vision mode fires with an image", lib.canEnhance({ busy: false, hasPrompt: true, mode: "text_image", hasImage: true }) === true);
+check("a call in flight is the only reason to be disabled", lib.canEnhance({ busy: true, hasPrompt: true, mode: "text", hasImage: true }) === false);
+
+check("a stale draft offers a re-run", lib.enhanceActionLabel({ busy: false, mode: "text", stale: true }) === "Re-run generate (text only)");
+check("a fresh draft offers the plain action", lib.enhanceActionLabel({ busy: false, mode: "text", stale: false }) === "Generate (Text only)");
+check("a busy call says so", lib.enhanceActionLabel({ busy: true, mode: "text", stale: false }) === "Rewriting...");
+check("the re-run label reaches the buttons", (deckSrc.match(/enhanceActionLabel\(\{/g) || []).length === 2);
+
+check("the cost is the engine's figure", lib.rewriteCostNote(4.16, 79) === "79 words - rewritten in 4.2 s", lib.rewriteCostNote(4.16, 79));
+check("a slow rewrite reads in whole seconds", lib.rewriteCostNote(12.4, 131) === "131 words - rewritten in 12 s", lib.rewriteCostNote(12.4, 131));
+check("no figure is invented when the engine sent none", lib.rewriteCostNote(null, 79) === "79 words");
+check("a zero or negative figure is treated as none", lib.rewriteCostNote(0, 12) === "12 words" && lib.rewriteCostNote(-1, 12) === "12 words");
+check("word count is what the families are specified in", lib.wordCount("  a b   c  ") === 3 && lib.wordCount("   ") === 0);
+check("the copy button reports the copy", lib.copyLabel(true) === "Copied" && lib.copyLabel(false) === "Copy");
+
+// Z-161: the flag that greys the button out is cleared in `finally`, so a throw cannot leave it stuck, and
+// the failure is shown outside the Advanced drawer, which can be closed.
+check("the busy flag is cleared whatever the call did", /finally \{[\s\S]{0,400}setIsEnhancingPrompt\(false\)/.test(deckSrc));
+check("the failure is visible with the drawer closed", /role="alert"/.test(deckSrc) && /\{enhanceError && \(\s*<p className="deck-note" role="alert"/.test(deckSrc));
+check("only one error block remains (the drawer's copy is gone)", (deckSrc.match(/enhanceError && \(/g) || []).length === 1);
+
+const gatewaySrc = fs.readFileSync(path.join(frontend, "src", "lib", "gateway.ts"), "utf8");
+check("a 503 (no worker yet) is retried once", /res\.status === 503/.test(gatewaySrc) && /ENHANCE_RETRY_MS/.test(gatewaySrc));
+check("a 504 is not retried (the gateway already waited 120 s)", !/status === 504/.test(gatewaySrc));
+check("the gateway's own timeout is still 120 s", /timeout=120/.test(fs.readFileSync(path.join(root, "backend", "app", "main.py"), "utf8")));
+
+// -----------------------------------------------------------------------------------------------------------
+// F. The memory profile is a readout, not a switch (Z-165)
+//
+// Owner msg-024 item 7 asked for the profile switch to go and a static badge to replace it. A hardcoded
+// "Profile 4" would be false: config.py runs stills on Profile 1, and on a card under 20 GB it flips even
+// that to 4 (`set_vram_cap_from_total`). So the panel states the applied profile and the split, and this
+// section compares that sentence with the engine's own source rather than with the ticket.
+// -----------------------------------------------------------------------------------------------------------
+console.log("\n== the profile readout (Z-165) ==");
+const cfgSrc = fs.readFileSync(path.join(root, "backend", "app", "config.py"), "utf8");
+const numOf = (name) => {
+  const m = new RegExp(`^${name} = (\\d+)`, "m").exec(cfgSrc);
+  return m ? Number(m[1]) : null;
+};
+const imageDefault = numOf("MEMORY_PROFILE_IMAGE_DEFAULT");
+const videoDefault = numOf("MEMORY_PROFILE_VIDEO_DEFAULT");
+check("config.py still splits the defaults", imageDefault === 1 && videoDefault === 4, show({ imageDefault, videoDefault }));
+const smallCardRule = /total_mb < (\d+)[\s\S]{0,200}MEMORY_PROFILE_IMAGE_DEFAULT = (\d+)/.exec(cfgSrc);
+check("config.py still flips stills to 4 on a small card", smallCardRule !== null && smallCardRule[2] === "4", show(smallCardRule?.[0]));
+
+const note4 = lib.profileLockNote({ ...lib.DEFAULT_ENGINE_SETTINGS, memory_profile: 4 });
+check("the readout names the applied profile", note4.startsWith("Profile 4 - "), note4);
+check("it states the split the engine applies", note4.includes(`video ${videoDefault}`) && note4.includes(`stills ${imageDefault}`), note4);
+check(
+  "it states the small-card exception the engine has",
+  note4.includes(`stills ${smallCardRule?.[2]} on a card under ${Math.round(Number(smallCardRule?.[1]) / 1000)} GB`),
+  note4
+);
+check(
+  "it says the switch is not here",
+  /No switch here/.test(note4) && /enforced by the engine/.test(note4)
+);
+check("the readout follows the gateway's applied profile", lib.profileLockNote({ ...lib.DEFAULT_ENGINE_SETTINGS, memory_profile: 2 }).startsWith("Profile 2 - "));
+
+check("no memory-profile radio group is left in the panel", !/aria-label="Memory profile"/.test(hardwareSrc) && !/role="radiogroup"[\s\S]{0,40}Memory profile/.test(hardwareSrc));
+check("the panel no longer calls the profile setter", !/setMemoryProfile/.test(hardwareSrc));
+check("the panel renders the readout", /profileLockNote\(settings\)/.test(hardwareSrc));
+check("the attention chips are untouched", /aria-label="Attention backend"/.test(hardwareSrc) && /setAttention\(option\.id\)/.test(hardwareSrc));
+check("the profile list is no longer built for the panel", !/profileOptions\(settings\)/.test(hardwareSrc));
+
+// The override itself stays reachable from the gateway, which is what AGENTS.md rule 6 and ci_check stage 4
+// are written around; only the Studio's control is gone.
+check("the store still carries the operator override", /setMemoryProfile: async/.test(engineSrc));
+check("ci_check still requires the override to be honoured first", /must honour the operator override first/.test(fs.readFileSync(path.join(root, "tools", "ops", "ci_check.py"), "utf8")));
+
 
 console.log(`\n${failures === 0 ? "PASS" : "FAIL"}  probe_attention_telemetry_ui: ${failures} failure${failures === 1 ? "" : "s"}`);
 process.exit(failures === 0 ? 0 : 1);
