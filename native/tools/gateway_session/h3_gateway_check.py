@@ -19,9 +19,13 @@ route table, both under Temp and never committed, let the route be granted befor
 It also states, from the pre-stage's own return value, whether dispatch_generate will run the VAE post-stage, because that is
 decided by staged["hybrid_components"] and not by the route table.
 
-usage: h3_gateway_check.py [--real] [--poststage] [--keyframes none|first|last|both] [--attention MODE] [--watch S] [--join S]
-                           [--frames N] [--resolution WxH] [--steps N] [--seed N] [--cancel-after-steps N] [--timeout S]
-                           [--job-id ID] [--tag TAG] [--keep] [--core PATH]"""
+--family picks the model: h3_fl2va (the default: the Z-143 anchor, 22 frames) or h3_fasth3_omni (Z-148: the frozen h3-fasth3-omni-short
+workload, 175 frames, compared with the legacy VSA anchor). The rehearsal claim and route copy name the family; the job is the one the
+gateway builds for that family's model id, so what runs is what the product would stage.
+
+usage: h3_gateway_check.py [--family h3_fl2va|h3_fasth3_omni] [--real] [--poststage] [--keyframes none|first|last|both]
+                           [--attention MODE] [--watch S] [--join S] [--frames N] [--resolution WxH] [--steps N] [--seed N]
+                           [--cancel-after-steps N] [--timeout S] [--job-id ID] [--tag TAG] [--keep] [--core PATH]"""
 import argparse
 import base64
 import json
@@ -36,7 +40,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "backend"))
 
+FAMILIES = {
+    # family -> (the model id the studio sends, the pixel frames of the family's reference workload, the legacy anchor the latents are
+    #            compared with ("" = h3_latent_compare.py's own default, the Z-143 dump), the line printed under the step times)
+    "h3_fl2va": ("MiniMax-H3-FL2VA_int8_convrot", 22, "", "the gate's dense-flash ceiling is 10.54 s, converged 7.47 s"),
+    "h3_fasth3_omni": ("FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot", 175, "Temp/golden/h3_fasth3_omni_short_latents.pt",
+                       "the legacy VSA anchor converged at 14.2958 s/step (tools/baselines/h3_fasth3_omni_short.json)"),
+}
+
 ap = argparse.ArgumentParser()
+ap.add_argument("--family", default="h3_fl2va", choices=sorted(FAMILIES), help="the H3 family whose model id the job names")
+ap.add_argument("--anchor", default="", metavar="PT",
+                help="the legacy latents the run is compared with (a torch dump {video, audio}); default: the family's own anchor")
 ap.add_argument("--real", action="store_true", help="the card: the HIP core, the real text encode (the caller holds the GPU lease)")
 ap.add_argument("--poststage", action="store_true",
                 help="after the job, run h3_hybrid.h3_poststage on its result, unless dispatch_generate already did (it does when the "
@@ -48,7 +63,7 @@ ap.add_argument("--join", type=float, default=15.0,
                 help="seconds to wait for the job to end after a cancel (a host-backend attention op cannot be interrupted, so "
                      "the host core answers a cancel late: the CPU check does not judge cancel latency, the GPU run does)")
 ap.add_argument("--attention", default="", help="the studio's attention setting (empty = leave it at auto)")
-ap.add_argument("--frames", type=int, default=22)
+ap.add_argument("--frames", type=int, default=0, help="pixel frames; 0 = the family's reference workload (22 for h3_fl2va, 175 for h3_fasth3_omni)")
 ap.add_argument("--resolution", default="832x480")
 ap.add_argument("--steps", type=int, default=8)
 ap.add_argument("--seed", type=int, default=1234)
@@ -71,8 +86,12 @@ ap.add_argument("--also-compare", action="append", default=[], metavar="NAME",
                 help="also compare the output latents with Temp/golden/NAME_{video,audio}_latent.safetensors (saved by --save-latents-as)")
 args = ap.parse_args()
 
+FAMILY = args.family
+MODEL, _family_frames, _family_anchor, STEP_NOTE = FAMILIES[FAMILY]
+if not args.frames:
+    args.frames = _family_frames
+ANCHOR = args.anchor or _family_anchor
 BASE = "zethus-h3real" if args.real else "zethus-h3gate"
-MODEL = "MiniMax-H3-FL2VA_int8_convrot"
 JOB_ID = args.job_id or ("h3-e2e" if args.real else "h3-gate-check")
 PROMPT = ("a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, "
           "warm rim light, fine dust in the air")
@@ -87,14 +106,14 @@ core_exe = Path(args.core) if args.core else bin_dir / "zethus-core.exe"
 scratch = Path(tempfile.mkdtemp(prefix="h3gate_", dir=str(ROOT / "Temp")))
 claims = scratch / "claims"
 claims.mkdir()
-(claims / "h3_fl2va.json").write_text(json.dumps({
-    "schema": "zethus.qualification/1", "family": "h3_fl2va", "state": "e2e_verified", "backend": backend_name,
+(claims / f"{FAMILY}.json").write_text(json.dumps({
+    "schema": "zethus.qualification/1", "family": FAMILY, "state": "e2e_verified", "backend": backend_name,
     "cell": "windows+gfx1100", "receipts": ["outputs/receipts/rehearsal_only_not_a_claim.json"],
     "note": "a rehearsal claim for h3_gateway_check.py, in Temp, never committed: it lets the gateway's route table grant the route"}),
     encoding="utf-8")
 routes = scratch / "routes.json"
 routes.write_text(json.dumps({"version": 1, "minimum_qualification": "e2e_verified", "routes": [{
-    "family": "h3_fl2va", "capability_cell": "windows+gfx1100", "mode": "hybrid",
+    "family": FAMILY, "capability_cell": "windows+gfx1100", "mode": "hybrid",
     "hybrid_components": ["text_encoder", "video_vae", "audio_vae"], "qualification": "e2e_verified",
     "reason": "h3_gateway_check.py (rehearsal copy of native_routes.json with the promotion applied)"}]}), encoding="utf-8")
 
@@ -176,7 +195,7 @@ try:
             generator = torch.Generator().manual_seed(7)
             context = torch.randn((1, args.text_tokens, 5120), generator=generator).to(torch.bfloat16)
             tags = torch.ones((1, args.text_tokens), dtype=torch.long)
-            return {"context": context, "token_tags": tags, "prompt": job.get("prompt"), "family": "h3_fl2va"}
+            return {"context": context, "token_tags": tags, "prompt": job.get("prompt"), "family": FAMILY}
 
         def fake_conditions(job, *, height, width, note=None):
             import numpy as np
@@ -211,7 +230,7 @@ try:
             with safe_open(str(reused / "text_token_tags.safetensors"), framework="pt") as handle:
                 tags = handle.get_tensor("token_tags")
             print(f"--- text states reused from {reused}: context {tuple(context.shape)} {context.dtype}, tags {tuple(tags.shape)}")
-            return {"context": context, "token_tags": tags, "prompt": job.get("prompt"), "family": "h3_fl2va"}
+            return {"context": context, "token_tags": tags, "prompt": job.get("prompt"), "family": FAMILY}
 
         h3_hybrid._encode_prompt_worker = reused_encode
 
@@ -353,7 +372,7 @@ try:
         print("RESULT:", json.dumps(summary, indent=1, default=str)[:4000])
         steps_s = timing.get("step_times_s") or []
         if steps_s:
-            print(f"STEP TIMES: {steps_s}  (last {steps_s[-1]:.3f} s; the gate's dense-flash ceiling is 10.54 s, converged 7.47 s)")
+            print(f"STEP TIMES: {steps_s}  (last {steps_s[-1]:.3f} s; {STEP_NOTE})")
         # --real installs no recorder, so whether the dispatch ran the post-stage is read from what it leaves: the pre-stage named a
         # VAE component (will_run_poststage) and the result carries the decoded file. Running it again would find the latents popped.
         ran_in_dispatch = bool(poststage_calls) or (will_run_poststage and bool(result.get("output_file") or result.get("video_url")))
@@ -378,11 +397,13 @@ try:
             compare = ROOT / "native" / "tools" / "h3_latent_compare.py"
             if video.is_file() and audio.is_file() and compare.is_file():
                 out_json = ROOT / "outputs" / "receipts" / f"{time.strftime('%Y%m%d-%H%M%S')}_{args.tag}_latent_compare.json"
-                proc = subprocess.run([sys.executable, str(compare), "--video", str(video), "--audio", str(audio),
+                anchor_args = ["--anchor", str(ROOT / ANCHOR)] if ANCHOR else []
+                proc = subprocess.run([sys.executable, str(compare), "--video", str(video), "--audio", str(audio), *anchor_args,
                                        "--out", str(out_json)], capture_output=True, text=True, timeout=300)
-                print("LATENT COMPARE (vs the Z-143 legacy anchor):")
+                anchor_name = Path(ANCHOR).name if ANCHOR else "the Z-143 legacy anchor"
+                print(f"LATENT COMPARE (vs {anchor_name}):")
                 print((proc.stdout or "")[-3500:], (proc.stderr or "")[-800:])
-                compare_files.append({"against": "z143_legacy_anchor", "receipt": str(out_json)})
+                compare_files.append({"against": anchor_name, "receipt": str(out_json)})
                 golden = ROOT / "Temp" / "golden"
                 golden.mkdir(parents=True, exist_ok=True)
                 if args.save_latents_as:
@@ -419,7 +440,7 @@ try:
         session = {
             "schema": "zethus.native.h3_session/1",
             "tag": args.tag, "job_id": JOB_ID, "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-            "request": {"model": MODEL, "frames": args.frames, "resolution": args.resolution, "steps": args.steps, "seed": args.seed,
+            "request": {"family": FAMILY, "model": MODEL, "frames": args.frames, "resolution": args.resolution, "steps": args.steps, "seed": args.seed,
                         "attention": args.attention or "auto", "keyframes": args.keyframes,
                         "cancel_after_steps": args.cancel_after_steps, "activation": args.activation or "bf16",
                         "poststage_requested": args.poststage, "reused_text": args.reuse_text or None},

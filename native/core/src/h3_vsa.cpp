@@ -384,6 +384,15 @@ Status H3VsaAttention::Impl::run_chunk(const AttentionCall& call, std::uint32_t 
     if (s.ok()) return s;
     return with_context(std::move(s).take_error(), strf("VSA layer %u heads %u..%u, %s", call.layer, first, first + count - 1, what));
   };
+  // The host's time inside the backend's calls that queue an operation: what the plugin costs per launch, apart from the device's own work
+  // (a plugin that waits for each launch shows it here, and the scores' wait then has nothing left of the queue to wait for).
+  const auto queued = [&](auto&& submit) -> Status {
+    const auto started = std::chrono::steady_clock::now();
+    Status s = submit();
+    stats.issue_ms += milliseconds_since(started);
+    ++stats.ops;
+    return s;
+  };
 
   // GATHER_TILES: the query, key and value rows of this chunk's heads into tile order.
   const host::Buffer* packed[3] = {call.q, call.k, call.v};
@@ -396,7 +405,7 @@ Status H3VsaAttention::Impl::run_chunk(const AttentionCall& call, std::uint32_t 
     d.veda_head_first = first;
     d.veda_row_stride = packed_stride;
     d.veda_out_stride = tiled_stride;
-    if (Status s = stage(kGather[t], issue(*ctx, d, {{&*perm, 0}, {packed[t], 0}, {tiled[t], 0}})); !s.ok()) return s;
+    if (Status s = stage(kGather[t], queued([&] { return issue(*ctx, d, {{&*perm, 0}, {packed[t], 0}, {tiled[t], 0}}); })); !s.ok()) return s;
   }
 
   // TRIP_POOL: the mean (and the maximum and minimum, which nothing here reads) of every tile of the three, float32 [heads, tiles, 384].
@@ -404,7 +413,7 @@ Status H3VsaAttention::Impl::run_chunk(const AttentionCall& call, std::uint32_t 
     zethus_op_desc d = tile_desc(ZETHUS_OP_TRIP_POOL, 0, count, slots);
     d.veda_video_tiles = tiles;
     d.veda_out_stride = tiled_stride;
-    if (Status s = stage(kPool[t], issue(*ctx, d, {{tiled[t], 0}, {&*valid, 0}, {features[t], 0}})); !s.ok()) return s;
+    if (Status s = stage(kPool[t], queued([&] { return issue(*ctx, d, {{tiled[t], 0}, {&*valid, 0}, {features[t], 0}}); })); !s.ok()) return s;
   }
 
   // The tile scores: the means of the queries against the means of the keys, scaled, one product per head. The mean is the first 128 of the
@@ -421,7 +430,7 @@ Status H3VsaAttention::Impl::run_chunk(const AttentionCall& call, std::uint32_t 
     p.stride_a = p.stride_b = tiles * kFeatures;
     p.stride_c = tiles * tiles;
     p.alpha = std::pow(static_cast<double>(kVsaHeadDim), -0.5);
-    if (Status s = stage("tile scores", product(*ctx, p, *features[0], *features[1], *scratch.scores)); !s.ok()) return s;
+    if (Status s = stage("tile scores", queued([&] { return product(*ctx, p, *features[0], *features[1], *scratch.scores); })); !s.ok()) return s;
   }
 
   // The scores come to the host: the one place the layer waits for the device.
@@ -441,7 +450,7 @@ Status H3VsaAttention::Impl::run_chunk(const AttentionCall& call, std::uint32_t 
     d.dtype = ZETHUS_DTYPE_F32;
     d.rows = static_cast<std::int64_t>(count) * tiles;
     d.cols = tiles;
-    if (Status s = stage("softmax", issue(*ctx, d, {{&*scratch.scores, 0}, {&*scratch.scores, 0}})); !s.ok()) return s;
+    if (Status s = stage("softmax", queued([&] { return issue(*ctx, d, {{&*scratch.scores, 0}, {&*scratch.scores, 0}}); })); !s.ok()) return s;
     Product p;
     p.m = tiles;
     p.n = kVsaHeadDim;
@@ -453,7 +462,7 @@ Status H3VsaAttention::Impl::run_chunk(const AttentionCall& call, std::uint32_t 
     p.stride_a = tiles * tiles;
     p.stride_b = tiles * kFeatures;
     p.stride_c = tiles * kVsaHeadDim;
-    if (Status s = stage("coarse branch", product(*ctx, p, *scratch.scores, *features[2], *scratch.coarse)); !s.ok()) return s;
+    if (Status s = stage("coarse branch", queued([&] { return product(*ctx, p, *scratch.scores, *features[2], *scratch.coarse); })); !s.ok()) return s;
   }
 
   // The selection, on the host: the key tiles every query tile attends, and the two tables that carry it up.
@@ -487,9 +496,10 @@ Status H3VsaAttention::Impl::run_chunk(const AttentionCall& call, std::uint32_t 
     // exp2 instead of exp: the scale carries log2(e); the ABI rounds the double to float32 once, as FLASH_ATTN's does.
     d.scalar = std::numbers::log2e / std::sqrt(static_cast<double>(kVsaHeadDim));
     d.attn_row_stride = tiled_stride;
-    if (Status s = stage("sparse attention",
-                         issue(*ctx, d, {{&*scratch.q, 0}, {&*scratch.k, 0}, {&*scratch.v, 0}, {&*scratch.out, 0}, {&*scratch.vt, 0}, {&*scratch.index, 0},
-                                         {&*scratch.count, 0}, {&*valid, 0}}));
+    if (Status s = stage("sparse attention", queued([&] {
+                           return issue(*ctx, d, {{&*scratch.q, 0}, {&*scratch.k, 0}, {&*scratch.v, 0}, {&*scratch.out, 0}, {&*scratch.vt, 0},
+                                                  {&*scratch.index, 0}, {&*scratch.count, 0}, {&*valid, 0}});
+                         }));
         !s.ok()) {
       return s;
     }
@@ -502,7 +512,8 @@ Status H3VsaAttention::Impl::run_chunk(const AttentionCall& call, std::uint32_t 
     d.veda_head_first = first;
     d.veda_row_stride = packed_stride;
     d.veda_out_stride = tiled_stride;
-    if (Status s = stage("gated scatter", issue(*ctx, d, {{&*perm, 0}, {&*scratch.out, 0}, {&*scratch.coarse, 0}, {call.gate, 0}, {call.out, 0}})); !s.ok()) {
+    if (Status s = stage("gated scatter", queued([&] { return issue(*ctx, d, {{&*perm, 0}, {&*scratch.out, 0}, {&*scratch.coarse, 0}, {call.gate, 0}, {call.out, 0}}); }));
+        !s.ok()) {
       return s;
     }
   }
@@ -585,7 +596,9 @@ std::string H3VsaAttention::report() const {
   w.key("scores_wait").raw(strf("%.1f", s.wait_ms));
   w.key("selection").raw(strf("%.1f", s.select_ms));
   w.key("tables_upload").raw(strf("%.1f", s.upload_ms));
+  w.key("queueing").raw(strf("%.1f", s.issue_ms));
   w.end_object();
+  w.key("queued_ops").value(s.ops);
   w.end_object();
   return w.str();
 }

@@ -13,10 +13,11 @@
 #                                      -ReuseText Temp\ipc_staging\h3-e2e -SaveLatentsAs native_f32 -AlsoCompare native_flash
 param(
     [string]$Tag = "z146_h3_direct",
-    [string]$Attention = "flash",     # the studio's attention setting for the run: flash, sdpa, veda or auto
+    [string]$Family = "h3_fl2va",     # h3_fl2va, or h3_fasth3_omni (Z-148: the frozen h3-fasth3-omni-short workload, 175 frames, VSA)
+    [string]$Attention = "flash",     # the studio's attention setting for the run: flash, sdpa, veda, vsa or auto (FastH3's own mode is vsa; auto resolves to it)
     [string]$Keyframes = "none",      # none | first | last | both  (first/last use a 1x1 picture: for the door, not the look)
     [int]$Steps = 8,
-    [int]$Frames = 22,                # pixel frames: 22 is the Z-143 anchor's clip (7 latent frames); 145 is 37 latent frames, the Veda plan's t37
+    [int]$Frames = 0,                 # pixel frames; 0 = the family's reference workload: 22 is the Z-143 anchor's clip (7 latent frames), 175 FastH3's; 145 is 37 latent frames, the Veda plan's t37
     [string]$Resolution = "832x480",
     [int]$CancelAfterSteps = 0,
     [switch]$Poststage,
@@ -37,7 +38,7 @@ if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = 'G:\1ai\Wan2GP
 if (Get-Process zethus-core -ErrorAction SilentlyContinue) { "a zethus-core is already running; refusing to start a second one"; exit 4 }
 
 python tools/ops/gpu_lease.py status 2>&1 | Out-File "$log\lease_status_before.txt"
-python tools/ops/gpu_lease.py acquire --agent cursor --task "Z-146 H3 direct e2e ($Tag)" --min-dedicated-mb 6500 --min-shared-mb 3500 --ttl 60
+python tools/ops/gpu_lease.py acquire --agent cursor --task "H3 direct e2e: $Family ($Tag)" --min-dedicated-mb 6500 --min-shared-mb 3500 --ttl 60
 if ($LASTEXITCODE -ne 0) { "lease not acquired (exit $LASTEXITCODE): not starting anything"; exit 3 }
 
 $exit = 1
@@ -46,7 +47,7 @@ try {
     $env:ZETHUS_GPU_LEASE_HELD = '1'
     $env:ZETHUS_PYTHON = $py
     $env:TEMP = Join-Path $root 'Temp'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
-    $argList = @("$PSScriptRoot\h3_gateway_check.py", '--real', '--tag', $Tag, '--attention', $Attention, '--keyframes', $Keyframes,
+    $argList = @("$PSScriptRoot\h3_gateway_check.py", '--real', '--tag', $Tag, '--family', $Family, '--attention', $Attention, '--keyframes', $Keyframes,
                  '--steps', "$Steps", '--frames', "$Frames", '--resolution', $Resolution, '--timeout', "$TimeoutSec")
     if ($Poststage) { $argList += '--poststage' }
     if ($CancelAfterSteps -gt 0) { $argList += @('--cancel-after-steps', "$CancelAfterSteps") }

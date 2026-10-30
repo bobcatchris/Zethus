@@ -118,10 +118,13 @@ struct VsaStats {
   std::uint64_t kept_tiles{0};           // key tiles the tables listed, summed over every query tile of every head
   std::uint64_t dense_tiles{0};          // what dense attention over the same tiles lists: tiles * tiles per head
   // Where the host time went, summed over the job's chunks: waiting for the device through the scores' download (everything queued before
-  // it: the layer's projections, the gathers, the pooling and the scores), the selection itself, and the tables' upload.
+  // it: the layer's projections, the gathers, the pooling and the scores), the selection itself, the tables' upload, and inside the backend's
+  // calls that queue an operation (`ops` of them: a plugin whose launches wait shows its cost here, per launch, apart from the device's work).
   double wait_ms{0.0};
   double select_ms{0.0};
   double upload_ms{0.0};
+  double issue_ms{0.0};
+  std::uint64_t ops{0};
   double density() const noexcept { return dense_tiles == 0 ? 0.0 : static_cast<double>(kept_tiles) / static_cast<double>(dense_tiles); }
 };
 

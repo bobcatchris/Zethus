@@ -9,7 +9,9 @@
 // Needs the checkpoint (ckpts/ or ZETHUS_CKPTS_DIR); a case without it is skipped and the binary exits 77 so CTest reports it as skipped,
 // never as passed.
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
@@ -18,8 +20,10 @@
 #include <string>
 #include <vector>
 
+#include "h3_synthetic.hpp"
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/h3_block.hpp"
+#include "zethus/core/h3_pipeline.hpp"
 #include "zethus/core/h3_transformer.hpp"
 #include "zethus/core/h3_vsa.hpp"
 #include "zethus/formats/json.hpp"
@@ -261,4 +265,67 @@ ZT_TEST(h3_fasth3_real, a_block_with_the_vsa_gate_is_made_from_the_real_weights)
       ZT_REQUIRE_OK(block);
     }
   }
+}
+
+// A whole job, the pipeline the engine runs, on the real weights: eight sampled steps with the stacked PDD heads fused by each step's plan,
+// the AdaLN curves made on the host, the refiner, the first block of the 50 with its VSA gate and the VSA attention over a small clip
+// (a 4 x 8 x 8 grid of video tokens: two tiles, and the text and audio rows' own). It stops at the first block (TransformerDims::blocks is
+// the only thing changed), so that the host reference finishes it; the card runs all fifty. What it proves is that the real file's shapes
+// go through every stage of a job to two finite latents in the right shapes, with the schedule, the grid_max_t and the attention the receipt
+// will say it ran - not that the picture is right (the golden of the synthetic model and the legacy anchor are that).
+ZT_TEST(h3_fasth3_real, a_job_through_the_first_block_of_the_real_weights_runs_every_stage_with_vsa) {
+  const SafetensorsFile file = open_checkpoint();
+  h3::TransformerDims dims = h3::fasth3_transformer_dims();
+  dims.blocks = 1;
+  host::Context ctx = mock_context();
+  h3::CheckpointTransformerWeights weights(file);
+  h3::H3PipelineRunner runner(ctx, dims, weights, h3::make_vsa_factory(h3::VsaOptions{}));
+  ZT_CHECK(runner.has_sparse_attention());
+
+  const std::filesystem::path dir = zt::scratch_dir() / "h3_fasth3_real_job";
+  std::error_code ignored;
+  std::filesystem::remove_all(dir, ignored);
+  const h3::ref::Scene scene = h3::ref::make_scene(dims, 91, /*with_first=*/false, /*with_last=*/false, 4, 16, 16, 12);
+  h3::PipelineJob job;
+  job.staged = h3::ref::stage_scene(dir, scene);
+  job.steps = 8;
+  job.shift = 12.0;        // the checkpoint's own video and audio shifts
+  job.audio_shift = 3.0;
+  job.grid_max_t = 0.999;
+  job.attention = h3::AttentionChoice::Vsa;
+  job.output_dir = dir / "out";
+
+  std::vector<std::uint32_t> steps_seen;
+  h3::PipelineCallbacks callbacks;
+  callbacks.step = [&](std::uint32_t step, std::uint32_t, std::uint32_t, double) { steps_seen.push_back(step); };
+  const auto began = std::chrono::steady_clock::now();
+  Result<h3::PipelineResult> run = runner.run(job, callbacks);
+  ZT_REQUIRE_OK(run);
+  const h3::PipelineResult& result = run.value();
+  std::printf("  [real weights, 1 block] %u steps in %.1f s (the first block's GEMMs on the host reference)\n", result.steps,
+              std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());
+
+  ZT_CHECK_EQ(result.steps, 8u);
+  ZT_CHECK_EQ(steps_seen.size(), std::size_t{8});
+  ZT_CHECK(result.attention == h3::AttentionChoice::Vsa);
+  ZT_CHECK_EQ(result.kernel, std::string("vsa"));
+  ZT_CHECK_EQ(result.pdd_plans, 8u);  // one plan per sampler step, for each of the two streams
+  ZT_CHECK_NEAR(result.grid_max_t, 0.999, 1e-12);
+  ZT_CHECK(result.video.finite);
+  ZT_CHECK(result.audio.finite);
+  ZT_CHECK(result.video.std > 0.0 && result.audio.std > 0.0);
+  ZT_CHECK(result.video.shape == (std::vector<std::uint64_t>{1, 24, 4, 16, 16}));
+  ZT_CHECK(result.audio.shape == (std::vector<std::uint64_t>{1, 32, 2, 12}));
+  ZT_CHECK(std::filesystem::is_regular_file(dir / "out" / "video_latent.safetensors"));
+  ZT_CHECK(std::filesystem::is_regular_file(dir / "out" / "audio_latent.safetensors"));
+
+  // the module's own account: a layer for every step of the one block, over the tiles of this clip, the family's trained budget
+  Result<json::Value> report = json::parse(result.attention_report);
+  ZT_REQUIRE_OK(report);
+  const json::Value* layers = report->find("layers");
+  ZT_REQUIRE(layers != nullptr && layers->is_number());
+  ZT_CHECK_EQ(layers->as_number().u64, std::uint64_t{8});
+  const json::Value* video_tiles = report->find("video_tiles");
+  ZT_REQUIRE(video_tiles != nullptr && video_tiles->is_number());
+  ZT_CHECK_EQ(video_tiles->as_number().u64, std::uint64_t{2});
 }

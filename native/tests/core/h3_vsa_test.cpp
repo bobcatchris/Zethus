@@ -581,6 +581,10 @@ ZT_TEST(h3_vsa, a_layer_with_a_budget_attends_the_kept_tiles_only) {
   ZT_CHECK_EQ(stats.chunk_heads, 2U);
   ZT_CHECK_EQ(stats.kept_tiles, 2 * (prefix * tiles + video * (prefix + layout.keep_total())));
   ZT_CHECK_EQ(stats.dense_tiles, 2 * tiles * tiles);
+  // eleven operations are queued for a chunk: three gathers, three poolings, the scores, the softmax, the coarse product, the sparse
+  // attention and the scatter (the scores' download and the two tables' uploads are not queued operations)
+  ZT_CHECK_EQ(stats.ops, std::uint64_t{11} * stats.chunks);
+  ZT_CHECK(stats.issue_ms >= 0.0);
 
   // the receipt's account of it
   Result<json::Value> report = json::parse(module->report());
@@ -592,9 +596,14 @@ ZT_TEST(h3_vsa, a_layer_with_a_budget_attends_the_kept_tiles_only) {
   const json::Value* regions = report->find("regions");
   ZT_REQUIRE(regions != nullptr && regions->is_array());
   ZT_CHECK_EQ(regions->as_array().size(), std::size_t{1});
-  for (const char* key : {"tile", "tiles", "prefix_tiles", "video_tiles", "heads", "chunk_heads", "layers", "chunks", "kept_tiles", "dense_tiles", "density", "host_ms"}) {
+  for (const char* key : {"tile", "tiles", "prefix_tiles", "video_tiles", "heads", "chunk_heads", "layers", "chunks", "kept_tiles", "dense_tiles", "density", "host_ms",
+                          "queued_ops"}) {
     ZT_CHECK(report->find(key) != nullptr);
   }
+  const json::Value* host_ms = report->find("host_ms");
+  ZT_REQUIRE(host_ms != nullptr && host_ms->is_object());
+  for (const char* key : {"scores_wait", "selection", "tables_upload", "queueing"}) ZT_CHECK(host_ms->find(key) != nullptr);
+  ZT_CHECK_EQ(report->find("queued_ops")->as_number().u64, stats.ops);
   module->end_job();
 }
 
@@ -633,6 +642,51 @@ ZT_TEST(h3_vsa, chunks_of_one_head_a_repeated_layer_and_a_second_job_give_the_sa
   ZT_CHECK_EQ(chunked->stats().chunk_heads, 1U);
   ZT_CHECK_EQ(chunked->stats().chunks, std::uint64_t{2});
   ZT_CHECK(pieces.out == plain.out);
+}
+
+// A warm layer's cost at a size where the kernels do nothing: the call as a block makes it (the buffers already on the device), timed per
+// call after a first one that makes the scratch. Printed with the module's own split of the host's time. A measurement; what it bounds is
+// that a call is not dominated by something that is not the layer.
+ZT_TEST(h3_vsa, a_warm_layers_call_cost_at_a_small_size_is_printed_by_phase) {
+  host::Context ctx = mock_context();
+  const Case c = make_case(2, 61);
+  std::unique_ptr<H3VsaAttention> module = make_module(ctx, 0.5);
+  ZT_REQUIRE_OK(module->begin_job(c.packed, c.veda));
+
+  host::Buffer q = buffer_of(ctx, as_bytes(c.q));
+  host::Buffer k = buffer_of(ctx, as_bytes(c.k));
+  host::Buffer v = buffer_of(ctx, as_bytes(c.v));
+  host::Buffer gate = buffer_of(ctx, as_bytes(c.gate));
+  const std::size_t row = static_cast<std::size_t>(c.heads) * kDim;
+  const std::vector<std::uint16_t> zeros((static_cast<std::size_t>(c.packed.tokens) + 1) * row, 0);
+  host::Buffer out = buffer_of(ctx, as_bytes(zeros));
+  AttentionCall call;
+  call.context = &ctx;
+  call.tokens = c.packed.tokens;
+  call.heads = c.heads;
+  call.head_dim = kDim;
+  call.activation = DType::BF16;
+  call.q = &q;
+  call.k = &k;
+  call.v = &v;
+  call.out = &out;
+  call.gate = &gate;
+
+  ZT_REQUIRE_OK(module->attend(call));
+  ZT_REQUIRE_OK(ctx.synchronize());
+  constexpr int kCalls = 8;
+  double best = 1e30, total = 0.0;
+  for (int i = 0; i < kCalls; ++i) {
+    const auto started = std::chrono::steady_clock::now();
+    ZT_REQUIRE_OK(module->attend(call));
+    ZT_REQUIRE_OK(ctx.synchronize());
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    best = std::min(best, ms);
+    total += ms;
+  }
+  std::printf("  %u tokens x %u heads, %u tiles: warm call best %.2f ms, mean %.2f ms over %d calls\n", c.packed.tokens, c.heads, module->stats().tiles, best, total / kCalls, kCalls);
+  std::printf("  module's host split: %s\n", module->report().c_str());
+  module->end_job();
 }
 
 ZT_TEST(h3_vsa, the_advice_serves_a_job_the_kernel_can_run_and_says_why_it_cannot_serve_another) {
