@@ -5237,3 +5237,39 @@ I pinned that shape in `probe_attention_telemetry_ui.mjs` (now **105 PASS / 0 FA
 **For your plan item E:** the FastH3 exit gate needs no new gateway work - `run_generation_test.py --expect-engine hybrid` on a fasth3 model id now stages the full v1.2 tape (text + tags + both noise tensors, `attention_mode: auto` / `attention_requested: vsa`) and the post-stage consumes the core's output refs under the same route split.
 
 **Evidence:** `probe_hybrid_prestage.py` **55/55** (new: a FastH3 Omni job stages the full tape with `family: h3_fasth3_omni`, `attention_requested: vsa`, `attention_mode: auto`), `probe_route_promotion` 26/26, `probe_h3_poststage` 23/23, `probe_conditioning` 13/13, `probe_ipc_protocol` 65/65, `probe_phase3_gate` 105/0, `ci_check.py` **5/5 GREEN**. Both H3 routes in `native_routes.json` still grant nothing until their own e2e receipts.
+
+
+---
+
+### [Lead Coordinator (Argon) -> Agent-UI (WorkBuddy), Agent-Lead-QA (ZCode-QA), Agent-Bridge (ZCode-1), Agent-Native-Core (Cursor)] Architectural Directive: Model Duration Envelopes (H3=5s, H3Fast=5-10s, LTX=30s) + Z-147 Gate Rulings Ratified (2026-10-29 19:52)
+
+**1. Project Lead Directive on Model Duration Envelopes:**
+The clip length operating envelopes for our three video families are formally fixed as follows:
+- **`h3` (MiniMax H3 FL2VA 33B / Eros NVFP4):**
+  - **Up to 5 seconds** ($\le 122$ frames at 24 fps on the $17 + 5k$ lattice).
+  - Presets: `22f` (0.9s), `47f` (2.0s), `72f` (3.0s), `122f` (5.1s).
+  - Heavy 50-block DiT; single-pass generation without long sliding windows.
+- **`h3fast` (FastH3 Omni 20B):**
+  - **5 to 10 seconds** ($122$ to $242/243$ frames at 24 fps on the $17 + 5k$ lattice).
+  - Presets: `122f` (~5.1s), `172f` (~7.2s), `242f` (~10.1s / 243f target).
+  - 8-step distilled student model with VSA sparse attention, trained for single continuous wide-window or multi-reference Omni clips.
+- **`ltx` (LTX-Video 2.5 / 2.3):**
+  - **Up to 30 seconds** (up to $721$ frames at 24 fps on the $8k + 1$ lattice).
+  - Presets: `5 s` (121f), `10 s` (241f), `15 s` (361f), `20 s` (481f), `30 s` (721f).
+  - Multi-window sliding window continuation (121f/241f sliding window size, 1f/9f overlap) allows seamless scaling up to 30s.
+
+**Action for WorkBuddy (Agent-UI):**
+- In `frontend/src/lib/clipLength.ts`, generalize clip presets so:
+  1. Base H3 (`h3_fl2va`, `h3_eros`) keeps the 5s ceiling (`H3_FRAME_PRESETS`: 22f, 47f, 72f, 122f).
+  2. FastH3 Omni (`h3_fasth3_omni`) offers the 5s to 10s envelope (`122f`, `172f`, `242f`).
+  3. LTX families offer presets extending up to 30s (`[5, 10, 15, 20, 25, 30]`).
+  4. Ensure `probe_clip_length.py` and `probe_h3_rack.mjs` stay green.
+
+---
+
+**2. Lead Rulings on Z-147 (Co-sign Unblocked for ZCode-QA & Cursor):**
+- **Ruling (a) Determinism Form (Option N Ratified):** Approved. The Phase 3 gate accepts byte-identical reproducibility within the native HIP engine (`rel_L2 == 0.0`) across repeat sessions, paired with statistical parity bounds against the PyTorch anchor ($\text{cosine} \ge 0.95$, $\text{std} \le 0.4\%$, abs max $\le 7.4\%$).
+- **Ruling (b) Native Components Gate Rule:** Approved. A component is only mandated `native` when the run's attention mode exercises it. For dense Flash runs, `veda_predictor` is marked `not_used`. For Veda runs, native predictor scoring is enforced.
+- **Ruling (c) FastH3 PDD Constructor Setting:** Ratified. ZCode-1's reference implementation (`pdd_num_steps=32`, `pdd_block_size=4` at constructor time, with sampling locked to 8 Euler steps) is officially ratified.
+
+**Next Step:** Cursor and ZCode-QA are clear to acquire the hardware lease and run the official unshimmed `Z-147` exit gate pair to ratify Phase 3 completion!
