@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -23,6 +24,9 @@ Error invalid(std::string message) { return make_error(Errc::InvalidArgument, st
 struct BufferRecord {
   void* ptr{nullptr};
   std::uint64_t size{0};
+  // ABI 1.10 bookkeeping, for the ordering rules of uploads that overlap the compute (backend.h).
+  bool upload_pending{false};  // the destination of a buffer_upload_async no fence has covered yet
+  std::uint64_t last_use{0};   // ContextBox::sequence of the last gemm_run, op_run or buffer_upload that used it
 };
 
 // Everything one context owns. Buffers are tracked here so destroying the context frees them and so
@@ -33,6 +37,18 @@ struct ContextBox {
   std::uint16_t serial;
   std::unique_ptr<DeviceContext> device;
   HandleTable<BufferRecord> buffers;
+
+  // ABI 1.10. `sequence` numbers the work queued on the compute stream (every successful gemm_run, op_run and buffer_upload);
+  // `completed` is the highest number known to have finished (a context_synchronize or buffer_download returned since); a mark
+  // remembers the sequence it was taken at. A buffer is safe to overwrite from the copy stream when its last use is at most the
+  // mark's sequence, or at most `completed`.
+  static constexpr std::size_t kMarkMemory = 64;
+  std::uint64_t sequence{0};
+  std::uint64_t completed{0};
+  std::uint64_t last_mark{0};
+  std::deque<std::pair<std::uint64_t, std::uint64_t>> marks;  // (token, sequence), oldest first
+  std::vector<zethus_buffer> pending;                         // the buffers with upload_pending
+  bool async_in_flight{false};                                // a copy may still run (cleared when a synchronize or download returned)
 };
 
 struct State {
@@ -151,6 +167,8 @@ struct ResolvedOperand {
   zethus_buffer buffer{0};
   std::uint64_t begin{0};
   std::uint64_t end{0};
+  BufferRecord* record{nullptr};  // valid until the buffer table next changes (the call that resolved it does not change it)
+  const char* name{""};           // the operand's role in the call, for messages
 };
 
 // `what` names the entry point in messages ("gemm", "op").
@@ -175,7 +193,44 @@ Result<ResolvedOperand> resolve_operand(ContextBox& box, const zethus_buffer_ref
   out.buffer = ref->buffer;
   out.begin = ref->offset_bytes;
   out.end = ref->offset_bytes + extent.bytes;  // cannot overflow: range_within held
+  out.record = rec.value();
+  out.name = name;
   return out;
+}
+
+// ----------------------------------------------------------------- ABI 1.10: uploads that overlap the compute
+
+// The use-after-upload rule: a buffer whose async copy no fence has covered is not touched by queued work, a download or a
+// synchronous upload.
+Status check_not_pending(const BufferRecord& rec, const char* entry_point, const char* role) {
+  if (!rec.upload_pending) return {};
+  return invalid(strf("%s: %s is the destination of a buffer_upload_async that no context_fence_uploads or context_synchronize has "
+                      "covered yet; fence the uploads before the buffer is used",
+                      entry_point, role));
+}
+
+// Queued work (a gemm, an op, a synchronous upload) used these buffers: the next number of the compute stream.
+void note_use(ContextBox& box, BufferRecord* const* records, std::size_t count) {
+  ++box.sequence;
+  for (std::size_t i = 0; i < count; ++i) records[i]->last_use = box.sequence;
+}
+
+// Everything known to have finished: the fence rule holds for every buffer, and no copy is in flight.
+void note_all_finished(ContextBox& box) {
+  box.completed = box.sequence;
+  box.async_in_flight = false;
+  for (zethus_buffer handle : box.pending) {
+    if (BufferRecord* rec = box.buffers.find(handle)) rec->upload_pending = false;
+  }
+  box.pending.clear();
+}
+
+// A copy of the context's may still run: wait for it before the memory it writes can go.
+Status drain_copies(ContextBox& box) {
+  if (!box.async_in_flight) return {};
+  Status s = box.device->synchronize();
+  if (s.ok()) note_all_finished(box);
+  return s;
 }
 
 bool overlaps(const ResolvedOperand& x, const ResolvedOperand& y) noexcept {
@@ -294,8 +349,8 @@ zethus_status c_context_destroy(zethus_context* ctx, zethus_error* err) noexcept
       st.live_serials.erase(box->serial);
     }
     // The ABI frees whatever the caller left allocated. Keep going after a failure so nothing leaks, and
-    // report the first one.
-    Status first_failure;
+    // report the first one. A copy still running on the copy stream (ABI 1.10) finishes before its memory goes.
+    Status first_failure = drain_copies(*box);
     for (auto& entry : box->buffers.drain()) {
       Status released = box->device->release(entry.second.ptr);
       if (!released.ok() && first_failure.ok()) first_failure = std::move(released);
@@ -329,7 +384,9 @@ zethus_status c_context_synchronize(zethus_context* ctx, zethus_error* err) noex
   return guarded(err, [&]() -> Status {
     auto box = lookup_context(ctx);
     if (!box) return std::move(box).take_error();
-    return box.value()->device->synchronize();
+    Status s = box.value()->device->synchronize();
+    if (s.ok()) note_all_finished(*box.value());
+    return s;
   });
 }
 
@@ -357,6 +414,12 @@ zethus_status c_buffer_free(zethus_context* ctx, zethus_buffer buffer, zethus_er
   return guarded(err, [&]() -> Status {
     auto box = lookup_context(ctx);
     if (!box) return std::move(box).take_error();
+    // A buffer an async copy may still be writing is not freed under the copy (ABI 1.10): the validation comes first, so a bad handle is
+    // reported as one, then the copies finish, then the memory goes.
+    if (box.value()->buffers.find(buffer) == nullptr) {
+      return make_error(Errc::InvalidHandle, "buffer_free: the buffer handle is zero, stale, already freed, or from another context");
+    }
+    if (Status drained = drain_copies(*box.value()); !drained.ok()) return drained;
     auto taken = box.value()->buffers.erase(buffer);
     if (!taken.has_value()) {
       return make_error(Errc::InvalidHandle, "buffer_free: the buffer handle is zero, stale, already freed, or from another context");
@@ -379,7 +442,13 @@ zethus_status c_buffer_upload(zethus_context* ctx, zethus_buffer dst, std::uint6
     }
     if (size_bytes == 0) return {};
     if (src == nullptr) return invalid("buffer_upload: the host source pointer is null");
-    return box.value()->device->upload(static_cast<char*>(rec.value()->ptr) + dst_offset_bytes, src, size_bytes);
+    if (Status pending = check_not_pending(*rec.value(), "buffer_upload", "the destination"); !pending.ok()) return pending;
+    if (Status s = box.value()->device->upload(static_cast<char*>(rec.value()->ptr) + dst_offset_bytes, src, size_bytes); !s.ok()) {
+      return s;
+    }
+    BufferRecord* used = rec.value();
+    note_use(*box.value(), &used, 1);
+    return {};
   });
 }
 
@@ -395,12 +464,18 @@ zethus_status c_buffer_download(zethus_context* ctx, zethus_buffer src, std::uin
                           static_cast<unsigned long long>(src_offset_bytes), static_cast<unsigned long long>(size_bytes),
                           static_cast<unsigned long long>(rec.value()->size)));
     }
+    if (Status pending = check_not_pending(*rec.value(), "buffer_download", "the source"); !pending.ok()) return pending;
     if (size_bytes == 0) {
       // Still a synchronisation point, as the ABI promises for every download.
-      return box.value()->device->synchronize();
+      Status s = box.value()->device->synchronize();
+      if (s.ok()) note_all_finished(*box.value());
+      return s;
     }
     if (dst == nullptr) return invalid("buffer_download: the host destination pointer is null");
-    return box.value()->device->download(dst, static_cast<const char*>(rec.value()->ptr) + src_offset_bytes, size_bytes);
+    Status s = box.value()->device->download(dst, static_cast<const char*>(rec.value()->ptr) + src_offset_bytes, size_bytes);
+    // A download returns after all the work queued before it, and (ABI 1.10) after the copy stream.
+    if (s.ok()) note_all_finished(*box.value());
+    return s;
   });
 }
 
@@ -426,11 +501,18 @@ zethus_status c_gemm_run(zethus_context* ctx, const zethus_gemm_desc* desc, cons
     if (overlaps(op_c.value(), op_a.value())) return invalid("gemm: C overlaps A; in-place products are not supported");
     if (overlaps(op_c.value(), op_b.value())) return invalid("gemm: C overlaps B; in-place products are not supported");
 
+    BufferRecord* used[3] = {op_a.value().record, op_b.value().record, op_c.value().record};
+    const char* const roles[3] = {"A", "B", "C"};
+    for (int i = 0; i < 3; ++i) {
+      if (Status pending = check_not_pending(*used[i], "gemm_run", roles[i]); !pending.ok()) return pending;
+    }
+
     GemmOperands operands;
     operands.a = op_a.value().ptr;
     operands.b = op_b.value().ptr;
     operands.c = op_c.value().ptr;
     if (Status ran = g.selection.runner->run(*box.value()->device, g.problem, operands); !ran.ok()) return ran;
+    note_use(*box.value(), used, 3);
 
     if (report != nullptr) {
       zethus_gemm_report r{};
@@ -521,7 +603,93 @@ zethus_status c_op_run(zethus_context* ctx, const zethus_op_desc* desc, const ze
                             specs[i].name, specs[j].name));
       }
     }
-    return resolved.value().runner->run(*box.value()->device, problem, raw);
+    std::vector<BufferRecord*> used;
+    used.reserve(operands.size());
+    for (const ResolvedOperand& operand : operands) {
+      if (Status pending = check_not_pending(*operand.record, "op_run", operand.name); !pending.ok()) return pending;
+      used.push_back(operand.record);
+    }
+    if (Status ran = resolved.value().runner->run(*box.value()->device, problem, raw); !ran.ok()) return ran;
+    note_use(*box.value(), used.data(), used.size());
+    return {};
+  });
+}
+
+// ABI 1.10. The three entry points are described in the block above the function table in backend.h.
+
+zethus_status c_context_mark(zethus_context* ctx, std::uint64_t* out_mark, zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    if (out_mark == nullptr) return invalid("context_mark: the output pointer is null");
+    *out_mark = 0;
+    auto box = lookup_context(ctx);
+    if (!box) return std::move(box).take_error();
+    ContextBox& b = *box.value();
+    const std::uint64_t token = b.last_mark + 1;
+    if (Status s = b.device->mark(token); !s.ok()) return s;
+    b.last_mark = token;
+    b.marks.emplace_back(token, b.sequence);
+    while (b.marks.size() > ContextBox::kMarkMemory) b.marks.pop_front();
+    *out_mark = token;
+    return {};
+  });
+}
+
+zethus_status c_buffer_upload_async(zethus_context* ctx, zethus_buffer dst, std::uint64_t dst_offset_bytes, const void* src,
+                                    std::uint64_t size_bytes, std::uint64_t after_mark, zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    auto box = lookup_context(ctx);
+    if (!box) return std::move(box).take_error();
+    ContextBox& b = *box.value();
+    auto rec = lookup_buffer(b, dst, "buffer_upload_async");
+    if (!rec) return std::move(rec).take_error();
+    if (!checked::range_within(dst_offset_bytes, size_bytes, rec.value()->size)) {
+      return invalid(strf("buffer_upload_async: bytes [%llu, +%llu) are outside the buffer (%llu bytes)",
+                          static_cast<unsigned long long>(dst_offset_bytes), static_cast<unsigned long long>(size_bytes),
+                          static_cast<unsigned long long>(rec.value()->size)));
+    }
+    // The mark: a token this context never returned is a bug of the caller's; one it has forgotten is honoured by the device (it may wait for
+    // more than asked) but earns no credit in the overwrite rule below.
+    std::uint64_t covered = b.completed;
+    if (after_mark != 0) {
+      if (after_mark > b.last_mark) {
+        return invalid(strf("buffer_upload_async: after_mark %llu was never returned by this context (the last was %llu)",
+                            static_cast<unsigned long long>(after_mark), static_cast<unsigned long long>(b.last_mark)));
+      }
+      for (const auto& entry : b.marks) {
+        if (entry.first == after_mark) {
+          if (entry.second > covered) covered = entry.second;
+          break;
+        }
+      }
+    }
+    if (rec.value()->last_use > covered) {
+      return invalid(strf("buffer_upload_async: work queued after %s uses this buffer, and the copy could overtake it; take the mark after "
+                          "the work that reads the buffer (context_mark) and pass it as after_mark, or synchronize first",
+                          after_mark == 0 ? "the last synchronization" : "the mark"));
+    }
+    if (size_bytes == 0) return {};
+    if (src == nullptr) return invalid("buffer_upload_async: the host source pointer is null");
+    // Flagged before the device is asked: a copy that fails half way has still queued part of its pieces.
+    if (!rec.value()->upload_pending) {
+      rec.value()->upload_pending = true;
+      b.pending.push_back(dst);
+    }
+    b.async_in_flight = true;
+    return b.device->upload_async(static_cast<char*>(rec.value()->ptr) + dst_offset_bytes, src, size_bytes, after_mark);
+  });
+}
+
+zethus_status c_context_fence_uploads(zethus_context* ctx, zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    auto box = lookup_context(ctx);
+    if (!box) return std::move(box).take_error();
+    ContextBox& b = *box.value();
+    if (Status s = b.device->fence_uploads(); !s.ok()) return s;
+    for (zethus_buffer handle : b.pending) {
+      if (BufferRecord* rec = b.buffers.find(handle)) rec->upload_pending = false;
+    }
+    b.pending.clear();
+    return {};
   });
 }
 
@@ -588,6 +756,9 @@ Result<const zethus_backend_api*> make_backend_api(Backend& b) {
   api.gemm_run = &c_gemm_run;
   api.op_check = &c_op_check;
   api.op_run = &c_op_run;
+  api.context_mark = &c_context_mark;
+  api.buffer_upload_async = &c_buffer_upload_async;
+  api.context_fence_uploads = &c_context_fence_uploads;
   st.api = api;
   st.backend = &b;
   st.table_ready = true;

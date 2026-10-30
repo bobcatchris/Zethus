@@ -294,7 +294,8 @@ Result<Plugin> Plugin::load(const std::filesystem::path& absolute_path) {
                         api->context_info != nullptr && api->context_synchronize != nullptr &&
                         api->buffer_alloc != nullptr && api->buffer_free != nullptr &&
                         api->buffer_upload != nullptr && api->buffer_download != nullptr && api->gemm_run != nullptr &&
-                        api->op_check != nullptr && api->op_run != nullptr;
+                        api->op_check != nullptr && api->op_run != nullptr && api->context_mark != nullptr &&
+                        api->buffer_upload_async != nullptr && api->context_fence_uploads != nullptr;
   if (!complete) return make_error(Errc::Internal, "the plugin's function table has a null entry");
 
   auto impl = std::make_shared<detail::PluginImpl>();
@@ -449,6 +450,36 @@ Status Context::upload(const Buffer& dst, std::uint64_t dst_offset_bytes, std::s
     profile.add("upload", profile_seconds_since(begun), data.size());
   }
   return status;
+}
+
+Result<std::uint64_t> Context::mark() {
+  if (raw() == nullptr) return moved_from("the context").take_error();
+  std::uint64_t token = 0;
+  if (Status s = call_abi("context_mark", [&](zethus_error* err) { return api().context_mark(raw(), &token, err); }); !s.ok()) {
+    return std::move(s).take_error();
+  }
+  if (token == 0) return make_error(Errc::Internal, "context_mark returned success and the null mark");
+  return token;
+}
+
+Status Context::upload_async(const Buffer& dst, std::uint64_t dst_offset_bytes, std::span<const std::byte> data,
+                             std::uint64_t after_mark) {
+  if (raw() == nullptr) return moved_from("the context");
+  OpProfile& profile = op_profile();
+  const ProfileClock::time_point begun = profile.on() ? ProfileClock::now() : ProfileClock::time_point{};
+  Status status = call_abi("buffer_upload_async", [&](zethus_error* err) {
+    return api().buffer_upload_async(raw(), dst.raw(), dst_offset_bytes, data.data(), data.size(), after_mark, err);
+  });
+  if (profile.on() && status.ok()) {
+    status = synchronize();
+    profile.add("upload", profile_seconds_since(begun), data.size());
+  }
+  return status;
+}
+
+Status Context::fence_uploads() {
+  if (raw() == nullptr) return moved_from("the context");
+  return call_abi("context_fence_uploads", [&](zethus_error* err) { return api().context_fence_uploads(raw(), err); });
 }
 
 Status Context::download(const Buffer& src, std::uint64_t src_offset_bytes, std::span<std::byte> out) {

@@ -174,6 +174,13 @@ class StageOps {
   Result<LinearDevice> upload_int8_layer(const std::string& what, const QuantizedLinear& w, std::uint32_t want_out, std::uint32_t want_in);
   // The same bytes written into the buffers of a W8A8 layer of the same shape (streaming blocks through one set of buffers).
   Status refill_int8_layer(LinearDevice& device, const std::string& what, const QuantizedLinear& w, std::uint32_t want_out, std::uint32_t want_in);
+  // ABI 1.10, weights that stream while the stage computes: the buffers of a W8A8 layer shaped like `like` and nothing in them yet, and the
+  // refill queued on the plugin's copy stream (the call returns before the copy is done, and the source is free at once). The copy begins
+  // after the work `after_mark` stands for; the layer is not used until the context's fence_uploads (or a synchronize).
+  Result<LinearDevice> allocate_int8_like(const LinearDevice& like, const std::string& what);
+  Status refill_int8_layer_async(LinearDevice& device, const std::string& what, const QuantizedLinear& w, std::uint32_t want_out,
+                                 std::uint32_t want_in, std::uint64_t after_mark);
+  Status upload_into_async(const host::Buffer& dst, DType type, std::span<const float> values, std::uint64_t after_mark);
   // dst[rows, part_rows] at `dst` = the rotated-and-quantized `input` (input_for's, int8 [rows, in]) times rows part_row0 .. part_row0 +
   // part_rows of the layer's weight, scaled by the row scales in `qscale` and the layer's scales for those rows, in `dst_type`: one GEMM and
   // one DEQUANT_ACC per chunk of rows. A layer whose product is cut into parts (the qkv projection) is applied part by part.

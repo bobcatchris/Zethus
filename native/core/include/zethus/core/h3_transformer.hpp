@@ -117,8 +117,12 @@ struct TransformerOptions {
   BlockOptions block;                         // the score budget of the dense attention, the GEMM implementation
   Attention attention{Attention::Dense};      // Flash for bfloat16 on the device; Provided hands every layer to `provider`
   AttentionProvider* provider{nullptr};       // not owned; must outlive the transformer
-  // Asked before every block (and every layer of a block's weights while they are decoded); true ends the call with Errc::Cancelled,
-  // after the work already queued on the device has finished, so that a cancel is seen within about one layer's decode.
+  // Asked before every block, at every layer of a block's weights while they are decoded, inside each block (BlockInputs::cancel: where its
+  // scores come to the host, between its attention and feed-forward, half way through the feed-forward), after every slice of the embeddings
+  // and of the heads' inputs (host_slice_bytes), and between the heads' products; true ends the call with Errc::Cancelled, after the work
+  // already queued on the device has finished. A transformer that has one also keeps the device's queue to about one stage of a block: it
+  // waits for the device to finish a block before it queues the next one's work behind it (the weights it queued for that block copy
+  // meanwhile), so that a cancel is seen within a stage of a block or a slice of host work, and finds at most a stage queued behind it.
   std::function<bool()> cancel;
   // Tests and bring-up: called with the tensors of the forward as they come (float32, row-major): "time_embedding" [timesteps, time_dim],
   // "text_embeds" [text rows, hidden], "cond_embeds" [keyframe rows, hidden], "video_embeds" [target video rows, hidden], "audio_embeds"
@@ -137,6 +141,18 @@ struct TransformerOptions {
   // float32. True makes this transformer that call, the arithmetic the engine's outputs are made with; false is the model alone, exact float32
   // inputs and outputs, which is what a unit test against a float64 definition wants. Ignored for float32 activations (nothing to cast to).
   bool engine_call_casts{false};
+  // Weight streaming that overlaps the compute (ABI 1.10). The original sequence reloads block i after the device has finished block i - 1,
+  // so every step pays the compute and then the upload of fifty blocks. When the blocks' layers are all W8A8 layers, the next block's weights
+  // are instead queued on the plugin's copy stream (H3Block::prefetch) as soon as the current block's work is queued, into a second set of
+  // buffers, and the device switches to them by itself (H3Block::activate_prefetched): the step pays the larger of the two. Any other kind of
+  // layer, false here or ZETHUS_H3_PREFETCH=0 in the environment (a diagnostic) keeps the original sequence. The values are the same either
+  // way, bit for bit; only the schedule differs.
+  bool prefetch_blocks{true};
+  // The patch embeddings come back from the device, and the heads' inputs go there, a matrix of the sequence's size at a time (a few hundred
+  // megabytes of float32): they cross a slice of rows at a time instead, and `cancel` is asked after each slice, so that a cancel does not wait
+  // for the whole of a pass over the matrix. 0 = a slice is about 24 MiB of float32 values; a test sets a small one to make a matrix many slices.
+  // The values are the same whatever the size, bit for bit.
+  std::uint64_t host_slice_bytes{0};
 };
 
 struct JobInputs {
@@ -171,6 +187,10 @@ struct StepTimings {
   // the host (decoded and uploaded as bfloat16 or float32). All of them are one or the other unless the backend or a layer says otherwise.
   std::uint64_t device_decoded_layers{0};
   std::uint64_t host_decoded_layers{0};
+  // Blocks whose weights were queued ahead (TransformerOptions::prefetch_blocks) and switched to without waiting: the rest were reloaded. For
+  // those, decode_s is the time the host spent reading the weights and queueing the copies (the device computed meanwhile), and the wait for the
+  // copies is part of the device's own time.
+  std::uint64_t prefetched_blocks{0};
 };
 
 struct StepOutputs {

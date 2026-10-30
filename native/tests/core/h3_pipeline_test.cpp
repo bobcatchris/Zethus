@@ -890,6 +890,137 @@ ZT_TEST(h3_pipeline, a_cancel_at_any_poll_ends_the_run_with_no_latent_and_leaves
   ZT_CHECK_EQ(after.value().audio.sha256, whole.value().audio.sha256);
 }
 
+// An environment variable for the length of a scope (an empty value removes it).
+class ScopedEnv {
+ public:
+  ScopedEnv(const char* name, const std::string& value) : name_(name) { set(value); }
+  ~ScopedEnv() { set(""); }
+  ScopedEnv(const ScopedEnv&) = delete;
+  ScopedEnv& operator=(const ScopedEnv&) = delete;
+
+ private:
+  void set(const std::string& value) {
+#if defined(_WIN32)
+    (void)_putenv_s(name_, value.c_str());
+#else
+    if (value.empty()) {
+      (void)unsetenv(name_);
+    } else {
+      (void)setenv(name_, value.c_str(), 1);
+    }
+#endif
+  }
+  const char* name_;
+};
+
+ZT_TEST(h3_pipeline, the_poll_gauge_says_where_a_job_goes_without_asking_and_changes_nothing) {
+  Rig rig;
+  const Scene scene = make_scene(rig.model.dims, 82);
+  const std::filesystem::path dir = fresh_dir("gauge");
+  const StagedFiles files = stage_scene(dir / "staged", scene);
+  H3PipelineRunner runner = rig.runner();
+  Result<PipelineResult> plain = runner.run(pipeline_job(files, 3, dir / "plain"), {});
+  ZT_REQUIRE_OK(plain);
+  ZT_CHECK(!std::filesystem::exists(dir / "gauge.json"));  // not asked for: nothing written
+
+  const std::filesystem::path file = dir / "gauge.json";
+  int asked = 0, steps_seen = 0;
+  std::vector<std::string> phases;
+  PipelineCallbacks callbacks;  // the caller's own callbacks still get every call
+  callbacks.cancelled = [&] {
+    ++asked;
+    return false;
+  };
+  callbacks.phase = [&](const char* name) { phases.emplace_back(name); };
+  callbacks.step = [&](std::uint32_t, std::uint32_t, std::uint32_t, double) { ++steps_seen; };
+  Result<PipelineResult> watched = Result<PipelineResult>(make_error(Errc::Internal, "not run"));
+  {
+    const ScopedEnv env("ZETHUS_POLL_GAUGE", file.string());
+    watched = runner.run(pipeline_job(files, 3, dir / "watched"), callbacks);
+  }
+  ZT_REQUIRE_OK(watched);
+  ZT_CHECK_EQ(watched.value().video.sha256, plain.value().video.sha256);
+  ZT_CHECK_EQ(watched.value().audio.sha256, plain.value().audio.sha256);
+  ZT_CHECK_EQ(steps_seen, 3);
+  ZT_CHECK(asked > 0);
+  ZT_CHECK(phases.size() >= 3);
+
+  std::ifstream in(file, std::ios::binary);
+  ZT_REQUIRE(in.good());
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  Result<json::Value> doc = json::parse(text);
+  ZT_REQUIRE_OK(doc);
+  ZT_REQUIRE(doc->is_object());
+  const json::Value* polls = doc->find("polls");
+  ZT_REQUIRE(polls != nullptr && polls->is_number());
+  ZT_CHECK_EQ(polls->as_number().u64, static_cast<std::uint64_t>(asked));  // every ask of the caller's cancel is a poll
+  const json::Value* by_phase = doc->find("by_phase");
+  ZT_REQUIRE(by_phase != nullptr && by_phase->is_object());
+  for (const char* phase : {"cold_load", "text_encode", "denoise"}) {
+    const json::Value* one = by_phase->find(phase);
+    ZT_REQUIRE(one != nullptr && one->is_object());
+    ZT_CHECK(one->find("polls") != nullptr && one->find("max_gap_ms") != nullptr);
+  }
+  // before every block of every step
+  ZT_CHECK(by_phase->find("denoise")->find("polls")->as_number().u64 >= 3U * static_cast<std::uint64_t>(rig.model.dims.blocks));
+  const json::Value* longest = doc->find("longest");
+  ZT_REQUIRE(longest != nullptr && longest->is_array());
+  double previous = 1e300;
+  for (const json::Value& entry : longest->as_array()) {  // longest first, each placed by phase and step
+    ZT_REQUIRE(entry.is_object());
+    for (const char* key : {"gap_ms", "phase", "steps_done", "in_step_ms", "at_ms"}) ZT_CHECK(entry.find(key) != nullptr);
+    const double gap = entry.find("gap_ms")->as_number().f64;
+    ZT_CHECK(gap <= previous);
+    previous = gap;
+    ZT_CHECK(entry.find("from")->is_string() && entry.find("to")->is_string());  // between which two places
+  }
+  ZT_CHECK(doc->find("max_gap_ms") != nullptr && doc->find("job_ms") != nullptr);
+  ZT_CHECK(doc->find("cancel") == nullptr);  // nothing was cancelled
+
+  // the stretches by the two places they lie between: every ask but the first ends a stretch that began at the one before
+  const json::Value* places = doc->find("between_places");
+  ZT_REQUIRE(places != nullptr && places->is_array());
+  std::uint64_t counted = 0;
+  double previous_longest = 1e300;
+  bool named_the_steps = false;
+  for (const json::Value& entry : places->as_array()) {
+    ZT_REQUIRE(entry.is_object());
+    for (const char* key : {"from", "to", "count", "max_ms", "mean_ms"}) ZT_CHECK(entry.find(key) != nullptr);
+    counted += entry.find("count")->as_number().u64;
+    const double longest_here = entry.find("max_ms")->as_number().f64;
+    ZT_CHECK(longest_here <= previous_longest);
+    previous_longest = longest_here;
+    if (entry.find("to")->as_string() == "pipeline: before a step") named_the_steps = true;
+  }
+  ZT_CHECK(counted > 0 && counted <= static_cast<std::uint64_t>(asked));  // (the table lists the longest pairs only)
+  ZT_CHECK(named_the_steps);
+
+  // a job that was cancelled says where the cancel was seen and how long the rest of the job took
+  {
+    const std::filesystem::path stopped_file = dir / "gauge_cancelled.json";
+    int asks = 0;
+    PipelineCallbacks stop;
+    stop.cancelled = [&] { return ++asks >= 12; };
+    Result<PipelineResult> stopped = Result<PipelineResult>(make_error(Errc::Internal, "not run"));
+    {
+      const ScopedEnv env("ZETHUS_POLL_GAUGE", stopped_file.string());
+      stopped = runner.run(pipeline_job(files, 3, dir / "stopped"), stop);
+    }
+    ZT_CHECK_ERR(stopped, Errc::Cancelled);
+    std::ifstream seen_in(stopped_file, std::ios::binary);
+    ZT_REQUIRE(seen_in.good());
+    const std::string seen_text((std::istreambuf_iterator<char>(seen_in)), std::istreambuf_iterator<char>());
+    Result<json::Value> seen_doc = json::parse(seen_text);
+    ZT_REQUIRE_OK(seen_doc);
+    const json::Value* seen = seen_doc->find("cancel");
+    ZT_REQUIRE(seen != nullptr && seen->is_object());
+    for (const char* key : {"seen_at_ms", "site", "teardown_ms"}) ZT_CHECK(seen->find(key) != nullptr);
+    ZT_CHECK(seen->find("site")->is_string() && !seen->find("site")->as_string().empty());
+    ZT_CHECK(seen->find("teardown_ms")->as_number().f64 >= 0.0);
+    ZT_CHECK_EQ(asks, 12);  // nothing asked after the one that said yes
+  }
+}
+
 // --------------------------------------------------------------------------------------------------------- the sparse attention
 
 // A sparse attention module that does the attention on the host (the transformer test's float64 provider) and writes down what it was told.

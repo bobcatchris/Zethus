@@ -42,6 +42,14 @@ class HipContext final : public backend::DeviceContext {
   Status upload(void* device_dst, const void* host_src, std::uint64_t bytes) override;
   Status download(void* host_dst, const void* device_src, std::uint64_t bytes) override;
 
+  // ABI 1.10: copies on a second stream that run while the compute stream computes. The source goes through a ring of pinned staging
+  // slots owned by the context (so the caller's pointer is free when the call returns, and the pinned memory stays bounded: Windows books
+  // it as shared GPU memory, rule 4 of AGENTS.md), and the host waits only when every slot is still being read by the DMA engine.
+  // synchronize(), download() and the destructor drain the copy stream too.
+  Status mark(std::uint64_t token) override;
+  Status upload_async(void* device_dst, const void* host_src, std::uint64_t bytes, std::uint64_t after_mark) override;
+  Status fence_uploads() override;
+
   // For the GEMM runners.
   const HipRuntime& runtime() const noexcept { return hip_; }
   hipStream_t stream() const noexcept { return stream_; }
@@ -76,6 +84,27 @@ class HipContext final : public backend::DeviceContext {
   // Picks this device's image from `images` and loads it as a module.
   Result<hipModule_t> load_device_image(std::span<const DeviceImage> images);
 
+  // Creates the copy stream, the staging ring and the fence event the first time an asynchronous upload needs them.
+  Status ensure_copy_path();
+  // Waits for the copy stream (when there is one) and forgets which staging slots were in flight.
+  Status drain_copy_stream();
+  void destroy_copy_path() noexcept;
+  void destroy_mark_events() noexcept;
+
+  static constexpr std::size_t kStagingSlots = 4;
+  static constexpr std::uint64_t kStagingSlotBytes = 16ULL * 1024ULL * 1024ULL;  // 64 MiB of pinned host memory in all
+  static constexpr std::size_t kMarkMemory = 64;                                  // the adapter forgets a mark after this many more
+
+  struct StagingSlot {
+    void* host{nullptr};
+    hipEvent_t done{nullptr};  // recorded on the copy stream behind the copy that reads `host`
+    bool in_flight{false};
+  };
+  struct MarkEvent {
+    std::uint64_t token{0};
+    hipEvent_t event{nullptr};  // recorded on the compute stream when the token was taken
+  };
+
   // One loaded code object and the kernels already looked up in it.
   struct LoadedImage {
     hipModule_t module{nullptr};
@@ -85,6 +114,13 @@ class HipContext final : public backend::DeviceContext {
   const HipRuntime& hip_;
   std::int32_t ordinal_;
   hipStream_t stream_{nullptr};
+  // ABI 1.10 (all null / empty until the first asynchronous upload, except the mark events, which are made as marks are taken).
+  hipStream_t copy_stream_{nullptr};
+  StagingSlot staging_[kStagingSlots];
+  std::size_t next_slot_{0};
+  hipEvent_t fence_event_{nullptr};      // recorded on the copy stream by fence_uploads, waited for by the compute stream
+  hipEvent_t tail_event_{nullptr};       // an event for a mark the context has forgotten: everything queued so far
+  MarkEvent mark_events_[kMarkMemory];   // indexed by token % kMarkMemory
   RocblasHandle rocblas_{};
   HipblasHandle hipblas_{};
   std::string architecture_;  // of this device, read the first time device code is needed

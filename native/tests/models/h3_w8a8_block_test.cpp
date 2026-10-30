@@ -13,7 +13,15 @@
 //   * the rows of a product in chunks (ZETHUS_H3_INT8_CHUNK_ROWS) change nothing, bit for bit, and the scratch regrows over longer runs;
 //   * a reload replaces the int8 rows and the scales in place, is the block made from the new weights bit for bit, counts its int8 layers
 //     as int8_layers (the AdaLN layer is a float layer with a bias, and stays host-decoded), and refuses damaged, misshapen, biased or
-//     foreign-group rows and a source without rows by the layer's name, then recovers.
+//     foreign-group rows and a source without rows by the layer's name, then recovers;
+//   * streaming ahead (ABI 1.10): a block's weights queued into a second set behind the run before it (H3Block::prefetch, after the mark
+//     taken after the run that read that set) and switched to by activate_prefetched are the reloaded block bit for bit, over a chain of
+//     blocks on one resident stream; a forgotten mark is refused by the backend and queues nothing, a prefetch replaces one that waits, one
+//     that fails leaves nothing staged, and only a block of W8A8 layers streams ahead;
+//   * the transformer that does it (TransformerOptions::prefetch_blocks), on a FastH3-shaped synthetic model: a step is the serial step
+//     bit for bit, every block but the first is switched to ahead, a block that cannot stream ahead (a float layer, W8A16) and the
+//     diagnostic variable keep the original sequence with the same values, and a cancel at any point of a step leaves a transformer whose next
+//     step is the serial one.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -21,14 +29,20 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/h3_block.hpp"
+#include "zethus/core/h3_transformer.hpp"
 #include "zethus/core/ltx25_weights.hpp"
 #include "h3_reference.hpp"
+#include "h3_synthetic.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
 #include "zt_test.hpp"
@@ -175,6 +189,22 @@ class GateProvider final : public AttentionProvider {
   std::vector<float> gate;
 };
 
+// The same provider, asking the cancel it was handed once, first thing, the way the VSA module asks it when its scores are on the host.
+class AskingProvider final : public AttentionProvider {
+ public:
+  bool wants_gate() const override { return true; }
+  Status attend(const AttentionCall& call) override {
+    ++calls;
+    handed = call.cancel;
+    if (call.cancel != nullptr && *call.cancel && (*call.cancel)()) return make_error(Errc::Cancelled, "the provider's own cancel");
+    return inner.attend(call);
+  }
+
+  int calls{0};
+  const std::function<bool()>* handed{nullptr};
+  GateProvider inner;
+};
+
 // A mock device, one activation type, and the sequences the blocks of a test run over.
 class Rig {
  public:
@@ -193,7 +223,8 @@ class Rig {
     return H3Block::create(ctx, dims, act, from, options, true, with_gate);
   }
 
-  Result<BlockResult> run(H3Block& block, const Sequence& s, bool capture = false, AttentionProvider* provider = nullptr) {
+  Result<BlockResult> run(H3Block& block, const Sequence& s, bool capture = false, AttentionProvider* provider = nullptr,
+                          const std::function<bool()>* cancel = nullptr) {
     Result<RopeTables> rope = RopeTables::create(ctx, dims, act, s.tokens, s.cos, s.sin);
     ZT_REQUIRE_OK(rope);
     BlockInputs in;
@@ -204,6 +235,7 @@ class Rig {
     in.rope = &rope.value();
     in.attention = provider != nullptr ? Attention::Provided : Attention::Dense;
     in.provider = provider;
+    in.cancel = cancel;
     return block.run(in, capture);
   }
 
@@ -501,6 +533,644 @@ ZT_TEST(h3_w8a8, a_reload_replaces_the_int8_rows_in_place_and_counts_them) {
   // a different source of the same layers is fine to reload to and from, after all that
   ZT_REQUIRE_OK(block.value().reload(a));
   ZT_CHECK(rig.x(block.value()) == out_a);
+}
+
+// ------------------------------------------------------------------------------------------------ streaming ahead (ABI 1.10)
+
+// The residual stream of a chain of blocks, bfloat16 on the device, as the transformer keeps it between blocks.
+host::Buffer upload_stream(host::Context& ctx, const std::vector<float>& x) {
+  std::vector<std::byte> bytes(x.size() * sizeof(std::uint16_t));
+  for (std::size_t i = 0; i < x.size(); ++i) {
+    const std::uint16_t h = f32_to_bf16(x[i]);
+    std::memcpy(bytes.data() + i * sizeof(h), &h, sizeof(h));
+  }
+  Result<host::Buffer> buffer = ctx.allocate(bytes.size());
+  ZT_REQUIRE_OK(buffer);
+  ZT_REQUIRE_OK(ctx.upload(buffer.value(), 0, bytes));
+  return std::move(buffer).value();
+}
+
+std::vector<float> read_stream(host::Context& ctx, const host::Buffer& buffer, std::size_t elements) {
+  ZT_REQUIRE_OK(ctx.synchronize());
+  std::vector<std::byte> bytes(elements * sizeof(std::uint16_t));
+  ZT_REQUIRE_OK(ctx.download(buffer, 0, bytes));
+  std::vector<float> out(elements);
+  for (std::size_t i = 0; i < elements; ++i) {
+    std::uint16_t h;
+    std::memcpy(&h, bytes.data() + i * sizeof(h), sizeof(h));
+    out[i] = bf16_to_f32(h);
+  }
+  return out;
+}
+
+// The modulation of the FastH3 path (a block without an AdaLN layer takes it with each run): [rows, 6, hidden], shifts and scales near zero,
+// the two gates near one.
+std::vector<float> make_modulation(const BlockDims& d, std::size_t rows, std::uint64_t seed) {
+  Lcg rng(seed);
+  std::vector<float> m = random_floats(rng, rows * kAdaChunks * d.hidden, 0.4);
+  for (std::size_t r = 0; r < rows; ++r) {
+    for (const std::size_t chunk : {std::size_t{2}, std::size_t{5}}) {
+      for (std::uint32_t c = 0; c < d.hidden; ++c) m[(r * kAdaChunks + chunk) * d.hidden + c] += 1.0F;
+    }
+  }
+  return m;
+}
+
+// A block as the FastH3 transformer streams it: no AdaLN layer (the modulation comes with each run), no gate.
+Result<H3Block> make_streaming_block(Rig& rig, BlockWeightSource& from, Mode mode) {
+  BlockOptions options;
+  options.int8_linear = mode;
+  return H3Block::create(rig.ctx, rig.dims, rig.act, from, options, /*with_adaln=*/false, /*with_gate=*/false);
+}
+
+ZT_TEST(h3_w8a8, a_chain_streamed_ahead_is_the_reloaded_chain_bit_for_bit) {
+  const BlockDims d = w8a8_dims();
+  constexpr std::size_t kBlocks = 4;
+  std::vector<W8A8Weights> sources;
+  for (std::size_t i = 0; i < kBlocks; ++i) sources.emplace_back(d, 60 + i);
+  Rig rig(DType::BF16);
+  const Sequence& s = rig.seq;
+  Result<RopeTables> rope = RopeTables::create(rig.ctx, rig.dims, rig.act, s.tokens, s.cos, s.sin);
+  ZT_REQUIRE_OK(rope);
+  const std::vector<float> modulation = make_modulation(d, static_cast<std::size_t>(s.temb_rows) * kModalities, 71);
+  const std::size_t elements = static_cast<std::size_t>(s.tokens) * d.hidden;
+
+  BlockInputs in;  // every run is on the one resident buffer, which no download ends: the work stays queued behind the host
+  in.tokens = s.tokens;
+  in.modulation = modulation;
+  in.segments = s.segments;
+  in.rope = &rope.value();
+  in.attention = Attention::Dense;
+
+  struct Chain {
+    std::vector<float> out;
+    H3Block::WeightDecodeCounts counts;
+  };
+  // ahead = false: block i's weights are reloaded after the run of block i - 1. ahead = true: they are queued behind that run, into the set the
+  // block before it read (its mark is `before`), and switched to by the fence.
+  const auto chain = [&](bool ahead) {
+    Result<H3Block> block = make_streaming_block(rig, sources[0], Mode::W8A8);
+    ZT_REQUIRE_OK(block);
+    ZT_CHECK(!block.value().has_prefetched());
+    host::Buffer hidden = upload_stream(rig.ctx, s.x);
+    in.hidden = &hidden;
+    std::uint64_t before = 0;
+    for (std::size_t i = 0; i < kBlocks; ++i) {
+      if (i > 0) {
+        if (ahead) {
+          ZT_REQUIRE(block.value().has_prefetched());
+          ZT_REQUIRE_OK(block.value().activate_prefetched());
+          ZT_CHECK(!block.value().has_prefetched());
+        } else {
+          ZT_REQUIRE_OK(block.value().reload(sources[i]));
+        }
+      }
+      ZT_REQUIRE_OK(block.value().run(in, false));
+      if (ahead && i + 1 < kBlocks) {
+        Result<std::uint64_t> mark = rig.ctx.mark();
+        ZT_REQUIRE_OK(mark);
+        ZT_REQUIRE_OK(block.value().prefetch(sources[i + 1], before));
+        ZT_CHECK(block.value().has_prefetched());
+        before = mark.value();
+      }
+    }
+    Chain result;
+    result.out = read_stream(rig.ctx, hidden, elements);
+    result.counts = block.value().weight_decode_counts();
+    in.hidden = nullptr;
+    return result;
+  };
+
+  const Chain serial = chain(false);
+  const Chain streamed = chain(true);
+  ZT_CHECK(serial.out == streamed.out);  // the same blocks on the same values: not a bit apart
+  ZT_CHECK(serial.out != s.x);
+  ZT_CHECK_EQ(streamed.counts.int8_layers, serial.counts.int8_layers);
+  ZT_CHECK_EQ(streamed.counts.device_layers, serial.counts.device_layers);
+  ZT_CHECK_EQ(streamed.counts.host_layers, serial.counts.host_layers);
+  ZT_CHECK_EQ(streamed.counts.int8_layers, 4u * (kBlocks - 1));  // qkv, out, fc1 and fc2 of each block after the first
+
+  // the chain is sensitive to the weights it is given: another set in the middle is another stream
+  std::swap(sources[1], sources[2]);
+  const Chain swapped = chain(true);
+  ZT_CHECK(swapped.out != serial.out);
+}
+
+ZT_TEST(h3_w8a8, the_backend_refuses_a_prefetch_that_forgot_its_mark_and_nothing_is_staged) {
+  const BlockDims d = w8a8_dims();
+  W8A8Weights w0(d, 80), w1(d, 81), w2(d, 82), w3(d, 83);
+  Rig rig(DType::BF16);
+  const Sequence& s = rig.seq;
+  Result<RopeTables> rope = RopeTables::create(rig.ctx, rig.dims, rig.act, s.tokens, s.cos, s.sin);
+  ZT_REQUIRE_OK(rope);
+  const std::vector<float> modulation = make_modulation(d, static_cast<std::size_t>(s.temb_rows) * kModalities, 72);
+  const std::size_t elements = static_cast<std::size_t>(s.tokens) * d.hidden;
+  BlockInputs in;
+  in.tokens = s.tokens;
+  in.modulation = modulation;
+  in.segments = s.segments;
+  in.rope = &rope.value();
+  in.attention = Attention::Dense;
+
+  // the reference: the four blocks one after the other by reload
+  std::vector<float> want;
+  {
+    Result<H3Block> block = make_streaming_block(rig, w0, Mode::W8A8);
+    ZT_REQUIRE_OK(block);
+    host::Buffer hidden = upload_stream(rig.ctx, s.x);
+    in.hidden = &hidden;
+    ZT_REQUIRE_OK(block.value().run(in, false));
+    for (BlockWeightSource* next : std::initializer_list<BlockWeightSource*>{&w1, &w2, &w3}) {
+      ZT_REQUIRE_OK(block.value().reload(*next));
+      ZT_REQUIRE_OK(block.value().run(in, false));
+    }
+    want = read_stream(rig.ctx, hidden, elements);
+  }
+
+  Result<H3Block> block = make_streaming_block(rig, w0, Mode::W8A8);
+  ZT_REQUIRE_OK(block);
+  host::Buffer hidden = upload_stream(rig.ctx, s.x);
+  in.hidden = &hidden;
+  ZT_CHECK_ERR_MSG(block.value().activate_prefetched(), Errc::Internal, "without a prefetched block");
+
+  ZT_REQUIRE_OK(block.value().run(in, false));  // block 0 on the first set
+  Result<std::uint64_t> after_block_0 = rig.ctx.mark();
+  ZT_REQUIRE_OK(after_block_0);
+  ZT_REQUIRE_OK(block.value().prefetch(w1, 0));  // the second set has never been read: nothing to wait for
+  ZT_CHECK(block.value().has_prefetched());
+  ZT_REQUIRE_OK(block.value().activate_prefetched());
+  ZT_REQUIRE_OK(block.value().run(in, false));  // block 1 on the second set
+  Result<std::uint64_t> after_block_1 = rig.ctx.mark();
+  ZT_REQUIRE_OK(after_block_1);
+
+  // the first set is the standby set again, and block 0's run read it after the last synchronization: the copy of block 2 would race it
+  ZT_CHECK_ERR_MSG(block.value().prefetch(w2, 0), Errc::InvalidArgument, "could overtake");
+  ZT_CHECK(!block.value().has_prefetched());
+  ZT_CHECK_ERR_MSG(block.value().activate_prefetched(), Errc::Internal, "without a prefetched block");
+  // a mark the context never returned is no mark
+  ZT_CHECK_ERR_MSG(block.value().prefetch(w2, after_block_1.value() + 1000), Errc::InvalidArgument, "never returned");
+  ZT_CHECK(!block.value().has_prefetched());
+  // the mark taken after block 0's run is what the copy waits for
+  ZT_REQUIRE_OK(block.value().prefetch(w2, after_block_0.value()));
+  ZT_CHECK(block.value().has_prefetched());
+  ZT_REQUIRE_OK(block.value().activate_prefetched());
+  ZT_REQUIRE_OK(block.value().run(in, false));  // block 2 on the first set again
+  Result<std::uint64_t> after_block_2 = rig.ctx.mark();
+  ZT_REQUIRE_OK(after_block_2);
+
+  // a prefetch that finds a block waiting replaces it: the later weights are the ones that run (both ride the same mark; the copies are ordered)
+  ZT_REQUIRE_OK(block.value().prefetch(w0, after_block_1.value()));  // the wrong block, staged and never activated
+  ZT_CHECK(block.value().has_prefetched());
+  ZT_REQUIRE_OK(block.value().prefetch(w3, after_block_1.value()));
+  ZT_CHECK(block.value().has_prefetched());
+  ZT_REQUIRE_OK(block.value().activate_prefetched());
+  ZT_CHECK(!block.value().has_prefetched());
+  ZT_REQUIRE_OK(block.value().run(in, false));
+  ZT_CHECK(read_stream(rig.ctx, hidden, elements) == want);
+
+  // a prefetch that fails stages nothing, by the layer's name, and the one after it is as good as if it had not happened
+  const auto refuses = [&](W8A8Weights& source, Errc code, const char* layer, const char* text) {
+    const Status status = block.value().prefetch(source, after_block_2.value());
+    if (status.ok() || status.error().code != code || status.error().message.find(layer) == std::string::npos ||
+        status.error().message.find(text) == std::string::npos) {
+      zt::record_failure(__FILE__, __LINE__, strf("prefetch refusing %s with \"%s\": got %s", layer, text, zt::error_text(status).c_str()));
+    }
+    ZT_CHECK(!block.value().has_prefetched());
+  };
+  {
+    W8A8Weights floats(d, 84);
+    floats.offered[index_of(LinearSlot::Fc1)] = false;  // a layer the file stores as floats
+    refuses(floats, Errc::Unsupported, "mlp.fc1", "W8A8");
+    W8A8Weights bad(d, 85);
+    bad.edit = [](LinearSlot slot, ltx25::QuantizedLinear& w) -> Status {
+      if (slot == LinearSlot::Qkv) w.out_features += 1;
+      return {};
+    };
+    refuses(bad, Errc::InvalidArgument, "attn.qkv_proj", "dimensions");
+    bad.edit = [](LinearSlot slot, ltx25::QuantizedLinear& w) -> Status {
+      if (slot == LinearSlot::Fc2) w.scale.pop_back();
+      return {};
+    };
+    refuses(bad, Errc::InvalidArgument, "mlp.fc2", "scales");
+    bad.edit = [](LinearSlot slot, ltx25::QuantizedLinear&) -> Status {
+      if (slot == LinearSlot::Out) return make_error(Errc::Corrupt, "the rows are damaged");
+      return {};
+    };
+    refuses(bad, Errc::Corrupt, "attn.out_proj", "the rows are damaged");
+  }
+  ZT_REQUIRE_OK(block.value().prefetch(w1, after_block_2.value()));
+  ZT_REQUIRE_OK(block.value().activate_prefetched());
+  ZT_REQUIRE_OK(block.value().reload(w3));  // the original sequence still works on the same block, and a reload leaves a staged block alone
+  ZT_REQUIRE_OK(block.value().run(in, false));
+}
+
+ZT_TEST(h3_w8a8, only_a_block_of_w8a8_layers_streams_ahead) {
+  const BlockDims d = w8a8_dims();
+  W8A8Weights weights(d, 90), next(d, 91);
+  Rig rig(DType::BF16);
+
+  // W8A16 layers are decoded (or rotated) on their way up: nothing to queue as stored
+  {
+    Result<H3Block> block = make_streaming_block(rig, weights, Mode::W8A16);
+    ZT_REQUIRE_OK(block);
+    ZT_CHECK_ERR_MSG(block.value().prefetch(next, 0), Errc::Unsupported, "not a W8A8 layer");
+    ZT_CHECK(!block.value().has_prefetched());
+    ZT_CHECK_OK(block.value().reload(next));  // and the block goes on as it was
+  }
+  // a block with a layer that fell back to W8A16 among W8A8 ones
+  {
+    W8A8Weights mixed(d, 92);
+    mixed.offered[index_of(LinearSlot::Fc1)] = false;
+    Result<H3Block> block = make_streaming_block(rig, mixed, Mode::Auto);
+    ZT_REQUIRE_OK(block);
+    ZT_CHECK_ERR_MSG(block.value().prefetch(next, 0), Errc::Unsupported, "mlp.fc1");
+    ZT_CHECK(!block.value().has_prefetched());
+  }
+  // a block with an AdaLN layer (a float layer with a bias, decoded on the host)
+  {
+    Result<H3Block> block = rig.make(weights, Mode::W8A8);
+    ZT_REQUIRE_OK(block);
+    ZT_CHECK_ERR_MSG(block.value().prefetch(next, 0), Errc::Unsupported, "adaln_proj.linear");
+    ZT_CHECK(!block.value().has_prefetched());
+  }
+  // and the block of W8A8 layers does, from the same source
+  {
+    Result<H3Block> block = make_streaming_block(rig, weights, Mode::Auto);
+    ZT_REQUIRE_OK(block);
+    ZT_CHECK_OK(block.value().prefetch(next, 0));
+    ZT_CHECK(block.value().has_prefetched());
+  }
+}
+
+// ----------------------------------------------------------------------------------------------- the transformer streaming ahead
+
+// A FastH3-shaped synthetic model: AdaLN curves (a table, and a float32 AdaLN layer for each block and the final layer), blocks of int8 layers.
+TransformerDims streaming_dims() {
+  TransformerDims t;
+  t.block = w8a8_dims();
+  t.blocks = 4;
+  t.refiner_blocks = 0;
+  t.text_dim = 20;
+  t.time_freq = 8;
+  t.time_hidden = 12;
+  t.adaln_curve_grid = 9;
+  t.final_norm_eps = 1e-5F;
+  return t;
+}
+
+class StreamingModel final : public TransformerWeights {
+ public:
+  StreamingModel(const TransformerDims& d, std::uint64_t seed) : base_(d, seed) {
+    Lcg rng(seed * 13 + 7);
+    base_.vectors["adaln_t_table"] = random_floats(rng, static_cast<std::size_t>(d.adaln_curve_grid) * d.block.time_dim, 1.0);
+    for (std::uint32_t i = 0; i < d.blocks; ++i) {
+      base_.layers[strf("blocks.%u.adaln_proj.linear", i)] = random_layer(rng, kModalities * kAdaChunks * d.block.hidden, d.block.time_dim, true);
+      int8_blocks_.emplace_back(d.block, seed * 100 + i);
+    }
+  }
+
+  Result<LinearWeights> layer(std::string_view stem) override { return base_.layer(stem); }
+  Result<std::vector<float>> vector(std::string_view key) override { return base_.vector(key); }
+  std::unique_ptr<BlockWeightSource> refiner_source(std::uint32_t index) override { return base_.refiner_source(index); }
+  std::unique_ptr<BlockWeightSource> block_source(std::uint32_t index) override {
+    ++block_reads;
+    return std::make_unique<Forwarding>(int8_blocks_.at(index));
+  }
+  W8A8Weights& block(std::uint32_t index) { return int8_blocks_.at(index); }
+
+  int block_reads{0};
+
+ private:
+  class Forwarding final : public BlockWeightSource {
+   public:
+    explicit Forwarding(W8A8Weights& inner) : inner_(inner) {}
+    Result<LinearWeights> linear(LinearSlot slot) override { return inner_.linear(slot); }
+    Result<ltx25::QuantizedLinear> linear_quantized(LinearSlot slot) override { return inner_.linear_quantized(slot); }
+    Result<std::vector<float>> vector(VectorSlot slot) override { return inner_.vector(slot); }
+
+   private:
+    W8A8Weights& inner_;
+  };
+
+  SyntheticModel base_;
+  std::vector<W8A8Weights> int8_blocks_;
+};
+
+struct Steps {
+  std::vector<std::vector<float>> video, audio;
+  std::vector<std::uint64_t> prefetched, device_layers, host_layers;
+};
+
+// `count` forwards of the same step on one transformer (the second begins where the first ended: block 0 is reloaded, not carried over).
+Steps run_steps(host::Context& ctx, StreamingModel& model, const TransformerDims& dims, const JobData& job, const StepData& step,
+                const TransformerOptions& options, int count) {
+  Result<H3Transformer> t = H3Transformer::create(ctx, dims, DType::BF16, model, options);
+  ZT_REQUIRE_OK(t);
+  JobInputs in;
+  in.layout = job.spec;
+  in.text_states = job.text;
+  in.condition_rows = job.condition;
+  ZT_REQUIRE_OK(t.value().begin_job(in));
+  StepInputs si;
+  si.video = step.video;
+  si.audio = step.audio;
+  si.sigma_video = step.sigma_video;
+  si.sigma_audio = step.sigma_audio;
+  Steps steps;
+  for (int i = 0; i < count; ++i) {
+    Result<StepOutputs> out = t.value().forward(si);
+    ZT_REQUIRE_OK(out);
+    steps.video.push_back(out.value().video);
+    steps.audio.push_back(out.value().audio);
+    steps.prefetched.push_back(out.value().timings.prefetched_blocks);
+    steps.device_layers.push_back(out.value().timings.device_decoded_layers);
+    steps.host_layers.push_back(out.value().timings.host_decoded_layers);
+  }
+  return steps;
+}
+
+TransformerOptions streaming_options(bool prefetch, Mode mode = Mode::W8A8) {
+  TransformerOptions options;
+  options.attention = Attention::Dense;
+  options.prefetch_blocks = prefetch;
+  options.block.int8_linear = mode;
+  return options;
+}
+
+ZT_TEST(h3_w8a8, a_step_that_streams_ahead_is_the_serial_step_bit_for_bit) {
+  const TransformerDims dims = streaming_dims();
+  StreamingModel model(dims, 5);
+  const JobData job = make_job(dims, 81);
+  const StepData step = make_step(job.spec, 82, 0.7F, 0.45F);
+  host::Context ctx = mock_context();
+
+  const Steps serial = run_steps(ctx, model, dims, job, step, streaming_options(false), 3);
+  const Steps ahead = run_steps(ctx, model, dims, job, step, streaming_options(true), 3);
+  ZT_REQUIRE_EQ(serial.video.size(), 3u);
+  ZT_REQUIRE_EQ(ahead.video.size(), 3u);
+  for (std::size_t i = 0; i < 3; ++i) {
+    ZT_CHECK(ahead.video[i] == serial.video[i]);
+    ZT_CHECK(ahead.audio[i] == serial.audio[i]);
+    ZT_CHECK_EQ(serial.prefetched[i], 0u);
+    ZT_CHECK_EQ(ahead.prefetched[i], static_cast<std::uint64_t>(dims.blocks) - 1);  // every block but the first
+    // the layers are counted the same whichever way they went up
+    ZT_CHECK_EQ(ahead.device_layers[i], serial.device_layers[i]);
+    ZT_CHECK_EQ(ahead.host_layers[i], serial.host_layers[i]);
+  }
+  ZT_CHECK(ahead.video[1] == ahead.video[0]);  // the same step again: block 0 is back on the device, nothing of the last block stays in it
+  ZT_CHECK(ahead.video[2] == ahead.video[0]);
+  ZT_CHECK(ahead.audio[2] == ahead.audio[0]);
+  ZT_CHECK(!ahead.video[0].empty());
+  ZT_CHECK(std::any_of(ahead.video[0].begin(), ahead.video[0].end(), [](float v) { return v != 0.0F; }));
+
+  // the diagnostic variable keeps the original sequence, and the values are the same
+  {
+    EnvVariable variable("ZETHUS_H3_PREFETCH", "0");
+    const Steps off = run_steps(ctx, model, dims, job, step, streaming_options(true), 2);
+    for (std::size_t i = 0; i < 2; ++i) {
+      ZT_CHECK(off.video[i] == serial.video[i]);
+      ZT_CHECK_EQ(off.prefetched[i], 0u);
+    }
+  }
+  // a value other than "0" is no switch
+  {
+    EnvVariable variable("ZETHUS_H3_PREFETCH", "1");
+    const Steps on = run_steps(ctx, model, dims, job, step, streaming_options(true), 1);
+    ZT_CHECK_EQ(on.prefetched[0], static_cast<std::uint64_t>(dims.blocks) - 1);
+    ZT_CHECK(on.video[0] == serial.video[0]);
+  }
+}
+
+ZT_TEST(h3_w8a8, a_block_that_cannot_stream_ahead_keeps_the_original_sequence_with_the_same_values) {
+  const TransformerDims dims = streaming_dims();
+  const JobData job = make_job(dims, 83);
+  const StepData step = make_step(job.spec, 84, 0.55F, 0.3F);
+  host::Context ctx = mock_context();
+
+  // W8A16: every layer is decoded on its way up, and the first block says so
+  {
+    StreamingModel model(dims, 6);
+    const Steps serial = run_steps(ctx, model, dims, job, step, streaming_options(false, Mode::W8A16), 2);
+    const Steps ahead = run_steps(ctx, model, dims, job, step, streaming_options(true, Mode::W8A16), 2);
+    for (std::size_t i = 0; i < 2; ++i) {
+      ZT_CHECK(ahead.video[i] == serial.video[i]);
+      ZT_CHECK(ahead.audio[i] == serial.audio[i]);
+      ZT_CHECK_EQ(ahead.prefetched[i], 0u);
+    }
+  }
+  // the first block has a float layer among the int8 ones, so the block the transformer streams is a mixed block (the float layer runs W8A16);
+  // the first block says so, and every step is the original sequence
+  {
+    StreamingModel model(dims, 7);
+    model.block(0).offered[index_of(LinearSlot::Fc1)] = false;
+    const Steps serial = run_steps(ctx, model, dims, job, step, streaming_options(false, Mode::Auto), 2);
+    const Steps ahead = run_steps(ctx, model, dims, job, step, streaming_options(true, Mode::Auto), 2);
+    for (std::size_t i = 0; i < 2; ++i) {
+      ZT_CHECK(ahead.video[i] == serial.video[i]);
+      ZT_CHECK(ahead.audio[i] == serial.audio[i]);
+      ZT_CHECK_EQ(ahead.prefetched[i], 0u);  // and a transformer that was refused once does not ask again
+      ZT_CHECK_EQ(ahead.device_layers[i], serial.device_layers[i]);
+      ZT_CHECK_EQ(ahead.host_layers[i], serial.host_layers[i]);
+    }
+  }
+  // the weights of a later block that the file stores as floats cannot refill the int8 buffers: streaming ahead says Unsupported, falls back
+  // to the original sequence for the rest of the step, and that sequence reports the same error as it always did
+  {
+    StreamingModel model(dims, 8);
+    model.block(2).offered[index_of(LinearSlot::Fc1)] = false;
+    Result<H3Transformer> t = H3Transformer::create(ctx, dims, DType::BF16, model, streaming_options(true, Mode::W8A8));
+    ZT_REQUIRE_OK(t);
+    JobInputs in;
+    in.layout = job.spec;
+    in.text_states = job.text;
+    in.condition_rows = job.condition;
+    ZT_REQUIRE_OK(t.value().begin_job(in));
+    StepInputs si;
+    si.video = step.video;
+    si.audio = step.audio;
+    si.sigma_video = step.sigma_video;
+    si.sigma_audio = step.sigma_audio;
+    ZT_CHECK_ERR_MSG(t.value().forward(si), Errc::Unsupported, "mlp.fc1");
+    model.block(2).offered[index_of(LinearSlot::Fc1)] = true;  // the file is mended: the transformer is usable again, on the original sequence
+    Result<StepOutputs> mended = t.value().forward(si);
+    ZT_REQUIRE_OK(mended);
+    ZT_CHECK_EQ(mended.value().timings.prefetched_blocks, 0u);
+    StreamingModel reference(dims, 8);
+    const Steps serial = run_steps(ctx, reference, dims, job, step, streaming_options(false, Mode::W8A8), 1);
+    ZT_CHECK(mended.value().video == serial.video[0]);
+    ZT_CHECK(mended.value().audio == serial.audio[0]);
+  }
+}
+
+ZT_TEST(h3_w8a8, a_block_asks_its_cancel_where_the_queue_is_short_and_runs_again_after_one) {
+  W8A8Weights weights(w8a8_dims(), 41);
+  Rig rig(DType::BF16);
+  Result<H3Block> block = rig.make(weights, Mode::W8A8, true);
+  ZT_REQUIRE_OK(block);
+  GateProvider plain;
+  Result<BlockResult> want = rig.run(block.value(), rig.seq, false, &plain);
+  ZT_REQUIRE_OK(want);
+  ZT_REQUIRE_OK(rig.ctx.synchronize());
+
+  int polls = 0;
+  bool set = false;
+  const std::function<bool()> cancel = [&] {
+    ++polls;
+    return set;
+  };
+
+  // no cancel in the inputs: the provider is handed none, and the answer is the one above
+  {
+    AskingProvider provider;
+    Result<BlockResult> none = rig.run(block.value(), rig.seq, false, &provider);
+    ZT_REQUIRE_OK(none);
+    ZT_CHECK_EQ(provider.calls, 1);
+    ZT_CHECK(provider.handed == nullptr);
+    ZT_CHECK(none.value().x == want.value().x);
+  }
+  // a cancel that is never set is asked three times, by the provider, between the attention and the feed-forward and half way through the
+  // feed-forward, and changes nothing
+  {
+    AskingProvider provider;
+    polls = 0;
+    Result<BlockResult> through = rig.run(block.value(), rig.seq, false, &provider, &cancel);
+    ZT_REQUIRE_OK(through);
+    ZT_CHECK(provider.handed == &cancel);  // the very callback, not a copy of it
+    ZT_CHECK_EQ(polls, 3);
+    ZT_CHECK(through.value().x == want.value().x);
+  }
+  // said at the third ask, it stops the block half way through the feed-forward, with the first half done and the second not queued; the block
+  // runs again with the same answer
+  {
+    AskingProvider provider;
+    polls = 0;
+    const std::function<bool()> third = [&] { return ++polls == 3; };
+    ZT_CHECK_ERR_MSG(rig.run(block.value(), rig.seq, false, &provider, &third), Errc::Cancelled, "cancelled inside the feed-forward");
+    ZT_CHECK_EQ(polls, 3);
+    ZT_REQUIRE_OK(rig.ctx.synchronize());
+    Result<BlockResult> after = rig.run(block.value(), rig.seq, false, &plain);
+    ZT_REQUIRE_OK(after);
+    ZT_CHECK(after.value().x == want.value().x);
+  }
+  // set before the run: a provider that asks answers it, and the block's own check is never reached
+  {
+    AskingProvider provider;
+    set = true;
+    polls = 0;
+    ZT_CHECK_ERR_MSG(rig.run(block.value(), rig.seq, false, &provider, &cancel), Errc::Cancelled, "the provider's own cancel");
+    ZT_CHECK_EQ(polls, 1);
+    ZT_REQUIRE_OK(rig.ctx.synchronize());
+    set = false;
+    Result<BlockResult> after = rig.run(block.value(), rig.seq, false, &plain);
+    ZT_REQUIRE_OK(after);
+    ZT_CHECK(after.value().x == want.value().x);
+  }
+  // a provider that never asks leaves it to the block: it answers between the two phases, and the feed-forward is not queued
+  {
+    set = true;
+    polls = 0;
+    const int before = plain.calls;
+    ZT_CHECK_ERR_MSG(rig.run(block.value(), rig.seq, false, &plain, &cancel), Errc::Cancelled, "cancelled before the feed-forward");
+    ZT_CHECK_EQ(polls, 1);
+    ZT_CHECK_EQ(plain.calls, before + 1);  // the attention did run
+    ZT_REQUIRE_OK(rig.ctx.synchronize());
+    set = false;
+    Result<BlockResult> after = rig.run(block.value(), rig.seq, false, &plain);
+    ZT_REQUIRE_OK(after);
+    ZT_CHECK(after.value().x == want.value().x);
+  }
+  // a block with no provider asks only itself
+  {
+    set = true;
+    polls = 0;
+    ZT_CHECK_ERR_MSG(rig.run(block.value(), rig.seq, false, nullptr, &cancel), Errc::Cancelled, "cancelled before the feed-forward");
+    ZT_CHECK_EQ(polls, 1);
+    ZT_REQUIRE_OK(rig.ctx.synchronize());
+  }
+}
+
+ZT_TEST(h3_w8a8, a_cancel_at_any_point_of_a_step_leaves_a_transformer_whose_next_step_is_the_serial_one) {
+  const TransformerDims dims = streaming_dims();
+  StreamingModel model(dims, 8);
+  const JobData job = make_job(dims, 85);
+  const StepData step = make_step(job.spec, 86, 0.8F, 0.6F);
+  host::Context ctx = mock_context();
+  const Steps serial = run_steps(ctx, model, dims, job, step, streaming_options(false), 1);
+
+  int polls = 0, cancel_at = 0;
+  TransformerOptions options = streaming_options(true);
+  options.cancel = [&]() { return ++polls == cancel_at; };
+  Result<H3Transformer> t = H3Transformer::create(ctx, dims, DType::BF16, model, options);
+  ZT_REQUIRE_OK(t);
+  JobInputs in;
+  in.layout = job.spec;
+  in.text_states = job.text;
+  in.condition_rows = job.condition;
+  ZT_REQUIRE_OK(t.value().begin_job(in));
+  StepInputs si;
+  si.video = step.video;
+  si.audio = step.audio;
+  si.sigma_video = step.sigma_video;
+  si.sigma_audio = step.sigma_audio;
+
+  int cancelled = 0, completed_at = -1;
+  for (cancel_at = 1; cancel_at <= 400; ++cancel_at) {
+    polls = 0;
+    Result<StepOutputs> out = t.value().forward(si);
+    if (out.ok()) {  // the point is past the last poll of a step: every earlier point has been tried
+      completed_at = cancel_at;
+      ZT_CHECK(out.value().video == serial.video[0]);
+      break;
+    }
+    ZT_CHECK_EQ(static_cast<int>(out.error().code), static_cast<int>(Errc::Cancelled));
+    ++cancelled;
+    // what the next step does is what a transformer that was never cancelled does
+    polls = 0;
+    const int saved = cancel_at;
+    cancel_at = 0;  // no point is the cancel's
+    Result<StepOutputs> next = t.value().forward(si);
+    ZT_REQUIRE_OK(next);
+    if (!(next.value().video == serial.video[0]) || !(next.value().audio == serial.audio[0])) {
+      zt::record_failure(__FILE__, __LINE__, strf("the step after a cancel at poll %d differs from the serial step", saved));
+    }
+    cancel_at = saved;
+  }
+  std::printf("  cancelled at %d points of a step, which polls %d times\n", cancelled, completed_at - 1);
+  ZT_CHECK(cancelled >= 8);  // a poll per block and per layer and vector of every block read
+  ZT_CHECK(completed_at > 0);
+}
+
+ZT_TEST(h3_w8a8, a_matrix_that_crosses_between_the_device_and_the_host_in_slices_crosses_the_same_bits) {
+  const TransformerDims dims = streaming_dims();
+  StreamingModel model(dims, 6);
+  const JobData job = make_job(dims, 87);
+  const StepData step = make_step(job.spec, 88, 0.75F, 0.5F);
+  host::Context ctx = mock_context();
+
+  // the patch embeddings come back to the host, and the heads' inputs go from it, a matrix of the sequence's size each: the whole of it in the
+  // default (the slices are 24 MiB, far more than this model has), and a row at a time here
+  int whole_polls = 0, row_polls = 0;
+  TransformerOptions whole = streaming_options(true);
+  whole.cancel = [&] {
+    ++whole_polls;
+    return false;
+  };
+  TransformerOptions rows = streaming_options(true);
+  rows.host_slice_bytes = 1;
+  rows.cancel = [&] {
+    ++row_polls;
+    return false;
+  };
+  const Steps all = run_steps(ctx, model, dims, job, step, whole, 2);
+  const Steps sliced = run_steps(ctx, model, dims, job, step, rows, 2);
+  for (std::size_t i = 0; i < 2; ++i) {
+    ZT_CHECK(sliced.video[i] == all.video[i]);
+    ZT_CHECK(sliced.audio[i] == all.audio[i]);
+  }
+  ZT_CHECK(!sliced.video[0].empty());
+  // a poll after every slice but the last of each of the four matrices (the video and the audio embeddings, the two heads' inputs)
+  ZT_CHECK(row_polls > whole_polls + 8);
+  std::printf("  polls of two steps: %d whole, %d by the row\n", whole_polls, row_polls);
 }
 
 }  // namespace

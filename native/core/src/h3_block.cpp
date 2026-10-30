@@ -14,6 +14,7 @@
 
 #include "ltx25_device.hpp"
 #include "ltx25_stage_ops.hpp"
+#include "zethus/core/poll_site.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
 
@@ -81,6 +82,10 @@ Result<host::Buffer> upload_values(host::Context& ctx, DType type, std::span<con
     ::zethus::Status zb_status = (expr);                                               \
     if (!zb_status.ok()) return stage_error((stage), std::move(zb_status).take_error()); \
   } while (false)
+
+// A run that was given a way to be cancelled (BlockInputs::cancel) keeps what it has queued behind the host short: it waits for the device where
+// the queue would otherwise hold a feed-forward or more, and asks there. A run without one queues as far ahead as it likes.
+bool bounded(const BlockInputs& in) noexcept { return in.cancel != nullptr && static_cast<bool>(*in.cancel); }
 
 }  // namespace
 
@@ -278,6 +283,14 @@ struct H3Block::Impl : StageOps {
   Status finish(const BlockInputs& in, bool capture, BlockResult& result);
   Result<BlockResult> run(const BlockInputs& in, bool capture);
   Status reload(BlockWeightSource& weights);
+
+  // Weight streaming that overlaps the compute (H3Block::prefetch): a second set of the layers' and vectors' buffers, written on the plugin's
+  // copy stream while `linears` and `vectors` are read by the run, and swapped in by activate_prefetched.
+  std::vector<std::optional<LinearDevice>> standby_linears;  // by LinearSlot, like `linears`; empty until the first prefetch
+  std::vector<host::Buffer> standby_vectors;                  // by VectorSlot
+  bool standby_ready{false};                                  // a prefetch's uploads are queued and the set has not been activated
+  Status prefetch(BlockWeightSource& weights, std::uint64_t after_mark);
+  Status activate_prefetched();
 
   // Where the layers of the reloads were decoded (H3Block::weight_decode_counts).
   H3Block::WeightDecodeCounts decoded;
@@ -642,6 +655,7 @@ Status H3Block::Impl::provided_attention(const BlockInputs& in) {
   call.v = &*scratch.v;
   call.out = &*scratch.core;
   call.gate = gate_ready ? &*scratch.gate : nullptr;
+  call.cancel = in.cancel;
   return in.provider->attend(call);
 }
 
@@ -872,6 +886,15 @@ Status H3Block::Impl::feed_forward_phase(const BlockInputs& in, bool capture, Bl
   ZB_TRY("swiglu product", multiply(*s.g, *s.u, T, F));
   if (capture) ZB_TRY("capture act", take(result.stages, "act", *s.g, T * F, act));
 
+  // Half way: the first product and the activation are the larger half of the feed-forward, so a caller that can cancel waits for them here and
+  // asks, which leaves at most the second half (and the residual) queued when the block returns.
+  if (bounded(in)) {
+    ZB_TRY("feed-forward", ctx->synchronize());
+    if (ask_cancel(in.cancel, "inside the feed-forward")) {
+      return stage_error("feed-forward", make_error(Errc::Cancelled, "cancelled inside the feed-forward"));
+    }
+  }
+
   ZB_TRY("fc2 projection", linear(layer(LinearSlot::Fc2), *s.g, T, *s.delta, act));
   if (capture) ZB_TRY("capture mlp output", take(result.stages, "mlp_out", *s.delta, T * D, act));
   ZB_TRY("feed-forward residual", gated_residual_segments(*stream, *s.delta, kGateMlp));
@@ -896,6 +919,14 @@ Result<BlockResult> H3Block::Impl::run(const BlockInputs& in, bool capture) {
   BlockResult result;
   if (Status s = begin(in); !s.ok()) return std::move(s).take_error();
   if (Status s = attention_phase(in, capture, result); !s.ok()) return std::move(s).take_error();
+  // The feed-forward is the longest stretch the block queues in one go (two projections of the sequence by the widest layers): a cancel
+  // that arrived while the attention was queued is answered here, with that stretch not yet in the queue. A caller that can cancel has the
+  // device finish the attention first (the queue is in order, so the feed-forward starts the moment the host queues it: the device idles for
+  // the host's few launches, and the cancel is answered with nothing queued to wait for).
+  if (bounded(in)) ZB_TRY("attention", ctx->synchronize());
+  if (ask_cancel(in.cancel, "between the attention and the feed-forward")) {
+    return stage_error("feed-forward", make_error(Errc::Cancelled, "cancelled before the feed-forward"));
+  }
   if (Status s = feed_forward_phase(in, capture, result); !s.ok()) return std::move(s).take_error();
   if (Status s = finish(in, capture, result); !s.ok()) return std::move(s).take_error();
   result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
@@ -995,6 +1026,95 @@ Status H3Block::Impl::reload(BlockWeightSource& weights) {
   return {};
 }
 
+Status H3Block::Impl::prefetch(BlockWeightSource& weights, std::uint64_t after_mark) {
+  standby_ready = false;  // what an earlier prefetch staged is being replaced (and is lost if this one fails part way)
+  for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
+    if (!linears[i] || linears[i]->int8) continue;
+    return make_error(Errc::Unsupported, strf("H3 block: layer '%s' is not a W8A8 layer, and only a block of W8A8 layers streams ahead of its run",
+                                              linear_slot_name(static_cast<LinearSlot>(i))));
+  }
+
+  if (standby_linears.empty()) {  // the second set, shaped like the first; its contents come from the copies below
+    const auto abandon = [this](Error e) {
+      standby_linears.clear();
+      standby_vectors.clear();
+      return e;
+    };
+    standby_linears.reserve(kLinearSlotCount);
+    for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
+      if (!linears[i]) {
+        standby_linears.emplace_back(std::nullopt);
+        continue;
+      }
+      const std::string what = strf("layer '%s'", linear_slot_name(static_cast<LinearSlot>(i)));
+      Result<LinearDevice> made = allocate_int8_like(*linears[i], what);
+      if (!made) return abandon(std::move(made).take_error());
+      standby_linears.push_back(std::move(made).value());
+    }
+    standby_vectors.reserve(kVectorSlotCount);
+    for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
+      Result<host::Buffer> buffer = ctx->allocate(std::max<std::uint64_t>(vectors[i].size_bytes(), 16));
+      if (!buffer) {
+        Error e = std::move(buffer).take_error();
+        e.message = strf("vector '%s': %s", vector_slot_name(static_cast<VectorSlot>(i)), e.message.c_str());
+        return abandon(std::move(e));
+      }
+      standby_vectors.push_back(std::move(buffer).value());
+    }
+  }
+
+  for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
+    if (!linears[i]) continue;
+    const auto slot = static_cast<LinearSlot>(i);
+    const std::string what = strf("layer '%s'", linear_slot_name(slot));
+    const LayerShape shape = expected_shape(slot, dims);
+    Result<QuantizedLinear> quantized = weights.linear_quantized(slot);
+    if (!quantized) {
+      Error e = std::move(quantized).take_error();
+      e.message = what + " (a W8A8 layer, which needs the quantized rows): " + e.message;
+      return e;
+    }
+    if (Status s = refill_int8_layer_async(*standby_linears[i], what, quantized.value(), shape.out, shape.in, after_mark); !s.ok()) return s;
+  }
+  for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
+    const auto slot = static_cast<VectorSlot>(i);
+    const std::string what = strf("vector '%s'", vector_slot_name(slot));
+    Result<std::vector<float>> values = weights.vector(slot);
+    if (!values) {
+      Error e = std::move(values).take_error();
+      e.message = what + ": " + e.message;
+      return e;
+    }
+    if (values.value().size() != vector_width(slot, dims)) {
+      return make_error(Errc::InvalidArgument, strf("%s has %llu values, expected %u", what.c_str(),
+                                                    static_cast<unsigned long long>(values.value().size()), vector_width(slot, dims)));
+    }
+    if (Status s = upload_into_async(standby_vectors[i], kAux, values.value(), after_mark); !s.ok()) {
+      Error e = std::move(s).take_error();
+      e.message = what + ": " + e.message;
+      return e;
+    }
+  }
+  standby_ready = true;
+  return {};
+}
+
+Status H3Block::Impl::activate_prefetched() {
+  if (!standby_ready) return make_error(Errc::Internal, "H3 block: activate_prefetched without a prefetched block");
+  if (Status s = ctx->fence_uploads(); !s.ok()) return stage_error("activate_prefetched", std::move(s).take_error());
+  std::swap(linears, standby_linears);
+  std::swap(vectors, standby_vectors);
+  standby_ready = false;
+  rotation.valid = false;
+  std::uint64_t layers = 0;
+  for (const std::optional<LinearDevice>& layer : linears) {
+    if (layer) ++layers;
+  }
+  decoded.device_layers += layers;  // the same count a reload gives a block of W8A8 layers
+  decoded.int8_layers += layers;
+  return {};
+}
+
 // ====================================================================================================== public
 
 H3Block::H3Block(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -1008,6 +1128,10 @@ DType H3Block::activation() const noexcept { return impl_->act; }
 Result<BlockResult> H3Block::run(const BlockInputs& inputs, bool capture_stages) { return impl_->run(inputs, capture_stages); }
 
 Status H3Block::reload(BlockWeightSource& weights) { return impl_->reload(weights); }
+
+Status H3Block::prefetch(BlockWeightSource& weights, std::uint64_t after_mark) { return impl_->prefetch(weights, after_mark); }
+Status H3Block::activate_prefetched() { return impl_->activate_prefetched(); }
+bool H3Block::has_prefetched() const noexcept { return impl_->standby_ready; }
 
 H3Block::WeightDecodeCounts H3Block::weight_decode_counts() const noexcept { return impl_->decoded; }
 

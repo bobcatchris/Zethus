@@ -45,6 +45,15 @@ struct HipRuntime {
   hipError_t (*malloc)(void**, std::size_t) = nullptr;
   hipError_t (*free)(void*) = nullptr;
   hipError_t (*memcpy_async)(void*, const void*, std::size_t, hipMemcpyKind, hipStream_t) = nullptr;
+  // Pinned host memory and events, for the uploads that overlap the compute (ABI 1.10): a copy stream, a ring of pinned staging
+  // slots, and the events that order the copy stream against the compute stream and tell the host when a slot is free again.
+  hipError_t (*host_malloc)(void**, std::size_t, unsigned int) = nullptr;
+  hipError_t (*host_free)(void*) = nullptr;
+  hipError_t (*event_create_with_flags)(hipEvent_t*, unsigned int) = nullptr;
+  hipError_t (*event_destroy)(hipEvent_t) = nullptr;
+  hipError_t (*event_record)(hipEvent_t, hipStream_t) = nullptr;
+  hipError_t (*event_synchronize)(hipEvent_t) = nullptr;
+  hipError_t (*stream_wait_event)(hipStream_t, hipEvent_t, unsigned int) = nullptr;
   hipError_t (*mem_get_info)(std::size_t*, std::size_t*) = nullptr;
   hipError_t (*runtime_get_version)(int*) = nullptr;
   hipError_t (*driver_get_version)(int*) = nullptr;

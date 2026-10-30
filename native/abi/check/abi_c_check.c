@@ -10,7 +10,7 @@
 #define ZT_ABI_ASSERT(cond) _Static_assert(cond, #cond)
 
 ZT_ABI_ASSERT(sizeof(void*) == 8);
-ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 9u);
+ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 10u);
 
 ZT_ABI_ASSERT(sizeof(zethus_error) == 320);
 ZT_ABI_ASSERT(offsetof(zethus_error, status) == 4);
@@ -93,7 +93,7 @@ ZT_ABI_ASSERT(ZETHUS_OP_GATED_RESIDUAL == 7 && ZETHUS_OP_ADD == 8 && ZETHUS_OP_D
 ZT_ABI_ASSERT(ZETHUS_ROWNORM_SILU == (1u << 5));
 ZT_ABI_ASSERT(offsetof(zethus_backend_api, op_check) == 16 + 13 * 8);
 ZT_ABI_ASSERT(offsetof(zethus_backend_api, op_run) == 16 + 14 * 8);
-ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 15 * 8);
+ZT_ABI_ASSERT(offsetof(zethus_backend_api, op_run) + 8 == 16 + 15 * 8); /* the 1.1 table ends at op_run */
 
 /* ---- 1.3 additions: six new kinds and the transposed convolution's flags; no layout moved ---- */
 ZT_ABI_ASSERT(ZETHUS_OP_CONV_TRANSPOSE == 11 && ZETHUS_OP_SNAKE == 12 && ZETHUS_OP_CLAMP == 13 && ZETHUS_OP_MUL == 14 &&
@@ -110,7 +110,7 @@ ZT_ABI_ASSERT(offsetof(zethus_op_desc, attn_index_query_stride) == 272);
 ZT_ABI_ASSERT(offsetof(zethus_op_desc, attn_head_group) == 280);
 ZT_ABI_ASSERT(ZETHUS_OP_DESC_SIZE_1_4 == 288u); /* the 1.4 layout ends here; the struct has grown since (see 1.5 below) */
 ZT_ABI_ASSERT(offsetof(zethus_op_desc, attn_head_group) + sizeof(int64_t) == ZETHUS_OP_DESC_SIZE_1_4);
-ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 15 * 8); /* the function table did not change */
+ZT_ABI_ASSERT(offsetof(zethus_backend_api, op_run) + 8 == 16 + 15 * 8); /* the 1.1 table ends at op_run */ /* the function table did not change */
 
 /* ---- 1.5 additions: the three tile-order kinds (19 was left unassigned; 1.8 took it) and the Veda geometry appended to
    zethus_op_desc ---- */
@@ -121,13 +121,13 @@ ZT_ABI_ASSERT(offsetof(zethus_op_desc, veda_row_stride) == 304);
 ZT_ABI_ASSERT(offsetof(zethus_op_desc, veda_out_stride) == 312);
 ZT_ABI_ASSERT(offsetof(zethus_op_desc, veda_video_tiles) == 320);
 ZT_ABI_ASSERT(ZETHUS_OP_DESC_SIZE_1_5 == 328u && sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
-ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 15 * 8); /* the function table did not change */
+ZT_ABI_ASSERT(offsetof(zethus_backend_api, op_run) + 8 == 16 + 15 * 8); /* the 1.1 table ends at op_run */ /* the function table did not change */
 
 /* ---- 1.6 additions: DEQUANT_INT8 (23 was left for 1.7); no field, no layout and no table entry moved ---- */
 ZT_ABI_ASSERT(ZETHUS_OP_DEQUANT_INT8 == 24 && ZETHUS_OP_TRIP_POOL + 1 == 23);
 ZT_ABI_ASSERT(ZETHUS_DTYPE_I8 == 5); /* the operation's quantized operand */
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
-ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 15 * 8);
+ZT_ABI_ASSERT(offsetof(zethus_backend_api, op_run) + 8 == 16 + 15 * 8); /* the 1.1 table ends at op_run */
 
 /* ---- 1.7 additions: TILE_SCORES takes the kind 1.6 left free; it reads veda_video_tiles of the 1.5 layout, so no field, no
    layout and no table entry moved ---- */
@@ -135,7 +135,7 @@ ZT_ABI_ASSERT(ZETHUS_OP_TILE_SCORES == 23 && ZETHUS_OP_TILE_SCORES == ZETHUS_OP_
               ZETHUS_OP_TILE_SCORES + 1 == ZETHUS_OP_DEQUANT_INT8);
 ZT_ABI_ASSERT(ZETHUS_DTYPE_F32 == 1 && ZETHUS_DTYPE_BF16 == 3); /* the features and the scores, and the weights */
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
-ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 15 * 8);
+ZT_ABI_ASSERT(offsetof(zethus_backend_api, op_run) + 8 == 16 + 15 * 8); /* the 1.1 table ends at op_run */
 
 /* ---- 1.8 additions: SCATTER_GATED takes kind 19, the hole between the attention kinds and the tile-order kinds; it reads the
    fields SCATTER_TILES reads, so no field, no layout and no table entry moved ---- */
@@ -143,7 +143,7 @@ ZT_ABI_ASSERT(ZETHUS_OP_SCATTER_GATED == 19 && ZETHUS_OP_SCATTER_GATED == ZETHUS
               ZETHUS_OP_SCATTER_GATED + 1 == ZETHUS_OP_GATHER_TILES);
 ZT_ABI_ASSERT(ZETHUS_DTYPE_F32 == 1 && ZETHUS_DTYPE_BF16 == 3 && ZETHUS_DTYPE_I32 == 9); /* the coarse branch, the tensors, the permutation */
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
-ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 15 * 8);
+ZT_ABI_ASSERT(offsetof(zethus_backend_api, op_run) + 8 == 16 + 15 * 8); /* the 1.1 table ends at op_run */
 
 /* ---- 1.9 additions: ROTATE_QUANT_INT8 and DEQUANT_ACC take the two kinds after DEQUANT_INT8; they read the 1.1 fields (rows,
    cols, dtype, aux_dtype, scalar), so no field, no layout and no table entry moved ---- */
@@ -151,7 +151,14 @@ ZT_ABI_ASSERT(ZETHUS_OP_ROTATE_QUANT_INT8 == 25 && ZETHUS_OP_ROTATE_QUANT_INT8 =
               ZETHUS_OP_DEQUANT_ACC == 26 && ZETHUS_OP_DEQUANT_ACC == ZETHUS_OP_ROTATE_QUANT_INT8 + 1);
 ZT_ABI_ASSERT(ZETHUS_DTYPE_I8 == 5 && ZETHUS_DTYPE_I32 == 9 && ZETHUS_DTYPE_F32 == 1 && ZETHUS_DTYPE_BF16 == 3); /* q, acc, the scales, x */
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
-ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 15 * 8);
+ZT_ABI_ASSERT(offsetof(zethus_backend_api, op_run) + 8 == 16 + 15 * 8); /* the 1.1 table ends at op_run */
+
+/* ---- 1.10 additions: three entries appended to the function table after op_run; no kind, field or layout moved ---- */
+ZT_ABI_ASSERT(offsetof(zethus_backend_api, context_mark) == 16 + 15 * 8); /* the first entry past op_run */
+ZT_ABI_ASSERT(offsetof(zethus_backend_api, buffer_upload_async) == 16 + 16 * 8);
+ZT_ABI_ASSERT(offsetof(zethus_backend_api, context_fence_uploads) == 16 + 17 * 8);
+ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 18 * 8);
+ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 
 /* A C translation unit can also drive the error helper. */
 int zethus_abi_c_check_error_init(void) {

@@ -25,7 +25,7 @@ gateway builds for that family's model id, so what runs is what the product woul
 
 usage: h3_gateway_check.py [--family h3_fl2va|h3_fasth3_omni] [--real] [--poststage] [--keyframes none|first|last|both]
                            [--attention MODE] [--watch S] [--join S] [--frames N] [--resolution WxH] [--steps N] [--seed N]
-                           [--cancel-after-steps N] [--timeout S] [--job-id ID] [--tag TAG] [--keep] [--core PATH]"""
+                           [--cancel-after-steps N] [--cancel-delay-ms MS] [--timeout S] [--job-id ID] [--tag TAG] [--keep] [--core PATH]"""
 import argparse
 import base64
 import json
@@ -71,6 +71,10 @@ ap.add_argument("--text-tokens", type=int, default=256, help="CPU mode: the stan
 ap.add_argument("--cancel-after-steps", type=int, default=0,
                 help="--real: cancel when this many denoise steps have finished (0 = run to the end); the latency is measured from "
                      "the moment the cancel is requested to the terminal event")
+ap.add_argument("--cancel-delay-ms", type=float, default=0.0,
+                help="--real with --cancel-after-steps: request the cancel this many milliseconds after that step's event instead of at once, "
+                     "so that it lands that far into the next step (a block of FastH3 Omni is about 270 ms): the latency is a function of where "
+                     "in the step the cancel arrives, and the step boundary is only one of those places")
 ap.add_argument("--timeout", type=float, default=1500.0, help="--real: seconds the whole dispatch may take")
 ap.add_argument("--job-id", default="")
 ap.add_argument("--tag", default="z146_h3_direct")
@@ -270,7 +274,12 @@ try:
     cancel = threading.Event()
     steps_done = [0]
     cancel_requested_at: list[float] = []
+    cancel_armed: list[bool] = []
     terminal_at: list[float] = []
+
+    def request_cancel() -> None:
+        cancel_requested_at.append(time.time())
+        cancel.set()
 
     def emit(event: dict) -> None:
         events.append(event)
@@ -281,9 +290,14 @@ try:
             terminal_at.append(time.time())
         if name == "step_progress" and event.get("phase") == "denoise" and event.get("step_time_s") is not None:
             steps_done[0] = int(event.get("step") or 0)
-            if args.real and args.cancel_after_steps and steps_done[0] >= args.cancel_after_steps and not cancel.is_set():
-                cancel_requested_at.append(time.time())
-                cancel.set()
+            if args.real and args.cancel_after_steps and steps_done[0] >= args.cancel_after_steps and not cancel_armed:
+                cancel_armed.append(True)
+                if args.cancel_delay_ms > 0:
+                    timer = threading.Timer(args.cancel_delay_ms / 1000.0, request_cancel)
+                    timer.daemon = True
+                    timer.start()
+                else:
+                    request_cancel()
         if name in ("vram", "latent_frame"):
             return
         brief = {k: event.get(k) for k in ("event", "status", "phase", "step", "total_steps", "step_time_s", "error", "reason",

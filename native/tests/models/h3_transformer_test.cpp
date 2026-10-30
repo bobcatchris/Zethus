@@ -243,7 +243,10 @@ ZT_TEST(h3_transformer, the_streaming_block_is_loaded_once_per_block_and_not_aga
   const TransformerDims dims = small_model();
   SyntheticModel model(dims);
   host::Context ctx = mock_context();
-  Result<H3Transformer> t = H3Transformer::create(ctx, dims, DType::F32, model);
+  // the original sequence (a model of float32 layers streams nothing ahead, but it would read the next block's source once to find that out)
+  TransformerOptions original;
+  original.prefetch_blocks = false;
+  Result<H3Transformer> t = H3Transformer::create(ctx, dims, DType::F32, model, original);
   ZT_REQUIRE_OK(t);
   ZT_CHECK_EQ(model.block_reads, 1);  // block 0 at creation
   const JobData job = make_job(dims, 51);
@@ -364,8 +367,10 @@ ZT_TEST(h3_transformer, a_cancel_ends_the_call_within_a_layer_and_leaves_the_tra
   polls = 0;
   ZT_REQUIRE_OK(t.value().forward(si));
   const int step_polls = polls;
-  // one poll before each block, plus five layers' and four vectors' reads for each block that is loaded
-  ZT_CHECK_EQ(step_polls, static_cast<int>(dims.blocks) * (1 + 5 + 4));
+  // a block: one poll before it, the reads of its five layers and four vectors, and the two the block asks itself (between the attention and the
+  // feed-forward, and half way through the feed-forward); the step: one after the video patches, one before the sequence goes to the device and
+  // one before each of the two heads
+  ZT_CHECK_EQ(step_polls, static_cast<int>(dims.blocks) * (1 + 5 + 4 + 2) + 4);
   for (int at = 0; at < step_polls; ++at) {
     polls_left = at;
     Result<StepOutputs> cancelled = t.value().forward(si);

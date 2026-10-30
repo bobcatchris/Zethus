@@ -14,6 +14,7 @@
 #include <string>
 #include <system_error>
 
+#include "async_upload_conformance.hpp"
 #include "gemm_conformance_cases.hpp"
 #include "ops_conformance.hpp"
 #include "vendor_modules.hpp"
@@ -85,6 +86,9 @@ ZT_CONFORMANCE_INT32_CASES(ZT_HIP_STATIC_CASE)
 // The ABI 1.1 operations: the shared static rules (what a descriptor must say to be accepted, refused or
 // unsupported, and that a dead context is an InvalidHandle), none of it needing a device.
 ZT_CONFORMANCE_OP_STATIC_CASES(ZT_HIP_STATIC_CASE)
+
+// ABI 1.10: the table carries the three upload entries (the rules around them need a context: hip_gpu_test).
+ZT_CONFORMANCE_ASYNC_STATIC_CASES(ZT_HIP_STATIC_CASE)
 
 // What this plugin's kernels cover, answered statically: float32 and bfloat16 storage for activations and for
 // vectors, in every combination, for every operation. Float16 is not implemented and is refused by name, never

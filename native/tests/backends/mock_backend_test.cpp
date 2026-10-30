@@ -17,6 +17,7 @@
 #include <windows.h>
 #endif
 
+#include "async_upload_conformance.hpp"
 #include "gemm_conformance_cases.hpp"
 #include "ops_conformance.hpp"
 
@@ -66,6 +67,10 @@ ZT_CONFORMANCE_DEVICE_CASES(ZT_MOCK_DEVICE_CASE)
 // The operations of ABI 1.1, through the same two doors.
 ZT_CONFORMANCE_OP_STATIC_CASES(ZT_MOCK_STATIC_CASE)
 ZT_CONFORMANCE_OP_DEVICE_CASES(ZT_MOCK_DEVICE_CASE)
+
+// ABI 1.10: uploads that overlap the compute. The mock copies at once, so these prove the rules; the data movement is the HIP plugin's.
+ZT_CONFORMANCE_ASYNC_STATIC_CASES(ZT_MOCK_STATIC_CASE)
+ZT_CONFORMANCE_ASYNC_DEVICE_CASES(ZT_MOCK_DEVICE_CASE)
 
 // ------------------------------------------------------------------------------------------ the mock itself
 

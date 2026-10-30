@@ -131,6 +131,19 @@ class Context {
   Result<Buffer> allocate(std::uint64_t size_bytes);
   Status upload(const Buffer& dst, std::uint64_t dst_offset_bytes, std::span<const std::byte> data);
   Status download(const Buffer& src, std::uint64_t src_offset_bytes, std::span<std::byte> out);
+
+  // Uploads that overlap the compute (ABI 1.10; the rules are in the block above the function table in backend.h).
+  //
+  // mark: a token for all the work queued so far, never 0, larger than every earlier one.
+  // upload_async: queues the copy on the plugin's copy stream and returns without waiting for it. `data` is read before the call returns, so
+  //   the caller reuses or frees it at once. The copy begins after the work `after_mark` stands for (0: no wait). The buffer is not used by
+  //   anything else until fence_uploads (or synchronize); and it is not named when queued work after `after_mark` uses it.
+  // fence_uploads: what is queued on the compute stream afterwards waits for every copy queued before this call. Does not wait on the host.
+  // Under ZETHUS_OP_PROFILE the copy is drained at once, like every other call.
+  Result<std::uint64_t> mark();
+  Status upload_async(const Buffer& dst, std::uint64_t dst_offset_bytes, std::span<const std::byte> data, std::uint64_t after_mark = 0);
+  Status fence_uploads();
+
   Result<GemmRunReport> gemm(const zethus_gemm_desc& desc, const BufferRef& a, const BufferRef& b, const BufferRef& c);
   // Enqueues one operation (ABI 1.1). `buffers` are the operation's buffers in the order the ABI lists them.
   Status op(const zethus_op_desc& desc, std::span<const BufferRef> buffers);

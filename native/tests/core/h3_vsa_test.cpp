@@ -345,6 +345,7 @@ struct CallOptions {
   bool with_gate{true};
   std::uint32_t head_dim{kDim};
   std::uint32_t tokens_delta{0};
+  const std::function<bool()>* cancel{nullptr};  // AttentionCall::cancel
 };
 
 struct Outcome {
@@ -376,6 +377,7 @@ Outcome attend_layer(host::Context& ctx, H3VsaAttention& module, const Case& c, 
   call.v = &v;
   call.out = &out;
   call.gate = options.with_gate ? &gate : nullptr;
+  call.cancel = options.cancel;
   Outcome o;
   o.status = module.attend(call);
   if (!o.status.ok()) return o;
@@ -642,6 +644,54 @@ ZT_TEST(h3_vsa, chunks_of_one_head_a_repeated_layer_and_a_second_job_give_the_sa
   ZT_CHECK_EQ(chunked->stats().chunk_heads, 1U);
   ZT_CHECK_EQ(chunked->stats().chunks, std::uint64_t{2});
   ZT_CHECK(pieces.out == plain.out);
+}
+
+ZT_TEST(h3_vsa, a_cancel_is_answered_once_a_chunks_scores_are_on_the_host_and_the_job_goes_on) {
+  host::Context ctx = mock_context();
+  const Case c = make_case(2, 34);
+  const vsa::TileLayout layout = layout_of(c, 0.5);
+  const std::uint64_t one_head = layout.num_slots() * kDim * 2;
+  std::unique_ptr<H3VsaAttention> module = make_module(ctx, 0.5, one_head);  // one head a launch: two chunks a layer
+  ZT_REQUIRE_OK(module->begin_job(c.packed, c.veda));
+  const Outcome plain = attend_layer(ctx, *module, c);
+  ZT_REQUIRE_OK(plain.status);
+  ZT_REQUIRE_EQ(module->stats().chunks, std::uint64_t{2});
+
+  int polls = 0, cancel_at = 0;
+  const std::function<bool()> cancel = [&] { return ++polls == cancel_at; };
+  CallOptions o;
+  o.cancel = &cancel;
+
+  // at the first chunk's scores: nothing of the chunk is selected or attended
+  std::uint64_t chunks = module->stats().chunks;
+  polls = 0;
+  cancel_at = 1;
+  ZT_CHECK_ERR_MSG(attend_layer(ctx, *module, c, o).status, Errc::Cancelled, "cancelled with the scores on the host");
+  ZT_CHECK_EQ(polls, 1);
+  ZT_CHECK_EQ(module->stats().chunks, chunks);
+
+  // at the second chunk's: the first chunk was attended and the second was not, and the message says which heads
+  polls = 0;
+  cancel_at = 2;
+  ZT_CHECK_ERR_MSG(attend_layer(ctx, *module, c, o).status, Errc::Cancelled, "heads 1..1");
+  ZT_CHECK_EQ(polls, 2);
+  ZT_CHECK_EQ(module->stats().chunks, chunks + 1);
+
+  // a cancel that is not set is asked once a chunk and the layer is the plain layer's, bit for bit; the cancelled calls left the job usable
+  polls = 0;
+  cancel_at = 0;
+  const Outcome through = attend_layer(ctx, *module, c, o);
+  ZT_REQUIRE_OK(through.status);
+  ZT_CHECK_EQ(polls, 2);
+  ZT_CHECK(through.out == plain.out);
+  module->end_job();
+
+  // and with no cancel handed over nothing is asked
+  ZT_REQUIRE_OK(module->begin_job(c.packed, c.veda));
+  const Outcome unasked = attend_layer(ctx, *module, c);
+  ZT_REQUIRE_OK(unasked.status);
+  ZT_CHECK(unasked.out == plain.out);
+  module->end_job();
 }
 
 // A warm layer's cost at a size where the kernels do nothing: the call as a block makes it (the buffers already on the device), timed per

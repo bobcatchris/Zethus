@@ -62,6 +62,28 @@ class DeviceContext {
   // Both copies are complete when they return: the host pointer is not used afterwards.
   virtual Status upload(void* device_dst, const void* host_src, std::uint64_t bytes) = 0;
   virtual Status download(void* host_dst, const void* device_src, std::uint64_t bytes) = 0;
+
+  // ---- ABI 1.10: uploads that overlap the compute (the rules are in the block above the function table in backend.h). ----
+  //
+  // The adapter numbers the marks and enforces the ordering rules before it calls these (a call that breaks them never reaches the
+  // device), so an implementation only does the work. The defaults are what a backend with one stream does: the copy is made at once,
+  // which satisfies every rule, and there is nothing to wait for. A backend that overlaps copies with compute overrides all three, and
+  // also makes synchronize() and download() wait for its copy stream.
+
+  // Notes that all the work queued so far has the token `token` (never 0, increasing). Must be cheap. A backend that keeps one object per
+  // token may forget the oldest after 64 more.
+  virtual Status mark(std::uint64_t token) {
+    (void)token;
+    return {};
+  }
+  // Queues the copy on a stream of its own, to begin after the work the token `after_mark` stands for (0: no wait; a token the backend
+  // has forgotten: wait for everything queued now). The host source has been read when this returns.
+  virtual Status upload_async(void* device_dst, const void* host_src, std::uint64_t bytes, std::uint64_t after_mark) {
+    (void)after_mark;
+    return upload(device_dst, host_src, bytes);
+  }
+  // Everything queued on the compute stream after this call waits for every copy queued before it. Does not wait on the host.
+  virtual Status fence_uploads() { return {}; }
 };
 
 class GemmRunner {

@@ -164,6 +164,17 @@ if(ZETHUS_ENABLE_HIP)
       GPU
       TIMEOUT 900)
 
+  # buffer_upload_async, context_mark and context_fence_uploads (ABI 1.10) on the card, what only a real second stream can break: the copy waits for
+  # the int8 products the mark stands for (every product of the chain is the old weights' to the bit), the pinned staging ring turns over with every
+  # byte arriving, and a copy and a chain of products queued together overlap (the numbers are printed). Skipped (exit 77) unless the lease-gated
+  # runner holds the lease.
+  zethus_add_test(hip_async_upload_test
+      SOURCES backends/hip_async_upload_test.cpp
+      LIBS zethus_backend_host zethus_backend_kit
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 900)
+
   # Large copies in both directions: exact around the splitting boundaries, and the soak whose shared GPU memory the runner's
   # memory timeline judges (the 256 MiB floor). Skipped (exit 77) unless the lease-gated runner holds the lease.
   zethus_add_test(hip_transfer_test
@@ -492,7 +503,10 @@ zethus_add_test(h3_block_test
 
 # The same block with W8A8 linear layers (Z-148, ABI 1.9): synthetic int8 layers of ConvRot group 256 on the mock plugin, the rotate-quantize /
 # int8 product / dequantize chain against the W8A16 float32 block stage by stage, the choice between the two (source, group, activation, the
-# option and ZETHUS_H3_LINEAR), the product in chunks of rows, the scratch over other lengths, and the reload of int8 rows with its refusals.
+# option and ZETHUS_H3_LINEAR), the product in chunks of rows, the scratch over other lengths, and the reload of int8 rows with its refusals;
+# and the weight streaming that overlaps the compute (ABI 1.10): a chain of blocks prefetched behind each other's runs against the reloaded
+# chain, the refusals of a forgotten mark, and the transformer doing it on a FastH3-shaped synthetic model (steps bit for bit, the fallbacks,
+# a cancel at every point).
 zethus_add_test(h3_w8a8_block_test
     SOURCES models/h3_w8a8_block_test.cpp
     LIBS zethus_h3

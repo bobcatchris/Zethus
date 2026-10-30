@@ -62,7 +62,11 @@ static_assert(offsetof(zethus_op_desc, rows) == 24);
 static_assert(offsetof(zethus_op_desc, eps) == 56);
 static_assert(offsetof(zethus_backend_api, op_check) == 16 + 13 * 8);
 static_assert(offsetof(zethus_backend_api, op_run) == 16 + 14 * 8);
-static_assert(sizeof(zethus_backend_api) == 16 + 15 * 8);
+// ABI 1.10 appended three entries (the uploads that overlap the compute); nothing before them moved.
+static_assert(offsetof(zethus_backend_api, context_mark) == 16 + 15 * 8);
+static_assert(offsetof(zethus_backend_api, buffer_upload_async) == 16 + 16 * 8);
+static_assert(offsetof(zethus_backend_api, context_fence_uploads) == 16 + 17 * 8);
+static_assert(sizeof(zethus_backend_api) == 16 + 18 * 8);
 
 namespace {
 

@@ -76,6 +76,8 @@ HipContext::~HipContext() {
   if (rocblas_.handle != nullptr) (void)rocblas_.api->destroy_handle(rocblas_.handle);
   if (hipblas_.handle != nullptr) (void)hipblas_.api->destroy(hipblas_.handle);
   (void)hip_.stream_synchronize(stream_);
+  destroy_copy_path();  // waits for the copy stream: no copy may still be writing the buffers the adapter frees after this
+  destroy_mark_events();
   for (const auto& [key, loaded] : images_) {
     (void)key;
     if (loaded.module != nullptr) (void)hip_.module_unload(loaded.module);  // the stream is idle: nothing is running its kernels
@@ -261,7 +263,7 @@ Status HipContext::synchronize() {
   if (const hipError_t e = hip_.stream_synchronize(stream_); e != hipSuccess) {
     return hip_failure(hip_, e, "hipStreamSynchronize");
   }
-  return {};
+  return drain_copy_stream();
 }
 
 Result<void*> HipContext::allocate(std::uint64_t bytes) {
@@ -322,7 +324,140 @@ Status HipContext::download(void* host_dst, const void* device_src, std::uint64_
     }
     done += piece;
   } while (done < bytes);
+  return drain_copy_stream();  // ABI 1.10: when a download returns, nothing is in flight
+}
+
+// ------------------------------------------------------------------------- ABI 1.10: uploads that overlap the compute
+
+Status HipContext::mark(std::uint64_t token) {
+  if (Status current = make_current(); !current.ok()) return current;
+  MarkEvent& slot = mark_events_[token % kMarkMemory];
+  if (slot.event == nullptr) {
+    if (const hipError_t e = hip_.event_create_with_flags(&slot.event, hipEventDisableTiming); e != hipSuccess) {
+      slot.event = nullptr;
+      return hip_failure(hip_, e, "hipEventCreateWithFlags");
+    }
+  }
+  // The slot of the token 64 earlier is reused: a wait that was already queued on the old record keeps the state it was queued with.
+  if (const hipError_t e = hip_.event_record(slot.event, stream_); e != hipSuccess) return hip_failure(hip_, e, "hipEventRecord");
+  slot.token = token;
   return {};
+}
+
+Status HipContext::ensure_copy_path() {
+  if (Status current = make_current(); !current.ok()) return current;
+  if (copy_stream_ != nullptr) return {};
+  // Everything or nothing: a failed first call leaves no half made ring behind.
+  const auto fail = [&](hipError_t e, const char* entry_point) {
+    destroy_copy_path();
+    return hip_failure(hip_, e, entry_point);
+  };
+  if (const hipError_t e = hip_.stream_create_with_flags(&copy_stream_, hipStreamNonBlocking); e != hipSuccess) {
+    copy_stream_ = nullptr;
+    return hip_failure(hip_, e, "hipStreamCreateWithFlags");
+  }
+  for (StagingSlot& slot : staging_) {
+    if (const hipError_t e = hip_.host_malloc(&slot.host, static_cast<std::size_t>(kStagingSlotBytes), hipHostMallocDefault);
+        e != hipSuccess) {
+      slot.host = nullptr;
+      return fail(e, "hipHostMalloc");
+    }
+    if (const hipError_t e = hip_.event_create_with_flags(&slot.done, hipEventDisableTiming); e != hipSuccess) {
+      slot.done = nullptr;
+      return fail(e, "hipEventCreateWithFlags");
+    }
+  }
+  for (hipEvent_t* event : {&fence_event_, &tail_event_}) {
+    if (const hipError_t e = hip_.event_create_with_flags(event, hipEventDisableTiming); e != hipSuccess) {
+      *event = nullptr;
+      return fail(e, "hipEventCreateWithFlags");
+    }
+  }
+  next_slot_ = 0;
+  return {};
+}
+
+Status HipContext::upload_async(void* device_dst, const void* host_src, std::uint64_t bytes, std::uint64_t after_mark) {
+  if (Status s = ensure_copy_path(); !s.ok()) return s;
+  if (after_mark != 0) {
+    hipEvent_t wait_on = nullptr;
+    const MarkEvent& known = mark_events_[after_mark % kMarkMemory];
+    if (known.token == after_mark && known.event != nullptr) {
+      wait_on = known.event;
+    } else {
+      // A mark this context has forgotten stands for at least nothing: wait for everything queued on the compute stream so far,
+      // which is more than it stood for and so is safe.
+      if (const hipError_t e = hip_.event_record(tail_event_, stream_); e != hipSuccess) return hip_failure(hip_, e, "hipEventRecord");
+      wait_on = tail_event_;
+    }
+    if (const hipError_t e = hip_.stream_wait_event(copy_stream_, wait_on, 0); e != hipSuccess) {
+      return hip_failure(hip_, e, "hipStreamWaitEvent");
+    }
+  }
+  auto* dst = static_cast<std::byte*>(device_dst);
+  const auto* src = static_cast<const std::byte*>(host_src);
+  std::uint64_t done = 0;
+  while (done < bytes) {
+    const std::uint64_t piece = std::min(kStagingSlotBytes, bytes - done);
+    StagingSlot& slot = staging_[next_slot_];
+    next_slot_ = (next_slot_ + 1) % kStagingSlots;
+    // The DMA engine may still be reading this slot for a copy queued a ring ago: the host is the one thing here that waits.
+    if (slot.in_flight) {
+      if (const hipError_t e = hip_.event_synchronize(slot.done); e != hipSuccess) return hip_failure(hip_, e, "hipEventSynchronize");
+      slot.in_flight = false;
+    }
+    std::memcpy(slot.host, src + done, static_cast<std::size_t>(piece));
+    if (const hipError_t e = hip_.memcpy_async(dst + done, slot.host, static_cast<std::size_t>(piece), hipMemcpyHostToDevice, copy_stream_);
+        e != hipSuccess) {
+      return hip_failure(hip_, e, "hipMemcpyAsync");
+    }
+    if (const hipError_t e = hip_.event_record(slot.done, copy_stream_); e != hipSuccess) return hip_failure(hip_, e, "hipEventRecord");
+    slot.in_flight = true;
+    done += piece;
+  }
+  return {};
+}
+
+Status HipContext::fence_uploads() {
+  if (copy_stream_ == nullptr) return {};  // no asynchronous upload was ever queued
+  if (Status current = make_current(); !current.ok()) return current;
+  if (const hipError_t e = hip_.event_record(fence_event_, copy_stream_); e != hipSuccess) return hip_failure(hip_, e, "hipEventRecord");
+  if (const hipError_t e = hip_.stream_wait_event(stream_, fence_event_, 0); e != hipSuccess) {
+    return hip_failure(hip_, e, "hipStreamWaitEvent");
+  }
+  return {};
+}
+
+Status HipContext::drain_copy_stream() {
+  if (copy_stream_ == nullptr) return {};
+  if (const hipError_t e = hip_.stream_synchronize(copy_stream_); e != hipSuccess) {
+    return hip_failure(hip_, e, "hipStreamSynchronize");
+  }
+  for (StagingSlot& slot : staging_) slot.in_flight = false;
+  return {};
+}
+
+void HipContext::destroy_copy_path() noexcept {
+  if (copy_stream_ != nullptr) (void)hip_.stream_synchronize(copy_stream_);
+  for (hipEvent_t* event : {&fence_event_, &tail_event_}) {
+    if (*event != nullptr) (void)hip_.event_destroy(*event);
+    *event = nullptr;
+  }
+  for (StagingSlot& slot : staging_) {
+    if (slot.done != nullptr) (void)hip_.event_destroy(slot.done);
+    if (slot.host != nullptr) (void)hip_.host_free(slot.host);
+    slot = StagingSlot{};
+  }
+  if (copy_stream_ != nullptr) (void)hip_.stream_destroy(copy_stream_);
+  copy_stream_ = nullptr;
+  next_slot_ = 0;
+}
+
+void HipContext::destroy_mark_events() noexcept {
+  for (MarkEvent& slot : mark_events_) {
+    if (slot.event != nullptr) (void)hip_.event_destroy(slot.event);
+    slot = MarkEvent{};
+  }
 }
 
 }  // namespace zethus::hip

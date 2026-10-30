@@ -5,13 +5,16 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <optional>
+#include <string_view>
 #include <utility>
 
 #include "ltx25_device.hpp"
 #include "ltx25_stage_ops.hpp"
 #include "zethus/core/h3_pdd.hpp"
+#include "zethus/core/poll_site.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
 
@@ -30,7 +33,9 @@ namespace {
 using host::BufferRef;
 using ltx25::detail::code;
 using ltx25::detail::decode;
+using ltx25::detail::decode_into;
 using ltx25::detail::encode;
+using ltx25::detail::encode_into;
 using ltx25::detail::kAux;
 using ltx25::detail::kAuxBytes;
 using ltx25::detail::LinearDevice;
@@ -158,7 +163,7 @@ class PollingSource final : public BlockWeightSource {
 
  private:
   Status poll() {
-    if (cancel_ && cancel_()) return make_error(Errc::Cancelled, "H3 transformer: cancelled " + where_);
+    if (ask_cancel(cancel_, "weights")) return make_error(Errc::Cancelled, "H3 transformer: cancelled " + where_);
     return {};
   }
   // The poll of a layer whose rows were just asked for (and refused) was made then.
@@ -224,6 +229,14 @@ struct H3Transformer::Impl {
   std::optional<H3Block> block;
   std::uint32_t loaded{kNone};  // the index of the model block whose weights the streaming block holds
   H3Block::WeightDecodeCounts counted;  // the block's decode counts already put into a step's timings
+  // Weight streaming that overlaps the compute (TransformerOptions::prefetch_blocks): set when a block turned out not to stream ahead, after which
+  // every block of every step is reloaded the original way.
+  bool prefetch_refused{false};
+  bool prefetch_wanted() const {
+    if (!options.prefetch_blocks || prefetch_refused) return false;
+    const char* text = std::getenv("ZETHUS_H3_PREFETCH");  // a diagnostic, read at every step
+    return text == nullptr || std::string_view(text) != "0";
+  }
 
   struct Slot {
     std::optional<host::Buffer> buffer;
@@ -248,7 +261,15 @@ struct H3Transformer::Impl {
   std::optional<Job> job;
 
   Error wrap(const char* what, Error e) const { return ops.stage_error(what, std::move(e)); }
-  bool cancelled() const { return options.cancel && options.cancel(); }
+  bool cancelled(const char* site) const { return ask_cancel(options.cancel, site); }
+  // A poll inside the host's long stretches, the embeddings and the heads (each is a download of hundreds of megabytes and a loop over it,
+  // a third of a second of a step in all, with nothing queued behind it that a cancel would have to wait for): true ends the call with
+  // Errc::Cancelled.
+  Status cancel_point(const char* where) {
+    if (!cancelled(where)) return {};
+    (void)ctx->synchronize();
+    return make_error(Errc::Cancelled, strf("H3 transformer: cancelled %s", where));
+  }
   std::uint64_t hidden_width() const noexcept { return dims.block.hidden; }
   std::uint64_t row_bytes() const noexcept { return hidden_width() * dtype_size(act); }
 
@@ -260,8 +281,23 @@ struct H3Transformer::Impl {
   Result<const host::Buffer*> ensure(Slot& slot, std::uint64_t bytes);
   Result<std::vector<float>> download(const host::Buffer& buffer, DType type, std::uint64_t elements);
   Result<std::vector<float>> linear32(const LinearDevice& layer, std::span<const float> input, std::uint64_t rows);
+  // The product of linear32 left on the device (float32 [rows, layer.out], in the scratch of the small linears), not downloaded.
+  Result<const host::Buffer*> linear32_device(const LinearDevice& layer, std::span<const float> input, std::uint64_t rows);
   Result<std::vector<float>> head32(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows);
   Status put_rows(Job& j, std::uint64_t first_row, std::span<const float> values);
+  // The long host passes over a matrix of the sequence's size, a slice of rows at a time with a poll between the slices (cancel_point).
+  Status stage_rows(Job& j, std::uint64_t first_row, const host::Buffer& src, std::uint64_t rows, const char* where, std::vector<float>* keep);
+  Status widen_rows(const host::Buffer& narrow, const host::Buffer& wide, std::uint64_t rows, const float* factor, const float* shift,
+                    const char* where);
+  // Rows per slice, for rows of `row_bytes_f32` float32 bytes: a slice is some 24 MiB of float32 unless the options say otherwise, a few
+  // milliseconds of a pass over it
+  static constexpr std::uint64_t kSliceBytes = std::uint64_t{24} << 20;
+  std::uint64_t slice_rows(std::uint64_t row_bytes_f32) const {
+    const std::uint64_t bytes = options.host_slice_bytes != 0 ? options.host_slice_bytes : kSliceBytes;
+    return std::max<std::uint64_t>(1, bytes / std::max<std::uint64_t>(1, row_bytes_f32));
+  }
+  std::vector<float> slice_floats;  // the slices' scratch, kept between slices and steps
+  std::vector<std::byte> slice_bytes;
   Result<std::vector<float>> embed_time(std::span<const float> timesteps);
   std::vector<float> curve_embedding(std::span<const float> timesteps) const;
   Result<std::vector<float>> block_modulation(std::uint32_t index, std::span<const float> temb, std::size_t timesteps);
@@ -271,6 +307,11 @@ struct H3Transformer::Impl {
   Status refine_text(Job& j, std::span<const float> states);
   Status begin_job(const JobInputs& in);
   Status stream_block(std::uint32_t index, StepTimings& timings);
+  // The streaming that overlaps the compute: queues block `index`'s weights behind the work already queued (the copies begin after `after_mark`)
+  // and returns at once; Unsupported when the block's layers are not all W8A8 layers (prefetch_refused is then set). activate_block switches the
+  // device to the block the last prefetch staged.
+  Status prefetch_block(std::uint32_t index, std::uint64_t after_mark, StepTimings& timings);
+  Status activate_block(std::uint32_t index, StepTimings& timings);
   Status check_plans(const StepInputs& step) const;
   Result<std::vector<float>> run_head(int which, const host::Buffer& source, std::uint64_t rows, std::span<const double> plan);
   Status final_layer(Job& j, std::span<const float> temb, std::uint32_t rows, std::uint32_t audio_row, std::uint32_t video_row, const StepInputs& step,
@@ -301,13 +342,19 @@ Result<std::vector<float>> H3Transformer::Impl::download(const host::Buffer& buf
 }
 
 // out[rows, layer.out] = input[rows, layer.in] . weight^T + bias, all float32, through the float32 scratch.
-Result<std::vector<float>> H3Transformer::Impl::linear32(const LinearDevice& layer, std::span<const float> input, std::uint64_t rows) {
+Result<const host::Buffer*> H3Transformer::Impl::linear32_device(const LinearDevice& layer, std::span<const float> input, std::uint64_t rows) {
   Result<const host::Buffer*> in = ensure(slots.in32, rows * layer.in * sizeof(float));
   if (!in) return std::move(in).take_error();
   Result<const host::Buffer*> out = ensure(slots.out32, rows * layer.out * sizeof(float));
   if (!out) return std::move(out).take_error();
   if (Status s = ops32.upload_into(*in.value(), DType::F32, input); !s.ok()) return std::move(s).take_error();
   if (Status s = ops32.linear(layer, *in.value(), rows, *out.value(), DType::F32); !s.ok()) return std::move(s).take_error();
+  return out;
+}
+
+Result<std::vector<float>> H3Transformer::Impl::linear32(const LinearDevice& layer, std::span<const float> input, std::uint64_t rows) {
+  Result<const host::Buffer*> out = linear32_device(layer, input, rows);
+  if (!out) return std::move(out).take_error();
   return download(*out.value(), DType::F32, rows * layer.out);
 }
 
@@ -328,6 +375,65 @@ Status H3Transformer::Impl::put_rows(Job& j, std::uint64_t first_row, std::span<
                                            static_cast<unsigned long long>(first_row), j.staging.size()));
   }
   std::memcpy(j.staging.data() + at, bytes.data(), bytes.size());
+  return {};
+}
+
+// What put_rows(first_row, download of `src`) does, for a float32 matrix [rows, hidden] that is on the device, without ever holding the matrix on the
+// host: each slice is downloaded, rounded into its place in the staging, and followed by a poll. The values are the same ones (one rounding each,
+// the same function), only the stretches are shorter. `keep`, when given, receives the float32 values too (the observer's copy).
+Status H3Transformer::Impl::stage_rows(Job& j, std::uint64_t first_row, const host::Buffer& src, std::uint64_t rows, const char* where,
+                                       std::vector<float>* keep) {
+  const std::uint64_t D = hidden_width();
+  if (src.size_bytes() < rows * D * sizeof(float)) {
+    return make_error(Errc::Internal, strf("H3 transformer: %llu embedding rows of %llu values do not fit the %llu bytes the projection left",
+                                           static_cast<unsigned long long>(rows), static_cast<unsigned long long>(D),
+                                           static_cast<unsigned long long>(src.size_bytes())));
+  }
+  const std::uint64_t at = first_row * row_bytes();
+  if (at + rows * row_bytes() > j.staging.size()) {
+    return make_error(Errc::Internal, strf("H3 transformer: %llu rows at row %llu overrun the staging of %zu bytes",
+                                           static_cast<unsigned long long>(rows), static_cast<unsigned long long>(first_row), j.staging.size()));
+  }
+  if (keep != nullptr) keep->resize(static_cast<std::size_t>(rows * D));
+  const std::uint64_t slice = slice_rows(D * sizeof(float));
+  for (std::uint64_t r = 0; r < rows; r += slice) {
+    const std::uint64_t n = std::min(slice, rows - r);
+    slice_floats.resize(static_cast<std::size_t>(n * D));
+    if (Status s = ctx->download(src, r * D * sizeof(float), std::as_writable_bytes(std::span<float>(slice_floats))); !s.ok()) return s;
+    const std::span<std::byte> place = std::span<std::byte>(j.staging).subspan(static_cast<std::size_t>(at + r * row_bytes()),
+                                                                               static_cast<std::size_t>(n * row_bytes()));
+    encode_into(act, slice_floats, place);
+    if (keep != nullptr) std::memcpy(keep->data() + r * D, slice_floats.data(), slice_floats.size() * sizeof(float));
+    if (r + n < rows) {
+      if (Status s = cancel_point(where); !s.ok()) return s;
+    }
+  }
+  return {};
+}
+
+// wide[rows, hidden] (float32) = narrow[rows, hidden] (the activation type), widened and, when `factor` is given, then row * factor + shift as two
+// float32 operations (the engine's mul_ and add_, rounded each): the head's input, formed a slice of rows at a time with a poll after each.
+Status H3Transformer::Impl::widen_rows(const host::Buffer& narrow, const host::Buffer& wide, std::uint64_t rows, const float* factor,
+                                       const float* shift, const char* where) {
+  const std::uint64_t D = hidden_width();
+  const std::uint64_t slice = slice_rows(D * sizeof(float));
+  for (std::uint64_t r = 0; r < rows; r += slice) {
+    const std::uint64_t n = std::min(slice, rows - r);
+    slice_bytes.resize(static_cast<std::size_t>(n * row_bytes()));
+    if (Status s = ctx->download(narrow, r * row_bytes(), slice_bytes); !s.ok()) return s;
+    slice_floats.resize(static_cast<std::size_t>(n * D));
+    decode_into(act, slice_bytes, slice_floats);
+    if (factor != nullptr) {
+      for (std::uint64_t k = 0; k < n; ++k) {
+        float* row = slice_floats.data() + k * D;
+        for (std::uint64_t c = 0; c < D; ++c) row[c] = row[c] * factor[c] + shift[c];
+      }
+    }
+    if (Status s = ctx->upload(wide, r * D * sizeof(float), std::as_bytes(std::span<const float>(slice_floats))); !s.ok()) return s;
+    if (r + n < rows) {
+      if (Status s = cancel_point(where); !s.ok()) return s;
+    }
+  }
   return {};
 }
 
@@ -583,7 +689,7 @@ Status H3Transformer::Impl::refine_text(Job& j, std::span<const float> states) {
 
     std::optional<H3Block> refiner;
     for (std::uint32_t i = 0; i < dims.refiner_blocks; ++i) {
-      if (cancelled()) {
+      if (cancelled("before a refiner block")) {
         (void)ctx->synchronize();
         return make_error(Errc::Cancelled, strf("H3 transformer: cancelled before refiner block %u", i));
       }
@@ -717,6 +823,27 @@ Status H3Transformer::Impl::stream_block(std::uint32_t index, StepTimings& timin
   return {};
 }
 
+Status H3Transformer::Impl::prefetch_block(std::uint32_t index, std::uint64_t after_mark, StepTimings& timings) {
+  const auto decoding = Clock::now();
+  const std::unique_ptr<BlockWeightSource> source = weights->block_source(index);
+  PollingSource polled(*source, options.cancel, strf("while reading block %u", index));
+  Status s = block->prefetch(polled, after_mark);
+  timings.decode_s += seconds_since(decoding);
+  if (!s.ok() && s.error().code == Errc::Unsupported) prefetch_refused = true;
+  return s;
+}
+
+Status H3Transformer::Impl::activate_block(std::uint32_t index, StepTimings& timings) {
+  if (Status s = block->activate_prefetched(); !s.ok()) return wrap(strf("block %u", index).c_str(), std::move(s).take_error());
+  loaded = index;
+  ++timings.prefetched_blocks;
+  const H3Block::WeightDecodeCounts counts = block->weight_decode_counts();
+  timings.device_decoded_layers += counts.device_layers - counted.device_layers;
+  timings.host_decoded_layers += counts.host_layers - counted.host_layers;
+  counted = counts;
+  return {};
+}
+
 Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
   if (!job) return make_error(Errc::InvalidArgument, "H3 transformer: forward needs a job (begin_job)");
   const auto started = Clock::now();
@@ -779,22 +906,35 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
   if (Status s = note("time_embedding", temb.value()); !s.ok()) return std::move(s).take_error();
 
   // the target's patch embeddings go into the staging beside the text and keyframe rows, and the whole sequence to the device
+  // (the embeddings stay on the device after their product and come back a slice of rows at a time, into the staging: see stage_rows)
   {
     Result<std::vector<float>> tokens = patchify_video(video_latent, F, H, W);
     if (!tokens) return std::move(tokens).take_error();
-    Result<std::vector<float>> embeds = linear32(*video_patch, tokens.value(), layout.video_rows);
+    if (Status s = cancel_point("after the video patches"); !s.ok()) return std::move(s).take_error();
+    Result<const host::Buffer*> embeds = linear32_device(*video_patch, tokens.value(), layout.video_rows);
     if (!embeds) return wrap("video embedding", std::move(embeds).take_error());
-    if (Status s = put_rows(j, layout.video_start, embeds.value()); !s.ok()) return std::move(s).take_error();
-    if (Status s = note("video_embeds", embeds.value()); !s.ok()) return std::move(s).take_error();
+    std::vector<float> kept;  // the observer's copy, made only for an observer
+    if (Status s = stage_rows(j, layout.video_start, *embeds.value(), layout.video_rows, "with video embeddings on the host",
+                              options.observe ? &kept : nullptr);
+        !s.ok()) {
+      return std::move(s).take_error();
+    }
+    if (Status s = note("video_embeds", kept); !s.ok()) return std::move(s).take_error();
   }
   {
     Result<std::vector<float>> tokens = pack_audio(audio_latent, A);
     if (!tokens) return std::move(tokens).take_error();
-    Result<std::vector<float>> embeds = linear32(*audio_patch, tokens.value(), layout.audio_rows);
+    Result<const host::Buffer*> embeds = linear32_device(*audio_patch, tokens.value(), layout.audio_rows);
     if (!embeds) return wrap("audio embedding", std::move(embeds).take_error());
-    if (Status s = put_rows(j, layout.audio_start, embeds.value()); !s.ok()) return std::move(s).take_error();
-    if (Status s = note("audio_embeds", embeds.value()); !s.ok()) return std::move(s).take_error();
+    std::vector<float> kept;
+    if (Status s = stage_rows(j, layout.audio_start, *embeds.value(), layout.audio_rows, "with audio embeddings on the host",
+                              options.observe ? &kept : nullptr);
+        !s.ok()) {
+      return std::move(s).take_error();
+    }
+    if (Status s = note("audio_embeds", kept); !s.ok()) return std::move(s).take_error();
   }
+  if (Status s = cancel_point("before the sequence goes to the device"); !s.ok()) return std::move(s).take_error();
   if (Status s = ctx->upload(*j.hidden, 0, j.staging); !s.ok()) return wrap("hidden", std::move(s).take_error());
   if (options.observe) {
     if (Status s = note("hidden", decode(act, j.staging)); !s.ok()) return std::move(s).take_error();
@@ -811,10 +951,16 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
   run.rope = &*j.rope;
   run.attention = options.attention;
   run.provider = options.provider;
+  run.cancel = &options.cancel;  // the block asks it where its queue is shortest (BlockInputs::cancel)
   std::vector<float> modulation;
   const std::size_t timestep_rows = rows.value().values.size();
+  // Streaming that overlaps the compute: block i + 1's weights are queued as soon as block i's work is, into the set block i - 1 read, so its
+  // copies wait for what the mark taken after block i - 1's run stands for. Block 0 is always loaded the original way (the device is idle at
+  // the start of a step), and a block that cannot stream ahead turns the rest of the step back to the original sequence.
+  bool ahead = prefetch_wanted();
+  std::uint64_t mark_before = 0;
   for (std::uint32_t i = 0; i < dims.blocks; ++i) {
-    if (cancelled()) {
+    if (cancelled("before a block")) {
       (void)ctx->synchronize();  // leave nothing queued behind the caller
       return make_error(Errc::Cancelled, strf("H3 transformer: cancelled before block %u", i));
     }
@@ -825,17 +971,48 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
       modulation = std::move(made).value();
       run.modulation = modulation;
     }
-    if (Status s = stream_block(i, timings); !s.ok()) {
+    if (ahead && i > 0 && block->has_prefetched()) {
+      if (Status s = activate_block(i, timings); !s.ok()) return std::move(s).take_error();
+    } else if (Status s = stream_block(i, timings); !s.ok()) {
       if (s.error().code == Errc::Cancelled) (void)ctx->synchronize();
       return std::move(s).take_error();
     }
     run.layer = i;
     Result<BlockResult> done = block->run(run, false);
-    if (!done) return wrap(strf("block %u", i).c_str(), std::move(done).take_error());
+    if (!done) {
+      // a cancel the block answered itself stopped part way through its stages: what they queued is still on the device
+      if (done.error().code == Errc::Cancelled) (void)ctx->synchronize();
+      return wrap(strf("block %u", i).c_str(), std::move(done).take_error());
+    }
     if (options.observe && (!options.observe_block || options.observe_block(i))) {
       Result<std::vector<float>> values = download(*j.hidden, act, T * D);
       if (!values) return wrap(strf("block %u", i).c_str(), std::move(values).take_error());
       if (Status s = note(strf("block.%u", i), values.value()); !s.ok()) return std::move(s).take_error();
+    }
+    if (ahead && i + 1 < dims.blocks) {
+      // A cancel is not made to wait for the next block's weights to be read: asked before the host begins on them (the check at the top of
+      // the next turn comes after, and the queue it then waits for is the same one)
+      if (cancelled("after a block")) {
+        (void)ctx->synchronize();
+        return make_error(Errc::Cancelled, strf("H3 transformer: cancelled after block %u", i));
+      }
+      Result<std::uint64_t> mark = ctx->mark();
+      if (!mark) return wrap(strf("block %u", i).c_str(), std::move(mark).take_error());
+      if (Status queued = prefetch_block(i + 1, mark_before, timings); !queued.ok()) {
+        if (queued.error().code != Errc::Unsupported) {
+          if (queued.error().code == Errc::Cancelled) (void)ctx->synchronize();
+          return std::move(queued).take_error();
+        }
+        ahead = false;  // this block's layers are not all W8A8 layers: the original sequence from here on
+      }
+      mark_before = mark.value();
+      // A job that can be cancelled has the device finish this block before the next one's work is queued behind it (the weights just queued
+      // for the next block copy while it runs, and the host's share of reading them was made while it ran): a cancel is then answered with a
+      // segment of a block queued at the most, where without this the next block's first half would stand behind the end of this one.
+      if (options.cancel) {
+        if (Status s = ctx->synchronize(); !s.ok()) return wrap(strf("block %u", i).c_str(), std::move(s).take_error());
+        if (cancelled("with a block drained")) return make_error(Errc::Cancelled, strf("H3 transformer: cancelled after block %u", i));
+      }
     }
   }
   {
@@ -886,6 +1063,7 @@ Status H3Transformer::Impl::check_plans(const StepInputs& step) const {
 Result<std::vector<float>> H3Transformer::Impl::run_head(int which, const host::Buffer& source, std::uint64_t rows, std::span<const double> plan) {
   Result<std::vector<float>> values = head32(which == 0 ? *audio_head : *video_head, source, rows);
   if (!values || plan.empty()) return values;
+  if (Status s = cancel_point("between a head's two products"); !s.ok()) return std::move(s).take_error();
 
   const PddHead& stack = which == 0 ? *audio_pdd : *video_pdd;
   Result<PddFused> fused = fuse_pdd_head(stack, plan);
@@ -959,6 +1137,7 @@ Status H3Transformer::Impl::final_layer(Job& j, std::span<const float> temb, std
   std::vector<float> outputs[2];
   for (int h = 0; h < 2; ++h) {
     const Head& head = heads[h];
+    if (Status s = cancel_point(h == 0 ? "before the audio head" : "before the video head"); !s.ok()) return s;
     Result<const host::Buffer*> norm = ensure(*head.norm, head.rows * row_bytes());
     if (!norm) return wrap(head.what, std::move(norm).take_error());
     zethus_op_desc d = ops.op_desc(ZETHUS_OP_ROW_NORM, act, head.rows, D);
@@ -973,19 +1152,15 @@ Status H3Transformer::Impl::final_layer(Job& j, std::span<const float> temb, std
       if (Status s = ops.run_op(d, {{&*j.hidden, head.first * row_bytes()}, {norm.value(), 0}, {&*final_norm, 0}}); !s.ok()) {
         return wrap(head.what, std::move(s).take_error());
       }
-      Result<std::vector<float>> wide = download(*norm.value(), act, head.rows * D);
-      if (!wide) return wrap(head.what, std::move(wide).take_error());
       const float* shift = modulation.data() + (head.scale_row - 1) * D;
       const float* scale = modulation.data() + head.scale_row * D;
       std::vector<float> factor(D);
       for (std::uint64_t c = 0; c < D; ++c) factor[c] = 1.0F + scale[c];
-      for (std::uint64_t r = 0; r < head.rows; ++r) {
-        float* row = wide.value().data() + r * D;
-        for (std::uint64_t c = 0; c < D; ++c) row[c] = row[c] * factor[c] + shift[c];
-      }
       Result<const host::Buffer*> staged = ensure(*head.norm32, head.rows * D * sizeof(float));
       if (!staged) return wrap(head.what, std::move(staged).take_error());
-      if (Status s = ops32.upload_into(*staged.value(), DType::F32, wide.value()); !s.ok()) return wrap(head.what, std::move(s).take_error());
+      if (Status s = widen_rows(*norm.value(), *staged.value(), head.rows, factor.data(), shift, "with a head's rows on the host"); !s.ok()) {
+        return s;
+      }
       source = staged.value();
     } else {
       d.flags = ZETHUS_ROWNORM_RMS | ZETHUS_ROWNORM_WEIGHT | ZETHUS_ROWNORM_SCALE | ZETHUS_ROWNORM_SCALE_PLUS_ONE | ZETHUS_ROWNORM_SHIFT;
@@ -999,11 +1174,11 @@ Status H3Transformer::Impl::final_layer(Job& j, std::span<const float> temb, std
       }
       if (act != DType::F32) {
         // the engine takes the narrow normalized rows to float32 before the float32 head
-        Result<std::vector<float>> wide = download(*norm.value(), act, head.rows * D);
-        if (!wide) return wrap(head.what, std::move(wide).take_error());
         Result<const host::Buffer*> staged = ensure(*head.norm32, head.rows * D * sizeof(float));
         if (!staged) return wrap(head.what, std::move(staged).take_error());
-        if (Status s = ops32.upload_into(*staged.value(), DType::F32, wide.value()); !s.ok()) return wrap(head.what, std::move(s).take_error());
+        if (Status s = widen_rows(*norm.value(), *staged.value(), head.rows, nullptr, nullptr, "with a head's rows on the host"); !s.ok()) {
+          return s;
+        }
         source = staged.value();
       }
     }

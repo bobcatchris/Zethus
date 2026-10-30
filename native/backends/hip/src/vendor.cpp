@@ -132,6 +132,13 @@ Result<const HipRuntime*> load_hip_runtime() {
   ZETHUS_RESOLVE(*table, malloc, "hipMalloc");
   ZETHUS_RESOLVE(*table, free, "hipFree");
   ZETHUS_RESOLVE(*table, memcpy_async, "hipMemcpyAsync");
+  ZETHUS_RESOLVE(*table, host_malloc, "hipHostMalloc");
+  ZETHUS_RESOLVE(*table, host_free, "hipHostFree");
+  ZETHUS_RESOLVE(*table, event_create_with_flags, "hipEventCreateWithFlags");
+  ZETHUS_RESOLVE(*table, event_destroy, "hipEventDestroy");
+  ZETHUS_RESOLVE(*table, event_record, "hipEventRecord");
+  ZETHUS_RESOLVE(*table, event_synchronize, "hipEventSynchronize");
+  ZETHUS_RESOLVE(*table, stream_wait_event, "hipStreamWaitEvent");
   ZETHUS_RESOLVE(*table, mem_get_info, "hipMemGetInfo");
   ZETHUS_RESOLVE(*table, runtime_get_version, "hipRuntimeGetVersion");
   ZETHUS_RESOLVE(*table, driver_get_version, "hipDriverGetVersion");

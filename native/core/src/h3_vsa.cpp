@@ -13,6 +13,7 @@
 #include <thread>
 #include <utility>
 
+#include "zethus/core/poll_site.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/runtime/strutil.hpp"
 
@@ -440,6 +441,11 @@ Status H3VsaAttention::Impl::run_chunk(const AttentionCall& call, std::uint32_t 
     const Status downloaded = ctx->download(*scratch.scores, 0, std::span<std::byte>(reinterpret_cast<std::byte*>(scores_host.data()), score_count * kF32Bytes));
     stats.wait_ms += milliseconds_since(started);
     if (Status s = stage("scores download", downloaded); !s.ok()) return s;
+  }
+  // The device has just caught up with everything queued before the scores (the block's projections and this chunk's pooling): the one
+  // point of the layer where a cancel costs no queue to wait for, and the host's selection and the attention after it are still to come.
+  if (ask_cancel(call.cancel, "with the scores on the host")) {
+    return make_error(Errc::Cancelled, strf("VSA layer %u heads %u..%u: cancelled with the scores on the host", call.layer, first, first + count - 1));
   }
 
   // The coarse branch, queued now so that it runs on the device while the host selects: softmax over every tile of each score row (in

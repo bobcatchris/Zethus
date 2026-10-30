@@ -22,11 +22,11 @@ inline constexpr std::size_t kAuxBytes = sizeof(float);
 
 inline zethus_dtype code(DType t) noexcept { return static_cast<zethus_dtype>(t); }
 
-// float32 values stored as `type` (float32, bfloat16 or float16, one round to nearest even), and back.
-inline std::vector<std::byte> encode(DType type, std::span<const float> values) {
-  std::vector<std::byte> out(values.size() * dtype_size(type));
+// float32 values stored as `type` (float32, bfloat16 or float16, one round to nearest even), and back. The `_into` forms write where the caller
+// says (`out` holds exactly the values' share of bytes, or the bytes' share of values) and allocate nothing; the others are the same loops.
+inline void encode_into(DType type, std::span<const float> values, std::span<std::byte> out) {
   switch (type) {
-    case DType::F32: std::memcpy(out.data(), values.data(), out.size()); break;
+    case DType::F32: std::memcpy(out.data(), values.data(), values.size() * sizeof(float)); break;
     case DType::BF16:
       for (std::size_t i = 0; i < values.size(); ++i) {
         const std::uint16_t h = f32_to_bf16(values[i]);
@@ -40,11 +40,15 @@ inline std::vector<std::byte> encode(DType type, std::span<const float> values) 
       }
       break;
   }
+}
+
+inline std::vector<std::byte> encode(DType type, std::span<const float> values) {
+  std::vector<std::byte> out(values.size() * dtype_size(type));
+  encode_into(type, values, out);
   return out;
 }
 
-inline std::vector<float> decode(DType type, std::span<const std::byte> bytes) {
-  std::vector<float> out(bytes.size() / dtype_size(type));
+inline void decode_into(DType type, std::span<const std::byte> bytes, std::span<float> out) {
   switch (type) {
     case DType::F32: std::memcpy(out.data(), bytes.data(), out.size() * sizeof(float)); break;
     case DType::BF16:
@@ -62,6 +66,11 @@ inline std::vector<float> decode(DType type, std::span<const std::byte> bytes) {
       }
       break;
   }
+}
+
+inline std::vector<float> decode(DType type, std::span<const std::byte> bytes) {
+  std::vector<float> out(bytes.size() / dtype_size(type));
+  decode_into(type, bytes, out);
   return out;
 }
 

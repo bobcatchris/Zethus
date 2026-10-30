@@ -1,5 +1,5 @@
 /*
- * Zethus backend plugin ABI, version 1.9.
+ * Zethus backend plugin ABI, version 1.10.
  *
  * A backend plugin is a shared library (zethus_backend_<name>.dll or libzethus_backend_<name>.so)
  * that exports exactly one symbol, zethus_backend_get_api. The host calls it with the ABI revision it
@@ -29,6 +29,8 @@
  *     query functions that take no context are thread safe.
  *   - Work on a context is ordered on one stream. zethus_backend_api::buffer_download and
  *     zethus_backend_api::context_synchronize block until all earlier work on that context finished.
+ *     (1.10 adds one thing outside that order: buffer_upload_async copies on a second stream, and the rules
+ *     for it are in the block above the function table.)
  *   - Creating a context is the first operation that may touch the vendor runtime (and so a GPU).
  *     zethus_backend_get_api, describe, the implementation queries, gemm_check and op_check never do.
  *
@@ -77,6 +79,11 @@
  *        them is the GEMM of 1.0 over I8 x I8 -> I32, so a layer is never decoded to float weights: the int8 rows of the checkpoint
  *        stay as they are on the card. Both use the 1.1 fields of zethus_op_desc, so the descriptor and the function table did not
  *        change.
+ *   1.10 Uploads that overlap the work on the stream, for a host that streams the weights of the next block of a model to the card
+ *        while the current block computes: context_mark (a token for the work queued so far), buffer_upload_async (a copy on a
+ *        second stream, ordered after a mark, whose source is read before the call returns) and context_fence_uploads (what is queued
+ *        afterwards on the compute stream waits for the copies). Three entries appended to the function table. A backend with one
+ *        stream satisfies the rules by making the copy at once, so the mock and any plugin built on the shared kit need no device code.
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -89,7 +96,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 9u
+#define ZETHUS_ABI_VERSION_MINOR 10u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -832,6 +839,42 @@ typedef struct zethus_op_desc {
   int64_t veda_video_tiles; /* TRIP_POOL: the leading tiles to pool (the video tiles; the global tiles follow); TILE_SCORES: the tiles scored */
 } zethus_op_desc;
 
+/*
+ * ABI 1.10. Uploads that overlap the work on the stream. buffer_upload is ordered with everything else on the context's stream and does
+ * not return before its copy is done, so a host that streams the weights of block n + 1 while block n computes pays the copy's time on
+ * top of the compute's. The three functions at the end of the table separate the two: the copy runs on a stream of its own, and the host
+ * says in terms of marks (the ABI does not show streams) how the copy is ordered against the compute.
+ *
+ * context_mark          Writes a token for all the work queued on the context so far (gemm_run, op_run, uploads) to *out_mark. A token
+ *                       is not 0, and a later call returns a larger one. A plugin remembers the last 64 tokens at least; an older one is
+ *                       still honoured (the copy it is passed to begins after at least what had been queued then) but, for the second
+ *                       rule below, it counts as 0.
+ *
+ * buffer_upload_async   Queues the copy of size_bytes host bytes into dst at dst_offset_bytes and returns without waiting for it. The
+ *                       source is read before the call returns (the plugin stages it in memory of its own), so the host reuses or frees
+ *                       src at once and the plugin keeps no pointer to it. The copy begins after the work that had been queued when
+ *                       after_mark was returned has finished; after_mark 0 asks for no wait. A token the context never returned is
+ *                       InvalidArgument. Copies are ordered among themselves in the order of the calls. A copy of 0 bytes is accepted
+ *                       and does nothing. The host does not learn when the copy is done: it calls context_fence_uploads, or
+ *                       context_synchronize.
+ *
+ * context_fence_uploads Everything queued on the context's stream after this call starts after every copy queued before it. The call
+ *                       does not wait on the host.
+ *
+ * Rules. A plugin checks them on every call and answers a violation with ZETHUS_ERROR_INVALID_ARGUMENT (the refused call queues
+ * nothing). A backend with a single stream copies at once and so satisfies them trivially, but it refuses the same calls, so a host that
+ * runs on one backend runs on every backend.
+ *   - Use after upload. A buffer that is the destination of a buffer_upload_async no fence has covered (no context_fence_uploads and no
+ *     context_synchronize since) is not read or written by gemm_run, op_run, buffer_upload or buffer_download.
+ *   - Overwrite after use. A buffer that gemm_run, op_run or buffer_upload used after after_mark was returned (after the last
+ *     context_synchronize or buffer_download, when after_mark is 0) is not the destination of buffer_upload_async: the copy could
+ *     overtake the work that reads the buffer.
+ *   - buffer_free of a buffer with a copy in flight waits for the copy, and context_destroy for every copy.
+ *   - context_synchronize and buffer_download wait for the copy stream too: when they return nothing is in flight.
+ * The memory a plugin stages sources in is its own and bounded (the HIP plugin uses a ring of pinned host memory of 64 MiB at most, and
+ * the call waits for a free part of it when the copies in flight hold all of it), so a host with more bytes to move calls more often.
+ */
+
 /* ----------------------------------------------------------------------------------- function table */
 
 typedef struct zethus_backend_api {
@@ -879,6 +922,13 @@ typedef struct zethus_backend_api {
      lists, in that order; buffer_count must equal their number. */
   zethus_status (*op_run)(zethus_context* ctx, const zethus_op_desc* desc, const zethus_buffer_ref* buffers,
                           uint32_t buffer_count, zethus_error* err);
+
+  /* ---- ABI 1.10. A host that only needs 1.9 never reads past op_run. The rules are in the block above the table. ---- */
+
+  zethus_status (*context_mark)(zethus_context* ctx, uint64_t* out_mark, zethus_error* err);
+  zethus_status (*buffer_upload_async)(zethus_context* ctx, zethus_buffer dst, uint64_t dst_offset_bytes,
+                                       const void* src, uint64_t size_bytes, uint64_t after_mark, zethus_error* err);
+  zethus_status (*context_fence_uploads)(zethus_context* ctx, zethus_error* err);
 } zethus_backend_api;
 
 /*

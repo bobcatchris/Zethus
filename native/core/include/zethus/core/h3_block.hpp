@@ -37,6 +37,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -187,6 +188,10 @@ struct AttentionCall {
   // block's activation type with the same row stride as q: set only when the provider said it wants it (AttentionProvider::wants_gate),
   // null otherwise. Valid for the call, never kept.
   const host::Buffer* gate{nullptr};
+  // The caller's cancel (BlockInputs::cancel; null when it has none), for a provider whose layer waits on the device or works on the host
+  // between two stretches of queued operations: asked where little is queued, true ends the call with Errc::Cancelled and whatever was
+  // queued stays queued (the caller synchronizes). A provider that never asks is as correct, and a cancel then waits for its layer.
+  const std::function<bool()>* cancel{nullptr};
 };
 
 // The attention of one layer, supplied by whoever owns it: the sparse (Veda, VSA) modules live behind this. State that spans a forward or a
@@ -227,6 +232,15 @@ struct BlockInputs {
   // Attention::Provided: the provider (not owned; must outlive the call) and the block's index in the transformer, which it is told.
   AttentionProvider* provider{nullptr};
   std::uint32_t layer{0};
+  // The caller's cancel (not owned; must outlive the call). A block's whole queue is hundreds of milliseconds of device work that a cancel
+  // can only wait for, so a run that was given one keeps its queue short and asks it where the queue is shortest: handed to the provider
+  // (AttentionCall::cancel), which asks it once its scores have come to the host; and, after the device has finished the attention (the run
+  // waits for it), asked between the attention and the feed-forward and again half way through the feed-forward (after waiting for the first
+  // product and the activation). The waits leave the device idle for the few launches the host makes to queue what follows, and the values are
+  // the same bit for bit. True ends the run with Errc::Cancelled; what was queued stays queued (nothing, at the two asks the run waits for),
+  // the caller synchronizes (H3Transformer does), and the block can run again afterwards. A run without a cancel queues as far ahead as it
+  // likes and never waits.
+  const std::function<bool()>* cancel{nullptr};
 };
 
 class H3Block {
@@ -268,6 +282,25 @@ class H3Block {
     std::uint64_t int8_layers{0};
   };
   WeightDecodeCounts weight_decode_counts() const noexcept;
+
+  // Weight streaming that overlaps the compute (ABI 1.10). reload waits for the device and then moves the next block's weights while the
+  // device idles; this moves them while the device still computes, into a second set of device buffers:
+  //
+  //   prefetch(source, after_mark)   queues the layers and vectors of `source` on the plugin's copy stream into the standby set and returns
+  //                                  without waiting for the copy (the source is read before it returns, so it may be freed at once). The
+  //                                  copy begins after the work `after_mark` stands for (Context::mark; 0 asks for no wait): the standby
+  //                                  set is the one the block before the current one read, so the mark is the one taken after that run.
+  //   activate_prefetched()          the next run uses the prefetched set: the compute stream waits for the copy (it does not block the
+  //                                  host) and the two sets swap roles, so the set that just ran is the next prefetch's target.
+  //
+  // Only for a block whose every layer is a W8A8 layer (the weights go up as they lie in the checkpoint, nothing decodes): anything else
+  // is Unsupported and the caller reloads. The first prefetch allocates the second set (about one block of device memory more). A
+  // prefetch that finds one not yet activated replaces it (the copies are ordered, so the later block wins), and reload may be called at
+  // any time: it synchronizes, which also ends a copy in flight, and touches the set the runs read, not the prefetched one. On an
+  // error nothing is staged (has_prefetched is false) and the standby set holds part of the new block, which no run reads.
+  Status prefetch(BlockWeightSource& weights, std::uint64_t after_mark);
+  Status activate_prefetched();
+  bool has_prefetched() const noexcept;
 
   // Runs the block on one sequence. With capture_stages the intermediate tensors come back too, in the order the engine golden lists
   // them ("adaln" as [6, rows, hidden], "n1", "qkv" as [T, 3 * inner], "qn", "kn", "qr", "kr", "probs" [heads, T, T] for the dense

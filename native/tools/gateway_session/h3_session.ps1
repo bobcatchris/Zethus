@@ -12,6 +12,12 @@
 #                                    h3_session.ps1 -Tag z148_taps -Family h3_fasth3_omni -Attention auto -CancelAfterSteps 1 `
 #                                      -ReuseText Temp\ipc_staging\h3-e2e -Taps Temp\golden\taps_native -TapBlocks 0,1,2,3,5,8,12,16,24,32,40,49
 #   cancel at the third step:        h3_session.ps1 -Tag z146_h3_cancel -Attention flash -CancelAfterSteps 3
+#   cancel 700 ms into the fourth step (the cancel lands in a different place of the step for each delay; the core's
+#   cancel_latency_ms is in run.log), and where the job went without asking whether it was cancelled (-PollGauge: the stretches by the two
+#   places they lie between, the longest of them, and for a cancelled job the place the cancel was seen and the teardown after it):
+#                                    h3_session.ps1 -Tag z148_cancel -Family h3_fasth3_omni -Attention auto -CancelAfterSteps 3 `
+#                                      -CancelDelayMs 700 -ReuseText Temp\ipc_staging\h3-e2e -JobId z148-cancel `
+#                                      -PollGauge Temp\gateway_session\z148_cancel\poll_gauge.json
 #   the f32 precision reference on the staged text of an earlier run:
 #                                    h3_session.ps1 -Tag z146_h3_f32 -Attention sdpa -Activation f32 -JobId h3-e2e-f32 `
 #                                      -ReuseText Temp\ipc_staging\h3-e2e -SaveLatentsAs native_f32 -AlsoCompare native_flash
@@ -24,6 +30,7 @@ param(
     [int]$Frames = 0,                 # pixel frames; 0 = the family's reference workload: 22 is the Z-143 anchor's clip (7 latent frames), 175 FastH3's; 145 is 37 latent frames, the Veda plan's t37
     [string]$Resolution = "832x480",
     [int]$CancelAfterSteps = 0,
+    [double]$CancelDelayMs = 0,       # with -CancelAfterSteps: the cancel is requested this long after that step's event, so it lands that far into the next step
     [switch]$Poststage,
     [string]$JobId = "",              # the staging directory's name (Temp\ipc_staging\<JobId>); default h3-e2e
     [string]$ReuseText = "",          # a staging directory whose text states are staged again, skipping the Qwen encode
@@ -33,6 +40,7 @@ param(
     [string]$Taps = "",               # a directory: the core writes the first model call's tensors there (ZETHUS_H3_TAPS), one file each
     [string]$TapBlocks = "",          # the blocks whose output the taps keep, "0,1,2,24,49"; empty = every block (a long call)
     [string]$OpProfile = "",          # a file: the core measures every GEMM, operation and transfer of the denoise loop there (ZETHUS_OP_PROFILE); every call is followed by a synchronize, so the steps are slower
+    [string]$PollGauge = "",          # a file: the core writes there how long the job went without asking whether it was cancelled, by phase and step (ZETHUS_POLL_GAUGE); the steps are not slower
     [int]$TimeoutSec = 1500
 )
 $ErrorActionPreference = 'Continue'
@@ -54,13 +62,15 @@ try {
     $env:ZETHUS_GPU_LEASE_HELD = '1'
     $env:ZETHUS_PYTHON = $py
     $env:TEMP = Join-Path $root 'Temp'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
-    Remove-Item Env:ZETHUS_H3_TAPS, Env:ZETHUS_H3_TAP_BLOCKS, Env:ZETHUS_OP_PROFILE -ErrorAction SilentlyContinue
+    Remove-Item Env:ZETHUS_H3_TAPS, Env:ZETHUS_H3_TAP_BLOCKS, Env:ZETHUS_OP_PROFILE, Env:ZETHUS_POLL_GAUGE -ErrorAction SilentlyContinue
     if ($Taps) { $env:ZETHUS_H3_TAPS = $Taps; if ($TapBlocks) { $env:ZETHUS_H3_TAP_BLOCKS = $TapBlocks } }
     if ($OpProfile) { $env:ZETHUS_OP_PROFILE = (Join-Path $root $OpProfile) }
+    if ($PollGauge) { $env:ZETHUS_POLL_GAUGE = (Join-Path $root $PollGauge) }
     $argList = @("$PSScriptRoot\h3_gateway_check.py", '--real', '--tag', $Tag, '--family', $Family, '--attention', $Attention, '--keyframes', $Keyframes,
                  '--steps', "$Steps", '--frames', "$Frames", '--resolution', $Resolution, '--timeout', "$TimeoutSec")
     if ($Poststage) { $argList += '--poststage' }
     if ($CancelAfterSteps -gt 0) { $argList += @('--cancel-after-steps', "$CancelAfterSteps") }
+    if ($CancelDelayMs -gt 0) { $argList += @('--cancel-delay-ms', "$CancelDelayMs") }
     if ($JobId) { $argList += @('--job-id', $JobId) }
     if ($ReuseText) { $argList += @('--reuse-text', $ReuseText) }
     if ($Activation) { $argList += @('--activation', $Activation) }
@@ -77,7 +87,7 @@ finally {
     Start-Sleep -Seconds 2
     python tools/ops/gpu_lease.py release --agent cursor
     # the lease is gone: a shell that kept these would let a later test believe it still held one, and tap the next run
-    Remove-Item Env:ZETHUS_GPU_LEASE_HELD, Env:ZETHUS_H3_TAPS, Env:ZETHUS_H3_TAP_BLOCKS, Env:ZETHUS_OP_PROFILE -ErrorAction SilentlyContinue
+    Remove-Item Env:ZETHUS_GPU_LEASE_HELD, Env:ZETHUS_H3_TAPS, Env:ZETHUS_H3_TAP_BLOCKS, Env:ZETHUS_OP_PROFILE, Env:ZETHUS_POLL_GAUGE -ErrorAction SilentlyContinue
     python tools/ops/gpu_lease.py status 2>&1 | Out-File "$log\lease_status_after.txt"
     "session done; exit=$exit; logs: $log"
 }
