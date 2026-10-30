@@ -43,6 +43,7 @@ await esbuild.build({
       'export * from "@/lib/shotTiming";',
       'export * from "@/lib/engineProvenance";',
       'export * from "@/lib/enhancedPrompt";',
+      'export * from "@/lib/unloadOutcome";',
       'export * from "@/store/useZethusStore";',
     ].join("\n"),
     resolveDir: path.join(frontend, "src"),
@@ -827,6 +828,63 @@ check("HardwareDock renders 1-click Unload GPU button", /className="hw-unload-bt
 check("HardwareDock disables unload button during active generation", /disabled=\{isGenerating \|\| isUnloading\}/.test(dockSrc));
 check("HardwareStatusPill flyout also provides Unload GPU action", /onUnload && \(/.test(pillSrc) && /className="hw-unload-btn"[\s\S]{0,250}Unload GPU/.test(pillSrc));
 check("useEngineStore recognises manual_unload event", /event\.event === "manual_unload"/.test(engineSrc));
+
+// --- Z-167: what the click established -----------------------------------------------------------------------
+// The route answers 200 in three situations (main.py:447-470). The first cut read all three as success, so the
+// settings panel printed a released-GPU line when no worker was running. The rules are judged against the
+// engine's own vocabulary, read out of main.py, rather than against the strings the panel happens to use.
+console.log("\n== what the unload click established (Z-167) ==");
+check(
+  "the engine still distinguishes no_worker from a release",
+  /"status":\s*"no_worker",\s*"unloaded":\s*False/.test(mainPySrc)
+);
+check(
+  "the engine still reports an unconfirmed dispatch separately",
+  /"status":\s*"unload_dispatched"/.test(mainPySrc) && /await_unload_ack\(fut,\s*timeout=5\.0\)/.test(mainPySrc)
+);
+check(
+  "a 200 with unloaded:false is not success",
+  lib.unloadOutcome({ ok: true, status: "no_worker", unloaded: false }).tone === "refused" &&
+    /worker is not running/.test(lib.unloadOutcome({ ok: true, status: "no_worker", unloaded: false }).text)
+);
+check(
+  "the flag alone is enough, whatever the status says",
+  lib.unloadOutcome({ ok: true, status: "unloaded", unloaded: false }).tone === "refused"
+);
+check(
+  "an unconfirmed dispatch is not a release",
+  lib.unloadOutcome({ ok: true, status: "unload_dispatched", unloaded: true }).tone === "dispatched"
+);
+const released = lib.unloadOutcome({
+  ok: true,
+  status: "unloaded",
+  unloaded: true,
+  family: "h3_fl2va",
+  unload_s: 0.078,
+  vram_before_mb: 12345,
+  vram_after_mb: 210,
+});
+check("a release names the family", released.tone === "released" && /h3_fl2va/.test(released.text), released.text);
+check("a release quotes the worker's own seconds", /0\.078 s/.test(released.text), released.text);
+check(
+  "a release quotes both VRAM readings",
+  /12,345/.test(released.text) && /210 MB/.test(released.text),
+  released.text
+);
+check(
+  "a release with no measurements invents none",
+  !/null|NaN|undefined/.test(lib.unloadOutcome({ ok: true, status: "unloaded", unloaded: true }).text)
+);
+check(
+  "a refused HTTP answer carries the gateway's detail",
+  lib.unloadOutcome({ ok: false, error: "Cannot unload GPU while job abc is running" }).text ===
+    "Cannot unload GPU while job abc is running"
+);
+check("both panels use the same rules", /unloadOutcome\(res\)/.test(dockSrc) && /unloadOutcome\(res\)/.test(hardwareSrc));
+check(
+  "neither panel hardcodes a success sentence",
+  !/GPU unloaded/.test(hardwareSrc) && !/GPU unloaded/.test(dockSrc)
+);
 
 
 console.log(`\n${failures === 0 ? "PASS" : "FAIL"}  probe_attention_telemetry_ui: ${failures} failure${failures === 1 ? "" : "s"}`);

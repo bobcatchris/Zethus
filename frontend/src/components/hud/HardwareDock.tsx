@@ -2,6 +2,7 @@ import { useState } from "react";
 import { PowerOff } from "lucide-react";
 import { HardwareStatusPill } from "@/components/hud/HardwareStatusPill";
 import { dispatchUnloadGpu } from "@/lib/gateway";
+import { unloadOutcome, type UnloadOutcome } from "@/lib/unloadOutcome";
 import { useEngineStore } from "@/store/useEngineStore";
 import { useZethusStore } from "@/store/useZethusStore";
 
@@ -21,19 +22,18 @@ export function HardwareDock() {
     telemetry?.status === "decoding_vae";
 
   const [isUnloading, setIsUnloading] = useState(false);
-  const [unloadError, setUnloadError] = useState<string | null>(null);
+  const [unload, setUnload] = useState<UnloadOutcome | null>(null);
 
   const handleUnload = async () => {
     if (isGenerating || isUnloading) return;
     setIsUnloading(true);
-    setUnloadError(null);
+    setUnload(null);
     try {
+      // The route answers 200 even when there was no worker to unload, so the sentence comes from the
+      // outcome rules rather than from `ok` (Z-167).
       const res = await dispatchUnloadGpu();
-      if (!res.ok) {
-        setUnloadError(res.error || "Unload failed");
-      } else {
-        await useEngineStore.getState().refreshHealth();
-      }
+      setUnload(unloadOutcome(res));
+      if (res.ok) await useEngineStore.getState().refreshHealth();
     } finally {
       setIsUnloading(false);
     }
@@ -64,12 +64,25 @@ export function HardwareDock() {
           <PowerOff className="size-3" aria-hidden="true" />
           <span>{isUnloading ? "Unloading..." : "Unload GPU"}</span>
         </button>
-        {unloadError && (
-          <span className="text-[10px] text-red-400 truncate max-w-[120px]" title={unloadError}>
-            {unloadError}
-          </span>
-        )}
       </div>
+      {/* What the click established, on its own line so the sentence wraps in the 240 px sidebar
+          (`index.css --sidebar-w`) instead of being truncated to an ellipsis. */}
+      {unload && (
+        <p
+          className={`px-0.5 text-[10px] leading-tight ${UNLOAD_TONE_CLASS[unload.tone]}`}
+          title={unload.text}
+          data-unload-tone={unload.tone}
+        >
+          {unload.text}
+        </p>
+      )}
     </div>
   );
 }
+
+/** Tone per outcome: a refusal is not an error the user caused, so it reads as a warning, not a red failure. */
+const UNLOAD_TONE_CLASS: Record<UnloadOutcome["tone"], string> = {
+  released: "text-[var(--text-3)]",
+  dispatched: "text-amber-400",
+  refused: "text-amber-400",
+};

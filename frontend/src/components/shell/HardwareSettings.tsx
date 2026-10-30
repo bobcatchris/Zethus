@@ -10,6 +10,7 @@
 import { useEffect, useState } from "react";
 import { Cpu, PowerOff } from "lucide-react";
 import { dispatchUnloadGpu } from "@/lib/gateway";
+import { unloadOutcome, type UnloadOutcome } from "@/lib/unloadOutcome";
 import {
   attentionChipLabel,
   attentionHint,
@@ -42,20 +43,17 @@ export function HardwareSettings() {
   }, [fetchSettings]);
 
   const [isUnloading, setIsUnloading] = useState(false);
-  const [unloadStatus, setUnloadStatus] = useState<string | null>(null);
+  const [unload, setUnload] = useState<UnloadOutcome | null>(null);
 
   const handleUnload = async () => {
     if (isUnloading) return;
     setIsUnloading(true);
-    setUnloadStatus(null);
+    setUnload(null);
     try {
+      // Same rules as the dock (Z-167): a 200 from this route can mean "no worker was running".
       const res = await dispatchUnloadGpu();
-      if (!res.ok) {
-        setUnloadStatus(res.error || "Unload failed");
-      } else {
-        setUnloadStatus("GPU unloaded");
-        await useEngineStore.getState().refreshHealth();
-      }
+      setUnload(unloadOutcome(res));
+      if (res.ok) await useEngineStore.getState().refreshHealth();
     } finally {
       setIsUnloading(false);
     }
@@ -92,7 +90,7 @@ export function HardwareSettings() {
           {profileLockNote(settings)}
         </p>
         <p className="text-[11px] leading-snug text-muted-foreground">{profileHint(settings.memory_profile)}</p>
-        <div className="pt-1 flex items-center gap-2">
+        <div className="pt-1 space-y-1">
           <button
             type="button"
             onClick={handleUnload}
@@ -103,8 +101,17 @@ export function HardwareSettings() {
             <PowerOff className="size-3" aria-hidden="true" />
             <span>{isUnloading ? "Unloading..." : "Unload GPU"}</span>
           </button>
-          {unloadStatus && (
-            <span className="text-[10px] text-muted-foreground">{unloadStatus}</span>
+          {unload && (
+            <p
+              className={cn(
+                "text-[10px] leading-snug",
+                unload.tone === "released" ? "text-muted-foreground" : "text-amber-400"
+              )}
+              title={unload.text}
+              data-unload-tone={unload.tone}
+            >
+              {unload.text}
+            </p>
           )}
         </div>
       </div>

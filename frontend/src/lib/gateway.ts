@@ -423,10 +423,18 @@ export async function dispatchEnhancePrompt(
   }
 }
 
-/** Ask the engine to unload any resident pipeline and free VRAM caches (Z-164). */
+/**
+ * Ask the engine to unload any resident pipeline and free VRAM caches (Z-164).
+ *
+ * This is transport only: `ok` means the route answered 2xx, not that anything was released. The route answers
+ * 200 with `unloaded: false` when no worker is running, so the meaning of the answer belongs to
+ * `lib/unloadOutcome.ts` (Z-167) and not here.
+ */
 export async function dispatchUnloadGpu(): Promise<{
   ok: boolean;
   status?: string;
+  unloaded?: boolean;
+  message?: string;
   family?: string | null;
   unload_s?: number;
   vram_before_mb?: number | null;
@@ -446,6 +454,8 @@ export async function dispatchUnloadGpu(): Promise<{
     return {
       ok: true,
       status: data.status,
+      unloaded: data.unloaded,
+      message: data.message,
       family: data.family,
       unload_s: data.unload_s,
       vram_before_mb: data.vram_before_mb,
