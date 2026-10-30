@@ -892,6 +892,26 @@ def resolved_attention_mode(receipt: dict) -> str:
     return "auto"
 
 
+def request_resolution(request: dict) -> tuple[int | None, int | None]:
+    """The width and height a request asked for, from either shape the tree writes.
+
+    The generation proof writes one string (`"832x480"`); a request that carries explicit `width`/`height`
+    integers is read directly. Anything else returns `(None, None)`, so the geometry rule fails instead of
+    guessing an orientation from a half-populated block.
+    """
+    text = str(request.get("resolution") or "").strip().lower()
+    if "x" in text:
+        width, _, height = text.partition("x")
+        try:
+            return int(width), int(height)
+        except ValueError:
+            pass
+    width, height = request.get("width"), request.get("height")
+    if all(isinstance(v, int) and not isinstance(v, bool) for v in (width, height)):
+        return width, height
+    return None, None
+
+
 def validate_receipt(baseline: dict, receipt: dict, anchor: dict | None = None,
                      plan: dict | None = None, receipt_base: Path | None = None) -> list[tuple[str, bool, str]]:
     """Structural, timing, quality and speed gates for one completion receipt against the baseline."""
@@ -927,6 +947,33 @@ def validate_receipt(baseline: dict, receipt: dict, anchor: dict | None = None,
     missing_fields = sorted(expected_fields - set(receipt))
     rule("the receipt carries the claim's receipt fields", not missing_fields,
          f"missing={missing_fields}" + (" (native: phases read from the timing block)" if view else ""))
+
+    # -- the receipt ran the workload the baseline froze ------------------------------------------------
+    # Every rule below this one asks whether the run was *good*. These ask whether it was the same job. A
+    # receipt that is fast, clean and inside tolerance for a 22-frame 8-step run at seed 1234 says nothing
+    # about a 175-frame workload, and every ceiling it was measured against belongs to the frozen one - so a
+    # receipt for the wrong workload is not a weaker pass, it is not evidence at all. The request block is
+    # read strictly: a receipt that does not state a frozen field fails, because the gate cannot show the
+    # workload ran and "presumably it did" is how a frozen baseline quietly stops meaning anything.
+    frozen = baseline.get("frozen") or {}
+    request = receipt.get("request") or {}
+    for field in ("steps", "seed", "frames"):
+        expected = frozen.get(field)
+        if expected is None:
+            continue
+        recorded = request.get(field)
+        try:
+            matches = int(recorded) == int(expected)
+        except (TypeError, ValueError):
+            matches = False
+        rule(f"the receipt ran the baseline's frozen {field} ({expected})", matches,
+             f"request {field}={recorded!r} frozen={expected}")
+    want_w, want_h = request_resolution(frozen)
+    got_w, got_h = request_resolution(request)
+    rule(f"the receipt ran the baseline's frozen geometry ({want_w}x{want_h})",
+         (got_w, got_h) == (want_w, want_h) and want_w is not None,
+         f"request {request.get('resolution') or (request.get('width'), request.get('height'))!r} "
+         f"-> {got_w}x{got_h}")
 
     # -- a native session's parity evidence must be about this session ------------------------------------
     # The core cites a sibling comparison rather than embedding it, so the citation is checked twice: the file
@@ -1518,6 +1565,7 @@ def receipt_self_tests(baseline: dict, plan: dict | None = None) -> None:
     if "veda_predictor" not in native:
         routes["veda_predictor"] = "not_used"  # a family with no predictor reports it not_used
     family = baseline.get("family") or ""
+    frozen = baseline.get("frozen") or {}
     kernels = ["hip.gemm", "hip.ops", "hip.veda"] if family != "h3_fasth3_omni" \
         else ["hip.gemm", "hip.ops", "hip.vsa"]
     good = {
@@ -1525,6 +1573,12 @@ def receipt_self_tests(baseline: dict, plan: dict | None = None) -> None:
         "outcome": "job_completed",
         "execution_mode": "hybrid",
         "attention_mode": "auto",
+        "request": {
+            "steps": frozen.get("steps"),
+            "seed": frozen.get("seed"),
+            "frames": frozen.get("frames"),
+            "resolution": f"{frozen.get('width')}x{frozen.get('height')}",
+        },
         "component_routes": routes,
         "kernel_ids": kernels,
         "vram_shared_mb": 0.0,
@@ -1573,6 +1627,14 @@ def receipt_self_tests(baseline: dict, plan: dict | None = None) -> None:
     broken("a nonzero shared spill", lambda r: r["vram"].__setitem__("peak_shared_spill_mb", 64.0))
     broken("a failed job outcome", lambda r: r.__setitem__("outcome", "job_failed"))
     broken("a non-hybrid execution mode", lambda r: r.__setitem__("execution_mode", "native"))
+    broken("a receipt measured at a different seed",
+           lambda r: r["request"].__setitem__("seed", 4321))
+    broken("a receipt that ran a different frame count",
+           lambda r: r["request"].__setitem__("frames", int(frozen.get("frames") or 22) + 1))
+    broken("a receipt run at a different resolution",
+           lambda r: r["request"].__setitem__("resolution", "1280x720"))
+    broken("a receipt that does not say what workload it ran",
+           lambda r: r.pop("request"))
     broken("a dense-flash run above its wider ceiling",
            lambda r: (r.__setitem__("attention_mode", "flash"),
                       r["timing"]["step_times_s"].__setitem__(-1, dense_flash_max * 1.3)))
@@ -1734,7 +1796,9 @@ def native_session_self_tests(baseline: dict, plan: dict, routes: dict, kernels:
             "schema": NATIVE_SESSION_SCHEMA,
             "outcome": "COMPLETED",
             "core": {"backend": "hip"},
-            "request": {"family": family, "steps": 8},
+            "request": {"family": family, "steps": 8, "seed": 1234,
+                        "frames": (baseline.get("frozen") or {}).get("frames", 22),
+                        "resolution": "832x480"},
             "os_counters": {"core": {"peak_dedicated_mb": 8551.4, "peak_shared_mb": 41.3},
                             "worker": {"peak_dedicated_mb": 6175.3, "peak_shared_mb": 200.0}},
             "result": {
@@ -1793,6 +1857,10 @@ def native_session_self_tests(baseline: dict, plan: dict, routes: dict, kernels:
         if fasth3:
             broken("a qualification stamp with no committed claim",
                    lambda r: r["result"].__setitem__("qualification", "e2e_verified"))
+        broken("a native session that ran a different frame count",
+               lambda r: r["request"].__setitem__("frames", int(r["request"]["frames"]) - 3))
+        broken("a native session with no request block",
+               lambda r: r.pop("request"))
 
         # The envelope is what judges a sparse pair: a cosine of 0.80 fails the dense 0.95 floor and is
         # admitted by the sparse envelope (0.70). Each family is judged on its own branch, which is the point.
