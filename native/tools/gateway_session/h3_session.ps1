@@ -1,8 +1,11 @@
 # One leased MiniMax H3 session in the gateway's own functions: lease -> h3_gateway_check.py --real (HIP core, the product's
 # text pre-stage, the core's run, the post-stage, the latent comparison with the Z-143 anchor) -> release.
 #
-# The script starts and stops the core itself (a rehearsal claim and a rehearsal route copy in Temp let the route be granted
-# before native/qualification/h3_fl2va.json exists: nothing is committed, and the official run is not this one). Needs the ROCm
+# The script starts and stops the core itself. The core takes the claims the repository commits (native/qualification), so a job's
+# qualification stamp is what the tree carries for the family (h3_fasth3_omni has no claim: build_verified), and a rehearsal copy of the
+# route table in Temp asks for that same state, so the route is granted without promoting anything; -RehearsalClaim is the older way (a
+# claim of e2e_verified under Temp, never committed, which makes the core stamp the job with a state the tree does not carry), and the
+# session receipt's `claims` field says which was used. The official run is not this one. Needs the ROCm
 # interpreter (ZETHUS_PYTHON, default G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe) and a built HIP core (native\tools\build.ps1
 # -Preset windows-msvc-hip-release); do not rebuild the HIP core while this runs (the exe is locked).
 #
@@ -32,6 +35,7 @@ param(
     [int]$CancelAfterSteps = 0,
     [double]$CancelDelayMs = 0,       # with -CancelAfterSteps: the cancel is requested this long after that step's event, so it lands that far into the next step
     [switch]$Poststage,
+    [switch]$RehearsalClaim,          # grant the route with a claim of e2e_verified written under Temp (the older behaviour; the stamp then backs nothing)
     [string]$JobId = "",              # the staging directory's name (Temp\ipc_staging\<JobId>); default h3-e2e
     [string]$ReuseText = "",          # a staging directory whose text states are staged again, skipping the Qwen encode
     [string]$Activation = "",         # f32: the exact-arithmetic reference (needs -Attention sdpa); default bf16
@@ -69,6 +73,7 @@ try {
     $argList = @("$PSScriptRoot\h3_gateway_check.py", '--real', '--tag', $Tag, '--family', $Family, '--attention', $Attention, '--keyframes', $Keyframes,
                  '--steps', "$Steps", '--frames', "$Frames", '--resolution', $Resolution, '--timeout', "$TimeoutSec")
     if ($Poststage) { $argList += '--poststage' }
+    if ($RehearsalClaim) { $argList += '--rehearsal-claim' }
     if ($CancelAfterSteps -gt 0) { $argList += @('--cancel-after-steps', "$CancelAfterSteps") }
     if ($CancelDelayMs -gt 0) { $argList += @('--cancel-delay-ms', "$CancelDelayMs") }
     if ($JobId) { $argList += @('--job-id', $JobId) }

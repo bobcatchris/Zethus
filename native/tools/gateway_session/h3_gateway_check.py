@@ -13,8 +13,11 @@ Two modes, the same code path:
 What it runs, all of it the repo's own code: the job as backend/app/main.py makes it (GenerateRequest's defaults and the key
 mapping of the generate handler); engine_bridge.dispatch_generate (the route decision against the live core's capabilities,
 h3_hybrid.h3_prestage with the real staging writer and the real CPU noise tape drawn with the job's seed, the repo's own
-ZethusCoreClient._generate_spec, the core's door); and h3_hybrid.h3_poststage. A rehearsal claim and a rehearsal copy of the
-route table, both under Temp and never committed, let the route be granted before the qualification stamp exists.
+ZethusCoreClient._generate_spec, the core's door); and h3_hybrid.h3_poststage. The core takes the claims the repository commits
+(native/qualification), so a job's qualification stamp is what the tree carries for the family (h3_fl2va: e2e_verified; h3_fasth3_omni:
+build_verified until its latent envelope is ratified and a claim is committed). A rehearsal copy of the route table, under Temp and never
+committed, asks for that same state, so the route is granted without promoting anything; --rehearsal-claim is the older way (a claim of
+e2e_verified under Temp), kept for a run that needs the stamp.
 
 It also states, from the pre-stage's own return value, whether dispatch_generate will run the VAE post-stage, because that is
 decided by staged["hybrid_components"] and not by the route table.
@@ -25,7 +28,8 @@ gateway builds for that family's model id, so what runs is what the product woul
 
 usage: h3_gateway_check.py [--family h3_fl2va|h3_fasth3_omni] [--real] [--poststage] [--keyframes none|first|last|both]
                            [--attention MODE] [--watch S] [--join S] [--frames N] [--resolution WxH] [--steps N] [--seed N]
-                           [--cancel-after-steps N] [--cancel-delay-ms MS] [--timeout S] [--job-id ID] [--tag TAG] [--keep] [--core PATH]"""
+                           [--cancel-after-steps N] [--cancel-delay-ms MS] [--timeout S] [--job-id ID] [--tag TAG] [--keep] [--core PATH]
+                           [--rehearsal-claim]"""
 import argparse
 import base64
 import json
@@ -79,6 +83,10 @@ ap.add_argument("--timeout", type=float, default=1500.0, help="--real: seconds t
 ap.add_argument("--job-id", default="")
 ap.add_argument("--tag", default="z146_h3_direct")
 ap.add_argument("--keep", action="store_true", help="leave the scratch directory (claims, routes) behind")
+ap.add_argument("--rehearsal-claim", action="store_true",
+                help="grant the route with a claim of e2e_verified written under Temp (the older behaviour): the core then stamps the job "
+                     "e2e_verified whatever native/qualification holds. By default the core takes the repository's own claims and the "
+                     "rehearsal route table asks for the state they give the family")
 ap.add_argument("--reuse-text", default="", metavar="DIR",
                 help="stage the text states an earlier run left in DIR (text_hidden_states.safetensors and text_token_tags.safetensors) instead "
                      "of encoding the prompt again: the four-minute Qwen step is not what a sampler comparison measures")
@@ -108,18 +116,44 @@ bin_dir = ROOT / "Temp" / "build" / ("windows-msvc-hip-release" if args.real els
 core_exe = Path(args.core) if args.core else bin_dir / "zethus-core.exe"
 
 scratch = Path(tempfile.mkdtemp(prefix="h3gate_", dir=str(ROOT / "Temp")))
-claims = scratch / "claims"
-claims.mkdir()
-(claims / f"{FAMILY}.json").write_text(json.dumps({
-    "schema": "zethus.qualification/1", "family": FAMILY, "state": "e2e_verified", "backend": backend_name,
-    "cell": "windows+gfx1100", "receipts": ["outputs/receipts/rehearsal_only_not_a_claim.json"],
-    "note": "a rehearsal claim for h3_gateway_check.py, in Temp, never committed: it lets the gateway's route table grant the route"}),
-    encoding="utf-8")
+committed_claims = ROOT / "native" / "qualification"
+
+
+def committed_state(family: str, backend: str) -> str:
+    """What native/qualification claims for the family on the backend; build_verified when it claims nothing."""
+    state = "build_verified"
+    for path in sorted(committed_claims.glob("*.json")):
+        try:
+            claim = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if claim.get("family") == family and claim.get("backend") == backend:
+            state = str(claim.get("state") or state)
+    return state
+
+
+if args.rehearsal_claim:
+    # the older behaviour: a claim under Temp that says e2e_verified, so the core stamps the job with a state the tree does not carry
+    claims = scratch / "claims"
+    claims.mkdir()
+    (claims / f"{FAMILY}.json").write_text(json.dumps({
+        "schema": "zethus.qualification/1", "family": FAMILY, "state": "e2e_verified", "backend": backend_name,
+        "cell": "windows+gfx1100", "receipts": ["outputs/receipts/rehearsal_only_not_a_claim.json"],
+        "note": "a rehearsal claim for h3_gateway_check.py, in Temp, never committed: it lets the gateway's route table grant the route"}),
+        encoding="utf-8")
+    route_state = "e2e_verified"
+    claim_source = "rehearsal claim written under Temp (not a claim)"
+else:
+    # the default: the claims the repository commits. The route table below asks for the state they give the family, so a family that has
+    # no claim (h3_fasth3_omni until its latent envelope is ratified) runs as build_verified and its receipt says so
+    claims = committed_claims
+    route_state = committed_state(FAMILY, backend_name)
+    claim_source = "native/qualification (the committed claims)"
 routes = scratch / "routes.json"
-routes.write_text(json.dumps({"version": 1, "minimum_qualification": "e2e_verified", "routes": [{
+routes.write_text(json.dumps({"version": 1, "minimum_qualification": route_state, "routes": [{
     "family": FAMILY, "capability_cell": "windows+gfx1100", "mode": "hybrid",
-    "hybrid_components": ["text_encoder", "video_vae", "audio_vae"], "qualification": "e2e_verified",
-    "reason": "h3_gateway_check.py (rehearsal copy of native_routes.json with the promotion applied)"}]}), encoding="utf-8")
+    "hybrid_components": ["text_encoder", "video_vae", "audio_vae"], "qualification": route_state,
+    "reason": f"h3_gateway_check.py (rehearsal copy of native_routes.json at the state of the claims: {claim_source})"}]}), encoding="utf-8")
 
 os.environ["ZETHUS_CORE_PIPE_BASE"] = BASE
 os.environ["ZETHUS_NATIVE_ROUTES"] = str(routes)
@@ -460,6 +494,9 @@ try:
                         "poststage_requested": args.poststage, "reused_text": args.reuse_text or None},
             "core": {"version": core_version, **{k: ready_event.get(k) for k in ("engine_kind", "protocol", "version", "commit", "backend",
                                                                                    "gemm_implementation")}},
+            # where the job's qualification stamp (result.qualification) comes from: the claims the tree commits, or a claim written
+            # under Temp for this run alone (--rehearsal-claim), which backs nothing
+            "claims": {"source": claim_source, "state": route_state, "rehearsal": bool(args.rehearsal_claim)},
             "outcome": verdict.get("outcome"),
             "door": "REFUSED" if refused else ("ADMITTED" if verdict["admitted"] else "NOT ADMITTED"),
             "cancel": cancel_info or None,
