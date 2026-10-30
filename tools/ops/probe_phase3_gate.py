@@ -13,8 +13,9 @@ contract intact?" and "does this receipt honour it?" - and the same three delibe
     tensor tables fails here instead of silently redefining the workload between two receipts.
   * It runs *mutation self-tests*: it corrupts a copy of the baseline ten ways and asserts the validator
     rejects every one. A validator that cannot fail is not a gate.
-  * It judges a receipt on both arms: `--receipt` for a completion (converged step ceiling, latent cosine
-    against the anchor, nonzero native routes) and `--cancel-receipt` for a cancellation (the unwind budget,
+  * It judges a receipt on both arms: `--receipt` for a completion (converged step ceiling, the anchor's
+    ruled Option (N) parity - byte identity or cosine + statistical bounds - and native routes where the
+    run's attention mode exercises them) and `--cancel-receipt` for a cancellation (the unwind budget,
     zero spill, no clip). A completion-only rule cannot hold for a job stopped mid-denoise.
 
 What it cannot prove, stated rather than implied: the pinned component digests are the manifest's
@@ -69,11 +70,19 @@ PLAN_TIMING_RULES = {
 }
 
 # The floors this gate was reviewed with ("path", "min"|"max", floor). min -> may not go below; max -> not
-# above. Tightening is always allowed and never needs this edit.
+# above. Tightening is always allowed and never needs this edit. The anchor-arm floors below carry the
+# Lead's 19:52 ruling (MAILBOX 2bc772c, Option (N) ratified for Phase 3): the gate holds byte-identical
+# reproducibility within the native HIP engine across repeat sessions (the --native-reference arm), paired
+# with statistical parity against the Z-143 PyTorch anchor - latent_cosine >= 0.95 (was 0.999, which no
+# independent implementation reaches: the reference engine's own flash path measures 0.934/0.9866 against
+# its own Veda anchor while the native dense chain measures 0.9591/0.9955), std within 0.4% of the
+# anchor's and abs_max within 7.4% (measured 0.13%/0.36% and 5.3%).
 REVIEWED_FLOORS = [
     ("video.psnr_db_min", "min", 32.0),
     ("video.ssim_min", "min", 0.96),
-    ("tensor.latent_cosine_min", "min", 0.999),
+    ("tensor.latent_cosine_min", "min", 0.95),
+    ("tensor.latent_std_rel_dev_max", "max", 0.004),
+    ("tensor.latent_abs_max_rel_dev_max", "max", 0.074),
     ("tensor.vae_output_psnr_db_min", "min", 32.0),
     ("audio.rms_relative_tolerance", "max", 0.02),
     ("memory.vram_shared_mb_max", "max", 0.0),
@@ -82,8 +91,11 @@ REVIEWED_FLOORS = [
     ("cancel.cancel_latency_ms_max", "max", 250.0),
 ]
 
-# The components the native core must own, and the ones Python keeps. A hybrid h3-short receipt that runs
-# the transformer or the Veda predictor on Python has not exercised the Phase 3 code at all.
+# The components the native core must own, and the ones Python keeps. The transformer is native on every
+# hybrid receipt. The Veda predictor's rule is the Lead's 19:52 ruling (b): a component is mandated native
+# only when the run's attention mode exercises it - native on a `veda` run, `not_used` on a dense
+# (flash/sdpa/auto-resolved) one - and it never routes to Python: a hybrid receipt that ran it on Python
+# has not exercised the Phase 3 code at all.
 NATIVE_COMPONENTS = ("transformer", "veda_predictor")
 HYBRID_COMPONENTS = ("text_encoder", "video_vae", "audio_vae")
 CANCEL_OUTCOMES = {"job_cancelled", "cancelled"}
@@ -435,10 +447,17 @@ def validate_receipt(baseline: dict, receipt: dict, anchor: dict | None = None) 
     # -- the hybrid split: native where it must be, Python where it must be -----------------------------
     routes = receipt.get("component_routes") or {}
     if isinstance(routes, dict) and routes:
-        wrong_native = [c for c in NATIVE_COMPONENTS if routes.get(c) != "native"]
+        mode = str(receipt.get("attention_mode") or (receipt.get("settings") or {}).get("attention") or "auto")
+        rule("the transformer routes natively", routes.get("transformer") == "native",
+             str(routes.get("transformer")))
+        if mode == "veda":
+            rule("a Veda-attention run scores the Veda predictor natively",
+                 routes.get("veda_predictor") == "native", str(routes.get("veda_predictor")))
+        else:
+            rule(f"the {mode} run does not route the Veda predictor through Python "
+                 "(native when exercised, not_used on a dense run)",
+                 routes.get("veda_predictor") in ("native", "not_used"), str(routes.get("veda_predictor")))
         wrong_hybrid = [c for c in HYBRID_COMPONENTS if routes.get(c) != "python_compatibility"]
-        rule("the transformer and the Veda predictor route natively",
-             not wrong_native, f"{[(c, routes.get(c)) for c in wrong_native]}")
         rule("the text encoder and the two VAEs route through Python",
              not wrong_hybrid, f"{[(c, routes.get(c)) for c in wrong_hybrid]}")
     else:
@@ -514,33 +533,52 @@ def validate_receipt(baseline: dict, receipt: dict, anchor: dict | None = None) 
              float(audio.get("rms_relative") or 0.0) <= float(tolerances_audio.get("rms_relative_tolerance") or 0.0),
              f"{audio.get('rms_relative')} <= {tolerances_audio.get('rms_relative_tolerance')}")
 
-    # -- the Z-143 legacy anchor: byte identity or a measured cosine, never silence ----------------------
-    # The plan's rule is `latent_cosine >= 0.999`, not bit equality. Byte-identical digests are the strongest
-    # form of that (cosine exactly 1.0) and are accepted first, but requiring them would bar every faithful
-    # native implementation that decomposes the legacy engine's fused kernels or selects Veda tiles
-    # differently - a last-bit FMA or tile-boundary difference is not a defect, and the Z-127 build note
-    # records exactly that (contracting FMA alone moved the final cosine to 0.95-0.98). So the arm passes on
-    # equal digests OR a measured cosine at or above the floor, and still FAILs when the receipt offers
-    # neither - which keeps the silent-pass protection this check exists for (h3_hybrid.py's post-stage pops
-    # the latent refs, so a receipt can legitimately carry no digest at all).
+    # -- the Z-143 legacy anchor: the ruled Option (N) form, never silence -------------------------------
+    # The Lead's 19:52 ruling (a) ratified Option (N) for Phase 3: byte-identical reproducibility within the
+    # native HIP engine across repeat sessions (the --native-reference arm proves it), paired with
+    # statistical parity against the Z-143 PyTorch anchor - latent_cosine >= 0.95, std within 0.4% of the
+    # anchor's, abs_max within 7.4%. The old 0.999 cosine floor was unreachable by every independent
+    # implementation measured (the reference engine's own flash path against its own Veda anchor: 0.934 /
+    # 0.9866; the native dense chain: 0.9591 / 0.9955). Byte identity against the anchor remains the
+    # strongest form and passes first. A non-identical receipt must carry the measured cosine AND the
+    # statistics block `h3_latent_compare.py --merge-into` writes (candidate std/abs_max next to the
+    # anchor's) - a receipt offering neither fails, which keeps the silent-pass protection this arm exists
+    # for (h3_hybrid.py's post-stage pops the latent refs, so a receipt can legitimately carry no digest).
     if anchor is not None:
         anchor_lat = anchor_digests(anchor)
         rec_lat = receipt_digests(receipt)
         cosine = tens.get("latent_cosine")
-        cosine_ok = cosine is not None and float(cosine) >= float(
-            tolerances_tensor.get("latent_cosine_min") or 0.999)
+        floor = float(tolerances_tensor.get("latent_cosine_min") or 0.95)
+        std_bound = float(tolerances_tensor.get("latent_std_rel_dev_max") or 0.004)
+        abs_max_bound = float(tolerances_tensor.get("latent_abs_max_rel_dev_max") or 0.074)
         digest_video_ok = bool(anchor_lat["video"]) and rec_lat["video"] == anchor_lat["video"]
         digest_audio_ok = bool(anchor_lat["audio"]) and rec_lat["audio"] == anchor_lat["audio"]
 
-        rule("the receipt answers the anchor with equal digests or a measured cosine",
+        rule("the receipt answers the anchor with equal digests or a measured comparison",
              digest_video_ok or digest_audio_ok or cosine is not None,
              "neither a latent digest nor a latent_cosine in the receipt")
-        if not (digest_video_ok and digest_audio_ok):
-            rule(f"the receipt's latent cosine meets the frozen floor ({cosine if cosine is not None else 'none'})",
-                 cosine_ok, f"cosine={cosine} floor={(tolerances_tensor.get('latent_cosine_min'))}")
-        else:
+        if digest_video_ok and digest_audio_ok:
             rule("the receipt's latents are byte-identical to the Z-143 anchor (cosine exactly 1.0)",
                  True, f"video {str(rec_lat['video'])[:16]} audio {str(rec_lat['audio'])[:16]}")
+        else:
+            rule(f"the receipt's latent cosine meets the ruled {floor} floor "
+                 f"({cosine if cosine is not None else 'none'})",
+                 cosine is not None and float(cosine) >= floor, f"cosine={cosine} floor={floor}")
+            a_stats = anchor_stats(anchor)
+            for kind in ("video", "audio"):
+                s = tens.get(f"latent_stats_{kind}") or {}
+                a_s = a_stats.get(kind) or {}
+                a_std, a_abs = a_s.get("std"), a_s.get("abs_max")
+                have = bool(s) and isinstance(a_std, (int, float)) and isinstance(a_abs, (int, float)) \
+                    and a_std > 0.0 and a_abs > 0.0
+                std_dev = abs(float(s.get("std")) - float(a_std)) / float(a_std) if have and s.get("std") is not None else None
+                abs_dev = abs(float(s.get("abs_max")) - float(a_abs)) / float(a_abs) if have and s.get("abs_max") is not None else None
+                rule(f"the {kind} latent's std stays within the ruled {std_bound:.1%} of the anchor's",
+                     have and std_dev is not None and std_dev <= std_bound,
+                     f"cand={s.get('std')} anchor={a_std} dev={std_dev}")
+                rule(f"the {kind} latent's abs_max stays within the ruled {abs_max_bound:.1%} of the anchor's",
+                     have and abs_dev is not None and abs_dev <= abs_max_bound,
+                     f"cand={s.get('abs_max')} anchor={a_abs} dev={abs_dev}")
 
     # -- memory gate (rule 4) ---------------------------------------------------------------------------
     vram = receipt.get("vram") or {}
@@ -754,6 +792,25 @@ def receipt_digests(receipt: dict) -> dict:
     return {"video": video, "audio": audio}
 
 
+def anchor_stats(anchor: dict | None) -> dict:
+    """The Z-143 anchor's per-latent statistics (std, abs_max, mean) the ruled parity bounds are held against.
+
+    The dump summary nests them (`latents.video.std` ...); a flat anchor shape is read the same way the
+    digests are, so the gate does not care which way round a caller hands them in.
+    """
+    lat = (anchor or {}).get("latents") or {}
+    out: dict[str, dict] = {}
+    for kind in ("video", "audio"):
+        node = lat.get(kind) or {}
+        flat = lat.get(f"{kind}_latent_stats") or {}
+        out[kind] = {
+            "std": node.get("std") if isinstance(node.get("std"), (int, float)) else flat.get("std"),
+            "abs_max": node.get("abs_max") if isinstance(node.get("abs_max"), (int, float)) else flat.get("abs_max"),
+            "mean": node.get("mean") if isinstance(node.get("mean"), (int, float)) else flat.get("mean"),
+        }
+    return out
+
+
 def validate_anchor(anchor: dict, baseline: dict) -> list[tuple[str, bool, str]]:
     """The Z-143 dump summary must pin both latents and match the baseline's recorded geometry."""
     out: list[tuple[str, bool, str]] = []
@@ -766,6 +823,11 @@ def validate_anchor(anchor: dict, baseline: dict) -> list[tuple[str, bool, str]]
          isinstance(digests["video"], str) and len(digests["video"]) == 64, str(digests["video"])[:16])
     rule("the anchor pins an audio latent digest",
          isinstance(digests["audio"], str) and len(digests["audio"]) == 64, str(digests["audio"])[:16])
+    stats = anchor_stats(anchor)
+    for kind in ("video", "audio"):
+        rule(f"the anchor pins the {kind} latent statistics the ruled parity bounds are held against",
+             isinstance(stats[kind].get("std"), (int, float)) and isinstance(stats[kind].get("abs_max"), (int, float)),
+             f"std={stats[kind].get('std')} abs_max={stats[kind].get('abs_max')}")
 
     frozen = baseline.get("frozen") or {}
     # The real Z-143 receipt records the run under `conditions`; the baseline's own anchor block uses the same
@@ -870,6 +932,8 @@ def receipt_self_tests(baseline: dict) -> None:
            lambda r: r["timing"]["step_times_s"].__setitem__(-1, 9.2))
     broken("a transformer routed to Python",
            lambda r: r["component_routes"].__setitem__("transformer", "python_compatibility"))
+    broken("a Veda predictor routed to Python",
+           lambda r: r["component_routes"].__setitem__("veda_predictor", "python_compatibility"))
     broken("a receipt with no Veda or Flash kernel",
            lambda r: r.__setitem__("kernel_ids", ["hip.gemm", "hip.ops"]))
     broken("a missing timing phase", lambda r: r["timing"].pop("denoise_ms"))
@@ -880,9 +944,28 @@ def receipt_self_tests(baseline: dict) -> None:
     broken("a dense-flash run above its wider ceiling",
            lambda r: (r.__setitem__("attention_mode", "flash"), r["timing"]["step_times_s"].__setitem__(-1, 11.0)))
 
+    # The Lead's 19:52 ruling (b): the predictor is mandated native only when the run's attention mode
+    # exercises it. A dense run reporting `not_used` is the truthful shape and passes; a Veda run without
+    # native scoring does not.
+    dense_auto = copy.deepcopy(good)
+    dense_auto["component_routes"]["veda_predictor"] = "not_used"
+    dense_results = validate_receipt(baseline, copy.deepcopy(dense_auto))
+    check("accepts a dense run that reports the Veda predictor not_used (Lead ruling b)",
+          all(ok for _l, ok, _d in dense_results),
+          "; ".join(f"{l} [{d}]" for l, ok, d in dense_results if not ok))
+
+    veda_idle = copy.deepcopy(good)
+    veda_idle["attention_mode"] = "veda"
+    veda_idle["component_routes"]["veda_predictor"] = "not_used"
+    veda_failures = [n for n, ok, _d in validate_receipt(baseline, veda_idle) if not ok]
+    check("a Veda-attention run without native predictor scoring fails (Lead ruling b)",
+          any("scores the Veda predictor natively" in f for f in veda_failures), str(veda_failures[:3]))
+
     # An anchor supplied against a receipt carrying no digest must FAIL, not skip: the hybrid post-stage pops
-    # the refs, so this is the shape a real receipt has, and a silent skip would defeat the arm.
-    anchor = {"latents": {"video": {"sha256": "a" * 64}, "audio": {"sha256": "b" * 64}}}
+    # the refs, so this is the shape a real receipt has, and a silent skip would defeat the arm. The anchor
+    # carries the statistics the ruled parity bounds are held against.
+    anchor = {"latents": {"video": {"sha256": "a" * 64, "std": 0.966377, "abs_max": 3.7812},
+                          "audio": {"sha256": "b" * 64, "std": 0.4158, "abs_max": 1.8}}}
     bare = copy.deepcopy(good)
     bare["quality"]["tensor"].pop("latent_cosine", None)
     anchored = validate_receipt(baseline, bare, anchor)
@@ -897,20 +980,42 @@ def receipt_self_tests(baseline: dict) -> None:
           all(ok for _l, ok, _d in match_results),
           "; ".join(f"{l} [{d}]" for l, ok, d in match_results if not ok))
 
-    # The plan's rule is a cosine floor, not bit equality: a faithful native implementation that decomposes
-    # the legacy fused kernels will not reproduce the last bit. A measured cosine at the floor must pass.
+    # The ruled Option (N) form (Lead ruling 19:52): a non-identical receipt carries the measured cosine AND
+    # the statistics block `h3_latent_compare.py --merge-into` writes, and both statistical windows hold.
     cosine_only = copy.deepcopy(good)
-    cosine_only["quality"]["tensor"]["latent_cosine"] = 0.9999
+    cosine_only["quality"]["tensor"].update({
+        "latent_cosine": 0.9999,
+        "latent_stats_video": {"std": 0.9660, "abs_max": 3.80},
+        "latent_stats_audio": {"std": 0.4150, "abs_max": 1.81},
+    })
     cosine_results = validate_receipt(baseline, cosine_only, anchor)
-    check("an anchor against a receipt with a cosine at the floor but non-identical latents passes",
+    check("an anchor against a non-identical receipt inside the ruled bounds passes",
           all(ok for _l, ok, _d in cosine_results),
           "; ".join(f"{l} [{d}]" for l, ok, d in cosine_results if not ok))
 
-    below = copy.deepcopy(good)
-    below["quality"]["tensor"]["latent_cosine"] = 0.95
+    missing_stats = copy.deepcopy(good)
+    missing_stats["quality"]["tensor"]["latent_cosine"] = 0.9999
+    missing_failures = [n for n, ok, _d in validate_receipt(baseline, missing_stats, anchor) if not ok]
+    check("a non-identical receipt without the statistics block fails rather than skipping",
+          any("std stays within" in f for f in missing_failures), str(missing_failures[:3]))
+
+    wide_std = copy.deepcopy(cosine_only)
+    wide_std["quality"]["tensor"]["latent_stats_video"]["std"] = 1.05
+    wide_failures = [n for n, ok, _d in validate_receipt(baseline, wide_std, anchor) if not ok]
+    check("a latent std outside the ruled 0.4% window fails",
+          any("std stays within" in f for f in wide_failures), str(wide_failures[:3]))
+
+    big_abs = copy.deepcopy(cosine_only)
+    big_abs["quality"]["tensor"]["latent_stats_audio"]["abs_max"] = 2.2
+    abs_failures = [n for n, ok, _d in validate_receipt(baseline, big_abs, anchor) if not ok]
+    check("a latent abs_max outside the ruled 7.4% window fails",
+          any("abs_max stays within" in f for f in abs_failures), str(abs_failures[:3]))
+
+    below = copy.deepcopy(cosine_only)
+    below["quality"]["tensor"]["latent_cosine"] = 0.94
     below_failures = [n for n, ok, _d in validate_receipt(baseline, below, anchor) if not ok]
-    check("an anchor against a receipt whose cosine is below the floor fails",
-          any("cosine meets the frozen floor" in f for f in below_failures), str(below_failures[:3]))
+    check("an anchor against a receipt whose cosine is below the ruled floor fails",
+          any("latent cosine meets the ruled" in f for f in below_failures), str(below_failures[:3]))
 
 
 def cancel_receipt_self_tests(baseline: dict) -> None:

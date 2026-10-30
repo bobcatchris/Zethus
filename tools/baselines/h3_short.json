@@ -219,7 +219,10 @@
       "duration_seconds_tolerance": 0.05
     },
     "tensor": {
-      "latent_cosine_min": 0.999,
+      "latent_cosine_min": 0.95,
+      "latent_std_rel_dev_max": 0.004,
+      "latent_abs_max_rel_dev_max": 0.074,
+      "ruling": "2026-10-29 Lead ruling 19:52 (MAILBOX 2bc772c), Option (N) ratified for Phase 3: the anchor arm accepts byte-identical reproducibility within the native HIP engine across repeat sessions, paired with statistical parity against the Z-143 PyTorch anchor - latent_cosine >= 0.95 (was 0.999, unreachable by any independent implementation: the reference engine's own flash path measures 0.934/0.9866 against its own Veda anchor while the native dense chain measures 0.9591/0.9955, MAILBOX 17:50), latent std within 0.4% of the anchor's (measured 0.13% video / 0.36% audio) and abs_max within 7.4% (measured 5.3% video). Reviewer approval: Lead Coordinator. Encoded by ZCode-QA the same day.",
       "vae_output_psnr_db_min": 32.0
     },
     "audio": {

@@ -2,8 +2,9 @@
 """Measure how close the native MiniMax-H3 run's final latents are to the Z-143 legacy anchor, and say it in the shape the gate reads.
 
 Why this exists. `tools/ops/probe_phase3_gate.py` passes the Z-147 anchor arm when the receipt's latents are byte-identical to the
-Z-143 dump OR the receipt carries a measured `quality.tensor.latent_cosine` at or above the frozen floor (0.999). Nothing in the repo
-WROTE that number before this tool: it reads the two latents the core leaves on disk after the run and the Z-143 dump, and reports the
+Z-143 dump OR the receipt carries a measured `quality.tensor` comparison inside the ruled Option (N) bounds (Lead ruling 2026-10-29
+19:52: `latent_cosine >= 0.95`, std within `0.4%` of the anchor's, abs_max within `7.4%`). Nothing in the repo
+WROTE those numbers before this tool: it reads the two latents the core leaves on disk after the run and the Z-143 dump, and reports the
 measurement unrounded:
 
     quality.tensor.latent_cosine                the smaller of the two (the number the gate compares to the floor)
@@ -11,17 +12,20 @@ measurement unrounded:
     quality.tensor.latent_rel_l2_*              ||candidate - anchor|| / ||anchor||
     quality.tensor.latent_max_abs_*             the largest absolute difference
     quality.tensor.digest_equal_video / _audio  sha256 of the float32 bytes (the digest the hybrid receipt and the anchor use)
+    quality.tensor.latent_stats_video / _audio  the candidate's mean/std/abs_max next to the anchor's, with the relative
+                                                deviations the gate holds to the ruled bounds (a scale error shows up
+                                                in std/abs-max before a cosine does)
 
 plus, as diagnostics that no gate reads, the video cosine per latent frame (a divergence that starts at a frame and spreads shows up
-there) and the two latents' mean/std/abs-max next to the anchor's (a scale error shows up there before a cosine does).
+there).
 
 What it compares. The candidate is the pair of safetensors the core writes as `output_video_latent` and `output_audio_latent`
 (tensors `video_latent` [1, 24, 7, 30, 52] and `audio_latent` [1, 32, 2, 42] for the h3-short job; a file with a single tensor needs no
 name). The anchor is the Z-143 dump (`Temp/golden/h3_short_legacy_latents.pt`, a torch dict {"video", "audio"}, F32 CPU, written by the
 engine's own pipeline through WGP_H3_DUMP_LATENTS) or an equivalent safetensors. Shapes are compared with their leading 1s dropped.
 
-What it does not do. It does not decide anything: a faithful native implementation that decomposes the legacy engine's fused kernels,
-or that selects Veda tiles differently, may land under 0.999, and that is a finding for the Lead, not something to round. The exit
+What it does not do. It does not decide anything: it measures and records. The ruled bounds (Lead ruling 2026-10-29 19:52, Option (N)
+ratified) are recorded next to the measurement so the merged receipt is self-describing; the gate is what enforces them. The exit
 code is 0 whenever the measurement was made; `--require-floor` turns "below the floor" into exit 1 for a script that wants that.
 The original receipt given to `--merge-into` is never modified: the merged copy goes to `--out`.
 
@@ -47,7 +51,12 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_ANCHOR = REPO / "Temp" / "golden" / "h3_short_legacy_latents.pt"
 SCHEMA = "zethus.native.h3_latent_compare/1"
-COSINE_FLOOR = 0.999  # the frozen floor of tools/ops/baselines (h3_short.json tensor.latent_cosine_min); recorded, never changed here
+# The ruled bounds of the Z-147 anchor arm (Lead ruling 2026-10-29 19:52, MAILBOX 2bc772c, Option (N) ratified):
+# the floor of tools/baselines/h3_short.json (tensor.latent_cosine_min) and the statistical parity windows against
+# the Z-143 anchor (std within 0.4%, abs_max within 7.4%), recorded here and enforced by probe_phase3_gate.py.
+COSINE_FLOOR = 0.95
+STD_REL_DEV_BOUND = 0.004
+ABS_MAX_REL_DEV_BOUND = 0.074
 NAMES = {"video": ("video_latent", "video", "latent", "output_video_latent"), "audio": ("audio_latent", "audio", "latent", "output_audio_latent")}
 
 
@@ -134,11 +143,26 @@ def compare_pair(candidate: np.ndarray, anchor: np.ndarray, kind: str) -> dict:
     return out
 
 
+def rel_dev(cand: dict, anch: dict, key: str) -> float:
+    """|candidate - anchor| / anchor for one statistic; a zero anchor base has no meaningful ratio (NaN)."""
+    base = float(anch[key])
+    return abs(float(cand[key]) - base) / base if base else float("nan")
+
+
 def measure(video: np.ndarray, audio: np.ndarray, anchor: dict[str, np.ndarray]) -> dict:
     v = compare_pair(video, anchor["video"], "video")
     a = compare_pair(audio, anchor["audio"], "audio")
     cosines = [v["cosine"], a["cosine"]]
     worst = float("nan") if any(math.isnan(c) for c in cosines) else min(cosines)
+    v_cand, a_cand = stats(video), stats(audio)
+    v_anch, a_anch = stats(anchor["video"]), stats(anchor["audio"])
+    std_dev = max(rel_dev(v_cand, v_anch, "std"), rel_dev(a_cand, a_anch, "std"))
+    abs_dev = max(rel_dev(v_cand, v_anch, "abs_max"), rel_dev(a_cand, a_anch, "abs_max"))
+
+    def stats_block(cand: dict, anch: dict) -> dict:
+        return {**cand, "anchor_mean": anch["mean"], "anchor_std": anch["std"], "anchor_abs_max": anch["abs_max"],
+                "std_rel_dev": rel_dev(cand, anch, "std"), "abs_max_rel_dev": rel_dev(cand, anch, "abs_max")}
+
     tensor = {
         "latent_cosine": worst,
         "latent_cosine_video": v["cosine"],
@@ -149,8 +173,16 @@ def measure(video: np.ndarray, audio: np.ndarray, anchor: dict[str, np.ndarray])
         "latent_max_abs_audio": a["max_abs"],
         "digest_equal_video": v["digest_equal"],
         "digest_equal_audio": a["digest_equal"],
+        "latent_stats_video": stats_block(v_cand, v_anch),
+        "latent_stats_audio": stats_block(a_cand, a_anch),
+        "latent_std_rel_dev": std_dev,
+        "latent_abs_max_rel_dev": abs_dev,
         "latent_cosine_floor": COSINE_FLOOR,
+        "latent_std_rel_dev_bound": STD_REL_DEV_BOUND,
+        "latent_abs_max_rel_dev_bound": ABS_MAX_REL_DEV_BOUND,
         "meets_floor": bool(not math.isnan(worst) and worst >= COSINE_FLOOR),
+        "meets_statistical_bounds": bool(not math.isnan(std_dev) and not math.isnan(abs_dev)
+                                        and std_dev <= STD_REL_DEV_BOUND and abs_dev <= ABS_MAX_REL_DEV_BOUND),
     }
     if "cosine_by_frame" in v:
         tensor["latent_cosine_video_by_frame"] = v["cosine_by_frame"]
@@ -167,6 +199,9 @@ def describe(tensor: dict) -> str:
         f"  digest {'equal' if tensor['digest_equal_video'] else 'different'}",
         f"  audio              cosine {fmt(tensor['latent_cosine_audio'])}  rel_l2 {fmt(tensor['latent_rel_l2_audio'])}  max_abs {fmt(tensor['latent_max_abs_audio'])}"
         f"  digest {'equal' if tensor['digest_equal_audio'] else 'different'}",
+        f"  statistical bounds std rel dev {fmt(tensor['latent_std_rel_dev'])} (bound {tensor['latent_std_rel_dev_bound']})  "
+        f"abs_max rel dev {fmt(tensor['latent_abs_max_rel_dev'])} (bound {tensor['latent_abs_max_rel_dev_bound']})"
+        f"  {'MET' if tensor['meets_statistical_bounds'] else 'NOT MET'}",
     ]
     if "latent_cosine_video_by_frame" in tensor:
         lines.append("  video by frame     " + "  ".join(fmt(c) for c in tensor["latent_cosine_video_by_frame"]))
@@ -186,7 +221,8 @@ def self_check(anchor_path: Path) -> int:
     anchor = read_anchor(anchor_path)
     same = measure(anchor["video"].copy(), anchor["audio"].copy(), anchor)
     print("the dump against itself:\n" + describe(same))
-    ok = same["latent_cosine"] == 1.0 and same["digest_equal_video"] and same["digest_equal_audio"] and same["meets_floor"]
+    ok = same["latent_cosine"] == 1.0 and same["digest_equal_video"] and same["digest_equal_audio"] and same["meets_floor"] \
+        and same["meets_statistical_bounds"] and same["latent_std_rel_dev"] == 0.0 and same["latent_abs_max_rel_dev"] == 0.0
     stats_path = anchor_path.with_name(anchor_path.stem + "_stats.json")
     if stats_path.is_file():
         pinned = json.loads(stats_path.read_text(encoding="utf-8"))
@@ -199,7 +235,8 @@ def self_check(anchor_path: Path) -> int:
     noisy = {kind: (anchor[kind] + 1e-3 * anchor[kind].std() * rng.standard_normal(anchor[kind].shape)).astype(np.float32) for kind in anchor}
     near = measure(noisy["video"], noisy["audio"], anchor)
     print("a copy perturbed by 1e-3 of its standard deviation:\n" + describe(near))
-    ok = ok and 0.99999 < near["latent_cosine"] < 1.0 and not near["digest_equal_video"] and not near["digest_equal_audio"] and near["meets_floor"]
+    ok = ok and 0.99999 < near["latent_cosine"] < 1.0 and not near["digest_equal_video"] and not near["digest_equal_audio"] \
+        and near["meets_floor"] and near["meets_statistical_bounds"]
     # a different video (the audio kept): the cosine must fall far under the floor and name the video
     shuffled = {"video": np.roll(anchor["video"], 3, axis=-1), "audio": anchor["audio"].copy()}
     far = measure(shuffled["video"], shuffled["audio"], anchor)
