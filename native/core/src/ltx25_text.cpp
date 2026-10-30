@@ -5,10 +5,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <optional>
+#include <string_view>
 #include <utility>
 
 #include "ltx25_device.hpp"
+#include "ltx25_parallel.hpp"
 #include "ltx25_stage_ops.hpp"
 #include "zethus/core/ltx25_conditioning.hpp"
 #include "zethus/runtime/strutil.hpp"
@@ -90,26 +93,31 @@ Result<NormalisedStates> normalise_with_scale(const ProjectionDims& dims, std::u
   NormalisedStates out;
   out.rows.assign(static_cast<std::size_t>(tokens) * flat, 0.0F);
   out.inv_rms.assign(static_cast<std::size_t>(tokens) * dims.layers, 0.0F);
-  std::vector<double> sums(dims.layers);
   const double eps = static_cast<double>(dims.eps);
-  for (std::uint32_t t = 0; t < tokens; ++t) {
-    const float* x = hidden.data() + static_cast<std::size_t>(t) * flat;
-    std::fill(sums.begin(), sums.end(), 0.0);
-    for (std::uint32_t d = 0; d < dims.source_dim; ++d) {
-      const float* row = x + static_cast<std::size_t>(d) * dims.layers;
-      for (std::uint32_t l = 0; l < dims.layers; ++l) sums[l] += static_cast<double>(row[l]) * static_cast<double>(row[l]);
+  // Every token is independent of the others and is computed by the same code in the same order, so tokens are dealt out across the cores:
+  // the result does not depend on how many there are (the pass is memory-bound, a prompt of 1024 tokens is 770 MB of states).
+  const auto normalise_tokens = [&](std::size_t first, std::size_t last) {
+    std::vector<double> sums(dims.layers);
+    for (std::size_t t = first; t < last; ++t) {
+      const float* x = hidden.data() + t * flat;
+      std::fill(sums.begin(), sums.end(), 0.0);
+      for (std::uint32_t d = 0; d < dims.source_dim; ++d) {
+        const float* row = x + static_cast<std::size_t>(d) * dims.layers;
+        for (std::uint32_t l = 0; l < dims.layers; ++l) sums[l] += static_cast<double>(row[l]) * static_cast<double>(row[l]);
+      }
+      float* inv = out.inv_rms.data() + t * dims.layers;
+      for (std::uint32_t l = 0; l < dims.layers; ++l) {
+        inv[l] = static_cast<float>(1.0 / std::sqrt(sums[l] / static_cast<double>(dims.source_dim) + eps));
+      }
+      if (mask[t] == 0) continue;  // a padded token's row stays zero
+      float* y = out.rows.data() + t * flat;
+      for (std::uint32_t d = 0; d < dims.source_dim; ++d) {
+        const std::size_t base = static_cast<std::size_t>(d) * dims.layers;
+        for (std::uint32_t l = 0; l < dims.layers; ++l) y[base + l] = (x[base + l] * inv[l]) * scale;
+      }
     }
-    float* inv = out.inv_rms.data() + static_cast<std::size_t>(t) * dims.layers;
-    for (std::uint32_t l = 0; l < dims.layers; ++l) {
-      inv[l] = static_cast<float>(1.0 / std::sqrt(sums[l] / static_cast<double>(dims.source_dim) + eps));
-    }
-    if (mask[t] == 0) continue;  // a padded token's row stays zero
-    float* y = out.rows.data() + static_cast<std::size_t>(t) * flat;
-    for (std::uint32_t d = 0; d < dims.source_dim; ++d) {
-      const std::size_t base = static_cast<std::size_t>(d) * dims.layers;
-      for (std::uint32_t l = 0; l < dims.layers; ++l) y[base + l] = (x[base + l] * inv[l]) * scale;
-    }
-  }
+  };
+  detail::parallel_ranges(tokens, detail::worker_count(static_cast<std::uint64_t>(tokens) * flat), normalise_tokens);
   return out;
 }
 
@@ -120,9 +128,13 @@ Result<NormalisedStates> normalise_hidden_states(const ProjectionDims& dims, std
   return normalise_with_scale(dims, tokens, hidden, mask, 1.0F);
 }
 
-Result<LinearWeights> read_projection_layer(const SafetensorsFile& file, Stream stream) {
-  return read_linear(file, std::string("text_embedding_projection.") + stream_name(stream) + "_aggregate_embed");
-}
+namespace {
+
+std::string projection_stem(Stream stream) { return std::string("text_embedding_projection.") + stream_name(stream) + "_aggregate_embed"; }
+
+}  // namespace
+
+Result<LinearWeights> read_projection_layer(const SafetensorsFile& file, Stream stream) { return read_linear(file, projection_stem(stream)); }
 
 struct Ltx25TextProjection::Impl : detail::StageOps {
   ProjectionDims dims;
@@ -186,23 +198,47 @@ Result<ProjectionResult> Ltx25TextProjection::run(std::uint32_t tokens, std::spa
   return impl_->run(tokens, hidden, mask);
 }
 
-Result<Ltx25TextProjection> Ltx25TextProjection::create(host::Context& context, const ProjectionDims& dims, DType activation,
-                                                        const LinearWeights& layer, BlockOptions options) {
-  if (Status s = check_activation("LTX 2.5 text projection", activation); !s.ok()) return std::move(s).take_error();
+namespace {
+
+// What a projection needs of its dimensions, its activation type and the layer's shape-independent properties, whichever way the layer was read.
+Status check_projection(const ProjectionDims& dims, DType activation, std::uint32_t rotation_group, bool has_bias) {
+  if (Status s = check_activation("LTX 2.5 text projection", activation); !s.ok()) return s;
   if (dims.source_dim == 0 || dims.layers == 0 || dims.out_dim == 0) {
     return make_error(Errc::InvalidArgument, "LTX 2.5 text projection: every dimension must be non-zero");
   }
   if (!(dims.eps >= 0.0F) || !std::isfinite(dims.eps)) {
     return make_error(Errc::InvalidArgument, "LTX 2.5 text projection: the epsilon must be finite and not negative");
   }
-  if (layer.rotation_group != 0) {
+  if (rotation_group != 0) {
     return make_error(Errc::Unsupported, "LTX 2.5 text projection: the projection layer is a plain floating-point layer, a ConvRot layer is not read here");
   }
-  if (layer.bias.empty()) {
+  if (!has_bias) {
     return make_error(Errc::InvalidArgument, "LTX 2.5 text projection: the projection layer has a bias in the model, this one has none");
   }
+  return {};
+}
+
+}  // namespace
+
+Result<Ltx25TextProjection> Ltx25TextProjection::create(host::Context& context, const ProjectionDims& dims, DType activation,
+                                                        const LinearWeights& layer, BlockOptions options) {
+  if (Status s = check_projection(dims, activation, layer.rotation_group, !layer.bias.empty()); !s.ok()) return std::move(s).take_error();
   auto impl = std::make_unique<Impl>(context, dims, activation, std::move(options));
   Result<LinearDevice> device = impl->upload_layer("projection layer", layer, dims.out_dim, dims.flat());
+  if (!device) return std::move(device).take_error();
+  impl->layer.emplace(std::move(device).value());
+  return Ltx25TextProjection(std::move(impl));
+}
+
+Result<Ltx25TextProjection> Ltx25TextProjection::create(host::Context& context, const ProjectionDims& dims, DType activation,
+                                                        const SafetensorsFile& file, Stream stream, BlockOptions options) {
+  // The activation type and the dimensions are judged before a layer of 1.5 GB is touched
+  if (Status s = check_projection(dims, activation, 0, true); !s.ok()) return std::move(s).take_error();
+  Result<EncodedLinear> layer = read_linear_encoded(file, projection_stem(stream), activation);
+  if (!layer) return std::move(layer).take_error();
+  if (Status s = check_projection(dims, activation, layer.value().rotation_group, !layer.value().bias.empty()); !s.ok()) return std::move(s).take_error();
+  auto impl = std::make_unique<Impl>(context, dims, activation, std::move(options));
+  Result<LinearDevice> device = impl->upload_encoded_layer("projection layer", layer.value(), dims.out_dim, dims.flat());
   if (!device) return std::move(device).take_error();
   impl->layer.emplace(std::move(device).value());
   return Ltx25TextProjection(std::move(impl));
@@ -284,6 +320,36 @@ Result<LinearWeights> CheckpointConnectorSource::linear(std::uint32_t block, Con
   return read_linear(file_, prefix_ + "transformer_1d_blocks." + std::to_string(block) + "." + connector_linear_name(slot));
 }
 
+Result<EncodedLinear> CheckpointConnectorSource::linear_encoded(std::uint32_t block, ConnectorLinear slot, DType storage) {
+  return read_linear_encoded(file_, prefix_ + "transformer_1d_blocks." + std::to_string(block) + "." + connector_linear_name(slot), storage);
+}
+
+Result<QuantizedLinear> CheckpointConnectorSource::linear_quantized(std::uint32_t block, ConnectorLinear slot) {
+  return read_linear_quantized(file_, prefix_ + "transformer_1d_blocks." + std::to_string(block) + "." + connector_linear_name(slot));
+}
+
+void CheckpointConnectorSource::will_need() {
+  try {
+    if (!prefaulter_made_) {
+      prefaulter_made_ = true;
+      prefaulter_ = make_prefaulter("ZETHUS_LTX_PREFAULT");
+    }
+    if (prefaulter_) prefault_tensors(*prefaulter_, file_, prefix_);
+  } catch (...) {
+    // a hint: the reader faults the pages in itself
+  }
+}
+
+Result<EncodedLinear> ConnectorWeightSource::linear_encoded(std::uint32_t block, ConnectorLinear slot, DType storage) {
+  Result<LinearWeights> layer = linear(block, slot);
+  if (!layer) return std::move(layer).take_error();
+  return encode_linear_weights(layer.value(), storage);
+}
+
+Result<QuantizedLinear> ConnectorWeightSource::linear_quantized(std::uint32_t, ConnectorLinear) {
+  return make_error(Errc::Unsupported, "this weight source supplies decoded values only");
+}
+
 Result<std::vector<float>> CheckpointConnectorSource::vector(std::uint32_t block, ConnectorVector slot) {
   return read_vector(file_, prefix_ + "transformer_1d_blocks." + std::to_string(block) + "." + connector_vector_name(slot));
 }
@@ -312,9 +378,28 @@ struct Ltx25Connector::Impl : detail::StageOps {
   } scratch;
   std::optional<host::Buffer> zero_table;  // float32 [2, dim], zeros: rms_norm(x) * (1 + 0) + 0 is rms_norm(x)
   std::optional<host::Buffer> one_gate;    // float32 [dim], ones: x + a * 1 is x + a
+  // The block every run streams through (BlockOptions::Residency::Resident): made from the first block of the first run, then given the weights of
+  // each later block. Empty until then, and again when the connector runs the reference path.
+  std::optional<ConnectorBlockDevice> resident;
+  WeightDecodeCounts decoded;  // where the resident block's reloads were decoded
 
   Impl(host::Context& context, const ConnectorDims& d, DType activation, BlockOptions block_options)
       : StageOps(context, activation, std::move(block_options), d.heads, d.head_dim, d.norm_eps, "LTX 2.5 connector"), dims(d) {}
+
+  // Whether blocks stay resident: the option, else the diagnostic environment variable (the joint model's: ZETHUS_LTX_STREAM), else yes (read at
+  // every run, so a test can change it between two).
+  bool resident_blocks() const {
+    using Choice = BlockOptions::Residency;
+    Choice choice = options.residency;
+    if (choice == Choice::Auto) {
+      if (const char* text = std::getenv("ZETHUS_LTX_STREAM"); text != nullptr) {
+        const std::string_view named(text);
+        if (named == "recreate") choice = Choice::Recreate;
+        if (named == "resident") choice = Choice::Resident;
+      }
+    }
+    return choice != Choice::Recreate;
+  }
 
   Status ensure_scratch(std::uint32_t tokens) {
     if (scratch.x && scratch.tokens == tokens && zero_table && one_gate) return {};
@@ -352,21 +437,22 @@ struct Ltx25Connector::Impl : detail::StageOps {
     return {};
   }
 
-  // One block's layers and norm weights, read from the source one at a time, checked against the dimensions and uploaded.
+  // One block's layers and norm weights, read from the source one at a time, checked against the dimensions and uploaded. Each layer is read
+  // stored in the activation type (the int8 ones decoded straight into it on every core) and goes up as it is: no float32 copy of the layer.
   Result<ConnectorBlockDevice> load_block(std::uint32_t index) {
     ConnectorBlockDevice block;
     block.linears.reserve(kConnectorLinearCount);
     for (std::size_t i = 0; i < kConnectorLinearCount; ++i) {
       const auto slot = static_cast<ConnectorLinear>(i);
       const std::string what = strf("block %u layer '%s'", index, connector_linear_name(slot));
-      Result<LinearWeights> layer = weights->linear(index, slot);
+      Result<EncodedLinear> layer = weights->linear_encoded(index, slot, act);
       if (!layer) {
         Error e = std::move(layer).take_error();
         e.message = what + ": " + e.message;
         return e;
       }
       const LayerShape want = expected_shape(slot, dims);
-      Result<LinearDevice> device = upload_layer(what, layer.value(), want.out, want.in);
+      Result<LinearDevice> device = upload_encoded_layer(what, layer.value(), want.out, want.in);
       if (!device) return std::move(device).take_error();
       block.linears.push_back(std::move(device).value());
     }  // the layer's host copy is gone here, before the next one is read
@@ -390,6 +476,38 @@ struct Ltx25Connector::Impl : detail::StageOps {
       if (Status s = ensure_hadamard(layer.group); !s.ok()) return std::move(s).take_error();
     }
     return block;
+  }
+
+  // Writes block `index`'s weights over the resident block's: the int8 layers go up as the checkpoint stores them and are decoded on the device
+  // (StageOps::reload_layer decides, and falls back to the host for a layer that is not int8), the norm weights are written over. The block keeps
+  // its buffers, its shapes and the constant matrices the rotations use. A failure part way leaves weights that no run reads: the next
+  // reload writes them all again.
+  Status reload_block(ConnectorBlockDevice& block, std::uint32_t index) {
+    rotation.valid = false;
+    for (std::size_t i = 0; i < kConnectorLinearCount; ++i) {
+      const auto slot = static_cast<ConnectorLinear>(i);
+      const std::string what = strf("block %u layer '%s'", index, connector_linear_name(slot));
+      const LayerShape want = expected_shape(slot, dims);
+      const Status done = reload_layer(
+          block.linears[i], what, want.out, want.in, [&] { return weights->linear_quantized(index, slot); },
+          [&] { return weights->linear_encoded(index, slot, act); }, decoded);
+      if (!done.ok()) return done;
+    }
+    for (const ConnectorVector slot : {ConnectorVector::QNorm, ConnectorVector::KNorm}) {
+      const std::string what = strf("block %u vector '%s'", index, connector_vector_name(slot));
+      Result<std::vector<float>> values = weights->vector(index, slot);
+      if (!values) {
+        Error e = std::move(values).take_error();
+        e.message = what + ": " + e.message;
+        return e;
+      }
+      if (values.value().size() != dims.inner()) {
+        return make_error(Errc::InvalidArgument, strf("%s has %llu values, expected %u", what.c_str(),
+                                                      static_cast<unsigned long long>(values.value().size()), dims.inner()));
+      }
+      if (Status s = upload_into(block.norms[index_of(slot)], kAux, values.value()); !s.ok()) return s;
+    }
+    return {};
   }
 
   Status run_block(const ConnectorBlockDevice& block, std::uint32_t index, bool capture, std::vector<BlockStage>& stages) {
@@ -472,20 +590,34 @@ struct Ltx25Connector::Impl : detail::StageOps {
     rotation.valid = false;
     if (capture) ZT_TRY_STAGE("capture registered", take(result.stages, "registered", *s.x, T * D, act));
 
+    // Resident (the default): one block, made from the first use and every later block's weights written into its buffers. Recreate: a block made
+    // for each use and freed after its run.
+    const bool keep_resident = resident_blocks();
+    if (!keep_resident) resident.reset();  // a connector switched to the reference path gives its block back
     for (std::uint32_t i = 0; i < dims.layers; ++i) {
       const auto loading = std::chrono::steady_clock::now();
-      Result<ConnectorBlockDevice> block = load_block(i);
-      if (!block) return stage_error("block weights", std::move(block).take_error());
+      std::optional<ConnectorBlockDevice> made;  // the Recreate path's block: freed when the iteration ends
+      ConnectorBlockDevice* block = nullptr;
+      if (keep_resident && resident) {
+        if (Status st = reload_block(*resident, i); !st.ok()) return stage_error("block weights", std::move(st).take_error());
+        block = &*resident;
+      } else {
+        Result<ConnectorBlockDevice> created = load_block(i);
+        if (!created) return stage_error("block weights", std::move(created).take_error());
+        std::optional<ConnectorBlockDevice>& home = keep_resident ? resident : made;
+        home.emplace(std::move(created).value());
+        block = &*home;
+      }
       result.block_load_seconds += seconds_since(loading);
       const auto running = std::chrono::steady_clock::now();
       if (in.forced_inputs != nullptr) {
         ZT_TRY_STAGE("upload a forced input", upload_into(*s.x, act, (*in.forced_inputs)[i]));
         rotation.valid = false;
       }
-      if (Status st = run_block(block.value(), i, capture, result.stages); !st.ok()) return std::move(st).take_error();
+      if (Status st = run_block(*block, i, capture, result.stages); !st.ok()) return std::move(st).take_error();
       ZT_TRY_STAGE("synchronize", ctx->synchronize());
       result.block_run_seconds += seconds_since(running);
-    }  // the block's weights are freed here, before the next block is read
+    }  // the Recreate path's block is freed here, before the next block is read
 
     ZT_TRY_STAGE("output norm", modulate(*s.x, *s.n, 0, T, D, true, *zero_table, 0, 1));
     ZT_TRY_STAGE("synchronize", ctx->synchronize());
@@ -509,6 +641,7 @@ Ltx25Connector::~Ltx25Connector() = default;
 
 const ConnectorDims& Ltx25Connector::dims() const noexcept { return impl_->dims; }
 DType Ltx25Connector::activation() const noexcept { return impl_->act; }
+WeightDecodeCounts Ltx25Connector::weight_decode_counts() const noexcept { return impl_->resident ? impl_->decoded : WeightDecodeCounts{}; }
 
 Result<ConnectorResult> Ltx25Connector::run(const ConnectorInputs& inputs, bool capture_stages) { return impl_->run(inputs, capture_stages); }
 

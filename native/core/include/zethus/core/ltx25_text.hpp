@@ -102,6 +102,12 @@ class Ltx25TextProjection {
   // Uploads the layer (checked against `dims`) in the activation type, F32 or BF16.
   static Result<Ltx25TextProjection> create(host::Context& context, const ProjectionDims& dims, DType activation, const LinearWeights& layer,
                                             BlockOptions options = {});
+  // The same, reading the stream's layer from the projection file as it is stored: a layer stored in the activation type (the production case,
+  // bfloat16 in a bfloat16 file) goes to the card from the memory-mapped file with no float32 copy of its 1.5 GB in between, which is the same
+  // bytes the other overload uploads after decoding and encoding them again. Any other combination decodes and encodes as read_projection_layer
+  // and the other overload do. `file` need only outlive the call.
+  static Result<Ltx25TextProjection> create(host::Context& context, const ProjectionDims& dims, DType activation, const SafetensorsFile& file,
+                                            Stream stream, BlockOptions options = {});
 
   Ltx25TextProjection(Ltx25TextProjection&&) noexcept;
   Ltx25TextProjection& operator=(Ltx25TextProjection&&) noexcept;
@@ -162,9 +168,19 @@ class ConnectorWeightSource {
  public:
   virtual ~ConnectorWeightSource() = default;
   virtual Result<LinearWeights> linear(std::uint32_t block, ConnectorLinear slot) = 0;
+  // The layer stored as `storage` (what the connector uploads). The default reads linear() and encodes it; the checkpoint source decodes straight
+  // into `storage` on every core, with the same bytes.
+  virtual Result<EncodedLinear> linear_encoded(std::uint32_t block, ConnectorLinear slot, DType storage);
+  // The layer as the checkpoint stores it, for a device that decodes int8 for itself (ABI 1.6's DEQUANT_INT8, see Ltx25Block::reload). The default
+  // is Errc::Unsupported (a source of decoded values has no int8 rows), as is a layer that is not an int8 one.
+  virtual Result<QuantizedLinear> linear_quantized(std::uint32_t block, ConnectorLinear slot);
   virtual Result<std::vector<float>> vector(std::uint32_t block, ConnectorVector slot) = 0;
   // The learned registers, [registers, dim] row-major.
   virtual Result<std::vector<float>> registers() = 0;
+  // A hint: every block's layers will be read soon, in order. A source over a memory-mapped checkpoint has helper threads read its pages
+  // (zethus::Prefaulter) so that the reader does not wait out a fault for each 4 KiB of them; any other source does nothing. It never fails and
+  // never changes what the reads return.
+  virtual void will_need() {}
 };
 
 // Reads a connector from its checkpoint file ("model.diffusion_model.<video|audio>_embeddings_connector.transformer_1d_blocks.<i>.<stem>",
@@ -175,12 +191,19 @@ class CheckpointConnectorSource final : public ConnectorWeightSource {
   CheckpointConnectorSource(const SafetensorsFile& file, Stream stream);
 
   Result<LinearWeights> linear(std::uint32_t block, ConnectorLinear slot) override;
+  Result<EncodedLinear> linear_encoded(std::uint32_t block, ConnectorLinear slot, DType storage) override;
+  Result<QuantizedLinear> linear_quantized(std::uint32_t block, ConnectorLinear slot) override;
   Result<std::vector<float>> vector(std::uint32_t block, ConnectorVector slot) override;
   Result<std::vector<float>> registers() override;
+  // Queues the connector's tensors on the source's helper threads (ZETHUS_LTX_PREFAULT: "0" has no hints, a number names the threads). The
+  // threads are made with the first hint and joined with the source.
+  void will_need() override;
 
  private:
   const SafetensorsFile& file_;
   std::string prefix_;
+  std::unique_ptr<Prefaulter> prefaulter_;
+  bool prefaulter_made_{false};
 };
 
 // The number of padded rows at the front of a prompt's mask: the mask must be zeros followed by ones (a left-padded prompt, which is
@@ -229,6 +252,12 @@ class Ltx25Connector {
   const ConnectorDims& dims() const noexcept;
   DType activation() const noexcept;
 
+  // Where the layers of the resident block's reloads were decoded (zero while the connector has no resident block).
+  WeightDecodeCounts weight_decode_counts() const noexcept;
+
+  // The blocks' weights are read as they are needed: by default into the one block the connector keeps (made from the first block, then written
+  // over by each later one, int8 layers decoded on the device), or, with BlockOptions::Residency::Recreate (ZETHUS_LTX_STREAM=recreate), into a
+  // block made for the purpose and freed after it has run. The output is the same bits either way.
   Result<ConnectorResult> run(const ConnectorInputs& inputs, bool capture_stages = false);
 
  private:

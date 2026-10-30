@@ -557,6 +557,15 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   std::filesystem::create_directories(job.work_dir, fs_ec);
   if (fs_ec) return make_error(Errc::Io, "cannot create the job's work directory '" + job.work_dir.string() + "'");
 
+  // The pages of the checkpoint files the phases read are made ready by helper threads ahead of the readers: a job maps its files afresh, and the
+  // first touch of each 4 KiB page of a fresh mapping is a fault the reading thread would wait out (the text head's 4.3 GB are a million of them).
+  // The joint model tells its own source about the transformer's blocks. A hint: the reads return the same bytes whether or not the helpers got
+  // there first, and ZETHUS_LTX_PREFAULT=0 turns it off.
+  const std::unique_ptr<Prefaulter> prefaulter = make_prefaulter("ZETHUS_LTX_PREFAULT");
+  if (prefaulter) prefault_tensors(*prefaulter, *weights_.text_projection_file, "text_embedding_projection.");
+  weights_.video_connector->will_need();
+  weights_.audio_connector->will_need();
+
   // ---- cold load: the joint transformer
   phase("cold_load");
   const Clock::time_point cold_begun = Clock::now();
@@ -571,15 +580,13 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   const Clock::time_point text_begun = Clock::now();
   std::vector<float> video_context, audio_context;
   {
-    Result<LinearWeights> video_layer = read_projection_layer(*weights_.text_projection_file, Stream::Video);
-    if (!video_layer) return std::move(video_layer).take_error();
-    Result<LinearWeights> audio_layer = read_projection_layer(*weights_.text_projection_file, Stream::Audio);
-    if (!audio_layer) return std::move(audio_layer).take_error();
-    Result<Ltx25TextProjection> video_projection =
-        Ltx25TextProjection::create(context_, dims_.video_projection, job.activation, *video_layer);
+    // Each stream's projection layer goes to the card from the mapped file as it is stored (bfloat16 in a bfloat16 file): no 3 GB float32 copy
+    // of the video layer, and none of the audio's 1.5 GB, are formed and encoded again.
+    Result<Ltx25TextProjection> video_projection = Ltx25TextProjection::create(
+        context_, dims_.video_projection, job.activation, *weights_.text_projection_file, Stream::Video);
     if (!video_projection) return std::move(video_projection).take_error();
-    Result<Ltx25TextProjection> audio_projection =
-        Ltx25TextProjection::create(context_, dims_.audio_projection, job.activation, *audio_layer);
+    Result<Ltx25TextProjection> audio_projection = Ltx25TextProjection::create(
+        context_, dims_.audio_projection, job.activation, *weights_.text_projection_file, Stream::Audio);
     if (!audio_projection) return std::move(audio_projection).take_error();
     Result<ProjectionResult> video_features =
         video_projection->run(job.text->tokens, job.text->hidden, job.text->mask);

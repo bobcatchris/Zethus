@@ -1051,3 +1051,278 @@ ZT_TEST(ltx25_text, the_projection_layer_is_read_from_the_projection_file) {
   ZT_CHECK_EQ(video.value().bias[2], 3.0F);
   ZT_CHECK_ERR_MSG(read_projection_layer(file.value(), Stream::Audio), Errc::NotFound, "audio_aggregate_embed");
 }
+
+// ============================================================================ the projection made from its file
+
+ZT_TEST(ltx25_text, a_projection_made_from_its_file_projects_as_the_one_made_from_decoded_floats) {
+  const ProjectionDims d = small_projection();
+  const std::uint32_t tokens = 9;
+  Lcg rng(23);
+  const std::uint32_t flat = d.flat();
+  const std::string video = "text_embedding_projection.video_aggregate_embed", audio = "text_embedding_projection.audio_aggregate_embed";
+  const std::vector<float> video_weight = random_floats(rng, static_cast<std::size_t>(d.out_dim) * flat, 0.2);
+  const std::vector<float> audio_weight = random_floats(rng, static_cast<std::size_t>(d.out_dim) * flat, 0.2);
+  const std::vector<float> bias = random_floats(rng, d.out_dim, 0.2);
+  // the video layer is stored in bfloat16 as the model file stores it, the audio layer in float32: each activation type meets a layer
+  // that is stored as it is (the bytes go up from the mapping) and a layer that is not (decoded, rounded once, then up)
+  std::vector<TensorSpec> tensors;
+  tensors.push_back({video + ".weight", "BF16", {d.out_dim, flat}, bf16_bytes(video_weight)});
+  tensors.push_back({video + ".bias", "BF16", {d.out_dim}, bf16_bytes(bias)});
+  tensors.push_back({audio + ".weight", "F32", {d.out_dim, flat}, f32_bytes(audio_weight)});
+  tensors.push_back({audio + ".bias", "F32", {d.out_dim}, f32_bytes(bias)});
+  const std::filesystem::path path = write_safetensors("projection_from_file.safetensors", tensors);
+  Result<SafetensorsFile> file = SafetensorsFile::open(path);
+  ZT_REQUIRE_OK(file);
+
+  // a layer stored in the activation type is not copied: the encoded layer is a view into the file
+  const Result<EncodedLinear> as_stored = read_linear_encoded(file.value(), video, DType::BF16);
+  ZT_REQUIRE_OK(as_stored);
+  ZT_CHECK(as_stored.value().weight == nullptr);
+  ZT_CHECK_EQ(as_stored.value().mapped.size(), static_cast<std::size_t>(d.out_dim) * flat * 2);
+  ZT_CHECK_EQ(as_stored.value().weight_data().size(), as_stored.value().mapped.size());
+  const Result<EncodedLinear> converted = read_linear_encoded(file.value(), video, DType::F32);
+  ZT_REQUIRE_OK(converted);
+  ZT_CHECK(converted.value().weight != nullptr);
+  ZT_CHECK_EQ(converted.value().weight_data().size(), static_cast<std::size_t>(d.out_dim) * flat * 4);
+
+  const std::vector<float> hidden = make_hidden(d, tokens, 29);
+  const std::vector<std::uint8_t> mask = left_padded(tokens, 5);
+  host::Context ctx = mock_context();
+  for (const Stream stream : {Stream::Video, Stream::Audio}) {
+    for (const DType activation : {DType::F32, DType::BF16}) {
+      const std::string what = strf("%s stream, %s activations", stream == Stream::Video ? "video" : "audio", dtype_name(activation));
+      Result<LinearWeights> floats = read_projection_layer(file.value(), stream);
+      ZT_REQUIRE_OK(floats);
+      Result<Ltx25TextProjection> from_floats = Ltx25TextProjection::create(ctx, d, activation, floats.value());
+      Result<Ltx25TextProjection> from_file = Ltx25TextProjection::create(ctx, d, activation, file.value(), stream);
+      ZT_REQUIRE_OK(from_floats);
+      ZT_REQUIRE_OK(from_file);
+      Result<ProjectionResult> a = from_floats.value().run(tokens, hidden, mask);
+      Result<ProjectionResult> b = from_file.value().run(tokens, hidden, mask);
+      ZT_REQUIRE_OK(a);
+      ZT_REQUIRE_OK(b);
+      if (a.value().features != b.value().features) zt::record_failure(__FILE__, __LINE__, what + ": the two projections differ");
+    }
+  }
+
+  // what the file lacks, and what does not fit, is refused before anything is uploaded
+  ZT_CHECK_ERR_MSG(Ltx25TextProjection::create(ctx, d, DType::F16, file.value(), Stream::Video), Errc::Unsupported, "F32 or BF16");
+  ProjectionDims wide = d;
+  wide.out_dim += 1;
+  ZT_CHECK_ERR(Ltx25TextProjection::create(ctx, wide, DType::F32, file.value(), Stream::Video), Errc::InvalidArgument);
+  std::vector<TensorSpec> bare;
+  bare.push_back({video + ".weight", "BF16", {d.out_dim, flat}, bf16_bytes(video_weight)});
+  Result<SafetensorsFile> no_bias = SafetensorsFile::open(write_safetensors("projection_without_bias.safetensors", bare));
+  ZT_REQUIRE_OK(no_bias);
+  ZT_CHECK_ERR_MSG(Ltx25TextProjection::create(ctx, d, DType::BF16, no_bias.value(), Stream::Video), Errc::InvalidArgument, "bias");
+  ZT_CHECK_ERR_MSG(Ltx25TextProjection::create(ctx, d, DType::BF16, no_bias.value(), Stream::Audio), Errc::NotFound, "audio_aggregate_embed");
+}
+
+ZT_TEST(ltx25_text, the_normalisation_of_many_tokens_is_the_normalisation_of_each_token_alone) {
+  // Enough values (4.5 million) that the tokens are spread over several threads: the result must not depend on how they are divided.
+  ProjectionDims d;
+  d.source_dim = 384;
+  d.layers = 49;
+  d.out_dim = 64;
+  const std::uint32_t tokens = 240;
+  const std::vector<float> hidden = make_hidden(d, tokens, 61);
+  const std::vector<std::uint8_t> mask = left_padded(tokens, 200);
+  const Result<NormalisedStates> all = normalise_hidden_states(d, tokens, hidden, mask);
+  ZT_REQUIRE_OK(all);
+  const std::size_t flat = d.flat();
+  ZT_REQUIRE_EQ(all.value().rows.size(), static_cast<std::size_t>(tokens) * flat);
+  for (std::uint32_t t = 0; t < tokens; ++t) {
+    const std::span<const float> row(hidden.data() + static_cast<std::size_t>(t) * flat, flat);
+    const std::vector<std::uint8_t> one(1, mask[t]);
+    const Result<NormalisedStates> alone = normalise_hidden_states(d, 1, row, one);
+    ZT_REQUIRE_OK(alone);
+    const bool same_rows = std::memcmp(alone.value().rows.data(), all.value().rows.data() + static_cast<std::size_t>(t) * flat, flat * sizeof(float)) == 0;
+    const bool same_factors = std::memcmp(alone.value().inv_rms.data(), all.value().inv_rms.data() + static_cast<std::size_t>(t) * d.layers,
+                                          d.layers * sizeof(float)) == 0;
+    if (!same_rows || !same_factors) zt::record_failure(__FILE__, __LINE__, strf("token %u is normalised differently inside the prompt", t));
+  }
+}
+
+// ======================================================================================= one resident connector block
+
+namespace {
+
+// A connector checkpoint of `d.layers` blocks written here, for the video stream: the six large layers of each block are int8 ConvRot layers
+// (group 16), the gate is stored in bfloat16, the norm weights in float32 and the registers in bfloat16, as the model file stores them.
+std::vector<TensorSpec> connector_checkpoint(const ConnectorDims& d, std::uint64_t seed) {
+  Lcg rng(seed);
+  const std::string prefix = "model.diffusion_model.video_embeddings_connector.";
+  std::vector<TensorSpec> tensors;
+  for (std::uint32_t b = 0; b < d.layers; ++b) {
+    const std::string block = prefix + "transformer_1d_blocks." + std::to_string(b) + ".";
+    for (std::size_t i = 0; i < kConnectorLinearCount; ++i) {
+      const auto slot = static_cast<ConnectorLinear>(i);
+      const Shape want = shape_of(slot, d);
+      const std::string key = block + connector_linear_name(slot);
+      const std::vector<float> bias = random_floats(rng, want.out, 0.1);
+      if (slot == ConnectorLinear::Gate) {
+        tensors.push_back({key + ".weight", "BF16", {want.out, want.in}, bf16_bytes(random_floats(rng, static_cast<std::size_t>(want.out) * want.in, 0.3))});
+        tensors.push_back({key + ".bias", "BF16", {want.out}, bf16_bytes(bias)});
+        continue;
+      }
+      std::vector<int> q(static_cast<std::size_t>(want.out) * want.in);
+      for (int& v : q) v = static_cast<int>(rng.next() * 12.0);
+      std::vector<float> scales(want.out);
+      for (float& scale : scales) scale = static_cast<float>(0.01 * (2.0 + rng.next()));
+      tensors.push_back({key + ".weight", "I8", {want.out, want.in}, i8_bytes(q)});
+      tensors.push_back({key + ".weight_scale", "F32", {want.out, 1}, f32_bytes(scales)});
+      tensors.push_back({key + ".comfy_quant", "U8", {std::strlen(kRecord16)}, text_bytes(kRecord16)});
+      tensors.push_back({key + ".bias", "BF16", {want.out}, bf16_bytes(bias)});
+    }
+    for (std::size_t i = 0; i < kConnectorVectorCount; ++i) {
+      std::vector<float> weight = random_floats(rng, d.inner(), 0.2);
+      for (float& v : weight) v += 1.0F;
+      tensors.push_back({block + connector_vector_name(static_cast<ConnectorVector>(i)), "F32", {d.inner()}, f32_bytes(weight)});
+    }
+  }
+  tensors.push_back({prefix + "learnable_registers", "BF16", {d.registers, d.dim}, bf16_bytes(random_floats(rng, static_cast<std::size_t>(d.registers) * d.dim, 1.0))});
+  return tensors;
+}
+
+ConnectorDims checkpoint_connector(std::uint32_t layers) {
+  ConnectorDims d = small_connector(layers);
+  d.dim = 16;  // every int8 layer takes 16 or 32 inputs: whole groups of the checkpoint's ConvRot group 16
+  d.heads = 2;
+  d.head_dim = 8;
+  d.ff_dim = 32;
+  return d;
+}
+
+BlockOptions with_residency(BlockOptions::Residency residency, BlockOptions::WeightDecode decode = BlockOptions::WeightDecode::Auto) {
+  BlockOptions o;
+  o.residency = residency;
+  o.weight_decode = decode;
+  return o;
+}
+
+// Every stage and the output of two runs are the same bits.
+void check_same_run(const std::string& what, const ConnectorResult& a, const ConnectorResult& b) {
+  if (a.out != b.out) zt::record_failure(__FILE__, __LINE__, what + ": the outputs differ");
+  if (a.stages.size() != b.stages.size()) {
+    zt::record_failure(__FILE__, __LINE__, strf("%s: %zu stages against %zu", what.c_str(), a.stages.size(), b.stages.size()));
+    return;
+  }
+  for (std::size_t i = 0; i < a.stages.size(); ++i) {
+    if (a.stages[i].name != b.stages[i].name || a.stages[i].values != b.stages[i].values) {
+      zt::record_failure(__FILE__, __LINE__, strf("%s: stage '%s' differs", what.c_str(), a.stages[i].name.c_str()));
+    }
+  }
+}
+
+}  // namespace
+
+ZT_TEST(ltx25_text, one_resident_connector_block_gives_the_bits_of_a_block_made_for_each_use) {
+  using Residency = BlockOptions::Residency;
+  const ConnectorDims d = small_connector(4);
+  const std::uint64_t per_block = kConnectorLinearCount;
+  for (const DType activation : {DType::F32, DType::BF16}) {
+    for (const std::uint32_t group : {0U, 16U}) {
+      SyntheticConnector weights(d, group, 77 + group);
+      const Prompt prompt = make_prompt(d, 16, 6, 3);
+      host::Context ctx = mock_context();
+      Result<Ltx25Connector> fresh = Ltx25Connector::create(ctx, d, activation, weights, with_residency(Residency::Recreate));
+      Result<Ltx25Connector> resident = Ltx25Connector::create(ctx, d, activation, weights, with_residency(Residency::Resident));
+      ZT_REQUIRE_OK(fresh);
+      ZT_REQUIRE_OK(resident);
+      const std::string what = strf("%s, group %u", dtype_name(activation), group);
+
+      Result<ConnectorResult> a = fresh.value().run(prompt.inputs(), true);
+      Result<ConnectorResult> b = resident.value().run(prompt.inputs(), true);
+      ZT_REQUIRE_OK(a);
+      ZT_REQUIRE_OK(b);
+      check_same_run(what, a.value(), b.value());
+      // a block made for each use has nothing to count; the resident one reloaded every block after the first (this source holds decoded
+      // values, so on the host)
+      ZT_CHECK_EQ(fresh.value().weight_decode_counts().host_layers + fresh.value().weight_decode_counts().device_layers, 0U);
+      ZT_CHECK_EQ(resident.value().weight_decode_counts().device_layers, 0U);
+      ZT_CHECK_EQ(resident.value().weight_decode_counts().host_layers, per_block * (d.layers - 1));
+
+      // the second run starts from the block the first left behind: every block is reloaded, the first as well, and nothing is stale
+      Result<ConnectorResult> again = resident.value().run(prompt.inputs(), true);
+      ZT_REQUIRE_OK(again);
+      check_same_run(what + " (second run)", a.value(), again.value());
+      ZT_CHECK_EQ(resident.value().weight_decode_counts().host_layers, per_block * (d.layers - 1) + per_block * d.layers);
+
+      // a different prompt through the same resident block still agrees with a fresh one
+      const Prompt other = make_prompt(d, 24, 10, 9);
+      Result<ConnectorResult> c = fresh.value().run(other.inputs(), true);
+      Result<ConnectorResult> e = resident.value().run(other.inputs(), true);
+      ZT_REQUIRE_OK(c);
+      ZT_REQUIRE_OK(e);
+      check_same_run(what + " (another prompt)", c.value(), e.value());
+    }
+  }
+}
+
+ZT_TEST(ltx25_text, a_connector_checkpoints_int8_layers_are_decoded_on_the_device_to_the_bits_of_the_host_decode) {
+  using Residency = BlockOptions::Residency;
+  using Decode = BlockOptions::WeightDecode;
+  const ConnectorDims d = checkpoint_connector(3);
+  const std::filesystem::path path = write_safetensors("connector_resident.safetensors", connector_checkpoint(d, 5));
+  Result<SafetensorsFile> file = SafetensorsFile::open(path);
+  ZT_REQUIRE_OK(file);
+  const Prompt prompt = make_prompt(d, 16, 6, 11);
+  const Prompt other = make_prompt(d, 8, 8, 12);
+
+  for (const DType activation : {DType::F32, DType::BF16}) {
+    const std::string what = dtype_name(activation);
+    CheckpointConnectorSource reference_source(file.value(), Stream::Video), device_source(file.value(), Stream::Video),
+        host_source(file.value(), Stream::Video);
+    host::Context ctx = mock_context();
+    // the reference: a block made for each use, the layers decoded on the host to float32 and rounded once, as the connector always did
+    Result<Ltx25Connector> reference = Ltx25Connector::create(ctx, d, activation, reference_source, with_residency(Residency::Recreate, Decode::Host));
+    Result<Ltx25Connector> on_device = Ltx25Connector::create(ctx, d, activation, device_source, with_residency(Residency::Resident, Decode::Auto));
+    Result<Ltx25Connector> on_host = Ltx25Connector::create(ctx, d, activation, host_source, with_residency(Residency::Resident, Decode::Host));
+    ZT_REQUIRE_OK(reference);
+    ZT_REQUIRE_OK(on_device);
+    ZT_REQUIRE_OK(on_host);
+
+    for (const Prompt* p : {&prompt, &other}) {
+      Result<ConnectorResult> want = reference.value().run(p->inputs(), true);
+      Result<ConnectorResult> device = on_device.value().run(p->inputs(), true);
+      Result<ConnectorResult> host = on_host.value().run(p->inputs(), true);
+      ZT_REQUIRE_OK(want);
+      ZT_REQUIRE_OK(device);
+      ZT_REQUIRE_OK(host);
+      check_same_run(what + ": the device decode", want.value(), device.value());
+      check_same_run(what + ": the host decode of a resident block", want.value(), host.value());
+    }
+
+    // the six int8 layers of every reloaded block went up as the checkpoint stores them; the gate (bfloat16 in the file) is a host layer. Two
+    // runs: the first reloaded blocks 1 and 2, the second all three.
+    const std::uint64_t reloads = (d.layers - 1) + d.layers;
+    ZT_CHECK_EQ(on_device.value().weight_decode_counts().device_layers, 6U * reloads);
+    ZT_CHECK_EQ(on_device.value().weight_decode_counts().host_layers, 1U * reloads);
+    ZT_CHECK_EQ(on_host.value().weight_decode_counts().device_layers, 0U);
+    ZT_CHECK_EQ(on_host.value().weight_decode_counts().host_layers, 7U * reloads);
+  }
+}
+
+ZT_TEST(ltx25_text, a_connector_source_that_names_its_pages_in_advance_changes_no_value) {
+  const ConnectorDims d = checkpoint_connector(2);
+  const std::filesystem::path path = write_safetensors("connector_hinted.safetensors", connector_checkpoint(d, 7));
+  Result<SafetensorsFile> file = SafetensorsFile::open(path);
+  ZT_REQUIRE_OK(file);
+  const Prompt prompt = make_prompt(d, 16, 9, 21);
+  CheckpointConnectorSource plain(file.value(), Stream::Video), hinted(file.value(), Stream::Video);
+  hinted.will_need();
+  hinted.will_need();  // again: the source queues the same ranges again and nothing else changes
+  host::Context ctx = mock_context();
+  Result<Ltx25Connector> a = Ltx25Connector::create(ctx, d, DType::BF16, plain);
+  Result<Ltx25Connector> b = Ltx25Connector::create(ctx, d, DType::BF16, hinted);
+  ZT_REQUIRE_OK(a);
+  ZT_REQUIRE_OK(b);
+  Result<ConnectorResult> x = a.value().run(prompt.inputs(), true);
+  Result<ConnectorResult> y = b.value().run(prompt.inputs(), true);
+  ZT_REQUIRE_OK(x);
+  ZT_REQUIRE_OK(y);
+  check_same_run("hinted source", x.value(), y.value());
+  // a source with nothing to hint (decoded values) accepts the hint and does nothing
+  SyntheticConnector synthetic(small_connector(), 0, 3);
+  synthetic.will_need();
+}

@@ -429,6 +429,17 @@ if(ZETHUS_ENABLE_HIP)
       SKIPPABLE
       TIMEOUT 3600)
 
+  # The same head from hidden states to context, a prompt of the pipeline's size, with what it costs (the pipeline's "text_encode" phase) and the
+  # bytes compared between the ways of holding the weights. Skipped without the lease, and without the files.
+  zethus_add_test(ltx25_text_head_hip_test
+      SOURCES models/ltx25_text_head_hip_test.cpp
+      LIBS zethus_ltx25 zethus_models
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
+
   # The video decoder (Z-092) with the real checkpoint on the HIP plugin, every one of its 13 steps against the engine's own golden:
   # float32 teacher-forced and free-running, and the bfloat16 production path. Skipped without the lease, the file or the golden.
   zethus_add_test(ltx25_video_vae_hip_test
