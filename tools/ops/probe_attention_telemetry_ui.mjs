@@ -158,15 +158,23 @@ check(
     /VSA on FastH3 Omni/.test(lib.attentionResolutionNote(settings))
 );
 check(
-  "the note names the family on screen, and says the sparse path is budget-dependent",
+  "the note names the family on screen, and says which route takes the sparse path",
   lib.attentionResolutionNote(settings, "h3_fl2va") ===
-    "Auto resolves to Veda (Sparse) on h3_fl2va when the clip's tile budget allows it, Flash (Dense) on a short clip.",
+    "Auto resolves to Veda (Sparse) on h3_fl2va on the legacy route; the native core runs Flash (Dense) at every length until a visual-quality gate approves the sparse path.",
   String(lib.attentionResolutionNote(settings, "h3_fl2va"))
 );
 check(
   "and the other H3 path on screen resolves to VSA",
   lib.attentionResolutionNote(settings, "h3_fasth3_omni") ===
-    "Auto resolves to VSA (Sparse) on h3_fasth3_omni when the clip's tile budget allows it, Flash (Dense) on a short clip.",
+    "Auto resolves to VSA (Sparse) on h3_fasth3_omni on the legacy route; the native core runs Flash (Dense) at every length until a visual-quality gate approves the sparse path.",
+  String(lib.attentionResolutionNote(settings, "h3_fasth3_omni"))
+);
+// d15edd7: `auto` is dense flash at every length in the native core, and 30bd7dc sets the legacy key from the
+// loaded wiring with no tile-budget test. A note promising a short-clip fallback is false on both routes.
+check(
+  "no note promises a short-clip fallback any more",
+  !/short clip|tile budget allows/i.test(String(lib.attentionResolutionNote(settings, "h3_fl2va"))) &&
+    !/short clip|tile budget allows/i.test(String(lib.attentionResolutionNote(settings, "h3_fasth3_omni"))),
   String(lib.attentionResolutionNote(settings, "h3_fasth3_omni"))
 );
 check(
@@ -175,8 +183,13 @@ check(
   String(lib.attentionResolutionNote(settings, "wan22"))
 );
 check(
-  "auto's hint names the short-clip fallback",
-  /fall back to Flash/i.test(lib.attentionHint("auto")),
+  "auto's hint no longer promises a short-clip fallback",
+  !/fall back to Flash/i.test(lib.attentionHint("auto")),
+  lib.attentionHint("auto")
+);
+check(
+  "auto's hint says the native core runs dense at every length",
+  /native core runs Flash \(Dense\) at every length/i.test(lib.attentionHint("auto")),
   lib.attentionHint("auto")
 );
 check(

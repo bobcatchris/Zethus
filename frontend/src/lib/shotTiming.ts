@@ -293,11 +293,11 @@ export function readAttentionResolved(source: unknown): string | null {
 /**
  * Why `auto` chose what it chose (Z-126's `attention.auto_reason` + `auto_budget_tiles`).
  *
- * The native core declines the sparse path when the clip's own tile budget leaves too few key tiles per query
- * tile - a 22-frame clip gets 1.7 against a floor of 4.0 - and runs dense Flash instead. The badge then reads
- * "Flash" while the panel said "Auto", which looks like a bug unless the receipt says why. This is that line:
- * the core's own sentence, not a paraphrase. Null when the job never explained itself (an older gateway, or a
- * run that named a backend outright).
+ * The native core's `auto` is dense Flash at every length until a visual-quality gate approves the sparse path
+ * (`VedaOptions::auto_min_budget_tiles` is infinity by default, d15edd7), so it declines every job and says so.
+ * The badge then reads "Flash" while the panel said "Auto", which looks like a bug unless the receipt says why.
+ * This is that line: the core's own sentence, not a paraphrase. Null when the job never explained itself (an
+ * older gateway, or a run that named a backend outright).
  */
 export interface AttentionNote {
   /** What the job asked for ("auto"). */

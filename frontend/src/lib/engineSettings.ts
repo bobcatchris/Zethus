@@ -162,8 +162,8 @@ export function attentionHint(id: string): string {
     case "auto":
       return (
         "Each family's own best: Veda on MiniMax H3, VSA on FastH3 Omni, the platform's fused kernel everywhere " +
-        "else. A short clip can fall back to Flash (Dense): the sparse paths need enough key tiles per query tile, " +
-        "and the core says so in the shot's receipt when it does."
+        "else. The native core runs Flash (Dense) at every length until a visual-quality gate approves the sparse " +
+        "path, and the shot's receipt says which ran."
       );
     case "veda":
       return "Learned sparse attention - MiniMax H3's own path, and the fastest of the four on this card.";
@@ -216,6 +216,14 @@ export function platformAttention(hardware: HardwareInfo | null): string {
  * Since the 2026-10-29 19:30 dual-model directive there are two H3 paths, and they do not share a backend: the
  * FL2VA model takes Veda, the 8-step FastH3 Omni takes its own VSA student. A note that named only Veda would
  * be wrong for half the H3 checkpoints, so it names both.
+ *
+ * The note names the route because the two routes resolve `auto` differently and the old sentence promised a
+ * fallback neither one implements. The legacy worker sets the key from the loaded wiring (`engine_bridge._load_h3`,
+ * 30bd7dc): `vsa` for FastH3 Omni, `veda` for FL2VA when its predictor bundle is present, `flash` otherwise - at
+ * every clip length, with no tile-budget test. The native core's `auto` is dense Flash at every length until a
+ * visual-quality gate approves the sparse path (`VedaOptions::auto_min_budget_tiles` is infinity by default,
+ * d15edd7, so `SparseAttention::advise` declines every job). A note reading "Flash on a short clip" would be
+ * false on both routes: the legacy one never falls back, and the native one never stops.
  */
 export function attentionResolutionNote(settings: EngineSettings, family?: string | null): string | null {
   if (settings.hardware === null) return null;
@@ -226,11 +234,11 @@ export function attentionResolutionNote(settings: EngineSettings, family?: strin
   if (family) {
     const sparse = resolveAttention("auto", family, platform);
     const label = attentionChipLabel(sparse);
-    // The two H3 families have a sparse path, and it is not unconditional: on a short clip the core's tile
-    // budget is too thin and `auto` runs dense Flash instead (Z-126). The note says so rather than promising
-    // Veda and delivering Flash.
+    // The two H3 families have a sparse path, and which route runs decides whether `auto` takes it: the legacy
+    // worker loads the sparse wiring and never falls back, the native core runs dense Flash at every length
+    // until the quality gate. The note says both rather than promising Veda and delivering Flash.
     return sparse === "veda" || sparse === "vsa"
-      ? `Auto resolves to ${label} on ${family} when the clip's tile budget allows it, Flash (Dense) on a short clip.`
+      ? `Auto resolves to ${label} on ${family} on the legacy route; the native core runs Flash (Dense) at every length until a visual-quality gate approves the sparse path.`
       : `Auto resolves to ${label} on ${family}.`;
   }
   return `Auto resolves to Veda on MiniMax H3 (FL2VA), VSA on FastH3 Omni, ${attentionChipLabel(platform)} everywhere else.`;

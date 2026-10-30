@@ -47,8 +47,9 @@ export interface ShotProvenance {
    */
   attentionResolved?: string;
   /**
-   * Why `auto` chose it (Z-126): the core declines the sparse path when the clip's tile budget is too small and
-   * runs dense Flash instead, and says so. Kept so a receipt can explain a badge that disagrees with the panel.
+   * Why `auto` chose what it chose (Z-126, then the 2026-10-29 ruling): the native core declines the sparse path
+   * at every length until a visual-quality gate approves it and runs dense Flash instead, and says so. Kept so a
+   * receipt can explain a badge that disagrees with the panel.
    */
   attentionNote?: AttentionNote;
 }
