@@ -284,6 +284,8 @@ def build_case(plans, tiling, layers: list[int], grid: tuple[int, int, int], tex
 
 
 def case_tensors(tiling, case, shape, predictor=None, layer: int = 0, layers=None, features=None):
+    """`features` is either one (features_q, features_k) pair for every layer, or a {layer: pair} mapping: the engine's
+    pooled features are per layer, so a probe's dump arrives as one file a layer."""
     """Layout, features and selection of one shape, exactly as `VedaPolicy.begin_forward` + `forward` do them."""
     import torch  # noqa: PLC0415
     from models.minimax_h3.veda import selection  # noqa: PLC0415
@@ -307,7 +309,7 @@ def case_tensors(tiling, case, shape, predictor=None, layer: int = 0, layers=Non
     else:
         # A real job's pooled features, handed over instead of pooled here: the tiles themselves are then not part of
         # this summary (nothing needs them for the predictor's tables), so the two tile tensors are left out.
-        features_q, features_k = features
+        features_q, features_k = (features[min(features)] if isinstance(features, dict) else features)
         q_tiles = k_tiles = None
     stand_in = stand_in_scores(features_q, features_k)
     blocks = selection.column_blocks(layout, case["generated"], case["reference"])
@@ -322,9 +324,17 @@ def case_tensors(tiling, case, shape, predictor=None, layer: int = 0, layers=Non
     # layer that shares this head-group shape gets its own tables, so a host implementation is held to more than one.
     by_layer: dict[int, dict] = {}
     for layer_index in ([layer] if layers is None else list(layers)):
-        parts = predictor(features_q, features_k, layer_index) if predictor is not None else None
+        if isinstance(features, dict) and layer_index in features:
+            layer_q, layer_k = features[layer_index]
+        else:
+            layer_q, layer_k = features_q, features_k
+        parts = predictor(layer_q, layer_k, layer_index) if predictor is not None else None
         layer_scores = parts[0] if parts is not None else stand_in
         entry = chosen(layer_scores)
+        if isinstance(features, dict) and layer_index in features:
+            # Every layer of a real job has its own pooled features, so they travel with the layer's tables.
+            entry["features_q_np"] = layer_q.numpy().astype(np.float32)
+            entry["features_k_np"] = layer_k.numpy().astype(np.float32)
         if parts is not None:
             entry["rotated_q"], entry["rotated_k"], entry["q_hat"], entry["k_hat"] = parts[1], parts[2], parts[3], parts[4]
         by_layer[layer_index] = entry
@@ -420,7 +430,7 @@ def main() -> int:
                                                                     "predictor's own scores")
     parser.add_argument("--capture", action="store_true")
     parser.add_argument("--scores", default="", help="a safetensors with <shape>/scores to use instead of the stand-in")
-    parser.add_argument("--features-from", default="",
+    parser.add_argument("--features-from", action="append", default=[],
                         help="a safetensors with <grid>/<shape>/features_q and .../features_k: the pooled features a real "
                              "job produced, instead of pooling a seeded sequence here (the tables are then the ones the "
                              "job's own features select, which is what a legacy run can be held to)")
@@ -466,16 +476,33 @@ def main() -> int:
         print(f"[predictor] {predictor_rule}; the stand-in scores stand in for the real ones")
     else:
         print(f"[predictor] {PREDICTOR.name}: {predictor_rule}")
+    if args.features_from and len(args.features_from) not in (1, len(args.layers)):
+        raise SystemExit(f"--features-from was given {len(args.features_from)} times and --layers has {len(args.layers)}: "
+                         f"give one file, or one for each layer in that order")
     if args.features_from and args.capture:
         raise SystemExit("--features-from writes the tables of a real job's features; --capture would need the tiles, "
                          "which a run that does not pool them here has none of")
-    external: dict[str, tuple] = {}
-    if args.features_from:
-        source = Path(args.features_from)
-        for key in shapes:
+    # One file, or one file per layer: a legacy probe dumps the pooled features of the layer it stopped in.
+    file_of_layer = {}
+    if len(args.features_from) == 1:
+        file_of_layer = {one: Path(args.features_from[0]) for one in args.layers}
+    elif args.features_from:
+        file_of_layer = {one: Path(path) for one, path in zip(args.layers, args.features_from)}
+    external: dict[str, object] = {}
+    for key in shapes:
+        if len(set(file_of_layer.values())) == 1:
+            source = next(iter(file_of_layer.values()))
             external[key] = (torch.from_numpy(read_f32(source, f"{key}/features_q").copy()),
                              torch.from_numpy(read_f32(source, f"{key}/features_k").copy()))
-        print(f"[features] {source.name}: {len(external)} shapes pooled by a job, not here")
+        else:
+            external[key] = {}
+            for one, source in file_of_layer.items():
+                if f"{key}/features_q" not in read_header(source)[0]:
+                    continue  # this layer does not use this shape
+                external[key][one] = (torch.from_numpy(read_f32(source, f"{key}/features_q").copy()),
+                                      torch.from_numpy(read_f32(source, f"{key}/features_k").copy()))
+    if external:
+        print(f"[features] {len(external)} shapes pooled by a job, not here ({len(set(file_of_layer.values()))} files)")
     per_shape = {key: case_tensors(tiling, case_of[key], shape, predictor, layer_of_shape[key], args.layers,
                                    features=external.get(key))
                  for key, shape in shapes.items()}
@@ -514,6 +541,10 @@ def main() -> int:
             layer_scores = per["scores"].numpy().astype(np.float32)
             layer_table = per["table"].numpy().astype(np.int32)
             layer_count = per["count"].numpy().astype(np.int32)
+            if "features_q_np" in per:
+                for name in ("features_q", "features_k"):
+                    values = per[name + "_np"]
+                    records.append((f"{key}/{name}@{where_layer}", "F32", values.shape, values.tobytes()))
             records += [
                 (f"{key}/scores@{where_layer}", "F32", layer_scores.shape, layer_scores.tobytes()),
                 (f"{key}/index@{where_layer}", "I32", layer_table.shape, layer_table.tobytes()),
@@ -581,7 +612,12 @@ def main() -> int:
                           "index": tensor_record(f"{key}/index@{l}", "I32", per["table"].shape,
                                                  per["table"].numpy().astype(np.int32).tobytes()),
                           "count": tensor_record(f"{key}/count@{l}", "I32", per["count"].shape,
-                                                 per["count"].numpy().astype(np.int32).tobytes())}
+                                                 per["count"].numpy().astype(np.int32).tobytes()),
+                          **({"features": tensor_record(f"{key}/features_q@{l}", "F32", per["features_q_np"].shape,
+                                                        per["features_q_np"].tobytes()),
+                              "features_k": tensor_record(f"{key}/features_k@{l}", "F32", per["features_k_np"].shape,
+                                                          per["features_k_np"].tobytes())}
+                             if "features_q_np" in per else {})}
                          for l, per in data["by_layer"].items()],
             "count": tensor_record(f"{key}/count", "I32", count.shape, count.tobytes()),
         })

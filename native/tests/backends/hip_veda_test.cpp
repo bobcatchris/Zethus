@@ -3040,3 +3040,225 @@ ZT_TEST(hip_veda_vsa_card, the_provider_runs_the_same_layer_on_the_card_as_on_th
   ZT_CHECK_EQ(card.kept_tiles, host.kept_tiles);
   ZT_CHECK(rel <= 5e-3);
 }
+
+
+// The same TILE_SCORES path on a REAL job's features: `h3_veda_layer_golden.py --no-keyframe --features-from <the
+// legacy probe's dump>` builds this summary from what the engine actually pooled at layers 0, 12, 25, 37 and 49 of the
+// 832x480 / 22 frame FL2VA job, so the tables compared here are the job's own selection. The golden is generated content
+// (the probe's dump lives in Temp and is not committed), so a missing summary or missing tensors skip the case.
+ZT_TEST(hip_veda_job_tables, the_device_keeps_the_tiles_a_real_job_selected) {
+  if (!lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+  const fs::path summary_path = fs::path(ZETHUS_REPO_ROOT_DIR) / "native" / "tests" / "data" / "h3_veda_job_golden.json";
+  if (!fs::is_regular_file(summary_path)) {
+    ZT_SKIP("the real-job summary " + summary_path.string() + " is absent (run h3_veda_layer_golden.py --no-keyframe "
+            "--features-from Temp/golden/veda_features/veda_features_L<layer>.safetensors)");
+  }
+  std::ifstream in(summary_path, std::ios::binary);
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  zethus::Result<zethus::json::Value> parsed = zethus::json::parse(text);
+  ZT_REQUIRE_OK(parsed);
+  const zethus::json::Value& root = parsed.value();
+  const fs::path cases_path = golden_dir() / "veda_job" / text_of(root, "cases_file", "job summary");
+  if (!fs::is_regular_file(cases_path)) {
+    ZT_SKIP("the real-job tensors " + cases_path.string() + " are absent (regenerate them with the tool)");
+  }
+  zethus::Result<zethus::SafetensorsFile> opened = zethus::SafetensorsFile::open(cases_path);
+  ZT_REQUIRE_OK(opened);
+  const zethus::SafetensorsFile& file = opened.value();
+  const auto record_of = [](const zethus::json::Value& owner, const char* key) {
+    const zethus::json::Value& t = member(owner, key, "tensor");
+    TensorRecord record;
+    record.name = text_of(t, "name", "tensor");
+    record.dtype = text_of(t, "dtype", "tensor");
+    record.sha256 = text_of(t, "sha256", "tensor");
+    for (const zethus::json::Value& d : member(t, "shape", "tensor").as_array()) {
+      record.shape.push_back(static_cast<std::uint64_t>(d.as_number().u64));
+    }
+    return record;
+  };
+  const auto ints = [](const zethus::json::Value& array) {
+    std::vector<std::int64_t> out;
+    for (const zethus::json::Value& d : array.as_array()) out.push_back(static_cast<std::int64_t>(d.as_number().u64));
+    return out;
+  };
+  const auto spread = [](const std::vector<float>& got, const std::vector<float>& want) {
+    double difference = 0.0, magnitude = 0.0, max_abs = 0.0;
+    for (std::size_t i = 0; i < got.size(); ++i) {
+      const double d = static_cast<double>(got[i]) - static_cast<double>(want[i]);
+      difference += d * d;
+      magnitude += static_cast<double>(want[i]) * static_cast<double>(want[i]);
+      max_abs = std::max(max_abs, std::fabs(d));
+    }
+    return std::pair<double, double>(magnitude > 0.0 ? std::sqrt(difference / magnitude) : 0.0, max_abs);
+  };
+
+  const zethus::host::Plugin plugin = load_plugin("hip");
+  zethus::Result<zethus::host::Context> created = plugin.create_context(0);
+  ZT_REQUIRE_OK(created);
+  zethus::host::Context& ctx = created.value();
+  const auto allocate = [&ctx](std::uint64_t bytes) {
+    zethus::Result<zethus::host::Buffer> buffer = ctx.allocate(bytes);
+    if (!buffer) zt::fatal(__FILE__, __LINE__, std::string("allocate failed: ") + zt::error_text(buffer));
+    return std::move(buffer).value();
+  };
+  const auto as_bytes = [](const auto& v) {
+    return std::span<const std::byte>(reinterpret_cast<const std::byte*>(v.data()), v.size() * sizeof(v[0]));
+  };
+
+  constexpr double kScoreRelL2 = 1.0e-4;  // a bf16 matmul: only the accumulation order may differ
+  std::size_t pairs = 0;
+  std::size_t pairs_with_differences = 0;
+  std::size_t entries_bad_total = 0;
+  std::size_t entries_total = 0;
+
+  for (const zethus::json::Value& doc : member(root, "shapes", "job summary").as_array()) {
+    const std::string key = text_of(doc, "shape", "shape");
+    const zethus::json::Value& spans_value = member(doc, "spans", "shape");
+    const zethus::json::Value& budget = member(doc, "budgets", "shape");
+    const double reference_ratio = number_of(budget, "reference_ratio", "budgets");
+    const double generated_ratio = number_of(budget, "generated_ratio", "budgets");
+    std::vector<zethus::veda::Span> spans;
+    const auto add_span = [](std::vector<zethus::veda::Span>& out, const zethus::json::Value& span,
+                             const std::vector<std::int64_t>& grid, const std::vector<std::int64_t>& shape) {
+      zethus::veda::Span s;
+      s.start = static_cast<std::int64_t>(member(span, "start", "span").as_number().u64);
+      s.t = grid[0];
+      s.h = grid[1];
+      s.w = grid[2];
+      s.shape = zethus::veda::TileShape{shape[0], shape[1], shape[2]};
+      out.push_back(s);
+    };
+    const zethus::json::Value& reference = member(spans_value, "reference", "spans");
+    const zethus::json::Value& target = member(spans_value, "target", "spans");
+    // A job with no keyframe has no reference span at all, which the summary says with a zero grid: the budget still
+    // carries a reference ratio, so the span's own size is what decides whether it exists.
+    const std::vector<std::int64_t> reference_grid = ints(member(reference, "grid", "reference"));
+    if (reference_ratio < 1.0 && reference_grid[0] > 0 && reference_grid[1] > 0 && reference_grid[2] > 0) {
+      add_span(spans, reference, reference_grid, ints(member(reference, "shape", "reference")));
+    }
+    add_span(spans, target, ints(member(target, "grid", "target")), ints(member(target, "shape", "target")));
+    zethus::Result<zethus::veda::Layout> built = zethus::veda::build_layout(spans, int_of(doc, "seq_len", "shape"));
+    ZT_REQUIRE_OK(built);
+    const zethus::veda::Layout& layout = built.value();
+    const std::vector<zethus::veda::ColumnBlock> blocks = zethus::veda::column_blocks(
+        layout, zethus::veda::Budget::of_ratio(generated_ratio), zethus::veda::Budget::of_ratio(reference_ratio));
+
+    const TensorRecord features_record = record_of(doc, "features");
+    const std::vector<float> features_q = read_tensor<float>(file, features_record, zethus::DType::F32);
+    const std::vector<float> features_k = read_tensor<float>(file, record_of(doc, "features_k"), zethus::DType::F32);
+    const std::int64_t heads = static_cast<std::int64_t>(features_record.shape[0]);
+    const std::int64_t tiles = static_cast<std::int64_t>(features_record.shape[1]);
+    ZT_REQUIRE_EQ(tiles, layout.n_video_tiles);
+    auto dev_features_q = allocate(static_cast<std::uint64_t>(features_q.size()) * 4);
+    auto dev_features_k = allocate(static_cast<std::uint64_t>(features_k.size()) * 4);
+    ZT_REQUIRE_OK(ctx.upload(dev_features_q, 0, as_bytes(features_q)));
+    ZT_REQUIRE_OK(ctx.upload(dev_features_k, 0, as_bytes(features_k)));
+
+    zethus_op_desc scores = zethus::host::make_op_desc();
+    scores.kind = ZETHUS_OP_TILE_SCORES;
+    scores.dtype = ZETHUS_DTYPE_F32;
+    scores.cols = zethus::veda::kPredictorFeatures;
+    scores.heads = heads;
+    scores.head_dim = zethus::veda::kPredictorHeadDim;
+    scores.scalar = 64.0;  // the bundled predictor rotates its features in groups of 64
+    scores.veda_video_tiles = tiles;
+    ZT_REQUIRE_OK(plugin.op_check(scores));
+    zethus_op_desc decode = zethus::host::make_op_desc();
+    decode.kind = ZETHUS_OP_DEQUANT_INT8;
+    decode.dtype = ZETHUS_DTYPE_BF16;
+    decode.aux_dtype = ZETHUS_DTYPE_F32;
+    decode.rows = heads * zethus::veda::kPredictorHeadDim;
+    decode.cols = zethus::veda::kPredictorFeatures;
+    ZT_REQUIRE_OK(plugin.op_check(decode));
+
+    const zethus::json::Value* tensors = doc.find("predictor_tensors");
+    if (tensors == nullptr) zt::fatal(__FILE__, __LINE__, "the job summary records no predictor_tensors for " + key);
+    const std::size_t weight_elements =
+        static_cast<std::size_t>(heads * zethus::veda::kPredictorHeadDim * zethus::veda::kPredictorFeatures);
+    for (const zethus::json::Value& entry : member(doc, "by_layer", "shape").as_array()) {
+      const std::string label = std::to_string(int_of(entry, "layer", "by_layer"));
+      const zethus::json::Value* per = tensors->find(label.c_str());
+      if (per == nullptr) continue;
+      const std::vector<std::int8_t> wq = read_tensor<std::int8_t>(file, record_of(*per, "wq_int8"), zethus::DType::I8);
+      const std::vector<float> wq_scale = read_tensor<float>(file, record_of(*per, "wq_scale"), zethus::DType::F32);
+      const std::vector<std::int8_t> wk = read_tensor<std::int8_t>(file, record_of(*per, "wk_int8"), zethus::DType::I8);
+      const std::vector<float> wk_scale = read_tensor<float>(file, record_of(*per, "wk_scale"), zethus::DType::F32);
+      ZT_REQUIRE_EQ(wq.size(), weight_elements);
+      ZT_REQUIRE_EQ(wk.size(), weight_elements);
+      const std::vector<float> want_scores = read_tensor<float>(file, record_of(entry, "scores"), zethus::DType::F32);
+      // A real job's pooled features are that layer's, not the shape's: the probe dumps one file a layer, so the summary
+      // records a pair with each layer's tables and those are the ones the layer's scores came from.
+      if (entry.find("features") != nullptr) {
+        const std::vector<float> layer_q = read_tensor<float>(file, record_of(entry, "features"), zethus::DType::F32);
+        const std::vector<float> layer_k = read_tensor<float>(file, record_of(entry, "features_k"), zethus::DType::F32);
+        ZT_REQUIRE_EQ(layer_q.size(), features_q.size());
+        ZT_REQUIRE_EQ(layer_k.size(), features_k.size());
+        ZT_REQUIRE_OK(ctx.upload(dev_features_q, 0, as_bytes(layer_q)));
+        ZT_REQUIRE_OK(ctx.upload(dev_features_k, 0, as_bytes(layer_k)));
+      }
+
+      auto dev_wq = allocate(static_cast<std::uint64_t>(wq.size()));
+      auto dev_wk = allocate(static_cast<std::uint64_t>(wk.size()));
+      auto dev_wq_bf16 = allocate(static_cast<std::uint64_t>(wq.size()) * 2);
+      auto dev_wk_bf16 = allocate(static_cast<std::uint64_t>(wk.size()) * 2);
+      auto dev_scale_q = allocate(static_cast<std::uint64_t>(wq_scale.size()) * 4);
+      auto dev_scale_k = allocate(static_cast<std::uint64_t>(wk_scale.size()) * 4);
+      ZT_REQUIRE_OK(ctx.upload(dev_wq, 0, as_bytes(wq)));
+      ZT_REQUIRE_OK(ctx.upload(dev_wk, 0, as_bytes(wk)));
+      ZT_REQUIRE_OK(ctx.upload(dev_scale_q, 0, as_bytes(wq_scale)));
+      ZT_REQUIRE_OK(ctx.upload(dev_scale_k, 0, as_bytes(wk_scale)));
+      const zethus::host::BufferRef decoded_q[] = {{&dev_wq, 0}, {&dev_scale_q, 0}, {&dev_wq_bf16, 0}};
+      const zethus::host::BufferRef decoded_k[] = {{&dev_wk, 0}, {&dev_scale_k, 0}, {&dev_wk_bf16, 0}};
+      ZT_REQUIRE_OK(ctx.op(decode, decoded_q));
+      ZT_REQUIRE_OK(ctx.op(decode, decoded_k));
+      auto dev_scores = allocate(static_cast<std::uint64_t>(heads * tiles * tiles) * 4);
+      const zethus::host::BufferRef scored[] = {{&dev_features_q, 0}, {&dev_features_k, 0}, {&dev_wq_bf16, 0},
+                                                {&dev_wk_bf16, 0}, {&dev_scores, 0}};
+      ZT_REQUIRE_OK(ctx.op(scores, scored));
+      ZT_REQUIRE_OK(ctx.synchronize());
+      std::vector<float> got(static_cast<std::size_t>(heads * tiles * tiles), 0.0f);
+      ZT_REQUIRE_OK(ctx.download(dev_scores, 0,
+                                 std::span<std::byte>(reinterpret_cast<std::byte*>(got.data()), got.size() * 4)));
+      const std::pair<double, double> rel = spread(got, want_scores);
+
+      const auto selected = [&layout, &blocks, heads](const float* source) {
+        zethus::Result<zethus::veda::Selection> selection = zethus::veda::select(source, heads, layout, blocks);
+        ZT_REQUIRE_OK(selection);
+        return std::move(selection).value();
+      };
+      const zethus::veda::Selection device = selected(got.data());
+      const zethus::veda::Selection golden = selected(want_scores.data());
+      std::size_t counts_bad = 0;
+      std::size_t entries_bad = 0;
+      std::size_t entries_kept = 0;
+      for (std::int64_t head = 0; head < heads; ++head) {
+        for (std::int64_t row = 0; row < layout.n_tiles(); ++row) {
+          const std::size_t flat = static_cast<std::size_t>(head * layout.n_tiles() + row);
+          if (device.count[flat] != golden.count[flat]) ++counts_bad;
+          const std::int64_t kept = std::min<std::int64_t>(device.count[flat], golden.count[flat]);
+          const std::size_t base = flat * static_cast<std::size_t>(layout.n_tiles());
+          for (std::int64_t i = 0; i < kept; ++i) {
+            ++entries_kept;
+            if (device.index[base + static_cast<std::size_t>(i)] != golden.index[base + static_cast<std::size_t>(i)]) {
+              ++entries_bad;
+            }
+          }
+        }
+      }
+      ++pairs;
+      entries_bad_total += entries_bad;
+      entries_total += entries_kept;
+      if (entries_bad != 0) ++pairs_with_differences;
+      std::printf("    [job tables] %s layer %s: %lld heads x %lld tiles, scores rel %.3e max |d| %.3e, counts %zu "
+                  "different, %zu of %zu kept entries different from the job's own selection\n",
+                  key.c_str(), label.c_str(), static_cast<long long>(heads), static_cast<long long>(tiles), rel.first,
+                  rel.second, counts_bad, entries_bad, entries_kept);
+      ZT_CHECK(rel.first <= kScoreRelL2);
+      ZT_CHECK_EQ(counts_bad, 0u);
+      ZT_CHECK(entries_bad * 1000u <= entries_kept);
+    }
+  }
+  ZT_CHECK(pairs > 0);
+  std::printf("    [job tables] %zu shape/layer pairs against the job's own selection: %zu with any differing entry, "
+              "%zu of %zu kept entries different in all\n", pairs, pairs_with_differences, entries_bad_total, entries_total);
+}
