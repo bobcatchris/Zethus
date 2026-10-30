@@ -485,3 +485,63 @@ ZT_TEST(real_fasth3, the_declared_schedule_is_the_checkpoints_own_contract) {
   ZT_CHECK(number("vsa_sparsity") == 0.9);
   ZT_CHECK_EQ(static_cast<std::uint32_t>(number("vsa_tile_size")), 128u);
 }
+
+ZT_TEST(real_fasth3, the_committed_manifest_matches_every_file) {
+  for (const h3::FileSpec& f : h3::fasth3_omni_files()) {
+    if (!locate_checkpoint(root(), f.path)) {
+      ZT_SKIP("'" + std::string(f.path) + "' is not under " + path_to_utf8(root()) + " (set ZETHUS_CKPTS_DIR)");
+    }
+  }
+  const Result<Manifest> m = load_manifest(repo_file("native/manifests/h3_fasth3_omni.json"));
+  ZT_REQUIRE_OK(m);
+  ZT_CHECK_EQ(m->family, "h3_fasth3_omni");
+  ZT_REQUIRE(m->components.size() == h3::fasth3_omni_files().size());
+  for (const h3::FileSpec& f : h3::fasth3_omni_files()) {
+    const ManifestComponent* c = m->find(f.id);
+    ZT_REQUIRE(c != nullptr);
+    ZT_CHECK_EQ(c->path, f.path);
+  }
+  ZT_CHECK(m->find("veda_predictor") == nullptr);  // VSA picks its tiles from the attention's own pooled scores: no predictor bundle
+
+  for (const ComponentVerdict& v : verify_manifest(*m, root(), false)) {
+    if (v.verdict != Verdict::Match) {
+      std::string why;
+      for (const std::string& p : v.problems) why += "\n    " + p;
+      zt::record_failure(__FILE__, __LINE__, "component " + v.id + " does not match the manifest:" + why);
+    }
+  }
+}
+
+ZT_TEST(real_fasth3, the_committed_manifest_declares_the_checkpoints_contract) {
+  // Held to the same numbers from the other side by h3_oracle.py (check) and probe_manifest_agreement.py.
+  const Result<Manifest> m = load_manifest(repo_file("native/manifests/h3_fasth3_omni.json"));
+  ZT_REQUIRE_OK(m);
+  ZT_REQUIRE(m->family_fields.has_value());
+  const ManifestFamilyFields& f = m->family_fields.value();
+  ZT_CHECK_EQ(f.scheduler, std::string("pdd_shifted_flow_8_steps_euler"));
+  ZT_REQUIRE_EQ(f.stage_1_sigmas.size(), 9u);  // eight steps
+  ZT_CHECK(f.stage_1_sigmas.front() == 0.999 && f.stage_1_sigmas.back() == 0.0);  // the grid is scaled to grid_max_t
+  ZT_CHECK(f.stage_2_sigmas.empty() && f.stage_2_compact_sigmas.empty());           // one stage
+  ZT_CHECK(f.shift == 12.0 && f.audio_shift == 3.0);
+  ZT_CHECK(f.fps == 24.0);
+  ZT_CHECK_EQ(f.size_snap, 16u);
+  ZT_CHECK((f.frame_formula == std::array<std::uint32_t, 2>{17, 5}));
+  ZT_CHECK_EQ(f.frame_min, 22u);
+  ZT_CHECK_EQ(f.audio_sample_rate, 32000u);
+  ZT_CHECK_EQ(f.quant.size(), m->components.size());
+  ZT_CHECK_EQ(f.min_abi, std::string("1.8"));  // the VSA ops are ABI 1.8 (SCATTER_GATED is the newest)
+  ZT_CHECK(f.golden_workloads.empty());
+  ZT_CHECK((f.attention_modes == std::vector<std::string>{"vsa"}));
+  const ManifestFamilyFields seeded = h3_fasth3_omni_family_fields();
+  ZT_CHECK(seeded.scheduler == f.scheduler && seeded.stage_1_sigmas == f.stage_1_sigmas && seeded.fps == f.fps &&
+           seeded.shift == f.shift && seeded.audio_shift == f.audio_shift && seeded.min_abi == f.min_abi &&
+           seeded.quant == f.quant && seeded.golden_workloads == f.golden_workloads &&
+           seeded.backend_capabilities == f.backend_capabilities && seeded.attention_modes == f.attention_modes &&
+           seeded.cache_modes == f.cache_modes);
+  for (const ManifestComponent& c : m->components) {
+    ZT_CHECK(!c.passthrough);
+    ZT_CHECK_EQ(c.skipped, c.id == "video_vae" ? 2u : 0u);
+    // the transformer's binding table has four more rows than the file has tensors: each stacked head tensor is bound twice
+    ZT_CHECK_EQ(c.binding_count, c.tensor_count - c.skipped + (c.id == "transformer" ? 4u : 0u));
+  }
+}
