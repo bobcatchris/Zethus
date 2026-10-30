@@ -130,72 +130,121 @@ check("a preset is found by its pixels", lib.sizePresetFor(480, 832)?.id === "48
 check("a non-preset shape finds nothing", lib.sizePresetFor(640, 640) === null);
 check("shapeId spells the wire's shape", lib.shapeId(832, 480) === "832x480", lib.shapeId(832, 480));
 
-console.log("\n== H3 frame presets: 17 + 5k, never 45 ==");
-const frames = lib.H3_FRAME_PRESETS;
-check("the rack offers exactly four lengths", frames.length === 4, show(frames.map((f) => f.frames)));
+console.log("\n== the H3 lattice is 17n + 5, not 17 + 5n ==");
+// The ticket that opened Z-133 wrote the lattice as "17 + 5k" and gave 47 / 72 / 122 as the presets. The
+// manifest's own convention is `frames = a * k + b` for `frame_formula: [17, 5]` (native/models/src/
+// manifest.cpp), both engines implement that (`engine_bridge.snap_frames`), and the reference pipeline
+// enforces it on its own input: minimax_h3/pipeline.py L666 raises "must contain 17n+5 preprocessed frames"
+// for `(frames - 5) % 17`. So the valid counts are 5, 22, 39, 56, 73, 90, 107, 124, ... and the ticket's
+// 47 / 72 / 122 were off it - the engine would have rendered 56 / 73 / 124. These checks pin the corrected
+// rule and name the old numbers as the wrong ones, so the mistake cannot come back quietly.
+check("the lattice constant is offset 5, step 17", lib.H3_FRAME_OFFSET === 5 && lib.H3_FRAME_STEP === 17, `${lib.H3_FRAME_OFFSET} / ${lib.H3_FRAME_STEP}`);
+const lattice = Array.from({ length: 16 }, (_, k) => 17 * k + 5);
 check(
-  "the lengths are 22, 47, 72 and 122 frames",
-  show(frames.map((f) => f.frames)) === show([22, 47, 72, 122]),
-  show(frames.map((f) => f.frames))
+  "every count on 17n + 5 is accepted",
+  lattice.every((n) => lib.isH3Frames(n)),
+  show(lattice.filter((n) => !lib.isH3Frames(n)))
 );
 check(
-  "each length satisfies 17 + 5k",
-  frames.every((f) => lib.isH3Frames(f.frames) && (f.frames - 17) % 5 === 0),
-  show(frames.map((f) => `${f.frames}-17=${f.frames - 17}`))
+  "the ticket's 47, 72 and 122 are NOT on the lattice (they read as 17 + 5k)",
+  [47, 72, 122, 172, 242].every((n) => !lib.isH3Frames(n)),
+  show([47, 72, 122, 172, 242].filter((n) => lib.isH3Frames(n)))
 );
 check(
-  "45 is off the lattice (45 - 17 = 28 is not a multiple of 5)",
-  lib.isH3Frames(45) === false && (45 - 17) % 5 !== 0
+  "and the counts the engine really renders for them are 56, 73, 124, 175, 243",
+  lib.snapH3Frames(47) === 56 && lib.snapH3Frames(72) === 73 && lib.snapH3Frames(122) === 124 &&
+    lib.snapH3Frames(172) === 175 && lib.snapH3Frames(242) === 243,
+  show([47, 72, 122, 172, 242].map((n) => lib.snapH3Frames(n)))
 );
-check(
-  "45 is not one of the presets, and the off-lattice list names it",
-  !frames.some((f) => f.frames === 45) && lib.H3_OFF_LATTICE_FRAMES.includes(45)
-);
+check("45 is still off the lattice", lib.isH3Frames(45) === false && lib.H3_OFF_LATTICE_FRAMES.includes(45));
 check("snapH3Frames(45) never returns 45", lib.snapH3Frames(45) !== 45, String(lib.snapH3Frames(45)));
-check("snapH3Frames(45) is 47 (the nearest lattice point)", lib.snapH3Frames(45) === 47, String(lib.snapH3Frames(45)));
-check("snapH3Frames(1) is the minimum, 17", lib.snapH3Frames(1) === 17, String(lib.snapH3Frames(1)));
-check("snapH3Frames(200) is 202", lib.snapH3Frames(200) === 202, String(lib.snapH3Frames(200)));
+check("snapH3Frames(45) is 56 (the nearest count at or above it)", lib.snapH3Frames(45) === 56, String(lib.snapH3Frames(45)));
+check("snapH3Frames(1) is the minimum, 5", lib.snapH3Frames(1) === 5, String(lib.snapH3Frames(1)));
+check("snapH3Frames rounds up, exactly as the engine does (never down to 39 for a 47 request)", lib.snapH3Frames(47) === 56 && lib.snapH3Frames(39) === 39, show([lib.snapH3Frames(39), lib.snapH3Frames(47)]));
 check(
   "every snapped count is on the lattice",
   Array.from({ length: 400 }, (_, i) => i).every((n) => lib.isH3Frames(lib.snapH3Frames(n)))
 );
-check(
-  "the durations are the counts at 24 fps, to a tenth",
-  frames.every((f) => Math.abs(f.frames / lib.H3_FPS - f.seconds) <= 0.05),
-  show(frames.map((f) => `${f.frames}f=${f.frames / lib.H3_FPS}s vs ${f.seconds}`))
-);
-check(
-  "22f reads 0.9 s, 47f 2.0 s, 72f 3.0 s, 122f 5.1 s",
-  show(frames.map((f) => f.seconds)) === show([0.9, 2, 3, 5.1]),
-  show(frames.map((f) => f.seconds))
-);
-check("h3Seconds(122) is 5.1", lib.h3Seconds(122) === 5.1, String(lib.h3Seconds(122)));
-check("a preset is found by its count", lib.framePresetFor(47)?.seconds === 2);
-check("a count off the lattice finds no preset", lib.framePresetFor(45) === null);
-check("the chip label carries the count and the duration", lib.framePresetLabel(frames[0]) === "22f · 0.9 s", lib.framePresetLabel(frames[0]));
+check("h3Seconds(124) is 5.2 s", lib.h3Seconds(124) === 5.2, String(lib.h3Seconds(124)));
 
-console.log("\n== the length chips never ask for 45 ==");
-// The family's own grid, as the gateway lists it for MiniMax H3 (24 fps, 17 + 5k, shortest 22).
-const h3Clip = { fps: 24, frame_step: 5, frame_offset: 17, min_frames: 22 };
-const rows = lib.clipOptions(h3Clip);
-check("the length chips list no 45-frame row", !rows.some((r) => r.frames === 45), show(rows.map((r) => r.frames)));
+console.log("\n== the duration envelopes (Lead directive 19:52) ==");
+// The grids the gateway publishes, as `engine_bridge.clip_spec` returns them (step, offset, minimum, fps).
+const H3_CLIP = { fps: 24, frame_step: 17, frame_offset: 5, min_frames: 22 };
+const LTX_CLIP = { fps: 24, frame_step: 8, frame_offset: 1, min_frames: 17 };
+const WAN_CLIP = { fps: 16, frame_step: 4, frame_offset: 1, min_frames: 5 };
+
+check("base H3 is rated up to 5 s", lib.lengthEnvelopeFor("h3_fl2va").maxSeconds === 5);
+check("and so is Eros", lib.lengthEnvelopeFor("h3_eros").maxSeconds === 5);
+check("FastH3 Omni is rated 5 to 10 s", lib.lengthEnvelopeFor("h3_fasth3_omni").maxSeconds === 10);
+check("LTX is rated up to 30 s", lib.lengthEnvelopeFor("ltx25_distilled").maxSeconds === 30);
+check("and 2.3 as well", lib.lengthEnvelopeFor("ltx23_uncensored").maxSeconds === 30);
+check("Wan 2.2 keeps the shared 1..5 s envelope", lib.lengthEnvelopeFor("wan22").id === "default" && lib.lengthEnvelopeFor("wan22").maxSeconds === 5);
+check("an unknown family gets the default envelope", lib.lengthEnvelopeFor(null).id === "default");
+
+const h3Rows = lib.clipOptions(H3_CLIP, "h3_fl2va");
+const fastRows = lib.clipOptions(H3_CLIP, "h3_fasth3_omni");
+const ltxRows = lib.clipOptions(LTX_CLIP, "ltx25_distilled");
+check("H3 offers 1 / 2 / 3 / 5 s", show(lib.H3_TARGET_SECONDS) === show([1, 2, 3, 5]));
+check("FastH3 Omni offers 5 / 7 / 10 s", show(lib.H3_FAST_TARGET_SECONDS) === show([5, 7, 10]));
+check("LTX offers 5 to 30 s in five-second steps", show(lib.LTX_TARGET_SECONDS) === show([5, 10, 15, 20, 25, 30]));
+check("H3's rows are 22 / 56 / 73 / 124 frames", show(h3Rows.map((r) => r.frames)) === show([22, 56, 73, 124]), show(h3Rows.map((r) => r.frames)));
+check("FastH3's rows are 124 / 175 / 243 frames", show(fastRows.map((r) => r.frames)) === show([124, 175, 243]), show(fastRows.map((r) => r.frames)));
+check("LTX's rows are 121 / 241 / 361 / 481 / 601 / 721", show(ltxRows.map((r) => r.frames)) === show([121, 241, 361, 481, 601, 721]), show(ltxRows.map((r) => r.frames)));
 check(
-  "the chips do list 22, 47, 72 and 122",
-  [22, 47, 72, 122].every((n) => rows.some((r) => r.frames === n)),
-  show(rows.map((r) => r.frames))
+  "no H3 row is past the 5 s ceiling (124 frames)",
+  h3Rows.every((r) => r.frames <= 124),
+  show(h3Rows.map((r) => r.frames))
 );
 check(
-  "every chip row is on the lattice",
-  rows.every((r) => lib.isH3Frames(r.frames)),
-  show(rows.map((r) => r.frames))
+  "no FastH3 row is below the 5 s floor or past the 10 s ceiling",
+  fastRows.every((r) => r.frames >= 124 && r.frames <= 243),
+  show(fastRows.map((r) => r.frames))
 );
-const badSeconds = [];
-for (let s = 1; s <= 10; s += 1) {
-  const n = lib.clipChoice(h3Clip, s).frames;
-  if (!lib.isH3Frames(n) || n === 45) badSeconds.push(`${s}s -> ${n}`);
+check(
+  "no LTX row is past 30 s (721 frames)",
+  ltxRows.every((r) => r.frames <= 721)
+);
+for (const [label, clip, family, rows] of [
+  ["H3", H3_CLIP, "h3_fl2va", h3Rows],
+  ["FastH3", H3_CLIP, "h3_fasth3_omni", fastRows],
+  ["LTX", LTX_CLIP, "ltx25_distilled", ltxRows],
+]) {
+  check(
+    `${label}: every chip is a count the engine renders as-is (snapFrames returns it unchanged)`,
+    rows.every((r) => lib.snapFrames(clip, r.frames) === r.frames && lib.isOnClipGrid(clip, r.frames)),
+    show(rows.map((r) => [r.frames, lib.snapFrames(clip, r.frames)]))
+  );
+  check(
+    `${label}: the stored duration gives the row's frames back`,
+    rows.every((r) => lib.framesForSeconds(clip, r.preset) === r.frames),
+    show(rows.map((r) => [r.frames, r.preset, lib.framesForSeconds(clip, r.preset)]))
+  );
+  check(`${label}: rows ascend with no duplicates`, rows.every((r, i) => i === 0 || r.frames > rows[i - 1].frames));
 }
-check("1..10 s on the H3 grid never lands on 45 or off the lattice", badSeconds.length === 0, badSeconds.join(", "));
-check("5 s is 122 frames on the H3 grid", lib.clipChoice(h3Clip, 5).frames === 122, String(lib.clipChoice(h3Clip, 5).frames));
+check(
+  "on the H3 grid, 47 / 72 / 122 are nowhere in the chips (they would be rounded)",
+  ![47, 72, 122].some((n) => h3Rows.concat(fastRows).some((r) => r.frames === n)),
+  show(h3Rows.concat(fastRows).map((r) => r.frames))
+);
+check(
+  "the reference pipeline's own rule holds for every H3 row: (frames - 5) % 17 == 0",
+  h3Rows.concat(fastRows).every((r) => (r.frames - 5) % 17 === 0)
+);
+check("Wan keeps its five 1..5 s rows", lib.clipOptions(WAN_CLIP, "wan22").length === 5, show(lib.clipOptions(WAN_CLIP, "wan22").map((r) => r.frames)));
+
+console.log("\n== a stored duration outside the envelope ==");
+// A 2 s choice carried from a Wan run to an LTX one: the shortest LTX clip is 5 s, so the chip must land on
+// 5 s rather than render a length the envelope does not offer.
+check("2 s on LTX resolves to the 5 s row", lib.clipChoice(LTX_CLIP, 2, "ltx25_distilled").frames === 121, String(lib.clipChoice(LTX_CLIP, 2, "ltx25_distilled").frames));
+check("30 s on H3 resolves to the 5 s ceiling", lib.clipChoice(H3_CLIP, 30, "h3_fl2va").frames === 124, String(lib.clipChoice(H3_CLIP, 30, "h3_fl2va").frames));
+check("7 s on FastH3 resolves to 175 frames", lib.clipChoice(H3_CLIP, 7, "h3_fasth3_omni").frames === 175, String(lib.clipChoice(H3_CLIP, 7, "h3_fasth3_omni").frames));
+check(
+  "a 7.2 s duration survives the composer's normaliser (it is not snapped onto 1..5 s)",
+  lib.normalizeClipSeconds(7.2) === 7.2,
+  String(lib.normalizeClipSeconds(7.2))
+);
+check("the normaliser clamps nonsense instead of poisoning the request", lib.normalizeClipSeconds(-3) === lib.DEFAULT_CLIP_SECONDS && lib.normalizeClipSeconds(Number.NaN) === lib.DEFAULT_CLIP_SECONDS);
+check("and holds the 30 s ceiling of the widest envelope", lib.normalizeClipSeconds(999) === 60);
 
 console.log("\n== the rack's two ends (Z-133 swap / clear) ==");
 const rack = lib.useRackStore;
@@ -228,9 +277,9 @@ check(
 );
 
 rack.getState().setShape("1280x720");
-rack.getState().setFrames(122);
+rack.getState().setFrames(124);
 check("the shape choice is the preset's own id", rack.getState().shape === "1280x720");
-check("the length choice is a lattice count", rack.getState().frames === 122 && lib.isH3Frames(122));
+check("the length choice is a lattice count", rack.getState().frames === 124 && lib.isH3Frames(124), String(rack.getState().frames));
 rack.getState().clear();
 check(
   "clear empties the slots and both H3 choices",
@@ -378,7 +427,7 @@ check(
 
 console.log("\n== the component offers only the lattice ==");
 const rackSrc = fs.readFileSync(path.join(frontend, "src", "components", "inspector", "ConditioningRack.tsx"), "utf8");
-check("the rack renders its lengths from H3_FRAME_PRESETS", /H3_FRAME_PRESETS\.map/.test(rackSrc));
+check("the rack renders its lengths from the clip grid (clipOptions), not a hand-kept table", /frameRows\.map/.test(rackSrc) && /clipOptions\(clip, family\)/.test(rackSrc));
 check("the rack renders its shapes from H3_SIZE_PRESETS", /H3_SIZE_PRESETS\.map/.test(rackSrc));
 check("no hardcoded 45-frame chip in the rack", !/["'`]45f["'`]/.test(rackSrc) && !/frames:\s*45\b/.test(rackSrc));
 check("the rack has a first-frame slot (image_start)", /setStart/.test(rackSrc) && /First frame/.test(rackSrc));

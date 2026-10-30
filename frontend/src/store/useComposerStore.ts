@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
-import { DEFAULT_CLIP_SECONDS, nearestPresetSeconds } from "@/lib/clipLength";
+import { DEFAULT_CLIP_SECONDS, normalizeClipSeconds } from "@/lib/clipLength";
 import type { ResolutionTier } from "@/lib/imageShape";
 import { normalizeStyleIds, toggleStyleId } from "@/lib/stylePresets";
 import { CAMERA_MOTIONS, type CameraMotion } from "@/types/canvas";
@@ -113,7 +113,10 @@ export const useComposerStore = create<ComposerStoreState>()(
 
       setAspect: (aspect) => set({ aspect }),
       setTier: (tier) => set({ tier }),
-      setClipSeconds: (clipSeconds) => set({ clipSeconds: nearestPresetSeconds(clipSeconds) }),
+      // The chips own the offered lengths now that each family has its own envelope (FastH3 7.2 s, LTX 30 s),
+      // so a value is clamped rather than snapped onto the shared 1..5 s list; `clipChoice` resolves it against
+      // the family's grid at dispatch.
+      setClipSeconds: (clipSeconds) => set({ clipSeconds: normalizeClipSeconds(clipSeconds) }),
       setPromptPlus: (promptPlus) => set({ promptPlus }),
       setRgba: (rgba) => set({ rgba }),
       toggleStyle: (id) => set((state) => ({ styleIds: toggleStyleId(state.styleIds, id) })),
@@ -143,7 +146,7 @@ export const useComposerStore = create<ComposerStoreState>()(
         return {
           ...current,
           ...stored,
-          clipSeconds: nearestPresetSeconds(
+          clipSeconds: normalizeClipSeconds(
             typeof stored.clipSeconds === "number" ? stored.clipSeconds : DEFAULT_CLIP_SECONDS
           ),
           // a stored preset this build no longer ships is dropped rather than left dangling

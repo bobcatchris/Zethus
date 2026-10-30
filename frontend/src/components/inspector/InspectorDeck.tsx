@@ -46,7 +46,17 @@ import { ModelSelector } from "@/components/models/ModelSelector";
 import { ConditioningRack } from "@/components/inspector/ConditioningRack";
 import { rackPayload } from "@/lib/conditioning";
 import { AddPhotoButton } from "@/components/stage/AddPhotoButton";
-import { clipChoice, clipOptions, describeClip, describeGrid, formatSeconds, isH3Frames, isH3Family, sizePresetById } from "@/lib/clipLength";
+import {
+  clipChoice,
+  clipOptions,
+  describeClip,
+  describeGrid,
+  formatSeconds,
+  isH3Family,
+  isOnClipGrid,
+  lengthEnvelopeFor,
+  sizePresetById,
+} from "@/lib/clipLength";
 import { attentionChipLabel, attentionHint } from "@/lib/engineSettings";
 import { dispatchEnhancePrompt, dispatchGenerate } from "@/lib/gateway";
 import { composeStyledNegative, composeStyledPrompt } from "@/lib/stylePresets";
@@ -268,6 +278,8 @@ export function InspectorDeck({
   // --- Mode: the selected checkpoint decides still-image vs video ---
   const selectedModel = models.find((m) => m.model_id === selectedModelId) ?? null;
   const mode = kindOfModel(selectedModel);
+  // The engine family decides the clip-length envelope (H3 5 s, FastH3 10 s, LTX 30 s) and the rack's grid.
+  const family = selectedModel?.engine_family ?? null;
   const runnable = isRunnable(selectedModel);
   const promptPlusState = featureOfModel(selectedModel, "prompt_enhancer");
   const rgbaState = featureOfModel(selectedModel, "rgba");
@@ -343,6 +355,9 @@ export function InspectorDeck({
   // Frame grid of the checkpoint a clip would render on; stills and files the
   // engine does not know carry none, which hides the length chips.
   const clip = selectedModel?.clip ?? null;
+  // The family's rated duration envelope: H3 up to 5 s, FastH3 Omni 5 to 10 s, LTX up to 30 s (Lead directive
+  // 2026-10-29 19:52). The chips list its frames and stop at its ceiling.
+  const lengthEnvelope = lengthEnvelopeFor(family);
 
   // The aspect the active mode can show: the stored choice may belong to the
   // other mode (Auto and the 3:x shapes only exist for stills).
@@ -362,7 +377,9 @@ export function InspectorDeck({
   const rackResolution = rackShape ? `${rackShape.width}x${rackShape.height}` : null;
   // The rack's length wins over the length chip when both are set: it is the more specific control, and the
   // rack writes the chip's own choice as well, so the two agree unless one was set from a stale build.
-  const rackFrameCount = h3Run && rackFrames !== null && isH3Frames(rackFrames) ? rackFrames : null;
+  // the rack's length must be a count this checkpoint's grid renders as-is, or it is ignored
+  const rackFrameCount =
+    h3Run && rackFrames !== null && clip !== null && isOnClipGrid(clip, rackFrames) ? rackFrames : null;
 
   // Selecting a completed still loads it into the conditioning slot, so the
   // animate workflow is one click ready. A manual clear is respected only
@@ -490,7 +507,7 @@ export function InspectorDeck({
       return true;
     }
     // the length travels as the frame count the chips name, already on the checkpoint's own grid
-    const frames = rackFrameCount ?? (clip ? clipChoice(clip, clipSeconds).frames : undefined);
+    const frames = rackFrameCount ?? (clip ? clipChoice(clip, clipSeconds, family).frames : undefined);
     const videoOptions = {
       ...(promptPlus && promptPlusState === "ready" ? { promptEnhancer: true } : {}),
     };
@@ -538,7 +555,7 @@ export function InspectorDeck({
     const runH3 = isH3Family(runModel?.engine_family ?? null);
     const runShape = runH3 ? sizePresetById(rackShapeId) : null;
     const runResolution = runShape ? `${runShape.width}x${runShape.height}` : null;
-    const frames = (runH3 ? rackFrameCount : null) ?? (runClip ? clipChoice(runClip, clipSeconds).frames : undefined);
+    const frames = (runH3 ? rackFrameCount : null) ?? (runClip ? clipChoice(runClip, clipSeconds, runModel?.engine_family ?? null).frames : undefined);
     const runSeed = seedLocked && seed !== null && seed >= 0 ? seed : randomSeed();
     if (!seedLocked) {
       setSeed(runSeed);
@@ -637,7 +654,7 @@ export function InspectorDeck({
     h3Run && rackFrameCount !== null
       ? rackFrameCount
       : clip
-        ? clipChoice(clip, clipSeconds).frames
+        ? clipChoice(clip, clipSeconds, family).frames
         : null;
 
   return (
@@ -1220,7 +1237,7 @@ export function InspectorDeck({
                 <span className="deck-meta">{describeClip(clip, snappedFrames)}</span>
               </div>
               <div role="radiogroup" aria-label="Clip length" className="chips">
-                {clipOptions(clip).map((option) => {
+                {clipOptions(clip, family).map((option) => {
                   const active = option.frames === snappedFrames;
                   return (
                     <button
@@ -1236,16 +1253,16 @@ export function InspectorDeck({
                       }}
                       className={cn("tool", "length", active && "on")}
                     >
-                      {option.preset} s
+                      {Number.isInteger(option.preset) ? `${option.preset} s` : formatSeconds(option.seconds)}
                       <span className="length-f">{option.frames}f</span>
                     </button>
                   );
                 })}
               </div>
               <p className="deck-note">
-                {familyName ?? "This checkpoint"} renders {describeGrid(clip)}: 1 s is{" "}
-                {clipChoice(clip, 1).frames} frames here. The chip names the length asked for; the clip runs the
-                nearest count this grid allows. Longer clips take longer to render.
+                {familyName ?? "This checkpoint"} renders {describeGrid(clip)}; this family is rated{" "}
+                {lengthEnvelope.span}. The chip names the length asked for; the clip runs the nearest count this
+                grid allows. Longer clips take longer to render.
               </p>
             </section>
           )}
@@ -1256,6 +1273,7 @@ export function InspectorDeck({
               family={selectedModel?.engine_family ?? null}
               frames={snappedFrames}
               fps={clip?.fps ?? null}
+              clip={clip}
               firstFrameUrl={conditioning?.url ?? null}
             />
           )}

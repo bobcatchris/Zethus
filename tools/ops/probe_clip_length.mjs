@@ -49,23 +49,28 @@ for (const [family, data] of Object.entries(expected.families)) {
 
 // --- the rows the chip lists ---------------------------------------------------------------------------------
 for (const [family, data] of Object.entries(expected.families)) {
-  const rows = lib.clipOptions(data.clip);
+  // each family lists the durations its own envelope is rated for (Lead directive 19:52), so the rows are
+  // those durations turned into counts on this grid
+  const presets = data.presets ?? expected.presets;
+  const rows = lib.clipOptions(data.clip, family);
   const frames = rows.map((r) => r.frames);
   check(`${family}: the chip lists ${JSON.stringify(data.rows)}`, JSON.stringify(frames) === JSON.stringify(data.rows), JSON.stringify(frames));
   check(`${family}: rows ascending, no duplicates, every one on the grid`,
     frames.every((f, i) => i === 0 || f > frames[i - 1])
       && frames.every((f) => f >= data.clip.min_frames && (f - data.clip.frame_offset) % data.clip.frame_step === 0));
-  check(`${family}: a row stores a preset duration and that duration gives the row's frames back`,
-    rows.every((r) => expected.presets.includes(r.preset) && lib.framesForSeconds(data.clip, r.preset) === r.frames),
+  check(`${family}: a row stores an envelope duration and that duration gives the row's frames back`,
+    rows.every((r) => presets.includes(r.preset) && lib.framesForSeconds(data.clip, r.preset) === r.frames),
     JSON.stringify(rows.map((r) => [r.frames, r.preset])));
-  check(`${family}: a row keeps the shortest preset that lands on its frames`,
-    rows.every((r) => r.preset === Math.min(...expected.presets.filter((p) => lib.framesForSeconds(data.clip, p) === r.frames))),
+  check(`${family}: a row keeps the shortest duration that lands on its frames`,
+    rows.every((r) => r.preset === Math.min(...presets.filter((p) => lib.framesForSeconds(data.clip, p) === r.frames))),
     JSON.stringify(rows.map((r) => [r.frames, r.preset])));
   check(`${family}: seconds are frames / fps`,
     rows.every((r) => Math.abs(r.seconds - r.frames / data.clip.fps) < 1e-9));
-  const start = lib.clipChoice(data.clip, lib.DEFAULT_CLIP_SECONDS);
-  check(`${family}: the default length (${lib.DEFAULT_CLIP_SECONDS} s) is one of the rows, so a fresh chip names a listed length`,
-    frames.includes(start.frames) && start.preset === lib.DEFAULT_CLIP_SECONDS, `${start.frames} not in ${JSON.stringify(frames)}`);
+  const start = lib.clipChoice(data.clip, lib.DEFAULT_CLIP_SECONDS, family);
+  check(`${family}: the default length (${lib.DEFAULT_CLIP_SECONDS} s) lands on a listed row, so a fresh chip names a length that exists`,
+    frames.includes(start.frames), `${start.frames} not in ${JSON.stringify(frames)}`);
+  check(`${family}: every row is a count the engine renders as-is`,
+    rows.every((r) => lib.snapFrames(data.clip, r.frames) === r.frames));
   check(`${family}: the length a chip names is the length that will run (frames are on the grid and round to themselves)`,
     rows.every((r) => lib.snapFrames(data.clip, r.frames) === r.frames));
 }

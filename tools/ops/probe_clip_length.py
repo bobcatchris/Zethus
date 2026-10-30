@@ -81,8 +81,23 @@ for family in sorted(videos):
 for family in sorted(stills):
     check(eb.clip_spec(family) is None and eb.snap_frames(family, 33) == 1, f"{family}: a still has no clip grid (one frame)")
 
-# the durations the chip offers, turned into frames on each family's own grid (nearest count, not rounded up)
-CHIP_SECONDS = (1, 2, 3, 4, 5)
+# The durations each family's envelope offers (Lead directive 2026-10-29 19:52), turned into frames on that
+# family's own grid. The chip asks for a duration; the count is whatever the engine's grid gives for it, so the
+# two can never disagree. Every other family keeps the shared 1-5 s list.
+ENVELOPE_SECONDS = {
+    "h3_eros": (1, 2, 3, 5),
+    "h3_fl2va": (1, 2, 3, 5),
+    "h3_fasth3_omni": (5, 7, 10),
+    "ltx25_distilled": (5, 10, 15, 20, 25, 30),
+    "ltx25_uncensored": (5, 10, 15, 20, 25, 30),
+    "ltx23_distilled": (5, 10, 15, 20, 25, 30),
+    "ltx23_uncensored": (5, 10, 15, 20, 25, 30),
+}
+DEFAULT_SECONDS = (1, 2, 3, 4, 5)
+
+
+def envelope_for(family: str) -> tuple:
+    return ENVELOPE_SECONDS.get(family, DEFAULT_SECONDS)
 
 
 def chip_frames(family: str, seconds: float) -> int:
@@ -91,19 +106,24 @@ def chip_frames(family: str, seconds: float) -> int:
     return max(clip["min_frames"], clip["frame_offset"] + clip["frame_step"] * steps)
 
 
-rows = {family: sorted({chip_frames(family, s) for s in CHIP_SECONDS}) for family in sorted(videos)}
+rows = {family: sorted({chip_frames(family, s) for s in envelope_for(family)}) for family in sorted(videos)}
 check(rows["wan22"] == [17, 33, 49, 65, 81],
       "Wan 2.2 (16 fps, 4k + 1): 1-5 s is 17 / 33 / 49 / 65 / 81 frames", str(rows["wan22"]))
-check(rows["ltx25_distilled"] == [25, 49, 73, 97, 121],
-      "LTX 2.5 (24 fps, 8k + 1): 1-5 s is 25 / 49 / 73 / 97 / 121 frames", str(rows["ltx25_distilled"]))
-# the 17k + 5 grid cannot land on a whole second at 24 fps: 5 s is 124 frames (5.2 s), not 141 (5.9 s),
-# which is what rounding up would have given
-check(rows["h3_eros"] == [22, 56, 73, 90, 124],
-      "MiniMax H3 (24 fps, 17k + 5): 1-5 s is 22 / 56 / 73 / 90 / 124 frames", str(rows["h3_eros"]))
-for family in ("h3_fasth3_omni",):
-    check(rows[family] == rows["h3_eros"],
-          f"{family} shares the H3 grid, so it offers the same rows", str(rows[family]))
-for family in ("ltx25_uncensored", "ltx23_uncensored"):
+check(rows["ltx25_distilled"] == [121, 241, 361, 481, 601, 721],
+      "LTX 2.5 (24 fps, 8k + 1): the 5-30 s envelope is 121 / 241 / 361 / 481 / 601 / 721 frames",
+      str(rows["ltx25_distilled"]))
+# The H3 lattice is 17n + 5 (frame_formula [17, 5] is (step, offset), and the reference pipeline rejects
+# anything where (frames - 5) % 17 != 0). The 1-5 s envelope therefore lands on 22 / 56 / 73 / 124 - not on
+# the 47 / 72 / 122 the Z-133 ticket named, which are off the lattice and would have been rounded by the engine.
+check(rows["h3_eros"] == [22, 56, 73, 124],
+      "MiniMax H3 (24 fps, 17n + 5): 1 / 2 / 3 / 5 s is 22 / 56 / 73 / 124 frames", str(rows["h3_eros"]))
+check(rows["h3_fl2va"] == rows["h3_eros"],
+      "the two base H3 families share the grid and the envelope", str(rows["h3_fl2va"]))
+check(rows["h3_fasth3_omni"] == [124, 175, 243],
+      "FastH3 Omni: the 5-10 s envelope is 124 / 175 / 243 frames", str(rows["h3_fasth3_omni"]))
+check(all((f - 5) % 17 == 0 for f in rows["h3_eros"] + rows["h3_fasth3_omni"]),
+      "every H3 row satisfies the reference pipeline's own rule: (frames - 5) % 17 == 0")
+for family in ("ltx25_uncensored", "ltx23_distilled", "ltx23_uncensored"):
     check(rows[family] == rows["ltx25_distilled"],
           f"{family} shares the LTX grid, so it offers the same rows", str(rows[family]))
 
@@ -162,8 +182,9 @@ else:
     handoff.parent.mkdir(parents=True, exist_ok=True)
     handoff.write_text(json.dumps({
         "requested": REQUESTED,
-        "presets": list(CHIP_SECONDS),
-        "families": {family: {"clip": eb.clip_spec(family), "snaps": snaps[family], "rows": rows[family]} for family in sorted(videos)},
+        "presets": sorted({s for family in videos for s in envelope_for(family)}),
+        "families": {family: {"clip": eb.clip_spec(family), "snaps": snaps[family], "rows": rows[family],
+                              "presets": list(envelope_for(family))} for family in sorted(videos)},
     }), encoding="utf-8")
     run = subprocess.run([node, str(ROOT / "tools" / "ops" / "probe_clip_length.mjs"), str(handoff)],
                          cwd=str(ROOT), capture_output=True, text=True)

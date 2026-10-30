@@ -26,13 +26,15 @@ import {
   type GuideMode,
 } from "@/lib/conditioning";
 import {
-  H3_FRAME_PRESETS,
   H3_SIZE_PRESETS,
-  framePresetFor,
-  framePresetLabel,
+  clipOptions,
+  formatSeconds,
   isH3Family,
+  lengthEnvelopeFor,
   sizePresetById,
+  type ClipOption,
 } from "@/lib/clipLength";
+import type { ClipSpec } from "@/types/zethus";
 import { useComposerStore } from "@/store/useComposerStore";
 import { useRackStore } from "@/store/useRackStore";
 import { cn } from "@/lib/utils";
@@ -48,6 +50,8 @@ export interface ConditioningRackProps {
   /** Clip length in frames and the family's rate, for how many stills to sample. */
   frames: number | null;
   fps: number | null;
+  /** The checkpoint's frame grid: what the length chips are built from (null while the catalogue has none). */
+  clip: ClipSpec | null;
   /** The composer's own first frame (the conditioning still), when the stage has one. */
   firstFrameUrl?: string | null;
 }
@@ -62,7 +66,7 @@ function readPicture(file: File | undefined, done: (url: string) => void): void 
   reader.readAsDataURL(file);
 }
 
-export function ConditioningRack({ family, frames, fps, firstFrameUrl = null }: ConditioningRackProps) {
+export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = null }: ConditioningRackProps) {
   const startUrl = useRackStore((s) => s.startUrl);
   const endUrl = useRackStore((s) => s.endUrl);
   const guideFrames = useRackStore((s) => s.guideFrames);
@@ -95,7 +99,11 @@ export function ConditioningRack({ family, frames, fps, firstFrameUrl = null }: 
   const effectiveStart = startUrl ?? firstFrameUrl;
   const startOverridden = startUrl !== null;
   const activeShape = sizePresetById(shapeId);
-  const activeFrames = framePresetFor(pinnedFrames);
+  // The lengths this family is rated for, each turned into the count its own grid will really render (H3 up to
+  // 5 s, FastH3 Omni 5 to 10 s). One source of truth for the chips and the request.
+  const frameRows = clip ? clipOptions(clip, family) : [];
+  const activeFrames = frameRows.find((row) => row.frames === pinnedFrames) ?? null;
+  const envelope = lengthEnvelopeFor(family);
 
   const pickShape = (id: string) => {
     const preset = sizePresetById(id);
@@ -104,11 +112,10 @@ export function ConditioningRack({ family, frames, fps, firstFrameUrl = null }: 
     if (preset) setAspect(preset.aspect);
   };
 
-  const pickFrames = (count: number) => {
-    const preset = framePresetFor(count);
-    setPinnedFrames(count);
-    // the length chips read seconds, so the count is stored on both sides of the same choice
-    if (preset) setClipSeconds(preset.seconds);
+  const pickFrames = (row: ClipOption) => {
+    setPinnedFrames(row.frames);
+    // the inspector's Length row reads the same choice, so both sides store the same duration
+    setClipSeconds(row.preset);
   };
 
   const readClip = async (file: File | undefined) => {
@@ -189,25 +196,25 @@ export function ConditioningRack({ family, frames, fps, firstFrameUrl = null }: 
             <span className="deck-meta">
               {activeFrames
                 ? `${activeFrames.frames}f on the 17 + 5k lattice`
-                : "the inspector's length"}
+                : `the inspector's length (rated ${envelope.span})`}
             </span>
           </div>
           <div className="chips" role="radiogroup" aria-label="H3 frame count">
-            {H3_FRAME_PRESETS.map((preset) => {
-              const active = pinnedFrames === preset.frames;
+            {frameRows.map((row) => {
+              const active = pinnedFrames === row.frames;
               return (
                 <button
-                  key={preset.frames}
+                  key={row.frames}
                   type="button"
                   role="radio"
                   aria-checked={active}
-                  data-frames={preset.frames}
-                  title={`${preset.frames} frames = 17 + 5x${(preset.frames - 17) / 5} at 24 fps (${framePresetLabel(preset)})`}
-                  onClick={() => pickFrames(preset.frames)}
+                  data-frames={row.frames}
+                  title={`${row.preset} s asks for ${row.frames} frames on this grid (${formatSeconds(row.seconds)} of clip)`}
+                  onClick={() => pickFrames(row)}
                   className={cn("tool sm", active && "on")}
                 >
-                  {preset.label}
-                  <span className="chip-sub">{preset.seconds.toFixed(1)} s</span>
+                  {row.frames}f
+                  <span className="chip-sub">{formatSeconds(row.seconds)}</span>
                 </button>
               );
             })}
@@ -382,7 +389,7 @@ export function ConditioningRack({ family, frames, fps, firstFrameUrl = null }: 
 
       <p className="deck-note">
         {h3
-          ? "H3 takes 17 + 5k frames and sides that are multiples of 16: the chips above are the exact counts, and 45 is not one of them."
+          ? `H3 takes 17 + 5k frames and sides that are multiples of 16, and this family is rated ${envelope.span}: the chips above are the exact counts, and 45 is not one of them.`
           : guideFrames.length > 0
             ? "The clip is sampled into stills in this browser; the engine follows them, it does not re-read the video."
             : "First frame comes from the conditioning slot or a dropped photo. A control clip is sampled into stills here, frame by frame."}
