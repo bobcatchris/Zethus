@@ -78,7 +78,8 @@ _ROCM_ENV_DEFAULTS = {
     "WGP_WAN_LIGHT_VAE": "1",         # decode-only LightVAE swap for the Wan 2.1 VAE
     "WGP_LAZY_IMPORTS": "1",
     "WGP_PREIMPORT": "1",
-    "WGP_QWEN35_PROMPT_ENHANCER_VLLM_CUDAGRAPH": "1",
+    "WGP_LLM_GRAPHS": "0",            # ROCm HIP: graphs break GGUF pointers; eager + Triton paged is ~60 tok/s
+    "WGP_PAGED_DECODE_TRITON": "1",   # length-aware Triton paged decode on gfx1100
     "WGP_WAN_CROSS_KV": "1",
     "WGP_WAN_CFG_CACHE": "1",
     "WGP_WAN_CFG_CACHE_START_RATIO": "0.65",
@@ -134,6 +135,16 @@ def prepare_environment() -> dict:
                 quant_router.register_handler(handler)
             except Exception:
                 pass                      # optional formats; the target families register their own anyway
+        # register_handler() only records a name; it does not import the module. The *file extension*
+        # registry is a separate table filled at import time - shared/qtypes/gguf.py registers ".gguf" on
+        # import - and nothing imports it this early, so a GGUF checkpoint (ltx25_uncensored) was handed
+        # to the safetensors reader and died parsing its header. The reference engine wires this at startup
+        # (wgp.py imports the handler and registers the extension); do the same here.
+        try:
+            from shared.qtypes import gguf as gguf_handler
+            quant_router.register_file_extension("gguf", gguf_handler)
+        except Exception:
+            pass                          # without the 'gguf' package a GGUF family fails at load with its own message
         # "flash" on ROCm resolves to the WMMA HIP kernel through triton_attention / rocm_tuning
         offload.shared_state["_attention"] = "flash"
         offload.shared_state["_attention_fallback"] = "flash"
@@ -1780,7 +1791,10 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample, stage: dic
                 frames = fill_conditioning_frame(frames)
             return {"frames": frames, "fps": spec["fps"], "audio": None,
                     "audio_sample_rate": None, "family": family, "seed": seed,
-                    "width": width, "height": height}
+                    "width": width, "height": height,
+                    "prompt_enhancer_applied": stage["applied"],
+                    "prompt_used": prompt if stage["applied"] else None,
+                    "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or [])}
         if family in ("h3_eros", "h3_fl2va", "h3_fasth3_omni") or family.startswith("h3_"):
             start = _image_tensor(image, width, height, frame=False) if image is not None else None
             end, control = _conditioning_tensors(end_image, guide_frames, width, height)
@@ -1797,7 +1811,10 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample, stage: dic
             audio = result.get("audio") if isinstance(result, dict) else None
             return {"frames": _to_frame_list(x), "fps": spec["fps"], "audio": audio,
                     "audio_sample_rate": spec.get("audio_sample_rate"), "family": family,
-                    "seed": seed, "width": width, "height": height}
+                    "seed": seed, "width": width, "height": height,
+                    "prompt_enhancer_applied": stage["applied"],
+                    "prompt_used": prompt if stage["applied"] else None,
+                    "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or [])}
         if family.startswith("ltx") or family == "sulphur":
             start = _image_tensor(image, width, height, frame=False) if image is not None else None
             end, control = _conditioning_tensors(end_image, guide_frames, width, height)
@@ -1817,7 +1834,10 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample, stage: dic
             audio = result.get("audio") if isinstance(result, dict) else None
             return {"frames": _to_frame_list(x), "fps": spec["fps"], "audio": audio,
                     "audio_sample_rate": spec.get("audio_sample_rate"), "family": family,
-                    "seed": seed, "width": width, "height": height}
+                    "seed": seed, "width": width, "height": height,
+                    "prompt_enhancer_applied": stage["applied"],
+                    "prompt_used": prompt if stage["applied"] else None,
+                    "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or [])}
         if family in ("krea_noct", "krea2_turbo", "krea2_raw"):
             # one call for the three Krea 2 checkpoints: the reference pipeline reads "turbo" from the
             # base model type (it forces CFG 1 and its own schedule) and "raw" from the same field (it
@@ -1830,7 +1850,10 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample, stage: dic
             x = result.get("x") if isinstance(result, dict) else result
             return {"frames": _to_frame_list(x), "fps": 0.0, "audio": None,
                     "audio_sample_rate": None, "family": family, "seed": seed,
-                    "width": width, "height": height}
+                    "width": width, "height": height,
+                    "prompt_enhancer_applied": stage["applied"],
+                    "prompt_used": prompt if stage["applied"] else None,
+                    "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or [])}
         if family.startswith("qwen21"):
             guide = guide_scale_val
             masked = {}

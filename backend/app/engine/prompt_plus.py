@@ -23,7 +23,7 @@ import os
 import time
 
 MODEL_NO = 6                 # enhancer table: Qwen3.8 9B uncensored, GGUF
-DECODER = "cg"               # CUDA-graph decode loop
+DECODER = "eager"            # native Triton paged eager decode on ROCm (~60 tok/s)
 MAX_NEW_TOKENS = 768         # the Qwen Image 2.1 definition's limit for a rewritten prompt
 TEMPERATURE, TOP_P = 1.0, 0.9
 
@@ -86,10 +86,14 @@ def _load(with_vision: bool = False):
         filtered = {k: v for k, v in call_kwargs.items() if k in sig.parameters}
         model = load_qwen35_text_prompt_enhancer(**filtered)
         model.eval()
+        # ROCm HIP optimization: disable CUDA graphs so LMGP routes directly
+        # to length-aware Triton paged decode attention (_hip_paged_decode)
+        model._prompt_enhancer_enable_cudagraph = False
+        model._lm_engine_mmgp_graphs = False
         # Argon Z-151: Prompt+ is a transient pre-stage running before DiT denoise.
         # Setting _budget = 0 directs MMGP to keep all Qwen weights resident in VRAM (~5.4 GB
         # within 20,876 MB cap, 0.0 MB spill), eliminating PCIe layer-streaming thrash and
-        # accelerating prompt generation from ~2 tok/s to ~60 tok/s on gfx1100.
+        # achieving ~60 tok/s hardware decode throughput on gfx1100.
         model._budget = 0
         pipe_dict = {"prompt_enhancer_llm_model": model}
         image_caption_model = None

@@ -95,33 +95,43 @@ def main() -> int:
     texts = {"generation": GENERATION, "appended": GENERATION + APPENDED_RULE,
              "target": prompt_plus.instructions(cutout=True)}
     started = time.perf_counter()
-    model, manager = prompt_plus._load()
+    res = prompt_plus._load()
+    model, manager = res[0], res[1]
+    image_caption_model = res[2] if len(res) > 2 else None
     print(f"[load] language model ready in {time.perf_counter() - started:.1f} s")
     rows = []
     try:
         for variant in args.variants:
             for prompt in PROMPTS[:args.prompts]:
                 for seed in args.seeds:
+                    tokens_reported = [0]
+                    def on_progress(done, total, title):
+                        tokens_reported[0] = done
                     t0 = time.perf_counter()
-                    written = prompt_plus._write(model, engine_bridge.rgba_prompt(prompt), seed, texts[variant])
+                    written = prompt_plus._write(model, engine_bridge.rgba_prompt(prompt), seed, texts[variant],
+                                                 on_progress=on_progress)
+                    dt = time.perf_counter() - t0
                     words = setting_words(written)
-                    row = {"variant": variant, "prompt": prompt, "seed": seed, "seconds": round(time.perf_counter() - t0, 1),
-                           "words": len(written.split()), "setting_words": words,
+                    tok_s = round(tokens_reported[0] / dt, 1) if dt > 0 and tokens_reported[0] > 0 else 0.0
+                    row = {"variant": variant, "prompt": prompt, "seed": seed, "seconds": round(dt, 2),
+                           "words": len(written.split()), "tokens": tokens_reported[0], "tok_per_s": tok_s,
+                           "setting_words": words,
                            "opens_trained": written.startswith(engine_bridge.RGBA_LEAD),
                            "closes_trained": written.endswith(engine_bridge.RGBA_TAIL), "text": written}
                     rows.append(row)
-                    print(f"[{variant:10s}] seed {seed} {row['words']:3d} words  setting words {len(words):2d} "
-                          f"{sorted(set(words))}  | {prompt}")
+                    print(f"[{variant:10s}] seed {seed} {row['words']:3d} words ({tokens_reported[0]} tokens, {tok_s} tok/s in {dt:.2f}s) "
+                          f"setting words {len(words):2d} {sorted(set(words))}  | {prompt}")
     finally:
-        prompt_plus._release(model, manager)
+        prompt_plus._release(model, manager, image_caption_model)
 
-    print("\nsummary (mean setting words per rewrite, mean length, opens/closes with the trained lines):")
+    print("\nsummary (mean setting words per rewrite, mean length, mean throughput, opens/closes with the trained lines):")
     for variant in args.variants:
         mine = [r for r in rows if r["variant"] == variant]
         if not mine:
             continue
         print(f"  {variant:10s} setting words {sum(len(r['setting_words']) for r in mine) / len(mine):5.2f} | "
               f"words {sum(r['words'] for r in mine) / len(mine):6.1f} | "
+              f"tok/s {sum(r.get('tok_per_s', 0) for r in mine) / len(mine):5.1f} | "
               f"open {sum(r['opens_trained'] for r in mine)}/{len(mine)} close {sum(r['closes_trained'] for r in mine)}/{len(mine)}")
     receipts = ROOT / "outputs" / "receipts"
     receipts.mkdir(parents=True, exist_ok=True)
