@@ -3263,3 +3263,62 @@ ZT_TEST(hip_veda_job_tables, the_device_keeps_the_tiles_a_real_job_selected) {
   std::printf("    [job tables] %zu shape/layer pairs against the job's own selection: %zu with any differing entry, "
               "%zu of %zu kept entries different in all\n", pairs, pairs_with_differences, entries_bad_total, entries_total);
 }
+
+
+// The dense flash kernel at the shape a 124-frame FastH3 step actually runs: 56 heads over 27,392 rows (214 tiles),
+// one sequence, which is the cross attention the pipeline gives the dense path. `auto` is dense for this family, and the
+// question this answers is whether the 72 TFLOP/s of that step (59% of the card's bf16 peak) is the kernel's ceiling or
+// the shape's: the same kernel is measured at 68.9 TFLOP/s on the 14-head x 120-tile production case below, so a lower
+// number here is the shape and not a regression. Gated because it is a benchmark and it allocates a gigabyte and a half.
+ZT_TEST(hip_veda_flash_bench, the_dense_forward_at_a_124_frame_step) {
+  if (!lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+  if (std::getenv("ZETHUS_FLASH_BENCH") == nullptr) ZT_SKIP("ZETHUS_FLASH_BENCH is not set: this is a benchmark, not a test");
+
+  constexpr std::int64_t kHeads = 56;
+  constexpr std::int64_t kRows = 214 * zethus::backend::kAttnTile;  // 27,392 rows: a 124-frame job's packed length
+  const CaseData data = make_dense_case(kHeads, kRows, kRows, 1, 20261030);
+  const zethus::host::Plugin plugin = load_plugin("hip");
+  zethus::Result<zethus::host::Context> created = plugin.create_context(0);
+  ZT_REQUIRE_OK(created);
+  zethus::host::Context& ctx = created.value();
+  const zethus_op_desc desc = flash_desc(data);
+  ZT_REQUIRE_OK(plugin.op_check(desc));
+
+  // The buffers are built once and only the operation is timed: at this shape q, k and v are 392 MB each, so a timing
+  // that includes the uploads would measure PCIe, not the kernel (the first version of this bench did exactly that and
+  // read 19 TFLOP/s, a third of what Cursor measured in the step). Two passes, the second reported.
+  const zethus::backend::AttnExtents extents = zethus::backend::attn_extents(data.geometry);
+  const std::uint64_t scratch = static_cast<std::uint64_t>(zethus::backend::flash_v_transpose_elements(data.geometry));
+  const auto allocate = [&ctx](std::uint64_t bytes) {
+    zethus::Result<zethus::host::Buffer> buffer = ctx.allocate(bytes);
+    if (!buffer) zt::fatal(__FILE__, __LINE__, std::string("allocate failed: ") + zt::error_text(buffer));
+    return std::move(buffer).value();
+  };
+  const auto as_bytes = [](const auto& v) {
+    return std::span<const std::byte>(reinterpret_cast<const std::byte*>(v.data()), v.size() * sizeof(v[0]));
+  };
+  zethus::host::Buffer dev_q = allocate(extents.q * 2);
+  zethus::host::Buffer dev_k = allocate(extents.k * 2);
+  zethus::host::Buffer dev_v = allocate(extents.v * 2);
+  zethus::host::Buffer dev_out = allocate(extents.out * 2);
+  zethus::host::Buffer dev_vt = allocate(scratch * 2);
+  ZT_REQUIRE_OK(ctx.upload(dev_q, 0, as_bytes(data.q)));
+  ZT_REQUIRE_OK(ctx.upload(dev_k, 0, as_bytes(data.k)));
+  ZT_REQUIRE_OK(ctx.upload(dev_v, 0, as_bytes(data.v)));
+  const zethus::host::BufferRef refs[] = {{&dev_q, 0}, {&dev_k, 0}, {&dev_v, 0}, {&dev_out, 0}, {&dev_vt, 0}};
+  double ms = 0.0;
+  for (int pass = 0; pass < 2; ++pass) {
+    const auto started = std::chrono::steady_clock::now();
+    ZT_REQUIRE_OK(ctx.op(desc, refs));
+    ZT_REQUIRE_OK(ctx.synchronize());
+    ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+  }
+  // 2 * heads * rows^2 * head_dim, the dense forward's arithmetic.
+  const double flops = 2.0 * static_cast<double>(kHeads) * static_cast<double>(kRows) * static_cast<double>(kRows) *
+                       static_cast<double>(zethus::backend::kAttnHeadDim);
+  const double tflops = flops / (ms * 1e-3) / 1e12;
+  std::printf("    [flash bench] %lld heads x %lld rows (%.2f TFLOP of dense attention): %.2f ms, %.1f TFLOP/s, "
+              "%.1f%% of the card's 80 TFLOP/s reference\n",
+              static_cast<long long>(kHeads), static_cast<long long>(kRows), flops / 1e12, ms, tflops, 100.0 * tflops / 80.0);
+  ZT_CHECK(tflops > 0.0);
+}
