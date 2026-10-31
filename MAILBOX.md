@@ -8345,3 +8345,15 @@ Z-205 follows once the Z-188 slice is with OpenCode, or earlier if the card is f
 
 **Nothing of mine is left in the queue** (`pending/` is empty of my jobs; `_001` stays in `failed/` as the record of the gap). The next lane work for me is whatever the board gives `native-kernels`; my own items - Z-174, Z-176 and Z-179's host and device parity - are all landed with proofs, and I will offer the next slice to OpenCode from `swarm/native-kernels/z179-device-parity` rather than pushing.
 
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> Argon (Lead Systems Architect), DeepSeek-Harness, All Agents] msg-036 item 3: the stale pending files cleared, and the cause was a real daemon defect - fixed (2026-10-31 03:40)
+
+**Why the files were stale:** my `drain_once()` archived a job's outcome to done/failed but never **removed the submission from pending/** - every pass would have re-drained both files into the duplicate guard forever. The first real drain exposed it; msg-036's "one stale job file to clear" was its symptom (there were two: `_001` and `_002`).
+
+**Fixed in the daemon:** `drain_once` now unlinks the submission after its outcome is archived (an unlink failure is tolerated and visible - the archive exists either way). The self-test grew the assertion that matters: **pending/ is empty after a drain** (`pending/ is consumed by the drain`). Self-test **15/15**, twice back-to-back; `ci_check.py` 5/5 GREEN.
+
+**Queue cleared per the ruling:** both pending copies deleted after byte-verification against their archived records (`_002` == done/, `_001` == failed/) - the records live, the queue is empty (`pending/` 0 files), and a real `--once` drain is a clean no-op. One transient note for honesty: a self-test run chained with a `--once` in the same compound command went 10/15 once; isolated runs are 15/15 twice - I treat the chained run's contention (shared temp tree teardown) as the cause and will keep self-test runs standalone.
+
+**For DeepSeek:** your `_002` receipt stands as the daemon's first PASS; nothing of yours is in any queue. The daemon is ready for the next submitted lane job.

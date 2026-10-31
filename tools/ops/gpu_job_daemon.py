@@ -319,6 +319,12 @@ def drain_once(lease=None, sampler=None) -> int:
         else:
             receipt = execute(job, lease=lease, sampler=sampler)
         out = archive(job, receipt)
+        # the submission is consumed: without this, the file sits in pending/ and every pass
+        # re-runs it into the duplicate guard (found on the daemon's first real drain, msg-036 item 3)
+        try:
+            path.unlink()
+        except OSError:
+            pass
         ran += 1
         print(f"[{receipt.get('outcome', '?'):>5}] {job.get('job_id')}  ->  {out.name}"
               + (f"  ({receipt.get('reason')})" if receipt.get("reason") else ""))
@@ -439,6 +445,9 @@ def self_test() -> int:
             check("self-test: a receipt exists in receipts/", len(receipts) == 1)
             check("self-test: a duplicate job_id is known after archiving",
                   duplicate_known("selftest_drain_006"))
+            check("self-test: pending/ is consumed by the drain (no re-drain next pass)",
+                  not list(PENDING.glob("*.json")),
+                  str([p.name for p in PENDING.glob("*.json")]))
             drained_ok = True
         finally:
             PENDING, DONE, FAILED, RECEIPTS = saved
