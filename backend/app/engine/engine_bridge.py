@@ -2973,7 +2973,10 @@ def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | Non
     client = ZethusCoreClient.connect()
     core_connect_ms = round((time.perf_counter() - connect_started) * 1000.0, 1)
     try:
-        result = client.run_generate(job, emit=emit, cancel_flag=cancel_flag)
+        # Z-188: the resident block bank's budget goes out before every native generate (the core applies a setting to the
+        # next job start only); config owns the number, and 0 sends nothing
+        result = client.run_generate(job, emit=emit, cancel_flag=cancel_flag,
+                                     resident_budget_mb=config.NATIVE_RESIDENT_BUDGET_MB)
     finally:
         client.close()
     if decision.mode == "hybrid":

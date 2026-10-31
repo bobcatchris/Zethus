@@ -55,7 +55,11 @@ class MockZethusCore:
         # observable state for probes
         self.received_commands: list[dict] = []
         self.received_specs: list[dict] = []
+        self.received_settings: list[dict] = []       # each settings command's body, as the core decoded it (Z-188)
         self.rejections: list[dict] = []
+        # what the next job start takes (the real core's JobEngine::pending_): queued by settings, taken and cleared by the
+        # generate that follows, so a sender that wants a setting for every job sends it before every job
+        self._pending_settings: dict = {}
 
     # ---- lifecycle -----------------------------------------------------------
     def start(self):
@@ -239,8 +243,11 @@ class MockZethusCore:
         self._emit_event({"event": "pong", "nonce": body.get("nonce", 0)})
 
     def _on_settings(self, body: dict, env: dict):
-        wanted = {k: body[k] for k in ("memory_profile", "attention") if k in body}
-        self._emit_event({"event": "settings_queued", "settings": wanted,
+        wanted = {k: body[k] for k in ("memory_profile", "attention", "resident_budget_mb") if k in body}
+        self.received_settings.append(dict(wanted))
+        # a field left out is "not given" and changes nothing; the answer is everything pending, as the real core's is
+        self._pending_settings.update(wanted)
+        self._emit_event({"event": "settings_queued", "settings": dict(self._pending_settings),
                           "applied_at": "next job start"})
 
     def _on_shutdown(self, body: dict, env: dict):
@@ -252,7 +259,10 @@ class MockZethusCore:
         self.received_specs.append(spec)
         self._active_job = job_id
         self._cancel.clear()
-        threading.Thread(target=self._run_scenario, args=(job_id, spec), daemon=True).start()
+        # the job takes what was queued before it (here, on the control thread, so a settings command sent ahead of this generate
+        # is always the one it gets) and the next job starts from nothing
+        applied, self._pending_settings = self._pending_settings, {}
+        threading.Thread(target=self._run_scenario, args=(job_id, spec, applied), daemon=True).start()
 
     def _on_cancel(self, body: dict, env: dict):
         job_id = body.get("job_id", "")
@@ -262,10 +272,12 @@ class MockZethusCore:
                           "flag_set_ms": round((time.perf_counter() - t0) * 1000, 2)})
 
     # ---- the fake generation --------------------------------------------------------------
-    def _run_scenario(self, job_id: str, spec: dict):
+    def _run_scenario(self, job_id: str, spec: dict, applied: dict | None = None):
+        applied = applied or {}
         emit = self._emit_event
         emit({"event": "job_started", "job_id": job_id, "dispatch_ms": 0.4,
-              "kind": "generate", "execution_mode": "native", **self.hardware})
+              "kind": "generate", "execution_mode": "native", **self.hardware,
+              **({"settings_applied": dict(applied)} if applied else {})})
         if self.outcome == "fail":
             emit({"event": "job_failed", "job_id": job_id,
                   "error": "mock: injected transformer fault", "wall_s": 0.1})
@@ -318,7 +330,11 @@ class MockZethusCore:
                              "component_routes": {"text_encode": "native", "denoise": "native",
                                                   "vae": "native"},
                              "kernel_ids": ["mock.gemm.v1"],
-                             "transformed_weights": "mock-convrot-v1"}})
+                             "transformed_weights": "mock-convrot-v1",
+                             # Z-188: the budget the job ran with (0 = none) and what the bank held; the mock has no card, so it
+                             # keeps no bank, which is also what a real core reports for a model it cannot bank
+                             "resident_budget_mb": int(applied.get("resident_budget_mb", 0)),
+                             "blocks_resident": 0, "vram_resident_blocks_mb": 0.0}})
         emit({"event": "job_released", "job_id": job_id, "lock_released": True})
         self._active_job = None
 

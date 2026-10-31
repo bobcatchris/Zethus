@@ -147,6 +147,14 @@ cancel_ack, job_released`):
   scratch-release + `job_released` inside 250 ms.
 * Frames on the *events* channel in the gateway→core direction are a mistake:
   `REJECT_CODE_SCHEMA_UNKNOWN`.
+* `settings` queues values for the **next job start only**: the core takes them when the next `generate`
+  starts (`job_started` carries what it took as `settings_applied`) and forgets them, so a sender repeats them
+  before every job. A field left 0 / empty is "not given". The answer is a `settings_queued` event (`settings` =
+  everything pending, `applied_at: "next job start"`). `resident_budget_mb` (tag 3, additive within 1.3) is the
+  device memory, in MB, the next job's transformer may spend on keeping its first blocks resident between its
+  passes (the block bank, Z-188); the job's result says what ran (`resident_budget_mb`, `blocks_resident`,
+  `vram_resident_blocks_mb`). A core that does not know the tag skips it. The gateway sends it before every native
+  `generate` (`config.NATIVE_RESIDENT_BUDGET_MB`, 0 = never).
 
 ## 8. Vectors and bring-up
 

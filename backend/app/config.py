@@ -248,6 +248,18 @@ VRAM_SHARED_ALLOWANCE_OVERRIDDEN = "ZETHUS_SHARED_ALLOWANCE_MB" in os.environ
 # re-tuned layout. See MEMORY_PROFILE above; tools/ops/ci_check.py enforces the allowed set.
 # (MEMORY_PROFILE itself is defined with that block.)
 
+# The native core's resident block bank (Z-188). The device memory, in MB, the gateway lets the core's transformer spend on
+# keeping its first blocks' weights on the card between the passes of one job; engine_bridge hands it to the core's client, which
+# sends it (SettingsCmd.resident_budget_mb) before every native generate, because the core applies a setting to the next job start only.
+# Without the bank each pass streams every block across the link; with it the first blocks stay and the rest stream as before.
+# It changes where the weights sit, not what is computed (the device runs held the stage latents byte-identical to the streaming
+# ones). The budget is a ceiling, not a reservation: the core stops filling the bank where the card's free memory would drop under
+# its own 8 GiB headroom (or a block fails to go in; a layer the bank cannot hold streams) and gives the bank up before the decode.
+# 10500 MB is 28 of the 48 blocks of the int8 LTX-2.5 distilled checkpoint (370 MB each) on a 24 GB card. 0 sends nothing, and the
+# core streams every block of every pass. Not a memory profile and not a per-job knob: the core's layout is Profile 4 either way.
+# ZETHUS_NATIVE_RESIDENT_BUDGET_MB overrides.
+NATIVE_RESIDENT_BUDGET_MB = min(max(0, int(os.environ.get("ZETHUS_NATIVE_RESIDENT_BUDGET_MB", "10500"))), 0xFFFFFFFF)   # a uint32 on the wire
+
 # --- Fast upscaler (POST /api/v1/upscale, mode "fast4x") -------------------------------------------
 # The network is fixed at 4x (engine/mosr.SCALE); a request may ask for less. Kept here so the gateway,
 # which never imports torch, can refuse a bad request before a job exists.

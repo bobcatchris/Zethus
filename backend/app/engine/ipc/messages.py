@@ -121,6 +121,7 @@ REGISTRY: dict[str, dict[int, tuple[str, str]]] = {
     "SettingsCmd": {
         1: ("memory_profile", "v"),
         2: ("attention", "s"),
+        3: ("resident_budget_mb", "v"),        # Z-188: MB the next job may keep resident (the block bank); 0 = not given (no bank)
     },
     "UpscaleSpec": {
         1: ("mode", "s"),

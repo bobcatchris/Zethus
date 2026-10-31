@@ -226,12 +226,21 @@ class ZethusCoreClient:
         previews or telemetry (plan section 4.1/4.4)."""
         self._send_command("cancel", {"job_id": job_id, "reason": reason}, job_id=job_id)
 
-    def send_settings(self, memory_profile: int | None = None, attention: str | None = None) -> None:
+    def send_settings(self, memory_profile: int | None = None, attention: str | None = None,
+                      resident_budget_mb: int | None = None) -> None:
+        """Queue session settings for the core's next job start (the core applies them there and then forgets them,
+        so a sender repeats them for every job). Whatever is left None, or 0 for the budget, is not given."""
         body: dict = {}
         if memory_profile is not None:
             body["memory_profile"] = int(memory_profile)
         if attention:
             body["attention"] = attention
+        if resident_budget_mb:
+            # Z-188: the MB the next job may keep resident on the card between its passes (the block bank); uint32 on the wire
+            budget = int(resident_budget_mb)
+            if not 0 < budget <= 0xFFFFFFFF:
+                raise ValueError(f"resident_budget_mb must be a whole number of MB from 1 to {0xFFFFFFFF}, got {resident_budget_mb!r}")
+            body["resident_budget_mb"] = budget
         self._send_command("settings", body)
 
     def send_ping(self, nonce: int, emit=None, timeout_s: float = 10.0) -> dict:
@@ -245,7 +254,7 @@ class ZethusCoreClient:
 
     # ---- the generate flow ---------------------------------------------------
     def run_generate(self, job: dict, *, emit=None, cancel_flag=None,
-                     timeout_s: float | None = None) -> dict:
+                     timeout_s: float | None = None, resident_budget_mb: int | None = None) -> dict:
         """Send ``generate`` and relay events until the job terminates.
 
         ``job`` is the gateway's request dict (``resolution`` as ``WxH``,
@@ -253,9 +262,17 @@ class ZethusCoreClient:
         dict. Raises :class:`JobFailed` / :class:`JobCancelled` / :class:`JobRejected`
         mirroring what the Python worker would have emitted. ``cancel_flag``
         is a ``threading.Event``; when it sets, the cancel command leaves
-        immediately on the control channel."""
+        immediately on the control channel.
+
+        ``resident_budget_mb`` (Z-188) is the device memory the core's transformer may keep
+        resident between the passes of this job. The core applies a setting to the next job
+        start only, so a nonzero budget goes out as a settings command right before the
+        ``generate``, on the same control channel and so in that order; None or 0 sends nothing
+        and the core streams every block of every pass."""
         spec = self._generate_spec(job)
         job_id = job.get("job_id") or messages.new_request_id()
+        if resident_budget_mb:
+            self.send_settings(resident_budget_mb=resident_budget_mb)
         self._send_command("generate", spec, job_id=job_id)
         watcher = None
         if cancel_flag is not None:

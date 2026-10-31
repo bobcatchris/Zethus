@@ -175,6 +175,10 @@ message CancelCmd {
 message SettingsCmd {
   uint32 memory_profile = 1;     // 1 | 2 | 4 (4 stays the default; owner msg-010)
   string attention      = 2;     // auto | veda | flash | sage | sdpa
+  uint32 resident_budget_mb = 3; // Z-188, additive within 1.3: the device memory, in MB, the next job's transformer may spend on keeping its
+                                 // first blocks' weights resident between its passes (the resident block bank; the rest of the blocks stream as
+                                 // before, a layer the bank cannot hold streams too). 0 = not given, which is no bank. Like the others it applies
+                                 // to the next job start only, so the sender repeats it for every job; a core that does not know the field skips it.
 }
 
 message UpscaleSpec {
