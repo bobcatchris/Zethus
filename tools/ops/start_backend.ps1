@@ -13,6 +13,12 @@
     powershell -File tools\ops\start_backend.ps1 -ResolveOnly   # print the interpreter chain's pick
     powershell -File tools\ops\start_backend.ps1 -AllowCpuOnly  # start a gateway that cannot render (no ROCm torch)
 
+  The venv interpreter may be a TRAMPOLINE: the WAN2GP-style venv python.exe spawns the base interpreter
+  with the same command line, so two same-command uvicorn processes (parent G:\...\venv\python.exe, child
+  base python) are ONE logical server, not a duplicate - the port-owning child carries the venv's
+  site-packages and its ROCm torch (proven 2026-10-30; the "CPU-only twin owns the port" reading was wrong).
+  What this script refuses is a port owner OUTSIDE that chain, checked after the start.
+
   Interpreter chain (documented in backend\requirements.txt). The gateway is torch-free, but the worker
   subprocess needs a ROCm build of torch, so the script resolves the interpreter in this order:
     1. ZETHUS_PYTHON                     an interpreter you name (your ROCm build)
@@ -143,6 +149,28 @@ while ((Get-Date) -lt $deadline) {
         if ($wpid) { $alive = [bool](Get-Process -Id $wpid -ErrorAction SilentlyContinue) }
         if ($h.status -eq "ok" -and $h.gpu -ne "unknown" -and $wpid -and $alive) {
             Write-Host "[ready] $($h.gpu) | torch $($h.torch) | hip $($h.rocm_hip) | worker pid $($h.worker_pid) | limits $($h.limits | ConvertTo-Json -Compress)"
+            # Ownership audit: Windows lets a second server double-bind the same port silently, and health
+            # can then be answered by the impostor (the dead-engine shape of 2026-10-30 00:52). The owner
+            # must be this interpreter or its trampoline child; anything else fails the start.
+            $ownerPid = (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
+                         Select-Object -First 1).OwningProcess
+            $op = if ($ownerPid) { Get-CimInstance Win32_Process -Filter "ProcessId=$ownerPid" -ErrorAction SilentlyContinue } else { $null }
+            $mine = $false
+            $known = $false
+            if ($op -and $op.CommandLine -match 'uvicorn app\.main') {
+                if ($op.ExecutablePath) {
+                    if ($op.ExecutablePath -eq $py) { $mine = $true; $known = $true }
+                    else {
+                        $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$($op.ParentProcessId)" -ErrorAction SilentlyContinue
+                        if ($parent -and $parent.ExecutablePath -eq $py) { $mine = $true; $known = $true }
+                    }
+                }
+            }
+            if (-not $known) {
+                Write-Warning ("port $Port is owned by pid $ownerPid ($($op.ExecutablePath)) - not verifiably the started" +
+                               " interpreter chain ($py). Health may be answered by a foreign process; investigate before rendering.")
+                exit 1
+            }
             exit 0
         }
     } catch { }
