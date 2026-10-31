@@ -6,7 +6,8 @@
 //
 //   * a module the model does not have is a refusal of the whole adapter ("it is likely made for another model"), never a quiet skip;
 //   * a module whose shapes disagree with the model's is a refusal too ("another version of this model"): the factors must take as many
-//     inputs and give as many outputs as the model's weight does;
+//     inputs and give as many outputs as the model's weight does (the reference has an opt-in, ignore_model_variations, that skips a
+//     variant's mismatching modules instead; no caller in the engine sets it, so neither does this);
 //   * the one thing the reference skips on purpose is the text path of an LTX adapter (text_embedding_projection and the embeddings
 //     connectors), because the engine's LTX2_ENABLE_EMBEDDING_LORAS is off. The binding reports those modules as Skipped, so a receipt
 //     can say they were not applied.
