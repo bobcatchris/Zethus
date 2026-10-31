@@ -262,6 +262,30 @@ export function phaseWall(timing: ShotTiming): ShotWall {
   return { wallMs, outside, outsideMs, beforeMs: wallMs === null ? 0 : Math.max(0, wallMs - derived), measured };
 }
 
+/**
+ * What the total row is allowed to call itself. A sum is not a clock.
+ *
+ * `phaseWall` returns a measured clock only when the receipt carries `end_to_end_s`; otherwise the figure is the
+ * core's total plus whatever ran after the stamp, and the front of the job (dispatch to the core's first work) is
+ * in neither. That figure was labelled "Wall clock" whenever the post-stage fell outside the total, which called a
+ * 94.67 s sum a 133.14 s job's clock on the Z-147 exit run and a 31.00 s sum a 68.25 s job's clock on the Z-112
+ * 190519 run - the false claim the Z-171 rule exists to remove, left in place one level down.
+ *
+ * And the wire cannot close it by itself: `end_to_end_s` is the offline runner's field (`run_generation_test.py:892`)
+ * and no backend file stamps it, so on every job the Studio actually runs this row is derived. It says what it is.
+ */
+export function wallLabel(wall: ShotWall): string {
+  if (wall.wallMs === null) return "";
+  if (wall.measured) return "Wall clock";
+  return wall.outside.length > 0 ? "Core + post-stage" : "Core clock";
+}
+
+/** The line under a derived total: where the figure starts, so nobody reads it as the job's clock. */
+export function wallSourceNote(wall: ShotWall): string | null {
+  if (wall.wallMs === null || wall.measured) return null;
+  return "this starts at the core: the job's own clock (dispatch to the terminal event) is not on this receipt";
+}
+
 /** The denominator for the phase bars: the whole job, so no bar claims more than the run cost. */
 export function phaseBasisMs(timing: ShotTiming): number | null {
   return phaseWall(timing).wallMs;

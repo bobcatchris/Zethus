@@ -51,6 +51,8 @@ import {
   readAttentionNote,
   stepHistoryNote,
   stepReadout,
+  wallLabel,
+  wallSourceNote,
   withLiveSteps,
 } from "@/lib/shotTiming";
 import { noticeLabel } from "@/lib/jobFeatures";
@@ -178,8 +180,12 @@ function ShotReceipt({
   // runs after it, so `phaseWall` puts the phases that fall outside that figure back on the clock. The bars and
   // the total row then describe the whole job instead of a total smaller than its own parts - and where the
   // receipt carries the runner's own `end_to_end_s` (dispatch to terminal), that measurement wins over the sum,
-  // because the front of a job (dispatch to the first step, 34.1 s on the Z-147 exit run) is in no phase at all.
+  // because the front of a job (dispatch to the core's first work, 34.1 s on the Z-147 exit run) is in no phase at
+  // all. The gateway stamps no such clock, so on a job the Studio runs the figure is the derived one and the row is
+  // named for that rather than called a wall clock (`wallLabel`, `wallSourceNote`).
   const wall = timing ? phaseWall(timing) : null;
+  const wallName = wall ? wallLabel(wall) : "";
+  const wallNote = wall ? wallSourceNote(wall) : null;
   const phaseBasis = wall?.wallMs ?? null;
   // The preset row (Z-247): the Mode control has promised since 07c7728 that "the receipt names what it applied",
   // and this is the receipt. The rows come from the job's own record, never from the setting that asked for it -
@@ -296,21 +302,25 @@ function ShotReceipt({
               {timing && wall && wall.wallMs !== null && (
                 <li
                   className="receipt-phase receipt-phase-total"
+                  data-wall={wall.measured ? "measured" : "derived"}
                   title={
                     wall.measured
                       ? `the job's measured clock, dispatch to terminal: ${formatMs(wall.wallMs)}${
                           timing.totalMs !== null ? `, of which the core's own figures cover ${formatMs(timing.totalMs)}` : ""
                         }`
                       : wall.outside.length > 0
-                        ? `the job's whole clock: ${formatMs(timing.totalMs ?? 0)} to latent export plus ${formatMs(wall.outsideMs)} of post-stage`
-                        : "the job's own end-to-end figure"
+                        ? `the core's clock plus the post-stage: ${formatMs(timing.totalMs ?? 0)} to latent export, then ${formatMs(wall.outsideMs)} after it`
+                        : "the core's own end-to-end figure; the front of the job is in no phase"
                   }
                 >
-                  <span className="receipt-phase-name">
-                    {wall.measured || wall.outside.length > 0 ? "Wall clock" : "End to end"}
-                  </span>
+                  <span className="receipt-phase-name">{wallName}</span>
                   <span className="receipt-phase-ms">{formatMs(wall.wallMs)}</span>
                   <span className="receipt-phase-bar" aria-hidden="true" />
+                </li>
+              )}
+              {wallNote !== null && (
+                <li className="receipt-phase-note" data-phase-note="source">
+                  {wallNote}
                 </li>
               )}
               {timing && wall && wall.outside.length > 0 && timing.totalMs !== null && (
@@ -322,7 +332,7 @@ function ShotReceipt({
               {timing && wall && wall.beforeMs > 0 && (
                 <li className="receipt-phase-note" data-phase-note="before">
                   {timing.firstStepMs !== null
-                    ? `the first step lands ${formatMs(timing.firstStepMs)} after dispatch${
+                    ? `the first progress event lands ${formatMs(timing.firstStepMs)} after dispatch${
                         timing.dispatchToStartedMs !== null ? ` (${formatMs(timing.dispatchToStartedMs)} to started)` : ""
                       }, outside every phase`
                     : `${formatMs(wall.beforeMs)} of the job sits outside the phase figures`}

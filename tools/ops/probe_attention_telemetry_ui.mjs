@@ -29,6 +29,16 @@ const frontend = path.join(root, "frontend");
 // file was checked out rather than on what it says. Measured 2026-10-31: `afa0f12` re-wrote engine_bridge.py with
 // CRLF and seven green pins went red with nothing changed in the code they check.
 const readSrc = (p) => fs.readFileSync(p, "utf8").replace(/\r\n/g, "\n");
+/** Every `.py` file under a directory, so a claim about "no backend file" is walked rather than sampled. */
+const pyFiles = (dir) =>
+  fs.existsSync(dir)
+    ? fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+        const p = path.join(dir, e.name);
+        if (e.isDirectory()) return e.name === "__pycache__" ? [] : pyFiles(p);
+        return e.name.endsWith(".py") ? [p] : [];
+      })
+    : [];
+
 const require = createRequire(path.join(frontend, "package.json"));
 const esbuild = require("esbuild");
 
@@ -680,11 +690,70 @@ if (fs.existsSync(exitPath)) {
   check("a job clock smaller than the phases prove is ignored", shrunk.measured === false && shrunk.wallMs === 94673.467, String(shrunk.wallMs));
   check("and no timing at all invents no wall", lib.phaseWall({ phases: [], totalMs: null, jobWallMs: null, firstStepMs: null, dispatchToStartedMs: null, stepSeconds: null, stepSource: null, stepCount: null }).wallMs === null);
 
+  // A derived figure may not be called a clock. Z-171 fixed the number and left the label: the row read "Wall
+  // clock" whenever the post-stage fell outside the total, so a 94.67 s sum was still presented as a 133.14 s
+  // job's clock. The label is now decided by provenance, and the gateway's own shape is the case that matters -
+  // `end_to_end_s` is the offline runner's field and no backend file stamps it, so every job the Studio runs
+  // lands in the derived branch.
+  check("a measured clock is called one", lib.wallLabel(wall) === "Wall clock", lib.wallLabel(wall));
+  check("a measured clock needs no explanation of where it starts", lib.wallSourceNote(wall) === null);
+  check(
+    "a derived figure with a post-stage names both parts",
+    lib.wallLabel({ ...shrunk, outside: [{ key: "vae", label: "VAE", ms: 5355.3 }] }) === "Core + post-stage",
+    lib.wallLabel({ ...shrunk, outside: [{ key: "vae", label: "VAE", ms: 5355.3 }] })
+  );
+  check("and one without is the core's clock, not the job's", lib.wallLabel({ ...shrunk, outside: [] }) === "Core clock", lib.wallLabel({ ...shrunk, outside: [] }));
+  check("a derived row says where it starts", /starts at the core/.test(lib.wallSourceNote(shrunk) ?? ""), String(lib.wallSourceNote(shrunk)));
+
+  // The gateway's own result shape, exactly as `engine_bridge`/`h3_hybrid` emit it: the five phases and the core's
+  // `total_ms`, no `end_to_end_s` anywhere. On the Z-112 190519 run this shape prints 31.00 s where the job took
+  // 68.25 s - the figure Z-171 named, still reachable because the field it reads never arrives.
+  const wire = lib.readShotTiming({
+    timing: { prestage_ms: 3193.44, denoise_ms: 20890.711, total_ms: 31003.376, vae_decode_ms: 3986.292, audio_vae_ms: 1687.804, mux_ms: 209.117 },
+  });
+  const wireWall = lib.phaseWall(wire);
+  check("the gateway's result carries no measured job clock", wire.jobWallMs === null && wireWall.measured === false);
+  check("so its row is not called a wall clock", lib.wallLabel(wireWall) === "Core clock", lib.wallLabel(wireWall));
+  check("and the panel says the figure starts at the core", /starts at the core/.test(lib.wallSourceNote(wireWall) ?? ""));
+  check("the derived figure is the core's 31.00 s, and it is labelled as such", Math.round(wireWall.wallMs) === 31003, String(wireWall.wallMs));
+
+  // The field the front is read from is not a step either: the runner takes `steps[0]` from every `step_progress`
+  // event, and on the Z-247 wan22 run the first one is a text-encoder layer at 20.61 s while the first denoising
+  // step is at 38.32 s. The panel's sentence says "progress event" for that reason (pinned below, at the runner).
+  const z247 = path.join(root, "outputs", "receipts", "20261031-145226_z247_preset_fast_recipe_pass.json");
+  if (fs.existsSync(z247)) {
+    const r247 = JSON.parse(fs.readFileSync(z247, "utf8"));
+    const groups = (r247.timeline ?? []).filter((g) => g.event === "step_progress");
+    const firstAny = groups[0] ?? {};
+    const firstDenoise = groups.find((g) => g.status === "denoising") ?? {};
+    check(
+      "on the Z-247 recipe leg the front-of-job figure names a loading event",
+      Math.abs(r247.timing.first_step_after_dispatch_s - firstAny.first_s) < 0.01 && firstAny.status === "loading",
+      `${r247.timing.first_step_after_dispatch_s} vs ${firstAny.status}@${firstAny.first_s}`
+    );
+    check(
+      "and the first denoising step lands 17.7 s after it",
+      Math.abs(firstDenoise.first_s - firstAny.first_s - 17.71) < 0.01,
+      `${firstDenoise.first_s} - ${firstAny.first_s}`
+    );
+  } else {
+    console.log("NOTE  the Z-247 session receipt is not on disk (outputs/ is gitignored), so the 20.61/38.32 split was not re-measured");
+  }
+
   // The field is the runner's (`tools/ops/run_generation_test.py`), so the pin is against its source: if it is
   // renamed there, this fails rather than the receipt silently going back to the core's clock alone.
   const runner = readSrc(path.join(root, "tools", "ops", "run_generation_test.py"));
   check('the runner still stamps `end_to_end_s` from dispatch to the terminal event', /"end_to_end_s":\s*round\(t_end - t_dispatch/.test(runner));
   check("and `first_step_after_dispatch_s` for the front of the job", /"first_step_after_dispatch_s":\s*round\(steps\[0\]\["_t"\] - t_dispatch/.test(runner));
+  check(
+    "the front-of-job figure is the first step_progress of any phase, not a denoising step",
+    /steps = \[e for e in mine if e\["event"\] == "step_progress"\]/.test(runner)
+  );
+  check(
+    "no backend file stamps `end_to_end_s`, which is why the Studio's row is always derived",
+    !pyFiles(path.join(root, "backend", "app")).some((f) => readSrc(f).includes("end_to_end_s")),
+    pyFiles(path.join(root, "backend", "app")).filter((f) => readSrc(f).includes("end_to_end_s")).join(",")
+  );
 
   // the three whole-job LTX receipts Cursor ran through the gateway on the current build (Z-112, 19:05-19:20)
   const jobReceipts = [
@@ -750,8 +819,16 @@ check("each phase row carries a share bar, against the whole job's clock", /phas
 check("and the basis is the wall the phases and the post-stage add up to", /phaseWall\(timing\)/.test(stageSrc) && /wall\?\.wallMs/.test(stageSrc));
 check("and the end-to-end figure is stated beside the phases", /receipt-phase-total/.test(stageSrc));
 check(
-  "the total row is named for what it measures: 'Wall clock' when the post-stage ran after the stamp, 'End to end' when it did not",
-  /wall\.outside\.length > 0 \? "Wall clock" : "End to end"/.test(stageSrc)
+  "the total row is named by `wallLabel`, so a sum cannot be presented as the job's clock",
+  /wallLabel\(wall\)/.test(stageSrc) && !/wall\.outside\.length > 0 \? "Wall clock"/.test(stageSrc)
+);
+check(
+  "and a derived total says where it starts",
+  /wallSourceNote\(wall\)/.test(stageSrc) && /receipt-phase-note/.test(stageSrc)
+);
+check(
+  "the front-of-job line calls it a progress event, not a step",
+  /the first progress event lands/.test(stageSrc) && !/the first step lands/.test(stageSrc)
 );
 check(
   "and a line says why the wall is larger than the end-to-end",
