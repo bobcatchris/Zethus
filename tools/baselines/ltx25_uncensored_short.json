@@ -62,7 +62,7 @@
     "export": "backend/app/engine/exporter.py h264 defaults"
   },
   "manifest": {
-    "scope": "file_size only: this family loads a single-file GGUF transformer plus the LTX-2.5 distilled companion set, and no native manifest exists for it, so tensor/binding/config digests are deliberately absent rather than faked (the same honesty note as tools/baselines/ltx25_short.json). The transformer file's whole-file digest belongs in the content-addressed artifact store per plan 12.3.",
+    "scope": "file_size only: this family loads a single-file GGUF transformer plus the LTX-2.5 distilled companion set, and no native manifest exists for it, so tensor/binding/config digests are deliberately absent rather than faked (the same honesty note as tools/baselines/ltx25_short.json). The transformer file's whole-file digest belongs in the content-addressed artifact store per plan 12.3. Erratum (QA 2026-10-31, Argon msg-068 section 3, words only): a native manifest is tracked now, native/manifests/ltx25_uncensored.json (Z-182, 88316a44: transformer q6_k_gguf and ten components), so the clause that none exists no longer holds; the digests stay absent here because pinning them is a baseline update under plan 12.3 and nothing in this file moved.",
     "resolver": "backend/app/engine/engine_bridge.py _ck(); the workspace store S:\\Zethus\\ckpts wins, the vendored engine's tree is the fallback",
     "components": [
       {

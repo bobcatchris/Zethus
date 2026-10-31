@@ -35,7 +35,7 @@
     "audio_shift": 3.0,
     "guide_scale": 1.0,
     "attention": "auto",
-    "attention_resolution": "auto resolves to veda for h3_fl2va (config.ATTENTION_FAMILY_AUTO)",
+    "attention_resolution": "auto resolves to veda for h3_fl2va (config.ATTENTION_FAMILY_AUTO), but the core's own auto rule reads the clip's tile budget before it runs the Veda predictor: on this frozen clip that budget is 1.7 key tiles per video query tile against a minimum of 4.0, so the core runs dense flash and veda_predictor is not_used (native/qualification/h3_fl2va.json, the Z-147 official pair; native/manifests/h3_fl2va.json lists sdpa, flash and veda). Words corrected by QA 2026-10-31 under Argon msg-068 section 3 after checking that nothing pins this file by hash; no number in it moved.",
     "memory_profile": 4,
     "vram_shared_limit_mb": 0.0,
     "audio": {
