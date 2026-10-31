@@ -46,6 +46,8 @@ CV_MAX = 0.03
 LEGACY_WARM_DENOISE_S = 46.9
 MEASURED_RUNS = 5
 WARMUP_RUNS = 2
+# How far the first warmup may sit above the measured mean before the set is called a cold ramp (see the gate's comment).
+STEADY_MARGIN = 1.15
 
 
 def newest(pattern: str) -> str | None:
@@ -135,6 +137,20 @@ def main() -> int:
     measured = perf.get("measured") or []
     gates.check("set shape", len(warmups) == WARMUP_RUNS and len(measured) == MEASURED_RUNS,
                 f"{len(warmups)} warmup, {len(measured)} measured (want {WARMUP_RUNS} and {MEASURED_RUNS})")
+    # A set that began before the card reached steady state measures the ramp, not the job: measured on this machine, a
+    # cold first warmup is 33.25 s against a 12.98 s steady step, and the five runs after it still decay (14.07 -> 12.87),
+    # which alone put the CV at 3.20% with nothing wrong with the code. The same binary, started warm, gives 13.56 s and
+    # 0.72%. Two warmups only precondition the card when the first of them does not start from cold, so the receipt has to
+    # show it: the first warmup must be within STEADY_MARGIN of the measured mean, or the set is refused as unsteady.
+    first_warmup = warmups[0] if warmups else None
+    mean_for_start = perf.get("denoise_mean_s")
+    if isinstance(first_warmup, (int, float)) and isinstance(mean_for_start, (int, float)) and mean_for_start > 0:
+        ratio = first_warmup / mean_for_start
+        gates.check("steady at start", ratio <= STEADY_MARGIN,
+                    f"first warmup {first_warmup:.2f} s is {ratio:.2f}x the measured mean {mean_for_start:.2f} s "
+                    f"(<= {STEADY_MARGIN:.2f}x); above it the set measured the cold ramp, not the steady job")
+    else:
+        gates.skip("steady at start", "no warmup_denoise_s[0] or denoise_mean_s to compare")
     cv = perf.get("denoise_cv")
     gates.check("steady CV", isinstance(cv, (int, float)) and cv <= CV_MAX,
                 f"{100.0 * cv:.2f}% <= {100.0 * CV_MAX:.0f}%" if isinstance(cv, (int, float)) else "no denoise_cv")
