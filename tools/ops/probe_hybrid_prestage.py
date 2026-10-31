@@ -743,6 +743,95 @@ def section_prestage_timing() -> None:
             shutil.rmtree(directory, ignore_errors=True)
 
 
+def section_z185_demote() -> None:
+    """J, Z-185 commit 1: the demote policy. ``PipelineCache.demote()`` frees the VRAM
+    blocks through the manager's ``unload_all`` while the host weights and the cache key
+    stay (the next same-family ``ensure`` hits the resident handle); the flush carries a
+    policy and the dispatch chooses it (same-family + RAM + no post-stage -> demote)."""
+    from app.engine import engine_bridge
+
+    class FakeOffload:
+        def __init__(self, fail=False, no_unload=False):
+            self.calls: list[str] = []
+            self._fail, self._no_unload = fail, no_unload
+
+        def unload_all(self):
+            if self._no_unload:
+                raise AttributeError("no unload_all here")
+            self.calls.append("unload_all")
+            if self._fail:
+                raise RuntimeError("manager refused")
+
+        def release(self):
+            self.calls.append("release")
+
+    class Holder(engine_bridge.PipelineCache):
+        def __init__(self, offloadobj):
+            super().__init__()
+            self.key = "ltx25_distilled"
+            self.handle = {"offloadobj": offloadobj}
+
+    # a healthy demote: VRAM freed through the manager, key + handle intact, release not called
+    off = FakeOffload()
+    cache = Holder(off)
+    engine_bridge.PipelineCache.demote(cache)
+    check("demote calls the manager's unload_all and keeps the cache key and handle",
+          off.calls == ["unload_all"] and cache.key == "ltx25_distilled"
+          and cache.handle is not None, str(off.calls))
+    engine_bridge.PipelineCache.demote(cache)
+    check("demote is repeatable on the same resident handle",
+          off.calls == ["unload_all", "unload_all"], str(off.calls))
+    # refusals: no handle, manager raises, manager without unload_all
+    empty = engine_bridge.PipelineCache()
+    check("demote on an empty cache is False", engine_bridge.PipelineCache.demote(empty) is False)
+    broken = Holder(FakeOffload(fail=True))
+    check("a manager that refuses to unload reads as not-demoted",
+          engine_bridge.PipelineCache.demote(broken) is False and broken.key is not None)
+    legacy = Holder(FakeOffload(no_unload=True))
+    check("a manager without unload_all is not demoted and nothing is torn down",
+          engine_bridge.PipelineCache.demote(legacy) is False and legacy.handle is not None)
+
+    # release_all under both policies
+    demotable = Holder(FakeOffload())
+    releasable = Holder(FakeOffload())
+    engine_bridge.PipelineCache._instances = {demotable, releasable}
+    facts = engine_bridge.PipelineCache.release_all(policy="demote")
+    check("release_all(demote) demotes without clearing keys",
+          facts["demoted"] == 2 and facts["released"] == 0
+          and demotable.key is not None and releasable.key is not None, json.dumps(facts))
+    facts = engine_bridge.PipelineCache.release_all(policy="full")
+    check("release_all(full) releases and clears",
+          facts["released"] == 2 and demotable.key is None and releasable.handle is None,
+          json.dumps(facts))
+    engine_bridge.PipelineCache._instances = set()
+
+    # the real flush under both policies (torch imports, cuda absent on the probe box)
+    facts = engine_bridge._flush_worker_vram(policy="demote")
+    check("the real flush reports the policy it ran",
+          facts["policy"] == "demote" and "pipelines_demoted" in facts
+          and facts["gc_collected"] is True, json.dumps(facts))
+    facts = engine_bridge._flush_worker_vram()
+    check("the flush default stays full (every pre-Z-185 caller's meaning)",
+          facts["policy"] == "full" and "pipelines_released" in facts, json.dumps(facts))
+
+    # the pure dispatch decision
+    choose = engine_bridge._hybrid_flush_policy
+    check("same family, host room, no post-stage -> demote",
+          choose("ltx25_distilled", ("text_encoder",), "ltx25_distilled", 32.0) == "demote")
+    check("family switch -> full",
+          choose("h3_fl2va", ("text_encoder",), "ltx25_distilled", 32.0) == "full")
+    check("low host RAM -> full",
+          choose("ltx25_distilled", ("text_encoder",), "ltx25_distilled", 4.0) == "full")
+    check("an unreadable RAM figure -> full (the flush must never fail)",
+          choose("ltx25_distilled", ("text_encoder",), "ltx25_distilled", None) == "full")
+    check("a pending Python post-stage -> full (the VAE decode needs the VRAM back)",
+          choose("ltx25_distilled", ("text_encoder", "video_vae", "audio_vae"),
+                 "ltx25_distilled", 32.0) == "full")
+    check("the demote floor is the config constant the D6 lifecycle shares",
+          isinstance(engine_bridge.config.HOST_RAM_MIN_FREE_GB, float)
+          and engine_bridge.config.HOST_RAM_MIN_FREE_GB > 0)
+
+
 def section_h3_dispatch() -> None:
     """H, dispatch: a promoted h3_fl2va hybrid entry routes through the mock core,
     the pre-stage runs before the handoff, and the receipt names the components."""
@@ -870,8 +959,9 @@ def section_h3_route_components() -> None:
                 "audio_noise": np.zeros((1, 32, 2, geometry["audio_t"]), dtype="<f4"),
                 "condition_noises": []}
 
-    def cpu_flush(note=None):
-        return {"pipelines_released": 0, "gc_collected": True, "cache_emptied": False}
+    def cpu_flush(note=None, policy="full"):
+        return {"policy": policy, "pipelines_released": 0, "pipelines_demoted": 0,
+                "pipelines_skipped": 0, "gc_collected": True, "cache_emptied": False}
 
     def recording_poststage(job, result, **kwargs):
         poststage_calls.append({"result_keys": sorted(result)})
@@ -944,6 +1034,7 @@ def main() -> int:
     section_h3_noise()
     section_h3_prestage()
     section_prestage_timing()
+    section_z185_demote()
     section_h3_dispatch()
     section_h3_route_components()
     failed = [r for r in results if not r["pass"]]

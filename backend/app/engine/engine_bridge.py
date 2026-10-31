@@ -1289,17 +1289,53 @@ class PipelineCache:
         PipelineCache._instances.add(self)
 
     @classmethod
-    def release_all(cls) -> int:
-        """Release every live cache in this process; returns how many held something."""
-        released = 0
+    def release_all(cls, policy: str = "full") -> dict:
+        """Release (or demote) every live cache in this process.
+
+        ``policy="full"`` (the default, and everything the pre-Z-185 callers mean) tears
+        each resident pipeline down; ``policy="demote"`` frees only the VRAM blocks and
+        keeps the host weights + cache key (Z-185 commit 1), so the next same-family job
+        reuses the resident pipeline without a reload. Returns what ran."""
+        facts = {"released": 0, "demoted": 0, "skipped": 0}
         for cache in list(cls._instances):
-            if cache.key is not None or cache.handle is not None:
-                released += 1
-            try:
-                cache.release()
-            except Exception:
-                pass
-        return released
+            if cache.key is None and cache.handle is None:
+                continue
+            if policy == "demote":
+                try:
+                    demoted = cache.demote()
+                except Exception:
+                    demoted = False
+                facts["demoted" if demoted else "skipped"] += 1
+            else:
+                try:
+                    cache.release()
+                    facts["released"] += 1
+                except Exception:
+                    pass
+        return facts
+
+    def demote(self) -> bool:
+        """Free the VRAM blocks through the memory manager's own ``unload_all()`` while the
+        host keeps the weights and the cache key stays (Z-185 commit 1; mmgp's documented
+        non-destructive counterpart of ``release()``). The next same-family ``ensure()``
+        hits the resident handle - the text encoder rides it, so the hybrid pre-stage's
+        encoder load share is 0.0 by construction. False when there is nothing resident or
+        the manager cannot demote (the caller then decides on a full release)."""
+        import torch
+        handle = self.handle
+        if handle is None or self.key is None:
+            return False
+        offloadobj = handle.get("offloadobj")
+        if offloadobj is None or not hasattr(offloadobj, "unload_all"):
+            return False
+        try:
+            offloadobj.unload_all()
+        except Exception:
+            return False
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        return True
 
     def ensure(self, family: str, load_note=None, loras=None) -> dict:
         signature = ",".join(f"{e['name']}:{e['strength']:g}" for e in (loras or _pending_loras))
@@ -2352,13 +2388,26 @@ class _PrestageSpan:
             self._clock.measured(self._name, (time.perf_counter() - self._started) * 1000.0)
 
 
-def _flush_worker_vram(note=None) -> dict:
+def _flush_worker_vram(note=None, policy: str = "full") -> dict:
     """Release the resident pipeline and flush VRAM, in the order the directive names.
-    Torch is imported lazily: this runs in the worker process, never in the gateway."""
-    facts = {"pipelines_released": 0, "gc_collected": False, "cache_emptied": False}
-    facts["pipelines_released"] = PipelineCache.release_all()
+    Torch is imported lazily: this runs in the worker process, never in the gateway.
+
+    ``policy`` (Z-185 commit 1): ``"full"`` tears the resident pipeline down (release ->
+    gc -> empty_cache, the pre-Z-185 behaviour every existing caller means); ``"demote"``
+    frees only the VRAM blocks and keeps the host weights + cache key, so the next
+    same-family job reuses the resident pipeline (the facts dict names what ran)."""
+    facts = {"policy": policy, "pipelines_released": 0, "pipelines_demoted": 0,
+             "pipelines_skipped": 0, "gc_collected": False, "cache_emptied": False}
+    ran = PipelineCache.release_all(policy)
+    facts["pipelines_released"] = ran["released"]
+    facts["pipelines_demoted"] = ran["demoted"]
+    facts["pipelines_skipped"] = ran["skipped"]
     if note:
-        note(f"hybrid: released {facts['pipelines_released']} resident pipeline(s)")
+        if policy == "demote":
+            note(f"hybrid: demoted {facts['pipelines_demoted']} resident pipeline(s) "
+                 f"(host weights kept), {facts['pipelines_skipped']} skipped")
+        else:
+            note(f"hybrid: released {facts['pipelines_released']} resident pipeline(s)")
     import gc
     gc.collect()
     facts["gc_collected"] = True
@@ -2371,6 +2420,39 @@ def _flush_worker_vram(note=None) -> dict:
     except Exception:
         pass
     return facts
+
+
+def _free_host_ram_gb() -> float | None:
+    """Free host RAM in GiB, or None when it cannot be read (the policy decision then
+    refuses the demote - a flush that must never fail falls back to the full release)."""
+    try:
+        import psutil
+        return psutil.virtual_memory().available / (1024 ** 3)
+    except Exception:
+        return None
+
+
+# the previous hybrid job's family (Z-185 commit 1): a same-family hybrid job may demote
+# (host weights stay, the next encode reuses the resident encoder); a family switch must
+# release - the resident weights of the other family are dead weight in host RAM
+_hybrid_last_family: dict = {"family": None}
+
+
+def _hybrid_flush_policy(family: str, hybrid_components, previous_family: str | None,
+                         free_host_ram_gb: float | None) -> str:
+    """The flush policy a hybrid pre-stage runs before the core handoff (Z-185 commit 1).
+
+    ``demote`` only for a same-family consecutive hybrid job with host room to keep the
+    weights and no Python post-stage pending (the VAE decode needs the worker's VRAM
+    back, and the plan's rule is the conservative one). Everything else - family switch,
+    memory pressure, an unreadable RAM figure, a post-stage on the route - is ``full``."""
+    if previous_family != family:
+        return "full"
+    if free_host_ram_gb is None or free_host_ram_gb < config.HOST_RAM_MIN_FREE_GB:
+        return "full"
+    if any(component in ("video_vae", "audio_vae") for component in (hybrid_components or ())):
+        return "full"
+    return "demote"
 
 
 TEXT_STATE_LAYERS_PLUS_EMBED = 49          # the feature extractor's own num_layers_plus_embed
@@ -2499,12 +2581,12 @@ def _encode_text_hidden_states_worker(job: dict, note=None) -> dict:
 
 
 def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=None,
-                    conditions=None, hybrid_components=None) -> dict:
+                    conditions=None, hybrid_components=None, flush_policy: str = "full") -> dict:
     """The explicit hybrid pre-stage (Z-110; the H3 family has its own, Z-141).
 
     1. encode the prompt (and the negative prompt) with the Python-resident text encoder;
     2. stage the hidden states as safetensors under ``Temp/ipc_staging/<job>/``;
-    3. release the resident pipeline and flush VRAM (release -> gc -> empty_cache);
+    3. release (or demote, ``flush_policy``, Z-185) the resident pipeline and flush VRAM;
     4. return the GenerateSpec additions the handoff needs.
 
     ``h3_fl2va`` dispatches to :func:`app.engine.h3_hybrid.h3_prestage`, which stages the
@@ -2526,7 +2608,8 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
         from . import h3_hybrid
         return h3_hybrid.h3_prestage(job, emit=emit, encode=encode, flush=flush,
                                      conditions=conditions, staging_root=staging_root,
-                                     hybrid_components=hybrid_components)
+                                     hybrid_components=hybrid_components,
+                                     flush_policy=flush_policy)
     job_id = job.get("job_id") or "unnamed"
     if job.get("benchmark") or job.get("strict_backend"):
         raise HybridStagingRefused(
@@ -2577,9 +2660,16 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
                                                                "bytes": write_n["bytes"]}
         kept = (directory / "manifest.json")
         kept.write_text(json.dumps({"job_id": job_id, **result["staging"]}, indent=2), encoding="utf-8")
-    # stage first, then free: the core is handed the job only after the VRAM is back
+    # stage first, then free: the core is handed the job only after the VRAM is back.
+    # policy comes from the dispatch's decision (Z-185 commit 1); an injected flush
+    # (the probes) keeps its own signature and takes no policy
     with clock.span("flush"):
-        result["flush"] = (flush or _flush_worker_vram)(note)
+        if flush is not None:
+            facts = flush(note)
+        else:
+            facts = _flush_worker_vram(note, policy=flush_policy)
+        result["flush"] = facts
+    _hybrid_last_family["family"] = family
     result["prestage_breakdown"] = clock.breakdown()
     if note is not None:
         phases = result["prestage_breakdown"]["phases_ms"]
@@ -2629,8 +2719,14 @@ def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | Non
         # the route decision is the single source of truth for the component split
         # (Cursor 17:50 item A): the pre-stage records what the manifest entry names,
         # and the post-stage below fires for the components the route keeps here
+        # the flush policy is the Z-185 commit-1 rule: a same-family consecutive hybrid
+        # job with host room and no post-stage pending demotes (host weights stay, the
+        # next encode skips the reload); anything else releases
+        policy = _hybrid_flush_policy(family, tuple(decision.hybrid_components) or (),
+                                      _hybrid_last_family["family"], _free_host_ram_gb())
         staged = hybrid_prestage(job, emit=emit,
-                                 hybrid_components=tuple(decision.hybrid_components) or None)
+                                 hybrid_components=tuple(decision.hybrid_components) or None,
+                                 flush_policy=policy)
         job = {**job, **staged}
     from .ipc import ZethusCoreClient
     connect_started = time.perf_counter()

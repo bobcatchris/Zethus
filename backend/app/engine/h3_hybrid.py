@@ -275,7 +275,8 @@ def encode_conditioning_latents(job: dict, *, height: int, width: int, note=None
 
 # --- the pre-stage -------------------------------------------------------------------------
 def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
-                conditions=None, staging_root=None, hybrid_components=None) -> dict:
+                conditions=None, staging_root=None, hybrid_components=None,
+                flush_policy: str = "full") -> dict:
     """The explicit H3 hybrid pre-stage (Z-141 + Z-128).
 
     1. encode the first/last frame conditioning latents when the job carries them
@@ -446,9 +447,14 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     staged["hybrid_components"] = (list(hybrid_components) if hybrid_components
                                    else ["text_encoder"])
     staged["geometry"] = geometry
-    # stage first, then free: the core is handed the job only after the VRAM is back
+    # stage first, then free: the core is handed the job only after the VRAM is back.
+    # policy comes from the dispatch's decision (Z-185 commit 1); an injected flush
+    # (the probes) keeps its own signature and takes no policy
     with clock.span("flush"):
-        staged["flush"] = (flush or engine_bridge._flush_worker_vram)(note)
+        if flush is not None:
+            staged["flush"] = flush(note)
+        else:
+            staged["flush"] = engine_bridge._flush_worker_vram(note, policy=flush_policy)
     # Z-112 item 4 (Cursor 19:38): the prestage's wall is named per phase, not lost
     # between route_selected and the core handoff; the dispatch adds core_connect_ms
     staged["prestage_breakdown"] = clock.breakdown()
