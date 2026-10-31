@@ -252,8 +252,9 @@ class Ltx25JointBlock {
   //
   // The weights, the activations and so the results are the same bits as reload, run's.
   //
-  // can_prefetch: whether the backend can form int8 layers from rows and scales (DEQUANT_INT8 for the activation type), which the standby set is
-  //   made of. It asks once, with a small operation on scratch buffers, and a block that cannot is refused by prefetch as well.
+  // can_prefetch: whether the backend can form the standby set's layers on the device: int8 layers from rows and scales (DEQUANT_INT8 for the
+  //   activation type) for a checkpoint source, or Q6_K layers from their blocks (DEQUANT_Q6_K) for a GGUF one. Either serves; a backend with
+  //   neither cannot stream ahead. It asks once, with a small operation on scratch buffers, and a block that cannot is refused by prefetch as well.
   // prefetch: reads block's three weight sources and queues the bytes into the block's standby buffers (made by the first call, 0.4 GB of the
   //   card's memory for the 22B model), after the work `after_mark` stands for: the standby buffers must not be written before the activation that
   //   read them has run. The call returns before the copies are done; the sources' bytes are free at once (the layers' views of a mapped file

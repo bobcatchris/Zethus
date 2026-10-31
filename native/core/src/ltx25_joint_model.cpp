@@ -473,7 +473,7 @@ Result<JointResult> Ltx25JointModel::Impl::run(const JointInputs& in, bool captu
   if (ahead && !resident->can_prefetch()) {
     if (ahead_insisted) {
       return make_error(Errc::Unsupported, "LTX 2.5 joint model: the blocks are to stream ahead (BlockOptions::stream_ahead, ZETHUS_LTX_PIPELINE=on) "
-                                           "and the backend has no DEQUANT_INT8 for the activation type");
+                                           "and the backend has no device decode for the activation type (neither DEQUANT_INT8 nor DEQUANT_Q6_K)");
     }
     ahead = false;
     block0_in_place = false;  // the block holds block 0, and the reload below writes it again
