@@ -569,6 +569,42 @@ def component_route_checks(receipt: dict, route_entry: dict | None) -> list[Chec
     return checks
 
 
+def applied_profile_check(reported: int | None, wanted: int | None, kind: str) -> Check:
+    """The gateway's applied memory profile against the plan's per-kind default.
+
+    An unreported profile is a refusal, not a skip: the cells' memory state cites a Profile 4 trace, and a claim cannot
+    stand on a profile nobody reported.
+    """
+    if reported is None:
+        return check(f"the applied memory profile is {wanted} for a {kind} workload", False,
+                     "the gateway's health reports no applied memory profile, so the set cannot show which profile ran - "
+                     "a memory claim needs the profile it rests on")
+    return check(f"the applied memory profile is {wanted} for a {kind} workload", reported == wanted,
+                 f"health.limits.memory_profile = {reported!r} (the plan says {wanted!r})")
+
+
+def memory_trace_checks(receipt: dict) -> list[Check]:
+    """The memory behaviour the Profile 4 claim cites has to be *on* the receipt, not inferred from a peak.
+
+    The plan's wording is "zero shared spill and the same Profile 4 behavior" (2.2), and the cells' memory_verified
+    asks for a "Profile 4 trace". Phase vocabularies differ by family (the h3 baseline requires prestage/poststage where
+    the receipt's trace narrates cold_load/text_encode/denoise), so this does not map one to the other - it requires the
+    trace itself: a timeline of the shared figures, a phase sequence, a successful sample count, and a dedicated peak.
+    A receipt missing them cannot be cited as a memory trace whatever its peak was.
+    """
+    vram = receipt.get("vram") if isinstance(receipt.get("vram"), dict) else {}
+    timeline = vram.get("shared_timeline") or []
+    phases = vram.get("phases") or []
+    samples = vram.get("samples")
+    peak = vram.get("peak_dedicated_mb")
+    missing = [name for name, present in (("shared_timeline", bool(timeline)), ("phases", bool(phases)),
+                                          ("peak_dedicated_mb", isinstance(peak, (int, float))),
+                                          ("samples", isinstance(samples, int) and samples > 0)) if not present]
+    return [check("the receipt carries the memory trace the Profile 4 claim cites", not missing,
+                  f"missing {missing} from the vram block" if missing else
+                  f"{len(timeline)} timeline row(s), {len(phases)} phase(s), {samples} samples, peak {peak} MB dedicated")]
+
+
 def judge_run(record: dict, row: dict, receipts_root: Path = ROOT, *, claim: dict | None = None,
               route_entry: dict | None = None) -> list[Check]:
     """Every condition one run must meet to enter the statistic."""
@@ -606,6 +642,7 @@ def judge_run(record: dict, row: dict, receipts_root: Path = ROOT, *, claim: dic
     # Not a pass and not a failure: a run whose machine-load stamp is missing is excluded and recorded as such. The
     # set's own bar (at least five quotable measured runs) is what refuses an unquotable distribution.
     checks.append(check("the step time is quotable (its machine-load stamp is on the receipt)", True if quotable else None, why))
+    checks.extend(memory_trace_checks(receipt))
     checks.extend(request_identity(receipt, row))
     tie = record.get("tie") or {}
     checks.append(check("gate 14: the set is this run's", tie.get("held") is True, str(tie.get("detail") or "no tie recorded")))
@@ -637,7 +674,10 @@ def judge_set(plan: dict, row: dict, baseline: dict, records: list[dict], condit
 
     checks: list[Check] = []
     for name, value in conditions.items():
-        checks.append(check(f"condition: {name}", value.get("ok") is True, str(value.get("detail", ""))))
+        # A condition that could not be evaluated stays SKIP: turning it into a failure would refuse an honest set for
+        # something nobody measured, and turning it into a pass is the silent path this project keeps closing.
+        ok = value.get("ok")
+        checks.append(check(f"condition: {name}", None if ok is None else bool(ok), str(value.get("detail", ""))))
 
     checks.append(check(f"exactly {bars['warmups_exact']} warm-ups were run", len(warmups) == bars["warmups_exact"],
                         f"{len(warmups)} warm-ups"))
@@ -1068,6 +1108,18 @@ class StatSuite:
             stack_detail = detail
             if not ok:
                 abort = f"the stack did not start: {detail}"
+            else:
+                # The applied memory profile, read from the running gateway (health.limits.memory_profile): the only
+                # literal "Profile 4" reading a set can take, and it has to be taken while the gateway serves. An
+                # unreported profile is a refusal, not a skip: the cells' memory state cites a Profile 4 trace, and a
+                # claim cannot stand on a profile nobody reported. The per-run trace checks say what the run carries.
+                kind = row.get("kind") or "video"
+                wanted_profile = plan["production_defaults"].get("video_profile" if kind == "video" else "image_profile")
+                health = env.stack.health() if hasattr(env.stack, "health") else None
+                reported = nested(health or {}, "limits", "memory_profile")
+                profile_check = applied_profile_check(reported, wanted_profile, kind)
+                checks.append(profile_check)
+                conditions[profile_check.name] = {"ok": profile_check.ok, "detail": profile_check.detail}
         try:
             if abort is None:
                 claimed: list[str] = []
@@ -1577,7 +1629,9 @@ def self_test() -> int:
             "kernel_ids": ["hip.gemm"], "vram_shared_mb": round(spill, 1), "phases": ["cold_load", "denoise", "end_to_end"],
             "vram": {"peak_shared_spill_mb": spill, "peak_shared_process_mb": raw, "peak_pinned_held_mb": 176.0,
                      "peak_shared_allowance_mb": 432.0, "shared_floor_mb": 256.0, "shared_accounting": "pinned",
-                     "samples": 22, "peak_dedicated_mb": 15000.0, "peak_shared_unaccounted_mb": raw - 176.0},
+                     "samples": 22, "peak_dedicated_mb": 15000.0, "peak_shared_unaccounted_mb": raw - 176.0,
+                     "shared_timeline": [[0.0, 15000.0, spill, raw, 176.0, raw - 176.0]],
+                     "phases": [[0.0, "cold_load", "cold_load"], [1.0, "denoise", "denoise"]]},
             "latents": {"stage1": {"sha256": digests[0], "finite": True}, "stage2": {"sha256": digests[1], "finite": True}},
         }
         if stamp:
@@ -1626,6 +1680,9 @@ def self_test() -> int:
 
         def core_info(self):
             return {"built_from": "deadbeef", "fresh": True, "reason": "fake"}
+
+        def health(self):
+            return {"status": "ok", "limits": {"memory_profile": 4}}
 
         def start(self):
             self.started += 1
@@ -1897,6 +1954,36 @@ def self_test() -> int:
     check("self-test: not_used is an accepted route (the dense-flash cell's own state)",
           all(c.ok is not False for c in component_route_checks(not_used, {"hybrid_components": ["text_encoder"]})),
           str([(c.name, c.ok) for c in component_route_checks(not_used, {"hybrid_components": ["text_encoder"]})]))
+
+    # 14b. the memory trace and the applied profile
+    traced = fake_receipt(1000.0)
+    check("self-test: a receipt carrying the memory trace passes", all(c.ok is True for c in memory_trace_checks(traced)),
+          str([(c.name, c.ok) for c in memory_trace_checks(traced)]))
+    untraced = fake_receipt(1000.0)
+    for field in ("shared_timeline", "phases", "samples"):
+        untraced["vram"].pop(field, None)
+    bad = [c for c in memory_trace_checks(untraced) if c.ok is False]
+    check("self-test: a receipt with no memory trace is refused, naming what is missing",
+          bool(bad) and "shared_timeline" in bad[0].detail, bad[0].detail if bad else "not refused")
+
+    class WrongProfile(FakeStack):
+        def health(self):
+            return {"status": "ok", "limits": {"memory_profile": 2}}
+
+    class SilentProfile(FakeStack):
+        def health(self):
+            return {"status": "ok"}
+
+    runner = FakeRunner(FakeClock(), [55_000] * 2 + [50_000] * 5)
+    receipt, _ = run_suite(plan, row, runner, stack=WrongProfile())
+    check("self-test: a set on a gateway reporting Profile 2 for a video workload is refused",
+          receipt["verdict"] == "FAILED" and any("applied memory profile" in r for r in receipt["reasons"]),
+          next((r[:140] for r in receipt["reasons"] if "applied memory profile" in r), "not refused"))
+    runner = FakeRunner(FakeClock(), [55_000] * 2 + [50_000] * 5)
+    receipt, _ = run_suite(plan, row, runner, stack=SilentProfile())
+    silenced = [c for c in receipt["checks"] if "applied memory profile" in c["name"]]
+    check("self-test: a gateway that reports no profile is refused, not skipped (a claim needs the profile it rests on)",
+          bool(silenced) and silenced[0]["ok"] is False, silenced[0]["detail"] if silenced else "no row")
 
     # 15. a recorded set is re-judgeable from its own files, and tampering is caught
     plan_j, row_j = plan_and_row()

@@ -63,7 +63,9 @@ def fake_receipt(denoise: float, spill: float = 0.0, raw: float = 120.0, digests
         "kernel_ids": ["hip.gemm"], "vram_shared_mb": round(spill, 1), "phases": ["cold_load", "denoise", "end_to_end"],
         "vram": {"peak_shared_spill_mb": spill, "peak_shared_process_mb": raw, "peak_pinned_held_mb": 176.0,
                  "peak_shared_allowance_mb": 432.0, "shared_floor_mb": 256.0, "shared_accounting": "pinned",
-                 "samples": 22, "peak_dedicated_mb": 15000.0, "peak_shared_unaccounted_mb": max(0.0, raw - 176.0)},
+                 "samples": 22, "peak_dedicated_mb": 15000.0, "peak_shared_unaccounted_mb": max(0.0, raw - 176.0),
+                 "shared_timeline": [[0.0, 15000.0, spill, raw, 176.0, max(0.0, raw - 176.0)]],
+                 "phases": [[0.0, "cold_load", "cold_load"], [1.0, "denoise", "denoise"]]},
         "latents": {"stage1": {"sha256": digests[0], "finite": True}, "stage2": {"sha256": digests[1], "finite": True}},
     }
     if stamp:
@@ -116,6 +118,9 @@ class Stack:
 
     def core_info(self):
         return {"built_from": "probe", "fresh": True, "reason": "probe"}
+
+    def health(self):
+        return {"status": "ok", "limits": {"memory_profile": 4}}
 
     def start(self):
         return True, "probe stack up"
@@ -564,6 +569,63 @@ def mutants(tmp: Path) -> None:
               bool(before) and not verdict_moved and any("route table is still the one" in c.name and c.ok is False
                                                          for c in checks_moved),
               next((c.detail[:150] for c in checks_moved if c.ok is False), "not caught"))
+
+        # M16: the memory trace not judged - a receipt with no timeline and no phases could still be cited as a
+        # "Profile 4 trace".
+        real_trace = S.memory_trace_checks
+
+        def untraced_runner(tmpdir: Path) -> Runner:
+            run = Runner(tmpdir, base_series)
+            inner = run.run
+
+            def without_trace(row_, tag, timeout_s):
+                result = inner(row_, tag, timeout_s)
+                for field in ("shared_timeline", "phases"):
+                    result.receipt["vram"].pop(field, None)
+                Path(str(result.receipt_path)).write_text(json.dumps(result.receipt), encoding="utf-8")
+                os.utime(str(result.receipt_path), (run.clock.now() - 1, run.clock.now() - 1))
+                return result
+            run.run = without_trace
+            return run
+        suite16 = S.StatSuite(plan, make_env(sub, untraced_runner(sub / "m16")), sub / "out_m16", receipts_root=sub, write=False)
+        honest = suite16.run_set(row)
+        try:
+            S.memory_trace_checks = lambda receipt: [S.check("trace ignored", True, "mutant")]
+            suite16b = S.StatSuite(plan, make_env(sub, untraced_runner(sub / "m16b")), sub / "out_m16b", receipts_root=sub, write=False)
+            mutant = suite16b.run_set(row)["verdict"]
+        finally:
+            S.memory_trace_checks = real_trace
+        check("M16 (the memory-trace judgement removed) is caught: an untraced run is refused only by the real check",
+              honest["verdict"] == "FAILED" and any("memory trace" in r for r in honest["reasons"]) and mutant == "QUALIFIED",
+              f"real {honest['verdict']}, mutant {mutant}")
+
+        # M17: the applied profile not judged - a set run on a gateway reporting Profile 2 would still claim Profile 4.
+        real_profile = S.applied_profile_check
+
+        class Profile2(Stack):
+            def health(self):
+                return {"status": "ok", "limits": {"memory_profile": 2}}
+
+        suite17 = S.StatSuite(plan, S.Env(Runner(sub / "m17", base_series).clock, Host(), Profile2(),
+                                           Runner(sub / "m17b", base_series), root=sub),
+                              sub / "out_m17", receipts_root=sub, write=False)
+        # the same clock must drive the runner the suite uses, or the ties fail for an unrelated reason
+        runner17 = Runner(sub / "m17c", base_series)
+        suite17 = S.StatSuite(plan, S.Env(runner17.clock, Host(), Profile2(), runner17, root=sub),
+                              sub / "out_m17", receipts_root=sub, write=False)
+        honest = suite17.run_set(row)
+        try:
+            S.applied_profile_check = lambda reported, wanted, kind: S.check("profile ignored", True, "mutant")
+            runner17b = Runner(sub / "m17d", base_series)
+            suite17b = S.StatSuite(plan, S.Env(runner17b.clock, Host(), Profile2(), runner17b, root=sub),
+                                   sub / "out_m17b", receipts_root=sub, write=False)
+            mutant = suite17b.run_set(row)["verdict"]
+        finally:
+            S.applied_profile_check = real_profile
+        check("M17 (the applied profile not judged) is caught: a Profile 2 gateway is refused only by the real check",
+              honest["verdict"] == "FAILED" and any("applied memory profile" in r for r in honest["reasons"])
+              and mutant == "QUALIFIED",
+              f"real {honest['verdict']}, mutant {mutant}")
 
         # M11: the set's verdict returned without reading the runs (a verdict that cannot fail).
         real_judge_set = S.judge_set
