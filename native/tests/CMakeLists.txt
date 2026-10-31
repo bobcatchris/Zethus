@@ -81,6 +81,13 @@ zethus_add_test(adapter_binding_test
     SOURCES models/adapter_binding_test.cpp
     LIBS zethus_models)
 
+# The adapters of one job opened against a family (models/adapter_stack.hpp, Z-179 item 4): files the test writes with real factor bytes, bound
+# against a miniature transformer header, the views and factors the model is handed, a stack of two on one layer, strength 0, the text path left
+# out, and each refusal by adapter and module. Host code only.
+zethus_add_test(adapter_stack_test
+    SOURCES models/adapter_stack_test.cpp
+    LIBS zethus_models)
+
 # The "backends" command loads the plugins built beside the program, so the mock plugin must exist first.
 zethus_add_test(cli_test
     SOURCES core/cli_test.cpp
@@ -104,6 +111,13 @@ zethus_add_test(ipc_engine_test
     SOURCES core/ipc_engine_test.cpp
     LIBS zethus_ipc
     DEPENDS zethus_backend_mock)
+
+# A job's adapters on the LTX 2.5 route (ipc/adapters.hpp, Z-179 item 4): the provider the pipeline reads them through, the layers the model applies
+# adapters to, what is refused before anything is loaded, and the receipt's account of each adapter. A miniature transformer and adapter files with
+# real factor bytes are written by the test (support/adapter_fixture.hpp). Host code only.
+zethus_add_test(ipc_adapters_test
+    SOURCES core/ipc_adapters_test.cpp
+    LIBS zethus_ipc)
 
 # The LTX pipeline plan (Z-111) against the family manifest and the sampler's compiled schedules:
 # the composition as data, refused on any drift. No backend needed.

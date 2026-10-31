@@ -6,18 +6,20 @@
 // expected values were read independently of this code, with struct and json, from the official adapter files of the two native families
 // (they carry no personal content and are what a user is told to download), so they would catch the reader and the files disagreeing.
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <map>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "zethus/models/adapter_binding.hpp"
-#include "zethus/models/adapter_binding.hpp"
 #include "zethus/models/adapter_file.hpp"
+#include "zethus/models/adapter_stack.hpp"
 #include "zethus/models/manifest.hpp"
 #include "zethus/runtime/paths.hpp"
 #include "zt_test.hpp"
@@ -198,6 +200,77 @@ ZT_TEST(adapter_library, the_ltx_adapters_of_the_library_bind_to_the_native_ltx_
   std::printf("    [binding] ltx2: %zu files, %zu bind whole, %zu bind once the text path is skipped, %zu are refused\n", files, whole,
               whole_after_skipping, refused.size());
   for (std::size_t i = 0; i < refused.size(); ++i) std::printf("    [binding]   refused %zu: %.230s\n", i + 1, refused[i].c_str());
+}
+
+ZT_TEST(adapter_library, the_official_ltx_adapters_open_as_a_stack_whose_views_are_the_files_own_bytes) {
+  // What the engine hands the model for a job that stacks the two official adapters: every one of the 1660 linear layers carries the
+  // distilled adapter at the rank its module has, and the 480 layers the control adapter addresses carry it as a second branch. The
+  // factors are views of the mapped files (7 GB and 1 GB), so opening the stack costs the headers and nothing is read until a layer is.
+  const fs::path root = checkpoint_root(ZETHUS_REPO_ROOT_DIR);
+  const fs::path distilled = need("ltx-2.3-22b-distilled-lora-384.safetensors");
+  const fs::path control = need("ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors");
+  const AdapterFileInfo distilled_info = inspect(distilled);
+
+  AdapterRequest first;
+  first.name = "distilled";
+  first.path = distilled;
+  first.strength = 0.6;
+  first.declared_rank = 384;
+  AdapterRequest second;
+  second.name = "control";
+  second.path = control;
+  second.strength = 1.0;
+  second.declared_rank = 64;
+  Result<AdapterStack> opened = AdapterStack::open("ltx25_distilled", root, std::vector<AdapterRequest>{first, second});
+  if (!opened && opened.error().code == Errc::NotFound) ZT_SKIP(opened.error().message);
+  ZT_REQUIRE_OK(opened);
+  const AdapterStack& stack = opened.value();
+
+  ZT_REQUIRE_EQ(stack.outcomes().size(), std::size_t{2});
+  ZT_CHECK_EQ(stack.outcomes()[0].modules, std::size_t{1660});
+  ZT_CHECK_EQ(stack.outcomes()[0].applied, std::size_t{1660});
+  ZT_CHECK_EQ(stack.outcomes()[0].skipped, std::size_t{0});
+  ZT_CHECK_EQ(stack.outcomes()[0].max_rank, 384u);
+  ZT_CHECK(!stack.outcomes()[0].alpha.has_value());
+  ZT_CHECK_EQ(stack.outcomes()[1].modules, std::size_t{480});
+  ZT_CHECK_EQ(stack.outcomes()[1].applied, std::size_t{480});
+  ZT_CHECK_EQ(stack.outcomes()[1].max_rank, 64u);
+  ZT_CHECK_EQ(stack.modules().size(), std::size_t{1660});
+
+  // Every layer carries the distilled adapter first, at strength x 1 (the file states no alpha), at its module's rank and shape, in the
+  // file's own type; the control adapter follows on the layers it addresses.
+  std::size_t with_control = 0;
+  std::size_t touched = 0;
+  std::size_t checked = 0;
+  for (const AdapterModuleInfo& module : distilled_info.modules) {
+    const std::string layer = module.name.substr(std::string_view("diffusion_model.").size());
+    const std::span<const AdapterFactors> factors = stack.layers(layer);
+    if (factors.empty()) {
+      zt::record_failure(__FILE__, __LINE__, "the layer '" + layer + "' carries no adapter");
+      continue;
+    }
+    const AdapterFactors& f = factors.front();
+    const std::size_t width = f.storage == DType::F32 ? 4 : 2;
+    if (f.rank != module.rank || f.in_features != module.in_features || f.out_features != module.out_features || f.factor != 0.6 ||
+        f.storage != module.dtype || f.a.size() != std::size_t{f.rank} * f.in_features * width ||
+        f.b.size() != std::size_t{f.out_features} * f.rank * width) {
+      zt::record_failure(__FILE__, __LINE__, "the layer '" + layer + "' carries factors that are not the file's");
+      continue;
+    }
+    if (factors.size() == 2) {
+      ++with_control;
+      if (factors[1].factor != 1.0 || factors[1].rank != 64) zt::record_failure(__FILE__, __LINE__, "the layer '" + layer + "' carries a wrong control branch");
+    } else if (factors.size() != 1) {
+      zt::record_failure(__FILE__, __LINE__, "the layer '" + layer + "' carries " + std::to_string(factors.size()) + " branches");
+    }
+    // a sample of the views is read, which a stale or short mapping would not survive
+    if (++checked % 37 == 0) {
+      touched += std::to_integer<unsigned>(f.a.front()) + std::to_integer<unsigned>(f.a.back()) + std::to_integer<unsigned>(f.b.front()) +
+                 std::to_integer<unsigned>(f.b.back());
+    }
+  }
+  ZT_CHECK_EQ(with_control, std::size_t{480});
+  ZT_CHECK(touched < 0xFFFFFFFFu);
 }
 
 ZT_TEST(adapter_library, the_official_h3_distillation_adapter_is_named_the_way_a_diffusers_export_names_it) {

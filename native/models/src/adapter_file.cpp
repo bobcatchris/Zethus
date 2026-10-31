@@ -206,6 +206,8 @@ Result<AdapterFileInfo> inspect_adapter_file(const std::filesystem::path& path) 
 
     AdapterModuleInfo m;
     m.name = module;
+    m.a_tensor = a.name;
+    m.b_tensor = b.name;
     m.rank = static_cast<std::uint32_t>(a.dims[0]);
     m.in_features = a.dims[1];
     m.out_features = b.dims[0];

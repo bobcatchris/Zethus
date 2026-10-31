@@ -17,9 +17,12 @@
 // ADAPTERS (IPC 1.3). A GENERATE may name adapters (GenerateSpec::loras: name, strength, and since 1.3 the resolved file, the rank and the
 // alpha). The conformance workload judges them against the declaration every family of this build shares (models/adapters.hpp: at most
 // three, strength -1 to 2, ranks 8/16/32/64 when declared), acknowledges each in the receipt (result.adapters, applied: false) and applies
-// none, since it has no weights to merge them into; nothing a descriptor carries is dropped or invented on the way. A family job is
-// refused when it names adapters, by name, as every conditioning its route does not define is: the declarations in EngineConfig::adapters
-// are what the loader that merges them will be held to.
+// none, since it has no weights to merge them into; nothing a descriptor carries is dropped or invented on the way. A family whose adapter
+// naming is ported (models::adapter_naming_known: LTX 2.5 distilled) judges them against its declaration in EngineConfig::adapters, opens the
+// files the gateway resolved, binds every module they carry to a layer of its transformer and applies them as low-rank branches beside the layers
+// (y = W0 x + factor * B (A x): the checkpoint's weights are never changed), and refuses the job at the door, by adapter and module, when it
+// cannot; its receipt says what each file held and what became of it (result.adapters, features.loras_applied). Every other family refuses a
+// job that names adapters, by name, as every conditioning its route does not define is.
 //
 // THE QUALIFICATION. A run is evidence for a claim, never the claim. What the core advertises as
 // model.<family>, and what a family job's receipt reports, is the claim in EngineConfig::qualifications

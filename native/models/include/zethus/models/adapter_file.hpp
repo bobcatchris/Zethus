@@ -58,6 +58,8 @@ enum class AdapterModuleSpelling : std::uint8_t {
 // One module an adapter file adapts.
 struct AdapterModuleInfo {
   std::string name;               // as the file spells it, without the factor suffix
+  std::string a_tensor;           // the tensors holding A and B, by the names the file gives them (suffix and all), for whoever reads
+  std::string b_tensor;           // their bytes (AdapterStack)
   std::uint32_t rank{0};          // rows of A, columns of B
   std::uint64_t in_features{0};   // columns of A
   std::uint64_t out_features{0};  // rows of B

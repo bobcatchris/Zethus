@@ -4,5 +4,5 @@
   "lora_compatible": true,
   "strength_range": [-1.0, 2.0],
   "max_stack": 3,
-  "note": "Declared by the Z-175 schema freeze and corrected by Z-179: any rank up to the descriptor limit, because the store's adapters for this family run from rank 1 to 384 and many carry a different rank per module; the strength range and the stack depth are the gateway's own (engine_bridge LORA_STRENGTH_RANGE, MAX_LORAS). A declaration of what the family can take; this core's route does not apply adapters yet and refuses them by name."
+  "note": "Declared by the Z-175 schema freeze and corrected by Z-179: any rank up to the descriptor limit, because the store's adapters for this family run from rank 1 to 384 and many carry a different rank per module; the strength range and the stack depth are the gateway's own (engine_bridge LORA_STRENGTH_RANGE, MAX_LORAS). A declaration of what the family can take. This core's route applies the adapters a job names as low-rank branches beside the layers (y = W0 x + factor * B (A x); the checkpoint's int8 weights are never touched): each file is opened and bound to the transformer at the door, and a job whose adapters cannot be applied is refused by adapter and module."
 }

@@ -24,8 +24,10 @@ conformance workload runs one verified GEMM per step on the host and produces no
      not declare or above 512, an alpha above 1024, a strength outside the range). Needs a zethus-core built at this protocol;
      reported SKIP when there is none
 
-What this does not prove: that any family applies an adapter. None does yet; the receipt says so ("received and not
-applied"), and the family routes still refuse adapters by name.
+What this does not prove: that any family applies an adapter. This probe runs the conformance workload, whose receipt
+says "received and not applied". LTX 2.5 distilled's route applies the adapters a job names (ipc_engine_test and
+ipc_adapters_test pin its door and its receipt; the device arm is measured under a lease) and every other family's
+route still refuses them by name.
 
 Run:  python tools/ops/probe_ipc_adapters.py [--core PATH | --preset windows-msvc-release] [--no-native] [--no-receipt]
 Exit: 0 every check passed (SKIPs are reported, not failures); 1 a check failed.

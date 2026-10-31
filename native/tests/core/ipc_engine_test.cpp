@@ -16,9 +16,11 @@
 #include <vector>
 
 #include "../models/h3_synthetic.hpp"
+#include "adapter_fixture.hpp"
 #include "ipc_rig.hpp"
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/h3_vsa.hpp"
+#include "zethus/runtime/paths.hpp"
 #include "zt_test.hpp"
 
 using namespace zethus;
@@ -494,17 +496,116 @@ ZT_TEST(ipc_engine, a_long_adapter_name_is_cut_at_a_character_boundary_in_the_re
   ZT_CHECK(reason.size() < 200);
 }
 
-ZT_TEST(ipc_engine, a_family_job_that_names_adapters_is_still_refused_by_its_route) {
-  Fixture f(zt::rig::engine_config());
+namespace {
+
+// An engine whose LTX route can judge adapters: the family's declaration (any rank, strength -1 to 2, three at most, as native/manifests/adapters
+// states it) and a checkpoint root that holds the miniature transformer the adapter fixture writes where the manifest says the real one is.
+EngineConfig adapter_config() {
+  EngineConfig config = zt::rig::engine_config();
+  models::AdapterDeclaration declared;
+  declared.family = "ltx25_distilled";
+  declared.lora_compatible = true;
+  config.adapters.push_back(declared);
+  config.checkpoint_root = zt::adapter_fixture::family_root();
+  return config;
+}
+
+GenerateSpec family_job_with(std::vector<LoraSpec> adapters) {
   GenerateSpec spec = zt::rig::generate_spec("ltx25_distilled", 0, 5);
   spec.text_hidden_states = PayloadRef{};
   spec.text_hidden_states->path = "nowhere/text.safetensors";
-  spec.loras = {adapter_of("style.safetensors", 0.8, "S:/Zethus/ckpts/loras/ltx2/style.safetensors", 32, 16.0)};
-  const std::vector<std::string> names = run_to_release(f, "job-ad-family", std::move(spec));
+  spec.loras = std::move(adapters);
+  return spec;
+}
+
+// The job_rejected reason of a family job that names these adapters; the job must be refused, whole, at the door.
+std::string family_adapter_refusal(Fixture& f, const std::string& id, std::vector<LoraSpec> adapters) {
+  const std::vector<std::string> names = run_to_release(f, id, family_job_with(std::move(adapters)));
   ZT_CHECK_EQ(names, (std::vector<std::string>{"job_rejected", "job_released"}));
-  const std::optional<Event> rejected = f.sink.find("job_rejected", "job-ad-family");
+  const std::optional<Event> rejected = f.sink.find("job_rejected", id);
   ZT_REQUIRE(rejected.has_value());
-  ZT_CHECK(contains(rejected->reason, "LoRAs") && contains(rejected->reason, "not defined by this route"));
+  return rejected->reason;
+}
+
+std::string text_of(const std::filesystem::path& path) { return path_to_utf8(path); }
+
+// A file made for another model: its one module is block 7, which the transformer (and the miniature) does not have.
+std::filesystem::path stranger_adapter() {
+  using namespace zt::adapter_fixture;
+  return write_safetensors(zt::scratch_dir() / "engine_adapters" / "stranger.safetensors",
+                           {f32("diffusion_model.transformer_blocks.7.attn1.to_q.lora_A.weight", {2, 4}, 1),
+                            f32("diffusion_model.transformer_blocks.7.attn1.to_q.lora_B.weight", {8, 2}, 2)});
+}
+
+}  // namespace
+
+ZT_TEST(ipc_engine, a_family_that_declares_no_adapter_support_refuses_a_job_that_names_adapters) {
+  Fixture f(zt::rig::engine_config());  // this config carries no declaration for any family
+  const std::string reason =
+      family_adapter_refusal(f, "job-fa-none", {adapter_of("style.safetensors", 0.8, text_of(zt::adapter_fixture::adapter_one()), 3, 0.0)});
+  ZT_CHECK(contains(reason, "ltx25_distilled") && contains(reason, "declares no adapter support"));
+}
+
+ZT_TEST(ipc_engine, a_family_jobs_adapters_are_judged_and_bound_to_the_transformer_at_the_door) {
+  Fixture f(adapter_config());
+  int case_no = 0;
+  const auto reason = [&](std::vector<LoraSpec> adapters) {
+    return family_adapter_refusal(f, "job-fa" + std::to_string(++case_no), std::move(adapters));
+  };
+  const std::string one = text_of(zt::adapter_fixture::adapter_one());
+  const std::string two = text_of(zt::adapter_fixture::adapter_two());
+
+  // the declaration's limits, judged as they are for the conformance workload
+  const std::string deep = reason({adapter_of("a", 1.0, one), adapter_of("b", 1.0, one), adapter_of("c", 1.0, one), adapter_of("d", 1.0, one)});
+  ZT_CHECK(contains(deep, "4 adapters are stacked") && contains(deep, "at most 3"));
+  const std::string loud = reason({adapter_of("one.safetensors", 2.5, one)});
+  ZT_CHECK(contains(loud, "adapter 1 (one.safetensors)") && contains(loud, "strength 2.5 is outside -1 to 2"));
+
+  // the rank a descriptor declares is the file's: this file's largest is 3
+  const std::string wrong_rank = reason({adapter_of("one.safetensors", 1.0, one, 8)});
+  ZT_CHECK(contains(wrong_rank, "adapter 1 (one.safetensors)") && contains(wrong_rank, "the descriptor says rank 8") &&
+           contains(wrong_rank, "largest rank is 3"));
+
+  // the core applies an adapter from the file the gateway resolved it to: a name alone is not a file
+  const std::string named = reason({adapter_of("style.safetensors", 0.8)});
+  ZT_CHECK(contains(named, "adapter 1 (style.safetensors)") && contains(named, "only a name arrived"));
+
+  // a file that is not there: the second of two, named as the second
+  const std::string gone =
+      reason({adapter_of("one.safetensors", 1.0, one), adapter_of("gone.safetensors", 1.0, text_of(zt::scratch_dir() / "engine_adapters" / "gone.safetensors"))});
+  ZT_CHECK(contains(gone, "adapter 2 (gone.safetensors)"));
+
+  // a file made for another model: a module the transformer does not have
+  const std::string stranger = reason({adapter_of("stranger.safetensors", 1.0, text_of(stranger_adapter()))});
+  ZT_CHECK(contains(stranger, "adapter 1 (stranger.safetensors)") && contains(stranger, "is not one of the model's modules") &&
+           contains(stranger, "another model"));
+
+  // a layer the checkpoint has and the model does not apply adapters to: it binds, and is refused for the model
+  const std::string beyond = reason({adapter_of("block_48.safetensors", 1.0, text_of(zt::adapter_fixture::adapter_block_48()))});
+  ZT_CHECK(contains(beyond, "adapter 1 (block_48.safetensors)") && contains(beyond, "transformer_blocks.48.attn1.to_q") &&
+           contains(beyond, "does not apply adapters to"));
+
+  // the conditioning the route still does not define is refused by its own words, which no longer name LoRAs
+  GenerateSpec conditioned = family_job_with({adapter_of("one.safetensors", 1.0, one)});
+  conditioned.image_start = PayloadRef{};
+  const std::vector<std::string> names = run_to_release(f, "job-fa-cond", std::move(conditioned));
+  ZT_CHECK_EQ(names, (std::vector<std::string>{"job_rejected", "job_released"}));
+  const std::optional<Event> refused = f.sink.find("job_rejected", "job-fa-cond");
+  ZT_REQUIRE(refused.has_value());
+  ZT_CHECK(contains(refused->reason, "conditioning inputs (images, guides, mask) are not defined by this route") && !contains(refused->reason, "LoRAs"));
+}
+
+ZT_TEST(ipc_engine, a_family_jobs_adapters_that_fit_pass_the_door_and_the_job_runs) {
+  Fixture f(adapter_config());
+  // two adapters in the two spellings of the factors, one declared at its rank: judged, bound and let through. The test manifest carries no
+  // family fields, so the run stops at the first thing it lacks, which is not the adapters'
+  const std::vector<std::string> names =
+      run_to_release(f, "job-fa-ok",
+                     family_job_with({adapter_of("one.safetensors", 0.5, text_of(zt::adapter_fixture::adapter_one()), 3),
+                                      adapter_of("two.safetensors", -1.0, text_of(zt::adapter_fixture::adapter_two()))}));
+  ZT_CHECK_EQ(names, (std::vector<std::string>{"job_started", "job_failed", "job_released"}));
+  const json::Value failed = outcome_of(f.sink, "job_failed", "job-fa-ok");
+  ZT_CHECK(contains(zt::rig::string_at(failed, {"error"}), "declares no family fields"));
 }
 
 ZT_TEST(ipc_engine, a_named_component_resolves_to_its_family_and_is_refused_as_a_family_job) {

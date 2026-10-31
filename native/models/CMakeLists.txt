@@ -3,6 +3,7 @@
 add_library(zethus_models STATIC
     src/adapter_binding.cpp
     src/adapter_file.cpp
+    src/adapter_stack.cpp
     src/adapters.cpp
     src/binding.cpp
     src/digest.cpp

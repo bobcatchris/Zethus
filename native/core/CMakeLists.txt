@@ -87,6 +87,7 @@ add_library(zethus_ipc STATIC
     src/ipc_wire.cpp
     src/ipc_messages.cpp
     src/ipc_channel.cpp
+    src/ipc_adapters.cpp
     src/ipc_engine.cpp
     src/ipc_server.cpp)
 # The transport is the one platform-specific part: named pipes on Windows, a stub that says so elsewhere. Every

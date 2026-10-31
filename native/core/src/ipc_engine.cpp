@@ -11,8 +11,10 @@
 #include <string_view>
 #include <system_error>
 
+#include "zethus/core/ipc/adapters.hpp"
 #include "zethus/core/ltx25_pipeline.hpp"
 #include "zethus/formats/json.hpp"
+#include "zethus/models/adapter_binding.hpp"
 #include "zethus/runtime/paths.hpp"
 #include "zethus/runtime/strutil.hpp"
 
@@ -414,6 +416,23 @@ std::string check_adapter_descriptors(const std::vector<LoraSpec>& loras, const 
   return {};
 }
 
+// The adapters a family job names, judged as the run will apply them: the family's own declaration (a family with none takes no adapters), each
+// descriptor naming the file the gateway resolved it to, and the files opened and bound to the family's transformer. The first thing wrong, or "".
+std::string check_family_adapters(const EngineConfig& config, const std::string& family, const std::vector<LoraSpec>& loras) {
+  const models::AdapterDeclaration* declared = models::find_adapter_declaration(config.adapters, family);
+  if (declared == nullptr) return "the family '" + family + "' declares no adapter support, so it takes no adapters";
+  if (std::string problem = check_adapter_descriptors(loras, *declared); !problem.empty()) return problem;
+  for (std::size_t i = 0; i < loras.size(); ++i) {
+    if (loras[i].path.empty()) {
+      return strf("adapter %zu (%s): this core applies an adapter from the file the gateway resolved it to, and only a name arrived", i + 1,
+                  shown(loras[i].name).c_str());
+    }
+  }
+  Result<std::unique_ptr<StackAdapterProvider>> opened = open_job_adapters(family, config.checkpoint_root, loras, declared);
+  if (!opened) return opened.error().message;
+  return {};
+}
+
 // What the route's text-to-video request carries that a family job does not define. Each family's native pipeline defines exactly what
 // it accepts; anything the route does not define is refused here rather than silently ignored in the run.
 
@@ -444,9 +463,13 @@ std::string validate_two_stage_job(const GenerateSpec& spec, const std::string& 
   if (spec.denoising_strength != 0.0 && std::fabs(spec.denoising_strength - 1.0) > 1e-9) {
     return "denoising_strength is not defined by the text-to-video route (it generates from noise: 1.0, or 0 for unset)";
   }
+  // A family whose adapter naming is ported applies the adapters a job names (JobEngine::validate judges them against the family's
+  // declaration and binds them to its transformer); every other family refuses them here, as it refuses the rest of what it does not define.
+  const bool takes_adapters = models::adapter_naming_known(family);
   if (spec.image_start || spec.image_end || spec.mask || spec.base_image || !spec.guide_frames.empty() ||
-      !spec.loras.empty()) {
-    return "conditioning inputs (images, guides, mask, LoRAs) are not defined by this route";
+      (!spec.loras.empty() && !takes_adapters)) {
+    return takes_adapters ? "conditioning inputs (images, guides, mask) are not defined by this route"
+                          : "conditioning inputs (images, guides, mask, LoRAs) are not defined by this route";
   }
   // The Director's camera move. The gateway puts camera_motion "static" (no move) on every job, so the field is
   // always present. A move is conditioning the video families read out of the prompt; under the hybrid route the
@@ -610,11 +633,16 @@ std::string JobEngine::validate(const GenerateSpec& spec) const {
             : validate_two_stage_job(spec, found->family, manifest);
     if (!problem.empty()) return problem;
   }
-  // The adapters (IPC 1.3). A family job that names any was refused by its route above, as every conditioning the route does not define
-  // is; what reaches this point with adapters is the conformance workload, which takes them as the declaration every family of this
-  // build shares says, acknowledges them in its receipt and applies none.
+  // The adapters (IPC 1.3). A family job whose family does not apply adapters was refused by its route above, as every conditioning the
+  // route does not define is. A family that does (adapter_naming_known) judges them against its own declaration and binds every one to
+  // its transformer here, so a job whose adapters cannot be applied is refused at the door and not after the model is loaded. What is left
+  // is the conformance workload, which takes them as the declaration every family of this build shares says, acknowledges them in its
+  // receipt and applies none.
   if (!spec.loras.empty()) {
-    if (const std::string problem = check_adapter_descriptors(spec.loras, models::conformance_adapter_declaration()); !problem.empty()) {
+    const std::optional<Resolved> found = resolve(config_, spec.model_id);
+    if (found && !found->reserved && models::adapter_naming_known(found->family)) {
+      if (std::string problem = check_family_adapters(config_, found->family, spec.loras); !problem.empty()) return problem;
+    } else if (const std::string problem = check_adapter_descriptors(spec.loras, models::conformance_adapter_declaration()); !problem.empty()) {
       return problem;
     }
   }
@@ -1090,6 +1118,19 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
     return;
   }
 
+  // The job's adapters, opened before the backend is touched: the files the gateway resolved, bound to the family's transformer, held (mapped)
+  // for the whole run and applied as low-rank branches beside the layers. They were judged at the door; a file that changed since is refused here.
+  std::unique_ptr<StackAdapterProvider> adapters;
+  if (!spec.loras.empty()) {
+    Result<std::unique_ptr<StackAdapterProvider>> opened =
+        open_job_adapters(job->model.family, config_.checkpoint_root, spec.loras, models::find_adapter_declaration(config_.adapters, job->model.family));
+    if (!opened) {
+      fail("the adapters could not be opened: " + opened.error().message);
+      return;
+    }
+    adapters = std::move(opened).value();
+  }
+
   Result<host::Context> context = plugin_->create_context(0);
   if (!context) {
     fail("the backend could not create a context: " + context.error().message);
@@ -1126,6 +1167,7 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   pjob.work_dir = config_.output_dir / "jobs" / job->id;
   pjob.output_file = config_.output_dir / "videos" / (job->id + ".mp4");
   pjob.ffmpeg = config_.ffmpeg;
+  pjob.adapters = adapters.get();
   {
     std::error_code ec;
     std::filesystem::create_directories(pjob.output_file.parent_path(), ec);
@@ -1302,13 +1344,19 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   w.key("prompt_tokens").value(static_cast<std::uint64_t>(std::count(text->mask.begin(), text->mask.end(), std::uint8_t{1})));
   w.end_object();
   w.end_object();
+  write_family_adapters(w, spec.loras, adapters ? &adapters->stack() : nullptr);
   w.key("features").begin_object();
   w.key("prompt_enhancer_applied").value(false);
   w.key("rgba_applied").value(false);
   w.key("inpaint_applied").value(false);
+  write_loras_applied(w, spec.loras, adapters ? &adapters->stack() : nullptr);
   w.key("notes").begin_array();
   w.value("the text encoder ran gateway-side and its states were staged; every downstream component ran natively");
   w.value("noise is drawn from the core's own seeded generator; it does not reproduce the engine's device stream");
+  if (adapters) {
+    w.value(strf("%zu of %zu adapter%s applied as low-rank branches beside the transformer's layers (the checkpoint's weights are unchanged)",
+                 applied_adapters(adapters->stack()), spec.loras.size(), spec.loras.size() == 1 ? "" : "s"));
+  }
   w.end_array();
   w.end_object();
   w.end_object();

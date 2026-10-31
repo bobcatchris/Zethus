@@ -10,8 +10,8 @@
 // A declaration says what the family's weights can take: whether a low-rank adapter fits them at all (`lora_compatible`), at which
 // ranks (`supported_ranks`, when the family takes only some), and the limits the gateway already enforces before a job reaches the core (a
 // strength range and a stack depth), so a core fed by another client, or by a test, holds the same line. It does not say that this core
-// applies adapters: a family route refuses them by name until the loader that applies them is built, and `lora_compatible` is the
-// statement that loader will be held to.
+// applies adapters: a family route refuses them by name until its loader is built (LTX 2.5 distilled's is: adapter_stack.hpp, and
+// ipc/adapters.hpp in the core), and `lora_compatible` is the statement that loader is held to.
 //
 // File form (`schema`, `family` and `lora_compatible` required; `supported_ranks`, `strength_range`, `max_stack` and `note` optional;
 // unknown keys are refused). Without `supported_ranks` a compatible family takes any rank up to kAdapterRankMax, which is what the real
