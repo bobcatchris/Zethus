@@ -3,7 +3,7 @@
 A Stage 1 speed claim needs two documents that are written by different programs, and neither one alone
 proves the invariant:
 
-  * the perf set receipt, written by `ltx25_uncensored_pipeline_test` through ZETHUS_GGUF_RECEIPT - the two
+  * the perf set receipt, written by `ltx25_uncensored_pipeline_test` through ZETHUS_GGUF_RECEIPT - the three
     warmups and five measured runs of one job in one process, their denoise times, their coefficient of
     variation, the peak the pipeline reported and the stage latents' digests;
   * the run receipt, written by native/tools/run_gpu_gemm_check.ps1 under the hardware lease - what binary
@@ -19,7 +19,7 @@ The gates, in the order they matter:
      and `shared_over_floor_mb` is 0;
   4. dedicated memory is inside the Profile 4 budget, by the runner's independent sampling and by the
      pipeline's own peak;
-  5. the set is the shape the claim is made on: 2 warmups, 5 measured, CV <= 3%, mean below the frozen
+  5. the set is the shape the claim is made on: 3 warmups, 5 measured, CV <= 3%, mean below the frozen
      legacy baseline, and the stage latents byte-identical across every measured run.
 
 A red gate is reported with the number that failed, never as a rounded verdict. Exit codes: 0 every gate
@@ -162,7 +162,7 @@ def main() -> int:
     # A set that began before the card reached steady state measures the ramp, not the job: measured on this machine, a
     # cold first warmup is 33.25 s against a 12.98 s steady step, and the five runs after it still decay (14.07 -> 12.87),
     # which alone put the CV at 3.20% with nothing wrong with the code. The same binary, started warm, gives 13.56 s and
-    # 0.72%. Two warmups only precondition the card when the first of them does not start from cold, so the receipt has to
+    # 0.72%. The warmups only precondition the card when the first of them does not start from cold, so the receipt has to
     # show it: the first warmup must be within STEADY_MARGIN of the measured mean, or the set is refused as unsteady.
     first_warmup = warmups[0] if warmups else None
     mean_for_start = perf.get("denoise_mean_s")
