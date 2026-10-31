@@ -12,6 +12,7 @@
 
 #include "zethus/core/lora_adapter.hpp"
 #include "zethus/formats/json.hpp"
+#include "zethus/models/adapters.hpp"
 #include "zt_test.hpp"
 
 namespace {
@@ -109,14 +110,20 @@ ZT_TEST(lora_fixture, the_committed_document_recomputes_to_the_same_numbers) {
   for (const char* field : {"lora_compatible", "supported_ranks", "strength_range", "max_stack"}) {
     (void)member(capability, field, "schema.family_capability");
   }
+  // The limits are the ones the core judges a descriptor by (models/adapters.hpp), read from there and not written a second time: the
+  // emitter prints those constants, so a ruling on a limit is one edit in the header and a regenerated document, and this is the check
+  // that the document was regenerated (Z-179 item 1 moved the rank bound from 256 to 512, which this test used to hold as a literal).
   const std::vector<double> strength_range = numbers_of(schema, "strength_range", "schema");
   ZT_REQUIRE_EQ(strength_range.size(), std::size_t{2});
-  ZT_CHECK_EQ(strength_range[0], -1.0);
-  ZT_CHECK_EQ(strength_range[1], 2.0);
+  ZT_CHECK_EQ(strength_range[0], zethus::models::kGatewayAdapterStrengthMin);
+  ZT_CHECK_EQ(strength_range[1], zethus::models::kGatewayAdapterStrengthMax);
   const std::vector<double> rank_range = numbers_of(schema, "rank_range", "schema");
   ZT_REQUIRE_EQ(rank_range.size(), std::size_t{2});
   ZT_CHECK_EQ(rank_range[0], 1.0);
-  ZT_CHECK_EQ(rank_range[1], 512.0);  // models/adapters.hpp kAdapterRankMax (Z-179: the store's ranks run to 384); the emitter prints that constant
+  ZT_CHECK_EQ(rank_range[1], static_cast<double>(zethus::models::kAdapterRankMax));
+  ZT_CHECK_EQ(int_of(schema, "max_stack", "schema"), static_cast<std::int64_t>(zethus::models::kGatewayMaxAdapters));
+  const std::string rank_text = text_of(adapter, "rank", "schema.adapter");
+  ZT_CHECK(rank_text.find("(1.." + std::to_string(zethus::models::kAdapterRankMax) + ")") != std::string::npos);
 
   // Every case: the inputs as the document states them, the library's answer, and the quantization it chose - bit for bit,
   // because this is the same code path the emitter ran.

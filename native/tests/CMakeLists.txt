@@ -36,7 +36,7 @@ zethus_add_test(lora_math_test
 # the code without this test failing.
 zethus_add_test(lora_fixture_test
     SOURCES models/lora_fixture_test.cpp
-    LIBS zethus_lora zethus_formats)
+    LIBS zethus_lora zethus_formats zethus_models)
 
 zethus_add_test(qualification_test
     SOURCES models/qualification_test.cpp
