@@ -9,6 +9,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -28,6 +29,7 @@
 #include "zethus/core/ltx25_joint.hpp"
 #include "zethus/core/ltx25_model.hpp"
 #include "zethus/core/ltx25_weights.hpp"
+#include "zethus/formats/gguf.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/formats/safetensors.hpp"
 #include "zethus/runtime/float_convert.hpp"
@@ -408,6 +410,54 @@ class Int8Cross final : public CrossWeightSource {
   static std::size_t index(CrossDirection d) { return d == CrossDirection::AudioToVideo ? 0 : 1; }
   RandomCross base_;
   std::array<std::array<std::optional<StoredRows>, kCrossLinearSlotCount>, 2> rows_;
+};
+
+// A stream's block weights with one layer as a GGUF file stores it: Q6_K blocks (random bytes with a sane scale, as ltx25_blockquant_test makes them; this
+// file writes no quantizer either) and the values they decode to. A layer that waits as Q6_K blocks replaces its weight whole, so the block that holds
+// one has no rotated layer, as a GGUF source's block has none: every layer of this source is unrotated.
+class Q6kBlock final : public BlockWeightSource {
+ public:
+  Q6kBlock(const BlockDims& d, std::uint64_t seed, bool ff_bias, LinearSlot q6k_slot) : base_(d, seed, ff_bias), slot_(q6k_slot) {
+    const LinearWeights plain = base_.linear(slot_).value();
+    Lcg rng(seed * 29 + 11);
+    const auto bits = [&rng] { return static_cast<std::uint32_t>(std::llround((rng.next() + 1.0) * 1073741823.5)); };
+    const std::size_t n_blocks = static_cast<std::size_t>(plain.out_features) * (plain.in_features / 256);
+    blocks_.resize(n_blocks * kQ6KBlockBytes);
+    for (std::size_t b = 0; b < n_blocks; ++b) {
+      std::byte* block = blocks_.data() + b * kQ6KBlockBytes;
+      for (std::size_t k = 0; k < 192; ++k) block[k] = static_cast<std::byte>(bits() & 0xFF);
+      for (std::size_t k = 0; k < 16; ++k) block[192 + k] = static_cast<std::byte>(static_cast<int>(bits() % 13) - 6);
+      const std::uint16_t d_bits = f32_to_f16(0.02F);
+      block[208] = static_cast<std::byte>(d_bits & 0xFF);
+      block[209] = static_cast<std::byte>(d_bits >> 8);
+    }
+    decoded_ = plain;
+    decoded_.rotation_group = 0;
+    decoded_.weight.resize(static_cast<std::size_t>(plain.out_features) * plain.in_features);
+    if (const Status s = dequantize_q6_k(blocks_, decoded_.weight); !s.ok()) std::abort();
+  }
+  Result<LinearWeights> linear(LinearSlot slot) override {
+    if (slot == slot_) return decoded_;
+    LinearWeights w = base_.linear(slot).value();
+    w.rotation_group = 0;
+    return w;
+  }
+  Result<BlockQuantLinear> linear_blockquant(LinearSlot slot) override {
+    if (slot != slot_) return BlockWeightSource::linear_blockquant(slot);
+    BlockQuantLinear w;
+    w.out_features = decoded_.out_features;
+    w.in_features = decoded_.in_features;
+    w.blocks = std::span<const std::byte>(blocks_);
+    w.bias = decoded_.bias;
+    return w;
+  }
+  Result<std::vector<float>> vector(VectorSlot slot) override { return base_.vector(slot); }
+
+ private:
+  RandomBlock base_;
+  LinearSlot slot_;
+  std::vector<std::byte> blocks_;
+  LinearWeights decoded_;
 };
 
 // ----------------------------------------------------------------------------------------------------------- inputs
@@ -3338,6 +3388,55 @@ ZT_TEST(ltx25_joint, a_bank_slot_forms_the_block_any_number_of_times_and_leaves_
       ZT_REQUIRE_OK(block.activate_prefetched());
       ZT_CHECK(same_output(run_joint(block, data), out_a));
     }
+  }
+}
+
+// A layer that waits on the card as Q6_K blocks (a GGUF source's) is not one the bank keeps (the Q6_K layers have a residency of their own): a slot made
+// from such a block is refused whole and by what it holds, the bank is as it was, and the block - the weights it runs, the stream's standby set and the next
+// prefetch - is unharmed. The model reads the refusal as "no bank for this model" and streams on as it did without one.
+ZT_TEST(ltx25_joint, a_layer_that_waits_as_q6_k_blocks_is_refused_by_the_bank_and_the_block_is_left_as_it_was) {
+  JointShape shape = small_shape();
+  // the rows of a Q6_K layer are blocks of 256 values: the video stream's widths are multiples of it
+  shape.video.dim = 256;
+  shape.video.heads = 4;
+  shape.video.head_dim = 64;
+  shape.video.ff_dim = 512;
+  shape.video.context_dim = 256;
+  const JointData data = make_joint(shape, 5, 3, 4, 2, 97);
+  for (DType act : {DType::F32, DType::BF16}) {
+    host::Context ctx = plugin_context();
+    Q6kBlock video(shape.video, 61, false, LinearSlot::Attn1Q), other_video(shape.video, 71, false, LinearSlot::Attn1Q);
+    RandomBlock audio(shape.audio, 62, true);
+    RandomCross cross(shape.video, shape.audio, shape.cross, 63);
+    const BlockOptions options;
+    Result<Ltx25JointBlock> made = Ltx25JointBlock::create(ctx, shape.video, shape.audio, shape.cross, act, video, audio, cross, options);
+    ZT_REQUIRE_OK(made);
+    Ltx25JointBlock& block = made.value();
+    const JointBlockResult want = run_joint(block, data);
+
+    // refused, and said what it was: nothing is kept and nothing is left in the slot's place
+    ZT_CHECK_ERR_MSG(block.bank_prefetch(0, video, audio, cross, 0), Errc::Unsupported, "Q6_K");
+    ZT_CHECK_EQ(block.bank_slots(), std::uint32_t{0});
+    ZT_CHECK_EQ(block.bank_bytes(), std::uint64_t{0});
+    ZT_CHECK(!block.has_prefetched());
+    ZT_CHECK_ERR_MSG(block.bank_activate(0), Errc::Internal, "the bank holds 0");
+    // and again, with other weights: the refusal is not a state the block is left in
+    ZT_CHECK_ERR_MSG(block.bank_prefetch(0, other_video, audio, cross, 0), Errc::Unsupported, "Q6_K");
+    ZT_CHECK_EQ(block.bank_slots(), std::uint32_t{0});
+
+    // the block runs what it ran, takes the stream's prefetch of other weights and runs those, and takes the first weights back
+    ZT_CHECK(same_output(run_joint(block, data), want));
+    const WeightDecodeCounts before = block.weight_decode_counts();
+    ZT_REQUIRE_OK(block.prefetch(other_video, audio, cross, 0));
+    ZT_REQUIRE_OK(block.activate_prefetched());
+    // the Q6_K layer was formed on the device from its blocks, which is why the bank refused it; the other layers went up as they are
+    ZT_CHECK_EQ(block.weight_decode_counts().device_layers - before.device_layers, std::uint64_t{1});
+    ZT_CHECK_EQ(block.weight_decode_counts().host_layers - before.host_layers, kBlockLayers - 1);
+    const JointBlockResult other = run_joint(block, data);
+    ZT_CHECK(!same_output(other, want));
+    ZT_REQUIRE_OK(block.prefetch(video, audio, cross, 0));
+    ZT_REQUIRE_OK(block.activate_prefetched());
+    ZT_CHECK(same_output(run_joint(block, data), want));
   }
 }
 
