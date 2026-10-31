@@ -15,6 +15,12 @@ produced clip and writes a JSON proof receipt to S:\\Zethus\\outputs\\receipts\\
     (--resolution plays no part), and the receipt checks the result against it: BASE's size, BASE's own bytes
     outside the mask, a changed masked area that is not the red the model is shown, and a contact sheet.
 
+    --lora ID[:WEIGHT] (repeat it, up to 3) stacks LoRA adapters on the job, sending ``loras`` like the studio's adapter
+    drawer: ID is a plain file name from ckpts/loras, WEIGHT -1.0 to 2.0 (default 1.0). The request carrying an adapter
+    proves nothing, so the receipt holds the run to the engine's own account: ``features.loras_applied`` names the
+    adapters attached at the strengths asked, in order, and on the native route ``adapters[]`` has an entry for each,
+    ``applied`` with its merged module count. A gateway refusal of the request (422) gets a receipt too, with its reason.
+
 Rule 1 (one GPU process at a time) is enforced up front: the driver refuses to dispatch while the
 gateway reports an active job.  VRAM law: peak dedicated <= the gateway's cap, shared == 0.0 MB.
 The receipt's ``vram.shared_timeline`` reads the engine process's raw shared figure against the pinned
@@ -83,6 +89,145 @@ def cancel_budget_check(budget_ms: float, seconds_to_terminal) -> tuple[str, boo
     ms = None if seconds_to_terminal is None else float(seconds_to_terminal) * 1000.0
     return (f"cancel unwound within {budget_ms:.0f} ms", ms is not None and ms <= budget_ms,
             f"{ms:.1f} ms" if ms is not None else "no terminal event")
+
+
+def busiest_process(cpu: dict) -> dict | None:
+    """The busiest process the CPU stamp names (Z-200), looked for where the stamp keeps it:
+    ``processes.windows.<label>.top`` - the job's own window first, then the baseline before it.
+    ``None`` when the stamp holds no process data (psutil missing, or every process under the floor)."""
+    windows = (((cpu or {}).get("processes") or {}).get("windows")) or {}
+    for label in ("during_job", "before_dispatch"):
+        top = (windows.get(label) or {}).get("top") or []
+        if top and isinstance(top[0], dict):
+            return {**top[0], "window": label}
+    return None
+
+
+# -------------------------------------------------------------------------------- LoRA stacks (Z-207)
+LORA_MAX = 3                          # the gateway's limit on stacked adapters (engine_bridge.MAX_LORAS)
+LORA_WEIGHT_RANGE = (-1.0, 2.0)       # and on a weight (LoraRef, engine_bridge.LORA_STRENGTH_RANGE)
+
+
+def parse_lora(text: str) -> dict:
+    """One ``--lora ID[:WEIGHT]`` as the ``{"id", "weight"}`` entry the gateway's ``loras`` list takes.
+
+    ID is a plain file name from ``ckpts/loras``: the store resolves it, and a path, a traversal or a colon in it is
+    refused here, before a job exists, as the gateway would refuse it. WEIGHT is a number from -1.0 to 2.0 and
+    defaults to 1.0, the gateway's own default. Anything else raises ``argparse.ArgumentTypeError`` naming the problem."""
+    raw = str(text).strip()
+    if "/" in raw or "\\" in raw:
+        raise argparse.ArgumentTypeError(f"{text!r}: the adapter must be a plain file name from ckpts/loras, not a path")
+    name, sep, tail = raw.rpartition(":")
+    if not sep:
+        name, tail = raw, None
+    name = name.strip()
+    if not name:
+        raise argparse.ArgumentTypeError(f"{text!r}: no adapter file name before the weight")
+    if ":" in name or name in (".", "..") or any(ord(c) < 32 for c in name):
+        raise argparse.ArgumentTypeError(f"{text!r}: the adapter must be a plain file name from ckpts/loras")
+    weight = 1.0
+    if tail is not None:
+        try:
+            weight = float(tail)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"{text!r}: weight {tail.strip()!r} is not a number") from None
+        low, high = LORA_WEIGHT_RANGE
+        if not low <= weight <= high:                                  # a nan fails this too
+            raise argparse.ArgumentTypeError(f"{text!r}: weight {weight} is outside {low} to {high}")
+    return {"id": name, "weight": weight}
+
+
+def _same_strength(a, b) -> bool:
+    try:
+        return abs(float(a) - float(b)) <= 1e-6
+    except (TypeError, ValueError):
+        return False
+
+
+def lora_checks(requested: list[dict], result: dict) -> list[tuple[str, bool, str]]:
+    """The ``--lora`` audit: what a finished job reports about the adapters it was asked to carry.
+
+    The request carrying an adapter proves nothing, and the native conformance core echoes every descriptor it is handed
+    while merging none, so the receipt is held to the engine's own account:
+
+    * ``features.loras_applied``, which every route writes: the adapters that were attached, in the order named, each at
+      the strength asked. An adapter of weight 0 is opened and checked and contributes nothing, so it is not expected
+      here. One that was dropped, reordered, re-weighted or padded in fails, with the family's own note quoted.
+    * ``adapters[]``, which the native route writes (a legacy run has none and is judged on the list above): an entry per
+      requested adapter, in order, at the strength asked, ``applied`` (false only at weight 0), and an applied one with its
+      merge counts: ``applied_modules`` above zero, and ``applied_modules + skipped_modules`` within ``modules``."""
+    result = result if isinstance(result, dict) else {}
+    features = result.get("features") if isinstance(result.get("features"), dict) else {}
+    want = [(str(r["id"]), float(r["weight"])) for r in requested]
+    live = [(n, w) for n, w in want if w != 0.0]
+    rows: list[tuple[str, bool, str]] = []
+
+    reported = features.get("loras_applied")
+    pairs = ([(g.get("name"), g.get("strength")) for g in reported]
+             if isinstance(reported, list) and all(isinstance(g, dict) for g in reported) else None)
+    raw_notes = features.get("notes")
+    notes = "; ".join(n for n in (raw_notes if isinstance(raw_notes, list) else []) if isinstance(n, str) and ("LoRA" in n or "adapter" in n))
+    ok = (pairs is not None and len(pairs) == len(live)
+          and all(n == wn and _same_strength(s, ws) for (n, s), (wn, ws) in zip(pairs, live)))
+    rows.append(("features.loras_applied names the requested adapters at their strengths, in the order given", ok,
+                 f"asked {live} | reported {pairs}" + (f" | {notes[:240]}" if notes and not ok else "")))
+
+    entries = result.get("adapters")
+    if entries is None:
+        return rows                                                    # a legacy run: no adapters[] to judge
+    if not (isinstance(entries, list) and all(isinstance(e, dict) for e in entries)):
+        rows.append(("adapters[] is a list of entries", False, json.dumps(entries, default=str)[:200]))
+        return rows
+    echoed = [(e.get("name"), e.get("strength")) for e in entries]
+    rows.append(("adapters[] has an entry for every requested adapter, in order, at the strength asked",
+                 len(entries) == len(want) and all(n == wn and _same_strength(s, ws) for (n, s), (wn, ws) in zip(echoed, want)),
+                 f"asked {want} | reported {echoed}"))
+    wrong = [f"{wn} @ {ws:g} reports applied={e.get('applied')!r}" + (f" ({e['note']})" if e.get("note") else "")
+             for e, (wn, ws) in zip(entries, want) if bool(e.get("applied")) != (ws != 0.0)]
+    rows.append(("every adapter of non-zero weight says applied, and one of weight 0 does not", not wrong, "; ".join(wrong)[:300]))
+    bad = []
+    for e, (wn, _ws) in zip(entries, want):
+        if not e.get("applied"):
+            continue
+        modules, applied, skipped = e.get("modules"), e.get("applied_modules"), e.get("skipped_modules", 0)
+        counted = all(isinstance(x, int) and not isinstance(x, bool) and x >= 0 for x in (modules, applied, skipped))
+        if not (counted and applied > 0 and applied + skipped <= modules):
+            bad.append(f"{wn}: modules {modules!r}, applied {applied!r}, skipped {skipped!r}")
+    rows.append(("an applied adapter reports its merge: applied modules above zero, applied + skipped within the modules it holds",
+                 not bad, "; ".join(bad)[:300]))
+    return rows
+
+
+def lora_summary_lines(requested: list[dict], result: dict) -> list[str]:
+    """One console line per requested adapter: what the engine said became of it."""
+    result = result if isinstance(result, dict) else {}
+    features = result.get("features") if isinstance(result.get("features"), dict) else {}
+    attached = {g.get("name") for g in (features.get("loras_applied") or []) if isinstance(g, dict)}
+    entries = {e.get("name"): e for e in (result.get("adapters") or []) if isinstance(e, dict)} if isinstance(result.get("adapters"), list) else {}
+    lines = []
+    for r in requested:
+        e = entries.get(r["id"]) or {}
+        merge = (f" ({e.get('applied_modules')} of {e.get('modules')} modules merged, {e.get('skipped_modules')} skipped, "
+                 f"rank {e.get('rank_min')}-{e.get('rank_max')})" if "modules" in e else "")
+        lines.append(f"  LoRA {r['id']} @ {r['weight']:g}: {'attached' if r['id'] in attached else 'NOT reported attached'}{merge}")
+    return lines
+
+
+def rejection_receipt(base: str, health: dict | None, shown: dict, status: int, body: bytes, cpu_stamp: dict | None) -> dict:
+    """The receipt of a request the gateway refused before a job existed: what was asked and what the gateway said."""
+    text = (body or b"")[:2000].decode("utf-8", "replace")
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        parsed = None
+    reason = parsed.get("detail") if isinstance(parsed, dict) else None
+    reason = reason if isinstance(reason, str) else (json.dumps(reason, default=str)[:500] if reason is not None else text[:500])
+    return {"receipt": "zethus.generation-proof/v1", "created": datetime.now().isoformat(timespec="seconds"),
+            "base": base, "gpu": (health or {}).get("gpu"), "request": shown, "job_id": None,
+            "outcome": "dispatch_rejected", "error": f"HTTP {status}: {reason}", "http": {"status": status, "reason": reason},
+            "conditions": {"cpu_load": cpu_stamp},
+            "checks": [{"name": "the gateway accepted the request", "ok": False, "detail": f"HTTP {status}: {reason}"}],
+            "verdict": "FAIL"}
 
 
 # -------------------------------------------------------------------------------- http helpers
@@ -491,6 +636,8 @@ async def run(args) -> int:
         payload["rgba"] = True
     if args.prompt_enhancer:
         payload["prompt_enhancer"] = args.prompt_enhancer
+    if args.lora:                                             # the studio's adapter drawer sends the same list: [{id, weight}]
+        payload["loras"] = [dict(entry) for entry in args.lora]
     # what the receipt and the console show of the request: the start picture is named, never embedded
     shown = dict(payload)
     if args.image:
@@ -505,6 +652,8 @@ async def run(args) -> int:
             raw = file.read_bytes()
             shown = {**shown, field: f"<{file.name}: {len(raw)} bytes, sha256 {hashlib.sha256(raw).hexdigest()[:12]}>"}
     tag = args.tag or re.sub(r"[^A-Za-z0-9._-]+", "_", f"{args.model}_{args.resolution}_{args.frames or 'auto'}f")
+    if args.lora and not args.tag:
+        tag += f"_lora{len(args.lora)}"                       # a stacked run never overwrites the receipt of the plain one
 
     events: list = []
     ready, stop = asyncio.Event(), asyncio.Event()
@@ -526,6 +675,19 @@ async def run(args) -> int:
     if status != 200:
         print(f"[FAIL] dispatch rejected: HTTP {status} {body[:300]!r}")
         stop.set()
+        if args.lora:                                         # a refused adapter request is a result: it gets a receipt with the reason
+            if sampler is not None:
+                try:
+                    cpu_stamp = sampler.stop()
+                except Exception as exc:                      # noqa: BLE001
+                    cpu_stamp = {"schema": "zethus.cpu_load/1", "error": f"the sampler failed: {type(exc).__name__}: {exc}"}
+            refused = rejection_receipt(base, health, shown, status, body, cpu_stamp)
+            receipts_dir = OUTPUTS / "receipts"
+            receipts_dir.mkdir(parents=True, exist_ok=True)
+            path = receipts_dir / f"{datetime.now():%Y%m%d-%H%M%S}_{tag}_rejected.json"
+            path.write_text(json.dumps(refused, indent=2, default=str), encoding="utf-8")
+            print(f"  receipt: {path}")
+            print("[VERDICT: FAIL]")
         return 3
     job_id = json.loads(body)["job_id"]
     print(f"[dispatch] job {job_id}: {shown}")
@@ -810,6 +972,9 @@ async def run(args) -> int:
             check("Prompt+ reported as applied with a rewritten prompt",
                   bool(features.get("prompt_enhancer_applied")) and bool(used) and used.strip() != args.prompt.strip(),
                   f"applied {features.get('prompt_enhancer_applied')} | notes {features.get('notes')}")
+        if args.lora:
+            for name, ok, detail in lora_checks(payload["loras"], result):
+                check(name, ok, detail)
     if args.expect_engine:
         check(f"engine expectation given: {args.expect_engine}", True)
         for name, ok, detail in engine_expectation_checks(args.expect_engine, result):
@@ -837,16 +1002,20 @@ async def run(args) -> int:
           f"peak dedicated {vram['peak_dedicated_mb']} MB | peak shared spill {vram['peak_shared_spill_mb']} MB "
           f"(engine raw {vram['peak_shared_process_mb']} MB)")
     print(f"  adapter-wide (all processes): before {baseline} | after {post} | peak shared {vram['peak_shared_system_mb']} MB")
+    if args.lora:
+        for line in lora_summary_lines(payload["loras"], result):
+            print(line)
     cpu = (receipt["conditions"] or {}).get("cpu_load") or {}
     win = cpu.get("windows") or {}
     if cpu.get("error") or not win:
         print(f"  CPU load: NOT RECORDED ({cpu.get('error') or 'no windows'}) - step times from this receipt are not quotable")
     else:
         before, during = win.get("before_dispatch") or {}, win.get("during_job") or {}
-        busiest = ((cpu.get("processes") or {}).get("top") or [{}])[0]
+        busiest = busiest_process(cpu)                 # the stamp keeps it under processes.windows.<label>.top, not processes.top
         print(f"  CPU load (whole machine): before dispatch {before.get('mean_pct')}% mean / {before.get('max_pct')}% max | "
               f"during the job {during.get('mean_pct')}% mean / {during.get('max_pct')}% max" +
-              (f" | busiest process {busiest.get('name')} {busiest.get('cpu_pct')}% of one core" if busiest else ""))
+              (f" | busiest process {busiest.get('name')} {busiest.get('cpu_pct')}% of one core ({busiest['window'].replace('_', ' ')})"
+               if busiest else ""))
     if receipt["error"]:
         print(f"  error: {receipt['error']}")
     receipts_dir = OUTPUTS / "receipts"
@@ -885,6 +1054,10 @@ def main() -> int:
                     help="inpaint: the mask over --base-image, sent as mask_png (white = repaint, black = keep)")
     ap.add_argument("--rgba", action="store_true", help="image models: ask for a transparent background and verify the alpha channel")
     ap.add_argument("--prompt-enhancer", default="", choices=("", "T"), help="image models: Prompt+ rewrite of the text prompt")
+    ap.add_argument("--lora", action="append", default=[], type=parse_lora, metavar="ID[:WEIGHT]",
+                    help=f"stack a LoRA adapter on the job (repeat it, up to {LORA_MAX}): ID is a plain file name from ckpts/loras, WEIGHT is "
+                         f"{LORA_WEIGHT_RANGE[0]} to {LORA_WEIGHT_RANGE[1]} (default 1.0); the receipt checks that the engine reports "
+                         "the adapters attached, at those strengths, in that order (a refused request gets a receipt too)")
     ap.add_argument("--cancel-at", default="", metavar="STATUS:STEP",
                     help="cancel once a progress event with this status reaches this step (enhancing:20, denoising:3, loading:2) "
                          "and verify the job ends as cancelled")
@@ -902,6 +1075,8 @@ def main() -> int:
     args = ap.parse_args()
     if bool(args.base_image) != bool(args.mask_image):
         ap.error("--base-image and --mask-image go together")
+    if len(args.lora) > LORA_MAX:
+        ap.error(f"at most {LORA_MAX} --lora (the gateway's limit), got {len(args.lora)}")
     return asyncio.run(run(args))
 
 

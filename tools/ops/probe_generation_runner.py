@@ -69,6 +69,8 @@ def main() -> int:
                                capture_output=True, text=True, timeout=60).stdout
     check("the CLI exposes --expect-engine and --test-cancel-ms",
           "--expect-engine" in help_text and "--test-cancel-ms" in help_text)
+    check("the CLI exposes --lora ID[:WEIGHT] (Z-207; probe_runner_lora.py holds the rest of it)",
+          "--lora ID[:WEIGHT]" in help_text and callable(getattr(R, "parse_lora", None)) and callable(getattr(R, "lora_checks", None)))
 
     rows = R.engine_expectation_checks("native", None)
     check("a missing result is a failure, not a crash", rows and not rows[0][1], rows[0][2])
