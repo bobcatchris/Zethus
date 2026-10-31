@@ -53,7 +53,6 @@
         "frames": 17,
         "steps": 8,
         "seed": 424242,
-        "cfg": 1.0,
         "expect_engine": "hybrid",
         "expect_audio": true
       },

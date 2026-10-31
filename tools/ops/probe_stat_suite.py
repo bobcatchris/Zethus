@@ -534,6 +534,42 @@ def real_tree() -> None:
           bool(claim_row) and claim_row[0].ok is False and "no claim block" in claim_row[0].detail,
           claim_row[0].detail[:160] if claim_row else "no cross-check row")
 
+    # The same frozen workload must be the same job in both harnesses, or the suite's numbers describe a different
+    # request than the soak endured. This is the cross-check that catches a plan drifting from the soak's own request.
+    soak_path = ROOT / "tools" / "baselines" / "soak_plan.json"
+    soak = json.loads(soak_path.read_text(encoding="utf-8")) if soak_path.is_file() else {}
+    soak_rows = {row["id"]: row for row in soak.get("workloads", [])}
+    drift = {}
+    for row in plan["workloads"]:
+        mine = row["request"]
+        theirs = (soak_rows.get(row["id"]) or {}).get("request")
+        if theirs is None:
+            drift[row["id"]] = "not in the soak plan"
+        elif mine != theirs:
+            # The whole request, not a chosen list of fields: an extra key the suite sends is a different job from the
+            # one the soak ran, and a field list would have missed exactly that (this check's own first version did).
+            drift[row["id"]] = {k: (mine.get(k), theirs.get(k)) for k in sorted(set(mine) | set(theirs))
+                                if mine.get(k) != theirs.get(k)}
+    check("every row's request is the soak plan's own request for the same frozen workload", not drift, json.dumps(drift)[:300])
+
+    # And the request must agree with the baseline's frozen block (prompt, seed, steps, frames, geometry).
+    off = {}
+    for row in plan["workloads"]:
+        frozen = (json.loads((ROOT / row["baseline"]).read_text(encoding="utf-8")) or {}).get("frozen") or {}
+        req = row["request"]
+        geometry = f"{frozen.get('width')}x{frozen.get('height')}"
+        for name, mine, theirs in (("prompt", req.get("prompt"), frozen.get("prompt")),
+                                   ("seed", req.get("seed"), frozen.get("seed")),
+                                   ("steps", req.get("steps"), frozen.get("steps")),
+                                   ("frames", req.get("frames"), frozen.get("frames")),
+                                   ("resolution", req.get("resolution"), geometry),
+                                   ("negative", req.get("negative"), frozen.get("negative_prompt"))):
+            if theirs is None:
+                continue
+            if str(mine) != str(theirs):
+                off.setdefault(row["id"], {})[name] = (mine, theirs)
+    check("every row's request agrees with its baseline's frozen block", not off, json.dumps(off)[:300])
+
     # The route table the plan's rows rely on, read as the harness reads it.
     routes = S.read_native_routes(ROOT / "backend" / "app" / "engine" / "ipc" / "native_routes.json")
     check("the route table reads, with the router's minimum", bool(routes.get("routes")) and bool(routes.get("minimum_qualification")),
