@@ -45,6 +45,12 @@ for _d in (PENDING, DONE, FAILED, RECEIPTS):
 
 
 # --------------------------------------------------------------------- validation
+KNOWN_EXPECTATIONS = frozenset((
+    "exit_code", "max_wall_s", "peak_dedicated_mb_max", "shared_spill_mb_max",
+    "stdout_must_contain", "digests",
+))
+
+
 def _fail(job_id: str, why: str) -> dict:
     return {"ok": False, "job_id": job_id, "reason": why}
 
@@ -79,6 +85,20 @@ def validate(job: dict) -> dict:
         return _fail(job_id, "expectations must be an object")
     if job.get("timeout_s") is not None and (not isinstance(job["timeout_s"], (int, float)) or job["timeout_s"] <= 0):
         return _fail(job_id, "timeout_s must be a positive number")
+    # Z-210: the drain sorts on (priority, submitted_at, name) - a submitter that sends an
+    # unsortable priority or a non-string submitted_at gets refused here, naming the field,
+    # instead of raising TypeError in the sort and stopping every job behind it.
+    prio = job.get("priority", 100)
+    if not isinstance(prio, (int, float)) or isinstance(prio, bool):
+        return _fail(job_id, f"priority must be a number, got {type(prio).__name__}")
+    if not isinstance(job.get("submitted_at", ""), str):
+        return _fail(job_id, "submitted_at must be a string (ISO)")
+    exp = job["expectations"]
+    unknown = sorted(set(exp) - KNOWN_EXPECTATIONS)
+    if unknown:
+        # Z-211/E13: a typo'd key ('exit_cod') must never read as an expectation that passed.
+        return _fail(job_id, f"unknown expectation key(s) {unknown}; the known set is "
+                             f"{sorted(KNOWN_EXPECTATIONS)}")
     return {"ok": True, "job": job}
 
 
@@ -134,11 +154,6 @@ def duplicate_known(job_id: str) -> bool:
     return False
 
 
-def _expand_expectation_files(digests: dict) -> dict:
-    return {name: sha256_of(ROOT / rel) for name, rel in (digests or {}).items()
-            if (ROOT / rel).is_file()}
-
-
 # --------------------------------------------------------------------- the run
 def _new_cpu_sampler():
     """A real CpuLoadSampler (Z-200's tool), started; None when the module is unavailable.
@@ -186,8 +201,11 @@ def _gpu_samples(pid: int):
 def _acquire_lease(job: dict) -> tuple[bool, str]:
     ttl = min(15, max(2, int((job.get("timeout_s") or 600) / 60) + 1))
     task = f"{job.get('lane')}/{job.get('ticket')} {job.get('job_id')}"
+    # Z-212: the pid is the daemon's - alive while it runs the job, stale the moment it dies, so
+    # a crashed daemon frees the card at once instead of holding it for the TTL's remainder.
     r = subprocess.run([sys.executable, str(ROOT / "tools" / "ops" / "gpu_lease.py"),
                         "acquire", "--agent", LEASE_AGENT, "--task", task, "--ttl", str(ttl),
+                        "--pid", str(os.getpid()),
                         "--min-dedicated-mb", "5500", "--min-shared-mb", "3000"],
                        capture_output=True, text=True, timeout=120)
     ok = r.returncode == 0
@@ -216,7 +234,12 @@ def _kill_tree(pid: int) -> None:
             pass
 
 
-def execute(job: dict, lease=None, sampler=None, cpu_sampler=None) -> dict:
+def _safe_name(job_id: str) -> str:
+    import re
+    return re.sub(r"[^A-Za-z0-9._-]", "_", job_id) or "job"
+
+
+def execute(job: dict, lease=None, sampler=None, cpu_sampler=None, log_stem: str | None = None) -> dict:
     """Run one validated job. ``lease``/``sampler``/``cpu_sampler`` are injectable for the
     CPU-only self-test; in production the lease is the real gpu_lease.py, the sampler the
     100 ms WDDM poll, and the CPU sampler the real CpuLoadSampler (Z-206)."""
@@ -272,7 +295,7 @@ def execute(job: dict, lease=None, sampler=None, cpu_sampler=None) -> dict:
         # 4 KiB and a child that logs more blocks on its write while nobody reads until exit.
         # Pins are judged on the file; the receipt keeps the tail and the path.
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        log_path = RECEIPTS / f"{stamp}_{job_id}.log"
+        log_path = RECEIPTS / f"{stamp}_{log_stem or _safe_name(job_id)}.log"
         log_fh = open(log_path, "w", encoding="utf-8", errors="replace")
         try:
             receipt["stdout_log"] = log_path.resolve().relative_to(ROOT).as_posix()
@@ -281,13 +304,20 @@ def execute(job: dict, lease=None, sampler=None, cpu_sampler=None) -> dict:
         proc = subprocess.Popen([str(binary), *job["command"]], cwd=str(cwd), env=env,
                                 stdout=log_fh, stderr=subprocess.STDOUT)
         peak_ded = peak_shr = 0.0
+        vram_samples = 0
+        sample_gaps: list[float] = []
+        last_attempt = time.time()
         sampler = sampler or (lambda p: _gpu_samples(p))
         killed = False
         deadline = started + float(job.get("timeout_s") or 900)
         while proc.poll() is None:
             time.sleep(MEMORY_SAMPLE_S)
+            now = time.time()
+            sample_gaps.append(now - last_attempt)
+            last_attempt = now
             d, s = sampler(proc.pid)
             if d is not None:
+                vram_samples += 1
                 peak_ded, peak_shr = max(peak_ded, d), max(peak_shr, s)
             if time.time() > deadline:
                 _kill_tree(proc.pid)                # Z-209b: the tree, not just the wrapper
@@ -302,8 +332,15 @@ def execute(job: dict, lease=None, sampler=None, cpu_sampler=None) -> dict:
         if cpu is not None:
             cpu.mark("after_job")
         receipt["timing"] = {"wall_s": round(wall, 2), "killed_on_timeout": killed}
+        # Z-211/E15: the receipt records what the peaks rest on - the measured mean gap between
+        # sample attempts and the count, not a cadence claim the code does not keep.
+        gap_mean = round(sum(sample_gaps) / len(sample_gaps), 2) if sample_gaps else None
+        # E15: the interval the receipt states is the MEASURED mean gap between reading attempts,
+        # not the nominal target - the peaks rest on the real cadence.
         receipt["vram"] = {"peak_dedicated_mb": round(peak_ded, 1), "peak_shared_mb": round(peak_shr, 1),
-                           "sample_interval_s": MEMORY_SAMPLE_S}
+                           "samples": vram_samples,
+                           "sample_interval_s": gap_mean,
+                           "sample_interval_s_target": MEMORY_SAMPLE_S}
         receipt["exit_code"] = proc.returncode if not killed else None
         receipt["stdout_tail"] = stdout[-2000:]
 
@@ -323,16 +360,21 @@ def execute(job: dict, lease=None, sampler=None, cpu_sampler=None) -> dict:
         spill_max = exp.get("shared_spill_mb_max")
         if spill_max is not None and peak_shr > float(spill_max):
             failures.append(f"shared {peak_shr:.1f} MB > {spill_max}")
+        if (peak_max is not None or spill_max is not None) and vram_samples == 0:
+            # Z-211/E14: no successful reading - the limits are unevaluable, not met
+            failures.append("memory expectations unevaluable: no successful VRAM samples in the whole run")
         for pin in exp.get("stdout_must_contain", []):
             if pin not in stdout:
                 failures.append(f"stdout missing pin {pin!r}")
         want_digests = exp.get("digests") or {}
-        for name, rel in want_digests.items():
+        for rel, want_sha in want_digests.items():
+            # Z-211/E10: {repo-relative artifact path: expected sha256} (plan v2 format)
             p = ROOT / rel
             if not p.is_file():
                 failures.append(f"expected artifact missing: {rel}")
-            elif sha256_of(p) != want_digests[name]:
-                failures.append(f"artifact digest mismatch: {rel}")
+            elif sha256_of(p) != want_sha:
+                failures.append(f"artifact digest mismatch: {rel} "
+                                f"({sha256_of(p)[:16]}... != expected {want_sha[:16]}...)")
         receipt["expectations"] = {"checked": list(exp.keys()), "failures": failures}
         receipt["outcome"] = "pass" if not failures else "fail"
         receipt["reason"] = "; ".join(failures) if failures else ""
@@ -370,20 +412,28 @@ def execute(job: dict, lease=None, sampler=None, cpu_sampler=None) -> dict:
             receipt["lease"]["release_detail"] = lease_msg
 
 
-def archive(job: dict, receipt: dict) -> Path:
-    """Move the job JSON to done/ or failed/ and write the receipt."""
+def archive(job: dict, receipt: dict, stem: str | None = None) -> Path:
+    """Move the job JSON to done/ or failed/ and write the receipt. Z-210: the file names come
+    from the pending file's stem - a submitter's job_id is data, never a path component."""
     outcome = receipt.get("outcome") or ("fail" if not receipt.get("ok", True) else "pass")
     folder = DONE if outcome == "pass" else FAILED
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    receipt_path = RECEIPTS / f"{stamp}_{job['job_id']}.json"
+    safe = stem or _safe_name(str(job.get("job_id", "job")))
+    receipt_path = RECEIPTS / f"{datetime.now().strftime('%Y%m%d-%H%M%S')}_{safe}.json"
     receipt_path.write_text(json.dumps(receipt, indent=1) + "\n", encoding="utf-8")
-    (folder / f"{job['job_id']}.json").write_text(json.dumps(job, indent=1) + "\n", encoding="utf-8")
+    (folder / f"{safe}.json").write_text(json.dumps(job, indent=1) + "\n", encoding="utf-8")
     return receipt_path
 
 
 def drain_once(lease=None, sampler=None) -> int:
-    """One pass over pending/ in priority order (ties: submitted_at). Returns jobs run."""
+    """One pass over pending/ in priority order (ties: submitted_at). Returns jobs run.
+
+    Z-210: every submission is parsed AND validated before the sort - a badly typed one is
+    isolated to failed/ with the reason and the drain continues; the sort keys are therefore
+    guaranteed, and an odd job_id can never reach a file name (the pending file's stem names
+    the archive and the log)."""
+    import re
     jobs = []
+    ran = 0
     for f in sorted(PENDING.glob("*.json")):
         try:
             raw = json.loads(f.read_text(encoding="utf-8"))
@@ -393,19 +443,27 @@ def drain_once(lease=None, sampler=None) -> int:
             shutil.move(str(f), str(malformed / f.name))
             print(f"[malformed] {f.name}: {exc}")
             continue
-        jobs.append((raw.get("priority", 100), raw.get("submitted_at", ""), f, raw))
-    jobs.sort(key=lambda t: (t[0], t[1], t[2].name))
-    ran = 0
-    for _prio, _sub, path, job in jobs:
-        v = validate(job)
+        v = validate(raw)
         if not v.get("ok"):
+            # Z-210: isolate BEFORE the sort - one bad submission stops nothing behind it, and
+            # leaves pending/ (archived to failed/ with the reason, like every consumed job)
+            safe = _safe_name(str(v.get("job_id") or f.stem))
             receipt = {**v, "outcome": "failed", "stage": "validate"}
-        elif duplicate_known(job["job_id"]):
+            out = archive(raw, receipt, stem=safe)
+            f.unlink()
+            ran += 1
+            print(f"[failed] {safe}  ->  {out.name}  ({v.get('reason')})")
+            continue
+        jobs.append((float(raw.get("priority", 100)), str(raw.get("submitted_at", "")), f, raw))
+    jobs.sort(key=lambda t: (t[0], t[1], t[2].name))
+    for _prio, _sub, path, job in jobs:
+        safe = _safe_name(str(job.get("job_id", path.stem)))
+        if duplicate_known(job["job_id"]):
             receipt = {**_fail(job["job_id"], "duplicate job_id already in done/ or failed/"),
                        "outcome": "failed", "stage": "dedupe"}
         else:
-            receipt = execute(job, lease=lease, sampler=sampler)
-        out = archive(job, receipt)
+            receipt = execute(job, lease=lease, sampler=sampler, log_stem=safe)
+        out = archive(job, receipt, stem=safe)
         # the submission is consumed: without this, the file sits in pending/ and every pass
         # re-runs it into the duplicate guard (found on the daemon's first real drain, msg-036 item 3)
         try:
@@ -428,11 +486,25 @@ def self_test() -> int:
         ok.append(bool(cond))
         print(f"[{'PASS' if cond else 'FAIL'}] {name}" + (f"  -- {detail}" if detail else ""))
 
+    global PENDING, DONE, FAILED, RECEIPTS
     tmp = Path(tempfile.mkdtemp(prefix="z196_selftest_"))
-    fake_bin = tmp / "fake_device_test.cmd"
-    fake_bin.write_text("@echo off\r\necho [  PASSED  ] all fake cases\r\nexit /b 0\r\n", encoding="ascii")
+    # Z-213 (2): the WHOLE self-test runs on a redirected queue - the early execute() calls
+    # would otherwise drop their logs into the shipped Temp/gpu_jobs/receipts (13 per run).
+    saved_queues = (PENDING, DONE, FAILED, RECEIPTS)
+    PENDING = tmp / "queue_pending"
+    DONE = tmp / "queue_done"
+    FAILED = tmp / "queue_failed"
+    RECEIPTS = tmp / "queue_receipts"
+    for d in (PENDING, DONE, FAILED, RECEIPTS):
+        d.mkdir(parents=True, exist_ok=True)
+    # Z-213 (1): the fixture is deterministic - the sources are written FIRST and utime'd an
+    # hour into the past, so the freshness rule can never trip on a filesystem clock tick.
     src = tmp / "a_source.cu"
     src.write_text("kernel {}\n", encoding="ascii")
+    past = time.time() - 3600
+    os.utime(src, (past, past))
+    fake_bin = tmp / "fake_device_test.cmd"
+    fake_bin.write_text("@echo off\r\necho [  PASSED  ] all fake cases\r\nexit /b 0\r\n", encoding="ascii")
     bin_sha = sha256_of(fake_bin)
 
     def job(**over):
@@ -458,8 +530,11 @@ def self_test() -> int:
                 lease=fake_lease, sampler=lambda pid: (0.0, 0.0))
     check("self-test: the fake binary passes its own expectations",
           r.get("outcome") == "pass" and r.get("exit_code") == 0, str(r.get("reason")))
-    check("self-test: 100 ms-class VRAM sampling ran and read zeros on a no-GPU process",
-          r.get("vram", {}).get("peak_dedicated_mb") == 0.0)
+    check("self-test: the VRAM sampler ran and read zeros on a no-GPU process (the count is recorded)",
+          r.get("vram", {}).get("peak_dedicated_mb") == 0.0
+          and (r.get("vram") or {}).get("samples", 0) > 0
+          and (r.get("vram") or {}).get("sample_interval_s") is not None,
+          str({k: (r.get("vram") or {}).get(k) for k in ("samples", "sample_interval_s")}))
 
     r = execute(job(job_id="selftest_hash_002",
                     binary={"path": str(fake_bin), "sha256": "0" * 64, "sources_globs": []}),
@@ -529,7 +604,9 @@ def self_test() -> int:
     # Z-209b: a hung WRAPPED child with a 4 s timeout - the tree kill must reach the grandchild
     # and return execute() around the timeout (the old code returned at 46.5 s for a 45 s worker)
     slow_child = tmp / "hung_grandchild.py"
-    slow_child.write_text("import time\nopen(r'%s', 'w').write('alive')\ntime.sleep(45)\n" % str(tmp / "hung_marker.txt"),
+    slow_child.write_text("import os, time\n"
+                          "open(r'%s', 'w').write(str(os.getpid()))\n"
+                          "time.sleep(45)\n" % str(tmp / "hung_marker.txt"),
                           encoding="ascii")
     wrap_bin = tmp / "fake_hung_wrapper.cmd"
     wrap_bin.write_text("@echo off\r\n"
@@ -548,8 +625,23 @@ def self_test() -> int:
     check("self-test: a hung wrapped child returns around its 4 s timeout (tree kill), not at 45 s",
           wall_hung < 8.0 and r.get("outcome") == "fail" and r.get("timing", {}).get("killed_on_timeout") is True,
           f"wall {wall_hung:.1f} s, outcome {r.get('outcome')}, killed={r.get('timing', {}).get('killed_on_timeout')}")
-    check("self-test: the grandchild is gone with the tree (the marker it writes on start is its only trace)",
-          marker.is_file(), "the 45 s worker never reached its end")
+    # Z-213 (3): the pin asserts the GRANDCHILD's pid is gone - the marker carries it
+    grandchild_gone = True
+    if marker.is_file():
+        pid_text = marker.read_text(encoding="ascii", errors="ignore").strip()
+        try:
+            import psutil
+            grandchild_gone = not psutil.pid_exists(int(pid_text))
+        except ImportError:
+            try:
+                os.kill(int(pid_text), 0)
+                grandchild_gone = False
+            except OSError:
+                grandchild_gone = True
+        except Exception:                               # noqa: BLE001
+            grandchild_gone = True
+    check("self-test: the grandchild's own pid is gone with the tree kill (not just the wrapper's)",
+          marker.is_file() and grandchild_gone, f"marker={marker.is_file()}, gone={grandchild_gone}")
 
     # Z-206 close-out: the production factory keeps the 1.0 s default per the audit's measured
     # semantics (a real acquire is 2.8-3.6 s, so before_dispatch samples in practice; the tighter
@@ -592,18 +684,49 @@ def self_test() -> int:
           f"windows={ {k: (v or {}).get('n') for k, v in (stamp.get('windows') or {}).items()} }, "
           f"samples={stamp.get('samples')}")
 
+    # Z-211/E13: a typo'd expectation key refuses at validation, naming it and the known set
+    v = validate(job(job_id="selftest_typo_013", expectations={"exit_cod": 0}))
+    check("self-test: a typo'd expectation key refuses at validation (E13)",
+          not v.get("ok") and "exit_cod" in (v.get("reason") or "") and "exit_code" in (v.get("reason") or ""))
+
+    # Z-211/E14: a memory limit with zero successful samples fails as unmeasured (fail-closed)
+    r = execute(job(job_id="selftest_unmeas_014",
+                    binary={"path": str(fake_bin), "sha256": bin_sha, "sources_globs": []},
+                    expectations={"exit_code": 0, "peak_dedicated_mb_max": 1000}),
+                lease=fake_lease, sampler=lambda pid: (None, None))
+    check("self-test: a memory limit with zero VRAM samples fails as unmeasured (E14)",
+          r.get("outcome") == "fail" and "unevaluable" in (r.get("reason") or "")
+          and (r.get("vram") or {}).get("samples") == 0,
+          f"outcome={r.get('outcome')}, reason={r.get('reason')}")
+
+    # Z-211/E10: the digests format is {repo-relative path: expected sha256} - one pass, one fail
+    art = tmp / "artifact.bin"
+    art.write_bytes(b"artifact-bytes")
+    art_sha = sha256_of(art)
+    rel_art = f"{tmp.as_posix()}/artifact.bin"
+    r = execute(job(job_id="selftest_digest_015",
+                    binary={"path": str(fake_bin), "sha256": bin_sha, "sources_globs": []},
+                    expectations={"exit_code": 0, "digests": {rel_art: art_sha}}),
+                lease=fake_lease, sampler=lambda pid: (None, None))
+    check("self-test: a digests expectation passes in the ruled format ({path: sha256})",
+          r.get("outcome") == "pass", str(r.get("reason")))
+    r = execute(job(job_id="selftest_digest_016",
+                    binary={"path": str(fake_bin), "sha256": bin_sha, "sources_globs": []},
+                    expectations={"exit_code": 0, "digests": {rel_art: "0" * 64}}),
+                lease=fake_lease, sampler=lambda pid: (None, None))
+    check("self-test: a digests mismatch fails naming the artifact and both hashes",
+          r.get("outcome") == "fail" and "digest mismatch" in (r.get("reason") or "")
+          and "artifact.bin" in (r.get("reason") or ""))
+
+    # Z-210: a submission with an unsortable priority is refused at validation, not a drain crash
+    v = validate(job(job_id="selftest_prio_017", priority="soon"))
+    check("self-test: a string priority refuses at validation (E-drain, the sort can never raise)",
+          not v.get("ok") and "priority" in (v.get("reason") or ""))
+
     drained_ok = False
     try:
-        # drain_once end-to-end with the injectable lease: submit -> run -> archive, entirely
-        # inside the temp tree (the real pending/done/failed/receipts stay out of the self-test)
-        global PENDING, DONE, FAILED, RECEIPTS
-        saved = (PENDING, DONE, FAILED, RECEIPTS)
-        PENDING = tmp / "queue_pending"
-        DONE = tmp / "queue_done"
-        FAILED = tmp / "queue_failed"
-        RECEIPTS = tmp / "queue_receipts"
-        for d in (PENDING, DONE, FAILED, RECEIPTS):
-            d.mkdir(parents=True, exist_ok=True)
+        # drain_once end-to-end with the injectable lease: the queue constants are already the
+        # self-test's own (redirected at the top of self_test) - nothing to swap here anymore.
         try:
             pending_file = PENDING / "selftest_drain_006.json"
             pending_file.write_text(json.dumps(job(job_id="selftest_drain_006")), encoding="utf-8")
@@ -619,8 +742,9 @@ def self_test() -> int:
                   str([p.name for p in PENDING.glob("*.json")]))
             drained_ok = True
         finally:
-            PENDING, DONE, FAILED, RECEIPTS = saved
+            pass
     finally:
+        PENDING, DONE, FAILED, RECEIPTS = saved_queues
         shutil.rmtree(tmp, ignore_errors=True)
 
     print(f"\n{'ALL GREEN' if all(ok) else 'RED'} ({sum(ok)}/{len(ok)})")

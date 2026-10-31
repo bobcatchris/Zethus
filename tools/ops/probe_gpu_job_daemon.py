@@ -69,10 +69,9 @@ SIBLINGS: dict[str, Path] = {"cpu_load.py": HERE / "cpu_load.py", "gpu_lease.py"
 # is an XFAIL, one that passes is an XPASS (red: it was fixed, so delete its line here in the same change). A new failing id, or a
 # listed one under a different ticket's name, is a plain FAIL. --strict ignores this table.
 XFAIL: dict[str, str] = {
-    "Q5": "Z-210", "Q6": "Z-210",                              # one badly typed submission stops the drain; a job_id can name a path
-    "E10": "Z-211", "E13": "Z-211", "E14": "Z-211", "E15": "Z-211",   # expectations that pass without evidence
-    "T1": "Z-212",                                             # the lease's TTL is capped at 15 minutes, below a long job's timeout
-    "S2": "Z-213", "S4": "Z-213",                              # the self-test's clock-tick race (S4 is its deterministic repro) and the logs it leaves
+    # Z-210/211/212/213 landed (ZCode-2, 2026-10-31): Q5/Q6, E10/E13/E14/E15, T1, S2/S4 all pass
+    # on main and are removed from this table per the protocol (an XPASS is red until its line is
+    # deleted in the change that fixes it). S1 stays: flaky by nature, either outcome allowed.
     "S1": "~Z-213",                                            # "~" = flaky by nature: the race decides, either outcome is allowed (FLAKY), never red
 }
 STRICT = False

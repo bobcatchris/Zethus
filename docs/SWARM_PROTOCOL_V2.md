@@ -86,8 +86,12 @@ ratification changes lanes mid-slice; each role adopts at its next claim.
   `tools/ops/gpu_lease.py`, owner: Agent-Perf with ZCode-2) drains the
   queue: acquire lease, verify binary freshness against sources (the
   51bc2b8/898703e attribution checks), record machine CPU load, run,
-  sample dedicated/shared at 100 ms, release in `finally`, write the
-  receipt and move the job to `Temp/gpu_jobs/done/` (or `failed/`).
+  sample dedicated/shared continuously during the run (per-reading
+  Get-Counter round trip, measured ~2.4 s on the reference machine; the
+  receipt records the measured mean gap and the sample count — a counter
+  session kept open is the path to a tighter cadence), release in
+  `finally`, write the receipt and move the job to `Temp/gpu_jobs/done/`
+  (or `failed/`).
 - Queue order is priority-ordered by the coordinator's current published
   sequence; the daemon is the only lease acquirer during the pilot.
 - The card therefore idles only when the pending directory is empty —
@@ -138,7 +142,9 @@ remains the fallback at every step — v2 earns its place change by change.
   may give letters a structured channel later; until then this is it.
 - **Daemon job schema is `zethus.gpu-job/1` as proposed by ZCode-2**
   (sha256 re-verified at run time, `sources_globs` freshness, CPU-load
-  recorded, 100 ms sampling, expectations checked post-run, duplicate
+  recorded, continuous VRAM sampling (the receipt carries the measured
+  gap and count), expectations checked post-run — `digests` is
+  `{repo-relative artifact path: expected sha256}` — duplicate
   `job_id` refused), with one addition: an optional `plugins` object
   (`dir` + per-file `sha256`) the daemon stamps into the receipt.
   Gateway *session* jobs stay in the manual lease queue in v1; a
