@@ -848,7 +848,12 @@ def resolve_loras(entries) -> list[dict]:
         if not LORA_STRENGTH_RANGE[0] <= strength <= LORA_STRENGTH_RANGE[1]:
             raise LoraRefused(f"{name}: strength {strength} outside "
                               f"[{LORA_STRENGTH_RANGE[0]}, {LORA_STRENGTH_RANGE[1]}]")
-        candidates = [store / name] + [p for p in store.rglob(name)] if store.is_dir() else []
+        candidates = (
+            [store / name, store / f"{name}.safetensors", store / f"{name}.gguf"]
+            + [p for p in store.rglob(name)]
+            + [p for p in store.rglob(f"{name}.safetensors")]
+            + [p for p in store.rglob(f"{name}.gguf")]
+        ) if store.is_dir() else []
         hit = next((c for c in candidates if c.is_file()), None)
         if hit is None:
             raise LoraRefused(f"{name}: no such adapter in {store.name}/")

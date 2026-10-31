@@ -89,10 +89,22 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
     if (!file) return;
     setSampling(true);
     try {
+      if (file.type.startsWith("image/")) {
+        readPicture(file, (dataUrl) => {
+          if (dataUrl) {
+            setGuide([dataUrl], file.name);
+            setGuideMode("V");
+          }
+        });
+        return;
+      }
       const seconds = frames !== null && fps !== null && fps > 0 ? frames / fps : 5;
       const count = sampleCountFor(seconds, fps ?? 24);
       const sampled = await sampleVideoFrames(file, clampSampleCount(count));
-      if (sampled.length > 0) setGuide(sampled, file.name);
+      if (sampled.length > 0) {
+        setGuide(sampled, file.name);
+        setGuideMode("V");
+      }
     } finally {
       setSampling(false);
     }
@@ -105,6 +117,14 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
     const file = event.dataTransfer.files?.[0];
     if (!file || !file.type.startsWith("image/")) return;
     readPicture(file, slot === "start" ? setStart : setEnd);
+  };
+
+  const dropControl = (event: ReactDragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const file = event.dataTransfer.files?.[0];
+    if (!file) return;
+    void readClip(file);
   };
 
   return (
@@ -221,16 +241,20 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
           />
         </div>
 
-        {/* Control clip */}
-        <div className={cn("rack-slot wide", guideFrames.length > 0 && "filled")}>
+        {/* Control clip or image */}
+        <div
+          className={cn("rack-slot wide", guideFrames.length > 0 && "filled")}
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={dropControl}
+        >
           <button
             type="button"
             className="rack-pick"
             disabled={!takesGuide || sampling}
             title={
               takesGuide
-                ? "Drop a clip to control the motion, pose or depth: it is sampled into stills here"
-                : "This checkpoint cannot take a control clip"
+                ? "Drop a clip or photo to control motion, pose, or depth"
+                : "This checkpoint cannot take a control clip or image"
             }
             onClick={() => guideInput.current?.click()}
           >
@@ -241,19 +265,24 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
             )}
             <span>
               {sampling
-                ? "Sampling the clip..."
-                : guideFrames.length > 0
-                  ? `${guideName || "Control clip"} · ${guideFrames.length} frames`
-                  : "Add control clip"}
+                ? "Sampling..."
+                : guideFrames.length === 1
+                  ? `${guideName || "Control image"} · 1 image`
+                  : guideFrames.length > 1
+                    ? `${guideName || "Control clip"} · ${guideFrames.length} frames`
+                    : "Add control image or clip"}
             </span>
           </button>
           {guideFrames.length > 0 && (
             <button
               type="button"
               className="rack-clear"
-              title="Clear the control clip"
-              aria-label="Clear the control clip"
-              onClick={() => setGuide([], "")}
+              title="Clear the control image or clip"
+              aria-label="Clear the control image or clip"
+              onClick={() => {
+                setGuide([], "");
+                setGuideMode("");
+              }}
             >
               <Trash2 className="size-3.5" />
             </button>
@@ -261,7 +290,7 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
           <input
             ref={guideInput}
             type="file"
-            accept="video/mp4,video/webm,video/quicktime"
+            accept="video/mp4,video/webm,video/quicktime,image/png,image/jpeg,image/webp"
             hidden
             onChange={(e) => {
               void readClip(e.target.files?.[0]);
