@@ -1165,7 +1165,9 @@ def build_job(plan: dict, plan_path: Path, row: dict, python_exe: str, core_bin:
     dist = plan["distribution_id"]
     job_id = f"stat_{dist}_{row['id']}"
     out_dir = ROOT / "Temp" / "stat_suite" / dist / row["id"]
-    set_receipt = f"outputs/receipts/{dist}_{row['id']}_set.json"
+    # Absolute, because the daemon's Z-226 preserve step resolves an env-named file against the daemon's own cwd: a
+    # relative path here would be found or lost depending on where the daemon was started.
+    set_receipt = str(ROOT / "outputs" / "receipts" / f"{dist}_{row['id']}_set.json")
     script = ROOT / "tools" / "ops" / "stat_suite.py"
     command = [str(script), "--plan", str(plan_path), "--run", "--workload", row["id"], "--core-bin", str(core_bin),
                "--base", base, "--python", python_exe, "--out", str(out_dir), "--set-receipt", set_receipt]
