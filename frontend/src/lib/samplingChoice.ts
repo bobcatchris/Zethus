@@ -21,6 +21,8 @@
  * up when a family's recipe changes.
  */
 
+import { parseStepCache, type StepCacheState } from "@/lib/stepCache";
+
 /** The one number both routes read as "the family's own recipe". */
 export const SAMPLING_UNSET = 0;
 
@@ -37,6 +39,12 @@ export interface FamilyDefaults {
   solver: string | null;
   shift: number | null;
   attention: string | null;
+  /**
+   * The family's step cache, as the same row publishes it under `features.step_cache` (Z-193/Z-201): "none"
+   * everywhere today, because neither engine reads the flag. Not a sampling knob - it rides here because it
+   * comes from the same `/api/v1/families` row and the Studio already holds that map.
+   */
+  stepCache: StepCacheState;
 }
 
 /**
@@ -49,6 +57,7 @@ export function parseFamilyDefaults(row: unknown): FamilyDefaults | null {
   if (!row || typeof row !== "object") return null;
   const top = row as Record<string, unknown>;
   const block = (top.defaults && typeof top.defaults === "object" ? top.defaults : {}) as Record<string, unknown>;
+  const features = (top.features && typeof top.features === "object" ? top.features : {}) as Record<string, unknown>;
   const num = (v: unknown): number | null =>
     typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
   const text = (v: unknown): string | null => (typeof v === "string" && v.trim() !== "" ? v : null);
@@ -59,9 +68,13 @@ export function parseFamilyDefaults(row: unknown): FamilyDefaults | null {
     solver: text(block.solver),
     shift: num(block.shift),
     attention: text(block.attention),
+    stepCache: parseStepCache(features.step_cache),
   };
   // `attention` always answers, so it does not decide whether the row published a recipe; the four sampling
   // knobs do. A row that names none of them leaves the controls on a bare "auto" (the pre-Z-184 state).
+  // `stepCache` is a capability, not a recipe, so it is deliberately not part of this test either: a family
+  // that published a cache and no sampling knob would still leave the sliders on "auto", and the cache gate
+  // reads "none" until the catalogue names a family that has one.
   const published =
     defaults.steps !== null || defaults.cfg !== null || defaults.solver !== null || defaults.shift !== null;
   return published ? defaults : null;

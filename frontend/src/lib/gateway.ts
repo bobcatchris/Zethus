@@ -15,6 +15,7 @@ import { ASPECT_RATIO_PRESETS, type CameraMotion } from "@/types/canvas";
 import { ratioOfLabel, videoShape } from "@/lib/imageShape";
 import type { JobRecord } from "@/lib/reattach";
 import { cfgForRequest, stepsForRequest } from "@/lib/samplingChoice";
+import { stepCacheStateFor, teacacheForRequest } from "@/lib/stepCache";
 import { useModelStore } from "@/store/useModelStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useStudioStore } from "@/store/useStudioStore";
@@ -186,10 +187,18 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
   if (USE_MOCK_TELEMETRY) return true;
 
   const settings = useSettingsStore.getState();
-  const modelId = useModelStore.getState().selectedModelId;
+  const models = useModelStore.getState();
+  const modelId = call.modelId ?? models.selectedModelId;
+
+  // The family behind the id the request names, so the inference-cache flag is gated on what the engine
+  // actually applies rather than on the switch alone (Z-201). "auto" and an unlisted id name no family, and
+  // an unnamed family gets no flag.
+  const family =
+    (modelId ? models.models.find((m) => m.model_id === modelId)?.engine_family : null) ?? null;
+  const stepCache = stepCacheStateFor(models.familyDefaults, family);
 
   const body: Record<string, unknown> = {
-    model_id: call.modelId ?? modelId ?? "auto",
+    model_id: modelId ?? "auto",
     prompt: call.prompt,
     negative_prompt: call.negativePrompt ?? settings.negativePrompt,
     // 0, not 8, when the Studio has no opinion: both routes read it as "the family's own recipe" (Z-184,
@@ -204,7 +213,9 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
     // the core's pinned 1.0 arrives as `call.cfg`; otherwise the user's scale, or 0 = the family's guidance
     cfg: cfgForRequest(call.cfg ?? settings.cfgScale),
     denoising_strength: call.denoisingStrength ?? settings.denoisingStrength ?? 1.0,
-    teacache: settings.teacacheEnabled,
+    // false unless the family publishes a step cache: the flag reaches both engines and neither reads it
+    // (Z-193/Z-201), so sending the switch's own value would claim a capability on every family.
+    teacache: teacacheForRequest(settings.teacacheEnabled, stepCache),
     ...(call.seed !== undefined ? { seed: call.seed } : {}),
     ...(call.frames && call.frames > 0 ? { frames: Math.round(call.frames) } : {}),
     ...(call.promptEnhancer ? { prompt_enhancer: "T" } : {}),

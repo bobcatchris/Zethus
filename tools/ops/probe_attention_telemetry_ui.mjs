@@ -46,6 +46,7 @@ await esbuild.build({
       'export * from "@/lib/unloadOutcome";',
       'export * from "@/lib/startFrame";',
       'export * from "@/lib/samplingChoice";',
+      'export * from "@/lib/stepCache";',
       'export * from "@/lib/routeLimits";',
       'export * from "@/store/useZethusStore";',
     ].join("\n"),
@@ -1241,6 +1242,162 @@ check(
 check(
   "the family that takes adapters says so instead of warning",
   /data-lora-applied/.test(drawerSrc) && /const applied = routeIsCore\(/.test(drawerSrc)
+);
+
+// -----------------------------------------------------------------------------------------------------------
+// H. The inference-cache switch against the engine's own answer (Z-201)
+//
+// The Studio used to offer "Inference Cache" on every family and send the flag on every job. The flag does
+// travel the wire - `GenerateRequest.teacache` (main.py:173) -> field tag 12 "B" (messages.py:81) - but nothing
+// applies it, and `family_catalog()` publishes that fact as `features.step_cache`. This section pins the UI's
+// gate to those three sources so the panel cannot re-promise a speed-up the engine does not deliver.
+// -----------------------------------------------------------------------------------------------------------
+console.log("\n== the inference cache: what the engines do with the flag ==");
+check(
+  "the catalogue publishes step_cache as a per-family capability",
+  /"features":\s*\{\s*"step_cache":\s*"none"\s*\}/.test(bridgeSrc),
+  "no `\"features\": {\"step_cache\": ...}` literal in family_catalog()"
+);
+check(
+  "and its note names both engines as ignoring the flag",
+  /engines ignore it/.test(bridgeSrc) && /never reads job\["teacache"\]/.test(bridgeSrc)
+);
+
+// The core: the field is decoded, and nothing downstream of the decoder names it.
+const teacacheWireSrc = fs.readFileSync(path.join(root, "native", "core", "src", "ipc_messages.cpp"), "utf8");
+check(
+  "the core decodes tag 12 into a bool",
+  /\.put_bool\(12,/.test(teacacheWireSrc) && /case 12:\s*return take\(wire::as_bool/.test(teacacheWireSrc)
+);
+const coreTeacacheFiles = [];
+const walkCore = (dir) => {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) walkCore(full);
+    else if (/\.(cpp|hpp|h)$/.test(entry.name)) coreTeacacheFiles.push(full);
+  }
+};
+walkCore(path.join(root, "native", "core", "src"));
+const coreMentions = coreTeacacheFiles.filter((f) => /teacache/i.test(fs.readFileSync(f, "utf8")));
+check(
+  "no file in native/core/src reads the decoded field",
+  coreMentions.length === 1 && path.basename(coreMentions[0]) === "ipc_messages.cpp",
+  show(coreMentions.map((f) => path.relative(root, f)))
+);
+// The legacy worker: the job dict carries the key, and the loader never reads it. Comment lines are stripped
+// first, so the catalogue's own note about the gap cannot satisfy this check.
+const bridgeCode = bridgeSrc
+  .split("\n")
+  .filter((line) => !/^\s*#/.test(line))
+  .join("\n");
+check(
+  "the legacy loader never reads the flag either",
+  !/job\["teacache"\]/.test(bridgeCode) && !/job\.get\("teacache"\)/.test(bridgeCode),
+  "engine_bridge.py reads job[\"teacache\"] in code, not just in the note"
+);
+
+console.log("\n== the switch's gate ==");
+check("a family that publishes no cache is not offered the switch", lib.stepCacheControl(["none"]).offered === false);
+check(
+  "and the panel says why in its place",
+  lib.stepCacheControl(["none"]).note === lib.STEP_CACHE_ABSENT_NOTE &&
+    /applies nothing/.test(lib.STEP_CACHE_ABSENT_NOTE),
+  lib.stepCacheControl(["none"]).note
+);
+check("an empty catalogue (no gateway) offers nothing", lib.stepCacheControl([]).offered === false);
+check("the all-15 answer today is 'not offered'", lib.stepCacheControl(new Array(15).fill("none")).offered === false);
+check("one family publishing a cache offers it", lib.stepCacheControl(["none", "native"]).offered === true);
+check("and then there is no note to show", lib.stepCacheControl(["native"]).note === null);
+check("a missing state is not a promise", lib.stepCacheControl([undefined]).offered === false);
+
+check(
+  "the catalogue's word parses through",
+  lib.parseStepCache("native") === "native" && lib.parseStepCache("none") === "none"
+);
+check(
+  "an unknown or absent word reads as 'none', never as a capability",
+  ["", "NATIVE", null, undefined, 1, {}, []].every((v) => lib.parseStepCache(v) === "none")
+);
+
+check("the switch on a family with no cache sends false", lib.teacacheForRequest(true, "none") === false);
+check("an unanswered catalogue sends false", lib.teacacheForRequest(true, undefined) === false);
+check("the switch off sends false even on a family that has one", lib.teacacheForRequest(false, "native") === false);
+check("the switch on a family that publishes one sends true", lib.teacacheForRequest(true, "native") === true);
+
+const catalogueRow = {
+  family: "wan_2_2",
+  steps: 16,
+  defaults: { steps: 16, cfg: 3.5, attention: "flash" },
+  features: { step_cache: "none" },
+};
+const parsedRow = lib.parseFamilyDefaults(catalogueRow);
+check("the catalogue row carries the cache state into the Studio's map", parsedRow?.stepCache === "none", show(parsedRow));
+check(
+  "a row that publishes a cache reads as one",
+  lib.parseFamilyDefaults({ ...catalogueRow, features: { step_cache: "native" } })?.stepCache === "native"
+);
+check(
+  "a row from a gateway that predates the field reads as 'none'",
+  lib.parseFamilyDefaults({ ...catalogueRow, features: undefined })?.stepCache === "none"
+);
+const byFamilyMap = { wan_2_2: parsedRow };
+check("the gateway resolves a job's family to its cache state", lib.stepCacheStateFor(byFamilyMap, "wan_2_2") === "none");
+check(
+  "an unnamed or unknown family resolves to nothing",
+  lib.stepCacheStateFor(byFamilyMap, null) === undefined && lib.stepCacheStateFor(byFamilyMap, "ltx_video") === undefined
+);
+
+console.log("\n== the wire and the panels ==");
+check(
+  "the request gates the flag on the family, not on the switch alone",
+  /teacache:\s*teacacheForRequest\(/.test(gatewaySrc),
+  gatewaySrc.match(/teacache:[^\n]*/)?.[0] ?? "no teacache line"
+);
+check("and the switch's raw value is no longer sent", !/teacache:\s*settings\.teacacheEnabled/.test(gatewaySrc));
+check(
+  "the request resolves the family it gates on",
+  /models\.models\.find\(/.test(gatewaySrc) &&
+    /\?\.engine_family/.test(gatewaySrc) &&
+    /stepCacheStateFor\(models\.familyDefaults/.test(gatewaySrc),
+  gatewaySrc.match(/const family =[\s\S]{0,160}/)?.[0] ?? "no family resolution"
+);
+
+check(
+  "the popover renders the gate's verdict rather than a bare switch",
+  /cacheControl\.offered \?/.test(topBarSrc) && /\{cacheControl\.note\}/.test(topBarSrc)
+);
+check(
+  "the switch's handler sits inside that branch",
+  topBarSrc.indexOf("setTeacacheEnabled(!teacacheEnabled)") > topBarSrc.indexOf("cacheControl.offered ?"),
+  "the toggle is still rendered unconditionally"
+);
+
+const hudSrc = fs.readFileSync(path.join(frontend, "src", "components", "hud", "HardwareHUD.tsx"), "utf8");
+check(
+  "the HUD's skip counter is gated on the same fact",
+  /teacacheSkips > 0 && cacheControl\.offered/.test(hudSrc),
+  hudSrc.match(/\{teacacheSkips[^\n]*/)?.[0] ?? "no badge condition"
+);
+
+// Recorded, not gated: StudioSettingsDrawer is a second set of TeaCache controls that no module imports - dead
+// since the initial commit - so it is not a surface a user can reach. Wiring it would put those controls back on
+// screen, and the gate above would have to cover it too.
+const settingsDrawerPath = path.join(frontend, "src", "components", "studio", "StudioSettingsDrawer.tsx");
+const drawerImporters = [];
+const walkFrontend = (dir) => {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) walkFrontend(full);
+    else if (/\.(ts|tsx)$/.test(entry.name) && full !== settingsDrawerPath) {
+      if (/StudioSettingsDrawer/.test(fs.readFileSync(full, "utf8"))) drawerImporters.push(path.relative(frontend, full));
+    }
+  }
+};
+walkFrontend(path.join(frontend, "src"));
+console.log(
+  drawerImporters.length === 0
+    ? "NOTE  StudioSettingsDrawer.tsx is imported by no module (dead since 39f10a6), so its TeaCache controls are not on screen"
+    : `NOTE  StudioSettingsDrawer.tsx is now imported by ${show(drawerImporters)} - its TeaCache controls are back on screen`
 );
 
 console.log(`\n${failures === 0 ? "PASS" : "FAIL"}  probe_attention_telemetry_ui: ${failures} failure${failures === 1 ? "" : "s"}`);process.exit(failures === 0 ? 0 : 1);

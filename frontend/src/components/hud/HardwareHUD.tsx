@@ -13,6 +13,8 @@ import type { TelemetryPacket } from "@/types/zethus";
 import { VramThermometer, vramZone } from "@/components/hud/VramThermometer";
 import { TflopsGauge } from "@/components/hud/TflopsGauge";
 import { cn, formatDuration } from "@/lib/utils";
+import { stepCacheControl } from "@/lib/stepCache";
+import { useModelStore } from "@/store/useModelStore";
 
 /**
  * Docked hardware telemetry console for the RX 7900 XTX (Navi 31 / gfx1100).
@@ -167,6 +169,11 @@ export function HardwareHUD({ className }: { className?: string }) {
   const telemetry = useZethusStore((s) => s.telemetry);
   const stepTimes = useZethusStore((s) => s.stepTimes);
   const teacacheSkips = useZethusStore((s) => s.teacacheSkips);
+  // The skip counter is only as real as the engine's step cache, and no family publishes one yet (Z-201): the
+  // only writer of `teacache_skipped` today is the dev simulator in store/mockTelemetry.ts, so the badge is
+  // gated on the same catalogue fact as the switch rather than on the count alone.
+  const familyDefaults = useModelStore((s) => s.familyDefaults);
+  const cacheControl = stepCacheControl(Object.values(familyDefaults).map((d) => d.stepCache));
   // The three gauges draw the engine store's readings (Z-055): one place that knows both wire names, so the
   // thermometer, the spill badge and the roofline cannot disagree about which packet they came from.
   const metrics = useEngineStore((s) => s.metrics);
@@ -305,7 +312,7 @@ export function HardwareHUD({ className }: { className?: string }) {
                 Iteration Sparkline
               </span>
               <div className="flex items-center gap-1.5">
-                {teacacheSkips > 0 && (
+                {teacacheSkips > 0 && cacheControl.offered && (
                   <span className="rounded border border-telemetry-violet/40 bg-telemetry-violet/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-telemetry-violet">
                     TEACACHE ×{teacacheSkips}
                   </span>

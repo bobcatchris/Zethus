@@ -11,7 +11,9 @@ import { HardwareSettings } from "@/components/shell/HardwareSettings";
 import { PhoneAccess } from "@/components/shell/PhoneAccess";
 import { cfgReadout, stepsReadout } from "@/lib/samplingChoice";
 import { sessionTitle } from "@/lib/sessions";
+import { stepCacheControl } from "@/lib/stepCache";
 import { useShellMode } from "@/lib/useShell";
+import { useModelStore } from "@/store/useModelStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useShellStore } from "@/store/useShellStore";
 import { useStudioStore } from "@/store/useStudioStore";
@@ -75,6 +77,12 @@ export function TopBar() {
   const stepsShown = stepsReadout(steps, null);
   const cfgShown = cfgReadout(cfgScale);
   const setTeacacheEnabled = useSettingsStore((s) => s.setTeacacheEnabled);
+  // The inference cache is a capability, not a preference: the catalogue publishes `features.step_cache` per
+  // family and says "none" for all 15, because neither engine reads the flag the switch sets (Z-201,
+  // lib/stepCache.ts). Offering the switch anyway would promise a speed-up on every family and deliver none,
+  // so it is shown only once a family publishes one, and the note takes its place until then.
+  const familyDefaults = useModelStore((s) => s.familyDefaults);
+  const cacheControl = stepCacheControl(Object.values(familyDefaults).map((d) => d.stepCache));
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsRef = useRef<HTMLDivElement>(null);
@@ -196,31 +204,35 @@ export function TopBar() {
                 onChange={setCfgScale}
               />
 
-              <button
-                type="button"
-                onClick={() => setTeacacheEnabled(!teacacheEnabled)}
-                aria-pressed={teacacheEnabled}
-                className="flex w-full cursor-pointer items-center justify-between"
-              >
-                <span className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground">
-                  Inference Cache
-                </span>
-                <span
-                  className={cn(
-                    "flex h-5 w-9 items-center rounded-full border px-0.5 transition-colors",
-                    teacacheEnabled
-                      ? "justify-end border-primary/60 bg-primary/25"
-                      : "justify-start border-border bg-secondary"
-                  )}
+              {cacheControl.offered ? (
+                <button
+                  type="button"
+                  onClick={() => setTeacacheEnabled(!teacacheEnabled)}
+                  aria-pressed={teacacheEnabled}
+                  className="flex w-full cursor-pointer items-center justify-between"
                 >
+                  <span className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground">
+                    Inference Cache
+                  </span>
                   <span
                     className={cn(
-                      "size-3.5 rounded-full transition-colors",
-                      teacacheEnabled ? "bg-primary" : "bg-muted-foreground/60"
+                      "flex h-5 w-9 items-center rounded-full border px-0.5 transition-colors",
+                      teacacheEnabled
+                        ? "justify-end border-primary/60 bg-primary/25"
+                        : "justify-start border-border bg-secondary"
                     )}
-                  />
-                </span>
-              </button>
+                  >
+                    <span
+                      className={cn(
+                        "size-3.5 rounded-full transition-colors",
+                        teacacheEnabled ? "bg-primary" : "bg-muted-foreground/60"
+                      )}
+                    />
+                  </span>
+                </button>
+              ) : (
+                <p className="text-[10px] leading-snug text-muted-foreground/80">{cacheControl.note}</p>
+              )}
 
               {/* the card, the memory profile and the attention backend (Z-050 / Z-052) */}
               <HardwareSettings />
