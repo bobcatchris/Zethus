@@ -16,6 +16,7 @@ param(
     [string]$CancelAt = "",          # e.g. denoise:3 ; empty = skip the cancel leg
     [switch]$WithShim,               # inject the pre-stage rehearsal shim into the gateway and worker
     [switch]$NoCompletion,           # skip the completion run (cancel leg only)
+    [string]$BinDir = "",            # the bin directory of the core build to serve (default: the shared HIP release tree); a build of its own keeps a measured binary out of the tree others rebuild in
     [int]$TimeoutSec = 720
 )
 $ErrorActionPreference = 'Continue'   # every step that matters is checked through its exit code
@@ -26,7 +27,9 @@ if (-not $CancelTag) { $CancelTag = "${Tag}_cancel" }
 $log = Join-Path $root "Temp\gateway_session\$Tag"
 New-Item -ItemType Directory -Force -Path $log | Out-Null
 if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = 'G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe' }
-$bin = Join-Path $root 'Temp\build\windows-msvc-hip-release\bin'
+if ($BinDir) { $bin = (Resolve-Path $BinDir).Path } else { $bin = Join-Path $root 'Temp\build\windows-msvc-hip-release\bin' }
+if (-not (Test-Path (Join-Path $bin 'zethus-core.exe'))) { "no zethus-core.exe in $bin"; exit 2 }
+if (-not (Test-Path (Join-Path $bin 'zethus_backend_hip.dll'))) { "no zethus_backend_hip.dll in $bin"; exit 2 }
 $model = 'ltx-2.5-22b-distilled_diffusion_model_int8_convrot'
 $prompt = 'a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air'
 
