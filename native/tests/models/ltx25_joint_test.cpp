@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -21,6 +22,7 @@
 #include <vector>
 
 #include "zethus/core/backend_host.hpp"
+#include "zethus/core/ltx25_adapters.hpp"
 #include "zethus/core/ltx25_block.hpp"
 #include "zethus/core/ltx25_conditioning.hpp"
 #include "zethus/core/ltx25_joint.hpp"
@@ -2427,8 +2429,9 @@ ZT_TEST(ltx25_joint, a_forward_streamed_ahead_that_stops_or_fails_leaves_a_model
   }
 }
 
-// The streaming forward needs the backend's DEQUANT_INT8 (the standby set is int8 rows) and room for that set. Without the operation an Auto model
-// runs the pass the other way (the layers decoded on the host, as the reload path does it), and a pass that insisted on streaming is told why.
+// The streaming forward needs one of the backend's two device decodes (the standby set is int8 rows, or the Q6_K blocks of a GGUF source) and room
+// for that set. Without either operation an Auto model runs the pass the other way (the layers decoded on the host, as the reload path does it),
+// and a pass that insisted on streaming is told why.
 ZT_TEST(ltx25_joint, a_backend_without_the_device_decode_runs_the_forward_on_the_reload_path_unless_streaming_was_insisted_on) {
   JointDims dims = small_joint();
   dims.video.layers = dims.audio.layers = 3;
@@ -2446,7 +2449,10 @@ ZT_TEST(ltx25_joint, a_backend_without_the_device_decode_runs_the_forward_on_the
     want = std::move(run).value();
   }
 
-  const EnvVariable refused("ZETHUS_MOCK_REFUSE_OPS", std::to_string(static_cast<int>(ZETHUS_OP_DEQUANT_INT8)));
+  // Both device decodes refused: a backend that predates ABI 1.15 has neither, and the int8 rows of this source and the Q6_K blocks of a GGUF one
+  // are then both out of reach.
+  const EnvVariable refused("ZETHUS_MOCK_REFUSE_OPS", std::to_string(static_cast<int>(ZETHUS_OP_DEQUANT_INT8)) + "," +
+                                                          std::to_string(static_cast<int>(ZETHUS_OP_DEQUANT_Q6_K)));
   host::Context ctx = mock_context();
   Result<Ltx25JointModel> automatic = Ltx25JointModel::create(ctx, dims, DType::BF16, weights);
   ZT_REQUIRE_OK(automatic);
@@ -2921,4 +2927,394 @@ ZT_TEST(ltx25_joint, the_ranges_of_a_blocks_tensors_are_the_blocks_and_only_the_
   ZT_CHECK_EQ(total(everything), std::uint64_t{202} * 4);
   ZT_CHECK(tensor_ranges(file.value(), "model.y.").empty());
   ZT_CHECK(tensor_ranges(file.value(), "model.x.blocks.3.").empty());
+}
+
+// ================================================================================ adapters at every layer of the model (Z-179 item 4)
+
+// A low-rank adapter is a branch beside a layer: y = W x + factor * B (A x), computed from the layer's own input. The adapters of a job reach the
+// model through weight sources that wrap the checkpoint's (AdaptedJointSource), by the layer's module name, and the blocks put them on the device
+// beside the layers they belong to. What is judged here is the whole model on the mock plugin: each kind of layer that can carry an adapter (the
+// heads, the cross heads, both streams' blocks, both directions of the cross attention) with the branch against the same model with the adapters
+// merged into its weights in double, and every way the model holds its blocks (made anew, reloaded, streamed ahead) giving the same bits with
+// them. The block on its own is ltx25_adapter_test.
+namespace {
+
+// A job's adapters by module name: float32 factors, random and small as a trainer leaves them.
+class Adapters final : public AdapterProvider {
+ public:
+  void add(const std::string& module, Shape layer, std::uint32_t rank, double factor, std::uint64_t seed) {
+    Lcg rng(seed);
+    Entry entry;
+    entry.rank = rank;
+    entry.in = layer.in;
+    entry.out = layer.out;
+    entry.factor = factor;
+    entry.a = random_floats(rng, static_cast<std::size_t>(rank) * layer.in, 1.0 / std::sqrt(static_cast<double>(layer.in)));
+    entry.b = random_floats(rng, static_cast<std::size_t>(layer.out) * rank, 1.0 / std::sqrt(static_cast<double>(rank)));
+    held_[module].push_back(std::move(entry));
+    ++count_;
+  }
+
+  std::vector<LowRankFactors> layers(std::string_view module) const override {
+    std::vector<LowRankFactors> out;
+    const auto found = held_.find(module);
+    if (found == held_.end()) return out;
+    for (const Entry& entry : found->second) {
+      LowRankFactors f;
+      f.rank = entry.rank;
+      f.in_features = entry.in;
+      f.out_features = entry.out;
+      f.storage = DType::F32;
+      f.factor = entry.factor;
+      f.a = std::as_bytes(std::span<const float>(entry.a));
+      f.b = std::as_bytes(std::span<const float>(entry.b));
+      out.push_back(f);
+    }
+    return out;
+  }
+
+  std::size_t count() const { return count_; }
+
+ private:
+  struct Entry {
+    std::uint32_t rank{0};
+    std::uint32_t in{0};
+    std::uint32_t out{0};
+    double factor{0.0};
+    std::vector<float> a;
+    std::vector<float> b;
+  };
+  std::map<std::string, std::vector<Entry>, std::less<>> held_;
+  std::size_t count_{0};
+};
+
+// W + factor * B (A H) for each adapter of the layer, in double: a layer that rotates its input with H takes the rotated input, and the adapter
+// reads the input as it came, so the merge puts the rotation into A.
+LinearWeights merged_layer(LinearWeights w, const std::vector<LowRankFactors>& factors) {
+  for (const LowRankFactors& f : factors) {
+    ZT_REQUIRE_EQ(f.in_features, w.in_features);
+    ZT_REQUIRE_EQ(f.out_features, w.out_features);
+    ZT_REQUIRE(f.storage == DType::F32);
+    const std::size_t in = f.in_features, out = f.out_features, rank = f.rank, group = w.rotation_group;
+    std::vector<float> a(rank * in), b(out * rank);
+    std::memcpy(a.data(), f.a.data(), f.a.size());
+    std::memcpy(b.data(), f.b.data(), f.b.size());
+    std::vector<double> rotated(a.begin(), a.end());
+    if (group != 0) {
+      for (std::size_t r = 0; r < rank; ++r) {
+        for (std::size_t block = 0; block < in / group; ++block) {
+          for (std::size_t j = 0; j < group; ++j) {
+            double acc = 0.0;
+            for (std::size_t i = 0; i < group; ++i) {
+              acc += static_cast<double>(a[r * in + block * group + i]) * hadamard_entry(w.rotation_group, static_cast<std::uint32_t>(i), static_cast<std::uint32_t>(j));
+            }
+            rotated[r * in + block * group + j] = acc;
+          }
+        }
+      }
+    }
+    for (std::size_t n = 0; n < out; ++n) {
+      for (std::size_t k = 0; k < in; ++k) {
+        double acc = 0.0;
+        for (std::size_t r = 0; r < rank; ++r) acc += static_cast<double>(b[n * rank + r]) * rotated[r * in + k];
+        w.weight[n * in + k] = static_cast<float>(static_cast<double>(w.weight[n * in + k]) + f.factor * acc);
+      }
+    }
+  }
+  return w;
+}
+
+// The model's weights with the adapters merged into them and nothing beside the layers: the reference for the branches.
+class MergedBlock final : public BlockWeightSource {
+ public:
+  MergedBlock(std::unique_ptr<BlockWeightSource> inner, const AdapterProvider& provider, std::uint32_t block, Stream stream)
+      : inner_(std::move(inner)), provider_(provider), block_(block), stream_(stream) {}
+  Result<LinearWeights> linear(LinearSlot slot) override {
+    Result<LinearWeights> w = inner_->linear(slot);
+    if (!w) return w;
+    return merged_layer(std::move(w).value(), provider_.layers(block_layer_module(block_, stream_, slot)));
+  }
+  Result<std::vector<float>> vector(VectorSlot slot) override { return inner_->vector(slot); }
+
+ private:
+  std::unique_ptr<BlockWeightSource> inner_;
+  const AdapterProvider& provider_;
+  std::uint32_t block_;
+  Stream stream_;
+};
+
+class MergedCross final : public CrossWeightSource {
+ public:
+  MergedCross(std::unique_ptr<CrossWeightSource> inner, const AdapterProvider& provider, std::uint32_t block)
+      : inner_(std::move(inner)), provider_(provider), block_(block) {}
+  Result<LinearWeights> linear(CrossDirection direction, CrossLinearSlot slot) override {
+    Result<LinearWeights> w = inner_->linear(direction, slot);
+    if (!w) return w;
+    return merged_layer(std::move(w).value(), provider_.layers(cross_layer_module(block_, direction, slot)));
+  }
+  Result<std::vector<float>> vector(CrossDirection direction, CrossVectorSlot slot) override { return inner_->vector(direction, slot); }
+  Result<std::vector<float>> table(Stream stream) override { return inner_->table(stream); }
+
+ private:
+  std::unique_ptr<CrossWeightSource> inner_;
+  const AdapterProvider& provider_;
+  std::uint32_t block_;
+};
+
+class MergedStream final : public ModelWeightSource {
+ public:
+  MergedStream(ModelWeightSource& inner, const AdapterProvider& provider, Stream stream) : inner_(inner), provider_(provider), stream_(stream) {}
+  Result<LinearWeights> head_linear(HeadLinear slot) override {
+    Result<LinearWeights> w = inner_.head_linear(slot);
+    if (!w) return w;
+    return merged_layer(std::move(w).value(), provider_.layers(head_layer_module(stream_, slot)));
+  }
+  Result<std::vector<float>> output_table() override { return inner_.output_table(); }
+  Result<std::unique_ptr<BlockWeightSource>> block(std::uint32_t index) override {
+    Result<std::unique_ptr<BlockWeightSource>> inner = inner_.block(index);
+    if (!inner) return std::move(inner).take_error();
+    return std::unique_ptr<BlockWeightSource>(std::make_unique<MergedBlock>(std::move(inner).value(), provider_, index, stream_));
+  }
+
+ private:
+  ModelWeightSource& inner_;
+  const AdapterProvider& provider_;
+  Stream stream_;
+};
+
+class MergedJoint final : public JointModelWeightSource {
+ public:
+  MergedJoint(JointModelWeightSource& inner, const AdapterProvider& provider)
+      : inner_(inner), provider_(provider), video_(inner.stream(Stream::Video), provider, Stream::Video), audio_(inner.stream(Stream::Audio), provider, Stream::Audio) {}
+  ModelWeightSource& stream(Stream which) override { return which == Stream::Video ? static_cast<ModelWeightSource&>(video_) : audio_; }
+  Result<LinearWeights> cross_head_linear(Stream which, CrossHeadLinear slot) override {
+    Result<LinearWeights> w = inner_.cross_head_linear(which, slot);
+    if (!w) return w;
+    return merged_layer(std::move(w).value(), provider_.layers(cross_head_linear_name(which, slot)));
+  }
+  Result<std::unique_ptr<CrossWeightSource>> cross_block(std::uint32_t index) override {
+    Result<std::unique_ptr<CrossWeightSource>> inner = inner_.cross_block(index);
+    if (!inner) return std::move(inner).take_error();
+    return std::unique_ptr<CrossWeightSource>(std::make_unique<MergedCross>(std::move(inner).value(), provider_, index));
+  }
+  void will_need_block(std::uint32_t index) override { inner_.will_need_block(index); }
+
+ private:
+  JointModelWeightSource& inner_;
+  const AdapterProvider& provider_;
+  MergedStream video_;
+  MergedStream audio_;
+};
+
+// The kinds of layer an adapter reaches, so that each is tried alone.
+enum Site : unsigned {
+  kHeadLayers = 1,
+  kCrossHeadLayers = 2,
+  kVideoBlockLayers = 4,
+  kAudioBlockLayers = 8,
+  kAudioToVideoLayers = 16,
+  kVideoToAudioLayers = 32,
+};
+constexpr unsigned kEverySite = 63;
+
+// Adapters on the layers of the chosen kinds, every block's own (the names carry the block's index, so that a block that ran with another block's
+// adapters would give another answer): a few heads, cross heads and block layers each, ranks 2 and 3, and two on one layer where it can be told.
+void populate(Adapters& adapters, const JointDims& dims, unsigned sites, std::uint64_t seed) {
+  std::uint64_t next = seed;
+  const auto video_dims = [&](Stream stream) -> const ModelDims& { return stream == Stream::Video ? dims.video : dims.audio; };
+  for (const Stream stream : {Stream::Video, Stream::Audio}) {
+    if ((sites & kHeadLayers) != 0) {
+      for (const HeadLinear slot : {HeadLinear::Patchify, HeadLinear::TimeEmbed1, HeadLinear::TimeModulation, HeadLinear::PromptEmbed2, HeadLinear::ProjOut}) {
+        adapters.add(head_layer_module(stream, slot), head_shape(slot, video_dims(stream)), 2, 0.6, ++next);
+      }
+    }
+    if ((sites & kCrossHeadLayers) != 0) {
+      for (const CrossHeadLinear slot : {CrossHeadLinear::ScaleShiftEmbed1, CrossHeadLinear::ScaleShiftModulation, CrossHeadLinear::GateEmbed2,
+                                         CrossHeadLinear::GateModulation}) {
+        adapters.add(cross_head_linear_name(stream, slot), cross_head_shape(slot, video_dims(stream)), 3, 0.5, ++next);
+      }
+    }
+  }
+  for (std::uint32_t block = 0; block < dims.video.layers; ++block) {
+    for (const Stream stream : {Stream::Video, Stream::Audio}) {
+      const unsigned bit = stream == Stream::Video ? kVideoBlockLayers : kAudioBlockLayers;
+      if ((sites & bit) == 0) continue;
+      const BlockDims& shape = video_dims(stream).block;
+      for (const LinearSlot slot : {LinearSlot::Attn1Q, LinearSlot::Attn1Out, LinearSlot::Attn2V, LinearSlot::FfIn, LinearSlot::FfOut, LinearSlot::Attn1Gate}) {
+        adapters.add(block_layer_module(block, stream, slot), block_shape(slot, shape), 2, 0.5, ++next);
+      }
+      adapters.add(block_layer_module(block, stream, LinearSlot::Attn1Q), block_shape(LinearSlot::Attn1Q, shape), 3, -0.4, ++next);
+    }
+    for (const CrossDirection direction : {CrossDirection::AudioToVideo, CrossDirection::VideoToAudio}) {
+      const bool a2v = direction == CrossDirection::AudioToVideo;
+      if ((sites & (a2v ? kAudioToVideoLayers : kVideoToAudioLayers)) == 0) continue;
+      const std::uint32_t query_width = a2v ? dims.video.block.dim : dims.audio.block.dim;
+      const std::uint32_t key_width = a2v ? dims.audio.block.dim : dims.video.block.dim;
+      for (std::size_t i = 0; i < kCrossLinearSlotCount; ++i) {
+        const auto slot = static_cast<CrossLinearSlot>(i);
+        adapters.add(cross_layer_module(block, direction, slot), cross_shape_of(slot, dims.cross, query_width, key_width), 2, 0.5, ++next);
+      }
+    }
+  }
+}
+
+JointResult run_model(host::Context& ctx, const JointDims& dims, DType act, JointModelWeightSource& source, const ModelData& data,
+                      BlockOptions options = {}) {
+  Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, act, source, options);
+  ZT_REQUIRE_OK(model);
+  Result<JointResult> run = model.value().run(data.view(), false);
+  ZT_REQUIRE_OK(run);
+  return std::move(run).value();
+}
+
+}  // namespace
+
+ZT_TEST(ltx25_joint, a_model_with_adapters_on_each_kind_of_layer_is_the_model_with_them_merged) {
+  const JointDims dims = small_joint();
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 131);
+  host::Context ctx = mock_context();
+  RandomJoint weights(dims, 129);
+  const JointResult plain = run_model(ctx, dims, DType::F32, weights, data);
+
+  struct Case {
+    const char* name;
+    unsigned sites;
+  };
+  for (const Case& c : {Case{"the heads", kHeadLayers}, Case{"the cross heads", kCrossHeadLayers}, Case{"the video blocks", kVideoBlockLayers},
+                        Case{"the audio blocks", kAudioBlockLayers}, Case{"the audio-to-video attention", kAudioToVideoLayers},
+                        Case{"the video-to-audio attention", kVideoToAudioLayers}, Case{"every kind at once", kEverySite}}) {
+    Adapters adapters;
+    populate(adapters, dims, c.sites, 1000 + c.sites);
+    ZT_REQUIRE(adapters.count() > 0);
+    AdaptedJointSource adapted(weights, adapters);
+    MergedJoint merged(weights, adapters);
+    const JointResult branched = run_model(ctx, dims, DType::F32, adapted, data);
+    const JointResult reference = run_model(ctx, dims, DType::F32, merged, data);
+
+    const double video_error = rel_l2(branched.video_velocity, widen(reference.video_velocity));
+    const double audio_error = rel_l2(branched.audio_velocity, widen(reference.audio_velocity));
+    const double video_effect = rel_l2(plain.video_velocity, widen(reference.video_velocity));
+    const double audio_effect = rel_l2(plain.audio_velocity, widen(reference.audio_velocity));
+    std::printf("  %s (%zu adapters): branch against merged, video %.2e audio %.2e; the adapters move the velocities by %.2e and %.2e\n", c.name,
+                adapters.count(), video_error, audio_error, video_effect, audio_effect);
+    // the adapters are seen: at least one stream's velocity moves a good deal (a layer whose adapter was never applied would leave this at 0) ...
+    ZT_CHECK(std::max(video_effect, audio_effect) > 1e-3);
+    // ... and the branch is the merged layer up to float32 rounding, in both streams
+    ZT_CHECK(video_error < 2e-5);
+    ZT_CHECK(audio_error < 2e-5);
+    ZT_CHECK(video_error < std::max(video_effect, 1e-2) * 2e-3);
+    ZT_CHECK(audio_error < std::max(audio_effect, 1e-2) * 2e-3);
+  }
+}
+
+ZT_TEST(ltx25_joint, adapters_ride_through_every_way_the_model_holds_its_blocks_and_give_the_same_bits) {
+  JointDims dims = small_joint();
+  dims.video.layers = dims.audio.layers = 4;
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 141);
+  const ModelData other = make_model_data(dims, 0.5F, 0.8F, 143, 3, 7);  // another size of sequence
+  for (const bool int8 : {false, true}) {
+    for (DType act : {DType::F32, DType::BF16}) {
+      host::Context ctx = mock_context();
+      RandomJoint weights(dims, 139, int8);
+      Adapters adapters;
+      populate(adapters, dims, kEverySite, 2000);
+      AdaptedJointSource adapted(weights, adapters);
+      const JointResult plain = run_model(ctx, dims, act, weights, data);
+
+      // every block made anew
+      JointResult recreated, recreated_other;
+      {
+        BlockOptions options;
+        options.residency = BlockOptions::Residency::Recreate;
+        recreated = run_model(ctx, dims, act, adapted, data, options);
+        recreated_other = run_model(ctx, dims, act, adapted, other, options);
+      }
+      ZT_CHECK(!same_bits(recreated.video_velocity, plain.video_velocity));  // the adapters moved it
+      ZT_CHECK(!same_bits(recreated.audio_velocity, plain.audio_velocity));
+
+      // one resident block, every other block's weights (and adapters) written into it before it runs
+      {
+        BlockOptions options;
+        options.residency = BlockOptions::Residency::Resident;
+        options.stream_ahead = BlockOptions::StreamAhead::Off;
+        Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, act, adapted, options);
+        ZT_REQUIRE_OK(model);
+        for (int pass = 0; pass < 2; ++pass) {  // and the next forward on the same model: nothing of the last is left behind
+          for (const auto& [in, want] : {std::pair<const ModelData*, const JointResult*>{&data, &recreated}, {&other, &recreated_other}}) {
+            Result<JointResult> run = model.value().run(in->view(), false);
+            ZT_REQUIRE_OK(run);
+            ZT_CHECK_EQ(run.value().blocks_streamed_ahead, std::uint32_t{0});
+            ZT_CHECK(same_bits(run.value().video_velocity, want->video_velocity));
+            ZT_CHECK(same_bits(run.value().audio_velocity, want->audio_velocity));
+          }
+        }
+      }
+
+      // the next block's weights, and adapters, queued to the device while this block computes, and the blocks' two sets swapped at each activation
+      {
+        BlockOptions options;
+        options.residency = BlockOptions::Residency::Resident;
+        options.stream_ahead = BlockOptions::StreamAhead::On;
+        Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, act, adapted, options);
+        ZT_REQUIRE_OK(model);
+        for (int pass = 0; pass < 2; ++pass) {
+          for (const auto& [in, want] : {std::pair<const ModelData*, const JointResult*>{&data, &recreated}, {&other, &recreated_other}}) {
+            Result<JointResult> run = model.value().run(in->view(), false);
+            ZT_REQUIRE_OK(run);
+            ZT_CHECK(run.value().blocks_streamed_ahead > 0);
+            ZT_CHECK(same_bits(run.value().video_velocity, want->video_velocity));
+            ZT_CHECK(same_bits(run.value().audio_velocity, want->audio_velocity));
+          }
+        }
+      }
+    }
+  }
+}
+
+ZT_TEST(ltx25_joint, a_model_whose_adapters_are_refused_says_which_layer_and_which_adapter) {
+  const JointDims dims = small_joint();
+  host::Context ctx = mock_context();
+  RandomJoint weights(dims, 151);
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 153);
+  const auto refused = [&](Adapters& adapters, const char* layer) {
+    AdaptedJointSource adapted(weights, adapters);
+    for (const BlockOptions::StreamAhead ahead : {BlockOptions::StreamAhead::Off, BlockOptions::StreamAhead::On}) {
+      BlockOptions options;
+      options.stream_ahead = ahead;
+      Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::F32, adapted, options);
+      // a layer of the heads or of the first block is refused when the model is made; a later block's when the forward gets to it
+      std::string message;
+      if (!model) {
+        message = model.error().message;
+      } else {
+        Result<JointResult> run = model.value().run(data.view(), false);
+        ZT_REQUIRE(!run);
+        message = run.error().message;
+      }
+      if (message.find(layer) == std::string::npos || message.find("adapter 1") == std::string::npos) {
+        zt::record_failure(__FILE__, __LINE__, strf("expected '%s' and 'adapter 1' in: %s", layer, message.c_str()));
+      }
+    }
+  };
+  {  // a head layer given the factors of another layer's shape
+    Adapters adapters;
+    adapters.add(head_layer_module(Stream::Video, HeadLinear::Patchify), head_shape(HeadLinear::ProjOut, dims.video), 2, 1.0, 1);
+    refused(adapters, "patchify_proj");
+  }
+  {  // a cross head
+    Adapters adapters;
+    adapters.add(cross_head_linear_name(Stream::Audio, CrossHeadLinear::GateModulation), cross_head_shape(CrossHeadLinear::ScaleShiftModulation, dims.audio), 2, 1.0, 2);
+    refused(adapters, "av_ca_v2a_gate_adaln_single.linear");
+  }
+  {  // the cross attention of the last block
+    Adapters adapters;
+    adapters.add(cross_layer_module(kLayers - 1, CrossDirection::VideoToAudio, CrossLinearSlot::Key),
+                 cross_shape_of(CrossLinearSlot::Out, dims.cross, dims.audio.block.dim, dims.video.block.dim), 2, 1.0, 3);
+    refused(adapters, "video_to_audio_attn.to_k");
+  }
+  {  // a layer of the last block's audio stream
+    Adapters adapters;
+    adapters.add(block_layer_module(kLayers - 1, Stream::Audio, LinearSlot::FfIn), block_shape(LinearSlot::FfOut, dims.audio.block), 2, 1.0, 4);
+    refused(adapters, "ff.net.0.proj");
+  }
 }

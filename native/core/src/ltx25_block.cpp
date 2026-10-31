@@ -344,6 +344,14 @@ Status Ltx25Block::Impl::reload(BlockWeightSource& weights) {
         !s.ok()) {
       return s;
     }
+    // the adapters that ride beside the layer (none unless the weight source is given some)
+    Result<std::vector<LowRankFactors>> adapters = weights.adapters(slot);
+    if (!adapters) {
+      Error e = std::move(adapters).take_error();
+      e.message = what + " adapters: " + e.message;
+      return e;
+    }
+    if (Status s = refill_branches(linears[i], what, adapters.value()); !s.ok()) return s;
   }
 
   // the four norm weights go into their buffers; the two modulation tables replace the host copies
@@ -403,6 +411,13 @@ Status Ltx25Block::Impl::prefetch(BlockWeightSource& weights, std::uint64_t afte
         !s.ok()) {
       return s;
     }
+    Result<std::vector<LowRankFactors>> adapters = weights.adapters(slot);
+    if (!adapters) {
+      Error e = std::move(adapters).take_error();
+      e.message = what + " adapters: " + e.message;
+      return e;
+    }
+    if (Status s = prefetch_branches(linears[i], what, adapters.value(), after_mark); !s.ok()) return s;
   }
 
   // the four norm weights into their standby buffers; the two modulation tables are read now and replace the host copies at the activation
@@ -503,6 +518,14 @@ Result<Ltx25Block> Ltx25Block::create(host::Context& context, const BlockDims& d
     const LayerShape want = expected_shape(slot, dims);
     Result<LinearDevice> device = impl->upload_encoded_layer(what, layer.value(), want.out, want.in);
     if (!device) return std::move(device).take_error();
+    // the adapters that ride beside the layer (none unless the weight source is given some)
+    Result<std::vector<LowRankFactors>> adapters = weights.adapters(slot);
+    if (!adapters) {
+      Error e = std::move(adapters).take_error();
+      e.message = what + " adapters: " + e.message;
+      return e;
+    }
+    if (Status s = impl->refill_branches(device.value(), what, adapters.value()); !s.ok()) return std::move(s).take_error();
     impl->linears.push_back(std::move(device).value());
   }  // the layer's host copy is gone here, before the next one is read
 

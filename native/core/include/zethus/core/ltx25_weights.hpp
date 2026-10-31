@@ -130,6 +130,24 @@ struct BlockQuantLinear {
   std::vector<float> bias;            // float32; empty when the layer has none
 };
 
+// One low-rank adapter's factors for one linear layer (Z-179): the layer's output gets `factor * B (A x)` added, A being [rank, in_features] and B
+// [out_features, rank], both row-major, stored as `storage` (F32, F16 or BF16: what the adapter file holds). The layer's own weight is never
+// touched: a quantized layer stays quantized, and the adapter is a parallel branch computed from the layer's input in the activation type (an
+// int8 weight cannot take the delta merged in, which rounds back onto the weight it was added to). `factor` is the adapter's strength times its
+// scale (alpha / rank where the file states an alpha, 1 where it does not), formed by whoever supplies the factors.
+//
+// `a` and `b` are views, usually into the memory-mapped adapter file; they stay valid as long as the AdapterProvider (ltx25_adapters.hpp) they
+// came from, and a block copies them to the device before the call that asked for them returns.
+struct LowRankFactors {
+  std::uint32_t rank{0};
+  std::uint32_t in_features{0};
+  std::uint32_t out_features{0};
+  DType storage{DType::Invalid};
+  double factor{0.0};
+  std::span<const std::byte> a;
+  std::span<const std::byte> b;
+};
+
 enum class LinearSlot : std::uint8_t {
   Attn1Q,
   Attn1K,
@@ -180,6 +198,10 @@ class BlockWeightSource {
   // a Q6_K one. The caller then reads linear_encoded, as it always did.
   virtual Result<BlockQuantLinear> linear_blockquant(LinearSlot slot);
   virtual Result<std::vector<float>> vector(VectorSlot slot) = 0;
+  // The low-rank adapters that ride beside the layer, in stack order (empty: none, which is what a source that knows nothing of adapters
+  // answers). Each is added to the layer's output as a parallel branch; see LowRankFactors. A source that wraps another (ltx25_adapters.hpp)
+  // answers from the adapters of the job.
+  virtual Result<std::vector<LowRankFactors>> adapters(LinearSlot slot);
 };
 
 // ---------------------------------------------------------------------------------------------- ConvRot

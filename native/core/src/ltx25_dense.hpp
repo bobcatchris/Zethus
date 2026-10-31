@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "ltx25_branch.hpp"
 #include "ltx25_device.hpp"
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/ltx25_weights.hpp"
@@ -23,6 +24,9 @@ struct Dense {
   std::optional<host::Buffer> bias_act;  // [out], the activation type; for a narrower one (the bias joins the product before its one rounding)
   std::uint32_t out{0};
   std::uint32_t in{0};
+  // The low-rank adapters beside the layer (Z-179, ltx25_branch.hpp), in stack order: the product's output gets `factor * B (A x)` added for
+  // each, from the input the layer was given. They stay on the device as long as the layer does.
+  std::vector<DeviceBranch> branches;
 };
 
 // x / (1 + exp(-x)), the way the engine's SiLU forms it, in float32.
@@ -33,7 +37,8 @@ Result<host::Buffer> upload_values(host::Context& ctx, DType type, std::span<con
 
 // out[rows, layer.out] = input[rows, layer.in] . weight^T + bias; the product runs on the backend in `act`, with the GEMM
 // implementation named by `gemm_implementation` (empty: the first that fits). In a narrow `act` the bias is summed into the product
-// before its one rounding (run_biased_gemm); in float32 it is added after the product.
+// before its one rounding (run_biased_gemm); in float32 it is added after the product. The layer's adapters are added to the finished
+// product, one after the other (add_device_branches).
 Result<std::vector<float>> run_dense(host::Context& ctx, const std::string& gemm_implementation, DType act, const Dense& layer,
                                      std::span<const float> input, std::uint64_t rows);
 
@@ -42,5 +47,9 @@ Result<std::vector<float>> run_dense(host::Context& ctx, const std::string& gemm
 // layer in messages ("layer 'adaln_single.linear'").
 Result<Dense> upload_dense(host::Context& ctx, DType act, const std::string& what, const LinearWeights& w, std::uint64_t want_out,
                            std::uint64_t want_in);
+
+// The adapters of `factors` put on an uploaded layer (fill_device_branches: checked against the layer's shape first, converted to `act` where
+// they are stored otherwise), to ride beside its product for as long as the layer is on the device.
+Status attach_dense_branches(host::Context& ctx, DType act, const std::string& what, Dense& layer, std::span<const LowRankFactors> factors);
 
 }  // namespace zethus::ltx25::detail

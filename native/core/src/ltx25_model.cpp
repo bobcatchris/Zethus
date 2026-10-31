@@ -115,6 +115,8 @@ const char* head_linear_name(HeadLinear slot) noexcept {
 
 // ===================================================================================== the checkpoint source
 
+Result<std::vector<LowRankFactors>> ModelWeightSource::head_adapters(HeadLinear) { return std::vector<LowRankFactors>{}; }
+
 Result<LinearWeights> CheckpointModelSource::head_linear(HeadLinear slot) {
   return read_linear(file_, std::string(kKeyPrefix) + stream_prefix(stream_) + head_linear_name(slot));
 }
@@ -447,6 +449,14 @@ Result<Ltx25Model> Ltx25Model::create(host::Context& context, const ModelDims& d
     const LayerShape want = expected_shape(slot, dims);
     Result<Dense> dense = detail::upload_dense(context, activation, what, layer.value(), want.out, want.in);
     if (!dense) return std::move(dense).take_error();
+    // the adapters that ride beside the layer (none unless the weight source is given some)
+    Result<std::vector<LowRankFactors>> adapters = weights.head_adapters(slot);
+    if (!adapters) {
+      Error e = std::move(adapters).take_error();
+      e.message = what + " adapters: " + e.message;
+      return e;
+    }
+    if (Status s = detail::attach_dense_branches(context, activation, what, dense.value(), adapters.value()); !s.ok()) return std::move(s).take_error();
     impl->head[i] = std::move(dense).value();
   }
 

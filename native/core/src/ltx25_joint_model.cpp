@@ -59,6 +59,10 @@ const std::vector<float>* find_stage(const std::vector<BlockStage>& stages, cons
 
 // ========================================================================================== the checkpoint source
 
+Result<std::vector<LowRankFactors>> JointModelWeightSource::cross_head_adapters(Stream, CrossHeadLinear) {
+  return std::vector<LowRankFactors>{};
+}
+
 std::string cross_head_linear_name(Stream stream, CrossHeadLinear slot) {
   const std::string scale_shift = stream == Stream::Audio ? "av_ca_audio_scale_shift_adaln_single" : "av_ca_video_scale_shift_adaln_single";
   const std::string gate = stream == Stream::Audio ? "av_ca_v2a_gate_adaln_single" : "av_ca_a2v_gate_adaln_single";
@@ -642,6 +646,14 @@ Result<Ltx25JointModel> Ltx25JointModel::create(host::Context& context, const Jo
       const LayerShape want = expected_shape(slot, impl->stream_dims(which));
       Result<detail::Dense> dense = detail::upload_dense(context, activation, what, layer.value(), want.out, want.in);
       if (!dense) return std::move(dense).take_error();
+      // the adapters that ride beside the layer (none unless the weight source is given some)
+      Result<std::vector<LowRankFactors>> adapters = weights.cross_head_adapters(which, slot);
+      if (!adapters) {
+        Error e = std::move(adapters).take_error();
+        e.message = what + " adapters: " + e.message;
+        return e;
+      }
+      if (Status s = detail::attach_dense_branches(context, activation, what, dense.value(), adapters.value()); !s.ok()) return std::move(s).take_error();
       layers[i] = std::move(dense).value();
     }
   }

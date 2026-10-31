@@ -103,6 +103,8 @@ class ModelWeightSource {
  public:
   virtual ~ModelWeightSource() = default;
   virtual Result<LinearWeights> head_linear(HeadLinear slot) = 0;
+  // The low-rank adapters that ride beside one of the head's layers, in stack order (see BlockWeightSource::adapters); none by default.
+  virtual Result<std::vector<LowRankFactors>> head_adapters(HeadLinear slot);
   // The output head's scale_shift_table, [2, dim]: the shift row, then the scale row.
   virtual Result<std::vector<float>> output_table() = 0;
   // The weights of block `index`; the source must stay valid until the block has been created.

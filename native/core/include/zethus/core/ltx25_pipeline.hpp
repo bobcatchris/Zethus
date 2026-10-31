@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "zethus/core/backend_host.hpp"
+#include "zethus/core/ltx25_adapters.hpp"
 #include "zethus/core/ltx25_audio_vae.hpp"
 #include "zethus/core/ltx25_joint.hpp"
 #include "zethus/core/ltx25_joint_sampler.hpp"
@@ -153,6 +154,9 @@ struct PipelineJob {
   std::filesystem::path work_dir;     // latent frames and mux intermediates of this job
   std::filesystem::path output_file;  // the mux's destination
   std::string ffmpeg{"ffmpeg"};       // the mux program, by path or name
+  // The job's adapters (ltx25_adapters.hpp), or none. The transformer's layers carry them as low-rank branches beside their own weights for the
+  // whole job, both passes; nothing of the checkpoint's weights is changed. Must outlive the run.
+  const AdapterProvider* adapters{nullptr};
 };
 
 // What the runner reports as it goes; the IPC layer maps these to the wire events.

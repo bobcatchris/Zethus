@@ -226,6 +226,23 @@ Result<BufferRef> StageOps::input_for(const LinearDevice& layer, const host::Buf
 }
 
 Status StageOps::linear(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows, const host::Buffer& dst, DType dst_type) {
+  if (Status s = linear_product(layer, src, rows, dst, dst_type); !s.ok()) return s;
+  return add_branches(layer, src, rows, dst, dst_type);
+}
+
+Status StageOps::add_branches(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows, const host::Buffer& dst, DType dst_type) {
+  return add_device_branches(*ctx, options.gemm_implementation, act, layer.branches, layer.in, layer.out, src, rows, dst, dst_type, branch_t);
+}
+
+Status StageOps::refill_branches(LinearDevice& device, const std::string& what, std::span<const LowRankFactors> factors) {
+  return fill_device_branches(*ctx, act, device.branches, what, device.out, device.in, factors, false, 0);
+}
+
+Status StageOps::prefetch_branches(LinearDevice& device, const std::string& what, std::span<const LowRankFactors> factors, std::uint64_t after_mark) {
+  return fill_device_branches(*ctx, act, device.standby.branches, what, device.out, device.in, factors, true, after_mark);
+}
+
+Status StageOps::linear_product(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows, const host::Buffer& dst, DType dst_type) {
   Result<BufferRef> input = input_for(layer, src, rows);
   if (!input) return std::move(input).take_error();
   if (layer.int8) return int8_product(layer, input.value(), rows, 0, layer.out, {&dst, 0}, dst_type);
@@ -904,6 +921,8 @@ Status StageOps::activate_layer(LinearDevice& device, const std::string& what, W
   }
   if (device.bias) device.bias.swap(standby.bias);
   if (device.bias_act) device.bias_act.swap(standby.bias_act);
+  // the adapters the layer carries from here on are the ones prefetched for it (the set it carried until now is the next one's buffers)
+  device.branches.swap(standby.branches);
   standby.kind = LinearDevice::Standby::Kind::None;
   return {};
 }

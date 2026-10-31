@@ -611,7 +611,16 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   // ---- cold load: the joint transformer
   phase("cold_load");
   const Clock::time_point cold_begun = Clock::now();
-  Result<Ltx25JointModel> model = Ltx25JointModel::create(context_, dims_.joint, job.activation, *weights_.joint);
+  // The job's adapters ride beside the transformer's layers for the whole job: the wrapping source answers every read of weights from the
+  // checkpoint's own and the adapters of each layer from the job's provider. The model keeps a pointer to its source, so the wrapper is declared
+  // before it and outlives it.
+  std::optional<AdaptedJointSource> adapted;
+  JointModelWeightSource* joint_source = weights_.joint;
+  if (job.adapters != nullptr) {
+    adapted.emplace(*weights_.joint, *job.adapters);
+    joint_source = &*adapted;
+  }
+  Result<Ltx25JointModel> model = Ltx25JointModel::create(context_, dims_.joint, job.activation, *joint_source);
   if (!model) return std::move(model).take_error();
   result.timings.cold_load_ms = ms_between(cold_begun, Clock::now());
   sample_vram();

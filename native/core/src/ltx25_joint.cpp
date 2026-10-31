@@ -106,6 +106,8 @@ Result<BlockQuantLinear> CrossWeightSource::linear_blockquant(CrossDirection, Cr
   return make_error(Errc::Unsupported, "this weight source supplies decoded values only");
 }
 
+Result<std::vector<LowRankFactors>> CrossWeightSource::adapters(CrossDirection, CrossLinearSlot) { return std::vector<LowRankFactors>{}; }
+
 GgufCrossSource::GgufCrossSource(const GgufFile& file, std::uint32_t block_index)
     : file_(file), prefix_("transformer_blocks." + std::to_string(block_index) + ".") {}
 
@@ -447,6 +449,13 @@ Status Ltx25JointBlock::Impl::reload(BlockWeightSource& video_weights, BlockWeig
           !s.ok()) {
         return s;
       }
+      Result<std::vector<LowRankFactors>> adapters = cross_weights.adapters(spec.direction, slot);
+      if (!adapters) {
+        Error e = std::move(adapters).take_error();
+        e.message = what + " adapters: " + e.message;
+        return e;
+      }
+      if (Status s = cross.refill_branches(spec.into->linears[i], what, adapters.value()); !s.ok()) return s;
     }
     for (const CrossVectorSlot slot : {CrossVectorSlot::QueryNorm, CrossVectorSlot::KeyNorm}) {
       const std::string what = strf("vector '%s.%s'", cross_module_name(spec.direction), cross_vector_slot_name(slot));
@@ -608,6 +617,13 @@ Status Ltx25JointBlock::Impl::prefetch(BlockWeightSource& video_weights, BlockWe
           !s.ok()) {
         return s;
       }
+      Result<std::vector<LowRankFactors>> adapters = cross_weights.adapters(spec.direction, slot);
+      if (!adapters) {
+        Error e = std::move(adapters).take_error();
+        e.message = what + " adapters: " + e.message;
+        return e;
+      }
+      if (Status s = cross.prefetch_branches(spec.into->linears[i], what, adapters.value(), after_mark); !s.ok()) return s;
     }
     std::vector<std::optional<host::Buffer>>& standby_norms = cross.standby.norms[spec.index];
     if (standby_norms.size() != spec.into->norms.size()) standby_norms.resize(spec.into->norms.size());
@@ -796,6 +812,14 @@ Result<Ltx25JointBlock> Ltx25JointBlock::create(host::Context& context, const Bl
       const LayerShape want = expected_shape(slot, cross, spec.query_width, spec.key_width);
       Result<LinearDevice> device = attention.upload_encoded_layer(what, layer.value(), want.out, want.in);
       if (!device) return std::move(device).take_error();
+      // the adapters that ride beside the layer (none unless the weight source is given some)
+      Result<std::vector<LowRankFactors>> adapters = cross_weights.adapters(spec.direction, slot);
+      if (!adapters) {
+        Error e = std::move(adapters).take_error();
+        e.message = what + " adapters: " + e.message;
+        return e;
+      }
+      if (Status s = attention.refill_branches(device.value(), what, adapters.value()); !s.ok()) return std::move(s).take_error();
       spec.into->linears.push_back(std::move(device).value());
     }  // the layer's host copy is gone here, before the next one is read
 

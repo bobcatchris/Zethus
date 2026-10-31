@@ -27,6 +27,8 @@ zethus_target_defaults(zethus_backend_host)
 add_library(zethus_ltx25 STATIC
     src/ltx25_weights.cpp
     src/ltx25_stage_ops.cpp
+    src/ltx25_branch.cpp
+    src/ltx25_adapters.cpp
     src/ltx25_dense.cpp
     src/ltx25_block.cpp
     src/ltx25_conditioning.cpp

@@ -235,6 +235,8 @@ Result<BlockQuantLinear> BlockWeightSource::linear_blockquant(LinearSlot) {
   return make_error(Errc::Unsupported, "this weight source supplies decoded values only");
 }
 
+Result<std::vector<LowRankFactors>> BlockWeightSource::adapters(LinearSlot) { return std::vector<LowRankFactors>{}; }
+
 Result<EncodedLinear> encode_linear_weights(const LinearWeights& w, DType storage) {
   if (storage != DType::F32 && storage != DType::BF16 && storage != DType::F16) {
     return make_error(Errc::Unsupported, strf("a layer is stored as F32, BF16 or F16, not %s", dtype_name(storage)));

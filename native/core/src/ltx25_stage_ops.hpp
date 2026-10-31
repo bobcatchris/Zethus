@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "ltx25_branch.hpp"
 #include "ltx25_device.hpp"
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/ltx25_block.hpp"
@@ -42,6 +43,11 @@ struct LinearDevice {
   std::optional<host::Buffer> wscale{};  // `{}` so that the layers built from a weight alone, `LinearDevice{weight, ..., group}`, are complete
   bool int8{false};                      // aggregates under GCC's -Wmissing-field-initializers
 
+  // A low-rank adapter beside the layer (Z-179, StageOps::add_branches): the layer's output gets `factor * B (A x)` added, A being [rank, in] and B
+  // [out, rank] in the activation type, x the layer's input as the layer received it (not its ConvRot rotation, not its int8 quantization). The
+  // layer's weight is untouched. The buffers are kept between uses and replaced only by a larger rank's.
+  using Branch = DeviceBranch;
+
   // Streaming ahead (StageOps::prefetch_layer, ABI 1.10): what the layer is to hold next, on its way to the device while the layer is in use.
   // The buffers are made by the first prefetch and kept. A layer that is int8 in the checkpoint waits as its rows and scales (Quantized) and
   // DEQUANT_INT8 forms the weight in `weight` from them when the layer is activated; any other layer waits as the weight itself (Encoded), in
@@ -56,7 +62,12 @@ struct LinearDevice {
     std::optional<std::size_t> blocks_cache;  // BlockQuant, when the blocks already sit in the resident cache: its index there
     std::optional<host::Buffer> bias;    // float32, when the layer has a bias
     std::optional<host::Buffer> bias_act;
+    // The adapters the layer is to carry next (StageOps::prefetch_branches): swapped with `branches` when the layer is activated.
+    std::vector<Branch> branches{};
   } standby{};
+
+  // The adapters beside the layer now, in stack order; none for a layer no adapter addresses.
+  std::vector<Branch> branches{};
 };
 
 class StageOps {
@@ -148,8 +159,25 @@ class StageOps {
   // rotated and quantized activation (an int8 [rows, in] buffer; its row scales are in `qscale`), computed once per source as well.
   Result<BufferRef> input_for(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows);
   // dst[rows, out] = input(src)[rows, in] . weight^T + bias, dst holding `dst_type`. A bias on a product stored in a narrow activation type
-  // is summed into the product before its one rounding (run_biased_gemm); a result in float32 gets the float32 bias added after it.
+  // is summed into the product before its one rounding (run_biased_gemm); a result in float32 gets the float32 bias added after it. The adapters
+  // beside the layer (LinearDevice::branches) are added to the finished product, one after the other (add_branches).
   Status linear(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows, const host::Buffer& dst, DType dst_type);
+  // The product and bias alone, without the adapters: what linear did before there were any.
+  Status linear_product(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows, const host::Buffer& dst, DType dst_type);
+
+  // ------------------------------------------------------------------------------------------ low-rank adapters (Z-179)
+  // For each of layer.branches in order: t[rows, rank] = src[rows, in] . A^T, then dst[rows, out] += factor * (t . B^T). Two products in the
+  // activation type (the reference's: the adapter's factors are cast to the model's type and the branch is an addmm onto the finished output),
+  // the second accumulating in float32 onto what `dst` holds with one rounding to `dst_type`. `src` is the input as the layer received it.
+  Status add_branches(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows, const host::Buffer& dst, DType dst_type);
+  // The adapters of `factors` written into the layer's own set (fill_device_branches): the layer's shape is checked against every adapter's
+  // before anything is written, a factor stored in another type than the activation's is converted on the host, and the copies are done at
+  // once (the context is idle) ...
+  Status refill_branches(LinearDevice& device, const std::string& what, std::span<const LowRankFactors> factors);
+  // ... and the adapters for the activation after next (streaming ahead), queued behind `after_mark` into the layer's standby set.
+  Status prefetch_branches(LinearDevice& device, const std::string& what, std::span<const LowRankFactors> factors, std::uint64_t after_mark);
+  // The scratch the first product of a branch writes ([rows, widest rank] in the activation type), grown to the largest asked for.
+  std::optional<host::Buffer> branch_t;
 
   // The layer as the weight source decoded it, checked against the shape the stage needs and uploaded (the host copy is the
   // caller's to drop). `what` names the layer in messages.

@@ -120,6 +120,8 @@ class CrossWeightSource {
   // The layer as a GGUF file stores it, for a device that forms the weights itself (see BlockWeightSource::linear_blockquant):
   // Unsupported for a source of decoded values and for a layer that is not a Q6_K one, and the caller reads linear_encoded.
   virtual Result<BlockQuantLinear> linear_blockquant(CrossDirection direction, CrossLinearSlot slot);
+  // The low-rank adapters that ride beside the layer, in stack order (see BlockWeightSource::adapters); none by default.
+  virtual Result<std::vector<LowRankFactors>> adapters(CrossDirection direction, CrossLinearSlot slot);
   virtual Result<std::vector<float>> vector(CrossDirection direction, CrossVectorSlot slot) = 0;
   // The stream's cross modulation table, [5, the stream's width] float32: scale and shift of a2v, scale and shift of v2a, gate.
   virtual Result<std::vector<float>> table(Stream stream) = 0;
@@ -312,6 +314,9 @@ class JointModelWeightSource {
   // A stream's own weights: its head layers, its output table, its blocks. Valid as long as the source.
   virtual ModelWeightSource& stream(Stream which) = 0;
   virtual Result<LinearWeights> cross_head_linear(Stream which, CrossHeadLinear slot) = 0;
+  // The low-rank adapters that ride beside one of the cross AdaLN heads' layers, in stack order (see BlockWeightSource::adapters); none by
+  // default.
+  virtual Result<std::vector<LowRankFactors>> cross_head_adapters(Stream which, CrossHeadLinear slot);
   // The cross attention's weights of block `index`; the source must stay valid until the block has been created.
   virtual Result<std::unique_ptr<CrossWeightSource>> cross_block(std::uint32_t index) = 0;
   // A hint: block `index` (both streams' weights and the cross attention's) is wanted soon. A source over a memory-mapped checkpoint has helper

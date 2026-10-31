@@ -61,6 +61,16 @@ Result<std::vector<float>> run_dense(host::Context& ctx, const std::string& gemm
       if (Status s = ctx.op(d, refs); !s.ok()) return std::move(s).take_error();
     }
   }
+  // the adapters beside the layer, added to the finished product from the input as it came (the head's layers run once a pass: the scratch is
+  // made here)
+  if (!layer.branches.empty()) {
+    std::optional<host::Buffer> scratch;
+    if (Status s = add_device_branches(ctx, gemm_implementation, act, layer.branches, layer.in, layer.out, src.value(), rows, dst.value(), act,
+                                       scratch);
+        !s.ok()) {
+      return std::move(s).take_error();
+    }
+  }
   if (Status s = ctx.synchronize(); !s.ok()) return std::move(s).take_error();
   std::vector<std::byte> bytes(static_cast<std::size_t>(out_bytes));
   if (Status s = ctx.download(dst.value(), 0, bytes); !s.ok()) return std::move(s).take_error();
@@ -109,6 +119,10 @@ Result<Dense> upload_dense(host::Context& ctx, DType act, const std::string& wha
   dense.out = w.out_features;
   dense.in = w.in_features;
   return dense;
+}
+
+Status attach_dense_branches(host::Context& ctx, DType act, const std::string& what, Dense& layer, std::span<const LowRankFactors> factors) {
+  return fill_device_branches(ctx, act, layer.branches, what, layer.out, layer.in, factors, false, 0);
 }
 
 }  // namespace zethus::ltx25::detail

@@ -611,6 +611,14 @@ zethus_add_test(ltx25_block_test
     LIBS zethus_ltx25
     DEPENDS zethus_backend_mock)
 
+# Low-rank adapters beside a block's layers (Z-179 item 4): the branch y = W x + factor * B (A x) on the mock plugin against the same block with the
+# adapters merged into its weights in double (ConvRot and plain layers, float32 and bfloat16, stacks, reload and rank changes, every refusal), and the
+# weight sources that ask for each layer's adapters by the checkpoint's own module name. No checkpoint, no GPU.
+zethus_add_test(ltx25_adapter_test
+    SOURCES models/ltx25_adapter_test.cpp
+    LIBS zethus_ltx25
+    DEPENDS zethus_backend_mock)
+
 # Q6_K layers through a block (StageOps' BlockQuant refill and standby) against the host decode of the same blocks.
 zethus_add_test(ltx25_blockquant_test
     SOURCES models/ltx25_blockquant_test.cpp
