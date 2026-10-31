@@ -17,6 +17,8 @@ binary, the real ``gpu_lease.py`` logic against a throwaway lock, and an injecte
      path carries a stamp, no sampler thread is left behind
   S  the daemon's own --self-test, run from a copy so the probe cannot touch the real queue: green twice in a row, green when
      its two fixture files do not share a clock tick, and nothing left in the queue it started in
+  G  a job's own output receipts (env values naming files under outputs/receipts/): a file the job wrote is preserved byte for byte;
+     a file it did NOT write (older than its start) is named stale in the receipt and not preserved in silence     [Z-226, Z-231]
 
 Findings carry the ticket they belong to in the check name. A finding that is filed on the BOARD and not fixed yet is listed in XFAIL
 below: it prints [XFAIL Z-nnn] and does not turn the probe red, so the CPU sweep (tools/ops/run_probes.py) stays a net for NEW
@@ -25,7 +27,7 @@ its line from XFAIL (deleting only ever makes the probe stricter; adding a line 
 the ticket marks a check that is flaky by nature (a race decides it): [FLAKY], either outcome is shown and neither turns it red.
 Exit: 0 no FAIL and no XPASS; 1 otherwise.
 Receipt: outputs/receipts/<stamp>_gpu_job_daemon_probe.json
-Options: --only VFLTEOQZS (groups, default all)   --fast (skip the groups that wait on a timeout: O)
+Options: --only VFLTEOQZSG (groups, default all)   --fast (skip the groups that wait on a timeout: O)
          --daemon PATH (default: this tree's file, uncommitted edits included)   --ref REV (a committed revision, e.g. HEAD: what is on main)
          --strict (every XFAIL reads as a FAIL: the raw state of the daemon, the owners' fix list)
 """
@@ -73,6 +75,12 @@ XFAIL: dict[str, str] = {
     # on main and are removed from this table per the protocol (an XPASS is red until its line is
     # deleted in the change that fixes it). S1 stays: flaky by nature, either outcome allowed.
     "S1": "~Z-213",                                            # "~" = flaky by nature: the race decides, either outcome is allowed (FLAKY), never red
+    # Z-231 daemon half (ZCode-2): the copy guard (Z-226) preserves ANY file the env names, so a job that did not write it hands the
+    # previous run's bytes on under its own name (the 06:41 _006 receipt read the 07:22 set that way). The fix: a file older than
+    # the job's start is not copied; the receipt names it under job_outputs_stale. Delete these three lines in the fixing change.
+    "G2": "Z-231",
+    "G3": "Z-231",
+    "G8": "Z-231",
 }
 STRICT = False
 
@@ -263,6 +271,34 @@ def group_v(scratch: Path, src: Path) -> None:
         t.close()
 
 
+# F7's child: one process per zone (TZ is read at start), the eight plugin/source offsets run through the daemon's own execute().
+F7_ZONES = (("UTC", "UTC0"), ("US-Central", "CST6CDT"), ("Hawaii", "HST10"), ("Fiji", "FJT-12"))
+F7_RUNNER = r'''
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import gpu_job_daemon as D
+base = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+root = Path(sys.argv[3])
+cases = json.loads(Path(sys.argv[4]).read_text(encoding="utf-8"))
+src, plug = root / "f7_kernel.cu", root / "f7_plugin.dll"
+src.write_text("kernel\n", encoding="ascii")
+plug.write_text("plugin\n", encoding="ascii")
+anchor = Path(base["binary"]["path"]).stat().st_mtime - 5 * 86400        # the source is older than the binary: freshness passes
+rows = []
+for c in cases:
+    os.utime(src, (anchor, anchor))
+    os.utime(plug, (anchor + c["delta_s"], anchor + c["delta_s"]))
+    job = json.loads(json.dumps(base))
+    job["job_id"] = c["id"]
+    job["binary"]["sources_globs"] = [str(src).replace("\\", "/")]
+    job["binary"]["plugin_globs"] = [str(plug).replace("\\", "/")]
+    r = D.execute(job, lease=object(), sampler=lambda pid: (0.0, 0.0))
+    rows.append({"id": c["id"], "stage": r.get("stage"), "stale": r.get("native_plugin_older_than_sources")})
+print(json.dumps(rows))
+'''
+
+
 # ============================================================================================ F
 def group_f(scratch: Path, src: Path) -> None:
     t = Tree(scratch, "f", src)
@@ -303,6 +339,26 @@ def group_f(scratch: Path, src: Path) -> None:
             ok, why = holds(lambda: D.verify_freshness(job).get("ok") is True)
             note("F6 a glob that matches nothing passes freshness", "a typo in sources_globs protects nothing and the receipt does not say how many files matched"
                  if ok else "refused")
+        # ---- F7 (Z-226): the plugin-against-source comparison is raw mtimes - no time zone can move it. The first Stage 1 rerun failed on a
+        # phantom: the newest source's mtime_utc STRING was read back as local time, so on a UTC-minus machine a source looked hours in the
+        # future and every fresh plugin read stale. TZ is read when a process starts, so each zone is a fresh process; all four must give
+        # the same eight verdicts: a plugin 1, 3, 6 and 12 hours newer than the newest source reads fresh, the same older reads stale.
+        cases = [{"id": f"f7_{'new' if sign > 0 else 'old'}{hours}h", "delta_s": sign * hours * 3600} for hours in (1, 3, 6, 12) for sign in (1, -1)]
+        (t.root / "f7_runner.py").write_text(F7_RUNNER, encoding="utf-8")
+        (t.root / "f7_cases.json").write_text(json.dumps(cases), encoding="utf-8")
+        (t.root / "f7_job.json").write_text(json.dumps(t.job("f7_base")), encoding="utf-8")
+        for letter, (label, zone) in zip("abcd", F7_ZONES):
+            ran = subprocess.run([PY, str(t.root / "f7_runner.py"), str(t.ops), str(t.root / "f7_job.json"), str(t.root), str(t.root / "f7_cases.json")],
+                                 capture_output=True, text=True, timeout=300, env=dict(os.environ, TZ=zone, PYTHONIOENCODING="utf-8"))
+            try:
+                rows = json.loads(ran.stdout.strip().splitlines()[-1])
+            except Exception:                                  # noqa: BLE001 - a runner that died is a failed check naming why
+                rows = []
+            wrong = [r["id"] for r in rows if r.get("stage") is not None or r.get("stale") is not r["id"].startswith("f7_old")]
+            check(f"F7{letter} zone {label} (TZ={zone}): a plugin 1/3/6/12 h newer than the newest source reads fresh and the same older reads stale",
+                  len(rows) == len(cases) and not wrong,
+                  f"{len(rows)}/{len(cases)} verdicts" + (f"; wrong: {', '.join(wrong)}" if wrong else "")
+                  + ("" if rows else f"; runner: rc {ran.returncode} {(ran.stderr or ran.stdout)[-200:]!r}"))
     finally:
         t.close()
 
@@ -719,12 +775,92 @@ def group_s(scratch: Path, src: Path) -> None:
         t.close()
 
 
-GROUPS = {"V": group_v, "F": group_f, "L": group_l, "T": group_t, "E": group_e, "O": group_o, "Q": group_q, "Z": group_z, "S": group_s}
+# ============================================================================================ G
+def group_g(scratch: Path, src: Path) -> None:
+    """A job's own output receipts. The child writes ONE fixed path per env value, so the daemon copies it beside its receipt (Z-226).
+    The copy must be what THIS job wrote: a file older than the job's start was written by an earlier run, and keeping it under this
+    job's name is the 06:41 _006 / 07:22 set mix-up. Such a file is named under job_outputs_stale instead (Z-231)."""
+    t = Tree(scratch, "g", src)
+    try:
+        D = t.D
+        lease = FakeLease()
+        out = t.root / "outputs" / "receipts"
+        out.mkdir(parents=True)
+
+        def writer(index: int, text: str, tail: str = "") -> str:
+            return (f"import os, pathlib; pathlib.Path(os.environ['ZETHUS_PROBE_OUT{index}']).write_text({text!r}, encoding='utf-8'); "
+                    f"print('[  PASSED  ] wrote'){tail}")
+
+        def run(job_id: str, code: str, files: list[Path], **over) -> dict:
+            env = {f"ZETHUS_PROBE_OUT{i}": str(f) for i, f in enumerate(files)}
+            return D.execute(t.job(job_id, code, env=env, **over), lease=lease, sampler=no_gpu)
+
+        def copies(r: dict) -> list[Path]:
+            return [Path(c) if Path(c).is_absolute() else t.root / c for c in (r.get("job_outputs_preserved") or [])]
+
+        def stale_names(r: dict) -> list[str]:
+            return [str(e.get("path", "")) if isinstance(e, dict) else str(e) for e in (r.get("job_outputs_stale") or [])]
+
+        def age(path: Path, seconds: float) -> None:
+            then = time.time() - seconds
+            os.utime(path, (then, then))
+
+        perf = out / "gguf_perf.json"
+        # ---- G1: a job that writes in its first moments is preserved byte for byte, five back to back (a clock-tick slack must not call it stale)
+        bad = []
+        for n in range(5):
+            text = '{"run": %d, "denoise_mean_s": %d.25}' % (n, 12 + n)
+            r = run(f"g_write_{n}", writer(0, text), [perf])
+            got = copies(r)
+            if not (len(got) == 1 and got[0].is_file() and got[0].read_text(encoding="utf-8") == text and not stale_names(r)):
+                bad.append(f"run {n}: copies {[c.name for c in got]}, stale {stale_names(r)}")
+        check("G1 a job that writes the file it was told about gets a byte-equal copy under its own name and no stale mark (five runs back to back)",
+              not bad, "; ".join(bad) or f"last copy {got[0].name}")
+        # ---- G2/G3: the earlier run's file, an hour old, not written by this job
+        age(perf, 3600)
+        r = run("g_idle_010", "print('[  PASSED  ] idle')", [perf])
+        check("G2 a file the job did not write (an hour older than its start) is not preserved under the job's name", not copies(r),
+              f"preserved: {[c.name for c in copies(r)]}")
+        check("G3 the receipt names that file under job_outputs_stale, so a verdict can refuse it by name", any(perf.name in n for n in stale_names(r)),
+              f"job_outputs_stale: {r.get('job_outputs_stale')!r}")
+        # ---- G4: the same bytes written again are this job's write (the mtime decides, not the content)
+        same = perf.read_text(encoding="utf-8")
+        age(perf, 3600)
+        r = run("g_same_011", writer(0, same), [perf])
+        got = copies(r)
+        check("G4 a job that writes the SAME bytes again is preserved and not stale (the guard judges the write, not the content)",
+              len(got) == 1 and got[0].is_file() and got[0].read_text(encoding="utf-8") == same and not stale_names(r),
+              f"copies {[c.name for c in got]}, stale {stale_names(r)}")
+        # ---- G5: a run that fails after writing keeps its evidence
+        r = run("g_fail_012", writer(0, '{"run": "failed"}', "; raise SystemExit(3)"), [perf])
+        got = copies(r)
+        check("G5 a job that writes and then fails (exit 3) still has its file preserved, outcome failed",
+              r.get("outcome") != "pass" and len(got) == 1 and got[0].is_file() and got[0].read_text(encoding="utf-8") == '{"run": "failed"}',
+              f"outcome {r.get('outcome')}, copies {[c.name for c in got]}")
+        # ---- G7: a file that is not there is neither preserved nor stale
+        gone = out / "never_written.json"
+        r = run("g_none_013", "print('[  PASSED  ] idle')", [gone])
+        check("G7 a named file that does not exist is neither preserved nor called stale", not copies(r) and not stale_names(r),
+              f"preserved {r.get('job_outputs_preserved')!r}, stale {r.get('job_outputs_stale')!r}")
+        # ---- G8: two named files, one written and one an hour old: only the written one is kept, the other is named
+        old, new = out / "from_before.json", out / "from_now.json"
+        old.write_text('{"run": "before"}', encoding="utf-8")
+        age(old, 3600)
+        r = run("g_mixed_014", writer(1, '{"run": "now"}'), [old, new])
+        got = copies(r)
+        check("G8 of two named files, the one the job wrote is preserved and the hour-old one is named stale",
+              [c.read_text(encoding="utf-8") for c in got] == ['{"run": "now"}'] and any(old.name in n for n in stale_names(r)),
+              f"copies {[c.name for c in got]}, stale {stale_names(r)}")
+    finally:
+        t.close()
+
+
+GROUPS = {"V": group_v, "F": group_f, "L": group_l, "T": group_t, "E": group_e, "O": group_o, "Q": group_q, "Z": group_z, "S": group_s, "G": group_g}
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--only", default="VFLTEOQZS")
+    ap.add_argument("--only", default="VFLTEOQZSG")
     ap.add_argument("--fast", action="store_true")
     ap.add_argument("--daemon", default=str(ROOT / "tools" / "ops" / "gpu_job_daemon.py"))
     ap.add_argument("--ref", default=None, help="probe the daemon as committed at this revision instead of the working-tree file")
