@@ -32,7 +32,7 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from . import config
 from .engine.worker import ZethusHardwareLock, entry as worker_entry, kill_orphan_workers
@@ -275,6 +275,53 @@ class LoraRef(BaseModel):
     weight: float = Field(1.0, ge=-1.0, le=2.0, description="adapter weight from -1.0 to 2.0")
 
 
+# Z-246: the door's grammar for `resolution`. Every size the Studio and the catalogue publish
+# is a multiple of 16 (the video presets 832x480, 480x832, 640x640, 768x576, 832x352; image
+# shapes snap to 32), and 4096 is the Studio's own hard side bound (imageShape.ts, MAX_SIDE).
+# A value off that grid would be snapped by the engine to a different picture without a word,
+# so the door refuses it here instead; a caller that wants the family's snapped size asks for
+# one on the grid. The caps are ZCode-1's pick (the row asked the owner), as Z-224's were:
+# Argon may move them.
+#
+# The step is NOT enforced on a repaint: that request is sized to the picture it repaints
+# (`mask_png` / `base_image_url`), `resolution` is ignored there, and the Studio sends the
+# base picture's own size - a photo need not sit on the render grid. The grammar and the
+# bounds still apply, so an unreadable string is refused everywhere.
+RESOLUTION_MIN_SIDE = 64
+RESOLUTION_MAX_SIDE = 4096
+RESOLUTION_STEP = 16
+
+
+def parse_resolution(value: str, *, step: bool = True) -> tuple[int, int]:
+    """Read a request's ``resolution`` under the door's grammar (Z-246).
+
+    ``W x H`` - two whole numbers around one ``x``; spaces around it are tolerated and case
+    is ignored, so ``" 1280 x 720 "`` is the request ``1280x720``. Each side is a whole number
+    in ``RESOLUTION_MIN_SIDE..RESOLUTION_MAX_SIDE`` (64 to 4096) and, unless ``step`` is off, a
+    multiple of ``RESOLUTION_STEP`` (16). Anything else raises ``ValueError`` with the reason
+    and the door answers 422 - an unreadable string is refused rather than replaced by the
+    family's default size without a word. The engine's own per-family snap
+    (``FAMILY_SPECS[*]["size_snap"]``) still applies to a value that passes, and the result's
+    width/height says what ran. ``step=False`` is for a repaint, whose size the base picture
+    decides (see above).
+    """
+    text = str(value if value is not None else "").strip().lower()
+    left, sep, right = text.partition("x")
+    width_text, height_text = left.strip(), right.strip()
+    if not sep or not width_text.isdigit() or not height_text.isdigit():
+        raise ValueError(f"resolution {value!r} must be 'WxH' with two whole numbers around "
+                         f"one 'x' (e.g. 832x480)")
+    width, height = int(width_text), int(height_text)
+    for name, side in (("width", width), ("height", height)):
+        if not RESOLUTION_MIN_SIDE <= side <= RESOLUTION_MAX_SIDE:
+            raise ValueError(f"resolution {width}x{height}: {name} {side} is outside "
+                             f"{RESOLUTION_MIN_SIDE}..{RESOLUTION_MAX_SIDE}")
+        if step and side % RESOLUTION_STEP:
+            raise ValueError(f"resolution {width}x{height}: {name} {side} is not a multiple "
+                             f"of {RESOLUTION_STEP} (the engine's size grid)")
+    return width, height
+
+
 # -----------------------------------------------------------------------------------------------
 class GenerateRequest(BaseModel):
     model_id: str = Field(..., description="checkpoint id from GET /api/v1/models")
@@ -288,6 +335,8 @@ class GenerateRequest(BaseModel):
     # 8-52 range and matches the core's own cfg window (0-100, ipc_engine.cpp).
     steps: int | None = Field(None, ge=0, le=100,
                               description="None/0 = the family's own step count; 1-100 is a real override")
+    # Z-246: WxH, two whole numbers, 64..4096 each on a 16 px step (parse_resolution); the
+    # value is normalised, so the job carries the canonical string the engine reads.
     resolution: str = "1280x720"
     seed: int | None = 42
     cfg: float | None = Field(None, ge=0.0, le=100.0,
@@ -333,6 +382,18 @@ class GenerateRequest(BaseModel):
         None,
         description="optional stacked LoRA adapters, up to 3: [{'id': ..., 'weight': ...}] with weight -1.0 to 2.0",
     )
+
+    @model_validator(mode="after")
+    def _resolution_grammar(self):
+        """Z-246: the door refuses anything but WxH in bounds (see ``parse_resolution``)
+        instead of letting the family's default size replace an unreadable string without a
+        word, and normalises the value so the job carries the canonical string. A repaint is
+        sized to its base picture, so the step is not imposed on its ``resolution`` - the
+        Studio sends the photo's own size there and the engine ignores the field."""
+        repaint = bool(self.mask_png or self.base_image_url)
+        width, height = parse_resolution(self.resolution, step=not repaint)
+        self.resolution = f"{width}x{height}"
+        return self
 
 
 class UpscaleRequest(BaseModel):
