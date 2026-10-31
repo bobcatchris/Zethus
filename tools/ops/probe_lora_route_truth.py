@@ -28,8 +28,14 @@ Groups (a live group is skipped, loudly, when no fresh core is built; --require-
                 (what a connected core gives the gateway, Z-216) it says "applies" only for an adapter the core fits and
                 names the refusal for one it does not (U1b, needs a fresh core); an empty stack gets no claim and no note
   L  live door  the gate, the refusal sentences, the other refusals `routeLimits.ts` mirrors (camera, cfg, denoise,
-                negative), every real adapter against the door, the drawer's "This model" offering against the door
+                negative), every real adapter against the door, the drawer's "This model" offering against the door - asked
+                with the core's verdict on each adapter's row (what a connected core gives the gateway) and without one
+                (L5, L5b, L5c: the filter subtracts the refused, never accuses the unasked, and belongs to "This model" alone)
   R  resolve    the catalogue's id for each core family's checkpoint, resolved by the live core
+
+The live core is the newest built one that is fresh AND has the mock backend library beside it (S8 holds that rule: a core-only
+build exits at once on `--backend mock`, and on 2026-10-31 such a build, being the newest fresh one, took both live groups out
+under a GREEN verdict). A core that dies at once says why in the skip line.
 
 Findings filed on the BOARD and not yet fixed are listed in XFAIL by check id (the same contract as the daemon audit
 probe): a failing id prints [XFAIL Z-nnn] and is not red, the same id passing is [XPASS] and IS red (the fixer deletes
@@ -54,6 +60,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from datetime import datetime
@@ -69,8 +76,8 @@ import core_freshness  # noqa: E402  (tools/ops/core_freshness.py: the lineage r
 
 # findings on the BOARD that are not fixed yet: check id -> ticket ("~Z-nnn" = flaky by nature, either outcome allowed)
 XFAIL: dict[str, str] = {
-    "L5": "Z-216",                      # the drawer offers adapters, under "This model", that the core refuses at its door
-}                                       # (U2b / Z-234 left this table when `a8aacbd` made an empty stack owe no door note)
+}                                       # (U2b / Z-234 left this table when `a8aacbd` made an empty stack owe no door note;
+                                        #  L5 / Z-216 left it when the offers query carried the core's verdicts and read green)
 STRICT = False
 RESULTS: list[dict] = []
 NOTES: list[str] = []
@@ -282,20 +289,69 @@ def core_fresh(exe: Path) -> tuple[bool, str, str]:
     return bool(verdict.fresh), verdict.built_from, verdict.reason
 
 
+MOCK_LIBRARY = "zethus_backend_mock.dll"      # `serve --backend mock` loads it from --plugin-dir, which the probe sets to the exe's folder
+
+
 def pick_core(explicit: str | None, allow_stale: bool) -> tuple[Path | None, dict, str | None]:
-    """The core to ask: (exe, what the receipt says about it, why there is none). The first candidate that is fresh or, with
-    --allow-stale-core, the first that exists."""
-    info: dict = {}
+    """The core to ask: (exe, what the receipt says about it, why there is none). The first candidate that can serve the mock
+    backend (its library sits beside it: a core-only build has none) and is fresh or, with --allow-stale-core, exists. A core that
+    cannot serve is passed over and never chosen: on 2026-10-31 the newest fresh core was a core-only build whose door exited at
+    once, so both live groups (L, R) went missing under a GREEN verdict for as long as that build was the newest."""
+    first: dict = {}
     for cand in core_candidates(explicit):
         fresh, commit, why = core_fresh(cand)
+        serves = (cand.parent / MOCK_LIBRARY).is_file()   # S8 holds this line: a picker that stops asking is a probe that stops looking
+        if not serves:
+            why = "; ".join(filter(None, [why, f"no {MOCK_LIBRARY} beside it, so it cannot serve --backend mock (a core-only build)"]))
         info = {"exe": str(cand), "built_from": commit, "fresh": fresh, "why_not": why}
-        if fresh or allow_stale:
+        if serves and (fresh or allow_stale):
             return cand, info, None
-    if info:
-        return None, info, f"the newest core ({info['exe']}) is stale: {info['why_not']}"
+        first = first or info                      # what the receipt reports when nothing is usable: the newest one passed over
+    if first:
+        return None, first, f"the newest core ({first['exe']}) cannot be asked: {first['why_not']}"
     if explicit:
-        return None, info, f"--core names a file that does not exist: {explicit}"
-    return None, info, "no zethus-core.exe is built under Temp/ (build: powershell -File native\\tools\\build.ps1)"
+        return None, {}, f"--core names a file that does not exist: {explicit}"
+    return None, {}, "no zethus-core.exe is built under Temp/ (build: powershell -File native\\tools\\build.ps1)"
+
+
+def picker_selftest() -> tuple[bool, str]:
+    """pick_core against real files in a scratch folder (the freshness rule stubbed: it needs a real binary). A core with no mock
+    library beside it is refused by name even when it is the newest and fresh, --allow-stale-core does not let it through, a core
+    with the library is taken, and with the unusable one listed first the usable one behind it is chosen (the 2026-10-31 case)."""
+    global core_fresh, core_candidates
+    real_fresh, real_candidates = core_fresh, core_candidates
+    problems: list[str] = []
+    try:
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+            bare, full = Path(tmp, "bare", "bin") / "zethus-core.exe", Path(tmp, "full", "bin") / "zethus-core.exe"
+            for exe in (bare, full):
+                exe.parent.mkdir(parents=True)
+                exe.write_bytes(b"MZ")
+            (full.parent / MOCK_LIBRARY).write_bytes(b"MZ")
+            core_candidates = lambda explicit: [Path(explicit)] if explicit else [bare, full]
+            core_fresh = lambda exe: (True, "feedface0000", "")
+            got, _, why = pick_core(str(bare), False)
+            if got is not None or MOCK_LIBRARY not in (why or ""):
+                problems.append("a fresh core with no mock library beside it was not refused by name")
+            got, _, why = pick_core(str(bare), True)
+            if got is not None:
+                problems.append("--allow-stale-core let a core that cannot serve through")
+            got, _, why = pick_core(str(full), False)
+            if got != full or why:
+                problems.append("a fresh core with its mock library was refused")
+            got, _, why = pick_core(None, False)
+            if got != full:
+                problems.append(f"with the core-only build listed first the usable one behind it was not chosen (got {got})")
+            core_fresh = lambda exe: (False, "feedface0000", "built before a change to native/")
+            got, _, why = pick_core(None, False)
+            if got is not None:
+                problems.append("a stale core was taken without --allow-stale-core")
+            got, _, why = pick_core(None, True)
+            if got != full:
+                problems.append(f"--allow-stale-core did not take the first stale core that can serve (got {got})")
+    finally:
+        core_fresh, core_candidates = real_fresh, real_candidates
+    return not problems, "; ".join(problems)
 
 
 def core_verdict(exe: Path, ckpts: Path, adapter_id: str, family: str) -> dict | None:
@@ -340,10 +396,12 @@ class Door:
         P.PIPE_BASE = self.base
         env = dict(os.environ, ZETHUS_CKPTS_DIR=str(self.ckpts))
         env.pop("ZETHUS_GPU_LEASE_HELD", None)
-        self.proc = subprocess.Popen(
-            [str(self.exe), "serve", "--pipe-base", self.base, "--backend", "mock", "--plugin-dir", str(self.exe.parent),
-             "--manifests", str(self.manifests), "--quiet"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=str(ROOT), env=env)
+        self._stderr_path = SCRATCH / f"{self.base}.stderr.txt"      # what a core that dies at once said (it was thrown away before)
+        with open(self._stderr_path, "wb") as err:
+            self.proc = subprocess.Popen(
+                [str(self.exe), "serve", "--pipe-base", self.base, "--backend", "mock", "--plugin-dir", str(self.exe.parent),
+                 "--manifests", str(self.manifests), "--quiet"],
+                stdout=subprocess.DEVNULL, stderr=err, cwd=str(ROOT), env=env)
         atexit.register(self.stop)
 
         def watch():
@@ -363,7 +421,11 @@ class Door:
         error = "no answer"
         for _ in range(80):
             if self.proc.poll() is not None:
-                return f"the core exited at once (code {self.proc.returncode})"
+                said = ""
+                with contextlib.suppress(OSError):
+                    lines = [ln.strip() for ln in self._stderr_path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+                    said = lines[-1][:240] if lines else ""
+                return f"the core exited at once (code {self.proc.returncode})" + (f": {said}" if said else "")
             try:
                 self.client = ZethusCoreClient.connect(timeout_s=2.0)
                 return None
@@ -385,6 +447,8 @@ class Door:
                 self.proc.wait(timeout=10)
             except Exception:
                 pass
+        with contextlib.suppress(OSError, AttributeError):
+            self._stderr_path.unlink()
 
     @property
     def capabilities(self) -> dict[str, str]:
@@ -592,6 +656,9 @@ def main() -> int:
               "; ".join(bad_class))
         check("S7 the id the gateway sends for each core family's main checkpoint is one the core's id resolution accepts", not bad_resolve,
               "; ".join(bad_resolve))
+        picked_ok, picked_detail = picker_selftest()
+        check("S8 the live core is chosen among cores that can serve the mock backend: a core-only build is passed over, never chosen "
+              "(the one that took both live groups out under a GREEN verdict on 2026-10-31)", picked_ok, picked_detail)
 
     # ---------------------------------------------------------------------------------------------- U
     if "U" in groups:
@@ -832,17 +899,53 @@ def run_live(door: Door, src: CoreSource, ui, models, checkpoints, adapters, gro
         check("L4b every adapter ends in a clean verdict (passed or refused), none in a failure the probe cannot read", not unexpected,
               "; ".join(f"{k}: {verdict_by_adapter[k]['reason'][:80]}" for k in unexpected[:4]))
 
-        offered = []
+        # What a connected core gives the gateway is a verdict on each adapter's catalogue row (`core_verdicts`, Z-216), and what the drawer
+        # offers is `filterLoras` over those rows. This core has just answered for every adapter (the door, and inspect-adapter where it has
+        # one: L4 holds the two together), so those answers go onto the rows and the real filter is asked. With none attached the drawer
+        # keeps all 39 the folder table calls a fit - the absence of an answer is not a refusal - and that unanswered reading is what L5
+        # used to judge: no change to the drawer could ever have satisfied it (`3b6c956` moved the door filter into filterLoras, and L5
+        # still read 39). The unanswered reading stays as L5c's other half.
+        def answer(adapter_id: str) -> dict:
+            door_said = verdict_by_adapter[adapter_id]
+            fit = (inspected[adapter_id] == "fits") if inspected.get(adapter_id) is not None else door_said["door"] == "passed"
+            return {"ltx25_distilled": {"fit": fit, "reason": "" if fit else door_said["reason"][:240]}}
+
+        answered = {a["model_id"]: answer(a["model_id"]) for a in adapters}
+        unasked_offer: list[str] = []
+        unasked_all: list[str] = []
+        offered: list[str] = []
+        answered_all: list[str] = []
+        studio_said = "the studio was not asked"
         if ui:
-            offer = {(o["family"], o["scope"]): o["ids"] for o in ui["offers"]}
-            offered = offer[("ltx25_distilled", "family")]
+            unasked = {(o["family"], o["scope"]): o["ids"] for o in ui["offers"]}
+            unasked_offer, unasked_all = unasked[("ltx25_distilled", "family")], unasked[("ltx25_distilled", "all")]
+            asked_again = run_studio({"models": models, "offers": [
+                {"family": "ltx25_distilled", "scope": "family", "verdicts": answered, "tag": "verdict"},
+                {"family": "ltx25_distilled", "scope": "all", "verdicts": answered, "tag": "verdict"}]})
+            if asked_again is None:
+                studio_said = "the studio did not answer the question with the core's verdicts attached (see above)"
+            else:
+                studio_said = ""
+                got = {(o["family"], o["scope"]): o["ids"] for o in asked_again["offers"]}
+                offered, answered_all = got[("ltx25_distilled", "family")], got[("ltx25_distilled", "all")]
+        EXTRA["offers_ltx25_distilled"] = {"with_core_verdicts": offered, "without_verdicts": unasked_offer,
+                                           "all_scope_count": len(answered_all), "core_fits": sorted(
+                                               a["model_id"] for a in adapters if verdict_by_adapter[a["model_id"]]["door"] == "passed")}
         refused_offered = [i for i in offered if verdict_by_adapter.get(i, {}).get("door") != "passed"]
-        check(f"L5 every adapter the drawer offers under \"This model\" for ltx25_distilled ({len(offered)}) passes the core's door",
+        check(f"L5 with the core's verdict on each adapter's row, every adapter the drawer offers under \"This model\" for ltx25_distilled "
+              f"({len(offered)}) passes the core's door",
               bool(offered) and not refused_offered,
-              f"{len(refused_offered)} offered and refused: " + "; ".join(
+              studio_said or f"{len(refused_offered)} offered and refused: " + "; ".join(
                   f"{i} ({verdict_by_adapter[i]['reason'][:70]})" for i in refused_offered[:4]))
         outside = [a["model_id"] for a in adapters if a["model_id"] not in set(offered) and verdict_by_adapter[a["model_id"]]["door"] == "passed"]
-        check("L5b nothing the core would take is hidden by the \"This model\" scope", not outside, f"hidden but fits: {outside[:5]}")
+        check("L5b nothing the core would take is hidden by the \"This model\" scope (verdicts attached)", not outside and bool(offered),
+              studio_said or f"hidden but fits: {outside[:5]}")
+        wrongly_added = [i for i in offered if i not in set(unasked_offer)]
+        check("L5c the door filter belongs to \"This model\" alone and only subtracts: with no verdict on the rows the drawer offers every "
+              f"adapter it offers with them ({len(unasked_offer)} against {len(offered)}), and \"All\" lists the same {len(answered_all)} either way",
+              bool(unasked_offer) and not wrongly_added and answered_all == unasked_all and bool(answered_all),
+              studio_said or (f"offered only with verdicts: {wrongly_added[:4]}" if wrongly_added else
+                              f"'All' differs: {len(unasked_all)} unanswered, {len(answered_all)} answered"))
 
         # the other refusals routeLimits.ts mirrors, family by family
         if ui:

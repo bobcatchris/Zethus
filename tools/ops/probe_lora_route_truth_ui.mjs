@@ -14,7 +14,11 @@
 //               on that route. `verdicts` ({ adapterId: { family: { fit, reason } } }) is what the gateway attaches to the
 //               catalogue's LoRA rows when a core has answered (`core_verdicts`, Z-216); without it the rows carry none.
 //               `tag` is echoed back so one request can hold the same checkpoint rendered both ways.
-//   offers      [{ family, scope }]             -> filterLoras(models, { family, scope })
+//   offers      [{ family, scope, verdicts?, tag? }]  -> filterLoras(models, { family, scope }). `verdicts` is the same map the
+//               drawers take: what a connected core has told the gateway about each adapter, attached to the catalogue's rows
+//               before the filter runs (Z-216). Without it every row is unasked and "This model" keeps all of them, because
+//               the absence of an answer is not a refusal; the door filter only has something to filter once rows carry answers.
+//               `tag` is echoed back.
 //
 // ZETHUS_PROBE_FRONTEND=<dir> points the bundle at a copy of frontend/ (the mutation runner uses it).
 // ZETHUS_PROBE_NODE_MODULES=<dir> names the frontend/node_modules to bundle against when this tree has none (a worktree).
@@ -140,8 +144,11 @@ for (const q of request.drawers ?? []) {
 }
 
 for (const q of request.offers ?? []) {
-  const list = ui.filterLoras(models, { family: q.family ?? null, scope: q.scope ?? "all" });
-  result.offers.push({ family: q.family ?? null, scope: q.scope ?? "all", ids: list.map((m) => m.model_id) });
+  const verdicts = q.verdicts ?? {};
+  const asAnswered = (m) =>
+    verdicts[m.model_id] ? { ...m, core_verdicts: { ...(m.core_verdicts ?? {}), ...verdicts[m.model_id] } } : m;
+  const list = ui.filterLoras(models.map(asAnswered), { family: q.family ?? null, scope: q.scope ?? "all" });
+  result.offers.push({ family: q.family ?? null, scope: q.scope ?? "all", tag: q.tag ?? null, ids: list.map((m) => m.model_id) });
 }
 
 process.stdout.write(JSON.stringify(result));
