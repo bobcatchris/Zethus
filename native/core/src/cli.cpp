@@ -759,6 +759,7 @@ void write_backends_json(const fs::path& directory, const std::vector<BackendRep
       w.key("version").value(r.description.version);
       w.key("build_libraries").value(r.description.build_libraries);
       w.key("device").value(r.description.device);
+      w.key("memory_counters").value(r.description.memory_counters);  // ABI 1.16: Context::device_memory() answers, rather than Unsupported
       w.key("gemm").begin_array();
       for (const host::GemmImplementation& impl : r.gemm) {
         w.begin_object();
@@ -799,6 +800,9 @@ void write_backends_text(const fs::path& directory, const std::vector<BackendRep
     out << strf("%-8s vendor %s, %s, version %s\n", r.name.c_str(), d.vendor.c_str(),
                 d.device ? "runs on an accelerator" : "runs on the host", d.version.c_str());
     if (!d.build_libraries.empty()) out << "         built against: " << d.build_libraries << "\n";
+    out << "         " << (d.memory_counters ? "counts the device memory it holds (ABI 1.16 context_memory)"
+                                             : "does not count the device memory it holds (context_memory is Unsupported)")
+        << "\n";
     out << "         " << path_to_utf8(r.file) << "\n";
     for (const host::GemmImplementation& impl : r.gemm) {
       out << strf("         gemm %s  (library %s%s)\n", impl.name.c_str(), impl.library.c_str(),

@@ -1,5 +1,5 @@
 /*
- * Zethus backend plugin ABI, version 1.13.
+ * Zethus backend plugin ABI, version 1.16.
  *
  * A backend plugin is a shared library (zethus_backend_<name>.dll or libzethus_backend_<name>.so)
  * that exports exactly one symbol, zethus_backend_get_api. The host calls it with the ABI revision it
@@ -118,6 +118,12 @@
  *        decoded on a device is the layer a host decode would have uploaded. It uses the 1.1 fields of zethus_op_desc,
  *        so the descriptor and the function table did not change. A host that finds the kind Unsupported decodes on
  *        its own (zethus/formats/gguf.hpp is that computation).
+ *   1.16 context_memory, what a context holds on the device, counted by the plugin itself: the bytes live now, the most there have been
+ *        at once, and how many allocations and releases it has made. A host that wants to know what a model or a plan really occupies
+ *        otherwise has the sizes it asked for, taken on trust, or the free memory of the whole card, which counts every process. One
+ *        entry appended to the function table and one bit on describe's flags (ZETHUS_BACKEND_FLAG_MEMORY_COUNTERS), so a host reads
+ *        whether a backend counts without making a context. A backend that does not count answers ZETHUS_ERROR_UNSUPPORTED and
+ *        writes nothing: a zero is never how it says so. The rules are in the block above the function table.
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -130,7 +136,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 15u
+#define ZETHUS_ABI_VERSION_MINOR 16u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -221,7 +227,10 @@ typedef struct zethus_buffer_ref {
 
 /* ----------------------------------------------------------------------------------------- queries */
 
-enum { ZETHUS_BACKEND_FLAG_DEVICE = 1u /* executes on an accelerator, not a host reference */ };
+enum {
+  ZETHUS_BACKEND_FLAG_DEVICE = 1u,          /* executes on an accelerator, not a host reference */
+  ZETHUS_BACKEND_FLAG_MEMORY_COUNTERS = 2u  /* ABI 1.16: context_memory answers with the plugin's own counters; clear, it is UNSUPPORTED */
+};
 
 typedef struct zethus_backend_description {
   uint32_t struct_size;
@@ -270,6 +279,20 @@ typedef struct zethus_context_info {
   char runtime_version[32];    /* reported by the vendor runtime at run time */
   char library_versions[128];  /* reported by the vendor libraries at run time */
 } zethus_context_info;
+
+/* ABI 1.16, written by context_memory (what the counters count, and what they do not, is in the block above the function table). A caller
+   sets struct_size to at least ZETHUS_CONTEXT_MEMORY_SIZE_1_16; a later revision may append fields, and a callee writes only the ones it
+   knows. */
+#define ZETHUS_CONTEXT_MEMORY_SIZE_1_16 40u
+
+typedef struct zethus_context_memory {
+  uint32_t struct_size;
+  uint32_t reserved;    /* written 0 */
+  uint64_t live_bytes;  /* held now */
+  uint64_t peak_bytes;  /* the most live_bytes has been since the context was created: never reset, never below live_bytes */
+  uint64_t allocations; /* successful allocations since the context was created */
+  uint64_t frees;       /* successful releases since the context was created */
+} zethus_context_memory;
 
 /* ------------------------------------------------------------------------------------------- GEMM */
 
@@ -1060,6 +1083,34 @@ typedef struct zethus_op_desc {
  * the call waits for a free part of it when the copies in flight hold all of it), so a host with more bytes to move calls more often.
  */
 
+/*
+ * ABI 1.16. What a context holds on the device. context_memory writes the plugin's own bookkeeping to *out:
+ *
+ *   live_bytes   the device memory the plugin holds for the context now: the buffers behind its buffer_alloc handles that are not freed, and
+ *                whatever the plugin allocates for itself and keeps between calls (a workspace it grows, a table), in the sizes it asked the
+ *                vendor runtime for, not the rounded ones the runtime may reserve.
+ *   peak_bytes   the most live_bytes has been since the context was created. It never decreases and is never below live_bytes.
+ *   allocations  the successful allocations counted into live_bytes, since the context was created.
+ *   frees        the successful releases, since the context was created (allocations - frees is the number of blocks held now).
+ *
+ * A failed allocation counts nothing. Not counted: the workspaces the vendor libraries make for themselves, memory a kernel allocates
+ * outside the plugin's own allocation path, what the runtime reserves for the context, and host memory of any kind (the pinned ring that
+ * buffer_upload_async stages in is host memory). The numbers say what the plugin placed on the device, not what the card holds in all: a
+ * host that needs the card's total asks the driver, and a leak inside a vendor library stays invisible to them.
+ *
+ * The call reads the plugin's bookkeeping. It makes no vendor call and does not wait for queued work, so a host can ask between the rounds
+ * of a run without touching the stream. Like every call on a context it is serialised by the caller.
+ *
+ * Honest in both directions. A plugin that counts sets ZETHUS_BACKEND_FLAG_MEMORY_COUNTERS in describe's flags and answers every
+ * context_memory with ZETHUS_OK and the four fields written; a plugin that does not leaves the flag clear and answers
+ * ZETHUS_ERROR_UNSUPPORTED, so a caller's own bytes in *out survive the call. A zero is never how a plugin says that it cannot count. A null
+ * out or a struct_size below ZETHUS_CONTEXT_MEMORY_SIZE_1_16 is ZETHUS_ERROR_INVALID_ARGUMENT, a stale or foreign context
+ * ZETHUS_ERROR_INVALID_HANDLE. Whatever the status, struct_size is the caller's and stays; on any status but ZETHUS_OK nothing else of *out is
+ * touched. The shared kit (native/backends/common) also holds a counting plugin to what it can see: the counters are never below what the
+ * host's own buffer calls put on the context, and a plugin whose numbers contradict each other (a peak below the live bytes, more releases
+ * than allocations) is refused with ZETHUS_ERROR_INTERNAL, so a counter that counts nothing cannot pass for one that counts.
+ */
+
 /* ----------------------------------------------------------------------------------- function table */
 
 typedef struct zethus_backend_api {
@@ -1114,6 +1165,10 @@ typedef struct zethus_backend_api {
   zethus_status (*buffer_upload_async)(zethus_context* ctx, zethus_buffer dst, uint64_t dst_offset_bytes,
                                        const void* src, uint64_t size_bytes, uint64_t after_mark, zethus_error* err);
   zethus_status (*context_fence_uploads)(zethus_context* ctx, zethus_error* err);
+
+  /* ---- ABI 1.16. A host that only needs 1.15 never reads past context_fence_uploads. The rules are in the block above the table. ---- */
+
+  zethus_status (*context_memory)(zethus_context* ctx, zethus_context_memory* out, zethus_error* err);
 } zethus_backend_api;
 
 /*

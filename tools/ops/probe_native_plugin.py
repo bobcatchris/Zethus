@@ -14,6 +14,11 @@ source or CMake target (Z-071). Until that suite is registered, this probe is th
 
 A tree with no `Temp\build` of its own (a landing worktree is a fresh checkout) points the probe at another one with
 `ZETHUS_BUILD_ROOT=<dir holding the preset folders>`; without it such a tree skips, and a skip proves nothing.
+
+    python tools/ops/probe_native_plugin.py --build-root <dir holding the preset folders>
+
+does the same from the command line, for a caller that cannot set a variable (a LAND line's probe commands run without a shell). It beats
+the variable, and it never skips: a build root that was named and holds no mock plugin is a FAIL, not a probe that proved nothing.
 """
 import ctypes
 import os
@@ -22,7 +27,22 @@ from ctypes import POINTER, byref, c_char_p, c_double, c_int32, c_int64, c_uint3
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-_BUILD = Path(os.environ["ZETHUS_BUILD_ROOT"]) if os.environ.get("ZETHUS_BUILD_ROOT") else ROOT / "Temp" / "build"
+def _named_build_root() -> Path | None:
+    """`--build-root DIR` (or `--build-root=DIR`) from the command line; None when it was not given."""
+    args = sys.argv[1:]
+    for i, arg in enumerate(args):
+        if arg == "--build-root" and i + 1 < len(args):
+            return Path(args[i + 1])
+        if arg.startswith("--build-root="):
+            return Path(arg.split("=", 1)[1])
+    return None
+
+
+_NAMED_BUILD = _named_build_root()
+if _NAMED_BUILD is not None:
+    _BUILD = _NAMED_BUILD
+else:
+    _BUILD = Path(os.environ["ZETHUS_BUILD_ROOT"]) if os.environ.get("ZETHUS_BUILD_ROOT") else ROOT / "Temp" / "build"
 _PREFERRED = ("windows-msvc-release", "windows-msvc-hip-release", "windows-msvc-asan")
 _ALL = list(_BUILD.glob("*/bin/zethus_backend_mock.dll")) if _BUILD.is_dir() else []
 _CANDIDATES = sorted(_ALL, key=lambda p: (_PREFERRED.index(p.parent.parent.name) if p.parent.parent.name in _PREFERRED else 99, str(p)))
@@ -147,7 +167,7 @@ class ApiTable11(ctypes.Structure):
 
 # What ABI 1.10 appends after op_run: a mark on the stream, an upload ordered after a mark, and the fence that waits
 # for the uploads to land. A host that only needs 1.9 never reads past op_run, so ApiTable11 stays valid on a 1.10
-# plugin, and nothing after 1.10 appended to the table - 1.11 through 1.15 added operation kinds only.
+# plugin, and nothing after 1.10 appended to the table until 1.16 - 1.11 through 1.15 added operation kinds only.
 TABLE_FIELDS_1_10 = TABLE_FIELDS_1_1 + [
     ("context_mark", ctypes.CFUNCTYPE(c_int32, c_void_p, POINTER(c_uint64), ERROR_FN)),
     ("buffer_upload_async", ctypes.CFUNCTYPE(c_int32, c_void_p, c_uint64, c_uint64, c_void_p, c_uint64, c_uint64,
@@ -160,6 +180,31 @@ class ApiTable110(ctypes.Structure):
     """The 1.10 view: the 1.1 prefix plus op_check/op_run and the three upload entries."""
     _fields_ = [("struct_size", c_uint32), ("abi_major", c_uint32), ("abi_minor", c_uint32),
                 ("reserved", c_uint32)] + TABLE_FIELDS_1_10
+
+
+class ContextMemory(ctypes.Structure):
+    """zethus_context_memory (ABI 1.16, 40 bytes): what context_memory writes - the plugin's own count of the device memory
+    it holds for a context."""
+    _fields_ = [("struct_size", c_uint32), ("reserved", c_uint32), ("live_bytes", c_uint64), ("peak_bytes", c_uint64),
+                ("allocations", c_uint64), ("frees", c_uint64)]
+
+
+CONTEXT_MEMORY_SIZE_1_16 = 40  # ZETHUS_CONTEXT_MEMORY_SIZE_1_16
+BACKEND_FLAG_DEVICE, BACKEND_FLAG_MEMORY_COUNTERS = 1, 2  # describe's flag bits; the second is ABI 1.16
+INTERNAL = 8  # ZETHUS_ERROR_INTERNAL
+INVALID_HANDLE = 6  # ZETHUS_ERROR_INVALID_HANDLE
+
+# What ABI 1.16 appends after context_fence_uploads: the plugin's own device-memory counters. A host that only needs 1.15 never
+# reads past context_fence_uploads, so ApiTable110 stays valid on a 1.16 plugin up to that entry.
+TABLE_FIELDS_1_16 = TABLE_FIELDS_1_10 + [
+    ("context_memory", ctypes.CFUNCTYPE(c_int32, c_void_p, POINTER(ContextMemory), ERROR_FN)),
+]
+
+
+class ApiTable116(ctypes.Structure):
+    """The 1.16 view: the 1.10 table plus context_memory."""
+    _fields_ = [("struct_size", c_uint32), ("abi_major", c_uint32), ("abi_minor", c_uint32),
+                ("reserved", c_uint32)] + TABLE_FIELDS_1_16
 
 
 OP_ROW_NORM, OP_BIAS_ADD, OP_GELU_TANH, OP_SOFTMAX_ROWS, OP_HEADS_SPLIT, OP_HEADS_MERGE, OP_GATED_RESIDUAL = 1, 2, 3, 4, 5, 6, 7
@@ -241,9 +286,13 @@ def desc(m, n, k, at=F32, bt=F32, ct=F32, cm=F32, trans_a=0, trans_b=0, lda=None
 
 
 def main():
+    if DLL is None and _NAMED_BUILD is not None:
+        # asked for by name, so not skipped: a probe that was pointed at a build and found nothing there proved nothing and says FAIL
+        print(f"[FAIL] --build-root {_BUILD} holds no */bin/zethus_backend_mock.dll")
+        return 1
     if DLL is None:
         print(f"[SKIP] no zethus_backend_mock.dll under {_BUILD}/*/bin; run native/tools/build.ps1 -Test first "
-              "(or point ZETHUS_BUILD_ROOT at a build tree)")
+              "(or point ZETHUS_BUILD_ROOT at a build tree, or pass --build-root)")
         return 0
     print(f"[dll] {DLL}")
     lib = ctypes.WinDLL(str(DLL))
@@ -259,6 +308,7 @@ def main():
     api = ctypes.cast(table_ptr, POINTER(ApiTable)).contents
     api11 = ctypes.cast(table_ptr, POINTER(ApiTable11)).contents
     api110 = ctypes.cast(table_ptr, POINTER(ApiTable110)).contents
+    api116 = ctypes.cast(table_ptr, POINTER(ApiTable116)).contents
     # The plugin's own minor is whatever the header froze; the probe accepts any minor at or above the 1.3 it
     # was written against and reports which one it found. A later minor only appends to the table (1.1) or the
     # descriptor (1.2), so the 1.0/1.1/1.2 arithmetic below reads valid fields either way.
@@ -277,20 +327,27 @@ def main():
                          (12, "SWIGLU_ACC, the gated int8 feed-forward's activation (kind 28)"),
                          (13, "VSA_SELECT, FastH3's tile selection on the device (kind 29)"),
                          (14, "CONVERT_ROWS, a row from one storage type to another (kind 30)"),
-                         (15, "DEQUANT_Q6_K, the decode of a GGUF Q6_K weight on the device (kind 31)")):
+                         (15, "DEQUANT_Q6_K, the decode of a GGUF Q6_K weight on the device (kind 31)"),
+                         (16, "context_memory, the plugin's own device-memory counters (flag MEMORY_COUNTERS, Z-242)")):
         if api.abi_minor >= minor:
             print(f"[abi]   ABI 1.{minor} frozen and served: {label}")
-    # 1.2 through 1.9 appended no table entry, 1.10 appended the three upload ones, and 1.11 through 1.15 appended
-    # none: the table of a plugin at the header's minor is exactly the 1.10 layout, so a plugin that grew it again
-    # (or a probe layout that dropped an entry) fails here instead of reading a shifted function pointer.
-    expected_size = ctypes.sizeof(ApiTable110 if api.abi_minor >= 10 else ApiTable11)
+    # 1.2 through 1.9 appended no table entry, 1.10 appended the three upload ones, 1.11 through 1.15 appended none,
+    # and 1.16 appended context_memory: the table of a plugin at the header's minor is exactly the layout of its
+    # newest appending minor, so a plugin that grew it again (or a probe layout that dropped an entry) fails here
+    # instead of reading a shifted function pointer.
+    table_layout = 16 if api.abi_minor >= 16 else 10 if api.abi_minor >= 10 else 1
+    expected_size = ctypes.sizeof({16: ApiTable116, 10: ApiTable110, 1: ApiTable11}[table_layout])
     check(api.struct_size == expected_size,
-          f"the table's struct_size is the 1.{min(api.abi_minor, 10)} layout's "
-          f"({'1.10 added three upload entries after op_run' if api.abi_minor >= 10 else '1.1 added op_check and op_run'})",
+          f"the table's struct_size is the 1.{table_layout} layout's "
+          f"({'1.16 added context_memory after context_fence_uploads' if table_layout == 16 else '1.10 added three upload entries after op_run' if table_layout == 10 else '1.1 added op_check and op_run'})",
           f"{api.struct_size} vs {expected_size}")
     if api.abi_minor >= 10:
         check(bool(api110.context_mark) and bool(api110.buffer_upload_async) and bool(api110.context_fence_uploads),
               "the ABI 1.10 upload entries are present (mark, upload_async, fence_uploads)")
+    if api.abi_minor >= 16:
+        check(bool(api116.context_memory), "the ABI 1.16 context_memory entry is present")
+        check(ctypes.sizeof(ContextMemory) == CONTEXT_MEMORY_SIZE_1_16,
+              "the probe's zethus_context_memory layout is the header's 40 bytes", f"{ctypes.sizeof(ContextMemory)}")
     check(bool(api11.op_check) and bool(api11.op_run), "op_check and op_run are present")
     check(ctypes.sizeof(OpDesc11) == OP_DESC_SIZE_1_1 and ctypes.sizeof(OpDesc) == 240,
           "the probe's descriptor layouts are the header's (72 bytes for 1.1, 240 for 1.2)",
@@ -946,10 +1003,138 @@ def main():
           f"a kind above the last assigned one ({OP_MAX_ASSIGNED + 1}) is UNSUPPORTED and the message names it, never a substituted operation",
           f"rc={rc_hi} {msg_hi[:70]}")
 
+    if api.abi_minor >= 16:
+        memory_counter_checks(api, api116, ctx)
+
     err = new_err()
     check(api.context_destroy(ctx, byref(err)) == OK, "context_destroy", err_text(err))
     static_attn_wiring_checks()
     return finish()
+
+
+def memory_counter_checks(api, api116, ctx):
+    """ABI 1.16 (Z-242): the plugin's own device-memory counters, on the mock, in both states.
+
+    The mock holds no device memory, so by default it declines: describe leaves MEMORY_COUNTERS clear and context_memory
+    answers UNSUPPORTED without writing a byte. Asked to count (ZETHUS_MOCK_MEMORY_COUNTERS=1, which the mock reads when
+    the question is asked, not at load), the flag is set and the four numbers follow the buffers allocated through the
+    table. Host-only: no card, no vendor library.
+    """
+    knob = "ZETHUS_MOCK_MEMORY_COUNTERS"
+    saved = os.environ.get(knob)
+    mib = 1 << 20
+
+    class Wide(ctypes.Structure):
+        """A caller whose struct is larger than the plugin knows: the 40 bytes it knows and 24 it must leave alone."""
+        _fields_ = [("head", ContextMemory), ("tail", ctypes.c_uint8 * 24)]
+
+    def flags_now():
+        d = BackendDesc()
+        d.struct_size = ctypes.sizeof(BackendDesc)
+        rc = api.describe(byref(d), byref(new_err()))
+        return rc, d.flags
+
+    def sentinel(struct_size=CONTEXT_MEMORY_SIZE_1_16):
+        m = ContextMemory()
+        ctypes.memset(ctypes.addressof(m), 0xA5, ctypes.sizeof(m))
+        m.struct_size = struct_size
+        return m
+
+    def ask(handle, out):
+        e = new_err()
+        rc = api116.context_memory(handle, None if out is None else byref(out), byref(e))
+        return rc, e
+
+    def read(label):
+        m = sentinel()
+        rc, e = ask(ctx, m)
+        check(rc == OK, label, f"rc={rc} {err_text(e)[:70]}")
+        return m
+
+    try:
+        if saved is None:
+            rc, flags = flags_now()
+            check(rc == OK and (flags & BACKEND_FLAG_MEMORY_COUNTERS) == 0,
+                  "describe leaves MEMORY_COUNTERS clear: the mock holds no device memory to count", f"rc={rc} flags={flags}")
+            m = sentinel()
+            before = bytes(m)
+            rc, e = ask(ctx, m)
+            check(rc == UNSUPPORTED and bytes(m) == before,
+                  "context_memory is UNSUPPORTED while the flag is clear, and the caller's struct is byte-identical afterwards",
+                  f"rc={rc} {err_text(e)[:70]}")
+        else:
+            print(f"[skip] {knob}={saved!r} is set in this environment: the declining half of the 1.16 checks does not run")
+
+        # The argument rules do not depend on the flag: a null out and a short struct are the caller's fault, a context
+        # the plugin never made is an invalid handle, and none of them writes a byte.
+        rc, e = ask(ctx, None)
+        check(rc == INVALID, "context_memory with a null out is INVALID_ARGUMENT", f"rc={rc} {err_text(e)[:60]}")
+        for size in (0, 4, 8, CONTEXT_MEMORY_SIZE_1_16 - 1):
+            m = sentinel(size)
+            before = bytes(m)
+            rc, e = ask(ctx, m)
+            check(rc == INVALID and bytes(m) == before,
+                  f"context_memory with struct_size {size} (below 40) is INVALID_ARGUMENT and writes nothing", f"rc={rc} {err_text(e)[:60]}")
+        m = sentinel()
+        before = bytes(m)
+        rc, e = ask(None, m)
+        check(rc == INVALID_HANDLE and bytes(m) == before,
+              "context_memory on a null context is INVALID_HANDLE and writes nothing", f"rc={rc} {err_text(e)[:60]}")
+
+        os.environ[knob] = "1"
+        rc, flags = flags_now()
+        check(rc == OK and (flags & BACKEND_FLAG_MEMORY_COUNTERS) != 0 and (flags & BACKEND_FLAG_DEVICE) == 0,
+              "asked to count, describe sets MEMORY_COUNTERS and leaves DEVICE (the mock is a host reference) alone",
+              f"rc={rc} flags={flags}")
+        start = read("context_memory answers OK when the flag is set")
+        check(start.struct_size == CONTEXT_MEMORY_SIZE_1_16 and start.reserved == 0
+              and start.peak_bytes >= start.live_bytes and start.frees <= start.allocations,
+              "the answer keeps the caller's struct_size, zeroes reserved, and holds peak >= live and frees <= allocations",
+              f"size={start.struct_size} reserved={start.reserved} live={start.live_bytes} peak={start.peak_bytes} "
+              f"allocs={start.allocations} frees={start.frees}")
+
+        handle = c_uint64()
+        e = new_err()
+        rc = api.buffer_alloc(ctx, mib, byref(handle), byref(e))
+        check(rc == OK and handle.value, "buffer_alloc(1 MiB) with the counter on", f"rc={rc} {err_text(e)[:60]}")
+        held = read("context_memory answers OK after an allocation")
+        check(held.live_bytes == start.live_bytes + mib and held.allocations == start.allocations + 1
+              and held.frees == start.frees and held.peak_bytes >= held.live_bytes,
+              "one 1 MiB allocation adds 1 MiB live and one allocation, and no release",
+              f"live {start.live_bytes} -> {held.live_bytes}, allocations {start.allocations} -> {held.allocations}, "
+              f"peak {held.peak_bytes}")
+
+        e = new_err()
+        rc = api.buffer_free(ctx, handle.value, byref(e))
+        check(rc == OK, "buffer_free of that buffer", f"rc={rc} {err_text(e)[:60]}")
+        freed = read("context_memory answers OK after the release")
+        check(freed.live_bytes == start.live_bytes and freed.frees == start.frees + 1
+              and freed.allocations == held.allocations and freed.peak_bytes >= held.live_bytes,
+              "the release returns the live bytes exactly, counts one free, and keeps the high-water mark",
+              f"live {freed.live_bytes}, frees {start.frees} -> {freed.frees}, peak {freed.peak_bytes} (held {held.live_bytes})")
+
+        wide = Wide()
+        ctypes.memset(ctypes.addressof(wide), 0xA5, ctypes.sizeof(wide))
+        wide.head.struct_size = ctypes.sizeof(Wide)
+        tail_before = bytes(wide.tail)
+        rc, e = ask(ctx, wide.head)  # the nested struct aliases the start of `wide`: the plugin is handed the address of all 64 bytes
+        check(rc == OK and wide.head.struct_size == ctypes.sizeof(Wide) and bytes(wide.tail) == tail_before
+              and wide.head.live_bytes == freed.live_bytes,
+              "a struct larger than the plugin's 40 bytes is accepted: its own size stays, the tail past byte 40 is untouched",
+              f"rc={rc} size={wide.head.struct_size} {err_text(e)[:60]}")
+    finally:
+        if saved is None:
+            os.environ.pop(knob, None)
+        else:
+            os.environ[knob] = saved
+    rc, flags = flags_now()
+    if saved is None:
+        check(rc == OK and (flags & BACKEND_FLAG_MEMORY_COUNTERS) == 0,
+              "with the knob gone, the very next describe says the counter is off again (the flag is read at every question)",
+              f"rc={rc} flags={flags}")
+    rc, e = ask(ctx, sentinel())
+    check(rc == (UNSUPPORTED if saved is None else OK),
+          "context_memory follows the flag after the knob is restored", f"rc={rc} {err_text(e)[:60]}")
 
 
 def static_attn_wiring_checks():

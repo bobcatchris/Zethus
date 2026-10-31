@@ -12,6 +12,11 @@
 //      host. It can also be told not to have an operation (ZETHUS_MOCK_REFUSE_OPS=<kind numbers>), the
 //      way a backend that predates one would, so a caller's fallback is tested without such a plugin.
 //
+// It does not count the device memory it holds (ABI 1.16) unless asked: its pretend device is host memory, so the honest answer is the
+// flag clear and context_memory Unsupported. ZETHUS_MOCK_MEMORY_COUNTERS=1 makes it count the bytes it was asked for, per context, the way a
+// device plugin does, so the host layers' use of the counter and the shared adapter's checks of it run on a machine with no card; with
+// ZETHUS_MOCK_FAULTS=1 as well it can set the flag and then break the rules (see MemoryCounters below).
+//
 // It is not a fallback: nothing selects it unless the host loads it by name, it reports itself as a
 // non-device backend, and its arithmetic is a triple loop.
 #include <cstdint>
@@ -56,22 +61,65 @@ std::uint64_t mock_memory_bytes() {
   return kDefaultMockMemoryBytes;
 }
 
-// The operation kinds the process asks the mock not to have (ZETHUS_MOCK_REFUSE_OPS: kind numbers separated by commas or spaces, read at every
-// question so that a test can set it for the length of a scope): how a test stands in for a backend that lacks an operation, to watch the
-// caller fall back to what it does without. Nothing else changes: an operation not listed is served as ever.
-//
-// The plugin has its own C runtime (every Zethus binary links the static one), whose copy of the environment is the one the process had when
-// the plugin was loaded; a variable a test sets afterwards is in the process's block, which is what Windows is asked.
-std::string refused_ops_text() {
+// A variable of the process's environment as it is now. The plugin has its own C runtime (every Zethus binary links the static one), whose copy
+// of the environment is the one the process had when the plugin was loaded; a variable a test sets afterwards is in the process's block, which
+// is what Windows is asked.
+std::string process_env(const char* name) {
 #if defined(_WIN32)
   char buffer[256];
-  const DWORD length = GetEnvironmentVariableA("ZETHUS_MOCK_REFUSE_OPS", buffer, static_cast<DWORD>(sizeof buffer));
+  const DWORD length = GetEnvironmentVariableA(name, buffer, static_cast<DWORD>(sizeof buffer));
   if (length == 0 || length >= sizeof buffer) return {};
   return std::string(buffer, length);
 #else
-  const char* text = std::getenv("ZETHUS_MOCK_REFUSE_OPS");
+  const char* text = std::getenv(name);
   return text == nullptr ? std::string() : std::string(text);
 #endif
+}
+
+// The operation kinds the process asks the mock not to have (ZETHUS_MOCK_REFUSE_OPS: kind numbers separated by commas or spaces, read at every
+// question so that a test can set it for the length of a scope): how a test stands in for a backend that lacks an operation, to watch the
+// caller fall back to what it does without. Nothing else changes: an operation not listed is served as ever.
+std::string refused_ops_text() { return process_env("ZETHUS_MOCK_REFUSE_OPS"); }
+
+// How the mock answers the device-memory counter of ABI 1.16, from ZETHUS_MOCK_MEMORY_COUNTERS (read at every question, like
+// ZETHUS_MOCK_REFUSE_OPS, so a test can set it for the length of a scope). Unset, empty or a word it does not know: Declines, the honest
+// answer of a backend whose "device" is host memory (the flag clear, context_memory Unsupported). "1": Counts, the bytes it was asked for.
+// The rest set the flag and then break a rule of the counter, each one a way a counter can pretend; they are honoured only when the process
+// has the fault injectors on (ZETHUS_MOCK_FAULTS=1, as for the faulting GEMMs) and otherwise read as Declines:
+//   flag_only             the context declines although the flag is set;
+//   silent_zero           every number is 0, whatever the context holds;
+//   peak_below_live       the peak is one byte below the live bytes (when there are any);
+//   frees_over_allocations  one more release than allocations;
+//   live_below_buffers    one byte fewer live than the buffers the host holds (when there are any);
+//   allocations_not_counted  no allocation or release is counted, the live bytes are;
+//   frees_not_counted     the allocations are counted and the releases are not;
+//   unflagged             the other direction: the context could answer and the flag is clear (the kit must still say Unsupported).
+enum class MemoryCounters {
+  Declines,
+  Counts,
+  FlagOnly,
+  SilentZero,
+  PeakBelowLive,
+  FreesOverAllocations,
+  LiveBelowBuffers,
+  AllocationsNotCounted,
+  FreesNotCounted,
+  Unflagged
+};
+
+MemoryCounters memory_counter_mode(bool faults_enabled) {
+  const std::string text = process_env("ZETHUS_MOCK_MEMORY_COUNTERS");
+  if (text == "1") return MemoryCounters::Counts;
+  if (!faults_enabled) return MemoryCounters::Declines;
+  if (text == "flag_only") return MemoryCounters::FlagOnly;
+  if (text == "silent_zero") return MemoryCounters::SilentZero;
+  if (text == "peak_below_live") return MemoryCounters::PeakBelowLive;
+  if (text == "frees_over_allocations") return MemoryCounters::FreesOverAllocations;
+  if (text == "live_below_buffers") return MemoryCounters::LiveBelowBuffers;
+  if (text == "allocations_not_counted") return MemoryCounters::AllocationsNotCounted;
+  if (text == "frees_not_counted") return MemoryCounters::FreesNotCounted;
+  if (text == "unflagged") return MemoryCounters::Unflagged;
+  return MemoryCounters::Declines;
 }
 
 bool mock_refuses_op(int kind) {
@@ -92,6 +140,8 @@ bool mock_refuses_op(int kind) {
 
 class MockContext final : public DeviceContext {
  public:
+  explicit MockContext(bool faults_enabled) : faults_enabled_(faults_enabled) {}
+
   Result<ContextInfo> info() override {
     ContextInfo out;
     out.device_name = "Zethus host reference (no device)";
@@ -117,6 +167,8 @@ class MockContext final : public DeviceContext {
     std::memset(ptr, 0xCD, static_cast<std::size_t>(bytes));
     live_.emplace(ptr, bytes);
     used_ += bytes;
+    if (used_ > peak_) peak_ = used_;
+    ++allocations_;
     return ptr;
   }
 
@@ -126,7 +178,42 @@ class MockContext final : public DeviceContext {
     used_ -= it->second;
     ::operator delete(device_ptr, std::align_val_t{64});
     live_.erase(it);
+    ++frees_;
     return {};
+  }
+
+  // ABI 1.16, by the mode ZETHUS_MOCK_MEMORY_COUNTERS asks for (MemoryCounters above). The books are the bytes the host asked this context for.
+  Result<DeviceMemoryStats> memory_stats() override {
+    DeviceMemoryStats stats;
+    stats.live_bytes = used_;
+    stats.peak_bytes = peak_;
+    stats.allocations = allocations_;
+    stats.frees = frees_;
+    switch (memory_counter_mode(faults_enabled_)) {
+      case MemoryCounters::Counts: return stats;
+      case MemoryCounters::FlagOnly:
+        return make_error(Errc::Unsupported, "mock fault: the memory counter flag is set and the context declines");
+      case MemoryCounters::SilentZero: return DeviceMemoryStats{};
+      case MemoryCounters::PeakBelowLive:
+        if (stats.live_bytes > 0) stats.peak_bytes = stats.live_bytes - 1;
+        return stats;
+      case MemoryCounters::FreesOverAllocations:
+        stats.frees = stats.allocations + 1;
+        return stats;
+      case MemoryCounters::LiveBelowBuffers:
+        if (stats.live_bytes > 0) stats.live_bytes -= 1;
+        return stats;
+      case MemoryCounters::AllocationsNotCounted:
+        stats.allocations = 0;
+        stats.frees = 0;
+        return stats;
+      case MemoryCounters::FreesNotCounted:
+        stats.frees = 0;
+        return stats;
+      case MemoryCounters::Unflagged: return stats;  // the context answers; whether anyone hears it is the flag's business
+      case MemoryCounters::Declines: break;
+    }
+    return make_error(Errc::Unsupported, "the mock does not count the device memory it holds (ZETHUS_MOCK_MEMORY_COUNTERS=1 makes it)");
   }
 
   Status upload(void* device_dst, const void* host_src, std::uint64_t bytes) override {
@@ -146,7 +233,11 @@ class MockContext final : public DeviceContext {
  private:
   std::unordered_map<void*, std::uint64_t> live_;
   std::uint64_t used_{0};
+  std::uint64_t peak_{0};
+  std::uint64_t allocations_{0};
+  std::uint64_t frees_{0};
   const std::uint64_t capacity_{mock_memory_bytes()};
+  const bool faults_enabled_;
 };
 
 GemmImplInfo make_info(const char* name, std::vector<GemmCombo> combos) {
@@ -225,6 +316,7 @@ class MockBackend final : public Backend {
     // walks contains nothing but honest implementations. They come last: an unnamed request never
     // reaches them.
     if (const char* faults = std::getenv("ZETHUS_MOCK_FAULTS"); faults != nullptr && std::strcmp(faults, "1") == 0) {
+      faults_enabled_ = true;
       runners_.push_back(std::make_unique<FaultingGemm>("mock_fault_device", Fault::Device));
       runners_.push_back(std::make_unique<FaultingGemm>("mock_fault_throw", Fault::Throw));
       runners_.push_back(std::make_unique<FaultingGemm>("mock_fault_oom", Fault::OutOfMemory));
@@ -246,19 +338,30 @@ class MockBackend final : public Backend {
 
   OpRunner* op_runner() noexcept override { return &ops_; }
 
+  // ABI 1.16: the flag is set exactly when the mode says the mock counts (ZETHUS_MOCK_MEMORY_COUNTERS); the default is that it does not.
+  bool counts_device_memory() const noexcept override {
+    try {
+      const MemoryCounters mode = memory_counter_mode(faults_enabled_);
+      return mode != MemoryCounters::Declines && mode != MemoryCounters::Unflagged;
+    } catch (...) {  // the environment text could not be copied: the honest answer is the default one
+      return false;
+    }
+  }
+
   Result<std::unique_ptr<DeviceContext>> create_context(const ContextOptions& options) override {
     if (options.device_ordinal != 0) {
       return make_error(Errc::InvalidArgument,
                         strf("the mock backend has one device (ordinal 0); ordinal %d was requested",
                              static_cast<int>(options.device_ordinal)));
     }
-    return std::unique_ptr<DeviceContext>(new MockContext());
+    return std::unique_ptr<DeviceContext>(new MockContext(faults_enabled_));
   }
 
  private:
   std::vector<std::unique_ptr<GemmRunner>> runners_;
   std::vector<GemmRunner*> ptrs_;
   ReferenceOps ops_;
+  bool faults_enabled_{false};  // ZETHUS_MOCK_FAULTS=1 when the plugin was loaded
 };
 
 }  // namespace

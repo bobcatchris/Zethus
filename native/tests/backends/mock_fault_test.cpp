@@ -12,6 +12,7 @@
 #include <thread>
 
 #include "gemm_conformance_cases.hpp"
+#include "memory_counter_conformance.hpp"
 
 using namespace zethus;
 using namespace zethus::conformance;
@@ -167,6 +168,99 @@ ZT_TEST(mock_faults, failures_on_many_threads_stay_on_their_thread) {
   }
   for (std::thread& w : workers) w.join();
   ZT_CHECK_EQ(wrong.load(), 0);
+}
+
+// ABI 1.16, the device-memory counter. With the injectors on, the mock can set the flag and then break a rule of the counter (the modes are in
+// mock_backend.cpp: ZETHUS_MOCK_MEMORY_COUNTERS). Each lie is a way a counter can pretend to count; the kit's adapter holds a counting plugin to what
+// it can see (the buffers the host's calls put on the context, and the arithmetic of the four numbers) and refuses it as INTERNAL, with the caller's
+// own bytes left as they were, so a counter that counts nothing cannot pass for one that counts.
+ZT_TEST(mock_faults_memory, each_lie_is_refused_as_internal_and_the_callers_bytes_survive) {
+  constexpr std::uint64_t mib = std::uint64_t{1} << 20;
+  struct Lie {
+    const char* mode;
+    const char* says;       // a part of the message that names the broken rule
+    bool needs_a_buffer;    // the lie is only a lie when the host holds something the counter should show
+    bool frees_one_first;   // ... or has released something the counter should have counted
+  };
+  const Lie lies[] = {
+      {"flag_only", "context declines", false, false},
+      {"silent_zero", "reports 0 live bytes", true, false},
+      {"peak_below_live", "below the", true, false},
+      {"frees_over_allocations", "releases for", false, false},
+      {"live_below_buffers", "reports 1048575 live bytes", true, false},
+      {"allocations_not_counted", "reports 0 allocations", true, false},
+      {"frees_not_counted", "and 0 releases", true, true},
+  };
+  for (const Lie& lie : lies) {
+    ScopedMockMemoryCounters mode(lie.mode);
+    Fixture f = Fixture::make(mock_plugin(), true);
+    if (lie.frees_one_first) {
+      auto passing = f.ctx().allocate(4096);
+      ZT_REQUIRE_OK(passing);
+      ZT_REQUIRE_OK(passing.value().free());
+    }
+    auto held = f.ctx().allocate(lie.needs_a_buffer ? 1 * mib : 64);
+    ZT_REQUIRE_OK(held);
+
+    zethus_context_memory m = memory_detail::sentinel();
+    const zethus_context_memory before = m;
+    const RawResult raw = memory_detail::ask(f, &m);
+    expect_status(raw, ZETHUS_ERROR_INTERNAL, lie.mode);
+    ZT_CHECK(memory_detail::same_bytes(m, before));
+    const std::string message = raw.error.message;
+    if (message.find(lie.says) == std::string::npos) {
+      ::zt::record_failure(__FILE__, __LINE__, std::string(lie.mode) + ": the message does not name the broken rule ('" + lie.says + "'): " + message);
+    }
+    ZT_CHECK_ERR(f.ctx().device_memory(), Errc::Internal);  // the host wrapper reports it the same way
+
+    // The refusal is about the plugin's answer, not the context: with the lie gone the same context answers.
+    {
+      ScopedMockMemoryCounters honest("1");
+      const auto now = f.ctx().device_memory();
+      ZT_CHECK_OK(now);
+      if (now.ok()) ZT_CHECK_EQ(now.value().live_bytes, lie.needs_a_buffer ? 1 * mib : std::uint64_t{64});
+    }
+  }
+}
+
+ZT_TEST(mock_faults_memory, a_context_that_could_answer_is_not_heard_while_the_flag_is_clear) {
+  // The other direction of the rule: flag clear is UNSUPPORTED and nothing written, whatever the context could say. A plugin that counts but
+  // forgot to say so is not believed into existence; the flag is what a host reads before it asks, and the two must not disagree.
+  ScopedMockMemoryCounters mode("unflagged");
+  const auto d = mock_plugin().describe();
+  ZT_REQUIRE_OK(d);
+  ZT_CHECK(!d.value().memory_counters);
+  Fixture f = Fixture::make(mock_plugin(), true);
+  auto held = f.ctx().allocate(std::uint64_t{1} << 20);
+  ZT_REQUIRE_OK(held);
+  zethus_context_memory m = memory_detail::sentinel();
+  const zethus_context_memory before = m;
+  expect_status(memory_detail::ask(f, &m), kUnsupportedStatus, "context_memory with the flag clear and a context that could answer");
+  ZT_CHECK(memory_detail::same_bytes(m, before));
+  ZT_CHECK_ERR(f.ctx().device_memory(), Errc::Unsupported);
+}
+
+ZT_TEST(mock_faults_memory, a_context_with_nothing_in_it_may_say_zero) {
+  // The boundary of the rule above: zeros contradict nothing when the host holds nothing, so "silent zero" is believed on an empty context.
+  // The kit cannot tell a counter that counts nothing from one that has nothing to count until something is allocated, and it does not guess.
+  ScopedMockMemoryCounters mode("silent_zero");
+  Fixture f = Fixture::make(mock_plugin(), true);
+  const auto m = f.ctx().device_memory();
+  ZT_REQUIRE_OK(m);
+  ZT_CHECK_EQ(m.value().live_bytes, std::uint64_t{0});
+  ZT_CHECK_EQ(m.value().allocations, std::uint64_t{0});
+  auto held = f.ctx().allocate(64);
+  ZT_REQUIRE_OK(held);
+  ZT_CHECK_ERR(f.ctx().device_memory(), Errc::Internal);  // and the first allocation exposes it
+}
+
+ZT_TEST(mock_faults_memory, an_unmodified_mock_still_declines_with_the_injectors_on) {
+  if (std::getenv("ZETHUS_MOCK_MEMORY_COUNTERS") != nullptr) ZT_SKIP("ZETHUS_MOCK_MEMORY_COUNTERS is set in this environment");
+  Fixture f = Fixture::make(mock_plugin(), true);
+  zethus_context_memory m = memory_detail::sentinel();
+  const zethus_context_memory before = m;
+  expect_status(memory_detail::ask(f, &m), kUnsupportedStatus, "context_memory with the injectors listed and no memory mode");
+  ZT_CHECK(memory_detail::same_bytes(m, before));
 }
 
 // The static contract holds with the injectors present: they are listed, checked and selectable by name

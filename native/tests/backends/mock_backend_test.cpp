@@ -6,7 +6,10 @@
 // and are exercised by mock_fault_test.
 #include <algorithm>
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
+#include <initializer_list>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -19,6 +22,7 @@
 
 #include "async_upload_conformance.hpp"
 #include "gemm_conformance_cases.hpp"
+#include "memory_counter_conformance.hpp"
 #include "ops_conformance.hpp"
 
 using namespace zethus;
@@ -71,6 +75,28 @@ ZT_CONFORMANCE_OP_DEVICE_CASES(ZT_MOCK_DEVICE_CASE)
 // ABI 1.10: uploads that overlap the compute. The mock copies at once, so these prove the rules; the data movement is the HIP plugin's.
 ZT_CONFORMANCE_ASYNC_STATIC_CASES(ZT_MOCK_STATIC_CASE)
 ZT_CONFORMANCE_ASYNC_DEVICE_CASES(ZT_MOCK_DEVICE_CASE)
+
+// ABI 1.16: the device-memory counter, both ways. The mock holds no device memory, so by default it declines (the flag clear, context_memory
+// Unsupported, the caller's bytes untouched: the cases read the flag and hold the mock to what it says). Then the same cases run with the mock
+// asked to count (ZETHUS_MOCK_MEMORY_COUNTERS=1), which is the whole path - the flag, the kit's checks, the host wrapper - without a card.
+ZT_CONFORMANCE_MEMORY_STATIC_CASES(ZT_MOCK_STATIC_CASE)
+ZT_CONFORMANCE_MEMORY_DEVICE_CASES(ZT_MOCK_DEVICE_CASE)
+
+#define ZT_MOCK_COUNTING_STATIC_CASE(name)                                                         \
+  ZT_TEST(mock_memory_counting_static, name) {                                                     \
+    ::zethus::conformance::ScopedMockMemoryCounters counting("1");                                 \
+    ::zethus::conformance::Fixture f = ::zethus::conformance::Fixture::make(mock_plugin(), false); \
+    ::zethus::conformance::name(f);                                                                \
+  }
+ZT_CONFORMANCE_MEMORY_STATIC_CASES(ZT_MOCK_COUNTING_STATIC_CASE)
+
+#define ZT_MOCK_COUNTING_DEVICE_CASE(name)                                                        \
+  ZT_TEST(mock_memory_counting, name) {                                                           \
+    ::zethus::conformance::ScopedMockMemoryCounters counting("1");                                \
+    ::zethus::conformance::Fixture f = ::zethus::conformance::Fixture::make(mock_plugin(), true); \
+    ::zethus::conformance::name(f);                                                               \
+  }
+ZT_CONFORMANCE_MEMORY_DEVICE_CASES(ZT_MOCK_COUNTING_DEVICE_CASE)
 
 // ------------------------------------------------------------------------------------------ the mock itself
 
@@ -360,4 +386,185 @@ ZT_TEST(host_wrapper, abi_errors_carry_text_and_vendor_fields_and_never_read_pas
 
   // A status no table defines is a plugin defect.
   ZT_CHECK(host::abi_error("call", 424242, record).code == Errc::Internal);
+}
+
+// What the host holds a plugin's function table to (host::check_api_table, the check Plugin::load makes). The table only grows at the end, so
+// a plugin that was not rebuilt after ABI 1.16 appended context_memory hands a 1.15 table, and the host must refuse it by name rather than
+// call through a pointer the table does not have.
+ZT_TEST(host_wrapper, a_table_older_than_the_host_is_refused_and_the_message_names_both_revisions) {
+  const zethus_backend_api good = mock_plugin().api();  // a copy of a table of this host's own revision
+  ZT_CHECK_OK(host::check_api_table(good));
+  ZT_CHECK_EQ(good.abi_minor, static_cast<std::uint32_t>(ZETHUS_ABI_VERSION_MINOR));
+  const std::string host_revision = std::to_string(ZETHUS_ABI_VERSION_MAJOR) + "." + std::to_string(ZETHUS_ABI_VERSION_MINOR);
+  const std::string older_minor = std::to_string(ZETHUS_ABI_VERSION_MINOR - 1);
+  auto names = [](const Status& refused, std::initializer_list<std::string> parts) {
+    if (refused.ok()) return false;
+    for (const std::string& part : parts) {
+      if (refused.error().message.find(part) == std::string::npos) return false;
+    }
+    return true;
+  };
+
+  // (1) What a plugin built before the last append hands over: a table of the older length, claiming the older minor, without the new entry.
+  zethus_backend_api stale = good;
+  stale.abi_minor = ZETHUS_ABI_VERSION_MINOR - 1;
+  stale.struct_size = static_cast<std::uint32_t>(offsetof(zethus_backend_api, context_memory));
+  stale.context_memory = nullptr;
+  const Status short_table = host::check_api_table(stale);
+  ZT_CHECK_ERR(short_table, Errc::Version);
+  ZT_CHECK(names(short_table, {std::to_string(stale.struct_size) + " bytes", "ABI " + host_revision,
+                               "at least " + std::to_string(sizeof(zethus_backend_api))}));
+
+  // (2) A full-length table that claims the older minor (a plugin that grew the table and forgot to say so): both revisions in the message.
+  zethus_backend_api claims_older = good;
+  claims_older.abi_minor = ZETHUS_ABI_VERSION_MINOR - 1;
+  const Status older = host::check_api_table(claims_older);
+  ZT_CHECK_ERR(older, Errc::Version);
+  ZT_CHECK(names(older, {"ABI " + std::to_string(ZETHUS_ABI_VERSION_MAJOR) + "." + older_minor, "host speaks " + host_revision}));
+
+  // (3) Another major revision is refused the same way.
+  zethus_backend_api other_major = good;
+  other_major.abi_major = ZETHUS_ABI_VERSION_MAJOR + 1;
+  ZT_CHECK_ERR(host::check_api_table(other_major), Errc::Version);
+
+  // (4) A newer minor is accepted: the host only reads entries it knows, and the table only ever grows at the end.
+  zethus_backend_api newer = good;
+  newer.abi_minor = ZETHUS_ABI_VERSION_MINOR + 1;
+  ZT_CHECK_OK(host::check_api_table(newer));
+
+  // (5) A null entry anywhere is a plugin defect, the newest entry included.
+  zethus_backend_api no_memory = good;
+  no_memory.context_memory = nullptr;
+  ZT_CHECK_ERR(host::check_api_table(no_memory), Errc::Internal);
+  zethus_backend_api no_describe = good;
+  no_describe.describe = nullptr;
+  ZT_CHECK_ERR(host::check_api_table(no_describe), Errc::Internal);
+}
+
+// ------------------------------------------------------------------------------- the device-memory counter (ABI 1.16)
+
+ZT_TEST(mock_memory, declines_unless_asked_and_says_so_without_a_context) {
+  if (std::getenv("ZETHUS_MOCK_MEMORY_COUNTERS") != nullptr) ZT_SKIP("ZETHUS_MOCK_MEMORY_COUNTERS is set in this environment");
+  const auto d = mock_plugin().describe();
+  ZT_REQUIRE_OK(d);
+  ZT_CHECK(!d.value().memory_counters);  // the answer a host reads before it makes a context
+  Fixture f = Fixture::make(mock_plugin(), true);
+  ZT_CHECK_ERR(f.ctx().device_memory(), Errc::Unsupported);
+}
+
+ZT_TEST(mock_memory, the_flag_follows_the_knob_at_every_question) {
+  // The plugin reads the variable when it is asked, not when it was loaded, so a test can turn counting on for a scope and off again.
+  if (std::getenv("ZETHUS_MOCK_MEMORY_COUNTERS") != nullptr) ZT_SKIP("ZETHUS_MOCK_MEMORY_COUNTERS is set in this environment");
+  const host::Plugin plugin = mock_plugin();
+  const auto before = plugin.describe();
+  ZT_REQUIRE_OK(before);
+  ZT_CHECK(!before.value().memory_counters);
+  {
+    ScopedMockMemoryCounters counting("1");
+    const auto during = plugin.describe();
+    ZT_REQUIRE_OK(during);
+    ZT_CHECK(during.value().memory_counters);
+    ZT_CHECK(!during.value().device);  // the other bit did not move
+  }
+  const auto after = plugin.describe();
+  ZT_REQUIRE_OK(after);
+  ZT_CHECK(!after.value().memory_counters);
+}
+
+ZT_TEST(mock_memory, a_lying_mode_is_a_word_it_does_not_know_without_the_fault_injectors) {
+  // The faulty modes ride on ZETHUS_MOCK_FAULTS=1 like the faulting GEMMs; in a process without it they read as the default, which declines.
+  if (std::getenv("ZETHUS_MOCK_FAULTS") != nullptr) ZT_SKIP("ZETHUS_MOCK_FAULTS is set in this environment");
+  if (std::getenv("ZETHUS_MOCK_MEMORY_COUNTERS") != nullptr) ZT_SKIP("ZETHUS_MOCK_MEMORY_COUNTERS is set in this environment");
+  for (const char* mode : {"flag_only", "silent_zero", "peak_below_live", "frees_over_allocations", "live_below_buffers",
+                           "allocations_not_counted", "frees_not_counted", "unflagged", "no such mode"}) {
+    ScopedMockMemoryCounters lie(mode);
+    const auto d = mock_plugin().describe();
+    ZT_REQUIRE_OK(d);
+    ZT_CHECK(!d.value().memory_counters);
+  }
+}
+
+ZT_TEST(mock_memory_counting, counts_exactly_the_bytes_it_was_asked_for) {
+  ScopedMockMemoryCounters counting("1");
+  Fixture f = Fixture::make(mock_plugin(), true);
+  host::Context& ctx = f.ctx();
+  constexpr std::uint64_t mib = std::uint64_t{1} << 20;
+
+  const auto empty = ctx.device_memory();
+  ZT_REQUIRE_OK(empty);
+  ZT_CHECK_EQ(empty.value().live_bytes, std::uint64_t{0});  // a context with nothing in it says zero, and that is a measurement
+  ZT_CHECK_EQ(empty.value().peak_bytes, std::uint64_t{0});
+  ZT_CHECK_EQ(empty.value().allocations, std::uint64_t{0});
+  ZT_CHECK_EQ(empty.value().frees, std::uint64_t{0});
+
+  auto a = ctx.allocate(1 * mib);
+  auto b = ctx.allocate(3 * mib);
+  ZT_REQUIRE_OK(a);
+  ZT_REQUIRE_OK(b);
+  const auto both = ctx.device_memory();
+  ZT_REQUIRE_OK(both);
+  ZT_CHECK_EQ(both.value().live_bytes, 4 * mib);
+  ZT_CHECK_EQ(both.value().peak_bytes, 4 * mib);
+  ZT_CHECK_EQ(both.value().allocations, std::uint64_t{2});
+  ZT_CHECK_EQ(both.value().frees, std::uint64_t{0});
+
+  // Its own accounting of the pretend device says the same: the total less what is free is what the counter holds.
+  const auto info = ctx.info();
+  ZT_REQUIRE_OK(info);
+  ZT_CHECK_EQ(info.value().total_memory_bytes - info.value().free_memory_bytes, both.value().live_bytes);
+
+  ZT_REQUIRE_OK(b.value().free());
+  const auto one = ctx.device_memory();
+  ZT_REQUIRE_OK(one);
+  ZT_CHECK_EQ(one.value().live_bytes, 1 * mib);
+  ZT_CHECK_EQ(one.value().peak_bytes, 4 * mib);  // the high-water mark stays
+  ZT_CHECK_EQ(one.value().allocations, std::uint64_t{2});
+  ZT_CHECK_EQ(one.value().frees, std::uint64_t{1});
+
+  // An allocation the device refuses is not counted.
+  ZT_CHECK_ERR(ctx.allocate(std::uint64_t{5} << 30), Errc::OutOfMemory);
+  const auto refused = ctx.device_memory();
+  ZT_REQUIRE_OK(refused);
+  ZT_CHECK_EQ(refused.value().allocations, std::uint64_t{2});
+  ZT_CHECK_EQ(refused.value().live_bytes, 1 * mib);
+
+  // The wrapper's own books and the plugin's agree here, where nothing is allocated but through the wrapper.
+  const host::AllocationStats mine = ctx.allocation_stats();
+  ZT_CHECK_EQ(mine.live_bytes, refused.value().live_bytes);
+  ZT_CHECK_EQ(mine.peak_live_bytes, refused.value().peak_bytes);
+  ZT_CHECK_EQ(mine.allocations, refused.value().allocations);
+  ZT_CHECK_EQ(mine.frees, refused.value().frees);
+}
+
+ZT_TEST(mock_memory_counting, contexts_count_separately) {
+  ScopedMockMemoryCounters counting("1");
+  Fixture first = Fixture::make(mock_plugin(), true);
+  Fixture second = Fixture::make(mock_plugin(), true);
+  constexpr std::uint64_t mib = std::uint64_t{1} << 20;
+  auto held = first.ctx().allocate(2 * mib);
+  ZT_REQUIRE_OK(held);
+  const auto in_first = first.ctx().device_memory();
+  const auto in_second = second.ctx().device_memory();
+  ZT_REQUIRE_OK(in_first);
+  ZT_REQUIRE_OK(in_second);
+  ZT_CHECK_EQ(in_first.value().live_bytes, 2 * mib);
+  ZT_CHECK_EQ(in_second.value().live_bytes, std::uint64_t{0});
+  ZT_CHECK_EQ(in_second.value().allocations, std::uint64_t{0});
+}
+
+ZT_TEST(mock_memory_counting, destroying_a_context_ends_its_counters_and_a_new_one_starts_at_zero) {
+  ScopedMockMemoryCounters counting("1");
+  constexpr std::uint64_t mib = std::uint64_t{1} << 20;
+  {
+    Fixture used = Fixture::make(mock_plugin(), true);
+    auto held = used.ctx().allocate(2 * mib);
+    ZT_REQUIRE_OK(held);
+    ZT_REQUIRE_OK(used.ctx().device_memory());
+  }  // the context and its buffer are gone
+  Fixture fresh = Fixture::make(mock_plugin(), true);
+  const auto m = fresh.ctx().device_memory();
+  ZT_REQUIRE_OK(m);
+  ZT_CHECK_EQ(m.value().live_bytes, std::uint64_t{0});
+  ZT_CHECK_EQ(m.value().peak_bytes, std::uint64_t{0});
+  ZT_CHECK_EQ(m.value().allocations, std::uint64_t{0});
 }

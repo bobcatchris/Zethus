@@ -489,6 +489,7 @@ ZT_TEST(cli, backends_reports_what_a_plugin_says_about_itself) {
   ZT_CHECK(contains(text.out, "mock "));
   ZT_CHECK(contains(text.out, "vendor reference, runs on the host"));
   ZT_CHECK(contains(text.out, "built against: none (host reference arithmetic)"));
+  ZT_CHECK(contains(text.out, "does not count the device memory it holds"));  // ABI 1.16: the mock declines by default
   ZT_CHECK(contains(text.out, "gemm reference_gemm"));
   ZT_CHECK(contains(text.out, "F32 x F32 -> F32, compute F32"));
   ZT_CHECK(contains(text.out, "F16 x F16 -> F32, compute F32"));
@@ -508,6 +509,8 @@ ZT_TEST(cli, backends_reports_what_a_plugin_says_about_itself) {
   ZT_CHECK_EQ(mock->find("backend")->as_string(), std::string("mock"));
   ZT_CHECK_EQ(mock->find("vendor")->as_string(), std::string("reference"));
   ZT_CHECK(!mock->find("device")->as_bool());
+  ZT_REQUIRE(mock->find("memory_counters") != nullptr);
+  ZT_CHECK(!mock->find("memory_counters")->as_bool());
   const json::Value* gemm = mock->find("gemm");
   ZT_REQUIRE(gemm != nullptr && gemm->is_array() && !gemm->as_array().empty());
   const json::Value& first = gemm->as_array().front();

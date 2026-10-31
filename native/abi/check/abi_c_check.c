@@ -10,7 +10,7 @@
 #define ZT_ABI_ASSERT(cond) _Static_assert(cond, #cond)
 
 ZT_ABI_ASSERT(sizeof(void*) == 8);
-ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 15u);
+ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 16u);
 
 ZT_ABI_ASSERT(sizeof(zethus_error) == 320);
 ZT_ABI_ASSERT(offsetof(zethus_error, status) == 4);
@@ -157,27 +157,27 @@ ZT_ABI_ASSERT(offsetof(zethus_backend_api, op_run) + 8 == 16 + 15 * 8); /* the 1
 ZT_ABI_ASSERT(offsetof(zethus_backend_api, context_mark) == 16 + 15 * 8); /* the first entry past op_run */
 ZT_ABI_ASSERT(offsetof(zethus_backend_api, buffer_upload_async) == 16 + 16 * 8);
 ZT_ABI_ASSERT(offsetof(zethus_backend_api, context_fence_uploads) == 16 + 17 * 8);
-ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 18 * 8);
+ZT_ABI_ASSERT(offsetof(zethus_backend_api, context_fence_uploads) + 8 == 16 + 18 * 8); /* the table ends at context_fence_uploads until 1.16 */
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 
 /* ---- 1.11 additions: HEAD_ROPE takes the kind after DEQUANT_ACC and one flag; it reads the 1.1 fields (rows, cols, heads, head_dim,
    dtype, aux_dtype, eps, flags), so no field, no layout and no table entry moved ---- */
 ZT_ABI_ASSERT(ZETHUS_OP_HEAD_ROPE == 27 && ZETHUS_OP_HEAD_ROPE == ZETHUS_OP_DEQUANT_ACC + 1);
 ZT_ABI_ASSERT(ZETHUS_HEAD_ROPE_NORM == (1u << 0));
-ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 18 * 8);
+ZT_ABI_ASSERT(offsetof(zethus_backend_api, context_fence_uploads) + 8 == 16 + 18 * 8); /* the table ends at context_fence_uploads until 1.16 */
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 
 /* ---- 1.12 additions: SWIGLU_ACC takes the kind after HEAD_ROPE and no flag; it reads the 1.1 fields (rows, cols, dtype, aux_dtype), so no
    field, no layout and no table entry moved ---- */
 ZT_ABI_ASSERT(ZETHUS_OP_SWIGLU_ACC == 28 && ZETHUS_OP_SWIGLU_ACC == ZETHUS_OP_HEAD_ROPE + 1);
-ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 18 * 8);
+ZT_ABI_ASSERT(offsetof(zethus_backend_api, context_fence_uploads) + 8 == 16 + 18 * 8); /* the table ends at context_fence_uploads until 1.16 */
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 
 /* ---- 1.13 additions: VSA_SELECT takes the kind after SWIGLU_ACC and no flag; it reads heads, cols and veda_video_tiles, which exist since 1.5,
    so no field, no layout and no table entry moved ---- */
 ZT_ABI_ASSERT(ZETHUS_OP_VSA_SELECT == 29 && ZETHUS_OP_VSA_SELECT == ZETHUS_OP_SWIGLU_ACC + 1);
 ZT_ABI_ASSERT(ZETHUS_VSA_SELECT_MAX_REGIONS == 8u && ZETHUS_VSA_SELECT_MAX_TILES == 1024u);
-ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 18 * 8);
+ZT_ABI_ASSERT(offsetof(zethus_backend_api, context_fence_uploads) + 8 == 16 + 18 * 8); /* the table ends at context_fence_uploads until 1.16 */
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 
 /* ---- 1.14 additions: CONVERT_ROWS takes the kind after VSA_SELECT and one flag; it reads the 1.1 fields (rows, cols, dtype, aux_dtype, flags), so
@@ -188,8 +188,21 @@ ZT_ABI_ASSERT(ZETHUS_CONVERT_AFFINE == (1u << 0));
 /* ---- 1.15 additions: DEQUANT_Q6_K takes the kind after CONVERT_ROWS and no flag; it reads the 1.1 fields (rows, cols,
    dtype), so no field, no layout and no table entry moved ---- */
 ZT_ABI_ASSERT(ZETHUS_OP_DEQUANT_Q6_K == 31 && ZETHUS_OP_DEQUANT_Q6_K == ZETHUS_OP_CONVERT_ROWS + 1);
-ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 18 * 8);
+ZT_ABI_ASSERT(offsetof(zethus_backend_api, context_fence_uploads) + 8 == 16 + 18 * 8); /* the table ends at context_fence_uploads until 1.16 */
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
+
+/* ---- 1.16 additions: context_memory is the one entry appended after context_fence_uploads, the description gains one flag bit, and the
+   counters travel in a struct of their own; no kind, no descriptor field and no earlier entry moved ---- */
+ZT_ABI_ASSERT(offsetof(zethus_backend_api, context_memory) == 16 + 18 * 8); /* the first entry past context_fence_uploads */
+ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 19 * 8);
+ZT_ABI_ASSERT(ZETHUS_BACKEND_FLAG_DEVICE == 1u && ZETHUS_BACKEND_FLAG_MEMORY_COUNTERS == 2u); /* distinct bits of describe's flags */
+ZT_ABI_ASSERT(ZETHUS_CONTEXT_MEMORY_SIZE_1_16 == 40u && sizeof(zethus_context_memory) == ZETHUS_CONTEXT_MEMORY_SIZE_1_16);
+ZT_ABI_ASSERT(offsetof(zethus_context_memory, reserved) == 4);
+ZT_ABI_ASSERT(offsetof(zethus_context_memory, live_bytes) == 8);
+ZT_ABI_ASSERT(offsetof(zethus_context_memory, peak_bytes) == 16);
+ZT_ABI_ASSERT(offsetof(zethus_context_memory, allocations) == 24);
+ZT_ABI_ASSERT(offsetof(zethus_context_memory, frees) == 32);
+ZT_ABI_ASSERT(sizeof(zethus_backend_description) == 280); /* describe did not grow: the flag lives in the bits it already had */
 
 /* A C translation unit can also drive the error helper. */
 int zethus_abi_c_check_error_init(void) {

@@ -49,6 +49,12 @@ struct ContextBox {
   std::deque<std::pair<std::uint64_t, std::uint64_t>> marks;  // (token, sequence), oldest first
   std::vector<zethus_buffer> pending;                         // the buffers with upload_pending
   bool async_in_flight{false};                                // a copy may still run (cleared when a synchronize or download returned)
+
+  // ABI 1.16. What the host's own buffer calls have put on this context, so a plugin that counts the device memory it holds is held to it: it
+  // holds at least these bytes and has made at least these allocations and releases (it may hold more of its own).
+  std::uint64_t buffers_allocated{0};
+  std::uint64_t buffers_freed{0};
+  std::uint64_t buffer_bytes_live{0};
 };
 
 struct State {
@@ -246,6 +252,7 @@ zethus_status c_describe(zethus_backend_description* out, zethus_error* err) noe
     zethus_backend_description d{};
     d.struct_size = out->struct_size;  // the caller's size stays the caller's
     d.flags = info.device ? static_cast<std::uint32_t>(ZETHUS_BACKEND_FLAG_DEVICE) : 0u;
+    if (backend().counts_device_memory()) d.flags |= static_cast<std::uint32_t>(ZETHUS_BACKEND_FLAG_MEMORY_COUNTERS);
     copy_text(d.name, info.name);
     copy_text(d.vendor, info.vendor);
     copy_text(d.version, info.version);
@@ -405,6 +412,8 @@ zethus_status c_buffer_alloc(zethus_context* ctx, std::uint64_t size_bytes, zeth
       (void)ignored;
       return std::move(handle).take_error();
     }
+    ++box.value()->buffers_allocated;
+    box.value()->buffer_bytes_live += size_bytes;
     *out = handle.value();
     return {};
   });
@@ -424,7 +433,11 @@ zethus_status c_buffer_free(zethus_context* ctx, zethus_buffer buffer, zethus_er
     if (!taken.has_value()) {
       return make_error(Errc::InvalidHandle, "buffer_free: the buffer handle is zero, stale, already freed, or from another context");
     }
-    return box.value()->device->release(taken->ptr);
+    // The handle is dead whatever the release says, so the bytes the host holds are given back; the release counts only when it succeeded.
+    box.value()->buffer_bytes_live -= taken->size;
+    Status released = box.value()->device->release(taken->ptr);
+    if (released.ok()) ++box.value()->buffers_freed;
+    return released;
   });
 }
 
@@ -693,6 +706,60 @@ zethus_status c_context_fence_uploads(zethus_context* ctx, zethus_error* err) no
   });
 }
 
+// ABI 1.16. The plugin's own count of the device memory it holds for the context (the rules are in the block above the function table in
+// backend.h). The adapter answers for the backend as a whole before it asks the context, holds a counting plugin to what it can see (the host's
+// own buffer calls on the context, and the arithmetic of the four numbers), and writes the caller's struct only after all of it has held, so a
+// refusal leaves the caller's bytes as they were.
+Error counter_contradiction(std::string message) { return make_error(Errc::Internal, "context_memory: " + std::move(message)); }
+
+zethus_status c_context_memory(zethus_context* ctx, zethus_context_memory* out, zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    if (out == nullptr) return invalid("context_memory: the output pointer is null");
+    if (out->struct_size < ZETHUS_CONTEXT_MEMORY_SIZE_1_16) {
+      return invalid(strf("context_memory: struct_size %u is smaller than the 1.16 layout (%u bytes)", static_cast<unsigned>(out->struct_size),
+                          static_cast<unsigned>(ZETHUS_CONTEXT_MEMORY_SIZE_1_16)));
+    }
+    auto box = lookup_context(ctx);
+    if (!box) return std::move(box).take_error();
+    if (!backend().counts_device_memory()) {
+      return make_error(Errc::Unsupported, strf("context_memory: the %s backend does not count the device memory it holds",
+                                                backend().describe().name.c_str()));
+    }
+    ContextBox& b = *box.value();
+    auto stats = b.device->memory_stats();
+    if (!stats) {
+      // The flag says every context counts: a context that declines contradicts it, and a refusal that is not the plugin's fault passes through.
+      if (stats.error().code == Errc::Unsupported) {
+        return counter_contradiction(strf("the backend sets ZETHUS_BACKEND_FLAG_MEMORY_COUNTERS but its context declines (%s)",
+                                          stats.error().message.c_str()));
+      }
+      return std::move(stats).take_error();
+    }
+    const DeviceMemoryStats& s = stats.value();
+    const auto n = [](std::uint64_t v) { return static_cast<unsigned long long>(v); };
+    if (s.peak_bytes < s.live_bytes) {
+      return counter_contradiction(strf("the plugin reports a peak of %llu bytes below the %llu it holds now", n(s.peak_bytes), n(s.live_bytes)));
+    }
+    if (s.frees > s.allocations) {
+      return counter_contradiction(strf("the plugin reports %llu releases for %llu allocations", n(s.frees), n(s.allocations)));
+    }
+    if (s.live_bytes < b.buffer_bytes_live) {
+      return counter_contradiction(strf("the plugin reports %llu live bytes, but the buffers the host holds on this context are %llu bytes",
+                                        n(s.live_bytes), n(b.buffer_bytes_live)));
+    }
+    if (s.allocations < b.buffers_allocated || s.frees < b.buffers_freed) {
+      return counter_contradiction(strf("the plugin reports %llu allocations and %llu releases, but the host's buffer calls on this context "
+                                        "made %llu and %llu", n(s.allocations), n(s.frees), n(b.buffers_allocated), n(b.buffers_freed)));
+    }
+    out->reserved = 0;
+    out->live_bytes = s.live_bytes;
+    out->peak_bytes = s.peak_bytes;
+    out->allocations = s.allocations;
+    out->frees = s.frees;
+    return {};
+  });
+}
+
 Status validate_runners(Backend& b) {
   std::set<std::string> names;
   for (const GemmRunner* runner : b.gemm_runners()) {
@@ -759,6 +826,7 @@ Result<const zethus_backend_api*> make_backend_api(Backend& b) {
   api.context_mark = &c_context_mark;
   api.buffer_upload_async = &c_buffer_upload_async;
   api.context_fence_uploads = &c_context_fence_uploads;
+  api.context_memory = &c_context_memory;
   st.api = api;
   st.backend = &b;
   st.table_ready = true;

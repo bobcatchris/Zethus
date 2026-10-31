@@ -10,7 +10,10 @@
 //     handles are ZETHUS_ERROR_INVALID_HANDLE, never a crash and never someone else's memory;
 //   - every device access is range checked against the buffer before a runner sees a pointer;
 //   - implementation selection: a named implementation that cannot run the problem fails as
-//     UNSUPPORTED, an unnamed request takes the first that can, and nothing is ever substituted.
+//     UNSUPPORTED, an unnamed request takes the first that can, and nothing is ever substituted;
+//   - the device-memory counter (ABI 1.16) is honest both ways: a backend that does not count answers UNSUPPORTED and writes
+//     nothing, one that does is held to what the host's own buffer calls put on the context and to its own arithmetic, so a counter
+//     that counts nothing is refused (INTERNAL) rather than believed.
 //
 // Vendor code stays in the interface implementations; this file never includes a vendor header.
 #pragma once
@@ -49,6 +52,15 @@ struct ContextOptions {
   std::int32_t device_ordinal{0};
 };
 
+// ABI 1.16 (the rules are in the block above the function table in backend.h): the plugin's own count of the device memory it holds for one
+// context. Its bookkeeping, not a vendor query.
+struct DeviceMemoryStats {
+  std::uint64_t live_bytes{0};    // held now, in the sizes the plugin asked the vendor runtime for
+  std::uint64_t peak_bytes{0};    // the most live_bytes has been since the context was created
+  std::uint64_t allocations{0};   // successful allocations since the context was created
+  std::uint64_t frees{0};         // successful releases since the context was created
+};
+
 // One device, one stream. Used from one thread at a time. Device addresses are plain pointers here;
 // the C ABI never shows them to the host.
 class DeviceContext {
@@ -84,6 +96,17 @@ class DeviceContext {
   }
   // Everything queued on the compute stream after this call waits for every copy queued before it. Does not wait on the host.
   virtual Status fence_uploads() { return {}; }
+
+  // ---- ABI 1.16: the plugin's own count of the device memory it holds for this context. ----
+  //
+  // A backend that counts overrides this and Backend::counts_device_memory() together (the adapter sets the description's flag from the second
+  // and refuses a plugin whose context declines after it claimed the flag). Count where the memory is obtained and given back: in allocate()
+  // and release(), and wherever the plugin allocates for itself and keeps the memory between calls; a failed allocation counts nothing. Read
+  // bookkeeping only: no vendor call, no wait for queued work. The default is the honest "not counted", which the adapter answers as
+  // ZETHUS_ERROR_UNSUPPORTED; a backend that cannot count never answers with zeros instead.
+  virtual Result<DeviceMemoryStats> memory_stats() {
+    return make_error(Errc::Unsupported, "this backend does not count the device memory it holds");
+  }
 };
 
 class GemmRunner {
@@ -118,6 +141,10 @@ class Backend {
   virtual std::span<GemmRunner* const> gemm_runners() const noexcept = 0;
   // The backend's operations, or null when it implements none (op_check and op_run then report Unsupported).
   virtual OpRunner* op_runner() noexcept { return nullptr; }
+  // ABI 1.16: whether every context of this backend answers DeviceContext::memory_stats() (describe's ZETHUS_BACKEND_FLAG_MEMORY_COUNTERS).
+  // Static, like describe(): no vendor runtime call. The default is false, and the flag and the answer are one claim: the adapter refuses a
+  // context that declines under a set flag, and answers Unsupported to context_memory whatever a context could say under a clear one.
+  virtual bool counts_device_memory() const noexcept { return false; }
   // The first call that may touch the vendor runtime.
   virtual Result<std::unique_ptr<DeviceContext>> create_context(const ContextOptions& options) = 0;
 };

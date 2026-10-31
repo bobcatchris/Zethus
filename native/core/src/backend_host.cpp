@@ -320,6 +320,30 @@ std::vector<std::string> discover_plugins(const std::filesystem::path& directory
 
 // ------------------------------------------------------------------------------------------ Plugin
 
+Status check_api_table(const zethus_backend_api& api) {
+  if (api.struct_size < sizeof(zethus_backend_api)) {
+    return make_error(Errc::Version, strf("the plugin's function table is %u bytes; ABI %u.%u needs at least %zu",
+                                          static_cast<unsigned>(api.struct_size), ZETHUS_ABI_VERSION_MAJOR,
+                                          ZETHUS_ABI_VERSION_MINOR, sizeof(zethus_backend_api)));
+  }
+  if (api.abi_major != ZETHUS_ABI_VERSION_MAJOR || minor_revision_too_old(api.abi_minor, ZETHUS_ABI_VERSION_MINOR)) {
+    return make_error(Errc::Version, strf("the plugin implements ABI %u.%u; this host speaks %u.%u",
+                                          static_cast<unsigned>(api.abi_major), static_cast<unsigned>(api.abi_minor),
+                                          ZETHUS_ABI_VERSION_MAJOR, ZETHUS_ABI_VERSION_MINOR));
+  }
+  const bool complete = api.describe != nullptr && api.gemm_implementation_count != nullptr &&
+                        api.gemm_implementation_info != nullptr && api.gemm_check != nullptr &&
+                        api.context_create != nullptr && api.context_destroy != nullptr &&
+                        api.context_info != nullptr && api.context_synchronize != nullptr &&
+                        api.buffer_alloc != nullptr && api.buffer_free != nullptr &&
+                        api.buffer_upload != nullptr && api.buffer_download != nullptr && api.gemm_run != nullptr &&
+                        api.op_check != nullptr && api.op_run != nullptr && api.context_mark != nullptr &&
+                        api.buffer_upload_async != nullptr && api.context_fence_uploads != nullptr &&
+                        api.context_memory != nullptr;
+  if (!complete) return make_error(Errc::Internal, "the plugin's function table has a null entry");
+  return {};
+}
+
 Result<Plugin> Plugin::load(const std::filesystem::path& absolute_path) {
   register_dll_directories_once();
   auto library = DynLib::open(absolute_path);
@@ -343,25 +367,7 @@ Result<Plugin> Plugin::load(const std::filesystem::path& absolute_path) {
   if (api == nullptr) {
     return make_error(Errc::Internal, strf("%s returned success but no function table", ZETHUS_BACKEND_ENTRY_POINT));
   }
-  if (api->struct_size < sizeof(zethus_backend_api)) {
-    return make_error(Errc::Version, strf("the plugin's function table is %u bytes; ABI %u.%u needs at least %zu",
-                                          static_cast<unsigned>(api->struct_size), ZETHUS_ABI_VERSION_MAJOR,
-                                          ZETHUS_ABI_VERSION_MINOR, sizeof(zethus_backend_api)));
-  }
-  if (api->abi_major != ZETHUS_ABI_VERSION_MAJOR || minor_revision_too_old(api->abi_minor, ZETHUS_ABI_VERSION_MINOR)) {
-    return make_error(Errc::Version, strf("the plugin implements ABI %u.%u; this host speaks %u.%u",
-                                          static_cast<unsigned>(api->abi_major), static_cast<unsigned>(api->abi_minor),
-                                          ZETHUS_ABI_VERSION_MAJOR, ZETHUS_ABI_VERSION_MINOR));
-  }
-  const bool complete = api->describe != nullptr && api->gemm_implementation_count != nullptr &&
-                        api->gemm_implementation_info != nullptr && api->gemm_check != nullptr &&
-                        api->context_create != nullptr && api->context_destroy != nullptr &&
-                        api->context_info != nullptr && api->context_synchronize != nullptr &&
-                        api->buffer_alloc != nullptr && api->buffer_free != nullptr &&
-                        api->buffer_upload != nullptr && api->buffer_download != nullptr && api->gemm_run != nullptr &&
-                        api->op_check != nullptr && api->op_run != nullptr && api->context_mark != nullptr &&
-                        api->buffer_upload_async != nullptr && api->context_fence_uploads != nullptr;
-  if (!complete) return make_error(Errc::Internal, "the plugin's function table has a null entry");
+  if (Status table = check_api_table(*api); !table.ok()) return std::move(table).take_error();
 
   auto impl = std::make_shared<detail::PluginImpl>();
   impl->library = std::move(library).value();
@@ -386,6 +392,7 @@ Result<BackendDescription> Plugin::describe() const {
   out.version = field_text(raw.version);
   out.build_libraries = field_text(raw.build_libraries);
   out.device = (raw.flags & ZETHUS_BACKEND_FLAG_DEVICE) != 0;
+  out.memory_counters = (raw.flags & ZETHUS_BACKEND_FLAG_MEMORY_COUNTERS) != 0;
   return out;
 }
 
@@ -550,6 +557,24 @@ Status Context::upload_async(const Buffer& dst, std::uint64_t dst_offset_bytes, 
 Status Context::fence_uploads() {
   if (raw() == nullptr) return moved_from("the context");
   return call_abi("context_fence_uploads", [&](zethus_error* err) { return api().context_fence_uploads(raw(), err); });
+}
+
+Result<DeviceMemory> Context::device_memory() const {
+  if (raw() == nullptr) return moved_from("the context").take_error();
+  zethus_context_memory counters;
+  std::memset(&counters, 0, sizeof counters);
+  counters.struct_size = static_cast<std::uint32_t>(sizeof counters);
+  if (Status s = call_abi("context_memory", [&](zethus_error* err) { return api().context_memory(raw(), &counters, err); }); !s.ok()) {
+    return std::move(s).take_error();
+  }
+  // The plugin's numbers as they are: the shared kit's adapter has already held a counting plugin to what it can see (the buffers the host's
+  // calls put on the context, and the arithmetic of the four numbers) before it answered.
+  DeviceMemory out;
+  out.live_bytes = counters.live_bytes;
+  out.peak_bytes = counters.peak_bytes;
+  out.allocations = counters.allocations;
+  out.frees = counters.frees;
+  return out;
 }
 
 Status Context::download(const Buffer& src, std::uint64_t src_offset_bytes, std::span<std::byte> out) {

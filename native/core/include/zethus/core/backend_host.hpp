@@ -40,7 +40,8 @@ struct BackendDescription {
   std::string vendor;
   std::string version;
   std::string build_libraries;
-  bool device{false};  // executes on an accelerator rather than the host
+  bool device{false};            // executes on an accelerator rather than the host
+  bool memory_counters{false};  // ABI 1.16: Context::device_memory() answers with the plugin's own counters; false, it is Unsupported
 };
 
 struct GemmImplementation {
@@ -84,6 +85,17 @@ struct AllocationStats {
   std::uint64_t frees{0};
 };
 
+// What the plugin itself holds on the device for one context, by its own count (ABI 1.16: the rules are in the block above the function table in
+// backend.h). It is not AllocationStats: that is this wrapper's bookkeeping of the buffers it allocated, and this is read from the plugin, so it
+// also holds what the plugin allocates for itself and keeps between calls, and it is what a "does the device agree with the host's books" test
+// compares them to.
+struct DeviceMemory {
+  std::uint64_t live_bytes{0};   // held now, in the sizes the plugin asked the vendor runtime for
+  std::uint64_t peak_bytes{0};   // the most live_bytes has been since the context was created
+  std::uint64_t allocations{0};  // successful allocations since the context was created
+  std::uint64_t frees{0};        // successful releases since the context was created
+};
+
 // A failed ABI call as an Error: the status maps to an Errc, and the plugin's message and vendor fields
 // ride along. `call` names the ABI function for the message.
 Error abi_error(const char* call, zethus_status status, const zethus_error& record);
@@ -94,6 +106,13 @@ std::filesystem::path plugin_path(const std::filesystem::path& directory, std::s
 
 // The backend names for which a plugin file sits in `directory`, sorted.
 std::vector<std::string> discover_plugins(const std::filesystem::path& directory);
+
+// What Plugin::load holds a function table to, as a function of the table alone: it is at least as long as the table this host was built
+// against, it is the host's major revision and a minor no older than the host's own, and every entry is present. A table that is too short
+// or of another revision is Errc::Version (the message names the plugin's revision and the host's), a null entry is Errc::Internal. A plugin
+// of a newer minor is accepted: the table only ever grows at the end. Public so a test can hand it tables no plugin made, such as a 1.15
+// table to a 1.16 host (a plugin that was not rebuilt after the entry was appended must not be called through a pointer it does not have).
+Status check_api_table(const zethus_backend_api& api);
 
 class Context;
 class Buffer;
@@ -163,6 +182,12 @@ class Context {
   // What this context's buffers have cost (Z-242): live bytes and buffers, their peaks, and how many allocations and frees
   // the wrapper has made. Read-only, no device call, callable at any time.
   AllocationStats allocation_stats() const;
+
+  // What the plugin holds on the device for this context, by its own count (ABI 1.16). Unsupported, never zeros in its place, when the backend
+  // does not count (BackendDescription::memory_counters is false). Reads the plugin's bookkeeping: no wait for queued work. A counting plugin
+  // whose numbers contradict each other, or are below the buffers the host's own calls put on the context, is an Internal error from the shared
+  // kit's adapter: a counter that counts nothing is not a measurement.
+  Result<DeviceMemory> device_memory() const;
 
   // Destroys the context now (the destructor does it otherwise). Buffers that outlive it become inert.
   Status destroy();
