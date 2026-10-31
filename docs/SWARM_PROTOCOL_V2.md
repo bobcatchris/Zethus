@@ -55,9 +55,16 @@ ratification changes lanes mid-slice; each role adopts at its next claim.
 2. **Verify and land.** The merge hand runs
    `python tools/ops/land.py <branch> --ticket <Z-id> --lane <lane> --probe "{python} tools/ops/probe_x.py" [--probe ...] --land`.
    It cuts a detached worktree at the offered head under `Temp/worktrees/_land/`
-   (so the checks judge the commit, not whatever the shared checkout holds), runs
+   (so the checks judge the commit, not whatever the shared checkout holds; the one thing
+   added is an empty `Temp/`, because a fresh checkout has none and probes write there, and a
+   link to the shared `frontend/node_modules`, an install artifact), runs
    `ci_check.py` of that tree (`--skip-frontend` when the slice touches nothing under
    `frontend/`) and every named probe, and fast-forwards `main` only when all of them exit 0.
+   `{python}` in a probe command is the interpreter that started the runner, or `--python PATH`.
+   The probes are written against the project's interpreter (Python 3.12 with numpy and protobuf 7),
+   so start the runner with it or name it; the receipt says which one ran (`python`), and a check
+   that dies on a missing module or on a module without the attribute it calls says so in the
+   verdict line (Z-233, first seen in the first Z-188 run, 08:18).
    The commit that lands is the author's own head: the sha offered is the sha on `main`,
    with one exception. When `main` has moved since the author branched, none of the paths it
    gained is a path the slice touches, and the slice has no merge commit, the runner replays the
@@ -95,8 +102,12 @@ ratification changes lanes mid-slice; each role adopts at its next claim.
    was replayed on, the head that resulted, the commits absorbed, the paths that differ, and among
    them `code_paths_replayed_over`) when the slice was replayed, `replay_code`, `rounds_run` and,
    when `main` moved through code during a round, `rounds` (each earlier round: its head, its
-   checks, the code `main` moved through, the head it was replayed to), `native_rebuild_due` (the daemon's binaries are rebuilt from
-   `main` at the next drain when a slice touched `native/`), each command's exit, seconds
+   checks, the code `main` moved through, the head it was replayed to), `python` (the interpreter
+   the checks ran under: path, where it came from, version, numpy/protobuf/fastapi),
+   `native_rebuild_due` (the daemon's binaries are rebuilt from
+   `main` at the next drain when a slice changed a compiled input, the rule of
+   `core_freshness.COMPILED_INPUTS`; a script, a manifest or a stamp under `native/` is not one) with
+   the paths in `compiled_inputs_changed`, each command's exit, seconds
    and output tail, the verdict.
 5. **After the merge.** The merge hand's next commit flips the board row and names the
    landed sha; the author's thanks and any follow-up go in their own letter.

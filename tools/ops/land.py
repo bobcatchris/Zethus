@@ -25,12 +25,21 @@ What it does, in order, and why each step exists:
    belong to the coordinator and the gatekeeper). Such a slice is `refused` (exit 4). Mailbox letters are open append
    and only produce a note.
 4. A detached worktree is cut at the exact head under `Temp/worktrees/_land/`, so the checks judge the commit and not
-   whatever the shared checkout happens to hold. `frontend/node_modules` is linked in when the slice touches
-   `frontend/` (and removed again by unlinking, never by recursing into it).
+   whatever the shared checkout happens to hold. A fresh checkout has no `Temp/` (it is gitignored) and a probe that
+   writes `Temp/<something>` died on it, none of it the slice's fault, so the runner makes the empty directory
+   (`worktree_temp_made`; nothing else of the shared `Temp/` is copied in: a build or a stamp that is not in the commit
+   is not there). The shared checkout's `frontend/node_modules` is linked in (an install artifact, not source; the node
+   probes and the UI probes need it whatever the slice touches), and removed again by unlinking, never by recursing into
+   it; `--no-link-node-modules` restores the old rule that only a slice touching `frontend/` gets it (Z-233).
 5. CI (`tools/ops/ci_check.py` of that tree; `--skip-frontend` only when the slice touches nothing under `frontend/`
    and that tree's `ci_check.py` knows the flag) and every `--probe` command run with that worktree as the working
-   directory. Commands run without a shell, so `{python}` expands to this interpreter and a timeout kills the whole
-   process tree. Host and CPU only: device-bound checks belong to the GPU job daemon, not to a landing.
+   directory. Commands run without a shell, so `{python}` expands to the interpreter and a timeout kills the whole
+   process tree. The interpreter is `--python PATH` when given, else the one that started the runner, and the receipt
+   names it (`python`: path, version, numpy/protobuf/fastapi, and where it came from): the probes are written against
+   the project's interpreter, and one started under another (protobuf 3.20 and no numpy) died on `GetMessageClass`
+   (Z-233). A check that dies on a missing module, an ImportError or a module without the attribute it calls says so in
+   the verdict line, with the interpreter named, so the first reading is the interpreter and not the slice. Host and CPU
+   only: device-bound checks belong to the GPU job daemon, not to a landing.
 6. With `--land`: `main` has not moved since step 1 (or has moved only through documentation, in which case the head
    is replayed once more on the new tip, the same rule as step 2; a move through code that touches none of the slice's
    paths is replayed too, and then the checks run AGAIN on the replayed head, a new round, at most `--max-rounds` rounds in
@@ -39,8 +48,10 @@ What it does, in order, and why each step exists:
    author's own head, so the sha the author offered is the sha on `main`, unless step 2 or 6 replayed it: then the
    receipt names both, and the author runs `git rebase main` in their lane (git drops the commits already applied).
 7. A receipt, `outputs/receipts/<stamp>_land_<ticket>_<head7>.json` (schema `zethus.land/1`; never overwritten, a second
-   run inside the same second gets `_2`): both tips, the file list
-   and the flags the daemon needs (`native_rebuild_due`), every command's exit, seconds and output tail, the verdict.
+   run inside the same second gets `_2`): both tips, the file list, the interpreter (`python`)
+   and the flags the daemon needs (`native_rebuild_due`: a path a rebuild of the core and its plugins reads changed, the
+   rule of `core_freshness.COMPILED_INPUTS`, Z-230, with the paths in `compiled_inputs_changed`; a tool, a manifest or a
+   stamp under `native/` is not one), every command's exit, seconds and output tail, the verdict.
 
 Exit codes: 0 landed (or green when `--land` was not given), 1 red, 2 error, 3 needs-rebase, 4 refused.
 Nothing here edits BOARD.md or MAILBOX.md; the row update is the gatekeeper's commit right after the merge.
@@ -50,6 +61,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -62,6 +74,12 @@ from pathlib import Path
 SCHEMA = "zethus.land/1"
 DEFAULT_REPO = Path(__file__).resolve().parent.parent.parent
 TAIL_LINES = 25
+# What a check's interpreter is judged by in the receipt (Z-233): the three packages whose absence or age has failed a landing.
+# Read from the installed metadata, so naming them imports nothing (no torch, no numpy).
+INTERPRETER_PACKAGES = ("numpy", "protobuf", "fastapi")
+# The last line of a traceback that says the interpreter, not the slice, is what failed: a module that is not there, a name that is
+# not in it, or a module without the attribute the check calls (protobuf 3.20 has no message_factory.GetMessageClass).
+INTERPRETER_FAILURE = re.compile(r"^(?:ModuleNotFoundError|ImportError): .+|^AttributeError: module '.+' has no attribute .+")
 GATEKEEPER_LANES = {"qa", "lead", "gatekeeper"}
 # a lane slice must not carry these (gatekeeper and coordinator only during the pilot)
 RESERVED_PREFIXES = ("BOARD.md", "board/", "docs/SWARM_PROTOCOL_V2.md")
@@ -243,9 +261,65 @@ def replay_onto(repo: Path, work_root: Path, tag: str, head: str, base: str, ont
         drop_worktree(repo, path)
 
 
+# ------------------------------------------------------------------------------------------------- the interpreter (Z-233)
+# Run by the interpreter under judgement: its version and the INTERPRETER_PACKAGES' versions from the installed metadata.
+PYTHON_PROBE = (
+    "import json, sys\n"
+    "from importlib import metadata\n"
+    "def version(name):\n"
+    "    try:\n"
+    "        return metadata.version(name)\n"
+    "    except Exception:\n"
+    "        return None\n"
+    "print(json.dumps({'version': sys.version.split()[0], 'packages': {n: version(n) for n in sys.argv[1:]}}))\n")
+
+
+def choose_python(given: str | None) -> tuple[str | None, str]:
+    """The interpreter `{python}` expands to: --python (a file, or a command name found on PATH), else the one that started the
+    runner. Returns (path, source) or (None, why). The path is made absolute and never resolved: a venv's python is a symlink
+    to the base interpreter on some systems, and the base is not the venv."""
+    if not given:
+        return sys.executable, "runner"
+    path = Path(given).expanduser()
+    if path.is_file():
+        return os.path.abspath(path), "--python"
+    found = shutil.which(given)
+    if found:
+        return os.path.abspath(found), "--python"
+    return None, f"--python {given}: no such file, and no command of that name on PATH"
+
+
+def describe_python(path: str) -> dict | None:
+    """Ask the interpreter what it is: {'version': '3.12.4', 'packages': {'numpy': '2.1.2', 'protobuf': None, ...}} (None = not
+    installed), or None when it does not run."""
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
+    try:
+        proc = subprocess.run([path, "-c", PYTHON_PROBE, *INTERPRETER_PACKAGES], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=60, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+    if proc.returncode != 0 or not lines:
+        return None
+    try:
+        info = json.loads(lines[-1])
+    except ValueError:
+        return None
+    return info if isinstance(info, dict) and info.get("version") else None
+
+
+def python_label(path: str, info: dict | None) -> str:
+    """The interpreter as one phrase a person reads: path, version, and the packages ('absent' where not installed)."""
+    if not info:
+        return path
+    packages = ", ".join(f"{name} {version or 'absent'}" for name, version in (info.get("packages") or {}).items())
+    return f"{path} (Python {info.get('version')}{'; ' + packages if packages else ''})"
+
+
 # ------------------------------------------------------------------------------------------------- checks
-def expand(cmd: str) -> str:
-    return cmd.replace("{python}", f'"{sys.executable}"')
+def expand(cmd: str, python: str | None = None) -> str:
+    """`{python}` becomes the interpreter the run was told to use (Z-233), else the one running this script."""
+    return cmd.replace("{python}", f'"{python or sys.executable}"')
 
 
 def kill_tree(pid: int) -> None:
@@ -258,9 +332,9 @@ def kill_tree(pid: int) -> None:
             pass
 
 
-def run_check(name: str, cmd: str, cwd: Path, timeout_s: float, env: dict) -> dict:
+def run_check(name: str, cmd: str, cwd: Path, timeout_s: float, env: dict, python: str | None = None) -> dict:
     started = time.monotonic()
-    expanded = expand(cmd)
+    expanded = expand(cmd, python)
     argv = expanded if os.name == "nt" else shlex.split(expanded)
     result = {"name": name, "cmd": cmd, "exit": None, "timed_out": False, "seconds": 0.0, "tail": []}
     try:
@@ -281,6 +355,11 @@ def run_check(name: str, cmd: str, cwd: Path, timeout_s: float, env: dict) -> di
     result["seconds"] = round(time.monotonic() - started, 2)
     lines = [ln.rstrip() for ln in (out or "").splitlines() if ln.strip()]
     result["tail"] = lines[-TAIL_LINES:]
+    if not check_ok(result):
+        for line in reversed(result["tail"]):          # the exception line is the last of the traceback, so the newest match is it
+            if INTERPRETER_FAILURE.match(line.strip()):
+                result["interpreter_failure"] = line.strip()[:200]
+                break
     return result
 
 
@@ -289,12 +368,31 @@ def check_ok(result: dict) -> bool:
 
 
 # ------------------------------------------------------------------------------------------------- the run
-def slice_flags(files: list[str]) -> dict:
+def compiled_inputs_changed(repo: Path, a: str, b: str) -> list[str] | None:
+    """The paths between two commits that a rebuild of the native core and its plugins reads: `core_freshness.COMPILED_INPUTS`
+    (Z-230), asked of git as pathspecs, so this file does not keep a second copy of the rule. None when the rule cannot be
+    loaded (a copy of this file away from tools/ops) or git does not answer; the caller then falls back to 'anything under native/'."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        import core_freshness
+    except ImportError:
+        return None
+    proc = git(repo, "diff", "--name-only", "--no-renames", "-z", a, b, "--", *core_freshness.COMPILED_INPUTS)
+    if proc.returncode != 0:
+        return None
+    return sorted({p for p in proc.stdout.split("\0") if p})
+
+
+def slice_flags(files: list[str], compiled: list[str] | None = None) -> dict:
+    """`native_rebuild_due` follows the compiled inputs (Z-233; it said 'anything under native/' before, so a script, a manifest or a
+    stamp announced a rebuild, and a kernel source under backend/app/kernels/src, which the plugin set is built from, did not)."""
     def touches(prefix: str) -> bool:
         return any(f == prefix.rstrip("/") or f.startswith(prefix) for f in files)
     native = touches("native/")
-    return {"touches_native": native, "native_rebuild_due": native, "touches_frontend": touches("frontend/"),
-            "touches_backend": touches("backend/"), "touches_tools": touches("tools/")}
+    return {"touches_native": native, "native_rebuild_due": native if compiled is None else bool(compiled),
+            "touches_frontend": touches("frontend/"), "touches_backend": touches("backend/"), "touches_tools": touches("tools/")}
 
 
 def policy_problems(files: list[str], lane: str) -> tuple[list[str], list[str]]:
@@ -341,6 +439,19 @@ def land(args: argparse.Namespace) -> int:
         if path:
             print(f"receipt: {path}")
         return code
+
+    # the interpreter every `{python}` in the checks expands to, named before anything is cut (Z-233)
+    py_path, py_source = choose_python(args.python)
+    if py_path is None:
+        return finish("error", py_source, 2, write=False)
+    py_info = describe_python(py_path)
+    if py_info is None and py_source == "--python":
+        return finish("error", f"--python {args.python}: {py_path} did not run (python -c failed)", 2, write=False)
+    if py_info is None:                                     # the runner's own interpreter always runs; this is a fallback, not a path
+        py_info = {"version": sys.version.split()[0], "packages": {}}
+    receipt["python"] = {"path": py_path, "source": py_source, "version": py_info["version"],
+                         "packages": py_info.get("packages") or {}}
+    print(f"[python] {python_label(py_path, py_info)} ({py_source})")
 
     head = resolve_commit(repo, args.branch)
     main_tip = resolve_commit(repo, main_ref)
@@ -408,8 +519,11 @@ def land(args: argparse.Namespace) -> int:
     def one_round(round_no: int) -> int | None:
         nonlocal head, main_tip
         files = changed_files(repo, main_tip, head)
-        receipt.update(files=files, commits=commit_subjects(repo, main_tip, head), flags=slice_flags(files), checks=[],
+        compiled = compiled_inputs_changed(repo, main_tip, head)
+        receipt.update(files=files, commits=commit_subjects(repo, main_tip, head), flags=slice_flags(files, compiled), checks=[],
                        rounds_run=round_no)
+        if compiled is not None:
+            receipt["compiled_inputs_changed"] = compiled
 
         # 3. policy
         refuse, notes = policy_problems(files, args.lane)
@@ -444,7 +558,13 @@ def land(args: argparse.Namespace) -> int:
         env = dict(os.environ, TEMP=str(temp_root), TMP=str(temp_root), TMPDIR=str(temp_root), PYTHONIOENCODING="utf-8",
                    PYTHONDONTWRITEBYTECODE="1")
         try:
-            if receipt["flags"]["touches_frontend"] or args.link_node_modules:
+            # a fresh checkout has no Temp/ (gitignored) and probes write there (Z-233); the directory is empty, nothing is copied in
+            try:
+                (worktree / "Temp").mkdir(exist_ok=True)
+            except OSError:
+                pass
+            receipt["worktree_temp_made"] = (worktree / "Temp").is_dir()
+            if receipt["flags"]["touches_frontend"] or args.link_node_modules or not args.no_link_node_modules:
                 receipt["node_modules_linked"] = link_node_modules(repo, worktree)
 
             # 5. checks
@@ -463,10 +583,13 @@ def land(args: argparse.Namespace) -> int:
                 plan.append((f"probe-{idx}", probe))
             for check_name, cmd in plan:
                 print(f"[run] {check_name}: {cmd}")
-                result = run_check(check_name, cmd, worktree, args.timeout, env)
+                result = run_check(check_name, cmd, worktree, args.timeout, env, py_path)
                 receipt["checks"].append(result)
                 print(f"[{'OK' if check_ok(result) else 'FAIL'}] {check_name} exit={result['exit']} "
                       f"{'TIMED OUT ' if result['timed_out'] else ''}{result['seconds']} s")
+                if result.get("interpreter_failure"):
+                    print(f"[hint] {check_name} died on `{result['interpreter_failure']}`: read that as the interpreter "
+                          f"({python_label(py_path, py_info)}) before the slice")
                 if not check_ok(result) and args.fail_fast:
                     break
         finally:
@@ -477,7 +600,12 @@ def land(args: argparse.Namespace) -> int:
         failed = [c for c in receipt["checks"] if not check_ok(c)]
         if failed:
             names = ", ".join(c["name"] + (" (timed out)" if c["timed_out"] else f" (exit {c['exit']})") for c in failed)
-            return finish("red", f"failed: {names}; the slice does not land", 1)
+            reason = f"failed: {names}; the slice does not land"
+            died = next((c for c in failed if c.get("interpreter_failure")), None)
+            if died:                                     # Z-233: the first reading of this failure is the interpreter, not the slice
+                reason += (f"; {died['name']} died on `{died['interpreter_failure']}` under {python_label(py_path, py_info)}: "
+                           "read that as the interpreter before the slice (--python PATH names the one the probes are written for)")
+            return finish("red", reason, 1)
         if not receipt["checks"]:
             return finish("red", "no check ran (--no-ci with no --probe): nothing was verified", 1)
 
@@ -532,10 +660,15 @@ def land(args: argparse.Namespace) -> int:
             kind = "documentation-only" if not code_paths else f"documentation and code ({', '.join(code_paths[:6])})"
             replayed = (f"; the offered head {offered_head[:7]} was replayed over {sum(r['main_commits_absorbed'] for r in replays)} "
                         f"{kind} commit(s) of {main_ref} (the author runs `git rebase {main_ref}` in their lane: git drops the commits already applied)")
+        rebuild = ""
+        if receipt["flags"]["native_rebuild_due"]:
+            shown = receipt.get("compiled_inputs_changed")
+            rebuild = ("; compiled inputs changed"
+                       + (f" ({', '.join(shown[:4])}{', ...' if len(shown) > 4 else ''})" if shown else " (anything under native/: core_freshness.py could not be loaded)")
+                       + ": the daemon's plugin set and every core built before this commit are due a rebuild")
         return finish("landed", f"{main_ref} fast-forwarded {main_tip[:7]} -> {head[:7]} "
                                 f"({len(receipt['commits'])} commit(s), {len(files)} file(s)); next: the BOARD row update naming "
-                                f"{head[:7]}" + (" ; native/ changed: the daemon's plugin set is due a rebuild"
-                                                 if receipt["flags"]["native_rebuild_due"] else "") + replayed
+                                f"{head[:7]}" + rebuild + replayed
                       + (f"; verified in {round_no} rounds" if round_no > 1 else ""), 0)
 
     round_no = 0
@@ -551,7 +684,11 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--ticket", default="", help="the board id, e.g. Z-179 (names the receipt)")
     ap.add_argument("--lane", default="", help="the offering lane; qa/lead/gatekeeper may touch BOARD.md and protocol docs")
     ap.add_argument("--probe", action="append", default=[], help="a probe command to run in the clean tree; {python} expands "
-                                                                  "to this interpreter; repeatable")
+                                                                  "to --python (default: the interpreter running this script); repeatable")
+    ap.add_argument("--python", default=None, metavar="PATH",
+                    help="the interpreter {python} expands to in every check (default: the one running this script); the receipt names "
+                         "it. The probes are written against the project's interpreter (numpy, protobuf 7), so start the runner "
+                         "with it or name it here (Z-233)")
     ap.add_argument("--ci", default=None, help="override the CI command (default: {python} tools/ops/ci_check.py)")
     ap.add_argument("--no-ci", action="store_true", help="run only the probes")
     ap.add_argument("--land", action="store_true", help="fast-forward main when every check is green (default: verify only)")
@@ -568,8 +705,11 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
                                                                 "code (default 2)")
     ap.set_defaults(replay_code=True)
     ap.add_argument("--keep", action="store_true", help="keep the verification worktree")
-    ap.add_argument("--link-node-modules", action="store_true", help="link frontend/node_modules even when the slice does not "
-                                                                      "touch frontend/")
+    ap.add_argument("--link-node-modules", action="store_true", help="accepted so older command lines keep working: the shared "
+                                                                      "frontend/node_modules is linked into every verification worktree "
+                                                                      "since Z-233")
+    ap.add_argument("--no-link-node-modules", action="store_true", help="link frontend/node_modules only when the slice touches "
+                                                                         "frontend/ (the rule before Z-233)")
     ap.add_argument("--timeout", type=float, default=900.0, help="seconds per check (default 900)")
     ap.add_argument("--main", default="main")
     ap.add_argument("--repo", default=str(DEFAULT_REPO))

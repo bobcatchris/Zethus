@@ -19,6 +19,11 @@ Groups
   I  code replay, the default (Z-229, Argon msg-046): main moved through code the slice does not touch (Cursor's finding of
      06:51): the slice is replayed over it and the REPLAYED head is verified; a path both sides touched stays needs-rebase; a move through code
      while the checks run costs one more round (at most --max-rounds), a letter never does
+  K  what a check meets in a fresh land worktree, and under which interpreter (Z-233, the first Z-188 run, 08:18): an empty Temp/ in the
+     worktree (and nothing of the shared Temp/ copied in); {python} is --python PATH, the receipt names the interpreter (path, source,
+     version, packages) and a check that dies on a missing module or attribute says so in the verdict with the interpreter named, and a
+     plain failure does not; native_rebuild_due follows core_freshness.COMPILED_INPUTS, not "anything under native/"; the shared
+     frontend/node_modules is linked into every worktree unless --no-link-node-modules
 
     python tools/ops/probe_land.py [--keep] [--land-py PATH] [--no-receipt]
 """
@@ -27,11 +32,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import shutil
 import stat
 import subprocess
 import sys
 import time
+from importlib import metadata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -80,6 +87,13 @@ SCRIPTS = {
                            "    p.write_bytes(p.read_bytes() + b'race line\\n')\n"
                            "    subprocess.run(['git', '-C', repo, 'commit', '-q', '-am', f'race: main moves ({mode}) once while the checks run'], check=True)\n"
                            "print('tree', repr(pathlib.Path('src/a.txt').read_text()))\n"),
+    # Z-233: what a check meets in a fresh land worktree, and under which interpreter
+    "needs_temp.py": ("import pathlib, sys\nt = pathlib.Path('Temp')\nok = t.is_dir()\nif ok:\n    (t / 'dispatch_routes.json').write_text('{}')\n"
+                      "print('temp_dir', ok)\nsys.exit(0 if ok else 1)\n"),
+    "which_python.py": "import sys\nprint('interpreter=' + sys.executable)\nprint('prefix=' + sys.prefix)\n",
+    "imports_missing.py": "import zz_module_that_is_not_installed\n",
+    "module_lacks_attribute.py": "import json\njson.zz_function_json_does_not_have()\n",
+    "sees_node_modules.py": "import pathlib\nprint('probe sees node_modules=' + str(pathlib.Path('frontend/node_modules/marker.txt').exists()))\n",
 }
 
 results: list[dict] = []
@@ -237,7 +251,7 @@ def group_a(lab: Lab, land_py: Path) -> None:
     repo = lab.repo("native")
     lab.slice(repo, "swarm/lane-x/z900", {"native/x.cpp": "x1\n"})
     code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", *ok_probe())
-    holds("A5", "a slice touching native/ says a rebuild is due (the daemon's plugin set)",
+    holds("A5", "a slice touching a native source says a rebuild is due (the daemon's plugin set); group K pins what does not",
           lambda: rec["flags"]["touches_native"] is True and rec["flags"]["native_rebuild_due"] is True
           and rec["flags"]["touches_frontend"] is False)
 
@@ -738,6 +752,146 @@ def group_i(lab: Lab, land_py: Path) -> None:
           lambda: code == 0 and rec["verdict"] == "landed" and rec["replay_code"] is True)
 
 
+# ------------------------------------------------------------------------------------------------- K: the worktree and the interpreter
+def same_path(a, b) -> bool:
+    return os.path.normcase(os.path.abspath(str(a))) == os.path.normcase(os.path.abspath(str(b)))
+
+
+def printed(tail: str, key: str) -> str:
+    """The value of a `key=value` line a check printed."""
+    return next((ln.split("=", 1)[1] for ln in tail.splitlines() if ln.startswith(key + "=")), "")
+
+
+def package_version(name: str) -> str | None:
+    try:
+        return metadata.version(name)
+    except metadata.PackageNotFoundError:
+        return None
+
+
+def interpreter_says(py: Path) -> dict:
+    """What an interpreter says of itself, asked of that interpreter directly (not through land.py)."""
+    code = ("import json, sys\nfrom importlib import metadata\n"
+            "def v(n):\n    try:\n        return metadata.version(n)\n    except Exception:\n        return None\n"
+            "print(json.dumps({'version': sys.version.split()[0], 'packages': {n: v(n) for n in ('numpy', 'protobuf', 'fastapi')}}))\n")
+    proc = subprocess.run([str(py), "-c", code], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+def group_k(lab: Lab, land_py: Path) -> None:
+    # -- the worktree has a Temp/ ---------------------------------------------------------------------------------------
+    repo = lab.repo("worktree_temp")
+    lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", "--no-ci", "--probe", "{python} tools/ops/needs_temp.py")
+    holds("K1a", "a check that writes Temp/... runs: the worktree has an empty Temp/ (a fresh checkout has none, it is gitignored)",
+          lambda: code == 0 and rec["verdict"] == "green" and rec["checks"][0]["exit"] == 0
+          and "temp_dir True" in tail_text(rec["checks"][0]) and rec.get("worktree_temp_made") is True)
+    holds("K1b", "what it wrote stayed in the worktree's own Temp/ (the shared Temp/ was not linked in) and the worktree is gone",
+          lambda: not (repo / "Temp" / "dispatch_routes.json").exists() and only_main_worktree(repo))
+
+    # -- {python} is --python PATH, and the receipt names the interpreter ---------------------------------------------------
+    venv = lab.base / "venv_k"
+    made = subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], capture_output=True, text=True, timeout=240)
+    venv_py = venv / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
+    holds("K2-setup", "a second interpreter exists to name (a venv of this one, no packages)",
+          lambda: made.returncode == 0 and venv_py.is_file())
+    repo = lab.repo("python_flag")
+    base = tips(repo)
+    lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", "--no-ci", "--probe", "{python} tools/ops/which_python.py",
+                              "--python", str(venv_py))
+    holds("K2a", "--python PATH is what {python} expands to: the check ran under that interpreter (its sys.prefix is the venv, not the runner's)",
+          lambda: code == 0 and same_path(printed(tail_text(rec["checks"][0]), "prefix"), venv)
+          and not same_path(printed(tail_text(rec["checks"][0]), "prefix"), sys.prefix))
+    named = rec
+
+    def k2b() -> bool:
+        says = interpreter_says(venv_py)
+        return (named["python"]["source"] == "--python" and same_path(named["python"]["path"], venv_py)
+                and named["python"]["version"] == says["version"] and named["python"]["packages"] == says["packages"])
+    holds("K2b", "the receipt names it: path, source '--python', its version and its packages as that interpreter itself says them", k2b)
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", "--no-ci", "--probe", "{python} tools/ops/which_python.py")
+    holds("K2c", "without --python the receipt names the interpreter that ran the runner (source 'runner'), with the packages its metadata says",
+          lambda: code == 0 and rec["python"]["source"] == "runner" and same_path(rec["python"]["path"], sys.executable)
+          and rec["python"]["version"] == platform.python_version()
+          and rec["python"]["packages"] == {n: package_version(n) for n in ("numpy", "protobuf", "fastapi")}
+          and same_path(printed(tail_text(rec["checks"][0]), "interpreter"), sys.executable))
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", "--no-ci", "--probe", "{python} tools/ops/which_python.py",
+                              "--python", str(repo / "no_such_python.exe"))
+    holds("K2d", "--python at a file that is not there is an error (exit 2) before anything is cut: no receipt, no worktree, main unmoved",
+          lambda: code == 2 and rec is None and "no such file" in out and only_main_worktree(repo) and tips(repo) == base)
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", "--no-ci", "--probe", "{python} tools/ops/which_python.py",
+                              "--python", str(repo / "README.md"))
+    holds("K2e", "--python at a file that does not run (a text file) is an error too, said as such",
+          lambda: code == 2 and rec is None and "did not run" in out and only_main_worktree(repo) and tips(repo) == base)
+
+    # -- a check that dies on the interpreter says so ------------------------------------------------------------------------
+    repo = lab.repo("interpreter_failure")
+    lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", "--no-ci", "--probe", "{python} tools/ops/imports_missing.py",
+                              "--probe", "{python} tools/ops/module_lacks_attribute.py", "--probe", "{python} tools/ops/fail.py")
+    checks = rec["checks"] if rec else []
+    holds("K3a", "a check that dies on a module that is not installed carries that line (interpreter_failure)",
+          lambda: code == 1 and checks[0].get("interpreter_failure", "").startswith("ModuleNotFoundError")
+          and "zz_module_that_is_not_installed" in checks[0]["interpreter_failure"])
+    holds("K3b", "so does one that calls what a module lacks (the protobuf 3.20 case: AttributeError: module ... has no attribute ...)",
+          lambda: checks[1].get("interpreter_failure", "").startswith("AttributeError: module 'json' has no attribute"))
+    holds("K3c", "a plain failure carries no such line", lambda: checks[2]["exit"] == 1 and "interpreter_failure" not in checks[2])
+    holds("K3d", "the verdict line names the check, the line and the interpreter, and points at --python",
+          lambda: rec["verdict"] == "red" and "died on" in rec["reason"] and "probe-1" in rec["reason"]
+          and checks[0]["interpreter_failure"] in rec["reason"] and rec["python"]["path"] in rec["reason"] and "--python" in rec["reason"])
+    holds("K3e", "the run prints it as it happens (a [hint] line for the check that died on the interpreter, none for the plain failure)",
+          lambda: "[hint] probe-1 died on" in out and "[hint] probe-2 died on" in out and "[hint] probe-3" not in out)
+    repo = lab.repo("plain_red")
+    lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", "--no-ci", "--probe", "{python} tools/ops/fail.py")
+    holds("K3f", "a red check that is not an interpreter failure gets no interpreter sentence in the verdict and no hint",
+          lambda: code == 1 and "died on" not in rec["reason"] and "--python" not in rec["reason"] and "[hint]" not in out)
+
+    # -- native_rebuild_due follows the compiled inputs -----------------------------------------------------------------------
+    repo = lab.repo("native_source")
+    lab.slice(repo, "swarm/lane-x/z900", {"native/x.cpp": "x1\n", "native/tools/helper.ps1": "# helper\n"})
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", *ok_probe(), "--land")
+    holds("K4a", "a native source says a rebuild is due, and the verdict names that compiled input and not the script beside it",
+          lambda: code == 0 and rec["verdict"] == "landed" and rec["flags"]["native_rebuild_due"] is True
+          and rec["compiled_inputs_changed"] == ["native/x.cpp"] and "compiled inputs changed (native/x.cpp)" in rec["reason"]
+          and "helper.ps1" not in rec["reason"] and "rebuild" in rec["reason"])
+    repo = lab.repo("native_not_compiled")
+    lab.slice(repo, "swarm/lane-x/z900", {"native/tools/helper.ps1": "# h\n", "native/manifests/m.json": "{}\n", "native/tests/t.cpp": "t\n",
+                                          "native/tools/host_tool.cpp": "h\n", "native/README.md": "r\n"})
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", *ok_probe(), "--land")
+    holds("K4b", "a script, a manifest, a test, a host-side tool and a note under native/ are not compiled inputs: native touched, "
+                 "rebuild not due, none named, no rebuild sentence in the verdict",
+          lambda: code == 0 and rec["flags"]["touches_native"] is True and rec["flags"]["native_rebuild_due"] is False
+          and rec["compiled_inputs_changed"] == [] and "rebuild" not in rec["reason"])
+    repo = lab.repo("kernel_source")
+    lab.slice(repo, "swarm/lane-x/z900", {"backend/app/kernels/src/k.hip": "k\n"})
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", *ok_probe(), "--land")
+    holds("K4c", "a kernel source outside native/ is one (the plugin set is built from backend/app/kernels/src)",
+          lambda: code == 0 and rec["flags"]["touches_native"] is False and rec["flags"]["native_rebuild_due"] is True
+          and rec["compiled_inputs_changed"] == ["backend/app/kernels/src/k.hip"] and "rebuild" in rec["reason"])
+
+    # -- the shared node_modules ----------------------------------------------------------------------------------------------
+    repo = lab.repo("node_modules_default")
+    write(repo, "frontend/node_modules/marker.txt", "shared")                     # ignored by .gitignore, like the real one
+    lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", "--probe", "{python} tools/ops/sees_node_modules.py")
+    holds("K5a", "the shared node_modules is linked in for a slice that touches nothing under frontend/ and every check sees it "
+                 "(CI's frontend stage is still skipped), and the shared copy is intact afterwards",
+          lambda: code == 0 and rec.get("node_modules_linked") is True and rec.get("ci_stage_1_skipped") is True
+          and "node_modules=True" in tail_text(rec["checks"][0]) and "probe sees node_modules=True" in tail_text(rec["checks"][1])
+          and (repo / "frontend" / "node_modules" / "marker.txt").read_text() == "shared")
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", "--probe", "{python} tools/ops/sees_node_modules.py",
+                              "--no-link-node-modules")
+    holds("K5b", "--no-link-node-modules restores the old rule: this slice gets no link",
+          lambda: code == 0 and not rec.get("node_modules_linked") and "probe sees node_modules=False" in tail_text(rec["checks"][1]))
+    lab.slice(repo, "swarm/lane-x/z901", {"frontend/f.ts": "f1\n"})
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z901", "--probe", "{python} tools/ops/sees_node_modules.py",
+                              "--no-link-node-modules", ticket="Z-901")
+    holds("K5c", "...but a slice that touches frontend/ is linked either way (CI's frontend stage needs it)",
+          lambda: code == 0 and rec.get("node_modules_linked") is True and "probe sees node_modules=True" in tail_text(rec["checks"][1]))
+
+
 # ------------------------------------------------------------------------------------------------- main
 LAND_PY = ROOT / "tools" / "ops" / "land.py"
 
@@ -757,7 +911,7 @@ def main() -> int:
     lab = Lab(run_dir)
     only = set(args.only.upper())
     for tag, fn in (("A", group_a), ("B", group_b), ("C", group_c), ("D", group_d), ("E", group_e), ("F", group_f),
-                    ("G", group_g), ("H", group_h), ("I", group_i)):
+                    ("G", group_g), ("H", group_h), ("I", group_i), ("K", group_k)):
         if only and tag not in only:
             continue
         try:
