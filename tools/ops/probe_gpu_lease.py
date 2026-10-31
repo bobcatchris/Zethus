@@ -6,10 +6,14 @@ because it reads Windows counters, but it is safe beside a job.
 
     python tools/ops/probe_gpu_lease.py
 """
+import contextlib
 import importlib.util
+import io
 import json
+import os
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -49,8 +53,30 @@ class Release:
     force = False
 
 
+def release_args(agent="", force=False):
+    return type("ReleaseArgs", (), {"agent": agent, "force": force})()
+
+
+def live_lock(agent, *, pid=None, ttl=15, age_s=5):
+    """A lease body as the tool writes it: with a live pid (this process) it reads held; with pid=None it reads held while younger than its TTL."""
+    started = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - age_s, timezone.utc).isoformat()
+    body = {"agent": agent, "app": "probe", "task": "Z-208", "start": started, "ttl_minutes": ttl}
+    if pid is not None:
+        body["pid"] = pid
+    return body
+
+
+def run_release(gl, args):
+    """cmd_release's exit code and everything it printed."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = gl.cmd_release(args)
+    return code, out.getvalue()
+
+
 def main():
     gl = load_tool()
+    (ROOT / "Temp").mkdir(exist_ok=True)       # a clean checkout has none
     scratch = Path(tempfile.mkdtemp(dir=ROOT / "Temp"))
     gl.LOCK = scratch / "gpu.lock"
     gl.RECEIPTS = scratch / "receipts"
@@ -101,6 +127,86 @@ def main():
         code = gl.cmd_release(Release())
         check("release exits 0 and removes the lock", code == 0 and not gl.LOCK.exists())
         check("release with no lock exits 0", gl.cmd_release(Release()) == 0)
+
+        # -- release ownership (Z-208, P0): a live lease is released by the agent that holds it ------------
+        # A bare `release` used to skip the ownership check ("if args.agent and ..."), so a caller that never held
+        # the lease - the GPU job daemon after a REFUSED acquire - deleted whoever's lease was live.
+        def release_receipts():
+            return len(list(gl.RECEIPTS.glob("*_gpu_lease_release.json")))
+
+        for label, body in (("a live-pid lease", live_lock("cursor", pid=os.getpid())), ("a no-pid lease inside its TTL", live_lock("cursor"))):
+            for old in gl.RECEIPTS.glob("*_gpu_lease_release.json"):     # receipt names carry the second: start each case from none
+                old.unlink()
+            gl.LOCK.write_text(json.dumps(body))
+            check(f"[{label}] the fixture reads held", gl.lease_state(gl.read_lock()) == "held")
+            receipts_before = release_receipts()
+            code, said = run_release(gl, release_args())
+            check(f"[{label}] a bare release is refused with exit 3 and the lease is untouched",
+                  code == 3 and gl.LOCK.exists() and (gl.read_lock() or {}).get("agent") == "cursor", f"exit {code}, {said.strip()}")
+            check(f"[{label}] the refusal names the holder, says no --agent was given and gives the way out",
+                  "held by cursor" in said and "no --agent was given" in said and "--agent cursor" in said and "--force" in said, said.strip())
+            code, said = run_release(gl, release_args("daemon"))
+            check(f"[{label}] release naming another agent is refused with exit 3 and the lease is untouched",
+                  code == 3 and gl.LOCK.exists() and "not daemon" in said and "held by cursor" in said, f"exit {code}, {said.strip()}")
+            check(f"[{label}] a refusal writes no release receipt", release_receipts() == 0, f"{release_receipts()} receipts after two refusals")
+            code, said = run_release(gl, release_args("cursor"))
+            check(f"[{label}] the holder naming itself releases: exit 0, the lock is gone, one release receipt is written",
+                  code == 0 and not gl.LOCK.exists() and release_receipts() == 1, f"exit {code}, receipts {release_receipts()}, {said.strip()}")
+            newest = sorted(gl.RECEIPTS.glob("*_gpu_lease_release.json"))[-1]
+            rec = json.loads(newest.read_text(encoding="utf-8"))
+            check(f"[{label}] the release receipt names the releasing agent and the state before",
+                  rec.get("released_by") == "cursor" and rec.get("state_before") == "held", json.dumps({k: rec.get(k) for k in ("released_by", "state_before")}))
+
+        gl.LOCK.write_text(json.dumps(live_lock("cursor", pid=os.getpid())))
+        code, said = run_release(gl, release_args(force=True))
+        check("--force with no agent drops a live lease (the QA lead's repair tool)", code == 0 and not gl.LOCK.exists(), f"exit {code}, {said.strip()}")
+        gl.LOCK.write_text(json.dumps(live_lock("cursor", pid=os.getpid())))
+        code, said = run_release(gl, release_args("qa", force=True))
+        check("--force naming someone else drops a live lease too", code == 0 and not gl.LOCK.exists(), f"exit {code}, {said.strip()}")
+
+        gl.LOCK.write_text(json.dumps({"agent": "ghost", "task": "T", "start": "2026-01-01T00:00:00Z", "pid": 999999, "ttl_minutes": 240}))
+        check("the stale fixture reads stale", gl.lease_state(gl.read_lock()) == "stale")
+        code, said = run_release(gl, release_args())
+        check("a stale lease is released by anyone, with no --agent", code == 0 and not gl.LOCK.exists(), f"exit {code}, {said.strip()}")
+
+        gl.LOCK.write_text("{ this is not json")
+        check("the unreadable fixture (a young garbage file) reads held", gl.lease_state(gl.read_lock()) == "held")
+        code, said = run_release(gl, release_args())
+        check("an unreadable live lock is refused on a bare release and the message points at --force, not at an agent name",
+              code == 3 and gl.LOCK.exists() and "--force" in said and "cannot be read" in said, f"exit {code}, {said.strip()}")
+        code, said = run_release(gl, release_args(force=True))
+        check("--force clears an unreadable lock", code == 0 and not gl.LOCK.exists(), f"exit {code}, {said.strip()}")
+
+        # the command line, end to end through main(): what a script actually runs
+        def cli(*argv):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = gl.main(list(argv))
+            return code, out.getvalue()
+
+        gl.LOCK.write_text(json.dumps(live_lock("cursor")))
+        code, said = cli("release")
+        check("CLI: `release` on a held lease exits 3 and leaves it", code == 3 and gl.LOCK.exists(), f"exit {code}, {said.strip()}")
+        code, said = cli("release", "--agent", "someone")
+        check("CLI: `release --agent <not the holder>` exits 3 and leaves it", code == 3 and gl.LOCK.exists(), f"exit {code}, {said.strip()}")
+        code, said = cli("release", "--agent", "cursor")
+        check("CLI: `release --agent <holder>` exits 0 and clears it", code == 0 and not gl.LOCK.exists(), f"exit {code}, {said.strip()}")
+        gl.LOCK.write_text(json.dumps(live_lock("cursor")))
+        code, said = cli("release", "--force")
+        check("CLI: `release --force` exits 0 and clears it", code == 0 and not gl.LOCK.exists(), f"exit {code}, {said.strip()}")
+        code, said = cli("release")
+        check("CLI: `release` with nothing held exits 0", code == 0 and "nothing to release" in said, f"exit {code}, {said.strip()}")
+
+        # acquire -> bare release -> named release: the sequence the daemon runs, with the holder it names
+        class DaemonAcquire(Acquire):
+            agent = "gpu-daemon"
+
+        code = gl.cmd_acquire(DaemonAcquire())
+        check("the daemon's acquire (as gpu-daemon) is granted", code == 0 and (gl.read_lock() or {}).get("agent") == "gpu-daemon", f"exit {code}")
+        code, said = run_release(gl, release_args())
+        check("a bare release cannot drop the daemon's own lease either (only a named one can)", code == 3 and gl.LOCK.exists(), f"exit {code}")
+        code, said = run_release(gl, release_args("gpu-daemon"))
+        check("`release --agent gpu-daemon` drops it", code == 0 and not gl.LOCK.exists(), f"exit {code}")
 
         holders = real_holders()
         check("the counter reader returns a list", isinstance(holders, list))

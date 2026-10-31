@@ -21,8 +21,10 @@ Refusal rules for ``acquire``:
 A lease carries the holder's agent/app/task, the start time and an optional PID. Its job usually runs in
 another process, so a lease without ``--pid`` lives for ``--ttl`` minutes and is released when the job
 ends. A stale lock (recorded PID gone, or no PID past its TTL) is taken over automatically; a live lease
-is never overridable by an acquire. Only ``release --force`` can drop one, for the QA lead repairing a
-crashed holder.
+is never overridable by an acquire. A live lease is released by the agent that holds it: ``release`` must
+name the holder with ``--agent`` (a bare ``release``, or another agent's name, is refused with exit 3 and the
+holder named). Only ``release --force`` can drop one it does not own, for the QA lead repairing a crashed
+holder. A stale lease can be released by anyone.
 """
 from __future__ import annotations
 
@@ -214,7 +216,10 @@ def read_lock() -> dict | None:
 
 def lock_age_seconds(lock: dict) -> float | None:
     try:
-        started = datetime.fromisoformat(str(lock.get("start")))
+        text = str(lock.get("start"))
+        if text[-1:] in ("Z", "z"):                  # Python 3.10's fromisoformat rejects the UTC suffix (3.11+ takes it)
+            text = text[:-1] + "+00:00"
+        started = datetime.fromisoformat(text)
         if started.tzinfo is None:
             started = started.replace(tzinfo=timezone.utc)
         return max(0.0, (datetime.now(timezone.utc) - started.astimezone(timezone.utc)).total_seconds())
@@ -413,9 +418,17 @@ def cmd_release(args) -> int:
         print("[release] nothing to release (no Temp/gpu.lock)")
         return 0
     if state == "held" and not args.force:
+        # A live lease is released by the agent that holds it, and the caller says who that is. Naming nobody is not
+        # "release my own": the tool cannot know who is calling, and the old `if args.agent and ...` let a bare `release`
+        # delete anyone's live lease (Z-208, P0: a daemon whose acquire was refused did exactly that).
         holder = lock.get("agent")
-        if args.agent and args.agent != holder:
-            print(f"[refused] lease is held by {holder}, not {args.agent}; use --force only if you are sure")
+        if args.agent != holder:
+            if holder == "unreadable":
+                way = "the lock file cannot be read: look at Temp/gpu.lock, then --force with the reason posted in MAILBOX.md"
+            else:
+                way = f"release it with --agent {holder}, or use --force only if you are sure"
+            caller = f"not {args.agent}" if args.agent else "and no --agent was given"
+            print(f"[refused] lease is held by {holder}, {caller}; {way}")
             return 3
     receipt = write_receipt("release", {"action": "release", "verdict": "RELEASED", "lease": lock,
                                         "thresholds": {"dedicated_mb": getattr(args, "min_dedicated_mb", DEFAULT_MIN_DEDICATED_MB),
@@ -466,8 +479,10 @@ def main(argv=None) -> int:
     p_acquire.set_defaults(func=cmd_acquire)
 
     p_release = sub.add_parser("release", help="release the lease")
-    p_release.add_argument("--agent", default="")
-    p_release.add_argument("--force", action="store_true")
+    p_release.add_argument("--agent", default="",
+                           help="the agent that holds the lease; a live lease is refused (exit 3) unless this names its holder")
+    p_release.add_argument("--force", action="store_true",
+                           help="drop a live lease whoever holds it (the QA lead's repair tool; post the reason in MAILBOX.md first)")
     p_release.set_defaults(func=cmd_release)
 
     p_audit = sub.add_parser("audit", parents=[common], help="status + receipt for the QA log")
