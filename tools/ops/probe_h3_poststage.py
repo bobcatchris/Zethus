@@ -255,7 +255,7 @@ def section_dispatch_hook() -> None:
                                                 "reason": "probe h3 poststage"}]}),
                        encoding="utf-8")
     os.environ["ZETHUS_NATIVE_ROUTES"] = str(manifest)
-    routing._core_caps_cache["capabilities"] = None
+    routing.reset_core_caps_cache()
     real_prestage, real_poststage = engine_bridge.hybrid_prestage, h3_hybrid.h3_poststage
     calls: list[dict] = []
 

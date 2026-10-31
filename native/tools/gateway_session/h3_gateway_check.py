@@ -222,7 +222,7 @@ try:
     from app.engine.ipc import routing  # noqa: E402
     from app.main import GenerateRequest  # noqa: E402
 
-    routing._core_caps_cache["capabilities"] = None
+    routing.reset_core_caps_cache()
 
     poststage_calls: list[str] = []
     if not args.real:

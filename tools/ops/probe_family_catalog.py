@@ -148,7 +148,7 @@ def main() -> int:
     # The negative-TTL cache serves one failed read for the whole scan.
     from app.engine.ipc import native_client, protocol as ipcp, routing
 
-    routing._core_caps_cache = {"at": 0.0, "capabilities": None}
+    routing.reset_core_caps_cache()
     connect_calls = []
     real_client = native_client.ZethusCoreClient
 
@@ -178,13 +178,36 @@ def main() -> int:
         served = routing.connected_core_capabilities()
         check("connected_core_capabilities answers None from the negative cache",
               served is None and len(connect_calls) == before)
+        # Z-232: the reset is a reset. A cached 'no core' is forgotten, so the very next read asks the pipe, and a core that has
+        # appeared since is seen at once (the probes and the session tools start a core and then need the route to find it).
+        routing.reset_core_caps_cache()
+        served = routing.connected_core_capabilities()
+        check("reset_core_caps_cache() forgets a cached 'no core': the very next read asks the pipe again",
+              served is None and len(connect_calls) == before + 1, f"{len(connect_calls) - before} connect(s) after the reset")
+
+        class _CoreAppeared:
+            capabilities = {"model.z232_probe": "e2e_verified"}
+
+            @classmethod
+            def connect(cls, **kwargs):
+                return cls()
+
+            def close(self):
+                pass
+
+        native_client.ZethusCoreClient = _CoreAppeared
+        stale = routing.connected_core_capabilities()                      # inside the window, the failed read is still the answer
+        routing.reset_core_caps_cache()
+        seen = routing.connected_core_capabilities()
+        check("after the reset a core that appeared since is seen at once, not after the negative window",
+              stale is None and seen == {"model.z232_probe": "e2e_verified"}, f"inside the window {stale!r}, after the reset {seen!r}")
     finally:
         native_client.ZethusCoreClient = real_client
         if base:
             os.environ["ZETHUS_CORE_PIPE_BASE"] = base
         else:
             os.environ.pop("ZETHUS_CORE_PIPE_BASE", None)
-        routing._core_caps_cache = {"at": 0.0, "capabilities": None}
+        routing.reset_core_caps_cache()
 
     failed = [r for r in results if not r["pass"]]
     receipts = ROOT / "outputs" / "receipts"

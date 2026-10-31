@@ -239,6 +239,16 @@ def connected_core_capabilities(timeout_s: float = 0.5, *, refresh: bool = False
     return capabilities
 
 
+def reset_core_caps_cache() -> None:
+    """Forget what the last read said - a cached 'no core' included - so the next read asks the pipe.
+
+    For whatever starts or stops a core and then needs the route to see it (a probe, a session tool).
+    Clearing only ["capabilities"] stopped being a reset when Z-202 made a failed read an answer: a None
+    with a recent timestamp is a cached 'no core' for CORE_CAPS_NEG_TTL_S (Z-232)."""
+    global _core_caps_cache
+    _core_caps_cache = {"at": 0.0, "capabilities": None}
+
+
 def route_for(model_id: str, family: str | None, hardware: dict | None = None,
               core_capabilities: dict[str, str] | None = None,
               manifest_path: str | None = None) -> RouteDecision:

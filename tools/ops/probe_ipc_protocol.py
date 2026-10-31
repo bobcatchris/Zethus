@@ -641,7 +641,7 @@ def section_routing() -> None:
     # worker, but the reason must name the unavailability explicitly - a promoted family
     # never silently looks unqualified (route-promotion gate, Z-129 era)
     from app.engine.ipc import routing as _routing
-    _routing._core_caps_cache["capabilities"] = None
+    _routing.reset_core_caps_cache()
     result = engine_bridge.dispatch_generate(
         {"job_id": "d1", "model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
          "prompt": "p", "resolution": "640x384", "steps": 4},
