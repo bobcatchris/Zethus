@@ -1,0 +1,8 @@
+{
+  "schema": "zethus.native.adapters/1",
+  "family": "ltx25_uncensored",
+  "lora_compatible": true,
+  "strength_range": [-1.0, 2.0],
+  "max_stack": 3,
+  "note": "Added with the family's manifest (Z-182): any rank up to the descriptor limit. The transformer is stored as Q6_K blocks in a GGUF file, and an adapter is applied as a branch beside the layer (y = W0 x + factor * B (A x), the activation unrotated and the base weight never touched), so the base format does not matter to the declaration; it says the architecture can take a low-rank adapter, not that an adapter made for the distilled weights suits these. The strength range and the stack depth are the gateway's own (engine_bridge LORA_STRENGTH_RANGE, MAX_LORAS). This core's route does not apply adapters yet and refuses them by name."
+}
