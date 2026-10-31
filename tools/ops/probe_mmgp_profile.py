@@ -117,7 +117,78 @@ CASES = [
 ]
 
 
+def child_main() -> int:
+    """Run the real `profile()` for every case in one process and print the budgets it handed the manager.
+
+    Spawned by `main()` under an interpreter that has torch (the app's ROCm env), with the device hidden so
+    no context is opened: `HIP_VISIBLE_DEVICES`/`CUDA_VISIBLE_DEVICES` are emptied by the parent, and the
+    card is supplied by patching `torch.cuda` instead. That keeps this a host-only check.
+    """
+    import json
+    import types
+
+    sys.path.insert(0, os.path.join(ROOT, "backend", "engine"))
+    import torch
+
+    torch.cuda.is_available = lambda: True
+    torch.cuda.get_device_properties = lambda _index: types.SimpleNamespace(total_memory=0)
+    import mmgp.offload as offload  # noqa: PLC0415 - after the patch, and deliberately late
+
+    class Transformer(torch.nn.Module):
+        pass
+
+    captured: dict = {}
+    offload.all = lambda modules, **kw: captured.update(kw) or "stub-manager"  # noqa: E731
+
+    out = []
+    for label, gb, _hip, profile_no, modules, _want_t, _want_t2 in CASES:
+        total = int(gb * 1024 ** 3)
+        torch.cuda.is_available = lambda total=total: total > 0
+        torch.cuda.get_device_properties = lambda _i, total=total: types.SimpleNamespace(total_memory=total)
+        # `hip` is a property of the interpreter, not something this can patch per case: the AMD-16 GB cases
+        # are judged by the byte-level section, and the real section reports the interpreter's own answer.
+        captured.clear()
+        offload.profile({name: Transformer() for name in modules}, profile_no=profile_no)
+        out.append({"label": label, "budgets": captured.get("budgets")})
+    print(json.dumps({"module": offload.__file__, "hip": getattr(torch.version, "hip", None), "cases": out}))
+    return 0
+
+
+def real_section() -> None:
+    """Run `child_main()` under the app's interpreter when one is available, and judge its 13 answers."""
+    import json
+    import subprocess
+
+    python = os.environ.get("ZETHUS_PYTHON") or r"G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe"
+    if not os.path.isfile(python):
+        check(True, "real profile() through torch", f"SKIP - no torch interpreter at {python}; byte-level section stands alone")
+        return
+    env = dict(os.environ, HIP_VISIBLE_DEVICES="", CUDA_VISIBLE_DEVICES="")
+    result = subprocess.run([python, os.path.abspath(__file__), "--child"], capture_output=True, text=True, env=env)
+    line = next((l for l in reversed(result.stdout.splitlines()) if l.startswith("{")), None)
+    if line is None:
+        check(False, "real profile() through torch", (result.stderr or result.stdout)[-300:])
+        return
+    data = json.loads(line)
+    check("backend" in data["module"] and "engine" in data["module"] and "mmgp" in data["module"],
+          "the manager that answered is the vendored one", data["module"])
+    for case, got in zip(CASES, data["cases"]):
+        label, _gb, hip, _p, _m, want_t, want_t2 = case
+        budgets = got["budgets"] or {}
+        got_t, got_t2 = budgets.get("transformer"), budgets.get("transformer2")
+        if hip is not None and not data.get("hip"):
+            # the AMD-16 GB rows need torch.version.hip set, which only a HIP interpreter has: on a CUDA one
+            # they cannot be produced, so they are reported here and judged by the byte-level section
+            print(f"  [note] {label}: transformer={got_t} transformer2={got_t2} (AMD case judged byte-level)")
+            continue
+        check(got_t == want_t and got_t2 == want_t2, "real " + label,
+              f"transformer={got_t} transformer2={got_t2}, wanted {want_t}/{want_t2}")
+
+
 def main() -> int:
+    if "--child" in sys.argv:
+        return child_main()
+
     patch, first, last = load_patch()
     print(f"patch: {OFFLOAD} lines {first}-{last} ({len(patch)} lines)\n")
 
@@ -139,7 +210,7 @@ def main() -> int:
           "only VerylowRAM overwrites transformer after the patch (Profile 5 keeps its 400)",
           "; ".join(overrides))
 
-    # -- the 13 cases -----------------------------------------------------------------------------------
+    # -- the 13 cases, on the patch's own bytes ---------------------------------------------------------
     print()
     for label, gb, hip, profile_no, modules, want_t, want_t2 in CASES:
         budgets = run(patch, gb, hip, profile_no, modules)
@@ -148,6 +219,10 @@ def main() -> int:
         ok = got_t == want_t and got_t2 == want_t2
         detail = f"transformer={got_t} transformer2={got_t2}, wanted {want_t}/{want_t2}"
         check(ok, label, detail)
+
+    # -- and once through the real profile(), when an interpreter with torch is here ---------------------
+    print()
+    real_section()
 
     print(f"\n{PASSED} PASS / {FAILED} FAIL")
     return 0 if FAILED == 0 else 1
