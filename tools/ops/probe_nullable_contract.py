@@ -277,7 +277,10 @@ def main() -> int:
     for field, values, ok_values in (
             ("frames", (-1, 10**9, 2049), (None, 0, 1, 22, 2048)),
             ("scratch_mb", (-1, 10**9, 8193), (0, 512, 8192)),
-            ("denoising_strength", (-1.0, 10**9, math.nan), (0.0, 0.5, 1.0))):
+            # the float bound is pinned from both sides at one representable step (QA's edge mutants of 2026-10-31: a lower
+            # bound of -0.5 or -0.0001 and an upper bound of 1.0001 or 1.5 left the first version of this table green)
+            ("denoising_strength", (-1.0, 10**9, math.nan, math.inf, -math.inf, -5e-324, math.nextafter(1.0, 2.0), 1.0001, -0.0001),
+             (0.0, 5e-324, 0.5, math.nextafter(1.0, 0.0), 1.0))):
         for value in values:
             try:
                 GR(model_id="m", prompt="p", **{field: value})
