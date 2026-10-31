@@ -367,7 +367,14 @@ try {
         $line = Select-String -Path $runLog -Pattern '^\d+\s+\s*receipt:\s*(.+)$' -ErrorAction SilentlyContinue | Select-Object -Last 1
         if ($line) { $receipt = $line.Matches[0].Groups[1].Value.Trim() }
         [void]$legs.Add([ordered]@{ id = $job.id; kind = $job.kind; tag = $jobTag; receipt = $receipt; runlog = $runLog; exit = $legExit; host_memory_before = $memBefore })
-        if ($legExit -ne 0 -or -not $receipt) { $failed = $true; "the runner did not end well: stopping here, the card is released (the check will say what it can)"; break }
+        if ($legExit -ne 0 -or -not $receipt) {
+            $failed = $true
+            # A cancel leg that wrote its receipt and left the core alive (the live attempt at this cell: unwound in 541 ms against a 250 ms bound) has not hurt the core or the
+            # gateway, and the repeat still has something to show (a cache hit, the same latents after a cancel). The session goes on to it; the judge fails the session for the miss
+            # either way. Every other failed leg stops here.
+            if ($job.kind -eq 'cancel' -and $receipt -and -not $core.HasExited) { "the cancel leg missed (runner exit $legExit) but wrote its receipt and the core is alive: going on to the repeat (the judge fails the session for the miss either way)" }
+            else { "the runner did not end well: stopping here, the card is released (the check will say what it can)"; break }
+        }
         Start-Sleep -Seconds $GapSec
     }
 

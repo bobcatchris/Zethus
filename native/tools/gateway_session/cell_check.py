@@ -907,6 +907,11 @@ def self_test(part: str = "all") -> int:
                 code.count("Clear-ZethusEnv") >= 2 and all(n in code for n in ("ZETHUS_FORCE_ROUTE", "ZETHUS_TEXT_CACHE", "ZETHUS_NATIVE_RESIDENT_BUDGET_MB")))
         verdict("the session reads the host memory before each job's runner and records it in the leg as host_memory_before",
                 "$memBefore = Get-HostMemory" in code and "host_memory_before = $memBefore" in code and 0 <= code.find("$memBefore = Get-HostMemory") < code.find("$legExit = Invoke-Runner"))
+        continue_rule = re.search(r"(?s)if \(\$legExit -ne 0 -or -not \$receipt\) \{\r?\n\s*\$failed = \$true\r?\n.*?"
+                                  r"if \(\$job\.kind -eq 'cancel' -and \$receipt -and -not \$core\.HasExited\) \{ \"[^\"]*going on to the repeat[^\"]*\" \}\r?\n\s*"
+                                  r"else \{ \"the runner did not end well[^\"]*\"; break \}\r?\n\s*\}", code)
+        verdict("a cancel leg that wrote its receipt with the core alive does not end the session (the repeat still has a cache hit and a determinism to show); every other failed leg still does, and the session is failed either way",
+                continue_rule is not None, "the leg loop's stop rule is not the one written")
         verdict("the session releases the lease in its finally block",
                 re.search(r"(?s)\nfinally \{.*python \$lease release --agent cursor", code) is not None)
         moved_at = code.find("Move-Item -LiteralPath $cacheDir")
