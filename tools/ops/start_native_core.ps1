@@ -11,6 +11,7 @@
 #
 #   powershell -File tools\ops\start_native_core.ps1 [-PipeBase zethus-core] [-Backend mock|hip]
 #   powershell -File tools\ops\start_native_core.ps1 -RequireAbiMinor 4     # H3 flash/veda ops (ABI 1.4)
+#   powershell -File tools\ops\start_native_core.ps1 -AllowStaleCore        # start a core the freshness check calls stale (Z-218)
 #   powershell -File tools\ops\start_native_core.ps1 -Status
 param(
     [string]$PipeBase = "zethus-core",
@@ -19,6 +20,7 @@ param(
     [string]$PluginDir = "",
     [int]$WaitSeconds = 20,
     [int]$RequireAbiMinor = 2,     # Z-144: default accepts ABI 1.2+ (so 1.3/1.4 pass); raise to 4 for the H3 op set
+    [switch]$AllowStaleCore,       # Z-218's bypass, declared (Z-237): without it the switch lands in $args and the refusal has no way out
     [switch]$Status
 )
 $ErrorActionPreference = "Stop"
