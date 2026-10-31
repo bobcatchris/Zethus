@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -339,4 +340,72 @@ ZT_TEST(ltx25_joint_stream_hip, the_first_forward_on_a_fresh_mapping_gives_the_v
     expect_same("mapped, again", warmed, mapped.result);
     std::printf("  what the fresh mapping cost the first forward: %.3f s\n", fresh.wall - mapped.wall);
   }
+}
+
+// A cancel that arrives while a forward streams its blocks ahead: the job's cancel predicate is polled at every block and between the phases of
+// each, so the forward comes back within a block or two. The job's `job_cancelled` also waits for what comes after: the model giving back its
+// block, its standby weights and its scratch, and the checkpoint's mapping going away. The test times each and bounds the first.
+ZT_TEST(ltx25_joint_stream_hip, a_cancel_during_a_streamed_forward_comes_back_within_a_block) {
+  const std::filesystem::path checkpoint_path = golden::need_checkpoint();
+  zethus::host::Context ctx = hip_context();
+  const JointDims dims;
+  const Case c = cases().front();
+  const Inputs inputs(c);
+  const JointInputs joint = inputs.joint(c);
+  using Clock = std::chrono::steady_clock;
+  const auto ms_since = [](Clock::time_point from) { return std::chrono::duration<double, std::milli>(Clock::now() - from).count(); };
+
+  zethus::Result<zethus::SafetensorsFile> opened = zethus::SafetensorsFile::open(checkpoint_path);
+  ZT_REQUIRE_OK(opened);
+  auto checkpoint = std::make_unique<zethus::SafetensorsFile>(std::move(opened).value());
+  auto source = std::make_unique<zethus::ltx25::CheckpointJointSource>(*checkpoint);
+  zethus::Result<Ltx25JointModel> made = Ltx25JointModel::create(ctx, dims, zethus::DType::BF16, *source);
+  ZT_REQUIRE_OK(made);
+  auto model = std::make_unique<Ltx25JointModel>(std::move(made).value());
+  (void)forward(*model, joint);  // makes the block and maps the pages
+  const Timed warm = forward(*model, joint);
+  report("streamed, warm", c, warm, model->weight_decode_counts());
+
+  // how many times a forward asks whether to stop
+  std::uint64_t polls = 0;
+  {
+    const zethus::ltx25::JointCancelFn count = [&] {
+      ++polls;
+      return false;
+    };
+    zethus::Result<JointResult> counted = model->run(joint, false, &count);
+    ZT_REQUIRE_OK(counted);
+  }
+  ZT_REQUIRE(polls > 2ULL * dims.video.layers);
+  std::printf("  a forward polls the cancel predicate %llu times\n", static_cast<unsigned long long>(polls));
+
+  // stopped in the middle of the forward (a block's compute may be running, the next block's weights on their way)
+  Clock::time_point flagged{};
+  std::uint64_t asked = 0;
+  const std::uint64_t stop_at = polls / 2;
+  const zethus::ltx25::JointCancelFn stop = [&] {
+    if (++asked != stop_at) return asked > stop_at;
+    flagged = Clock::now();
+    return true;
+  };
+  const Clock::time_point begun = Clock::now();
+  zethus::Result<JointResult> stopped = model->run(joint, false, &stop);
+  const double back_ms = ms_since(flagged);
+  const double forward_ms = ms_since(begun);
+  ZT_CHECK_ERR(stopped, zethus::Errc::Cancelled);
+  std::printf("  cancelled at poll %llu of %llu: the forward came back %.1f ms after the flag (%.1f ms into it)\n",
+              static_cast<unsigned long long>(stop_at), static_cast<unsigned long long>(polls), back_ms, forward_ms);
+  ZT_CHECK(back_ms < 250.0);
+
+  // what a job waits for after it: the model's buffers, the source (with its helper threads), the mapping
+  const Clock::time_point freeing = Clock::now();
+  model.reset();
+  const double model_ms = ms_since(freeing);
+  const Clock::time_point freeing_source = Clock::now();
+  source.reset();
+  const double source_ms = ms_since(freeing_source);
+  const Clock::time_point freeing_mapping = Clock::now();
+  checkpoint.reset();
+  const double mapping_ms = ms_since(freeing_mapping);
+  std::printf("  freed after the cancel: the model %.1f ms, its source %.1f ms, the mapping %.1f ms\n", model_ms, source_ms, mapping_ms);
 }
