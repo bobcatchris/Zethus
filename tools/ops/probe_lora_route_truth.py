@@ -23,7 +23,10 @@ Groups (a live group is skipped, loudly, when no fresh core is built; --require-
   S  static     the core's gate read from source against the studio's allow-list, for every family the gateway knows;
                 the routing table against the core's pipelines; the id the gateway sends for each core family's file
                 against how the core resolves an id
-  U  studio     the real drawer, rendered for every real checkpoint on every route, against the truth S derived
+  U  studio     the real drawer, rendered for every real checkpoint on every route, against the truth S derived: with
+                no verdict on the rows it promises nothing (U1); with the core's own `inspect-adapter` answer attached
+                (what a connected core gives the gateway, Z-216) it says "applies" only for an adapter the core fits and
+                names the refusal for one it does not (U1b, needs a fresh core); an empty stack gets no claim and no note
   L  live door  the gate, the refusal sentences, the other refusals `routeLimits.ts` mirrors (camera, cfg, denoise,
                 negative), every real adapter against the door, the drawer's "This model" offering against the door
   R  resolve    the catalogue's id for each core family's checkpoint, resolved by the live core
@@ -35,7 +38,8 @@ the id from XFAIL in the same change), a new failing id is a plain FAIL. --stric
     python tools/ops/probe_lora_route_truth.py [--core PATH] [--require-core] [--groups SULR] [--strict] [--no-receipt]
         [--native-root DIR] [--allow-stale-core]
 
-ZETHUS_PROBE_FRONTEND=<dir> points the studio half at a copy of frontend/ (the mutation runner uses it).
+ZETHUS_PROBE_FRONTEND=<dir> points the studio half at a copy of frontend/ (the mutation runner uses it). A lane or land
+worktree has no frontend/node_modules: the probe borrows the shared checkout's (ZETHUS_PROBE_NODE_MODULES, set for the helper).
 Receipt: outputs/receipts/<stamp>_lora_route_truth_probe.json
 """
 from __future__ import annotations
@@ -66,6 +70,7 @@ import core_freshness  # noqa: E402  (tools/ops/core_freshness.py: the lineage r
 # findings on the BOARD that are not fixed yet: check id -> ticket ("~Z-nnn" = flaky by nature, either outcome allowed)
 XFAIL: dict[str, str] = {
     "L5": "Z-216",                      # the drawer offers adapters, under "This model", that the core refuses at its door
+    "U2b": "Z-234",                     # with nothing stacked the drawer still says "the core has not said whether these 0 adapters fit"
 }
 STRICT = False
 RESULTS: list[dict] = []
@@ -206,9 +211,14 @@ def run_studio(request: dict) -> dict | None:
         return None
     req = SCRATCH / f"loraTruthReq.{os.getpid()}.json"
     req.write_text(json.dumps(request), encoding="utf-8")
+    env = dict(os.environ)
+    if not (ROOT / "frontend" / "node_modules").is_dir():         # a lane or land worktree: use the shared checkout's packages
+        shared = main_checkout() / "frontend" / "node_modules"
+        if shared.is_dir():
+            env["ZETHUS_PROBE_NODE_MODULES"] = str(shared)
     try:
         done = subprocess.run([node, str(ROOT / "tools" / "ops" / "probe_lora_route_truth_ui.mjs"), str(req)],
-                              capture_output=True, text=True, timeout=240, cwd=str(ROOT))
+                              capture_output=True, text=True, timeout=240, cwd=str(ROOT), env=env)
     finally:
         req.unlink(missing_ok=True)
     if done.returncode != 0:
@@ -271,6 +281,41 @@ def core_fresh(exe: Path) -> tuple[bool, str, str]:
     every change to native/ this tree has: lineage, not a clock (tools/ops/core_freshness.py)."""
     verdict = core_freshness.check(exe, ROOT)
     return bool(verdict.fresh), verdict.built_from, verdict.reason
+
+
+def pick_core(explicit: str | None, allow_stale: bool) -> tuple[Path | None, dict, str | None]:
+    """The core to ask: (exe, what the receipt says about it, why there is none). The first candidate that is fresh or, with
+    --allow-stale-core, the first that exists."""
+    info: dict = {}
+    for cand in core_candidates(explicit):
+        fresh, commit, why = core_fresh(cand)
+        info = {"exe": str(cand), "built_from": commit, "fresh": fresh, "why_not": why}
+        if fresh or allow_stale:
+            return cand, info, None
+    if info:
+        return None, info, f"the newest core ({info['exe']}) is stale: {info['why_not']}"
+    if explicit:
+        return None, info, f"--core names a file that does not exist: {explicit}"
+    return None, info, "no zethus-core.exe is built under Temp/ (build: powershell -File native\\tools\\build.ps1)"
+
+
+def core_verdict(exe: Path, ckpts: Path, adapter_id: str, family: str) -> dict | None:
+    """What the core says about one adapter on one family, in the shape the catalogue row carries it ({"fit": bool, "reason":
+    str}, `core_verdicts` on the row, Z-216); None when it could not be asked. `inspect-adapter` is the same C++ path the door
+    runs (L4 holds the two together), so this is the verdict a connected core would have given the gateway."""
+    path = adapter_path(adapter_id)
+    if path is None:
+        return None
+    try:
+        done = subprocess.run([str(exe), "inspect-adapter", path, "--family", family, "--json"], capture_output=True, text=True,
+                              env=dict(os.environ, ZETHUS_CKPTS_DIR=str(ckpts)), timeout=300)
+        binding = (json.loads(done.stdout or "{}") or {}).get("binding") or {}
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return None
+    status = binding.get("status")
+    if status is None:
+        return None
+    return {"fit": status == "fits", "reason": str(binding.get("reason") or ("" if status == "fits" else status))}
 
 
 class Door:
@@ -432,10 +477,37 @@ def main() -> int:
     modes = ("native", "hybrid", "legacy", None)
     probe_adapter = next((a["model_id"] for a in adapters if a["relative_path"].lower().startswith("loras/ltx2/")), None) \
         or (adapters[0]["model_id"] if adapters else None)
+    # The core is chosen before the studio renders: U1b needs the core's own verdicts and L / R need its door.
+    core_exe, core_info, core_skip = pick_core(args.core, args.allow_stale_core) if groups & set("ULR") else (None, {}, None)
+    verdict_renders: list[dict] = []            # the drawer rendered again, with what a connected core would have said
+    answers: dict[tuple[str, str], dict | None] = {}
+    u_inspect = False
     if "U" in groups and probe_adapter:
-        ui_request["drawers"] = ([{"id": c["model_id"], "mode": mode, "stack": [{"id": probe_adapter, "weight": 1.0}]}
+        ui_request["drawers"] = ([{"id": c["model_id"], "mode": mode, "stack": [{"id": probe_adapter, "weight": 1.0}], "tag": "plain"}
                                   for c in checkpoints for mode in modes] +
-                                 [{"id": c["model_id"], "mode": "hybrid", "stack": []} for c in checkpoints])
+                                 [{"id": c["model_id"], "mode": "hybrid", "stack": [], "tag": "plain"} for c in checkpoints])
+        u_inspect = core_exe is not None and "inspect-adapter" in subprocess.run(
+            [str(core_exe), "help"], capture_output=True, text=True).stdout
+        if u_inspect:
+            ckpts_dir = Path(gateway.config.CKPTS_DIR)
+            taking_families = sorted({c["engine_family"] for c in checkpoints if src.takes_adapters(c["engine_family"])})
+            fitting = next((a["model_id"] for a in adapters if a["relative_path"].lower().startswith("loras/ltx2/")
+                            and "2.5" in a["model_id"]), None)
+            older = next((a["model_id"] for a in adapters if "19b" in a["model_id"].lower()), None)
+            elsewhere = next((a["model_id"] for a in adapters if not a["relative_path"].lower().startswith("loras/ltx2/")), None)
+            stacked_ids = list(dict.fromkeys(i for i in (probe_adapter, fitting, older, elsewhere) if i))
+            for adapter_id in stacked_ids:
+                for fam in taking_families:
+                    answers[(adapter_id, fam)] = core_verdict(core_exe, ckpts_dir, adapter_id, fam)
+            for c in checkpoints:
+                if c["engine_family"] not in taking_families:
+                    continue
+                for mode in ("native", "hybrid"):
+                    for adapter_id in stacked_ids:
+                        said = answers[(adapter_id, c["engine_family"])]
+                        verdict_renders.append({"id": c["model_id"], "mode": mode, "stack": [{"id": adapter_id, "weight": 1.0}],
+                                                "tag": "verdict", "verdicts": {adapter_id: {c["engine_family"]: said}} if said else {}})
+            ui_request["drawers"].extend(verdict_renders)
     ui = run_studio(ui_request) if need_ui else None
 
     if "S" in groups:
@@ -528,22 +600,66 @@ def main() -> int:
         if ui is None or not probe_adapter or not checkpoints:
             check("U0 the drawer could be rendered", False, "no studio answer, no adapter or no checkpoint in the catalogue")
         else:
-            by = {(d["id"], d["mode"], tuple(d["stack"])): d for d in ui["drawers"]}
+            by = {(d["id"], d["mode"], tuple(d["stack"])): d for d in ui["drawers"] if d.get("tag") == "plain"}
             wrong, seen = [], 0
             for c in checkpoints:
                 for mode in modes:
                     d = by[(c["model_id"], mode, (probe_adapter,))]
                     core_route = mode in ("native", "hybrid")
                     takes = src.takes_adapters(c["engine_family"])
-                    want = (core_route and not takes, core_route and takes)
+                    # No verdict is attached to any row here (no core answered): the drawer refuses where the core's gate refuses
+                    # a list outright, and where the core takes one it says the core has not answered. "The core applies this
+                    # stack" is a promise, and the studio makes it only for an adapter the core said fits (U1b).
+                    want = {"refused": core_route and not takes, "applied": False, "doorRefused": False,
+                            "doorUnasked": core_route and takes}
                     seen += 1
-                    if (d["refused"], d["applied"]) != want:
-                        wrong.append(f"{c['engine_family']} on {mode}: drawer refused={d['refused']} applied={d['applied']}, "
-                                     f"core says refused={want[0]} applied={want[1]}")
-            check(f"U1 {seen} renders ({len(checkpoints)} checkpoints x 4 routes): the drawer refuses where the core's gate refuses and says "
-                  "\"applies\" where it takes the stack", not wrong, "; ".join(wrong[:5]))
-            quiet = [d for d in ui["drawers"] if not d["stack"] and (d["refused"] or d["applied"])]
+                    got = {k: d[k] for k in want}
+                    if got != want:
+                        wrong.append(f"{c['engine_family']} on {mode}: drawer {got}, core's gate says {want}")
+            check(f"U1 {seen} renders ({len(checkpoints)} checkpoints x 4 routes) of a catalogue no core has answered for: the drawer "
+                  "refuses where the core's gate refuses, never promises \"applies\", and says the core has not answered where it takes "
+                  "the stack", not wrong, "; ".join(wrong[:5]))
+
+            if verdict_renders:
+                by_check = {c["model_id"]: c for c in checkpoints}
+                by_verdict = {(d["id"], d["mode"], tuple(d["stack"])): d for d in ui["drawers"] if d.get("tag") == "verdict"}
+                wrong_v, tally = [], {"applies": 0, "refused": 0, "unasked": 0}
+                for r in verdict_renders:
+                    adapter_id = r["stack"][0]["id"]
+                    c = by_check[r["id"]]
+                    said = answers[(adapter_id, c["engine_family"])]
+                    word = "unasked" if said is None else "applies" if said["fit"] else "refused"
+                    tally[word] += 1
+                    want = {"applies": {"applied": True, "doorRefused": False, "doorUnasked": False},
+                            "refused": {"applied": False, "doorRefused": True, "doorUnasked": False},
+                            "unasked": {"applied": False, "doorRefused": False, "doorUnasked": True}}[word]
+                    d = by_verdict[(r["id"], r["mode"], (adapter_id,))]
+                    got = {k: d[k] for k in want}
+                    if got != want or d["refused"]:
+                        wrong_v.append(f"{c['engine_family']} on {r['mode']} with {adapter_id}: core says {word}"
+                                       f"{(' (' + said['reason'][:60] + ')') if said and not said['fit'] else ''}, drawer {got} refused={d['refused']}")
+                say(f"U1b rendered {len(verdict_renders)} stacks with the core's own verdicts attached: "
+                    f"{tally['applies']} fit, {tally['refused']} refused, {tally['unasked']} not answerable")
+                EXTRA["u1b_verdicts"] = {f"{a} | {f}": v for (a, f), v in answers.items()}
+                check(f"U1b with the core's own inspect-adapter verdict on the row, the drawer says \"applies\" exactly where the core "
+                      f"fits the adapter and names the refusal where it does not ({len(verdict_renders)} renders, both outcomes exercised)",
+                      not wrong_v and tally["applies"] > 0 and tally["refused"] > 0,
+                      "; ".join(wrong_v[:4]) or f"only {tally['applies']} fit and {tally['refused']} refused renders: the store holds no "
+                      "adapter for one of the two outcomes")
+            elif core_exe is None:
+                if args.require_core:
+                    check("U1b the drawer's verdict path was exercised with a fresh core's answers", False, core_skip or "no core")
+                else:
+                    say(f"U1b not asked: {core_skip}")
+            elif not u_inspect:
+                say("U1b not asked: this core has no inspect-adapter command (L4 reports it)")
+
+            quiet = [d for d in ui["drawers"] if d.get("tag") == "plain" and not d["stack"] and (d["refused"] or d["applied"])]
             check("U2 an empty stack makes no claim about the core", not quiet, f"{len(quiet)} renders spoke with nothing stacked")
+            talk = [d for d in ui["drawers"] if d.get("tag") == "plain" and not d["stack"] and (d["doorRefused"] or d["doorUnasked"])]
+            check("U2b an empty stack gets no note about the core's answer either (there is nothing it could have answered about)",
+                  not talk, f"{len(talk)} renders carried a door note with nothing stacked: "
+                  + ", ".join(sorted({f"{d['family']}" for d in talk})))
             offer = {(o["family"], o["scope"]): o["ids"] for o in ui["offers"]}
             here = offer[("ltx25_distilled", "family")]
             say(f"the drawer's \"This model\" scope for ltx25_distilled offers {len(here)} of {len(adapters)} adapters")
@@ -554,25 +670,11 @@ def main() -> int:
     # ---------------------------------------------------------------------------------------------- L, R
     door = None
     live_wanted = bool(groups & set("LR"))
-    core_info: dict = {}
     if live_wanted:
         print("\n== L / R: the live core's door ==")
-        skip = None
-        exe = None
-        for cand in core_candidates(args.core):
-            fresh, commit, why = core_fresh(cand)
-            core_info = {"exe": str(cand), "built_from": commit, "fresh": fresh, "why_not": why}
-            if fresh or args.allow_stale_core:
-                exe = cand
-                break
-        if exe is None:
-            if core_info:
-                skip = f"the newest core ({core_info['exe']}) is stale: {core_info['why_not']}"
-            elif args.core:
-                skip = f"--core names a file that does not exist: {args.core}"
-            else:
-                skip = "no zethus-core.exe is built under Temp/ (build: powershell -File native\\tools\\build.ps1)"
-        else:
+        skip = core_skip                        # the core was chosen above (pick_core), before the studio rendered
+        exe = core_exe
+        if exe is not None:
             door = Door(exe, Path(gateway.config.CKPTS_DIR), Path(args.native_root) / "manifests")
             problem = door.start()
             if problem:

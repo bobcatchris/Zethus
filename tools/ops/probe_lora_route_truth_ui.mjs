@@ -10,10 +10,14 @@
 // Request (every key optional):
 //   models      the catalogue entries the drawer sees (the gateway's `GET /api/v1/models` shape)
 //   predicates  [{ mode, family }]              -> routeRefusesLoras / routeIsCore / routeRefusesCameraMove / coreFixedSampling
-//   drawers     [{ id, mode, stack: [{id, weight}] }]  -> the drawer rendered with that checkpoint selected on that route
+//   drawers     [{ id, mode, stack: [{id, weight}], verdicts?, tag? }]  -> the drawer rendered with that checkpoint selected
+//               on that route. `verdicts` ({ adapterId: { family: { fit, reason } } }) is what the gateway attaches to the
+//               catalogue's LoRA rows when a core has answered (`core_verdicts`, Z-216); without it the rows carry none.
+//               `tag` is echoed back so one request can hold the same checkpoint rendered both ways.
 //   offers      [{ family, scope }]             -> filterLoras(models, { family, scope })
 //
 // ZETHUS_PROBE_FRONTEND=<dir> points the bundle at a copy of frontend/ (the mutation runner uses it).
+// ZETHUS_PROBE_NODE_MODULES=<dir> names the frontend/node_modules to bundle against when this tree has none (a worktree).
 
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
@@ -22,7 +26,12 @@ import fs from "node:fs";
 
 const root = path.resolve(import.meta.dirname, "..", "..");
 const frontend = process.env.ZETHUS_PROBE_FRONTEND ? path.resolve(process.env.ZETHUS_PROBE_FRONTEND) : path.join(root, "frontend");
-const require = createRequire(path.join(root, "frontend", "package.json"));
+// A lane or land worktree has the code and none of the packages: ZETHUS_PROBE_NODE_MODULES names the shared checkout's
+// frontend/node_modules (the Python half sets it when this tree has none).
+const modules = process.env.ZETHUS_PROBE_NODE_MODULES
+  ? path.resolve(process.env.ZETHUS_PROBE_NODE_MODULES)
+  : path.join(root, "frontend", "node_modules");
+const require = createRequire(path.join(modules, "..", "package.json"));
 const esbuild = require("esbuild");
 
 const requestPath = process.argv[2];
@@ -62,7 +71,7 @@ await esbuild.build({
   format: "esm",
   jsx: "automatic",
   alias: { "@": path.join(frontend, "src") },
-  nodePaths: [path.join(root, "frontend", "node_modules")],
+  nodePaths: [modules],
   define: { "import.meta.env.DEV": "false", "import.meta.env.VITE_ZETHUS_MOCK": '""' },
   // react-dom/server is CommonJS and asks for node built-ins; give the ES module a `require` of its own
   banner: { js: "import { createRequire as __zcr } from 'node:module'; const require = __zcr(import.meta.url);" },
@@ -108,16 +117,25 @@ for (const q of request.drawers ?? []) {
     continue;
   }
   const shown = { ...entry, route: q.mode === null || q.mode === undefined ? null : { mode: q.mode, reason: "probe" } };
-  seed(ui.useModelStore, { models: models.map((m) => (m.model_id === q.id ? shown : m)), selectedModelId: q.id });
+  const verdicts = q.verdicts ?? {};
+  const asAnswered = (m) =>
+    verdicts[m.model_id] ? { ...m, core_verdicts: { ...(m.core_verdicts ?? {}), ...verdicts[m.model_id] } } : m;
+  seed(ui.useModelStore, {
+    models: models.map((m) => asAnswered(m.model_id === q.id ? shown : m)),
+    selectedModelId: q.id,
+  });
   seed(ui.useLoraStore, { stack: q.stack ?? [] });
   const html = ui.renderToStaticMarkup(ui.createElement(ui.LoraDrawer, {}));
   result.drawers.push({
     id: q.id,
     mode: q.mode ?? null,
+    tag: q.tag ?? null,
     family: entry.engine_family ?? null,
     stack: (q.stack ?? []).map((s) => s.id),
-    refused: html.includes("data-lora-refused"),
-    applied: html.includes("data-lora-applied"),
+    refused: html.includes("data-lora-refused"),                 // the family-level refusal: this route takes no list at all
+    applied: html.includes("data-lora-applied"),                 // "The core applies this stack" (every member a verdict `fit`)
+    doorRefused: html.includes("data-lora-door-refused"),        // the core refused at least one stacked adapter (Z-216)
+    doorUnasked: html.includes("data-lora-door-unasked"),        // nothing was said about the stack: nothing is promised
   });
 }
 
