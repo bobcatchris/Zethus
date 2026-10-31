@@ -20,7 +20,20 @@ The gates, in the order they matter:
   4. dedicated memory is inside the Profile 4 budget, by the runner's independent sampling and by the
      pipeline's own peak;
   5. the set is the shape the claim is made on: 3 warmups, 5 measured, CV <= 3%, mean below the frozen
-     legacy baseline, and the stage latents byte-identical across every measured run.
+     legacy baseline, and the stage latents byte-identical across every measured run;
+  6. the two receipts belong together (Z-231). `--perf` and `--run` are two unrelated files to the command line,
+     and the test writes its set to ONE fixed path that every rerun overwrites, so a run receipt can be read beside
+     another run's set (the `_006` receipt beside `_009`'s set read QUALIFIED 13/13 until this gate). Four ties; any
+     applicable one that fails turns the gate red, and it only adds refusals - no bar above moves:
+       - the run receipt keeps the last 2,000 characters of the test's stdout, whose last line is the test's own
+         summary of the set (`warmup denoise: ...; measured denoise mean X s (CV Y%) ...`): the set must carry
+         those figures, to the printed precision;
+       - once the receipt lists `job_outputs_preserved` (the daemon's copy of the job's own output, Z-226), `--perf`
+         must be byte-equal to one of those copies;
+       - a receipt that lists the set under `job_outputs_stale` is saying the job did not write it;
+       - when neither of the first two applies, the set must have been written inside the run's window (the
+         receipt's `started` to `started` + `timing.wall_s`, with 30 s of slack).
+     A receipt that offers none of these cannot show it, and the gate says so (SKIP).
 
 A red gate is reported with the number that failed, never as a rounded verdict. Exit codes: 0 every gate
 passed; 1 a gate failed; 2 a receipt is missing or unreadable.
@@ -34,7 +47,9 @@ import argparse
 import glob
 import json
 import os
+import re
 import sys
+from datetime import datetime
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 RECEIPTS = os.path.join(ROOT, "outputs", "receipts")
@@ -52,6 +67,18 @@ MEASURED_RUNS = 5
 WARMUP_RUNS = 3
 # How far the first warmup may sit above the measured mean before the set is called a cold ramp (see the gate's comment).
 STEADY_MARGIN = 1.15
+# Gate 6 (Z-231). The test prints its summary with %.2f and writes the set with six significant digits, so a printed figure ties to the
+# set's when the two agree to half a unit of the printed digit (plus the rounding of the written one).
+PRINTED_TOLERANCE = 0.0051
+# The set is written while the test runs: the run's window is the receipt's `started` to `started` + timing.wall_s. The receipt's start is
+# read a little before the process starts and the set is written a few seconds before the process exits, so a slack on both sides.
+WINDOW_SLACK_S = 30.0
+# The summary line of native/tests/core/ltx25_uncensored_pipeline_test.cpp as its printf format renders it; probe_perf_contract.py renders
+# the real format string and parses it with this expression, so a change to the line fails the probe instead of silencing the gate.
+SUMMARY_LINE = re.compile(
+    r"warmup denoise:\s*(?P<warm>[0-9.]+ s(?:, [0-9.]+ s)*);\s*measured denoise mean\s*(?P<mean>[0-9.]+) s\s*"
+    r"\(CV\s*(?P<cv>[0-9.]+)%\),\s*wall mean\s*(?P<wall>[0-9.]+) s;\s*legacy warm denoise\s*(?P<legacy>[0-9.]+) s\s*->\s*"
+    r"(?P<speedup>[0-9.]+)x")
 
 
 def newest(pattern: str) -> str | None:
@@ -59,14 +86,138 @@ def newest(pattern: str) -> str | None:
     return paths[-1] if paths else None
 
 
+def die(message: str) -> None:
+    """A receipt that is missing or unreadable is exit 2, the code the docstring promises; sys.exit(<text>) is 1, the code of a failed gate."""
+    print(message, file=sys.stderr)
+    sys.exit(2)
+
+
 def load(path: str, what: str) -> dict:
     try:
         with open(path, encoding="utf-8") as handle:
             return json.load(handle)
     except OSError as error:
-        sys.exit(f"cannot read the {what} receipt {path}: {error}")
+        die(f"cannot read the {what} receipt {path}: {error}")
     except ValueError as error:
-        sys.exit(f"the {what} receipt {path} is not JSON: {error}")
+        die(f"the {what} receipt {path} is not JSON: {error}")
+
+
+def printed_summary(run: dict) -> dict | None:
+    """The test's last summary line in the run receipt's stdout tail as numbers, or None when the receipt carries none."""
+    tail = run.get("stdout_tail")
+    text = "\n".join(str(row) for row in tail) if isinstance(tail, list) else (tail if isinstance(tail, str) else "")
+    last = None
+    for last in SUMMARY_LINE.finditer(text):
+        pass
+    if last is None:
+        return None
+    return {"warmups": [float(x) for x in re.findall(r"([0-9]+\.[0-9]+) s", last.group("warm"))],
+            "mean": float(last.group("mean")), "cv_pct": float(last.group("cv")), "wall_mean": float(last.group("wall")),
+            "speedup": float(last.group("speedup"))}
+
+
+def figures_off(perf: dict, printed: dict) -> list[str]:
+    """Every figure of the set that the run's own printed summary does not carry, worded with both numbers."""
+    off: list[str] = []
+    warmups = perf.get("warmup_denoise_s") or []
+    if len(warmups) != len(printed["warmups"]):
+        off.append(f"{len(warmups)} warmups in the set, {len(printed['warmups'])} printed")
+    else:
+        for index, (written, shown) in enumerate(zip(warmups, printed["warmups"]), 1):
+            if not (isinstance(written, (int, float)) and abs(written - shown) <= PRINTED_TOLERANCE):
+                off.append(f"warmup {index}: set {written}, printed {shown:.2f} s")
+    for label, key, scale, shown, unit in (("mean", "denoise_mean_s", 1.0, printed["mean"], "s"),
+                                           ("CV", "denoise_cv", 100.0, printed["cv_pct"], "%"),
+                                           ("wall mean", "wall_mean_s", 1.0, printed["wall_mean"], "s"),
+                                           ("speedup", "speedup_vs_legacy_denoise", 1.0, printed["speedup"], "x")):
+        written = perf.get(key)
+        if not (isinstance(written, (int, float)) and abs(written * scale - shown) <= PRINTED_TOLERANCE):
+            off.append(f"{label}: set {round(written * scale, 4) if isinstance(written, (int, float)) else written}, printed {shown:.2f} {unit}")
+    return off
+
+
+def run_window(run: dict) -> tuple[float, float] | None:
+    """The run's window as epoch seconds (local clock, as the receipt writes it), or None when the receipt does not carry one."""
+    started = run.get("started")
+    wall = (run.get("timing") or {}).get("wall_s")
+    if not isinstance(started, str) or isinstance(wall, bool) or not isinstance(wall, (int, float)):
+        return None
+    try:
+        begin = datetime.fromisoformat(started).timestamp()
+    except ValueError:
+        return None
+    return begin - WINDOW_SLACK_S, begin + float(wall) + WINDOW_SLACK_S
+
+
+def preserved_copies(run: dict) -> list[str]:
+    """The files the run receipt lists as the job's preserved outputs that exist on disk (a relative path is the repository's)."""
+    listed = run.get("job_outputs_preserved")
+    found = []
+    for entry in listed if isinstance(listed, list) else []:
+        path = str(entry) if os.path.isabs(str(entry)) else os.path.join(ROOT, str(entry))
+        if os.path.isfile(path):
+            found.append(path)
+    return found
+
+
+def named_stale(run: dict, perf_path: str) -> bool:
+    """True when the run receipt lists the set under job_outputs_stale: an env-named file the job did not write."""
+    listed = run.get("job_outputs_stale")
+    base = os.path.basename(perf_path)
+    for entry in listed if isinstance(listed, list) else []:
+        name = entry.get("path") if isinstance(entry, dict) else entry
+        if isinstance(name, str) and os.path.basename(name.replace("\\", "/")) == base:
+            return True
+    return False
+
+
+def same_bytes(first: str, second: str) -> bool:
+    with open(first, "rb") as one, open(second, "rb") as two:
+        return one.read() == two.read()
+
+
+def clock(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch).strftime("%H:%M:%S")
+
+
+def tie_to_run(perf: dict, perf_path: str, run: dict) -> tuple[bool | None, str]:
+    """Gate 6: (True the set is this run's, False it is not, None the receipt cannot show it) and the words for it."""
+    held: list[str] = []
+    broken: list[str] = []
+    printed = printed_summary(run)
+    copies = preserved_copies(run)
+    window = run_window(run)
+    written_at = os.path.getmtime(perf_path)
+    inside = None if window is None else window[0] <= written_at <= window[1]
+    if named_stale(run, perf_path):
+        broken.append("the run receipt lists this file under job_outputs_stale: the job did not write it")
+    if printed is not None:
+        off = figures_off(perf, printed)
+        if off:
+            broken.append("the run's own printed summary does not carry the set's figures - " + "; ".join(off[:4]))
+        else:
+            held.append(f"the run's own printed summary equals the set ({len(printed['warmups'])} warmups, mean, CV, wall mean, speedup)")
+    if copies:
+        if any(same_bytes(perf_path, copy) for copy in copies):
+            held.append("byte-equal to the copy the run preserved")
+        else:
+            broken.append(f"not byte-equal to any of the {len(copies)} file(s) the run preserved as the job's output")
+    if printed is None and not copies and window is not None:
+        (held if inside else broken).append(
+            "no printed summary or preserved copy in the run receipt; written inside the run's window" if inside else
+            "no printed summary or preserved copy in the run receipt, and the set was not written while the run ran")
+    where = ""
+    if window is not None:
+        where = (f"; the set was written {clock(written_at)}, the run's window is {clock(window[0] + WINDOW_SLACK_S)} to "
+                 f"{clock(window[1] - WINDOW_SLACK_S)} (+/- {WINDOW_SLACK_S:.0f} s)")
+        if inside is False and not broken:
+            where += "; outside it, so this file is a copy of that set"
+    if broken:
+        return False, "; ".join(broken) + " - this is not this run's set" + where
+    if held:
+        return True, "; ".join(held) + where
+    return None, ("the run receipt carries no summary line (stdout_tail), no preserved copy and no start and wall time, so it cannot show "
+                  "that the set is its own")
 
 
 class Gates:
@@ -100,7 +251,7 @@ def main() -> int:
     perf_path = args.perf or newest("*gguf*perf*.json")
     run_path = args.run or newest("native_gpu_gemm_check_*.json")
     if perf_path is None or run_path is None:
-        sys.exit("no receipt pair found: pass --perf and --run")
+        die("no receipt pair found: pass --perf and --run")
 
     perf = load(perf_path, "perf set")
     run = load(run_path, "run")
@@ -120,7 +271,7 @@ def main() -> int:
     # stale binary reads a clean tree as soon as anyone commits it, which is why the second flag exists.
     dirty = run.get("native_sources_modified_since_commit")
     stale = run.get("native_binary_older_than_sources")
-    newest = run.get("attribution_newest_source") or {}
+    newest_src = run.get("attribution_newest_source") or {}
     gates.check("clean tree", dirty is False,
                 f"native_sources_modified_since_commit={dirty} commit={str(run.get('commit', ''))[:7]}"
                 + ("" if dirty is False else " - the tree was dirty at run time, so the number is not the commit's"))
@@ -136,7 +287,7 @@ def main() -> int:
             what.append("the plugin")
         gates.check("fresh binary", not stale_any,
                     f"native_binary_older_than_sources={stale} native_plugin_older_than_sources={plugin_stale}"
-                    + (f" - {' and '.join(what)} older than {newest.get('path')} ({newest.get('mtime_utc')}), so the run"
+                    + (f" - {' and '.join(what)} older than {newest_src.get('path')} ({newest_src.get('mtime_utc')}), so the run"
                        " measured something other than the sources it is being credited to" if stale_any else ""))
 
     # 3. shared spill (AGENTS.md rule 4)
@@ -184,6 +335,13 @@ def main() -> int:
     identical = bool(digests) and all(d == digests[0] for d in digests) and all(digests[0])
     gates.check("latents converge", identical and perf.get("latents_identical_across_measured") is not False,
                 f"{len(set(digests))} distinct digest set(s) across {len(digests)} measured runs")
+
+    # 6. the two receipts belong together (Z-231)
+    belongs, why = tie_to_run(perf, perf_path, run)
+    if belongs is None:
+        gates.skip("set is this run's", why)
+    else:
+        gates.check("set is this run's", belongs, why)
 
     print()
     verdict = gates.report()
