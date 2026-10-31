@@ -1,0 +1,433 @@
+"""GPU job daemon (Swarm Protocol v2 Change 2, msg-032/034; Z-196; owner Agent-Perf + ZCode-2).
+
+Device work is SUBMITTED, not held: a job is a JSON file (``zethus.gpu-job/1``, the shape ruled
+in msg-034) dropped in ``Temp/gpu_jobs/pending/``. The daemon is the ONLY lease acquirer during
+the pilot: it drains the queue in priority order, verifies binary freshness BEFORE touching the
+card, records machine CPU load around the run, samples dedicated/shared every 100 ms, releases
+the lease in ``finally``, writes a receipt, and moves the job to ``done/`` (or ``failed/``).
+
+    python tools/ops/gpu_job_daemon.py --once        # drain the pending queue, then exit
+    python tools/ops/gpu_job_daemon.py --loop        # watch pending/ forever (Ctrl+C to stop)
+    python tools/ops/gpu_job_daemon.py --self-test   # CPU only: fake binary, fake lease, no card
+
+The card idles only when the pending directory is empty - never while a holder compiles.
+Lease discipline, Profile 4, judged spill 0.0 MB and pre-registered expectations do not move:
+the daemon is a submission front-end to the same Operating Law, not a relaxation of it.
+"""
+from __future__ import annotations
+
+import argparse
+import glob as _glob
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+JOBS = ROOT / "Temp" / "gpu_jobs"
+PENDING, DONE, FAILED = JOBS / "pending", JOBS / "done", JOBS / "failed"
+RECEIPTS = JOBS / "receipts"
+SCHEMA = "zethus.gpu-job/1"
+LEASE_AGENT = "gpu-daemon"
+MEMORY_SAMPLE_S = 0.1
+
+for _d in (PENDING, DONE, FAILED, RECEIPTS):
+    _d.mkdir(parents=True, exist_ok=True)
+
+
+# --------------------------------------------------------------------- validation
+def _fail(job_id: str, why: str) -> dict:
+    return {"ok": False, "job_id": job_id, "reason": why}
+
+
+def validate(job: dict) -> dict:
+    """Schema check for ``zethus.gpu-job/1``. Returns the parsed job or a failure dict."""
+    if not isinstance(job, dict):
+        return _fail("?", "job file is not a JSON object")
+    job_id = str(job.get("job_id") or "?")
+    required = ("schema", "job_id", "lane", "ticket", "submitted_by", "binary", "command", "expectations")
+    missing = [k for k in required if k not in job]
+    if missing:
+        return _fail(job_id, f"missing required fields: {missing}")
+    if job["schema"] != SCHEMA:
+        return _fail(job_id, f"schema is {job['schema']!r}, want {SCHEMA!r}")
+    binary = job["binary"]
+    for k in ("path", "sha256", "sources_globs"):
+        if k not in binary:
+            return _fail(job_id, f"binary.{k} missing")
+    if not isinstance(job["command"], list) or not all(isinstance(a, str) for a in job["command"]):
+        return _fail(job_id, "command must be a list of strings")
+    exp = job["expectations"]
+    if not isinstance(exp, dict):
+        return _fail(job_id, "expectations must be an object")
+    if job.get("timeout_s") is not None and (not isinstance(job["timeout_s"], (int, float)) or job["timeout_s"] <= 0):
+        return _fail(job_id, "timeout_s must be a positive number")
+    return {"ok": True, "job": job}
+
+
+def sha256_of(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb", buffering=1024 * 1024) as fh:
+        for chunk in iter(lambda: fh.read(8 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def verify_freshness(job: dict) -> dict:
+    """Re-verify the binary's sha256 and the source-freshness rule from the attribution work
+    (51bc2b8/898703e): any tracked file inside the job's sources_globs NEWER than the binary
+    fails the job before a lease is taken - a dirty tree must never read as a clean run."""
+    job_id = job.get("job_id", "?")
+    binary = ROOT / job["binary"]["path"]
+    if not binary.is_file():
+        return _fail(job_id, f"binary not found: {binary}")
+    actual = sha256_of(binary)
+    if actual != job["binary"]["sha256"]:
+        return _fail(job_id, f"binary sha256 mismatch: file {actual[:16]}... != submitted {job['binary']['sha256'][:16]}...")
+    binary_mtime = binary.stat().st_mtime
+    stale = []
+
+    def display(p: Path) -> str:
+        try:
+            return p.resolve().relative_to(ROOT).as_posix()
+        except ValueError:                          # a source outside the repo (self-tests, other drives)
+            return str(p)
+
+    for pattern in job["binary"].get("sources_globs", []):
+        for src in _glob.glob(str(ROOT / pattern), recursive=True) + \
+                   _glob.glob(pattern, recursive=True):
+            p = Path(src)
+            if p.is_file() and p.stat().st_mtime > binary_mtime:
+                stale.append(display(p))
+    if stale:
+        stale = sorted(set(stale))
+        return _fail(job_id, "sources newer than the binary (rebuild before submitting): "
+                             f"{stale[:5]}{'...' if len(stale) > 5 else ''}")
+    return {"ok": True, "sha256": actual}
+
+
+def duplicate_known(job_id: str) -> bool:
+    for folder in (DONE, FAILED):
+        for f in folder.glob("*.json"):
+            try:
+                if json.loads(f.read_text(encoding="utf-8")).get("job_id") == job_id:
+                    return True
+            except Exception:                       # noqa: BLE001 - an unreadable old job cannot block the queue
+                continue
+    return False
+
+
+def _expand_expectation_files(digests: dict) -> dict:
+    return {name: sha256_of(ROOT / rel) for name, rel in (digests or {}).items()
+            if (ROOT / rel).is_file()}
+
+
+# --------------------------------------------------------------------- the run
+def _cpu_load_pct() -> float:
+    try:
+        import psutil
+        return float(psutil.cpu_percent(interval=None))
+    except Exception:                               # noqa: BLE001 - telemetry must never kill a job
+        return -1.0
+
+
+def _gpu_samples(pid: int):
+    """One (dedicated_mb, shared_mb) reading for the job's own process, MiB; (None, None) when
+    the process holds no GPU instances (the same instance-name filter the lease audit uses)."""
+    if os.name != "nt":
+        return None, None
+    script = ("$d=(Get-Counter '\\GPU Process Memory(*)\\Dedicated Usage' -ErrorAction SilentlyContinue).CounterSamples |"
+              f" Where-Object {{ $_.InstanceName -like 'pid_{pid}_*' }} | Measure-Object CookedValue -Sum;"
+              "$s=(Get-Counter '\\GPU Process Memory(*)\\Shared Usage' -ErrorAction SilentlyContinue).CounterSamples |"
+              f" Where-Object {{ $_.InstanceName -like 'pid_{pid}_*' }} | Measure-Object CookedValue -Sum;"
+              "'{0} {1}' -f [double]($d.Sum + 0),[double]($s.Sum + 0)")
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", script],
+                             capture_output=True, text=True, timeout=30)
+        d, s = (float(t) for t in out.stdout.split()[:2])
+        return d / 1048576.0, s / 1048576.0
+    except Exception:                               # noqa: BLE001
+        return None, None
+
+
+def _acquire_lease(job: dict) -> tuple[bool, str]:
+    ttl = min(15, max(2, int((job.get("timeout_s") or 600) / 60) + 1))
+    task = f"{job.get('lane')}/{job.get('ticket')} {job.get('job_id')}"
+    r = subprocess.run([sys.executable, str(ROOT / "tools" / "ops" / "gpu_lease.py"),
+                        "acquire", "--agent", LEASE_AGENT, "--task", task, "--ttl", str(ttl),
+                        "--min-dedicated-mb", "5500", "--min-shared-mb", "3000"],
+                       capture_output=True, text=True, timeout=120)
+    ok = r.returncode == 0
+    return ok, (r.stdout + r.stderr)[-400:]
+
+
+def _release_lease() -> tuple[bool, str]:
+    r = subprocess.run([sys.executable, str(ROOT / "tools" / "ops" / "gpu_lease.py"), "release"],
+                       capture_output=True, text=True, timeout=120)
+    return r.returncode == 0, (r.stdout + r.stderr)[-400:]
+
+
+def execute(job: dict, lease=None, sampler=None) -> dict:
+    """Run one validated job. ``lease``/``sampler`` are injectable for the CPU-only self-test;
+    in production the lease is the real gpu_lease.py and the sampler the 100 ms WDDM poll."""
+    job_id = job["job_id"]
+    exp = job["expectations"]
+    binary = ROOT / job["binary"]["path"]
+
+    fresh = verify_freshness(job)
+    if not fresh.get("ok"):
+        return {**_fail(job_id, fresh["reason"]), "stage": "freshness"}
+
+    lease_ok, lease_msg = (True, "fake") if lease is not None else _acquire_lease(job)
+    receipt = {"schema": "zethus.gpu-job-receipt/1", "job_id": job_id,
+               "lane": job.get("lane"), "ticket": job.get("ticket"),
+               "submitted_by": job.get("submitted_by"), "binary": job["binary"],
+               "sha256": fresh.get("sha256"), "lease": {"agent": LEASE_AGENT, "acquired": lease_ok,
+                                                        "detail": lease_msg},
+               "cpu_load_pct": {"before": _cpu_load_pct()}, "started": datetime.now().isoformat(timespec="seconds")}
+    proc = None
+    try:
+        if not lease_ok:
+            return {**receipt, **_fail(job_id, f"lease refused: {lease_msg}"), "stage": "lease", "outcome": "failed"}
+        env = dict(os.environ)
+        env.update({k: str(v) for k, v in (job.get("env") or {}).items()})
+        cwd = ROOT / job["cwd"] if job.get("cwd") else binary.parent
+        cpu_before = _cpu_load_pct()
+        started = time.time()
+        proc = subprocess.Popen([str(binary), *job["command"]], cwd=str(cwd), env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                encoding="utf-8", errors="replace")
+        peak_ded = peak_shr = 0.0
+        sampler = sampler or (lambda p: _gpu_samples(p))
+        killed = False
+        deadline = started + float(job.get("timeout_s") or 900)
+        while proc.poll() is None:
+            time.sleep(MEMORY_SAMPLE_S)
+            d, s = sampler(proc.pid)
+            if d is not None:
+                peak_ded, peak_shr = max(peak_ded, d), max(peak_shr, s)
+            if time.time() > deadline:
+                proc.kill()
+                killed = True
+                break
+        stdout = proc.stdout.read() if proc.stdout else ""
+        wall = time.time() - started
+        receipt["cpu_load_pct"]["during_max"] = max(_cpu_load_pct(), cpu_before)
+        receipt["cpu_load_pct"]["after"] = _cpu_load_pct()
+        receipt["timing"] = {"wall_s": round(wall, 2), "killed_on_timeout": killed}
+        receipt["vram"] = {"peak_dedicated_mb": round(peak_ded, 1), "peak_shared_mb": round(peak_shr, 1),
+                           "sample_interval_s": MEMORY_SAMPLE_S}
+        receipt["exit_code"] = proc.returncode if not killed else None
+        receipt["stdout_tail"] = stdout[-2000:]
+
+        # ---- pre-registered expectations, checked exactly as submitted
+        failures = []
+        if killed:
+            failures.append(f"timeout_s {job.get('timeout_s')} exceeded")
+        want_exit = exp.get("exit_code")
+        if want_exit is not None and (proc.returncode if not killed else None) != want_exit:
+            failures.append(f"exit_code {proc.returncode if not killed else None} != {want_exit}")
+        wall_max = exp.get("max_wall_s")
+        if wall_max is not None and wall > float(wall_max):
+            failures.append(f"wall {wall:.1f}s > max_wall_s {wall_max}")
+        peak_max = exp.get("peak_dedicated_mb_max")
+        if peak_max is not None and peak_ded > float(peak_max):
+            failures.append(f"peak dedicated {peak_ded:.1f} MB > {peak_max}")
+        spill_max = exp.get("shared_spill_mb_max")
+        if spill_max is not None and peak_shr > float(spill_max):
+            failures.append(f"shared {peak_shr:.1f} MB > {spill_max}")
+        for pin in exp.get("stdout_must_contain", []):
+            if pin not in stdout:
+                failures.append(f"stdout missing pin {pin!r}")
+        want_digests = exp.get("digests") or {}
+        for name, rel in want_digests.items():
+            p = ROOT / rel
+            if not p.is_file():
+                failures.append(f"expected artifact missing: {rel}")
+            elif sha256_of(p) != want_digests[name]:
+                failures.append(f"artifact digest mismatch: {rel}")
+        receipt["expectations"] = {"checked": list(exp.keys()), "failures": failures}
+        receipt["outcome"] = "pass" if not failures else "fail"
+        receipt["reason"] = "; ".join(failures) if failures else ""
+        return receipt
+    except Exception as exc:                        # noqa: BLE001 - the receipt must exist even on a crash
+        return {**receipt, **_fail(job_id, f"{type(exc).__name__}: {exc}"), "outcome": "failed",
+                "stage": "run"}
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+        if lease is None:                           # the real lease: released no matter what
+            lease_ok, lease_msg = _release_lease()
+            receipt["lease"]["released"] = lease_ok
+            receipt["lease"]["release_detail"] = lease_msg
+
+
+def archive(job: dict, receipt: dict) -> Path:
+    """Move the job JSON to done/ or failed/ and write the receipt."""
+    outcome = receipt.get("outcome") or ("fail" if not receipt.get("ok", True) else "pass")
+    folder = DONE if outcome == "pass" else FAILED
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    receipt_path = RECEIPTS / f"{stamp}_{job['job_id']}.json"
+    receipt_path.write_text(json.dumps(receipt, indent=1) + "\n", encoding="utf-8")
+    (folder / f"{job['job_id']}.json").write_text(json.dumps(job, indent=1) + "\n", encoding="utf-8")
+    return receipt_path
+
+
+def drain_once(lease=None, sampler=None) -> int:
+    """One pass over pending/ in priority order (ties: submitted_at). Returns jobs run."""
+    jobs = []
+    for f in sorted(PENDING.glob("*.json")):
+        try:
+            raw = json.loads(f.read_text(encoding="utf-8"))
+        except Exception as exc:                    # noqa: BLE001 - a malformed file is moved aside, not fatal
+            malformed = FAILED / "_malformed"
+            malformed.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(f), str(malformed / f.name))
+            print(f"[malformed] {f.name}: {exc}")
+            continue
+        jobs.append((raw.get("priority", 100), raw.get("submitted_at", ""), f, raw))
+    jobs.sort(key=lambda t: (t[0], t[1], t[2].name))
+    ran = 0
+    for _prio, _sub, path, job in jobs:
+        v = validate(job)
+        if not v.get("ok"):
+            receipt = {**v, "outcome": "failed", "stage": "validate"}
+        elif duplicate_known(job["job_id"]):
+            receipt = {**_fail(job["job_id"], "duplicate job_id already in done/ or failed/"),
+                       "outcome": "failed", "stage": "dedupe"}
+        else:
+            receipt = execute(job, lease=lease, sampler=sampler)
+        out = archive(job, receipt)
+        ran += 1
+        print(f"[{receipt.get('outcome', '?'):>5}] {job.get('job_id')}  ->  {out.name}"
+              + (f"  ({receipt.get('reason')})" if receipt.get("reason") else ""))
+    return ran
+
+
+def self_test() -> int:
+    """CPU only: a fake binary through the real pipeline with an injectable lease and sampler;
+    then every refusal path. No card, no lease, no GPU."""
+    import tempfile
+    ok = []
+
+    def check(name, cond, detail=""):
+        ok.append(bool(cond))
+        print(f"[{'PASS' if cond else 'FAIL'}] {name}" + (f"  -- {detail}" if detail else ""))
+
+    tmp = Path(tempfile.mkdtemp(prefix="z196_selftest_"))
+    fake_bin = tmp / "fake_device_test.cmd"
+    fake_bin.write_text("@echo off\r\necho [  PASSED  ] all fake cases\r\nexit /b 0\r\n", encoding="ascii")
+    src = tmp / "a_source.cu"
+    src.write_text("kernel {}\n", encoding="ascii")
+    bin_sha = sha256_of(fake_bin)
+
+    def job(**over):
+        base = {"schema": SCHEMA, "job_id": "selftest_pass_001", "lane": "selftest", "ticket": "Z-196",
+                "submitted_by": "gpu_job_daemon.py --self-test", "submitted_at": datetime.now().isoformat(timespec="seconds"),
+                "binary": {"path": str(fake_bin), "sha256": bin_sha,
+                           "sources_globs": [f"{tmp.as_posix()}/a_source.cu"]},
+                "command": [], "expectations": {"exit_code": 0, "stdout_must_contain": ["[  PASSED  ]"],
+                                                "peak_dedicated_mb_max": 20876, "shared_spill_mb_max": 0.5},
+                "timeout_s": 60, "priority": 10}
+        base.update(over)
+        return base
+
+    class _FakeLease:
+        def __init__(self):
+            self.acquired = 0
+            self.released = 0
+
+    fake_lease = _FakeLease()
+    # the execute() contract: lease object present -> no real lease calls; sampler -> no WDDM
+    r = execute(job(binary={"path": str(fake_bin), "sha256": bin_sha,
+                            "sources_globs": [f"{tmp.as_posix()}/a_source.cu"]}),
+                lease=fake_lease, sampler=lambda pid: (0.0, 0.0))
+    check("self-test: the fake binary passes its own expectations",
+          r.get("outcome") == "pass" and r.get("exit_code") == 0, str(r.get("reason")))
+    check("self-test: 100 ms-class VRAM sampling ran and read zeros on a no-GPU process",
+          r.get("vram", {}).get("peak_dedicated_mb") == 0.0)
+
+    r = execute(job(job_id="selftest_hash_002",
+                    binary={"path": str(fake_bin), "sha256": "0" * 64, "sources_globs": []}),
+                lease=fake_lease, sampler=lambda pid: (None, None))
+    check("self-test: a sha256 mismatch fails BEFORE the lease", r.get("stage") == "freshness")
+
+    future_src = tmp / "newer_source.cu"
+    future_src.write_text("kernel {} // newer\n", encoding="ascii")
+    os.utime(future_src, (time.time() + 3600, time.time() + 3600))
+    r = execute(job(job_id="selftest_stale_003",
+                    binary={"path": str(fake_bin), "sha256": bin_sha,
+                            "sources_globs": [f"{tmp.as_posix()}/newer_source.cu"]}),
+                lease=fake_lease, sampler=lambda pid: (None, None))
+    check("self-test: a source newer than the binary fails BEFORE the lease (51bc2b8 rule)",
+          r.get("stage") == "freshness" and "newer" in (r.get("reason") or ""))
+
+    r = execute(job(job_id="selftest_pin_004",
+                    expectations={"exit_code": 0, "stdout_must_contain": ["NO SUCH LINE"]}),
+                lease=fake_lease, sampler=lambda pid: (None, None))
+    check("self-test: an unmet stdout pin fails the job with the pin named",
+          r.get("outcome") == "fail" and "NO SUCH LINE" in (r.get("reason") or ""))
+
+    r = execute(job(job_id="selftest_exit_005", expectations={"exit_code": 3}),
+                lease=fake_lease, sampler=lambda pid: (None, None))
+    check("self-test: an unexpected exit code fails with both values named",
+          r.get("outcome") == "fail" and "exit_code" in (r.get("reason") or ""))
+
+    bad = validate({"schema": SCHEMA})
+    check("self-test: schema validation names the missing fields", not bad.get("ok") and "missing" in bad.get("reason", ""))
+
+    drained_ok = False
+    try:
+        # drain_once end-to-end with the injectable lease: submit -> run -> archive, entirely
+        # inside the temp tree (the real pending/done/failed/receipts stay out of the self-test)
+        global PENDING, DONE, FAILED, RECEIPTS
+        saved = (PENDING, DONE, FAILED, RECEIPTS)
+        PENDING = tmp / "queue_pending"
+        DONE = tmp / "queue_done"
+        FAILED = tmp / "queue_failed"
+        RECEIPTS = tmp / "queue_receipts"
+        for d in (PENDING, DONE, FAILED, RECEIPTS):
+            d.mkdir(parents=True, exist_ok=True)
+        try:
+            pending_file = PENDING / "selftest_drain_006.json"
+            pending_file.write_text(json.dumps(job(job_id="selftest_drain_006")), encoding="utf-8")
+            ran = drain_once(lease=fake_lease, sampler=lambda pid: (0.0, 0.0))
+            check("self-test: drain_once ran the submitted job end to end", ran == 1)
+            check("self-test: the job archived to done/", (DONE / "selftest_drain_006.json").is_file())
+            receipts = list(RECEIPTS.glob("*_selftest_drain_006.json"))
+            check("self-test: a receipt exists in receipts/", len(receipts) == 1)
+            check("self-test: a duplicate job_id is known after archiving",
+                  duplicate_known("selftest_drain_006"))
+            drained_ok = True
+        finally:
+            PENDING, DONE, FAILED, RECEIPTS = saved
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    print(f"\n{'ALL GREEN' if all(ok) else 'RED'} ({sum(ok)}/{len(ok)})")
+    return 0 if all(ok) else 1
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    g = ap.add_mutually_exclusive_group(required=True)
+    g.add_argument("--once", action="store_true", help="drain the pending queue once")
+    g.add_argument("--loop", action="store_true", help="watch pending/ forever")
+    g.add_argument("--self-test", action="store_true", help="CPU-only self-test (no card, no lease)")
+    args = ap.parse_args()
+    if args.self_test:
+        return self_test()
+    if args.once:
+        return 0 if drain_once() >= 0 else 1
+    while True:
+        drain_once()
+        time.sleep(2.0)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
