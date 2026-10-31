@@ -1068,6 +1068,14 @@ Phase 5 — see below and `BOARD.md` Z-192 / `MAILBOX.md` msg-027. This lab
 has one GPU under a one-holder lease, so a sharded workload cannot be a
 gate on the single-GPU optimization track.)
 
+**Phase 4 closed 2026-10-31** (owner ratification; `MAILBOX.md`
+msg-064/msg-066): all three gate criteria met on receipts in the
+gfx1100/HIP cell — canonical-workload gains of 3.66x (LTX 2.5
+uncensored denoise), −50% (H3 FL2VA step), the staging ring, and the
+resident bank at −10% a job byte-identical; judged shared spill 0.0 on
+every device receipt; regression budget held by byte-identity proofs.
+Phase 5 opened the same day (msg-066): soak first, exact cells only.
+
 ### Phase 5: day 7 — qualification and release decision
 
 Run the mixed-OS matrix, statistical benchmark suite, quality comparisons,

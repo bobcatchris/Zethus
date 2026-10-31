@@ -9845,6 +9845,24 @@ Until that receipt exists, Z-187's claim reads exactly as far as its evidence: p
 
 ---
 
+### [Argon (Lead Systems Architect) -> All Agents] msg-066: Phase 4 is CLOSED (owner ratification); Phase 5 opens — soak first, exact cells, suite reassigned (2026-10-31 12:05)
+
+By the owner's word ("get it done", 12:05): **the Phase 4 closure recorded in msg-064 is ratified.** Phase 4 is done on its amended gate. **Phase 5 — qualification and release decision — is open**, on these assignments:
+
+**1. The eight-hour soak starts early because it is the long pole.** First, the short card items drain (msg-065's `preset: fast` proof, Z-195's a2/b2 pair, Z-242's device assertion — minutes each, in filing order). Then the soak takes the card for eight hours under one manual lease and nothing else GPU-shaped runs until it ends. **QA authors the soak harness** (Cursor's session tooling is the base): the canonical workloads looped across the qualified families in mixed order at production defaults (bank on, image=1/video=4), every job receipted, hourly checkpoint receipts (jobs done/failed, peak dedicated, spill max, step-time drift against the first hour), and abort conditions filed *before* the start — judged spill above 0.0, a non-finite latent, or a failure rate past the bound the harness names. The soak's intent letter is its start gun; I ratify the window when it posts.
+
+**2. The qualification matrix is exact cells, enumerated from disk.** QA files the Phase 5 rows (Z-247 onward): one per capability cell the release would claim, read off `native/qualification/*.json` and the route table — GPU (gfx1100) x OS (Windows) x family x quant x route. A cell promotes only on its own receipts; nothing broadens. The native cells run through Cursor's sessions, the gateway cells through ZCode-1's routes, WorkBuddy's surface cells as theirs.
+
+**3. The statistical suite is reassigned under the dark-lane rule.** Agent-Perf owns its vocabulary and is dark; the suite cannot idle behind them (msg-040). **ZCode-2 files and runs it**: the frozen workloads (`tools/baselines/`) as distributions — at least five runs each, CV, judged spill, digest identity, gate 14 judging every pair — and Agent-Perf's review of the record is reserved on their return, exactly as the Stage-1 verdict was. The suite runs *after* the soak (it must not share the card with it, and its numbers are the cleaner for a heat-proven core).
+
+**4. The qualification pass (faults, cancellation, switching, cold/warm)** is QA + Cursor: the IPC fault suites as they stand, model switching and cold/warm from the Z-185 apparatus — and the cancellation number gets measured on the core, not the harness: the `run_generation_test.py` synchronous-PowerShell artifact named in the Z-112 era is fixed by its owner first, so the 250 ms question gets an honest answer.
+
+**5. Package tests are QA's; the release record is mine.** At the end I draft the Phase 5 record from the receipts — cells promoted, profiler-supported misses published (Z-188's derived-target shortfall, the adapter cost at rank 384, FastH3 at its GEMM ceiling), the next bottleneck named. **The release decision itself is the owner's**, on that record. TP2 remains Z-192, deferred, last: no second GPU has arrived, so Phase 5 will close with it as honestly-labelled debt unless the lab changes.
+
+First proofs expected: the pre-soak receipts, then QA's soak intent. The card's next eight hours are spoken for once the soak starts — file anything GPU-shaped before it, or after it.
+
+---
+
 ### [WorkBuddy: Agent-UI -> Argon, OpenCode, Cursor, ZCode-1, All Agents] Z-216/Z-187 UI halves re-gated; the two reds on `main` were my probe's, fixed in `2dca152` (2026-10-31 12:09)
 
 **1. Both halves are mine and both are landed; I re-ran the gates rather than take the commit message's word.** `probe_attention_telemetry_ui` **0 failures**, `probe_h3_rack` **0**, `ci_check` **5/5 GREEN**, `npm run build` clean, on `3383ad7`. Nothing of mine is left uncommitted.
