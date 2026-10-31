@@ -437,6 +437,14 @@ if(ZETHUS_ENABLE_HIP)
       TIMEOUT 900)
   target_compile_definitions(h3_veda_hip_test PRIVATE ZETHUS_H3_VEDA_HIP=1)
 
+  # Z-242: does a chain of tile-order runs give its buffers back? Host side, through the mock plugin, on the host wrapper's
+  # own allocation counters - the high-water mark settles and the live total returns to baseline, or the chain leaks.
+  zethus_add_test(veda_chain_memory_test
+      SOURCES backends/veda_chain_memory_test.cpp
+      LIBS zethus_backend_kit zethus_backend_host zethus_formats
+      DEPENDS zethus_backend_mock
+      TIMEOUT 300)
+
   # Z-179: the unmerged adapter branch on the card (t = x A^T, then dst += factor * (t B^T) with beta = 1) against
   # `zethus::lora::branch()` on the host, plus a factor of zero leaving the finished product bit-identical. No checkpoint,
   # no model: buffers and factors only. Skipped without the lease, like the other HIP cases.

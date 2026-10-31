@@ -28,6 +28,15 @@ struct PluginImpl {
 struct ContextState {
   std::shared_ptr<const PluginImpl> plugin;
   zethus_context* ctx{nullptr};  // null once the context has been destroyed
+  // The wrapper's own allocation bookkeeping (Z-242): what the caller asked for, what is live now, and the high-water mark
+  // of what was live at once. It counts the buffers this wrapper allocates and frees; memory a plugin allocates for itself
+  // (a plan's scratch, a kernel's private arena) is invisible here and would need a counter in the plugin's own ABI.
+  std::uint64_t live_bytes{0};
+  std::uint64_t peak_live_bytes{0};
+  std::uint64_t live_buffers{0};
+  std::uint64_t peak_live_buffers{0};
+  std::uint64_t allocations{0};
+  std::uint64_t frees{0};
 };
 
 }  // namespace detail
@@ -491,6 +500,11 @@ Result<Buffer> Context::allocate(std::uint64_t size_bytes) {
     return std::move(s).take_error();
   }
   if (handle == 0) return make_error(Errc::Internal, "buffer_alloc returned success and the null handle");
+  state_->live_bytes += size_bytes;
+  if (state_->live_bytes > state_->peak_live_bytes) state_->peak_live_bytes = state_->live_bytes;
+  ++state_->live_buffers;
+  if (state_->live_buffers > state_->peak_live_buffers) state_->peak_live_buffers = state_->live_buffers;
+  ++state_->allocations;
   return Buffer(state_, handle, size_bytes);
 }
 
@@ -599,6 +613,18 @@ Status Context::op(const zethus_op_desc& desc, std::span<const BufferRef> buffer
   return status;
 }
 
+AllocationStats Context::allocation_stats() const {
+  AllocationStats stats;
+  if (state_ == nullptr) return stats;
+  stats.live_bytes = state_->live_bytes;
+  stats.peak_live_bytes = state_->peak_live_bytes;
+  stats.live_buffers = state_->live_buffers;
+  stats.peak_live_buffers = state_->peak_live_buffers;
+  stats.allocations = state_->allocations;
+  stats.frees = state_->frees;
+  return stats;
+}
+
 Status Context::destroy() {
   if (state_ == nullptr || state_->ctx == nullptr) return moved_from("the context");
   zethus_context* ctx = state_->ctx;
@@ -608,9 +634,23 @@ Status Context::destroy() {
 
 // ------------------------------------------------------------------------------------------ Buffer
 
+namespace {
+
+// One release of `bytes` from a context's live total. `free()` clears the handle before it calls this, so a buffer that was
+// freed explicitly is not counted again by its destructor.
+void count_release(const std::shared_ptr<detail::ContextState>& state, std::uint64_t bytes) {
+  if (state == nullptr) return;
+  state->live_bytes = state->live_bytes >= bytes ? state->live_bytes - bytes : 0;
+  if (state->live_buffers > 0) --state->live_buffers;
+  ++state->frees;
+}
+
+}  // namespace
+
 Buffer::~Buffer() {
   if (owner_ != nullptr && owner_->ctx != nullptr && handle_ != 0) {
     (void)owner_->plugin->api->buffer_free(owner_->ctx, handle_, nullptr);
+    count_release(owner_, size_);
   }
 }
 
@@ -632,7 +672,9 @@ Status Buffer::free() {
   const zethus_buffer handle = handle_;
   handle_ = 0;
   if (owner_->ctx == nullptr) return {};  // the context already freed everything it held
-  return call_abi("buffer_free", [&](zethus_error* err) { return owner_->plugin->api->buffer_free(owner_->ctx, handle, err); });
+  Status status = call_abi("buffer_free", [&](zethus_error* err) { return owner_->plugin->api->buffer_free(owner_->ctx, handle, err); });
+  count_release(owner_, size_);
+  return status;
 }
 
 // ------------------------------------------------------------------------------------------ the op profile

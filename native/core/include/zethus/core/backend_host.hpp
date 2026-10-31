@@ -72,6 +72,18 @@ zethus_gemm_desc make_gemm_desc();
 // flags, then hand it to Plugin::op_check or Context::op.
 zethus_op_desc make_op_desc();
 
+// What the host wrapper has allocated through this context (Z-242): live now, the high-water mark of what was live at once,
+// and the counts. It is the wrapper's bookkeeping - memory a plugin plans for itself is invisible here - which is exactly
+// what a "did the chain give everything back" test can assert without an ABI addition.
+struct AllocationStats {
+  std::uint64_t live_bytes{0};
+  std::uint64_t peak_live_bytes{0};
+  std::uint64_t live_buffers{0};
+  std::uint64_t peak_live_buffers{0};
+  std::uint64_t allocations{0};
+  std::uint64_t frees{0};
+};
+
 // A failed ABI call as an Error: the status maps to an Errc, and the plugin's message and vendor fields
 // ride along. `call` names the ABI function for the message.
 Error abi_error(const char* call, zethus_status status, const zethus_error& record);
@@ -147,6 +159,10 @@ class Context {
   Result<GemmRunReport> gemm(const zethus_gemm_desc& desc, const BufferRef& a, const BufferRef& b, const BufferRef& c);
   // Enqueues one operation (ABI 1.1). `buffers` are the operation's buffers in the order the ABI lists them.
   Status op(const zethus_op_desc& desc, std::span<const BufferRef> buffers);
+
+  // What this context's buffers have cost (Z-242): live bytes and buffers, their peaks, and how many allocations and frees
+  // the wrapper has made. Read-only, no device call, callable at any time.
+  AllocationStats allocation_stats() const;
 
   // Destroys the context now (the destructor does it otherwise). Buffers that outlive it become inert.
   Status destroy();
