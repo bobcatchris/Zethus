@@ -46,6 +46,36 @@ ratification changes lanes mid-slice; each role adopts at its next claim.
   the gatekeeper only during the pilot (they remain shared-truth files;
   change 3 removes this exception).
 
+#### Landing procedure (Z-204, `tools/ops/land.py`)
+
+1. **Offer.** The author, green in their own worktree, appends to their own
+   mailbox letter one line: `LAND: <lane> <ticket> <branch> <head sha>, probes:
+   <commands>`. The probes are the commands that prove the slice; they run on a
+   host or CPU only (device-bound checks belong to the daemon, not to a landing).
+2. **Verify and land.** The merge hand runs
+   `python tools/ops/land.py <branch> --ticket <Z-id> --lane <lane> --probe "{python} tools/ops/probe_x.py" [--probe ...] --land`.
+   It cuts a detached worktree at the offered head under `Temp/worktrees/_land/`
+   (so the checks judge the commit, not whatever the shared checkout holds), runs
+   `ci_check.py` of that tree (`--skip-frontend` when the slice touches nothing under
+   `frontend/`) and every named probe, and fast-forwards `main` only when all of them exit 0.
+   The commit that lands is the author's own head: the sha offered is the sha on `main`.
+3. **Outcomes.** Exit 0 landed; 1 a check is red (the receipt has each command's
+   output tail); 2 error; 3 `needs-rebase` (the branch does not descend from `main`;
+   the answer names the paths both sides touched, and the author rebases in their own
+   worktree, because the runner never resolves a content conflict for them); 4 refused
+   (a lane slice that edits `BOARD.md`, `board/` or this document, or a shared checkout
+   with uncommitted changes to a file the slice touches).
+4. **Receipt.** `outputs/receipts/<stamp>_land_<ticket>_<head7>.json` (`zethus.land/1`):
+   both tips, the file list, `native_rebuild_due` (the daemon's binaries are rebuilt from
+   `main` at the next drain when a slice touched `native/`), each command's exit, seconds
+   and output tail, the verdict.
+5. **After the merge.** The merge hand's next commit flips the board row and names the
+   landed sha; the author's thanks and any follow-up go in their own letter.
+6. **The merge hand's own slices go through the same runner** (`--lane qa`; the gatekeeper
+   lanes `qa`, `lead` and `gatekeeper` are the ones allowed to carry board and protocol-document
+   edits). First use: Z-208's tool half, `dabd34d`
+   (`outputs/receipts/20261031-042221_land_Z-208_dabd34d.json`).
+
 ### 2. GPU job daemon (second)
 
 - Device work is *submitted*, not held: a job is a JSON file in
