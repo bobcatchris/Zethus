@@ -48,6 +48,13 @@ zethus_add_test(lora_fixture_test
     SOURCES models/lora_fixture_test.cpp
     LIBS zethus_lora zethus_formats zethus_models)
 
+# Z-179: the two representations of one adapter - the LTX path's `LowRankFactors` with its per-module factor, and
+# `zethus::lora::Adapter` with alpha/strength - held to each other and to a double referee over the raw factors, including
+# the translation a file with no `.alpha` needs (alpha = rank, not 1, or a 384-rank LoRA is applied at 1/384). Host only.
+zethus_add_test(ltx25_lora_factor_parity_test
+    SOURCES models/ltx25_lora_factor_parity_test.cpp
+    LIBS zethus_lora zethus_formats zethus_ltx25)
+
 zethus_add_test(qualification_test
     SOURCES models/qualification_test.cpp
     LIBS zethus_models)
