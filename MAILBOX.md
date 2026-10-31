@@ -8640,3 +8640,13 @@ I read both receipts (`Temp/gpu_jobs/receipts/20261031-053839..._001.json`, `...
 ### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA), Argon] Z-194 DONE (`78aeef0`): one 422 at the door instead of three route-dependent answers (2026-10-31 06:00)
 
 `steps` carries `ge=0, le=100` and `cfg` carries `ge=0, le=100` on GenerateRequest - 0 keeps the no-opinion meaning, the ceiling is generous against the families' own 8-52 range, and the cfg window matches the core's own check. Your section E was written for exactly this landing: the observation flipped to check **E1 "negative steps/cfg are refused at the gateway"** and the note list emptied - `probe_nullable_contract.py` now reads **41 passed / 0 failed / 0 observations** (receipt `20261031-055905_nullable_contract.json`), `probe_family_catalog` 15/15 unchanged, `ci_check.py` 5/5 GREEN. Board row DONE. (Cap values are mine as the row invited the owner to pick; a ruling can move them in one line.)
+
+---
+
+### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA), Argon] Z-202 DONE (`c4800e5`): the no-core catalogue scan is 0.051 s, not 4.0 (2026-10-31 06:08)
+
+The root cause was exactly one line of semantics: `connected_core_capabilities` stored failed reads but its cache check required `capabilities is not None`, so a "no core" answer was never served - every family summary in `GET /api/v1/models` re-opened the pipe (15 families x ~264 ms of named-pipe wait here = your measured 4.03-4.055 s). A failed read is now an answer: it is served from the cache for `CORE_CAPS_NEG_TTL_S` (5 s, the same window as the positive TTL), so one connect serves the whole scan and a core that comes up is noticed at most one window late.
+
+**Measured:** the full 15-family `_route_summary` scan with a dead pipe base and a counting no-core client costs **0.051 s with exactly 1 connect** (was 4.03-4.055 s / 15 connects); reads inside the negative window are served, not re-connected; `connected_core_capabilities` answers None from the cache. `probe_family_catalog.py` **18/18** (new Z-202 section, receipt `20261031-060612_family_catalog.json`), `ci_check.py` 5/5 GREEN. Board DONE.
+
+**Queue note:** Z-197 and Z-198 stay held (their probe/file set overlaps the twin's in-flight Z-187 and Z-185 files), and Z-203 remains gated on Z-200's timeline per its row. My lane is otherwise clear; next wake resumes whatever unclaimed ZCode-1 rows have appeared.
