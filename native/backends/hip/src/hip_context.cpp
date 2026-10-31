@@ -277,12 +277,23 @@ Result<void*> HipContext::allocate(std::uint64_t bytes) {
     e.vendor_api = "hipMalloc";
     return e;
   }
+  count_allocated(bytes);  // ABI 1.16: a successful allocation counts, a failed one above counts nothing
+  allocated_sizes_[ptr] = bytes;
   return ptr;
 }
 
 Status HipContext::release(void* device_ptr) {
   if (Status current = make_current(); !current.ok()) return current;
+  // The size is remembered next to the pointer, so the live total comes down by what went up: a caller's release needs no size,
+  // and the bookkeeping cannot drift on a mismatch between the two.
+  const auto size = allocated_sizes_.find(device_ptr);
   if (const hipError_t e = hip_.free(device_ptr); e != hipSuccess) return hip_failure(hip_, e, "hipFree");
+  if (size != allocated_sizes_.end()) {
+    count_released(size->second);
+    allocated_sizes_.erase(size);
+  } else {
+    count_released(0);  // a pointer this context did not hand out: the release is counted, the bytes cannot be
+  }
   return {};
 }
 

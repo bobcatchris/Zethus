@@ -47,6 +47,10 @@ class HipBackend final : public backend::Backend {
 
   backend::OpRunner* op_runner() noexcept override { return ops_.get(); }
 
+  // ABI 1.16: every context of this backend answers Context::device_memory() from its own counter (hip_memory.cpp), so the
+  // description's ZETHUS_BACKEND_FLAG_MEMORY_COUNTERS is set and the host may ask.
+  bool counts_device_memory() const noexcept override { return true; }
+
   Result<std::unique_ptr<backend::DeviceContext>> create_context(const backend::ContextOptions& options) override {
     auto ctx = HipContext::create(options.device_ordinal);
     if (!ctx) return std::move(ctx).take_error();

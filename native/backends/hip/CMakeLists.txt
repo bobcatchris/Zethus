@@ -171,6 +171,7 @@ set_property(GLOBAL PROPERTY ZETHUS_HIP_VEDA_IMAGES "${_zethus_veda_images_arg}"
 add_library(zethus_hip_impl OBJECT
     src/hip_backend.cpp
     src/hip_context.cpp
+    src/hip_memory.cpp
     src/vendor.cpp
     "${_zethus_kernels_src}/zethus_gemm_rocblas.cpp"
     "${_zethus_kernels_src}/zethus_gemm_hipblas.cpp"

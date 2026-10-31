@@ -39,6 +39,12 @@ class HipContext final : public backend::DeviceContext {
   Status synchronize() override;
   Result<void*> allocate(std::uint64_t bytes) override;
   Status release(void* device_ptr) override;
+
+  // ABI 1.16: the plugin's own count of the device memory it holds for this context - what HipBackend::counts_device_memory()
+  // promises the host. Every device byte the backend asks the runtime for goes through allocate() and every byte it gives back
+  // through release(), and there is no other hipMalloc in the backend, so the two increments below are the whole of it. Vendor
+  // library workspaces inside a GEMM call and the pinned host staging ring are not counted, and the ABI header says so.
+  Result<backend::DeviceMemoryStats> memory_stats() override;
   Status upload(void* device_dst, const void* host_src, std::uint64_t bytes) override;
   Status download(void* host_dst, const void* device_src, std::uint64_t bytes) override;
 
@@ -92,6 +98,16 @@ class HipContext final : public backend::DeviceContext {
   // Creates the copy stream, the staging ring and the fence event the first time an asynchronous upload needs them.
   Status ensure_copy_path();
   // Waits for the copy stream (when there is one) and forgets which staging slots were in flight.
+  // ABI 1.16's counter, incremented where the memory is obtained and given back (hip_memory.cpp).
+  void count_allocated(std::uint64_t bytes);
+  void count_released(std::uint64_t bytes);
+  std::uint64_t live_bytes_{0};
+  std::uint64_t peak_bytes_{0};
+  std::uint64_t allocations_{0};
+  std::uint64_t frees_{0};
+  // The size of each live allocation, so a release brings the live total down by exactly what went up.
+  std::unordered_map<void*, std::uint64_t> allocated_sizes_;
+
   Status drain_copy_stream();
   // Closes the slot being filled (an event behind every copy queued so far, which includes each copy that reads it) and opens the next one,
   // waiting for the DMA engine to be done with that slot's last use first.

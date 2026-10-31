@@ -268,6 +268,16 @@ zethus_add_test(veda_chain_memory_test
     TIMEOUT 300)
 
 if(ZETHUS_ENABLE_HIP)
+  # Z-242's device half (ABI 1.16): the HIP plugin's own counter, held to the conformance cases the mock runs and then to a
+  # chain of tile-order runs whose device live total returns to where it started with the peak settling. Skipped when the
+  # plugin predates the counter, so it stays honest on a build without the HIP half.
+  zethus_add_test(hip_memory_counter_test
+      SOURCES backends/hip_memory_counter_test.cpp
+      LIBS zethus_backend_host zethus_formats zethus_backend_kit
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      TIMEOUT 300)
+
   # What the AMD plugin answers without a GPU: its description, its implementation list, the static half
   # of the conformance suite. Pins the vendor search path at an empty directory, so it cannot reach a GPU.
   zethus_add_test(hip_static_test
