@@ -111,11 +111,22 @@ def main() -> int:
     gates.check("run verdict", run.get("verdict") == "PASS", f"verdict={run.get('verdict')!r} exit={run.get('exit_code')}")
     gates.check("test binary", run.get("test") == "ltx25_uncensored_pipeline_test", f"test={run.get('test')!r}")
 
-    # 2. attributable to a commit
+    # 2. attributable to a commit. Two distinct ways a receipt can fail this, and the runner records them separately
+    # (51bc2b8): the tree was dirty when the run happened, or the binary was older than the newest tracked source - a
+    # stale binary reads a clean tree as soon as anyone commits it, which is why the second flag exists.
     dirty = run.get("native_sources_modified_since_commit")
+    stale = run.get("native_binary_older_than_sources")
+    newest = run.get("attribution_newest_source") or {}
     gates.check("clean tree", dirty is False,
                 f"native_sources_modified_since_commit={dirty} commit={str(run.get('commit', ''))[:7]}"
-                + ("" if dirty is False else " - the binary was built from a dirty tree, so the number is not the commit's"))
+                + ("" if dirty is False else " - the tree was dirty at run time, so the number is not the commit's"))
+    if stale is None:
+        gates.skip("fresh binary", "the receipt predates the binary-vs-sources check (51bc2b8), so it cannot show it")
+    else:
+        gates.check("fresh binary", stale is False,
+                    f"native_binary_older_than_sources={stale}"
+                    + (f" - the binary is older than {newest.get('path')} ({newest.get('mtime_utc')}), so it was built"
+                       " before the sources it is being credited to" if stale else ""))
 
     # 3. shared spill (AGENTS.md rule 4)
     memory = run.get("gpu_memory_of_test_process") or {}
