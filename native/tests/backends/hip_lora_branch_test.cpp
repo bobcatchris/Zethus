@@ -1,15 +1,20 @@
-// Z-179: the unmerged adapter branch on the card, against `zethus::lora::branch()` on the host - the device half of the parity
-// the ruling named. The branch is the LTX path's two products (t = x A^T, then dst += factor * (t B^T) with beta = 1), so this
-// test drives `ltx25::detail::{fill,add}_device_branches` exactly as a block does and compares the result with the host
-// reference, plus the two properties the path depends on: a factor of 0 leaves `dst` bit-identical, and the accumulation onto
-// an already-finished product is one rounding to the output's type.
+// Z-179 / Z-243: the unmerged adapter branch on the card, against `zethus::lora::branch()` on the host - the device half of
+// the parity the ruling named, and the price of the bf16 accumulate, told apart from the price of the factors' storage.
 //
-// Needs the card: skip unless a plugin at the current ABI is present (ZETHUS_GPU_TESTS=1 or a lease, as the other HIP cases do).
+// The branch is the LTX path's two products (t = x A^T, then dst += factor * (t B^T) with beta = 1), so this test drives
+// `ltx25::detail::{fill,add}_device_branches` exactly as a block does. Z-243 runs every shape **twice**: once with a bf16
+// destination, where the second rounding happens in the accumulate, and once with an f32 destination, where it does not. The
+// gap between the two is what the bf16 accumulate costs on top of what the factors' own storage already costs - the figure
+// the adapter-session receipts and Agent-Perf's cost model can quote, instead of the single "within two roundings" bound
+// that `c0d2664` reported.
+//
+// Needs the card: skip unless a plugin at the current ABI is present (run through the daemon queue, which leases).
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <vector>
 
 #include "../../core/src/ltx25_branch.hpp"
@@ -32,9 +37,7 @@ std::string plugin_dir() {
   return ZETHUS_BIN_DIR;
 }
 
-zethus::Result<zethus::host::Plugin> load_hip_plugin() {
-  return Plugin::load(zethus::host::plugin_path(plugin_dir(), "hip"));
-}
+zethus::Result<Plugin> load_hip_plugin() { return Plugin::load(zethus::host::plugin_path(plugin_dir(), "hip")); }
 
 // Values every float type here holds exactly: multiples of 0.25 with few bits, so a bf16 round trip is the identity and a case
 // can compare against the host without a storage error to explain. Different for every matrix.
@@ -55,24 +58,55 @@ std::vector<std::uint16_t> as_bf16(const std::vector<float>& input) {
   return out;
 }
 
-// A row-major product y[rows, out] = w[out, in] . x[rows, in] in float32: the layer's own product, computed on the host and
-// rounded once to the destination type, which is what `dst` holds before a branch is added to it.
+// A row-major product y[rows, out] = w[out, in] . x[rows, in] in float32: the layer's own product.
 std::vector<float> product(const std::vector<float>& w, const std::vector<float>& x, std::uint32_t rows, std::uint32_t in,
                            std::uint32_t out) {
   std::vector<float> y(static_cast<std::size_t>(rows) * out, 0.0f);
   for (std::uint32_t r = 0; r < rows; ++r) {
     for (std::uint32_t o = 0; o < out; ++o) {
       float sum = 0.0f;
-      for (std::uint32_t c = 0; c < in; ++c) sum += w[static_cast<std::size_t>(o) * in + c] * x[static_cast<std::size_t>(r) * in + c];
+      for (std::uint32_t c = 0; c < in; ++c) {
+        sum += w[static_cast<std::size_t>(o) * in + c] * x[static_cast<std::size_t>(r) * in + c];
+      }
       y[static_cast<std::size_t>(r) * out + o] = sum;
     }
   }
   return y;
 }
 
+std::size_t dst_element_bytes(DType type) { return type == DType::F32 ? sizeof(float) : sizeof(std::uint16_t); }
+
+// The destination as the device holds it: F32 verbatim, BF16 by one round-to-nearest-even.
+std::vector<std::byte> encode_dst(const std::vector<float>& input, DType type) {
+  std::vector<std::byte> out(input.size() * dst_element_bytes(type));
+  if (type == DType::F32) {
+    std::memcpy(out.data(), input.data(), out.size());
+  } else {
+    for (std::size_t i = 0; i < input.size(); ++i) {
+      const std::uint16_t bits = to_bf16(input[i]);
+      std::memcpy(out.data() + i * sizeof(std::uint16_t), &bits, sizeof bits);
+    }
+  }
+  return out;
+}
+
+std::vector<float> decode_dst(const std::vector<std::byte>& bytes, DType type) {
+  const std::size_t elements = bytes.size() / dst_element_bytes(type);
+  std::vector<float> out(elements);
+  if (type == DType::F32) {
+    std::memcpy(out.data(), bytes.data(), bytes.size());
+  } else {
+    for (std::size_t i = 0; i < elements; ++i) {
+      std::uint16_t bits = 0;
+      std::memcpy(&bits, bytes.data() + i * sizeof(std::uint16_t), sizeof bits);
+      out[i] = from_bf16(bits);
+    }
+  }
+  return out;
+}
+
 struct Case {
   const char* name;
-  DType act;      // the type the branch's products run in
   std::uint32_t rank;
   std::uint32_t in;
   std::uint32_t out;
@@ -80,27 +114,33 @@ struct Case {
   double factor;
 };
 
-// One case end to end: the layer's product in `act`, the branch added by the device, compared with `zethus::lora::branch()`.
-void run_case(Context& ctx, const Case& c) {
+struct Measured {
+  double relative{0.0};  // worst |got - want| / max(1, |want|)
+  double absolute{0.0};  // worst |got - want|
+};
+
+// One run of one shape into one destination type: the product computed on the host and rounded once to the destination type
+// (what `dst` holds before a branch is added), uploaded; the device adds the branch; the result comes back and is compared
+// with `zethus::lora::branch()` over the same factors. `bit_identical`, when asked for, reports whether `dst` came back
+// byte for byte as it went up (the factor-0 property).
+Measured run_case(Context& ctx, const Case& c, DType dst_type, bool* bit_identical) {
   const std::vector<float> w = values(c.out, c.in, 1);
   const std::vector<float> a = values(c.rank, c.in, 2);
   const std::vector<float> b = values(c.out, c.rank, 3);
   const std::vector<float> x = values(c.rows, c.in, 4);
 
-  // `dst` is the finished product, already rounded to the activation type (the values are exact there, so it is the product).
-  const std::vector<float> dst_host = product(w, x, c.rows, c.in, c.out);
+  const std::vector<std::byte> dst_bytes = encode_dst(product(w, x, c.rows, c.in, c.out), dst_type);
   const std::vector<std::uint16_t> src_bits = as_bf16(x);
-  const std::vector<std::uint16_t> dst_bits = as_bf16(dst_host);
 
   zethus::Result<Buffer> src = ctx.allocate(src_bits.size() * sizeof(std::uint16_t));
-  zethus::Result<Buffer> dst = ctx.allocate(dst_bits.size() * sizeof(std::uint16_t));
+  zethus::Result<Buffer> dst = ctx.allocate(dst_bytes.size());
   ZT_REQUIRE_OK(src);
   ZT_REQUIRE_OK(dst);
   ZT_CHECK(ctx.upload(src.value(), 0, std::as_bytes(std::span(src_bits.data(), src_bits.size()))).ok());
-  ZT_CHECK(ctx.upload(dst.value(), 0, std::as_bytes(std::span(dst_bits.data(), dst_bits.size()))).ok());
+  ZT_CHECK(ctx.upload(dst.value(), 0, std::span(dst_bytes.data(), dst_bytes.size())).ok());
 
-  // The adapter as the LTX path hands it over: the factor is already strength x module scale, storage BF16 here because the
-  // activation is BF16 (a factor in another type is converted on the host, which is the other case below).
+  // The adapter as the LTX path hands it over: the factor is already strength x module scale, the factors are BF16 (the
+  // activation type).
   zethus::ltx25::LowRankFactors factors;
   factors.rank = c.rank;
   factors.in_features = c.in;
@@ -119,16 +159,14 @@ void run_case(Context& ctx, const Case& c) {
   ZT_REQUIRE_EQ(branches.size(), std::size_t{1});
   std::optional<Buffer> scratch;
   ZT_CHECK(zethus::ltx25::detail::add_device_branches(ctx, std::string(), DType::BF16, branches, c.in, c.out, src.value(),
-                                                      c.rows, dst.value(), DType::BF16, scratch)
+                                                      c.rows, dst.value(), dst_type, scratch)
                .ok());
 
-  // Back to the host and against the reference, in the same type the device wrote.
-  std::vector<std::uint16_t> got_bits(dst_bits.size());
-  ZT_REQUIRE(ctx.download(dst.value(), 0, std::as_writable_bytes(std::span(got_bits.data(), got_bits.size()))).ok());
-  std::vector<float> got(got_bits.size());
-  for (std::size_t i = 0; i < got.size(); ++i) got[i] = from_bf16(got_bits[i]);
+  std::vector<std::byte> got_bytes(dst_bytes.size());
+  ZT_REQUIRE(ctx.download(dst.value(), 0, std::span(got_bytes.data(), got_bytes.size())).ok());
+  const std::vector<float> got = decode_dst(got_bytes, dst_type);
 
-  // The host reference from the same factors.
+  // The host reference from the same factors, in float32 throughout.
   zethus::lora::Adapter adapter;
   adapter.rank = c.rank;
   adapter.alpha = static_cast<double>(c.rank);  // alpha = rank is the translation that keeps the factor (Z-179's rule)
@@ -147,41 +185,57 @@ void run_case(Context& ctx, const Case& c) {
   ZT_REQUIRE_OK(want);
   ZT_REQUIRE_EQ(want.value().size(), got.size());
 
-  // The bound is the output type's rounding of an accumulated value, declared before the number is seen: one bf16 ulp of the
-  // larger of the two addends (the product and the branch's own term), which is what `beta = 1` costs.
-  double worst = 0.0;
+  Measured measured;
   for (std::size_t i = 0; i < got.size(); ++i) {
     const double want_value = static_cast<double>(want.value()[i]);
     const double got_value = static_cast<double>(got[i]);
-    const double scale = std::max(1.0, std::fabs(want_value));
-    worst = std::max(worst, std::fabs(got_value - want_value) / scale);
+    measured.absolute = std::max(measured.absolute, std::fabs(got_value - want_value));
+    measured.relative =
+        std::max(measured.relative, std::fabs(got_value - want_value) / std::max(1.0, std::fabs(want_value)));
   }
-  std::printf("    [lora-branch] %-28s rank %u, %ux%u, %u tokens, factor %.2f: max relative %.3e\n", c.name, c.rank, c.out,
-              c.in, c.rows, c.factor, worst);
-  ZT_CHECK(worst <= 8e-3);  // two bf16 roundings (the branch's term, then the sum) with headroom
-
-  // A factor of 0 leaves the finished product bit-identical: the branch is added with no effect, not re-derived.
-  if (c.factor == 0.0) {
-    for (std::size_t i = 0; i < got_bits.size(); ++i) ZT_CHECK_EQ(got_bits[i], dst_bits[i]);
+  if (bit_identical != nullptr) {
+    *bit_identical = std::memcmp(got_bytes.data(), dst_bytes.data(), got_bytes.size()) == 0;
   }
+  return measured;
 }
 
 }  // namespace
 
-ZT_TEST(hip_lora_branch, the_branch_on_the_card_matches_the_host_reference) {
+ZT_TEST(hip_lora_branch, the_branch_on_the_card_matches_the_host_reference_in_both_destination_types) {
   zethus::Result<Plugin> plugin = load_hip_plugin();
-  if (!plugin) {
-    ZT_SKIP(std::string("the hip plugin is not built here: ") + plugin.error().message);
-  }
+  if (!plugin) ZT_SKIP(std::string("the hip plugin is not built here: ") + plugin.error().message);
   zethus::Result<Context> created = plugin.value().create_context(0);
   if (!created) ZT_SKIP(std::string("no context: ") + created.error().message);
   Context& ctx = created.value();
 
+  // The bf16 bound is the one `c0d2664` declared before its first run (two roundings); the f32 destination removes the
+  // second rounding, so its bound is tighter and is stated here before it is measured.
+  constexpr double kBf16Bound = 8e-3;
+  constexpr double kF32Bound = 2e-3;
+
   const Case cases[] = {
-      {"one adapter, rank 2", DType::BF16, 2, 4, 3, 2, 1.5},
-      {"two tokens, rank 3", DType::BF16, 3, 5, 4, 2, -0.75},
-      {"a single token", DType::BF16, 1, 3, 2, 1, 2.0},
-      {"a factor of zero", DType::BF16, 2, 4, 3, 2, 0.0},
+      {"one adapter, rank 2", 2, 4, 3, 2, 1.5},
+      {"two tokens, rank 3", 3, 5, 4, 2, -0.75},
+      {"a single token", 1, 3, 2, 1, 2.0},
+      {"a factor of zero", 2, 4, 3, 2, 0.0},
   };
-  for (const Case& c : cases) run_case(ctx, c);
+  for (const Case& c : cases) {
+    bool bf16_bit_identical = false;
+    const Measured bf16 = run_case(ctx, c, DType::BF16, &bf16_bit_identical);
+    const Measured f32 = run_case(ctx, c, DType::F32, nullptr);
+    std::printf("    [lora-branch] %-22s rank %u, %ux%u, %u tok, factor %+.2f: bf16 dst rel %.3e abs %.3e | f32 dst rel "
+                "%.3e abs %.3e | accumulate adds %.3e\n",
+                c.name, c.rank, c.out, c.in, c.rows, c.factor, bf16.relative, bf16.absolute, f32.relative, f32.absolute,
+                bf16.relative - f32.relative);
+    ZT_CHECK(bf16.relative <= kBf16Bound);
+    ZT_CHECK(f32.relative <= kF32Bound);
+    // An f32 destination is never worse than a bf16 one: if it ever were, one of the two runs is measuring something other
+    // than the accumulate.
+    ZT_CHECK(f32.relative <= bf16.relative + 1e-12);
+    if (c.factor == 0.0) {
+      ZT_CHECK(bf16_bit_identical);  // no branch at all: the destination comes back exactly as it went up
+      ZT_CHECK_EQ(bf16.absolute, 0.0);
+      ZT_CHECK_EQ(f32.absolute, 0.0);
+    }
+  }
 }
