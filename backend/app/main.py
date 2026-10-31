@@ -292,11 +292,16 @@ class GenerateRequest(BaseModel):
     seed: int | None = 42
     cfg: float | None = Field(None, ge=0.0, le=100.0,
                               description="None/0 = the family's own guidance scale; 0.1-100 is a real override")
-    denoising_strength: float = 1.0
+    denoising_strength: float = Field(1.0, ge=0.0, le=1.0)
     teacache: bool = False
-    scratch_mb: int = 512      # step-0 scratchpad size for the engine (internal knob)
-    frames: int | None = Field(None, description="clip length in frames, rounded up to the checkpoint's frame grid "
-                                                 "(GET /api/v1/models -> clip); omitted = the shortest clip")
+    scratch_mb: int = Field(512, ge=0, le=8192)   # step-0 scratchpad size, MB (0 = engine default)
+    # Z-224: bounds at the door, same class as Z-194. frames: the longest family envelope
+    # is LTX's 30 s (721 frames at 24 fps) - 2048 is the core's own max_steps ceiling and
+    # leaves every family room; 0 keeps "shortest clip". scratch_mb is the step-0
+    # scratchpad knob in MB (0 = engine default); denoising_strength is a 0-1 fraction
+    # (NaN fails pydantic's finite check, and 1.0 stays the absent-meaning default).
+    frames: int | None = Field(None, ge=0, le=2048, description="clip length in frames, rounded up to the checkpoint's frame grid "
+                                                 "(GET /api/v1/models -> clip); omitted/0 = the shortest clip")
     format: str = Field("h264", description="h264 (MP4, default) or prores (ProRes 422 .mov)")
     preset: str | None = Field(None, description="Z-187: 'fast' or 'quality' - expanded server-side into "
                                                 "the family's recipe (adapters, steps, cfg); None = quality")

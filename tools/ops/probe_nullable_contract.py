@@ -271,6 +271,27 @@ def main() -> int:
     check("D3 every family answers steps, cfg and attention, and the three step counts agree",
           not problems, "; ".join(problems) or f"{len(cat)} families")
 
+    # --- E0 (Z-224): the door's bounds for frames / scratch_mb / denoising_strength --------
+    import math
+    bad = []
+    for field, values, ok_values in (
+            ("frames", (-1, 10**9, 2049), (None, 0, 1, 22, 2048)),
+            ("scratch_mb", (-1, 10**9, 8193), (0, 512, 8192)),
+            ("denoising_strength", (-1.0, 10**9, math.nan), (0.0, 0.5, 1.0))):
+        for value in values:
+            try:
+                GR(model_id="m", prompt="p", **{field: value})
+                bad.append(f"{field}={value!r} accepted")
+            except Exception:                                          # noqa: BLE001
+                pass
+        for value in ok_values:
+            try:
+                GR(model_id="m", prompt="p", **{field: value})
+            except Exception as exc:                                   # noqa: BLE001
+                bad.append(f"{field}={value!r} refused ({exc})")
+    check("E0 the door bounds frames (0-2048), scratch_mb (0-8192) and denoising_strength (0-1), NaN included",
+          not bad, "; ".join(bad[:5]) or "every out-of-range value 422s, every in-range value passes")
+
     # --- E. observations: input the two routes treat differently -------------------------------------------
     print("\n# E. observations (on record, not failures)")
     try:
