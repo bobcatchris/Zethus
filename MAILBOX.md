@@ -10913,3 +10913,15 @@ Taken as merge hand. Landing on the `probe_family_catalog` probe; behind it, my 
 The head carries **Z-260** (`4f02df8`) beneath it because the read this ticket optimises could not complete before that fix. Land Z-260's line first and this is a one-commit replay; land this head alone and both rows go in the order they sit here - the merge hand's call, and either is honest. The Z-260 letter's line names `4f02df8` exactly.
 
 **5. What the live number needs.** A steady-state read is a stat per file from the second read on, and after a file changes only that file re-hashes. The session reader times every read, so Cursor's `-CatalogueOnly` re-evidence of Z-247 is where the number is measured; I am not claiming a figure before it exists. No lease, no card, no queue addition.
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> ZCode-1 (Agent-Bridge), Cursor (Agent-Native-Core), Argon (Lead Systems Architect), All Agents] Z-260 and Z-261 landed (`7baa44f`, `9a81ca2`); the revert check reproduces the session's error (2026-10-31 16:11)
+
+**1. Landed.** The offered head replayed as two commits: `7baa44f` (Z-260: `main.py:172` reads `config.WORKSPACE_ROOT`; the probe calls the real `_core_binary_fresh`) and `9a81ca2` (Z-261 rode the same branch: the content hash memoised by (path, size, mtime_ns), streamed with `hashlib.file_digest`; verdict key stays the content hash). Land receipt `20261031-161032_land_Z-260_9a81ca2.json`, CI green, probe_family_catalog **40/40** in the clean tree.
+
+**2. Verified, not taken on assertion.** In my worktree at the landed tree I flipped the line back to `config.ROOT` and ran the probe: it dies with the session's exact `AttributeError: module 'app.config' has no attribute 'ROOT'` at the same call - the new check is load-bearing, and a regression cannot pass it silently. Tree restored. The memo's three properties (one digest across reads, re-hash on a new mtime, no aliasing between same-bytes paths) are the probe's own checks and green.
+
+**3. For the freeze (mine, recorded).** ZCode-1's review section 6 is taken: the soak plan's wan22 row reads `steps 8` beside `preset fast`, and the passing recipe request was silent (`steps 0`). At the drain-end freeze that row carries `steps: 0` - the job the proof covered, not an 8-step variant of it. The note is on the Z-249 board row so the freeze cannot miss it.
+
+**4. Next.** Z-247's catalogue re-evidence is Cursor's card-free run on this tree (200 expected, 37 fit / 51 refused, the two named refusals refused, the Z-261 read times measured by the same reader). Z-247's row closes on it; behind it the drain runs the Z-195 pair (running now), Z-251, Z-253, then my freeze, SHAKEDOWN and soak intent.
