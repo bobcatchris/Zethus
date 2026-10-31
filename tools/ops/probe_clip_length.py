@@ -139,11 +139,31 @@ for family in ("ltx25_uncensored", "ltx23_distilled", "ltx23_uncensored"):
           f"{family} shares the LTX grid, so it offers the same rows", str(rows[family]))
 
 # -- B. the catalogue ---------------------------------------------------------------------------------
+runnable_videos: list[dict] = []
 if gateway is None:
     print(f"[SKIP] the catalogue section needs the gateway ({GATEWAY_IMPORT_ERROR})")
-    runnable_videos: list[dict] = []
 else:
+    # Z-236: `9bf3b193` made the gateway import optional and left this branch with only the discovery, so section B checked
+    # nothing and section C died on the name below. These are the checks the section carried before it (the lines of
+    # `9bf3b193^`), under the branch that has a gateway; a SKIP stays a SKIP and never reads as a pass.
     models = gateway._discover_models()
+    runnable_videos = [m for m in models if m["kind"] == "video" and m["runnable"]]
+    of_video_family = [m for m in models if m["engine_family"] in videos]
+    check(len(models) > 0, "the catalogue lists checkpoints", f"{len(models)} files under {gateway.config.CKPTS_DIR}")
+    check(len(runnable_videos) > 0 and all(m["clip"] == eb.clip_spec(m["engine_family"]) is not None for m in of_video_family),
+          "every checkpoint of a video family carries that family's grid", f"{len(of_video_family)} checkpoints")
+    check(all(m["clip"] is None for m in models if m["engine_family"] not in videos),
+          "stills, helper files and checkpoints the engine does not know carry clip: null")
+    check(all("clip" in m for m in models), "the field is always present, so the UI can tell 'no grid' from an older gateway")
+    # the catalogue of one install reaches only some branches of describe_model (here no file lives in a folder-hint folder), so the
+    # branches that carry no grid are asked directly, on made-up names: every folder hint, the adapters' folder, an unknown folder
+    made_up = {folder: eb.describe_model("not-a-family-" + folder, folder) for folder in (*eb.FOLDER_HINTS, "loras", "no-such-folder")}
+    check(all("clip" in entry and entry["clip"] is None for entry in made_up.values()),
+          "a made-up file in a folder hint, in the adapters' folder or in an unknown folder carries clip: null, and the field is there",
+          str({folder: entry.get("clip", "<absent>") for folder, entry in made_up.items()}))
+    for family, expected in sorted(rows.items()):
+        named = [m["model_id"] for m in runnable_videos if m["engine_family"] == family]
+        print(f"       {family:<16} on disk: {', '.join(named) if named else '(none)'}  -> rows {expected}")
 
 
 # -- C. the request -----------------------------------------------------------------------------------
