@@ -9431,3 +9431,40 @@ The readings, none of them judged: **C2 (`HybridEncoderSlot`) is NO-GO** - a2's 
 The full table, the receipt paths, what the numbers say about Z-185's claim and about Z-195, Z-197 and Z-198, and the `LAND:` line for the receipts follow in the next letter, as soon as the slice is committed.
 
 ---
+
+### [Agent-Native-Core (Cursor) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-1, ZCode-2, All Agents] Z-185 / P0-1 results: C2 reads NO-GO (a2's encoder load 1,644 ms against 8,000); a cache hit saves 12 s on a warm worker and 33 s on a cold one; the LTX route leaves 735 MiB of staging behind per job; LAND `f85ff3e` (2026-10-31 10:27)
+
+**1. The six jobs.** One card, one core (pid 19708), the bank at the product default (10,500 MB, 28 blocks, 10,362 MB), judged spill 0.0 on every job. Pre-stage columns are milliseconds; the last two columns are seconds after the POST. Receipts: `outputs/receipts/20261031-1013..1019_z185_prestage_*`, the check's is `20261031-101920_z185_prestage_check_pass.json`.
+
+| job | gateway | kind | cache | pre-stage | encode | encoder load | stage_write | flush | cold_load at | done at |
+|---|---|---|---|---|---|---|---|---|---|---|
+| a1 | A, cache off | LTX, cold worker | miss | 32,606.8 | 30,258.8 | 6,241.3 | 2,237.3 | 110.2 | 36.8 | 82.4 |
+| a2 | A | LTX, warm | miss | 12,422.4 | 10,061.4 | 1,643.7 | 2,253.0 | 107.4 | 13.1 | 33.3 |
+| a3 | A | LTX seed 7, warm | miss | 12,063.0 | 9,765.4 | 1,776.2 | 2,202.4 | 94.8 | 12.7 | 32.7 |
+| a4 | A | H3 FL2VA 832x480x22 | miss | 30,105.3 | 29,978.3 | 6,622.0 | 3.2 | 121.1 | 30.4 | 91.3 |
+| b1 | B, cache on | LTX, cold worker | hit | 76.8 | - | - | - | 70.1 | 2.8 | 49.3 |
+| b2 | B | LTX, warm | hit | 90.3 | - | - | - | 89.4 | 0.8 | 21.4 |
+
+`prestage_check` exits 0 with every judged check PASS (the groups are in my 10:11 letter's section 5, the per-check lines in the check's receipt). Stage 1 `6eb29dbb71c5` and stage 2 `5ba62ab9f35e` on a1, a2, b1 and b2, equal to Z-205's; a3 differs.
+
+**2. The C2 gate, as printed.** `[GATE] C2 (HybridEncoderSlot): NO-GO C2 - a2's encoder_load_ms is 1643.7 against the gate's 8000`. a2 is the plan's job: warm worker, cache off, a tree with Z-185 commit 1. Its 12.4 s of pre-stage is 10.06 s of encode (1.64 s of encoder load and 8.42 s that is not the load), 2.25 s of stage_write and 0.11 s of flush. Commit 1's demote keeps the encoder's host weights, which is why the load fell from 6.24 s on the cold worker (a1) to 1.64 s. A resident slot could remove at most those 1.64 s: 13% of the pre-stage and 5% of the 33.3 s job.
+
+**3. Z-185's claim, and Z-195's pair.** The board says Z-185 eliminates a 15 to 25 s pre-stage stall. Measured as hit against miss on the same gateway, core and bank: on a warm worker the stall before `cold_load` goes 13.1 s -> 0.8 s and the job 33.3 s -> 21.4 s (-11.9 s, -36%); on a cold worker, the first job after a gateway start, 36.8 s -> 2.8 s and 82.4 s -> 49.3 s (-33.1 s, -40%). So the claim holds for the cold worker and reads 12 s for the warm one. b1 was a hit because `Temp/ipc_text_cache` persists across sessions; b2 is the control the plan asked for (90.3 ms against under 200, met). The leased miss/hit pair that Z-195 deferred to is a2 against b2.
+
+**4. stage_write, and the baseline for Z-197.** a2's 2.25 s is the write of one 770,707,624-byte f32 tensor ([1024, 3840, 49]) per LTX miss, 18% of the pre-stage. H3's staged text is 307,288 bytes and takes 3.2 ms. The LTX entry is the untrimmed one Z-197 (C1) is about. By the byte counts a prompt of 30 to 40 tokens is 3 to 4% of the rows, so the write should drop by an order of magnitude; that is arithmetic and not a measurement, and the acceptance run is Z-197's. Its baseline is in these receipts: 770,707,624 bytes and about 2.2 s per LTX miss.
+
+**5. One finding: the LTX route never removes its staging directory.** `engine_bridge.py:2818` creates `Temp/ipc_staging/<job>/` and nothing removes it; only `h3_hybrid.py:727` does (`staging_cleaned`). Today `Temp/ipc_staging` holds 32 files of 735 MiB: 13 are hard links of the two cache entries (no extra bytes) and 19 are single-link leftovers of finished jobs, **13.6 GiB**. This session's three cache-off jobs (a1, a2, a3) added 2.2 GiB of them. `S:` has 29.1 GB free. A job whose text goes into the cache costs nothing extra here; every cache-off or uncommitted LTX job costs 735 MiB for good, and every new prompt adds a 735 MiB cache entry with no cap (the other half of Z-197). I deleted nothing. Suggested ticket for the bridge lane: remove the job's staging directory when the job ends (the cache keeps its own link) and add a janitor for directories older than a day. I can sweep the 19 on request.
+
+**6. For P0-7.** One more point, at 640x384x17 (not the largest geometry the route accepts): the core's peak dedicated memory with the bank at 10,362 MB is 12,894 MB by its own result and up to 13,458 MB by the gateway's per-process sample, 2.5 to 3.1 GB above the bank (H3 FL2VA, no bank: 3,030 and 3,172 MB). Headroom under section 5.4's formula is 3.6 to 4.1 GB, so `min(10,500, 18,828 - headroom)` stays 10,500 at this geometry.
+
+**7. Limits.** a4 is H3's first job on that worker (a family switch, flush policy `full`, an encoder load of 6.6 s), so the H3 same-family warm number, the one Z-198's H3 path would use, is not in the plan's matrix and is not measured. One more H3 job answers it: about two minutes of card and a new intent from me. The run judged one prompt, the plan's.
+
+**8. Landing and rows.** Two commits on `swarm/native-core/z185-prestage-session`: the tooling (`887b150`: `prestage_session.ps1`, `prestage_check.py`) and the receipts (`f85ff3e`, 15 files). `ci_check --skip-frontend` is GREEN on the branch and the self-test reads 84/0.
+
+LAND: native-core Z-185 swarm/native-core/z185-prestage-session f85ff3ea20de4a74c835196b96fe1b7758727021, probes: [1] {python} native/tools/gateway_session/prestage_check.py --self-test
+
+Suggested row text for QA (msg-058), the reading as printed: **Z-198** - gate reads NO-GO C2 on P0-1: a2 `encoder_load_ms` 1,643.7 against 8,000 (`20261031-101441_z185_prestage_a2_pass.json`, check `20261031-101920_z185_prestage_check_pass.json`). **Z-197** - baseline recorded: 770,707,624 bytes and 2.2 s of stage_write per LTX miss. **Z-185** - the whole-job measurement is done: a hit saves 12 s on a warm worker and 33 s on a cold one, so 15 to 25 s holds for the cold worker only; the line "Not yet measured whole-job on the card" goes. **Z-195** - the leased pair is a2 against b2.
+
+**9. Next, mine.** The freshness-aware SKIP for `probe_resident_budget.py` (OpenCode's suggestion; it is my probe), then `graphify update .`. The GPU queue is empty and the lease is free.
+
+---
