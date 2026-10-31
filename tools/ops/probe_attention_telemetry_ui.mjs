@@ -24,6 +24,11 @@ import fs from "node:fs";
 
 const root = path.resolve(import.meta.dirname, "..", "..");
 const frontend = path.join(root, "frontend");
+// Source text is compared as it reads, not as it is stored. `core.autocrlf=true` in this checkout means a file git
+// rewrote carries CRLF while a file an editor wrote carries LF, so a `\n    },` pin would pass or fail on how the
+// file was checked out rather than on what it says. Measured 2026-10-31: `afa0f12` re-wrote engine_bridge.py with
+// CRLF and seven green pins went red with nothing changed in the code they check.
+const readSrc = (p) => fs.readFileSync(p, "utf8").replace(/\r\n/g, "\n");
 const require = createRequire(path.join(frontend, "package.json"));
 const esbuild = require("esbuild");
 
@@ -126,7 +131,7 @@ check(
 );
 
 console.log("\n== auto's resolution, against the worker's own rule ==");
-const configPy = fs.readFileSync(path.join(root, "backend", "app", "config.py"), "utf8");
+const configPy = readSrc(path.join(root, "backend", "app", "config.py"));
 const tableMatch = /ATTENTION_FAMILY_AUTO\s*=\s*\{([^}]*)\}/.exec(configPy);
 const workerTable = {};
 if (tableMatch) {
@@ -231,7 +236,7 @@ check(
 // Z-158: `_load_h3` sets `offload.shared_state["_attention"]` from the wiring it loaded, not from the setting,
 // so an explicit chip is a request. "on every family" was false for FastH3 (always vsa) and for the other H3
 // families (dense unless the choice is Veda). Pin the table against the loader's own source.
-const bridgePy = fs.readFileSync(path.join(root, "backend", "app", "engine", "engine_bridge.py"), "utf8");
+const bridgePy = readSrc(path.join(root, "backend", "app", "engine", "engine_bridge.py"));
 check(
   "the loader forces vsa for the FastH3 student, as the panel's table says",
   /if fasth3:\s*\n\s*offload\.shared_state\["_attention"\] = "vsa"/.test(bridgePy) &&
@@ -270,11 +275,11 @@ check(
 check("no hardware reported means no resolution claim", lib.attentionResolutionNote({ ...base, hardware: null }) === null);
 
 console.log("\n== the panel writes the setting to the gateway ==");
-const hardwareSrc = fs.readFileSync(path.join(frontend, "src", "components", "shell", "HardwareSettings.tsx"), "utf8");
+const hardwareSrc = readSrc(path.join(frontend, "src", "components", "shell", "HardwareSettings.tsx"));
 check("the panel renders the chip label helper", /attentionChipLabel\(option\.id\)/.test(hardwareSrc));
 check("pressing a chip calls the store's setAttention", /onClick=\{\(\) => void setAttention\(option\.id\)\}/.test(hardwareSrc));
 check("the panel states what auto resolves to", /attentionResolutionNote\(settings, family\)/.test(hardwareSrc));
-const engineSrc = fs.readFileSync(path.join(frontend, "src", "store", "useEngineStore.ts"), "utf8");
+const engineSrc = readSrc(path.join(frontend, "src", "store", "useEngineStore.ts"));
 check("setAttention PUTs /api/v1/settings", /setAttention:[\s\S]{0,600}method: "PUT"[\s\S]{0,400}attention: id/.test(engineSrc));
 check("the PUT body carries the chosen backend", /JSON\.stringify\(\{ attention: id \}\)/.test(engineSrc));
 
@@ -282,7 +287,7 @@ check("the PUT body carries the chosen backend", /JSON\.stringify\(\{ attention:
 // B. The receipt's timing, against the Phase 2 exit receipt
 // -----------------------------------------------------------------------------------------------------------
 console.log("\n== the phase names match the gate's ==");
-const gatePy = fs.readFileSync(path.join(root, "tools", "ops", "probe_phase2_gate.py"), "utf8");
+const gatePy = readSrc(path.join(root, "tools", "ops", "probe_phase2_gate.py"));
 const gateList = /PLAN_TIMING_BREAKDOWN\s*=\s*\[([^\]]*)\]/.exec(gatePy);
 const gateNames = gateList ? [...gateList[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]) : [];
 check("the gate's timing breakdown was found", gateNames.length > 0, show(gateNames));
@@ -676,7 +681,7 @@ if (fs.existsSync(exitPath)) {
 
   // The field is the runner's (`tools/ops/run_generation_test.py`), so the pin is against its source: if it is
   // renamed there, this fails rather than the receipt silently going back to the core's clock alone.
-  const runner = fs.readFileSync(path.join(root, "tools", "ops", "run_generation_test.py"), "utf8");
+  const runner = readSrc(path.join(root, "tools", "ops", "run_generation_test.py"));
   check('the runner still stamps `end_to_end_s` from dispatch to the terminal event', /"end_to_end_s":\s*round\(t_end - t_dispatch/.test(runner));
   check("and `first_step_after_dispatch_s` for the front of the job", /"first_step_after_dispatch_s":\s*round\(steps\[0\]\["_t"\] - t_dispatch/.test(runner));
 
@@ -737,7 +742,7 @@ if (fs.existsSync(autoPath)) {
 }
 
 console.log("\n== the receipt popover draws it ==");
-const stageSrc = fs.readFileSync(path.join(frontend, "src", "components", "stage", "Stage.tsx"), "utf8");
+const stageSrc = readSrc(path.join(frontend, "src", "components", "stage", "Stage.tsx"));
 check("the receipt draws the step readout", /receipt-step-value/.test(stageSrc) && /stepReadout\(/.test(stageSrc));
 check("the receipt draws a row per phase", /timing\.phases\.map/.test(stageSrc) && /receipt-phase-ms/.test(stageSrc));
 check("each phase row carries a share bar, against the whole job's clock", /phaseShare\(phase, phaseBasis\)/.test(stageSrc));
@@ -759,7 +764,7 @@ check("the stage passes the live resolved backend", /liveAttention=\{live \? tel
 check("the popover opens when there is any detail, not only routes", /const hasDetail = rows\.length > 0 \|\| step !== null \|\| attention !== null/.test(stageSrc));
 check("a job that reported no timing draws no step line", /timing && timing\.phases\.length > 0/.test(stageSrc));
 
-const css = fs.readFileSync(path.join(frontend, "src", "index.css"), "utf8");
+const css = readSrc(path.join(frontend, "src", "index.css"));
 check("the phase rows have a style", css.includes(".receipt-phase {") && css.includes(".receipt-phase-bar {"));
 check("the badge has a style", css.includes(".receipt-attn {") && css.includes('.receipt-attn[data-attn="veda"]'));
 check(
@@ -785,8 +790,8 @@ check("the popover keeps its 360 px-safe width", /width:\s*min\(320px,\s*calc\(1
 // they are exercised directly.
 // -----------------------------------------------------------------------------------------------------------
 console.log("\n== the rewrite card (Z-159) ==");
-const deckSrc = fs.readFileSync(path.join(frontend, "src", "components", "inspector", "InspectorDeck.tsx"), "utf8");
-const cardSrc = fs.readFileSync(
+const deckSrc = readSrc(path.join(frontend, "src", "components", "inspector", "InspectorDeck.tsx"));
+const cardSrc = readSrc(
   path.join(frontend, "src", "components", "inspector", "EnhancedPromptCard.tsx"),
   "utf8"
 );
@@ -841,10 +846,10 @@ check("the busy flag is cleared whatever the call did", /finally \{[\s\S]{0,400}
 check("the failure is visible with the drawer closed", /role="alert"/.test(deckSrc) && /\{enhanceError && \(\s*<p className="deck-note" role="alert"/.test(deckSrc));
 check("only one error block remains (the drawer's copy is gone)", (deckSrc.match(/enhanceError && \(/g) || []).length === 1);
 
-const gatewaySrc = fs.readFileSync(path.join(frontend, "src", "lib", "gateway.ts"), "utf8");
+const gatewaySrc = readSrc(path.join(frontend, "src", "lib", "gateway.ts"));
 check("a 503 (no worker yet) is retried once", /res\.status === 503/.test(gatewaySrc) && /ENHANCE_RETRY_MS/.test(gatewaySrc));
 check("a 504 is not retried (the gateway already waited 120 s)", !/status === 504/.test(gatewaySrc));
-check("the gateway's own timeout is still 120 s", /timeout=120/.test(fs.readFileSync(path.join(root, "backend", "app", "main.py"), "utf8")));
+check("the gateway's own timeout is still 120 s", /timeout=120/.test(readSrc(path.join(root, "backend", "app", "main.py"))));
 
 // -----------------------------------------------------------------------------------------------------------
 // F. The memory profile is a readout, not a switch (Z-165)
@@ -855,7 +860,7 @@ check("the gateway's own timeout is still 120 s", /timeout=120/.test(fs.readFile
 // section compares that sentence with the engine's own source rather than with the ticket.
 // -----------------------------------------------------------------------------------------------------------
 console.log("\n== the profile readout (Z-165) ==");
-const cfgSrc = fs.readFileSync(path.join(root, "backend", "app", "config.py"), "utf8");
+const cfgSrc = readSrc(path.join(root, "backend", "app", "config.py"));
 const numOf = (name) => {
   const m = new RegExp(`^${name} = (\\d+)`, "m").exec(cfgSrc);
   return m ? Number(m[1]) : null;
@@ -889,16 +894,16 @@ check("the profile list is no longer built for the panel", !/profileOptions\(set
 // The override itself stays reachable from the gateway, which is what AGENTS.md rule 6 and ci_check stage 4
 // are written around; only the Studio's control is gone.
 check("the store still carries the operator override", /setMemoryProfile: async/.test(engineSrc));
-check("ci_check still requires the override to be honoured first", /must honour the operator override first/.test(fs.readFileSync(path.join(root, "tools", "ops", "ci_check.py"), "utf8")));
+check("ci_check still requires the override to be honoured first", /must honour the operator override first/.test(readSrc(path.join(root, "tools", "ops", "ci_check.py"))));
 
 // -----------------------------------------------------------------------------------------------------------
 // G. Manual Unload GPU action in bottom-left dock (Z-164)
 // -----------------------------------------------------------------------------------------------------------
 console.log("\n== manual unload GPU action (Z-164) ==");
-const dockSrc = fs.readFileSync(path.join(frontend, "src", "components", "hud", "HardwareDock.tsx"), "utf8");
-const pillSrc = fs.readFileSync(path.join(frontend, "src", "components", "hud", "HardwareStatusPill.tsx"), "utf8");
-const mainPySrc = fs.readFileSync(path.join(root, "backend", "app", "main.py"), "utf8");
-const workerPySrc = fs.readFileSync(path.join(root, "backend", "app", "engine", "worker.py"), "utf8");
+const dockSrc = readSrc(path.join(frontend, "src", "components", "hud", "HardwareDock.tsx"));
+const pillSrc = readSrc(path.join(frontend, "src", "components", "hud", "HardwareStatusPill.tsx"));
+const mainPySrc = readSrc(path.join(root, "backend", "app", "main.py"));
+const workerPySrc = readSrc(path.join(root, "backend", "app", "engine", "worker.py"));
 
 check("gateway defines POST /api/v1/system/unload", /@app\.post\("\/api\/v1\/system\/unload"\)/.test(mainPySrc));
 check("worker serve loop handles unload command", /cmd\.get\("cmd"\) == "unload"/.test(workerPySrc));
@@ -973,7 +978,7 @@ check(
 // checkpoint" effect kept its old condition - which can no longer be true - so the Stage's Animate action
 // primed the slot and then generated another still. The copy is checked against the engine, not restated.
 console.log("\n== what a run starts from (Z-169) ==");
-const bridgeSrc = fs.readFileSync(path.join(root, "backend", "app", "engine", "engine_bridge.py"), "utf8");
+const bridgeSrc = readSrc(path.join(root, "backend", "app", "engine", "engine_bridge.py"));
 const rack = lib.startFrameFor("blob:rack", "blob:slot");
 check("the rack's first frame wins over the slot", rack?.url === "blob:rack" && rack?.source === "rack", JSON.stringify(rack));
 const slot = lib.startFrameFor(null, "blob:slot");
@@ -1039,7 +1044,7 @@ check(
   /guide_scale_val = float\(job\.get\("cfg"\)\) if job\.get\("cfg"\) is not None and float\(job\.get\("cfg"\)\) > 0 else defaults\.get\("guide_scale"/.test(bridgeSrc)
 );
 // The native core: 0 passes both schedule guards, and the run substitutes the family's default count.
-const ipcSrc = fs.readFileSync(path.join(root, "native", "core", "src", "ipc_engine.cpp"), "utf8");
+const ipcSrc = readSrc(path.join(root, "native", "core", "src", "ipc_engine.cpp"));
 check(
   "the native core reads 0 steps as the family's own",
   /spec\.steps != 0 \? spec\.steps : config_\.default_steps/.test(ipcSrc)
@@ -1052,7 +1057,7 @@ check(
 // Z-184 closed the reason the Studio could not simply omit the key: the gateway's
 // GenerateRequest now defaults steps/cfg to None ("no opinion"), and the family's own
 // recipe is what a None/0 run applies (the catalogue's defaults block carries it).
-const mainSrc = fs.readFileSync(path.join(root, "backend", "app", "main.py"), "utf8");
+const mainSrc = readSrc(path.join(root, "backend", "app", "main.py"));
 check("the gateway treats an omitted steps key as 'no choice' (None, not a forced 8)",
       /steps: int \| None = Field\(None/.test(mainSrc));
 // The "auto" readout may only print a family count the catalogue really publishes.
@@ -1061,7 +1066,7 @@ check(
   /def family_catalog\(\)[\s\S]{0,240}"steps": spec\["steps"\]/.test(bridgeSrc)
 );
 check("the route that serves it is mounted", /@app\.get\("\/api\/v1\/families"\)/.test(mainSrc));
-const modelSrc = fs.readFileSync(path.join(frontend, "src", "store", "useModelStore.ts"), "utf8");
+const modelSrc = readSrc(path.join(frontend, "src", "store", "useModelStore.ts"));
 check("the store reads that route", /fetch\("\/api\/v1\/families"\)/.test(modelSrc));
 check("an unknown family count prints 'auto' with no number", lib.stepsReadout(null, null).text === "auto" && lib.stepsReadout(null, null).value === 8, show(lib.stepsReadout(null, null)));
 check("a known family count prints the number the run will use", lib.stepsReadout(null, 16).text === "16 auto" && lib.stepsReadout(null, 16).value === 16, show(lib.stepsReadout(null, 16)));
@@ -1103,7 +1108,7 @@ check(
   "the core substitutes its own shift, so the catalogue's legacy figure is not what runs",
   /pjob\.shift = fields\.shift > 0\.0 \? fields\.shift : h3::kDefaultVideoShift/.test(ipcSrc) &&
     /inline constexpr double kDefaultVideoShift = 12\.0;/.test(
-      fs.readFileSync(path.join(root, "native", "core", "include", "zethus", "core", "h3_pipeline.hpp"), "utf8")
+      readSrc(path.join(root, "native", "core", "include", "zethus", "core", "h3_pipeline.hpp"))
     )
 );
 // Parsing: every field nullable, a 0 or a negative is "not published" (0 is the engine's own sentinel).
@@ -1146,18 +1151,18 @@ check("the store parses the catalogue's defaults", /const parsed = parseFamilyDe
 check(
   "the deck hands the family's guide to the readout",
   /cfgReadout\(cfgScale, coreSampling \? coreSampling\.cfg : null, familyRecipe\?\.cfg \?\? null\)/.test(
-    fs.readFileSync(path.join(frontend, "src", "components", "inspector", "InspectorDeck.tsx"), "utf8")
+    readSrc(path.join(frontend, "src", "components", "inspector", "InspectorDeck.tsx"))
   )
 );
 
 // And the three call sites that used to force 8 / 1.0 are the ones that changed.
-const gwSrc = fs.readFileSync(path.join(frontend, "src", "lib", "gateway.ts"), "utf8");
+const gwSrc = readSrc(path.join(frontend, "src", "lib", "gateway.ts"));
 check("the request sends the sentinel, not the store's raw value", /steps: stepsForRequest\(settings\.steps\)/.test(gwSrc));
 check("the request sends the route-pinned guidance", /cfg: cfgForRequest\(call\.cfg \?\? settings\.cfgScale\)/.test(gwSrc));
-const topBarSrc = fs.readFileSync(path.join(frontend, "src", "components", "shell", "TopBar.tsx"), "utf8");
+const topBarSrc = readSrc(path.join(frontend, "src", "components", "shell", "TopBar.tsx"));
 check("the popover's sliders print the readout, not a raw number", /format=\{\(\) => stepsShown\.text\}/.test(topBarSrc) && /format=\{\(\) => cfgShown\.text\}/.test(topBarSrc));
 check("no slider is handed a nullable value", !/value=\{steps\}/.test(topBarSrc) && !/value=\{cfgScale\}/.test(topBarSrc));
-const timelineSrc = fs.readFileSync(path.join(frontend, "src", "components", "stage", "Timeline.tsx"), "utf8");
+const timelineSrc = readSrc(path.join(frontend, "src", "components", "stage", "Timeline.tsx"));
 check("the rail never divides by a null step count", /const totalSteps = useSettingsStore\(\(s\) => s\.steps\) \?\? 0;/.test(timelineSrc));
 
 // -----------------------------------------------------------------------------------------------------------
@@ -1169,9 +1174,9 @@ check("the rail never divides by a null step count", /const totalSteps = useSett
 // so the predicate cannot outlive its reason.
 // -----------------------------------------------------------------------------------------------------------
 console.log("\n== the core's LoRA gate ==");
-const coreSrc = fs.readFileSync(path.join(root, "native", "core", "src", "ipc_engine.cpp"), "utf8");
-const bindingSrc = fs.readFileSync(path.join(root, "native", "models", "src", "adapter_binding.cpp"), "utf8");
-const manifestSrc = fs.readFileSync(path.join(root, "native", "models", "src", "manifest.cpp"), "utf8");
+const coreSrc = readSrc(path.join(root, "native", "core", "src", "ipc_engine.cpp"));
+const bindingSrc = readSrc(path.join(root, "native", "models", "src", "adapter_binding.cpp"));
+const manifestSrc = readSrc(path.join(root, "native", "models", "src", "manifest.cpp"));
 
 // The predicate the core gates on, read from its definition rather than assumed.
 const naming = /bool adapter_naming_known\([^)]*\)[^{]*\{\s*return canonical_family\(family\) == "([a-z0-9_]+)"/.exec(bindingSrc);
@@ -1228,11 +1233,11 @@ check(
   distilledRoute ? distilledRoute.mode : "no route entry"
 );
 // And the stack reaches the spec on that route rather than being dropped at the gateway.
-const clientSrc = fs.readFileSync(path.join(root, "backend", "app", "engine", "ipc", "native_client.py"), "utf8");
+const clientSrc = readSrc(path.join(root, "backend", "app", "engine", "ipc", "native_client.py"));
 check("the gateway forwards the stack into the core's spec", /if job\.get\("loras"\):/.test(clientSrc) && /spec\["loras"\]\s*=/.test(clientSrc));
 
 // The drawer asks with the family, and only claims what the route it lands on does.
-const drawerSrc = fs.readFileSync(path.join(frontend, "src", "components", "inspector", "LoraDrawer.tsx"), "utf8");
+const drawerSrc = readSrc(path.join(frontend, "src", "components", "inspector", "LoraDrawer.tsx"));
 check(
   "the drawer hands the family to the predicate",
   /routeRefusesLoras\(selected\?\.route \?\? null, family\)/.test(drawerSrc),
@@ -1267,7 +1272,7 @@ check(
 );
 
 // The core: the field is decoded, and nothing downstream of the decoder names it.
-const teacacheWireSrc = fs.readFileSync(path.join(root, "native", "core", "src", "ipc_messages.cpp"), "utf8");
+const teacacheWireSrc = readSrc(path.join(root, "native", "core", "src", "ipc_messages.cpp"));
 check(
   "the core decodes tag 12 into a bool",
   /\.put_bool\(12,/.test(teacacheWireSrc) && /case 12:\s*return take\(wire::as_bool/.test(teacacheWireSrc)
@@ -1281,7 +1286,7 @@ const walkCore = (dir) => {
   }
 };
 walkCore(path.join(root, "native", "core", "src"));
-const coreMentions = coreTeacacheFiles.filter((f) => /teacache/i.test(fs.readFileSync(f, "utf8")));
+const coreMentions = coreTeacacheFiles.filter((f) => /teacache/i.test(readSrc(f)));
 check(
   "no file in native/core/src reads the decoded field",
   coreMentions.length === 1 && path.basename(coreMentions[0]) === "ipc_messages.cpp",
@@ -1375,7 +1380,7 @@ check(
   "the toggle is still rendered unconditionally"
 );
 
-const hudSrc = fs.readFileSync(path.join(frontend, "src", "components", "hud", "HardwareHUD.tsx"), "utf8");
+const hudSrc = readSrc(path.join(frontend, "src", "components", "hud", "HardwareHUD.tsx"));
 check(
   "the HUD's skip counter is gated on the same fact",
   /teacacheSkips > 0 && cacheControl\.offered/.test(hudSrc),
@@ -1392,7 +1397,7 @@ const walkFrontend = (dir) => {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) walkFrontend(full);
     else if (/\.(ts|tsx)$/.test(entry.name) && full !== settingsDrawerPath) {
-      if (/StudioSettingsDrawer/.test(fs.readFileSync(full, "utf8"))) drawerImporters.push(path.relative(frontend, full));
+      if (/StudioSettingsDrawer/.test(readSrc(full))) drawerImporters.push(path.relative(frontend, full));
     }
   }
 };
@@ -1413,36 +1418,58 @@ console.log(
 // names against the gateway that writes them, and the one rule that matters: silence is not a fit.
 // -----------------------------------------------------------------------------------------------------------
 console.log("\n== the core's verdict on a stack ==");
-const mainPy = fs.readFileSync(path.join(root, "backend", "app", "main.py"), "utf8");
-const cliSrc = fs.readFileSync(path.join(root, "native", "core", "src", "cli.cpp"), "utf8");
+const mainPy = readSrc(path.join(root, "backend", "app", "main.py"));
+const cliSrc = readSrc(path.join(root, "native", "core", "src", "cli.cpp"));
 
 // The wire. The drawer is useless if it reads a key nothing writes, so the key and both fields are pinned to the
 // gateway's source rather than to a ticket.
-check("the gateway publishes the verdict under `core_verdicts`", /setdefault\("core_verdicts", \{\}\)/.test(mainPy));
-check("...one entry per family", /verdicts\[family\] = cached/.test(mainPy));
-check(
-  "...carrying `fit` and `reason`",
-  /\{"fit": status == "fits", "reason":/.test(mainPy),
-  mainPy.match(/\{"fit"[^\n]*/)?.[0] ?? "no verdict literal"
-);
-// The word the gateway compares against is the core's own: cli.cpp prints "fits" for Status::Fits.
+//
+// Z-216's gateway half is ZCode-1's and is NOT on main: it was parked verbatim at 07:40 (`af1ce80` on
+// `swarm/bridge/z187-parked`, msg-049) after being written against the shared tree. The pins therefore split the
+// same way the drawer does. While the gateway publishes the verdict, its key names are checked; while it publishes
+// nothing, the check is that it publishes nothing under the name either (so a differently-spelled publication
+// still goes red) and the note says which branch is live. A probe that stayed red until another lane landed would
+// stop reporting on this lane's own regressions - and the ticket's own rule is that silence must read as silence.
+const gatewayPublishesVerdicts = /core_verdicts/.test(mainPy);
+if (gatewayPublishesVerdicts) {
+  check("the gateway publishes the verdict under `core_verdicts`", /setdefault\("core_verdicts", \{\}\)/.test(mainPy));
+  check("...one entry per family", /verdicts\[family\] = cached/.test(mainPy));
+  check(
+    "...carrying `fit` and `reason`",
+    /\{"fit": status == "fits", "reason":/.test(mainPy),
+    mainPy.match(/\{"fit"[^\n]*/)?.[0] ?? "no verdict literal"
+  );
+  // And silence has three documented causes, each of which must stay silence rather than become a fit.
+  check(
+    "no connected core means no verdict, not a default",
+    /connected_core_capabilities\(\) is None:[\s\S]{0,140}no core connected: no verdict, no promise/.test(mainPy)
+  );
+  check(
+    "a stale or missing binary means the same",
+    /stale or missing binary: same answer/.test(mainPy)
+  );
+  check(
+    "an unreadable answer is dropped rather than counted as a fit",
+    /if cached is None:\s*\n\s*continue\s+# the core could not be asked/.test(mainPy)
+  );
+} else {
+  check(
+    "no adapter verdict is published under any spelling while the gateway half is parked",
+    !/verdict/i.test(mainPy),
+    mainPy.match(/[^\n]*verdict[^\n]*/i)?.[0] ?? "main.py: no verdict"
+  );
+  console.log(
+    "NOTE  the gateway publishes no per-adapter verdict yet (Z-216 gateway half parked, `af1ce80` on " +
+      "`swarm/bridge/z187-parked`): the drawer runs its `unasked` branch, which says the core has not answered, " +
+      "and the six key pins above activate on the commit that lands it"
+  );
+}
+// The word the gateway compares against is the core's own: cli.cpp prints "fits" for Status::Fits. This half is on
+// main (it is the core, not the gateway), so it is checked whether or not the verdict travels yet.
 check(
   "the fit test speaks the core's vocabulary, not the door's",
   /return status == Status::Fits \? "fits"/.test(cliSrc),
   cliSrc.match(/return status == Status::Fits[^\n]*/)?.[0] ?? "cli.cpp: no status string"
-);
-// And silence has three documented causes, each of which must stay silence rather than become a fit.
-check(
-  "no connected core means no verdict, not a default",
-  /connected_core_capabilities\(\) is None:[\s\S]{0,140}no core connected: no verdict, no promise/.test(mainPy)
-);
-check(
-  "a stale or missing binary means the same",
-  /stale or missing binary: same answer/.test(mainPy)
-);
-check(
-  "an unreadable answer is dropped rather than counted as a fit",
-  /if cached is None:\s*\n\s*continue\s+# the core could not be asked/.test(mainPy)
 );
 
 // The two refusals OpenCode measured, with the core's own sentences
