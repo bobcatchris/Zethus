@@ -139,6 +139,7 @@ struct EngineConfig {
 struct SettingsRequest {
   std::uint32_t memory_profile{0};
   std::string attention;
+  std::uint32_t resident_budget_mb{0};  // the resident block bank's budget for the next job (SettingsCmd::resident_budget_mb); 0 = no bank
 };
 
 class JobEngine {
@@ -197,11 +198,13 @@ class JobEngine {
   void reject(std::uint64_t owner, const std::string& job_id, const std::string& reason);
   void run(const std::shared_ptr<Job>& job);
   // The family path of run(): the native LTX pipeline for a job whose model id resolved to a carried
-  // family (anything but the reserved conformance ids). The terminal plumbing is run()'s, handed in.
+  // family (anything but the reserved conformance ids). The terminal plumbing is run()'s, handed in, and so are the settings this job
+  // starts with (the SETTINGS command's, taken at the job's start).
   void run_family(const std::shared_ptr<Job>& job, const std::function<void(Event)>& finish,
                   const std::function<void(const std::string&)>& fail,
                   const std::function<std::optional<std::chrono::steady_clock::time_point>()>& cancelled_at,
-                  const std::function<void(std::chrono::steady_clock::time_point)>& finish_cancelled, std::int64_t seed);
+                  const std::function<void(std::chrono::steady_clock::time_point)>& finish_cancelled, std::int64_t seed,
+                  const SettingsRequest& applied);
   // The h3_fl2va path of run_family: the staged inputs through the native H3 pipeline to two latent files.
   void run_h3(const std::shared_ptr<Job>& job, const std::function<void(Event)>& finish,
               const std::function<void(const std::string&)>& fail,

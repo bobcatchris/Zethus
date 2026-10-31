@@ -199,6 +199,10 @@ struct CancelCmd {
 struct SettingsCmd {
   std::uint32_t memory_profile{0};  // 0 = not given
   std::string attention;            // empty = not given
+  // The device memory, in MB, the next job's transformer may spend on keeping the first blocks' weights resident between its passes (the
+  // resident block bank, Z-188): fewer blocks cross the link in every pass. 0 = not given, which is no bank. Like the others, it applies to the next
+  // job start only; the sender repeats it for every job.
+  std::uint32_t resident_budget_mb{0};
 };
 
 struct ShutdownCmd {

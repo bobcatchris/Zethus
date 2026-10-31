@@ -273,6 +273,29 @@ class Ltx25JointBlock {
   Status queue(const JointBlockInputs& inputs, const JointCancelFn* cancel = nullptr);
   Result<JointBlockResult> finish(bool download = true);
 
+  // ------------------------------------------------------------------------------------------ the resident bank (Z-188)
+  // What prefetch stages for one block and activate_prefetched consumes, kept: a block that is streamed in every forward crosses the link in every
+  // forward, 20 ms of a block that computes in 2 to 6. The bank holds the standby sets (the int8 rows and scales, the encoded weights, the biases,
+  // the norm weights, the tables and the adapters' factors of both streams and the cross attention) of the blocks [0, bank_slots()), on the device,
+  // and an activation from it is what activate_prefetched does without a copy: DEQUANT_INT8 over the slot's rows and a few swaps of buffers. The
+  // weights the block runs with are the bytes the stream would have staged, so the results are the same bits.
+  //
+  // bank_prefetch(slot, ...): prefetch's twin for slot `slot`, which must be the next one (bank_slots()): the three sources are read and queued into
+  //   a slot of their own, after `after_mark`; the block's own standby set is not touched (a block staged for its turn waits as it was). Memory
+  //   for the slot is allocated here (about a block's weights, 0.4 GB for the 22B model; more with adapters): Errc::OutOfMemory leaves the bank as
+  //   it was, and the caller stops growing it. A block with a layer the bank cannot keep (Q6_K blocks of a GGUF file) is Errc::Unsupported, also
+  //   with the bank as it was.
+  // bank_activate(slot): the context's fence_uploads, then the slot's layers formed in the block's buffers and its swaps made, as activate_prefetched
+  //   does. The slot is lent its place: the block holds what the slot gave until the next activation of any kind (or reload) takes it back. An
+  //   error gives the whole bank up (the block must be reloaded before it runs again).
+  // bank_release: gives the slots' memory back (after waiting for the device); the block is as it was.
+  std::uint32_t bank_slots() const noexcept;
+  std::uint64_t bank_bytes() const noexcept;
+  Status bank_prefetch(std::uint32_t slot, BlockWeightSource& video_weights, BlockWeightSource& audio_weights, CrossWeightSource& cross_weights,
+                       std::uint64_t after_mark, const JointCancelFn* cancel = nullptr);
+  Status bank_activate(std::uint32_t slot);
+  void bank_release();
+
  private:
   struct Impl;
   explicit Ltx25JointBlock(std::unique_ptr<Impl> impl);
@@ -388,7 +411,13 @@ struct JointResult {
   double block_run_seconds{0.0};   // of which: running the blocks (queueing them, and waiting for them)
   // How many blocks of the pass had their weights streamed to the device while the block before computed (BlockOptions::stream_ahead): all
   // but the first when the model had no block yet, all of them otherwise, and 0 when the pass reloaded each block's weights before running it.
+  // With a resident bank (BlockOptions::resident_bank_bytes) the blocks the bank filled in this pass count here too, and the blocks it served do not.
   std::uint32_t blocks_streamed_ahead{0};
+  // How many blocks of the pass were formed from the resident bank, without their weights crossing the link, and how much the bank holds when the
+  // pass is done (blocks, and bytes of device memory).
+  std::uint32_t blocks_from_bank{0};
+  std::uint32_t bank_blocks{0};
+  std::uint64_t bank_bytes{0};
 };
 
 class Ltx25JointModel {
@@ -409,6 +438,12 @@ class Ltx25JointModel {
 
   // Where the layers of the resident block's reloads were decoded (zero while the model has no resident block).
   WeightDecodeCounts weight_decode_counts() const noexcept;
+
+  // The resident bank (BlockOptions::resident_bank_bytes): how many blocks it holds now and how much device memory that is. release_bank gives the
+  // memory back and keeps the bank from filling again: the model streams every block from then on, as one without a bank does.
+  std::uint32_t bank_blocks() const noexcept;
+  std::uint64_t bank_bytes() const noexcept;
+  void release_bank();
 
   // One forward of both streams: one velocity for each. Every block's weights are loaded when the block is needed: by default into the one
   // block the model keeps (made for the first use, then written over for each later one), or, with BlockOptions::Residency::Recreate, into a

@@ -545,13 +545,14 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   const auto is_cancelled = [&callbacks] { return callbacks.cancelled && callbacks.cancelled(); };
   const auto cancel_error = [] { return make_error(Errc::Cancelled, "the job was cancelled"); };
   double vram_peak_mb = 0.0;
-  const auto sample_vram = [&] {
+  // `report` false: the reading goes into the peak the result carries and no event is published (the events stay at the phase boundaries).
+  const auto sample_vram = [&](bool report = true) {
     Result<host::DeviceInfo> info = context_.info();
     if (info && info->total_memory_bytes > 0) {
       const std::uint64_t used = info->total_memory_bytes - std::min(info->free_memory_bytes, info->total_memory_bytes);
       const double mb = static_cast<double>(used) / (1024.0 * 1024.0);
       vram_peak_mb = std::max(vram_peak_mb, mb);
-      if (callbacks.vram) callbacks.vram(mb);
+      if (report && callbacks.vram) callbacks.vram(mb);
     }
   };
 
@@ -620,7 +621,12 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
     adapted.emplace(*weights_.joint, *job.adapters);
     joint_source = &*adapted;
   }
-  Result<Ltx25JointModel> model = Ltx25JointModel::create(context_, dims_.joint, job.activation, *joint_source);
+  // The resident block bank (Z-188): the budget the job was given, in bytes. The bank fills during the first pass of the denoise, so the phase
+  // boundaries' samples below do not see it; the stages' ends are sampled for the peak (not published) while it stands.
+  BlockOptions model_options;
+  model_options.resident_bank_bytes = static_cast<std::uint64_t>(job.resident_budget_mb) << 20;
+  result.resident_budget_mb = job.resident_budget_mb;
+  Result<Ltx25JointModel> model = Ltx25JointModel::create(context_, dims_.joint, job.activation, *joint_source, model_options);
   if (!model) return std::move(model).take_error();
   result.timings.cold_load_ms = ms_between(cold_begun, Clock::now());
   sample_vram();
@@ -715,6 +721,13 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
     inputs.audio = JointLane{Layout{audio_frames, audio_channels}, audio_state, {}, {}};
     return run_joint_sampler(pass, inputs, sampler_callbacks);
   };
+  // The resident bank at the end of a stage: its size goes into the result, and the device is sampled for the peak while it stands.
+  const auto note_bank = [&] {
+    sample_vram(false);
+    result.blocks_resident = std::max(result.blocks_resident, model->bank_blocks());
+    result.vram_resident_blocks_mb =
+        std::max(result.vram_resident_blocks_mb, static_cast<double>(model->bank_bytes()) / (1024.0 * 1024.0));
+  };
   const auto noised_state = [&main_rng](const Layout& layout, std::span<const float> clean, float scale) {
     std::vector<float> noise(layout.size());
     main_rng.fill_gaussian(noise);
@@ -730,6 +743,7 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
       run_stage(job.stage_1_sigmas, StepRule::EulerAncestral, video_state_1, audio_state_1, positions_1, video_tokens_1,
                 1, 0);
   if (!stage_1) return std::move(stage_1).take_error();
+  note_bank();
   {
     const std::filesystem::path file = job.work_dir / "latent_stage1.safetensors";
     if (Status s = write_latent_file(file, stage_1->video_latent, latent_frames, h1, w1, latent_channels); !s.ok()) {
@@ -769,6 +783,9 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
       run_stage(job.stage_2_sigmas, StepRule::Euler, video_state_2, audio_state_2, positions_2, video_tokens_2, 2,
                 static_cast<std::uint32_t>(job.stage_1_sigmas.size() - 1));
   if (!stage_2) return std::move(stage_2).take_error();
+  // the last pass is done: the resident bank is given back before the decodes, which need the card (the model runs no more passes)
+  note_bank();
+  model->release_bank();
   {
     const std::filesystem::path file = job.work_dir / "latent_stage2.safetensors";
     if (Status s = write_latent_file(file, stage_2->video_latent, latent_frames, h2, w2, latent_channels); !s.ok()) {

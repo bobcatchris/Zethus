@@ -1639,3 +1639,49 @@ ZT_TEST(ipc_engine, queued_settings_apply_to_the_next_job_only) {
   const json::Value done_2 = outcome_of(f.sink, "job_completed", "job-2");
   ZT_CHECK(zt::rig::at_path(done_2, {"result", "settings_applied"}) == nullptr);
 }
+
+// The resident bank's budget (SettingsCmd field 3) is a setting of its own: queued, it waits for the next job and rides in what that job reports; a
+// budget of 0 asks for nothing and leaves a queued one alone.
+ZT_TEST(ipc_engine, a_queued_resident_budget_applies_to_the_next_job_only_and_is_reported_with_the_profile) {
+  Fixture f(zt::rig::engine_config());
+  const Result<SettingsRequest> first = f.engine.queue_settings(SettingsRequest{0, "", 10500});
+  ZT_REQUIRE_OK(first);
+  ZT_CHECK_EQ(first->resident_budget_mb, 10500u);
+  ZT_CHECK_EQ(first->memory_profile, 0u);
+  // the profile asked for after it joins it; neither undoes the other, and an empty request changes nothing
+  const Result<SettingsRequest> both = f.engine.queue_settings(SettingsRequest{4, "", 0});
+  ZT_REQUIRE_OK(both);
+  ZT_CHECK_EQ(both->memory_profile, 4u);
+  ZT_CHECK_EQ(both->resident_budget_mb, 10500u);
+  // a request this core refuses leaves what was queued as it was
+  ZT_CHECK_ERR_MSG(f.engine.queue_settings(SettingsRequest{1, "", 2048}), Errc::Unsupported, "Profile 4");
+  (void)run_to_release(f, "job-1", zt::rig::generate_spec("mock", 1, 1));
+  (void)run_to_release(f, "job-2", zt::rig::generate_spec("mock", 1, 1));
+
+  const json::Value started_1 = outcome_of(f.sink, "job_started", "job-1");
+  const json::Value* profile = zt::rig::at_path(started_1, {"settings_applied", "memory_profile"});
+  ZT_REQUIRE(profile != nullptr && profile->is_number());
+  ZT_CHECK_EQ(profile->as_number().u64, 4u);
+  const json::Value* budget = zt::rig::at_path(started_1, {"settings_applied", "resident_budget_mb"});
+  ZT_REQUIRE(budget != nullptr && budget->is_number());
+  ZT_CHECK_EQ(budget->as_number().u64, 10500u);
+  const json::Value done_1 = outcome_of(f.sink, "job_completed", "job-1");
+  const json::Value* reported = zt::rig::at_path(done_1, {"result", "settings_applied", "resident_budget_mb"});
+  ZT_REQUIRE(reported != nullptr && reported->is_number());
+  ZT_CHECK_EQ(reported->as_number().u64, 10500u);
+
+  // one job: the next starts with nothing queued
+  const json::Value started_2 = outcome_of(f.sink, "job_started", "job-2");
+  ZT_CHECK(started_2.find("settings_applied") == nullptr);
+  const json::Value done_2 = outcome_of(f.sink, "job_completed", "job-2");
+  ZT_CHECK(zt::rig::at_path(done_2, {"result", "settings_applied"}) == nullptr);
+
+  // the budget alone: no profile is reported that was never asked for
+  ZT_REQUIRE_OK(f.engine.queue_settings(SettingsRequest{0, "", 4096}));
+  (void)run_to_release(f, "job-3", zt::rig::generate_spec("mock", 1, 1));
+  const json::Value started_3 = outcome_of(f.sink, "job_started", "job-3");
+  ZT_CHECK(zt::rig::at_path(started_3, {"settings_applied", "memory_profile"}) == nullptr);
+  const json::Value* alone = zt::rig::at_path(started_3, {"settings_applied", "resident_budget_mb"});
+  ZT_REQUIRE(alone != nullptr && alone->is_number());
+  ZT_CHECK_EQ(alone->as_number().u64, 4096u);
+}

@@ -2623,6 +2623,475 @@ ZT_TEST(ltx25_joint, a_pass_streamed_ahead_that_runs_out_of_room_part_way_starts
   }
 }
 
+// ======================================================================================= the resident block bank (Z-188)
+
+// With a budget the model keeps, on the device, the standby sets of the blocks it streams: the first pass stages each block as it always did and keeps
+// it, and every later pass forms the blocks the bank holds from their sets (the int8 rows decoded on the device and the swaps of an activation) with no
+// source read and no copy over the link. A slot is filled by the very prefetch the stream runs, so the layers receive the same bytes and the
+// velocities are the streaming path's own bits.
+
+// Options with a bank of `budget` bytes. `headroom` is the free memory the bank leaves alone: the default (8 GiB) is more than this binary's pretend device
+// (a few megabytes) holds, which keeps every bank closed, so the tests that want one say how much.
+BlockOptions bank_options(std::uint64_t budget, std::uint64_t headroom = 0) {
+  BlockOptions options;
+  options.resident_bank_bytes = budget;
+  options.resident_bank_headroom_bytes = headroom;
+  return options;
+}
+
+// A joint model whose standby set (the rows of one block) is about a megabyte, in the pretend device's few megabytes: the tests that make the bank
+// a measurable part of the device's memory.
+JointDims bank_joint(std::uint32_t layers) {
+  JointShape s = small_shape();
+  s.video.dim = 256;
+  s.video.heads = 4;
+  s.video.head_dim = 64;
+  s.video.ff_dim = 512;
+  s.video.context_dim = 256;
+  s.audio.dim = 128;
+  s.audio.heads = 2;
+  s.audio.head_dim = 64;
+  s.audio.ff_dim = 256;
+  s.audio.context_dim = 128;
+  s.cross.heads = 4;
+  s.cross.head_dim = 32;
+  JointDims d;
+  d.video = small_video_model(s);
+  d.audio = small_audio_model(s);
+  d.cross = s.cross;
+  d.cross_gate_timestep_scale = 500.0F;
+  d.cross_max_pos = 12;
+  d.video.layers = d.audio.layers = layers;
+  return d;
+}
+
+// What a model that streams its blocks ahead and keeps no bank makes of two sequences: the references of the tests below.
+struct StreamedReferences {
+  JointResult first, second;
+};
+
+StreamedReferences streamed_references(host::Context& ctx, const JointDims& dims, DType act, JointModelWeightSource& weights, const ModelData& a,
+                                       const ModelData& b) {
+  Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, act, weights);
+  ZT_REQUIRE_OK(model);
+  Result<JointResult> x = model.value().run(a.view(), false);
+  Result<JointResult> y = model.value().run(b.view(), false);
+  ZT_REQUIRE_OK(x);
+  ZT_REQUIRE_OK(y);
+  ZT_CHECK_EQ(x.value().bank_blocks, std::uint32_t{0});
+  ZT_CHECK_EQ(y.value().blocks_from_bank, std::uint32_t{0});
+  return {std::move(x).value(), std::move(y).value()};
+}
+
+std::vector<std::uint32_t> blocks_from(std::uint32_t first, std::uint32_t count) {
+  std::vector<std::uint32_t> out;
+  for (std::uint32_t i = first; i < count; ++i) out.push_back(i);
+  return out;
+}
+
+ZT_TEST(ltx25_joint, a_resident_bank_gives_the_velocities_of_the_streamed_blocks_bit_for_bit_and_reads_the_blocks_it_holds_no_more) {
+  JointDims dims = small_joint();
+  dims.video.layers = dims.audio.layers = 5;
+  const std::uint32_t blocks = dims.video.layers;
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 161);
+  const ModelData other = make_model_data(dims, 0.4F, 0.7F, 163, 3, 7);  // another size of sequence: the scratch buffers are made again
+  for (const bool int8 : {false, true}) {
+    for (DType act : {DType::F32, DType::BF16}) {
+      host::Context ctx = plugin_context();
+      RandomJoint weights(dims, 159, int8);
+      const StreamedReferences want = streamed_references(ctx, dims, act, weights, data, other);
+
+      // room for every block: the first pass keeps each block it streams, the passes after it form them from the card
+      Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, act, weights, bank_options(1ULL << 30));
+      ZT_REQUIRE_OK(model);
+      weights.video().requested.clear();
+      weights.audio().requested.clear();
+      weights.requested_cross.clear();
+      const std::uint64_t int8_layers = int8 ? kBlockInt8Layers : 0, other_layers = kBlockLayers - int8_layers;
+      const struct {
+        const ModelData* in;
+        const JointResult* expected;
+      } passes[] = {{&data, &want.first}, {&data, &want.first}, {&other, &want.second}, {&data, &want.first}, {&other, &want.second}};
+      std::uint64_t forward = 0, bytes = 0;
+      for (const auto& pass : passes) {
+        Result<JointResult> run = model.value().run(pass.in->view(), false);
+        ZT_REQUIRE_OK(run);
+        ++forward;
+        const JointResult& got = run.value();
+        ZT_CHECK(same_bits(got.video_velocity, pass.expected->video_velocity));
+        ZT_CHECK(same_bits(got.audio_velocity, pass.expected->audio_velocity));
+        ZT_CHECK_EQ(got.bank_blocks, blocks);
+        ZT_CHECK_EQ(got.blocks_from_bank, forward == 1 ? std::uint32_t{0} : blocks);
+        ZT_CHECK_EQ(got.blocks_streamed_ahead, forward == 1 ? blocks - 1 : std::uint32_t{0});
+        ZT_CHECK(got.bank_bytes > 0);
+        if (forward == 1) bytes = got.bank_bytes;
+        ZT_CHECK_EQ(got.bank_bytes, bytes);
+        // every block is activated once in every pass, the first pass's block 0 too (it is staged into the bank and formed from it), and the layers are
+        // formed as the reloads form them: int8 rows on the device, floats and decoded values as they are
+        ZT_CHECK(decoded_as(model.value().weight_decode_counts(), forward * blocks * int8_layers, forward * blocks * other_layers));
+      }
+      ZT_CHECK_EQ(model.value().bank_blocks(), blocks);
+      ZT_CHECK_EQ(model.value().bank_bytes(), bytes);
+      // the sources: each block was read once and block 0 twice (the model's block was made from it, and the bank's first slot was staged from it);
+      // the passes after the first read nothing
+      std::vector<std::uint32_t> reads{0};
+      for (const std::uint32_t i : blocks_from(0, blocks)) reads.push_back(i);
+      ZT_CHECK(weights.video().requested == reads);
+      ZT_CHECK(weights.audio().requested == reads);
+      ZT_CHECK(weights.requested_cross == reads);
+
+      // a run that captures the stages reloads each block into the model's block between its parts; the bank is as it was after it, and serves the next pass
+      Result<JointResult> captured = model.value().run(data.view(), true);
+      ZT_REQUIRE_OK(captured);
+      ZT_CHECK_EQ(captured.value().blocks_from_bank, std::uint32_t{0});
+      ZT_CHECK(same_bits(captured.value().video_velocity, want.first.video_velocity));
+      ZT_CHECK_EQ(model.value().bank_blocks(), blocks);
+      Result<JointResult> served = model.value().run(other.view(), false);
+      ZT_REQUIRE_OK(served);
+      ZT_CHECK_EQ(served.value().blocks_from_bank, blocks);
+      ZT_CHECK(same_bits(served.value().video_velocity, want.second.video_velocity));
+      ZT_CHECK(same_bits(served.value().audio_velocity, want.second.audio_velocity));
+
+      // giving the bank back returns what it held to the card, and the model streams from then on as it did without a bank (the bank does not grow again)
+      Result<host::DeviceInfo> held = ctx.info();
+      ZT_REQUIRE_OK(held);
+      model.value().release_bank();
+      Result<host::DeviceInfo> given = ctx.info();
+      ZT_REQUIRE_OK(given);
+      std::printf("  the bank held %llu bytes; releasing it freed %llu\n", static_cast<unsigned long long>(bytes),
+                  static_cast<unsigned long long>(given.value().free_memory_bytes - held.value().free_memory_bytes));
+      ZT_CHECK(given.value().free_memory_bytes >= held.value().free_memory_bytes + bytes);
+      ZT_CHECK_EQ(model.value().bank_blocks(), std::uint32_t{0});
+      ZT_CHECK_EQ(model.value().bank_bytes(), std::uint64_t{0});
+      for (int pass = 0; pass < 2; ++pass) {
+        Result<JointResult> streamed = model.value().run(data.view(), false);
+        ZT_REQUIRE_OK(streamed);
+        ZT_CHECK_EQ(streamed.value().bank_blocks, std::uint32_t{0});
+        ZT_CHECK_EQ(streamed.value().blocks_from_bank, std::uint32_t{0});
+        ZT_CHECK_EQ(streamed.value().blocks_streamed_ahead, blocks);
+        ZT_CHECK(same_bits(streamed.value().video_velocity, want.first.video_velocity));
+        ZT_CHECK(same_bits(streamed.value().audio_velocity, want.first.audio_velocity));
+      }
+    }
+  }
+}
+
+// The budget is the bank's size: the blocks that fit it are kept and formed from the card, the blocks after them stream as they did, and a budget
+// that holds not even one block keeps no bank (the first block says how large they all are).
+ZT_TEST(ltx25_joint, the_budget_decides_how_many_blocks_the_resident_bank_holds_and_the_blocks_after_them_stream_as_before) {
+  JointDims dims = small_joint();
+  dims.video.layers = dims.audio.layers = 5;
+  const std::uint32_t blocks = dims.video.layers;
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 165);
+  const ModelData other = make_model_data(dims, 0.4F, 0.7F, 167, 3, 7);
+  host::Context ctx = plugin_context();
+  RandomJoint weights(dims, 169, true);
+  const StreamedReferences want = streamed_references(ctx, dims, DType::BF16, weights, data, other);
+
+  // the size of one slot: a bank with room for every block holds blocks of one size
+  std::uint64_t slot = 0;
+  {
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, bank_options(1ULL << 30));
+    ZT_REQUIRE_OK(model);
+    Result<JointResult> run = model.value().run(data.view(), false);
+    ZT_REQUIRE_OK(run);
+    ZT_CHECK_EQ(run.value().bank_blocks, blocks);
+    ZT_CHECK_EQ(run.value().bank_bytes % blocks, std::uint64_t{0});
+    slot = run.value().bank_bytes / blocks;
+  }
+  ZT_REQUIRE(slot > 0);
+  std::printf("  one slot of the bank holds %llu bytes\n", static_cast<unsigned long long>(slot));
+
+  struct Case {
+    std::uint64_t budget;
+    std::uint32_t held;
+  };
+  for (const Case& c : {Case{slot - 1, 0}, Case{slot, 1}, Case{2 * slot + slot / 2, 2}, Case{4 * slot + slot - 1, 4}, Case{5 * slot, 5}, Case{1ULL << 40, 5}}) {
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, bank_options(c.budget));
+    ZT_REQUIRE_OK(model);
+    for (int pass = 1; pass <= 4; ++pass) {
+      const ModelData& in = pass == 3 ? other : data;
+      const JointResult& expected = pass == 3 ? want.second : want.first;
+      const std::size_t before_video = weights.video().requested.size(), before_cross = weights.requested_cross.size();
+      Result<JointResult> run = model.value().run(in.view(), false);
+      ZT_REQUIRE_OK(run);
+      const JointResult& got = run.value();
+      ZT_CHECK(same_bits(got.video_velocity, expected.video_velocity));
+      ZT_CHECK(same_bits(got.audio_velocity, expected.audio_velocity));
+      ZT_CHECK_EQ(got.bank_blocks, c.held);
+      ZT_CHECK_EQ(got.bank_bytes, std::uint64_t{c.held} * slot);
+      ZT_CHECK_EQ(got.blocks_from_bank, pass == 1 ? std::uint32_t{0} : c.held);
+      ZT_CHECK_EQ(got.blocks_streamed_ahead, pass == 1 ? blocks - 1 : blocks - c.held);
+      if (pass == 2) {
+        // the blocks the bank holds are not read; the others are, once each and in order
+        const std::vector<std::uint32_t> tail = blocks_from(c.held, blocks);
+        ZT_CHECK(std::vector<std::uint32_t>(weights.video().requested.begin() + static_cast<std::ptrdiff_t>(before_video),
+                                            weights.video().requested.end()) == tail);
+        ZT_CHECK(std::vector<std::uint32_t>(weights.requested_cross.begin() + static_cast<std::ptrdiff_t>(before_cross), weights.requested_cross.end()) ==
+                 tail);
+      }
+    }
+  }
+
+  // no bank without the streaming it is made of
+  {
+    BlockOptions options = bank_options(1ULL << 30);
+    options.stream_ahead = BlockOptions::StreamAhead::Off;
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, options);
+    ZT_REQUIRE_OK(model);
+    for (int pass = 0; pass < 2; ++pass) {
+      Result<JointResult> run = model.value().run(data.view(), false);
+      ZT_REQUIRE_OK(run);
+      ZT_CHECK_EQ(run.value().bank_blocks, std::uint32_t{0});
+      ZT_CHECK_EQ(run.value().blocks_from_bank, std::uint32_t{0});
+      ZT_CHECK_EQ(run.value().blocks_streamed_ahead, std::uint32_t{0});
+      ZT_CHECK(same_bits(run.value().video_velocity, want.first.video_velocity));
+    }
+  }
+
+  // and with the default headroom (more free memory than this device has) no bank either, and not a block staged for nothing
+  {
+    BlockOptions options;
+    options.resident_bank_bytes = 1ULL << 30;
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, options);
+    ZT_REQUIRE_OK(model);
+    weights.video().requested.clear();
+    for (int pass = 1; pass <= 2; ++pass) {
+      Result<JointResult> run = model.value().run(data.view(), false);
+      ZT_REQUIRE_OK(run);
+      ZT_CHECK_EQ(run.value().bank_blocks, std::uint32_t{0});
+      ZT_CHECK_EQ(run.value().blocks_streamed_ahead, pass == 1 ? blocks - 1 : blocks);
+      ZT_CHECK(same_bits(run.value().video_velocity, want.first.video_velocity));
+    }
+    std::vector<std::uint32_t> twice = blocks_from(0, blocks);
+    for (const std::uint32_t i : blocks_from(0, blocks)) twice.push_back(i);
+    ZT_CHECK(weights.video().requested == twice);
+  }
+}
+
+// What stops the bank before the budget does is the card's own free memory: a block joins the bank while the memory that is free is at least a block
+// and the headroom, and the headroom is what keeps the rest of the job (the decodes that follow, the working buffers of a larger pass) its room.
+ZT_TEST(ltx25_joint, the_free_memory_the_headroom_leaves_decides_how_many_blocks_the_resident_bank_holds) {
+  const JointDims dims = bank_joint(8);
+  const std::uint32_t blocks = dims.video.layers;
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 171);
+  host::Context ctx = plugin_context();
+  RandomJoint weights(dims, 173, true);
+  JointResult want;
+  {
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights);
+    ZT_REQUIRE_OK(model);
+    Result<JointResult> run = model.value().run(data.view(), false);
+    ZT_REQUIRE_OK(run);
+    want = std::move(run).value();
+  }
+
+  // the size of a slot, and the room that is left with every block in the bank
+  std::uint64_t slot = 0, free_full = 0;
+  {
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, bank_options(1ULL << 40));
+    ZT_REQUIRE_OK(model);
+    Result<JointResult> run = model.value().run(data.view(), false);
+    ZT_REQUIRE_OK(run);
+    ZT_CHECK_EQ(run.value().bank_blocks, blocks);
+    slot = run.value().bank_bytes / blocks;
+    Result<host::DeviceInfo> info = ctx.info();
+    ZT_REQUIRE_OK(info);
+    free_full = info.value().free_memory_bytes;
+  }
+  std::printf("  one slot holds %.2f MB; %.2f MB are free with all %u blocks in the bank\n", static_cast<double>(slot) / (1 << 20),
+              static_cast<double>(free_full) / (1 << 20), blocks);
+  ZT_REQUIRE(slot > (1U << 18));  // the margins below are half a slot: far above the few bytes the allocator rounds sizes by
+
+  // free memory before the slot that is next is S + headroom or more: a headroom of free_full + (blocks - k - 1) S + S / 2 lets slots 0 to k - 1 in
+  for (std::uint32_t k = 1; k < blocks; ++k) {
+    const std::uint64_t headroom = free_full + (blocks - k - 1ULL) * slot + slot / 2;
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, bank_options(1ULL << 40, headroom));
+    ZT_REQUIRE_OK(model);
+    for (int pass = 1; pass <= 2; ++pass) {
+      Result<JointResult> run = model.value().run(data.view(), false);
+      ZT_REQUIRE_OK(run);
+      ZT_CHECK_EQ(run.value().bank_blocks, k);
+      ZT_CHECK_EQ(run.value().blocks_from_bank, pass == 1 ? std::uint32_t{0} : k);
+      ZT_CHECK(same_bits(run.value().video_velocity, want.video_velocity));
+      ZT_CHECK(same_bits(run.value().audio_velocity, want.audio_velocity));
+    }
+  }
+
+  // a headroom beyond everything that is free: no bank, and block 0 is not even offered to one (it is read once)
+  {
+    Result<host::DeviceInfo> start = ctx.info();
+    ZT_REQUIRE_OK(start);
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, bank_options(1ULL << 40, start.value().free_memory_bytes + 1));
+    ZT_REQUIRE_OK(model);
+    weights.video().requested.clear();
+    Result<JointResult> run = model.value().run(data.view(), false);
+    ZT_REQUIRE_OK(run);
+    ZT_CHECK_EQ(run.value().bank_blocks, std::uint32_t{0});
+    ZT_CHECK(weights.video().requested == blocks_from(0, blocks));
+    ZT_CHECK(same_bits(run.value().video_velocity, want.video_velocity));
+  }
+}
+
+// A bank is never what makes a pass fail. With no headroom it takes the card's memory block after block until a block does not fit, and the pass that
+// was filling it goes on without it (nothing is left over for the stream's own standby set either: the bank is given up and the pass starts over).
+ZT_TEST(ltx25_joint, a_bank_that_takes_the_devices_last_memory_is_given_up_and_the_pass_runs_on_without_it) {
+  // layers enough that the bank cannot hold them: the pretend device's memory over a slot, and three more
+  std::uint32_t layers = 0;
+  {
+    host::Context ctx = plugin_context();
+    const JointDims probe = bank_joint(2);
+    const ModelData data = make_model_data(probe, 0.9F, 0.6F, 175);
+    RandomJoint weights(probe, 177, true);
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, probe, DType::BF16, weights, bank_options(1ULL << 40));
+    ZT_REQUIRE_OK(model);
+    Result<JointResult> run = model.value().run(data.view(), false);
+    ZT_REQUIRE_OK(run);
+    ZT_REQUIRE(run.value().bank_blocks == 2 && run.value().bank_bytes > 0);
+    Result<host::DeviceInfo> info = ctx.info();
+    ZT_REQUIRE_OK(info);
+    layers = static_cast<std::uint32_t>(info.value().total_memory_bytes / (run.value().bank_bytes / 2)) + 3;
+  }
+  const JointDims dims = bank_joint(layers);
+  const std::uint32_t blocks = dims.video.layers;
+  std::printf("  %u blocks of the pretend device's size\n", blocks);
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 179);
+  const ModelData other = make_model_data(dims, 0.4F, 0.7F, 181, 3, 7);
+  host::Context ctx = plugin_context();
+  RandomJoint weights(dims, 183, true);
+  const StreamedReferences want = streamed_references(ctx, dims, DType::BF16, weights, data, other);
+
+  Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, bank_options(1ULL << 40));
+  ZT_REQUIRE_OK(model);
+  for (int pass = 1; pass <= 3; ++pass) {
+    Result<JointResult> run = model.value().run((pass == 2 ? other : data).view(), false);
+    ZT_REQUIRE_OK(run);
+    const JointResult& expected = pass == 2 ? want.second : want.first;
+    ZT_CHECK(same_bits(run.value().video_velocity, expected.video_velocity));
+    ZT_CHECK(same_bits(run.value().audio_velocity, expected.audio_velocity));
+    ZT_CHECK_EQ(run.value().bank_blocks, std::uint32_t{0});
+    ZT_CHECK_EQ(run.value().blocks_from_bank, std::uint32_t{0});
+    ZT_CHECK_EQ(run.value().blocks_streamed_ahead, blocks);  // the pass that started over streamed every block, and the model streams on
+    ZT_CHECK_EQ(model.value().bank_blocks(), std::uint32_t{0});
+  }
+}
+
+// A bank that stands and a pass that needs buffers the card no longer has (a longer sequence: the working buffers are made again): the bank is given up
+// to make room, the pass starts over without it and gives the same bits.
+ZT_TEST(ltx25_joint, a_pass_that_needs_the_room_the_bank_holds_gives_the_bank_up_and_runs) {
+  const JointDims dims = bank_joint(6);
+  const std::uint32_t blocks = dims.video.layers;
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 185);
+  const ModelData longer = make_model_data(dims, 0.4F, 0.7F, 187, 40, 40);  // 160 video tokens: working buffers of hundreds of kilobytes each
+  host::Context ctx = plugin_context();
+  RandomJoint weights(dims, 189, true);
+  const StreamedReferences want = streamed_references(ctx, dims, DType::BF16, weights, data, longer);
+
+  Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, bank_options(1ULL << 40));
+  ZT_REQUIRE_OK(model);
+  Result<JointResult> first = model.value().run(data.view(), false);
+  ZT_REQUIRE_OK(first);
+  ZT_CHECK_EQ(first.value().bank_blocks, blocks);
+  ZT_CHECK(same_bits(first.value().video_velocity, want.first.video_velocity));
+
+  // all but 64 KB of what is left is taken by something else
+  Result<host::DeviceInfo> info = ctx.info();
+  ZT_REQUIRE_OK(info);
+  ZT_REQUIRE(info.value().free_memory_bytes > (1U << 20));
+  Result<host::Buffer> ballast = ctx.allocate(info.value().free_memory_bytes - 65536);
+  ZT_REQUIRE_OK(ballast);
+
+  Result<JointResult> second = model.value().run(longer.view(), false);
+  ZT_REQUIRE_OK(second);
+  ZT_CHECK(same_bits(second.value().video_velocity, want.second.video_velocity));
+  ZT_CHECK(same_bits(second.value().audio_velocity, want.second.audio_velocity));
+  ZT_CHECK_EQ(second.value().bank_blocks, std::uint32_t{0});
+  ZT_CHECK_EQ(second.value().blocks_from_bank, std::uint32_t{0});
+  ZT_CHECK_EQ(second.value().blocks_streamed_ahead, blocks);
+  ZT_CHECK_EQ(model.value().bank_blocks(), std::uint32_t{0});
+  // and the model streams the passes after it, the bank not coming back
+  Result<JointResult> third = model.value().run(data.view(), false);
+  ZT_REQUIRE_OK(third);
+  ZT_CHECK_EQ(third.value().bank_blocks, std::uint32_t{0});
+  ZT_CHECK_EQ(third.value().blocks_streamed_ahead, blocks);
+  ZT_CHECK(same_bits(third.value().video_velocity, want.first.video_velocity));
+}
+
+// A pass that stops (the poll answers yes) or fails (a source) while it is filling the bank leaves the slots that were filled whole; the next pass
+// forms those blocks from the bank, goes on filling it from the block after them, and gives the same bits as a pass that was never stopped.
+ZT_TEST(ltx25_joint, a_pass_stopped_or_failed_while_it_fills_the_bank_leaves_whole_slots_and_the_next_pass_goes_on) {
+  JointDims dims = small_joint();
+  dims.video.layers = dims.audio.layers = 4;
+  const std::uint32_t blocks = dims.video.layers;
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 191);
+  const ModelData other = make_model_data(dims, 0.4F, 0.7F, 193, 3, 7);
+  for (const bool int8 : {false, true}) {
+    host::Context ctx = plugin_context();
+    RandomJoint weights(dims, 195, int8);
+    const StreamedReferences want = streamed_references(ctx, dims, DType::BF16, weights, data, other);
+
+    // how many times a pass asks whether to stop, with the bank filling
+    std::uint64_t polls = 0;
+    {
+      Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, bank_options(1ULL << 30));
+      ZT_REQUIRE_OK(model);
+      const JointCancelFn count = [&] {
+        ++polls;
+        return false;
+      };
+      ZT_REQUIRE_OK(model.value().run(data.view(), false, &count));
+    }
+    ZT_CHECK(polls > blocks);
+
+    // stopped at every one of the polls
+    std::uint32_t most = 0, fewest = blocks;
+    for (std::uint64_t stop_at = 1; stop_at <= polls; ++stop_at) {
+      Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, bank_options(1ULL << 30));
+      ZT_REQUIRE_OK(model);
+      std::uint64_t asked = 0;
+      const JointCancelFn stop = [&] { return ++asked == stop_at; };
+      Result<JointResult> stopped = model.value().run(data.view(), false, &stop);
+      if (!stopped.ok()) ZT_CHECK_ERR(stopped, Errc::Cancelled);
+      const std::uint32_t held = model.value().bank_blocks();
+      ZT_CHECK(held <= blocks);
+      most = std::max(most, held);
+      fewest = std::min(fewest, held);
+      Result<JointResult> next = model.value().run(other.view(), false);
+      ZT_REQUIRE_OK(next);
+      ZT_CHECK(same_bits(next.value().video_velocity, want.second.video_velocity));
+      ZT_CHECK(same_bits(next.value().audio_velocity, want.second.audio_velocity));
+      ZT_CHECK_EQ(next.value().blocks_from_bank, held);  // the slots the stopped pass left are served, and the ones after them are filled now
+      ZT_CHECK_EQ(next.value().bank_blocks, blocks);
+      Result<JointResult> served = model.value().run(data.view(), false);
+      ZT_REQUIRE_OK(served);
+      ZT_CHECK(same_bits(served.value().video_velocity, want.first.video_velocity));
+      ZT_CHECK_EQ(served.value().blocks_from_bank, blocks);
+    }
+    ZT_CHECK_EQ(fewest, std::uint32_t{0});  // stopped before the first slot
+    ZT_CHECK(most >= blocks - 1);           // and with all but the last block's slot
+
+    // a block whose weights cannot be read (its video layers, read while the block before it computes, or its cross layers), the first block and the last
+    for (const std::uint32_t failing : {0U, 1U, 2U, blocks - 1}) {
+      for (const bool cross : {false, true}) {
+        Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, bank_options(1ULL << 30));
+        ZT_REQUIRE_OK(model);
+        (cross ? weights.fail_cross : weights.video().fail_block) = failing;
+        Result<JointResult> failed = model.value().run(data.view(), false);
+        (cross ? weights.fail_cross : weights.video().fail_block) = 0xFFFFFFFFU;
+        ZT_CHECK_ERR(failed, Errc::Io);
+        ZT_CHECK(model.value().bank_blocks() <= failing);  // the blocks before the one that failed, at most
+        const std::uint32_t held = model.value().bank_blocks();
+        Result<JointResult> next = model.value().run(data.view(), false);
+        ZT_REQUIRE_OK(next);
+        ZT_CHECK(same_bits(next.value().video_velocity, want.first.video_velocity));
+        ZT_CHECK(same_bits(next.value().audio_velocity, want.first.audio_velocity));
+        ZT_CHECK_EQ(next.value().blocks_from_bank, held);
+        ZT_CHECK_EQ(next.value().bank_blocks, blocks);
+      }
+    }
+  }
+}
+
 // The joint block's own streaming calls, one block with two sets of weights: the prefetch is the reload's weights, the activation is the moment they
 // become the block's, and the block runs the weights it had until then.
 ZT_TEST(ltx25_joint, a_prefetched_block_becomes_the_reloaded_block_at_its_activation_and_refuses_what_does_not_fit) {
@@ -2738,6 +3207,132 @@ ZT_TEST(ltx25_joint, a_prefetched_block_becomes_the_reloaded_block_at_its_activa
         ZT_CHECK(!block.has_prefetched());
       }
       // the refusals left the weights the block runs alone, and a good prefetch after them is a whole one
+      ZT_CHECK(same_output(run_joint(block, data), out_b));
+      ZT_REQUIRE_OK(block.prefetch(va, aa, ca, 0));
+      ZT_REQUIRE_OK(block.activate_prefetched());
+      ZT_CHECK(same_output(run_joint(block, data), out_a));
+    }
+  }
+}
+
+// The joint block's own bank calls: a slot is filled from a block's weights, kept apart from the block's own weights and from the stream's standby set,
+// and formed into the block at its activation any number of times and in any order.
+ZT_TEST(ltx25_joint, a_bank_slot_forms_the_block_any_number_of_times_and_leaves_the_streams_standby_set_alone) {
+  using Decode = BlockOptions::WeightDecode;
+  const JointShape shape = small_shape();
+  const JointData data = make_joint(shape, 5, 3, 4, 2, 97);
+  for (const bool int8 : {false, true}) {
+    for (DType act : {DType::F32, DType::BF16}) {
+      host::Context ctx = plugin_context();
+      RandomBlock fa(shape.video, 61, false), fb(shape.video, 71, false), faa(shape.audio, 62, true), fab(shape.audio, 72, true);
+      RandomCross fca(shape.video, shape.audio, shape.cross, 63), fcb(shape.video, shape.audio, shape.cross, 73);
+      Int8Block ia(shape.video, 61, false), ib(shape.video, 71, false), iaa(shape.audio, 62, true), iab(shape.audio, 72, true);
+      Int8Cross ica(shape.video, shape.audio, shape.cross, 63), icb(shape.video, shape.audio, shape.cross, 73);
+      BlockWeightSource& va = int8 ? static_cast<BlockWeightSource&>(ia) : fa;
+      BlockWeightSource& vb = int8 ? static_cast<BlockWeightSource&>(ib) : fb;
+      BlockWeightSource& aa = int8 ? static_cast<BlockWeightSource&>(iaa) : faa;
+      BlockWeightSource& ab = int8 ? static_cast<BlockWeightSource&>(iab) : fab;
+      CrossWeightSource& ca = int8 ? static_cast<CrossWeightSource&>(ica) : fca;
+      CrossWeightSource& cb = int8 ? static_cast<CrossWeightSource&>(icb) : fcb;
+      const auto make = [&](BlockWeightSource& v, BlockWeightSource& a, CrossWeightSource& c, Decode decode) {
+        BlockOptions options;
+        options.weight_decode = decode;
+        return Ltx25JointBlock::create(ctx, shape.video, shape.audio, shape.cross, act, v, a, c, options);
+      };
+
+      Result<Ltx25JointBlock> fresh_a = make(va, aa, ca, Decode::Host);
+      Result<Ltx25JointBlock> fresh_b = make(vb, ab, cb, Decode::Host);
+      ZT_REQUIRE_OK(fresh_a);
+      ZT_REQUIRE_OK(fresh_b);
+      const JointBlockResult out_a = run_joint(fresh_a.value(), data), out_b = run_joint(fresh_b.value(), data);
+      ZT_CHECK(!same_output(out_a, out_b));
+
+      Result<Ltx25JointBlock> made = make(va, aa, ca, Decode::Auto);
+      ZT_REQUIRE_OK(made);
+      Ltx25JointBlock& block = made.value();
+      ZT_CHECK_EQ(block.bank_slots(), std::uint32_t{0});
+      ZT_CHECK_EQ(block.bank_bytes(), std::uint64_t{0});
+      // the slots fill in order, and a slot that is not there cannot be formed
+      ZT_CHECK_ERR_MSG(block.bank_activate(0), Errc::Internal, "the bank holds 0");
+      ZT_CHECK_ERR_MSG(block.bank_prefetch(1, vb, ab, cb, 0), Errc::Internal, "fill in order");
+      ZT_CHECK_EQ(block.bank_slots(), std::uint32_t{0});
+
+      // slot 0 from b's weights and slot 1 from a's: the block runs its own (a's) until a slot is activated
+      ZT_REQUIRE_OK(block.bank_prefetch(0, vb, ab, cb, 0));
+      ZT_CHECK_EQ(block.bank_slots(), std::uint32_t{1});
+      const std::uint64_t one = block.bank_bytes();
+      ZT_CHECK(one > 0);
+      ZT_REQUIRE_OK(block.bank_prefetch(1, va, aa, ca, 0));
+      ZT_CHECK_EQ(block.bank_slots(), std::uint32_t{2});
+      ZT_CHECK_EQ(block.bank_bytes(), 2 * one);
+      ZT_CHECK(!block.has_prefetched());
+      ZT_CHECK(same_output(run_joint(block, data), out_a));
+      ZT_CHECK_ERR_MSG(block.bank_activate(2), Errc::Internal, "the bank holds 2");
+
+      // each slot forms its block every time it is asked, in any order and twice in a row
+      for (int round = 0; round < 3; ++round) {
+        ZT_REQUIRE_OK(block.bank_activate(0));
+        ZT_CHECK(same_output(run_joint(block, data), out_b));
+        ZT_REQUIRE_OK(block.bank_activate(1));
+        ZT_CHECK(same_output(run_joint(block, data), out_a));
+        ZT_REQUIRE_OK(block.bank_activate(1));
+        ZT_CHECK(same_output(run_joint(block, data), out_a));
+      }
+      // formed as the stream's prefetch forms its set: the int8 layers on the device, the others as they are
+      const std::uint64_t int8_layers = int8 ? kBlockInt8Layers : 0;
+      ZT_CHECK(decoded_as(block.weight_decode_counts(), 9 * int8_layers, 9 * (kBlockLayers - int8_layers)));
+
+      // a slot lent to the block is the slot's again before another set is swapped in: the stream's set, prefetched and activated while a slot is lent,
+      // forms the block it was staged from, and the slot is whole after it
+      ZT_REQUIRE_OK(block.bank_activate(0));
+      ZT_REQUIRE_OK(block.prefetch(va, aa, ca, 0));
+      ZT_REQUIRE_OK(block.activate_prefetched());
+      ZT_CHECK(same_output(run_joint(block, data), out_a));
+      ZT_REQUIRE_OK(block.bank_activate(0));
+      ZT_CHECK(same_output(run_joint(block, data), out_b));
+      // a reload takes the lent slot back as well
+      ZT_REQUIRE_OK(block.reload(va, aa, ca));
+      ZT_CHECK(same_output(run_joint(block, data), out_a));
+      ZT_REQUIRE_OK(block.bank_activate(0));
+      ZT_CHECK(same_output(run_joint(block, data), out_b));
+
+      // a set prefetched for the stream waits through the filling of a slot, and is the one activated after it
+      ZT_REQUIRE_OK(block.prefetch(va, aa, ca, 0));
+      ZT_REQUIRE_OK(block.bank_prefetch(2, vb, ab, cb, 0));
+      ZT_CHECK(block.has_prefetched());
+      ZT_REQUIRE_OK(block.activate_prefetched());
+      ZT_CHECK(same_output(run_joint(block, data), out_a));
+      ZT_CHECK_EQ(block.bank_slots(), std::uint32_t{3});
+      ZT_REQUIRE_OK(block.bank_activate(2));
+      ZT_CHECK(same_output(run_joint(block, data), out_b));
+
+      // a layer of another shape is refused by name and no slot is made of it; a stop request leaves the bank as it was
+      {
+        BlockDims wider = shape.video;
+        wider.ff_dim += 4;
+        RandomBlock wide_video(wider, 74, false);
+        ZT_CHECK_ERR_MSG(block.bank_prefetch(3, wide_video, ab, cb, 0), Errc::InvalidArgument, "ff.net.0.proj");
+        ZT_CHECK_EQ(block.bank_slots(), std::uint32_t{3});
+        const JointCancelFn stop = [] { return true; };
+        ZT_CHECK_ERR(block.bank_prefetch(3, vb, ab, cb, 0, &stop), Errc::Cancelled);
+        ZT_CHECK_EQ(block.bank_slots(), std::uint32_t{3});
+        ZT_CHECK_EQ(block.bank_bytes(), 3 * one);
+      }
+      // the slots that were made before are what they were, and the slot that is asked for after the refusals is made
+      ZT_REQUIRE_OK(block.bank_activate(1));
+      ZT_CHECK(same_output(run_joint(block, data), out_a));
+      ZT_REQUIRE_OK(block.bank_activate(0));
+      ZT_CHECK(same_output(run_joint(block, data), out_b));
+      ZT_REQUIRE_OK(block.bank_prefetch(3, va, aa, ca, 0));
+      ZT_REQUIRE_OK(block.bank_activate(3));
+      ZT_CHECK(same_output(run_joint(block, data), out_a));
+
+      // released: nothing is held, and the block takes weights again as it did without a bank
+      block.bank_release();
+      ZT_CHECK_EQ(block.bank_slots(), std::uint32_t{0});
+      ZT_CHECK_EQ(block.bank_bytes(), std::uint64_t{0});
+      ZT_CHECK_ERR_MSG(block.bank_activate(0), Errc::Internal, "the bank holds 0");
+      ZT_REQUIRE_OK(block.reload(vb, ab, cb));
       ZT_CHECK(same_output(run_joint(block, data), out_b));
       ZT_REQUIRE_OK(block.prefetch(va, aa, ca, 0));
       ZT_REQUIRE_OK(block.activate_prefetched());
@@ -3275,6 +3870,52 @@ ZT_TEST(ltx25_joint, adapters_ride_through_every_way_the_model_holds_its_blocks_
             ZT_CHECK(same_bits(run.value().audio_velocity, want->audio_velocity));
           }
         }
+      }
+    }
+  }
+}
+
+// The factors of the adapters ride in the bank's slots with the weights they belong to: the bank of an adapted model gives the streamed model's bits, and
+// each slot is the larger by its block's factors (what a pass over the link used to carry every time).
+ZT_TEST(ltx25_joint, adapters_ride_in_the_resident_banks_slots_and_give_the_same_bits) {
+  JointDims dims = small_joint();
+  dims.video.layers = dims.audio.layers = 4;
+  const std::uint32_t blocks = dims.video.layers;
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 197);
+  const ModelData other = make_model_data(dims, 0.5F, 0.8F, 199, 3, 7);  // another size of sequence
+  for (const bool int8 : {false, true}) {
+    for (DType act : {DType::F32, DType::BF16}) {
+      host::Context ctx = plugin_context();
+      RandomJoint weights(dims, 201, int8);
+      Adapters adapters;
+      populate(adapters, dims, kEverySite, 3000);
+      AdaptedJointSource adapted(weights, adapters);
+
+      // the references: the adapted blocks streamed ahead and no bank, and the size of the slots of a bank without adapters
+      const StreamedReferences want = streamed_references(ctx, dims, act, adapted, data, other);
+      std::uint64_t plain_bytes = 0;
+      {
+        Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, act, weights, bank_options(1ULL << 30));
+        ZT_REQUIRE_OK(model);
+        Result<JointResult> run = model.value().run(data.view(), false);
+        ZT_REQUIRE_OK(run);
+        ZT_CHECK_EQ(run.value().bank_blocks, blocks);
+        plain_bytes = run.value().bank_bytes;
+        ZT_CHECK(!same_bits(run.value().video_velocity, want.first.video_velocity));  // the adapters move the velocities
+      }
+
+      Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, act, adapted, bank_options(1ULL << 30));
+      ZT_REQUIRE_OK(model);
+      for (int pass = 1; pass <= 4; ++pass) {
+        const bool second = pass % 2 == 0;
+        Result<JointResult> run = model.value().run((second ? other : data).view(), false);
+        ZT_REQUIRE_OK(run);
+        const JointResult& expected = second ? want.second : want.first;
+        ZT_CHECK(same_bits(run.value().video_velocity, expected.video_velocity));
+        ZT_CHECK(same_bits(run.value().audio_velocity, expected.audio_velocity));
+        ZT_CHECK_EQ(run.value().bank_blocks, blocks);
+        ZT_CHECK_EQ(run.value().blocks_from_bank, pass == 1 ? std::uint32_t{0} : blocks);
+        ZT_CHECK(run.value().bank_bytes > plain_bytes);
       }
     }
   }

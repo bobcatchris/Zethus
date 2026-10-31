@@ -877,13 +877,16 @@ Status StageOps::prefetch_layer(LinearDevice& device, const std::string& what, s
   return {};
 }
 
-Status StageOps::activate_layer(LinearDevice& device, const std::string& what, WeightDecodeCounts& counts) {
+Status StageOps::activate_layer(LinearDevice& device, const std::string& what, WeightDecodeCounts& counts, bool keep) {
   LinearDevice::Standby& standby = device.standby;
   const auto fail = [&what](Status s) {
     Error e = std::move(s).take_error();
     e.message = what + ": " + e.message;
     return e;
   };
+  if (keep && standby.kind == LinearDevice::Standby::Kind::BlockQuant) {
+    return make_error(Errc::Internal, what + ": a layer waiting as Q6_K blocks cannot be kept by the resident bank");
+  }
   switch (standby.kind) {
     case LinearDevice::Standby::Kind::None:
       return make_error(Errc::Internal, what + ": the layer was activated and nothing had been prefetched into it");
@@ -923,8 +926,33 @@ Status StageOps::activate_layer(LinearDevice& device, const std::string& what, W
   if (device.bias_act) device.bias_act.swap(standby.bias_act);
   // the adapters the layer carries from here on are the ones prefetched for it (the set it carried until now is the next one's buffers)
   device.branches.swap(standby.branches);
-  standby.kind = LinearDevice::Standby::Kind::None;
+  if (!keep) standby.kind = LinearDevice::Standby::Kind::None;
   return {};
+}
+
+void StageOps::deactivate_layer(LinearDevice& device) {
+  LinearDevice::Standby& standby = device.standby;
+  // the swaps of a kept activation, in the other direction: the set's buffers come back, the layer's own go where they were
+  if (standby.kind == LinearDevice::Standby::Kind::Encoded) std::swap(device.weight, *standby.weight);
+  if (device.bias) device.bias.swap(standby.bias);
+  if (device.bias_act) device.bias_act.swap(standby.bias_act);
+  device.branches.swap(standby.branches);
+}
+
+std::uint64_t StageOps::standby_bytes(const LinearDevice::Standby& standby) noexcept {
+  std::uint64_t bytes = 0;
+  for (const std::optional<host::Buffer>* buffer : {&standby.q, &standby.scale, &standby.weight, &standby.blocks, &standby.bias, &standby.bias_act}) {
+    if (*buffer) bytes += (*buffer)->size_bytes();
+  }
+  for (const LinearDevice::Branch& branch : standby.branches) {
+    if (branch.a) bytes += branch.a->size_bytes();
+    if (branch.b) bytes += branch.b->size_bytes();
+  }
+  return bytes;
+}
+
+bool StageOps::standby_keepable(const LinearDevice::Standby& standby) noexcept {
+  return standby.kind == LinearDevice::Standby::Kind::Quantized || standby.kind == LinearDevice::Standby::Kind::Encoded;
 }
 
 Result<LinearDevice> StageOps::upload_encoded_layer(const std::string& what, const EncodedLinear& w, std::uint32_t want_out,

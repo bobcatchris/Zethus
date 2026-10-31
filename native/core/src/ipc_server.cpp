@@ -461,7 +461,8 @@ void Server::on_control_frame(Channel& channel, std::uint64_t owner, const Envel
   } else if (const CancelCmd* cancel = std::get_if<CancelCmd>(&command.body)) {
     engine_.cancel(owner, cancel->job_id.empty() ? envelope.job_id : cancel->job_id, cancel->reason);
   } else if (const SettingsCmd* settings = std::get_if<SettingsCmd>(&command.body)) {
-    Result<SettingsRequest> queued = engine_.queue_settings(SettingsRequest{settings->memory_profile, settings->attention});
+    Result<SettingsRequest> queued =
+        engine_.queue_settings(SettingsRequest{settings->memory_profile, settings->attention, settings->resident_budget_mb});
     if (!queued) {
       reject(channel, RejectCode::CapabilityMissing, queued.error().message, envelope.sequence);
       return;
@@ -469,6 +470,7 @@ void Server::on_control_frame(Channel& channel, std::uint64_t owner, const Envel
     json::Writer w(false);
     w.begin_object().key("settings").begin_object();
     if (queued->memory_profile != 0) w.key("memory_profile").value(queued->memory_profile);
+    if (queued->resident_budget_mb != 0) w.key("resident_budget_mb").value(queued->resident_budget_mb);
     w.end_object().key("applied_at").value("next job start").end_object();
     hub_->publish(owner, make_outcome_event("settings_queued", {}, w.str()));
   } else if (const PingCmd* ping = std::get_if<PingCmd>(&command.body)) {

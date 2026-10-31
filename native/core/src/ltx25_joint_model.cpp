@@ -258,7 +258,11 @@ struct Ltx25JointModel::Impl {
     return out;
   }
 
+  // One forward. A forward that runs out of device memory while the resident bank holds some gives the bank up, and runs again without it (a bank
+  // is never what makes a forward fail: whatever the forward needed the bank's memory for, in the working buffers before the blocks, in them, or in
+  // the output heads).
   Result<JointResult> run(const JointInputs& in, bool capture, const JointCancelFn* cancel);
+  Result<JointResult> run_forward(const JointInputs& in, bool capture, const JointCancelFn* cancel);
 
   // The three weight sources of block `index`.
   struct BlockSources {
@@ -284,8 +288,32 @@ struct Ltx25JointModel::Impl {
   // The blocks of a pass streamed ahead (BlockOptions::StreamAhead, Ltx25JointBlock's streaming): the resident block's weights for block i + 1 are
   // queued to the device while block i runs, and the two streams stay on the device from one block to the next. `block0_in_place`: the resident
   // block was made for block 0 just now, and holds its weights. Whatever is queued on the device is waited for before an error is returned.
+  // With a resident bank (BlockOptions::resident_bank_bytes) the blocks the bank holds are formed from it, with no source read and no copy, and the
+  // blocks after them stream as before and, while the bank may grow, join it.
   Status stream_blocks(JointBlockInputs& inputs, bool block0_in_place, std::vector<float>& video_x, std::vector<float>& audio_x, JointResult& result,
                        const JointCancelFn* cancel);
+
+  // ---- the resident bank (BlockOptions::resident_bank_bytes)
+  // Set when the bank stopped growing for good: its budget or the device's room is spent, a block failed to go into it, or release_bank was called.
+  bool bank_closed{false};
+  // Whether block `index` may join the bank now: the bank is on and open, `index` is the next slot, and the budget and the device's free memory leave
+  // room for another block like the ones the bank holds (for the first, the room the headroom asks for). A backend that reports no free memory keeps no
+  // bank: it cannot be told how much room is left. Closes the bank when the answer is no for a reason that will not change.
+  bool bank_may_grow(const Ltx25JointBlock& block, std::uint32_t index) {
+    if (options.resident_bank_bytes == 0 || bank_closed || index != block.bank_slots()) return false;
+    const Result<host::DeviceInfo> info = ctx->info();
+    if (!info || info->free_memory_bytes == 0) {
+      bank_closed = true;
+      return false;
+    }
+    const std::uint64_t held = block.bank_bytes();
+    const std::uint64_t each = index == 0 ? 0 : held / index;  // the next block is about as large as the ones held
+    if (held + each > options.resident_bank_bytes || info->free_memory_bytes < each + options.resident_bank_headroom_bytes) {
+      bank_closed = true;
+      return false;
+    }
+    return true;
+  }
 };
 
 Status Ltx25JointModel::Impl::stream_blocks(JointBlockInputs& inputs, bool block0_in_place, std::vector<float>& video_x,
@@ -297,6 +325,8 @@ Status Ltx25JointModel::Impl::stream_blocks(JointBlockInputs& inputs, bool block
   const std::uint32_t blocks = dims.video.layers;
   const std::uint32_t window = prefault_window();
   Ltx25JointBlock& block = *resident;
+  // The blocks [0, served) are the resident bank's at the start of the pass: formed from it, no source is read and no weight crosses the link.
+  const std::uint32_t served = block.bank_slots();
   const auto fail = [this, &inputs](Error e) -> Status {
     (void)ctx->synchronize();  // the copies and the work queued behind them are done before the caller hears of the error
     // the inputs go back as the caller made them (the streams in host memory, every upload waited for), for the pass that starts over on the
@@ -310,6 +340,33 @@ Status Ltx25JointModel::Impl::stream_blocks(JointBlockInputs& inputs, bool block
     return e;
   };
 
+  // Stages the weights of block `index` for its turn, their copies queued after `after_mark`: into the next slot of the resident bank while the bank
+  // may grow, else into the block's standby set. A block the bank cannot take (no room, or a layer it does not keep) closes the bank where it is and
+  // goes the other way, as every block went before there was a bank; any other failure is the pass's.
+  const auto stage = [&](std::uint32_t index, std::uint64_t after_mark) -> Status {
+    Result<BlockSources> sources = sources_of(index);
+    if (!sources) return std::move(sources).take_error();
+    BlockSources& use = sources.value();
+    if (bank_may_grow(block, index)) {
+      Status filled = block.bank_prefetch(index, *use.video, *use.audio, *use.cross, after_mark, cancel);
+      if (filled.ok() && index == 0 && block.bank_bytes() > options.resident_bank_bytes) {
+        // the first block says how large they all are: a budget that holds not even one keeps no bank
+        block.bank_release();
+        bank_closed = true;
+      } else if (filled.ok()) {
+        return {};
+      } else if (filled.error().code == Errc::OutOfMemory || filled.error().code == Errc::Unsupported) {
+        bank_closed = true;
+      } else {
+        return stage_error(strf("block %u", index).c_str(), std::move(filled).take_error());
+      }
+    }
+    if (Status s = block.prefetch(*use.video, *use.audio, *use.cross, after_mark, cancel); !s.ok()) {
+      return stage_error(strf("block %u", index).c_str(), std::move(s).take_error());
+    }
+    return {};
+  };
+
   std::uint64_t activated = 0;  // the mark taken after the last activation: what the next block's weight copies wait for
   std::uint64_t flushed = 0;    // the mark taken after the last block was queued: what the next block's small uploads wait for (0: nothing is queued)
   for (std::uint32_t i = 0; i < blocks; ++i) {
@@ -318,18 +375,20 @@ Status Ltx25JointModel::Impl::stream_blocks(JointBlockInputs& inputs, bool block
     // The sources are read a block ahead of the block that runs, and the pages of the blocks that come are made ready a window ahead of that.
     if (window != 0) hint_blocks(i + 2 + window);
 
-    // ---- block i's weights become the block's: the first block of a pass is queued now (the device is idle, there is nothing for its copy to wait
-    // for), the others were queued while the block before ran
+    // ---- block i's weights become the block's: a block of the resident bank is formed from its slot; the first block of a pass that has none is
+    // queued now (the device is idle, there is nothing for its copy to wait for; the bank is filled from block 0 on, so with room for it the block
+    // made with block 0's weights is written again, once); the others were queued while the block before ran
     auto started = now();
-    if (i > 0 || !block0_in_place) {
+    if (i < block.bank_slots()) {
+      if (Status s = block.bank_activate(i); !s.ok()) return fail(stage_error(what.c_str(), std::move(s).take_error()));
+      if (i < served) ++result.blocks_from_bank;
+    } else if (i > 0 || !block0_in_place || bank_may_grow(block, 0)) {
       if (i == 0) {
-        Result<BlockSources> first = sources_of(0);
-        if (!first) return fail(std::move(first).take_error());
-        if (Status s = block.prefetch(*first.value().video, *first.value().audio, *first.value().cross, 0, cancel); !s.ok()) {
-          return fail(stage_error(what.c_str(), std::move(s).take_error()));
-        }
+        if (Status s = stage(0, 0); !s.ok()) return fail(std::move(s).take_error());
       }
-      if (Status s = block.activate_prefetched(); !s.ok()) return fail(stage_error(what.c_str(), std::move(s).take_error()));
+      // staged into the bank or into the block's own standby set: the bank holds it now if it has a slot for it
+      Status activation = i < block.bank_slots() ? block.bank_activate(i) : block.activate_prefetched();
+      if (!activation.ok()) return fail(stage_error(what.c_str(), std::move(activation).take_error()));
     }
     Result<std::uint64_t> mark = ctx->mark();  // everything the activation read is behind it
     if (!mark) return fail(stage_error(what.c_str(), std::move(mark).take_error()));
@@ -355,17 +414,13 @@ Status Ltx25JointModel::Impl::stream_blocks(JointBlockInputs& inputs, bool block
     flushed = handed.value();
     result.block_run_seconds += since(started);
 
-    // ---- block i + 1's weights go to the device while the device is on block i
-    if (i + 1 < blocks) {
+    // ---- block i + 1's weights go to the device while the device is on block i (a block the bank holds has nothing to go)
+    if (i + 1 < blocks && i + 1 >= block.bank_slots()) {
       started = now();
-      Result<BlockSources> next = sources_of(i + 1);
-      if (!next) return fail(std::move(next).take_error());
-      if (Status s = block.prefetch(*next.value().video, *next.value().audio, *next.value().cross, activated, cancel); !s.ok()) {
-        return fail(stage_error(strf("block %u", i + 1).c_str(), std::move(s).take_error()));
-      }
+      if (Status s = stage(i + 1, activated); !s.ok()) return fail(std::move(s).take_error());
       result.block_load_seconds += since(started);
     }
-    if (i > 0 || !block0_in_place) ++result.blocks_streamed_ahead;
+    if (i >= served && (i > 0 || !block0_in_place)) ++result.blocks_streamed_ahead;
 
     // ---- the wait; only the last block brings the streams back
     started = now();
@@ -377,10 +432,24 @@ Status Ltx25JointModel::Impl::stream_blocks(JointBlockInputs& inputs, bool block
       audio_x = std::move(done.value().audio);
     }
   }
+  result.bank_blocks = block.bank_slots();
+  result.bank_bytes = block.bank_bytes();
   return {};
 }
 
 Result<JointResult> Ltx25JointModel::Impl::run(const JointInputs& in, bool capture, const JointCancelFn* cancel) {
+  Result<JointResult> forward = run_forward(in, capture, cancel);
+  if (!forward.ok() && forward.error().code == Errc::OutOfMemory && resident && resident->bank_slots() != 0) {
+    // The bank holds memory the forward needed: it is given back and closed, and the forward runs again as it would have run without one. Nothing of
+    // the failed forward has been kept (the model's block is written again before any block runs).
+    resident->bank_release();
+    bank_closed = true;
+    return run_forward(in, capture, cancel);
+  }
+  return forward;
+}
+
+Result<JointResult> Ltx25JointModel::Impl::run_forward(const JointInputs& in, bool capture, const JointCancelFn* cancel) {
   // The cancel poll: asked before each block is loaded and run, and between the phases of each block.
   const auto stop = [&]() -> Result<std::monostate> {
     if (cancel != nullptr && (*cancel)()) return make_error(Errc::Cancelled, "cancelled");
@@ -480,6 +549,15 @@ Result<JointResult> Ltx25JointModel::Impl::run(const JointInputs& in, bool captu
   }
   if (ahead) {
     Status streamed = stream_blocks(inputs, block0_in_place, video_x, audio_x, result, cancel);
+    if (!streamed.ok() && streamed.error().code == Errc::OutOfMemory && resident->bank_slots() != 0) {
+      // The resident bank holds memory the pass needed (the working buffers of a larger pass, say): a bank is never what makes a pass fail. It is
+      // given back and closed, and the pass starts over streaming, as it would have run without one. Nothing of the pass has been kept.
+      resident->bank_release();
+      bank_closed = true;
+      result.blocks_streamed_ahead = 0;
+      result.blocks_from_bank = 0;
+      streamed = stream_blocks(inputs, false, video_x, audio_x, result, cancel);
+    }
     if (!streamed.ok()) {
       // A device (or a host) with no room for the standby weights, 0.4 GB of the card's memory and the staging ring's pinned host memory, runs the
       // pass the other way and does not try again; nothing of the pass has been kept (the streams come back from the device only after the last
@@ -587,6 +665,15 @@ DType Ltx25JointModel::activation() const noexcept { return impl_->act; }
 
 WeightDecodeCounts Ltx25JointModel::weight_decode_counts() const noexcept {
   return impl_->resident ? impl_->resident->weight_decode_counts() : WeightDecodeCounts{};
+}
+
+std::uint32_t Ltx25JointModel::bank_blocks() const noexcept { return impl_->resident ? impl_->resident->bank_slots() : 0; }
+
+std::uint64_t Ltx25JointModel::bank_bytes() const noexcept { return impl_->resident ? impl_->resident->bank_bytes() : 0; }
+
+void Ltx25JointModel::release_bank() {
+  impl_->bank_closed = true;
+  if (impl_->resident) impl_->resident->bank_release();
 }
 
 Result<JointResult> Ltx25JointModel::run(const JointInputs& inputs, bool capture_stages, const JointCancelFn* cancel) {

@@ -105,9 +105,9 @@ Command cancel_command(std::string job_id, std::string reason = {}) {
   c.body = CancelCmd{std::move(job_id), std::move(reason)};
   return c;
 }
-Command settings_command(std::uint32_t memory_profile, std::string attention = {}) {
+Command settings_command(std::uint32_t memory_profile, std::string attention = {}, std::uint32_t resident_budget_mb = 0) {
   Command c;
-  c.body = SettingsCmd{memory_profile, std::move(attention)};
+  c.body = SettingsCmd{memory_profile, std::move(attention), resident_budget_mb};
   return c;
 }
 Command shutdown_command() {
@@ -479,6 +479,37 @@ ZT_TEST(ipc_server, settings_the_core_does_not_run_are_rejected_and_the_one_it_d
   ZT_REQUIRE(profile != nullptr && profile->is_number());
   ZT_CHECK_EQ(profile->as_number().u64, 4u);
   ZT_CHECK_EQ(zt::rig::string_at(body, {"applied_at"}), std::string("next job start"));
+}
+
+// The resident bank's budget (SettingsCmd field 3) is queued as it arrived, alone or with the profile, and the acknowledgement says what is queued.
+ZT_TEST(ipc_server, a_resident_bank_budget_is_queued_and_acknowledged_with_the_settings) {
+  Rig rig;
+  Client client(*rig.server);
+  ZT_REQUIRE_OK(client.send_command(settings_command(0, {}, 10500)));
+  const std::vector<Event> alone = client.read_until("settings_queued");
+  ZT_REQUIRE(!alone.empty());
+  const json::Value first = zt::rig::event_json(alone.back());
+  const json::Value* budget = zt::rig::at_path(first, {"settings", "resident_budget_mb"});
+  ZT_REQUIRE(budget != nullptr && budget->is_number());
+  ZT_CHECK_EQ(budget->as_number().u64, 10500u);
+  ZT_CHECK(zt::rig::at_path(first, {"settings", "memory_profile"}) == nullptr);  // not asked for, not reported
+
+  ZT_REQUIRE_OK(client.send_command(settings_command(4)));
+  const std::vector<Event> both = client.read_until("settings_queued");
+  ZT_REQUIRE(!both.empty());
+  const json::Value second = zt::rig::event_json(both.back());
+  const json::Value* profile = zt::rig::at_path(second, {"settings", "memory_profile"});
+  ZT_REQUIRE(profile != nullptr && profile->is_number());
+  ZT_CHECK_EQ(profile->as_number().u64, 4u);
+  const json::Value* kept = zt::rig::at_path(second, {"settings", "resident_budget_mb"});
+  ZT_REQUIRE(kept != nullptr && kept->is_number());
+  ZT_CHECK_EQ(kept->as_number().u64, 10500u);  // the profile did not take the budget with it
+
+  // a refused request does not touch what is queued
+  ZT_REQUIRE_OK(client.send_command(settings_command(1, {}, 2048)));
+  Received refused = client.control.receive();
+  ZT_REQUIRE(is_kind(refused, MessageKind::Reject));
+  ZT_CHECK(contains(reject_of(refused).detail, "Profile 4"));
 }
 
 // ---------------------------------------------------------------------------------------------- generate

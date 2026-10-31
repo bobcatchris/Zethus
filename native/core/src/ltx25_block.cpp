@@ -467,20 +467,39 @@ Status Ltx25Block::Impl::prefetch(BlockWeightSource& weights, std::uint64_t afte
   return {};
 }
 
-Status Ltx25Block::Impl::activate() {
+Status Ltx25Block::Impl::activate(bool keep) {
   if (!standby.ready) return stage_error("activate", make_error(Errc::Internal, "nothing was prefetched into this block"));
   for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
     const std::string what = strf("layer '%s'", linear_slot_name(static_cast<LinearSlot>(i)));
-    if (Status s = activate_layer(linears[i], what, decoded); !s.ok()) return s;
+    if (Status s = activate_layer(linears[i], what, decoded, keep); !s.ok()) return s;
   }
   for (const VectorSlot slot : {VectorSlot::Attn1QNorm, VectorSlot::Attn1KNorm, VectorSlot::Attn2QNorm, VectorSlot::Attn2KNorm}) {
     std::swap(norm_weights[index_of(slot)], *standby.norms[index_of(slot)]);
   }
-  scale_shift_table = std::move(standby.scale_shift_table);
-  prompt_scale_shift_table = std::move(standby.prompt_scale_shift_table);
-  standby.ready = false;
+  if (keep) {
+    // the tables are host memory a few thousand floats long: copied, so that the set still holds them for the next activation
+    scale_shift_table = standby.scale_shift_table;
+    prompt_scale_shift_table = standby.prompt_scale_shift_table;
+  } else {
+    scale_shift_table = std::move(standby.scale_shift_table);
+    prompt_scale_shift_table = std::move(standby.prompt_scale_shift_table);
+    standby.ready = false;
+  }
   rotation.valid = false;
   return {};
+}
+
+void Ltx25Block::Impl::deactivate() {
+  for (std::size_t i = 0; i < kLinearSlotCount; ++i) deactivate_layer(linears[i]);
+  for (const VectorSlot slot : {VectorSlot::Attn1QNorm, VectorSlot::Attn1KNorm, VectorSlot::Attn2QNorm, VectorSlot::Attn2KNorm}) {
+    std::swap(norm_weights[index_of(slot)], *standby.norms[index_of(slot)]);
+  }
+}
+
+void Ltx25Block::Impl::exchange_standby(StandbyBundle& bundle) {
+  if (bundle.linear.size() != linears.size()) bundle.linear.resize(linears.size());
+  for (std::size_t i = 0; i < linears.size(); ++i) std::swap(linears[i].standby, bundle.linear[i]);
+  std::swap(standby, bundle.block);
 }
 
 Result<Ltx25Block> Ltx25Block::create(host::Context& context, const BlockDims& dims, DType activation, BlockWeightSource& weights,

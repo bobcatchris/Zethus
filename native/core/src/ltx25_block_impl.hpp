@@ -66,7 +66,19 @@ struct Ltx25Block::Impl : detail::StageOps {
     std::vector<float> prompt_scale_shift_table;
   } standby;
   Status prefetch(BlockWeightSource& weights, std::uint64_t after_mark);
-  Status activate();
+  // `keep`: the activation of a set the resident bank holds (Z-188): the set stays complete and can be activated again (StageOps::activate_layer's
+  // keep; the norm weights are swapped, the tables copied), and deactivate() hands back what the activation took. Without it the set is consumed.
+  Status activate(bool keep = false);
+  void deactivate();
+
+  // A whole standby set, apart from the block's own (the resident bank keeps one for each block it holds): every layer's standby, the norm weights'
+  // and the tables'. exchange_standby swaps the block's set with the bundle's, which is how a set is filled (the block prefetches into the set it
+  // has, and the set is exchanged in for the purpose) and how it is activated, without the block's own copy of the code knowing of either.
+  struct StandbyBundle {
+    std::vector<detail::LinearDevice::Standby> linear;  // by LinearSlot
+    Standby block;
+  };
+  void exchange_standby(StandbyBundle& bundle);
 
   // Set by ensure_scratch when it made new buffers: what a run is told to find on the device (BlockInputs::x_on_device and the like) is not there.
   bool scratch_fresh{false};

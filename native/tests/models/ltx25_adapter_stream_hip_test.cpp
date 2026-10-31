@@ -22,6 +22,7 @@
 // This binary creates a HIP context, so it needs the GPU lease. Without it (ZETHUS_GPU_LEASE_HELD != 1) it exits 77 and CTest reports it skipped,
 // never passed. Run it through native/tools/run_gpu_gemm_check.ps1 -Test ltx25_adapter_stream_hip_test (-Filter picks one case, which is one
 // process and so one peak of device memory). A case without the checkpoint or an adapter file is skipped the same way, before the device is touched.
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -396,4 +397,89 @@ ZT_TEST(ltx25_adapter_stream_hip, a_stack_of_the_two_official_adapters_rides_eve
   ZT_CHECK(all_finite(ways.reference.result.video_velocity));
   ZT_CHECK(all_finite(ways.reference.result.audio_velocity));
   std::printf("  a streamed step with both adapters: %.3f s\n", ways.streamed.wall);
+}
+
+// The resident block bank with the distilled adapter (Z-188): the factors ride in each block's slot beside its rows, so a slot is larger and the budget
+// holds fewer of them (the plan's sizing: about 26 blocks of a bare model at 10,500 MB, about 19 with the adapter), a block the bank holds is formed from
+// the card with its factors and no copy at all, and the velocities are the streamed forward's bits. The bank over the plain model is made first for the
+// bare slot's size. At most one model is alive at a time.
+ZT_TEST(ltx25_adapter_stream_hip, the_distilled_adapters_factors_ride_in_the_banks_slots_and_the_velocities_are_the_streamed_ones) {
+  const std::filesystem::path checkpoint_path = golden::need_checkpoint();
+  const std::unique_ptr<zethus::ipc::StackAdapterProvider> adapter = open_stack({{zt::adapters::kLtxDistilledLora, 1.0}});
+  zethus::host::Context ctx = hip_context();
+  zethus::Result<zethus::SafetensorsFile> checkpoint = zethus::SafetensorsFile::open(checkpoint_path);
+  ZT_REQUIRE_OK(checkpoint);
+  CheckpointJointSource plain_source(checkpoint.value());
+  AdaptedJointSource adapted_source(plain_source, *adapter);
+  const JointDims dims;
+  const Case c = the_case();
+  const Inputs inputs(c);
+  const JointInputs joint = inputs.joint(c);
+  std::uint32_t budget_mb = 10500;
+  if (const char* text = std::getenv("ZETHUS_BANK_BUDGET_MB"); text != nullptr && *text != '\0') budget_mb = static_cast<std::uint32_t>(std::strtoul(text, nullptr, 10));
+  BlockOptions options;
+  options.resident_bank_bytes = static_cast<std::uint64_t>(budget_mb) << 20;
+  std::printf("LTX 2.5 joint forward with a resident bank of %u MB and the official distilled adapter, bfloat16, real weights, %u blocks:\n", budget_mb,
+              dims.video.layers);
+  const auto megabytes = [](std::uint64_t bytes) { return static_cast<double>(bytes) / (1024.0 * 1024.0); };
+
+  // a bank over the plain model: the size of a bare slot, and the velocities the adapter is to move
+  std::uint32_t bare_held = 0;
+  std::uint64_t bare_bytes = 0;
+  JointResult plain;
+  {
+    zethus::Result<Ltx25JointModel> made = Ltx25JointModel::create(ctx, dims, zethus::DType::BF16, plain_source, options);
+    ZT_REQUIRE_OK(made);
+    Ltx25JointModel model = std::move(made).value();
+    (void)forward(model, joint);  // fills the bank (and reads the checkpoint off the disk)
+    bare_held = model.bank_blocks();
+    bare_bytes = model.bank_bytes();
+    plain = forward(model, joint).result;
+  }
+  ZT_CHECK(bare_held > 0);
+  std::printf("  no adapter: the bank holds %u blocks, %.1f MB (%.1f MB a slot)\n", bare_held, megabytes(bare_bytes),
+              bare_held == 0 ? 0.0 : megabytes(bare_bytes) / bare_held);
+
+  // the adapted model streamed, with no bank: the velocities to be reproduced
+  JointResult want;
+  Timed streamed;
+  {
+    Ltx25JointModel model = make_model(ctx, adapted_source);
+    (void)forward(model, joint);
+    want = forward(model, joint).result;
+    streamed = forward(model, joint);
+    report("adapter, streamed", c, streamed, model.weight_decode_counts());
+    expect_same("adapter, streamed, third forward", want, streamed.result);
+  }
+  ZT_CHECK(all_finite(want.video_velocity));
+  ZT_CHECK(all_finite(want.audio_velocity));
+  std::printf("  what the adapter does to the velocities: video %.3e, audio %.3e (relative to the plain model's)\n", relative_l2(want.video_velocity, plain.video_velocity),
+              relative_l2(want.audio_velocity, plain.audio_velocity));
+  ZT_CHECK(relative_l2(want.video_velocity, plain.video_velocity) > 1e-6);
+
+  // the adapted model with a bank
+  zethus::Result<Ltx25JointModel> made = Ltx25JointModel::create(ctx, dims, zethus::DType::BF16, adapted_source, options);
+  ZT_REQUIRE_OK(made);
+  Ltx25JointModel model = std::move(made).value();
+  const Timed fill = forward(model, joint);
+  report("adapter, bank, the filling pass", c, fill, model.weight_decode_counts());
+  expect_same("adapter, bank, the filling pass", want, fill.result);
+  const std::uint32_t held = model.bank_blocks();
+  const std::uint64_t bytes = model.bank_bytes();
+  std::printf("  with the adapter: the bank holds %u blocks, %.1f MB (%.1f MB a slot, %.1f MB of it factors)\n", held, megabytes(bytes),
+              held == 0 ? 0.0 : megabytes(bytes) / held, held == 0 ? 0.0 : megabytes(bytes) / held - megabytes(bare_bytes) / std::max<std::uint32_t>(bare_held, 1));
+  ZT_CHECK(held > 0);
+  ZT_CHECK(held < bare_held);                                  // the factors take room: fewer blocks for the same budget
+  ZT_CHECK(bytes / held > bare_bytes / std::max<std::uint32_t>(bare_held, 1));  // and each slot is the larger by them
+  Timed served[3];
+  for (Timed& pass : served) {
+    pass = forward(model, joint);
+    expect_same("adapter, bank, a served pass", want, pass.result);
+    ZT_CHECK_EQ(pass.result.blocks_from_bank, held);
+    ZT_CHECK_EQ(pass.result.blocks_streamed_ahead, dims.video.layers - held);
+  }
+  report("adapter, bank, served", c, served[0], model.weight_decode_counts());
+  const double best = std::min({served[0].wall, served[1].wall, served[2].wall});
+  std::printf("  a step with the adapter: %.3f s streamed, %.3f s with %u blocks from the bank (%.3f s saved); the filling pass cost %.3f s over a streamed one\n",
+              streamed.wall, best, held, streamed.wall - best, fill.wall - streamed.wall);
 }

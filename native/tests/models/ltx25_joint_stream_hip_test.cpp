@@ -18,6 +18,7 @@
 // This binary creates a HIP context, so it needs the GPU lease. Without it (ZETHUS_GPU_LEASE_HELD != 1) it exits 77 and CTest reports it
 // skipped, never passed. Run it through native/tools/run_gpu_gemm_check.ps1 -Test ltx25_joint_stream_hip_test. A case without the checkpoint
 // is skipped the same way, before the device is touched.
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -408,4 +409,192 @@ ZT_TEST(ltx25_joint_stream_hip, a_cancel_during_a_streamed_forward_comes_back_wi
   checkpoint.reset();
   const double mapping_ms = ms_since(freeing_mapping);
   std::printf("  freed after the cancel: the model %.1f ms, its source %.1f ms, the mapping %.1f ms\n", model_ms, source_ms, mapping_ms);
+}
+
+// ====================================================================================================== the resident block bank (Z-188)
+
+// The bank's budget for the tests below, in megabytes: ZETHUS_BANK_BUDGET_MB, or the engine's default (10,500).
+std::uint32_t bank_budget_mb() {
+  const char* text = std::getenv("ZETHUS_BANK_BUDGET_MB");
+  if (text == nullptr || *text == '\0') return 10500;
+  return static_cast<std::uint32_t>(std::strtoul(text, nullptr, 10));
+}
+
+double free_mb(zethus::host::Context& ctx) {
+  zethus::Result<zethus::host::DeviceInfo> info = ctx.info();
+  ZT_REQUIRE_OK(info);
+  return static_cast<double>(info.value().free_memory_bytes) / (1024.0 * 1024.0);
+}
+
+// The joint forward with the real weights and a resident bank: the blocks the bank holds are formed from the card, with no source read and no copy over
+// the link, and the velocities are the same bits as the streamed forward's (the bank's slots are filled by the stream's own prefetch). The test prints
+// what the bank costs in the pass that fills it and what it saves in every pass after, and the card's free memory with the bank standing: the headroom the
+// engine's guard needs (8 GiB, the rest of the job's room) must be left. The model that runs without a bank goes first and is gone before the bank
+// model is made: one model's memory is on the card at a time.
+ZT_TEST(ltx25_joint_stream_hip, a_resident_bank_gives_the_streamed_velocities_bit_for_bit_and_the_blocks_it_holds_cost_no_link) {
+  const std::filesystem::path checkpoint_path = golden::need_checkpoint();
+  zethus::host::Context ctx = hip_context();
+  zethus::Result<zethus::SafetensorsFile> checkpoint = zethus::SafetensorsFile::open(checkpoint_path);
+  ZT_REQUIRE_OK(checkpoint);
+  zethus::ltx25::CheckpointJointSource source(checkpoint.value());
+  const JointDims dims;  // the 22B model's, 48 blocks of both streams
+  const std::uint32_t budget_mb = bank_budget_mb();
+
+  for (const Case& c : cases()) {
+    const Inputs inputs(c);
+    const JointInputs joint = inputs.joint(c);
+    std::printf("LTX 2.5 joint forward with a resident bank of %u MB, bfloat16, real weights, %u blocks:\n", budget_mb, dims.video.layers);
+    const double free_before = free_mb(ctx);
+
+    // the streamed forward, with no bank: the first forward of the process also reads the checkpoint off the disk, the next ones are what a step costs
+    JointResult want;
+    Timed streamed;
+    {
+      zethus::Result<Ltx25JointModel> made = Ltx25JointModel::create(ctx, dims, zethus::DType::BF16, source);
+      ZT_REQUIRE_OK(made);
+      Ltx25JointModel model = std::move(made).value();
+      const Timed cold = forward(model, joint);
+      report("streamed, first", c, cold, model.weight_decode_counts());
+      const Timed second = forward(model, joint);
+      streamed = forward(model, joint);
+      report("streamed, again", c, streamed, model.weight_decode_counts());
+      want = second.result;
+      expect_same("streamed, first forward", want, cold.result);
+      expect_same("streamed, third forward", want, streamed.result);
+      ZT_CHECK_EQ(streamed.result.bank_blocks, std::uint32_t{0});
+    }
+
+    BlockOptions options;
+    options.resident_bank_bytes = static_cast<std::uint64_t>(budget_mb) << 20;
+    zethus::Result<Ltx25JointModel> made = Ltx25JointModel::create(ctx, dims, zethus::DType::BF16, source, options);
+    ZT_REQUIRE_OK(made);
+    Ltx25JointModel model = std::move(made).value();
+    const Timed fill = forward(model, joint);  // block 0 makes the model's block; every block this pass streams is kept
+    report("bank, the filling pass", c, fill, model.weight_decode_counts());
+    expect_same("bank, the filling pass", want, fill.result);
+    const std::uint32_t held = model.bank_blocks();
+    const std::uint64_t bytes = model.bank_bytes();
+    const double free_with = free_mb(ctx);
+    const double slot_mb = held == 0 ? 0.0 : static_cast<double>(bytes) / held / (1024.0 * 1024.0);
+    std::printf("  the bank holds %u blocks, %.1f MB (%.1f MB a slot); %.1f MB are free on the card with it standing (%.1f MB without)\n", held,
+                static_cast<double>(bytes) / (1024.0 * 1024.0), slot_mb, free_with, free_before);
+    ZT_CHECK_EQ(fill.result.bank_blocks, held);
+    ZT_CHECK_EQ(fill.result.blocks_from_bank, std::uint32_t{0});
+    if (budget_mb >= 1024) {
+      ZT_CHECK(held > 0);
+      ZT_CHECK(static_cast<double>(bytes) <= static_cast<double>(budget_mb) * 1024.0 * 1024.0);
+      // the bank leaves the headroom the guard asks for (a slot's grace: the last block it took may have left a little less than the headroom)
+      ZT_CHECK(free_with + slot_mb >= 8.0 * 1024.0);
+    }
+
+    Timed served[3];
+    for (Timed& pass : served) {
+      pass = forward(model, joint);
+      expect_same("bank, a served pass", want, pass.result);
+      ZT_CHECK_EQ(pass.result.bank_blocks, held);
+      ZT_CHECK_EQ(pass.result.blocks_from_bank, held);
+      ZT_CHECK_EQ(pass.result.blocks_streamed_ahead, dims.video.layers - held);
+    }
+    report("bank, served", c, served[0], model.weight_decode_counts());
+    report("bank, served again", c, served[1], model.weight_decode_counts());
+    report("bank, served, third", c, served[2], model.weight_decode_counts());
+    const double best = std::min({served[0].wall, served[1].wall, served[2].wall});
+    std::printf("  a step: %.3f s streamed, %.3f s with %u blocks from the bank (%.3f s saved: %.1f ms a block); the filling pass cost %.3f s over a streamed one\n",
+                streamed.wall, best, held, streamed.wall - best, held == 0 ? 0.0 : (streamed.wall - best) * 1000.0 / held, fill.wall - streamed.wall);
+
+    // given back: the card's memory returns, and the forwards after it stream as they did
+    model.release_bank();
+    const double free_after = free_mb(ctx);
+    std::printf("  released: %.1f MB free (%.1f MB returned)\n", free_after, free_after - free_with);
+    ZT_CHECK(free_after >= free_with + static_cast<double>(bytes) / (1024.0 * 1024.0) * 0.99);
+    const Timed after = forward(model, joint);
+    expect_same("after the bank is released", want, after.result);
+    ZT_CHECK_EQ(after.result.bank_blocks, std::uint32_t{0});
+    ZT_CHECK_EQ(after.result.blocks_streamed_ahead, dims.video.layers);
+  }
+}
+
+// What a bank slot costs to allocate on this runtime: the buffers of one block's standby set (the int8 rows of the 28 rotated layers, their scales, the
+// biases, the six gates, the norm vectors, and with the distilled adapter the factors' two small matrices per layer) are made one by one, as the
+// stream's prefetch makes them the first time it sees a block; the bank makes them for every block it keeps, in the filling pass only. The same bytes
+// in one buffer (the arena the plan's section 5.4 drew) are the comparison. Nothing here reads the checkpoint: sizes only.
+ZT_TEST(ltx25_joint_stream_hip, allocating_the_buffers_of_a_bank_slot_costs_little_beside_the_copy_that_fills_them) {
+  zethus::host::Context ctx = hip_context();
+  struct Layer {
+    std::uint64_t out, in;
+  };
+  // The 28 layers of a block that rotate (the six gates are small), as the 22B model shapes them: video 4096 wide with a 16384 feed-forward, audio
+  // 2048 wide with an 8192 one, and the two cross directions' query, key, value and output (inner width 2048). Int8 rows are out x in bytes with one
+  // float32 scale and one bias a row; about 0.37 GB in all.
+  std::vector<Layer> layers;
+  for (int i = 0; i < 8; ++i) layers.push_back({4096, 4096});
+  layers.push_back({16384, 4096});
+  layers.push_back({4096, 16384});
+  for (int i = 0; i < 8; ++i) layers.push_back({2048, 2048});
+  layers.push_back({8192, 2048});
+  layers.push_back({2048, 8192});
+  for (const Layer l : {Layer{2048, 4096}, Layer{2048, 2048}, Layer{2048, 2048}, Layer{4096, 2048}, Layer{2048, 2048}, Layer{2048, 4096}, Layer{2048, 4096},
+                        Layer{2048, 2048}}) {
+    layers.push_back(l);
+  }
+  std::vector<std::uint64_t> slot;  // the buffers of a slot: rows, scales and biases of each layer, six gates, eight norm vectors
+  std::uint64_t slot_bytes = 0;
+  for (const Layer& l : layers) {
+    for (const std::uint64_t bytes : {l.out * l.in, l.out * 4, l.out * 4}) {
+      slot.push_back(bytes);
+      slot_bytes += bytes;
+    }
+  }
+  for (int i = 0; i < 6; ++i) slot.push_back(32ULL * 4096 * 4);
+  for (int i = 0; i < 8; ++i) slot.push_back(4096ULL * 4);
+  std::vector<std::uint64_t> factors;  // the distilled adapter: a (rank x in) and b (out x rank) bf16 matrices for each layer, rank 384
+  std::uint64_t factor_bytes = 0;
+  for (const Layer& l : layers) {
+    for (const std::uint64_t bytes : {384ULL * l.in * 2, l.out * 384ULL * 2}) {
+      factors.push_back(bytes);
+      factor_bytes += bytes;
+    }
+  }
+  std::printf("a slot's buffers: %zu in all, %.1f MB of rows; the adapter's factors: %zu buffers, %.1f MB\n", slot.size(),
+              static_cast<double>(slot_bytes) / (1024.0 * 1024.0), factors.size(), static_cast<double>(factor_bytes) / (1024.0 * 1024.0));
+
+  using Clock = std::chrono::steady_clock;
+  const auto seconds_since = [](Clock::time_point from) { return std::chrono::duration<double>(Clock::now() - from).count(); };
+  constexpr int kRepeats = 12;
+  const auto measure = [&](const char* what, const std::vector<std::uint64_t>& sizes) {
+    double alloc_best = 1e9, free_best = 1e9, alloc_total = 0.0;
+    for (int repeat = 0; repeat < kRepeats; ++repeat) {
+      std::vector<zethus::host::Buffer> held;
+      held.reserve(sizes.size());
+      const Clock::time_point started = Clock::now();
+      for (const std::uint64_t size : sizes) {
+        zethus::Result<zethus::host::Buffer> buffer = ctx.allocate(size);
+        ZT_REQUIRE_OK(buffer);
+        held.push_back(std::move(buffer).value());
+      }
+      const double alloc_s = seconds_since(started);
+      const Clock::time_point freeing = Clock::now();
+      held.clear();
+      const double free_s = seconds_since(freeing);
+      alloc_best = std::min(alloc_best, alloc_s);
+      free_best = std::min(free_best, free_s);
+      alloc_total += alloc_s;
+    }
+    std::printf("  %-34s %4zu buffers: allocated in %7.2f ms (best), %7.2f ms (mean); freed in %7.2f ms\n", what, sizes.size(), alloc_best * 1000.0,
+                alloc_total * 1000.0 / kRepeats, free_best * 1000.0);
+    return alloc_best;
+  };
+
+  const double one_by_one = measure("a slot's buffers, one by one", slot);
+  std::vector<std::uint64_t> with_factors = slot;
+  with_factors.insert(with_factors.end(), factors.begin(), factors.end());
+  const double with_adapter = measure("a slot with the adapter's factors", with_factors);
+  const double arena = measure("the same bytes in one arena", std::vector<std::uint64_t>{slot_bytes});
+  // the copy that fills a slot: the stream's own rate over the link is about 20 GB/s
+  const double copy_s = static_cast<double>(slot_bytes) / 20e9;
+  std::printf("  a slot's copy over the link at 20 GB/s: %.2f ms; allocating its buffers one by one is %.1f%% of it, with the factors %.1f%% of theirs, an arena %.2f ms\n",
+              copy_s * 1000.0, one_by_one / copy_s * 100.0, with_adapter / (static_cast<double>(slot_bytes + factor_bytes) / 20e9) * 100.0, arena * 1000.0);
+  // the filling pass makes a slot for each block it keeps (about 26 at 10.5 GB); its cost must stay far below what one served pass saves (about 0.5 s)
+  ZT_CHECK(one_by_one * 26.0 < 0.5);
+  ZT_CHECK(with_adapter * 19.0 < 0.5);
 }

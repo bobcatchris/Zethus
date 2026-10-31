@@ -292,7 +292,7 @@ Result<CancelCmd> decode_cancel(std::span<const std::uint8_t> bytes) {
 
 std::vector<std::uint8_t> encode_settings(const SettingsCmd& c) {
   wire::Writer w;
-  w.put_uint(1, c.memory_profile).put_string(2, c.attention);
+  w.put_uint(1, c.memory_profile).put_string(2, c.attention).put_uint(3, c.resident_budget_mb);
   return std::move(w).take();
 }
 
@@ -302,6 +302,7 @@ Result<SettingsCmd> decode_settings(std::span<const std::uint8_t> bytes) {
     switch (f.number) {
       case 1: return take(wire::as_u32(f), &out.memory_profile);
       case 2: return take(wire::as_string(f), &out.attention);
+      case 3: return take(wire::as_u32(f), &out.resident_budget_mb);
       default: return {};
     }
   });

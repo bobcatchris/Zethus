@@ -135,6 +135,18 @@ struct BlockOptions {
   // waits out, and 23 GB of blocks are six million of them (6 s of the first forward, 1.6 s of a forward once the pages are in). 0 turns the
   // hints off; ZETHUS_LTX_PREFAULT ("0", or the number of helper threads) is the diagnostic switch. The reads return the same bytes either way.
   std::uint32_t prefault_blocks{8};
+
+  // The resident bank of the LTX joint model (Z-188, Ltx25JointBlock's bank): the bytes of device memory the model may spend on keeping the standby
+  // sets of its first blocks between the forwards of a job, so that those blocks are not streamed over the link again in every forward (a streamed
+  // block costs 20 ms of link time and computes in 2 to 6). 0, the default, keeps no bank: every forward streams every block. The bank is filled by
+  // the first forward that streams, block after block while the block before computes, and stops growing at the budget, at the device's free memory
+  // less `resident_bank_headroom_bytes`, or at an allocation that fails: a bank that stops there is a smaller bank, never an error. It is given back
+  // by Ltx25JointModel::release_bank (the pipeline does it before the decode, which needs the card). The weights a block runs with are the same
+  // bytes whether it came from the bank or the link, so the velocities are the same bits and the tests hold that.
+  std::uint64_t resident_bank_bytes{0};
+  // What the bank leaves free on the device: the working buffers of the passes still to come (the second stage's are the larger), the upscaler and
+  // whatever else the job allocates while the bank stands. 8 GiB until the card's measure of the job's own peak replaces it.
+  std::uint64_t resident_bank_headroom_bytes{std::uint64_t{8} << 30};
 };
 
 struct BlockInputs {

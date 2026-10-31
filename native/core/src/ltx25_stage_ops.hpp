@@ -283,7 +283,18 @@ class StageOps {
                         const std::function<Result<BlockQuantLinear>()>& blockquant,
                         const std::function<Result<QuantizedLinear>()>& quantized, const std::function<Result<EncodedLinear>()>& encoded,
                         std::uint64_t after_mark);
-  Status activate_layer(LinearDevice& device, const std::string& what, WeightDecodeCounts& counts);
+  // `keep`: the activation of a set the resident bank holds (Z-188). The set stays what it is, ready to be activated again: the DEQUANT_INT8 reads
+  // its rows and scales and leaves them (the weight is formed in the layer's own buffer, as always), the buffers that are swapped in (an encoded
+  // weight, the biases, the adapters' factors) are swapped, not consumed, and `deactivate_layer` swaps them back. A layer waiting as Q6_K blocks
+  // cannot be kept (the GGUF way has its own resident cache) and is an error.
+  Status activate_layer(LinearDevice& device, const std::string& what, WeightDecodeCounts& counts, bool keep = false);
+  // The undo of a kept activation: the layer's buffers that were swapped with the set's go back, so that the set is complete again (and the layer
+  // holds what it held before, which no run reads until the next activation). Host work only: nothing is queued on the device.
+  void deactivate_layer(LinearDevice& device);
+  // What a standby set holds on the device, in bytes (the rows, scales, weights, biases and the adapters' factors), and whether the bank can keep
+  // it: only the layers that wait as int8 rows or as an encoded weight can.
+  static std::uint64_t standby_bytes(const LinearDevice::Standby& standby) noexcept;
+  static bool standby_keepable(const LinearDevice::Standby& standby) noexcept;
   // `values` queued into `standby` (made with `like`'s size when it does not exist yet), after `after_mark`; the vectors a block swaps in.
   Status prefetch_vector(std::optional<host::Buffer>& standby, const host::Buffer& like, DType type, std::span<const float> values, std::uint64_t after_mark);
   // The checks the three ways of writing a layer into buffers that exist (the refills, prefetch_layer) share: the shape, the ConvRot group and

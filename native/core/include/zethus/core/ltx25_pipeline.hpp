@@ -157,6 +157,10 @@ struct PipelineJob {
   // The job's adapters (ltx25_adapters.hpp), or none. The transformer's layers carry them as low-rank branches beside their own weights for the
   // whole job, both passes; nothing of the checkpoint's weights is changed. Must outlive the run.
   const AdapterProvider* adapters{nullptr};
+  // The device memory, in MB, the transformer may spend on keeping its first blocks' weights resident between the passes of the job (the resident
+  // bank, BlockOptions::resident_bank_bytes; the SETTINGS command's resident_budget_mb). 0: none, every pass streams every block. The bank is given
+  // back before the decode.
+  std::uint32_t resident_budget_mb{0};
 };
 
 // What the runner reports as it goes; the IPC layer maps these to the wire events.
@@ -196,6 +200,11 @@ struct PipelineResult {
   PipelineTimings timings;
   double vram_dedicated_peak_mb{0.0};  // total minus free device memory, the peak the run sampled
   std::vector<std::filesystem::path> latent_frames;
+  // The resident block bank (PipelineJob::resident_budget_mb): the budget the job ran with, how many of the transformer's blocks it held on the
+  // device at the most, and the device memory those blocks were (all 0 when no bank was kept).
+  std::uint32_t resident_budget_mb{0};
+  std::uint32_t blocks_resident{0};
+  double vram_resident_blocks_mb{0.0};
 };
 
 // What a finished job records about a latent file it left behind, so that two runs can be held

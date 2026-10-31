@@ -177,6 +177,31 @@ class CrossAttention final : public detail::StageOps {
     std::array<std::vector<std::optional<host::Buffer>>, 2> norms;  // by direction (a2v, v2a), by CrossVectorSlot, swapped with Direction::norms
     std::vector<float> video_table, audio_table;
   } standby;
+
+  // A whole standby set apart from the cross attention's own (the twin of Ltx25Block::Impl::StandbyBundle, kept by the resident bank): both
+  // directions' layers' standby, the norm weights' and the two tables'.
+  struct StandbyBundle {
+    std::array<std::vector<LinearDevice::Standby>, 2> linear;  // by direction (a2v, v2a), by CrossLinearSlot
+    Standby cross;
+  };
+  void exchange_standby(StandbyBundle& bundle) {
+    Direction* const into[2] = {&a2v, &v2a};
+    for (std::size_t d = 0; d < 2; ++d) {
+      std::vector<LinearDevice>& layers = into[d]->linears;
+      if (bundle.linear[d].size() != layers.size()) bundle.linear[d].resize(layers.size());
+      for (std::size_t i = 0; i < layers.size(); ++i) std::swap(layers[i].standby, bundle.linear[d][i]);
+    }
+    std::swap(standby, bundle.cross);
+  }
+  // The undo of a kept activation (see activate_layer's keep): the swapped buffers go back to the set.
+  void deactivate() {
+    Direction* const into[2] = {&a2v, &v2a};
+    for (std::size_t d = 0; d < 2; ++d) {
+      for (LinearDevice& layer : into[d]->linears) deactivate_layer(layer);
+      for (std::size_t n = 0; n < into[d]->norms.size(); ++n) std::swap(into[d]->norms[n], *standby.norms[d][n]);
+    }
+  }
+
   // Set by ensure_scratch when it made new buffers (see Ltx25Block::Impl::scratch_fresh).
   bool scratch_fresh{false};
 
@@ -406,6 +431,28 @@ struct Ltx25JointBlock::Impl {
   Status activate_prefetched();
   bool has_prefetched() const noexcept { return prefetched; }
   bool prefetched{false};
+  // The body of the activation, for the set the block's standby holders hold now: `keep` leaves the set complete (see StageOps::activate_layer).
+  Status activate_standby(bool keep);
+
+  // ---- the resident bank (Z-188). Complete standby sets, one for each block the bank holds, kept on the device between the forwards of a job so that
+  // a block of the bank is formed from them (DEQUANT_INT8 and a few swaps, no copy over the link) instead of streamed. A set is filled by the very
+  // prefetch that fills the block's own standby (exchanged in for the purpose), and activated by the very code that activates that (exchanged in, with
+  // `keep`), so that what the bank holds is what the stream would have staged, byte for byte. The slots are the blocks [0, bank.size()).
+  struct BankSlot {
+    BlockImpl::StandbyBundle video, audio;
+    CrossAttention::StandbyBundle cross;
+    std::uint64_t bytes{0};
+  };
+  std::vector<BankSlot> bank;
+  // The slot whose activation is outstanding (the block's buffers hold what the slot gave: the slot holds what they held), or -1. Anything that
+  // writes the block's buffers or swaps into them undoes it first.
+  std::int64_t bank_active{-1};
+  void exchange_standby(BankSlot& slot);
+  void undo_bank_activation();
+  Status bank_prefetch(std::uint32_t index, BlockWeightSource& video_weights, BlockWeightSource& audio_weights, CrossWeightSource& cross_weights,
+                       std::uint64_t after_mark, const JointCancelFn* cancel);
+  Status bank_activate(std::uint32_t index);
+  void bank_release();
 
   // A run in two parts: everything the block does is queued, then the stream is waited for (and fetched, if asked).
   Status queue(const JointBlockInputs& in, bool capture, const JointCancelFn* cancel, BlockResult& video_result, BlockResult& audio_result);
@@ -419,6 +466,8 @@ Status Ltx25JointBlock::Impl::reload(BlockWeightSource& video_weights, BlockWeig
     if (cancel != nullptr && (*cancel)()) return make_error(Errc::Cancelled, "cancelled");
     return {};
   };
+  // the weights are written into the block's own buffers: a bank slot that lent its own is given them back first, or the write would be the slot's
+  undo_bank_activation();
   if (Status s = stop(); !s.ok()) return s;
   if (Status s = video.reload(video_weights); !s.ok()) return joint_error("video stream", std::move(s).take_error());
   if (Status s = stop(); !s.ok()) return s;
@@ -675,14 +724,11 @@ Status Ltx25JointBlock::Impl::prefetch(BlockWeightSource& video_weights, BlockWe
   return {};
 }
 
-Status Ltx25JointBlock::Impl::activate_prefetched() {
-  if (!prefetched) return make_error(Errc::Internal, "LTX 2.5 joint block: a block was activated and none had been prefetched");
-  // what is queued on the compute stream from here on (the forming of the weights, then the block's own work) waits for the copies queued so far
-  if (Status s = cross.ctx->fence_uploads(); !s.ok()) return joint_error("activation", std::move(s).take_error());
+Status Ltx25JointBlock::Impl::activate_standby(bool keep) {
   BlockImpl& v = detail::BlockAccess::impl(video);
   BlockImpl& a = detail::BlockAccess::impl(audio);
-  if (Status s = v.activate(); !s.ok()) return joint_error("video stream", std::move(s).take_error());
-  if (Status s = a.activate(); !s.ok()) return joint_error("audio stream", std::move(s).take_error());
+  if (Status s = v.activate(keep); !s.ok()) return joint_error("video stream", std::move(s).take_error());
+  if (Status s = a.activate(keep); !s.ok()) return joint_error("audio stream", std::move(s).take_error());
 
   CrossAttention::Direction* const into[2] = {&cross.a2v, &cross.v2a};
   const CrossDirection directions[2] = {CrossDirection::AudioToVideo, CrossDirection::VideoToAudio};
@@ -690,16 +736,147 @@ Status Ltx25JointBlock::Impl::activate_prefetched() {
     for (std::size_t i = 0; i < kCrossLinearSlotCount; ++i) {
       const std::string what =
           strf("layer '%s.%s'", cross_module_name(directions[d]), cross_linear_slot_name(static_cast<CrossLinearSlot>(i)));
-      if (Status s = cross.activate_layer(into[d]->linears[i], what, cross.decoded); !s.ok()) return s;
+      if (Status s = cross.activate_layer(into[d]->linears[i], what, cross.decoded, keep); !s.ok()) return s;
     }
     for (std::size_t n = 0; n < into[d]->norms.size(); ++n) std::swap(into[d]->norms[n], *cross.standby.norms[d][n]);
   }
-  cross.video_table = std::move(cross.standby.video_table);
-  cross.audio_table = std::move(cross.standby.audio_table);
-  cross.standby.ready = false;
+  if (keep) {
+    cross.video_table = cross.standby.video_table;
+    cross.audio_table = cross.standby.audio_table;
+  } else {
+    cross.video_table = std::move(cross.standby.video_table);
+    cross.audio_table = std::move(cross.standby.audio_table);
+    cross.standby.ready = false;
+  }
   cross.rotation.valid = false;
+  return {};
+}
+
+Status Ltx25JointBlock::Impl::activate_prefetched() {
+  // a bank slot that lent its buffers to the block takes them back before the stream's set is swapped into them
+  undo_bank_activation();
+  if (!prefetched) return make_error(Errc::Internal, "LTX 2.5 joint block: a block was activated and none had been prefetched");
+  // what is queued on the compute stream from here on (the forming of the weights, then the block's own work) waits for the copies queued so far
+  if (Status s = cross.ctx->fence_uploads(); !s.ok()) return joint_error("activation", std::move(s).take_error());
+  if (Status s = activate_standby(false); !s.ok()) return s;
   prefetched = false;
   return {};
+}
+
+// ------------------------------------------------------------------------------------------------------ the resident bank
+
+void Ltx25JointBlock::Impl::exchange_standby(BankSlot& slot) {
+  detail::BlockAccess::impl(video).exchange_standby(slot.video);
+  detail::BlockAccess::impl(audio).exchange_standby(slot.audio);
+  cross.exchange_standby(slot.cross);
+}
+
+void Ltx25JointBlock::Impl::undo_bank_activation() {
+  if (bank_active < 0) return;
+  BankSlot& slot = bank[static_cast<std::size_t>(bank_active)];
+  bank_active = -1;
+  exchange_standby(slot);
+  detail::BlockAccess::impl(video).deactivate();
+  detail::BlockAccess::impl(audio).deactivate();
+  cross.deactivate();
+  exchange_standby(slot);
+}
+
+namespace {
+
+// What a slot holds on the device, and whether the bank can keep it.
+struct SlotFacts {
+  std::uint64_t bytes{0};
+  bool keepable{true};
+};
+
+SlotFacts facts_of(const std::vector<LinearDevice::Standby>& layers, SlotFacts in) {
+  for (const LinearDevice::Standby& standby : layers) {
+    in.bytes += detail::StageOps::standby_bytes(standby);
+    in.keepable = in.keepable && detail::StageOps::standby_keepable(standby);
+  }
+  return in;
+}
+
+SlotFacts facts_of(const std::vector<std::optional<host::Buffer>>& vectors, SlotFacts in) {
+  for (const std::optional<host::Buffer>& buffer : vectors) {
+    if (buffer) in.bytes += buffer->size_bytes();
+  }
+  return in;
+}
+
+}  // namespace
+
+Status Ltx25JointBlock::Impl::bank_prefetch(std::uint32_t index, BlockWeightSource& video_weights, BlockWeightSource& audio_weights,
+                                            CrossWeightSource& cross_weights, std::uint64_t after_mark, const JointCancelFn* cancel) {
+  if (index != bank.size()) {
+    return make_error(Errc::Internal, strf("LTX 2.5 joint block: bank slot %u was asked for and the bank holds %zu (the slots fill in order)", index,
+                                           bank.size()));
+  }
+  // the slot is exchanged in for the prefetch: the block's standby holders are the slot's own (empty) buffers while it runs, and the stream's set
+  // (which may hold a block that waits for its turn) is back, untouched, when it is done
+  const bool staged = prefetched;
+  bank.emplace_back();
+  BankSlot& slot = bank.back();
+  exchange_standby(slot);
+  Status status = prefetch(video_weights, audio_weights, cross_weights, after_mark, cancel);
+  const bool filled = prefetched;
+  exchange_standby(slot);
+  prefetched = staged;
+  if (status.ok() && !filled) status = make_error(Errc::Internal, "LTX 2.5 joint block: the prefetch of a bank slot staged nothing");
+  SlotFacts facts;
+  if (status.ok()) {
+    facts = facts_of(slot.video.linear, facts);
+    facts = facts_of(slot.audio.linear, facts);
+    for (const std::vector<LinearDevice::Standby>& direction : slot.cross.linear) facts = facts_of(direction, facts);
+    facts = facts_of(slot.video.block.norms, facts);
+    facts = facts_of(slot.audio.block.norms, facts);
+    for (const std::vector<std::optional<host::Buffer>>& norms : slot.cross.cross.norms) facts = facts_of(norms, facts);
+    if (!facts.keepable) {
+      status = make_error(Errc::Unsupported, "LTX 2.5 joint block: a layer of this block waits as Q6_K blocks, which the resident bank does not keep");
+    }
+  }
+  if (!status.ok()) {
+    // a slot that was not filled whole is not kept (a copy of it may be on its way: nothing reads it, and the device is waited for before it is freed)
+    (void)cross.ctx->synchronize();
+    bank.pop_back();
+    return status;
+  }
+  slot.bytes = facts.bytes;
+  return {};
+}
+
+Status Ltx25JointBlock::Impl::bank_activate(std::uint32_t index) {
+  if (index >= bank.size()) {
+    return make_error(Errc::Internal, strf("LTX 2.5 joint block: bank slot %u was activated and the bank holds %zu", index, bank.size()));
+  }
+  // a slot that lent its buffers to the block takes them back first (the next slot's swaps need them where they were)
+  undo_bank_activation();
+  // what is queued on the compute stream from here on (the forming of the weights, then the block's own work) waits for the copies queued so far:
+  // the slot's own, in the pass that filled it
+  if (Status s = cross.ctx->fence_uploads(); !s.ok()) return joint_error("activation", std::move(s).take_error());
+  BankSlot& slot = bank[index];
+  exchange_standby(slot);
+  Status status = activate_standby(true);
+  exchange_standby(slot);
+  if (!status.ok()) {
+    // part of the slot's swaps were made and part were not: it cannot be undone as a whole, so the bank is given up (the block is reloaded before
+    // it runs again, as after any failed activation)
+    bank_active = -1;
+    (void)cross.ctx->synchronize();
+    bank.clear();
+    return status;
+  }
+  bank_active = static_cast<std::int64_t>(index);
+  return {};
+}
+
+void Ltx25JointBlock::Impl::bank_release() {
+  undo_bank_activation();
+  if (bank.empty()) return;
+  (void)cross.ctx->synchronize();  // nothing that reads a slot is still on the device when its buffers go
+  bank.clear();
+  bank.shrink_to_fit();
 }
 
 // ================================================================================================================ public
@@ -733,6 +910,23 @@ Status Ltx25JointBlock::prefetch(BlockWeightSource& video_weights, BlockWeightSo
 bool Ltx25JointBlock::has_prefetched() const noexcept { return impl_->has_prefetched(); }
 
 Status Ltx25JointBlock::activate_prefetched() { return impl_->activate_prefetched(); }
+
+std::uint32_t Ltx25JointBlock::bank_slots() const noexcept { return static_cast<std::uint32_t>(impl_->bank.size()); }
+
+std::uint64_t Ltx25JointBlock::bank_bytes() const noexcept {
+  std::uint64_t bytes = 0;
+  for (const Impl::BankSlot& slot : impl_->bank) bytes += slot.bytes;
+  return bytes;
+}
+
+Status Ltx25JointBlock::bank_prefetch(std::uint32_t slot, BlockWeightSource& video_weights, BlockWeightSource& audio_weights,
+                                      CrossWeightSource& cross_weights, std::uint64_t after_mark, const JointCancelFn* cancel) {
+  return impl_->bank_prefetch(slot, video_weights, audio_weights, cross_weights, after_mark, cancel);
+}
+
+Status Ltx25JointBlock::bank_activate(std::uint32_t slot) { return impl_->bank_activate(slot); }
+
+void Ltx25JointBlock::bank_release() { impl_->bank_release(); }
 
 Status Ltx25JointBlock::queue(const JointBlockInputs& inputs, const JointCancelFn* cancel) {
   BlockResult video_result, audio_result;

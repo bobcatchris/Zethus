@@ -757,6 +757,7 @@ Result<SettingsRequest> JobEngine::queue_settings(const SettingsRequest& request
   }
   std::lock_guard<std::mutex> lock(mutex_);
   if (request.memory_profile != 0) pending_.memory_profile = request.memory_profile;
+  if (request.resident_budget_mb != 0) pending_.resident_budget_mb = request.resident_budget_mb;
   return pending_;
 }
 
@@ -866,8 +867,11 @@ void JobEngine::run(const std::shared_ptr<Job>& job) {
     w.key("vendor").value(description_.vendor);
     w.key("backend").value(config_.backend);
     if (host_backend) w.key("total_vram_mb").raw("0.0");
-    if (applied.memory_profile != 0) {
-      w.key("settings_applied").begin_object().key("memory_profile").value(applied.memory_profile).end_object();
+    if (applied.memory_profile != 0 || applied.resident_budget_mb != 0) {
+      w.key("settings_applied").begin_object();
+      if (applied.memory_profile != 0) w.key("memory_profile").value(applied.memory_profile);
+      if (applied.resident_budget_mb != 0) w.key("resident_budget_mb").value(applied.resident_budget_mb);
+      w.end_object();
     }
     w.end_object();
     publish(job->owner, make_outcome_event("job_started", job->id, w.str()));
@@ -875,7 +879,7 @@ void JobEngine::run(const std::shared_ptr<Job>& job) {
 
   // ---- a family job runs the family's native pipeline; the reserved ids run the conformance workload
   if (!job->model.reserved) {
-    run_family(job, finish, fail, cancelled_at, finish_cancelled, seed);
+    run_family(job, finish, fail, cancelled_at, finish_cancelled, seed, applied);
     return;
   }
 
@@ -1005,8 +1009,11 @@ void JobEngine::run(const std::shared_ptr<Job>& job) {
   w.key("tolerance").value("relative 4e-6 plus absolute 1e-6 (F32)");
   w.key("gemm_seconds").raw(json_number(rounded(gemm_total_s, 1e6)));
   w.end_object();
-  if (applied.memory_profile != 0) {
-    w.key("settings_applied").begin_object().key("memory_profile").value(applied.memory_profile).key("effect").value("recorded only: the conformance workload has no memory manager").end_object();
+  if (applied.memory_profile != 0 || applied.resident_budget_mb != 0) {
+    w.key("settings_applied").begin_object();
+    if (applied.memory_profile != 0) w.key("memory_profile").value(applied.memory_profile);
+    if (applied.resident_budget_mb != 0) w.key("resident_budget_mb").value(applied.resident_budget_mb);
+    w.key("effect").value("recorded only: the conformance workload has no memory manager").end_object();
   }
   // The adapters the job named, acknowledged as received: every field of each descriptor, in the order it came, and none applied (an
   // empty list when the job named none, so a reader can take result.adapters unconditionally). A rank or alpha of 0 is the protocol's
@@ -1049,7 +1056,8 @@ void JobEngine::run(const std::shared_ptr<Job>& job) {
 void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<void(Event)>& finish,
                            const std::function<void(const std::string&)>& fail,
                            const std::function<std::optional<Clock::time_point>()>& cancelled_at,
-                           const std::function<void(Clock::time_point)>& finish_cancelled, std::int64_t seed) {
+                           const std::function<void(Clock::time_point)>& finish_cancelled, std::int64_t seed,
+                           const SettingsRequest& applied) {
   if (is_h3_family(job->model.family)) {
     run_h3(job, finish, fail, cancelled_at, finish_cancelled, seed);
     return;
@@ -1168,6 +1176,7 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   pjob.output_file = config_.output_dir / "videos" / (job->id + ".mp4");
   pjob.ffmpeg = config_.ffmpeg;
   pjob.adapters = adapters.get();
+  pjob.resident_budget_mb = applied.resident_budget_mb;
   {
     std::error_code ec;
     std::filesystem::create_directories(pjob.output_file.parent_path(), ec);
@@ -1312,6 +1321,11 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   w.key("end_to_end").raw(json_number(rounded(t.total_ms, 1000.0)));
   w.end_object();
   w.key("vram_dedicated_peak_mb").raw(json_number(rounded(done->vram_dedicated_peak_mb, 10.0)));
+  // The resident block bank (Z-188): the budget the job ran with (0: none), how many of the transformer's blocks stayed on the device between
+  // its passes, and the device memory they held at the most (0 when no bank was kept).
+  w.key("resident_budget_mb").value(done->resident_budget_mb);
+  w.key("blocks_resident").value(done->blocks_resident);
+  w.key("vram_resident_blocks_mb").raw(json_number(rounded(done->vram_resident_blocks_mb, 10.0)));
   if (!description_.device) w.key("vram_shared_mb").raw("0.0");
   w.key("latent_frames").begin_array();
   for (const std::filesystem::path& file : done->latent_frames) w.value(file.string());

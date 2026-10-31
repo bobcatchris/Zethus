@@ -797,6 +797,51 @@ ZT_TEST(ipc_messages, the_other_commands_round_trip_and_unimplemented_ones_keep_
   ZT_CHECK_ERR_MSG(decode_command(two.bytes()), Errc::Corrupt, "more than one body");
 }
 
+// SettingsCmd field 3 (IPC 1.2): the budget, in megabytes, of the resident block bank for the next job. 0 is "not given" and is what a sender that
+// predates the field means.
+ZT_TEST(ipc_messages, the_settings_command_carries_the_resident_bank_budget_and_an_older_sender_leaves_it_unset) {
+  Command settings;
+  settings.body = SettingsCmd{4, "", 10500};
+  const Bytes bytes = encode_command(settings);
+  const Result<Command> back = decode_command(bytes);
+  ZT_REQUIRE_OK(back);
+  ZT_REQUIRE(std::holds_alternative<SettingsCmd>(back->body));
+  ZT_CHECK_EQ(std::get<SettingsCmd>(back->body).memory_profile, 4u);
+  ZT_CHECK_EQ(std::get<SettingsCmd>(back->body).attention, std::string());
+  ZT_CHECK_EQ(std::get<SettingsCmd>(back->body).resident_budget_mb, 10500u);
+  ZT_CHECK(encode_command(*back) == bytes);
+
+  // the budget alone, and the largest a 32-bit field holds
+  settings.body = SettingsCmd{0, "", 0xFFFFFFFFu};
+  const Result<Command> alone = decode_command(encode_command(settings));
+  ZT_REQUIRE_OK(alone);
+  ZT_CHECK_EQ(std::get<SettingsCmd>(alone->body).memory_profile, 0u);
+  ZT_CHECK_EQ(std::get<SettingsCmd>(alone->body).resident_budget_mb, 0xFFFFFFFFu);
+
+  // a sender of the 1.1 message (fields 1 and 2 only) gives no budget
+  wire::Writer older_settings;
+  older_settings.put_uint(1, 4).put_string(2, "");
+  wire::Writer older;
+  older.put_message(3, older_settings);
+  const Result<Command> older_back = decode_command(older.bytes());
+  ZT_REQUIRE_OK(older_back);
+  ZT_REQUIRE(std::holds_alternative<SettingsCmd>(older_back->body));
+  ZT_CHECK_EQ(std::get<SettingsCmd>(older_back->body).memory_profile, 4u);
+  ZT_CHECK_EQ(std::get<SettingsCmd>(older_back->body).resident_budget_mb, 0u);
+
+  // the field is a number of 32 bits, and a wrong wire type is refused, not guessed at
+  wire::Writer too_wide_settings;
+  too_wide_settings.put_uint(3, 0x1'0000'0000ull);
+  wire::Writer too_wide;
+  too_wide.put_message(3, too_wide_settings);
+  ZT_CHECK_ERR_MSG(decode_command(too_wide.bytes()), Errc::Corrupt, "32 bits");
+  wire::Writer text_settings;
+  text_settings.put_string(3, "10500");
+  wire::Writer text;
+  text.put_message(3, text_settings);
+  ZT_CHECK_ERR_MSG(decode_command(text.bytes()), Errc::Corrupt, "field 3");
+}
+
 ZT_TEST(ipc_messages, events_round_trip_and_a_zero_spill_stays_on_the_wire) {
   Event step;
   step.name = "step_progress";
