@@ -3,6 +3,8 @@
 //   frontend/src/components/inspector/ConditioningRack.tsx  takesGuide/takesEnd gating, image vs video drops, "V" on drop
 //   frontend/src/lib/gateway.ts               guide_frames/guide_mode as POST /api/v1/generate carries them
 //   backend/app/main.py                       CONDITIONING_* sets and MAX_GUIDE_FRAMES the rack mirrors
+//   frontend/src/lib/samplingChoice.ts        (Z-184) steps/cfg "no opinion" on the wire, and the readouts the panel prints
+//                                             from the live `family_catalog()` (a Python child; ZETHUS_PROBE_PYTHON picks it)
 //
 //   node tools/ops/probe_control_image_ui.mjs
 //
@@ -10,6 +12,7 @@
 // decision (the MIME test), the counts, the payload and the wire body; the component's drop handlers are pinned
 // to the lib's own functions by reading the component source, the same way probe_h3_rack pins the rack's CSS.
 // Exit code 0 = every check passed.
+import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import path from "node:path";
@@ -60,6 +63,7 @@ await esbuild.build({
       'export { useModelStore } from "@/store/useModelStore";',
       'export { useSettingsStore } from "@/store/useSettingsStore";',
       'export { dispatchGenerate } from "@/lib/gateway";',
+      'export { parseFamilyDefaults, stepsReadout, cfgReadout, recipeReadout } from "@/lib/samplingChoice";',
     ].join("\n"),
     resolveDir: path.join(frontend, "src"),
     loader: "ts",
@@ -263,6 +267,87 @@ check("a blob: frame never travels (only data: stills do)", same(body.guide_fram
 body = await send({ imageEndUrl: "data:image/png;base64,DDDD", guideFrames: ["data:image/jpeg;base64,AAAA"], guideMode: "V" });
 check("the last frame and the control image travel side by side",
   body.image_end_b64 === "data:image/png;base64,DDDD" && body.guide_mode === "V", show({ end: body.image_end_b64, mode: body.guide_mode }));
+
+// -- 8. Z-184: "no opinion" on the wire (the Studio half of probe_nullable_contract.py) ---------------------------------
+// The gateway and both routes read steps/cfg 0 as "the family's own recipe" and never a negative or a fraction as a
+// count; the Studio is the only caller that can break that by what it puts in the body.
+console.log("\n# no opinion (Z-184)");
+const sampling = async (state, call = {}) => {
+  session.useSettingsStore.setState(state);
+  const sent = await send(call);
+  return { steps: sent.steps, cfg: sent.cfg };
+};
+let wire = await sampling({ steps: null, cfgScale: null });
+check("a Studio with no choice sends steps 0 and cfg 0: the family's recipe on both routes, not the old 8 / 1",
+  wire.steps === 0 && wire.cfg === 0, show(wire));
+wire = await sampling({ steps: 12, cfgScale: 3.5 });
+check("the user's own steps and guidance travel unchanged", wire.steps === 12 && wire.cfg === 3.5, show(wire));
+wire = await sampling({ steps: 12, cfgScale: 3.5 }, { cfg: 1 });
+check("a route-pinned guide (call.cfg, the core's 1.0) wins over the user's scale; their steps still travel",
+  wire.steps === 12 && wire.cfg === 1, show(wire));
+wire = await sampling({ steps: 0, cfgScale: 0 });
+check("a stored 0 is still no opinion, not a count", wire.steps === 0 && wire.cfg === 0, show(wire));
+wire = await sampling({ steps: -4, cfgScale: -1 });
+check("a non-positive choice is no opinion; a negative never reaches the wire (the gateway would accept it)",
+  wire.steps === 0 && wire.cfg === 0, show(wire));
+wire = await sampling({ steps: 7.6, cfgScale: 2.25 });
+check("a fractional step count is rounded to a whole step; guidance keeps its decimals",
+  wire.steps === 8 && wire.cfg === 2.25, show(wire));
+wire = await sampling({ steps: Number.NaN, cfgScale: Number.POSITIVE_INFINITY });
+check("a non-finite choice is no opinion", wire.steps === 0 && wire.cfg === 0, show(wire));
+session.useSettingsStore.setState({ steps: null, cfgScale: null });
+
+// -- 9. Z-184: the REAL catalogue through the Studio's own parser and readouts -------------------------------------------
+// Not a fixture: the rows come from `engine_bridge.family_catalog()` run in a Python child (torch-free, the same call
+// the gateway serves), so a catalogue field the Studio does not parse, or parses differently, fails here.
+// `probe_nullable_contract.py` proves that what the catalogue publishes is what each route runs; this proves the
+// panel prints what the catalogue publishes.
+console.log("\n# the live catalogue through the Studio (Z-184 display half)");
+let rows = [];
+try {
+  const code = "import sys, json; sys.path.insert(0, sys.argv[1]); " +
+    "from app.engine import engine_bridge as e; print(json.dumps(e.family_catalog()))";
+  const raw = execFileSync(process.env.ZETHUS_PROBE_PYTHON || "python", ["-c", code, path.join(root, "backend")], {
+    encoding: "utf8", timeout: 180000, windowsHide: true, env: { ...process.env, TEMP: tempDir, TMP: tempDir },
+  });
+  rows = JSON.parse(raw.trim().split(/\r?\n/).pop());
+} catch (error) {
+  check("the live catalogue can be read from the engine (family_catalog in a Python child)", false, String(error).slice(0, 200));
+}
+if (rows.length > 0) {
+  check("the live catalogue answers with every family it serves", rows.length >= 10, `${rows.length} families`);
+  const expectedRecipe = (p) => [p.solver, p.shift !== null ? `shift ${p.shift.toFixed(1)}` : null].filter(Boolean).join(", ") || null;
+  const wrong = { parse: [], steps: [], cfg: [], recipe: [], core: [] };
+  for (const row of rows) {
+    const d = row.defaults ?? {};
+    const p = lib.parseFamilyDefaults(row);
+    if (!p || p.steps !== d.steps || p.cfg !== (d.cfg ?? null) || p.solver !== (d.solver ?? null)
+        || p.shift !== (d.shift ?? null) || p.attention !== (d.attention ?? null)) {
+      wrong.parse.push(`${row.family}: ${show(p)} vs ${show(d)}`);
+      continue;
+    }
+    const s = lib.stepsReadout(null, p.steps);
+    if (!s.auto || s.text !== `${d.steps} auto` || s.value !== d.steps) wrong.steps.push(`${row.family}: ${show(s)}`);
+    const c = lib.cfgReadout(null, null, p.cfg);
+    if (!c.auto || c.text !== `${d.cfg.toFixed(1)} auto` || c.value !== d.cfg) wrong.cfg.push(`${row.family}: ${show(c)}`);
+    const r = lib.recipeReadout(p, false);
+    if (r.text !== expectedRecipe(p)) wrong.recipe.push(`${row.family}: ${show(r.text)} vs ${show(expectedRecipe(p))}`);
+    const withheld = lib.recipeReadout(p, true);
+    const pinned = lib.cfgReadout(2, 1, p.cfg);
+    if (withheld.text !== null || pinned.text !== "1.0" || pinned.auto) wrong.core.push(`${row.family}: ${show(withheld)} ${show(pinned)}`);
+  }
+  check("the Studio's parser keeps steps, cfg, solver, shift and attention of every family exactly as published",
+    wrong.parse.length === 0, wrong.parse.join(" | "));
+  check("with no choice, every family's step readout is its published count, 'N auto'", wrong.steps.length === 0, wrong.steps.join(" | "));
+  check("with no choice, every family's guidance readout is its published cfg, 'X.X auto'", wrong.cfg.length === 0, wrong.cfg.join(" | "));
+  check("the sampler/shift line is each family's published solver and shift on the legacy route", wrong.recipe.length === 0, wrong.recipe.join(" | "));
+  check("on a native/hybrid route the sampler line is withheld and the core's pinned guide wins over every family number",
+    wrong.core.length === 0, wrong.core.join(" | "));
+  const own = lib.stepsReadout(12, 16);
+  const ownCfg = lib.cfgReadout(2, null, 3.5);
+  check("a number the user picked is printed as theirs, never as 'auto', whatever the family publishes",
+    !own.auto && own.text === "12" && !ownCfg.auto && ownCfg.text === "2.0", show({ own, ownCfg }));
+}
 
 console.log();
 console.log(failures === 0 ? "node probe: all pass" : `node probe: ${failures} FAILED`);
