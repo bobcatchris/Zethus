@@ -1293,7 +1293,7 @@ export function InspectorDeck({
                     aria-checked={modeForRequest === "fast"}
                     aria-label="Fast mode"
                     data-studio-mode="fast"
-                    title={`${familyName ?? "This family"}'s fast recipe: its adapters, and its step count where you have not set one`}
+                    title={`${familyName ?? "This family"}'s fast recipe, applied wherever you have not set a value of your own`}
                     onClick={() => setStudioPreset("fast")}
                     className={cn("tool sm", modeForRequest === "fast" && "on")}
                   >
@@ -1302,7 +1302,7 @@ export function InspectorDeck({
                 </div>
                 <p className="deck-note" role="note" data-studio-mode-note={modeForRequest ?? "quality"}>
                   {modeForRequest === "fast"
-                    ? `Fast attaches ${familyName ?? "this family"}'s own recipe adapters and uses its step count where you have not set one; a number you set yourself still wins.`
+                    ? `Fast applies ${familyName ?? "this family"}'s own fast recipe wherever you have not set a value of your own; anything you set yourself still wins, and the receipt names what it applied.`
                     : `Quality is ${familyName ?? "this family"}'s base recipe: its own step count and no recipe adapters.`}
                 </p>
               </>

@@ -30,8 +30,11 @@ interface SettingsState {
   teacacheEnabled: boolean;
   /**
    * The Studio mode this run asks for, or null for the family's base recipe (Z-187/D4). The gateway expands the
-   * choice server-side - its adapters and, where the request has no step count of its own, its step count - so the
-   * store keeps the *name* and never the numbers it implies: a recipe that changes upstream keeps up on its own.
+   * choice server-side, and what a recipe carries is the gateway's to say: wan22's is two adapters, four steps and
+   * guidance 1.0, while `sulphur`'s and `h3_eros`'s are a step count and no adapters at all
+   * (`studio_presets.FAMILY_PRESETS`, measured 2026-10-31). So the store keeps the *name* and never the numbers or
+   * the mechanisms it implies: a recipe that changes upstream keeps up on its own, and no row here promises an
+   * adapter a family's recipe does not carry.
    * The control is only shown for a family that publishes `fast`; `presetForRequest` refuses to send it elsewhere.
    */
   studioPreset: StudioPreset | null;

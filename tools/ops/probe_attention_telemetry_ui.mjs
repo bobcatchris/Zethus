@@ -1198,6 +1198,44 @@ check(
   /call\.preset === "fast" \|\| call\.preset === "quality" \? \{ preset: call\.preset \} : \{\}/.test(gwSrc)
 );
 
+// The Mode note is a promise about what the gateway will do, and the drawer cannot know a recipe's content: the
+// catalogue publishes the preset *names* (`presets`), never what one carries. Measured 2026-10-31 against
+// `studio_presets.FAMILY_PRESETS`: three fast recipes, and two of them (`sulphur`, `h3_eros`) are a step count with
+// no `loras` key at all - expanded with no opinion they return steps 8, cfg None, 0 adapters, where wan22 returns
+// steps 4, cfg 1.0, 2 adapters. The note used to say Fast "attaches <family>'s own recipe adapters", which on those
+// two families promised an adapter the gateway never attaches. Read the table as text: this probe is CPU-only and
+// has no interpreter, and the pin is about which recipes carry adapters, not about their values.
+const presetSrc = readSrc(path.join(root, "backend", "app", "engine", "studio_presets.py"));
+const tableSrc = presetSrc.slice(presetSrc.indexOf("FAMILY_PRESETS"), presetSrc.indexOf("PRESET_NAMES ="));
+const familyAt = [...tableSrc.matchAll(/^ {4}"(\w+)": \{/gm)].map((m) => ({ name: m[1], at: m.index }));
+const fastRecipes = familyAt.map((f, i) => {
+  const body = tableSrc.slice(f.at, i + 1 < familyAt.length ? familyAt[i + 1].at : tableSrc.length);
+  return { family: f.name, adapters: /"loras"\s*:/.test(body) };
+});
+check(
+  "the fast recipes are not all adapter recipes, so the drawer may not promise one",
+  fastRecipes.length === 3 && fastRecipes.filter((r) => !r.adapters).length === 2,
+  `${fastRecipes.length} fast recipe(s): ${fastRecipes.map((r) => `${r.family}${r.adapters ? " +adapters" : " steps-only"}`).join(", ")}`
+);
+const fastNote = (deckSrc187.match(/modeForRequest === "fast"\s*\?\s*`([^`]*)`/) ?? [])[1] ?? "";
+check(
+  "...and the fast note names no mechanism the drawer cannot know",
+  fastNote.length > 0 && !/adapter/i.test(fastNote),
+  fastNote ? fastNote.slice(0, 110) : "no fast note found"
+);
+check(
+  "...while it still promises the overrule the engine implements (expand_preset: steps 0 -> the recipe, a stated count kept)",
+  /still wins/.test(fastNote) && /receipt names what it applied/.test(fastNote)
+);
+check(
+  "the fast button's tooltip promises no adapter either",
+  !/fast recipe: its adapters/.test(deckSrc187) && /fast recipe, applied wherever you have not set/.test(deckSrc187)
+);
+check(
+  "the quality note keeps its claim, which the empty recipe does honour",
+  /Quality is \$\{[^}]*\}'s base recipe: its own step count and no recipe adapters\./.test(deckSrc187)
+);
+
 check("the request sends the sentinel, not the store's raw value", /steps: stepsForRequest\(settings\.steps\)/.test(gwSrc));
 check("the request sends the route-pinned guidance", /cfg: cfgForRequest\(call\.cfg \?\? settings\.cfgScale\)/.test(gwSrc));
 const topBarSrc = readSrc(path.join(frontend, "src", "components", "shell", "TopBar.tsx"));
