@@ -14,6 +14,14 @@ probe can prove the adapters reach it instead of `loras=None`.
      without LoRAs reloads instead of reusing a LoRA-bearing pipeline
   D. the receipt - `feature_outcome` reports `loras_applied`, and a family that
      did not attach them says so in a note instead of pretending
+  E. the attach site (Z-215, Z-223) - a fake loader goes through the REAL
+     `PipelineCache.ensure`, `_profile_pipe` leaves the record of what the memory
+     manager was given on the profile, and the REAL `generate()` (family body
+     stubbed) stamps `loras_applied` from that record: order, name and strength,
+     a copy, the ensure-level decision only as the fallback, an empty record
+     staying empty, and a family's own report kept. Nothing in this group runs a
+     copy of the code under test (QA's mutation pass: 14 of 14 changes to
+     `generate()`, `_profile_pipe` and `ensure` turn it red)
 
 Run:  python tools/ops/probe_lora_backend.py
 """
@@ -61,6 +69,7 @@ def main() -> int:
     print("== Z-114 LoRA backend probe ==")
     import types
     real_offload_module = getattr(engine_bridge, "offload", None)
+    (ROOT / "Temp").mkdir(exist_ok=True)               # a fresh worktree has none
     store = Path(tempfile.mkdtemp(prefix="lora_store_", dir=str(ROOT / "Temp")))
     (store / "style.safetensors").write_bytes(b"stub")
     (store / "detail.safetensors").write_bytes(b"stub")
@@ -298,45 +307,63 @@ def main() -> int:
               outcome_empty["loras_applied"] == [] and any("not attached" in n for n in outcome_empty["notes"]),
               json.dumps(outcome_empty["notes"])[:120])
 
-        # --- Z-223: the stamp reads the attach-site record, not the request ---------------
-        # the handle as ensure leaves it: profile object carrying the attach-site record,
-        # plus the ensure-level decision beside it
-        def stamped_result(handle, request_loras):
-            result = {"frames": []}
-            if isinstance(result, dict) and "loras_applied" not in result:
-                profile = handle.get("offloadobj")
-                recorded = getattr(profile, "_loras_applied", None)
-                if recorded is None:
-                    recorded = handle.get("loras") or []
-                result["loras_applied"] = [{"name": e["name"], "strength": e["strength"]}
-                                           for e in recorded]
-            if job_request.get("loras"):
-                pass
-            return result
+        # --- Z-223: the stamp is produced by the REAL generate(), from the record the REAL _profile_pipe leaves on the profile ----------
+        # (the first version of this section ran a copy of the stamp written in the probe: no change to generate() could turn it red)
+        two = [{"name": "style_b.safetensors", "strength": 0.3, "path": "x/style_b.safetensors"},
+               {"name": "style_a.safetensors", "strength": 0.8, "path": "x/style_a.safetensors"}]     # not in name order
+        want = [{"name": "style_b.safetensors", "strength": 0.3}, {"name": "style_a.safetensors", "strength": 0.8}]
+        seen_kwargs: dict = {}
 
-        job_request = {"loras": [{"name": "STYLE.safetensors", "strength": 9.9}]}   # a fed/reordered mutant answers this
-        attach_site = [{"name": "style.safetensors", "strength": 0.8}]              # what the profile was given
-        handle = {"offloadobj": type("O", (), {"_loras_applied": attach_site})(),
-                  "loras": attach_site}
-        stamped = stamped_result(handle, job_request)
-        check("the stamp reads the attach-site record (not the request, not a reorder)",
-              stamped["loras_applied"] == attach_site
-              and stamped["loras_applied"] != job_request["loras"],
-              json.dumps(stamped["loras_applied"]))
-        # a profile object with NO record falls back to the ensure decision
-        handle_fallback = {"offloadobj": _Profile(), "loras": attach_site}
-        stamped_fb = stamped_result(handle_fallback, job_request)
-        check("without an attach-site record the ensure decision is the fallback",
-              stamped_fb["loras_applied"] == attach_site)
-        # an empty attach-site record is an empty report (a removed stamp would leave the key absent)
+        def plain_profile(pipe, **kwargs):              # the memory manager's call: it writes nothing on the object it returns
+            seen_kwargs.update(kwargs)
+            return _Profile()
+
+        class _TorchWithDtype(_FakeTorchE):
+            bfloat16 = "bf16"
+
+        engine_bridge.prepare_environment = lambda: {"offload": types.SimpleNamespace(profile=plain_profile)}
+        sys.modules["torch"] = _TorchWithDtype
+        try:
+            site = engine_bridge._profile_pipe({"transformer": object()}, loras=two)
+        finally:
+            engine_bridge.prepare_environment = lambda: {"offload": types.SimpleNamespace()}
+            sys.modules["torch"] = _FakeTorchE
+        check("_profile_pipe leaves the attach-site record on the profile it returns: the set it handed over, in order, name and strength",
+              getattr(site, "_loras_applied", None) == want and [a["scale"] for a in (seen_kwargs.get("loras") or [])] == [0.3, 0.8],
+              json.dumps(getattr(site, "_loras_applied", None)))
+
+        def stamped_result(handle, request_loras, family_result=None):
+            """What the real generate() returns for `handle`, the family body stubbed to return `family_result`."""
+            original_family = engine_bridge._generate_family
+            engine_bridge._generate_family = lambda *a, **k: dict(family_result if family_result is not None else {"frames": []})
+            try:
+                return engine_bridge.generate(handle, {"loras": request_loras}, None, lambda *a, **k: None, None, None)
+            finally:
+                engine_bridge._generate_family = original_family
+
+        decision = [{"name": "decision.safetensors", "strength": 0.1}]                                 # what ensure decided: not what the profile was given
+        request = [{"name": "STYLE_REQUEST.safetensors", "strength": 9.9}]                              # what a fed-the-request stamp would answer
+        stamped = stamped_result({"offloadobj": site, "loras": decision}, request)
+        check("generate() stamps the attach-site record: both adapters, in the order the profile got them - not the request's, not ensure's",
+              stamped.get("loras_applied") == want, json.dumps(stamped.get("loras_applied")))
+        check("the stamp is a copy: changing the report does not change the profile's record",
+              stamped.get("loras_applied") is not site._loras_applied
+              and all(x is not y for x, y in zip(stamped.get("loras_applied") or [], site._loras_applied)),
+              "the report and the record share no list and no entry")
+        fallback = stamped_result({"offloadobj": _Profile(), "loras": decision}, request)
+        check("generate(): a profile with no record falls back to ensure's decision (a loader that takes no adapter set)",
+              fallback.get("loras_applied") == decision, json.dumps(fallback.get("loras_applied")))
+
         class _EmptyProfile:
             _loras_applied = []
 
-        handle_empty = {"offloadobj": _EmptyProfile(), "loras": attach_site}
-        stamped_empty = stamped_result(handle_empty, job_request)
-        check("a removed/reordered stamp is caught: the record's order is the report's order",
-              stamped_empty["loras_applied"] == [] and "loras_applied" in stamped_empty,
-              json.dumps(stamped_empty.get("loras_applied")))
+        empty = stamped_result({"offloadobj": _EmptyProfile(), "loras": decision}, request)
+        check("generate(): an EMPTY record is an empty report, with the key present (it does not fall through to ensure's decision)",
+              empty.get("loras_applied") == [] and "loras_applied" in empty, json.dumps(empty.get("loras_applied")))
+        reported = [{"name": "family.safetensors", "strength": 0.5}]
+        kept = stamped_result({"offloadobj": site, "loras": decision}, request, {"frames": [], "loras_applied": reported})
+        check("generate(): what the family body already reported is kept, not overwritten by the stamp",
+              kept.get("loras_applied") == reported, json.dumps(kept.get("loras_applied")))
     finally:
         engine_bridge._LOADERS.clear()
         engine_bridge._LOADERS.update(original_loaders_e)
