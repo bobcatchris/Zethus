@@ -507,7 +507,9 @@ async def run(args) -> int:
                         and int(e.get("step") or 0) >= int(cancel_step or 1)), None)
             if hit:
                 cancel["at"], cancel["trigger"] = time.time(), {k: hit.get(k) for k in ("status", "step", "total_steps", "phase")}
-                cancel["http"], _h, raw = http("POST", f"{base}/api/v1/cancel", {"job_id": job_id})
+                # off the loop too: the driver must stay free to stamp the terminal event the moment
+                # the socket delivers it (the lag is measured from cancel["at"], set before the POST)
+                cancel["http"], _h, raw = await asyncio.to_thread(http, "POST", f"{base}/api/v1/cancel", {"job_id": job_id})
                 cancel["body"] = raw.decode("utf-8", "replace")[:300]
                 print(f"  [cancel] sent at t+{cancel['at'] - t_dispatch:.1f}s on {cancel['trigger']}: HTTP {cancel['http']} {cancel['body']}")
         if time.time() - last_print > 20:
@@ -518,11 +520,16 @@ async def run(args) -> int:
         if any(e["event"] == "vram_violation" for e in mine):
             print("  [vram_violation] " + json.dumps([e for e in mine if e["event"] == "vram_violation"][-1]))
         if int(time.time() - t_dispatch) % 5 == 0:                  # poll the hub record: survives a dropped socket
-            core = core_counters()                                  # Z-143: the native core's own footprint
+            # Z-143 follow-up (found by the Z-112 LTX re-run): both calls below are blocking round
+            # trips (tasklist + two Get-Counter queries ~2.5 s; the hub GET up to 5 s). On the one
+            # asyncio loop they stalled the WS driver, so a terminal event could be stamped up to one
+            # stall late - the 250 ms cancel check read ~2.5 s for a 30 ms unwind. Off the loop, the
+            # driver stamps events as they arrive and the measured lag is the job's own.
+            core = await asyncio.to_thread(core_counters)
             if core.get("pid"):
                 core_samples.append({"t": round(time.time() - t_dispatch, 1), **core})
             try:
-                rec = get_json(f"{base}/api/v1/jobs/{job_id}", timeout=5)
+                rec = await asyncio.to_thread(get_json, f"{base}/api/v1/jobs/{job_id}", timeout=5)
                 if rec.get("status") in ("completed", "failed", "cancelled", "rejected") and terminal is None:
                     terminal = {"event": {"completed": "job_completed", "failed": "job_failed",
                                           "cancelled": "job_cancelled", "rejected": "job_rejected"}[rec["status"]],
