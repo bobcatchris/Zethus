@@ -20,8 +20,10 @@ tree the gateway ran from, never to numbers restated here:
     3. each job says what the leg meant to say (the request block: preset, steps, cfg, adapters, picture), completed, and ran on the Python worker;
     4. each job's `result.preset` is the record the recipe computes for that request: the name, what it applied, the notes, the recipe's adapters in
        attach order, and steps/cfg None exactly where the request's own value stood (the never-overrule rule, read off the record);
-    5. each job rendered the steps that record implies (`result.steps`, the step events, the step times): the recipe's 4 where the request was silent,
-       the request's 12 where it was not;
+    5. each job rendered the steps that record implies (`result.steps`, the denoising events of the receipt's timeline, the denoising step times, and
+       the event count adding up to the timeline): the recipe's 4 where the request was silent, the request's 12 where it was not. Wan 2.2 reports
+       its text encoder's layers and its VAE's tiles as step_progress as well (7 + 4 + 3 events for the 4-step job), so only the group whose status is
+       denoising is a step count;
     6. each job attached what the merge says: `features.loras_applied` is the recipe's pair, then the user's adapter at its strength, in that order;
     7. the memory bar held (judged spill 0.0, no vram_violation, the peak under the cap);
     8. the runner's own verdict is PASS with no red row (its rows now include QA's "the preset record is the expansion the recipe table predicts" and
@@ -30,12 +32,13 @@ tree the gateway ran from, never to numbers restated here:
        fit and refused both seen, the two refusals the row names refused.
 
 This check is a second reader of the same receipts: it recomputes the record from `studio_presets` itself (as the runner does) and adds what the runner
-does not look at: the silence of the request, the step events and step times, the worker route, the session's own facts and the catalogue read.
+does not look at: the silence of the request, the step_progress phases and the denoising step times, the worker route, the session's own facts and the
+catalogue read.
 
-Read, not judged: the table (steps, cfg, adapters, e2e, load, first step, step times, peaks), the verdict counts against the 37 fit / 51 refused the
+Read, not judged: the table (steps, cfg, adapters, e2e, load, when denoising began, the phases, the denoising step times, peaks), the verdict counts against the 37 fit / 51 refused the
 row was filed with (a store that grew is not a failure of the preset), and what each catalogue read cost.
 
-    python preset_check.py --legs legs.json [--root DIR] [--receipts-dir DIR] [--no-receipt]
+    python preset_check.py --legs legs.json [--root DIR] [--receipts-dir DIR] [--no-receipt] [--supersedes RECEIPT --supersedes-why TEXT]
     python preset_check.py --picture OUT.png          # the deterministic dusk-beach start picture (640x384, stdlib only)
     python preset_check.py --read-catalogue OUT.json [--base URL] [--reads 8] [--budget 1200]   # GET /api/v1/models until every LoRA row carries the core's verdict, each read timed
     python preset_check.py --session-info PATH        # session_info.json (before the card is taken): the judge's session row passes on it
@@ -84,6 +87,13 @@ def sha256_file(path: Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def supersedes_record(path: Path, why: str) -> dict:
+    """What a corrected judgement says of the one it replaces: its file, the hash of its bytes, the verdict it gave, and why it is replaced. The earlier
+    receipt stays on disk unedited (letters cite it by name); the corrected one points at it."""
+    body = load_json(path)
+    return {"receipt": Path(path).name, "sha256": sha256_file(path), "verdict": body.get("verdict") if isinstance(body, dict) else None, "why": why}
+
+
 def load_recipe_module(root: Path):
     """studio_presets.py of the tree the gateway ran from: stdlib only (its docstring says torch-free), loaded by path so no package import runs."""
     path = Path(root) / "backend" / "app" / "engine" / "studio_presets.py"
@@ -128,6 +138,33 @@ def attached_pairs(result: dict):
 
 def pairs_match(got, want) -> bool:
     return got is not None and len(got) == len(want) and all(n == wn and same(s, ws) for (n, s), (wn, ws) in zip(got, want))
+
+
+def progress_phases(receipt: dict) -> list[tuple]:
+    """The step_progress groups of the receipt's timeline in order of appearance: (status, phase title, events, first_s, last_s). Wan 2.2 reports its text
+    encoder's layers (status loading), its denoising steps and its VAE's tiles (decoding_vae) all as step_progress, so the event count of a job is not its
+    step count (the first draft of this check assumed it was, and the live recipe job read 14 events for 4 steps: 7 layers, 4 steps, 3 tiles). Only the
+    group whose status is denoising counts steps."""
+    rows = [r for r in (receipt.get("timeline") or []) if isinstance(r, dict) and r.get("event") == "step_progress"]
+    rows.sort(key=lambda r: float(r.get("first_s") or 0.0))
+    return [(str(r.get("status")), str(r.get("phase")), int(r.get("n") or 0), r.get("first_s"), r.get("last_s")) for r in rows]
+
+
+def denoise_times_s(receipt: dict, phases: list[tuple]) -> list[float] | None:
+    """The raw time of each denoising step (the runner keeps one entry per step_progress event, in arrival order, so the denoising groups are a slice of
+    it). None when the receipt carries no times or they do not cover every event the timeline counts."""
+    timing = receipt.get("timing") if isinstance(receipt.get("timing"), dict) else {}
+    raw = timing.get("raw_step_times_ms")
+    times = [float(v) / 1000.0 for v in raw] if isinstance(raw, list) and raw else timing.get("step_times_s")
+    if not isinstance(times, list) or len(times) != sum(n for _s, _p, n, _f, _l in phases):
+        return None
+    out: list[float] = []
+    offset = 0
+    for status, _phase, n, _first, _last in phases:
+        if status == "denoising":
+            out.extend(float(v) for v in times[offset: offset + n])
+        offset += n
+    return out
 
 
 def judge_job(role: str, receipt: dict, doc: dict, mod, picture_digest: str) -> list[tuple[str, bool, str]]:
@@ -183,10 +220,15 @@ def judge_job(role: str, receipt: dict, doc: dict, mod, picture_digest: str) -> 
     # 5. the steps it rendered
     timing = receipt.get("timing") if isinstance(receipt.get("timing"), dict) else {}
     counts = receipt.get("event_counts") if isinstance(receipt.get("event_counts"), dict) else {}
-    step_times = timing.get("step_times_s") if isinstance(timing.get("step_times_s"), list) else []
-    check("the job rendered the steps the record implies (result.steps, the step events and the step times agree)",
-          result.get("steps") == exp["steps"] and counts.get("step_progress") == exp["steps"] and len(step_times) == exp["steps"],
-          f"expected {exp['steps']}: result.steps {result.get('steps')!r}, step_progress events {counts.get('step_progress')!r}, step times {len(step_times)}")
+    phases = progress_phases(receipt)
+    denoise_n = sum(n for status, _p, n, _f, _l in phases if status == "denoising")
+    seen_n = sum(n for _s, _p, n, _f, _l in phases)
+    step_times = denoise_times_s(receipt, phases)
+    check("the job rendered the steps the record implies (result.steps, the denoising events of the timeline and the denoising step times agree; the text encoder's "
+          "layers and the VAE's tiles are step_progress too, in phases of their own)",
+          result.get("steps") == exp["steps"] and denoise_n == exp["steps"] and seen_n == counts.get("step_progress") and step_times is not None,
+          f"expected {exp['steps']}: result.steps {result.get('steps')!r}, denoising events {denoise_n}, phases {[(s, n) for s, _p, n, _f, _l in phases]} "
+          f"({seen_n} of {counts.get('step_progress')!r} step_progress events), denoising step times {None if step_times is None else len(step_times)}")
 
     # 6. the adapters it attached
     got_attach = attached_pairs(result)
@@ -301,22 +343,30 @@ def readings(receipt: dict, mod) -> dict:
     timing = receipt.get("timing") or {}
     vram = receipt.get("vram") or {}
     exp = expected_for(mod, request)
+    phases = progress_phases(receipt)
+    denoising = [p for p in phases if p[0] == "denoising"]
+    times = denoise_times_s(receipt, phases)
     return {"job_id": receipt.get("job_id"), "steps": result.get("steps"), "cfg_recorded": (result.get("preset") or {}).get("cfg"), "cfg_in_effect": exp["cfg"],
             "preset": result.get("preset"), "attached": attached_pairs(result), "end_to_end_s": timing.get("end_to_end_s"), "load_s": result.get("load_s"),
-            "first_step_s": timing.get("first_step_after_dispatch_s"), "step_times_s": timing.get("step_times_s"),
+            "first_denoise_s": denoising[0][3] if denoising else None, "step_times_s": [round(v, 3) for v in times] if times else None,
+            "phases": [{"status": s, "phase": p, "events": n, "first_s": f, "last_s": l} for s, p, n, f, l in phases],
             "peak_dedicated_mb": vram.get("peak_dedicated_mb"), "peak_shared_spill_mb": vram.get("peak_shared_spill_mb"),
             "peak_pinned_held_mb": vram.get("peak_pinned_held_mb"), "clip": result.get("output_file"), "runner_verdict": receipt.get("verdict")}
 
 
 def table(report: dict) -> list[str]:
-    lines = [f"  {'job':<8} {'steps':>5} {'cfg':>5}  {'attached adapters (attach order)':<64} {'e2e s':>7} {'load s':>7} {'1st step':>8} {'dedicated':>9} {'spill':>6}"]
+    lines = [f"  {'job':<8} {'steps':>5} {'cfg':>5}  {'attached adapters (attach order)':<64} {'e2e s':>7} {'load s':>7} {'denoise at':>10} {'dedicated':>9} {'spill':>6}"]
     for role in LEGS:
         rd = (report.get("jobs") or {}).get(role)
         if not rd:
             continue
         attached = ", ".join(f"{str(n)[:26]}@{s:g}" if isinstance(s, (int, float)) else str(n) for n, s in (rd.get("attached") or [])) or "-"
         lines.append(f"  {role:<8} {str(rd.get('steps')):>5} {str(rd.get('cfg_in_effect')):>5}  {attached[:64]:<64} {str(rd.get('end_to_end_s')):>7} {str(rd.get('load_s')):>7} "
-                     f"{str(rd.get('first_step_s')):>8} {str(rd.get('peak_dedicated_mb')):>9} {str(rd.get('peak_shared_spill_mb')):>6}")
+                     f"{str(rd.get('first_denoise_s')):>10} {str(rd.get('peak_dedicated_mb')):>9} {str(rd.get('peak_shared_spill_mb')):>6}")
+        for ph in rd.get("phases") or []:
+            lines.append(f"  {'':<8} {ph.get('events')!s:>5} x {ph.get('phase')} ({ph.get('status')}) from {ph.get('first_s')} s to {ph.get('last_s')} s")
+        if rd.get("step_times_s"):
+            lines.append(f"  {'':<8} denoising step times (s): {rd['step_times_s']}")
     return lines
 
 
@@ -462,13 +512,20 @@ def _synthetic(mod, root: Path, picture: dict) -> tuple[dict, dict, dict]:
         request["image_b64"] = f"<start.png: {picture['bytes']} bytes, sha256 {picture['sha256'][:12]}>"
         exp = expected_for(mod, request)
         steps = exp["steps"]
+        layers, tiles = 7, 3                       # the live wan22 job read 7 text-encoder layers, its denoising steps and 3 VAE tiles: all of them step_progress
+        events_s = [0.5] * layers + [30.0] + [6.0] * (steps - 1) + [2.0] * tiles
         receipts[role] = {
             "receipt": "zethus.generation-proof/v1", "created": f"2026-10-31T15:{10 + 20 * n:02d}:00", "base": "http://127.0.0.1:31100", "request": request,
             "job_id": f"zethus_job_synth{role}", "outcome": "job_completed", "error": None,
-            "timing": {"end_to_end_s": 240.0 - 30 * n, "dispatch_to_started_s": 0.4, "first_step_after_dispatch_s": 120.0, "denoise_span_s": 50.0,
-                       "step_times_s": [30.0] + [6.0] * (steps - 1), "worker_wall_s": 230.0},
+            "timing": {"end_to_end_s": 240.0 - 30 * n, "dispatch_to_started_s": 0.4, "first_step_after_dispatch_s": 20.0, "denoise_span_s": 50.0,
+                       "step_times_s": events_s, "raw_step_times_ms": [round(v * 1000.0, 1) for v in events_s], "worker_wall_s": 230.0},
             "vram": {"cap_mb": 20876.0, "shared_limit_mb": 0.0, "peak_dedicated_mb": 9100.0, "peak_shared_spill_mb": 0.0, "peak_pinned_held_mb": 640.0},
-            "event_counts": {"snapshot": 1, "job_started": 1, "vram": 40, "step_progress": steps, "job_completed": 1, "job_released": 1},
+            "event_counts": {"snapshot": 1, "job_started": 1, "vram": 40, "step_progress": layers + steps + tiles, "job_completed": 1, "job_released": 1},
+            "timeline": [{"event": "job_started", "first_s": 2.4, "last_s": 2.4, "n": 1},
+                         {"event": "step_progress", "status": "loading", "phase": "Encoding Text Prompt", "first_s": 20.0, "last_s": 23.0, "n": layers},
+                         {"event": "step_progress", "status": "denoising", "phase": "Denoising", "first_s": 38.0, "last_s": 38.0 + 6.0 * steps, "n": steps},
+                         {"event": "step_progress", "status": "decoding_vae", "phase": "VAE Decoding", "first_s": 100.0, "last_s": 104.0, "n": tiles},
+                         {"event": "job_completed", "first_s": 105.0, "last_s": 105.0, "n": 1}],
             "result": {"family": FAMILY, "seed": SEED, "steps": steps, "frames": FRAMES, "width": 640, "height": 384, "load_s": 95.0, "execution_mode": "legacy",
                        "output_file": f"S:\\Zethus\\outputs\\videos\\synth_{role}.mp4",
                        "features": {"loras_applied": [{"name": nm, "strength": st} for nm, st in exp["attach"]], "notes": []},
@@ -595,10 +652,55 @@ def self_test() -> int:
         run("a control record that says the recipe's cfg won also breaks the never-overrule rule", set_preset("control", "cfg", 1.0), "control: the never-overrule rule")
         run("a control record that lists the user's adapter among the recipe's is refused",
             lambda d, r, m: r["control"]["result"]["preset"]["loras"].append({"name": CONTROL_LORA, "strength": 0.7}), "control: the never-overrule rule")
+        def denoising_group(role, **fields):
+            def mutate(d, r, m):
+                next(g for g in r[role]["timeline"] if g.get("status") == "denoising").update(fields)
+            return mutate
+
+        def split_denoising(d, r, m):                       # a two-pass model reports its denoising in two groups: still one count
+            timeline = r["control"]["timeline"]
+            group = next(x for x in timeline if x.get("status") == "denoising")
+            half = group["n"] // 2
+            second = {**group, "phase": "Denoising pass 2", "first_s": group["first_s"] + 1.0, "n": group["n"] - half}
+            group["n"] = half
+            timeline.insert(timeline.index(group) + 1, second)
+
         run("a recipe job that rendered the request-less default of 8 steps is refused", set_result("recipe", "steps", 8), "recipe: the job rendered the steps")
-        run("a recipe job whose step events say 8 is refused", lambda d, r, m: r["recipe"]["event_counts"].update(step_progress=8), "recipe: the job rendered the steps")
-        run("a recipe job whose step times are missing is refused", lambda d, r, m: r["recipe"]["timing"].update(step_times_s=[]), "recipe: the job rendered the steps")
+        run("a recipe job whose denoising events say 8 is refused", denoising_group("recipe", n=8), "recipe: the job rendered the steps")
+        run("a control job whose denoising events say the recipe's 4 is refused", denoising_group("control", n=4), "control: the job rendered the steps")
+        run("a recipe job whose event count does not add up to its timeline is refused", lambda d, r, m: r["recipe"]["event_counts"].update(step_progress=8), "recipe: the job rendered the steps")
+        run("a recipe job whose step times are missing is refused", lambda d, r, m: r["recipe"]["timing"].update(step_times_s=[], raw_step_times_ms=[]), "recipe: the job rendered the steps")
+        run("a recipe job whose step times do not cover its events is refused",
+            lambda d, r, m: r["recipe"]["timing"].update(raw_step_times_ms=r["recipe"]["timing"]["raw_step_times_ms"][:-1]), "recipe: the job rendered the steps")
         run("a control job that rendered the recipe's 4 steps is refused", set_result("control", "steps", 4), "control: the job rendered the steps")
+        run("a job with no timeline at all is refused", lambda d, r, m: r["recipe"].pop("timeline"), "recipe: the job rendered the steps")
+        run("a denoising count split over two groups (a two-pass model) still adds up", split_denoising, None)
+
+        def consistent_denoising(role, n):                  # every step number agrees with the others and none with the record: only the denoising count can tell
+            def mutate(d, r, m):
+                receipt = r[role]
+                next(g for g in receipt["timeline"] if g.get("status") == "denoising")["n"] = n
+                events_s = [0.5] * 7 + [6.0] * n + [2.0] * 3
+                receipt["timing"].update(step_times_s=events_s, raw_step_times_ms=[v * 1000.0 for v in events_s])
+                receipt["event_counts"]["step_progress"] = 7 + n + 3
+            return mutate
+
+        run("a recipe job whose step numbers all agree with each other and not with the record (8 denoising steps) is refused", consistent_denoising("recipe", 8),
+            "recipe: the job rendered the steps")
+        run("a control job that denoised the recipe's 4 steps in a self-consistent receipt is refused", consistent_denoising("control", 4), "control: the job rendered the steps")
+        run("a timeline that lists its groups out of order is judged the same", lambda d, r, m: r["control"]["timeline"].reverse(), None)
+        reordered = copy.deepcopy(receipts0)
+        reordered["control"]["timeline"].reverse()
+        _checks, reordered_report = judge(doc0, reordered, models0, mod, digest)
+        verdict("the denoising step times are the slice of the receipt's event times that belongs to the denoising group",
+                base_report["jobs"]["recipe"]["step_times_s"] == [30.0] + [6.0] * 3 and base_report["jobs"]["control"]["step_times_s"] == [30.0] + [6.0] * (CONTROL_STEPS - 1),
+                f"{base_report['jobs']['recipe']['step_times_s']}")
+        verdict("the same slice is read when the timeline lists its groups out of order (the groups are put in order of first_s)",
+                reordered_report["jobs"]["control"]["step_times_s"] == base_report["jobs"]["control"]["step_times_s"], f"{reordered_report['jobs']['control']['step_times_s']}")
+        verdict("the readings carry the phases in order, the text encoder's layers, the denoising steps and the VAE's tiles, and when denoising began",
+                [p["status"] for p in base_report["jobs"]["recipe"]["phases"]] == ["loading", "denoising", "decoding_vae"]
+                and [p["events"] for p in base_report["jobs"]["recipe"]["phases"]] == [7, 4, 3] and base_report["jobs"]["recipe"]["first_denoise_s"] == 38.0,
+                f"{base_report['jobs']['recipe']['phases']}")
 
         def loras(role, edit):
             def mutate(d, r, m):
@@ -732,6 +834,51 @@ def self_test() -> int:
             verdict(f"a session_info.json with {label} is refused before the card is taken", not check_session_info(info)[0])
         verdict("a session_info.json that is not an object is refused", not check_session_info([])[0])
 
+        # a corrected judgement names the one it replaces (and the command line end to end, on the clean synthetic session)
+        old_receipt = tmp_path / "20261031-000000_z247_preset_check_fail.json"
+        old_receipt.write_text(json.dumps({"verdict": "FAIL", "checks": []}), encoding="utf-8")
+        why = "the first judge counted every step_progress event as a step"
+        record = supersedes_record(old_receipt, why)
+        verdict("a corrected judgement names the receipt it supersedes: its file, the hash of its bytes, the verdict it gave and why",
+                record == {"receipt": old_receipt.name, "sha256": sha256_file(old_receipt), "verdict": "FAIL", "why": why}, f"{record}")
+        this_file = str(Path(__file__).resolve())
+        for label, argv in (("--supersedes without its reason", ["--legs", "x.json", "--supersedes", str(old_receipt)]),
+                            ("a reason without the receipt it is for", ["--legs", "x.json", "--supersedes-why", "because"]),
+                            ("--supersedes naming no file", ["--legs", "x.json", "--supersedes", str(tmp_path / "none.json"), "--supersedes-why", "because"])):
+            proc = subprocess.run([sys.executable, this_file, *argv], capture_output=True, text=True, timeout=60)
+            verdict(f"{label} is refused as a usage error (exit 2) before anything is read", proc.returncode == 2, (proc.stderr or proc.stdout)[-200:])
+        leg_files = {}
+        for role in LEGS:
+            leg_files[role] = tmp_path / f"{role}.json"
+            leg_files[role].write_text(json.dumps(receipts0[role]), encoding="utf-8")
+        catalogue_file = tmp_path / "catalogue.json"
+        catalogue_file.write_text(json.dumps({"reads": doc0["models"]["reads"], "models": models0["models"]}), encoding="utf-8")
+        legs_doc = {**copy.deepcopy(doc0), "models": {"path": str(catalogue_file)}, "legs": [{"id": r, "exit": 0, "receipt": str(leg_files[r])} for r in LEGS]}
+        (tmp_path / "legs.json").write_text(json.dumps(legs_doc), encoding="utf-8")
+        out_dir = tmp_path / "receipts_out"
+        proc = subprocess.run([sys.executable, this_file, "--legs", str(tmp_path / "legs.json"), "--root", str(ROOT), "--receipts-dir", str(out_dir),
+                               "--supersedes", str(old_receipt), "--supersedes-why", why], capture_output=True, text=True, timeout=120)
+        written = sorted(out_dir.glob("*_z247_preset_check_*.json")) if out_dir.is_dir() else []
+        body = load_json(written[0]) if len(written) == 1 else {}
+        verdict("the command line judges the clean synthetic session end to end: exit 0, one receipt, verdict PASS, both sources hashed", proc.returncode == 0 and len(written) == 1
+                and body.get("verdict") == "PASS" and {k: v.get("sha256") for k, v in (body.get("sources") or {}).items()} == {r: sha256_file(leg_files[r]) for r in LEGS},
+                (proc.stdout + proc.stderr)[-300:])
+        verdict("that receipt carries the supersedes block, and the superseded receipt is left where it was, byte for byte",
+                body.get("supersedes") == record and old_receipt.is_file() and sha256_file(old_receipt) == record["sha256"], f"{body.get('supersedes')}")
+        bad_receipt = copy.deepcopy(receipts0["recipe"])
+        bad_receipt["result"]["steps"] = 8
+        (tmp_path / "recipe_bad.json").write_text(json.dumps(bad_receipt), encoding="utf-8")
+        bad_doc = {**legs_doc, "legs": [{"id": "recipe", "exit": 0, "receipt": str(tmp_path / "recipe_bad.json")}, {"id": "control", "exit": 0, "receipt": str(leg_files["control"])}]}
+        (tmp_path / "legs_bad.json").write_text(json.dumps(bad_doc), encoding="utf-8")
+        out_bad = tmp_path / "receipts_bad"
+        proc = subprocess.run([sys.executable, this_file, "--legs", str(tmp_path / "legs_bad.json"), "--root", str(ROOT), "--receipts-dir", str(out_bad)],
+                              capture_output=True, text=True, timeout=120)
+        written_bad = sorted(out_bad.glob("*_z247_preset_check_fail.json")) if out_bad.is_dir() else []
+        body_bad = load_json(written_bad[0]) if len(written_bad) == 1 else {}
+        verdict("the command line refuses a session whose recipe job rendered 8 steps: exit 1, one receipt named for the FAIL, saying FAIL, with no supersedes block it was not asked for",
+                proc.returncode == 1 and len(written_bad) == 1 and body_bad.get("verdict") == "FAIL" and "supersedes" not in body_bad
+                and any(c.get("ok") is False and "the job rendered the steps" in c.get("name", "") for c in body_bad.get("checks") or []), (proc.stdout + proc.stderr)[-300:])
+
         # the session script: parse, and its dry run (no lease, no process, no file)
         script = HERE / "preset_session.ps1"
         if script.is_file():
@@ -789,8 +936,15 @@ def main() -> int:
     ap.add_argument("--budget", type=float, default=1200.0, help="no new catalogue read starts after this many seconds (default %(default)s: the card is leased while it runs)")
     ap.add_argument("--session-info", type=Path, metavar="PATH", help="judge session_info.json (written before the card is taken): every name the judge reads is there and the session row passes; "
                                                                       "exit 0 when it does")
+    ap.add_argument("--supersedes", type=Path, metavar="RECEIPT", help="with --legs: the earlier aggregate receipt this judgement replaces; it is named in the new receipt with the hash of its "
+                                                                       "bytes and the verdict it gave, and left where it is (needs --supersedes-why)")
+    ap.add_argument("--supersedes-why", metavar="TEXT", help="why the earlier receipt is replaced (a judge that was wrong, a gateway fault since fixed)")
     ap.add_argument("--self-test", action="store_true", help="synthetic receipts: the clean set passes, each fault is caught")
     args = ap.parse_args()
+    if bool(args.supersedes) != bool(args.supersedes_why):
+        ap.error("--supersedes and --supersedes-why go together (a correction says what it corrects and why)")
+    if args.supersedes and not args.supersedes.is_file():
+        ap.error(f"--supersedes: {args.supersedes} is not a file")
     if args.self_test:
         return self_test()
     if args.session_info:
@@ -838,6 +992,8 @@ def main() -> int:
                "session": {k: doc.get(k) for k in ("head", "core_built_from", "core_freshness_exit", "core_sources_clean", "dirty_files_under_backend", "runner_dirty", "code_changed_during", "start_picture")},
                "sources": {leg["id"]: {"receipt": leg.get("receipt"), "sha256": sha256_file(Path(leg["receipt"])), "runner_exit": leg.get("exit")} for leg in doc["legs"]},
                "readings": report, "checks": [{"name": n, "ok": o, "detail": d} for n, o, d in checks], "verdict": "PASS" if ok else "FAIL"}
+    if args.supersedes:
+        out_doc["supersedes"] = supersedes_record(args.supersedes, args.supersedes_why)
     if not args.no_receipt:
         out = args.receipts_dir or ROOT / "outputs" / "receipts"
         out.mkdir(parents=True, exist_ok=True)
