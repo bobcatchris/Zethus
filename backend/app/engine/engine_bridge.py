@@ -2233,6 +2233,63 @@ class HybridStagingRefused(RuntimeError):
     routes: a benchmark that delegates its text stage is not measuring one backend)."""
 
 
+class _PrestageClock:
+    """Per-phase wall-clock milliseconds for a hybrid pre-stage (Z-112 item 4, Cursor
+    19:38: about 10 s of every hybrid job sat between ``route_selected`` and the core
+    handoff named by no receipt field - the candidates were the encoder load, the
+    staging writes and the VRAM flush, so each gets its own named phase). Spans are
+    mutually exclusive, so ``total_ms >= sum(phases_ms)`` holds; a callee's own
+    refinement of a span (the encoder's load share of the encode wall) is a
+    :meth:`subshare`, never a phase."""
+
+    SCHEMA = "zethus.prestage_breakdown/1"
+
+    def __init__(self) -> None:
+        self.phases_ms: dict[str, float] = {}
+        self.subshares_ms: dict[str, float] = {}
+        self._all_started = time.perf_counter()
+
+    @staticmethod
+    def _key(name: str) -> str:
+        """Every phase is a millisecond value, so the suffix is normalized on:
+        ``span("encode")`` and ``subshare("encode_ms", ...)`` name the same key."""
+        return name if name.endswith("_ms") else f"{name}_ms"
+
+    def span(self, name: str) -> "_PrestageSpan":
+        return _PrestageSpan(self, self._key(name))
+
+    def subshare(self, name: str, value_ms: float) -> None:
+        """A duration a callee reports inside a span (the encoder's load share)."""
+        key = self._key(name)
+        self.subshares_ms[key] = round(self.subshares_ms.get(key, 0.0) + float(value_ms), 1)
+
+    def measured(self, name: str, value_ms: float) -> None:
+        """An additive phase duration measured outside a span."""
+        key = self._key(name)
+        self.phases_ms[key] = round(self.phases_ms.get(key, 0.0) + float(value_ms), 1)
+
+    def breakdown(self) -> dict:
+        return {"schema": self.SCHEMA,
+                "total_ms": round((time.perf_counter() - self._all_started) * 1000.0, 1),
+                "phases_ms": dict(sorted(self.phases_ms.items())),
+                "subshares_ms": dict(sorted(self.subshares_ms.items()))}
+
+
+class _PrestageSpan:
+    """One timed prestage phase: ``with clock.span("encode"):``."""
+
+    def __init__(self, clock: _PrestageClock, name: str) -> None:
+        self._clock, self._name, self._started = clock, name, None
+
+    def __enter__(self) -> "_PrestageSpan":
+        self._started = time.perf_counter()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        if self._started is not None:
+            self._clock.measured(self._name, (time.perf_counter() - self._started) * 1000.0)
+
+
 def _flush_worker_vram(note=None) -> dict:
     """Release the resident pipeline and flush VRAM, in the order the directive names.
     Torch is imported lazily: this runs in the worker process, never in the gateway."""
@@ -2302,6 +2359,9 @@ def _encode_text_only(family: str, prompt: str, negative: str, note=None) -> dic
     spec = FAMILY_SPECS[family]
     gemma_file = _ck(spec["files"]["text_encoder"])
 
+    # the load-vs-run split the prestage breakdown names (Z-112 item 4): on a fresh
+    # worker the load is the cost, on a warm one the encode is
+    load_started = time.perf_counter()
     prepare_environment()
     config.set_profile_for_kind(spec.get("kind", "video"))
     from models.ltx2.ltx_core.text_encoders.gemma.encoders.base_encoder import build_gemma_text_encoder  # noqa: PLC0415
@@ -2316,6 +2376,7 @@ def _encode_text_only(family: str, prompt: str, negative: str, note=None) -> dic
         torch.set_default_device(previous_device)
     encoder.eval().requires_grad_(False)
     offload = _profile_pipe({"text_encoder": encoder}, None)
+    encoder_load_ms = round((time.perf_counter() - load_started) * 1000.0, 1)
 
     try:
         with torch.no_grad():
@@ -2337,7 +2398,8 @@ def _encode_text_only(family: str, prompt: str, negative: str, note=None) -> dic
     return {"text_hidden_states": positive, "text_attention_mask": mask,
             "negative_text_hidden_states": negative_pair[0],
             "negative_text_attention_mask": negative_pair[1],
-            "prompt": prompt, "negative_prompt": negative, "family": family}
+            "prompt": prompt, "negative_prompt": negative, "family": family,
+            "encoder_load_ms": encoder_load_ms}
 
 
 def _encode_text_hidden_states_worker(job: dict, note=None) -> dict:
@@ -2366,10 +2428,12 @@ def _encode_text_hidden_states_worker(job: dict, note=None) -> dict:
         positive, mask = stack_text_states(encoder.encode_raw(prompt, padding_side="left"))
         negative_pair = (stack_text_states(encoder.encode_raw(negative, padding_side="left"))
                          if negative else (None, None))
+    # the encoder is already resident here, so its load share is zero
     return {"text_hidden_states": positive, "text_attention_mask": mask,
             "negative_text_hidden_states": negative_pair[0],
             "negative_text_attention_mask": negative_pair[1],
-            "prompt": prompt, "negative_prompt": negative, "family": family}
+            "prompt": prompt, "negative_prompt": negative, "family": family,
+            "encoder_load_ms": 0.0}
 
 
 def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=None,
@@ -2410,41 +2474,56 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
     directory = staging.stage_dir(root, job_id)
     note = None if emit is None else (lambda message: emit({"event": "model_load",
                                                             "job_id": job_id, "phase": message}))
-    states = (encode or _encode_text_hidden_states_worker)(job, note)
-    import numpy as np                                                # noqa: PLC0415
-    positive = np.asarray(states["text_hidden_states"], dtype="<f4")
-    tensors = {"hidden_states": positive}
-    if states.get("text_attention_mask") is not None:
-        tensors["attention_mask"] = np.asarray(states["text_attention_mask"], dtype="<f4")
-    write = staging.write_safetensors(directory / "text_hidden_states.safetensors", tensors)
-    result = {"text_hidden_states_path": write["path"],
-              # the route's own split when the dispatch hands it in (the text pre-stage
-              # can only ever own the encoder side, so a post-stage component here would
-              # be a manifest lie - but the list still comes from the route, not code)
-              "hybrid_components": [c for c in (hybrid_components or [HYBRID_TEXT_ENCODER])
-                                    if c in (HYBRID_TEXT_ENCODER,)] or [HYBRID_TEXT_ENCODER],
-              "staging": {"dir": str(directory),
-                          "text_hidden_states": {"shape": list(positive.shape),
-                                                 "sha256": write["sha256"],
-                                                 "bytes": write["bytes"]},
-                          "prompt": states.get("prompt"), "family": states.get("family")}}
-    negative = states.get("negative_text_hidden_states")
-    if negative is not None:
-        negative = np.asarray(negative, dtype="<f4")
-        negative_tensors = {"hidden_states": negative}
-        if states.get("negative_text_attention_mask") is not None:
-            negative_tensors["attention_mask"] = np.asarray(
-                states["negative_text_attention_mask"], dtype="<f4")
-        write_n = staging.write_safetensors(directory / "negative_text_hidden_states.safetensors",
-                                            negative_tensors)
-        result["negative_text_hidden_states_path"] = write_n["path"]
-        result["staging"]["negative_text_hidden_states"] = {"shape": list(negative.shape),
-                                                           "sha256": write_n["sha256"],
-                                                           "bytes": write_n["bytes"]}
-    kept = (directory / "manifest.json")
-    kept.write_text(json.dumps({"job_id": job_id, **result["staging"]}, indent=2), encoding="utf-8")
+    clock = _PrestageClock()
+    with clock.span("encode"):
+        states = (encode or _encode_text_hidden_states_worker)(job, note)
+    # the encoder's own load share, when the real path reported one (an injected probe
+    # encoder does not; the span above still names the whole encode wall)
+    reported_load = states.pop("encoder_load_ms", None)
+    if reported_load is not None:
+        clock.subshare("encoder_load_ms", reported_load)
+    with clock.span("stage_write"):
+        import numpy as np                                            # noqa: PLC0415
+        positive = np.asarray(states["text_hidden_states"], dtype="<f4")
+        tensors = {"hidden_states": positive}
+        if states.get("text_attention_mask") is not None:
+            tensors["attention_mask"] = np.asarray(states["text_attention_mask"], dtype="<f4")
+        write = staging.write_safetensors(directory / "text_hidden_states.safetensors", tensors)
+        result = {"text_hidden_states_path": write["path"],
+                  # the route's own split when the dispatch hands it in (the text pre-stage
+                  # can only ever own the encoder side, so a post-stage component here would
+                  # be a manifest lie - but the list still comes from the route, not code)
+                  "hybrid_components": [c for c in (hybrid_components or [HYBRID_TEXT_ENCODER])
+                                        if c in (HYBRID_TEXT_ENCODER,)] or [HYBRID_TEXT_ENCODER],
+                  "staging": {"dir": str(directory),
+                              "text_hidden_states": {"shape": list(positive.shape),
+                                                     "sha256": write["sha256"],
+                                                     "bytes": write["bytes"]},
+                              "prompt": states.get("prompt"), "family": states.get("family")}}
+        negative = states.get("negative_text_hidden_states")
+        if negative is not None:
+            negative = np.asarray(negative, dtype="<f4")
+            negative_tensors = {"hidden_states": negative}
+            if states.get("negative_text_attention_mask") is not None:
+                negative_tensors["attention_mask"] = np.asarray(
+                    states["negative_text_attention_mask"], dtype="<f4")
+            write_n = staging.write_safetensors(directory / "negative_text_hidden_states.safetensors",
+                                                negative_tensors)
+            result["negative_text_hidden_states_path"] = write_n["path"]
+            result["staging"]["negative_text_hidden_states"] = {"shape": list(negative.shape),
+                                                               "sha256": write_n["sha256"],
+                                                               "bytes": write_n["bytes"]}
+        kept = (directory / "manifest.json")
+        kept.write_text(json.dumps({"job_id": job_id, **result["staging"]}, indent=2), encoding="utf-8")
     # stage first, then free: the core is handed the job only after the VRAM is back
-    result["flush"] = (flush or _flush_worker_vram)(note)
+    with clock.span("flush"):
+        result["flush"] = (flush or _flush_worker_vram)(note)
+    result["prestage_breakdown"] = clock.breakdown()
+    if note is not None:
+        phases = result["prestage_breakdown"]["phases_ms"]
+        note("prestage breakdown: " + ", ".join(f"{name} {value:g} ms"
+                                                for name, value in phases.items())
+             + f" (total {result['prestage_breakdown']['total_ms']:g} ms)")
     return result
 
 
@@ -2492,7 +2571,9 @@ def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | Non
                                  hybrid_components=tuple(decision.hybrid_components) or None)
         job = {**job, **staged}
     from .ipc import ZethusCoreClient
+    connect_started = time.perf_counter()
     client = ZethusCoreClient.connect()
+    core_connect_ms = round((time.perf_counter() - connect_started) * 1000.0, 1)
     try:
         result = client.run_generate(job, emit=emit, cancel_flag=cancel_flag)
     finally:
@@ -2513,7 +2594,14 @@ def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | Non
         result = {**result, "execution_mode": "hybrid",
                   "hybrid_components": components, "component_routes": routes,
                   "staging": staged.get("staging"),
-                  "staging_flush": staged.get("flush")}
+                  "staging_flush": staged.get("flush"),
+                  # Z-112 item 4 (Cursor 19:38): the prestage wall is named, not lost
+                  # between route_selected and the core handoff; the pipe connect rides
+                  # beside it (the handoff's other unnamed cost)
+                  "prestage_breakdown": {**staged.get("prestage_breakdown", {}),
+                                         "core_connect_ms": core_connect_ms}}
+    elif result is not None:
+        result["core_connect_ms"] = core_connect_ms
     if result and not result.get("video_url") and result.get("output_file"):
         from pathlib import Path
         out = Path(result["output_file"])

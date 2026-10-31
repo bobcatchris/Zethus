@@ -28,6 +28,11 @@ engine draws with):
      tags, both noise tensors and the manifest, refuses misaligned material,
      and the handoff spec carries the v1.2 refs; a full dispatch through the
      mock core routes hybrid and receipts it
+  I. prestage timing (Z-112 item 4, Cursor 19:38) - the prestage wall is named
+     per phase (encoder load, encode, noise draw, stage writes, VRAM flush),
+     the total covers the named phases, a mock encoder without a self-reported
+     split still yields the breakdown, and the dispatch receipt adds the pipe
+     connect
 
 Run:  python tools/ops/probe_hybrid_prestage.py
 """
@@ -590,6 +595,95 @@ def section_h3_prestage() -> None:
     shutil.rmtree(staged["staging"]["dir"], ignore_errors=True)
 
 
+def section_prestage_timing() -> None:
+    """Z-112 item 4 (Cursor 19:38): about 10 s of every hybrid job sat between
+    route_selected and the core handoff named by no receipt field. The prestage now
+    names its phases - the encoder load, the encode, the noise draw, the staging
+    writes and the VRAM flush - and the dispatch adds the pipe connect."""
+    import shutil
+
+    import numpy as np
+    from app.engine import engine_bridge, h3_hybrid
+
+    def timed_encode(job, note=None, items=()):
+        time.sleep(0.03)
+        return {"context": np.ones((1, 6, 8), dtype="<u2"),
+                "token_tags": np.ones((1, 6), dtype="<i8"),
+                "prompt": job.get("prompt"), "family": "h3_fl2va",
+                # the load share the real standalone load reports (Z-112 item 4)
+                "encoder_load_ms": 5.0}
+
+    def quiet_encode(job, note=None, items=()):
+        return {"context": np.ones((1, 6, 8), dtype="<u2"),
+                "token_tags": np.ones((1, 6), dtype="<i8"),
+                "prompt": job.get("prompt"), "family": "h3_fl2va"}
+
+    def slow_flush(note=None):
+        time.sleep(0.02)
+        return {"pipelines_released": 0, "gc_collected": True, "cache_emptied": False}
+
+    def quiet_draw(seed, geometry, shapes=None):
+        return {"video_noise": np.zeros((1, 24, geometry["latent_t"], geometry["latent_h"],
+                                         geometry["latent_w"]), dtype="<f4"),
+                "audio_noise": np.zeros((1, 32, 2, geometry["audio_t"]), dtype="<f4"),
+                "condition_noises": []}
+
+    job = {"job_id": "h3_pre_timing", "model_id": "MiniMax-H3-FL2VA_int8_convrot",
+           "prompt": "a paper lantern rises", "resolution": "832x480",
+           "frames": 22, "steps": 8, "seed": 1234}
+    base = dict(emit=lambda e: None, draw=quiet_draw, flush=slow_flush,
+                conditions=[], staging_root=ROOT)
+    staged = h3_hybrid.h3_prestage(job, encode=timed_encode, **base)
+    breakdown = staged.get("prestage_breakdown") or {}
+    phases = breakdown.get("phases_ms") or {}
+    check("the h3 prestage attaches a per-phase breakdown with the schema tag",
+          breakdown.get("schema") == "zethus.prestage_breakdown/1"
+          and set(phases) == {"encode_ms", "noise_draw_ms", "stage_write_ms", "flush_ms"}
+          and (breakdown.get("subshares_ms") or {}).get("encoder_load_ms") == 5.0,
+          json.dumps(breakdown))
+    check("encode_ms is the measured wall of the encode call and the load share sits inside it",
+          phases.get("encode_ms", 0.0) >= 30.0
+          and 0.0 < (breakdown.get("subshares_ms") or {}).get("encoder_load_ms", 0.0)
+          <= phases.get("encode_ms", 0.0),
+          f"encode_ms {phases.get('encode_ms')} / load subshare "
+          f"{(breakdown.get('subshares_ms') or {}).get('encoder_load_ms')}")
+    check("the flush phase measures the injected flush's own wall",
+          phases.get("flush_ms", 0.0) >= 20.0, f"flush_ms {phases.get('flush_ms')}")
+    check("the breakdown total covers every named phase (subshares are refinements, not additions)",
+          breakdown.get("total_ms", 0.0) >= sum(phases.values()) - 0.05,
+          f"total {breakdown.get('total_ms')} vs named sum {round(sum(phases.values()), 1)}")
+    # an encoder that does not report its own split (a mock) must not break the breakdown
+    staged_quiet = h3_hybrid.h3_prestage(job, encode=quiet_encode, **base)
+    quiet_breakdown = staged_quiet.get("prestage_breakdown") or {}
+    check("an encoder with no self-reported split still yields a breakdown, without the load subshare",
+          quiet_breakdown.get("schema") == "zethus.prestage_breakdown/1"
+          and quiet_breakdown.get("subshares_ms") == {} and "encode_ms" in (quiet_breakdown.get("phases_ms") or {}),
+          json.dumps(quiet_breakdown))
+
+    # the Z-110 (LTX/Gemma) text pre-stage names the same three candidates
+    def z110_encode(job, note=None):
+        return {"text_hidden_states": np.ones((1, 4, 8), dtype="<f4"),
+                "negative_text_hidden_states": np.zeros((1, 4, 8), dtype="<f4"),
+                "prompt": job.get("prompt"), "family": "ltx25_distilled"}
+
+    ltx = engine_bridge.hybrid_prestage(
+        {"job_id": "ltx_pre_timing", "model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
+         "prompt": "waves against a sea wall", "steps": 8, "seed": 7},
+        emit=None, encode=z110_encode, flush=slow_flush, staging_root=ROOT)
+    ltx_breakdown = ltx.get("prestage_breakdown") or {}
+    ltx_phases = ltx_breakdown.get("phases_ms") or {}
+    check("the Z-110 text pre-stage attaches the same breakdown (encode, stage_write, flush)",
+          ltx_breakdown.get("schema") == "zethus.prestage_breakdown/1"
+          and {"encode_ms", "stage_write_ms", "flush_ms"} <= set(ltx_phases)
+          and ltx_breakdown.get("total_ms", 0.0) >= sum(ltx_phases.values()) - 0.05,
+          json.dumps(ltx_breakdown))
+    for directory in (staged.get("staging", {}).get("dir"),
+                      staged_quiet.get("staging", {}).get("dir"),
+                      ltx.get("staging", {}).get("dir")):
+        if directory:
+            shutil.rmtree(directory, ignore_errors=True)
+
+
 def section_h3_dispatch() -> None:
     """H, dispatch: a promoted h3_fl2va hybrid entry routes through the mock core,
     the pre-stage runs before the handoff, and the receipt names the components."""
@@ -661,6 +755,13 @@ def section_h3_dispatch() -> None:
                   and result.get("component_routes", {}).get("text_encoder")
                   == "python_compatibility",
                   json.dumps({k: result.get(k) for k in ("execution_mode", "hybrid_components")}))
+            breakdown = (result or {}).get("prestage_breakdown") or {}
+            check("the dispatch receipt carries the named prestage wall and the pipe connect",
+                  breakdown.get("schema") == "zethus.prestage_breakdown/1"
+                  and "encode_ms" in (breakdown.get("phases_ms") or {})
+                  and isinstance(breakdown.get("core_connect_ms"), (int, float))
+                  and breakdown["core_connect_ms"] >= 0.0,
+                  json.dumps(breakdown))
         finally:
             mock.stop()
     finally:
@@ -782,6 +883,7 @@ def main() -> int:
     section_h3_geometry()
     section_h3_noise()
     section_h3_prestage()
+    section_prestage_timing()
     section_h3_dispatch()
     section_h3_route_components()
     failed = [r for r in results if not r["pass"]]

@@ -163,6 +163,9 @@ def encode_prompt_standalone(prompt: str, items=(), note=None) -> dict:
     note = note or (lambda _message: None)
     spec = engine_bridge.FAMILY_SPECS[H3_FAMILY]
     qwen_file = engine_bridge._ck(spec["files"]["text_encoder"])
+    # the load-vs-run split the prestage breakdown names (Z-112 item 4): on a fresh
+    # worker the 14.61 GiB encoder load is the cost, on a warm one the encode is
+    load_started = time.perf_counter()
     engine_bridge.prepare_environment()
     config.set_profile_for_kind(spec.get("kind", "video"))
     from models.minimax_h3.minimax_h3_main import _load_text_encoder  # noqa: PLC0415
@@ -177,13 +180,14 @@ def encode_prompt_standalone(prompt: str, items=(), note=None) -> dict:
     encoder.eval().requires_grad_(False)
     offload = engine_bridge._profile_pipe({"text_encoder": encoder}, None)
     device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
+    encoder_load_ms = round((time.perf_counter() - load_started) * 1000.0, 1)
     try:
         with torch.no_grad():
             context, tags = encoder.encode(prompt, list(items or ()), device, torch.bfloat16)
         if torch.cuda.is_available():
             torch.cuda.synchronize()
         return {"context": context.detach().to("cpu"), "token_tags": tags.detach().to("cpu"),
-                "prompt": prompt, "family": H3_FAMILY}
+                "prompt": prompt, "family": H3_FAMILY, "encoder_load_ms": encoder_load_ms}
     finally:
         try:
             offload.release()
@@ -216,8 +220,9 @@ def _encode_prompt_worker(job: dict, note=None, items=()) -> dict:
         with torch.no_grad():
             context, tags = encoder.encode(prompt, list(items or ()),
                                            pipeline.device, pipeline.dtype)
+        # the encoder is already resident here, so its load share is zero
         return {"context": context.detach().to("cpu"), "token_tags": tags.detach().to("cpu"),
-                "prompt": prompt, "family": cache.key}
+                "prompt": prompt, "family": cache.key, "encoder_load_ms": 0.0}
     return encode_prompt_standalone(prompt, items, note)
 
 
@@ -321,17 +326,28 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     geometry = latent_geometry(job.get("frames"), height, width, fps)
     seed = int(job.get("seed") if job.get("seed") is not None else 0)
 
-    staged_conditions = conditions if conditions is not None else encode_conditioning_latents(
-        job, height=height, width=width, note=note)
+    clock = engine_bridge._PrestageClock()
+    if conditions is not None:
+        staged_conditions = conditions
+    else:
+        with clock.span("conditioning"):
+            staged_conditions = encode_conditioning_latents(
+                job, height=height, width=width, note=note)
     expected_cond = (1, 24, 1, *latent_grid(height, width))
     for entry in staged_conditions:
         if tuple(entry["latent"].shape) != expected_cond:
             raise RuntimeError(f"{H3_FAMILY}: a conditioning latent has shape "
                                f"{entry['latent'].shape}, expected {expected_cond}")
 
-    states = _checked_states((encode or _encode_prompt_worker)(
-        job, note,
-        [{"type": "image", "frames": entry["presentation"]} for entry in staged_conditions]))
+    with clock.span("encode"):
+        states = _checked_states((encode or _encode_prompt_worker)(
+            job, note,
+            [{"type": "image", "frames": entry["presentation"]} for entry in staged_conditions]))
+    # the encoder's own load share, when the real path reported one (an injected probe
+    # encoder does not; the span above still names the whole encode wall)
+    reported_load = states.pop("encoder_load_ms", None)
+    if reported_load is not None:
+        clock.subshare("encoder_load_ms", reported_load)
     context = states["context"]
     tags = states["token_tags"]
     if hasattr(context, "detach") or hasattr(tags, "detach"):
@@ -355,8 +371,9 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
         raise RuntimeError(f"{H3_FAMILY}: {tags_array.shape[-1]} token tags for "
                            f"{context_bits.shape[-2]} context tokens; the tape is misaligned")
 
-    noises = (draw or draw_initial_noise)(seed, geometry,
-                                          [tuple(entry["shape"]) for entry in staged_conditions])
+    with clock.span("noise_draw"):
+        noises = (draw or draw_initial_noise)(seed, geometry,
+                                              [tuple(entry["shape"]) for entry in staged_conditions])
     expected_video = (1, 24, geometry["latent_t"], geometry["latent_h"], geometry["latent_w"])
     if tuple(noises["video_noise"].shape) != expected_video:
         raise RuntimeError(f"{H3_FAMILY}: the drawn video noise has shape "
@@ -375,6 +392,7 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     if attention_mode in ("veda", "vsa"):
         attention_mode = "auto"
 
+    stage_started = time.perf_counter()
     staged: dict = {"staging": {"dir": str(directory), "prompt": states.get("prompt"),
                                 "family": family, "seed": seed, "geometry": geometry,
                                 "attention_mode": attention_mode,
@@ -422,12 +440,23 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
                 "bytes": write["bytes"]}
     (directory / "manifest.json").write_text(json.dumps(
         {"job_id": job_id, **staged["staging"]}, indent=2), encoding="utf-8")
+    clock.measured("stage_write", (time.perf_counter() - stage_started) * 1000.0)
     # the route's own split, not a hardcoded subset (Cursor 17:50 item A): the
     # dispatch runs the VAE post-stage only for the components this list names
     staged["hybrid_components"] = (list(hybrid_components) if hybrid_components
                                    else ["text_encoder"])
     staged["geometry"] = geometry
-    staged["flush"] = (flush or engine_bridge._flush_worker_vram)(note)
+    # stage first, then free: the core is handed the job only after the VRAM is back
+    with clock.span("flush"):
+        staged["flush"] = (flush or engine_bridge._flush_worker_vram)(note)
+    # Z-112 item 4 (Cursor 19:38): the prestage's wall is named per phase, not lost
+    # between route_selected and the core handoff; the dispatch adds core_connect_ms
+    staged["prestage_breakdown"] = clock.breakdown()
+    if note is not None:
+        phases = staged["prestage_breakdown"]["phases_ms"]
+        note("prestage breakdown: " + ", ".join(f"{name} {value:g} ms"
+                                                for name, value in phases.items())
+             + f" (total {staged['prestage_breakdown']['total_ms']:g} ms)")
     return staged
 
 
