@@ -1399,6 +1399,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run", action="store_true", help="inside a daemon job: run one workload's distribution")
     parser.add_argument("--self-test", action="store_true", help="CPU only: drive the judgement with fakes, no card")
     parser.add_argument("--judge", metavar="SET", help="re-derive a recorded set's verdict from its cited receipts (no card)")
+    parser.add_argument("--preflight-only", action="store_true",
+                        help="read the window (lease, queue, RAM, disk, routes, config, port) and start nothing")
     parser.add_argument("--workload")
     parser.add_argument("--core-bin", help="directory holding zethus-core.exe")
     parser.add_argument("--python", default=sys.executable)
@@ -1447,7 +1449,7 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_USAGE
         return submit(plan, plan_path, args.python, Path(args.core_bin), args.base, args.ckpts_dir)
 
-    if args.run:
+    if args.run or args.preflight_only:
         if not args.workload:
             print("--run needs --workload <id>", file=sys.stderr)
             return EXIT_USAGE
@@ -1467,6 +1469,19 @@ def main(argv: list[str] | None = None) -> int:
         clock = SystemClock()
         host = LiveHost(ROOT, ROOT)
         stack = LiveStack(ROOT, args.python, args.base, Path(args.core_bin), args.ckpts_dir, out_dir / "logs")
+        if args.preflight_only:
+            # The window, read without starting anything: no stack, no lease taken, no job filed. This is the check to
+            # run at the hour the card frees, and the same checks the set would refuse on a moment later.
+            suite = StatSuite(plan, Env(clock, host, stack, None), out_dir)
+            checks = suite.preflight(row)
+            print_checks(checks)
+            blocked = [c for c in checks if c.ok is False]
+            print()
+            print(f"PREFLIGHT: {'READY' if not blocked else 'REFUSED'}  workload {row['id']}  "
+                  f"plan {plan_hash(plan)[:16]}...  ({len(checks) - len(blocked)}/{len(checks)} conditions hold)")
+            for entry in blocked:
+                print(f"  - {entry.name}: {entry.detail}")
+            return EXIT_PASS if not blocked else EXIT_PREFLIGHT
         try:
             runner_env = stack.child_env()
         except RuntimeError as exc:
