@@ -437,6 +437,16 @@ if(ZETHUS_ENABLE_HIP)
       TIMEOUT 900)
   target_compile_definitions(h3_veda_hip_test PRIVATE ZETHUS_H3_VEDA_HIP=1)
 
+  # Z-179: the unmerged adapter branch on the card (t = x A^T, then dst += factor * (t B^T) with beta = 1) against
+  # `zethus::lora::branch()` on the host, plus a factor of zero leaving the finished product bit-identical. No checkpoint,
+  # no model: buffers and factors only. Skipped without the lease, like the other HIP cases.
+  zethus_add_test(hip_lora_branch_test
+      SOURCES backends/hip_lora_branch_test.cpp
+      LIBS zethus_ltx25 zethus_lora zethus_backend_host
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 300)
+
   # The whole video transformer of the checkpoint on the GPU: the blocks and the head each given the engine's own input, and
   # the free-running chain, against the engine's golden tensors. Skipped without the lease, and without the checkpoint or the
   # golden file.
