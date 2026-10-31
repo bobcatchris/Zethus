@@ -20,12 +20,18 @@
 # adapter_session.ps1, and -AllowStaleCore overrides it knowingly). A filed daemon job in Temp\gpu_jobs\pending stops the session before the
 # lease: the queue decides who has the card (-IgnorePending overrides it). Roughly 8 minutes of card, most of it the first job's cold load.
 #
-# Run it from a lane worktree or the main checkout: the lease comes from the shared checkout's gpu_lease.py, the HIP set and the checkpoint
-# store from the shared checkout when this tree has none; receipts, job folders and logs land under this tree's outputs\ and Temp\.
+# Where it runs. -RunRoot names the tree whose gateway, caches, outputs and logs the session uses (default: the tree this script is in).
+# Use the MAIN checkout, as the Z-094 and Z-205 sessions did: the gateway's worker imports transformers, which imports flash_attn, which makes
+# triton compile its hip_utils.c with MSVC at the first import, and that compile fails on this machine's headers (C against C++ templates in
+# amd_hip_vector_types.h). Only the main checkout's Temp\triton-cache holds a build that works; a fresh worktree's first job dies in `cl`
+# (found 2026-10-31 09:00, the first attempt of this very session). The lease comes from the shared checkout's gpu_lease.py either way, and
+# the scripts, the sampler and the check run from the tree they are in; the receipts, job folders and logs land under the run root's
+# outputs\ and Temp\ (the slice then copies the receipts it cites, force-added, as the Z-094 and Z-205 sessions' were).
 #
-#   bank_session.ps1 -Tag z188_bank
+#   bank_session.ps1 -Tag z188_bank -RunRoot S:\Zethus
 param(
     [string]$Tag = "z188_bank",
+    [string]$RunRoot = "",            # the tree whose gateway, caches, outputs and logs the session uses (see above; default: this script's own tree)
     [int]$Warmups = 1,                # jobs at the start of each configuration that are not measured: the cold file cache, the text pre-stage
     [int]$Measured = 2,
     [int]$GapSec = 6,                 # between jobs: the sampler needs a few quiet seconds after each job's end to see the memory come back
@@ -41,7 +47,10 @@ param(
     [int]$LeaseTtlMin = 40
 )
 $ErrorActionPreference = 'Continue'   # every step that matters is checked through its exit code
-$root = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
+if ($RunRoot) { $root = (Resolve-Path $RunRoot).Path } else { $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path }
+if (-not (Test-Path (Join-Path $root 'tools\ops\start_backend.ps1')) -or -not (Test-Path (Join-Path $root 'tools\ops\run_generation_test.py'))) {
+    "no gateway launcher or generation runner under $root (-RunRoot)"; exit 2
+}
 Set-Location $root
 $env:TEMP = Join-Path $root 'Temp'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP     # scratch never goes to the system drive (AGENTS.md rule 2)
 $log = Join-Path $root "Temp\gateway_session\$Tag"
@@ -241,7 +250,8 @@ try {
         ConvertTo-Json -Depth 6 | Out-File "$log\legs.json" -Encoding utf8
     if ($legs.Count -gt 0) {
         "--- bank_check (CPU)"
-        $checkArgs = @("$PSScriptRoot\bank_check.py", '--legs', "$log\legs.json", '--samples', "$log\core_samples.jsonl", '--budget-mb', "$defaultBudget", '--warmups', "$Warmups")
+        $checkArgs = @("$PSScriptRoot\bank_check.py", '--legs', "$log\legs.json", '--samples', "$log\core_samples.jsonl", '--budget-mb', "$defaultBudget", '--warmups', "$Warmups",
+                       '--receipts-dir', (Join-Path $root 'outputs\receipts'))
         if ($Reference) { $checkArgs += @('--reference', $Reference) }
         & $py @checkArgs *> "$log\bank_check.log"
         $checkExit = $LASTEXITCODE

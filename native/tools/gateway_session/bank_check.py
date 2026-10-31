@@ -610,6 +610,14 @@ def self_test() -> int:
         doc = json.loads((bare / "legs.json").read_text(encoding="utf-8-sig"))
         (bare / "legs.json").write_text(json.dumps(doc["legs"]), encoding="utf-8")
         run_command("a legs file that is a bare list is read too (no core pid to compare)", 0, bare, "[VERDICT: PASS]")
+        landed = root / "where_the_receipt_goes"
+        proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--legs", str(session_dir / "legs.json"), "--samples",
+                               str(session_dir / "core_samples.jsonl"), "--root", str(root), "--receipts-dir", str(landed)],
+                              capture_output=True, text=True, timeout=120)
+        written = sorted(landed.glob("*_z188_bank_check_pass.json")) if landed.is_dir() else []
+        good = proc.returncode == 0 and len(written) == 1 and json.loads(written[0].read_text(encoding="utf-8")).get("verdict") == "PASS"
+        print(f"  [{'PASS' if good else 'FAIL'}] the check's own receipt lands in --receipts-dir, named for its verdict" + ("" if good else f"  -- {proc.stdout[-300:]}"))
+        failures += 0 if good else 1
 
         # the session's own scripts: they parse, and the parse check itself is not a rubber stamp
         slip = root / "slip.ps1"
@@ -641,6 +649,7 @@ def main() -> int:
     ap.add_argument("--reference", type=Path, help="a receipt of an earlier streaming job of this workload (Z-205 baseline, Z-094 pass): "
                     "every job's latent digests must equal its")
     ap.add_argument("--root", type=Path, action="append", default=[], help="a directory the receipts' relative latent paths resolve under")
+    ap.add_argument("--receipts-dir", type=Path, help="where the check's own receipt goes (default: outputs/receipts of the tree this file is in)")
     ap.add_argument("--no-receipt", action="store_true", help="do not write outputs/receipts/<stamp>_z188_bank_check_<verdict>.json")
     ap.add_argument("--self-test", action="store_true", help="synthetic receipts, logs and samples: the clean set passes, each fault is caught")
     args = ap.parse_args()
@@ -688,7 +697,7 @@ def main() -> int:
                    "checks": [{"name": n, "ok": o, "detail": d} for n, o, d in checks],
                    "verdict": "PASS" if ok else "FAIL"})
     if not args.no_receipt:
-        out = ROOT / "outputs" / "receipts"
+        out = args.receipts_dir or ROOT / "outputs" / "receipts"
         out.mkdir(parents=True, exist_ok=True)
         path = out / f"{datetime.now():%Y%m%d-%H%M%S}_z188_bank_check_{report['verdict'].lower()}.json"
         path.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
