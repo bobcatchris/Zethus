@@ -33,6 +33,10 @@ JOBS = ROOT / "Temp" / "gpu_jobs"
 PENDING, DONE, FAILED = JOBS / "pending", JOBS / "done", JOBS / "failed"
 RECEIPTS = JOBS / "receipts"
 SCHEMA = "zethus.gpu-job/1"
+try:
+    import cpu_load                                    # tools/ops sibling (Z-200's tool)
+except ImportError:                                    # noqa: BLE001 - the stamp names its absence
+    cpu_load = None
 LEASE_AGENT = "gpu-daemon"
 MEMORY_SAMPLE_S = 0.1
 
@@ -136,12 +140,24 @@ def _expand_expectation_files(digests: dict) -> dict:
 
 
 # --------------------------------------------------------------------- the run
-def _cpu_load_pct() -> float:
+def _new_cpu_sampler():
+    """A real CpuLoadSampler (Z-200's tool), started; None when the module is unavailable.
+    Z-206: replaces the point-reads psutil documents as meaningless on their first call."""
     try:
-        import psutil
-        return float(psutil.cpu_percent(interval=None))
+        import cpu_load
+        return cpu_load.CpuLoadSampler().start()
     except Exception:                               # noqa: BLE001 - telemetry must never kill a job
-        return -1.0
+        return None
+
+
+def _stamp_cpu(cpu) -> dict:
+    """Stop the sampler and return its zethus.cpu_load/1 stamp ({} when there is none)."""
+    if cpu is None:
+        return {}
+    try:
+        return cpu.stop()
+    except Exception:                               # noqa: BLE001
+        return {}
 
 
 def _gpu_samples(pid: int):
@@ -180,9 +196,10 @@ def _release_lease() -> tuple[bool, str]:
     return r.returncode == 0, (r.stdout + r.stderr)[-400:]
 
 
-def execute(job: dict, lease=None, sampler=None) -> dict:
-    """Run one validated job. ``lease``/``sampler`` are injectable for the CPU-only self-test;
-    in production the lease is the real gpu_lease.py and the sampler the 100 ms WDDM poll."""
+def execute(job: dict, lease=None, sampler=None, cpu_sampler=None) -> dict:
+    """Run one validated job. ``lease``/``sampler``/``cpu_sampler`` are injectable for the
+    CPU-only self-test; in production the lease is the real gpu_lease.py, the sampler the
+    100 ms WDDM poll, and the CPU sampler the real CpuLoadSampler (Z-206)."""
     job_id = job["job_id"]
     exp = job["expectations"]
     binary = ROOT / job["binary"]["path"]
@@ -191,16 +208,26 @@ def execute(job: dict, lease=None, sampler=None) -> dict:
     if not fresh.get("ok"):
         return {**_fail(job_id, fresh["reason"]), "stage": "freshness"}
 
+    # Z-206: the msg-031 condition. The sampler starts when the job is picked up - BEFORE the
+    # lease wait, so the wait measures the machine's baseline (the neighbours' load) - and the
+    # run is marked around the Popen, per the row's prescription.
+    cpu = cpu_sampler
+    if cpu is None:
+        cpu = _new_cpu_sampler()
+
     lease_ok, lease_msg = (True, "fake") if lease is not None else _acquire_lease(job)
     receipt = {"schema": "zethus.gpu-job-receipt/1", "job_id": job_id,
                "lane": job.get("lane"), "ticket": job.get("ticket"),
                "submitted_by": job.get("submitted_by"), "binary": job["binary"],
                "sha256": fresh.get("sha256"), "lease": {"agent": LEASE_AGENT, "acquired": lease_ok,
                                                         "detail": lease_msg},
-               "cpu_load_pct": {"before": _cpu_load_pct()}, "started": datetime.now().isoformat(timespec="seconds")}
+               "conditions": {}, "started": datetime.now().isoformat(timespec="seconds")}
     proc = None
     try:
         if not lease_ok:
+            stamp = _stamp_cpu(cpu)
+            receipt["conditions"]["cpu_load"] = stamp
+            receipt["cpu_load_recorded"] = bool(cpu_load and stamp and cpu_load.recorded(stamp))
             return {**receipt, **_fail(job_id, f"lease refused: {lease_msg}"), "stage": "lease", "outcome": "failed"}
         env = dict(os.environ)
         env.update({k: str(v) for k, v in (job.get("env") or {}).items()})
@@ -213,7 +240,8 @@ def execute(job: dict, lease=None, sampler=None) -> dict:
         receipt["lease"]["env_flag"] = "ZETHUS_GPU_LEASE_HELD=1"
         receipt["lease"]["task"] = lease_task
         cwd = ROOT / job["cwd"] if job.get("cwd") else binary.parent
-        cpu_before = _cpu_load_pct()
+        if cpu is not None:
+            cpu.mark("during_job")                  # the lease wait is the machine's baseline window
         started = time.time()
         proc = subprocess.Popen([str(binary), *job["command"]], cwd=str(cwd), env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -233,8 +261,8 @@ def execute(job: dict, lease=None, sampler=None) -> dict:
                 break
         stdout = proc.stdout.read() if proc.stdout else ""
         wall = time.time() - started
-        receipt["cpu_load_pct"]["during_max"] = max(_cpu_load_pct(), cpu_before)
-        receipt["cpu_load_pct"]["after"] = _cpu_load_pct()
+        if cpu is not None:
+            cpu.mark("after_job")
         receipt["timing"] = {"wall_s": round(wall, 2), "killed_on_timeout": killed}
         receipt["vram"] = {"peak_dedicated_mb": round(peak_ded, 1), "peak_shared_mb": round(peak_shr, 1),
                            "sample_interval_s": MEMORY_SAMPLE_S}
@@ -270,13 +298,24 @@ def execute(job: dict, lease=None, sampler=None) -> dict:
         receipt["expectations"] = {"checked": list(exp.keys()), "failures": failures}
         receipt["outcome"] = "pass" if not failures else "fail"
         receipt["reason"] = "; ".join(failures) if failures else ""
+        stamp = _stamp_cpu(cpu)
+        receipt["conditions"]["cpu_load"] = stamp
+        receipt["cpu_load_recorded"] = bool(cpu_load and stamp and cpu_load.recorded(stamp))
         return receipt
     except Exception as exc:                        # noqa: BLE001 - the receipt must exist even on a crash
-        return {**receipt, **_fail(job_id, f"{type(exc).__name__}: {exc}"), "outcome": "failed",
-                "stage": "run"}
+        receipt.update(_fail(job_id, f"{type(exc).__name__}: {exc}"))
+        receipt["outcome"] = "failed"
+        receipt["stage"] = "run"
+        return receipt
     finally:
         if proc is not None and proc.poll() is None:
             proc.kill()
+        # Z-206: every path out of execute() carries the machine's own stamp, or its absence
+        # named - the msg-031 condition a step time is quotable under
+        if "cpu_load" not in receipt["conditions"]:
+            stamp = _stamp_cpu(cpu)
+            receipt["conditions"]["cpu_load"] = stamp
+            receipt["cpu_load_recorded"] = bool(cpu_load and stamp and cpu_load.recorded(stamp))
         if lease is None:                           # the real lease: released no matter what
             lease_ok, lease_msg = _release_lease()
             receipt["lease"]["released"] = lease_ok
@@ -422,6 +461,36 @@ def self_test() -> int:
     v = validate(spoofed)
     check("self-test: a submitter asserting ZETHUS_GPU_LEASE_HELD is refused at validation (msg-035)",
           not v.get("ok") and "ZETHUS_GPU_LEASE_HELD" in (v.get("reason") or ""))
+
+    # Z-206: the machine's own stamp rides on every receipt; honesty over invention
+    r = execute(job(job_id="selftest_cpu_009",
+                    binary={"path": str(fake_bin), "sha256": bin_sha, "sources_globs": []},
+                    expectations={"exit_code": 0}),
+                lease=fake_lease, sampler=lambda pid: (None, None))
+    stamp = (r.get("conditions") or {}).get("cpu_load") or {}
+    check("self-test: every receipt carries the zethus.cpu_load/1 stamp (Z-206)",
+          stamp.get("schema") == "zethus.cpu_load/1", str(stamp.get("schema")))
+    check("self-test: a sub-second job says not-recorded instead of inventing a figure",
+          r.get("cpu_load_recorded") is False, f"recorded={r.get('cpu_load_recorded')}")
+
+    slow_bin = tmp / "fake_slow_test.cmd"
+    slow_bin.write_text("@echo off\r\nping -n 3 127.0.0.1 >nul\r\nexit /b 0\r\n", encoding="ascii")
+    slow_sha = sha256_of(slow_bin)
+    # the fake lease grants instantly, so the baseline window is injected pre-started:
+    # 0.6 s of measured wait stands in for the production lease round trip
+    import cpu_load as _cl
+    cpu_s = _cl.CpuLoadSampler(interval_s=0.25).start()
+    time.sleep(0.6)
+    r = execute(job(job_id="selftest_cpu_010",
+                    binary={"path": str(slow_bin), "sha256": slow_sha, "sources_globs": []},
+                    expectations={"exit_code": 0}),
+                lease=fake_lease, sampler=lambda pid: (None, None), cpu_sampler=cpu_s)
+    stamp = (r.get("conditions") or {}).get("cpu_load") or {}
+    check("self-test: a multi-second job is RECORDED (before_dispatch + during_job windows measured)",
+          r.get("cpu_load_recorded") is True and "during_job" in (stamp.get("windows") or {}),
+          f"recorded={r.get('cpu_load_recorded')}, wall={r.get('timing', {}).get('wall_s')}, "
+          f"windows={ {k: (v or {}).get('n') for k, v in (stamp.get('windows') or {}).items()} }, "
+          f"samples={stamp.get('samples')}")
 
     drained_ok = False
     try:
