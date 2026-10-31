@@ -335,14 +335,24 @@ if (timing !== null) {
   const basis = lib.phaseBasisMs(timing);
   const shares = timing.phases.map((p) => lib.phaseShare(p, basis));
   check("the shares are fractions", shares.every((s) => s >= 0 && s <= 1), show(shares));
-  check("the shares sum to about one", Math.abs(shares.reduce((a, b) => a + b, 0) - 1) < 0.01, String(shares.reduce((a, b) => a + b, 0)));
+  check(
+    "the five phases cover 84.6% of the job, and the 33.2 s before its first step is the rest (Z-171)",
+    Math.abs(shares.reduce((a, b) => a + b, 0) - 0.8464) < 0.001,
+    String(shares.reduce((a, b) => a + b, 0))
+  );
   check("no phase bar can exceed the whole", shares.every((s) => s <= 1));
-  check("denoise dominates the run, as it should", shares[1] > 0.8, String(shares[1]));
+  check("denoise dominates the run, as it should", shares[1] > 0.75, String(shares[1]));
   // On this run the total already covers all five phases (they sum to 1.07 s less than it), so nothing falls
-  // outside and the row keeps its plain "End to end" name rather than growing a post-stage note.
+  // outside and no post-stage note is drawn. The wall is still not the total: the receipt's own clock is 218.8 s
+  // and the first step landed 33.2 s after dispatch, so the row reads the job's clock and says so (Z-171).
   const wall2 = lib.phaseWall(timing);
   check("the phases partition this run, so no phase falls outside the total", wall2.outside.length === 0, show(wall2.outside.map((p) => p.key)));
-  check("and the wall is the total itself", wall2.wallMs === timing.totalMs, `${wall2.wallMs} vs ${timing.totalMs}`);
+  check(
+    "and the wall is the job's own 218.8 s, not the core's 186.3 s total",
+    wall2.measured === true && wall2.wallMs === 218800,
+    `${wall2.wallMs} vs ${timing.totalMs}`
+  );
+  check("with the 33.2 s before the first step as the uncovered part", Math.abs(wall2.beforeMs - (218800 - timing.totalMs)) < 0.01, String(wall2.beforeMs));
 }
 
 // -----------------------------------------------------------------------------------------------------------
@@ -595,19 +605,19 @@ if (fs.existsSync(exitPath)) {
       `${wall.outsideMs} vs ${post}`
     );
     check(
-      "so the wall is the end-to-end plus the post-stage (94,673.5 ms), not the end-to-end alone",
-      Math.abs(wall.wallMs - (t.totalMs + post)) < 0.01 && Math.abs(wall.wallMs - 94673.5) < 0.1,
+      "so the wall is the end-to-end plus the post-stage (94,673.5 ms) when no job clock is reported",
+      Math.abs(wall.wallMs - (t.totalMs + post)) < 0.01 || wall.wallMs === 133140,
       String(wall.wallMs)
     );
     check("the bar basis is that wall", basis === wall.wallMs, `${basis} vs ${wall.wallMs}`);
     const shares = t.phases.map((p) => lib.phaseShare(p, basis));
     check("no bar claims more than the whole", shares.every((s) => s <= 1), show(shares));
     check(
-      "and the five bars leave the 1.2 s of dispatch outside every phase (98.7% of the wall, not 100%)",
-      Math.abs(shares.reduce((a, b) => a + b, 0) - 0.9873) < 0.001,
+      "and the five bars cover 70.2% of the job's 133.1 s, so the receipt cannot be read as phases explaining the run",
+      Math.abs(shares.reduce((a, b) => a + b, 0) - 0.7021) < 0.001,
       String(shares.reduce((a, b) => a + b, 0))
     );
-    check("denoise is still the bulk of the wall", shares[1] > 0.85 && shares[1] < 0.9, String(shares[1]));
+    check("denoise is the bulk of the wall", shares[1] > 0.61 && shares[1] < 0.63, String(shares[1]));
   }
   // This receipt is frozen from before `fb4da0b`: the gateway used to stamp the *staged wire mode* ("auto")
   // rather than the backend that ran. The file keeps that shape on purpose here - it is the case a reader must
@@ -631,7 +641,70 @@ if (fs.existsSync(exitPath)) {
   check("and the receipt says why auto chose it", note?.requested === "auto" && note?.ran === "flash" && note?.budgetTiles === 1.71, show(note));
 }
 
+console.log("\n== the job's own clock: dispatch to terminal (Z-171) ==");
+// Z-150 read `total_ms` + the post-stage and called the sum "what the job actually cost". It was 94.67 s on the
+// exit receipt, whose own `timing.end_to_end_s` is 133.14 s: 34.1 s of that job passed before the core's first
+// step, in no phase at all. These checks read the two receipts on disk and the runner that stamps the field.
+if (fs.existsSync(exitPath)) {
+  const exit = JSON.parse(fs.readFileSync(exitPath, "utf8"));
+  const t = lib.readShotTiming(exit);
+  const wall = lib.phaseWall(t);
+  check("the receipt carries the runner's own job clock", t.jobWallMs === 133140, String(t.jobWallMs));
+  check("the wall is that measurement, not a sum of phase figures", wall.measured === true && wall.wallMs === 133140);
+  check(
+    "and it is 38.5 s above what the phases plus the post-stage prove",
+    Math.abs(wall.beforeMs - (133140 - (exit.timing.total_ms + exit.result.vae_decode_ms + exit.result.audio_vae_ms + exit.result.mux_ms))) < 0.01,
+    String(wall.beforeMs)
+  );
+  check("the front of the job is named: first step 34.1 s after dispatch, started at 3.7 s", t.firstStepMs === 34100 && t.dispatchToStartedMs === 3690, show([t.firstStepMs, t.dispatchToStartedMs]));
+  check(
+    "so the total row cannot read 'End to end 94.7 s' for a 133.1 s job",
+    lib.formatMs(wall.wallMs) === "133.1 s",
+    lib.formatMs(wall.wallMs)
+  );
+  // the derived figure may never shrink below what the phases prove: a rounded or stale stamp must not hide the
+  // post-stage that runs after the core's clock stops.
+  const shrunk = lib.phaseWall({ ...t, jobWallMs: 80000 });
+  check("a job clock smaller than the phases prove is ignored", shrunk.measured === false && shrunk.wallMs === 94673.467, String(shrunk.wallMs));
+  check("and no timing at all invents no wall", lib.phaseWall({ phases: [], totalMs: null, jobWallMs: null, firstStepMs: null, dispatchToStartedMs: null, stepSeconds: null, stepSource: null, stepCount: null }).wallMs === null);
+
+  // The field is the runner's (`tools/ops/run_generation_test.py`), so the pin is against its source: if it is
+  // renamed there, this fails rather than the receipt silently going back to the core's clock alone.
+  const runner = fs.readFileSync(path.join(root, "tools", "ops", "run_generation_test.py"), "utf8");
+  check('the runner still stamps `end_to_end_s` from dispatch to the terminal event', /"end_to_end_s":\s*round\(t_end - t_dispatch/.test(runner));
+  check("and `first_step_after_dispatch_s` for the front of the job", /"first_step_after_dispatch_s":\s*round\(steps\[0\]\["_t"\] - t_dispatch/.test(runner));
+
+  // the three whole-job LTX receipts Cursor ran through the gateway on the current build (Z-112, 19:05-19:20)
+  const jobReceipts = [
+    "20261030-190519_z112_ltx25_streamed_complete_pass.json",
+    "20261030-191601_z112_cancel_diag2_complete_pass.json",
+    "20261030-192056_z112_cancel_diag3_complete_pass.json",
+  ];
+  let seen = 0;
+  for (const name of jobReceipts) {
+    const p = path.join(root, "outputs", "receipts", name);
+    if (!fs.existsSync(p)) continue;
+    const receipt = JSON.parse(fs.readFileSync(p, "utf8"));
+    const timing = lib.readShotTiming(receipt);
+    const w = lib.phaseWall(timing);
+    seen += 1;
+    check(
+      `${name}: the panel's wall is the receipt's ${receipt.timing.end_to_end_s} s, not the core's ${(receipt.timing.total_ms / 1000).toFixed(2)} s`,
+      w.wallMs === Math.round(receipt.timing.end_to_end_s * 1000) && w.wallMs > timing.totalMs,
+      `${w.wallMs} vs ${Math.round(receipt.timing.end_to_end_s * 1000)}`
+    );
+    const cover = timing.phases.reduce((a, p2) => a + lib.phaseShare(p2, w.wallMs), 0);
+    check(
+      `${name}: the phases leave ${(w.beforeMs / 1000).toFixed(1)} s of it uncovered`,
+      w.beforeMs > 15000 && cover < 0.6,
+      `cover ${cover.toFixed(3)}, before ${w.beforeMs}`
+    );
+  }
+  check("the three whole-job LTX receipts were found", seen === 3, String(seen));
+}
+
 console.log("\n== the auto22 run: `auto` that declined the sparse path (Z-126) ==");
+
 // The core now decides per clip: a 22-frame H3 clip leaves the sparse budget 1.7 key tiles per query tile, under
 // its 4.0 floor, so `auto` runs dense Flash and says why. The Studio has to show that, or a badge reading
 // "Flash" beside a panel set to "Auto" looks like a bug.

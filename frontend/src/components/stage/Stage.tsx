@@ -162,7 +162,9 @@ function ShotReceipt({
   const attentionNote = provenance.attentionNote ?? null;
   // The phases do not overlap: the end-to-end is stamped when the core hands back the latent and the post-stage
   // runs after it, so `phaseWall` puts the phases that fall outside that figure back on the clock. The bars and
-  // the total row then describe the whole job instead of a total smaller than its own parts.
+  // the total row then describe the whole job instead of a total smaller than its own parts - and where the
+  // receipt carries the runner's own `end_to_end_s` (dispatch to terminal), that measurement wins over the sum,
+  // because the front of a job (dispatch to the first step, 34.1 s on the Z-147 exit run) is in no phase at all.
   const wall = timing ? phaseWall(timing) : null;
   const phaseBasis = wall?.wallMs ?? null;
   // A shot can have a step time and no component routes (an older gateway, a still); the popover opens for
@@ -255,12 +257,18 @@ function ShotReceipt({
                 <li
                   className="receipt-phase receipt-phase-total"
                   title={
-                    wall.outside.length > 0
-                      ? `the job's whole clock: ${formatMs(timing.totalMs ?? 0)} to latent export plus ${formatMs(wall.outsideMs)} of post-stage`
-                      : "the job's own end-to-end figure"
+                    wall.measured
+                      ? `the job's measured clock, dispatch to terminal: ${formatMs(wall.wallMs)}${
+                          timing.totalMs !== null ? `, of which the core's own figures cover ${formatMs(timing.totalMs)}` : ""
+                        }`
+                      : wall.outside.length > 0
+                        ? `the job's whole clock: ${formatMs(timing.totalMs ?? 0)} to latent export plus ${formatMs(wall.outsideMs)} of post-stage`
+                        : "the job's own end-to-end figure"
                   }
                 >
-                  <span className="receipt-phase-name">{wall.outside.length > 0 ? "Wall clock" : "End to end"}</span>
+                  <span className="receipt-phase-name">
+                    {wall.measured || wall.outside.length > 0 ? "Wall clock" : "End to end"}
+                  </span>
                   <span className="receipt-phase-ms">{formatMs(wall.wallMs)}</span>
                   <span className="receipt-phase-bar" aria-hidden="true" />
                 </li>
@@ -269,6 +277,15 @@ function ShotReceipt({
                 <li className="receipt-phase-note">
                   end to end {formatMs(timing.totalMs)} stops at latent export;{" "}
                   {wall.outside.map((phase) => phase.label).join(", ")} run after it
+                </li>
+              )}
+              {timing && wall && wall.beforeMs > 0 && (
+                <li className="receipt-phase-note" data-phase-note="before">
+                  {timing.firstStepMs !== null
+                    ? `the first step lands ${formatMs(timing.firstStepMs)} after dispatch${
+                        timing.dispatchToStartedMs !== null ? ` (${formatMs(timing.dispatchToStartedMs)} to started)` : ""
+                      }, outside every phase`
+                    : `${formatMs(wall.beforeMs)} of the job sits outside the phase figures`}
                 </li>
               )}
             </ul>

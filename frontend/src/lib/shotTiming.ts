@@ -35,6 +35,16 @@ export interface ShotTiming {
   phases: ShotPhase[];
   /** `total_ms` when the job reported it; the sum of the phases otherwise. Null when neither exists. */
   totalMs: number | null;
+  /**
+   * The job's measured wall clock: `timing.end_to_end_s`, which the runner stamps as
+   * `round(t_end - t_dispatch, 2)` (`tools/ops/run_generation_test.py:576`), i.e. dispatch to the terminal
+   * event. This is the only figure on the receipt that covers the whole job; `total_ms` covers the core.
+   */
+  jobWallMs: number | null;
+  /** Dispatch to the core's first step (`first_step_after_dispatch_s`): the front no phase accounts for. */
+  firstStepMs: number | null;
+  /** Dispatch to the job's `job_started` event (`dispatch_to_started_s`). */
+  dispatchToStartedMs: number | null;
   /** The converged step duration in seconds, or the job's own `step_time_s` when it reported only one. */
   stepSeconds: number | null;
   /** How `stepSeconds` was obtained, so a receipt never presents an average as a measurement. */
@@ -107,6 +117,19 @@ export function readShotTiming(source: unknown): ShotTiming | null {
   const reportedTotal = pickMs("total_ms");
   const totalMs = reportedTotal ?? (phases.length > 0 ? phases.reduce((sum, p) => sum + p.ms, 0) : null);
 
+  // the job's own clock, in seconds on the wire and in milliseconds here like every other figure (Z-171)
+  const pickS = (key: string): number | null => {
+    const candidates = [timing[key], wire[key], result[key]];
+    for (const candidate of candidates) {
+      const value = num(candidate);
+      if (value !== null && value >= 0) return Math.round(value * 1000);
+    }
+    return null;
+  };
+  const jobWallMs = pickS("end_to_end_s");
+  const firstStepMs = pickS("first_step_after_dispatch_s");
+  const dispatchToStartedMs = pickS("dispatch_to_started_s");
+
   // the converged figure wins when the history is there; a single reported step is still a measurement
   const times = stepTimesOf(wire);
   const converged = convergedStepSeconds(times);
@@ -117,7 +140,7 @@ export function readShotTiming(source: unknown): ShotTiming | null {
   const stepCount = num(timing.steps) ?? num(result.steps) ?? (times.length > 0 ? times.length : null);
 
   if (phases.length === 0 && stepSeconds === null) return null;
-  return { phases, totalMs, stepSeconds, stepSource, stepCount };
+  return { phases, totalMs, jobWallMs, firstStepMs, dispatchToStartedMs, stepSeconds, stepSource, stepCount };
 }
 
 /**
@@ -130,6 +153,9 @@ export function withLiveSteps(timing: ShotTiming | null, stepTimes: readonly num
   const base: ShotTiming = timing ?? {
     phases: [],
     totalMs: null,
+    jobWallMs: null,
+    firstStepMs: null,
+    dispatchToStartedMs: null,
     stepSeconds: null,
     stepSource: null,
     stepCount: null,
@@ -147,38 +173,59 @@ export function withLiveSteps(timing: ShotTiming | null, stepTimes: readonly num
  * while the VAE decode (5.36 s), the audio VAE (0.90 s) and the mux (0.63 s) run after it: the five phases sum
  * to 93.47 s, 6.88 s more than the total, and a bar drawn against the total would exceed 100%.
  *
- * The rule is read off the data rather than a hardcoded list: the phases are in pipeline order, so the leading
- * ones that fit inside the total are the ones it covers and the first one that does not fit (with everything
- * after it) ran outside it. The wall is the total plus those. On the exit receipt that is
- * 87,791.667 + 6,881.8 = 94,673.5 ms, which is what the job actually cost.
+ * The post-stage is only half of it. That same receipt reports `timing.end_to_end_s` = 133.14 s, stamped by the
+ * runner from dispatch to the terminal event, and `first_step_after_dispatch_s` = 34.1 s: the job spent 34 s
+ * before the core's first step, which no phase covers. So the derived figure (total + post-stage, 94.67 s) is
+ * the core's clock plus the tail, not what the job cost - reading only `total_ms` understated this run by 29%
+ * (Z-171; Z-150 read it as 94.67 s and called it the job's cost, which is what this rule replaces).
+ *
+ * Two figures, in order of authority:
+ *
+ *   1. the job's own clock, `end_to_end_s`, when the receipt carries one. It is a measurement, not a sum.
+ *   2. otherwise the derived one: the phases are in pipeline order, so the leading ones that fit inside the
+ *      total are the ones it covers and the first one that does not fit (with everything after it) ran outside
+ *      it. The wall is the total plus those.
+ *
+ * A derived figure is never allowed to shrink below what the phases prove, so a stale or rounded
+ * `end_to_end_s` cannot hide the post-stage. `beforeMs` is what is left over: the front of the job, which the
+ * receipt's `first_step_after_dispatch_s` names when it has it.
  */
 export interface ShotWall {
-  /** The whole job: the total plus the phases that ran after it was stamped. Null when nothing was reported. */
+  /** The whole job: the measured clock when there is one, else the total plus the phases after it. */
   wallMs: number | null;
   /** The phases that fall outside the total, in pipeline order. Empty when the phases partition it. */
   outside: ShotPhase[];
   /** What those phases cost together. */
   outsideMs: number;
+  /** The part of the wall no phase and no post-stage figure accounts for (the front of the job). */
+  beforeMs: number;
+  /** True when `wallMs` is the job's own measured clock rather than a sum of phase figures. */
+  measured: boolean;
 }
 
 export function phaseWall(timing: ShotTiming): ShotWall {
   const sum = timing.phases.reduce((acc, phase) => acc + phase.ms, 0);
-  if (timing.phases.length === 0) return { wallMs: timing.totalMs, outside: [], outsideMs: 0 };
-  const total = timing.totalMs;
-  if (total === null) return { wallMs: sum, outside: [], outsideMs: 0 };
-  if (sum <= total) return { wallMs: total, outside: [], outsideMs: 0 };
-  let inside = 0;
-  const outside: ShotPhase[] = [];
-  let outsideMs = 0;
-  for (const phase of timing.phases) {
-    if (outside.length === 0 && inside + phase.ms <= total) {
-      inside += phase.ms;
-      continue;
-    }
-    outside.push(phase);
-    outsideMs += phase.ms;
+  if (timing.phases.length === 0) {
+    return { wallMs: timing.jobWallMs ?? timing.totalMs, outside: [], outsideMs: 0, beforeMs: 0, measured: false };
   }
-  return { wallMs: total + outsideMs, outside, outsideMs };
+  const total = timing.totalMs;
+  let outside: ShotPhase[] = [];
+  let outsideMs = 0;
+  if (total !== null && sum > total) {
+    let inside = 0;
+    for (const phase of timing.phases) {
+      if (outside.length === 0 && inside + phase.ms <= total) {
+        inside += phase.ms;
+        continue;
+      }
+      outside.push(phase);
+      outsideMs += phase.ms;
+    }
+  }
+  const derived = total === null ? sum : total + outsideMs;
+  const measured = timing.jobWallMs !== null && timing.jobWallMs > derived;
+  const wallMs = measured ? timing.jobWallMs : derived;
+  return { wallMs, outside, outsideMs, beforeMs: wallMs === null ? 0 : Math.max(0, wallMs - derived), measured };
 }
 
 /** The denominator for the phase bars: the whole job, so no bar claims more than the run cost. */
