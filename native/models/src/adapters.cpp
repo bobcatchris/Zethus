@@ -65,7 +65,9 @@ std::string check_adapter(const AdapterDeclaration& declared, double strength, s
     return strf("strength %g is outside %g to %g", strength, declared.strength_min, declared.strength_max);
   }
   if (rank > kAdapterRankMax) return strf("rank %u is above the %u an adapter descriptor may carry", rank, kAdapterRankMax);
-  if (rank != 0 && std::find(declared.supported_ranks.begin(), declared.supported_ranks.end(), rank) == declared.supported_ranks.end()) {
+  // A family that lists no ranks takes any rank up to the limit; one that lists some takes those.
+  if (rank != 0 && !declared.supported_ranks.empty() &&
+      std::find(declared.supported_ranks.begin(), declared.supported_ranks.end(), rank) == declared.supported_ranks.end()) {
     return strf("rank %u is not one that %s declares (%s)", rank, subject(declared).c_str(), ranks_text(declared.supported_ranks).c_str());
   }
   if (!std::isfinite(alpha) || alpha < 0.0 || alpha > kAdapterAlphaMax) {
@@ -126,6 +128,11 @@ Result<AdapterDeclaration> parse_adapter_declaration(std::string_view json_text)
 
   if (const json::Value* list = root.find("supported_ranks")) {
     if (!list->is_array()) return bad("document", "field 'supported_ranks' is not an array");
+    if (list->as_array().empty()) {
+      return bad("document", strf("field 'supported_ranks' is empty; list the ranks the family takes, or leave the field out to take any rank "
+                                  "from 1 to %u",
+                                  kAdapterRankMax));
+    }
     for (std::size_t i = 0; i < list->as_array().size(); ++i) {
       const json::Value& item = list->as_array()[i];
       const std::string where = "supported_ranks[" + std::to_string(i) + "]";
@@ -165,9 +172,6 @@ Result<AdapterDeclaration> parse_adapter_declaration(std::string_view json_text)
   }
 
   if (declared.family.empty()) return bad("document", "'family' is empty");
-  if (declared.lora_compatible && declared.supported_ranks.empty()) {
-    return bad("document", "a family that is lora_compatible must list the ranks it takes ('supported_ranks')");
-  }
   if (!declared.lora_compatible && !declared.supported_ranks.empty()) {
     return bad("document", "a family that is not lora_compatible lists 'supported_ranks'; it can take no rank");
   }

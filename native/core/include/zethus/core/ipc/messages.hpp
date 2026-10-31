@@ -146,8 +146,8 @@ struct LoraSpec {
   // Every 1.3 member carries an initializer, `path` included: `LoraSpec{"style", 0.8}` is how a 1.2-shaped entry is written, and GCC's
   // -Wextra (-Wmissing-field-initializers) is an error under this project's flags for a member that has none.
   std::string path{};     // 1.3: the absolute file the gateway resolved `name` to; empty = the core resolves `name`
-  std::uint32_t rank{0};  // 1.3: the adapter's rank as the gateway read it from the file; 0 = not declared, else 1 to 256
-  double alpha{0.0};      // 1.3: the adapter's lora_alpha; 0 = not declared (the file's own alpha, else alpha = rank), else to 256
+  std::uint32_t rank{0};  // 1.3: the adapter's rank as the gateway read it from the file; 0 = not declared, else 1 to 512
+  double alpha{0.0};      // 1.3: the adapter's lora_alpha; 0 = not declared (the file's own alpha, else alpha = rank), else to 1024
   // The engine judges both, and the family's declared ranks, in models/adapters.hpp (check_adapter); this struct only carries them.
 };
 

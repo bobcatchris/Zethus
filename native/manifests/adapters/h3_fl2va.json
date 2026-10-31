@@ -2,8 +2,7 @@
   "schema": "zethus.native.adapters/1",
   "family": "h3_fl2va",
   "lora_compatible": true,
-  "supported_ranks": [8, 16, 32, 64],
   "strength_range": [-1.0, 2.0],
   "max_stack": 3,
-  "note": "Declared by the Z-175 schema freeze: the strength range and the stack depth are the gateway's own (engine_bridge LORA_STRENGTH_RANGE, MAX_LORAS). A declaration of what the family can take; this core's route does not apply adapters yet and refuses them by name."
+  "note": "Declared by the Z-175 schema freeze and corrected by Z-179: any rank up to the descriptor limit, because an adapter's rank is the file's to state and not a list the core can hold it to; the strength range and the stack depth are the gateway's own (engine_bridge LORA_STRENGTH_RANGE, MAX_LORAS). A declaration of what the family can take; this core's route does not apply adapters yet and refuses them by name."
 }

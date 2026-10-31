@@ -467,19 +467,19 @@ ZT_TEST(ipc_engine, adapters_the_declaration_does_not_allow_are_refused_at_the_d
   ZT_CHECK(contains(reason({adapter_of("a.safetensors", 1.0, {}, 16, -1.0)}), "alpha must be a finite number"));
   ZT_CHECK(contains(reason({adapter_of("a.safetensors", 1.0, {}, 16, std::nan(""))}), "alpha must be a finite number"));
 
-  // the limits a descriptor carries whatever the family says: rank to 256, alpha to 256 (the adapter fixture's schema block)
-  const std::string huge_alpha = reason({adapter_of("a.safetensors", 1.0, {}, 16, 300.0)});
-  ZT_CHECK(contains(huge_alpha, "adapter 1 (a.safetensors)") && contains(huge_alpha, "alpha must be a finite number from 0 (not declared) to 256"));
-  ZT_CHECK(contains(reason({adapter_of("a.safetensors", 1.0, {}, 512, 0.0)}), "rank 512 is above the 256 an adapter descriptor may carry"));
+  // the limits a descriptor carries whatever the family says: rank to 512, alpha to 1024 (the adapter fixture's schema block)
+  const std::string huge_alpha = reason({adapter_of("a.safetensors", 1.0, {}, 16, 1100.0)});
+  ZT_CHECK(contains(huge_alpha, "adapter 1 (a.safetensors)") && contains(huge_alpha, "alpha must be a finite number from 0 (not declared) to 1024"));
+  ZT_CHECK(contains(reason({adapter_of("a.safetensors", 1.0, {}, 1024, 0.0)}), "rank 1024 is above the 512 an adapter descriptor may carry"));
 
   // an adapter has to name a file: by its name in the store, or by the path the gateway resolved
   const std::string anonymous = reason({adapter_of("a.safetensors", 1.0), adapter_of("", 1.0)});
   ZT_CHECK(contains(anonymous, "adapter 2 names no file"));
 
-  // the bounds themselves are inside: -1 and 2, every declared rank and an alpha of 256, three of them stacked
+  // the bounds themselves are inside: -1 and 2, every declared rank and an alpha of 1024, three of them stacked
   Fixture g(zt::rig::engine_config());
   GenerateSpec edge = zt::rig::generate_spec("mock", 1, 7);
-  edge.loras = {adapter_of("lo", -1.0, {}, 8, 8.0), adapter_of("hi", 2.0, {}, 64, 256.0), adapter_of("mid", 0.0, {}, 32, 0.0)};
+  edge.loras = {adapter_of("lo", -1.0, {}, 8, 8.0), adapter_of("hi", 2.0, {}, 64, 1024.0), adapter_of("mid", 0.0, {}, 32, 0.0)};
   const std::vector<std::string> names = run_to_release(g, "job-ad-edge", std::move(edge));
   ZT_CHECK(std::find(names.begin(), names.end(), "job_completed") != names.end());
 }

@@ -159,10 +159,11 @@ message LoraSpec {
   // v1.3 (Z-175): what the core needs to take the adapter in. All three are optional on the wire:
   // a 1.1/1.2 gateway sends name and strength only, and the core then resolves and reads the rest itself.
   string path     = 3;   // the absolute file the gateway resolved `name` to; empty = the core resolves `name`
-  uint32 rank     = 4;   // the adapter's rank r as the gateway read it from the file; 0 = not declared, else 1 .. 256
-                         // and one of the ranks the family declares (native/manifests/adapters/<family>.json)
+  uint32 rank     = 4;   // the adapter's rank r as the gateway read it from the file (the largest, when a file's modules differ);
+                         // 0 = not declared (the core reads the file), else 1 .. 512 and, when the family lists ranks
+                         // (native/manifests/adapters/<family>.json), one of them
   double alpha    = 5;   // the adapter's lora_alpha; 0 = not declared (the core then reads the file's own alpha, and a
-                         // file with none is scaled 1.0, alpha = r, the way the LoRA trainers treat it), else up to 256
+                         // file with none is scaled 1.0, alpha = r, the way the LoRA trainers treat it), else up to 1024
   // The core refuses a descriptor outside those limits, or past a family's declared stack, with the failing adapter named.
 }
 

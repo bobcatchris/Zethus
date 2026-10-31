@@ -116,7 +116,7 @@ ZT_TEST(lora_fixture, the_committed_document_recomputes_to_the_same_numbers) {
   const std::vector<double> rank_range = numbers_of(schema, "rank_range", "schema");
   ZT_REQUIRE_EQ(rank_range.size(), std::size_t{2});
   ZT_CHECK_EQ(rank_range[0], 1.0);
-  ZT_CHECK_EQ(rank_range[1], 256.0);
+  ZT_CHECK_EQ(rank_range[1], 512.0);  // models/adapters.hpp kAdapterRankMax (Z-179: the store's ranks run to 384); the emitter prints that constant
 
   // Every case: the inputs as the document states them, the library's answer, and the quantization it chose - bit for bit,
   // because this is the same code path the emitter ran.

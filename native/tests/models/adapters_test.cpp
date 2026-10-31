@@ -113,16 +113,16 @@ ZT_TEST(adapters, a_declaration_that_disagrees_with_itself_or_with_the_format_is
   refused(with(R"("note": "why")", R"("note": "why", "extra": 1)"), "unknown field 'extra'");
   refused(with(R"("note": "why")", R"("note": 3)"), "not a string");
 
-  // ranks: a compatible family needs some, an incompatible one has none, and each is a positive whole number, ascending
-  refused(with(R"("supported_ranks": [8, 16, 32, 64],)", ""), "must list the ranks");
-  refused(with("[8, 16, 32, 64]", "[]"), "must list the ranks");
+  // ranks: a list names at least one (to take any rank, leave the field out), an incompatible family has none, and each is a positive
+  // whole number, ascending
+  refused(with("[8, 16, 32, 64]", "[]"), "'supported_ranks' is empty");
   refused(with("true", "false"), "lists 'supported_ranks'");
   refused(with("[8, 16, 32, 64]", "[8, 0, 32]"), "supported_ranks[1]");
   refused(with("[8, 16, 32, 64]", "[8, -16]"), "supported_ranks[1]");
   refused(with("[8, 16, 32, 64]", "[8, 16.5]"), "supported_ranks[1]");
   refused(with("[8, 16, 32, 64]", R"([8, "16"])"), "supported_ranks[1]");
   refused(with("[8, 16, 32, 64]", "[8, 4294967296]"), "supported_ranks[1]");
-  refused(with("[8, 16, 32, 64]", "[8, 257]"), "from 1 to 256");  // the descriptor limit the fixture states: no family lists above it
+  refused(with("[8, 16, 32, 64]", "[8, 513]"), "from 1 to 512");  // the descriptor limit the fixture states: no family lists above it
   refused(with("[8, 16, 32, 64]", "[8, 16, 16]"), "supported_ranks[2]");
   refused(with("[8, 16, 32, 64]", "[16, 8]"), "supported_ranks[1]");
   refused(with("[8, 16, 32, 64]", "8"), "not an array");
@@ -168,21 +168,38 @@ ZT_TEST(adapters, one_adapter_is_judged_by_strength_rank_and_alpha) {
   ZT_CHECK(contains(check_adapter(d, 1.0, 16, -0.5), "alpha must be a finite number"));
   ZT_CHECK(contains(check_adapter(d, 1.0, 16, std::nan("")), "alpha must be a finite number"));
   ZT_CHECK(contains(check_adapter(d, 1.0, 16, HUGE_VAL), "alpha must be a finite number"));
-  ZT_CHECK(contains(check_adapter(d, 1.0, 32, 256.5), "alpha must be a finite number from 0 (not declared) to 256"));
-  ZT_CHECK(contains(check_adapter(d, 1.0, 32, 1024.0), "to 256"));
+  ZT_CHECK(contains(check_adapter(d, 1.0, 32, 1024.5), "alpha must be a finite number from 0 (not declared) to 1024"));
+  ZT_CHECK(contains(check_adapter(d, 1.0, 32, 2048.0), "to 1024"));
   // the rank limit holds whatever a family lists (a declaration this library would not parse, built by hand)
   AdapterDeclaration wide = d;
-  wide.supported_ranks = {8, 256, 300};
-  ZT_CHECK(check_adapter(wide, 1.0, 256, 16.0).empty());
-  ZT_CHECK(contains(check_adapter(wide, 1.0, 300, 16.0), "rank 300 is above the 256 an adapter descriptor may carry"));
+  wide.supported_ranks = {8, 512, 600};
+  ZT_CHECK(check_adapter(wide, 1.0, 512, 16.0).empty());
+  ZT_CHECK(contains(check_adapter(wide, 1.0, 600, 16.0), "rank 600 is above the 512 an adapter descriptor may carry"));
 }
 
 ZT_TEST(adapters, a_declaration_may_list_a_rank_up_to_the_descriptor_limit_and_no_higher) {
-  const Result<AdapterDeclaration> edge = parse_adapter_declaration(with("[8, 16, 32, 64]", "[8, 256]"));
+  const Result<AdapterDeclaration> edge = parse_adapter_declaration(with("[8, 16, 32, 64]", "[8, 512]"));
   ZT_REQUIRE_OK(edge);
-  ZT_CHECK((edge->supported_ranks == std::vector<std::uint32_t>{8, 256}));
-  // the numbers the adapter fixture's schema block states (Z-176); tools/ops/probe_ipc_adapters.py holds the fixture to the same ones
-  static_assert(kAdapterRankMax == 256 && kAdapterAlphaMax == 256.0, "the descriptor limits are what the adapter fixture pins");
+  ZT_CHECK((edge->supported_ranks == std::vector<std::uint32_t>{8, 512}));
+  // the numbers the adapter fixture's schema block states (Z-176); tools/ops/probe_ipc_adapters.py holds the fixture to the same ones. They
+  // are the library's, with headroom: ranks run to 384 in the files, and the largest alpha a file or its metadata states is 420 (Z-179).
+  static_assert(kAdapterRankMax == 512 && kAdapterAlphaMax == 1024.0, "the descriptor limits are what the adapter fixture pins");
+}
+
+ZT_TEST(adapters, a_compatible_family_that_lists_no_ranks_takes_any_rank_up_to_the_limit) {
+  const Result<AdapterDeclaration> parsed = parse_adapter_declaration(with(R"("supported_ranks": [8, 16, 32, 64],)", ""));
+  ZT_REQUIRE_OK(parsed);
+  const AdapterDeclaration& d = *parsed;
+  ZT_CHECK(d.lora_compatible);
+  ZT_CHECK(d.supported_ranks.empty());
+  // what the store's adapters carry (a rank of 1, an odd 36 and 52, the official 384) and the limit itself are all inside
+  for (const std::uint32_t rank : {1u, 7u, 36u, 52u, 384u, kAdapterRankMax}) {
+    CHECK_MSG(check_adapter(d, 1.0, rank, 16.0).empty(), "rank " + std::to_string(rank));
+  }
+  ZT_CHECK(check_adapter(d, 1.0, 0, 0.0).empty());  // not declared
+  ZT_CHECK(contains(check_adapter(d, 1.0, kAdapterRankMax + 1, 16.0), "rank 513 is above the 512 an adapter descriptor may carry"));
+  // the alpha the largest metadata states (420) is inside, and so is the limit
+  ZT_CHECK(check_adapter(d, 1.0, 64, 420.0).empty());
 }
 
 ZT_TEST(adapters, a_stack_is_judged_by_its_depth) {
@@ -276,12 +293,13 @@ ZT_TEST(adapters, the_repositorys_declarations_name_carried_families_and_declare
     CHECK_MSG(find_adapter_declaration(*declared, family) != nullptr, "the family '" + family + "' has no adapter declaration");
   }
 
-  // the three families of this build: compatible, ranks 8/16/32/64, the gateway's range and stack
+  // the three families of this build: compatible, any rank up to the descriptor limit (no list: Z-179 measured the library, and a list of
+  // the trainers' usual ranks refused 21 of the 48 adapters of these families), the gateway's range and stack
   for (const std::string_view family : {"ltx25_distilled", "h3_fl2va", "h3_fasth3_omni"}) {
     const AdapterDeclaration* d = find_adapter_declaration(*declared, family);
     REQUIRE_MSG(d != nullptr, std::string(family) + " has no declaration");
     CHECK_MSG(d->lora_compatible, std::string(family));
-    CHECK_MSG((d->supported_ranks == std::vector<std::uint32_t>(kDefaultAdapterRanks.begin(), kDefaultAdapterRanks.end())), std::string(family));
+    CHECK_MSG(d->supported_ranks.empty(), std::string(family));
     CHECK_MSG(d->strength_min == kGatewayAdapterStrengthMin && d->strength_max == kGatewayAdapterStrengthMax, std::string(family));
     CHECK_MSG(d->max_stack == kGatewayMaxAdapters, std::string(family));
   }

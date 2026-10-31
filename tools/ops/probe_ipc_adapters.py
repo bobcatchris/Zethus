@@ -13,14 +13,15 @@ conformance workload runs one verified GEMM per step on the host and produces no
      the list; a descriptor cut short is an error, not a shorter list
   C. the golden frame `command_generate_adapters`, which the C++ suite (ipc_wire_test) decodes byte for byte too
   D. the declarations, native/manifests/adapters/<family>.json: one per family the manifests carry, each saying
-     lora_compatible with ranks 8/16/32/64, and the strength range and stack depth the gateway enforces
-     (engine_bridge LORA_STRENGTH_RANGE, MAX_LORAS); the descriptor limits (rank 1..256, alpha 0..256) stated in
-     models/adapters.hpp, kept by every declared rank, and the same ones the adapter fixture (Z-176) pins
+     lora_compatible and taking any rank (no list of ranks: the store's adapters run from rank 1 to 384, Z-179), and
+     the strength range and stack depth the gateway enforces (engine_bridge LORA_STRENGTH_RANGE, MAX_LORAS); the
+     descriptor limits (rank 1..512, alpha 0..1024) stated in models/adapters.hpp, kept by every rank a declaration
+     lists, and the same ones the adapter fixture (Z-176) pins
   E. the Python mock core - descriptors acknowledged, every field kept, none applied (called directly, and over its
      own pipes with the gateway's client)
   F. the native core over real pipes with the gateway's client - the same acknowledgement from the other
-     implementation, and refusals that name the first fault (a fourth adapter, a rank the family does not declare
-     or above 256, an alpha above 256, a strength outside the range). Needs a zethus-core built at this protocol;
+     implementation, and refusals that name the first fault (a fourth adapter, a rank the conformance workload does
+     not declare or above 512, an alpha above 1024, a strength outside the range). Needs a zethus-core built at this protocol;
      reported SKIP when there is none
 
 What this does not prove: that any family applies an adapter. None does yet; the receipt says so ("received and not
@@ -75,7 +76,9 @@ LORA_FIXTURE = ROOT / "native" / "tests" / "data" / "lora_fixture.json"
 ENGINE_BRIDGE = BACKEND / "app" / "engine" / "engine_bridge.py"
 RECEIPTS = ROOT / "outputs" / "receipts"
 
-DECLARED_RANKS = [8, 16, 32, 64]
+# the ranks the conformance workload declares (a list, so that judging a rank against a list stays exercised); the three
+# families of this build declare none and take any rank up to the descriptor limit (Z-179)
+CONFORMANCE_RANKS = [8, 16, 32, 64]
 results: list[dict] = []
 
 
@@ -318,18 +321,18 @@ def section_declarations() -> None:
             problems.append(f"family {doc.get('family')!r} in {family}.json")
         if doc.get("lora_compatible") is not True:
             problems.append(f"lora_compatible {doc.get('lora_compatible')!r}")
-        if doc.get("supported_ranks") != DECLARED_RANKS:
-            problems.append(f"supported_ranks {doc.get('supported_ranks')!r}")
+        if "supported_ranks" in doc:
+            problems.append(f"supported_ranks {doc.get('supported_ranks')!r} (no list: any rank up to the descriptor limit)")
         if doc.get("strength_range") != [low, high]:
             problems.append(f"strength_range {doc.get('strength_range')!r} (the gateway enforces {[low, high]})")
         if doc.get("max_stack") != max_stack:
             problems.append(f"max_stack {doc.get('max_stack')!r} (the gateway enforces {max_stack})")
         if set(doc) - allowed:
             problems.append(f"unknown keys {sorted(set(doc) - allowed)}")
-        check(f"{family}: lora_compatible, ranks {DECLARED_RANKS}, strength {low:g}..{high:g}, at most {max_stack} stacked",
+        check(f"{family}: lora_compatible, any rank, strength {low:g}..{high:g}, at most {max_stack} stacked",
               not problems, "; ".join(problems))
 
-    # the descriptor limits (rank 1..R, alpha 0..A): stated once in the library, listed inside by every family, and pinned by the fixture
+    # the descriptor limits (rank 1..R, alpha 0..A): stated once in the library, kept by every rank a family lists, and pinned by the fixture
     header = read(ADAPTERS_HPP)
     rank_limit = re.search(r"kAdapterRankMax\s*=\s*(\d+)", header)
     alpha_limit = re.search(r"kAdapterAlphaMax\s*=\s*([\d.]+)", header)
@@ -337,9 +340,9 @@ def section_declarations() -> None:
     if not (rank_limit and alpha_limit):
         return
     rank_max, alpha_max = int(rank_limit.group(1)), float(alpha_limit.group(1))
-    check(f"every rank a family declares lies inside the descriptor limit 1..{rank_max}",
+    check(f"every rank a family lists (none do) lies inside the descriptor limit 1..{rank_max}",
           all(1 <= rank <= rank_max for doc in declared.values() for rank in doc.get("supported_ranks", [])),
-          json.dumps({family: doc.get("supported_ranks") for family, doc in sorted(declared.items())}))
+          json.dumps({family: doc.get("supported_ranks", "any") for family, doc in sorted(declared.items())}))
     if not LORA_FIXTURE.is_file():
         skip("the adapter fixture states the limits the core enforces", f"{LORA_FIXTURE.relative_to(ROOT)} is not in this tree")
         return
@@ -500,19 +503,20 @@ def section_native(core: Path | None) -> dict:
         bare = run([], "z175_native_none")
         check("native core: a job without adapters says so (adapters [], no adapter note)",
               bare.get("adapters") == [] and not any("adapter" in n for n in bare.get("features", {}).get("notes", [])))
-        edge = run([{"name": "lo", "strength": -1.0, "rank": 8, "alpha": 8.0}, {"name": "hi", "strength": 2.0, "rank": 64, "alpha": 256.0},
+        edge = run([{"name": "lo", "strength": -1.0, "rank": 8, "alpha": 8.0}, {"name": "hi", "strength": 2.0, "rank": 64, "alpha": 1024.0},
                     {"name": "mid", "strength": 0.0, "rank": 32}], "z175_native_edge")
-        check("native core: the range's own ends are inside (-1, 2, ranks 8 and 64, alpha 256, three stacked)",
+        check("native core: the range's own ends are inside (-1, 2, ranks 8 and 64, alpha 1024, three stacked)",
               [e["name"] for e in edge.get("adapters", [])] == ["lo", "hi", "mid"]
-              and [e.get("alpha") for e in edge.get("adapters", [])] == [8.0, 256.0, 0.0])
+              and [e.get("alpha") for e in edge.get("adapters", [])] == [8.0, 1024.0, 0.0])
 
         refusals = [
             ("a fourth adapter", [{"name": n, "strength": 1.0} for n in "abcd"], ("4 adapters are stacked", "at most 3")),
-            ("a rank the family does not declare", [{"name": "a.safetensors", "strength": 1.0, "rank": 7}], ("rank 7 is not one that", "8, 16, 32, 64")),
-            ("a rank above the descriptor limit", [{"name": "a.safetensors", "strength": 1.0, "rank": 512}],
-             ("rank 512 is above the 256 an adapter descriptor may carry",)),
-            ("an alpha above the descriptor limit", [{"name": "a.safetensors", "strength": 1.0, "rank": 16, "alpha": 300.0}],
-             ("alpha must be a finite number from 0 (not declared) to 256",)),
+            ("a rank the conformance workload does not declare", [{"name": "a.safetensors", "strength": 1.0, "rank": 7}],
+             ("rank 7 is not one that", ", ".join(str(r) for r in CONFORMANCE_RANKS))),
+            ("a rank above the descriptor limit", [{"name": "a.safetensors", "strength": 1.0, "rank": 1024}],
+             ("rank 1024 is above the 512 an adapter descriptor may carry",)),
+            ("an alpha above the descriptor limit", [{"name": "a.safetensors", "strength": 1.0, "rank": 16, "alpha": 1100.0}],
+             ("alpha must be a finite number from 0 (not declared) to 1024",)),
             ("a strength above the range", [{"name": "a.safetensors", "strength": 2.5}], ("strength 2.5 is outside",)),
             ("a descriptor that names no file", [{"name": "", "strength": 1.0}], ("names no file",)),
         ]
