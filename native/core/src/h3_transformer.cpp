@@ -1364,7 +1364,7 @@ Status H3Transformer::Impl::final_layer(Job& j, std::span<const float> temb, std
   if (curves) {
     // the head's AdaLN of the curves: one float32 Linear of the embedding of the two rows the heads read, no SiLU, shift then scale
     const std::uint32_t rank = dims.block.time_dim;
-    for (int h = 0; h < 2; ++h) {
+    for (std::uint64_t h = 0; h < 2; ++h) {
       const std::uint32_t row = h == 0 ? audio_row : video_row;
       if (row >= rows) return make_error(Errc::Internal, strf("H3 transformer: the head reads timestep row %u of %u", row, rows));
       const std::vector<float> ada = host_linear(*final_curve, temb.subspan(static_cast<std::size_t>(row) * rank, rank), 1);

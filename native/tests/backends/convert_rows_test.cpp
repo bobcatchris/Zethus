@@ -41,7 +41,7 @@ zethus_op_desc convert_desc(const Shape& s) {
   std::memset(&d, 0, sizeof d);
   d.struct_size = sizeof d;
   d.kind = ZETHUS_OP_CONVERT_ROWS;
-  d.flags = s.affine ? ZETHUS_CONVERT_AFFINE : 0u;
+  d.flags = s.affine ? static_cast<std::uint32_t>(ZETHUS_CONVERT_AFFINE) : 0u;
   d.dtype = static_cast<zethus_dtype>(s.to);
   d.aux_dtype = static_cast<zethus_dtype>(s.from);
   d.rows = s.rows;

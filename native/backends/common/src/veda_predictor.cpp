@@ -25,7 +25,7 @@ std::array<float, kPredictorGroup * kPredictorGroup> group_hadamard() {
       std::int64_t c = col;
       float sign = 1.0F;
       while (r != 0 || c != 0) {
-        sign *= static_cast<float>(kHadamardH4[(r % 4) * 4 + (c % 4)]);
+        sign *= static_cast<float>(kHadamardH4[static_cast<std::size_t>((r % 4) * 4 + (c % 4))]);
         r /= 4;
         c /= 4;
       }

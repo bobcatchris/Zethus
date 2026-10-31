@@ -29,6 +29,9 @@ namespace {
 
 constexpr std::int64_t kTileRows = veda::kTile;
 constexpr std::size_t kTileRowsU = static_cast<std::size_t>(veda::kTile);
+// An extent or an index held as int64_t (the op descriptor's type) as the size_t that sizes and indexes a container: the conversion the
+// compiler made implicitly, written out so that a product of signed and unsigned operands reads the same under every -Wsign-conversion.
+constexpr std::size_t uz(std::int64_t value) noexcept { return static_cast<std::size_t>(value); }
 // The sparse kernel's limit: a sequence of at most 256 tiles of 128 rows (ABI 1.4, VEDA_SPARSE_ATTN).
 constexpr std::int64_t kMaxTiles = 256;
 constexpr std::uint64_t kBf16Bytes = 2;
@@ -360,7 +363,7 @@ std::vector<float> oracle_mass(const std::vector<std::uint16_t>& q, const std::v
                                const std::vector<std::int32_t>& valid, std::int64_t video, std::int64_t tiles) {
   constexpr std::int32_t kSample = 16;  // query rows per tile
   const float scale = static_cast<float>(1.0 / std::sqrt(static_cast<double>(kVedaHeadDim)));
-  std::vector<float> mass(static_cast<std::size_t>(heads) * video * tiles, 0.0F);
+  std::vector<float> mass(static_cast<std::size_t>(heads) * uz(video) * uz(tiles), 0.0F);
   std::int64_t keys = 0;
   for (std::int64_t t = 0; t < tiles; ++t) keys += valid[static_cast<std::size_t>(t)];
   std::vector<float> key_rows(static_cast<std::size_t>(keys) * kVedaHeadDim), logits(static_cast<std::size_t>(keys));
@@ -403,7 +406,7 @@ std::vector<float> oracle_mass(const std::vector<std::uint16_t>& q, const std::v
         for (std::int64_t key = 0; key < keys; ++key) acc[static_cast<std::size_t>(key_tile[static_cast<std::size_t>(key)])] += logits[static_cast<std::size_t>(key)] / total;
       }
       for (std::int64_t kt = 0; kt < tiles; ++kt) {
-        mass[(static_cast<std::size_t>(h) * video + qt) * tiles + kt] = static_cast<float>(acc[static_cast<std::size_t>(kt)] / n);
+        mass[(static_cast<std::size_t>(h) * uz(video) + uz(qt)) * uz(tiles) + uz(kt)] = static_cast<float>(acc[static_cast<std::size_t>(kt)] / n);
       }
     }
   }
@@ -646,7 +649,7 @@ Status H3VedaAttention::Impl::begin_job(const PackedLayout& packed, const VedaLa
 
   device_scores = false;
   if (!options.host_scores && !options.residual_scores) {
-    if (Status s = probe_scores(); !s.ok()) return std::move(s);
+    if (Status s = probe_scores(); !s.ok()) return s;
   }
   stats.device_scores = device_scores;
   return allocate_scratch();
@@ -726,7 +729,7 @@ Status H3VedaAttention::Impl::run_chunk(const AttentionCall& call, std::uint32_t
   }
 
   // The scores of every pair of video tiles, [count, video, video] float32: the device operation, or the host reference of it.
-  std::vector<float> scores(static_cast<std::size_t>(count) * video * video);
+  std::vector<float> scores(static_cast<std::size_t>(count) * uz(video) * uz(video));
   // The measurement of the audited layers: the attention dense attention gives each tile (the oracle), to stand in for the scores
   // (VedaOptions::oracle_scores) and to say how much of it the selection that is used keeps.
   std::vector<float> mass;
@@ -741,7 +744,8 @@ Status H3VedaAttention::Impl::run_chunk(const AttentionCall& call, std::uint32_t
     for (std::uint32_t h = 0; h < count; ++h) {
       for (std::int64_t i = 0; i < video; ++i) {
         for (std::int64_t j = 0; j < video; ++j) {
-          scores[(static_cast<std::size_t>(h) * video + i) * video + j] = mass[(static_cast<std::size_t>(h) * video + i) * tiles + j];
+          scores[(static_cast<std::size_t>(h) * uz(video) + uz(i)) * uz(video) + uz(j)] =
+              mass[(static_cast<std::size_t>(h) * uz(video) + uz(i)) * uz(tiles) + uz(j)];
         }
       }
     }
@@ -754,16 +758,16 @@ Status H3VedaAttention::Impl::run_chunk(const AttentionCall& call, std::uint32_t
     }
     if (Status s = stage("scores download", ctx->download(*scratch.scores, 0, writable_bytes_of(scores))); !s.ok()) return s;
   } else {
-    std::vector<float> fq(static_cast<std::size_t>(count) * video * kVedaFeatures), fk(fq.size());
+    std::vector<float> fq(static_cast<std::size_t>(count) * uz(video) * kVedaFeatures), fk(fq.size());
     if (Status s = stage("features download", ctx->download(*scratch.features_q, 0, writable_bytes_of(fq))); !s.ok()) return s;
     if (Status s = stage("features download", ctx->download(*scratch.features_k, 0, writable_bytes_of(fk))); !s.ok()) return s;
     if (options.residual_scores) {
       // The stand-in: the residual path alone, mean of the query tile against mean of the key tile (the first 128 of the 384 features).
       const float inv_sqrt_dim = static_cast<float>(1.0 / std::sqrt(static_cast<double>(kVedaHeadDim)));
       for (std::uint32_t h = 0; h < count; ++h) {
-        const float* q = fq.data() + static_cast<std::size_t>(h) * video * kVedaFeatures;
-        const float* k = fk.data() + static_cast<std::size_t>(h) * video * kVedaFeatures;
-        float* out = scores.data() + static_cast<std::size_t>(h) * video * video;
+        const float* q = fq.data() + static_cast<std::size_t>(h) * uz(video) * kVedaFeatures;
+        const float* k = fk.data() + static_cast<std::size_t>(h) * uz(video) * kVedaFeatures;
+        float* out = scores.data() + static_cast<std::size_t>(h) * uz(video) * uz(video);
         for (std::int64_t i = 0; i < video; ++i) {
           for (std::int64_t j = 0; j < video; ++j) {
             float acc = 0.0F;
@@ -786,25 +790,25 @@ Status H3VedaAttention::Impl::run_chunk(const AttentionCall& call, std::uint32_t
   Result<veda::Selection> selected = veda::select(scores.data(), count, shape.layout, shape.blocks);
   if (!selected) return with_context(std::move(selected).take_error(), strf("Veda layer %u selection", layer));
   const veda::Selection& selection = *selected;
-  if (selection.index.size() != static_cast<std::size_t>(count) * tiles * tiles || selection.count.size() != static_cast<std::size_t>(count) * tiles) {
+  if (selection.index.size() != static_cast<std::size_t>(count) * uz(tiles) * uz(tiles) || selection.count.size() != static_cast<std::size_t>(count) * uz(tiles)) {
     return make_error(Errc::Internal, strf("Veda layer %u: the selection has the wrong extent for %u heads of %lld tiles", layer, count, static_cast<long long>(tiles)));
   }
   if (Status s = stage("tables upload", ctx->upload(*scratch.index, 0, bytes_of(selection.index))); !s.ok()) return s;
   if (Status s = stage("tables upload", ctx->upload(*scratch.count, 0, bytes_of(selection.count))); !s.ok()) return s;
   for (const std::int32_t kept : selection.count) stats.kept_tiles += static_cast<std::uint64_t>(std::max(kept, 0));
-  stats.dense_tiles += static_cast<std::uint64_t>(count) * tiles * tiles;
+  stats.dense_tiles += static_cast<std::uint64_t>(count) * uz(tiles) * uz(tiles);
   ++stats.chunks;
   if (measuring) {
     // What the kept tiles hold of the attention each video query tile gives (global key tiles included, they are always kept).
     for (std::uint32_t h = 0; h < count; ++h) {
       for (std::int64_t qt = 0; qt < video; ++qt) {
         if (shape.layout.valid_count[static_cast<std::size_t>(qt)] == 0) continue;
-        const std::size_t row = static_cast<std::size_t>(h) * tiles + qt;
+        const std::size_t row = static_cast<std::size_t>(h) * uz(tiles) + uz(qt);
         const std::int32_t kept = selection.count[row];
         double held = 0.0;
         for (std::int32_t i = 0; i < kept; ++i) {
-          const std::int32_t tile = selection.index[row * tiles + i];
-          held += mass[(static_cast<std::size_t>(h) * video + qt) * tiles + tile];
+          const std::int32_t tile = selection.index[row * uz(tiles) + static_cast<std::size_t>(i)];
+          held += mass[(static_cast<std::size_t>(h) * uz(video) + uz(qt)) * uz(tiles) + static_cast<std::size_t>(tile)];
         }
         mass_sum += held;
         ++mass_n;
@@ -1054,7 +1058,7 @@ SparseAttentionFactory make_veda_factory(std::filesystem::path predictor, VedaOp
   shared->path = std::move(predictor);
   shared->options = options;
   return [shared](host::Context& context) -> Result<std::unique_ptr<SparseAttention>> {
-    std::shared_ptr<const VedaPredictor> predictor;
+    std::shared_ptr<const VedaPredictor> model;  // not `predictor`: that is the factory's own parameter, which this lambda does not capture
     {
       const std::lock_guard<std::mutex> guard(shared->lock);
       if (!shared->opened) {
@@ -1062,9 +1066,9 @@ SparseAttentionFactory make_veda_factory(std::filesystem::path predictor, VedaOp
         if (!opened) return std::move(opened).take_error();
         shared->opened = std::move(opened).value();
       }
-      predictor = shared->opened;
+      model = shared->opened;
     }
-    Result<std::unique_ptr<H3VedaAttention>> made = H3VedaAttention::create(context, std::move(predictor), shared->options);
+    Result<std::unique_ptr<H3VedaAttention>> made = H3VedaAttention::create(context, std::move(model), shared->options);
     if (!made) return std::move(made).take_error();
     return std::unique_ptr<SparseAttention>(std::move(made).value());
   };

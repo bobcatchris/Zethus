@@ -112,12 +112,6 @@ bool close_floats(const std::vector<float>& got, const std::vector<float>& want,
   return true;
 }
 
-std::vector<float> floats_from_doubles(const std::vector<double>& values) {
-  std::vector<float> out;
-  for (double v : values) out.push_back(static_cast<float>(v));
-  return out;
-}
-
 // A plan row's mass inside [first, first + count).
 double mass_in(const std::vector<double>& plan, std::size_t first, std::size_t count) {
   double total = 0.0;

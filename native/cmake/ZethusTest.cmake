@@ -28,6 +28,11 @@ function(zethus_add_test name)
   if(NOT ZT_TIMEOUT)
     set(ZT_TIMEOUT 300)
   endif()
+  # A sanitizer build runs the same arithmetic several times slower (the W8A8 block test: 77 s optimised, over 300 s under AddressSanitizer
+  # and UBSan), so a limit set for the optimised build would report a slow test as a hung one.
+  if(ZETHUS_SANITIZERS)
+    math(EXPR ZT_TIMEOUT "${ZT_TIMEOUT} * 4")
+  endif()
 
   add_executable(${name} ${ZT_SOURCES})
   zethus_target_defaults(${name})

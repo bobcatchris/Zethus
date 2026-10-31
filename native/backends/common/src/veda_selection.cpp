@@ -165,7 +165,7 @@ Result<Selection> select(const float* scores, std::int64_t heads, const Layout& 
       }
       const std::int64_t base = (head * layout.n_tiles() + row) * layout.n_tiles();
       for (std::size_t i = 0; i < kept.size() && i < static_cast<std::size_t>(layout.n_tiles()); ++i) {
-        selection.index[static_cast<std::size_t>(base + i)] = kept[i];
+        selection.index[static_cast<std::size_t>(base) + i] = kept[i];
       }
       selection.count[static_cast<std::size_t>(head * layout.n_tiles() + row)] = static_cast<std::int32_t>(kept.size());
     }

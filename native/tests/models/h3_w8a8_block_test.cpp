@@ -1855,14 +1855,14 @@ ZT_TEST(h3_w8a8, a_plan_that_needs_more_host_memory_than_its_budget_is_cut_where
     const Steps got = run_sigmas(ctx, m, dims, job, latents, sigmas, options, &sigmas);
     check_same_values(got, want);
     int planned_steps = 0;  // the steps after the first that did not read the layer: they come first, and the cut ends them
-    while (planned_steps + 1 < steps && got.host_layers[planned_steps + 1] == 0) ++planned_steps;
+    while (planned_steps + 1 < steps && got.host_layers[static_cast<std::size_t>(planned_steps + 1)] == 0) ++planned_steps;
     ZT_CHECK(planned_steps >= 1);
     ZT_CHECK(planned_steps <= 2);
     for (int i = planned_steps + 1; i < steps; ++i) {
-      ZT_CHECK_EQ(got.host_layers[i], blocks);
-      ZT_CHECK_EQ(got.prefetched[i], 0u);
+      ZT_CHECK_EQ(got.host_layers[static_cast<std::size_t>(i)], blocks);
+      ZT_CHECK_EQ(got.prefetched[static_cast<std::size_t>(i)], 0u);
     }
-    for (int i = 1; i <= planned_steps; ++i) ZT_CHECK_EQ(got.prefetched[i], blocks - 1);
+    for (int i = 1; i <= planned_steps; ++i) ZT_CHECK_EQ(got.prefetched[static_cast<std::size_t>(i)], blocks - 1);
     ZT_CHECK_EQ(adaln_reads(m, dims), static_cast<int>(blocks) * (steps - planned_steps));
   }
   // no room for a step: no plan at all
@@ -1873,7 +1873,7 @@ ZT_TEST(h3_w8a8, a_plan_that_needs_more_host_memory_than_its_budget_is_cut_where
     const Steps got = run_sigmas(ctx, m, dims, job, latents, sigmas, options, &sigmas);
     check_same_values(got, want);
     ZT_CHECK_EQ(adaln_reads(m, dims), static_cast<int>(blocks) * steps);
-    for (int i = 0; i < steps; ++i) ZT_CHECK_EQ(got.prefetched[i], 0u);
+    for (int i = 0; i < steps; ++i) ZT_CHECK_EQ(got.prefetched[static_cast<std::size_t>(i)], 0u);
   }
   // the default holds all five
   {

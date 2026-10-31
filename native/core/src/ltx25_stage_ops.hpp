@@ -39,8 +39,8 @@ struct LinearDevice {
   // A W8A8 layer (ABI 1.9, StageOps::upload_int8_layer): `weight` then holds the int8 rows as the checkpoint stores them (already rotated by
   // the ConvRot matrix), [out, in], and `wscale` their float32 scales, [out]. Such a layer has no bias and a group of 256, and is applied by
   // int8_product instead of the GEMM of the activation type.
-  std::optional<host::Buffer> wscale;
-  bool int8{false};
+  std::optional<host::Buffer> wscale{};  // `{}` so that the layers built from a weight alone, `LinearDevice{weight, ..., group}`, are complete
+  bool int8{false};                      // aggregates under GCC's -Wmissing-field-initializers
 
   // Streaming ahead (StageOps::prefetch_layer, ABI 1.10): what the layer is to hold next, on its way to the device while the layer is in use.
   // The buffers are made by the first prefetch and kept. A layer that is int8 in the checkpoint waits as its rows and scales (Quantized) and
@@ -54,7 +54,7 @@ struct LinearDevice {
     std::optional<host::Buffer> weight;  // Encoded: the weight in the activation type, as `weight` holds it
     std::optional<host::Buffer> bias;    // float32, when the layer has a bias
     std::optional<host::Buffer> bias_act;
-  } standby;
+  } standby{};
 };
 
 class StageOps {

@@ -110,7 +110,9 @@ class SyntheticWeights final : public BlockWeightSource {
     Lcg rng(seed);
     const auto make_layer = [&](LinearSlot slot) {
       const Shape s = shape_of(slot, d);
-      LinearWeights& w = linears_[static_cast<std::size_t>(slot)];
+      // `at`, not `[]`: shape_of's switch has a path for a slot outside the six (it returns {0, 0}), and GCC 15 at -O3 threads that path into
+      // this subscript and reports 6 into the six layers. The check is what a slot that cannot exist would meet; no slot ever does.
+      LinearWeights& w = linears_.at(static_cast<std::size_t>(slot));
       w.out_features = s.out;
       w.in_features = s.in;
       w.rotation_group = group_of(slot, d);

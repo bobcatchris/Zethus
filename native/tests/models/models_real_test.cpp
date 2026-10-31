@@ -318,14 +318,14 @@ ZT_TEST(real_h3, the_rules_rename_what_the_reference_renames_in_the_real_files) 
     ZT_REQUIRE_OK(file);
     ZT_CHECK(file->index().find("model.embed_tokens.weight") != nullptr);
     std::size_t under_model = 0;
-    for (const TensorInfo& t : file->index().tensors) under_model += t.name.rfind("model.", 0) == 0 ? 1 : 0;
+    for (const TensorInfo& t : file->index().tensors) under_model += t.name.rfind("model.", 0) == 0 ? 1U : 0U;
     ZT_CHECK(under_model > 0);
     const Result<BindingSet> b = bind_tensors(h3::rule_for(h3::Component::TextEncoder), file->index());
     ZT_REQUIRE_OK(b);
     std::size_t under_language_model = 0;
     for (const Binding& x : b->bindings) {
       ZT_CHECK(x.target.rfind("model.", 0) != 0);
-      under_language_model += x.target.rfind("language_model.", 0) == 0 ? 1 : 0;
+      under_language_model += x.target.rfind("language_model.", 0) == 0 ? 1U : 0U;
     }
     ZT_CHECK_EQ(under_language_model, under_model);
   }
@@ -344,7 +344,7 @@ ZT_TEST(real_h3, the_rules_rename_what_the_reference_renames_in_the_real_files) 
     const Result<BindingSet> b = bind_tensors(h3::rule_for(h3::Component::AudioVae), file->index());
     ZT_REQUIRE_OK(b);
     std::size_t renamed = 0;
-    for (const Binding& x : b->bindings) renamed += x.target.find(".parametrizations.weight.original") != std::string::npos ? 1 : 0;
+    for (const Binding& x : b->bindings) renamed += x.target.find(".parametrizations.weight.original") != std::string::npos ? 1U : 0U;
     ZT_CHECK_EQ(renamed, pairs);
     ZT_CHECK_EQ(b->skipped, 0u);
   }
@@ -438,7 +438,7 @@ ZT_TEST(real_fasth3, the_pdd_rule_binds_the_real_transformer_the_way_the_referen
     ZT_CHECK(x.target.rfind("pdd_heads.", 0) != 0);  // renamed under final_layer.
     ZT_CHECK(x.target.rfind("model.diffusion_model.", 0) != 0 && x.target.rfind("diffusion_model.", 0) != 0);
     constexpr std::string_view kGate = ".attn.gate_proj.weight";
-    gates += x.target.size() > kGate.size() && x.target.compare(x.target.size() - kGate.size(), kGate.size(), kGate) == 0 ? 1 : 0;
+    gates += x.target.size() > kGate.size() && x.target.compare(x.target.size() - kGate.size(), kGate.size(), kGate) == 0 ? 1U : 0U;
   }
   ZT_CHECK_EQ(gates, 50u);  // one gate projection per block
   for (const char* head : {"video_out", "audio_out"}) {

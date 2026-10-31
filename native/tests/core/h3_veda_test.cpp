@@ -363,12 +363,13 @@ Oracle oracle_layer(const Case& c, const SyntheticBundle& bundle, std::uint32_t 
 
     // The tiled copies of the group's heads, [tiles * 128, G * 128] bf16, padding zero.
     const auto gather = [&](const std::vector<std::uint16_t>& packed) {
-      std::vector<std::uint16_t> tiled(static_cast<std::size_t>(T) * kTileRowsForTest * G * kDim, 0);
+      std::vector<std::uint16_t> tiled(static_cast<std::size_t>(T) * kTileRowsForTest * static_cast<std::size_t>(G) * kDim, 0);
       for (std::int64_t slot = 0; slot < T * kTileRowsForTest; ++slot) {
         const std::int64_t p = layout.perm[static_cast<std::size_t>(slot)];
         if (p < 0) continue;
         for (std::int64_t j = 0; j < G; ++j) {
-          std::memcpy(&tiled[(static_cast<std::size_t>(slot) * G + j) * kDim], &packed[static_cast<std::size_t>(p) * row + heads[static_cast<std::size_t>(j)] * kDim],
+          std::memcpy(&tiled[(static_cast<std::size_t>(slot) * static_cast<std::size_t>(G) + static_cast<std::size_t>(j)) * kDim],
+                      &packed[static_cast<std::size_t>(p) * row + heads[static_cast<std::size_t>(j)] * kDim],
                       kDim * sizeof(std::uint16_t));
         }
       }

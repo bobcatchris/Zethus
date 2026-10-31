@@ -1403,12 +1403,12 @@ inline void op_dequant_int8_edges(Fixture& f) {
     }
     OpSpec s = rows_cols(ZETHUS_OP_DEQUANT_INT8, t, DType::F32, {rows, cols}, 1);
     const std::string where = "  [" + describe_op_spec(s) + ", the edge values]";
-    struct Staged {
+    struct StagedOperand {  // not `Staged`: gemm_conformance.hpp has a namespace-level one, which -Wshadow reports
       DType type;
       const std::vector<double>* values;
     };
     const std::vector<double> nan_out(as_size(as_u64(rows * cols)), std::numeric_limits<double>::quiet_NaN());
-    const Staged staged[3] = {{DType::I8, &q}, {DType::F32, &scale}, {t, &nan_out}};
+    const StagedOperand staged[3] = {{DType::I8, &q}, {DType::F32, &scale}, {t, &nan_out}};
     std::optional<host::Buffer> buffers[3];
     bool ready = true;
     for (int k = 0; k < 3 && ready; ++k) {
