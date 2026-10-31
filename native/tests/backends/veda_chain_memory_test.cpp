@@ -26,6 +26,7 @@ using zethus::host::Plugin;
 
 constexpr std::int64_t kFeatures = 384;  // mean | maximum | minimum of 128 channels
 constexpr std::int64_t kHeadDim = 128;
+constexpr std::int64_t kTile = 128;  // rows a tile slot covers (the scatter's own constant)
 
 std::string plugin_dir() {
   const char* env = std::getenv("ZETHUS_PLUGIN_DIR");
@@ -47,6 +48,40 @@ zethus_op_desc scores_desc(std::int64_t heads, std::int64_t tiles) {
   d.head_dim = kHeadDim;
   d.scalar = 64.0;  // the group the features are pooled in
   d.veda_video_tiles = tiles;
+  return d;
+}
+
+// The per-region selection the VSA route runs on the scores: `heads` heads over `tiles` candidate tiles, F32 scores and
+// I32 tables.
+zethus_op_desc select_desc(std::int64_t heads, std::int64_t tiles, std::int64_t video) {
+  zethus_op_desc d;
+  std::memset(&d, 0, sizeof d);
+  d.struct_size = sizeof d;
+  d.kind = ZETHUS_OP_VSA_SELECT;
+  d.dtype = ZETHUS_DTYPE_F32;
+  d.aux_dtype = ZETHUS_DTYPE_I32;
+  d.heads = heads;
+  d.cols = tiles;
+  d.veda_video_tiles = video;
+  return d;
+}
+
+// The coarse branch's gated write-back: `rows` rows of `heads` heads at 128 channels, BF16, with the I32 permutation.
+zethus_op_desc gated_desc(std::int64_t rows, std::int64_t heads, std::int64_t head_first, std::int64_t slots,
+                          std::int64_t row_stride, std::int64_t out_stride) {
+  zethus_op_desc d;
+  std::memset(&d, 0, sizeof d);
+  d.struct_size = sizeof d;
+  d.kind = ZETHUS_OP_SCATTER_GATED;
+  d.dtype = ZETHUS_DTYPE_BF16;
+  d.aux_dtype = ZETHUS_DTYPE_I32;
+  d.rows = rows;
+  d.heads = heads;
+  d.head_dim = kHeadDim;
+  d.veda_head_first = head_first;
+  d.veda_tile_slots = slots;
+  d.veda_row_stride = row_stride;
+  d.veda_out_stride = out_stride;
   return d;
 }
 
@@ -81,23 +116,45 @@ ZT_TEST(veda_chain_memory, a_chain_of_runs_over_the_same_plan_allocates_nothing_
   if (!created) ZT_SKIP(std::string("no context: ") + created.error().message);
   Context& ctx = created.value();
 
-  const zethus_op_desc desc = scores_desc(3, 5);
-  auto problem = zethus::backend::validate_op_desc(&desc);
-  ZT_REQUIRE_OK(problem);
-  auto chain = allocate_chain(ctx, problem.value());
-  ZT_REQUIRE_OK(chain);
+  // The three plans of one VSA layer - the predictor's scores, the region selection, the gated write-back - staged once, the
+  // way the route stages them, and then the whole chain run hundreds of times.
+  struct Plan {
+    const char* name;
+    zethus_op_desc desc;
+  };
+  const Plan plans[] = {
+      {"tile scores", scores_desc(3, 5)},
+      {"vsa select", select_desc(2, 6, 6)},
+      {"scatter gated", gated_desc(4, 2, 0, 2 * kTile, 2 * kHeadDim, 2 * kHeadDim)},
+  };
+  std::vector<std::pair<zethus_op_desc, Chain>> staged;
+  for (const Plan& plan : plans) {
+    auto problem = zethus::backend::validate_op_desc(&plan.desc);
+    if (!problem) {
+      zt::fatal(__FILE__, __LINE__, std::string(plan.name) + " is not a valid descriptor: " + problem.error().message);
+    }
+    auto chain = allocate_chain(ctx, problem.value());
+    if (!chain) {
+      zt::fatal(__FILE__, __LINE__, std::string(plan.name) + " could not be staged: " + chain.error().message);
+    }
+    staged.emplace_back(plan.desc, std::move(chain.value()));
+  }
 
   const AllocationStats after_setup = stats(ctx);
   ZT_CHECK(after_setup.live_buffers > 0);
-  std::printf("    [chain] %zu buffers staged, %llu bytes live\n", chain.value().buffers.size(),
+  std::size_t buffers_staged = 0;
+  for (const auto& entry : staged) buffers_staged += entry.second.buffers.size();
+  std::printf("    [chain] %zu plans, %zu buffers staged, %llu bytes live\n", staged.size(), buffers_staged,
               static_cast<unsigned long long>(after_setup.live_bytes));
 
-  // Five hundred runs through the plugin, the same buffers every time.
-  constexpr int kRuns = 500;
-  for (int i = 0; i < kRuns; ++i) {
-    const zethus::Status status = ctx.op(desc, chain.value().refs);
-    if (!status.ok()) {
-      zt::fatal(__FILE__, __LINE__, std::string("run ") + std::to_string(i) + " of the staged chain failed: " + status.error().message);
+  // Two hundred rounds of the whole chain over the buffers staged once.
+  constexpr int kRounds = 200;
+  for (int round = 0; round < kRounds; ++round) {
+    for (const auto& entry : staged) {
+      const zethus::Status status = ctx.op(entry.first, entry.second.refs);
+      if (!status.ok()) {
+        zt::fatal(__FILE__, __LINE__, std::string("round ") + std::to_string(round) + " of the staged chain failed: " + status.error().message);
+      }
     }
   }
   const AllocationStats after_runs = stats(ctx);
@@ -106,7 +163,7 @@ ZT_TEST(veda_chain_memory, a_chain_of_runs_over_the_same_plan_allocates_nothing_
   ZT_CHECK_EQ(after_runs.allocations, after_setup.allocations);
   ZT_CHECK_EQ(after_runs.live_bytes, after_setup.live_bytes);
   ZT_CHECK_EQ(after_runs.live_buffers, after_setup.live_buffers);
-  std::printf("    [chain] %d runs: allocations %llu (was %llu), live %llu B (was %llu B)\n", kRuns,
+  std::printf("    [chain] %d rounds of %zu plans: allocations %llu (was %llu), live %llu B (was %llu B)\n", kRounds, staged.size(),
               static_cast<unsigned long long>(after_runs.allocations),
               static_cast<unsigned long long>(after_setup.allocations),
               static_cast<unsigned long long>(after_runs.live_bytes),
@@ -120,9 +177,13 @@ ZT_TEST(veda_chain_memory, a_chain_that_stages_per_iteration_returns_to_baseline
   if (!created) ZT_SKIP(std::string("no context: ") + created.error().message);
   Context& ctx = created.value();
 
-  const zethus_op_desc desc = scores_desc(3, 5);
-  auto problem = zethus::backend::validate_op_desc(&desc);
-  ZT_REQUIRE_OK(problem);
+  const zethus_op_desc descs[] = {scores_desc(3, 5), select_desc(2, 6, 6), gated_desc(4, 2, 0, 2 * kTile, 2 * kHeadDim, 2 * kHeadDim)};
+  std::vector<zethus::backend::OpProblem> problems;
+  for (const zethus_op_desc& desc : descs) {
+    auto problem = zethus::backend::validate_op_desc(&desc);
+    if (!problem) zt::fatal(__FILE__, __LINE__, std::string("a plan is not a valid descriptor: ") + problem.error().message);
+    problems.push_back(problem.value());
+  }
 
   const AllocationStats baseline = stats(ctx);
   ZT_CHECK_EQ(baseline.live_bytes, 0u);
@@ -134,13 +195,15 @@ ZT_TEST(veda_chain_memory, a_chain_that_stages_per_iteration_returns_to_baseline
   std::uint64_t warm_peak = 0;
   for (int i = 0; i < kIterations; ++i) {
     {
-      auto chain = allocate_chain(ctx, problem.value());
-      if (!chain) {
-        zt::fatal(__FILE__, __LINE__, std::string("iteration ") + std::to_string(i) + ": " + chain.error().message);
-      }
-      const zethus::Status status = ctx.op(desc, chain.value().refs);
-      if (!status.ok()) {
-        zt::fatal(__FILE__, __LINE__, std::string("run ") + std::to_string(i) + ": " + status.error().message);
+      for (std::size_t p = 0; p < problems.size(); ++p) {
+        auto chain = allocate_chain(ctx, problems[p]);
+        if (!chain) {
+          zt::fatal(__FILE__, __LINE__, std::string("iteration ") + std::to_string(i) + " could not stage a plan");
+        }
+        const zethus::Status status = ctx.op(descs[p], chain.value().refs);
+        if (!status.ok()) {
+          zt::fatal(__FILE__, __LINE__, std::string("iteration ") + std::to_string(i) + ": " + status.error().message);
+        }
       }
     }  // the chain's buffers go with it, and so does everything they held
     if (i + 1 == kWarm) warm_peak = stats(ctx).peak_live_bytes;
