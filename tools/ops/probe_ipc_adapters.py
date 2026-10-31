@@ -41,9 +41,11 @@ import json
 import os
 import queue
 import re
+import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -395,8 +397,9 @@ def section_mock_core() -> None:
     client = None
     try:
         client = ZethusCoreClient.connect(control_endpoint=ctl, event_endpoint=evt)
-        # the gateway's client sends {name, strength} only (native_client._generate_spec is the Bridge lane's, and
-        # sends no path, rank or alpha yet): hand it a spec that carries all five so the 1.3 fields cross the pipes
+        # the gateway's client sends {name, strength, path} and leaves rank and alpha 0 for the core to read from the file
+        # (native_client._generate_spec is the Bridge lane's, Z-181): hand it a spec that carries a non-zero rank and alpha
+        # as well, so the value of every 1.3 field crosses the pipes, not only its absence
         spec_13 = copy.deepcopy(spec)
         spec_13["loras"] = copy.deepcopy(STACK)
         client._generate_spec = lambda _job: spec_13                       # noqa: SLF001 - an instance attribute, not a patch of the class
@@ -410,12 +413,26 @@ def section_mock_core() -> None:
         check("mock core over its pipes: the receipt's notes say received and not applied",
               any("3 adapter descriptors received and not applied" in n for n in result.get("features", {}).get("notes", [])))
 
-        # what the gateway sends today, through the client's own conversion: nothing dropped, nothing invented
+        # what the gateway sends today, through the client's own conversion: nothing dropped, nothing invented. Since Z-181 the client
+        # resolves each name inside the LoRA store (engine_bridge.resolve_loras, the resolver dispatch_generate validated the set with)
+        # and sends the absolute file with rank and alpha left 0 for the core to read from the file, so the name has to exist: a
+        # temporary store holds a stub of it.
         del client._generate_spec
-        today = client.run_generate({"job_id": "z175_mock_12", "model_id": "ltx25_distilled", "steps": 2,
-                                     "loras": [{"id": "style.safetensors", "weight": 0.8}]}, timeout_s=30)
-        check("mock core over its pipes: a 1.2-shaped job (name, strength) is acknowledged with the rest read as not declared",
-              today.get("adapters") == [{"name": "style.safetensors", "strength": 0.8, "path": "", "rank": 0, "alpha": 0.0, "applied": False}],
+        from app.engine import engine_bridge
+        store = Path(tempfile.mkdtemp(prefix="adapters_probe_", dir=str(ROOT / "Temp")))
+        (store / "style.safetensors").write_bytes(b"stub")
+        original_lora_dir = engine_bridge.lora_dir
+        engine_bridge.lora_dir = lambda: store
+        try:
+            today = client.run_generate({"job_id": "z175_mock_12", "model_id": "ltx25_distilled", "steps": 2,
+                                         "loras": [{"id": "style.safetensors", "weight": 0.8}]}, timeout_s=30)
+        finally:
+            engine_bridge.lora_dir = original_lora_dir
+            shutil.rmtree(store, ignore_errors=True)
+        check("mock core over its pipes: what the gateway sends today (name, strength, the resolved path; rank and alpha left to the file) "
+              "is acknowledged field for field",
+              today.get("adapters") == [{"name": "style.safetensors", "strength": 0.8, "path": str(store / "style.safetensors"),
+                                         "rank": 0, "alpha": 0.0, "applied": False}],
               json.dumps(today.get("adapters")))
         none = client.run_generate({"job_id": "z175_mock_none", "model_id": "ltx25_distilled", "steps": 2}, timeout_s=30)
         check("mock core over its pipes: a job without adapters says so (adapters [], no adapter note)",
