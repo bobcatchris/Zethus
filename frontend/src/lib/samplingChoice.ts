@@ -24,6 +24,49 @@
 /** The one number both routes read as "the family's own recipe". */
 export const SAMPLING_UNSET = 0;
 
+/**
+ * The family's own recipe as `GET /api/v1/families` publishes it (Z-184/D5). `engine_bridge.family_catalog()`
+ * carries a `defaults` block beside the step count: `cfg` is the family's `gen_defaults.guide_scale`, `solver`
+ * and `shift` ride the same table and stay absent when the family has no such knob, and `attention` is the
+ * family's own resolution (`config.attention_for`). Every field is nullable so a catalogue that predates the
+ * block, or a family that names no knob, reads as "not published" rather than as a zero.
+ */
+export interface FamilyDefaults {
+  steps: number | null;
+  cfg: number | null;
+  solver: string | null;
+  shift: number | null;
+  attention: string | null;
+}
+
+/**
+ * One row of `GET /api/v1/families` -> the recipe it publishes, or null when it publishes no recipe at all.
+ * `steps` is published twice (top level and inside `defaults`) and either answers; everything else lives in
+ * `defaults` only. A non-positive or non-finite number is not a recipe value - the engine reads 0 as "unset"
+ * on both routes, so a 0 in the catalogue would mean "no number", not "zero steps".
+ */
+export function parseFamilyDefaults(row: unknown): FamilyDefaults | null {
+  if (!row || typeof row !== "object") return null;
+  const top = row as Record<string, unknown>;
+  const block = (top.defaults && typeof top.defaults === "object" ? top.defaults : {}) as Record<string, unknown>;
+  const num = (v: unknown): number | null =>
+    typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
+  const text = (v: unknown): string | null => (typeof v === "string" && v.trim() !== "" ? v : null);
+  const steps = num(block.steps) ?? num(top.steps);
+  const defaults: FamilyDefaults = {
+    steps: steps === null ? null : Math.round(steps),
+    cfg: num(block.cfg),
+    solver: text(block.solver),
+    shift: num(block.shift),
+    attention: text(block.attention),
+  };
+  // `attention` always answers, so it does not decide whether the row published a recipe; the four sampling
+  // knobs do. A row that names none of them leaves the controls on a bare "auto" (the pre-Z-184 state).
+  const published =
+    defaults.steps !== null || defaults.cfg !== null || defaults.solver !== null || defaults.shift !== null;
+  return published ? defaults : null;
+}
+
 /** The steps a request carries: the user's own count, or 0 (= the family's recipe). */
 export function stepsForRequest(steps: number | null | undefined): number {
   return typeof steps === "number" && Number.isFinite(steps) && steps > 0
@@ -81,7 +124,8 @@ export function stepsReadout(
 /** What a guidance control shows. `fixed` is the core's pinned value on a native/hybrid route, else null. */
 export function cfgReadout(
   cfg: number | null | undefined,
-  fixed: number | null | undefined = null
+  fixed: number | null | undefined = null,
+  familyCfg: number | null | undefined = null
 ): SamplingReadout {
   if (typeof fixed === "number" && Number.isFinite(fixed)) {
     return { auto: false, value: fixed, text: fixed.toFixed(1) };
@@ -89,5 +133,43 @@ export function cfgReadout(
   if (typeof cfg === "number" && Number.isFinite(cfg) && cfg > 0) {
     return { auto: false, value: cfg, text: cfg.toFixed(1) };
   }
-  return { auto: true, value: SAMPLING_UNSET, text: "auto" };
+  // The catalogue's own number (Z-184/D5), when it publishes one: Wan 2.2 runs 3.5, Sulphur 4.0, Krea2 raw 3.5,
+  // Qwen base 4.0. Before the `defaults` block landed the row had nothing to print and said a bare "auto" on
+  // every family, including the four whose guidance is not 1.0 - which is the gap this parameter closes.
+  const known = typeof familyCfg === "number" && Number.isFinite(familyCfg) && familyCfg > 0 ? familyCfg : null;
+  return {
+    auto: true,
+    // the slider sits on the family's own scale when it is known, so the handle is where the run lands
+    value: known ?? SAMPLING_UNSET,
+    text: known === null ? "auto" : `${known.toFixed(1)} auto`,
+  };
+}
+
+export interface RecipeReadout {
+  solver: string | null;
+  shift: number | null;
+  /** One line for the panel: "unipc, shift 5.0" / "unipc" / "shift 5.0", or null when neither is published. */
+  text: string | null;
+}
+
+/**
+ * The sampling recipe a "no opinion" run uses, as the *legacy* route passes it: `pipeline.generate(...,
+ * shift=defaults["shift"], sample_solver=defaults["solver"], ...)` (`backend/app/engine/engine_bridge.py:1887`
+ * for Wan 2.2, `:1916` for the H3 family) - the family's own figures, unconditionally, with no user override.
+ *
+ * `onCore` withholds the line on a native/hybrid checkpoint: there the sampling is the core's own pipeline and
+ * the shift is the core's default (`native/core/src/ipc_engine.cpp:1413` substitutes `kDefaultVideoShift` when
+ * the request carries none), so the catalogue's legacy figures would describe a route that is not running. The
+ * same reason `cfgForRequest` pins 1.0 there - a figure the run does not use is worse than no figure.
+ */
+export function recipeReadout(
+  defaults: FamilyDefaults | null | undefined,
+  onCore: boolean
+): RecipeReadout {
+  if (onCore || !defaults) return { solver: null, shift: null, text: null };
+  const { solver, shift } = defaults;
+  const parts: string[] = [];
+  if (solver) parts.push(solver);
+  if (shift !== null) parts.push(`shift ${shift.toFixed(1)}`);
+  return { solver, shift, text: parts.length > 0 ? parts.join(", ") : null };
 }

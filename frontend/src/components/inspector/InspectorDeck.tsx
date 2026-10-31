@@ -48,7 +48,7 @@ import { PresetManager } from "@/components/inspector/PresetManager";
 import { applyPreset, captureConfig, type UserPreset } from "@/lib/presets";
 import { rackPayload } from "@/lib/conditioning";
 import { startFrameFor } from "@/lib/startFrame";
-import { cfgForRequest, cfgReadout, stepsForRequest, stepsReadout } from "@/lib/samplingChoice";
+import { cfgForRequest, cfgReadout, recipeReadout, stepsForRequest, stepsReadout } from "@/lib/samplingChoice";
 import { AddPhotoButton } from "@/components/stage/AddPhotoButton";
 import {
   clipChoice,
@@ -259,8 +259,8 @@ export function InspectorDeck({
 
   // --- Model card + catalogue (reads the shared model store) ---
   const models = useModelStore((s) => s.models);
-  // each family's own step count, for the "auto" readouts (Z-184)
-  const familySteps = useModelStore((s) => s.familySteps);
+  // each family's own recipe, for the "auto" readouts (Z-184)
+  const familyDefaults = useModelStore((s) => s.familyDefaults);
   const selectedModelId = useModelStore((s) => s.selectedModelId);
   const selectModel = useModelStore((s) => s.selectModel);
   const selectVideoModel = useModelStore((s) => s.selectVideoModel);
@@ -469,16 +469,22 @@ export function InspectorDeck({
   const cfgInEffect = cfgForRequest(cfgScale, coreSampling ? coreSampling.cfg : null);
   const denoiseInEffect = coreSampling ? coreSampling.denoisingStrength : denoisingStrength;
   const negativeInEffect = (composed: string) => (coreSampling && !coreSampling.negative ? "" : composed);
-  // What the guidance row prints: the core's pinned 1.0, the user's own scale, or "auto" for the family's
-  const cfgShown = cfgReadout(cfgScale, coreSampling ? coreSampling.cfg : null);
-  // Steps are the family's when the Studio has no choice of its own; the catalogue publishes each family's count
-  // (useModelStore.familySteps <- GET /api/v1/families), so the progress bar has a denominator before the first
-  // telemetry frame instead of waiting for it.
-  const familyStepCount = selectedModel?.engine_family
-    ? familySteps[selectedModel.engine_family] ?? null
+  // What the guidance row prints: the core's pinned 1.0, the user's own scale, or the family's own guidance from
+  // the catalogue (Z-184/D5: `family_catalog` publishes `defaults.cfg` beside `steps`, so the row can print the
+  // number a "no opinion" run applies instead of a bare "auto").
+  const familyRecipe = selectedModel?.engine_family
+    ? familyDefaults[selectedModel.engine_family] ?? null
     : null;
+  const cfgShown = cfgReadout(cfgScale, coreSampling ? coreSampling.cfg : null, familyRecipe?.cfg ?? null);
+  // Steps are the family's when the Studio has no choice of its own; the catalogue publishes each family's recipe
+  // (useModelStore.familyDefaults <- GET /api/v1/families), so the progress bar has a denominator before the first
+  // telemetry frame instead of waiting for it.
+  const familyStepCount = familyRecipe?.steps ?? null;
   const stepsShown = stepsReadout(steps, familyStepCount);
   const runSteps = stepsForRequest(steps) || familyStepCount || 0;
+  // The sampler and shift the family runs with, printed only where the legacy route really passes them
+  // (`engine_bridge.py:1887`/`:1916`); on a native/hybrid checkpoint the core's own pipeline owns them.
+  const recipeShown = recipeReadout(familyRecipe, coreSampling !== null);
 
   // --- Saved presets (Z-166) ---
   // What the panel saves is what this run would ask for, read from the stores that own each field rather than
@@ -1426,6 +1432,12 @@ export function InspectorDeck({
                 This checkpoint runs on the native core, which has one model call a step and no classifier-free
                 guidance: it takes a guide of 1.0 and a full denoise, and refuses anything else.{" "}
                 {CFG_REFUSAL} {DENOISE_REFUSAL}
+              </p>
+            )}
+
+            {recipeShown.text !== null && (
+              <p className="deck-note" role="note">
+                No choice runs this family&rsquo;s own sampler: {recipeShown.text}.
               </p>
             )}
 

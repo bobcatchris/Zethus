@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
+import { parseFamilyDefaults, type FamilyDefaults } from "@/lib/samplingChoice";
 import type {
   FeatureState,
   ModelComponents,
@@ -437,12 +438,13 @@ interface ModelState {
   showAll: boolean;
   setShowAll: (on: boolean) => void;
   /**
-   * Steps each family's own recipe runs, from `GET /api/v1/families` (`family_catalog` already publishes
-   * `steps`). Read-only display data for the Studio's "auto" sampling controls (Z-184): an empty map means the
-   * catalogue has not answered, and the controls say "auto" without a number.
+   * The recipe each family's own run applies, from `GET /api/v1/families` (`family_catalog` publishes a
+   * `defaults` block beside `steps`: cfg, solver, shift, attention). Read-only display data for the Studio's
+   * "auto" sampling controls (Z-184): an empty map means the catalogue has not answered, and the controls say
+   * "auto" without a number rather than inventing one.
    */
-  familySteps: Record<string, number>;
-  fetchFamilySteps: () => Promise<void>;
+  familyDefaults: Record<string, FamilyDefaults>;
+  fetchFamilyDefaults: () => Promise<void>;
   fetchModels: () => Promise<void>;
   selectModel: (modelId: string) => void;
   /**
@@ -476,26 +478,25 @@ export const useModelStore = create<ModelState>()(
 
       setShowAll: (on) => set({ showAll: on }),
 
-      familySteps: {},
+      familyDefaults: {},
 
       // Display-only: a gateway that does not answer leaves the map empty and the controls say "auto". It never
       // throws, because a Studio that cannot list families can still render (and the run is still correct - the
       // engine applies the same recipe whether or not the UI knows the number).
-      fetchFamilySteps: async () => {
+      fetchFamilyDefaults: async () => {
         try {
           const res = await fetch("/api/v1/families");
           if (!res.ok) return;
           const data = (await res.json()) as { families?: unknown };
           const rows = Array.isArray(data.families) ? data.families : [];
-          const map: Record<string, number> = {};
+          const map: Record<string, FamilyDefaults> = {};
           for (const row of rows) {
-            const entry = row as { family?: unknown; steps?: unknown };
+            const entry = row as { family?: unknown };
             if (typeof entry.family !== "string") continue;
-            if (typeof entry.steps === "number" && Number.isFinite(entry.steps) && entry.steps > 0) {
-              map[entry.family] = Math.round(entry.steps);
-            }
+            const parsed = parseFamilyDefaults(row);
+            if (parsed) map[entry.family] = parsed;
           }
-          set({ familySteps: map });
+          set({ familyDefaults: map });
         } catch {
           // unreachable gateway: the readouts stay on "auto"
         }

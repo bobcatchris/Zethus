@@ -67,14 +67,14 @@ export default function App() {
   const closeDrawer = useShellStore((s) => s.closeDrawer);
   const drawerOpen = mode.sidebar === "drawer" || mode.inspector === "drawer";
 
-  // Dynamic checkpoint catalogue (fetch on mount), plus each family's own step count so the "auto" sampling
+  // Dynamic checkpoint catalogue (fetch on mount), plus each family's own recipe so the "auto" sampling
   // controls can print the number the run will use (Z-184).
   const fetchModels = useModelStore((s) => s.fetchModels);
-  const fetchFamilySteps = useModelStore((s) => s.fetchFamilySteps);
+  const fetchFamilyDefaults = useModelStore((s) => s.fetchFamilyDefaults);
   useEffect(() => {
     void fetchModels();
-    void fetchFamilySteps();
-  }, [fetchModels, fetchFamilySteps]);
+    void fetchFamilyDefaults();
+  }, [fetchModels, fetchFamilyDefaults]);
 
   // Wire live telemetry socket (or dev simulator). The engine store follows the same socket for the three
   // HUD figures, and polls the health for the engine pill and the card (Z-055).

@@ -1063,6 +1063,88 @@ check("a known family count prints the number the run will use", lib.stepsReadou
 check("a chosen count is printed as a choice", lib.stepsReadout(12, 16).text === "12" && lib.stepsReadout(12, 16).auto === false);
 check("guidance with no choice prints 'auto'", lib.cfgReadout(null).text === "auto" && lib.cfgReadout(null).auto === true);
 check("the core's pinned guidance prints as a number", lib.cfgReadout(null, 1.0).text === "1.0" && lib.cfgReadout(null, 1.0).auto === false);
+
+// --------------------------------------------------------------------------------- H. the catalogue's recipe (Z-184/D5)
+//
+// The backend half published `family_catalog()` `defaults {cfg, solver, shift, attention}` beside `steps`. The
+// panel now prints the guidance a "no opinion" run applies instead of a bare "auto", and the sampler/shift the
+// legacy route passes. Both are claims about what the engine will do, so both are pinned to the engine source:
+// the catalogue's `cfg` must be the same `guide_scale` the route applies, and the recipe line must be withheld
+// on a route that does not read it.
+check(
+  "the catalogue publishes a defaults block beside the step count",
+  /"defaults": \{"steps": spec\["steps"\]/.test(bridgeSrc)
+);
+check(
+  "the catalogue's cfg is the same guide_scale the route applies",
+  /\*\*\(\{"cfg": gen\["guide_scale"\]\} if gen\.get\("guide_scale"\) is not None else \{\}\)/.test(bridgeSrc) &&
+    /defaults\.get\("guide_scale", 1\.0\)/.test(bridgeSrc),
+  "family_catalog cfg vs generate()'s guide_scale fallback"
+);
+check(
+  "solver and shift are published only where the family names them",
+  /\*\*\(\{"solver": gen\["solver"\]\} if gen\.get\("solver"\) else \{\}\)/.test(bridgeSrc) &&
+    /\*\*\(\{"shift": gen\["shift"\]\} if gen\.get\("shift"\) is not None else \{\}\)/.test(bridgeSrc)
+);
+// The legacy route is why the line is printed at all: it passes the family's own figures, unconditionally.
+check(
+  "the legacy route passes the family's own sampler and shift",
+  (bridgeSrc.match(/shift=defaults\["shift"\], sample_solver=defaults\["solver"\]/g) || []).length === 1 &&
+    /sample_solver=defaults\["solver"\], guide_phases=defaults\["guide_phases"\]/.test(bridgeSrc),
+  String((bridgeSrc.match(/shift=defaults\["shift"\]/g) || []).length) + " generate() calls"
+);
+// ...and the native core is why it is withheld there: it substitutes its own shift for a request that names none.
+check(
+  "the core substitutes its own shift, so the catalogue's legacy figure is not what runs",
+  /pjob\.shift = fields\.shift > 0\.0 \? fields\.shift : h3::kDefaultVideoShift/.test(ipcSrc) &&
+    /inline constexpr double kDefaultVideoShift = 12\.0;/.test(
+      fs.readFileSync(path.join(root, "native", "core", "include", "zethus", "core", "h3_pipeline.hpp"), "utf8")
+    )
+);
+// Parsing: every field nullable, a 0 or a negative is "not published" (0 is the engine's own sentinel).
+const wanRow = { family: "wan22", steps: 16, defaults: { steps: 16, cfg: 3.5, solver: "unipc", shift: 5, attention: "flash" } };
+const parsedWan = lib.parseFamilyDefaults(wanRow);
+check(
+  "a catalogue row parses into the recipe it publishes",
+  parsedWan !== null && parsedWan.steps === 16 && parsedWan.cfg === 3.5 && parsedWan.solver === "unipc" && parsedWan.shift === 5,
+  show(parsedWan)
+);
+check(
+  "a row with no defaults block and no step count publishes no recipe",
+  lib.parseFamilyDefaults({ family: "x" }) === null && lib.parseFamilyDefaults(null) === null
+);
+check(
+  "a 0 in the catalogue reads as 'not published', never as zero steps",
+  lib.parseFamilyDefaults({ family: "x", defaults: { steps: 0, cfg: 0, shift: 0 } }) === null
+);
+// The readouts: the family's number is printed, but a user's choice or a route pin still wins over it.
+check(
+  "guidance with no choice prints the family's own number",
+  lib.cfgReadout(null, null, 3.5).text === "3.5 auto" && lib.cfgReadout(null, null, 3.5).auto === true &&
+    lib.cfgReadout(null, null, 3.5).value === 3.5,
+  show(lib.cfgReadout(null, null, 3.5))
+);
+check("a route that pins its guide still wins over the catalogue's", lib.cfgReadout(null, 1.0, 3.5).text === "1.0");
+check("a chosen guide still wins over the catalogue's", lib.cfgReadout(4.0, null, 3.5).text === "4.0");
+check("a family with no published guide still prints 'auto'", lib.cfgReadout(null, null, null).text === "auto");
+const recipe = { steps: 16, cfg: 3.5, solver: "unipc", shift: 5, attention: "flash" };
+check(
+  "the recipe line names the sampler and shift the legacy route passes",
+  lib.recipeReadout(recipe, false).text === "unipc, shift 5.0",
+  show(lib.recipeReadout(recipe, false))
+);
+check("a family with neither prints no line", lib.recipeReadout({ steps: 8, cfg: 1, solver: null, shift: null, attention: "flash" }, false).text === null);
+check("the line is withheld on the core, whose own pipeline owns the sampler", lib.recipeReadout(recipe, true).text === null);
+check("no catalogue, no line", lib.recipeReadout(null, false).text === null);
+// The store keeps the whole recipe, and the deck reads it - the two ends of the same wire.
+check("the store parses the catalogue's defaults", /const parsed = parseFamilyDefaults\(row\);/.test(modelSrc));
+check(
+  "the deck hands the family's guide to the readout",
+  /cfgReadout\(cfgScale, coreSampling \? coreSampling\.cfg : null, familyRecipe\?\.cfg \?\? null\)/.test(
+    fs.readFileSync(path.join(frontend, "src", "components", "inspector", "InspectorDeck.tsx"), "utf8")
+  )
+);
+
 // And the three call sites that used to force 8 / 1.0 are the ones that changed.
 const gwSrc = fs.readFileSync(path.join(frontend, "src", "lib", "gateway.ts"), "utf8");
 check("the request sends the sentinel, not the store's raw value", /steps: stepsForRequest\(settings\.steps\)/.test(gwSrc));
