@@ -22,6 +22,7 @@ delete the check without the sweep noticing.
 """
 from __future__ import annotations
 
+import re
 import shutil
 import socket
 import subprocess
@@ -98,8 +99,31 @@ def main() -> int:
     check("exactly one line announces [ready]", len(ready_idx) == 1, f"{len(ready_idx)} found")
     if len(ready_idx) == 1:
         idx = ready_idx[0]
-        body = "\n".join(lines[idx:idx + 2])
-        check("the [ready] announcement is followed by the success exit", "exit 0" in body, body.strip()[:140])
+        # The branch the announcement opens runs to the end of the try block. Since fe4e594c the port-ownership audit sits between the
+        # announcement and the success exit, so "exit 0" is no longer on the next line: what has to hold is the ORDER inside the
+        # branch - announce, audit the port's owner, refuse (exit 1) an owner that is not verifiably the started interpreter chain,
+        # and only then succeed - and that nothing is left to run after the success exit.
+        rest = lines[idx + 1:]
+        end = next((i for i, line in enumerate(rest) if line.strip().startswith("} catch")), len(rest))
+        branch = [line.strip() for line in rest[:end]]
+        exits = [(i, line) for i, line in enumerate(branch) if re.fullmatch(r"exit \d+", line)]
+        success = [i for i, line in exits if line == "exit 0"]
+        check("the [ready] announcement is followed by the success exit, and it is the last thing the branch does",
+              len(success) == 1 and exits[-1][1] == "exit 0", f"exits in the branch: {[line for _, line in exits]}")
+        audit = next((i for i, line in enumerate(branch) if "Get-NetTCPConnection" in line), None)
+        check("the port's owner is audited after the announcement and before the success exit",
+              audit is not None and bool(success) and audit < success[0],
+              f"audit at {audit}, success exit at {success[0] if success else None}")
+        foreign = next((i for i, line in enumerate(branch) if line.startswith("if (-not $known)")), None)
+        check("an owner that is not verifiably the started interpreter chain fails the start before the success exit",
+              foreign is not None and bool(success) and any(line == "exit 1" for line in branch[foreign:foreign + 6])
+              and foreign < success[0],
+              f"'if (-not $known)' at {foreign}: {branch[foreign:foreign + 6] if foreign is not None else 'not found'}")
+        gate_at = next((i for i, line in enumerate(lines) if condition and line.strip() == condition), None)
+        before = [line.strip() for line in lines[gate_at + 1:idx]] if gate_at is not None and gate_at < idx else None
+        check("nothing between the gate and the announcement can end the script (an early success exit would skip the audit)",
+              before is not None and not any(re.match(r"exit\b", line) for line in before),
+              f"between the gate and the announcement: {before}")
         preceding = "\n".join(lines[max(0, idx - 3):idx])
         check("the [ready] announcement is guarded by the live-worker condition",
               condition and condition.rstrip(" {") in preceding,
