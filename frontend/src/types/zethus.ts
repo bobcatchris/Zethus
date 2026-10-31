@@ -61,6 +61,20 @@ export interface TelemetryPacket {
 }
 
 /**
+ * The core's own verdict on one adapter for one engine family (Z-216).
+ *
+ * The gateway asks the core's `inspect-adapter` - the same C++ path a job's door runs
+ * (`native/core/src/cli.cpp:431`) - and publishes the answer beside the adapter it describes. `fit` is that
+ * answer and nothing else: a refusal carries the core's own sentence, and a family with no entry here was never
+ * asked, which is not the same thing as fitting.
+ */
+export interface CoreVerdict {
+  fit: boolean;
+  /** The core's own words for a refusal; empty when it fits. */
+  reason: string;
+}
+
+/**
  * One discovered checkpoint, mirroring GET /api/v1/models
  * (backend/app/main.py `_discover_models`): every .safetensors/.gguf under
  * ckpts/ minus auxiliary assets (VAE, wav2vec, upscalers, ...).
@@ -102,6 +116,12 @@ export interface ModelInfo {
    * on disk, and whether the manifest's digests agree. Absent on gateways that publish no provenance yet.
    */
   components?: ModelComponents;
+  /**
+   * The core's per-family verdict for this adapter (Z-216), keyed by engine family. A key that is present is
+   * the core's answer; a family with no key was never asked - no core connected, a stale binary, or a family
+   * whose route is not a promoted native one - and the drawer must not turn that silence into a promise.
+   */
+  core_verdicts?: Record<string, CoreVerdict>;
 }
 
 /** How a checkpoint's jobs run, in the gateway's own words. */

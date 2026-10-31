@@ -1254,6 +1254,35 @@
     outline: 1px dashed var(--border-2);
   }
 
+  /* the core itself refuses this adapter for the family on screen (Z-216): the folder said it fits, the door did not */
+  .lora-tag.refused {
+    color: var(--text-2);
+    outline: 1px solid var(--border-2);
+    text-decoration: line-through;
+  }
+
+  /* the count of adapters "This model" withheld because the core refuses them; the reasons are in the title */
+  .lora-door-count {
+    cursor: help;
+    text-decoration: underline dotted;
+  }
+
+  /* the core's own words for a refused member, in full: an engine sentence cut short is a sentence changed */
+  .lora-door-reasons {
+    margin: 4px 0 0;
+    padding-left: 14px;
+    max-height: 96px;
+    overflow-y: auto;
+    font-size: 10px;
+    line-height: 1.4;
+    color: var(--text-2);
+  }
+
+  .lora-door-reasons li {
+    margin-top: 3px;
+    overflow-wrap: anywhere;
+  }
+
   /* a stack on a route the core refuses adapters on: the job would fail after the queue wait */
   .lora-refused {
     margin-top: 6px;

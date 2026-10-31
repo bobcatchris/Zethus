@@ -9,7 +9,7 @@
  * above 1.0 over-applies it. The engine's own convention is the same range, and the step is 0.05 so the slider
  * cannot produce a number the readout would have to round.
  */
-import type { ModelInfo } from "@/types/zethus";
+import type { CoreVerdict, ModelInfo } from "@/types/zethus";
 
 export const LORA_WEIGHT_MIN = -1;
 export const LORA_WEIGHT_MAX = 2;
@@ -111,6 +111,83 @@ export function loraFit(
   if (families === undefined) return "unknown";
   return families.includes(family) ? "family" : "other";
 }
+
+/**
+ * How the core's door stands to one adapter on one family (Z-216).
+ *
+ * `fits` and `refused` are the core's answers, relayed by the gateway; `unasked` is the absence of an answer and
+ * must never be read as a fit. The distinction matters because the folder table above is a guess about a *store
+ * layout*, while this is the verdict of the code that will actually load the weights - and the two disagree:
+ * measured on `ltx25_distilled`, 39 adapters sit in the folder made for it and the core refuses 2 of them.
+ */
+export type DoorFit = "fits" | "refused" | "unasked";
+
+/**
+ * The core's verdict for this adapter on this family, or null when it was never asked. A malformed entry (no
+ * boolean `fit`) is treated as no answer rather than as a refusal, so a gateway bug cannot turn into an accusation
+ * the core never made.
+ */
+export function coreVerdict(
+  model: ModelInfo | null | undefined,
+  family: string | null | undefined
+): CoreVerdict | null {
+  if (!isLoraModel(model)) return null;
+  if (family === null || family === undefined || family === "") return null;
+  const table = model?.core_verdicts;
+  if (table === null || table === undefined || typeof table !== "object") return null;
+  const entry = table[family];
+  if (entry === null || entry === undefined || typeof entry.fit !== "boolean") return null;
+  return { fit: entry.fit, reason: typeof entry.reason === "string" ? entry.reason : "" };
+}
+
+/** The same answer as a three-way word, which is what the drawer's rows and notes branch on. */
+export function doorFit(
+  model: ModelInfo | null | undefined,
+  family: string | null | undefined
+): DoorFit {
+  const verdict = coreVerdict(model, family);
+  if (verdict === null) return "unasked";
+  return verdict.fit ? "fits" : "refused";
+}
+
+/** What the whole stack is, as far as the core has said (Z-216). */
+export interface LoraDoorState {
+  /**
+   * "applies": every member is the core's fit. "refused": at least one member the core refuses. "unasked": no
+   * member is refused, but at least one was never asked - so nothing about the stack is established.
+   */
+  state: "applies" | "refused" | "unasked";
+  /** The members the core refuses, with its own reason, in stack order. */
+  refused: { id: string; reason: string }[];
+  /** The members the core was never asked about, in stack order. */
+  unasked: string[];
+}
+
+/**
+ * The stack's standing with the core. An empty stack establishes nothing (`unasked`), and a single refused member
+ * makes the whole stack `refused`: the core loads a stack as one set, so one adapter it will not bind is a job it
+ * will not run.
+ */
+export function stackDoorState(
+  stack: readonly LoraStackEntry[],
+  models: readonly ModelInfo[],
+  family: string | null | undefined
+): LoraDoorState {
+  const refused: { id: string; reason: string }[] = [];
+  const unasked: string[] = [];
+  for (const entry of stack) {
+    const model = models.find((candidate) => candidate.model_id === entry.id) ?? null;
+    const verdict = coreVerdict(model, family);
+    if (verdict === null) unasked.push(entry.id);
+    else if (!verdict.fit) refused.push({ id: entry.id, reason: verdict.reason });
+  }
+  // An empty stack establishes nothing: "every member fits" is vacuously true of no members, and printing that as
+  // a promise would be the same class of claim this rule exists to remove.
+  const state =
+    refused.length > 0 ? "refused" : stack.length === 0 || unasked.length > 0 ? "unasked" : "applies";
+  return { state, refused, unasked };
+}
+
 
 /**
  * True when the checkpoint's route cannot carry a LoRA stack at all - the predicate and the core's refusal

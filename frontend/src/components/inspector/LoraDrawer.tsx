@@ -21,7 +21,9 @@ import {
   LORA_WEIGHT_MIN,
   LORA_WEIGHT_STEP,
   MAX_LORAS,
+  coreVerdict,
   describeLoraStack,
+  doorFit,
   filterLoras,
   formatLoraWeight,
   loraCatalogue,
@@ -29,6 +31,7 @@ import {
   loraFolder,
   routeIsCore,
   routeRefusesLoras,
+  stackDoorState,
 } from "@/lib/lora";
 import { useLoraStore } from "@/store/useLoraStore";
 import { useModelStore } from "@/store/useModelStore";
@@ -53,13 +56,33 @@ export function LoraDrawer({ className }: { className?: string }) {
     family !== null && Object.values(LORA_FOLDERS).some((list) => list.includes(family));
 
   const all = useMemo(() => loraCatalogue(models), [models]);
-  const shown = useMemo(
+  const byFolder = useMemo(
     () => filterLoras(models, { family, query, scope }),
     [models, family, query, scope]
   );
   const matchingSearch = useMemo(
     () => filterLoras(models, { family, query, scope: "all" }),
     [models, family, query]
+  );
+  // What the core itself says about this stack (Z-216). The folder table above is a guess about how the store is
+  // laid out; this is the verdict of the code that loads the weights, and the two disagree - 39 adapters sit in
+  // the folder made for `ltx25_distilled` and the core refuses 2 of them. An adapter it refuses is kept out of
+  // "This model" (that chip's whole promise is "works with this checkpoint") and is never offered for adding,
+  // while an adapter it was never asked about stays exactly where it was.
+  const door = useMemo(() => stackDoorState(stack, models, family), [stack, models, family]);
+  const shown = useMemo(
+    () =>
+      scope === "family" && familyKnown
+        ? byFolder.filter((model) => doorFit(model, family) !== "refused")
+        : byFolder,
+    [byFolder, scope, familyKnown, family]
+  );
+  const refusedByDoor = useMemo(
+    () =>
+      scope === "family" && familyKnown
+        ? byFolder.filter((model) => doorFit(model, family) === "refused")
+        : [],
+    [byFolder, scope, familyKnown, family]
   );
   // The core refuses a LoRA list for every family whose adapter naming is not ported (ipc_engine.cpp:468), so a
   // stack on a native or hybrid checkpoint is a job that fails after the queue wait - except on the one family it
@@ -69,10 +92,12 @@ export function LoraDrawer({ className }: { className?: string }) {
   // The other side of the same gate: a core route that binds the stack as low-rank branches beside the layers.
   const applied = routeIsCore(selected?.route ?? null) && !routeRefusesLoras(selected?.route ?? null, family);
   const stacked = new Set(stack.map((entry) => entry.id));
-  const free = shown.filter((model) => !stacked.has(model.model_id));
+  const free = shown.filter(
+    (model) => !stacked.has(model.model_id) && doorFit(model, family) !== "refused"
+  );
   const full = stack.length >= MAX_LORAS;
   // Adapters the scope hides, with the search already applied: the number the "All" chip exists to explain.
-  const hiddenByScope = matchingSearch.length - shown.length;
+  const hiddenByScope = matchingSearch.length - byFolder.length;
 
   return (
     <section className={cn("deck-sec", className)} aria-label="LoRA stack">
@@ -127,6 +152,19 @@ export function LoraDrawer({ className }: { className?: string }) {
           <p className="lora-scope-note">
             {shown.length} of {all.length} adapters
             {hiddenByScope > 0 ? ` · ${hiddenByScope} made for another family` : ""}
+            {refusedByDoor.length > 0 ? (
+              <span
+                className="lora-door-count"
+                data-lora-door-hidden={refusedByDoor.map((model) => model.model_id).join(",")}
+                title={`The core refuses ${refusedByDoor
+                  .map((model) => `${model.model_id}: ${coreVerdict(model, family)?.reason ?? "no reason given"}`)
+                  .join("\n\n")}`}
+              >
+                {` · ${refusedByDoor.length} the core refuses`}
+              </span>
+            ) : (
+              ""
+            )}
             {scope === "family" && !familyKnown
               ? ` · no folder is made for ${familyName ?? "this checkpoint"}, so nothing is hidden`
               : ""}
@@ -146,10 +184,45 @@ export function LoraDrawer({ className }: { className?: string }) {
         </p>
       )}
 
-      {applied && stack.length > 0 && (
+      {applied && stack.length > 0 && door.state === "applies" && (
         <p className="lora-note" data-lora-applied>
           The core applies this stack as low-rank branches beside {familyName}&rsquo;s layers; the checkpoint
           weights are never rewritten.
+        </p>
+      )}
+
+      {applied && door.state === "refused" && (
+        <div className="lora-note lora-refused" role="alert" data-lora-door-refused>
+          <p>
+            The core refuses{" "}
+            {door.refused.length === 1 ? "this adapter" : `these ${door.refused.length} adapters`} for{" "}
+            {familyName ?? "this family"}, so a run with this stack is refused at the door before any work.{" "}
+            <button
+              type="button"
+              className="lora-clear"
+              onClick={() => door.refused.forEach((entry) => remove(entry.id))}
+            >
+              Remove {door.refused.length === 1 ? "it" : "them"}
+            </button>
+          </p>
+          <ul className="lora-door-reasons">
+            {door.refused.map((entry) => (
+              // The core's sentence already names the adapter ("adapter 1 (id): ..."), so it is printed as it
+              // was said rather than prefixed with the id a second time.
+              <li key={entry.id} data-lora-door-reason={entry.id}>
+                {entry.reason !== "" ? entry.reason : `${entry.id}: the core gave no reason`}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {applied && door.state === "unasked" && (
+        <p className="lora-note" data-lora-door-unasked>
+          This stack rides the core as low-rank branches beside {familyName ?? "this checkpoint"}&rsquo;s
+          layers, but the core has not said whether{" "}
+          {door.unasked.length === 1 ? "this adapter fits" : `these ${door.unasked.length} adapters fit`}:
+          nothing here is promised until it answers.
         </p>
       )}
 
@@ -159,6 +232,7 @@ export function LoraDrawer({ className }: { className?: string }) {
             const model = models.find((candidate) => candidate.model_id === entry.id) ?? null;
             const folder = loraFolder(model);
             const fit = loraFit(model, family);
+            const verdict = coreVerdict(model, family);
             return (
               <div className="lora-row" key={entry.id} data-lora-row={entry.id}>
                 <div className="lora-pick">
@@ -194,6 +268,17 @@ export function LoraDrawer({ className }: { className?: string }) {
                       }
                     >
                       {folder}
+                    </span>
+                  )}
+                  {verdict !== null && !verdict.fit && (
+                    <span
+                      className="lora-tag refused"
+                      data-lora-door="refused"
+                      title={`The core refuses this adapter for ${familyName ?? "this checkpoint"}: ${
+                        verdict.reason !== "" ? verdict.reason : "no reason given"
+                      }`}
+                    >
+                      refused
                     </span>
                   )}
                 </div>

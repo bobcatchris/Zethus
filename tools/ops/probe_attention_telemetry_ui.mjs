@@ -48,6 +48,9 @@ await esbuild.build({
       'export * from "@/lib/samplingChoice";',
       'export * from "@/lib/stepCache";',
       'export * from "@/lib/routeLimits";',
+      // namespaced on purpose: lib/lora re-exports routeIsCore/routeRefusesLoras, and a second star export of the
+      // same names would be ambiguous rather than additive
+      'export * as loraDoor from "@/lib/lora";',
       'export * from "@/store/useZethusStore";',
     ].join("\n"),
     resolveDir: path.join(frontend, "src"),
@@ -1399,5 +1402,172 @@ console.log(
     ? "NOTE  StudioSettingsDrawer.tsx is imported by no module (dead since 39f10a6), so its TeaCache controls are not on screen"
     : `NOTE  StudioSettingsDrawer.tsx is now imported by ${show(drawerImporters)} - its TeaCache controls are back on screen`
 );
+
+// -----------------------------------------------------------------------------------------------------------
+// I. The core's own verdict on the LoRA stack (Z-216, found by OpenCode 2026-10-31 06:12)
+//
+// The drawer said "The core applies this stack" without ever asking the core. Measured on the live
+// `ltx25_distilled` route (hybrid, e2e_verified): 39 adapters sit in the folder made for it and the core refuses
+// 2 of them, so the job dies at the door after the note promised it would run. The gateway now relays the core's
+// own `inspect-adapter` answer per adapter; this section pins the drawer's reading of that answer - the field
+// names against the gateway that writes them, and the one rule that matters: silence is not a fit.
+// -----------------------------------------------------------------------------------------------------------
+console.log("\n== the core's verdict on a stack ==");
+const mainPy = fs.readFileSync(path.join(root, "backend", "app", "main.py"), "utf8");
+const cliSrc = fs.readFileSync(path.join(root, "native", "core", "src", "cli.cpp"), "utf8");
+
+// The wire. The drawer is useless if it reads a key nothing writes, so the key and both fields are pinned to the
+// gateway's source rather than to a ticket.
+check("the gateway publishes the verdict under `core_verdicts`", /setdefault\("core_verdicts", \{\}\)/.test(mainPy));
+check("...one entry per family", /verdicts\[family\] = cached/.test(mainPy));
+check(
+  "...carrying `fit` and `reason`",
+  /\{"fit": status == "fits", "reason":/.test(mainPy),
+  mainPy.match(/\{"fit"[^\n]*/)?.[0] ?? "no verdict literal"
+);
+// The word the gateway compares against is the core's own: cli.cpp prints "fits" for Status::Fits.
+check(
+  "the fit test speaks the core's vocabulary, not the door's",
+  /return status == Status::Fits \? "fits"/.test(cliSrc),
+  cliSrc.match(/return status == Status::Fits[^\n]*/)?.[0] ?? "cli.cpp: no status string"
+);
+// And silence has three documented causes, each of which must stay silence rather than become a fit.
+check(
+  "no connected core means no verdict, not a default",
+  /connected_core_capabilities\(\) is None:[\s\S]{0,140}no core connected: no verdict, no promise/.test(mainPy)
+);
+check(
+  "a stale or missing binary means the same",
+  /stale or missing binary: same answer/.test(mainPy)
+);
+check(
+  "an unreadable answer is dropped rather than counted as a fit",
+  /if cached is None:\s*\n\s*continue\s+# the core could not be asked/.test(mainPy)
+);
+
+// The two refusals OpenCode measured, with the core's own sentences
+// (`outputs/receipts/20261031-065218_lora_route_truth_probe.json`, `every_adapter_against_ltx25_distilled`).
+const BOUNCE_REASON =
+  "adapter 1 (bounceV2_5_LTX23_I2V.comfy): bias delta of module 'diffusion_model.transformer_blocks.0.ff.net.0.proj': the model's module has no bias; it is likely this adapter was made for another version of this model (96 problems in all)";
+const LTX20_REASON =
+  "adapter 1 (ltx-2-19b-distilled-lora-384): module 'diffusion_model.adaln_single.linear': the adapter's factors take 4096 inputs and give 24576 outputs, and the model's module takes 4096 and gives 36864";
+const mkAdapter = (id, folder, verdicts) => ({
+  model_id: id,
+  file: `${id}.safetensors`,
+  relative_path: `loras/${folder}/${id}.safetensors`,
+  family: folder,
+  quant: "bf16",
+  size_gb: 0.4,
+  role: "lora",
+  core_verdicts: verdicts,
+});
+const { coreVerdict, doorFit, stackDoorState } = lib.loraDoor;
+const FAM = "ltx25_distilled";
+const fitsOne = mkAdapter("ltx-2.3-22b-distilled-lora-384", "ltx2", { [FAM]: { fit: true, reason: "" } });
+const bounce = mkAdapter("bounceV2_5_LTX23_I2V.comfy", "ltx2", { [FAM]: { fit: false, reason: BOUNCE_REASON } });
+const ltx20 = mkAdapter("ltx-2-19b-distilled-lora-384", "ltx2", { [FAM]: { fit: false, reason: LTX20_REASON } });
+const silent = mkAdapter("LTX2.3_Crisp_Enhance", "ltx2", undefined);
+
+check("the core's fit reads as a fit", doorFit(fitsOne, FAM) === "fits", doorFit(fitsOne, FAM));
+check("the core's refusal reads as a refusal", doorFit(bounce, FAM) === "refused", doorFit(bounce, FAM));
+check("a refusal keeps the core's own sentence", coreVerdict(bounce, FAM)?.reason === BOUNCE_REASON);
+check("the second refused adapter is refused for its own reason", coreVerdict(ltx20, FAM)?.reason === LTX20_REASON);
+// The rule the whole section exists for.
+check("an adapter nobody asked about is 'unasked', never 'fits'", doorFit(silent, FAM) === "unasked", doorFit(silent, FAM));
+check(
+  "a verdict for a different family does not answer for this one",
+  doorFit(mkAdapter("x", "ltx2", { h3_fl2va: { fit: true, reason: "" } }), FAM) === "unasked"
+);
+check("no family on screen means no answer", doorFit(fitsOne, null) === "unasked" && doorFit(fitsOne, "") === "unasked");
+check(
+  "a malformed verdict is no answer, not an accusation",
+  doorFit(mkAdapter("y", "ltx2", { [FAM]: { fit: "yes", reason: "" } }), FAM) === "unasked"
+);
+check(
+  "a refusal with no reason still refuses",
+  doorFit(mkAdapter("z", "ltx2", { [FAM]: { fit: false } }), FAM) === "refused"
+);
+check(
+  "a checkpoint is never given an adapter's verdict",
+  doorFit({ ...fitsOne, role: "checkpoint" }, FAM) === "unasked"
+);
+
+// The stack as one set: the core loads it whole, so one adapter it will not bind is a job it will not run.
+const models = [fitsOne, bounce, ltx20, silent];
+const entry = (id) => ({ id, weight: 1 });
+check("an empty stack establishes nothing", stackDoorState([], models, FAM).state === "unasked");
+check("a stack of fits applies", stackDoorState([entry(fitsOne.model_id)], models, FAM).state === "applies");
+check(
+  "one refused member refuses the stack",
+  stackDoorState([entry(fitsOne.model_id), entry(bounce.model_id)], models, FAM).state === "refused"
+);
+check(
+  "...and is named with its reason",
+  stackDoorState([entry(bounce.model_id)], models, FAM).refused[0]?.id === bounce.model_id &&
+    stackDoorState([entry(bounce.model_id)], models, FAM).refused[0]?.reason === BOUNCE_REASON
+);
+check(
+  "a fit beside an unasked one is not a promise",
+  stackDoorState([entry(fitsOne.model_id), entry(silent.model_id)], models, FAM).state === "unasked"
+);
+check(
+  "a refusal outranks an unasked member",
+  stackDoorState([entry(silent.model_id), entry(ltx20.model_id)], models, FAM).state === "refused"
+);
+check(
+  "a stacked id the catalogue no longer lists is unasked, not assumed",
+  stackDoorState([entry("gone-from-the-store")], models, FAM).state === "unasked"
+);
+
+// The drawer's three surfaces, from its own source.
+check(
+  "the promise is printed only when every member fits",
+  /applied && stack\.length > 0 && door\.state === "applies"/.test(drawerSrc),
+  drawerSrc.match(/\{applied &&[^\n]*/)?.[0] ?? "no applied guard"
+);
+check(
+  "a refused stack gets the core's reason, not the promise",
+  /data-lora-door-refused/.test(drawerSrc) && /data-lora-door-reason=/.test(drawerSrc)
+);
+check(
+  "an unasked stack says the core has not answered",
+  /data-lora-door-unasked/.test(drawerSrc) && /has not said whether/.test(drawerSrc)
+);
+const doorNarrowings = (drawerSrc.match(/doorFit\(model, family\) !== "refused"/g) ?? []).length;
+check(
+  "both the list and the add picker drop what the core refuses",
+  doorNarrowings === 2,
+  `${doorNarrowings} narrowing(s)`
+);
+check(
+  "the scope note counts what it withheld and why",
+  /the core refuses/.test(drawerSrc) && /data-lora-door-hidden=/.test(drawerSrc)
+);
+
+// Measured, when the probe's receipt is still on disk: the split the ticket quotes, from the artifact itself.
+const receiptDir = path.join(root, "outputs", "receipts");
+const loraReceipts = fs.existsSync(receiptDir)
+  ? fs.readdirSync(receiptDir).filter((f) => /_lora_route_truth_probe\.json$/.test(f)).sort()
+  : [];
+if (loraReceipts.length === 0) {
+  console.log("NOTE  no lora_route_truth receipt on disk (outputs/ is gitignored), so the 37/2 split was not re-measured");
+} else {
+  const latest = JSON.parse(fs.readFileSync(path.join(receiptDir, loraReceipts[loraReceipts.length - 1]), "utf8"));
+  const table = latest?.detail?.every_adapter_against_ltx25_distilled ?? {};
+  const refusedIds = Object.entries(table)
+    .filter(([, row]) => row?.inspect_adapter === "refused")
+    .map(([id]) => id);
+  const fitsCount = Object.values(table).filter((row) => row?.inspect_adapter === "fits").length;
+  check(
+    `the receipt's split is 37 fit / ${refusedIds.length} refused of ${Object.keys(table).length}`,
+    fitsCount === 37 && Object.keys(table).length === 88,
+    `fits ${fitsCount} · total ${Object.keys(table).length}`
+  );
+  check(
+    "the two adapters this section quotes are the two the core refused in the ltx2 folder",
+    refusedIds.includes("bounceV2_5_LTX23_I2V.comfy") && refusedIds.includes("ltx-2-19b-distilled-lora-384"),
+    show(refusedIds.filter((id) => /bounceV2|19b-distilled-lora-384/.test(id)))
+  );
+}
 
 console.log(`\n${failures === 0 ? "PASS" : "FAIL"}  probe_attention_telemetry_ui: ${failures} failure${failures === 1 ? "" : "s"}`);process.exit(failures === 0 ? 0 : 1);
