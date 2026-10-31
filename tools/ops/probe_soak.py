@@ -1107,6 +1107,11 @@ def group_e() -> None:
     found = s._drift(win2, fst, 1, {"alpha": 9}, {"alpha": 9})
     check("E26j with enough measured samples the same doubling is flagged",
           [f["kind"] for f in found] == ["step_time_drift"], str(found))
+    both = {"result": {"timing": {"denoise_ms": 4200.0}}, **rec_tl}
+    val, src = soak.denoise_measurement(both)
+    check("E26k where both exist the record's figure is the phase total and the window is kept beside it",
+          (val, src) == (4200.0, "result_denoise_ms") and soak.timeline_denoise_ms(both) == float(sum(raw14[7:11])),
+          f"{val} {src} window={soak.timeline_denoise_ms(both)}")
 
     r = drive("e17", script=failing(3))
     check("E17 a failed job under the abort thresholds ends PASS_WITH_FINDINGS, never PASS", r.final["verdict"] == "PASS_WITH_FINDINGS" and r.final["jobs"]["failed"] == 1)

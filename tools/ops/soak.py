@@ -263,6 +263,28 @@ def latent_finiteness(receipt: dict, root: Path) -> tuple[bool, int, int]:
     return nonfinite, verified, unverified
 
 
+def timeline_denoise_ms(receipt: dict) -> float | None:
+    """The denoising steps' own summed time from the receipt's timeline, in milliseconds - the runner keeps
+    one raw entry per ``step_progress`` event in arrival order, so the groups whose status is ``denoising``
+    are a slice of it (summed over groups: a two-pass model reports two). None when the receipt carries no
+    timeline, or the times do not cover every event the timeline counts."""
+    phases = [r for r in (receipt.get("timeline") or []) if isinstance(r, dict) and r.get("event") == "step_progress"]
+    phases.sort(key=lambda r: float(r.get("first_s") or 0.0))
+    raw = nested(receipt, "timing", "raw_step_times_ms")
+    times = [float(v) for v in raw] if isinstance(raw, list) and raw else nested(receipt, "timing", "step_times_s")
+    if not phases or not isinstance(times, list) or not all(isinstance(v, (int, float)) for v in times) \
+            or len(times) != sum(int(r.get("n") or 0) for r in phases):
+        return None
+    total, offset, covered = 0.0, 0, False
+    for row in phases:
+        n = int(row.get("n") or 0)
+        if row.get("status") == "denoising":
+            total += sum(float(v) for v in times[offset:offset + n]) * (1.0 if isinstance(raw, list) and raw else 1000.0)
+            covered = covered or n > 0
+        offset += n
+    return total if covered else None
+
+
 def denoise_measurement(receipt: dict) -> tuple[float | None, str]:
     """What one job's denoise figure is, and what the number measures - the drift series may only ever
     compare numbers that measure the same thing, so the source is recorded beside the value.
@@ -276,21 +298,9 @@ def denoise_measurement(receipt: dict) -> tuple[float | None, str]:
     value = nested(receipt, "result", "timing", "denoise_ms")
     if isinstance(value, (int, float)):
         return float(value), "result_denoise_ms"
-    phases = [r for r in (receipt.get("timeline") or []) if isinstance(r, dict) and r.get("event") == "step_progress"]
-    phases.sort(key=lambda r: float(r.get("first_s") or 0.0))
-    raw = nested(receipt, "timing", "raw_step_times_ms")
-    times = [float(v) for v in raw] if isinstance(raw, list) and raw else nested(receipt, "timing", "step_times_s")
-    if phases and isinstance(times, list) and all(isinstance(v, (int, float)) for v in times) \
-            and len(times) == sum(int(r.get("n") or 0) for r in phases):
-        total, offset, covered = 0.0, 0, False
-        for row in phases:
-            n = int(row.get("n") or 0)
-            if row.get("status") == "denoising":
-                total += sum(float(v) for v in times[offset:offset + n]) * (1.0 if isinstance(raw, list) and raw else 1000.0)
-                covered = covered or n > 0
-            offset += n
-        if covered:
-            return total, "timeline_denoising_steps"
+    window = timeline_denoise_ms(receipt)
+    if window is not None:
+        return window, "timeline_denoising_steps"
     span = nested(receipt, "timing", "denoise_span_s")
     if isinstance(span, (int, float)):
         return float(span) * 1000.0, "span_first_event_to_last"
@@ -323,7 +333,7 @@ def job_record(index: int, workload: dict, tag: str, run: "RunResult", start_s: 
         "schema": SCHEMA_JOB, "n": index, "workload": workload["id"], "tag": tag, "start_s": round(start_s, 3), "finish_s": round(finish_s, 3),
         "wall_s": round(finish_s - start_s, 3), "exit_code": run.exit_code, "verdict": verdict, "outcome": outcome, "ok": failure is None,
         "failure": failure, "receipt": run.receipt_path, "execution_mode": None, "peak_dedicated_mb": None, "spill_mb": None, "end_to_end_s": None,
-        "denoise_ms": None, "denoise_source": None, "nonfinite": False, "latents_verified": 0, "latents_unverified": 0, "latent_signature": [], "staging_released": None,
+        "denoise_ms": None, "denoise_source": None, "denoise_window_ms": None, "nonfinite": False, "latents_verified": 0, "latents_unverified": 0, "latent_signature": [], "staging_released": None,
         "idle_dedicated_mb": None, "free_ram_mb": None,
     }
     if receipt:
@@ -332,6 +342,10 @@ def job_record(index: int, workload: dict, tag: str, run: "RunResult", start_s: 
         rec["spill_mb"] = nested(receipt, "vram", "peak_shared_spill_mb")
         rec["end_to_end_s"] = nested(receipt, "timing", "end_to_end_s")
         rec["denoise_ms"], rec["denoise_source"] = denoise_measurement(receipt)
+        # the timeline window beside the winning figure (ZCode-2's note on the same fix): the phase total
+        # and the summed denoising steps are different quantities, and the record shows both so a reader
+        # can see the cross-check move instead of trusting one of them
+        rec["denoise_window_ms"] = timeline_denoise_ms(receipt)
         rec["nonfinite"], rec["latents_verified"], rec["latents_unverified"] = latent_finiteness(receipt, root)
         rec["latent_signature"] = latent_signature(receipt)
         released = nested(receipt, "result", "staging_released")
