@@ -183,8 +183,12 @@ ZT_TEST(ltx25_uncensored_pipeline, the_gguf_family_perf_qualification) {
   const std::vector<float> stage_1 = as_floats(fields.stage_1_sigmas);
   const std::vector<float> stage_2 = as_floats(fields.stage_2_sigmas);
 
-  // The perf discipline of the baselines (Z-153): two warmups, then five measured runs of the same
-  // job in the same process; the claim is the measured set's mean and coefficient of variation.
+  // The perf discipline of the baselines (Z-153): three warmups, then five measured runs of the same
+  // job in the same process; the claim is the measured set's mean and coefficient of variation. Two warmups
+  // left a cold card's first generation (2.4x a steady step) still decaying through the measured set (3.20%
+  // against the 3% bar, Z-153 Stage 1); a third lets the card settle, for one more generation.
+  constexpr int kWarmups = 3;
+  constexpr int kMeasuredRuns = 5;
   struct Run {
     double wall_s{0.0};
     double denoise_s{0.0};
@@ -192,7 +196,7 @@ ZT_TEST(ltx25_uncensored_pipeline, the_gguf_family_perf_qualification) {
     std::vector<std::string> latent_sha;
   };
   std::vector<Run> warmup, measured;
-  for (int i = 0; i < 7; ++i) {
+  for (int i = 0; i < kWarmups + kMeasuredRuns; ++i) {
     PipelineJob job;
     job.width = 832;
     job.height = 480;
@@ -219,7 +223,7 @@ ZT_TEST(ltx25_uncensored_pipeline, the_gguf_family_perf_qualification) {
       ZT_REQUIRE_OK(f);
       run.latent_sha.push_back(f->sha256);
     }
-    (i < 2 ? warmup : measured).push_back(std::move(run));
+    (i < kWarmups ? warmup : measured).push_back(std::move(run));
   }
 
   for (const Run& run : measured) {
@@ -236,9 +240,15 @@ ZT_TEST(ltx25_uncensored_pipeline, the_gguf_family_perf_qualification) {
   double variance = 0.0;
   for (const Run& r : measured) variance += (r.denoise_s - denoise_mean) * (r.denoise_s - denoise_mean);
   const double cv = std::sqrt(variance / static_cast<double>(measured.size())) / denoise_mean;
-  std::printf("  warmup denoise: %.2f s, %.2f s; measured denoise mean %.2f s (CV %.2f%%), wall mean %.2f s; "
+  std::string warmup_text;
+  for (const Run& run : warmup) {
+    char buffer[32];
+    std::snprintf(buffer, sizeof buffer, "%s%.2f s", warmup_text.empty() ? "" : ", ", run.denoise_s);
+    warmup_text += buffer;
+  }
+  std::printf("  warmup denoise: %s; measured denoise mean %.2f s (CV %.2f%%), wall mean %.2f s; "
               "legacy warm denoise 46.9 s -> %.2fx\n",
-              warmup[0].denoise_s, warmup[1].denoise_s, denoise_mean, cv * 100.0, wall_mean, 46.9 / denoise_mean);
+              warmup_text.c_str(), denoise_mean, cv * 100.0, wall_mean, 46.9 / denoise_mean);
   ZT_CHECK(cv <= 0.03);
   ZT_CHECK(denoise_mean < 46.9);
 
@@ -248,8 +258,9 @@ ZT_TEST(ltx25_uncensored_pipeline, the_gguf_family_perf_qualification) {
     ZT_REQUIRE(out.good());
     out << "{\n  \"task\": \"gguf-uncensored-perf\",\n  \"family\": \"ltx25_uncensored\",\n"
         << "  \"workload\": {\"width\": 832, \"height_requested\": 480, \"height_effective\": 512, \"frames\": 17, \"seed\": 1234, "
-           "\"stage_1_sigmas\": 9, \"stage_2_sigmas\": 4},\n  \"warmup_denoise_s\": ["
-        << warmup[0].denoise_s << ", " << warmup[1].denoise_s << "],\n  \"measured\": [";
+           "\"stage_1_sigmas\": 9, \"stage_2_sigmas\": 4},\n  \"warmup_denoise_s\": [";
+    for (std::size_t i = 0; i < warmup.size(); ++i) out << (i ? ", " : "") << warmup[i].denoise_s;
+    out << "],\n  \"measured\": [";
     for (std::size_t i = 0; i < measured.size(); ++i) {
       const Run& r = measured[i];
       out << (i ? ", " : "") << "{\"wall_s\": " << r.wall_s << ", \"denoise_s\": " << r.denoise_s << ", \"peak_mb\": " << r.peak_mb
