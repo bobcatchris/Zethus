@@ -70,7 +70,8 @@ def check(name: str, ok: bool, detail: str = "") -> bool:
 
 
 def section_protocol() -> None:
-    check("protocol minor is 2 (v1.2)", P.PROTOCOL_MINOR == 2, str(P.PROTOCOL_MINOR))
+    # the 1.1/1.2 fields this section checks exist from minor 2 on (1.3 added the adapter descriptor, Z-175)
+    check("protocol minor is at least 2 (v1.2 fields exist)", P.PROTOCOL_MINOR >= 2, str(P.PROTOCOL_MINOR))
     spec = {"model_id": "ltx", "prompt": "p", "text_hidden_states": {"path": "S:/staged/a.safetensors"},
             "negative_text_hidden_states": {"path": "S:/staged/b.safetensors"},
             "camera_motion": "zoomin", "loras": [{"name": "x.safetensors", "strength": 0.8},

@@ -163,6 +163,7 @@ Result<PayloadRef> decode_payload_ref(std::span<const std::uint8_t> bytes) {
 std::vector<std::uint8_t> encode_lora_spec(const LoraSpec& lora) {
   wire::Writer w;
   w.put_string(1, lora.name).put_double(2, lora.strength);
+  w.put_string(3, lora.path).put_uint(4, lora.rank).put_double(5, lora.alpha);  // 1.3: omitted at their defaults
   return std::move(w).take();
 }
 
@@ -172,6 +173,9 @@ Result<LoraSpec> decode_lora_spec(std::span<const std::uint8_t> bytes) {
     switch (f.number) {
       case 1: return take(wire::as_string(f), &out.name);
       case 2: return take(wire::as_double(f), &out.strength);
+      case 3: return take(wire::as_string(f), &out.path);
+      case 4: return take(wire::as_u32(f), &out.rank);
+      case 5: return take(wire::as_double(f), &out.alpha);
       default: return {};
     }
   });

@@ -1,0 +1,9 @@
+{
+  "schema": "zethus.native.adapters/1",
+  "family": "h3_fasth3_omni",
+  "lora_compatible": true,
+  "supported_ranks": [8, 16, 32, 64],
+  "strength_range": [-1.0, 2.0],
+  "max_stack": 3,
+  "note": "Declared by the Z-175 schema freeze: the strength range and the stack depth are the gateway's own (engine_bridge LORA_STRENGTH_RANGE, MAX_LORAS). A declaration of what the family can take; this core's route does not apply adapters yet and refuses them by name."
+}

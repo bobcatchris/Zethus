@@ -1,5 +1,5 @@
 // =============================================================================
-// zethus_ipc.proto — the gateway <-> native-core wire contract, version 1.2
+// zethus_ipc.proto — the gateway <-> native-core wire contract, version 1.3
 // =============================================================================
 // Owner: Agent-Bridge (backend/app/engine/ipc/). The Python gateway encodes
 // these messages through the dependency-free codec in ipc/wire.py +
@@ -27,6 +27,12 @@ package zethus.ipc.v1;
 // DiT and the Veda predictor native in between. GenerateSpec 25..31 carry what
 // crosses that handoff; JobCompleted 5..6 carry what comes back. Every field is
 // a new tag: a 1.0 or 1.1 peer ignores them, and a 1.0/1.1 frame stays valid.
+// Protocol 1.3: minor-additive over 1.2 (Z-175). The adapter (LoRA) descriptor grows from a
+// name and a strength to what a core needs to take an adapter in without asking the gateway
+// again: LoraSpec 3..5 carry the file the gateway resolved, the adapter's rank and its alpha.
+// They are new inner tags, so a 1.1 or 1.2 peer skips them, and a frame such a peer wrote
+// still decodes (rank 0 and alpha 0 read "not declared"). The list is still GenerateSpec.loras
+// (tag 24, since 1.1): there is no second carrier of it, so tag 32 stays unassigned.
 // Framing, handshake and Envelope are unchanged.
 
 message Envelope {
@@ -150,6 +156,14 @@ message GenerateSpec {
 message LoraSpec {
   string name     = 1;   // a filename inside the workspace ckpts/loras store
   double strength = 2;   // -1.0 .. 2.0
+  // v1.3 (Z-175): what the core needs to take the adapter in. All three are optional on the wire:
+  // a 1.1/1.2 gateway sends name and strength only, and the core then resolves and reads the rest itself.
+  string path     = 3;   // the absolute file the gateway resolved `name` to; empty = the core resolves `name`
+  uint32 rank     = 4;   // the adapter's rank r as the gateway read it from the file; 0 = not declared, else 1 .. 256
+                         // and one of the ranks the family declares (native/manifests/adapters/<family>.json)
+  double alpha    = 5;   // the adapter's lora_alpha; 0 = not declared (the core then reads the file's own alpha, and a
+                         // file with none is scaled 1.0, alpha = r, the way the LoRA trainers treat it), else up to 256
+  // The core refuses a descriptor outside those limits, or past a family's declared stack, with the failing adapter named.
 }
 
 message CancelCmd {

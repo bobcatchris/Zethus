@@ -14,6 +14,13 @@
 // as files (the gateway's post-stage decodes them with the standalone VAEs and muxes); the receipt is
 // hybrid too, and the attention that ran is named in it.
 //
+// ADAPTERS (IPC 1.3). A GENERATE may name adapters (GenerateSpec::loras: name, strength, and since 1.3 the resolved file, the rank and the
+// alpha). The conformance workload judges them against the declaration every family of this build shares (models/adapters.hpp: at most
+// three, strength -1 to 2, ranks 8/16/32/64 when declared), acknowledges each in the receipt (result.adapters, applied: false) and applies
+// none, since it has no weights to merge them into; nothing a descriptor carries is dropped or invented on the way. A family job is
+// refused when it names adapters, by name, as every conditioning its route does not define is: the declarations in EngineConfig::adapters
+// are what the loader that merges them will be held to.
+//
 // THE QUALIFICATION. A run is evidence for a claim, never the claim. What the core advertises as
 // model.<family>, and what a family job's receipt reports, is the claim in EngineConfig::qualifications
 // (native/qualification, models/qualification.hpp): build_verified unless a file there says more for this
@@ -40,6 +47,7 @@
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/h3_pipeline.hpp"
 #include "zethus/core/ipc/messages.hpp"
+#include "zethus/models/adapters.hpp"
 #include "zethus/models/manifest.hpp"
 #include "zethus/models/qualification.hpp"
 #include "zethus/runtime/result.hpp"
@@ -88,6 +96,9 @@ struct EngineConfig {
   // What the core claims for those families (native/qualification, models/qualification.hpp). A family
   // with no entry, or whose entry names another backend than `backend`, is claimed at build_verified.
   std::vector<models::Qualification> qualifications;
+  // What each family declares about the adapters it can take (native/manifests/adapters, models/adapters.hpp). A declaration for a
+  // family no manifest carries does not load. A family with none declares no adapter support.
+  std::vector<models::AdapterDeclaration> adapters;
   // Where the families' checkpoint files live: a manifest component's path resolves under this root
   // (models::checkpoint_root's convention). A family job reads its weights from here.
   std::filesystem::path checkpoint_root;

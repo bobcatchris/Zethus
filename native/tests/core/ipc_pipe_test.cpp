@@ -621,7 +621,7 @@ ZT_TEST(ipc_pipe, serve_hosts_the_pipes_prints_one_ready_line_and_stops_on_shutd
   ZT_REQUIRE_OK(ready);
   ZT_CHECK_EQ(zt::rig::string_at(*ready, {"event"}), std::string("core_ready"));
   ZT_CHECK_EQ(zt::rig::string_at(*ready, {"engine_kind"}), std::string("native_core"));
-  ZT_CHECK_EQ(zt::rig::string_at(*ready, {"protocol"}), std::string("1.2"));
+  ZT_CHECK_EQ(zt::rig::string_at(*ready, {"protocol"}), strf("%u.%u", kProtocolMajor, kProtocolMinor));
   ZT_CHECK_EQ(zt::rig::string_at(*ready, {"backend"}), std::string("mock"));
   ZT_CHECK_EQ(zt::rig::string_at(*ready, {"workload"}), std::string("protocol_conformance"));
   ZT_CHECK_EQ(zt::rig::string_at(*ready, {"control"}), names->control);
@@ -816,6 +816,86 @@ ZT_TEST(ipc_pipe, serve_finds_the_claims_beside_the_manifests_and_says_build_ver
   Result<json::Value> ready_beside = json::parse(line_beside);
   ZT_REQUIRE_OK(ready_beside);
   ZT_CHECK_EQ(zt::rig::string_at(*ready_beside, {"qualifications", "ltx25_distilled"}), std::string("e2e_verified"));
+}
+
+// ------------------------------------------------------------------------- what the families declare for adapters
+
+namespace {
+
+std::string adapter_declaration_text(const std::string& family, bool compatible) {
+  return std::string(R"({"schema": "zethus.native.adapters/1", "family": ")") + family + R"(", "lora_compatible": )" +
+         (compatible ? R"(true, "supported_ranks": [8, 16, 32, 64])" : "false") + "}";
+}
+
+// A manifests directory holding the test family, with an `adapters` directory inside it holding `declarations` (file name, text).
+// The directory is made only when there is something to put in it.
+std::filesystem::path adapter_manifests(const std::string& tag, const std::vector<std::pair<std::string, std::string>>& declarations) {
+  const std::filesystem::path root = zt::scratch_dir() / ("adapters_" + tag);
+  std::error_code ec;
+  std::filesystem::remove_all(root, ec);
+  std::filesystem::create_directories(root / "manifests", ec);
+  write_text_file(root / "manifests" / "ltx2_5_distilled.json", models::manifest_to_json(zt::rig::test_manifest()));
+  if (!declarations.empty()) std::filesystem::create_directories(root / "manifests" / "adapters", ec);
+  for (const auto& [name, text] : declarations) write_text_file(root / "manifests" / "adapters" / name, text);
+  return root / "manifests";
+}
+
+// The families the ready line lists as declaring adapter support.
+std::vector<std::string> adapter_families_of(const std::string& line) {
+  Result<json::Value> ready = json::parse(line);
+  ZT_REQUIRE_OK(ready);
+  const json::Value* list = ready->find("adapter_families");
+  ZT_REQUIRE(list != nullptr && list->is_array());
+  std::vector<std::string> out;
+  for (const json::Value& family : list->as_array()) out.push_back(family.as_string());
+  return out;
+}
+
+}  // namespace
+
+ZT_TEST(ipc_pipe, serve_lists_in_its_ready_line_the_families_that_declare_adapter_support) {
+  // A declaration beside the manifests, under the older spelling of the family: the settled key is what is listed.
+  {
+    const std::filesystem::path manifests = adapter_manifests("yes", {{"ltx25_distilled.json", adapter_declaration_text("ltx2_5_distilled", true)}});
+    const std::string base = unique_base("adyes");
+    const std::string line = serve_and_stop({"serve", "--pipe-base", base, "--manifests", path_to_utf8(manifests)}, base);
+    ZT_REQUIRE(!line.empty());
+    ZT_CHECK_EQ(adapter_families_of(line), (std::vector<std::string>{"ltx25_distilled"}));
+  }
+  // A family that declares itself incompatible is declared, and not listed.
+  {
+    const std::filesystem::path manifests = adapter_manifests("no", {{"ltx25_distilled.json", adapter_declaration_text("ltx25_distilled", false)}});
+    const std::string base = unique_base("adno");
+    const std::string line = serve_and_stop({"serve", "--pipe-base", base, "--manifests", path_to_utf8(manifests)}, base);
+    ZT_REQUIRE(!line.empty());
+    ZT_CHECK(adapter_families_of(line).empty());
+  }
+  // No `adapters` directory at all is not an error: no family declares adapter support.
+  {
+    const std::filesystem::path manifests = adapter_manifests("none", {});
+    const std::string base = unique_base("adnone");
+    const std::string line = serve_and_stop({"serve", "--pipe-base", base, "--manifests", path_to_utf8(manifests)}, base);
+    ZT_REQUIRE(!line.empty());
+    ZT_CHECK(adapter_families_of(line).empty());
+  }
+}
+
+ZT_TEST(ipc_pipe, serve_refuses_an_adapter_declaration_it_cannot_load_or_one_for_a_family_it_does_not_carry) {
+  const std::filesystem::path unknown = adapter_manifests("unknown", {{"x.json", adapter_declaration_text("no_such_family", true)}});
+  std::string unknown_err;
+  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("adunknown"), "--manifests", path_to_utf8(unknown)}, nullptr, &unknown_err),
+              cli::kExitFailure);
+  ZT_CHECK(contains(unknown_err, "no_such_family"));
+  ZT_CHECK(contains(unknown_err, "no manifest here carries"));
+
+  // A key the schema does not have: the core does not start, and the file is named.
+  const std::filesystem::path broken = adapter_manifests(
+      "broken", {{"bad.json", R"({"schema": "zethus.native.adapters/1", "family": "ltx25_distilled", "lora_compatible": true, "ranks": [8]})"}});
+  std::string broken_err;
+  ZT_CHECK_EQ(run_cli({"serve", "--pipe-base", unique_base("adbroken"), "--manifests", path_to_utf8(broken)}, nullptr, &broken_err),
+              cli::kExitFailure);
+  ZT_CHECK(contains(broken_err, "bad.json"));
+  ZT_CHECK(contains(broken_err, "unknown field 'ranks'"));
 }
 
 #endif  // _WIN32

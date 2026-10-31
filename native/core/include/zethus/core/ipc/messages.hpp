@@ -1,4 +1,4 @@
-// The messages of the gateway <-> core protocol, version 1.2: the C++ mirror of
+// The messages of the gateway <-> core protocol, version 1.3: the C++ mirror of
 // backend/app/engine/ipc/proto/zethus_ipc.proto. The field numbers in messages.cpp are that file's, and the
 // golden frames in backend/app/engine/ipc/proto/golden_frames.json pin the bytes they produce.
 // 1.1 is minor-additive over 1.0: GenerateSpec gained the staged text states, the camera motion and the
@@ -6,6 +6,8 @@
 // 1.2 is minor-additive over 1.1 in the same way: GenerateSpec gained the staged tensors of the H3 hybrid route (token tags, the
 // two noise tapes, the two keyframe latents) and the attention choice (fields 25 to 31), and JobOutcome the two output latents
 // (fields 7 and 8).
+// 1.3 is minor-additive over 1.2 (Z-175): the adapter descriptor LoraSpec gained the resolved file, the rank and the alpha
+// (fields 3 to 5). GenerateSpec.loras stays field 24; a 1.2 peer skips the new inner fields, and a 1.2 frame decodes with them unset.
 //
 // Every message has an encode_* that gives its serialized form and a decode_* that takes untrusted bytes.
 // A decode_* fails with Errc::Corrupt on anything that is not a well formed message of that type; it never
@@ -25,7 +27,7 @@
 namespace zethus::ipc {
 
 inline constexpr std::uint32_t kProtocolMajor = 1;
-inline constexpr std::uint32_t kProtocolMinor = 2;
+inline constexpr std::uint32_t kProtocolMinor = 3;
 inline constexpr std::uint32_t kSchemaRevision = 1;
 inline constexpr std::string_view kCoreImplementation = "zethus-core";
 inline constexpr std::string_view kGatewayImplementation = "zethus-gateway";
@@ -135,10 +137,18 @@ struct PayloadRef {
   std::string path;
 };
 
-// One LoRA the generate asks for: a file in the workspace's LoRA store and its strength.
+// One adapter (LoRA) the generate asks for: a file in the workspace's LoRA store and its strength. 1.3 adds what the core needs
+// to take the adapter in without asking the gateway again; all three are optional on the wire, so a 1.1/1.2 gateway's entry
+// (name and strength) decodes with them unset.
 struct LoraSpec {
   std::string name;
   double strength{0.0};
+  // Every 1.3 member carries an initializer, `path` included: `LoraSpec{"style", 0.8}` is how a 1.2-shaped entry is written, and GCC's
+  // -Wextra (-Wmissing-field-initializers) is an error under this project's flags for a member that has none.
+  std::string path{};     // 1.3: the absolute file the gateway resolved `name` to; empty = the core resolves `name`
+  std::uint32_t rank{0};  // 1.3: the adapter's rank as the gateway read it from the file; 0 = not declared, else 1 to 256
+  double alpha{0.0};      // 1.3: the adapter's lora_alpha; 0 = not declared (the file's own alpha, else alpha = rank), else to 256
+  // The engine judges both, and the family's declared ranks, in models/adapters.hpp (check_adapter); this struct only carries them.
 };
 
 struct GenerateSpec {

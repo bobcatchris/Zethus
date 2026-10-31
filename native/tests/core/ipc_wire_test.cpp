@@ -1,6 +1,7 @@
 // The IPC wire codec and message layer: protobuf primitives, the CRC, every message round-trip, hostile
 // input, and the golden frames the gateway's own codec wrote (backend/app/engine/ipc/proto/golden_frames.json).
 // A frame that this codec decodes and encodes again to the identical bytes is a frame the gateway will read.
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -628,9 +629,113 @@ ZT_TEST(ipc_messages, the_new_h3_fields_refuse_a_wrong_wire_type_instead_of_gues
   ZT_CHECK_ERR_MSG(decode_event(event.bytes()), Errc::Corrupt, "field 7");
 }
 
-ZT_TEST(ipc_messages, the_core_speaks_protocol_1_2) {
+// ------------------------------------------------------------------------------------- protocol 1.3
+
+ZT_TEST(ipc_messages, the_core_speaks_protocol_1_3) {
   ZT_CHECK_EQ(kProtocolMajor, 1u);
-  ZT_CHECK_EQ(kProtocolMinor, 2u);
+  ZT_CHECK_EQ(kProtocolMinor, 3u);
+}
+
+ZT_TEST(ipc_messages, the_adapter_descriptor_of_protocol_1_3_round_trips_with_every_field) {
+  GenerateSpec spec;
+  spec.model_id = "conformance";
+  spec.steps = 2;
+  LoraSpec full;
+  full.name = "style.safetensors";
+  full.strength = 0.8;
+  full.path = "S:/Zethus/ckpts/loras/ltx2/style.safetensors";
+  full.rank = 32;
+  full.alpha = 16.0;
+  LoraSpec negative;
+  negative.name = "undo.safetensors";
+  negative.strength = -0.25;
+  negative.rank = 8;
+  spec.loras = {full, negative};
+  Command command;
+  command.body = spec;
+  const Bytes encoded = encode_command(command);
+  const Result<Command> back = decode_command(encoded);
+  ZT_REQUIRE_OK(back);
+  const auto* got = std::get_if<GenerateSpec>(&back->body);
+  ZT_REQUIRE(got != nullptr);
+  ZT_REQUIRE_EQ(got->loras.size(), 2u);
+  ZT_CHECK_EQ(got->loras[0].name, std::string("style.safetensors"));
+  ZT_CHECK(got->loras[0].strength == 0.8);
+  ZT_CHECK_EQ(got->loras[0].path, std::string("S:/Zethus/ckpts/loras/ltx2/style.safetensors"));
+  ZT_CHECK_EQ(got->loras[0].rank, 32u);
+  ZT_CHECK(got->loras[0].alpha == 16.0);
+  ZT_CHECK_EQ(got->loras[1].name, std::string("undo.safetensors"));
+  ZT_CHECK(got->loras[1].strength == -0.25);
+  ZT_CHECK(got->loras[1].path.empty());  // proto3: what was not set stays at its default
+  ZT_CHECK_EQ(got->loras[1].rank, 8u);
+  ZT_CHECK(got->loras[1].alpha == 0.0);
+  ZT_CHECK(encode_command(*back) == encoded);
+
+  // The first entry laid out the way the schema says, spelled byte by byte and not through the Writer under test:
+  // GenerateSpec.loras (field 24, 85 bytes) { name 1, strength 2 (0.8), path 3 (44 bytes), rank 4 (32), alpha 5 (16.0) }.
+  const Bytes entry = from_hex("c20155"                                                  // tag 24 (len), length 85
+                               "0a11" + hex_encode(byte_view("style.safetensors")) +     // 1: name
+                               "119a9999999999e93f"                                      // 2: strength, the double 0.8
+                               "1a2c" + hex_encode(byte_view("S:/Zethus/ckpts/loras/ltx2/style.safetensors")) +  // 3: path
+                               "2020"                                                    // 4: rank 32
+                               "290000000000003040");                                    // 5: alpha, the double 16.0
+  ZT_REQUIRE_EQ(entry.size(), 88u);
+  ZT_CHECK(std::search(encoded.begin(), encoded.end(), entry.begin(), entry.end()) != encoded.end());
+}
+
+ZT_TEST(ipc_messages, an_adapter_of_protocol_1_2_decodes_with_the_new_fields_unset_and_keeps_its_bytes) {
+  // What a 1.2 gateway writes: name and strength only, inside GenerateSpec.loras (tag 24).
+  wire::Writer lora;
+  lora.put_string(1, "style.safetensors").put_double(2, 0.8);
+  wire::Writer generate;
+  generate.put_string(1, "ltx25_distilled").put_message(24, lora);
+  wire::Writer command;
+  command.put_message(1, generate);
+  const Result<Command> back = decode_command(command.bytes());
+  ZT_REQUIRE_OK(back);
+  const auto* got = std::get_if<GenerateSpec>(&back->body);
+  ZT_REQUIRE(got != nullptr);
+  ZT_REQUIRE_EQ(got->loras.size(), 1u);
+  ZT_CHECK_EQ(got->loras[0].name, std::string("style.safetensors"));
+  ZT_CHECK(got->loras[0].strength == 0.8);
+  ZT_CHECK(got->loras[0].path.empty() && got->loras[0].rank == 0u && got->loras[0].alpha == 0.0);
+  // writing it back gives the 1.2 bytes: a core that echoes an adapter adds nothing the sender did not give
+  ZT_CHECK(encode_command(*back) == Bytes(command.bytes().begin(), command.bytes().end()));
+}
+
+ZT_TEST(ipc_messages, the_adapter_descriptor_skips_unknown_fields_and_refuses_a_wrong_wire_type) {
+  const auto command_with = [](const wire::Writer& lora) {
+    wire::Writer generate;
+    generate.put_message(24, lora);
+    wire::Writer command;
+    command.put_message(1, generate);
+    return command;
+  };
+
+  // a newer peer's inner field (here 9, a string, and 12, a fixed64) is skipped; the known ones still arrive
+  wire::Writer newer;
+  newer.put_string(1, "a.safetensors").put_double(2, 1.0).put_string(9, "future").put_double(12, 2.5).put_uint(4, 16);
+  const Result<Command> skipped = decode_command(command_with(newer).bytes());
+  ZT_REQUIRE_OK(skipped);
+  const auto* got = std::get_if<GenerateSpec>(&skipped->body);
+  ZT_REQUIRE(got != nullptr && got->loras.size() == 1u);
+  ZT_CHECK_EQ(got->loras[0].rank, 16u);
+
+  wire::Writer path_as_varint;
+  path_as_varint.put_uint(3, 5);
+  ZT_CHECK_ERR_MSG(decode_command(command_with(path_as_varint).bytes()), Errc::Corrupt, "field 3");
+  wire::Writer rank_as_string;
+  rank_as_string.put_string(4, "32");
+  ZT_CHECK_ERR_MSG(decode_command(command_with(rank_as_string).bytes()), Errc::Corrupt, "field 4");
+  wire::Writer alpha_as_varint;
+  alpha_as_varint.put_uint(5, 16);
+  ZT_CHECK_ERR_MSG(decode_command(command_with(alpha_as_varint).bytes()), Errc::Corrupt, "field 5");
+  wire::Writer rank_too_wide;
+  rank_too_wide.put_uint(4, 0x1'0000'0000ull);  // rank is 32 bits
+  ZT_CHECK_ERR_MSG(decode_command(command_with(rank_too_wide).bytes()), Errc::Corrupt, "32 bits");
+  wire::Writer path_not_text;
+  path_not_text.put_string(3, std::string("\xC3\x28", 2));
+  ZT_CHECK_ERR_MSG(decode_command(command_with(path_not_text).bytes()), Errc::Corrupt, "UTF-8");
 }
 
 ZT_TEST(ipc_messages, the_other_commands_round_trip_and_unimplemented_ones_keep_only_their_identity) {
@@ -912,13 +1017,13 @@ ZT_TEST(ipc_golden, the_decoded_fields_are_the_ones_the_gateway_meant) {
   ZT_REQUIRE_OK(hello);
   ZT_CHECK_EQ(hello->implementation, std::string("zethus-gateway"));
   ZT_CHECK_EQ(hello->major, 1u);
-  ZT_CHECK_EQ(hello->minor, 1u);  // protocol 1.1 (the hybrid text pre-stage)
+  ZT_CHECK_EQ(hello->minor, kProtocolMinor);  // the generator writes the version it ran at: a protocol change regenerates the file
   ZT_CHECK(find_capability(hello->capabilities, "protocol").value_or("") == "1.0");
 
   const Result<HelloOk> hello_ok = decode_hello_ok(golden(entries, "hello_ok_core").payload);
   ZT_REQUIRE_OK(hello_ok);
   ZT_CHECK_EQ(hello_ok->major, 1u);
-  ZT_CHECK_EQ(hello_ok->minor, 1u);
+  ZT_CHECK_EQ(hello_ok->minor, kProtocolMinor);
   ZT_CHECK_EQ(hello_ok->capability_epoch, 1u);
   ZT_CHECK(find_capability(hello_ok->capabilities, "implementation").value_or("") == "zethus-core");
   ZT_CHECK(find_capability(hello_ok->capabilities, "model.ltx25_distilled").value_or("") == "e2e_verified");
@@ -981,6 +1086,24 @@ ZT_TEST(ipc_golden, the_decoded_fields_are_the_ones_the_gateway_meant) {
   // and nothing the frame did not carry was invented on the way in
   ZT_CHECK(spec->negative_prompt.empty() && spec->cfg == 0.0 && spec->frames == 0u && !spec->teacache && !spec->rgba);
   ZT_CHECK(!spec->image_start.has_value() && spec->guide_frames.empty() && !spec->mask.has_value());
+
+  // The 1.3 adapter descriptor: the gateway's codec wrote one entry with path, rank and alpha and one 1.2-shaped entry beside it.
+  const Result<Command> adapters = decode_command(golden(entries, "command_generate_adapters").payload);
+  ZT_REQUIRE_OK(adapters);
+  const auto* adapter_spec = std::get_if<GenerateSpec>(&adapters->body);
+  ZT_REQUIRE(adapter_spec != nullptr);
+  ZT_CHECK_EQ(adapter_spec->model_id, std::string("conformance"));
+  ZT_CHECK_EQ(adapter_spec->steps, 2u);
+  ZT_CHECK_EQ(adapter_spec->seed, std::int64_t{7});
+  ZT_REQUIRE_EQ(adapter_spec->loras.size(), 2u);
+  ZT_CHECK_EQ(adapter_spec->loras[0].name, std::string("style.safetensors"));
+  ZT_CHECK(adapter_spec->loras[0].strength == 0.8);
+  ZT_CHECK_EQ(adapter_spec->loras[0].path, std::string("S:/Zethus/ckpts/loras/ltx2/style.safetensors"));
+  ZT_CHECK_EQ(adapter_spec->loras[0].rank, 32u);
+  ZT_CHECK(adapter_spec->loras[0].alpha == 16.0);
+  ZT_CHECK_EQ(adapter_spec->loras[1].name, std::string("plain.safetensors"));
+  ZT_CHECK(adapter_spec->loras[1].strength == -0.25);
+  ZT_CHECK(adapter_spec->loras[1].path.empty() && adapter_spec->loras[1].rank == 0u && adapter_spec->loras[1].alpha == 0.0);
 }
 
 ZT_TEST(ipc_golden, messages_built_from_fields_encode_to_the_gateways_bytes) {
@@ -989,13 +1112,13 @@ ZT_TEST(ipc_golden, messages_built_from_fields_encode_to_the_gateways_bytes) {
   Hello hello;
   hello.implementation = "zethus-gateway";
   hello.major = 1;
-  hello.minor = 1;
+  hello.minor = kProtocolMinor;
   hello.capabilities = {{"protocol", "1.0"}};
   ZT_CHECK(encode_hello(hello) == golden(entries, "hello_gateway").payload);
 
   HelloOk ok;
   ok.major = 1;
-  ok.minor = 1;
+  ok.minor = kProtocolMinor;
   ok.capability_epoch = 1;
   ok.capabilities = {{"implementation", "zethus-core"}, {"protocol", "1.0"}, {"model.ltx25_distilled", "e2e_verified"}};
   ZT_CHECK(encode_hello_ok(ok) == golden(entries, "hello_ok_core").payload);
@@ -1050,6 +1173,28 @@ ZT_TEST(ipc_golden, messages_built_from_fields_encode_to_the_gateways_bytes) {
   Command hybrid;
   hybrid.body = hybrid_spec;
   ZT_CHECK(encode_command(hybrid) == golden(entries, "command_generate_hybrid").payload);
+
+  // The 1.3 adapter generate: a descriptor with every field beside a 1.2-shaped one, byte for byte the gateway's frame.
+  GenerateSpec adapter_spec;
+  adapter_spec.model_id = "conformance";
+  adapter_spec.prompt = "a lighthouse in fog";
+  adapter_spec.steps = 2;
+  adapter_spec.width = 64;
+  adapter_spec.height = 64;
+  adapter_spec.seed = 7;
+  LoraSpec styled;
+  styled.name = "style.safetensors";
+  styled.strength = 0.8;
+  styled.path = "S:/Zethus/ckpts/loras/ltx2/style.safetensors";
+  styled.rank = 32;
+  styled.alpha = 16.0;
+  LoraSpec plain;
+  plain.name = "plain.safetensors";
+  plain.strength = -0.25;
+  adapter_spec.loras = {styled, plain};
+  Command adapters;
+  adapters.body = adapter_spec;
+  ZT_CHECK(encode_command(adapters) == golden(entries, "command_generate_adapters").payload);
 }
 
 // ============================================================================================ hostility

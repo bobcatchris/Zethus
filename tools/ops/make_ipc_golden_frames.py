@@ -139,6 +139,16 @@ def main() -> int:
                          "camera_motion": "zoomin",
                          "loras": [{"name": "style.safetensors", "strength": 0.8}]},
         }, sequence=2, job_id="zethus_job_hybrid_example"),
+        # --- v1.3 (Z-175): the adapter descriptor with its resolved file, rank and alpha, beside a
+        #     1.2-shaped entry (name and strength only) that a 1.2 gateway would send ---------------
+        "command_generate_adapters": frame(P.MESSAGE_KIND_COMMAND, "Command", {
+            "generate": {"model_id": "conformance", "prompt": "a lighthouse in fog",
+                         "steps": 2, "width": 64, "height": 64, "seed": 7,
+                         "loras": [{"name": "style.safetensors", "strength": 0.8,
+                                    "path": "S:/Zethus/ckpts/loras/ltx2/style.safetensors",
+                                    "rank": 32, "alpha": 16.0},
+                                   {"name": "plain.safetensors", "strength": -0.25}]},
+        }, sequence=2, job_id="zethus_job_adapters_example"),
         # --- either side: REJECT of a replayed sequence --------------------------
         "reject_sequence_replayed": frame(P.MESSAGE_KIND_REJECT, "Reject", {
             "code": P.REJECT_CODE_SEQUENCE_REPLAYED,

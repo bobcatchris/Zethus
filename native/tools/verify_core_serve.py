@@ -3,7 +3,7 @@
 
 It starts the real binary, waits for its one-line ready report, and puts the gateway's own tools to it:
 
-  1. the ready line says what the gateway needs to hear (engine_kind native_core, protocol 1.1, the pipes);
+  1. the ready line says what the gateway needs to hear (engine_kind native_core, the gateway's protocol version, the pipes);
   2. tools/ops/probe_core_live.py            handshake both channels, golden frames, ping/pong;
   3. tools/ops/probe_core_live.py --generate the full event stream of one job, to job_released;
   4. a second `serve` on the same names is refused (the first pipe instance is exclusive);
@@ -52,6 +52,15 @@ except Exception:  # pragma: no cover - a console that cannot be reconfigured ke
 def tail(text: str, lines: int = 25) -> str:
     kept = text.strip().splitlines()[-lines:]
     return "\n".join(kept)
+
+
+def protocol_text() -> str:
+    """The protocol version the gateway's codec speaks (backend/app/engine/ipc/protocol.py). The core must
+    advertise the same one: a literal here went stale at 1.3 (Z-175), the constant on the other side cannot."""
+    if str(BACKEND) not in sys.path:
+        sys.path.insert(0, str(BACKEND))
+    from app.engine.ipc import protocol as P
+    return f"{P.PROTOCOL_MAJOR}.{P.PROTOCOL_MINOR}"
 
 
 class Receipt:
@@ -179,7 +188,7 @@ def main() -> int:
                         f"exit={proc.poll()}; stderr: {tail(chr(10).join(stderr_lines), 10)}")
             return finish(receipt, args, exe, ready, None, proc, stderr_lines, started_at)
         problems = []
-        want = {"event": "core_ready", "engine_kind": "native_core", "protocol": "1.2", "workload": "protocol_conformance",
+        want = {"event": "core_ready", "engine_kind": "native_core", "protocol": protocol_text(), "workload": "protocol_conformance",
                 "control": control, "events": events, "produces_media": False}
         for key, value in want.items():
             if ready.get(key) != value:
@@ -232,7 +241,7 @@ def client_steps(receipt: Receipt, control: str, events: str, ready: dict) -> No
         return
     try:
         caps = client.capabilities
-        wanted = {"implementation": "zethus-core", "engine_kind": "native_core", "protocol": "1.2", "workload": "protocol_conformance",
+        wanted = {"implementation": "zethus-core", "engine_kind": "native_core", "protocol": protocol_text(), "workload": "protocol_conformance",
                   "produces_media": "false"}
         wrong = [f"{k}={caps.get(k)!r}" for k, v in wanted.items() if caps.get(k) != v]
         overclaim = [f"{k}={v}" for k, v in caps.items() if v in ("e2e_verified", "production_enabled")]

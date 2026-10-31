@@ -341,6 +341,172 @@ ZT_TEST(ipc_engine, the_receipt_says_what_ran_and_claims_nothing_more) {
   ZT_CHECK(lock->as_bool());
 }
 
+// ---------------------------------------------------------------------------------- adapters (IPC 1.3, Z-175)
+
+namespace {
+
+LoraSpec adapter_of(std::string name, double strength, std::string path = {}, std::uint32_t rank = 0, double alpha = 0.0) {
+  LoraSpec adapter;
+  adapter.name = std::move(name);
+  adapter.strength = strength;
+  adapter.path = std::move(path);
+  adapter.rank = rank;
+  adapter.alpha = alpha;
+  return adapter;
+}
+
+// The job_rejected reason of a conformance job that names these adapters; the job must be refused, whole, at the door.
+std::string adapter_refusal(Fixture& f, const std::string& id, std::vector<LoraSpec> adapters) {
+  GenerateSpec spec = zt::rig::generate_spec("mock", 2, 7);
+  spec.loras = std::move(adapters);
+  const std::vector<std::string> names = run_to_release(f, id, std::move(spec));
+  ZT_CHECK_EQ(names, (std::vector<std::string>{"job_rejected", "job_released"}));
+  const std::optional<Event> rejected = f.sink.find("job_rejected", id);
+  ZT_REQUIRE(rejected.has_value());
+  // the refusal reaches the gateway as JSON: it must stay valid whatever the request carried
+  const json::Value body = outcome_of(f.sink, "job_rejected", id);
+  ZT_CHECK_EQ(zt::rig::string_at(body, {"reason"}), rejected->reason);
+  return rejected->reason;
+}
+
+}  // namespace
+
+ZT_TEST(ipc_engine, the_conformance_workload_acknowledges_every_adapter_field_and_applies_none) {
+  Fixture f(zt::rig::engine_config());
+  GenerateSpec spec = zt::rig::generate_spec("mock", 2, 7);
+  spec.loras = {adapter_of("style.safetensors", 0.8, "S:/Zethus/ckpts/loras/ltx2/style.safetensors", 32, 16.0),
+                adapter_of("plain.safetensors", -0.25),  // what a 1.2 gateway sends: no path, rank or alpha
+                adapter_of("", 2.0, "S:/Zethus/ckpts/loras/ltx2/by_path.safetensors", 64, 0.5)};  // named by its path only, at the range's top
+  const std::vector<std::string> names = run_to_release(f, "job-ad", std::move(spec));
+  ZT_CHECK_EQ(names, (std::vector<std::string>{"job_started", "step_progress", "vram", "step_progress", "job_completed", "job_released"}));
+
+  const json::Value done = outcome_of(f.sink, "job_completed", "job-ad");
+  const json::Value* result = done.find("result");
+  ZT_REQUIRE(result != nullptr);
+  const json::Value* adapters = result->find("adapters");
+  ZT_REQUIRE(adapters != nullptr && adapters->is_array());
+  ZT_REQUIRE_EQ(adapters->as_array().size(), 3u);  // all of them, in the order they came
+  const auto field = [&](std::size_t i, std::string_view key) { return adapters->as_array()[i].find(key); };
+  ZT_CHECK_EQ(zt::rig::string_at(adapters->as_array()[0], {"name"}), std::string("style.safetensors"));
+  ZT_CHECK(field(0, "strength") != nullptr && field(0, "strength")->as_number().f64 == 0.8);
+  ZT_CHECK_EQ(zt::rig::string_at(adapters->as_array()[0], {"path"}), std::string("S:/Zethus/ckpts/loras/ltx2/style.safetensors"));
+  ZT_CHECK(field(0, "rank") != nullptr && field(0, "rank")->as_number().u64 == 32u);
+  ZT_CHECK(field(0, "alpha") != nullptr && field(0, "alpha")->as_number().f64 == 16.0);
+  ZT_CHECK(field(0, "applied") != nullptr && field(0, "applied")->is_bool() && !field(0, "applied")->as_bool());
+  // a descriptor without the 1.3 fields is echoed as it arrived: nothing is invented for what it did not carry
+  ZT_CHECK_EQ(zt::rig::string_at(adapters->as_array()[1], {"name"}), std::string("plain.safetensors"));
+  ZT_CHECK(field(1, "strength") != nullptr && field(1, "strength")->as_number().f64 == -0.25);
+  ZT_CHECK_EQ(zt::rig::string_at(adapters->as_array()[1], {"path"}), std::string());
+  ZT_CHECK(field(1, "rank") != nullptr && field(1, "rank")->as_number().u64 == 0u);
+  ZT_CHECK(field(1, "alpha") != nullptr && field(1, "alpha")->as_number().f64 == 0.0);
+  ZT_CHECK_EQ(zt::rig::string_at(adapters->as_array()[2], {"name"}), std::string());
+  ZT_CHECK_EQ(zt::rig::string_at(adapters->as_array()[2], {"path"}), std::string("S:/Zethus/ckpts/loras/ltx2/by_path.safetensors"));
+  ZT_CHECK(field(2, "strength") != nullptr && field(2, "strength")->as_number().f64 == 2.0);
+  for (std::size_t i = 0; i < 3; ++i) ZT_CHECK(field(i, "applied") != nullptr && !field(i, "applied")->as_bool());
+
+  // and the receipt says plainly that none of them was merged into anything: loras_applied is the gateway receipt's own type (Z-114,
+  // the list of what a profile attached), and empty
+  const json::Value* applied = zt::rig::at_path(*result, {"features", "loras_applied"});
+  ZT_REQUIRE(applied != nullptr && applied->is_array());
+  ZT_CHECK(applied->as_array().empty());
+  const json::Value* notes = zt::rig::at_path(*result, {"features", "notes"});
+  ZT_REQUIRE(notes != nullptr && notes->is_array());
+  bool noted = false;
+  for (const json::Value& note : notes->as_array()) noted = noted || contains(note.as_string(), "3 adapter descriptors received and not applied");
+  ZT_CHECK(noted);
+}
+
+ZT_TEST(ipc_engine, an_adapter_name_with_quotes_slashes_and_unicode_comes_back_as_it_went_in) {
+  Fixture f(zt::rig::engine_config());
+  const std::string name = "st\"yle\\one \xC3\xA9\xE2\x82\xAC.safetensors";  // a quote, a backslash, e-acute and the euro sign
+  const std::string path = "C:\\loras\\st\"yle\\one \xC3\xA9\xE2\x82\xAC.safetensors";
+  GenerateSpec spec = zt::rig::generate_spec("mock", 1, 7);
+  spec.loras = {adapter_of(name, 1.0, path, 16, 16.0)};
+  (void)run_to_release(f, "job-ad-text", std::move(spec));
+  const json::Value done = outcome_of(f.sink, "job_completed", "job-ad-text");
+  const json::Value* adapters = zt::rig::at_path(done, {"result", "adapters"});
+  ZT_REQUIRE(adapters != nullptr && adapters->is_array() && adapters->as_array().size() == 1u);
+  ZT_CHECK_EQ(zt::rig::string_at(adapters->as_array()[0], {"name"}), name);
+  ZT_CHECK_EQ(zt::rig::string_at(adapters->as_array()[0], {"path"}), path);
+}
+
+ZT_TEST(ipc_engine, a_job_without_adapters_says_so_and_adds_no_note) {
+  Fixture f(zt::rig::engine_config());
+  (void)run_to_release(f, "job-no-ad", zt::rig::generate_spec("mock", 1, 7));
+  const json::Value done = outcome_of(f.sink, "job_completed", "job-no-ad");
+  const json::Value* adapters = zt::rig::at_path(done, {"result", "adapters"});
+  ZT_REQUIRE(adapters != nullptr && adapters->is_array());  // present, so a reader takes result.adapters unconditionally
+  ZT_CHECK(adapters->as_array().empty());
+  const json::Value* applied = zt::rig::at_path(done, {"result", "features", "loras_applied"});
+  ZT_REQUIRE(applied != nullptr && applied->is_array());
+  ZT_CHECK(applied->as_array().empty());
+  const json::Value* notes = zt::rig::at_path(done, {"result", "features", "notes"});
+  ZT_REQUIRE(notes != nullptr && notes->is_array());
+  for (const json::Value& note : notes->as_array()) ZT_CHECK(!contains(note.as_string(), "adapter"));
+}
+
+ZT_TEST(ipc_engine, adapters_the_declaration_does_not_allow_are_refused_at_the_door_naming_the_first_fault) {
+  Fixture f(zt::rig::engine_config());
+  int case_no = 0;
+  const auto reason = [&](std::vector<LoraSpec> adapters) {
+    return adapter_refusal(f, "job-ad-bad" + std::to_string(++case_no), std::move(adapters));
+  };
+
+  // the gateway's own limits: three adapters at most, strength from -1 to 2
+  const std::string deep = reason({adapter_of("a", 1.0), adapter_of("b", 1.0), adapter_of("c", 1.0), adapter_of("d", 1.0)});
+  ZT_CHECK(contains(deep, "4 adapters are stacked") && contains(deep, "at most 3"));
+  const std::string loud = reason({adapter_of("a", 1.0), adapter_of("b.safetensors", 2.5)});
+  ZT_CHECK(contains(loud, "adapter 2 (b.safetensors)") && contains(loud, "strength 2.5 is outside -1 to 2"));
+  ZT_CHECK(contains(reason({adapter_of("a.safetensors", -1.5)}), "strength -1.5 is outside"));
+  ZT_CHECK(contains(reason({adapter_of("a.safetensors", std::nan(""))}), "not a finite number"));
+  ZT_CHECK(contains(reason({adapter_of("a.safetensors", HUGE_VAL)}), "not a finite number"));
+
+  // a rank that is declared must be one of the family's; alpha is a finite number from 0 up
+  const std::string odd = reason({adapter_of("a.safetensors", 1.0, {}, 7, 0.0)});
+  ZT_CHECK(contains(odd, "adapter 1 (a.safetensors)") && contains(odd, "rank 7 is not one that") && contains(odd, "8, 16, 32, 64"));
+  ZT_CHECK(contains(reason({adapter_of("a.safetensors", 1.0, {}, 16, -1.0)}), "alpha must be a finite number"));
+  ZT_CHECK(contains(reason({adapter_of("a.safetensors", 1.0, {}, 16, std::nan(""))}), "alpha must be a finite number"));
+
+  // the limits a descriptor carries whatever the family says: rank to 256, alpha to 256 (the adapter fixture's schema block)
+  const std::string huge_alpha = reason({adapter_of("a.safetensors", 1.0, {}, 16, 300.0)});
+  ZT_CHECK(contains(huge_alpha, "adapter 1 (a.safetensors)") && contains(huge_alpha, "alpha must be a finite number from 0 (not declared) to 256"));
+  ZT_CHECK(contains(reason({adapter_of("a.safetensors", 1.0, {}, 512, 0.0)}), "rank 512 is above the 256 an adapter descriptor may carry"));
+
+  // an adapter has to name a file: by its name in the store, or by the path the gateway resolved
+  const std::string anonymous = reason({adapter_of("a.safetensors", 1.0), adapter_of("", 1.0)});
+  ZT_CHECK(contains(anonymous, "adapter 2 names no file"));
+
+  // the bounds themselves are inside: -1 and 2, every declared rank and an alpha of 256, three of them stacked
+  Fixture g(zt::rig::engine_config());
+  GenerateSpec edge = zt::rig::generate_spec("mock", 1, 7);
+  edge.loras = {adapter_of("lo", -1.0, {}, 8, 8.0), adapter_of("hi", 2.0, {}, 64, 256.0), adapter_of("mid", 0.0, {}, 32, 0.0)};
+  const std::vector<std::string> names = run_to_release(g, "job-ad-edge", std::move(edge));
+  ZT_CHECK(std::find(names.begin(), names.end(), "job_completed") != names.end());
+}
+
+ZT_TEST(ipc_engine, a_long_adapter_name_is_cut_at_a_character_boundary_in_the_refusal) {
+  Fixture f(zt::rig::engine_config());
+  // 63 ASCII bytes and then a two-byte character straddling the 64-byte cut, followed by more text
+  const std::string name = std::string(63, 'a') + "\xC3\xA9" + std::string(40, 'b');
+  const std::string reason = adapter_refusal(f, "job-ad-long", {adapter_of(name, 9.0)});
+  ZT_CHECK(contains(reason, std::string(63, 'a') + "..."));  // the character was dropped whole, not split
+  ZT_CHECK(!contains(reason, "bbbb"));
+  ZT_CHECK(reason.size() < 200);
+}
+
+ZT_TEST(ipc_engine, a_family_job_that_names_adapters_is_still_refused_by_its_route) {
+  Fixture f(zt::rig::engine_config());
+  GenerateSpec spec = zt::rig::generate_spec("ltx25_distilled", 0, 5);
+  spec.text_hidden_states = PayloadRef{};
+  spec.text_hidden_states->path = "nowhere/text.safetensors";
+  spec.loras = {adapter_of("style.safetensors", 0.8, "S:/Zethus/ckpts/loras/ltx2/style.safetensors", 32, 16.0)};
+  const std::vector<std::string> names = run_to_release(f, "job-ad-family", std::move(spec));
+  ZT_CHECK_EQ(names, (std::vector<std::string>{"job_rejected", "job_released"}));
+  const std::optional<Event> rejected = f.sink.find("job_rejected", "job-ad-family");
+  ZT_REQUIRE(rejected.has_value());
+  ZT_CHECK(contains(rejected->reason, "LoRAs") && contains(rejected->reason, "not defined by this route"));
+}
+
 ZT_TEST(ipc_engine, a_named_component_resolves_to_its_family_and_is_refused_as_a_family_job) {
   Fixture f(zt::rig::engine_config());
   // The id names one component of the family: the job is the family's, so it takes the family route

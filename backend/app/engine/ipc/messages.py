@@ -109,6 +109,10 @@ REGISTRY: dict[str, dict[int, tuple[str, str]]] = {
     "LoraSpec": {
         1: ("name", "s"),
         2: ("strength", "D"),
+        # v1.3 (Z-175): what the core needs to take the adapter in; all three optional on the wire
+        3: ("path", "s"),                      # the absolute file the gateway resolved `name` to
+        4: ("rank", "v"),                      # the adapter's rank as the gateway read it; 0 = not declared, else 1..256
+        5: ("alpha", "d"),                     # lora_alpha; 0 = not declared (the file's own alpha, else alpha = r), else <= 256
     },
     "CancelCmd": {
         1: ("job_id", "s"),

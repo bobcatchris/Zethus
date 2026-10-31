@@ -301,6 +301,7 @@ class MockZethusCore:
                   "wall_s": round(total * self.step_seconds, 3)})
         else:
             model_id = spec.get("model_id", "")
+            adapters = self._adapter_receipt(spec)
             emit({"event": "job_completed", "job_id": job_id, "wall_s": round(total * self.step_seconds, 3),
                   "result": {"family": model_id or "mock", "seed": 1234 if spec.get("seed", -1) < 0 else spec.get("seed"),
                              "steps": spec.get("steps", total), "frames": spec.get("frames", 17),
@@ -308,8 +309,10 @@ class MockZethusCore:
                              "codec": "h264", "duration_s": 0.7, "load_s": 0.0,
                              "output_file": "mock.mp4", "video_url": "/outputs/videos/mock.mp4",
                              "image_url": None, "file_size_bytes": 4096,
+                             "adapters": adapters,
                              "features": {"prompt_enhancer_applied": False, "rgba_applied": False,
-                                          "inpaint_applied": False, "notes": []},
+                                          "inpaint_applied": False, "loras_applied": [],
+                                          "notes": self._adapter_notes(adapters)},
                              "kernels": {"int8": "mock-backend"},
                              "execution_mode": "native",
                              "component_routes": {"text_encode": "native", "denoise": "native",
@@ -318,6 +321,34 @@ class MockZethusCore:
                              "transformed_weights": "mock-convrot-v1"}})
         emit({"event": "job_released", "job_id": job_id, "lock_released": True})
         self._active_job = None
+
+    # ---- adapters (IPC 1.3, Z-175) ----------------------------------------------------------
+    @staticmethod
+    def _adapter_receipt(spec: dict) -> list[dict]:
+        """Every adapter descriptor the job named, field for field and in the order it came, none applied.
+
+        This is the answer the native conformance workload gives (``zethus-core``): a core that is handed
+        ``GenerateSpec.loras`` acknowledges each descriptor and drops no field, and it says plainly that it
+        merged none of them. A 1.1/1.2 peer sends only ``name`` and ``strength``; an absent field reads as its
+        proto3 default (``path`` "", ``rank`` 0, ``alpha`` 0.0 are the protocol's "not declared"), echoed as it
+        arrived. The native core also judges each descriptor against the family's declaration
+        (``native/manifests/adapters``); this mock accepts them, as it accepts every other request.
+        """
+        return [{"name": lora.get("name", ""),
+                 "strength": float(lora.get("strength", 0.0)),
+                 "path": lora.get("path", ""),
+                 "rank": int(lora.get("rank", 0)),
+                 "alpha": float(lora.get("alpha", 0.0)),
+                 "applied": False}
+                for lora in spec.get("loras") or []]
+
+    @staticmethod
+    def _adapter_notes(adapters: list[dict]) -> list[str]:
+        if not adapters:
+            return []
+        count = len(adapters)
+        return [f"{count} adapter descriptor{'' if count == 1 else 's'} received and not applied: "
+                "the conformance workload has no weights to merge them into"]
 
 
 def crc32_of(data: bytes) -> int:

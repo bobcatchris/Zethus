@@ -386,6 +386,33 @@ namespace {
 
 bool staged_by_path(const std::optional<PayloadRef>& ref) { return ref && !ref->path.empty(); }
 
+// Text from a request as it may appear in a refusal: at most 64 bytes, cut at a character boundary (an event's JSON must stay valid UTF-8).
+std::string shown(std::string_view text) {
+  constexpr std::size_t kLimit = 64;
+  if (text.size() <= kLimit) return std::string(text);
+  std::size_t cut = kLimit;
+  while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;  // not in the middle of a multi-byte character
+  return std::string(text.substr(0, cut)) + "...";
+}
+
+// The adapters a job names, judged by what is declared for the job: the first thing wrong with them, or "". The stack depth is judged
+// first, then each descriptor in order: it must name a file (a `name` in the LoRA store, or the `path` the gateway resolved it to), and its
+// strength, rank and alpha must fit the declaration (models/adapters.hpp). The conformance workload is judged by the declaration every
+// family of this build shares; a family route that learns to apply adapters replaces its refusal with this check against its own.
+std::string check_adapter_descriptors(const std::vector<LoraSpec>& loras, const models::AdapterDeclaration& declared) {
+  if (std::string problem = models::check_adapter_stack(declared, loras.size()); !problem.empty()) return problem;
+  for (std::size_t i = 0; i < loras.size(); ++i) {
+    const LoraSpec& adapter = loras[i];
+    if (adapter.name.empty() && adapter.path.empty()) {
+      return strf("adapter %zu names no file: it needs a name in the LoRA store or the path the gateway resolved it to", i + 1);
+    }
+    if (std::string problem = models::check_adapter(declared, adapter.strength, adapter.rank, adapter.alpha); !problem.empty()) {
+      return strf("adapter %zu (%s): %s", i + 1, shown(adapter.name.empty() ? adapter.path : adapter.name).c_str(), problem.c_str());
+    }
+  }
+  return {};
+}
+
 // What the route's text-to-video request carries that a family job does not define. Each family's native pipeline defines exactly what
 // it accepts; anything the route does not define is refused here rather than silently ignored in the run.
 
@@ -581,6 +608,14 @@ std::string JobEngine::validate(const GenerateSpec& spec) const {
                               static_cast<bool>(is_fasth3_family(found->family) ? config_.h3_vsa_attention : config_.h3_sparse_attention))
             : validate_two_stage_job(spec, found->family, manifest);
     if (!problem.empty()) return problem;
+  }
+  // The adapters (IPC 1.3). A family job that names any was refused by its route above, as every conditioning the route does not define
+  // is; what reaches this point with adapters is the conformance workload, which takes them as the declaration every family of this
+  // build shares says, acknowledges them in its receipt and applies none.
+  if (!spec.loras.empty()) {
+    if (const std::string problem = check_adapter_descriptors(spec.loras, models::conformance_adapter_declaration()); !problem.empty()) {
+      return problem;
+    }
   }
   if (spec.steps > config_.max_steps) return strf("steps %u is above the limit of %u", spec.steps, config_.max_steps);
   if (spec.frames > config_.max_frames) return strf("frames %u is above the limit of %u", spec.frames, config_.max_frames);
@@ -944,14 +979,35 @@ void JobEngine::run(const std::shared_ptr<Job>& job) {
   if (applied.memory_profile != 0) {
     w.key("settings_applied").begin_object().key("memory_profile").value(applied.memory_profile).key("effect").value("recorded only: the conformance workload has no memory manager").end_object();
   }
+  // The adapters the job named, acknowledged as received: every field of each descriptor, in the order it came, and none applied (an
+  // empty list when the job named none, so a reader can take result.adapters unconditionally). A rank or alpha of 0 is the protocol's
+  // "not declared", echoed as it arrived. features.loras_applied below keeps the type the gateway's own receipt gave it (Z-114, the list
+  // of the adapters a profile attached: engine_bridge.feature_outcome), and it is empty here because this workload attaches none.
+  w.key("adapters").begin_array();
+  for (const LoraSpec& adapter : spec.loras) {
+    w.begin_object();
+    w.key("name").value(adapter.name);
+    w.key("strength").raw(json_number(adapter.strength));
+    w.key("path").value(adapter.path);
+    w.key("rank").value(adapter.rank);
+    w.key("alpha").raw(json_number(adapter.alpha));
+    w.key("applied").value(false);
+    w.end_object();
+  }
+  w.end_array();
   w.key("features").begin_object();
   w.key("prompt_enhancer_applied").value(false);
   w.key("rgba_applied").value(false);
   w.key("inpaint_applied").value(false);
+  w.key("loras_applied").begin_array().end_array();
   w.key("notes").begin_array();
   w.value("protocol conformance workload: no model weights were read and no media was produced");
   const bool had_inputs = spec.image_start || spec.image_end || spec.mask || spec.base_image || !spec.guide_frames.empty();
   if (had_inputs) w.value("conditioning inputs were received and not used");
+  if (!spec.loras.empty()) {
+    w.value(strf("%zu adapter descriptor%s received and not applied: the conformance workload has no weights to merge them into", spec.loras.size(),
+                 spec.loras.size() == 1 ? "" : "s"));
+  }
   w.end_array();
   w.end_object();
   w.end_object();

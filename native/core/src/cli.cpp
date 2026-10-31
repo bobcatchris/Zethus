@@ -150,7 +150,7 @@ void print_help(std::ostream& out) {
          "                                                 compare the files with a manifest\n"
          "  serve [--pipe-base NAME] [--backend NAME] [--gemm-impl NAME] [--plugin-dir DIR] [--manifests DIR]\n"
          "        [--qualifications DIR] [--step-delay-ms N] [--max-frame-mb N] [--max-sessions N] [--quiet]\n"
-         "                                                 speak the gateway protocol v1.2 on two named pipes,\n"
+         "                                                 speak the gateway protocol v1.3 on two named pipes,\n"
          "                                                 \\\\.\\pipe\\<base>-control and \\\\.\\pipe\\<base>-events\n"
          "                                                 (base: $ZETHUS_CORE_PIPE_BASE, else zethus-core).\n"
          "                                                 GENERATE for a family this core carries runs that\n"
@@ -770,6 +770,30 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
     }
   }
 
+  // What the families declare about the adapters they can take: the `adapters` directory inside the manifests directory
+  // (native/manifests/adapters; the manifest loader lists regular files only, so it never sees it). None found is not an error, a family
+  // with no declaration declares no adapter support. One that does not load is, and so is a declaration for a family no manifest here
+  // carries, which can only be a misspelling.
+  std::vector<models::AdapterDeclaration> adapter_declarations;
+  std::vector<std::string> adapter_families;  // the families whose declaration says lora_compatible, for the ready line
+  if (manifest_dir) {
+    const fs::path adapters_dir = *manifest_dir / "adapters";
+    if (fs::is_directory(adapters_dir, ec)) {
+      Result<std::vector<models::AdapterDeclaration>> loaded = models::load_adapter_declarations(adapters_dir);
+      if (!loaded) return fail(err, loaded.error());
+      adapter_declarations = std::move(loaded).value();
+      for (const models::AdapterDeclaration& declared : adapter_declarations) {
+        const std::string_view named = models::canonical_family(declared.family);
+        if (std::find(families.begin(), families.end(), named) == families.end()) {
+          return fail(err, make_error(Errc::InvalidArgument,
+                                      "the adapter declaration for the family '" + declared.family + "' in '" + path_to_utf8(adapters_dir) +
+                                          "' names a family that no manifest here carries"));
+        }
+        if (declared.lora_compatible) adapter_families.push_back(std::string(named));
+      }
+    }
+  }
+
   const bool quiet = p.flag("quiet");
   ipc::ServerOptions options;
   options.auth_token = env_text("ZETHUS_CORE_TOKEN");
@@ -791,6 +815,7 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
   engine.step_delay = std::chrono::milliseconds(static_cast<long long>(*delay));
   engine.manifests = std::move(manifests);
   engine.qualifications = qualifications;
+  engine.adapters = std::move(adapter_declarations);
   engine.checkpoint_root = models::checkpoint_root(fs::current_path());
   // The sparse attention of the H3 family is the Veda module, and it reads the predictor bundle its manifest names beside the other
   // checkpoints. Where the file is there the core runs 'veda' and 'auto' picks it; where it is not the capability is not advertised and a
@@ -928,6 +953,10 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
     ready.key(family).value(std::string(models::claimed_state(qualifications, family, backend)));
   }
   ready.end_object();
+  // The families that declare they can take adapters (native/manifests/adapters). A declaration, not a claim that this core applies them.
+  ready.key("adapter_families").begin_array();
+  for (const std::string& family : adapter_families) ready.value(family);
+  ready.end_array();
   ready.key("manifests_dir");
   if (manifest_dir) {
     ready.value(path_to_utf8(*manifest_dir));
