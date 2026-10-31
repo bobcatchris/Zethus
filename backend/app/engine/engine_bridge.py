@@ -52,7 +52,7 @@ __all__ = [
     "PipelineCache", "generate", "upscale",
     # native bridge (plan sections 3/4): qualification routing and dispatch to zethus-core
     "RouteDecision", "route_for", "capability_cell", "native_execution_report", "dispatch_generate",
-    "NativeCoreUnavailable", "JobCancelled", "JobFailed", "JobRejected",
+    "stamp_preset_record", "NativeCoreUnavailable", "JobCancelled", "JobFailed", "JobRejected",
 ]
 
 
@@ -2986,6 +2986,20 @@ def _release_job_staging(job: dict, result: dict | None = None) -> dict:
     return facts
 
 
+def stamp_preset_record(result, job: dict):
+    """Z-248: put the job's recorded preset expansion on its result as ``preset``, on both routes.
+
+    ``_dispatch_generate`` writes the record into ``job["_preset_record"]`` when it expands a
+    Studio preset (msg-067: the name, the adapters added with their strengths, and which of the
+    request's own values stood) and this stamps it on the result the receipt reads. ``None``
+    means the request carried no preset word - Quality is the family's empty recipe, so a job
+    that asked for nothing is recorded as having expanded nothing, not as a choice the caller
+    did not make. A result that is not a dict is returned untouched (no result to paint)."""
+    if isinstance(result, dict):
+        result["preset"] = job.get("_preset_record")
+    return result
+
+
 def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | None = None,
                       core_capabilities: dict[str, str] | None = None) -> dict | None:
     """Dispatch one generate request to its executor, and clean up after it (Z-241).
@@ -3031,8 +3045,12 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     # BEFORE the route decision, so both routes see concrete values and the receipt carries
     # one recorded expansion. The request's own opinions win: a steps/cfg the caller chose
     # is never overruled, and quality (or no choice) expands to nothing.
+    # Z-248: the expansion is kept on the job as `_preset_record` and stamped on the result
+    # as `preset` on both routes (native here, the worker at the seam where the two meet),
+    # so a receipt reads back the name, the adapters the recipe added with their strengths
+    # and which of the request's own values stood - without the gateway log.
     preset_loras: list = []
-    preset_notes: list = []
+    preset_record: dict | None = None
     if job.get("preset"):
         from . import studio_presets
         expansion = studio_presets.expand_preset(family, job.get("preset"), job)
@@ -3041,16 +3059,28 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
             job["steps"] = expansion["steps"]
         if expansion["cfg"] is not None and job.get("cfg") in (None, 0):
             job["cfg"] = expansion["cfg"]
-        preset_notes = expansion["notes"]
+        preset_record = studio_presets.expansion_record(job.get("preset"), expansion, preset_loras)
+        job["_preset_record"] = preset_record     # the worker route stamps it on its own result
     # Z-114 + Z-187: the legacy path loads the pipeline AFTER this returns, so the validated
     # LoRA set is recorded here for PipelineCache.ensure to attach at load time - the
     # recipe's adapters first (they define the wan22 loras_slists order), the user's after.
+    # Z-248: these are the set the worker's profile attaches. No native family publishes a
+    # fast recipe carrying adapters today, and `native_client._generate_spec` carries the
+    # request's own `loras` only - if one ever does, the spec must carry this merged set or
+    # the record would name adapters the core never received.
     merged_loras = preset_loras + list(job.get("loras") or [])
-    job["_attached_loras"] = merged_loras       # the wan22 branch builds its schedules from this
+    # Z-248 probe: the set the profile is handed is validated and normalised ({name, strength,
+    # path}), and THAT is what the wan22 branch builds its loras_slists schedules from. The
+    # Studio's request spelling is {id, weight}, so keeping the raw merge here made
+    # `loras_multipliers_string` raise KeyError('strength') on the user's own adapter - the
+    # shape of Z-247's control job (fast + one stated adapter). The record and the schedules
+    # now read the same validated set.
     if merged_loras:
-        set_pending_loras(merged_loras)          # accepts {name,strength} or {id,weight}
-    elif pending_loras():
-        set_pending_loras([])
+        job["_attached_loras"] = set_pending_loras(merged_loras)
+    else:
+        job["_attached_loras"] = []
+        if pending_loras():
+            set_pending_loras([])
     # Z-102 priority 2: when the manifest qualifies this family on this machine, ask a
     # connected core for its capabilities (TTL-cached) so the grant can happen without
     # the caller passing them. FORCE_ROUTE still wins inside route_for (priority 1);
@@ -3141,4 +3171,4 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         result.setdefault("attention_resolved",
                           ran or (staged or {}).get("attention_mode")
                           or config.attention_for(family))
-    return result
+    return stamp_preset_record(result, job)

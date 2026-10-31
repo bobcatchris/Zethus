@@ -87,15 +87,60 @@ def expand_preset(family: str, preset, job: dict) -> dict:
                          f"{', '.join(presets_for(family))})")
     recipe = FAMILY_PRESETS.get(family, {}).get("fast")
     if recipe is None:
-        raise ValueError(f"{family}: no fast recipe is defined server-side")
+        raise ValueError(f"{family}: no fast recipe is defined server-side (published: "
+                         f"{', '.join(presets_for(family))})")
     no_steps_opinion = job.get("steps") in (None, 0)
     no_cfg_opinion = job.get("cfg") in (None, 0)
+    # Z-248: the notes say what the expansion did, field by field, including which of the
+    # request's own values stood. The old single line claimed the recipe's step count even
+    # when the request's own value ran (the ``or recipe.get("loras")`` branch), which is
+    # exactly the never-overrule case a receipt must be able to read back.
+    notes = []
+    if "steps" in recipe:
+        notes.append(f"preset fast: steps {recipe['steps']}" if no_steps_opinion
+                     else f"preset fast: steps {job.get('steps')} kept (request had its own)")
+    if "cfg" in recipe:
+        notes.append(f"preset fast: cfg {recipe['cfg']}" if no_cfg_opinion
+                     else f"preset fast: cfg {job.get('cfg')} kept (request had its own)")
+    if recipe.get("loras"):
+        notes.append(f"preset fast: {len(recipe['loras'])} adapters attached")
     return {"loras": [dict(entry) for entry in recipe.get("loras", [])],
             "steps": int(recipe["steps"]) if no_steps_opinion and "steps" in recipe else None,
             "cfg": float(recipe["cfg"]) if no_cfg_opinion and "cfg" in recipe else None,
-            "notes": [f"preset fast: steps {recipe.get('steps')}"
-                      + (", Lightning 1022 pair attached" if recipe.get("loras") else "")
-                      if (no_steps_opinion or recipe.get("loras")) else "preset fast: step count kept (request had its own)"]}
+            "notes": notes}
+
+
+def expansion_record(preset, expansion: dict, attached=None) -> dict:
+    """Z-248: the receipt record of one preset expansion - what the job did, nothing speculative.
+
+    ``dispatch_generate`` expands the recipe (:func:`expand_preset`), resolves the adapters it
+    is about to attach, keeps this on the job (``_preset_record``) and both routes stamp it on
+    the result as ``preset``. A receipt is then judged against the recipe without the gateway
+    log. The fields:
+
+    - ``name``: the word the request carried, normalised (``fast`` / ``quality``);
+    - ``applied``: whether the recipe contributed anything - Quality IS the family's empty
+      recipe, so it applies nothing and says so rather than pretending it did;
+    - ``notes``: the expansion's own account (``expand_preset``'s notes), including which of
+      the request's own values stood;
+    - ``loras``: the recipe's adapters in attach order, ``[{name, strength}]`` - the
+      ``loras_applied`` vocabulary, and the strengths the profile was handed;
+    - ``steps`` / ``cfg``: the recipe's value where it set one, ``None`` where the request's
+      own value won (the never-overrule rule, readable on the record).
+
+    ``attached`` is the dispatch's resolved adapter set (``engine_bridge.resolve_loras``);
+    without it the recipe's plain entries are named (an expansion-only read, with no store
+    to resolve against), so the record never invents an adapter the recipe does not carry.
+    """
+    entries = expansion.get("loras") if attached is None else attached
+    entries = list(entries or [])
+    return {"name": (str(preset).strip().lower() if preset else "quality"),
+            "applied": bool(expansion.get("steps") is not None
+                            or expansion.get("cfg") is not None or entries),
+            "notes": list(expansion.get("notes") or []),
+            "loras": [{"name": entry["name"], "strength": entry["strength"]} for entry in entries],
+            "steps": expansion.get("steps"),
+            "cfg": expansion.get("cfg")}
 
 
 def loras_multipliers_string(resolved_loras) -> str:

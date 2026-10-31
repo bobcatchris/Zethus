@@ -1058,6 +1058,10 @@ class EngineWorker:
                         result = native
                     else:
                         result = self._real_generate_job(job, flag, family)
+                    # Z-248: the preset expansion this job ran (None when the request carried
+                    # no preset word) rides the result at the one seam both routes pass, so
+                    # the job_completed receipt says what the gateway did with the preset
+                    engine_bridge.stamp_preset_record(result, job)
                 else:
                     torch = self.torch()
                     scratch = self._alloc_scratch(int(job.get("scratch_mb", 512)) << 20)   # step-0 scratchpad allocation
