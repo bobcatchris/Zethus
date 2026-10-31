@@ -62,6 +62,14 @@ def validate(job: dict) -> dict:
             return _fail(job_id, f"binary.{k} missing")
     if not isinstance(job["command"], list) or not all(isinstance(a, str) for a in job["command"]):
         return _fail(job_id, "command must be a list of strings")
+    env_block = job.get("env") or {}
+    if not isinstance(env_block, dict):
+        return _fail(job_id, "env must be an object")
+    if "ZETHUS_GPU_LEASE_HELD" in env_block:
+        # msg-035: a submitter asserting a lease is the hand-set-flag failure of 2026-10-29 -
+        # lease state is the daemon's alone, structurally (this is a ruling, not a preference).
+        return _fail(job_id, "env may not set ZETHUS_GPU_LEASE_HELD - the daemon exports it only "
+                             "after its own lease is granted (msg-035)")
     exp = job["expectations"]
     if not isinstance(exp, dict):
         return _fail(job_id, "expectations must be an object")
@@ -196,6 +204,14 @@ def execute(job: dict, lease=None, sampler=None) -> dict:
             return {**receipt, **_fail(job_id, f"lease refused: {lease_msg}"), "stage": "lease", "outcome": "failed"}
         env = dict(os.environ)
         env.update({k: str(v) for k, v in (job.get("env") or {}).items()})
+        # msg-035: the daemon tells the binary the lease is held - the submitter never does
+        # (validate() refuses an env block that tries). Set ONLY after the lease is granted;
+        # the task string rides along so the binary can name the lease that covers it.
+        lease_task = f"{job.get('lane')}/{job.get('ticket')} {job_id}"
+        env["ZETHUS_GPU_LEASE_HELD"] = "1"
+        env["ZETHUS_GPU_LEASE_TASK"] = lease_task
+        receipt["lease"]["env_flag"] = "ZETHUS_GPU_LEASE_HELD=1"
+        receipt["lease"]["task"] = lease_task
         cwd = ROOT / job["cwd"] if job.get("cwd") else binary.parent
         cpu_before = _cpu_load_pct()
         started = time.time()
@@ -380,6 +396,26 @@ def self_test() -> int:
 
     bad = validate({"schema": SCHEMA})
     check("self-test: schema validation names the missing fields", not bad.get("ok") and "missing" in bad.get("reason", ""))
+
+    # msg-035: the daemon exports the lease env, the submitter may never assert it
+    env_bin = tmp / "fake_env_probe.cmd"
+    env_bin.write_text("@echo off\r\necho LEASE=%ZETHUS_GPU_LEASE_HELD% TASK=%ZETHUS_GPU_LEASE_TASK%\r\nexit /b 0\r\n",
+                       encoding="ascii")
+    env_sha = sha256_of(env_bin)
+    r = execute(job(job_id="selftest_env_007",
+                    binary={"path": str(env_bin), "sha256": env_sha, "sources_globs": []},
+                    expectations={"exit_code": 0, "stdout_must_contain": ["LEASE=1 TASK=selftest/Z-196 selftest_env_007"]}),
+                lease=fake_lease, sampler=lambda pid: (None, None))
+    check("self-test: ZETHUS_GPU_LEASE_HELD=1 and the lease task reach the child only after the grant",
+          r.get("outcome") == "pass", str(r.get("reason") or r.get("stdout_tail", "")[-200:]))
+    check("self-test: the receipt records the env flag and the lease task",
+          r.get("lease", {}).get("env_flag") == "ZETHUS_GPU_LEASE_HELD=1"
+          and "selftest/Z-196" in (r.get("lease", {}).get("task") or ""))
+
+    spoofed = job(job_id="selftest_spoof_008", env={"ZETHUS_GPU_LEASE_HELD": "1"})
+    v = validate(spoofed)
+    check("self-test: a submitter asserting ZETHUS_GPU_LEASE_HELD is refused at validation (msg-035)",
+          not v.get("ok") and "ZETHUS_GPU_LEASE_HELD" in (v.get("reason") or ""))
 
     drained_ok = False
     try:
