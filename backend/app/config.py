@@ -132,11 +132,50 @@ def set_platform_attention(mode: str) -> str:
     return _PLATFORM_ATTENTION
 
 
-def attention_for(family: str) -> str:
-    """The attention backend a family runs: the explicit choice, else its own default, else the platform's."""
+def attention_for(family: str, frames: int | None = None) -> str:
+    """The attention backend a family runs: the explicit choice, else its own default, else the platform's.
+
+    Z-189 (D3, Video Optimization Plan v3 §9.1): under ``auto``, a sparse resolution (veda/vsa)
+    stands only at >= :data:`SPARSE_MIN_FRAMES` frames for a family whose sparse-vs-dense gate set
+    has passed (:func:`sparse_gate_passed`); below that the platform's dense mode runs. Callers
+    that do not know the job's frame count yet (``frames=None``) keep the pre-D3 answer - the
+    worker's job-time resolution passes ``frames``; an explicit studio choice is never overruled.
+    """
     if _ATTENTION != "auto":
         return _ATTENTION
-    return ATTENTION_FAMILY_AUTO.get(family, _PLATFORM_ATTENTION)
+    resolved = ATTENTION_FAMILY_AUTO.get(family, _PLATFORM_ATTENTION)
+    if frames is not None and resolved in ("veda", "vsa"):
+        if frames < SPARSE_MIN_FRAMES or not sparse_gate_passed(family):
+            return _PLATFORM_ATTENTION
+    return resolved
+
+
+# --- D3 sparse attention gate (Video Optimization Plan v3 §9.1, Z-189) --------------------------------
+# `auto` resolves to a sparse mode only at >= 100 frames (below that the sparse predictor keeps
+# ~1.7 tiles per query tile - nothing to save), and only for a family whose automated gate set has
+# passed: video latent cosine mean >= 0.99 (per-frame min >= 0.97), audio latent cosine >= 0.99,
+# decoded SSIM >= 0.95, PSNR >= 30 dB against the same-sampler dense reference (plan §9.1; the
+# owner may tighten, never loosen without a ruling). OpenCode's gate probe records a passing
+# family here; an empty registry means every auto resolution lands dense.
+SPARSE_MIN_FRAMES = 100
+SPARSE_ATTENTION_GATES: dict = {}          # family -> {"passed": True, "receipts": [...], "passed_at": iso}
+
+
+def sparse_gate_passed(family: str) -> bool:
+    """Whether the family's sparse-vs-dense gate set (plan §9.1) has a recorded pass."""
+    return bool(SPARSE_ATTENTION_GATES.get(family, {}).get("passed"))
+
+
+# --- D6 two-stage idle lifecycle (Video Optimization Plan v3 §5.5, Z-189) -----------------------------
+# Stage 1 (180 s idle): DEMOTE - the memory manager's unload_all() frees the VRAM weights while the
+# host keeps them (the pipeline object stays resident; the next same-family job skips the reload).
+# Stage 2 (600 s idle, the existing IDLE_UNLOAD_TIMEOUT_S): EVICT - full release, host RAM freed.
+# A running job is never touched; the demote is one stage of the same idle period, so the 600 s
+# clock runs from the last job, not from the demote.
+IDLE_DEMOTE_TIMEOUT_S = int(os.environ.get("ZETHUS_IDLE_DEMOTE_TIMEOUT_S", "180"))
+# Free host RAM below which the next load evicts the resident family immediately (plan §5.5 row 4;
+# the load-time check itself sits in PipelineCache.ensure - engine_bridge, not this file).
+HOST_RAM_MIN_FREE_GB = float(os.environ.get("ZETHUS_HOST_RAM_MIN_FREE_GB", "8"))
 
 
 # --- Host RAM idle policy (owner msg-007 item 8, Z-034) ----------------------------------------------

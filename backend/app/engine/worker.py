@@ -267,6 +267,8 @@ class EngineWorker:
         self._torch = None
         self._monitor_stop = threading.Event()
         self._pipeline_cache = engine_bridge.PipelineCache()
+        self._idle_demoted = False              # Z-189/D6: the 180 s demote already ran this idle period
+        self._prewarm_busy = False              # one prewarm at a time (Z-189/D6 prewarm)
         self._pending_settings: dict = {}        # asked by the studio, applied at the next job start (Z-050)
         self._idle_vram_at = 0.0                 # last idle VRAM sample (the OS figure only a job used to publish)
         self._idle_vram_inflight = False
@@ -377,6 +379,7 @@ class EngineWorker:
     def _vram_monitor(self, job_id: str):
         """Sample VRAM for the running job; a cap breach or shared spill auto-cancels it (PRD 5.1)."""
         threading.Thread(target=self._shared_probe_loop, args=(job_id,), daemon=True).start()
+        torch = self.torch()
         while not self._monitor_stop.wait(1.0):
             if self.active_job != job_id:
                 return
@@ -384,6 +387,15 @@ class EngineWorker:
                 used_mb, shared_mb = self._vram_sample()
             except Exception:
                 continue
+            # Z-183/P0-5: the runtime's own device view peaks (torch allocated/reserved), so the
+            # OS-vs-runtime offset in a receipt is a number, not an assumption
+            try:
+                alloc_mb = torch.cuda.memory_allocated() / (1024 * 1024)
+                resv_mb = torch.cuda.memory_reserved() / (1024 * 1024)
+            except Exception:
+                alloc_mb = resv_mb = 0.0
+            self._job_alloc_peak_mb = max(getattr(self, "_job_alloc_peak_mb", 0.0), alloc_mb)
+            self._job_reserved_peak_mb = max(getattr(self, "_job_reserved_peak_mb", 0.0), resv_mb)
             from . import rocm_pacing
             # vram_shared_mb is the spill the guard judges (0.0 when healthy); the raw readings ride along for diagnosis
             os_dedicated = rocm_pacing.last_process_dedicated_mb
@@ -533,7 +545,10 @@ class EngineWorker:
         used_mb, shared_mb = self._vram_sample()
         self.emit({"event": "model_loaded", "job_id": job_id, "family": family,
                    "label": engine_bridge.FAMILY_SPECS[family]["label"], "load_s": load_s,
-                   "vram_dedicated_mb": round(used_mb, 1), "vram_shared_mb": round(shared_mb, 3)})
+                   "vram_dedicated_mb": round(used_mb, 1), "vram_shared_mb": round(shared_mb, 3),
+                   # Z-183/P0-5: the manager that just loaded THIS job's pipeline - the
+                   # authoritative stamp a receipt lifts over job_started's
+                   "memory_manager": engine_bridge.memory_manager_stamp()})
         gen = engine_bridge.generate(handle, job, flag, self.emit, self._vram_sample, stage=stage)
         codec = job.get("format") if job.get("format") in ("h264", "prores") else "h264"
         info = exporter.finalize(job_id, gen["frames"], gen["fps"], codec,
@@ -798,6 +813,13 @@ class EngineWorker:
             return
         if timeout_s <= 0 or self._pipeline_cache.key is None:
             return
+        # Z-189/D6 stage 1: at IDLE_DEMOTE_TIMEOUT_S of the same idle period, the memory manager's
+        # unload_all() frees the VRAM weights while the host keeps them - the pipeline object stays
+        # resident, so the next same-family job skips the reload. The 600 s clock keeps running from
+        # the last job: the demote is a stage of this idle period, not a new one.
+        demote_s = int(config.IDLE_DEMOTE_TIMEOUT_S)
+        if demote_s > 0 and idle_s >= demote_s and not self._idle_demoted:
+            self._idle_demote(idle_s)
         if idle_s <= timeout_s:
             return
         family = self._pipeline_cache.key
@@ -819,10 +841,95 @@ class EngineWorker:
         except Exception:
             after_mb = None
         self._last_active_time = time.monotonic()       # one unload per idle period, not one per tick
+        self._idle_demoted = False                      # nothing resident: a fresh idle period starts clean
         self.emit({"event": "idle_unload", "family": family,
                    "idle_s": round(idle_s, 1), "unload_s": round(time.perf_counter() - t0, 2),
                    "vram_before_mb": round(before_mb, 1) if before_mb is not None else None,
                    "vram_after_mb": round(after_mb, 1) if after_mb is not None else None})
+
+    def _idle_demote(self, idle_s: float) -> None:
+        """Z-189/D6 stage 1: free the VRAM weights through the memory manager's own unload_all()
+        while the host keeps them (the pipeline object stays in the cache). Best effort by design:
+        a manager without unload_all (or no manager at all) leaves the pipeline as it is and the
+        600 s evict still runs - a demote that cannot happen must never kill the idle path."""
+        from . import rocm_pacing
+        family = self._pipeline_cache.key
+        t0 = time.perf_counter()
+        try:
+            before_mb, _shared = self._vram_sample()
+        except Exception:
+            before_mb = None
+        demoted = False
+        detail = None
+        try:
+            pipe = self._pipeline_cache.handle
+            transformer = pipe.get("transformer") if isinstance(pipe, dict) else None
+            if transformer is not None:
+                manager, _model_id = rocm_pacing.offload_manager(transformer)
+                if manager is not None and hasattr(manager, "unload_all"):
+                    manager.unload_all()
+                    demoted = True
+                else:
+                    detail = "no manager with unload_all"
+            else:
+                detail = "no resident transformer handle"
+        except Exception as exc:                        # noqa: BLE001 - telemetry must never kill the idle path
+            detail = f"{type(exc).__name__}: {exc}"
+        self._idle_demoted = demoted
+        try:
+            after_mb, _shared = self._vram_sample()
+        except Exception:
+            after_mb = None
+        self.emit({"event": "idle_demote", "family": family, "demoted": demoted,
+                   "idle_s": round(idle_s, 1), "demote_s": round(time.perf_counter() - t0, 2),
+                   "vram_before_mb": round(before_mb, 1) if before_mb is not None else None,
+                   "vram_after_mb": round(after_mb, 1) if after_mb is not None else None,
+                   **({"detail": detail} if detail else {})})
+
+    def _prewarm_family(self, cmd: dict) -> None:
+        """Z-189/D6 prewarm (plan §5.5 row 5): the Studio selected a family with no job yet, so the
+        family's checkpoint files are read sequentially - disk into the OS page cache, NO GPU memory,
+        no model load - hiding the cold-read cost behind the prompt typing. Runs on its own thread:
+        tens of GB must never block the command listener (cancel/ping stay live). The gateway side
+        of the handshake is main.py/ws - not this file."""
+        family = cmd.get("family") or ""
+        if not family:
+            model_id = cmd.get("model_id") or ""
+            family = engine_bridge.resolve_family(model_id) or ""
+        spec = engine_bridge.FAMILY_SPECS.get(family) if family else None
+        if not spec:
+            self.emit({"event": "prewarm_done", "family": family, "ok": False,
+                       "detail": f"unknown family {family!r}"})
+            self._prewarm_busy = False
+            return
+        self.emit({"event": "prewarm_started", "family": family})
+        t0 = time.perf_counter()
+        files, missing = {}, []
+        try:
+            for name in (spec.get("files") or {}).values():
+                if not isinstance(name, str):
+                    continue
+                try:
+                    path = engine_bridge._ck(name)
+                except Exception:
+                    path = None
+                if not path:
+                    missing.append(name)
+                    continue
+                read = 0
+                with open(path, "rb", buffering=0) as fh:      # page-cache warm, nothing retained
+                    for chunk in iter(lambda: fh.read(8 << 20), b""):
+                        read += len(chunk)
+                files[name] = read
+        except Exception as exc:                              # noqa: BLE001 - a prewarm must never kill the worker
+            self.emit({"event": "prewarm_done", "family": family, "ok": False,
+                       "detail": f"{type(exc).__name__}: {exc}"})
+            self._prewarm_busy = False
+            return
+        self.emit({"event": "prewarm_done", "family": family, "ok": True,
+                   "files": len(files), "bytes": sum(files.values()),
+                   "missing": missing, "prewarm_s": round(time.perf_counter() - t0, 2)})
+        self._prewarm_busy = False
 
     def _manual_unload(self):
         """Release resident diffusion pipeline and GPU scratchpad on operator request (Z-164)."""
@@ -847,6 +954,7 @@ class EngineWorker:
         except Exception:
             after_mb = None
         self._last_active_time = time.monotonic()
+        self._idle_demoted = False                      # Z-189/D6: nothing resident after a manual unload
         unload_s = round(time.perf_counter() - t0, 3)
         self.emit({
             "event": "manual_unload",
@@ -894,6 +1002,10 @@ class EngineWorker:
             return
         t_start = time.perf_counter()
         self._install_cancel_poll(job_id)
+        # Z-183/P0-5: per-job peaks of the runtime's own device view; the 1 Hz monitor
+        # keeps the maxima and the terminal event carries them
+        self._job_alloc_peak_mb = 0.0
+        self._job_reserved_peak_mb = 0.0
         self._monitor_stop.clear()
         monitor = threading.Thread(target=self._vram_monitor, args=(job_id,), daemon=True)
         monitor.start()
@@ -903,9 +1015,16 @@ class EngineWorker:
             # Z-132: name the attention backend the job's family will really use (for h3 families
             # "auto" resolves to veda), so a receipt's first event already says what ran.
             job_family = engine_bridge.resolve_family(job.get("model_id") or "")
+            self._idle_demoted = False            # Z-189/D6: a job wakes the family; the next idle period may demote again
             self.emit({"event": "job_started", "job_id": job_id, "dispatch_ms": round(job.get("dispatch_ms", 0.0), 1),
                        "kind": job.get("kind", "generate"), **({"settings_applied": applied} if applied else {}),
-                       **({"attention_resolved": config.attention_for(job_family)} if job_family else {}),
+                       # Z-189/D3: the resolution carries the job's own frame count, so auto honors
+                       # the >=100f sparse gate at the job-time resolution site
+                       **({"attention_resolved": config.attention_for(job_family, frames=job.get("frames"))}
+                          if job_family else {}),
+                       # Z-183/P0-5: the memory manager's state as the job starts (warm: the
+                       # previous load's manager and budgets; cold: loaded false)
+                       "memory_manager": engine_bridge.memory_manager_stamp(),
                        **hardware})
             if job.get("kind") == "benchmark":
                 result = self._benchmark_gemm(flag)
@@ -936,19 +1055,26 @@ class EngineWorker:
                     del scratch
             self.emit({"event": "job_completed", "job_id": job_id, "result": result,
                        "cancel_latency_ms": self._cancel_latency_ms(job_id),
-                       "wall_s": round(time.perf_counter() - t_start, 3)})
+                       "wall_s": round(time.perf_counter() - t_start, 3),
+                       # Z-183/P0-5: the runtime's own device view over the job's lifetime
+                       "vram_device_allocated_mb": round(getattr(self, "_job_alloc_peak_mb", 0.0), 1),
+                       "vram_device_reserved_mb": round(getattr(self, "_job_reserved_peak_mb", 0.0), 1)})
         except (JobCancelled, LaunchCancelled, engine_bridge.GenerationCancelled,
                 NativeJobCancelled) as exc:
             latency = self._cancel_latency_ms(job_id)
             if latency is None:      # the core unwound on its own: its measurement is the receipt's
                 latency = getattr(exc, "cancel_latency_ms", None)
             self.emit({"event": "job_cancelled", "job_id": job_id, "cancel_latency_ms": latency,
-                       "wall_s": round(time.perf_counter() - t_start, 3)})
+                       "wall_s": round(time.perf_counter() - t_start, 3),
+                       "vram_device_allocated_mb": round(getattr(self, "_job_alloc_peak_mb", 0.0), 1),
+                       "vram_device_reserved_mb": round(getattr(self, "_job_reserved_peak_mb", 0.0), 1)})
         except Exception as exc:
             import traceback
             traceback.print_exc()                 # full frame chain into the backend log
             self.emit({"event": "job_failed", "job_id": job_id, "error": f"{type(exc).__name__}: {exc}",
-                       "wall_s": round(time.perf_counter() - t_start, 3)})
+                       "wall_s": round(time.perf_counter() - t_start, 3),
+                       "vram_device_allocated_mb": round(getattr(self, "_job_alloc_peak_mb", 0.0), 1),
+                       "vram_device_reserved_mb": round(getattr(self, "_job_reserved_peak_mb", 0.0), 1)})
         finally:
             self._teardown_job(job_id)
 
@@ -1007,6 +1133,15 @@ class EngineWorker:
                            "applied_at": "next job start"})
             elif kind == "ping":
                 self.emit({"event": "pong", "nonce": cmd.get("nonce"), "lock": self.lock.status()})
+            elif kind == "prewarm":
+                # Z-189/D6: the Studio selected a family. The read runs on its own thread - a
+                # 20-170 GB page-cache warm must not sit between a cancel and its flag.
+                if self._prewarm_busy:
+                    self.emit({"event": "prewarm_done", "family": cmd.get("family") or cmd.get("model_id"),
+                               "ok": False, "detail": "a prewarm is already running"})
+                else:
+                    self._prewarm_busy = True
+                    threading.Thread(target=self._prewarm_family, args=(dict(cmd),), daemon=True).start()
             elif kind == "shutdown":
                 stop.set()
                 return
