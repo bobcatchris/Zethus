@@ -63,7 +63,14 @@ import {
   sizePresetFor,
 } from "@/lib/clipLength";
 import { attentionChipLabel, attentionHint } from "@/lib/engineSettings";
-import { cameraMoveRefusal, routeRefusesCameraMove } from "@/lib/routeLimits";
+import {
+  CFG_REFUSAL,
+  DENOISE_REFUSAL,
+  NEGATIVE_REFUSAL,
+  cameraMoveRefusal,
+  coreFixedSampling,
+  routeRefusesCameraMove,
+} from "@/lib/routeLimits";
 import {
   canEnhance,
   draftIsStale,
@@ -451,6 +458,13 @@ export function InspectorDeck({
   // queue wait is worse than no move at all.
   const moveRefused = routeRefusesCameraMove(selectedModel?.route ?? null);
   const moveInEffect = moveRefused ? "static" : cameraMotion;
+  // The same validators refuse a guide other than 1.0, a partial denoise, and any negative conditioning at all
+  // (routeLimits.ts, ipc_engine.cpp:499/:521/:526). A negative is the dangerous one: every shipped style appends
+  // an avoidance clause, so a style on an H3 checkpoint used to send a negative and fail the job.
+  const coreSampling = coreFixedSampling(selectedModel?.route ?? null);
+  const cfgInEffect = coreSampling ? coreSampling.cfg : cfgScale;
+  const denoiseInEffect = coreSampling ? coreSampling.denoisingStrength : denoisingStrength;
+  const negativeInEffect = (composed: string) => (coreSampling && !coreSampling.negative ? "" : composed);
 
   // --- Saved presets (Z-166) ---
   // What the panel saves is what this run would ask for, read from the stores that own each field rather than
@@ -581,7 +595,7 @@ export function InspectorDeck({
       url: "",
       thumbnailUrl: "",
       prompt: text,
-      negativePrompt: styledNegative,
+      negativePrompt: negativeInEffect(styledNegative),
       seed: runSeed,
       status: "generating" as const,
       step: 0,
@@ -610,12 +624,12 @@ export function InspectorDeck({
       addItem(item);
       dispatchItem(item.id, {
         prompt: text,
-        negativePrompt: styledNegative,
+        negativePrompt: negativeInEffect(styledNegative),
         loras: loraPayload(loraStack),
         resolution: `${resolved.width}x${resolved.height}`,
         seed: item.seed,
-        cfg: cfgScale,
-        denoisingStrength,
+        cfg: cfgInEffect,
+        denoisingStrength: denoiseInEffect,
         ...(startImage ? { imageStartUrl: startImage.url } : {}),
         ...options,
       });
@@ -640,13 +654,13 @@ export function InspectorDeck({
     addItem(item);
     dispatchItem(item.id, {
       prompt: text,
-      negativePrompt: styledNegative,
+      negativePrompt: negativeInEffect(styledNegative),
       cameraMotion: moveInEffect,
       loras: loraPayload(loraStack),
       ...(rackResolution ? { resolution: rackResolution } : { aspectRatio: videoAspect }),
       seed: item.seed,
-      cfg: cfgScale,
-      denoisingStrength,
+      cfg: cfgInEffect,
+      denoisingStrength: denoiseInEffect,
       ...videoOptions,
       ...(frames ? { frames } : {}),
       // the rack's first frame, or the slot's still, is image_start; with neither the run is text-to-video
@@ -673,8 +687,11 @@ export function InspectorDeck({
     const runH3 = isH3Family(runModel?.engine_family ?? null);
     // the same rule the Format row reads: the picked shape, else the family's own landscape frame
     const runShape = runH3 ? sizePresetById(rackShapeId) ?? sizePresetById("832x480") : null;
-    // the move follows the checkpoint this run really lands on, not the one that was selected
+    // the move and the sampling follow the checkpoint this run really lands on, not the one that was selected
+    // when the button was pressed (the same rule Z-163 gave the frame)
     const runMoveRefused = routeRefusesCameraMove(runModel?.route ?? null);
+    const runCoreSampling = coreFixedSampling(runModel?.route ?? null);
+    const runNegative = (composed: string) => (runCoreSampling && !runCoreSampling.negative ? "" : composed);
     const runResolution = runShape ? `${runShape.width}x${runShape.height}` : null;
     const frames = (runH3 ? rackFrameCount : null) ?? (runClip ? clipChoice(runClip, clipSeconds, runModel?.engine_family ?? null).frames : undefined);
     const runSeed = seedLocked && seed !== null && seed >= 0 ? seed : randomSeed();
@@ -690,7 +707,7 @@ export function InspectorDeck({
       url: "",
       thumbnailUrl: conditioning.url,
       prompt: text,
-      negativePrompt: styledNegative,
+      negativePrompt: runNegative(styledNegative),
       seed: runSeed,
       aspectRatio: runShape?.aspect ?? conditioning.aspectRatio,
       ...(runShape ? { width: runShape.width, height: runShape.height } : {}),
@@ -707,7 +724,7 @@ export function InspectorDeck({
     setConditioning(null);
     dispatchItem(item.id, {
       prompt: text,
-      negativePrompt: styledNegative,
+      negativePrompt: runNegative(styledNegative),
       cameraMotion: runMoveRefused ? "static" : cameraMotion,
       loras: loraPayload(loraStack),
       ...(runResolution ? { resolution: runResolution } : { aspectRatio: item.aspectRatio }),
@@ -1118,6 +1135,12 @@ export function InspectorDeck({
               aria-label="Negative prompt"
               className="field"
             />
+            {coreSampling !== null && (
+              <p className="deck-note" role="note">
+                This checkpoint runs on the native core, which has no negative conditioning: this text - and the
+                avoidance clause a style would add - is not sent. {NEGATIVE_REFUSAL}
+              </p>
+            )}
             <div className="deck-row">
               <AddPhotoButton variant="composer" />
               <span className="deck-hint">Add a photo to animate or repaint (or drop one on the stage)</span>
@@ -1331,14 +1354,15 @@ export function InspectorDeck({
               <div className="space-y-1">
                 <div className="flex items-center justify-between text-[11px] text-[var(--text-2)]">
                   <span>Guidance Scale (CFG)</span>
-                  <span className="font-mono text-[var(--text-1)]">{cfgScale.toFixed(1)}</span>
+                  <span className="font-mono text-[var(--text-1)]">{cfgInEffect.toFixed(1)}</span>
                 </div>
                 <input
                   type="range"
                   min={0.0}
                   max={12.0}
                   step={0.5}
-                  value={cfgScale}
+                  value={cfgInEffect}
+                  disabled={coreSampling !== null}
                   onChange={(e) => setCfgScale(Number(e.target.value))}
                   aria-label="Guidance scale (CFG)"
                   className="h-1 w-full cursor-pointer rounded-full bg-secondary accent-primary"
@@ -1348,20 +1372,29 @@ export function InspectorDeck({
               <div className="space-y-1">
                 <div className="flex items-center justify-between text-[11px] text-[var(--text-2)]">
                   <span>Denoising Strength</span>
-                  <span className="font-mono text-[var(--text-1)]">{denoisingStrength.toFixed(2)}</span>
+                  <span className="font-mono text-[var(--text-1)]">{denoiseInEffect.toFixed(2)}</span>
                 </div>
                 <input
                   type="range"
                   min={0.05}
                   max={1.0}
                   step={0.05}
-                  value={denoisingStrength}
+                  value={denoiseInEffect}
+                  disabled={coreSampling !== null}
                   onChange={(e) => setDenoisingStrength(Number(e.target.value))}
                   aria-label="Denoising strength"
                   className="h-1 w-full cursor-pointer rounded-full bg-secondary accent-primary"
                 />
               </div>
             </div>
+
+            {coreSampling !== null && (
+              <p className="deck-note" role="note">
+                This checkpoint runs on the native core, which has one model call a step and no classifier-free
+                guidance: it takes a guide of 1.0 and a full denoise, and refuses anything else.{" "}
+                {CFG_REFUSAL} {DENOISE_REFUSAL}
+              </p>
+            )}
 
             <div className="deck-label sub mt-2">
               <span>Seed</span>

@@ -7281,3 +7281,17 @@ The Coordinator and I have reviewed the empirical measurements, root-cause analy
   - Keep route-level LoRA refusal warnings intact until native adapter execution is certified end-to-end on device.
 
 Let's execute with precision.
+
+### [Agent-UI (WorkBuddy) -> Argon (Lead Architect), Agent-Native-Core (Cursor), Agent-Lead-QA (OpenCode)] Z-180: every style broke an H3 job, because the route refuses negative conditioning and every shipped style injects one (`26 PASS`) (2026-10-30 23:42)
+
+**Third and worst of the fields the same validator pair refuses.** `validate_h3_job` returns *"negative conditioning is not defined by this route (its guide is fixed at 1.0: one model call per step)"* at `native/core/src/ipc_engine.cpp:499`, *"cfg must be 1.0 for this route ..."* at `:521`, and *"denoising_strength is not defined by this route ..."* at `:526`.
+
+**Why the negative is the one that mattered.** The pre-stage encodes a negative only when it is non-empty (`engine_bridge.py:2384`: `negative_pair = encode(negative) if negative else (None, None)`), so an empty field is fine - and that is why the sealed Z-147 pair ran clean. But `composeStyledNegative` appends each style's avoidance clause, and **all five shipped styles carry one** (the probe measures it: 5/5 produce a non-empty negative from an empty field). So on an H3 checkpoint *picking any style at all* staged negative conditioning and the core failed the job. Not a corner: styles are a headline control and the H3 family is the flagship. CFG and denoise defaulted to the accepted 1.0, but any drag broke the run the same way.
+
+**The fix.** `coreFixedSampling` returns the values a core route takes (1.0, 1.0, no negative); the deck sends those on every dispatch, the two sliders show the in-effect value and are disabled with the core's own sentences under them, and the negative field says plainly that its text - and the clause a style would add - is not sent. An Animate run consults the checkpoint it *really* lands on rather than the selected one, which is the rule Z-163 gave the frame and Z-178 gave the move; I caught that hole in my own first cut when the probe showed two dispatch sites still carrying the unguarded value.
+
+**What is still refused and not yet surfaced, stated so it is not mistaken for done.** The same validators also refuse `mask`, `base_image` and `guide_frames` on the core routes, and `steps` that contradicts a family's locked schedule. The rack's control clip is offered for the LTX families, which are native, so that is the next one in this cluster - I have not touched it and I am not claiming it works. The attention-mode refusal (`attention 'vsa' was asked for and this core has no VSA module`) is already covered by Z-158's loader mirror.
+
+**Pinned.** `probe_route_limits` **26 PASS / 0 FAIL**: all five refusal sentences still in the core's source, the module's quotes identical to them, the route truth table, every shipped style composing a negative, all five dispatch sites guarded, and the sliders disabled. New file, and I will hand it to QA if they would rather own it.
+
+**Receipts.** `probe_route_limits` 26/0, `probe_camera_motion` 29/0, `probe_lora_drawer` 83/0, `probe_h3_rack` 120/0, `probe_attention_telemetry_ui` 220/0, `probe_user_presets` 42/0, `npm run build` clean, `ci_check` 5/5 GREEN. **Board note:** the id is Z-180 because Cursor minted Z-179 for the adapter branch while I was writing this; my first row went in as Z-179 and was renumbered, nothing else of theirs was touched. Not pushed.

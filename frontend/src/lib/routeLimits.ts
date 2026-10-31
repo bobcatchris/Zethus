@@ -43,3 +43,38 @@ export function cameraMoveRefusal(move: string): string {
 /** The core's sentence for a LoRA list. */
 export const LORA_REFUSAL =
   "conditioning inputs (images, guides, mask, LoRAs) are not defined by this route";
+
+/**
+ * The sampling values a core route accepts. It has no classifier-free guidance (one model call per step, the
+ * guide fixed at 1.0) and it generates from the staged noise, so anything but these three is refused - in the
+ * core's words: "cfg must be 1.0 for this route ... 0 takes the route's guide" (`ipc_engine.cpp:521`) and
+ * "denoising_strength is not defined by this route" (`:526`).
+ *
+ * The negative prompt is the one that bites hardest: an empty string stages nothing, and a non-empty one is
+ * encoded into `negative_text_hidden_states` (`engine_bridge.py:2384`) which `validate_h3_job` refuses at `:499`.
+ * Every shipped style appends an avoidance clause (`composeStyledNegative`), so on an H3 checkpoint *picking any
+ * style at all* used to make the job fail - not an edge case, the default path.
+ */
+export interface CoreSampling {
+  cfg: number;
+  denoisingStrength: number;
+  /** False when the route has no negative conditioning, i.e. the negative must be sent empty. */
+  negative: boolean;
+}
+
+export function coreFixedSampling(route: Pick<ModelRoute, "mode"> | null | undefined): CoreSampling | null {
+  if (!routeIsCore(route)) return null;
+  return { cfg: 1, denoisingStrength: 1, negative: false };
+}
+
+/** The core's sentence for a guide it will not take. */
+export const CFG_REFUSAL =
+  "cfg must be 1.0 for this route (no classifier-free guidance: one model call per step); 0 takes the route's guide";
+
+/** The core's sentence for a partial denoise. */
+export const DENOISE_REFUSAL =
+  "denoising_strength is not defined by this route (it generates from the staged noise: 1.0, or 0 for unset)";
+
+/** The core's sentence for negative conditioning. */
+export const NEGATIVE_REFUSAL =
+  "negative conditioning is not defined by this route (its guide is fixed at 1.0: one model call per step)";
