@@ -22,5 +22,6 @@ add_subdirectory(backends)
 add_subdirectory(core)
 
 if(ZETHUS_BUILD_TESTS)
-  add_subdirectory(tests)
+  add_subdirectory(tools)
+add_subdirectory(tests)
 endif()
