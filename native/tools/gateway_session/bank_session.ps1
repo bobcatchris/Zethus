@@ -94,7 +94,9 @@ if ($defaultBudget -le 0) { "the production default budget read from backend\app
 $pending = @(Get-ChildItem (Join-Path $mainRoot 'Temp\gpu_jobs\pending') -File -ErrorAction SilentlyContinue)
 if ($pending.Count -gt 0 -and -not $IgnorePending) { "$($pending.Count) job(s) are filed for the card (first: $($pending[0].Name)); the queue decides who has it (or pass -IgnorePending, knowingly)"; exit 7 }
 if (Get-Process zethus-core -ErrorAction SilentlyContinue) { "a zethus-core is already running; refusing to start a second one"; exit 4 }
+. "$PSScriptRoot\gateway_guard.ps1"      # Test-NoZethusPython, Start-OwnGateway, Stop-OwnGateway: a session stops only a gateway it started (Z-195)
 if (Get-NetTCPConnection -LocalPort 31100 -State Listen -ErrorAction SilentlyContinue) { "something already listens on 31100; refusing"; exit 4 }
+if (-not (Test-NoZethusPython)) { exit 4 }
 
 # the core this tree describes (lineage, not a clock): a binary built before the last native change still answers with the old door
 $fresh = & python (Join-Path $mainRoot 'tools\ops\core_freshness.py') (Join-Path $bin 'zethus-core.exe') --repo $mainRoot 2>&1
@@ -136,24 +138,14 @@ if ($LASTEXITCODE -ne 0) { "lease not acquired (exit $LASTEXITCODE): not startin
 
 # ---- the pieces the legs share. Output inside a function goes to the host: a function's value is what it returns, nothing else.
 function Stop-Gateway {
-    # Only our own gateway tree: the uvicorn process and everything it spawned (the worker). Never other agents' python. The core is not
-    # a child of it and stays.
-    Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -match 'uvicorn app\.main' } |
-        ForEach-Object { taskkill /PID $_.ProcessId /T /F *> $null }
-    for ($n = 0; $n -lt 30; $n++) {
-        $left = @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
-            Where-Object { $_.CommandLine -match 'uvicorn app\.main|multiprocessing\.spawn|app\.engine' })
-        $listening = Get-NetTCPConnection -LocalPort 31100 -State Listen -ErrorAction SilentlyContinue
-        if ($left.Count -eq 0 -and -not $listening) { return $true }
-        Start-Sleep -Seconds 1
-    }
-    return $false
+    # Only the gateway this session started (the processes Start-OwnGateway recorded, each checked by pid and creation time), never other agents' python.
+    # The core is not a child of it and stays.
+    return (Stop-OwnGateway)
 }
 
 function Start-Gateway([string]$name) {
     $env:ZETHUS_PYTHON = $py
-    powershell -NoProfile -File tools\ops\start_backend.ps1 *> "$log\gateway_start_$name.log"
+    Start-OwnGateway "$log\gateway_start_$name.log"
     $code = $LASTEXITCODE
     Get-Content "$log\gateway_start_$name.log" | Select-Object -Last 4 | Out-Host
     return ($code -eq 0)

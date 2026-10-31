@@ -170,7 +170,9 @@ if (Test-Path $Reference) { "reference receipt: $Reference" } else { "no referen
 $pending = @(Get-ChildItem (Join-Path $mainRoot 'Temp\gpu_jobs\pending') -File -ErrorAction SilentlyContinue)
 if ($pending.Count -gt 0 -and -not $IgnorePending) { "$($pending.Count) job(s) are filed for the card (first: $($pending[0].Name)); the queue decides who has it (or pass -IgnorePending, knowingly)"; exit 7 }
 if (Get-Process zethus-core -ErrorAction SilentlyContinue) { "a zethus-core is already running; refusing to start a second one"; exit 4 }
+. "$PSScriptRoot\gateway_guard.ps1"      # Test-NoZethusPython, Start-OwnGateway, Stop-OwnGateway: a session stops only a gateway it started (Z-195)
 if (Get-NetTCPConnection -LocalPort 31100 -State Listen -ErrorAction SilentlyContinue) { "something already listens on 31100; refusing"; exit 4 }
+if (-not (Test-NoZethusPython)) { exit 4 }
 
 # a quiet CPU, recorded: a build or a test in flight is a loaded machine, and a timing taken against one is not a baseline
 $buildNames = '^(cl|link|lld-link|ninja|cmake|ctest|msbuild|clang|clang\+\+|hipcc|nvcc|devenv)$'
@@ -228,26 +230,30 @@ if ($LASTEXITCODE -ne 0) { "lease not acquired (exit $LASTEXITCODE): not startin
 
 # ---- the pieces the legs share. Output inside a function goes to the host: a function's value is what it returns, nothing else.
 function Stop-Gateway {
-    # Only our own gateway tree: the uvicorn process and everything it spawned (the worker). Never other agents' python. The core is not a child of it and stays.
-    Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -match 'uvicorn app\.main' } |
-        ForEach-Object { taskkill /PID $_.ProcessId /T /F *> $null }
-    for ($n = 0; $n -lt 30; $n++) {
-        $left = @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
-            Where-Object { $_.CommandLine -match 'uvicorn app\.main|multiprocessing\.spawn|app\.engine' })
-        $listening = Get-NetTCPConnection -LocalPort 31100 -State Listen -ErrorAction SilentlyContinue
-        if ($left.Count -eq 0 -and -not $listening) { return $true }
-        Start-Sleep -Seconds 1
-    }
-    return $false
+    # Only the gateway this session started (the processes Start-OwnGateway recorded, each checked by pid and creation time), never other agents' python.
+    # The core is not a child of it and stays.
+    return (Stop-OwnGateway)
 }
 
 function Start-Gateway([string]$name) {
     $env:ZETHUS_PYTHON = $py
-    powershell -NoProfile -File tools\ops\start_backend.ps1 *> "$log\gateway_start_$name.log"
+    Start-OwnGateway "$log\gateway_start_$name.log"
     $code = $LASTEXITCODE
     Get-Content "$log\gateway_start_$name.log" | Select-Object -Last 4 | Out-Host
     return ($code -eq 0)
+}
+
+function Get-HostMemory {
+    # The host's memory at this moment, GB: available (free plus the standby file cache), free, standby, modified; $null where the counters are missing. A cold bank fill
+    # reads the transformer's weights from the file cache or from the disk, so what the cache held when a job began belongs next to that job's timings (Z-195, 2026-10-31).
+    $m = Get-CimInstance Win32_PerfRawData_PerfOS_Memory -ErrorAction SilentlyContinue
+    if (-not $m) { return $null }
+    return [ordered]@{
+        available_gb = [math]::Round($m.AvailableBytes / 1GB, 1)
+        free_gb      = [math]::Round($m.FreeAndZeroPageListBytes / 1GB, 1)
+        standby_gb   = [math]::Round(($m.StandbyCacheCoreBytes + $m.StandbyCacheNormalPriorityBytes + $m.StandbyCacheReserveBytes) / 1GB, 1)
+        modified_gb  = [math]::Round($m.ModifiedPageListBytes / 1GB, 1)
+    }
 }
 
 function Invoke-Runner([string]$kind, [int]$seed, [string]$jobTag, [string]$runLog) {
@@ -315,12 +321,15 @@ try {
             $jobTag = "${Tag}_$($job.id)"
             $runLog = "$log\run_$($job.id).log"
             "--- $($job.id) ($($job.kind), seed $($job.seed), $gw): $jobTag"
+            $memBefore = Get-HostMemory
+            if ($memBefore) { "host memory before $($job.id): available $($memBefore.available_gb) GB, free $($memBefore.free_gb) GB, standby $($memBefore.standby_gb) GB, modified $($memBefore.modified_gb) GB" }
             $legExit = Invoke-Runner $job.kind $job.seed $jobTag $runLog
             "runner exit: $legExit"
             $receipt = ''
             $line = Select-String -Path $runLog -Pattern '^\d+\s+\s*receipt:\s*(.+)$' -ErrorAction SilentlyContinue | Select-Object -Last 1
             if ($line) { $receipt = $line.Matches[0].Groups[1].Value.Trim() }
-            [void]$legs.Add([ordered]@{ id = $job.id; gw = $job.gw; kind = $job.kind; seed = $job.seed; tag = $jobTag; receipt = $receipt; runlog = $runLog; exit = $legExit })
+            [void]$legs.Add([ordered]@{ id = $job.id; gw = $job.gw; kind = $job.kind; seed = $job.seed; tag = $jobTag; receipt = $receipt; runlog = $runLog; exit = $legExit
+                                       host_memory_before = $memBefore })
             if ($legExit -ne 0 -or -not $receipt) {
                 $failed = $true
                 # the H3 job is the one the session can lose and still hold the LTX measurement: go on to gateway B, the check will name the failure

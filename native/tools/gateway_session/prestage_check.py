@@ -314,7 +314,8 @@ def judge(jobs: list[dict], session: dict, budget_mb: float, cap_mb: float, root
               if c["recorded"] else f"not recorded: {c['error'] or 'no windows'}")
 
     report = {"jobs": [{"id": j["id"], "gateway": j["gw"], "kind": j["kind"], "what": PLAN.get(j["id"], {}).get("what"), "job_id": j["receipt"].get("job_id"),
-                        "receipt": j["receipt"].get("_path"), **fx[j["id"]], "latent_sha256": {st: digest(j, st) for st in STAGES}}
+                        "receipt": j["receipt"].get("_path"), **fx[j["id"]], "host_memory_before": j.get("host_memory_before"),
+                        "latent_sha256": {st: digest(j, st) for st in STAGES}}
                        for j in jobs]}
     report["readings"] = readings(fx)
     return checks, report
@@ -349,20 +350,29 @@ def readings(fx: dict[str, dict]) -> dict:
             "encoder_slot_seen_in": [i for i in PLAN if i in fx and fx[i]["encoder_slot"]]}
 
 
+def ram_cell(job: dict) -> str:
+    """The host memory the session read just before the dispatch, GB: available / free / standby. '-' for a record from before the stamp."""
+    m = job.get("host_memory_before")
+    if not isinstance(m, dict) or not all(is_number(m.get(k)) for k in ("available_gb", "free_gb", "standby_gb")):
+        return "-"
+    return f"{m['available_gb']:g}/{m['free_gb']:g}/{m['standby_gb']:g}"
+
+
 def table(report: dict) -> list[str]:
     def cell(v, width=9):
         return f"{'-':>{width}}" if v is None else (f"{v:>{width}.1f}" if isinstance(v, float) else f"{str(v):>{width}}")
     lines = [f"  {'job':3s} {'gw':8s} {'kind':4s} {'hit':>5s} {'prestage':>9s} {'encode':>9s} {'enc_load':>9s} {'stage_wr':>9s} {'flush':>9s} {'connect':>9s} "
-             f"{'cold_load@':>10s} {'done@':>8s} {'cpu%':>11s}  flush facts"]
+             f"{'cold_load@':>10s} {'done@':>8s} {'cpu%':>11s} {'ram_gb':>14s}  flush facts"]
     for j in report["jobs"]:
         fl = j["flush"]
         cpu = "-" if j["cpu_before_pct"] is None else f"{j['cpu_before_pct']:g}/{j['cpu_during_pct']:g}"
         lines.append(f"  {j['id']:3s} {j['gateway']:8s} {j['kind']:4s} {str(j['hit']):>5s} {cell(j['total_ms'])} {cell(j['encode_ms'])} {cell(j['encoder_load_ms'])} "
-                     f"{cell(j['stage_write_ms'])} {cell(j['flush_ms'])} {cell(j['core_connect_ms'])} {cell(j['cold_load_at_s'], 10)} {cell(j['job_completed_at_s'], 8)} {cpu:>11s}  "
+                     f"{cell(j['stage_write_ms'])} {cell(j['flush_ms'])} {cell(j['core_connect_ms'])} {cell(j['cold_load_at_s'], 10)} {cell(j['job_completed_at_s'], 8)} {cpu:>11s} {ram_cell(j):>14s}  "
                      f"{fl['policy']} released {fl['pipelines_released']} demoted {fl['pipelines_demoted']} skipped {fl['pipelines_skipped']}"
                      f"{' | negative staged' if j['negative_staged'] else ''}{' | encoder_slot ' + json.dumps(j['encoder_slot']) if j['encoder_slot'] else ''}")
     lines.append("  (ms for the pre-stage columns; cold_load@ and done@ are seconds after the POST; connect is the pipe connect to the core; "
-                 "cpu% is the machine's mean load before the dispatch / during the job)")
+                 "cpu% is the machine's mean load before the dispatch / during the job; ram_gb is the host memory just before the dispatch: "
+                 "available / free / standby, where available includes the standby file cache a cold bank fill reads the weights from. Read, never judged.)")
     return lines
 
 
@@ -431,7 +441,8 @@ def _synthetic(root: Path, budget_mb: float = 10500.0) -> tuple[list[dict], dict
                    "conditions": {"cpu_load": {"schema": "zethus.cpu_load/1", "windows": {
                        "before_dispatch": {"n": 5, "mean_pct": 4.0, "max_pct": 9.0}, "during_job": {"n": 20, "mean_pct": 11.0, "max_pct": 30.0}}}},
                    "_path": f"receipt_{job_id}.json"}
-        jobs.append({"id": job_id, "gw": plan["gw"], "kind": plan["kind"], "seed": seed, "receipt": receipt})
+        jobs.append({"id": job_id, "gw": plan["gw"], "kind": plan["kind"], "seed": seed, "receipt": receipt,
+                     "host_memory_before": {"available_gb": 34.6, "free_gb": 3.3, "standby_gb": 31.3, "modified_gb": 0.1}})
     session = {"core_pid": 4242, "head": "0123456789abcdef0123456789abcdef01234567", "engine_bridge_dirty": False, "new_seed": 7, "skipped": [],
                "code_changed_during": []}
     reference = copy.deepcopy(jobs[0]["receipt"])
@@ -645,7 +656,8 @@ def self_test() -> int:
                 rpath.parent.mkdir(parents=True, exist_ok=True)
                 rpath.write_text(json.dumps(receipt), encoding="utf-8")
                 legs.append({"id": j["id"], "gw": j["gw"], "kind": j["kind"], "seed": j["seed"], "tag": f"t_{j['id']}", "receipt": str(rpath),
-                             "runlog": str(folder / f"run_{j['id']}.log"), "exit": 0})
+                             "runlog": str(folder / f"run_{j['id']}.log"), "exit": 0,
+                             **({"host_memory_before": j["host_memory_before"]} if j.get("host_memory_before") else {})})
             (folder / "legs.json").write_text(json.dumps({"tag": "t", "budget_mb": 10500, **session, "legs": legs}), encoding="utf-8-sig")
             return folder
 
@@ -660,6 +672,20 @@ def self_test() -> int:
         ok_dir = write_session(root / "session_ok", clean_jobs, clean_session)
         run_command("the command reads a session folder (legs.json, receipts), prints the table and the gate, and passes it", 0, ok_dir, "[GATE] C2")
         run_command("the command passes the clean session", 0, ok_dir, "[VERDICT: PASS]")
+        run_command("the table carries the host memory the session read before each job (available/free/standby)", 0, ok_dir, "34.6/3.3/31.3")
+        unstamped = copy.deepcopy(clean_jobs)
+        for j in unstamped:
+            j.pop("host_memory_before", None)
+        run_command("a session record from before the host-memory stamp still passes (the reading is never judged)", 0,
+                    write_session(root / "session_unstamped", unstamped, clean_session), "[VERDICT: PASS]")
+        _c, stamped_report = judge(copy.deepcopy(clean_jobs), copy.deepcopy(clean_session), 10500.0, DEFAULT_CAP_MB, [root], copy.deepcopy(clean_reference))
+        _c, bare_report = judge(copy.deepcopy(unstamped), copy.deepcopy(clean_session), 10500.0, DEFAULT_CAP_MB, [root], copy.deepcopy(clean_reference))
+        verdict("the ram column reads available/free/standby, and a dash for a job without the stamp or with half of it",
+                ram_cell({"host_memory_before": {"available_gb": 34.6, "free_gb": 3.3, "standby_gb": 31.3}}) == "34.6/3.3/31.3" and ram_cell({}) == "-"
+                and ram_cell({"host_memory_before": {"available_gb": 1.0}}) == "-" and all(ram_cell(r) == "34.6/3.3/31.3" for r in stamped_report["jobs"])
+                and all(ram_cell(r) == "-" for r in bare_report["jobs"]), f"{[ram_cell(r) for r in stamped_report['jobs']]} | {[ram_cell(r) for r in bare_report['jobs']]}")
+        verdict("the table names the ram_gb column and says in its footnote that it is read, never judged",
+                "ram_gb" in table(stamped_report)[0] and "never judged" in table(stamped_report)[-1])
         bad = copy.deepcopy(clean_jobs)
         bad[1]["receipt"]["result"]["staging"]["text_cache"]["hit"] = True
         run_command("the command fails a session whose gateway-A job hit the cache", 1, write_session(root / "session_hit", bad, clean_session), "[VERDICT: FAIL]")
@@ -778,6 +804,24 @@ def self_test() -> int:
         verdict("every switch the script's body reads is declared in its param block, and every declared switch is read",
                 bool(block) and bool(declared) and used == declared and all(re.search(rf"\${n}\b", body) for n in declared),
                 f"declared {sorted(declared)}, read {sorted(used)}")
+        # the host-memory stamp: read before each runner starts, written into the leg under the name the judge reads
+        verdict("the session reads the host memory before each job's runner and records it in the leg as host_memory_before",
+                "$memBefore = Get-HostMemory" in text and "host_memory_before = $memBefore" in text
+                and 0 <= text.find("$memBefore = Get-HostMemory") < text.find("$legExit = Invoke-Runner"))
+        func = re.search(r"(?s)function Get-HostMemory \{.*?\r?\n\}\r?\n", text)
+        if shell is None or not func:
+            verdict("Get-HostMemory is in the script", bool(func), "not found")
+        else:
+            proc = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", func.group(0) + "\nGet-HostMemory | ConvertTo-Json -Compress"],
+                                  capture_output=True, text=True, timeout=120)
+            try:
+                got = json.loads(proc.stdout)
+            except ValueError:
+                got = {}
+            keys = ("available_gb", "free_gb", "standby_gb", "modified_gb")
+            verdict("Get-HostMemory reads available, free, standby and modified GB from the machine's counters (available covers free and standby)",
+                    all(is_number(got.get(k)) and got[k] >= 0 for k in keys) and abs(got.get("available_gb", 0) - got.get("free_gb", 1) - got.get("standby_gb", 1)) <= 0.3,
+                    f"exit {proc.returncode}: {proc.stdout[-200:]!r} {proc.stderr[-200:]!r}")
     print(f"self-test: {'all caught' if not failures else str(failures) + ' did not behave'}")
     return 1 if failures else 0
 
@@ -811,7 +855,8 @@ def main() -> int:
             return 1
         receipt = load_json(receipt_path)
         receipt["_path"] = str(receipt_path)
-        jobs.append({"id": leg["id"], "gw": leg["gw"], "kind": leg["kind"], "seed": leg.get("seed"), "receipt": receipt})
+        jobs.append({"id": leg["id"], "gw": leg["gw"], "kind": leg["kind"], "seed": leg.get("seed"), "receipt": receipt,
+                     "host_memory_before": leg.get("host_memory_before")})
     budget = float(doc.get("budget_mb") or args.budget_mb)
     session = {k: doc.get(k) for k in ("core_pid", "head", "engine_bridge_dirty", "new_seed", "skipped", "code_changed_during")}
     roots = list(args.root) + [ROOT] + [Path(j["receipt"]["_path"]).resolve().parents[2] for j in jobs]

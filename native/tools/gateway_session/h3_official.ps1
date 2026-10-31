@@ -52,7 +52,9 @@ $common = @('--model', $model, '--prompt', $prompt, '--resolution', '832x480', '
             '--timeout', "$TimeoutSec")
 
 if (Get-Process zethus-core -ErrorAction SilentlyContinue) { "a zethus-core is already running; refusing to start a second one"; exit 4 }
+. "$PSScriptRoot\gateway_guard.ps1"      # Test-NoZethusPython, Start-OwnGateway, Stop-OwnGateway: a session stops only a gateway it started (Z-195)
 if (Get-NetTCPConnection -LocalPort 31100 -State Listen -ErrorAction SilentlyContinue) { "something already listens on 31100; refusing"; exit 4 }
+if (-not (Test-NoZethusPython)) { exit 4 }
 
 # provenance: what exactly was run
 @("HEAD $(git rev-parse HEAD)", "--- git status --short", (git status --short | Out-String)) | Out-File "$log\repo_state.txt"
@@ -103,7 +105,7 @@ try {
 
     "--- gateway"
     $env:ZETHUS_KEEP_H3_STAGING = '1'
-    powershell -NoProfile -File tools\ops\start_backend.ps1 *> "$log\gateway_start.log"
+    Start-OwnGateway "$log\gateway_start.log"
     $gwExit = $LASTEXITCODE
     Get-Content "$log\gateway_start.log" | Select-Object -Last 4
     if ($gwExit -ne 0) { "gateway did not become healthy"; $failed = $true; return }
@@ -124,9 +126,7 @@ try {
 finally {
     "--- teardown"
     # Only our own gateway tree: the uvicorn process and everything it spawned (the worker). Never other agents' python.
-    Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -match 'uvicorn app\.main' } |
-        ForEach-Object { taskkill /PID $_.ProcessId /T /F *> $null }
+    [void](Stop-OwnGateway)
     if ($sampler -and -not $sampler.HasExited) { Stop-Process -Id $sampler.Id -Force }
     if ($core -and -not $core.HasExited) { Stop-Process -Id $core.Id -Force }
     Start-Sleep -Seconds 2

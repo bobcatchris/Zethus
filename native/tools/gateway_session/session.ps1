@@ -34,7 +34,9 @@ $model = 'ltx-2.5-22b-distilled_diffusion_model_int8_convrot'
 $prompt = 'a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air'
 
 if (Get-Process zethus-core -ErrorAction SilentlyContinue) { "a zethus-core is already running; refusing to start a second one"; exit 4 }
+. "$PSScriptRoot\gateway_guard.ps1"      # Test-NoZethusPython, Start-OwnGateway, Stop-OwnGateway: a session stops only a gateway it started (Z-195)
 if (Get-NetTCPConnection -LocalPort 31100 -State Listen -ErrorAction SilentlyContinue) { "something already listens on 31100; refusing"; exit 4 }
+if (-not (Test-NoZethusPython)) { exit 4 }
 
 python tools/ops/gpu_lease.py status 2>&1 | Out-File "$log\lease_status_before.txt"
 python tools/ops/gpu_lease.py acquire --agent cursor --task "Z-094 gateway session ($Tag)" --min-dedicated-mb 4700 --min-shared-mb 3200 --ttl 60
@@ -74,7 +76,7 @@ try {
         $env:ZETHUS_REHEARSAL_EVENT_TAP = "$log\events_tap.jsonl"     # every event the core sent, before the gateway touches it
         "rehearsal shim injected (pre-stage wrapper + core event tap)"
     }
-    powershell -NoProfile -File tools\ops\start_backend.ps1 *> "$log\gateway_start.log"
+    Start-OwnGateway "$log\gateway_start.log"
     $gwExit = $LASTEXITCODE
     Remove-Item Env:PYTHONPATH, Env:ZETHUS_REHEARSAL_EVENT_TAP -ErrorAction SilentlyContinue
     Get-Content "$log\gateway_start.log" | Select-Object -Last 4
@@ -97,9 +99,7 @@ try {
 finally {
     "--- teardown"
     # Only our own gateway tree: the uvicorn process and everything it spawned (the worker). Never other agents' python.
-    Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -match 'uvicorn app\.main' } |
-        ForEach-Object { taskkill /PID $_.ProcessId /T /F *> $null }
+    [void](Stop-OwnGateway)
     if ($sampler -and -not $sampler.HasExited) { Stop-Process -Id $sampler.Id -Force }
     if ($core -and -not $core.HasExited) { Stop-Process -Id $core.Id -Force }
     Start-Sleep -Seconds 2

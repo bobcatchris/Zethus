@@ -66,7 +66,9 @@ $prompt = 'a red bicycle rolling down a cobbled street at sunset, brass bell rin
 $weightText = $Weight.ToString('0.###', [Globalization.CultureInfo]::InvariantCulture)
 
 if (Get-Process zethus-core -ErrorAction SilentlyContinue) { "a zethus-core is already running; refusing to start a second one"; exit 4 }
+. "$PSScriptRoot\gateway_guard.ps1"      # Test-NoZethusPython, Start-OwnGateway, Stop-OwnGateway: a session stops only a gateway it started (Z-195)
 if (Get-NetTCPConnection -LocalPort 31100 -State Listen -ErrorAction SilentlyContinue) { "something already listens on 31100; refusing"; exit 4 }
+if (-not (Test-NoZethusPython)) { exit 4 }
 
 # the core this tree describes (lineage, not a clock): a binary built before the last native change still answers with the old door
 $fresh = & python (Join-Path $mainRoot 'tools\ops\core_freshness.py') (Join-Path $bin 'zethus-core.exe') --repo $mainRoot 2>&1
@@ -138,7 +140,7 @@ try {
 
     "--- gateway"
     $env:ZETHUS_PYTHON = $py
-    powershell -NoProfile -File tools\ops\start_backend.ps1 *> "$log\gateway_start.log"
+    Start-OwnGateway "$log\gateway_start.log"
     $gwExit = $LASTEXITCODE
     Get-Content "$log\gateway_start.log" | Select-Object -Last 4
     if ($gwExit -ne 0) { "gateway did not become healthy"; $failed = $true; return }
@@ -175,9 +177,7 @@ try {
 finally {
     "--- teardown"
     # Only our own gateway tree: the uvicorn process and everything it spawned (the worker). Never other agents' python.
-    Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -match 'uvicorn app\.main' } |
-        ForEach-Object { taskkill /PID $_.ProcessId /T /F *> $null }
+    [void](Stop-OwnGateway)
     if ($sampler -and -not $sampler.HasExited) { Stop-Process -Id $sampler.Id -Force }
     if ($core -and -not $core.HasExited) { Stop-Process -Id $core.Id -Force }
     Start-Sleep -Seconds 2

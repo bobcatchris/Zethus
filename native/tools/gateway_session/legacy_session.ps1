@@ -61,7 +61,9 @@ $model = $Model
 $prompt = 'a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air'
 
 if (Get-Process zethus-core -ErrorAction SilentlyContinue) { "a zethus-core is running: the job would take the native route; refusing"; exit 4 }
+. "$PSScriptRoot\gateway_guard.ps1"      # Test-NoZethusPython, Start-OwnGateway, Stop-OwnGateway: a session stops only a gateway it started (Z-195)
 if (Get-NetTCPConnection -LocalPort 31100 -State Listen -ErrorAction SilentlyContinue) { "something already listens on 31100; refusing"; exit 4 }
+if (-not (Test-NoZethusPython)) { exit 4 }
 
 python tools/ops/gpu_lease.py status 2>&1 | Out-File "$log\lease_status_before.txt"
 python tools/ops/gpu_lease.py acquire --agent cursor --task "legacy H3 reference, attention $what, $Frames frames ($Tag)" --min-dedicated-mb 16000 --min-shared-mb 3500 --ttl 60
@@ -84,7 +86,7 @@ try {
     $env:TEMP = Join-Path $root 'Temp'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
 
     "--- gateway"
-    powershell -NoProfile -File tools\ops\start_backend.ps1 *> "$log\gateway_start.log"
+    Start-OwnGateway "$log\gateway_start.log"
     $gwExit = $LASTEXITCODE
     Get-Content "$log\gateway_start.log" | Select-Object -Last 4
     if ($gwExit -ne 0) { "gateway did not become healthy"; $failed = $true; return }
@@ -104,9 +106,7 @@ finally {
     Remove-Item Env:WGP_H3_DUMP_LATENTS -ErrorAction SilentlyContinue
     Remove-Item Env:ZETHUS_ENGINE_ATTENTION, Env:ZETHUS_ENGINE_NOISE -ErrorAction SilentlyContinue
     if ($shimmed) { if ($savedPythonPath) { $env:PYTHONPATH = $savedPythonPath } else { Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue } }
-    Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -match 'uvicorn app\.main' } |
-        ForEach-Object { taskkill /PID $_.ProcessId /T /F *> $null }
+    [void](Stop-OwnGateway)
     Start-Sleep -Seconds 2
     Copy-Item (Join-Path $root 'backend\logs\backend-31100.log') "$log\gateway.log" -ErrorAction SilentlyContinue
     python tools/ops/gpu_lease.py release --agent cursor
