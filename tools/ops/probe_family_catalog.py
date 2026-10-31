@@ -231,8 +231,7 @@ def main() -> int:
     for idx in range(3):
         p = store_z216 / "live" / f"adapter{idx}.safetensors"
         p.write_bytes(f"fake adapter {idx}".encode())   # distinct content: distinct verdict keys
-        # distinct mtime per file: the verdict cache keys on (size, mtime), and files
-        # written inside one timestamp tick would (correctly) share cache entries
+        # distinct mtimes also keep the Z-261 memo stamp honest for each file
         os.utime(p, ns=(1_000_000_000 + idx, 1_000_000_000 + idx))
         entries_files.append(p)
     real_ckpts = app_config.CKPTS_DIR
@@ -260,6 +259,16 @@ def main() -> int:
     real_exe, real_fresh, real_inspect = m._core_inspect_exe, m._core_binary_fresh, m._core_adapter_inspect
     real_caps, real_budget = routing.connected_core_capabilities, m._CORE_VERDICT_BUDGET
     real_caps_module = routing.connected_core_capabilities
+    # Z-261: count the streaming digests - the content hash is memoised by (path, size, mtime_ns),
+    # so three reads over three adapters must stream three files, not nine.
+    import hashlib as _hashlib
+    real_file_digest = _hashlib.file_digest
+    digest_calls = {"n": 0}
+
+    def counting_file_digest(fileobj, digest, **kwargs):
+        digest_calls["n"] += 1
+        return real_file_digest(fileobj, digest)
+
     try:
         app_config.CKPTS_DIR = store_z216
         m._core_inspect_exe = lambda: _FakeExe()
@@ -268,6 +277,8 @@ def main() -> int:
         routing.connected_core_capabilities = lambda **kw: {"model.ltx25_distilled": "e2e_verified"}
         m._CORE_VERDICT_BUDGET = 4          # 2 live families x 2 adapters: the budget bounds spawns
         m._CORE_VERDICT_CACHE.clear()
+        m._CORE_VERDICT_HASH.clear()
+        _hashlib.file_digest = counting_file_digest
         models = [{"model_id": p.stem, "role": "lora", "relative_path": str(p.relative_to(store_z216))}
                   for p in entries_files]
         m._attach_core_verdicts(models)
@@ -286,6 +297,9 @@ def main() -> int:
         m._attach_core_verdicts(models)
         check("a fully warm cache inspects nothing new",
               calls["inspect"] == 6, f"inspected {calls['inspect']} total")
+        check("Z-261: a warm read is a stat per file - three adapters streamed once across three reads",
+              digest_calls["n"] == len(entries_files),
+              f"{digest_calls['n']} digest call(s) for {len(entries_files)} adapters")
         routing.connected_core_capabilities = lambda **kw: None
         m._CORE_VERDICT_CACHE.clear()
         fresh_rows = [{"model_id": p.stem, "role": "lora", "relative_path": str(p.relative_to(store_z216))}
@@ -308,6 +322,7 @@ def main() -> int:
         routing.connected_core_capabilities = real_caps_module
         m._CORE_VERDICT_BUDGET = real_budget
         m._CORE_VERDICT_CACHE.clear()
+        _hashlib.file_digest = real_file_digest
         for p in entries_files:
             p.unlink(missing_ok=True)
         shutil.rmtree(store_z216, ignore_errors=True)
@@ -328,6 +343,35 @@ def main() -> int:
               f"answered {answered!r} (a missing tool path or config.ROOT raises instead)")
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    # Z-261: the memo's stamp is (path, size, mtime_ns) - an unchanged file hashes once, a new
+    # mtime re-hashes the same bytes, and a second path with the same bytes is its own entry
+    # (the path is in the key, so two adapters can never alias each other's verdict).
+    tmp_hash_dir = Path(__import__("tempfile").mkdtemp(prefix="z261_", dir=str(ROOT / "Temp")))
+    try:
+        first_path = tmp_hash_dir / "adapter-a.safetensors"
+        other_path = tmp_hash_dir / "adapter-b.safetensors"
+        first_path.write_bytes(b"same adapter bytes\n")
+        other_path.write_bytes(b"same adapter bytes\n")
+        m._CORE_VERDICT_HASH.clear()
+        _hashlib.file_digest = counting_file_digest
+        digest_calls["n"] = 0
+        first = m._adapter_content_hash(first_path)
+        again = m._adapter_content_hash(first_path)
+        check("Z-261: the content hash is memoised by (path, size, mtime_ns) - one streamed digest for two calls",
+              digest_calls["n"] == 1 and first == again, f"{digest_calls['n']} digest call(s)")
+        st = first_path.stat()
+        os.utime(first_path, ns=(st.st_atime_ns, st.st_mtime_ns + 10_000_000_000))
+        moved = m._adapter_content_hash(first_path)
+        check("Z-261: a new mtime re-hashes the same bytes (the stamp is the key, not the name)",
+              digest_calls["n"] == 2 and moved == first, f"{digest_calls['n']} digest call(s)")
+        other = m._adapter_content_hash(other_path)
+        check("Z-261: a second path with the same bytes is its own memo entry (a path is never aliased)",
+              digest_calls["n"] == 3 and other == first, f"{digest_calls['n']} digest call(s)")
+    finally:
+        _hashlib.file_digest = real_file_digest
+        m._CORE_VERDICT_HASH.clear()
+        shutil.rmtree(tmp_hash_dir, ignore_errors=True)
 
     # --- Z-187/D4: server-side fast/quality expansion + the wan22 slists fix --------------
     from app.engine import studio_presets

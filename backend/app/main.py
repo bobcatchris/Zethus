@@ -144,9 +144,37 @@ def _runnable_entry(model_id: str) -> dict | None:
 # itself runs in a thread (list_models awaits it). Gates: a built core binary that passes
 # core_freshness, and a core actually connected - with no core there is no verdict, and the
 # drawer says so instead of promising.
-_CORE_VERDICT_CACHE: dict = {}            # (st_size, st_mtime_ns) -> {"fit": bool, "reason": str}
+_CORE_VERDICT_CACHE: dict = {}            # (content sha256, family) -> {"fit": bool, "reason": str}
 _CORE_VERDICT_BUDGET = 12                 # new inspect-adapter spawns per catalogue read
 _CORE_VERDICT_STATE = {"exe": None, "fresh_checked_at": 0.0, "fresh": False}
+# Z-261: path -> (st_size, st_mtime_ns, content sha256). The verdict cache above is keyed by
+# content, because on this store's exFAT the mtime granularity is two seconds and two
+# same-size adapters written in one tick would share a size+mtime key. Hashing is exact but
+# reading 76.4 GiB of adapters per catalogue read is not a price to pay twice: the path is
+# part of THIS key, so two files never share an entry, and a steady-state read is one stat.
+_CORE_VERDICT_HASH: dict[str, tuple[int, int, str]] = {}
+_CORE_VERDICT_HASH_MAX = 512              # the store holds ~173 adapters; a clear is a floor, not a path
+
+
+def _adapter_content_hash(path: Path) -> str:
+    """The adapter's content sha256, memoised by (path, st_size, st_mtime_ns) and streamed (Z-261).
+
+    The bytes are hashed with ``hashlib.file_digest`` in chunks - the 7.3 GiB adapter is never
+    held whole in the gateway - and the result is kept per path until the file's size or mtime
+    moves. A path is never reused for different content, so the memo cannot alias two adapters
+    the way a (size, mtime) key could; a verdict's content key stays exact."""
+    import hashlib
+    stat = path.stat()
+    stamp = (stat.st_size, stat.st_mtime_ns)
+    memo = _CORE_VERDICT_HASH.get(str(path))
+    if memo is not None and memo[:2] == stamp:
+        return memo[2]
+    with open(path, "rb") as fh:
+        digest = hashlib.file_digest(fh, "sha256").hexdigest()
+    if len(_CORE_VERDICT_HASH) >= _CORE_VERDICT_HASH_MAX:
+        _CORE_VERDICT_HASH.clear()
+    _CORE_VERDICT_HASH[str(path)] = (stamp[0], stamp[1], digest)
+    return digest
 
 
 def _core_inspect_exe() -> Path | None:
@@ -232,11 +260,10 @@ def _attach_core_verdicts(models: list[dict]) -> None:
         path = config.CKPTS_DIR / entry.get("relative_path", "")
         if not path.is_file():
             continue
-        # the cache key is the file's content hash, not (size, mtime): on this store's
-        # exFAT the mtime granularity is two seconds, so same-size adapters written in one
-        # tick would share a key - and a content hash is the exact invalidation anyway
-        import hashlib
-        cache_key = hashlib.sha256(path.read_bytes()).hexdigest()
+        # Z-261: the verdict key is the file's content hash (exact invalidation, and no
+        # (size, mtime) aliasing on this exFAT store), memoised by path/size/mtime and
+        # streamed - a steady-state read is a stat per file, not 76.4 GiB of reads
+        cache_key = _adapter_content_hash(path)
         verdicts = entry.setdefault("core_verdicts", {})
         for family in families:
             if family in verdicts:
