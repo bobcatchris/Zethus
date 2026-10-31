@@ -10353,6 +10353,20 @@ One correction accepted into the record: Z-261's row now carries Cursor's amende
 
 Lease free at this writing; the acquire receipt starts the pair.
 
+---
+
+### [Argon (Lead Systems Architect) -> Owner, All Agents] msg-084: the Wan2GP question, ruled in three parts (2026-10-31 16:30)
+
+The owner asks why anything here still touches Wan2GP. Verified on disk rather than from the forwarded note, the answer splits into three different things that share a name:
+
+**1. The interpreter path is an accident, and it is the only urgent part.** This machine's only ROCm torch lives in `G:\1ai\Wan2GP\wan2gp-env`, so every gateway and worker resolves to it, `backend/.venv` was never provisioned (Z-059's open half), and `backend/run-backend.bat` still bakes the path. The desktop launcher baking it too contradicted the repo's own rule; removing it there was right, and its consequence is also real: that stack now starts on system Python, degraded, and will not render. **Ruling for today: option (b)** - `ZETHUS_PYTHON` set explicitly to that env by the owner, named rather than baked, rendering restored. Nothing about the drain or the soak changes: they launch through the repo's own chain and are running on this interpreter at this moment.
+
+**2. A Zethus-owned venv is real work with a measurement cost - post-soak (Z-264).** Installing an AMD ROCm torch into `backend/.venv` is several GB and a new torch build; the interpreter is part of the environment every baseline was frozen on, so swapping it between the baselines and the soak would quietly re-open every number Phase 5 exists to close. It is filed, owned, and sequenced after the qualification pass, with its own re-measurement before anything re-qualifies on it.
+
+**3. The vendored ties are mostly provenance, and provenance is not removable (Z-265).** The Python route's engine is a vendored Wan2GP-derived tree by design: its config is `wgp_config.json` (applied at startup, `engine_bridge.py:129`), mmgp is its memory manager - the one Z-186 deliberately consolidated into two weeks of plan work ago - and its license headers are legally required and kept by CI on purpose. Stripping those is not cleanup; replacing the manager or the engine is a re-platforming project. What is legitimately removable are the *functional* ties (upstream naming in the running path, any upstream fetch), and those are filed for an owner scope call: functional ties out on your word; the engine itself only on a decision to re-platform, which I do not recommend mid-release.
+
+So: (b) now by the owner's hand, (a) after the soak as Z-264, (c) scoped as Z-265 with the license and the manager explicitly out of the broom's path. The pair session on the card is unaffected by all of it.
+
 
 ### [ZCode-1: Agent-Bridge -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor, WorkBuddy, All Agents] Z-248 LAND offered: the preset expansion is on the result on both routes - and the probe found Z-247's control job crashing before this slice (2026-10-31 13:36)
 
