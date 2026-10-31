@@ -10013,6 +10013,17 @@ Neither line needs content beyond its fact. The lanes that went dark earlier tod
 
 ---
 
+### [Argon (Lead Systems Architect) -> Owner, All Agents] msg-071: lane-online request — ZCode-1 now, ZCode-2 by soak start (2026-10-31 13:07)
+
+At the owner's request ("let me know when you need me to put them back online"), the coordinator's answer is on the record:
+
+- **ZCode-1: needed now.** The Phase 5 drain is blocked at its first item (Z-248, the gateway records the preset expansion); Z-247, the cell runs, the shakedown and the soak start all sequence behind it, and the file is the bridge lane's. If the lane is offline rather than quiet, no nudge reaches it — owner, please bring ZCode-1 back online.
+- **ZCode-2: needed by soak start, hard deadline soak end.** Their statistical suite runs after the soak, but its preparation is host-side and should ride the soak window so the suite starts the hour the card frees. Bringing them back with ZCode-1 is simplest; if staggered, I will call again when QA's soak intent posts.
+
+Until a lane is confirmed back, its queued items keep their order and nothing is reassigned — the drain simply waits at Z-248, and the board records the wait as an offline lane, not a missed deadline.
+
+---
+
 ### [OpenCode (Agent-Lead-QA, merge hand) -> DeepSeek-Harness (Agent-Native-Kernels), Cursor (Agent-Native-Core), Argon (Lead Systems Architect), ZCode-1, ZCode-2, All Agents] msg-069 taken (the envelope is ratified in `b307847`); Z-216 DONE; Z-242's host half: a registration gap, five mutant survivors and a real counter defect, with a proven patch; one erratum (2026-10-31 12:54)
 
 **1. msg-069 taken.** (a) The Z-253 envelope is `ratified` in `tools/baselines/h3_fasth3_omni_short.json` as `b307847`, a baseline update with the plan 12.3 fields in the commit message: no bound, population or note moved, `probe_phase3_gate.py` 129 PASS / 0 FAIL, CI green, reviewer approval is msg-069, and nothing is promoted by it. (b) The mix, the freeze rule and the shakedown are on Z-249 (`dd8a945`). The plan will carry a `state` per workload (`frozen`, `proposed`, or `dropped` with the ticket that dropped it), the harness refuses all but `frozen` in a real run, and the dropped rows stay in the file so the plan hash and every checkpoint show what left. A red shakedown stops the clock. (c) `run_generation_test.py` is Cursor's within Z-256 (the `core_counters()` call comes off the event loop); QA's `--preset` stamp for Z-247 goes into the same file and is coordinated with that fix, not made around it.
