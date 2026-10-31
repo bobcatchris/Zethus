@@ -343,6 +343,23 @@ $commit = (& git -C $repo rev-parse HEAD 2>$null)
 $dirty = [bool](& git -C $repo status --porcelain -- native backend/app/kernels/src CMakeLists.txt CMakePresets.json 2>$null)
 function Get-Hash { param([string]$Path) if (Test-Path $Path) { (Get-FileHash -Algorithm SHA256 $Path).Hash.ToLower() } else { $null } }
 
+# Binary-vs-sources staleness: $dirty is read at run time, so a binary built from a dirty tree reads clean
+# the moment that tree is committed - the receipt would then claim an attribution it cannot support (the
+# hole Agent-Perf flagged 2026-10-31 01:08). An incremental build that skips the relink leaves the same
+# stale binary behind. The binary must be newer than every tracked source in the scope the dirty check
+# watches; if it is not, the attribution flag goes true so the gate refuses, and the sub-fields say which
+# file decided. Conservative bias is correct here: a rebuild is cheap, a dishonest receipt is not.
+$binaryMtime = (Get-Item $testExe).LastWriteTimeUtc
+$newestSourcePath = $null
+$newestSourceMtime = [datetime]::MinValue
+foreach ($trackedFile in (& git -C $repo ls-files -- native backend/app/kernels/src CMakeLists.txt CMakePresets.json)) {
+    $fullPath = Join-Path $repo $trackedFile
+    if (-not (Test-Path $fullPath)) { continue }
+    $mtime = [System.IO.File]::GetLastWriteTimeUtc($fullPath)
+    if ($mtime -gt $newestSourceMtime) { $newestSourceMtime = $mtime; $newestSourcePath = $trackedFile }
+}
+$binaryStale = ($newestSourceMtime -gt $binaryMtime)
+
 $sharedOverFloorMb = if ($null -ne $peakSharedMb) { [math]::Round([math]::Max(0.0, $peakSharedMb - $sharedFloorMb), 1) } else { $null }
 $memoryVerdict = if ($null -eq $peakSharedMb) { 'not_sampled' } elseif ($peakSharedMb -gt $sharedFloorMb) { 'over_floor' } else { 'within_floor' }
 $timelinePath = Join-Path $runDir 'gpu_memory_timeline.csv'
@@ -371,8 +388,10 @@ $receipt = [ordered]@{
     lease_min_shared_mb = $(if ($MinSharedMb -gt 0) { $MinSharedMb } else { $null })
     device_filters_inherited_and_cleared = $(if ($dryRun) { $null } else { $inheritedFilters })
     commit            = $commit
-    native_sources_modified_since_commit = $dirty
-    test_binary       = @{ path = $testExe; sha256 = (Get-Hash $testExe) }
+    native_sources_modified_since_commit = ($dirty -or $binaryStale)
+    native_binary_older_than_sources = $binaryStale
+    attribution_newest_source = $(if ($binaryStale) { @{ path = $newestSourcePath; mtime_utc = $newestSourceMtime.ToString('o') } } else { $null })
+    test_binary       = @{ path = $testExe; sha256 = (Get-Hash $testExe); mtime_utc = $binaryMtime.ToString('o') }
     plugin_binary     = @{ path = $pluginDll; sha256 = $(if ($dryRun) { $null } else { Get-Hash $pluginDll }) }
     exit_code         = $exitCode
     tests_run         = $run
