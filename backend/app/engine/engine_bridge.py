@@ -659,7 +659,16 @@ def family_catalog() -> list[dict]:
                           **({"cfg": gen["guide_scale"]} if gen.get("guide_scale") is not None else {}),
                           **({"solver": gen["solver"]} if gen.get("solver") else {}),
                           **({"shift": gen["shift"]} if gen.get("shift") is not None else {}),
-                          "attention": config.attention_for(key)}}
+                          "attention": config.attention_for(key)},
+             # Z-193: TeaCache as a per-family capability. Measured (2026-10-31): the
+             # field travels (messages.py tag 12 "B", ipc_messages.cpp:199/:235) and both
+             # engines ignore it - the core's ipc_engine.cpp has no consumer and the
+             # legacy generate() never reads job["teacache"] - so the honest value is
+             # "none" for every family. "native" arrives for the core-routed families
+             # (ltx25_distilled, ltx25_uncensored, h3_fl2va, h3_fasth3_omni) on the commit
+             # where the core implements a step cache; until then "native" here would
+             # promise what no route applies.
+             "features": {"step_cache": "none"}}
             for key, spec in FAMILY_SPECS.items()
             for gen in [spec.get("gen_defaults") or {}]]
 

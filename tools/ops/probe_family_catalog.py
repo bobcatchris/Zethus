@@ -43,6 +43,29 @@ def check(name: str, ok: bool, detail: str = "") -> bool:
     return ok
 
 
+
+def section_step_cache():
+    """Z-193: the TeaCache capability states the measured truth - the wire carries the
+    field and no engine consumes it, so every family publishes "none" until the core
+    implements a step cache."""
+    from app.engine import engine_bridge
+    entries = engine_bridge.family_catalog()
+    check("every family publishes features.step_cache",
+          all("features" in entry and "step_cache" in entry["features"] for entry in entries),
+          f"{sum(1 for e in entries if 'features' in e)}/{len(entries)} entries")
+    check("step_cache is 'none' for every family (the no-op truth, not a promise)",
+          all(entry["features"]["step_cache"] == "none" for entry in entries),
+          json.dumps({e["family"]: e["features"]["step_cache"] for e in entries}))
+    core_engine = (ROOT / "native" / "core" / "src" / "ipc_engine.cpp").read_text(
+        encoding="utf-8", errors="replace")
+    check("the core's engine has no teacache consumer (codec files only)",
+          "teacache" not in core_engine.lower(),
+          f"{core_engine.lower().count('teacache')} references in ipc_engine.cpp")
+    bridge_src = (BACKEND / "app" / "engine" / "engine_bridge.py").read_text(
+        encoding="utf-8", errors="replace")
+    check("the legacy engine never reads the job's teacache",
+          'job.get("teacache")' not in bridge_src and "job['teacache']" not in bridge_src)
+
 def main() -> int:
     started = time.time()
     print("== Z-184 family catalog + no-opinion request probe ==")
@@ -118,6 +141,7 @@ def main() -> int:
           and h3.get("defaults", {}).get("shift") == 12.0,
           json.dumps(h3.get("defaults", {})))
 
+    section_step_cache()
     failed = [r for r in results if not r["pass"]]
     receipts = ROOT / "outputs" / "receipts"
     receipts.mkdir(parents=True, exist_ok=True)
