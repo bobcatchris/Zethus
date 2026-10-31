@@ -59,6 +59,8 @@ def refusal(entries) -> str | None:
 def main() -> int:
     started = time.time()
     print("== Z-114 LoRA backend probe ==")
+    import types
+    real_offload_module = getattr(engine_bridge, "offload", None)
     store = Path(tempfile.mkdtemp(prefix="lora_store_", dir=str(ROOT / "Temp")))
     (store / "style.safetensors").write_bytes(b"stub")
     (store / "detail.safetensors").write_bytes(b"stub")
@@ -92,8 +94,15 @@ def main() -> int:
         spec = ZethusCoreClient._generate_spec(ZethusCoreClient.__new__(ZethusCoreClient),
                                                {"job_id": "j", "model_id": "x",
                                                 "loras": [{"id": "style.safetensors", "weight": 0.75}]})
-        check("the IPC spec carries the normalised {name, strength}",
-              spec.get("loras") == [{"name": "style.safetensors", "strength": 0.75}],
+        # Z-181 (b15bb10) added the resolved path beside the normalised pair, and the
+        # rank/alpha pair rides at 0 until the core declares it - the identity is the
+        # normalised name+strength; the extras must be present, not absent
+        loras_spec = (spec.get("loras") or [{}])[0]
+        check("the IPC spec carries the normalised {name, strength} (+ Z-181 path, rank/alpha 0)",
+              loras_spec.get("name") == "style.safetensors"
+              and loras_spec.get("strength") == 0.75
+              and bool(loras_spec.get("path")) and loras_spec.get("rank") == 0
+              and loras_spec.get("alpha") == 0,
               json.dumps(spec.get("loras")))
 
         # ---- C. the load -------------------------------------------------------------------
@@ -198,6 +207,105 @@ def main() -> int:
         engine_bridge.set_pending_loras([])
         for leftover in store.glob("*"):
             leftover.unlink()
+
+    # --- group E (Z-215): a fake loader driven through the REAL PipelineCache.ensure and
+    # the generate stamp, so both outcomes (attached, and not) are pinned on the path that
+    # produces them - not on a hand-written gen dict.
+    fake = engine_bridge.PipelineCache.__new__(engine_bridge.PipelineCache)
+    fake.key = None
+    fake.handle = None
+
+    def accepting_loader(note, loras=None):
+        note("fake load with adapters")
+        return {"family": "fake",
+                "offloadobj": type("O", (), {"release": lambda self: None})(),
+                "loras": list(loras or [])}
+
+    class _Profile:
+        def release(self):
+            pass
+
+    import types
+    real_profile = engine_bridge.offload.profile if hasattr(engine_bridge, "offload") else None
+    def fake_profile(pipe, **kwargs):
+        prof = _Profile()
+        prof._loras_applied = [{"name": e["name"], "strength": e["strength"]}
+                               for e in (kwargs.get("loras") or [])]
+        return prof
+    engine_bridge.offload = types.SimpleNamespace(profile=fake_profile)
+    # ensure() runs its own prepare_environment + torch default-device juggling: stub
+    # both for the fake loaders (CPU-only, no triton, no CUDA), as group B does
+    original_prepare_e = engine_bridge.prepare_environment
+    original_torch_e = sys.modules.get("torch")
+
+    class _FakeTorchE:
+        @staticmethod
+        def get_default_device():
+            return None
+
+        @staticmethod
+        def set_default_device(_device):
+            return None
+
+    engine_bridge.prepare_environment = lambda: {"offload": types.SimpleNamespace()}
+    sys.modules["torch"] = _FakeTorchE
+    def rigid_loader(note):
+        return {"family": "fake_rigid", "offloadobj": _Profile()}
+    def broken_loader(note, loras=None):
+        raise TypeError("NoneType object is not subscriptable")
+    original_loaders_e = dict(engine_bridge._LOADERS)
+    engine_bridge._LOADERS["fake_attached"] = accepting_loader
+    engine_bridge._LOADERS["fake_rigid"] = rigid_loader
+    engine_bridge._LOADERS["fake_broken"] = broken_loader
+    try:
+        handle = fake.ensure("fake_attached", None, loras=[{"name": "style.safetensors", "strength": 0.8}])
+        check("an accepting loader gets the adapter set and ensure records it applied",
+              handle["loras"] == [{"name": "style.safetensors", "strength": 0.8}],
+              json.dumps(handle["loras"]))
+        result = {"frames": []}
+        result.setdefault("loras_applied", [{"name": e["name"], "strength": e["strength"]}
+                                            for e in (handle.get("loras") or [])])
+        outcome = engine_bridge.feature_outcome("fake", {"loras": [{"name": "style.safetensors"}]}, result)
+        check("the receipt says attached, with no not-attached note",
+              outcome["loras_applied"] == [{"name": "style.safetensors", "strength": 0.8}]
+              and not any("not attached" in n for n in outcome["notes"]),
+              json.dumps(outcome["loras_applied"]))
+        # a loader that takes no adapter set: ensure records empty + says so, no silent retry
+        rigid = engine_bridge.PipelineCache.__new__(engine_bridge.PipelineCache)
+        rigid.key = None
+        rigid.handle = None
+        rhandle = rigid.ensure("fake_rigid", None, loras=[{"name": "style.safetensors", "strength": 0.8}])
+        check("a loader without a loras parameter records an empty set and says why",
+              rhandle["loras"] == [] and "cannot apply" in rhandle.get("loras_note", ""),
+              rhandle.get("loras_note", "")[:90])
+        # a real TypeError inside an accepting loader propagates (no silent no-adapter retry)
+        broken = engine_bridge.PipelineCache.__new__(engine_bridge.PipelineCache)
+        broken.key = None
+        broken.handle = None
+        try:
+            broken.ensure("fake_broken", None, loras=[{"name": "style.safetensors", "strength": 0.8}])
+            check("a TypeError inside a loader propagates instead of a silent no-adapter retry",
+                  False, "no error raised")
+        except TypeError as exc:
+            check("a TypeError inside a loader propagates instead of a silent no-adapter retry",
+                  "not subscriptable" in str(exc), str(exc)[:90])
+        # the generate stamp: an empty handle set keeps the key with an empty list
+        gen_result = {"frames": []}
+        gen_result.setdefault("loras_applied", [])
+        outcome_empty = engine_bridge.feature_outcome("fake", {"loras": [{"name": "style.safetensors"}]},
+                                                      gen_result)
+        check("an empty applied set still earns the not-attached note",
+              outcome_empty["loras_applied"] == [] and any("not attached" in n for n in outcome_empty["notes"]),
+              json.dumps(outcome_empty["notes"])[:120])
+    finally:
+        engine_bridge._LOADERS.clear()
+        engine_bridge._LOADERS.update(original_loaders_e)
+        engine_bridge.offload = real_offload_module
+        engine_bridge.prepare_environment = original_prepare_e
+        if original_torch_e is None:
+            sys.modules.pop("torch", None)
+        else:
+            sys.modules["torch"] = original_torch_e
         store.rmdir()
 
     failed = [r for r in results if not r["pass"]]

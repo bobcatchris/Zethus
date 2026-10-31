@@ -949,9 +949,14 @@ def _profile_pipe(pipe: dict, loras=None):
     import torch
     offload = prepare_environment()["offload"]
     adapters = [{"path": entry["path"], "scale": entry["strength"]} for entry in (loras or [])]
-    return offload.profile(pipe, profile_no=config.MEMORY_PROFILE, pinnedMemory=False,
-                           quantizeTransformer=False, compile=False, loras=(adapters or None),
-                           convertWeightsFloatTo=torch.bfloat16)
+    profile = offload.profile(pipe, profile_no=config.MEMORY_PROFILE, pinnedMemory=False,
+                              quantizeTransformer=False, compile=False, loras=(adapters or None),
+                              convertWeightsFloatTo=torch.bfloat16)
+    # Z-215: the set the profile was actually given rides on the object it returns, so
+    # "were the adapters attached" is answered from the attach site, not reconstructed.
+    profile._loras_applied = [{"name": entry["name"], "strength": entry["strength"]}
+                              for entry in (loras or [])]
+    return profile
 
 
 def _defaults_json(name: str) -> dict:
@@ -1280,6 +1285,24 @@ _LOADERS = {
 }
 
 
+_LOADER_TAKES_LORAS: dict = {}
+
+
+def _loader_takes_loras(loader) -> bool:
+    """Whether a family loader accepts the adapter set (Z-215), decided once from its
+    signature: a ``loras`` parameter or a ``**kw`` collector. Cached per loader name."""
+    import inspect
+    key = getattr(loader, "__name__", str(id(loader)))
+    if key not in _LOADER_TAKES_LORAS:
+        try:
+            params = inspect.signature(loader).parameters.values()
+            _LOADER_TAKES_LORAS[key] = any(
+                p.kind == p.VAR_KEYWORD or p.name == "loras" for p in params)
+        except (TypeError, ValueError):
+            _LOADER_TAKES_LORAS[key] = True
+    return _LOADER_TAKES_LORAS[key]
+
+
 class PipelineCache:
     """One resident pipeline per worker process; family switches release the old one.
 
@@ -1364,11 +1387,22 @@ class PipelineCache:
             # dispatch_generate recorded (which is how the legacy path receives them)
             adapters = loras if loras is not None else _pending_loras
             loader = _LOADERS[family]
-            try:
+            # Z-215: whether the loader accepts an adapter set is a signature fact,
+            # decided once - the old blind `except TypeError: loader(note)` retry also
+            # swallowed a real TypeError raised inside a loader body and silently
+            # re-ran the whole load without the adapters, reporting them as applied.
+            if _loader_takes_loras(loader):
                 self.handle = loader(note, adapters)
-            except TypeError:
+                applied = list(adapters)
+                applied_note = ""
+            else:
                 self.handle = loader(note)
-            self.handle["loras"] = list(adapters)
+                applied = []
+                applied_note = ("this family's loader takes no adapter set; the request's "
+                                "adapters were validated but cannot apply to it")
+            self.handle["loras"] = applied
+            if applied_note:
+                self.handle["loras_note"] = applied_note
             self.key = key
         finally:
             torch.set_default_device(previous_device)
@@ -1734,7 +1768,24 @@ def _prompt_plus_stage(family: str, job: dict, prompt: str, seed: int, cancel_fl
     return outcome
 
 
-def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample, stage: dict | None = None) -> dict:
+def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample,
+             stage: dict | None = None) -> dict:
+    """Run one generation and report what the profile actually attached (Z-215).
+
+    The family body (``_generate_family``) returns the render result; this wrapper
+    stamps ``loras_applied`` onto it from the loaded handle - the ordered set
+    ``PipelineCache.ensure`` recorded, ``[{name, strength}]`` in the order named - so
+    every family's receipt says what was attached instead of "not attached". A family
+    whose loader takes no adapter set reports an empty list and the not-attached note
+    becomes truthful rather than reflexive."""
+    result = _generate_family(handle, job, cancel_flag, emit, vram_sample, stage)
+    if isinstance(result, dict) and "loras_applied" not in result:
+        result["loras_applied"] = [{"name": entry["name"], "strength": entry["strength"]}
+                                   for entry in (handle.get("loras") or [])]
+    return result
+
+
+def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, stage: dict | None = None) -> dict:
     """Run one generation on a loaded family handle.
 
     Emits ``step_progress`` / ``latent_frame`` events through ``emit`` and returns
