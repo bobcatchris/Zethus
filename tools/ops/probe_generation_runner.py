@@ -75,6 +75,49 @@ def main() -> int:
     rows = R.engine_expectation_checks("native", None)
     check("a missing result is a failure, not a crash", rows and not rows[0][1], rows[0][2])
 
+    # ---- Z-247: the --preset expectation, from the gateway's own recipe table
+    exp = R.preset_expectation("wan22", "fast", 0, None)
+    check("wan22 fast with no step opinion: the table's expansion (steps 4, cfg 1.0, the Lightning pair)",
+          exp["name"] == "fast" and exp["applied"] is True and exp["steps"] == 4 and exp["cfg"] == 1.0
+          and [row["name"] for row in exp["loras"]] == ["wan2.2_i2v_A14b_high_noise_lora_rank64_lightx2v_4step_1022.safetensors",
+                                                        "wan2.2_i2v_A14b_low_noise_lora_rank64_lightx2v_4step_1022.safetensors"]
+          and all(row["strength"] == 1.0 for row in exp["loras"]), str(exp)[:200])
+    exp_steps = R.preset_expectation("wan22", "fast", 12, None)
+    check("a step opinion stands: the expected record's steps is null, cfg still the recipe's",
+          exp_steps["steps"] is None and exp_steps["cfg"] == 1.0, str(exp_steps)[:160])
+    exp_cfg = R.preset_expectation("wan22", "fast", 0, 2.0)
+    check("a cfg opinion stands likewise", exp_cfg["steps"] == 4 and exp_cfg["cfg"] is None, str(exp_cfg)[:160])
+    exp_q = R.preset_expectation("wan22", "quality", 0, None)
+    check("quality expands to an empty recipe: applied false, nothing set",
+          exp_q["applied"] is False and exp_q["steps"] is None and exp_q["cfg"] is None and exp_q["loras"] == [])
+    for fam, word, why in (("wan22", "turbo", "an unknown word"), ("qwen21", "fast", "a family with no recipe")):
+        try:
+            R.preset_expectation(fam, word, 0, None)
+            raised = ""
+        except ValueError as exc:
+            raised = str(exc)
+        check(f"the expectation refuses {why}", bool(raised), raised)
+
+    rec = dict(exp, loras=[dict(row) for row in exp["loras"]])
+    check("the record the gateway stamps matches the expectation field for field",
+          R.preset_mismatch(exp, rec, "job_completed") == "")
+    check("no record (or a null one) is a mismatch, not a crash",
+          "no preset record" in R.preset_mismatch(exp, None, "job_completed")
+          and "no preset record" in R.preset_mismatch(exp, "fast", "job_completed"))
+    check("a wrong step count is named", "steps" in R.preset_mismatch(exp, dict(rec, steps=8), "job_completed"))
+    swapped = dict(rec, loras=[rec["loras"][1], rec["loras"][0]])
+    check("the pair in the wrong order is named", "loras" in R.preset_mismatch(exp, swapped, "job_completed"))
+    weak = dict(rec, loras=[dict(rec["loras"][0], strength=0.5), rec["loras"][1]])
+    check("a wrong strength is named", "loras" in R.preset_mismatch(exp, weak, "job_completed"))
+    check("applied flipped is named", "applied" in R.preset_mismatch(exp, dict(rec, applied=False), "job_completed"))
+    check("a completed job under a refused preset is a mismatch",
+          R.preset_mismatch(None, None, "job_completed") != "")
+    check("a refused preset on a failed job with no record agrees",
+          R.preset_mismatch(None, None, "job_failed") == "")
+    check("a record left by a refused preset is named",
+          R.preset_mismatch(None, rec, "job_failed") != "")
+    check("the CLI exposes --preset (Z-247)", "--preset" in help_text)
+
     print(f"\n{len(PASS)} PASS / {len(FAIL)} FAIL")
     if FAIL:
         for n in FAIL:

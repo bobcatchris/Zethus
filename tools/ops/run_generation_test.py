@@ -88,6 +88,45 @@ def engine_expectation_checks(expect: str, result: dict) -> list[tuple[str, bool
     return rows
 
 
+def preset_expectation(family: str, preset: str, steps, cfg) -> dict:
+    """What the gateway's record must say for one ``--preset`` request (Z-247, the request-side half of Z-248).
+
+    The recipe table is the gateway's own (``studio_presets``, pure data, imported from the backend tree the
+    same way the media helpers import theirs): the expansion is computed for the opinions this runner sent
+    (``steps``/``cfg`` as passed, where 0/None is no opinion), and the record is the one ``expansion_record``
+    builds from the recipe's plain entries - the dispatch's resolved set names the same adapters at the same
+    strengths. Raises ValueError for a word or a family the table refuses, exactly as the dispatch does."""
+    backend = Path(__file__).resolve().parents[2] / "backend"
+    if str(backend) not in sys.path:
+        sys.path.insert(0, str(backend))
+    from app.engine import studio_presets
+
+    expansion = studio_presets.expand_preset(family, preset, {"steps": steps, "cfg": cfg})
+    return studio_presets.expansion_record(preset, expansion)
+
+
+def preset_mismatch(expected: dict | None, record, outcome: str) -> str:
+    """How the record on the result differs from the expected expansion ("" when they agree, Z-247).
+
+    ``expected`` None means the recipe table refuses this request: then the only honest outcome is a job
+    that did not complete and carries no record. A completed job must carry the record, field for field:
+    the name, whether anything was applied, the steps/cfg the recipe set (null where the request's own
+    value stood), and the recipe's adapters in attach order at their strengths."""
+    if expected is None:
+        if outcome == "job_completed":
+            return "the job completed although the recipe table refuses this preset request"
+        return "" if record is None else "a refused preset still left a record on the result"
+    if not isinstance(record, dict):
+        return "the result carries no preset record (result.preset is missing or null)"
+    diffs = []
+    for key in ("name", "applied", "steps", "cfg"):
+        if record.get(key) != expected.get(key):
+            diffs.append(f"{key}: recorded {record.get(key)!r}, expected {expected.get(key)!r}")
+    if record.get("loras") != expected.get("loras"):
+        diffs.append(f"loras: recorded {record.get('loras')!r}, expected {expected.get('loras')!r}")
+    return "; ".join(diffs)
+
+
 def cancel_landing(mine: list, terminal: dict | None, cancel_at: float | None) -> tuple[float | None, str | None, int]:
     """When the job's terminal event reached the driver, on the driver's clock, and whose clock stamped it (Z-256).
 
@@ -666,6 +705,8 @@ async def run(args) -> int:
         payload["rgba"] = True
     if args.prompt_enhancer:
         payload["prompt_enhancer"] = args.prompt_enhancer
+    if args.preset:                                           # Z-247: the word the Studio's Mode row sends; the gateway expands it server-side
+        payload["preset"] = args.preset
     if args.lora:                                             # the studio's adapter drawer sends the same list: [{id, weight}]
         payload["loras"] = [dict(entry) for entry in args.lora]
     # what the receipt and the console show of the request: the start picture is named, never embedded
@@ -1016,6 +1057,34 @@ async def run(args) -> int:
         if args.lora:
             for name, ok, detail in lora_checks(payload["loras"], result):
                 check(name, ok, detail)
+    if args.preset:
+        # Z-247: both halves of the preset on the receipt - the word this run asked for, and the record the
+        # gateway stamped on the result (Z-248), judged against the recipe table's own expansion. The family
+        # is the result's own word where it gives one; the bridge's resolver is the fallback (torch-free).
+        family = result.get("family") or ""
+        if not family:
+            try:
+                backend = Path(__file__).resolve().parents[2] / "backend"
+                if str(backend) not in sys.path:
+                    sys.path.insert(0, str(backend))
+                from app.engine import engine_bridge
+
+                family = engine_bridge.resolve_family(args.model) or ""
+            except Exception:                                     # noqa: BLE001 - no family, no expectation: the check says so
+                family = ""
+        expected, refusal = None, ""
+        if family:
+            try:
+                expected = preset_expectation(family, args.preset, args.steps, args.cfg)
+            except ValueError as exc:
+                refusal = str(exc)
+        recorded = result.get("preset")
+        receipt["preset"] = {"requested": args.preset, "family": family or None,
+                             "expected": expected if expected is not None else ({"refused": refusal} if refusal else None),
+                             "recorded": recorded}
+        mismatch = preset_mismatch(expected, recorded, receipt["outcome"]) if family else \
+            "the result names no family, so the expansion cannot be predicted"
+        check("the preset record is the expansion the recipe table predicts", not mismatch, mismatch)
     if args.expect_engine:
         check(f"engine expectation given: {args.expect_engine}", True)
         for name, ok, detail in engine_expectation_checks(args.expect_engine, result):
@@ -1107,6 +1176,9 @@ def main() -> int:
     ap.add_argument("--expect-audio", action="store_true", help="fail unless the clip carries an audio track")
     ap.add_argument("--timeout", type=float, default=2700.0, help="seconds from dispatch to a terminal event")
     ap.add_argument("--wait-ready", type=float, default=240.0, help="seconds to wait for the gateway + worker")
+    ap.add_argument("--preset", default="", help="ask for a Studio preset ('fast' / 'quality', Z-247): the word is sent in the request "
+                         "and the receipt judges the gateway's preset record against the recipe table's own expansion "
+                         "(steps 0 says the request has no step opinion, as the gateway reads it)")
     ap.add_argument("--expect-engine", default="", choices=("", "native", "hybrid", "legacy"),
                     help="fail the receipt unless result.execution_mode matches, and require component_routes/kernel_ids "
                          "for a native/hybrid run (Z-094 qualification)")
