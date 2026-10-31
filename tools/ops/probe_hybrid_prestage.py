@@ -958,6 +958,48 @@ def section_z185_text_cache() -> None:
           spec.get("text_hidden_states", {}).get("path") == h3_second["text_hidden_states_path"]
           and spec.get("text_token_tags", {}).get("path") == h3_second["text_token_tags_path"],
           _json.dumps(spec, default=str)[:160])
+    # commit 3: the negative is only encoded when the run applies guidance > 1.0
+    asked = {"negatives": []}
+
+    def recording_encode(job, note=None):
+        calls["n"] += 1
+        asked["negatives"].append(job.get("negative_prompt"))
+        return {"text_hidden_states": np.full((1, 4, 8), calls["n"], dtype="<f4"),
+                "text_attention_mask": np.ones((4,), dtype="<f4"),
+                "negative_text_hidden_states": (np.full((1, 4, 8), -calls["n"], dtype="<f4")
+                                                if job.get("negative_prompt") else None),
+                "text_cache_probe": True,
+                "prompt": job.get("prompt"), "family": "ltx25_distilled"}
+
+    g1 = {"model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
+          "prompt": f"guidance one {token}", "negative_prompt": "blurry",
+          "steps": 8, "seed": 5}                      # family guide_scale is 1.0
+    g1_a = engine_bridge.hybrid_prestage({**g1, "job_id": "cache_g1a"}, emit=None,
+                                         encode=recording_encode, flush=lambda note=None: {},
+                                         staging_root=ROOT)
+    check("at the family's guidance 1.0 the encoder is not asked for the negative at all",
+          asked["negatives"][-1] == "" and "negative_text_hidden_states_path" not in g1_a
+          and g1_a["staging"]["text_cache"]["hit"] is False,
+          f"asked {asked['negatives'][-1]!r}")
+    g1_b = engine_bridge.hybrid_prestage({**g1, "job_id": "cache_g1b", "negative_prompt": ""},
+                                         emit=None, encode=recording_encode,
+                                         flush=lambda note=None: {}, staging_root=ROOT)
+    check("a guidance-1.0 job with an empty negative shares the entry (same staged bytes)",
+          g1_b["staging"]["text_cache"]["hit"] is True and len(asked["negatives"]) == 1
+          and g1_b["staging"]["text_cache"]["key"] == g1_a["staging"]["text_cache"]["key"],
+          json.dumps({"b": g1_b["staging"]["text_cache"], "a": g1_a["staging"]["text_cache"],
+                      "asks": asked["negatives"]}))
+    g35 = {"model_id": "wan2.2_image2video_14B_high",   # family guide_scale 3.5
+           "prompt": f"guidance three five {token}", "negative_prompt": "blurry",
+           "steps": 16, "seed": 5, "resolution": "1280x720"}
+    g35_a = engine_bridge.hybrid_prestage({**g35, "job_id": "cache_g35"}, emit=None,
+                                          encode=recording_encode, flush=lambda note=None: {},
+                                          staging_root=ROOT)
+    check("at guidance 3.5 the negative is encoded and staged again",
+          asked["negatives"][-1] == "blurry"
+          and "negative_text_hidden_states_path" in g35_a
+          and g35_a["staging"]["text_cache"]["key"] != g1_a["staging"]["text_cache"]["key"])
+
     for name in ("h3_cache_1", "h3_cache_2", "h3_cache_3"):
         shutil.rmtree(ROOT / "Temp" / "ipc_staging" / name, ignore_errors=True)
     for name in ("cache_1", "cache_2", "cache_3", "cache_4", "cache_5",
@@ -1003,7 +1045,7 @@ def section_h3_dispatch() -> None:
     engine_bridge.hybrid_prestage = cpu_prestage
     try:
         from app.engine.ipc import routing
-        routing.reset_core_caps_cache()      # the earlier section's TTL cache
+        routing._core_caps_cache["capabilities"] = None      # the earlier section's TTL cache
         ctl, evt = P.control_endpoint(), P.event_endpoint()
         mock = mock_core.MockZethusCore(ctl, evt,
                                         capabilities={"model.h3_fl2va": "e2e_verified"},
@@ -1075,7 +1117,7 @@ def section_h3_route_components() -> None:
                        encoding="utf-8")
     os.environ["ZETHUS_NATIVE_ROUTES"] = str(manifest)
     from app.engine.ipc import routing
-    routing.reset_core_caps_cache()
+    routing._core_caps_cache["capabilities"] = None
     real_prestage, real_poststage = engine_bridge.hybrid_prestage, h3_hybrid.h3_poststage
     real_encode, real_draw, real_flush = (h3_hybrid._encode_prompt_worker,
                                           h3_hybrid.draw_initial_noise,

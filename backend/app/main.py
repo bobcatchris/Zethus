@@ -135,6 +135,121 @@ def _runnable_entry(model_id: str) -> dict | None:
     return entry
 
 
+# --- Z-216: the live native families' per-adapter verdict, on the catalogue's LoRA rows ----
+# The drawer's "The core applies this stack" was a promise the core was never asked about:
+# 2 of the 39 adapters offered for ltx25_distilled are refused at its door. The gateway asks
+# the core's own `inspect-adapter` (the same C++ path the door runs) once per adapter file,
+# caches the verdict by (size, mtime) the way Z-202 caches reads, and inspects at most
+# _CORE_VERDICT_BUDGET files per catalogue read so the event loop stays bounded; the work
+# itself runs in a thread (list_models awaits it). Gates: a built core binary that passes
+# core_freshness, and a core actually connected - with no core there is no verdict, and the
+# drawer says so instead of promising.
+_CORE_VERDICT_CACHE: dict = {}            # (st_size, st_mtime_ns) -> {"fit": bool, "reason": str}
+_CORE_VERDICT_BUDGET = 12                 # new inspect-adapter spawns per catalogue read
+_CORE_VERDICT_STATE = {"exe": None, "fresh_checked_at": 0.0, "fresh": False}
+
+
+def _core_inspect_exe() -> Path | None:
+    """The newest built zethus-core.exe (the launcher's own default path first)."""
+    override = os.environ.get("ZETHUS_CORE_EXE")
+    if override and Path(override).is_file():
+        return Path(override)
+    root = config.WORKSPACE_ROOT
+    found = [p for pattern in ("Temp/build/*/bin/zethus-core.exe",
+                               "Temp/worktrees/*/Temp/build/*/bin/zethus-core.exe")
+             for p in sorted(root.glob(pattern), key=lambda p: p.stat().st_mtime, reverse=True)
+             if p.is_file()]
+    return found[0] if found else None
+
+
+def _core_binary_fresh(exe: Path) -> bool:
+    """core_freshness.py's verdict for this binary, cached 60 s per (path, mtime)."""
+    import subprocess
+    stamp = (str(exe), exe.stat().st_mtime_ns)
+    now = time.monotonic()
+    if _CORE_VERDICT_STATE["exe"] == stamp and now - _CORE_VERDICT_STATE["fresh_checked_at"] < 60.0:
+        return bool(_CORE_VERDICT_STATE["fresh"])
+    done = subprocess.run([sys.executable, str(config.ROOT / "tools" / "ops" / "core_freshness.py"), str(exe)],
+                          capture_output=True, text=True, timeout=60)
+    fresh = done.returncode == 0
+    _CORE_VERDICT_STATE.update(exe=stamp, fresh=fresh, fresh_checked_at=now)
+    return fresh
+
+
+def _core_adapter_inspect(exe: Path, adapter_path: Path, family: str) -> dict | None:
+    """The core's own verdict for one adapter against one family, as its JSON answers it:
+    {"fit": bool, "reason": str}. None when the core cannot be asked (its failure is its
+    own answer, but an unreadable one must not become a fit)."""
+    import subprocess
+    try:
+        done = subprocess.run(
+            [str(exe), "inspect-adapter", str(adapter_path), "--family", family, "--json"],
+            capture_output=True, text=True, timeout=120,
+            env=dict(os.environ, ZETHUS_CKPTS_DIR=str(config.CKPTS_DIR)))
+        binding = (json.loads(done.stdout or "{}") or {}).get("binding") or {}
+        status = binding.get("status")
+        if status is None:
+            return None
+        return {"fit": status == "fits", "reason": str(binding.get("reason") or
+                                                       ("" if status == "fits" else status))}
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return None
+
+
+def _live_native_families() -> list[str]:
+    """The families whose route is a promoted native/hybrid one - the runs a fit verdict
+    actually gates. A family still walking the ladder has no promise to check."""
+    try:
+        from .engine.ipc import routing
+        return [route["family"] for route in routing.load_manifest().get("routes", [])
+                if route.get("mode") in ("native", "hybrid")
+                and routing._rank(route.get("qualification")) >= routing._rank("e2e_verified")]
+    except Exception:
+        return []
+
+
+def _attach_core_verdicts(models: list[dict]) -> None:
+    """Attach the core's per-adapter verdict to the LoRA rows, budget per read.
+
+    Only families with a promoted native route are asked (the promise only gates those
+    runs), and only while a connected core with a fresh binary can answer. An adapter
+    inspected in an earlier read carries its cached verdict immediately."""
+    if not models:
+        return
+    families = _live_native_families()
+    if not families:
+        return
+    from .engine.ipc import routing
+    if routing.connected_core_capabilities() is None:
+        return                                    # no core connected: no verdict, no promise
+    exe = _core_inspect_exe()
+    if exe is None or not _core_binary_fresh(exe):
+        return                                    # stale or missing binary: same answer
+    budget = _CORE_VERDICT_BUDGET
+    for entry in models:
+        if entry.get("role") != "lora":
+            continue
+        path = config.CKPTS_DIR / entry.get("relative_path", "")
+        if not path.is_file():
+            continue
+        stat = path.stat()
+        cache_key = (stat.st_size, stat.st_mtime_ns)
+        verdicts = entry.setdefault("core_verdicts", {})
+        for family in families:
+            if family in verdicts:
+                continue
+            cached = _CORE_VERDICT_CACHE.get(cache_key + (family,))
+            if cached is None:
+                if budget <= 0:
+                    continue                      # a later read inspects the rest
+                budget -= 1
+                cached = _core_adapter_inspect(exe, path, family)
+                if cached is None:
+                    continue                      # the core could not be asked: no verdict this read
+                _CORE_VERDICT_CACHE[cache_key + (family,)] = cached
+            verdicts[family] = cached
+
+
 def _discover_presets() -> list[dict]:
     presets = []
     for path in sorted((config.APP_ROOT / "presets").glob("*.json")):
@@ -512,7 +627,9 @@ async def put_settings(req: SettingsRequest):
 
 @app.get("/api/v1/models")
 async def list_models():
-    return {"models": _discover_models(), "ckpts_dir": str(config.CKPTS_DIR)}
+    models = _discover_models()
+    await asyncio.to_thread(_attach_core_verdicts, models)   # Z-216: subprocess work stays off the loop
+    return {"models": models, "ckpts_dir": str(config.CKPTS_DIR)}
 
 
 @app.get("/api/v1/presets")
