@@ -32,8 +32,21 @@ zethus_add_test(lora_math_test
     SOURCES models/lora_math_test.cpp
     LIBS zethus_lora)
 
+# The committed fixture QA's probes pin to, recomputed against the library that emitted it: the artifact cannot drift from
+# the code without this test failing.
+zethus_add_test(lora_fixture_test
+    SOURCES models/lora_fixture_test.cpp
+    LIBS zethus_lora zethus_formats)
+
 zethus_add_test(qualification_test
     SOURCES models/qualification_test.cpp
+    LIBS zethus_models)
+
+# What a family declares about the adapters it can take (models/adapters.hpp, Z-175): the file format and its refusals,
+# the judgement of one adapter and of a stack against a declaration, the directory loader, and the repository's own
+# declarations checked against the manifests they name and the limits the gateway enforces. Host code only.
+zethus_add_test(adapters_test
+    SOURCES models/adapters_test.cpp
     LIBS zethus_models)
 
 # The "backends" command loads the plugins built beside the program, so the mock plugin must exist first.
