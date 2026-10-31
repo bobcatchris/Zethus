@@ -169,7 +169,7 @@ def _core_binary_fresh(exe: Path) -> bool:
     now = time.monotonic()
     if _CORE_VERDICT_STATE["exe"] == stamp and now - _CORE_VERDICT_STATE["fresh_checked_at"] < 60.0:
         return bool(_CORE_VERDICT_STATE["fresh"])
-    done = subprocess.run([sys.executable, str(config.ROOT / "tools" / "ops" / "core_freshness.py"), str(exe)],
+    done = subprocess.run([sys.executable, str(config.WORKSPACE_ROOT / "tools" / "ops" / "core_freshness.py"), str(exe)],
                           capture_output=True, text=True, timeout=60)
     fresh = done.returncode == 0
     _CORE_VERDICT_STATE.update(exe=stamp, fresh=fresh, fresh_checked_at=now)

@@ -312,6 +312,23 @@ def main() -> int:
             p.unlink(missing_ok=True)
         shutil.rmtree(store_z216, ignore_errors=True)
 
+    # Z-260: the Z-216 checks above replace _core_binary_fresh in both directions, and that is
+    # exactly how `config.ROOT` (an attribute config.py does not have) survived on the real
+    # line - the fake never ran. Call the real function once, on a file that is not a core:
+    # the tool path must resolve through config.WORKSPACE_ROOT and the answer must be a bool,
+    # never an AttributeError. A stale-binary answer is the honest one for a non-core file.
+    tmp_dir = Path(__import__("tempfile").mkdtemp(prefix="z260_", dir=str(ROOT / "Temp")))
+    tmp_exe = tmp_dir / "not-a-core.exe"
+    tmp_exe.write_bytes(b"this is not a PE image\n")
+    try:
+        answered = m._core_binary_fresh(tmp_exe)
+        check("Z-260: the real _core_binary_fresh runs core_freshness through config.WORKSPACE_ROOT "
+              "and answers a bool for a file that is not a core",
+              answered is False,
+              f"answered {answered!r} (a missing tool path or config.ROOT raises instead)")
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
     # --- Z-187/D4: server-side fast/quality expansion + the wan22 slists fix --------------
     from app.engine import studio_presets
 
