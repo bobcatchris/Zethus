@@ -222,21 +222,23 @@ export interface LoraFilter {
 }
 
 /**
- * The adapters the drawer offers. The scope narrows to the active family (unknown adapters stay: see
- * `LORA_FOLDERS`), the query narrows further, and the result keeps the catalogue's A-Z order so a chip does not
- * move when a filter changes. Matching is case-insensitive and on the id *and* the folder, because "krea" is how
- * a person refers to the four adapters whose ids all start with `krea2_`.
+ * Whether the store-folder table has any opinion about this family. The scope only hides where it does: a family
+ * no folder is made for (`sulphur` today: the store has no folder for it) would otherwise show "0 of 88", which
+ * reads as "nothing works here" rather than "this build has nothing to say about that family".
  */
-export function filterLoras(
-  models: readonly ModelInfo[],
-  filter: LoraFilter = {}
-): ModelInfo[] {
+export function familyKnown(family: string | null | undefined): boolean {
+  if (family === null || family === undefined || family === "") return false;
+  return Object.values(LORA_FOLDERS).some((list) => list.includes(family));
+}
+
+/**
+ * The folder scope and the search, with no door verdict applied - the narrowing the two lists below share, so the
+ * offered set and the refused set can never disagree about what the scope and the query let through.
+ */
+function narrowLoras(models: readonly ModelInfo[], filter: LoraFilter): ModelInfo[] {
   const scope = filter.scope ?? "all";
   const family = filter.family ?? null;
-  // The scope only hides where the table has an opinion. A family no folder is made for (`sulphur` today: the
-  // store has no folder for it) would otherwise show "0 of 88", which reads as "nothing works here" rather than
-  // "this build has nothing to say about that family".
-  const known = family !== null && Object.values(LORA_FOLDERS).some((list) => list.includes(family));
+  const known = familyKnown(family);
   const terms = (filter.query ?? "")
     .toLowerCase()
     .split(/\s+/)
@@ -247,6 +249,44 @@ export function filterLoras(
     const haystack = `${model.model_id} ${loraFolder(model) ?? ""}`.toLowerCase();
     return terms.every((term) => haystack.includes(term));
   });
+}
+
+/**
+ * The adapters the drawer offers. The scope narrows to the active family (unknown adapters stay: see
+ * `LORA_FOLDERS`), the query narrows further, and the result keeps the catalogue's A-Z order so a chip does not
+ * move when a filter changes. Matching is case-insensitive and on the id *and* the folder, because "krea" is how
+ * a person refers to the four adapters whose ids all start with `krea2_`.
+ *
+ * Under "This model" the core's refusals are removed too (Z-216). That chip's whole promise is "works with this
+ * checkpoint", and the core - the code that will actually load the weights - refuses two of the 39 adapters the
+ * folder table calls a fit for `ltx25_distilled`. The filter belongs here rather than in the drawer for a plain
+ * reason: this function is what `probe_lora_route_truth` calls to ask what the drawer offers, so a door filter
+ * kept in the component would leave the measurement answering a different question from the screen. An adapter
+ * the core was never asked about is *not* refused and stays exactly where it was - absence of an answer is not
+ * an accusation. "All" applies no door filter: that chip shows the store, and the drawer's add-list still keeps
+ * a refused adapter out of a stack.
+ */
+export function filterLoras(
+  models: readonly ModelInfo[],
+  filter: LoraFilter = {}
+): ModelInfo[] {
+  const family = filter.family ?? null;
+  const hideRefused = (filter.scope ?? "all") === "family" && familyKnown(family);
+  const narrowed = narrowLoras(models, filter);
+  return hideRefused ? narrowed.filter((model) => doorFit(model, family) !== "refused") : narrowed;
+}
+
+/**
+ * The adapters the door filter takes out of a family scope, in catalogue order: what the drawer's note counts and
+ * names. Empty outside "This model", because no other scope applies the filter.
+ */
+export function doorRefusedLoras(
+  models: readonly ModelInfo[],
+  filter: LoraFilter = {}
+): ModelInfo[] {
+  const family = filter.family ?? null;
+  if ((filter.scope ?? "all") !== "family" || !familyKnown(family)) return [];
+  return narrowLoras(models, filter).filter((model) => doorFit(model, family) === "refused");
 }
 
 /** The stack with `id` added at the end, or unchanged when it is already there or the stack is full. */

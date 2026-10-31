@@ -16,7 +16,6 @@ import { useMemo, useState } from "react";
 import { Layers, Plus, Search, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
-  LORA_FOLDERS,
   LORA_WEIGHT_MAX,
   LORA_WEIGHT_MIN,
   LORA_WEIGHT_STEP,
@@ -25,6 +24,8 @@ import {
   describeLoraStack,
   doorFit,
   doorNote,
+  doorRefusedLoras,
+  familyKnown,
   filterLoras,
   formatLoraWeight,
   loraCatalogue,
@@ -52,9 +53,9 @@ export function LoraDrawer({ className }: { className?: string }) {
   const family = selected?.engine_family ?? null;
   const familyName = family;
   // A family no store folder is made for has nothing to filter on: the scope would hide all 88 and read as
-  // "nothing works here". `filterLoras` makes the same call; the flag is only for the note and the chip's title.
-  const familyKnown =
-    family !== null && Object.values(LORA_FOLDERS).some((list) => list.includes(family));
+  // "nothing works here". `filterLoras` makes the same call (`familyKnown`); the flag is only for the note and the
+  // chip's title.
+  const known = familyKnown(family);
 
   const all = useMemo(() => loraCatalogue(models), [models]);
   const byFolder = useMemo(
@@ -74,19 +75,10 @@ export function LoraDrawer({ className }: { className?: string }) {
   // Which door note is owed, if any (Z-234): an empty stack has no members for the core to have an opinion about,
   // so it gets no note at all - not the "these 0 adapters" sentence the unasked branch used to print.
   const note = doorNote(door.state, stack.length);
-  const shown = useMemo(
-    () =>
-      scope === "family" && familyKnown
-        ? byFolder.filter((model) => doorFit(model, family) !== "refused")
-        : byFolder,
-    [byFolder, scope, familyKnown, family]
-  );
+  const shown = byFolder;
   const refusedByDoor = useMemo(
-    () =>
-      scope === "family" && familyKnown
-        ? byFolder.filter((model) => doorFit(model, family) === "refused")
-        : [],
-    [byFolder, scope, familyKnown, family]
+    () => doorRefusedLoras(models, { family, query, scope }),
+    [models, family, query, scope]
   );
   // The core refuses a LoRA list for every family whose adapter naming is not ported (ipc_engine.cpp:468), so a
   // stack on a native or hybrid checkpoint is a job that fails after the queue wait - except on the one family it
@@ -100,8 +92,10 @@ export function LoraDrawer({ className }: { className?: string }) {
     (model) => !stacked.has(model.model_id) && doorFit(model, family) !== "refused"
   );
   const full = stack.length >= MAX_LORAS;
-  // Adapters the scope hides, with the search already applied: the number the "All" chip exists to explain.
-  const hiddenByScope = matchingSearch.length - byFolder.length;
+  // Adapters the scope hides, with the search already applied: the number the "All" chip exists to explain. The
+  // door's refusals are subtracted because `byFolder` already leaves them out of "This model" - counting them here
+  // would call a refused adapter "made for another family", which is a different and false statement (Z-216).
+  const hiddenByScope = matchingSearch.length - byFolder.length - refusedByDoor.length;
 
   return (
     <section className={cn("deck-sec", className)} aria-label="LoRA stack">
@@ -169,7 +163,7 @@ export function LoraDrawer({ className }: { className?: string }) {
             ) : (
               ""
             )}
-            {scope === "family" && !familyKnown
+            {scope === "family" && !known
               ? ` · no folder is made for ${familyName ?? "this checkpoint"}, so nothing is hidden`
               : ""}
           </p>

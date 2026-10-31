@@ -1488,7 +1488,7 @@ const mkAdapter = (id, folder, verdicts) => ({
   role: "lora",
   core_verdicts: verdicts,
 });
-const { coreVerdict, doorFit, doorNote, stackDoorState } = lib.loraDoor;
+const { coreVerdict, doorFit, doorNote, stackDoorState, filterLoras, doorRefusedLoras } = lib.loraDoor;
 const FAM = "ltx25_distilled";
 const fitsOne = mkAdapter("ltx-2.3-22b-distilled-lora-384", "ltx2", { [FAM]: { fit: true, reason: "" } });
 const bounce = mkAdapter("bounceV2_5_LTX23_I2V.comfy", "ltx2", { [FAM]: { fit: false, reason: BOUNCE_REASON } });
@@ -1584,11 +1584,39 @@ check(
   "an unasked stack says the core has not answered",
   /data-lora-door-unasked/.test(drawerSrc) && /has not said whether/.test(drawerSrc)
 );
-const doorNarrowings = (drawerSrc.match(/doorFit\(model, family\) !== "refused"/g) ?? []).length;
+// Z-216, second half: the filter belongs in `filterLoras`, because that is the function `probe_lora_route_truth`
+// calls to ask what the drawer offers. A door filter kept only in the component left that measurement answering a
+// different question from the screen (39 offered, 2 of them refused). Measured here on the fixture above, not
+// counted in a regex: the refused two leave "This model", the fit and the unasked one stay, "All" still shows the
+// store, and the note's list is the same two.
+const offeredFamily = filterLoras(models, { family: FAM, scope: "family" }).map((m) => m.model_id);
+const offeredAll = filterLoras(models, { family: FAM, scope: "all" }).map((m) => m.model_id);
+const refusedOffered = doorRefusedLoras(models, { family: FAM, scope: "family" }).map((m) => m.model_id);
 check(
-  "both the list and the add picker drop what the core refuses",
-  doorNarrowings === 2,
-  `${doorNarrowings} narrowing(s)`
+  "the list under \"This model\" drops what the core refuses",
+  !offeredFamily.includes(bounce.model_id) && !offeredFamily.includes(ltx20.model_id),
+  offeredFamily.join(", ")
+);
+check(
+  "...and keeps the adapter that fits and the one nobody asked about",
+  offeredFamily.includes(fitsOne.model_id) && offeredFamily.includes(silent.model_id),
+  offeredFamily.join(", ")
+);
+check(
+  "\"All\" still shows the store, refusals included",
+  offeredAll.length === models.length && offeredAll.includes(bounce.model_id),
+  `${offeredAll.length} of ${models.length}`
+);
+check(
+  "the note counts exactly the two the list withheld, with their ids",
+  refusedOffered.length === 2 && refusedOffered.includes(bounce.model_id) && refusedOffered.includes(ltx20.model_id),
+  refusedOffered.join(", ")
+);
+check(
+  "the drawer does not narrow the list a second time (one filter, in one place)",
+  (drawerSrc.match(/doorFit\(model, family\) !== "refused"/g) ?? []).length === 1 &&
+    /const shown = byFolder/.test(drawerSrc),
+  `${(drawerSrc.match(/doorFit\(model, family\) !== "refused"/g) ?? []).length} narrowing(s) in the drawer`
 );
 check(
   "the scope note counts what it withheld and why",
