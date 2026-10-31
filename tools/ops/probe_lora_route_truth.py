@@ -67,7 +67,6 @@ import core_freshness  # noqa: E402  (tools/ops/core_freshness.py: the lineage r
 XFAIL: dict[str, str] = {
     "S7": "Z-217", "R1": "Z-217",      # the core's file_stem strips ".safetensors" only: the GGUF checkpoint's id never resolves
     "L5": "Z-216",                      # the drawer offers adapters, under "This model", that the core refuses at its door
-    "L7": "Z-218",                      # the launcher's default core predates the commit that made the core take adapters
 }
 STRICT = False
 RESULTS: list[dict] = []

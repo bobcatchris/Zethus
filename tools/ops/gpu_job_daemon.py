@@ -799,6 +799,23 @@ def self_test() -> int:
           r.get("outcome") == "fail" and "digest mismatch" in (r.get("reason") or "")
           and "artifact.bin" in (r.get("reason") or ""))
 
+    # Z-220 (msg-042 ruling): shared_spill_mb_max means the JUDGED spill over the 256 MiB floor,
+    # both directions pinned - 93.7 raw at limit 0.0 passes (Profile 4's pinned host slots are not
+    # a spill), a sample over the floor plus the limit fails
+    r = execute(job(job_id="selftest_spill_pass_018",
+                    binary={"path": str(fake_bin), "sha256": bin_sha, "sources_globs": []},
+                    expectations={"exit_code": 0, "shared_spill_mb_max": 0.0}),
+                lease=fake_lease, sampler=lambda pid: (93.7, 0.0))
+    check("self-test: 93.7 raw shared at limit 0.0 PASSES - the judged spill over the floor is 0.0 (Z-220)",
+          r.get("outcome") == "pass", str(r.get("reason")))
+    r = execute(job(job_id="selftest_spill_fail_019",
+                    binary={"path": str(fake_bin), "sha256": bin_sha, "sources_globs": []},
+                    expectations={"exit_code": 0, "shared_spill_mb_max": 0.5}),
+                lease=fake_lease, sampler=lambda pid: (0.0, 300.0))
+    check("self-test: a sample 44 MB over the floor at limit 0.5 FAILS naming the judged spill (Z-220)",
+          r.get("outcome") == "fail" and "judged spill" in (r.get("reason") or ""),
+          str(r.get("reason")))
+
     # Z-210: a submission with an unsortable priority is refused at validation, not a drain crash
     v = validate(job(job_id="selftest_prio_017", priority="soon"))
     check("self-test: a string priority refuses at validation (E-drain, the sort can never raise)",

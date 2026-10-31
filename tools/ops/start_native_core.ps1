@@ -39,6 +39,29 @@ $exe = Resolve-CoreExe
 $binDir = Split-Path $exe -Parent
 if ($PluginDir -eq "") { $PluginDir = $binDir }
 
+# --- core lineage freshness (Z-218: the Studio's promises are written against the sources) -----------
+# The plugin guard below compares DLLs to each other; nothing compared the CORE to the sources, so a
+# core built an hour before a native change still answers with the old door and reads as the model's
+# answer. `core_freshness.py` asks git the one question that matters: does the commit the binary was
+# built from descend from the last commit that touched native/? Exit 1 = stale: refuse, with the
+# rebuild command, unless -AllowStaleCore was passed (an operator who knows, measuring).
+if (-not $AllowStaleCore) {
+    $freshOut = & python (Join-Path $PSScriptRoot "core_freshness.py") $exe 2>&1
+    $freshCode = $LASTEXITCODE
+    if ($freshCode -eq 1) {
+        throw ("the core at $exe is STALE - it was built before the last native/ change, so it refuses " +
+               "jobs the sources say it takes (Z-218; core_freshness.py: $freshOut).`n  Rebuild first " +
+               "(BelowNormal so the desktop stays responsive): powershell -NoProfile -Command `"Start-Process " +
+               "-NoNewWindow powershell '-ArgumentList -NoProfile,-Command,powershell -File " +
+               "$repo\native\tools\build.ps1 -Preset windows-msvc-release' -Priority BelowNormal`"`n  " +
+               "or start it anyway with -AllowStaleCore.")
+    } elseif ($freshCode -eq 2) {
+        Write-Host "[fresh] core lineage UNKNOWN (core_freshness.py could not read the version line); continuing - the core's own door verdicts still apply"
+    } else {
+        Write-Host "[fresh] core lineage OK: $freshOut"
+    }
+}
+
 function Get-CoreStatus {
     # A single-line probe: the client only; any failure means "nothing answers" and must not abort the
     # script (a native command writing to stderr would, under ErrorActionPreference=Stop).
