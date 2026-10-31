@@ -354,10 +354,17 @@ class ZethusCoreClient:
         if job.get("camera_motion"):
             spec["camera_motion"] = str(job["camera_motion"])
         if job.get("loras"):
-            # normalise the Studio's {id, weight} to the v1.1 {name, strength}
-            spec["loras"] = [{"name": str(entry.get("name") or entry.get("id") or ""),
-                              "strength": float(entry.get("strength", entry.get("weight", 0.0)))}
-                             for entry in job["loras"]]
+            # v1.3 (Z-175): the descriptor carries the absolute file resolve_loras
+            # picked, so the core inspects the file the gateway validated instead of
+            # re-guessing the store. dispatch_generate has already validated the set
+            # through set_pending_loras with the same resolver, so this resolve only
+            # hands back the accepted paths. rank and alpha stay 0 = "not declared"
+            # (Z-179 ruling): the adapter file's own tensors decide them - the gateway
+            # does not copy metadata alpha, which can contradict the file.
+            from ..engine_bridge import resolve_loras
+            spec["loras"] = [{"name": entry["name"], "strength": entry["strength"],
+                              "path": entry["path"], "rank": 0, "alpha": 0}
+                             for entry in resolve_loras(job["loras"])]
         # v1.2 (Z-141/Z-128): the H3 hybrid handoff. The staged token tags and the
         # deterministic CPU noise tape travel as store paths (the core reads them
         # itself); the attention contract and the conditioning latents complete the spec.

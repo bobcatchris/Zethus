@@ -9,6 +9,9 @@ engine draws with):
      25-31) encode/decode, and an older peer's frames still decode
      (minor-additive); JobOutcome's typed output latent refs travel outside
      result_json so a 1.1 gateway finds them absent
+  A2. protocol v1.3 (Z-175) - the LoraSpec adapter descriptor (path, rank,
+     alpha) round-trips, 1.2 codecs and frames still interoperate both ways,
+     and the descriptor the client sends defers rank/alpha to the file
   B. staging - safetensors written with a header the reader (and the core's own
      reader) understands, plus a manifest naming the job
   C. ORDER - the states are staged and the resident pipeline is released with
@@ -146,6 +149,58 @@ def section_protocol_v12() -> None:
           legacy.get("event") == "job_completed" and "output_video_latent" not in legacy)
 
 
+def section_protocol_v13() -> None:
+    """Z-175: the adapter descriptor on LoraSpec (tags 3-5). A 1.3 frame round-trips,
+    a 1.2 codec still decodes it (unknown inner tags are skipped), a 1.2 sender's frame
+    still decodes under 1.3 with the descriptor fields absent, and the deferred
+    descriptor (rank 0 / alpha 0, Z-179 ruling) is byte-identical to a 1.2 frame."""
+    spec = {"model_id": "ltx", "prompt": "p",
+            "loras": [{"name": "x.safetensors", "strength": 0.8,
+                       "path": "S:/ckpts/loras/x.safetensors", "rank": 0, "alpha": 0},
+                      {"name": "y.safetensors", "strength": -0.25,
+                       "path": "S:/ckpts/loras/y.safetensors", "rank": 384, "alpha": 384.0}]}
+    encoded = wire.encode_message(messages.REGISTRY, "GenerateSpec", spec)
+    decoded = wire.decode_message(messages.REGISTRY, "GenerateSpec", encoded)
+    check("v1.3 descriptor round-trips (path, non-zero rank/alpha) while rank/alpha 0 "
+          "stay absent on the wire (proto3 implicit)",
+          decoded.get("loras") == [{"name": "x.safetensors", "strength": 0.8,
+                                    "path": "S:/ckpts/loras/x.safetensors"},
+                                   {"name": "y.safetensors", "strength": -0.25,
+                                    "path": "S:/ckpts/loras/y.safetensors",
+                                    "rank": 384, "alpha": 384.0}],
+          json.dumps(decoded.get("loras"), default=str)[:190])
+    check("a decoded 1.3 frame re-encodes byte for byte",
+          wire.encode_message(messages.REGISTRY, "GenerateSpec", decoded) == encoded)
+
+    # a 1.2 peer's LoraSpec carries tags 1-2 only; it must still read the 1.3 frame
+    registry_v12 = dict(messages.REGISTRY)
+    registry_v12["LoraSpec"] = {n: f for n, f in messages.REGISTRY["LoraSpec"].items()
+                                if n <= 2}
+    old_view = wire.decode_message(registry_v12, "GenerateSpec", encoded)
+    check("a 1.2 codec decodes a 1.3 frame and keeps name/strength (new inner tags skipped)",
+          old_view.get("loras") == [{"name": "x.safetensors", "strength": 0.8},
+                                    {"name": "y.safetensors", "strength": -0.25}],
+          json.dumps(old_view.get("loras"), default=str))
+
+    # and a 1.2 sender's frame reads under 1.3 with the descriptor fields absent
+    old_frame = wire.encode_message(registry_v12, "GenerateSpec", spec)
+    new_view = wire.decode_message(messages.REGISTRY, "GenerateSpec", old_frame)
+    entry = (new_view.get("loras") or [{}])[0]
+    check("a 1.2 sender's frame decodes under 1.3 with path/rank/alpha absent",
+          entry.get("name") == "x.safetensors" and "path" not in entry
+          and "rank" not in entry and "alpha" not in entry)
+
+    # the deferred descriptor adds no bytes: rank 0 / alpha 0 encode to nothing, so
+    # what the client sends today is wire-identical to what a 1.2 sender sent
+    bare = wire.encode_message(messages.REGISTRY, "LoraSpec",
+                               {"name": "x.safetensors", "strength": 0.8})
+    deferred = wire.encode_message(messages.REGISTRY, "LoraSpec",
+                                   {"name": "x.safetensors", "strength": 0.8,
+                                    "rank": 0, "alpha": 0})
+    check("rank 0 / alpha 0 add no bytes - the deferred descriptor is a 1.2 frame",
+          deferred == bare)
+
+
 def section_real_contract() -> None:
     """Z-110 follow-up: the staged block is the reference engine's own material for the text
     conditioning head - 49 states of [1, tokens, 3840] stacked to [tokens, 3840, 49] plus the
@@ -281,12 +336,15 @@ def section_order_and_dispatch() -> None:
         from app.engine.ipc.native_client import ZethusCoreClient
         spec = ZethusCoreClient._generate_spec(ZethusCoreClient.__new__(ZethusCoreClient),
                                               {**job, **staged})
-        check("the handoff spec carries the staged refs, the camera preset and the LoRAs",
+        check("the handoff spec carries the staged refs, the camera preset and the LoRA "
+              "descriptors (path resolved into the store, rank/alpha deferred to the file)",
               spec.get("text_hidden_states", {}).get("path") == staged["text_hidden_states_path"]
               and spec.get("negative_text_hidden_states", {}).get("path")
               == staged["negative_text_hidden_states_path"]
               and spec.get("camera_motion") == "zoomin"
-              and spec.get("loras") == [{"name": "x.safetensors", "strength": 0.8}],
+              and spec.get("loras") == [{"name": "x.safetensors", "strength": 0.8,
+                                         "path": str(store / "x.safetensors"),
+                                         "rank": 0, "alpha": 0}],
               json.dumps(spec, default=str)[:170])
 
         # benchmark refusal
@@ -878,6 +936,7 @@ def main() -> int:
     print("== Z-110 + Z-141 hybrid pre-stage probe ==")
     section_protocol()
     section_protocol_v12()
+    section_protocol_v13()
     section_real_contract()
     section_staging()
     section_order_and_dispatch()
