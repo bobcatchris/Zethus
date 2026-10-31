@@ -785,6 +785,25 @@ def real_tree() -> None:
           bool(queue_row) and queue_row[0].ok is None and "3 job(s) pending" in queue_row[0].detail,
           queue_row[0].detail[:160] if queue_row else "no queue row")
 
+    # The jobs this suite will file must pass the daemon's own validator, not just my reading of its schema: a job it
+    # refuses at the window is card time lost. The rehearsal writes to a throwaway queue, never the real one.
+    rehearsal = scratch / "queue"
+    rehearsal.mkdir(parents=True, exist_ok=True)
+    S.submit(plan, ROOT / "tools" / "baselines" / "stat_suite_plan.json", sys.executable, Path("C:/zethus-core-bin"),
+             "http://127.0.0.1:31100", None, queue_dir=rehearsal)
+    filed = sorted(rehearsal.glob("*.json"))
+    sys.path.insert(0, str(ROOT / "tools" / "ops"))
+    import gpu_job_daemon as daemon                                     # noqa: E402 - the daemon's schema, not mine
+    verdicts = [daemon.validate(json.loads(path.read_text(encoding="utf-8"))) for path in filed]
+    check("every filed job passes the daemon's own validator", bool(filed) and all(v.get("ok") for v in verdicts),
+          f"{len(filed)} job(s): " + "; ".join(str(v.get("reason")) for v in verdicts if not v.get("ok"))[:220])
+    check("one job per frozen workload, and no job for a proposed row",
+          len(filed) == len([r for r in plan["workloads"] if r["state"] == "frozen"]) == 2,
+          f"{len(filed)} filed, frozen rows {[r['id'] for r in plan['workloads'] if r['state'] == 'frozen']}")
+    check("the rehearsal never touched the real queue",
+          not list((ROOT / "Temp" / "gpu_jobs" / "pending").glob("stat_*.json")) if (ROOT / "Temp" / "gpu_jobs" / "pending").is_dir() else True,
+          "0 stat jobs in Temp/gpu_jobs/pending")
+
     # The suite must never take the lease itself: the daemon grants it, the suite only reads the flag (msg-035).
     source = (ROOT / "tools" / "ops" / "stat_suite.py").read_text(encoding="utf-8")
     check("the suite never takes a lease of its own (no gpu_lease call, no acquire)",

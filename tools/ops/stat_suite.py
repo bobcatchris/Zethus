@@ -1397,8 +1397,9 @@ def build_job(plan: dict, plan_path: Path, row: dict, python_exe: str, core_bin:
     }
 
 
-def submit(plan: dict, plan_path: Path, python_exe: str, core_bin: Path, base: str, ckpts_dir: str | None) -> int:
-    pending = ROOT / "Temp" / "gpu_jobs" / "pending"
+def submit(plan: dict, plan_path: Path, python_exe: str, core_bin: Path, base: str, ckpts_dir: str | None,
+           queue_dir: Path | None = None) -> int:
+    pending = queue_dir or (ROOT / "Temp" / "gpu_jobs" / "pending")
     pending.mkdir(parents=True, exist_ok=True)
     rows = active_rows(plan)
     if not rows:
@@ -1411,7 +1412,11 @@ def submit(plan: dict, plan_path: Path, python_exe: str, core_bin: Path, base: s
         job = build_job(plan, plan_path, row, python_exe, core_bin, base, ckpts_dir, stamp=stamp)
         path = pending / f"{job['job_id']}.json"
         path.write_text(json.dumps(job, indent=1) + "\n", encoding="utf-8")
-        print(f"[filed] {path.relative_to(ROOT)}  job {job['job_id']}  timeout {job['timeout_s']} s  "
+        try:
+            shown = path.relative_to(ROOT)
+        except ValueError:                                   # a rehearsal queue outside the tree
+            shown = path
+        print(f"[filed] {shown}  job {job['job_id']}  timeout {job['timeout_s']} s  "
               f"set receipt {job['env'][SET_RECEIPT_ENV]}")
     print(f"\n{len(rows)} distribution(s) filed. The daemon runs one at a time; each job is one holder for its whole set.")
     return EXIT_PASS
@@ -1521,6 +1526,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--plan", default=str(ROOT / "tools" / "baselines" / "stat_suite_plan.json"))
     parser.add_argument("--dry-run", action="store_true", help="print the plan, its hash, the schedule and the filed jobs; start nothing")
     parser.add_argument("--submit", action="store_true", help="file one daemon job per frozen workload")
+    parser.add_argument("--queue-dir", help="file --submit's jobs here instead of the daemon's queue (a rehearsal)")
     parser.add_argument("--run", action="store_true", help="inside a daemon job: run one workload's distribution")
     parser.add_argument("--self-test", action="store_true", help="CPU only: drive the judgement with fakes, no card")
     parser.add_argument("--judge", metavar="SET", help="re-derive a recorded set's verdict from its cited receipts (no card)")
@@ -1572,7 +1578,8 @@ def main(argv: list[str] | None = None) -> int:
         if not args.core_bin:
             print("--submit needs --core-bin (the directory the daemon job will start the core from)", file=sys.stderr)
             return EXIT_USAGE
-        return submit(plan, plan_path, args.python, Path(args.core_bin), args.base, args.ckpts_dir)
+        return submit(plan, plan_path, args.python, Path(args.core_bin), args.base, args.ckpts_dir,
+                      queue_dir=Path(args.queue_dir) if args.queue_dir else None)
 
     if args.run or args.preflight_only:
         if not args.workload:
