@@ -909,6 +909,11 @@ def self_test(part: str = "all") -> int:
                 "$memBefore = Get-HostMemory" in code and "host_memory_before = $memBefore" in code and 0 <= code.find("$memBefore = Get-HostMemory") < code.find("$legExit = Invoke-Runner"))
         verdict("the session releases the lease in its finally block",
                 re.search(r"(?s)\nfinally \{.*python \$lease release --agent cursor", code) is not None)
+        moved_at = code.find("Move-Item -LiteralPath $cacheDir")
+        verdict("the session sets the cell's text-cache directory aside (moved, never deleted) after the lease and before the first leg, so an entry an earlier run wrote cannot make c1 a hit",
+                moved_at >= 0 and lease_at < moved_at < code.find("$legExit = Invoke-Runner")
+                and "Remove-Item -LiteralPath $cacheDir" not in code and "Remove-Item $cacheDir" not in code and "Test-Path -LiteralPath $cacheDir" in code,
+                f"move at {moved_at}, lease at {lease_at}")
         record = re.search(r'(?s)Write-Utf8 "\$log\\legs\.json".*?legs = @\(\$legs\)', code)
         record_text = record.group(0) if record else ""
         verdict("the session writes what the judge reads about itself into legs.json (core pid and liveness, freshness, routes digests, dirty files, shim lines, changes during)",

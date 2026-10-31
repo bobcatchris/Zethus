@@ -317,6 +317,15 @@ try {
     Remove-Item Env:HIP_VISIBLE_DEVICES, Env:CUDA_VISIBLE_DEVICES -ErrorAction SilentlyContinue
     $env:ZETHUS_GPU_LEASE_HELD = '1'
     $env:ZETHUS_CKPTS_DIR = $CkptsDir
+    # c1 must be a text-cache miss (the worker's encoder runs). An entry an earlier run left (the first live attempt at this cell wrote one before the core refused its
+    # size) would make it a hit, and cell_check.py would fail the session after the lease was spent. The cell's cache directory is set aside, never deleted: the engine
+    # makes a fresh one, c1 writes its entry, c3 reads it.
+    $textCacheAside = ''
+    if (Test-Path -LiteralPath $cacheDir) {
+        $textCacheAside = Join-Path (Split-Path $cacheDir -Parent) ('{0}.aside_{1}_{2}' -f $Cell, $Tag, (Get-Date -Format 'yyyyMMdd-HHmmss'))
+        try { Move-Item -LiteralPath $cacheDir -Destination $textCacheAside -ErrorAction Stop } catch { "could not set the text cache aside: $($_.Exception.Message)"; $failed = $true; exit 1 }
+        "text cache: the $cacheEntries entr$(if ($cacheEntries -eq 1) { 'y' } else { 'ies' }) of $Cell set aside to $textCacheAside, so that c1 misses"
+    }
     $env:TEMP = Join-Path $root 'Temp\native_core'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
     New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
     $core = Start-Process -FilePath "$bin\zethus-core.exe" -ArgumentList @('serve', '--backend', 'hip', '--plugin-dir', $bin) `
