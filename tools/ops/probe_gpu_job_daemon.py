@@ -18,10 +18,16 @@ binary, the real ``gpu_lease.py`` logic against a throwaway lock, and an injecte
   S  the daemon's own --self-test, run from a copy so the probe cannot touch the real queue: green twice in a row, green when
      its two fixture files do not share a clock tick, and nothing left in the queue it started in
 
-Findings carry the ticket they belong to in the check name. Exit: 0 all pass; 1 any fail.
+Findings carry the ticket they belong to in the check name. A finding that is filed on the BOARD and not fixed yet is listed in XFAIL
+below: it prints [XFAIL Z-nnn] and does not turn the probe red, so the CPU sweep (tools/ops/run_probes.py) stays a net for NEW
+breakage. The same check PASSING prints [XPASS Z-nnn] and DOES turn the probe red: it was fixed, and the change that fixes it deletes
+its line from XFAIL (deleting only ever makes the probe stricter; adding a line is QA's call) and the ticket is flipped. A "~" before
+the ticket marks a check that is flaky by nature (a race decides it): [FLAKY], either outcome is shown and neither turns it red.
+Exit: 0 no FAIL and no XPASS; 1 otherwise.
 Receipt: outputs/receipts/<stamp>_gpu_job_daemon_probe.json
 Options: --only VFLTEOQZS (groups, default all)   --fast (skip the groups that wait on a timeout: O)
          --daemon PATH (default: this tree's file, uncommitted edits included)   --ref REV (a committed revision, e.g. HEAD: what is on main)
+         --strict (every XFAIL reads as a FAIL: the raw state of the daemon, the owners' fix list)
 """
 from __future__ import annotations
 
@@ -58,9 +64,32 @@ _PY_SHA: str | None = None
 SIBLINGS: dict[str, Path] = {"cpu_load.py": HERE / "cpu_load.py", "gpu_lease.py": HERE / "gpu_lease.py"}
 
 
+# Findings filed on the BOARD and not fixed yet (Z-210..Z-213, opened by the audit that wrote this probe): the check ids that are
+# expected to fail today, and the ticket each belongs to. Keyed on the id, the first word of the check's name: a listed id that fails
+# is an XFAIL, one that passes is an XPASS (red: it was fixed, so delete its line here in the same change). A new failing id, or a
+# listed one under a different ticket's name, is a plain FAIL. --strict ignores this table.
+XFAIL: dict[str, str] = {
+    "Q5": "Z-210", "Q6": "Z-210",                              # one badly typed submission stops the drain; a job_id can name a path
+    "E10": "Z-211", "E13": "Z-211", "E14": "Z-211", "E15": "Z-211",   # expectations that pass without evidence
+    "T1": "Z-212",                                             # the lease's TTL is capped at 15 minutes, below a long job's timeout
+    "S2": "Z-213", "S4": "Z-213",                              # the self-test's clock-tick race (S4 is its deterministic repro) and the logs it leaves
+    "S1": "~Z-213",                                            # "~" = flaky by nature: the race decides, either outcome is allowed (FLAKY), never red
+}
+STRICT = False
+
+
+def check_id(name: str) -> str:
+    return name.split(" ", 1)[0]
+
+
 def check(name: str, ok: bool, detail: str = "") -> bool:
-    RESULTS.append({"check": name, "pass": bool(ok), "detail": detail})
-    print(f"[{'PASS' if ok else 'FAIL'}] {name}" + (f" - {detail}" if detail else ""), flush=True)
+    ticket = None if STRICT else XFAIL.get(check_id(name))
+    flaky = bool(ticket) and ticket.startswith("~")
+    ticket = ticket.lstrip("~") if ticket else None
+    status = "FLAKY" if flaky else (("XPASS" if ok else "XFAIL") if ticket else ("PASS" if ok else "FAIL"))
+    RESULTS.append({"check": name, "pass": bool(ok), "status": status, "ticket": ticket, "detail": detail})
+    shown = f"{status} {ticket} {'pass' if ok else 'fail'}" if flaky else f"{status}{' ' + ticket if ticket else ''}"
+    print(f"[{shown}] {name}" + (f" - {detail}" if detail else ""), flush=True)
     return bool(ok)
 
 
@@ -696,7 +725,10 @@ def main() -> int:
     ap.add_argument("--daemon", default=str(ROOT / "tools" / "ops" / "gpu_job_daemon.py"))
     ap.add_argument("--ref", default=None, help="probe the daemon as committed at this revision instead of the working-tree file")
     ap.add_argument("--no-receipt", action="store_true")
+    ap.add_argument("--strict", action="store_true", help="read every XFAIL as a FAIL: the raw state of the daemon")
     opts = ap.parse_args()
+    global STRICT
+    STRICT = bool(opts.strict)
     SCRATCH.mkdir(parents=True, exist_ok=True)
     scratch = Path(tempfile.mkdtemp(prefix="daemon_probe_", dir=str(SCRATCH)))
     state = tree_state()
@@ -731,19 +763,29 @@ def main() -> int:
                 check(f"group {letter} ran to the end", False, f"{type(exc).__name__}: {exc}")
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    failed = [r for r in RESULTS if not r["pass"]]
-    print(f"\n{len(RESULTS) - len(failed)} PASS / {len(failed)} FAIL in {time.time() - started:.0f} s")
+    by = {s: [r for r in RESULTS if r["status"] == s] for s in ("PASS", "FAIL", "XFAIL", "XPASS", "FLAKY")}
+    failed, xpassed = by["FAIL"], by["XPASS"]
+    print(f"\n{len(by['PASS'])} PASS / {len(failed)} FAIL / {len(by['XFAIL'])} XFAIL / {len(xpassed)} XPASS in {time.time() - started:.0f} s"
+          + (f" ({len(by['FLAKY'])} flaky, not counted: {', '.join(check_id(r['check']) + (' pass' if r['pass'] else ' fail') for r in by['FLAKY'])})"
+             if by["FLAKY"] else ""))
     for r in failed:
         print(f"  FAILED: {r['check'][:140]}")
+    for r in xpassed:
+        print(f"  XPASS: {r['check'][:110]} - fixed? delete {check_id(r['check'])} from XFAIL in the change that fixes it, and flip {r['ticket']}")
+    if by["XFAIL"]:
+        print("  open (filed, expected to fail today): " + ", ".join(
+            f"{t} x{sum(1 for r in by['XFAIL'] if r['ticket'] == t)}" for t in sorted({r["ticket"] for r in by["XFAIL"]})))
     if not opts.no_receipt:
         out = ROOT / "outputs" / "receipts" / f"{datetime.now():%Y%m%d-%H%M%S}_gpu_job_daemon_probe.json"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps({"receipt": "zethus.gpu-job-daemon-probe/1", "created": datetime.now().isoformat(timespec="seconds"), "tree": state,
-                                   "daemon": label, "daemon_sha256": daemon_sha, "groups": chosen, "pass": len(RESULTS) - len(failed),
-                                   "fail": len(failed), "results": RESULTS, "notes": NOTES}, indent=2), encoding="utf-8")
+                                   "daemon": label, "daemon_sha256": daemon_sha, "groups": chosen, "strict": STRICT,
+                                   "pass": len(by["PASS"]), "fail": len(failed), "xfail": len(by["XFAIL"]), "xpass": len(xpassed),
+                                   "flaky": len(by["FLAKY"]), "results": RESULTS, "notes": NOTES}, indent=2), encoding="utf-8")
         print("receipt:", out)
-    print("[VERDICT: GREEN]" if not failed else "[VERDICT: RED]")
-    return 0 if not failed else 1
+    red = bool(failed or xpassed)
+    print("[VERDICT: RED]" if red else "[VERDICT: GREEN]")
+    return 1 if red else 0
 
 
 if __name__ == "__main__":

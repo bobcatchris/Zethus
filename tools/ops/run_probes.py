@@ -64,7 +64,11 @@ def last_meaningful_line(output: str) -> str:
 def counts(output: str) -> str:
     pairs = re.search(r"(\d+)\s*PASS\s*/\s*(\d+)\s*FAIL", output, re.IGNORECASE)
     if pairs:
-        return f"{pairs.group(1)} pass / {pairs.group(2)} fail"
+        text = f"{pairs.group(1)} pass / {pairs.group(2)} fail"
+        known = re.search(r"/\s*(\d+)\s*XFAIL", output)          # Z-214: filed findings a probe expects to fail today
+        if known and int(known.group(1)):
+            text += f" / {known.group(1)} xfail"
+        return text
     passes = len(re.findall(r"^\[PASS\]|^PASS\s", output, re.M))
     fails = len(re.findall(r"^\[FAIL\]|^FAIL\s", output, re.M))
     if passes or fails:
