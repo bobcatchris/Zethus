@@ -161,6 +161,118 @@ ZT_TEST(lora_math, the_same_inputs_twice_give_the_same_bits) {
               0);
 }
 
+// -------------------------------------------------------------------------------------------------- the unmerged branch
+
+// Z-179: a checkpoint that streams int8 weights cannot merge an adapter into them - a delta under half a step rounds
+// back onto the base value - so it applies the low-rank branch beside the product. `branch` is the host reference of that
+// path, and the identity that holds it: fed one-hot activations it must reproduce `apply`'s columns exactly, because a
+// one-hot activation against the merged weight is the same arithmetic as the branch's down-then-up pair.
+ZT_TEST(lora_math, a_one_hot_activation_makes_the_branch_equal_the_merged_weight) {
+  Rng rng(101);
+  const Matrix base = make_matrix(5, 4, rng, 2.0f);
+  const Adapter adapter = make_adapter(5, 4, 3, 8.0, 1.0, rng);
+  auto merged = zethus::lora::apply(base, adapter);
+  ZT_REQUIRE_OK(merged);
+  for (std::int64_t column = 0; column < base.cols; ++column) {
+    std::vector<float> one_hot(static_cast<std::size_t>(base.cols), 0.0f);
+    one_hot[static_cast<std::size_t>(column)] = 1.0f;
+    auto y = zethus::lora::branch(base, adapter, one_hot.data(), 1);
+    ZT_REQUIRE_OK(y);
+    ZT_REQUIRE_EQ(y.value().size(), static_cast<std::size_t>(base.rows));
+    for (std::int64_t row = 0; row < base.rows; ++row) {
+      const std::size_t at = static_cast<std::size_t>(row * base.cols + column);
+      ZT_CHECK_EQ(y.value()[static_cast<std::size_t>(row)], merged.value().values[at]);
+    }
+  }
+}
+
+ZT_TEST(lora_math, the_branch_matches_its_definition_for_arbitrary_activations) {
+  Rng rng(103);
+  const Matrix base = make_matrix(6, 5, rng, 1.0f);
+  const Adapter adapter = make_adapter(6, 5, 2, 4.0, 1.5, rng);
+  const std::int64_t tokens = 7;
+  std::vector<float> x(static_cast<std::size_t>(tokens * base.cols));
+  for (float& value : x) value = rng.symmetric() * 1.5f;
+  auto y = zethus::lora::branch(base, adapter, x.data(), tokens);
+  ZT_REQUIRE_OK(y);
+  ZT_REQUIRE_EQ(y.value().size(), static_cast<std::size_t>(tokens * base.rows));
+
+  // the definition again, in double: W0 x + factor * B (A x)
+  const double factor = adapter.alpha / static_cast<double>(adapter.rank) * adapter.strength;
+  double worst = 0.0;
+  for (std::int64_t token = 0; token < tokens; ++token) {
+    for (std::int64_t o = 0; o < base.rows; ++o) {
+      double base_sum = 0.0;
+      for (std::int64_t c = 0; c < base.cols; ++c) {
+        base_sum += static_cast<double>(base.values[static_cast<std::size_t>(o * base.cols + c)]) *
+                    static_cast<double>(x[static_cast<std::size_t>(token * base.cols + c)]);
+      }
+      double branch_sum = 0.0;
+      for (std::int64_t r = 0; r < adapter.rank; ++r) {
+        double down = 0.0;
+        for (std::int64_t c = 0; c < base.cols; ++c) {
+          down += static_cast<double>(adapter.a.values[static_cast<std::size_t>(r * base.cols + c)]) *
+                  static_cast<double>(x[static_cast<std::size_t>(token * base.cols + c)]);
+        }
+        branch_sum += static_cast<double>(adapter.b.values[static_cast<std::size_t>(o * adapter.rank + r)]) * down;
+      }
+      const double want = base_sum + factor * branch_sum;
+      const double got = static_cast<double>(y.value()[static_cast<std::size_t>(token * base.rows + o)]);
+      worst = std::max(worst, std::fabs(got - want) / std::max(1.0, std::fabs(want)));
+    }
+  }
+  std::printf("    [lora] branch against its double definition over %lld tokens: max relative error %.3e\n",
+              static_cast<long long>(tokens), worst);
+  ZT_CHECK(worst <= 1e-6);
+}
+
+ZT_TEST(lora_math, a_zero_adapter_or_a_zero_strength_leaves_the_branch_as_the_base_product) {
+  Rng rng(107);
+  const Matrix base = make_matrix(4, 3, rng, 1.0f);
+  std::vector<float> x(static_cast<std::size_t>(2 * base.cols));
+  for (float& value : x) value = rng.symmetric();
+  Adapter adapter = make_adapter(4, 3, 2, 4.0, 0.0, rng);  // strength 0
+  auto y = zethus::lora::branch(base, adapter, x.data(), 2);
+  ZT_REQUIRE_OK(y);
+  // the plain product, computed here
+  for (std::int64_t token = 0; token < 2; ++token) {
+    for (std::int64_t o = 0; o < base.rows; ++o) {
+      float sum = 0.0f;
+      for (std::int64_t c = 0; c < base.cols; ++c) {
+        sum += base.values[static_cast<std::size_t>(o * base.cols + c)] * x[static_cast<std::size_t>(token * base.cols + c)];
+      }
+      ZT_CHECK_EQ(y.value()[static_cast<std::size_t>(token * base.rows + o)], sum);
+    }
+  }
+  // a negative strength is the branch subtracted, which the one-hot identity still holds
+  Adapter negative = make_adapter(4, 3, 2, 4.0, -1.0, rng);
+  auto merged = zethus::lora::apply(base, negative);
+  ZT_REQUIRE_OK(merged);
+  std::vector<float> one_hot(static_cast<std::size_t>(base.cols), 0.0f);
+  one_hot[1] = 1.0f;
+  auto column = zethus::lora::branch(base, negative, one_hot.data(), 1);
+  ZT_REQUIRE_OK(column);
+  for (std::int64_t row = 0; row < base.rows; ++row) {
+    ZT_CHECK_EQ(column.value()[static_cast<std::size_t>(row)],
+                merged.value().values[static_cast<std::size_t>(row * base.cols + 1)]);
+  }
+}
+
+ZT_TEST(lora_math, a_branch_over_no_activation_or_a_mismatched_adapter_is_refused) {
+  Rng rng(109);
+  const Matrix base = make_matrix(3, 4, rng, 1.0f);
+  const Adapter adapter = make_adapter(3, 4, 2, 4.0, 1.0, rng);
+  std::vector<float> x(static_cast<std::size_t>(4), 1.0f);
+  auto none = zethus::lora::branch(base, adapter, x.data(), 0);
+  ZT_CHECK(!none.ok());
+  auto null = zethus::lora::branch(base, adapter, nullptr, 1);
+  ZT_CHECK(!null.ok());
+  Adapter wrong = adapter;
+  wrong.b.rows = 2;  // the base has 3 rows
+  auto refused = zethus::lora::branch(base, wrong, x.data(), 1);
+  ZT_CHECK(!refused.ok());
+}
+
 // -------------------------------------------------------------------------------------------------- the base's storage
 
 ZT_TEST(lora_math, a_bf16_base_decodes_exactly) {

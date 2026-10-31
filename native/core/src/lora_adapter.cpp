@@ -187,6 +187,53 @@ Result<Matrix> apply(const Matrix& base, const Adapter& adapter) {
   return out;
 }
 
+Result<std::vector<float>> branch(const Matrix& base, const Adapter& adapter, const float* x, std::int64_t tokens) {
+  auto factor = peft_factor(adapter);
+  if (!factor) return std::move(factor).take_error();
+  const float factor_f = static_cast<float>(factor.value());
+  if (tokens <= 0) {
+    return make_error(Errc::InvalidArgument, strf("a branch over %lld activations is not one", static_cast<long long>(tokens)));
+  }
+  if (x == nullptr) return make_error(Errc::InvalidArgument, "the branch has no activations");
+  if (base.rows <= 0 || base.cols <= 0 || base.values.size() != static_cast<std::size_t>(base.rows * base.cols)) {
+    return make_error(Errc::InvalidArgument, "the base tensor's shape and its values disagree");
+  }
+  if (adapter.a.rows != adapter.rank || adapter.a.cols != base.cols ||
+      adapter.a.values.size() != static_cast<std::size_t>(adapter.a.rows * adapter.a.cols)) {
+    return make_error(Errc::InvalidArgument, "the adapter's A does not match the base's columns and its rank");
+  }
+  if (adapter.b.rows != base.rows || adapter.b.cols != adapter.rank ||
+      adapter.b.values.size() != static_cast<std::size_t>(adapter.b.rows * adapter.b.cols)) {
+    return make_error(Errc::InvalidArgument, "the adapter's B does not match the base's rows and its rank");
+  }
+  std::vector<float> out(static_cast<std::size_t>(tokens * base.rows), 0.0f);
+  std::vector<float> down(static_cast<std::size_t>(adapter.rank), 0.0f);
+  for (std::int64_t token = 0; token < tokens; ++token) {
+    const float* row = x + static_cast<std::int64_t>(token * base.cols);
+    // A x: one value per rank, summed over the input channels in ascending order.
+    for (std::int64_t r = 0; r < adapter.rank; ++r) {
+      float sum = 0.0f;
+      const float* a_row = adapter.a.values.data() + static_cast<std::size_t>(r * base.cols);
+      for (std::int64_t c = 0; c < base.cols; ++c) sum += a_row[static_cast<std::size_t>(c)] * row[c];
+      down[static_cast<std::size_t>(r)] = sum;
+    }
+    // y = W0 x + factor * B (A x): the base product first, then the branch, the factor applied to the branch's sum.
+    float* target = out.data() + static_cast<std::size_t>(token * base.rows);
+    for (std::int64_t o = 0; o < base.rows; ++o) {
+      const float* w_row = base.values.data() + static_cast<std::size_t>(o * base.cols);
+      float base_sum = 0.0f;
+      for (std::int64_t c = 0; c < base.cols; ++c) base_sum += w_row[static_cast<std::size_t>(c)] * row[c];
+      float branch_sum = 0.0f;
+      const float* b_row = adapter.b.values.data() + static_cast<std::size_t>(o * adapter.rank);
+      for (std::int64_t r = 0; r < adapter.rank; ++r) {
+        branch_sum += b_row[static_cast<std::size_t>(r)] * down[static_cast<std::size_t>(r)];
+      }
+      target[static_cast<std::size_t>(o)] = base_sum + factor_f * branch_sum;
+    }
+  }
+  return out;
+}
+
 Result<std::vector<std::uint16_t>> encode_bf16(const Matrix& matrix) {
   if (matrix.values.size() != static_cast<std::size_t>(matrix.rows * matrix.cols)) {
     return make_error(Errc::InvalidArgument, "the tensor's shape and its values disagree");

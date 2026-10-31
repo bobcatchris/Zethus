@@ -53,6 +53,14 @@ Result<Matrix> decode(const std::uint8_t* data, std::int64_t rows, std::int64_t 
 // W_eff = W_0 + factor * B A, in float32. Refuses a rank, an `in` or an `out` the adapter and the base disagree about.
 Result<Matrix> apply(const Matrix& base, const Adapter& adapter);
 
+// The unmerged form of the same adapter: y = W_0 x + factor * B (A x), for `tokens` activations of `in` channels,
+// returned as [tokens, out] row-major. It is the branch a checkpoint that streams int8 weights applies beside its
+// product, because merging into an int8 weight rounds a delta smaller than half a step back onto the base value and the
+// adapter disappears (Z-179, measured on the real files). This is the host reference for that path: with a one-hot
+// activation it reproduces `apply`'s column exactly, which is how the two are held together. `x` is [tokens, in]; the
+// arithmetic is float32 with the branch summed over the rank in ascending order, and the same factor `apply` uses.
+Result<std::vector<float>> branch(const Matrix& base, const Adapter& adapter, const float* x, std::int64_t tokens);
+
 // bf16 out: one rounding per element (round to nearest even), which is how a patched weight reaches a bf16 model.
 Result<std::vector<std::uint16_t>> encode_bf16(const Matrix& matrix);
 
