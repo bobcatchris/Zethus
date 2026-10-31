@@ -2445,7 +2445,9 @@ _hybrid_last_family: dict = {"family": None}
 # Temp/ipc_text_cache/<family>/<key16>/ (survives worker restarts, unlike the Tier-1 RAM
 # state) lets a seed sweep over one prompt - the common Studio case - skip the encoder
 # entirely: a hit links the cached files into the job's staging dir.
-TEXT_CACHE_VERSION = "1"          # bump to invalidate every entry (a spec/staging change)
+TEXT_CACHE_VERSION = "2"          # bump to invalidate every entry; "2" = the JSON-canonical
+# key (QA 033d5d6 find 2: the unescaped "|"-join made "a|b"/"c" and "a"/"b|c" collide - a
+# hit would have served another job's text embeddings)
 
 
 def _text_cache_dir(root, family: str, key: str):
@@ -2464,13 +2466,15 @@ def _text_cache_key(family: str, prompt: str, negative: str, camera_motion: str 
                     presentations=()) -> str:
     """The entry key: everything the staged text bytes depend on, and nothing else.
     ``presentations`` are the H3 conditioning frames shown to the encoder (hash by
-    content, so an edited conditioning image invalidates)."""
+    content, so an edited conditioning image invalidates). The parts ride in a JSON
+    canonical form (QA 033d5d6 find 2): an unescaped separator is not injective -
+    ``("a|b", "c")`` and ``("a", "b|c")`` must never share an entry."""
     import hashlib
     import numpy as np
-    parts = [TEXT_CACHE_VERSION, family, prompt, negative, camera_motion]
-    for presentation in presentations or ():
-        parts.append(hashlib.sha256(np.ascontiguousarray(presentation).tobytes()).hexdigest())
-    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:16]
+    payload = json.dumps([TEXT_CACHE_VERSION, family, prompt, negative, camera_motion,
+                          [hashlib.sha256(np.ascontiguousarray(p).tobytes()).hexdigest()
+                           for p in (presentations or ())]], separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
 def _link_or_copy(src, dst) -> None:
