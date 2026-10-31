@@ -243,6 +243,27 @@ def denoise_ms(receipt: dict) -> float | None:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
+def denoise_metric(receipt: dict) -> tuple[float | None, str]:
+    """The denoise figure and where it came from - or why there is none.
+
+    `timing.denoise_ms` is the engine's own denoise phase total: run_generation_test.py merges `result.timing` into the
+    receipt (its lines 954-956), so the field is the worker's phase account, not arithmetic over step events. Two
+    neighbouring fields are **not** that number and must never stand in for it (Cursor's 15:28 letter, and Z-262 for the
+    soak): `denoise_span_s` runs from the first text-encoder layer to the last VAE tile - 44.11 s where the denoising
+    group was 16.19 s on the Z-247 recipe job - and `steady_step_ms` is over every `step_progress` event, 14 of them for
+    a 4-step job because the encoder's layers and the VAE's tiles report through the same event. A receipt with neither
+    the phase total nor a way to slice the denoising group is refused, not measured on the span.
+    """
+    phase = denoise_ms(receipt)
+    if phase is not None:
+        return phase, "timing.denoise_ms (the engine's denoise phase total)"
+    span = nested(receipt, "timing", "denoise_span_s")
+    if isinstance(span, (int, float)) and not isinstance(span, bool):
+        return None, (f"no timing.denoise_ms; the receipt offers only denoise_span_s = {span} s, which runs from the "
+                      f"first text-encoder layer to the last VAE tile and is not the denoising time (Z-262's shape)")
+    return None, "no timing.denoise_ms and no span: the run has no denoise figure at all"
+
+
 def steady_step_ms(receipt: dict) -> float | None:
     value = nested(receipt, "timing", "steady_step_ms")
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
@@ -700,6 +721,9 @@ def judge_run(record: dict, row: dict, receipts_root: Path = ROOT, *, claim: dic
     # set's own bar (at least five quotable measured runs) is what refuses an unquotable distribution.
     checks.append(check("the step time is quotable (its machine-load stamp is on the receipt)", True if quotable else None, why))
     checks.extend(memory_trace_checks(receipt))
+    # The speed metric's own provenance: the engine's denoise phase total, never the span or an all-step-events mean.
+    metric_value, metric_why = denoise_metric(receipt)
+    checks.append(check("the denoise figure is the engine's denoise phase total", metric_value is not None, metric_why))
     checks.extend(request_identity(receipt, row))
     tie = record.get("tie") or {}
     checks.append(check("gate 14: the set is this run's", tie.get("held") is True, str(tie.get("detail") or "no tie recorded")))
@@ -811,7 +835,13 @@ def judge_set(plan: dict, row: dict, baseline: dict, records: list[dict], condit
         drift = 100.0 * (series[-1] - series[0]) / series[0]
     stats = {
         "runs_attempted": len(measured), "runs_quotable": len(quotable), "warmups": len(warmups),
-        "metric": plan["metrics"]["primary"], "cv_definition": plan["metrics"]["cv_definition"],
+        "metric": plan["metrics"]["primary"],
+        "metric_source": "timing.denoise_ms (the engine's denoise phase total, merged from result.timing)",
+        "secondary_note": ("steady_step_ms is recorded for continuity with the older vocabulary and is NOT judged: it is "
+                           "over every step_progress event, so it includes the text encoder's layers and the VAE's tiles "
+                           "(14 events for a 4-step job on the Z-247 recipe; Z-262). denoise_span_s is refused outright - "
+                           "it runs from the first text layer to the last VAE tile."),
+        "cv_definition": plan["metrics"]["cv_definition"],
         "denoise_ms": series, "denoise_mean_ms": m, "denoise_sd_ms": population_sd(series), "cv_pct": cv,
         "denoise_min_ms": min(series) if series else None, "denoise_max_ms": max(series) if series else None,
         "steady_step_ms": steady, "steady_step_mean_ms": mean(steady),
@@ -1284,8 +1314,9 @@ class StatSuite:
         if receipt_path and Path(str(receipt_path)).is_file():
             record["receipt_sha256"] = sha256_file(Path(str(receipt_path)))
         record["spill"] = spill_of(receipt) if receipt else {"complete": False, "judged_mb": None, "raw_process_mb": None}
-        record["figures"] = {"denoise_ms": denoise_ms(receipt), "steady_step_ms": steady_step_ms(receipt),
-                             "end_to_end_s": end_to_end_s(receipt)}
+        metric_value, metric_source = denoise_metric(receipt) if receipt else (None, "no receipt")
+        record["figures"] = {"denoise_ms": metric_value, "denoise_source": metric_source,
+                             "steady_step_ms": steady_step_ms(receipt), "end_to_end_s": end_to_end_s(receipt)}
         record["finiteness"] = latent_finiteness(receipt, self.receipts_root) if receipt else {"non_finite": None, "verified": 0, "unverified": 0}
         quotable, why = cpu_quotable(receipt) if receipt else (False, "no receipt")
         record["quotable"] = quotable
@@ -2088,6 +2119,24 @@ def self_test() -> int:
     check("self-test: a receipt altered after the fact is caught by its digest, and the set refuses to be re-judged",
           not verdict2 and any("byte-for-byte" in c.name and c.ok is False for c in rchecks2),
           next((c.detail[:120] for c in rchecks2 if c.ok is False), "not caught"))
+
+    # 14c. the speed metric's provenance: the phase total, never the span
+    runner = FakeRunner(FakeClock(), [55_000] * 2 + [50_000] * 5)
+
+    def span_only(receipt_dict, text):
+        receipt_dict["timing"].pop("denoise_ms", None)
+        receipt_dict["timing"]["denoise_span_s"] = 44.11
+    runner.mutate = span_only
+    receipt, _ = run_suite(plan, row, runner)
+    check("self-test: a receipt offering only denoise_span_s is refused, naming the span (Z-262's shape)",
+          receipt["verdict"] == "FAILED" and any("denoise_span_s = 44.11" in r for r in receipt["reasons"]),
+          next((r[:150] for r in receipt["reasons"] if "denoise" in r), "not refused"))
+    runner = FakeRunner(FakeClock(), [55_000] * 2 + [50_000] * 5)
+    receipt, _ = run_suite(plan, row, runner)
+    check("self-test: the metric's source is recorded with the statistic",
+          "timing.denoise_ms" in (receipt["stats"].get("metric_source") or "")
+          and "NOT judged" in (receipt["stats"].get("secondary_note") or ""),
+          str(receipt["stats"].get("metric_source"))[:120])
 
     failures = ok.count(False)
     for key in list(os.environ):

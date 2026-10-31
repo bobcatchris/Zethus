@@ -49,6 +49,14 @@ def near(a: float | None, b: float, tol: float = 1e-9) -> bool:
     return a is not None and abs(a - b) <= tol
 
 
+def nested_get(obj, *path):
+    for key in path:
+        if not isinstance(obj, dict):
+            return None
+        obj = obj.get(key)
+    return obj
+
+
 # ======================================================================================== fakes (the self-test's, reused)
 
 def fake_receipt(denoise: float, spill: float = 0.0, raw: float = 120.0, digests: tuple[str, str] = ("a" * 64, "b" * 64),
@@ -624,6 +632,36 @@ def mutants(tmp: Path) -> None:
         check("M17 (the applied profile not judged) is caught: a Profile 2 gateway is refused only by the real check",
               honest["verdict"] == "FAILED" and any("applied memory profile" in r for r in honest["reasons"])
               and mutant == "QUALIFIED",
+              f"real {honest['verdict']}, mutant {mutant}")
+
+        # M18: the speed metric falling back to the span (Z-262's shape): a receipt with no denoise phase total is
+        # then measured on denoise_span_s, which runs from the first text layer to the last VAE tile.
+        real_metric = S.denoise_metric
+
+        def span_runner(tmpdir: Path) -> Runner:
+            run = Runner(tmpdir, base_series)
+            inner = run.run
+
+            def no_phase_total(row_, tag, timeout_s):
+                result = inner(row_, tag, timeout_s)
+                result.receipt["timing"].pop("denoise_ms", None)
+                result.receipt["timing"]["denoise_span_s"] = 44.11
+                Path(str(result.receipt_path)).write_text(json.dumps(result.receipt), encoding="utf-8")
+                os.utime(str(result.receipt_path), (run.clock.now() - 1, run.clock.now() - 1))
+                return result
+            run.run = no_phase_total
+            return run
+        suite18 = S.StatSuite(plan, make_env(sub, span_runner(sub / "m18")), sub / "out_m18", receipts_root=sub, write=False)
+        honest = suite18.run_set(row)
+        try:
+            S.denoise_metric = lambda receipt: (float(nested_get(receipt, "timing", "denoise_span_s") or 0.0) or None,
+                                                "mutant: the span")
+            suite18b = S.StatSuite(plan, make_env(sub, span_runner(sub / "m18b")), sub / "out_m18b", receipts_root=sub, write=False)
+            mutant = suite18b.run_set(row)["verdict"]
+        finally:
+            S.denoise_metric = real_metric
+        check("M18 (the span standing in for the denoise phase total) is caught: a span-only set qualifies only under the mutant",
+              honest["verdict"] == "FAILED" and any("denoise_span_s" in r for r in honest["reasons"]) and mutant == "QUALIFIED",
               f"real {honest['verdict']}, mutant {mutant}")
 
         # M11: the set's verdict returned without reading the runs (a verdict that cannot fail).
