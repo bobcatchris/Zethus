@@ -51,6 +51,12 @@ export interface ShotTiming {
   stepSource: "reported" | "converged" | null;
   /** Steps the run took, when it said. */
   stepCount: number | null;
+  /**
+   * How many numeric samples the job's step history carried. Equal to `stepCount` when the history is one sample
+   * per step; different when the emitter stamped a duration on events that are not diffusion steps (see
+   * `stepHistoryNote`). Null when the job reported no history at all.
+   */
+  stepSamples: number | null;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -132,15 +138,34 @@ export function readShotTiming(source: unknown): ShotTiming | null {
 
   // the converged figure wins when the history is there; a single reported step is still a measurement
   const times = stepTimesOf(wire);
-  const converged = convergedStepSeconds(times);
+  const declared = num(timing.steps) ?? num(result.steps);
+  const stepCount = declared !== null && declared > 0 ? declared : times.length > 0 ? times.length : null;
+  // A history is only a per-step history when it has one sample per step. On the legacy worker path the emitter
+  // stamps `step_time_s` on every `step_progress`, the text-encode and VAE-decode chunks included
+  // (engine_bridge.py:1916), so a 4-step wan22 run arrives as 14 samples and a median of that tail is a median of
+  // phase chunks. The H3/ltx25 path leaves those entries null and this guard never fires for it. Where the two
+  // disagree the receipt prints no per-step figure rather than a diluted one - the same rule as a missing phase.
+  const historyIsPerStep = stepCount === null || times.length === stepCount;
+  const converged = historyIsPerStep ? convergedStepSeconds(times) : null;
   const single = num(timing.step_time_s) ?? num(wire.step_time_s) ?? num(result.step_time_s);
-  const stepSeconds = converged ?? single;
+  const stepSeconds = converged ?? (historyIsPerStep ? single : null);
   const stepSource: ShotTiming["stepSource"] =
-    converged !== null ? "converged" : single !== null ? "reported" : null;
-  const stepCount = num(timing.steps) ?? num(result.steps) ?? (times.length > 0 ? times.length : null);
+    converged !== null ? "converged" : stepSeconds !== null ? "reported" : null;
 
-  if (phases.length === 0 && stepSeconds === null) return null;
-  return { phases, totalMs, jobWallMs, firstStepMs, dispatchToStartedMs, stepSeconds, stepSource, stepCount };
+  // A history that was read but refused a figure is still worth returning: the receipt draws the reason for it.
+  // Only a job with nothing to say at all (a still, a cancelled run, an older gateway) reads as null.
+  if (phases.length === 0 && stepSeconds === null && times.length === 0) return null;
+  return {
+    phases,
+    totalMs,
+    jobWallMs,
+    firstStepMs,
+    dispatchToStartedMs,
+    stepSeconds,
+    stepSource,
+    stepCount,
+    stepSamples: times.length > 0 ? times.length : null,
+  };
 }
 
 /**
@@ -159,8 +184,17 @@ export function withLiveSteps(timing: ShotTiming | null, stepTimes: readonly num
     stepSeconds: null,
     stepSource: null,
     stepCount: null,
+    stepSamples: null,
   };
-  return { ...base, stepSeconds: converged, stepSource: "converged", stepCount: stepTimes.length };
+  // The live history is one sample per step it has seen, so its own length is the honest denominator here; the
+  // job's declared count is only known when it ends.
+  return {
+    ...base,
+    stepSeconds: converged,
+    stepSource: "converged",
+    stepCount: stepTimes.length,
+    stepSamples: stepTimes.length,
+  };
 }
 
 /**
@@ -248,6 +282,23 @@ export function formatMs(ms: number): string {
 /** "12.05 s/step": the converged figure with the unit the HUD uses. */
 export function formatStepSeconds(seconds: number): string {
   return `${seconds.toFixed(2)} s/step`;
+}
+
+/**
+ * Why a receipt has no per-step figure: the job's history carried a different number of samples than the steps it
+ * declared, so the samples are not one-per-step and no median of them means "s/step". Null when there is nothing
+ * to explain (a matching history, or no history at all).
+ *
+ * The case this exists for: the legacy worker path stamps `step_time_s` on every `step_progress` event, the
+ * text-encode and VAE-decode chunks included, so the Z-247 wan22 run reports 14 samples for 4 steps and the four
+ * denoise entries are 11.47 / 6.77 / 6.33 / 5.53 s while the panel's median of the tail would have printed 3.34 s.
+ */
+export function stepHistoryNote(timing: ShotTiming): string | null {
+  if (timing.stepSeconds !== null) return null;
+  const samples = timing.stepSamples;
+  const steps = timing.stepCount;
+  if (samples === null || steps === null || samples === steps) return null;
+  return `${samples} step samples for a ${steps}-step run: the history carries the encode and decode chunks too, so no per-step figure is read from it`;
 }
 
 /**
