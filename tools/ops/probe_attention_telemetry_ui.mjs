@@ -1669,17 +1669,40 @@ const receiptDir = path.join(root, "outputs", "receipts");
 const loraReceipts = fs.existsSync(receiptDir)
   ? fs.readdirSync(receiptDir).filter((f) => /_lora_route_truth_probe\.json$/.test(f)).sort()
   : [];
+// The newest receipt is not always the one that measured this: a run whose live groups were skipped (the core
+// would not serve) writes a receipt with only `detail.u1b_verdicts`. Asserting against that table is asserting
+// against `{}` - two reds that say the split is wrong when nothing measured the split. Take the newest receipt
+// that actually carries the table, and name the ones that did not.
+const withTable = [];
+for (const f of [...loraReceipts].reverse()) {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(receiptDir, f), "utf8"));
+    const t = j?.detail?.every_adapter_against_ltx25_distilled;
+    if (t && Object.keys(t).length > 0) withTable.push({ file: f, table: t });
+  } catch {
+    /* an unreadable receipt is not a measurement either */
+  }
+}
 if (loraReceipts.length === 0) {
   console.log("NOTE  no lora_route_truth receipt on disk (outputs/ is gitignored), so the 37/2 split was not re-measured");
+} else if (withTable.length === 0) {
+  console.log(
+    `NOTE  ${loraReceipts.length} lora_route_truth receipt(s) on disk, none carrying detail.every_adapter_against_ltx25_distilled, so the 37/2 split was not re-measured`
+  );
 } else {
-  const latest = JSON.parse(fs.readFileSync(path.join(receiptDir, loraReceipts[loraReceipts.length - 1]), "utf8"));
-  const table = latest?.detail?.every_adapter_against_ltx25_distilled ?? {};
+  const { file: receiptFile, table } = withTable[0];
+  const skipped = loraReceipts.length - 1 - loraReceipts.indexOf(receiptFile);
+  if (skipped > 0) {
+    console.log(
+      `NOTE  the ${skipped} newer receipt(s) carry no full adapter table (live groups skipped), so the split is read from ${receiptFile}`
+    );
+  }
   const refusedIds = Object.entries(table)
     .filter(([, row]) => row?.inspect_adapter === "refused")
     .map(([id]) => id);
   const fitsCount = Object.values(table).filter((row) => row?.inspect_adapter === "fits").length;
   check(
-    `the receipt's split is 37 fit / ${refusedIds.length} refused of ${Object.keys(table).length}`,
+    `the receipt's split is 37 fit / ${refusedIds.length} refused of ${Object.keys(table).length} (${receiptFile})`,
     fitsCount === 37 && Object.keys(table).length === 88,
     `fits ${fitsCount} · total ${Object.keys(table).length}`
   );
