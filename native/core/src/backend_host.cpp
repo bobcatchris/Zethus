@@ -658,6 +658,7 @@ Buffer& Buffer::operator=(Buffer&& other) noexcept {
   if (this != &other) {
     if (owner_ != nullptr && owner_->ctx != nullptr && handle_ != 0) {
       (void)owner_->plugin->api->buffer_free(owner_->ctx, handle_, nullptr);
+      count_release(owner_, size_);
     }
     owner_ = std::move(other.owner_);
     handle_ = other.handle_;

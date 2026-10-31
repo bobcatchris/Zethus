@@ -109,6 +109,70 @@ AllocationStats stats(Context& ctx) { return ctx.allocation_stats(); }
 
 }  // namespace
 
+// The cases below judge the counters by their absolute values. The two chain cases above compare two snapshots of the same counter, so a counter that never
+// moves (the live bytes, the high-water mark, the explicit free() path) passes them: QA's mutants H2, H3, H9, H12 and H13 of Z-242 survived exactly that.
+ZT_TEST(veda_chain_memory, the_counters_count_every_allocation_and_every_release_of_both_kinds) {
+  zethus::Result<Plugin> plugin = load_mock_plugin();
+  if (!plugin) ZT_SKIP(std::string("the mock plugin is not built here: ") + plugin.error().message);
+  zethus::Result<Context> created = plugin.value().create_context(0);
+  if (!created) ZT_SKIP(std::string("no context: ") + created.error().message);
+  Context& ctx = created.value();
+
+  const AllocationStats start = ctx.allocation_stats();
+  ZT_CHECK_EQ(start.allocations, 0u);
+  ZT_CHECK_EQ(start.frees, 0u);
+  ZT_CHECK_EQ(start.live_bytes, 0u);
+  ZT_CHECK_EQ(start.live_buffers, 0u);
+  ZT_CHECK_EQ(start.peak_live_bytes, 0u);
+  ZT_CHECK_EQ(start.peak_live_buffers, 0u);
+
+  {
+    auto a = ctx.allocate(1024);
+    auto b = ctx.allocate(4096);
+    if (!a || !b) zt::fatal(__FILE__, __LINE__, "allocate failed");
+    const AllocationStats two = ctx.allocation_stats();
+    ZT_CHECK_EQ(two.allocations, 2u);
+    ZT_CHECK_EQ(two.frees, 0u);
+    ZT_CHECK_EQ(two.live_bytes, 5120u);
+    ZT_CHECK_EQ(two.live_buffers, 2u);
+    ZT_CHECK_EQ(two.peak_live_bytes, 5120u);
+    ZT_CHECK_EQ(two.peak_live_buffers, 2u);
+
+    // An explicit free() is one release, and the destructor of the emptied buffer must not count it a second time.
+    ZT_CHECK(a.value().free().ok());
+    const AllocationStats one = ctx.allocation_stats();
+    ZT_CHECK_EQ(one.frees, 1u);
+    ZT_CHECK_EQ(one.live_bytes, 4096u);
+    ZT_CHECK_EQ(one.live_buffers, 1u);
+    ZT_CHECK_EQ(one.peak_live_bytes, 5120u);  // a high-water mark does not come back down
+    ZT_CHECK_EQ(one.peak_live_buffers, 2u);
+  }  // a's destructor finds it already freed; b's counts the one release
+
+  const AllocationStats end = ctx.allocation_stats();
+  ZT_CHECK_EQ(end.allocations, 2u);
+  ZT_CHECK_EQ(end.frees, 2u);
+  ZT_CHECK_EQ(end.live_bytes, 0u);
+  ZT_CHECK_EQ(end.live_buffers, 0u);
+  ZT_CHECK_EQ(end.peak_live_bytes, 5120u);
+  ZT_CHECK_EQ(end.peak_live_buffers, 2u);
+}
+
+ZT_TEST(veda_chain_memory, overwriting_a_live_buffer_by_move_assignment_counts_the_release) {
+  zethus::Result<Plugin> plugin = load_mock_plugin();
+  if (!plugin) ZT_SKIP(std::string("the mock plugin is not built here: ") + plugin.error().message);
+  zethus::Result<Context> created = plugin.value().create_context(0);
+  if (!created) ZT_SKIP(std::string("no context: ") + created.error().message);
+  Context& ctx = created.value();
+  auto a = ctx.allocate(1024);
+  auto b = ctx.allocate(2048);
+  if (!a || !b) zt::fatal(__FILE__, __LINE__, "allocate failed");
+  a.value() = std::move(b.value());  // the old 1024-byte buffer is freed here
+  const AllocationStats s = ctx.allocation_stats();
+  ZT_CHECK_EQ(s.live_buffers, 1u);
+  ZT_CHECK_EQ(s.live_bytes, 2048u);
+  ZT_CHECK_EQ(s.frees, 1u);
+}
+
 ZT_TEST(veda_chain_memory, a_chain_of_runs_over_the_same_plan_allocates_nothing_per_run) {
   zethus::Result<Plugin> plugin = load_mock_plugin();
   if (!plugin) ZT_SKIP(std::string("the mock plugin is not built here: ") + plugin.error().message);

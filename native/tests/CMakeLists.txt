@@ -259,6 +259,14 @@ zethus_add_test(mock_fault_test
     LIBS zethus_backend_host zethus_formats
     DEPENDS zethus_backend_mock)
 
+# Z-242: does a chain of tile-order runs give its buffers back? Host side, through the mock plugin, on the host wrapper's
+# own allocation counters - the high-water mark settles and the live total returns to baseline, or the chain leaks.
+zethus_add_test(veda_chain_memory_test
+    SOURCES backends/veda_chain_memory_test.cpp
+    LIBS zethus_backend_kit zethus_backend_host zethus_formats
+    DEPENDS zethus_backend_mock
+    TIMEOUT 300)
+
 if(ZETHUS_ENABLE_HIP)
   # What the AMD plugin answers without a GPU: its description, its implementation list, the static half
   # of the conformance suite. Pins the vendor search path at an empty directory, so it cannot reach a GPU.
@@ -436,14 +444,6 @@ if(ZETHUS_ENABLE_HIP)
       GPU
       TIMEOUT 900)
   target_compile_definitions(h3_veda_hip_test PRIVATE ZETHUS_H3_VEDA_HIP=1)
-
-  # Z-242: does a chain of tile-order runs give its buffers back? Host side, through the mock plugin, on the host wrapper's
-  # own allocation counters - the high-water mark settles and the live total returns to baseline, or the chain leaks.
-  zethus_add_test(veda_chain_memory_test
-      SOURCES backends/veda_chain_memory_test.cpp
-      LIBS zethus_backend_kit zethus_backend_host zethus_formats
-      DEPENDS zethus_backend_mock
-      TIMEOUT 300)
 
   # Z-179: the unmerged adapter branch on the card (t = x A^T, then dst += factor * (t B^T) with beta = 1) against
   # `zethus::lora::branch()` on the host, plus a factor of zero leaving the finished product bit-identical. No checkpoint,
