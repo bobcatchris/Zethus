@@ -141,6 +141,24 @@ struct Ltx25JointModel::Impl {
     return choice != Choice::Recreate;
   }
 
+  // Set when a pass found no room for the standby weights: an Auto model does not try to stream again (see run).
+  bool stream_ahead_refused{false};
+
+  // Whether a forward streams its blocks ahead (BlockOptions::StreamAhead): the option, else the diagnostic environment variable, else Auto (read
+  // at every forward, like the residency).
+  BlockOptions::StreamAhead stream_ahead_choice() const {
+    using Choice = BlockOptions::StreamAhead;
+    Choice choice = options.stream_ahead;
+    if (choice == Choice::Auto) {
+      if (const char* text = std::getenv("ZETHUS_LTX_PIPELINE"); text != nullptr) {
+        const std::string_view named(text);
+        if (named == "off" || named == "0") choice = Choice::Off;
+        if (named == "on") choice = Choice::On;
+      }
+    }
+    return choice;
+  }
+
   // What a stream hands the cross attention of every block for the pass.
   struct CrossConditioning {
     std::vector<float> scale_shift;  // [4 * width]
@@ -214,7 +232,126 @@ struct Ltx25JointModel::Impl {
   }
 
   Result<JointResult> run(const JointInputs& in, bool capture, const JointCancelFn* cancel);
+
+  // The three weight sources of block `index`.
+  struct BlockSources {
+    std::unique_ptr<BlockWeightSource> video;
+    std::unique_ptr<BlockWeightSource> audio;
+    std::unique_ptr<CrossWeightSource> cross;
+  };
+  Result<BlockSources> sources_of(std::uint32_t index) {
+    const std::string what = strf("block %u", index);
+    Result<std::unique_ptr<BlockWeightSource>> video_source = source->stream(Stream::Video).block(index);
+    if (!video_source) return stage_error(what.c_str(), std::move(video_source).take_error());
+    Result<std::unique_ptr<BlockWeightSource>> audio_source = source->stream(Stream::Audio).block(index);
+    if (!audio_source) return stage_error(what.c_str(), std::move(audio_source).take_error());
+    Result<std::unique_ptr<CrossWeightSource>> cross_source = source->cross_block(index);
+    if (!cross_source) return stage_error(what.c_str(), std::move(cross_source).take_error());
+    BlockSources out;
+    out.video = std::move(video_source).value();
+    out.audio = std::move(audio_source).value();
+    out.cross = std::move(cross_source).value();
+    return out;
+  }
+
+  // The blocks of a pass streamed ahead (BlockOptions::StreamAhead, Ltx25JointBlock's streaming): the resident block's weights for block i + 1 are
+  // queued to the device while block i runs, and the two streams stay on the device from one block to the next. `block0_in_place`: the resident
+  // block was made for block 0 just now, and holds its weights. Whatever is queued on the device is waited for before an error is returned.
+  Status stream_blocks(JointBlockInputs& inputs, bool block0_in_place, std::vector<float>& video_x, std::vector<float>& audio_x, JointResult& result,
+                       const JointCancelFn* cancel);
 };
+
+Status Ltx25JointModel::Impl::stream_blocks(JointBlockInputs& inputs, bool block0_in_place, std::vector<float>& video_x,
+                                            std::vector<float>& audio_x, JointResult& result, const JointCancelFn* cancel) {
+  const auto now = [] { return std::chrono::steady_clock::now(); };
+  const auto since = [](std::chrono::steady_clock::time_point from) {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count();
+  };
+  const std::uint32_t blocks = dims.video.layers;
+  const std::uint32_t window = prefault_window();
+  Ltx25JointBlock& block = *resident;
+  const auto fail = [this, &inputs](Error e) -> Status {
+    (void)ctx->synchronize();  // the copies and the work queued behind them are done before the caller hears of the error
+    // the inputs go back as the caller made them (the streams in host memory, every upload waited for), for the pass that starts over on the
+    // reload path
+    for (BlockInputs* side : {&inputs.video, &inputs.audio}) {
+      side->x_on_device = side->context_on_device = side->tables_on_device = false;
+      side->async_uploads = false;
+      side->uploads_after_mark = 0;
+    }
+    inputs.video_cross.tables_on_device = inputs.audio_cross.tables_on_device = false;
+    return e;
+  };
+
+  std::uint64_t activated = 0;  // the mark taken after the last activation: what the next block's weight copies wait for
+  std::uint64_t flushed = 0;    // the mark taken after the last block was queued: what the next block's small uploads wait for (0: nothing is queued)
+  for (std::uint32_t i = 0; i < blocks; ++i) {
+    if (cancel != nullptr && (*cancel)()) return fail(make_error(Errc::Cancelled, "cancelled"));
+    const std::string what = strf("block %u", i);
+    // The sources are read a block ahead of the block that runs, and the pages of the blocks that come are made ready a window ahead of that.
+    if (window != 0) hint_blocks(i + 2 + window);
+
+    // ---- block i's weights become the block's: the first block of a pass is queued now (the device is idle, there is nothing for its copy to wait
+    // for), the others were queued while the block before ran
+    auto started = now();
+    if (i > 0 || !block0_in_place) {
+      if (i == 0) {
+        Result<BlockSources> first = sources_of(0);
+        if (!first) return fail(std::move(first).take_error());
+        if (Status s = block.prefetch(*first.value().video, *first.value().audio, *first.value().cross, 0, cancel); !s.ok()) {
+          return fail(stage_error(what.c_str(), std::move(s).take_error()));
+        }
+      }
+      if (Status s = block.activate_prefetched(); !s.ok()) return fail(stage_error(what.c_str(), std::move(s).take_error()));
+    }
+    Result<std::uint64_t> mark = ctx->mark();  // everything the activation read is behind it
+    if (!mark) return fail(stage_error(what.c_str(), std::move(mark).take_error()));
+    activated = mark.value();
+    result.block_load_seconds += since(started);
+
+    // ---- block i's work is queued, and handed to the device
+    started = now();
+    const bool later = i > 0;
+    inputs.video.x = later ? std::span<const float>() : std::span<const float>(video_x);
+    inputs.audio.x = later ? std::span<const float>() : std::span<const float>(audio_x);
+    inputs.video.x_on_device = inputs.audio.x_on_device = later;
+    inputs.video.context_on_device = inputs.audio.context_on_device = later;
+    inputs.video.tables_on_device = inputs.audio.tables_on_device = later;
+    inputs.video_cross.tables_on_device = inputs.audio_cross.tables_on_device = later;
+    // the small uploads of the block (its modulation vectors, and for the first block the stream, the context and the tables) go up on the copy
+    // stream behind the block before, which reads the buffers they replace, and nothing in the block waits for them on the host
+    inputs.video.async_uploads = inputs.audio.async_uploads = true;
+    inputs.video.uploads_after_mark = inputs.audio.uploads_after_mark = flushed;
+    if (Status s = block.queue(inputs, cancel); !s.ok()) return fail(stage_error(what.c_str(), std::move(s).take_error()));
+    Result<std::uint64_t> handed = ctx->mark();  // the driver holds the launches until something submits them
+    if (!handed) return fail(stage_error(what.c_str(), std::move(handed).take_error()));
+    flushed = handed.value();
+    result.block_run_seconds += since(started);
+
+    // ---- block i + 1's weights go to the device while the device is on block i
+    if (i + 1 < blocks) {
+      started = now();
+      Result<BlockSources> next = sources_of(i + 1);
+      if (!next) return fail(std::move(next).take_error());
+      if (Status s = block.prefetch(*next.value().video, *next.value().audio, *next.value().cross, activated, cancel); !s.ok()) {
+        return fail(stage_error(strf("block %u", i + 1).c_str(), std::move(s).take_error()));
+      }
+      result.block_load_seconds += since(started);
+    }
+    if (i > 0 || !block0_in_place) ++result.blocks_streamed_ahead;
+
+    // ---- the wait; only the last block brings the streams back
+    started = now();
+    Result<JointBlockResult> done = block.finish(i + 1 == blocks);
+    if (!done) return fail(stage_error(what.c_str(), std::move(done).take_error()));
+    result.block_run_seconds += since(started);
+    if (i + 1 == blocks) {
+      video_x = std::move(done.value().video);
+      audio_x = std::move(done.value().audio);
+    }
+  }
+  return {};
+}
 
 Result<JointResult> Ltx25JointModel::Impl::run(const JointInputs& in, bool capture, const JointCancelFn* cancel) {
   // The cancel poll: asked before each block is loaded and run, and between the phases of each block.
@@ -266,7 +403,69 @@ Result<JointResult> Ltx25JointModel::Impl::run(const JointInputs& in, bool captu
   const bool keep_resident = resident_blocks();
   if (!keep_resident) resident.reset();  // a model switched to the reference path gives its block back
   const std::uint32_t window = prefault_window();
-  for (std::uint32_t i = 0; i < dims.video.layers; ++i) {
+
+  // what a block is given besides the stream (which changes from block to block, and stays on the device when the blocks stream ahead)
+  JointBlockInputs inputs;
+  inputs.video.tokens = in.video.tokens;
+  inputs.video.context_tokens = in.video.context_tokens;
+  inputs.video.context = in.video.context;
+  inputs.video.mod = vs.modulation;
+  inputs.video.prompt_mod = vs.prompt_modulation;
+  inputs.video.cos = vs.cos;
+  inputs.video.sin = vs.sin;
+  inputs.video.run_rows = vs.run_rows;
+  inputs.audio.tokens = in.audio.tokens;
+  inputs.audio.context_tokens = in.audio.context_tokens;
+  inputs.audio.context = in.audio.context;
+  inputs.audio.mod = as.modulation;
+  inputs.audio.prompt_mod = as.prompt_modulation;
+  inputs.audio.cos = as.cos;
+  inputs.audio.sin = as.sin;
+  inputs.audio.run_rows = as.run_rows;
+  inputs.video_cross = {video_cross.value().scale_shift, video_cross.value().gate, video_cross.value().cos, video_cross.value().sin};
+  inputs.audio_cross = {audio_cross.value().scale_shift, audio_cross.value().gate, audio_cross.value().cos, audio_cross.value().sin};
+
+  // ---- streaming ahead: where the block is resident, the backend decodes the checkpoint's int8 rows itself, and nothing asks for the blocks' stages
+  const BlockOptions::StreamAhead ahead_choice = stream_ahead_choice();
+  const bool ahead_insisted = ahead_choice == BlockOptions::StreamAhead::On;
+  bool ahead = keep_resident && !capture && ahead_choice != BlockOptions::StreamAhead::Off && (!stream_ahead_refused || ahead_insisted);
+  bool block0_in_place = false;
+  if (ahead && !resident) {
+    // The model's first forward: its block is made with block 0's weights, the way every forward made it before; the rest of the pass streams.
+    if (window != 0) hint_blocks(1 + window);
+    const auto load_started = std::chrono::steady_clock::now();
+    Result<BlockSources> first = sources_of(0);
+    if (!first) return std::move(first).take_error();
+    Result<Ltx25JointBlock> created = Ltx25JointBlock::create(*ctx, dims.video.block, dims.audio.block, dims.cross, act, *first.value().video,
+                                                              *first.value().audio, *first.value().cross, options, cancel);
+    if (!created) return stage_error("block 0", std::move(created).take_error());
+    resident.emplace(std::move(created).value());
+    block0_in_place = true;
+    result.block_load_seconds += since(load_started);
+  }
+  if (ahead && !resident->can_prefetch()) {
+    if (ahead_insisted) {
+      return make_error(Errc::Unsupported, "LTX 2.5 joint model: the blocks are to stream ahead (BlockOptions::stream_ahead, ZETHUS_LTX_PIPELINE=on) "
+                                           "and the backend has no DEQUANT_INT8 for the activation type");
+    }
+    ahead = false;
+    block0_in_place = false;  // the block holds block 0, and the reload below writes it again
+  }
+  if (ahead) {
+    Status streamed = stream_blocks(inputs, block0_in_place, video_x, audio_x, result, cancel);
+    if (!streamed.ok()) {
+      // A device (or a host) with no room for the standby weights, 0.4 GB of the card's memory and the staging ring's pinned host memory, runs the
+      // pass the other way and does not try again; nothing of the pass has been kept (the streams come back from the device only after the last
+      // block, and the block that held the standby set is given back with the rest of it). A pass that insisted is told.
+      if (streamed.error().code != Errc::OutOfMemory || ahead_insisted) return std::move(streamed).take_error();
+      stream_ahead_refused = true;
+      resident.reset();
+      ahead = false;
+      result.blocks_streamed_ahead = 0;
+    }
+  }
+
+  for (std::uint32_t i = 0; !ahead && i < dims.video.layers; ++i) {
     if (auto s = stop(); !s) return std::move(s).take_error();
     const std::string what = strf("block %u", i);
     // The pages of the blocks that come are made ready by the source's helper threads, a window of blocks ahead of the one loaded.
@@ -297,27 +496,8 @@ Result<JointResult> Ltx25JointModel::Impl::run(const JointInputs& in, bool captu
     result.block_load_seconds += since(load_started);
 
     const auto run_started = std::chrono::steady_clock::now();
-    JointBlockInputs inputs;
-    inputs.video.tokens = in.video.tokens;
-    inputs.video.context_tokens = in.video.context_tokens;
     inputs.video.x = video_x;
-    inputs.video.context = in.video.context;
-    inputs.video.mod = vs.modulation;
-    inputs.video.prompt_mod = vs.prompt_modulation;
-    inputs.video.cos = vs.cos;
-    inputs.video.sin = vs.sin;
-    inputs.video.run_rows = vs.run_rows;
-    inputs.audio.tokens = in.audio.tokens;
-    inputs.audio.context_tokens = in.audio.context_tokens;
     inputs.audio.x = audio_x;
-    inputs.audio.context = in.audio.context;
-    inputs.audio.mod = as.modulation;
-    inputs.audio.prompt_mod = as.prompt_modulation;
-    inputs.audio.cos = as.cos;
-    inputs.audio.sin = as.sin;
-    inputs.audio.run_rows = as.run_rows;
-    inputs.video_cross = {video_cross.value().scale_shift, video_cross.value().gate, video_cross.value().cos, video_cross.value().sin};
-    inputs.audio_cross = {audio_cross.value().scale_shift, audio_cross.value().gate, audio_cross.value().cos, audio_cross.value().sin};
     Result<JointBlockResult> ran = block->run(inputs, capture, cancel);
     if (!ran) return stage_error(what.c_str(), std::move(ran).take_error());
     JointBlockResult& done = ran.value();

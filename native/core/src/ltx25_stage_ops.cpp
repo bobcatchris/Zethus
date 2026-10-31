@@ -327,17 +327,23 @@ Status StageOps::check_encoded_layer(const std::string& what, const EncodedLinea
   return {};
 }
 
+Status StageOps::check_target(const LinearDevice& device, const std::string& what, std::uint32_t out, std::uint32_t in, std::uint32_t group,
+                              bool has_bias) const {
+  if (device.out != out || device.in != in || device.group != group) {
+    return make_error(Errc::InvalidArgument, strf("%s is [%u, %u] with ConvRot group %u, the buffers it replaces hold [%u, %u] with group %u", what.c_str(),
+                                                  out, in, group, device.out, device.in, device.group));
+  }
+  if (has_bias != device.bias.has_value()) {
+    return make_error(Errc::InvalidArgument, strf("%s %s, the layer it replaces %s", what.c_str(), has_bias ? "has a bias" : "has no bias",
+                                                  device.bias.has_value() ? "has one" : "has none"));
+  }
+  return {};
+}
+
 Status StageOps::refill_encoded_layer(LinearDevice& device, const std::string& what, const EncodedLinear& w, std::uint32_t want_out,
                                       std::uint32_t want_in) {
   if (Status s = check_encoded_layer(what, w, want_out, want_in); !s.ok()) return s;
-  if (device.out != w.out_features || device.in != w.in_features || device.group != w.rotation_group) {
-    return make_error(Errc::InvalidArgument, strf("%s is [%u, %u] with ConvRot group %u, the buffers it replaces hold [%u, %u] with group %u", what.c_str(),
-                                                  w.out_features, w.in_features, w.rotation_group, device.out, device.in, device.group));
-  }
-  if (w.bias.empty() == device.bias.has_value()) {
-    return make_error(Errc::InvalidArgument, strf("%s %s, the layer it replaces %s", what.c_str(), w.bias.empty() ? "has no bias" : "has a bias",
-                                                  device.bias.has_value() ? "has one" : "has none"));
-  }
+  if (Status s = check_target(device, what, w.out_features, w.in_features, w.rotation_group, !w.bias.empty()); !s.ok()) return s;
   const auto fail = [&what](Status s) {
     Error e = std::move(s).take_error();
     e.message = what + ": " + e.message;
@@ -353,11 +359,9 @@ Status StageOps::refill_encoded_layer(LinearDevice& device, const std::string& w
   return {};
 }
 
-Status StageOps::refill_quantized_layer(LinearDevice& device, const std::string& what, const QuantizedLinear& w, std::uint32_t want_out,
-                                        std::uint32_t want_in) {
-  if (device_decode == DeviceDecode::No) {
-    return make_error(Errc::Unsupported, "the backend has no DEQUANT_INT8 for this stage's activation type");
-  }
+// The checks a layer left as the checkpoint stores it passes before it goes to the device by either way: the shape the stage needs, the sizes,
+// the bias, the ConvRot group.
+static Status check_quantized_shape(const std::string& what, const QuantizedLinear& w, std::uint32_t want_out, std::uint32_t want_in) {
   const std::uint64_t elements = static_cast<std::uint64_t>(w.out_features) * w.in_features;
   if (w.out_features != want_out || w.in_features != want_in) {
     return make_error(Errc::InvalidArgument, strf("%s is [%u, %u], the block's dimensions need [%u, %u]", what.c_str(), w.out_features,
@@ -377,14 +381,17 @@ Status StageOps::refill_quantized_layer(LinearDevice& device, const std::string&
     return make_error(Errc::InvalidArgument, strf("%s has %u input features, not a multiple of its ConvRot group %u", what.c_str(),
                                                   w.in_features, w.rotation_group));
   }
-  if (device.out != w.out_features || device.in != w.in_features || device.group != w.rotation_group) {
-    return make_error(Errc::InvalidArgument, strf("%s is [%u, %u] with ConvRot group %u, the buffers it replaces hold [%u, %u] with group %u", what.c_str(),
-                                                  w.out_features, w.in_features, w.rotation_group, device.out, device.in, device.group));
+  return {};
+}
+
+Status StageOps::refill_quantized_layer(LinearDevice& device, const std::string& what, const QuantizedLinear& w, std::uint32_t want_out,
+                                        std::uint32_t want_in) {
+  if (device_decode == DeviceDecode::No) {
+    return make_error(Errc::Unsupported, "the backend has no DEQUANT_INT8 for this stage's activation type");
   }
-  if (w.bias.empty() == device.bias.has_value()) {
-    return make_error(Errc::InvalidArgument, strf("%s %s, the layer it replaces %s", what.c_str(), w.bias.empty() ? "has no bias" : "has a bias",
-                                                  device.bias.has_value() ? "has one" : "has none"));
-  }
+  const std::uint64_t elements = static_cast<std::uint64_t>(w.out_features) * w.in_features;
+  if (Status s = check_quantized_shape(what, w, want_out, want_in); !s.ok()) return s;
+  if (Status s = check_target(device, what, w.out_features, w.in_features, w.rotation_group, !w.bias.empty()); !s.ok()) return s;
   const auto fail = [&what](Status s) {
     Error e = std::move(s).take_error();
     e.message = what + ": " + e.message;
@@ -425,10 +432,8 @@ Status StageOps::refill_quantized_layer(LinearDevice& device, const std::string&
   return {};
 }
 
-Status StageOps::reload_layer(LinearDevice& device, const std::string& what, std::uint32_t want_out, std::uint32_t want_in,
-                              const std::function<Result<QuantizedLinear>()>& quantized,
-                              const std::function<Result<EncodedLinear>()>& encoded, WeightDecodeCounts& counts) {
-  // Where the layer is decoded: the option, else the diagnostic environment variable, else the device where it can be (read again at every
+BlockOptions::WeightDecode StageOps::weight_decode_choice() const {
+  // Where a layer is decoded: the option, else the diagnostic environment variable, else the device where it can be (read again at every
   // reload, so a test can change it between two).
   using Choice = BlockOptions::WeightDecode;
   Choice choice = options.weight_decode;
@@ -439,6 +444,14 @@ Status StageOps::reload_layer(LinearDevice& device, const std::string& what, std
       if (named == "device") choice = Choice::Device;
     }
   }
+  return choice;
+}
+
+Status StageOps::reload_layer(LinearDevice& device, const std::string& what, std::uint32_t want_out, std::uint32_t want_in,
+                              const std::function<Result<QuantizedLinear>()>& quantized,
+                              const std::function<Result<EncodedLinear>()>& encoded, WeightDecodeCounts& counts) {
+  using Choice = BlockOptions::WeightDecode;
+  const Choice choice = weight_decode_choice();
 
   if (choice != Choice::Host) {
     // The int8 rows as the checkpoint stores them go up and DEQUANT_INT8 forms the weight on the device. Unsupported (a layer that is not
@@ -471,6 +484,152 @@ Status StageOps::reload_layer(LinearDevice& device, const std::string& what, std
   }
   if (Status s = refill_encoded_layer(device, what, layer.value(), want_out, want_in); !s.ok()) return s;
   ++counts.host_layers;
+  return {};
+}
+
+// ------------------------------------------------------------------------------------------------------ streaming ahead
+
+Status StageOps::probe_device_decode() {
+  if (device_decode != DeviceDecode::Unknown) return {};
+
+  // 16 rows of 16: the width is a loop; what is asked is whether the backend takes the operation for this type. The scratch is not initialised
+  // (the conformance suites hold what it computes).
+  constexpr std::uint64_t kRows = 16, kCols = 16;
+  const auto make = [this](std::uint64_t bytes) { return ctx->allocate(std::max<std::uint64_t>(bytes, 16)); };
+  Result<host::Buffer> q = make(kRows * kCols), scale = make(kRows * kAuxBytes), out = make(kRows * kCols * act_bytes());
+  for (const Result<host::Buffer>* buffer : {&q, &scale, &out}) {
+    if (!*buffer) return Status(Error(buffer->error()));
+  }
+  zethus_op_desc d = op_desc(ZETHUS_OP_DEQUANT_INT8, act, kRows, kCols);
+  d.aux_dtype = code(kAux);
+  if (Status ran = run_op(d, {{&q.value(), 0}, {&scale.value(), 0}, {&out.value(), 0}}); ran.ok()) {
+    device_decode = DeviceDecode::Yes;
+  } else if (ran.error().code == Errc::Unsupported) {
+    device_decode = DeviceDecode::No;
+  } else {
+    return ran;
+  }
+  // the probe's work is queued on the stream and reads the scratch about to go
+  return ctx->synchronize();
+}
+
+Status StageOps::prefetch_vector(std::optional<host::Buffer>& standby, const host::Buffer& like, DType type, std::span<const float> values,
+                                 std::uint64_t after_mark) {
+  if (!standby) {
+    Result<host::Buffer> made = ctx->allocate(std::max<std::uint64_t>(like.size_bytes(), 16));
+    if (!made) return std::move(made).take_error();
+    standby.emplace(std::move(made).value());
+  }
+  return upload_into_async(*standby, type, values, after_mark);
+}
+
+Status StageOps::prefetch_layer(LinearDevice& device, const std::string& what, std::uint32_t want_out, std::uint32_t want_in,
+                                const std::function<Result<QuantizedLinear>()>& quantized,
+                                const std::function<Result<EncodedLinear>()>& encoded, std::uint64_t after_mark) {
+  using Choice = BlockOptions::WeightDecode;
+  const Choice choice = weight_decode_choice();
+  const auto fail = [&what](Status s) {
+    Error e = std::move(s).take_error();
+    e.message = what + ": " + e.message;
+    return e;
+  };
+  // the biases go the same way whichever way the weight does
+  const auto queue_biases = [&](const std::vector<float>& bias) -> Status {
+    if (!device.bias) return {};
+    if (Status s = prefetch_vector(device.standby.bias, *device.bias, kAux, bias, after_mark); !s.ok()) return s;
+    if (device.bias_act) return prefetch_vector(device.standby.bias_act, *device.bias_act, act, bias, after_mark);
+    return {};
+  };
+
+  if (choice != Choice::Host && device_decode != DeviceDecode::No) {
+    // The int8 rows as the checkpoint stores them: they go up as they are and the activation forms the weight on the device. Unsupported (a layer
+    // that is not int8, a source with nothing but decoded values) falls through to the weight itself below.
+    Result<QuantizedLinear> rows = quantized();
+    if (rows.ok()) {
+      const QuantizedLinear& w = rows.value();
+      if (Status s = check_quantized_shape(what, w, want_out, want_in); !s.ok()) return s;
+      if (Status s = check_target(device, what, w.out_features, w.in_features, w.rotation_group, !w.bias.empty()); !s.ok()) return s;
+      LinearDevice::Standby& standby = device.standby;
+      if (!standby.q) {
+        Result<host::Buffer> made = ctx->allocate(std::max<std::uint64_t>(w.q.size(), 16));
+        if (!made) return fail(Status(std::move(made).take_error()));
+        standby.q.emplace(std::move(made).value());
+      }
+      if (!standby.scale) {
+        Result<host::Buffer> made = ctx->allocate(std::max<std::uint64_t>(static_cast<std::uint64_t>(w.out_features) * kAuxBytes, 16));
+        if (!made) return fail(Status(std::move(made).take_error()));
+        standby.scale.emplace(std::move(made).value());
+      }
+      if (Status s = ctx->upload_async(*standby.q, 0, std::as_bytes(w.q), after_mark); !s.ok()) return fail(std::move(s));
+      if (Status s = ctx->upload_async(*standby.scale, 0, std::as_bytes(std::span<const float>(w.scale)), after_mark); !s.ok()) {
+        return fail(std::move(s));
+      }
+      if (Status s = queue_biases(w.bias); !s.ok()) return fail(std::move(s));
+      standby.kind = LinearDevice::Standby::Kind::Quantized;
+      return {};
+    }
+    Error why = std::move(rows).take_error();
+    if (why.code != Errc::Unsupported) {
+      why.message = what + ": " + why.message;
+      return why;
+    }
+    if (choice == Choice::Device) {
+      why.message = strf("%s cannot be decoded on the device, and the weight decode is set to the device (ZETHUS_WEIGHT_DECODE=device or "
+                         "BlockOptions::weight_decode): %s",
+                         what.c_str(), why.message.c_str());
+      return why;
+    }
+  }
+
+  // The weight as it is to be held (a float layer of the checkpoint, which goes up from the mapping, or the host's decode): into a buffer of
+  // the layer's own size, which the activation swaps with the layer's.
+  Result<EncodedLinear> layer = encoded();
+  if (!layer) {
+    Error e = std::move(layer).take_error();
+    e.message = what + ": " + e.message;
+    return e;
+  }
+  const EncodedLinear& w = layer.value();
+  if (Status s = check_encoded_layer(what, w, want_out, want_in); !s.ok()) return s;
+  if (Status s = check_target(device, what, w.out_features, w.in_features, w.rotation_group, !w.bias.empty()); !s.ok()) return s;
+  LinearDevice::Standby& standby = device.standby;
+  if (!standby.weight) {
+    Result<host::Buffer> made = ctx->allocate(std::max<std::uint64_t>(device.weight.size_bytes(), 16));
+    if (!made) return fail(Status(std::move(made).take_error()));
+    standby.weight.emplace(std::move(made).value());
+  }
+  if (Status s = ctx->upload_async(*standby.weight, 0, w.weight_data(), after_mark); !s.ok()) return fail(std::move(s));
+  if (Status s = queue_biases(w.bias); !s.ok()) return fail(std::move(s));
+  standby.kind = LinearDevice::Standby::Kind::Encoded;
+  return {};
+}
+
+Status StageOps::activate_layer(LinearDevice& device, const std::string& what, WeightDecodeCounts& counts) {
+  LinearDevice::Standby& standby = device.standby;
+  const auto fail = [&what](Status s) {
+    Error e = std::move(s).take_error();
+    e.message = what + ": " + e.message;
+    return e;
+  };
+  switch (standby.kind) {
+    case LinearDevice::Standby::Kind::None:
+      return make_error(Errc::Internal, what + ": the layer was activated and nothing had been prefetched into it");
+    case LinearDevice::Standby::Kind::Quantized: {
+      zethus_op_desc d = op_desc(ZETHUS_OP_DEQUANT_INT8, act, device.out, device.in);
+      d.aux_dtype = code(kAux);
+      if (Status ran = run_op(d, {{&*standby.q, 0}, {&*standby.scale, 0}, {&device.weight, 0}}); !ran.ok()) return fail(std::move(ran));
+      device_decode = DeviceDecode::Yes;
+      ++counts.device_layers;
+      break;
+    }
+    case LinearDevice::Standby::Kind::Encoded:
+      std::swap(device.weight, *standby.weight);
+      ++counts.host_layers;
+      break;
+  }
+  if (device.bias) device.bias.swap(standby.bias);
+  if (device.bias_act) device.bias_act.swap(standby.bias_act);
+  standby.kind = LinearDevice::Standby::Kind::None;
   return {};
 }
 

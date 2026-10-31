@@ -37,6 +37,22 @@ using namespace zethus::ltx25;
 
 namespace {
 
+// The mock reads ZETHUS_MOCK_MEMORY_MB once, when its plugin is loaded (before the first test makes a context), so the pretend device of a test
+// that needs a tight one (a_device_with_no_room_for_the_standby_weights_runs_the_forward_on_the_reload_path) is the size this binary sets here.
+// Every other test of the file holds a few megabytes at most. A value in the environment of the process wins (to find the size again).
+constexpr const char* kMockMegabytes = "25";
+
+[[maybe_unused]] const bool kMockSized = [] {
+  if (std::getenv("ZETHUS_MOCK_MEMORY_MB") == nullptr) {
+#if defined(_WIN32)
+    (void)_putenv_s("ZETHUS_MOCK_MEMORY_MB", kMockMegabytes);
+#else
+    (void)setenv("ZETHUS_MOCK_MEMORY_MB", kMockMegabytes, 1);
+#endif
+  }
+  return true;
+}();
+
 // ---------------------------------------------------------------------------------------------------------- random
 
 class Lcg {
@@ -1191,12 +1207,18 @@ class RandomStream final : public ModelWeightSource {
   Result<std::vector<float>> output_table() override { return table_; }
   Result<std::unique_ptr<BlockWeightSource>> block(std::uint32_t index) override {
     requested.push_back(index);
-    if (index == fail_block) return make_error(Errc::Io, "synthetic block failure");
+    if (index == fail_block) {
+      const Errc code = fail_code;
+      if (fail_once) fail_block = 0xFFFFFFFFU;
+      return make_error(code, "synthetic block failure");
+    }
     if (int8_) return std::unique_ptr<BlockWeightSource>(std::make_unique<Int8Block>(dims_.block, seed_ * 1009 + index, ff_bias_));
     return std::unique_ptr<BlockWeightSource>(std::make_unique<RandomBlock>(dims_.block, seed_ * 1009 + index, ff_bias_));
   }
   std::vector<std::uint32_t> requested;
   std::uint32_t fail_block{0xFFFFFFFFU};
+  Errc fail_code{Errc::Io};  // what the failure of block `fail_block` is
+  bool fail_once{false};     // it fails the first time the block is asked for, and the block reads after that
 
  private:
   ModelDims dims_;
@@ -1282,12 +1304,13 @@ std::vector<float> audio_positions(std::uint32_t tokens) {
   return out;
 }
 
-ModelData make_model_data(const JointDims& d, float video_sigma, float audio_sigma, std::uint64_t seed) {
+ModelData make_model_data(const JointDims& d, float video_sigma, float audio_sigma, std::uint64_t seed, std::uint32_t frames = 2,
+                          std::uint32_t audio_token_count = 5) {
   Lcg rng(seed);
   ModelData m;
-  const std::uint32_t frames = 2, rows = 2, cols = 2;
+  const std::uint32_t rows = 2, cols = 2;
   m.video_tokens = frames * rows * cols;
-  m.audio_tokens = 5;
+  m.audio_tokens = audio_token_count;
   m.video_context = 3;
   m.audio_context = 4;
   m.video_sigma = video_sigma;
@@ -2180,6 +2203,614 @@ ZT_TEST(ltx25_joint, the_model_streams_its_blocks_through_one_resident_block_and
       ZT_CHECK(same_bits(third.value().video_velocity, reference.video_velocity));
       ZT_CHECK(decoded_as(remade.value().weight_decode_counts(), 0, 0));
     }
+  }
+}
+
+// ================================================================================================ streaming the blocks ahead
+
+// The weights of block i + 1 are queued to the device while block i is computed (the copy stream, the marks and the fences of ABI 1.10, which the mock
+// backend holds to the same ordering rules as a device: a copy that could overtake the work that reads what it replaces, or work that reads what a copy
+// writes before a fence has covered it, is an error), and the two streams stay on the device from one block to the next. Every weight is the same
+// bytes and every operation the same, so the velocities are the same bits as the reload path's.
+ZT_TEST(ltx25_joint, the_blocks_streamed_ahead_give_the_velocities_of_the_reloaded_blocks_bit_for_bit) {
+  JointDims dims = small_joint();
+  dims.video.layers = dims.audio.layers = 5;
+  const std::uint32_t blocks = dims.video.layers;
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 121);
+  const ModelData other = make_model_data(dims, 0.4F, 0.7F, 123, 3, 7);  // another size of sequence: the scratch buffers are made again
+  for (const bool int8 : {false, true}) {
+    for (DType act : {DType::F32, DType::BF16}) {
+      host::Context ctx = mock_context();
+      RandomJoint weights(dims, 119, int8);
+
+      // the reference: every block's weights written into the resident block before it runs
+      JointResult want, want_other;
+      {
+        const EnvVariable off("ZETHUS_LTX_PIPELINE", "off");
+        Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, act, weights);
+        ZT_REQUIRE_OK(model);
+        Result<JointResult> a = model.value().run(data.view(), false);
+        Result<JointResult> b = model.value().run(other.view(), false);
+        ZT_REQUIRE_OK(a);
+        ZT_REQUIRE_OK(b);
+        ZT_CHECK_EQ(a.value().blocks_streamed_ahead, std::uint32_t{0});
+        ZT_CHECK_EQ(b.value().blocks_streamed_ahead, std::uint32_t{0});
+        want = std::move(a).value();
+        want_other = std::move(b).value();
+      }
+      ZT_CHECK(want.video_velocity.size() != want_other.video_velocity.size());
+
+      // the default: block 0 makes the model's block (the way every forward made it before), the others stream; then every block does
+      Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, act, weights);
+      ZT_REQUIRE_OK(model);
+      weights.video().requested.clear();
+      weights.audio().requested.clear();
+      weights.requested_cross.clear();
+      const std::uint64_t int8_layers = int8 ? kBlockInt8Layers : 0, other_layers = kBlockLayers - int8_layers;
+      const struct {
+        const ModelData* in;
+        const JointResult* expected;
+        std::uint32_t streamed;
+      } passes[] = {{&data, &want, blocks - 1}, {&data, &want, blocks}, {&other, &want_other, blocks}, {&data, &want, blocks}, {&other, &want_other, blocks}};
+      std::uint64_t forward = 0;
+      for (const auto& pass : passes) {
+        Result<JointResult> run = model.value().run(pass.in->view(), false);
+        ZT_REQUIRE_OK(run);
+        ++forward;
+        ZT_CHECK_EQ(run.value().blocks_streamed_ahead, pass.streamed);
+        ZT_CHECK(same_bits(run.value().video_velocity, pass.expected->video_velocity));
+        ZT_CHECK(same_bits(run.value().audio_velocity, pass.expected->audio_velocity));
+        // the layers are decoded as the reloads decode them: int8 rows on the device, floats and decoded values as they are
+        const std::uint64_t activated = forward * blocks - 1;
+        ZT_CHECK(decoded_as(model.value().weight_decode_counts(), activated * int8_layers, activated * other_layers));
+      }
+      // each block's weights are read once per forward, in order, whichever way the forward goes about it
+      std::vector<std::uint32_t> in_order;
+      for (std::uint64_t f = 0; f < forward; ++f) {
+        for (std::uint32_t i = 0; i < blocks; ++i) in_order.push_back(i);
+      }
+      ZT_CHECK(weights.video().requested == in_order);
+      ZT_CHECK(weights.audio().requested == in_order);
+      ZT_CHECK(weights.requested_cross == in_order);
+
+      // a run that captures the stages reads each block between its parts and does not stream; it is the reference's own run
+      Result<JointResult> captured = model.value().run(data.view(), true);
+      ZT_REQUIRE_OK(captured);
+      ZT_CHECK_EQ(captured.value().blocks_streamed_ahead, std::uint32_t{0});
+      ZT_CHECK(same_bits(captured.value().video_velocity, want.video_velocity));
+      // and the model streams again after it
+      Result<JointResult> after = model.value().run(data.view(), false);
+      ZT_REQUIRE_OK(after);
+      ZT_CHECK_EQ(after.value().blocks_streamed_ahead, blocks);
+      ZT_CHECK(same_bits(after.value().video_velocity, want.video_velocity));
+    }
+  }
+}
+
+// Whether a forward streams is the option's to say, then the diagnostic variable's; the velocities do not depend on it.
+ZT_TEST(ltx25_joint, the_option_decides_whether_the_blocks_stream_ahead_and_wins_over_the_variable) {
+  JointDims dims = small_joint();
+  dims.video.layers = dims.audio.layers = 3;
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 125);
+  RandomJoint weights(dims, 127, true);
+  host::Context ctx = mock_context();
+  const std::uint32_t blocks = dims.video.layers;
+
+  const auto run_with = [&](BlockOptions::StreamAhead choice, const char* variable) {
+    BlockOptions options;
+    options.stream_ahead = choice;
+    const EnvVariable env("ZETHUS_LTX_PIPELINE", variable);
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, options);
+    ZT_REQUIRE_OK(model);
+    Result<JointResult> first = model.value().run(data.view(), false);
+    ZT_REQUIRE_OK(first);
+    Result<JointResult> second = model.value().run(data.view(), false);
+    ZT_REQUIRE_OK(second);
+    ZT_CHECK(same_bits(first.value().video_velocity, second.value().video_velocity));
+    return std::make_pair(std::move(first).value(), std::move(second).value());
+  };
+  using Choice = BlockOptions::StreamAhead;
+  const auto reference = run_with(Choice::Off, "");
+  ZT_CHECK_EQ(reference.first.blocks_streamed_ahead, std::uint32_t{0});
+  ZT_CHECK_EQ(reference.second.blocks_streamed_ahead, std::uint32_t{0});
+
+  const auto automatic = run_with(Choice::Auto, "");
+  ZT_CHECK_EQ(automatic.first.blocks_streamed_ahead, blocks - 1);
+  ZT_CHECK_EQ(automatic.second.blocks_streamed_ahead, blocks);
+  ZT_CHECK(same_bits(automatic.second.video_velocity, reference.second.video_velocity));
+  ZT_CHECK(same_bits(automatic.second.audio_velocity, reference.second.audio_velocity));
+
+  // the variable moves Auto and only Auto
+  const auto variable_off = run_with(Choice::Auto, "off");
+  ZT_CHECK_EQ(variable_off.second.blocks_streamed_ahead, std::uint32_t{0});
+  ZT_CHECK(same_bits(variable_off.second.video_velocity, reference.second.video_velocity));
+  const auto variable_zero = run_with(Choice::Auto, "0");
+  ZT_CHECK_EQ(variable_zero.second.blocks_streamed_ahead, std::uint32_t{0});
+  const auto variable_on = run_with(Choice::Auto, "on");
+  ZT_CHECK_EQ(variable_on.second.blocks_streamed_ahead, blocks);
+  const auto option_off = run_with(Choice::Off, "on");
+  ZT_CHECK_EQ(option_off.second.blocks_streamed_ahead, std::uint32_t{0});
+  const auto option_on = run_with(Choice::On, "off");
+  ZT_CHECK_EQ(option_on.first.blocks_streamed_ahead, blocks - 1);
+  ZT_CHECK_EQ(option_on.second.blocks_streamed_ahead, blocks);
+  ZT_CHECK(same_bits(option_on.second.audio_velocity, reference.second.audio_velocity));
+
+  // a model that keeps no block has nothing to stream into: it is the reference path whatever is asked
+  BlockOptions recreate;
+  recreate.residency = BlockOptions::Residency::Recreate;
+  recreate.stream_ahead = Choice::On;
+  Result<Ltx25JointModel> remade = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, recreate);
+  ZT_REQUIRE_OK(remade);
+  Result<JointResult> remade_run = remade.value().run(data.view(), false);
+  ZT_REQUIRE_OK(remade_run);
+  ZT_CHECK_EQ(remade_run.value().blocks_streamed_ahead, std::uint32_t{0});
+  ZT_CHECK(same_bits(remade_run.value().video_velocity, reference.second.video_velocity));
+}
+
+// A forward that is cancelled, or whose weights cannot be read, at any point leaves a model that runs the next forward to the reference's bits:
+// what was queued is waited for before the error comes back, the weights that were on their way are written again, and the streams that were on
+// the device are not taken for the next forward's.
+ZT_TEST(ltx25_joint, a_forward_streamed_ahead_that_stops_or_fails_leaves_a_model_that_runs_the_next_one) {
+  JointDims dims = small_joint();
+  dims.video.layers = dims.audio.layers = 4;
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 133);
+  const std::uint32_t blocks = dims.video.layers;
+  for (const bool int8 : {false, true}) {
+    host::Context ctx = mock_context();
+    RandomJoint weights(dims, 131, int8);
+    JointResult want;
+    {
+      const EnvVariable off("ZETHUS_LTX_PIPELINE", "off");
+      Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights);
+      ZT_REQUIRE_OK(model);
+      Result<JointResult> run = model.value().run(data.view(), false);
+      ZT_REQUIRE_OK(run);
+      want = std::move(run).value();
+    }
+
+    // how many times a forward asks whether to stop
+    std::uint64_t polls = 0;
+    {
+      Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights);
+      ZT_REQUIRE_OK(model);
+      const JointCancelFn count = [&] {
+        ++polls;
+        return false;
+      };
+      Result<JointResult> run = model.value().run(data.view(), false, &count);
+      ZT_REQUIRE_OK(run);
+      ZT_REQUIRE_OK(model.value().run(data.view(), false, &count));  // the second forward streams every block
+    }
+    ZT_CHECK(polls > 4ULL * blocks);
+
+    // stopped at every one of the polls: of a model that has no block yet (the first forward), then of one that has
+    for (const bool made : {false, true}) {
+      for (std::uint64_t stop_at = 1; stop_at <= polls / 2 + 2; ++stop_at) {
+        Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights);
+        ZT_REQUIRE_OK(model);
+        if (made) ZT_REQUIRE_OK(model.value().run(data.view(), false));
+        std::uint64_t asked = 0;
+        const JointCancelFn stop = [&] { return ++asked == stop_at; };
+        Result<JointResult> stopped = model.value().run(data.view(), false, &stop);
+        if (stopped.ok()) {
+          ZT_CHECK(asked < stop_at);  // the forward asked fewer times than the poll it was to stop at
+        } else {
+          ZT_CHECK_ERR(stopped, Errc::Cancelled);
+        }
+        Result<JointResult> next = model.value().run(data.view(), false);
+        ZT_REQUIRE_OK(next);
+        ZT_CHECK(same_bits(next.value().video_velocity, want.video_velocity));
+        ZT_CHECK(same_bits(next.value().audio_velocity, want.audio_velocity));
+        // every block but the one that made the model's block, which a forward stopped before it had one makes now
+        ZT_CHECK(next.value().blocks_streamed_ahead == blocks || next.value().blocks_streamed_ahead == blocks - 1);
+      }
+    }
+
+    // a block whose weights cannot be read: its video layers (read while the block before it computes), its cross layers, the first block
+    for (const std::uint32_t failing : {0U, 2U, blocks - 1}) {
+      for (const bool cross : {false, true}) {
+        Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights);
+        ZT_REQUIRE_OK(model);
+        ZT_REQUIRE_OK(model.value().run(data.view(), false));
+        (cross ? weights.fail_cross : weights.video().fail_block) = failing;
+        Result<JointResult> failed = model.value().run(data.view(), false);
+        (cross ? weights.fail_cross : weights.video().fail_block) = 0xFFFFFFFFU;
+        ZT_CHECK_ERR_MSG(failed, Errc::Io, cross ? "synthetic cross block failure" : "synthetic block failure");
+        ZT_CHECK_ERR_MSG(failed, Errc::Io, strf("block %u", failing));
+        Result<JointResult> next = model.value().run(data.view(), false);
+        ZT_REQUIRE_OK(next);
+        ZT_CHECK(same_bits(next.value().video_velocity, want.video_velocity));
+        ZT_CHECK(same_bits(next.value().audio_velocity, want.audio_velocity));
+        ZT_CHECK_EQ(next.value().blocks_streamed_ahead, blocks);
+      }
+    }
+  }
+}
+
+// The streaming forward needs the backend's DEQUANT_INT8 (the standby set is int8 rows) and room for that set. Without the operation an Auto model
+// runs the pass the other way (the layers decoded on the host, as the reload path does it), and a pass that insisted on streaming is told why.
+ZT_TEST(ltx25_joint, a_backend_without_the_device_decode_runs_the_forward_on_the_reload_path_unless_streaming_was_insisted_on) {
+  JointDims dims = small_joint();
+  dims.video.layers = dims.audio.layers = 3;
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 141);
+  RandomJoint weights(dims, 143, true);
+  JointResult want;
+  {
+    host::Context ctx = mock_context();
+    BlockOptions off;
+    off.stream_ahead = BlockOptions::StreamAhead::Off;
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, off);
+    ZT_REQUIRE_OK(model);
+    Result<JointResult> run = model.value().run(data.view(), false);
+    ZT_REQUIRE_OK(run);
+    want = std::move(run).value();
+  }
+
+  const EnvVariable refused("ZETHUS_MOCK_REFUSE_OPS", std::to_string(static_cast<int>(ZETHUS_OP_DEQUANT_INT8)));
+  host::Context ctx = mock_context();
+  Result<Ltx25JointModel> automatic = Ltx25JointModel::create(ctx, dims, DType::BF16, weights);
+  ZT_REQUIRE_OK(automatic);
+  for (int pass = 0; pass < 2; ++pass) {
+    Result<JointResult> run = automatic.value().run(data.view(), false);
+    ZT_REQUIRE_OK(run);
+    ZT_CHECK_EQ(run.value().blocks_streamed_ahead, std::uint32_t{0});
+    ZT_CHECK(same_bits(run.value().video_velocity, want.video_velocity));
+    ZT_CHECK(same_bits(run.value().audio_velocity, want.audio_velocity));
+  }
+  ZT_CHECK_EQ(automatic.value().weight_decode_counts().device_layers, std::uint64_t{0});  // every layer was decoded on the host
+
+  BlockOptions insist;
+  insist.stream_ahead = BlockOptions::StreamAhead::On;
+  Result<Ltx25JointModel> insisting = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, insist);
+  ZT_REQUIRE_OK(insisting);
+  Result<JointResult> refused_run = insisting.value().run(data.view(), false);
+  ZT_CHECK_ERR_MSG(refused_run, Errc::Unsupported, "DEQUANT_INT8");
+  ZT_CHECK_ERR_MSG(refused_run, Errc::Unsupported, "stream ahead");
+}
+
+// A joint model of widths where the standby set is megabytes, for a mock device told to have so many.
+JointDims scaled_joint(std::uint32_t layers) {
+  JointShape s = small_shape();
+  s.video.dim = 512;
+  s.video.heads = 8;
+  s.video.head_dim = 64;
+  s.video.ff_dim = 1024;
+  s.video.context_dim = 512;
+  s.audio.dim = 256;
+  s.audio.heads = 4;
+  s.audio.head_dim = 64;
+  s.audio.ff_dim = 512;
+  s.audio.context_dim = 256;
+  s.cross.heads = 8;
+  s.cross.head_dim = 32;
+  JointDims d;
+  d.video = small_video_model(s);
+  d.audio = small_audio_model(s);
+  d.cross = s.cross;
+  d.cross_gate_timestep_scale = 500.0F;
+  d.cross_max_pos = 12;
+  d.video.layers = d.audio.layers = layers;
+  return d;
+}
+
+// A device with room for the resident block and not for the standby set (the int8 rows of the next block, and the staging that carries them): an
+// Auto model runs the pass on the reload path, to the same bits, and does not try again; a pass that insisted on streaming is told it is out of memory.
+// The pretend device is the size this binary gave the mock before the plugin was loaded (kMockMegabytes, which the mock reads once): the reload
+// path of `scaled_joint` runs in it with two megabytes to spare (it holds about 23), the standby set (four megabytes of int8 rows) does not fit beside it.
+ZT_TEST(ltx25_joint, a_device_with_no_room_for_the_standby_weights_runs_the_forward_on_the_reload_path) {
+  const JointDims dims = scaled_joint(3);
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 145);
+  RandomJoint weights(dims, 147, true);
+
+  // what the reload path makes of the pass is the reference; that it runs at all is what the size of the device has to leave room for
+  JointResult want;
+  {
+    host::Context ctx = mock_context();
+    BlockOptions off;
+    off.stream_ahead = BlockOptions::StreamAhead::Off;
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, off);
+    ZT_REQUIRE_OK(model);
+    Result<JointResult> run = model.value().run(data.view(), false);
+    ZT_REQUIRE_OK(run);
+    want = std::move(run).value();
+  }
+
+  host::Context ctx = mock_context();
+  Result<host::DeviceInfo> device = ctx.info();
+  ZT_REQUIRE_OK(device);
+  std::printf("  the pretend device holds %.1f MB\n", static_cast<double>(device.value().total_memory_bytes) / (1 << 20));
+  {
+    Result<Ltx25JointModel> automatic = Ltx25JointModel::create(ctx, dims, DType::BF16, weights);
+    ZT_REQUIRE_OK(automatic);
+    for (int pass = 0; pass < 3; ++pass) {  // the first finds no room and falls back; the others do not try
+      Result<JointResult> run = automatic.value().run(data.view(), false);
+      ZT_REQUIRE_OK(run);
+      ZT_CHECK_EQ(run.value().blocks_streamed_ahead, std::uint32_t{0});
+      ZT_CHECK(same_bits(run.value().video_velocity, want.video_velocity));
+      ZT_CHECK(same_bits(run.value().audio_velocity, want.audio_velocity));
+    }
+    if (Result<host::DeviceInfo> now = ctx.info(); now.ok()) {
+      std::printf("  with the model's block resident, %.1f MB are free\n", static_cast<double>(now.value().free_memory_bytes) / (1 << 20));
+    }
+  }
+
+  // a model that insists on streaming, on a device the other model no longer holds anything of
+  BlockOptions insist;
+  insist.stream_ahead = BlockOptions::StreamAhead::On;
+  Result<Ltx25JointModel> insisting = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, insist);
+  ZT_REQUIRE_OK(insisting);
+  ZT_CHECK_ERR(insisting.value().run(data.view(), false), Errc::OutOfMemory);
+}
+
+// A pass that runs out of room part way (the weights of a block the pass has yet to stream cannot be given room, here a source answering that it is
+// out of memory the first time it is asked) starts over on the reload path, from its own inputs: the streams that were on the device are not taken
+// for the new pass's, and none of it changes the velocities. A pass that insisted on streaming is told, and the model streams the next one.
+ZT_TEST(ltx25_joint, a_pass_streamed_ahead_that_runs_out_of_room_part_way_starts_over_on_the_reload_path) {
+  JointDims dims = small_joint();
+  dims.video.layers = dims.audio.layers = 4;
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 151);
+  const std::uint32_t blocks = dims.video.layers;
+  host::Context ctx = mock_context();
+  RandomJoint weights(dims, 153, true);
+  JointResult want;
+  {
+    const EnvVariable off("ZETHUS_LTX_PIPELINE", "off");
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights);
+    ZT_REQUIRE_OK(model);
+    Result<JointResult> run = model.value().run(data.view(), false);
+    ZT_REQUIRE_OK(run);
+    want = std::move(run).value();
+  }
+  const auto fail_once = [&](std::uint32_t block) {
+    weights.video().fail_block = block;
+    weights.video().fail_code = Errc::OutOfMemory;
+    weights.video().fail_once = true;
+  };
+  const auto clear = [&] { weights.video().fail_block = 0xFFFFFFFFU; };
+
+  // the weights of block `failing` are asked for while the block before runs: the first of them with the streams still on the host, the others
+  // with the streams on the device
+  for (std::uint32_t failing = 1; failing < blocks; ++failing) {
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights);
+    ZT_REQUIRE_OK(model);
+    ZT_REQUIRE_OK(model.value().run(data.view(), false));  // makes the model's block
+    fail_once(failing);
+    Result<JointResult> fell = model.value().run(data.view(), false);
+    clear();
+    ZT_REQUIRE_OK(fell);
+    ZT_CHECK_EQ(fell.value().blocks_streamed_ahead, std::uint32_t{0});
+    ZT_CHECK(same_bits(fell.value().video_velocity, want.video_velocity));
+    ZT_CHECK(same_bits(fell.value().audio_velocity, want.audio_velocity));
+    Result<JointResult> again = model.value().run(data.view(), false);  // the model does not try to stream again
+    ZT_REQUIRE_OK(again);
+    ZT_CHECK_EQ(again.value().blocks_streamed_ahead, std::uint32_t{0});
+    ZT_CHECK(same_bits(again.value().video_velocity, want.video_velocity));
+    ZT_CHECK(same_bits(again.value().audio_velocity, want.audio_velocity));
+  }
+
+  // the same, for a pass that insisted on streaming ahead (BlockOptions::stream_ahead): it is told, and the next pass streams
+  BlockOptions insist;
+  insist.stream_ahead = BlockOptions::StreamAhead::On;
+  for (std::uint32_t failing = 1; failing < blocks; ++failing) {
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, insist);
+    ZT_REQUIRE_OK(model);
+    ZT_REQUIRE_OK(model.value().run(data.view(), false));
+    fail_once(failing);
+    Result<JointResult> told = model.value().run(data.view(), false);
+    clear();
+    ZT_CHECK_ERR_MSG(told, Errc::OutOfMemory, "synthetic block failure");
+    ZT_CHECK_ERR_MSG(told, Errc::OutOfMemory, strf("block %u", failing));
+    Result<JointResult> next = model.value().run(data.view(), false);
+    ZT_REQUIRE_OK(next);
+    ZT_CHECK_EQ(next.value().blocks_streamed_ahead, blocks);
+    ZT_CHECK(same_bits(next.value().video_velocity, want.video_velocity));
+    ZT_CHECK(same_bits(next.value().audio_velocity, want.audio_velocity));
+  }
+}
+
+// The joint block's own streaming calls, one block with two sets of weights: the prefetch is the reload's weights, the activation is the moment they
+// become the block's, and the block runs the weights it had until then.
+ZT_TEST(ltx25_joint, a_prefetched_block_becomes_the_reloaded_block_at_its_activation_and_refuses_what_does_not_fit) {
+  using Decode = BlockOptions::WeightDecode;
+  const JointShape shape = small_shape();
+  const JointData data = make_joint(shape, 5, 3, 4, 2, 97);
+  for (const bool int8 : {false, true}) {
+    for (DType act : {DType::F32, DType::BF16}) {
+      host::Context ctx = mock_context();
+      RandomBlock fa(shape.video, 61, false), fb(shape.video, 71, false), faa(shape.audio, 62, true), fab(shape.audio, 72, true);
+      RandomCross fca(shape.video, shape.audio, shape.cross, 63), fcb(shape.video, shape.audio, shape.cross, 73);
+      Int8Block ia(shape.video, 61, false), ib(shape.video, 71, false), iaa(shape.audio, 62, true), iab(shape.audio, 72, true);
+      Int8Cross ica(shape.video, shape.audio, shape.cross, 63), icb(shape.video, shape.audio, shape.cross, 73);
+      BlockWeightSource& va = int8 ? static_cast<BlockWeightSource&>(ia) : fa;
+      BlockWeightSource& vb = int8 ? static_cast<BlockWeightSource&>(ib) : fb;
+      BlockWeightSource& aa = int8 ? static_cast<BlockWeightSource&>(iaa) : faa;
+      BlockWeightSource& ab = int8 ? static_cast<BlockWeightSource&>(iab) : fab;
+      CrossWeightSource& ca = int8 ? static_cast<CrossWeightSource&>(ica) : fca;
+      CrossWeightSource& cb = int8 ? static_cast<CrossWeightSource&>(icb) : fcb;
+      const auto make = [&](BlockWeightSource& v, BlockWeightSource& a, CrossWeightSource& c, Decode decode) {
+        BlockOptions options;
+        options.weight_decode = decode;
+        return Ltx25JointBlock::create(ctx, shape.video, shape.audio, shape.cross, act, v, a, c, options);
+      };
+
+      Result<Ltx25JointBlock> fresh_a = make(va, aa, ca, Decode::Host);
+      Result<Ltx25JointBlock> fresh_b = make(vb, ab, cb, Decode::Host);
+      ZT_REQUIRE_OK(fresh_a);
+      ZT_REQUIRE_OK(fresh_b);
+      const JointBlockResult out_a = run_joint(fresh_a.value(), data), out_b = run_joint(fresh_b.value(), data);
+      ZT_CHECK(!same_output(out_a, out_b));
+
+      Result<Ltx25JointBlock> made = make(va, aa, ca, Decode::Auto);
+      ZT_REQUIRE_OK(made);
+      Ltx25JointBlock& block = made.value();
+      ZT_CHECK(block.can_prefetch());
+      ZT_CHECK(!block.has_prefetched());
+      ZT_CHECK_ERR_MSG(block.activate_prefetched(), Errc::Internal, "none had been prefetched");
+
+      // the block runs a's weights until b's are activated
+      ZT_REQUIRE_OK(block.prefetch(vb, ab, cb, 0));
+      ZT_CHECK(block.has_prefetched());
+      ZT_CHECK(same_output(run_joint(block, data), out_a));
+      ZT_REQUIRE_OK(block.activate_prefetched());
+      ZT_CHECK(!block.has_prefetched());
+      ZT_CHECK(same_output(run_joint(block, data), out_b));
+      ZT_CHECK_ERR_MSG(block.activate_prefetched(), Errc::Internal, "none had been prefetched");
+      // the int8 layers were formed on the device, the others went up as they are
+      const std::uint64_t int8_layers = int8 ? kBlockInt8Layers : 0;
+      ZT_CHECK(decoded_as(block.weight_decode_counts(), int8_layers, kBlockLayers - int8_layers));
+
+      // back to a, and b again, with the same standby set
+      ZT_REQUIRE_OK(block.prefetch(va, aa, ca, 0));
+      ZT_REQUIRE_OK(block.activate_prefetched());
+      ZT_CHECK(same_output(run_joint(block, data), out_a));
+      ZT_REQUIRE_OK(block.prefetch(vb, ab, cb, 0));
+      ZT_REQUIRE_OK(block.prefetch(vb, ab, cb, 0));  // twice: the standby set is written over, and one activation is enough
+      ZT_REQUIRE_OK(block.activate_prefetched());
+      ZT_CHECK(same_output(run_joint(block, data), out_b));
+      ZT_CHECK(decoded_as(block.weight_decode_counts(), 3 * int8_layers, 3 * (kBlockLayers - int8_layers)));
+
+      // the host's decode, asked for, makes the same bits
+      Result<Ltx25JointBlock> on_host = make(va, aa, ca, Decode::Host);
+      ZT_REQUIRE_OK(on_host);
+      ZT_REQUIRE_OK(on_host.value().prefetch(vb, ab, cb, 0));
+      ZT_REQUIRE_OK(on_host.value().activate_prefetched());
+      ZT_CHECK(same_output(run_joint(on_host.value(), data), out_b));
+      ZT_CHECK(decoded_as(on_host.value().weight_decode_counts(), 0, kBlockLayers));
+
+      // a layer of another shape in either stream or in the cross attention, a norm of another width, a table that is missing: refused by name, and
+      // nothing is activated
+      {
+        BlockDims wider = shape.video;
+        wider.ff_dim += 4;
+        RandomBlock wide_video(wider, 74, false);
+        ZT_CHECK_ERR_MSG(block.prefetch(wide_video, ab, cb, 0), Errc::InvalidArgument, "ff.net.0.proj");
+        ZT_CHECK_ERR_MSG(block.prefetch(wide_video, ab, cb, 0), Errc::InvalidArgument, "video stream");
+        ZT_CHECK(!block.has_prefetched());
+        ZT_CHECK_ERR_MSG(block.activate_prefetched(), Errc::Internal, "none had been prefetched");
+        RandomCross short_norm(shape.video, shape.audio, shape.cross, 75);
+        short_norm.edit_direction = CrossDirection::AudioToVideo;
+        short_norm.edit_vector_slot = CrossVectorSlot::KeyNorm;
+        short_norm.edit_vector = [](std::vector<float>& v) { v.pop_back(); };
+        ZT_CHECK_ERR_MSG(block.prefetch(vb, ab, short_norm, 0), Errc::InvalidArgument, "audio_to_video_attn.k_norm.weight");
+        RandomCross no_table(shape.video, shape.audio, shape.cross, 76);
+        no_table.fail_table = true;
+        ZT_CHECK_ERR_MSG(block.prefetch(vb, ab, no_table, 0), Errc::NotFound, "synthetic missing table");
+        ZT_CHECK(!block.has_prefetched());
+        // rows of another shape or with their scales missing are refused by the layer's name, not decoded
+        if (int8) {
+          Int8Block damaged(shape.video, 77, false);
+          damaged.edit = [](LinearSlot slot, QuantizedLinear& w) -> Status {
+            if (slot == LinearSlot::Attn2K) w.out_features += 1;
+            return {};
+          };
+          ZT_CHECK_ERR_MSG(block.prefetch(damaged, ab, cb, 0), Errc::InvalidArgument, "attn2.to_k");
+          damaged.edit = [](LinearSlot slot, QuantizedLinear& w) -> Status {
+            if (slot == LinearSlot::Attn2Out) w.scale.pop_back();
+            return {};
+          };
+          ZT_CHECK_ERR_MSG(block.prefetch(damaged, ab, cb, 0), Errc::InvalidArgument, "attn2.to_out.0");
+          damaged.edit = [](LinearSlot slot, QuantizedLinear&) -> Status {
+            if (slot == LinearSlot::Attn1Q) return make_error(Errc::Corrupt, "the rows are damaged");
+            return {};
+          };
+          ZT_CHECK_ERR_MSG(block.prefetch(damaged, ab, cb, 0), Errc::Corrupt, "attn1.to_q");
+        }
+      }
+      // a stop request is honoured between the three parts
+      {
+        const JointCancelFn stop = [] { return true; };
+        ZT_CHECK_ERR(block.prefetch(vb, ab, cb, 0, &stop), Errc::Cancelled);
+        ZT_CHECK(!block.has_prefetched());
+      }
+      // the refusals left the weights the block runs alone, and a good prefetch after them is a whole one
+      ZT_CHECK(same_output(run_joint(block, data), out_b));
+      ZT_REQUIRE_OK(block.prefetch(va, aa, ca, 0));
+      ZT_REQUIRE_OK(block.activate_prefetched());
+      ZT_CHECK(same_output(run_joint(block, data), out_a));
+    }
+  }
+}
+
+// A block's work queued and then waited for is the block's run; a run that takes its streams from the device (the block before's output, the context,
+// the tables) is the run that was handed them again; the copies that bring the small per-block vectors up are ordered by the marks.
+ZT_TEST(ltx25_joint, a_block_run_in_two_parts_and_fed_from_the_device_is_the_block_run_whole) {
+  const JointShape shape = small_shape();
+  const JointData data = make_joint(shape, 5, 3, 4, 2, 99);
+  for (DType act : {DType::F32, DType::BF16}) {
+    host::Context ctx = mock_context();
+    RandomBlock v1(shape.video, 81, false), a1(shape.audio, 82, true);
+    RandomCross c1(shape.video, shape.audio, shape.cross, 83);
+    Result<Ltx25JointBlock> whole = make_block(ctx, shape, act, v1, a1, c1);
+    Result<Ltx25JointBlock> split = make_block(ctx, shape, act, v1, a1, c1);
+    ZT_REQUIRE_OK(whole);
+    ZT_REQUIRE_OK(split);
+
+    // one block, whole and in two parts
+    const JointBlockResult first = run_joint(whole.value(), data);
+    ZT_REQUIRE_OK(split.value().queue(data.view()));
+    Result<JointBlockResult> done = split.value().finish(true);
+    ZT_REQUIRE_OK(done);
+    ZT_CHECK(same_output(first, done.value()));
+
+    // without the download: nothing comes back, and the next block takes the streams from the device
+    JointData second = data;
+    second.video.x = first.video;  // what the same block, run again, is given: its own output
+    second.audio.x = first.audio;
+    const JointBlockResult again = run_joint(whole.value(), second);
+    ZT_REQUIRE_OK(split.value().queue(data.view()));
+    Result<JointBlockResult> kept = split.value().finish(false);
+    ZT_REQUIRE_OK(kept);
+    ZT_CHECK(kept.value().video.empty() && kept.value().audio.empty());
+    JointBlockInputs from_device = data.view();
+    from_device.video.x = {};
+    from_device.audio.x = {};
+    from_device.video.x_on_device = from_device.audio.x_on_device = true;
+    from_device.video.context = {};
+    from_device.audio.context = {};
+    from_device.video.context_on_device = from_device.audio.context_on_device = true;
+    from_device.video.cos = {};
+    from_device.video.sin = {};
+    from_device.audio.cos = {};
+    from_device.audio.sin = {};
+    from_device.video.tables_on_device = from_device.audio.tables_on_device = true;
+    from_device.video_cross.cos = {};
+    from_device.video_cross.sin = {};
+    from_device.audio_cross.cos = {};
+    from_device.audio_cross.sin = {};
+    from_device.video_cross.tables_on_device = from_device.audio_cross.tables_on_device = true;
+    ZT_REQUIRE_OK(split.value().queue(from_device));
+    Result<JointBlockResult> continued = split.value().finish(true);
+    ZT_REQUIRE_OK(continued);
+    ZT_CHECK(same_output(again, continued.value()));
+
+    // with the small uploads queued on the copy stream behind the block before, the same bits
+    JointBlockInputs queued = from_device;
+    queued.video.async_uploads = queued.audio.async_uploads = true;
+    {
+      Result<std::uint64_t> mark = ctx.mark();
+      ZT_REQUIRE_OK(mark);
+      queued.video.uploads_after_mark = queued.audio.uploads_after_mark = mark.value();
+    }
+    ZT_REQUIRE_OK(split.value().queue(queued));
+    Result<JointBlockResult> asynchronous = split.value().finish(true);
+    ZT_REQUIRE_OK(asynchronous);
+    // (a third run on from the device: the block's own output run twice more)
+    JointData third = second;
+    third.video.x = again.video;
+    third.audio.x = again.audio;
+    const JointBlockResult third_whole = run_joint(whole.value(), third);
+    ZT_CHECK(same_output(third_whole, asynchronous.value()));
+
+    // refused: the streams on the device of a block that has run nothing since its buffers were made, a run that takes some of the uploads
+    // asynchronously in one stream and not the other
+    Result<Ltx25JointBlock> fresh = make_block(ctx, shape, act, v1, a1, c1);
+    ZT_REQUIRE_OK(fresh);
+    ZT_CHECK_ERR_MSG(fresh.value().queue(from_device), Errc::Internal, "made for this run");
+    ZT_REQUIRE_OK(fresh.value().queue(data.view()));
+    ZT_REQUIRE_OK(fresh.value().finish(true));
+    JointBlockInputs lopsided = from_device;
+    lopsided.video.async_uploads = true;
+    ZT_CHECK_ERR_MSG(fresh.value().queue(lopsided), Errc::InvalidArgument, "same asynchronous-upload setting");
   }
 }
 

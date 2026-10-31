@@ -141,6 +141,16 @@ class CrossAttention final : public detail::StageOps {
   std::vector<float> audio_table;       // [5, audio_dim]
   WeightDecodeCounts decoded;           // where the layers of the reloads so far were decoded
 
+  // The next block's, streamed in while this one computes (see Ltx25Block::Impl::Standby): the norm weights of both directions in a standby set
+  // and the two tables read ahead; the layers wait in their own standby buffers.
+  struct Standby {
+    bool ready{false};
+    std::array<std::vector<std::optional<host::Buffer>>, 2> norms;  // by direction (a2v, v2a), by CrossVectorSlot, swapped with Direction::norms
+    std::vector<float> video_table, audio_table;
+  } standby;
+  // Set by ensure_scratch when it made new buffers (see Ltx25Block::Impl::scratch_fresh).
+  bool scratch_fresh{false};
+
   struct Scratch {
     std::uint32_t video_tokens{0};
     std::uint32_t audio_tokens{0};
@@ -188,6 +198,7 @@ class CrossAttention final : public detail::StageOps {
     const std::uint64_t rot_needed = std::max({Tv * Dv, Ta * Da, Tv * inner(), Ta * inner()});
     if (Status s = ensure_rot(rot_needed); !s.ok()) return s;
     scratch = std::move(fresh);
+    scratch_fresh = true;
     return {};
   }
 
@@ -203,12 +214,20 @@ class CrossAttention final : public detail::StageOps {
     };
     if (in.video_cross.scale_shift.size() != 4 * Dv) return size_error("video", "scale_shift", in.video_cross.scale_shift.size(), 4 * Dv);
     if (in.video_cross.gate.size() != Dv) return size_error("video", "gate", in.video_cross.gate.size(), Dv);
-    if (in.video_cross.cos.size() != half_tables_v) return size_error("video", "cos", in.video_cross.cos.size(), half_tables_v);
-    if (in.video_cross.sin.size() != half_tables_v) return size_error("video", "sin", in.video_cross.sin.size(), half_tables_v);
+    if (!in.video_cross.tables_on_device && in.video_cross.cos.size() != half_tables_v) {
+      return size_error("video", "cos", in.video_cross.cos.size(), half_tables_v);
+    }
+    if (!in.video_cross.tables_on_device && in.video_cross.sin.size() != half_tables_v) {
+      return size_error("video", "sin", in.video_cross.sin.size(), half_tables_v);
+    }
     if (in.audio_cross.scale_shift.size() != 4 * Da) return size_error("audio", "scale_shift", in.audio_cross.scale_shift.size(), 4 * Da);
     if (in.audio_cross.gate.size() != Da) return size_error("audio", "gate", in.audio_cross.gate.size(), Da);
-    if (in.audio_cross.cos.size() != half_tables_a) return size_error("audio", "cos", in.audio_cross.cos.size(), half_tables_a);
-    if (in.audio_cross.sin.size() != half_tables_a) return size_error("audio", "sin", in.audio_cross.sin.size(), half_tables_a);
+    if (!in.audio_cross.tables_on_device && in.audio_cross.cos.size() != half_tables_a) {
+      return size_error("audio", "cos", in.audio_cross.cos.size(), half_tables_a);
+    }
+    if (!in.audio_cross.tables_on_device && in.audio_cross.sin.size() != half_tables_a) {
+      return size_error("audio", "sin", in.audio_cross.sin.size(), half_tables_a);
+    }
     return {};
   }
 
@@ -230,12 +249,27 @@ class CrossAttention final : public detail::StageOps {
     std::vector<BlockStage>* video_sink = capture ? &video_stages : nullptr;
     std::vector<BlockStage>* audio_sink = capture ? &audio_stages : nullptr;
 
-    ZB_TRY("upload video modulation", upload_into(*s.video_vec, kAux, modulation_vectors(video_table, in.video_cross.scale_shift, in.video_cross.gate, Dv)));
-    ZB_TRY("upload audio modulation", upload_into(*s.audio_vec, kAux, modulation_vectors(audio_table, in.audio_cross.scale_shift, in.audio_cross.gate, Da)));
-    ZB_TRY("upload video cross cos table", upload_into(*s.video_cos, kAux, in.video_cross.cos));
-    ZB_TRY("upload video cross sin table", upload_into(*s.video_sin, kAux, in.video_cross.sin));
-    ZB_TRY("upload audio cross cos table", upload_into(*s.audio_cos, kAux, in.audio_cross.cos));
-    ZB_TRY("upload audio cross sin table", upload_into(*s.audio_sin, kAux, in.audio_cross.sin));
+    if (scratch_fresh && (in.video_cross.tables_on_device || in.audio_cross.tables_on_device)) {
+      return stage_error("run", make_error(Errc::Internal, "the buffers were made for this run, and the run takes its tables from the device"));
+    }
+    // the uploads: waited for one by one, or queued on the copy stream behind the work that reads what they replace (BlockInputs::async_uploads)
+    const bool async = in.video.async_uploads;
+    const std::uint64_t after_mark = in.video.uploads_after_mark;
+    const auto put = [&](const host::Buffer& dst, std::span<const float> values) -> Status {
+      return async ? upload_into_async(dst, kAux, values, after_mark) : upload_into(dst, kAux, values);
+    };
+    ZB_TRY("upload video modulation", put(*s.video_vec, modulation_vectors(video_table, in.video_cross.scale_shift, in.video_cross.gate, Dv)));
+    ZB_TRY("upload audio modulation", put(*s.audio_vec, modulation_vectors(audio_table, in.audio_cross.scale_shift, in.audio_cross.gate, Da)));
+    if (!in.video_cross.tables_on_device) {
+      ZB_TRY("upload video cross cos table", put(*s.video_cos, in.video_cross.cos));
+      ZB_TRY("upload video cross sin table", put(*s.video_sin, in.video_cross.sin));
+    }
+    if (!in.audio_cross.tables_on_device) {
+      ZB_TRY("upload audio cross cos table", put(*s.audio_cos, in.audio_cross.cos));
+      ZB_TRY("upload audio cross sin table", put(*s.audio_sin, in.audio_cross.sin));
+    }
+    if (async) ZB_TRY("fence uploads", ctx->fence_uploads());
+    scratch_fresh = false;
     rotation.valid = false;
 
     // Both directions read the streams as they are NOW; the updates are added after both attentions have run (the engine holds the
@@ -335,6 +369,18 @@ struct Ltx25JointBlock::Impl {
 
   Result<JointBlockResult> run(const JointBlockInputs& in, bool capture, const JointCancelFn* cancel);
   Status reload(BlockWeightSource& video_weights, BlockWeightSource& audio_weights, CrossWeightSource& cross_weights, const JointCancelFn* cancel);
+
+  // Streaming (ABI 1.10): see Ltx25JointBlock::prefetch.
+  bool can_prefetch();
+  Status prefetch(BlockWeightSource& video_weights, BlockWeightSource& audio_weights, CrossWeightSource& cross_weights, std::uint64_t after_mark,
+                  const JointCancelFn* cancel);
+  Status activate_prefetched();
+  bool has_prefetched() const noexcept { return prefetched; }
+  bool prefetched{false};
+
+  // A run in two parts: everything the block does is queued, then the stream is waited for (and fetched, if asked).
+  Status queue(const JointBlockInputs& in, bool capture, const JointCancelFn* cancel, BlockResult& video_result, BlockResult& audio_result);
+  Status finish(bool capture, bool download, BlockResult& video_result, BlockResult& audio_result);
 };
 
 Status Ltx25JointBlock::Impl::reload(BlockWeightSource& video_weights, BlockWeightSource& audio_weights, CrossWeightSource& cross_weights,
@@ -419,43 +465,58 @@ Status Ltx25JointBlock::Impl::reload(BlockWeightSource& video_weights, BlockWeig
   return {};
 }
 
-Result<JointBlockResult> Ltx25JointBlock::Impl::run(const JointBlockInputs& in, bool capture, const JointCancelFn* cancel) {
-  const auto started = std::chrono::steady_clock::now();
+Status Ltx25JointBlock::Impl::queue(const JointBlockInputs& in, bool capture, const JointCancelFn* cancel, BlockResult& vres, BlockResult& ares) {
   if (in.video.run_rows.size() > 1 || in.audio.run_rows.size() > 1) {
     return make_error(Errc::Unsupported, strf("LTX 2.5 joint block: one run of tokens per stream (the video stream has %zu, the audio stream %zu)",
                                               in.video.run_rows.size(), in.audio.run_rows.size()));
   }
+  if (in.video.async_uploads != in.audio.async_uploads || in.video.uploads_after_mark != in.audio.uploads_after_mark) {
+    return make_error(Errc::InvalidArgument, "LTX 2.5 joint block: the two streams take the same asynchronous-upload setting (BlockInputs::async_uploads, "
+                                             "uploads_after_mark)");
+  }
   BlockImpl& v = detail::BlockAccess::impl(video);
   BlockImpl& a = detail::BlockAccess::impl(audio);
   // The cancel poll: asked between the block's stages, so a request lands within one stage.
-  const auto stop = [&]() -> Result<std::monostate> {
+  const auto stop = [&]() -> Status {
     if (cancel != nullptr && (*cancel)()) return make_error(Errc::Cancelled, "cancelled");
-    return std::monostate{};
+    return {};
   };
 
   // everything is checked and sized before anything runs
   if (Status s = v.prepare(in.video); !s.ok()) return joint_error("video stream", std::move(s).take_error());
   if (Status s = a.prepare(in.audio); !s.ok()) return joint_error("audio stream", std::move(s).take_error());
-  if (Status s = cross.check(in); !s.ok()) return std::move(s).take_error();
+  if (Status s = cross.check(in); !s.ok()) return s;
   if (Status s = cross.ensure_scratch(in.video.tokens, in.audio.tokens); !s.ok()) return joint_error("cross attention scratch buffers", std::move(s).take_error());
 
-  BlockResult vres, ares;
-  if (auto s = stop(); !s) return std::move(s).take_error();
+  if (Status s = stop(); !s.ok()) return s;
   if (Status s = v.begin(in.video); !s.ok()) return joint_error("video stream", std::move(s).take_error());
   if (Status s = a.begin(in.audio); !s.ok()) return joint_error("audio stream", std::move(s).take_error());
-  if (auto s = stop(); !s) return std::move(s).take_error();
+  if (Status s = stop(); !s.ok()) return s;
   if (Status s = v.attention_phase(in.video, capture, vres); !s.ok()) return joint_error("video stream", std::move(s).take_error());
-  if (auto s = stop(); !s) return std::move(s).take_error();
+  if (Status s = stop(); !s.ok()) return s;
   if (Status s = a.attention_phase(in.audio, capture, ares); !s.ok()) return joint_error("audio stream", std::move(s).take_error());
-  if (auto s = stop(); !s) return std::move(s).take_error();
-  if (Status s = cross.run(v, a, in, capture, vres.stages, ares.stages); !s.ok()) return std::move(s).take_error();
-  if (auto s = stop(); !s) return std::move(s).take_error();
+  if (Status s = stop(); !s.ok()) return s;
+  if (Status s = cross.run(v, a, in, capture, vres.stages, ares.stages); !s.ok()) return s;
+  if (Status s = stop(); !s.ok()) return s;
   if (Status s = v.feed_forward_phase(in.video, capture, vres); !s.ok()) return joint_error("video stream", std::move(s).take_error());
-  if (auto s = stop(); !s) return std::move(s).take_error();
+  if (Status s = stop(); !s.ok()) return s;
   if (Status s = a.feed_forward_phase(in.audio, capture, ares); !s.ok()) return joint_error("audio stream", std::move(s).take_error());
-  if (auto s = stop(); !s) return std::move(s).take_error();
-  if (Status s = v.finish(capture, vres); !s.ok()) return joint_error("video stream", std::move(s).take_error());
-  if (Status s = a.finish(capture, ares); !s.ok()) return joint_error("audio stream", std::move(s).take_error());
+  return stop();
+}
+
+Status Ltx25JointBlock::Impl::finish(bool capture, bool download, BlockResult& vres, BlockResult& ares) {
+  BlockImpl& v = detail::BlockAccess::impl(video);
+  BlockImpl& a = detail::BlockAccess::impl(audio);
+  if (Status s = v.finish(capture, vres, download); !s.ok()) return joint_error("video stream", std::move(s).take_error());
+  if (Status s = a.finish(capture, ares, download); !s.ok()) return joint_error("audio stream", std::move(s).take_error());
+  return {};
+}
+
+Result<JointBlockResult> Ltx25JointBlock::Impl::run(const JointBlockInputs& in, bool capture, const JointCancelFn* cancel) {
+  const auto started = std::chrono::steady_clock::now();
+  BlockResult vres, ares;
+  if (Status s = queue(in, capture, cancel, vres, ares); !s.ok()) return std::move(s).take_error();
+  if (Status s = finish(capture, true, vres, ares); !s.ok()) return std::move(s).take_error();
 
   JointBlockResult result;
   result.video = std::move(vres.x);
@@ -464,6 +525,134 @@ Result<JointBlockResult> Ltx25JointBlock::Impl::run(const JointBlockInputs& in, 
   result.audio_stages = std::move(ares.stages);
   result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
   return result;
+}
+
+// ------------------------------------------------------------------------------------------------------ streaming ahead
+
+bool Ltx25JointBlock::Impl::can_prefetch() {
+  BlockImpl& v = detail::BlockAccess::impl(video);
+  BlockImpl& a = detail::BlockAccess::impl(audio);
+  for (detail::StageOps* ops : {static_cast<detail::StageOps*>(&v), static_cast<detail::StageOps*>(&a), static_cast<detail::StageOps*>(&cross)}) {
+    if (!ops->probe_device_decode().ok() || ops->device_decode != detail::StageOps::DeviceDecode::Yes) return false;
+  }
+  return true;
+}
+
+Status Ltx25JointBlock::Impl::prefetch(BlockWeightSource& video_weights, BlockWeightSource& audio_weights, CrossWeightSource& cross_weights,
+                                       std::uint64_t after_mark, const JointCancelFn* cancel) {
+  const auto stop = [&]() -> Status {
+    if (cancel != nullptr && (*cancel)()) return make_error(Errc::Cancelled, "cancelled");
+    return {};
+  };
+  prefetched = false;
+  BlockImpl& v = detail::BlockAccess::impl(video);
+  BlockImpl& a = detail::BlockAccess::impl(audio);
+  if (Status s = stop(); !s.ok()) return s;
+  if (Status s = v.prefetch(video_weights, after_mark); !s.ok()) return joint_error("video stream", std::move(s).take_error());
+  if (Status s = stop(); !s.ok()) return s;
+  if (Status s = a.prefetch(audio_weights, after_mark); !s.ok()) return joint_error("audio stream", std::move(s).take_error());
+  if (Status s = stop(); !s.ok()) return s;
+
+  // the cross attention: the layers, the norm weights of both directions, the two tables
+  cross.standby.ready = false;
+  struct DirectionSpec {
+    CrossDirection direction;
+    CrossAttention::Direction* into;
+    std::size_t index;
+    std::uint32_t query_width;
+    std::uint32_t key_width;
+  };
+  const DirectionSpec directions[] = {
+      {CrossDirection::AudioToVideo, &cross.a2v, 0, video_dims.dim, audio_dims.dim},
+      {CrossDirection::VideoToAudio, &cross.v2a, 1, audio_dims.dim, video_dims.dim},
+  };
+  for (const DirectionSpec& spec : directions) {
+    for (std::size_t i = 0; i < kCrossLinearSlotCount; ++i) {
+      const auto slot = static_cast<CrossLinearSlot>(i);
+      const std::string what = strf("layer '%s.%s'", cross_module_name(spec.direction), cross_linear_slot_name(slot));
+      const LayerShape want = expected_shape(slot, cross_dims, spec.query_width, spec.key_width);
+      if (Status s = cross.prefetch_layer(
+              spec.into->linears[i], what, want.out, want.in, [&] { return cross_weights.linear_quantized(spec.direction, slot); },
+              [&] { return cross_weights.linear_encoded(spec.direction, slot, act); }, after_mark);
+          !s.ok()) {
+        return s;
+      }
+    }
+    std::vector<std::optional<host::Buffer>>& standby_norms = cross.standby.norms[spec.index];
+    if (standby_norms.size() != spec.into->norms.size()) standby_norms.resize(spec.into->norms.size());
+    for (const CrossVectorSlot slot : {CrossVectorSlot::QueryNorm, CrossVectorSlot::KeyNorm}) {
+      const std::string what = strf("vector '%s.%s'", cross_module_name(spec.direction), cross_vector_slot_name(slot));
+      Result<std::vector<float>> values = cross_weights.vector(spec.direction, slot);
+      if (!values) {
+        Error e = std::move(values).take_error();
+        e.message = what + ": " + e.message;
+        return e;
+      }
+      if (values.value().size() != cross_dims.inner()) {
+        return make_error(Errc::InvalidArgument, strf("%s has %llu values, expected %u", what.c_str(),
+                                                      static_cast<unsigned long long>(values.value().size()), cross_dims.inner()));
+      }
+      if (Status s = cross.prefetch_vector(standby_norms[index_of(slot)], spec.into->norms[index_of(slot)], kAux, values.value(), after_mark);
+          !s.ok()) {
+        Error e = std::move(s).take_error();
+        e.message = what + ": " + e.message;
+        return e;
+      }
+    }
+  }
+  const struct {
+    Stream stream;
+    std::uint64_t width;
+    std::vector<float>* into;
+  } tables[] = {
+      {Stream::Video, static_cast<std::uint64_t>(kCrossTableRows) * video_dims.dim, &cross.standby.video_table},
+      {Stream::Audio, static_cast<std::uint64_t>(kCrossTableRows) * audio_dims.dim, &cross.standby.audio_table},
+  };
+  for (const auto& table : tables) {
+    const std::string what = strf("vector '%s'", cross_table_name(table.stream));
+    Result<std::vector<float>> values = cross_weights.table(table.stream);
+    if (!values) {
+      Error e = std::move(values).take_error();
+      e.message = what + ": " + e.message;
+      return e;
+    }
+    if (values.value().size() != table.width) {
+      return make_error(Errc::InvalidArgument, strf("%s has %llu values, expected %llu", what.c_str(),
+                                                    static_cast<unsigned long long>(values.value().size()),
+                                                    static_cast<unsigned long long>(table.width)));
+    }
+    *table.into = std::move(values).value();
+  }
+  cross.standby.ready = true;
+  prefetched = true;
+  return {};
+}
+
+Status Ltx25JointBlock::Impl::activate_prefetched() {
+  if (!prefetched) return make_error(Errc::Internal, "LTX 2.5 joint block: a block was activated and none had been prefetched");
+  // what is queued on the compute stream from here on (the forming of the weights, then the block's own work) waits for the copies queued so far
+  if (Status s = cross.ctx->fence_uploads(); !s.ok()) return joint_error("activation", std::move(s).take_error());
+  BlockImpl& v = detail::BlockAccess::impl(video);
+  BlockImpl& a = detail::BlockAccess::impl(audio);
+  if (Status s = v.activate(); !s.ok()) return joint_error("video stream", std::move(s).take_error());
+  if (Status s = a.activate(); !s.ok()) return joint_error("audio stream", std::move(s).take_error());
+
+  CrossAttention::Direction* const into[2] = {&cross.a2v, &cross.v2a};
+  const CrossDirection directions[2] = {CrossDirection::AudioToVideo, CrossDirection::VideoToAudio};
+  for (std::size_t d = 0; d < 2; ++d) {
+    for (std::size_t i = 0; i < kCrossLinearSlotCount; ++i) {
+      const std::string what =
+          strf("layer '%s.%s'", cross_module_name(directions[d]), cross_linear_slot_name(static_cast<CrossLinearSlot>(i)));
+      if (Status s = cross.activate_layer(into[d]->linears[i], what, cross.decoded); !s.ok()) return s;
+    }
+    for (std::size_t n = 0; n < into[d]->norms.size(); ++n) std::swap(into[d]->norms[n], *cross.standby.norms[d][n]);
+  }
+  cross.video_table = std::move(cross.standby.video_table);
+  cross.audio_table = std::move(cross.standby.audio_table);
+  cross.standby.ready = false;
+  cross.rotation.valid = false;
+  prefetched = false;
+  return {};
 }
 
 // ================================================================================================================ public
@@ -485,6 +674,31 @@ Result<JointBlockResult> Ltx25JointBlock::run(const JointBlockInputs& inputs, bo
 Status Ltx25JointBlock::reload(BlockWeightSource& video_weights, BlockWeightSource& audio_weights, CrossWeightSource& cross_weights,
                                const JointCancelFn* cancel) {
   return impl_->reload(video_weights, audio_weights, cross_weights, cancel);
+}
+
+bool Ltx25JointBlock::can_prefetch() { return impl_->can_prefetch(); }
+
+Status Ltx25JointBlock::prefetch(BlockWeightSource& video_weights, BlockWeightSource& audio_weights, CrossWeightSource& cross_weights,
+                                 std::uint64_t after_mark, const JointCancelFn* cancel) {
+  return impl_->prefetch(video_weights, audio_weights, cross_weights, after_mark, cancel);
+}
+
+bool Ltx25JointBlock::has_prefetched() const noexcept { return impl_->has_prefetched(); }
+
+Status Ltx25JointBlock::activate_prefetched() { return impl_->activate_prefetched(); }
+
+Status Ltx25JointBlock::queue(const JointBlockInputs& inputs, const JointCancelFn* cancel) {
+  BlockResult video_result, audio_result;
+  return impl_->queue(inputs, false, cancel, video_result, audio_result);
+}
+
+Result<JointBlockResult> Ltx25JointBlock::finish(bool download) {
+  BlockResult video_result, audio_result;
+  if (Status s = impl_->finish(false, download, video_result, audio_result); !s.ok()) return std::move(s).take_error();
+  JointBlockResult result;
+  result.video = std::move(video_result.x);
+  result.audio = std::move(audio_result.x);
+  return result;
 }
 
 WeightDecodeCounts Ltx25JointBlock::weight_decode_counts() const noexcept {

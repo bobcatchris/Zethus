@@ -243,13 +243,23 @@ ZT_TEST(ltx25_joint_stream_hip, resident_block_gives_the_reference_velocities_bi
       expect_same("reference, again", cold.result, reference.result);
     }
 
-    // The resident path twice: the first forward makes the block, the second only reloads it (what every step after the first costs).
-    const Timed first = forward(model, joint);
-    report("resident, first", c, first, model.weight_decode_counts());
-    const Timed second = forward(model, joint);
-    report("resident, second", c, second, model.weight_decode_counts());
-    expect_same("resident, first forward", reference.result, first.result);
-    expect_same("resident, second forward", reference.result, second.result);
+    // The resident path twice, each block's weights written into the block before it runs (ZETHUS_LTX_PIPELINE=off): the first forward makes
+    // the block, the second only reloads it (what every step cost before the blocks streamed ahead).
+    Timed first, second;
+    {
+      const EnvVariable reload("ZETHUS_LTX_PIPELINE", "off");
+      first = forward(model, joint);
+      report("resident, first", c, first, model.weight_decode_counts());
+      // With ZETHUS_OP_PROFILE=<file> this forward alone is measured, every call followed by a synchronize (its times are longer than the
+      // forward's own; the table says where they go).
+      if (zethus::host::op_profile_enabled()) zethus::host::op_profile_reset();
+      second = forward(model, joint);
+      if (zethus::host::op_profile_enabled()) zethus::host::op_profile_flush();
+      report("resident, second", c, second, model.weight_decode_counts());
+      expect_same("resident, first forward", reference.result, first.result);
+      expect_same("resident, second forward", reference.result, second.result);
+      ZT_CHECK_EQ(second.result.blocks_streamed_ahead, std::uint32_t{0});
+    }
 
     // Every int8 layer of a block went up as the checkpoint stores it and was decoded on the device: only the layers that are not int8 (a
     // gate's logits) are decoded on the host.
@@ -257,14 +267,33 @@ ZT_TEST(ltx25_joint_stream_hip, resident_block_gives_the_reference_velocities_bi
     ZT_CHECK(decoded.device_layers > 0);
     ZT_CHECK(decoded.device_layers > decoded.host_layers);
 
-    // The bytes the device decode has to reproduce: the same resident path with the host decoding every layer.
+    // The default: the next block's weights go up on the copy stream while the block before computes, and the streams stay on the device between
+    // the blocks. The first forward of it finds the model's block made (by the forwards above) and streams all 48; the weights are the same
+    // bytes, so the velocities are the same bits.
+    const Timed streamed_first = forward(model, joint);
+    report("streamed ahead, first", c, streamed_first, model.weight_decode_counts());
+    const Timed streamed = forward(model, joint);
+    report("streamed ahead, again", c, streamed, model.weight_decode_counts());
+    const Timed streamed_third = forward(model, joint);
+    report("streamed ahead, third", c, streamed_third, model.weight_decode_counts());
+    expect_same("streamed ahead, first forward", reference.result, streamed_first.result);
+    expect_same("streamed ahead, again", reference.result, streamed.result);
+    expect_same("streamed ahead, third forward", reference.result, streamed_third.result);
+    ZT_CHECK_EQ(streamed.result.blocks_streamed_ahead, dims.video.layers);
+
+    // The bytes the device decode has to reproduce: the same paths with the host decoding every layer.
     {
       const EnvVariable host("ZETHUS_WEIGHT_DECODE", "host");
       const Timed fed = forward(model, joint);
-      expect_same("resident, host-decoded layers", reference.result, fed.result);
-      report("resident, host decode", c, fed, model.weight_decode_counts());
+      expect_same("streamed ahead, host-decoded layers", reference.result, fed.result);
+      report("streamed, host decode", c, fed, model.weight_decode_counts());
+      const EnvVariable reload("ZETHUS_LTX_PIPELINE", "off");
+      const Timed reloaded = forward(model, joint);
+      expect_same("resident, host-decoded layers", reference.result, reloaded.result);
+      report("resident, host decode", c, reloaded, model.weight_decode_counts());
     }
-    std::printf("  speed-up of a resident forward over the reference: %.2fx\n", reference.wall / second.wall);
+    std::printf("  speed-up over the reference: resident %.2fx, streamed ahead %.2fx (and %.2fx over resident)\n", reference.wall / second.wall,
+                reference.wall / streamed.wall, second.wall / streamed.wall);
   }
 }
 

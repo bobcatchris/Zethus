@@ -127,6 +127,7 @@ Status Ltx25Block::Impl::ensure_scratch(std::uint32_t tokens, std::uint32_t cont
   if (Status s = ensure_attention(fresh.att, T, key_max); !s.ok()) return s;
   if (Status s = ensure_rot(rot_needed); !s.ok()) return s;
   scratch = std::move(fresh);
+  scratch_fresh = true;
   return {};
 }
 
@@ -134,8 +135,20 @@ Status Ltx25Block::Impl::begin(const BlockInputs& in) {
   Scratch& s = scratch;
   const std::uint64_t D = dims.dim, C = dims.context_dim;
 
-  ZB_TRY("upload x", upload_into(*s.x, act, in.x));
-  ZB_TRY("upload context", upload_into(*s.ctx_in, act, in.context));
+  // What the run takes from the device was put there by a block before it, into the buffers that are still these ones.
+  if (scratch_fresh && (in.x_on_device || in.context_on_device || in.tables_on_device)) {
+    return stage_error("begin", make_error(Errc::Internal, "the buffers were made for this run, and the run takes its stream, its context or its tables "
+                                                            "from the device"));
+  }
+  scratch_fresh = false;
+
+  // the run's uploads: waited for one by one, or queued on the copy stream behind the work that reads what they replace
+  const auto put = [&](const host::Buffer& dst, DType type, std::span<const float> values) -> Status {
+    return in.async_uploads ? upload_into_async(dst, type, values, in.uploads_after_mark) : upload_into(dst, type, values);
+  };
+
+  if (!in.x_on_device) ZB_TRY("upload x", put(*s.x, act, in.x));
+  if (!in.context_on_device) ZB_TRY("upload context", put(*s.ctx_in, act, in.context));
   {
     // AdaLN values: the table row plus the modulation of the run (the sequence's, with one run), one float32 addition each.
     const std::size_t per_run = static_cast<std::size_t>(kAdaRows * D);
@@ -144,11 +157,15 @@ Status Ltx25Block::Impl::begin(const BlockInputs& in) {
       for (std::size_t i = 0; i < per_run; ++i) ada[r * per_run + i] = scale_shift_table[i] + in.mod[r * per_run + i];
     }
     for (std::size_t i = 0; i < prompt.size(); ++i) prompt[i] = prompt_scale_shift_table[i] + in.prompt_mod[i];
-    ZB_TRY("upload modulation", upload_into(*s.ada, kAux, ada));
-    ZB_TRY("upload prompt modulation", upload_into(*s.pada, kAux, prompt));
-    ZB_TRY("upload cos table", upload_into(*s.cos, kAux, in.cos));
-    ZB_TRY("upload sin table", upload_into(*s.sin, kAux, in.sin));
+    ZB_TRY("upload modulation", put(*s.ada, kAux, ada));
+    ZB_TRY("upload prompt modulation", put(*s.pada, kAux, prompt));
+    if (!in.tables_on_device) {
+      ZB_TRY("upload cos table", put(*s.cos, kAux, in.cos));
+      ZB_TRY("upload sin table", put(*s.sin, kAux, in.sin));
+    }
   }
+  // what the stream's work reads from here on was put there by the copy stream
+  if (in.async_uploads) ZB_TRY("fence uploads", ctx->fence_uploads());
   rotation.valid = false;
   return {};
 }
@@ -221,7 +238,8 @@ Status Ltx25Block::Impl::feed_forward_phase(const BlockInputs& in, bool capture,
   return {};
 }
 
-Status Ltx25Block::Impl::finish(bool capture, BlockResult& result) {
+Status Ltx25Block::Impl::finish(bool capture, BlockResult& result, bool download) {
+  if (!download) return {};
   const std::uint64_t T = scratch.tokens;
   const std::uint64_t D = dims.dim;
   ZB_TRY("synchronize", ctx->synchronize());
@@ -250,8 +268,8 @@ Status Ltx25Block::Impl::prepare(const BlockInputs& in) {
     return make_error(Errc::InvalidArgument, strf("LTX 2.5 block: input '%s' has %llu values, expected %llu", name,
                                                   static_cast<unsigned long long>(have), static_cast<unsigned long long>(want)));
   };
-  if (in.x.size() != T * D) return size_error("x", in.x.size(), T * D);
-  if (in.context.size() != S * C) return size_error("context", in.context.size(), S * C);
+  if (!in.x_on_device && in.x.size() != T * D) return size_error("x", in.x.size(), T * D);
+  if (!in.context_on_device && in.context.size() != S * C) return size_error("context", in.context.size(), S * C);
 
   // the runs of consecutive tokens that share a timestep: one of all the tokens unless the caller says otherwise
   runs.clear();
@@ -276,8 +294,8 @@ Status Ltx25Block::Impl::prepare(const BlockInputs& in) {
   const std::uint64_t mod_values = static_cast<std::uint64_t>(runs.size()) * kAdaRows * D;
   if (in.mod.size() != mod_values) return size_error("mod", in.mod.size(), mod_values);
   if (in.prompt_mod.size() != 2 * C) return size_error("prompt_mod", in.prompt_mod.size(), 2 * C);
-  if (in.cos.size() != H * T * (d / 2)) return size_error("cos", in.cos.size(), H * T * (d / 2));
-  if (in.sin.size() != H * T * (d / 2)) return size_error("sin", in.sin.size(), H * T * (d / 2));
+  if (!in.tables_on_device && in.cos.size() != H * T * (d / 2)) return size_error("cos", in.cos.size(), H * T * (d / 2));
+  if (!in.tables_on_device && in.sin.size() != H * T * (d / 2)) return size_error("sin", in.sin.size(), H * T * (d / 2));
 
   if (Status s = ensure_scratch(in.tokens, in.context_tokens, static_cast<std::uint32_t>(runs.size())); !s.ok()) {
     return stage_error("scratch buffers", std::move(s).take_error());
@@ -370,6 +388,83 @@ Status Ltx25Block::Impl::reload(BlockWeightSource& weights) {
     }
     *table.into = std::move(values).value();
   }
+  return {};
+}
+
+Status Ltx25Block::Impl::prefetch(BlockWeightSource& weights, std::uint64_t after_mark) {
+  standby.ready = false;
+  for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
+    const auto slot = static_cast<LinearSlot>(i);
+    const std::string what = strf("layer '%s'", linear_slot_name(slot));
+    const LayerShape shape = expected_shape(slot, dims);
+    if (Status s = prefetch_layer(
+            linears[i], what, shape.out, shape.in, [&] { return weights.linear_quantized(slot); },
+            [&] { return weights.linear_encoded(slot, act); }, after_mark);
+        !s.ok()) {
+      return s;
+    }
+  }
+
+  // the four norm weights into their standby buffers; the two modulation tables are read now and replace the host copies at the activation
+  if (standby.norms.size() != norm_weights.size()) standby.norms.resize(norm_weights.size());
+  for (const VectorSlot slot : {VectorSlot::Attn1QNorm, VectorSlot::Attn1KNorm, VectorSlot::Attn2QNorm, VectorSlot::Attn2KNorm}) {
+    const std::string what = strf("vector '%s'", vector_slot_name(slot));
+    Result<std::vector<float>> values = weights.vector(slot);
+    if (!values) {
+      Error e = std::move(values).take_error();
+      e.message = what + ": " + e.message;
+      return e;
+    }
+    if (values.value().size() != dims.inner()) {
+      return make_error(Errc::InvalidArgument, strf("%s has %llu values, expected %u", what.c_str(),
+                                                    static_cast<unsigned long long>(values.value().size()), dims.inner()));
+    }
+    if (Status s = prefetch_vector(standby.norms[index_of(slot)], norm_weights[index_of(slot)], kAux, values.value(), after_mark); !s.ok()) {
+      Error e = std::move(s).take_error();
+      e.message = what + ": " + e.message;
+      return e;
+    }
+  }
+  const struct {
+    VectorSlot slot;
+    std::uint64_t width;
+    std::vector<float>* into;
+  } tables[] = {
+      {VectorSlot::ScaleShiftTable, 9ull * dims.dim, &standby.scale_shift_table},
+      {VectorSlot::PromptScaleShiftTable, 2ull * dims.context_dim, &standby.prompt_scale_shift_table},
+  };
+  for (const auto& table : tables) {
+    const std::string what = strf("vector '%s'", vector_slot_name(table.slot));
+    Result<std::vector<float>> values = weights.vector(table.slot);
+    if (!values) {
+      Error e = std::move(values).take_error();
+      e.message = what + ": " + e.message;
+      return e;
+    }
+    if (values.value().size() != table.width) {
+      return make_error(Errc::InvalidArgument, strf("%s has %llu values, expected %llu", what.c_str(),
+                                                    static_cast<unsigned long long>(values.value().size()),
+                                                    static_cast<unsigned long long>(table.width)));
+    }
+    *table.into = std::move(values).value();
+  }
+  standby.ready = true;
+  return {};
+}
+
+Status Ltx25Block::Impl::activate() {
+  if (!standby.ready) return stage_error("activate", make_error(Errc::Internal, "nothing was prefetched into this block"));
+  for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
+    const std::string what = strf("layer '%s'", linear_slot_name(static_cast<LinearSlot>(i)));
+    if (Status s = activate_layer(linears[i], what, decoded); !s.ok()) return s;
+  }
+  for (const VectorSlot slot : {VectorSlot::Attn1QNorm, VectorSlot::Attn1KNorm, VectorSlot::Attn2QNorm, VectorSlot::Attn2KNorm}) {
+    std::swap(norm_weights[index_of(slot)], *standby.norms[index_of(slot)]);
+  }
+  scale_shift_table = std::move(standby.scale_shift_table);
+  prompt_scale_shift_table = std::move(standby.prompt_scale_shift_table);
+  standby.ready = false;
+  rotation.valid = false;
   return {};
 }
 

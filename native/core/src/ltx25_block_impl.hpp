@@ -55,12 +55,29 @@ struct Ltx25Block::Impl : detail::StageOps {
   // The weights of another block written into this block's buffers (Ltx25Block::reload).
   Status reload(BlockWeightSource& weights);
 
+  // Streaming the next block in while this one computes (ABI 1.10; Ltx25JointBlock::prefetch): the layers go into their standby buffers (see
+  // StageOps::prefetch_layer), the four norm weights into a standby set of their own, and the two modulation tables, which live on the host, are
+  // read and kept. activate() is the moment between two blocks: the layers are formed from the standby buffers, the norm weights are swapped
+  // in, the tables replaced. Both leave the block as reload leaves it, when it comes to the weights.
+  struct Standby {
+    bool ready{false};
+    std::vector<std::optional<host::Buffer>> norms;  // by VectorSlot, swapped with norm_weights
+    std::vector<float> scale_shift_table;
+    std::vector<float> prompt_scale_shift_table;
+  } standby;
+  Status prefetch(BlockWeightSource& weights, std::uint64_t after_mark);
+  Status activate();
+
+  // Set by ensure_scratch when it made new buffers: what a run is told to find on the device (BlockInputs::x_on_device and the like) is not there.
+  bool scratch_fresh{false};
   Status ensure_scratch(std::uint32_t tokens, std::uint32_t context_tokens, std::uint32_t run_count);
   Status prepare(const BlockInputs& in);
   Status begin(const BlockInputs& in);
   Status attention_phase(const BlockInputs& in, bool capture, BlockResult& result);
   Status feed_forward_phase(const BlockInputs& in, bool capture, BlockResult& result);
-  Status finish(bool capture, BlockResult& result);
+  // Waits for the stream's work and downloads the stream into `result.x`; `download` false returns at once, the stream stays on the device (the
+  // block that follows takes it from there: BlockInputs::x_on_device).
+  Status finish(bool capture, BlockResult& result, bool download = true);
   Status execute(const BlockInputs& in, bool capture, BlockResult& result);
   Result<BlockResult> run(const BlockInputs& in, bool capture);
 

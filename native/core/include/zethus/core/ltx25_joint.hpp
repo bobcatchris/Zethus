@@ -147,6 +147,9 @@ struct CrossStreamInputs {
   std::span<const float> gate;         // [width]: the gate (the cross gate AdaLN's output, the "cg_mod" stage)
   std::span<const float> cos;          // [cross heads, tokens, cross head_dim / 2]: the stream's cross RoPE tables, float32
   std::span<const float> sin;
+  // The tables are already on the device, put there by a block before this one in the same forward (see BlockInputs::x_on_device): `cos` and `sin`
+  // are not read.
+  bool tables_on_device{false};
 };
 
 struct JointBlockInputs {
@@ -210,6 +213,41 @@ class Ltx25JointBlock {
 
   // One block of both streams. The inputs are checked before anything runs; a failed run leaves the block usable.
   Result<JointBlockResult> run(const JointBlockInputs& inputs, bool capture_stages = false, const JointCancelFn* cancel = nullptr);
+
+  // ------------------------------------------------------------------------------------------ streaming ahead (ABI 1.10)
+  // What reload and run do in sequence (a block's weights are written, then its work is queued, then the host waits for it) can overlap: the
+  // weights of block i + 1 go to the device on the plugin's copy stream while block i computes. A caller that streams a forward this way:
+  //
+  //   prefetch(block 0, after_mark 0);                       // the context is idle: nothing the copy has to wait for
+  //   for each block i:
+  //     activate_prefetched();                               // the block's weights are block i's from here on
+  //     mark = context.mark();                               // everything the activation read is behind this mark
+  //     queue(inputs of block i);                            // block i's work, without waiting for it
+  //     context.mark();                                      // hands the queued work to the device (the driver holds launches until something does)
+  //     prefetch(block i + 1, after_mark = mark);            // the host stages block i + 1's bytes while the device is on block i
+  //     finish(download = (i is the last block));            // waits; the streams stay on the device in between (BlockInputs::x_on_device)
+  //
+  // The weights, the activations and so the results are the same bits as reload, run's.
+  //
+  // can_prefetch: whether the backend can form int8 layers from rows and scales (DEQUANT_INT8 for the activation type), which the standby set is
+  //   made of. It asks once, with a small operation on scratch buffers, and a block that cannot is refused by prefetch as well.
+  // prefetch: reads block's three weight sources and queues the bytes into the block's standby buffers (made by the first call, 0.4 GB of the
+  //   card's memory for the 22B model), after the work `after_mark` stands for: the standby buffers must not be written before the activation that
+  //   read them has run. The call returns before the copies are done; the sources' bytes are free at once (the layers' views of a mapped file
+  //   included) and the source objects may go. The cancel poll is asked between the three parts.
+  // activate_prefetched: the context's fence_uploads, then the forming of each int8 layer's weight from its standby rows (queued on the compute
+  //   stream), the swaps of the other buffers, the host tables replaced. It does not wait for anything on the host.
+  // queue / finish: run in two parts. queue checks the inputs and queues all of the block's work, without a synchronize or a download (and so
+  //   without the uploads that BlockInputs::x_on_device and its siblings say are already there); finish waits for it and returns the two streams
+  //   (download true) or returns at once with nothing downloaded. A cancel poll that answers true makes queue return Errc::Cancelled with part of
+  //   the work queued: the caller synchronizes the context.
+  bool can_prefetch();
+  Status prefetch(BlockWeightSource& video_weights, BlockWeightSource& audio_weights, CrossWeightSource& cross_weights, std::uint64_t after_mark,
+                  const JointCancelFn* cancel = nullptr);
+  bool has_prefetched() const noexcept;
+  Status activate_prefetched();
+  Status queue(const JointBlockInputs& inputs, const JointCancelFn* cancel = nullptr);
+  Result<JointBlockResult> finish(bool download = true);
 
  private:
   struct Impl;
@@ -298,8 +336,12 @@ struct JointResult {
   // and of the audio stream.
   std::vector<ModelStage> stages;
   double seconds{0.0};             // wall time of the run
-  double block_load_seconds{0.0};  // of which: reading and uploading the blocks' weights
-  double block_run_seconds{0.0};   // of which: running the blocks
+  double block_load_seconds{0.0};  // of which: reading and uploading the blocks' weights (the host's time: with the blocks streamed ahead, the
+                                   // staging of the next block's bytes, which goes on while the device is on the block before)
+  double block_run_seconds{0.0};   // of which: running the blocks (queueing them, and waiting for them)
+  // How many blocks of the pass had their weights streamed to the device while the block before computed (BlockOptions::stream_ahead): all
+  // but the first when the model had no block yet, all of them otherwise, and 0 when the pass reloaded each block's weights before running it.
+  std::uint32_t blocks_streamed_ahead{0};
 };
 
 class Ltx25JointModel {

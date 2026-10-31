@@ -41,6 +41,20 @@ struct LinearDevice {
   // int8_product instead of the GEMM of the activation type.
   std::optional<host::Buffer> wscale;
   bool int8{false};
+
+  // Streaming ahead (StageOps::prefetch_layer, ABI 1.10): what the layer is to hold next, on its way to the device while the layer is in use.
+  // The buffers are made by the first prefetch and kept. A layer that is int8 in the checkpoint waits as its rows and scales (Quantized) and
+  // DEQUANT_INT8 forms the weight in `weight` from them when the layer is activated; any other layer waits as the weight itself (Encoded), in
+  // the activation type, and the buffer is swapped with `weight`. Either way the biases are swapped with the layer's.
+  struct Standby {
+    enum class Kind : std::uint8_t { None, Quantized, Encoded };
+    Kind kind{Kind::None};
+    std::optional<host::Buffer> q;       // Quantized: the int8 rows, [out, in]
+    std::optional<host::Buffer> scale;   // Quantized: their float32 scales, [out]
+    std::optional<host::Buffer> weight;  // Encoded: the weight in the activation type, as `weight` holds it
+    std::optional<host::Buffer> bias;    // float32, when the layer has a bias
+    std::optional<host::Buffer> bias_act;
+  } standby;
 };
 
 class StageOps {
@@ -168,6 +182,33 @@ class StageOps {
   std::uint64_t dequant_q_bytes{0}, dequant_scale_bytes{0};
   // The layer's bias, in float32 and (for a narrow activation type) in the activation type; nothing when the layer has none.
   Status attach_bias(LinearDevice& device, const std::string& what, const std::vector<float>& values);
+
+  // ------------------------------------------------------------------------------------------ streaming ahead (ABI 1.10)
+  // The next block's layers go to the device on the plugin's copy stream while the block before computes, and become the layers at the one
+  // moment between the two blocks. Per layer: prefetch_layer reads the layer from the source and queues its bytes into the layer's standby
+  // buffers (the call returns before the copy is done, and the source's bytes are free at once); activate_layer, after the context's
+  // fence_uploads, makes them the layer: DEQUANT_INT8 over the standby rows into the weight buffer (queued on the compute stream, so it runs
+  // after the block before and before the block that follows), or a swap of buffers. The standby buffers are not written again before the
+  // `after_mark` of the next prefetch_layer: the caller takes the mark after queueing the activations, and that is the point where the work
+  // that read them is behind it. The bytes the layer holds afterwards are the bytes reload_layer leaves in it.
+  //
+  // The weight decode choice (BlockOptions::weight_decode, ZETHUS_WEIGHT_DECODE) is reload_layer's: a layer goes up as int8 rows where it can,
+  // else as the decoded weight (a float layer of the checkpoint, or everything with "host").
+  BlockOptions::WeightDecode weight_decode_choice() const;
+  // Whether the backend has DEQUANT_INT8 for this stage's activation type, which the int8 layers' standby needs: settles `device_decode` with one
+  // small operation on scratch buffers (whose contents it does not set) when it is not settled yet, and never fails because the operation is
+  // missing, only when the scratch cannot be allocated.
+  Status probe_device_decode();
+  Status prefetch_layer(LinearDevice& device, const std::string& what, std::uint32_t want_out, std::uint32_t want_in,
+                        const std::function<Result<QuantizedLinear>()>& quantized, const std::function<Result<EncodedLinear>()>& encoded,
+                        std::uint64_t after_mark);
+  Status activate_layer(LinearDevice& device, const std::string& what, WeightDecodeCounts& counts);
+  // `values` queued into `standby` (made with `like`'s size when it does not exist yet), after `after_mark`; the vectors a block swaps in.
+  Status prefetch_vector(std::optional<host::Buffer>& standby, const host::Buffer& like, DType type, std::span<const float> values, std::uint64_t after_mark);
+  // The checks the three ways of writing a layer into buffers that exist (the refills, prefetch_layer) share: the shape, the ConvRot group and
+  // whether there is a bias must be those of the layer the buffers belong to.
+  Status check_target(const LinearDevice& device, const std::string& what, std::uint32_t out, std::uint32_t in, std::uint32_t group,
+                      bool has_bias) const;
 
   // ------------------------------------------------------------------------------------------ W8A8 (ABI 1.9)
   // A linear layer the way the engine's int8 layers run it: the weight stays int8 on the device, ROTATE_QUANT_INT8 rotates and quantizes the

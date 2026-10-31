@@ -118,6 +118,17 @@ struct BlockOptions {
   enum class Residency : std::uint8_t { Auto, Resident, Recreate };
   Residency residency{Residency::Auto};
 
+  // Whether a resident joint model streams the next block's weights to the device while the block before it computes (ABI 1.10; the
+  // plugin's copy stream, its staging ring, context_mark and context_fence_uploads: what the H3 transformer's block streaming is built on), and
+  // keeps the two streams on the device from one block to the next. The reload path writes a block's weights into the buffers the block before
+  // used, so its blocks wait for their weights, 1.7 s of a forward that takes 1.3 s to compute; here the weights of block i + 1 are on their way
+  // in a standby set (+0.4 GB of the card's memory) while block i runs, and are formed into the block's weight buffers (DEQUANT_INT8) between
+  // the two. The weights, and so the velocities, are the same bits. Auto is On where the backend can decode int8 layers on the device and the
+  // run does not capture stages; Off keeps the reload path; On makes a backend that cannot an error. When it is Auto the environment variable
+  // ZETHUS_LTX_PIPELINE ("off" or "on") decides, a diagnostic knob and not a setting.
+  enum class StreamAhead : std::uint8_t { Auto, Off, On };
+  StreamAhead stream_ahead{StreamAhead::Auto};
+
   // How many blocks ahead of the one being loaded the LTX joint model tells its weight source about (JointModelWeightSource::will_need_block), so
   // that the source's helper threads read the pages of the memory-mapped checkpoint before the model gets to them. A job maps the checkpoint
   // afresh: with every page in the system's cache and none in the new mapping, the first touch of each 4 KiB page is a fault the reading thread
@@ -140,6 +151,22 @@ struct BlockInputs {
   // The tokens of each run, in order: consecutive tokens that share one timestep. They add up to `tokens`, none is empty and
   // there are at most kMaxModulationRuns of them. Empty: one run of all the tokens.
   std::span<const std::uint32_t> run_rows;
+
+  // For a block that runs right after another one on the same device, the way the joint model's streaming forward runs its blocks: what the block
+  // before it left in this block's buffers, which then are not uploaded again (and the span that names them is not read). The first block of a
+  // forward has none of them. A run that finds its buffers replaced since (another size of sequence) is refused rather than run on what is there.
+  bool x_on_device{false};        // the stream itself: the block before's output (Ltx25Block::run never sets it, the joint block's queue() does)
+  bool context_on_device{false};  // the text context, the same for every block of a forward
+  bool tables_on_device{false};   // the RoPE tables `cos` and `sin`, the same for every block of a forward
+
+  // The uploads a run still makes (the modulation vectors, and the stream, the context and the tables where they are not on the device) are queued on
+  // the copy stream (ABI 1.10) instead of being waited for one by one, each held back until the work `uploads_after_mark` stands for has run (a
+  // context_mark taken after the work that reads the buffers they replace; 0: nothing has used them since the context was last synchronized), and
+  // the compute stream waits for them on the device (context_fence_uploads) before the work that reads them: the host is not held by the run, and
+  // the copies that stream the next block's weights are not held behind its waits. The bytes uploaded are the same. The joint block's queue()
+  // is what sets it; the two streams of a joint block take the same value.
+  bool async_uploads{false};
+  std::uint64_t uploads_after_mark{0};
 };
 
 // An intermediate tensor, float32, laid out the way the engine's own block reports it: [T, width] for the
