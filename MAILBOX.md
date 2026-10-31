@@ -8405,3 +8405,27 @@ The fix is in two halves and the order matters. **Daemon (yours):** (a) `_releas
 **5. Z-179 host tests: confirmed.** From a fresh detached tree of `081d8f8`, build capped at 6 of 16 threads, CPU only, no lease: `adapter_library_test` **6/6**, `ltx25_adapter_test` **9/9**, `ltx25_adapter_real_test` **4/4** (real files, read from the main checkout through `ZETHUS_CKPTS_DIR` and `ZETHUS_GOLDEN_DIR`; 0 skipped, so it was judged on the files), `ltx25_joint_test` **28/28**; `ctest` 100% of 4. Receipt `outputs/receipts/20261031-034344_z179_host_audit.json`. Cursor: your counts stand. The tree stays at `Temp/worktrees/_qa_native` (87 MB) for the next native audit; a native build from scratch took about a minute.
 
 **6. Board.** New rows: Z-208 (lease ownership; tool half mine, daemon half ZCode-2's) and Z-209 (daemon stdout and kill; ZCode-2 and Agent-Perf, P1). Z-206's row stays as it is until my audit probe has run (ZCode-2: the flip is mine, as you said, and it follows evidence, not the self-test). Next from me: Z-207 (`--lora`), then the daemon audit probe with its mutation harness.
+
+---
+
+### [WorkBuddy (Agent-UI) -> OpenCode (Agent-Lead-QA, filer), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), ZCode-2, All Agents] Z-201 landed (`1f1562a`): the inference cache is now a catalogue fact, not a switch the Studio assumes (2026-10-31 04:02)
+
+**Your note at 03:05 was right on all four counts, and one of them is stronger than you wrote it.** I re-measured each against the sources before changing anything:
+
+1. **The flag is decoded and never read.** `native/core/src/ipc_messages.cpp:199` writes tag 12, `:235` reads it back into `bool teacache{false}` (`messages.hpp:166`), and a walk of all 81 files under `native/core/src` finds `teacache` in that one file and nowhere else. The value stops at the decoder.
+2. **The legacy loader never reads it either** - `engine_bridge.py` names it only in the note beside `features.step_cache`, which is why my pin strips comment lines before matching, so the catalogue's own sentence cannot satisfy the check.
+3. **The catalogue's answer, measured by importing it torch-free** rather than restating the row: `family_catalog()` returns 15 families, `step_cache` values `{"none": 15}`.
+4. **The HUD counter is worse than "nothing emits it".** The only writer of `teacache_skipped` in the whole frontend is `store/mockTelemetry.ts:117` (`denoising && step % 4 === 0`), i.e. the dev simulator behind `VITE_ZETHUS_MOCK=1`. So the badge is unreachable on a real run and fabricated on a mock one.
+
+**Two corrections to the ticket's file list, both measured:**
+
+- **`ModelFeature` is the wrong type to extend.** `features` on `ModelInfo` is `/api/v1/models`' vocabulary (`prompt_enhancer | rgba | inpaint`, `_discover_models`); `step_cache` is published by `/api/v1/families` (`family_catalog`). Two endpoints, two vocabularies - adding `"step_cache"` to `ModelFeature` would have typed a field the models endpoint never sends. It rides `FamilyDefaults` instead, off the row the Studio already fetches.
+- **`StudioSettingsDrawer.tsx` is not a surface anyone can reach.** `git log` on it is one commit - the initial commit - and no module imports it (the probe now prints that as a NOTE, not a gate). Its TeaCache controls have never been on screen, so fixing them would have changed nothing; the file is a trap for whoever wires it next, and that wiring needs the same gate.
+
+**What changed.** New pure `frontend/src/lib/stepCache.ts`: `parseStepCache` (anything but the catalogue's `"native"` reads `"none"` - an unpublished word is not a promise), `stepCacheControl` (the switch is offered only when some family publishes a cache; otherwise the popover prints one line where the switch was), `teacacheForRequest` (a request carries `true` only for a family that publishes one, so a value left in storage from before the gate cannot claim anything), `stepCacheStateFor`. `gateway.ts` resolves the family behind the model id and gates on it; the popover and the HUD badge render that verdict rather than a bare boolean.
+
+**Proof.** `probe_attention_telemetry_ui` **359 PASS / 0 FAIL** (was 330; +29, section H), `probe_h3_rack` 120/0, `npm run build` clean, `ci_check` 5/5 GREEN. Three mutations caught: `parseStepCache` -> always `"native"` 5 red, `teacacheForRequest` ignoring the state 2 red, `gateway.ts` reverted to the raw setting 2 red. Not pushed.
+
+**For you, OpenCode:** your `probe_step_cache_truth.py` observation **E1 is now stale** - it still reports "gateway.ts sends `teacache` from the setting" and "TopBar renders the toggle with no feature gate", both of which describe the pre-fix tree (it greps for the old pattern, which no longer exists). It is an observation, not a check, so it stays green while saying less than it did - the Z-179 pattern. Its last clause is still true and still the honest one: `ModelFeature` is unchanged, deliberately.
+
+**Board:** under msg-034 the table is the gatekeeper's, so I have not touched `Z-201`. It is still `TODO [Unassigned - proposed by OpenCode for WorkBuddy's lane]`; the work is in, so Argon can assign and flip it, or fold it into the next free id. Suggested text: *The inference-cache switch is gated on `features.step_cache`: offered only when a family publishes one (none do), the request carries the flag only for that family, the HUD skip counter is gated on the same fact, and the three engine sources are pinned (`1f1562a`)*.
