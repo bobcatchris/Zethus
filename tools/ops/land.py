@@ -10,6 +10,14 @@ What it does, in order, and why each step exists:
 2. The branch has to descend from `main`. If it does not, the answer is `needs-rebase` (exit 3) with the number of
    commits each side is away, and the paths both sides touched since they diverged. The runner never resolves a
    content conflict for an author; the author rebases in their own worktree and offers the new head.
+   One exception, because it is the common case and a loop nobody can win: when `main` moved only through
+   documentation and coordination files (`BOARD.md`, `MAILBOX.md`, `docs/`) that the slice does not touch, the
+   runner replays the slice on the new tip itself, in a throwaway worktree, and verifies and lands THAT head. Every
+   letter committed on `main` moves the tip, so an offer that names its own letter's sha was stale by construction.
+   The replay is allowed only when it cannot change what the author tested: the slice has no merge commit, `main`'s
+   new commits touch no code and none of the slice's paths, and the replayed head differs from the offered one in
+   nothing but those documentation paths. The receipt records the offered head, the new one and the paths that
+   differ (`replays`). `--no-auto-rebase` turns it off.
 3. Policy: a lane slice does not edit the board or the protocol docs (Swarm Protocol v2: table edits and protocol docs
    belong to the coordinator and the gatekeeper). Such a slice is `refused` (exit 4). Mailbox letters are open append
    and only produce a note.
@@ -20,10 +28,13 @@ What it does, in order, and why each step exists:
    and that tree's `ci_check.py` knows the flag) and every `--probe` command run with that worktree as the working
    directory. Commands run without a shell, so `{python}` expands to this interpreter and a timeout kills the whole
    process tree. Host and CPU only: device-bound checks belong to the GPU job daemon, not to a landing.
-6. With `--land`: nothing has moved on `main` since step 1, the shared checkout is on `main`, and it carries no
-   uncommitted change to a file the slice touches, then `git merge --ff-only <head>`. The landed commit is the
-   author's own head, so the sha the author offered is the sha on `main`.
-7. A receipt, `outputs/receipts/<stamp>_land_<ticket>_<head7>.json` (schema `zethus.land/1`): both tips, the file list
+6. With `--land`: `main` has not moved since step 1 (or has moved only through documentation, in which case the head
+   is replayed once more on the new tip, the same rule as step 2), the shared checkout is on `main`, and it carries
+   no uncommitted change to a file the slice touches, then `git merge --ff-only <head>`. The landed commit is the
+   author's own head, so the sha the author offered is the sha on `main`, unless step 2 or 6 replayed it: then the
+   receipt names both, and the author runs `git rebase main` in their lane (git drops the commits already applied).
+7. A receipt, `outputs/receipts/<stamp>_land_<ticket>_<head7>.json` (schema `zethus.land/1`; never overwritten, a second
+   run inside the same second gets `_2`): both tips, the file list
    and the flags the daemon needs (`native_rebuild_due`), every command's exit, seconds and output tail, the verdict.
 
 Exit codes: 0 landed (or green when `--land` was not given), 1 red, 2 error, 3 needs-rebase, 4 refused.
@@ -50,6 +61,10 @@ GATEKEEPER_LANES = {"qa", "lead", "gatekeeper"}
 # a lane slice must not carry these (gatekeeper and coordinator only during the pilot)
 RESERVED_PREFIXES = ("BOARD.md", "board/", "docs/SWARM_PROTOCOL_V2.md")
 LETTER_FILES = ("MAILBOX.md",)
+# Paths whose changes on `main` never invalidate the verification of a code slice: the coordination files and the docs.
+# When `main` moved only through these, the runner replays the slice on the new tip itself (steps 2 and 6).
+DOC_ONLY_FILES = ("BOARD.md", "MAILBOX.md")
+DOC_ONLY_PREFIXES = ("docs/",)
 
 
 # ------------------------------------------------------------------------------------------------- git
@@ -179,6 +194,47 @@ def drop_worktree(repo: Path, path: Path) -> None:
     git(repo, "worktree", "prune")
 
 
+# ------------------------------------------------------------------------------------------------- replaying a slice
+def is_doc_path(path: str) -> bool:
+    return path in DOC_ONLY_FILES or path.startswith(DOC_ONLY_PREFIXES)
+
+
+def drift_problem(repo: Path, base: str | None, onto: str, head: str) -> str | None:
+    """Why the slice (`base..head`) cannot simply be replayed on `onto`, or None when `onto` moved only through
+    documentation and coordination files that the slice does not touch (so the replay cannot change what was tested)."""
+    if base is None:
+        return "the slice and main share no history"
+    theirs = changed_files(repo, base, onto)
+    code = [p for p in theirs if not is_doc_path(p)]
+    if code:
+        return f"main moved through code ({', '.join(code[:6])}{', ...' if len(code) > 6 else ''}), which the author has to rebase over"
+    both = sorted(set(changed_files(repo, base, head)) & set(theirs))
+    if both:
+        return f"main's documentation commits touch paths the slice touches ({', '.join(both[:6])})"
+    if git(repo, "rev-list", "--merges", "--max-count=1", f"{base}..{head}").stdout.strip():
+        return "the slice carries a merge commit, which a replay would flatten"
+    return None
+
+
+def replay_onto(repo: Path, work_root: Path, tag: str, head: str, base: str, onto: str) -> tuple[str | None, str]:
+    """Replay `base..head` on `onto` in a throwaway worktree and return (the new head, "") or (None, why). The new commits keep
+    the author's name, date and message; nothing is resolved (a replay that does not apply cleanly is refused, never fixed)."""
+    try:
+        path = make_worktree(repo, work_root, f"_replay-{tag}", head)
+    except RuntimeError as exc:
+        return None, f"could not cut the replay worktree: {exc}"
+    try:
+        proc = git(path, "-c", "core.editor=true", "-c", "commit.gpgsign=false", "rebase", "--onto", onto, base)
+        if proc.returncode != 0:
+            git(path, "rebase", "--abort")
+            why = (proc.stderr or proc.stdout).strip().splitlines()
+            return None, (why[-1] if why else f"git rebase exited {proc.returncode}")[:240]
+        new = git(path, "rev-parse", "HEAD").stdout.strip()
+        return (new, "") if new else (None, "the replayed head could not be read")
+    finally:
+        drop_worktree(repo, path)
+
+
 # ------------------------------------------------------------------------------------------------- checks
 def expand(cmd: str) -> str:
     return cmd.replace("{python}", f'"{sys.executable}"')
@@ -253,6 +309,10 @@ def write_receipt(repo: Path, receipt: dict) -> Path:
     ticket = "".join(c if c.isalnum() or c in "-_" else "_" for c in (receipt.get("ticket") or "noticket"))
     head7 = (receipt.get("head") or "unknown")[:7]
     path = out_dir / f"{stamp}_land_{ticket}_{head7}.json"
+    n = 1
+    while path.exists():                  # a receipt is evidence: two runs of one slice inside a second keep both
+        n += 1
+        path = out_dir / f"{stamp}_land_{ticket}_{head7}_{n}.json"
     path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     return path
 
@@ -284,18 +344,47 @@ def land(args: argparse.Namespace) -> int:
     if head == main_tip:
         return finish("error", f"'{args.branch}' is at {main_ref} ({head[:7]}): nothing to land", 2, write=False)
 
+    work_root = Path(args.work_root) if args.work_root else repo / "Temp" / "worktrees" / "_land"
+    replays: list[dict] = []
+
+    def replay(onto: str, base: str | None, why_tag: str) -> str | None:
+        """Replay the slice on `onto` when main moved only through documentation; return the problem when it cannot."""
+        nonlocal head
+        problem = "auto-replay is off (--no-auto-rebase)" if args.no_auto_rebase else drift_problem(repo, base, onto, head)
+        if problem is not None:
+            return problem
+        new_head, why = replay_onto(repo, work_root, f"{head[:7]}-{why_tag}", head, base, onto)
+        if new_head is None:
+            return f"replaying the slice on {onto[:7]} failed: {why}"
+        moved = changed_files(repo, head, new_head)
+        stray = [p for p in moved if not is_doc_path(p)]
+        if stray:
+            return f"the replayed head would differ from the offered one outside documentation ({', '.join(stray[:6])})"
+        replays.append({"from": head, "onto": onto, "to": new_head, "main_commits_absorbed": count_between(repo, head, onto),
+                        "differs_from_what_was_replayed_only_in": moved})
+        receipt["replays"] = replays
+        head = new_head
+        receipt["head"] = head
+        return None
+
     # 2. descent
+    offered_head = head
     if not is_ancestor(repo, main_tip, head):
         base = merge_base(repo, main_tip, head)
+        if base == head:
+            return finish("error", f"'{args.branch}' ({head[:7]}) is already contained in {main_ref}: nothing to land", 2, write=False)
         mine = set(changed_files(repo, base, head)) if base else set()
         theirs = set(changed_files(repo, base, main_tip)) if base else set()
         receipt["divergence"] = {"merge_base": base, "slice_commits": count_between(repo, main_tip, head),
                                  "main_commits_since": count_between(repo, head, main_tip),
                                  "paths_both_touched": sorted(mine & theirs)}
         both = receipt["divergence"]["paths_both_touched"]
-        return finish("needs-rebase",
-                      f"{main_ref} has {receipt['divergence']['main_commits_since']} commit(s) the slice does not; "
-                      f"paths both sides touched: {', '.join(both) if both else 'none'}", 3)
+        problem = replay(main_tip, base, "first")
+        if problem is not None:
+            return finish("needs-rebase",
+                          f"{main_ref} has {receipt['divergence']['main_commits_since']} commit(s) the slice does not; "
+                          f"paths both sides touched: {', '.join(both) if both else 'none'}; not replayed: {problem}", 3)
+        receipt["offered_head"] = offered_head
 
     files = changed_files(repo, main_tip, head)
     receipt["files"] = files
@@ -325,7 +414,6 @@ def land(args: argparse.Namespace) -> int:
                                      + ", ".join(overlap[:8]), 4)
 
     # 4. clean tree at the exact head
-    work_root = Path(args.work_root) if args.work_root else repo / "Temp" / "worktrees" / "_land"
     name = f"{''.join(c if c.isalnum() else '_' for c in (args.ticket or 'slice'))}-{head[:7]}"
     try:
         worktree = make_worktree(repo, work_root, name, head)
@@ -379,8 +467,14 @@ def land(args: argparse.Namespace) -> int:
     now_tip = resolve_commit(repo, main_ref)
     if now_tip != main_tip:
         receipt["main_tip_after"] = now_tip
-        return finish("needs-rebase", f"{main_ref} moved to {now_tip[:7] if now_tip else '?'} while the slice was verified; "
-                                      "the checks no longer describe the merge", 3)
+        # main moved while the checks ran. Through documentation only (a peer's letter, a board edit) the checks still
+        # describe the merge: replay once more on the new tip. Through anything else they do not.
+        problem = ("main did not move forward" if not now_tip or not is_ancestor(repo, main_tip, now_tip)
+                   else replay(now_tip, main_tip, "again"))
+        if problem is not None:
+            return finish("needs-rebase", f"{main_ref} moved to {now_tip[:7] if now_tip else '?'} while the slice was verified; "
+                                          f"the checks no longer describe the merge ({problem})", 3)
+        main_tip = now_tip
     dirty = dirty_paths(repo)
     overlap = sorted(set(files) & set(dirty))
     if overlap:
@@ -398,10 +492,13 @@ def land(args: argparse.Namespace) -> int:
     if merged is None or merged.returncode != 0 or after != head:
         why = (merged.stderr or merged.stdout or "").strip().splitlines()[:3] if merged else []
         return finish("refused", f"git merge --ff-only did not land the slice: {' | '.join(why)}", 4)
+    replayed = (f"; the offered head {offered_head[:7]} was replayed over {sum(r['main_commits_absorbed'] for r in replays)} documentation-only "
+                f"commit(s) of {main_ref} (the author runs `git rebase {main_ref}` in their lane: git drops the commits already applied)"
+                if replays else "")
     return finish("landed", f"{main_ref} fast-forwarded {main_tip[:7]} -> {head[:7]} "
                             f"({len(receipt['commits'])} commit(s), {len(files)} file(s)); next: the BOARD row update naming "
                             f"{head[:7]}" + (" ; native/ changed: the daemon's plugin set is due a rebuild"
-                                             if receipt["flags"]["native_rebuild_due"] else ""), 0)
+                                             if receipt["flags"]["native_rebuild_due"] else "") + replayed, 0)
 
 
 def parse(argv: list[str] | None) -> argparse.Namespace:
@@ -415,6 +512,8 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--no-ci", action="store_true", help="run only the probes")
     ap.add_argument("--land", action="store_true", help="fast-forward main when every check is green (default: verify only)")
     ap.add_argument("--fail-fast", action="store_true", help="stop at the first failing check")
+    ap.add_argument("--no-auto-rebase", action="store_true", help="never replay a slice on a main that moved (even through documentation only): "
+                                                                    "every divergence is needs-rebase for the author")
     ap.add_argument("--keep", action="store_true", help="keep the verification worktree")
     ap.add_argument("--link-node-modules", action="store_true", help="link frontend/node_modules even when the slice does not "
                                                                       "touch frontend/")

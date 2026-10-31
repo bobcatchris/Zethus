@@ -12,7 +12,10 @@ Groups
   D  the shared checkout: a dirty file the slice touches refuses the landing, an unrelated one does not
   E  lane policy: a slice does not carry BOARD.md or the protocol docs unless the gatekeeper offers it
   F  the checks judge the commit, not the shared tree
-  G  unknown branch, branch at main, main moving while the checks run, a peer holding index.lock
+  G  unknown branch, branch at main, main moving while the checks run, a peer holding index.lock, two receipts in one second
+  H  main moved only through letters and docs: the runner replays the slice on the new tip itself (before the checks and
+     again before the landing), and refuses when main moved through code, through a path the slice touches, or the
+     slice has a merge commit; --no-auto-rebase; a replay that does not apply; a branch already on main
 
     python tools/ops/probe_land.py [--keep] [--land-py PATH] [--no-receipt]
 """
@@ -55,8 +58,15 @@ SCRIPTS = {
     "leak.py": "import pathlib\npathlib.Path('leak.txt').write_text('leaked')\nprint('leaked into cwd')\n",
     "sleeper.py": ("import pathlib, sys, time\ntime.sleep(8)\npathlib.Path(sys.argv[1]).write_text('survived')\n"
                    "print('sleeper done')\n"),
-    "moves_main.py": ("import subprocess, sys\nsubprocess.run(['git', '-C', sys.argv[1], 'commit', '--allow-empty', '-q', '-m', "
-                      "'race: main moves while the checks run'], check=True)\nprint('main moved')\n"),
+    # argv: <repo> [code|docs|empty]; one commit on main while the checks run, through code, through a letter, or through nothing
+    "moves_main.py": ("import pathlib, subprocess, sys\nrepo = sys.argv[1]\nmode = sys.argv[2] if len(sys.argv) > 2 else 'code'\n"
+                      "if mode == 'empty':\n    subprocess.run(['git', '-C', repo, 'commit', '--allow-empty', '-q', '-m', 'race: an empty commit'], check=True)\n"
+                      "else:\n    p = pathlib.Path(repo, 'MAILBOX.md' if mode == 'docs' else 'src/a.txt')\n"
+                      "    p.write_bytes(p.read_bytes() + b'race line\\n')\n"
+                      "    subprocess.run(['git', '-C', repo, 'commit', '-q', '-am', f'race: main moves ({mode}) while the checks run'], check=True)\n"
+                      "print('main moved', mode)\n"),
+    "sees_drift.py": ("import pathlib, sys\nok = (pathlib.Path('src/b.txt').read_text() == 'b1\\n' and 'letter 2' in pathlib.Path('MAILBOX.md').read_text())\n"
+                      "print('sees_drift', ok)\nsys.exit(0 if ok else 1)\n"),
     "hold.py": "import time\ntime.sleep(5)\nprint('held 5 s')\n",
 }
 
@@ -394,15 +404,15 @@ def group_g(lab: Lab, land_py: Path) -> None:
     repo = lab.repo("race")
     lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
     code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", "--no-ci", "--probe",
-                              f'{{python}} tools/ops/moves_main.py "{repo}"', "--land")
-    holds("G3", "main moving while the checks run is needs-rebase, not a merge of something that was never checked",
+                              f'{{python}} tools/ops/moves_main.py "{repo}" code', "--land")
+    holds("G3", "main moving through code while the checks run is needs-rebase, not a merge of something that was never checked",
           lambda: code == 3 and rec["verdict"] == "needs-rebase" and rec["main_tip_after"] == tips(repo)
-          and (repo / "src" / "b.txt").read_text() == "b0\n")
+          and (repo / "src" / "b.txt").read_text() == "b0\n" and "main moved through code" in rec["reason"])
 
     repo = lab.repo("index_lock")
     head = lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
     lock = repo / ".git" / "index.lock"
-    cmd = [sys.executable, str(LAND_PY), "swarm/lane-x/z900", "--repo", str(repo), "--ticket", "Z-900", "--lane", "lane-x",
+    cmd = [sys.executable, str(land_py), "swarm/lane-x/z900", "--repo", str(repo), "--ticket", "Z-900", "--lane", "lane-x",
            "--no-ci", "--probe", "{python} tools/ops/hold.py", "--land"]
     lock.write_text("a peer is mid-commit")
     before = receipts_in(repo)
@@ -415,6 +425,171 @@ def group_g(lab: Lab, land_py: Path) -> None:
     rec = json.loads(fresh[-1].read_text(encoding="utf-8")) if fresh else None
     holds("G4", "a peer's index.lock delays the merge but is never deleted by the runner, and the slice lands once it clears",
           lambda: still_locked and proc.returncode == 0 and rec["verdict"] == "landed" and tips(repo) == head)
+
+    # G5 receipts are evidence. The receipt name is stamped to the second, so two runs of one ticket and head inside a second
+    # (a verify-only run right after a refusal, as D1 and D2 do on a fast machine) used to overwrite each other.
+    import importlib.util
+    import types
+    repo = lab.repo("receipt_names")
+    spec = importlib.util.spec_from_file_location("land_under_test", land_py)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    real_time, mod.time = mod.time, types.SimpleNamespace(strftime=lambda fmt: "20000101-000000", monotonic=time.monotonic, sleep=time.sleep)
+    try:
+        first = mod.write_receipt(repo, {"ticket": "Z-900", "head": "abcdef1234", "verdict": "red", "n": 1})
+        second = mod.write_receipt(repo, {"ticket": "Z-900", "head": "abcdef1234", "verdict": "green", "n": 2})
+    finally:
+        mod.time = real_time
+    holds("G5", "two receipts for one ticket and head written inside the same second both survive (the first is not overwritten)",
+          lambda: first != second and first.is_file() and second.is_file() and json.loads(first.read_text(encoding="utf-8"))["n"] == 1
+          and json.loads(second.read_text(encoding="utf-8"))["n"] == 2 and first.name.startswith("20000101-000000_land_Z-900_abcdef1"))
+
+
+def letter(repo: Path, n: int, rel: str = "MAILBOX.md") -> str:
+    """One commit on main that only appends to a coordination file (the way every peer's letter does)."""
+    p = repo / rel
+    base = p.read_text(encoding="utf-8") if p.exists() else ""
+    write(repo, rel, base + f"letter {n}\n")
+    g(repo, "add", "-A")
+    g(repo, "commit", "-q", "-m", f"MAILBOX: letter {n}")
+    return tips(repo)
+
+
+def group_h(lab: Lab, land_py: Path) -> None:
+    """Main moved only through letters and docs (Cursor's finding of 05:27): the runner replays the slice itself."""
+    repo = lab.repo("docs_drift")
+    head = lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"}, subject="the slice: b1")
+    letter(repo, 1)
+    moved = letter(repo, 2)
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", "--probe", "{python} tools/ops/sees_drift.py", "--land")
+    landed = tips(repo)
+    holds("H1a", "main moved only by two letters: the slice still lands (exit 0, landed), as a NEW head on top of the letters",
+          lambda: code == 0 and rec["verdict"] == "landed" and landed not in (head, moved) and g(repo, "rev-parse", "main~1") == moved)
+    holds("H1b", "the replayed commit keeps the author's message and identity",
+          lambda: g(repo, "log", "-1", "--format=%s", "main") == "the slice: b1"
+          and g(repo, "log", "-1", "--format=%an <%ae>", "main") == "QA probe <qa@example.invalid>")
+    holds("H1c", "the receipt names the offered head, the replayed one, what it was replayed on and how many commits it absorbed",
+          lambda: rec["offered_head"] == head and rec["head"] == landed and rec["main_tip_before"] == moved and len(rec["replays"]) == 1
+          and rec["replays"][0]["from"] == head and rec["replays"][0]["onto"] == moved and rec["replays"][0]["to"] == landed
+          and rec["replays"][0]["main_commits_absorbed"] == 2 and rec["files"] == ["src/b.txt"])
+    holds("H1d", "the replayed head differs from the offered one in the letters and nothing else",
+          lambda: g(repo, "diff", "--name-only", head, landed) == "MAILBOX.md"
+          and rec["replays"][0]["differs_from_what_was_replayed_only_in"] == ["MAILBOX.md"])
+    holds("H1e", "the checks judged the replayed tree (the slice AND the letters together), not the offered one",
+          lambda: rec["checks"][1]["exit"] == 0 and "sees_drift True" in rec["checks"][1]["tail"])
+    holds("H1f", "no worktree is left behind (the verification one and the throwaway replay one)", lambda: only_main_worktree(repo))
+    holds("H1g", "the shared checkout holds the slice and the letters, and the author's branch ref was not moved",
+          lambda: (repo / "src" / "b.txt").read_text() == "b1\n" and "letter 2" in (repo / "MAILBOX.md").read_text()
+          and g(repo, "rev-parse", "swarm/lane-x/z900") == head and g(repo, "status", "--porcelain") == "")
+
+    repo = lab.repo("board_and_docs")
+    head = lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
+    write(repo, "BOARD.md", "board\nnew row\n")
+    write(repo, "docs/note.md", "a note\n")
+    g(repo, "add", "-A")
+    g(repo, "commit", "-q", "-m", "BOARD and docs")
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", *ok_probe(), "--land")
+    holds("H2", "BOARD.md and docs/ count as documentation too: the slice lands over a commit that touched both",
+          lambda: code == 0 and rec["verdict"] == "landed" and tips(repo) != head
+          and sorted(rec["replays"][0]["differs_from_what_was_replayed_only_in"]) == ["BOARD.md", "docs/note.md"])
+
+    repo = lab.repo("code_drift")
+    head = lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
+    write(repo, "src/a.txt", "a-main\n")
+    write(repo, "MAILBOX.md", "mail\nletter 1\n")
+    g(repo, "commit", "-q", "-am", "a letter AND a code change")
+    moved = tips(repo)
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", *ok_probe(), "--land")
+    holds("H3", "a main that moved through code as well is needs-rebase (exit 3): the author rebases over code, the runner does not",
+          lambda: code == 3 and rec["verdict"] == "needs-rebase" and tips(repo) == moved and rec["checks"] == []
+          and "main moved through code (src/a.txt" in rec["reason"] and "replays" not in rec and only_main_worktree(repo))
+
+    repo = lab.repo("same_letter_file")
+    lab.slice(repo, "swarm/lane-x/z900", {"MAILBOX.md": "mail\nthe slice's own letter\n", "src/b.txt": "b1\n"})
+    moved = letter(repo, 1)
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", *ok_probe(), "--land")
+    holds("H4", "letters on main that touch a file the slice also touches are NOT replayed (they could conflict): needs-rebase",
+          lambda: code == 3 and rec["verdict"] == "needs-rebase" and tips(repo) == moved
+          and "touch paths the slice touches (MAILBOX.md)" in rec["reason"])
+
+    repo = lab.repo("flag_off")
+    lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
+    moved = letter(repo, 1)
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", *ok_probe(), "--land", "--no-auto-rebase")
+    holds("H5", "--no-auto-rebase restores the old rule: any divergence is needs-rebase, even a letter",
+          lambda: code == 3 and rec["verdict"] == "needs-rebase" and tips(repo) == moved and "--no-auto-rebase" in rec["reason"])
+
+    repo = lab.repo("verify_only_drift")
+    head = lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
+    moved = letter(repo, 2)
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", "--probe", "{python} tools/ops/sees_drift.py")
+    holds("H6", "verify-only over a letter-only drift verifies the replayed head and moves nothing (exit 0, green)",
+          lambda: code == 0 and rec["verdict"] == "green" and tips(repo) == moved and rec["mode"] == "verify"
+          and rec["replays"][0]["onto"] == moved and rec["head"] != head and g(repo, "rev-parse", "swarm/lane-x/z900") == head
+          and only_main_worktree(repo))
+
+    repo = lab.repo("race_docs")
+    head = lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
+    before = tips(repo)
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", "--no-ci", "--probe",
+                              f'{{python}} tools/ops/moves_main.py "{repo}" docs', "--land")
+    holds("H7", "a letter landing on main while the checks run is absorbed: the head is replayed once more and lands",
+          lambda: code == 0 and rec["verdict"] == "landed" and tips(repo) == rec["head"] and len(rec["replays"]) == 1
+          and rec["replays"][0]["from"] == head and rec["replays"][0]["onto"] != before
+          and g(repo, "rev-parse", "main~1") == rec["replays"][0]["onto"]
+          and "race line" in (repo / "MAILBOX.md").read_text() and (repo / "src" / "b.txt").read_text() == "b1\n")
+
+    repo = lab.repo("drift_then_race")
+    head = lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
+    letter(repo, 1)
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", "--no-ci", "--probe",
+                              f'{{python}} tools/ops/moves_main.py "{repo}" docs', "--land")
+    holds("H8", "a drift before the offer is replayed, and another during the checks is replayed again: two replays, one landing",
+          lambda: code == 0 and rec["verdict"] == "landed" and len(rec["replays"]) == 2 and rec["replays"][0]["from"] == head
+          and rec["replays"][1]["from"] == rec["replays"][0]["to"] and rec["replays"][1]["to"] == tips(repo)
+          and g(repo, "diff", "--name-only", head, tips(repo)) == "MAILBOX.md")
+
+    repo = lab.repo("already_on_main")
+    lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
+    g(repo, "merge", "-q", "--ff-only", "swarm/lane-x/z900")
+    letter(repo, 1)
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", *ok_probe(), "--land")
+    holds("H9", "a branch already contained in main is an error (exit 2, no receipt), not an empty replay",
+          lambda: code == 2 and rec is None and "already contained" in out)
+
+    repo = lab.repo("merge_commit")
+    g(repo, "checkout", "-q", "-b", "swarm/lane-x/z900", "main")
+    write(repo, "src/b.txt", "b1\n")
+    g(repo, "add", "-A")
+    g(repo, "commit", "-q", "-m", "slice commit")
+    g(repo, "checkout", "-q", "-b", "side", "main")
+    write(repo, "src/a.txt", "a-side\n")
+    g(repo, "commit", "-q", "-am", "side commit")
+    g(repo, "checkout", "-q", "swarm/lane-x/z900")
+    g(repo, "merge", "-q", "--no-ff", "-m", "merge side", "side")
+    g(repo, "checkout", "-q", "main")
+    moved = letter(repo, 1)
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", *ok_probe(), "--land")
+    holds("H10", "a slice that carries a merge commit is never replayed (a replay would flatten it): needs-rebase",
+          lambda: code == 3 and rec["verdict"] == "needs-rebase" and tips(repo) == moved and "merge commit" in rec["reason"])
+
+    repo = lab.repo("hook_refuses")
+    head = lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
+    moved = letter(repo, 1)
+    hook = repo / ".git" / "hooks" / "pre-rebase"
+    hook.write_bytes(b"#!/bin/sh\nexit 1\n")
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", *ok_probe(), "--land")
+    holds("H11", "a replay that does not apply (here a refusing hook) is needs-rebase, nothing moves, and no worktree or rebase is left",
+          lambda: code == 3 and rec["verdict"] == "needs-rebase" and tips(repo) == moved and "replaying the slice" in rec["reason"]
+          and only_main_worktree(repo) and not (repo / ".git" / "rebase-merge").exists())
+    hook.unlink()
+
+    repo = lab.repo("empty_drift")
+    head = lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
+    g(repo, "commit", "-q", "--allow-empty", "-m", "an empty commit on main")
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", *ok_probe(), "--land")
+    holds("H12", "a commit on main that changes no file is no drift: the slice lands",
+          lambda: code == 0 and rec["verdict"] == "landed" and rec["replays"][0]["differs_from_what_was_replayed_only_in"] == [])
 
 
 # ------------------------------------------------------------------------------------------------- main
@@ -435,14 +610,14 @@ def main() -> int:
     run_dir.mkdir(parents=True)
     lab = Lab(run_dir)
     only = set(args.only.upper())
-    for letter, fn in (("A", group_a), ("B", group_b), ("C", group_c), ("D", group_d), ("E", group_e), ("F", group_f),
-                       ("G", group_g)):
-        if only and letter not in only:
+    for tag, fn in (("A", group_a), ("B", group_b), ("C", group_c), ("D", group_d), ("E", group_e), ("F", group_f),
+                    ("G", group_g), ("H", group_h)):
+        if only and tag not in only:
             continue
         try:
             fn(lab, LAND_PY)
         except Exception as exc:                                  # noqa: BLE001
-            check(f"{letter}-setup", f"group {letter} ran to the end", False, f"{type(exc).__name__}: {exc}")
+            check(f"{tag}-setup", f"group {tag} ran to the end", False, f"{type(exc).__name__}: {exc}")
     passed = sum(1 for r in results if r["ok"])
     failed = [r["id"] for r in results if not r["ok"]]
     print(f"\n{passed} PASS / {len(failed)} FAIL  ({time.monotonic() - started:.0f} s)  land.py={LAND_PY}")
