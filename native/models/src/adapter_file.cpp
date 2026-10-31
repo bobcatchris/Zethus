@@ -153,8 +153,18 @@ Result<AdapterFileInfo> inspect_adapter_file(const std::filesystem::path& path) 
         break;
       }
       case Kind::Alpha: alphas.push_back(&tensor); break;
-      case Kind::WeightDelta: ++info.weight_deltas; break;
-      case Kind::BiasDelta: ++info.bias_deltas; break;
+      case Kind::WeightDelta:
+      case Kind::BiasDelta: {
+        const bool bias = found->kind == Kind::BiasDelta;
+        ++(bias ? info.bias_deltas : info.weight_deltas);
+        AdapterDeltaInfo delta;
+        delta.module = module;
+        delta.bias = bias;
+        delta.dtype = tensor.dtype;
+        delta.dims.assign(tensor.dims.begin(), tensor.dims.begin() + tensor.rank);
+        info.deltas.push_back(std::move(delta));
+        break;
+      }
       case Kind::Unsupported:
         problem("tensor '" + tensor.name + "' is " + std::string(found->why) + "; this reader does not apply it");
         break;
@@ -232,6 +242,10 @@ Result<AdapterFileInfo> inspect_adapter_file(const std::filesystem::path& path) 
     info.modules[at->second].alpha = value.value();
     alpha_values.push_back(value.value());
   }
+
+  std::sort(info.deltas.begin(), info.deltas.end(), [](const AdapterDeltaInfo& x, const AdapterDeltaInfo& y) {
+    return x.module != y.module ? x.module < y.module : x.bias < y.bias;
+  });
 
   if (info.modules.empty()) {
     info.problems.insert(info.problems.begin(), strf("the file holds no low-rank factor pair (%zu tensors, none a lora_A and lora_B or a lora_down and lora_up of one module)",

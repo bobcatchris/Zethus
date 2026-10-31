@@ -65,6 +65,12 @@ zethus_add_test(adapter_library_test
     SKIPPABLE
     TIMEOUT 600)
 
+# Which modules of a family an adapter addresses and whether the shapes agree (models/adapter_binding.hpp, Z-179): the reference loader's
+# decisions on hand-made module lists and on a checkpoint header the test writes. Host code only.
+zethus_add_test(adapter_binding_test
+    SOURCES models/adapter_binding_test.cpp
+    LIBS zethus_models)
+
 # The "backends" command loads the plugins built beside the program, so the mock plugin must exist first.
 zethus_add_test(cli_test
     SOURCES core/cli_test.cpp

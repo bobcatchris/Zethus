@@ -65,12 +65,22 @@ struct AdapterModuleInfo {
   std::optional<double> alpha;    // this module's own `.alpha` tensor, when it has one
 };
 
+// One whole-tensor delta a file carries: `<module>.diff` adds to the module's weight and `<module>.diff_b` to its bias. They are not
+// low-rank and not modules of the adapter; the binding step checks each against the checkpoint's own tensor of that name.
+struct AdapterDeltaInfo {
+  std::string module;  // as the file spells it, without ".diff" / ".diff_b"
+  bool bias{false};    // ".diff_b"; otherwise ".diff"
+  DType dtype{DType::Invalid};
+  std::vector<std::uint64_t> dims;
+};
+
 struct AdapterFileInfo {
   std::filesystem::path path;
   std::uint64_t file_bytes{0};
   std::size_t tensor_count{0};
 
   std::vector<AdapterModuleInfo> modules;  // in name order
+  std::vector<AdapterDeltaInfo> deltas;    // in name order, a module's weight delta before its bias delta
   AdapterFactorNames factor_names{AdapterFactorNames::LoraAB};
   AdapterModuleSpelling module_spelling{AdapterModuleSpelling::Dotted};
 
@@ -82,7 +92,7 @@ struct AdapterFileInfo {
   std::optional<double> alpha;   // the one value every `.alpha` tensor holds, when there are some and they agree
   std::optional<double> header_alpha;  // the metadata key "alpha", when it is a finite number (see the file comment)
 
-  std::size_t weight_deltas{0};  // `<module>.diff` tensors
+  std::size_t weight_deltas{0};  // `<module>.diff` tensors (the entries of `deltas` that are not bias deltas)
   std::size_t bias_deltas{0};    // `<module>.diff_b` tensors
 
   // The metadata keys that concern the scale, verbatim: alpha, lora_alpha, lora_rank, ss_network_alpha, ss_network_dim. Only `alpha` is

@@ -15,6 +15,8 @@
 #include <string_view>
 #include <vector>
 
+#include "zethus/models/adapter_binding.hpp"
+#include "zethus/models/adapter_binding.hpp"
 #include "zethus/models/adapter_file.hpp"
 #include "zethus/models/manifest.hpp"
 #include "zethus/runtime/paths.hpp"
@@ -147,6 +149,55 @@ ZT_TEST(adapter_library, an_official_ltx_control_adapter_has_one_rank) {
   ZT_CHECK(!info.variable_rank);
   ZT_CHECK(check_adapter_file(info, 64).empty());
   ZT_CHECK(!check_adapter_file(info, 32).empty());
+}
+
+ZT_TEST(adapter_library, the_ltx_adapters_of_the_library_bind_to_the_native_ltx_checkpoint) {
+  // The checkpoint side is the header of the file the engine runs (the int8 ConvRot transformer), read through its key rule: 1660 linear
+  // layers, 1344 of them int8 and 316 bf16, and the norms and projections beside them.
+  Result<std::vector<FamilyModule>> modules = family_adapter_modules("ltx25_distilled", checkpoint_root(ZETHUS_REPO_ROOT_DIR));
+  if (!modules && modules.error().code == Errc::NotFound) ZT_SKIP(modules.error().message);
+  ZT_REQUIRE_OK(modules);
+  std::size_t linear = 0;
+  for (const FamilyModule& m : modules.value()) {
+    if (m.weight_dims.size() == 2) ++linear;
+  }
+  ZT_CHECK_EQ(linear, std::size_t{1660});
+
+  // The official adapters bind whole, with nothing skipped: their names are the checkpoint's own and their shapes are its shapes.
+  for (const char* name : {"ltx-2.3-22b-distilled-lora-384.safetensors", "ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors"}) {
+    const AdapterFileInfo info = inspect(need(name));
+    Result<AdapterBinding> binding = bind_adapter(info, "ltx25_distilled", modules.value());
+    ZT_REQUIRE_OK(binding);
+    ZT_CHECK_EQ(binding.value().bound, info.modules.size() + info.deltas.size());
+    ZT_CHECK_EQ(binding.value().skipped + binding.value().missing + binding.value().mismatched, std::size_t{0});
+    ZT_CHECK(check_adapter_binding(binding.value()).empty());
+  }
+
+  // Every adapter of the LTX folder, as a tally (the library changes as files are added, so only the official two are asserted): how many
+  // bind whole, how many bind once the text path is skipped, and how many the reference loader would refuse, with the first reason.
+  std::size_t files = 0;
+  std::size_t whole = 0;
+  std::size_t whole_after_skipping = 0;
+  std::vector<std::string> refused;
+  for (const fs::path& file : adapter_files()) {
+    if (path_to_utf8(*file.lexically_relative(store()).begin()) != "ltx2") continue;
+    ++files;
+    const Result<AdapterFileInfo> info = inspect_adapter_file(file);
+    if (!info) {
+      zt::record_failure(__FILE__, __LINE__, "'" + path_to_utf8(file.filename()) + "' does not inspect: " + info.error().message);
+      continue;
+    }
+    Result<AdapterBinding> binding = bind_adapter(*info, "ltx25_distilled", modules.value());
+    ZT_REQUIRE_OK(binding);
+    if (check_adapter_binding(binding.value()).empty()) {
+      ++(binding.value().skipped == 0 ? whole : whole_after_skipping);
+    } else {
+      refused.push_back(check_adapter_binding(binding.value()));
+    }
+  }
+  std::printf("    [binding] ltx2: %zu files, %zu bind whole, %zu bind once the text path is skipped, %zu are refused\n", files, whole,
+              whole_after_skipping, refused.size());
+  for (std::size_t i = 0; i < refused.size(); ++i) std::printf("    [binding]   refused %zu: %.230s\n", i + 1, refused[i].c_str());
 }
 
 ZT_TEST(adapter_library, the_official_h3_distillation_adapter_is_named_the_way_a_diffusers_export_names_it) {
