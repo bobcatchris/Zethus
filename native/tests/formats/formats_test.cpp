@@ -1,6 +1,7 @@
 // Tests for native/formats: UTF-8, JSON, base64, dtype names and the safetensors reader, including a
 // malformed-input corpus, huge-offset cases that never allocate, and a deterministic mutation fuzz.
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <set>
@@ -115,6 +116,33 @@ ZT_TEST(json, integers_are_exact_up_to_two_to_the_64) {
     ZT_CHECK(!n.as_number().integral);
     ZT_CHECK(!n.as_number().fits_u64);
   }
+}
+
+// `f64` is "the nearest double", and a number beyond the double's range has one: infinity (or zero for the tiny side), not
+// the 0.0 a failed conversion leaves behind. A caller that refuses a non-finite value (the manifest and adapter readers do)
+// must see 1e999 as such, not as a legitimate zero. The text is kept as written either way.
+ZT_TEST(json, a_number_beyond_the_double_range_reads_as_its_nearest_double_not_as_zero) {
+  auto ok = json::parse("[1e999, -1e999, 1.5e999, 1e-999, -1e-999, 1e308, 5e-324]");
+  ZT_REQUIRE_OK(ok);
+  const auto& arr = ok.value().as_array();
+  ZT_REQUIRE_EQ(arr.size(), 7u);
+  ZT_CHECK(std::isinf(arr[0].as_number().f64) && arr[0].as_number().f64 > 0.0);
+  ZT_CHECK(std::isinf(arr[1].as_number().f64) && arr[1].as_number().f64 < 0.0);
+  ZT_CHECK(std::isinf(arr[2].as_number().f64) && arr[2].as_number().f64 > 0.0);
+  ZT_CHECK(arr[3].as_number().f64 == 0.0);
+  ZT_CHECK(arr[4].as_number().f64 == 0.0 && std::signbit(arr[4].as_number().f64));
+  ZT_CHECK_NEAR(arr[5].as_number().f64, 1e308, 0.0);   // the top of the range still converts exactly as before
+  ZT_CHECK(arr[6].as_number().f64 > 0.0);              // the smallest subnormal is representable, not "out of range"
+  ZT_CHECK_EQ(arr[0].as_number().text, std::string("1e999"));
+  ZT_CHECK_EQ(arr[1].as_number().text, std::string("-1e999"));
+  ZT_CHECK(!arr[0].as_number().integral && !arr[0].as_number().fits_u64);
+  // An integer too long for a double reads the same way, and stays an integer that does not fit 64 bits.
+  const std::string huge(400, '9');
+  auto digits = json::parse("[" + huge + "]");
+  ZT_REQUIRE_OK(digits);
+  const auto& n = digits.value().as_array()[0].as_number();
+  ZT_CHECK(std::isinf(n.f64) && n.f64 > 0.0);
+  ZT_CHECK(n.integral && !n.fits_u64);
 }
 
 ZT_TEST(json, rejects_malformed_numbers) {

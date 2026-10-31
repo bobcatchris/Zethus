@@ -1,6 +1,7 @@
 #include "zethus/formats/json.hpp"
 
 #include <charconv>
+#include <cstdlib>
 #include <cstring>
 #include <unordered_set>
 #include <utility>
@@ -330,7 +331,15 @@ class Parser {
     }
     double d = 0.0;
     const auto res = std::from_chars(num.text.data(), num.text.data() + num.text.size(), d);
-    if (res.ec == std::errc{}) num.f64 = d;
+    if (res.ec == std::errc{}) {
+      num.f64 = d;
+    } else if (res.ec == std::errc::result_out_of_range) {
+      // The text is a valid number beyond the double's range, and from_chars leaves `d` untouched then. The nearest double
+      // is what `f64` promises: infinity for 1e999 (a caller that checks isfinite refuses it), zero for 1e-999. Leaving
+      // 0.0 would let a value written as 1e999 pass for a legitimate zero. strtod gives exactly that answer; it reads the
+      // process's C locale, which nothing in this code base changes (there is no setlocale), so '.' is the point.
+      num.f64 = std::strtod(num.text.c_str(), nullptr);
+    }
     return Value::make_number(std::move(num));
   }
 
