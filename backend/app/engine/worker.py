@@ -1166,6 +1166,16 @@ class EngineWorker:
 
     def serve(self):
         _register_worker_pid(os.getpid())
+        # Z-203: a fresh worker's first process-table enumeration is expensive (~2 s over the
+        # ~440 processes of this machine; ~32 ms warm), and the per-job orphan sweep below used
+        # to be where the first job paid it - inside POST-to-job_started. Pay it here instead,
+        # before worker_ready: the gateway waits for readiness before it serves, so the cost
+        # moves into startup, and the sweep's own semantics do not change (the per-job call
+        # below stays as the warm re-check). A failed sweep never fails the worker.
+        try:
+            kill_orphan_workers(exclude_pids=(os.getpid(),))
+        except Exception:                                   # noqa: BLE001 - startup survives a sweep
+            pass
         self.emit({"event": "worker_ready", "pid": os.getpid(), **self.describe_gpu(),
                    "execution": engine_bridge.native_execution_report()})
         stop = threading.Event()
