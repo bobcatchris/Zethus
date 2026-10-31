@@ -649,8 +649,18 @@ def resolve_family(model_id: str) -> str | None:
 
 def family_catalog() -> list[dict]:
     return [{"family": key, "label": spec["label"], "kind": spec["kind"],
-             "fps": spec["fps"], "steps": spec["steps"], "files": spec["files"]}
-            for key, spec in FAMILY_SPECS.items()]
+             "fps": spec["fps"], "steps": spec["steps"], "files": spec["files"],
+             # Z-184/D5: the family's own recipe beside the step count, so the Studio can
+             # display what a "no opinion" run (steps/cfg sent as 0, both routes already
+             # honour that as "the family's own") will actually apply. A knob the family
+             # does not have stays absent; attention always answers (the family auto or
+             # the platform's). Torch-free: the gateway serves this directly.
+             "defaults": {**({"cfg": gen["guide_scale"]} if gen.get("guide_scale") is not None else {}),
+                          **({"solver": gen["solver"]} if gen.get("solver") else {}),
+                          **({"shift": gen["shift"]} if gen.get("shift") is not None else {}),
+                          "attention": config.attention_for(key)}}
+            for key, spec in FAMILY_SPECS.items()
+            for gen in [spec.get("gen_defaults") or {}]]
 
 
 # What a file under ckpts/ is to the engine (GET /api/v1/models -> role):
