@@ -49,6 +49,22 @@ zethus_add_test(adapters_test
     SOURCES models/adapters_test.cpp
     LIBS zethus_models)
 
+# What an adapter file holds, read from its safetensors header (models/adapter_file.hpp, Z-179): the two factor spellings, dotted and
+# flattened module names, a rank that differs from module to module, the alpha tensors, and each way a file stops being a plain
+# low-rank adapter. The files are written by the test. Host code only.
+zethus_add_test(adapter_file_test
+    SOURCES models/adapter_file_test.cpp
+    LIBS zethus_models)
+
+# The same reader over the adapter files of the library itself (<checkpoints>/loras, never committed): headers and a few scalar tensors
+# only. Reported as skipped without the files.
+zethus_add_test(adapter_library_test
+    SOURCES models/adapter_library_test.cpp
+    LIBS zethus_models
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 600)
+
 # The "backends" command loads the plugins built beside the program, so the mock plugin must exist first.
 zethus_add_test(cli_test
     SOURCES core/cli_test.cpp

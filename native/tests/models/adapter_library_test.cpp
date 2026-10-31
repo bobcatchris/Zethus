@@ -1,0 +1,172 @@
+// The adapter reader (models/adapter_file.hpp, Z-179) over the adapter files of the library itself: everything under the loras folder
+// (ZETHUS_LORAS_DIR, else <checkpoints>/loras, else ckpts/loras), never committed. It reads headers and a few scalar tensors only, so a
+// 7.6 GB adapter costs what its header costs.
+//
+// Every case skips itself when the store or a file it needs is absent, and the binary then exits 77 so CTest reports it as skipped. The
+// expected values were read independently of this code, with struct and json, from the official adapter files of the two native families
+// (they carry no personal content and are what a user is told to download), so they would catch the reader and the files disagreeing.
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <map>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "zethus/models/adapter_file.hpp"
+#include "zethus/models/manifest.hpp"
+#include "zethus/runtime/paths.hpp"
+#include "zt_test.hpp"
+
+using namespace zethus;
+using namespace zethus::models;
+
+namespace {
+
+namespace fs = std::filesystem;
+
+// ZETHUS_LORAS_DIR when it is set, else loras beside the checkpoints, else the repository's own ckpts/loras. The adapters are not always
+// under the checkpoint root: a checkpoint root of another install's ckpts leaves its loras one level up, and the repository reaches them
+// through a ckpts/loras junction.
+fs::path store() {
+  std::vector<fs::path> candidates;
+  if (const char* env = std::getenv("ZETHUS_LORAS_DIR"); env != nullptr && *env != '\0') candidates.push_back(path_from_utf8(env));
+  candidates.push_back(checkpoint_root(ZETHUS_REPO_ROOT_DIR) / "loras");
+  candidates.push_back(fs::path(ZETHUS_REPO_ROOT_DIR) / "ckpts" / "loras");
+  std::error_code ec;
+  for (const fs::path& candidate : candidates) {
+    if (fs::is_directory(candidate, ec)) return candidate;
+  }
+  return candidates.front();
+}
+
+std::vector<fs::path> adapter_files() {
+  std::vector<fs::path> files;
+  std::error_code ec;
+  if (!fs::is_directory(store(), ec)) return files;
+  for (fs::recursive_directory_iterator it(store(), fs::directory_options::follow_directory_symlink, ec), end; !ec && it != end;
+       it.increment(ec)) {
+    std::error_code kind;
+    if (it->is_regular_file(kind) && it->path().extension() == ".safetensors") files.push_back(it->path());
+  }
+  std::sort(files.begin(), files.end());
+  return files;
+}
+
+// The first file called `name` anywhere under the store, or a skip.
+fs::path need(const std::string& name) {
+  for (const fs::path& file : adapter_files()) {
+    if (file.filename() == name) return file;
+  }
+  ZT_SKIP("'" + name + "' is not under " + path_to_utf8(store()) + " (set ZETHUS_LORAS_DIR)");
+}
+
+bool contains_text(const std::string& text, std::string_view part) { return text.find(part) != std::string::npos; }
+
+AdapterFileInfo inspect(const fs::path& path) {
+  Result<AdapterFileInfo> info = inspect_adapter_file(path);
+  ZT_REQUIRE_OK(info);
+  return std::move(info).value();
+}
+
+const std::string* metadata_of(const AdapterFileInfo& info, const std::string& key) {
+  for (const auto& entry : info.metadata) {
+    if (entry.first == key) return &entry.second;
+  }
+  return nullptr;
+}
+
+}  // namespace
+
+ZT_TEST(adapter_library, every_adapter_file_of_the_library_inspects_and_the_native_families_ones_are_usable) {
+  const std::vector<fs::path> files = adapter_files();
+  if (files.empty()) ZT_SKIP("no adapter files under " + path_to_utf8(store()) + " (set ZETHUS_LORAS_DIR)");
+
+  std::map<std::string, std::size_t> per_folder;
+  std::map<std::string, std::size_t> flagged_per_folder;
+  for (const fs::path& file : files) {
+    const std::string folder = path_to_utf8(*file.lexically_relative(store()).begin());
+    ++per_folder[folder];
+    const Result<AdapterFileInfo> info = inspect_adapter_file(file);
+    if (!info) {
+      zt::record_failure(__FILE__, __LINE__, "'" + path_to_utf8(file.filename()) + "' does not inspect: " + info.error().message);
+      continue;
+    }
+    if (!info->problems.empty()) ++flagged_per_folder[folder];
+    // The two native families are the ones this build will apply adapters to; a file of theirs the reader cannot describe whole is a
+    // finding, not a skip.
+    if ((folder == "ltx2" || folder == "minimax_h3") && !info->problems.empty()) {
+      zt::record_failure(__FILE__, __LINE__, "'" + path_to_utf8(file.filename()) + "' has problems: " + info->problems.front());
+    }
+    if (info->modules.empty() && info->problems.empty()) {
+      zt::record_failure(__FILE__, __LINE__, "'" + path_to_utf8(file.filename()) + "' has neither modules nor a problem");
+    }
+  }
+  for (const auto& [folder, count] : per_folder) {
+    std::printf("    [adapters] %-12s %3zu files, %3zu the reader flags\n", folder.c_str(), count, flagged_per_folder[folder]);
+  }
+}
+
+ZT_TEST(adapter_library, the_official_ltx_distilled_adapter_has_five_ranks_and_folds_its_alpha_in) {
+  const AdapterFileInfo info = inspect(need("ltx-2.3-22b-distilled-lora-384.safetensors"));
+  ZT_CHECK(info.problems.empty());
+  ZT_CHECK_EQ(info.modules.size(), std::size_t{1660});
+  ZT_CHECK_EQ(info.max_rank, 384u);
+  ZT_CHECK_EQ(info.min_rank, 32u);
+  ZT_CHECK(info.variable_rank);
+  ZT_CHECK(info.factor_names == AdapterFactorNames::LoraAB);
+  ZT_CHECK(info.module_spelling == AdapterModuleSpelling::Dotted);
+  ZT_CHECK_EQ(info.alpha_tensors, std::size_t{0});
+  ZT_CHECK(!info.alpha.has_value());
+  ZT_CHECK_EQ(info.weight_deltas, std::size_t{0});
+  // The metadata says what the trainer was told; it is reported, and nothing here reads it as the scale.
+  const std::string* alpha = metadata_of(info, "lora_alpha");
+  const std::string* rank = metadata_of(info, "lora_rank");
+  ZT_REQUIRE(alpha != nullptr && rank != nullptr);
+  ZT_CHECK_EQ(*alpha, "384");
+  ZT_CHECK_EQ(*rank, "384");
+  // The names are the checkpoint's own module names under the container prefix.
+  const auto first = std::find_if(info.modules.begin(), info.modules.end(),
+                                  [](const AdapterModuleInfo& m) { return m.name == "diffusion_model.transformer_blocks.0.attn1.to_q"; });
+  ZT_REQUIRE(first != info.modules.end());
+  ZT_CHECK_EQ(first->in_features, std::uint64_t{4096});
+  ZT_CHECK_EQ(first->out_features, std::uint64_t{4096});
+  ZT_CHECK(first->dtype == DType::BF16);
+
+  ZT_CHECK(check_adapter_file(info, 384).empty());
+  ZT_CHECK(contains_text(check_adapter_file(info, 32), "largest rank is 384"));
+}
+
+ZT_TEST(adapter_library, an_official_ltx_control_adapter_has_one_rank) {
+  const AdapterFileInfo info = inspect(need("ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors"));
+  ZT_CHECK(info.problems.empty());
+  ZT_CHECK_EQ(info.modules.size(), std::size_t{480});
+  ZT_CHECK_EQ(info.max_rank, 64u);
+  ZT_CHECK(!info.variable_rank);
+  ZT_CHECK(check_adapter_file(info, 64).empty());
+  ZT_CHECK(!check_adapter_file(info, 32).empty());
+}
+
+ZT_TEST(adapter_library, the_official_h3_distillation_adapter_is_named_the_way_a_diffusers_export_names_it) {
+  const AdapterFileInfo info = inspect(need("minimax_h3_fl2va_pdd_8step_lora_bf16.safetensors"));
+  ZT_CHECK(info.problems.empty());
+  ZT_CHECK_EQ(info.modules.size(), std::size_t{362});
+  ZT_CHECK_EQ(info.max_rank, 64u);
+  ZT_CHECK(!info.variable_rank);
+  ZT_CHECK(info.factor_names == AdapterFactorNames::DownUp);
+  ZT_CHECK(info.module_spelling == AdapterModuleSpelling::Dotted);
+  ZT_CHECK_EQ(info.alpha_tensors, std::size_t{0});
+  const std::string* alpha = metadata_of(info, "lora_alpha");
+  ZT_REQUIRE(alpha != nullptr);
+  ZT_CHECK_EQ(*alpha, "64.0");
+  // q, k and v are separate modules here; the checkpoint they are for fuses them into attn.qkv_proj, which is the loader's step to make.
+  const auto has = [&info](const std::string& name) {
+    return std::any_of(info.modules.begin(), info.modules.end(), [&name](const AdapterModuleInfo& m) { return m.name == name; });
+  };
+  ZT_CHECK(has("transformer_blocks.0.attn.to_q"));
+  ZT_CHECK(has("transformer_blocks.0.attn.to_k"));
+  ZT_CHECK(has("transformer_blocks.0.attn.to_v"));
+  ZT_CHECK(has("transformer_blocks.0.adaln_proj.linear"));
+}
