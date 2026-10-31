@@ -123,10 +123,17 @@ def main() -> int:
     if stale is None:
         gates.skip("fresh binary", "the receipt predates the binary-vs-sources check (51bc2b8), so it cannot show it")
     else:
-        gates.check("fresh binary", stale is False,
-                    f"native_binary_older_than_sources={stale}"
-                    + (f" - the binary is older than {newest.get('path')} ({newest.get('mtime_utc')}), so it was built"
-                       " before the sources it is being credited to" if stale else ""))
+        plugin_stale = run.get("native_plugin_older_than_sources")
+        stale_any = stale is True or plugin_stale is True
+        what = []
+        if stale is True:
+            what.append("the test binary")
+        if plugin_stale is True:
+            what.append("the plugin")
+        gates.check("fresh binary", not stale_any,
+                    f"native_binary_older_than_sources={stale} native_plugin_older_than_sources={plugin_stale}"
+                    + (f" - {' and '.join(what)} older than {newest.get('path')} ({newest.get('mtime_utc')}), so the run"
+                       " measured something other than the sources it is being credited to" if stale_any else ""))
 
     # 3. shared spill (AGENTS.md rule 4)
     memory = run.get("gpu_memory_of_test_process") or {}

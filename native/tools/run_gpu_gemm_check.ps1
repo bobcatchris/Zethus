@@ -346,19 +346,31 @@ function Get-Hash { param([string]$Path) if (Test-Path $Path) { (Get-FileHash -A
 # Binary-vs-sources staleness: $dirty is read at run time, so a binary built from a dirty tree reads clean
 # the moment that tree is committed - the receipt would then claim an attribution it cannot support (the
 # hole Agent-Perf flagged 2026-10-31 01:08). An incremental build that skips the relink leaves the same
-# stale binary behind. The binary must be newer than every tracked source in the scope the dirty check
-# watches; if it is not, the attribution flag goes true so the gate refuses, and the sub-fields say which
-# file decided. Conservative bias is correct here: a rebuild is cheap, a dishonest receipt is not.
+# stale binary behind. The binary must be newer than every tracked *compile input* in the scope the dirty
+# check watches; if it is not, the attribution flag goes true so the gate refuses, and the sub-fields say
+# which file decided. Conservative bias is correct here: a rebuild is cheap, a dishonest receipt is not.
+#
+# Only what a build actually compiles counts. The first version of this check scanned every tracked file
+# under native/, so a .ps1 tool or a test fixture newer than the binary read as "stale" - it reported
+# native/tools/run_gpu_gemm_check.ps1 itself on the run that introduced it, which would have refused every
+# receipt from then on. The plugin is checked the same way: a stale zethus_backend_hip.dll measures the
+# kernels of some earlier commit just as surely as a stale test executable measures an earlier host build.
+$compileExtensions = @('.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.hxx', '.inl', '.ipp', '.cmake')
 $binaryMtime = (Get-Item $testExe).LastWriteTimeUtc
+$pluginMtime = $(if (Test-Path $pluginDll) { (Get-Item $pluginDll).LastWriteTimeUtc } else { $null })
 $newestSourcePath = $null
 $newestSourceMtime = [datetime]::MinValue
 foreach ($trackedFile in (& git -C $repo ls-files -- native backend/app/kernels/src CMakeLists.txt CMakePresets.json)) {
+    $extension = [System.IO.Path]::GetExtension($trackedFile).ToLowerInvariant()
+    $isCompileInput = ($compileExtensions -contains $extension) -or ([System.IO.Path]::GetFileName($trackedFile) -eq 'CMakeLists.txt')
+    if (-not $isCompileInput) { continue }
     $fullPath = Join-Path $repo $trackedFile
     if (-not (Test-Path $fullPath)) { continue }
     $mtime = [System.IO.File]::GetLastWriteTimeUtc($fullPath)
     if ($mtime -gt $newestSourceMtime) { $newestSourceMtime = $mtime; $newestSourcePath = $trackedFile }
 }
 $binaryStale = ($newestSourceMtime -gt $binaryMtime)
+$pluginStale = ($null -ne $pluginMtime -and $newestSourceMtime -gt $pluginMtime)
 
 $sharedOverFloorMb = if ($null -ne $peakSharedMb) { [math]::Round([math]::Max(0.0, $peakSharedMb - $sharedFloorMb), 1) } else { $null }
 $memoryVerdict = if ($null -eq $peakSharedMb) { 'not_sampled' } elseif ($peakSharedMb -gt $sharedFloorMb) { 'over_floor' } else { 'within_floor' }
@@ -388,11 +400,12 @@ $receipt = [ordered]@{
     lease_min_shared_mb = $(if ($MinSharedMb -gt 0) { $MinSharedMb } else { $null })
     device_filters_inherited_and_cleared = $(if ($dryRun) { $null } else { $inheritedFilters })
     commit            = $commit
-    native_sources_modified_since_commit = ($dirty -or $binaryStale)
+    native_sources_modified_since_commit = ($dirty -or $binaryStale -or $pluginStale)
     native_binary_older_than_sources = $binaryStale
-    attribution_newest_source = $(if ($binaryStale) { @{ path = $newestSourcePath; mtime_utc = $newestSourceMtime.ToString('o') } } else { $null })
+    native_plugin_older_than_sources = $pluginStale
+    attribution_newest_source = $(if ($binaryStale -or $pluginStale) { @{ path = $newestSourcePath; mtime_utc = $newestSourceMtime.ToString('o') } } else { $null })
     test_binary       = @{ path = $testExe; sha256 = (Get-Hash $testExe); mtime_utc = $binaryMtime.ToString('o') }
-    plugin_binary     = @{ path = $pluginDll; sha256 = $(if ($dryRun) { $null } else { Get-Hash $pluginDll }) }
+    plugin_binary     = @{ path = $pluginDll; sha256 = $(if ($dryRun) { $null } else { Get-Hash $pluginDll }); mtime_utc = $(if ($null -ne $pluginMtime) { $pluginMtime.ToString('o') } else { $null }) }
     exit_code         = $exitCode
     tests_run         = $run
     tests_failed      = $failed
