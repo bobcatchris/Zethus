@@ -109,7 +109,9 @@ check("a style with an empty typed negative still composes one",
 
 console.log("\n# the deck sends what the route takes");
 const deck = fs.readFileSync(path.join(frontend, "src", "components", "inspector", "InspectorDeck.tsx"), "utf8");
-check("the guide sent is the route's, not the slider's", /cfg: cfgInEffect/.test(deck) && /const cfgInEffect = coreSampling \? coreSampling\.cfg : cfgScale/.test(deck));
+// Z-184 (3e8c246) wrapped the same decision in cfgForRequest(slider, pinned): the route's pin still wins when there is one,
+// and "no choice" travels as 0. The pin below follows the real expression; probe_control_image_ui.mjs section 8 executes it.
+check("the guide sent is the route's, not the slider's", /cfg: cfgInEffect/.test(deck) && /const cfgInEffect = cfgForRequest\(cfgScale, coreSampling \? coreSampling\.cfg : null\)/.test(deck));
 check("the denoise sent is the route's", /denoisingStrength: denoiseInEffect/.test(deck) && /const denoiseInEffect = coreSampling \? coreSampling\.denoisingStrength : denoisingStrength/.test(deck));
 const guarded = (deck.match(/negativePrompt: (?:negativeInEffect|runNegative)\(styledNegative\)/g) ?? []).length;
 check("every dispatch sends the guarded negative", guarded === 5, String(guarded));
