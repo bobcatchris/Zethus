@@ -3,18 +3,28 @@
 
     python tools/ops/core_freshness.py [EXE] [--repo DIR] [--json]
         EXE defaults to the core `start_native_core.ps1` starts: Temp/build/windows-msvc-release/bin/zethus-core.exe
-        exit 0  fresh     built clean from a commit that already holds every change to native/ this tree has
-        exit 1  stale     built from modified native sources, or from a commit older than the last native change
+        exit 0  fresh     built clean from a commit that already holds every change to a compiled input this tree has
+        exit 1  stale     built from modified native sources, or from a commit older than the last change to a compiled input
         exit 2  unknown   the binary is missing, or its version line cannot be read
 
 Why lineage: the gateway and the Studio carry copies of what the core accepts (the LoRA gate, the sampling values, the
 camera move), and a binary built an hour before a native change still answers with the old door. File times lie (a
 checkout, a copy, a rebuild of the same tree), so the test is the one question git can answer: does the commit the binary
-says it was built from descend from the last commit that touched native/? `zethus-core version` prints
+says it was built from descend from the last commit that touched a COMPILED INPUT (below)? `zethus-core version` prints
 `zethus-core 0.1.0 (git <sha12>, native sources clean|modified)`; "modified" means the build saw uncommitted native edits,
 so it cannot be traced to a commit and is stale by definition (build from a clean tree to qualify it).
 
-`tools/ops/probe_lora_route_truth.py` imports `check()`; `start_native_core.ps1` can call the CLI (`$LASTEXITCODE`).
+Why compiled inputs (Z-230, Cursor's 07:20 letter, option (a)): the first reading of "the last native change" was `git log -1 -- native`,
+so a tool, a doc or a qualification stamp under native/ made every core "stale" although nothing a rebuild reads had changed (the
+manifests and the stamps are read by the core at run time, the tests and the host-side tools are separate executables, the scripts are scripts). The slice that
+added `native/tools/gateway_session/` did that to all three cores on the machine at 07:26 and sent the launcher's refusal (Z-218) at
+cores that were exactly what main describes. A rebuild costs an hour; a false "stale" is paid in full, so the rule is the files a
+build reads, `COMPILED_INPUTS`: the compiled extensions and the CMake files under native/ (the tests and native/tools excluded), the kernel sources
+under backend/app/kernels/src (the plugin the HIP set loads is built from them) and the two root CMake files. A commit that touches
+anything else does not move the line; one that touches any of them does, and the verdict names the files.
+
+`tools/ops/probe_lora_route_truth.py` imports `check()`; `start_native_core.ps1` can call the CLI (`$LASTEXITCODE`);
+`tools/ops/probe_core_freshness.py` pins the rule (throwaway repository, fake core, one case per input kind).
 """
 from __future__ import annotations
 
@@ -23,10 +33,21 @@ import json
 import re
 import subprocess
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 DEFAULT_EXE = Path("Temp") / "build" / "windows-msvc-release" / "bin" / "zethus-core.exe"
+
+# What a rebuild of the core reads (git pathspecs; an `exclude` entry removes paths from the others). Everything else under native/
+# (manifests, qualification stamps, tools, docs, the Python and PowerShell files) is read at run time or not at all.
+COMPILED_INPUTS = (
+    ":(glob)native/**/*.cpp", ":(glob)native/**/*.hpp", ":(glob)native/**/*.h", ":(glob)native/**/*.c",
+    ":(glob)native/**/*.hip", ":(glob)native/**/*.cu", ":(glob)native/**/*.cuh",
+    ":(glob)native/**/*.cmake", ":(glob)native/**/*.in", ":(glob)native/**/CMakeLists.txt",
+    ":(glob)backend/app/kernels/src/**",
+    ":(glob)CMakeLists.txt", ":(glob)CMakePresets.json",
+    ":(exclude,glob)native/tests/**", ":(exclude,glob)native/tools/**",   # separate executables (native/tools/CMakeLists.txt: "build products beside the tests")
+)
 
 
 @dataclass
@@ -35,8 +56,9 @@ class Freshness:
     fresh: bool | None = None          # True fresh, False stale, None unknown
     built_from: str = ""               # the commit the binary names
     sources: str = ""                  # "clean" | "modified"
-    last_native_change: str = ""       # the newest commit that touched native/ in this tree
+    last_native_change: str = ""       # the newest commit that touched a compiled input in this tree (the name predates Z-230)
     last_native_change_time: str = ""
+    changed_since_build: list[str] = field(default_factory=list)   # compiled inputs that differ between the build's commit and that change
     reason: str = ""                   # why it is stale/unknown, in a sentence; empty when fresh
 
     @property
@@ -66,7 +88,7 @@ def check(exe: Path | str, repo: Path | str) -> Freshness:
         out.reason = f"the version line is unreadable: {line!r}"
         return out
     out.built_from, out.sources = m.groups()
-    code, last = _git(repo, "log", "-1", "--format=%H", "--", "native")
+    code, last = _git(repo, "log", "-1", "--format=%H", "--", *COMPILED_INPUTS)
     if code == 0 and last:
         out.last_native_change = last
         out.last_native_change_time = _git(repo, "log", "-1", "--format=%cI", last)[1]
@@ -84,8 +106,12 @@ def check(exe: Path | str, repo: Path | str) -> Freshness:
         out.fresh = True
     elif held == 1:
         out.fresh = False
-        out.reason = (f"it was built from {out.built_from}, which does not hold the last native change "
-                      f"{out.last_native_change[:12]} ({out.last_native_change_time}); rebuild: powershell -File native\\tools\\build.ps1")
+        dcode, listed = _git(repo, "diff", "--name-only", out.built_from, out.last_native_change, "--", *COMPILED_INPUTS)
+        out.changed_since_build = listed.splitlines() if dcode == 0 else []
+        shown = ", ".join(out.changed_since_build[:4]) + (", ..." if len(out.changed_since_build) > 4 else "")
+        out.reason = (f"it was built from {out.built_from}, which does not hold the last change to a compiled input "
+                      f"{out.last_native_change[:12]} ({out.last_native_change_time})" + (f": {shown}" if shown else "")
+                      + "; rebuild: powershell -File native\\tools\\build.ps1")
     else:
         out.reason = f"git could not compare {out.built_from} with {out.last_native_change[:12]} (is the commit in this repository?)"
     return out
