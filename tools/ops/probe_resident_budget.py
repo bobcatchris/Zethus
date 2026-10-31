@@ -15,6 +15,9 @@ conformance workload runs on the host and produces no media.
   E. the Python mock core over its pipes, through dispatch_generate - the budget arrives before the job, the job takes it
      (job_started.settings_applied, result.resident_budget_mb) and the next job starts from nothing, so a sender repeats it for
      every job; a budget of 0 sends no command at all
+  F. the mock core's pipes (Windows) - a session closes each handle once. This probe opens a dozen sessions on the mock, and the mock's
+     server used to close every pipe handle twice: the second close of a handle value can land on a handle another thread was given
+     in between, and about one run in thirty hung on it
   G. the native core over real pipes with the gateway's client - the same echo and the same application from the other
      implementation: settings_queued names the budget, job_started.settings_applied carries it, the next job carries none.
      Needs a zethus-core built from a tree that has the Z-188 native half; reported SKIP when there is none
@@ -375,6 +378,85 @@ def section_mock_core() -> None:
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+# ------------------------------------------------------------------------------------------------ F. the mock core's pipes
+# A fresh interpreter hosts one mock core and walks a client through three sessions while every kernel32 call that makes or closes a
+# handle is recorded: a handle closed that is not open (closed already, and not made again since) is a double close.
+_HANDLE_TRACE = r"""
+import json, os, sys, threading, time
+sys.path.insert(0, sys.argv[1])
+os.environ["ZETHUS_CORE_PIPE_BASE"] = sys.argv[2]
+from app.engine.ipc import mock_core, protocol as P, transport
+from app.engine.ipc.native_client import ZethusCoreClient
+
+k32 = transport._win()[0]
+live, twice, lock = set(), [], threading.Lock()
+real = {name: getattr(k32, name) for name in ("CreateEventW", "CreateNamedPipeW", "CreateFileW", "CloseHandle")}
+
+def made(name):
+    def call(*args):
+        handle = real[name](*args)
+        if handle not in (None, 0, 0xFFFFFFFFFFFFFFFF):
+            with lock:
+                live.add(handle)
+        return handle
+    return call
+
+def closed(handle):
+    value = handle.value if hasattr(handle, "value") else handle
+    with lock:
+        if value in live:
+            live.discard(value)
+        else:
+            twice.append(value)
+    return real["CloseHandle"](handle)
+
+for name in ("CreateEventW", "CreateNamedPipeW", "CreateFileW"):
+    setattr(k32, name, made(name))
+setattr(k32, "CloseHandle", closed)
+
+ctl, evt = P.control_endpoint(), P.event_endpoint()
+mock = mock_core.MockZethusCore(ctl, evt, steps=1, step_seconds=0.01)
+mock.start()
+time.sleep(0.3)
+pongs = 0
+for nonce in (1, 2, 3):
+    client = ZethusCoreClient.connect(control_endpoint=ctl, event_endpoint=evt, timeout_s=10)
+    pongs += client.send_ping(nonce, timeout_s=10).get("nonce") == nonce
+    client.close()
+    time.sleep(0.2)
+mock.stop()
+time.sleep(0.5)
+print(json.dumps({"closed_twice": twice, "sessions": pongs}))
+"""
+
+
+def section_mock_pipes() -> None:
+    from app.engine.ipc import transport
+
+    calls: list[int] = []
+    stream = transport._Stream(1, None, None, lambda: calls.append(1))
+    stream.close()
+    stream.close()
+    check("a transport stream closes once, however often it is closed", calls == [1], f"the close ran {len(calls)} times")
+    if os.name != "nt":
+        skip("the mock core's pipes close each handle once", "Windows named pipes only: a unix-domain socket is a file object, closed once")
+        return
+    try:
+        proc = subprocess.run([sys.executable, "-c", _HANDLE_TRACE, str(BACKEND), f"{os.environ['ZETHUS_CORE_PIPE_BASE']}-trace"],
+                              capture_output=True, text=True, timeout=90, cwd=ROOT)
+    except subprocess.TimeoutExpired:
+        check("the mock core's pipes close each handle once", False, "the traced session hung for 90 s")
+        return
+    try:
+        traced = json.loads(proc.stdout.strip().splitlines()[-1])
+    except (IndexError, ValueError):
+        check("the mock core's pipes close each handle once", False, (proc.stderr or proc.stdout).strip()[-300:])
+        return
+    check("three client sessions against the mock core all get their pong", traced.get("sessions") == 3, json.dumps(traced))
+    check("the mock core's pipes close each handle once: no handle is closed that is not open", not traced.get("closed_twice"),
+          f"closed twice: {traced.get('closed_twice')}")
+
+
 # ------------------------------------------------------------------------------------------------ G. the native core
 def find_core(explicit: str | None, preset: str) -> Path | None:
     if explicit:
@@ -500,7 +582,8 @@ def main() -> int:
     started = dt.datetime.now()
     print(f"== Z-188 resident budget probe, Python half (protocol {P.PROTOCOL_MAJOR}.{P.PROTOCOL_MINOR}) ==")
     for name, section in (("A. contract", section_contract), ("B. codec", section_codec), ("C. client", section_client),
-                          ("D. the gateway's side", section_gateway), ("E. mock core", section_mock_core)):
+                          ("D. the gateway's side", section_gateway), ("E. mock core", section_mock_core),
+                          ("F. the mock core's pipes", section_mock_pipes)):
         print(f"-- {name}")
         try:
             section()

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 
 
 class _Stream:
@@ -29,6 +30,8 @@ class _Stream:
         self._read = read
         self._write = write
         self._close = close
+        self._close_lock = threading.Lock()
+        self._closed = False
 
     @property
     def handle(self):
@@ -44,6 +47,12 @@ class _Stream:
             view = view[written:]
 
     def close(self) -> None:
+        # Once. A Windows handle value is handed out again as soon as it is closed, so a second close of it can land on a handle
+        # another thread was just given (an event, the next pipe instance) and close that one instead.
+        with self._close_lock:
+            if self._closed:
+                return
+            self._closed = True
         try:
             self._close()
         except Exception:
@@ -283,6 +292,7 @@ def _serve_winpipe(endpoint: str, should_continue):
             if not should_continue():
                 return
             raise OSError(f"CreateNamedPipeW failed on {endpoint} (winerror {err})")
+        stream = None       # once the handle is a stream's, the stream's close is the only one that closes it (Z-188: it was closed twice)
         try:
             ovl = ovl_struct()
             ovl.hEvent = ev = k32.CreateEventW(None, True, False, None)
@@ -307,8 +317,12 @@ def _serve_winpipe(endpoint: str, should_continue):
                 if not connected or not should_continue():
                     return
                 read, write = _win_io(handle)
-                yield _Stream(handle, read, write, lambda: k32.CloseHandle(ct.c_void_p(handle)))
+                stream = _Stream(handle, read, write, lambda: k32.CloseHandle(ct.c_void_p(handle)))
+                yield stream
             finally:
                 k32.CloseHandle(ct.c_void_p(ev))
         finally:
-            k32.CloseHandle(ct.c_void_p(handle))
+            if stream is not None:
+                stream.close()          # a no-op when the session's own close already ran: the stream closes once
+            else:
+                k32.CloseHandle(ct.c_void_p(handle))
