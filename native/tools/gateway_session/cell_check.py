@@ -1,0 +1,1062 @@
+"""CPU-only: the receipts of a cell's first gateway session, held to what the route entry's note says is still owed.
+
+A native family that has passed its own qualification (build, operator, graph, e2e on the core's harness, memory, performance) still routes
+to the Python worker until the gateway's hybrid proof exists: the product's own gateway, worker and core; the worker's own text pre-stage; the
+shared-memory spill accounting on the job's vram events; the sub-250 ms cancel. native_routes.json says so in the entry's reason ("below the
+minimum until its own e2e receipt") and native/qualification/<family>.json says so in its note. Z-251 is that proof for ltx25_uncensored x the
+Q6_K GGUF transformer x the hybrid route x windows+gfx1100; the next cell is a row in CELLS and a baseline file. cell_session.ps1 runs it: three
+jobs of the frozen workload through one gateway and one core,
+
+    c1  to completion - the first job of a cold gateway, so the worker's own text pre-stage encodes (a text-cache miss)
+    c2  cancelled at denoise:3 - the sub-250 ms cancel, on the core
+    c3  to completion again - the core still serves after a cancel, and the text-cache hit stages the bytes an encode made
+
+This file does not promote the family and does not decide whether the route entry is raised: that is the gate owner's edit after the receipts
+pass. It decides whether the receipts are the proof the entry's note names, and then prints the readings (never judged).
+
+Judged (a red makes the session FAIL; each is a way the claim would not be what it says):
+
+    1. the session names the cell and the commit, the tree was clean under backend/ and native/ and did not move while the session ran, the
+       core is the build main describes, the gateway log carries no rehearsal shim;
+    2. the route: the gateway read a provisional copy of the repository's table that differs from it in this family's entry (qualification and
+       reason) and in nothing else, the repository's table did not change while the session ran - or, after the promotion, the table's own entry
+       already reads the minimum;
+    3. the cell's plan ran: c1 and c3 completions, c2 the cancel, every runner exiting 0 with its own verdict PASS, each job the baseline's frozen
+       request (model, prompt, negative, steps, resolution, seed, frames), one core process for all of them, alive at the end;
+    4. every completion ran on the hybrid route on the zethus core for this family, the transformer native and the text encoder in the worker (the
+       route entry's own split), the worker's pre-stage staged the encoder's output (shape, rows, finite), the clip is the baseline's geometry and
+       audio (width, height, decoded frames, fps, sample rate), and the core's own qualification for the family reads at least e2e_verified;
+    5. the worker's own text pre-stage ran: c1 missed the text cache and timed an encode phase (otherwise the first job proves nothing about the
+       encoder), c3 hit it, and c1 and c3 have byte-identical latents (a hit stages the bytes an encode makes, before and after a cancel), whose
+       files are on disk, match their digests, are finite and not all zero;
+    6. the memory bar, every job: the judged shared spill is 0.0 MB with the accounting named and no vram_violation event; the core's OWN counters
+       were sampled and show it held the card's memory (an idle core is a third of a gigabyte), its shared memory under the 256 MiB floor (the
+       gateway's spill accounting reads the worker; the core is read here), and the peak dedicated memory within the baseline's cap;
+    7. the cancel: c2 ended cancelled on the requested step, produced no clip, and unwound within the baseline's bound (250 ms), the runner holding
+       it to the same bound;
+    8. the machine's CPU load and host RAM were recorded around every job.
+
+Read, not judged: per job the wall, dispatch to started (Z-203's two-receipt read), cold load, pre-stage, denoise, steady step, the core's and the
+worker's peaks, the host memory before the dispatch; and the native route against the legacy route's Z-153 receipts on this workload.
+
+    python cell_check.py --legs legs.json [--receipts-dir DIR]
+    python cell_check.py --routes-only --repo-table T --prov-table P --family F [--state e2e_verified]
+    python cell_check.py --self-test        # synthetic receipts: the clean session passes, each fault is caught
+
+Exit 0 only when every judged check passes. The receipt lands in outputs/receipts/<stamp>_<ticket>_cell_check_<verdict>.json."""
+from __future__ import annotations
+
+import argparse
+import copy
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from datetime import datetime
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from adapter_check import (STAGES, _write_tensor, cpu_summary, describe, ps_parse_errors,  # noqa: E402
+                           read_tensor, sha256_of)
+
+ROOT = Path(__file__).resolve().parents[3]
+LADDER = ("build_verified", "operator_verified", "graph_verified", "e2e_verified", "memory_verified",
+          "performance_qualified", "production_enabled")
+CORE_SHARED_FLOOR_MB = 256.0       # config.VRAM_SHARED_FLOOR_MB: the runtime's own share of the shared counter (AGENTS.md rule 4)
+PLAN = {"c1": "completion", "c2": "cancel", "c3": "completion"}
+CELLS = {
+    "ltx25_uncensored": {
+        "ticket": "Z-251",
+        "model": "ltx25_uncensored_v1.1-Q6_K",              # the id the Studio and the Z-153 receipts use; engine_bridge FAMILY_SPECS matches it
+        "baseline": "tools/baselines/ltx25_uncensored_short.json",
+        "engine": "zethus-core",
+        "core_floor_mb": 2000.0,                            # a core that ran the transformer holds far more than an idle one (about 0.3 GB)
+    },
+}
+
+
+# ---------------------------------------------------------------------------------------------------- reading the session's files
+def load_json(path: Path):
+    return json.loads(Path(path).read_text(encoding="utf-8-sig"))
+
+
+def is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def result_of(receipt: dict) -> dict:
+    return receipt.get("result") or {}
+
+
+def request_of(receipt: dict) -> dict:
+    return {k: v for k, v in (receipt.get("request") or {}).items() if k != "loras"}
+
+
+def timeline_seconds(receipt: dict, event: str, phase: str | None = None) -> float | None:
+    for entry in receipt.get("timeline") or []:
+        if entry.get("event") != event:
+            continue
+        if phase is not None and (entry.get("phase") or entry.get("status")) != phase:
+            continue
+        value = entry.get("first_s")
+        if isinstance(value, (int, float)):
+            return float(value)
+    return None
+
+
+def rank(state) -> int:
+    return LADDER.index(state) if state in LADDER else -1
+
+
+def expected_request(cell: dict, frozen: dict) -> dict:
+    """What the baseline freezes, as the runner's receipt spells a request."""
+    return {"model_id": cell["model"], "prompt": frozen["prompt"], "negative_prompt": frozen.get("negative_prompt", ""), "steps": frozen["steps"],
+            "resolution": f"{frozen['width']}x{frozen['height']}", "seed": frozen["seed"], "format": "h264", "frames": frozen["frames"]}
+
+
+def route_entry(table: dict, family: str) -> dict | None:
+    rows = [r for r in (table.get("routes") or []) if r.get("family") == family]
+    return rows[0] if len(rows) == 1 else None
+
+
+def route_diff(repo: dict, prov: dict, family: str, state: str) -> tuple[bool, str]:
+    """The provisional copy differs from the repository's table in this family's entry - qualification and reason - and in nothing else."""
+    if {k: v for k, v in repo.items() if k != "routes"} != {k: v for k, v in prov.items() if k != "routes"}:
+        return False, "the tables differ outside their routes list (version, comment, minimum_qualification or diagnostic routes)"
+    a, b = repo.get("routes") or [], prov.get("routes") or []
+    if [r.get("family") for r in a] != [r.get("family") for r in b]:
+        return False, "the two tables do not list the same families in the same order"
+    changed = [(x, y) for x, y in zip(a, b) if x != y]
+    if len(changed) != 1:
+        return False, f"{len(changed)} entries differ (exactly one - the family's - should)"
+    x, y = changed[0]
+    if x.get("family") != family:
+        return False, f"the entry that differs is {x.get('family')!r}, not {family!r}"
+    fields = {k for k in set(x) | set(y) if x.get(k) != y.get(k)}
+    if not fields <= {"qualification", "reason"}:
+        return False, f"fields other than qualification and reason differ: {sorted(fields)}"
+    if y.get("qualification") != state:
+        return False, f"the copy reads {y.get('qualification')!r}, not {state!r}"
+    if not (rank(x.get("qualification")) < rank(state)):
+        return False, f"the repository's entry already reads {x.get('qualification')!r}: nothing was provisional"
+    if not str(y.get("reason", "")).startswith(str(x.get("reason", ""))) or "provisional copy" not in str(y.get("reason", "")):
+        return False, "the copy's reason is not the entry's own reason followed by the provisional note"
+    return True, f"{family}: {x.get('qualification')} -> {state}; fields changed {sorted(fields)}; every other entry and key identical"
+
+
+def facts(receipt: dict) -> dict:
+    """One job's figures as its receipt carries them (None where a field is absent)."""
+    res, timing, vram, core = result_of(receipt), receipt.get("timing") or {}, receipt.get("vram") or {}, receipt.get("core_vram") or {}
+    phase_ms, breakdown, staging = res.get("phase_ms") or {}, res.get("prestage_breakdown") or {}, res.get("staging") or {}
+    cpu = cpu_summary(receipt)
+    ram = ((receipt.get("conditions") or {}).get("host_ram") or {})
+    return {
+        "end_to_end_s": timing.get("end_to_end_s"), "dispatch_to_started_s": timing.get("dispatch_to_started_s"),
+        "first_step_after_dispatch_s": timing.get("first_step_after_dispatch_s"), "denoise_span_s": timing.get("denoise_span_s"),
+        "steady_step_ms": timing.get("steady_step_ms"), "prestage_ms": timing.get("prestage_ms"),
+        "cold_load_ms": phase_ms.get("cold_load"), "text_encode_ms": phase_ms.get("text_encode"), "denoise_ms": phase_ms.get("denoise"),
+        "vae_decode_ms": phase_ms.get("vae_decode"), "audio_vocoder_ms": phase_ms.get("audio_vocoder"),
+        "hit": (staging.get("text_cache") or {}).get("hit"), "encode_ms": (breakdown.get("phases_ms") or {}).get("encode_ms"),
+        "worker_peak_mb": vram.get("peak_dedicated_mb"), "spill_mb": vram.get("peak_shared_spill_mb"),
+        "core_peak_mb": core.get("peak_dedicated_mb"), "core_shared_mb": core.get("peak_shared_mb"), "core_samples": core.get("samples"),
+        "result_peak_mb": res.get("vram_dedicated_peak_mb"), "resident_budget_mb": res.get("resident_budget_mb"),
+        "blocks_resident": res.get("blocks_resident"), "resident_blocks_mb": res.get("vram_resident_blocks_mb"),
+        "cpu_before_pct": cpu["before_mean_pct"] if cpu["recorded"] else None, "cpu_during_pct": cpu["during_mean_pct"] if cpu["recorded"] else None,
+        "ram_available_before_mb": (ram.get("before_dispatch") or {}).get("available_mb"), "ram_available_after_mb": (ram.get("after_job") or {}).get("available_mb"),
+    }
+
+
+# ---------------------------------------------------------------------------------------------------- the judgement
+def judge(session: dict, legs: list[dict], baseline: dict, repo_table: dict | None, prov_table: dict | None, roots: list[Path],
+          cell_key: str = "ltx25_uncensored", prov_file_sha: str | None = None) -> tuple[list[tuple[str, bool, str]], dict]:
+    """`session`: the record cell_session.ps1 writes (cell, tag, head, dirty_files, core_pid, core_alive_at_end, core_freshness_exit, allow_stale_core,
+    code_changed_during, shim_lines, cancel_at, routes{mode, provisional_sha256, repo_sha256_before, repo_sha256_after, state}). `legs`: one dict per job
+    that ran - id (c1..c3), kind, exit and receipt (the loaded receipt)."""
+    cell = CELLS[cell_key]
+    frozen, tol = baseline["frozen"], baseline["tolerances"]
+    cap_mb = float(tol["memory"]["vram_dedicated_peak_mb_max"])
+    cancel_ms = float(tol["cancel"]["cancel_latency_ms_max"])
+    video = tol["video"]
+    checks: list[tuple[str, bool, str]] = []
+
+    def check(name: str, ok: bool, detail: str = "") -> None:
+        checks.append((name, bool(ok), detail))
+
+    by_id = {leg["id"]: leg for leg in legs}
+    fx = {leg["id"]: facts(leg["receipt"]) for leg in legs}
+    digest = lambda leg, s: ((leg["receipt"].get("latents") or {}).get(s) or {}).get("sha256")  # noqa: E731
+    want_request = expected_request(cell, frozen)
+    cancel_at = str(session.get("cancel_at") or "denoise:3")
+
+    # 1. the session's own record
+    head = str(session.get("head") or "")
+    check("the session names the cell and the commit",
+          session.get("cell") == cell_key and len(head) == 40 and all(c in "0123456789abcdef" for c in head),
+          f"cell {session.get('cell')!r}, head {head[:12] or None}")
+    dirty = session.get("dirty_files")
+    check("the tree was clean under backend/ and native/ when the session began (the numbers belong to a commit)",
+          isinstance(dirty, list) and not dirty, f"modified files: {dirty!r}")
+    changed = session.get("code_changed_during")
+    check("no file under backend/ or native/ changed on the tree while the session ran (a landing would move the code the numbers belong to)",
+          isinstance(changed, list) and not changed, f"files changed between the session's start and its end: {changed!r}")
+    check("the core is the build main describes (core_freshness.py exit 0, no -AllowStaleCore)",
+          session.get("core_freshness_exit") == 0 and session.get("allow_stale_core") is False,
+          f"freshness exit {session.get('core_freshness_exit')!r}, allow_stale_core {session.get('allow_stale_core')!r}")
+    check("the gateway log carries no [rehearsal-shim] line (an official run injects nothing)", session.get("shim_lines") == 0,
+          f"{session.get('shim_lines')!r} line(s)")
+
+    # 2. the route the gateway read
+    routes = session.get("routes") or {}
+    if routes.get("mode") == "in_tree":
+        entry = route_entry(repo_table or {}, cell_key)
+        minimum = (repo_table or {}).get("minimum_qualification")
+        check("the repository's own route entry already reads at least the table's minimum (the promotion was made; the run is in-tree)",
+              bool(entry) and rank(entry.get("qualification")) >= rank(minimum) >= 0 and routes.get("repo_sha256_before") == routes.get("repo_sha256_after"),
+              f"entry {entry.get('qualification') if entry else None!r}, minimum {minimum!r}")
+    else:
+        state = str(routes.get("state") or "e2e_verified")
+        ok, why = (route_diff(repo_table, prov_table, cell_key, state) if repo_table and prov_table else (False, "a route table is missing"))
+        check("the gateway read a provisional copy of the repository's route table that differs in this family's entry (qualification, reason) and nothing else",
+              routes.get("mode") == "provisional" and ok, f"mode {routes.get('mode')!r}: {why}")
+        check("the provisional copy the check read is the file the session wrote (its digest)",
+              bool(routes.get("provisional_sha256")) and routes.get("provisional_sha256") == prov_file_sha,
+              f"session {str(routes.get('provisional_sha256'))[:12]} | file {str(prov_file_sha)[:12]}")
+        check("the repository's route table did not change while the session ran (its digest before and after)",
+              bool(routes.get("repo_sha256_before")) and routes.get("repo_sha256_before") == routes.get("repo_sha256_after"),
+              f"before {str(routes.get('repo_sha256_before'))[:12]} | after {str(routes.get('repo_sha256_after'))[:12]}")
+
+    # 3. the plan, the runners, the request, the one core
+    kinds = {i: by_id[i]["kind"] for i in by_id}
+    missing = sorted(set(PLAN) - set(by_id))
+    unknown = sorted(set(by_id) - set(PLAN))
+    wrong = sorted(i for i in by_id if i in PLAN and kinds[i] != PLAN[i])
+    check("every job the cell's plan names ran: c1 and c3 completions, c2 the cancel (a partial session is not the proof)",
+          not missing and not unknown and not wrong,
+          f"ran {sorted(by_id)}" + (f" | missing {missing}" if missing else "") + (f" | unknown {unknown}" if unknown else "") + (f" | wrong kind {wrong}" if wrong else ""))
+    for leg in legs:
+        r, i = leg["receipt"], leg["id"]
+        check(f"{i}: the runner exited 0 and its own verdict on the receipt is PASS", leg.get("exit") == 0 and r.get("verdict") == "PASS",
+              f"runner exit {leg.get('exit')!r}, verdict {r.get('verdict')!r}, outcome {r.get('outcome')!r}")
+        got = request_of(r)
+        check(f"{i}: the request is the baseline's frozen workload (model, prompt, negative, steps, resolution, seed, frames, format)", got == want_request,
+              "" if got == want_request else json.dumps({k: [got.get(k), want_request.get(k)] for k in set(got) | set(want_request) if got.get(k) != want_request.get(k)}, default=str)[:420])
+    pids = {(leg["receipt"].get("core_vram") or {}).get("pid") for leg in legs}
+    core_pid = session.get("core_pid")
+    check("every job ran on the one core process the session started, and it was alive when the last job ended",
+          len(pids) == 1 and None not in pids and 0 not in pids and pids == {core_pid} and session.get("core_alive_at_end") is True,
+          f"core pids in the receipts {sorted(p for p in pids if p is not None)}, session core {core_pid!r}, alive at the end {session.get('core_alive_at_end')!r}")
+
+    # 4. each completion: native hybrid, own text pre-stage, the clip
+    entry = route_entry(repo_table or {}, cell_key) or {}
+    split = list(entry.get("hybrid_components") or ["text_encoder"])
+    completions = [leg for leg in legs if leg["kind"] == "completion"]
+    for leg in completions:
+        r, i, res = leg["receipt"], leg["id"], result_of(leg["receipt"])
+        mode = res.get("execution_mode") or r.get("execution_mode")
+        check(f"{i}: completed on the hybrid route, on the zethus core, for this family",
+              r.get("outcome") == "job_completed" and mode == "hybrid" and r.get("execution_mode") == "hybrid" and res.get("engine") == cell["engine"]
+              and res.get("family") == cell_key and res.get("produced_media") is True,
+              f"outcome {r.get('outcome')!r}, execution_mode {mode!r}, engine {res.get('engine')!r}, family {res.get('family')!r}, produced_media {res.get('produced_media')!r}")
+        routes_by = r.get("component_routes") or res.get("component_routes") or {}
+        kernels = r.get("kernel_ids") or res.get("kernel_ids")
+        check(f"{i}: the components ran where the route says (transformer native, text encoder in the worker, the route entry's own split)",
+              routes_by.get("transformer") == "native" and routes_by.get("text_encoder") == "python_compatibility"
+              and list(res.get("hybrid_components") or []) == split and isinstance(kernels, list) and bool(kernels) and all(str(k).startswith("hip.") for k in kernels),
+              f"component_routes {json.dumps(routes_by)[:200]}, hybrid_components {res.get('hybrid_components')!r} (entry {split!r}), kernel_ids {kernels!r}")
+        st = r.get("staged_text") or res.get("staged_text") or {}
+        hs = st.get("hidden_states") or {}
+        shape = hs.get("shape")
+        check(f"{i}: the worker's text pre-stage staged the encoder's output (a [tokens, 3840, 49] tensor, every row staged, all finite)",
+              isinstance(shape, list) and len(shape) == 3 and shape[1:] == [3840, 49] and hs.get("staged_rows") == shape[0] and hs.get("all_finite") is True
+              and (res.get("staging") or {}).get("text_hidden_states", {}).get("sha256"),
+              f"shape {shape!r}, staged_rows {hs.get('staged_rows')!r}, all_finite {hs.get('all_finite')!r}")
+        media = r.get("media") or {}
+        v, a = media.get("video") or {}, media.get("audio") or {}
+        geometry = (v.get("width") == frozen["width"] and v.get("height") == frozen["height"] and v.get("fps") == video["fps_exact"]
+                    and media.get("frames_decoded") == frozen["frames"] and a.get("sample_rate") == video["audio_sample_rate_exact"] and not media.get("decode_errors"))
+        check(f"{i}: the clip is the baseline's geometry and audio ({frozen['width']}x{frozen['height']}, {frozen['frames']} frames decoded, {video['fps_exact']:g} fps, "
+              f"audio {video['audio_sample_rate_exact']} Hz, a clean decode)", geometry, f"video {json.dumps(v)}, audio {json.dumps(a)}, decoded {media.get('frames_decoded')!r}, errors {media.get('decode_errors')!r}")
+        check(f"{i}: the core's own qualification for the family reads at least e2e_verified",
+              rank(res.get("qualification")) >= rank("e2e_verified"), f"result.qualification {res.get('qualification')!r}")
+
+    # 5. the worker's own text pre-stage, and the cache
+    c1, c3 = by_id.get("c1"), by_id.get("c3")
+    if c1 is not None:
+        f1 = fx["c1"]
+        check("c1: the first job encoded - the text cache missed and the encode phase was timed (the worker's own pre-stage ran the encoder)",
+              f1["hit"] is False and is_number(f1["encode_ms"]) and f1["encode_ms"] > 0, f"hit {f1['hit']!r}, encode {f1['encode_ms']!r} ms")
+    if c3 is not None:
+        f3 = fx["c3"]
+        check("c3: the text cache hit - no encode phase ran (the bytes staged are the cache's)",
+              f3["hit"] is True and f3["encode_ms"] is None, f"hit {f3['hit']!r}, encode {f3['encode_ms']!r} ms")
+    for stage in STAGES:
+        d1, d3 = (digest(c1, stage) if c1 else None), (digest(c3, stage) if c3 else None)
+        check(f"{stage}: c1 and c3 have byte-identical latents (a cache hit stages the bytes an encode makes, and the core is deterministic across a cancel)",
+              bool(d1) and d1 == d3, f"c1 {str(d1)[:12]} | c3 {str(d3)[:12]}")
+
+    def find_latent(receipt: dict, stage: str) -> Path | None:
+        name = ((receipt.get("latents") or {}).get(stage) or {}).get("file")
+        if not name:
+            return None
+        for root in roots:
+            candidate = Path(name) if Path(name).is_absolute() else root / name
+            if candidate.is_file():
+                return candidate
+        return None
+
+    if c1 is not None:
+        for stage in STAGES:
+            what = f"c1's {stage} latent file is there, matches the digest its receipt names, is finite and not all zero"
+            path = find_latent(c1["receipt"], stage)
+            if path is None:
+                check(what, False, f"no file {((c1['receipt'].get('latents') or {}).get(stage) or {}).get('file')!r}")
+                continue
+            try:
+                values, _entry = read_tensor(path)
+            except (OSError, ValueError, KeyError) as exc:
+                check(what, False, f"{type(exc).__name__}: {exc}")
+                continue
+            stats = describe(values)
+            actual = sha256_of(path)
+            check(what, actual == digest(c1, stage) and stats["finite"] and not stats["all_zero"],
+                  f"{stats['count']} values, {stats['nonfinite']} not finite, max |x| {stats['max_abs']:.4g}, file {actual[:12]}")
+
+    # 6. the memory bar, every job
+    for leg in legs:
+        r, i, res = leg["receipt"], leg["id"], result_of(leg["receipt"])
+        v, cv = r.get("vram") or {}, r.get("core_vram") or {}
+        events = r.get("event_counts") or {}
+        check(f"{i}: the judged shared spill is 0.0 MB, the accounting is named and nothing flagged a violation",
+              is_number(v.get("peak_shared_spill_mb")) and v["peak_shared_spill_mb"] == 0.0 and v.get("shared_accounting") == "pinned"
+              and r.get("vram_shared_mb") == 0.0 and "vram_violation" not in events and isinstance(v.get("samples"), int) and v["samples"] >= 3,
+              f"peak spill {v.get('peak_shared_spill_mb')!r} MB, accounting {v.get('shared_accounting')!r}, vram_shared_mb {r.get('vram_shared_mb')!r}, "
+              f"vram_violation events {events.get('vram_violation', 0)}, samples {v.get('samples')!r}")
+        check(f"{i}: the core's own counters were sampled and show it held the card's memory (past {cell['core_floor_mb']:.0f} MB, an idle core's few hundred)",
+              isinstance(cv.get("samples"), int) and cv["samples"] >= 2 and is_number(cv.get("peak_dedicated_mb")) and cv["peak_dedicated_mb"] >= cell["core_floor_mb"],
+              f"core pid {cv.get('pid')!r}, {cv.get('samples')!r} samples, peak dedicated {cv.get('peak_dedicated_mb')!r} MB")
+        check(f"{i}: the core's own shared GPU memory stayed under the {CORE_SHARED_FLOOR_MB:.0f} MiB floor (its judged spill is 0.0)",
+              is_number(cv.get("peak_shared_mb")) and cv["peak_shared_mb"] <= CORE_SHARED_FLOOR_MB, f"core peak shared {cv.get('peak_shared_mb')!r} MB")
+        figures = {k: x for k, x in (("worker", v.get("peak_dedicated_mb")), ("core sampled", cv.get("peak_dedicated_mb")), ("core result", res.get("vram_dedicated_peak_mb")))
+                   if is_number(x)}
+        check(f"{i}: peak dedicated memory is within the baseline's cap ({cap_mb:.0f} MB) - the worker's, the core's sampled and the core's own reported peak",
+              "core sampled" in figures and max(figures.values()) <= cap_mb, ", ".join(f"{k} {x}" for k, x in figures.items()) + " MB")
+
+    # 7. the cancel
+    c2 = by_id.get("c2")
+    if c2 is not None:
+        r = c2["receipt"]
+        cancel = r.get("cancel") or {}
+        trig = cancel.get("trigger") or {}
+        want_status, _, want_step = cancel_at.partition(":")
+        check(f"c2: the job ended cancelled on the requested step ({cancel_at}) and produced no clip",
+              r.get("outcome") == "job_cancelled" and cancel.get("requested") == cancel_at and trig.get("status") == want_status
+              and is_number(trig.get("step")) and trig["step"] >= int(want_step or 0) and cancel.get("http") == 200 and not result_of(r).get("produced_media")
+              and not r.get("media") and (r.get("event_counts") or {}).get("cancel_ack", 0) >= 1,
+              f"outcome {r.get('outcome')!r}, requested {cancel.get('requested')!r}, fired on {json.dumps(trig)}, http {cancel.get('http')!r}, cancel_ack {(r.get('event_counts') or {}).get('cancel_ack', 0)}")
+        latency = r.get("cancel_latency_ms")
+        wanted = f"cancel unwound within {int(cancel_ms)} ms"
+        runner_held = any(c.get("name") == wanted and c.get("ok") is True for c in (r.get("checks") or []))
+        check(f"c2: the cancel unwound within the baseline's bound ({cancel_ms:g} ms), and the runner held it to the same bound",
+              is_number(latency) and latency <= cancel_ms and runner_held, f"cancel_latency_ms {latency!r}, the runner's own check {wanted!r} {'present and green' if runner_held else 'missing or red'}")
+
+    # 8. the machine's conditions
+    for leg in legs:
+        r, i = leg["receipt"], leg["id"]
+        cpu = cpu_summary(r)
+        ram = ((r.get("conditions") or {}).get("host_ram") or {})
+        before, after = ram.get("before_dispatch") or {}, ram.get("after_job") or {}
+        check(f"{i}: the machine's CPU load and host RAM were recorded around the job (msg-031, Z-195)",
+              cpu["recorded"] and is_number(before.get("available_mb")) and is_number(after.get("available_mb")),
+              (f"cpu before {cpu['before_mean_pct']}% / during {cpu['during_mean_pct']}%" if cpu["recorded"] else f"cpu not recorded: {cpu['error'] or 'no windows'}")
+              + f" | RAM available {before.get('available_mb')} -> {after.get('available_mb')} MB")
+
+    report = {"cell": cell_key, "ticket": cell["ticket"],
+              "legs": [{"id": leg["id"], "kind": leg["kind"], "job_id": leg["receipt"].get("job_id"), "receipt": leg["receipt"].get("_path"), **fx[leg["id"]],
+                        "host_memory_before": leg.get("host_memory_before"), "latent_sha256": {st: digest(leg, st) for st in STAGES}} for leg in legs]}
+    report["readings"] = readings(fx, baseline)
+    return checks, report
+
+
+def readings(fx: dict[str, dict], baseline: dict) -> dict:
+    """What the session reads off the receipts. Never judged: the legacy route's receipts are of another day and another machine state."""
+    runs = ((baseline.get("measured") or {}).get("runs") or [])
+    cold = next((r for r in runs if "cold" in str(r.get("note", "")) or "first job" in str(r.get("note", ""))), runs[0] if runs else {})
+    warm = next((r for r in runs if r is not cold), {})
+
+    def ratio(a, b):
+        return round(a / b, 2) if is_number(a) and is_number(b) and b else None
+
+    c1, c3 = fx.get("c1") or {}, fx.get("c3") or {}
+    legacy = {"cold_end_to_end_s": cold.get("end_to_end_s"), "warm_end_to_end_s": warm.get("end_to_end_s"),
+              "cold_denoise_s": cold.get("denoise_span_s"), "warm_denoise_s": warm.get("denoise_span_s"),
+              "source": "tools/baselines/ltx25_uncensored_short.json measured.runs (the Z-153 receipts of 2026-10-30, execution_mode legacy)"}
+    d3 = c3.get("denoise_ms")
+    started = [fx[i].get("dispatch_to_started_s") for i in ("c1", "c2", "c3") if i in fx]
+    return {"legacy": legacy,
+            "c1_end_to_end_speedup_vs_legacy_cold": ratio(legacy["cold_end_to_end_s"], c1.get("end_to_end_s")),
+            "c3_end_to_end_speedup_vs_legacy_warm": ratio(legacy["warm_end_to_end_s"], c3.get("end_to_end_s")),
+            "c3_denoise_speedup_vs_legacy_warm": ratio(legacy["warm_denoise_s"], d3 / 1000.0 if is_number(d3) else None),
+            "dispatch_to_started_s": {i: fx[i].get("dispatch_to_started_s") for i in ("c1", "c2", "c3") if i in fx},
+            "first_job_vs_second_started_s": (round(started[0] - started[1], 2) if len(started) >= 2 and all(is_number(s) for s in started[:2]) else None)}
+
+
+def table(report: dict) -> list[str]:
+    def cell(v, width=9, nd=1):
+        return f"{'-':>{width}}" if v is None else (f"{v:>{width}.{nd}f}" if isinstance(v, (int, float)) else f"{str(v):>{width}}")
+    lines = [f"  {'job':3s} {'kind':10s} {'e2e_s':>8s} {'start_s':>8s} {'coldload':>9s} {'prestage':>9s} {'hit':>5s} {'denoise_s':>9s} {'step_ms':>8s} "
+             f"{'core_pk':>9s} {'core_shr':>9s} {'wrk_pk':>8s} {'cpu%':>11s} {'ram_gb b>a':>12s}"]
+    for j in report["legs"]:
+        cpu = "-" if j["cpu_before_pct"] is None else f"{j['cpu_before_pct']:g}/{j['cpu_during_pct']:g}"
+        ram = "-" if not (is_number(j["ram_available_before_mb"]) and is_number(j["ram_available_after_mb"])) else \
+            f"{j['ram_available_before_mb'] / 1024:.1f}>{j['ram_available_after_mb'] / 1024:.1f}"
+        denoise = j["denoise_ms"] / 1000.0 if is_number(j["denoise_ms"]) else None
+        lines.append(f"  {j['id']:3s} {j['kind']:10s} {cell(j['end_to_end_s'], 8)} {cell(j['dispatch_to_started_s'], 8, 2)} {cell(j['cold_load_ms'], 9, 0)} {cell(j['prestage_ms'], 9, 0)} "
+                     f"{str(j['hit']):>5s} {cell(denoise, 9)} {cell(j['steady_step_ms'], 8, 0)} {cell(j['core_peak_mb'], 9, 0)} {cell(j['core_shared_mb'], 9, 0)} "
+                     f"{cell(j['worker_peak_mb'], 8, 0)} {cpu:>11s} {ram:>12s}")
+    lines.append("  (e2e_s and start_s are seconds - start_s is dispatch to started; coldload and prestage are ms; denoise_s is the core's denoise phase; core_pk and core_shr are the "
+                 "core process's own sampled peaks, MB, about every 5 s; wrk_pk is the worker's; cpu% is the machine's mean load before the dispatch / during the job; "
+                 "ram_gb is the host's available memory before > after the job. Read, never judged.)")
+    return lines
+
+
+def reading_lines(rd: dict) -> list[str]:
+    lg = rd["legacy"]
+    out = [f"  [READ] legacy route on this workload (Z-153, another day): cold {lg['cold_end_to_end_s']} s end to end, warm {lg['warm_end_to_end_s']} s; denoise {lg['cold_denoise_s']} s cold, {lg['warm_denoise_s']} s warm"]
+    out.append(f"  [READ] native hybrid against it: c1 {rd['c1_end_to_end_speedup_vs_legacy_cold']}x the legacy cold wall; c3 {rd['c3_end_to_end_speedup_vs_legacy_warm']}x the legacy warm wall; "
+               f"c3's denoise {rd['c3_denoise_speedup_vs_legacy_warm']}x the legacy warm denoise (a reading: the legacy figures are of another machine state)")
+    out.append(f"  [READ] dispatch to started, per job: {rd['dispatch_to_started_s']} - first job minus second: {rd['first_job_vs_second_started_s']} s (Z-203 asks the first within 0.5 s of the second)")
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------- the self-test
+def _synthetic(root: Path, baseline: dict, repo_table: dict, prov_table: dict, prov_sha: str) -> tuple[dict, list[dict]]:
+    """Three jobs shaped like the runner's, real latent files for the completions under root/outputs/jobs/, and the session record."""
+    cell = CELLS["ltx25_uncensored"]
+    frozen = baseline["frozen"]
+    request = expected_request(cell, frozen)
+    shapes = {"stage1": [2, 3, 2, 2], "stage2": [2, 3, 4, 4]}
+    values = {"stage1": [0.1 * ((i % 7) - 3) for i in range(24)], "stage2": [0.05 * ((i % 5) - 2) for i in range(96)]}
+    common_vram = {"cap_mb": 20876.0, "shared_limit_mb": 0.0, "shared_accounting": "pinned", "shared_floor_mb": 256.0, "samples": 40, "peak_dedicated_mb": 3900.0,
+                   "peak_shared_spill_mb": 0.0, "peak_shared_process_mb": 0.0}
+    conditions = {"cpu_load": {"schema": "zethus.cpu_load/1", "windows": {"before_dispatch": {"n": 3, "mean_pct": 4.0, "max_pct": 9.0},
+                                                                          "during_job": {"n": 20, "mean_pct": 11.0, "max_pct": 30.0}}},
+                  "host_ram": {"before_dispatch": {"total_mb": 65000.0, "available_mb": 38000.0, "used_pct": 41},
+                               "after_job": {"total_mb": 65000.0, "available_mb": 30000.0, "used_pct": 53}}}
+    legs: list[dict] = []
+    for index, (leg_id, kind) in enumerate(PLAN.items()):
+        receipt = {"receipt": "zethus.generation-proof/v1", "job_id": f"job_{leg_id}", "request": copy.deepcopy(request), "verdict": "PASS",
+                   "vram": copy.deepcopy(common_vram), "vram_shared_mb": 0.0, "conditions": copy.deepcopy(conditions), "_path": f"receipt_{leg_id}.json",
+                   "core_vram": {"pid": 4242, "samples": 8, "peak_dedicated_mb": 17400.0 if kind == "completion" else 9800.0, "peak_shared_mb": 93.7},
+                   "timing": {"end_to_end_s": 44.0 - 8.0 * index, "dispatch_to_started_s": 0.2 + 0.1 * index},
+                   "event_counts": {"snapshot": 1, "job_started": 1, "vram": 16, "step_progress": 18, "job_released": 1}}
+        if kind == "completion":
+            hit = leg_id == "c3"
+            latents = {}
+            for stage in STAGES:
+                file = Path("outputs") / "jobs" / f"job_{leg_id}" / f"latent_{stage}.safetensors"
+                sha = _write_tensor(root / file, values[stage], shapes[stage])
+                latents[stage] = {"file": str(file), "sha256": sha, "bytes": (root / file).stat().st_size, "dtype": "F32", "shape": shapes[stage]}
+            phases = {"flush_ms": 70.0} if hit else {"encode_ms": 14000.0, "flush_ms": 5.0, "stage_write_ms": 2300.0}
+            receipt.update({
+                "outcome": "job_completed", "execution_mode": "hybrid", "latents": latents,
+                "component_routes": {"transformer": "native", "text_embedding_projection": "native", "video_connector": "native", "audio_connector": "native",
+                                     "spatial_upscaler": "native", "video_vae": "native", "audio_vae": "native", "vocoder": "native", "text_encoder": "python_compatibility"},
+                "kernel_ids": ["hip.gemm", "hip.ops"],
+                "staged_text": {"hidden_states": {"shape": [1024, 3840, 49], "staged_rows": 1024, "all_finite": True, "abs_max": 3232}, "attention_mask": {"tokens": 1024, "prompt_tokens": 40}},
+                "result": {"family": "ltx25_uncensored", "model_id": cell["model"], "execution_mode": "hybrid", "engine": "zethus-core", "produced_media": True,
+                           "qualification": "performance_qualified", "hybrid_components": ["text_encoder"], "vram_dedicated_peak_mb": 17418.0,
+                           "phase_ms": {"cold_load": 9000.0, "text_encode": 2000.0, "denoise": 14000.0, "vae_decode": 3900.0, "audio_vocoder": 1700.0, "export": 250.0},
+                           "resident_budget_mb": 10500, "blocks_resident": 28, "vram_resident_blocks_mb": 10362.0,
+                           "staging": {"text_hidden_states": {"shape": [1024, 3840, 49], "sha256": "ab", "bytes": 770707624}, "text_cache": {"hit": hit, "key": "k"}},
+                           "prestage_breakdown": {"schema": "zethus.prestage_breakdown/1", "total_ms": 16000.0 if not hit else 80.0, "phases_ms": phases}},
+                "media": {"video": {"codec": "h264", "width": frozen["width"], "height": frozen["height"], "fps": baseline["tolerances"]["video"]["fps_exact"], "pix_fmt": "yuv420p"},
+                          "audio": {"codec": "aac", "sample_rate": baseline["tolerances"]["video"]["audio_sample_rate_exact"], "layout": "stereo"},
+                          "duration_s": 0.71, "frames_decoded": frozen["frames"], "decode_errors": []}})
+            receipt["timing"].update({"denoise_span_s": 14.5, "steady_step_ms": 1250.0, "prestage_ms": 16000.0 if not hit else 80.0, "first_step_after_dispatch_s": 30.0})
+        else:
+            receipt.update({"outcome": "job_cancelled", "result": {}, "media": None,
+                            "cancel": {"requested": "denoise:3", "trigger": {"status": "denoise", "step": 3, "total_steps": 11, "phase": "denoise"}, "http": 200,
+                                       "response": "{}", "seconds_to_terminal_event": 0.07},
+                            "cancel_latency_ms": 70.0,
+                            "checks": [{"name": "cancel unwound within 250 ms", "ok": True, "detail": "70.0 ms"}]})
+            receipt["event_counts"].update({"cancel_ack": 2, "job_cancelled": 1})
+        legs.append({"id": leg_id, "kind": kind, "exit": 0, "receipt": receipt,
+                     "host_memory_before": {"available_gb": 37.1, "free_gb": 3.3, "standby_gb": 33.8, "modified_gb": 0.1}})
+    session = {"cell": "ltx25_uncensored", "tag": "t", "head": "0123456789abcdef0123456789abcdef01234567", "dirty_files": [], "core_pid": 4242,
+               "core_alive_at_end": True, "core_freshness_exit": 0, "allow_stale_core": False, "code_changed_during": [], "shim_lines": 0, "cancel_at": "denoise:3",
+               "routes": {"mode": "provisional", "state": "e2e_verified", "provisional_sha256": prov_sha, "repo_sha256_before": "r" * 64, "repo_sha256_after": "r" * 64}}
+    return session, legs
+
+
+def _sh() -> str | None:
+    return shutil.which("powershell") or shutil.which("pwsh")
+
+
+def self_test(part: str = "all") -> int:
+    failures = 0
+    (ROOT / "Temp").mkdir(exist_ok=True)                    # scratch never goes to the system drive (AGENTS.md rule 2)
+    baseline = load_json(ROOT / CELLS["ltx25_uncensored"]["baseline"])
+    repo_table_path = ROOT / "backend" / "app" / "engine" / "ipc" / "native_routes.json"
+    repo_table = load_json(repo_table_path)
+    with tempfile.TemporaryDirectory(dir=str(ROOT / "Temp")) as tmp:
+        root = Path(tmp)
+        prov_path = root / "native_routes.provisional.json"
+        made = subprocess.run([sys.executable, str(HERE / "provisional_routes.py"), "--family", "ltx25_uncensored", "--table", str(repo_table_path), "--out", str(prov_path)],
+                              capture_output=True, text=True)
+        prov_table = load_json(prov_path) if prov_path.is_file() else {}
+        prov_sha = hashlib.sha256(prov_path.read_bytes()).hexdigest() if prov_path.is_file() else ""
+        clean_session, clean_legs = _synthetic(root, baseline, repo_table, prov_table, prov_sha)
+
+        def verdict(what: str, good: bool, detail: str = "") -> None:
+            nonlocal failures
+            print(f"  [{'PASS' if good else 'FAIL'}] {what}" + ("" if good or not detail else f"  -- {detail}"))
+            failures += 0 if good else 1
+
+        def run(what: str, expect_fail: str | None, mutate=None, session_mutate=None, repo=None, prov=None, prov_sha_override=None) -> None:
+            legs, session = copy.deepcopy(clean_legs), copy.deepcopy(clean_session)
+            if mutate:
+                mutate({leg["id"]: leg for leg in legs}, legs)
+            if session_mutate:
+                session_mutate(session)
+            checks, _report = judge(session, legs, baseline, repo if repo is not None else repo_table, prov if prov is not None else prov_table, [root],
+                                    prov_file_sha=prov_sha if prov_sha_override is None else prov_sha_override)
+            failed = [n for n, ok, _d in checks if not ok]
+            good = (not failed) if expect_fail is None else any(expect_fail in n for n in failed)
+            verdict(what, good, f"failed checks: {failed[:4]}")
+
+        def rcpt(by, i):
+            return by[i]["receipt"]
+
+        def res(by, i):
+            return by[i]["receipt"]["result"]
+
+        verdict("provisional_routes.py --table writes the copy the judge reads", made.returncode == 0 and bool(prov_table), made.stderr[-200:])
+        # --table is honoured: a table that is not this tree's comes back with its own content and one promoted entry
+        custom = copy.deepcopy(repo_table)
+        custom["comment"] = list(custom.get("comment") or []) + ["self-test marker: a table that is not this tree's"]
+        custom_path, custom_out = root / "custom_routes.json", root / "custom_routes.provisional.json"
+        custom_path.write_text(json.dumps(custom, indent=2), encoding="utf-8")
+        again = subprocess.run([sys.executable, str(HERE / "provisional_routes.py"), "--family", "ltx25_uncensored", "--table", str(custom_path), "--out", str(custom_out)],
+                               capture_output=True, text=True)
+        copied = load_json(custom_out) if custom_out.is_file() else {}
+        verdict("provisional_routes.py --table copies the table it is given, not its own tree's, and promotes one entry in it",
+                again.returncode == 0 and "self-test marker" in json.dumps(copied) and route_diff(custom, copied, "ltx25_uncensored", "e2e_verified")[0], again.stderr[-200:])
+        run("a clean session passes every check", None)
+
+        # 1. the session's record
+        run("a session that names no commit is caught", "names the cell and the commit", session_mutate=lambda s: s.update(head="abc"))
+        run("a head that is not a hash is caught", "names the cell and the commit", session_mutate=lambda s: s.update(head="z" * 40))
+        run("a session of another cell is caught", "names the cell and the commit", session_mutate=lambda s: s.update(cell="h3_fasth3_omni"))
+        run("a dirty tree is caught", "the tree was clean", session_mutate=lambda s: s.update(dirty_files=[" M backend/app/engine/engine_bridge.py"]))
+        run("a dirty flag the session never wrote is caught", "the tree was clean", session_mutate=lambda s: s.pop("dirty_files"))
+        run("a landing during the session is caught", "changed on the tree while the session ran", session_mutate=lambda s: s.update(code_changed_during=["native/core/src/ltx25_model.cpp"]))
+        run("a stale core is caught", "the core is the build main describes", session_mutate=lambda s: s.update(core_freshness_exit=1))
+        run("a knowingly stale core is caught", "the core is the build main describes", session_mutate=lambda s: s.update(allow_stale_core=True))
+        run("a rehearsal shim in the gateway log is caught", "[rehearsal-shim]", session_mutate=lambda s: s.update(shim_lines=2))
+
+        # 2. the route
+        def widen(table):
+            t = copy.deepcopy(table)
+            t["routes"][0]["reason"] += " edited"
+            return t
+        run("a provisional copy that changes another entry is caught", "differs in this family's entry", prov=widen(prov_table))
+        other = copy.deepcopy(repo_table)
+        other_entry = route_entry(other, "h3_fasth3_omni")
+        other_entry.update(qualification="e2e_verified", reason=other_entry["reason"] + " [provisional copy for an official run: h3_fasth3_omni read as e2e_verified]")
+        run("a provisional copy that promotes another family's entry instead is caught", "differs in this family's entry", prov=other)
+        run("a provisional copy that changes the minimum is caught", "differs in this family's entry",
+            prov={**prov_table, "minimum_qualification": "build_verified"})
+        run("a copy whose entry is not promoted is caught", "differs in this family's entry", prov=repo_table)
+        flipped = copy.deepcopy(prov_table)
+        route_entry(flipped, "ltx25_uncensored")["mode"] = "native"
+        run("a provisional copy that also changes the entry's mode is caught", "differs in this family's entry", prov=flipped)
+        lowered = copy.deepcopy(prov_table)
+        route_entry(lowered, "ltx25_uncensored")["qualification"] = "graph_verified"
+        run("a provisional copy that promotes the entry to a state other than the one named is caught", "differs in this family's entry", prov=lowered)
+        reworded = copy.deepcopy(prov_table)
+        route_entry(reworded, "ltx25_uncensored")["reason"] = "promoted for a first gateway job (provisional copy)"
+        run("a provisional copy whose reason is not the entry's own followed by the note is caught", "differs in this family's entry", prov=reworded)
+        unmarked = copy.deepcopy(prov_table)
+        route_entry(unmarked, "ltx25_uncensored")["reason"] = route_entry(repo_table, "ltx25_uncensored")["reason"] + " (edited)"
+        run("a provisional copy that carries no provisional note is caught", "differs in this family's entry", prov=unmarked)
+        shorter = copy.deepcopy(prov_table)
+        shorter["routes"] = shorter["routes"][:-1]
+        run("a provisional copy that drops an entry is caught", "differs in this family's entry", prov=shorter)
+        run("a digest that is not the file's is caught", "the provisional copy the check read is the file", prov_sha_override="0" * 64)
+        run("a repository table that changed while the session ran is caught", "did not change while the session ran",
+            session_mutate=lambda s: s["routes"].update(repo_sha256_after="s" * 64))
+        run("a session whose gateway read no table mode is caught", "differs in this family's entry", session_mutate=lambda s: s["routes"].update(mode="forced"))
+        promoted = copy.deepcopy(repo_table)
+        entry = route_entry(promoted, "ltx25_uncensored")
+        entry["qualification"] = "e2e_verified"
+        run("an in-tree session passes once the entry reads the minimum", None, session_mutate=lambda s: s["routes"].update(mode="in_tree"), repo=promoted)
+        pre_promoted = copy.deepcopy(promoted)
+        route_entry(pre_promoted, "ltx25_uncensored")["reason"] += " [provisional copy for an official run: ltx25_uncensored read as e2e_verified]"
+        run("a provisional copy of an entry that already reads the state is caught (nothing was provisional)", "differs in this family's entry", repo=promoted, prov=pre_promoted)
+        run("an in-tree session whose entry is below the minimum is caught", "already reads at least the table's minimum",
+            session_mutate=lambda s: s["routes"].update(mode="in_tree"))
+        run("an in-tree session whose repository table changed while it ran is caught", "already reads at least the table's minimum",
+            session_mutate=lambda s: s["routes"].update(mode="in_tree", repo_sha256_after="q" * 64), repo=promoted)
+
+        # 3. the plan, the runners, the request, the core
+        run("a session without the cancel leg is caught", "every job the cell's plan names ran", lambda by, legs: legs.remove(by["c2"]))
+        run("a session without the repeat is caught", "every job the cell's plan names ran", lambda by, legs: legs.remove(by["c3"]))
+        run("a leg of the wrong kind is caught", "every job the cell's plan names ran", lambda by, legs: by["c3"].update(kind="cancel"))
+        run("a runner that exited non-zero is caught", "c1: the runner exited 0", lambda by, legs: by["c1"].update(exit=1))
+        run("a receipt whose own verdict is FAIL is caught", "c3: the runner exited 0", lambda by, legs: rcpt(by, "c3").update(verdict="FAIL"))
+        run("a job of another seed is caught", "c1: the request is the baseline's frozen workload", lambda by, legs: rcpt(by, "c1")["request"].update(seed=1234))
+        run("a job of another model is caught", "c3: the request is the baseline's frozen workload", lambda by, legs: rcpt(by, "c3")["request"].update(model_id="ltx-2.5-22b-distilled"))
+        run("a job with a negative prompt is caught", "c2: the request is the baseline's frozen workload", lambda by, legs: rcpt(by, "c2")["request"].update(negative_prompt="blurry"))
+        run("a job of another geometry is caught", "c1: the request is the baseline's frozen workload", lambda by, legs: rcpt(by, "c1")["request"].update(resolution="640x384"))
+        run("a job that carries an unknown request field is caught", "c1: the request is the baseline's frozen workload", lambda by, legs: rcpt(by, "c1")["request"].update(preset="fast"))
+        run("two core processes are caught", "every job ran on the one core process", lambda by, legs: rcpt(by, "c3")["core_vram"].update(pid=9999))
+        run("a core that is gone at the end is caught", "every job ran on the one core process", session_mutate=lambda s: s.update(core_alive_at_end=False))
+        run("a core that is not the session's is caught", "every job ran on the one core process", session_mutate=lambda s: s.update(core_pid=1))
+
+        # 4. the completions
+        run("a completion on the legacy route is caught", "c1: completed on the hybrid route", lambda by, legs: (rcpt(by, "c1").update(execution_mode="legacy"), res(by, "c1").update(execution_mode="legacy")))
+        run("a completion by another engine is caught", "c3: completed on the hybrid route", lambda by, legs: res(by, "c3").update(engine="python"))
+        run("a completion of another family is caught", "c1: completed on the hybrid route", lambda by, legs: res(by, "c1").update(family="ltx25_distilled"))
+        run("a completion whose outcome is not job_completed is caught", "c3: completed on the hybrid route", lambda by, legs: rcpt(by, "c3").update(outcome="job_failed"))
+        run("a receipt that disagrees with its own result about the mode is caught", "c1: completed on the hybrid route", lambda by, legs: rcpt(by, "c1").update(execution_mode="legacy"))
+        run("a completion without media is caught", "c1: completed on the hybrid route", lambda by, legs: res(by, "c1").update(produced_media=False))
+        run("a transformer that was not native is caught", "c1: the components ran where the route says", lambda by, legs: rcpt(by, "c1")["component_routes"].update(transformer="python_compatibility"))
+        run("a text encoder that was not in the worker is caught", "c3: the components ran where the route says", lambda by, legs: rcpt(by, "c3")["component_routes"].update(text_encoder="native"))
+        run("a split the route entry does not name is caught", "c1: the components ran where the route says", lambda by, legs: res(by, "c1").update(hybrid_components=["text_encoder", "video_vae"]))
+        run("kernel ids that are not the core's are caught", "c1: the components ran where the route says", lambda by, legs: rcpt(by, "c1").update(kernel_ids=["triton.gemm"]))
+        run("a staged text of another shape is caught", "c1: the worker's text pre-stage staged", lambda by, legs: rcpt(by, "c1")["staged_text"]["hidden_states"].update(shape=[1024, 4096, 49]))
+        run("a staged text with unstaged rows is caught", "c3: the worker's text pre-stage staged", lambda by, legs: rcpt(by, "c3")["staged_text"]["hidden_states"].update(staged_rows=512))
+        run("a staged text that is not finite is caught", "c1: the worker's text pre-stage staged", lambda by, legs: rcpt(by, "c1")["staged_text"]["hidden_states"].update(all_finite=False))
+        run("a staged text that carries no digest is caught", "c3: the worker's text pre-stage staged", lambda by, legs: res(by, "c3")["staging"]["text_hidden_states"].pop("sha256"))
+        run("a clip of the wrong width is caught", "c3: the clip is the baseline's geometry", lambda by, legs: rcpt(by, "c3")["media"]["video"].update(width=640))
+        run("a clip of the wrong height is caught", "c1: the clip is the baseline's geometry", lambda by, legs: rcpt(by, "c1")["media"]["video"].update(height=512))
+        run("a clip of the wrong frame count is caught", "c3: the clip is the baseline's geometry", lambda by, legs: rcpt(by, "c3")["media"].update(frames_decoded=16))
+        run("a clip of the wrong frame rate is caught", "c1: the clip is the baseline's geometry", lambda by, legs: rcpt(by, "c1")["media"]["video"].update(fps=30.0))
+        run("a clip without audio is caught", "c1: the clip is the baseline's geometry", lambda by, legs: rcpt(by, "c1")["media"].update(audio=None))
+        run("a clip with the wrong sample rate is caught", "c3: the clip is the baseline's geometry", lambda by, legs: rcpt(by, "c3")["media"]["audio"].update(sample_rate=44100))
+        run("a clip that decoded with errors is caught", "c1: the clip is the baseline's geometry", lambda by, legs: rcpt(by, "c1")["media"].update(decode_errors=["x"]))
+        run("a family the core reads below e2e_verified is caught", "c1: the core's own qualification", lambda by, legs: res(by, "c1").update(qualification="graph_verified"))
+
+        # 5. the worker's own text pre-stage, and the cache
+        def as_hit(by, i):
+            res(by, i)["staging"]["text_cache"]["hit"] = True
+            res(by, i)["prestage_breakdown"]["phases_ms"].pop("encode_ms", None)
+        run("a first job that hit the text cache is caught (the encoder never ran)", "c1: the first job encoded", lambda by, legs: as_hit(by, "c1"))
+        run("a first job that says it encoded but timed no encode phase is caught", "c1: the first job encoded",
+            lambda by, legs: res(by, "c1")["prestage_breakdown"]["phases_ms"].pop("encode_ms"))
+        run("a repeat that missed the text cache is caught", "c3: the text cache hit",
+            lambda by, legs: (res(by, "c3")["staging"]["text_cache"].update(hit=False), res(by, "c3")["prestage_breakdown"]["phases_ms"].update(encode_ms=900.0)))
+        run("a first job whose cache says hit while an encode was timed is caught", "c1: the first job encoded", lambda by, legs: res(by, "c1")["staging"]["text_cache"].update(hit=True))
+        run("a first job whose encode phase timed zero is caught", "c1: the first job encoded", lambda by, legs: res(by, "c1")["prestage_breakdown"]["phases_ms"].update(encode_ms=0.0))
+        run("a repeat whose cache says miss while no encode was timed is caught", "c3: the text cache hit", lambda by, legs: res(by, "c3")["staging"]["text_cache"].update(hit=False))
+        run("a repeat that hit the cache but still timed an encode is caught", "c3: the text cache hit", lambda by, legs: res(by, "c3")["prestage_breakdown"]["phases_ms"].update(encode_ms=900.0))
+        run("stage-1 latents that differ between c1 and c3 are caught", "stage1: c1 and c3 have byte-identical latents",
+            lambda by, legs: rcpt(by, "c3")["latents"]["stage1"].update(sha256="f" * 64))
+        run("stage-2 latents that differ between c1 and c3 are caught", "stage2: c1 and c3 have byte-identical latents",
+            lambda by, legs: rcpt(by, "c3")["latents"]["stage2"].update(sha256="e" * 64))
+        run("latents the receipts do not name are caught", "stage1: c1 and c3 have byte-identical latents",
+            lambda by, legs: (rcpt(by, "c1")["latents"]["stage1"].pop("sha256"), rcpt(by, "c3")["latents"]["stage1"].pop("sha256")))
+        run("a latent file that is missing is caught", "c1's stage2 latent file is there",
+            lambda by, legs: rcpt(by, "c1")["latents"]["stage2"].update(file="outputs/jobs/none/latent_stage2.safetensors"))
+
+        def corrupt(by, legs):
+            path = root / rcpt(by, "c1")["latents"]["stage1"]["file"]
+            data = bytearray(path.read_bytes())
+            data[-1] ^= 0xFF
+            path.write_bytes(bytes(data))
+        # corrupted bytes under the digest the receipt names: run once on the clean copy of the files, then put them back
+        saved = {p: p.read_bytes() for p in (root / "outputs" / "jobs").rglob("*.safetensors")}
+        run("a latent file whose bytes are not the receipt's digest is caught", "c1's stage1 latent file is there", corrupt)
+        for p, data in saved.items():
+            p.write_bytes(data)
+
+        def rewrite_stage1(values):
+            def mutate(by, legs):
+                sha = _write_tensor(root / rcpt(by, "c1")["latents"]["stage1"]["file"], values, [2, 3, 2, 2])
+                for leg_id in ("c1", "c3"):
+                    rcpt(by, leg_id)["latents"]["stage1"]["sha256"] = sha
+            return mutate
+        run("a latent of zeros under its own digest is caught", "c1's stage1 latent file is there", rewrite_stage1([0.0] * 24))
+        run("a latent holding a NaN under its own digest is caught", "c1's stage1 latent file is there", rewrite_stage1([float("nan")] + [0.1] * 23))
+        for p, data in saved.items():
+            p.write_bytes(data)
+
+        # 6. the memory bar
+        run("a judged spill above zero is caught", "c1: the judged shared spill is 0.0 MB", lambda by, legs: rcpt(by, "c1")["vram"].update(peak_shared_spill_mb=412.0))
+        run("a spill on the cancel leg is caught", "c2: the judged shared spill is 0.0 MB", lambda by, legs: rcpt(by, "c2")["vram"].update(peak_shared_spill_mb=300.0))
+        run("an accounting that is not the pinned one is caught", "c3: the judged shared spill is 0.0 MB", lambda by, legs: rcpt(by, "c3")["vram"].update(shared_accounting="raw"))
+        run("a vram_violation event is caught", "c1: the judged shared spill is 0.0 MB", lambda by, legs: rcpt(by, "c1")["event_counts"].update(vram_violation=1))
+        run("a job with a shared-memory total above zero is caught", "c3: the judged shared spill is 0.0 MB", lambda by, legs: rcpt(by, "c3").update(vram_shared_mb=80.0))
+        run("a job whose vram was barely sampled is caught", "c1: the judged shared spill is 0.0 MB", lambda by, legs: rcpt(by, "c1")["vram"].update(samples=1))
+        run("a core that was never sampled is caught", "c1: the core's own counters were sampled", lambda by, legs: rcpt(by, "c1").update(core_vram={}))
+        run("a core that never held the card's memory is caught", "c2: the core's own counters were sampled", lambda by, legs: rcpt(by, "c2")["core_vram"].update(peak_dedicated_mb=310.0))
+        run("a core sampled once is caught", "c3: the core's own counters were sampled", lambda by, legs: rcpt(by, "c3")["core_vram"].update(samples=1))
+        run("a core shared memory above the floor is caught", "c1: the core's own shared GPU memory", lambda by, legs: rcpt(by, "c1")["core_vram"].update(peak_shared_mb=480.0))
+        run("a core shared memory that is unread is caught", "c3: the core's own shared GPU memory", lambda by, legs: rcpt(by, "c3")["core_vram"].pop("peak_shared_mb"))
+        run("a core peak above the baseline's cap is caught", "c1: peak dedicated memory is within", lambda by, legs: rcpt(by, "c1")["core_vram"].update(peak_dedicated_mb=21500.0))
+        run("a core's own reported peak above the cap is caught", "c3: peak dedicated memory is within", lambda by, legs: res(by, "c3").update(vram_dedicated_peak_mb=22000.0))
+        run("a worker peak above the cap is caught", "c1: peak dedicated memory is within", lambda by, legs: rcpt(by, "c1")["vram"].update(peak_dedicated_mb=21000.0))
+        run("a cap judged without the core's own figure is caught", "c2: peak dedicated memory is within", lambda by, legs: rcpt(by, "c2").update(core_vram={"pid": 4242}))
+
+        # 7. the cancel
+        run("a cancel that did not end the job is caught", "c2: the job ended cancelled", lambda by, legs: rcpt(by, "c2").update(outcome="job_completed"))
+        run("a cancel fired on another step is caught", "c2: the job ended cancelled", lambda by, legs: rcpt(by, "c2")["cancel"]["trigger"].update(step=1))
+        run("a cancel fired in another phase is caught", "c2: the job ended cancelled", lambda by, legs: rcpt(by, "c2")["cancel"]["trigger"].update(status="vae_decode"))
+        run("a cancel the gateway refused is caught", "c2: the job ended cancelled", lambda by, legs: rcpt(by, "c2")["cancel"].update(http=409))
+        run("a cancel request that is not the one the plan fixes is caught", "c2: the job ended cancelled", lambda by, legs: rcpt(by, "c2")["cancel"].update(requested="denoise:5"))
+        run("a cancel leg whose result says it produced media is caught", "c2: the job ended cancelled", lambda by, legs: rcpt(by, "c2").update(result={"produced_media": True}))
+        run("a cancel that left a clip is caught", "c2: the job ended cancelled", lambda by, legs: rcpt(by, "c2").update(media={"video": {"codec": "h264"}}))
+        run("a cancel nobody acknowledged is caught", "c2: the job ended cancelled", lambda by, legs: rcpt(by, "c2")["event_counts"].pop("cancel_ack"))
+        run("a cancel at 251 ms is caught", "c2: the cancel unwound within", lambda by, legs: rcpt(by, "c2").update(cancel_latency_ms=251.0))
+        run("a cancel latency the receipt does not carry is caught", "c2: the cancel unwound within", lambda by, legs: rcpt(by, "c2").pop("cancel_latency_ms"))
+        run("a runner that was not held to the same bound is caught", "c2: the cancel unwound within", lambda by, legs: rcpt(by, "c2").update(checks=[]))
+        run("a runner whose bound check was red is caught", "c2: the cancel unwound within",
+            lambda by, legs: rcpt(by, "c2").update(checks=[{"name": "cancel unwound within 250 ms", "ok": False, "detail": ""}]))
+
+        # 8. the machine's conditions
+        run("a job with no CPU load stamp is caught", "c1: the machine's CPU load and host RAM", lambda by, legs: rcpt(by, "c1")["conditions"].pop("cpu_load"))
+        run("a job whose host RAM was only read after the job is caught", "c1: the machine's CPU load and host RAM", lambda by, legs: rcpt(by, "c1")["conditions"]["host_ram"].pop("before_dispatch"))
+        run("a job with no host RAM stamp is caught", "c2: the machine's CPU load and host RAM", lambda by, legs: rcpt(by, "c2")["conditions"].pop("host_ram"))
+        run("a job whose host RAM was only read before the dispatch is caught", "c3: the machine's CPU load and host RAM", lambda by, legs: rcpt(by, "c3")["conditions"]["host_ram"].pop("after_job"))
+
+        # the report: it carries every leg and the readings
+        _checks, report = judge(copy.deepcopy(clean_session), copy.deepcopy(clean_legs), baseline, repo_table, prov_table, [root], prov_file_sha=prov_sha)
+        verdict("the report lists the three legs with their latents and the readings against the legacy route",
+                [j["id"] for j in report["legs"]] == ["c1", "c2", "c3"] and report["readings"]["legacy"]["cold_end_to_end_s"] == 103.08
+                and report["readings"]["c1_end_to_end_speedup_vs_legacy_cold"] is not None and all(report["legs"][0]["latent_sha256"].values()),
+                json.dumps(report["readings"])[:300])
+        lines = table(report)
+        verdict("the table prints one row per leg with the core's peaks", len(lines) == 5 and all(j["id"] in "".join(lines) for j in report["legs"]), "\n".join(lines)[:300])
+
+        # the route diff on its own: the --routes-only door
+        proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--routes-only", "--repo-table", str(repo_table_path), "--prov-table", str(prov_path),
+                               "--family", "ltx25_uncensored"], capture_output=True, text=True)
+        verdict("--routes-only passes the tool's own copy", proc.returncode == 0 and "[PASS]" in proc.stdout, proc.stdout[-200:] + proc.stderr[-200:])
+        bad = root / "bad_routes.json"
+        bad.write_text(json.dumps(widen(prov_table)), encoding="utf-8")
+        proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--routes-only", "--repo-table", str(repo_table_path), "--prov-table", str(bad),
+                               "--family", "ltx25_uncensored"], capture_output=True, text=True)
+        verdict("--routes-only fails a copy that changed another entry", proc.returncode == 1 and "[FAIL]" in proc.stdout, proc.stdout[-200:])
+        # the diff counts the entries that changed, not only the first: a second change after the family's own is found
+        two = {"routes": [{"family": "f", "qualification": "build_verified", "reason": "r"}, {"family": "g", "qualification": "build_verified", "reason": "s"}]}
+        two_prov = copy.deepcopy(two)
+        two_prov["routes"][0].update(qualification="e2e_verified", reason="r [provisional copy x]")
+        verdict("a synthetic copy with only the family's entry promoted passes the diff", route_diff(two, two_prov, "f", "e2e_verified")[0])
+        two_prov["routes"][1]["reason"] = "s edited"
+        verdict("a copy that changes a second entry after the family's own is caught", not route_diff(two, two_prov, "f", "e2e_verified")[0])
+
+        # the command itself: a session record on disk (legs.json, the receipts it names, the baseline and the tables under run_root) -> verdict, receipt file and exit code
+        for rel, src in ((CELLS["ltx25_uncensored"]["baseline"], ROOT / CELLS["ltx25_uncensored"]["baseline"]), ("backend/app/engine/ipc/native_routes.json", repo_table_path)):
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, root / rel)
+        sess_dir = root / "session_cmd"
+        sess_dir.mkdir()
+        shutil.copyfile(prov_path, sess_dir / "native_routes.provisional.json")
+
+        def prepare(tag: str, leg_mod=None, drop_receipt: str | None = None):
+            session, legs = copy.deepcopy(clean_session), copy.deepcopy(clean_legs)
+            if leg_mod:
+                leg_mod({leg["id"]: leg for leg in legs})
+            records = []
+            for leg in legs:
+                receipt = leg["receipt"]
+                receipt.pop("_path", None)
+                rel = Path("outputs") / "receipts" / f"{tag}_receipt_{leg['id']}.json"
+                if leg["id"] != drop_receipt:
+                    (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (root / rel).write_text(json.dumps(receipt), encoding="utf-8")
+                records.append({"id": leg["id"], "kind": leg["kind"], "tag": f"{tag}_{leg['id']}", "receipt": str(rel).replace("\\", "/"), "runlog": "x.log", "exit": leg["exit"],
+                                "host_memory_before": leg["host_memory_before"]})
+            session["routes"]["provisional_file"] = "native_routes.provisional.json"
+            return session, records
+
+        def judge_command(tag: str, legs_json: Path):
+            out = root / f"{tag}_receipts_out"
+            proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--legs", str(legs_json), "--receipts-dir", str(out)], capture_output=True, text=True, cwd=str(root))
+            return proc, sorted(out.glob("*.json")) if out.is_dir() else []
+
+        def command(tag: str, leg_mod=None, drop_receipt: str | None = None):
+            session, records = prepare(tag, leg_mod, drop_receipt)
+            legs_json = sess_dir / f"{tag}_legs.json"
+            legs_json.write_text(json.dumps({**session, "ticket": "Z-251", "run_root": str(root), "legs": records}), encoding="utf-8")
+            return judge_command(tag, legs_json)
+
+        proc, files = command("cmd_clean")
+        written = load_json(files[0]) if len(files) == 1 else {}
+        verdict("the command reads a session record and its receipts, judges them, prints PASS, exits 0 and writes the check's own receipt (..._z251_cell_check_pass.json)",
+                proc.returncode == 0 and "[VERDICT: PASS]" in proc.stdout and len(files) == 1 and files[0].name.endswith("_z251_cell_check_pass.json")
+                and written.get("verdict") == "PASS" and [j["id"] for j in written.get("legs", [])] == ["c1", "c2", "c3"],
+                f"exit {proc.returncode}: {proc.stdout[-300:]!r} {proc.stderr[-200:]!r} files {[f.name for f in files]}")
+        proc, files = command("cmd_slow_cancel", leg_mod=lambda by: by["c2"]["receipt"].update(cancel_latency_ms=300.0))
+        written = load_json(files[0]) if len(files) == 1 else {}
+        verdict("the command exits 1, prints FAIL and writes a fail receipt for a session with a red check",
+                proc.returncode == 1 and "[VERDICT: FAIL]" in proc.stdout and "[FAIL] c2: the cancel unwound within" in proc.stdout and len(files) == 1
+                and files[0].name.endswith("_z251_cell_check_fail.json") and written.get("verdict") == "FAIL" and any(c["ok"] is False for c in written.get("checks", [])),
+                f"exit {proc.returncode}: {proc.stdout[-300:]!r} files {[f.name for f in files]}")
+        proc, files = command("cmd_no_receipt", drop_receipt="c1")
+        verdict("the command exits 1 and names the leg when a receipt the session names is not there",
+                proc.returncode == 1 and "no receipt" in proc.stdout and "c1" in proc.stdout and not files, f"exit {proc.returncode}: {proc.stdout[-200:]!r}")
+
+        if part == "judge":
+            print(f"self-test (judge part): {'all caught' if not failures else str(failures) + ' did not behave'}")
+            return 1 if failures else 0
+        # the session script: it is the one that makes these receipts, so it is held to what the judge reads
+        script = HERE / "cell_session.ps1"
+        text = script.read_text(encoding="utf-8") if script.is_file() else ""
+        shell = _sh()
+        verdict("cell_session.ps1 is next to this check", bool(text))
+        if text and shell:
+            proc = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-File", str(script), "-DryRun", "-Tag", "selftest_dryrun_cell"],
+                                  capture_output=True, text=True, timeout=180, cwd=str(ROOT))
+            out = proc.stdout
+            runner = [ln for ln in out.splitlines() if ln.startswith("leg ")]
+            verdict("-DryRun exits 0 and plans the three legs", proc.returncode == 0 and len(runner) == 3, f"exit {proc.returncode}: {out[-300:]!r} {proc.stderr[-200:]!r}")
+            cell = CELLS["ltx25_uncensored"]
+            fz = baseline["frozen"]
+            if len(runner) == 3:
+                comp = [ln for ln in runner if "--cancel-at" not in ln]
+                canc = [ln for ln in runner if "--cancel-at" in ln]
+                want = [f"--model {cell['model']}", f"--resolution {fz['width']}x{fz['height']}", f"--frames {fz['frames']}", f"--steps {fz['steps']}", f"--seed {fz['seed']}"]
+                verdict("every planned runner line carries the baseline's model, geometry, frames, steps and seed",
+                        all(all(w in ln for w in want) for ln in runner) and fz["prompt"] in out, out[-300:])
+                verdict("the completions expect the hybrid engine and an audio track, the cancel leg neither, and no leg sends a negative prompt the baseline does not freeze",
+                        len(comp) == 2 and all("--expect-engine hybrid" in ln and "--expect-audio" in ln for ln in comp)
+                        and len(canc) == 1 and "--expect-engine" not in canc[0] and "--expect-audio" not in canc[0] and (bool(fz.get("negative_prompt")) or all("--negative" not in ln for ln in runner)),
+                        "\n".join(runner)[:500])
+                verdict("the cancel leg cancels at denoise:3 and holds the bound to the baseline's ms",
+                        len(canc) == 1 and "--cancel-at denoise:3" in canc[0] and f"--test-cancel-ms {int(baseline['tolerances']['cancel']['cancel_latency_ms_max'])}" in canc[0], canc[0] if canc else "")
+                verdict("the legs run in the plan's order: c1 completion, c2 cancel, c3 completion",
+                        [("cancel" if "--cancel-at" in ln else "completion") for ln in runner] == ["completion", "cancel", "completion"]
+                        and [re.search(r"--tag (\S+)", ln).group(1).rsplit("_", 1)[-1] for ln in runner] == ["c1", "c2", "c3"], "\n".join(runner)[:500])
+            wrote = (ROOT / "Temp" / "gateway_session" / "selftest_dryrun_cell").exists()
+            verdict("-DryRun writes no file (no session folder appears)", not wrote)
+            errors = ps_parse_errors(script)
+            verdict("cell_session.ps1 parses under PowerShell's own parser", errors == [], f"{(errors or [])[:3]}")
+            slip = root / "slip.ps1"
+            slip.write_text("param([string]$Tag)\nif ($Tag -eq 'x' {\n  Write-Host 'unclosed'\n}\n", encoding="utf-8")
+            verdict("a script with a syntax slip is caught by the parse check", bool(ps_parse_errors(slip)))
+        code = "\n".join(ln for ln in text.splitlines() if not ln.strip().startswith("#"))     # a comment is not a behaviour
+        # text invariants: a switch the body reads but the param block never declares lands in $args and is ignored without a word (Z-218, Z-237)
+        block = re.search(r"(?s)\nparam\((.*?)\n\)\r?\n", text)
+        declared = set(re.findall(r"\[switch\]\s*\$(\w+)", block.group(1))) if block else set()
+        body = code[code.find("\n)", code.find("param(")) + 2:] if block else ""
+        used = set(re.findall(r"\$((?:Skip|Allow|Ignore|Dry|Preflight|Force|No|In)[A-Z]\w*)", body))
+        verdict("every switch the script's body reads is declared in its param block, and every declared switch is read",
+                bool(block) and bool(declared) and used == declared and all(re.search(rf"\${n}\b", body) for n in declared), f"declared {sorted(declared)}, read {sorted(used)}")
+        gate_at, lease_at = code.find("Test-NoZethusPython)"), code.find("acquire --agent")
+        verdict("the session starts and stops its gateway through the guard, and refuses a live Zethus python before the lease",
+                'gateway_guard.ps1' in code and re.search(r"(?m)^\s*Start-OwnGateway\s", code) is not None and "(Stop-OwnGateway)" in code and 0 <= gate_at < lease_at,
+                f"gate at {gate_at}, lease at {lease_at}")
+        dirty_gate = re.search(r"(?s)if \(\$dirtyBackend[^\n]*\) \{\r?\n.*?\r?\n\}\r?\n", text)
+        verdict("a tree with modified files under backend/ or native/ is refused before the lease with exit 9",
+                dirty_gate is not None and "Refuse 9" in dirty_gate.group(0) and 0 <= code.find(dirty_gate.group(0).splitlines()[0]) < lease_at,
+                f"gate {'found' if dirty_gate else 'missing'}, lease at {lease_at}")
+        verdict("the session never starts the gateway by any road but the guard's (start_backend.ps1 is only looked for, never run; no uvicorn in its code)",
+                not [ln for ln in code.splitlines() if "start_backend" in ln and "Test-Path" not in ln] and "uvicorn" not in code, "")
+        verdict("the session copies the table from the tree that runs the gateway (provisional_routes.py --table) and writes the copy under its own folder",
+                re.search(r"provisional_routes\.py[^\n]*--table[^\n]*--out", code) is not None and "native_routes.provisional.json" in code)
+        verdict("the session sweeps the ZETHUS_* variables at its start (Clear-ZethusEnv is defined and called) and names the diagnostic overrides in the sweep",
+                code.count("Clear-ZethusEnv") >= 2 and all(n in code for n in ("ZETHUS_FORCE_ROUTE", "ZETHUS_TEXT_CACHE", "ZETHUS_NATIVE_RESIDENT_BUDGET_MB")))
+        verdict("the session reads the host memory before each job's runner and records it in the leg as host_memory_before",
+                "$memBefore = Get-HostMemory" in code and "host_memory_before = $memBefore" in code and 0 <= code.find("$memBefore = Get-HostMemory") < code.find("$legExit = Invoke-Runner"))
+        verdict("the session releases the lease in its finally block",
+                re.search(r"(?s)\nfinally \{.*python \$lease release --agent cursor", code) is not None)
+        record = re.search(r'(?s)Write-Utf8 "\$log\\legs\.json".*?legs = @\(\$legs\)', code)
+        record_text = record.group(0) if record else ""
+        verdict("the session writes what the judge reads about itself into legs.json (core pid and liveness, freshness, routes digests, dirty files, shim lines, changes during)",
+                all(k in record_text for k in ("core_pid", "core_alive_at_end", "core_freshness_exit", "allow_stale_core", "repo_sha256_before", "repo_sha256_after", "provisional_sha256",
+                                               "dirty_files", "shim_lines", "code_changed_during", "cancel_at", "head", "legs")))
+        verdict("the gateway reads the provisional table: ZETHUS_NATIVE_ROUTES is set before the route check and before the gateway starts, and a failed route check ends the session",
+                0 <= code.find("$env:ZETHUS_NATIVE_ROUTES = $provFile") < code.find("route_check.py") < code.find("if (-not (Start-Gateway))")
+                and re.search(r"if \(\$routeExit -ne 0\) \{[^}]*exit 1", code) is not None)
+        verdict("the judge is run on the session's own record (cell_check.py --legs legs.json), and a red judge fails the session",
+                re.search(r'cell_check\.py" --legs "\$log\\legs\.json"', code) is not None and "if ($checkExit -ne 0) { $failed = $true }" in code)
+
+        # the functions the script defines are run as written, in a PowerShell of their own
+        def run_ps(source: str, name: str) -> subprocess.CompletedProcess:
+            probe = root / name
+            probe.write_text(source, encoding="utf-8")
+            return subprocess.run([shell, "-NoProfile", "-NonInteractive", "-File", str(probe)], capture_output=True, text=True, timeout=120)
+
+        def last_json(proc: subprocess.CompletedProcess, back: int = 1):
+            lines = proc.stdout.strip().splitlines()
+            try:
+                return json.loads(lines[-back])
+            except (IndexError, ValueError):
+                return {}
+
+        if shell:
+            sweep = re.search(r"(?s)function Clear-ZethusEnv \{.*?\r?\n\}\r?\n", text)
+            if sweep is None:
+                verdict("Clear-ZethusEnv is defined in the script", False)
+            else:
+                stale = ("ZETHUS_CORE_PIPE_BASE", "ZETHUS_FORCE_ROUTE", "ZETHUS_GOLDEN_DIR")
+                proc = run_ps(sweep.group(0) + "".join(f"$env:{n} = 'x'\n" for n in stale) + "$env:ZETHUS_PYTHON = 'py.exe'\n$r = Clear-ZethusEnv\n"
+                              "$left = @(Get-ChildItem Env: | Where-Object { $_.Name -like 'ZETHUS_*' } | ForEach-Object { $_.Name })\n"
+                              "ConvertTo-Json -Compress ([ordered]@{ present = @($r.present); cleared = @($r.cleared); left = $left })\n", "probe_env.ps1")
+                got = last_json(proc)
+                verdict("Clear-ZethusEnv clears every ZETHUS_* name but the interpreter's, says which it cleared and which were present",
+                        got.get("left") == ["ZETHUS_PYTHON"] and set(stale) <= set(got.get("cleared") or []) and "ZETHUS_PYTHON" not in (got.get("cleared") or [])
+                        and set(stale) | {"ZETHUS_PYTHON"} <= set(got.get("present") or []), f"{got!r} {proc.stderr[-200:]!r}")
+            refuse = re.search(r"(?s)function Refuse\(\[int\]\$code, \[string\]\$why\) \{.*?\r?\n\}\r?\n", text)
+            if refuse is None:
+                verdict("Refuse is defined in the script", False)
+            elif dirty_gate is None:
+                verdict("the dirty-tree gate is in the script", False)
+            else:
+                # the gate as written, on a modified tree, a clean one and a modified one the caller chose to look at
+                def gate_run(listing: str, allow: bool):
+                    source = ("$refusals = New-Object System.Collections.ArrayList\n$PreflightOnly = $true\n" + refuse.group(0)
+                              + f"$dirtyBackend = @({listing})\n$AllowDirty = {'$true' if allow else '$false'}\n" + dirty_gate.group(0)
+                              + "ConvertTo-Json -Compress -Depth 3 -InputObject @($refusals | ForEach-Object { [ordered]@{ code = $_.code } })\n")
+                    done = run_ps(source, "probe_dirty.ps1")
+                    return last_json(done), done
+                listing = "' M backend/app/engine/engine_bridge.py','?? native/core/src/x.cpp'"
+                refused, shown = gate_run(listing, False)
+                verdict("the dirty-tree gate refuses a modified tree with exit 9 and names the files it refused over",
+                        refused == [{"code": 9}] and "M backend/app/engine/engine_bridge.py" in shown.stdout and "?? native/core/src/x.cpp" in shown.stdout,
+                        f"{refused!r} {shown.stdout[-300:]!r} {shown.stderr[-200:]!r}")
+                clean, _ = gate_run("", False)
+                verdict("the dirty-tree gate lets a clean tree through", clean == [], f"{clean!r}")
+                looked, _ = gate_run(listing, True)
+                verdict("-AllowDirty is the only way past a modified tree", looked == [], f"{looked!r}")
+                setup = "$refusals = New-Object System.Collections.ArrayList\n"
+                calls = "Refuse 7 'first'\nRefuse 4 'second'\n"
+                kept = run_ps("$PreflightOnly = $true\n" + setup + refuse.group(0) + calls + "\"reached $($refusals.Count)\"\n", "probe_refuse_on.ps1")
+                ended = run_ps("$PreflightOnly = $false\n" + setup + refuse.group(0) + calls + "'reached'\n", "probe_refuse_off.ps1")
+                verdict("Refuse collects every refusal under -PreflightOnly, and otherwise ends the session at the first with the gate's own exit code",
+                        kept.returncode == 0 and "reached 2" in kept.stdout and "first" in kept.stdout and "second" in kept.stdout
+                        and ended.returncode == 7 and "first" in ended.stdout and "reached" not in ended.stdout and "second" not in ended.stdout,
+                        f"preflight exit {kept.returncode} {kept.stdout[-120:]!r} | live exit {ended.returncode} {ended.stdout[-120:]!r}")
+            statement = re.search(r'(?s)Write-Utf8 "\$log\\legs\.json".*?ConvertTo-Json -Depth 6\)', text)
+            writer = re.search(r"function Write-Utf8\([^\n]*\n", text)
+            if statement is None or writer is None:
+                verdict("the legs.json statement and Write-Utf8 are in the script", False)
+            else:
+                session, records = prepare("cmd_ps")
+                log_dir = sess_dir / "ps_log"
+                log_dir.mkdir()
+                shutil.copyfile(prov_path, log_dir / "native_routes.provisional.json")
+                adds = "".join(f"[void]$legs.Add([ordered]@{{ id = '{r['id']}'; kind = '{r['kind']}'; tag = '{r['tag']}'; receipt = '{r['receipt']}'; runlog = 'x.log'; exit = {r['exit']}; "
+                               "host_memory_before = [ordered]@{ available_gb = 37.1; free_gb = 3.3; standby_gb = 33.8; modified_gb = 0.1 } })\n" for r in records)
+                ps = (f"$log = '{log_dir}'\n$Cell = 'ltx25_uncensored'; $def = @{{ ticket = 'Z-251' }}; $Tag = 'cmd_ps'; $root = '{root}'; $head = '{session['head']}'\n"
+                      f"$dirtyBackend = @(); $core = [pscustomobject]@{{ Id = {session['core_pid']} }}; $coreStarted = '2026-10-31T17:00:00.0000000+00:00'; $coreAlive = $true\n"
+                      "$freshExit = 0; $AllowStaleCore = $false; $changedDuring = @(); $shimLines = 0; $CancelAt = 'denoise:3'; $py = 'py.exe'; $CkptsDir = 'c'; $bin = 'b'\n"
+                      f"$zethusCleared = @('ZETHUS_X'); $routeMode = 'provisional'; $provSha = '{prov_sha}'; $repoShaBefore = '{'r' * 64}'; $repoShaAfter = '{'r' * 64}'\n"
+                      "$legs = New-Object System.Collections.ArrayList\n" + adds + writer.group(0) + statement.group(0) + "\n")
+                made_json = run_ps(ps, "probe_legs.ps1")
+                legs_path = log_dir / "legs.json"
+                written = json.loads(legs_path.read_text(encoding="utf-8")) if legs_path.is_file() else {}
+                verdict("the legs.json statement, run as written, makes a record of the shapes the judge reads (empty lists are lists, booleans are booleans, three legs)",
+                        made_json.returncode == 0 and written.get("dirty_files") == [] and written.get("code_changed_during") == [] and written.get("core_alive_at_end") is True
+                        and written.get("allow_stale_core") is False and written.get("shim_lines") == 0 and written.get("core_pid") == session["core_pid"]
+                        and written.get("zethus_env_cleared") == ["ZETHUS_X"] and len(written.get("legs", [])) == 3 and written.get("head") == session["head"],
+                        f"exit {made_json.returncode} {made_json.stderr[-300:]!r} {json.dumps(written)[:300]}")
+                proc, files = judge_command("cmd_ps", legs_path)
+                verdict("the judge passes the record the script's own statement wrote (PowerShell's JSON, read by the command)",
+                        proc.returncode == 0 and "[VERDICT: PASS]" in proc.stdout and len(files) == 1, f"exit {proc.returncode}: {proc.stdout[-400:]!r} {proc.stderr[-200:]!r}")
+            memory = re.search(r"(?s)function Get-HostMemory \{.*?\r?\n\}\r?\n", text)
+            if memory is None:
+                verdict("Get-HostMemory is defined in the script", False)
+            else:
+                proc = run_ps(memory.group(0) + "ConvertTo-Json -Compress (Get-HostMemory)\n[math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 1)\n", "probe_mem.ps1")
+                got, os_free = last_json(proc, 2), (proc.stdout.strip().splitlines() or ["nan"])[-1]
+                try:
+                    os_free = float(os_free)
+                except ValueError:
+                    os_free = float("nan")
+                verdict("Get-HostMemory returns the four readings in GB, its available figure within 1.5 GB of the operating system's own free physical memory",
+                        all(is_number(got.get(k)) for k in ("available_gb", "free_gb", "standby_gb", "modified_gb")) and abs(got["available_gb"] - os_free) <= 1.5
+                        and got["available_gb"] >= got["free_gb"], f"{got!r} vs OS {os_free!r}")
+    print(f"self-test: {'all caught' if not failures else str(failures) + ' did not behave'}")
+    return 1 if failures else 0
+
+
+# ---------------------------------------------------------------------------------------------------- the command
+def routes_only(args) -> int:
+    repo, prov = load_json(args.repo_table), load_json(args.prov_table)
+    ok, why = route_diff(repo, prov, args.family, args.state)
+    print(f"  [{'PASS' if ok else 'FAIL'}] the provisional copy differs from the repository's table in {args.family}'s entry (qualification, reason) and nothing else  -- {why}")
+    return 0 if ok else 1
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--legs", type=Path, help="legs.json written by cell_session.ps1: the session's record and, for every job, its id, kind, receipt and run log")
+    ap.add_argument("--root", type=Path, action="append", default=[], help="a directory the receipts' relative latent paths resolve under")
+    ap.add_argument("--receipts-dir", type=Path, help="where the check's own receipt goes (default: outputs/receipts of the tree this file is in)")
+    ap.add_argument("--no-receipt", action="store_true", help="do not write outputs/receipts/<stamp>_<ticket>_cell_check_<verdict>.json")
+    ap.add_argument("--routes-only", action="store_true", help="only compare a provisional route table with the repository's (needs --repo-table, --prov-table, --family)")
+    ap.add_argument("--repo-table", type=Path)
+    ap.add_argument("--prov-table", type=Path)
+    ap.add_argument("--family")
+    ap.add_argument("--state", default="e2e_verified", choices=LADDER)
+    ap.add_argument("--self-test", action="store_true", help="synthetic receipts: the clean session passes, each fault is caught")
+    ap.add_argument("--part", choices=("all", "judge", "script"), default="all",
+                    help="with --self-test: only the judge's synthetic faults ('judge'), or all of them with the session script's binding too ('script' runs the judge part first)")
+    args = ap.parse_args()
+    if args.self_test:
+        return self_test(args.part)
+    if args.routes_only:
+        if not (args.repo_table and args.prov_table and args.family):
+            ap.error("--routes-only needs --repo-table, --prov-table and --family")
+        return routes_only(args)
+    if not args.legs:
+        ap.error("--legs is needed (or --self-test, or --routes-only)")
+    doc = load_json(args.legs)
+    if not isinstance(doc, dict) or not isinstance(doc.get("legs"), list) or doc.get("cell") not in CELLS:
+        print("[FAIL] legs.json is not a cell session record (an object with a known cell and a legs list)")
+        return 1
+    cell_key = doc["cell"]
+    cell = CELLS[cell_key]
+    run_root = Path(doc.get("run_root") or ROOT)
+    legs = []
+    for leg in doc["legs"]:
+        receipt_path = Path(str(leg.get("receipt") or ""))
+        if not receipt_path.is_absolute():
+            receipt_path = run_root / receipt_path
+        if not receipt_path.is_file():
+            print(f"[FAIL] {leg.get('id')}: no receipt ({leg.get('receipt')!r}); the runner exited {leg.get('exit')}")
+            return 1
+        receipt = load_json(receipt_path)
+        receipt["_path"] = str(receipt_path)
+        legs.append({"id": leg["id"], "kind": leg["kind"], "exit": leg.get("exit"), "receipt": receipt, "host_memory_before": leg.get("host_memory_before")})
+    baseline = load_json(run_root / cell["baseline"])
+    routes = doc.get("routes") or {}
+    session_dir = args.legs.resolve().parent
+    repo_table = load_json(run_root / "backend" / "app" / "engine" / "ipc" / "native_routes.json")
+    prov_file = session_dir / str(routes.get("provisional_file") or "native_routes.provisional.json")
+    prov_table = load_json(prov_file) if prov_file.is_file() else None
+    prov_sha = hashlib.sha256(prov_file.read_bytes()).hexdigest() if prov_file.is_file() else None
+    session = {k: doc.get(k) for k in ("cell", "tag", "head", "dirty_files", "core_pid", "core_alive_at_end", "core_freshness_exit", "allow_stale_core",
+                                       "code_changed_during", "shim_lines", "cancel_at", "routes")}
+    roots = list(args.root) + [run_root, ROOT] + [Path(leg["receipt"]["_path"]).resolve().parents[2] for leg in legs]
+    checks, report = judge(session, legs, baseline, repo_table, prov_table, roots, cell_key, prov_file_sha=prov_sha)
+    print()
+    for name, ok, detail in checks:
+        print(f"  [{'PASS' if ok else 'FAIL'}] {name}" + (f"  -- {detail}" if detail else ""))
+    print()
+    for line in table(report):
+        print(line)
+    print()
+    for line in reading_lines(report["readings"]):
+        print(line)
+    ok = all(ok for _n, ok, _d in checks)
+    report.update({"schema": "zethus.cell-check/1", "created": datetime.now().isoformat(timespec="seconds"), "session": {**session, "tag": doc.get("tag")},
+                   "baseline": cell["baseline"], "checks": [{"name": n, "ok": o, "detail": d} for n, o, d in checks], "verdict": "PASS" if ok else "FAIL"})
+    if not args.no_receipt:
+        out = args.receipts_dir or ROOT / "outputs" / "receipts"
+        out.mkdir(parents=True, exist_ok=True)
+        path = out / f"{datetime.now():%Y%m%d-%H%M%S}_{cell['ticket'].lower().replace('-', '')}_cell_check_{report['verdict'].lower()}.json"
+        path.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
+        print(f"  receipt: {path}")
+    print(f"[VERDICT: {report['verdict']}]")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

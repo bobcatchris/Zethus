@@ -1,0 +1,279 @@
+"""Mutation check for the cell session (Z-251): the proof that cell_check.py's self-test would notice if the judge, the session script or the provisional route
+table tool were wrong.
+
+Each mutant is ONE edit of a file (cell_check.py: a check loosened, dropped or pointed at the wrong field; cell_session.ps1: a runner argument, a gate, a record
+key or a teardown step changed; provisional_routes.py: --table ignored). The command that must go red is cell_check.py's own self-test. The check must go red on
+a [FAIL] row; a crash does not count as a kill, and a mutant whose find string is no longer in its file is reported as NOT APPLIED (so the table cannot silently
+rot). Every file is restored byte for byte after each mutant (the hash is verified).
+
+    python native/tools/gateway_session/cell_mutants.py            # every mutant
+    python native/tools/gateway_session/cell_mutants.py NAME ...   # only these
+
+Exit 0 when every mutant was killed. The files are edited in place while this runs: run it on a tree nobody else reads from (a lane). If it is interrupted,
+`git diff` shows what was left. Results go to Temp/cell_mutants.json under this tree (gitignored). What no mutant here can reach: the machine gates of the session
+script (RAM, queue, listeners, checkpoints, freshness) - they read the live machine and are exercised by `cell_session.ps1 -PreflightOnly`, not by a synthetic self-test."""
+import hashlib
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+GS = Path(__file__).resolve().parent
+LANE = GS.parents[2]
+CHECK = GS / "cell_check.py"
+SESSION = GS / "cell_session.ps1"
+PROV = GS / "provisional_routes.py"
+PY = sys.executable
+FULL = [PY, str(CHECK), "--self-test"]
+
+
+def jm(name, find, replace, what):
+    return (name, CHECK, find, replace, what, FULL)
+
+
+def sm(name, find, replace, what):
+    return (name, SESSION, find, replace, what, FULL)
+
+
+REASON = 'if not str(y.get("reason", "")).startswith(str(x.get("reason", ""))) or "provisional copy" not in str(y.get("reason", "")):'
+IN_TREE = 'bool(entry) and rank(entry.get("qualification")) >= rank(minimum) >= 0 and routes.get("repo_sha256_before") == routes.get("repo_sha256_after"),'
+FRESH = 'session.get("core_freshness_exit") == 0 and session.get("allow_stale_core") is False,'
+GATE = 'if (-not (Test-NoZethusPython)) { Refuse 4 "a Zethus gateway or worker python is alive (listed above); it is not this session\'s, and the session does not touch it" }'
+
+# (name, file, find, replace, what it models, the command that must go red)
+M = [
+    # ---- the judge: the session's own record
+    jm("J01-head-length-unchecked", 'len(head) == 40 and ', '', "a commit name that is not 40 characters is accepted"),
+    jm("J02-head-not-hex-checked", 'all(c in "0123456789abcdef" for c in head)', 'True', "a head that is not a hash is accepted"),
+    jm("J03-cell-unchecked", 'session.get("cell") == cell_key and len(head)', 'len(head)', "a session of another cell is judged as this one"),
+    jm("J04-dirty-tree-accepted", 'isinstance(dirty, list) and not dirty,', 'True,', "a tree with modified files passes"),
+    jm("J05-landing-during-accepted", 'isinstance(changed, list) and not changed,', 'True,', "a landing during the session passes"),
+    jm("J06-freshness-unread", FRESH, 'session.get("allow_stale_core") is False,', "a core the freshness tool flagged passes"),
+    jm("J07-stale-allowed", FRESH, 'session.get("core_freshness_exit") == 0,', "-AllowStaleCore passes"),
+    jm("J08-shim-lines-ignored", 'session.get("shim_lines") == 0,', 'True,', "a rehearsal shim in the gateway log passes"),
+    # ---- the judge: the route
+    jm("R01-extra-fields-allowed", 'if not fields <= {"qualification", "reason"}:', 'if False:', "a provisional copy may change fields other than qualification and reason"),
+    jm("R02-several-entries-allowed", 'if len(changed) != 1:', 'if len(changed) < 1:', "a provisional copy may change more than one entry"),
+    jm("R03-other-family-allowed", 'if x.get("family") != family:', 'if False:', "the promoted entry may be another family's"),
+    jm("R04-any-state-allowed", 'if y.get("qualification") != state:', 'if False:', "the copy may read a state other than the one named"),
+    jm("R05-already-promoted-allowed", 'if not (rank(x.get("qualification")) < rank(state)):', 'if False:', "a copy of an entry that already reads the state counts as provisional"),
+    jm("R06-reason-prefix-unchecked", REASON, 'if "provisional copy" not in str(y.get("reason", "")):', "the copy's reason may replace the entry's own"),
+    jm("R07-reason-note-unchecked", REASON, 'if not str(y.get("reason", "")).startswith(str(x.get("reason", ""))):', "the copy may carry no provisional note"),
+    jm("R08-outside-routes-unchecked", 'if {k: v for k, v in repo.items() if k != "routes"} != {k: v for k, v in prov.items() if k != "routes"}:', 'if False:',
+       "a copy may change the minimum or the diagnostic routes"),
+    jm("R09-entry-order-unchecked", 'if [r.get("family") for r in a] != [r.get("family") for r in b]:', 'if False:', "a copy may drop or reorder entries"),
+    jm("R10-mode-unchecked", 'routes.get("mode") == "provisional" and ok,', 'ok,', "a gateway that read a forced or unknown table mode passes"),
+    jm("R11-provisional-digest-unchecked", 'bool(routes.get("provisional_sha256")) and routes.get("provisional_sha256") == prov_file_sha,', 'True,',
+       "the copy the check read need not be the file the session wrote"),
+    jm("R12-repo-digest-unchecked", 'bool(routes.get("repo_sha256_before")) and routes.get("repo_sha256_before") == routes.get("repo_sha256_after"),', 'True,',
+       "the repository's table may change while the session runs"),
+    jm("R13-in-tree-unchecked", IN_TREE, 'True,', "an in-tree session passes whatever the table says"),
+    jm("R14-in-tree-digest-unchecked", IN_TREE, 'bool(entry) and rank(entry.get("qualification")) >= rank(minimum) >= 0,', "an in-tree session passes with a table that moved"),
+    jm("R15-in-tree-minimum-unchecked", IN_TREE, 'bool(entry) and routes.get("repo_sha256_before") == routes.get("repo_sha256_after"),', "an in-tree session passes below the minimum"),
+    # ---- the judge: the plan, the runners, the request, the core
+    jm("P01-plan-unchecked", 'not missing and not unknown and not wrong,', 'True,', "a partial session passes"),
+    jm("P02-runner-exit-ignored", 'leg.get("exit") == 0 and r.get("verdict") == "PASS",', 'r.get("verdict") == "PASS",', "a runner that exited non-zero passes"),
+    jm("P03-runner-verdict-ignored", 'leg.get("exit") == 0 and r.get("verdict") == "PASS",', 'leg.get("exit") == 0,', "a receipt whose own verdict is FAIL passes"),
+    jm("P04-request-unchecked", 'got == want_request,', 'True,', "a job of another workload passes"),
+    jm("P05-core-pid-not-the-sessions", 'pids == {core_pid} and ', '', "receipts from a core the session did not start pass"),
+    jm("P06-core-liveness-ignored", 'and session.get("core_alive_at_end") is True,', 'and True,', "a core that died before the last job ended passes"),
+    # ---- the judge: the completions
+    jm("C01-outcome-unchecked", 'r.get("outcome") == "job_completed" and mode == "hybrid"', 'mode == "hybrid"', "a completion whose outcome is not job_completed passes"),
+    jm("C02-receipt-mode-unchecked", 'and r.get("execution_mode") == "hybrid" and res.get("engine")', 'and res.get("engine")', "a receipt may disagree with its own result about the mode"),
+    jm("C03-engine-unchecked", 'and res.get("engine") == cell["engine"]', 'and True', "a completion by another engine passes"),
+    jm("C04-family-unchecked", 'and res.get("family") == cell_key and res.get("produced_media") is True,', 'and res.get("produced_media") is True,', "a completion of another family passes"),
+    jm("C05-media-unchecked", 'and res.get("family") == cell_key and res.get("produced_media") is True,', 'and res.get("family") == cell_key,', "a completion without media passes"),
+    jm("C06-transformer-route-unchecked", 'routes_by.get("transformer") == "native" and routes_by.get("text_encoder") == "python_compatibility"', 'routes_by.get("text_encoder") == "python_compatibility"',
+       "a transformer that was not native passes"),
+    jm("C07-text-route-unchecked", 'routes_by.get("transformer") == "native" and routes_by.get("text_encoder") == "python_compatibility"', 'routes_by.get("transformer") == "native"',
+       "a text encoder that was not in the worker passes"),
+    jm("C08-split-unchecked", 'and list(res.get("hybrid_components") or []) == split', 'and True', "a split the route entry does not name passes"),
+    jm("C09-kernel-ids-unchecked", 'and isinstance(kernels, list) and bool(kernels) and all(str(k).startswith("hip.") for k in kernels),', 'and isinstance(kernels, list) and bool(kernels),',
+       "kernel ids that are not the HIP core's pass"),
+    jm("C10-staged-shape-unchecked", 'shape[1:] == [3840, 49]', 'True', "a staged text of another shape passes"),
+    jm("C11-staged-rows-unchecked", 'hs.get("staged_rows") == shape[0]', 'True', "a staged text with unstaged rows passes"),
+    jm("C12-staged-finite-unchecked", 'hs.get("all_finite") is True', 'True', "a staged text that is not finite passes"),
+    jm("C13-staged-digest-unchecked", 'and (res.get("staging") or {}).get("text_hidden_states", {}).get("sha256"),', 'and True,', "a staged text with no digest passes"),
+    jm("C14-width-unchecked", 'v.get("width") == frozen["width"] and ', '', "a clip of another width passes"),
+    jm("C15-height-unchecked", 'v.get("height") == frozen["height"] and ', '', "a clip of another height passes"),
+    jm("C16-fps-unchecked", 'v.get("fps") == video["fps_exact"]', 'True', "a clip of another frame rate passes"),
+    jm("C17-frames-unchecked", 'media.get("frames_decoded") == frozen["frames"]', 'True', "a clip of another frame count passes"),
+    jm("C18-audio-rate-unchecked", 'a.get("sample_rate") == video["audio_sample_rate_exact"]', 'True', "a clip without audio, or of another rate, passes"),
+    jm("C19-decode-errors-ignored", 'and not media.get("decode_errors"))', 'and True)', "a clip that decoded with errors passes"),
+    jm("C20-qualification-unchecked", 'rank(res.get("qualification")) >= rank("e2e_verified"),', 'True,', "a family the core reads below e2e_verified passes"),
+    # ---- the judge: the cache and the latents
+    jm("K01-first-hit-unchecked", 'f1["hit"] is False and is_number(f1["encode_ms"]) and f1["encode_ms"] > 0,', 'is_number(f1["encode_ms"]) and f1["encode_ms"] > 0,',
+       "a first job whose cache says hit passes"),
+    jm("K02-first-encode-time-unchecked", 'f1["hit"] is False and is_number(f1["encode_ms"]) and f1["encode_ms"] > 0,', 'f1["hit"] is False and is_number(f1["encode_ms"]),',
+       "a first job whose encode phase timed zero passes"),
+    jm("K03-repeat-encode-unchecked", 'f3["hit"] is True and f3["encode_ms"] is None,', 'f3["hit"] is True,', "a repeat that still timed an encode passes"),
+    jm("K04-repeat-hit-unchecked", 'f3["hit"] is True and f3["encode_ms"] is None,', 'f3["encode_ms"] is None,', "a repeat whose cache says miss passes"),
+    jm("K05-latent-digest-unnamed", 'bool(d1) and d1 == d3,', 'd1 == d3,', "two jobs with no digest on record are equal"),
+    jm("K06-latent-digests-unequal", 'bool(d1) and d1 == d3,', 'bool(d1),', "latents that differ between c1 and c3 pass"),
+    jm("K07-latent-file-digest-unchecked", 'actual == digest(c1, stage) and stats["finite"] and not stats["all_zero"],', 'stats["finite"] and not stats["all_zero"],',
+       "a latent file whose bytes are not the receipt's digest passes"),
+    jm("K08-latent-finite-unchecked", 'actual == digest(c1, stage) and stats["finite"] and not stats["all_zero"],', 'actual == digest(c1, stage) and not stats["all_zero"],',
+       "a latent holding a NaN passes"),
+    jm("K09-latent-zero-unchecked", 'actual == digest(c1, stage) and stats["finite"] and not stats["all_zero"],', 'actual == digest(c1, stage) and stats["finite"],',
+       "a latent of zeros passes"),
+    # ---- the judge: the memory bar
+    jm("M01-spill-unchecked", 'and v["peak_shared_spill_mb"] == 0.0', 'and True', "a judged spill above zero passes"),
+    jm("M02-accounting-unchecked", 'and v.get("shared_accounting") == "pinned"', 'and True', "an accounting that is not the pinned one passes"),
+    jm("M03-shared-total-unchecked", 'and r.get("vram_shared_mb") == 0.0', 'and True', "a job with a shared-memory total above zero passes"),
+    jm("M04-violation-event-ignored", 'and "vram_violation" not in events', 'and True', "a vram_violation event passes"),
+    jm("M05-worker-samples-unchecked", 'v["samples"] >= 3,', 'v["samples"] >= 0,', "a job whose vram was barely sampled passes"),
+    jm("M06-core-samples-unchecked", 'cv["samples"] >= 2 and', 'cv["samples"] >= 0 and', "a core sampled once passes"),
+    jm("M07-core-floor-unchecked", 'cv["peak_dedicated_mb"] >= cell["core_floor_mb"],', 'cv["peak_dedicated_mb"] >= 0,', "a core that never held the card's memory passes"),
+    jm("M08-core-shared-unread", 'is_number(cv.get("peak_shared_mb")) and cv["peak_shared_mb"] <= CORE_SHARED_FLOOR_MB,', 'True,', "a core with no shared-memory reading passes"),
+    jm("M09-core-shared-over-floor", 'is_number(cv.get("peak_shared_mb")) and cv["peak_shared_mb"] <= CORE_SHARED_FLOOR_MB,', 'is_number(cv.get("peak_shared_mb")),',
+       "a core shared memory above the floor passes"),
+    jm("M10-cap-without-core", '"core sampled" in figures and max(figures.values()) <= cap_mb,', 'max(figures.values()) <= cap_mb,', "the cap is judged without the core's own figure"),
+    jm("M11-cap-doubled", '"core sampled" in figures and max(figures.values()) <= cap_mb,', '"core sampled" in figures and max(figures.values()) <= cap_mb * 2,', "the cap is twice the baseline's"),
+    jm("M12-worker-peak-ignored", '("worker", v.get("peak_dedicated_mb"))', '("worker", None)', "the worker's peak is left out of the cap"),
+    jm("M13-core-result-ignored", '("core result", res.get("vram_dedicated_peak_mb"))', '("core result", None)', "the core's own reported peak is left out of the cap"),
+    jm("M14-core-sampled-ignored", '("core sampled", cv.get("peak_dedicated_mb"))', '("core sampled", None)', "the core's sampled peak is left out of the cap"),
+    # ---- the judge: the cancel and the conditions
+    jm("X01-cancel-outcome-unchecked", 'r.get("outcome") == "job_cancelled" and cancel.get("requested") == cancel_at and trig.get("status") == want_status',
+       'cancel.get("requested") == cancel_at and trig.get("status") == want_status', "a cancel that did not end the job passes"),
+    jm("X02-cancel-request-unchecked", 'r.get("outcome") == "job_cancelled" and cancel.get("requested") == cancel_at and trig.get("status") == want_status',
+       'r.get("outcome") == "job_cancelled" and trig.get("status") == want_status', "a cancel request that is not the one the plan fixes passes"),
+    jm("X03-cancel-phase-unchecked", 'r.get("outcome") == "job_cancelled" and cancel.get("requested") == cancel_at and trig.get("status") == want_status',
+       'r.get("outcome") == "job_cancelled" and cancel.get("requested") == cancel_at', "a cancel fired in another phase passes"),
+    jm("X04-cancel-step-unchecked", 'is_number(trig.get("step")) and trig["step"] >= int(want_step or 0)', 'True', "a cancel fired before the requested step passes"),
+    jm("X05-cancel-http-unchecked", 'cancel.get("http") == 200', 'True', "a cancel the gateway refused passes"),
+    jm("X06-cancel-result-media-ignored", 'and not result_of(r).get("produced_media")', 'and True', "a cancel whose result says it produced media passes"),
+    jm("X07-cancel-clip-ignored", 'and not r.get("media") and (r.get("event_counts") or {}).get("cancel_ack", 0) >= 1,', 'and (r.get("event_counts") or {}).get("cancel_ack", 0) >= 1,',
+       "a cancel that left a clip passes"),
+    jm("X08-cancel-ack-unchecked", '.get("cancel_ack", 0) >= 1,', '.get("cancel_ack", 0) >= 0,', "a cancel nobody acknowledged passes"),
+    jm("X09-cancel-latency-unchecked", 'is_number(latency) and latency <= cancel_ms and runner_held,', 'is_number(latency) and runner_held,', "a cancel past the bound passes"),
+    jm("X10-runner-bound-unchecked", 'is_number(latency) and latency <= cancel_ms and runner_held,', 'is_number(latency) and latency <= cancel_ms,',
+       "a runner that was not held to the same bound passes"),
+    jm("X11-runner-red-check-accepted", 'c.get("name") == wanted and c.get("ok") is True', 'c.get("name") == wanted', "a runner whose bound check was red passes"),
+    jm("X12-runner-bound-drifts", 'wanted = f"cancel unwound within {int(cancel_ms)} ms"', 'wanted = f"cancel unwound within {int(cancel_ms) + 1} ms"',
+       "the bound the judge looks for is not the one the runner names"),
+    jm("Z01-cpu-stamp-unchecked", 'cpu["recorded"] and is_number(before.get("available_mb")) and is_number(after.get("available_mb")),',
+       'is_number(before.get("available_mb")) and is_number(after.get("available_mb")),', "a job with no CPU load stamp passes"),
+    jm("Z02-ram-before-unchecked", 'cpu["recorded"] and is_number(before.get("available_mb")) and is_number(after.get("available_mb")),',
+       'cpu["recorded"] and is_number(after.get("available_mb")),', "a job with no host RAM reading before the dispatch passes"),
+    jm("Z03-ram-after-unchecked", 'cpu["recorded"] and is_number(before.get("available_mb")) and is_number(after.get("available_mb")),',
+       'cpu["recorded"] and is_number(before.get("available_mb")),', "a job with no host RAM reading after the job passes"),
+    # ---- the readings and the command
+    jm("D01-speedup-dropped", '"c1_end_to_end_speedup_vs_legacy_cold": ratio(legacy["cold_end_to_end_s"], c1.get("end_to_end_s")),', '"c1_end_to_end_speedup_vs_legacy_cold": None,',
+       "the report carries no reading against the legacy route"),
+    jm("D02-legacy-cold-picked-wrong", 'cold = next((r for r in runs if "cold" in str(r.get("note", "")) or "first job" in str(r.get("note", ""))), runs[0] if runs else {})',
+       'cold = runs[1] if len(runs) > 1 else {}', "the legacy cold run is read from the warm one"),
+    jm("T01-exit-code-always-zero", 'print(f"[VERDICT: {report[\'verdict\']}]")\n    return 0 if ok else 1', 'print(f"[VERDICT: {report[\'verdict\']}]")\n    return 0',
+       "a red judge exits 0"),
+    jm("T02-receipt-always-pass", "_cell_check_{report['verdict'].lower()}.json\"", "_cell_check_pass.json\"", "a failing session's receipt is named pass"),
+    jm("T03-verdict-always-pass", '"verdict": "PASS" if ok else "FAIL"})', '"verdict": "PASS"})', "a failing session's receipt says PASS"),
+    jm("T04-missing-receipt-exits-zero", 'the runner exited {leg.get(\'exit\')}")\n            return 1', 'the runner exited {leg.get(\'exit\')}")\n            return 0',
+       "a session whose receipt is missing exits 0"),
+    jm("T05-judge-ignores-checks", 'ok = all(ok for _n, ok, _d in checks)', 'ok = True', "a session with red checks is called green"),
+    # ---- the session script: the runner's command line is the baseline's
+    sm("S01-no-expect-audio", "if ($fz.audio.enabled) { $a += '--expect-audio' }", '$null = 0', "the completions do not ask for the audio track"),
+    sm("S02-wrong-engine-expected", "$a += @('--expect-engine', 'hybrid')", "$a += @('--expect-engine', 'native')", "the completions expect another engine"),
+    sm("S03-cancel-bound-not-passed", """$a += @('--cancel-at', $CancelAt, '--test-cancel-ms', "$cancelMs")""", "$a += @('--cancel-at', $CancelAt)",
+       "the runner is not told the baseline's cancel bound"),
+    sm("S04-cancel-bound-hardcoded", "$cancelMs = [int]$base.tolerances.cancel.cancel_latency_ms_max", "$cancelMs = 500", "the cancel bound is not the baseline's"),
+    sm("S05-legs-in-the-wrong-order", "@{ id = 'c2'; kind = 'cancel' }, @{ id = 'c3'; kind = 'completion' })", "@{ id = 'c2'; kind = 'completion' }, @{ id = 'c3'; kind = 'cancel' })",
+       "the cancel leg runs last"),
+    sm("S06-model-id-drifts", "model = 'ltx25_uncensored_v1.1-Q6_K'", "model = 'ltx25_uncensored_v1.1-Q5_K'", "the session runs another model than the baseline's"),
+    sm("S07-negative-always-sent", "if ([string]$fz.negative_prompt) { $a += @('--negative', [string]$fz.negative_prompt) }", "$a += @('--negative', 'blurry')",
+       "a negative prompt the baseline does not freeze is sent"),
+    sm("S08-seed-hardcoded", """'--seed', "$($fz.seed)\"""", """'--seed', "1234\"""", "the seed is not the baseline's"),
+    sm("S09-frames-hardcoded", """'--frames', "$($fz.frames)\"""", """'--frames', "25\"""", "the frame count is not the baseline's"),
+    sm("S10-height-hardcoded", '$size = "{0}x{1}" -f $fz.width, $fz.height', '$size = "{0}x{1}" -f $fz.width, 512', "the resolution is not the baseline's"),
+    sm("S11-steps-hardcoded", """'--steps', "$($fz.steps)\"""", """'--steps', "20\"""", "the step count is not the baseline's"),
+    # ---- the session script: the gates, the guard, the sweep
+    sm("S12-no-live-python-gate", GATE, '$null = 0', "the session takes the lease with a Zethus python alive"),
+    sm("S13-gateway-started-behind-the-guard", 'Start-OwnGateway "$log\\gateway_start.log"', 'powershell -NoProfile -File tools\\ops\\start_backend.ps1 *> "$log\\gateway_start.log"',
+       "the gateway is started by the launcher directly"),
+    sm("S14-stop-does-nothing", "    return (Stop-OwnGateway)", "    return $true", "the teardown stops no gateway"),
+    sm("S15-table-from-its-own-tree", "--table $repoRoutes --out $provFile", "--out $provFile", "the provisional copy is made from this script's tree, not the run tree's"),
+    sm("S16-sweep-clears-the-interpreter", "Where-Object { $_ -ne 'ZETHUS_PYTHON' }", "Where-Object { $true }", "the sweep clears the interpreter's name too"),
+    sm("S17-sweep-removes-nothing", 'foreach ($name in $cleared) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }', 'foreach ($name in $cleared) { }', "the sweep names the variables and leaves them"),
+    sm("S18-sweep-sees-only-some", "Where-Object { $_.Name -like 'ZETHUS_*' }", "Where-Object { $_.Name -like 'ZETHUS_P*' }", "the sweep misses a stale ZETHUS_ name"),
+    sm("S19-sweep-never-called", "$envSweep = Clear-ZethusEnv", "$envSweep = [ordered]@{ present = @(); cleared = @() }", "the sweep is defined and never run"),
+    sm("S20-refuse-never-collects", "    if ($PreflightOnly) { [void]$refusals.Add(", "    if ($false) { [void]$refusals.Add(", "a preflight stops at its first refusal"),
+    sm("S21-refuse-never-exits", "    exit $code", "    return", "a live session carries on past a refusal"),
+    sm("S22-refuse-silent", "    $why\n    if ($PreflightOnly)", "    if ($PreflightOnly)", "a refusal says nothing"),
+    # ---- the session script: the record, the route, the teardown
+    sm("S23-no-host-memory-read", "$memBefore = Get-HostMemory", "$memBefore = $null", "no job's host memory is read"),
+    sm("S24-host-memory-not-recorded", "; host_memory_before = $memBefore })", "})", "the host memory is read and not written into the leg"),
+    sm("S25-core-liveness-unrecorded", "core_alive_at_end = $coreAlive;", "core_alive = $coreAlive;", "the record carries no liveness the judge reads"),
+    sm("S26-shim-lines-unrecorded", "shim_lines = $shimLines;", "shim = $shimLines;", "the record carries no shim count the judge reads"),
+    sm("S27-landing-unrecorded", "code_changed_during = @($changedDuring);", "changed = @($changedDuring);", "the record carries no landing the judge reads"),
+    sm("S28-lease-never-released", "    python $lease release --agent cursor", "    $null = 0", "the lease is held until its TTL"),
+    sm("S29-provisional-digest-unrecorded", "provisional_file = 'native_routes.provisional.json'; provisional_sha256 = $provSha", "provisional_file = 'native_routes.provisional.json'; provisional = $provSha",
+       "the record carries no digest of the copy"),
+    sm("S30-repo-digest-unrecorded", "repo_sha256_after = $repoShaAfter }", "repo_after = $repoShaAfter }", "the record carries no digest of the table after the run"),
+    sm("S31-cancel-step-unrecorded", "cancel_at = $CancelAt;", "cancel = $CancelAt;", "the record carries no cancel request the judge reads"),
+    sm("S32-core-pid-unrecorded", "core_pid = $core.Id;", "pid = $core.Id;", "the record carries no core pid"),
+    sm("S33-gateway-reads-the-repo-table", "if (-not $InTreeRoutes) { $env:ZETHUS_NATIVE_ROUTES = $provFile }", "$null = 0", "the gateway reads the repository's table, not the provisional copy"),
+    sm("S34-bad-route-check-carries-on", 'if ($routeExit -ne 0) { "route check failed', 'if ($false) { "route check failed', "the session runs jobs after the route check said the gateway would not choose hybrid"),
+    sm("S35-red-judge-passes-the-session", "if ($checkExit -ne 0) { $failed = $true }", "$null = 0", "a red judge does not fail the session"),
+    sm("S36-judge-reads-another-record", '--legs "$log\\legs.json"', '--legs "$log\\legs2.json"', "the judge is pointed at a file the session did not write"),
+    sm("S37-dirty-gate-never-fires", "if ($dirtyBackend.Count -gt 0 -and -not $AllowDirty) {", "if ($dirtyBackend.Count -gt 99 -and -not $AllowDirty) {", "a modified tree starts the session and the lease is spent on a record the judge fails"),
+    sm("S38-dirty-switch-ignored", "if ($dirtyBackend.Count -gt 0 -and -not $AllowDirty) {", "if ($dirtyBackend.Count -gt 0 -and $false) {", "the dirty-tree gate never refuses and its switch is never read"),
+    sm("S39-dirty-wrong-exit-code", '    Refuse 9 "the tree the session runs from', '    Refuse 1 "the tree the session runs from', "the dirty-tree refusal carries another gate's exit code"),
+    sm("S40-dirty-files-unnamed", '    $dirtyBackend | Select-Object -First 8 | ForEach-Object { "  $_" }', "    $null = 0", "the refusal does not say which files it refused over"),
+    sm("S41-dirty-gate-refuses-a-clean-tree", "if ($dirtyBackend.Count -gt 0 -and -not $AllowDirty) {", "if ($dirtyBackend.Count -ge 0 -and -not $AllowDirty) {", "a clean tree is refused too"),
+    sm("S42-dirty-gate-dropped", 'if ($dirtyBackend.Count -gt 0 -and -not $AllowDirty) {\n    $dirtyBackend | Select-Object -First 8 | ForEach-Object { "  $_" }\n    Refuse 9 "the tree the session runs from has $($dirtyBackend.Count) modified file(s) under backend/ or native/ (the first are listed above): the judge fails the record of a tree that was not clean, so the lease would be spent for nothing; commit or stash them, run from a clean tree (-RunRoot), or pass -AllowDirty to look at a run anyway"\n}\n', "", "no gate: a modified tree starts the session"),
+    # ---- the provisional route table tool
+    ("V01-table-flag-ignored", PROV, "source = args.table", "source = TABLE", "--table is accepted and the tool copies its own tree's table", FULL),
+]
+
+
+def sha(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+
+def run(cmd: list[str], timeout: int) -> tuple[int, str, bool]:
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=str(LANE))
+        fails = [ln.strip() for ln in proc.stdout.splitlines() if "[FAIL]" in ln]
+        crashed = "Traceback" in proc.stderr or "Traceback" in proc.stdout
+        return proc.returncode, " | ".join(f[:150] for f in fails[:3]) or proc.stderr.strip()[-220:], crashed
+    except subprocess.TimeoutExpired:
+        return 124, "the check timed out", True
+
+
+def main() -> int:
+    only = set(sys.argv[1:])
+    files = {m[1] for m in M}
+    originals = {p: p.read_bytes() for p in files}
+    hashes = {p: sha(b) for p, b in originals.items()}
+    results = []
+    for name, target, find, replace, expect, cmd in M:
+        if only and name not in only:
+            continue
+        text = originals[target].decode("utf-8")
+        crlf = "\r\n" in text
+        f, r = (find.replace("\n", "\r\n"), replace.replace("\n", "\r\n")) if crlf else (find, replace)
+        count = text.count(f)
+        if count != 1:
+            print(f"[{name}] NOT APPLIED: the find string occurs {count} times", flush=True)
+            results.append({"mutant": name, "verdict": "not applied", "count": count})
+            continue
+        start = time.time()
+        try:
+            target.write_bytes(text.replace(f, r).encode("utf-8"))
+            code, why, crashed = run(cmd, 300)
+        finally:
+            target.write_bytes(originals[target])
+            if sha(target.read_bytes()) != hashes[target]:
+                raise SystemExit(f"restore of {target} failed")
+        verdict = "SURVIVED" if code == 0 else ("KILLED" if not crashed or "[FAIL]" in why else "CRASHED")
+        print(f"[{name}] {verdict} (exit {code}, {time.time() - start:.0f} s)  models: {expect}\n      {why}", flush=True)
+        results.append({"mutant": name, "verdict": verdict, "exit": code, "why": why, "models": expect})
+    out = LANE / "Temp" / "cell_mutants.json"
+    out.parent.mkdir(exist_ok=True)
+    out.write_text(json.dumps(results, indent=2), encoding="utf-8")
+    bad = [x["mutant"] for x in results if x["verdict"] != "KILLED"]
+    print(f"mutants: {len(results)}, killed: {sum(1 for x in results if x['verdict'] == 'KILLED')}, others: {bad}")
+    return 0 if not bad else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

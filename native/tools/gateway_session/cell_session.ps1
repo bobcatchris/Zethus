@@ -1,0 +1,395 @@
+# One leased session: the first gateway job of a cell on the hybrid route (Z-251: ltx25_uncensored x the Q6_K GGUF transformer x hybrid x windows+gfx1100).
+#
+# lease -> HIP core -> route check on a provisional table -> gateway -> c1 completion -> c2 cancel at denoise:3 -> c3 completion -> teardown -> cell_check.py
+#
+# Why it exists. native_routes.json holds the family at build_verified ("below the minimum until its own e2e receipt") and native/qualification/<family>.json
+# says the gateway hybrid proof is still owed: the product's own gateway, worker and HIP core, the worker's own text pre-stage, the shared-memory spill
+# accounting on the job's vram events, the sub-250 ms cancel. Nothing else has put this family through the gateway. The three jobs are the baseline's frozen
+# workload (tools/baselines/<cell>.json, read here, never typed): c1 is the first job of a cold gateway (a text-cache miss, so the worker's encoder runs),
+# c2 the same job cancelled at denoise:3, c3 the same job again (a text-cache hit, on a core that has just been cancelled). cell_check.py then holds the
+# receipts to what the claim needs; it does not promote the family. Raising the route entry is the gate owner's edit after the receipts pass.
+#
+# The repository's route table is not edited. The gateway is pointed (ZETHUS_NATIVE_ROUTES) at a COPY that differs from it in this family's entry, in
+# its qualification and its reason, and in nothing else (provisional_routes.py --table, the table of the tree that runs the gateway; cell_check.py
+# --routes-only checks the copy against the original here and again at the end, and the table's digest before and after is in the record).
+# -InTreeRoutes leaves the variable unset, for the session that follows the promotion.
+#
+# What the session refuses (before it takes the lease, each with its exit code): a filed daemon job (7), a running core, a listener on 31100 or a live
+# Zethus gateway or worker python - the Studio's, which is the owner's, and which this session never stops (4), a build or a test running (8), a core
+# that is not the one main describes (5), too little host RAM (6), a checkpoint store that is not the baseline's manifest (2), a tree with modified files
+# under backend/ or native/ (9: the judge fails the record of a tree that was not clean, and the lease would be spent for nothing), a lease that is not free (3).
+# -PreflightOnly runs every one of these without stopping at the first, writes session_info.json and exits with the first refusal's code (0 if none):
+# the facts an ACQUIRE INTENT quotes, read by the script that will rely on them. -DryRun prints the plan and exits 0 without a lease, a process, a file
+# or a look at the machine's state; cell_check.py's self-test runs it, so the command lines cannot drift from the baseline.
+#
+# Where it runs. -RunRoot names the tree whose gateway, caches, outputs and logs the session uses: the MAIN checkout by default, because the gateway's
+# worker imports transformers, which imports flash_attn, which makes triton compile with MSVC at the first import, and only the main checkout's
+# Temp\triton-cache holds a build that works (found by the Z-188 session). The lease comes from the shared checkout's gpu_lease.py either way. The
+# script and the check are the lane's.
+#
+# Everything is released in the finally block; nothing here edits a repository file. Needs the ROCm interpreter (ZETHUS_PYTHON, default
+# G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe) and a built HIP core (native\tools\build.ps1 -Preset windows-msvc-hip-release); do not rebuild the HIP core
+# while this runs (the exe is locked). Roughly ten minutes of card, the first job's cold bank fill and the encoder's load most of it.
+#
+#   cell_session.ps1                      # the Z-251 cell, tag z251_uncensored, run from the main checkout
+#   cell_session.ps1 -DryRun              # the plan, nothing started
+#   cell_session.ps1 -PreflightOnly       # every gate before the lease, nothing started, no lease
+#   cell_session.ps1 -InTreeRoutes -Tag z251_uncensored_intree     # after the route entry has been promoted
+param(
+    [string]$Cell = "ltx25_uncensored",
+    [string]$Tag = "",                # default: the cell's own (z251_uncensored)
+    [string]$RunRoot = "",            # the tree whose gateway, caches, outputs and logs the session uses (default: the main checkout, see above)
+    [string]$BinDir = "",             # the bin directory of the core build to serve (default: the shared checkout's HIP release set)
+    [string]$CkptsDir = "",           # the checkpoint store (default: this tree's ckpts when it holds weights, else the shared checkout's)
+    [string]$CancelAt = "denoise:3",  # the cancel leg's trigger: the runner's --cancel-at STATUS:STEP
+    [switch]$NoCancel,                # leave c2 out (a debugging run: cell_check.py then fails the session, a partial run is not the proof)
+    [switch]$NoRepeat,                # leave c3 out (the same)
+    [switch]$InTreeRoutes,            # use the repository's own route table (the promotion has been made)
+    [switch]$DryRun,                  # print the plan and exit 0: no lease, no process, no file
+    [switch]$PreflightOnly,           # run every check before the lease, then exit: no lease, no process
+    [switch]$AllowStaleCore,
+    [switch]$AllowDirty,              # run from a tree with modified files anyway: a look at a run, never a proof (the judge fails the record)
+    [switch]$IgnorePending,
+    [switch]$IgnoreBusy,
+    [double]$MinFreeRamGb = 30,       # available host RAM the session needs before it takes the card
+    [int]$GapSec = 5,                 # between jobs
+    [int]$TimeoutSec = 1200,
+    [int]$LeaseTtlMin = 45
+)
+$ErrorActionPreference = 'Continue'   # every step that matters is checked through its exit code
+
+# the shared checkout: the one place the card's lease lives (tools\ops\gpu_lease.py keeps Temp\gpu.lock under ITS OWN tree) and the one HIP set the
+# swarm's device work runs on
+$scriptTree = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
+$mainRoot = $scriptTree
+$gitCommon = (git -C $scriptTree rev-parse --git-common-dir 2>$null)
+if ($gitCommon) {
+    if (-not [IO.Path]::IsPathRooted($gitCommon)) { $gitCommon = Join-Path $scriptTree $gitCommon }
+    $mainRoot = Split-Path (Resolve-Path $gitCommon).Path -Parent
+}
+if ($RunRoot) { $root = (Resolve-Path $RunRoot).Path } else { $root = $mainRoot }
+if (-not (Test-Path (Join-Path $root 'tools\ops\start_backend.ps1')) -or -not (Test-Path (Join-Path $root 'tools\ops\run_generation_test.py'))) {
+    "no gateway launcher or generation runner under $root (-RunRoot)"; exit 2
+}
+if (-not $CkptsDir) {
+    if (Test-Path (Join-Path $root 'ckpts\ltx_video')) { $CkptsDir = Join-Path $root 'ckpts' } else { $CkptsDir = Join-Path $mainRoot 'ckpts' }
+}
+
+# the cells this script knows. The workload is NOT here: it is the baseline's frozen block, read below (cell_check.py's self-test holds the model id to its own table).
+$cellTable = @{
+    ltx25_uncensored = @{ ticket = 'Z-251'; tag = 'z251_uncensored'; model = 'ltx25_uncensored_v1.1-Q6_K'; baseline = 'tools\baselines\ltx25_uncensored_short.json'
+                          minDedicatedMb = 19500 }   # the core's sampled peak was 18,651 MB on the direct drive, plus the worker's few hundred; the desktop holds about 4 GB of 24
+}
+if (-not $cellTable.ContainsKey($Cell)) { "unknown cell '$Cell' (known: $($cellTable.Keys -join ', '))"; exit 2 }
+$def = $cellTable[$Cell]
+if (-not $Tag) { $Tag = $def.tag }
+$baselineFile = Join-Path $root $def.baseline
+if (-not (Test-Path $baselineFile)) { "no baseline at $baselineFile"; exit 2 }
+$base = Get-Content $baselineFile -Raw | ConvertFrom-Json
+$fz = $base.frozen
+$size = "{0}x{1}" -f $fz.width, $fz.height
+$cancelMs = [int]$base.tolerances.cancel.cancel_latency_ms_max
+
+function Get-RunnerArgs([string]$kind, [string]$jobTag) {
+    # the one place a job's command line is made: the live legs and the dry run both read it. Every field is the baseline's own.
+    $a = @('tools/ops/run_generation_test.py', '--model', $def.model, '--prompt', [string]$fz.prompt, '--resolution', $size, '--frames', "$($fz.frames)",
+           '--steps', "$($fz.steps)", '--seed', "$($fz.seed)", '--timeout', "$TimeoutSec")
+    if ([string]$fz.negative_prompt) { $a += @('--negative', [string]$fz.negative_prompt) }
+    if ($kind -eq 'cancel') {
+        $a += @('--cancel-at', $CancelAt, '--test-cancel-ms', "$cancelMs")
+    } else {
+        $a += @('--expect-engine', 'hybrid')
+        if ($fz.audio.enabled) { $a += '--expect-audio' }
+    }
+    $a += @('--tag', $jobTag)
+    return $a
+}
+$plan = @(@{ id = 'c1'; kind = 'completion' }, @{ id = 'c2'; kind = 'cancel' }, @{ id = 'c3'; kind = 'completion' })
+if ($NoCancel) { $plan = @($plan | Where-Object { $_.id -ne 'c2' }) }
+if ($NoRepeat) { $plan = @($plan | Where-Object { $_.id -ne 'c3' }) }
+
+if ($DryRun) {
+    "--- dry run: nothing is started, no lease is taken, no file is written"
+    "cell $Cell ($($def.ticket)), tag $Tag, route table: $(if ($InTreeRoutes) { 'the repository''s own (in-tree)' } else { 'a provisional copy with the family promoted' })"
+    foreach ($job in $plan) { "leg $($job.id) [$($job.kind)]: python $((Get-RunnerArgs $job.kind "${Tag}_$($job.id)") -join ' ')" }
+    exit 0
+}
+
+# The production defaults. A stale export of any of these would make the proof a different experiment: ZETHUS_FORCE_ROUTE is a diagnostic override that
+# routes around the policy under test, the text cache and the bank budget are read by the gateway when it starts, and ZETHUS_CORE_PIPE_BASE (a probe's
+# private pipe name, left in an agent's shell) would put this session's core and gateway on a pipe the product never uses. The names present at the start
+# are recorded; everything but the interpreter's name is cleared in THIS process (the caller's shell is not touched), and the session sets what it needs.
+function Clear-ZethusEnv {
+    $present = @(Get-ChildItem Env: | Where-Object { $_.Name -like 'ZETHUS_*' } | ForEach-Object { $_.Name })
+    Remove-Item Env:ZETHUS_FORCE_ROUTE, Env:ZETHUS_NATIVE_ROUTES, Env:ZETHUS_TEXT_CACHE, Env:ZETHUS_NATIVE_RESIDENT_BUDGET_MB, Env:ZETHUS_KEEP_H3_STAGING -ErrorAction SilentlyContinue
+    $cleared = @($present | Where-Object { $_ -ne 'ZETHUS_PYTHON' })
+    foreach ($name in $cleared) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
+    return [ordered]@{ present = $present; cleared = $cleared }
+}
+$envSweep = Clear-ZethusEnv
+$zethusEnv = @($envSweep.present)
+$zethusCleared = @($envSweep.cleared)
+if ($zethusCleared.Count -gt 0) { "ZETHUS_* variables present at the start and cleared for this session (the product defaults): $($zethusCleared -join ', ')" }
+
+Set-Location $root
+$env:TEMP = Join-Path $root 'Temp'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP     # scratch never goes to the system drive (AGENTS.md rule 2)
+$log = Join-Path $root "Temp\gateway_session\$Tag"
+New-Item -ItemType Directory -Force -Path $log | Out-Null
+if ($env:ZETHUS_PYTHON) { $py = $env:ZETHUS_PYTHON } else { $py = 'G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe' }
+if (-not (Test-Path $py)) { "no ROCm interpreter at $py (set ZETHUS_PYTHON)"; exit 2 }
+$lease = Join-Path $mainRoot 'tools\ops\gpu_lease.py'
+if (-not (Test-Path $lease)) { "no gpu_lease.py in the shared checkout ($mainRoot)"; exit 2 }
+if ($BinDir) { $bin = (Resolve-Path $BinDir).Path } else { $bin = Join-Path $mainRoot 'Temp\build\windows-msvc-hip-release\bin' }
+if (-not (Test-Path (Join-Path $bin 'zethus-core.exe'))) { "no zethus-core.exe in $bin"; exit 2 }
+if (-not (Test-Path (Join-Path $bin 'zethus_backend_hip.dll'))) { "no zethus_backend_hip.dll in $bin"; exit 2 }
+
+# ---- the gates before the lease. A live session stops at the first refusal; -PreflightOnly keeps going and reports them all.
+$refusals = New-Object System.Collections.ArrayList
+function Refuse([int]$code, [string]$why) {
+    $why
+    if ($PreflightOnly) { [void]$refusals.Add([ordered]@{ code = $code; why = $why }); return }
+    exit $code
+}
+
+$pending = @(Get-ChildItem (Join-Path $mainRoot 'Temp\gpu_jobs\pending') -File -ErrorAction SilentlyContinue)
+if ($pending.Count -gt 0 -and -not $IgnorePending) { Refuse 7 "$($pending.Count) job(s) are filed for the card (first: $($pending[0].Name)); the queue decides who has it (or pass -IgnorePending, knowingly)" }
+if (Get-Process zethus-core -ErrorAction SilentlyContinue) { Refuse 4 "a zethus-core is already running; refusing to start a second one" }
+. "$PSScriptRoot\gateway_guard.ps1"      # Test-NoZethusPython, Start-OwnGateway, Stop-OwnGateway: a session stops only a gateway it started (Z-195, Z-266)
+if (Get-NetTCPConnection -LocalPort 31100 -State Listen -ErrorAction SilentlyContinue) {
+    Refuse 4 "something already listens on 31100 (the Studio's gateway, the owner's: it holds the port and the card's memory, and this session never stops it); refusing"
+}
+if (-not (Test-NoZethusPython)) { Refuse 4 "a Zethus gateway or worker python is alive (listed above); it is not this session's, and the session does not touch it" }
+
+# a quiet CPU, recorded: a build or a test in flight is a loaded machine, and a timing taken against one is not a baseline
+$buildNames = '^(cl|link|lld-link|ninja|cmake|ctest|msbuild|clang|clang\+\+|hipcc|nvcc|devenv)$'
+$buildCommands = 'ctest|pytest|probe_[a-z_0-9]+\.py|ci_check\.py|land\.py|build\.ps1|cmake --build|ninja '
+$busy = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match $buildNames } | ForEach-Object { "$($_.ProcessName) (pid $($_.Id))" })
+# a build or a test command line counts only on an interpreter that runs it: an app host (an editor's or an agent harness's own process) keeps the
+# text of a command it spawned in its own command line long after it is over, and that is not a load (Z-241's session met one)
+$interpreters = '^(python|pythonw|powershell|pwsh|cmd)\.exe$'
+$busy += @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessId -ne $PID -and $_.Name -match $interpreters -and $_.CommandLine -match $buildCommands -and $_.CommandLine -notmatch 'cell_session|cell_check' } |
+    ForEach-Object { "$($_.Name) (pid $($_.ProcessId)): $($_.CommandLine.Substring(0, [Math]::Min(110, $_.CommandLine.Length)))" })
+$cpuBefore = @{}; Get-Process -ErrorAction SilentlyContinue | ForEach-Object { $cpuBefore[$_.Id] = [double]$_.CPU }
+Start-Sleep -Seconds 3
+$busiest = @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object {
+        $was = if ($cpuBefore.ContainsKey($_.Id)) { $cpuBefore[$_.Id] } else { [double]$_.CPU }
+        [pscustomobject]@{ name = $_.ProcessName; pid = $_.Id; pct = [math]::Round(([double]$_.CPU - $was) / (3 * [Environment]::ProcessorCount) * 100, 1) }
+    } | Sort-Object pct -Descending | Select-Object -First 4)
+"busiest processes by CPU over 3 s (% of the machine): $(($busiest | ForEach-Object { "$($_.name) $($_.pct)%" }) -join ', ')"
+if ($busy.Count -gt 0) {
+    "a build or a test is running: $($busy -join ' | ')"
+    if (-not $IgnoreBusy) { Refuse 8 "a timing taken against a loaded machine is not a baseline: wait for it (or pass -IgnoreBusy, knowingly)" }
+}
+
+# the core this tree describes (lineage of the last compiled-input commit, not a clock)
+$fresh = & python (Join-Path $mainRoot 'tools\ops\core_freshness.py') (Join-Path $bin 'zethus-core.exe') --repo $mainRoot 2>&1
+$freshExit = $LASTEXITCODE
+$fresh | Out-File "$log\core_freshness.txt"
+"core freshness against main's tree (exit $freshExit): $($fresh | Select-Object -First 1)"
+if ($freshExit -ne 0 -and -not $AllowStaleCore) {
+    Refuse 5 "the core is not fresh against main's tree; the shared HIP set is rebuilt from main (native\tools\build.ps1 -Preset windows-msvc-hip-release) or pass -AllowStaleCore, knowingly"
+}
+# host RAM: the Q6_K transformer (17.8 GB) and the Gemma encoder (12.9 GB) are read through the file cache and staged in host memory, and a machine out of RAM pages to the system drive
+$freeRamGb = [math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB, 1)
+"available host RAM: $freeRamGb GB (free plus the standby file cache; the session wants at least $MinFreeRamGb)"
+if ($freeRamGb -lt $MinFreeRamGb) { Refuse 6 "not enough available host RAM; whoever holds it has to let go first (or lower -MinFreeRamGb, knowingly)" }
+
+# the weights: every component of the baseline's manifest is in the store at the size the baseline recorded
+$missingFiles = @()
+foreach ($c in $base.manifest.components) {
+    $p = Join-Path $CkptsDir ($c.path -replace '/', '\')
+    if (-not (Test-Path $p)) { $missingFiles += "$($c.id): missing $p" }
+    elseif ((Get-Item $p).Length -ne [int64]$c.file_size) { $missingFiles += "$($c.id): $((Get-Item $p).Length) bytes, the baseline's manifest says $($c.file_size)" }
+}
+if ($missingFiles.Count -gt 0) { Refuse 2 "the checkpoint store does not match the baseline's manifest: $($missingFiles -join ' | ')" }
+else { "checkpoint store ${CkptsDir}: all $(@($base.manifest.components).Count) components of the baseline's manifest are present at their recorded sizes" }
+
+# the text cache: a first job that hits it never runs the encoder, and the session would prove nothing about the worker's pre-stage (cell_check.py judges it)
+$cacheDir = Join-Path $root "Temp\ipc_text_cache\$Cell"
+$cacheEntries = @(Get-ChildItem $cacheDir -Directory -ErrorAction SilentlyContinue).Count
+"text cache entries already on disk for $Cell : $cacheEntries (c1 is judged to miss; a cached prompt would make it a hit)"
+
+# the route table: the gateway reads the repository's, or a provisional copy of it that differs in this family's entry only
+$repoRoutes = Join-Path $root 'backend\app\engine\ipc\native_routes.json'
+$repoShaBefore = (Get-FileHash -Algorithm SHA256 $repoRoutes).Hash.ToLower()
+$provFile = Join-Path $log 'native_routes.provisional.json'
+$provSha = ''
+if ($InTreeRoutes) { $routeMode = 'in_tree' } else { $routeMode = 'provisional' }
+if (-not $InTreeRoutes) {
+    & $py "$PSScriptRoot\provisional_routes.py" --family $Cell --table $repoRoutes --out $provFile *> "$log\provisional_routes.log"
+    if ($LASTEXITCODE -ne 0) { Refuse 2 "could not write the provisional route table (see $log\provisional_routes.log)" }
+    else {
+        $provSha = (Get-FileHash -Algorithm SHA256 $provFile).Hash.ToLower()
+        $routesCheck = @(& $py "$PSScriptRoot\cell_check.py" --routes-only --repo-table $repoRoutes --prov-table $provFile --family $Cell 2>&1)
+        $routesExit = $LASTEXITCODE
+        $routesCheck | Select-Object -Last 2
+        if ($routesExit -ne 0) { Refuse 2 "the provisional route table is not the repository's table with this family's entry promoted" }
+    }
+}
+
+# what the numbers will belong to: the commit, and whether anything the session runs was modified
+$head = (git -C $root rev-parse HEAD 2>$null)
+$dirtyBackend = @(git -C $root status --porcelain -- backend native CMakeLists.txt tools/ops/run_generation_test.py 2>$null)
+"tree: $root at $head; modified files under backend/ and native/: $($dirtyBackend.Count)"
+if ($dirtyBackend.Count -gt 0 -and -not $AllowDirty) {
+    $dirtyBackend | Select-Object -First 8 | ForEach-Object { "  $_" }
+    Refuse 9 "the tree the session runs from has $($dirtyBackend.Count) modified file(s) under backend/ or native/ (the first are listed above): the judge fails the record of a tree that was not clean, so the lease would be spent for nothing; commit or stash them, run from a clean tree (-RunRoot), or pass -AllowDirty to look at a run anyway"
+}
+
+function Write-Utf8([string]$path, [string]$text) { [IO.File]::WriteAllText($path, $text, (New-Object System.Text.UTF8Encoding($false))) }
+Write-Utf8 "$log\session_info.json" ((@{ cell = $Cell; ticket = $def.ticket; tag = $Tag; run_root = $root; head = $head; dirty_files = @($dirtyBackend); route_mode = $routeMode
+        provisional_sha256 = $provSha; repo_sha256_before = $repoShaBefore; core_freshness_exit = $freshExit; allow_stale_core = [bool]$AllowStaleCore
+        ckpts = $CkptsDir; bin = $bin; python = $py; zethus_env_at_start = @($zethusEnv); zethus_env_cleared = @($zethusCleared); text_cache_entries = $cacheEntries; free_ram_gb = $freeRamGb
+        min_dedicated_mb = $def.minDedicatedMb; busiest_processes = @($busiest); build_or_test_running = @($busy)
+        refusals = @($refusals); started = (Get-Date -Format 'o') }) | ConvertTo-Json -Depth 4)
+
+python $lease status 2>&1 | Out-File "$log\lease_status_before.txt"
+if ($PreflightOnly) {
+    (Get-Content "$log\lease_status_before.txt" | Select-Object -First 1)
+    if ($refusals.Count -gt 0) {
+        "--- preflight only: $($refusals.Count) gate(s) would refuse the session now:"
+        foreach ($r in $refusals) { "  [exit $($r.code)] $($r.why)" }
+        exit ([int]$refusals[0].code)
+    }
+    "--- preflight only: every check before the lease passed; nothing was started and the lease was not taken"
+    exit 0
+}
+python $lease acquire --agent cursor --task "$($def.ticket) first gateway hybrid job on $Cell ($Tag)" --min-dedicated-mb $def.minDedicatedMb --min-shared-mb 3200 --ttl $LeaseTtlMin
+if ($LASTEXITCODE -ne 0) { "lease not acquired (exit $LASTEXITCODE): not starting anything"; exit 3 }
+
+# ---- the pieces the legs share. Output inside a function goes to the host: a function's value is what it returns, nothing else.
+function Stop-Gateway {
+    # Only the gateway this session started (the processes Start-OwnGateway recorded, each checked by pid and creation time), never other agents' python.
+    # The core is not a child of it and stays.
+    return (Stop-OwnGateway)
+}
+
+function Start-Gateway {
+    $env:ZETHUS_PYTHON = $py
+    Start-OwnGateway "$log\gateway_start.log"
+    $code = $LASTEXITCODE
+    Get-Content "$log\gateway_start.log" | Select-Object -Last 4 | Out-Host
+    return ($code -eq 0)
+}
+
+function Get-HostMemory {
+    # The host's memory at this moment, GB: available (free plus the standby file cache), free, standby, modified; $null where the counters are missing. A cold bank fill
+    # reads the transformer's weights from the file cache or from the disk, so what the cache held when a job began belongs next to that job's timings (Z-195, 2026-10-31).
+    $m = Get-CimInstance Win32_PerfRawData_PerfOS_Memory -ErrorAction SilentlyContinue
+    if (-not $m) { return $null }
+    return [ordered]@{
+        available_gb = [math]::Round($m.AvailableBytes / 1GB, 1)
+        free_gb      = [math]::Round($m.FreeAndZeroPageListBytes / 1GB, 1)
+        standby_gb   = [math]::Round(($m.StandbyCacheCoreBytes + $m.StandbyCacheNormalPriorityBytes + $m.StandbyCacheReserveBytes) / 1GB, 1)
+        modified_gb  = [math]::Round($m.ModifiedPageListBytes / 1GB, 1)
+    }
+}
+
+function Invoke-Runner([string]$kind, [string]$jobTag, [string]$runLog) {
+    # The runner's console, one epoch-millisecond stamp in front of every line the moment it arrives. PYTHONUNBUFFERED, or the lines arrive in one burst at exit.
+    $runnerArgs = Get-RunnerArgs $kind $jobTag
+    $env:PYTHONUNBUFFERED = '1'
+    $writer = New-Object System.IO.StreamWriter($runLog, $false, (New-Object System.Text.UTF8Encoding($false)))
+    $writer.AutoFlush = $true
+    $exit = 1
+    try {
+        & $py @runnerArgs 2>&1 | ForEach-Object {
+            $text = "$_"
+            $writer.WriteLine(('{0} {1}' -f [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(), $text))
+            if ($text -match '^\s*(\[dispatch\]|--\s|receipt:|\[VERDICT|\[FAIL|\[vram_violation|\[cancel)') { Write-Host $text }
+        }
+        $exit = $LASTEXITCODE
+    } finally { $writer.Dispose() }
+    return $exit
+}
+
+$core = $null; $failed = $false
+$legs = New-Object System.Collections.ArrayList
+try {
+    Remove-Item Env:HIP_VISIBLE_DEVICES, Env:CUDA_VISIBLE_DEVICES -ErrorAction SilentlyContinue
+    $env:ZETHUS_GPU_LEASE_HELD = '1'
+    $env:ZETHUS_CKPTS_DIR = $CkptsDir
+    $env:TEMP = Join-Path $root 'Temp\native_core'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
+    New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
+    $core = Start-Process -FilePath "$bin\zethus-core.exe" -ArgumentList @('serve', '--backend', 'hip', '--plugin-dir', $bin) `
+        -RedirectStandardOutput "$log\core_stdout.log" -RedirectStandardError "$log\core_stderr.log" -PassThru -WindowStyle Hidden
+    $env:TEMP = Join-Path $root 'Temp'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
+    "core pid $($core.Id)"
+    $coreStarted = ''
+    try { $coreStarted = $core.StartTime.ToString('o') } catch { $coreStarted = '' }
+    $ready = $false
+    for ($i = 0; $i -lt 60; $i++) {
+        Start-Sleep -Seconds 1
+        if ($core.HasExited) { "core exited early: $($core.ExitCode)"; break }
+        if ((Get-Content "$log\core_stdout.log" -ErrorAction SilentlyContinue | Select-String 'core_ready')) { $ready = $true; break }
+    }
+    if (-not $ready) { "core did not become ready"; Get-Content "$log\core_stderr.log" -Tail 10; $failed = $true; exit 1 }
+    (Get-Content "$log\core_stdout.log" | Select-String 'core_ready' | Select-Object -First 1).Line
+    & "$bin\zethus-core.exe" --version 2>&1 | Select-Object -First 1
+
+    # the route the gateway will choose, against the live core (CPU only): hybrid, or the session stops with nothing run
+    if (-not $InTreeRoutes) { $env:ZETHUS_NATIVE_ROUTES = $provFile }
+    "--- route check (CPU, the repo's own routing against the live core, on the $routeMode table)"
+    & $py "$PSScriptRoot\route_check.py" --model $def.model *> "$log\route_check.log"
+    $routeExit = $LASTEXITCODE
+    Get-Content "$log\route_check.log" | Select-Object -Last 3
+    if ($routeExit -ne 0) { "route check failed: the gateway would not choose hybrid for $($def.model)"; $failed = $true; exit 1 }
+
+    "--- gateway"
+    if (-not (Start-Gateway)) { "gateway did not become healthy"; $failed = $true; exit 1 }
+    foreach ($job in $plan) {
+        if ($core.HasExited) { "the core is gone ($($core.ExitCode)): stopping"; $failed = $true; break }
+        $jobTag = "${Tag}_$($job.id)"
+        $runLog = "$log\run_$($job.id).log"
+        "--- $($job.id) ($($job.kind)): $jobTag"
+        $memBefore = Get-HostMemory
+        if ($memBefore) { "host memory before $($job.id): available $($memBefore.available_gb) GB, free $($memBefore.free_gb) GB, standby $($memBefore.standby_gb) GB, modified $($memBefore.modified_gb) GB" }
+        $legExit = Invoke-Runner $job.kind $jobTag $runLog
+        "runner exit: $legExit"
+        $receipt = ''
+        $line = Select-String -Path $runLog -Pattern '^\d+\s+\s*receipt:\s*(.+)$' -ErrorAction SilentlyContinue | Select-Object -Last 1
+        if ($line) { $receipt = $line.Matches[0].Groups[1].Value.Trim() }
+        [void]$legs.Add([ordered]@{ id = $job.id; kind = $job.kind; tag = $jobTag; receipt = $receipt; runlog = $runLog; exit = $legExit; host_memory_before = $memBefore })
+        if ($legExit -ne 0 -or -not $receipt) { $failed = $true; "the runner did not end well: stopping here, the card is released (the check will say what it can)"; break }
+        Start-Sleep -Seconds $GapSec
+    }
+
+    # the record the check reads about the session itself
+    $coreAlive = -not $core.HasExited
+    $gwLog = Join-Path $root 'backend\logs\backend-31100.log'
+    $shimLines = @(Select-String -Path $gwLog -Pattern '\[rehearsal-shim\]' -ErrorAction SilentlyContinue).Count
+    $repoShaAfter = (Get-FileHash -Algorithm SHA256 $repoRoutes).Hash.ToLower()
+    # did code the session runs move on the tree while it ran (a landing)? a docs-only commit does not count
+    $changedDuring = @(git -C $root diff --name-only $head HEAD -- backend native CMakeLists.txt tools/ops/run_generation_test.py 2>$null)
+    if ($changedDuring.Count -gt 0) { "files changed on the tree while the session ran: $($changedDuring -join ', ')" }
+    Write-Utf8 "$log\legs.json" (([ordered]@{ cell = $Cell; ticket = $def.ticket; tag = $Tag; run_root = $root; head = $head; dirty_files = @($dirtyBackend)
+            core_pid = $core.Id; core_started = $coreStarted; core_alive_at_end = $coreAlive; core_freshness_exit = $freshExit; allow_stale_core = [bool]$AllowStaleCore
+            code_changed_during = @($changedDuring); shim_lines = $shimLines; cancel_at = $CancelAt; python = $py; ckpts = $CkptsDir; bin = $bin
+            zethus_env_cleared = @($zethusCleared)
+            routes = [ordered]@{ mode = $routeMode; state = 'e2e_verified'; provisional_file = 'native_routes.provisional.json'; provisional_sha256 = $provSha
+                                 repo_sha256_before = $repoShaBefore; repo_sha256_after = $repoShaAfter }
+            legs = @($legs) }) | ConvertTo-Json -Depth 6)
+    if ($legs.Count -gt 0) {
+        "--- cell_check (CPU)"
+        & $py "$PSScriptRoot\cell_check.py" --legs "$log\legs.json" --receipts-dir (Join-Path $root 'outputs\receipts') *> "$log\cell_check.log"
+        $checkExit = $LASTEXITCODE
+        Get-Content "$log\cell_check.log" | Select-Object -Last 90
+        "cell_check exit: $checkExit"
+        if ($checkExit -ne 0) { $failed = $true }
+    } else { "no job ran: cell_check not run"; $failed = $true }
+}
+finally {
+    "--- teardown"
+    [void](Stop-Gateway)
+    if ($core -and -not $core.HasExited) { Stop-Process -Id $core.Id -Force }
+    Start-Sleep -Seconds 2
+    Copy-Item (Join-Path $root 'backend\logs\backend-31100.log') "$log\gateway.log" -ErrorAction SilentlyContinue
+    $shimLines = @(Select-String -Path "$log\gateway.log" -Pattern '\[rehearsal-shim\]' -ErrorAction SilentlyContinue).Count
+    "rehearsal-shim lines in the gateway log: $shimLines (an official run must show 0)"
+    foreach ($leg in $legs) { "receipt $($leg.id): $($leg.receipt)" }
+    python $lease release --agent cursor
+    python $lease status 2>&1 | Out-File "$log\lease_status_after.txt"
+    Remove-Item Env:ZETHUS_GPU_LEASE_HELD, Env:ZETHUS_CKPTS_DIR, Env:ZETHUS_NATIVE_ROUTES -ErrorAction SilentlyContinue
+    "session done; failed=$failed; logs: $log"
+}
+if ($failed) { exit 1 }
