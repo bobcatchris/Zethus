@@ -32,6 +32,12 @@ struct Matrix {
 };
 
 // One adapter, already unpacked: A is [rank, in], B is [out, rank], both float32 (a bf16 adapter is decoded first).
+//
+// `alpha` is the adapter file's lora_alpha, and this file's factor is `strength * alpha / rank`. **A file that carries no
+// alpha is not "alpha = 1": the reference loader's module scale is 1.0 in that case, so an unpacked adapter built from such
+// a file must have `alpha = rank`** to give a factor of `strength`. Z-179's `LowRankFactors::factor` states that rule
+// directly (strength x the module scale), and a harness comparing the two must translate between them rather than assume
+// they are the same number - a 1/rank factor applied to a real 384-rank LoRA is the mistake that check exists to prevent.
 struct Adapter {
   std::int64_t rank{0};
   double alpha{1.0};    // the adapter's lora_alpha
