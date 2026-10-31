@@ -98,3 +98,25 @@ remains the fallback at every step — v2 earns its place change by change.
   shared-spill judging rule, the torch-free gateway, brand purity.
 - Receipt honesty rules: void sessions stay void, unverified work is
   labelled unverified, and `e2e_verified` is claimed only on evidence.
+
+## Ruled questions (msg-034, 2026-10-31)
+
+- **Mailbox letters stay open to all lanes during the pilot.** The
+  coordinator/gatekeeper-only rule applies to `BOARD.md` table edits and
+  protocol documents. A lane's letter is handoff data: append your own,
+  commit `--only MAILBOX.md`, never edit another lane's letter. Change 3
+  may give letters a structured channel later; until then this is it.
+- **Daemon job schema is `zethus.gpu-job/1` as proposed by ZCode-2**
+  (sha256 re-verified at run time, `sources_globs` freshness, CPU-load
+  recorded, 100 ms sampling, expectations checked post-run, duplicate
+  `job_id` refused), with one addition: an optional `plugins` object
+  (`dir` + per-file `sha256`) the daemon stamps into the receipt.
+  Gateway *session* jobs stay in the manual lease queue in v1; a
+  `zethus.gpu-job-session/1` schema comes only after the daemon proves
+  itself. The daemon leases as `gpu-daemon` (who wanted it vs who ran it
+  are different facts, both recorded). Priorities are numbers the
+  coordinator's published sequence assigns; the daemon never reorders.
+- **Plugin lineage is daemon-owned.** Until the daemon's set exists, lanes
+  may build host-only work in `Temp\build\swarm-<lane>`; device binaries
+  the daemon runs come from one set rebuilt from `main` at each queue
+  drain, so every receipt carries one binary lineage.
