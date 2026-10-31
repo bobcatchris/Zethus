@@ -113,23 +113,11 @@ export function loraFit(
 }
 
 /**
- * True when the checkpoint's route cannot carry a LoRA stack at all.
- *
- * The core refuses any non-empty `loras` list on the routes it serves, in its own words twice: "conditioning
- * inputs (images, guides, mask, LoRAs) are not defined by this route" (`native/core/src/ipc_engine.cpp:447`) and
- * "conditioning inputs (guides, mask, base image, LoRAs) are not defined by this route" (`:506`). A `legacy` job
- * is the Python worker, where `_profile_pipe` attaches the adapters at load time (`engine_bridge.py:1267-1282`).
- *
- * So a stack on a native or hybrid checkpoint is a job that fails at the core after the queue wait, and the
- * drawer has to say so *before* the run. `probe_lora_drawer.mjs` pins this to the core's own sentence: the day a
- * route accepts adapters, the probe fails and this warning has to go rather than quietly outlive its reason.
- *
- * A route the gateway did not publish (an older gateway) makes no claim either way.
+ * True when the checkpoint's route cannot carry a LoRA stack at all - the predicate and the core's refusal
+ * sentence live in `@/lib/routeLimits`, together with the camera move the same validators refuse (Z-177, Z-178),
+ * so the two panels cannot drift apart on "what does the core take".
  */
-export function routeRefusesLoras(route: { mode?: string } | null | undefined): boolean {
-  if (route === null || route === undefined) return false;
-  return route.mode === "native" || route.mode === "hybrid";
-}
+export { routeRefusesLoras, LORA_REFUSAL } from "@/lib/routeLimits";
 
 /** What the drawer is asked to show. */
 export interface LoraFilter {

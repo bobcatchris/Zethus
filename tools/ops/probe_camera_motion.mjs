@@ -58,6 +58,7 @@ await esbuild.build({
   stdin: {
     contents: [
       'export * from "@/types/canvas";',
+      'export * from "@/lib/routeLimits";',
       'export { useComposerStore } from "@/store/useComposerStore";',
       'export { useModelStore } from "@/store/useModelStore";',
       'export { useSettingsStore } from "@/store/useSettingsStore";',
@@ -164,6 +165,36 @@ body = await send({});
 check("a call that says nothing about the camera leaves the field out", !("camera_motion" in body), show(body.camera_motion));
 body = await send({ cameraMotion: "tilt_up", prompt: "x".repeat(1200) });
 check("a long prompt is not truncated on the way out", body.prompt.length === 1200 && body.camera_motion === "tilt_up", `${body.prompt?.length}`);
+
+// -- Z-178: the move is refused by the core, and the deck must not send one it refuses -------------------------
+console.log("\n# what the core refuses (Z-178)");
+const { routeRefusesCameraMove, routeIsCore, cameraMoveRefusal } = first;
+
+const coreSrc = fs.readFileSync(path.join(root, "native", "core", "src", "ipc_engine.cpp"), "utf8");
+const moveRefusals = coreSrc.split("\n").filter((line) => /the camera move '.*' is not defined by this route/.test(line));
+check("the core still refuses every move but static, in both validators", moveRefusals.length === 2, `${moveRefusals.length} refusal(s)`);
+check("the refusal names the move it was handed", /camera move 'tilt_up'/.test(cameraMoveRefusal("tilt_up")));
+
+check("a native route refuses a move", routeRefusesCameraMove({ mode: "native" }) === true);
+check("a hybrid route refuses a move", routeRefusesCameraMove({ mode: "hybrid" }) === true);
+check("a legacy route takes a move", routeRefusesCameraMove({ mode: "legacy" }) === false);
+check("a route the gateway did not publish makes no claim", routeRefusesCameraMove(null) === false && routeRefusesCameraMove(undefined) === false);
+check("the same predicate answers for LoRAs and for moves", routeIsCore({ mode: "hybrid" }) === routeRefusesCameraMove({ mode: "hybrid" }));
+
+const deckSrc = fs.readFileSync(path.join(frontend, "src", "components", "inspector", "InspectorDeck.tsx"), "utf8");
+check(
+  "the run sends a still camera when the route refuses a move",
+  /cameraMotion: moveInEffect/.test(deckSrc) && /moveInEffect = moveRefused \? "static" : cameraMotion/.test(deckSrc),
+);
+check(
+  "an animate run follows the checkpoint it really lands on",
+  /runMoveRefused \? "static" : cameraMotion/.test(deckSrc) && /const runMoveRefused = routeRefusesCameraMove\(runModel\?\.route/.test(deckSrc),
+);
+check(
+  "the pills are disabled rather than silently inert",
+  /disabled=\{moveRefused\}/.test(deckSrc) && /not on this route/.test(deckSrc),
+);
+check("the note quotes the core's own sentence", /cameraMoveRefusal\(cameraMotion\)/.test(deckSrc));
 
 console.log();
 console.log(failures === 0 ? "node probe: all pass" : `node probe: ${failures} FAILED`);

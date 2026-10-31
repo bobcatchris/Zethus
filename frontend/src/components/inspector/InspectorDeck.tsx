@@ -63,6 +63,7 @@ import {
   sizePresetFor,
 } from "@/lib/clipLength";
 import { attentionChipLabel, attentionHint } from "@/lib/engineSettings";
+import { cameraMoveRefusal, routeRefusesCameraMove } from "@/lib/routeLimits";
 import {
   canEnhance,
   draftIsStale,
@@ -445,6 +446,12 @@ export function InspectorDeck({
   const rackFrameCount =
     h3Run && rackFrames !== null && clip !== null && isOnClipGrid(clip, rackFrames) ? rackFrames : null;
 
+  // The core refuses every camera move but "static" (routeLimits.ts, ipc_engine.cpp:455 and :530), so on a native
+  // or hybrid checkpoint the stored move is not sent and the pills say why: a move that fails the job after the
+  // queue wait is worse than no move at all.
+  const moveRefused = routeRefusesCameraMove(selectedModel?.route ?? null);
+  const moveInEffect = moveRefused ? "static" : cameraMotion;
+
   // --- Saved presets (Z-166) ---
   // What the panel saves is what this run would ask for, read from the stores that own each field rather than
   // from a copy: a preset captured from stale local state is a preset that does not reproduce the shot. The
@@ -634,7 +641,7 @@ export function InspectorDeck({
     dispatchItem(item.id, {
       prompt: text,
       negativePrompt: styledNegative,
-      cameraMotion,
+      cameraMotion: moveInEffect,
       loras: loraPayload(loraStack),
       ...(rackResolution ? { resolution: rackResolution } : { aspectRatio: videoAspect }),
       seed: item.seed,
@@ -666,6 +673,8 @@ export function InspectorDeck({
     const runH3 = isH3Family(runModel?.engine_family ?? null);
     // the same rule the Format row reads: the picked shape, else the family's own landscape frame
     const runShape = runH3 ? sizePresetById(rackShapeId) ?? sizePresetById("832x480") : null;
+    // the move follows the checkpoint this run really lands on, not the one that was selected
+    const runMoveRefused = routeRefusesCameraMove(runModel?.route ?? null);
     const runResolution = runShape ? `${runShape.width}x${runShape.height}` : null;
     const frames = (runH3 ? rackFrameCount : null) ?? (runClip ? clipChoice(runClip, clipSeconds, runModel?.engine_family ?? null).frames : undefined);
     const runSeed = seedLocked && seed !== null && seed >= 0 ? seed : randomSeed();
@@ -685,7 +694,7 @@ export function InspectorDeck({
       seed: runSeed,
       aspectRatio: runShape?.aspect ?? conditioning.aspectRatio,
       ...(runShape ? { width: runShape.width, height: runShape.height } : {}),
-      cameraMotion,
+      cameraMotion: runMoveRefused ? "static" : cameraMotion,
       parentId: conditioning.itemId,
       status: "generating",
       step: 0,
@@ -699,7 +708,7 @@ export function InspectorDeck({
     dispatchItem(item.id, {
       prompt: text,
       negativePrompt: styledNegative,
-      cameraMotion,
+      cameraMotion: runMoveRefused ? "static" : cameraMotion,
       loras: loraPayload(loraStack),
       ...(runResolution ? { resolution: runResolution } : { aspectRatio: item.aspectRatio }),
       seed: item.seed,
@@ -1464,17 +1473,28 @@ export function InspectorDeck({
             <section className="deck-sec" aria-label="Camera motion">
               <div className="deck-label">
                 <span>Camera motion</span>
+                {moveRefused && (
+                  <>
+                    <span className="spacer" />
+                    <span className="deck-meta">not on this route</span>
+                  </>
+                )}
               </div>
               <div role="radiogroup" aria-label="Camera motion" className="chips">
                 {MOTION_PILLS.map((pill) => {
-                  const isActive = cameraMotion === pill.id;
+                  const isActive = moveInEffect === pill.id;
                   const Icon = pill.icon;
                   return (
                     <button
                       key={pill.id}
                       type="button"
                       aria-pressed={isActive}
-                      title={`Camera motion: ${pill.label}`}
+                      disabled={moveRefused}
+                      title={
+                        moveRefused
+                          ? `The core refuses it: ${cameraMoveRefusal(pill.id)}`
+                          : `Camera motion: ${pill.label}`
+                      }
                       onClick={() => setCameraMotion(pill.id)}
                       className={cn("tool", isActive && "on")}
                     >
@@ -1484,6 +1504,13 @@ export function InspectorDeck({
                   );
                 })}
               </div>
+              {moveRefused && (
+                <p className="deck-note" role="note">
+                  {selectedModel?.model_id ?? "This checkpoint"} runs on the native core, which has no camera move:
+                  a move would fail the job after the queue wait, so the run asks for a still camera.{" "}
+                  {cameraMoveRefusal(cameraMotion)}
+                </p>
+              )}
             </section>
           )}
         </div>
