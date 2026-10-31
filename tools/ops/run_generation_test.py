@@ -661,6 +661,41 @@ def event_timeline(events: list, job_id: str, t_dispatch: float) -> list[dict]:
     return [{k: v for k, v in r.items() if v is not None} for r in ordered]
 
 
+def host_ram() -> dict:
+    """The machine's physical memory right now (Z-195: a cold bank refill is a number, not an inference).
+
+    Read with cpu_load's zero-dependency rule: ``GlobalMemoryStatusEx`` on Windows, psutil elsewhere.
+    ``available_mb`` is what can be handed out without paging - on Windows it includes the standby file
+    cache, the part a cold weight refill must re-read from disk when the encoder's run has displaced it.
+    A machine that cannot be read says so instead of inventing a number."""
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class _MemoryStatus(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+            status = _MemoryStatus()
+            status.dwLength = ctypes.sizeof(_MemoryStatus)
+            if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                raise OSError("GlobalMemoryStatusEx returned no reading")
+            return {"total_mb": round(status.ullTotalPhys / 1048576.0, 1),
+                    "available_mb": round(status.ullAvailPhys / 1048576.0, 1),
+                    "used_pct": int(status.dwMemoryLoad),
+                    "source": "GlobalMemoryStatusEx (available includes the standby file cache)"}
+        import psutil
+
+        vm = psutil.virtual_memory()
+        return {"total_mb": round(vm.total / 1048576.0, 1), "available_mb": round(vm.available / 1048576.0, 1),
+                "used_pct": int(vm.percent), "source": "psutil.virtual_memory (available includes the standby file cache)"}
+    except Exception as exc:                                          # noqa: BLE001 - an unstamped condition, never a failed job
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
 CPU_BASELINE_S = 3.0        # Z-200: the machine is watched this long before the POST, so the load before the job is on the receipt
 
 
@@ -748,6 +783,7 @@ async def run(args) -> int:
         if pause > 0:
             await asyncio.sleep(pause)                    # the load before the job is the neighbours' load; t_dispatch is stamped after
         sampler.mark("during_job")
+    ram_before = host_ram()
     t_dispatch = time.time()
     status, _h, body = http("POST", f"{base}/api/v1/generate", payload)
     if status != 200:
@@ -850,6 +886,7 @@ async def run(args) -> int:
             cpu_stamp = sampler.stop()
         except Exception as exc:                                      # noqa: BLE001
             cpu_stamp = {"schema": "zethus.cpu_load/1", "error": f"the sampler failed: {type(exc).__name__}: {exc}"}
+    ram_after = host_ram()
 
     mine = [e for e in events if e.get("job_id") == job_id]
     vram = summarise_vram(events, job_id)
@@ -915,7 +952,8 @@ async def run(args) -> int:
         "event_counts": {},
         "core_vram": core_vram,
         # Z-200: the conditions the numbers above were taken under, and where each event landed on the client's clock
-        "conditions": {"cpu_load": cpu_stamp},
+        "conditions": {"cpu_load": cpu_stamp,
+                       "host_ram": {"before_dispatch": ram_before, "after_job": ram_after}},
         "timeline": event_timeline(events, job_id, t_dispatch),
     }
     for e in events:
@@ -1134,6 +1172,11 @@ async def run(args) -> int:
               f"during the job {during.get('mean_pct')}% mean / {during.get('max_pct')}% max" +
               (f" | busiest process {busiest.get('name')} {busiest.get('cpu_pct')}% of one core ({busiest['window'].replace('_', ' ')})"
                if busiest else ""))
+    ram = ((receipt.get("conditions") or {}).get("host_ram") or {})
+    ram_b, ram_a = ram.get("before_dispatch") or {}, ram.get("after_job") or {}
+    if "available_mb" in ram_b and "available_mb" in ram_a:
+        print(f"  Host RAM: {ram_b['available_mb']:.0f} MB available of {ram_b['total_mb']:.0f} before dispatch, "
+              f"{ram_a['available_mb']:.0f} MB after the job (available includes the standby file cache)")
     if receipt["error"]:
         print(f"  error: {receipt['error']}")
     receipts_dir = OUTPUTS / "receipts"

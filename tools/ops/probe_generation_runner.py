@@ -145,6 +145,13 @@ def main() -> int:
     check("a native control's adapters[] is judged over the merged set too",
           len(rows) == 4 and all(ok for _n, ok, _d in rows), str([(n[:40], o) for n, o, _d in rows]))
 
+    # ---- Z-195: the conditions stamp carries the machine's memory (a cold bank refill is a number)
+    ram = R.host_ram()
+    check("host_ram reads this machine: total and available in MB, source named",
+          "error" not in ram and ram["total_mb"] > 1000 and 0 < ram["available_mb"] <= ram["total_mb"]
+          and (ram["used_pct"] == 0 or ram["available_mb"] < ram["total_mb"])
+          and "standby" in ram["source"], str(ram))
+
     print(f"\n{len(PASS)} PASS / {len(FAIL)} FAIL")
     if FAIL:
         for n in FAIL:
