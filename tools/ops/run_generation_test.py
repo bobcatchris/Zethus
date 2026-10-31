@@ -53,6 +53,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 OUTPUTS = ROOT / "outputs"
 TERMINAL = ("job_completed", "job_failed", "job_cancelled", "job_rejected")
+# Z-256: from the cancel request until the job's terminal event (or this many seconds, if the socket dropped and only the hub can say), the
+# driver does nothing but listen - no PowerShell counter query, no hub poll. Both are measurement tools that spend the machine's CPU (a
+# PowerShell start-up and two Get-Counter queries are seconds of one core) and a round trip to the gateway, and a cancel number taken while
+# they run is the job's unwind plus the driver's own noise.
+CANCEL_QUIET_S = 5.0
 
 
 def steady_step_ms(raw_ms: list[float]) -> float | None:
@@ -83,12 +88,37 @@ def engine_expectation_checks(expect: str, result: dict) -> list[tuple[str, bool
     return rows
 
 
-def cancel_budget_check(budget_ms: float, seconds_to_terminal) -> tuple[str, bool, str]:
+def cancel_landing(mine: list, terminal: dict | None, cancel_at: float | None) -> tuple[float | None, str | None, int]:
+    """When the job's terminal event reached the driver, on the driver's clock, and whose clock stamped it (Z-256).
+
+    The stamp that counts is the telemetry socket's: ``collect`` stamps every event the moment the socket delivers it, so it does not
+    depend on what the follow loop was doing at the time. The hub poll is a safety net for a dropped socket and its record is stamped when
+    the poll *returned*, which can be a whole query later than the event; it is used only when no socket event exists, and is named as
+    such. Terminal events from before the request are not an answer to it. Of several (the core relays its own, then the worker emits the
+    merged one) the last is the job's final word, as the follow loop has always kept. Returns (stamp, "ws_event" | "hub_poll" | None, how
+    many socket terminal events were counted)."""
+    ws = [e for e in mine if e.get("event") in TERMINAL and e.get("_t") is not None
+          and (cancel_at is None or float(e["_t"]) >= float(cancel_at))]
+    if ws:
+        return float(ws[-1]["_t"]), "ws_event", len(ws)
+    polled = (terminal or {}).get("_t")
+    if polled is not None and (cancel_at is None or float(polled) >= float(cancel_at)):
+        return float(polled), "hub_poll", 0
+    return None, None, 0
+
+
+def cancel_budget_check(budget_ms: float, seconds_to_terminal, source: str | None = "ws_event") -> tuple[str, bool, str]:
     """The ``--test-cancel-ms`` budget (Z-118): the unwind from the cancel request to the terminal
-    event must fit the owner's sub-250 ms cancellation law."""
+    event must fit the owner's sub-250 ms cancellation law. Judged only on a stamp the socket took
+    (Z-256): a number from the hub poll is a poll's lateness, not the job's unwind, and fails by saying so."""
+    name = f"cancel unwound within {budget_ms:.0f} ms"
     ms = None if seconds_to_terminal is None else float(seconds_to_terminal) * 1000.0
-    return (f"cancel unwound within {budget_ms:.0f} ms", ms is not None and ms <= budget_ms,
-            f"{ms:.1f} ms" if ms is not None else "no terminal event")
+    if ms is None:
+        return (name, False, "no terminal event")
+    if source != "ws_event":
+        return (name, False, f"{ms:.1f} ms, but the terminal event only reached the driver through the hub poll "
+                             f"({source or 'unknown source'}): the stamp is the poll's, so the unwind is not measured")
+    return (name, ms <= budget_ms, f"{ms:.1f} ms")
 
 
 def busiest_process(cpu: dict) -> dict | None:
@@ -734,7 +764,13 @@ async def run(args) -> int:
             last_print = time.time()
         if any(e["event"] == "vram_violation" for e in mine):
             print("  [vram_violation] " + json.dumps([e for e in mine if e["event"] == "vram_violation"][-1]))
-        if int(time.time() - t_dispatch) % 5 == 0:                  # poll the hub record: survives a dropped socket
+        # Z-256: a cancel in flight is listened to, not polled. From the request until a terminal event is in (or CANCEL_QUIET_S passes, in
+        # case the socket dropped) neither the PowerShell counters nor the hub are touched: they cost the machine seconds of a core and the
+        # gateway a round trip in the middle of the unwind this run is there to time.
+        held_back = (cancel["at"] is not None and terminal is None and time.time() - cancel["at"] < CANCEL_QUIET_S)
+        if held_back and int(time.time() - t_dispatch) % 5 == 0:
+            cancel["ticks_held_back"] = cancel.get("ticks_held_back", 0) + 1
+        if int(time.time() - t_dispatch) % 5 == 0 and not held_back:   # poll the hub record: survives a dropped socket
             # Z-143 follow-up (found by the Z-112 LTX re-run): both calls below are blocking round
             # trips (tasklist + two Get-Counter queries ~2.5 s; the hub GET up to 5 s). On the one
             # asyncio loop they stalled the WS driver, so a terminal event could be stamped up to one
@@ -843,10 +879,15 @@ async def run(args) -> int:
         checks.append((name, bool(ok), detail))
 
     if args.cancel_at:
-        landed = (terminal or {}).get("_t")
-        lag = round(landed - cancel["at"], 2) if landed and cancel["at"] else None
+        # Z-256: the lag is the telemetry socket's own stamp of the terminal event (cancel_landing), read from the events the collector
+        # stamped on arrival; the follow loop's `terminal` record only says what the job ended as. A hub-poll stamp is used only when no
+        # socket event exists, and the receipt says so.
+        landed, lag_source, ws_terminals = cancel_landing(mine, terminal, cancel["at"])
+        lag = round(landed - cancel["at"], 3) if landed is not None and cancel["at"] is not None else None
         receipt["cancel"] = {"requested": args.cancel_at, "trigger": cancel["trigger"], "http": cancel["http"],
-                             "response": cancel["body"], "seconds_to_terminal_event": lag}
+                             "response": cancel["body"], "seconds_to_terminal_event": lag,
+                             "lag_source": lag_source, "terminal_events_seen": ws_terminals,
+                             "quiet_window_s": CANCEL_QUIET_S, "poll_ticks_held_back": cancel.get("ticks_held_back", 0)}
         check("cancel fired on the requested progress event", cancel["at"] is not None,
               f"wanted {args.cancel_at} | fired on {cancel['trigger']}")
         check("job ended as cancelled", terminal is not None and terminal["event"] == "job_cancelled", receipt["outcome"])
@@ -981,7 +1022,7 @@ async def run(args) -> int:
             check(name, ok, detail)
     if args.test_cancel_ms:
         lag = (receipt.get("cancel") or {}).get("seconds_to_terminal_event")
-        check(*cancel_budget_check(args.test_cancel_ms, lag))
+        check(*cancel_budget_check(args.test_cancel_ms, lag, (receipt.get("cancel") or {}).get("lag_source")))
     if previews is not None:
         receipt["previews"] = previews
         check("latent previews arrived", previews["count"] >= 1, f"{previews['count']} frames in {previews['dir']}")

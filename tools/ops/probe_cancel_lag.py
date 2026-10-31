@@ -1,0 +1,292 @@
+"""CPU-only probe (Z-256): the cancellation number the generation runner writes is the job's own.
+
+msg-066 item 4 / msg-069 item 4: the 250 ms cancellation question gets an honest answer only if nothing the *driver* does is inside the
+number. Two things of the driver's can be: a measurement tool that blocks the one asyncio loop the telemetry socket is read on (the
+Z-112-era artifact: a 30 ms unwind read ~2.5 s, because the 5 s tick ran tasklist and two Get-Counter queries on the loop; `5a5e8ba` moved
+them to a thread), and a measurement tool that runs *beside* the unwind and costs the machine a core and the gateway a round trip while
+it is being timed (Z-256 holds both back from the cancel request to the terminal event). And one thing of the driver's can be the stamp:
+the hub poll's record is stamped when the poll returned, not when the job ended; the number is the socket's stamp (`cancel_landing`).
+
+No gateway, no GPU, no model: the runner (`run_generation_test.main`) runs against a fake gateway whose telemetry socket is read by a
+collector that stamps each event when the *loop* gets to it, as the real one does, so a stalled loop shows up as late stamps.
+
+    python tools/ops/probe_cancel_lag.py            # about 25 s (the runner's own tail sleeps and the dropped-socket leg)
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import io
+import json
+import queue
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import types
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(HERE))
+SCRATCH = ROOT / "Temp" / "probe_cancel_lag"
+
+import run_generation_test as R  # noqa: E402
+
+PASS, FAIL = [], []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    (PASS if ok else FAIL).append(name)
+    print(f"[{'PASS' if ok else 'FAIL'}] {name}" + (f"  -- {detail}" if detail else ""), flush=True)
+
+
+class NullSampler:
+    """The CPU-load stamp is not what this probe is about; the runner takes any object with this surface."""
+
+    def start(self):
+        return self
+
+    def elapsed(self):
+        return 1e9
+
+    def mark(self, label):
+        pass
+
+    def stop(self):
+        return {"schema": "zethus.cpu_load/1", "error": "probe_cancel_lag: no sampler"}
+
+
+HEALTH = {"status": "ok", "gpu": "Fake GPU", "torch": "0", "rocm_hip": "0", "active_job_id": None,
+          "limits": {"vram_dedicated_cap_mb": 14000, "vram_shared_limit_mb": 0.0}}
+
+
+class Gateway:
+    """A gateway and its telemetry socket, in the runner's own terms (http, get_json, collect, core_counters)."""
+
+    def __init__(self, *, script, unwind_s=0.03, core_block_s=0.0, socket_drops_terminal=False):
+        self.job_id = "job-cancel-lag-1"
+        self.script = script                                 # [(seconds after dispatch, event)]
+        self.unwind_s = unwind_s
+        self.core_block_s = core_block_s
+        self.socket_drops_terminal = socket_drops_terminal   # the socket loses the terminal events; only the hub can tell
+        self.inbox: queue.Queue = queue.Queue()
+        self.timers: list[threading.Timer] = []
+        self.cancel_received: float | None = None
+        self.core_calls: list[tuple[float, float]] = []      # (started, ended) of every counter query
+        self.job_polls: list[float] = []                     # when the hub was asked about the job
+        self.wire: dict[str, float] = {}                     # when each event left the socket (first of its kind)
+        self.stamp_delays: list[float] = []                  # how long after leaving the socket the collector stamped it
+
+    def later(self, delay: float, evt: dict) -> None:
+        timer = threading.Timer(delay, self.emit, args=({**evt, "job_id": self.job_id},))
+        timer.daemon = True
+        timer.start()
+        self.timers.append(timer)
+
+    def emit(self, evt: dict) -> None:
+        now = time.time()
+        self.wire.setdefault(evt["event"], now)
+        self.inbox.put((evt, now))
+
+    # ---- the runner's seams
+    def get_json(self, url, timeout=15.0):
+        if url.endswith("/api/v1/system/health"):
+            return dict(HEALTH)
+        if "/api/v1/jobs/" in url:
+            self.job_polls.append(time.time())
+            if self.cancel_received is not None and time.time() >= self.cancel_received + self.unwind_s:
+                return {"status": "cancelled", "result": {}, "error": None}
+            return {"status": "running"}
+        return {}
+
+    def http(self, method, url, payload=None, headers=None, **kw):
+        if method == "POST" and url.endswith("/api/v1/generate"):
+            for delay, evt in self.script:
+                self.later(delay, evt)
+            return 200, {}, json.dumps({"job_id": self.job_id}).encode()
+        if method == "POST" and url.endswith("/api/v1/cancel"):
+            self.cancel_received = time.time()
+            self.later(self.unwind_s, {"event": "job_cancelled", "result": {}, "wall_s": 0.1})
+            self.later(self.unwind_s + 0.01, {"event": "job_released"})
+            return 200, {}, b'{"status": "cancelling"}'
+        return 404, {}, b"{}"
+
+    def core_counters(self):
+        started = time.time()
+        time.sleep(self.core_block_s)                        # tasklist + two Get-Counter queries, as far as the loop can tell
+        self.core_calls.append((started, time.time()))
+        return {"pid": 4242, "dedicated_mb": 1.0, "shared_mb": 0.0}
+
+    async def collect(self, ws_url, events, ready, stop):
+        """Stamp each event when this coroutine gets to it - the real collector's behaviour, which is what a stalled loop distorts."""
+        ready.set()
+        while not stop.is_set():
+            try:
+                evt, wire = self.inbox.get_nowait()
+            except queue.Empty:
+                await asyncio.sleep(0.005)
+                continue
+            if self.socket_drops_terminal and evt.get("event") in R.TERMINAL:
+                continue
+            evt["_t"] = time.time()
+            self.stamp_delays.append(evt["_t"] - wire)
+            events.append(evt)
+
+
+def drive(gateway: Gateway, tag: str, extra_args: list[str], *, quiet_s: float | None = None) -> dict:
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="cancel_lag_", dir=str(SCRATCH)))
+    seams = ("get_json", "http", "collect", "adapter_counters", "core_counters", "OUTPUTS", "CPU_BASELINE_S", "CANCEL_QUIET_S")
+    saved = {k: getattr(R, k) for k in seams}
+    stub = types.ModuleType("cpu_load")
+    stub.CpuLoadSampler = NullSampler
+    had_cpu_load = sys.modules.get("cpu_load")
+    sys.modules["cpu_load"] = stub
+    R.get_json, R.http, R.collect = gateway.get_json, gateway.http, gateway.collect
+    R.adapter_counters = lambda: {"dedicated_mb": 100.0, "shared_mb": 0.0}
+    R.core_counters = gateway.core_counters
+    R.OUTPUTS = work / "outputs"
+    R.CPU_BASELINE_S = 0.0
+    if quiet_s is not None:
+        R.CANCEL_QUIET_S = quiet_s
+    out = io.StringIO()
+    argv = sys.argv
+    sys.argv = ["run_generation_test.py", "--model", "fake-model", "--tag", tag, "--steps", "2", "--frames", "9",
+                "--wait-ready", "10", "--timeout", "60", *extra_args]
+    rc, raised = None, None
+    try:
+        with contextlib.redirect_stdout(out):
+            rc = R.main()
+    except BaseException as exc:                              # noqa: BLE001 - reported as a failed check, not an aborted probe
+        raised = f"{type(exc).__name__}: {exc}"
+    finally:
+        sys.argv = argv
+        for k, v in saved.items():
+            setattr(R, k, v)
+        if had_cpu_load is None:
+            sys.modules.pop("cpu_load", None)
+        else:
+            sys.modules["cpu_load"] = had_cpu_load
+        for timer in gateway.timers:
+            timer.cancel()
+    receipts = sorted((work / "outputs" / "receipts").glob(f"*_{tag}_*.json")) if (work / "outputs" / "receipts").is_dir() else []
+    receipt = json.loads(receipts[-1].read_text(encoding="utf-8")) if receipts else None
+    shutil.rmtree(work, ignore_errors=True)
+    return {"rc": rc, "raised": raised, "stdout": out.getvalue(), "receipt": receipt}
+
+
+def check_row(receipt: dict | None, name: str) -> dict | None:
+    return next((c for c in (receipt or {}).get("checks", []) if c.get("name") == name), None)
+
+
+def cancel_script() -> list:
+    return [(0.05, {"event": "job_started", "dispatch_ms": 5.0}),
+            (0.10, {"event": "step_progress", "status": "denoising", "phase": "base", "step": 1, "total_steps": 2, "step_time_s": 0.1}),
+            (30.0, {"event": "step_progress", "status": "denoising", "phase": "base", "step": 2, "total_steps": 2, "step_time_s": 0.1})]
+
+
+def main() -> int:
+    BUDGET = "cancel unwound within 250 ms"
+    CANCEL = ["--cancel-at", "denoising:1", "--test-cancel-ms", "250"]
+
+    # ---- A. the helpers, on synthetic events
+    ws = lambda event, t: {"event": event, "job_id": "j", "_t": t}  # noqa: E731
+    landed, source, n = R.cancel_landing([ws("job_cancelled", 100.03), ws("job_released", 100.04)], {"_t": 102.5, "_source": "hub_poll"}, 100.0)
+    check("A1 a socket terminal event is the stamp, even when the hub poll's record (stamped when the poll returned) is later",
+          (landed, source, n) == (100.03, "ws_event", 1), f"{landed} {source} {n}")
+    landed, source, n = R.cancel_landing([ws("job_cancelled", 100.03), ws("job_failed", 100.09)], None, 100.0)
+    check("A2 of several socket terminal events the last is the job's final word, and all are counted",
+          (landed, source, n) == (100.09, "ws_event", 2), f"{landed} {source} {n}")
+    landed, source, n = R.cancel_landing([ws("job_completed", 99.0)], None, 100.0)
+    check("A3 a terminal event from before the request is not an answer to it", landed is None and source is None and n == 0, f"{landed} {source} {n}")
+    landed, source, n = R.cancel_landing([ws("step_progress", 100.01)], {"_t": 102.5}, 100.0)
+    check("A4 with no socket event the hub poll's stamp is used, and named as the hub poll's",
+          (landed, source, n) == (102.5, "hub_poll", 0), f"{landed} {source} {n}")
+    landed, source, n = R.cancel_landing([], None, 100.0)
+    check("A5 no terminal event at all is no stamp", landed is None and source is None, f"{landed} {source}")
+    name, ok, detail = R.cancel_budget_check(250.0, 0.03, "ws_event")
+    check("A6 a 30 ms unwind on the socket's stamp passes the 250 ms budget", ok and name == BUDGET, detail)
+    name, ok, detail = R.cancel_budget_check(250.0, 0.03, "hub_poll")
+    check("A7 the same number from the hub poll is not judged: it fails, and says the unwind is not measured",
+          not ok and "hub poll" in detail and "not measured" in detail, detail)
+    name, ok, detail = R.cancel_budget_check(250.0, 0.4, "ws_event")
+    check("A8 a 400 ms unwind on the socket's stamp fails the budget", not ok and "400.0 ms" in detail, detail)
+    name, ok, detail = R.cancel_budget_check(250.0, 0.03)
+    check("A9 the two-argument form still means the socket's stamp (the Z-118 probe's contract)", ok, detail)
+
+    # ---- B. a cancel in flight is listened to, not polled; the number is the unwind
+    gw = Gateway(script=cancel_script(), unwind_s=0.03, core_block_s=1.5)
+    leg = drive(gw, "cancel_lag_ok", CANCEL)
+    receipt = leg["receipt"] or {}
+    cancel = receipt.get("cancel") or {}
+    wire_lag = (gw.wire.get("job_cancelled", 0.0) - (gw.cancel_received or 0.0)) if gw.cancel_received else None
+    check("B0 the runner ran against the fake gateway and wrote a cancel receipt", leg["raised"] is None and bool(cancel),
+          leg["raised"] or f"rc {leg['rc']}, receipt {'yes' if receipt else 'no'}")
+    check("B1 the cancel was sent on the requested progress event and the job ended as cancelled",
+          receipt.get("outcome") == "job_cancelled" and (cancel.get("trigger") or {}).get("step") == 1,
+          f"outcome {receipt.get('outcome')}, trigger {cancel.get('trigger')}")
+    check("B2 the stamp is the socket's (lag_source ws_event) and the socket's terminal events were counted",
+          cancel.get("lag_source") == "ws_event" and cancel.get("terminal_events_seen", 0) >= 1,
+          f"{cancel.get('lag_source')}, {cancel.get('terminal_events_seen')} events")
+    lag = cancel.get("seconds_to_terminal_event")
+    check("B3 the recorded lag is the unwind (30 ms on the wire), to within 80 ms of what the wire says - not a driver's stall",
+          lag is not None and wire_lag is not None and abs(lag - wire_lag) < 0.08 and lag < 0.25,
+          f"recorded {lag} s, wire {None if wire_lag is None else round(wire_lag, 3)} s")
+    window_end = (gw.wire.get("job_cancelled") or 0.0) + 0.05
+    in_window_core = [s for s, _e in gw.core_calls if (gw.cancel_received or 1e18) <= s <= window_end]
+    in_window_hub = [t for t in gw.job_polls if (gw.cancel_received or 1e18) <= t <= window_end]
+    check("B4 no PowerShell counter query began and the hub was not asked between the cancel request and the terminal event",
+          gw.cancel_received is not None and not in_window_core and not in_window_hub,
+          f"counter queries {len(in_window_core)}, hub polls {len(in_window_hub)} in the window")
+    check("B5 the receipt says polling was held back and for how long the window lasts",
+          cancel.get("poll_ticks_held_back", 0) >= 1 and cancel.get("quiet_window_s") == R.CANCEL_QUIET_S,
+          f"held back {cancel.get('poll_ticks_held_back')}, window {cancel.get('quiet_window_s')}")
+    row = check_row(receipt, BUDGET)
+    check("B6 the --test-cancel-ms check ran on that stamp and passed", row is not None and row["ok"], str(row))
+
+    # ---- C. a stall on the loop must not reach the stamps (the Z-112-era artifact, outside the cancel window)
+    script = [(0.05, {"event": "job_started", "dispatch_ms": 5.0}),
+              (0.10, {"event": "step_progress", "status": "denoising", "phase": "base", "step": 1, "total_steps": 2, "step_time_s": 0.1}),
+              (0.80, {"event": "step_progress", "status": "denoising", "phase": "base", "step": 2, "total_steps": 2, "step_time_s": 0.7}),
+              (1.00, {"event": "job_completed", "wall_s": 1.0, "result": {}}),
+              (1.05, {"event": "job_released"})]
+    gw2 = Gateway(script=script, core_block_s=1.0)
+    leg = drive(gw2, "cancel_lag_stall", [])
+    overlap = any(s <= gw2.wire.get("job_completed", -1.0) <= e for s, e in gw2.core_calls)
+    check("C0 the scenario exercised what it claims: a counter query (1.0 s) was running while the job's events arrived",
+          leg["raised"] is None and overlap, f"{len(gw2.core_calls)} queries, overlap {overlap}")
+    check("C1 every event was stamped within 150 ms of leaving the socket although a 1.0 s counter query ran meanwhile - the loop stays free",
+          bool(gw2.stamp_delays) and max(gw2.stamp_delays) < 0.15,
+          f"worst stamp delay {max(gw2.stamp_delays) if gw2.stamp_delays else None}")
+
+    # ---- D. a dropped socket: the hub poll is the safety net, and its number is not judged
+    gw3 = Gateway(script=cancel_script(), unwind_s=0.03, socket_drops_terminal=True)
+    leg = drive(gw3, "cancel_lag_dropped", CANCEL, quiet_s=1.0)
+    receipt = leg["receipt"] or {}
+    cancel = receipt.get("cancel") or {}
+    row = check_row(receipt, BUDGET)
+    check("D1 with the terminal events lost on the socket the hub poll still ends the run as cancelled",
+          leg["raised"] is None and receipt.get("outcome") == "job_cancelled", leg["raised"] or str(receipt.get("outcome")))
+    check("D2 the stamp is named as the hub poll's and no socket terminal event was counted",
+          cancel.get("lag_source") == "hub_poll" and cancel.get("terminal_events_seen") == 0,
+          f"{cancel.get('lag_source')}, {cancel.get('terminal_events_seen')} events")
+    check("D3 the 250 ms check refuses to judge a hub-poll stamp: it fails and says why",
+          row is not None and not row["ok"] and "hub poll" in row["detail"], str(row))
+    after = [t for t in gw3.job_polls if gw3.cancel_received is not None and t >= gw3.cancel_received]
+    check("D4 the hub stayed quiet for the whole (shortened) window and was asked after it",
+          gw3.cancel_received is not None and after and min(after) >= gw3.cancel_received + 1.0 - 0.02,
+          f"first poll {None if not after else round(min(after) - gw3.cancel_received, 2)} s after the request, window 1.0 s")
+
+    print(f"\n{len(PASS)} PASS / {len(FAIL)} FAIL")
+    if FAIL:
+        for name in FAIL:
+            print(f"  FAILED: {name}")
+        return 1
+    print("[VERDICT: GREEN]")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
