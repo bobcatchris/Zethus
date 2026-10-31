@@ -430,6 +430,10 @@ struct Ltx25JointBlock::Impl {
                   const JointCancelFn* cancel);
   Status activate_prefetched();
   bool has_prefetched() const noexcept { return prefetched; }
+  // The stream's staged set: the block's own standby holders were filled by `prefetch` and wait for `activate_prefetched`. Only those two (and the
+  // restore at the end of `bank_prefetch`, which hands the stream's set back as it found it) write it, so the bank (`bank_release`,
+  // `undo_bank_activation`) and `weights_unsettled` (which is about the layers the block runs on, not the ones it has staged) are independent of it
+  // by that rule and not by luck.
   bool prefetched{false};
   // The body of the activation, for the set the block's standby holders hold now: `keep` leaves the set complete (see StageOps::activate_layer).
   Status activate_standby(bool keep);
@@ -830,6 +834,8 @@ SlotFacts facts_of(const std::vector<std::optional<host::Buffer>>& vectors, Slot
 
 Status Ltx25JointBlock::Impl::bank_prefetch(std::uint32_t index, BlockWeightSource& video_weights, BlockWeightSource& audio_weights,
                                             CrossWeightSource& cross_weights, std::uint64_t after_mark, const JointCancelFn* cancel) {
+  // The slots fill in order, [0, bank.size()). A bank given up after a failed activation is empty, and what comes after it is slot 0 again: nothing
+  // refills one slot of a bank that has lost another (a partial recovery would need the bank to say that it was invalidated, not just that it is empty).
   if (index != bank.size()) {
     return make_error(Errc::Internal, strf("LTX 2.5 joint block: bank slot %u was asked for and the bank holds %zu (the slots fill in order)", index,
                                            bank.size()));
