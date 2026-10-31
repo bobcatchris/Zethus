@@ -21,6 +21,10 @@
 # r2's prompt carries this session's -Tag, so a cache that has never seen it is a property of the tag: rerun with a new -Tag, or r2 is a
 # hit (the check says so and fails).
 #
+# What the session leaves on the volume is its own text-cache entry: r2's miss wrote 735 MiB under a prompt that carries the session's -Tag, so nothing
+# will hit it again, and the cache has no cap (Z-197). release_check.py gives it back once the verdict is PASS (--remove-cache-entry: r2's own entry
+# only, never r1's, whose prompt is the frozen one other sessions hit); a FAIL keeps it for whoever reads the failure. -KeepCacheEntry keeps it anyway.
+#
 # -DryRun prints the plan (the gateways' environments, the three runner command lines, the planted directories) and exits 0 without a
 # lease, a process, a file or a look at the machine's state: it is what the check's self-test runs, so the command lines cannot drift.
 #
@@ -55,6 +59,7 @@ param(
     [string]$CkptsDir = "",           # the checkpoint store (default: this tree's ckpts when it holds weights, else the shared checkout's)
     [string]$Reference = "",          # a receipt of an earlier job of the frozen LTX workload whose latent bytes r1 must reproduce
                                       # (default: the Z-205 baseline's, whose digests are the Z-094 pass's and the Z-188 session's too)
+    [switch]$KeepCacheEntry,          # leave r2's text-cache entry on the volume after the check (default: removed once the verdict is PASS)
     [switch]$DryRun,                  # print the plan and exit 0: no lease, no process, no file
     [switch]$PreflightOnly,           # run every check before the lease, then exit 0: no lease, no process
     [switch]$AllowStaleCore,
@@ -141,6 +146,7 @@ if ($DryRun) {
     }
     foreach ($plant in $plants) { "plant: $($plant.name) aged $($plant.hours) h" }
     "in: $stagingRoot"
+    if ($KeepCacheEntry) { "cache entry: r2's is kept (-KeepCacheEntry)" } else { "cache entry: r2's is removed once the check passes (its prompt carries the session's tag: nothing will hit it again)" }
     exit 0
 }
 
@@ -391,6 +397,7 @@ try {
         "--- release_check (CPU)"
         $checkArgs = @("$PSScriptRoot\release_check.py", '--legs', "$log\legs.json", '--receipts-dir', (Join-Path $root 'outputs\receipts'))
         if ($Reference) { $checkArgs += @('--reference', $Reference) }
+        if (-not $KeepCacheEntry) { $checkArgs += '--remove-cache-entry' }
         & $py @checkArgs *> "$log\release_check.log"
         $checkExit = $LASTEXITCODE
         Get-Content "$log\release_check.log" | Select-Object -Last 60

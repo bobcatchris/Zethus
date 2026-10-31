@@ -34,7 +34,11 @@ Judged (a red makes the session FAIL; each is a way the receipts would not show 
 Read, not judged: the table (per job: hit, the staged text, the directory's files and bytes, the bytes freed, the janitor), the bytes the
 release returned to the volume, and what the cache's link kept.
 
-    python release_check.py --legs legs.json [--reference RECEIPT] [--cap-mb 20876]
+With --remove-cache-entry, once the verdict is PASS the check gives back the one thing the session itself left on the volume: r2's text-cache entry
+(its prompt carries the session's tag, so nothing hits it again, and the cache has no cap: Z-197). Only r2's own entry, only after a pass, and only
+when r2 was a miss; the rules are in remove_session_cache_entry. A FAIL keeps it for whoever reads the failure.
+
+    python release_check.py --legs legs.json [--reference RECEIPT] [--cap-mb 20876] [--remove-cache-entry]
     python release_check.py --self-test        # synthetic receipts and directories: the clean set passes, each fault is caught
 
 Exit 0 only when every judged check passes. The receipt lands in outputs/receipts/<stamp>_z241_release_check_<verdict>.json."""
@@ -137,6 +141,66 @@ def cache_entry(family, key, roots: list[Path], cache_roots: list[Path]) -> Path
         if family and key and entry.is_dir():
             return entry
     return None
+
+
+KEY_RE = re.compile(r"^[0-9a-f]{16}$")
+FAMILY_RE = re.compile(r"^[a-z0-9_]+$")
+
+
+def _tree_bytes(path: Path) -> int:
+    total = 0
+    for dirpath, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(dirpath, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def remove_session_cache_entry(jobs: list[dict], roots: list[Path], cache_roots: list[Path] | None = None) -> dict:
+    """The session's own text-cache entry, given back once the check has passed. r2's prompt carries the session's tag, so its miss wrote an entry that
+    nothing will hit again: 735 MiB, in a cache that has no cap (Z-197). It is removed only when all of these hold: r2 is in the session and was a miss
+    (a hit means the entry was not this session's to remove), its key is not r1's (r1's prompt is the frozen one, whose entry other sessions hit), the key
+    is sixteen hex digits and the family a plain name (so nothing here is a path), and the entry is a real directory directly under <base>/<family> with
+    <base> one of the cache roots. Anything else is left where it is, and the answer says why."""
+    by_id = {j["id"]: j for j in jobs}
+    out = {"removed": False, "path": None, "freed_bytes": 0, "reason": ""}
+    if "r2" not in by_id:
+        out["reason"] = "no r2 in the session"
+        return out
+    f2 = facts(by_id["r2"]["receipt"])
+    f1 = facts(by_id["r1"]["receipt"]) if "r1" in by_id else {}
+    family, key = f2["family"], f2["key"]
+    if f2["hit"] is not False:
+        out["reason"] = f"r2 was not a miss (hit {f2['hit']!r}): the entry was not this session's to remove"
+        return out
+    if not (isinstance(key, str) and KEY_RE.match(key) and isinstance(family, str) and FAMILY_RE.match(family)):
+        out["reason"] = f"r2's key {key!r} or family {family!r} is not a plain cache name"
+        return out
+    if f1.get("key") == key:
+        out["reason"] = "r2's key is r1's: the frozen prompt's entry stays"
+        return out
+    for base in list(cache_roots or []) + [root / "Temp" / "ipc_text_cache" for root in roots]:
+        entry = base / family / key
+        try:
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            if entry.resolve().parent != (base / family).resolve() or (base / family).resolve().parent != base.resolve():
+                continue
+        except OSError:
+            continue
+        freed = _tree_bytes(entry)
+        try:
+            shutil.rmtree(entry)
+        except OSError as e:
+            out["reason"] = f"{entry}: {e}"
+            return out
+        gone = not entry.exists()
+        out.update(removed=gone, path=str(entry), freed_bytes=freed, reason="" if gone else f"{entry} is still there")
+        return out
+    out["reason"] = "no cache entry of r2's key on this machine"
+    return out
 
 
 # ---------------------------------------------------------------------------------------------------- the judgement
@@ -620,6 +684,108 @@ def self_test() -> int:
               + ("" if good else f"  -- {proc.stdout[-300:]}"))
         failures += 0 if good else 1
 
+        # the session's own cache entry, given back after a PASS and nothing else: the function over every way it could take what is not its own, then the command
+        def cleanup_case(what: str, mutate=None, removed: bool = True, reason: str = "") -> None:
+            nonlocal failures
+            root = case_root()
+            jobs, _s, _r = _synthetic(root)
+            by = {j["id"]: j for j in jobs}
+            entry = root / "Temp" / "ipc_text_cache" / "ltx25_distilled" / "2222222222222222"
+            sibling = root / "Temp" / "ipc_text_cache" / "ltx25_distilled" / "9999999999999999"      # another session's entry, beside it
+            sibling.mkdir(parents=True)
+            (sibling / TEXT_FILE).write_bytes(b"\0" * 64)
+            victim = root / "Temp" / "victim"                                                         # where a path smuggled into a receipt would lead
+            victim.mkdir(parents=True)
+            (victim / "keep.txt").write_text("x", encoding="utf-8")
+            if mutate:
+                mutate(by, jobs)
+            got = remove_session_cache_entry(jobs, [root])
+            good = (got["removed"] is removed and reason in got["reason"] and (not entry.exists()) == removed and sibling.is_dir() and victim.is_dir()
+                    and (not removed or got["freed_bytes"] >= 4096))
+            print(f"  [{'PASS' if good else 'FAIL'}] {what}" + ("" if good else f"  -- {got}, entry there {entry.exists()}"))
+            failures += 0 if good else 1
+
+        def cache_of(by, i):
+            return by[i]["receipt"]["result"]["staging"]["text_cache"]
+
+        cleanup_case("the session's own cache entry is removed, and nothing beside it, nothing a path could reach", removed=True)
+        cleanup_case("an r2 that hit the cache did not write the entry: nothing is removed", lambda by, jobs: cache_of(by, "r2").update(hit=True), False, "not a miss")
+        cleanup_case("an r2 that never said whether it hit removes nothing", lambda by, jobs: cache_of(by, "r2").pop("hit"), False, "not a miss")
+        cleanup_case("an r2 whose key is r1's (the frozen prompt's entry, which other sessions hit) removes nothing",
+                     lambda by, jobs: cache_of(by, "r2").update(key=cache_of(by, "r1")["key"]), False, "r1")
+        cleanup_case("a key that is a path (a backslash climb) is refused, and the directory it leads to stays",
+                     lambda by, jobs: cache_of(by, "r2").update(key="..\\..\\victim"), False, "not a plain cache name")
+        cleanup_case("a key that is a path (a slash climb) is refused", lambda by, jobs: cache_of(by, "r2").update(key="../../victim"), False, "not a plain cache name")
+        cleanup_case("a key that is not sixteen hex digits is refused", lambda by, jobs: cache_of(by, "r2").update(key="2222"), False, "not a plain cache name")
+        cleanup_case("a family that is a path is refused", lambda by, jobs: by["r2"]["receipt"]["result"]["staging"].update(family="..\\.."), False, "not a plain cache name")
+        cleanup_case("a session with no r2 removes nothing", lambda by, jobs: jobs.remove(by["r2"]), False, "no r2")
+        cleanup_case("an r2 key with no entry on the disk removes nothing and says so", lambda by, jobs: cache_of(by, "r2").update(key="3333333333333333"), False, "no cache entry")
+
+        # a cache family directory that is a link leading somewhere else is not followed: what lies behind it is not this check's to remove
+        root_link = case_root()
+        jobs_l, _s, _r = _synthetic(root_link)
+        family_dir = root_link / "Temp" / "ipc_text_cache" / "ltx25_distilled"
+        behind = root_link / "Temp" / "elsewhere" / "real_family"
+        (behind / "2222222222222222").mkdir(parents=True)
+        (behind / "2222222222222222" / TEXT_FILE).write_bytes(b"\0" * 64)
+        shutil.rmtree(family_dir)                                       # the synthetic family directory goes, and a link to another place takes its name
+        try:
+            if os.name == "nt":
+                linked = subprocess.run(["cmd", "/c", "mklink", "/J", str(family_dir), str(behind)], capture_output=True, text=True, timeout=30).returncode == 0
+            else:
+                os.symlink(behind, family_dir, target_is_directory=True)
+                linked = True
+        except OSError:
+            linked = False
+        if not linked:
+            print("  [SKIP] a cache family directory that is a link to somewhere else is not followed (no link could be made here)")
+        else:
+            try:
+                got = remove_session_cache_entry(jobs_l, [root_link])
+                good = got["removed"] is False and (behind / "2222222222222222" / TEXT_FILE).is_file()
+                print(f"  [{'PASS' if good else 'FAIL'}] a cache family directory that is a link to somewhere else is not followed: the entry behind it stays"
+                      + ("" if good else f"  -- {got}"))
+                failures += 0 if good else 1
+            finally:
+                try:
+                    os.rmdir(family_dir)                                # the link only, never what it leads to
+                except OSError:
+                    pass
+
+        root_clean = case_root()
+        jobs_c, session_c, _r = _synthetic(root_clean)
+        folder_c = write_session(root_clean / "session_clean", root_clean, jobs_c, session_c)
+        entry_c = root_clean / "Temp" / "ipc_text_cache" / "ltx25_distilled" / "2222222222222222"
+        landed_c = base_root / "where_the_clean_receipt_goes"
+        proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--legs", str(folder_c / "legs.json"), "--root", str(root_clean),
+                               "--receipts-dir", str(landed_c), "--remove-cache-entry"], capture_output=True, text=True, timeout=120)
+        written = sorted(landed_c.glob("*_z241_release_check_pass.json")) if landed_c.is_dir() else []
+        recorded = (json.loads(written[0].read_text(encoding="utf-8")).get("cache_cleanup") or {}) if written else {}
+        good = (proc.returncode == 0 and "[CLEAN] r2's own cache entry removed" in proc.stdout and not entry_c.exists() and recorded.get("removed") is True
+                and (recorded.get("freed_bytes") or 0) >= 4096)
+        print(f"  [{'PASS' if good else 'FAIL'}] the command with --remove-cache-entry judges first, then removes r2's entry after the PASS, and the receipt records it"
+              + ("" if good else f"  -- exit {proc.returncode}, entry there {entry_c.exists()}, recorded {recorded}: {proc.stdout[-300:]}"))
+        failures += 0 if good else 1
+        root_keep = case_root()
+        jobs_k, session_k, _r = _synthetic(root_keep)
+        jobs_k[0]["receipt"]["result"]["staging_cleaned"] = False
+        folder_k = write_session(root_keep / "session_keep", root_keep, jobs_k, session_k)
+        entry_k = root_keep / "Temp" / "ipc_text_cache" / "ltx25_distilled" / "2222222222222222"
+        proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--legs", str(folder_k / "legs.json"), "--root", str(root_keep), "--no-receipt",
+                               "--remove-cache-entry"], capture_output=True, text=True, timeout=120)
+        good = proc.returncode == 1 and "[CLEAN] r2's cache entry kept: the verdict is FAIL" in proc.stdout and entry_k.is_dir()
+        print(f"  [{'PASS' if good else 'FAIL'}] the command keeps the entry when the verdict is FAIL (the evidence stays for whoever reads the failure)"
+              + ("" if good else f"  -- exit {proc.returncode}, entry there {entry_k.is_dir()}: {proc.stdout[-300:]}"))
+        failures += 0 if good else 1
+        root_plain = case_root()
+        jobs_p, session_p, _r = _synthetic(root_plain)
+        folder_p = write_session(root_plain / "session_plain", root_plain, jobs_p, session_p)
+        proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--legs", str(folder_p / "legs.json"), "--root", str(root_plain), "--no-receipt"],
+                              capture_output=True, text=True, timeout=120)
+        good = proc.returncode == 0 and "[CLEAN]" not in proc.stdout and (root_plain / "Temp" / "ipc_text_cache" / "ltx25_distilled" / "2222222222222222").is_dir()
+        print(f"  [{'PASS' if good else 'FAIL'}] without the flag the command removes nothing" + ("" if good else f"  -- exit {proc.returncode}: {proc.stdout[-300:]}"))
+        failures += 0 if good else 1
+
         # the session script's own plan, from its -DryRun (no lease, no process, no file): the command lines, held to the plan this checker judges
         shell = shutil.which("pwsh") or shutil.which("powershell")
 
@@ -665,6 +831,10 @@ def self_test() -> int:
                     code2 == 0 and "ZETHUS_NATIVE_RESIDENT_BUDGET_MB=4000" not in out2 and "ZETHUS_KEEP_H3_STAGING=1" not in out2
                     and re.search(r"gateway B \(cacheon\): ZETHUS_TEXT_CACHE unset", out2) is not None, f"exit {code2}, {out2[:600]!r}")
             verdict("-DryRun writes no file (no session folder appears)", not (ROOT / "Temp" / "gateway_session" / "dryrun_selftest").exists())
+            code3, out3 = dry_run(["-KeepCacheEntry"])
+            verdict("-DryRun says r2's cache entry is removed once the check passes, and -KeepCacheEntry keeps it",
+                    code == 0 and code3 == 0 and re.search(r"^cache entry: r2's is removed once the check passes", out, re.M) is not None
+                    and re.search(r"^cache entry: r2's is kept \(-KeepCacheEntry\)", out3, re.M) is not None, f"{out[-200:]!r} | {out3[-200:]!r}")
 
         # the session's own script: it parses, and the parse check itself is not a rubber stamp
         slip = base_root / "slip.ps1"
@@ -682,7 +852,7 @@ def self_test() -> int:
         block = re.search(r"(?s)\nparam\((.*?)\n\)\r?\n", text)
         declared = set(re.findall(r"\[switch\]\s*\$(\w+)", block.group(1))) if block else set()
         body = text[block.end():] if block else ""
-        used = set(re.findall(r"\$((?:Skip|Allow|Ignore|Dry|Preflight|Force|No)[A-Z]\w*)", body))
+        used = set(re.findall(r"\$((?:Skip|Allow|Ignore|Dry|Preflight|Force|Keep|No)[A-Z]\w*)", body))
         verdict("every switch the script's body reads is declared in its param block, and every declared switch is read",
                 bool(block) and bool(declared) and used == declared and all(re.search(rf"\${n}\b", body) for n in declared), f"declared {sorted(declared)}, read {sorted(used)}")
     print(f"self-test: {'all caught' if not failures else str(failures) + ' did not behave'}")
@@ -699,6 +869,7 @@ def main() -> int:
     ap.add_argument("--root", type=Path, action="append", default=[], help="a directory a receipt's relative path resolves under (the cache is looked for in <root>/Temp/ipc_text_cache)")
     ap.add_argument("--receipts-dir", type=Path, help="where the check's own receipt goes (default: outputs/receipts of the tree this file is in)")
     ap.add_argument("--no-receipt", action="store_true", help="do not write outputs/receipts/<stamp>_z241_release_check_<verdict>.json")
+    ap.add_argument("--remove-cache-entry", action="store_true", help="after a PASS, remove r2's own text-cache entry (the one thing the session left on the volume)")
     ap.add_argument("--self-test", action="store_true", help="synthetic receipts and directories: the clean set passes, each fault is caught")
     args = ap.parse_args()
     if args.self_test:
@@ -732,9 +903,19 @@ def main() -> int:
     for line in reading_lines(report["readings"]):
         print(line)
     ok = all(ok for _n, ok, _d in checks)
+    cleanup = None
+    if args.remove_cache_entry:
+        if ok:
+            cleanup = remove_session_cache_entry(jobs, roots)
+        else:
+            cleanup = {"removed": False, "path": None, "freed_bytes": 0, "reason": "the verdict is FAIL: the entry stays for whoever reads the failure"}
+        if cleanup["removed"]:
+            print(f"  [CLEAN] r2's own cache entry removed: {cleanup['path']} ({cleanup['freed_bytes'] / 1048576.0:.1f} MiB given back to the volume)")
+        else:
+            print(f"  [CLEAN] r2's cache entry kept: {cleanup['reason']}")
     report.update({"schema": "zethus.release-check/1", "created": datetime.now().isoformat(timespec="seconds"), "cap_mb": args.cap_mb,
                    "session": {**session, "tag": doc.get("tag")}, "reference": str(args.reference) if args.reference else None,
-                   "checks": [{"name": n, "ok": o, "detail": d} for n, o, d in checks], "verdict": "PASS" if ok else "FAIL"})
+                   "checks": [{"name": n, "ok": o, "detail": d} for n, o, d in checks], "verdict": "PASS" if ok else "FAIL", "cache_cleanup": cleanup})
     if not args.no_receipt:
         out = args.receipts_dir or ROOT / "outputs" / "receipts"
         out.mkdir(parents=True, exist_ok=True)
