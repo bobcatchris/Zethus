@@ -373,16 +373,40 @@ Status HipContext::ensure_copy_path() {
       return fail(e, "hipEventCreateWithFlags");
     }
   }
-  next_slot_ = 0;
+  open_slot_ = 0;
+  open_fill_ = 0;
+  staging_open_ = false;
+  waited_mark_ = 0;
+  return {};
+}
+
+Status HipContext::open_next_staging_slot() {
+  if (staging_open_) {
+    // Closing the slot being filled: the event goes behind every copy queued on the copy stream so far, which includes each copy that reads it.
+    StagingSlot& closing = staging_[open_slot_];
+    if (const hipError_t e = hip_.event_record(closing.done, copy_stream_); e != hipSuccess) return hip_failure(hip_, e, "hipEventRecord");
+    closing.in_flight = true;
+    open_slot_ = (open_slot_ + 1) % kStagingSlots;
+  }
+  StagingSlot& slot = staging_[open_slot_];
+  // The DMA engine may still be reading this slot for copies queued a ring ago: the host is the one thing here that waits.
+  if (slot.in_flight) {
+    if (const hipError_t e = hip_.event_synchronize(slot.done); e != hipSuccess) return hip_failure(hip_, e, "hipEventSynchronize");
+    slot.in_flight = false;
+  }
+  open_fill_ = 0;
+  staging_open_ = true;
   return {};
 }
 
 Status HipContext::upload_async(void* device_dst, const void* host_src, std::uint64_t bytes, std::uint64_t after_mark) {
   if (Status s = ensure_copy_path(); !s.ok()) return s;
-  if (after_mark != 0) {
+  // One wait on a mark covers every copy queued behind it, and a streamed block's hundred copies all name the same mark.
+  if (after_mark != 0 && after_mark != waited_mark_) {
     hipEvent_t wait_on = nullptr;
     const MarkEvent& known = mark_events_[after_mark % kMarkMemory];
-    if (known.token == after_mark && known.event != nullptr) {
+    const bool remembered = known.token == after_mark && known.event != nullptr;
+    if (remembered) {
       wait_on = known.event;
     } else {
       // A mark this context has forgotten stands for at least nothing: wait for everything queued on the compute stream so far,
@@ -393,26 +417,30 @@ Status HipContext::upload_async(void* device_dst, const void* host_src, std::uin
     if (const hipError_t e = hip_.stream_wait_event(copy_stream_, wait_on, 0); e != hipSuccess) {
       return hip_failure(hip_, e, "hipStreamWaitEvent");
     }
+    waited_mark_ = remembered ? after_mark : 0;
   }
   auto* dst = static_cast<std::byte*>(device_dst);
   const auto* src = static_cast<const std::byte*>(host_src);
   std::uint64_t done = 0;
   while (done < bytes) {
-    const std::uint64_t piece = std::min(kStagingSlotBytes, bytes - done);
-    StagingSlot& slot = staging_[next_slot_];
-    next_slot_ = (next_slot_ + 1) % kStagingSlots;
-    // The DMA engine may still be reading this slot for a copy queued a ring ago: the host is the one thing here that waits.
-    if (slot.in_flight) {
-      if (const hipError_t e = hip_.event_synchronize(slot.done); e != hipSuccess) return hip_failure(hip_, e, "hipEventSynchronize");
-      slot.in_flight = false;
+    const std::uint64_t left = bytes - done;
+    std::uint64_t room = staging_open_ ? kStagingSlotBytes - open_fill_ : 0;
+    // A slot with next to no room is full; a small copy that does not fit goes whole into the next slot; a large one fills what is left of
+    // this slot and goes on in the next, so that every slot is full when the DMA engine gets it.
+    if (!staging_open_ || room < kStagingMinRoom || (left <= kStagingWholeBelow && left > room)) {
+      if (Status s = open_next_staging_slot(); !s.ok()) return s;
+      room = kStagingSlotBytes;
     }
-    std::memcpy(slot.host, src + done, static_cast<std::size_t>(piece));
-    if (const hipError_t e = hip_.memcpy_async(dst + done, slot.host, static_cast<std::size_t>(piece), hipMemcpyHostToDevice, copy_stream_);
+    const std::uint64_t piece = std::min(room, left);
+    auto* staged = static_cast<std::byte*>(staging_[open_slot_].host) + open_fill_;
+    std::memcpy(staged, src + done, static_cast<std::size_t>(piece));
+    if (const hipError_t e = hip_.memcpy_async(dst + done, staged, static_cast<std::size_t>(piece), hipMemcpyHostToDevice, copy_stream_);
         e != hipSuccess) {
       return hip_failure(hip_, e, "hipMemcpyAsync");
     }
-    if (const hipError_t e = hip_.event_record(slot.done, copy_stream_); e != hipSuccess) return hip_failure(hip_, e, "hipEventRecord");
-    slot.in_flight = true;
+    // The next copy starts on a boundary of its own; the staged bytes of this one stay where they are until the slot is closed, read by the
+    // DMA engine and waited for.
+    open_fill_ = std::min(kStagingSlotBytes, (open_fill_ + piece + kStagingAlign - 1) / kStagingAlign * kStagingAlign);
     done += piece;
   }
   return {};
@@ -433,7 +461,9 @@ Status HipContext::drain_copy_stream() {
   if (const hipError_t e = hip_.stream_synchronize(copy_stream_); e != hipSuccess) {
     return hip_failure(hip_, e, "hipStreamSynchronize");
   }
+  // Nothing is in flight: no slot is being read, and the one being filled starts over.
   for (StagingSlot& slot : staging_) slot.in_flight = false;
+  open_fill_ = 0;
   return {};
 }
 
@@ -450,7 +480,10 @@ void HipContext::destroy_copy_path() noexcept {
   }
   if (copy_stream_ != nullptr) (void)hip_.stream_destroy(copy_stream_);
   copy_stream_ = nullptr;
-  next_slot_ = 0;
+  open_slot_ = 0;
+  open_fill_ = 0;
+  staging_open_ = false;
+  waited_mark_ = 0;
 }
 
 void HipContext::destroy_mark_events() noexcept {

@@ -224,6 +224,71 @@ ZT_TEST(hip_async_upload, the_copy_waits_for_the_products_the_mark_stands_for) {
   }
 }
 
+// One wait on a mark covers every copy queued behind it, so a copy that names the mark the copy stream already waited for does not wait
+// again, and a copy that names a later mark must. Two chains of products read two weight buffers. The copies under the first mark (two halves
+// of one buffer's new weights, the second naming the same mark) go in behind the first chain; the copy under the second mark overwrites the
+// buffer the second chain is still reading, a chain that was queued after the first mark had been taken and waited for. Every product of each
+// chain must be the old weights' product, bit for bit, and the products after the fence the new weights'.
+ZT_TEST(hip_async_upload, a_later_mark_is_waited_for_after_an_earlier_one_was_and_copies_under_one_mark_share_its_wait) {
+  if (!zt::gpu_lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+  const std::int64_t m = 4096, n = 4096, k = 4096;
+  const Product product = make_product(m, n, k);
+  if (!product.available) ZT_SKIP("this card has no int8 product to hold the order with");
+  const std::size_t weight_bytes = static_cast<std::size_t>(n * k);
+  const std::size_t outputs_count = static_cast<std::size_t>(m * n);
+  const std::uint64_t c_bytes = static_cast<std::uint64_t>(outputs_count) * 4;
+  const std::vector<std::int8_t> activations = random_int8(static_cast<std::size_t>(m * k), 51);
+  const std::vector<std::int8_t> old_1 = random_int8(weight_bytes, 52), new_1 = random_int8(weight_bytes, 53);
+  const std::vector<std::int8_t> old_2 = random_int8(weight_bytes, 54), new_2 = random_int8(weight_bytes, 55);
+  host::Buffer a = to_device(activations);
+  host::Buffer w_1 = to_device(old_1), w_2 = to_device(old_2);
+  host::Buffer reference_weights = empty_buffer(weight_bytes), reference_output = empty_buffer(c_bytes);
+  const auto product_of = [&](const std::vector<std::int8_t>& weights) {
+    ZT_REQUIRE_OK(device().ctx.upload(reference_weights, 0, bytes_of(weights)));
+    ZT_REQUIRE_OK(run_product(product, a, reference_weights, reference_output));
+    return from_device<std::int32_t>(reference_output, outputs_count);
+  };
+  const std::vector<std::int32_t> want_old_1 = product_of(old_1), want_new_1 = product_of(new_1);
+  const std::vector<std::int32_t> want_old_2 = product_of(old_2), want_new_2 = product_of(new_2);
+  ZT_REQUIRE(want_old_1 != want_new_1);
+  ZT_REQUIRE(want_old_2 != want_new_2);
+
+  constexpr int kOutputs = 4, kChain = 24;
+  std::vector<host::Buffer> chain_1, chain_2;
+  for (int i = 0; i < kOutputs; ++i) {
+    chain_1.push_back(empty_buffer(c_bytes));
+    chain_2.push_back(empty_buffer(c_bytes));
+  }
+  host::Buffer after_1 = empty_buffer(c_bytes), after_2 = empty_buffer(c_bytes);
+  const std::size_t half = weight_bytes / 2;
+
+  for (int round = 0; round < 3; ++round) {
+    ZT_REQUIRE_OK(device().ctx.upload(w_1, 0, bytes_of(old_1)));
+    ZT_REQUIRE_OK(device().ctx.upload(w_2, 0, bytes_of(old_2)));
+    for (int i = 0; i < kChain; ++i) ZT_REQUIRE_OK(run_product(product, a, w_1, chain_1[static_cast<std::size_t>(i % kOutputs)]));
+    Result<std::uint64_t> first = device().ctx.mark();
+    ZT_REQUIRE_OK(first);
+    const std::span<const std::byte> new_1_bytes = bytes_of(new_1);
+    ZT_REQUIRE_OK(device().ctx.upload_async(w_1, 0, new_1_bytes.subspan(0, half), first.value()));
+    ZT_REQUIRE_OK(device().ctx.upload_async(w_1, half, new_1_bytes.subspan(half), first.value()));
+    for (int i = 0; i < kChain; ++i) ZT_REQUIRE_OK(run_product(product, a, w_2, chain_2[static_cast<std::size_t>(i % kOutputs)]));
+    Result<std::uint64_t> second = device().ctx.mark();
+    ZT_REQUIRE_OK(second);
+    ZT_REQUIRE_OK(device().ctx.upload_async(w_2, 0, bytes_of(new_2), second.value()));
+    ZT_REQUIRE_OK(device().ctx.fence_uploads());
+    ZT_REQUIRE_OK(run_product(product, a, w_1, after_1));
+    ZT_REQUIRE_OK(run_product(product, a, w_2, after_2));
+    ZT_REQUIRE_OK(device().ctx.synchronize());
+
+    for (int i = 0; i < kOutputs; ++i) {
+      ZT_CHECK(from_device<std::int32_t>(chain_1[static_cast<std::size_t>(i)], outputs_count) == want_old_1);
+      ZT_CHECK(from_device<std::int32_t>(chain_2[static_cast<std::size_t>(i)], outputs_count) == want_old_2);
+    }
+    ZT_CHECK(from_device<std::int32_t>(after_1, outputs_count) == want_new_1);
+    ZT_CHECK(from_device<std::int32_t>(after_2, outputs_count) == want_new_2);
+  }
+}
+
 ZT_TEST(hip_async_upload, the_staging_ring_turns_over_and_every_byte_arrives) {
   if (!zt::gpu_lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
   // 4 slots of 16 MiB: 200 MiB in pieces of every awkward size goes through them more than three times over
@@ -262,6 +327,130 @@ ZT_TEST(hip_async_upload, the_staging_ring_turns_over_and_every_byte_arrives) {
     }
   }
   if (first_wrong != total) zt::record_failure(__FILE__, __LINE__, "the first byte that did not arrive is at " + std::to_string(first_wrong));
+}
+
+// The uploads of one streamed block of the LTX 2.5 checkpoint, in the order the layers come: each int8 matrix with its scale and its bias behind
+// it (28 layers), the gate layers, and a few tables: 126 copies, 28 of them matrices and the rest a few kilobytes. `matrix_scale` shrinks the
+// matrices (1.0 is a block of 443 MB, 0.25 a block of about 110 MB) and leaves the small ones as they are.
+std::vector<std::size_t> streamed_block_sizes(double matrix_scale) {
+  Xorshift rng(7);
+  struct Kind {
+    std::size_t matrix_mib;
+    int count;
+    std::size_t vector_elements;
+  };
+  const Kind kinds[] = {{16, 12, 4096}, {4, 8, 2048}, {8, 4, 2048}, {64, 1, 16384}, {16, 1, 4096}, {64, 1, 16384}, {16, 1, 4096}};
+  std::vector<std::size_t> sizes;
+  for (const Kind& kind : kinds) {
+    for (int i = 0; i < kind.count; ++i) {
+      sizes.push_back(std::max<std::size_t>(4096, static_cast<std::size_t>(static_cast<double>(kind.matrix_mib << 20) * matrix_scale)) + (rng.next() % 3) * 64);
+      sizes.push_back(kind.vector_elements * 4);
+      sizes.push_back(kind.vector_elements * 2);
+    }
+  }
+  for (int i = 0; i < 12; ++i) sizes.push_back(256 * 1024 + rng.next() % 1024);
+  for (int i = 0; i < 30; ++i) sizes.push_back(4096 + rng.next() % (64 * 1024));
+  return sizes;
+}
+
+// Every copy of a streamed block staged behind the one before it: the ring turns over twenty times and the host overtakes the DMA engine on
+// the large copies, so a slot written before its last reader is done shows as a wrong byte somewhere in the destination. The copies of a
+// block are at the offsets they would have in a block's standby buffers (each at a multiple of 64), one block after the other.
+ZT_TEST(hip_async_upload, copies_staged_behind_each_other_in_a_slot_arrive_exactly_after_the_ring_turned_over_many_times) {
+  if (!zt::gpu_lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+  const std::vector<std::size_t> sizes = streamed_block_sizes(0.25);
+  std::size_t block_bytes = 0;
+  for (const std::size_t size : sizes) block_bytes += (size + 63) / 64 * 64;
+  constexpr int kBlocks = 6;
+  const std::size_t total = block_bytes * kBlocks;
+  host::Buffer destination = empty_buffer(total);
+  const std::vector<std::int8_t> data = random_int8(total, 41);
+
+  std::size_t at = 0;
+  std::size_t copies = 0;
+  const auto started = Clock::now();
+  for (int block = 0; block < kBlocks; ++block) {
+    for (const std::size_t size : sizes) {
+      ZT_REQUIRE_OK(device().ctx.upload_async(destination, at, std::as_bytes(std::span<const std::int8_t>(data).subspan(at, size)), 0));
+      at += (size + 63) / 64 * 64;
+      ++copies;
+    }
+  }
+  ZT_REQUIRE_EQ(at, total);
+  ZT_REQUIRE_OK(device().ctx.fence_uploads());
+  ZT_REQUIRE_OK(device().ctx.synchronize());
+  const double seconds = seconds_since(started);
+  std::printf("    [hip_async_upload] %d blocks of %zu copies (%.1f MB each, %.0f MB in all) in %.1f ms (%.2f GB/s)\n", kBlocks, sizes.size(),
+              static_cast<double>(block_bytes) / 1e6, static_cast<double>(total) / 1e6, seconds * 1e3, static_cast<double>(total) / seconds / 1e9);
+  ZT_REQUIRE_EQ(copies, sizes.size() * kBlocks);
+
+  const std::vector<std::int8_t> back = from_device<std::int8_t>(destination, total);
+  // only the bytes the copies wrote count: the padding between them was never written
+  std::size_t wrong = 0, first_wrong = total;
+  std::size_t offset = 0;
+  for (int block = 0; block < kBlocks; ++block) {
+    for (const std::size_t size : sizes) {
+      for (std::size_t i = 0; i < size; ++i) {
+        if (back[offset + i] != data[offset + i]) {
+          ++wrong;
+          if (first_wrong == total) first_wrong = offset + i;
+        }
+      }
+      offset += (size + 63) / 64 * 64;
+    }
+  }
+  if (wrong != 0) {
+    zt::record_failure(__FILE__, __LINE__, std::to_string(wrong) + " bytes did not arrive, the first at " + std::to_string(first_wrong));
+  }
+}
+
+// What the staging costs a streamed block: the same bytes as 28 matrices alone, and as the block they are in (the matrices with a hundred small
+// tensors between them). Each small tensor used to take a slot and an event of its own, so a block moved at about 60% of what its matrices
+// alone did; staged behind each other they cost next to nothing. The ratio, not the rate, is what is checked: the rate is the host's memory
+// and the card's link.
+ZT_TEST(hip_async_upload, the_small_tensors_of_a_streamed_block_cost_its_staging_next_to_nothing) {
+  if (!zt::gpu_lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+  const std::vector<std::size_t> sizes = streamed_block_sizes(1.0);
+  std::vector<std::size_t> matrices;
+  std::size_t block_bytes = 0, matrix_bytes = 0;
+  for (const std::size_t size : sizes) {
+    block_bytes += size;
+    if (size >= (1u << 20)) {
+      matrices.push_back(size);
+      matrix_bytes += size;
+    }
+  }
+  const std::size_t window = std::size_t{512} << 20;
+  ZT_REQUIRE(block_bytes <= window + (std::size_t{64} << 20));
+  host::Buffer destination = empty_buffer(window);
+  const std::vector<std::int8_t> data = random_int8(window, 43);
+  constexpr int kBlocks = 6;
+
+  const auto stream = [&](const std::vector<std::size_t>& pieces) {
+    std::size_t at = 0;
+    const auto started = Clock::now();
+    for (int block = 0; block < kBlocks; ++block) {
+      for (const std::size_t size : pieces) {
+        if (at + size > window) at = 0;
+        ZT_REQUIRE_OK(device().ctx.upload_async(destination, at, std::as_bytes(std::span<const std::int8_t>(data).subspan(at, size)), 0));
+        at += size;
+      }
+    }
+    ZT_REQUIRE_OK(device().ctx.fence_uploads());
+    ZT_REQUIRE_OK(device().ctx.synchronize());
+    return seconds_since(started);
+  };
+  stream(sizes);  // the ring itself, the copy stream, the first touch of every page
+  double matrices_s = 1e30, block_s = 1e30;
+  for (int round = 0; round < 3; ++round) {
+    matrices_s = std::min(matrices_s, stream(matrices));
+    block_s = std::min(block_s, stream(sizes));
+  }
+  const double matrices_rate = static_cast<double>(matrix_bytes) * kBlocks / matrices_s / 1e9;
+  const double block_rate = static_cast<double>(block_bytes) * kBlocks / block_s / 1e9;
+  std::printf("    [hip_async_upload] the %zu matrices of a block alone: %.2f GB/s; the block, with its %zu small copies: %.2f GB/s (%.0f%% of the matrices')\n",
+              matrices.size(), matrices_rate, sizes.size() - matrices.size(), block_rate, 100.0 * block_rate / matrices_rate);
+  ZT_CHECK(block_rate >= 0.75 * matrices_rate);
 }
 
 // What the runtime does with launches is the first thing this test found: the products of a chain are queued with the host back in under a

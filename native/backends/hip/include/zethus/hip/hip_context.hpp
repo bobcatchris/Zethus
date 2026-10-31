@@ -45,6 +45,11 @@ class HipContext final : public backend::DeviceContext {
   // ABI 1.10: copies on a second stream that run while the compute stream computes. The source goes through a ring of pinned staging
   // slots owned by the context (so the caller's pointer is free when the call returns, and the pinned memory stays bounded: Windows books
   // it as shared GPU memory, rule 4 of AGENTS.md), and the host waits only when every slot is still being read by the DMA engine.
+  // The copies share the slots: a copy is staged behind the one before it in the slot being filled, and a copy larger than the room left is
+  // split so that every slot goes to the DMA engine full. A streamed block of the checkpoint is a hundred small tensors (scales, biases,
+  // tables) between its matrices; a slot and an event for every one of them, which this was first, moved a block's 443 MB at 13.6 GB/s.
+  // Staged behind each other the same block goes at 21 to 26 GB/s on a PCIe 4.0 x16 card, whose DMA engine alone reaches 28.5
+  // (hip_async_upload_test prints the rate of a block and of its matrices alone).
   // synchronize(), download() and the destructor drain the copy stream too.
   Status mark(std::uint64_t token) override;
   Status upload_async(void* device_dst, const void* host_src, std::uint64_t bytes, std::uint64_t after_mark) override;
@@ -88,17 +93,23 @@ class HipContext final : public backend::DeviceContext {
   Status ensure_copy_path();
   // Waits for the copy stream (when there is one) and forgets which staging slots were in flight.
   Status drain_copy_stream();
+  // Closes the slot being filled (an event behind every copy queued so far, which includes each copy that reads it) and opens the next one,
+  // waiting for the DMA engine to be done with that slot's last use first.
+  Status open_next_staging_slot();
   void destroy_copy_path() noexcept;
   void destroy_mark_events() noexcept;
 
   static constexpr std::size_t kStagingSlots = 4;
   static constexpr std::uint64_t kStagingSlotBytes = 16ULL * 1024ULL * 1024ULL;  // 64 MiB of pinned host memory in all
+  static constexpr std::uint64_t kStagingAlign = 256;                            // every staged copy starts at a multiple of this
+  static constexpr std::uint64_t kStagingMinRoom = 4096;                         // a slot with less room than this is full
+  static constexpr std::uint64_t kStagingWholeBelow = 1ULL << 20;                // a copy this small is never split over two slots
   static constexpr std::size_t kMarkMemory = 64;                                  // the adapter forgets a mark after this many more
 
   struct StagingSlot {
     void* host{nullptr};
-    hipEvent_t done{nullptr};  // recorded on the copy stream behind the copy that reads `host`
-    bool in_flight{false};
+    hipEvent_t done{nullptr};  // recorded on the copy stream when the slot was closed: behind every copy that reads `host`
+    bool in_flight{false};     // closed, and its last use may still be read by the DMA engine
   };
   struct MarkEvent {
     std::uint64_t token{0};
@@ -117,7 +128,10 @@ class HipContext final : public backend::DeviceContext {
   // ABI 1.10 (all null / empty until the first asynchronous upload, except the mark events, which are made as marks are taken).
   hipStream_t copy_stream_{nullptr};
   StagingSlot staging_[kStagingSlots];
-  std::size_t next_slot_{0};
+  std::size_t open_slot_{0};             // the slot the next copy is staged into
+  std::uint64_t open_fill_{0};           // how much of it already holds staged copies
+  bool staging_open_{false};             // false until the first copy: the slot has not been opened (and waited for) yet
+  std::uint64_t waited_mark_{0};         // the mark the copy stream was last made to wait for: later copies behind it need no second wait
   hipEvent_t fence_event_{nullptr};      // recorded on the copy stream by fence_uploads, waited for by the compute stream
   hipEvent_t tail_event_{nullptr};       // an event for a mark the context has forgotten: everything queued so far
   MarkEvent mark_events_[kMarkMemory];   // indexed by token % kMarkMemory
