@@ -374,6 +374,24 @@ def execute(job: dict, lease=None, sampler=None, cpu_sampler=None, log_stem: str
         log_fh.close()
         stdout = Path(log_path).read_text(encoding="utf-8", errors="replace")
         wall = time.time() - started
+        # Z-226: a job's own output receipts (env values naming files under outputs/receipts/)
+        # are copied beside the daemon receipt - the child writes ONE fixed path per env value,
+        # so every rerun overwriting that path would otherwise destroy the previous run's
+        # per-run evidence (the Stage 1 reruns' warmup/measured times survived only in
+        # stdout_tail). The copies are recorded; the child's path itself is left as submitted.
+        job_outputs = []
+        for _k, v in (job.get("env") or {}).items():
+            try:
+                vp = Path(str(v))
+            except Exception:                       # noqa: BLE001
+                continue
+            if vp.is_file() and "outputs" in vp.parts and "receipts" in vp.parts:
+                dest = RECEIPTS / f"{stamp}_{_safe_name(job_id)}_{vp.name}"
+                if not dest.exists():
+                    shutil.copy2(vp, dest)
+                job_outputs.append(dest.relative_to(ROOT).as_posix() if ROOT in dest.parents else str(dest))
+        if job_outputs:
+            receipt["job_outputs_preserved"] = job_outputs
         if cpu is not None:
             cpu.mark("after_job")
         receipt["timing"] = {"wall_s": round(wall, 2), "killed_on_timeout": killed}
@@ -815,6 +833,36 @@ def self_test() -> int:
     check("self-test: a sample 44 MB over the floor at limit 0.5 FAILS naming the judged spill (Z-220)",
           r.get("outcome") == "fail" and "judged spill" in (r.get("reason") or ""),
           str(r.get("reason")))
+
+    # Z-226: the job's own output receipts survive their reruns (the daemon copies every env-
+    # named file under outputs/receipts/ beside its receipt, so a fixed ZETHUS_GGUF_RECEIPT path
+    # cannot destroy the previous run's per-run evidence)
+    perf_dir = tmp / "outputs" / "receipts"
+    perf_dir.mkdir(parents=True, exist_ok=True)
+    perf_file = perf_dir / "z153_s1_gguf_perf.json"
+    perf_file.write_text('{"run": 1}', encoding="utf-8")
+    r = execute(job(job_id="selftest_z226_020",
+                    binary={"path": str(fake_bin), "sha256": bin_sha, "sources_globs": []},
+                    env={"ZETHUS_GGUF_RECEIPT": str(perf_file)},
+                    expectations={"exit_code": 0}),
+                lease=fake_lease, sampler=lambda pid: (None, None))
+    copies = r.get("job_outputs_preserved") or []
+    check("self-test: the job's perf receipt is copied beside the daemon receipt (Z-226)",
+          len(copies) == 1 and (ROOT / copies[0]).is_file()
+          and json.loads((ROOT / copies[0]).read_text(encoding="utf-8")).get("run") == 1,
+          str(copies))
+    perf_file.write_text('{"run": 2}', encoding="utf-8")
+    r = execute(job(job_id="selftest_z226_021",
+                    binary={"path": str(fake_bin), "sha256": bin_sha, "sources_globs": []},
+                    env={"ZETHUS_GGUF_RECEIPT": str(perf_file)},
+                    expectations={"exit_code": 0}),
+                lease=fake_lease, sampler=lambda pid: (None, None))
+    copies2 = r.get("job_outputs_preserved") or []
+    check("self-test: the rerun's copy is distinct - run 1's evidence survives the overwrite",
+          len(copies2) == 1 and copies2 != copies
+          and json.loads((ROOT / copies[0]).read_text(encoding="utf-8")).get("run") == 1
+          and json.loads((ROOT / copies2[0]).read_text(encoding="utf-8")).get("run") == 2,
+          f"first {copies}, second {copies2}")
 
     # Z-210: a submission with an unsortable priority is refused at validation, not a drain crash
     v = validate(job(job_id="selftest_prio_017", priority="soon"))
