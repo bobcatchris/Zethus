@@ -72,6 +72,7 @@ bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept {
     case OpKind::SwigluAcc:                 // ABI 1.12: the same scales, for the two products it reads
     case OpKind::DequantAcc: return true;   // ABI 1.9: the row and column scales it reads (F32)
     case OpKind::TileScores: return false;  // the weights are bf16 by definition, and there are no tables
+    case OpKind::DequantQ6K: return false;  // ABI 1.15: the Q6_K blocks carry their own scales, so no tensor is an aux one
     case OpKind::VsaSelect: return true;    // ABI 1.13: the region table and the selection table are I32
     case OpKind::ConvertRows: return true;  // ABI 1.14: the type of the source (dtype is the type of the result)
     case OpKind::HeadRope: return (flags & ZETHUS_HEAD_ROPE_NORM) != 0;  // ABI 1.11: the norm's weight; cos and sin have the type of x
