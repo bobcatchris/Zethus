@@ -24,6 +24,7 @@ import {
   coreVerdict,
   describeLoraStack,
   doorFit,
+  doorNote,
   filterLoras,
   formatLoraWeight,
   loraCatalogue,
@@ -70,6 +71,9 @@ export function LoraDrawer({ className }: { className?: string }) {
   // "This model" (that chip's whole promise is "works with this checkpoint") and is never offered for adding,
   // while an adapter it was never asked about stays exactly where it was.
   const door = useMemo(() => stackDoorState(stack, models, family), [stack, models, family]);
+  // Which door note is owed, if any (Z-234): an empty stack has no members for the core to have an opinion about,
+  // so it gets no note at all - not the "these 0 adapters" sentence the unasked branch used to print.
+  const note = doorNote(door.state, stack.length);
   const shown = useMemo(
     () =>
       scope === "family" && familyKnown
@@ -184,14 +188,14 @@ export function LoraDrawer({ className }: { className?: string }) {
         </p>
       )}
 
-      {applied && stack.length > 0 && door.state === "applies" && (
+      {applied && note === "applies" && (
         <p className="lora-note" data-lora-applied>
           The core applies this stack as low-rank branches beside {familyName}&rsquo;s layers; the checkpoint
           weights are never rewritten.
         </p>
       )}
 
-      {applied && door.state === "refused" && (
+      {applied && note === "refused" && (
         <div className="lora-note lora-refused" role="alert" data-lora-door-refused>
           <p>
             The core refuses{" "}
@@ -217,7 +221,7 @@ export function LoraDrawer({ className }: { className?: string }) {
         </div>
       )}
 
-      {applied && door.state === "unasked" && (
+      {applied && note === "unasked" && (
         <p className="lora-note" data-lora-door-unasked>
           This stack rides the core as low-rank branches beside {familyName ?? "this checkpoint"}&rsquo;s
           layers, but the core has not said whether{" "}

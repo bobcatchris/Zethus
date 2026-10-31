@@ -1488,7 +1488,7 @@ const mkAdapter = (id, folder, verdicts) => ({
   role: "lora",
   core_verdicts: verdicts,
 });
-const { coreVerdict, doorFit, stackDoorState } = lib.loraDoor;
+const { coreVerdict, doorFit, doorNote, stackDoorState } = lib.loraDoor;
 const FAM = "ltx25_distilled";
 const fitsOne = mkAdapter("ltx-2.3-22b-distilled-lora-384", "ltx2", { [FAM]: { fit: true, reason: "" } });
 const bounce = mkAdapter("bounceV2_5_LTX23_I2V.comfy", "ltx2", { [FAM]: { fit: false, reason: BOUNCE_REASON } });
@@ -1546,10 +1546,34 @@ check(
   stackDoorState([entry("gone-from-the-store")], models, FAM).state === "unasked"
 );
 
-// The drawer's three surfaces, from its own source.
+// Z-234: the state above is about the stack's *members*; the note is about whether there is a stack to speak of.
+// An empty stack is `unasked` because nothing was asked, and the drawer printed that as "the core has not said
+// whether these 0 adapters fit" - only the promise branch carried a length guard, so the two disagreed.
 check(
-  "the promise is printed only when every member fits",
-  /applied && stack\.length > 0 && door\.state === "applies"/.test(drawerSrc),
+  "an empty stack owes no door note, whatever the state says",
+  doorNote("unasked", 0) === "none" && doorNote("applies", 0) === "none" && doorNote("refused", 0) === "none",
+  [doorNote("unasked", 0), doorNote("applies", 0), doorNote("refused", 0)].join("/")
+);
+check(
+  "one member and the state is what gets printed",
+  doorNote("unasked", 1) === "unasked" && doorNote("applies", 2) === "applies" && doorNote("refused", 1) === "refused"
+);
+check(
+  "...and a negative length is not a stack either",
+  doorNote("applies", -1) === "none"
+);
+
+// The drawer's three surfaces, from its own source: one decision, read by all three, with no branch that can
+// print a note the guard did not allow.
+const doorNoteBranches = drawerSrc.match(/applied && note === "(applies|refused|unasked)"/g) ?? [];
+check(
+  "all three door notes read the same guarded decision",
+  doorNoteBranches.length === 3,
+  `${doorNoteBranches.length} branch(es): ${show(doorNoteBranches)}`
+);
+check(
+  "no door note bypasses the guard",
+  !/applied && door\.state ===/.test(drawerSrc) && !/applied && stack\.length > 0/.test(drawerSrc),
   drawerSrc.match(/\{applied &&[^\n]*/)?.[0] ?? "no applied guard"
 );
 check(

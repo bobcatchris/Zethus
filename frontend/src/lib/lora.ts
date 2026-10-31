@@ -188,6 +188,20 @@ export function stackDoorState(
   return { state, refused, unasked };
 }
 
+/** The note the drawer owes for the stack it holds: one of the three states, or nothing at all. */
+export type DoorNote = LoraDoorState["state"] | "none";
+
+/**
+ * Whether the drawer owes a door note at all (Z-234). `stackDoorState` answers what the core has said about the
+ * members; an empty stack has none, so its `unasked` means "nothing was asked", not "the core is silent about
+ * these adapters". The drawer printed the second reading - "the core has not said whether these 0 adapters fit"
+ * over a stack of zero - because only the promise branch carried a length guard. No members, no note: the two
+ * branches must not disagree about when there is anything to say.
+ */
+export function doorNote(state: LoraDoorState["state"], stackLength: number): DoorNote {
+  return stackLength > 0 ? state : "none";
+}
+
 
 /**
  * True when the checkpoint's route cannot carry a LoRA stack at all - the predicate and the core's refusal
