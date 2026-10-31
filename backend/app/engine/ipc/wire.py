@@ -69,6 +69,13 @@ def _parse_kind(kind: str) -> tuple[bool, str]:
     return repeated, kind[1:] if repeated else kind
 
 
+# the wire type each scalar kind rides; a nested message (m:...) is length-delimited
+# like "s"/"b" and is checked separately
+_KIND_WIRE_TYPE = {"v": _WT_VARINT, "i": _WT_VARINT, "B": _WT_VARINT,
+                   "d": _WT_FIXED64, "D": _WT_FIXED64,
+                   "s": _WT_LEN, "b": _WT_LEN}
+
+
 def encode_message(registry: dict, type_name: str, values: dict) -> bytes:
     fields = registry[type_name]
     out = bytearray()
@@ -125,8 +132,9 @@ def _tag(field_number: int, wire_type: int) -> bytes:
 def decode_message(registry: dict, type_name: str, buf: bytes | memoryview) -> dict:
     """Parse one message into a dict keyed by field name; absent fields stay
     absent (proto3: callers treat them as defaults). Raises ValueError on any
-    truncation, bad tag or unsupported wire type — a malformed frame must be
-    refused before its contents are trusted (plan section 4.1)."""
+    truncation, bad tag, unsupported wire type, or a wire type that contradicts
+    the field's declared kind — a malformed frame must be refused before its
+    contents are trusted (plan section 4.1), matching the core's decoder."""
     fields = registry[type_name]
     view = memoryview(bytes(buf))
     pos = 0
@@ -162,6 +170,12 @@ def decode_message(registry: dict, type_name: str, buf: bytes | memoryview) -> d
             continue                              # forward compatibility: skip unknown field
         name, kind = entry
         repeated, base = _parse_kind(kind)
+        expected = _WT_LEN if base.startswith("m:") else _KIND_WIRE_TYPE.get(base)
+        if expected is not None and wire_type != expected:
+            # a length-delimited payload under a varint tag used to decode as raw
+            # bytes; the core's decoder refuses the mismatch, so the mirror does too
+            raise ValueError(f"field {number} ({name}): kind {base!r} expects wire "
+                             f"type {expected}, frame carries {wire_type}")
         if base == "v":
             decoded = value
         elif base == "i":

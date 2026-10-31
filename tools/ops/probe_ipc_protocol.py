@@ -115,6 +115,28 @@ def section_wire() -> None:
         except ValueError as exc:
             check(f"wire refuses {name}", True, str(exc))
 
+    # a wire type that contradicts the field's declared kind is refused, not
+    # reinterpreted (parity with the core's decoder): a length-delimited payload
+    # under a varint tag used to decode as raw bytes, silently
+    for name, blob in (("length-delimited under a varint tag", b"\x0a\x02hi"),
+                       ("length-delimited under a double tag", b"\x2a\x02hi"),
+                       ("fixed64 under a string tag", b"\x11" + b"\x00" * 8),
+                       ("varint under a message tag", b"\x18\x01"),
+                       ("length-delimited under a nested varint tag",
+                        b"\x1a\x03\x0a\x01!")):
+        try:
+            wire.decode_message(registry, "Outer", blob)
+            check(f"wire refuses {name}", False, "no error raised")
+        except ValueError as exc:
+            check(f"wire refuses {name}", True, str(exc)[:100])
+    # the well-formed forms of the same fields still decode
+    back = wire.decode_message(registry, "Outer",
+                               wire.encode_message(registry, "Outer", {"a": 1, "e": 2.5,
+                                                                      "c": {"x": 3}}))
+    check("wire kind-matched fields still decode after the strictness",
+          back.get("a") == 1 and abs(back.get("e", 0.0) - 2.5) < 1e-12
+          and back.get("c") == {"x": 3}, repr(back))
+
     # cross-check against the real protobuf runtime when it is installed
     try:
         from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
