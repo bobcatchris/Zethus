@@ -1045,7 +1045,7 @@ def section_h3_dispatch() -> None:
     engine_bridge.hybrid_prestage = cpu_prestage
     try:
         from app.engine.ipc import routing
-        routing._core_caps_cache["capabilities"] = None      # the earlier section's TTL cache
+        routing.reset_core_caps_cache()      # a partial reset is not a reset since Z-202
         ctl, evt = P.control_endpoint(), P.event_endpoint()
         mock = mock_core.MockZethusCore(ctl, evt,
                                         capabilities={"model.h3_fl2va": "e2e_verified"},
@@ -1117,7 +1117,7 @@ def section_h3_route_components() -> None:
                        encoding="utf-8")
     os.environ["ZETHUS_NATIVE_ROUTES"] = str(manifest)
     from app.engine.ipc import routing
-    routing._core_caps_cache["capabilities"] = None
+    routing.reset_core_caps_cache()
     real_prestage, real_poststage = engine_bridge.hybrid_prestage, h3_hybrid.h3_poststage
     real_encode, real_draw, real_flush = (h3_hybrid._encode_prompt_worker,
                                           h3_hybrid.draw_initial_noise,

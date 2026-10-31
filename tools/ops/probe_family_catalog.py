@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -65,6 +66,14 @@ def section_step_cache():
         encoding="utf-8", errors="replace")
     check("the legacy engine never reads the job's teacache",
           'job.get("teacache")' not in bridge_src and "job['teacache']" not in bridge_src)
+
+def _raises(fn) -> str:
+    try:
+        fn()
+        return ""
+    except Exception as exc:                                       # noqa: BLE001
+        return str(exc)
+
 
 def main() -> int:
     started = time.time()
@@ -208,6 +217,152 @@ def main() -> int:
         else:
             os.environ.pop("ZETHUS_CORE_PIPE_BASE", None)
         routing.reset_core_caps_cache()
+
+    # --- Z-216: the live native families' per-adapter verdict on the LoRA rows ------------
+    # The gateway asks the core's own inspect-adapter once per adapter file, caches by
+    # (size, mtime), budgets new spawns per read, and answers nothing when no connected
+    # core with a fresh binary can be asked - the drawer must not promise on a guess.
+    from app import config as app_config
+    from app.engine.ipc import native_client
+
+    store_z216 = Path(__import__("tempfile").mkdtemp(prefix="z216_lora_", dir=str(ROOT / "Temp")))
+    (store_z216 / "live").mkdir()
+    entries_files = []
+    for idx in range(3):
+        p = store_z216 / "live" / f"adapter{idx}.safetensors"
+        p.write_bytes(f"fake adapter {idx}".encode())   # distinct content: distinct verdict keys
+        # distinct mtime per file: the verdict cache keys on (size, mtime), and files
+        # written inside one timestamp tick would (correctly) share cache entries
+        os.utime(p, ns=(1_000_000_000 + idx, 1_000_000_000 + idx))
+        entries_files.append(p)
+    real_ckpts = app_config.CKPTS_DIR
+
+    class _FakeExe:
+        def __str__(self):
+            return "fake-core.exe"
+
+        def is_file(self):
+            return True
+
+        def stat(self):
+            class _S:
+                st_mtime_ns = 1
+            return _S()
+
+    calls = {"inspect": 0}
+
+    def fake_inspect(exe, adapter_path, family):
+        calls["inspect"] += 1
+        return {"fit": "adapter0" in adapter_path.name,
+                "reason": "" if "adapter0" in adapter_path.name else "made for another model"}
+
+    m = __import__("app.main", fromlist=["_attach_core_verdicts"])
+    real_exe, real_fresh, real_inspect = m._core_inspect_exe, m._core_binary_fresh, m._core_adapter_inspect
+    real_caps, real_budget = routing.connected_core_capabilities, m._CORE_VERDICT_BUDGET
+    real_caps_module = routing.connected_core_capabilities
+    try:
+        app_config.CKPTS_DIR = store_z216
+        m._core_inspect_exe = lambda: _FakeExe()
+        m._core_binary_fresh = lambda exe: True
+        m._core_adapter_inspect = fake_inspect
+        routing.connected_core_capabilities = lambda **kw: {"model.ltx25_distilled": "e2e_verified"}
+        m._CORE_VERDICT_BUDGET = 4          # 2 live families x 2 adapters: the budget bounds spawns
+        m._CORE_VERDICT_CACHE.clear()
+        models = [{"model_id": p.stem, "role": "lora", "relative_path": str(p.relative_to(store_z216))}
+                  for p in entries_files]
+        m._attach_core_verdicts(models)
+        checked = [e for e in models if e.get("core_verdicts")]
+        check("Z-216 the verdict budget bounds one read (2 of 3 rows inspected)",
+              len(checked) == 2 and calls["inspect"] == 4,
+              f"inspected {calls['inspect']}, rows with verdicts {len(checked)}")
+        check("a verdict carries fit and the core's own reason",
+              checked[0]["core_verdicts"].get("ltx25_distilled", {}).get("fit") is True
+              and checked[1]["core_verdicts"].get("ltx25_distilled", {}).get("fit") is False,
+              json.dumps(checked[0]["core_verdicts"].get("ltx25_distilled")))
+        m._attach_core_verdicts(models)
+        check("the next read inspects the rest from no new cache (progressive warm)",
+              calls["inspect"] == 6 and all(e.get("core_verdicts") for e in models),
+              f"inspected {calls['inspect']} total")
+        m._attach_core_verdicts(models)
+        check("a fully warm cache inspects nothing new",
+              calls["inspect"] == 6, f"inspected {calls['inspect']} total")
+        routing.connected_core_capabilities = lambda **kw: None
+        m._CORE_VERDICT_CACHE.clear()
+        fresh_rows = [{"model_id": p.stem, "role": "lora", "relative_path": str(p.relative_to(store_z216))}
+                      for p in entries_files]
+        m._attach_core_verdicts(fresh_rows)
+        check("with no core connected there is no verdict and no promise",
+              all(not e.get("core_verdicts") for e in fresh_rows))
+        routing.connected_core_capabilities = lambda **kw: {"model.ltx25_distilled": "e2e_verified"}
+        m._core_binary_fresh = lambda exe: False
+        stale_rows = [{"model_id": p.stem, "role": "lora", "relative_path": str(p.relative_to(store_z216))}
+                      for p in entries_files]
+        m._attach_core_verdicts(stale_rows)
+        check("a stale core binary earns no verdict either",
+              all(not e.get("core_verdicts") for e in stale_rows))
+    finally:
+        app_config.CKPTS_DIR = real_ckpts
+        m._core_inspect_exe = real_exe
+        m._core_binary_fresh = real_fresh
+        m._core_adapter_inspect = real_inspect
+        routing.connected_core_capabilities = real_caps_module
+        m._CORE_VERDICT_BUDGET = real_budget
+        m._CORE_VERDICT_CACHE.clear()
+        for p in entries_files:
+            p.unlink(missing_ok=True)
+        shutil.rmtree(store_z216, ignore_errors=True)
+
+    # --- Z-187/D4: server-side fast/quality expansion + the wan22 slists fix --------------
+    from app.engine import studio_presets
+
+    check("wan22 publishes fast and quality; a family with no recipe publishes quality only",
+          engine_bridge._family_presets("wan22") == ["fast", "quality"]
+          and engine_bridge._family_presets("ltx25_distilled") == ["quality"],
+          json.dumps({k: engine_bridge._family_presets(k)
+                      for k in ("wan22", "sulphur", "h3_eros", "ltx25_distilled")}))
+    every = {k: engine_bridge._family_presets(k) for k in engine_bridge.FAMILY_SPECS}
+    check("every family publishes at least quality, and every published name is known",
+          all("quality" in v and set(v) <= {"fast", "quality"} for v in every.values()),
+          json.dumps({k: v for k, v in every.items() if v != ["quality"]})[:150])
+    job = {"steps": None, "cfg": None}
+    expansion = studio_presets.expand_preset("wan22", "fast", job)
+    check("wan22 fast expands to the Lightning 1022 pair + 4 steps + guidance 1.0",
+          len(expansion["loras"]) == 2
+          and all("lightx2v_4step_1022" in e["name"] for e in expansion["loras"])
+          and expansion["steps"] == 4 and expansion["cfg"] == 1.0,
+          json.dumps(expansion["notes"]))
+    check("quality (and no choice) expands to nothing",
+          studio_presets.expand_preset("wan22", "quality", job) == {"loras": [], "steps": None,
+                                                                   "cfg": None, "notes": []}
+          and studio_presets.expand_preset("wan22", None, job)["loras"] == [])
+    opinion = studio_presets.expand_preset("wan22", "fast", {"steps": 12, "cfg": 3.5})
+    check("the request's own steps/cfg are never overruled",
+          opinion["steps"] is None and opinion["cfg"] is None and len(opinion["loras"]) == 2,
+          json.dumps({k: opinion[k] for k in ("steps", "cfg")}))
+    try:
+        studio_presets.expand_preset("wan22", "turbo", job)
+        check("an unknown preset is refused by name", False, "no error")
+    except ValueError as exc:
+        check("an unknown preset is refused by name", "unknown preset" in str(exc), str(exc)[:80])
+    check("a family with no fast recipe refuses fast instead of guessing",
+          "no fast recipe" in str(_raises(lambda: studio_presets.expand_preset(
+              "ltx25_distilled", "fast", job))),
+          "")
+    # the wan22 slists fix: the schedules are built from the actually attached set
+    from shared.utils.loras_mutipliers import parse_loras_multipliers
+    from app.engine import studio_presets as sp
+    attached = sp.loras_multipliers_string(
+        [{"name": "high", "strength": 1.0}, {"name": "low", "strength": 0.9}])
+    _n, slists, err = parse_loras_multipliers(attached, 2, 4, nb_phases=2, model_switch_phase=1)
+    check("the wan22 slists parse is sized to the attached set (the old call parsed zero)",
+          not err and len(slists["phase1"]) == 2 and slists["phase1"] == [1.0, 0.9],
+          f"phase1 {slists['phase1']}, error {err!r}")
+    try:
+        parse_loras_multipliers(sp.loras_multipliers_string(
+            [{"name": "x", "strength": 1.0}]), 1, 4, nb_phases=2, model_switch_phase=1)
+        check("a clean parse raises nothing on a single adapter", True)
+    except Exception as exc:                                       # noqa: BLE001
+        check("a clean parse raises nothing on a single adapter", False, str(exc)[:80])
 
     failed = [r for r in results if not r["pass"]]
     receipts = ROOT / "outputs" / "receipts"

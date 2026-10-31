@@ -107,5 +107,7 @@ def loras_multipliers_string(resolved_loras) -> str:
     phase lists - so any attached adapter's schedule was never activated. The
     multipliers are each adapter's validated strength, which is exactly the scale
     the profile attached it with."""
-    return ",".join(f"{float(entry['strength']):g}"
-                    for entry in (resolved_loras or []))
+    # one adapter per line: in this grammar a comma is one adapter's sub-value list
+    # (per-step multipliers), whitespace is the adapter separator (preparse_loras_multipliers)
+    return chr(10).join(f"{float(entry['strength']):g}"
+                        for entry in (resolved_loras or []))

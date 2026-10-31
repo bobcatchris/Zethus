@@ -232,13 +232,16 @@ def _attach_core_verdicts(models: list[dict]) -> None:
         path = config.CKPTS_DIR / entry.get("relative_path", "")
         if not path.is_file():
             continue
-        stat = path.stat()
-        cache_key = (stat.st_size, stat.st_mtime_ns)
+        # the cache key is the file's content hash, not (size, mtime): on this store's
+        # exFAT the mtime granularity is two seconds, so same-size adapters written in one
+        # tick would share a key - and a content hash is the exact invalidation anyway
+        import hashlib
+        cache_key = hashlib.sha256(path.read_bytes()).hexdigest()
         verdicts = entry.setdefault("core_verdicts", {})
         for family in families:
             if family in verdicts:
                 continue
-            cached = _CORE_VERDICT_CACHE.get(cache_key + (family,))
+            cached = _CORE_VERDICT_CACHE.get((cache_key, family))
             if cached is None:
                 if budget <= 0:
                     continue                      # a later read inspects the rest
@@ -246,7 +249,7 @@ def _attach_core_verdicts(models: list[dict]) -> None:
                 cached = _core_adapter_inspect(exe, path, family)
                 if cached is None:
                     continue                      # the core could not be asked: no verdict this read
-                _CORE_VERDICT_CACHE[cache_key + (family,)] = cached
+                _CORE_VERDICT_CACHE[(cache_key, family)] = cached
             verdicts[family] = cached
 
 
@@ -295,6 +298,8 @@ class GenerateRequest(BaseModel):
     frames: int | None = Field(None, description="clip length in frames, rounded up to the checkpoint's frame grid "
                                                  "(GET /api/v1/models -> clip); omitted = the shortest clip")
     format: str = Field("h264", description="h264 (MP4, default) or prores (ProRes 422 .mov)")
+    preset: str | None = Field(None, description="Z-187: 'fast' or 'quality' - expanded server-side into "
+                                                "the family's recipe (adapters, steps, cfg); None = quality")
     image_b64: str | None = Field(None, description="optional base64 PNG/JPEG start frame (i2v families)")
     image_path: str | None = Field(None, description="optional start-frame path or /outputs/... URL")
     mask_png: str | None = Field(None, description="inpaint: PNG data URL, white = repaint, black = keep (needs "
@@ -813,7 +818,8 @@ async def generate(req: GenerateRequest):
                      # camera director (Z-028)
                      "camera_motion": req.camera_motion,
                      # multi-lora stacking drawer (Z-031)
-                     "loras": [l.model_dump() for l in req.loras] if req.loras else None})
+                     "loras": [l.model_dump() for l in req.loras] if req.loras else None,
+                     "preset": req.preset})
     return {"job_id": job_id, "status": "queued"}
 
 

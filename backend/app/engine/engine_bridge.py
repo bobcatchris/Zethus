@@ -647,6 +647,13 @@ def resolve_family(model_id: str) -> str | None:
     return None
 
 
+def _family_presets(family: str) -> list[str]:
+    """The Studio's preset choices a family publishes (Z-187/D4): quality always exists
+    (the base recipe), fast only when a server-side recipe is defined."""
+    from . import studio_presets
+    return studio_presets.presets_for(family)
+
+
 def family_catalog() -> list[dict]:
     return [{"family": key, "label": spec["label"], "kind": spec["kind"],
              "fps": spec["fps"], "steps": spec["steps"], "files": spec["files"],
@@ -655,6 +662,7 @@ def family_catalog() -> list[dict]:
              # honour that as "the family's own") will actually apply. A knob the family
              # does not have stays absent; attention always answers (the family auto or
              # the platform's). Torch-free: the gateway serves this directly.
+             "presets": _family_presets(key),
              "defaults": {"steps": spec["steps"],
                           **({"cfg": gen["guide_scale"]} if gen.get("guide_scale") is not None else {}),
                           **({"solver": gen["solver"]} if gen.get("solver") else {}),
@@ -1932,11 +1940,17 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
     try:
         if family == "wan22":
             start = _image_tensor(image, width, height, frame=True) if image is not None else None
-            # no adapters are attached here, but the pipeline indexes the multiplier schedule the
-            # orchestrator would have built for them; the engine's own parser gives the empty one
+            # Z-187: the multiplier schedule is built from the adapters actually attached
+            # (a preset's Lightning pair, the user's stack, or none) - the old call parsed
+            # zero adapters, so an attached adapter's schedule was never activated
             from shared.utils.loras_mutipliers import parse_loras_multipliers
-            _nums, loras_slists, _error = parse_loras_multipliers("", 0, steps, nb_phases=defaults["guide_phases"],
-                                                                  model_switch_phase=1)
+            from . import studio_presets
+            attached = list(job.get("_attached_loras") or [])
+            _nums, loras_slists, _error = parse_loras_multipliers(
+                studio_presets.loras_multipliers_string(attached), len(attached), steps,
+                nb_phases=defaults["guide_phases"], model_switch_phase=1)
+            if _error:
+                raise ValueError(f"loras multipliers: {_error}")
             end, control = _conditioning_tensors(end_image, guide_frames, width, height)
             result = pipeline.generate(
                 loras_slists=loras_slists,
@@ -2933,10 +2947,28 @@ def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | Non
     it never degrades into a legacy run (plan section 1.1: no silent fallback).
     """
     family = resolve_family(job.get("model_id") or "")
-    # Z-114: the legacy path loads the pipeline AFTER this returns, so the validated LoRA set
-    # is recorded here for PipelineCache.ensure to attach at load time.
-    if job.get("loras"):
-        set_pending_loras(job["loras"])          # accepts {name,strength} or {id,weight}
+    # Z-187/D4: a Studio fast/quality preset expands server-side into the concrete recipe
+    # BEFORE the route decision, so both routes see concrete values and the receipt carries
+    # one recorded expansion. The request's own opinions win: a steps/cfg the caller chose
+    # is never overruled, and quality (or no choice) expands to nothing.
+    preset_loras: list = []
+    preset_notes: list = []
+    if job.get("preset"):
+        from . import studio_presets
+        expansion = studio_presets.expand_preset(family, job.get("preset"), job)
+        preset_loras = resolve_loras(expansion["loras"])
+        if expansion["steps"] is not None and job.get("steps") in (None, 0):
+            job["steps"] = expansion["steps"]
+        if expansion["cfg"] is not None and job.get("cfg") in (None, 0):
+            job["cfg"] = expansion["cfg"]
+        preset_notes = expansion["notes"]
+    # Z-114 + Z-187: the legacy path loads the pipeline AFTER this returns, so the validated
+    # LoRA set is recorded here for PipelineCache.ensure to attach at load time - the
+    # recipe's adapters first (they define the wan22 loras_slists order), the user's after.
+    merged_loras = preset_loras + list(job.get("loras") or [])
+    job["_attached_loras"] = merged_loras       # the wan22 branch builds its schedules from this
+    if merged_loras:
+        set_pending_loras(merged_loras)          # accepts {name,strength} or {id,weight}
     elif pending_loras():
         set_pending_loras([])
     # Z-102 priority 2: when the manifest qualifies this family on this machine, ask a
