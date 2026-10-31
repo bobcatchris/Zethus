@@ -377,6 +377,21 @@ def latent_finiteness(receipt: dict, root: Path) -> dict:
     return {"non_finite": non_finite, "verified": verified, "unverified": unverified}
 
 
+def cpu_load_of(receipt: dict) -> dict:
+    """The machine's load while the run happened, as the receipt's own stamp records it (Z-200).
+
+    The standing rule is that a step time without its stamp is not quotable; this keeps the stamp's *numbers* in the
+    statistical record too, so a reader can see whether a sample was taken on a quiet machine or beside something that
+    was not invited - the difference between a distribution and a distribution taken under a runaway process.
+    """
+    windows = nested(receipt, "conditions", "cpu_load", "windows")
+    during = windows.get("during_job") if isinstance(windows, dict) and isinstance(windows.get("during_job"), dict) else {}
+    before = windows.get("before_dispatch") if isinstance(windows, dict) and isinstance(windows.get("before_dispatch"), dict) else {}
+    return {"during_mean_pct": during.get("mean_pct"), "during_max_pct": during.get("max_pct"),
+            "before_dispatch_mean_pct": before.get("mean_pct"),
+            "samples": nested(receipt, "conditions", "cpu_load", "samples")}
+
+
 def cpu_quotable(receipt: dict) -> tuple[bool, str]:
     """A step time without its machine-load stamp is not quotable (msg-031; Z-200). The stamp names its own absence."""
     stamp = nested(receipt, "conditions", "cpu_load")
@@ -902,6 +917,12 @@ def judge_set(plan: dict, row: dict, baseline: dict, records: list[dict], condit
         "judged_spill_max_mb": max([r["spill"]["judged_mb"] for r in records if nested(r, "spill", "judged_mb") is not None], default=None),
         "raw_shared_max_mb": max([r["spill"]["raw_process_mb"] for r in records if nested(r, "spill", "raw_process_mb") is not None], default=None),
         "raw_is_not_the_judged_figure": True,
+        "load_during_mean_pct": [nested(r, "load", "during_mean_pct") for r in quotable],
+        "load_during_max_pct": max([nested(r, "load", "during_max_pct") for r in quotable
+                                    if isinstance(nested(r, "load", "during_max_pct"), (int, float))], default=None),
+        "load_note": ("the machine's load during each quotable run, as the receipt's own stamp records it; the sample's "
+                      "step times are quotable only because these exist, and they are printed here so the condition the "
+                      "distribution was taken under is readable beside its CV"),
     }
     return {"verdict": verdict, "checks": checks, "stats": stats, "reasons": [f"{c.name}: {c.detail}" for c in failed]}
 
@@ -1391,6 +1412,7 @@ class StatSuite:
         quotable, why = cpu_quotable(receipt) if receipt else (False, "no receipt")
         record["quotable"] = quotable
         record["quotable_detail"] = why
+        record["load"] = cpu_load_of(receipt)
         tied, tie_detail = gate14_tie(receipt, receipt_path, started, finished, result.stdout_text, claimed)
         record["tie"] = {"held": tied, "detail": tie_detail}
         record["checks"] = [dataclasses.asdict(c) for c in judge_run(record, row, receipts_root=self.receipts_root,
@@ -1415,7 +1437,7 @@ class StatSuite:
         return {k: v for k, v in record.items() if k in ("kind", "index", "tag", "started", "finished", "wall_s", "exit_code",
                                                          "receipt_path", "receipt_sha256", "job_id_observed", "stdout_log",
                                                          "figures", "spill", "finiteness", "quotable", "quotable_detail",
-                                                         "tie", "checks", "aborted", "abort_reason")}
+                                                         "load", "tie", "checks", "aborted", "abort_reason")}
 
 
 def attribution(root: Path) -> dict:

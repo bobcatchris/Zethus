@@ -281,7 +281,15 @@ def differential(tmp: Path) -> None:
     check("the printed receipt path is read", (S.printed_receipt_path(text) or "").endswith("x.json"))
     check("a dispatch line with no job id is not invented", S.printed_job_id("nothing here") is None)
 
-    # Request identity: the negative prompt is excluded for a stated reason, the fields both carry are judged.
+    # The machine's load is a measurement condition, not decoration: its numbers go into the record beside the CV.
+    load = S.cpu_load_of(fake_receipt(1000.0))
+    check("the machine-load numbers are read off the receipt's own stamp",
+          load["during_mean_pct"] == 22.0 and load["during_max_pct"] == 40.0 and load["samples"] == 85, json.dumps(load))
+    empty_load = S.cpu_load_of({"receipt": "x"})
+    check("a receipt with no stamp yields no load numbers, not zeros",
+          empty_load["during_mean_pct"] is None and empty_load["during_max_pct"] is None, json.dumps(empty_load))
+
+    # The request identity: the negative prompt is excluded for a stated reason, the fields both carry are judged.
     row = {"request": {"model_id": "m", "prompt": "p", "resolution": "640x384", "steps": 8, "seed": 1, "frames": 17}}
     checks = S.request_identity(fake_receipt(1.0), row)
     check("the request identity judges the fields the receipt carries", all(c.ok is True for c in checks),
