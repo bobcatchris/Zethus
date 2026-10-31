@@ -65,7 +65,6 @@ import core_freshness  # noqa: E402  (tools/ops/core_freshness.py: the lineage r
 
 # findings on the BOARD that are not fixed yet: check id -> ticket ("~Z-nnn" = flaky by nature, either outcome allowed)
 XFAIL: dict[str, str] = {
-    "S7": "Z-217", "R1": "Z-217",      # the core's file_stem strips ".safetensors" only: the GGUF checkpoint's id never resolves
     "L5": "Z-216",                      # the drawer offers adapters, under "This model", that the core refuses at its door
 }
 STRICT = False

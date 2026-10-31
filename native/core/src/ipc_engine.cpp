@@ -54,11 +54,18 @@ std::string_view file_name(std::string_view path) {
   return slash == std::string_view::npos ? path : path.substr(slash + 1);
 }
 
-// The same without the checkpoint suffix ("c").
+// The same without the checkpoint suffix ("c"). The gateway lists a checkpoint under its file's stem and sends that as the job's model id, and its
+// catalogue lists both kinds of checkpoint file there are (.safetensors and .gguf, whatever the case: it lower-cases a suffix before it looks), so
+// the stem of each of them is a name for it. (Z-217: a GGUF checkpoint, the uncensored family's main one, was not one before.)
 std::string_view file_stem(std::string_view path) {
   std::string_view name = file_name(path);
-  constexpr std::string_view kSuffix = ".safetensors";
-  if (ends_with(name, kSuffix)) name.remove_suffix(kSuffix.size());
+  for (const std::string_view suffix : {std::string_view(".safetensors"), std::string_view(".gguf")}) {
+    if (name.size() < suffix.size()) continue;
+    const std::string_view tail = name.substr(name.size() - suffix.size());
+    const bool same = std::equal(tail.begin(), tail.end(), suffix.begin(),
+                                 [](char a, char b) { return std::tolower(static_cast<unsigned char>(a)) == static_cast<unsigned char>(b); });
+    if (same) return name.substr(0, name.size() - suffix.size());
+  }
   return name;
 }
 

@@ -186,6 +186,24 @@ ZT_TEST(ipc_engine, a_model_id_resolves_by_family_by_file_or_by_a_reserved_name)
   ZT_CHECK_EQ(f.engine.resolve_family(""), std::string());
 }
 
+ZT_TEST(ipc_engine, a_checkpoint_resolves_under_the_stem_the_catalogue_lists_it_by_whatever_the_suffix) {
+  // The gateway lists a checkpoint under its file's stem and sends that as the job's model id; its catalogue lists .safetensors and .gguf files, in
+  // either case. The uncensored family's main checkpoint is a .gguf ("ltx25_uncensored_v1.1-Q6_K"), and its stem was not a name the core knew (Z-217).
+  EngineConfig config = zt::rig::engine_config();
+  ZT_REQUIRE(config.manifests.front().components.size() == 2);
+  config.manifests.front().components[0].path = "ltx_video/ltx_2_5/ltx25_uncensored_v1.1-Q6_K.gguf";
+  config.manifests.front().components[1].path = "ltx_video/ltx_2_5/Shouting_Vae.SafeTensors";
+  Fixture f(std::move(config));
+  for (const char* id : {"ltx25_uncensored_v1.1-Q6_K", "ltx25_uncensored_v1.1-Q6_K.gguf", "ltx_video/ltx_2_5/ltx25_uncensored_v1.1-Q6_K.gguf", "Shouting_Vae",
+                         "Shouting_Vae.SafeTensors"}) {
+    ZT_CHECK_EQ(f.engine.resolve_family(id), std::string("ltx25_distilled"));
+  }
+  // what is not the file's name or its stem is still not a name for it: another suffix, a different case of the stem, a part of the suffix
+  for (const char* id : {"ltx25_uncensored_v1.1-Q6_K.safetensors", "LTX25_UNCENSORED_V1.1-Q6_K", "ltx25_uncensored_v1.1-Q6_K.ggu", "Shouting_Vae.gguf"}) {
+    ZT_CHECK_EQ(f.engine.resolve_family(id), std::string());
+  }
+}
+
 ZT_TEST(ipc_engine, a_manifest_with_the_older_family_spelling_is_the_same_family) {
   // A manifest written before the key was settled still loads; the core carries it under the settled key.
   EngineConfig config = zt::rig::engine_config();
