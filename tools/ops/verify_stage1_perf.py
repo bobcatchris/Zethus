@@ -45,7 +45,11 @@ SHARED_FLOOR_MB = 256.0
 CV_MAX = 0.03
 LEGACY_WARM_DENOISE_S = 46.9
 MEASURED_RUNS = 5
-WARMUP_RUNS = 2
+# Three warmups, per msg-044's ruling and msg-045's dark-lane fallback grant to ZCode-2: the
+# binary has run three warmups since Stage 1 (a third lets the card settle after a cold first
+# warmup produced the 3.20% CV figure), and msg-040 names the three-warmup protocol as the
+# specification this gate verifies. Warmups never enter the CV statistic; no bar moves.
+WARMUP_RUNS = 3
 # How far the first warmup may sit above the measured mean before the set is called a cold ramp (see the gate's comment).
 STEADY_MARGIN = 1.15
 
