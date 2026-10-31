@@ -1,0 +1,111 @@
+#!/usr/bin/env python
+"""Is this zethus-core.exe the core the tree's native sources describe? (lineage, not a clock; CPU only, header read.)
+
+    python tools/ops/core_freshness.py [EXE] [--repo DIR] [--json]
+        EXE defaults to the core `start_native_core.ps1` starts: Temp/build/windows-msvc-release/bin/zethus-core.exe
+        exit 0  fresh     built clean from a commit that already holds every change to native/ this tree has
+        exit 1  stale     built from modified native sources, or from a commit older than the last native change
+        exit 2  unknown   the binary is missing, or its version line cannot be read
+
+Why lineage: the gateway and the Studio carry copies of what the core accepts (the LoRA gate, the sampling values, the
+camera move), and a binary built an hour before a native change still answers with the old door. File times lie (a
+checkout, a copy, a rebuild of the same tree), so the test is the one question git can answer: does the commit the binary
+says it was built from descend from the last commit that touched native/? `zethus-core version` prints
+`zethus-core 0.1.0 (git <sha12>, native sources clean|modified)`; "modified" means the build saw uncommitted native edits,
+so it cannot be traced to a commit and is stale by definition (build from a clean tree to qualify it).
+
+`tools/ops/probe_lora_route_truth.py` imports `check()`; `start_native_core.ps1` can call the CLI (`$LASTEXITCODE`).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+DEFAULT_EXE = Path("Temp") / "build" / "windows-msvc-release" / "bin" / "zethus-core.exe"
+
+
+@dataclass
+class Freshness:
+    exe: str
+    fresh: bool | None = None          # True fresh, False stale, None unknown
+    built_from: str = ""               # the commit the binary names
+    sources: str = ""                  # "clean" | "modified"
+    last_native_change: str = ""       # the newest commit that touched native/ in this tree
+    last_native_change_time: str = ""
+    reason: str = ""                   # why it is stale/unknown, in a sentence; empty when fresh
+
+    @property
+    def verdict(self) -> str:
+        return {True: "fresh", False: "stale", None: "unknown"}[self.fresh]
+
+
+def _git(repo: Path, *args: str) -> tuple[int, str]:
+    done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    return done.returncode, done.stdout.strip()
+
+
+def check(exe: Path | str, repo: Path | str) -> Freshness:
+    exe, repo = Path(exe), Path(repo)
+    out = Freshness(exe=str(exe))
+    if not exe.is_file():
+        out.reason = f"{exe} does not exist (build it: powershell -File native\\tools\\build.ps1)"
+        return out
+    try:
+        done = subprocess.run([str(exe), "version"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        out.reason = f"`{exe.name} version` did not run: {exc}"
+        return out
+    line = done.stdout.splitlines()[0] if done.stdout else ""
+    m = re.search(r"\(git ([0-9a-f]+), native sources (\w+)\)", line)
+    if not m:
+        out.reason = f"the version line is unreadable: {line!r}"
+        return out
+    out.built_from, out.sources = m.groups()
+    code, last = _git(repo, "log", "-1", "--format=%H", "--", "native")
+    if code == 0 and last:
+        out.last_native_change = last
+        out.last_native_change_time = _git(repo, "log", "-1", "--format=%cI", last)[1]
+    if out.sources != "clean":
+        out.fresh = False
+        out.reason = (f"it was built from {out.sources} native sources (commit {out.built_from} plus uncommitted edits), "
+                      "so it cannot be traced to a commit; rebuild from a clean tree")
+        return out
+    if not out.last_native_change:
+        out.fresh = True                         # no native history in this tree to be older than
+        return out
+    held = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", out.last_native_change, out.built_from],
+                          capture_output=True).returncode
+    if held == 0:
+        out.fresh = True
+    elif held == 1:
+        out.fresh = False
+        out.reason = (f"it was built from {out.built_from}, which does not hold the last native change "
+                      f"{out.last_native_change[:12]} ({out.last_native_change_time}); rebuild: powershell -File native\\tools\\build.ps1")
+    else:
+        out.reason = f"git could not compare {out.built_from} with {out.last_native_change[:12]} (is the commit in this repository?)"
+    return out
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
+    ap.add_argument("exe", nargs="?", help="the zethus-core.exe to judge (default: the core the launcher starts)")
+    ap.add_argument("--repo", default=str(Path(__file__).resolve().parents[2]))
+    ap.add_argument("--json", action="store_true")
+    args = ap.parse_args()
+    repo = Path(args.repo)
+    result = check(Path(args.exe) if args.exe else repo / DEFAULT_EXE, repo)
+    if args.json:
+        print(json.dumps({**asdict(result), "verdict": result.verdict}, indent=2))
+    else:
+        print(f"[core] {result.exe}: {result.verdict}" + (f" - {result.reason}" if result.reason else
+              f" (built from {result.built_from}, native sources {result.sources})"))
+    return {True: 0, False: 1, None: 2}[result.fresh]
+
+
+if __name__ == "__main__":
+    sys.exit(main())
