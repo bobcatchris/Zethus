@@ -36,7 +36,7 @@ ap.add_argument("--lora", action="append", default=[], metavar="ID[:WEIGHT]",
                 help="an adapter from ckpts/loras, as the Studio names it (repeat for up to three); default weight 1.0")
 ap.add_argument("--watch", type=float, default=0.0, help="after admission keep reading events this many seconds (no cancel)")
 ap.add_argument("--staged", default=None,
-                help="the staged-text safetensors path to hand over (default: the newest one under Temp/ipc_staging, "
+                help="the staged-text safetensors path to hand over (default: the newest one under Temp/ipc_staging or the text cache, "
                      "else a placeholder: the door reads only that the path is named, the file is read after admission)")
 args = ap.parse_args()
 
@@ -48,8 +48,10 @@ PROMPT = ("a red bicycle rolling down a cobbled street at sunset, brass bell rin
 def staged_path() -> str:
     if args.staged:
         return args.staged
-    found = sorted((ROOT / "Temp" / "ipc_staging").glob("*/text_hidden_states.safetensors"),
-                   key=lambda p: p.stat().st_mtime, reverse=True)
+    # a finished job's staging directory is removed since Z-241, so the text cache holds the staged files that last
+    candidates = [*(ROOT / "Temp" / "ipc_staging").glob("*/text_hidden_states.safetensors"),
+                  *(ROOT / "Temp" / "ipc_text_cache").glob("*/*/text_hidden_states.safetensors")]
+    found = sorted(candidates, key=lambda p: p.stat().st_mtime, reverse=True)
     return str(found[0]) if found else str(ROOT / "Temp" / "ipc_staging" / "door-check" / "text_hidden_states.safetensors")
 
 

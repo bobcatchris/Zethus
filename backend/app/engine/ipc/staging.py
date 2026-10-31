@@ -96,6 +96,128 @@ def read_safetensors(path: str | Path, names: list[str] | None = None) -> dict:
     return out
 
 
+def stage_root(root: Path) -> Path:
+    """The one directory every job's staging lives under (rule 2: never C:)."""
+    return Path(root) / "Temp" / "ipc_staging"
+
+
 def stage_dir(root: Path, job_id: str) -> Path:
     """The per-job staging directory under the workspace Temp tree (rule 2: never C:)."""
-    return Path(root) / "Temp" / "ipc_staging" / job_id
+    return stage_root(root) / job_id
+
+
+def keep_requested() -> bool:
+    """ZETHUS_KEEP_H3_STAGING is a diagnostic override, not a setting: it keeps a finished
+    job's staging directory (the core's output latents are among its files) so an offline
+    comparison can read it. The H3 post-stage and the dispatch's own release both ask here."""
+    import os
+    return os.environ.get("ZETHUS_KEEP_H3_STAGING", "").strip().lower() in ("1", "true", "yes")
+
+
+def _plain_name(name: str) -> bool:
+    """One directory name and nothing that can walk out of the staging root."""
+    return (bool(name) and name not in (".", "..") and "\x00" not in name
+            and not any(char in name for char in "/\\:"))
+
+
+def _tree_facts(directory: Path) -> dict:
+    """What a directory holds: files, bytes, the newest mtime, and the bytes that removing
+    it would really free. The text cache keeps a hard link to the staged text, so a file
+    with another link frees nothing (``freed_bytes`` counts link count 1 only)."""
+    import os
+    files = total = freed = 0
+    newest = 0.0
+    try:
+        newest = os.lstat(directory).st_mtime
+    except OSError:
+        pass
+    for where, _dirs, names in os.walk(directory):
+        for name in names:
+            try:
+                seen = os.lstat(os.path.join(where, name))
+            except OSError:
+                continue
+            files += 1
+            total += seen.st_size
+            newest = max(newest, seen.st_mtime)
+            if seen.st_nlink <= 1:
+                freed += seen.st_size
+    return {"files": files, "bytes": total, "freed_bytes": freed, "newest_mtime": newest}
+
+
+def _remove_tree(directory: Path) -> bool:
+    """rmtree with a short backoff: Windows real-time scanning holds a just-written file
+    open for a moment, and the first attempt can leave it behind. True when nothing is left."""
+    import shutil
+    import time
+    for attempt in range(4):
+        shutil.rmtree(directory, ignore_errors=True)
+        if not directory.exists():
+            return True
+        time.sleep(0.05 * (attempt + 1))
+    return not directory.exists()
+
+
+def remove_stage_dir(root: Path, job_id: str) -> dict:
+    """Remove one job's staging directory and say what that freed (Z-241).
+
+    ``{}`` when the job staged nothing (a legacy or native job never makes one). A job id
+    that is not one plain directory name is refused, so no id can reach outside
+    ``Temp/ipc_staging``. Only the directory entries go: the text cache's other hard link
+    to a staged file keeps its bytes, which is why ``freed_bytes`` is not ``bytes``."""
+    name = str(job_id)
+    if not _plain_name(name):
+        return {"refused": f"job id {name!r} is not one plain directory name"}
+    directory = stage_root(root) / name
+    if directory.is_symlink() or not directory.is_dir():
+        return {}
+    seen = _tree_facts(directory)
+    removed = _remove_tree(directory)
+    return {"dir": str(directory), "files": seen["files"], "bytes": seen["bytes"],
+            "freed_bytes": seen["freed_bytes"] if removed else 0, "removed": removed}
+
+
+def sweep_stale(root: Path, *, prefix: str, max_age_s: float = 86400.0, keep=(),
+                now: float | None = None, dry_run: bool = False) -> dict:
+    """The janitor (Z-241): remove the gateway's own job directories nothing has touched
+    for ``max_age_s``, the ones a failed worker never got to release.
+
+    Only names that start with ``prefix`` (``config.JOB_ID_PREFIX``) are candidates. The
+    native sessions' hand-named reference states (``h3-e2e``, ``z148-*``) and any loose
+    file stay however old they are, and so does a job id in ``keep`` (a job running now).
+    Age is the newest mtime of the directory or anything in it, so a cache hit's linked
+    file, which carries the cache entry's old mtime, never ages its fresh directory.
+    ``dry_run`` reports what would go and removes nothing."""
+    import os
+    import time
+    now = time.time() if now is None else now
+    keep = {str(name) for name in keep}
+    out = {"scanned": 0, "removed": [], "freed_bytes": 0, "kept_young": 0, "kept_other": 0,
+           "failed": [], "dry_run": bool(dry_run)}
+    try:
+        entries = sorted(os.scandir(stage_root(root)), key=lambda entry: entry.name)
+    except OSError:
+        return out                                   # nothing was ever staged here
+    for entry in entries:
+        try:
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+        except OSError:
+            continue
+        out["scanned"] += 1
+        if not entry.name.startswith(prefix) or entry.name in keep:
+            out["kept_other"] += 1
+            continue
+        seen = _tree_facts(Path(entry.path))
+        age = now - seen["newest_mtime"]
+        if age < max_age_s:
+            out["kept_young"] += 1
+            continue
+        gone = dry_run or _remove_tree(Path(entry.path))
+        if not gone:
+            out["failed"].append(entry.name)
+            continue
+        out["removed"].append({"name": entry.name, "files": seen["files"], "bytes": seen["bytes"],
+                               "freed_bytes": seen["freed_bytes"], "age_h": round(age / 3600.0, 1)})
+        out["freed_bytes"] += seen["freed_bytes"]
+    return out

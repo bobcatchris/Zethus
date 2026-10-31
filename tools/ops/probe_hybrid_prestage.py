@@ -36,6 +36,11 @@ engine draws with):
      the total covers the named phases, a mock encoder without a self-reported
      split still yields the breakdown, and the dispatch receipt adds the pipe
      connect
+  L. staging release (Z-241) - a job's Temp/ipc_staging/<job>/ is removed when the job
+     ends (finished, failed or cancelled; kept for a failed H3 decode, whose directory
+     holds the core's output latents, and by the diagnostic switch), the text cache
+     keeps its entry, the janitor ages out the gateway's own orphans and spares the
+     hand-named reference directories, and no job id reaches outside the staging root
 
 Run:  python tools/ops/probe_hybrid_prestage.py
 """
@@ -1197,6 +1202,377 @@ def section_h3_route_components() -> None:
         shutil.rmtree(ROOT / "Temp" / "ipc_staging" / "h3_route_components_1", ignore_errors=True)
 
 
+def section_z241_staging_release() -> None:
+    """L, Z-241: a job's staging directory is gone when the job ends, the janitor ages out
+    the gateway's own orphans and nothing else, and no job id reaches outside
+    ``Temp/ipc_staging``.
+
+    The staging helpers run on a scratch root. The dispatch cases run against a second
+    scratch root that stands in for ``config.WORKSPACE_ROOT``, so the janitor, the text
+    cache and the release all see only what this section made - the probe never sweeps or
+    caches in the real tree."""
+    import inspect
+    import shutil
+    import tempfile
+    import numpy as np
+    from app import config
+    from app.engine import engine_bridge, h3_hybrid
+    from app.engine.ipc import mock_core, routing
+    from app.engine.ipc.native_client import ZethusCoreClient
+
+    now = time.time()
+    day = 86400.0
+    scratch = Path(tempfile.mkdtemp(prefix="z241_helpers_", dir=str(ROOT / "Temp")))
+    scratch2 = Path(tempfile.mkdtemp(prefix="z241_root_", dir=str(ROOT / "Temp")))
+    try:
+        # ---- the helpers --------------------------------------------------------------
+        base = staging.stage_root(scratch)
+        cache = scratch / "cache"
+        cache.mkdir(parents=True)
+        (scratch / "Temp").mkdir(exist_ok=True)
+
+        def make(name: str, age_s: float, files: dict, link: str | None = None) -> bool:
+            """A job directory aged ``age_s``; ``link`` makes one file a hard link of a cache
+            entry, as the text cache does. True when the filesystem really linked it."""
+            directory = base / name
+            directory.mkdir(parents=True, exist_ok=True)
+            for filename, size in files.items():
+                (directory / filename).write_bytes(b"x" * size)
+            linked = False
+            if link:
+                entry = cache / link
+                entry.write_bytes(b"c" * 2000)
+                try:
+                    os.link(entry, directory / "linked.safetensors")
+                    linked = True
+                except OSError:
+                    shutil.copy2(entry, directory / "linked.safetensors")
+            for path in [*directory.iterdir(), directory]:
+                os.utime(path, (now - age_s, now - age_s))
+            return linked
+
+        files_a = {"text_hidden_states.safetensors": 1000, "manifest.json": 120}
+        linked_a = make("zethus_job_a", 0, files_a, link="entry_a")
+        facts = staging.remove_stage_dir(scratch, "zethus_job_a")
+        check("removing a job's staging says what went and what it really freed: the file the "
+              "text cache also links frees nothing",
+              facts.get("removed") is True and facts.get("files") == 3
+              and facts.get("bytes") == 1000 + 120 + 2000
+              and facts.get("freed_bytes") == 1000 + 120 + (0 if linked_a else 2000)
+              and not (base / "zethus_job_a").exists(),
+              json.dumps({k: facts.get(k) for k in ("files", "bytes", "freed_bytes", "removed")}
+                         ) + f", hard-linked: {linked_a}")
+        check("the cache entry keeps its bytes after its job's directory is removed",
+              (cache / "entry_a").read_bytes() == b"c" * 2000)
+        check("a job that staged nothing (a legacy or native job) releases to nothing",
+              staging.remove_stage_dir(scratch, "zethus_job_never_staged") == {}
+              and staging.remove_stage_dir(scratch, "unnamed") == {})
+        sentinel = scratch / "Temp" / "z241_sentinel"
+        sentinel.mkdir(parents=True, exist_ok=True)
+        (sentinel / "keep.txt").write_text("keep", encoding="utf-8")
+        refused = {bad: staging.remove_stage_dir(scratch, bad)
+                   for bad in ("..", ".", "", "a/b", "a\\b", "C:evil", "../z241_sentinel",
+                               str(sentinel))}
+        check("a job id that is not one plain directory name is refused and nothing outside "
+              "Temp/ipc_staging is touched (../z241_sentinel names a real sibling)",
+              all("refused" in outcome for outcome in refused.values())
+              and (sentinel / "keep.txt").is_file() and base.is_dir(),
+              json.dumps(sorted(k for k, v in refused.items() if "refused" not in v)))
+
+        linked_old = make("zethus_job_old", 2 * day, files_a, link="entry_old")
+        make("zethus_job_young", 3600, {"manifest.json": 120})
+        make("zethus_job_keep", 2 * day, {"manifest.json": 120})
+        make("h3-e2e", 30 * day, {"text_context.safetensors": 500})
+        stray = base / "stray.txt"
+        stray.write_bytes(b"s")
+        os.utime(stray, (now - 30 * day, now - 30 * day))
+        make("zethus_job_hit", 5 * day, {"manifest.json": 120}, link="entry_hit")
+        os.utime(base / "zethus_job_hit", (now, now))     # a cache hit: old linked files, a fresh directory
+        window = dict(prefix="zethus_job_", max_age_s=day, keep=("zethus_job_keep",), now=now)
+        dry = staging.sweep_stale(scratch, dry_run=True, **window)
+        check("the janitor's dry run names the one aged gateway directory and removes nothing",
+              [item["name"] for item in dry["removed"]] == ["zethus_job_old"]
+              and dry["dry_run"] is True and (base / "zethus_job_old").is_dir(),
+              json.dumps([item["name"] for item in dry["removed"]]))
+        swept = staging.sweep_stale(scratch, **window)
+        survivors = ("zethus_job_young", "zethus_job_keep", "zethus_job_hit", "h3-e2e", "stray.txt")
+        check("the janitor removes the aged gateway directory and keeps a running job's, a young "
+              "one, a cache hit's (old linked files, fresh directory), the hand-named reference "
+              "states and a loose file",
+              [item["name"] for item in swept["removed"]] == ["zethus_job_old"]
+              and not (base / "zethus_job_old").exists()
+              and all((base / name).exists() for name in survivors)
+              and swept["scanned"] == 5 and swept["kept_young"] == 2 and swept["kept_other"] == 2
+              and not swept["failed"], json.dumps({k: swept[k] for k in
+                                                   ("scanned", "kept_young", "kept_other")}))
+        check("the janitor counts only the bytes it freed, and the cache entry survives it",
+              swept["freed_bytes"] == 1000 + 120 + (0 if linked_old else 2000)
+              and (cache / "entry_old").read_bytes() == b"c" * 2000, str(swept["freed_bytes"]))
+        nowhere = staging.sweep_stale(scratch / "never_staged", prefix="zethus_job_", now=now)
+        check("a root that never staged anything sweeps to nothing, without an error",
+              nowhere["scanned"] == 0 and nowhere["removed"] == [] and nowhere["failed"] == [])
+        check("keep_requested follows ZETHUS_KEEP_H3_STAGING and h3_poststage asks the same function",
+              _keep_env_cases(staging) and "staging.keep_requested()"
+              in (Path(h3_hybrid.__file__).read_text(encoding="utf-8")))
+
+        # ---- the dispatch, through the mock core --------------------------------------
+        token = f"z241{os.getpid()}t{int(time.time() * 1000) % 100000000}"
+        ltx_model = "ltx-2.5-22b-distilled_diffusion_model_int8_convrot"
+        h3_model = "MiniMax-H3-FL2VA_int8_convrot"
+        hardware = {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX"}
+        manifest = ROOT / "Temp" / "z241_routes.json"
+        manifest.write_text(json.dumps({"version": 1, "minimum_qualification": "e2e_verified",
+            "routes": [{"family": "ltx25_distilled", "capability_cell": "windows+gfx1100",
+                        "mode": "hybrid", "hybrid_components": ["text_encoder"],
+                        "qualification": "e2e_verified", "reason": "probe z241 ltx"},
+                       {"family": "h3_fl2va", "capability_cell": "windows+gfx1100",
+                        "mode": "hybrid",
+                        "hybrid_components": ["text_encoder", "video_vae", "audio_vae"],
+                        "qualification": "e2e_verified", "reason": "probe z241 h3"}]}),
+            encoding="utf-8")
+        stage2 = staging.stage_root(scratch2)
+
+        def fake_encode(job, note=None):
+            return {"text_hidden_states": np.ones((1, 4, 8), dtype="<f4"),
+                    "negative_text_hidden_states": np.zeros((1, 4, 8), dtype="<f4"),
+                    "prompt": job.get("prompt"), "family": "ltx25_distilled"}
+
+        def cpu_flush(note=None, policy="full"):
+            return {"policy": policy, "pipelines_released": 0, "pipelines_demoted": 0,
+                    "pipelines_skipped": 0, "gc_collected": True, "cache_emptied": False}
+
+        real_prestage = engine_bridge.hybrid_prestage
+
+        def prestage(job, *, emit, **kwargs):
+            if engine_bridge.resolve_family(job.get("model_id") or "") == "ltx25_distilled":
+                return real_prestage(job, emit=emit, encode=fake_encode, flush=cpu_flush,
+                                     staging_root=scratch2)
+            return real_prestage(job, emit=emit, **kwargs)        # H3: the real pre-stage
+
+        handoff: dict = {}
+        real_run = ZethusCoreClient.run_generate
+
+        def spying_run(self, job, **kwargs):
+            path = job.get("text_hidden_states_path")
+            here = bool(path) and Path(path).is_file()
+            handoff.update({"present": here, "nlink": os.stat(path).st_nlink if here else 0,
+                            "bytes": os.stat(path).st_size if here else 0})
+            return real_run(self, job, **kwargs)
+
+        real_connect = inspect.getattr_static(ZethusCoreClient, "connect")   # the classmethod itself
+        real_poststage = h3_hybrid.h3_poststage
+        real_h3 = (h3_hybrid._encode_prompt_worker, h3_hybrid.draw_initial_noise,
+                   engine_bridge._flush_worker_vram)
+        real_root = config.WORKSPACE_ROOT
+        keep_before = os.environ.get("ZETHUS_KEEP_H3_STAGING")
+        os.environ["ZETHUS_NATIVE_ROUTES"] = str(manifest)
+        os.environ.pop("ZETHUS_KEEP_H3_STAGING", None)
+        config.WORKSPACE_ROOT = scratch2
+        routing.reset_core_caps_cache()
+        engine_bridge.hybrid_prestage = prestage
+        ZethusCoreClient.run_generate = spying_run
+        h3_hybrid._encode_prompt_worker = lambda job, note=None, items=(): {
+            "context": np.ones((1, 6, 8), dtype="<u2"), "token_tags": np.ones((1, 6), dtype="<i8"),
+            "prompt": job.get("prompt"), "family": "h3_fl2va"}
+        h3_hybrid.draw_initial_noise = lambda seed, geometry, shapes=None: {
+            "video_noise": np.zeros((1, 24, geometry["latent_t"], geometry["latent_h"],
+                                     geometry["latent_w"]), dtype="<f4"),
+            "audio_noise": np.zeros((1, 32, 2, geometry["audio_t"]), dtype="<f4"),
+            "condition_noises": []}
+        engine_bridge._flush_worker_vram = cpu_flush
+        try:
+            mock = mock_core.MockZethusCore(
+                P.control_endpoint(), P.event_endpoint(),
+                capabilities={"model.ltx25_distilled": "e2e_verified",
+                              "model.h3_fl2va": "e2e_verified"}, steps=2, step_seconds=0.02)
+            mock.start()
+            time.sleep(0.2)
+            try:
+                def ltx_job(name: str, prompt: str) -> dict:
+                    return {"job_id": f"{token}_{name}", "model_id": ltx_model, "prompt": prompt,
+                            "negative_prompt": "blurry", "resolution": "640x384", "steps": 2,
+                            "camera_motion": "zoomin"}
+
+                def run(job: dict) -> dict:
+                    return engine_bridge.dispatch_generate(job, emit=lambda event: None,
+                                                           hardware=hardware)
+
+                # (a) a cache-off job: staged, handed to the core, then released
+                os.environ["ZETHUS_TEXT_CACHE"] = "off"
+                job_a = ltx_job("a", f"a lighthouse {token}")
+                result = run(job_a)
+                released = result.get("staging_released") or {}
+                check("an LTX job's staging is there while the core runs and gone when the job "
+                      "ends, and the receipt says so",
+                      handoff.get("present") is True and not (stage2 / job_a["job_id"]).exists()
+                      and result.get("staging_cleaned") is True and released.get("removed") is True
+                      and released.get("files", 0) >= 2 and released.get("freed_bytes", 0) > 0
+                      and (result.get("staging") or {}).get("dir")
+                      == str(stage2 / job_a["job_id"]),
+                      json.dumps({"handoff": handoff, "staging_cleaned": result.get("staging_cleaned"),
+                                  "released": {k: released.get(k)
+                                               for k in ("files", "bytes", "freed_bytes")}}))
+
+                # (b) the text cache: a miss commits, the release keeps the entry, a hit reads it
+                os.environ.pop("ZETHUS_TEXT_CACHE", None)
+                prompt_b = f"a harbour at dawn {token}"
+                miss = run(ltx_job("b1", prompt_b))
+                key = (miss.get("staging") or {}).get("text_cache", {}).get("key", "")
+                entry = engine_bridge._text_cache_dir(scratch2, "ltx25_distilled", key)
+                entry_file = entry / "text_hidden_states.safetensors"
+                miss_released = miss.get("staging_released") or {}
+                linked_at_handoff = handoff.get("nlink", 0) >= 2
+                check("a cache miss: the job's staging is released and the committed cache entry "
+                      "keeps the staged text (a hard-linked file frees nothing)",
+                      (miss.get("staging") or {}).get("text_cache", {}).get("hit") is False
+                      and not (stage2 / f"{token}_b1").exists() and entry_file.is_file()
+                      and entry_file.stat().st_size == (miss["staging"]["text_hidden_states"]["bytes"])
+                      and (not linked_at_handoff
+                           or (miss_released.get("freed_bytes", 0) < miss_released.get("bytes", 0)
+                               and entry_file.stat().st_nlink == 1)),
+                      json.dumps({"nlink_at_handoff": handoff.get("nlink"), "entry_nlink_after":
+                                  entry_file.stat().st_nlink if entry_file.is_file() else None,
+                                  "released": {k: miss_released.get(k)
+                                               for k in ("bytes", "freed_bytes")}}))
+                hit = run(ltx_job("b2", prompt_b))
+                check("a cache hit: the linked staged text is intact at the handoff, the job's "
+                      "staging is released afterwards, and the entry still serves the next job",
+                      (hit.get("staging") or {}).get("text_cache", {}).get("hit") is True
+                      and handoff.get("present") is True
+                      and handoff.get("bytes") == miss["staging"]["text_hidden_states"]["bytes"]
+                      and not (stage2 / f"{token}_b2").exists() and entry_file.is_file(),
+                      json.dumps({"hit": (hit.get("staging") or {}).get("text_cache"),
+                                  "handoff": handoff}))
+                again = run(ltx_job("b3", prompt_b))
+                check("the entry survived two releases and still hits",
+                      (again.get("staging") or {}).get("text_cache", {}).get("hit") is True
+                      and not (stage2 / f"{token}_b3").exists())
+
+                # (c) a job that fails or is cancelled leaves nothing behind either
+                os.environ["ZETHUS_TEXT_CACHE"] = "off"
+
+                def refuse_connect(*args, **kwargs):
+                    raise RuntimeError("no core to connect to")
+
+                ZethusCoreClient.connect = staticmethod(refuse_connect)
+                try:
+                    run(ltx_job("c1", f"unreachable {token}"))
+                    check("a job whose core cannot be reached fails", False, "did not raise")
+                except RuntimeError as exc:
+                    check("a job whose core cannot be reached fails, and its staging is released",
+                          "no core" in str(exc) and not (stage2 / f"{token}_c1").exists(), str(exc))
+                finally:
+                    ZethusCoreClient.connect = real_connect
+
+                def cancelled_run(self, job, **kwargs):
+                    assert (stage2 / job["job_id"]).is_dir()      # staged by then
+                    raise engine_bridge.GenerationCancelled("cancelled mid-run")
+
+                ZethusCoreClient.run_generate = cancelled_run
+                try:
+                    run(ltx_job("c2", f"cancelled {token}"))
+                    check("a cancelled job raises", False, "did not raise")
+                except engine_bridge.GenerationCancelled:
+                    check("a cancelled job leaves no staging behind",
+                          not (stage2 / f"{token}_c2").exists())
+                finally:
+                    ZethusCoreClient.run_generate = spying_run
+
+                # (d) the diagnostic keep switch retains the directory and the result names it
+                os.environ["ZETHUS_KEEP_H3_STAGING"] = "1"
+                try:
+                    kept = run(ltx_job("d", f"keep {token}"))
+                finally:
+                    os.environ.pop("ZETHUS_KEEP_H3_STAGING", None)
+                check("ZETHUS_KEEP_H3_STAGING keeps the job's staging and the result says which",
+                      (stage2 / f"{token}_d").is_dir()
+                      and (kept.get("staging_retained") or {}).get("dir") == str(stage2 / f"{token}_d")
+                      and "staging_cleaned" not in kept)
+
+                # (e) a failed H3 decode keeps its directory: the core's output latents are in it
+                def failing_poststage(job, result, **kwargs):
+                    raise RuntimeError("the VAE decode failed")
+
+                h3_hybrid.h3_poststage = failing_poststage
+                h3_job = {"job_id": f"{token}_e", "model_id": h3_model, "prompt": "p",
+                          "resolution": "832x480", "frames": 22, "steps": 1, "seed": 1234}
+                try:
+                    run(h3_job)
+                    check("a failed H3 decode raises", False, "did not raise")
+                except RuntimeError as exc:
+                    check("a failed H3 decode keeps its staging for the receipt (h3_poststage's "
+                          "rule), where a failed LTX job's was released",
+                          "VAE decode failed" in str(exc)
+                          and (stage2 / f"{token}_e").is_dir()
+                          and any((stage2 / f"{token}_e").iterdir()), str(exc))
+                finally:
+                    h3_hybrid.h3_poststage = real_poststage
+
+                # (f) the janitor reaches the dispatch: an old gateway directory is gone, a
+                # hand-named old one stays, and the result names what the janitor did
+                orphan = stage2 / "zethus_job_z241_orphan"
+                orphan.mkdir(parents=True)
+                (orphan / "text_hidden_states.safetensors").write_bytes(b"o" * 4096)
+                reference = stage2 / "z241-reference-states"
+                reference.mkdir()
+                (reference / "text_context.safetensors").write_bytes(b"r" * 64)
+                for path in (orphan / "text_hidden_states.safetensors", orphan,
+                             reference / "text_context.safetensors", reference):
+                    os.utime(path, (now - 3 * day, now - 3 * day))
+                running = stage2 / "zethus_job_z241_running"       # a gateway job still in flight
+                running.mkdir()
+                (running / "text_hidden_states.safetensors").write_bytes(b"j" * 64)
+                swept_result = run(ltx_job("f", f"janitor {token}"))
+                janitor = swept_result.get("staging_janitor") or {}
+                check("a dispatch sweeps the gateway's aged orphan, spares a hand-named reference "
+                      "directory and a young gateway job, and the result names what it freed",
+                      not orphan.exists() and reference.is_dir() and running.is_dir()
+                      and janitor.get("removed") == 1 and janitor.get("freed_bytes") == 4096
+                      and not (stage2 / f"{token}_f").exists(), json.dumps(janitor))
+                quiet = run(ltx_job("g", f"nothing to sweep {token}"))
+                check("a dispatch with nothing to sweep says nothing about a janitor",
+                      "staging_janitor" not in quiet)
+            finally:
+                mock.stop()
+        finally:
+            ZethusCoreClient.run_generate = real_run
+            ZethusCoreClient.connect = real_connect
+            engine_bridge.hybrid_prestage = real_prestage
+            h3_hybrid.h3_poststage = real_poststage
+            (h3_hybrid._encode_prompt_worker, h3_hybrid.draw_initial_noise,
+             engine_bridge._flush_worker_vram) = real_h3
+            config.WORKSPACE_ROOT = real_root
+            os.environ.pop("ZETHUS_NATIVE_ROUTES", None)
+            os.environ["ZETHUS_TEXT_CACHE"] = "off"            # the module default for later sections
+            if keep_before is None:
+                os.environ.pop("ZETHUS_KEEP_H3_STAGING", None)
+            else:
+                os.environ["ZETHUS_KEEP_H3_STAGING"] = keep_before
+            manifest.unlink(missing_ok=True)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+        shutil.rmtree(scratch2, ignore_errors=True)
+
+
+def _keep_env_cases(staging_module) -> bool:
+    """staging.keep_requested() against the three truthy spellings, two falsy ones and unset."""
+    before = os.environ.get("ZETHUS_KEEP_H3_STAGING")
+    try:
+        seen = {}
+        for value in ("1", "true", "YES", "0", "no", ""):
+            os.environ["ZETHUS_KEEP_H3_STAGING"] = value
+            seen[value] = staging_module.keep_requested()
+        os.environ.pop("ZETHUS_KEEP_H3_STAGING", None)
+        seen[None] = staging_module.keep_requested()
+        return seen == {"1": True, "true": True, "YES": True, "0": False, "no": False,
+                        "": False, None: False}
+    finally:
+        if before is None:
+            os.environ.pop("ZETHUS_KEEP_H3_STAGING", None)
+        else:
+            os.environ["ZETHUS_KEEP_H3_STAGING"] = before
+
+
 def main() -> int:
     started = time.time()
     print("== Z-110 + Z-141 hybrid pre-stage probe ==")
@@ -1214,6 +1590,7 @@ def main() -> int:
     section_z185_text_cache()
     section_h3_dispatch()
     section_h3_route_components()
+    section_z241_staging_release()
     failed = [r for r in results if not r["pass"]]
     RECEIPTS.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")

@@ -2941,8 +2941,80 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
     return result
 
 
+STAGING_JANITOR_MAX_AGE_S = 24 * 3600.0     # Z-241: a gateway job directory untouched for a day is an orphan
+
+
+def _sweep_old_staging(job: dict) -> dict:
+    """The janitor's pass before a job stages anything (Z-241): the gateway's own job
+    directories that a failed worker never released and a day has aged. It names itself on
+    the receipt only when it removed (or failed to remove) something, and it never raises:
+    a janitor that cannot run is no reason to refuse a job."""
+    from .ipc import staging
+    try:
+        swept = staging.sweep_stale(config.WORKSPACE_ROOT, prefix=config.JOB_ID_PREFIX,
+                                    max_age_s=STAGING_JANITOR_MAX_AGE_S,
+                                    keep=(job.get("job_id") or "unnamed",))
+    except Exception as exc:                                       # noqa: BLE001
+        return {"error": f"{type(exc).__name__}: {exc}"}
+    if not swept["removed"] and not swept["failed"]:
+        return {}
+    return {"removed": len(swept["removed"]), "freed_bytes": swept["freed_bytes"],
+            "failed": swept["failed"]}
+
+
+def _release_job_staging(job: dict, result: dict | None = None) -> dict:
+    """Remove the job's staging directory now that the job is over (Z-241) and name the
+    release on the result: ``staging_cleaned`` (the key the H3 post-stage already writes)
+    and ``staging_released`` with the files, bytes and bytes really freed. The text cache's
+    hard link to the staged text survives the removal. ZETHUS_KEEP_H3_STAGING keeps the
+    directory, and the result then says so. Never raises."""
+    from .ipc import staging
+    job_id = job.get("job_id") or "unnamed"
+    if staging.keep_requested():
+        directory = staging.stage_dir(config.WORKSPACE_ROOT, job_id)
+        if isinstance(result, dict) and directory.is_dir():
+            result.setdefault("staging_retained", {"reason": "ZETHUS_KEEP_H3_STAGING",
+                                                   "dir": str(directory)})
+        return {}
+    try:
+        facts = staging.remove_stage_dir(config.WORKSPACE_ROOT, job_id)
+    except Exception as exc:                                       # noqa: BLE001
+        facts = {"error": f"{type(exc).__name__}: {exc}"}
+    if isinstance(result, dict) and facts:
+        result.setdefault("staging_cleaned", bool(facts.get("removed")))
+        result["staging_released"] = facts
+    return facts
+
+
 def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | None = None,
                       core_capabilities: dict[str, str] | None = None) -> dict | None:
+    """Dispatch one generate request to its executor, and clean up after it (Z-241).
+
+    :func:`_dispatch_generate` is the routing seam and its docstring the contract for the
+    return value. This wrapper adds what no route may skip: before the job stages anything
+    the janitor removes the gateway's job directories a day has aged, and when the job ends
+    - finished, failed, refused or cancelled - its own ``Temp/ipc_staging/<job>/`` is removed
+    (the LTX route never did; only the H3 post-stage did). A failed H3 decode keeps its
+    directory, as :func:`app.engine.h3_hybrid.h3_poststage` always has: the core's output
+    latents are in it. The result names both the release and the janitor."""
+    janitor = _sweep_old_staging(job)
+    try:
+        result = _dispatch_generate(job, emit=emit, cancel_flag=cancel_flag, hardware=hardware,
+                                    core_capabilities=core_capabilities)
+    except BaseException as exc:
+        # a failed, refused or cancelled job leaves nothing behind either - except a failed
+        # H3 decode, whose directory holds the core's output latents (marked where it fails)
+        if not getattr(exc, "keep_job_staging", False):
+            _release_job_staging(job)
+        raise
+    _release_job_staging(job, result)
+    if janitor and isinstance(result, dict):
+        result["staging_janitor"] = janitor
+    return result
+
+
+def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | None = None,
+                       core_capabilities: dict[str, str] | None = None) -> dict | None:
     """Dispatch one generate request to its executor (the engine's single routing seam).
 
     Returns the result dict when the job ran on the native ``zethus-core`` backend (every core event
@@ -3028,7 +3100,14 @@ def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | Non
             # the route promised a post-stage, so a latent-less result is never returned
             # as if it were a video.
             from . import h3_hybrid
-            result = h3_hybrid.h3_poststage(job, result or {}, emit=emit)
+            try:
+                result = h3_hybrid.h3_poststage(job, result or {}, emit=emit)
+            except BaseException as exc:
+                # the core's output latents are in the job's staging directory by now and
+                # h3_poststage's rule (Z-142) is that a failed decode leaves them for the
+                # receipt: tell dispatch_generate's release to spare the directory
+                exc.keep_job_staging = True
+                raise
         routes = dict((result or {}).get("component_routes") or {})
         for component in components:
             routes[component] = "python_compatibility"

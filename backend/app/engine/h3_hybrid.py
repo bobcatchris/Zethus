@@ -719,8 +719,7 @@ def h3_poststage(job: dict, result: dict, *, emit=None, load_vaes=None, finalize
         # (native/tools/h3_latent_compare.py vs the Z-143 dump, proposed 2026-10-29
         # 12:10) can measure the cosine after the run. The retention is named in the
         # receipt and the paths stay on latents.video.source / latents.audio.source.
-        import os
-        if os.environ.get("ZETHUS_KEEP_H3_STAGING", "").strip().lower() in ("1", "true", "yes"):
+        if staging.keep_requested():
             out["staging_retained"] = {"reason": "ZETHUS_KEEP_H3_STAGING",
                                        "dir": str(directory)}
         else:
