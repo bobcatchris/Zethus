@@ -29,7 +29,8 @@ tree the gateway ran from, never to numbers restated here:
     8. the runner's own verdict is PASS with no red row (its rows now include QA's "the preset record is the expansion the recipe table predicts" and
        the preset-aware adapter audit, so the control's merged set reads true);
     9. the catalogue read on the same gateway answered 200, and every LoRA row carries the core's verdict for the native family (`ltx25_distilled`):
-       fit and refused both seen, the two refusals the row names refused.
+       fit and refused both seen, the two refusals the row names refused. (The gateway asks every promoted native family, two today; the other
+       families' counts are read, not judged.)
 
 This check is a second reader of the same receipts: it recomputes the record from `studio_presets` itself (as the runner does) and adds what the runner
 does not look at: the silence of the request, the step_progress phases and the denoising step times, the worker route, the session's own facts and the
@@ -37,14 +38,22 @@ catalogue read.
 
 Read, not judged: the table (steps, cfg, adapters, e2e, load, when denoising began, the phases, the denoising step times, peaks), the verdict counts against the 37 fit / 51 refused the
 row was filed with (a store that grew is not a failure of the preset), and what each catalogue read cost.
+A catalogue-only session (`preset_session.ps1 -CatalogueOnly`, judged by `--catalogue-session`) holds rule 1's session facts and rule 9 alone, with no job.
+Rule 9 asks only for a connected core with a fresh binary and the gateway, and the core's `inspect-adapter` is its own CLI path, so the core serves on its
+default mock backend and the card is not used; the lease is still taken, because the gateway hashes the whole store on every read (88 adapters, 76 GiB
+today, 15 reads for two families) and a perf receipt taken meanwhile would carry that disk load. The session runs no runner, so a modified runner is
+not one of its facts. It proves the catalogue and nothing about `preset: fast` on a render: its receipt is named `z247_catalogue_check_<verdict>` and does not close the
+preset half of Z-247's row.
 
     python preset_check.py --legs legs.json [--root DIR] [--receipts-dir DIR] [--no-receipt] [--supersedes RECEIPT --supersedes-why TEXT]
+    python preset_check.py --catalogue-session catalogue_session.json [--root DIR] [--receipts-dir DIR] [--no-receipt] [--supersedes RECEIPT --supersedes-why TEXT]
     python preset_check.py --picture OUT.png          # the deterministic dusk-beach start picture (640x384, stdlib only)
     python preset_check.py --read-catalogue OUT.json [--base URL] [--reads 8] [--budget 1200]   # GET /api/v1/models until every LoRA row carries the core's verdict, each read timed
     python preset_check.py --session-info PATH        # session_info.json (before the card is taken): the judge's session row passes on it
     python preset_check.py --self-test                # synthetic receipts: the clean set passes, each fault is caught
 
-Exit 0 only when every judged check passes. The receipt lands in outputs/receipts/<stamp>_z247_preset_check_<verdict>.json."""
+Exit 0 only when every judged check passes. The receipt lands in outputs/receipts/<stamp>_z247_preset_check_<verdict>.json
+(<stamp>_z247_catalogue_check_<verdict>.json for a catalogue-only session)."""
 from __future__ import annotations
 
 import argparse
@@ -250,14 +259,27 @@ def judge_job(role: str, receipt: dict, doc: dict, mod, picture_digest: str) -> 
     return rows
 
 
+def verdicts_by_family(rows: list) -> dict:
+    """How many of the LoRA rows carry the core's verdict for each family the gateway asked about. The gateway asks every promoted native family (two
+    here), and its budget of 12 new inspections per read is counted per (adapter, family), so a store of N adapters takes N x families / 12 reads."""
+    counts: dict[str, int] = {}
+    for m in rows:
+        verdicts = m.get("core_verdicts") if isinstance(m, dict) else None
+        for family, v in (verdicts.items() if isinstance(verdicts, dict) else []):
+            if isinstance(v, dict) and isinstance(v.get("fit"), bool):
+                counts[str(family)] = counts.get(str(family), 0) + 1
+    return dict(sorted(counts.items()))
+
+
 def judge_models(models: dict | None, reads: list) -> tuple[list[tuple[str, bool, str]], dict]:
     rows: list[tuple[str, bool, str]] = []
-    reading = {"lora_rows": 0, "with_verdict": 0, "fit": 0, "refused": 0, "reads": reads}
+    reading = {"lora_rows": 0, "with_verdict": 0, "fit": 0, "refused": 0, "by_family": {}, "reads": reads}
 
     def check(name: str, ok: bool, detail: str = "") -> None:
         rows.append((f"catalogue: {name}", bool(ok), detail))
 
     entries = [m for m in ((models or {}).get("models") or []) if isinstance(m, dict) and m.get("role") == "lora"]
+    reading["by_family"] = verdicts_by_family(entries)
 
     def verdict(m):
         v = (m.get("core_verdicts") or {}).get(VERDICT_FAMILY) if isinstance(m.get("core_verdicts"), dict) else None
@@ -287,13 +309,16 @@ SESSION_KEYS = ("head", "core_built_from", "core_freshness_exit", "core_sources_
 def session_row(doc: dict) -> tuple[str, bool, str]:
     """The session's own facts. What the gateway and the worker ran is `backend/` in the run tree (and the runner), so those must be unmodified and must
     not have moved while the session ran; the core is a separate binary, built from a tree of its own, so what the tree's working copy holds under
-    native/ is not what it ran: the core's own account of its sources and the freshness lineage describe it."""
+    native/ is not what it ran: the core's own account of its sources and the freshness lineage describe it. A catalogue-only session (kind "catalogue")
+    runs no runner, so the runner's state is not one of its facts."""
     dirty = [str(f) for f in (doc.get("dirty_files_under_backend") or [])]
+    runs_runner = doc.get("kind") != "catalogue"
     ok = (bool(doc.get("head")) and doc.get("core_freshness_exit") == 0 and doc.get("core_sources_clean") is True and not dirty
-          and not doc.get("runner_dirty") and not doc.get("code_changed_during"))
+          and (not runs_runner or not doc.get("runner_dirty")) and not doc.get("code_changed_during"))
     return ("the session names its commit, ran a fresh core built from clean sources, and no backend file or runner it ran was modified or moved while it ran", ok,
             f"head {str(doc.get('head') or '')[:12]}; core built from {str(doc.get('core_built_from') or '')[:12]} (freshness exit {doc.get('core_freshness_exit')!r}, "
-            f"sources clean {doc.get('core_sources_clean')!r}); modified: {dirty[:4]}; runner modified: {doc.get('runner_dirty')!r}; moved while it ran: {doc.get('code_changed_during')}")
+            f"sources clean {doc.get('core_sources_clean')!r}); modified: {dirty[:4]}; runner modified: {doc.get('runner_dirty')!r}"
+            + ("" if runs_runner else " (a catalogue-only session runs no runner)") + f"; moved while it ran: {doc.get('code_changed_during')}")
 
 
 def check_session_info(info) -> tuple[bool, list[str]]:
@@ -337,6 +362,18 @@ def judge(doc: dict, receipts: dict, models: dict | None, mod, picture_digest: s
     return checks, {"jobs": {r: readings(receipts[r], mod) for r in LEGS}, "catalogue": cat_reading}
 
 
+def judge_catalogue_session(doc: dict, models: dict | None) -> tuple[list[tuple[str, bool, str]], dict]:
+    """The catalogue-only session (preset_session.ps1 -CatalogueOnly): the catalogue leg of Z-247 on its own, with no render. The session's facts (a
+    runner is not one of them) and the read of the catalogue; the record must say it is a catalogue-only session's, so a full session's record is not
+    judged by half of its rows."""
+    checks: list[tuple[str, bool, str]] = [("the record is a catalogue-only session's (kind catalogue, no job legs)", doc.get("kind") == "catalogue" and not doc.get("legs"),
+                                            f"kind {doc.get('kind')!r}, legs {len(doc.get('legs') or [])}")]
+    checks.append(session_row(doc))
+    cat_rows, cat_reading = judge_models(models, (doc.get("models") or {}).get("reads") or [])
+    checks.extend(cat_rows)
+    return checks, {"jobs": {}, "catalogue": cat_reading}
+
+
 def readings(receipt: dict, mod) -> dict:
     request = receipt.get("request") or {}
     result = receipt.get("result") or {}
@@ -376,6 +413,8 @@ def catalogue_lines(reading: dict) -> list[str]:
     lines = [f"  catalogue: {reading.get('with_verdict')} of {reading.get('lora_rows')} LoRA rows carry the core's verdict for {VERDICT_FAMILY}: "
              f"{reading.get('fit')} fit, {reading.get('refused')} refused (the row was filed at {FILED_COUNTS['fit']} fit and {FILED_COUNTS['refused']} refused"
              + ("; the same" if (reading.get("fit"), reading.get("refused")) == (FILED_COUNTS["fit"], FILED_COUNTS["refused"]) else "; a store that grew or shrank since is not the preset's doing") + ")"]
+    if reading.get("by_family"):
+        lines.append("    verdicts by family: " + ", ".join(f"{family} {n}" for family, n in reading["by_family"].items()))
     for i, read in enumerate(reading.get("reads") or [], 1):
         lines.append(f"    read {i}: http {read.get('http')}, {read.get('seconds')} s, {read.get('with_verdict')} of {read.get('lora_rows')} LoRA rows with a verdict")
     return lines
@@ -384,10 +423,10 @@ def catalogue_lines(reading: dict) -> list[str]:
 # ---------------------------------------------------------------- the catalogue read
 def read_catalogue(base: str, out: Path, reads_max: int, timeout_s: float = 900.0, log=print, budget_s: float = 1200.0) -> list[dict]:
     """GET /api/v1/models on the session's gateway until every LoRA row carries the core's verdict for the native family, or `reads_max` reads, or a read
-    that does not answer 200, or `budget_s` seconds are spent (no new read starts after that: the card is leased while this runs). The gateway inspects
-    at most 12 new adapters per read (`_CORE_VERDICT_BUDGET`), so a store of dozens of adapters takes several reads; each read is timed, because the
-    catalogue hashes every LoRA file's bytes before it looks at its cache and what that costs is a finding if it is large. The last body and the reads
-    land in `out` (the check reads them from there)."""
+    that does not answer 200, or `budget_s` seconds are spent (no new read starts after that: the machine is held while this runs). The gateway makes at
+    most 12 new inspections per read (`_CORE_VERDICT_BUDGET`, counted per adapter and family, and it asks every promoted native family: two here, so
+    88 adapters take 15 reads); each read is timed, because the catalogue hashes every LoRA file's bytes before it looks at its cache and what that
+    costs is a finding if it is large. The last body and the reads land in `out` (the check reads them from there)."""
     import time
     import urllib.request
     reads: list[dict] = []
@@ -410,8 +449,9 @@ def read_catalogue(base: str, out: Path, reads_max: int, timeout_s: float = 900.
         seconds = round(time.perf_counter() - started, 2)
         rows = [m for m in ((doc or {}).get("models") or []) if isinstance(m, dict) and m.get("role") == "lora"] if isinstance(doc, dict) else []
         with_v = [m for m in rows if isinstance(m.get("core_verdicts"), dict) and VERDICT_FAMILY in m["core_verdicts"]]
-        reads.append({"http": http, "seconds": seconds, "lora_rows": len(rows), "with_verdict": len(with_v)})
-        log(f"  read {n}: http {http}, {seconds} s, {len(with_v)} of {len(rows)} LoRA rows carry a verdict for {VERDICT_FAMILY}")
+        by_family = verdicts_by_family(rows)
+        reads.append({"http": http, "seconds": seconds, "lora_rows": len(rows), "with_verdict": len(with_v), "by_family": by_family})
+        log(f"  read {n}: http {http}, {seconds} s, {len(with_v)} of {len(rows)} LoRA rows carry a verdict for {VERDICT_FAMILY} (by family: {by_family})")
         if isinstance(doc, dict):
             body = doc
         if http != 200 or (rows and len(with_v) == len(rows)):
@@ -536,7 +576,8 @@ def _synthetic(mod, root: Path, picture: dict) -> tuple[dict, dict, dict]:
                        {"name": "the preset record is the expansion the recipe table predicts", "ok": True, "detail": ""},
                        {"name": "features.loras_applied names the requested adapters at their strengths, in the order given", "ok": True, "detail": ""}],
             "verdict": "PASS"}
-    models = {"models": [{"model_id": f"lora_{i:02d}", "role": "lora", "core_verdicts": {VERDICT_FAMILY: {"fit": i % 3 != 0, "reason": ""}}} for i in range(24)]
+    models = {"models": [{"model_id": f"lora_{i:02d}", "role": "lora", "core_verdicts": {VERDICT_FAMILY: {"fit": i % 3 != 0, "reason": ""}, "h3_fl2va": {"fit": True, "reason": ""}}}
+                         for i in range(24)]
               + [{"model_id": n, "role": "lora", "core_verdicts": {VERDICT_FAMILY: {"fit": False, "reason": "refused"}}} for n in NAMED_REFUSALS]
               + [{"model_id": "some_checkpoint", "role": "checkpoint"}]}
     doc = {"schema": "zethus.preset-session/1", "tag": "synthetic", "head": "0123456789abcdef0123456789abcdef01234567", "core_built_from": "0123456789ab",
@@ -770,7 +811,7 @@ def self_test() -> int:
             def do_GET(self):                                             # noqa: N802 - the stdlib's name
                 type(self).reads += 1
                 known = min(type(self).rows, type(self).reads * type(self).per_read)
-                models = [{"model_id": f"lora_{i:02d}", "role": "lora", **({"core_verdicts": {VERDICT_FAMILY: {"fit": i % 2 == 0, "reason": ""}}} if i < known else {})}
+                models = [{"model_id": f"lora_{i:02d}", "role": "lora", **({"core_verdicts": {VERDICT_FAMILY: {"fit": i % 2 == 0, "reason": ""}, "h3_fl2va": {"fit": True, "reason": ""}}} if i < known else {})}
                           for i in range(type(self).rows)]
                 body = json.dumps({"models": models, "ckpts_dir": "x"}).encode("utf-8")
                 self.send_response(200)
@@ -805,6 +846,10 @@ def self_test() -> int:
             complete = bool(got and got[-1]["lora_rows"] > 0 and got[-1]["with_verdict"] == got[-1]["lora_rows"])
             verdict(f"the catalogue reader {label}", len(got) == want_reads and got[-1]["http"] == want_http and complete == want_complete,
                     f"{len(got)} reads, last {got[-1] if got else None}")
+            if cls is Growing:
+                verdict("the catalogue reader counts the verdicts by family on every read (the gateway asks every promoted family)",
+                        [r["by_family"] for r in got] == [{"h3_fl2va": 12, VERDICT_FAMILY: 12}, {"h3_fl2va": 24, VERDICT_FAMILY: 24}, {"h3_fl2va": 30, VERDICT_FAMILY: 30}],
+                        f"{[r.get('by_family') for r in got]}")
         NeverDone.reads = 0
         server, url = serve(NeverDone)
         try:
@@ -833,6 +878,44 @@ def self_test() -> int:
             edit(info)
             verdict(f"a session_info.json with {label} is refused before the card is taken", not check_session_info(info)[0])
         verdict("a session_info.json that is not an object is refused", not check_session_info([])[0])
+
+        # the catalogue-only session (preset_session.ps1 -CatalogueOnly): the session's facts without a runner, and the catalogue rows, no job
+        cat_doc0 = {**{k: doc0[k] for k in SESSION_KEYS}, "schema": "zethus.catalogue-session/1", "kind": "catalogue", "tag": "synthetic_catalogue", "code_changed_during": [],
+                    "core_backend": "mock", "models": copy.deepcopy(doc0["models"])}
+
+        def run_cat(label: str, mutate, expect_fail: str | None) -> None:
+            doc, models = copy.deepcopy(cat_doc0), copy.deepcopy(models0)
+            mutate(doc, models)
+            checks, _report = judge_catalogue_session(doc, models if models["models"] else None)
+            bad = [n for n, ok, _d in checks if not ok]
+            if expect_fail is None:
+                verdict(label, not bad, "; ".join(bad)[:300])
+            else:
+                hit = [n for n in bad if expect_fail in n]
+                verdict(label, bool(hit), f"expected a red row naming {expect_fail!r}; reds were {[b[:60] for b in bad][:5]}")
+
+        run_cat("the clean catalogue-only session passes", lambda d, m: None, None)
+        cat_checks, cat_report = judge_catalogue_session(cat_doc0, models0)
+        verdict("a catalogue-only judgement is the record row, the session row and the four catalogue rows, and no job row", len(cat_checks) == 6 and not cat_report["jobs"],
+                f"{[n[:50] for n, _o, _d in cat_checks]}")
+        verdict("the readings count the verdicts by family (the gateway asks every promoted family: 26 rows carry one for the first, 24 for the second here)",
+                cat_report["catalogue"]["by_family"] == {"h3_fl2va": 24, VERDICT_FAMILY: 26}, f"{cat_report['catalogue']['by_family']}")
+        run_cat("a catalogue-only session whose core is stale is refused", lambda d, m: d.update(core_freshness_exit=5), "the session names its commit")
+        run_cat("a catalogue-only session with a modified backend file is refused (the gateway ran from it)",
+                lambda d, m: d.update(dirty_files_under_backend=[" M backend/app/main.py"]), "the session names its commit")
+        run_cat("a catalogue-only session with backend code that moved while it ran is refused", lambda d, m: d.update(code_changed_during=["backend/app/main.py"]),
+                "the session names its commit")
+        run_cat("a modified runner does not refuse a catalogue-only session (it runs none)", lambda d, m: d.update(runner_dirty=True), None)
+        run_cat("a record that does not say it is a catalogue-only session's is refused", lambda d, m: d.pop("kind"), "the record is a catalogue-only session's")
+        run_cat("a full session's record (job legs) is not judged as a catalogue-only one", lambda d, m: d.update(legs=[{"id": "recipe"}, {"id": "control"}]),
+                "the record is a catalogue-only session's")
+        run_cat("a catalogue-only session with no catalogue at all is refused", lambda d, m: m.update(models=[]), "the read on the session's gateway")
+        run_cat("a catalogue-only session whose read answered 500 is refused", lambda d, m: d["models"]["reads"].append({"http": 500, "seconds": 0.4}),
+                "the read on the session's gateway")
+        run_cat("a catalogue-only session where one row lacks its verdict is refused", lambda d, m: m["models"][0].pop("core_verdicts"), "every LoRA row carries")
+        info_cat = {**good_info, "kind": "catalogue", "runner_dirty": True}
+        verdict("a catalogue-only session_info.json passes the pre-card row although the runner is modified (it runs none)", check_session_info(info_cat)[0])
+        verdict("the same record without its kind is refused before the card is taken (the runner counts again)", not check_session_info({k: v for k, v in info_cat.items() if k != "kind"})[0])
 
         # a corrected judgement names the one it replaces (and the command line end to end, on the clean synthetic session)
         old_receipt = tmp_path / "20261031-000000_z247_preset_check_fail.json"
@@ -878,6 +961,26 @@ def self_test() -> int:
         verdict("the command line refuses a session whose recipe job rendered 8 steps: exit 1, one receipt named for the FAIL, saying FAIL, with no supersedes block it was not asked for",
                 proc.returncode == 1 and len(written_bad) == 1 and body_bad.get("verdict") == "FAIL" and "supersedes" not in body_bad
                 and any(c.get("ok") is False and "the job rendered the steps" in c.get("name", "") for c in body_bad.get("checks") or []), (proc.stdout + proc.stderr)[-300:])
+        catalogue_only_doc = {**copy.deepcopy(cat_doc0), "models": {"path": str(catalogue_file), "exit": 0}}
+        (tmp_path / "catalogue_session.json").write_text(json.dumps(catalogue_only_doc), encoding="utf-8")
+        out_cat = tmp_path / "receipts_catalogue"
+        proc = subprocess.run([sys.executable, this_file, "--catalogue-session", str(tmp_path / "catalogue_session.json"), "--root", str(ROOT), "--receipts-dir", str(out_cat)],
+                              capture_output=True, text=True, timeout=120)
+        written_cat = sorted(out_cat.glob("*_z247_catalogue_check_pass.json")) if out_cat.is_dir() else []
+        body_cat = load_json(written_cat[0]) if len(written_cat) == 1 else {}
+        verdict("the command line judges the clean catalogue-only session end to end: exit 0, one receipt named catalogue_check_pass, its own schema, the verdicts counted by family, no job",
+                proc.returncode == 0 and len(written_cat) == 1 and body_cat.get("verdict") == "PASS" and body_cat.get("schema") == "zethus.catalogue-check/1"
+                and (body_cat.get("readings") or {}).get("catalogue", {}).get("by_family") == {"h3_fl2va": 24, VERDICT_FAMILY: 26} and not (body_cat.get("readings") or {}).get("jobs")
+                and body_cat.get("session", {}).get("kind") == "catalogue", (proc.stdout + proc.stderr)[-300:])
+        thin_file = tmp_path / "catalogue_thin.json"
+        thin_file.write_text(json.dumps({"reads": doc0["models"]["reads"], "models": [{k: v for k, v in m.items() if k != "core_verdicts"} for m in models0["models"]]}), encoding="utf-8")
+        (tmp_path / "catalogue_session_bad.json").write_text(json.dumps({**catalogue_only_doc, "models": {"path": str(thin_file), "exit": 1}}), encoding="utf-8")
+        out_cat_bad = tmp_path / "receipts_catalogue_bad"
+        proc = subprocess.run([sys.executable, this_file, "--catalogue-session", str(tmp_path / "catalogue_session_bad.json"), "--root", str(ROOT), "--receipts-dir", str(out_cat_bad)],
+                              capture_output=True, text=True, timeout=120)
+        written_cat_bad = sorted(out_cat_bad.glob("*_z247_catalogue_check_fail.json")) if out_cat_bad.is_dir() else []
+        verdict("the command line refuses a catalogue-only session whose rows carry no verdicts: exit 1 and a receipt named catalogue_check_fail",
+                proc.returncode == 1 and len(written_cat_bad) == 1 and load_json(written_cat_bad[0]).get("verdict") == "FAIL", (proc.stdout + proc.stderr)[-300:])
 
         # the session script: parse, and its dry run (no lease, no process, no file)
         script = HERE / "preset_session.ps1"
@@ -885,9 +988,17 @@ def self_test() -> int:
             text = script.read_text(encoding="utf-8")
             def writes(key: str) -> int:                  # a key in a hashtable literal, not the variable of the same word ($head = ...)
                 return len(re.findall(rf"(?<![\$\w]){key} =", text))
-            lacking = [k for k in SESSION_KEYS if writes(k) < 2] + [k for k in ("code_changed_during",) if writes(k) < 1]
-            verdict("the script writes every name the judge reads, into session_info.json and into legs.json (a rename on one side only is found here)", not lacking,
-                    f"not written in both: {lacking}")
+            lacking = [k for k in SESSION_KEYS if writes(k) < 3] + [k for k in ("code_changed_during",) if writes(k) < 2]
+            verdict("the script writes every name the judge reads, into session_info.json, legs.json and catalogue_session.json (a rename on one side only is found here)", not lacking,
+                    f"not written in all: {lacking}")
+            verdict("the script says kind 'catalogue' in a catalogue-only session's record and in its session_info.json (the judge lets a modified runner pass on that word)",
+                    re.search(r"kind = 'catalogue'", text) is not None and re.search(r"kind = \$\(if \(\$CatalogueOnly\) \{ 'catalogue' \} else \{ 'preset' \}\)", text) is not None)
+            verdict("the HIP plugin is a prerequisite of every session but a catalogue-only one (the mock core needs none)",
+                    re.search(r"-not \$CatalogueOnly -and -not \(Test-Path \(Join-Path \$bin 'zethus_backend_hip\.dll'\)\)", text) is not None)
+            verdict("a catalogue-only session needs the adapter store and nothing else of the checkpoint store (no weights, no picture, no runner flag)",
+                    "no adapter store at" in text and re.search(r"if \(\$CatalogueOnly\) \{\s*#[^\n]*\n\s*if \(-not \(Test-Path \(Join-Path \$CkptsDir 'loras'\)\)\)", text) is not None)
+            verdict("the script hands a catalogue-only session's record to the judge's --catalogue-session",
+                    re.search(r'--catalogue-session "\$log\\catalogue_session\.json"', text) is not None)
             gate, take = text.find('--session-info "$log'), text.find("& python $lease acquire")
             verdict("the script runs the judge's session row on its own record before it takes the card", 0 <= gate < take, f"gate at {gate}, lease acquire at {take}")
             verdict("the script stops on the judge's refusal (exit 9) unless -AllowDirty says it knows",
@@ -914,12 +1025,75 @@ def self_test() -> int:
                 verdict("-DryRun names the wan22 model and the frozen workload's size, frames and seed in both jobs",
                         all(f"--model {MODEL}" in ln and f"--resolution {RESOLUTION}" in ln and f"--frames {FRAMES}" in ln and f"--seed {SEED}" in ln for ln in (recipe_line, control_line)))
                 verdict("-DryRun writes no file (no session folder appears)", not (ROOT / "Temp" / "gateway_session" / "dryrun_selftest").exists())
+
+                # -CatalogueOnly: the card-free plan (no job, the mock core, the catalogue's own defaults), and an explicit value beats a default
+                cat_folder = ROOT / "Temp" / "gateway_session" / "z247_catalogue"
+                existed = cat_folder.exists()
+                proc = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script), "-RunRoot", str(ROOT), "-CatalogueOnly", "-DryRun"],
+                                      capture_output=True, text=True, timeout=180, cwd=str(ROOT))
+                cat_out = proc.stdout
+                verdict("-CatalogueOnly -DryRun exits 0", proc.returncode == 0, (cat_out + proc.stderr)[-300:])
+                verdict("-CatalogueOnly -DryRun plans no job and no start picture (no 'job ' line, no 'start picture' line)",
+                        not any(ln.startswith(("job ", "start picture")) for ln in cat_out.splitlines()), cat_out[-300:])
+                core_line = next((ln for ln in cat_out.splitlines() if ln.startswith("core:")), "")
+                verdict("-CatalogueOnly -DryRun serves the mock core without the HIP plugin (core: ... serve --backend mock, no --plugin-dir)",
+                        "serve --backend mock" in core_line and "--plugin-dir" not in core_line, core_line)
+                full_core_line = next((ln for ln in out.splitlines() if ln.startswith("core:")), "")
+                verdict("-DryRun of the full session serves the HIP core with its plugin directory (core: ... serve --backend hip --plugin-dir)",
+                        "serve --backend hip --plugin-dir" in full_core_line, full_core_line)
+                verdict("-CatalogueOnly -DryRun takes the catalogue's own defaults: tag z247_catalogue, --reads 20 --budget 3600, a lease of 90 minutes",
+                        "tag z247_catalogue" in cat_out and "--reads 20 --budget 3600" in cat_out and "lease ttl 90 min" in cat_out, cat_out[-300:])
+                verdict("-CatalogueOnly -DryRun names the judge's --catalogue-session entry", "--catalogue-session" in cat_out, cat_out[-300:])
+                proc = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script), "-RunRoot", str(ROOT), "-CatalogueOnly", "-DryRun",
+                                       "-Tag", "dryrun_selftest", "-ModelsReads", "3", "-ModelsBudgetSec", "100", "-LeaseTtlMin", "7"],
+                                      capture_output=True, text=True, timeout=180, cwd=str(ROOT))
+                verdict("-CatalogueOnly: a value given on the command line beats the catalogue defaults (--reads 3 --budget 100, lease 7, the tag given)",
+                        proc.returncode == 0 and "--reads 3 --budget 100" in proc.stdout and "lease ttl 7 min" in proc.stdout and "tag dryrun_selftest" in proc.stdout, proc.stdout[-300:])
+                verdict("-CatalogueOnly -DryRun writes no file (the catalogue session folder is as it was)", cat_folder.exists() == existed and not (ROOT / "Temp" / "gateway_session" / "dryrun_selftest").exists())
             else:
                 print("  [SKIP] preset_session.ps1's -DryRun plan (no PowerShell on this machine)")
         else:
             verdict("preset_session.ps1 exists next to this check", False)
     print(f"\n[{'SELF-TEST PASS' if failures == 0 else f'SELF-TEST FAIL: {failures}'}]")
     return 0 if failures == 0 else 1
+
+
+def load_catalogue_models(doc: dict):
+    """What --read-catalogue wrote (the reads and the last body), joined to the session record: the models body for the judge, and the reads put into the
+    record. None when the session made no catalogue file."""
+    models = None
+    models_path = (doc.get("models") or {}).get("path")
+    if models_path and Path(models_path).is_file():
+        catalogue = load_json(Path(models_path))
+        models = {"models": catalogue.get("models") or []}
+        doc["models"] = {**(doc.get("models") or {}), "reads": catalogue.get("reads") or []}
+    return models
+
+
+def emit(args, doc: dict, checks: list, report: dict, stem: str, schema: str, sources: dict) -> int:
+    """Print the rows and the readings, write the check's own receipt (outputs/receipts/<stamp>_z247_<stem>_check_<verdict>.json unless --no-receipt),
+    and return the exit code: 0 only when every judged check passed."""
+    print()
+    for name, ok, detail in checks:
+        print(f"  [{'PASS' if ok else 'FAIL'}] {name}" + (f"  -- {detail}" if detail else ""))
+    print()
+    for line in (table(report) if report.get("jobs") else []) + catalogue_lines(report.get("catalogue")):
+        print(line)
+    ok = all(o for _n, o, _d in checks)
+    out_doc = {"schema": schema, "created": datetime.now().isoformat(timespec="seconds"), "tag": doc.get("tag"), "root": str(args.root),
+               "session": {k: doc.get(k) for k in ("kind", "head", "core_built_from", "core_freshness_exit", "core_sources_clean", "dirty_files_under_backend", "runner_dirty",
+                                                   "code_changed_during", "start_picture")},
+               "sources": sources, "readings": report, "checks": [{"name": n, "ok": o, "detail": d} for n, o, d in checks], "verdict": "PASS" if ok else "FAIL"}
+    if args.supersedes:
+        out_doc["supersedes"] = supersedes_record(args.supersedes, args.supersedes_why)
+    if not args.no_receipt:
+        out = args.receipts_dir or ROOT / "outputs" / "receipts"
+        out.mkdir(parents=True, exist_ok=True)
+        path = out / f"{datetime.now():%Y%m%d-%H%M%S}_z247_{stem}_check_{out_doc['verdict'].lower()}.json"
+        path.write_text(json.dumps(out_doc, indent=2, default=str), encoding="utf-8")
+        print(f"  receipt: {path}")
+    print(f"[VERDICT: {out_doc['verdict']}]")
+    return 0 if ok else 1
 
 
 def main() -> int:
@@ -936,7 +1110,9 @@ def main() -> int:
     ap.add_argument("--budget", type=float, default=1200.0, help="no new catalogue read starts after this many seconds (default %(default)s: the card is leased while it runs)")
     ap.add_argument("--session-info", type=Path, metavar="PATH", help="judge session_info.json (written before the card is taken): every name the judge reads is there and the session row passes; "
                                                                       "exit 0 when it does")
-    ap.add_argument("--supersedes", type=Path, metavar="RECEIPT", help="with --legs: the earlier aggregate receipt this judgement replaces; it is named in the new receipt with the hash of its "
+    ap.add_argument("--catalogue-session", type=Path, metavar="PATH", help="judge a catalogue-only session's record (preset_session.ps1 -CatalogueOnly writes it): the session row and "
+                                                                           "the catalogue rows, no job; the receipt lands in outputs/receipts/<stamp>_z247_catalogue_check_<verdict>.json")
+    ap.add_argument("--supersedes", type=Path, metavar="RECEIPT", help="with --legs or --catalogue-session: the earlier aggregate receipt this judgement replaces; it is named in the new receipt with the hash of its "
                                                                        "bytes and the verdict it gave, and left where it is (needs --supersedes-why)")
     ap.add_argument("--supersedes-why", metavar="TEXT", help="why the earlier receipt is replaced (a judge that was wrong, a gateway fault since fixed)")
     ap.add_argument("--self-test", action="store_true", help="synthetic receipts: the clean set passes, each fault is caught")
@@ -959,8 +1135,15 @@ def main() -> int:
         reads = read_catalogue(args.base, args.read_catalogue, max(1, args.reads), budget_s=args.budget)
         last = reads[-1]
         return 0 if last["http"] == 200 and last["lora_rows"] > 0 and last["with_verdict"] == last["lora_rows"] else 1
+    if args.catalogue_session:
+        doc = load_json(args.catalogue_session)
+        if not isinstance(doc, dict):
+            print("[FAIL] the catalogue session record is not an object")
+            return 1
+        checks, report = judge_catalogue_session(doc, load_catalogue_models(doc))
+        return emit(args, doc, checks, report, stem="catalogue", schema="zethus.catalogue-check/1", sources={})
     if not args.legs:
-        ap.error("--legs is needed (or --picture, --read-catalogue, --session-info or --self-test)")
+        ap.error("--legs is needed (or --picture, --read-catalogue, --catalogue-session, --session-info or --self-test)")
     doc = load_json(args.legs)
     if not isinstance(doc, dict) or not isinstance(doc.get("legs"), list):
         print("[FAIL] legs.json is not a session record (an object with a legs list)")
@@ -972,36 +1155,12 @@ def main() -> int:
             print(f"[FAIL] {leg.get('id')}: no receipt ({leg.get('receipt')!r}); the runner exited {leg.get('exit')}")
             return 1
         receipts[leg["id"]] = load_json(path)
-    models = None
-    models_path = (doc.get("models") or {}).get("path")
-    if models_path and Path(models_path).is_file():
-        catalogue = load_json(Path(models_path))                       # what --read-catalogue wrote: the reads and the last body
-        models = {"models": catalogue.get("models") or []}
-        doc["models"] = {**(doc.get("models") or {}), "reads": catalogue.get("reads") or []}
+    models = load_catalogue_models(doc)
     mod = load_recipe_module(args.root)
     picture_digest = str((doc.get("start_picture") or {}).get("sha256") or "")
     checks, report = judge(doc, receipts, models, mod, picture_digest)
-    print()
-    for name, ok, detail in checks:
-        print(f"  [{'PASS' if ok else 'FAIL'}] {name}" + (f"  -- {detail}" if detail else ""))
-    print()
-    for line in table(report) + catalogue_lines(report.get("catalogue")):
-        print(line)
-    ok = all(o for _n, o, _d in checks)
-    out_doc = {"schema": "zethus.preset-check/1", "created": datetime.now().isoformat(timespec="seconds"), "tag": doc.get("tag"), "root": str(args.root),
-               "session": {k: doc.get(k) for k in ("head", "core_built_from", "core_freshness_exit", "core_sources_clean", "dirty_files_under_backend", "runner_dirty", "code_changed_during", "start_picture")},
-               "sources": {leg["id"]: {"receipt": leg.get("receipt"), "sha256": sha256_file(Path(leg["receipt"])), "runner_exit": leg.get("exit")} for leg in doc["legs"]},
-               "readings": report, "checks": [{"name": n, "ok": o, "detail": d} for n, o, d in checks], "verdict": "PASS" if ok else "FAIL"}
-    if args.supersedes:
-        out_doc["supersedes"] = supersedes_record(args.supersedes, args.supersedes_why)
-    if not args.no_receipt:
-        out = args.receipts_dir or ROOT / "outputs" / "receipts"
-        out.mkdir(parents=True, exist_ok=True)
-        path = out / f"{datetime.now():%Y%m%d-%H%M%S}_z247_preset_check_{out_doc['verdict'].lower()}.json"
-        path.write_text(json.dumps(out_doc, indent=2, default=str), encoding="utf-8")
-        print(f"  receipt: {path}")
-    print(f"[VERDICT: {out_doc['verdict']}]")
-    return 0 if ok else 1
+    sources = {leg["id"]: {"receipt": leg.get("receipt"), "sha256": sha256_file(Path(leg["receipt"])), "runner_exit": leg.get("exit")} for leg in doc["legs"]}
+    return emit(args, doc, checks, report, stem="preset", schema="zethus.preset-check/1", sources=sources)
 
 
 if __name__ == "__main__":

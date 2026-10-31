@@ -28,6 +28,14 @@
 # -DryRun prints the plan (the gateway's environment, the two runner command lines) and exits 0 without a lease, a process, a file or a look at the
 # machine's state: it is what the check's self-test runs, so the command lines cannot drift.
 #
+# -CatalogueOnly is the card-free form, for the catalogue leg alone (Z-260 left that leg un-evidenced, and answering it does not need the card): the same
+# gates, and the lease is still taken, because the gateway hashes the whole adapter store on every read and a perf receipt taken meanwhile would carry
+# that disk load; the core serves on its default mock backend (`inspect-adapter` is the binary's own CLI path, so no accelerator, no HIP plugin, no
+# weights and no start picture are needed); the gateway runs on the product defaults; the catalogue is read (defaults: 20 reads within 3600 s, because
+# the gateway asks every promoted family and inspects 12 (adapter, family) pairs a read, so 88 adapters take 15 reads, each rehashing the store);
+# and `preset_check.py --catalogue-session` judges it. No job runs, so a modified runner is not one of the session's facts. The receipt is named
+# z247_catalogue_check_<verdict>: it proves the catalogue and nothing about `preset: fast` on a render.
+#
 # Everything is released in the finally block. Needs the ROCm interpreter (ZETHUS_PYTHON, default G:\1ai\Wan2GP\wan2gp-env\Scripts\python.exe) and a
 # built HIP core (native\tools\build.ps1 -Preset windows-msvc-hip-release, from a clean tree: -BinDir names another build); do not rebuild the HIP core
 # while this runs (the exe is locked). The core must be the one main describes (core_freshness.py runs first; -AllowStaleCore overrides it knowingly),
@@ -41,6 +49,7 @@
 #   preset_session.ps1                       # Tag z247_preset_fast, run from the main checkout or a lane
 #   preset_session.ps1 -DryRun               # the plan, nothing started
 #   preset_session.ps1 -PreflightOnly        # every pre-lease check, session_info.json, nothing started, no lease
+#   preset_session.ps1 -CatalogueOnly        # Tag z247_catalogue: the catalogue leg alone, on the mock core (-DryRun and -PreflightOnly work the same way)
 #
 # Exit codes before the card is taken: 2 something the session needs is missing, 3 the lease was not acquired, 4 a core is running or the port is taken,
 # 5 the core is not fresh, 6 not enough free RAM, 7 a daemon job is filed, 8 a build or a test is running, 9 the judge would refuse the session's own
@@ -60,6 +69,7 @@ param(
     [int]$GapSec = 5,                 # between jobs
     [switch]$DryRun,                  # print the plan and exit 0: no lease, no process, no file
     [switch]$PreflightOnly,           # run every check before the lease, then exit 0: no lease, no process
+    [switch]$CatalogueOnly,           # the catalogue leg alone: no job, no accelerator, the mock core (defaults: -Tag z247_catalogue, 20 reads within 3600 s, 12 GB of free RAM)
     [switch]$AllowStaleCore,
     [switch]$AllowDirty,              # run although the judge's session row would refuse the record (a modified backend file or runner, a core built from modified sources)
     [switch]$IgnorePending,
@@ -69,6 +79,15 @@ param(
     [int]$LeaseTtlMin = 60
 )
 $ErrorActionPreference = 'Continue'   # every step that matters is checked through its exit code
+
+if ($CatalogueOnly) {
+    # the defaults that differ from the full session's, each still overridable on the command line
+    if (-not $PSBoundParameters.ContainsKey('Tag')) { $Tag = 'z247_catalogue' }
+    if (-not $PSBoundParameters.ContainsKey('MinFreeRamGb')) { $MinFreeRamGb = 12 }
+    if (-not $PSBoundParameters.ContainsKey('ModelsReads')) { $ModelsReads = 20 }
+    if (-not $PSBoundParameters.ContainsKey('ModelsBudgetSec')) { $ModelsBudgetSec = 3600 }
+    if (-not $PSBoundParameters.ContainsKey('LeaseTtlMin')) { $LeaseTtlMin = [int][math]::Ceiling($ModelsBudgetSec / 60.0) + 30 }     # the lease outlives the read's budget
+}
 
 # the shared checkout: the one place the card's lease lives (tools\ops\gpu_lease.py keeps Temp\gpu.lock under ITS OWN tree)
 $scriptTree = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
@@ -83,7 +102,8 @@ if (-not (Test-Path (Join-Path $root 'tools\ops\start_backend.ps1')) -or -not (T
     "no gateway launcher or generation runner under $root (-RunRoot)"; exit 2
 }
 if (-not $CkptsDir) {
-    if (Test-Path (Join-Path $root 'ckpts\wan_2_2')) { $CkptsDir = Join-Path $root 'ckpts' } else { $CkptsDir = Join-Path $mainRoot 'ckpts' }
+    if ($CatalogueOnly) { $storeProbe = 'ckpts\loras' } else { $storeProbe = 'ckpts\wan_2_2' }
+    if (Test-Path (Join-Path $root $storeProbe)) { $CkptsDir = Join-Path $root 'ckpts' } else { $CkptsDir = Join-Path $mainRoot 'ckpts' }
 }
 
 # the frozen wan22 workload of tools\baselines\soak_plan.json (its request, minus the preset and the start picture the soak will freeze after this proof)
@@ -106,10 +126,16 @@ function Get-RunnerArgs([string]$role, [string]$jobTag) {
     }
     return $runnerArgs
 }
+function Get-CoreArgs([string]$binDir) {
+    # the one place the served core's command line is made: the live session and the dry run both read it
+    if ($CatalogueOnly) { return @('serve', '--backend', 'mock') }          # inspect-adapter is the binary's own CLI path: no accelerator, no plugin
+    return @('serve', '--backend', 'hip', '--plugin-dir', $binDir)
+}
 $plan = @(
     @{ id = 'recipe' },
     @{ id = 'control' }
 )
+if ($CatalogueOnly) { $plan = @() }       # no job: the catalogue is the whole session
 
 # The gateway reads these switches when it starts, so the environment is cleared here: the product defaults, nothing from a stale export.
 Remove-Item Env:ZETHUS_NATIVE_RESIDENT_BUDGET_MB, Env:ZETHUS_TEXT_CACHE, Env:ZETHUS_KEEP_H3_STAGING -ErrorAction SilentlyContinue
@@ -117,8 +143,15 @@ Remove-Item Env:ZETHUS_NATIVE_RESIDENT_BUDGET_MB, Env:ZETHUS_TEXT_CACHE, Env:ZET
 if ($DryRun) {
     "--- dry run: nothing is started, no lease is taken, no file is written"
     "gateway (the product defaults): ZETHUS_NATIVE_RESIDENT_BUDGET_MB, ZETHUS_TEXT_CACHE and ZETHUS_KEEP_H3_STAGING unset; ZETHUS_CORE_EXE names the served core so the catalogue asks it, not the newest build on the disk"
-    "start picture: $picturePath ($(if ($StartPicture) { 'named' } else { 'written by preset_check.py --picture' }))"
+    if ($CatalogueOnly) {
+        "mode: catalogue only (tag $Tag): no job, no accelerator, no weights, no start picture; the lease is still taken (the read hashes the whole adapter store); lease ttl $LeaseTtlMin min"
+    } else {
+        "start picture: $picturePath ($(if ($StartPicture) { 'named' } else { 'written by preset_check.py --picture' }))"
+    }
+    "core: zethus-core $((Get-CoreArgs '<bin>') -join ' ')"
+
     "catalogue: python native/tools/gateway_session/preset_check.py --read-catalogue <session folder>\catalogue.json --reads $ModelsReads --budget $ModelsBudgetSec"
+    if ($CatalogueOnly) { "judge: python native/tools/gateway_session/preset_check.py --catalogue-session <session folder>\catalogue_session.json" }
     foreach ($job in $plan) {
         "job $($job.id): python $((Get-RunnerArgs $job.id "${Tag}_$($job.id)") -join ' ')"
     }
@@ -134,24 +167,29 @@ $lease = Join-Path $mainRoot 'tools\ops\gpu_lease.py'
 if (-not (Test-Path $lease)) { "no gpu_lease.py in the shared checkout ($mainRoot)"; exit 2 }
 if ($BinDir) { $bin = (Resolve-Path $BinDir).Path } else { $bin = Join-Path $mainRoot 'Temp\build\windows-msvc-hip-release\bin' }
 if (-not (Test-Path (Join-Path $bin 'zethus-core.exe'))) { "no zethus-core.exe in $bin"; exit 2 }
-if (-not (Test-Path (Join-Path $bin 'zethus_backend_hip.dll'))) { "no zethus_backend_hip.dll in $bin"; exit 2 }
+if (-not $CatalogueOnly -and -not (Test-Path (Join-Path $bin 'zethus_backend_hip.dll'))) { "no zethus_backend_hip.dll in $bin"; exit 2 }
 $checkPy = Join-Path $PSScriptRoot 'preset_check.py'
 
-# the weights the two jobs load, and the adapters they attach: a missing file is a failed session found at the card
-$needed = @(
-    'wan_2_2\wan2.2_image2video_14B_high_quanto_mbf16_int8.safetensors',
-    'wan_2_2\wan2.2_image2video_14B_low_quanto_mbf16_int8.safetensors',
-    'Wan2.1_VAE.safetensors',
-    'loras\wan\wan2.2_i2v_A14b_high_noise_lora_rank64_lightx2v_4step_1022.safetensors',
-    'loras\wan\wan2.2_i2v_A14b_low_noise_lora_rank64_lightx2v_4step_1022.safetensors',
-    "loras\wan_i2v\$ControlLora.safetensors"
-)
-$absent = @($needed | Where-Object { -not (Test-Path (Join-Path $CkptsDir $_)) })
-if ($absent.Count -gt 0) { "not in the checkpoint store ($CkptsDir): $($absent -join ', '); pass -CkptsDir or -ControlLora"; exit 2 }
-if (-not (Select-String -Path (Join-Path $root 'tools\ops\run_generation_test.py') -Pattern '"--preset"' -Quiet)) {
-    "the runner under $root has no --preset flag (QA's Z-247 stamp, 4e73bf7): this tree is too old"; exit 2
+if ($CatalogueOnly) {
+    # the catalogue leg reads the adapter store and nothing else: no weights, no picture, no runner
+    if (-not (Test-Path (Join-Path $CkptsDir 'loras'))) { "no adapter store at $(Join-Path $CkptsDir 'loras'); pass -CkptsDir"; exit 2 }
+} else {
+    # the weights the two jobs load, and the adapters they attach: a missing file is a failed session found at the card
+    $needed = @(
+        'wan_2_2\wan2.2_image2video_14B_high_quanto_mbf16_int8.safetensors',
+        'wan_2_2\wan2.2_image2video_14B_low_quanto_mbf16_int8.safetensors',
+        'Wan2.1_VAE.safetensors',
+        'loras\wan\wan2.2_i2v_A14b_high_noise_lora_rank64_lightx2v_4step_1022.safetensors',
+        'loras\wan\wan2.2_i2v_A14b_low_noise_lora_rank64_lightx2v_4step_1022.safetensors',
+        "loras\wan_i2v\$ControlLora.safetensors"
+    )
+    $absent = @($needed | Where-Object { -not (Test-Path (Join-Path $CkptsDir $_)) })
+    if ($absent.Count -gt 0) { "not in the checkpoint store ($CkptsDir): $($absent -join ', '); pass -CkptsDir or -ControlLora"; exit 2 }
+    if (-not (Select-String -Path (Join-Path $root 'tools\ops\run_generation_test.py') -Pattern '"--preset"' -Quiet)) {
+        "the runner under $root has no --preset flag (QA's Z-247 stamp, 4e73bf7): this tree is too old"; exit 2
+    }
+    if ($StartPicture -and -not (Test-Path $StartPicture)) { "no start picture at $StartPicture"; exit 2 }
 }
-if ($StartPicture -and -not (Test-Path $StartPicture)) { "no start picture at $StartPicture"; exit 2 }
 
 $pending = @(Get-ChildItem (Join-Path $mainRoot 'Temp\gpu_jobs\pending') -File -ErrorAction SilentlyContinue)
 if ($pending.Count -gt 0 -and -not $IgnorePending) { "$($pending.Count) job(s) are filed for the card (first: $($pending[0].Name)); the queue decides who has it (or pass -IgnorePending, knowingly)"; exit 7 }
@@ -209,7 +247,7 @@ $dirtyBackend = @(git -C $root status --porcelain -- backend 2>$null)
 if ($dirtyBackend.Count -gt 0) { $dirtyBackend | ForEach-Object { "  $_" } }
 
 function Write-Utf8([string]$path, [string]$text) { [IO.File]::WriteAllText($path, $text, (New-Object System.Text.UTF8Encoding($false))) }
-Write-Utf8 "$log\session_info.json" ((@{ tag = $Tag; run_root = $root; head = $head; runner_dirty = $runnerDirty; dirty_files_under_backend = @($dirtyBackend)
+Write-Utf8 "$log\session_info.json" ((@{ tag = $Tag; kind = $(if ($CatalogueOnly) { 'catalogue' } else { 'preset' }); run_root = $root; head = $head; runner_dirty = $runnerDirty; dirty_files_under_backend = @($dirtyBackend)
         ckpts = $CkptsDir; bin = $bin; core_built_from = $builtFrom; core_freshness_exit = $freshExit; core_sources_clean = $coreSourcesClean; free_ram_gb = $freeRamGb
         busiest_processes = @($busiest); build_or_test_running = @($busy); started = (Get-Date -Format 'o') }) | ConvertTo-Json -Depth 4)
 
@@ -221,18 +259,21 @@ if ($infoExit -ne 0 -and -not $AllowDirty) {
     "the judge would refuse this session's own record before a single job ran (the lines above): fix that first, or pass -AllowDirty to look at a run anyway (its receipt will still be refused)"; exit 9
 }
 
-# the start picture (CPU only, before the card is taken)
-if ($StartPicture) {
-    $raw = [IO.File]::ReadAllBytes($StartPicture)
-    $sha = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($raw)).Replace('-', '').ToLower()
-    $picture = [ordered]@{ path = $StartPicture; bytes = $raw.Length; sha256 = $sha }
-} else {
-    $made = & $py $checkPy --picture $picturePath
-    if ($LASTEXITCODE -ne 0) { "the start picture could not be written"; exit 2 }
-    $info = $made | ConvertFrom-Json
-    $picture = [ordered]@{ path = $info.path; bytes = $info.bytes; sha256 = $info.sha256 }
+$picture = $null
+if (-not $CatalogueOnly) {
+    # the start picture (CPU only, before the card is taken)
+    if ($StartPicture) {
+        $raw = [IO.File]::ReadAllBytes($StartPicture)
+        $sha = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($raw)).Replace('-', '').ToLower()
+        $picture = [ordered]@{ path = $StartPicture; bytes = $raw.Length; sha256 = $sha }
+    } else {
+        $made = & $py $checkPy --picture $picturePath
+        if ($LASTEXITCODE -ne 0) { "the start picture could not be written"; exit 2 }
+        $info = $made | ConvertFrom-Json
+        $picture = [ordered]@{ path = $info.path; bytes = $info.bytes; sha256 = $info.sha256 }
+    }
+    "start picture: $($picture.path) ($($picture.bytes) bytes, sha256 $($picture.sha256.Substring(0, 12)))"
 }
-"start picture: $($picture.path) ($($picture.bytes) bytes, sha256 $($picture.sha256.Substring(0, 12)))"
 
 & python $lease status 2>&1 | Out-File "$log\lease_status_before.txt"
 if ($PreflightOnly) {
@@ -240,7 +281,8 @@ if ($PreflightOnly) {
     "--- preflight only: every check before the lease passed; nothing was started and the lease was not taken"
     exit 0
 }
-& python $lease acquire --agent cursor --task "Z-247 preset: fast live proof on wan22 ($Tag)" --min-dedicated-mb 8000 --min-shared-mb 3200 --ttl $LeaseTtlMin
+if ($CatalogueOnly) { $leaseTask = "Z-247 catalogue verdicts, card-free ($Tag)" } else { $leaseTask = "Z-247 preset: fast live proof on wan22 ($Tag)" }
+& python $lease acquire --agent cursor --task $leaseTask --min-dedicated-mb 8000 --min-shared-mb 3200 --ttl $LeaseTtlMin
 if ($LASTEXITCODE -ne 0) { "lease not acquired (exit $LASTEXITCODE): not starting anything"; exit 3 }
 
 # ---- the pieces the legs share. Output inside a function goes to the host: a function's value is what it returns, nothing else.
@@ -286,7 +328,7 @@ try {
     $env:ZETHUS_CKPTS_DIR = $CkptsDir
     $env:TEMP = Join-Path $root 'Temp\native_core'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
     New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
-    $core = Start-Process -FilePath "$bin\zethus-core.exe" -ArgumentList @('serve', '--backend', 'hip', '--plugin-dir', $bin) `
+    $core = Start-Process -FilePath "$bin\zethus-core.exe" -ArgumentList (Get-CoreArgs $bin) `
         -RedirectStandardOutput "$log\core_stdout.log" -RedirectStandardError "$log\core_stderr.log" -PassThru -WindowStyle Hidden
     $env:TEMP = Join-Path $root 'Temp'; $env:TMP = $env:TEMP; $env:TMPDIR = $env:TEMP
     "core pid $($core.Id)"
@@ -328,19 +370,33 @@ try {
 
     # did code the session runs move on the tree while it ran (a landing)? a docs-only commit does not count, and neither does native/: the core
     # this session ran is the binary it started, not the tree's working copy
-    $changedDuring = @(git -C $root diff --name-only $head HEAD -- backend tools/ops/run_generation_test.py 2>$null)
+    if ($CatalogueOnly) { $watched = @('backend') } else { $watched = @('backend', 'tools/ops/run_generation_test.py') }      # the runner is not one of a catalogue session's inputs
+    $changedDuring = @(git -C $root diff --name-only $head HEAD -- @watched 2>$null)
     if ($changedDuring.Count -gt 0) { "files changed on the tree while the session ran: $($changedDuring -join ', ')" }
-    Write-Utf8 "$log\legs.json" (([ordered]@{ schema = 'zethus.preset-session/1'; tag = $Tag; run_root = $root; head = $head; core_built_from = $builtFrom
-            core_freshness_exit = $freshExit; core_sources_clean = $coreSourcesClean; runner_dirty = $runnerDirty; dirty_files_under_backend = @($dirtyBackend); code_changed_during = @($changedDuring)
-            start_picture = $picture; models = [ordered]@{ path = "$log\catalogue.json"; exit = $catalogueExit }; legs = @($legs) }) | ConvertTo-Json -Depth 6)
-    if ($legs.Count -gt 0 -and $legs[$legs.Count - 1].receipt) {
-        "--- preset_check (CPU)"
-        & $py $checkPy --legs "$log\legs.json" --root $root --receipts-dir (Join-Path $root 'outputs\receipts') *> "$log\preset_check.log"
+    if ($CatalogueOnly) {
+        # the catalogue session's record: the judge's names (SESSION_KEYS), the kind that says no runner ran, and where the reads are
+        Write-Utf8 "$log\catalogue_session.json" (([ordered]@{ schema = 'zethus.catalogue-session/1'; kind = 'catalogue'; tag = $Tag; run_root = $root; head = $head; core_built_from = $builtFrom
+                core_freshness_exit = $freshExit; core_sources_clean = $coreSourcesClean; runner_dirty = $runnerDirty; dirty_files_under_backend = @($dirtyBackend); code_changed_during = @($changedDuring)
+                core_backend = 'mock'; models = [ordered]@{ path = "$log\catalogue.json"; exit = $catalogueExit } }) | ConvertTo-Json -Depth 6)
+        "--- catalogue_check (CPU)"
+        & $py $checkPy --catalogue-session "$log\catalogue_session.json" --root $root --receipts-dir (Join-Path $root 'outputs\receipts') *> "$log\catalogue_check.log"
         $checkExit = $LASTEXITCODE
-        Get-Content "$log\preset_check.log" | Select-Object -Last 70
-        "preset_check exit: $checkExit"
+        Get-Content "$log\catalogue_check.log" | Select-Object -Last 40
+        "catalogue_check exit: $checkExit"
         if ($checkExit -ne 0) { $failed = $true }
-    } else { "no job left a receipt: preset_check not run"; $failed = $true }
+    } else {
+        Write-Utf8 "$log\legs.json" (([ordered]@{ schema = 'zethus.preset-session/1'; tag = $Tag; run_root = $root; head = $head; core_built_from = $builtFrom
+                core_freshness_exit = $freshExit; core_sources_clean = $coreSourcesClean; runner_dirty = $runnerDirty; dirty_files_under_backend = @($dirtyBackend); code_changed_during = @($changedDuring)
+                start_picture = $picture; models = [ordered]@{ path = "$log\catalogue.json"; exit = $catalogueExit }; legs = @($legs) }) | ConvertTo-Json -Depth 6)
+        if ($legs.Count -gt 0 -and $legs[$legs.Count - 1].receipt) {
+            "--- preset_check (CPU)"
+            & $py $checkPy --legs "$log\legs.json" --root $root --receipts-dir (Join-Path $root 'outputs\receipts') *> "$log\preset_check.log"
+            $checkExit = $LASTEXITCODE
+            Get-Content "$log\preset_check.log" | Select-Object -Last 70
+            "preset_check exit: $checkExit"
+            if ($checkExit -ne 0) { $failed = $true }
+        } else { "no job left a receipt: preset_check not run"; $failed = $true }
+    }
 }
 finally {
     "--- teardown"
