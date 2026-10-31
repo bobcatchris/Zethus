@@ -213,7 +213,7 @@ def _same_strength(a, b) -> bool:
         return False
 
 
-def lora_checks(requested: list[dict], result: dict) -> list[tuple[str, bool, str]]:
+def lora_checks(requested: list[dict], result: dict, preset_loras: list | None = None) -> list[tuple[str, bool, str]]:
     """The ``--lora`` audit: what a finished job reports about the adapters it was asked to carry.
 
     The request carrying an adapter proves nothing, and the native conformance core echoes every descriptor it is handed
@@ -224,10 +224,17 @@ def lora_checks(requested: list[dict], result: dict) -> list[tuple[str, bool, st
       here. One that was dropped, reordered, re-weighted or padded in fails, with the family's own note quoted.
     * ``adapters[]``, which the native route writes (a legacy run has none and is judged on the list above): an entry per
       requested adapter, in order, at the strength asked, ``applied`` (false only at weight 0), and an applied one with its
-      merge counts: ``applied_modules`` above zero, and ``applied_modules + skipped_modules`` within ``modules``."""
+      merge counts: ``applied_modules`` above zero, and ``applied_modules + skipped_modules`` within ``modules``.
+
+    A request that carried a preset (Z-247) asked for more than its own list: the recipe's adapters lead the
+    attach order (the Z-248 record's ``loras``), so ``preset_loras`` is prefixed to both expectations. The
+    audit loses no strictness - a dropped, reordered, re-weighted or padded adapter still fails, including a
+    recipe adapter at the wrong strength; what stops is counting the recipe's legitimate lead as padding."""
     result = result if isinstance(result, dict) else {}
     features = result.get("features") if isinstance(result.get("features"), dict) else {}
-    want = [(str(r["id"]), float(r["weight"])) for r in requested]
+    recipe = [(str(g["name"]), float(g["strength"])) for g in preset_loras or []
+              if isinstance(g, dict) and g.get("name") is not None and isinstance(g.get("strength"), (int, float))]
+    want = recipe + [(str(r["id"]), float(r["weight"])) for r in requested]
     live = [(n, w) for n, w in want if w != 0.0]
     rows: list[tuple[str, bool, str]] = []
 
@@ -1055,7 +1062,8 @@ async def run(args) -> int:
                   bool(features.get("prompt_enhancer_applied")) and bool(used) and used.strip() != args.prompt.strip(),
                   f"applied {features.get('prompt_enhancer_applied')} | notes {features.get('notes')}")
         if args.lora:
-            for name, ok, detail in lora_checks(payload["loras"], result):
+            record = result.get("preset") if isinstance(result.get("preset"), dict) else {}
+            for name, ok, detail in lora_checks(payload["loras"], result, record.get("loras")):
                 check(name, ok, detail)
     if args.preset:
         # Z-247: both halves of the preset on the receipt - the word this run asked for, and the record the

@@ -118,6 +118,33 @@ def main() -> int:
           R.preset_mismatch(None, rec, "job_failed") != "")
     check("the CLI exposes --preset (Z-247)", "--preset" in help_text)
 
+    # ---- Z-247, the audit half (ZCode-1 14:00): with a preset, the recipe's adapters lead the expectation
+    pair = [{"name": "wan2.2_i2v_A14b_high_noise_lora_rank64_lightx2v_4step_1022.safetensors", "strength": 1.0},
+            {"name": "wan2.2_i2v_A14b_low_noise_lora_rank64_lightx2v_4step_1022.safetensors", "strength": 1.0}]
+    control = {"features": {"loras_applied": pair + [{"name": "user_adapter.safetensors", "strength": 0.7}]}}
+    asked = [{"id": "user_adapter.safetensors", "weight": 0.7}]
+    rows = R.lora_checks(asked, control)
+    check("without the preset's adapters the control reads red (the false red ZCode-1 measured)",
+          rows and not rows[0][1], rows[0][2][:160])
+    rows = R.lora_checks(asked, control, pair)
+    check("with them, the recipe's lead is expected, in order, at its strengths",
+          rows and rows[0][1], rows[0][2][:160])
+    weak_pair = [dict(pair[0], strength=0.5), pair[1]]
+    rows = R.lora_checks(asked, {"features": {"loras_applied": weak_pair + [{"name": "user_adapter.safetensors", "strength": 0.7}]}}, pair)
+    check("a recipe adapter at the wrong strength still fails", rows and not rows[0][1])
+    rows = R.lora_checks(asked, {"features": {"loras_applied": pair}}, pair)
+    check("the user's adapter dropped behind the pair still fails", rows and not rows[0][1])
+    rows = R.lora_checks(asked, {"features": {"loras_applied": pair + [{"name": "user_adapter.safetensors", "strength": 0.7},
+                                                                    {"name": "extra.safetensors", "strength": 1.0}]}}, pair)
+    check("padding behind the merged set still fails", rows and not rows[0][1])
+    native = {"features": dict(control["features"]),
+              "adapters": [{"name": n, "strength": s, "applied": True, "modules": 12, "applied_modules": 12,
+                            "skipped_modules": 0} for n, s in
+                           [(g["name"], g["strength"]) for g in pair] + [("user_adapter.safetensors", 0.7)]]}
+    rows = R.lora_checks(asked, native, pair)
+    check("a native control's adapters[] is judged over the merged set too",
+          len(rows) == 4 and all(ok for _n, ok, _d in rows), str([(n[:40], o) for n, o, _d in rows]))
+
     print(f"\n{len(PASS)} PASS / {len(FAIL)} FAIL")
     if FAIL:
         for n in FAIL:
