@@ -652,10 +652,11 @@ ZT_TEST(h3_family, fasth3_omni_declares_the_checkpoints_own_contract) {
 
 ZT_TEST(h3_family, the_registry_names_what_the_manifest_tools_can_measure) {
   const std::span<const std::string_view> known = known_families();
-  ZT_REQUIRE_EQ(known.size(), 3u);
+  ZT_REQUIRE_EQ(known.size(), 4u);
   ZT_CHECK_EQ(std::string(known[0]), std::string("ltx25_distilled"));
   ZT_CHECK_EQ(std::string(known[1]), std::string("h3_fl2va"));
   ZT_CHECK_EQ(std::string(known[2]), std::string("h3_fasth3_omni"));
+  ZT_CHECK_EQ(std::string(known[3]), std::string("ltx25_uncensored"));
   for (const std::string_view key : known) ZT_CHECK(!family_components(key).empty());
 
   ZT_CHECK_EQ(family_components("ltx25_distilled").size(), 11u);
