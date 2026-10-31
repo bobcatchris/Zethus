@@ -1061,6 +1061,53 @@ def group_e() -> None:
     check("E25 a later window with enough samples is not judged against a first window that has too few (both windows need min_samples)",
           "step_time_drift" not in r.kinds(), str(r.kinds()))
 
+    # the denoise figure names what it measures (Z-247's lesson: on a worker route step_progress is also
+    # the text encoder's layers and the VAE's tiles, and the span runs from the first of those to the last)
+    tl = [{"event": "step_progress", "status": "loading", "phase": "Encoding Text Prompt", "first_s": 1.0, "last_s": 3.0, "n": 7},
+          {"event": "step_progress", "status": "denoising", "phase": "Denoising", "first_s": 10.0, "last_s": 26.0, "n": 4},
+          {"event": "step_progress", "status": "decoding_vae", "phase": "VAE Decoding", "first_s": 30.0, "last_s": 33.0, "n": 3}]
+    raw14 = list(range(100, 114))
+    rec_tl = {"timeline": tl, "timing": {"raw_step_times_ms": raw14, "denoise_span_s": 32.0, "end_to_end_s": 40.0}}
+    val, src = soak.denoise_measurement(rec_tl)
+    check("E26a a worker receipt's denoise figure is the denoising steps only, summed from the raw times",
+          val == float(sum(raw14[7:11])) and src == "timeline_denoising_steps", f"{val} {src}")
+    two_pass = {"timeline": [dict(tl[1], n=2, first_s=10.0), dict(tl[1], n=2, first_s=20.0, phase="Denoising 2/2")],
+                "timing": {"raw_step_times_ms": [10, 20, 30, 40], "denoise_span_s": 9.0}}
+    val, src = soak.denoise_measurement(two_pass)
+    check("E26b two denoising groups (a two-pass model) are summed, not just the first", val == 100.0 and src == "timeline_denoising_steps", f"{val} {src}")
+    val, src = soak.denoise_measurement({"result": {"timing": {"denoise_ms": 4200.0}}, **rec_tl})
+    check("E26c the result's own denoise_ms wins over the timeline", val == 4200.0 and src == "result_denoise_ms", f"{val} {src}")
+    short_raw = {"timeline": tl, "timing": {"raw_step_times_ms": [1, 2, 3], "denoise_span_s": 32.0, "end_to_end_s": 40.0}}
+    val, src = soak.denoise_measurement(short_raw)
+    check("E26d raw times that do not cover every event fall back to the span, named as the span",
+          val == 32000.0 and src == "span_first_event_to_last", f"{val} {src}")
+    val, src = soak.denoise_measurement({"timing": {"end_to_end_s": 40.0}})
+    check("E26e a receipt with neither result timing nor timeline reads end to end, named",
+          val == 40000.0 and src == "end_to_end", f"{val} {src}")
+    val, src = soak.denoise_measurement({})
+    check("E26f a receipt with no timing at all is unmeasured, not zero", val is None and src == "unmeasured", f"{val} {src}")
+    secs = {"timeline": tl, "timing": {"step_times_s": [0.1] * 14, "denoise_span_s": 32.0}}
+    val, src = soak.denoise_measurement(secs)
+    check("E26g without raw times the smoothed series is sliced the same way (seconds to milliseconds)",
+          val == 400.0 and src == "timeline_denoising_steps", f"{val} {src}")
+    mixed = (drive("e26h").soak, None)
+    jobs = [{"workload": "alpha", "ok": True, "finish_s": 1.0, "denoise_ms": 100.0, "denoise_source": "timeline_denoising_steps", "idle_dedicated_mb": None},
+            {"workload": "alpha", "ok": True, "finish_s": 2.0, "denoise_ms": 99999.0, "denoise_source": "end_to_end", "idle_dedicated_mb": None},
+            {"workload": "alpha", "ok": True, "finish_s": 3.0, "denoise_ms": 110.0, "denoise_source": "timeline_denoising_steps", "idle_dedicated_mb": None}]
+    per = mixed[0]._per_workload(jobs)["alpha"]
+    check("E26h a window's series is one measurement: the first source sets it and other-source jobs wait outside",
+          per["median_denoise_ms"] == 105.0 and per["denoise_samples"] == 2 and per["denoise_source"] == "timeline_denoising_steps", str(per))
+    s = mixed[0]
+    win = {"alpha": {"median_denoise_ms": 200.0, "denoise_samples": 1, "median_idle_dedicated_mb": None}}
+    fst = {"alpha": {"median_denoise_ms": 100.0, "denoise_samples": 3, "median_idle_dedicated_mb": None}}
+    found = s._drift(win, fst, 1, {"alpha": 9}, {"alpha": 9})
+    check("E26i drift's min_samples counts measured jobs of the series, not ok jobs (1 sample never judges)",
+          found == [] and "drift_pct_vs_first" not in win["alpha"], str(found))
+    win2 = {"alpha": {"median_denoise_ms": 200.0, "denoise_samples": 3, "median_idle_dedicated_mb": None}}
+    found = s._drift(win2, fst, 1, {"alpha": 9}, {"alpha": 9})
+    check("E26j with enough measured samples the same doubling is flagged",
+          [f["kind"] for f in found] == ["step_time_drift"], str(found))
+
     r = drive("e17", script=failing(3))
     check("E17 a failed job under the abort thresholds ends PASS_WITH_FINDINGS, never PASS", r.final["verdict"] == "PASS_WITH_FINDINGS" and r.final["jobs"]["failed"] == 1)
     r = drive("e18", seconds={"alpha": 400.0, "beta": 400.0})

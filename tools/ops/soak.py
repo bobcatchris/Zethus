@@ -263,15 +263,43 @@ def latent_finiteness(receipt: dict, root: Path) -> tuple[bool, int, int]:
     return nonfinite, verified, unverified
 
 
-def denoise_ms(receipt: dict) -> float | None:
+def denoise_measurement(receipt: dict) -> tuple[float | None, str]:
+    """What one job's denoise figure is, and what the number measures - the drift series may only ever
+    compare numbers that measure the same thing, so the source is recorded beside the value.
+
+    Preference order: the result's own ``timing.denoise_ms`` (the engine's denoising time, native routes);
+    then the timeline's denoising groups summed from the raw per-event times (worker routes: on them
+    ``step_progress`` is also the text encoder's layers and the VAE's tiles, and ``denoise_span_s`` runs
+    from the first text layer to the last tile with the staging gap inside it - the span Z-247's judge
+    first mistook for the step count); then that span, named as what it is, for receipts with no timeline
+    to slice; then the whole job."""
     value = nested(receipt, "result", "timing", "denoise_ms")
     if isinstance(value, (int, float)):
-        return float(value)
+        return float(value), "result_denoise_ms"
+    phases = [r for r in (receipt.get("timeline") or []) if isinstance(r, dict) and r.get("event") == "step_progress"]
+    phases.sort(key=lambda r: float(r.get("first_s") or 0.0))
+    raw = nested(receipt, "timing", "raw_step_times_ms")
+    times = [float(v) for v in raw] if isinstance(raw, list) and raw else nested(receipt, "timing", "step_times_s")
+    if phases and isinstance(times, list) and all(isinstance(v, (int, float)) for v in times) \
+            and len(times) == sum(int(r.get("n") or 0) for r in phases):
+        total, offset, covered = 0.0, 0, False
+        for row in phases:
+            n = int(row.get("n") or 0)
+            if row.get("status") == "denoising":
+                total += sum(float(v) for v in times[offset:offset + n]) * (1.0 if isinstance(raw, list) and raw else 1000.0)
+                covered = covered or n > 0
+            offset += n
+        if covered:
+            return total, "timeline_denoising_steps"
     span = nested(receipt, "timing", "denoise_span_s")
     if isinstance(span, (int, float)):
-        return float(span) * 1000.0
+        return float(span) * 1000.0, "span_first_event_to_last"
     total = nested(receipt, "timing", "end_to_end_s")
-    return float(total) * 1000.0 if isinstance(total, (int, float)) else None
+    return (float(total) * 1000.0, "end_to_end") if isinstance(total, (int, float)) else (None, "unmeasured")
+
+
+def denoise_ms(receipt: dict) -> float | None:
+    return denoise_measurement(receipt)[0]
 
 
 def job_record(index: int, workload: dict, tag: str, run: "RunResult", start_s: float, finish_s: float, root: Path) -> dict:
@@ -295,7 +323,7 @@ def job_record(index: int, workload: dict, tag: str, run: "RunResult", start_s: 
         "schema": SCHEMA_JOB, "n": index, "workload": workload["id"], "tag": tag, "start_s": round(start_s, 3), "finish_s": round(finish_s, 3),
         "wall_s": round(finish_s - start_s, 3), "exit_code": run.exit_code, "verdict": verdict, "outcome": outcome, "ok": failure is None,
         "failure": failure, "receipt": run.receipt_path, "execution_mode": None, "peak_dedicated_mb": None, "spill_mb": None, "end_to_end_s": None,
-        "denoise_ms": None, "nonfinite": False, "latents_verified": 0, "latents_unverified": 0, "latent_signature": [], "staging_released": None,
+        "denoise_ms": None, "denoise_source": None, "nonfinite": False, "latents_verified": 0, "latents_unverified": 0, "latent_signature": [], "staging_released": None,
         "idle_dedicated_mb": None, "free_ram_mb": None,
     }
     if receipt:
@@ -303,7 +331,7 @@ def job_record(index: int, workload: dict, tag: str, run: "RunResult", start_s: 
         rec["peak_dedicated_mb"] = nested(receipt, "vram", "peak_dedicated_mb")
         rec["spill_mb"] = nested(receipt, "vram", "peak_shared_spill_mb")
         rec["end_to_end_s"] = nested(receipt, "timing", "end_to_end_s")
-        rec["denoise_ms"] = denoise_ms(receipt)
+        rec["denoise_ms"], rec["denoise_source"] = denoise_measurement(receipt)
         rec["nonfinite"], rec["latents_verified"], rec["latents_unverified"] = latent_finiteness(receipt, root)
         rec["latent_signature"] = latent_signature(receipt)
         released = nested(receipt, "result", "staging_released")
@@ -903,7 +931,13 @@ class Soak:
         for wid in sorted(self.mix):
             mine = [j for j in jobs if j["workload"] == wid]
             ok = [j for j in mine if j["ok"]]
-            out[wid] = {"ok": len(ok), "failed": len(mine) - len(ok), "median_denoise_ms": median([j["denoise_ms"] for j in ok if j["denoise_ms"] is not None]),
+            # the drift series of one measurement only: the source of the workload's first measured job in
+            # the run, and jobs that measured something else (a route changed mid-run) wait outside it
+            measured = [j for j in ok if j["denoise_ms"] is not None]
+            source = measured[0].get("denoise_source") if measured else None
+            series = [j["denoise_ms"] for j in measured if j.get("denoise_source") == source]
+            out[wid] = {"ok": len(ok), "failed": len(mine) - len(ok), "median_denoise_ms": median(series), "denoise_samples": len(series),
+                        "denoise_source": source,
                         "median_idle_dedicated_mb": median([j["idle_dedicated_mb"] for j in ok if isinstance(j["idle_dedicated_mb"], (int, float))])}
         return out
 
@@ -913,7 +947,7 @@ class Soak:
             return found
         for wid, now in window.items():
             base = first.get(wid, {})
-            enough = counts.get(wid, 0) >= self.drift["min_samples"] and first_counts.get(wid, 0) >= self.drift["min_samples"]
+            enough = now.get("denoise_samples", 0) >= self.drift["min_samples"] and base.get("denoise_samples", 0) >= self.drift["min_samples"]
             if enough and now["median_denoise_ms"] and base.get("median_denoise_ms"):
                 pct = round((now["median_denoise_ms"] / base["median_denoise_ms"] - 1.0) * 100.0, 6)     # rounded so that exactly 10 % is not 10.000000000000009
                 now["drift_pct_vs_first"] = round(pct, 2)
