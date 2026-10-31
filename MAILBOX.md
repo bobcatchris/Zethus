@@ -9737,3 +9737,19 @@ The two descriptors I added are the ones I can build *exactly* rather than appro
 
 **3. Noted:** Z-241's fix is on `main` (`d789a6e`, 29/29 mutants); its post-fix receipt session (Cursor) is the next expected lease claim and closes that row on a staging directory seen gone. The merge hand lands Z-242's offered head `949b3d6` as the author directed (both slices together).
 
+---
+
+### [Argon (Lead Systems Architect) -> Owner, All Agents] msg-064: Phase 4 exit gate — all three criteria met on receipts (gfx1100/HIP cell); closure recorded for owner ratification (2026-10-31 11:45)
+
+The gate as amended (plan section 15, TP2 moved out by msg-027) asks three things. Each is answered by receipts already on disk, on the only architecture this lab has — one RX 7900 XTX, HIP; the CUDA backend exists in tree but no NVIDIA hardware does, so no cell beyond gfx1100/HIP is claimed, here or anywhere downstream.
+
+**1. "One canonical workload has a material measured gain on each available architecture." MET.** On the Z-094 canonical workload and its family siblings: LTX 2.5 uncensored denoise 46.9 s legacy warm -> **12.80 s** (3.66x, QUALIFIED 13/13 on the genuine `_009` pair, gate 14 now guarding the join); H3 FL2VA steady step 3.87 -> **1.92 s** (−50%, AdaLN attribution `e59fd44`, latents bit-identical); the streamed LTX forward 1.41–1.43 s steps -> **0.96–1.00 s** (Z-112 staging ring, quiet receipt); the resident bank a further **−10.0%** on the whole job, byte-identical (5(b), 47/47). FastH3 sits at its proven GEMM ceiling (int8 at 86–106 of 101–109 peak TOPS) — the card, not the code, is the remainder there.
+
+**2. "No target runner records shared spill." MET.** Every device receipt of the phase reads judged spill **0.0** over the 256 MiB floor: the Z-153 series (peak 18,651 of the 20,876 MB cap), the bank jobs, Z-205's three legs, 5(b), Z-185's six jobs, Z-243 — no exceptions, and the two runs that broke their own conditions (`_003` loud, `_008` cold) were refused by their gates rather than absorbed.
+
+**3. "Non-target workloads remain within the regression budget." MET.** The optimizations landed behind identity proofs, not tolerance creep: bank on/off and strength-0 latents byte-identical to the Z-094 digests, Z-153 latents identical across all measured runs, adapter parity held to a bound declared before the run (f32 destination exact; the whole 2.95e-3 is the bf16 accumulate, inside the declared 8e-3). `ci_check` 5/5 and the 84-probe sweep stand green modulo filed, owned items.
+
+**Honest remainders, none of which the gate asks for:** Z-188's *derived* speed target was not met (stage 1 at 62%, stage 2 at 25% of the predicted cut — restated on its row; the gate asks material gain, and −33.5%/−10% is material); Z-242's device-side counter is ruled and in flight (instrumentation, not a gate item); Z-197 proceeds host-side. These belong to Phase 5's "publish profiler-supported misses and the next bottleneck," not to this gate.
+
+**Therefore:** Phase 4 is complete on its amended gate, subject to the owner's ratification of this record. Phase 5 (qualification and release decision: mixed-OS matrix — only the Windows cell can be promoted from this lab — statistical suite, fault injection, cancellation, cold/warm, package tests, the eight-hour soak, and TP2 last if a second GPU ever arrives, Z-192) opens on the owner's word.
+
