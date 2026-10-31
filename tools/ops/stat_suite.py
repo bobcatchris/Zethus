@@ -1237,14 +1237,21 @@ def read_native_routes(path: Path) -> dict:
 # ============================================================================================================ submission
 
 
-def build_job(plan: dict, plan_path: Path, row: dict, python_exe: str, core_bin: Path, base: str, ckpts_dir: str | None) -> dict:
-    """The daemon job for one workload's distribution: one job = one set = one holder."""
+def build_job(plan: dict, plan_path: Path, row: dict, python_exe: str, core_bin: Path, base: str,
+              ckpts_dir: str | None, stamp: str | None = None) -> dict:
+    """The daemon job for one workload's distribution: one job = one set = one holder.
+
+    The set receipt's path is stamped per submission, never just per workload: receipts are tracked evidence in this
+    project now (Z-259, and `outputs/receipts`' byte-for-byte rule), so a rerun must not overwrite the file an earlier
+    claim cites. The same stamp names the scratch directory, so a second attempt never mixes its logs with the first.
+    """
     dist = plan["distribution_id"]
-    job_id = f"stat_{dist}_{row['id']}"
-    out_dir = ROOT / "Temp" / "stat_suite" / dist / row["id"]
+    stamp = stamp or datetime.now().strftime("%Y%m%d-%H%M%S")
+    job_id = f"stat_{dist}_{row['id']}_{stamp}"
+    out_dir = ROOT / "Temp" / "stat_suite" / dist / stamp / row["id"]
     # Absolute, because the daemon's Z-226 preserve step resolves an env-named file against the daemon's own cwd: a
     # relative path here would be found or lost depending on where the daemon was started.
-    set_receipt = str(ROOT / "outputs" / "receipts" / f"{dist}_{row['id']}_set.json")
+    set_receipt = str(ROOT / "outputs" / "receipts" / f"{stamp}_{dist}_{row['id']}_set.json")
     script = ROOT / "tools" / "ops" / "stat_suite.py"
     command = [str(script), "--plan", str(plan_path), "--run", "--workload", row["id"], "--core-bin", str(core_bin),
                "--base", base, "--python", python_exe, "--out", str(out_dir), "--set-receipt", set_receipt]
@@ -1272,8 +1279,11 @@ def submit(plan: dict, plan_path: Path, python_exe: str, core_bin: Path, base: s
     if not rows:
         print("no frozen workload to file: every row is proposed or dropped (freeze the plan at drain end)")
         return EXIT_USAGE
+    # One stamp for the whole submission, so the four sets of a suite share a run id in their paths and the letter that
+    # announces them can name it.
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     for row in rows:
-        job = build_job(plan, plan_path, row, python_exe, core_bin, base, ckpts_dir)
+        job = build_job(plan, plan_path, row, python_exe, core_bin, base, ckpts_dir, stamp=stamp)
         path = pending / f"{job['job_id']}.json"
         path.write_text(json.dumps(job, indent=1) + "\n", encoding="utf-8")
         print(f"[filed] {path.relative_to(ROOT)}  job {job['job_id']}  timeout {job['timeout_s']} s  "
