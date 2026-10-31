@@ -1,21 +1,32 @@
 /**
- * LoRA stack drawer (BOARD Z-031): up to three adapters, each with its own weight, mounted in the inspector deck.
+ * LoRA stack drawer (BOARD Z-031; family filter and search Z-172): up to three adapters, each with its own
+ * weight, mounted in the inspector deck.
  *
  * The rows are a view over `useLoraStore`; the catalogue comes from `useModelStore` and is filtered to what the
  * gateway marks `role: "lora"` (`lib/lora.ts` `loraCatalogue`). A gateway with no LoRA files sends none, and the
  * drawer says exactly that rather than listing checkpoints or scene-embedding adapters that are not stackable.
+ *
+ * The store holds 88 adapters across six folders (`krea2`, `ltx2`, `minimax_h3`, `qwen21`, `wan`, `wan_i2v`), so
+ * the list is narrowed before it is shown: by the active checkpoint's engine family ("This model"), and by a
+ * search over the id and the folder. Both rules live in `lib/lora.ts`; this file holds the two controls. The
+ * scope defaults to "All" on purpose - a drawer that silently hid 79 adapters the first time it opened would look
+ * broken, and the user has no reason yet to trust what it kept.
  */
-import { useMemo } from "react";
-import { Layers, Plus, Trash2 } from "lucide-react";
+import { useMemo, useState } from "react";
+import { Layers, Plus, Search, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
+  LORA_FOLDERS,
   LORA_WEIGHT_MAX,
   LORA_WEIGHT_MIN,
   LORA_WEIGHT_STEP,
   MAX_LORAS,
   describeLoraStack,
+  filterLoras,
   formatLoraWeight,
   loraCatalogue,
+  loraFit,
+  loraFolder,
 } from "@/lib/lora";
 import { useLoraStore } from "@/store/useLoraStore";
 import { useModelStore } from "@/store/useModelStore";
@@ -26,11 +37,32 @@ export function LoraDrawer({ className }: { className?: string }) {
   const remove = useLoraStore((s) => s.remove);
   const setWeight = useLoraStore((s) => s.setWeight);
   const models = useModelStore((s) => s.models);
+  const selectedModelId = useModelStore((s) => s.selectedModelId);
+  const [query, setQuery] = useState("");
+  const [scope, setScope] = useState<"family" | "all">("all");
 
-  const available = useMemo(() => loraCatalogue(models), [models]);
+  const selected = models.find((model) => model.model_id === selectedModelId) ?? null;
+  const family = selected?.engine_family ?? null;
+  const familyName = family;
+  // A family no store folder is made for has nothing to filter on: the scope would hide all 88 and read as
+  // "nothing works here". `filterLoras` makes the same call; the flag is only for the note and the chip's title.
+  const familyKnown =
+    family !== null && Object.values(LORA_FOLDERS).some((list) => list.includes(family));
+
+  const all = useMemo(() => loraCatalogue(models), [models]);
+  const shown = useMemo(
+    () => filterLoras(models, { family, query, scope }),
+    [models, family, query, scope]
+  );
+  const matchingSearch = useMemo(
+    () => filterLoras(models, { family, query, scope: "all" }),
+    [models, family, query]
+  );
   const stacked = new Set(stack.map((entry) => entry.id));
-  const free = available.filter((model) => !stacked.has(model.model_id));
+  const free = shown.filter((model) => !stacked.has(model.model_id));
   const full = stack.length >= MAX_LORAS;
+  // Adapters the scope hides, with the search already applied: the number the "All" chip exists to explain.
+  const hiddenByScope = matchingSearch.length - shown.length;
 
   return (
     <section className={cn("deck-sec", className)} aria-label="LoRA stack">
@@ -40,60 +72,134 @@ export function LoraDrawer({ className }: { className?: string }) {
         <span className="lora-summary">{describeLoraStack(stack)}</span>
       </div>
 
-      {stack.length > 0 && (
-        <div className="lora-rows">
-          {stack.map((entry) => (
-            <div className="lora-row" key={entry.id} data-lora-row={entry.id}>
-              <select
-                className="lora-select"
-                aria-label={`LoRA ${entry.id}`}
-                value={entry.id}
-                onChange={(e) => {
-                  // the select only ever offers a swap to an adapter that is not already stacked
-                  const next = e.target.value;
-                  if (!next || next === entry.id) return;
-                  remove(entry.id);
-                  add(next, entry.weight);
-                }}
-              >
-                <option value={entry.id}>{entry.id}</option>
-                {free.map((model) => (
-                  <option key={model.model_id} value={model.model_id}>
-                    {model.model_id}
-                  </option>
-                ))}
-              </select>
-
-              <div className="lora-weight">
-                <input
-                  type="range"
-                  min={LORA_WEIGHT_MIN}
-                  max={LORA_WEIGHT_MAX}
-                  step={LORA_WEIGHT_STEP}
-                  value={entry.weight}
-                  aria-label={`Weight for ${entry.id}`}
-                  onChange={(e) => setWeight(entry.id, Number(e.target.value))}
-                />
-                <output className={cn("lora-readout", entry.weight === 0 && "muted")} data-lora-weight={entry.id}>
-                  {formatLoraWeight(entry.weight)}
-                </output>
-              </div>
-
+      {all.length > 0 && (
+        <>
+          <div className="lora-tools">
+            <label className="lora-search">
+              <Search className="size-3" aria-hidden="true" />
+              <input
+                type="search"
+                value={query}
+                placeholder="Search LoRAs"
+                aria-label="Search LoRAs"
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </label>
+            <div className="chips" role="radiogroup" aria-label="LoRA scope">
               <button
                 type="button"
-                className="lora-remove"
-                onClick={() => remove(entry.id)}
-                aria-label={`Remove ${entry.id}`}
-                title="Remove this LoRA from the stack"
+                role="radio"
+                aria-checked={scope === "family"}
+                aria-label="LoRAs for this model"
+                title={
+                  familyName === null
+                    ? "The catalogue has not named this checkpoint's family yet"
+                    : `Only the adapters whose store folder is made for ${familyName}; a folder this build has no table entry for is always shown`
+                }
+                onClick={() => setScope("family")}
+                className={cn("tool sm", scope === "family" && "on")}
               >
-                <Trash2 className="size-3.5" />
+                This model
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={scope === "all"}
+                aria-label="All LoRAs"
+                title="Every adapter in the store, whatever its folder"
+                onClick={() => setScope("all")}
+                className={cn("tool sm", scope === "all" && "on")}
+              >
+                All
               </button>
             </div>
-          ))}
+          </div>
+          <p className="lora-scope-note">
+            {shown.length} of {all.length} adapters
+            {hiddenByScope > 0 ? ` · ${hiddenByScope} made for another family` : ""}
+            {scope === "family" && !familyKnown
+              ? ` · no folder is made for ${familyName ?? "this checkpoint"}, so nothing is hidden`
+              : ""}
+          </p>
+        </>
+      )}
+
+      {stack.length > 0 && (
+        <div className="lora-rows">
+          {stack.map((entry) => {
+            const model = models.find((candidate) => candidate.model_id === entry.id) ?? null;
+            const folder = loraFolder(model);
+            const fit = loraFit(model, family);
+            return (
+              <div className="lora-row" key={entry.id} data-lora-row={entry.id}>
+                <div className="lora-pick">
+                  <select
+                    className="lora-select"
+                    aria-label={`LoRA ${entry.id}`}
+                    value={entry.id}
+                    onChange={(e) => {
+                      // the select only ever offers a swap to an adapter that is not already stacked
+                      const next = e.target.value;
+                      if (!next || next === entry.id) return;
+                      remove(entry.id);
+                      add(next, entry.weight);
+                    }}
+                  >
+                    <option value={entry.id}>{entry.id}</option>
+                    {free.map((candidate) => (
+                      <option key={candidate.model_id} value={candidate.model_id}>
+                        {candidate.model_id}
+                      </option>
+                    ))}
+                  </select>
+                  {folder !== null && (
+                    <span
+                      className={cn("lora-tag", fit === "other" && "foreign")}
+                      data-lora-folder={folder}
+                      title={
+                        fit === "other"
+                          ? `From the ${folder} folder, which is not made for ${familyName ?? "this checkpoint"}`
+                          : fit === "unknown"
+                            ? `From the ${folder} folder; this build has no family table entry for it, so it is never filtered out`
+                            : `From the ${folder} folder, made for ${familyName}`
+                      }
+                    >
+                      {folder}
+                    </span>
+                  )}
+                </div>
+
+                <div className="lora-weight">
+                  <input
+                    type="range"
+                    min={LORA_WEIGHT_MIN}
+                    max={LORA_WEIGHT_MAX}
+                    step={LORA_WEIGHT_STEP}
+                    value={entry.weight}
+                    aria-label={`Weight for ${entry.id}`}
+                    onChange={(e) => setWeight(entry.id, Number(e.target.value))}
+                  />
+                  <output className={cn("lora-readout", entry.weight === 0 && "muted")} data-lora-weight={entry.id}>
+                    {formatLoraWeight(entry.weight)}
+                  </output>
+                </div>
+
+                <button
+                  type="button"
+                  className="lora-remove"
+                  onClick={() => remove(entry.id)}
+                  aria-label={`Remove ${entry.id}`}
+                  title="Remove this LoRA from the stack"
+                >
+                  <Trash2 className="size-3.5" />
+                </button>
+              </div>
+            );
+          })}
         </div>
       )}
 
-      {available.length === 0 ? (
+      {all.length === 0 ? (
         <p className="lora-note">
           No LoRA files in the catalogue. The gateway lists an adapter with <code>role: "lora"</code> once one is
           in the weights folder; until then there is nothing to stack.
@@ -112,8 +218,10 @@ export function LoraDrawer({ className }: { className?: string }) {
               full
                 ? `The engine stacks at most ${MAX_LORAS} LoRAs`
                 : free.length === 0
-                  ? "Every installed LoRA is already stacked"
-                  : "Add a LoRA to the stack"
+                  ? query.trim() !== ""
+                    ? "No adapter in scope matches that search"
+                    : "Every adapter in scope is already stacked"
+                  : "Add the first adapter in the list"
             }
           >
             <Plus className="size-3.5" aria-hidden="true" />

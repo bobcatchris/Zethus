@@ -62,6 +62,94 @@ export function loraCatalogue(models: readonly ModelInfo[]): ModelInfo[] {
     .sort((a, b) => a.model_id.localeCompare(b.model_id));
 }
 
+/**
+ * The store's own folder for an adapter: `loras/<folder>/<file>` -> `<folder>`.
+ *
+ * The gateway publishes a LoRA with `engine_family: null` (engine_bridge.py:696-698 - a LoRA is not a pipeline),
+ * so the folder is the only family fact the catalogue actually carries. It is the store's own layout, not a guess
+ * from a file name: `loras/krea2/...`, `loras/ltx2/...`, `loras/minimax_h3/...`. A file sitting directly in
+ * `loras/` has no folder and is therefore never filtered out.
+ */
+export function loraFolder(model: ModelInfo | null | undefined): string | null {
+  if (!isLoraModel(model)) return null;
+  const parts = (model?.relative_path ?? "").split("/").filter((part) => part.length > 0);
+  if (parts.length < 3) return null;
+  const root = parts[0].toLowerCase();
+  if (root !== "loras" && root !== "lora") return null;
+  return parts[1].toLowerCase();
+}
+
+/**
+ * Which engine families each store folder's adapters are made for.
+ *
+ * This table is the one place a folder name is turned into engine families, and it is deliberately explicit
+ * rather than a prefix match: `ltx2` would prefix-match `ltx25_distilled` but `minimax_h3` shares no prefix with
+ * `h3_fl2va`, and a rule that works for one and not the other is worse than six lines. A folder that is not
+ * listed here is *unknown*, and unknown adapters are always shown - hiding an adapter this build has no opinion
+ * about would be a worse failure than showing one that does not apply.
+ */
+export const LORA_FOLDERS: Readonly<Record<string, readonly string[]>> = {
+  krea2: ["krea_noct"],
+  ltx2: ["ltx23_distilled", "ltx23_uncensored", "ltx25_distilled", "ltx25_uncensored"],
+  minimax_h3: ["h3_eros", "h3_fl2va", "h3_fasth3_omni"],
+  qwen21: ["qwen21_base", "qwen21_turbo"],
+  wan: ["wan22"],
+  wan_i2v: ["wan22"],
+};
+
+/** How an adapter stands to the model on screen: made for it, unknown, or made for another family. */
+export type LoraFit = "family" | "unknown" | "other";
+
+export function loraFit(
+  model: ModelInfo | null | undefined,
+  family: string | null | undefined
+): LoraFit {
+  const folder = loraFolder(model);
+  if (folder === null) return "unknown";
+  if (family === null || family === undefined || family === "") return "unknown";
+  const families = LORA_FOLDERS[folder];
+  if (families === undefined) return "unknown";
+  return families.includes(family) ? "family" : "other";
+}
+
+/** What the drawer is asked to show. */
+export interface LoraFilter {
+  /** The selected checkpoint's engine family; null while the catalogue has not named one. */
+  family?: string | null;
+  /** Free text: every whitespace-separated term must appear in the id or the folder. */
+  query?: string;
+  /** "family" hides adapters made for another family; "all" shows everything the store holds. */
+  scope?: "family" | "all";
+}
+
+/**
+ * The adapters the drawer offers. The scope narrows to the active family (unknown adapters stay: see
+ * `LORA_FOLDERS`), the query narrows further, and the result keeps the catalogue's A-Z order so a chip does not
+ * move when a filter changes. Matching is case-insensitive and on the id *and* the folder, because "krea" is how
+ * a person refers to the four adapters whose ids all start with `krea2_`.
+ */
+export function filterLoras(
+  models: readonly ModelInfo[],
+  filter: LoraFilter = {}
+): ModelInfo[] {
+  const scope = filter.scope ?? "all";
+  const family = filter.family ?? null;
+  // The scope only hides where the table has an opinion. A family no folder is made for (`sulphur` today: the
+  // store has no folder for it) would otherwise show "0 of 88", which reads as "nothing works here" rather than
+  // "this build has nothing to say about that family".
+  const known = family !== null && Object.values(LORA_FOLDERS).some((list) => list.includes(family));
+  const terms = (filter.query ?? "")
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((term) => term.length > 0);
+  return loraCatalogue(models).filter((model) => {
+    if (scope === "family" && known && loraFit(model, family) === "other") return false;
+    if (terms.length === 0) return true;
+    const haystack = `${model.model_id} ${loraFolder(model) ?? ""}`.toLowerCase();
+    return terms.every((term) => haystack.includes(term));
+  });
+}
+
 /** The stack with `id` added at the end, or unchanged when it is already there or the stack is full. */
 export function addLora(stack: readonly LoraStackEntry[], id: string, weight = 1): LoraStackEntry[] {
   const clean = (id ?? "").trim();

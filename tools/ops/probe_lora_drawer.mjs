@@ -230,6 +230,96 @@ check("a call that says nothing leaves it out too", !("loras" in body));
 body = await send({ loras: [{ id: "aa-detail", weight: 2 }] });
 check("one adapter is still an array", Array.isArray(body.loras) && body.loras.length === 1, show(body.loras));
 
+// -- 8. Z-172: the family filter, the search, and the range the wire actually accepts ----------------------------
+console.log("\n# family filter and search (Z-172)");
+const {
+  LORA_FOLDERS, filterLoras, loraFit, loraFolder,
+} = first;
+
+// A LoRA's family fact is the store's own folder: the gateway publishes every adapter with engine_family null
+// (engine_bridge.py:696-698), so relative_path is all there is to go on.
+const loraIn = (id, folder) => ({
+  model_id: id, file: `${id}.safetensors`, family: "loras", quant: "bf16", size_gb: 1,
+  relative_path: `loras/${folder}/${id}.safetensors`, role: "lora", engine_family: null,
+});
+const mixed = [
+  loraIn("krea2_general_edit_v2", "krea2"),
+  loraIn("wan2.2_i2v_A14b_high_noise", "wan_i2v"),
+  loraIn("minimax_h3_detail", "minimax_h3"),
+  loraIn("mystery_adapter", "some_new_folder"),
+  { ...loraIn("loose_adapter", "loras"), relative_path: "loras/loose_adapter.safetensors" },
+];
+
+check("the folder is the store's own path segment", loraFolder(mixed[0]) === "krea2" && loraFolder(mixed[1]) === "wan_i2v");
+check("an adapter sitting directly in loras/ has no folder", loraFolder(mixed[4]) === null);
+check("a checkpoint has no folder", loraFolder(catalogue[2]) === null);
+
+// The table has to name the six folders the store actually holds, and every family it names has to be a family
+// the engine really has - otherwise the filter would quietly hide adapters under a typo'd key.
+const bridgeSrc = fs.readFileSync(path.join(root, "backend", "app", "engine", "engine_bridge.py"), "utf8");
+const tableFolders = Object.keys(LORA_FOLDERS).sort();
+check(
+  "the table covers exactly the folders the store holds",
+  same(tableFolders, ["krea2", "ltx2", "minimax_h3", "qwen21", "wan", "wan_i2v"]),
+  show(tableFolders)
+);
+const namedFamilies = [...new Set(Object.values(LORA_FOLDERS).flat())].sort();
+const missing = namedFamilies.filter((family) => !new RegExp(`"${family}"\\s*:`).test(bridgeSrc));
+check("every family the table names is a real engine family", missing.length === 0, show(missing));
+
+check("an adapter from the model's own folder is 'family'", loraFit(mixed[0], "krea_noct") === "family");
+check("an adapter from another family's folder is 'other'", loraFit(mixed[0], "wan22") === "other");
+check("a folder the table does not list is 'unknown', never 'other'", loraFit(mixed[3], "wan22") === "unknown");
+check("an adapter with no folder is 'unknown'", loraFit(mixed[4], "wan22") === "unknown");
+check("no selected family means nothing is filtered", loraFit(mixed[0], null) === "unknown");
+
+check("scope all offers every adapter, A-Z", filterLoras(mixed, { scope: "all" }).length === 5);
+check(
+  "scope family hides another family's adapters but keeps the unknown ones",
+  same(filterLoras(mixed, { family: "wan22", scope: "family" }).map((m) => m.model_id),
+    ["loose_adapter", "mystery_adapter", "wan2.2_i2v_A14b_high_noise"]),
+  show(filterLoras(mixed, { family: "wan22", scope: "family" }).map((m) => m.model_id))
+);
+check(
+  "the H3 adapters are found by the H3 families",
+  filterLoras(mixed, { family: "h3_fl2va", scope: "family" }).some((m) => m.model_id === "minimax_h3_detail")
+);
+check("search matches the id", same(filterLoras(mixed, { query: "krea" }).map((m) => m.model_id), ["krea2_general_edit_v2"]));
+check("search matches the folder as well as the id", filterLoras(mixed, { query: "minimax" }).length === 1);
+check("search is case-insensitive", filterLoras(mixed, { query: "MYSTERY" }).length === 1);
+check(
+  "every term has to match (AND, not OR)",
+  filterLoras(mixed, { query: "wan noise" }).length === 1 && filterLoras(mixed, { query: "wan krea" }).length === 0,
+  show(filterLoras(mixed, { query: "wan noise" }).map((m) => m.model_id))
+);
+check("a blank query filters nothing", filterLoras(mixed, { query: "   " }).length === 5);
+check(
+  "the scope and the search compose",
+  filterLoras(mixed, { family: "wan22", scope: "family", query: "wan" }).length === 1
+);
+check(
+  "a family no folder is made for is not filtered to nothing (sulphur has no folder in the store)",
+  filterLoras(mixed, { family: "sulphur", scope: "family" }).length === 5,
+  show(filterLoras(mixed, { family: "sulphur", scope: "family" }).map((m) => m.model_id))
+);
+
+// The ticket asked for -2 … 2. The gateway refuses anything below -1 (engine_bridge.py LORA_STRENGTH_RANGE), so
+// the slider's floor is the wire's floor: a control that offers a value the request rejects is the class of bug
+// Z-152, Z-156, Z-158 and Z-163 were. Pinned against the backend's own constant rather than restated here.
+const range = /LORA_STRENGTH_RANGE\s*=\s*\(([^)]*)\)/.exec(bridgeSrc);
+const wireRange = range ? range[1].split(",").map((v) => Number(v.trim())) : null;
+check(
+  "the slider's range is the gateway's own LORA_STRENGTH_RANGE",
+  wireRange !== null && wireRange[0] === LORA_WEIGHT_MIN && wireRange[1] === LORA_WEIGHT_MAX,
+  `wire=${show(wireRange)} ui=[${LORA_WEIGHT_MIN}, ${LORA_WEIGHT_MAX}]`
+);
+
+const drawerSrc = fs.readFileSync(path.join(frontend, "src", "components", "inspector", "LoraDrawer.tsx"), "utf8");
+check("the drawer has a search field", /aria-label="Search LoRAs"/.test(drawerSrc));
+check("the drawer has a scope toggle", /aria-label="LoRA scope"/.test(drawerSrc) && /aria-label="All LoRAs"/.test(drawerSrc));
+check("each stacked adapter shows the folder it came from", /data-lora-folder=\{folder\}/.test(drawerSrc));
+check("the drawer's rules come from lib/lora.ts, not from inline copies", /filterLoras\(models, \{ family, query, scope \}\)/.test(drawerSrc));
+
 console.log();
 console.log(failures === 0 ? "node probe: all pass" : `node probe: ${failures} FAILED`);
 console.log(`(${passes} passed, ${failures} failed)`);
