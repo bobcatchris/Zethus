@@ -175,6 +175,12 @@ def _diagnostic_route(manifest: dict, family: str | None) -> dict | None:
 # The negotiation is cached so a legacy job never pays a pipe connect per dispatch,
 # while a health poll (every ~10 s) still sees a state at most CORE_CAPS_TTL_S old.
 CORE_CAPS_TTL_S = 5.0
+# Z-202: a FAILED read is served for the same window. Before, only a successful read
+# was cached, so every family summary in a catalogue scan (15 families, one synchronous
+# connect each, ~264 ms of named-pipe wait here) paid the full pipe wait again - 4.0 s
+# of event loop per GET /api/v1/models with no core running. One failed read now
+# serves the whole scan.
+CORE_CAPS_NEG_TTL_S = 5.0
 _core_caps_cache: dict = {"at": 0.0, "capabilities": None}
 
 
@@ -205,13 +211,20 @@ def connected_core_capabilities(timeout_s: float = 0.5, *, refresh: bool = False
     """The connected core's advertised capabilities, or None when nothing answers.
 
     TTL-cached (default CORE_CAPS_TTL_S): the dispatch seam calls it per job and
-    health per poll, and neither should open a pipe connection every time."""
+    health per poll, and neither should open a pipe connection every time. A failed
+    read (no core answering) is cached for CORE_CAPS_NEG_TTL_S under the same rule -
+    "no core" is an answer, and re-asking it 15 times per catalogue read was the
+    event-loop stall of Z-202."""
     global _core_caps_cache
     now = time.monotonic()
     ttl = CORE_CAPS_TTL_S if ttl_s is None else ttl_s
-    if not refresh and _core_caps_cache["capabilities"] is not None \
-            and (now - _core_caps_cache["at"]) < ttl:
-        return _core_caps_cache["capabilities"]
+    age = now - _core_caps_cache["at"]
+    if not refresh and _core_caps_cache["at"] > 0:
+        cached = _core_caps_cache["capabilities"]
+        if cached is not None and age < ttl:
+            return cached
+        if cached is None and age < CORE_CAPS_NEG_TTL_S:
+            return None
     capabilities = None
     try:
         from .native_client import ZethusCoreClient

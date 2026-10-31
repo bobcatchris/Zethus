@@ -142,6 +142,50 @@ def main() -> int:
           json.dumps(h3.get("defaults", {})))
 
     section_step_cache()
+    # --- Z-202: a no-core catalogue scan is served from the failed-read cache -----------
+    # With no pipe present, the OLD connected_core_capabilities re-connected (and slept
+    # ~264 ms) once per family summary - 4.0 s of event loop per GET /api/v1/models.
+    # The negative-TTL cache serves one failed read for the whole scan.
+    from app.engine.ipc import native_client, protocol as ipcp, routing
+
+    routing._core_caps_cache = {"at": 0.0, "capabilities": None}
+    connect_calls = []
+    real_client = native_client.ZethusCoreClient
+
+    class _NoCoreClient:
+        @classmethod
+        def connect(cls, **kwargs):
+            connect_calls.append(1)
+            time.sleep(0.05)                       # a fraction of the real pipe wait
+            raise ipcp.NativeCoreUnavailable("no core (probe)")
+
+    native_client.ZethusCoreClient = _NoCoreClient
+    base = os.environ.get("ZETHUS_CORE_PIPE_BASE", "")
+    os.environ["ZETHUS_CORE_PIPE_BASE"] = "zethus-z202-none"
+    try:
+        started_scan = time.perf_counter()
+        for key in catalog:
+            engine_bridge._route_summary(key)
+        scan_s = time.perf_counter() - started_scan
+        check("a no-core catalogue scan costs under 0.5 s (one failed read serves it)",
+              scan_s < 0.5 and len(connect_calls) == 1,
+              f"{scan_s:.3f} s, {len(connect_calls)} connect(s) for {len(catalog)} families")
+        before = len(connect_calls)
+        engine_bridge._route_summary(next(iter(catalog)))
+        check("reads inside the negative window are served, not re-connected",
+              len(connect_calls) == before,
+              f"{len(connect_calls)} connects after another read")
+        served = routing.connected_core_capabilities()
+        check("connected_core_capabilities answers None from the negative cache",
+              served is None and len(connect_calls) == before)
+    finally:
+        native_client.ZethusCoreClient = real_client
+        if base:
+            os.environ["ZETHUS_CORE_PIPE_BASE"] = base
+        else:
+            os.environ.pop("ZETHUS_CORE_PIPE_BASE", None)
+        routing._core_caps_cache = {"at": 0.0, "capabilities": None}
+
     failed = [r for r in results if not r["pass"]]
     receipts = ROOT / "outputs" / "receipts"
     receipts.mkdir(parents=True, exist_ok=True)
