@@ -295,6 +295,50 @@ def main() -> int:
     check("E0 the door bounds frames (0-2048), scratch_mb (0-8192) and denoising_strength (0-1), NaN included",
           not bad, "; ".join(bad[:5]) or "every out-of-range value 422s, every in-range value passes")
 
+    # --- E0b (Z-246, QA's half): the door's grammar for resolution, one step across every bound --------
+    # The author's probe (probe_resolution_door) proves the grammar on its own strings; this table pins the
+    # bounds themselves the way the E0 float table does - one representable step across each edge, so a bound
+    # moved by one step (64->48, 4096->4112, step 16->8 or 32) cannot stay green.
+    res_bad = []
+    for value in ("720p", "abc", "1280x", "x720", "0x0", "-5x-5", "99999x99999", "83 2x480", "1e3x480",
+                  "832,480", "", "  ", "832x480p", "0x480", "832x0", None,
+                  "48x480", "832x48", "4112x480", "832x4112",
+                  "65x480", "832x65", "80x481", "72x480", "832x72", "832x480x1", "832xx480", "832.0x480", "+832x480"):
+        try:
+            GR(model_id="m", prompt="p", resolution=value)
+            res_bad.append(f"resolution={value!r} accepted")
+        except Exception:                                          # noqa: BLE001
+            pass
+    for value, want in (("64x64", "64x64"), ("4096x4096", "4096x4096"), ("80x80", "80x80"),
+                        ("832x480", "832x480"), ("1280X720", "1280x720"), (" 1280 x 720 ", "1280x720"),
+                        ("1024x1024", "1024x1024"), ("064x064", "64x64")):
+        try:
+            got = GR(model_id="m", prompt="p", resolution=value).resolution
+            if got != want:
+                res_bad.append(f"resolution={value!r} normalised to {got!r}, want {want!r}")
+        except Exception as exc:                                   # noqa: BLE001
+            res_bad.append(f"resolution={value!r} refused ({exc})")
+    # a repaint is sized by its base picture: the step is not imposed, the grammar and the bounds still are
+    try:
+        got = GR(model_id="m", prompt="p", resolution="1000x667", mask_png="data:,").resolution
+        if got != "1000x667":
+            res_bad.append(f"repaint 1000x667 normalised to {got!r}")
+    except Exception as exc:                                       # noqa: BLE001
+        res_bad.append(f"repaint 1000x667 refused ({exc})")
+    for value in ("720p", "0x0", "4112x480", "48x480"):
+        try:
+            GR(model_id="m", prompt="p", resolution=value, mask_png="data:,")
+            res_bad.append(f"repaint resolution={value!r} accepted")
+        except Exception:                                          # noqa: BLE001
+            pass
+    try:
+        GR(model_id="m", prompt="p", resolution="1000x667")
+        res_bad.append("a plain generate at 1000x667 accepted (the step is real where the field sizes the job)")
+    except Exception:                                              # noqa: BLE001
+        pass
+    check("E0b the door reads resolution under one grammar (WxH, 64..4096 a side, step 16; step not imposed on a repaint)",
+          not res_bad, "; ".join(res_bad[:5]) or "every bound pinned one step across, on both sides")
+
     # --- E. observations: input the two routes treat differently -------------------------------------------
     print("\n# E. observations (on record, not failures)")
     try:
