@@ -37,6 +37,10 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 os.environ.pop("ZETHUS_FORCE_ROUTE", None)
+# this probe pins the encode path (the encoder sees the condition frames); the Z-185
+# prompt-hash text cache would serve a second run of the same fixed prompt from the
+# cache and skip the encode entirely - opt this probe out (ZETHUS_TEXT_CACHE=off)
+os.environ["ZETHUS_TEXT_CACHE"] = "off"
 
 try:
     sys.stdout.reconfigure(errors="backslashreplace")

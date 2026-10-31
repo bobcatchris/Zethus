@@ -2475,13 +2475,33 @@ def _text_cache_key(family: str, prompt: str, negative: str, camera_motion: str 
 
 def _link_or_copy(src, dst) -> None:
     """A same-volume hard link when the filesystem allows it (instant, and the cache
-    survives the job staging dir's cleanup because it holds the other link), else a copy."""
+    survives the job staging dir's cleanup because it holds the other link), else a copy.
+    A freshly written file can sit in an exclusive-open window for a moment (Windows
+    real-time scanning holds new files briefly): both paths retry a sharing violation
+    with a short backoff, because losing that race costs a pointless re-encode."""
     import shutil
+    import time
     dst = str(dst)
-    try:
-        os.link(str(src), dst)
-    except OSError:
-        shutil.copy2(str(src), dst)
+    last: Exception = OSError("_link_or_copy did not run")
+    for attempt in range(4):
+        try:
+            os.link(str(src), dst)
+            return
+        except FileExistsError:
+            break                                   # refresh an existing copy below
+        except OSError as exc:
+            last = exc
+            time.sleep(0.05 * (attempt + 1))
+    for attempt in range(4):
+        try:
+            if os.path.exists(dst):
+                os.remove(dst)                      # a hard link: only this entry goes
+            shutil.copy2(str(src), dst)
+            return
+        except OSError as exc:
+            last = exc
+            time.sleep(0.05 * (attempt + 1))
+    raise last
 
 
 def _text_cache_load(cache_dir, staging_dir, required, optional=()) -> dict | None:
@@ -2735,12 +2755,18 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
     note = None if emit is None else (lambda message: emit({"event": "model_load",
                                                             "job_id": job_id, "phase": message}))
     clock = _PrestageClock()
-    # the cache key (Z-185 commit 2): everything the staged text bytes depend on, and
-    # nothing else - prompt, negative, camera motion; the family and the staging layout
-    # version ride in the entry's own meta. A hit links the cached files into the job's
-    # staging dir and skips the encoder entirely (seed sweeps become pre-stage-free).
+    # Z-185 commit 3: the negative is only real when the run applies guidance > 1.0 - at
+    # guidance 1.0 (every LTX distilled / uncensored family and both H3 hybrids) the
+    # classifier-free-guidance branch never reads it, so encoding it is a whole second
+    # encoder pass wasted (fp32 [tokens, 3840, 49], ~770 MB staged, plus the second
+    # standalone encode). None/0 cfg is Z-184's "no opinion" -> the family's own.
+    effective_negative = "" if _effective_guidance(job, family) <= 1.0 \
+        else (job.get("negative_prompt") or "")
+    # the cache key (Z-185 commit 2) rides the EFFECTIVE negative: two guidance-1.0 jobs
+    # that differ only in an unread negative share one entry, and a guidance-3.5 job
+    # with the same prompt gets its own (its staged bytes really do include the pass)
     cache_on = _text_cache_enabled()
-    cache_key = _text_cache_key(family, job.get("prompt") or "", job.get("negative_prompt") or "",
+    cache_key = _text_cache_key(family, job.get("prompt") or "", effective_negative,
                                 job.get("camera_motion") or "")
     cache_dir = _text_cache_dir(root, family, cache_key)
     cached = (_text_cache_load(cache_dir, directory, ("text_hidden_states",),
@@ -2762,7 +2788,10 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
             note(f"hybrid: staged text cache HIT {cache_key} (encoder skipped)")
     else:
         with clock.span("encode"):
-            states = (encode or _encode_text_hidden_states_worker)(job, note)
+            # the encoder sees the EFFECTIVE negative (commit 3): empty at guidance 1.0,
+            # so both real encoder paths skip their second pass entirely
+            states = (encode or _encode_text_hidden_states_worker)(
+                {**job, "negative_prompt": effective_negative}, note)
         # the encoder's own load share, when the real path reported one (an injected probe
         # encoder does not; the span above still names the whole encode wall)
         reported_load = states.pop("encoder_load_ms", None)
