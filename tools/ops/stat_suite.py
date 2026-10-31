@@ -1139,6 +1139,13 @@ class StatSuite:
         self.receipts_root = receipts_root
         self.write = write
         self.rows = rows_by_id(plan)
+        self._interpreter: dict | None = None
+
+    def stack_interpreter(self) -> dict:
+        """The stack's interpreter, read once per set (the read imports torch, so it is not repeated)."""
+        if self._interpreter is None:
+            self._interpreter = self.env.stack.interpreter_info() if hasattr(self.env.stack, "interpreter_info") else {}
+        return self._interpreter
 
     # ------------------------------------------------------------------ preflight
     def preflight(self, row: dict, native_routes: dict | None = None, config_values: dict | None = None) -> list[Check]:
@@ -1228,9 +1235,9 @@ class StatSuite:
             checks.append(check("the runner offers every flag this suite sends", None,
                                 f"no {runner_script} in this tree (a fake environment), so the contract is not checked here"))
         if hasattr(self.env.stack, "interpreter_info"):
-            checks.append(stack_interpreter_check(self.env.stack.interpreter_info()))
+            checks.append(stack_interpreter_check(self.stack_interpreter()))
         else:
-            checks.append(check("the stack's interpreter carries torch", None, "a fake stack names no interpreter"))
+            checks.append(check("the stack's interpreter carries a HIP build of torch", None, "a fake stack names no interpreter"))
         return checks
 
     # ------------------------------------------------------------------ one set
@@ -1343,6 +1350,7 @@ class StatSuite:
             "verdict": judged["verdict"], "checks": [dataclasses.asdict(c) for c in judged["checks"]],
             "reasons": judged["reasons"], "stats": judged["stats"],
             "conditions": conditions, "stack": stack_detail, "abort": abort,
+            "stack_interpreter": self.stack_interpreter(),
             "core": env.stack.core_info() if hasattr(env.stack, "core_info") else {},
             "attribution": attribution(env.root),
             "route": route_attribution,

@@ -842,6 +842,24 @@ def real_tree() -> None:
           not list((ROOT / "Temp" / "gpu_jobs" / "pending").glob("stat_*.json")) if (ROOT / "Temp" / "gpu_jobs" / "pending").is_dir() else True,
           "0 stat jobs in Temp/gpu_jobs/pending")
 
+    # The stack interpreter: the check requires HIP, not merely torch - a CPU build measures a different engine. Three
+    # shapes by hand, then one real read of whichever interpreter this probe runs under (and the verdict must agree).
+    check("a CPU build of torch is refused as a stack interpreter (torch 2.13.0+cpu, HIP None)",
+          S.stack_interpreter_check({"path": "x", "torch": "2.13.0+cpu", "hip": None, "error": None}).ok is False
+          and "CPU build" in S.stack_interpreter_check({"path": "x", "torch": "2.13.0+cpu", "hip": None, "error": None}).detail,
+          S.stack_interpreter_check({"path": "x", "torch": "2.13.0+cpu", "hip": None, "error": None}).detail[:140])
+    check("a ROCm build is accepted and both versions are on the record",
+          S.stack_interpreter_check({"path": "x", "torch": "2.12.0a0+rocm7.13", "hip": "7.2.0"}).ok is True,
+          S.stack_interpreter_check({"path": "x", "torch": "2.12.0a0+rocm7.13", "hip": "7.2.0"}).detail)
+    check("an interpreter that does not exist is refused by name",
+          S.stack_interpreter_check({"path": "x", "error": "no such interpreter"}).ok is False,
+          "named")
+    real_interp = S.stack_interpreter_info(sys.executable)
+    real_verdict = S.stack_interpreter_check(real_interp)
+    check("the real read of this probe's interpreter agrees with its own verdict",
+          real_verdict.ok is bool(real_interp.get("torch") and real_interp.get("hip")) if not real_interp.get("error") else real_verdict.ok is False,
+          f"{real_interp.get('torch')} / HIP {real_interp.get('hip')} -> {'accepted' if real_verdict.ok else 'refused'}")
+
     # The suite must never take the lease itself: the daemon grants it, the suite only reads the flag (msg-035).
     source = (ROOT / "tools" / "ops" / "stat_suite.py").read_text(encoding="utf-8")
     check("the suite never takes a lease of its own (no gpu_lease call, no acquire)",
