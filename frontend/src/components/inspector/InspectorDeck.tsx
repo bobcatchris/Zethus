@@ -48,7 +48,14 @@ import { PresetManager } from "@/components/inspector/PresetManager";
 import { applyPreset, captureConfig, type UserPreset } from "@/lib/presets";
 import { rackPayload } from "@/lib/conditioning";
 import { startFrameFor } from "@/lib/startFrame";
-import { cfgForRequest, cfgReadout, recipeReadout, stepsForRequest, stepsReadout } from "@/lib/samplingChoice";
+import {
+  cfgForRequest,
+  cfgReadout,
+  presetForRequest,
+  recipeReadout,
+  stepsForRequest,
+  stepsReadout,
+} from "@/lib/samplingChoice";
 import { AddPhotoButton } from "@/components/stage/AddPhotoButton";
 import {
   clipChoice,
@@ -249,6 +256,9 @@ export function InspectorDeck({
   const setSeed = useSettingsStore((s) => s.setSeed);
   const seedLocked = useSettingsStore((s) => s.seedLocked);
   const setSeedLocked = useSettingsStore((s) => s.setSeedLocked);
+  // The Studio mode (Z-187/D4): the gateway expands it server-side, so the Studio holds the name, never the recipe
+  const studioPreset = useSettingsStore((s) => s.studioPreset);
+  const setStudioPreset = useSettingsStore((s) => s.setStudioPreset);
   const negativePrompt = useSettingsStore((s) => s.negativePrompt);
   const setNegativePrompt = useSettingsStore((s) => s.setNegativePrompt);
 
@@ -485,6 +495,12 @@ export function InspectorDeck({
   // The sampler and shift the family runs with, printed only where the legacy route really passes them
   // (`engine_bridge.py:1887`/`:1916`); on a native/hybrid checkpoint the core's own pipeline owns them.
   const recipeShown = recipeReadout(familyRecipe, coreSampling !== null);
+  // The modes this family publishes, and the one this run asks for (Z-187/D4). A family with no `fast` recipe gets
+  // no control at all rather than a one-choice row, and the choice is re-resolved against the family on every
+  // render: a mode picked for Wan 2.2 is not sent for a checkpoint the gateway has no recipe for.
+  const modeChoices = familyRecipe?.presets ?? [];
+  const fastAvailable = modeChoices.includes("fast");
+  const modeForRequest = presetForRequest(studioPreset, familyRecipe);
 
   // --- Saved presets (Z-166) ---
   // What the panel saves is what this run would ask for, read from the stores that own each field rather than
@@ -646,6 +662,7 @@ export function InspectorDeck({
         prompt: text,
         negativePrompt: negativeInEffect(styledNegative),
         loras: loraPayload(loraStack),
+        preset: modeForRequest,
         resolution: `${resolved.width}x${resolved.height}`,
         seed: item.seed,
         cfg: cfgInEffect,
@@ -677,6 +694,7 @@ export function InspectorDeck({
       negativePrompt: negativeInEffect(styledNegative),
       cameraMotion: moveInEffect,
       loras: loraPayload(loraStack),
+      preset: modeForRequest,
       ...(rackResolution ? { resolution: rackResolution } : { aspectRatio: videoAspect }),
       seed: item.seed,
       cfg: cfgInEffect,
@@ -747,6 +765,7 @@ export function InspectorDeck({
       negativePrompt: runNegative(styledNegative),
       cameraMotion: runMoveRefused ? "static" : cameraMotion,
       loras: loraPayload(loraStack),
+      preset: modeForRequest,
       ...(runResolution ? { resolution: runResolution } : { aspectRatio: item.aspectRatio }),
       seed: item.seed,
       // the same rule the negative follows two lines up: on a native/hybrid route the core takes a guide of 1.0
@@ -1246,6 +1265,48 @@ export function InspectorDeck({
                 </span>
               )}
             </div>
+
+            {/* Fast & Quality (Z-187/D4): the gateway expands the mode before it routes, so this row sends a name
+                and never a recipe. Shown only where the family publishes `fast` - a one-choice row would be a
+                control that cannot do anything. */}
+            {fastAvailable && (
+              <>
+                <div className="deck-label sub">
+                  <span>Mode</span>
+                </div>
+                <div className="chips" role="radiogroup" aria-label="Studio mode">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={modeForRequest !== "fast"}
+                    aria-label="Quality mode"
+                    data-studio-mode="quality"
+                    title={`${familyName ?? "This family"}'s base recipe: its own step count and no recipe adapters`}
+                    onClick={() => setStudioPreset(null)}
+                    className={cn("tool sm", modeForRequest !== "fast" && "on")}
+                  >
+                    Quality
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={modeForRequest === "fast"}
+                    aria-label="Fast mode"
+                    data-studio-mode="fast"
+                    title={`${familyName ?? "This family"}'s fast recipe: its adapters, and its step count where you have not set one`}
+                    onClick={() => setStudioPreset("fast")}
+                    className={cn("tool sm", modeForRequest === "fast" && "on")}
+                  >
+                    Fast
+                  </button>
+                </div>
+                <p className="deck-note" role="note" data-studio-mode-note={modeForRequest ?? "quality"}>
+                  {modeForRequest === "fast"
+                    ? `Fast attaches ${familyName ?? "this family"}'s own recipe adapters and uses its step count where you have not set one; a number you set yourself still wins.`
+                    : `Quality is ${familyName ?? "this family"}'s base recipe: its own step count and no recipe adapters.`}
+                </p>
+              </>
+            )}
           </section>
 
           {/* Saved setups (Z-166): name what is set up here, and put it back in one click */}

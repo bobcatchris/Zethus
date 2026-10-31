@@ -117,6 +117,12 @@ export interface GenerateCall {
    * adapters. `lib/lora.ts` `loraPayload()` builds it, so the stack order and the clamping are the drawer's own.
    */
   loras?: { id: string; weight: number }[];
+  /**
+   * The Studio mode this run asks for (Z-187/D4), already resolved against what the family publishes
+   * (`samplingChoice.presetForRequest`): "fast" when the gateway has a recipe for it, null for the family's base
+   * recipe. The gateway expands it before routing - adapters, and a step count only where this request has none.
+   */
+  preset?: "fast" | "quality" | null;
 }
 
 export interface ActiveJobLink {
@@ -225,6 +231,9 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
     ...(call.cameraMotion ? { camera_motion: call.cameraMotion } : {}),
     // an empty stack is left out: the engine's default is "no adapters", so the key would say nothing
     ...(call.loras && call.loras.length > 0 ? { loras: call.loras } : {}),
+    // "no mode" is left out too: the gateway reads an absent preset as the family's base recipe, so the key would
+    // only be a claim the user never made
+    ...(call.preset === "fast" || call.preset === "quality" ? { preset: call.preset } : {}),
   };
 
   if (call.baseImageUrl) {

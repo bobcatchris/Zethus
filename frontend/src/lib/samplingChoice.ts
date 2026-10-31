@@ -45,7 +45,16 @@ export interface FamilyDefaults {
    * comes from the same `/api/v1/families` row and the Studio already holds that map.
    */
   stepCache: StepCacheState;
+  /**
+   * The Studio's mode choices this family publishes (`presets` on the same row, Z-187/D4): "quality" always, and
+   * "fast" only where the gateway defines a server-side recipe for the family. Empty on a gateway that predates
+   * the field, which is why the mode control is hidden rather than shown with one choice.
+   */
+  presets: StudioPreset[];
 }
+
+/** The two modes the gateway expands server-side (`studio_presets.presets_for`). */
+export type StudioPreset = "quality" | "fast";
 
 /**
  * One row of `GET /api/v1/families` -> the recipe it publishes, or null when it publishes no recipe at all.
@@ -62,6 +71,16 @@ export function parseFamilyDefaults(row: unknown): FamilyDefaults | null {
     typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
   const text = (v: unknown): string | null => (typeof v === "string" && v.trim() !== "" ? v : null);
   const steps = num(block.steps) ?? num(top.steps);
+  // "quality" is the base recipe every family has; "fast" is published only where the gateway has one. A row that
+  // names neither publishes no mode, and the control stays hidden (an older gateway, or a family with no recipe).
+  const presets = Array.isArray(top.presets)
+    ? [...new Set(
+        (top.presets as unknown[])
+          .filter((p): p is string => typeof p === "string")
+          .map((p) => p.trim().toLowerCase())
+          .filter((p): p is StudioPreset => p === "quality" || p === "fast")
+      )]
+    : [];
   const defaults: FamilyDefaults = {
     steps: steps === null ? null : Math.round(steps),
     cfg: num(block.cfg),
@@ -69,6 +88,7 @@ export function parseFamilyDefaults(row: unknown): FamilyDefaults | null {
     shift: num(block.shift),
     attention: text(block.attention),
     stepCache: parseStepCache(features.step_cache),
+    presets,
   };
   // `attention` always answers, so it does not decide whether the row published a recipe; the four sampling
   // knobs do. A row that names none of them leaves the controls on a bare "auto" (the pre-Z-184 state).
@@ -97,6 +117,20 @@ export function cfgForRequest(
 ): number {
   if (typeof fixed === "number" && Number.isFinite(fixed)) return fixed;
   return typeof cfg === "number" && Number.isFinite(cfg) && cfg > 0 ? cfg : SAMPLING_UNSET;
+}
+
+/**
+ * The mode a request carries (Z-187/D4). `fast` only when the family publishes it: the store keeps the user's
+ * choice across checkpoints, and a mode picked for Wan 2.2 must not follow the user to a family the gateway has no
+ * recipe for - an unknown preset is refused at the door, so a stale "fast" would be a refused job rather than a
+ * run. `null` is "no choice" (the family's base recipe), the same word the store uses for steps and guidance; the
+ * gateway reads an absent preset as quality and never overrules a number the request already carries.
+ */
+export function presetForRequest(
+  preset: string | null | undefined,
+  defaults: FamilyDefaults | null | undefined
+): StudioPreset | null {
+  return preset === "fast" && defaults?.presets.includes("fast") === true ? "fast" : null;
 }
 
 export interface SamplingReadout {

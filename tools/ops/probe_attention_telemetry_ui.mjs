@@ -1155,8 +1155,49 @@ check(
   )
 );
 
+// Z-187/D4: the Studio's mode is a *name* the gateway expands, so the Studio holds no recipe numbers - and it must
+// not send a mode the family does not publish, because the gateway refuses an unknown preset at the door. Measured
+// on the publication rule itself (backend/app/engine/studio_presets.py, torch-free): fast for wan22, sulphur and
+// h3_eros; quality only for ltx25_distilled, h3_fl2va and qwen21_base.
+const wanModes = lib.parseFamilyDefaults({ family: "wan22", steps: 16, defaults: { steps: 16 }, presets: ["fast", "quality"] });
+const ltxModes = lib.parseFamilyDefaults({ family: "ltx25_distilled", steps: 20, defaults: { steps: 20 }, presets: ["quality"] });
+check(
+  "a row's presets are the modes it publishes",
+  wanModes?.presets.join(",") === "fast,quality" && ltxModes?.presets.join(",") === "quality",
+  `${show(wanModes?.presets)} / ${show(ltxModes?.presets)}`
+);
+check("fast is sent where the family publishes it", lib.presetForRequest("fast", wanModes) === "fast");
+check(
+  "...and a mode picked for another checkpoint is not sent (the door refuses an unknown preset)",
+  lib.presetForRequest("fast", ltxModes) === null && lib.presetForRequest("quality", ltxModes) === null
+);
+check("no choice sends nothing", lib.presetForRequest(null, wanModes) === null && lib.presetForRequest(undefined, wanModes) === null);
+check(
+  "a gateway that publishes no presets offers no mode at all",
+  lib.parseFamilyDefaults({ family: "x", steps: 8, defaults: { steps: 8 } })?.presets.length === 0
+);
+check(
+  "a junk preset list is filtered to the two modes the gateway defines, deduped",
+  lib.parseFamilyDefaults({ family: "x", steps: 8, defaults: { steps: 8 }, presets: ["FAST", " turbo ", 3, "fast"] })
+    ?.presets.join(",") === "fast"
+);
+const deckSrc187 = readSrc(path.join(frontend, "src", "components", "inspector", "InspectorDeck.tsx"));
+check(
+  "the deck shows the control only where the family publishes fast",
+  /\{fastAvailable && \(/.test(deckSrc187) && /data-studio-mode="fast"/.test(deckSrc187)
+);
+check(
+  "all three dispatch paths carry the mode",
+  (deckSrc187.match(/preset: modeForRequest,/g) ?? []).length === 3,
+  `${(deckSrc187.match(/preset: modeForRequest,/g) ?? []).length} call site(s)`
+);
 // And the three call sites that used to force 8 / 1.0 are the ones that changed.
 const gwSrc = readSrc(path.join(frontend, "src", "lib", "gateway.ts"));
+check(
+  "the wire leaves 'no mode' out rather than sending a default",
+  /call\.preset === "fast" \|\| call\.preset === "quality" \? \{ preset: call\.preset \} : \{\}/.test(gwSrc)
+);
+
 check("the request sends the sentinel, not the store's raw value", /steps: stepsForRequest\(settings\.steps\)/.test(gwSrc));
 check("the request sends the route-pinned guidance", /cfg: cfgForRequest\(call\.cfg \?\? settings\.cfgScale\)/.test(gwSrc));
 const topBarSrc = readSrc(path.join(frontend, "src", "components", "shell", "TopBar.tsx"));

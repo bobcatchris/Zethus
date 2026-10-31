@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { DEFAULT_STILL_SCALE, isStillScale, type StillScale } from "@/lib/upscaleChoice";
+import type { StudioPreset } from "@/lib/samplingChoice";
 
 // Decline HMR so store edits reload cleanly (see useLayoutStore.ts).
 if (import.meta.hot) {
@@ -27,6 +28,13 @@ interface SettingsState {
   seed: number | null;
   seedLocked: boolean;
   teacacheEnabled: boolean;
+  /**
+   * The Studio mode this run asks for, or null for the family's base recipe (Z-187/D4). The gateway expands the
+   * choice server-side - its adapters and, where the request has no step count of its own, its step count - so the
+   * store keeps the *name* and never the numbers it implies: a recipe that changes upstream keeps up on its own.
+   * The control is only shown for a family that publishes `fast`; `presetForRequest` refuses to send it elsewhere.
+   */
+  studioPreset: StudioPreset | null;
   negativePrompt: string;
   /** Factor the Stage's Upscale button runs on a still (the last one picked from its menu). */
   upscaleScale: StillScale;
@@ -36,6 +44,7 @@ interface SettingsState {
   setSeed: (seed: number | null) => void;
   setSeedLocked: (locked: boolean) => void;
   setTeacacheEnabled: (enabled: boolean) => void;
+  setStudioPreset: (preset: StudioPreset | null) => void;
   setNegativePrompt: (value: string) => void;
   setUpscaleScale: (scale: StillScale) => void;
 }
@@ -49,6 +58,7 @@ export const useSettingsStore = create<SettingsState>()(
       seed: null,
       seedLocked: false,
       teacacheEnabled: false,
+      studioPreset: null,
       negativePrompt: DEFAULT_NEGATIVE_PROMPT,
       upscaleScale: DEFAULT_STILL_SCALE,
       setSteps: (steps) => set({ steps }),
@@ -57,6 +67,7 @@ export const useSettingsStore = create<SettingsState>()(
       setSeed: (seed) => set({ seed }),
       setSeedLocked: (seedLocked) => set({ seedLocked }),
       setTeacacheEnabled: (teacacheEnabled) => set({ teacacheEnabled }),
+      setStudioPreset: (studioPreset) => set({ studioPreset }),
       setNegativePrompt: (negativePrompt) => set({ negativePrompt }),
       setUpscaleScale: (upscaleScale) => set({ upscaleScale }),
     }),
@@ -83,6 +94,8 @@ export const useSettingsStore = create<SettingsState>()(
           ...current,
           ...saved,
           upscaleScale: isStillScale(saved.upscaleScale) ? saved.upscaleScale : current.upscaleScale,
+          // a stored mode this build does not offer reads as "no choice", not as a mode to send
+          studioPreset: saved.studioPreset === "fast" || saved.studioPreset === "quality" ? saved.studioPreset : null,
         };
       },
     }
