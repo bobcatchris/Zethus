@@ -816,6 +816,33 @@ MAX_LORAS = 3
 LORA_STRENGTH_RANGE = (-1.0, 2.0)
 
 
+def memory_manager_stamp() -> dict:
+    """P0-5 (Z-183): which memory manager is loaded and what it computed. Names the
+    module file, the version, the transfer mode, the allocator it installed, the
+    per-model budgets it applied (MB; 0 = the whole model) and whether the automatic
+    VRAM preload is in effect. Worker-side only: importing the engine here is exactly
+    what the gateway must never do, so the gateway calls this never."""
+    try:
+        import mmgp
+        from mmgp import allocator, offload
+    except Exception as exc:
+        return {"loaded": False, "error": f"{type(exc).__name__}: {exc}"}
+    stamp: dict = {"loaded": True}
+    module_file = getattr(offload, "__file__", "") or ""
+    try:
+        module_file = str(Path(module_file).relative_to(config.WORKSPACE_ROOT))
+    except Exception:
+        pass
+    stamp["module_file"] = module_file
+    stamp["version"] = str(getattr(mmgp, "__version__", "") or "")
+    mgr = getattr(offload, "last_offload_obj", None)
+    stamp["async_transfers"] = bool(getattr(mgr, "async_transfers", False)) if mgr else None
+    stamp["allocator_active"] = getattr(allocator, "active", None)
+    stamp["budgets_by_model"] = dict(getattr(mgr, "model_budgets_mb", {}) or {}) if mgr else {}
+    stamp["auto_preload_effective"] = mgr is not None and getattr(mgr, "auto_preload", None) is not None
+    return stamp
+
+
 class LoraRefused(ValueError):
     """A LoRA request the engine will not run (the gateway refuses it with 422 before a job)."""
 
@@ -1709,6 +1736,28 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample, stage: dic
     state = {"key": None, "done": 0, "last_t": None, "times": [],
              "last_preview": 0.0, "frame_idx": 0, "last_emit": 0.0}
     phase_status = {"layers": "loading", "tiles": "decoding_vae"}
+    # Z-183 (P0-3): the receipt's per-step truth. ``state["times"]`` holds the raw deltas of
+    # the current phase only; each finished phase's raw deltas move here, keyed by phase, so
+    # the generate result can carry them instead of the smoothed 8-step mean the UI gets.
+    raw_step_times: dict[str, list[float]] = {}
+
+    def _phase_label(key) -> str:
+        unit, title, pass_no = key
+        base = title or unit or "denoising"
+        return f"{base}#pass{pass_no}" if isinstance(pass_no, int) and pass_no >= 0 else base
+
+    def _flush_raw_phase() -> None:
+        """Move the current phase's raw deltas to the accumulator. Idempotent: after a
+        flush ``state["times"]`` is empty until the next phase's first step."""
+        if state["key"] is not None and state["times"]:
+            raw_step_times.setdefault(_phase_label(state["key"]), []).extend(state["times"])
+            state["times"] = []
+
+    def _with_raw_steps(result: dict) -> dict:
+        _flush_raw_phase()
+        result["raw_step_times_s"] = {label: [round(v, 4) for v in times]
+                                      for label, times in raw_step_times.items()}
+        return result
 
     def callback(step_idx=-1, latent=None, force_refresh=True, read_state=False,
                  override_num_inference_steps=-1, pass_no=-1, preview_meta=None,
@@ -1720,6 +1769,7 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample, stage: dic
         now = time.perf_counter()
         key = (progress_unit, progress_title, pass_no)
         if key != state["key"]:                           # a new pass or phase: counters restart
+            _flush_raw_phase()
             state.update(key=key, done=0, last_t=now, times=[])
             total_steps[0] = steps if progress_unit is None else total_steps[0]
         if isinstance(override_num_inference_steps, int) and override_num_inference_steps > 0:
@@ -1742,6 +1792,7 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample, stage: dic
         remaining = max(0.0, mean_dt * (total_steps[0] - done))
         emit({"event": "step_progress", "job_id": job["job_id"], "step": done,
               "total_steps": total_steps[0], "step_time_s": round(mean_dt, 4),
+              "step_time_raw_s": round(state["times"][-1], 4),
               "eta_seconds": round(remaining, 2), "vram_dedicated_mb": round(used_mb, 1),
               "vram_shared_mb": round(shared_mb, 3),
               "status": phase_status.get(progress_unit, "denoising"),
@@ -1802,12 +1853,12 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample, stage: dic
             frames = _to_frame_list(x)
             if image is None:
                 frames = fill_conditioning_frame(frames)
-            return {"frames": frames, "fps": spec["fps"], "audio": None,
+            return _with_raw_steps({"frames": frames, "fps": spec["fps"], "audio": None,
                     "audio_sample_rate": None, "family": family, "seed": seed,
                     "width": width, "height": height,
                     "prompt_enhancer_applied": stage["applied"],
                     "prompt_used": prompt if stage["applied"] else None,
-                    "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or [])}
+                    "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or [])})
         if family in ("h3_eros", "h3_fl2va", "h3_fasth3_omni") or family.startswith("h3_"):
             start = _image_tensor(image, width, height, frame=False) if image is not None else None
             end, control = _conditioning_tensors(end_image, guide_frames, width, height)
@@ -1822,12 +1873,12 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample, stage: dic
             )
             x = result.get("x") if isinstance(result, dict) else result
             audio = result.get("audio") if isinstance(result, dict) else None
-            return {"frames": _to_frame_list(x), "fps": spec["fps"], "audio": audio,
+            return _with_raw_steps({"frames": _to_frame_list(x), "fps": spec["fps"], "audio": audio,
                     "audio_sample_rate": spec.get("audio_sample_rate"), "family": family,
                     "seed": seed, "width": width, "height": height,
                     "prompt_enhancer_applied": stage["applied"],
                     "prompt_used": prompt if stage["applied"] else None,
-                    "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or [])}
+                    "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or [])})
         if family.startswith("ltx") or family == "sulphur":
             start = _image_tensor(image, width, height, frame=False) if image is not None else None
             end, control = _conditioning_tensors(end_image, guide_frames, width, height)
@@ -1845,12 +1896,12 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample, stage: dic
             )
             x = result.get("x") if isinstance(result, dict) else result
             audio = result.get("audio") if isinstance(result, dict) else None
-            return {"frames": _to_frame_list(x), "fps": spec["fps"], "audio": audio,
+            return _with_raw_steps({"frames": _to_frame_list(x), "fps": spec["fps"], "audio": audio,
                     "audio_sample_rate": spec.get("audio_sample_rate"), "family": family,
                     "seed": seed, "width": width, "height": height,
                     "prompt_enhancer_applied": stage["applied"],
                     "prompt_used": prompt if stage["applied"] else None,
-                    "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or [])}
+                    "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or [])})
         if family in ("krea_noct", "krea2_turbo", "krea2_raw"):
             # one call for the three Krea 2 checkpoints: the reference pipeline reads "turbo" from the
             # base model type (it forces CFG 1 and its own schedule) and "raw" from the same field (it
@@ -1865,12 +1916,12 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample, stage: dic
                 **extra_img,
             )
             x = result.get("x") if isinstance(result, dict) else result
-            return {"frames": _to_frame_list(x), "fps": 0.0, "audio": None,
+            return _with_raw_steps({"frames": _to_frame_list(x), "fps": 0.0, "audio": None,
                     "audio_sample_rate": None, "family": family, "seed": seed,
                     "width": width, "height": height,
                     "prompt_enhancer_applied": stage["applied"],
                     "prompt_used": prompt if stage["applied"] else None,
-                    "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or [])}
+                    "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or [])})
         if family.startswith("qwen21"):
             guide = guide_scale_val
             masked = {}
@@ -1906,13 +1957,13 @@ def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample, stage: dic
             if rgba and not any(has_transparency(frame) for frame in frames):
                 notes.append("RGBA: the picture came out with no transparent area; describe the subject on its own, "
                              "without a setting, to get a cut-out")
-            return {"frames": frames, "fps": 0.0, "audio": None,
+            return _with_raw_steps({"frames": frames, "fps": 0.0, "audio": None,
                     "audio_sample_rate": None, "family": family, "seed": seed,
                     "width": width, "height": height, "rgba_applied": rgba,
                     "inpaint_applied": repaint is not None,
                     "prompt_enhancer_applied": stage["applied"],
                     "prompt_used": prompt if stage["applied"] else None,
-                    "prompt_enhancer_seconds": stage["seconds"], "notes": notes}
+                    "prompt_enhancer_seconds": stage["seconds"], "notes": notes})
         raise ValueError(f"unknown family {family}")
     finally:
         torch.set_default_device(previous_device)

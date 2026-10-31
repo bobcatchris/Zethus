@@ -6429,6 +6429,12 @@ def _configure(self, pipe_or_dict_of_modules, pinnedMemory = False, pinnedPEFTLo
         
         model_budgets[model_id] = model_budget
 
+    # Z-183/P0-5: the budgets the profile actually applied, per model, in MB (0 = the whole
+    # model, no residency cap). Telemetry only: the worker's startup stamp reads it; nothing
+    # in the offload logic depends on it.
+    self.model_budgets_mb = {model_id: round(model_budgets[model_id] / ONE_MB, 1)
+                             for model_id in model_budgets}
+
     runtime._register(self, models)
 
     #  Hook forward methods of modules 

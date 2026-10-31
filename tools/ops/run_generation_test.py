@@ -33,6 +33,7 @@ import json
 import os
 import re
 import shutil
+import statistics
 import struct
 import subprocess
 import sys
@@ -46,6 +47,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 OUTPUTS = ROOT / "outputs"
 TERMINAL = ("job_completed", "job_failed", "job_cancelled", "job_rejected")
+
+
+def steady_step_ms(raw_ms: list[float]) -> float | None:
+    """Z-183 (P0-3): the plateau of the raw per-step deltas - the median of the last
+    80% of the values, the first step excluded (it carries load and warm-up)."""
+    trimmed = list(raw_ms)[1:]
+    if not trimmed:
+        return None
+    tail = trimmed[-max(1, int(len(trimmed) * 0.8)):]
+    return round(statistics.median(tail), 1)
 
 
 def engine_expectation_checks(expect: str, result: dict) -> list[tuple[str, bool, str]]:
@@ -565,6 +576,16 @@ async def run(args) -> int:
         previews = save_previews(packets, OUTPUTS / "receipts" / "previews" / tag, tag)
     started = next((e for e in mine if e["event"] == "job_started"), None)
     steps = [e for e in mine if e["event"] == "step_progress"]
+    # Z-183 (P0-3): the raw per-step deltas (the smoothed step_time_s stays beside them);
+    # the steady state is the raw plateau, not a mean of means
+    raw_ms = [round(e["step_time_raw_s"] * 1000.0, 1) for e in steps
+              if e.get("step_time_raw_s") is not None]
+    # Z-183 (P0-5): the memory-manager stamp - the model_loaded one is the authoritative
+    # per-job load, job_started's is what the manager was when the job began
+    mm_events = [e for e in mine if e.get("memory_manager")]
+    mm_stamp = ((next((e for e in mm_events if e["event"] == "model_loaded"), None)
+                 or next((e for e in mm_events if e["event"] == "job_started"), None)
+                 or {}).get("memory_manager"))
     receipt: dict = {
         "receipt": "zethus.generation-proof/v1",
         "created": datetime.now().isoformat(timespec="seconds"),
@@ -578,12 +599,19 @@ async def run(args) -> int:
             "first_step_after_dispatch_s": round(steps[0]["_t"] - t_dispatch, 2) if steps else None,
             "denoise_span_s": round(steps[-1]["_t"] - steps[0]["_t"], 2) if len(steps) > 1 else None,
             "step_times_s": [e.get("step_time_s") for e in steps],
+            "raw_step_times_ms": raw_ms,
+            "steady_step_ms": steady_step_ms(raw_ms),
+            "first_step_ms": raw_ms[0] if raw_ms else None,
             "worker_wall_s": (terminal or {}).get("wall_s"),
         },
+        "memory_manager": mm_stamp,
         "vram": {"cap_mb": cap, "shared_limit_mb": shared_limit,
                  "shared_accounting": health["limits"].get("vram_shared_accounting"),
                  "shared_floor_mb": health["limits"].get("vram_shared_floor_mb"),
                  "shared_allowance_mb": health["limits"].get("vram_shared_allowance_mb"), **vram,
+                 # Z-183/P0-5: the runtime's own device view peaks from the terminal event
+                 "vram_device_allocated_mb": (terminal or {}).get("vram_device_allocated_mb"),
+                 "vram_device_reserved_mb": (terminal or {}).get("vram_device_reserved_mb"),
                  "adapter_before": baseline, "adapter_after": post,
                  "note": "peak_shared_spill_mb = engine-process shared GPU memory beyond the pinned host memory it holds and the floor "
                          "(the 0.0 MB law; shared_allowance_mb is only the fixed fallback / override); "
