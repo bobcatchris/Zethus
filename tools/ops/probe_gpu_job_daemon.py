@@ -423,8 +423,13 @@ def group_e(scratch: Path, src: Path) -> None:
         check("E5 peak_dedicated_mb_max: a higher peak fails naming the figure", r.get("outcome") == "fail" and "dedicated" in r.get("reason", ""), str(r.get("reason")))
         r = run("e_ded_pass", "import time; time.sleep(0.6)", {"exit_code": 0, "peak_dedicated_mb_max": 300}, sampler=spiky(250.0, 0.0))
         check("E6 peak_dedicated_mb_max: a lower peak passes", r.get("outcome") == "pass", str(r.get("reason")))
-        r = run("e_shr_fail", "import time; time.sleep(0.6)", {"exit_code": 0, "shared_spill_mb_max": 0.5}, sampler=spiky(0.0, 7.0))
-        check("E7 shared_spill_mb_max: any spill above the limit fails naming it", r.get("outcome") == "fail" and "shared" in r.get("reason", ""), str(r.get("reason")))
+        # Z-206/rule-4 semantic: shared_spill_mb_max judges the spill OVER the 256 MiB floor -
+        # raw shared below the floor is Profile 4's pinned host slots, not a spill (the Z-153
+        # gate judges the same figure). A fixture at 7 MB raw would now pass, correctly.
+        r = run("e_shr_fail", "import time; time.sleep(0.6)", {"exit_code": 0, "shared_spill_mb_max": 0.5}, sampler=spiky(0.0, 300.0))
+        check("E7 shared_spill_mb_max: any spill above the limit fails naming it", r.get("outcome") == "fail" and "spill" in r.get("reason", ""), str(r.get("reason")))
+        r = run("e_shr_pass", "import time; time.sleep(0.6)", {"exit_code": 0, "shared_spill_mb_max": 0.5}, sampler=spiky(0.0, 93.7))
+        check("E7b shared_spill_mb_max: raw shared under the 256 MiB floor is not a spill (rule 4)", r.get("outcome") == "pass", str(r.get("reason")))
         r = run("e_pin_fail", "print('nothing to see')", {"exit_code": 0, "stdout_must_contain": ["[  PASSED  ] all"]})
         check("E8 stdout_must_contain: a missing pin fails naming the pin", r.get("outcome") == "fail" and "PASSED" in r.get("reason", ""), str(r.get("reason")))
         r = run("e_pin_pass", "print('[  PASSED  ] all')", {"exit_code": 0, "stdout_must_contain": ["[  PASSED  ] all"]})

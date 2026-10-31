@@ -140,7 +140,19 @@ def verify_freshness(job: dict) -> dict:
         stale = sorted(set(stale))
         return _fail(job_id, "sources newer than the binary (rebuild before submitting): "
                              f"{stale[:5]}{'...' if len(stale) > 5 else ''}")
-    return {"ok": True, "sha256": actual}
+    newest_src = None
+    all_scanned = [Path(s) for pattern in job["binary"].get("sources_globs", [])
+                   for s in _glob.glob(str(ROOT / pattern), recursive=True) + _glob.glob(pattern, recursive=True)
+                   if Path(s).is_file()]
+    if all_scanned:
+        newest = max(all_scanned, key=lambda q: q.stat().st_mtime)
+        try:
+            newest_path = newest.resolve().relative_to(ROOT).as_posix()
+        except ValueError:
+            newest_path = str(newest)
+        newest_src = {"path": newest_path, "mtime_utc": datetime.utcfromtimestamp(
+            newest.stat().st_mtime).isoformat(timespec="seconds")}
+    return {"ok": True, "sha256": actual, "newest_source": newest_src}
 
 
 def duplicate_known(job_id: str) -> bool:
@@ -221,6 +233,14 @@ def _release_lease() -> tuple[bool, str]:
     return r.returncode == 0, (r.stdout + r.stderr)[-400:]
 
 
+def _mtime_of(newest: dict) -> float:
+    """The mtime of an attribution_newest_source entry (path resolved against ROOT)."""
+    q = ROOT / newest.get("path", "")
+    if not q.is_file():
+        q = Path(newest.get("path", ""))
+    return q.stat().st_mtime if q.is_file() else 0.0
+
+
 def _kill_tree(pid: int) -> None:
     """Z-209b: a timeout kill takes the process TREE - a `.cmd` wrapper's grandchild holds the
     output pipe and would keep the lease and the daemon alive past `timeout_s` otherwise."""
@@ -257,6 +277,28 @@ def execute(job: dict, lease=None, sampler=None, cpu_sampler=None, log_stem: str
     cpu = cpu_sampler
     if cpu is None:
         cpu = _new_cpu_sampler()
+
+    plugin_stale = None
+    newest_source_path = (fresh.get("newest_source") or {}).get("path")
+    plugin_globs = job["binary"].get("plugin_globs") or []
+    if plugin_globs:
+        # the plugin and the binary are same-build siblings - the honest comparison is against
+        # the newest tracked SOURCE (the attribution scan's), not against the binary. Raw mtimes:
+        # the mtime_utc string is UTC-rendered and would read as a future local time on a
+        # UTC-minus-offset machine (the phantom staleness that failed the first rerun).
+        src_mtime = None
+        if newest_source_path:
+            q = ROOT / newest_source_path
+            if not q.is_file():
+                q = Path(newest_source_path)
+            if q.is_file():
+                src_mtime = q.stat().st_mtime
+        plugin_stale = False
+        for pattern in plugin_globs:
+            for pl in _glob.glob(str(ROOT / pattern), recursive=True) + _glob.glob(pattern, recursive=True):
+                plp = Path(pl)
+                if plp.is_file() and src_mtime is not None and plp.stat().st_mtime < src_mtime:
+                    plugin_stale = True
 
     lease_ok, lease_msg = (True, "fake") if lease is not None else _acquire_lease(job)
     # Z-208b: only a lease THIS call acquired is ever released by this call. A refused acquire
@@ -305,6 +347,7 @@ def execute(job: dict, lease=None, sampler=None, cpu_sampler=None, log_stem: str
                                 stdout=log_fh, stderr=subprocess.STDOUT)
         peak_ded = peak_shr = 0.0
         vram_samples = 0
+        samples_above_floor = 0
         sample_gaps: list[float] = []
         last_attempt = time.time()
         sampler = sampler or (lambda p: _gpu_samples(p))
@@ -319,6 +362,8 @@ def execute(job: dict, lease=None, sampler=None, cpu_sampler=None, log_stem: str
             if d is not None:
                 vram_samples += 1
                 peak_ded, peak_shr = max(peak_ded, d), max(peak_shr, s)
+                if s > 256.0:
+                    samples_above_floor += 1
             if time.time() > deadline:
                 _kill_tree(proc.pid)                # Z-209b: the tree, not just the wrapper
                 killed = True
@@ -344,6 +389,38 @@ def execute(job: dict, lease=None, sampler=None, cpu_sampler=None, log_stem: str
         receipt["exit_code"] = proc.returncode if not killed else None
         receipt["stdout_tail"] = stdout[-2000:]
 
+        # msg-040 / msg-032: the run-attribution block in the gemm-check vocabulary, so the
+        # existing gates (verify_stage1_perf.py et al) read a daemon receipt as the leased-run half.
+        commit = dirty = None
+        try:
+            globs = job["binary"].get("sources_globs", [])
+            pathspec = [g.replace("/", os.sep) if not g.startswith("/") else g for g in globs] or ["native"]
+            head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=str(ROOT),
+                                  capture_output=True, text=True, timeout=30)
+            commit = head.stdout.strip() if head.returncode == 0 else None
+            status = subprocess.run(["git", "status", "--porcelain", "--", *pathspec], cwd=str(ROOT),
+                                    capture_output=True, text=True, timeout=30)
+            dirty = status.returncode == 0 and bool(status.stdout.strip())
+        except Exception:                           # noqa: BLE001 - attribution must never kill a job
+            pass
+        shared_floor = 256.0
+        over_floor = round(max(0.0, peak_shr - shared_floor), 1)
+        receipt["dry_run"] = False
+        receipt["verdict"] = "PASS" if receipt.get("outcome") == "pass" else "FAIL"
+        receipt["test"] = Path(binary).stem
+        receipt["commit"] = commit
+        receipt["native_sources_modified_since_commit"] = dirty
+        receipt["native_binary_older_than_sources"] = bool(
+            fresh.get("newest_source") and binary.exists()
+            and Path(binary).stat().st_mtime < _mtime_of(fresh["newest_source"]))
+        receipt["native_plugin_older_than_sources"] = plugin_stale
+        receipt["attribution_newest_source"] = fresh.get("newest_source")
+        receipt["gpu_memory_of_test_process"] = {
+            "peak_dedicated_mb": round(peak_ded, 1), "peak_shared_mb": round(peak_shr, 1),
+            "shared_over_floor_mb": over_floor, "samples": vram_samples,
+            "samples_above_floor": samples_above_floor,
+            "memory_verdict": "within_floor" if over_floor == 0 else "over_floor",
+        }
         # ---- pre-registered expectations, checked exactly as submitted
         failures = []
         if killed:
@@ -358,8 +435,10 @@ def execute(job: dict, lease=None, sampler=None, cpu_sampler=None, log_stem: str
         if peak_max is not None and peak_ded > float(peak_max):
             failures.append(f"peak dedicated {peak_ded:.1f} MB > {peak_max}")
         spill_max = exp.get("shared_spill_mb_max")
-        if spill_max is not None and peak_shr > float(spill_max):
-            failures.append(f"shared {peak_shr:.1f} MB > {spill_max}")
+        if spill_max is not None and over_floor > float(spill_max):
+            # AGENTS.md rule 4: the judged figure is the spill over the 256 MiB floor, not the
+            # raw shared figure (Profile 4 books pinned host slots as shared by design)
+            failures.append(f"judged spill {over_floor:.1f} MB > {spill_max} (raw shared {peak_shr:.1f} MB)")
         if (peak_max is not None or spill_max is not None) and vram_samples == 0:
             # Z-211/E14: no successful reading - the limits are unevaluable, not met
             failures.append("memory expectations unevaluable: no successful VRAM samples in the whole run")
@@ -377,7 +456,9 @@ def execute(job: dict, lease=None, sampler=None, cpu_sampler=None, log_stem: str
                                 f"({sha256_of(p)[:16]}... != expected {want_sha[:16]}...)")
         receipt["expectations"] = {"checked": list(exp.keys()), "failures": failures}
         receipt["outcome"] = "pass" if not failures else "fail"
+        receipt["verdict"] = "PASS" if receipt["outcome"] == "pass" else "FAIL"
         receipt["reason"] = "; ".join(failures) if failures else ""
+
         stamp = _stamp_cpu(cpu)
         receipt["conditions"]["cpu_load"] = stamp
         receipt["cpu_load_recorded"] = bool(cpu_load and stamp and cpu_load.recorded(stamp))
