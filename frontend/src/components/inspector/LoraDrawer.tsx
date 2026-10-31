@@ -27,6 +27,7 @@ import {
   loraCatalogue,
   loraFit,
   loraFolder,
+  routeIsCore,
   routeRefusesLoras,
 } from "@/lib/lora";
 import { useLoraStore } from "@/store/useLoraStore";
@@ -60,9 +61,13 @@ export function LoraDrawer({ className }: { className?: string }) {
     () => filterLoras(models, { family, query, scope: "all" }),
     [models, family, query]
   );
-  // The native core refuses a LoRA list outright (ipc_engine.cpp:447, :506), so a stack on a native or hybrid
-  // checkpoint is a job that fails after the queue wait. The warning is here, before the run, not in the error.
-  const refused = routeRefusesLoras(selected?.route ?? null) && stack.length > 0;
+  // The core refuses a LoRA list for every family whose adapter naming is not ported (ipc_engine.cpp:468), so a
+  // stack on a native or hybrid checkpoint is a job that fails after the queue wait - except on the one family it
+  // applies them for (Z-179 item 4). The family, not the mode, is what the core reads, so the predicate takes
+  // both. The warning is here, before the run, not in the error.
+  const refused = routeRefusesLoras(selected?.route ?? null, family) && stack.length > 0;
+  // The other side of the same gate: a core route that binds the stack as low-rank branches beside the layers.
+  const applied = routeIsCore(selected?.route ?? null) && !routeRefusesLoras(selected?.route ?? null, family);
   const stacked = new Set(stack.map((entry) => entry.id));
   const free = shown.filter((model) => !stacked.has(model.model_id));
   const full = stack.length >= MAX_LORAS;
@@ -132,12 +137,19 @@ export function LoraDrawer({ className }: { className?: string }) {
       {refused && (
         <p className="lora-note lora-refused" role="alert" data-lora-refused>
           <strong>{selected?.model_id ?? "This checkpoint"}</strong> runs on the{" "}
-          {selected?.route?.mode === "hybrid" ? "hybrid" : "native"} core, which refuses LoRAs - its own words:
-          &ldquo;conditioning inputs &hellip; LoRAs are not defined by this route&rdquo;. A run with this stack
-          will fail.{" "}
+          {selected?.route?.mode === "hybrid" ? "hybrid" : "native"} core, which refuses LoRAs on{" "}
+          {familyName ?? "this family"} - its own words: &ldquo;conditioning inputs &hellip; LoRAs are not
+          defined by this route&rdquo;. A run with this stack will fail.{" "}
           <button type="button" className="lora-clear" onClick={() => clear()}>
             Clear the stack
           </button>
+        </p>
+      )}
+
+      {applied && stack.length > 0 && (
+        <p className="lora-note" data-lora-applied>
+          The core applies this stack as low-rank branches beside {familyName}&rsquo;s layers; the checkpoint
+          weights are never rewritten.
         </p>
       )}
 

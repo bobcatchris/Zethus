@@ -1,16 +1,26 @@
-// What a route refuses, in the core's own words (Z-177, Z-178).
+// What a route refuses, in the core's own words (Z-177, Z-178; the LoRA gate is Z-179 item 4).
 //
 // The native and hybrid routes share one validator pair - `validate_two_stage_job` (the LTX and generic
-// two-stage path) and `validate_h3_job` (the MiniMax H3 path) - and both refuse the same two request fields, with
-// the same sentence: a non-empty LoRA list, and any camera move other than "static". The refusals are *failures*,
-// not silent drops: the job stops at the core, after the queue wait, with the sentence as its error.
+// two-stage path) and `validate_h3_job` (the MiniMax H3 path). Both refuse any camera move other than "static";
+// only the two-stage path refuses a LoRA list *conditionally*, because Z-179 item 4 taught it to apply the
+// adapters a job names on the one family whose adapter naming is ported. The refusals are *failures*, not silent
+// drops: the job stops at the core, after the queue wait, with the sentence as its error.
 //
-//     "conditioning inputs (images, guides, mask, LoRAs) are not defined by this route"   ipc_engine.cpp:447
-//     "conditioning inputs (guides, mask, base image, LoRAs) are not defined by this route"  ipc_engine.cpp:506
+//     "conditioning inputs (images, guides, mask, LoRAs) are not defined by this route"   ipc_engine.cpp:471
+//     "conditioning inputs (guides, mask, base image, LoRAs) are not defined by this route"  ipc_engine.cpp:531
 //     "the camera move '<id>' is not defined by this route (only 'static': the staged text carries no move)"
-//                                                                                       ipc_engine.cpp:455, :530
+//                                                                                       ipc_engine.cpp:479, :554
 //
-// The legacy worker is the Python path, where `_profile_pipe` attaches adapters at load (engine_bridge.py:1267)
+// The LoRA list is gated on `takes_adapters = models::adapter_naming_known(family)` (`ipc_engine.cpp:468`), and
+// that predicate is exactly one family: `canonical_family(family) == "ltx25_distilled"`
+// (`native/models/src/adapter_binding.cpp:150`, alias `ltx2_5_distilled` in `manifest.cpp:612`). On that family
+// the list reaches `check_family_adapters` (`:644`), which binds each file to the transformer at the door. Every
+// other core family - both H3 routes unconditionally, `ltx25_uncensored` and the rest by the same gate - still
+// refuses it. The hybrid mode is not a separate answer: `ltx25_distilled` runs `mode: "hybrid"` with the text
+// encoder in the worker (`native_routes.json`), the transformer and its adapters on the core, and the gateway
+// forwards the stack into the spec (`ipc/native_client.py:356-367`).
+//
+// The legacy worker is the Python path, where `_profile_pipe` attaches adapters at load (engine_bridge.py:953)
 // and `camera_motion_prompt` turns the move into prompt tokens - so `legacy` takes both.
 //
 // This module exists so the two panels that must warn (the LoRA drawer, the camera pills) ask one predicate
@@ -25,9 +35,30 @@ export function routeIsCore(route: Pick<ModelRoute, "mode"> | null | undefined):
   return route.mode === "native" || route.mode === "hybrid";
 }
 
-/** True when a non-empty LoRA stack would fail the job. A route the gateway did not publish makes no claim. */
-export function routeRefusesLoras(route: Pick<ModelRoute, "mode"> | null | undefined): boolean {
-  return routeIsCore(route);
+/**
+ * The families whose core route applies the adapters a job names, i.e. `adapter_naming_known`
+ * (`native/models/src/adapter_binding.cpp:150`) plus the alias `canonical_family` folds onto it
+ * (`native/models/src/manifest.cpp:612`). Exactly one family today, and the set is deliberately an allow-list:
+ * a family this build has never heard of is refused, which is what the core does with it too.
+ */
+export const LORA_TAKING_FAMILIES: ReadonlySet<string> = new Set(["ltx25_distilled", "ltx2_5_distilled"]);
+
+/**
+ * True when a non-empty LoRA stack would fail the job. A route the gateway did not publish makes no claim.
+ *
+ * `family` is the checkpoint's engine family, and it decides the answer on a core route: the core refuses the
+ * list for every family whose adapter naming is not ported, and applies it for `ltx25_distilled`. Omit it and
+ * the answer is "refused" - the conservative side, because a caller that has not named the family cannot know
+ * the core will take the stack. That is also why the Z-177 warning was wrong: it asked about the route alone,
+ * and a route is not what the core reads.
+ */
+export function routeRefusesLoras(
+  route: Pick<ModelRoute, "mode"> | null | undefined,
+  family?: string | null
+): boolean {
+  if (!routeIsCore(route)) return false;
+  if (family === null || family === undefined || family === "") return true;
+  return !LORA_TAKING_FAMILIES.has(family);
 }
 
 /** True when a camera move other than "static" would fail the job. */

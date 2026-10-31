@@ -115,9 +115,10 @@ export function loraFit(
 /**
  * True when the checkpoint's route cannot carry a LoRA stack at all - the predicate and the core's refusal
  * sentence live in `@/lib/routeLimits`, together with the camera move the same validators refuse (Z-177, Z-178),
- * so the two panels cannot drift apart on "what does the core take".
+ * so the two panels cannot drift apart on "what does the core take". Since Z-179 item 4 the answer also depends
+ * on the family: `ltx25_distilled` is the one family whose core route applies the stack, so pass it.
  */
-export { routeRefusesLoras, LORA_REFUSAL } from "@/lib/routeLimits";
+export { routeIsCore, routeRefusesLoras, LORA_REFUSAL } from "@/lib/routeLimits";
 
 /** What the drawer is asked to show. */
 export interface LoraFilter {

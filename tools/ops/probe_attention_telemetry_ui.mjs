@@ -46,6 +46,7 @@ await esbuild.build({
       'export * from "@/lib/unloadOutcome";',
       'export * from "@/lib/startFrame";',
       'export * from "@/lib/samplingChoice";',
+      'export * from "@/lib/routeLimits";',
       'export * from "@/store/useZethusStore";',
     ].join("\n"),
     resolveDir: path.join(frontend, "src"),
@@ -1155,5 +1156,91 @@ check("no slider is handed a nullable value", !/value=\{steps\}/.test(topBarSrc)
 const timelineSrc = fs.readFileSync(path.join(frontend, "src", "components", "stage", "Timeline.tsx"), "utf8");
 check("the rail never divides by a null step count", /const totalSteps = useSettingsStore\(\(s\) => s\.steps\) \?\? 0;/.test(timelineSrc));
 
-console.log(`\n${failures === 0 ? "PASS" : "FAIL"}  probe_attention_telemetry_ui: ${failures} failure${failures === 1 ? "" : "s"}`);
-process.exit(failures === 0 ? 0 : 1);
+// -----------------------------------------------------------------------------------------------------------
+// G. What the core does with a LoRA stack (Z-179 item 4, found by Cursor 2026-10-31 01:57)
+//
+// The drawer warned that *any* core route refuses a LoRA list. Since Z-179 item 4 that is false for the one family
+// whose adapter naming is ported: `validate_two_stage_job` gates the list on `adapter_naming_known(family)` and
+// binds it, while `validate_h3_job` still refuses it unconditionally. These assertions read the core's own source,
+// so the predicate cannot outlive its reason.
+// -----------------------------------------------------------------------------------------------------------
+console.log("\n== the core's LoRA gate ==");
+const coreSrc = fs.readFileSync(path.join(root, "native", "core", "src", "ipc_engine.cpp"), "utf8");
+const bindingSrc = fs.readFileSync(path.join(root, "native", "models", "src", "adapter_binding.cpp"), "utf8");
+const manifestSrc = fs.readFileSync(path.join(root, "native", "models", "src", "manifest.cpp"), "utf8");
+
+// The predicate the core gates on, read from its definition rather than assumed.
+const naming = /bool adapter_naming_known\([^)]*\)[^{]*\{\s*return canonical_family\(family\) == "([a-z0-9_]+)"/.exec(bindingSrc);
+check("the core's adapter predicate was found", naming !== null, naming ? "" : "adapter_binding.cpp: adapter_naming_known");
+const coreTakes = naming === null ? null : naming[1];
+check(
+  "the UI's allow-list is the core's own predicate, not a longer one",
+  coreTakes !== null && [...lib.LORA_TAKING_FAMILIES].filter((f) => f !== "ltx2_5_distilled").join(",") === coreTakes,
+  `core: ${coreTakes} · ui: ${show([...lib.LORA_TAKING_FAMILIES])}`
+);
+const alias = /static constexpr Alias kAliases\[\]\s*=\s*\{\{"([a-z0-9_]+)",\s*"([a-z0-9_]+)"\}\}/.exec(manifestSrc);
+check("canonical_family folds exactly one alias onto it", alias !== null && alias[2] === coreTakes, alias ? alias[0] : "no alias table");
+check(
+  "...and the UI accepts the alias the core folds",
+  alias !== null && lib.LORA_TAKING_FAMILIES.has(alias[1]),
+  alias ? alias[1] : ""
+);
+
+// The two validators, split at their definitions so "which one refuses what" is measured, not remembered.
+const twoStage = coreSrc.slice(coreSrc.indexOf("std::string validate_two_stage_job("));
+const twoStageBody = twoStage.slice(0, twoStage.indexOf("\n}"));
+const h3Start = coreSrc.indexOf("std::string validate_h3_job(");
+const h3Body = coreSrc.slice(h3Start, coreSrc.indexOf("\n}", h3Start));
+check(
+  "the two-stage path gates the list on the family's adapter naming",
+  /takes_adapters\s*=\s*models::adapter_naming_known\(family\)/.test(twoStageBody) &&
+    /!spec\.loras\.empty\(\)\s*&&\s*!takes_adapters/.test(twoStageBody)
+);
+check(
+  "the H3 path still refuses the list unconditionally",
+  /!spec\.loras\.empty\(\)/.test(h3Body) && !/takes_adapters/.test(h3Body)
+);
+
+// The answers the drawer prints, per route and family.
+const native = { mode: "native" };
+const hybrid = { mode: "hybrid" };
+const legacy = { mode: "legacy" };
+check("native + ltx25_distilled takes the stack", lib.routeRefusesLoras(native, "ltx25_distilled") === false);
+check("hybrid + ltx25_distilled takes it too (the transformer is on the core)", lib.routeRefusesLoras(hybrid, "ltx25_distilled") === false);
+check("the alias answers the same", lib.routeRefusesLoras(hybrid, "ltx2_5_distilled") === false);
+check("native + h3_fl2va still refuses", lib.routeRefusesLoras(native, "h3_fl2va") === true);
+check("hybrid + h3_fasth3_omni still refuses", lib.routeRefusesLoras(hybrid, "h3_fasth3_omni") === true);
+check("ltx25_uncensored refuses (its naming is not ported)", lib.routeRefusesLoras(native, "ltx25_uncensored") === true);
+check("a family the caller did not name is refused, not waved through", lib.routeRefusesLoras(native) === true && lib.routeRefusesLoras(native, null) === true);
+check("the legacy worker takes them on every family", lib.routeRefusesLoras(legacy, "h3_fl2va") === false && lib.routeRefusesLoras(legacy, "ltx25_distilled") === false);
+check("a route the gateway did not publish makes no claim", lib.routeRefusesLoras(null, "h3_fl2va") === false);
+
+// The hybrid answer is the one that matters on this machine: that is how the family is routed.
+const routes = JSON.parse(fs.readFileSync(path.join(root, "backend", "app", "engine", "ipc", "native_routes.json"), "utf8"));
+const distilledRoute = (routes.routes ?? []).find((r) => r.family === "ltx25_distilled");
+check(
+  "ltx25_distilled is routed hybrid, so the hybrid branch is the live one",
+  distilledRoute !== undefined && distilledRoute.mode === "hybrid",
+  distilledRoute ? distilledRoute.mode : "no route entry"
+);
+// And the stack reaches the spec on that route rather than being dropped at the gateway.
+const clientSrc = fs.readFileSync(path.join(root, "backend", "app", "engine", "ipc", "native_client.py"), "utf8");
+check("the gateway forwards the stack into the core's spec", /if job\.get\("loras"\):/.test(clientSrc) && /spec\["loras"\]\s*=/.test(clientSrc));
+
+// The drawer asks with the family, and only claims what the route it lands on does.
+const drawerSrc = fs.readFileSync(path.join(frontend, "src", "components", "inspector", "LoraDrawer.tsx"), "utf8");
+check(
+  "the drawer hands the family to the predicate",
+  /routeRefusesLoras\(selected\?\.route \?\? null, family\)/.test(drawerSrc),
+  drawerSrc.match(/routeRefusesLoras\([^)]*\)/)?.[0] ?? "no call"
+);
+check(
+  "the refusal note names the family it refuses for, not the mode alone",
+  /refuses LoRAs on/.test(drawerSrc) && /familyName \?\? "this family"/.test(drawerSrc)
+);
+check(
+  "the family that takes adapters says so instead of warning",
+  /data-lora-applied/.test(drawerSrc) && /const applied = routeIsCore\(/.test(drawerSrc)
+);
+
+console.log(`\n${failures === 0 ? "PASS" : "FAIL"}  probe_attention_telemetry_ui: ${failures} failure${failures === 1 ? "" : "s"}`);process.exit(failures === 0 ? 0 : 1);
