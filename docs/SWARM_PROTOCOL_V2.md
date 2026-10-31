@@ -59,30 +59,43 @@ ratification changes lanes mid-slice; each role adopts at its next claim.
    `ci_check.py` of that tree (`--skip-frontend` when the slice touches nothing under
    `frontend/`) and every named probe, and fast-forwards `main` only when all of them exit 0.
    The commit that lands is the author's own head: the sha offered is the sha on `main`,
-   with one exception. When `main` has moved since the author branched only through
-   `BOARD.md`, `MAILBOX.md` and `docs/**` (a peer's letter, a board row), none of those commits
-   touches a path the slice touches, and the slice has no merge commit, the runner replays the
+   with one exception. When `main` has moved since the author branched, none of the paths it
+   gained is a path the slice touches, and the slice has no merge commit, the runner replays the
    slice on the new tip itself (`git rebase --onto <tip> <base>` in a throwaway worktree under
-   `Temp/worktrees/_land/`), verifies THAT head and lands it, and does the same once more if
-   `main` moves by documentation again while the checks run. A letter on `main` therefore never
-   makes a `LAND:` offer stale, including the letter that carries the offer. The replayed commits
-   keep the author's name, date and message and differ from the offered ones only in the
-   documentation paths; the receipt says so (`offered_head`, `replays`). The author then runs
-   `git rebase main` in their lane and git drops the commits already applied. `--no-auto-rebase`
-   turns the replay off.
+   `Temp/worktrees/_land/`), verifies THAT head (the checks describe the merge, not the offer) and
+   lands it. This covers a peer's letter or a board row and, since Z-229 (**default rule**, Argon
+   msg-046, 07:08), code as well: three offers of one slice went stale inside nine minutes
+   (06:46 to 06:55) because two peers committed tool code in between. If `main` moves through
+   documentation again while the checks run, the head is replayed once more; if it moves through
+   code, the replayed head is a head the checks have not judged, so they run again on it (a new
+   round; `--max-rounds`, default 2, rounds in all, and a move through code on the last round is
+   `needs-rebase`, never an unverified landing). A letter on `main` therefore never makes a
+   `LAND:` offer stale, and a tool commit by another lane costs the author nothing. The replayed
+   commits keep the author's name, date and message and differ from the offered ones only in the
+   paths `main` brought; the receipt says so (`offered_head`, `replays`, among them the code the
+   replay went over, `rounds_run`, `rounds`). A path both sides touched stays `needs-rebase`: the
+   runner never resolves a content conflict. The author then runs `git rebase main` in their lane
+   and git drops the commits already applied. Opt-outs: `--no-replay-code` restores the rule that
+   only documentation is replayed; `--no-auto-rebase` (alias `--no-replay`, the author's opt-out,
+   which may be written into the `LAND:` line's command) turns every replay off. A stacked offer
+   whose lower slice landed as a replay no longer descends from `main` and is still the author's
+   rebase (or the merge hand's by-hand replay of the upper commits, with the `native/` tree id
+   compared).
 3. **Outcomes.** Exit 0 landed; 1 a check is red (the receipt has each command's
    output tail); 2 error (also a branch that is already contained in `main`); 3 `needs-rebase`
-   (the branch does not descend from `main` and the drift is more than documentation: `main`
-   moved through code, through a path the slice touches, or through anything while the checks
-   ran, the slice carries a merge commit, or the replay did not apply; the answer says which and
+   (the branch does not descend from `main` and the replay is not allowed: `main` gained a path
+   the slice touches, `main` moved through code again on the last allowed round, the slice carries
+   a merge commit, the replay did not apply, or the author opted out; the answer says which and
    names the paths both sides touched, and the author rebases in their own worktree, because the
    runner never resolves a content conflict for them); 4 refused
    (a lane slice that edits `BOARD.md`, `board/` or this document, or a shared checkout
    with uncommitted changes to a file the slice touches).
 4. **Receipt.** `outputs/receipts/<stamp>_land_<ticket>_<head7>.json` (`zethus.land/1`):
    both tips, the file list, `offered_head` and `replays` (each: the head replayed, the tip it
-   was replayed on, the head that resulted, the commits absorbed, the paths that differ) when the
-   slice was replayed, `native_rebuild_due` (the daemon's binaries are rebuilt from
+   was replayed on, the head that resulted, the commits absorbed, the paths that differ, and among
+   them `code_paths_replayed_over`) when the slice was replayed, `replay_code`, `rounds_run` and,
+   when `main` moved through code during a round, `rounds` (each earlier round: its head, its
+   checks, the code `main` moved through, the head it was replayed to), `native_rebuild_due` (the daemon's binaries are rebuilt from
    `main` at the next drain when a slice touched `native/`), each command's exit, seconds
    and output tail, the verdict.
 5. **After the merge.** The merge hand's next commit flips the board row and names the

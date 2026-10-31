@@ -10,14 +10,17 @@ What it does, in order, and why each step exists:
 2. The branch has to descend from `main`. If it does not, the answer is `needs-rebase` (exit 3) with the number of
    commits each side is away, and the paths both sides touched since they diverged. The runner never resolves a
    content conflict for an author; the author rebases in their own worktree and offers the new head.
-   One exception, because it is the common case and a loop nobody can win: when `main` moved only through
-   documentation and coordination files (`BOARD.md`, `MAILBOX.md`, `docs/`) that the slice does not touch, the
-   runner replays the slice on the new tip itself, in a throwaway worktree, and verifies and lands THAT head. Every
-   letter committed on `main` moves the tip, so an offer that names its own letter's sha was stale by construction.
-   The replay is allowed only when it cannot change what the author tested: the slice has no merge commit, `main`'s
-   new commits touch no code and none of the slice's paths, and the replayed head differs from the offered one in
-   nothing but those documentation paths. The receipt records the offered head, the new one and the paths that
-   differ (`replays`). `--no-auto-rebase` turns it off.
+   One exception, because it is the common case and a loop nobody can win: when `main` moved only through paths the
+   slice does not touch, the runner replays the slice on the new tip itself, in a throwaway worktree, and verifies and
+   lands THAT head. Every letter committed on `main` moves the tip, so an offer that names its own letter's sha was
+   stale by construction; and a peer's tool commit moves it through code (three offers in nine minutes, 06:46 to 06:55).
+   The replay is allowed only when the slice has no merge commit, none of the paths `main` gained is a path of the
+   slice, and the replayed head differs from the offered one in nothing but the paths `main` brought. The checks judge
+   THE REPLAYED HEAD, so they describe the merge and not the offer (Z-229; Argon msg-046: code replay is the default
+   rule). The receipt records the offered head, the new one, the paths that differ (`replays`) and, among them, the code
+   (`code_paths_replayed_over`). A path both sides touched stays `needs-rebase`: the runner never resolves a content
+   conflict. `--no-replay-code` restores the rule that only documentation (`BOARD.md`, `MAILBOX.md`, `docs/`) is replayed;
+   `--no-auto-rebase` (alias `--no-replay`, the author's opt-out) turns every replay off.
 3. Policy: a lane slice does not edit the board or the protocol docs (Swarm Protocol v2: table edits and protocol docs
    belong to the coordinator and the gatekeeper). Such a slice is `refused` (exit 4). Mailbox letters are open append
    and only produce a note.
@@ -29,7 +32,9 @@ What it does, in order, and why each step exists:
    directory. Commands run without a shell, so `{python}` expands to this interpreter and a timeout kills the whole
    process tree. Host and CPU only: device-bound checks belong to the GPU job daemon, not to a landing.
 6. With `--land`: `main` has not moved since step 1 (or has moved only through documentation, in which case the head
-   is replayed once more on the new tip, the same rule as step 2), the shared checkout is on `main`, and it carries
+   is replayed once more on the new tip, the same rule as step 2; a move through code that touches none of the slice's
+   paths is replayed too, and then the checks run AGAIN on the replayed head, a new round, at most `--max-rounds` rounds in
+   all, because the checks of the last round no longer describe the merge), the shared checkout is on `main`, and it carries
    no uncommitted change to a file the slice touches, then `git merge --ff-only <head>`. The landed commit is the
    author's own head, so the sha the author offered is the sha on `main`, unless step 2 or 6 replayed it: then the
    receipt names both, and the author runs `git rebase main` in their lane (git drops the commits already applied).
@@ -199,18 +204,21 @@ def is_doc_path(path: str) -> bool:
     return path in DOC_ONLY_FILES or path.startswith(DOC_ONLY_PREFIXES)
 
 
-def drift_problem(repo: Path, base: str | None, onto: str, head: str) -> str | None:
+def drift_problem(repo: Path, base: str | None, onto: str, head: str, *, code_ok: bool = False) -> str | None:
     """Why the slice (`base..head`) cannot simply be replayed on `onto`, or None when `onto` moved only through
-    documentation and coordination files that the slice does not touch (so the replay cannot change what was tested)."""
+    documentation and coordination files that the slice does not touch (so the replay cannot change what was tested).
+    With `code_ok` (the default; --no-replay-code turns it off) code that the slice does not touch is replayable too: then the replayed head is what
+    the checks judge, and the one thing that stays refused is a path both sides touched."""
     if base is None:
         return "the slice and main share no history"
     theirs = changed_files(repo, base, onto)
     code = [p for p in theirs if not is_doc_path(p)]
-    if code:
-        return f"main moved through code ({', '.join(code[:6])}{', ...' if len(code) > 6 else ''}), which the author has to rebase over"
+    if code and not code_ok:
+        return (f"main moved through code ({', '.join(code[:6])}{', ...' if len(code) > 6 else ''}), which the author has to rebase over "
+                "(code replay is off: --no-replay-code)")
     both = sorted(set(changed_files(repo, base, head)) & set(theirs))
     if both:
-        return f"main's documentation commits touch paths the slice touches ({', '.join(both[:6])})"
+        return f"main's commits touch paths the slice touches ({', '.join(both[:6])})"
     if git(repo, "rev-list", "--merges", "--max-count=1", f"{base}..{head}").stdout.strip():
         return "the slice carries a merge commit, which a replay would flatten"
     return None
@@ -323,7 +331,7 @@ def land(args: argparse.Namespace) -> int:
     main_ref = args.main
     receipt: dict = {"schema": SCHEMA, "created": datetime.now().replace(microsecond=0).isoformat(), "ticket": args.ticket,
                      "lane": args.lane, "branch": args.branch, "main": main_ref, "mode": "land" if args.land else "verify",
-                     "verdict": None, "reason": None, "checks": []}
+                     "verdict": None, "reason": None, "checks": [], "replay_code": bool(args.replay_code)}
 
     def finish(verdict: str, reason: str, code: int, *, write: bool = True) -> int:
         receipt["verdict"], receipt["reason"] = verdict, reason
@@ -348,20 +356,25 @@ def land(args: argparse.Namespace) -> int:
     replays: list[dict] = []
 
     def replay(onto: str, base: str | None, why_tag: str) -> str | None:
-        """Replay the slice on `onto` when main moved only through documentation; return the problem when it cannot."""
+        """Replay the slice on `onto` when main moved only through paths the slice does not touch (documentation, and unless
+        --no-replay-code also code); return the problem when it cannot."""
         nonlocal head
-        problem = "auto-replay is off (--no-auto-rebase)" if args.no_auto_rebase else drift_problem(repo, base, onto, head)
+        problem = ("auto-replay is off (--no-auto-rebase)" if args.no_auto_rebase
+                   else drift_problem(repo, base, onto, head, code_ok=args.replay_code))
         if problem is not None:
             return problem
         new_head, why = replay_onto(repo, work_root, f"{head[:7]}-{why_tag}", head, base, onto)
         if new_head is None:
             return f"replaying the slice on {onto[:7]} failed: {why}"
         moved = changed_files(repo, head, new_head)
-        stray = [p for p in moved if not is_doc_path(p)]
+        brought = set(changed_files(repo, base, onto))
+        stray = [p for p in moved if not is_doc_path(p) and not (args.replay_code and p in brought)]
         if stray:
-            return f"the replayed head would differ from the offered one outside documentation ({', '.join(stray[:6])})"
+            return (f"the replayed head would differ from the offered one outside "
+                    f"{'what main brought' if args.replay_code else 'documentation'} ({', '.join(stray[:6])})")
         replays.append({"from": head, "onto": onto, "to": new_head, "main_commits_absorbed": count_between(repo, head, onto),
-                        "differs_from_what_was_replayed_only_in": moved})
+                        "differs_from_what_was_replayed_only_in": moved,
+                        "code_paths_replayed_over": [p for p in moved if not is_doc_path(p)]})
         receipt["replays"] = replays
         head = new_head
         receipt["head"] = head
@@ -386,120 +399,151 @@ def land(args: argparse.Namespace) -> int:
                           f"paths both sides touched: {', '.join(both) if both else 'none'}; not replayed: {problem}", 3)
         receipt["offered_head"] = offered_head
 
-    files = changed_files(repo, main_tip, head)
-    receipt["files"] = files
-    receipt["commits"] = commit_subjects(repo, main_tip, head)
-    receipt["flags"] = slice_flags(files)
+    # 3 to 6 are one round: one verification of one head. A round either ends the run (an exit code) or, only with
+    # code replay (the default), finds that main moved through code while the checks ran and that the replay absorbed it: the
+    # replayed head is a head the checks have not judged, so the next round judges it (at most --max-rounds in all).
+    max_rounds = max(1, args.max_rounds)
+    earlier_rounds: list[dict] = []
 
-    # 3. policy
-    refuse, notes = policy_problems(files, args.lane)
-    receipt["notes"] = notes
-    if refuse:
-        receipt["refusals"] = refuse
-        return finish("refused", "; ".join(refuse), 4)
+    def one_round(round_no: int) -> int | None:
+        nonlocal head, main_tip
+        files = changed_files(repo, main_tip, head)
+        receipt.update(files=files, commits=commit_subjects(repo, main_tip, head), flags=slice_flags(files), checks=[],
+                       rounds_run=round_no)
 
-    # shared-checkout preconditions that only matter for the landing itself
-    shared_branch = current_branch(repo)
-    receipt["shared_checkout"] = {"branch": shared_branch}
-    if args.land:
-        if shared_branch != main_ref:
-            return finish("refused", f"the shared checkout is on '{shared_branch}', not '{main_ref}'; a fast-forward would "
-                                     "move the wrong branch", 4)
+        # 3. policy
+        refuse, notes = policy_problems(files, args.lane)
+        receipt["notes"] = notes
+        if refuse:
+            receipt["refusals"] = refuse
+            return finish("refused", "; ".join(refuse), 4)
+
+        # shared-checkout preconditions that only matter for the landing itself
+        shared_branch = current_branch(repo)
+        receipt["shared_checkout"] = {"branch": shared_branch}
+        if args.land:
+            if shared_branch != main_ref:
+                return finish("refused", f"the shared checkout is on '{shared_branch}', not '{main_ref}'; a fast-forward would "
+                                         "move the wrong branch", 4)
+            dirty = dirty_paths(repo)
+            overlap = sorted(set(files) & set(dirty))
+            receipt["shared_checkout"]["dirty_files"] = len(dirty)
+            if overlap:
+                receipt["shared_checkout"]["dirty_overlap"] = overlap
+                return finish("refused", "uncommitted change in the shared checkout to file(s) the slice touches: "
+                                         + ", ".join(overlap[:8]), 4)
+
+        # 4. clean tree at the exact head
+        name = f"{''.join(c if c.isalnum() else '_' for c in (args.ticket or 'slice'))}-{head[:7]}"
+        try:
+            worktree = make_worktree(repo, work_root, name, head)
+        except RuntimeError as exc:
+            return finish("error", f"could not cut the verification worktree: {exc}", 2)
+        receipt["worktree"] = str(worktree)
+        temp_root = Path(args.temp) if args.temp else (repo / "Temp" if (repo / "Temp").is_dir() else Path(os.environ.get("TEMP", ".")))
+        env = dict(os.environ, TEMP=str(temp_root), TMP=str(temp_root), TMPDIR=str(temp_root), PYTHONIOENCODING="utf-8",
+                   PYTHONDONTWRITEBYTECODE="1")
+        try:
+            if receipt["flags"]["touches_frontend"] or args.link_node_modules:
+                receipt["node_modules_linked"] = link_node_modules(repo, worktree)
+
+            # 5. checks
+            plan: list[tuple[str, str]] = []
+            if not args.no_ci:
+                ci = args.ci
+                if ci is None:
+                    ci = "{python} tools/ops/ci_check.py"
+                    ci_source = worktree / "tools" / "ops" / "ci_check.py"
+                    knows_flag = ci_source.is_file() and "--skip-frontend" in ci_source.read_text(encoding="utf-8", errors="replace")
+                    if knows_flag and not receipt["flags"]["touches_frontend"]:
+                        ci += " --skip-frontend"
+                        receipt["ci_stage_1_skipped"] = True
+                plan.append(("ci", ci))
+            for idx, probe in enumerate(args.probe, 1):
+                plan.append((f"probe-{idx}", probe))
+            for check_name, cmd in plan:
+                print(f"[run] {check_name}: {cmd}")
+                result = run_check(check_name, cmd, worktree, args.timeout, env)
+                receipt["checks"].append(result)
+                print(f"[{'OK' if check_ok(result) else 'FAIL'}] {check_name} exit={result['exit']} "
+                      f"{'TIMED OUT ' if result['timed_out'] else ''}{result['seconds']} s")
+                if not check_ok(result) and args.fail_fast:
+                    break
+        finally:
+            if not args.keep:
+                drop_worktree(repo, worktree)
+                receipt["worktree_removed"] = not worktree.exists()
+
+        failed = [c for c in receipt["checks"] if not check_ok(c)]
+        if failed:
+            names = ", ".join(c["name"] + (" (timed out)" if c["timed_out"] else f" (exit {c['exit']})") for c in failed)
+            return finish("red", f"failed: {names}; the slice does not land", 1)
+        if not receipt["checks"]:
+            return finish("red", "no check ran (--no-ci with no --probe): nothing was verified", 1)
+
+        # 6. landing
+        if not args.land:
+            return finish("green", f"{len(receipt['checks'])} check(s) passed at {head[:7]}; not landed (no --land)", 0)
+        now_tip = resolve_commit(repo, main_ref)
+        if now_tip != main_tip:
+            receipt["main_tip_after"] = now_tip
+            # main moved while the checks ran. Through documentation only (a peer's letter, a board edit) the checks still
+            # describe the merge: replay once more on the new tip. Through code they do not until they have
+            # run again on the replayed head. Through anything else they do not at all.
+            problem = ("main did not move forward" if not now_tip or not is_ancestor(repo, main_tip, now_tip)
+                       else replay(now_tip, main_tip, "again"))
+            if problem is not None:
+                return finish("needs-rebase", f"{main_ref} moved to {now_tip[:7] if now_tip else '?'} while the slice was verified; "
+                                              f"the checks no longer describe the merge ({problem})", 3)
+            code_over = replays[-1]["code_paths_replayed_over"]
+            if code_over:
+                shown = ", ".join(code_over[:6]) + (", ..." if len(code_over) > 6 else "")
+                if round_no >= max_rounds:
+                    return finish("needs-rebase", f"{main_ref} moved through code again ({shown}) while round {round_no} of {max_rounds} "
+                                                  f"was verified; the replayed head {head[:7]} has not been verified (--max-rounds)", 3)
+                earlier_rounds.append({"round": round_no, "head": replays[-1]["from"], "checks": receipt["checks"],
+                                       "main_moved_through": code_over, "replayed_to": head})
+                receipt["rounds"] = earlier_rounds
+                main_tip = now_tip
+                print(f"[round {round_no + 1}] {main_ref} moved through code during the checks ({shown}); "
+                      f"verifying the replayed head {head[:7]}")
+                return None
+            main_tip = now_tip
         dirty = dirty_paths(repo)
         overlap = sorted(set(files) & set(dirty))
-        receipt["shared_checkout"]["dirty_files"] = len(dirty)
         if overlap:
             receipt["shared_checkout"]["dirty_overlap"] = overlap
-            return finish("refused", "uncommitted change in the shared checkout to file(s) the slice touches: "
+            return finish("refused", "uncommitted change in the shared checkout appeared while the slice was verified: "
                                      + ", ".join(overlap[:8]), 4)
-
-    # 4. clean tree at the exact head
-    name = f"{''.join(c if c.isalnum() else '_' for c in (args.ticket or 'slice'))}-{head[:7]}"
-    try:
-        worktree = make_worktree(repo, work_root, name, head)
-    except RuntimeError as exc:
-        return finish("error", f"could not cut the verification worktree: {exc}", 2)
-    receipt["worktree"] = str(worktree)
-    temp_root = Path(args.temp) if args.temp else (repo / "Temp" if (repo / "Temp").is_dir() else Path(os.environ.get("TEMP", ".")))
-    env = dict(os.environ, TEMP=str(temp_root), TMP=str(temp_root), TMPDIR=str(temp_root), PYTHONIOENCODING="utf-8",
-               PYTHONDONTWRITEBYTECODE="1")
-    try:
-        if receipt["flags"]["touches_frontend"] or args.link_node_modules:
-            receipt["node_modules_linked"] = link_node_modules(repo, worktree)
-
-        # 5. checks
-        plan: list[tuple[str, str]] = []
-        if not args.no_ci:
-            ci = args.ci
-            if ci is None:
-                ci = "{python} tools/ops/ci_check.py"
-                ci_source = worktree / "tools" / "ops" / "ci_check.py"
-                knows_flag = ci_source.is_file() and "--skip-frontend" in ci_source.read_text(encoding="utf-8", errors="replace")
-                if knows_flag and not receipt["flags"]["touches_frontend"]:
-                    ci += " --skip-frontend"
-                    receipt["ci_stage_1_skipped"] = True
-            plan.append(("ci", ci))
-        for idx, probe in enumerate(args.probe, 1):
-            plan.append((f"probe-{idx}", probe))
-        for check_name, cmd in plan:
-            print(f"[run] {check_name}: {cmd}")
-            result = run_check(check_name, cmd, worktree, args.timeout, env)
-            receipt["checks"].append(result)
-            print(f"[{'OK' if check_ok(result) else 'FAIL'}] {check_name} exit={result['exit']} "
-                  f"{'TIMED OUT ' if result['timed_out'] else ''}{result['seconds']} s")
-            if not check_ok(result) and args.fail_fast:
+        merged = None
+        for attempt in range(1, 6):
+            merged = git(repo, "merge", "--ff-only", head)
+            if merged.returncode == 0 or "index.lock" not in (merged.stderr or ""):
                 break
-    finally:
-        if not args.keep:
-            drop_worktree(repo, worktree)
-            receipt["worktree_removed"] = not worktree.exists()
+            time.sleep(2)                                    # a peer is mid-commit; never delete the lock
+        after = resolve_commit(repo, main_ref)
+        receipt["main_tip_after"] = after
+        if merged is None or merged.returncode != 0 or after != head:
+            why = (merged.stderr or merged.stdout or "").strip().splitlines()[:3] if merged else []
+            return finish("refused", f"git merge --ff-only did not land the slice: {' | '.join(why)}", 4)
+        replayed = ""
+        if replays:
+            code_paths = sorted({p for r in replays for p in r["code_paths_replayed_over"]})
+            kind = "documentation-only" if not code_paths else f"documentation and code ({', '.join(code_paths[:6])})"
+            replayed = (f"; the offered head {offered_head[:7]} was replayed over {sum(r['main_commits_absorbed'] for r in replays)} "
+                        f"{kind} commit(s) of {main_ref} (the author runs `git rebase {main_ref}` in their lane: git drops the commits already applied)")
+        return finish("landed", f"{main_ref} fast-forwarded {main_tip[:7]} -> {head[:7]} "
+                                f"({len(receipt['commits'])} commit(s), {len(files)} file(s)); next: the BOARD row update naming "
+                                f"{head[:7]}" + (" ; native/ changed: the daemon's plugin set is due a rebuild"
+                                                 if receipt["flags"]["native_rebuild_due"] else "") + replayed
+                      + (f"; verified in {round_no} rounds" if round_no > 1 else ""), 0)
 
-    failed = [c for c in receipt["checks"] if not check_ok(c)]
-    if failed:
-        names = ", ".join(c["name"] + (" (timed out)" if c["timed_out"] else f" (exit {c['exit']})") for c in failed)
-        return finish("red", f"failed: {names}; the slice does not land", 1)
-    if not receipt["checks"]:
-        return finish("red", "no check ran (--no-ci with no --probe): nothing was verified", 1)
-
-    # 6. landing
-    if not args.land:
-        return finish("green", f"{len(receipt['checks'])} check(s) passed at {head[:7]}; not landed (no --land)", 0)
-    now_tip = resolve_commit(repo, main_ref)
-    if now_tip != main_tip:
-        receipt["main_tip_after"] = now_tip
-        # main moved while the checks ran. Through documentation only (a peer's letter, a board edit) the checks still
-        # describe the merge: replay once more on the new tip. Through anything else they do not.
-        problem = ("main did not move forward" if not now_tip or not is_ancestor(repo, main_tip, now_tip)
-                   else replay(now_tip, main_tip, "again"))
-        if problem is not None:
-            return finish("needs-rebase", f"{main_ref} moved to {now_tip[:7] if now_tip else '?'} while the slice was verified; "
-                                          f"the checks no longer describe the merge ({problem})", 3)
-        main_tip = now_tip
-    dirty = dirty_paths(repo)
-    overlap = sorted(set(files) & set(dirty))
-    if overlap:
-        receipt["shared_checkout"]["dirty_overlap"] = overlap
-        return finish("refused", "uncommitted change in the shared checkout appeared while the slice was verified: "
-                                 + ", ".join(overlap[:8]), 4)
-    merged = None
-    for attempt in range(1, 6):
-        merged = git(repo, "merge", "--ff-only", head)
-        if merged.returncode == 0 or "index.lock" not in (merged.stderr or ""):
-            break
-        time.sleep(2)                                    # a peer is mid-commit; never delete the lock
-    after = resolve_commit(repo, main_ref)
-    receipt["main_tip_after"] = after
-    if merged is None or merged.returncode != 0 or after != head:
-        why = (merged.stderr or merged.stdout or "").strip().splitlines()[:3] if merged else []
-        return finish("refused", f"git merge --ff-only did not land the slice: {' | '.join(why)}", 4)
-    replayed = (f"; the offered head {offered_head[:7]} was replayed over {sum(r['main_commits_absorbed'] for r in replays)} documentation-only "
-                f"commit(s) of {main_ref} (the author runs `git rebase {main_ref}` in their lane: git drops the commits already applied)"
-                if replays else "")
-    return finish("landed", f"{main_ref} fast-forwarded {main_tip[:7]} -> {head[:7]} "
-                            f"({len(receipt['commits'])} commit(s), {len(files)} file(s)); next: the BOARD row update naming "
-                            f"{head[:7]}" + (" ; native/ changed: the daemon's plugin set is due a rebuild"
-                                             if receipt["flags"]["native_rebuild_due"] else "") + replayed, 0)
-
+    round_no = 0
+    while True:
+        round_no += 1
+        outcome = one_round(round_no)
+        if outcome is not None:
+            return outcome
 
 def parse(argv: list[str] | None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -512,8 +556,17 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--no-ci", action="store_true", help="run only the probes")
     ap.add_argument("--land", action="store_true", help="fast-forward main when every check is green (default: verify only)")
     ap.add_argument("--fail-fast", action="store_true", help="stop at the first failing check")
-    ap.add_argument("--no-auto-rebase", action="store_true", help="never replay a slice on a main that moved (even through documentation only): "
-                                                                    "every divergence is needs-rebase for the author")
+    ap.add_argument("--no-auto-rebase", "--no-replay", dest="no_auto_rebase", action="store_true",
+                    help="never replay a slice on a main that moved (even through documentation only): every divergence is needs-rebase "
+                         "for the author. --no-replay is the author's name for the same opt-out")
+    ap.add_argument("--no-replay-code", dest="replay_code", action="store_false",
+                    help="replay a slice over documentation drift only (the rule before Z-229): any drift through code is needs-rebase")
+    ap.add_argument("--replay-code", dest="replay_code", action="store_true", help="the default since Z-229 (accepted so older command lines keep working): "
+                    "a slice is replayed over code that main gained when that code touches none of the slice's paths; the replayed head "
+                    "is the one verified, and verified again (up to --max-rounds) when main moves through code while the checks run")
+    ap.add_argument("--max-rounds", type=int, default=2, help="how many times the checks may run on a head because main kept moving through "
+                                                                "code (default 2)")
+    ap.set_defaults(replay_code=True)
     ap.add_argument("--keep", action="store_true", help="keep the verification worktree")
     ap.add_argument("--link-node-modules", action="store_true", help="link frontend/node_modules even when the slice does not "
                                                                       "touch frontend/")
