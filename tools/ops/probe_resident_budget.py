@@ -20,7 +20,12 @@ conformance workload runs on the host and produces no media.
      in between, and about one run in thirty hung on it
   G. the native core over real pipes with the gateway's client - the same echo and the same application from the other
      implementation: settings_queued names the budget, job_started.settings_applied carries it, the next job carries none.
-     Needs a zethus-core built from a tree that has the Z-188 native half; reported SKIP when there is none
+     Needs a zethus-core built from a tree that has the Z-188 native half; reported SKIP, naming the core and the commit, when there
+     is none or when the binary was built from a commit that does not hold it. A core that is only behind the tree (any later
+     native commit) still runs: the machine's build state decides nothing here (Z-237)
+  H. which cores G runs on, asked of fake cores no build can change (a script that prints the version line): the repository's
+     first commit predates the native half, the half's own commit and HEAD hold it, modified sources give no verdict, and
+     section_native itself skips the old core with one SKIP and no check
 
 What this does not prove: that a bank holds anything. That is the job-level session under a lease (Z-188's row: latents byte-identical
 with the bank on and off through the gateway, blocks_resident and vram_resident_blocks_mb in the result, spill 0.0).
@@ -32,9 +37,11 @@ The receipt goes to outputs/receipts/<stamp>_resident_budget.json.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import datetime as dt
 import hashlib
+import io
 import json
 import os
 import queue
@@ -47,10 +54,13 @@ import threading
 import time
 from pathlib import Path
 
+HERE = Path(__file__).resolve().parent
 ROOT = Path(__file__).resolve().parents[2]
 BACKEND = ROOT / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
 
 # the pipe names are read from the environment when protocol.py is imported; a per-run nonce keeps parallel runs apart
 os.environ["ZETHUS_CORE_PIPE_BASE"] = f"zethus-budget-{os.getpid()}-{os.urandom(3).hex()}"
@@ -62,6 +72,7 @@ try:
 except Exception:  # pragma: no cover - a console that cannot be reconfigured keeps its default
     pass
 
+import core_freshness  # noqa: E402 - reads the binary's version line, the way the launcher and the freshness probes do
 from app.engine.ipc import messages, protocol as P, wire  # noqa: E402
 from app.engine.ipc.native_client import ZethusCoreClient  # noqa: E402
 
@@ -75,6 +86,12 @@ FAMILY = "ltx25_distilled"
 MODEL_ID = "ltx-2.5-22b-distilled_diffusion_model_int8_convrot"
 HARDWARE = {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX"}
 DEFAULT_BUDGET = 10500
+# What the Z-188 native half (commit cf17480b) put into native/core/src: the field the gateway sends. A core built from a tree whose core sources do
+# not mention it cannot echo the budget: that is an old core and not a broken one, and the machine's build state decides nothing here (Z-237, the
+# same lesson). The test is the tree's content and not the commit's ancestry, because a lane that rebased or cherry-picked the half carries it
+# under another sha (the native-core lane's own core, 9206d0b6cfa7, passes this leg and does not descend from cf17480b).
+NATIVE_HALF_FIELD = "resident_budget_mb"
+NATIVE_HALF_COMMIT = "cf17480b"
 HARD_LIMIT_S = 180
 results: list[dict] = []
 
@@ -296,6 +313,7 @@ def section_mock_core() -> None:
     from app.engine import engine_bridge
     from app.engine.ipc import mock_core, routing
 
+    (ROOT / "Temp").mkdir(exist_ok=True)       # scratch never goes to the system drive (AGENTS.md rule 2); a fresh worktree has no Temp/ yet
     scratch = Path(tempfile.mkdtemp(prefix="resident_budget_", dir=str(ROOT / "Temp")))
     manifest = scratch / "routes.json"
     manifest.write_text(json.dumps({"version": 1, "minimum_qualification": "e2e_verified",
@@ -475,11 +493,42 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
+def core_predates_native_half(core: Path, repo: Path = ROOT) -> tuple[bool | None, str]:
+    """True when the binary was built from a tree whose native/core/src does not carry the Z-188 native half, False when it does, None when that
+    cannot be told (no readable version line, native sources modified so no commit names the build, or the commit is not in the repository). It
+    reads the binary the way core_freshness.py does and asks git whether the source tree it names mentions NATIVE_HALF_FIELD."""
+    seen = core_freshness.check(core, repo)
+    if not seen.built_from:
+        return None, seen.reason
+    if seen.sources != "clean":
+        return None, f"built from {seen.sources} native sources, so no commit names the build"
+    found = subprocess.run(["git", "-C", str(repo), "grep", "-q", "-e", NATIVE_HALF_FIELD, seen.built_from, "--", "native/core/src"],
+                           capture_output=True).returncode
+    if found == 0:
+        return False, f"built from {seen.built_from}, whose native/core/src carries {NATIVE_HALF_FIELD}"
+    if found == 1:
+        return True, (f"was built from {seen.built_from}, whose native/core/src has no {NATIVE_HALF_FIELD}: "
+                      f"it predates the Z-188 native half ({NATIVE_HALF_COMMIT})")
+    return None, f"git could not read native/core/src at {seen.built_from} (is that commit in this repository?)"
+
+
+def native_leg_skip_reason(core: Path | None) -> str | None:
+    """Why the native leg does not run on this core, or None when it does. A core that is merely behind the tree (any later native commit) still
+    runs: only a core that cannot have the feature under test is a SKIP, and the reason names what to rebuild."""
+    if core is None:
+        return "no zethus-core binary found (build one, or pass --core PATH / --preset NAME)"
+    predates, why = core_predates_native_half(core)
+    if predates:
+        return f"{core} {why}; rebuild it (powershell -File native\\tools\\build.ps1) or pass --core of a newer one"
+    return None
+
+
 def section_native(core: Path | None) -> dict:
     info: dict = {}
-    if core is None:
-        skip("native core", "no zethus-core binary found (build one, or pass --core PATH / --preset NAME)")
-        return info
+    reason = native_leg_skip_reason(core)
+    if reason:
+        skip("native core", reason)
+        return {"exe": str(core), "skipped": reason} if core is not None else info
     base = f"{os.environ['ZETHUS_CORE_PIPE_BASE']}-native"
     ctl, evt = endpoints(base)
     env = dict(os.environ)
@@ -556,6 +605,121 @@ def section_native(core: Path | None) -> dict:
     return info
 
 
+# ------------------------------------------------------------------------------------------------ H. which cores the native leg runs on
+def git_out(*args: str) -> str:
+    done = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def fake_core(directory: Path, name: str, built_from: str, sources: str = "clean") -> Path:
+    """A fake zethus-core: `<exe> version` prints the real version line, which is all core_freshness.py reads (the technique
+    probe_core_freshness.py and probe_core_supervisor.py use). Windows runs a .cmd where a real core would be an .exe."""
+    line = f"zethus-core 0.1.0 (git {built_from[:12]}, native sources {sources})"
+    if os.name == "nt":
+        exe = directory / f"{name}.cmd"
+        exe.write_bytes(f"@echo off\r\necho {line}\r\n".encode("ascii"))
+    else:
+        exe = directory / name
+        exe.write_text(f"#!/bin/sh\necho '{line}'\n", encoding="ascii")
+        exe.chmod(0o755)
+    return exe
+
+
+def lab_repo(lab: Path) -> dict[str, str]:
+    """A throwaway repository holding the shapes a core's source tree can have. A: no field. B: A plus the field. C: a sibling of B (it descends from
+    A, not from B) that writes the same field again, the way a lane that rebased or cherry-picked the half carries it under another sha.
+    D: A plus an unrelated file. Returns the shas by letter and the repository's path."""
+    repo = lab / "repo"
+    src = repo / "native" / "core" / "src"
+    src.mkdir(parents=True)
+    env = dict(os.environ, GIT_AUTHOR_NAME="probe", GIT_AUTHOR_EMAIL="probe@example.invalid",
+               GIT_COMMITTER_NAME="probe", GIT_COMMITTER_EMAIL="probe@example.invalid")
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(repo), "-c", "commit.gpgsign=false", *args], capture_output=True, text=True, env=env).stdout.strip()
+
+    def commit(message: str) -> str:
+        git("add", "-A")
+        git("commit", "-q", "-m", message)
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q")
+    codec = src / "codec.cpp"
+    codec.write_text("// settings: memory_profile, attention\n", encoding="utf-8")
+    a = commit("A: no field")
+    git("checkout", "-q", "-b", "with-field")
+    codec.write_text(f"// settings: memory_profile, attention, {NATIVE_HALF_FIELD}\n", encoding="utf-8")
+    b = commit("B: the field")
+    git("checkout", "-q", a)
+    git("checkout", "-q", "-b", "written-again")
+    codec.write_text(f"// settings: memory_profile, attention, {NATIVE_HALF_FIELD}\n", encoding="utf-8")
+    c = commit("C: the same field, written again")
+    git("checkout", "-q", a)
+    git("checkout", "-q", "-b", "unrelated")
+    (src / "other.cpp").write_text("// nothing to do with settings\n", encoding="utf-8")
+    d = commit("D: an unrelated file")
+    return {"a": a, "b": b, "c": c, "d": d, "repo": str(repo)}
+
+
+def section_native_premise() -> None:
+    """Which cores the native leg runs on, asked of cores no build can change. The default core goes stale with every native commit (Z-237),
+    and a probe that turns red for that reason says nothing about the code: this one read 45 passed, 3 failed on an old core. The cases are fake
+    cores (a script that prints the version line) built from a throwaway repository's shapes, and from this repository's history."""
+    (ROOT / "Temp").mkdir(exist_ok=True)                           # scratch never goes to the system drive (AGENTS.md rule 2)
+    with tempfile.TemporaryDirectory(dir=str(ROOT / "Temp")) as lab_name:
+        lab = Path(lab_name)
+        shape = lab_repo(lab)
+        repo = Path(shape["repo"])
+        if not all(len(shape[k]) == 40 for k in "abcd"):
+            skip("native leg's premise", "git could not build the throwaway repository the cases need")
+            return
+        sibling = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", shape["b"], shape["c"]], capture_output=True).returncode
+        check("the fixture holds: the commit with the field is not an ancestor of the sibling that wrote it again", sibling == 1,
+              f"git merge-base --is-ancestor exit {sibling}")
+        cases = (("a core built from a tree without the field predates the half", "a", True),
+                 ("a core built from a tree with the field does not", "b", False),
+                 ("a core built from a sibling line that wrote the field again does not either, though the half's commit is not its ancestor", "c", False),
+                 ("a core built from an unrelated change on the old tree still predates it", "d", True))
+        for label, key, expected in cases:
+            core = fake_core(lab, f"core_{key}", shape[key])
+            verdict, why = core_predates_native_half(core, repo)
+            check(label, verdict is expected, why)
+        gone = fake_core(lab, "core_gone", "0123456789abcdef0123456789abcdef01234567")
+        verdict, why = core_predates_native_half(gone, repo)
+        check("a core built from a commit this repository does not hold gets no verdict", verdict is None, why)
+        verdict, why = core_predates_native_half(fake_core(lab, "core_dirty", shape["a"], sources="modified"), repo)
+        check("a core built from modified native sources cannot be placed in the history: no verdict", verdict is None, why)
+
+        half = git_out("rev-parse", NATIVE_HALF_COMMIT)
+        oldest = (git_out("rev-list", "--max-parents=0", "HEAD").splitlines() or [""])[-1]
+        head = git_out("rev-parse", "HEAD")
+        if not (half and oldest and head):
+            skip("native leg's premise against this repository's history", f"no first commit, HEAD or {NATIVE_HALF_COMMIT} here (a shallow checkout)")
+            return
+        old, holds, new = fake_core(lab, "old_core", oldest), fake_core(lab, "half_core", half), fake_core(lab, "head_core", head)
+        dirty = fake_core(lab, "dirty_core", oldest, sources="modified")
+        check("this repository's first commit predates the half", core_predates_native_half(old)[0] is True, core_predates_native_half(old)[1])
+        check("the half's own commit and HEAD carry it", core_predates_native_half(holds)[0] is False and core_predates_native_half(new)[0] is False)
+        reason = native_leg_skip_reason(old)
+        check("the leg skips a core that predates the half, and the reason names the core, the field, the commit and the rebuild",
+              bool(reason) and old.name in reason and NATIVE_HALF_FIELD in reason and NATIVE_HALF_COMMIT in reason and "build.ps1" in reason,
+              reason or "no reason")
+        check("the leg runs on every core that carries the half, however far behind the tree it is (the half's own commit is many commits back)",
+              native_leg_skip_reason(holds) is None and native_leg_skip_reason(new) is None)
+        check("the leg runs on a core whose lineage cannot be told, and judges what it sees", native_leg_skip_reason(dirty) is None)
+        check("with no core at all the reason is find_core's: build one or pass --core",
+              "no zethus-core binary found" in (native_leg_skip_reason(None) or ""))
+        before = len(results)
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):                  # its SKIP line is this test's, not a skip of the run's own native leg
+            info = section_native(old)                             # nothing may start on a core that cannot have the field
+        mine = results[before:]
+        del results[before:]                                       # and it does not count in the run's totals either
+        check("section_native applies it: one SKIP and no check on the old core, and the receipt's native_core says why",
+              len(mine) == 1 and mine[0]["pass"] is None and info.get("skipped") == mine[0]["detail"] and printed.getvalue().startswith("[SKIP] native core"),
+              json.dumps(info)[:160])
+
+
 # ------------------------------------------------------------------------------------------------ main
 def git_head() -> str:
     try:
@@ -598,6 +762,11 @@ def main() -> int:
             native = section_native(find_core(args.core, args.preset))
         except Exception as exc:                                          # noqa: BLE001
             check("G. native core: the section ran to its end", False, f"{type(exc).__name__}: {exc}")
+    print("-- H. which cores the native leg runs on")
+    try:
+        section_native_premise()
+    except Exception as exc:                                              # noqa: BLE001
+        check("H. which cores the native leg runs on: the section ran to its end", False, f"{type(exc).__name__}: {exc}")
 
     watchdog.cancel()
     passed = sum(1 for r in results if r["pass"] is True)
