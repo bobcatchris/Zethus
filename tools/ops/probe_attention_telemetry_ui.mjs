@@ -52,6 +52,7 @@ await esbuild.build({
       'export * from "@/lib/startFrame";',
       'export * from "@/lib/samplingChoice";',
       'export * from "@/lib/stepCache";',
+      'export * from "@/lib/presetOutcome";',
       'export * from "@/lib/routeLimits";',
       // namespaced on purpose: lib/lora re-exports routeIsCore/routeRefusesLoras, and a second star export of the
       // same names would be ambiguous rather than additive
@@ -1748,6 +1749,229 @@ if (loraReceipts.length === 0) {
     "the two adapters this section quotes are the two the core refused in the ltx2 folder",
     refusedIds.includes("bounceV2_5_LTX23_I2V.comfy") && refusedIds.includes("ltx-2-19b-distilled-lora-384"),
     show(refusedIds.filter((id) => /bounceV2|19b-distilled-lora-384/.test(id)))
+  );
+}
+
+// -----------------------------------------------------------------------------------------------------------
+// J. What a Studio preset did to the run (Z-247)
+//
+// The Mode row has promised since 07c7728 that "the receipt names what it applied". The artifact that proves it is
+// Cursor's Z-247 session: two leased wan22 jobs, the recipe leg (`--preset fast --steps 0`, no cfg, no adapters)
+// and the control (the same word, 12 steps and cfg 3.5 and one adapter of its own). Both receipts carry
+// `result.preset`, so this section reads the panel's rules against the engine's own record - and against
+// `studio_presets.py`, which is where the pair's order and the "kept" sentences come from.
+// -----------------------------------------------------------------------------------------------------------
+console.log("\n== what the preset record says, against the session's own receipts ==");
+const z247RecipePath = path.join(receiptDir, "20261031-145226_z247_preset_fast_recipe_pass.json");
+const z247ControlPath = path.join(receiptDir, "20261031-145415_z247_preset_fast_control_pass.json");
+const haveZ247 = fs.existsSync(z247RecipePath) && fs.existsSync(z247ControlPath);
+if (!haveZ247) {
+  console.log("NOTE  the Z-247 session receipts are not on disk (outputs/ is gitignored), so the preset read was not re-measured");
+} else {
+  const recipeJob = JSON.parse(fs.readFileSync(z247RecipePath, "utf8"));
+  const controlJob = JSON.parse(fs.readFileSync(z247ControlPath, "utf8"));
+  const recipePreset = lib.parsePresetOutcome(recipeJob.result.preset);
+  const controlPreset = lib.parsePresetOutcome(controlJob.result.preset);
+
+  check("the recipe leg's record is read", recipePreset !== null);
+  check("the control leg's record is read", controlPreset !== null);
+  if (recipePreset && controlPreset) {
+    check(
+      "recipe: the record names fast, applied, the recipe's 4 steps and cfg 1.0",
+      recipePreset.name === "fast" && recipePreset.applied === true &&
+        recipePreset.steps === 4 && recipePreset.cfg === 1,
+      show({ name: recipePreset.name, applied: recipePreset.applied, steps: recipePreset.steps, cfg: recipePreset.cfg })
+    );
+    check(
+      "recipe: both Lightning adapters are on the record, in the order the recipe lists them",
+      recipePreset.loras.length === 2 &&
+        /high_noise/.test(recipePreset.loras[0].name) && /low_noise/.test(recipePreset.loras[1].name),
+      show(recipePreset.loras.map((l) => l.name))
+    );
+    check(
+      "recipe: the rows are the three the panel prints",
+      show(lib.presetRows(recipePreset).map((r) => r.text)) ===
+        show(["4 steps from the recipe", "cfg 1.0 from the recipe", "2 recipe adapters attached"]),
+      show(lib.presetRows(recipePreset).map((r) => r.text))
+    );
+    check("recipe: the label is the word, capitalised", lib.presetLabel(recipePreset) === "Fast", lib.presetLabel(recipePreset));
+
+    // The control is the never-overrule rule, and it is the case a null alone cannot express: steps and cfg are
+    // null BECAUSE the request had its own, which only the note says.
+    check(
+      "control: the record keeps the request's own steps and cfg (both null) and still attaches the pair",
+      controlPreset.steps === null && controlPreset.cfg === null && controlPreset.loras.length === 2,
+      show({ steps: controlPreset.steps, cfg: controlPreset.cfg, loras: controlPreset.loras.length })
+    );
+    check(
+      "control: the two kept values are read back from the expansion's own notes",
+      controlPreset.keptSteps === 12 && controlPreset.keptCfg === 3.5,
+      show({ keptSteps: controlPreset.keptSteps, keptCfg: controlPreset.keptCfg })
+    );
+    check(
+      "control: the rows say the user's values stood, not the recipe's",
+      show(lib.presetRows(controlPreset).map((r) => r.text)) ===
+        show(["your 12 steps kept", "your cfg 3.5 kept", "2 recipe adapters attached"]),
+      show(lib.presetRows(controlPreset).map((r) => r.text))
+    );
+    // The user's own adapter is applied by the profile but is NOT a recipe adapter: `features.loras_applied` is
+    // where the merged set is, and the record's `loras` is the recipe's pair alone. Reading the record as the
+    // whole stack would tell the user their adapter was the recipe's.
+    const appliedOnControl = (controlJob.result.features?.loras_applied ?? []).map((l) => l.name);
+    check(
+      "control: the merged set is the recipe's pair then the user's adapter at 0.7 (features, not the record)",
+      appliedOnControl.length === 3 &&
+        appliedOnControl[0] === controlPreset.loras[0].name &&
+        appliedOnControl[1] === controlPreset.loras[1].name &&
+        appliedOnControl[2] === "cakeify_16_epochs",
+      show(appliedOnControl)
+    );
+    check(
+      "control: the panel's adapter row counts the recipe's two, not the three the run applied",
+      lib.presetRows(controlPreset).find((r) => r.key === "adapters")?.text === "2 recipe adapters attached",
+      show(lib.presetRows(controlPreset))
+    );
+    check(
+      "the title carries every adapter with its strength (the count alone cannot be checked against the drawer)",
+      /@ 1$/.test(lib.presetAdapterTitle(recipePreset).split("\n")[0] ?? ""),
+      lib.presetAdapterTitle(recipePreset)
+    );
+  }
+
+  // Quality is the family's empty recipe: a run that carried no word (or the word "quality") has no record at all,
+  // and one that carried a preset nothing honoured records `applied: false`. Neither may print a row of zeros.
+  check("a run with no preset record draws nothing", lib.parsePresetOutcome(undefined) === null && lib.parsePresetOutcome(null) === null);
+  const notApplied = lib.parsePresetOutcome({ name: "quality", applied: false, steps: null, cfg: null, loras: [], notes: [] });
+  check(
+    "an unapplied record says the recipe contributed nothing",
+    notApplied !== null && lib.presetRows(notApplied).length === 1 && /contributed nothing/.test(lib.presetRows(notApplied)[0].text),
+    show(notApplied && lib.presetRows(notApplied))
+  );
+  check(
+    "a nameless record is not a record",
+    lib.parsePresetOutcome({ applied: true, steps: 4 }) === null && lib.parsePresetOutcome("fast") === null
+  );
+
+  // The two sentences the "kept" rows are parsed out of are `expand_preset`'s, so they are pinned where they live.
+  const presetsPy = readSrc(path.join(root, "backend", "app", "engine", "studio_presets.py"));
+  check(
+    "expand_preset still writes the 'kept (request had its own)' sentences the rows are read from",
+    /steps \{job\.get\('steps'\)\} kept \(request had its own\)/.test(presetsPy) &&
+      /cfg \{job\.get\('cfg'\)\} kept \(request had its own\)/.test(presetsPy)
+  );
+  check(
+    "the recipe table still lists the pair high-noise first (the attach order the record is judged on)",
+    /wan2\.2_i2v_A14b_high_noise_lora_rank64_lightx2v_4step_1022\.safetensors[\s\S]{0,400}?wan2\.2_i2v_A14b_low_noise_lora_rank64_lightx2v_4step_1022\.safetensors/.test(presetsPy)
+  );
+
+  // The wiring, end to end: the terminal event the browser receives -> the store's outcome -> the shot's field.
+  const store = lib.useZethusStore.getState();
+  store.recordJobOutcome({ job_id: "probe-z247", event: "job_completed", result: recipeJob.result });
+  const outcomePreset = lib.useZethusStore.getState().jobOutcome?.preset ?? null;
+  check(
+    "the store lifts result.preset onto the job outcome",
+    outcomePreset !== null && outcomePreset.steps === 4 && outcomePreset.loras.length === 2,
+    show(outcomePreset)
+  );
+  const stageSrc = readSrc(path.join(frontend, "src", "components", "stage", "Stage.tsx"));
+  check(
+    "the shot's receipt draws it from the shot, and opens for a shot whose only detail is the preset",
+    /preset=\{activeItem\.preset \?\? null\}/.test(stageSrc) &&
+      /data-shot-preset=\{preset\.name\}/.test(stageSrc) &&
+      /preset !== null \|\| stepNote !== null/.test(stageSrc)
+  );
+  const appSrc = readSrc(path.join(frontend, "src", "App.tsx"));
+  check(
+    "the shot keeps it set outright, so a later run without a preset cannot inherit the recipe row",
+    /preset: jobOutcome\.preset \?\? undefined/.test(appSrc)
+  );
+  const deckSrc = readSrc(path.join(frontend, "src", "components", "inspector", "InspectorDeck.tsx"));
+  check(
+    "the Mode row's promise now names a surface the app actually has (the shot's receipt)",
+    /the receipt names what it applied/.test(deckSrc)
+  );
+}
+
+// -----------------------------------------------------------------------------------------------------------
+// K. The step history is one sample per step, or it is not a per-step figure (Z-247)
+//
+// Found while reading the session's receipts: `timing.step_times_s` on the legacy worker path carries a duration
+// for EVERY `step_progress` event, the text-encode and VAE-decode chunks included, so the 4-step recipe job
+// reports 14 samples. `convergedStepSeconds` over that array returns 3.34 s - the last VAE-decode chunk - while
+// the four denoise entries are 11.47 / 6.77 / 6.33 / 5.53 s. The panel printed the first as "s/step".
+// -----------------------------------------------------------------------------------------------------------
+console.log("\n== a step history that is not one sample per step ==");
+if (haveZ247) {
+  const recipeJob = JSON.parse(fs.readFileSync(z247RecipePath, "utf8"));
+  const mixed = lib.readShotTiming(recipeJob);
+  check("the recipe job's timing is still read (it has phases)", mixed !== null);
+  if (mixed !== null) {
+    check(
+      "the declared step count is the job's own 4, and the history is 14 samples",
+      mixed.stepCount === 4 && mixed.stepSamples === 14,
+      show({ stepCount: mixed.stepCount, stepSamples: mixed.stepSamples })
+    );
+    check(
+      "no per-step figure is claimed from a history that is not one sample per step",
+      mixed.stepSeconds === null && mixed.stepSource === null,
+      show({ stepSeconds: mixed.stepSeconds, stepSource: mixed.stepSource })
+    );
+    check("no step row is drawn", lib.stepReadout(mixed) === null, show(lib.stepReadout(mixed)));
+    const note = lib.stepHistoryNote(mixed);
+    check(
+      "the receipt says why instead of leaving a silent gap",
+      note !== null && /14 step samples for a 4-step run/.test(note),
+      String(note)
+    );
+    // What the old read printed, and what the four denoise samples actually say: the guard is worth its line.
+    const samples = recipeJob.timing.step_times_s.filter((v) => typeof v === "number");
+    const oldFigure = lib.convergedStepSeconds(samples);
+    const denoise = recipeJob.timing.step_times_s.slice(7, 11);
+    const trueFigure = lib.convergedStepSeconds([denoise[0], ...denoise.slice(1)]);
+    check(
+      "the figure the old read printed was a VAE-decode chunk, ~47% under the denoise steps",
+      Math.abs(oldFigure - 3.34) < 0.01 && trueFigure > 6 && oldFigure < trueFigure * 0.55,
+      `old ${oldFigure} vs denoise ${show(denoise)} -> ${trueFigure}`
+    );
+  }
+  // The control leg is the same shape (18 samples for 12 steps), so the guard is not a one-receipt coincidence.
+  const controlMixed = lib.readShotTiming(JSON.parse(fs.readFileSync(z247ControlPath, "utf8")));
+  check(
+    "the control leg (18 samples, 12 steps) is refused the same way",
+    controlMixed !== null && controlMixed.stepSamples === 18 && controlMixed.stepSeconds === null,
+    show(controlMixed && { samples: controlMixed.stepSamples, stepSeconds: controlMixed.stepSeconds })
+  );
+}
+// The two histories that ARE one sample per step must keep their figure: the guard may not cost the H3 path.
+if (timing !== null) {
+  check(
+    "the Phase 2 exit receipt (11 samples, 11 steps) still reads a converged step",
+    timing.stepSamples === 11 && timing.stepSeconds !== null && timing.stepSource === "converged",
+    show({ samples: timing.stepSamples, stepSeconds: timing.stepSeconds })
+  );
+  check("and it draws no explanation", lib.stepHistoryNote(timing) === null, String(lib.stepHistoryNote(timing)));
+}
+const ltxReceiptPath = path.join(receiptDir, "20261031-115407_z241_release_r1_pass.json");
+if (fs.existsSync(ltxReceiptPath)) {
+  const ltxTiming = lib.readShotTiming(JSON.parse(fs.readFileSync(ltxReceiptPath, "utf8")));
+  check(
+    "an ltx25 receipt (11 samples for 11 steps, the rest null) still reads a converged step",
+    ltxTiming !== null && ltxTiming.stepSamples === 11 && ltxTiming.stepSeconds !== null,
+    show(ltxTiming && { samples: ltxTiming.stepSamples, stepSeconds: ltxTiming.stepSeconds })
+  );
+}
+// The live path: only diffusion steps may enter the history. The encode chunks carry their own status, and a
+// packet that names none is a diffusion step (worker.py:494 sends no status).
+{
+  const live = lib.useZethusStore.getState();
+  live.ingestPacket({ event: "step_progress", job_id: "probe-live", status: "loading", step: 1, total_steps: 7, step_time_s: 0.59 });
+  live.ingestPacket({ event: "step_progress", job_id: "probe-live", status: "denoising", step: 1, total_steps: 4, step_time_s: 11.47 });
+  live.ingestPacket({ event: "step_progress", job_id: "probe-live", status: "decoding_vae", step: 1, total_steps: 3, step_time_s: 3.34 });
+  const liveTimes = lib.useZethusStore.getState().stepTimes;
+  check(
+    "the live history keeps the diffusion step and drops the encode and decode chunks",
+    liveTimes.length === 1 && liveTimes[0] === 11.47,
+    show(liveTimes)
   );
 }
 

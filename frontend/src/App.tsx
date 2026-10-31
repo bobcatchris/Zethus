@@ -220,6 +220,8 @@ export default function App() {
         // set outright, so a render that wrote no prompt never keeps the previous run's
         promptUsed: jobOutcome.features?.promptUsed ?? undefined,
         promptEnhancerSeconds: jobOutcome.features?.promptEnhancerSeconds ?? undefined,
+        // set outright, so a shot rendered without a preset never keeps the previous run's recipe row
+        preset: jobOutcome.preset ?? undefined,
         notes:
           jobOutcome.features && jobOutcome.features.notes.length > 0
             ? jobOutcome.features.notes

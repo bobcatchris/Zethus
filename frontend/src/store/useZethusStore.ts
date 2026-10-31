@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { mergeProvenance, readProvenance, type ShotProvenance } from "@/lib/engineProvenance";
 import { parseJobFeatures, type JobFeatures } from "@/lib/jobFeatures";
+import { parsePresetOutcome, type PresetOutcome } from "@/lib/presetOutcome";
 import type { TelemetryPacket } from "@/types/zethus";
 
 // Decline HMR so socket-store edits reload cleanly instead of leaving the
@@ -52,6 +53,12 @@ export interface JobOutcome {
   image: boolean;
   /** What the job did with Prompt+, RGBA and a masked repaint (stills); null when it reported nothing. */
   features: JobFeatures | null;
+  /**
+   * What the Studio preset did to this run, as the job recorded it (Z-247/Z-248): the word, the recipe's steps,
+   * guidance and adapters, and any of the request's own values that stood. Null when the job carried no preset
+   * word - every run before Z-248, and every run whose request never had one.
+   */
+  preset: PresetOutcome | null;
   /**
    * Pixel size of a result whose size the request did not name, as the job reports it: an upscale (the
    * gateway holds it to its limit) and a repaint (it keeps the painted picture's own size). Null for other jobs.
@@ -307,7 +314,12 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
     // if the backend pushes multiple packets per step.
     let stepTimes = get().stepTimes;
     let teacacheSkips = get().teacacheSkips;
-    if (packet.step !== lastStep) {
+    // Only diffusion steps belong in the history. The legacy path stamps `step_time_s` on every `step_progress`,
+    // the text-encode and VAE-decode chunks included (`engine_bridge.py:1916` emits them with their own `status`),
+    // so counting those made a 4-step run's s/step a median of 14 samples (Z-247). A packet that names no status
+    // is a diffusion step - the worker's own emitter sends none (`worker.py:494`).
+    const isDiffusionStep = packet.status === "denoising";
+    if (isDiffusionStep && packet.step !== lastStep) {
       lastStep = packet.step;
       if (packet.step_time_s > 0) {
         stepTimes = [...stepTimes, packet.step_time_s].slice(-MAX_STEP_HISTORY);
@@ -445,6 +457,9 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
     const codecRaw = raw.codec ?? result.codec;
     const codec = typeof codecRaw === "string" ? codecRaw : "";
     const features = parseJobFeatures(raw.features ?? result.features);
+    // Z-247: the preset expansion is stamped on the result by both routes (`stamp_preset_record`), and read the
+    // same way as the other result-borne fields - the top-level key first, since a job record may lift it.
+    const preset = parsePresetOutcome(raw.preset ?? result.preset);
     const width = Number(result.width);
     const height = Number(result.height);
     const resultSize =
@@ -468,6 +483,7 @@ export const useZethusStore = create<ZethusState>()((set, get) => ({
         imageUrl,
         image: codec === "png" || (videoUrl === null && imageUrl !== null),
         features,
+        preset,
         resultSize,
         provenance: mergeProvenance(announcedProvenance, readProvenance(raw)),
         error: typeof raw.error === "string" ? raw.error : null,

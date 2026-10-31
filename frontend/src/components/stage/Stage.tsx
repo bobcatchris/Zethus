@@ -49,10 +49,17 @@ import {
   phaseShare,
   phaseWall,
   readAttentionNote,
+  stepHistoryNote,
   stepReadout,
   withLiveSteps,
 } from "@/lib/shotTiming";
 import { noticeLabel } from "@/lib/jobFeatures";
+import {
+  presetAdapterTitle,
+  presetLabel,
+  presetRows,
+  type PresetOutcome,
+} from "@/lib/presetOutcome";
 import { focusPrompt } from "@/lib/promptFocus";
 import { longestEdge, upscaleLabel } from "@/lib/upscaleChoice";
 import { useDevelopProgress } from "@/lib/useDevelopProgress";
@@ -140,12 +147,15 @@ function ShotReceipt({
   provenance,
   liveSteps = [],
   liveAttention = null,
+  preset = null,
 }: {
   provenance: ShotProvenance;
   /** The running job's step history, for the live s/step readout (empty once it has finished). */
   liveSteps?: number[];
   /** The running job's own `attention_resolved`, when the socket has carried it. */
   liveAttention?: string | null;
+  /** What a Studio preset did to this run, from the job's own record (Z-247); null when it carried no word. */
+  preset?: PresetOutcome | null;
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLSpanElement>(null);
@@ -154,6 +164,10 @@ function ShotReceipt({
   // The live history is the freshest figure while a job runs; the stored timing is what it reported.
   const timing = withLiveSteps(provenance.timing ?? null, liveSteps);
   const step = timing ? stepReadout(timing) : null;
+  // A history that is not one sample per step gets no figure at all, and says why instead of printing a median of
+  // phase chunks (Z-247: a 4-step wan22 run reports 14 samples, and its denoise steps are 6.3 s, not the 3.3 s a
+  // median of the tail would give).
+  const stepNote = timing ? stepHistoryNote(timing) : null;
   const attention = attentionBadge(liveAttention ?? provenance.attentionResolved);
   // Why `auto` picked what ran: on a family with a dense mode the native core declines the sparse path at every
   // length until the quality gate and runs dense Flash (d15edd7); on FastH3 Omni, which declares no dense mode,
@@ -167,9 +181,13 @@ function ShotReceipt({
   // because the front of a job (dispatch to the first step, 34.1 s on the Z-147 exit run) is in no phase at all.
   const wall = timing ? phaseWall(timing) : null;
   const phaseBasis = wall?.wallMs ?? null;
+  // The preset row (Z-247): the Mode control has promised since 07c7728 that "the receipt names what it applied",
+  // and this is the receipt. The rows come from the job's own record, never from the setting that asked for it -
+  // a run whose gateway did not expand the word says so instead of echoing the choice back.
+  const presetLines = preset ? presetRows(preset) : [];
   // A shot can have a step time and no component routes (an older gateway, a still); the popover opens for
   // anything there is to show rather than only for the route list.
-  const hasDetail = rows.length > 0 || step !== null || attention !== null;
+  const hasDetail = rows.length > 0 || step !== null || attention !== null || preset !== null || stepNote !== null;
 
   // Close the receipt when a click lands anywhere outside it, like the hardware flyout.
   useEffect(() => {
@@ -239,6 +257,28 @@ function ShotReceipt({
             <div className="receipt-step">
               <span className="receipt-step-value">{step.value}</span>
               <span className="receipt-step-label">{step.caption}</span>
+            </div>
+          )}
+
+          {stepNote !== null && (
+            <p className="receipt-phase-note" data-step-note="mixed-history">
+              {stepNote}
+            </p>
+          )}
+
+          {preset !== null && (
+            <div
+              className="receipt-preset"
+              data-shot-preset={preset.name}
+              data-preset-applied={preset.applied ? "yes" : "no"}
+              title={[preset.notes.join("\n"), presetAdapterTitle(preset)].filter((s) => s.length > 0).join("\n") || undefined}
+            >
+              <span className="receipt-preset-name">{presetLabel(preset)}</span>
+              {presetLines.map((line) => (
+                <span key={line.key} className="receipt-preset-line" data-preset-row={line.key}>
+                  {line.text}
+                </span>
+              ))}
             </div>
           )}
 
@@ -966,6 +1006,7 @@ export function Stage({ className }: { className?: string }) {
                 provenance={receipt}
                 liveSteps={live ? stepTimes : []}
                 liveAttention={live ? telemetry?.attention_resolved ?? null : null}
+                preset={activeItem.preset ?? null}
               />
             )}
             {activeItem.promptUsed && <PromptPlusChip text={activeItem.promptUsed} />}

@@ -667,6 +667,32 @@
     color: var(--text-3);
   }
 
+  /* What a Studio preset did to this run (Z-247): the word, then one line per field the job's record speaks to.
+     The recipe's own rows, never the setting that asked for it - a run whose gateway expanded nothing says so. */
+  .receipt-preset {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    margin: 2px 0;
+    padding-top: 4px;
+    border-top: 1px solid var(--border-2);
+  }
+
+  .receipt-preset-name {
+    font-family: var(--font-mono);
+    font-size: 9px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-2);
+  }
+
+  .receipt-preset-line {
+    font-family: var(--font-mono);
+    font-size: 8.5px;
+    line-height: 1.35;
+    color: var(--text-3);
+  }
+
   /* Which attention backend the family really used (Z-132's `attention_resolved`), beside the mode word */
   .receipt-attn {
     flex: none;

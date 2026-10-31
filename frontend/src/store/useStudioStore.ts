@@ -3,6 +3,7 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import { debouncedStorage } from "@/lib/debouncedStorage";
 import type { ExecutionMode } from "@/lib/engineProvenance";
 import type { AttentionNote, ShotTiming } from "@/lib/shotTiming";
+import type { PresetOutcome } from "@/lib/presetOutcome";
 import { focusPrompt } from "@/lib/promptFocus";
 import {
   cleanName,
@@ -67,6 +68,12 @@ export interface StudioItem {
   promptEnhancerSeconds?: number;
   /** What the job had to say about the optional features it was asked for. */
   notes?: string[];
+  /**
+   * What a Studio preset did to this render, as the job recorded it (Z-247). Kept on the shot so the receipt can
+   * name the recipe it ran - and the request's own values that stood - after the job has finished and the store's
+   * outcome has moved on to the next one.
+   */
+  preset?: PresetOutcome;
   cameraMotion?: string;
   /** Item this one was branched from (animate / inpaint / continue / upscale). */
   parentId?: string;
