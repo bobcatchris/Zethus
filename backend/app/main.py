@@ -162,10 +162,13 @@ class GenerateRequest(BaseModel):
     model_id: str = Field(..., description="checkpoint id from GET /api/v1/models")
     prompt: str = ""
     negative_prompt: str = ""
-    steps: int = 8
+    # Z-184/D5: None (or 0, what the Studio sends for "no choice") means the family's own
+    # recipe - the legacy route reads FAMILY_SPECS (engine_bridge generate) and the native
+    # core its manifest when the field is 0/absent; a real number is the user's override.
+    steps: int | None = Field(None, description="None/0 = the family's own step count")
     resolution: str = "1280x720"
     seed: int | None = 42
-    cfg: float = 0.0
+    cfg: float | None = Field(None, description="None/0 = the family's own guidance scale")
     denoising_strength: float = 1.0
     teacache: bool = False
     scratch_mb: int = 512      # step-0 scratchpad size for the engine (internal knob)

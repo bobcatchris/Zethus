@@ -655,7 +655,8 @@ def family_catalog() -> list[dict]:
              # honour that as "the family's own") will actually apply. A knob the family
              # does not have stays absent; attention always answers (the family auto or
              # the platform's). Torch-free: the gateway serves this directly.
-             "defaults": {**({"cfg": gen["guide_scale"]} if gen.get("guide_scale") is not None else {}),
+             "defaults": {"steps": spec["steps"],
+                          **({"cfg": gen["guide_scale"]} if gen.get("guide_scale") is not None else {}),
                           **({"solver": gen["solver"]} if gen.get("solver") else {}),
                           **({"shift": gen["shift"]} if gen.get("shift") is not None else {}),
                           "attention": config.attention_for(key)}}

@@ -1044,9 +1044,12 @@ check(
   (ipcSrc.match(/spec\.steps != 0 &&/g) || []).length === 2,
   String((ipcSrc.match(/spec\.steps != 0 &&/g) || []).length)
 );
-// Why the Studio cannot simply omit the key: the gateway's own defaults would put 8 steps back on every family.
+// Z-184 closed the reason the Studio could not simply omit the key: the gateway's
+// GenerateRequest now defaults steps/cfg to None ("no opinion"), and the family's own
+// recipe is what a None/0 run applies (the catalogue's defaults block carries it).
 const mainSrc = fs.readFileSync(path.join(root, "backend", "app", "main.py"), "utf8");
-check("the gateway defaults to 8 steps, so omitting the key is not 'no choice'", /steps: int = 8\b/.test(mainSrc));
+check("the gateway treats an omitted steps key as 'no choice' (None, not a forced 8)",
+      /steps: int \| None = Field\(None/.test(mainSrc));
 // The "auto" readout may only print a family count the catalogue really publishes.
 check(
   "the catalogue publishes each family's step count",
