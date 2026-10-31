@@ -31,6 +31,7 @@ await esbuild.build({
   platform: "node",
   format: "esm",
   outfile: out,
+  alias: { "@": path.join(root, "frontend", "src") },     // the store's own "@/..." value imports (samplingChoice since Z-184); a bare bundle cannot resolve them
   logLevel: "silent",
 });
 const lib = await import(pathToFileURL(out).href + `?t=${Date.now()}`);
@@ -54,12 +55,16 @@ async function load(models) {
 const models = data.models;
 const checkpoints = models.filter((m) => data.checkpoints.includes(m.model_id));
 const raws = models.filter((m) => data.raw.includes(m.model_id));
+// a LoRA adapter (role "lora", Z-031) is a catalogue file the drawer stacks and not a checkpoint the studio renders with, so the store
+// keeps it out of the default list with the raw files and counts it in what "Show all" would add (rawTotal / rawHidden)
+const loras = models.filter((m) => (data.loras || []).includes(m.model_id));
+const hideable = raws.length + loras.length;
 check("the handoff carries checkpoints and raw files", checkpoints.length > 0 && raws.length > 0,
-  `${checkpoints.length} checkpoints, ${raws.length} raw`);
+  `${checkpoints.length} checkpoints, ${raws.length} raw, ${loras.length} lora`);
 
 // --- which entries are checkpoints ---------------------------------------------------------------------------
-check("isCheckpoint: true for every checkpoint, false for every raw file",
-  checkpoints.every((m) => lib.isCheckpoint(m)) && raws.every((m) => !lib.isCheckpoint(m)));
+check("isCheckpoint: true for every checkpoint, false for every raw file and every LoRA adapter",
+  checkpoints.every((m) => lib.isCheckpoint(m)) && raws.every((m) => !lib.isCheckpoint(m)) && loras.every((m) => !lib.isCheckpoint(m)));
 check("isCheckpoint: an entry with no role (an older gateway) and no entry at all count as checkpoints",
   lib.isCheckpoint({ ...checkpoints[0], role: undefined }) && lib.isCheckpoint(null) && lib.isCheckpoint(undefined));
 
@@ -67,10 +72,11 @@ check("isCheckpoint: an entry with no role (an older gateway) and no entry at al
 const plain = lib.listModels(models, "", false);
 check("the default list is the checkpoints and nothing else", same(ids(plain.shown), data.checkpoints),
   `${ids(plain.shown).length} shown`);
-check("the default list counts the raw files it hides", plain.rawTotal === raws.length && plain.rawHidden === raws.length,
-  `${plain.rawTotal} / ${plain.rawHidden}`);
+check("the default list counts the raw files and adapters it hides", plain.rawTotal === hideable && plain.rawHidden === hideable,
+  `${plain.rawTotal} / ${plain.rawHidden} (expected ${hideable}: ${raws.length} raw + ${loras.length} lora)`);
 const all = lib.listModels(models, "", true);
-check("Show all lists every file and hides none", all.shown.length === models.length && all.rawHidden === 0 && all.rawTotal === raws.length);
+check("Show all lists every file and hides none", all.shown.length === models.length && all.rawHidden === 0 && all.rawTotal === hideable,
+  `${all.shown.length} of ${models.length}, hidden ${all.rawHidden}, total ${all.rawTotal}`);
 check("the default list has no encoder, vocoder or segmenter in it",
   !plain.shown.some((m) => /gemma|t5|qwen3|vocoder|sam_|matanyone|^model$|scene-emb|projection/i.test(m.model_id)),
   ids(plain.shown).join(", "));

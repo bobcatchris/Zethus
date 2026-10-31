@@ -11,14 +11,18 @@ source or CMake target (Z-071). Until that suite is registered, this probe is th
 
     python tools/ops/probe_native_plugin.py
     native\\tools\\build.ps1 -Test          # before it, or the probe skips cleanly
+
+A tree with no `Temp\build` of its own (a landing worktree is a fresh checkout) points the probe at another one with
+`ZETHUS_BUILD_ROOT=<dir holding the preset folders>`; without it such a tree skips, and a skip proves nothing.
 """
 import ctypes
+import os
 import sys
 from ctypes import POINTER, byref, c_char_p, c_double, c_int32, c_int64, c_uint32, c_uint64, c_void_p
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-_BUILD = ROOT / "Temp" / "build"
+_BUILD = Path(os.environ["ZETHUS_BUILD_ROOT"]) if os.environ.get("ZETHUS_BUILD_ROOT") else ROOT / "Temp" / "build"
 _PREFERRED = ("windows-msvc-release", "windows-msvc-hip-release", "windows-msvc-asan")
 _ALL = list(_BUILD.glob("*/bin/zethus_backend_mock.dll")) if _BUILD.is_dir() else []
 _CANDIDATES = sorted(_ALL, key=lambda p: (_PREFERRED.index(p.parent.parent.name) if p.parent.parent.name in _PREFERRED else 99, str(p)))
@@ -143,7 +147,7 @@ class ApiTable11(ctypes.Structure):
 
 # What ABI 1.10 appends after op_run: a mark on the stream, an upload ordered after a mark, and the fence that waits
 # for the uploads to land. A host that only needs 1.9 never reads past op_run, so ApiTable11 stays valid on a 1.10
-# plugin, and nothing after 1.10 appended to the table - 1.11 through 1.14 added operation kinds only.
+# plugin, and nothing after 1.10 appended to the table - 1.11 through 1.15 added operation kinds only.
 TABLE_FIELDS_1_10 = TABLE_FIELDS_1_1 + [
     ("context_mark", ctypes.CFUNCTYPE(c_int32, c_void_p, POINTER(c_uint64), ERROR_FN)),
     ("buffer_upload_async", ctypes.CFUNCTYPE(c_int32, c_void_p, c_uint64, c_uint64, c_void_p, c_uint64, c_uint64,
@@ -167,15 +171,17 @@ OP_FLASH_ATTN, OP_VEDA_SPARSE_ATTN = 17, 18  # ABI 1.4
 OP_GATHER_TILES, OP_SCATTER_TILES, OP_TRIP_POOL, OP_TILE_SCORES = 20, 21, 22, 23  # ABI 1.5, TILE_SCORES 1.7
 OP_DEQUANT_INT8 = 24  # ABI 1.6
 OP_SCATTER_GATED = 19  # ABI 1.8 (frozen 1f60d57): the hole between the attention kinds and 1.5, FastH3's VSA return
-# ABI 1.9 to 1.14, the W8A8 layer and the row passes of the H3 block: 25 and 26 are the two ends of an int8 layer,
+# ABI 1.9 to 1.15, the W8A8 layer and the row passes of the H3 block: 25 and 26 are the two ends of an int8 layer,
 # 27 the head's norm-and-rotation, 28 the gated activation of its feed-forward, 29 FastH3's tile selection on the
-# device and 30 the storage-type conversion of a row. Nothing above 30 is assigned.
+# device, 30 the storage-type conversion of a row and 31 the decode of a GGUF Q6_K weight (Z-182, ABI 1.15, 88316a44).
+# Nothing above 31 is assigned.
 OP_ROTATE_QUANT_INT8, OP_DEQUANT_ACC = 25, 26  # ABI 1.9
 OP_HEAD_ROPE = 27  # ABI 1.11
 OP_SWIGLU_ACC = 28  # ABI 1.12
 OP_VSA_SELECT = 29  # ABI 1.13
 OP_CONVERT_ROWS = 30  # ABI 1.14
-OP_MAX_ASSIGNED = 30
+OP_DEQUANT_Q6_K = 31  # ABI 1.15
+OP_MAX_ASSIGNED = 31
 ABI_MAX_BUFFERS = 8  # ZETHUS_OP_MAX_BUFFERS, unchanged by 1.4
 VSA_SELECT_MAX_TILES = 1024  # ZETHUS_VSA_SELECT_MAX_TILES: the tiles one selection call may cover
 VSA_SELECT_MAX_REGIONS = 8  # ZETHUS_VSA_SELECT_MAX_REGIONS: the rows of the region table
@@ -189,7 +195,7 @@ OP_KINDS_SINCE = {8: 2, 9: 2, 10: 2, OP_FLASH_ATTN: 4, OP_VEDA_SPARSE_ATTN: 4,
                   OP_GATHER_TILES: 5, OP_SCATTER_TILES: 5, OP_TRIP_POOL: 5,
                   OP_DEQUANT_INT8: 6, OP_TILE_SCORES: 7, OP_SCATTER_GATED: 8,
                   OP_ROTATE_QUANT_INT8: 9, OP_DEQUANT_ACC: 9, OP_HEAD_ROPE: 11,
-                  OP_SWIGLU_ACC: 12, OP_VSA_SELECT: 13, OP_CONVERT_ROWS: 14}
+                  OP_SWIGLU_ACC: 12, OP_VSA_SELECT: 13, OP_CONVERT_ROWS: 14, OP_DEQUANT_Q6_K: 15}
 NORM_RMS, NORM_WEIGHT, NORM_SILU = 1, 2, 1 << 5
 CONV_BIAS, CONV_REPLICATE_AXIS0 = 1, 1 << 1
 D2S_DROP_FIRST, D2S_WIDTH_FIRST = 1, 1 << 1
@@ -236,7 +242,8 @@ def desc(m, n, k, at=F32, bt=F32, ct=F32, cm=F32, trans_a=0, trans_b=0, lda=None
 
 def main():
     if DLL is None:
-        print("[SKIP] no zethus_backend_mock.dll under Temp/build/*/bin; run native/tools/build.ps1 -Test first")
+        print(f"[SKIP] no zethus_backend_mock.dll under {_BUILD}/*/bin; run native/tools/build.ps1 -Test first "
+              "(or point ZETHUS_BUILD_ROOT at a build tree)")
         return 0
     print(f"[dll] {DLL}")
     lib = ctypes.WinDLL(str(DLL))
@@ -269,10 +276,11 @@ def main():
                          (11, "HEAD_ROPE, the H3 head's norm and rotation (kind 27)"),
                          (12, "SWIGLU_ACC, the gated int8 feed-forward's activation (kind 28)"),
                          (13, "VSA_SELECT, FastH3's tile selection on the device (kind 29)"),
-                         (14, "CONVERT_ROWS, a row from one storage type to another (kind 30)")):
+                         (14, "CONVERT_ROWS, a row from one storage type to another (kind 30)"),
+                         (15, "DEQUANT_Q6_K, the decode of a GGUF Q6_K weight on the device (kind 31)")):
         if api.abi_minor >= minor:
             print(f"[abi]   ABI 1.{minor} frozen and served: {label}")
-    # 1.2 through 1.9 appended no table entry, 1.10 appended the three upload ones, and 1.11 through 1.14 appended
+    # 1.2 through 1.9 appended no table entry, 1.10 appended the three upload ones, and 1.11 through 1.15 appended
     # none: the table of a plugin at the header's minor is exactly the 1.10 layout, so a plugin that grew it again
     # (or a probe layout that dropped an entry) fails here instead of reading a shifted function pointer.
     expected_size = ctypes.sizeof(ApiTable110 if api.abi_minor >= 10 else ApiTable11)
@@ -739,7 +747,7 @@ def main():
           "the probe pins SCATTER_GATED to ABI 1.8's kind 19 (the hole between the attention kinds and 1.5)",
           str(OP_SCATTER_GATED))
 
-    # ABI 1.9 to 1.14: the row passes of the H3 block and the two ends of its int8 layer. Each is a well formed
+    # ABI 1.9 to 1.15: the row passes of the H3 block, the two ends of its int8 layer and the GGUF Q6_K decode. Each is a well formed
     # descriptor this backend either serves or declines by name - Unsupported is the honest answer for a plugin
     # without the kernel, INVALID never is. The rules asserted here are the header's, not this backend's: which
     # extents a kind uses, which types it reads and writes, which fields it defines as zero, and which wrong
@@ -894,18 +902,48 @@ def main():
         check(rc_cr == UNSUPPORTED, f"CONVERT_ROWS with {label} is UNSUPPORTED (well formed, not what its kernels read or write)",
               f"rc={rc_cr} {msg_cr[:64]}")
 
-    # The kind table itself. Nothing above 30 is assigned, and a kind the header has not assigned must be declined
+    # DEQUANT_Q6_K (31, ABI 1.15, Z-182): the 210-byte blocks of 256 weights of a GGUF Q6_K weight (bytes, [rows, cols / 256 * 210])
+    # to the dense weight in F32, BF16 or F16. cols is a whole number of blocks; aux_dtype, heads, head_dim, eps, scalar and flags
+    # are 0. Any other result type is well formed and Unsupported (a GGUF weight decodes to nothing else).
+    def dequant_q6k_desc(**overrides):
+        d = op_desc(OP_DEQUANT_Q6_K, rows=64, cols=512, dtype=F32)
+        for field, value in overrides.items():
+            setattr(d, field, value)
+        return d
+
+    served_or_declined(OP_DEQUANT_Q6_K, "DEQUANT_Q6_K", dequant_q6k_desc())
+    if api.abi_minor >= 15:
+        for label, dt in (("BF16", BF16), ("F16", F16)):
+            rc_q6, msg_q6 = op_check(dequant_q6k_desc(dtype=dt))
+            check(rc_q6 in (OK, UNSUPPORTED),
+                  f"DEQUANT_Q6_K into {label} is served or UNSUPPORTED by name, never INVALID", f"rc={rc_q6} {msg_q6[:64]}")
+        rc_q6, msg_q6 = op_check(dequant_q6k_desc(cols=300))
+        check(rc_q6 == INVALID and "256" in msg_q6,
+              "DEQUANT_Q6_K with a width that is not a whole number of 256-column blocks is a malformed descriptor that names the block",
+              f"rc={rc_q6} {msg_q6[:70]}")
+        for label, kw in (("an aux type it does not read", {"aux_dtype": BF16}),
+                          ("heads it does not use", {"heads": 2}),
+                          ("eps it does not use", {"eps": 1e-6}),
+                          ("a flag bit it does not define", {"flags": 1})):
+            rc_q6, msg_q6 = op_check(dequant_q6k_desc(**kw))
+            check(rc_q6 == INVALID, f"DEQUANT_Q6_K with {label} is a malformed descriptor", f"rc={rc_q6} {msg_q6[:64]}")
+        for label, dt in (("an I8 result", I8), ("an I32 result", I32)):
+            rc_q6, msg_q6 = op_check(dequant_q6k_desc(dtype=dt))
+            check(rc_q6 == UNSUPPORTED,
+                  f"DEQUANT_Q6_K with {label} is UNSUPPORTED (well formed, not what its kernels write)", f"rc={rc_q6} {msg_q6[:64]}")
+
+    # The kind table itself. Nothing above 31 is assigned, and a kind the header has not assigned must be declined
     # by number rather than answered with a substituted operation.
     pinned = {8: 2, 9: 2, 10: 2, 17: 4, 18: 4, 19: 8, 20: 5, 21: 5, 22: 5, 23: 7, 24: 6,
-              25: 9, 26: 9, 27: 11, 28: 12, 29: 13, 30: 14}
+              25: 9, 26: 9, 27: 11, 28: 12, 29: 13, 30: 14, 31: 15}
     check(OP_KINDS_SINCE == pinned,
-          "the probe's kind -> minor table is the header's (nothing above 30 is assigned, 25/26 are 1.9 and not 1.11)",
+          "the probe's kind -> minor table is the header's (nothing above 31 is assigned, 25/26 are 1.9 and not 1.11)",
           f"{sorted(OP_KINDS_SINCE.items())}")
-    check(max(OP_KINDS_SINCE) == OP_MAX_ASSIGNED == 30,
-          "the highest assigned kind is 30 (CONVERT_ROWS) and the probe pins it", f"{max(OP_KINDS_SINCE)} / {OP_MAX_ASSIGNED}")
+    check(max(OP_KINDS_SINCE) == OP_MAX_ASSIGNED == 31,
+          "the highest assigned kind is 31 (DEQUANT_Q6_K) and the probe pins it", f"{max(OP_KINDS_SINCE)} / {OP_MAX_ASSIGNED}")
     rc_hi, msg_hi = op_check(op_desc(OP_MAX_ASSIGNED + 1, rows=1, cols=1))
     check(rc_hi == UNSUPPORTED and str(OP_MAX_ASSIGNED + 1) in msg_hi,
-          "a kind above the last assigned one (31) is UNSUPPORTED and the message names it, never a substituted operation",
+          f"a kind above the last assigned one ({OP_MAX_ASSIGNED + 1}) is UNSUPPORTED and the message names it, never a substituted operation",
           f"rc={rc_hi} {msg_hi[:70]}")
 
     err = new_err()

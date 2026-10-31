@@ -2,7 +2,8 @@
 of the way. No GPU, no torch.
 
   A  the catalogue the gateway serves (GET /api/v1/models): every entry carries a ``role``; the checkpoints are
-     exactly the main weights of the pipelines that have a loader (one per pipeline), everything else is raw.
+     exactly the main weights of the pipelines that have a loader (one per pipeline), the LoRA adapters carry their
+     own role (``lora``, applied to a checkpoint, never rendered with alone), everything else is raw.
   B  the files that made the list noisy (text encoders, vocoders, segmenters, a file called ``model``, the second
      Wan expert, the older LTX 2.3 distil, encoder GGUFs with no pipeline) are all raw, and no file a pipeline names
      for any other job than the transformer is ever a checkpoint. An uncensored LTX GGUF used to sit here as noise;
@@ -56,7 +57,8 @@ def main_file(spec: dict) -> str:
 models = gateway._discover_models()
 by_id = {m["model_id"]: m for m in models}
 check(len(models) > 0, "the catalogue lists files", f"{len(models)} files under {gateway.config.CKPTS_DIR}")
-check(all(m.get("role") in (eb.ROLE_CHECKPOINT, eb.ROLE_RAW) for m in models), "every entry carries a role (checkpoint or raw)")
+check(all(m.get("role") in (eb.ROLE_CHECKPOINT, eb.ROLE_RAW, eb.ROLE_LORA) for m in models),
+      "every entry carries a role (checkpoint, raw, or lora for an adapter)")
 stems = [m["model_id"] for m in models]
 duplicates = sorted({stem for stem in stems if stems.count(stem) > 1})
 check(not duplicates, "no two files share one model id", "; ".join(duplicates) or "none")
@@ -66,13 +68,29 @@ expected = {family: on_disk[Path(main_file(spec)).name.lower()]
             for family, spec in eb.FAMILY_SPECS.items() if Path(main_file(spec)).name.lower() in on_disk}
 checkpoints = {m["model_id"]: m for m in models if m["role"] == eb.ROLE_CHECKPOINT}
 raw = {m["model_id"]: m for m in models if m["role"] == eb.ROLE_RAW}
+loras = {m["model_id"]: m for m in models if m["role"] == eb.ROLE_LORA}
 check(set(checkpoints) == set(expected.values()), "the checkpoints are exactly the main weights of the pipelines on disk",
       f"listed {sorted(checkpoints)} / expected {sorted(expected.values())}")
 check(sorted(m["engine_family"] for m in checkpoints.values()) == sorted(expected),
       "one checkpoint per pipeline (the second Wan expert and the older LTX 2.3 distil are not extra rows)")
 check(all(m["runnable"] and m["kind"] in ("image", "video") for m in checkpoints.values()),
       "every checkpoint has a loader and is an image or a video model")
-check(len(checkpoints) + len(raw) == len(models), "every file is one or the other", f"{len(checkpoints)} + {len(raw)} = {len(models)}")
+check(len(checkpoints) + len(raw) + len(loras) == len(models), "every file is a checkpoint, a raw file or a LoRA adapter, and only one of them",
+      f"{len(checkpoints)} + {len(raw)} + {len(loras)} = {len(models)}")
+check(all(m["kind"] == "lora" and m["runnable"] and m["engine_family"] is None for m in loras.values()),
+      "a LoRA adapter is applied to a checkpoint, never rendered with on its own: kind 'lora', runnable, no pipeline of its own",
+      f"{len(loras)} adapters")
+check(not [m["model_id"] for m in checkpoints.values() if m["kind"] == "lora"] and not [m["model_id"] for m in raw.values() if m["kind"] == "lora"],
+      "no checkpoint and no raw file is called a LoRA")
+# the folder is what tags an adapter (describe_model reads the file's top directory), so the two sets must be the same one: an
+# adapter the catalogue stopped tagging would pass every check above as a raw file, and the drawer would lose it
+in_lora_folder = {m["model_id"] for m in models if m["family"] in ("loras", "lora") and eb.resolve_family(m["model_id"]) is None}
+if not in_lora_folder:
+    print("[NOTE] no LoRA adapters on this install: the folder rule below has nothing to bind")
+check(in_lora_folder == set(loras),
+      "every file under a loras folder is a LoRA adapter and no other file is one",
+      f"{len(in_lora_folder)} under a loras folder, {len(loras)} tagged; untagged {sorted(in_lora_folder - set(loras))[:4]}, "
+      f"stray {sorted(set(loras) - in_lora_folder)[:4]}")
 check(all(isinstance(m.get("route"), dict) and m["route"].get("mode") in ("native", "hybrid", "legacy")
           and m["route"].get("reason") for m in checkpoints.values()),
       "every checkpoint publishes where it runs and why (plan section 3.4)",
@@ -205,6 +223,7 @@ else:
         "models": models,
         "checkpoints": sorted(checkpoints),
         "raw": sorted(raw),
+        "loras": sorted(loras),
         "default": default,
     }), encoding="utf-8")
     run = subprocess.run([node, str(ROOT / "tools" / "ops" / "probe_model_list.mjs"), str(handoff)],

@@ -11,8 +11,9 @@ leaves no durable evidence, so this runner selects them, runs each in its own pr
     python tools/ops/run_probes.py --node          # also the .mjs studio probes
 
 No GPU context is opened: a probe that imports torch is skipped by default, and ``probe_int8_kernels`` is
-always skipped because it launches HIP kernels. The runner never edits anything; a red probe is reported,
-not repaired.
+always skipped because it launches HIP kernels (so are the two that start the engine's real worker). A
+``probe_*.mjs`` that is only the helper of a python probe is skipped as a helper. The receipt's ``skipped`` list
+names each one with its reason. The runner never edits anything; a red probe is reported, not repaired.
 """
 from __future__ import annotations
 
@@ -30,10 +31,20 @@ ROOT = Path(__file__).resolve().parents[2]
 PROBE_DIR = ROOT / "tools" / "ops"
 RECEIPTS = ROOT / "outputs" / "receipts"
 
-# Probes that touch the card even without a top-level torch import (they load a model or launch kernels),
-# or require a live interactive GUI window (probe_desktop_window.mjs requires a running WebView2 on port 9333).
-ALWAYS_SKIP = {"probe_int8_kernels.py", "probe_prompt_plus.py", "probe_core_live.py", "probe_desktop_window.mjs", "probe_clip_length.mjs", "probe_model_list.mjs"}
+# Probes that touch the card even without a top-level torch import (they load a model, launch kernels, or start the engine's
+# real worker, which opens a device context: probe_manual_unload and probe_prompt_plus_coldstart assert the worker is ready and
+# die on a host with no card, Z-240), or require a live interactive GUI window (probe_desktop_window.mjs requires a running
+# WebView2 on port 9333).
+ALWAYS_SKIP = {"probe_int8_kernels.py", "probe_prompt_plus.py", "probe_core_live.py", "probe_desktop_window.mjs", "probe_clip_length.mjs",
+               "probe_manual_unload.py", "probe_prompt_plus_coldstart.py"}
+
+# Files named probe_*.mjs that are not probes: a helper a python probe runs with an argument (a catalogue handoff, a request) and that
+# answers `usage:` when run bare. The python probe that drives each is the probe; the sweep never runs the helper (Z-240).
+HELPERS = {"probe_model_list.mjs", "probe_lora_route_truth_ui.mjs"}
 TORCH_IMPORT = re.compile(r"^(?:import|from)\s+torch\b", re.M)
+# A probe that awaits state.ensure_worker() starts the engine's real worker subprocess, and a host with no card cannot make it
+# ready. The two that do are named in ALWAYS_SKIP (Z-240); this finds the next one by its call, so a new probe is not a red sweep.
+REAL_WORKER = re.compile(r"\bawait\s+state\.ensure_worker\(")
 
 # Probes that import torch for CPU-only tensor math: they stub out the fused-kernel import and never
 # open a CUDA context, so they belong in the default sweep (a torch import alone does not mean GPU).
@@ -51,6 +62,8 @@ def classify(path: Path) -> str:
         text = path.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return "cpu"
+    if REAL_WORKER.search(text):
+        return "gpu"
     return "torch" if TORCH_IMPORT.search(text) else "cpu"
 
 
@@ -169,7 +182,15 @@ def main() -> int:
 
     node_probes = []
     if args.node:
-        node_probes = [p for p in sorted(PROBE_DIR.glob("probe_*.mjs")) if p.name not in ALWAYS_SKIP]
+        for path in sorted(PROBE_DIR.glob("probe_*.mjs")):
+            if wanted and not any(part in path.name.lower() for part in wanted):        # --only filters the studio probes too (Z-240)
+                continue
+            if path.name in HELPERS:
+                skipped.append({"probe": path.name, "reason": "helper"})
+            elif path.name in ALWAYS_SKIP:
+                skipped.append({"probe": path.name, "reason": "gpu"})
+            else:
+                node_probes.append(path)
 
     results = []
     print(f"=== Zethus CPU probe sweep: {len(probes)} python + {len(node_probes)} node ===")
