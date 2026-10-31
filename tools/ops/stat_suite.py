@@ -518,7 +518,59 @@ def request_identity(receipt: dict, row: dict) -> list[Check]:
     return checks
 
 
-def judge_run(record: dict, row: dict, receipts_root: Path = ROOT) -> list[Check]:
+# A completed job's receipt cannot carry a cancel leg's number: cancel_latency_ms belongs to a cancelled job, and the
+# cancel proof is the drain's (Z-256's leg, and Z-251/Z-253 ask for their own). The baselines' `claim.receipt_fields`
+# name it, so the suite names the exclusion instead of failing every honest run on it.
+NOT_ON_A_COMPLETED_JOB = {
+    "cancel_latency_ms": "a cancel latency is a cancelled job's number; this set runs completed jobs, and the cancel leg "
+                         "is Z-256's and the cells' own drain proof",
+}
+ROUTE_MODES = ("native", "python_compatibility", "not_used")
+
+
+def claim_field_checks(receipt: dict, claim: dict) -> list[Check]:
+    """Every receipt field the frozen claim names, present; the ones a completed job cannot carry, named as scoped out."""
+    named = list(claim.get("receipt_fields") or ["execution_mode", "component_routes", "kernel_ids", "vram_shared_mb", "phases"])
+    missing = [field for field in named if field not in receipt and field not in NOT_ON_A_COMPLETED_JOB]
+    scoped = [field for field in named if field in NOT_ON_A_COMPLETED_JOB]
+    detail = (f"missing {missing}" if missing else f"{len(named) - len(scoped)} of {len(named)} present")
+    if scoped:
+        detail += "; scoped out: " + "; ".join(f"{field} ({NOT_ON_A_COMPLETED_JOB[field]})" for field in scoped)
+    return [check("the receipt carries every field the frozen claim names", not missing, detail)]
+
+
+def component_route_checks(receipt: dict, route_entry: dict | None) -> list[Check]:
+    """The receipt's component routes against the route table's own hybrid split: no silent worker fallback.
+
+    A "hybrid" job that quietly served the transformer from the Python worker is not this cell, whatever its speed;
+    and a component the route table says the worker owns must read as the worker's, not travel through the core.
+    """
+    routes = receipt.get("component_routes")
+    if not isinstance(routes, dict) or not routes:
+        return [check("the receipt publishes its component routes", False,
+                      "no component_routes block: a hybrid claim cannot say who did the work")]
+    unknown = {name: mode for name, mode in routes.items() if mode not in ROUTE_MODES}
+    hybrid = list((route_entry or {}).get("hybrid_components") or [])
+    checks = [check("no component reports a route outside the vocabulary", not unknown,
+                    f"{unknown} not in {ROUTE_MODES}" if unknown else f"{len(routes)} components, all in vocabulary")]
+    if hybrid:
+        wrong = {name: routes.get(name) for name in hybrid if routes.get(name) != "python_compatibility"}
+        checks.append(check(f"every hybrid component the route entry names ({', '.join(hybrid)}) is served by the worker",
+                            not wrong, f"{wrong}" if wrong else ", ".join(f"{name}=python_compatibility" for name in hybrid)))
+    else:
+        checks.append(check("the route entry's hybrid components are the worker's", None,
+                            "the route entry names no hybrid components, so there is no worker half to check"))
+    native_count = sum(1 for mode in routes.values() if mode == "native")
+    checks.append(check("the core serves at least one component", native_count > 0,
+                        f"{native_count} native component(s); a 'hybrid' job that ran entirely in Python is not the cell"))
+    if "transformer" in routes:
+        checks.append(check("the transformer is the core's", routes.get("transformer") == "native",
+                            f"transformer={routes.get('transformer')!r}"))
+    return checks
+
+
+def judge_run(record: dict, row: dict, receipts_root: Path = ROOT, *, claim: dict | None = None,
+              route_entry: dict | None = None) -> list[Check]:
     """Every condition one run must meet to enter the statistic."""
     receipt = record.get("receipt") or {}
     checks: list[Check] = []
@@ -529,6 +581,8 @@ def judge_run(record: dict, row: dict, receipts_root: Path = ROOT) -> list[Check
     if expect:
         checks.append(check(f"the run is the {expect} route the cell claims", receipt.get("execution_mode") == expect,
                             f"execution_mode {receipt.get('execution_mode')!r}"))
+        checks.extend(claim_field_checks(receipt, claim or {}))
+        checks.extend(component_route_checks(receipt, route_entry))
     spill = record.get("spill") or spill_of(receipt)
     judged, raw = spill.get("judged_mb"), spill.get("raw_process_mb")
     checks.append(check("the memory law is measurable on this run", bool(spill.get("complete")),
@@ -603,7 +657,8 @@ def judge_set(plan: dict, row: dict, baseline: dict, records: list[dict], condit
     failing_run_checks = [f"{r.get('kind')}{r.get('index')}: {_name(c)} - {_detail(c)}"
                           for r in (warmups + quotable) for c in r.get("checks", []) if _ok(c) is False]
     checks.append(check("every run that enters the statistic holds its own conditions", not failing_run_checks,
-                        failing_run_checks[0] if failing_run_checks else "every check on every run that counted passed"))
+                        ("; ".join(failing_run_checks[:3]) + (f" (+{len(failing_run_checks) - 3} more)" if len(failing_run_checks) > 3 else ""))
+                        if failing_run_checks else "every check on every run that counted passed"))
 
     m = mean(series)
     cv = cv_pct(series)
@@ -991,6 +1046,13 @@ class StatSuite:
         records: list[dict] = []
         abort: str | None = None
         stack_detail = ""
+        # The frozen baseline and the route entry are read once, before the first run: every run is judged against the
+        # cell's own claim fields and its own hybrid split, not only against the plan.
+        baseline = (json.loads((env.root / row["baseline"]).read_text(encoding="utf-8"))
+                    if (env.root / row["baseline"]).is_file() else {})
+        claim = baseline.get("claim") or {}
+        routes = read_native_routes(env.root / "backend" / "app" / "engine" / "ipc" / "native_routes.json")
+        route_entry = next((entry for entry in routes.get("routes", []) if entry.get("family") == row.get("family")), None)
 
         if blocked:
             abort = "preflight refused before the card was touched: " + "; ".join(f"{c.name} ({c.detail})" for c in blocked[:4])
@@ -1009,7 +1071,8 @@ class StatSuite:
                 quotable_measured = 0
                 while queue:
                     kind, number = queue.pop(0)
-                    record = self.run_once(row, kind, number, len(records) + 1, claimed, run_dir, log_dir)
+                    record = self.run_once(row, kind, number, len(records) + 1, claimed, run_dir, log_dir,
+                                           claim=claim, route_entry=route_entry)
                     records.append(record)
                     if record.get("receipt_path"):
                         claimed.append(_normpath(record["receipt_path"]))
@@ -1037,7 +1100,8 @@ class StatSuite:
             except Exception:                                    # noqa: BLE001 - a stop failure must not eat the record
                 pass
 
-        baseline = json.loads((env.root / row["baseline"]).read_text(encoding="utf-8")) if (env.root / row["baseline"]).is_file() else {}
+        baseline = (json.loads((env.root / row["baseline"]).read_text(encoding="utf-8"))
+                    if (env.root / row["baseline"]).is_file() else {})
         judged = judge_set(plan, row, baseline, records, conditions, receipts_root=self.receipts_root)
         if abort:
             judged["verdict"] = "FAILED"
@@ -1057,6 +1121,9 @@ class StatSuite:
             "conditions": conditions, "stack": stack_detail, "abort": abort,
             "core": env.stack.core_info() if hasattr(env.stack, "core_info") else {},
             "attribution": attribution(env.root),
+            # The review affordance, on the record itself rather than in a letter: this set's verdict can be re-derived
+            # from the receipts it cites, without the card, and the digest checks prove the files are the ones it read.
+            "review": "re-derive this verdict from its cited receipts with: python tools/ops/stat_suite.py --judge <this file>",
             "runs": [self.public_run(r) for r in records],
         }
         if self.write:
@@ -1064,8 +1131,9 @@ class StatSuite:
             (out / "set.json").write_text(json.dumps(set_receipt, indent=1) + "\n", encoding="utf-8")
         return set_receipt
 
-    def run_once(self, row: dict, kind: str, number: int, index: int, claimed: list[tuple[str, str]],
-                 run_dir: Path, log_dir: Path) -> dict:
+    def run_once(self, row: dict, kind: str, number: int, index: int, claimed: list[str],
+                 run_dir: Path, log_dir: Path, *, claim: dict | None = None,
+                 route_entry: dict | None = None) -> dict:
         env = self.env
         tag = f"stat_{self.plan['distribution_id']}_{row['id']}_{kind}{number}"
         started = env.clock.now()
@@ -1091,7 +1159,8 @@ class StatSuite:
         record["quotable_detail"] = why
         tied, tie_detail = gate14_tie(receipt, receipt_path, started, finished, result.stdout_text, claimed)
         record["tie"] = {"held": tied, "detail": tie_detail}
-        record["checks"] = [dataclasses.asdict(c) for c in judge_run(record, row, receipts_root=self.receipts_root)]
+        record["checks"] = [dataclasses.asdict(c) for c in judge_run(record, row, receipts_root=self.receipts_root,
+                                                                     claim=claim, route_entry=route_entry)]
         if result.timed_out:
             record["aborted"] = True
             record["abort_reason"] = f"the runner hit its {row['timeout_s']} s ceiling"
@@ -1208,6 +1277,89 @@ def submit(plan: dict, plan_path: Path, python_exe: str, core_bin: Path, base: s
 # ============================================================================================================ command line
 
 
+def rejudge(plan: dict, set_path: Path, receipts_root: Path = ROOT) -> tuple[dict, list[Check]]:
+    """Re-derive a recorded set's verdict from the receipts it cites, without a card.
+
+    This is the review affordance: Agent-Perf's reserved review (msg-066 item 3) should be able to re-run the judgement
+    on the record rather than trust it or re-derive it by hand. Two things are verified rather than assumed: the plan
+    the set was judged under is the plan on disk (its hash), and every receipt file is byte-for-byte the file the set
+    read (its recorded sha256). Everything else is recomputed from the receipt bodies.
+    """
+    checks: list[Check] = []
+    try:
+        recorded = json.loads(set_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return {}, [check("the set receipt is readable", False, f"{set_path}: {exc}")]
+    checks.append(check("the set receipt is a stat set", recorded.get("schema") == SCHEMA_SET, str(recorded.get("schema"))))
+    checks.append(check("the set was judged under the plan on disk", recorded.get("plan_sha256") == plan_hash(plan),
+                        f"set {str(recorded.get('plan_sha256'))[:16]}... vs plan {plan_hash(plan)[:16]}..."))
+    row = rows_by_id(plan).get(recorded.get("workload"))
+    checks.append(check("the workload is in the plan", row is not None, str(recorded.get("workload"))))
+    baseline_path = receipts_root / (row or {}).get("baseline", "")
+    baseline = json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path.is_file() else {}
+    checks.append(check("the baseline is still the file the plan froze against",
+                        baseline_path.is_file() and sha256_file(baseline_path) == (row or {}).get("baseline_sha256"),
+                        str((row or {}).get("baseline"))))
+    if any(c.ok is False for c in checks):
+        return {}, checks
+
+    claim = baseline.get("claim") or {}
+    routes = read_native_routes(receipts_root / "backend" / "app" / "engine" / "ipc" / "native_routes.json")
+    route_entry = next((entry for entry in routes.get("routes", []) if entry.get("family") == row.get("family")), None)
+    records: list[dict] = []
+    identity_ok = True
+    for run in recorded.get("runs") or []:
+        path = run.get("receipt_path")
+        receipt: dict = {}
+        if path and Path(str(path)).is_file():
+            try:
+                receipt = json.loads(Path(str(path)).read_text(encoding="utf-8"))
+            except ValueError:
+                receipt = {}
+            digest_now = sha256_file(Path(str(path)))
+            same_bytes = run.get("receipt_sha256") == digest_now
+            identity_ok = identity_ok and same_bytes
+            checks.append(check(f"{run.get('kind')}{run.get('index')}: the cited receipt is byte-for-byte the file the set read",
+                                same_bytes,
+                                f"{Path(str(path)).name}: recorded {str(run.get('receipt_sha256'))[:16]}..., now {digest_now[:16]}..."))
+        else:
+            identity_ok = False
+            checks.append(check(f"{run.get('kind')}{run.get('index')}: the cited receipt exists", False, f"missing {path}"))
+        record = {**run, "receipt": receipt}
+        if not run.get("spill"):
+            record["spill"] = spill_of(receipt)
+        if not run.get("figures"):
+            record["figures"] = {"denoise_ms": denoise_ms(receipt), "steady_step_ms": steady_step_ms(receipt),
+                                 "end_to_end_s": end_to_end_s(receipt)}
+        if not run.get("finiteness"):
+            record["finiteness"] = latent_finiteness(receipt, receipts_root)
+        record["checks"] = [dataclasses.asdict(c) for c in judge_run(record, row, receipts_root=receipts_root,
+                                                                     claim=claim, route_entry=route_entry)]
+        records.append(record)
+
+    conditions = recorded.get("conditions") or {}
+    if not identity_ok:
+        # The record and the files no longer line up, so there is nothing to re-judge: a verdict recomputed over files
+        # the set did not read would be a verdict about different runs.
+        return {}, checks
+    judged = judge_set(plan, row, baseline, records, conditions, receipts_root=receipts_root)
+    if recorded.get("abort"):
+        judged["verdict"] = "FAILED"
+        judged["reasons"].insert(0, recorded["abort"])
+    checks.append(check("the recomputed verdict is the recorded one", judged["verdict"] == recorded.get("verdict"),
+                        f"recorded {recorded.get('verdict')!r}, recomputed {judged['verdict']!r}"))
+    stats_now, stats_then = judged["stats"], recorded.get("stats") or {}
+    same = (stats_now.get("runs_quotable") == stats_then.get("runs_quotable")
+            and stats_now.get("denoise_ms") == stats_then.get("denoise_ms")
+            and (stats_now.get("cv_pct") is None or stats_then.get("cv_pct") is None
+                 or abs(stats_now["cv_pct"] - stats_then["cv_pct"]) < 1e-9))
+    checks.append(check("the recomputed statistic is the recorded one (same runs, same series, same CV)", same,
+                        f"now {stats_now.get('cv_pct')} over {stats_now.get('runs_quotable')}, recorded "
+                        f"{stats_then.get('cv_pct')} over {stats_then.get('runs_quotable')}"))
+    return {"recorded": recorded.get("verdict"), "recomputed": judged["verdict"], "stats": judged["stats"],
+            "checks": judged["checks"]}, checks
+
+
 def print_checks(checks: list[Check]) -> None:
     width = max((len(c.name) for c in checks), default=10)
     for c in checks:
@@ -1222,6 +1374,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--submit", action="store_true", help="file one daemon job per frozen workload")
     parser.add_argument("--run", action="store_true", help="inside a daemon job: run one workload's distribution")
     parser.add_argument("--self-test", action="store_true", help="CPU only: drive the judgement with fakes, no card")
+    parser.add_argument("--judge", metavar="SET", help="re-derive a recorded set's verdict from its cited receipts (no card)")
     parser.add_argument("--workload")
     parser.add_argument("--core-bin", help="directory holding zethus-core.exe")
     parser.add_argument("--python", default=sys.executable)
@@ -1242,6 +1395,17 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.self_test:
         return self_test()
+
+    if args.judge:
+        verdict, checks = rejudge(plan, Path(args.judge))
+        print_checks(checks)
+        print()
+        if not verdict:
+            print("the set cannot be re-judged: the record and the files do not line up (see above)")
+            return EXIT_FAILED
+        print(f"recorded {verdict['recorded']} | recomputed {verdict['recomputed']} | "
+              f"CV {verdict['stats'].get('cv_pct')} over {verdict['stats'].get('runs_quotable')} quotable runs")
+        return EXIT_PASS if not any(c.ok is False for c in checks) else EXIT_FAILED
 
     problems = validate_plan(plan)
     if problems:
@@ -1368,6 +1532,10 @@ def self_test() -> int:
             "execution_mode": mode,
             "request": {"model_id": "m", "prompt": "p", "steps": 8, "resolution": "640x384", "seed": 1, "frames": 17},
             "timing": {"denoise_ms": denoise, "steady_step_ms": denoise / 20.0, "end_to_end_s": e2e},
+            # The fields the frozen claims name, so a fake run is judged like a real one rather than passing because the
+            # checks are absent: a fake that cannot be refused is not testing the judgement.
+            "component_routes": {"transformer": "native", "text_encoder": "python_compatibility"},
+            "kernel_ids": ["hip.gemm"], "vram_shared_mb": round(spill, 1), "phases": ["cold_load", "denoise", "end_to_end"],
             "vram": {"peak_shared_spill_mb": spill, "peak_shared_process_mb": raw, "peak_pinned_held_mb": 176.0,
                      "peak_shared_allowance_mb": 432.0, "shared_floor_mb": 256.0, "shared_accounting": "pinned",
                      "samples": 22, "peak_dedicated_mb": 15000.0, "peak_shared_unaccounted_mb": raw - 176.0},
@@ -1651,6 +1819,66 @@ def self_test() -> int:
     check("self-test: the real plan's rows match the soak plan's workloads",
           [row["id"] for row in real["workloads"]] == ["ltx25-short", "h3-short", "ltx25-uncensored-short", "h3-fasth3-omni-short"],
           str([row["id"] for row in real["workloads"]]))
+
+    # 14. the cell's own shape: claim fields and the route split
+    good_routes = {"transformer": "native", "text_encoder": "python_compatibility"}
+    entry = {"hybrid_components": ["text_encoder"], "mode": "hybrid"}
+    claim = {"receipt_fields": ["execution_mode", "component_routes", "kernel_ids", "vram_shared_mb", "cancel_latency_ms", "phases"]}
+    complete = fake_receipt(1000.0)
+    complete.update({"component_routes": good_routes, "kernel_ids": ["hip.gemm"], "vram_shared_mb": 0.0, "phases": ["denoise"]})
+    rows_ok = claim_field_checks(complete, claim) + component_route_checks(complete, entry)
+    check("self-test: a receipt carrying the claim's fields and the route split passes those checks",
+          all(c.ok is True for c in rows_ok), str([(c.name, c.ok) for c in rows_ok if c.ok is not True]))
+    thin = fake_receipt(1000.0)
+    for field in ("kernel_ids", "vram_shared_mb", "phases"):
+        thin.pop(field, None)
+    missing = [c for c in claim_field_checks(thin, claim) if c.ok is False]
+    check("self-test: a receipt missing the claim's fields is refused, naming them",
+          bool(missing) and "kernel_ids" in missing[0].detail, missing[0].detail if missing else "not refused")
+    check("self-test: the cancel latency is scoped out with its reason, not failed",
+          all("cancel leg" in c.detail for c in claim_field_checks(complete, claim) if "scoped out" in c.detail),
+          "named")
+    fallback = fake_receipt(1000.0)
+    fallback["component_routes"] = {"transformer": "python_compatibility", "text_encoder": "python_compatibility"}
+    bad = [c for c in component_route_checks(fallback, entry) if c.ok is False]
+    check("self-test: a 'hybrid' run whose transformer fell back to Python is refused",
+          any("transformer" in c.name for c in bad), str([c.name for c in bad]))
+    wrong_hybrid = fake_receipt(1000.0)
+    wrong_hybrid["component_routes"] = {"transformer": "native", "text_encoder": "native"}
+    bad = [c for c in component_route_checks(wrong_hybrid, entry) if c.ok is False]
+    check("self-test: a component the route entry gives to the worker but the core served is refused",
+          any("hybrid component" in c.name for c in bad), str([c.name for c in bad]))
+    unknown_route = fake_receipt(1000.0)
+    unknown_route["component_routes"] = {"transformer": "native", "text_encoder": "python"}
+    bad = [c for c in component_route_checks(unknown_route, entry) if c.ok is False]
+    check("self-test: a route outside the vocabulary is refused", any("vocabulary" in c.name for c in bad),
+          str([c.name for c in bad]))
+    not_used = fake_receipt(1000.0)
+    not_used["component_routes"] = {"transformer": "native", "veda_predictor": "not_used", "text_encoder": "python_compatibility"}
+    check("self-test: not_used is an accepted route (the dense-flash cell's own state)",
+          all(c.ok is not False for c in component_route_checks(not_used, {"hybrid_components": ["text_encoder"]})),
+          str([(c.name, c.ok) for c in component_route_checks(not_used, {"hybrid_components": ["text_encoder"]})]))
+
+    # 15. a recorded set is re-judgeable from its own files, and tampering is caught
+    plan_j, row_j = plan_and_row()
+    row_j["baseline_sha256"] = sha256_file(tmp / "fake.json")
+    runner = FakeRunner(FakeClock(), [55_000] * 2 + [50_000, 50_500, 49_800, 50_200, 50_100])
+    env = Env(runner.clock, FakeHost(), FakeStack(), runner, root=tmp)
+    suite = StatSuite(plan_j, env, tmp / "out_j", receipts_root=tmp, write=True)
+    written = suite.run_set(row_j)
+    set_path = tmp / "out_j" / row_j["id"] / "set.json"
+    plan_j["path"] = None
+    verdict, rchecks = rejudge(plan_j, set_path, receipts_root=tmp)
+    check("self-test: a recorded set re-judges to its own verdict from its cited receipts",
+          bool(verdict) and verdict["recorded"] == verdict["recomputed"] == written["verdict"]
+          and all(c.ok is True for c in rchecks), f"{verdict.get('recorded')} -> {verdict.get('recomputed')}")
+    first = json.loads(Path(written["runs"][0]["receipt_path"]).read_text(encoding="utf-8"))
+    first["timing"]["denoise_ms"] = 1.0
+    Path(written["runs"][0]["receipt_path"]).write_text(json.dumps(first), encoding="utf-8")
+    verdict2, rchecks2 = rejudge(plan_j, set_path, receipts_root=tmp)
+    check("self-test: a receipt altered after the fact is caught by its digest, and the set refuses to be re-judged",
+          not verdict2 and any("byte-for-byte" in c.name and c.ok is False for c in rchecks2),
+          next((c.detail[:120] for c in rchecks2 if c.ok is False), "not caught"))
 
     failures = ok.count(False)
     for key in list(os.environ):

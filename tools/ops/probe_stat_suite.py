@@ -59,6 +59,8 @@ def fake_receipt(denoise: float, spill: float = 0.0, raw: float = 120.0, digests
         "execution_mode": mode,
         "request": {"model_id": "m", "prompt": "p", "steps": 8, "resolution": "640x384", "seed": 1, "frames": 17},
         "timing": {"denoise_ms": denoise, "steady_step_ms": denoise / 20.0, "end_to_end_s": e2e},
+        "component_routes": {"transformer": "native", "text_encoder": "python_compatibility"},
+        "kernel_ids": ["hip.gemm"], "vram_shared_mb": round(spill, 1), "phases": ["cold_load", "denoise", "end_to_end"],
         "vram": {"peak_shared_spill_mb": spill, "peak_shared_process_mb": raw, "peak_pinned_held_mb": 176.0,
                  "peak_shared_allowance_mb": 432.0, "shared_floor_mb": 256.0, "shared_accounting": "pinned",
                  "samples": 22, "peak_dedicated_mb": 15000.0, "peak_shared_unaccounted_mb": max(0.0, raw - 176.0)},
@@ -469,6 +471,84 @@ def mutants(tmp: Path) -> None:
         route_row = [c for c in checks if "route entry for" in c.name]
         check("M10b (a route below the router's minimum) is refused",
               bool(route_row) and route_row[0].ok is False, route_row[0].detail if route_row else "no route row")
+
+        # M12: the cell's route split ignored - a "hybrid" run whose transformer fell back to the Python worker.
+        real_routes = S.component_route_checks
+
+        def routes_ignored(receipt, route_entry):
+            return [S.check("component routes ignored", True, "mutant")]
+
+        def fallback_runner(tmpdir: Path, series: list[float]) -> Runner:
+            run = Runner(tmpdir, series)
+            inner = run.run
+
+            def with_fallback(row_, tag, timeout_s):
+                result = inner(row_, tag, timeout_s)
+                result.receipt["component_routes"] = {"transformer": "python_compatibility", "text_encoder": "python_compatibility"}
+                Path(str(result.receipt_path)).write_text(json.dumps(result.receipt), encoding="utf-8")
+                os.utime(str(result.receipt_path), (run.clock.now() - 1, run.clock.now() - 1))
+                return result
+            run.run = with_fallback
+            return run
+        honest = run_set(sub, plan, row, base_series, identical=True)["verdict"]
+        try:
+            S.component_route_checks = routes_ignored
+            mutant = run_set(sub, plan, row, base_series)["verdict"]
+        finally:
+            S.component_route_checks = real_routes
+        fallback = fallback_runner(sub / "m12", base_series)
+        suite12 = S.StatSuite(plan, make_env(sub, fallback), sub / "out_m12", receipts_root=sub, write=False)
+        refused = suite12.run_set(row)
+        check("M12 (the route split ignored) is caught: a transformer served by the worker is refused by name, and passes "
+              "only when the judgement is replaced",
+              refused["verdict"] == "FAILED" and any("transformer" in r for r in refused["reasons"]) and mutant == "QUALIFIED",
+              f"real {refused['verdict']}, mutant {mutant}")
+
+        # M13: the claim's receipt fields not judged - the record could cite a run that never published kernel_ids.
+        real_fields = S.claim_field_checks
+        try:
+            S.claim_field_checks = lambda receipt, claim: [S.check("claim fields ignored", True, "mutant")]
+
+            def thin_runner(tmpdir: Path) -> Runner:
+                run = Runner(tmpdir, base_series)
+                inner = run.run
+
+                def without_fields(row_, tag, timeout_s):
+                    result = inner(row_, tag, timeout_s)
+                    for field in ("kernel_ids", "vram_shared_mb", "phases"):
+                        result.receipt.pop(field, None)
+                    Path(str(result.receipt_path)).write_text(json.dumps(result.receipt), encoding="utf-8")
+                    os.utime(str(result.receipt_path), (run.clock.now() - 1, run.clock.now() - 1))
+                    return result
+                run.run = without_fields
+                return run
+            thin = thin_runner(sub / "m13")
+            suite13 = S.StatSuite(plan, make_env(sub, thin), sub / "out_m13", receipts_root=sub, write=False)
+            mutant = suite13.run_set(row)["verdict"]
+        finally:
+            S.claim_field_checks = real_fields
+        thin2 = thin_runner(sub / "m13b")
+        suite13b = S.StatSuite(plan, make_env(sub, thin2), sub / "out_m13b", receipts_root=sub, write=False)
+        honest = suite13b.run_set(row)
+        check("M13 (the claim's receipt fields not judged) is caught: a run without kernel_ids is refused only by the real check",
+              honest["verdict"] == "FAILED" and any("frozen claim names" in r for r in honest["reasons"]) and mutant == "QUALIFIED",
+              f"real {honest['verdict']}, mutant {mutant}")
+
+        # M14: the re-judge trusts the record instead of the files - an altered receipt still reads as its own.
+        plan_j, row_j = build_tree(sub)
+        runner_j = Runner(sub / "m14", base_series)
+        suite_j = S.StatSuite(plan_j, make_env(sub, runner_j), sub / "out_m14", receipts_root=sub, write=True)
+        written = suite_j.run_set(row_j)
+        set_path = sub / "out_m14" / row_j["id"] / "set.json"
+        verdict_ok, _checks_ok = S.rejudge(plan_j, set_path, receipts_root=sub)
+        altered = json.loads(Path(written["runs"][0]["receipt_path"]).read_text(encoding="utf-8"))
+        Path(written["runs"][0]["receipt_path"]).write_text(
+            json.dumps({**altered, "timing": {**altered["timing"], "denoise_ms": 1.0}}), encoding="utf-8")
+        verdict_bad, checks_bad = S.rejudge(plan_j, set_path, receipts_root=sub)
+        check("M14 (an altered receipt) is caught by the re-judge: the copy on disk no longer matches the record",
+              bool(verdict_ok) and verdict_ok["recorded"] == verdict_ok["recomputed"]
+              and not verdict_bad and any("byte-for-byte" in c.name for c in checks_bad),
+              f"clean re-judge {verdict_ok.get('recomputed')}, tampered {verdict_bad.get('recomputed') or 'refused'}")
 
         # M11: the set's verdict returned without reading the runs (a verdict that cannot fail).
         real_judge_set = S.judge_set
