@@ -67,10 +67,16 @@ onto the device, one wave a row, in the host function's own order (NaN lowest, t
 are the same bytes and the round trip is gone rather than shortened: -0.56 s a step. ABI 1.14 `CONVERT_ROWS` (kind 30) then
 took the patch embeddings and the heads' inputs off the host too. The step is now 99.4% busy on the compute engine.
 
-**So do not read the "host selection is 40 ms a layer" figure as current.** It described the pre-1.13 provider; the
-selection is a device operation now, and the numbers above that were measured before it (my card case's host arm, my
-earlier letters) are historical. What is still mine and still true: the four tile-order operations and the two write-backs
-on the device, and the four ways they are exact or bounded (previous section).
+**So do not read the "host selection is 40 ms a layer" figure as current, and here is the measurement that replaces it**
+(`hip_veda_vsa_card`, one layer, 224 tokens x 2 heads, 4 tiles, same job and the same call on both arms): **0.44 ms on the
+card against 59.57 ms on the host**, with the same 64 kept tiles in 2 chunks and the output 6.6e-5 rel L2 apart. The card
+arm is two orders of magnitude cheaper than the pre-1.13 42-67 ms because the selection is a device operation now. **The
+host arm is not the card's round trip - it is a device-less backend's fallback**: the mock plugin has no `VSA_SELECT`, so a
+backend that answers Unsupported there legitimately runs the selection on its CPU (that is what the mock is for), and the
+59.57 ms is what that fallback costs, not what a card job pays.
+
+What is still mine and still true: the four tile-order operations and the two write-backs on the device, and the four ways
+they are exact or bounded (previous section).
 
 ## Goldens: three shape families, and the flags that build them
 
