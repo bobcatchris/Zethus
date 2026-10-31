@@ -1,0 +1,1663 @@
+#!/usr/bin/env python
+"""The Phase 5 statistical suite (msg-066 item 3; the statistical halves of cells Z-250 and Z-252).
+
+A cell's ``performance_qualified`` state rests on its frozen workload run as a **distribution** on a quiet card,
+not on one number: two warm-ups and at least five measured runs, the mean and CV of the engine's own denoise time,
+judged shared spill 0.0 on every run (after the pinned-host subtraction, never the raw figure), byte-identical
+latents where the workload claims them, and verify_stage1_perf.py's gate 14 - "the set is this run's" - over
+**every run-pair**. This harness produces that record, one workload at a time, and files each distribution through
+``tools/ops/gpu_job_daemon.py`` so exactly one holder owns the card while it runs.
+
+    python tools/ops/stat_suite.py --plan tools/baselines/stat_suite_plan.json --dry-run
+    python tools/ops/stat_suite.py --plan ... --submit --core-bin <dir> [--python <exe>] [--base URL]
+    python tools/ops/stat_suite.py --plan ... --run --workload ltx25-short --core-bin <dir> [--set-receipt PATH]
+    python tools/ops/stat_suite.py --plan ... --self-test
+
+Why the daemon files it, and what the daemon does not measure:
+
+  * The daemon takes the one lease, exports ``ZETHUS_GPU_LEASE_HELD`` only after its own grant (msg-035), runs the
+    job under its timeout and records the machine's CPU load around it. One job = one distribution, so the card
+    has one holder for the whole set and the daemon receipt covers the set's window.
+  * The daemon's ``gpu_memory_of_test_process`` samples **the suite's own process**, not the engine or the core:
+    a gateway job's allocations sit in grandchildren. So its crash-free 0.0 is not evidence about the law, and this
+    harness deliberately does **not** submit ``shared_spill_mb_max`` as a job expectation - a limit on the launcher's
+    figure would be a limit on a measurement of nothing. The judged spill is read from each run's own ``vram``
+    block, which the *engine* wrote for its own process (raw, pinned held, allowance, spill, sample count), and a run
+    whose raw figure or sample count is missing is refused rather than counted as clean.
+
+What gate 14 means in the generation shape (stated, because it is not the same shape as the Stage-1 pair):
+
+  * gate 14 ties a set to its run by any of three independent facts: a printed summary, a preserved byte copy, or
+    the file having been written inside the run's window. At distribution granularity the **window alone cannot
+    tie a run**, because a set's runs are minutes apart and the gate's own 30 s of slack reaches backwards into the
+    previous run's output: a stale copy lands inside the next run's window and would satisfy it. That is the Z-231
+    defect one level down. So here the tie must be positive identity, from two programs:
+      - the gateway's ``job_id`` as the receipt reports it **and** as the runner printed it at dispatch - the
+        receipt is written by run_generation_test.py from the engine's result, the dispatch line by the harness
+        from the gateway's response, so agreement is not one program agreeing with itself;
+      - the harness's own printed ``end-to-end`` figure equals the receipt's ``timing.end_to_end_s`` at the
+        printed precision (gate 14's own 0.0051 s tolerance).
+    The window is recorded as corroboration and a file written outside it is still refused; a pair that offers only
+    the window is refused with the reason, never counted as tied. One receipt file may serve exactly one run: the
+    sample refuses two runs claiming the same path and digest.
+
+Statistics: CV is the **population** standard deviation over the mean,
+``sqrt(sum((x-mean)^2)/n)/mean``, which is the definition ``native/tests/core/ltx25_uncensored_pipeline_test.cpp``
+line 242 uses and therefore the one every gate that judged "CV 1.15 %" has read. The sample estimate at n=5 is 12 %
+larger; picking it here would quietly refuse sets the project has already accepted, so the plan pins the definition
+and ``--dry-run`` prints it.
+
+A run without its machine-load stamp is not quotable (msg-031, Z-200): the harness records it, keeps it out of the
+statistic, and runs a spare up to the plan's ``max_extra_runs``. Beyond that the set is INCOMPLETE rather than
+quietly short.
+
+Exit codes: 0 qualified; 1 failed (a bar missed or a run refused); 2 incomplete (too few quotable runs); 3 preflight
+refused before the card was touched; 5 usage or plan error.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import dataclasses
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[2]
+
+SCHEMA_PLAN = "zethus.stat-plan/v1"
+SCHEMA_RUN = "zethus.stat-run/v1"
+SCHEMA_SET = "zethus.stat-set/v1"
+SCHEMA_JOB = "zethus.gpu-job/1"
+
+STATES = ("frozen", "proposed", "dropped")
+QUALIFICATION_ORDER = ("build_verified", "operator_verified", "graph_verified", "e2e_verified", "memory_verified",
+                       "performance_qualified", "production_enabled")
+NATIVE_MODES = ("hybrid", "native")
+
+# Bars. The CV and run counts are checked against the frozen baseline's own `claim` block, so the plan cannot
+# judge a set against a looser bar than the file the workload was frozen with.
+CV_MAX_PCT = 3.0
+SPILL_MAX_MB = 0.0
+SHARED_FLOOR_MB = 256.0
+DEDICATED_CAP_MB = 20876.0
+# verify_stage1_perf.py's STEADY_MARGIN: a set whose first warm-up is above this multiple of the measured mean
+# measured the cold ramp, not the steady job.
+STEADY_MARGIN = 1.15
+# verify_stage1_perf.py's WINDOW_SLACK_S and PRINTED_TOLERANCE, reused rather than re-invented.
+WINDOW_SLACK_S = 30.0
+PRINTED_TOLERANCE = 0.0051
+
+EXIT_PASS, EXIT_FAILED, EXIT_INCOMPLETE, EXIT_PREFLIGHT, EXIT_USAGE = 0, 1, 2, 3, 5
+
+SET_RECEIPT_ENV = "ZETHUS_STAT_SET_RECEIPT"
+
+
+# ============================================================================================================ plan
+
+
+def canonical(obj: Any) -> str:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    """sha256 with CRLF read as LF, so a Windows checkout and the committed blob pin the same digest (soak.py's rule)."""
+    return hashlib.sha256(Path(path).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def plan_hash(plan: dict) -> str:
+    """The frozen plan's hash: the file's own content, never the local path a caller hung on the dict."""
+    return sha256_text(canonical({k: v for k, v in plan.items() if k not in ("path", "_source")}))
+
+
+def rows_by_id(plan: dict) -> dict[str, dict]:
+    return {row["id"]: row for row in plan.get("workloads", []) if isinstance(row, dict) and row.get("id")}
+
+
+def active_rows(plan: dict) -> list[dict]:
+    return [row for row in plan.get("workloads", []) if isinstance(row, dict) and row.get("state") == "frozen"]
+
+
+def validate_plan(plan: dict) -> list[str]:
+    """Every problem with the plan's shape; empty means it can be run (or refused later for a reason about the machine)."""
+    problems: list[str] = []
+    if plan.get("schema") != SCHEMA_PLAN:
+        problems.append(f"schema is {plan.get('schema')!r}, want {SCHEMA_PLAN!r}")
+    if not isinstance(plan.get("distribution_id"), str) or not plan["distribution_id"]:
+        problems.append("distribution_id must be a non-empty string")
+    for key in ("warmups", "runs", "max_extra_runs"):
+        if not isinstance(plan.get(key), int) or isinstance(plan.get(key), bool) or plan[key] < 0:
+            problems.append(f"{key} must be a non-negative integer")
+    if isinstance(plan.get("runs"), int) and plan["runs"] < 1:
+        problems.append("runs must be at least 1")
+    bars = plan.get("bars") or {}
+    if not isinstance(bars.get("cv_max_pct"), (int, float)) or bars["cv_max_pct"] != CV_MAX_PCT:
+        problems.append(f"bars.cv_max_pct must be exactly {CV_MAX_PCT} (the cells' and the baselines' bar), got {bars.get('cv_max_pct')!r}")
+    if not isinstance(bars.get("judged_spill_mb_max"), (int, float)) or bars["judged_spill_mb_max"] != SPILL_MAX_MB:
+        problems.append(f"bars.judged_spill_mb_max must be exactly {SPILL_MAX_MB} (AGENTS.md rule 4), got {bars.get('judged_spill_mb_max')!r}")
+    if not isinstance(bars.get("shared_floor_mb"), (int, float)) or bars["shared_floor_mb"] != SHARED_FLOOR_MB:
+        problems.append(f"bars.shared_floor_mb must be {SHARED_FLOOR_MB}, got {bars.get('shared_floor_mb')!r}")
+    if not isinstance(bars.get("dedicated_peak_mb_max"), (int, float)) or bars["dedicated_peak_mb_max"] > DEDICATED_CAP_MB:
+        problems.append(f"bars.dedicated_peak_mb_max must be at most the {DEDICATED_CAP_MB:.0f} MB cap")
+    metrics = plan.get("metrics") or {}
+    if metrics.get("primary") != "timing.denoise_ms":
+        problems.append(f"metrics.primary must be timing.denoise_ms, got {metrics.get('primary')!r}")
+    rows = plan.get("workloads")
+    if not isinstance(rows, list) or not rows:
+        problems.append("workloads must be a non-empty list")
+        rows = []
+    seen: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            problems.append("a workload entry is not an object")
+            continue
+        wid = row.get("id")
+        if not isinstance(wid, str) or not wid:
+            problems.append("a workload has no id")
+            continue
+        if wid in seen:
+            problems.append(f"workload id {wid!r} appears twice")
+        seen.add(wid)
+        if row.get("state") not in STATES:
+            problems.append(f"{wid}: state is {row.get('state')!r}, want one of {STATES}")
+        if row.get("state") == "dropped" and not row.get("dropped_by"):
+            problems.append(f"{wid}: a dropped workload names the ticket that dropped it (dropped_by)")
+        for key in ("family", "baseline", "baseline_sha256", "request"):
+            if not row.get(key):
+                problems.append(f"{wid}: {key} is missing")
+        req = row.get("request") or {}
+        if not isinstance(req, dict):
+            problems.append(f"{wid}: request must be an object")
+            continue
+        for key in ("model_id", "prompt", "resolution", "steps", "seed"):
+            if key not in req:
+                problems.append(f"{wid}: request.{key} is missing")
+        if not re.fullmatch(r"\d+x\d+", str(req.get("resolution", ""))):
+            problems.append(f"{wid}: request.resolution must look like 640x384")
+        if not isinstance(row.get("timeout_s"), (int, float)) or row["timeout_s"] <= 0:
+            problems.append(f"{wid}: timeout_s must be a positive number")
+    cond = plan.get("conditions") or {}
+    for key in ("ram_floor_mb", "disk_floor_mb"):
+        if not isinstance(cond.get(key), (int, float)) or cond[key] <= 0:
+            problems.append(f"conditions.{key} must be a positive number")
+    if not isinstance((plan.get("environment") or {}).get("allowed"), list):
+        problems.append("environment.allowed must be a list of variable names")
+    if not isinstance(plan.get("production_defaults"), dict):
+        problems.append("production_defaults must be an object")
+    return problems
+
+
+# ============================================================================================================ statistics
+
+
+def mean(values: list[float]) -> float | None:
+    return sum(values) / len(values) if values else None
+
+
+def population_sd(values: list[float]) -> float | None:
+    """Population standard deviation (sum of squares over n), the definition the engine test and verify_stage1_perf use."""
+    if len(values) < 2:
+        return None
+    m = sum(values) / len(values)
+    return math.sqrt(sum((x - m) ** 2 for x in values) / len(values))
+
+
+def cv_pct(values: list[float]) -> float | None:
+    """Population sd over the mean, in percent, exactly as native/tests/core/ltx25_uncensored_pipeline_test.cpp:242 computes it."""
+    if len(values) < 2:
+        return None
+    m = sum(values) / len(values)
+    if m == 0:
+        return None
+    sd = population_sd(values)
+    return None if sd is None else 100.0 * sd / m
+
+
+# ============================================================================================================ receipts
+
+
+def nested(obj: Any, *path: str) -> Any:
+    for key in path:
+        if not isinstance(obj, dict):
+            return None
+        obj = obj.get(key)
+    return obj
+
+
+def denoise_ms(receipt: dict) -> float | None:
+    value = nested(receipt, "timing", "denoise_ms")
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def steady_step_ms(receipt: dict) -> float | None:
+    value = nested(receipt, "timing", "steady_step_ms")
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def end_to_end_s(receipt: dict) -> float | None:
+    value = nested(receipt, "timing", "end_to_end_s")
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def spill_of(receipt: dict) -> dict:
+    """The engine's own memory account for its process: the judged spill and the figures it rests on.
+
+    ``peak_shared_spill_mb`` is the judged figure (raw - pinned - floor, never negative, shared_accounting.py);
+    ``peak_shared_process_mb`` is the raw WDDM figure and must never stand in for it. ``complete`` is False when the
+    receipt cannot support the judgement - a missing raw figure, or no successful VRAM sample at all (Z-211/E14).
+    """
+    vram = receipt.get("vram") if isinstance(receipt.get("vram"), dict) else {}
+    judged = vram.get("peak_shared_spill_mb")
+    raw = vram.get("peak_shared_process_mb")
+    samples = vram.get("samples")
+    complete = (isinstance(judged, (int, float)) and not isinstance(judged, bool)
+                and isinstance(raw, (int, float)) and not isinstance(raw, bool)
+                and isinstance(samples, int) and samples > 0)
+    return {
+        "judged_mb": float(judged) if isinstance(judged, (int, float)) and not isinstance(judged, bool) else None,
+        "raw_process_mb": float(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) else None,
+        "pinned_held_mb": vram.get("peak_pinned_held_mb"),
+        "allowance_mb": vram.get("peak_shared_allowance_mb"),
+        "floor_mb": vram.get("shared_floor_mb", SHARED_FLOOR_MB),
+        "accounting": vram.get("shared_accounting"),
+        "samples": samples if isinstance(samples, int) else None,
+        "dedicated_peak_mb": vram.get("peak_dedicated_mb"),
+        "unaccounted_mb": vram.get("peak_shared_unaccounted_mb"),
+        "complete": complete,
+    }
+
+
+def latent_blocks(receipt: dict) -> dict[str, dict]:
+    blocks = receipt.get("latents")
+    return {name: block for name, block in blocks.items() if isinstance(block, dict)} if isinstance(blocks, dict) else {}
+
+
+def digests_of(receipt: dict) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for name, block in latent_blocks(receipt).items():
+        if isinstance(block.get("sha256"), str) and block["sha256"]:
+            out[name] = block["sha256"]
+    return out
+
+
+def scan_safetensors_nonfinite(path: Path) -> bool | None:
+    """True if a floating tensor holds an Inf/NaN, False if none does, None if the file cannot be read (soak.py's scan)."""
+    try:
+        import numpy as np
+        with open(path, "rb") as handle:
+            (header_len,) = struct.unpack("<Q", handle.read(8))
+            header = json.loads(handle.read(header_len))
+            base = 8 + header_len
+            for name, meta in header.items():
+                if name == "__metadata__":
+                    continue
+                start, end = meta["data_offsets"]
+                dtype = meta["dtype"]
+                if dtype not in ("F32", "F16", "BF16", "F64"):
+                    continue
+                handle.seek(base + start)
+                raw = handle.read(end - start)
+                if dtype == "F32":
+                    if not np.isfinite(np.frombuffer(raw, dtype="<f4")).all():
+                        return True
+                elif dtype == "F64":
+                    if not np.isfinite(np.frombuffer(raw, dtype="<f8")).all():
+                        return True
+                elif dtype == "F16":
+                    if ((np.frombuffer(raw, dtype="<u2") & 0x7C00) == 0x7C00).any():
+                        return True
+                else:
+                    if ((np.frombuffer(raw, dtype="<u2") & 0x7F80) == 0x7F80).any():
+                        return True
+        return False
+    except Exception:                                            # noqa: BLE001 - unreadable is "unverified", never "finite"
+        return None
+
+
+def latent_finiteness(receipt: dict, root: Path) -> dict:
+    """(non_finite, verified, unverified): the receipt's own flag wins, else the file is scanned; a gone file is unverified."""
+    non_finite, verified, unverified = False, 0, 0
+    for block in latent_blocks(receipt).values():
+        flag = block.get("finite")
+        if flag is False:
+            non_finite = True
+            continue
+        if flag is True:
+            verified += 1
+            continue
+        found = None
+        for key in ("file", "source"):
+            if block.get(key):
+                candidate = Path(str(block[key]))
+                candidate = candidate if candidate.is_absolute() else root / candidate
+                if candidate.is_file():
+                    found = scan_safetensors_nonfinite(candidate)
+                    break
+        if found is True:
+            non_finite = True
+        elif found is False:
+            verified += 1
+        else:
+            unverified += 1
+    return {"non_finite": non_finite, "verified": verified, "unverified": unverified}
+
+
+def cpu_quotable(receipt: dict) -> tuple[bool, str]:
+    """A step time without its machine-load stamp is not quotable (msg-031; Z-200). The stamp names its own absence."""
+    stamp = nested(receipt, "conditions", "cpu_load")
+    if not isinstance(stamp, dict) or not stamp:
+        return False, "the receipt carries no conditions.cpu_load stamp"
+    if stamp.get("schema") != "zethus.cpu_load/1":
+        return False, f"conditions.cpu_load is not a zethus.cpu_load/1 stamp ({stamp.get('schema')!r})"
+    if stamp.get("error"):
+        return False, f"the sampler did not start: {stamp['error']}"
+    windows = stamp.get("windows") if isinstance(stamp.get("windows"), dict) else {}
+    during = windows.get("during_job") if isinstance(windows.get("during_job"), dict) else {}
+    if not isinstance(during.get("mean_pct"), (int, float)):
+        return False, "the stamp carries no during_job window, so the load the run saw is not on the receipt"
+    return True, f"during_job mean {during['mean_pct']} % max {during.get('max_pct')} % over {stamp.get('samples')} samples"
+
+
+# ============================================================================================================ gate 14
+
+
+DISPATCH_LINE = re.compile(r"^\s*\[dispatch\]\s+job\s+(?P<job>\S+?):", re.M)
+RECEIPT_LINE = re.compile(r"^\s*receipt:\s*(?P<path>.+?)\s*$", re.M)
+END_TO_END_LINE = re.compile(r"end-to-end\s+(?P<value>[0-9]+\.[0-9]+)\s+s")
+
+
+def printed_job_id(stdout_text: str) -> str | None:
+    matches = DISPATCH_LINE.findall(stdout_text or "")
+    return matches[-1] if matches else None
+
+
+def printed_receipt_path(stdout_text: str) -> str | None:
+    matches = RECEIPT_LINE.findall(stdout_text or "")
+    return matches[-1] if matches else None
+
+
+def printed_end_to_end(stdout_text: str) -> float | None:
+    matches = END_TO_END_LINE.findall(stdout_text or "")
+    return float(matches[-1]) if matches else None
+
+
+def gate14_tie(receipt: dict, receipt_path: str | None, started: float, finished: float, stdout_text: str,
+               claimed: list[str], stale_names: tuple[str, ...] = (),
+               preserved: tuple[str, ...] = ()) -> tuple[bool | None, str]:
+    """gate 14 for one run-pair: does the receipt on disk belong to this run, and only this run?
+
+    Returns (True tied, False refused, None cannot show). Every applicable fact that fails refuses the pair; a pair
+    with no positive identity fact (job id from two programs, or a preserved byte copy, or the printed figure) is
+    None even when the window matches - see the module docstring for why the window alone cannot tie a run here.
+    """
+    held: list[str] = []
+    broken: list[str] = []
+    identity = 0
+    base = os.path.basename(str(receipt_path).replace("\\", "/")) if receipt_path else ""
+    if base and any(base == str(name).replace("\\", "/").split("/")[-1] for name in stale_names):
+        broken.append("the run's own output lists this file as stale: the job did not write it")
+
+    observed = printed_job_id(stdout_text)
+    reported = receipt.get("job_id")
+    if observed and isinstance(reported, str) and reported:
+        if observed == reported:
+            identity += 1
+            held.append(f"job id {reported} is both what the runner dispatched and what the receipt reports")
+        else:
+            broken.append(f"the runner dispatched {observed} but the receipt reports {reported}")
+    elif not reported:
+        broken.append("the receipt carries no job_id, so its own run cannot be named")
+
+    printed = printed_end_to_end(stdout_text)
+    stored = end_to_end_s(receipt)
+    if printed is not None and stored is not None:
+        if abs(printed - stored) <= PRINTED_TOLERANCE:
+            identity += 1
+            held.append(f"the runner printed end-to-end {printed:.2f} s and the receipt stores {stored:.2f} s")
+        else:
+            broken.append(f"the runner printed end-to-end {printed:.2f} s but the receipt stores {stored:.2f} s")
+    elif printed is not None and stored is None:
+        broken.append("the runner printed an end-to-end figure the receipt does not store")
+
+    for copy in preserved:
+        try:
+            if receipt_path and Path(copy).read_bytes() == Path(receipt_path).read_bytes():
+                identity += 1
+                held.append(f"byte-equal to the preserved copy {os.path.basename(copy)}")
+                break
+        except OSError:
+            continue
+
+    written = None
+    try:
+        written = Path(str(receipt_path)).stat().st_mtime
+    except OSError:
+        broken.append("the receipt path does not exist on disk")
+    if written is not None:
+        low, high = started - WINDOW_SLACK_S, finished + WINDOW_SLACK_S
+        if low <= written <= high:
+            held.append(f"written inside the run's window ({_clock(written)} in {_clock(low)} to {_clock(high)})")
+        else:
+            broken.append(f"written {_clock(written)}, outside the run's window {_clock(low)} to {_clock(high)}")
+
+    key = _normpath(receipt_path)
+    if key and key in claimed:
+        broken.append(f"the file {os.path.basename(key)} already served another run of this set - one file cannot be two runs' set")
+
+    if broken:
+        return False, "; ".join(broken)
+    if identity == 0:
+        return None, ("no job id, no printed end-to-end figure and no preserved copy: the window alone cannot show that this "
+                      "is this run's file at run granularity (the next run's slack reaches into the previous one)")
+    return True, "; ".join(held)
+
+
+def _normpath(path: str | None) -> str:
+    if not path:
+        return ""
+    try:
+        return str(Path(path).resolve()).lower()
+    except OSError:
+        return str(path).lower()
+
+
+def _clock(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch).strftime("%H:%M:%S")
+
+
+# ============================================================================================================ judging
+
+
+@dataclasses.dataclass
+class Check:
+    name: str
+    ok: bool | None
+    detail: str = ""
+
+
+def check(name: str, ok: bool | None, detail: str = "") -> Check:
+    return Check(name, ok, detail)
+
+
+def request_identity(receipt: dict, row: dict) -> list[Check]:
+    """The receipt's request block against the frozen request, on the fields both carry and the route reads.
+
+    negative_prompt is excluded for the reason Z-241's check states: a route that never reads one records the
+    gateway's family default ("blurry, low quality, artifacts, watermark") whatever the request asked, so comparing
+    it would refuse every honest run. The frozen baseline's ``negative_prompt: ""`` is still the request that is sent.
+    """
+    req = row["request"]
+    seen = receipt.get("request") if isinstance(receipt.get("request"), dict) else {}
+    checks: list[Check] = []
+    pairs = [("model_id", req.get("model_id"), seen.get("model_id")),
+             ("prompt", req.get("prompt"), seen.get("prompt")),
+             ("resolution", req.get("resolution"), seen.get("resolution")),
+             ("steps", req.get("steps"), seen.get("steps")),
+             ("seed", req.get("seed"), seen.get("seed"))]
+    if req.get("frames") is not None:
+        pairs.append(("frames", req.get("frames"), seen.get("frames")))
+    for name, want, got in pairs:
+        if got is None:
+            checks.append(check(f"request.{name} on the receipt", None, "not carried by this route's receipt - not judged"))
+        else:
+            checks.append(check(f"request.{name} is the frozen workload's", str(want) == str(got), f"want {want!r}, receipt {got!r}"))
+    return checks
+
+
+def judge_run(record: dict, row: dict, receipts_root: Path = ROOT) -> list[Check]:
+    """Every condition one run must meet to enter the statistic."""
+    receipt = record.get("receipt") or {}
+    checks: list[Check] = []
+    checks.append(check("the run exited 0", record.get("exit_code") == 0, f"exit {record.get('exit_code')}"))
+    checks.append(check("the job completed and its verdict is PASS", receipt.get("verdict") == "PASS" and receipt.get("outcome") == "job_completed",
+                        f"verdict {receipt.get('verdict')!r} outcome {receipt.get('outcome')!r}"))
+    expect = (row.get("request") or {}).get("expect_engine")
+    if expect:
+        checks.append(check(f"the run is the {expect} route the cell claims", receipt.get("execution_mode") == expect,
+                            f"execution_mode {receipt.get('execution_mode')!r}"))
+    spill = record.get("spill") or spill_of(receipt)
+    judged, raw = spill.get("judged_mb"), spill.get("raw_process_mb")
+    checks.append(check("the memory law is measurable on this run", bool(spill.get("complete")),
+                        f"judged {judged} MB, raw {raw} MB, {spill.get('samples')} samples"
+                        if spill.get("complete") else
+                        "the receipt carries no raw shared figure or no successful VRAM sample: its spill is unmeasured, "
+                        "not zero (Z-211/E14)"))
+    checks.append(check("judged shared spill is 0.0 MB", judged == SPILL_MAX_MB,
+                        f"spill {judged} MB (raw {raw} MB, pinned held {spill.get('pinned_held_mb')} MB, allowance "
+                        f"{spill.get('allowance_mb')} MB, floor {spill.get('floor_mb')} MB, {spill.get('accounting')} accounting)"
+                        + ("" if judged == SPILL_MAX_MB or judged is None else " - the raw figure never stands in for the judged one")))
+    busy = spill.get("dedicated_peak_mb")
+    cap = float((row.get("bars") or {}).get("dedicated_peak_mb_max") or DEDICATED_CAP_MB)
+    checks.append(check("peak dedicated VRAM is inside the cap", isinstance(busy, (int, float)) and busy < cap,
+                        f"{busy} MB < {cap:.0f} MB"))
+    fin = record.get("finiteness") or latent_finiteness(receipt, receipts_root)
+    checks.append(check("no non-finite latent", fin.get("non_finite") is False, f"{fin.get('verified')} verified, {fin.get('unverified')} unverified"))
+    checks.append(check("every latent was checked", fin.get("unverified") == 0,
+                        f"{fin.get('unverified')} latent(s) could not be read off disk - an unverified latent is not a finite one"))
+    quotable, why = cpu_quotable(receipt)
+    # Not a pass and not a failure: a run whose machine-load stamp is missing is excluded and recorded as such. The
+    # set's own bar (at least five quotable measured runs) is what refuses an unquotable distribution.
+    checks.append(check("the step time is quotable (its machine-load stamp is on the receipt)", True if quotable else None, why))
+    checks.extend(request_identity(receipt, row))
+    tie = record.get("tie") or {}
+    checks.append(check("gate 14: the set is this run's", tie.get("held") is True, str(tie.get("detail") or "no tie recorded")))
+    return checks
+
+
+def _ok(entry: Any) -> bool | None:
+    """A check's verdict, whether it is a Check or the dict a record stores."""
+    return entry.ok if isinstance(entry, Check) else (entry or {}).get("ok")
+
+
+def _name(entry: Any) -> str:
+    return entry.name if isinstance(entry, Check) else str((entry or {}).get("name", "?"))
+
+
+def _detail(entry: Any) -> str:
+    return entry.detail if isinstance(entry, Check) else str((entry or {}).get("detail", ""))
+
+
+def judge_set(plan: dict, row: dict, baseline: dict, records: list[dict], conditions: dict,
+              receipts_root: Path = ROOT) -> dict:
+    """The distribution's verdict. Pure: it reads the records, the frozen baseline and the plan, never the card."""
+    bars = plan["bars"]
+    warmups = [r for r in records if r.get("kind") == "warmup"]
+    measured = [r for r in records if r.get("kind") == "measured"]
+    quotable = [r for r in measured if r.get("quotable")]
+    series = [r["figures"]["denoise_ms"] for r in quotable if isinstance(nested(r, "figures", "denoise_ms"), (int, float))]
+    steady = [r["figures"]["steady_step_ms"] for r in quotable if isinstance(nested(r, "figures", "steady_step_ms"), (int, float))]
+
+    checks: list[Check] = []
+    for name, value in conditions.items():
+        checks.append(check(f"condition: {name}", value.get("ok") is True, str(value.get("detail", ""))))
+
+    checks.append(check(f"exactly {bars['warmups_exact']} warm-ups were run", len(warmups) == bars["warmups_exact"],
+                        f"{len(warmups)} warm-ups"))
+    checks.append(check(f"at least {bars['min_measured_runs']} measured runs were attempted", len(measured) >= bars["min_measured_runs"],
+                        f"{len(measured)} measured, {len(quotable)} quotable"))
+    unquotable_warmups = [f"warm-up {r.get('index')}" for r in warmups if not r.get("quotable")]
+    # A warm-up cannot be replaced by a spare the way a measured run can, and the steady-at-start ratio is judged on
+    # the first one: without its stamp the set cannot show it started steady, so the set is refused rather than
+    # silently short of evidence.
+    checks.append(check("every warm-up is quotable", not unquotable_warmups,
+                        f"{', '.join(unquotable_warmups)} has no machine-load stamp, so the steady-at-start ratio cannot be judged"
+                        if unquotable_warmups else "every warm-up carries its machine-load stamp"))
+    checks.append(check(f"at least {bars['min_measured_runs']} quotable measured runs", len(quotable) >= bars["min_measured_runs"],
+                        f"{len(quotable)} quotable of {len(measured)} attempted"
+                        + (f" ({len(measured) - len(quotable)} excluded for a missing or broken machine-load stamp)"
+                           if len(measured) > len(quotable) else "")))
+    failing_run_checks = [f"{r.get('kind')}{r.get('index')}: {_name(c)} - {_detail(c)}"
+                          for r in (warmups + quotable) for c in r.get("checks", []) if _ok(c) is False]
+    checks.append(check("every run that enters the statistic holds its own conditions", not failing_run_checks,
+                        failing_run_checks[0] if failing_run_checks else "every check on every run that counted passed"))
+
+    m = mean(series)
+    cv = cv_pct(series)
+    checks.append(check("the denoise mean can be computed", m is not None, f"{len(series)} measured values"))
+    checks.append(check(f"CV is at most {bars['cv_max_pct']:.1f} %", cv is not None and cv <= float(bars["cv_max_pct"]),
+                        f"{cv:.2f} % over {len(series)} runs (population sd / mean)" if cv is not None else "CV cannot be computed from fewer than two runs"))
+
+    first_warmup = denoise_ms(warmups[0]["receipt"]) if warmups and warmups[0].get("receipt") and warmups[0].get("quotable") else None
+    if isinstance(first_warmup, (int, float)) and m:
+        ratio = first_warmup / m
+        checks.append(check(f"steady at start (first warm-up within {STEADY_MARGIN:.2f}x the measured mean)", ratio <= STEADY_MARGIN,
+                            f"first warm-up {first_warmup / 1000.0:.2f} s is {ratio:.2f}x the mean {m / 1000.0:.2f} s; above it the set "
+                            f"measured the cold ramp, not the steady job"))
+    else:
+        checks.append(check("steady at start (first warm-up within the margin)", None, "no warm-up figure and measured mean to compare"))
+
+    if row.get("expect_identical_latents"):
+        signatures = {tuple(sorted((digests_of(r["receipt"]) or {}).items())) for r in quotable if r.get("receipt")}
+        checks.append(check("latents are byte-identical across every measured run", len(signatures) == 1 and all(signatures),
+                            f"{len(signatures)} distinct digest set(s) across {len(quotable)} runs"))
+    else:
+        checks.append(check("latents are byte-identical across every measured run", None,
+                            "this workload does not claim identical repeats; finiteness is judged per run instead"))
+
+    ratified = baseline.get("tolerances", {}).get("provisional") is not True
+    checks.append(check("the baseline's tolerances are ratified (a speed claim cannot rest on provisional bars)",
+                        True if ratified else None,
+                        "tolerances are ratified" if ratified else
+                        "the baseline still says \"provisional\": true, so the numbers are recorded and NO speed claim is made "
+                        "until a plan-12.3 baseline update ratifies them (Argon's)"))
+    claim = baseline.get("claim") or {}
+    checks.append(check("the plan's bar is the frozen baseline's own bar",
+                        claim.get("cv_max_percent") == bars["cv_max_pct"] and claim.get("warmup_runs") == bars["warmups_exact"]
+                        and claim.get("measured_runs_min") == bars["min_measured_runs"],
+                        (f"the baseline carries no claim block at all, so no frozen bar can judge this row"
+                         if not claim else
+                         f"baseline claim: CV {claim.get('cv_max_percent')} %, {claim.get('warmup_runs')} warm-ups, "
+                         f"{claim.get('measured_runs_min')} measured; plan: CV {bars['cv_max_pct']} %, {bars['warmups_exact']} warm-ups, "
+                         f"{bars['min_measured_runs']} measured")))
+
+    failed = [c for c in checks if c.ok is False]
+    if failed:
+        verdict = "FAILED"
+    elif len(quotable) < int(bars["min_measured_runs"]) or len(series) < 2:
+        verdict = "INCOMPLETE"
+    elif not ratified:
+        verdict = "MEASURED_NOT_CLAIMABLE"
+    else:
+        verdict = "QUALIFIED"
+
+    drift = None
+    if len(series) >= 2 and series[0]:
+        drift = 100.0 * (series[-1] - series[0]) / series[0]
+    stats = {
+        "runs_attempted": len(measured), "runs_quotable": len(quotable), "warmups": len(warmups),
+        "metric": plan["metrics"]["primary"], "cv_definition": plan["metrics"]["cv_definition"],
+        "denoise_ms": series, "denoise_mean_ms": m, "denoise_sd_ms": population_sd(series), "cv_pct": cv,
+        "denoise_min_ms": min(series) if series else None, "denoise_max_ms": max(series) if series else None,
+        "steady_step_ms": steady, "steady_step_mean_ms": mean(steady),
+        "first_warmup_ms": first_warmup,
+        "first_warmup_ratio": (first_warmup / m) if (isinstance(first_warmup, (int, float)) and m) else None,
+        "drift_first_to_last_pct": drift,
+        "judged_spill_max_mb": max([r["spill"]["judged_mb"] for r in records if nested(r, "spill", "judged_mb") is not None], default=None),
+        "raw_shared_max_mb": max([r["spill"]["raw_process_mb"] for r in records if nested(r, "spill", "raw_process_mb") is not None], default=None),
+        "raw_is_not_the_judged_figure": True,
+    }
+    return {"verdict": verdict, "checks": checks, "stats": stats, "reasons": [f"{c.name}: {c.detail}" for c in failed]}
+
+
+# ============================================================================================================ adapters
+
+
+@dataclasses.dataclass
+class RunResult:
+    exit_code: int
+    receipt_path: str | None
+    receipt: dict | None
+    stdout_text: str
+    log_path: str | None
+    timed_out: bool = False
+
+
+class SystemClock:
+    def now(self) -> float:
+        return time.time()
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+    def iso(self, epoch: float | None = None) -> str:
+        return datetime.fromtimestamp(self.now() if epoch is None else epoch).astimezone().isoformat(timespec="seconds")
+
+
+class LiveHost:
+    def __init__(self, root: Path, disk_path: Path):
+        self.root, self.disk_path = root, disk_path
+
+    def free_ram_mb(self) -> float:
+        import psutil
+        return psutil.virtual_memory().available / (1024 * 1024)
+
+    def free_disk_mb(self) -> float:
+        return shutil.disk_usage(self.disk_path).free / (1024 * 1024)
+
+    def staging_dirs(self) -> int:
+        staging = self.root / "Temp" / "ipc_staging"
+        return len([p for p in staging.glob("zethus_job_*") if p.is_dir()]) if staging.is_dir() else 0
+
+    def pending_jobs(self) -> int:
+        pending = self.root / "Temp" / "gpu_jobs" / "pending"
+        return len(list(pending.glob("*.json"))) if pending.is_dir() else 0
+
+    def lease_holder(self) -> dict | None:
+        try:
+            data = json.loads((self.root / "Temp" / "gpu.lock").read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {"agent": "unreadable"}
+        except FileNotFoundError:
+            return None
+        except Exception:                                        # noqa: BLE001
+            return {"agent": "unreadable"}
+
+
+class LiveStack:
+    """The core and the gateway of one set, started the way release_session.ps1 and soak.py start them: core, then gateway.
+
+    The lease is NOT taken here: the daemon that filed the job holds it, and this refuses to start a stack without
+    ``ZETHUS_GPU_LEASE_HELD=1`` in the environment, because a hand-set flag is the 2026-10-29 failure (msg-035).
+    """
+
+    def __init__(self, root: Path, python: str, base: str, core_bin: Path | None, ckpts_dir: str | None, log_dir: Path):
+        self.root, self.python, self.base = root, python, base.rstrip("/")
+        self.core_bin, self.ckpts_dir, self.log_dir = core_bin, ckpts_dir, log_dir
+        self.core: subprocess.Popen | None = None
+        match = re.search(r":(\d+)$", self.base)
+        self.port = int(match.group(1)) if match else 31100
+
+    def child_env(self) -> dict[str, str]:
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith("ZETHUS_")}
+        held = os.environ.get("ZETHUS_GPU_LEASE_HELD")
+        if held != "1":
+            raise RuntimeError("ZETHUS_GPU_LEASE_HELD is not 1: the daemon grants the lease, a submitter may not assert it (msg-035)")
+        env["ZETHUS_GPU_LEASE_HELD"] = "1"
+        env["ZETHUS_PYTHON"] = self.python
+        if self.ckpts_dir:
+            env["ZETHUS_CKPTS_DIR"] = self.ckpts_dir
+        env["TEMP"] = env["TMP"] = env["TMPDIR"] = str(self.root / "Temp")
+        env["PYTHONUNBUFFERED"] = "1"
+        return env
+
+    def health(self) -> dict | None:
+        import urllib.request
+        try:
+            with urllib.request.urlopen(f"{self.base}/api/v1/system/health", timeout=10) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except Exception:                                        # noqa: BLE001
+            return None
+
+    def listening(self) -> bool:
+        import socket
+        with socket.socket() as sock:
+            sock.settimeout(1.0)
+            return sock.connect_ex(("127.0.0.1", self.port)) == 0
+
+    def core_info(self) -> dict:
+        if self.core_bin is None:
+            return {"built_from": "", "fresh": None, "reason": "no --core-bin given"}
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import core_freshness
+        exe = self.core_bin / "zethus-core.exe"
+        result = core_freshness.check(exe, self.root)
+        return {"exe": str(exe), "built_from": result.built_from, "fresh": result.fresh, "reason": result.reason}
+
+    def preflight(self) -> tuple[bool, str]:
+        if self.core_bin is None or not (self.core_bin / "zethus-core.exe").is_file():
+            return False, f"no zethus-core.exe in {self.core_bin}"
+        if self.listening():
+            return False, f"something already listens on port {self.port}; the suite starts its own stack"
+        return True, f"port {self.port} is free and {self.core_bin / 'zethus-core.exe'} exists"
+
+    def start(self) -> tuple[bool, str]:
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        env = self.child_env()
+        core_temp = self.root / "Temp" / "native_core"
+        core_temp.mkdir(parents=True, exist_ok=True)
+        env["TEMP"] = env["TMP"] = env["TMPDIR"] = str(core_temp)
+        for var in ("HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
+            env.pop(var, None)
+        out = open(self.log_dir / "core_stdout.log", "wb")
+        err = open(self.log_dir / "core_stderr.log", "wb")
+        self.core = subprocess.Popen([str(self.core_bin / "zethus-core.exe"), "serve", "--backend", "hip", "--plugin-dir", str(self.core_bin)],
+                                     stdout=out, stderr=err, env=env, cwd=self.root,
+                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        for _ in range(60):
+            time.sleep(1.0)
+            if self.core.poll() is not None:
+                return False, f"the core exited at once with {self.core.returncode}"
+            if "core_ready" in (self.log_dir / "core_stdout.log").read_text(encoding="utf-8", errors="ignore"):
+                break
+        else:
+            return False, "the core did not say core_ready in 60 s"
+        genv = self.child_env()
+        proc = subprocess.run(["powershell", "-NoProfile", "-File", str(self.root / "tools" / "ops" / "start_backend.ps1")],
+                              cwd=self.root, env=genv, capture_output=True, text=True)
+        (self.log_dir / "gateway_start.log").write_text(proc.stdout + proc.stderr, encoding="utf-8")
+        if proc.returncode != 0:
+            return False, f"start_backend.ps1 exited {proc.returncode}"
+        for _ in range(120):
+            health = self.health()
+            if health and health.get("status") == "ok":
+                return True, "core ready, gateway healthy"
+            time.sleep(1.0)
+        return False, "the gateway did not report ok in 120 s"
+
+    def stop(self) -> None:
+        try:
+            import psutil
+            for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+                cmd = " ".join(proc.info.get("cmdline") or [])
+                if str(proc.info.get("name", "")).lower().startswith("python") and re.search(r"uvicorn app\.main", cmd):
+                    subprocess.run(["taskkill", "/PID", str(proc.info["pid"]), "/T", "/F"], capture_output=True)
+        except Exception:                                        # noqa: BLE001
+            pass
+        if self.core is not None and self.core.poll() is None:
+            self.core.terminate()
+            try:
+                self.core.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                self.core.kill()
+
+
+class LiveRunner:
+    """One run = one run_generation_test.py against the started stack; its receipt is read back from the path it prints."""
+
+    def __init__(self, root: Path, python: str, base: str, env: dict[str, str], log_dir: Path):
+        self.root, self.python, self.base, self.env, self.log_dir = root, python, base, env, log_dir
+        self.script = root / "tools" / "ops" / "run_generation_test.py"
+
+    def argv(self, row: dict, tag: str) -> list[str]:
+        req = row["request"]
+        args = [self.python, str(self.script), "--base", self.base, "--model", req["model_id"], "--prompt", req["prompt"],
+                "--negative", req.get("negative", ""), "--resolution", req["resolution"], "--steps", str(req["steps"]),
+                "--seed", str(req["seed"]), "--timeout", str(int(row["timeout_s"])), "--tag", tag]
+        if req.get("frames"):
+            args += ["--frames", str(req["frames"])]
+        if req.get("cfg") is not None:
+            args += ["--cfg", str(req["cfg"])]
+        if req.get("expect_engine"):
+            args += ["--expect-engine", req["expect_engine"]]
+        if req.get("expect_audio"):
+            args.append("--expect-audio")
+        return args
+
+    def run(self, row: dict, tag: str, timeout_s: float) -> RunResult:
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        log_path = self.log_dir / f"{tag}.log"
+        try:
+            proc = subprocess.run(self.argv(row, tag), cwd=self.root, env=self.env, capture_output=True, text=True,
+                                  timeout=timeout_s, encoding="utf-8", errors="replace")
+        except subprocess.TimeoutExpired as exc:
+            text = exc.stdout if isinstance(exc.stdout, str) else (exc.stdout or b"").decode("utf-8", "replace")
+            log_path.write_text(text, encoding="utf-8")
+            return RunResult(-1, None, None, text, str(log_path), timed_out=True)
+        text = (proc.stdout or "") + (proc.stderr or "")
+        log_path.write_text(text, encoding="utf-8")
+        path = printed_receipt_path(text)
+        receipt = None
+        if path and Path(path).is_file():
+            try:
+                receipt = json.loads(Path(path).read_text(encoding="utf-8"))
+            except Exception:                                    # noqa: BLE001
+                receipt = None
+        return RunResult(proc.returncode, path, receipt, text, str(log_path))
+
+
+@dataclasses.dataclass
+class Env:
+    clock: Any
+    host: Any
+    stack: Any
+    runner: Any
+    root: Path = ROOT
+
+
+# ============================================================================================================ the harness
+
+
+class StatSuite:
+    def __init__(self, plan: dict, env: Env, out_dir: Path, *, receipts_root: Path = ROOT, write: bool = True):
+        self.plan = plan
+        self.plan_sha = plan_hash(plan)
+        self.env = env
+        self.out_dir = out_dir
+        self.receipts_root = receipts_root
+        self.write = write
+        self.rows = rows_by_id(plan)
+
+    # ------------------------------------------------------------------ preflight
+    def preflight(self, row: dict, native_routes: dict | None = None, config_values: dict | None = None) -> list[Check]:
+        checks: list[Check] = []
+        problems = validate_plan(self.plan)
+        checks.append(check("the plan is well formed", not problems, "; ".join(problems[:4]) or f"plan sha256 {self.plan_sha[:16]}"))
+        if problems:
+            return checks
+        checks.append(check("the workload is frozen (the suite runs the cells the soak endures)", row.get("state") == "frozen",
+                            f"state {row.get('state')!r}" + ("" if row.get("state") == "frozen" else
+                                                              " - a proposed row has not passed its drain run; flip it at drain end with the soak plan")))
+        baseline_path = self.env.root / row["baseline"]
+        baseline_sha = sha256_file(baseline_path) if baseline_path.is_file() else "missing"
+        checks.append(check("the baseline is the file the plan froze against", baseline_sha == row["baseline_sha256"],
+                            f"{row['baseline']} sha256 {baseline_sha[:16]}... vs plan {row['baseline_sha256'][:16]}..."))
+        checks.append(check("the lease was granted by the daemon (msg-035), not asserted by this process",
+                            os.environ.get("ZETHUS_GPU_LEASE_HELD") == "1",
+                            f"ZETHUS_GPU_LEASE_HELD={os.environ.get('ZETHUS_GPU_LEASE_HELD')!r}"))
+        allowed = set(self.plan["environment"]["allowed"])
+        stray = sorted(k for k in os.environ if k.upper().startswith("ZETHUS_") and k.upper() not in allowed)
+        checks.append(check("no ZETHUS_* variable beyond the plan's allowance", not stray, ", ".join(stray) or f"allowed: {', '.join(sorted(allowed))}"))
+
+        expect = (row.get("request") or {}).get("expect_engine")
+        routes = native_routes if native_routes is not None else read_native_routes(self.env.root / "backend" / "app" / "engine" / "ipc" / "native_routes.json")
+        if expect in NATIVE_MODES:
+            entry = next((e for e in routes.get("routes", []) if e.get("family") == row["family"]), None)
+            minimum = routes.get("minimum_qualification", "e2e_verified")
+            state = (entry or {}).get("qualification")
+            # A missing or unreadable route table is a refusal, never a "nothing to check": the router's minimum is
+            # what keeps a family that has never served a gateway job out of a release claim, and an empty file must
+            # not be able to skip it (the soak's own rule, applied here).
+            checks.append(check(f"the route entry for {row['family']} is at least {minimum}",
+                                bool(routes) and entry is not None and state is not None
+                                and state in QUALIFICATION_ORDER and minimum in QUALIFICATION_ORDER
+                                and QUALIFICATION_ORDER.index(state) >= QUALIFICATION_ORDER.index(minimum),
+                                (f"route qualification {state!r}" if entry else
+                                 (f"no route entry for {row['family']} in native_routes.json" if routes else
+                                  "native_routes.json could not be read, so no route claim can be checked"))))
+            checks.append(check("the route entry is the mode the cell claims", (entry or {}).get("mode") == expect,
+                                f"route mode {(entry or {}).get('mode')!r}, cell {expect!r}"))
+        else:
+            checks.append(check("the route entry is at least the router's minimum", None,
+                                "no native route entry is consulted for this workload (the Python worker serves it)"))
+
+        host = self.env.host
+        cond = self.plan["conditions"]
+        if cond.get("require_queue_empty"):
+            pending = host.pending_jobs()
+            checks.append(check("the daemon's queue holds nothing else (this job is the one holder)", pending == 0,
+                                f"{pending} other job(s) pending"))
+        if cond.get("require_one_holder"):
+            holder = host.lease_holder()
+            checks.append(check("one lease holder, and it is this suite's daemon job",
+                                bool(holder) and holder.get("agent") == "gpu-daemon",
+                                f"lease holder {holder}" if holder else "no lease holder recorded - not filed through the daemon?"))
+        checks.append(check(f"free RAM is above {cond['ram_floor_mb']:.0f} MB", host.free_ram_mb() >= cond["ram_floor_mb"],
+                            f"{host.free_ram_mb():.0f} MB free"))
+        checks.append(check(f"free disk is above {cond['disk_floor_mb']:.0f} MB", host.free_disk_mb() >= cond["disk_floor_mb"],
+                            f"{host.free_disk_mb():.0f} MB free"))
+        checks.append(check("no IPC staging directory is left over", host.staging_dirs() == 0, f"{host.staging_dirs()} staging dir(s)"))
+        defaults = self.plan["production_defaults"]
+        values = config_values if config_values is not None else read_config_values(self.env.root / "backend" / "app" / "config.py")
+        wanted = {"MEMORY_PROFILE_IMAGE_DEFAULT": defaults.get("image_profile"), "MEMORY_PROFILE_VIDEO_DEFAULT": defaults.get("video_profile"),
+                  "VRAM_SHARED_LIMIT_MB": defaults.get("vram_shared_limit_mb")}
+        wrong = [f"{k} is {values.get(k)!r}, the plan says {v!r}" for k, v in wanted.items() if values.get(k) != v]
+        checks.append(check("production defaults are the plan's (image Profile 1, video Profile 4, shared limit 0.0)", not wrong,
+                            "; ".join(wrong) or "config.py matches"))
+        ok, detail = self.env.stack.preflight() if hasattr(self.env.stack, "preflight") else (True, "stack not preflighted")
+        checks.append(check("the stack can start here", ok, detail))
+        info = self.env.stack.core_info() if hasattr(self.env.stack, "core_info") else {"fresh": None, "reason": "no stack"}
+        checks.append(check("the core is built from a commit the tree has", info.get("fresh") is not False,
+                            f"built_from {info.get('built_from') or 'unknown'}: {info.get('reason', '')}"))
+        return checks
+
+    # ------------------------------------------------------------------ one set
+    def run_set(self, row: dict) -> dict:
+        """Run the distribution for one workload and return its set receipt (also written when ``write`` is set)."""
+        plan, env = self.plan, self.env
+        warmups, runs = plan["warmups"], plan["runs"]
+        out = self.out_dir / row["id"]
+        run_dir = out / "runs"
+        log_dir = out / "logs"
+        if self.write:
+            run_dir.mkdir(parents=True, exist_ok=True)
+            log_dir.mkdir(parents=True, exist_ok=True)
+        started_iso = env.clock.iso()
+        checks = self.preflight(row)
+        blocked = [c for c in checks if c.ok is False]
+        conditions = {c.name: {"ok": c.ok, "detail": c.detail} for c in checks}
+        records: list[dict] = []
+        abort: str | None = None
+        stack_detail = ""
+
+        if blocked:
+            abort = "preflight refused before the card was touched: " + "; ".join(f"{c.name} ({c.detail})" for c in blocked[:4])
+        else:
+            ok, detail = env.stack.start()
+            stack_detail = detail
+            if not ok:
+                abort = f"the stack did not start: {detail}"
+        try:
+            if abort is None:
+                claimed: list[str] = []
+                queue: list[tuple[str, int]] = ([("warmup", i) for i in range(1, warmups + 1)]
+                                                + [("measured", i) for i in range(1, runs + 1)])
+                spares_left = int(plan["max_extra_runs"])
+                spare_number = 0
+                quotable_measured = 0
+                while queue:
+                    kind, number = queue.pop(0)
+                    record = self.run_once(row, kind, number, len(records) + 1, claimed, run_dir, log_dir)
+                    records.append(record)
+                    if record.get("receipt_path"):
+                        claimed.append(_normpath(record["receipt_path"]))
+                    spill_now = nested(record, "spill", "judged_mb")
+                    if record.get("aborted"):
+                        abort = f"run {record['kind']}{record['index']} ({record['tag']}) aborted: {record.get('abort_reason')}"
+                        break
+                    if isinstance(spill_now, (int, float)) and spill_now > SPILL_MAX_MB:
+                        abort = (f"judged spill {spill_now} MB on run {record['kind']}{record['index']} - a nonzero reading is a bug, "
+                                 f"not a tuning knob (AGENTS.md rule 4); the set stops here and files it")
+                        break
+                    if kind == "measured":
+                        clean = record.get("quotable") and all(_ok(c) is not False for c in record.get("checks", []))
+                        if clean:
+                            quotable_measured += 1
+                        elif spares_left > 0 and quotable_measured < runs:
+                            # A run excluded for a condition is recorded, never quietly averaged in; a spare is run so the
+                            # planned number of quotable runs is still reached when the machine allowed it.
+                            spares_left -= 1
+                            spare_number += 1
+                            queue.append(("measured", runs + spare_number))
+        finally:
+            try:
+                env.stack.stop()
+            except Exception:                                    # noqa: BLE001 - a stop failure must not eat the record
+                pass
+
+        baseline = json.loads((env.root / row["baseline"]).read_text(encoding="utf-8")) if (env.root / row["baseline"]).is_file() else {}
+        judged = judge_set(plan, row, baseline, records, conditions, receipts_root=self.receipts_root)
+        if abort:
+            judged["verdict"] = "FAILED"
+            judged["reasons"].insert(0, abort)
+        set_receipt = {
+            "schema": SCHEMA_SET, "created": env.clock.iso(), "started": started_iso,
+            "plan": str(self.plan.get("path") or "tools/baselines/stat_suite_plan.json"),
+            "plan_sha256": self.plan_sha,
+            "distribution_id": plan["distribution_id"],
+            "workload": row["id"], "family": row.get("family"), "cell": row.get("cell"), "state": row.get("state"),
+            "baseline": {"path": row["baseline"], "sha256_plan": row["baseline_sha256"],
+                         "sha256_now": sha256_file(env.root / row["baseline"]) if (env.root / row["baseline"]).is_file() else "missing",
+                         "tolerances_provisional": baseline.get("tolerances", {}).get("provisional") is True},
+            "request": row["request"], "warmups": warmups, "runs": runs,
+            "verdict": judged["verdict"], "checks": [dataclasses.asdict(c) for c in judged["checks"]],
+            "reasons": judged["reasons"], "stats": judged["stats"],
+            "conditions": conditions, "stack": stack_detail, "abort": abort,
+            "core": env.stack.core_info() if hasattr(env.stack, "core_info") else {},
+            "attribution": attribution(env.root),
+            "runs": [self.public_run(r) for r in records],
+        }
+        if self.write:
+            out.mkdir(parents=True, exist_ok=True)
+            (out / "set.json").write_text(json.dumps(set_receipt, indent=1) + "\n", encoding="utf-8")
+        return set_receipt
+
+    def run_once(self, row: dict, kind: str, number: int, index: int, claimed: list[tuple[str, str]],
+                 run_dir: Path, log_dir: Path) -> dict:
+        env = self.env
+        tag = f"stat_{self.plan['distribution_id']}_{row['id']}_{kind}{number}"
+        started = env.clock.now()
+        result = env.runner.run(row, tag, float(row["timeout_s"]))
+        finished = env.clock.now()
+        receipt = result.receipt or {}
+        receipt_path = result.receipt_path
+        record: dict[str, Any] = {
+            "schema": SCHEMA_RUN, "workload": row["id"], "kind": kind, "index": number, "run": index, "tag": tag,
+            "started": env.clock.iso(started), "finished": env.clock.iso(finished), "wall_s": round(finished - started, 2),
+            "exit_code": result.exit_code, "timed_out": bool(result.timed_out),
+            "receipt_path": receipt_path, "receipt_sha256": None, "stdout_log": result.log_path,
+            "receipt": receipt,
+        }
+        if receipt_path and Path(str(receipt_path)).is_file():
+            record["receipt_sha256"] = sha256_file(Path(str(receipt_path)))
+        record["spill"] = spill_of(receipt) if receipt else {"complete": False, "judged_mb": None, "raw_process_mb": None}
+        record["figures"] = {"denoise_ms": denoise_ms(receipt), "steady_step_ms": steady_step_ms(receipt),
+                             "end_to_end_s": end_to_end_s(receipt)}
+        record["finiteness"] = latent_finiteness(receipt, self.receipts_root) if receipt else {"non_finite": None, "verified": 0, "unverified": 0}
+        quotable, why = cpu_quotable(receipt) if receipt else (False, "no receipt")
+        record["quotable"] = quotable
+        record["quotable_detail"] = why
+        tied, tie_detail = gate14_tie(receipt, receipt_path, started, finished, result.stdout_text, claimed)
+        record["tie"] = {"held": tied, "detail": tie_detail}
+        record["checks"] = [dataclasses.asdict(c) for c in judge_run(record, row, receipts_root=self.receipts_root)]
+        if result.timed_out:
+            record["aborted"] = True
+            record["abort_reason"] = f"the runner hit its {row['timeout_s']} s ceiling"
+        elif not receipt:
+            record["aborted"] = True
+            record["abort_reason"] = "no receipt was written (the job did not reach a terminal state the runner could read)"
+        elif nested(record, "finiteness", "non_finite") is True:
+            record["aborted"] = True
+            record["abort_reason"] = "a latent holds a non-finite value"
+        if self.write and run_dir:
+            run_dir.mkdir(parents=True, exist_ok=True)
+            (run_dir / f"{kind}{number:02d}_{index:02d}.json").write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
+        return record
+
+    @staticmethod
+    def public_run(record: dict) -> dict:
+        """The run record as the set receipt keeps it: no receipt body (it is cited by path and digest), all judgements."""
+        return {k: v for k, v in record.items() if k in ("kind", "index", "tag", "started", "finished", "wall_s", "exit_code",
+                                                         "receipt_path", "receipt_sha256", "job_id_observed", "stdout_log",
+                                                         "figures", "spill", "finiteness", "quotable", "quotable_detail",
+                                                         "tie", "checks", "aborted", "abort_reason")}
+
+
+def attribution(root: Path) -> dict:
+    """What tree produced the numbers: the commit, what is dirty in the judged paths, and the daemon's caveat."""
+    out: dict[str, Any] = {"daemon_freshness_rule": "the daemon names an interpreter as the job's binary and scans native/ only, "
+                                                    "so its binary-vs-sources rule cannot speak for the python gateway; this block does"}
+    try:
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(root), capture_output=True, text=True, timeout=30)
+        out["commit"] = head.stdout.strip() if head.returncode == 0 else None
+        status = subprocess.run(["git", "status", "--porcelain", "--", "backend", "native", "tools", "tools/baselines"],
+                                cwd=str(root), capture_output=True, text=True, timeout=30)
+        out["dirty_paths"] = [line for line in status.stdout.splitlines() if line.strip()] if status.returncode == 0 else None
+    except Exception as exc:                                     # noqa: BLE001 - attribution must never kill a set
+        out["error"] = f"{type(exc).__name__}: {exc}"
+    return out
+
+
+# ============================================================================================================ readers
+
+
+def read_config_values(path: Path) -> dict[str, Any]:
+    """The literal module-level assignments of config.py (no import: the gateway's config must stay importable without torch)."""
+    wanted = {"MEMORY_PROFILE_IMAGE_DEFAULT", "MEMORY_PROFILE_VIDEO_DEFAULT", "VRAM_SHARED_LIMIT_MB"}
+    out: dict[str, Any] = {}
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError):
+        return out
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and node.targets[0].id in wanted:
+            try:
+                out[node.targets[0].id] = ast.literal_eval(node.value)
+            except Exception:                                    # noqa: BLE001
+                pass
+    return out
+
+
+def read_native_routes(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+# ============================================================================================================ submission
+
+
+def build_job(plan: dict, plan_path: Path, row: dict, python_exe: str, core_bin: Path, base: str, ckpts_dir: str | None) -> dict:
+    """The daemon job for one workload's distribution: one job = one set = one holder."""
+    dist = plan["distribution_id"]
+    job_id = f"stat_{dist}_{row['id']}"
+    out_dir = ROOT / "Temp" / "stat_suite" / dist / row["id"]
+    set_receipt = f"outputs/receipts/{dist}_{row['id']}_set.json"
+    script = ROOT / "tools" / "ops" / "stat_suite.py"
+    command = [str(script), "--plan", str(plan_path), "--run", "--workload", row["id"], "--core-bin", str(core_bin),
+               "--base", base, "--python", python_exe, "--out", str(out_dir), "--set-receipt", set_receipt]
+    if ckpts_dir:
+        command += ["--ckpts-dir", ckpts_dir]
+    total_runs = plan["warmups"] + plan["runs"] + plan["max_extra_runs"]
+    return {
+        "schema": SCHEMA_JOB, "job_id": job_id, "lane": plan["submission"]["lane"], "ticket": plan["submission"]["tickets"],
+        "submitted_by": "tools/ops/stat_suite.py --submit",
+        "submitted_at": datetime.now().isoformat(timespec="seconds"),
+        "priority": 20,
+        "binary": {"path": str(python_exe), "sha256": hashlib.sha256(Path(python_exe).read_bytes()).hexdigest(), "sources_globs": []},
+        "command": command,
+        "env": {SET_RECEIPT_ENV: set_receipt},
+        "timeout_s": int(240 + (row["timeout_s"] + 30) * total_runs),
+        "expectations": {"exit_code": 0, "stdout_must_contain": ["STAT SET:", f"workload {row['id']}"],
+                         "peak_dedicated_mb_max": plan["bars"]["dedicated_peak_mb_max"]},
+    }
+
+
+def submit(plan: dict, plan_path: Path, python_exe: str, core_bin: Path, base: str, ckpts_dir: str | None) -> int:
+    pending = ROOT / "Temp" / "gpu_jobs" / "pending"
+    pending.mkdir(parents=True, exist_ok=True)
+    rows = active_rows(plan)
+    if not rows:
+        print("no frozen workload to file: every row is proposed or dropped (freeze the plan at drain end)")
+        return EXIT_USAGE
+    for row in rows:
+        job = build_job(plan, plan_path, row, python_exe, core_bin, base, ckpts_dir)
+        path = pending / f"{job['job_id']}.json"
+        path.write_text(json.dumps(job, indent=1) + "\n", encoding="utf-8")
+        print(f"[filed] {path.relative_to(ROOT)}  job {job['job_id']}  timeout {job['timeout_s']} s  "
+              f"set receipt {job['env'][SET_RECEIPT_ENV]}")
+    print(f"\n{len(rows)} distribution(s) filed. The daemon runs one at a time; each job is one holder for its whole set.")
+    return EXIT_PASS
+
+
+# ============================================================================================================ command line
+
+
+def print_checks(checks: list[Check]) -> None:
+    width = max((len(c.name) for c in checks), default=10)
+    for c in checks:
+        mark = "PASS" if c.ok is True else ("SKIP" if c.ok is None else "FAIL")
+        print(f"  [{mark}] {c.name.ljust(width)}  {c.detail}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--plan", default=str(ROOT / "tools" / "baselines" / "stat_suite_plan.json"))
+    parser.add_argument("--dry-run", action="store_true", help="print the plan, its hash, the schedule and the filed jobs; start nothing")
+    parser.add_argument("--submit", action="store_true", help="file one daemon job per frozen workload")
+    parser.add_argument("--run", action="store_true", help="inside a daemon job: run one workload's distribution")
+    parser.add_argument("--self-test", action="store_true", help="CPU only: drive the judgement with fakes, no card")
+    parser.add_argument("--workload")
+    parser.add_argument("--core-bin", help="directory holding zethus-core.exe")
+    parser.add_argument("--python", default=sys.executable)
+    parser.add_argument("--base", default="http://127.0.0.1:31100")
+    parser.add_argument("--ckpts-dir", default=os.environ.get("ZETHUS_CKPTS_DIR"))
+    parser.add_argument("--out", help="scratch directory for the set (default Temp/stat_suite/<distribution>/<workload>)")
+    parser.add_argument("--set-receipt", help="where the set receipt is written; the daemon preserves this file (Z-226)")
+    parser.add_argument("--allow-proposed", action="store_true", help="never counts as a set: rehearse the harness on a proposed row")
+    args = parser.parse_args(argv)
+
+    plan_path = Path(args.plan)
+    try:
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"cannot read the plan {plan_path}: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    plan.setdefault("path", str(plan_path))
+
+    if args.self_test:
+        return self_test()
+
+    problems = validate_plan(plan)
+    if problems:
+        print("the plan cannot be run:", file=sys.stderr)
+        for problem in problems:
+            print(f"  - {problem}", file=sys.stderr)
+        return EXIT_USAGE
+
+    if args.dry_run:
+        return dry_run(plan, plan_path)
+
+    if args.submit:
+        if not args.core_bin:
+            print("--submit needs --core-bin (the directory the daemon job will start the core from)", file=sys.stderr)
+            return EXIT_USAGE
+        return submit(plan, plan_path, args.python, Path(args.core_bin), args.base, args.ckpts_dir)
+
+    if args.run:
+        if not args.workload:
+            print("--run needs --workload <id>", file=sys.stderr)
+            return EXIT_USAGE
+        row = rows_by_id(plan).get(args.workload)
+        if row is None:
+            print(f"no workload {args.workload!r} in the plan", file=sys.stderr)
+            return EXIT_USAGE
+        if row.get("state") != "frozen" and not args.allow_proposed:
+            print(f"{row['id']} is {row.get('state')!r}: the suite runs frozen cells only (a proposed row has not passed its "
+                  f"drain run); flip it at drain end with the soak plan, or pass --allow-proposed for a rehearsal that counts for nothing",
+                  file=sys.stderr)
+            return EXIT_USAGE
+        if not args.core_bin:
+            print("--run needs --core-bin", file=sys.stderr)
+            return EXIT_USAGE
+        out_dir = Path(args.out) if args.out else ROOT / "Temp" / "stat_suite" / plan["distribution_id"] / row["id"]
+        clock = SystemClock()
+        host = LiveHost(ROOT, ROOT)
+        stack = LiveStack(ROOT, args.python, args.base, Path(args.core_bin), args.ckpts_dir, out_dir / "logs")
+        try:
+            runner_env = stack.child_env()
+        except RuntimeError as exc:
+            print(f"refused: {exc}", file=sys.stderr)
+            return EXIT_PREFLIGHT
+        runner = LiveRunner(ROOT, args.python, args.base, runner_env, out_dir / "logs")
+        suite = StatSuite(plan, Env(clock, host, stack, runner), out_dir)
+        receipt = suite.run_set(row)
+        print_checks([Check(c["name"], c["ok"], c["detail"]) for c in receipt["checks"]])
+        stats = receipt["stats"]
+        print()
+        print(f"STAT SET: {receipt['verdict']}  workload {row['id']}  measured {stats['runs_quotable']}/{stats['runs_attempted']}")
+        if stats["denoise_mean_ms"] is not None:
+            print(f"  denoise mean {stats['denoise_mean_ms'] / 1000.0:.2f} s | CV {stats['cv_pct']:.2f} % "
+                  f"(population sd / mean) | warm-ups {stats['warmups']} first/mean {stats['first_warmup_ratio']:.2f}x")
+        print(f"  judged spill max {stats['judged_spill_max_mb']} MB (raw shared max {stats['raw_shared_max_mb']} MB, not the judged figure)")
+        for reason in receipt["reasons"]:
+            print(f"  - {reason}")
+        if args.set_receipt:
+            target = Path(args.set_receipt)
+            target = target if target.is_absolute() else ROOT / target
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps(receipt, indent=1) + "\n", encoding="utf-8")
+            print(f"  receipt: {target}")
+        else:
+            print(f"  receipt: {out_dir / 'set.json'}")
+        return {"QUALIFIED": EXIT_PASS, "MEASURED_NOT_CLAIMABLE": EXIT_PASS}.get(receipt["verdict"], EXIT_FAILED if receipt["verdict"] == "FAILED" else EXIT_INCOMPLETE)
+
+    parser.print_help()
+    return EXIT_USAGE
+
+
+def dry_run(plan: dict, plan_path: Path) -> int:
+    """Everything a reader can check before a card is touched: the hash, the pins, the schedule, the jobs."""
+    sha = plan_hash(plan)
+    print(f"plan      : {plan_path}")
+    print(f"sha256    : {sha}")
+    print(f"distribution: {plan['distribution_id']}")
+    metrics = plan["metrics"]
+    print(f"metric    : {metrics['primary']} (secondary {metrics['secondary']})")
+    print(f"CV        : {metrics['cv_definition'].split('.')[0]}. The rest of the definition, and why the sample estimate is "
+          f"the wrong one here, is in the plan.")
+    print()
+    rows = plan["workloads"]
+    runs_per_row = plan["warmups"] + plan["runs"] + plan["max_extra_runs"]
+    print(f"{'workload':<26} {'state':<9} {'family':<20} {'baseline pin':<18} {'warm+meas':<10} {'card'}")
+    total_s = 0.0
+    for row in rows:
+        path = ROOT / row["baseline"]
+        now = sha256_file(path) if path.is_file() else "missing"
+        pin = "MATCH" if now == row["baseline_sha256"] else "MISMATCH"
+        estimate = float(row.get("estimate_s") or 60) * runs_per_row + 120.0
+        total_s += estimate
+        print(f"{row['id']:<26} {row['state']:<9} {row.get('family',''):<20} {pin + ' ' + now[:8]:<18} "
+              f"{str(plan['warmups']) + '+' + str(plan['runs']):<10} ~{estimate / 60.0:.0f} min")
+    print(f"\ncard for the whole suite (with the spares and four stack starts): ~{total_s / 60.0:.0f} min "
+          f"({total_s / 3600.0:.1f} h) at the rows' own estimate_s")
+    print()
+    print("filed jobs (one job = one set = one holder):")
+    for row in active_rows(plan):
+        job = build_job(plan, plan_path, row, sys.executable, Path("<core-bin>"), "http://127.0.0.1:31100", None)
+        print(f"  {job['job_id']:<40} timeout {job['timeout_s']:>6} s   set receipt {job['env']['ZETHUS_STAT_SET_RECEIPT']}")
+    print()
+    print("refusals, by design:")
+    print("  - a proposed or dropped row is refused (the suite is the layer over the cells the soak endures)")
+    print("  - a native route below the router's minimum qualification is refused before the stack starts")
+    print("  - a run without its machine-load stamp is recorded and excluded, never asked to be quotable")
+    print("  - a nonzero judged spill stops the set and files it; the raw shared figure is never the judged one")
+    return EXIT_PASS
+
+
+def self_test() -> int:
+    """CPU only: a fake clock, host, stack and runner drive a real distribution and every refusal path."""
+    import tempfile
+    ok: list[bool] = []
+
+    def check(name: str, cond: bool, detail: str = "") -> None:
+        ok.append(bool(cond))
+        print(f"[{'PASS' if cond else 'FAIL'}] {name}" + (f"  -- {detail}" if detail else ""))
+
+    tmp = Path(tempfile.mkdtemp(prefix="stat_suite_selftest_"))
+
+    def fake_receipt(denoise: float, spill: float = 0.0, raw: float = 120.0, digests: tuple[str, str] = ("a" * 64, "b" * 64),
+                     stamp: bool = True, mode: str = "hybrid", e2e: float = 80.0) -> dict:
+        receipt = {
+            "receipt": "zethus.generation-proof/v1", "job_id": "zethus_job_selftest", "outcome": "job_completed", "verdict": "PASS",
+            "execution_mode": mode,
+            "request": {"model_id": "m", "prompt": "p", "steps": 8, "resolution": "640x384", "seed": 1, "frames": 17},
+            "timing": {"denoise_ms": denoise, "steady_step_ms": denoise / 20.0, "end_to_end_s": e2e},
+            "vram": {"peak_shared_spill_mb": spill, "peak_shared_process_mb": raw, "peak_pinned_held_mb": 176.0,
+                     "peak_shared_allowance_mb": 432.0, "shared_floor_mb": 256.0, "shared_accounting": "pinned",
+                     "samples": 22, "peak_dedicated_mb": 15000.0, "peak_shared_unaccounted_mb": raw - 176.0},
+            "latents": {"stage1": {"sha256": digests[0], "finite": True}, "stage2": {"sha256": digests[1], "finite": True}},
+        }
+        if stamp:
+            receipt["conditions"] = {"cpu_load": {"schema": "zethus.cpu_load/1", "samples": 85,
+                                                  "windows": {"during_job": {"mean_pct": 22.0, "max_pct": 40.0}}}}
+        return receipt
+
+    class FakeClock:
+        def __init__(self):
+            self.t = 1_700_000_000.0
+
+        def now(self):
+            return self.t
+
+        def sleep(self, seconds):
+            self.t += seconds
+
+        def iso(self, epoch=None):
+            return datetime.fromtimestamp(self.t if epoch is None else epoch).astimezone().isoformat(timespec="seconds")
+
+    class FakeHost:
+        def __init__(self, pending=0, ram=32_000.0, disk=200_000.0, staging=0, holder=True):
+            self._pending, self._ram, self._disk, self._staging, self._holder = pending, ram, disk, staging, holder
+
+        def free_ram_mb(self):
+            return self._ram
+
+        def free_disk_mb(self):
+            return self._disk
+
+        def staging_dirs(self):
+            return self._staging
+
+        def pending_jobs(self):
+            return self._pending
+
+        def lease_holder(self):
+            return {"agent": "gpu-daemon"} if self._holder else None
+
+    class FakeStack:
+        def __init__(self, fail=False):
+            self.started, self.stopped, self._fail = 0, 0, fail
+
+        def preflight(self):
+            return True, "fake port free"
+
+        def core_info(self):
+            return {"built_from": "deadbeef", "fresh": True, "reason": "fake"}
+
+        def start(self):
+            self.started += 1
+            return (False, "fake core died") if self._fail else (True, "fake stack up")
+
+        def stop(self):
+            self.stopped += 1
+
+    class FakeRunner:
+        """Yields receipts with the given denoise series; writes them to disk so gate 14 has a file to judge."""
+
+        def __init__(self, clock, series, spill=0.0, stamp=True, mode="hybrid", identical=True, mutate=None):
+            self.clock, self.series, self.spill, self.stamp, self.mode = clock, list(series), spill, stamp, mode
+            self.identical, self.mutate, self.calls = identical, mutate, 0
+
+        def run(self, row, tag, timeout_s):
+            index = self.calls
+            self.calls += 1
+            denoise = self.series[min(index, len(self.series) - 1)]
+            digest = (("a" * 63 + str(index % 10)), "b" * 64) if not self.identical else ("a" * 64, "b" * 64)
+            receipt = fake_receipt(denoise, spill=self.spill, stamp=self.stamp, mode=self.mode, digests=digest)
+            path = tmp / f"{tag}.json"
+            path.write_text(json.dumps(receipt), encoding="utf-8")
+            written_at = self.clock.now()
+            self.clock.t += 60.0
+            text = (f"[dispatch] job {receipt['job_id']}: {row['id']}\n  end-to-end {receipt['timing']['end_to_end_s']:.2f} s\n"
+                    f"  receipt: {path}\n[VERDICT: PASS]\n")
+            if self.mutate:
+                self.mutate(receipt, text)
+                path.write_text(json.dumps(receipt), encoding="utf-8")
+            os.utime(path, (written_at, written_at))     # the file is written on the fake clock's time, mutation included
+            return RunResult(0, str(path), receipt, text, str(tmp / f"{tag}.log"))
+
+    def plan_and_row(**overrides):
+        plan = {"schema": SCHEMA_PLAN, "distribution_id": "selftest", "warmups": 2, "runs": 5, "max_extra_runs": 2,
+                "metrics": {"primary": "timing.denoise_ms", "secondary": "timing.steady_step_ms", "cv_definition": "population"},
+                "bars": {"cv_max_pct": 3.0, "judged_spill_mb_max": 0.0, "shared_floor_mb": 256.0, "dedicated_peak_mb_max": 20876.0,
+                         "steady_first_warmup_ratio_max": 1.15, "min_measured_runs": 5, "warmups_exact": 2},
+                "conditions": {"require_queue_empty": True, "require_one_holder": True, "ram_floor_mb": 4096, "disk_floor_mb": 20480},
+                "workloads": [{"id": "fake-short", "state": "frozen", "family": "ltx25_distilled", "baseline": "fake.json",
+                               "baseline_sha256": "x", "timeout_s": 60, "expect_identical_latents": True,
+                               "request": {"model_id": "m", "prompt": "p", "resolution": "640x384", "frames": 17, "steps": 8,
+                                           "seed": 1, "expect_engine": "hybrid", "expect_audio": True}}],
+                "environment": {"allowed": ["ZETHUS_GPU_LEASE_HELD", "ZETHUS_PYTHON", "ZETHUS_CKPTS_DIR"]},
+                "production_defaults": {"image_profile": 1, "video_profile": 4, "vram_shared_limit_mb": 0.0},
+                "submission": {"lane": "supervisor", "tickets": "Z-250 Z-252"}}
+        plan.update(overrides)
+        return plan, plan["workloads"][0]
+
+    baseline = {"claim": {"warmup_runs": 2, "measured_runs_min": 5, "cv_max_percent": 3.0},
+                "tolerances": {"provisional": False}}
+
+    def run_suite(plan, row, runner, host=None, stack=None, write=False):
+        clock = runner.clock if hasattr(runner, "clock") else FakeClock()
+        env = Env(clock, host or FakeHost(), stack or FakeStack(), runner, root=tmp)
+        suite = StatSuite(plan, env, tmp / "out", receipts_root=tmp, write=write)
+        return suite.run_set(row), env
+
+    # write a baseline and a config the preflight can read
+    (tmp / "fake.json").write_text(json.dumps(baseline), encoding="utf-8")
+    (tmp / "backend" / "app").mkdir(parents=True, exist_ok=True)
+    (tmp / "backend" / "app" / "config.py").write_text("MEMORY_PROFILE_IMAGE_DEFAULT = 1\nMEMORY_PROFILE_VIDEO_DEFAULT = 4\n"
+                                                       "VRAM_SHARED_LIMIT_MB = 0.0\n", encoding="utf-8")
+    (tmp / "backend" / "app" / "engine" / "ipc").mkdir(parents=True, exist_ok=True)
+    (tmp / "backend" / "app" / "engine" / "ipc" / "native_routes.json").write_text(
+        json.dumps({"minimum_qualification": "e2e_verified",
+                    "routes": [{"family": "ltx25_distilled", "qualification": "e2e_verified", "mode": "hybrid"}]}), encoding="utf-8")
+    # The stray-variable condition is real, so the self-test must hold the environment it asserts: save the machine's
+    # ZETHUS_* variables, run with only what the plan allows, and put them back.
+    saved_env = {k: v for k, v in os.environ.items() if k.upper().startswith("ZETHUS_")}
+    for key in saved_env:
+        os.environ.pop(key, None)
+    os.environ["ZETHUS_GPU_LEASE_HELD"] = "1"
+
+    plan, row = plan_and_row()
+    row["baseline_sha256"] = sha256_file(tmp / "fake.json")
+    plan["plan_path"] = None
+
+    # 1. a clean distribution
+    runner = FakeRunner(FakeClock(), [55_000] * 2 + [50_000, 50_500, 49_800, 50_200, 50_100])
+    receipt, env = run_suite(plan, row, runner, write=True)
+    check("self-test: a clean set is QUALIFIED", receipt["verdict"] == "QUALIFIED",
+          f"{receipt['verdict']}: {'; '.join(receipt['reasons'][:2])}")
+    check("self-test: two warm-ups and five measured runs", receipt["stats"]["warmups"] == 2 and receipt["stats"]["runs_attempted"] == 5,
+          f"{receipt['stats']['warmups']} + {receipt['stats']['runs_attempted']}")
+    check("self-test: the CV is the population definition", abs(receipt["stats"]["cv_pct"] - cv_pct([50_000, 50_500, 49_800, 50_200, 50_100])) < 1e-9,
+          f"{receipt['stats']['cv_pct']:.4f} %")
+    check("self-test: every run-pair is tied by gate 14", all(r["tie"]["held"] is True for r in receipt["runs"]),
+          str([r["tie"]["held"] for r in receipt["runs"]]))
+    check("self-test: the stack was stopped once", env.stack.stopped == 1, f"{env.stack.stopped} stops")
+    check("self-test: the set receipt names the judged spill and the raw figure separately",
+          receipt["stats"]["judged_spill_max_mb"] == 0.0 and receipt["stats"]["raw_shared_max_mb"] == 120.0
+          and receipt["stats"]["raw_is_not_the_judged_figure"] is True,
+          f"judged {receipt['stats']['judged_spill_max_mb']} raw {receipt['stats']['raw_shared_max_mb']}")
+
+    # 2. a nonzero judged spill stops the set at once
+    runner = FakeRunner(FakeClock(), [55_000] * 2 + [50_000, 50_500, 49_800, 50_200, 50_100], spill=12.5)
+    receipt, env = run_suite(plan, row, runner)
+    check("self-test: a nonzero judged spill aborts the set and names the run",
+          receipt["verdict"] == "FAILED" and "judged spill 12.5 MB" in receipt["reasons"][0], receipt["reasons"][0][:160])
+    check("self-test: the set stops at the offending run (no later runs measured)", receipt["stats"]["runs_attempted"] < 5,
+          f"{receipt['stats']['runs_attempted']} runs")
+
+    # 3. an unquotable run is excluded and a spare is run
+    runner = FakeRunner(FakeClock(), [55_000] * 2 + [50_000] * 6)
+    original = runner.run
+
+    def unquotable_third(row, tag, timeout_s):
+        result = original(row, tag, timeout_s)
+        if tag.endswith("measured3"):
+            result.receipt.pop("conditions", None)
+        return result
+    runner.run = unquotable_third
+    receipt, _ = run_suite(plan, row, runner)
+    check("self-test: a run without its machine-load stamp is excluded and a spare takes its place",
+          receipt["stats"]["runs_attempted"] == 6 and receipt["stats"]["runs_quotable"] == 5 and receipt["verdict"] == "QUALIFIED",
+          f"attempted {receipt['stats']['runs_attempted']}, quotable {receipt['stats']['runs_quotable']}, {receipt['verdict']}")
+
+    # 4. a receipt from the previous run cannot serve the next one (Z-231 at run granularity)
+    runner = FakeRunner(FakeClock(), [55_000] * 2 + [50_000] * 5)
+
+    def stale_receipt(receipt_dict, text):
+        pass
+    original_run = runner.run
+    state = {"n": 0}
+
+    def reuse_path(row, tag, timeout_s):
+        result = original_run(row, tag, timeout_s)
+        state["n"] += 1
+        if state["n"] >= 4:                                    # a measured run claims the previous receipt file
+            result.receipt_path, _ = str(tmp / f"stat_selftest_fake-short_warmup2.json"), None
+            result.receipt = json.loads(Path(result.receipt_path).read_text(encoding="utf-8"))
+        return result
+    runner.run = reuse_path
+    receipt, _ = run_suite(plan, row, runner)
+    tie_failures = [r for r in receipt["runs"] if r["tie"]["held"] is not True]
+    check("self-test: a receipt that already served another run is refused (one file cannot be two runs' set)",
+          bool(tie_failures) and "already served another run" in (tie_failures[0]["tie"]["detail"] or ""),
+          (tie_failures[0]["tie"]["detail"][:140] if tie_failures else "no refusal"))
+
+    # 5. a receipt whose job id is not the dispatched one is refused
+    runner = FakeRunner(FakeClock(), [55_000] * 2 + [50_000] * 5)
+
+    def wrong_job(receipt_dict, text):
+        receipt_dict["job_id"] = "zethus_job_someone_else"
+    runner.mutate = wrong_job
+    receipt, _ = run_suite(plan, row, runner)
+    check("self-test: a receipt reporting a job the runner did not dispatch is refused",
+          any(r["tie"]["held"] is False and "dispatched" in (r["tie"]["detail"] or "") for r in receipt["runs"]),
+          next((r["tie"]["detail"][:140] for r in receipt["runs"] if r["tie"]["held"] is False), "no refusal"))
+
+    # 6. a cold-ramp set is refused
+    runner = FakeRunner(FakeClock(), [72_000, 60_000] + [50_000] * 5)
+    receipt, _ = run_suite(plan, row, runner)
+    check("self-test: a first warm-up above 1.15x the mean refuses the set as a cold ramp",
+          receipt["verdict"] == "FAILED" and any("cold ramp" in reason for reason in receipt["reasons"]),
+          next((reason[:140] for reason in receipt["reasons"] if "cold ramp" in reason), "not refused"))
+
+    # 7. digests that differ across runs are refused where the workload claims identity
+    runner = FakeRunner(FakeClock(), [55_000] * 2 + [50_000] * 5, identical=False)
+    receipt, _ = run_suite(plan, row, runner)
+    check("self-test: digests that differ across measured runs are refused",
+          receipt["verdict"] == "FAILED" and any("byte-identical" in reason for reason in receipt["reasons"]),
+          next((reason[:140] for reason in receipt["reasons"] if "byte-identical" in reason), "not refused"))
+
+    # 8. a CV above the bar is refused
+    runner = FakeRunner(FakeClock(), [55_000] * 2 + [44_000, 56_000, 45_000, 55_000, 50_000])
+    receipt, _ = run_suite(plan, row, runner)
+    check("self-test: a CV above 3 % is refused", receipt["verdict"] == "FAILED" and any("CV is at most" in r for r in receipt["reasons"]),
+          f"CV {receipt['stats']['cv_pct']:.2f} %")
+
+    # 9. provisional tolerances make the numbers recorded but not claimable
+    (tmp / "fake.json").write_text(json.dumps({**baseline, "tolerances": {"provisional": True}}), encoding="utf-8")
+    row["baseline_sha256"] = sha256_file(tmp / "fake.json")
+    runner = FakeRunner(FakeClock(), [55_000] * 2 + [50_000] * 5)
+    receipt, _ = run_suite(plan, row, runner)
+    check("self-test: provisional tolerances give MEASURED_NOT_CLAIMABLE, not QUALIFIED",
+          receipt["verdict"] == "MEASURED_NOT_CLAIMABLE", receipt["verdict"])
+    (tmp / "fake.json").write_text(json.dumps(baseline), encoding="utf-8")
+    row["baseline_sha256"] = sha256_file(tmp / "fake.json")
+
+    # 10. preflight refusals: queue busy, no lease, wrong mode, route below minimum, plan bar loosened
+    receipt, _ = run_suite(plan, row, FakeRunner(FakeClock(), [55_000] * 2 + [50_000] * 5), host=FakeHost(pending=3))
+    check("self-test: a non-empty queue is refused before the card is touched",
+          receipt["verdict"] == "FAILED" and "queue holds nothing else" in receipt["reasons"][0], receipt["reasons"][0][:140])
+    os.environ.pop("ZETHUS_GPU_LEASE_HELD", None)
+    receipt, _ = run_suite(plan, row, FakeRunner(FakeClock(), [55_000] * 2 + [50_000] * 5))
+    check("self-test: no daemon-granted lease is refused (a hand-set flag is not a lease)",
+          any("daemon (msg-035)" in reason for reason in receipt["reasons"]), receipt["reasons"][0][:140])
+    os.environ["ZETHUS_GPU_LEASE_HELD"] = "1"
+    runner = FakeRunner(FakeClock(), [55_000] * 2 + [50_000] * 5, mode="legacy")
+    receipt, _ = run_suite(plan, row, runner)
+    check("self-test: a run on the wrong route is refused", any("route the cell claims" in r for r in receipt["reasons"]),
+          next((r[:140] for r in receipt["reasons"] if "route the cell claims" in r), "not refused"))
+    loose = plan_and_row()[0]
+    loose["bars"]["cv_max_pct"] = 5.0
+    check("self-test: a plan that loosens the CV bar is refused by the plan validator",
+          any("cv_max_pct" in problem for problem in validate_plan(loose)), "; ".join(validate_plan(loose))[:140])
+
+    # 11. the stack failing to start is a FAILED set, not a crash, and the stop still runs
+    stack = FakeStack(fail=True)
+    receipt, env = run_suite(plan, row, FakeRunner(FakeClock(), [50_000] * 7), stack=stack)
+    check("self-test: a stack that does not start yields a FAILED set naming it, and stop() still runs",
+          receipt["verdict"] == "FAILED" and "did not start" in receipt["reasons"][0] and stack.stopped == 1,
+          receipt["reasons"][0][:120])
+
+    # 12. the tie's own unit cases
+    quiet = tmp / "x.json"
+    quiet.write_text(json.dumps(fake_receipt(1000.0)), encoding="utf-8")
+    tied, detail = gate14_tie(fake_receipt(1000.0), str(quiet), quiet.stat().st_mtime - 60, quiet.stat().st_mtime + 60, "", [])
+    check("self-test: gate 14 refuses a pair with no identity fact even when the window matches",
+          tied is None and "window alone" in detail, detail[:140])
+    path = tmp / "y.json"
+    path.write_text(json.dumps(fake_receipt(1000.0)), encoding="utf-8")
+    text = f"[dispatch] job zethus_job_selftest:\n  end-to-end 80.00 s\n  receipt: {path}\n"
+    tied, detail = gate14_tie(fake_receipt(1000.0), str(path), path.stat().st_mtime - 60, path.stat().st_mtime + 60, text, [])
+    check("self-test: gate 14 ties on the job id and the printed figure", tied is True, detail[:140])
+    tied, detail = gate14_tie(fake_receipt(1000.0), str(path), path.stat().st_mtime + 600, path.stat().st_mtime + 660, text, [])
+    check("self-test: gate 14 refuses a file written outside the run's window", tied is False and "outside" in detail, detail[:140])
+    tied, detail = gate14_tie(fake_receipt(1000.0), str(path), path.stat().st_mtime - 60, path.stat().st_mtime + 60, text,
+                              [_normpath(str(path))])
+    check("self-test: gate 14 refuses a file another run already claimed", tied is False and "another run" in detail, detail[:140])
+
+    # 13. the plan pins are checked against the tree
+    real = json.loads((ROOT / "tools" / "baselines" / "stat_suite_plan.json").read_text(encoding="utf-8"))
+    check("self-test: the real plan is well formed", not validate_plan(real), "; ".join(validate_plan(real))[:200])
+    bad_pins = [row["id"] for row in real["workloads"]
+                if sha256_file(ROOT / row["baseline"]) != row["baseline_sha256"]]
+    check("self-test: every baseline pin in the real plan matches the file on disk", not bad_pins, str(bad_pins))
+    check("self-test: the real plan's rows match the soak plan's workloads",
+          [row["id"] for row in real["workloads"]] == ["ltx25-short", "h3-short", "ltx25-uncensored-short", "h3-fasth3-omni-short"],
+          str([row["id"] for row in real["workloads"]]))
+
+    failures = ok.count(False)
+    for key in list(os.environ):
+        if key.upper().startswith("ZETHUS_"):
+            os.environ.pop(key, None)
+    os.environ.update(saved_env)
+    print(f"\n{ok.count(True)} PASS / {failures} FAIL")
+    return EXIT_PASS if failures == 0 else EXIT_FAILED
+
+
+if __name__ == "__main__":
+    sys.exit(main())
