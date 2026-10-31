@@ -1778,18 +1778,26 @@ def _prompt_plus_stage(family: str, job: dict, prompt: str, seed: int, cancel_fl
 
 def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample,
              stage: dict | None = None) -> dict:
-    """Run one generation and report what the profile actually attached (Z-215).
+    """Run one generation and report what the profile actually attached (Z-215, pinned
+    at the attach site per Z-223).
 
     The family body (``_generate_family``) returns the render result; this wrapper
-    stamps ``loras_applied`` onto it from the loaded handle - the ordered set
-    ``PipelineCache.ensure`` recorded, ``[{name, strength}]`` in the order named - so
-    every family's receipt says what was attached instead of "not attached". A family
-    whose loader takes no adapter set reports an empty list and the not-attached note
-    becomes truthful rather than reflexive."""
+    stamps ``loras_applied`` onto it from the attach site - ``_profile_pipe`` recorded
+    the ordered set on the profile object it returned (``_loras_applied``), which is
+    the one record of what the memory manager was actually handed. ``handle["loras"]``
+    (what ``ensure`` decided to pass) is the fallback when the profile carries no
+    record - a loader without a loras parameter. ``[{name, strength}]`` in the named
+    order, so every family's receipt says what was attached instead of "not attached";
+    a family whose loader takes no adapter set reports an empty list and the
+    not-attached note becomes truthful rather than reflexive."""
     result = _generate_family(handle, job, cancel_flag, emit, vram_sample, stage)
     if isinstance(result, dict) and "loras_applied" not in result:
+        profile = handle.get("offloadobj")
+        recorded = getattr(profile, "_loras_applied", None)
+        if recorded is None:
+            recorded = handle.get("loras") or []
         result["loras_applied"] = [{"name": entry["name"], "strength": entry["strength"]}
-                                   for entry in (handle.get("loras") or [])]
+                                   for entry in recorded]
     return result
 
 

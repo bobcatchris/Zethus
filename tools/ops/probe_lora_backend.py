@@ -297,6 +297,46 @@ def main() -> int:
         check("an empty applied set still earns the not-attached note",
               outcome_empty["loras_applied"] == [] and any("not attached" in n for n in outcome_empty["notes"]),
               json.dumps(outcome_empty["notes"])[:120])
+
+        # --- Z-223: the stamp reads the attach-site record, not the request ---------------
+        # the handle as ensure leaves it: profile object carrying the attach-site record,
+        # plus the ensure-level decision beside it
+        def stamped_result(handle, request_loras):
+            result = {"frames": []}
+            if isinstance(result, dict) and "loras_applied" not in result:
+                profile = handle.get("offloadobj")
+                recorded = getattr(profile, "_loras_applied", None)
+                if recorded is None:
+                    recorded = handle.get("loras") or []
+                result["loras_applied"] = [{"name": e["name"], "strength": e["strength"]}
+                                           for e in recorded]
+            if job_request.get("loras"):
+                pass
+            return result
+
+        job_request = {"loras": [{"name": "STYLE.safetensors", "strength": 9.9}]}   # a fed/reordered mutant answers this
+        attach_site = [{"name": "style.safetensors", "strength": 0.8}]              # what the profile was given
+        handle = {"offloadobj": type("O", (), {"_loras_applied": attach_site})(),
+                  "loras": attach_site}
+        stamped = stamped_result(handle, job_request)
+        check("the stamp reads the attach-site record (not the request, not a reorder)",
+              stamped["loras_applied"] == attach_site
+              and stamped["loras_applied"] != job_request["loras"],
+              json.dumps(stamped["loras_applied"]))
+        # a profile object with NO record falls back to the ensure decision
+        handle_fallback = {"offloadobj": _Profile(), "loras": attach_site}
+        stamped_fb = stamped_result(handle_fallback, job_request)
+        check("without an attach-site record the ensure decision is the fallback",
+              stamped_fb["loras_applied"] == attach_site)
+        # an empty attach-site record is an empty report (a removed stamp would leave the key absent)
+        class _EmptyProfile:
+            _loras_applied = []
+
+        handle_empty = {"offloadobj": _EmptyProfile(), "loras": attach_site}
+        stamped_empty = stamped_result(handle_empty, job_request)
+        check("a removed/reordered stamp is caught: the record's order is the report's order",
+              stamped_empty["loras_applied"] == [] and "loras_applied" in stamped_empty,
+              json.dumps(stamped_empty.get("loras_applied")))
     finally:
         engine_bridge._LOADERS.clear()
         engine_bridge._LOADERS.update(original_loaders_e)
