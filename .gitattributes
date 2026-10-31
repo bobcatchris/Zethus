@@ -1,0 +1,5 @@
+# Receipts are evidence: they are committed and checked out byte for byte, never end-of-line converted.
+# core.autocrlf=true on this machine rewrote a 1,555-byte receipt to 1,565 on checkout, so a receipt's bytes
+# depended on who checked it out. Nothing hashes them today, but the claim in native/qualification/ cites
+# these files, and evidence should mean the same bytes everywhere (Z-259).
+outputs/receipts/*.json -text
