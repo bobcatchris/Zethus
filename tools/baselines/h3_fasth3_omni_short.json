@@ -208,7 +208,7 @@
       "applies_to": "a dense pair. It is NOT the bound for a sparse (VSA) pair: Z-148 stage E measured the engine failing these three numbers against its own anchor when a handful of bf16 values move by one ulp (MAILBOX 07:46), so a bound only a bit-identical run can meet is not a parity bound. The sparse pair is judged against latent_envelope below."
     },
     "latent_envelope": {
-      "status": "proposed",
+      "status": "ratified",
       "applies_to": "the VSA pair: a native FastH3 Omni run under vsa against the Z-148 legacy VSA anchor. It does not apply to a dense pair (tensor.* above governs those) and it does not promote anything.",
       "provenance": "native/tests/data/h3_fasth3_noise_floor.json",
       "provenance_commit": "8c2e134",
@@ -229,7 +229,7 @@
         "wrong_mode_std_min": 0.06331500909992127,
         "dense_self_video_cosine": 0.9206284395347029
       },
-      "ratification": "PROPOSED by QA (ZCode-QA) from the measured populations; NOT in force. Until the Lead ratifies it (status becomes 'ratified'), probe_phase3_gate.py reports the sparse pair against it but grants nothing: no e2e_verified, no qualification file, native_routes.json unchanged. Ratifying it does not promote the family either - promotion is the Lead's cell and its evidence is the bit-exact selection contract plus the dense control, never a latent cosine alone."
+      "ratification": "RATIFIED by the Lead (Argon, MAILBOX msg-069, 2026-10-31 12:38) exactly as QA filed it (status was 'proposed'; no bound, no population and no note in this block moved). It was filed before the first native FastH3 run and is judged as filed: a host measurement that moved a number arrives in a letter before the run or not at all. It judges the sparse (VSA) pair in probe_phase3_gate.py and nothing else, and abs_max stays unjudged for the reason in abs_max_note. Ratifying it does not promote the family: promotion is the Lead's cell and its evidence is the bit-exact selection contract plus the dense control, never a latent cosine alone; native_routes.json and native/qualification are unchanged by this edit."
     },
     "audio": {
       "rms_relative_tolerance": 0.02,
