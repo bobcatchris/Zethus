@@ -51,7 +51,7 @@ Where:
 ### 2.2 Scaling Factor Arithmetic
 The effective scaling factor must be evaluated with double-precision accumulation before casting to single-precision float:
 $$\text{factor}_k = \text{float}\left( s_k \cdot \frac{\alpha_k}{r_k} \right)$$
-- If descriptor $\alpha = 0$, the loader must extract $\alpha$ from the adapter file metadata or tensor header; if completely absent, default to $\alpha = 1.0$.
+- If descriptor $\alpha = 0$, the loader must extract $\alpha$ from the adapter file metadata or tensor header; if completely absent, the *scale* $\alpha_k / r_k$ defaults to $1.0$ - i.e. the effective $\alpha_k$ equals the rank, and $\text{factor}_k = s_k$. (Argon ruling, msg-029, 2026-10-31: an absent alpha must NOT be read as $\alpha = 1.0$ in the formula above, which would shrink the factor by $1/r_k$; the reference loader's rule is scale $= 1.0$ where the file states no alpha. In `zethus::lora` terms, build such an adapter with `alpha = rank`.)
 - If descriptor $r = 0$, the loader must extract $r$ from the adapter tensor dimensions ($A_k \in \mathbb{R}^{r \times d_{\text{in}}}$).
 - When $s_k = 0.0$, the parallel branch evaluation for adapter $k$ must be completely bypassed (zero dispatch overhead).
 
@@ -70,7 +70,7 @@ All components across frontend, gateway bridge, and native core must enforce the
 | Parameter | Identifier | Valid Range | Fallback Behavior (Value = 0) |
 |---|---|---|---|
 | Max Rank | `kAdapterRankMax` | $1 \le r \le 512$ | Extract rank from tensor shape |
-| Max Alpha | `kAdapterAlphaMax` | $0 \le \alpha \le 1024.0$ | Extract from file or default to 1.0 |
+| Max Alpha | `kAdapterAlphaMax` | $0 \le \alpha \le 1024.0$ | Extract from file; if absent, scale $\alpha/r = 1.0$ (effective $\alpha = r$, msg-029) |
 | Min Strength | `kGatewayAdapterStrengthMin` | $-1.0$ | Refused if $< -1.0$ |
 | Max Strength | `kGatewayAdapterStrengthMax` | $+2.0$ | Refused if $> 2.0$ |
 | Max Stack | `kGatewayMaxAdapters` | $K \le 3$ | Refused if $K > 3$ |
