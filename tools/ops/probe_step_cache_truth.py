@@ -13,7 +13,9 @@ the claim from the other side - what could make a route skip steps - and proves 
   D. the legacy engine: the pipelines READ a cache object (`transformer.cache`, `.cache_type`); this proves nothing in
      `backend/` CREATES one (no `cache_type` assignment or class attribute, no `cache_type=` argument) - the creator
      lived in a Studio that is not vendored - and that `engine_bridge` mentions no step-cache name in code
-  E. observations (never failures): the Studio still shows a live "Inference Cache" control
+  E. the Studio's side (Z-201): the real gate, `frontend/src/lib/stepCache.ts` evaluated by node against the live catalogue, withholds
+     the control and the request flag from every family that publishes no cache, and the wiring routes through it (the observation
+     this section used to be said the Studio ignored the catalogue; it was true until 1f1562a and went stale the day it was fixed)
 
 Run:  python tools/ops/probe_step_cache_truth.py
 Exit: 0 pass; 1 fail. Receipt: outputs/receipts/<stamp>_step_cache_truth.json (the tree it judged is in it).
@@ -25,7 +27,9 @@ from __future__ import annotations
 import ast
 import io
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -102,6 +106,33 @@ def code_tokens_py(path: Path) -> list[tuple[int, str]]:
         if tok.type == tokenize.NAME or (tok.type == tokenize.STRING and tok.start[0] not in docstring_lines):
             out.append((tok.start[0], tok.string))
     return out
+
+
+def node_gate(states: dict) -> dict:
+    """The Studio's real gate (frontend/src/lib/stepCache.ts, types stripped by node 22) applied to a catalogue's raw `step_cache` values:
+    what each family's request carries with the user's switch on and off, whether the control is offered, and the gate's reading of hostile words."""
+    gate = (ROOT / "frontend" / "src" / "lib" / "stepCache.ts").as_uri()
+    script = (
+        f"import * as m from {json.dumps(gate)};"
+        "const raw = JSON.parse(process.env.STEP_STATES);"
+        "const hostile = [\"native\", \"NATIVE\", \"native \", \"teacache\", \"magcache\", \"none\", \"\", null, true, 1, [\"native\"]];"
+        "const parsed = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, m.parseStepCache(v)]));"
+        "const byFamily = Object.fromEntries(Object.entries(parsed).map(([k, v]) => [k, {stepCache: v}]));"
+        "const keys = Object.keys(raw);"
+        "console.log(JSON.stringify({exports: Object.keys(m).sort(), parsed,"
+        " requestOn: Object.fromEntries(keys.map(k => [k, m.teacacheForRequest(true, m.stepCacheStateFor(byFamily, k))])),"
+        " requestOff: Object.fromEntries(keys.map(k => [k, m.teacacheForRequest(false, m.stepCacheStateFor(byFamily, k))])),"
+        " control: m.stepCacheControl(Object.values(parsed)),"
+        " unknownFamily: m.teacacheForRequest(true, m.stepCacheStateFor(byFamily, \"no-such-family\")),"
+        " noCatalogue: m.teacacheForRequest(true, m.stepCacheStateFor(undefined, \"x\")),"
+        " hostile: hostile.map(v => m.parseStepCache(v))}));"
+    )
+    done = subprocess.run([shutil.which("node") or "node", "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script],
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, cwd=str(ROOT),
+                          env={**os.environ, "STEP_STATES": json.dumps(states)})
+    if done.returncode != 0:
+        raise RuntimeError(f"node exit {done.returncode}: {(done.stderr or done.stdout)[-300:]}")
+    return json.loads(done.stdout.strip().splitlines()[-1])
 
 
 def main() -> int:
@@ -207,33 +238,82 @@ def main() -> int:
           "`backend/engine/models` would be new engine code to look at)",
           all(r.startswith("backend/engine/models/") for r in readers), ", ".join(sorted(readers)[:6]))
 
-    # --- E. observations -----------------------------------------------------------------------------------------
-    print("\n# E. observations (never failures)")
+    # --- E. the Studio's side ------------------------------------------------------------------------------------
+    print("\n# E. the Studio's side (Z-201): the real gate against the live catalogue")
     frontend = ROOT / "frontend" / "src"
-    readers_ui = sorted(p.relative_to(ROOT).as_posix() for p in frontend.rglob("*.ts*")
-                        if re.search(r"step_cache|stepCache", p.read_text(encoding="utf-8", errors="replace")))
+    raw_states = {row["family"]: (row.get("features") or {}).get("step_cache") for row in rows}
+    try:
+        live = node_gate(raw_states)
+        flipped_family = sorted(raw_states)[0]
+        flipped = node_gate({**raw_states, flipped_family: "native"})
+        gate_error = ""
+    except Exception as exc:                                   # noqa: BLE001 - a missing node is a failed check, named
+        live = flipped = {}
+        flipped_family = ""
+        gate_error = f"{type(exc).__name__}: {exc}"
+    wanted = {"parseStepCache", "stepCacheControl", "stepCacheStateFor", "teacacheForRequest", "STEP_CACHE_ABSENT_NOTE"}
+    check("E1 the gate exists: `lib/stepCache.ts` exports the parser, the control decision, the per-request flag and the lookup",
+          wanted <= set(live.get("exports", [])), gate_error or json.dumps(live.get("exports")))
+    hostile_in = ["native", "NATIVE", "native ", "teacache", "magcache", "none", "", None, True, 1, ["native"]]
+    check("E2 the parser accepts exactly the catalogue's word `native` and reads every other value (case, padding, a cache's own name, null, "
+          "booleans, numbers, arrays) as `none`",
+          live.get("hostile") == ["native"] + ["none"] * (len(hostile_in) - 1), json.dumps(live.get("hostile")))
+    check("E3 with the user's switch ON, no family of the live catalogue gets `teacache` on its request (and none with it off)",
+          bool(live) and len(live["requestOn"]) == len(raw_states) and not any(live["requestOn"].values()) and not any(live["requestOff"].values()),
+          gate_error or f"{sum(live['requestOn'].values())} of {len(raw_states)} families carry it with the switch on")
+    check("E4 the control is offered only when some family publishes a cache: not offered, with the catalogue's own note, for the live catalogue",
+          bool(live) and live["control"]["offered"] is False and bool(live["control"]["note"]), json.dumps(live.get("control")))
+    others_off = bool(flipped) and all(not v for k, v in flipped["requestOn"].items() if k != flipped_family)
+    check(f"E5 the gate is data, not a hard-coded no: flip one family ({flipped_family}) to `native` and the control is offered, that family's "
+          "request carries the flag with the switch on and not with it off, and the other families still do not",
+          bool(flipped) and flipped["control"]["offered"] is True and flipped["control"]["note"] is None and flipped["requestOn"].get(flipped_family) is True
+          and flipped["requestOff"].get(flipped_family) is False and others_off, json.dumps(flipped.get("control")) if flipped else gate_error)
+    check("E6 a family the catalogue did not name, and a catalogue that has not answered, withhold the flag",
+          bool(live) and live["unknownFamily"] is False and live["noCatalogue"] is False, gate_error or f"{live.get('unknownFamily')}, {live.get('noCatalogue')}")
+
     gateway_text = (frontend / "lib" / "gateway.ts").read_text(encoding="utf-8", errors="replace")
-    sends = re.search(r"teacache:\s*settings\.teacacheEnabled", gateway_text) is not None
-    topbar = (frontend / "components" / "shell" / "TopBar.tsx").read_text(encoding="utf-8", errors="replace")
-    toggle_line = next((i for i, line in enumerate(topbar.splitlines(), 1) if "setTeacacheEnabled(!teacacheEnabled)" in line), 0)
+    raw_senders = [p.relative_to(ROOT).as_posix() for p in frontend.rglob("*.ts*")
+                   if re.search(r"teacache:\s*(settings\.|state\.|s\.)?teacacheEnabled", p.read_text(encoding="utf-8", errors="replace"))]
+    check("E7 the wire flag leaves the Studio through the gate: `gateway.ts` builds `teacache:` with `teacacheForRequest(...)` and no file sends the raw setting",
+          re.search(r"teacache:\s*teacacheForRequest\(", gateway_text) is not None and not raw_senders, f"raw senders: {raw_senders or 'none'}")
+
+    topbar_lines = (frontend / "components" / "shell" / "TopBar.tsx").read_text(encoding="utf-8", errors="replace").splitlines()
+
+    def line_of(needle: str, start_at: int = 0) -> int:
+        return next((i for i in range(start_at, len(topbar_lines)) if needle in topbar_lines[i]), -1)
+
+    offered_at = line_of("cacheControl.offered ? (")
+    toggle_at = line_of("setTeacacheEnabled(!teacacheEnabled)", max(offered_at, 0))
+    else_at = line_of(") : (", max(toggle_at, 0))
+    note_at = line_of("cacheControl.note", max(else_at, 0))
+    check("E8 in the popover the switch sits in the `cacheControl.offered` branch and the other branch prints the gate's note (in that order, close together)",
+          0 <= offered_at < toggle_at < else_at < note_at and note_at - offered_at < 40,
+          f"lines (1-based): offered {offered_at + 1}, toggle {toggle_at + 1}, else {else_at + 1}, note {note_at + 1}")
+    hud = (frontend / "components" / "hud" / "HardwareHUD.tsx").read_text(encoding="utf-8", errors="replace")
+    check("E9 the HUD's skip counter is gated on the same decision", re.search(r"teacacheSkips\s*>\s*0\s*&&\s*cacheControl\.offered", hud) is not None)
+    types_text = (frontend / "types" / "zethus.ts").read_text(encoding="utf-8", errors="replace")
+    model_feature = re.search(r"export type ModelFeature\s*=([^;]*);", types_text)
+    sampling = (frontend / "lib" / "samplingChoice.ts").read_text(encoding="utf-8", errors="replace")
+    check("E10 `step_cache` rides the families block (`FamilyDefaults`, from `/api/v1/families`) and not `ModelFeature` (`/api/v1/models`' vocabulary, "
+          "which never carries it)",
+          model_feature is not None and "step_cache" not in model_feature.group(1) and "parseStepCache(features.step_cache)" in sampling,
+          (model_feature.group(1).strip() if model_feature else "ModelFeature not found"))
+
     drawer = frontend / "components" / "studio" / "StudioSettingsDrawer.tsx"
     drawer_users = [p.relative_to(ROOT).as_posix() for p in frontend.rglob("*.ts*")
                     if p != drawer and "StudioSettingsDrawer" in p.read_text(encoding="utf-8", errors="replace")]
-    emitted = [p for p in (BACKEND / "app").rglob("*.py") if "teacache_skipped" in p.read_text(encoding="utf-8", errors="replace")]
-    note("E1 the Studio offers a control the catalogue says no family has",
-         f"frontend files that read `step_cache`: {readers_ui or 'none'}; gateway.ts sends `teacache` from the setting: {sends}; "
-         f"TopBar.tsx renders the \"Inference Cache\" toggle (line {toggle_line}) with no feature gate; the HUD's "
-         f"\"TEACACHE x N\" counter reads `teacache_skipped` telemetry that {len(emitted)} file(s) in backend/app emit; "
-         f"StudioSettingsDrawer.tsx (its TeaCache toggle and threshold slider) is imported by {drawer_users or 'nothing'}. "
-         "The toggle changes one byte on the wire and nothing else, on every route; the catalogue now says so and the "
-         "UI has not been told (ModelFeature is prompt_enhancer | rgba | inpaint).")
+    emitted = [p.relative_to(ROOT).as_posix() for p in (BACKEND / "app").rglob("*.py") if "teacache_skipped" in p.read_text(encoding="utf-8", errors="replace")]
+    writers = [p.relative_to(ROOT).as_posix() for p in frontend.rglob("*.ts*") if re.search(r"teacache_skipped|teacacheSkips\s*:", p.read_text(encoding="utf-8", errors="replace"))]
+    note("E-obs StudioSettingsDrawer / the skip counter's writers",
+         f"StudioSettingsDrawer.tsx is imported by {drawer_users or 'nothing'} (its TeaCache controls are not on screen: wiring it needs the same gate); "
+         f"`teacache_skipped` is emitted by {len(emitted)} file(s) in backend/app; frontend files that write the counter: {writers or 'none'}")
 
     failed = [r for r in RESULTS if not r["pass"]]
     stamp = time.strftime("%Y%m%d-%H%M%S")
     RECEIPTS.mkdir(parents=True, exist_ok=True)
     receipt = RECEIPTS / f"{stamp}_step_cache_truth.json"
     receipt.write_text(json.dumps({
-        "probe": "probe_step_cache_truth.py", "task": "Z-193 (features.step_cache honesty)", "tree": tree,
+        "probe": "probe_step_cache_truth.py", "task": "Z-193/Z-201 (features.step_cache honesty)", "tree": tree,
         "seconds": round(time.time() - started, 1), "passed": len(RESULTS) - len(failed), "failed": len(failed),
         "catalogue": states, "results": RESULTS, "notes": NOTES}, indent=2), encoding="utf-8")
     print(f"\n{len(RESULTS) - len(failed)} passed, {len(failed)} failed, {len(NOTES)} notes "
