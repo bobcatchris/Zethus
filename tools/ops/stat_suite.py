@@ -647,6 +647,57 @@ def runner_contract_checks(root: Path, rows: list[dict]) -> list[Check]:
     ]
 
 
+def stack_interpreter_info(python: str | Path, timeout: float = 120.0) -> dict:
+    """What the interpreter that will run the gateway and the worker actually is.
+
+    `start_backend.ps1` prefers `ZETHUS_PYTHON`, then `backend/.venv`, then PATH - so the harness must name the one the
+    cell's baselines were read on, not the interpreter this suite happens to run under (the suite needs only the stdlib;
+    the stack needs the ROCm build of torch). Z-264 is the live case: `backend/.venv` is a *different* torch build from
+    the qualified one, and Phase-5 sessions name the qualified env explicitly until the baselines are re-read on the venv.
+    A stack interpreter without torch is refused before the stack starts rather than as a gateway that dies on import.
+    """
+    path = Path(str(python))
+    info: dict[str, Any] = {"path": str(path), "exists": path.is_file(), "torch": None, "hip": None, "error": None}
+    if not info["exists"]:
+        info["error"] = "no such interpreter"
+        return info
+    code = ("import json,torch;print(json.dumps({'torch':torch.__version__,"
+            "'hip':getattr(torch.version,'hip',None),'file':getattr(torch,'__file__',None)}))")
+    try:
+        proc = subprocess.run([str(path), "-c", code], capture_output=True, text=True, timeout=timeout)
+    except Exception as exc:                                    # noqa: BLE001 - an interpreter that cannot be asked is a finding
+        info["error"] = f"{type(exc).__name__}: {exc}"
+        return info
+    if proc.returncode != 0:
+        info["error"] = ((proc.stderr or proc.stdout or "").strip().splitlines() or ["exit %d" % proc.returncode])[-1][:300]
+        return info
+    try:
+        payload = json.loads((proc.stdout or "").strip().splitlines()[-1])
+        info.update({"torch": payload.get("torch"), "hip": payload.get("hip"), "torch_file": payload.get("file")})
+    except (ValueError, IndexError) as exc:
+        info["error"] = f"unreadable answer: {exc}"
+    return info
+
+
+def stack_interpreter_check(info: dict) -> Check:
+    """The stack interpreter verdict: a **HIP** build of torch, with both versions on the record.
+
+    Torch alone is not enough, and this machine proves it: the system Python carries `torch 2.13.0+cpu` (HIP None), which
+    is the trap start_backend.ps1 warns about. A CPU build would measure a different engine than the cell's baselines.
+    """
+    hip = info.get("hip")
+    detail = f"{info.get('path')}: torch {info.get('torch')}, HIP {hip}"
+    if info.get("error"):
+        return check("the stack's interpreter carries a HIP build of torch", False, f"{info.get('path')}: {info['error']}")
+    if not info.get("torch"):
+        return check("the stack's interpreter carries a HIP build of torch", False, f"{detail} - no torch at all")
+    if not hip:
+        return check("the stack's interpreter carries a HIP build of torch", False,
+                     f"{detail} - a CPU build: the cell's baselines are a ROCm build's, so this stack would measure a "
+                     f"different engine (start_backend.ps1's warning, measured here)")
+    return check("the stack's interpreter carries a HIP build of torch", True, detail)
+
+
 def applied_profile_check(reported: int | None, wanted: int | None, kind: str) -> Check:
     """The gateway's applied memory profile against the plan's per-kind default.
 
@@ -915,12 +966,19 @@ class LiveStack:
     ``ZETHUS_GPU_LEASE_HELD=1`` in the environment, because a hand-set flag is the 2026-10-29 failure (msg-035).
     """
 
-    def __init__(self, root: Path, python: str, base: str, core_bin: Path | None, ckpts_dir: str | None, log_dir: Path):
+    def __init__(self, root: Path, python: str, base: str, core_bin: Path | None, ckpts_dir: str | None, log_dir: Path,
+                 stack_python: str | None = None):
         self.root, self.python, self.base = root, python, base.rstrip("/")
+        # The interpreter the gateway and the worker run under, which is not necessarily the one this suite runs under:
+        # `start_backend.ps1` prefers ZETHUS_PYTHON, and the cell's baselines name the torch build (Z-264).
+        self.stack_python = stack_python or python
         self.core_bin, self.ckpts_dir, self.log_dir = core_bin, ckpts_dir, log_dir
         self.core: subprocess.Popen | None = None
         match = re.search(r":(\d+)$", self.base)
         self.port = int(match.group(1)) if match else 31100
+
+    def interpreter_info(self) -> dict:
+        return stack_interpreter_info(self.stack_python)
 
     def child_env(self) -> dict[str, str]:
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith("ZETHUS_")}
@@ -928,7 +986,7 @@ class LiveStack:
         if held != "1":
             raise RuntimeError("ZETHUS_GPU_LEASE_HELD is not 1: the daemon grants the lease, a submitter may not assert it (msg-035)")
         env["ZETHUS_GPU_LEASE_HELD"] = "1"
-        env["ZETHUS_PYTHON"] = self.python
+        env["ZETHUS_PYTHON"] = self.stack_python
         if self.ckpts_dir:
             env["ZETHUS_CKPTS_DIR"] = self.ckpts_dir
         env["TEMP"] = env["TMP"] = env["TMPDIR"] = str(self.root / "Temp")
@@ -1169,6 +1227,10 @@ class StatSuite:
         else:
             checks.append(check("the runner offers every flag this suite sends", None,
                                 f"no {runner_script} in this tree (a fake environment), so the contract is not checked here"))
+        if hasattr(self.env.stack, "interpreter_info"):
+            checks.append(stack_interpreter_check(self.env.stack.interpreter_info()))
+        else:
+            checks.append(check("the stack's interpreter carries torch", None, "a fake stack names no interpreter"))
         return checks
 
     # ------------------------------------------------------------------ one set
@@ -1394,7 +1456,7 @@ def read_native_routes(path: Path) -> dict:
 
 
 def build_job(plan: dict, plan_path: Path, row: dict, python_exe: str, core_bin: Path, base: str,
-              ckpts_dir: str | None, stamp: str | None = None) -> dict:
+              ckpts_dir: str | None, stamp: str | None = None, stack_python: str | None = None) -> dict:
     """The daemon job for one workload's distribution: one job = one set = one holder.
 
     The set receipt's path is stamped per submission, never just per workload: receipts are tracked evidence in this
@@ -1411,6 +1473,8 @@ def build_job(plan: dict, plan_path: Path, row: dict, python_exe: str, core_bin:
     script = ROOT / "tools" / "ops" / "stat_suite.py"
     command = [str(script), "--plan", str(plan_path), "--run", "--workload", row["id"], "--core-bin", str(core_bin),
                "--base", base, "--python", python_exe, "--out", str(out_dir), "--set-receipt", set_receipt]
+    if stack_python and stack_python != python_exe:
+        command += ["--stack-python", stack_python]
     if ckpts_dir:
         command += ["--ckpts-dir", ckpts_dir]
     total_runs = plan["warmups"] + plan["runs"] + plan["max_extra_runs"]
@@ -1429,7 +1493,7 @@ def build_job(plan: dict, plan_path: Path, row: dict, python_exe: str, core_bin:
 
 
 def submit(plan: dict, plan_path: Path, python_exe: str, core_bin: Path, base: str, ckpts_dir: str | None,
-           queue_dir: Path | None = None) -> int:
+           queue_dir: Path | None = None, stack_python: str | None = None) -> int:
     pending = queue_dir or (ROOT / "Temp" / "gpu_jobs" / "pending")
     pending.mkdir(parents=True, exist_ok=True)
     rows = active_rows(plan)
@@ -1440,7 +1504,7 @@ def submit(plan: dict, plan_path: Path, python_exe: str, core_bin: Path, base: s
     # announces them can name it.
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     for row in rows:
-        job = build_job(plan, plan_path, row, python_exe, core_bin, base, ckpts_dir, stamp=stamp)
+        job = build_job(plan, plan_path, row, python_exe, core_bin, base, ckpts_dir, stamp=stamp, stack_python=stack_python)
         path = pending / f"{job['job_id']}.json"
         path.write_text(json.dumps(job, indent=1) + "\n", encoding="utf-8")
         try:
@@ -1566,6 +1630,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workload")
     parser.add_argument("--core-bin", help="directory holding zethus-core.exe")
     parser.add_argument("--python", default=sys.executable)
+    parser.add_argument("--stack-python", help="the interpreter the gateway and worker run under (default: --python); "
+                                               "the cell's baselines name the torch build, so a Phase-5 window may name a "
+                                               "different one from the suite's own (Z-264)")
     parser.add_argument("--base", default="http://127.0.0.1:31100")
     parser.add_argument("--ckpts-dir", default=os.environ.get("ZETHUS_CKPTS_DIR"))
     parser.add_argument("--out", help="scratch directory for the set (default Temp/stat_suite/<distribution>/<workload>)")
@@ -1610,7 +1677,7 @@ def main(argv: list[str] | None = None) -> int:
             print("--submit needs --core-bin (the directory the daemon job will start the core from)", file=sys.stderr)
             return EXIT_USAGE
         return submit(plan, plan_path, args.python, Path(args.core_bin), args.base, args.ckpts_dir,
-                      queue_dir=Path(args.queue_dir) if args.queue_dir else None)
+                      queue_dir=Path(args.queue_dir) if args.queue_dir else None, stack_python=args.stack_python)
 
     if args.run or args.preflight_only:
         if not args.workload:
@@ -1631,7 +1698,8 @@ def main(argv: list[str] | None = None) -> int:
         out_dir = Path(args.out) if args.out else ROOT / "Temp" / "stat_suite" / plan["distribution_id"] / row["id"]
         clock = SystemClock()
         host = LiveHost(ROOT, ROOT)
-        stack = LiveStack(ROOT, args.python, args.base, Path(args.core_bin), args.ckpts_dir, out_dir / "logs")
+        stack = LiveStack(ROOT, args.python, args.base, Path(args.core_bin), args.ckpts_dir, out_dir / "logs",
+                          stack_python=args.stack_python)
         if args.preflight_only:
             # The window, read without starting anything: no stack, no lease taken, no job filed. This is the check to
             # run at the hour the card frees, and the same checks the set would refuse on a moment later.
