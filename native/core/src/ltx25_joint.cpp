@@ -102,6 +102,33 @@ Result<QuantizedLinear> CrossWeightSource::linear_quantized(CrossDirection, Cros
   return make_error(Errc::Unsupported, "this weight source supplies decoded values only");
 }
 
+Result<BlockQuantLinear> CrossWeightSource::linear_blockquant(CrossDirection, CrossLinearSlot) {
+  return make_error(Errc::Unsupported, "this weight source supplies decoded values only");
+}
+
+GgufCrossSource::GgufCrossSource(const GgufFile& file, std::uint32_t block_index)
+    : file_(file), prefix_("transformer_blocks." + std::to_string(block_index) + ".") {}
+
+GgufCrossSource::GgufCrossSource(const GgufFile& file, std::string key_prefix) : file_(file), prefix_(std::move(key_prefix)) {}
+
+Result<LinearWeights> GgufCrossSource::linear(CrossDirection direction, CrossLinearSlot slot) {
+  return read_linear_gguf(file_, prefix_ + cross_module_name(direction) + "." + cross_linear_slot_name(slot));
+}
+
+Result<EncodedLinear> GgufCrossSource::linear_encoded(CrossDirection direction, CrossLinearSlot slot, DType storage) {
+  return read_linear_encoded_gguf(file_, prefix_ + cross_module_name(direction) + "." + cross_linear_slot_name(slot), storage);
+}
+
+Result<BlockQuantLinear> GgufCrossSource::linear_blockquant(CrossDirection direction, CrossLinearSlot slot) {
+  return read_linear_blockquant_gguf(file_, prefix_ + cross_module_name(direction) + "." + cross_linear_slot_name(slot));
+}
+
+Result<std::vector<float>> GgufCrossSource::vector(CrossDirection direction, CrossVectorSlot slot) {
+  return read_vector_gguf(file_, prefix_ + cross_module_name(direction) + "." + cross_vector_slot_name(slot));
+}
+
+Result<std::vector<float>> GgufCrossSource::table(Stream stream) { return read_vector_gguf(file_, prefix_ + cross_table_name(stream)); }
+
 Result<std::vector<float>> CheckpointCrossSource::vector(CrossDirection direction, CrossVectorSlot slot) {
   return read_vector(file_, prefix_ + cross_module_name(direction) + "." + cross_vector_slot_name(slot));
 }
@@ -414,7 +441,8 @@ Status Ltx25JointBlock::Impl::reload(BlockWeightSource& video_weights, BlockWeig
       const std::string what = strf("layer '%s.%s'", cross_module_name(spec.direction), cross_linear_slot_name(slot));
       const LayerShape want = expected_shape(slot, cross_dims, spec.query_width, spec.key_width);
       if (Status s = cross.reload_layer(
-              spec.into->linears[i], what, want.out, want.in, [&] { return cross_weights.linear_quantized(spec.direction, slot); },
+              spec.into->linears[i], what, want.out, want.in, [&] { return cross_weights.linear_blockquant(spec.direction, slot); },
+              [&] { return cross_weights.linear_quantized(spec.direction, slot); },
               [&] { return cross_weights.linear_encoded(spec.direction, slot, act); }, cross.decoded);
           !s.ok()) {
         return s;
@@ -533,7 +561,9 @@ bool Ltx25JointBlock::Impl::can_prefetch() {
   BlockImpl& v = detail::BlockAccess::impl(video);
   BlockImpl& a = detail::BlockAccess::impl(audio);
   for (detail::StageOps* ops : {static_cast<detail::StageOps*>(&v), static_cast<detail::StageOps*>(&a), static_cast<detail::StageOps*>(&cross)}) {
-    if (!ops->probe_device_decode().ok() || ops->device_decode != detail::StageOps::DeviceDecode::Yes) return false;
+    // Either device decode serves a standby: the int8 rows of a safetensors checkpoint, or the Q6_K blocks of a GGUF one.
+    if (!ops->probe_device_decode().ok() || !ops->probe_q6k_decode().ok()) return false;
+    if (ops->device_decode != detail::StageOps::DeviceDecode::Yes && ops->q6k_decode != detail::StageOps::DeviceDecode::Yes) return false;
   }
   return true;
 }
@@ -572,7 +602,8 @@ Status Ltx25JointBlock::Impl::prefetch(BlockWeightSource& video_weights, BlockWe
       const std::string what = strf("layer '%s.%s'", cross_module_name(spec.direction), cross_linear_slot_name(slot));
       const LayerShape want = expected_shape(slot, cross_dims, spec.query_width, spec.key_width);
       if (Status s = cross.prefetch_layer(
-              spec.into->linears[i], what, want.out, want.in, [&] { return cross_weights.linear_quantized(spec.direction, slot); },
+              spec.into->linears[i], what, want.out, want.in, [&] { return cross_weights.linear_blockquant(spec.direction, slot); },
+              [&] { return cross_weights.linear_quantized(spec.direction, slot); },
               [&] { return cross_weights.linear_encoded(spec.direction, slot, act); }, after_mark);
           !s.ok()) {
         return s;

@@ -12,6 +12,16 @@ zethus_add_test(formats_test
     SOURCES formats/formats_test.cpp
     LIBS zethus_formats)
 
+# The GGUF reader and the ggml-exact Q6_K dequantizer: synthetic files, a hostile-header corpus, a
+# per-position oracle written independently of the production loop, and the real uncensored
+# checkpoint when it is present (skipped without it). Host code only.
+zethus_add_test(gguf_test
+    SOURCES formats/gguf_test.cpp
+    LIBS zethus_formats
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 900)
+
 zethus_add_test(models_test
     SOURCES models/models_test.cpp
     LIBS zethus_models)
@@ -110,6 +120,23 @@ zethus_add_test(ltx25_pipeline_test
     DEPENDS zethus_backend_mock
     TIMEOUT 600)
 
+# The uncensored family end to end on the device: the real GGUF transformer and companions through
+# the pipeline runner twice, byte-identical stage latents the gate. Skipped without the files or a
+# HIP plugin; run under the GPU lease. Registered on host-only builds too (the skip is runtime, not
+# registration), so the dependency on the plugin exists only where the plugin does.
+set(Z153_UNCENSORED_DEPS zethus_ltx25 zethus_models)
+if(TARGET zethus_backend_hip)
+  list(APPEND Z153_UNCENSORED_DEPS zethus_backend_hip)
+endif()
+zethus_add_test(ltx25_uncensored_pipeline_test
+    SOURCES core/ltx25_uncensored_pipeline_test.cpp
+    LIBS zethus_ltx25 zethus_models
+    DEPENDS ${Z153_UNCENSORED_DEPS}
+    GPU
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 1800)
+
 # The engine's failure paths: the mock's fault injectors are listed only when ZETHUS_MOCK_FAULTS=1, which that
 # test program sets before anything loads the plugin, so it is a program of its own.
 zethus_add_test(ipc_engine_fault_test
@@ -189,6 +216,13 @@ zethus_add_test(vsa_select_test
 # fused multiply-add. CPU only, no plugin, no lease.
 zethus_add_test(convert_rows_test
     SOURCES backends/convert_rows_test.cpp
+    LIBS zethus_backend_kit)
+
+# DEQUANT_Q6_K (ABI 1.15), the decode of a GGUF Q6_K weight: the descriptor rules, the buffer list, and the host reference
+# held to the ggml definition written again per output position, over whole rows and over a run of rows. CPU only, no
+# plugin, no lease.
+zethus_add_test(dequant_q6_k_test
+    SOURCES backends/dequant_q6_k_test.cpp
     LIBS zethus_backend_kit)
 
 # The conformance suite against the host-only mock plugin, on every build and every machine.
@@ -290,6 +324,26 @@ if(ZETHUS_ENABLE_HIP)
   # embeddings into the residual stream, the head's rows into float32). Skipped (exit 77) unless the lease-gated runner holds the lease.
   zethus_add_test(hip_convert_rows_test
       SOURCES backends/hip_convert_rows_test.cpp
+      LIBS zethus_backend_host zethus_formats
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 900)
+
+  # DEQUANT_Q6_K (ABI 1.15) on the card, held to the host reference (formats/gguf's dequantizer) to the bit: block, layer and
+  # LTX-layer shapes in F32 and BF16, tensors at odd offsets with guard bytes, the F16 result refused as Unsupported, and what
+  # decoding an LTX layer's width costs. Skipped (exit 77) unless the lease-gated runner holds the lease.
+  zethus_add_test(hip_dequant_q6_k_test
+      SOURCES backends/hip_dequant_q6_k_test.cpp
+      LIBS zethus_backend_host zethus_formats
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 900)
+
+  # What the bf16 GEMM reaches at the LTX 2.5 block's shapes (312 and 1,248 tokens) and what one
+  # block of Q6_K weights costs to upload: a table, no assertions. Skipped (exit 77) unless the
+  # lease-gated runner holds the lease.
+  zethus_add_test(hip_ltx_gemm_bench_test
+      SOURCES backends/hip_ltx_gemm_bench_test.cpp
       LIBS zethus_backend_host zethus_formats
       DEPENDS zethus_backend_hip
       GPU
@@ -554,6 +608,19 @@ endif()
 # block written in the test. No checkpoint needed.
 zethus_add_test(ltx25_block_test
     SOURCES models/ltx25_block_test.cpp
+    LIBS zethus_ltx25
+    DEPENDS zethus_backend_mock)
+
+# Q6_K layers through a block (StageOps' BlockQuant refill and standby) against the host decode of the same blocks.
+zethus_add_test(ltx25_blockquant_test
+    SOURCES models/ltx25_blockquant_test.cpp
+    LIBS zethus_ltx25
+    DEPENDS zethus_backend_mock)
+
+# The GGUF block source (GgufBlockSource) on a synthetic GGUF the test writes: a Q6_K layer decoded, encoded and as the
+# blocks the file stores, a float layer, the vectors, the audio prefix and the refusals. No checkpoint, no GPU.
+zethus_add_test(gguf_weights_test
+    SOURCES models/gguf_weights_test.cpp
     LIBS zethus_ltx25
     DEPENDS zethus_backend_mock)
 

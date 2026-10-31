@@ -92,7 +92,8 @@ bool is_fasth3_family(std::string_view family) { return models::canonical_family
 bool is_h3_family(std::string_view family) { return models::canonical_family(family) == "h3_fl2va" || is_fasth3_family(family); }
 
 bool has_native_pipeline(std::string_view family) {
-  return models::canonical_family(family) == "ltx25_distilled" || is_h3_family(family);
+  const std::string_view canonical = models::canonical_family(family);
+  return canonical == "ltx25_distilled" || canonical == "ltx25_uncensored" || is_h3_family(family);
 }
 
 // What `auto` is for a family whose manifest declares attention modes and no dense one: FastH3 Omni lists only "vsa", its dense flash is

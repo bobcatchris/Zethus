@@ -10,7 +10,7 @@
 #define ZT_ABI_ASSERT(cond) _Static_assert(cond, #cond)
 
 ZT_ABI_ASSERT(sizeof(void*) == 8);
-ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 14u);
+ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 15u);
 
 ZT_ABI_ASSERT(sizeof(zethus_error) == 320);
 ZT_ABI_ASSERT(offsetof(zethus_error, status) == 4);
@@ -184,6 +184,10 @@ ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
    no field, no layout and no table entry moved ---- */
 ZT_ABI_ASSERT(ZETHUS_OP_CONVERT_ROWS == 30 && ZETHUS_OP_CONVERT_ROWS == ZETHUS_OP_VSA_SELECT + 1);
 ZT_ABI_ASSERT(ZETHUS_CONVERT_AFFINE == (1u << 0));
+
+/* ---- 1.15 additions: DEQUANT_Q6_K takes the kind after CONVERT_ROWS and no flag; it reads the 1.1 fields (rows, cols,
+   dtype), so no field, no layout and no table entry moved ---- */
+ZT_ABI_ASSERT(ZETHUS_OP_DEQUANT_Q6_K == 31 && ZETHUS_OP_DEQUANT_Q6_K == ZETHUS_OP_CONVERT_ROWS + 1);
 ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 18 * 8);
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 

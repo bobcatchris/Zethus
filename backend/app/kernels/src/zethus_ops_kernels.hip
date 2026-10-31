@@ -439,6 +439,91 @@ __device__ __forceinline__ void dequant_int8(const void* q, const void* scale, v
   }
 }
 
+// The fp16 of a Q6_K block's scale, widened to float32 (the host reference's f16_to_f32, subnormals included).
+__device__ __forceinline__ float q6k_f16_to_f32(uint16_t h) {
+  const uint32_t sign = (static_cast<uint32_t>(h) & 0x8000u) << 16;
+  uint32_t exp = (static_cast<uint32_t>(h) >> 10) & 0x1fu;
+  uint32_t mant = static_cast<uint32_t>(h) & 0x3ffu;
+  uint32_t bits = 0;
+  if (exp == 0) {
+    if (mant == 0) {
+      bits = sign;
+    } else {
+      exp = 127 - 15 + 1;
+      while ((mant & 0x400u) == 0) {
+        mant <<= 1;
+        --exp;
+      }
+      mant &= 0x3ffu;
+      bits = sign | (exp << 23) | (mant << 13);
+    }
+  } else if (exp == 31) {
+    bits = sign | 0x7f800000u | (mant << 13);
+  } else {
+    bits = sign | ((exp + 112u) << 23) | (mant << 13);
+  }
+  return __uint_as_float(bits);
+}
+
+// ABI 1.15, DEQUANT_Q6_K: out[r, c] = (d * sc) * (q - 32) over the 210-byte blocks of 256 weights a GGUF file stores. For an
+// output position in a block (after the ggml layout): the half (0..1), the 32-wide section (0..3) and the lane l (0..31) pick
+// the ql byte ((low, low, high, high) nibbles of the (first, second, first, second) 32-byte ql runs), the qh bit pair (shifts
+// 0, 2, 4, 6) and the scale (base + 0, 2, 4, 6, stepping every 16 lanes). Two float32 multiplications in the order the header
+// gives, nothing to be fused into, and the store rounds to the output type: the bit pattern the host's decode of the same
+// bytes gives (the tests hold it to that).
+//
+// Where the result's address allows it a thread takes four consecutive outputs of one block (they share a scale, read four
+// ql and four qh bytes, and go out as one quad store, the CONVERT_ROWS path); otherwise one output at a time. Either way the
+// indexing is shifts, and the 210-byte blocks are read as bytes (a block's address is a multiple of 210, aligned to nothing).
+template <class A>
+__device__ __forceinline__ float dequant_q6_k_value(const uint8_t* block, uint32_t half, uint32_t section, uint32_t l, float d) {
+  const uint8_t ql_byte = block[half * 64 + l + ((section & 1u) != 0u ? 32u : 0u)];
+  const uint32_t nibble = section >= 2u ? (ql_byte >> 4) : (ql_byte & 0x0fu);
+  const uint32_t high = (block[128 + half * 32 + l] >> (section * 2u)) & 0x03u;
+  const int32_t q = static_cast<int32_t>(nibble | (high << 4));
+  const float sc = static_cast<float>(static_cast<int8_t>(block[192 + half * 8 + (l >> 4) + section * 2]));
+  return (d * sc) * static_cast<float>(q - 32);
+}
+
+template <class A>
+__device__ __forceinline__ float dequant_q6_k_scale(const uint8_t* block) {
+  const uint16_t d_bits = static_cast<uint16_t>(block[208]) | (static_cast<uint16_t>(block[209]) << 8);
+  return q6k_f16_to_f32(d_bits);
+}
+
+template <class A>
+__device__ __forceinline__ void dequant_q6_k(const void* blocks, void* out, uint32_t rows, uint32_t cols) {
+  const uint8_t* source = static_cast<const uint8_t*>(blocks);
+  const uint32_t total_blocks = rows * (cols / 256);  // fits: the runner refused a tensor of more than 2^31 - 1 elements
+  const uint32_t stride = gridDim.x * kThreads;
+  if ((reinterpret_cast<uintptr_t>(out) & 15u) == 0u) {
+    // A thread takes outputs [4t, 4t + 4) of a block: 64 threads a block, quad index by shifts alone.
+    const uint32_t quads = total_blocks * 64u;
+    for (uint32_t quad = blockIdx.x * kThreads + threadIdx.x; quad < quads; quad += stride) {
+      const uint8_t* block = source + static_cast<uint64_t>(quad >> 6) * 210u;
+      const uint32_t t = quad & 63u;
+      const uint32_t position = t * 4u;
+      const uint32_t half = position >> 7;
+      const uint32_t section = (position & 127u) >> 5;
+      const uint32_t l = position & 31u;
+      const float d = dequant_q6_k_scale<A>(block);
+      const uint32_t at = (quad >> 6) * 256u + position;
+      A::store_quad(out, at, A::round(dequant_q6_k_value<A>(block, half, section, l, d)),
+                    A::round(dequant_q6_k_value<A>(block, half, section, l + 1, d)),
+                    A::round(dequant_q6_k_value<A>(block, half, section, l + 2, d)),
+                    A::round(dequant_q6_k_value<A>(block, half, section, l + 3, d)));
+    }
+    return;
+  }
+  const uint32_t count = total_blocks * 256u;
+  for (uint32_t i = blockIdx.x * kThreads + threadIdx.x; i < count; i += stride) {
+    const uint8_t* block = source + static_cast<uint64_t>(i >> 8) * 210u;
+    const uint32_t position = i & 255u;
+    const float d = dequant_q6_k_scale<A>(block);
+    A::store(out, i, dequant_q6_k_value<A>(block, position >> 7, (position & 127u) >> 5, position & 31u, d));
+  }
+}
+
 // ABI 1.9, DEQUANT_ACC: out[r, c] = (float(acc[r, c]) * row_scale[r]) * col_scale[c]. One block per row, as DEQUANT_INT8 (the row's scale
 // is one load, the column scales are read by every row and stay in the cache). Two float32 multiplications in the order the header gives and
 // nothing to be fused into; the store rounds to the output type. The integer-to-float conversion is to nearest even, as the host's.
@@ -868,6 +953,16 @@ ZETHUS_LOG(BF16, bf16)
 
 ZETHUS_DEQUANT_INT8(F32, f32)
 ZETHUS_DEQUANT_INT8(BF16, bf16)
+
+// ABI 1.15: DEQUANT_Q6_K. The blocks are bytes (the last name position, as for the operations that take no vector); the result is
+// F32 or BF16.
+#define ZETHUS_DEQUANT_Q6_K(A, an)                                                                                         \
+  ZETHUS_KERNEL void zethus_dequant_q6_k_##an##_f32(const void* blocks, void* out, uint32_t rows, uint32_t cols) {         \
+    dequant_q6_k<A>(blocks, out, rows, cols);                                                                              \
+  }
+
+ZETHUS_DEQUANT_Q6_K(F32, f32)
+ZETHUS_DEQUANT_Q6_K(BF16, bf16)
 
 // ABI 1.9: DEQUANT_ACC (float32 scales, the result F32 or BF16).
 #define ZETHUS_DEQUANT_ACC(A, an)                                                                                          \

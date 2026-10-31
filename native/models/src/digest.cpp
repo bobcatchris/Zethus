@@ -48,6 +48,60 @@ std::string binding_table_digest(const BindingSet& bindings, const SafetensorsIn
   return digest_hex(h.finish());
 }
 
+std::string gguf_tensor_table_digest(const GgufIndex& index) {
+  std::vector<const GgufTensorInfo*> sorted;
+  sorted.reserve(index.tensors.size());
+  for (const GgufTensorInfo& t : index.tensors) sorted.push_back(&t);
+  std::sort(sorted.begin(), sorted.end(), [](const GgufTensorInfo* a, const GgufTensorInfo* b) { return a->name < b->name; });
+
+  Sha256 h;
+  for (const GgufTensorInfo* t : sorted) {
+    h.update_u32_le(static_cast<std::uint32_t>(t->name.size()));
+    put_text(h, t->name);
+    const std::string dtype = gguf_type_name(static_cast<std::uint32_t>(t->type));
+    h.update_u8(static_cast<std::uint8_t>(dtype.size()));
+    put_text(h, dtype);
+    h.update_u8(static_cast<std::uint8_t>(t->rank));
+    for (std::uint32_t d = 0; d < t->rank; ++d) h.update_u64_le(t->row_major_dim(d));
+    h.update_u64_le(t->nbytes);
+  }
+  return digest_hex(h.finish());
+}
+
+namespace {
+
+// The tensors of a GGUF transformer the loader does not bind: the two embeddings connectors the
+// file embeds, which the family loads from their own int8 ConvRot files.
+bool gguf_tensor_skipped(const GgufTensorInfo& t) {
+  return t.name.starts_with("video_embeddings_connector.") || t.name.starts_with("audio_embeddings_connector.");
+}
+
+}  // namespace
+
+std::string gguf_binding_table_digest(const GgufIndex& index, std::uint32_t& binding_count, std::uint32_t& skipped) {
+  std::vector<const GgufTensorInfo*> bound;
+  bound.reserve(index.tensors.size());
+  skipped = 0;
+  for (const GgufTensorInfo& t : index.tensors) {
+    if (gguf_tensor_skipped(t)) {
+      ++skipped;
+    } else {
+      bound.push_back(&t);
+    }
+  }
+  std::sort(bound.begin(), bound.end(), [](const GgufTensorInfo* a, const GgufTensorInfo* b) { return a->name < b->name; });
+  binding_count = static_cast<std::uint32_t>(bound.size());
+
+  Sha256 h;
+  for (const GgufTensorInfo* t : bound) {
+    h.update_u32_le(static_cast<std::uint32_t>(t->name.size()));
+    put_text(h, t->name);
+    h.update_u32_le(static_cast<std::uint32_t>(t->name.size()));
+    put_text(h, t->name);
+  }
+  return digest_hex(h.finish());
+}
+
 Result<std::string> file_digest(const std::filesystem::path& path, const ProgressFn& progress) {
   std::error_code ec;
   const std::uintmax_t size = std::filesystem::file_size(path, ec);

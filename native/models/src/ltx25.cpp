@@ -121,6 +121,26 @@ std::span<const ComponentSpec> components() noexcept { return kComponents; }
 
 std::span<const FileSpec> distilled_files() noexcept { return kDistilledFiles; }
 
+constexpr std::array<FileSpec, 10> kUncensoredFiles{{
+    {"transformer", "ltx_video/ltx_2_5/ltx25_uncensored_v1.1-Q6_K.gguf"},
+    {"video_vae", "ltx_video/ltx_2_5/ltx-2.5-22b_video_vae_bf16.safetensors"},
+    {"audio_vae", "ltx_video/ltx_2_5/ltx-2.5-22b_audio_vae_bf16.safetensors"},
+    {"vocoder", "ltx_video/ltx_2_5/ltx-2.5-22b_vocoder_bf16.safetensors"},
+    {"text_embedding_projection", "ltx_video/ltx_2_5/ltx-2.5-22b_text_embedding_projection_bf16.safetensors"},
+    {"video_connector", "ltx_video/ltx_2_5/ltx-2.5-22b_video_embeddings_connector_int8_convrot.safetensors"},
+    {"audio_connector", "ltx_video/ltx_2_5/ltx-2.5-22b_audio_embeddings_connector_int8_convrot.safetensors"},
+    {"spatial_upscaler", "ltx_video/upscalers/ltx-2.5-spatial-upscaler-x2-1.0_bf16.safetensors"},
+    {"temporal_upscaler", "ltx_video/upscalers/ltx-2.5-temporal-upscaler-x2-1.0_bf16.safetensors"},
+    {"text_encoder", "encoders/gemma4-12b-ltx-v1/gemma4-12b-ltx-v1_int8_convrot.safetensors"},
+}};
+
+std::span<const FileSpec> uncensored_files() noexcept { return kUncensoredFiles; }
+
+const KeyRule& gguf_transformer_rule() {
+  static const KeyRule rule = KeyRule::identity("GGUF_LTXV_IDENTITY");
+  return rule;
+}
+
 const ComponentSpec* find_component(std::string_view id) noexcept {
   for (const ComponentSpec& c : kComponents) {
     if (c.id == id) return &c;

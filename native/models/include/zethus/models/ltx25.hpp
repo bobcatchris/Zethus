@@ -47,7 +47,17 @@ struct FileSpec {
 };
 std::span<const FileSpec> distilled_files() noexcept;
 
+// The LTX 2.5 uncensored family: the same companion files as the distilled set, with the transformer
+// carried by one GGUF file (Q6_K) instead of the int8 ConvRot safetensors. The GGUF names are the
+// model's own (no prefix map is applied and nothing is renamed), and the file's embedded
+// video/audio embeddings connector tensors are not bound: the family loads the separate connector
+// files, as the reference recipe does.
+std::span<const FileSpec> uncensored_files() noexcept;
+
 // Built once; the reference is valid for the life of the program.
 const KeyRule& rule_for(Component c);
+// The GGUF transformer's key rule: identity. It exists so a manifest can name the binding the
+// loader applies (every tensor under its own name, the embedded connectors skipped).
+const KeyRule& gguf_transformer_rule();
 
 }  // namespace zethus::models::ltx25

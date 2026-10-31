@@ -17,6 +17,7 @@
 #include <functional>
 #include <string>
 
+#include "zethus/formats/gguf.hpp"
 #include "zethus/formats/safetensors.hpp"
 #include "zethus/models/binding.hpp"
 #include "zethus/runtime/result.hpp"
@@ -25,6 +26,14 @@ namespace zethus::models {
 
 std::string tensor_table_digest(const SafetensorsIndex& index);
 std::string binding_table_digest(const BindingSet& bindings, const SafetensorsIndex& index);
+
+// The GGUF twins. The tensor table digest follows the same byte layout, with the ggml type name
+// where the dtype name goes and the dimensions in row-major order (the order the loader reads
+// them; a GGUF header stores them fastest-first). The binding is the identity binding the GGUF
+// loader applies: every tensor under its own name, except the ones `skipped` counts (the
+// embeddings connectors embedded in the file, which the family loads from their own files).
+std::string gguf_tensor_table_digest(const GgufIndex& index);
+std::string gguf_binding_table_digest(const GgufIndex& index, std::uint32_t& binding_count, std::uint32_t& skipped);
 
 // progress is called with (bytes hashed so far, total bytes) after every block; it may be empty.
 using ProgressFn = std::function<void(std::uint64_t done, std::uint64_t total)>;

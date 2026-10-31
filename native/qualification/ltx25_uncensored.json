@@ -1,0 +1,11 @@
+{
+  "schema": "zethus.qualification/1",
+  "family": "ltx25_uncensored",
+  "state": "e2e_verified",
+  "backend": "hip",
+  "cell": "windows+gfx1100",
+  "receipts": [
+    "outputs/receipts/20261030_gguf_uncensored_perf.json"
+  ],
+  "note": "Direct drive on the HIP core: the real GGUF transformer (Q6_K decoded on the device through DEQUANT_Q6_K, ABI 1.15) and its companion files run the two-stage pipeline at 832x480 requested (832x512 as rounded, the legacy geometry) for 17 frames, seven times in one process, with byte-identical stage-1 and stage-2 latents on every run, a muxed clip each time, and a sampled device peak of 17,418 MB against the 20,876 MB cap. Warm denoise is 13 to 16 s against the legacy route's 46.9 s, but the measured sets' coefficient of variation (7% and 32% on a thermally soaked desktop) does not meet the 3% bar a speed claim needs, so no performance_qualified claim is made and the gateway route entry stays at build_verified: the hybrid proof through the gateway (its own text pre-stage, shared-memory spill accounting, the sub-250 ms cancel) is still owed before production traffic moves. To withdraw the claim, set state to build_verified."
+}

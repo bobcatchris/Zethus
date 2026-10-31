@@ -424,7 +424,9 @@ Ltx25PipelineRunner::Ltx25PipelineRunner(Ltx25PipelineRunner&&) noexcept = defau
 Ltx25PipelineRunner::~Ltx25PipelineRunner() = default;
 
 struct Ltx25PipelineRunner::Owned {
-  SafetensorsFile transformer;
+  std::optional<SafetensorsFile> transformer;
+  // The transformer as a GGUF file (the uncensored family): present instead of `transformer`, never both.
+  std::optional<GgufFile> transformer_gguf;
   SafetensorsFile text_projection;
   SafetensorsFile video_connector;
   SafetensorsFile audio_connector;
@@ -432,7 +434,8 @@ struct Ltx25PipelineRunner::Owned {
   SafetensorsFile video_vae;
   SafetensorsFile audio_vae;
   SafetensorsFile vocoder;
-  CheckpointJointSource joint;
+  std::optional<CheckpointJointSource> joint;
+  std::optional<GgufJointSource> joint_gguf;
   CheckpointConnectorSource video_connector_src;
   CheckpointConnectorSource audio_connector_src;
   CheckpointUpscalerSource upscaler_src;
@@ -448,16 +451,44 @@ struct Ltx25PipelineRunner::Owned {
       : transformer(std::move(transformer_file)), text_projection(std::move(projection_file)),
         video_connector(std::move(video_connector_file)), audio_connector(std::move(audio_connector_file)),
         spatial_upscaler(std::move(upscaler_file)), video_vae(std::move(video_vae_file)),
-        audio_vae(std::move(audio_vae_file)), vocoder(std::move(vocoder_file)), joint(transformer),
+        audio_vae(std::move(audio_vae_file)), vocoder(std::move(vocoder_file)), joint(*transformer),
         video_connector_src(video_connector, Stream::Video), audio_connector_src(audio_connector, Stream::Audio),
         upscaler_src(spatial_upscaler), video_vae_src(video_vae), audio_vae_src(audio_vae), vocoder_src(vocoder) {}
+
+  Owned(GgufFile transformer_file, SafetensorsFile projection_file, SafetensorsFile video_connector_file,
+        SafetensorsFile audio_connector_file, SafetensorsFile upscaler_file, SafetensorsFile video_vae_file,
+        SafetensorsFile audio_vae_file, SafetensorsFile vocoder_file)
+      : transformer_gguf(std::move(transformer_file)), text_projection(std::move(projection_file)),
+        video_connector(std::move(video_connector_file)), audio_connector(std::move(audio_connector_file)),
+        spatial_upscaler(std::move(upscaler_file)), video_vae(std::move(video_vae_file)),
+        audio_vae(std::move(audio_vae_file)), vocoder(std::move(vocoder_file)), joint_gguf(*transformer_gguf),
+        video_connector_src(video_connector, Stream::Video), audio_connector_src(audio_connector, Stream::Audio),
+        upscaler_src(spatial_upscaler), video_vae_src(video_vae), audio_vae_src(audio_vae), vocoder_src(vocoder) {}
+
+  JointModelWeightSource& joint_source() { return joint_gguf ? static_cast<JointModelWeightSource&>(*joint_gguf) : *joint; }
 };
 
 Result<Ltx25PipelineRunner> Ltx25PipelineRunner::from_checkpoints(host::Context& context, PipelineDims dims,
                                                                   const PipelineFiles& files) {
   const auto open = [](const std::filesystem::path& path) { return SafetensorsFile::open(path); };
-  Result<SafetensorsFile> transformer = open(files.transformer);
-  if (!transformer) return std::move(transformer).take_error();
+  // The transformer is the one component two families carry differently: safetensors for the distilled
+  // set, one GGUF file for the uncensored set. The magic decides; the other components are safetensors
+  // either way.
+  const bool transformer_is_gguf = [&files] {
+    std::ifstream in(files.transformer, std::ios::binary);
+    char magic[4] = {};
+    in.read(magic, 4);
+    return in.gcount() == 4 && std::string_view(magic, 4) == "GGUF";
+  }();
+  std::optional<Result<SafetensorsFile>> transformer_st;
+  std::optional<Result<GgufFile>> transformer_gguf;
+  if (transformer_is_gguf) {
+    transformer_gguf = GgufFile::open(files.transformer);
+    if (!*transformer_gguf) return std::move(*transformer_gguf).take_error();
+  } else {
+    transformer_st = open(files.transformer);
+    if (!*transformer_st) return std::move(*transformer_st).take_error();
+  }
   Result<SafetensorsFile> projection = open(files.text_projection);
   if (!projection) return std::move(projection).take_error();
   Result<SafetensorsFile> video_connector = open(files.video_connector);
@@ -472,10 +503,15 @@ Result<Ltx25PipelineRunner> Ltx25PipelineRunner::from_checkpoints(host::Context&
   if (!audio_vae) return std::move(audio_vae).take_error();
   Result<SafetensorsFile> vocoder = open(files.vocoder);
   if (!vocoder) return std::move(vocoder).take_error();
-  auto owned = std::make_unique<Owned>(std::move(transformer).value(), std::move(projection).value(),
-                                       std::move(video_connector).value(), std::move(audio_connector).value(),
-                                       std::move(upscaler).value(), std::move(video_vae).value(),
-                                       std::move(audio_vae).value(), std::move(vocoder).value());
+  auto owned = transformer_gguf
+                   ? std::make_unique<Owned>(std::move(*transformer_gguf).value(), std::move(projection).value(),
+                                             std::move(video_connector).value(), std::move(audio_connector).value(),
+                                             std::move(upscaler).value(), std::move(video_vae).value(),
+                                             std::move(audio_vae).value(), std::move(vocoder).value())
+                   : std::make_unique<Owned>(std::move(*transformer_st).value(), std::move(projection).value(),
+                                             std::move(video_connector).value(), std::move(audio_connector).value(),
+                                             std::move(upscaler).value(), std::move(video_vae).value(),
+                                             std::move(audio_vae).value(), std::move(vocoder).value());
   Result<std::vector<float>> std_of_means = owned->video_vae_src.statistic(VaeStatistic::StdOfMeans);
   if (!std_of_means) return std::move(std_of_means).take_error();
   Result<std::vector<float>> mean_of_means = owned->video_vae_src.statistic(VaeStatistic::MeanOfMeans);
@@ -484,7 +520,7 @@ Result<Ltx25PipelineRunner> Ltx25PipelineRunner::from_checkpoints(host::Context&
   owned->encoder_mean = std::move(mean_of_means).value();
 
   PipelineWeights weights;
-  weights.joint = &owned->joint;
+  weights.joint = &owned->joint_source();
   weights.text_projection_file = &owned->text_projection;
   weights.video_connector = &owned->video_connector_src;
   weights.audio_connector = &owned->audio_connector_src;
@@ -531,9 +567,15 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   if (job.stage_1_sigmas.size() < 2 || job.stage_2_sigmas.size() < 2) {
     return make_error(Errc::InvalidArgument, "a sigma schedule needs at least two values");
   }
-  if (job.width == 0 || job.height == 0 || job.width % (2 * kSpaceScale) != 0 || job.height % (2 * kSpaceScale) != 0) {
-    return make_error(Errc::InvalidArgument, "the output size must be divisible by 64 on both axes");
+  if (job.width == 0 || job.height == 0) {
+    return make_error(Errc::InvalidArgument, "the job names no output size");
   }
+  // The output size the phases run at: the requested size rounded up to a multiple of 64 on both
+  // axes, as the reference pipeline rounds it (ltx2.py's spatial rounding), so a size the legacy
+  // route accepts is not refused here. The media the job writes is the rounded size.
+  const auto round_up_64 = [](std::uint32_t v) { return (v + 63) / 64 * 64; };
+  const std::uint32_t width = round_up_64(job.width);
+  const std::uint32_t height = round_up_64(job.height);
   if (job.frames == 0 || job.fps <= 0.0) return make_error(Errc::InvalidArgument, "the job names no frames or frame rate");
   if (dims_.upscaler.in_channels != latent_channels || dims_.video_decoder.latent_channels != latent_channels ||
       weights_.encoder_std.size() != latent_channels || weights_.encoder_mean.size() != latent_channels) {
@@ -544,7 +586,7 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   }
 
   const std::uint32_t latent_frames = (job.frames - 1) / kTimeScale + 1;
-  const std::uint32_t h2 = job.height / kSpaceScale, w2 = job.width / kSpaceScale;
+  const std::uint32_t h2 = height / kSpaceScale, w2 = width / kSpaceScale;
   const std::uint32_t h1 = h2 / 2, w1 = w2 / 2;
   const std::uint32_t audio_frames = audio_latent_frames(job.frames, job.fps);
   const std::uint32_t video_tokens_1 = latent_frames * h1 * w1;

@@ -9,6 +9,7 @@
 #include <iterator>
 #include <system_error>
 
+#include "zethus/formats/gguf.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/formats/safetensors.hpp"
 #include "zethus/models/binding.hpp"
@@ -474,8 +475,50 @@ const std::string* embedded_config(const SafetensorsIndex& index) {
 
 }  // namespace
 
+namespace {
+
+// A component file carried as GGUF (the uncensored family's transformer): measured from the GGUF
+// header. The binding is the identity the loader applies, so the rule is not consulted for names;
+// it names the component in the manifest as it does for a safetensors component.
+Result<ManifestComponent> measure_component_gguf(std::string_view id, std::string_view relative_path, const fs::path& file,
+                                                 const KeyRule& rule, bool with_file_digest, const ProgressFn& progress) {
+  Result<GgufFile> opened = GgufFile::open(file);
+  if (!opened) return std::move(opened).take_error();
+  const GgufIndex& index = opened->index();
+
+  ManifestComponent c;
+  c.id = std::string(id);
+  c.path = std::string(relative_path);
+  c.rule = rule.name();
+  c.file_size = index.file_size;
+  c.tensor_count = static_cast<std::uint32_t>(index.tensors.size());
+  c.tensor_table_sha256 = gguf_tensor_table_digest(index);
+  c.binding_table_sha256 = gguf_binding_table_digest(index, c.binding_count, c.skipped);
+  c.passthrough = false;
+  if (const std::optional<std::string_view> config = index.metadata_string("config")) {
+    c.config_sha256 = sha256_hex(*config);
+  }
+
+  if (with_file_digest) {
+    Result<std::string> d = file_digest(file, progress);
+    if (!d) return std::move(d).take_error();
+    c.file_sha256 = std::move(d).value();
+  }
+  return c;
+}
+
+bool file_starts_with_gguf(const fs::path& file) {
+  std::ifstream in(file, std::ios::binary);
+  char magic[4] = {};
+  in.read(magic, 4);
+  return in.gcount() == 4 && std::string_view(magic, 4) == "GGUF";
+}
+
+}  // namespace
+
 Result<ManifestComponent> measure_component(std::string_view id, std::string_view relative_path, const fs::path& file,
                                             const KeyRule& rule, bool with_file_digest, const ProgressFn& progress) {
+  if (file_starts_with_gguf(file)) return measure_component_gguf(id, relative_path, file, rule, with_file_digest, progress);
   Result<SafetensorsFile> opened = SafetensorsFile::open(file);
   if (!opened) return std::move(opened).take_error();
   const SafetensorsIndex& index = opened->index();
@@ -606,6 +649,22 @@ ManifestFamilyFields ltx25_distilled_family_fields() {
                         "ltx25_video_vae", "ltx25_audio_vae"};
   f.attention_modes = {"sdpa"};
   f.cache_modes = {"none"};
+  return f;
+}
+
+// The uncensored family's section 7.3 declarations: the distilled pipeline's schedule and rates (the
+// checkpoint is a distilled one, and the reference recipe runs the distilled solver), with the
+// transformer carried as Q6_K in a GGUF file. The pipeline needs DEQUANT_Q6_K, so the minimum ABI is
+// 1.15. golden_workloads is empty: the family has no goldens of its own yet, and naming the distilled
+// ones would promise checks that have never run against this checkpoint.
+ManifestFamilyFields ltx25_uncensored_family_fields() {
+  ManifestFamilyFields f = ltx25_distilled_family_fields();
+  for (auto& [id, spec] : f.quant) {
+    if (id == "transformer") spec = "q6_k_gguf";
+  }
+  f.min_abi = "1.15";
+  f.backend_capabilities.push_back("op.dequant_q6_k");
+  f.golden_workloads = {};
   return f;
 }
 
@@ -742,6 +801,25 @@ std::vector<FamilyComponent> ltx25_component_list() {
   return out;
 }
 
+FileList ltx25_uncensored_file_list() {
+  FileList out;
+  for (const ltx25::FileSpec& f : ltx25::uncensored_files()) out.emplace_back(f.id, f.path);
+  return out;
+}
+
+const KeyRule* ltx25_uncensored_rule(std::string_view id) {
+  if (id == "transformer") return &ltx25::gguf_transformer_rule();
+  return ltx25_rule(id);
+}
+
+std::vector<FamilyComponent> ltx25_uncensored_component_list() {
+  std::vector<FamilyComponent> out = ltx25_component_list();
+  for (FamilyComponent& c : out) {
+    if (c.id == "transformer") c.rule = "GGUF identity (names are the model's own; the embedded connectors are not bound)";
+  }
+  return out;
+}
+
 FileList h3_file_list() {
   FileList out;
   for (const h3::FileSpec& f : h3::fl2va_files()) out.emplace_back(f.id, f.path);
@@ -778,13 +856,15 @@ std::vector<FamilyComponent> h3_fasth3_component_list() {
   return out;
 }
 
-constexpr std::array<std::string_view, 3> kKnownFamilies = {"ltx25_distilled", "h3_fl2va", "h3_fasth3_omni"};
+constexpr std::array<std::string_view, 4> kKnownFamilies = {"ltx25_distilled", "h3_fl2va", "h3_fasth3_omni", "ltx25_uncensored"};
 
 const FamilyKit* kit_for(std::string_view family) {
-  static const std::array<FamilyKit, 3> kits{{
+  static const std::array<FamilyKit, 4> kits{{
       {kKnownFamilies[0], &ltx25_distilled_family_fields, &ltx25_file_list, &ltx25_rule, &ltx25_component_list},
       {kKnownFamilies[1], &h3_fl2va_family_fields, &h3_file_list, &h3_rule, &h3_component_list},
       {kKnownFamilies[2], &h3_fasth3_omni_family_fields, &h3_fasth3_file_list, &h3_fasth3_rule, &h3_fasth3_component_list},
+      {kKnownFamilies[3], &ltx25_uncensored_family_fields, &ltx25_uncensored_file_list, &ltx25_uncensored_rule,
+       &ltx25_uncensored_component_list},
   }};
   const std::string_view key = canonical_family(family);
   for (const FamilyKit& kit : kits) {
@@ -845,6 +925,10 @@ Result<Manifest> seed_manifest(std::string_view family, const fs::path& root, bo
 
 Result<Manifest> seed_ltx25_distilled(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
   return seed_manifest("ltx25_distilled", root, with_file_digest, progress);
+}
+
+Result<Manifest> seed_ltx25_uncensored(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {
+  return seed_manifest("ltx25_uncensored", root, with_file_digest, progress);
 }
 
 Result<Manifest> seed_h3_fl2va(const fs::path& root, bool with_file_digest, const ProgressFn& progress) {

@@ -47,11 +47,13 @@ struct LinearDevice {
   // DEQUANT_INT8 forms the weight in `weight` from them when the layer is activated; any other layer waits as the weight itself (Encoded), in
   // the activation type, and the buffer is swapped with `weight`. Either way the biases are swapped with the layer's.
   struct Standby {
-    enum class Kind : std::uint8_t { None, Quantized, Encoded };
+    enum class Kind : std::uint8_t { None, Quantized, Encoded, BlockQuant };
     Kind kind{Kind::None};
     std::optional<host::Buffer> q;       // Quantized: the int8 rows, [out, in]
     std::optional<host::Buffer> scale;   // Quantized: their float32 scales, [out]
     std::optional<host::Buffer> weight;  // Encoded: the weight in the activation type, as `weight` holds it
+    std::optional<host::Buffer> blocks;  // BlockQuant (ABI 1.15): the Q6_K blocks, [out, (in / 256) * 210] as bytes
+    std::optional<std::size_t> blocks_cache;  // BlockQuant, when the blocks already sit in the resident cache: its index there
     std::optional<host::Buffer> bias;    // float32, when the layer has a bias
     std::optional<host::Buffer> bias_act;
   } standby{};
@@ -174,9 +176,50 @@ class StageOps {
   Status reload_layer(LinearDevice& device, const std::string& what, std::uint32_t want_out, std::uint32_t want_in,
                       const std::function<Result<QuantizedLinear>()>& quantized, const std::function<Result<EncodedLinear>()>& encoded,
                       WeightDecodeCounts& counts);
+  // The twin of refill_quantized_layer for a layer left as a GGUF file stores it (BlockQuantLinear): the Q6_K blocks go to
+  // the device as they are (210 bytes per 256 weights, no host decode) and one DEQUANT_Q6_K (ABI 1.15) forms the weight in
+  // the activation type, in the weight buffer of the layer it replaces: the same bytes the host decode would have
+  // uploaded. The checks are refill_quantized_layer's. Errc::Unsupported, with nothing written, means the backend has no
+  // such operation for this activation type (it is remembered: the next calls answer at once); the caller decodes on the host.
+  Status refill_blockquant_layer(LinearDevice& device, const std::string& what, const BlockQuantLinear& w, std::uint32_t want_out,
+                                 std::uint32_t want_in);
+  // reload_layer with a GGUF source added: the Q6_K blocks `blockquant` supplies are tried first (on the device, where
+  // the weight decode choice allows), and Errc::Unsupported from them (a layer that is not Q6_K, a source with no blocks)
+  // falls on to reload_layer's int8 and host ways, with the same choice rules.
+  Status reload_layer(LinearDevice& device, const std::string& what, std::uint32_t want_out, std::uint32_t want_in,
+                      const std::function<Result<BlockQuantLinear>()>& blockquant,
+                      const std::function<Result<QuantizedLinear>()>& quantized, const std::function<Result<EncodedLinear>()>& encoded,
+                      WeightDecodeCounts& counts);
   // Whether refill_quantized_layer has found the backend able to decode on the device: unknown until the first layer has tried.
   enum class DeviceDecode : std::uint8_t { Unknown, Yes, No };
   DeviceDecode device_decode{DeviceDecode::Unknown};
+  // The same question for DEQUANT_Q6_K (refill_blockquant_layer, probe_q6k_decode).
+  DeviceDecode q6k_decode{DeviceDecode::Unknown};
+
+  // The resident Q6_K cache: the blocks of the layers this stage has decoded, kept on the device as they are (210 bytes
+  // per 256 weights) so a later forward of the same checkpoint decodes them again without the upload. An entry is
+  // known by the view it came from (the data pointer and size of a view into the mapped GGUF file name one tensor of
+  // one file), entries are never evicted, and the cache grows only while the budget lasts: the device memory that was
+  // free when the cache first filled, less a reserve for the dense weight workspace, the activations and the standby
+  // set (ZETHUS_Q6K_CACHE_MB overrides the budget in MiB, 0 turns the cache off). A layer that does not fit is staged
+  // through the scratch as before, so a small card streams where a large one holds.
+  struct Q6kCacheEntry {
+    const std::byte* data{nullptr};
+    std::size_t size{0};
+    host::Buffer buffer;
+  };
+  std::vector<Q6kCacheEntry> q6k_cache;
+  std::uint64_t q6k_cache_used{0};
+  std::optional<std::uint64_t> q6k_cache_budget;
+  // The cache index of these blocks, when they are already resident.
+  std::optional<std::size_t> q6k_cache_find(std::span<const std::byte> blocks) const;
+  // The buffer to decode these blocks from: the resident copy, made now if the budget has room for it, or nothing
+  // (the caller stages the blocks through the scratch instead). An allocation or upload failure is the caller's error.
+  Result<const host::Buffer*> q6k_cache_stage(std::span<const std::byte> blocks);
+  // The streaming twin: the resident copy is made with the upload queued after `after_mark`, and its index comes
+  // back (nothing, when the budget has no room). An allocation or upload failure is the caller's error.
+  Result<std::optional<std::size_t>> q6k_cache_stage_async(std::span<const std::byte> blocks, std::uint64_t after_mark);
+  std::uint64_t q6k_cache_budget_bytes();
   // The quantized rows and the scales on their way to DEQUANT_INT8, kept between layers and grown to the largest layer seen.
   std::optional<host::Buffer> dequant_q, dequant_scale;
   std::uint64_t dequant_q_bytes{0}, dequant_scale_bytes{0};
@@ -199,7 +242,17 @@ class StageOps {
   // small operation on scratch buffers (whose contents it does not set) when it is not settled yet, and never fails because the operation is
   // missing, only when the scratch cannot be allocated.
   Status probe_device_decode();
+  // Whether the backend has DEQUANT_Q6_K for this stage's activation type, which the Q6_K layers' standby needs: settles
+  // `q6k_decode` with one small operation on scratch buffers when it is not settled yet, and never fails because the
+  // operation is missing, only when the scratch cannot be allocated.
+  Status probe_q6k_decode();
   Status prefetch_layer(LinearDevice& device, const std::string& what, std::uint32_t want_out, std::uint32_t want_in,
+                        const std::function<Result<QuantizedLinear>()>& quantized, const std::function<Result<EncodedLinear>()>& encoded,
+                        std::uint64_t after_mark);
+  // prefetch_layer with a GGUF source added: the Q6_K blocks go up as they are into the standby (DEQUANT_Q6_K forms the
+  // weight at the activation), and Errc::Unsupported from `blockquant` falls on to prefetch_layer's int8 and encoded ways.
+  Status prefetch_layer(LinearDevice& device, const std::string& what, std::uint32_t want_out, std::uint32_t want_in,
+                        const std::function<Result<BlockQuantLinear>()>& blockquant,
                         const std::function<Result<QuantizedLinear>()>& quantized, const std::function<Result<EncodedLinear>()>& encoded,
                         std::uint64_t after_mark);
   Status activate_layer(LinearDevice& device, const std::string& what, WeightDecodeCounts& counts);

@@ -432,6 +432,119 @@ Status StageOps::refill_quantized_layer(LinearDevice& device, const std::string&
   return {};
 }
 
+// The checks a layer left as a GGUF file stores it passes before it goes to the device: the shape the stage needs, the block
+// count, the bias. A GGUF layer has no rotation, so the group is 0.
+static Status check_blockquant_shape(const std::string& what, const BlockQuantLinear& w, std::uint32_t want_out, std::uint32_t want_in) {
+  if (w.out_features != want_out || w.in_features != want_in) {
+    return make_error(Errc::InvalidArgument, strf("%s is [%u, %u], the block's dimensions need [%u, %u]", what.c_str(), w.out_features,
+                                                  w.in_features, want_out, want_in));
+  }
+  const std::uint64_t bytes = static_cast<std::uint64_t>(w.out_features) * (w.in_features / 256) * 210;
+  if (w.in_features % 256 != 0 || w.blocks.size() != bytes) {
+    return make_error(Errc::InvalidArgument, strf("%s holds %llu Q6_K block bytes for [%u, %u], expected %llu", what.c_str(),
+                                                  static_cast<unsigned long long>(w.blocks.size()), w.out_features, w.in_features,
+                                                  static_cast<unsigned long long>(bytes)));
+  }
+  if (!w.bias.empty() && w.bias.size() != w.out_features) {
+    return make_error(Errc::InvalidArgument, strf("%s has %llu bias values, expected %u", what.c_str(),
+                                                  static_cast<unsigned long long>(w.bias.size()), w.out_features));
+  }
+  return {};
+}
+
+std::optional<std::size_t> StageOps::q6k_cache_find(std::span<const std::byte> blocks) const {
+  for (std::size_t i = 0; i < q6k_cache.size(); ++i) {
+    if (q6k_cache[i].data == blocks.data() && q6k_cache[i].size == blocks.size()) return i;
+  }
+  return std::nullopt;
+}
+
+std::uint64_t StageOps::q6k_cache_budget_bytes() {
+  if (!q6k_cache_budget) {
+    // Settled once, when the cache first fills: what the device had free, less the reserve, unless the diagnostic
+    // variable names a budget of its own. A backend that reports no memory leaves the cache off.
+    std::uint64_t budget = 0;
+    if (const char* text = std::getenv("ZETHUS_Q6K_CACHE_MB"); text != nullptr && *text != '\0') {
+      budget = std::strtoull(text, nullptr, 10) << 20;
+    } else if (Result<host::DeviceInfo> info = ctx->info(); info && info.value().free_memory_bytes > 0) {
+      constexpr std::uint64_t kReserveBytes = 3ull << 30;  // the dense weight workspace, activations, standby and heads
+      if (info.value().free_memory_bytes > kReserveBytes) budget = info.value().free_memory_bytes - kReserveBytes;
+    }
+    q6k_cache_budget = budget;
+  }
+  return *q6k_cache_budget;
+}
+
+Result<const host::Buffer*> StageOps::q6k_cache_stage(std::span<const std::byte> blocks) {
+  if (const std::optional<std::size_t> hit = q6k_cache_find(blocks)) return &q6k_cache[*hit].buffer;
+  const std::uint64_t budget = q6k_cache_budget_bytes();
+  if (blocks.size() > budget - std::min(q6k_cache_used, budget)) return nullptr;
+  Result<host::Buffer> made = ctx->allocate(std::max<std::uint64_t>(blocks.size(), 16));
+  if (!made) return std::move(made).take_error();
+  if (Status s = ctx->upload(made.value(), 0, blocks); !s.ok()) return std::move(s).take_error();
+  q6k_cache.push_back(Q6kCacheEntry{blocks.data(), blocks.size(), std::move(made).value()});
+  q6k_cache_used += blocks.size();
+  return &q6k_cache.back().buffer;
+}
+
+Result<std::optional<std::size_t>> StageOps::q6k_cache_stage_async(std::span<const std::byte> blocks, std::uint64_t after_mark) {
+  if (const std::optional<std::size_t> hit = q6k_cache_find(blocks)) return hit;
+  const std::uint64_t budget = q6k_cache_budget_bytes();
+  if (blocks.size() > budget - std::min(q6k_cache_used, budget)) return std::optional<std::size_t>{};
+  Result<host::Buffer> made = ctx->allocate(std::max<std::uint64_t>(blocks.size(), 16));
+  if (!made) return std::move(made).take_error();
+  if (Status s = ctx->upload_async(made.value(), 0, blocks, after_mark); !s.ok()) return std::move(s).take_error();
+  q6k_cache.push_back(Q6kCacheEntry{blocks.data(), blocks.size(), std::move(made).value()});
+  q6k_cache_used += blocks.size();
+  return std::optional<std::size_t>{q6k_cache.size() - 1};
+}
+
+Status StageOps::refill_blockquant_layer(LinearDevice& device, const std::string& what, const BlockQuantLinear& w, std::uint32_t want_out,
+                                         std::uint32_t want_in) {
+  if (q6k_decode == DeviceDecode::No) {
+    return make_error(Errc::Unsupported, "the backend has no DEQUANT_Q6_K for this stage's activation type");
+  }
+  if (Status s = check_blockquant_shape(what, w, want_out, want_in); !s.ok()) return s;
+  if (Status s = check_target(device, what, w.out_features, w.in_features, 0, !w.bias.empty()); !s.ok()) return s;
+  const auto fail = [&what](Status s) {
+    Error e = std::move(s).take_error();
+    e.message = what + ": " + e.message;
+    return e;
+  };
+
+  // The blocks decode from the resident cache where they sit in it (or fit into it now); the rest ride in the same
+  // scratch the int8 rows use, grown to the largest layer seen.
+  const host::Buffer* staged = nullptr;
+  Result<const host::Buffer*> resident = q6k_cache_stage(w.blocks);
+  if (!resident) return fail(Status(std::move(resident).take_error()));
+  staged = resident.value();
+  if (staged == nullptr) {
+    if (!dequant_q || dequant_q_bytes < w.blocks.size()) {
+      Result<host::Buffer> grown = ctx->allocate(std::max<std::uint64_t>(w.blocks.size(), 16));
+      if (!grown) return fail(Status(std::move(grown).take_error()));
+      dequant_q.emplace(std::move(grown).value());
+      dequant_q_bytes = w.blocks.size();
+    }
+    if (Status s = ctx->upload(*dequant_q, 0, w.blocks); !s.ok()) return fail(std::move(s));
+    staged = &*dequant_q;
+  }
+
+  const zethus_op_desc d = op_desc(ZETHUS_OP_DEQUANT_Q6_K, act, w.out_features, w.in_features);
+  if (Status ran = run_op(d, {{staged, 0}, {&device.weight, 0}}); !ran.ok()) {
+    if (q6k_decode == DeviceDecode::Unknown && ran.error().code == Errc::Unsupported) q6k_decode = DeviceDecode::No;
+    return fail(std::move(ran));
+  }
+  q6k_decode = DeviceDecode::Yes;
+
+  if (device.bias) {
+    if (Status s = upload_into(*device.bias, kAux, w.bias); !s.ok()) return fail(std::move(s));
+    if (device.bias_act) {
+      if (Status s = upload_into(*device.bias_act, act, w.bias); !s.ok()) return fail(std::move(s));
+    }
+  }
+  return {};
+}
+
 BlockOptions::WeightDecode StageOps::weight_decode_choice() const {
   // Where a layer is decoded: the option, else the diagnostic environment variable, else the device where it can be (read again at every
   // reload, so a test can change it between two).
@@ -487,6 +600,40 @@ Status StageOps::reload_layer(LinearDevice& device, const std::string& what, std
   return {};
 }
 
+Status StageOps::reload_layer(LinearDevice& device, const std::string& what, std::uint32_t want_out, std::uint32_t want_in,
+                              const std::function<Result<BlockQuantLinear>()>& blockquant,
+                              const std::function<Result<QuantizedLinear>()>& quantized,
+                              const std::function<Result<EncodedLinear>()>& encoded, WeightDecodeCounts& counts) {
+  using Choice = BlockOptions::WeightDecode;
+  const Choice choice = weight_decode_choice();
+
+  if (choice != Choice::Host) {
+    // The Q6_K blocks as the GGUF file stores them go up and DEQUANT_Q6_K forms the weight on the device. Unsupported (a
+    // layer that is not Q6_K, a source with nothing but decoded values, a backend without the operation) falls through to
+    // the int8 and host ways of the other reload_layer.
+    Result<BlockQuantLinear> blocks = blockquant();
+    const bool blocks_read = blocks.ok();
+    Status placed = blocks_read ? refill_blockquant_layer(device, what, blocks.value(), want_out, want_in)
+                                : Status(std::move(blocks).take_error());
+    if (placed.ok()) {
+      ++counts.device_layers;
+      return {};
+    }
+    Error why = std::move(placed).take_error();
+    if (why.code != Errc::Unsupported) {
+      if (!blocks_read) why.message = what + ": " + why.message;  // refill_blockquant_layer names the layer itself
+      return why;
+    }
+    if (choice == Choice::Device) {
+      // The device was asked for: the int8 way below is the same choice, and its own device error names the layer if it
+      // cannot be decoded either; a layer neither way can decode is reload_layer's error to give.
+      return reload_layer(device, what, want_out, want_in, quantized, encoded, counts);
+    }
+  }
+
+  return reload_layer(device, what, want_out, want_in, quantized, encoded, counts);
+}
+
 // ------------------------------------------------------------------------------------------------------ streaming ahead
 
 Status StageOps::probe_device_decode() {
@@ -523,9 +670,118 @@ Status StageOps::prefetch_vector(std::optional<host::Buffer>& standby, const hos
   return upload_into_async(*standby, type, values, after_mark);
 }
 
+Status StageOps::probe_q6k_decode() {
+  if (q6k_decode != DeviceDecode::Unknown) return {};
+  Result<host::Buffer> blocks = ctx->allocate(16 * 210);
+  if (!blocks) return Status(std::move(blocks).take_error());
+  Result<host::Buffer> out = ctx->allocate(16 * 256 * act_bytes());
+  if (!out) return Status(std::move(out).take_error());
+  const zethus_op_desc d = op_desc(ZETHUS_OP_DEQUANT_Q6_K, act, 16, 256);
+  const Status ran = run_op(d, {{&blocks.value(), 0}, {&out.value(), 0}});
+  // A probe that cannot run yet says nothing about the device: only Unsupported settles No, and only a run settles Yes.
+  if (ran.ok()) {
+    q6k_decode = DeviceDecode::Yes;
+    return ctx->synchronize();
+  }
+  if (ran.error().code == Errc::Unsupported) q6k_decode = DeviceDecode::No;
+  return {};
+}
+
 Status StageOps::prefetch_layer(LinearDevice& device, const std::string& what, std::uint32_t want_out, std::uint32_t want_in,
+                                const std::function<Result<BlockQuantLinear>()>& blockquant,
                                 const std::function<Result<QuantizedLinear>()>& quantized,
                                 const std::function<Result<EncodedLinear>()>& encoded, std::uint64_t after_mark) {
+  using Choice = BlockOptions::WeightDecode;
+  const Choice choice = weight_decode_choice();
+
+  if (choice != Choice::Host && q6k_decode != DeviceDecode::No) {
+    // The Q6_K blocks go up as they are — 210 bytes per 256 weights, the same bytes a resident copy would hold — and
+    // DEQUANT_Q6_K forms the weight at the activation.
+    Result<BlockQuantLinear> blocks = blockquant();
+    const bool blocks_read = blocks.ok();
+    Status staged = blocks_read ? check_blockquant_shape(what, blocks.value(), want_out, want_in)
+                                : Status(std::move(blocks).take_error());
+    if (staged.ok() && device.group != 0) {
+      staged = make_error(Errc::InvalidArgument,
+                          strf("%s: the weight buffer is rotated at group %u but the layer replaces it whole", what.c_str(), device.group));
+    }
+    if (staged.ok()) {
+      const BlockQuantLinear& w = blocks.value();
+      LinearDevice::Standby& s = device.standby;
+      Result<std::optional<std::size_t>> resident = q6k_cache_stage_async(w.blocks, after_mark);
+      if (!resident) {
+        Error e = std::move(resident).take_error();
+        e.message = what + ": " + e.message;
+        return e;
+      }
+      if (resident.value().has_value()) {
+        // Resident (or on its way there behind the same mark): nothing else goes up, and the activation decodes
+        // from the cache copy.
+        s.blocks_cache = resident.value();
+        s.kind = LinearDevice::Standby::Kind::BlockQuant;
+        if (device.bias) {
+          if (Status up = prefetch_vector(s.bias, *device.bias, kAux, w.bias, after_mark); !up.ok()) {
+            Error e = std::move(up).take_error();
+            e.message = what + ": " + e.message;
+            return e;
+          }
+          if (device.bias_act) {
+            if (Status up = prefetch_vector(s.bias_act, *device.bias_act, act, w.bias, after_mark); !up.ok()) {
+              Error e = std::move(up).take_error();
+              e.message = what + ": " + e.message;
+              return e;
+            }
+          }
+        }
+        return {};
+      }
+      s.blocks_cache.reset();
+      if (!s.blocks || s.blocks->size_bytes() < w.blocks.size()) {
+        Result<host::Buffer> made = ctx->allocate(std::max<std::uint64_t>(w.blocks.size(), 16));
+        if (!made) {
+          Error e = std::move(made).take_error();
+          e.message = what + ": " + e.message;
+          return e;
+        }
+        s.blocks.emplace(std::move(made).value());
+      }
+      if (Status up = ctx->upload_async(*s.blocks, 0, w.blocks, after_mark); !up.ok()) {
+        Error e = std::move(up).take_error();
+        e.message = what + ": " + e.message;
+        return e;
+      }
+      s.kind = LinearDevice::Standby::Kind::BlockQuant;
+      if (device.bias) {
+        if (Status up = prefetch_vector(s.bias, *device.bias, kAux, w.bias, after_mark); !up.ok()) {
+          Error e = std::move(up).take_error();
+          e.message = what + ": " + e.message;
+          return e;
+        }
+        if (device.bias_act) {
+          if (Status up = prefetch_vector(s.bias_act, *device.bias_act, act, w.bias, after_mark); !up.ok()) {
+            Error e = std::move(up).take_error();
+            e.message = what + ": " + e.message;
+            return e;
+          }
+        }
+      }
+      return {};
+    }
+    Error why = std::move(staged).take_error();
+    if (why.code != Errc::Unsupported) {
+      if (!blocks_read) why.message = what + ": " + why.message;  // check_blockquant_shape names the layer itself
+      return why;
+    }
+    // Nothing to stage this way (a layer that is not Q6_K, a source with nothing but decoded values): the int8 and
+    // encoded ways below.
+  }
+
+  return prefetch_layer(device, what, want_out, want_in, quantized, encoded, after_mark);
+}
+
+Status StageOps::prefetch_layer(LinearDevice& device, const std::string& what, std::uint32_t want_out, std::uint32_t want_in,
+                               const std::function<Result<QuantizedLinear>()>& quantized,
+                               const std::function<Result<EncodedLinear>()>& encoded, std::uint64_t after_mark) {
   using Choice = BlockOptions::WeightDecode;
   const Choice choice = weight_decode_choice();
   const auto fail = [&what](Status s) {
@@ -619,6 +875,25 @@ Status StageOps::activate_layer(LinearDevice& device, const std::string& what, W
       d.aux_dtype = code(kAux);
       if (Status ran = run_op(d, {{&*standby.q, 0}, {&*standby.scale, 0}, {&device.weight, 0}}); !ran.ok()) return fail(std::move(ran));
       device_decode = DeviceDecode::Yes;
+      ++counts.device_layers;
+      break;
+    }
+    case LinearDevice::Standby::Kind::BlockQuant: {
+      // The standby holds the Q6_K blocks whole (or names their resident copy); the weight the layer decodes into
+      // stays the dense buffer it has.
+      const host::Buffer* blocks_from = nullptr;
+      if (standby.blocks_cache) {
+        blocks_from = &q6k_cache[*standby.blocks_cache].buffer;
+      } else if (standby.blocks) {
+        blocks_from = &*standby.blocks;
+      }
+      if (blocks_from == nullptr) {
+        return make_error(Errc::Internal, what + ": the layer was activated and its standby holds no Q6_K blocks");
+      }
+      const zethus_op_desc d = op_desc(ZETHUS_OP_DEQUANT_Q6_K, act, device.out, device.in);
+      if (Status ran = run_op(d, {{blocks_from, 0}, {&device.weight, 0}}); !ran.ok()) return fail(std::move(ran));
+      standby.blocks_cache.reset();
+      q6k_decode = DeviceDecode::Yes;
       ++counts.device_layers;
       break;
     }

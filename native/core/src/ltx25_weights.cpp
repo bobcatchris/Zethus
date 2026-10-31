@@ -231,6 +231,10 @@ Result<QuantizedLinear> BlockWeightSource::linear_quantized(LinearSlot) {
   return make_error(Errc::Unsupported, "this weight source supplies decoded values only");
 }
 
+Result<BlockQuantLinear> BlockWeightSource::linear_blockquant(LinearSlot) {
+  return make_error(Errc::Unsupported, "this weight source supplies decoded values only");
+}
+
 Result<EncodedLinear> encode_linear_weights(const LinearWeights& w, DType storage) {
   if (storage != DType::F32 && storage != DType::BF16 && storage != DType::F16) {
     return make_error(Errc::Unsupported, strf("a layer is stored as F32, BF16 or F16, not %s", dtype_name(storage)));
@@ -494,6 +498,256 @@ Result<std::vector<float>> read_vector(const SafetensorsFile& file, const std::s
   return reader.floats(key, *info.value());
 }
 
+// -------------------------------------------------------------------------------------- the GGUF source
+
+namespace {
+
+DType gguf_plain_dtype(GgufType type) noexcept {
+  switch (type) {
+    case GgufType::F32: return DType::F32;
+    case GgufType::F16: return DType::F16;
+    case GgufType::BF16: return DType::BF16;
+    default: return DType::Invalid;
+  }
+}
+
+std::string gguf_shape_text(const GgufTensorInfo& info) {
+  std::string have;
+  for (std::uint32_t i = 0; i < info.rank; ++i) {
+    have += (have.empty() ? "" : ", ") + std::to_string(info.row_major_dim(i));
+  }
+  return have;
+}
+
+// One GGUF tensor decoded to float32, whichever of the supported types stores it.
+Result<std::vector<float>> gguf_floats(const GgufFile& file, const std::string& key, const GgufTensorInfo& info) {
+  if (info.element_count > kMaxLayerElements) {
+    return make_error(Errc::LimitExceeded, strf("tensor %s has %llu elements, more than a block layer may have", quoted(key).c_str(),
+                                                static_cast<unsigned long long>(info.element_count)));
+  }
+  Result<std::span<const std::byte>> raw = file.tensor_bytes(info);
+  if (!raw) return std::move(raw).take_error();
+  std::vector<float> out(static_cast<std::size_t>(info.element_count));
+  if (info.type == GgufType::Q6_K) {
+    if (Status s = dequantize_q6_k(raw.value(), out); !s.ok()) return std::move(s).take_error();
+    return out;
+  }
+  const std::byte* src = raw.value().data();
+  switch (info.type) {
+    case GgufType::F32: std::memcpy(out.data(), src, out.size() * sizeof(float)); break;
+    case GgufType::BF16:
+      for (std::size_t i = 0; i < out.size(); ++i) {
+        std::uint16_t h;
+        std::memcpy(&h, src + 2 * i, sizeof h);
+        out[i] = bf16_to_f32(h);
+      }
+      break;
+    case GgufType::F16:
+      for (std::size_t i = 0; i < out.size(); ++i) {
+        std::uint16_t h;
+        std::memcpy(&h, src + 2 * i, sizeof h);
+        out[i] = f16_to_f32(h);
+      }
+      break;
+    default:
+      return make_error(Errc::Unsupported, strf("tensor %s is %s; the block loader reads F32, BF16, F16 and Q6_K", quoted(key).c_str(),
+                                                gguf_type_name(static_cast<std::uint32_t>(info.type))));
+  }
+  return out;
+}
+
+// The one reader of a GGUF layer, for all of its forms: float32 values in `plain`, the weights already stored in `storage`
+// in `encoded`, or, when `view` is set, the Q6_K blocks left as the file stores them (a Q6_K layer only). The checks are the
+// same whichever, so the forms cannot disagree about what a valid layer is.
+Status read_gguf_layer(const GgufFile& file, const std::string& stem, std::optional<DType> storage, LinearWeights& plain,
+                       EncodedLinear& encoded, BlockQuantLinear* view = nullptr) {
+  const std::string weight_key = stem + ".weight";
+  const std::string bias_key = stem + ".bias";
+  const GgufTensorInfo* winfo_ptr = file.index().find(weight_key);
+  if (winfo_ptr == nullptr) return make_error(Errc::NotFound, strf("the GGUF file has no tensor %s", quoted(weight_key).c_str()));
+  const GgufTensorInfo& winfo = *winfo_ptr;
+  if (winfo.rank != 2) {
+    return make_error(Errc::InvalidArgument,
+                      strf("tensor %s has shape [%s], expected a matrix", quoted(weight_key).c_str(), gguf_shape_text(winfo).c_str()));
+  }
+  const std::uint64_t out_u = winfo.row_major_dim(0);
+  const std::uint64_t in_u = winfo.row_major_dim(1);
+  if (out_u == 0 || in_u == 0 || out_u > std::numeric_limits<std::uint32_t>::max() || in_u > std::numeric_limits<std::uint32_t>::max() ||
+      winfo.element_count > kMaxLayerElements) {
+    return make_error(Errc::LimitExceeded, strf("tensor %s has an extent outside what a block layer may have", quoted(weight_key).c_str()));
+  }
+
+  LinearWeights out;
+  out.out_features = static_cast<std::uint32_t>(out_u);
+  out.in_features = static_cast<std::uint32_t>(in_u);
+  out.rotation_group = 0;  // a GGUF layer takes its input as it is: there is no rotation
+
+  if (winfo.type == GgufType::Q6_K) {
+    if (in_u % kQ6KBlockElements != 0) {
+      return make_error(Errc::Corrupt, strf("tensor %s has %llu input features, not a whole number of 256-element Q6_K blocks",
+                                            quoted(weight_key).c_str(), static_cast<unsigned long long>(in_u)));
+    }
+    Result<std::span<const std::byte>> raw = file.tensor_bytes(winfo);
+    if (!raw) return std::move(raw).take_error();
+    if (view != nullptr) {
+      view->blocks = raw.value();
+    } else if (storage) {
+      encoded.weight_bytes = winfo.element_count * dtype_size(*storage);
+      encoded.weight.reset(new std::byte[static_cast<std::size_t>(encoded.weight_bytes)]);
+      const std::size_t elements = static_cast<std::size_t>(winfo.element_count);
+      Status decoded;
+      switch (*storage) {
+        case DType::F32:
+          decoded = dequantize_q6_k(raw.value(), std::span<float>(reinterpret_cast<float*>(encoded.weight.get()), elements));
+          break;
+        case DType::BF16:
+          decoded = dequantize_q6_k_bf16(raw.value(), std::span<std::uint16_t>(reinterpret_cast<std::uint16_t*>(encoded.weight.get()), elements));
+          break;
+        default:
+          decoded = dequantize_q6_k_f16(raw.value(), std::span<std::uint16_t>(reinterpret_cast<std::uint16_t*>(encoded.weight.get()), elements));
+          break;
+      }
+      if (!decoded) return std::move(decoded).take_error();
+    } else {
+      out.weight.resize(static_cast<std::size_t>(winfo.element_count));
+      if (Status s = dequantize_q6_k(raw.value(), out.weight); !s.ok()) return std::move(s).take_error();
+    }
+  } else {
+    if (view != nullptr) {
+      return make_error(Errc::Unsupported, strf("the weight %s is stored as %s, not Q6_K: there is nothing to decode on a device",
+                                                quoted(weight_key).c_str(),
+                                                gguf_type_name(static_cast<std::uint32_t>(winfo.type))));
+    }
+    if (storage && gguf_plain_dtype(winfo.type) == *storage) {
+      // Stored in the type the stage holds: the bytes stay where the file has them (a view into the mapped file).
+      Result<std::span<const std::byte>> raw = file.tensor_bytes(winfo);
+      if (!raw) return std::move(raw).take_error();
+      encoded.mapped = raw.value();
+      encoded.weight_bytes = raw.value().size();
+    } else {
+      Result<std::vector<float>> values = gguf_floats(file, weight_key, winfo);
+      if (!values) return std::move(values).take_error();
+      out.weight = std::move(values).value();
+      if (storage) {
+        const std::vector<std::byte> bytes = detail::encode(*storage, out.weight);
+        encoded.weight_bytes = bytes.size();
+        encoded.weight.reset(new std::byte[bytes.size()]);
+        std::memcpy(encoded.weight.get(), bytes.data(), bytes.size());
+        out.weight = {};
+      }
+    }
+  }
+
+  if (const GgufTensorInfo* bias = file.index().find(bias_key)) {
+    if (bias->rank != 1 || bias->element_count != out_u) {
+      return make_error(Errc::InvalidArgument, strf("tensor %s has shape [%s], expected [%llu]", quoted(bias_key).c_str(),
+                                                    gguf_shape_text(*bias).c_str(), static_cast<unsigned long long>(out_u)));
+    }
+    Result<std::vector<float>> values = gguf_floats(file, bias_key, *bias);
+    if (!values) return std::move(values).take_error();
+    out.bias = std::move(values).value();
+  }
+
+  if (view != nullptr) {
+    view->out_features = out.out_features;
+    view->in_features = out.in_features;
+    view->bias = std::move(out.bias);
+    return {};
+  }
+  if (!storage) {
+    plain = std::move(out);
+    return {};
+  }
+  encoded.out_features = out.out_features;
+  encoded.in_features = out.in_features;
+  encoded.rotation_group = out.rotation_group;
+  encoded.storage = *storage;
+  encoded.bias = std::move(out.bias);
+  return {};
+}
+
+}  // namespace
+
+GgufBlockSource::GgufBlockSource(const GgufFile& file, std::uint32_t block_index, Stream stream)
+    : file_(file), prefix_("transformer_blocks." + std::to_string(block_index) + "."), stream_(stream) {}
+
+GgufBlockSource::GgufBlockSource(const GgufFile& file, std::string key_prefix, Stream stream)
+    : file_(file), prefix_(std::move(key_prefix)), stream_(stream) {}
+
+Result<LinearWeights> GgufBlockSource::linear(LinearSlot slot) {
+  LinearWeights plain;
+  EncodedLinear unused;
+  if (Status s = read_gguf_layer(file_, prefix_ + stream_prefix(stream_) + linear_slot_name(slot), std::nullopt, plain, unused);
+      !s.ok()) {
+    return std::move(s).take_error();
+  }
+  return plain;
+}
+
+Result<EncodedLinear> GgufBlockSource::linear_encoded(LinearSlot slot, DType storage) {
+  if (storage != DType::F32 && storage != DType::BF16 && storage != DType::F16) {
+    return make_error(Errc::Unsupported, strf("a layer is stored as F32, BF16 or F16, not %s", dtype_name(storage)));
+  }
+  LinearWeights unused;
+  EncodedLinear encoded;
+  if (Status s = read_gguf_layer(file_, prefix_ + stream_prefix(stream_) + linear_slot_name(slot), storage, unused, encoded); !s.ok()) {
+    return std::move(s).take_error();
+  }
+  return encoded;
+}
+
+Result<BlockQuantLinear> GgufBlockSource::linear_blockquant(LinearSlot slot) {
+  LinearWeights unused_plain;
+  EncodedLinear unused_encoded;
+  BlockQuantLinear view;
+  if (Status s = read_gguf_layer(file_, prefix_ + stream_prefix(stream_) + linear_slot_name(slot), std::nullopt, unused_plain,
+                                 unused_encoded, &view);
+      !s.ok()) {
+    return std::move(s).take_error();
+  }
+  return view;
+}
+
+Result<std::vector<float>> GgufBlockSource::vector(VectorSlot slot) {
+  const std::string key = prefix_ + stream_prefix(stream_) + vector_slot_name(slot);
+  const GgufTensorInfo* info = file_.index().find(key);
+  if (info == nullptr) return make_error(Errc::NotFound, strf("the GGUF file has no tensor %s", quoted(key).c_str()));
+  return gguf_floats(file_, key, *info);
+}
+
+Result<LinearWeights> read_linear_gguf(const GgufFile& file, const std::string& stem) {
+  LinearWeights plain;
+  EncodedLinear unused;
+  if (Status s = read_gguf_layer(file, stem, std::nullopt, plain, unused); !s.ok()) return std::move(s).take_error();
+  return plain;
+}
+
+Result<EncodedLinear> read_linear_encoded_gguf(const GgufFile& file, const std::string& stem, DType storage) {
+  if (storage != DType::F32 && storage != DType::BF16 && storage != DType::F16) {
+    return make_error(Errc::Unsupported, strf("a layer is stored as F32, BF16 or F16, not %s", dtype_name(storage)));
+  }
+  LinearWeights unused;
+  EncodedLinear encoded;
+  if (Status s = read_gguf_layer(file, stem, storage, unused, encoded); !s.ok()) return std::move(s).take_error();
+  return encoded;
+}
+
+Result<BlockQuantLinear> read_linear_blockquant_gguf(const GgufFile& file, const std::string& stem) {
+  LinearWeights unused_plain;
+  EncodedLinear unused_encoded;
+  BlockQuantLinear view;
+  if (Status s = read_gguf_layer(file, stem, std::nullopt, unused_plain, unused_encoded, &view); !s.ok()) {
+    return std::move(s).take_error();
+  }
+  return view;
+}
+
+Result<std::vector<float>> read_vector_gguf(const GgufFile& file, const std::string& key) {
+  const GgufTensorInfo* info = file.index().find(key);
+  if (info == nullptr) return make_error(Errc::NotFound, strf("the GGUF file has no tensor %s", quoted(key).c_str()));
+  return gguf_floats(file, key, *info);
+}
+
 // ------------------------------------------------------------------------------------------------ making the pages ready
 
 std::vector<std::pair<std::uint64_t, std::uint64_t>> tensor_ranges(const SafetensorsFile& file, std::string_view prefix) {
@@ -532,6 +786,36 @@ std::unique_ptr<Prefaulter> make_prefaulter(const char* variable) {
 }
 
 void prefault_tensors(Prefaulter& prefaulter, const SafetensorsFile& file, std::string_view prefix) noexcept {
+  try {
+    const std::shared_ptr<const MappedFile> mapping = file.mapping();
+    if (!mapping) return;
+    for (const auto& [offset, length] : tensor_ranges(file, prefix)) prefaulter.queue(mapping, offset, length);
+  } catch (...) {
+    // a hint: the reader reads what the helpers did not get to, a fault at a time
+  }
+}
+
+std::vector<std::pair<std::uint64_t, std::uint64_t>> tensor_ranges(const GgufFile& file, std::string_view prefix) {
+  std::vector<std::pair<std::uint64_t, std::uint64_t>> runs;
+  for (const GgufTensorInfo& tensor : file.index().tensors) {
+    if (tensor.nbytes == 0 || !std::string_view(tensor.name).starts_with(prefix)) continue;
+    runs.emplace_back(tensor.file_offset, tensor.nbytes);
+  }
+  std::sort(runs.begin(), runs.end());
+  std::vector<std::pair<std::uint64_t, std::uint64_t>> joined;
+  joined.reserve(runs.size());
+  for (const auto& [offset, length] : runs) {
+    if (!joined.empty() && joined.back().first + joined.back().second >= offset) {
+      const std::uint64_t end = std::max(joined.back().first + joined.back().second, offset + length);
+      joined.back().second = end - joined.back().first;
+    } else {
+      joined.emplace_back(offset, length);
+    }
+  }
+  return joined;
+}
+
+void prefault_tensors(Prefaulter& prefaulter, const GgufFile& file, std::string_view prefix) noexcept {
   try {
     const std::shared_ptr<const MappedFile> mapping = file.mapping();
     if (!mapping) return;

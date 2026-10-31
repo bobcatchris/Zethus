@@ -126,6 +126,24 @@ class CheckpointModelSource final : public ModelWeightSource {
   Stream stream_;
 };
 
+// Reads the model from a GGUF transformer file (the tensor names carry no "model.diffusion_model." prefix; the audio
+// stream's layers carry "audio_" in front, as in the checkpoint). `file` must outlive the source and everything made
+// from it.
+class GgufModelSource final : public ModelWeightSource {
+ public:
+  explicit GgufModelSource(const GgufFile& file, Stream stream = Stream::Video) : file_(file), stream_(stream) {}
+
+  Stream stream() const noexcept { return stream_; }
+
+  Result<LinearWeights> head_linear(HeadLinear slot) override;
+  Result<std::vector<float>> output_table() override;
+  Result<std::unique_ptr<BlockWeightSource>> block(std::uint32_t index) override;
+
+ private:
+  const GgufFile& file_;
+  Stream stream_;
+};
+
 struct ModelInputs {
   std::uint32_t tokens{0};          // T
   std::uint32_t context_tokens{0};  // S

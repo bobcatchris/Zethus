@@ -127,6 +127,20 @@ Result<std::unique_ptr<BlockWeightSource>> CheckpointModelSource::block(std::uin
   return std::unique_ptr<BlockWeightSource>(std::make_unique<CheckpointBlockSource>(file_, index, stream_));
 }
 
+// ======================================================================================== the GGUF source
+
+Result<LinearWeights> GgufModelSource::head_linear(HeadLinear slot) {
+  return read_linear_gguf(file_, std::string(stream_prefix(stream_)) + head_linear_name(slot));
+}
+
+Result<std::vector<float>> GgufModelSource::output_table() {
+  return read_vector_gguf(file_, std::string(stream_prefix(stream_)) + "scale_shift_table");
+}
+
+Result<std::unique_ptr<BlockWeightSource>> GgufModelSource::block(std::uint32_t index) {
+  return std::unique_ptr<BlockWeightSource>(std::make_unique<GgufBlockSource>(file_, index, stream_));
+}
+
 // ================================================================================================== Impl
 
 struct Ltx25Model::Impl {

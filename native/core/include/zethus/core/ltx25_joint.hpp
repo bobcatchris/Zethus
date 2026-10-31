@@ -117,6 +117,9 @@ class CrossWeightSource {
   // The layer as the checkpoint stores it, for a device that forms the weights itself (see BlockWeightSource::linear_quantized): Unsupported
   // for a source of decoded values and for a layer that is not an int8 ConvRot one, and the caller reads linear_encoded.
   virtual Result<QuantizedLinear> linear_quantized(CrossDirection direction, CrossLinearSlot slot);
+  // The layer as a GGUF file stores it, for a device that forms the weights itself (see BlockWeightSource::linear_blockquant):
+  // Unsupported for a source of decoded values and for a layer that is not a Q6_K one, and the caller reads linear_encoded.
+  virtual Result<BlockQuantLinear> linear_blockquant(CrossDirection direction, CrossLinearSlot slot);
   virtual Result<std::vector<float>> vector(CrossDirection direction, CrossVectorSlot slot) = 0;
   // The stream's cross modulation table, [5, the stream's width] float32: scale and shift of a2v, scale and shift of v2a, gate.
   virtual Result<std::vector<float>> table(Stream stream) = 0;
@@ -137,6 +140,24 @@ class CheckpointCrossSource final : public CrossWeightSource {
 
  private:
   const SafetensorsFile& file_;
+  std::string prefix_;
+};
+
+// Reads block `index` of a GGUF transformer file ("transformer_blocks.<i>.", no "model.diffusion_model." prefix).
+// `file` must outlive the source.
+class GgufCrossSource final : public CrossWeightSource {
+ public:
+  GgufCrossSource(const GgufFile& file, std::uint32_t block_index);
+  GgufCrossSource(const GgufFile& file, std::string key_prefix);
+
+  Result<LinearWeights> linear(CrossDirection direction, CrossLinearSlot slot) override;
+  Result<EncodedLinear> linear_encoded(CrossDirection direction, CrossLinearSlot slot, DType storage) override;
+  Result<BlockQuantLinear> linear_blockquant(CrossDirection direction, CrossLinearSlot slot) override;
+  Result<std::vector<float>> vector(CrossDirection direction, CrossVectorSlot slot) override;
+  Result<std::vector<float>> table(Stream stream) override;
+
+ private:
+  const GgufFile& file_;
   std::string prefix_;
 };
 
@@ -315,6 +336,26 @@ class CheckpointJointSource final : public JointModelWeightSource {
   const SafetensorsFile& file_;
   CheckpointModelSource video_;
   CheckpointModelSource audio_;
+  std::unique_ptr<Prefaulter> prefaulter_;
+  bool prefaulter_made_{false};
+};
+
+// Reads the joint model from a GGUF transformer file. `file` must outlive the source and everything made from it.
+class GgufJointSource final : public JointModelWeightSource {
+ public:
+  explicit GgufJointSource(const GgufFile& file) : file_(file), video_(file, Stream::Video), audio_(file, Stream::Audio) {}
+
+  ModelWeightSource& stream(Stream which) override { return which == Stream::Video ? static_cast<ModelWeightSource&>(video_) : audio_; }
+  Result<LinearWeights> cross_head_linear(Stream which, CrossHeadLinear slot) override;
+  Result<std::unique_ptr<CrossWeightSource>> cross_block(std::uint32_t index) override;
+  // The tensors under "transformer_blocks.<index>." are queued on the source's helper threads, as the
+  // checkpoint source's are (ZETHUS_LTX_PREFAULT governs both).
+  void will_need_block(std::uint32_t index) override;
+
+ private:
+  const GgufFile& file_;
+  GgufModelSource video_;
+  GgufModelSource audio_;
   std::unique_ptr<Prefaulter> prefaulter_;
   bool prefaulter_made_{false};
 };

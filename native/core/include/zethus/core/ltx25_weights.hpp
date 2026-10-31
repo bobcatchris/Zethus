@@ -28,6 +28,7 @@
 #include <utility>
 #include <vector>
 
+#include "zethus/formats/gguf.hpp"
 #include "zethus/formats/safetensors.hpp"
 #include "zethus/runtime/prefault.hpp"
 #include "zethus/runtime/result.hpp"
@@ -117,6 +118,18 @@ struct QuantizedLinear {
   std::vector<float> bias;          // float32; empty when the layer has none
 };
 
+// One Q6_K layer as a GGUF file stores it, for a device that forms the weights itself (ABI 1.15's DEQUANT_Q6_K): the
+// 210-byte blocks are a view into the memory-mapped file, and the bias is float32, so reading a layer costs nothing for
+// the weights. The weight is (d * sc) * (q - 32) per block, the ggml product DEQUANT_Q6_K forms, which is what makes a
+// device decode and a host decode the same bytes. There is no rotation: a GGUF layer takes its input as it is.
+// `blocks` must not outlive the file it was read from.
+struct BlockQuantLinear {
+  std::uint32_t out_features{0};
+  std::uint32_t in_features{0};
+  std::span<const std::byte> blocks;  // [out_features, (in_features / 256) * 210], row-major
+  std::vector<float> bias;            // float32; empty when the layer has none
+};
+
 enum class LinearSlot : std::uint8_t {
   Attn1Q,
   Attn1K,
@@ -161,6 +174,11 @@ class BlockWeightSource {
   // is Errc::Unsupported, because a source of decoded values has no int8 rows; so is a layer that is not an int8 ConvRot one. The caller then
   // reads linear_encoded, as it always did.
   virtual Result<QuantizedLinear> linear_quantized(LinearSlot slot);
+  // The layer as a GGUF file stores it (BlockQuantLinear), for a device that forms the weights itself (ABI 1.15's
+  // DEQUANT_Q6_K; see Ltx25Block::reload): the Q6_K blocks as a view into the mapped file, the bias. The default is
+  // Errc::Unsupported, because a source of safetensors or decoded values has no Q6_K blocks; so is a layer that is not
+  // a Q6_K one. The caller then reads linear_encoded, as it always did.
+  virtual Result<BlockQuantLinear> linear_blockquant(LinearSlot slot);
   virtual Result<std::vector<float>> vector(VectorSlot slot) = 0;
 };
 
@@ -197,6 +215,12 @@ Result<EncodedLinear> read_linear_encoded(const SafetensorsFile& file, const std
 // nothing to decode on a device: that is Errc::Unsupported, and the caller reads it with read_linear_encoded as before.
 Result<QuantizedLinear> read_linear_quantized(const SafetensorsFile& file, const std::string& stem);
 Result<std::vector<float>> read_vector(const SafetensorsFile& file, const std::string& key);
+// The GGUF forms of the same reads, by the same stem rules (a Q6_K layer decoded ggml-exactly, a float layer read as it
+// is, anything else refused by name).
+Result<LinearWeights> read_linear_gguf(const GgufFile& file, const std::string& stem);
+Result<EncodedLinear> read_linear_encoded_gguf(const GgufFile& file, const std::string& stem, DType storage);
+Result<BlockQuantLinear> read_linear_blockquant_gguf(const GgufFile& file, const std::string& stem);
+Result<std::vector<float>> read_vector_gguf(const GgufFile& file, const std::string& key);
 
 // Reads one block of the distilled transformer checkpoint ("model.diffusion_model.transformer_blocks.<i>."), the video stream's
 // or the audio stream's (whose module names carry "audio_" in front, see Stream). `file` must outlive the source.
@@ -220,6 +244,32 @@ class CheckpointBlockSource final : public BlockWeightSource {
   Stream stream_;
 };
 
+// ------------------------------------------------------------------------------------ the GGUF source
+
+// Reads one block of a GGUF transformer file ("transformer_blocks.<i>.", the tensor names a GGUF of this model
+// carries, with no "model.diffusion_model." prefix), the video stream's or the audio stream's (whose module names
+// carry "audio_" in front, see Stream). `file` must outlive the source. The rules are the checkpoint source's: a
+// Q6_K layer is decoded ggml-exactly, a float layer is read as it is, anything else is refused by name.
+class GgufBlockSource final : public BlockWeightSource {
+ public:
+  GgufBlockSource(const GgufFile& file, std::uint32_t block_index, Stream stream = Stream::Video);
+  // Another key prefix, for a file that names its tensors differently.
+  GgufBlockSource(const GgufFile& file, std::string key_prefix, Stream stream = Stream::Video);
+
+  const std::string& key_prefix() const noexcept { return prefix_; }
+  Stream stream() const noexcept { return stream_; }
+
+  Result<LinearWeights> linear(LinearSlot slot) override;
+  Result<EncodedLinear> linear_encoded(LinearSlot slot, DType storage) override;
+  Result<BlockQuantLinear> linear_blockquant(LinearSlot slot) override;
+  Result<std::vector<float>> vector(VectorSlot slot) override;
+
+ private:
+  const GgufFile& file_;
+  std::string prefix_;
+  Stream stream_;
+};
+
 // ------------------------------------------------------------------------------------------------ making the pages ready
 
 // The byte ranges (offset, length) of the tensors of `file` whose names start with `prefix`, in the order they lie in the file, ranges that
@@ -234,5 +284,10 @@ std::unique_ptr<Prefaulter> make_prefaulter(const char* variable);
 // Queues the tensors of `file` under `prefix` on `prefaulter`, in file order. A hint: it never fails, and the reads return the same bytes
 // whether or not the helpers got to the pages first.
 void prefault_tensors(Prefaulter& prefaulter, const SafetensorsFile& file, std::string_view prefix) noexcept;
+
+// The GGUF twins: the byte ranges of the tensors whose names start with `prefix` (in file order,
+// touching ranges joined), and the queueing of a GGUF file's tensors under a prefix.
+std::vector<std::pair<std::uint64_t, std::uint64_t>> tensor_ranges(const GgufFile& file, std::string_view prefix);
+void prefault_tensors(Prefaulter& prefaulter, const GgufFile& file, std::string_view prefix) noexcept;
 
 }  // namespace zethus::ltx25

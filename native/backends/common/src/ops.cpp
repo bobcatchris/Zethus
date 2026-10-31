@@ -486,6 +486,7 @@ const char* op_kind_name(OpKind kind) noexcept {
     case OpKind::SwigluAcc: return "SWIGLU_ACC";
     case OpKind::VsaSelect: return "VSA_SELECT";
     case OpKind::ConvertRows: return "CONVERT_ROWS";
+    case OpKind::DequantQ6K: return "DEQUANT_Q6_K";
   }
   return "unknown";
 }
@@ -509,8 +510,8 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   }
   // 19, the hole between the two attention kinds and 1.5, is SCATTER_GATED since 1.8; 23, which 1.6 left free, is TILE_SCORES since
   // 1.7; 25 and 26 are ROTATE_QUANT_INT8 and DEQUANT_ACC since 1.9, 27 is HEAD_ROPE since 1.11, 28 SWIGLU_ACC since 1.12, 29 VSA_SELECT
-  // since 1.13 and 30 CONVERT_ROWS since 1.14. Nothing above 30 is assigned.
-  if (desc->kind > ZETHUS_OP_CONVERT_ROWS) {
+  // since 1.13, 30 CONVERT_ROWS since 1.14 and 31 DEQUANT_Q6_K since 1.15. Nothing above 31 is assigned.
+  if (desc->kind > ZETHUS_OP_DEQUANT_Q6_K) {
     return make_error(Errc::Unsupported, strf("op: kind %d is not an operation this backend knows", static_cast<int>(desc->kind)));
   }
 
@@ -574,6 +575,14 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
     }
     if (p.dtype != DType::F32 && p.dtype != DType::BF16 && p.dtype != DType::F16) {
       return make_error(Errc::Unsupported, strf("op: DEQUANT_INT8 writes F32, BF16 or F16; %s is not something its kernels produce",
+                                                dtype_name(p.dtype)));
+    }
+  }
+  // DEQUANT_Q6_K (ABI 1.15): the scales live inside the Q6_K blocks, and a result in F32, BF16 or F16. A well formed descriptor
+  // with another type is Unsupported (a GGUF weight decodes to nothing else), not malformed.
+  if (p.kind == OpKind::DequantQ6K) {
+    if (p.dtype != DType::F32 && p.dtype != DType::BF16 && p.dtype != DType::F16) {
+      return make_error(Errc::Unsupported, strf("op: DEQUANT_Q6_K writes F32, BF16 or F16; %s is not something its kernels produce",
                                                 dtype_name(p.dtype)));
     }
   }
@@ -685,6 +694,12 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
                         strf("op: TILE_SCORES scores the %lld features TRIP_POOL pools (3 * head_dim); cols %lld is not something its kernels compute",
                              static_cast<long long>(3 * kAttnHeadDim), static_cast<long long>(p.cols)));
     }
+  }
+
+  // DEQUANT_Q6_K (ABI 1.15) decodes whole 256-weight blocks: a width that is not a whole number of blocks is malformed.
+  if (p.kind == OpKind::DequantQ6K && p.cols % 256 != 0) {
+    return invalid(strf("op: DEQUANT_Q6_K decodes whole blocks of 256 columns; cols %lld is not a multiple of 256",
+                        static_cast<long long>(p.cols)));
   }
 
   // VSA_SELECT (ABI 1.13) keeps a key tile's row in LDS: a call of more tiles than the limit is a well formed request nothing computes.
@@ -1004,6 +1019,13 @@ Result<std::vector<OpBuffer>> op_buffers(const OpProblem& p) {
       // operand's size
       if (Status s = add(buffer("q", DType::I8, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("scale", p.aux_dtype, {rows}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("out", p.dtype, {rows, cols}, true, -1)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
+    case OpKind::DequantQ6K: {
+      // the Q6_K blocks come in as bytes (210 per 256 columns of a row), the result goes out in `dtype`, and nothing is in
+      // place: the result is not the operand's size
+      if (Status s = add(buffer("blocks", DType::U8, {rows, (cols / 256) * 210}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("out", p.dtype, {rows, cols}, true, -1)); !s.ok()) return std::move(s).take_error();
       break;
     }

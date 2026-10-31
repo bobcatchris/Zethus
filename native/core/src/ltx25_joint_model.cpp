@@ -81,6 +81,29 @@ Result<std::unique_ptr<CrossWeightSource>> CheckpointJointSource::cross_block(st
   return std::unique_ptr<CrossWeightSource>(std::make_unique<CheckpointCrossSource>(file_, index));
 }
 
+// ============================================================================================== the GGUF source
+
+Result<LinearWeights> GgufJointSource::cross_head_linear(Stream which, CrossHeadLinear slot) {
+  return read_linear_gguf(file_, cross_head_linear_name(which, slot));
+}
+
+Result<std::unique_ptr<CrossWeightSource>> GgufJointSource::cross_block(std::uint32_t index) {
+  return std::unique_ptr<CrossWeightSource>(std::make_unique<GgufCrossSource>(file_, index));
+}
+
+void GgufJointSource::will_need_block(std::uint32_t index) {
+  try {
+    if (!prefaulter_made_) {
+      prefaulter_made_ = true;
+      prefaulter_ = make_prefaulter("ZETHUS_LTX_PREFAULT");
+    }
+    if (!prefaulter_) return;
+    prefault_tensors(*prefaulter_, file_, "transformer_blocks." + std::to_string(index) + ".");
+  } catch (...) {
+    // a hint: the reader faults the pages in itself
+  }
+}
+
 void CheckpointJointSource::will_need_block(std::uint32_t index) {
   try {
     if (!prefaulter_made_) {

@@ -107,6 +107,68 @@ ZT_TEST(real, the_committed_manifest_declares_the_section_73_family_fields) {
            seeded.quant == f.quant && seeded.golden_workloads == f.golden_workloads);
 }
 
+// Skips the calling case unless all ten files of the uncensored family are present.
+void need_uncensored_files() {
+  for (const ltx25::FileSpec& f : ltx25::uncensored_files()) {
+    if (!locate_checkpoint(root(), f.path)) {
+      ZT_SKIP("'" + std::string(f.path) + "' is not under " + path_to_utf8(root()) + " (set ZETHUS_CKPTS_DIR)");
+    }
+  }
+}
+
+ZT_TEST(real_uncensored, the_committed_manifest_matches_every_file) {
+  need_uncensored_files();
+  const Result<Manifest> m = load_manifest(repo_file("native/manifests/ltx25_uncensored.json"));
+  ZT_REQUIRE_OK(m);
+  ZT_CHECK_EQ(m->family, "ltx25_uncensored");
+  ZT_REQUIRE(m->components.size() == ltx25::uncensored_files().size());
+
+  // The transformer is the GGUF file: every tensor under its own name, except the embeddings
+  // connectors embedded in it, which the family loads from their own files.
+  const ManifestComponent* transformer = m->find("transformer");
+  ZT_REQUIRE(transformer != nullptr);
+  ZT_CHECK_EQ(transformer->rule, std::string("GGUF_LTXV_IDENTITY"));
+  ZT_CHECK_EQ(transformer->tensor_count, 4349u);
+  ZT_CHECK_EQ(transformer->binding_count, 4091u);
+  ZT_CHECK_EQ(transformer->skipped, 258u);
+  ZT_CHECK(!transformer->config_sha256.empty());
+
+  for (const ComponentVerdict& v : verify_manifest(*m, root(), false)) {
+    if (v.verdict != Verdict::Match) {
+      std::string why;
+      for (const std::string& p : v.problems) why += "\n    " + p;
+      zt::record_failure(__FILE__, __LINE__, "component " + v.id + " does not match the manifest:" + why);
+    }
+  }
+}
+
+ZT_TEST(real_uncensored, the_committed_manifest_declares_the_section_73_family_fields) {
+  const Result<Manifest> m = load_manifest(repo_file("native/manifests/ltx25_uncensored.json"));
+  ZT_REQUIRE_OK(m);
+  ZT_REQUIRE(m->family_fields.has_value());
+  const ManifestFamilyFields& f = m->family_fields.value();
+  // The distilled pipeline's schedule and rates, the GGUF transformer's quant and the ABI that
+  // carries DEQUANT_Q6_K.
+  const ManifestFamilyFields distilled = ltx25_distilled_family_fields();
+  ZT_CHECK(f.stage_1_sigmas == distilled.stage_1_sigmas && f.stage_2_sigmas == distilled.stage_2_sigmas);
+  ZT_CHECK(f.scheduler == distilled.scheduler && f.fps == distilled.fps && f.size_snap == distilled.size_snap &&
+           f.frame_formula == distilled.frame_formula && f.frame_min == distilled.frame_min &&
+           f.audio_sample_rate == distilled.audio_sample_rate);
+  ZT_CHECK_EQ(f.min_abi, std::string("1.15"));
+  ZT_CHECK_EQ(f.quant.size(), m->components.size());
+  bool transformer_q6k = false;
+  for (const auto& [id, spec] : f.quant) {
+    if (id == "transformer") transformer_q6k = spec == "q6_k_gguf";
+  }
+  ZT_CHECK(transformer_q6k);
+  ZT_CHECK(std::find(f.backend_capabilities.begin(), f.backend_capabilities.end(), "op.dequant_q6_k") != f.backend_capabilities.end());
+  ZT_CHECK(f.golden_workloads.empty());
+  // what the seeder writes for this family is what the file declares
+  const ManifestFamilyFields seeded = ltx25_uncensored_family_fields();
+  ZT_CHECK(seeded.scheduler == f.scheduler && seeded.stage_1_sigmas == f.stage_1_sigmas && seeded.fps == f.fps &&
+           seeded.quant == f.quant && seeded.min_abi == f.min_abi && seeded.golden_workloads == f.golden_workloads);
+}
+
 ZT_TEST(real, no_file_needs_the_fallback_and_none_leaves_a_tensor_unclaimed) {
   need_all_files();
   const Result<Manifest> m = load_manifest(repo_file("native/manifests/ltx2_5_distilled.json"));

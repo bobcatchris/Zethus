@@ -110,6 +110,14 @@
  *        any other and the host never waits for it. Every output element is one rounding of a value that is a function of its own
  *        element, so every backend returns the same bits. It uses the 1.1 fields of zethus_op_desc, so the descriptor and the function
  *        table did not change. A host that finds the kind Unsupported converts on its own.
+ *   1.15 DEQUANT_Q6_K (kind 31), the decode of a GGUF Q6_K weight on the device: the 210-byte blocks of 256 weights
+ *        (low nibbles, high bit pairs, sixteen int8 sub-block scales and one fp16 super-block scale) become the dense
+ *        weight the GEMMs read, without the blocks ever being expanded on the host and uploaded. It is DEQUANT_INT8's
+ *        sibling for the GGUF format: the product is formed in float32 exactly as ggml defines it ((d * sc) * (q - 32),
+ *        no fused multiply-add) and rounded once to the output type, so every backend returns the same bits and a layer
+ *        decoded on a device is the layer a host decode would have uploaded. It uses the 1.1 fields of zethus_op_desc,
+ *        so the descriptor and the function table did not change. A host that finds the kind Unsupported decodes on
+ *        its own (zethus/formats/gguf.hpp is that computation).
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -122,7 +130,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 14u
+#define ZETHUS_ABI_VERSION_MINOR 15u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -851,6 +859,29 @@ typedef struct zethus_gemm_report {
  *                of it); a conversion without AFFINE keeps every payload the type holds, quieted for BF16. A source and a result of the same
  *                type is a copy (with AFFINE, a modulation applied to it). dst may overlap no other buffer; src, factor and shift are not
  *                written.
+ *
+ * ABI 1.15. DEQUANT_Q6_K uses rows, cols and dtype of the 1.1 layout; aux_dtype, heads, head_dim, eps, scalar and flags
+ * are 0, and so is every 1.2, 1.4 and 1.5 field. A backend that predates 1.15 answers Unsupported ("not an operation
+ * this backend knows"), which a host reads as "decode the weight on the host": the result is the ggml product below
+ * and a rounding to the output type, the same bits on every backend, so it does not matter where it is formed.
+ *
+ * DEQUANT_Q6_K   rows x cols, cols a multiple of 256. dtype is the type of the result: F32, BF16 or F16 (any other
+ *                type is Unsupported: well formed, but not what the kernels are written for). Buffers: blocks, out.
+ *                  blocks U8 [rows, (cols / 256) * 210], row-major: the Q6_K blocks of a GGUF weight as the file
+ *                         stores them (the rows are the output features, the columns the input features). One block
+ *                         holds 256 consecutive columns of one row: ql[128] (the low nibbles), qh[64] (the high bit
+ *                         pairs), scales[16] (one int8 scale per 16 weights) and d (one fp16 scale per block).
+ *                  out    dtype [rows, cols]
+ *                For a weight at column c of a block, with q the 6-bit value its nibble and bit pair reconstruct
+ *                (0..63), sc the int8 scale of its group of 16 and d the block's fp16 scale widened to float32:
+ *                  out[r, c] = float32(d * float32(sc)) * float32(q - 32)
+ *                Each product is formed in float32 (two multiplications, each rounded to nearest even; nothing is
+ *                fused into a multiply-add) and stored as dtype (rounded again, to nearest even, when dtype is BF16
+ *                or F16). This is held to the bit, like DEQUANT_INT8: every backend returns the same bytes for finite
+ *                scales, so a layer decoded on a device is the layer a host decode would have uploaded. A call over
+ *                some of the rows of a weight (blocks and out offset by whole rows, rows the number of them) gives
+ *                exactly the rows a call over all of them gives. For a scale that is not finite the bits of the result
+ *                are the backend's. out may overlap no other buffer; blocks is not written.
  */
 typedef int32_t zethus_op_kind;
 
@@ -897,7 +928,9 @@ enum {
   /* ABI 1.13 */
   ZETHUS_OP_VSA_SELECT = 29,
   /* ABI 1.14 */
-  ZETHUS_OP_CONVERT_ROWS = 30
+  ZETHUS_OP_CONVERT_ROWS = 30,
+  /* ABI 1.15 */
+  ZETHUS_OP_DEQUANT_Q6_K = 31
 };
 
 /* VSA_SELECT's limits: the regions its table holds and the tiles of one call (the sparse attention runs at most 512, so this is not the

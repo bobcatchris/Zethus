@@ -339,8 +339,8 @@ Status Ltx25Block::Impl::reload(BlockWeightSource& weights) {
     const std::string what = strf("layer '%s'", linear_slot_name(slot));
     const LayerShape shape = expected_shape(slot, dims);
     if (Status s = reload_layer(
-            linears[i], what, shape.out, shape.in, [&] { return weights.linear_quantized(slot); },
-            [&] { return weights.linear_encoded(slot, act); }, decoded);
+            linears[i], what, shape.out, shape.in, [&] { return weights.linear_blockquant(slot); },
+            [&] { return weights.linear_quantized(slot); }, [&] { return weights.linear_encoded(slot, act); }, decoded);
         !s.ok()) {
       return s;
     }
@@ -398,8 +398,8 @@ Status Ltx25Block::Impl::prefetch(BlockWeightSource& weights, std::uint64_t afte
     const std::string what = strf("layer '%s'", linear_slot_name(slot));
     const LayerShape shape = expected_shape(slot, dims);
     if (Status s = prefetch_layer(
-            linears[i], what, shape.out, shape.in, [&] { return weights.linear_quantized(slot); },
-            [&] { return weights.linear_encoded(slot, act); }, after_mark);
+            linears[i], what, shape.out, shape.in, [&] { return weights.linear_blockquant(slot); },
+            [&] { return weights.linear_quantized(slot); }, [&] { return weights.linear_encoded(slot, act); }, after_mark);
         !s.ok()) {
       return s;
     }

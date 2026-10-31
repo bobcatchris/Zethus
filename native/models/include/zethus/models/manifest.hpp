@@ -84,6 +84,11 @@ struct ManifestFamilyFields {
 // family table). seed_ltx25_distilled writes them; they are here so every reader shares one statement.
 ManifestFamilyFields ltx25_distilled_family_fields();
 
+// The section 7.3 fields of LTX 2.5 Uncensored: the distilled pipeline's schedule and rates, with the
+// transformer carried as Q6_K in a GGUF file (so the minimum ABI is 1.15, the revision that adds
+// DEQUANT_Q6_K). seed_ltx25_uncensored writes them.
+ManifestFamilyFields ltx25_uncensored_family_fields();
+
 // The section 7.3 fields of MiniMax H3 FL2VA: one stage, whose schedule is the engine's own (the shifted flow
 // schedule of minimax_h3/pipeline.py, shift 12 over the family's 20 default steps, computed here in double
 // where the engine computes it in float32), the audio stream's own shift (3, a constant of the reference
@@ -163,6 +168,11 @@ Result<Manifest> seed_manifest(std::string_view family, const std::filesystem::p
 // Measures the ten LTX 2.5 Distilled files under root (see ltx25.hpp).
 Result<Manifest> seed_ltx25_distilled(const std::filesystem::path& root, bool with_file_digest,
                                       const ProgressFn& progress = {});
+
+// Measures the ten LTX 2.5 Uncensored files under root: the distilled companion set with the GGUF
+// transformer (see ltx25.hpp).
+Result<Manifest> seed_ltx25_uncensored(const std::filesystem::path& root, bool with_file_digest,
+                                       const ProgressFn& progress = {});
 
 // Measures the six MiniMax H3 FL2VA files under root (see h3.hpp).
 Result<Manifest> seed_h3_fl2va(const std::filesystem::path& root, bool with_file_digest,

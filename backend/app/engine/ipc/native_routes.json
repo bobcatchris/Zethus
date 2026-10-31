@@ -28,6 +28,16 @@
       "reason": "LTX 2.5 distilled native proof, 5 runs 640x384 17f, zero spill, <250ms cancel (receipt 20261029_z094_native_proof.json)"
     },
     {
+      "family": "ltx25_uncensored",
+      "capability_cell": "windows+gfx1100",
+      "mode": "hybrid",
+      "hybrid_components": [
+        "text_encoder"
+      ],
+      "qualification": "build_verified",
+      "reason": "LTX 2.5 uncensored (Q6_K GGUF transformer, native DEQUANT_Q6_K) pre-registration: same hybrid split as ltx25_distilled (Gemma text pre-stage in the worker, DiT and decode on the core); below the minimum until its own e2e receipt"
+    },
+    {
       "family": "h3_fl2va",
       "capability_cell": "windows+gfx1100",
       "mode": "hybrid",

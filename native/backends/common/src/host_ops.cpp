@@ -2,6 +2,7 @@
 
 #include "zethus/backend/attn_bind.hpp"
 #include "zethus/backend/host_attn.hpp"
+#include "zethus/formats/gguf.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -528,6 +529,9 @@ Status host_ops_supports(const OpProblem& p) {
   if (p.kind == OpKind::DequantInt8) {  // int8 in, float32 scales, the result in any of the three float types (validate_op_desc checked)
     return {};
   }
+  if (p.kind == OpKind::DequantQ6K) {  // Q6_K blocks in, the result in any of the three float types (validate_op_desc checked)
+    return {};
+  }
   if (p.kind == OpKind::RotateQuantInt8 || p.kind == OpKind::DequantAcc) {  // ABI 1.9: bf16 and int8 over float32 scales; int32 accumulators
     return {};
   }
@@ -684,6 +688,27 @@ Status run_dequant_int8(const OpProblem& p, const OpOperands& o) {
     store_row(p.dtype, o.ptr[2], r * cols, cols, row.data());
   }
   return {};
+}
+
+// DEQUANT_Q6_K (ABI 1.15): the ggml product (d * sc) * (q - 32) in float32, rounded once to the result's type. The
+// definition lives in formats/gguf (it is the GGUF reader's own dequantizer), so the host reference, the GGUF file tests
+// and a device kernel are all held to the one implementation's bits.
+Status run_dequant_q6_k(const OpProblem& p, const OpOperands& o) {
+  const auto rows = static_cast<std::uint64_t>(p.rows);
+  const auto cols = static_cast<std::uint64_t>(p.cols);
+  const auto* blocks = static_cast<const std::byte*>(o.ptr[0]);
+  const std::span<const std::byte> input(blocks, static_cast<std::size_t>(rows * (cols / kQ6KBlockElements) * kQ6KBlockBytes));
+  const std::size_t elements = static_cast<std::size_t>(rows * cols);
+  switch (p.dtype) {
+    case DType::F32:
+      return dequantize_q6_k(input, std::span<float>(static_cast<float*>(o.ptr[1]), elements));
+    case DType::BF16:
+      return dequantize_q6_k_bf16(input, std::span<std::uint16_t>(static_cast<std::uint16_t*>(o.ptr[1]), elements));
+    case DType::F16:
+      return dequantize_q6_k_f16(input, std::span<std::uint16_t>(static_cast<std::uint16_t*>(o.ptr[1]), elements));
+    default:
+      return make_error(Errc::Unsupported, "DEQUANT_Q6_K writes F32, BF16 or F16");
+  }
 }
 
 // The ConvRot rotation of one group of 256 values (ABI 1.9, ROTATE_QUANT_INT8), in place: four radix-4 stages over the digits of the
@@ -978,6 +1003,7 @@ Status host_op_run(const OpProblem& p, const OpOperands& o) {
     case OpKind::ScatterGated: return run_scatter_gated(p, o);
     case OpKind::TripPool: return run_trip_pool(p, o);
     case OpKind::DequantInt8: return run_dequant_int8(p, o);
+    case OpKind::DequantQ6K: return run_dequant_q6_k(p, o);
     case OpKind::TileScores: return run_tile_scores(p, o);
     case OpKind::RotateQuantInt8: return run_rotate_quant_int8(p, o);
     case OpKind::DequantAcc: return run_dequant_acc(p, o);

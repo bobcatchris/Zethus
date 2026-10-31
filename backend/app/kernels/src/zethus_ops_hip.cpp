@@ -1,5 +1,5 @@
 // The ABI 1.1 to 1.3 operations (and 1.6's DEQUANT_INT8, 1.9's ROTATE_QUANT_INT8 and DEQUANT_ACC, 1.11's HEAD_ROPE, 1.12's SWIGLU_ACC, 1.13's VSA_SELECT,
-// 1.14's CONVERT_ROWS) of the HIP backend plugin (native/backends/hip): the runner that maps an operation
+// 1.14's CONVERT_ROWS, 1.15's DEQUANT_Q6_K) of the HIP backend plugin (native/backends/hip): the runner that maps an operation
 // request onto the kernels in zethus_ops_kernels.hip (and zethus_conv_kernels.hpp, which it includes) and enqueues them
 // on the context's stream.
 //
@@ -124,6 +124,7 @@ std::string kernel_name(const OpProblem& p) {
     case OpKind::Sqrt: return strf("zethus_sqrt_%s_f32", activation);
     case OpKind::Log: return strf("zethus_log_%s_f32", activation);
     case OpKind::DequantInt8: return strf("zethus_dequant_int8_%s_f32", activation);  // the scales are F32, the result `activation`
+    case OpKind::DequantQ6K: return strf("zethus_dequant_q6_k_%s_f32", activation);    // ABI 1.15: the scales are inside the blocks, the result `activation`
     case OpKind::DequantAcc: return strf("zethus_dequant_acc_%s_f32", activation);    // ABI 1.9: the scales are F32, the result `activation`
     case OpKind::SwigluAcc: return strf("zethus_swiglu_acc_%s_f32", activation);      // ABI 1.12: the same
     case OpKind::VsaSelect: return "zethus_vsa_select_f32";                            // ABI 1.13: F32 scores and I32 tables, one kernel
@@ -326,6 +327,11 @@ class HipOpRunner final : public backend::OpRunner {
         // q, scale, out: one block per row (the kernel steps through the rows when there are more of them than the cap)
         return enqueue(ctx, function.value(), static_cast<std::uint32_t>(std::min<std::uint64_t>(rows, kMaxBlocks)),
                        static_cast<const void*>(o.ptr[0]), static_cast<const void*>(o.ptr[1]), o.ptr[2], rows, cols);
+      case OpKind::DequantQ6K:
+        // blocks, out: a thread takes four outputs when the result's address allows a quad store, one otherwise (the
+        // kernel's grid-stride loop covers the rest either way)
+        return enqueue(ctx, function.value(), blocks_for(ceil_div(elements, 4)), static_cast<const void*>(o.ptr[0]), o.ptr[1], rows,
+                       cols);
       case OpKind::DequantAcc:
         // acc, row_scale, col_scale, out: one block per row, as DEQUANT_INT8
         return enqueue(ctx, function.value(), static_cast<std::uint32_t>(std::min<std::uint64_t>(rows, kMaxBlocks)),
