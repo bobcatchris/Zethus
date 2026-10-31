@@ -41,6 +41,7 @@ export interface PresetConfig {
   promptPlus: boolean;
   rgba: boolean;
   negativePrompt: string;
+  /** Guidance scale, 0 for "the family's own" (Z-184: a saved 8 steps / CFG 1 used to be a value, not a choice). */
   cfgScale: number;
   denoisingStrength: number;
   /** True when the seed is held; the seed itself is not saved (a preset is a setup, not a roll). */
@@ -271,7 +272,7 @@ export interface PresetSinks {
   setStyles: (ids: string[]) => void;
   setCameraMotion: (value: CameraMotion) => void;
   setNegativePrompt: (value: string) => void;
-  setCfgScale: (value: number) => void;
+  setCfgScale: (value: number | null) => void;
   setDenoisingStrength: (value: number) => void;
   setSeedLocked: (value: boolean) => void;
   setShape: (id: string | null) => void;
@@ -293,7 +294,8 @@ export function applyPreset(preset: UserPreset, sinks: PresetSinks): void {
   sinks.setStyles(c.styleIds);
   sinks.setCameraMotion(c.cameraMotion);
   sinks.setNegativePrompt(c.negativePrompt);
-  sinks.setCfgScale(c.cfgScale);
+  // a saved 0 is "the family's own guidance", which the settings store holds as null (samplingChoice.ts)
+  sinks.setCfgScale(c.cfgScale > 0 ? c.cfgScale : null);
   sinks.setDenoisingStrength(c.denoisingStrength);
   sinks.setSeedLocked(c.seedLocked);
   sinks.setShape(c.shape);

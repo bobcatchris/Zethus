@@ -45,6 +45,7 @@ await esbuild.build({
       'export * from "@/lib/enhancedPrompt";',
       'export * from "@/lib/unloadOutcome";',
       'export * from "@/lib/startFrame";',
+      'export * from "@/lib/samplingChoice";',
       'export * from "@/store/useZethusStore";',
     ].join("\n"),
     resolveDir: path.join(frontend, "src"),
@@ -1010,6 +1011,64 @@ check(
   `${covered.join(",")} of ${imageFamilies.join(",")}`
 );
 
+
+// ------------------------------------------------------------------------------------------------ G. sampling (Z-184)
+//
+// The Studio now sends 0 for steps and guidance when the user has not chosen a number, on the claim that both
+// routes read 0 as "the family's own recipe". That claim is the whole fix, so it is pinned against the engine's
+// own source here rather than restated: if either route ever stops treating 0 as a sentinel, every run silently
+// asks for zero steps, and this section is what says so before a job does.
+check("no steps chosen is the sentinel, not a number", lib.stepsForRequest(null) === 0 && lib.stepsForRequest(undefined) === 0, show(lib.stepsForRequest(null)));
+check("a stored 0 or a negative is also 'no choice'", lib.stepsForRequest(0) === 0 && lib.stepsForRequest(-4) === 0);
+check("a chosen count rides the wire as itself", lib.stepsForRequest(16) === 16 && lib.stepsForRequest(8.4) === 8, show(lib.stepsForRequest(8.4)));
+check("no guidance chosen is the sentinel", lib.cfgForRequest(null) === 0 && lib.cfgForRequest(0) === 0, show(lib.cfgForRequest(null)));
+check("a chosen guidance rides as itself", lib.cfgForRequest(3.5) === 3.5);
+check("a route that pins its own guidance wins over both", lib.cfgForRequest(3.5, 1.0) === 1.0 && lib.cfgForRequest(null, 1.0) === 1.0);
+// The python engine: `or` makes 0 fall through to the family's own count, and the guide is only taken when > 0.
+check(
+  "the python engine reads 0 steps as the family's own",
+  /steps = int\(job\.get\("steps"\) or spec\["steps"\]\)/.test(bridgeSrc)
+);
+check(
+  "the python engine reads 0 guidance as the family's default",
+  /guide_scale_val = float\(job\.get\("cfg"\)\) if job\.get\("cfg"\) is not None and float\(job\.get\("cfg"\)\) > 0 else defaults\.get\("guide_scale"/.test(bridgeSrc)
+);
+// The native core: 0 passes both schedule guards, and the run substitutes the family's default count.
+const ipcSrc = fs.readFileSync(path.join(root, "native", "core", "src", "ipc_engine.cpp"), "utf8");
+check(
+  "the native core reads 0 steps as the family's own",
+  /spec\.steps != 0 \? spec\.steps : config_\.default_steps/.test(ipcSrc)
+);
+check(
+  "both of the core's schedule guards let 0 through",
+  (ipcSrc.match(/spec\.steps != 0 &&/g) || []).length === 2,
+  String((ipcSrc.match(/spec\.steps != 0 &&/g) || []).length)
+);
+// Why the Studio cannot simply omit the key: the gateway's own defaults would put 8 steps back on every family.
+const mainSrc = fs.readFileSync(path.join(root, "backend", "app", "main.py"), "utf8");
+check("the gateway defaults to 8 steps, so omitting the key is not 'no choice'", /steps: int = 8\b/.test(mainSrc));
+// The "auto" readout may only print a family count the catalogue really publishes.
+check(
+  "the catalogue publishes each family's step count",
+  /def family_catalog\(\)[\s\S]{0,240}"steps": spec\["steps"\]/.test(bridgeSrc)
+);
+check("the route that serves it is mounted", /@app\.get\("\/api\/v1\/families"\)/.test(mainSrc));
+const modelSrc = fs.readFileSync(path.join(frontend, "src", "store", "useModelStore.ts"), "utf8");
+check("the store reads that route", /fetch\("\/api\/v1\/families"\)/.test(modelSrc));
+check("an unknown family count prints 'auto' with no number", lib.stepsReadout(null, null).text === "auto" && lib.stepsReadout(null, null).value === 8, show(lib.stepsReadout(null, null)));
+check("a known family count prints the number the run will use", lib.stepsReadout(null, 16).text === "16 auto" && lib.stepsReadout(null, 16).value === 16, show(lib.stepsReadout(null, 16)));
+check("a chosen count is printed as a choice", lib.stepsReadout(12, 16).text === "12" && lib.stepsReadout(12, 16).auto === false);
+check("guidance with no choice prints 'auto'", lib.cfgReadout(null).text === "auto" && lib.cfgReadout(null).auto === true);
+check("the core's pinned guidance prints as a number", lib.cfgReadout(null, 1.0).text === "1.0" && lib.cfgReadout(null, 1.0).auto === false);
+// And the three call sites that used to force 8 / 1.0 are the ones that changed.
+const gwSrc = fs.readFileSync(path.join(frontend, "src", "lib", "gateway.ts"), "utf8");
+check("the request sends the sentinel, not the store's raw value", /steps: stepsForRequest\(settings\.steps\)/.test(gwSrc));
+check("the request sends the route-pinned guidance", /cfg: cfgForRequest\(call\.cfg \?\? settings\.cfgScale\)/.test(gwSrc));
+const topBarSrc = fs.readFileSync(path.join(frontend, "src", "components", "shell", "TopBar.tsx"), "utf8");
+check("the popover's sliders print the readout, not a raw number", /format=\{\(\) => stepsShown\.text\}/.test(topBarSrc) && /format=\{\(\) => cfgShown\.text\}/.test(topBarSrc));
+check("no slider is handed a nullable value", !/value=\{steps\}/.test(topBarSrc) && !/value=\{cfgScale\}/.test(topBarSrc));
+const timelineSrc = fs.readFileSync(path.join(frontend, "src", "components", "stage", "Timeline.tsx"), "utf8");
+check("the rail never divides by a null step count", /const totalSteps = useSettingsStore\(\(s\) => s\.steps\) \?\? 0;/.test(timelineSrc));
 
 console.log(`\n${failures === 0 ? "PASS" : "FAIL"}  probe_attention_telemetry_ui: ${failures} failure${failures === 1 ? "" : "s"}`);
 process.exit(failures === 0 ? 0 : 1);

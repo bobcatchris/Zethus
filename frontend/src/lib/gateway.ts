@@ -14,6 +14,7 @@
 import { ASPECT_RATIO_PRESETS, type CameraMotion } from "@/types/canvas";
 import { ratioOfLabel, videoShape } from "@/lib/imageShape";
 import type { JobRecord } from "@/lib/reattach";
+import { cfgForRequest, stepsForRequest } from "@/lib/samplingChoice";
 import { useModelStore } from "@/store/useModelStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useStudioStore } from "@/store/useStudioStore";
@@ -191,14 +192,17 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
     model_id: call.modelId ?? modelId ?? "auto",
     prompt: call.prompt,
     negative_prompt: call.negativePrompt ?? settings.negativePrompt,
-    steps: settings.steps,
+    // 0, not 8, when the Studio has no opinion: both routes read it as "the family's own recipe" (Z-184,
+    // samplingChoice.ts). The gateway's own default is 8, so omitting the key would still force 8.
+    steps: stepsForRequest(settings.steps),
     resolution:
       call.resolution ??
       (() => {
         const r = resolutionForAspect(call.aspectRatio ?? "16:9");
         return `${r.width}x${r.height}`;
       })(),
-    cfg: call.cfg ?? settings.cfgScale,
+    // the core's pinned 1.0 arrives as `call.cfg`; otherwise the user's scale, or 0 = the family's guidance
+    cfg: cfgForRequest(call.cfg ?? settings.cfgScale),
     denoising_strength: call.denoisingStrength ?? settings.denoisingStrength ?? 1.0,
     teacache: settings.teacacheEnabled,
     ...(call.seed !== undefined ? { seed: call.seed } : {}),

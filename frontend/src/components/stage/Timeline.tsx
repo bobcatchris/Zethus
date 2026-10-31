@@ -58,7 +58,9 @@ function TimelineFrame({
   onSelect: () => void;
 }) {
   const removeItem = useStudioStore((s) => s.removeItem);
-  const totalSteps = useSettingsStore((s) => s.steps);
+  // 0 when the Studio holds no step count of its own (Z-184): the frame's own total wins, and with neither the
+  // rail shows no progress rather than a denominator no run promised
+  const totalSteps = useSettingsStore((s) => s.steps) ?? 0;
   const buttonRef = useRef<HTMLButtonElement>(null);
 
   // Keep the shown thumb revealed inside the rail with a smooth glide.

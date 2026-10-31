@@ -9,6 +9,7 @@ import { ThemeToggle } from "@/components/common/ThemeToggle";
 import { EngineStatusPill } from "@/components/shell/EngineStatusPill";
 import { HardwareSettings } from "@/components/shell/HardwareSettings";
 import { PhoneAccess } from "@/components/shell/PhoneAccess";
+import { cfgReadout, stepsReadout } from "@/lib/samplingChoice";
 import { sessionTitle } from "@/lib/sessions";
 import { useShellMode } from "@/lib/useShell";
 import { useSettingsStore } from "@/store/useSettingsStore";
@@ -68,6 +69,11 @@ export function TopBar() {
   const teacacheEnabled = useSettingsStore((s) => s.teacacheEnabled);
   const setSteps = useSettingsStore((s) => s.setSteps);
   const setCfgScale = useSettingsStore((s) => s.setCfgScale);
+  // The popover has no model context, so it cannot name a family's own count (the inspector can, from the
+  // catalogue). Both sliders therefore print "auto" while the Studio holds no choice of its own, and the handle
+  // parks at the gateway's own default rather than at a number the run will not use (Z-184, samplingChoice.ts).
+  const stepsShown = stepsReadout(steps, null);
+  const cfgShown = cfgReadout(cfgScale);
   const setTeacacheEnabled = useSettingsStore((s) => s.setTeacacheEnabled);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -173,20 +179,20 @@ export function TopBar() {
 
               <SliderRow
                 label="Steps"
-                value={steps}
+                value={stepsShown.value}
                 min={4}
                 max={30}
                 step={1}
-                format={(v) => `${v}`}
+                format={() => stepsShown.text}
                 onChange={setSteps}
               />
               <SliderRow
                 label="Guidance"
-                value={cfgScale}
+                value={cfgShown.value}
                 min={0}
                 max={10}
                 step={0.5}
-                format={(v) => v.toFixed(1)}
+                format={() => cfgShown.text}
                 onChange={setCfgScale}
               />
 

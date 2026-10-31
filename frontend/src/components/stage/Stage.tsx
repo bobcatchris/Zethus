@@ -485,7 +485,7 @@ export function Stage({ className }: { className?: string }) {
         updateItem(item.id, {
           status: "generating",
           step: 0,
-          totalSteps: steps,
+          totalSteps: steps ?? 0,   // unknown until the first frame; 0 hides the counter rather than inventing a denominator (Z-184)
           thumbnailUrl: item.url || item.inpaint.baseUrl,
           seed,
           failure: undefined,
@@ -507,7 +507,7 @@ export function Stage({ className }: { className?: string }) {
       updateItem(item.id, {
         status: "generating",
         step: 0,
-        totalSteps: steps,
+        totalSteps: steps ?? 0,   // unknown until the first frame; 0 hides the counter rather than inventing a denominator (Z-184)
         thumbnailUrl: item.url,
         seed,
         failure: undefined,

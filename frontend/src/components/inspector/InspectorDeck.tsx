@@ -48,6 +48,7 @@ import { PresetManager } from "@/components/inspector/PresetManager";
 import { applyPreset, captureConfig, type UserPreset } from "@/lib/presets";
 import { rackPayload } from "@/lib/conditioning";
 import { startFrameFor } from "@/lib/startFrame";
+import { cfgForRequest, cfgReadout, stepsForRequest, stepsReadout } from "@/lib/samplingChoice";
 import { AddPhotoButton } from "@/components/stage/AddPhotoButton";
 import {
   clipChoice,
@@ -258,6 +259,8 @@ export function InspectorDeck({
 
   // --- Model card + catalogue (reads the shared model store) ---
   const models = useModelStore((s) => s.models);
+  // each family's own step count, for the "auto" readouts (Z-184)
+  const familySteps = useModelStore((s) => s.familySteps);
   const selectedModelId = useModelStore((s) => s.selectedModelId);
   const selectModel = useModelStore((s) => s.selectModel);
   const selectVideoModel = useModelStore((s) => s.selectVideoModel);
@@ -462,9 +465,20 @@ export function InspectorDeck({
   // (routeLimits.ts, ipc_engine.cpp:499/:521/:526). A negative is the dangerous one: every shipped style appends
   // an avoidance clause, so a style on an H3 checkpoint used to send a negative and fail the job.
   const coreSampling = coreFixedSampling(selectedModel?.route ?? null);
-  const cfgInEffect = coreSampling ? coreSampling.cfg : cfgScale;
+  // 0 = "the family's own recipe" on both routes (samplingChoice.ts), never the old hardcoded 1.0/8
+  const cfgInEffect = cfgForRequest(cfgScale, coreSampling ? coreSampling.cfg : null);
   const denoiseInEffect = coreSampling ? coreSampling.denoisingStrength : denoisingStrength;
   const negativeInEffect = (composed: string) => (coreSampling && !coreSampling.negative ? "" : composed);
+  // What the guidance row prints: the core's pinned 1.0, the user's own scale, or "auto" for the family's
+  const cfgShown = cfgReadout(cfgScale, coreSampling ? coreSampling.cfg : null);
+  // Steps are the family's when the Studio has no choice of its own; the catalogue publishes each family's count
+  // (useModelStore.familySteps <- GET /api/v1/families), so the progress bar has a denominator before the first
+  // telemetry frame instead of waiting for it.
+  const familyStepCount = selectedModel?.engine_family
+    ? familySteps[selectedModel.engine_family] ?? null
+    : null;
+  const stepsShown = stepsReadout(steps, familyStepCount);
+  const runSteps = stepsForRequest(steps) || familyStepCount || 0;
 
   // --- Saved presets (Z-166) ---
   // What the panel saves is what this run would ask for, read from the stores that own each field rather than
@@ -480,7 +494,7 @@ export function InspectorDeck({
     promptPlus,
     rgba,
     negativePrompt,
-    cfgScale,
+    cfgScale: cfgScale ?? 0,   // 0 = the family's own guidance (samplingChoice.ts)
     denoisingStrength,
     seedLocked,
     shape: h3Shape ? h3Shape.id : null,
@@ -599,7 +613,7 @@ export function InspectorDeck({
       seed: runSeed,
       status: "generating" as const,
       step: 0,
-      totalSteps: steps,
+      totalSteps: runSteps,
       ...(selectedModelId ? { modelId: selectedModelId } : {}),
     };
     if (imageMode) {
@@ -715,7 +729,7 @@ export function InspectorDeck({
       parentId: conditioning.itemId,
       status: "generating",
       step: 0,
-      totalSteps: steps,
+      totalSteps: runSteps,
       ...(modelId ? { modelId } : {}),
       ...(frames ? { frames } : {}),
       ...videoOptions,
@@ -729,8 +743,10 @@ export function InspectorDeck({
       loras: loraPayload(loraStack),
       ...(runResolution ? { resolution: runResolution } : { aspectRatio: item.aspectRatio }),
       seed: item.seed,
-      cfg: cfgScale,
-      denoisingStrength,
+      // the same rule the negative follows two lines up: on a native/hybrid route the core takes a guide of 1.0
+      // and a full denoise and refuses anything else (routeLimits.ts), so the drawer's scale is not sent there
+      cfg: cfgForRequest(cfgScale, runCoreSampling ? runCoreSampling.cfg : null),
+      denoisingStrength: runCoreSampling ? runCoreSampling.denoisingStrength : denoisingStrength,
       ...videoOptions,
       // a picture dropped in the rack's first-frame slot is image_start; the stage's still is the fallback
       imageStartUrl: rackStart ?? conditioning.url,
@@ -1348,13 +1364,30 @@ export function InspectorDeck({
             <div className="deck-label">
               <span>Guidance &amp; Noise</span>
               <span className="spacer" />
-              <span className="deck-meta">CFG {cfgScale.toFixed(1)} · Denoise {denoisingStrength.toFixed(2)}</span>
+              <span className="deck-meta">CFG {cfgShown.text} · Denoise {denoiseInEffect.toFixed(2)}</span>
             </div>
             <div className="space-y-2">
               <div className="space-y-1">
                 <div className="flex items-center justify-between text-[11px] text-[var(--text-2)]">
                   <span>Guidance Scale (CFG)</span>
-                  <span className="font-mono text-[var(--text-1)]">{cfgInEffect.toFixed(1)}</span>
+                  {/* "auto" is a state, not a number: the family's own guidance (Wan 3.5, Sulphur 4.0, 1.0
+                      elsewhere). Clicking the readout gives the choice back once a scale has been picked. */}
+                  {cfgShown.auto || coreSampling !== null ? (
+                    <span className="font-mono text-[var(--text-1)]" title={coreSampling !== null
+                      ? "this route takes a guide of 1.0"
+                      : "the checkpoint family's own guidance"}>
+                      {cfgShown.text}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setCfgScale(null)}
+                      title="Use the checkpoint family's own guidance"
+                      className="cursor-pointer font-mono text-[var(--text-1)] underline decoration-dotted underline-offset-2 hover:text-[var(--text-0)]"
+                    >
+                      {cfgShown.text}
+                    </button>
+                  )}
                 </div>
                 <input
                   type="range"

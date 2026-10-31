@@ -436,6 +436,13 @@ interface ModelState {
   /** List the raw files of the weight store too (the advanced "Show all" switch). */
   showAll: boolean;
   setShowAll: (on: boolean) => void;
+  /**
+   * Steps each family's own recipe runs, from `GET /api/v1/families` (`family_catalog` already publishes
+   * `steps`). Read-only display data for the Studio's "auto" sampling controls (Z-184): an empty map means the
+   * catalogue has not answered, and the controls say "auto" without a number.
+   */
+  familySteps: Record<string, number>;
+  fetchFamilySteps: () => Promise<void>;
   fetchModels: () => Promise<void>;
   selectModel: (modelId: string) => void;
   /**
@@ -468,6 +475,31 @@ export const useModelStore = create<ModelState>()(
       showAll: false,
 
       setShowAll: (on) => set({ showAll: on }),
+
+      familySteps: {},
+
+      // Display-only: a gateway that does not answer leaves the map empty and the controls say "auto". It never
+      // throws, because a Studio that cannot list families can still render (and the run is still correct - the
+      // engine applies the same recipe whether or not the UI knows the number).
+      fetchFamilySteps: async () => {
+        try {
+          const res = await fetch("/api/v1/families");
+          if (!res.ok) return;
+          const data = (await res.json()) as { families?: unknown };
+          const rows = Array.isArray(data.families) ? data.families : [];
+          const map: Record<string, number> = {};
+          for (const row of rows) {
+            const entry = row as { family?: unknown; steps?: unknown };
+            if (typeof entry.family !== "string") continue;
+            if (typeof entry.steps === "number" && Number.isFinite(entry.steps) && entry.steps > 0) {
+              map[entry.family] = Math.round(entry.steps);
+            }
+          }
+          set({ familySteps: map });
+        } catch {
+          // unreachable gateway: the readouts stay on "auto"
+        }
+      },
 
       fetchModels: async () => {
         set({ status: "loading", error: null });

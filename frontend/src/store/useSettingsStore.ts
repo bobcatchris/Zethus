@@ -14,8 +14,15 @@ if (import.meta.hot) {
 export const DEFAULT_NEGATIVE_PROMPT = "blurry, low quality, artifacts, watermark";
 
 interface SettingsState {
-  steps: number;
-  cfgScale: number;
+  /**
+   * Steps for this run, or null for "the family's own recipe" (Z-184). The store holds a number only when the
+   * user picked one: `samplingChoice.ts` sends 0 for null, which both the Python engine and the native core read
+   * as "use the family's schedule". The old hardcoded 8 forced every family to 8 steps, so Wan 2.2's 16 and
+   * Sulphur's 30 were unreachable from the Studio.
+   */
+  steps: number | null;
+  /** Guidance scale, or null for the family's own (Wan 3.5, Sulphur 4.0, 1.0 elsewhere). */
+  cfgScale: number | null;
   denoisingStrength: number;
   seed: number | null;
   seedLocked: boolean;
@@ -23,8 +30,8 @@ interface SettingsState {
   negativePrompt: string;
   /** Factor the Stage's Upscale button runs on a still (the last one picked from its menu). */
   upscaleScale: StillScale;
-  setSteps: (steps: number) => void;
-  setCfgScale: (cfg: number) => void;
+  setSteps: (steps: number | null) => void;
+  setCfgScale: (cfg: number | null) => void;
   setDenoisingStrength: (strength: number) => void;
   setSeed: (seed: number | null) => void;
   setSeedLocked: (locked: boolean) => void;
@@ -36,8 +43,8 @@ interface SettingsState {
 export const useSettingsStore = create<SettingsState>()(
   persist(
     (set) => ({
-      steps: 8,
-      cfgScale: 1,
+      steps: null,
+      cfgScale: null,
       denoisingStrength: 1.0,
       seed: null,
       seedLocked: false,
@@ -55,6 +62,20 @@ export const useSettingsStore = create<SettingsState>()(
     }),
     {
       name: "zethus-settings",
+      // v2 (Z-184): steps and guidance became "null = the family's recipe". Every build before this one shipped
+      // 8 steps and CFG 1 as the *only* default and wrote them to storage on the first render, so a stored 8 or 1
+      // is the old default, not a decision - it maps to null. Any other stored number is a value the user moved
+      // the slider to and survives as itself.
+      version: 2,
+      migrate: (persisted, version) => {
+        const saved = (persisted ?? {}) as Partial<SettingsState>;
+        if (version >= 2) return saved;
+        return {
+          ...saved,
+          steps: saved.steps === 8 ? null : saved.steps,
+          cfgScale: saved.cfgScale === 1 ? null : saved.cfgScale,
+        };
+      },
       // A stored factor this build does not offer (an edited or an older value) falls back to the default.
       merge: (stored, current) => {
         const saved = (stored ?? {}) as Partial<SettingsState>;
