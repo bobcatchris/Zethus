@@ -1101,6 +1101,14 @@ class StatSuite:
             pending = host.pending_jobs()
             checks.append(check("the daemon's queue holds nothing else (this job is the one holder)", pending == 0,
                                 f"{pending} other job(s) pending"))
+        elif cond.get("queue_check") == "record":
+            # A pending job does not run *during* this set: the daemon runs one job at a time and holds the lease for
+            # the whole set, so the queue is scheduling, not contention. The one-holder proof is the lease row below.
+            # It is recorded rather than refused because this suite files one job per workload: refusing on a non-empty
+            # queue would make sets 2..4 refuse themselves on their own siblings.
+            pending = host.pending_jobs()
+            checks.append(check("the daemon's queue is recorded (one holder is proved by the lease, not the queue)", None,
+                                f"{pending} job(s) pending at set start; they run before or after this set, never during it"))
         if cond.get("require_one_holder"):
             holder = host.lease_holder()
             checks.append(check("one lease holder, and it is this suite's daemon job",

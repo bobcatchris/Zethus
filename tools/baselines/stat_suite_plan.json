@@ -28,11 +28,11 @@
     "quotability": "a run without its machine-load stamp is not quotable and does not enter the statistic (Z-200/msg-031): the set says how many were excluded and why"
   },
   "conditions": {
-    "require_queue_empty": true,
     "require_one_holder": true,
     "ram_floor_mb": 4096,
     "disk_floor_mb": 20480,
-    "note": "the card is quiet when the suite's own daemon job holds the one lease and nothing else is pending; a build or probe running beside it lands in the sample, which is why the harness refuses a non-empty queue at set start instead of hoping"
+    "note": "the card is quiet when this suite job holds the one lease; the queue is recorded, not required empty, because one job per workload is filed and sets 2..4 would otherwise refuse themselves on their own siblings. A pending job never runs during a set: the daemon serialises and holds the lease for the whole set, and the lease row is the one-holder proof.",
+    "queue_check": "record"
   },
   "workloads": [
     {

@@ -650,6 +650,7 @@ def mutants(tmp: Path) -> None:
 # ==================================================================================================== 3. the real tree
 
 def real_tree() -> None:
+    scratch = Path(tempfile.mkdtemp(prefix="probe_real_tree_"))
     plan_path = ROOT / "tools" / "baselines" / "stat_suite_plan.json"
     plan = json.loads(plan_path.read_text(encoding="utf-8"))
     problems = S.validate_plan(plan)
@@ -773,6 +774,16 @@ def real_tree() -> None:
     check("a renamed flag and a reworded print in the runner are caught, not assumed",
           len(failed) >= 2 and any("flag" in c.name for c in failed) and any("gate 14" in c.name for c in failed),
           "; ".join(c.detail[:80] for c in failed))
+
+    # The shipped plan files one job per workload, so sets 2..4 start with their siblings still pending: with that plan
+    # a busy queue must be recorded, never refused, or the suite refuses itself. The lease row is the one-holder proof.
+    suite_q = S.StatSuite(plan, S.Env(Clock(), Host(pending=3), Stack(), None, root=ROOT), scratch / "pq",
+                          receipts_root=ROOT, write=False)
+    q_checks = suite_q.preflight(next(r for r in plan["workloads"] if r["id"] == "ltx25-short"))
+    queue_row = [c for c in q_checks if "queue" in c.name]
+    check("with the shipped plan a busy queue is recorded (SKIP), not refused - the lease is the one-holder proof",
+          bool(queue_row) and queue_row[0].ok is None and "3 job(s) pending" in queue_row[0].detail,
+          queue_row[0].detail[:160] if queue_row else "no queue row")
 
     # The suite must never take the lease itself: the daemon grants it, the suite only reads the flag (msg-035).
     source = (ROOT / "tools" / "ops" / "stat_suite.py").read_text(encoding="utf-8")
