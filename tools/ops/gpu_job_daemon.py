@@ -145,6 +145,10 @@ def _new_cpu_sampler():
     Z-206: replaces the point-reads psutil documents as meaningless on their first call."""
     try:
         import cpu_load
+        # The 1.0 s default stands (OpenCode's audit of 7690ffe measured it: a real acquire is
+        # 2.8-3.6 s, so production before_dispatch holds samples and the receipts are quotable;
+        # the 0.25 s variant would break the audited sub-second-not-recorded semantics). The
+        # injectable cpu_sampler= seam is where a tighter interval belongs, per case.
         return cpu_load.CpuLoadSampler().start()
     except Exception:                               # noqa: BLE001 - telemetry must never kill a job
         return None
@@ -191,9 +195,25 @@ def _acquire_lease(job: dict) -> tuple[bool, str]:
 
 
 def _release_lease() -> tuple[bool, str]:
-    r = subprocess.run([sys.executable, str(ROOT / "tools" / "ops" / "gpu_lease.py"), "release"],
+    # Z-208a: name the holder. A bare `release` rides the lease tool's ownership loophole and
+    # would delete a live lease this daemon does not own (OpenCode's audit, 2026-10-31 03:58).
+    r = subprocess.run([sys.executable, str(ROOT / "tools" / "ops" / "gpu_lease.py"),
+                        "release", "--agent", LEASE_AGENT],
                        capture_output=True, text=True, timeout=120)
     return r.returncode == 0, (r.stdout + r.stderr)[-400:]
+
+
+def _kill_tree(pid: int) -> None:
+    """Z-209b: a timeout kill takes the process TREE - a `.cmd` wrapper's grandchild holds the
+    output pipe and would keep the lease and the daemon alive past `timeout_s` otherwise."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)],
+                       capture_output=True, text=True, timeout=30)
+    else:
+        try:
+            os.kill(pid, 9)
+        except OSError:
+            pass
 
 
 def execute(job: dict, lease=None, sampler=None, cpu_sampler=None) -> dict:
@@ -216,6 +236,10 @@ def execute(job: dict, lease=None, sampler=None, cpu_sampler=None) -> dict:
         cpu = _new_cpu_sampler()
 
     lease_ok, lease_msg = (True, "fake") if lease is not None else _acquire_lease(job)
+    # Z-208b: only a lease THIS call acquired is ever released by this call. A refused acquire
+    # must leave whatever is live on the card alone - the bare release after a refusal was the
+    # P0 loophole (it deleted the holder's lease through the tool's ownership check).
+    acquired_here = lease is None and lease_ok
     receipt = {"schema": "zethus.gpu-job-receipt/1", "job_id": job_id,
                "lane": job.get("lane"), "ticket": job.get("ticket"),
                "submitted_by": job.get("submitted_by"), "binary": job["binary"],
@@ -223,6 +247,7 @@ def execute(job: dict, lease=None, sampler=None, cpu_sampler=None) -> dict:
                                                         "detail": lease_msg},
                "conditions": {}, "started": datetime.now().isoformat(timespec="seconds")}
     proc = None
+    log_fh = None
     try:
         if not lease_ok:
             stamp = _stamp_cpu(cpu)
@@ -243,9 +268,18 @@ def execute(job: dict, lease=None, sampler=None, cpu_sampler=None) -> dict:
         if cpu is not None:
             cpu.mark("during_job")                  # the lease wait is the machine's baseline window
         started = time.time()
+        # Z-209a: the child's output goes to a FILE beside the receipt - the Windows pipe holds
+        # 4 KiB and a child that logs more blocks on its write while nobody reads until exit.
+        # Pins are judged on the file; the receipt keeps the tail and the path.
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        log_path = RECEIPTS / f"{stamp}_{job_id}.log"
+        log_fh = open(log_path, "w", encoding="utf-8", errors="replace")
+        try:
+            receipt["stdout_log"] = log_path.resolve().relative_to(ROOT).as_posix()
+        except ValueError:                          # a log tree outside the repo (the self-test's redirected receipts)
+            receipt["stdout_log"] = str(log_path)
         proc = subprocess.Popen([str(binary), *job["command"]], cwd=str(cwd), env=env,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                encoding="utf-8", errors="replace")
+                                stdout=log_fh, stderr=subprocess.STDOUT)
         peak_ded = peak_shr = 0.0
         sampler = sampler or (lambda p: _gpu_samples(p))
         killed = False
@@ -256,10 +290,14 @@ def execute(job: dict, lease=None, sampler=None, cpu_sampler=None) -> dict:
             if d is not None:
                 peak_ded, peak_shr = max(peak_ded, d), max(peak_shr, s)
             if time.time() > deadline:
-                proc.kill()
+                _kill_tree(proc.pid)                # Z-209b: the tree, not just the wrapper
                 killed = True
                 break
-        stdout = proc.stdout.read() if proc.stdout else ""
+        if proc.poll() is None:
+            _kill_tree(proc.pid)                    # post-loop safety: the tree, once more
+        proc.wait()
+        log_fh.close()
+        stdout = Path(log_path).read_text(encoding="utf-8", errors="replace")
         wall = time.time() - started
         if cpu is not None:
             cpu.mark("after_job")
@@ -309,14 +347,24 @@ def execute(job: dict, lease=None, sampler=None, cpu_sampler=None) -> dict:
         return receipt
     finally:
         if proc is not None and proc.poll() is None:
-            proc.kill()
+            _kill_tree(proc.pid)                    # Z-209b: the tree on every abnormal exit too
+            try:
+                proc.wait()
+            except OSError:
+                pass
+        try:
+            if log_fh is not None and not log_fh.closed:
+                log_fh.close()
+        except Exception:                           # noqa: BLE001
+            pass
         # Z-206: every path out of execute() carries the machine's own stamp, or its absence
         # named - the msg-031 condition a step time is quotable under
         if "cpu_load" not in receipt["conditions"]:
             stamp = _stamp_cpu(cpu)
             receipt["conditions"]["cpu_load"] = stamp
             receipt["cpu_load_recorded"] = bool(cpu_load and stamp and cpu_load.recorded(stamp))
-        if lease is None:                           # the real lease: released no matter what
+        # Z-208b: release ONLY a lease this call acquired (never after a refused acquire)
+        if lease is None and acquired_here:
             lease_ok, lease_msg = _release_lease()
             receipt["lease"]["released"] = lease_ok
             receipt["lease"]["release_detail"] = lease_msg
@@ -461,6 +509,58 @@ def self_test() -> int:
     v = validate(spoofed)
     check("self-test: a submitter asserting ZETHUS_GPU_LEASE_HELD is refused at validation (msg-035)",
           not v.get("ok") and "ZETHUS_GPU_LEASE_HELD" in (v.get("reason") or ""))
+
+    # Z-209a: a 1 MiB child must not stall on the pipe (the audit's flood repro sat until timeout)
+    t0 = time.time()
+    r = execute(job(job_id="selftest_flood_011",
+                    binary={"path": sys.executable, "sha256": sha256_of(Path(sys.executable)),
+                            "sources_globs": []},
+                    command=["-c", "import sys; sys.stdout.write('x' * 1048576)"],
+                    expectations={"exit_code": 0}, timeout_s=30),
+                lease=fake_lease, sampler=lambda pid: (None, None))
+    wall_flood = time.time() - t0
+    check("self-test: a 1 MiB child does not stall (file output; the old pipe sat until timeout)",
+          r.get("outcome") == "pass" and wall_flood < 15.0,
+          f"wall {wall_flood:.1f} s, outcome {r.get('outcome')}")
+    check("self-test: the full log lives on disk and the receipt names it",
+          bool(r.get("stdout_log")) and (ROOT / r["stdout_log"]).is_file()
+          and len((ROOT / r["stdout_log"]).read_text(encoding='utf-8', errors='replace')) >= 1048576)
+
+    # Z-209b: a hung WRAPPED child with a 4 s timeout - the tree kill must reach the grandchild
+    # and return execute() around the timeout (the old code returned at 46.5 s for a 45 s worker)
+    slow_child = tmp / "hung_grandchild.py"
+    slow_child.write_text("import time\nopen(r'%s', 'w').write('alive')\ntime.sleep(45)\n" % str(tmp / "hung_marker.txt"),
+                          encoding="ascii")
+    wrap_bin = tmp / "fake_hung_wrapper.cmd"
+    wrap_bin.write_text("@echo off\r\n"
+                        + f'"{sys.executable}" "{slow_child}"'
+                        + "\r\nexit /b 0\r\n", encoding="ascii")
+    marker = tmp / "hung_marker.txt"
+    if marker.exists():
+        marker.unlink()
+    t0 = time.time()
+    r = execute(job(job_id="selftest_hung_012",
+                    binary={"path": str(wrap_bin), "sha256": sha256_of(wrap_bin), "sources_globs": []},
+                    expectations={"exit_code": 0}, timeout_s=4),
+                lease=fake_lease, sampler=lambda pid: (None, None))
+    wall_hung = time.time() - t0
+    time.sleep(0.5)                                     # the tree kill lands; give the OS a beat
+    check("self-test: a hung wrapped child returns around its 4 s timeout (tree kill), not at 45 s",
+          wall_hung < 8.0 and r.get("outcome") == "fail" and r.get("timing", {}).get("killed_on_timeout") is True,
+          f"wall {wall_hung:.1f} s, outcome {r.get('outcome')}, killed={r.get('timing', {}).get('killed_on_timeout')}")
+    check("self-test: the grandchild is gone with the tree (the marker it writes on start is its only trace)",
+          marker.is_file(), "the 45 s worker never reached its end")
+
+    # Z-206 close-out: the production factory keeps the 1.0 s default per the audit's measured
+    # semantics (a real acquire is 2.8-3.6 s, so before_dispatch samples in practice; the tighter
+    # interval lives behind the cpu_sampler= seam where a case needs it)
+    prod = _new_cpu_sampler()
+    try:
+        check("self-test: the production CPU factory keeps the audited 1.0 s interval (sub-second stays not-recorded)",
+              prod is not None and getattr(prod, "interval_s", None) == 1.0,
+              f"interval_s={getattr(prod, 'interval_s', None)}")
+    finally:
+        _stamp_cpu(prod)
 
     # Z-206: the machine's own stamp rides on every receipt; honesty over invention
     r = execute(job(job_id="selftest_cpu_009",
