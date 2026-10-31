@@ -18,7 +18,8 @@ A gateway job that names a LoRA adapter has three things to show, and the genera
 It also reports, without judging, how far the adapter moved the latents (relative L2 distance, cosine) and the step times.
 
     python adapter_check.py --baseline R0.json --control R1.json --adapter R2.json [--cap-mb 20876] [--no-receipt]
-    python adapter_check.py --self-test            # synthetic receipts: the clean set passes, each fault is caught
+    python adapter_check.py --self-test            # synthetic receipts: the clean set passes, each fault is caught;
+                                                   # and the session's PowerShell scripts parse (where PowerShell is installed)
 
 Exit 0 only when every check passes. The receipt lands in outputs/receipts/<stamp>_z205_adapter_check.json and is what the
 qualification stamp (native/qualification/ltx25_distilled.json) cites beside the three job receipts."""
@@ -28,7 +29,10 @@ import argparse
 import hashlib
 import json
 import math
+import os
+import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 from array import array
@@ -356,6 +360,20 @@ def _synthetic(root: Path) -> dict[str, dict]:
     return out
 
 
+def ps_parse_errors(path: Path) -> list[str] | None:
+    """What PowerShell's own parser says about a script, one string per error ([] = it parses); None when no PowerShell is
+    installed. The session's scripts run only under a lease, so a syntax slip would otherwise be found at the card, and
+    a landing's probes never execute them."""
+    shell = shutil.which("pwsh") or shutil.which("powershell")
+    if shell is None:
+        return None
+    code = ("$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:ZT_PS_PATH, [ref]$null, [ref]$e); "
+            "if ($e) { $e | ForEach-Object { $_.ToString() }; exit 1 }")
+    proc = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", code], env=dict(os.environ, ZT_PS_PATH=str(path)),
+                          capture_output=True, text=True, timeout=120)
+    return [] if proc.returncode == 0 else [ln for ln in proc.stdout.splitlines() if ln.strip()] or [f"exit {proc.returncode}"]
+
+
 def self_test() -> int:
     import copy
     failures = 0
@@ -449,6 +467,22 @@ def self_test() -> int:
             good = list(values) == probe
             print(f"  [{'PASS' if good else 'FAIL'}] a {dtype} tensor reads back as the values it holds")
             failures += 0 if good else 1
+
+        # the session's own scripts: they parse, and the parse check itself is not a rubber stamp (a script with a slip is caught)
+        slip = root / "slip.ps1"
+        slip.write_text("param([string]$Tag)\nif ($Tag -eq 'x' {\n  Write-Host 'unclosed'\n}\n", encoding="utf-8")
+        found = ps_parse_errors(slip)
+        if found is None:
+            print("  [SKIP] the session's PowerShell scripts parse (no PowerShell on this machine)")
+        else:
+            good = bool(found)
+            print(f"  [{'PASS' if good else 'FAIL'}] a script with a syntax slip is caught by the parse check")
+            failures += 0 if good else 1
+            for script in ("adapter_session.ps1", "door.ps1"):
+                errors = ps_parse_errors(Path(__file__).resolve().parent / script)
+                good = errors == []
+                print(f"  [{'PASS' if good else 'FAIL'}] {script} parses under PowerShell's own parser" + ("" if good else f"  -- {errors[:3]}"))
+                failures += 0 if good else 1
     print(f"self-test: {'all caught' if not failures else str(failures) + ' did not behave'}")
     return 1 if failures else 0
 
