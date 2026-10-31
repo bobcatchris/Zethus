@@ -165,10 +165,15 @@ class GenerateRequest(BaseModel):
     # Z-184/D5: None (or 0, what the Studio sends for "no choice") means the family's own
     # recipe - the legacy route reads FAMILY_SPECS (engine_bridge generate) and the native
     # core its manifest when the field is 0/absent; a real number is the user's override.
-    steps: int | None = Field(None, description="None/0 = the family's own step count")
+    # Z-194: bounds at the door, so both routes answer a bad number with the same 422.
+    # 0 keeps the "no opinion" meaning; the ceiling is generous against the families' own
+    # 8-52 range and matches the core's own cfg window (0-100, ipc_engine.cpp).
+    steps: int | None = Field(None, ge=0, le=100,
+                              description="None/0 = the family's own step count; 1-100 is a real override")
     resolution: str = "1280x720"
     seed: int | None = 42
-    cfg: float | None = Field(None, description="None/0 = the family's own guidance scale")
+    cfg: float | None = Field(None, ge=0.0, le=100.0,
+                              description="None/0 = the family's own guidance scale; 0.1-100 is a real override")
     denoising_strength: float = 1.0
     teacache: bool = False
     scratch_mb: int = 512      # step-0 scratchpad size for the engine (internal knob)
