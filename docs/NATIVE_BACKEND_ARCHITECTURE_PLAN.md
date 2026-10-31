@@ -1050,9 +1050,9 @@ Exit gate:
 - Veda predictor/tile parity passes where Veda is enabled;
 - every receipt contains complete kernel provenance.
 
-### Phase 4: days 4–6 — optimization and TP2
+### Phase 4: days 4–6 — optimization
 
-Run AMD, NVIDIA, TP2, memory, and validation streams in parallel. Integrate
+Run AMD, NVIDIA, memory, and validation streams in parallel. Integrate
 only changes that improve a frozen workload outside noise and retain all
 quality and safety gates.
 
@@ -1060,9 +1060,13 @@ Exit gate:
 
 - one canonical workload has a material measured gain on each available
   architecture;
-- TP2 completes a sharded block and bounded full workload;
 - no target runner records shared spill;
 - non-target workloads remain within the regression budget.
+
+(TP2 was in this gate until 2026-10-31; the owner moved it to the end of
+Phase 5 — see below and `BOARD.md` Z-192 / `MAILBOX.md` msg-027. This lab
+has one GPU under a one-holder lease, so a sharded workload cannot be a
+gate on the single-GPU optimization track.)
 
 ### Phase 5: day 7 — qualification and release decision
 
@@ -1073,6 +1077,15 @@ tests, and eight-hour soak.
 Promote only exact capability cells that pass. Publish profiler-supported
 misses and the next bottleneck. Never broaden a result from one GPU/OS/quant
 cell to another without running it.
+
+Final item — TP2 (moved here from Phase 4, owner 2026-10-31): once the
+release decision above is published and a second compatible GPU is
+available in the lab, TP2 completes a sharded block and a bounded full
+workload (Section 14.8: rank-local GEMM, exposed vs overlapped collective
+time, single-GPU comparison, capacity and speed reported separately).
+Phase 5 closes without TP2 if no second GPU has arrived; the TP2 item
+then carries to the lab-expansion track as an open, honestly-labelled
+debt rather than blocking the 1.0 release decision.
 
 ## 16. Parallel agent work packets
 
