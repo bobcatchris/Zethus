@@ -811,6 +811,11 @@ class EngineWorker:
             if stop is not None:
                 stop.set()                              # serve() unwinds: lock released, pid unregistered
             return
+        # Z-199/E4 + plan v4 §5.5: the hybrid-only worker has no PipelineCache to demote (X4) -
+        # its standalone encoder slot (Z-198/C2) evicts on the same 600 s clock, and that check
+        # must run BEFORE the empty-cache early return. The slot lands with Z-198; the hook
+        # resolves it defensively and is a no-op until then.
+        self._maybe_evict_hybrid_slot(idle_s)
         if timeout_s <= 0 or self._pipeline_cache.key is None:
             return
         # Z-189/D6 stage 1: at IDLE_DEMOTE_TIMEOUT_S of the same idle period, the memory manager's
@@ -847,34 +852,39 @@ class EngineWorker:
                    "vram_before_mb": round(before_mb, 1) if before_mb is not None else None,
                    "vram_after_mb": round(after_mb, 1) if after_mb is not None else None})
 
+    def _maybe_evict_hybrid_slot(self, idle_s: float) -> None:
+        """Z-199/E4 + plan v4 §5.5 (X4): the hybrid pre-stage's standalone encoder slot (Z-198/C2)
+        is not in the PipelineCache, so this cache-centric method would return before ever seeing
+        it. The slot is looked up defensively on the modules that own the hybrid path and evicted
+        on the same 600 s clock; absent slot (Z-198 not landed) = a named no-op."""
+        timeout_s = int(config.IDLE_UNLOAD_TIMEOUT_S)
+        if timeout_s <= 0 or idle_s < timeout_s:
+            return
+        for mod_name in ("h3_hybrid", "engine_bridge"):
+            mod = sys.modules.get(f"app.engine.{mod_name}")
+            slot = getattr(mod, "HYBRID_SLOT", None) if mod is not None else None
+            if slot is not None and hasattr(slot, "maybe_evict_idle"):
+                try:
+                    slot.maybe_evict_idle(idle_s)
+                except Exception:               # noqa: BLE001 - an idle evict must never kill the loop
+                    pass
+                return
+
     def _idle_demote(self, idle_s: float) -> None:
-        """Z-189/D6 stage 1: free the VRAM weights through the memory manager's own unload_all()
-        while the host keeps them (the pipeline object stays in the cache). Best effort by design:
-        a manager without unload_all (or no manager at all) leaves the pipeline as it is and the
-        600 s evict still runs - a demote that cannot happen must never kill the idle path."""
-        from . import rocm_pacing
+        """Z-189/D6 stage 1, repaired per plan v4 erratum E4 (Z-199): demote through the cache's
+        own demote() - the loaders' real handles carry ``offloadobj`` (the ``_profile_pipe``
+        product), never a "transformer" key, so this stage's first lookup reached nothing for
+        every family. ``PipelineCache.demote()`` (Z-185 commit 1, probe_demote 11/11) is the
+        audited lookup: the manager's unload_all() frees the VRAM weights, the host keeps them,
+        the handle stays resident. Best effort by design: False (nothing resident, no manager)
+        leaves the pipeline as it is and the 600 s evict still runs."""
         family = self._pipeline_cache.key
         t0 = time.perf_counter()
         try:
             before_mb, _shared = self._vram_sample()
         except Exception:
             before_mb = None
-        demoted = False
-        detail = None
-        try:
-            pipe = self._pipeline_cache.handle
-            transformer = pipe.get("transformer") if isinstance(pipe, dict) else None
-            if transformer is not None:
-                manager, _model_id = rocm_pacing.offload_manager(transformer)
-                if manager is not None and hasattr(manager, "unload_all"):
-                    manager.unload_all()
-                    demoted = True
-                else:
-                    detail = "no manager with unload_all"
-            else:
-                detail = "no resident transformer handle"
-        except Exception as exc:                        # noqa: BLE001 - telemetry must never kill the idle path
-            detail = f"{type(exc).__name__}: {exc}"
+        demoted = self._pipeline_cache.demote()
         self._idle_demoted = demoted
         try:
             after_mb, _shared = self._vram_sample()
@@ -884,7 +894,7 @@ class EngineWorker:
                    "idle_s": round(idle_s, 1), "demote_s": round(time.perf_counter() - t0, 2),
                    "vram_before_mb": round(before_mb, 1) if before_mb is not None else None,
                    "vram_after_mb": round(after_mb, 1) if after_mb is not None else None,
-                   **({"detail": detail} if detail else {})})
+                   **({} if demoted else {"detail": "cache demote returned False (nothing resident or no manager)"})})
 
     def _prewarm_family(self, cmd: dict) -> None:
         """Z-189/D6 prewarm (plan §5.5 row 5): the Studio selected a family with no job yet, so the

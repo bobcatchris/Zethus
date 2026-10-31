@@ -134,12 +134,22 @@ def test_d3_table():
 
 
 # ------------------------------------------------------------- 2. D6: the demote stage
-class _FakeManager:
+class _RecordingOffload:
+    """Stands in for the mmgp offload object the loaders really put in the handle
+    (`offloadobj` = the `_profile_pipe` product), recording unload_all calls."""
+
     def __init__(self):
         self.unload_all_calls = 0
 
     def unload_all(self):
         self.unload_all_calls += 1
+
+
+def real_handle(offloadobj):
+    """The handle keys the loaders really return (engine_bridge: `family, pipeline, pipe,
+    offloadobj, interrupt` - there is no "transformer" key; erratum E4)."""
+    return {"family": "h3_fl2va", "pipeline": object(), "pipe": object(),
+            "offloadobj": offloadobj, "interrupt": None}
 
 
 def fresh_worker():
@@ -151,32 +161,29 @@ def fresh_worker():
 
 
 def test_demote_stage():
-    manager = _FakeManager()
-    orig_offload = rocm_pacing.offload_manager
-    rocm_pacing.offload_manager = lambda t: (manager, "probe")
+    offload = _RecordingOffload()
     try:
         w = fresh_worker()
         w._pipeline_cache.key = "h3_fl2va"
-        w._pipeline_cache.handle = {"transformer": object()}
+        w._pipeline_cache.handle = real_handle(offload)
         w._last_active_time = time.monotonic() - 200.0        # past the 180 s demote line
         w._maybe_idle_unload()
         events = drain(w)
         demotes = [e for e in events if e.get("event") == "idle_demote"]
         check("D6: the demote fires at 200 s idle", len(demotes) == 1, f"{len(demotes)} events")
-        check("D6: the demote went through the manager's unload_all",
-              manager.unload_all_calls == 1 and demotes and demotes[0].get("demoted") is True)
+        check("D6: the demote reached the handle's own offloadobj.unload_all (erratum E4)",
+              offload.unload_all_calls == 1 and demotes and demotes[0].get("demoted") is True)
         check("D6: the demote does NOT release the pipeline (host keeps the weights)",
               w._pipeline_cache.key == "h3_fl2va" and w._pipeline_cache.handle is not None)
         check("D6: the demote does not reset the idle clock (the 600 s evict still runs from the last job)",
               time.monotonic() - w._last_active_time >= 199.0)
         check("D6: the demote is once per idle period", w._idle_demoted is True)
 
-        before = len(demotes)
         w._maybe_idle_unload()
         events2 = drain(w)
         check("D6: a second tick does not re-demote",
               len([e for e in events2 if e.get("event") == "idle_demote"]) == 0
-              and manager.unload_all_calls == 1)
+              and offload.unload_all_calls == 1)
 
         w._last_active_time = time.monotonic() - 700.0        # past the 600 s evict line
         w._maybe_idle_unload()
@@ -186,26 +193,22 @@ def test_demote_stage():
               and w._pipeline_cache.key is None and w._pipeline_cache.handle is None)
         check("D6: the evict re-arms the demote for the next idle period", w._idle_demoted is False)
     finally:
-        rocm_pacing.offload_manager = orig_offload
+        pass
 
 
 def test_demote_without_manager_is_harmless():
-    orig_offload = rocm_pacing.offload_manager
-    rocm_pacing.offload_manager = lambda t: (None, None)
-    try:
-        w = fresh_worker()
-        w._pipeline_cache.key = "h3_fl2va"
-        w._pipeline_cache.handle = {"transformer": object()}
-        w._last_active_time = time.monotonic() - 200.0
-        w._maybe_idle_unload()
-        events = drain(w)
-        demotes = [e for e in events if e.get("event") == "idle_demote"]
-        check("D6: a demote with no manager records the detail and never crashes",
-              len(demotes) == 1 and demotes[0].get("demoted") is False and demotes[0].get("detail"))
-        check("D6: the pipeline survives a no-manager demote (the 600 s evict remains the backstop)",
-              w._pipeline_cache.key == "h3_fl2va")
-    finally:
-        rocm_pacing.offload_manager = orig_offload
+    w = fresh_worker()
+    # a handle whose offloadobj has no unload_all (or is absent) is the demote's False path
+    w._pipeline_cache.key = "h3_fl2va"
+    w._pipeline_cache.handle = real_handle(None)
+    w._last_active_time = time.monotonic() - 200.0
+    w._maybe_idle_unload()
+    events = drain(w)
+    demotes = [e for e in events if e.get("event") == "idle_demote"]
+    check("D6: a demote with no manager records the detail and never crashes",
+          len(demotes) == 1 and demotes[0].get("demoted") is False and demotes[0].get("detail"))
+    check("D6: the pipeline survives a no-manager demote (the 600 s evict remains the backstop)",
+          w._pipeline_cache.key == "h3_fl2va")
 
 
 # ------------------------------------------------------------- 3. D6: the job start re-arms the demote
