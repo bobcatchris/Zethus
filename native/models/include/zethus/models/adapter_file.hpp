@@ -15,9 +15,14 @@
 //   * the rank differs from module to module in 12 of the 39 LTX files (re-ranked adapters, ranks 1 to 144 inside one file), so a file has
 //     a largest rank and not "a rank";
 //   * the scale is carried by `<module>.alpha` scalar tensors where a file has them (kohya style: 3 of 9 H3 files, 2 of 5 krea2, none of the
-//     LTX ones) and otherwise is folded into the factors; the metadata keys `lora_alpha`, `ss_network_alpha` and `ss_network_dim` are
-//     informational and in places contradict the tensors, so they are reported and never used;
+//     LTX ones) and otherwise is folded into the factors; the metadata keys `lora_alpha`, `ss_network_alpha`, `ss_network_dim` and
+//     `lora_rank` are informational and in places contradict the tensors, so they are reported and never used. The one metadata key the
+//     reference loader does read is the exact name `alpha` (none of the 89 files carries it); it stands in for the `.alpha` tensor of every
+//     module that has none, and is reported as `header_alpha`;
 //   * `<module>.diff` (a whole-weight delta) and `<module>.diff_b` (a bias delta) entries exist in some files, beside the factors.
+//
+// The factor suffixes read are the reference loader's: `.lora_A.weight`/`.lora_B.weight`, `.lora_down.weight`/`.lora_up.weight`, each also
+// with PEFT's adapter name (`.lora_A.default.weight`) and with dotted letters (`.lora.A.weight`, `.lora.down.weight`).
 //
 // The module names are reported as the file spells them, prefix and all: turning a spelling into a checkpoint module is the loader's step,
 // and it needs the family's own module list to do it.
@@ -75,11 +80,13 @@ struct AdapterFileInfo {
 
   std::size_t alpha_tensors{0};  // modules with an `.alpha` tensor of their own
   std::optional<double> alpha;   // the one value every `.alpha` tensor holds, when there are some and they agree
+  std::optional<double> header_alpha;  // the metadata key "alpha", when it is a finite number (see the file comment)
 
   std::size_t weight_deltas{0};  // `<module>.diff` tensors
   std::size_t bias_deltas{0};    // `<module>.diff_b` tensors
 
-  // The metadata keys that concern the scale, verbatim and unused: lora_alpha, lora_rank, ss_network_alpha, ss_network_dim.
+  // The metadata keys that concern the scale, verbatim: alpha, lora_alpha, lora_rank, ss_network_alpha, ss_network_dim. Only `alpha` is
+  // read as a scale (header_alpha); the others are shown and unused.
   std::vector<std::pair<std::string, std::string>> metadata;
 
   // Everything that stops the file being applied as a plain low-rank adapter, one sentence each and in file order: a factor without its
@@ -95,6 +102,13 @@ Result<AdapterFileInfo> inspect_adapter_file(const std::filesystem::path& path);
 // "" when the file can stand behind a descriptor that declares `declared_rank` (0 is not declared and passes), otherwise why not, in the
 // words the engine refuses a job with: the first of the file's problems, or a declared rank that is not the file's largest.
 std::string check_adapter_file(const AdapterFileInfo& info, std::uint32_t declared_rank);
+
+// The alpha the reference loader scales a module by: the module's own `.alpha` tensor, else the file's header alpha, else none.
+std::optional<double> adapter_module_alpha(const AdapterFileInfo& info, const AdapterModuleInfo& module);
+
+// What the low-rank product is multiplied by before the strength: alpha / rank where an alpha is known, and 1 where none is (the reference
+// loader's default; nothing is read from the metadata keys that only the trainers use).
+double adapter_module_scale(const AdapterFileInfo& info, const AdapterModuleInfo& module);
 
 // The spelling names, for a receipt and a message.
 const char* adapter_factor_names_name(AdapterFactorNames names) noexcept;

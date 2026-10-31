@@ -143,7 +143,7 @@ ZT_TEST(adapter_file, a_peft_adapter_is_described_module_by_module) {
   ZT_CHECK_EQ(info.tensor_count, std::size_t{4});
   ZT_CHECK(info.file_bytes > 0);
   ZT_CHECK(info.problems.empty());
-  // The metadata that concerns the scale is reported, in file order, and nothing else.
+  // The metadata that concerns the scale is reported (in the reader's fixed order), and nothing else.
   ZT_REQUIRE_EQ(info.metadata.size(), std::size_t{2});
   ZT_CHECK_EQ(info.metadata[0].first, "lora_alpha");
   ZT_CHECK_EQ(info.metadata[0].second, "8");
@@ -326,4 +326,91 @@ ZT_TEST(adapter_file, a_file_that_is_not_safetensors_is_an_error_that_names_it) 
   const Result<AdapterFileInfo> missing = inspect_adapter_file(zt::scratch_dir() / "adapter_that_is_not_there.safetensors");
   ZT_REQUIRE(!missing);
   ZT_CHECK(contains(missing.error().message, "adapter_that_is_not_there.safetensors"));
+}
+
+ZT_TEST(adapter_file, peft_adapter_names_and_dotted_letters_are_the_same_factors) {
+  std::vector<Tensor> tensors;
+  tensors.push_back(zeros("a.lora_A.default.weight", "BF16", {4, 8}));
+  tensors.push_back(zeros("a.lora_B.default.weight", "BF16", {6, 4}));
+  tensors.push_back(zeros("b.lora.A.weight", "BF16", {4, 8}));
+  tensors.push_back(zeros("b.lora.B.weight", "BF16", {6, 4}));
+  tensors.push_back(zeros("c.lora.down.default.weight", "BF16", {2, 8}));
+  tensors.push_back(zeros("c.lora.up.default.weight", "BF16", {6, 2}));
+  // A pair whose two factors are spelled differently still pairs: the reference loader drops ".default" before it matches them.
+  tensors.push_back(zeros("d.lora_A.weight", "BF16", {4, 8}));
+  tensors.push_back(zeros("d.lora_B.default.weight", "BF16", {6, 4}));
+  const AdapterFileInfo info = inspect(write_adapter("adapter_spellings.safetensors", tensors));
+
+  ZT_CHECK(info.problems.empty());
+  ZT_REQUIRE_EQ(info.modules.size(), std::size_t{4});
+  ZT_CHECK_EQ(info.modules[0].name, "a");
+  ZT_CHECK_EQ(info.modules[1].name, "b");
+  ZT_CHECK_EQ(info.modules[2].name, "c");
+  ZT_CHECK_EQ(info.modules[3].name, "d");
+  ZT_CHECK_EQ(info.modules[2].rank, 2u);
+  ZT_CHECK_EQ(info.min_rank, 2u);
+  ZT_CHECK_EQ(info.max_rank, 4u);
+  ZT_CHECK(info.factor_names == AdapterFactorNames::Mixed);  // a, b and d are lora_A/lora_B, c is lora_down/lora_up
+}
+
+ZT_TEST(adapter_file, a_lokr_adapter_is_named_as_one_this_reader_does_not_apply) {
+  std::vector<Tensor> tensors;
+  tensors.push_back(zeros("m.lokr_w1", "BF16", {4, 4}));
+  tensors.push_back(zeros("m.lokr_w2", "BF16", {4, 4}));
+  const AdapterFileInfo info = inspect(write_adapter("adapter_lokr.safetensors", tensors));
+  ZT_CHECK(info.modules.empty());
+  ZT_CHECK(any_problem_contains(info, "tensor 'm.lokr_w1' is a factor of a LoKr adapter"));
+  ZT_CHECK(any_problem_contains(info, "tensor 'm.lokr_w2' is a factor of a LoKr adapter"));
+  ZT_CHECK(!check_adapter_file(info, 0).empty());
+}
+
+ZT_TEST(adapter_file, the_header_alpha_stands_in_for_the_alphas_a_module_does_not_have) {
+  std::vector<Tensor> tensors;
+  append(tensors, factors("own", "F32", 4, 8, 6));
+  tensors.push_back(scalar("own.alpha", "F32", 8.0));
+  append(tensors, factors("bare", "F32", 4, 8, 6));
+  const AdapterFileInfo info =
+      inspect(write_adapter("adapter_header_alpha.safetensors", tensors, {{"alpha", "16"}, {"lora_alpha", "64"}}));
+
+  ZT_REQUIRE(info.header_alpha.has_value());
+  ZT_CHECK_EQ(*info.header_alpha, 16.0);
+  ZT_REQUIRE_EQ(info.modules.size(), std::size_t{2});
+  const AdapterModuleInfo& bare = info.modules[0];  // name order: "bare" before "own"
+  const AdapterModuleInfo& own = info.modules[1];
+  ZT_CHECK_EQ(bare.name, "bare");
+  ZT_CHECK_EQ(own.name, "own");
+
+  // Its own tensor wins; the module without one takes the header's; the scale is alpha over the module's rank.
+  ZT_REQUIRE(adapter_module_alpha(info, own).has_value());
+  ZT_CHECK_EQ(*adapter_module_alpha(info, own), 8.0);
+  ZT_CHECK_EQ(adapter_module_scale(info, own), 2.0);
+  ZT_REQUIRE(adapter_module_alpha(info, bare).has_value());
+  ZT_CHECK_EQ(*adapter_module_alpha(info, bare), 16.0);
+  ZT_CHECK_EQ(adapter_module_scale(info, bare), 4.0);
+
+  // The tensors are not touched by the header: `alpha` on the info is still only what the tensors say, and the key the trainers use is
+  // shown and read as nothing.
+  ZT_CHECK_EQ(info.alpha_tensors, std::size_t{1});
+  ZT_REQUIRE_EQ(info.metadata.size(), std::size_t{2});
+  ZT_CHECK_EQ(info.metadata[0].first, "alpha");
+  ZT_CHECK_EQ(info.metadata[1].first, "lora_alpha");
+}
+
+ZT_TEST(adapter_file, a_module_with_no_alpha_anywhere_is_scaled_by_one_and_a_bad_header_alpha_is_dropped) {
+  std::vector<Tensor> tensors;
+  append(tensors, factors("m", "BF16", 4, 8, 6));
+
+  const AdapterFileInfo none = inspect(write_adapter("adapter_no_alpha.safetensors", tensors, {{"lora_alpha", "64"}}));
+  ZT_CHECK(!none.header_alpha.has_value());  // lora_alpha is the trainer's, never the loader's
+  ZT_REQUIRE_EQ(none.modules.size(), std::size_t{1});
+  ZT_CHECK(!adapter_module_alpha(none, none.modules[0]).has_value());
+  ZT_CHECK_EQ(adapter_module_scale(none, none.modules[0]), 1.0);
+
+  for (const char* bad : {"not a number", "", "nan", "inf", "16 and more"}) {
+    const AdapterFileInfo info = inspect(write_adapter("adapter_bad_header_alpha.safetensors", tensors, {{"alpha", bad}}));
+    ZT_CHECK(!info.header_alpha.has_value());
+    ZT_CHECK(info.problems.empty());  // the reference says it ignores the value and loads the file
+    ZT_REQUIRE_EQ(info.modules.size(), std::size_t{1});
+    ZT_CHECK_EQ(adapter_module_scale(info, info.modules[0]), 1.0);
+  }
 }

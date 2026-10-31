@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <string_view>
@@ -27,14 +28,30 @@ struct Suffix {
   std::string_view why;         // for Kind::Unsupported: what the tensor is
 };
 
-// Longest first where one suffix could end another.
+// The factor spellings are the ones the reference loader reads: the trainers' own (`.lora_A.weight`), PEFT's with an adapter name in the
+// middle (`.lora_A.default.weight`), and the dotted letters some converters write (`.lora.A.weight`, `.lora.down.weight`). No entry ends
+// another, so the order is for reading and a tensor matches at most one.
 constexpr Suffix kSuffixes[] = {
     {".lora_A.weight", Kind::FactorA, AdapterFactorNames::LoraAB, {}},
+    {".lora_A.default.weight", Kind::FactorA, AdapterFactorNames::LoraAB, {}},
+    {".lora.A.weight", Kind::FactorA, AdapterFactorNames::LoraAB, {}},
+    {".lora.A.default.weight", Kind::FactorA, AdapterFactorNames::LoraAB, {}},
     {".lora_B.weight", Kind::FactorB, AdapterFactorNames::LoraAB, {}},
+    {".lora_B.default.weight", Kind::FactorB, AdapterFactorNames::LoraAB, {}},
+    {".lora.B.weight", Kind::FactorB, AdapterFactorNames::LoraAB, {}},
+    {".lora.B.default.weight", Kind::FactorB, AdapterFactorNames::LoraAB, {}},
     {".lora_down.weight", Kind::FactorA, AdapterFactorNames::DownUp, {}},
+    {".lora_down.default.weight", Kind::FactorA, AdapterFactorNames::DownUp, {}},
+    {".lora.down.weight", Kind::FactorA, AdapterFactorNames::DownUp, {}},
+    {".lora.down.default.weight", Kind::FactorA, AdapterFactorNames::DownUp, {}},
     {".lora_up.weight", Kind::FactorB, AdapterFactorNames::DownUp, {}},
+    {".lora_up.default.weight", Kind::FactorB, AdapterFactorNames::DownUp, {}},
+    {".lora.up.weight", Kind::FactorB, AdapterFactorNames::DownUp, {}},
+    {".lora.up.default.weight", Kind::FactorB, AdapterFactorNames::DownUp, {}},
     {".lora_mid.weight", Kind::Unsupported, AdapterFactorNames::LoraAB, "a middle factor of a convolution adapter"},
     {".dora_scale", Kind::Unsupported, AdapterFactorNames::LoraAB, "the magnitude vector of a DoRA adapter"},
+    {".lokr_w1", Kind::Unsupported, AdapterFactorNames::LoraAB, "a factor of a LoKr adapter"},
+    {".lokr_w2", Kind::Unsupported, AdapterFactorNames::LoraAB, "a factor of a LoKr adapter"},
     {".diff_b", Kind::BiasDelta, AdapterFactorNames::LoraAB, {}},
     {".diff", Kind::WeightDelta, AdapterFactorNames::LoraAB, {}},
     {".alpha", Kind::Alpha, AdapterFactorNames::LoraAB, {}},
@@ -240,10 +257,29 @@ Result<AdapterFileInfo> inspect_adapter_file(const std::filesystem::path& path) 
   info.module_spelling = saw_dotted && saw_flattened ? AdapterModuleSpelling::Mixed
                                                       : (saw_flattened ? AdapterModuleSpelling::Flattened : AdapterModuleSpelling::Dotted);
 
-  for (const char* key : {"lora_alpha", "lora_rank", "ss_network_alpha", "ss_network_dim"}) {
+  for (const char* key : {"alpha", "lora_alpha", "lora_rank", "ss_network_alpha", "ss_network_dim"}) {
     if (const std::string* value = index.find_metadata(key)) info.metadata.emplace_back(key, *value);
   }
+  // The one metadata key the reference loader does read: "alpha" stands in for the `.alpha` tensor of every module that has none. A value
+  // that is not a finite number is dropped, as the reference drops it (it says so and loads the file).
+  if (const std::string* value = index.find_metadata("alpha")) {
+    const std::string text(*value);
+    char* end = nullptr;
+    const double parsed = std::strtod(text.c_str(), &end);
+    if (!text.empty() && end == text.c_str() + text.size() && std::isfinite(parsed)) info.header_alpha = parsed;
+  }
   return info;
+}
+
+std::optional<double> adapter_module_alpha(const AdapterFileInfo& info, const AdapterModuleInfo& module) {
+  if (module.alpha.has_value()) return module.alpha;
+  return info.header_alpha;
+}
+
+double adapter_module_scale(const AdapterFileInfo& info, const AdapterModuleInfo& module) {
+  const std::optional<double> alpha = adapter_module_alpha(info, module);
+  if (!alpha.has_value() || module.rank == 0) return 1.0;
+  return *alpha / static_cast<double>(module.rank);
 }
 
 std::string check_adapter_file(const AdapterFileInfo& info, std::uint32_t declared_rank) {
