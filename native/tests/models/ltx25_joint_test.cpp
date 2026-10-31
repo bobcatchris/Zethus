@@ -2115,11 +2115,38 @@ ZT_TEST(ltx25_joint, a_reloaded_block_is_the_block_made_from_the_other_weights_a
       const JointCancelFn stop = [] { return true; };
       ZT_CHECK_ERR(block.value().reload(vb, ab, cb, &stop), Errc::Cancelled);
     }
-    // after a refusal part of the new weights may be in place; a reload from good weights makes the block whole again
+    // after a refusal part of the new weights may be in place: the block does not run on the mix of two blocks (it says so, by name, every time it is
+    // asked), and a reload from good weights makes it whole again
+    ZT_CHECK_ERR_MSG(block.value().run(data.view(), false), Errc::Internal, "half replaced");
+    ZT_CHECK_ERR_MSG(block.value().run(data.view(), false), Errc::Internal, "has not been reloaded since");
     ZT_REQUIRE_OK(block.value().reload(vb, ab, cb));
     ZT_CHECK(same_output(run_joint(block.value(), data), out_b));
     ZT_REQUIRE_OK(block.value().reload(va, aa, ca));
     ZT_CHECK(same_output(run_joint(block.value(), data), out_a));
+
+    // a stop request after the first part leaves a block whose video stream is b's and whose audio stream is a's: it refuses to run, and either a
+    // reload or the activation of a whole prefetched set (the streaming forward's own way back) makes it the block of those weights, bit for bit
+    {
+      Result<Ltx25JointBlock> half = make_block(ctx, shape, act, va, aa, ca);
+      ZT_REQUIRE_OK(half);
+      ZT_CHECK(same_output(run_joint(half.value(), data), out_a));
+      int asked = 0;
+      const JointCancelFn after_the_first_part = [&] { return ++asked == 2; };
+      ZT_CHECK_ERR(half.value().reload(vb, ab, cb, &after_the_first_part), Errc::Cancelled);
+      ZT_CHECK_ERR_MSG(half.value().run(data.view(), false), Errc::Internal, "half replaced");
+      ZT_REQUIRE_OK(half.value().reload(vb, ab, cb));
+      ZT_CHECK(same_output(run_joint(half.value(), data), out_b));
+
+      ZT_REQUIRE_OK(half.value().reload(va, aa, ca));
+      asked = 0;
+      ZT_CHECK_ERR(half.value().reload(vb, ab, cb, &after_the_first_part), Errc::Cancelled);
+      ZT_CHECK_ERR_MSG(half.value().run(data.view(), false), Errc::Internal, "half replaced");
+      if (half.value().can_prefetch()) {
+        ZT_REQUIRE_OK(half.value().prefetch(va, aa, ca, 0));
+        ZT_REQUIRE_OK(half.value().activate_prefetched());
+        ZT_CHECK(same_output(run_joint(half.value(), data), out_a));
+      }
+    }
   }
 }
 

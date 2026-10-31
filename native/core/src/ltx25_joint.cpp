@@ -447,6 +447,11 @@ struct Ltx25JointBlock::Impl {
   // The slot whose activation is outstanding (the block's buffers hold what the slot gave: the slot holds what they held), or -1. Anything that
   // writes the block's buffers or swaps into them undoes it first.
   std::int64_t bank_active{-1};
+  // True from the moment the block's own weights begin to be replaced (a reload, an activation) until the replacement is whole. A reload that was
+  // refused or cancelled, or an activation that failed partway, leaves layers of one block beside layers of another, and the block must be reloaded
+  // (or activated, from a set that was prefetched whole) before it runs again; until then it refuses to run, by name, instead of computing a
+  // plausible number from the mix. A bank given up after a failed activation leaves the block in exactly this state.
+  bool weights_unsettled{false};
   void exchange_standby(BankSlot& slot);
   void undo_bank_activation();
   Status bank_prefetch(std::uint32_t index, BlockWeightSource& video_weights, BlockWeightSource& audio_weights, CrossWeightSource& cross_weights,
@@ -469,6 +474,8 @@ Status Ltx25JointBlock::Impl::reload(BlockWeightSource& video_weights, BlockWeig
   // the weights are written into the block's own buffers: a bank slot that lent its own is given them back first, or the write would be the slot's
   undo_bank_activation();
   if (Status s = stop(); !s.ok()) return s;
+  // from here the block's own layers are being replaced: a refusal or a cancel anywhere below leaves it unsettled until a reload completes
+  weights_unsettled = true;
   if (Status s = video.reload(video_weights); !s.ok()) return joint_error("video stream", std::move(s).take_error());
   if (Status s = stop(); !s.ok()) return s;
   if (Status s = audio.reload(audio_weights); !s.ok()) return joint_error("audio stream", std::move(s).take_error());
@@ -548,10 +555,17 @@ Status Ltx25JointBlock::Impl::reload(BlockWeightSource& video_weights, BlockWeig
     }
     *table.into = std::move(values).value();
   }
+  weights_unsettled = false;
   return {};
 }
 
 Status Ltx25JointBlock::Impl::queue(const JointBlockInputs& in, bool capture, const JointCancelFn* cancel, BlockResult& vres, BlockResult& ares) {
+  // fail closed: layers of two blocks side by side would give a number that looks like a result (see weights_unsettled)
+  if (weights_unsettled) {
+    return make_error(Errc::Internal,
+                      "LTX 2.5 joint block: the block's weights were left half replaced by a reload or an activation that did not complete, and it has "
+                      "not been reloaded since (it will not run on a mix of two blocks)");
+  }
   if (in.video.run_rows.size() > 1 || in.audio.run_rows.size() > 1) {
     return make_error(Errc::Unsupported, strf("LTX 2.5 joint block: one run of tokens per stream (the video stream has %zu, the audio stream %zu)",
                                               in.video.run_rows.size(), in.audio.run_rows.size()));
@@ -758,7 +772,14 @@ Status Ltx25JointBlock::Impl::activate_prefetched() {
   if (!prefetched) return make_error(Errc::Internal, "LTX 2.5 joint block: a block was activated and none had been prefetched");
   // what is queued on the compute stream from here on (the forming of the weights, then the block's own work) waits for the copies queued so far
   if (Status s = cross.ctx->fence_uploads(); !s.ok()) return joint_error("activation", std::move(s).take_error());
-  if (Status s = activate_standby(false); !s.ok()) return s;
+  weights_unsettled = true;  // the swaps below replace the block's layers one by one: a failure part of the way leaves it on a mix
+  if (Status s = activate_standby(false); !s.ok()) {
+    // the staged set was swapped in part, so it is not a whole set any more: a second activation from it would swap the first part back out. The
+    // block stays unsettled until it is reloaded, or a new prefetch stages a whole set and that is activated.
+    prefetched = false;
+    return s;
+  }
+  weights_unsettled = false;
   prefetched = false;
   return {};
 }
@@ -857,16 +878,18 @@ Status Ltx25JointBlock::Impl::bank_activate(std::uint32_t index) {
   if (Status s = cross.ctx->fence_uploads(); !s.ok()) return joint_error("activation", std::move(s).take_error());
   BankSlot& slot = bank[index];
   exchange_standby(slot);
+  weights_unsettled = true;  // see activate_prefetched
   Status status = activate_standby(true);
   exchange_standby(slot);
   if (!status.ok()) {
-    // part of the slot's swaps were made and part were not: it cannot be undone as a whole, so the bank is given up (the block is reloaded before
-    // it runs again, as after any failed activation)
+    // part of the slot's swaps were made and part were not: it cannot be undone as a whole, so the bank is given up and the block stays unsettled
+    // (it refuses to run until it is reloaded or activated whole, as after any failed activation)
     bank_active = -1;
     (void)cross.ctx->synchronize();
     bank.clear();
     return status;
   }
+  weights_unsettled = false;
   bank_active = static_cast<std::int64_t>(index);
   return {};
 }
