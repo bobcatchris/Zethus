@@ -6716,9 +6716,29 @@ def profile(pipe_or_dict_of_modules, profile_no: profile_type =  profile_type.Ve
     # transformer (video or image generator) should be as small as possible not to occupy space that could be used by actual image data
     # on the other hand the text encoder should be quite large (as long as it fits in 10 GB of VRAM) to reduce sequence offloading
 
+    # --- Zethus patch (plan v4 section 2.5, D1) --------------------------------------------------------
+    # Stock 4.4.1 gives the transformer 1,200 MB under every profile and "*" (every other model,
+    # transformer2 included) 3,000 MB. Video pipelines run Profile 2 or 4 and stream the rest of the
+    # denoiser, so on a 24 GB card they keep a larger resident share of it. Only those two profiles are
+    # touched: Profile 1 (image) and Profiles 0, 3 and 5 keep the stock values. Wan 2.2 names its two
+    # experts "transformer" and "transformer2"; they are not co-tenants (one plan is on the device at a
+    # time) and they split one pool, which is smaller than the single-transformer budget because Wan's
+    # activations are larger (plan section 4.2).
+    _total_mem = torch.cuda.get_device_properties(0).total_memory if torch.cuda.is_available() else 0
+    _is_24gb_gpu = _total_mem >= 22 * 1024**3
+    _is_amd_16gb = getattr(torch.version, "hip", None) is not None and 14 * 1024**3 <= _total_mem < 20 * 1024**3
+    _resident_mb = 10500 if _is_24gb_gpu else (4300 if _is_amd_16gb else 0)         # 0: stock budgets
+    _expert_pool_mb = 9600 if _is_24gb_gpu else _resident_mb                         # Wan 2.2: shared by both experts
+
     budgets = {}
     if "transformer" in modules:
-        budgets["transformer"] = 1200    
+        budgets["transformer"] = 1200
+    if _resident_mb and profile_no in (profile_type.HighRAM_LowVRAM, profile_type.LowRAM_LowVRAM):
+        _dual_expert = "transformer" in modules and "transformer2" in modules
+        if "transformer" in modules:
+            budgets["transformer"] = _expert_pool_mb // 2 if _dual_expert else _resident_mb
+        if "transformer2" in modules:
+            budgets["transformer2"] = _expert_pool_mb // 2
 
     extraModelsToQuantize = None
     asyncTransfers = True
