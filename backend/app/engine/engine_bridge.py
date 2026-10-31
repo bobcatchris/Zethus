@@ -2438,6 +2438,121 @@ def _free_host_ram_gb() -> float | None:
 _hybrid_last_family: dict = {"family": None}
 
 
+# --- the prompt-hash staged-text cache (Z-185 commit 2) -------------------------------------
+# The staged text material of a hybrid job depends only on (family, prompt, effective
+# negative, camera motion, and - H3 - the conditioning presentation shown to the encoder),
+# never on the seed, steps or resolution. Caching the safetensors under
+# Temp/ipc_text_cache/<family>/<key16>/ (survives worker restarts, unlike the Tier-1 RAM
+# state) lets a seed sweep over one prompt - the common Studio case - skip the encoder
+# entirely: a hit links the cached files into the job's staging dir.
+TEXT_CACHE_VERSION = "1"          # bump to invalidate every entry (a spec/staging change)
+
+
+def _text_cache_dir(root, family: str, key: str):
+    from pathlib import Path
+    return Path(root) / "Temp" / "ipc_text_cache" / family / key
+
+
+def _text_cache_enabled() -> bool:
+    """The cache is on by default; ``ZETHUS_TEXT_CACHE=off`` (or 0) turns it off for a
+    run - a debugging escape hatch with the ZETHUS_KEEP_H3_STAGING precedent, never a
+    setting the Studio offers."""
+    return os.environ.get("ZETHUS_TEXT_CACHE", "").strip().lower() not in ("off", "0", "false")
+
+
+def _text_cache_key(family: str, prompt: str, negative: str, camera_motion: str = "",
+                    presentations=()) -> str:
+    """The entry key: everything the staged text bytes depend on, and nothing else.
+    ``presentations`` are the H3 conditioning frames shown to the encoder (hash by
+    content, so an edited conditioning image invalidates)."""
+    import hashlib
+    import numpy as np
+    parts = [TEXT_CACHE_VERSION, family, prompt, negative, camera_motion]
+    for presentation in presentations or ():
+        parts.append(hashlib.sha256(np.ascontiguousarray(presentation).tobytes()).hexdigest())
+    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
+def _link_or_copy(src, dst) -> None:
+    """A same-volume hard link when the filesystem allows it (instant, and the cache
+    survives the job staging dir's cleanup because it holds the other link), else a copy."""
+    import shutil
+    dst = str(dst)
+    try:
+        os.link(str(src), dst)
+    except OSError:
+        shutil.copy2(str(src), dst)
+
+
+def _text_cache_load(cache_dir, staging_dir, required, optional=()) -> dict | None:
+    """The cached receipts when a complete entry exists: every ``required`` file linked
+    into the job's staging dir under its staging name, plus whatever ``optional`` files
+    the entry also carries. None on any absence - a partial entry is a miss and gets
+    rewritten."""
+    import json
+    from pathlib import Path
+    try:
+        meta = json.loads((Path(cache_dir) / "meta.json").read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    files = meta.get("files") or {}
+    if meta.get("version") != TEXT_CACHE_VERSION or not set(required) <= set(files):
+        return None
+    receipts: dict = {}
+    for name in tuple(required) + tuple(optional):
+        if name not in files:
+            continue
+        src, dst = Path(cache_dir) / f"{name}.safetensors", Path(staging_dir) / f"{name}.safetensors"
+        if not src.is_file():
+            return None
+        try:
+            # the hit job's staging dir may not exist yet (a hit never writes anything
+            # else into it; stage_dir computes the path, the first write creates it)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            _link_or_copy(src, dst)
+        except Exception:
+            return None
+        receipts[name] = {**files[name], "path": str(dst)}
+    return receipts
+
+
+def _text_cache_commit(cache_dir, staging_dir, files: dict) -> None:
+    """Link freshly staged files (name -> receipt block with sha256/shape/bytes, paths
+    pointing at the staging copies) into the cache and record the entry's meta.json.
+    Best effort by design: a cache that cannot be written is a cache that is always
+    a miss, never a failed job."""
+    import json
+    from pathlib import Path
+    try:
+        Path(cache_dir).mkdir(parents=True, exist_ok=True)
+        for name, receipt in files.items():
+            _link_or_copy(Path(staging_dir) / f"{name}.safetensors",
+                          Path(cache_dir) / f"{name}.safetensors")
+        (Path(cache_dir) / "meta.json").write_text(json.dumps(
+            {"version": TEXT_CACHE_VERSION,
+             "files": {name: {k: v for k, v in receipt.items() if k != "path"}
+                       for name, receipt in files.items()}}, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _effective_guidance(job: dict, family: str) -> float:
+    """The guidance a run will actually apply: the job's cfg when it is a real override
+    (>0; None/0 is Z-184's "no opinion"), else the family's own guide_scale (Z-185
+    commit 3 reads this to skip the negative pass at guidance 1.0)."""
+    spec = FAMILY_SPECS.get(family) or {}
+    try:
+        cfg = float(job.get("cfg") or 0.0)
+    except (TypeError, ValueError):
+        cfg = 0.0
+    if cfg > 0:
+        return cfg
+    try:
+        return float((spec.get("gen_defaults") or {}).get("guide_scale") or 1.0)
+    except (TypeError, ValueError):
+        return 1.0
+
+
 def _hybrid_flush_policy(family: str, hybrid_components, previous_family: str | None,
                          free_host_ram_gb: float | None) -> str:
     """The flush policy a hybrid pre-stage runs before the core handoff (Z-185 commit 1).
@@ -2620,20 +2735,49 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
     note = None if emit is None else (lambda message: emit({"event": "model_load",
                                                             "job_id": job_id, "phase": message}))
     clock = _PrestageClock()
-    with clock.span("encode"):
-        states = (encode or _encode_text_hidden_states_worker)(job, note)
-    # the encoder's own load share, when the real path reported one (an injected probe
-    # encoder does not; the span above still names the whole encode wall)
-    reported_load = states.pop("encoder_load_ms", None)
-    if reported_load is not None:
-        clock.subshare("encoder_load_ms", reported_load)
-    with clock.span("stage_write"):
-        import numpy as np                                            # noqa: PLC0415
-        positive = np.asarray(states["text_hidden_states"], dtype="<f4")
-        tensors = {"hidden_states": positive}
-        if states.get("text_attention_mask") is not None:
-            tensors["attention_mask"] = np.asarray(states["text_attention_mask"], dtype="<f4")
-        write = staging.write_safetensors(directory / "text_hidden_states.safetensors", tensors)
+    # the cache key (Z-185 commit 2): everything the staged text bytes depend on, and
+    # nothing else - prompt, negative, camera motion; the family and the staging layout
+    # version ride in the entry's own meta. A hit links the cached files into the job's
+    # staging dir and skips the encoder entirely (seed sweeps become pre-stage-free).
+    cache_on = _text_cache_enabled()
+    cache_key = _text_cache_key(family, job.get("prompt") or "", job.get("negative_prompt") or "",
+                                job.get("camera_motion") or "")
+    cache_dir = _text_cache_dir(root, family, cache_key)
+    cached = (_text_cache_load(cache_dir, directory, ("text_hidden_states",),
+                               optional=("negative_text_hidden_states",)) if cache_on else None)
+    if cached is not None:
+        # Z-185 commit 2: no encoder, no write - the staged text bytes depend on the key
+        # inputs only, so the linked files are the ones the encode would have produced
+        result = {"text_hidden_states_path": cached["text_hidden_states"]["path"],
+                  "hybrid_components": [c for c in (hybrid_components or [HYBRID_TEXT_ENCODER])
+                                        if c in (HYBRID_TEXT_ENCODER,)] or [HYBRID_TEXT_ENCODER],
+                  "staging": {"dir": str(directory),
+                              "text_hidden_states": cached["text_hidden_states"],
+                              "prompt": job.get("prompt"), "family": family,
+                              "text_cache": {"hit": True, "key": cache_key}}}
+        if "negative_text_hidden_states" in cached:
+            result["negative_text_hidden_states_path"] = cached["negative_text_hidden_states"]["path"]
+            result["staging"]["negative_text_hidden_states"] = cached["negative_text_hidden_states"]
+        if note is not None:
+            note(f"hybrid: staged text cache HIT {cache_key} (encoder skipped)")
+    else:
+        with clock.span("encode"):
+            states = (encode or _encode_text_hidden_states_worker)(job, note)
+        # the encoder's own load share, when the real path reported one (an injected probe
+        # encoder does not; the span above still names the whole encode wall)
+        reported_load = states.pop("encoder_load_ms", None)
+        if reported_load is not None:
+            clock.subshare("encoder_load_ms", reported_load)
+        with clock.span("stage_write"):
+            import numpy as np                                            # noqa: PLC0415
+            positive = np.asarray(states["text_hidden_states"], dtype="<f4")
+            tensors = {"hidden_states": positive}
+            if states.get("text_attention_mask") is not None:
+                tensors["attention_mask"] = np.asarray(states["text_attention_mask"], dtype="<f4")
+            write = staging.write_safetensors(directory / "text_hidden_states.safetensors", tensors)
+            cache_files = {"text_hidden_states": {"shape": list(positive.shape),
+                                                  "sha256": write["sha256"],
+                                                  "bytes": write["bytes"]}}
         result = {"text_hidden_states_path": write["path"],
                   # the route's own split when the dispatch hands it in (the text pre-stage
                   # can only ever own the encoder side, so a post-stage component here would
@@ -2641,10 +2785,9 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
                   "hybrid_components": [c for c in (hybrid_components or [HYBRID_TEXT_ENCODER])
                                         if c in (HYBRID_TEXT_ENCODER,)] or [HYBRID_TEXT_ENCODER],
                   "staging": {"dir": str(directory),
-                              "text_hidden_states": {"shape": list(positive.shape),
-                                                     "sha256": write["sha256"],
-                                                     "bytes": write["bytes"]},
-                              "prompt": states.get("prompt"), "family": states.get("family")}}
+                              "text_hidden_states": cache_files["text_hidden_states"],
+                              "prompt": states.get("prompt"), "family": states.get("family"),
+                              "text_cache": {"hit": False, "key": cache_key}}}
         negative = states.get("negative_text_hidden_states")
         if negative is not None:
             negative = np.asarray(negative, dtype="<f4")
@@ -2658,8 +2801,12 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
             result["staging"]["negative_text_hidden_states"] = {"shape": list(negative.shape),
                                                                "sha256": write_n["sha256"],
                                                                "bytes": write_n["bytes"]}
-        kept = (directory / "manifest.json")
-        kept.write_text(json.dumps({"job_id": job_id, **result["staging"]}, indent=2), encoding="utf-8")
+            cache_files["negative_text_hidden_states"] = result["staging"]["negative_text_hidden_states"]
+        # the entry is complete: link the staged files into the cache (best effort)
+        if cache_on:
+            _text_cache_commit(cache_dir, directory, cache_files)
+    kept = (directory / "manifest.json")
+    kept.write_text(json.dumps({"job_id": job_id, **result["staging"]}, indent=2), encoding="utf-8")
     # stage first, then free: the core is handed the job only after the VRAM is back.
     # policy comes from the dispatch's decision (Z-185 commit 1); an injected flush
     # (the probes) keeps its own signature and takes no policy

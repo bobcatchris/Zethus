@@ -340,37 +340,56 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
             raise RuntimeError(f"{H3_FAMILY}: a conditioning latent has shape "
                                f"{entry['latent'].shape}, expected {expected_cond}")
 
-    with clock.span("encode"):
-        states = _checked_states((encode or _encode_prompt_worker)(
-            job, note,
-            [{"type": "image", "frames": entry["presentation"]} for entry in staged_conditions]))
-    # the encoder's own load share, when the real path reported one (an injected probe
-    # encoder does not; the span above still names the whole encode wall)
-    reported_load = states.pop("encoder_load_ms", None)
-    if reported_load is not None:
-        clock.subshare("encoder_load_ms", reported_load)
-    context = states["context"]
-    tags = states["token_tags"]
-    if hasattr(context, "detach") or hasattr(tags, "detach"):
-        import torch
-        context = context.detach().to("cpu")
-        tags = tags.detach().to("cpu")
-        # bf16 travels as its raw uint16 bits; the safetensors header says BF16
-        context_bits = (context.view(torch.uint16).numpy() if context.dtype == torch.bfloat16
-                        else context.float().numpy())
-        tags_array = tags.long().numpy()
+    # the prompt-hash staged-text cache (Z-185 commit 2): the context and the token tags
+    # depend on the prompt and the conditioning presentation shown to the encoder - never
+    # on the seed, steps or resolution - so a seed sweep over one prompt skips the
+    # encoder entirely. The noise tapes are drawn per seed as before; only this pair caches.
+    cache_on = engine_bridge._text_cache_enabled()
+    cache_key = engine_bridge._text_cache_key(
+        family, job.get("prompt") or "", "",
+        presentations=[entry["presentation"] for entry in staged_conditions])
+    cache_dir = engine_bridge._text_cache_dir(staging_root if staging_root is not None
+                                              else config.WORKSPACE_ROOT, family, cache_key)
+    cached = (engine_bridge._text_cache_load(cache_dir, directory,
+                                             ("text_hidden_states", "text_token_tags"))
+              if cache_on else None)
+    if cached is not None:
+        if note is not None:
+            note(f"{family}: staged text cache HIT {cache_key} (encoder skipped)")
+        states = None                               # no encode ran; prompt rides the job
+        context_bits = tags_array = None            # read back from the staged copies below
     else:
-        # a numpy encoder result: uint16 IS the bf16-bit payload (staged as BF16), anything
-        # else lands as F32
-        context_arr = np.asarray(context)
-        context_bits = (context_arr if context_arr.dtype == np.dtype("<u2")
-                        else context_arr.astype("<f4"))
-        tags_array = np.asarray(tags)
-    if tags_array.ndim == 1:
-        tags_array = tags_array[None, :]
-    if tags_array.shape[-1] != context_bits.shape[-2]:
-        raise RuntimeError(f"{H3_FAMILY}: {tags_array.shape[-1]} token tags for "
-                           f"{context_bits.shape[-2]} context tokens; the tape is misaligned")
+        with clock.span("encode"):
+            states = _checked_states((encode or _encode_prompt_worker)(
+                job, note,
+                [{"type": "image", "frames": entry["presentation"]} for entry in staged_conditions]))
+        # the encoder's own load share, when the real path reported one (an injected probe
+        # encoder does not; the span above still names the whole encode wall)
+        reported_load = states.pop("encoder_load_ms", None)
+        if reported_load is not None:
+            clock.subshare("encoder_load_ms", reported_load)
+        context = states["context"]
+        tags = states["token_tags"]
+        if hasattr(context, "detach") or hasattr(tags, "detach"):
+            import torch
+            context = context.detach().to("cpu")
+            tags = tags.detach().to("cpu")
+            # bf16 travels as its raw uint16 bits; the safetensors header says BF16
+            context_bits = (context.view(torch.uint16).numpy() if context.dtype == torch.bfloat16
+                            else context.float().numpy())
+            tags_array = tags.long().numpy()
+        else:
+            # a numpy encoder result: uint16 IS the bf16-bit payload (staged as BF16), anything
+            # else lands as F32
+            context_arr = np.asarray(context)
+            context_bits = (context_arr if context_arr.dtype == np.dtype("<u2")
+                            else context_arr.astype("<f4"))
+            tags_array = np.asarray(tags)
+        if tags_array.ndim == 1:
+            tags_array = tags_array[None, :]
+        if tags_array.shape[-1] != context_bits.shape[-2]:
+            raise RuntimeError(f"{H3_FAMILY}: {tags_array.shape[-1]} token tags for "
+                               f"{context_bits.shape[-2]} context tokens; the tape is misaligned")
 
     with clock.span("noise_draw"):
         noises = (draw or draw_initial_noise)(seed, geometry,
@@ -394,26 +413,37 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
         attention_mode = "auto"
 
     stage_started = time.perf_counter()
-    staged: dict = {"staging": {"dir": str(directory), "prompt": states.get("prompt"),
+    staged: dict = {"staging": {"dir": str(directory),
+                                "prompt": (states.get("prompt") if states is not None
+                                           else job.get("prompt")),
                                 "family": family, "seed": seed, "geometry": geometry,
                                 "attention_mode": attention_mode,
-                                "attention_requested": attention_requested}}
+                                "attention_requested": attention_requested,
+                                "text_cache": {"hit": cached is not None, "key": cache_key}}}
     # top-level: the dispatch merges staged into the job, and the spec builder reads
     # attention_mode from there; the manifest copies ride for the receipt
     staged["attention_mode"] = attention_mode
     staged["attention_requested"] = attention_requested
-    write = staging.write_safetensors(directory / "text_hidden_states.safetensors",
-                                      {"hidden_states": context_bits},
-                                      dtype="BF16" if context_bits.dtype.itemsize == 2 else "F32")
-    staged["text_hidden_states_path"] = write["path"]
-    staged["staging"]["text_hidden_states"] = {"shape": list(context_bits.shape),
-                                               "sha256": write["sha256"], "bytes": write["bytes"]}
-    write = staging.write_safetensors(directory / "text_token_tags.safetensors",
-                                      {"token_tags": np.ascontiguousarray(tags_array, dtype="<i4")},
-                                      dtype="I32")
-    staged["text_token_tags_path"] = write["path"]
-    staged["staging"]["text_token_tags"] = {"shape": list(tags_array.shape),
-                                            "sha256": write["sha256"], "bytes": write["bytes"]}
+    if cached is not None:
+        # Z-185 commit 2: the pair is already linked into the staging dir with its
+        # recorded receipts - no encoder, no write
+        staged["text_hidden_states_path"] = cached["text_hidden_states"]["path"]
+        staged["staging"]["text_hidden_states"] = cached["text_hidden_states"]
+        staged["text_token_tags_path"] = cached["text_token_tags"]["path"]
+        staged["staging"]["text_token_tags"] = cached["text_token_tags"]
+    else:
+        write = staging.write_safetensors(directory / "text_hidden_states.safetensors",
+                                          {"hidden_states": context_bits},
+                                          dtype="BF16" if context_bits.dtype.itemsize == 2 else "F32")
+        staged["text_hidden_states_path"] = write["path"]
+        staged["staging"]["text_hidden_states"] = {"shape": list(context_bits.shape),
+                                                   "sha256": write["sha256"], "bytes": write["bytes"]}
+        write = staging.write_safetensors(directory / "text_token_tags.safetensors",
+                                          {"token_tags": np.ascontiguousarray(tags_array, dtype="<i4")},
+                                          dtype="I32")
+        staged["text_token_tags_path"] = write["path"]
+        staged["staging"]["text_token_tags"] = {"shape": list(tags_array.shape),
+                                                "sha256": write["sha256"], "bytes": write["bytes"]}
     for key, name in (("initial_video_noise_path", "video_noise"),
                       ("initial_audio_noise_path", "audio_noise")):
         write = staging.write_safetensors(directory / f"{name}.safetensors",
@@ -442,6 +472,12 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     (directory / "manifest.json").write_text(json.dumps(
         {"job_id": job_id, **staged["staging"]}, indent=2), encoding="utf-8")
     clock.measured("stage_write", (time.perf_counter() - stage_started) * 1000.0)
+    # the entry is complete: link the staged text pair into the cache (best effort,
+    # Z-185 commit 2) - the noise tapes and conditioning latents are per-job, never cached
+    if cache_on and cached is None:
+        engine_bridge._text_cache_commit(cache_dir, directory,
+                                         {"text_hidden_states": staged["staging"]["text_hidden_states"],
+                                          "text_token_tags": staged["staging"]["text_token_tags"]})
     # the route's own split, not a hardcoded subset (Cursor 17:50 item A): the
     # dispatch runs the VAE post-stage only for the components this list names
     staged["hybrid_components"] = (list(hybrid_components) if hybrid_components

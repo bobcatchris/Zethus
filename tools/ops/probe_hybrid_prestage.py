@@ -54,6 +54,10 @@ if str(BACKEND) not in sys.path:
 
 os.environ["ZETHUS_CORE_PIPE_BASE"] = f"zethus-hybrid-{os.getpid()}"
 os.environ.pop("ZETHUS_FORCE_ROUTE", None)
+# the prompt-hash text cache (Z-185 commit 2) persists across probe runs, which would turn
+# the seeded pre-stage sections into cache hits; every section that pins the encode path
+# runs with it off, and section_z185_text_cache exercises the cache explicitly
+os.environ["ZETHUS_TEXT_CACHE"] = "off"
 
 try:
     sys.stdout.reconfigure(errors="backslashreplace")
@@ -832,6 +836,136 @@ def section_z185_demote() -> None:
           and engine_bridge.config.HOST_RAM_MIN_FREE_GB > 0)
 
 
+def section_z185_text_cache() -> None:
+    """K, Z-185 commit 2: the prompt-hash staged-text cache. A staged entry is keyed by
+    (family, prompt, negative, camera motion, H3 conditioning presentations) and nothing
+    else; a hit links the cached safetensors into the job's staging dir and skips the
+    encoder; a changed prompt/presentation misses; the env switch bypasses it.
+
+    The run's prompts carry a per-run token, so every key is fresh - no wiping of the
+    persistent cache needed (a Windows rmtree here raced its own delete-pending state
+    and swallowed freshly committed entries)."""
+    import json as _json
+    import shutil
+
+    import numpy as np
+    from app.engine import engine_bridge, h3_hybrid
+    from app.engine.ipc import staging
+
+    cache_root = ROOT / "Temp" / "ipc_text_cache"
+    os.environ.pop("ZETHUS_TEXT_CACHE", None)          # this section exercises it
+    token = f"run{os.getpid()}t{int(time.time() * 1000) % 100000000}"
+    calls = {"n": 0}
+
+    def counting_encode(job, note=None):
+        calls["n"] += 1
+        return {"text_hidden_states": np.full((1, 4, 8), calls["n"], dtype="<f4"),
+                "text_attention_mask": np.ones((4,), dtype="<f4"),
+                "negative_text_hidden_states": np.full((1, 4, 8), -calls["n"], dtype="<f4"),
+                "negative_text_attention_mask": np.ones((4,), dtype="<f4"),
+                "prompt": job.get("prompt"), "family": "ltx25_distilled"}
+
+    job = {"model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
+           "prompt": f"a lighthouse at dusk {token}", "negative_prompt": "blurry",
+           "steps": 8, "seed": 11}
+    first = engine_bridge.hybrid_prestage({**job, "job_id": "cache_1"}, emit=None,
+                                          encode=counting_encode, flush=lambda note=None: {},
+                                          staging_root=ROOT)
+    check("a cold pre-stage is a cache miss that commits an entry",
+          first["staging"]["text_cache"]["hit"] is False and calls["n"] == 1
+          and (cache_root / "ltx25_distilled").is_dir(), json.dumps(first["staging"]["text_cache"]))
+    second = engine_bridge.hybrid_prestage({**job, "job_id": "cache_2"}, emit=None,
+                                           encode=counting_encode, flush=lambda note=None: {},
+                                           staging_root=ROOT)
+    check("a same-prompt job hits the cache and skips the encoder",
+          second["staging"]["text_cache"]["hit"] is True and calls["n"] == 1
+          and second["staging"]["text_cache"]["key"] == first["staging"]["text_cache"]["key"],
+          json.dumps(second["staging"]["text_cache"]))
+    check("the hit's staged files exist and carry the miss's digests",
+          Path(second["text_hidden_states_path"]).is_file()
+          and second["staging"]["text_hidden_states"]["sha256"]
+          == first["staging"]["text_hidden_states"]["sha256"]
+          and second["staging"]["negative_text_hidden_states"]["sha256"]
+          == first["staging"]["negative_text_hidden_states"]["sha256"])
+    # a seed change alone must still hit (the staged text does not depend on the seed)
+    swept = engine_bridge.hybrid_prestage({**job, "job_id": "cache_3", "seed": 12}, emit=None,
+                                          encode=counting_encode, flush=lambda note=None: {},
+                                          staging_root=ROOT)
+    check("a seed sweep over one prompt still hits",
+          swept["staging"]["text_cache"]["hit"] is True and calls["n"] == 1)
+    changed = engine_bridge.hybrid_prestage({**job, "job_id": "cache_4", "prompt": f"a harbour {token}"},
+                                            emit=None, encode=counting_encode,
+                                            flush=lambda note=None: {}, staging_root=ROOT)
+    check("a changed prompt misses and encodes again",
+          changed["staging"]["text_cache"]["hit"] is False and calls["n"] == 2
+          and changed["staging"]["text_cache"]["key"] != first["staging"]["text_cache"]["key"])
+    # the switch off: no cache read, no cache write
+    os.environ["ZETHUS_TEXT_CACHE"] = "off"
+    off = engine_bridge.hybrid_prestage({**job, "job_id": "cache_5"}, emit=None,
+                                        encode=counting_encode, flush=lambda note=None: {},
+                                        staging_root=ROOT)
+    check("ZETHUS_TEXT_CACHE=off bypasses the cache in both directions",
+          off["staging"]["text_cache"]["hit"] is False and calls["n"] == 3)
+    os.environ.pop("ZETHUS_TEXT_CACHE", None)
+
+    # the H3 pair caches the token tags too, keyed by the conditioning presentation
+    h3_calls = {"n": 0}
+
+    def h3_encode(job, note=None, items=()):
+        h3_calls["n"] += 1
+        return {"context": np.full((1, 6, 8), h3_calls["n"], dtype="<u2"),
+                "token_tags": np.ones((1, 6), dtype="<i8"),
+                "prompt": job.get("prompt"), "family": "h3_fl2va"}
+
+    def quiet_draw(seed, geometry, shapes=None):
+        return {"video_noise": np.zeros((1, 24, geometry["latent_t"], geometry["latent_h"],
+                                         geometry["latent_w"]), dtype="<f4"),
+                "audio_noise": np.zeros((1, 32, 2, geometry["audio_t"]), dtype="<f4"),
+                "condition_noises": []}
+
+    def noop_flush(note=None, policy="full"):
+        return {"policy": policy, "pipelines_released": 0, "pipelines_demoted": 0,
+                "pipelines_skipped": 0, "gc_collected": True, "cache_emptied": False}
+
+    presentation = np.zeros((1, 30, 52, 3), dtype="<f4")
+    h3_job = {"job_id": "h3_cache_1", "model_id": "MiniMax-H3-FL2VA_int8_convrot",
+              "prompt": f"a lantern festival {token}", "resolution": "832x480",
+              "frames": 22, "steps": 8, "seed": 1234}
+    base = dict(emit=None, draw=quiet_draw, flush=noop_flush,
+                conditions=[{"anchor": "first", "latent": np.zeros((1, 24, 1, 30, 52), "<f4"),
+                             "shape": (1, 24, 1, 30, 52), "timestep": h3_hybrid.VISUAL_COND_TIMESTEP,
+                             "presentation": presentation}], staging_root=ROOT)
+    h3_first = h3_hybrid.h3_prestage(h3_job, encode=h3_encode, **base)
+    h3_second = h3_hybrid.h3_prestage({**h3_job, "job_id": "h3_cache_2", "seed": 999},
+                                      encode=h3_encode, **base)
+    check("the H3 tape (context + token tags) hits across a seed change",
+          h3_first["staging"]["text_cache"]["hit"] is False
+          and h3_second["staging"]["text_cache"]["hit"] is True and h3_calls["n"] == 1
+          and h3_second["text_token_tags_path"].endswith("text_token_tags.safetensors")
+          and staging.read_safetensors(h3_second["text_token_tags_path"])["token_tags"].shape
+          == (1, 6))
+    # a different conditioning presentation invalidates (the encoder sees a different image)
+    other = dict(base, conditions=[{**base["conditions"][0],
+                                    "presentation": np.ones((1, 30, 52, 3), "<f4")}])
+    h3_third = h3_hybrid.h3_prestage(h3_job, encode=h3_encode, **other)
+    check("a changed conditioning presentation misses (the encoder sees a different image)",
+          h3_third["staging"]["text_cache"]["hit"] is False and h3_calls["n"] == 2)
+    # the handoff spec builder accepts a hit-built staged dict (the refs point at the staging copies)
+    from app.engine.ipc.native_client import ZethusCoreClient
+    spec = ZethusCoreClient._generate_spec(ZethusCoreClient.__new__(ZethusCoreClient),
+                                           {**h3_job, **h3_second})
+    check("a cache-hit handoff spec carries the v1.2 tape refs",
+          spec.get("text_hidden_states", {}).get("path") == h3_second["text_hidden_states_path"]
+          and spec.get("text_token_tags", {}).get("path") == h3_second["text_token_tags_path"],
+          _json.dumps(spec, default=str)[:160])
+    for name in ("h3_cache_1", "h3_cache_2", "h3_cache_3"):
+        shutil.rmtree(ROOT / "Temp" / "ipc_staging" / name, ignore_errors=True)
+    for name in ("cache_1", "cache_2", "cache_3", "cache_4", "cache_5",
+                 "h3_pre_1", "h3_pre_fasth3"):
+        shutil.rmtree(ROOT / "Temp" / "ipc_staging" / name, ignore_errors=True)
+    os.environ["ZETHUS_TEXT_CACHE"] = "off"        # back to the module default for later sections
+
+
 def section_h3_dispatch() -> None:
     """H, dispatch: a promoted h3_fl2va hybrid entry routes through the mock core,
     the pre-stage runs before the handoff, and the receipt names the components."""
@@ -1035,6 +1169,7 @@ def main() -> int:
     section_h3_prestage()
     section_prestage_timing()
     section_z185_demote()
+    section_z185_text_cache()
     section_h3_dispatch()
     section_h3_route_components()
     failed = [r for r in results if not r["pass"]]
