@@ -234,6 +234,9 @@ int main() {
          number(strength_min) + ".." + number(strength_max) + ")\"},\n";
   out += "    \"family_capability\": {\"lora_compatible\": \"bool\", \"supported_ranks\": \"array<int>\", "
          "\"strength_range\": \"[min, max]\", \"max_stack\": \"int\"},\n";
+  // The descriptor's fallbacks (Argon's 2026-10-31 ruling, item 2): a zero means "take the adapter file's own value".
+  out += "    \"descriptor_fallbacks\": {\"rank\": \"0 takes the adapter file's rank\", "
+         "\"alpha\": \"0 takes the adapter file's alpha, or 1.0 when the file states none\"},\n";
   out += "    \"strength_range\": [" + number(strength_min) + ", " + number(strength_max) + "],\n";
   out += "    \"max_stack\": " + std::to_string(max_stack) + ",\n";
   out += "    \"rank_range\": [1, " + std::to_string(rank_max) + "]\n";
