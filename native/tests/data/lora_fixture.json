@@ -2,7 +2,7 @@
   "schema": {
     "adapter": {"path": "string", "rank": "int (1..256)", "alpha": "float (0..256)", "strength": "float (-1..2)"},
     "family_capability": {"lora_compatible": "bool", "supported_ranks": "array<int>", "strength_range": "[min, max]", "max_stack": "int"},
-    "strength_range": [-1.0, 2.0],
+    "strength_range": [-1, 2],
     "max_stack": 3,
     "rank_range": [1, 256]
   },

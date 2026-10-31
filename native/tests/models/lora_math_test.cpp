@@ -1,5 +1,6 @@
 // The LoRA adapter math (Z-174): PEFT's factor and update applied to bf16, int8 and fp8 bases, checked against the same
 // arithmetic written again in double over the same inputs. Host code only: no plugin, no device, no lease.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -71,15 +72,6 @@ double max_relative_error(const std::vector<float>& got, const std::vector<doubl
   for (std::size_t i = 0; i < want.size(); ++i) {
     const double scale = std::max(1.0, std::fabs(want[i]));
     worst = std::max(worst, std::fabs(static_cast<double>(got[i]) - want[i]) / scale);
-  }
-  return worst;
-}
-
-double max_relative_error_f32(const std::vector<float>& got, const std::vector<float>& want) {
-  double worst = 0.0;
-  for (std::size_t i = 0; i < want.size(); ++i) {
-    const double scale = std::max(1e-30, std::fabs(static_cast<double>(want[i])));
-    worst = std::max(worst, std::fabs(static_cast<double>(got[i]) - static_cast<double>(want[i])) / scale);
   }
   return worst;
 }
@@ -305,7 +297,11 @@ ZT_TEST(lora_math, an_int8_write_back_lands_inside_half_a_step_and_keeps_its_row
       const double back = static_cast<double>(encoded.value()[at]) * static_cast<double>(scales[static_cast<std::size_t>(row)]);
       ZT_CHECK(std::fabs(back - static_cast<double>(matrix.values[at])) <=
                static_cast<double>(scales[static_cast<std::size_t>(row)]) / 2.0 + 1e-12);
-      ZT_CHECK(encoded.value()[at] >= -127 && encoded.value()[at] <= 127);
+      // int8 holds [-128, 127], so the upper end is a tautology for the type - widen it so the check says what it
+      // means and -Wtype-limits has nothing to complain about (a cast that made the value representable in the encoder
+      // would be caught by the bound below, not by this line).
+      const int quantized = static_cast<int>(encoded.value()[at]);
+      ZT_CHECK(quantized >= -127 && quantized <= 127);
     }
   }
   // a row of zeros keeps a scale of 1 and encodes to zeros, the ConvRot convention
@@ -342,9 +338,11 @@ ZT_TEST(lora_math, a_quantized_base_patched_and_written_back_round_trips_within_
                         static_cast<double>(patched_scales[i / static_cast<std::size_t>(11)]);
     worst = std::max(worst, std::fabs(back - patched.value().values[i]));
   }
+  const double widest_step =
+      static_cast<double>(*std::max_element(patched_scales.begin(), patched_scales.end())) / 2.0;
   std::printf("    [lora] int8 base -> patch -> int8 write-back: worst element %.3e (a step is at most %.3e)\n", worst,
-              static_cast<double>(*std::max_element(patched_scales.begin(), patched_scales.end())) / 2.0);
-  ZT_CHECK(worst <= static_cast<double>(*std::max_element(patched_scales.begin(), patched_scales.end())) / 2.0 + 1e-12);
+              widest_step);
+  ZT_CHECK(worst <= widest_step + 1e-12);
 }
 
 }  // namespace

@@ -11,10 +11,12 @@
 // Regenerate with:  lora_fixture.exe > native/tests/data/lora_fixture.json
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
 #include "zethus/core/lora_adapter.hpp"
+#include "zethus/models/adapters.hpp"
 
 namespace {
 
@@ -33,15 +35,6 @@ std::string number(double value) {
 }
 
 std::string floats(const std::vector<float>& values) {
-  std::string out = "[";
-  for (std::size_t i = 0; i < values.size(); ++i) {
-    if (i != 0) out += ",";
-    out += number(values[i]);
-  }
-  return out + "]";
-}
-
-std::string doubles(const std::vector<double>& values) {
   std::string out = "[";
   for (std::size_t i = 0; i < values.size(); ++i) {
     if (i != 0) out += ",";
@@ -228,14 +221,22 @@ int main() {
   std::string out = "{\n";
 
   // The descriptor a job carries, its limits, and the capability block a family's manifest sidecar declares.
+  // The numbers come from zethus/models/adapters.hpp, which is where the core judges a descriptor: printing them by hand
+  // here would make the fixture a second place the limits are written down (Cursor's Z-175 note (c)).
+  const std::uint32_t rank_max = zethus::models::kAdapterRankMax;
+  const double alpha_max = zethus::models::kAdapterAlphaMax;
+  const double strength_min = zethus::models::kGatewayAdapterStrengthMin;
+  const double strength_max = zethus::models::kGatewayAdapterStrengthMax;
+  const std::uint32_t max_stack = zethus::models::kGatewayMaxAdapters;
   out += "  \"schema\": {\n";
-  out += "    \"adapter\": {\"path\": \"string\", \"rank\": \"int (1..256)\", \"alpha\": \"float (0..256)\", "
-         "\"strength\": \"float (-1..2)\"},\n";
+  out += "    \"adapter\": {\"path\": \"string\", \"rank\": \"int (1.." + std::to_string(rank_max) +
+         ")\", \"alpha\": \"float (0.." + number(alpha_max) + ")\", \"strength\": \"float (" +
+         number(strength_min) + ".." + number(strength_max) + ")\"},\n";
   out += "    \"family_capability\": {\"lora_compatible\": \"bool\", \"supported_ranks\": \"array<int>\", "
          "\"strength_range\": \"[min, max]\", \"max_stack\": \"int\"},\n";
-  out += "    \"strength_range\": [-1.0, 2.0],\n";
-  out += "    \"max_stack\": 3,\n";
-  out += "    \"rank_range\": [1, 256]\n";
+  out += "    \"strength_range\": [" + number(strength_min) + ", " + number(strength_max) + "],\n";
+  out += "    \"max_stack\": " + std::to_string(max_stack) + ",\n";
+  out += "    \"rank_range\": [1, " + std::to_string(rank_max) + "]\n";
   out += "  },\n";
 
   out += "  \"math\": [\n";
