@@ -46,6 +46,13 @@ target_include_directories(zethus_ltx25 PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/incl
 target_link_libraries(zethus_ltx25 PUBLIC zethus_backend_host zethus_formats zethus_runtime)
 zethus_target_defaults(zethus_ltx25)
 
+# zethus_lora: the host-side LoRA adapter arithmetic (Z-174). It touches no device and no plugin - a base tensor,
+# an adapter's two factors, and the PEFT update - so it is its own small library and the models' tests link it.
+add_library(zethus_lora STATIC src/lora_adapter.cpp)
+target_include_directories(zethus_lora PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(zethus_lora PUBLIC zethus_runtime)
+zethus_target_defaults(zethus_lora)
+
 # zethus_h3: the MiniMax H3 transformer through the plugin ABI. It is built on the LTX stage operations (one implementation of each
 # device operation the transformers share, in zethus_ltx25's private src/), and reads its weights with the same ConvRot decoder.
 add_library(zethus_h3 STATIC

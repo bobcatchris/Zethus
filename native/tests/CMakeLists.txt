@@ -26,6 +26,12 @@ zethus_add_test(h3_test
 # What a core claims for a family (models/qualification.hpp): the file format and its refusals, the binding to
 # the backend the evidence was earned on, the directory loader, and the repository's own claims checked against
 # the manifests they name and the receipts they cite.
+# The LoRA adapter math (Z-174): PEFT's factor and update against the same arithmetic in double, on bf16, int8 and fp8
+# bases, and the two write-back forms. Host code only.
+zethus_add_test(lora_math_test
+    SOURCES models/lora_math_test.cpp
+    LIBS zethus_lora)
+
 zethus_add_test(qualification_test
     SOURCES models/qualification_test.cpp
     LIBS zethus_models)
