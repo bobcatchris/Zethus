@@ -1053,6 +1053,13 @@ class StatSuite:
         claim = baseline.get("claim") or {}
         routes = read_native_routes(env.root / "backend" / "app" / "engine" / "ipc" / "native_routes.json")
         route_entry = next((entry for entry in routes.get("routes", []) if entry.get("family") == row.get("family")), None)
+        routes_path = env.root / "backend" / "app" / "engine" / "ipc" / "native_routes.json"
+        # The route shape is part of what the set validates, so the record names the table it read and the entry it
+        # judged against: an entry that moves (Z-251's promotion, a rollback) must not be able to move under the record.
+        route_attribution = {"path": "backend/app/engine/ipc/native_routes.json",
+                             "sha256": sha256_file(routes_path) if routes_path.is_file() else "missing",
+                             "minimum_qualification": routes.get("minimum_qualification"),
+                             "entry": route_entry}
 
         if blocked:
             abort = "preflight refused before the card was touched: " + "; ".join(f"{c.name} ({c.detail})" for c in blocked[:4])
@@ -1121,6 +1128,7 @@ class StatSuite:
             "conditions": conditions, "stack": stack_detail, "abort": abort,
             "core": env.stack.core_info() if hasattr(env.stack, "core_info") else {},
             "attribution": attribution(env.root),
+            "route": route_attribution,
             # The review affordance, on the record itself rather than in a letter: this set's verdict can be re-derived
             # from the receipts it cites, without the card, and the digest checks prove the files are the ones it read.
             "review": "re-derive this verdict from its cited receipts with: python tools/ops/stat_suite.py --judge <this file>",
@@ -1300,11 +1308,17 @@ def rejudge(plan: dict, set_path: Path, receipts_root: Path = ROOT) -> tuple[dic
     checks.append(check("the baseline is still the file the plan froze against",
                         baseline_path.is_file() and sha256_file(baseline_path) == (row or {}).get("baseline_sha256"),
                         str((row or {}).get("baseline"))))
+    routes_path = receipts_root / "backend" / "app" / "engine" / "ipc" / "native_routes.json"
+    routes_sha_now = sha256_file(routes_path) if routes_path.is_file() else "missing"
+    checks.append(check("the route table is still the one the set validated against",
+                        (recorded.get("route") or {}).get("sha256") == routes_sha_now,
+                        f"recorded {str((recorded.get('route') or {}).get('sha256'))[:16]}... vs now {routes_sha_now[:16]}... - "
+                        f"an entry that moved after the set was judged is a different cell state"))
     if any(c.ok is False for c in checks):
         return {}, checks
 
     claim = baseline.get("claim") or {}
-    routes = read_native_routes(receipts_root / "backend" / "app" / "engine" / "ipc" / "native_routes.json")
+    routes = read_native_routes(routes_path)
     route_entry = next((entry for entry in routes.get("routes", []) if entry.get("family") == row.get("family")), None)
     records: list[dict] = []
     identity_ok = True
@@ -1872,6 +1886,9 @@ def self_test() -> int:
     check("self-test: a recorded set re-judges to its own verdict from its cited receipts",
           bool(verdict) and verdict["recorded"] == verdict["recomputed"] == written["verdict"]
           and all(c.ok is True for c in rchecks), f"{verdict.get('recorded')} -> {verdict.get('recomputed')}")
+    check("self-test: the set receipt names the route table it validated against",
+          bool(written.get("route", {}).get("sha256")) and written["route"].get("entry", {}).get("mode") == "hybrid",
+          str(written.get("route", {}).get("entry")))
     first = json.loads(Path(written["runs"][0]["receipt_path"]).read_text(encoding="utf-8"))
     first["timing"]["denoise_ms"] = 1.0
     Path(written["runs"][0]["receipt_path"]).write_text(json.dumps(first), encoding="utf-8")

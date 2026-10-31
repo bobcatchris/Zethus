@@ -550,6 +550,21 @@ def mutants(tmp: Path) -> None:
               and not verdict_bad and any("byte-for-byte" in c.name for c in checks_bad),
               f"clean re-judge {verdict_ok.get('recomputed')}, tampered {verdict_bad.get('recomputed') or 'refused'}")
 
+        # M15: the route table moved after the set was judged (an entry promoted, a rollback) and the re-judge did not
+        # notice: the record would then describe a cell state that no longer exists.
+        table = sub / "backend" / "app" / "engine" / "ipc" / "native_routes.json"
+        before = json.loads(set_path.read_text(encoding="utf-8")).get("route", {}).get("sha256")
+        moved = json.loads(table.read_text(encoding="utf-8"))
+        moved["routes"][0]["qualification"] = "production_enabled"
+        table.write_text(json.dumps(moved), encoding="utf-8")
+        verdict_moved, checks_moved = S.rejudge(plan_j, set_path, receipts_root=sub)
+        table.write_text(json.dumps({**moved, "routes": [{"family": moved["routes"][0]["family"],
+                                                          "qualification": "e2e_verified", "mode": "hybrid"}]}), encoding="utf-8")
+        check("M15 (a route table that moved after the set) stops the re-judge instead of re-judging a different cell",
+              bool(before) and not verdict_moved and any("route table is still the one" in c.name and c.ok is False
+                                                         for c in checks_moved),
+              next((c.detail[:150] for c in checks_moved if c.ok is False), "not caught"))
+
         # M11: the set's verdict returned without reading the runs (a verdict that cannot fail).
         real_judge_set = S.judge_set
         loose_series = [55_000.0] * 2 + [44_000.0, 56_000.0, 45_000.0, 55_000.0, 50_000.0]
