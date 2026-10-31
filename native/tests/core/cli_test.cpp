@@ -66,6 +66,44 @@ const json::Value* find_backend(const json::Value& doc, const std::string& name)
   return nullptr;
 }
 
+// An adapter file whose modules are `<name>.lora_A.weight` [rank, in] and `<name>.lora_B.weight` [out, rank].
+struct AdapterModule {
+  std::string name;
+  std::uint64_t rank;
+  std::uint64_t in;
+  std::uint64_t out;
+};
+
+std::string write_adapter(const char* file, const std::vector<AdapterModule>& modules, const fixtures::Metadata& metadata = {}) {
+  std::vector<fixtures::Tensor> tensors;
+  for (const AdapterModule& m : modules) {
+    tensors.push_back(make_tensor(m.name + ".lora_A.weight", DType::BF16, {m.rank, m.in}, 3));
+    tensors.push_back(make_tensor(m.name + ".lora_B.weight", DType::BF16, {m.out, m.rank}, 4));
+  }
+  const std::filesystem::path path = zt::scratch_dir() / file;
+  zt::write_file(path, fixtures::build_file(tensors, metadata));
+  return path_to_utf8(path);
+}
+
+// A checkpoint root holding a miniature LTX 2.5 transformer where the family keeps it: two attention linears (with the int8 sidecars the
+// engine's files carry) and a feed-forward layer, under the wrapper prefix the real file has.
+std::filesystem::path write_ltx_root(const char* name) {
+  const std::filesystem::path root = zt::scratch_dir() / name;
+  std::filesystem::remove_all(root);
+  std::string relative;
+  for (const models::ltx25::FileSpec& f : models::ltx25::distilled_files()) {
+    if (f.id == "transformer") relative = std::string(f.path);
+  }
+  const std::string p = "model.diffusion_model.transformer_blocks.0.";
+  const std::filesystem::path file = root / path_from_utf8(relative);
+  std::filesystem::create_directories(file.parent_path());
+  zt::write_file(file, fixtures::build_file({make_tensor(p + "attn1.to_q.weight", DType::I8, {8, 4}, 5),
+                                             make_tensor(p + "attn1.to_q.weight_scale", DType::F32, {8, 1}, 6),
+                                             make_tensor(p + "attn1.to_out.0.weight", DType::I8, {4, 8}, 7),
+                                             make_tensor(p + "ff.net.0.proj.weight", DType::I8, {16, 4}, 8)}));
+  return root;
+}
+
 }  // namespace
 
 ZT_TEST(cli, help_version_and_components) {
@@ -116,6 +154,11 @@ ZT_TEST(cli, usage_errors_exit_2_and_name_the_problem) {
            {"inspect", "a", "--json=1"},
            {"bind", "a"},
            {"bind", "a", "--component"},
+           {"inspect-adapter"},
+           {"inspect-adapter", "a", "b"},
+           {"inspect-adapter", "a", "--nonsense"},
+           {"inspect-adapter", "a", "--family"},
+           {"inspect-adapter", "a", "--json=1"},
            {"hash"},
            {"manifest"},
            {"manifest", "polish"},
@@ -165,6 +208,160 @@ ZT_TEST(cli, inspect_prints_a_summary_and_optionally_json) {
   const Run missing = run_cli({"inspect", path_to_utf8(zt::scratch_dir() / "nope.safetensors")});
   ZT_CHECK_EQ(missing.code, zethus::cli::kExitFailure);
   ZT_CHECK(contains(missing.err, "error: not_found"));
+}
+
+ZT_TEST(cli, inspect_adapter_describes_a_file_and_lists_its_modules) {
+  const std::string file = write_adapter("cli_adapter.safetensors",
+                                         {{"diffusion_model.transformer_blocks.0.attn1.to_q", 2, 4, 8},
+                                          {"diffusion_model.transformer_blocks.0.attn1.to_out", 2, 8, 4}},
+                                         {{"lora_rank", "2"}, {"lora_alpha", "4"}, {"unrelated", "x"}});
+
+  const Run text = run_cli({"inspect-adapter", file});
+  ZT_CHECK_EQ(text.code, 0);
+  ZT_CHECK(contains(text.out, "tensors:    4"));
+  ZT_CHECK(contains(text.out, "modules:    2 low-rank, rank 2; factors lora_A/lora_B; names dotted"));
+  ZT_CHECK(contains(text.out, "alpha:      no alpha tensors (the scale is folded into the factors)"));
+  ZT_CHECK(contains(text.out, "metadata:   lora_alpha=4, lora_rank=2"));  // the keys that concern the scale, and no others
+  ZT_CHECK(contains(text.out, "problems:   none"));
+  ZT_CHECK(!contains(text.out, "binding:"));                                       // no family named, nothing to bind against
+  ZT_CHECK(!contains(text.out, "diffusion_model.transformer_blocks.0.attn1.to_q"));  // the modules only on request
+
+  const Run listed = run_cli({"inspect-adapter", file, "--modules"});
+  ZT_CHECK_EQ(listed.code, 0);
+  ZT_CHECK(contains(listed.out, "diffusion_model.transformer_blocks.0.attn1.to_q"));
+  ZT_CHECK(contains(listed.out, "rank 2"));
+  ZT_CHECK(contains(listed.out, "scale 1 "));  // no alpha anywhere: the scale is 1
+
+  const Run js = run_cli({"inspect-adapter", file, "--json", "--modules"});
+  ZT_CHECK_EQ(js.code, 0);
+  const Result<json::Value> doc = json::parse(js.out);
+  ZT_REQUIRE_OK(doc);
+  ZT_CHECK_EQ(doc->find("module_count")->as_number().u64, 2u);
+  ZT_CHECK_EQ(doc->find("min_rank")->as_number().u64, 2u);
+  ZT_CHECK_EQ(doc->find("max_rank")->as_number().u64, 2u);
+  ZT_CHECK(!doc->find("variable_rank")->as_bool());
+  ZT_CHECK_EQ(doc->find("factor_names")->as_string(), "lora_A/lora_B");
+  ZT_CHECK_EQ(doc->find("module_spelling")->as_string(), "dotted");
+  ZT_CHECK(doc->find("alpha")->is_null());
+  ZT_CHECK(doc->find("header_alpha")->is_null());
+  ZT_CHECK(doc->find("usable")->as_bool());
+  ZT_CHECK_EQ(doc->find("metadata")->as_array().size(), 2u);
+  ZT_CHECK(doc->find("binding") == nullptr);
+  const json::Value* modules = doc->find("modules");
+  ZT_REQUIRE(modules != nullptr && modules->is_array());
+  ZT_REQUIRE_EQ(modules->as_array().size(), 2u);
+  const json::Value& first = modules->as_array()[0];
+  ZT_CHECK_EQ(first.find("name")->as_string(), "diffusion_model.transformer_blocks.0.attn1.to_out");  // name order
+  ZT_CHECK_EQ(first.find("rank")->as_number().u64, 2u);
+  ZT_CHECK_EQ(first.find("in_features")->as_number().u64, 8u);
+  ZT_CHECK_EQ(first.find("out_features")->as_number().u64, 4u);
+  ZT_CHECK_EQ(first.find("dtype")->as_string(), "BF16");
+  ZT_CHECK_EQ(first.find("scale")->as_number().f64, 1.0);
+  ZT_CHECK(first.find("fate") == nullptr);
+
+  // A file that is not an adapter is described, with the reason, and the exit status says it is not usable.
+  const Run not_adapter = run_cli({"inspect-adapter", write_sample("cli_adapter_not.safetensors")});
+  ZT_CHECK_EQ(not_adapter.code, zethus::cli::kExitFailure);
+  ZT_CHECK(contains(not_adapter.out, "problems:   the file holds no low-rank factor pair"));
+
+  const Run missing = run_cli({"inspect-adapter", path_to_utf8(zt::scratch_dir() / "nope.safetensors")});
+  ZT_CHECK_EQ(missing.code, zethus::cli::kExitFailure);
+  ZT_CHECK(contains(missing.err, "error: not_found"));
+}
+
+ZT_TEST(cli, inspect_adapter_says_whether_the_family_takes_the_adapter) {
+  const std::string ckpts = path_to_utf8(write_ltx_root("cli_adapter_root"));
+  const auto find_module = [](const json::Value& doc, const std::string& name) -> const json::Value* {
+    const json::Value* all = doc.find("modules");
+    if (all == nullptr || !all->is_array()) return nullptr;
+    for (const json::Value& m : all->as_array()) {
+      if (m.find("name")->as_string() == name) return &m;
+    }
+    return nullptr;
+  };
+
+  // The adapter's names are the model's own, except that the file says to_out where the model's layer is to_out.0, and its ranks differ.
+  const std::string fits = write_adapter("cli_adapter_fits.safetensors", {{"diffusion_model.transformer_blocks.0.attn1.to_q", 2, 4, 8},
+                                                                          {"diffusion_model.transformer_blocks.0.attn1.to_out", 2, 8, 4},
+                                                                          {"diffusion_model.transformer_blocks.0.ff.net.0.proj", 3, 4, 16}});
+  const Run ok = run_cli({"inspect-adapter", fits, "--family", "ltx25_distilled", "--ckpts", ckpts});
+  ZT_CHECK_EQ(ok.code, 0);
+  ZT_CHECK(contains(ok.out, "ranks 2 to 3 (they differ from module to module)"));
+  ZT_CHECK(contains(ok.out, "family:     ltx25_distilled"));
+  ZT_CHECK(contains(ok.out, "binding:    fits: 3 bound, 0 skipped, 0 missing, 0 with shapes that disagree"));
+  // The older spelling of the family is the same family and says the same.
+  ZT_CHECK_EQ(run_cli({"inspect-adapter", fits, "--family=ltx2_5_distilled", "--ckpts", ckpts}).out, ok.out);
+
+  const Run listed = run_cli({"inspect-adapter", fits, "--family", "ltx25_distilled", "--ckpts", ckpts, "--modules"});
+  ZT_CHECK(contains(listed.out, "[bound: transformer_blocks.0.attn1.to_out.0]"));
+
+  const Run js = run_cli({"inspect-adapter", fits, "--family", "ltx25_distilled", "--ckpts", ckpts, "--json", "--modules"});
+  ZT_CHECK_EQ(js.code, 0);
+  const Result<json::Value> doc = json::parse(js.out);
+  ZT_REQUIRE_OK(doc);
+  const json::Value* binding = doc->find("binding");
+  ZT_REQUIRE(binding != nullptr);
+  ZT_CHECK_EQ(binding->find("family")->as_string(), "ltx25_distilled");
+  ZT_CHECK_EQ(binding->find("status")->as_string(), "fits");
+  ZT_CHECK_EQ(binding->find("reason")->as_string(), "");
+  ZT_CHECK_EQ(binding->find("bound")->as_number().u64, 3u);
+  ZT_CHECK_EQ(binding->find("mismatched")->as_number().u64, 0u);
+  const json::Value* to_out = find_module(*doc, "diffusion_model.transformer_blocks.0.attn1.to_out");
+  ZT_REQUIRE(to_out != nullptr);
+  ZT_CHECK_EQ(to_out->find("fate")->as_string(), "bound");
+  ZT_CHECK_EQ(to_out->find("target")->as_string(), "transformer_blocks.0.attn1.to_out.0");
+
+  // The text path is left out on purpose, as the reference loader leaves it, and the report says so.
+  const std::string with_text = write_adapter("cli_adapter_text.safetensors", {{"diffusion_model.transformer_blocks.0.attn1.to_q", 2, 4, 8},
+                                                                               {"text_embedding_projection.video_aggregate_embed", 2, 6, 6}});
+  const Run text_path = run_cli({"inspect-adapter", with_text, "--family", "ltx25_distilled", "--ckpts", ckpts});
+  ZT_CHECK_EQ(text_path.code, 0);
+  ZT_CHECK(contains(text_path.out, "binding:    fits: 1 bound, 1 skipped, 0 missing, 0 with shapes that disagree (the text path"));
+
+  // A layer the factors do not fit is another version of the model: refused, with the reason and the exit status.
+  const std::string wrong_width = write_adapter("cli_adapter_wide.safetensors", {{"diffusion_model.transformer_blocks.0.attn1.to_q", 2, 5, 8}});
+  const Run wide = run_cli({"inspect-adapter", wrong_width, "--family", "ltx25_distilled", "--ckpts", ckpts});
+  ZT_CHECK_EQ(wide.code, zethus::cli::kExitFailure);
+  ZT_CHECK(contains(wide.out, "binding:    refused: module 'diffusion_model.transformer_blocks.0.attn1.to_q'"));
+  ZT_CHECK(contains(wide.out, "another version of this model"));
+  ZT_CHECK(contains(wide.out, "0 bound, 0 skipped, 0 missing, 1 with shapes that disagree"));
+
+  // A module the model does not have refuses the whole adapter, whatever else binds.
+  const std::string stranger = write_adapter("cli_adapter_stranger.safetensors", {{"diffusion_model.transformer_blocks.0.attn1.to_q", 2, 4, 8},
+                                                                                  {"diffusion_model.transformer_blocks.0.attn9.to_q", 2, 4, 8}});
+  const Run lost = run_cli({"inspect-adapter", stranger, "--family", "ltx25_distilled", "--ckpts", ckpts, "--json"});
+  ZT_CHECK_EQ(lost.code, zethus::cli::kExitFailure);
+  const Result<json::Value> lost_doc = json::parse(lost.out);
+  ZT_REQUIRE_OK(lost_doc);
+  ZT_CHECK_EQ(lost_doc->find("binding")->find("status")->as_string(), "refused");
+  ZT_CHECK_EQ(lost_doc->find("binding")->find("bound")->as_number().u64, 1u);
+  ZT_CHECK_EQ(lost_doc->find("binding")->find("missing")->as_number().u64, 1u);
+  ZT_CHECK(contains(lost_doc->find("binding")->find("reason")->as_string(), "is not one of the model's modules"));
+  ZT_CHECK_EQ(lost_doc->find("binding")->find("problems")->as_array().size(), 1u);
+  ZT_CHECK(lost_doc->find("usable")->as_bool());  // the file is a fine adapter; it is the model that does not take it
+
+  // What cannot be checked is said, and is not a pass: a family whose adapter naming is not ported, and a checkpoint that is not there.
+  const Run h3 = run_cli({"inspect-adapter", fits, "--family", "h3_fl2va", "--ckpts", ckpts});
+  ZT_CHECK_EQ(h3.code, zethus::cli::kExitFailure);
+  ZT_CHECK(contains(h3.out, "family:     h3_fl2va"));
+  ZT_CHECK(contains(h3.out, "binding:    not checked: the adapter naming of family 'h3_fl2va' is not ported yet"));
+  const Run h3_json = run_cli({"inspect-adapter", fits, "--family", "h3_fl2va", "--ckpts", ckpts, "--json"});
+  const Result<json::Value> h3_doc = json::parse(h3_json.out);
+  ZT_REQUIRE_OK(h3_doc);
+  ZT_CHECK_EQ(h3_doc->find("binding")->find("status")->as_string(), "unavailable");
+  ZT_CHECK(h3_doc->find("binding")->find("bound") == nullptr);
+
+  const std::filesystem::path empty_root = zt::scratch_dir() / "cli_adapter_empty_root";
+  std::filesystem::remove_all(empty_root);
+  std::filesystem::create_directories(empty_root);
+  const Run absent = run_cli({"inspect-adapter", fits, "--family", "ltx25_distilled", "--ckpts", path_to_utf8(empty_root)});
+  ZT_CHECK_EQ(absent.code, zethus::cli::kExitFailure);
+  ZT_CHECK(contains(absent.out, "binding:    not checked: cannot find"));
+
+  const Run nobody = run_cli({"inspect-adapter", fits, "--family", "nonsense"});
+  ZT_CHECK_EQ(nobody.code, zethus::cli::kExitUsage);
+  ZT_CHECK(contains(nobody.err, "unknown family 'nonsense'"));
+  ZT_CHECK(nobody.out.empty());
 }
 
 ZT_TEST(cli, bind_reports_the_rule_counts_and_digests) {

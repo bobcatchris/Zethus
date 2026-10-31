@@ -15,6 +15,7 @@
 #include <optional>
 #include <ostream>
 #include <set>
+#include <span>
 #include <sstream>
 #include <string_view>
 #include <thread>
@@ -33,6 +34,8 @@
 #include "zethus/core/ipc/server.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/formats/safetensors.hpp"
+#include "zethus/models/adapter_binding.hpp"
+#include "zethus/models/adapter_file.hpp"
 #include "zethus/models/binding.hpp"
 #include "zethus/models/digest.hpp"
 #include "zethus/models/ltx25.hpp"
@@ -141,6 +144,10 @@ void print_help(std::ostream& out) {
          "  inspect <file> [--tensors] [--json]            header summary of a .safetensors file\n"
          "  bind <file> --component <id> [--family KEY] [--list]\n"
          "                                                 how the loader binds the file's tensors\n"
+         "  inspect-adapter <file> [--family KEY] [--ckpts DIR] [--modules] [--json]\n"
+         "                                                 what an adapter (LoRA) file holds: ranks, alpha, deltas,\n"
+         "                                                 and with --family whether the family's transformer takes\n"
+         "                                                 it, read from that checkpoint's header (exit 1 when not)\n"
          "  hash <file>                                    SHA-256 of a whole file\n"
          "  backends [--plugin-dir DIR] [--json]           the backend plugins beside this program: what each says\n"
          "                                                 it is and which GEMM combinations it lists (static only)\n"
@@ -395,6 +402,290 @@ int cmd_manifest_verify(const Parsed& p, std::ostream& out, std::ostream& err) {
   }
   out << (all_match ? "all components match the manifest\n" : "the files do not all match the manifest\n");
   return all_match ? kExitOk : kExitFailure;
+}
+
+// ------------------------------------------------------------------------------------ inspect-adapter
+
+// An alpha or a scale: finite by construction (the reader refuses an alpha that is not a finite number), and a valid JSON number.
+std::string number_text(double v) { return strf("%.9g", v); }
+
+const char* fate_name(models::BindFate fate) noexcept {
+  switch (fate) {
+    case models::BindFate::Bound: return "bound";
+    case models::BindFate::Skipped: return "skipped";
+    case models::BindFate::Missing: return "missing";
+    case models::BindFate::ShapeMismatch: return "shape mismatch";
+  }
+  return "unknown";
+}
+
+// What --family could say about the fit of an adapter file to a family's model.
+struct FitReport {
+  enum class Status { Fits, Refused, Unavailable };
+  Status status{Status::Unavailable};
+  std::string family;  // canonical
+  std::string reason;  // Refused: the first problem and how many there are; Unavailable: why no check could be made
+  std::optional<models::AdapterBinding> binding;
+
+  const char* status_name() const noexcept {
+    return status == Status::Fits ? "fits" : status == Status::Refused ? "refused" : "unavailable";
+  }
+};
+
+FitReport check_fit(const models::AdapterFileInfo& info, const std::string& family, const fs::path& root) {
+  FitReport report;
+  report.family = std::string(models::canonical_family(family));
+  if (!models::adapter_naming_known(family)) {
+    // The binder says it in its own words; asking it with no modules is the way to get them.
+    Result<models::AdapterBinding> unsupported = models::bind_adapter(info, family, {});
+    report.reason = unsupported ? "the adapter naming of this family is not ported" : unsupported.error().message;
+    return report;
+  }
+  Result<std::vector<models::FamilyModule>> modules = models::family_adapter_modules(family, root);
+  if (!modules) {
+    report.reason = modules.error().message;
+    return report;
+  }
+  Result<models::AdapterBinding> bound = models::bind_adapter(
+      info, family, std::span<const models::FamilyModule>(modules->data(), modules->size()));
+  if (!bound) {
+    report.reason = bound.error().message;
+    return report;
+  }
+  report.reason = models::check_adapter_binding(*bound);
+  report.status = report.reason.empty() ? FitReport::Status::Fits : FitReport::Status::Refused;
+  report.binding = std::move(bound).value();
+  return report;
+}
+
+std::string rank_text(const models::AdapterFileInfo& info) {
+  if (info.modules.empty()) return "no low-rank modules";
+  if (!info.variable_rank) return "rank " + std::to_string(info.max_rank);
+  return strf("ranks %u to %u (they differ from module to module)", info.min_rank, info.max_rank);
+}
+
+std::string alpha_text(const models::AdapterFileInfo& info) {
+  std::string text;
+  if (info.alpha_tensors != 0) {
+    text = strf("%zu of %zu modules carry an alpha tensor", info.alpha_tensors, info.modules.size());
+    text += info.alpha ? ", all " + number_text(*info.alpha) : ", with differing values";
+  } else {
+    text = "no alpha tensors (the scale is folded into the factors)";
+  }
+  if (info.header_alpha) {
+    text += "; the metadata key 'alpha' is " + number_text(*info.header_alpha) + " and stands in for a module without a tensor";
+  }
+  return text;
+}
+
+// The binding entries of a report by the spelling the file uses, so a module's line can say what became of it.
+struct BindingIndex {
+  std::map<std::string, const models::ModuleBinding*> by_name;
+
+  explicit BindingIndex(const FitReport& fit) {
+    if (!fit.binding) return;
+    for (const models::ModuleBinding& m : fit.binding->modules) by_name[key(m.kind, m.module)] = &m;
+  }
+  static std::string key(models::BindKind kind, const std::string& module) {
+    return std::string(kind == models::BindKind::LowRank ? "L" : kind == models::BindKind::WeightDelta ? "W" : "B") + module;
+  }
+  const models::ModuleBinding* find(models::BindKind kind, const std::string& module) const {
+    const auto it = by_name.find(key(kind, module));
+    return it == by_name.end() ? nullptr : it->second;
+  }
+};
+
+constexpr std::size_t kTextProblemsShown = 12;
+
+void print_adapter_text(const models::AdapterFileInfo& info, const std::optional<FitReport>& fit, bool list_modules,
+                        std::ostream& out) {
+  out << "file:       " << path_to_utf8(info.path) << "\n"
+      << "size:       " << grouped(info.file_bytes) << " bytes (" << human_bytes(info.file_bytes) << ")\n"
+      << "tensors:    " << grouped(info.tensor_count) << "\n"
+      << "modules:    " << grouped(info.modules.size()) << " low-rank, " << rank_text(info) << "; factors "
+      << models::adapter_factor_names_name(info.factor_names) << "; names " << models::adapter_module_spelling_name(info.module_spelling)
+      << "\n";
+  if (info.weight_deltas + info.bias_deltas != 0) {
+    out << "deltas:     " << grouped(info.weight_deltas) << " weight, " << grouped(info.bias_deltas) << " bias\n";
+  }
+  out << "alpha:      " << alpha_text(info) << "\n";
+  out << "metadata:   ";
+  if (info.metadata.empty()) out << "none (of the keys that concern the scale)";
+  for (std::size_t i = 0; i < info.metadata.size(); ++i) {
+    out << (i == 0 ? "" : ", ") << info.metadata[i].first << "=" << info.metadata[i].second;
+  }
+  out << "\n";
+  if (info.problems.empty()) {
+    out << "problems:   none\n";
+  } else {
+    for (std::size_t i = 0; i < info.problems.size() && i < kTextProblemsShown; ++i) {
+      out << (i == 0 ? "problems:   " : "            ") << info.problems[i] << "\n";
+    }
+    if (info.problems.size() > kTextProblemsShown) {
+      out << "            and " << grouped(info.problems.size() - kTextProblemsShown) << " more\n";
+    }
+  }
+
+  if (fit) {
+    out << "family:     " << fit->family << "\n";
+    if (fit->status == FitReport::Status::Unavailable) {
+      out << "binding:    not checked: " << fit->reason << "\n";
+    } else {
+      const models::AdapterBinding& b = *fit->binding;
+      const std::string counts = grouped(b.bound) + " bound, " + grouped(b.skipped) + " skipped, " + grouped(b.missing) +
+                                 " missing, " + grouped(b.mismatched) + " with shapes that disagree";
+      if (fit->status == FitReport::Status::Fits) {
+        out << "binding:    fits: " << counts << (b.skipped != 0 ? " (the text path, which the engine leaves out too)" : "") << "\n";
+      } else {
+        out << "binding:    refused: " << fit->reason << "\n"
+            << "            " << counts << "\n";
+      }
+    }
+  }
+
+  if (!list_modules) return;
+  const FitReport nothing;  // an index over no binding, so a module's line has no fate to show
+  const BindingIndex index(fit ? *fit : nothing);
+  out << "\n";
+  for (const models::AdapterModuleInfo& m : info.modules) {
+    out << strf("rank %-4u %7s -> %-7s %-5s scale %-9s %s", m.rank, grouped(m.in_features).c_str(), grouped(m.out_features).c_str(),
+                dtype_name(m.dtype), number_text(models::adapter_module_scale(info, m)).c_str(), m.name.c_str());
+    if (const models::ModuleBinding* b = index.find(models::BindKind::LowRank, m.name)) {
+      out << "  [" << fate_name(b->fate) << (b->target.empty() ? "" : ": " + b->target) << "]";
+    }
+    out << "\n";
+  }
+  for (const models::AdapterDeltaInfo& d : info.deltas) {
+    std::string shape = "[";
+    for (std::size_t i = 0; i < d.dims.size(); ++i) shape += (i == 0 ? "" : ", ") + std::to_string(d.dims[i]);
+    shape += "]";
+    out << strf("%-12s %-5s %-16s %s", d.bias ? "bias delta" : "weight delta", dtype_name(d.dtype), shape.c_str(), d.module.c_str());
+    if (const models::ModuleBinding* b = index.find(d.bias ? models::BindKind::BiasDelta : models::BindKind::WeightDelta, d.module)) {
+      out << "  [" << fate_name(b->fate) << (b->target.empty() ? "" : ": " + b->target) << "]";
+    }
+    out << "\n";
+  }
+}
+
+void print_adapter_json(const models::AdapterFileInfo& info, const std::optional<FitReport>& fit, bool list_modules, std::ostream& out) {
+  const auto number = [](json::Writer& w, const std::optional<double>& v) {
+    if (v) {
+      w.raw(number_text(*v));
+    } else {
+      w.null();
+    }
+  };
+  json::Writer w(true, 2);
+  w.begin_object();
+  w.key("file").value(path_to_utf8(info.path));
+  w.key("file_bytes").value(info.file_bytes);
+  w.key("tensor_count").value(static_cast<std::uint64_t>(info.tensor_count));
+  w.key("module_count").value(static_cast<std::uint64_t>(info.modules.size()));
+  w.key("min_rank").value(info.min_rank);
+  w.key("max_rank").value(info.max_rank);
+  w.key("variable_rank").value(info.variable_rank);
+  w.key("factor_names").value(models::adapter_factor_names_name(info.factor_names));
+  w.key("module_spelling").value(models::adapter_module_spelling_name(info.module_spelling));
+  w.key("alpha_tensors").value(static_cast<std::uint64_t>(info.alpha_tensors));
+  w.key("alpha");
+  number(w, info.alpha);
+  w.key("header_alpha");
+  number(w, info.header_alpha);
+  w.key("weight_deltas").value(static_cast<std::uint64_t>(info.weight_deltas));
+  w.key("bias_deltas").value(static_cast<std::uint64_t>(info.bias_deltas));
+  w.key("metadata").begin_array();
+  for (const auto& [k, v] : info.metadata) {
+    w.begin_object();
+    w.key("key").value(k);
+    w.key("value").value(v);
+    w.end_object();
+  }
+  w.end_array();
+  w.key("usable").value(info.problems.empty());
+  w.key("problems").begin_array();
+  for (const std::string& problem : info.problems) w.value(problem);
+  w.end_array();
+
+  if (fit) {
+    w.key("binding").begin_object();
+    w.key("family").value(fit->family);
+    w.key("status").value(fit->status_name());
+    w.key("reason").value(fit->reason);
+    if (fit->binding) {
+      w.key("bound").value(static_cast<std::uint64_t>(fit->binding->bound));
+      w.key("skipped").value(static_cast<std::uint64_t>(fit->binding->skipped));
+      w.key("missing").value(static_cast<std::uint64_t>(fit->binding->missing));
+      w.key("mismatched").value(static_cast<std::uint64_t>(fit->binding->mismatched));
+      w.key("problems").begin_array();
+      for (const std::string& problem : fit->binding->problems) w.value(problem);
+      w.end_array();
+    }
+    w.end_object();
+  }
+
+  if (list_modules) {
+    const FitReport nothing;  // an index over no binding, so a module has no fate to show
+    const BindingIndex index(fit ? *fit : nothing);
+    w.key("modules").begin_array();
+    for (const models::AdapterModuleInfo& m : info.modules) {
+      w.begin_object();
+      w.key("name").value(m.name);
+      w.key("rank").value(m.rank);
+      w.key("in_features").value(m.in_features);
+      w.key("out_features").value(m.out_features);
+      w.key("dtype").value(dtype_name(m.dtype));
+      w.key("alpha");
+      number(w, m.alpha);
+      w.key("scale").raw(number_text(models::adapter_module_scale(info, m)));
+      if (const models::ModuleBinding* b = index.find(models::BindKind::LowRank, m.name)) {
+        w.key("fate").value(fate_name(b->fate));
+        w.key("target").value(b->target);
+      }
+      w.end_object();
+    }
+    w.end_array();
+    w.key("deltas").begin_array();
+    for (const models::AdapterDeltaInfo& d : info.deltas) {
+      w.begin_object();
+      w.key("module").value(d.module);
+      w.key("kind").value(d.bias ? "bias" : "weight");
+      w.key("dtype").value(dtype_name(d.dtype));
+      w.key("shape").begin_array();
+      for (const std::uint64_t dim : d.dims) w.value(dim);
+      w.end_array();
+      if (const models::ModuleBinding* b = index.find(d.bias ? models::BindKind::BiasDelta : models::BindKind::WeightDelta, d.module)) {
+        w.key("fate").value(fate_name(b->fate));
+        w.key("target").value(b->target);
+      }
+      w.end_object();
+    }
+    w.end_array();
+  }
+  w.end_object();
+  out << w.str();
+}
+
+// Exit status: 0 for a usable adapter that fits the family (when one was named), 1 for a file that cannot be read, is not a usable
+// adapter, is refused by the family's model, or whose fit could not be checked. 2 is a usage error (an unknown family).
+int cmd_inspect_adapter(const Parsed& p, std::ostream& out, std::ostream& err) {
+  const bool with_family = p.values.count("family") != 0;
+  const std::string family = p.value("family");
+  if (with_family && models::family_components(family).empty()) return usage_error(err, unknown_family_message(family));
+
+  Result<models::AdapterFileInfo> read = models::inspect_adapter_file(path_from_utf8(p.positional[0]));
+  if (!read) return fail(err, read.error());
+  const models::AdapterFileInfo& info = *read;
+
+  std::optional<FitReport> fit;
+  if (with_family) fit = check_fit(info, family, ckpts_dir(p));
+
+  if (p.flag("json")) {
+    print_adapter_json(info, fit, p.flag("modules"), out);
+  } else {
+    print_adapter_text(info, fit, p.flag("modules"), out);
+  }
+  const bool fits = !fit || fit->status == FitReport::Status::Fits;
+  return info.problems.empty() && fits ? kExitOk : kExitFailure;
 }
 
 // ----------------------------------------------------------------------------------------- backends
@@ -1005,6 +1296,11 @@ int run(const std::vector<std::string>& args, std::ostream& out, std::ostream& e
     Result<Parsed> p = parse_args(args, 1, Spec{{"list"}, {"component", "family"}, 1, 1});
     if (!p) return usage_error(err, p.error().message);
     return cmd_bind(*p, out, err);
+  }
+  if (command == "inspect-adapter") {
+    Result<Parsed> p = parse_args(args, 1, Spec{{"modules", "json"}, {"family", "ckpts"}, 1, 1});
+    if (!p) return usage_error(err, p.error().message);
+    return cmd_inspect_adapter(*p, out, err);
   }
   if (command == "hash") {
     Result<Parsed> p = parse_args(args, 1, Spec{{}, {}, 1, 1});
