@@ -30,7 +30,20 @@ The empirical and mathematical evidence demonstrates that Option A is fundamenta
 3. **Basis Alignment & Exact Superposition:**  
    In the parallel branch, down-projection $A$ operates directly on unrotated input activations $x$ in float32/bf16, completely avoiding ConvRot coordinate transformation artifacts and preserving exact mathematical superposition across multiple stacked adapters.
 4. **Computational Efficiency:**  
-   The secondary projection $x \to Ax \to B(Ax)$ scales with token length $T$ and rank $r$ ($2 \cdot T \cdot r \cdot (d_{\text{in}} + d_{\text{out}})$ FLOPs), adding less than **1.6%** (rank 32) to **6.3%** (rank 128) computational overhead relative to the dense base transformer GEMM.
+   The secondary projection $x \to Ax \to B(Ax)$ costs $2 \cdot T \cdot r \cdot (d_{\text{in}} + d_{\text{out}})$ FLOPs against the base layer's $2 \cdot T \cdot d_{\text{in}} \cdot d_{\text{out}}$, so its share is $r(d_{\text{in}} + d_{\text{out}})/(d_{\text{in}} d_{\text{out}})$ — independent of token length, and **larger on the narrower stream**. On the 22B model's shipped layer shapes (`ltx25_block.cpp::expected_shape`; video $d{=}4096$, audio $d{=}2048$, $d_{ff}{=}4d$, eight square layers + two gates + two feed-forward layers per block, 48 blocks per stream):
+
+   | layer class | rank 32 | rank 128 |
+   |---|---|---|
+   | video square $4096^2$ (8 per block) | 1.56% | 6.25% |
+   | video feed-forward $4096 \times 16384$ (2) | 0.98% | 3.91% |
+   | audio square $2048^2$ (8 per block) | 3.12% | 12.5% |
+   | audio feed-forward $2048 \times 8192$ (2) | 1.95% | 7.81% |
+   | whole transformer, video tokens only | **1.37%** | **5.47%** |
+   | whole transformer, equal tokens per stream | **1.64%** | **6.56%** |
+
+   So the earlier "1.6% to 6.3%" holds for the model as a whole and sits inside this band, but it is not a per-layer figure: the per-layer spread is 0.98% to 12.5%, and an audio-heavy job sits nearer the top. **A gate layer ($32 \times d$) is the one place the branch costs more than the layer it rides on** — about 101% at rank 32 — but that layer is 0.01% of a block's FLOPs, so it moves the block by 0.0002. **These are arithmetic on the shipped shapes, not a measurement**: no kernel has been timed against a base-only build on this card, so the wall-clock share is unverified, and the GEMM roofline (86–106 TOPS against a 101–109 TOPS peak) only says it *should* cost proportionally.
+
+   **Numerical cost (measured, Z-243 `00e26e9`).** On the adapter fixture, a bf16 accumulate costs up to **$3.1 \times 10^{-3}$ relative** against the double-precision reference; an f32 destination is **exact** on the same factors and product; and the factors' bf16 storage costs **nothing measurable on that fixture**, whose factor values are multiples of 0.25 and therefore bf16-exact. The storage term is **unmeasured, not zero** — a fixture whose factors are not bf16-representable would separate it. An earlier phrasing here ("two roundings, one for the factors' storage and one for the accumulate") over-credited the storage on that evidence and is withdrawn.
 
 ---
 
