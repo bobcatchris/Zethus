@@ -33,6 +33,21 @@ export function clampSampleCount(count: number): number {
   return Math.min(MAX_GUIDE_FRAMES, Math.max(1, Math.round(count)));
 }
 
+/**
+ * Is this a still picture, rather than a clip to sample? (Z-170)
+ *
+ * The control slot takes both: a clip is sampled into stills in this browser, a photo is already one still and
+ * goes as a single control frame. The decision is the browser's own MIME type, and any `image/*` counts - the
+ * picker's `accept` list is a hint, not the rule, and a picture dropped from a folder (a gif, an avif) is still
+ * a picture the engine's own loader can open. An unknown or empty type is not a picture, so it goes down the
+ * clip path where `sampleVideoFrames` can refuse it honestly instead of a still being invented from bytes
+ * nothing can decode.
+ */
+export function isStillImage(file: { type?: string } | null | undefined): boolean {
+  const type = typeof file?.type === "string" ? file.type.toLowerCase() : "";
+  return type.startsWith("image/");
+}
+
 /** How many pictures a clip of `seconds` at `fps` should be sampled into (one per frame, capped). */
 export function sampleCountFor(seconds: number, fps: number): number {
   const frames = Math.round((Number.isFinite(seconds) ? seconds : 0) * (Number.isFinite(fps) ? fps : 24));

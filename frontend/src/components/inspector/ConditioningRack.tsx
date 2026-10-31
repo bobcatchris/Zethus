@@ -5,6 +5,7 @@
 //                  photo); a dropzone here overrides it, and clearing puts the composer's still back.
 //   Last frame   - image_end. A dropzone of its own: first-to-last-frame video (Wan FLF2V, MiniMax H3 FL2VA).
 //   Control clip - a video the browser samples into stills (motion, pose, depth); sent as `guide_frames`
+//                  A dropped photo is already one still (Z-170): it goes as a single control frame, unsampled.
 //   Guide mode   - No control / Control image / Control with masked denoising (the wire's video_prompt_type)
 //
 // The rack used to pin the H3 shape and length here too (Z-133). It does not any more (Z-163): those are the
@@ -21,6 +22,7 @@ import { ArrowLeftRight, Film, Flag, ImagePlus, Trash2, X } from "lucide-react";
 import {
   GUIDE_MODES,
   clampSampleCount,
+  isStillImage,
   rackSummary,
   sampleCountFor,
   sampleVideoFrames,
@@ -86,10 +88,13 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
   const startOverridden = startUrl !== null;
 
   const readClip = async (file: File | undefined) => {
-    if (!file) return;
+    // The button is disabled when the family cannot take a guide, and a drop has to obey the same rule: the
+    // dropzone is the wider gesture, and a drop that filled the slot on a checkpoint the picker refuses would
+    // leave a guide in the payload that the run cannot use (Z-170).
+    if (!file || !takesGuide) return;
     setSampling(true);
     try {
-      if (file.type.startsWith("image/")) {
+      if (isStillImage(file)) {
         readPicture(file, (dataUrl) => {
           if (dataUrl) {
             setGuide([dataUrl], file.name);
@@ -115,7 +120,8 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
     event.preventDefault();
     event.stopPropagation();
     const file = event.dataTransfer.files?.[0];
-    if (!file || !file.type.startsWith("image/")) return;
+    // Same permission the button beside it carries (`disabled={!takesEnd}`): a drop is not a way around it.
+    if (!file || !takesEnd || !isStillImage(file)) return;
     readPicture(file, slot === "start" ? setStart : setEnd);
   };
 
@@ -259,7 +265,10 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
             onClick={() => guideInput.current?.click()}
           >
             {guideFrames.length > 0 ? (
-              <img src={guideFrames[0]} alt="" />
+              <>
+                <img src={guideFrames[0]} alt="" />
+                {guideFrames.length === 1 && <span className="rack-chip">IMG</span>}
+              </>
             ) : (
               <Film className="size-4" aria-hidden="true" />
             )}
@@ -323,9 +332,11 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
       <p className="deck-note">
         {h3
           ? "H3 takes 17n + 5 frames and sides that are multiples of 16. The frame and the length are chosen in Format and Length above; this rack conditions that frame, and 45 is not a count on this grid."
-          : guideFrames.length > 0
-            ? "The clip is sampled into stills in this browser; the engine follows them, it does not re-read the video."
-            : "First frame comes from the conditioning slot or a dropped photo. A control clip is sampled into stills here, frame by frame."}
+          : guideFrames.length === 1
+            ? "A dropped photo is one control frame: nothing is sampled, and the run sends that single still under the Control image mode."
+            : guideFrames.length > 1
+              ? "The clip is sampled into stills in this browser; the engine follows them, it does not re-read the video."
+              : "First frame comes from the conditioning slot or a dropped photo. A control clip is sampled into stills here, frame by frame."}
       </p>
     </section>
   );

@@ -3687,6 +3687,21 @@
     text-overflow: ellipsis;
   }
 
+  /* A still is marked as a still (Z-170): one control frame is a photo, not a sampled clip. `flex: none` keeps
+     the chip off the flexible track, so the label beside it is still the only thing that truncates and the
+     360 px budget in probe_h3_rack does not move. */
+  .rack-pick .rack-chip {
+    flex: none;
+    padding: 1px 4px;
+    border: 1px solid var(--border-2);
+    border-radius: 4px;
+    color: var(--text-2);
+    font-size: 9px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    line-height: 1.3;
+  }
+
   .rack-clear {
     position: absolute;
     right: 3px;

@@ -489,5 +489,53 @@ check("both slots accept a dropped picture", (rackSrc.match(/onDrop=\{dropOn\(/g
 check("the rack offers a swap control", /onClick=\{swap\}/.test(rackSrc));
 check("each end clears on its own", /clearEnd\("start"\)/.test(rackSrc) && /clearEnd\("end"\)/.test(rackSrc));
 
+console.log("\n== a still on the control slot (Z-170) ==");
+// The control slot takes a clip and a photo. A clip is sampled; a photo is already one still. What the probe can
+// hold down is the decision (the MIME test), the wire value the drop writes, and the sentence the deck prints -
+// the 360 px arithmetic above is unchanged by a chip only if that chip cannot grow the flexible track.
+check("a png is a still", lib.isStillImage({ type: "image/png" }) === true);
+check("a jpeg is a still", lib.isStillImage({ type: "image/jpeg" }) === true);
+check("a webp is a still", lib.isStillImage({ type: "image/webp" }) === true);
+check("any image/* is a still, not only the three the picker offers", lib.isStillImage({ type: "image/gif" }) === true);
+check("the test is case-insensitive (a browser may publish IMAGE/PNG)", lib.isStillImage({ type: "IMAGE/PNG" }) === true);
+check("an mp4 is not a still", lib.isStillImage({ type: "video/mp4" }) === false);
+check("a file with no type is not a still, so it goes down the clip path", lib.isStillImage({ type: "" }) === false);
+check("a missing file is not a still", lib.isStillImage(null) === false && lib.isStillImage(undefined) === false);
+check(
+  "the picker offers the three picture types beside the three video ones",
+  /accept="video\/mp4,video\/webm,video\/quicktime,image\/png,image\/jpeg,image\/webp"/.test(rackSrc)
+);
+check("the control slot's decision is the lib's own test, not an inline MIME string", /isStillImage\(file\)/.test(rackSrc));
+check(
+  "a still is written as one frame and the Control image mode",
+  /setGuide\(\[dataUrl\], file\.name\);\s*\n\s*setGuideMode\("V"\);/.test(rackSrc)
+);
+check(
+  "the button's permission is the drop's permission: no guide on a family that refuses one",
+  /if \(!file \|\| !takesGuide\) return;/.test(rackSrc)
+);
+check(
+  "no last/first frame on a family that refuses one, by drop as well as by picker",
+  /if \(!file \|\| !takesEnd \|\| !isStillImage\(file\)\) return;/.test(rackSrc)
+);
+check("one still is marked with an IMG chip", /guideFrames\.length === 1 && <span className="rack-chip">IMG<\/span>/.test(rackSrc));
+
+const chipRule = rule(".rack-pick .rack-chip");
+check("the chip has a stylesheet rule", chipRule.length > 0);
+check("the chip is off the flexible track (flex: none), so it cannot squeeze or widen the label", /flex:\s*none/.test(chipRule), chipRule.trim());
+check("the chip sets no width of its own", !/(^|\n)\s*width:/.test(chipRule), chipRule.trim());
+const chipPickRule = rule(".rack-pick");
+check("the pick still fills its column and clips what does not fit", /width:\s*100%/.test(chipPickRule) && /overflow:\s*hidden/.test(chipPickRule));
+
+const noteSrc = rackSrc.slice(rackSrc.indexOf('<p className="deck-note">'));
+check(
+  "the sampled-clip sentence is guarded by more than one frame",
+  /guideFrames\.length > 1\s*\n\s*\? "The clip is sampled/.test(noteSrc)
+);
+check(
+  "one still has its own sentence, and it does not claim anything was sampled",
+  /guideFrames\.length === 1\s*\n\s*\? "A dropped photo is one control frame[^"]*nothing is sampled/.test(noteSrc)
+);
+
 console.log(`\n${failures === 0 ? "PASS" : "FAIL"}  probe_h3_rack: ${failures} failure${failures === 1 ? "" : "s"}`);
 process.exit(failures === 0 ? 0 : 1);
