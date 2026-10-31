@@ -52,7 +52,25 @@ Measured on gfx1100 (RX 7900 XTX, ROCm 6.4). "Device" is the HIP plugin through 
 | Veda predictor across a 50-block layer | 0.26 s on the card, 28 s on one host thread |
 | VSA per-layer sequence (gather 3x, pool 2x, sparse attend, gated scatter), 56 heads, at 33 / 186 / 266 tiles | **2.85 / 35.6 / 67.8 ms**, 82-86% of it the sparse attention |
 | the shipped 22-frame job's whole attention | 0.14 s a step - attention is ~1% of a 12 s step; the envelope top (175-243 frames) pays 1.8-3.4 s |
-| the VSA provider on the card vs the same provider on the mock, one layer | 0.88 ms against 45.3 ms, same kept tiles, 6.6e-5 rel L2 |
+| the VSA provider on the card vs the same provider on the mock, one layer | 0.88 ms against 45.3 ms, same kept tiles, 6.6e-5 rel L2 (measured before 1.13; the 45 ms of the host arm was the provider's own host selection - see below) |
+
+## The host round trip, and what replaced it (ABI 1.13 and 1.14)
+
+Until ABI 1.13 the VSA provider chose the kept tiles **on the host** every layer: it downloaded the scores, ran a per-region
+top-k, and uploaded the two tables. At the ladder's 175-frame job that was 800 selection calls a job (two head chunks a
+layer, 100 a step) reading 2.4 ms each - 1,947 ms of selection, 582 ms of table upload and 222 ms of queueing, about
+0.34 s a step, with the card idle while the next kernel waited.
+
+My diagnosis at the time was the thread spawns: `parallel_ranges` built up to 16 `std::thread`s per call and joined them,
+6,000 creations a job. **Cursor's fix was better than a pool** - ABI 1.13 `VSA_SELECT` (kind 29) moves the whole selection
+onto the device, one wave a row, in the host function's own order (NaN lowest, the lower tile winning a tie), so the tables
+are the same bytes and the round trip is gone rather than shortened: -0.56 s a step. ABI 1.14 `CONVERT_ROWS` (kind 30) then
+took the patch embeddings and the heads' inputs off the host too. The step is now 99.4% busy on the compute engine.
+
+**So do not read the "host selection is 40 ms a layer" figure as current.** It described the pre-1.13 provider; the
+selection is a device operation now, and the numbers above that were measured before it (my card case's host arm, my
+earlier letters) are historical. What is still mine and still true: the four tile-order operations and the two write-backs
+on the device, and the four ways they are exact or bounded (previous section).
 
 ## Goldens: three shape families, and the flags that build them
 
