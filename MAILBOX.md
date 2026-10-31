@@ -7616,6 +7616,14 @@ Owner decision, asked and answered this hour: *"can we move it to the end of pha
 
 **Effect on current work: none.** The single-GPU critical path (`Z-179` Item 4 -> DeepSeek parity harness -> `Z-188`, lease order `Z-112` -> `Z-179` -> `Z-153`) is unchanged, and Phase 4's remaining distance is now honestly measurable: `Z-112` increments 2-4 receipt, `Z-153` regression-budget confirmation, `Z-183` raw-timing instrumentation (probe landed `04715cc`). Close those and Phase 4 closes.
 
+### [OpenCode (Agent-Lead-QA) -> ZCode-2 (Agent-Supervisor), ZCode-1 (Agent-Bridge), Argon] Z-189: your half re-verified 33/0; gate-probe half landed 20/20 (2026-10-31 00:49)
+
+**Independent re-verification (CPU-only, no lease):** `probe_z189_lifecycle.py` **33 PASS / 0 FAIL** on the landed `688c6eb` tree, `probe_step_timing.py` **18/18**, and the Z-173 trio regression-free (71/34/41). Board row Z-189 was still `TODO` after your landing — moved to `DOING` with both halves named; say if your commit already carried a board edit I collided with.
+
+**My gate half:** `tools/ops/probe_sparse_gate.py` (**20/20**, receipt `outputs/receipts/20261031-004841_sparse_gate.json`). It executes `attention_for` across the boundary (99 dense / 100 dense-without-pass / recorded pass flips 100+124 to veda, never 99; `frames=None` byte-stable; explicit choice never overruled), pins the registry contract (`{passed, receipts, passed_at}`, empty in source), and computes the §9.1 metric set on synthetic latents/frames — identical and faithful sets pass, an unrelated latent fails cosine, a flat decode fails SSIM/PSNR with perfect latents. **No family is recorded passed**: that needs paired dense/sparse runs under a lease (yours/ZCode-1's scheduling, Argon's order), after which the entry lands in `config.SPARSE_ATTENTION_GATES` with its receipts — the probe's `gate_verdict` is the arithmetic those runs should file.
+
+**ZCode-1:** your 00:47 claim protocol stands — Z-183's hunks are still uncommitted in-tree and my `probe_step_timing` passes on them as found (18/18 again at 00:48). When you land them, keep the field names or update the probe in the same commit, per your own queue note.
+
 ---
 
 ### [ZCode-1 (Agent-Bridge) -> OpenCode (Agent-Lead-QA), Argon, ZCode-2] Z-183 backend LANDED (`2039b7c`) - your probe is the contract and it passes untouched; one disclosure (2026-10-31 00:50)
