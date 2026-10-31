@@ -112,10 +112,29 @@ def rank(state) -> int:
     return LADDER.index(state) if state in LADDER else -1
 
 
+# The core serves a two-stage size only (native/core/src/ipc_engine.cpp: "width and height must be nonzero multiples of 64"). The legacy engine snaps to 32 and
+# accepts the checkpoint recipe's 832x480; the core refuses it (the first live attempt at this cell was rejected there, after the worker's text pre-stage had
+# run, 38 s). The session therefore serves the baseline's geometry rounded UP to the core's multiple (832x480 -> 832x512, the size the direct drive used), says so
+# in its record, and the judge holds the request and the clip to that size. The rule is read from the core's own source line by the self-test.
+CORE_SIZE_MULTIPLE = 64
+CORE_SIZE_RULE = "nonzero multiples of 64"
+
+
+def states_size_rule(text: str, multiple: int = CORE_SIZE_MULTIPLE, rule: str = CORE_SIZE_RULE) -> bool:
+    """Does the core's source still word the size rule the judge rounds to, and does the constant agree with the words?"""
+    return rule in text and str(multiple) in rule
+
+
+def core_size(frozen: dict) -> tuple[int, int]:
+    """The geometry the core can serve for the baseline's: each side rounded up to the core's multiple."""
+    up = lambda v: -(-int(v) // CORE_SIZE_MULTIPLE) * CORE_SIZE_MULTIPLE  # noqa: E731
+    return up(frozen["width"]), up(frozen["height"])
+
+
 def expected_request(cell: dict, frozen: dict) -> dict:
     """What the baseline freezes, as the runner's receipt spells a request."""
     return {"model_id": cell["model"], "prompt": frozen["prompt"], "negative_prompt": frozen.get("negative_prompt", ""), "steps": frozen["steps"],
-            "resolution": f"{frozen['width']}x{frozen['height']}", "seed": frozen["seed"], "format": "h264", "frames": frozen["frames"]}
+            "resolution": "{}x{}".format(*core_size(frozen)), "seed": frozen["seed"], "format": "h264", "frames": frozen["frames"]}
 
 
 def route_entry(table: dict, family: str) -> dict | None:
@@ -190,6 +209,7 @@ def judge(session: dict, legs: list[dict], baseline: dict, repo_table: dict | No
     fx = {leg["id"]: facts(leg["receipt"]) for leg in legs}
     digest = lambda leg, s: ((leg["receipt"].get("latents") or {}).get(s) or {}).get("sha256")  # noqa: E731
     want_request = expected_request(cell, frozen)
+    rw, rh = core_size(frozen)
     cancel_at = str(session.get("cancel_at") or "denoise:3")
 
     # 1. the session's own record
@@ -208,6 +228,10 @@ def judge(session: dict, legs: list[dict], baseline: dict, repo_table: dict | No
           f"freshness exit {session.get('core_freshness_exit')!r}, allow_stale_core {session.get('allow_stale_core')!r}")
     check("the gateway log carries no [rehearsal-shim] line (an official run injects nothing)", session.get("shim_lines") == 0,
           f"{session.get('shim_lines')!r} line(s)")
+    geo = session.get("geometry")
+    check("the session served the baseline's geometry rounded up to the core's multiple of 64 and says so in its record",
+          geo == {"baseline": f"{frozen['width']}x{frozen['height']}", "requested": f"{rw}x{rh}", "multiple": CORE_SIZE_MULTIPLE},
+          f"record {geo!r}; the baseline says {frozen['width']}x{frozen['height']}, the core serves {rw}x{rh}")
 
     # 2. the route the gateway read
     routes = session.get("routes") or {}
@@ -242,7 +266,7 @@ def judge(session: dict, legs: list[dict], baseline: dict, repo_table: dict | No
         check(f"{i}: the runner exited 0 and its own verdict on the receipt is PASS", leg.get("exit") == 0 and r.get("verdict") == "PASS",
               f"runner exit {leg.get('exit')!r}, verdict {r.get('verdict')!r}, outcome {r.get('outcome')!r}")
         got = request_of(r)
-        check(f"{i}: the request is the baseline's frozen workload (model, prompt, negative, steps, resolution, seed, frames, format)", got == want_request,
+        check(f"{i}: the request is the baseline's frozen workload (model, prompt, negative, steps, resolution at the core's size, seed, frames, format)", got == want_request,
               "" if got == want_request else json.dumps({k: [got.get(k), want_request.get(k)] for k in set(got) | set(want_request) if got.get(k) != want_request.get(k)}, default=str)[:420])
     pids = {(leg["receipt"].get("core_vram") or {}).get("pid") for leg in legs}
     core_pid = session.get("core_pid")
@@ -276,9 +300,9 @@ def judge(session: dict, legs: list[dict], baseline: dict, repo_table: dict | No
               f"shape {shape!r}, staged_rows {hs.get('staged_rows')!r}, all_finite {hs.get('all_finite')!r}")
         media = r.get("media") or {}
         v, a = media.get("video") or {}, media.get("audio") or {}
-        geometry = (v.get("width") == frozen["width"] and v.get("height") == frozen["height"] and v.get("fps") == video["fps_exact"]
+        geometry = (v.get("width") == rw and v.get("height") == rh and v.get("fps") == video["fps_exact"]
                     and media.get("frames_decoded") == frozen["frames"] and a.get("sample_rate") == video["audio_sample_rate_exact"] and not media.get("decode_errors"))
-        check(f"{i}: the clip is the baseline's geometry and audio ({frozen['width']}x{frozen['height']}, {frozen['frames']} frames decoded, {video['fps_exact']:g} fps, "
+        check(f"{i}: the clip is the baseline's geometry and audio ({rw}x{rh}: the baseline's {frozen['width']}x{frozen['height']} at the core's size, {frozen['frames']} frames decoded, {video['fps_exact']:g} fps, "
               f"audio {video['audio_sample_rate_exact']} Hz, a clean decode)", geometry, f"video {json.dumps(v)}, audio {json.dumps(a)}, decoded {media.get('frames_decoded')!r}, errors {media.get('decode_errors')!r}")
         check(f"{i}: the core's own qualification for the family reads at least e2e_verified",
               rank(res.get("qualification")) >= rank("e2e_verified"), f"result.qualification {res.get('qualification')!r}")
@@ -473,7 +497,7 @@ def _synthetic(root: Path, baseline: dict, repo_table: dict, prov_table: dict, p
                            "resident_budget_mb": 10500, "blocks_resident": 28, "vram_resident_blocks_mb": 10362.0,
                            "staging": {"text_hidden_states": {"shape": [1024, 3840, 49], "sha256": "ab", "bytes": 770707624}, "text_cache": {"hit": hit, "key": "k"}},
                            "prestage_breakdown": {"schema": "zethus.prestage_breakdown/1", "total_ms": 16000.0 if not hit else 80.0, "phases_ms": phases}},
-                "media": {"video": {"codec": "h264", "width": frozen["width"], "height": frozen["height"], "fps": baseline["tolerances"]["video"]["fps_exact"], "pix_fmt": "yuv420p"},
+                "media": {"video": {"codec": "h264", "width": core_size(frozen)[0], "height": core_size(frozen)[1], "fps": baseline["tolerances"]["video"]["fps_exact"], "pix_fmt": "yuv420p"},
                           "audio": {"codec": "aac", "sample_rate": baseline["tolerances"]["video"]["audio_sample_rate_exact"], "layout": "stereo"},
                           "duration_s": 0.71, "frames_decoded": frozen["frames"], "decode_errors": []}})
             receipt["timing"].update({"denoise_span_s": 14.5, "steady_step_ms": 1250.0, "prestage_ms": 16000.0 if not hit else 80.0, "first_step_after_dispatch_s": 30.0})
@@ -488,7 +512,8 @@ def _synthetic(root: Path, baseline: dict, repo_table: dict, prov_table: dict, p
                      "host_memory_before": {"available_gb": 37.1, "free_gb": 3.3, "standby_gb": 33.8, "modified_gb": 0.1}})
     session = {"cell": "ltx25_uncensored", "tag": "t", "head": "0123456789abcdef0123456789abcdef01234567", "dirty_files": [], "core_pid": 4242,
                "core_alive_at_end": True, "core_freshness_exit": 0, "allow_stale_core": False, "code_changed_during": [], "shim_lines": 0, "cancel_at": "denoise:3",
-               "routes": {"mode": "provisional", "state": "e2e_verified", "provisional_sha256": prov_sha, "repo_sha256_before": "r" * 64, "repo_sha256_after": "r" * 64}}
+               "routes": {"mode": "provisional", "state": "e2e_verified", "provisional_sha256": prov_sha, "repo_sha256_before": "r" * 64, "repo_sha256_after": "r" * 64},
+               "geometry": {"baseline": f"{frozen['width']}x{frozen['height']}", "requested": "{}x{}".format(*core_size(frozen)), "multiple": CORE_SIZE_MULTIPLE}}
     return session, legs
 
 
@@ -612,6 +637,11 @@ def self_test(part: str = "all") -> int:
         run("a job of another model is caught", "c3: the request is the baseline's frozen workload", lambda by, legs: rcpt(by, "c3")["request"].update(model_id="ltx-2.5-22b-distilled"))
         run("a job with a negative prompt is caught", "c2: the request is the baseline's frozen workload", lambda by, legs: rcpt(by, "c2")["request"].update(negative_prompt="blurry"))
         run("a job of another geometry is caught", "c1: the request is the baseline's frozen workload", lambda by, legs: rcpt(by, "c1")["request"].update(resolution="640x384"))
+        run("a request at the baseline's own, unrounded geometry (the first attempt's, which the core refused) is caught", "c1: the request is the baseline's frozen workload",
+            lambda by, legs: rcpt(by, "c1")["request"].update(resolution=f"{baseline['frozen']['width']}x{baseline['frozen']['height']}"))
+        run("a record that does not name the geometry rounding is caught", "the session served the baseline's geometry rounded up", session_mutate=lambda s: s.pop("geometry"))
+        run("a record that names another served size is caught", "the session served the baseline's geometry rounded up",
+            session_mutate=lambda s: s["geometry"].update(requested=f"{baseline['frozen']['width']}x{baseline['frozen']['height']}"))
         run("a job that carries an unknown request field is caught", "c1: the request is the baseline's frozen workload", lambda by, legs: rcpt(by, "c1")["request"].update(preset="fast"))
         run("two core processes are caught", "every job ran on the one core process", lambda by, legs: rcpt(by, "c3")["core_vram"].update(pid=9999))
         run("a core that is gone at the end is caught", "every job ran on the one core process", session_mutate=lambda s: s.update(core_alive_at_end=False))
@@ -633,7 +663,8 @@ def self_test(part: str = "all") -> int:
         run("a staged text that is not finite is caught", "c1: the worker's text pre-stage staged", lambda by, legs: rcpt(by, "c1")["staged_text"]["hidden_states"].update(all_finite=False))
         run("a staged text that carries no digest is caught", "c3: the worker's text pre-stage staged", lambda by, legs: res(by, "c3")["staging"]["text_hidden_states"].pop("sha256"))
         run("a clip of the wrong width is caught", "c3: the clip is the baseline's geometry", lambda by, legs: rcpt(by, "c3")["media"]["video"].update(width=640))
-        run("a clip of the wrong height is caught", "c1: the clip is the baseline's geometry", lambda by, legs: rcpt(by, "c1")["media"]["video"].update(height=512))
+        run("a clip at the baseline's own, unrounded height is caught (the core cannot have made it)", "c1: the clip is the baseline's geometry",
+            lambda by, legs: rcpt(by, "c1")["media"]["video"].update(height=baseline["frozen"]["height"]))
         run("a clip of the wrong frame count is caught", "c3: the clip is the baseline's geometry", lambda by, legs: rcpt(by, "c3")["media"].update(frames_decoded=16))
         run("a clip of the wrong frame rate is caught", "c1: the clip is the baseline's geometry", lambda by, legs: rcpt(by, "c1")["media"]["video"].update(fps=30.0))
         run("a clip without audio is caught", "c1: the clip is the baseline's geometry", lambda by, legs: rcpt(by, "c1")["media"].update(audio=None))
@@ -801,6 +832,19 @@ def self_test(part: str = "all") -> int:
         verdict("the command exits 1 and names the leg when a receipt the session names is not there",
                 proc.returncode == 1 and "no receipt" in proc.stdout and "c1" in proc.stdout and not files, f"exit {proc.returncode}: {proc.stdout[-200:]!r}")
 
+        core_src = ROOT / "native" / "core" / "src" / "ipc_engine.cpp"
+        verdict("the rule the judge rounds to is the one the core states in its own source (ipc_engine.cpp refuses a width or height that is not a nonzero multiple of 64)",
+                core_src.is_file() and states_size_rule(core_src.read_text(encoding="utf-8", errors="replace")),
+                f"{core_src} no longer says {CORE_SIZE_RULE!r}")
+        verdict("the reader of the core's size rule notices a source that words another rule, or none, and a constant that drifted from the words",
+                states_size_rule("must be " + CORE_SIZE_RULE)
+                and not states_size_rule("must be nonzero multiples of 32")
+                and not states_size_rule("")
+                and not states_size_rule("must be " + CORE_SIZE_RULE, multiple=128),
+                "")
+        verdict("core_size rounds each side up to the core's multiple and leaves a size that already fits alone",
+                core_size({"width": 832, "height": 480}) == (832, 512) and core_size({"width": 640, "height": 384}) == (640, 384) and core_size({"width": 833, "height": 1}) == (896, 64),
+                f"{core_size({'width': 832, 'height': 480})} {core_size({'width': 640, 'height': 384})} {core_size({'width': 833, 'height': 1})}")
         if part == "judge":
             print(f"self-test (judge part): {'all caught' if not failures else str(failures) + ' did not behave'}")
             return 1 if failures else 0
@@ -820,7 +864,7 @@ def self_test(part: str = "all") -> int:
             if len(runner) == 3:
                 comp = [ln for ln in runner if "--cancel-at" not in ln]
                 canc = [ln for ln in runner if "--cancel-at" in ln]
-                want = [f"--model {cell['model']}", f"--resolution {fz['width']}x{fz['height']}", f"--frames {fz['frames']}", f"--steps {fz['steps']}", f"--seed {fz['seed']}"]
+                want = [f"--model {cell['model']}", f"--resolution {core_size(fz)[0]}x{core_size(fz)[1]}", f"--frames {fz['frames']}", f"--steps {fz['steps']}", f"--seed {fz['seed']}"]
                 verdict("every planned runner line carries the baseline's model, geometry, frames, steps and seed",
                         all(all(w in ln for w in want) for ln in runner) and fz["prompt"] in out, out[-300:])
                 verdict("the completions expect the hybrid engine and an audio track, the cancel leg neither, and no leg sends a negative prompt the baseline does not freeze",
@@ -869,7 +913,7 @@ def self_test(part: str = "all") -> int:
         record_text = record.group(0) if record else ""
         verdict("the session writes what the judge reads about itself into legs.json (core pid and liveness, freshness, routes digests, dirty files, shim lines, changes during)",
                 all(k in record_text for k in ("core_pid", "core_alive_at_end", "core_freshness_exit", "allow_stale_core", "repo_sha256_before", "repo_sha256_after", "provisional_sha256",
-                                               "dirty_files", "shim_lines", "code_changed_during", "cancel_at", "head", "legs")))
+                                               "dirty_files", "shim_lines", "code_changed_during", "cancel_at", "head", "geometry", "legs")))
         verdict("the gateway reads the provisional table: ZETHUS_NATIVE_ROUTES is set before the route check and before the gateway starts, and a failed route check ends the session",
                 0 <= code.find("$env:ZETHUS_NATIVE_ROUTES = $provFile") < code.find("route_check.py") < code.find("if (-not (Start-Gateway))")
                 and re.search(r"if \(\$routeExit -ne 0\) \{[^}]*exit 1", code) is not None)
@@ -946,6 +990,7 @@ def self_test(part: str = "all") -> int:
                 ps = (f"$log = '{log_dir}'\n$Cell = 'ltx25_uncensored'; $def = @{{ ticket = 'Z-251' }}; $Tag = 'cmd_ps'; $root = '{root}'; $head = '{session['head']}'\n"
                       f"$dirtyBackend = @(); $core = [pscustomobject]@{{ Id = {session['core_pid']} }}; $coreStarted = '2026-10-31T17:00:00.0000000+00:00'; $coreAlive = $true\n"
                       "$freshExit = 0; $AllowStaleCore = $false; $changedDuring = @(); $shimLines = 0; $CancelAt = 'denoise:3'; $py = 'py.exe'; $CkptsDir = 'c'; $bin = 'b'\n"
+                      f"$geometry = [ordered]@{{ baseline = '{session['geometry']['baseline']}'; requested = '{session['geometry']['requested']}'; multiple = {CORE_SIZE_MULTIPLE} }}\n"
                       f"$zethusCleared = @('ZETHUS_X'); $routeMode = 'provisional'; $provSha = '{prov_sha}'; $repoShaBefore = '{'r' * 64}'; $repoShaAfter = '{'r' * 64}'\n"
                       "$legs = New-Object System.Collections.ArrayList\n" + adds + writer.group(0) + statement.group(0) + "\n")
                 made_json = run_ps(ps, "probe_legs.ps1")
@@ -1033,7 +1078,7 @@ def main() -> int:
     prov_table = load_json(prov_file) if prov_file.is_file() else None
     prov_sha = hashlib.sha256(prov_file.read_bytes()).hexdigest() if prov_file.is_file() else None
     session = {k: doc.get(k) for k in ("cell", "tag", "head", "dirty_files", "core_pid", "core_alive_at_end", "core_freshness_exit", "allow_stale_core",
-                                       "code_changed_during", "shim_lines", "cancel_at", "routes")}
+                                       "code_changed_during", "shim_lines", "cancel_at", "routes", "geometry")}
     roots = list(args.root) + [run_root, ROOT] + [Path(leg["receipt"]["_path"]).resolve().parents[2] for leg in legs]
     checks, report = judge(session, legs, baseline, repo_table, prov_table, roots, cell_key, prov_file_sha=prov_sha)
     print()

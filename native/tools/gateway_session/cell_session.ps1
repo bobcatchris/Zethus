@@ -87,7 +87,15 @@ $baselineFile = Join-Path $root $def.baseline
 if (-not (Test-Path $baselineFile)) { "no baseline at $baselineFile"; exit 2 }
 $base = Get-Content $baselineFile -Raw | ConvertFrom-Json
 $fz = $base.frozen
-$size = "{0}x{1}" -f $fz.width, $fz.height
+# The core serves a two-stage size only (native/core/src/ipc_engine.cpp: width and height nonzero multiples of 64). The legacy engine snaps to 32 and accepts the
+# checkpoint recipe's 832x480; the core refuses it (the first live attempt at this cell was rejected there, after the worker's text pre-stage had run). So the
+# baseline's geometry is rounded UP to the core's multiple and the record says so; cell_check.py holds the request and the clip to the same rule.
+$coreMultiple = 64
+$reqWidth = [int]([math]::Ceiling([double]$fz.width / $coreMultiple) * $coreMultiple)
+$reqHeight = [int]([math]::Ceiling([double]$fz.height / $coreMultiple) * $coreMultiple)
+$size = "{0}x{1}" -f $reqWidth, $reqHeight
+$geometry = [ordered]@{ baseline = ("{0}x{1}" -f $fz.width, $fz.height); requested = $size; multiple = $coreMultiple }
+"geometry: the baseline says $($geometry.baseline); served at $size (the core's two-stage size rule: multiples of $coreMultiple)"
 $cancelMs = [int]$base.tolerances.cancel.cancel_latency_ms_max
 
 function Get-RunnerArgs([string]$kind, [string]$jobTag) {
@@ -366,6 +374,7 @@ try {
             core_pid = $core.Id; core_started = $coreStarted; core_alive_at_end = $coreAlive; core_freshness_exit = $freshExit; allow_stale_core = [bool]$AllowStaleCore
             code_changed_during = @($changedDuring); shim_lines = $shimLines; cancel_at = $CancelAt; python = $py; ckpts = $CkptsDir; bin = $bin
             zethus_env_cleared = @($zethusCleared)
+            geometry = $geometry
             routes = [ordered]@{ mode = $routeMode; state = 'e2e_verified'; provisional_file = 'native_routes.provisional.json'; provisional_sha256 = $provSha
                                  repo_sha256_before = $repoShaBefore; repo_sha256_after = $repoShaAfter }
             legs = @($legs) }) | ConvertTo-Json -Depth 6)
