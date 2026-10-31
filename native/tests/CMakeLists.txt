@@ -542,6 +542,52 @@ if(ZETHUS_ENABLE_HIP)
       SKIPPABLE
       TIMEOUT 3600)
 
+  # Low-rank adapters on the card (Z-179 item 4, the device arm). The synthetic block suite of ltx25_adapter_test and the adapter cases of
+  # ltx25_joint_test (the filter "adapters": the model with adapters on each kind of layer against the same model merged, and every way the model holds
+  # its blocks giving the same bits, which on this plugin means the factors really queued on the copy stream and swapped at the activation) run
+  # on the AMD plugin with the same tolerances. Skipped without the lease; they need no checkpoint.
+  zethus_add_test(ltx25_adapter_hip_test
+      SOURCES models/ltx25_adapter_test.cpp
+      LIBS zethus_ltx25
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      TIMEOUT 900)
+  target_compile_definitions(ltx25_adapter_hip_test PRIVATE ZETHUS_ADAPTER_TEST_HIP=1)
+
+  zethus_add_test(ltx25_joint_adapter_hip_test
+      SOURCES models/ltx25_joint_test.cpp
+      LIBS zethus_ltx25
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      ARGS adapters
+      TIMEOUT 900)
+  target_compile_definitions(ltx25_joint_adapter_hip_test PRIVATE ZETHUS_JOINT_TEST_HIP=1)
+
+  # The official adapters through a real block on the card: ltx25_adapter_real_test's cases on the AMD plugin. Skipped without the lease, the
+  # checkpoint, the goldens or the adapter files.
+  zethus_add_test(ltx25_adapter_real_hip_test
+      SOURCES models/ltx25_adapter_real_test.cpp
+      LIBS zethus_ltx25 zethus_models zethus_ipc zethus_lora
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 1800)
+  target_compile_definitions(ltx25_adapter_real_hip_test PRIVATE ZETHUS_ADAPTER_REAL_HIP=1)
+
+  # The joint forward of the real checkpoint with the official adapters on the card: every way the model holds its blocks gives the same bits with
+  # the factors riding along (made anew, resident, streamed ahead, host-fed), an adapter at strength 0 is the model with none, and a stack of the two
+  # official adapters. At most one model is alive at a time, so the sampled peak of device memory is one model's. Skipped without the lease, the
+  # checkpoint or the adapter files.
+  zethus_add_test(ltx25_adapter_stream_hip_test
+      SOURCES models/ltx25_adapter_stream_hip_test.cpp
+      LIBS zethus_ltx25 zethus_models zethus_ipc
+      DEPENDS zethus_backend_hip zethus_backend_mock
+      GPU
+      LABELS real-files
+      SKIPPABLE
+      TIMEOUT 3600)
+
   # The text conditioning head on the GPU: the 188160-wide feature projection of each stream and its eight-block embeddings connector
   # (int8 ConvRot layers), every stage against the engine's own tensors (float32 projection, float32 teacher-forced blocks and
   # free-running chain, bfloat16 projection and chain, and the bfloat16 head from hidden states to context). Skipped without the lease,
@@ -649,6 +695,18 @@ zethus_add_test(ltx25_adapter_test
     SOURCES models/ltx25_adapter_test.cpp
     LIBS zethus_ltx25
     DEPENDS zethus_backend_mock)
+
+# The same branch at the model's own sizes (Z-179 item 4): block 0 of the real checkpoint on the engine's golden inputs with the official distilled and
+# control LoRAs from the library's store, each layer's added branch against the definition in double, the reference against zethus::lora::branch, an
+# adapter at strength 0 against the plain block, and the bfloat16 block against float32. Skipped without the checkpoint, the goldens or the files.
+# The same source as ltx25_adapter_real_hip_test with ZETHUS_ADAPTER_REAL_HIP set.
+zethus_add_test(ltx25_adapter_real_test
+    SOURCES models/ltx25_adapter_real_test.cpp
+    LIBS zethus_ltx25 zethus_models zethus_ipc zethus_lora
+    DEPENDS zethus_backend_mock
+    LABELS real-files
+    SKIPPABLE
+    TIMEOUT 1800)
 
 # Q6_K layers through a block (StageOps' BlockQuant refill and standby) against the host decode of the same blocks.
 zethus_add_test(ltx25_blockquant_test

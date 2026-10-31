@@ -22,6 +22,7 @@
 #include "zethus/models/adapter_stack.hpp"
 #include "zethus/models/manifest.hpp"
 #include "zethus/runtime/paths.hpp"
+#include "adapter_store.hpp"
 #include "zt_test.hpp"
 
 using namespace zethus;
@@ -31,41 +32,11 @@ namespace {
 
 namespace fs = std::filesystem;
 
-// ZETHUS_LORAS_DIR when it is set, else loras beside the checkpoints, else the repository's own ckpts/loras. The adapters are not always
-// under the checkpoint root: a checkpoint root of another install's ckpts leaves its loras one level up, and the repository reaches them
-// through a ckpts/loras junction.
-fs::path store() {
-  std::vector<fs::path> candidates;
-  if (const char* env = std::getenv("ZETHUS_LORAS_DIR"); env != nullptr && *env != '\0') candidates.push_back(path_from_utf8(env));
-  candidates.push_back(checkpoint_root(ZETHUS_REPO_ROOT_DIR) / "loras");
-  candidates.push_back(fs::path(ZETHUS_REPO_ROOT_DIR) / "ckpts" / "loras");
-  std::error_code ec;
-  for (const fs::path& candidate : candidates) {
-    if (fs::is_directory(candidate, ec)) return candidate;
-  }
-  return candidates.front();
-}
-
-std::vector<fs::path> adapter_files() {
-  std::vector<fs::path> files;
-  std::error_code ec;
-  if (!fs::is_directory(store(), ec)) return files;
-  for (fs::recursive_directory_iterator it(store(), fs::directory_options::follow_directory_symlink, ec), end; !ec && it != end;
-       it.increment(ec)) {
-    std::error_code kind;
-    if (it->is_regular_file(kind) && it->path().extension() == ".safetensors") files.push_back(it->path());
-  }
-  std::sort(files.begin(), files.end());
-  return files;
-}
-
-// The first file called `name` anywhere under the store, or a skip.
-fs::path need(const std::string& name) {
-  for (const fs::path& file : adapter_files()) {
-    if (file.filename() == name) return file;
-  }
-  ZT_SKIP("'" + name + "' is not under " + path_to_utf8(store()) + " (set ZETHUS_LORAS_DIR)");
-}
+// Where the store is, the files in it and the one a case needs: tests/support/adapter_store.hpp, shared with the tests that run the official
+// adapters through the model.
+using zt::adapters::adapter_files;
+using zt::adapters::need;
+using zt::adapters::store;
 
 bool contains_text(const std::string& text, std::string_view part) { return text.find(part) != std::string::npos; }
 

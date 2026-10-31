@@ -3,7 +3,9 @@
 // unit here: one stream's block on the mock plugin with synthetic weights, so the two runs differ by float32 rounding only and the test can say
 // how much an adapter changes the answer (a branch that was dropped, or applied to the wrong input, would show). The wrapping weight sources that
 // name the layers by the checkpoint's own spelling are checked on fakes. The joint model's own layers (cross attention, the heads) and the
-// streamed forward are in ltx25_joint_test. No checkpoint, no GPU.
+// streamed forward are in ltx25_joint_test. No checkpoint. Built a second time with ZETHUS_ADAPTER_TEST_HIP (ltx25_adapter_hip_test) the same
+// cases run on the AMD plugin, under the GPU lease, with the same tolerances: the branch is two GEMMs and an accumulating third, and a device that
+// rounded or ordered them differently from the host would show here before the real checkpoint is involved.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -51,8 +53,14 @@ std::vector<float> random_floats(Lcg& rng, std::size_t n, double scale) {
   return out;
 }
 
-host::Context mock_context() {
-  static const Result<host::Plugin> plugin = host::Plugin::load(host::plugin_path(ZETHUS_BIN_DIR, "mock"));
+#ifdef ZETHUS_ADAPTER_TEST_HIP
+constexpr const char* kPluginName = "hip";
+#else
+constexpr const char* kPluginName = "mock";
+#endif
+
+host::Context plugin_context() {
+  static const Result<host::Plugin> plugin = host::Plugin::load(host::plugin_path(ZETHUS_BIN_DIR, kPluginName));
   ZT_REQUIRE_OK(plugin);
   Result<host::Context> ctx = plugin.value().create_context(0);
   ZT_REQUIRE_OK(ctx);
@@ -343,7 +351,7 @@ ZT_TEST(ltx25_adapter, a_block_with_adapters_is_the_block_with_the_adapters_merg
   plain.clear();
 
   const Inputs inputs = make_inputs(dims, 6, 3, 11);
-  host::Context ctx = mock_context();
+  host::Context ctx = plugin_context();
   const std::vector<float> branched = run_fresh(ctx, dims, DType::F32, weights, inputs);
   const std::vector<float> reference = run_fresh(ctx, dims, DType::F32, merged, inputs);
   const std::vector<float> without = run_fresh(ctx, dims, DType::F32, plain, inputs);
@@ -370,7 +378,7 @@ ZT_TEST(ltx25_adapter, a_layer_without_rotation_and_a_wider_block_agree_too) {
     weights.add(slot, make_adapter(rng, shape_of(slot, dims), 4, 0.4));
   }
   Weights merged = weights.merged();
-  host::Context ctx = mock_context();
+  host::Context ctx = plugin_context();
   for (const auto& [tokens, context_tokens] : {std::pair<std::uint32_t, std::uint32_t>{1, 1}, {5, 9}, {9, 2}}) {
     const Inputs inputs = make_inputs(dims, tokens, context_tokens, 100 + tokens);
     const double error = rel_l2(run_fresh(ctx, dims, DType::F32, weights, inputs), run_fresh(ctx, dims, DType::F32, merged, inputs));
@@ -385,7 +393,7 @@ ZT_TEST(ltx25_adapter, a_factor_of_zero_and_an_empty_stack_change_nothing_bit_fo
   Weights zeroed = plain;
   for (const LinearSlot slot : kSomeLayers) zeroed.add(slot, make_adapter(rng, shape_of(slot, dims), 4, 0.0));
   const Inputs inputs = make_inputs(dims, 5, 4, 13);
-  host::Context ctx = mock_context();
+  host::Context ctx = plugin_context();
   const std::vector<float> want = run_fresh(ctx, dims, DType::F32, plain, inputs);
   ZT_CHECK(same_bits(run_fresh(ctx, dims, DType::F32, zeroed, inputs), want));
   ZT_CHECK(zeroed.asked == kLinearSlotCount);  // and the block did ask every layer
@@ -396,7 +404,7 @@ ZT_TEST(ltx25_adapter, a_reloaded_block_carries_the_new_blocks_adapters_whatever
   Lcg rng(31);
   Weights base(dims, 16, 17);
   const Inputs inputs = make_inputs(dims, 6, 3, 19);
-  host::Context ctx = mock_context();
+  host::Context ctx = plugin_context();
   const std::vector<float> none = run_fresh(ctx, dims, DType::F32, base, inputs);
 
   // the block is made with adapters of rank 2 on three layers ...
@@ -448,7 +456,7 @@ ZT_TEST(ltx25_adapter, bfloat16_activations_and_factors_stay_close_to_the_merged
   Weights plain = weights;
   plain.clear();
   const Inputs inputs = make_inputs(dims, 6, 3, 47);
-  host::Context ctx = mock_context();
+  host::Context ctx = plugin_context();
   const std::vector<float> branched = run_fresh(ctx, dims, DType::BF16, weights, inputs);
   const std::vector<float> reference = run_fresh(ctx, dims, DType::BF16, merged, inputs);
   const std::vector<float> without = run_fresh(ctx, dims, DType::BF16, plain, inputs);
@@ -463,7 +471,7 @@ ZT_TEST(ltx25_adapter, bfloat16_activations_and_factors_stay_close_to_the_merged
 ZT_TEST(ltx25_adapter, factors_that_do_not_fit_the_layer_are_refused_by_layer_and_adapter) {
   const BlockDims dims = small_dims();
   Lcg rng(51);
-  host::Context ctx = mock_context();
+  host::Context ctx = plugin_context();
   const auto refused = [&](Weights& weights, const char* part, const char* layer) {
     Result<Ltx25Block> block = Ltx25Block::create(ctx, dims, DType::F32, weights);
     ZT_REQUIRE(!block);
@@ -515,7 +523,7 @@ ZT_TEST(ltx25_adapter, factors_that_do_not_fit_the_layer_are_refused_by_layer_an
 ZT_TEST(ltx25_adapter, a_reload_that_refuses_the_adapters_says_why) {
   const BlockDims dims = small_dims();
   Lcg rng(61);
-  host::Context ctx = mock_context();
+  host::Context ctx = plugin_context();
   Weights base(dims, 16, 5);
   Result<Ltx25Block> block = Ltx25Block::create(ctx, dims, DType::F32, base);
   ZT_REQUIRE_OK(block);

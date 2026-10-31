@@ -113,8 +113,17 @@ bool same_bits(std::span<const float> a, std::span<const float> b) {
   return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
 }
 
-host::Context mock_context() {
-  static const Result<host::Plugin> plugin = host::Plugin::load(host::plugin_path(ZETHUS_BIN_DIR, "mock"));
+// ZETHUS_JOINT_TEST_HIP (ltx25_joint_adapter_hip_test, run with the filter "adapters") puts the cases that carry low-rank adapters on the AMD
+// plugin, under the GPU lease: the mock queues its "asynchronous" uploads on the calling thread, so the order in which a standby set of
+// adapter factors reaches the card, and the swap that makes it the live set, can only be judged on a device whose copies truly overlap the run.
+#ifdef ZETHUS_JOINT_TEST_HIP
+constexpr const char* kPluginName = "hip";
+#else
+constexpr const char* kPluginName = "mock";
+#endif
+
+host::Context plugin_context() {
+  static const Result<host::Plugin> plugin = host::Plugin::load(host::plugin_path(ZETHUS_BIN_DIR, kPluginName));
   ZT_REQUIRE_OK(plugin);
   Result<host::Context> ctx = plugin.value().create_context(0);
   ZT_REQUIRE_OK(ctx);
@@ -720,7 +729,7 @@ ZT_TEST(ltx25_joint, the_cross_phase_matches_an_independent_float64_computation)
   const JointShape shape = small_shape();
   RandomBlock video_weights(shape.video, 7, false), audio_weights(shape.audio, 8, true);
   RandomCross cross_weights(shape.video, shape.audio, shape.cross, 9);
-  host::Context ctx = mock_context();
+  host::Context ctx = plugin_context();
   Result<Ltx25JointBlock> block = make_block(ctx, shape, DType::F32, video_weights, audio_weights, cross_weights);
   ZT_REQUIRE_OK(block);
 
@@ -787,7 +796,7 @@ ZT_TEST(ltx25_joint, the_streams_may_have_any_token_counts_including_one) {
   const JointShape shape = small_shape();
   RandomBlock video_weights(shape.video, 17, false), audio_weights(shape.audio, 18, true);
   RandomCross cross_weights(shape.video, shape.audio, shape.cross, 19);
-  host::Context ctx = mock_context();
+  host::Context ctx = plugin_context();
   Result<Ltx25JointBlock> block = make_block(ctx, shape, DType::F32, video_weights, audio_weights, cross_weights);
   ZT_REQUIRE_OK(block);
   for (const auto& [video_tokens, audio_tokens] : {std::pair<std::uint32_t, std::uint32_t>{1, 1}, {7, 2}, {2, 9}, {12, 12}}) {
@@ -812,7 +821,7 @@ ZT_TEST(ltx25_joint, a_closed_cross_gate_leaves_each_stream_as_the_single_stream
   for (const DType act : {DType::F32, DType::BF16}) {
     RandomBlock video_weights(shape.video, 27, false), audio_weights(shape.audio, 28, true);
     RandomCross cross_weights(shape.video, shape.audio, shape.cross, 29);
-    host::Context ctx = mock_context();
+    host::Context ctx = plugin_context();
     Result<Ltx25JointBlock> joint = make_block(ctx, shape, act, video_weights, audio_weights, cross_weights);
     ZT_REQUIRE_OK(joint);
     Result<Ltx25Block> video_block = Ltx25Block::create(ctx, shape.video, act, video_weights);
@@ -855,7 +864,7 @@ ZT_TEST(ltx25_joint, each_stream_is_modulated_by_its_own_conditioning_and_gated_
   const JointShape shape = small_shape();
   RandomBlock video_weights(shape.video, 37, false), audio_weights(shape.audio, 38, true);
   RandomCross cross_weights(shape.video, shape.audio, shape.cross, 39);
-  host::Context ctx = mock_context();
+  host::Context ctx = plugin_context();
   Result<Ltx25JointBlock> block = make_block(ctx, shape, DType::F32, video_weights, audio_weights, cross_weights);
   ZT_REQUIRE_OK(block);
 
@@ -936,7 +945,7 @@ ZT_TEST(ltx25_joint, bf16_activations_stay_close_and_are_really_bf16) {
   const JointShape shape = small_shape();
   RandomBlock video_weights(shape.video, 47, false), audio_weights(shape.audio, 48, true);
   RandomCross cross_weights(shape.video, shape.audio, shape.cross, 49);
-  host::Context ctx = mock_context();
+  host::Context ctx = plugin_context();
   Result<Ltx25JointBlock> f32_block = make_block(ctx, shape, DType::F32, video_weights, audio_weights, cross_weights);
   ZT_REQUIRE_OK(f32_block);
   Result<Ltx25JointBlock> bf16_block = make_block(ctx, shape, DType::BF16, video_weights, audio_weights, cross_weights);
@@ -972,7 +981,7 @@ ZT_TEST(ltx25_joint, a_joint_block_that_cannot_be_built_or_run_says_why) {
   const JointShape shape = small_shape();
   RandomBlock video_weights(shape.video, 57, false), audio_weights(shape.audio, 58, true);
   RandomCross cross_weights(shape.video, shape.audio, shape.cross, 59);
-  host::Context ctx = mock_context();
+  host::Context ctx = plugin_context();
 
   // dimensions and types
   ZT_CHECK_ERR_MSG(Ltx25JointBlock::create(ctx, shape.video, shape.audio, shape.cross, DType::F16, video_weights, audio_weights, cross_weights),
@@ -1417,7 +1426,7 @@ Rope64 rope64(const RopeSpec& s, std::span<const float> positions, std::uint32_t
 ZT_TEST(ltx25_joint, the_cross_conditioning_follows_each_streams_own_noise_level_and_its_time_axis) {
   const JointDims dims = small_joint();
   RandomJoint weights(dims, 81);
-  host::Context ctx = mock_context();
+  host::Context ctx = plugin_context();
   Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::F32, weights);
   ZT_REQUIRE_OK(model);
   const ModelData data = make_model_data(dims, 0.9F, 0.6F, 83);
@@ -1517,7 +1526,7 @@ ZT_TEST(ltx25_joint, the_cross_conditioning_follows_each_streams_own_noise_level
 ZT_TEST(ltx25_joint, the_model_runs_the_blocks_in_order_and_hands_each_the_streams_own_conditioning) {
   const JointDims dims = small_joint();
   RandomJoint weights(dims, 91);
-  host::Context ctx = mock_context();
+  host::Context ctx = plugin_context();
   Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::F32, weights);
   ZT_REQUIRE_OK(model);
   const ModelData data = make_model_data(dims, 0.8F, 0.35F, 93);
@@ -1594,7 +1603,7 @@ ZT_TEST(ltx25_joint, a_swapped_noise_level_cannot_hide) {
   // is what they attend to). A video head fed the audio's sigma, or the reverse, would show here.
   const JointDims dims = small_joint();
   RandomJoint weights(dims, 101);
-  host::Context ctx = mock_context();
+  host::Context ctx = plugin_context();
   Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::F32, weights);
   ZT_REQUIRE_OK(model);
   const ModelData base = make_model_data(dims, 0.9F, 0.6F, 103);
@@ -1631,7 +1640,7 @@ ZT_TEST(ltx25_joint, a_swapped_noise_level_cannot_hide) {
 
 ZT_TEST(ltx25_joint, a_model_that_cannot_be_built_or_run_says_why) {
   const JointDims dims = small_joint();
-  host::Context ctx = mock_context();
+  host::Context ctx = plugin_context();
 
   // dimensions and types
   {
@@ -1997,7 +2006,7 @@ ZT_TEST(ltx25_joint, a_reloaded_block_is_the_block_made_from_the_other_weights_a
   const JointShape shape = small_shape();
   const JointData data = make_joint(shape, 5, 3, 4, 2, 91);
   for (DType act : {DType::F32, DType::BF16}) {
-    host::Context ctx = mock_context();
+    host::Context ctx = plugin_context();
     RandomBlock va(shape.video, 11, false), aa(shape.audio, 12, true), vb(shape.video, 21, false), ab(shape.audio, 22, true);
     RandomCross ca(shape.video, shape.audio, shape.cross, 13), cb(shape.video, shape.audio, shape.cross, 23);
 
@@ -2069,7 +2078,7 @@ ZT_TEST(ltx25_joint, a_reload_decoded_on_the_device_is_the_one_decoded_on_the_ho
   const JointShape shape = small_shape();
   const JointData data = make_joint(shape, 5, 3, 4, 2, 93);
   for (DType act : {DType::F32, DType::BF16}) {
-    host::Context ctx = mock_context();
+    host::Context ctx = plugin_context();
     Int8Block va(shape.video, 31, false), aa(shape.audio, 32, true), vb(shape.video, 41, false), ab(shape.audio, 42, true);
     Int8Cross ca(shape.video, shape.audio, shape.cross, 33), cb(shape.video, shape.audio, shape.cross, 43);
     const auto make = [&](Int8Block& v, Int8Block& a, Int8Cross& c, Decode decode) {
@@ -2165,7 +2174,7 @@ ZT_TEST(ltx25_joint, the_model_streams_its_blocks_through_one_resident_block_and
   for (const bool int8 : {false, true}) {
     for (DType act : {DType::F32, DType::BF16}) {
       RandomJoint weights(dims, 101, int8);
-      host::Context ctx = mock_context();
+      host::Context ctx = plugin_context();
 
       // the reference: every block made new, as the engine did before (which the variable asks for)
       JointResult reference;
@@ -2222,7 +2231,7 @@ ZT_TEST(ltx25_joint, the_blocks_streamed_ahead_give_the_velocities_of_the_reload
   const ModelData other = make_model_data(dims, 0.4F, 0.7F, 123, 3, 7);  // another size of sequence: the scratch buffers are made again
   for (const bool int8 : {false, true}) {
     for (DType act : {DType::F32, DType::BF16}) {
-      host::Context ctx = mock_context();
+      host::Context ctx = plugin_context();
       RandomJoint weights(dims, 119, int8);
 
       // the reference: every block's weights written into the resident block before it runs
@@ -2295,7 +2304,7 @@ ZT_TEST(ltx25_joint, the_option_decides_whether_the_blocks_stream_ahead_and_wins
   dims.video.layers = dims.audio.layers = 3;
   const ModelData data = make_model_data(dims, 0.9F, 0.6F, 125);
   RandomJoint weights(dims, 127, true);
-  host::Context ctx = mock_context();
+  host::Context ctx = plugin_context();
   const std::uint32_t blocks = dims.video.layers;
 
   const auto run_with = [&](BlockOptions::StreamAhead choice, const char* variable) {
@@ -2358,7 +2367,7 @@ ZT_TEST(ltx25_joint, a_forward_streamed_ahead_that_stops_or_fails_leaves_a_model
   const ModelData data = make_model_data(dims, 0.9F, 0.6F, 133);
   const std::uint32_t blocks = dims.video.layers;
   for (const bool int8 : {false, true}) {
-    host::Context ctx = mock_context();
+    host::Context ctx = plugin_context();
     RandomJoint weights(dims, 131, int8);
     JointResult want;
     {
@@ -2439,7 +2448,7 @@ ZT_TEST(ltx25_joint, a_backend_without_the_device_decode_runs_the_forward_on_the
   RandomJoint weights(dims, 143, true);
   JointResult want;
   {
-    host::Context ctx = mock_context();
+    host::Context ctx = plugin_context();
     BlockOptions off;
     off.stream_ahead = BlockOptions::StreamAhead::Off;
     Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, off);
@@ -2453,7 +2462,7 @@ ZT_TEST(ltx25_joint, a_backend_without_the_device_decode_runs_the_forward_on_the
   // are then both out of reach.
   const EnvVariable refused("ZETHUS_MOCK_REFUSE_OPS", std::to_string(static_cast<int>(ZETHUS_OP_DEQUANT_INT8)) + "," +
                                                           std::to_string(static_cast<int>(ZETHUS_OP_DEQUANT_Q6_K)));
-  host::Context ctx = mock_context();
+  host::Context ctx = plugin_context();
   Result<Ltx25JointModel> automatic = Ltx25JointModel::create(ctx, dims, DType::BF16, weights);
   ZT_REQUIRE_OK(automatic);
   for (int pass = 0; pass < 2; ++pass) {
@@ -2511,7 +2520,7 @@ ZT_TEST(ltx25_joint, a_device_with_no_room_for_the_standby_weights_runs_the_forw
   // what the reload path makes of the pass is the reference; that it runs at all is what the size of the device has to leave room for
   JointResult want;
   {
-    host::Context ctx = mock_context();
+    host::Context ctx = plugin_context();
     BlockOptions off;
     off.stream_ahead = BlockOptions::StreamAhead::Off;
     Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, off);
@@ -2521,7 +2530,7 @@ ZT_TEST(ltx25_joint, a_device_with_no_room_for_the_standby_weights_runs_the_forw
     want = std::move(run).value();
   }
 
-  host::Context ctx = mock_context();
+  host::Context ctx = plugin_context();
   Result<host::DeviceInfo> device = ctx.info();
   ZT_REQUIRE_OK(device);
   std::printf("  the pretend device holds %.1f MB\n", static_cast<double>(device.value().total_memory_bytes) / (1 << 20));
@@ -2556,7 +2565,7 @@ ZT_TEST(ltx25_joint, a_pass_streamed_ahead_that_runs_out_of_room_part_way_starts
   dims.video.layers = dims.audio.layers = 4;
   const ModelData data = make_model_data(dims, 0.9F, 0.6F, 151);
   const std::uint32_t blocks = dims.video.layers;
-  host::Context ctx = mock_context();
+  host::Context ctx = plugin_context();
   RandomJoint weights(dims, 153, true);
   JointResult want;
   {
@@ -2622,7 +2631,7 @@ ZT_TEST(ltx25_joint, a_prefetched_block_becomes_the_reloaded_block_at_its_activa
   const JointData data = make_joint(shape, 5, 3, 4, 2, 97);
   for (const bool int8 : {false, true}) {
     for (DType act : {DType::F32, DType::BF16}) {
-      host::Context ctx = mock_context();
+      host::Context ctx = plugin_context();
       RandomBlock fa(shape.video, 61, false), fb(shape.video, 71, false), faa(shape.audio, 62, true), fab(shape.audio, 72, true);
       RandomCross fca(shape.video, shape.audio, shape.cross, 63), fcb(shape.video, shape.audio, shape.cross, 73);
       Int8Block ia(shape.video, 61, false), ib(shape.video, 71, false), iaa(shape.audio, 62, true), iab(shape.audio, 72, true);
@@ -2743,7 +2752,7 @@ ZT_TEST(ltx25_joint, a_block_run_in_two_parts_and_fed_from_the_device_is_the_blo
   const JointShape shape = small_shape();
   const JointData data = make_joint(shape, 5, 3, 4, 2, 99);
   for (DType act : {DType::F32, DType::BF16}) {
-    host::Context ctx = mock_context();
+    host::Context ctx = plugin_context();
     RandomBlock v1(shape.video, 81, false), a1(shape.audio, 82, true);
     RandomCross c1(shape.video, shape.audio, shape.cross, 83);
     Result<Ltx25JointBlock> whole = make_block(ctx, shape, act, v1, a1, c1);
@@ -2826,7 +2835,7 @@ ZT_TEST(ltx25_joint, the_model_tells_its_source_which_blocks_come_a_window_ahead
   JointDims dims = small_joint();
   dims.video.layers = dims.audio.layers = 5;
   const ModelData data = make_model_data(dims, 0.9F, 0.6F, 107);
-  host::Context ctx = mock_context();
+  host::Context ctx = plugin_context();
   const auto said = [](const std::vector<std::uint32_t>& got, std::vector<std::uint32_t> want) { return got == want; };
 
   JointResult reference;
@@ -3172,7 +3181,7 @@ JointResult run_model(host::Context& ctx, const JointDims& dims, DType act, Join
 ZT_TEST(ltx25_joint, a_model_with_adapters_on_each_kind_of_layer_is_the_model_with_them_merged) {
   const JointDims dims = small_joint();
   const ModelData data = make_model_data(dims, 0.9F, 0.6F, 131);
-  host::Context ctx = mock_context();
+  host::Context ctx = plugin_context();
   RandomJoint weights(dims, 129);
   const JointResult plain = run_model(ctx, dims, DType::F32, weights, data);
 
@@ -3214,7 +3223,7 @@ ZT_TEST(ltx25_joint, adapters_ride_through_every_way_the_model_holds_its_blocks_
   const ModelData other = make_model_data(dims, 0.5F, 0.8F, 143, 3, 7);  // another size of sequence
   for (const bool int8 : {false, true}) {
     for (DType act : {DType::F32, DType::BF16}) {
-      host::Context ctx = mock_context();
+      host::Context ctx = plugin_context();
       RandomJoint weights(dims, 139, int8);
       Adapters adapters;
       populate(adapters, dims, kEverySite, 2000);
@@ -3273,7 +3282,7 @@ ZT_TEST(ltx25_joint, adapters_ride_through_every_way_the_model_holds_its_blocks_
 
 ZT_TEST(ltx25_joint, a_model_whose_adapters_are_refused_says_which_layer_and_which_adapter) {
   const JointDims dims = small_joint();
-  host::Context ctx = mock_context();
+  host::Context ctx = plugin_context();
   RandomJoint weights(dims, 151);
   const ModelData data = make_model_data(dims, 0.9F, 0.6F, 153);
   const auto refused = [&](Adapters& adapters, const char* layer) {
