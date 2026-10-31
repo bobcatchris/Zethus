@@ -70,8 +70,7 @@ import core_freshness  # noqa: E402  (tools/ops/core_freshness.py: the lineage r
 # findings on the BOARD that are not fixed yet: check id -> ticket ("~Z-nnn" = flaky by nature, either outcome allowed)
 XFAIL: dict[str, str] = {
     "L5": "Z-216",                      # the drawer offers adapters, under "This model", that the core refuses at its door
-    "U2b": "Z-234",                     # with nothing stacked the drawer still says "the core has not said whether these 0 adapters fit"
-}
+}                                       # (U2b / Z-234 left this table when `a8aacbd` made an empty stack owe no door note)
 STRICT = False
 RESULTS: list[dict] = []
 NOTES: list[str] = []
