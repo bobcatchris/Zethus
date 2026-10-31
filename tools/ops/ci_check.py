@@ -296,15 +296,26 @@ def check_desktop_isolation():
 
 
 def main():
+    args = sys.argv[1:]
+    skip_frontend = "--skip-frontend" in args
+    if [a for a in args if a != "--skip-frontend"]:
+        print("usage: ci_check.py [--skip-frontend]   (the flag is the merge hand's, for a slice that touches nothing "
+              "under frontend/ - tools/ops/land.py passes it; main's own gate and every other run use all five stages)")
+        sys.exit(2)
     print(f"=== Project Zethus Local CI Gate: {ROOT} ===")
-    f_ok = check_frontend()
+    if skip_frontend:
+        print("\n--- [1/5] Frontend Build & Typecheck ---")
+        log("SKIPPED by --skip-frontend: the slice under test touches nothing under frontend/ (the other four stages run)")
+        f_ok = True
+    else:
+        f_ok = check_frontend()
     b_ok = check_backend()
     p_ok = check_brand_purity()
     m_ok = check_memory_profile()
     d_ok = check_desktop_isolation()
     print("\n==========================================")
     if f_ok and b_ok and p_ok and m_ok and d_ok:
-        print("[VERDICT: GREEN] All local CI checks passed.")
+        print("[VERDICT: GREEN] All local CI checks passed." + (" (stage 1 skipped by --skip-frontend)" if skip_frontend else ""))
         sys.exit(0)
     else:
         print("[VERDICT: RED] CI checks failed. Resolve issues before landing.")

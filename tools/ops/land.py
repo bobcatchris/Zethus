@@ -1,0 +1,434 @@
+#!/usr/bin/env python
+"""The merge hand's runner (Z-204, Swarm Protocol v2): verify a lane branch in a clean tree, then land it.
+
+    python tools/ops/land.py swarm/native-kernels/z179-device-parity --ticket Z-179 --lane native-kernels \\
+        --probe "{python} tools/ops/probe_x.py" [--probe ...] [--land]
+
+What it does, in order, and why each step exists:
+
+1. Resolves the branch and `main`. A branch whose tip already is `main`, or that does not exist, is an error (exit 2).
+2. The branch has to descend from `main`. If it does not, the answer is `needs-rebase` (exit 3) with the number of
+   commits each side is away, and the paths both sides touched since they diverged. The runner never resolves a
+   content conflict for an author; the author rebases in their own worktree and offers the new head.
+3. Policy: a lane slice does not edit the board or the protocol docs (Swarm Protocol v2: table edits and protocol docs
+   belong to the coordinator and the gatekeeper). Such a slice is `refused` (exit 4). Mailbox letters are open append
+   and only produce a note.
+4. A detached worktree is cut at the exact head under `Temp/worktrees/_land/`, so the checks judge the commit and not
+   whatever the shared checkout happens to hold. `frontend/node_modules` is linked in when the slice touches
+   `frontend/` (and removed again by unlinking, never by recursing into it).
+5. CI (`tools/ops/ci_check.py` of that tree; `--skip-frontend` only when the slice touches nothing under `frontend/`
+   and that tree's `ci_check.py` knows the flag) and every `--probe` command run with that worktree as the working
+   directory. Commands run without a shell, so `{python}` expands to this interpreter and a timeout kills the whole
+   process tree. Host and CPU only: device-bound checks belong to the GPU job daemon, not to a landing.
+6. With `--land`: nothing has moved on `main` since step 1, the shared checkout is on `main`, and it carries no
+   uncommitted change to a file the slice touches, then `git merge --ff-only <head>`. The landed commit is the
+   author's own head, so the sha the author offered is the sha on `main`.
+7. A receipt, `outputs/receipts/<stamp>_land_<ticket>_<head7>.json` (schema `zethus.land/1`): both tips, the file list
+   and the flags the daemon needs (`native_rebuild_due`), every command's exit, seconds and output tail, the verdict.
+
+Exit codes: 0 landed (or green when `--land` was not given), 1 red, 2 error, 3 needs-rebase, 4 refused.
+Nothing here edits BOARD.md or MAILBOX.md; the row update is the gatekeeper's commit right after the merge.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+SCHEMA = "zethus.land/1"
+DEFAULT_REPO = Path(__file__).resolve().parent.parent.parent
+TAIL_LINES = 25
+GATEKEEPER_LANES = {"qa", "lead", "gatekeeper"}
+# a lane slice must not carry these (gatekeeper and coordinator only during the pilot)
+RESERVED_PREFIXES = ("BOARD.md", "board/", "docs/SWARM_PROTOCOL_V2.md")
+LETTER_FILES = ("MAILBOX.md",)
+
+
+# ------------------------------------------------------------------------------------------------- git
+def git(repo: Path, *args: str, check: bool = False) -> subprocess.CompletedProcess:
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C")
+    # --no-optional-locks: reading status/diff must never contend with a peer's commit for .git/index.lock
+    proc = subprocess.run(["git", "--no-optional-locks", "-C", str(repo), *args], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", env=env)
+    if check and proc.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)} failed ({proc.returncode}): {proc.stderr.strip()[:300]}")
+    return proc
+
+
+def resolve_commit(repo: Path, ref: str) -> str | None:
+    proc = git(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+    out = proc.stdout.strip()
+    return out if proc.returncode == 0 and out else None
+
+
+def current_branch(repo: Path) -> str | None:
+    proc = git(repo, "symbolic-ref", "--short", "-q", "HEAD")
+    return proc.stdout.strip() or None
+
+
+def is_ancestor(repo: Path, older: str, newer: str) -> bool:
+    return git(repo, "merge-base", "--is-ancestor", older, newer).returncode == 0
+
+
+def merge_base(repo: Path, a: str, b: str) -> str | None:
+    proc = git(repo, "merge-base", a, b)
+    return proc.stdout.strip() or None if proc.returncode == 0 else None
+
+
+def count_between(repo: Path, exclude: str, include: str) -> int:
+    proc = git(repo, "rev-list", "--count", f"{exclude}..{include}")
+    try:
+        return int(proc.stdout.strip())
+    except ValueError:
+        return -1
+
+
+def changed_files(repo: Path, a: str, b: str) -> list[str]:
+    proc = git(repo, "diff", "--name-only", "--no-renames", "-z", a, b)
+    return sorted({p for p in proc.stdout.split("\0") if p})
+
+
+def commit_subjects(repo: Path, exclude: str, include: str, limit: int = 40) -> list[str]:
+    proc = git(repo, "log", "--format=%h %s", f"--max-count={limit}", f"{exclude}..{include}")
+    return [ln[:160] for ln in proc.stdout.splitlines() if ln]
+
+
+def dirty_paths(repo: Path) -> list[str]:
+    """Every path the shared checkout has changed, staged, deleted or left untracked (one entry per file)."""
+    proc = git(repo, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+    entries = proc.stdout.split("\0")
+    paths: list[str] = []
+    i = 0
+    while i < len(entries):
+        entry = entries[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        status, path = entry[:2], entry[3:]
+        paths.append(path)
+        if "R" in status or "C" in status:       # a rename or copy carries its source as the next token
+            if i < len(entries) and entries[i]:
+                paths.append(entries[i])
+            i += 1
+    return sorted(set(paths))
+
+
+# ------------------------------------------------------------------------------------------------- worktree
+def _force_remove(func, path, _exc):
+    try:
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
+    except OSError:
+        pass
+
+
+def link_node_modules(repo: Path, worktree: Path) -> bool:
+    target = repo / "frontend" / "node_modules"
+    link = worktree / "frontend" / "node_modules"
+    if not target.is_dir() or not (worktree / "frontend").is_dir() or link.exists():
+        return False
+    if os.name == "nt":
+        proc = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, text=True)
+        return proc.returncode == 0
+    os.symlink(target, link, target_is_directory=True)
+    return True
+
+
+def unlink_node_modules(worktree: Path) -> None:
+    """Remove the link itself. os.rmdir on a junction removes the junction and never touches its target."""
+    link = worktree / "frontend" / "node_modules"
+    if link.is_symlink() or (os.name == "nt" and link.exists() and _is_junction(link)):
+        try:
+            os.rmdir(link)
+        except OSError:
+            try:
+                os.unlink(link)
+            except OSError:
+                pass
+
+
+def _is_junction(path: Path) -> bool:
+    try:
+        return bool(os.stat(path, follow_symlinks=False).st_file_attributes & 0x400)   # FILE_ATTRIBUTE_REPARSE_POINT
+    except (AttributeError, OSError):
+        return False
+
+
+def make_worktree(repo: Path, work_root: Path, name: str, sha: str) -> Path:
+    work_root.mkdir(parents=True, exist_ok=True)
+    path = work_root / name
+    if path.exists():
+        drop_worktree(repo, path)
+    git(repo, "worktree", "add", "--detach", "--force", str(path), sha, check=True)
+    return path
+
+
+def drop_worktree(repo: Path, path: Path) -> None:
+    unlink_node_modules(path)
+    git(repo, "worktree", "remove", "--force", str(path))
+    if path.exists():
+        shutil.rmtree(path, onerror=_force_remove)
+    git(repo, "worktree", "prune")
+
+
+# ------------------------------------------------------------------------------------------------- checks
+def expand(cmd: str) -> str:
+    return cmd.replace("{python}", f'"{sys.executable}"')
+
+
+def kill_tree(pid: int) -> None:
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+    else:
+        try:
+            os.killpg(pid, 9)
+        except OSError:
+            pass
+
+
+def run_check(name: str, cmd: str, cwd: Path, timeout_s: float, env: dict) -> dict:
+    started = time.monotonic()
+    expanded = expand(cmd)
+    argv = expanded if os.name == "nt" else shlex.split(expanded)
+    result = {"name": name, "cmd": cmd, "exit": None, "timed_out": False, "seconds": 0.0, "tail": []}
+    try:
+        proc = subprocess.Popen(argv, cwd=str(cwd), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, encoding="utf-8", errors="replace",
+                                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+    except OSError as exc:
+        result["tail"] = [f"could not start: {exc}"]
+        result["seconds"] = round(time.monotonic() - started, 2)
+        return result
+    try:
+        out, _ = proc.communicate(timeout=timeout_s)
+        result["exit"] = proc.returncode
+    except subprocess.TimeoutExpired:
+        kill_tree(proc.pid)
+        out, _ = proc.communicate()
+        result["timed_out"] = True
+    result["seconds"] = round(time.monotonic() - started, 2)
+    lines = [ln.rstrip() for ln in (out or "").splitlines() if ln.strip()]
+    result["tail"] = lines[-TAIL_LINES:]
+    return result
+
+
+def check_ok(result: dict) -> bool:
+    return result["exit"] == 0 and not result["timed_out"]
+
+
+# ------------------------------------------------------------------------------------------------- the run
+def slice_flags(files: list[str]) -> dict:
+    def touches(prefix: str) -> bool:
+        return any(f == prefix.rstrip("/") or f.startswith(prefix) for f in files)
+    native = touches("native/")
+    return {"touches_native": native, "native_rebuild_due": native, "touches_frontend": touches("frontend/"),
+            "touches_backend": touches("backend/"), "touches_tools": touches("tools/")}
+
+
+def policy_problems(files: list[str], lane: str) -> tuple[list[str], list[str]]:
+    refuse: list[str] = []
+    notes: list[str] = []
+    if lane not in GATEKEEPER_LANES:
+        for f in files:
+            if any(f == p.rstrip("/") or f.startswith(p) for p in RESERVED_PREFIXES):
+                refuse.append(f"{f}: board and protocol edits belong to the coordinator and the gatekeeper during the pilot")
+    for f in files:
+        if f in LETTER_FILES:
+            notes.append(f"{f}: letters are open append and normally land on main directly, not in a slice")
+    return refuse, notes
+
+
+def write_receipt(repo: Path, receipt: dict) -> Path:
+    out_dir = repo / "outputs" / "receipts"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    ticket = "".join(c if c.isalnum() or c in "-_" else "_" for c in (receipt.get("ticket") or "noticket"))
+    head7 = (receipt.get("head") or "unknown")[:7]
+    path = out_dir / f"{stamp}_land_{ticket}_{head7}.json"
+    path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def land(args: argparse.Namespace) -> int:
+    t0 = time.monotonic()
+    repo = Path(args.repo).resolve()
+    main_ref = args.main
+    receipt: dict = {"schema": SCHEMA, "created": datetime.now().replace(microsecond=0).isoformat(), "ticket": args.ticket,
+                     "lane": args.lane, "branch": args.branch, "main": main_ref, "mode": "land" if args.land else "verify",
+                     "verdict": None, "reason": None, "checks": []}
+
+    def finish(verdict: str, reason: str, code: int, *, write: bool = True) -> int:
+        receipt["verdict"], receipt["reason"] = verdict, reason
+        receipt["elapsed_s"] = round(time.monotonic() - t0, 2)
+        path = write_receipt(repo, receipt) if write else None
+        print(f"[VERDICT: {verdict.upper()}] {reason}")
+        if path:
+            print(f"receipt: {path}")
+        return code
+
+    head = resolve_commit(repo, args.branch)
+    main_tip = resolve_commit(repo, main_ref)
+    if head is None:
+        return finish("error", f"cannot resolve branch '{args.branch}'", 2, write=False)
+    if main_tip is None:
+        return finish("error", f"cannot resolve '{main_ref}'", 2, write=False)
+    receipt.update(head=head, main_tip_before=main_tip)
+    if head == main_tip:
+        return finish("error", f"'{args.branch}' is at {main_ref} ({head[:7]}): nothing to land", 2, write=False)
+
+    # 2. descent
+    if not is_ancestor(repo, main_tip, head):
+        base = merge_base(repo, main_tip, head)
+        mine = set(changed_files(repo, base, head)) if base else set()
+        theirs = set(changed_files(repo, base, main_tip)) if base else set()
+        receipt["divergence"] = {"merge_base": base, "slice_commits": count_between(repo, main_tip, head),
+                                 "main_commits_since": count_between(repo, head, main_tip),
+                                 "paths_both_touched": sorted(mine & theirs)}
+        both = receipt["divergence"]["paths_both_touched"]
+        return finish("needs-rebase",
+                      f"{main_ref} has {receipt['divergence']['main_commits_since']} commit(s) the slice does not; "
+                      f"paths both sides touched: {', '.join(both) if both else 'none'}", 3)
+
+    files = changed_files(repo, main_tip, head)
+    receipt["files"] = files
+    receipt["commits"] = commit_subjects(repo, main_tip, head)
+    receipt["flags"] = slice_flags(files)
+
+    # 3. policy
+    refuse, notes = policy_problems(files, args.lane)
+    receipt["notes"] = notes
+    if refuse:
+        receipt["refusals"] = refuse
+        return finish("refused", "; ".join(refuse), 4)
+
+    # shared-checkout preconditions that only matter for the landing itself
+    shared_branch = current_branch(repo)
+    receipt["shared_checkout"] = {"branch": shared_branch}
+    if args.land:
+        if shared_branch != main_ref:
+            return finish("refused", f"the shared checkout is on '{shared_branch}', not '{main_ref}'; a fast-forward would "
+                                     "move the wrong branch", 4)
+        dirty = dirty_paths(repo)
+        overlap = sorted(set(files) & set(dirty))
+        receipt["shared_checkout"]["dirty_files"] = len(dirty)
+        if overlap:
+            receipt["shared_checkout"]["dirty_overlap"] = overlap
+            return finish("refused", "uncommitted change in the shared checkout to file(s) the slice touches: "
+                                     + ", ".join(overlap[:8]), 4)
+
+    # 4. clean tree at the exact head
+    work_root = Path(args.work_root) if args.work_root else repo / "Temp" / "worktrees" / "_land"
+    name = f"{''.join(c if c.isalnum() else '_' for c in (args.ticket or 'slice'))}-{head[:7]}"
+    try:
+        worktree = make_worktree(repo, work_root, name, head)
+    except RuntimeError as exc:
+        return finish("error", f"could not cut the verification worktree: {exc}", 2)
+    receipt["worktree"] = str(worktree)
+    temp_root = Path(args.temp) if args.temp else (repo / "Temp" if (repo / "Temp").is_dir() else Path(os.environ.get("TEMP", ".")))
+    env = dict(os.environ, TEMP=str(temp_root), TMP=str(temp_root), TMPDIR=str(temp_root), PYTHONIOENCODING="utf-8",
+               PYTHONDONTWRITEBYTECODE="1")
+    try:
+        if receipt["flags"]["touches_frontend"] or args.link_node_modules:
+            receipt["node_modules_linked"] = link_node_modules(repo, worktree)
+
+        # 5. checks
+        plan: list[tuple[str, str]] = []
+        if not args.no_ci:
+            ci = args.ci
+            if ci is None:
+                ci = "{python} tools/ops/ci_check.py"
+                ci_source = worktree / "tools" / "ops" / "ci_check.py"
+                knows_flag = ci_source.is_file() and "--skip-frontend" in ci_source.read_text(encoding="utf-8", errors="replace")
+                if knows_flag and not receipt["flags"]["touches_frontend"]:
+                    ci += " --skip-frontend"
+                    receipt["ci_stage_1_skipped"] = True
+            plan.append(("ci", ci))
+        for idx, probe in enumerate(args.probe, 1):
+            plan.append((f"probe-{idx}", probe))
+        for check_name, cmd in plan:
+            print(f"[run] {check_name}: {cmd}")
+            result = run_check(check_name, cmd, worktree, args.timeout, env)
+            receipt["checks"].append(result)
+            print(f"[{'OK' if check_ok(result) else 'FAIL'}] {check_name} exit={result['exit']} "
+                  f"{'TIMED OUT ' if result['timed_out'] else ''}{result['seconds']} s")
+            if not check_ok(result) and args.fail_fast:
+                break
+    finally:
+        if not args.keep:
+            drop_worktree(repo, worktree)
+            receipt["worktree_removed"] = not worktree.exists()
+
+    failed = [c for c in receipt["checks"] if not check_ok(c)]
+    if failed:
+        names = ", ".join(c["name"] + (" (timed out)" if c["timed_out"] else f" (exit {c['exit']})") for c in failed)
+        return finish("red", f"failed: {names}; the slice does not land", 1)
+    if not receipt["checks"]:
+        return finish("red", "no check ran (--no-ci with no --probe): nothing was verified", 1)
+
+    # 6. landing
+    if not args.land:
+        return finish("green", f"{len(receipt['checks'])} check(s) passed at {head[:7]}; not landed (no --land)", 0)
+    now_tip = resolve_commit(repo, main_ref)
+    if now_tip != main_tip:
+        receipt["main_tip_after"] = now_tip
+        return finish("needs-rebase", f"{main_ref} moved to {now_tip[:7] if now_tip else '?'} while the slice was verified; "
+                                      "the checks no longer describe the merge", 3)
+    dirty = dirty_paths(repo)
+    overlap = sorted(set(files) & set(dirty))
+    if overlap:
+        receipt["shared_checkout"]["dirty_overlap"] = overlap
+        return finish("refused", "uncommitted change in the shared checkout appeared while the slice was verified: "
+                                 + ", ".join(overlap[:8]), 4)
+    merged = None
+    for attempt in range(1, 6):
+        merged = git(repo, "merge", "--ff-only", head)
+        if merged.returncode == 0 or "index.lock" not in (merged.stderr or ""):
+            break
+        time.sleep(2)                                    # a peer is mid-commit; never delete the lock
+    after = resolve_commit(repo, main_ref)
+    receipt["main_tip_after"] = after
+    if merged is None or merged.returncode != 0 or after != head:
+        why = (merged.stderr or merged.stdout or "").strip().splitlines()[:3] if merged else []
+        return finish("refused", f"git merge --ff-only did not land the slice: {' | '.join(why)}", 4)
+    return finish("landed", f"{main_ref} fast-forwarded {main_tip[:7]} -> {head[:7]} "
+                            f"({len(receipt['commits'])} commit(s), {len(files)} file(s)); next: the BOARD row update naming "
+                            f"{head[:7]}" + (" ; native/ changed: the daemon's plugin set is due a rebuild"
+                                             if receipt["flags"]["native_rebuild_due"] else ""), 0)
+
+
+def parse(argv: list[str] | None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("branch", help="the lane branch (or a sha) the author offered")
+    ap.add_argument("--ticket", default="", help="the board id, e.g. Z-179 (names the receipt)")
+    ap.add_argument("--lane", default="", help="the offering lane; qa/lead/gatekeeper may touch BOARD.md and protocol docs")
+    ap.add_argument("--probe", action="append", default=[], help="a probe command to run in the clean tree; {python} expands "
+                                                                  "to this interpreter; repeatable")
+    ap.add_argument("--ci", default=None, help="override the CI command (default: {python} tools/ops/ci_check.py)")
+    ap.add_argument("--no-ci", action="store_true", help="run only the probes")
+    ap.add_argument("--land", action="store_true", help="fast-forward main when every check is green (default: verify only)")
+    ap.add_argument("--fail-fast", action="store_true", help="stop at the first failing check")
+    ap.add_argument("--keep", action="store_true", help="keep the verification worktree")
+    ap.add_argument("--link-node-modules", action="store_true", help="link frontend/node_modules even when the slice does not "
+                                                                      "touch frontend/")
+    ap.add_argument("--timeout", type=float, default=900.0, help="seconds per check (default 900)")
+    ap.add_argument("--main", default="main")
+    ap.add_argument("--repo", default=str(DEFAULT_REPO))
+    ap.add_argument("--work-root", default=None, help="where verification worktrees are cut (default Temp/worktrees/_land)")
+    ap.add_argument("--temp", default=None, help="TEMP/TMP for the checks (default <repo>/Temp)")
+    return ap.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    return land(parse(argv))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
