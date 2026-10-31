@@ -28,7 +28,6 @@ import os
 import sys
 import tempfile
 from pathlib import Path
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import stat_suite as S                                                    # noqa: E402
 
@@ -748,6 +747,32 @@ def real_tree() -> None:
     check("while the baselines are provisional the ratification row is SKIP (not PASS), so no speed claim is made",
           bool(ratified) and ratified[0].ok is None, f"provisional: {provisional}; " +
           (ratified[0].detail[:120] if ratified else "no ratification row"))
+
+    # The runner is another lane's file, and this suite depends on two things in it: the flags it sends and the three
+    # lines gate 14 parses. Both are checked against the real file, and the check is proven to fire on a rename.
+    contract = S.runner_contract(ROOT / "tools" / "ops" / "run_generation_test.py")
+    contract_checks = S.runner_contract_checks(ROOT, plan["workloads"])
+    check("the runner still offers every flag the suite sends and still prints gate 14's three lines",
+          not contract["error"] and all(c.ok is True for c in contract_checks),
+          "; ".join(c.detail for c in contract_checks if c.ok is not True)[:220] or f"{len(contract['flags'])} flags")
+
+    # a renamed flag and a reworded print, in a throwaway tree: both must be caught
+    fake_runner = Path(tempfile.mkdtemp(prefix="runner_contract_")) / "tools" / "ops"
+    fake_runner.mkdir(parents=True)
+    (fake_runner / "run_generation_test.py").write_text(
+        "import argparse\n"
+        "ap = argparse.ArgumentParser()\n"
+        "ap.add_argument('--base', default='')\n"
+        "ap.add_argument('--model', default='')\n"
+        "ap.add_argument('--prompt', default='')\n"
+        "ap.add_argument('--negative-prompt', default='')\n"
+        "ap.add_argument('--resolution', default='')\n"
+        "print('done')\n", encoding="utf-8")
+    drifted = S.runner_contract_checks(fake_runner.parent.parent, plan["workloads"])
+    failed = [c for c in drifted if c.ok is False]
+    check("a renamed flag and a reworded print in the runner are caught, not assumed",
+          len(failed) >= 2 and any("flag" in c.name for c in failed) and any("gate 14" in c.name for c in failed),
+          "; ".join(c.detail[:80] for c in failed))
 
     # The suite must never take the lease itself: the daemon grants it, the suite only reads the flag (msg-035).
     source = (ROOT / "tools" / "ops" / "stat_suite.py").read_text(encoding="utf-8")

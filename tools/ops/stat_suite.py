@@ -569,6 +569,63 @@ def component_route_checks(receipt: dict, route_entry: dict | None) -> list[Chec
     return checks
 
 
+def runner_contract(path: Path) -> dict:
+    """The parts of run_generation_test.py this suite depends on, read from its source without importing it.
+
+    Two dependencies, both other lanes' file: the flags `LiveRunner.argv` emits must exist (a rename would make every
+    run die at argument parsing), and the three lines gate 14's ties are parsed from must still be printed (the dispatch
+    line, the receipt path, the end-to-end figure). A drift in either is caught here, before the card is used, instead
+    of as a run that cannot be tied to its receipt.
+    """
+    out: dict[str, Any] = {"flags": set(), "prints": {}, "error": None}
+    try:
+        source = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        out["error"] = f"{type(exc).__name__}: {exc}"
+        return out
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as exc:
+        out["error"] = f"SyntaxError: {exc}"
+        return out
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "add_argument":
+            for arg in node.args:
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and arg.value.startswith("--"):
+                    out["flags"].add(arg.value)
+    out["prints"] = {
+        "dispatch": "[dispatch] job " in source,
+        "receipt": "  receipt: " in source,
+        "end_to_end": "end-to-end " in source,
+    }
+    return out
+
+
+def runner_contract_checks(root: Path, rows: list[dict]) -> list[Check]:
+    """The suite's two dependencies on the runner, against the four rows' own argv."""
+    script = root / "tools" / "ops" / "run_generation_test.py"
+    contract = runner_contract(script)
+    if contract["error"]:
+        return [check("the runner's contract is readable", None,
+                      f"{script}: {contract['error']} - the set cannot check what it will send it")]
+    wanted: set[str] = {"--base", "--model", "--prompt", "--negative", "--resolution", "--steps", "--seed",
+                        "--timeout", "--tag", "--frames", "--expect-engine", "--expect-audio"}
+    for row in rows:
+        if (row.get("request") or {}).get("cfg") is not None:
+            wanted.add("--cfg")
+    missing = sorted(flag for flag in wanted if flag not in contract["flags"])
+    prints = contract["prints"]
+    broken_prints = sorted(name for name, present in prints.items() if not present)
+    return [
+        check("the runner offers every flag this suite sends", not missing,
+              f"missing {missing} from run_generation_test.py's argparse" if missing else
+              f"all {len(wanted)} flags present ({', '.join(sorted(wanted))})"),
+        check("the runner still prints the three lines gate 14 parses", not broken_prints,
+              f"missing {broken_prints} - the dispatch line, the receipt path and the end-to-end figure are the ties"
+              if broken_prints else "dispatch line, receipt path and end-to-end figure all still printed"),
+    ]
+
+
 def applied_profile_check(reported: int | None, wanted: int | None, kind: str) -> Check:
     """The gateway's applied memory profile against the plan's per-kind default.
 
@@ -1066,6 +1123,14 @@ class StatSuite:
         info = self.env.stack.core_info() if hasattr(self.env.stack, "core_info") else {"fresh": None, "reason": "no stack"}
         checks.append(check("the core is built from a commit the tree has", info.get("fresh") is not False,
                             f"built_from {info.get('built_from') or 'unknown'}: {info.get('reason', '')}"))
+        # The other lane's file this suite depends on: a fake tree has no runner, so the check is a SKIP there and a
+        # real judgement where the runner exists.
+        runner_script = self.env.root / "tools" / "ops" / "run_generation_test.py"
+        if runner_script.is_file():
+            checks.extend(runner_contract_checks(self.env.root, [row]))
+        else:
+            checks.append(check("the runner offers every flag this suite sends", None,
+                                f"no {runner_script} in this tree (a fake environment), so the contract is not checked here"))
         return checks
 
     # ------------------------------------------------------------------ one set
