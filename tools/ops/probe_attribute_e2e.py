@@ -7,7 +7,8 @@ CPU-only, no GPU, no gateway. Checks, in order:
      strings / booleans in numeric fields)
   C  compare(): the components sum to the end-to-end change; the baseline-without-breakdown branch states its assumption
      and only that branch does; shares add to 100 %
-  D  the CPU-load rule (msg-031): no `conditions.cpu_load` = not quotable for step times; --require-cpu-load exits 1 / 0
+  D  the CPU-load rule (msg-031): no measured `conditions.cpu_load` stamp (cpu_load.recorded, Z-200) = not quotable for step
+     times, and a hollow stamp (schema alone, an error, a missing window) is not a stamp; --require-cpu-load exits 1 / 0
   E  the CLI refuses unreadable input (exit 2): missing file, invalid JSON, a --baseline that is not among the receipts
   F  the Z-112 receipts on disk (skipped, and said so, when outputs/receipts is absent): the numbers behind the Z-195
      attribution, to the digit
@@ -235,16 +236,36 @@ def main() -> int:
     check("C4 a receipt without an end-to-end compares to nothing, without raising", ok, why)
 
     # ---- D. the CPU-load rule
+    good_stamp = {"schema": "zethus.cpu_load/1", "windows": {"before_dispatch": {"n": 3, "mean_pct": 4.0},
+                                                             "during_job": {"n": 30, "mean_pct": 21.5}}}
     bare = A.decompose(receipt_of(e2e=10, dispatch=1, wall=8, core_ms=7000))
-    stamped = A.decompose(receipt_of(e2e=10, dispatch=1, wall=8, core_ms=7000,
-                                     cpu={"schema": "zethus.cpu_load/1", "baseline": {"mean_pct": 4.0}}))
-    check("D1 `conditions.cpu_load` decides quotability for step times: absent = not quotable, present = quotable",
-          bare["step_times_quotable"] is False and stamped["step_times_quotable"] is True)
+    stamped = A.decompose(receipt_of(e2e=10, dispatch=1, wall=8, core_ms=7000, cpu=good_stamp))
+    check("D1 `conditions.cpu_load` decides quotability for step times: absent = not quotable, a measured stamp = quotable "
+          "(and its before/during means ride on the attribution)",
+          bare["step_times_quotable"] is False and stamped["step_times_quotable"] is True
+          and stamped["cpu_before_during_pct"] == [4.0, 21.5] and bare["cpu_before_during_pct"] is None)
+    # Z-200: a stamp is a measurement, not a field. Each of these is something a hurried writer would put there.
+    hollow = {"the schema alone": {"schema": "zethus.cpu_load/1"},
+              "the pre-Z-200 fixture shape": {"schema": "zethus.cpu_load/1", "baseline": {"mean_pct": 4.0}},
+              "an error stamp": {**good_stamp, "error": "cannot read the machine's CPU times"},
+              "no during-job window": {"schema": "zethus.cpu_load/1", "windows": {"before_dispatch": {"n": 3, "mean_pct": 4.0}}},
+              "a window with no samples": {"schema": "zethus.cpu_load/1", "windows": {"before_dispatch": {"n": 0, "mean_pct": 4.0},
+                                                                                       "during_job": {"n": 30, "mean_pct": 21.5}}},
+              "a text mean": {"schema": "zethus.cpu_load/1", "windows": {"before_dispatch": {"n": 3, "mean_pct": "4"},
+                                                                          "during_job": {"n": 30, "mean_pct": 21.5}}},
+              "the wrong schema": {**good_stamp, "schema": "something.else/1"},
+              "a bare number": 12.5, "a list": [good_stamp]}
+    leaked = [name for name, stamp in hollow.items()
+              if A.decompose(receipt_of(e2e=10, dispatch=1, wall=8, core_ms=7000, cpu=stamp))["step_times_quotable"] is not False]
+    check("D1b a hollow stamp does not make a receipt quotable (schema alone, the old fixture, an error stamp, a missing job window, "
+          "an empty window, a text mean, the wrong schema, a number, a list)", not leaked, f"quotable by mistake: {leaked}")
+    ok, why = holds(lambda: A.decompose({"conditions": ["not", "a", "dict"], "timing": {"end_to_end_s": 3}})["step_times_quotable"] is False)
+    check("D1c a receipt whose `conditions` is not an object is not quotable and does not raise", ok, why)
     with tempfile.TemporaryDirectory(dir=str(ROOT / "Temp") if (ROOT / "Temp").is_dir() else None) as tmp:
         tmp_path = Path(tmp)
         (tmp_path / "bare.json").write_text(json.dumps(receipt_of(e2e=10, dispatch=1, wall=8, core_ms=7000, job="")), encoding="utf-8")
         (tmp_path / "stamped.json").write_text(json.dumps(receipt_of(e2e=10, dispatch=1, wall=8, core_ms=7000, job="",
-                                                                     cpu={"schema": "zethus.cpu_load/1"})), encoding="utf-8")
+                                                                     cpu=good_stamp)), encoding="utf-8")
         (tmp_path / "broken.json").write_text("{not json", encoding="utf-8")
 
         def run(*args) -> subprocess.CompletedProcess:

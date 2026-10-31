@@ -20,7 +20,8 @@ on both sides) - an assumption is printed as one, never as a measurement.
 
 It also reports what decides whether a receipt may be quoted: the staged-text cache state (a hit skips the encoder,
 so its end-to-end is not a cold run's), the recorded machine CPU load (msg-031: a step-time receipt without it is
-not quotable), the latent digests and the clip's bytes.
+not quotable; a stamp counts only when it measured the machine before the dispatch and during the job, see
+cpu_load.recorded), the latent digests and the clip's bytes.
 
     python tools/ops/attribute_e2e.py RECEIPT [RECEIPT ...] [--baseline RECEIPT] [--json OUT] [--require-cpu-load]
 
@@ -36,6 +37,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cpu_load import recorded as cpu_recorded  # noqa: E402  (one definition of "the CPU load was recorded", Z-200)
 
 
 def _num(value):
@@ -61,6 +64,14 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _cpu_pair(cpu):
+    """(mean machine CPU % before dispatch, during the job) from a recorded zethus.cpu_load/1 stamp, else None."""
+    if not cpu_recorded(cpu):
+        return None
+    windows = cpu["windows"]
+    return [windows["before_dispatch"]["mean_pct"], windows["during_job"]["mean_pct"]]
+
+
 def decompose(receipt: dict) -> dict:
     """The attribution of one receipt. Components that the receipt does not carry are None, never guessed."""
     timing = receipt.get("timing") or {}
@@ -82,8 +93,8 @@ def decompose(receipt: dict) -> dict:
     steps = [s for s in (timing.get("step_times_s") or []) if isinstance(s, (int, float))]
     later = steps[1:]
     cache = (result.get("staging") or {}).get("text_cache")
-    conditions = receipt.get("conditions") or {}
-    cpu = conditions.get("cpu_load")
+    conditions = receipt.get("conditions")
+    cpu = conditions.get("cpu_load") if isinstance(conditions, dict) else None
     digests: list = []
     _digests(receipt.get("latents") or result.get("latents"), digests)
     return {
@@ -106,7 +117,8 @@ def decompose(receipt: dict) -> dict:
                   "min_later_s": min(later) if later else None, "max_later_s": max(later) if later else None},
         "peak_dedicated_mb": _num((receipt.get("vram") or {}).get("peak_dedicated_mb")),
         "cpu_load": cpu,
-        "step_times_quotable": cpu is not None,
+        "step_times_quotable": cpu_recorded(cpu),
+        "cpu_before_during_pct": _cpu_pair(cpu),
         "latent_digests": sorted(set(digests)),
         "media": receipt.get("media"),
     }
@@ -164,7 +176,9 @@ def render(labelled: list[tuple[str, dict]], deltas: list[tuple[str, dict]], bas
     lines.append(f"{'steps (median later, s)':28s}" + "".join(f"{_fmt(d['steps']['median_later_s'], '{:.3f}'):>18s}" for _, d in labelled))
     lines.append(f"{'steps 2..n CV (%)':28s}" + "".join(f"{_fmt(d['steps']['cv_later_pct'], '{:.1f}'):>18s}" for _, d in labelled))
     lines.append(f"{'peak dedicated (MB)':28s}" + "".join(f"{_fmt(d['peak_dedicated_mb'], '{:.1f}'):>18s}" for _, d in labelled))
-    lines.append(f"{'CPU load recorded':28s}" + "".join(f"{'yes' if d['cpu_load'] else 'NO':>18s}" for _, d in labelled))
+    lines.append(f"{'CPU load recorded':28s}" + "".join(f"{'yes' if d['step_times_quotable'] else 'NO':>18s}" for _, d in labelled))
+    lines.append(f"{'machine CPU before/during %':28s}" + "".join(
+        f"{('%.1f / %.1f' % tuple(d['cpu_before_during_pct'])) if d['cpu_before_during_pct'] else '-':>18s}" for _, d in labelled))
     for label, delta in deltas:
         lines.append("")
         total = delta["end_to_end_s"]
@@ -217,7 +231,7 @@ def main() -> int:
                                    else f"DIFFER ({len(digest_sets)} distinct sets)"))
     print("clip bytes: " + ("identical" if len(clips) <= 1 else f"DIFFER ({len(clips)} distinct files)")
           + f" across {sum(1 for _, e in labelled if e['clip_sha256'])} clip(s) on disk")
-    missing = [label for label, e in labelled if not e["cpu_load"]]
+    missing = [label for label, e in labelled if not e["step_times_quotable"]]
     if missing:
         print("NOT QUOTABLE FOR STEP TIMES (no CPU-load condition recorded, msg-031): " + ", ".join(missing))
 

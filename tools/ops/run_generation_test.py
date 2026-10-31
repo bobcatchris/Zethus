@@ -416,10 +416,47 @@ def summarise_vram(events: list, job_id: str) -> dict:
             "shared_timeline": timeline[:200], "phases": phases}
 
 
+def event_timeline(events: list, job_id: str, t_dispatch: float) -> list[dict]:
+    """Z-200: where each kind of event the job produced sits on the client's clock, seconds after the POST.
+
+    One row per distinct (event, status, phase): the first and last offset and how many arrived, ordered by first
+    appearance. The worker's own ``dispatch_ms`` (gateway-to-worker queue time) rides on the ``job_started`` row, since
+    no other receipt field keeps it. This is what lets a receipt split its own end to end without a second run."""
+    rows: dict[tuple, dict] = {}
+    for e in events:
+        stamp = e.get("_t")
+        if e.get("job_id") != job_id or not isinstance(stamp, (int, float)) or isinstance(stamp, bool):
+            continue
+        key = (e.get("event"), e.get("status"), e.get("phase"))
+        offset = round(e["_t"] - t_dispatch, 3)
+        row = rows.get(key)
+        if row is None:
+            row = rows[key] = {"event": key[0], "status": key[1], "phase": key[2], "first_s": offset, "last_s": offset, "n": 0}
+        row["last_s"] = offset
+        row["n"] += 1
+        if e.get("event") == "job_started" and isinstance(e.get("dispatch_ms"), (int, float)):
+            row["dispatch_ms"] = e["dispatch_ms"]
+    ordered = sorted(rows.values(), key=lambda r: (r["first_s"], str(r["event"])))
+    return [{k: v for k, v in r.items() if v is not None} for r in ordered]
+
+
+CPU_BASELINE_S = 3.0        # Z-200: the machine is watched this long before the POST, so the load before the job is on the receipt
+
+
 # -------------------------------------------------------------------------------- the run
 async def run(args) -> int:
     base = args.base.rstrip("/")
     ws_url = base.replace("http://", "ws://").replace("https://", "wss://") + "/ws/live"
+
+    # ---- Z-200: the machine's CPU load is a measurement condition (msg-031). A stamp that cannot be taken says why
+    # on the receipt; it never fails the run it describes.
+    sampler, cpu_stamp = None, None
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from cpu_load import CpuLoadSampler
+        sampler = CpuLoadSampler().start()
+    except Exception as exc:                                              # noqa: BLE001
+        cpu_stamp = {"schema": "zethus.cpu_load/1", "error": f"the sampler did not start: {type(exc).__name__}: {exc}"}
 
     # ---- readiness + Rule 1 pre-flight
     deadline = time.time() + args.wait_ready
@@ -479,6 +516,11 @@ async def run(args) -> int:
         stop.set()
         return 3
 
+    if sampler is not None:
+        pause = CPU_BASELINE_S - sampler.elapsed()
+        if pause > 0:
+            await asyncio.sleep(pause)                    # the load before the job is the neighbours' load; t_dispatch is stamped after
+        sampler.mark("during_job")
     t_dispatch = time.time()
     status, _h, body = http("POST", f"{base}/api/v1/generate", payload)
     if status != 200:
@@ -552,9 +594,16 @@ async def run(args) -> int:
                                      or time.time() - terminal_at > 3.0):
             break
     t_end = time.time()
+    if sampler is not None:
+        sampler.mark("after_job")
     await asyncio.sleep(2.5)                                         # let job_released + trailing vram land
     stop.set()
     await collector
+    if sampler is not None:
+        try:
+            cpu_stamp = sampler.stop()
+        except Exception as exc:                                      # noqa: BLE001
+            cpu_stamp = {"schema": "zethus.cpu_load/1", "error": f"the sampler failed: {type(exc).__name__}: {exc}"}
 
     mine = [e for e in events if e.get("job_id") == job_id]
     vram = summarise_vram(events, job_id)
@@ -619,6 +668,9 @@ async def run(args) -> int:
                          "other process on the card"},
         "event_counts": {},
         "core_vram": core_vram,
+        # Z-200: the conditions the numbers above were taken under, and where each event landed on the client's clock
+        "conditions": {"cpu_load": cpu_stamp},
+        "timeline": event_timeline(events, job_id, t_dispatch),
     }
     for e in events:
         receipt["event_counts"][e["event"]] = receipt["event_counts"].get(e["event"], 0) + 1
@@ -785,6 +837,16 @@ async def run(args) -> int:
           f"peak dedicated {vram['peak_dedicated_mb']} MB | peak shared spill {vram['peak_shared_spill_mb']} MB "
           f"(engine raw {vram['peak_shared_process_mb']} MB)")
     print(f"  adapter-wide (all processes): before {baseline} | after {post} | peak shared {vram['peak_shared_system_mb']} MB")
+    cpu = (receipt["conditions"] or {}).get("cpu_load") or {}
+    win = cpu.get("windows") or {}
+    if cpu.get("error") or not win:
+        print(f"  CPU load: NOT RECORDED ({cpu.get('error') or 'no windows'}) - step times from this receipt are not quotable")
+    else:
+        before, during = win.get("before_dispatch") or {}, win.get("during_job") or {}
+        busiest = ((cpu.get("processes") or {}).get("top") or [{}])[0]
+        print(f"  CPU load (whole machine): before dispatch {before.get('mean_pct')}% mean / {before.get('max_pct')}% max | "
+              f"during the job {during.get('mean_pct')}% mean / {during.get('max_pct')}% max" +
+              (f" | busiest process {busiest.get('name')} {busiest.get('cpu_pct')}% of one core" if busiest else ""))
     if receipt["error"]:
         print(f"  error: {receipt['error']}")
     receipts_dir = OUTPUTS / "receipts"
