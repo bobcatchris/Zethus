@@ -233,7 +233,7 @@ check("one adapter is still an array", Array.isArray(body.loras) && body.loras.l
 // -- 8. Z-172: the family filter, the search, and the range the wire actually accepts ----------------------------
 console.log("\n# family filter and search (Z-172)");
 const {
-  LORA_FOLDERS, filterLoras, loraFit, loraFolder,
+  LORA_FOLDERS, filterLoras, loraFit, loraFolder, routeRefusesLoras,
 } = first;
 
 // A LoRA's family fact is the store's own folder: the gateway publishes every adapter with engine_family null
@@ -314,11 +314,23 @@ check(
   `wire=${show(wireRange)} ui=[${LORA_WEIGHT_MIN}, ${LORA_WEIGHT_MAX}]`
 );
 
+// A stack on a native or hybrid route is a job the core refuses outright. The claim is pinned to the core's own
+// refusal, not to the ticket: if a route starts accepting adapters, this fails and the warning must go.
+const coreSrc = fs.readFileSync(path.join(root, "native", "core", "src", "ipc_engine.cpp"), "utf8");
+const refusals = coreSrc.split("\n").filter((line) => /LoRAs\) are not defined by this route/.test(line));
+check("the core still refuses a LoRA list on the routes it serves", refusals.length === 2, `${refusals.length} refusal(s)`);
+check("a native route is refused", routeRefusesLoras({ mode: "native" }) === true);
+check("a hybrid route is refused", routeRefusesLoras({ mode: "hybrid" }) === true);
+check("a legacy route takes adapters", routeRefusesLoras({ mode: "legacy" }) === false);
+check("a route the gateway did not publish makes no claim", routeRefusesLoras(null) === false && routeRefusesLoras(undefined) === false);
+
 const drawerSrc = fs.readFileSync(path.join(frontend, "src", "components", "inspector", "LoraDrawer.tsx"), "utf8");
 check("the drawer has a search field", /aria-label="Search LoRAs"/.test(drawerSrc));
 check("the drawer has a scope toggle", /aria-label="LoRA scope"/.test(drawerSrc) && /aria-label="All LoRAs"/.test(drawerSrc));
 check("each stacked adapter shows the folder it came from", /data-lora-folder=\{folder\}/.test(drawerSrc));
 check("the drawer's rules come from lib/lora.ts, not from inline copies", /filterLoras\(models, \{ family, query, scope \}\)/.test(drawerSrc));
+check("the drawer warns before the run when the route refuses adapters", /data-lora-refused/.test(drawerSrc) && /routeRefusesLoras\(selected\?\.route/.test(drawerSrc));
+check("the warning offers to clear the stack", /Clear the stack/.test(drawerSrc) && /onClick=\{\(\) => clear\(\)\}/.test(drawerSrc));
 
 console.log();
 console.log(failures === 0 ? "node probe: all pass" : `node probe: ${failures} FAILED`);

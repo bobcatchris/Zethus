@@ -1254,6 +1254,36 @@
     outline: 1px dashed var(--border-2);
   }
 
+  /* a stack on a route the core refuses adapters on: the job would fail after the queue wait */
+  .lora-refused {
+    margin-top: 6px;
+    padding: 6px 8px;
+    border-radius: 7px;
+    border: 1px solid var(--border-2);
+    background: var(--surface-2);
+    color: var(--text-2);
+  }
+
+  .lora-refused strong {
+    color: var(--text);
+    font-weight: 600;
+  }
+
+  .lora-clear {
+    padding: 1px 6px;
+    border-radius: 5px;
+    border: 1px solid var(--border-2);
+    background: none;
+    color: var(--text);
+    font: inherit;
+    font-size: 10.5px;
+    cursor: pointer;
+  }
+
+  .lora-clear:hover {
+    background: var(--surface);
+  }
+
   .lora-select {
     flex: 1;
     min-width: 0;

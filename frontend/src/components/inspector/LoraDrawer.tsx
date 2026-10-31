@@ -27,6 +27,7 @@ import {
   loraCatalogue,
   loraFit,
   loraFolder,
+  routeRefusesLoras,
 } from "@/lib/lora";
 import { useLoraStore } from "@/store/useLoraStore";
 import { useModelStore } from "@/store/useModelStore";
@@ -36,6 +37,7 @@ export function LoraDrawer({ className }: { className?: string }) {
   const add = useLoraStore((s) => s.add);
   const remove = useLoraStore((s) => s.remove);
   const setWeight = useLoraStore((s) => s.setWeight);
+  const clear = useLoraStore((s) => s.clear);
   const models = useModelStore((s) => s.models);
   const selectedModelId = useModelStore((s) => s.selectedModelId);
   const [query, setQuery] = useState("");
@@ -58,6 +60,9 @@ export function LoraDrawer({ className }: { className?: string }) {
     () => filterLoras(models, { family, query, scope: "all" }),
     [models, family, query]
   );
+  // The native core refuses a LoRA list outright (ipc_engine.cpp:447, :506), so a stack on a native or hybrid
+  // checkpoint is a job that fails after the queue wait. The warning is here, before the run, not in the error.
+  const refused = routeRefusesLoras(selected?.route ?? null) && stack.length > 0;
   const stacked = new Set(stack.map((entry) => entry.id));
   const free = shown.filter((model) => !stacked.has(model.model_id));
   const full = stack.length >= MAX_LORAS;
@@ -122,6 +127,18 @@ export function LoraDrawer({ className }: { className?: string }) {
               : ""}
           </p>
         </>
+      )}
+
+      {refused && (
+        <p className="lora-note lora-refused" role="alert" data-lora-refused>
+          <strong>{selected?.model_id ?? "This checkpoint"}</strong> runs on the{" "}
+          {selected?.route?.mode === "hybrid" ? "hybrid" : "native"} core, which refuses LoRAs - its own words:
+          &ldquo;conditioning inputs &hellip; LoRAs are not defined by this route&rdquo;. A run with this stack
+          will fail.{" "}
+          <button type="button" className="lora-clear" onClick={() => clear()}>
+            Clear the stack
+          </button>
+        </p>
       )}
 
       {stack.length > 0 && (
