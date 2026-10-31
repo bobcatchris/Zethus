@@ -108,13 +108,62 @@ ratification changes lanes mid-slice; each role adopts at its next claim.
    `main` at the next drain when a slice changed a compiled input, the rule of
    `core_freshness.COMPILED_INPUTS`; a script, a manifest or a stamp under `native/` is not one) with
    the paths in `compiled_inputs_changed`, each command's exit, seconds
-   and output tail, the verdict.
+   and output tail (`seconds` is running time; `wall_s`, `pauses` and `paused_s` come with it when the
+   quiet window held the command, see below), the `yield` block, the verdict.
 5. **After the merge.** The merge hand's next commit flips the board row and names the
    landed sha; the author's thanks and any follow-up go in their own letter.
 6. **The merge hand's own slices go through the same runner** (`--lane qa`; the gatekeeper
    lanes `qa`, `lead` and `gatekeeper` are the ones allowed to carry board and protocol-document
    edits). First use: Z-208's tool half, `dabd34d`
    (`outputs/receipts/20261031-042221_land_Z-208_dabd34d.json`).
+
+#### The quiet window is enforced (Z-228, `tools/ops/gpu_yield.py`)
+
+The card belongs to the queue from the moment a job is filed until its receipt exists: a live
+`Temp/gpu.lock`, or any file in `Temp/gpu_jobs/pending/`. Nothing else may work on the host inside that
+window. The streamed forward is host-bound, so a neighbour moves a measured step time by a level the CV gate
+cannot see (Z-185 `_003`, `_005`, `_006`: a build, a CTest binary and an unfiltered sweep; `_006` read
++3.0 % against the quiet `_004` with the best CV of its set). The rule used to ask a person to look at the
+queue before starting a build, and it failed twice in half an hour on 2026-10-31 (06:14 to 06:17, 06:32 to
+06:41), because a job can be filed minutes after the look. The tool holds the work instead.
+
+1. `python tools/ops/gpu_yield.py [--max-wait S] [--poll S] [--receipt FILE] -- <command>` runs the command with
+   its whole process tree held while the queue is busy: created suspended on Windows (not one instruction runs),
+   suspended and resumed as the queue changes while it runs, released when the lease and `pending/` are both
+   empty. The command's exit code passes through. `--max-wait` (default 7200 s) bounds the seconds held and
+   ends in exit 124 and a stopped command, never in a command that runs beside a job. A stale lease (its holder
+   is gone, or it names no pid and is past its TTL) is not a job; a lease held by the command itself or a child
+   of it is its own. It needs `psutil`: without it the tool exits 2 and runs nothing.
+2. `land.py` (each check) and `run_probes.py` (each probe) run every command through it, on by default.
+   `--no-yield` opts out (the receipt then says `yield: {enabled: false}`, and the lane that opted out owns a
+   spoiled run); `--yield-max-wait`, `--yield-poll` and `--yield-temp` are the tool's `--max-wait`, `--poll` and
+   `--temp`. The queue watched is the one of the repository being worked on (`git rev-parse --git-common-dir`:
+   a linked worktree watches the shared checkout's `Temp/`, the daemon's); `ZETHUS_GPU_TEMP` overrides it.
+3. What the receipts say. `seconds` is the time a command was allowed to run; `wall_s` is the clock on the wall;
+   `pauses`, `paused_s` and `pause_reasons` are the hold. The per-check `--timeout` counts running seconds
+   only, because a hold is not a slow check. The `yield` block holds the totals, and `run_probes.py` lists the
+   probes it held.
+4. A result produced while its command was held is read with that in mind. A probe that measures over a time
+   window cannot be frozen in the middle of it and then judged (`probe_cpu_load.py` G3 taught it: the lease came
+   mid-window and its burners ran 4 s of 40). The sweep runs a probe that failed after a hold once more and the
+   verdict is the second run (`rerun` on the entry keeps the first). `land.py` does not re-run by itself: a red
+   check with `paused_s` above zero is reported red, and the merge hand lands it again before the verdict goes to
+   the author.
+5. When `--yield-max-wait` runs out, a landing ends `error` (exit 2: nothing was verified, the remaining checks
+   were not run, run it again once the lease is released) and a sweep ends `ABORTED` (exit 3). Neither is a pass
+   or a fail of the slice.
+6. A lane without the tool (its branch predates `gpu_yield.py`, or the work is a build the tool does not wrap)
+   keeps the rule by hand: look at `Temp/gpu.lock` and `Temp/gpu_jobs/pending/` right before starting and again
+   before any run that lasts over a minute, hold the work while either exists, and say in the letter that the
+   run was not guarded. The tool is one file that needs only the standard library and `psutil`, so a lane can
+   run it from `main`'s checkout (`python S:\Zethus\tools\ops\gpu_yield.py -- <command>`) without rebasing.
+   Device work is never wrapped: the holder of the lease, the daemon or a manual one, runs its own commands
+   unguarded, because a lease with no pid in the command's tree would hold the holder's own run.
+7. The window ends on the holder's *window closed* letter, not on the lease file disappearing (Argon msg-060, after
+   the 10:11 to 10:20 window of 2026-10-31: the lease was released at teardown, 10:20:01, and the letter posted
+   after it). The tool keys on the lease and the queue today, so a command it guards starts when the lease is
+   gone; lanes treat the letter as the authority and the lease file as a hint, and work started by hand waits for
+   the letter. A holder posts the letter as soon as its last measurement is taken.
 
 ### 2. GPU job daemon (second)
 
@@ -136,6 +185,9 @@ ratification changes lanes mid-slice; each role adopts at its next claim.
   sequence; the daemon is the only lease acquirer during the pilot.
 - The card therefore idles only when the pending directory is empty —
   never while a holder compiles.
+- The other direction is enforced too: a lane's host work (a build, a test run, a landing, a sweep) is held by
+  `tools/ops/gpu_yield.py` while a lease or a pending job exists, so the measured window stays quiet without
+  anyone looking at the queue (Z-228, under change 1).
 
 ### 3. Structured board + event dispatch (third)
 

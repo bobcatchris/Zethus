@@ -19,6 +19,11 @@ Groups
   I  code replay, the default (Z-229, Argon msg-046): main moved through code the slice does not touch (Cursor's finding of
      06:51): the slice is replayed over it and the REPLAYED head is verified; a path both sides touched stays needs-rebase; a move through code
      while the checks run costs one more round (at most --max-rounds), a letter never does
+  J  the GPU queue guard (Z-228): a check is held (never started, or frozen mid-run) while a lease or a queued job exists in the
+     repository's Temp/, and runs on when both are gone; --timeout counts the seconds it ran, not the seconds it was held (and a check
+     past its running budget is still killed); --yield-max-wait ends a stuck queue as an error, not as a red slice; --no-yield and
+     --yield-temp; a stale lease holds nothing; no psutil is a refusal that names --no-yield, not an unguarded run; the receipt says
+     how often and how long
   K  what a check meets in a fresh land worktree, and under which interpreter (Z-233, the first Z-188 run, 08:18): an empty Temp/ in the
      worktree (and nothing of the shared Temp/ copied in); {python} is --python PATH, the receipt names the interpreter (path, source,
      version, packages) and a check that dies on a missing module or attribute says so in the verdict with the interpreter named, and a
@@ -94,6 +99,11 @@ SCRIPTS = {
     "imports_missing.py": "import zz_module_that_is_not_installed\n",
     "module_lacks_attribute.py": "import json\njson.zz_function_json_does_not_have()\n",
     "sees_node_modules.py": "import pathlib\nprint('probe sees node_modules=' + str(pathlib.Path('frontend/node_modules/marker.txt').exists()))\n",
+    # Z-228: what a check does while the GPU queue holds it. stamp.py <file> writes the time it first ran an instruction;
+    # span.py <dir> <seconds> writes `started`, sleeps, then writes `ended`
+    "stamp.py": "import pathlib, sys, time\npathlib.Path(sys.argv[1]).write_text(f'{time.time():.3f}')\nprint('stamped')\n",
+    "span.py": ("import pathlib, sys, time\nd = pathlib.Path(sys.argv[1])\n(d / 'started').write_text(f'{time.time():.3f}')\n"
+                "time.sleep(float(sys.argv[2]))\n(d / 'ended').write_text(f'{time.time():.3f}')\nprint('ran', sys.argv[2])\n"),
 }
 
 results: list[dict] = []
@@ -128,7 +138,10 @@ def _rm(path: Path) -> None:
             func(p)
         except OSError:
             pass
-    shutil.rmtree(path, onerror=onerror)
+    if sys.version_info >= (3, 12):                             # `onerror` is deprecated from 3.12 (a warning on every run)
+        shutil.rmtree(path, onexc=onerror)
+    else:
+        shutil.rmtree(path, onerror=onerror)
 
 
 def g(repo: Path, *args: str, check_rc: bool = True) -> str:
@@ -184,14 +197,26 @@ def receipts_in(repo: Path) -> set[Path]:
     return set(d.glob("*_land_*.json")) if d.is_dir() else set()
 
 
+def kill_tree(pid: int) -> None:
+    """A runner that hangs, and the checks it started: held by the guard they are suspended, and would outlive the runner."""
+    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+
+
 def run_land(land_py: Path, repo: Path, branch: str, *extra: str, ticket: str = "Z-900", lane: str = "lane-x",
-             timeout: float = 240.0):
+             timeout: float = 120.0):
     before = receipts_in(repo)
     cmd = [sys.executable, str(land_py), branch, "--repo", str(repo), "--ticket", ticket, "--lane", lane, *extra]
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+    try:
+        stdout, _ = proc.communicate(timeout=timeout)
+        code = proc.returncode
+    except subprocess.TimeoutExpired:
+        kill_tree(proc.pid)
+        stdout, _ = proc.communicate()
+        code = -999                                     # a runner that never ends is a red check of its group, not a crashed group
     fresh = sorted(receipts_in(repo) - before)
     rec = json.loads(fresh[-1].read_text(encoding="utf-8")) if fresh else None
-    return proc.returncode, proc.stdout, rec
+    return code, stdout, rec
 
 
 def tips(repo: Path) -> str:
@@ -752,6 +777,229 @@ def group_i(lab: Lab, land_py: Path) -> None:
           lambda: code == 0 and rec["verdict"] == "landed" and rec["replay_code"] is True)
 
 
+# ------------------------------------------------------------------------------------------------- J: the GPU queue guard (Z-228)
+def put_lease(repo: Path, pid: int | None = None, *, ttl_minutes: float = 15, start: str | None = None) -> None:
+    """A GPU lease in the throwaway repository's own Temp/ (the queue land.py watches for `--repo repo`)."""
+    from datetime import datetime, timezone
+    temp = repo / "Temp"
+    temp.mkdir(exist_ok=True)
+    data: dict = {"agent": "gpu-daemon", "task": "a probe job", "ttl_minutes": ttl_minutes,
+                  "start": start or datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    if pid is not None:
+        data["pid"] = pid
+    (temp / "gpu.lock").write_text(json.dumps(data), encoding="utf-8")
+
+
+def drop_lease(repo: Path) -> None:
+    (repo / "Temp" / "gpu.lock").unlink(missing_ok=True)
+
+
+def queue_job(repo: Path, name: str = "job1") -> None:
+    pending = repo / "Temp" / "gpu_jobs" / "pending"
+    pending.mkdir(parents=True, exist_ok=True)
+    (pending / f"{name}.json").write_text("{}", encoding="utf-8")
+
+
+def clear_queue(repo: Path) -> None:
+    for f in (repo / "Temp" / "gpu_jobs" / "pending").glob("*"):
+        f.unlink()
+
+
+def dead_pid() -> int:
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    return proc.pid
+
+
+def start_land(land_py: Path, repo: Path, branch: str, *extra: str, ticket: str = "Z-900", lane: str = "lane-x", env: dict | None = None):
+    """run_land without the wait: the runner is started and the caller moves the queue while it works."""
+    before = receipts_in(repo)
+    cmd = [sys.executable, str(land_py), branch, "--repo", str(repo), "--ticket", ticket, "--lane", lane, *extra]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", env=env)
+    return proc, before
+
+
+def finish_land(proc: subprocess.Popen, repo: Path, before: set, timeout: float = 120.0):
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill_tree(proc.pid)
+        out, _ = proc.communicate()
+        return -999, out, None
+    fresh = sorted(receipts_in(repo) - before)
+    return proc.returncode, out, (json.loads(fresh[-1].read_text(encoding="utf-8")) if fresh else None)
+
+
+def wait_for(pred, timeout: float = 60.0, step: float = 0.1) -> bool:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(step)
+    return bool(pred())
+
+
+def group_j(lab: Lab, land_py: Path) -> None:
+    fast = ("--yield-poll", "0.2")
+
+    # -- J1: a free queue costs nothing, and the receipt says the guard was on ----------------------------------------------
+    repo = lab.repo("yield_free")
+    lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", "--no-ci", *ok_probe())
+    c = (rec or {}).get("checks", [{}])[0]
+    holds("J1a", "default on, free queue: green, the receipt's yield block names the guard and the queue it watched (this repository's Temp/)",
+          lambda: code == 0 and rec["verdict"] == "green" and rec["yield"]["enabled"] is True and same_path(rec["yield"]["temp"], repo / "Temp")
+          and rec["yield"]["pauses"] == 0 and rec["yield"]["paused_s"] == 0 and rec["yield"]["max_wait_s"] == 7200.0
+          and "[yield] checks are held while" in out)
+    holds("J1b", "...and the check says it was never held: pauses 0, paused_s 0, seconds no more than the wall time",
+          lambda: c["pauses"] == 0 and c["paused_s"] == 0 and 0 <= c["seconds"] <= c["wall_s"] and "pause_reasons" not in c)
+
+    # -- J2: a lease at the start holds the check; it runs when the lease is gone --------------------------------------------
+    repo = lab.repo("yield_lease")
+    lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
+    stamp = lab.base / "j2_stamp.txt"
+    put_lease(repo, os.getpid())
+    proc, before = start_land(land_py, repo, "swarm/lane-x/z900", "--no-ci", "--probe", f'{{python}} tools/ops/stamp.py "{stamp}"', *fast)
+    time.sleep(6.0)
+    ran_early = stamp.exists()
+    t_off = time.time()
+    drop_lease(repo)
+    code, out, rec = finish_land(proc, repo, before)
+    c = (rec or {}).get("checks", [{}])[0]
+    holds("J2a", "a live lease at the start: the check does not execute one instruction for 6 s, then runs and the slice is green",
+          lambda: not ran_early and code == 0 and rec["verdict"] == "green" and c["exit"] == 0 and stamp.exists()
+          and float(stamp.read_text()) >= t_off - 0.3)
+    holds("J2b", "the receipt says so: one pause of at least 3 s on the check, the lease named, the same totals in the yield block, the run printed it",
+          lambda: c["pauses"] == 1 and c["paused_s"] >= 3.0 and any("lease held by gpu-daemon" in r for r in c["pause_reasons"])
+          and rec["yield"]["pauses"] == 1 and rec["yield"]["paused_s"] >= 3.0 and "[yield]" in out and "held" in out)
+    holds("J2c", "`seconds` is the running time, not the wait: well under the time it was held",
+          lambda: c["seconds"] < c["paused_s"] and c["wall_s"] >= c["paused_s"])
+
+    # -- J3: a job in the queue holds it the same way (a lease is not the only marker) ------------------------------------------
+    repo = lab.repo("yield_job")
+    lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
+    stamp = lab.base / "j3_stamp.txt"
+    queue_job(repo, "job_a")
+    proc, before = start_land(land_py, repo, "swarm/lane-x/z900", "--no-ci", "--probe", f'{{python}} tools/ops/stamp.py "{stamp}"', *fast)
+    time.sleep(5.0)
+    ran_early = stamp.exists()
+    clear_queue(repo)
+    code, out, rec = finish_land(proc, repo, before)
+    c = (rec or {}).get("checks", [{}])[0]
+    holds("J3", "a queued job holds the check as a lease does (nothing ran for 5 s; then green; the job is named)",
+          lambda: not ran_early and code == 0 and stamp.exists() and c["pauses"] == 1 and any("job queued: job_a" in r for r in c["pause_reasons"]))
+
+    # -- J4: a hold in the middle of a run does not use up the timeout ----------------------------------------------------------
+    repo = lab.repo("yield_clock")
+    lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
+    span = lab.base / "j4"
+    span.mkdir()
+    proc, before = start_land(land_py, repo, "swarm/lane-x/z900", "--no-ci", "--probe", f'{{python}} tools/ops/span.py "{span}" 2.5',
+                              "--timeout", "4", *fast)
+    started = wait_for(lambda: (span / "started").exists(), timeout=60)
+    time.sleep(0.4)
+    put_lease(repo, os.getpid())
+    time.sleep(6.0)                                                 # longer than the whole 4 s budget, all of it spent held
+    drop_lease(repo)
+    code, out, rec = finish_land(proc, repo, before)
+    c = (rec or {}).get("checks", [{}])[0]
+    holds("J4a", "held 6 s in the middle of a run against --timeout 4: the check still finishes, exit 0, not timed out (the hold is not running time)",
+          lambda: started and code == 0 and c["exit"] == 0 and c["timed_out"] is False and (span / "ended").exists())
+    holds("J4b", "wall time over 6 s, held at least 5 s, ran under 4 s",
+          lambda: c["wall_s"] > 6.0 and c["paused_s"] >= 5.0 and c["seconds"] < 4.0)
+
+    # -- J5: a check past its running budget is still killed, and the hold is not counted against it ------------------------
+    repo = lab.repo("yield_budget")
+    base = tips(repo)
+    lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
+    span = lab.base / "j5"
+    span.mkdir()
+    proc, before = start_land(land_py, repo, "swarm/lane-x/z900", "--no-ci", "--probe", f'{{python}} tools/ops/span.py "{span}" 40',
+                              "--timeout", "3", "--land", *fast)
+    started = wait_for(lambda: (span / "started").exists(), timeout=60)
+    time.sleep(0.5)
+    put_lease(repo, os.getpid())
+    time.sleep(4.0)
+    t_released = time.monotonic()
+    drop_lease(repo)
+    code, out, rec = finish_land(proc, repo, before, timeout=60)
+    took_after_release = time.monotonic() - t_released
+    c = (rec or {}).get("checks", [{}])[0]
+    time.sleep(1.0)
+    holds("J5a", "a check that runs past --timeout 3 is killed although it was held 4 s of its wall time: timed_out, red, main unmoved",
+          lambda: started and code == 1 and c["timed_out"] is True and rec["verdict"] == "red" and tips(repo) == base and c["paused_s"] >= 3.0)
+    holds("J5b", "it was given its 3 running seconds, not 3 wall seconds: ran about 3 s (2.5 to 6), and the hold is the rest of the wall time",
+          lambda: 2.5 <= c["seconds"] <= 6.0 and c["wall_s"] - c["seconds"] >= 3.0 and took_after_release < 30)
+    holds("J5c", "the killed check's process tree is gone (it never reached its `ended` marker) and no worktree is left",
+          lambda: not (span / "ended").exists() and only_main_worktree(repo))
+
+    # -- J6: a queue that never clears ends the run as an error, not as a red slice --------------------------------------------
+    repo = lab.repo("yield_stuck")
+    base = tips(repo)
+    lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
+    m1, m2 = lab.base / "j6_one.txt", lab.base / "j6_two.txt"
+    put_lease(repo, os.getpid())
+    t0 = time.monotonic()
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", "--no-ci", "--probe", f'{{python}} tools/ops/stamp.py "{m1}"',
+                              "--probe", f'{{python}} tools/ops/stamp.py "{m2}"', "--yield-max-wait", "2", "--land", *fast, timeout=60.0)
+    took = time.monotonic() - t0
+    drop_lease(repo)
+    holds("J6a", "--yield-max-wait 2 against a lease nobody releases: exit 2, verdict error, nothing landed, nothing ran, within seconds",
+          lambda: code == 2 and rec["verdict"] == "error" and tips(repo) == base and not m1.exists() and not m2.exists() and took < 60)
+    holds("J6b", "the first check is marked yield_expired (exit 124, held about 2 s) and the second was not run at all",
+          lambda: len(rec["checks"]) == 1 and rec["checks"][0].get("yield_expired") is True and rec["checks"][0]["exit"] == 124
+          and rec["checks"][0]["paused_s"] >= 1.5)
+    holds("J6c", "the verdict says what happened and what to do: names the check and --yield-max-wait, says nothing was verified, run it again; no worktree left",
+          lambda: "probe-1" in rec["reason"] and "--yield-max-wait" in rec["reason"] and "nothing was verified" in rec["reason"]
+          and "run it again" in rec["reason"] and only_main_worktree(repo))
+
+    # -- J7: --no-yield, --yield-temp, a stale lease ---------------------------------------------------------------------------
+    repo = lab.repo("yield_optout")
+    lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
+    stamp = lab.base / "j7_stamp.txt"
+    put_lease(repo, os.getpid())
+    t0 = time.monotonic()
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", "--no-ci", "--probe", f'{{python}} tools/ops/stamp.py "{stamp}"', "--no-yield",
+                              timeout=60.0)
+    took = time.monotonic() - t0
+    c = (rec or {}).get("checks", [{}])[0]
+    holds("J7a", "--no-yield beside a live lease: the check runs at once, the receipt says enabled False, and the check carries no pause keys",
+          lambda: code == 0 and stamp.exists() and took < 30 and rec["yield"] == {"enabled": False} and "pauses" not in c and "paused_s" not in c)
+    stamp.unlink()
+    elsewhere = lab.base / "j7_other_queue"
+    elsewhere.mkdir()
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", "--no-ci", "--probe", f'{{python}} tools/ops/stamp.py "{stamp}"',
+                              "--yield-temp", str(elsewhere), timeout=60.0)
+    holds("J7b", "--yield-temp names the queue to watch: the lease in the repository's Temp/ is not looked at, the check is not held",
+          lambda: code == 0 and stamp.exists() and same_path(rec["yield"]["temp"], elsewhere) and rec["checks"][0]["pauses"] == 0)
+    drop_lease(repo)
+    stamp.unlink()
+    put_lease(repo, dead_pid())
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", "--no-ci", "--probe", f'{{python}} tools/ops/stamp.py "{stamp}"', timeout=60.0)
+    holds("J7c", "a stale lease (its holder is gone) is not a job: nothing was held",
+          lambda: code == 0 and stamp.exists() and rec["checks"][0]["pauses"] == 0 and rec["yield"]["pauses"] == 0)
+    drop_lease(repo)
+
+    # -- J8: without psutil the runner refuses; it does not run unguarded ------------------------------------------------------
+    repo = lab.repo("yield_no_psutil")
+    base = tips(repo)
+    lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
+    stub = lab.base / "stub_no_psutil"
+    stub.mkdir(exist_ok=True)
+    (stub / "psutil.py").write_text("raise ImportError('blocked by the probe')\n", encoding="utf-8")
+    env = dict(os.environ, PYTHONPATH=str(stub))
+    stamp = lab.base / "j8_stamp.txt"
+    proc, before = start_land(land_py, repo, "swarm/lane-x/z900", "--no-ci", "--probe", f'{{python}} tools/ops/stamp.py "{stamp}"', "--land", env=env)
+    code, out, rec = finish_land(proc, repo, before)
+    holds("J8a", "psutil not importable: exit 2 before anything is cut, the message names psutil and --no-yield, the check did not run, main unmoved",
+          lambda: code == 2 and rec is None and "psutil" in out and "--no-yield" in out and not stamp.exists()
+          and only_main_worktree(repo) and tips(repo) == base)
+    proc, before = start_land(land_py, repo, "swarm/lane-x/z900", "--no-ci", "--probe", f'{{python}} tools/ops/stamp.py "{stamp}"', "--no-yield", env=env)
+    code, out, rec = finish_land(proc, repo, before)
+    holds("J8b", "...and with --no-yield the same interpreter runs the checks (the guard is the only thing that needs psutil), the receipt says enabled False",
+          lambda: code == 0 and stamp.exists() and rec["yield"] == {"enabled": False})
+
+
 # ------------------------------------------------------------------------------------------------- K: the worktree and the interpreter
 def same_path(a, b) -> bool:
     return os.path.normcase(os.path.abspath(str(a))) == os.path.normcase(os.path.abspath(str(b)))
@@ -911,7 +1159,7 @@ def main() -> int:
     lab = Lab(run_dir)
     only = set(args.only.upper())
     for tag, fn in (("A", group_a), ("B", group_b), ("C", group_c), ("D", group_d), ("E", group_e), ("F", group_f),
-                    ("G", group_g), ("H", group_h), ("I", group_i), ("K", group_k)):
+                    ("G", group_g), ("H", group_h), ("I", group_i), ("J", group_j), ("K", group_k)):
         if only and tag not in only:
             continue
         try:

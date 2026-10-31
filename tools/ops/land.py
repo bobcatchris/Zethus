@@ -40,6 +40,14 @@ What it does, in order, and why each step exists:
    (Z-233). A check that dies on a missing module, an ImportError or a module without the attribute it calls says so in
    the verdict line, with the interpreter named, so the first reading is the interpreter and not the slice. Host and CPU
    only: device-bound checks belong to the GPU job daemon, not to a landing.
+   Every check also runs held back while the GPU queue is busy (Z-228, `gpu_yield.py`): a live lease in `Temp/gpu.lock` or a job
+   in `Temp/gpu_jobs/pending/` of the repository's shared checkout freezes the check's whole process tree until both are gone,
+   because a measured GPU run is void for level claims when anything else works on the host inside its window (Argon msg-046).
+   `--timeout` counts the seconds a check ran, not the seconds it was held. Each check records `pauses` and `paused_s` (and
+   `pause_reasons` when it was held), the receipt's `yield` block the totals. `--yield-max-wait SECONDS` (default 7200) bounds
+   how long one check may be held in all: past it the check is stopped, the rest are not run and the verdict is `error` (exit 2),
+   because nothing was verified; run it again when the lease is released. `--no-yield` runs unguarded (the receipt says
+   `enabled: false`); without psutil the runner refuses (exit 2) and names `--no-yield`, it never goes unguarded silently.
 6. With `--land`: `main` has not moved since step 1 (or has moved only through documentation, in which case the head
    is replayed once more on the new tip, the same rule as step 2; a move through code that touches none of the slice's
    paths is replayed too, and then the checks run AGAIN on the replayed head, a new round, at most `--max-rounds` rounds in
@@ -332,27 +340,58 @@ def kill_tree(pid: int) -> None:
             pass
 
 
-def run_check(name: str, cmd: str, cwd: Path, timeout_s: float, env: dict, python: str | None = None) -> dict:
+def load_gpu_yield():
+    """The Z-228 module from this file's own directory: (module, None), or (None, why) when it cannot guard (a copy of this file
+    away from tools/ops has no gpu_yield.py; an interpreter without psutil cannot suspend a process tree)."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        import gpu_yield
+    except ImportError as exc:
+        return None, f"gpu_yield.py cannot be imported ({exc})"
+    if gpu_yield.psutil is None:
+        return None, "psutil is not installed in this interpreter"
+    return gpu_yield, None
+
+
+def run_check(name: str, cmd: str, cwd: Path, timeout_s: float, env: dict, python: str | None = None, gate: dict | None = None) -> dict:
+    """One check. With a `gate` (Z-228: {"module", "temp", "poll", "max_wait", "log"}) the command is held back while the GPU queue is busy and
+    `timeout_s` counts the seconds it ran; `seconds` is then the running time and `wall_s`, `pauses`, `paused_s` say the rest."""
     started = time.monotonic()
     expanded = expand(cmd, python)
     argv = expanded if os.name == "nt" else shlex.split(expanded)
     result = {"name": name, "cmd": cmd, "exit": None, "timed_out": False, "seconds": 0.0, "tail": []}
-    try:
-        proc = subprocess.Popen(argv, cwd=str(cwd), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, encoding="utf-8", errors="replace",
-                                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-    except OSError as exc:
-        result["tail"] = [f"could not start: {exc}"]
+    popen_kw = dict(cwd=str(cwd), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                    creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+    if gate is not None:
+        held = gate["module"].run_held(argv, temp=gate["temp"], poll=gate["poll"], max_wait=gate["max_wait"], timeout_s=timeout_s,
+                                       log=gate.get("log"), **popen_kw)
+        out = held["stdout"]
+        result.update(exit=held["exit"], timed_out=held["timed_out"], seconds=held["seconds"], wall_s=held["wall_s"],
+                      pauses=held["pauses"], paused_s=held["paused_s"])
+        if held["reasons"]:
+            result["pause_reasons"] = held["reasons"]
+        if held["expired"]:
+            result["yield_expired"] = True
+        if not held["started"]:
+            result["tail"] = [f"could not start: {held['error']}"]
+            return result
+    else:
+        try:
+            proc = subprocess.Popen(argv, **popen_kw)
+        except OSError as exc:
+            result["tail"] = [f"could not start: {exc}"]
+            result["seconds"] = round(time.monotonic() - started, 2)
+            return result
+        try:
+            out, _ = proc.communicate(timeout=timeout_s)
+            result["exit"] = proc.returncode
+        except subprocess.TimeoutExpired:
+            kill_tree(proc.pid)
+            out, _ = proc.communicate()
+            result["timed_out"] = True
         result["seconds"] = round(time.monotonic() - started, 2)
-        return result
-    try:
-        out, _ = proc.communicate(timeout=timeout_s)
-        result["exit"] = proc.returncode
-    except subprocess.TimeoutExpired:
-        kill_tree(proc.pid)
-        out, _ = proc.communicate()
-        result["timed_out"] = True
-    result["seconds"] = round(time.monotonic() - started, 2)
     lines = [ln.rstrip() for ln in (out or "").splitlines() if ln.strip()]
     result["tail"] = lines[-TAIL_LINES:]
     if not check_ok(result):
@@ -452,6 +491,23 @@ def land(args: argparse.Namespace) -> int:
     receipt["python"] = {"path": py_path, "source": py_source, "version": py_info["version"],
                          "packages": py_info.get("packages") or {}}
     print(f"[python] {python_label(py_path, py_info)} ({py_source})")
+
+    # the GPU queue guard (Z-228): every check is held back while a lease or a job exists, unless the run opted out
+    gate: dict | None = None
+    if args.no_yield:
+        receipt["yield"] = {"enabled": False}
+    else:
+        gy, why = load_gpu_yield()
+        if gy is None:
+            return finish("error", f"the GPU queue guard cannot run: {why}. A landing is CPU-heavy work and the quiet window is enforced "
+                                   "for it (Z-228); install psutil for this interpreter, or pass --no-yield to run the checks unguarded "
+                                   "(the receipt says so)", 2, write=False)
+        queue_temp = Path(args.yield_temp) if args.yield_temp else gy.shared_temp(repo)
+        gate = {"module": gy, "temp": queue_temp, "poll": args.yield_poll, "max_wait": args.yield_max_wait,
+                "log": lambda msg: print(f"[yield] {datetime.now().strftime('%H:%M:%S')} {msg}", flush=True)}
+        receipt["yield"] = {"enabled": True, "temp": str(queue_temp), "poll_s": args.yield_poll, "max_wait_s": args.yield_max_wait,
+                            "pauses": 0, "paused_s": 0.0}
+        print(f"[yield] checks are held while {queue_temp} holds a lease or a queued job (--no-yield opts out)")
 
     head = resolve_commit(repo, args.branch)
     main_tip = resolve_commit(repo, main_ref)
@@ -583,13 +639,19 @@ def land(args: argparse.Namespace) -> int:
                 plan.append((f"probe-{idx}", probe))
             for check_name, cmd in plan:
                 print(f"[run] {check_name}: {cmd}")
-                result = run_check(check_name, cmd, worktree, args.timeout, env, py_path)
+                result = run_check(check_name, cmd, worktree, args.timeout, env, py_path, gate)
                 receipt["checks"].append(result)
+                if gate is not None:
+                    receipt["yield"]["pauses"] += result.get("pauses", 0)
+                    receipt["yield"]["paused_s"] = round(receipt["yield"]["paused_s"] + result.get("paused_s", 0.0), 2)
+                held_note = (f" (held {result['paused_s']} s by the GPU queue, {result['pauses']} time(s))" if result.get("pauses") else "")
                 print(f"[{'OK' if check_ok(result) else 'FAIL'}] {check_name} exit={result['exit']} "
-                      f"{'TIMED OUT ' if result['timed_out'] else ''}{result['seconds']} s")
+                      f"{'TIMED OUT ' if result['timed_out'] else ''}{result['seconds']} s{held_note}")
                 if result.get("interpreter_failure"):
                     print(f"[hint] {check_name} died on `{result['interpreter_failure']}`: read that as the interpreter "
                           f"({python_label(py_path, py_info)}) before the slice")
+                if result.get("yield_expired"):
+                    break                                    # the queue is stuck: every later check would be held as long again
                 if not check_ok(result) and args.fail_fast:
                     break
         finally:
@@ -597,6 +659,12 @@ def land(args: argparse.Namespace) -> int:
                 drop_worktree(repo, worktree)
                 receipt["worktree_removed"] = not worktree.exists()
 
+        stuck = next((c for c in receipt["checks"] if c.get("yield_expired")), None)
+        if stuck is not None:                            # Z-228: held for --yield-max-wait and stopped; nothing was judged, so nothing is red
+            return finish("error", f"the GPU queue held {stuck['name']} for {stuck['paused_s']:.0f} s "
+                                   f"({'; '.join(stuck.get('pause_reasons') or ['busy'])}) and --yield-max-wait {args.yield_max_wait:.0f} "
+                                   "ran out: the check was stopped, the rest were not run, nothing was verified; run it again when "
+                                   "the lease is released", 2)
         failed = [c for c in receipt["checks"] if not check_ok(c)]
         if failed:
             names = ", ".join(c["name"] + (" (timed out)" if c["timed_out"] else f" (exit {c['exit']})") for c in failed)
@@ -710,7 +778,15 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
                                                                       "since Z-233")
     ap.add_argument("--no-link-node-modules", action="store_true", help="link frontend/node_modules only when the slice touches "
                                                                          "frontend/ (the rule before Z-233)")
-    ap.add_argument("--timeout", type=float, default=900.0, help="seconds per check (default 900)")
+    ap.add_argument("--timeout", type=float, default=900.0, help="seconds per check (default 900); the seconds a check was held back by "
+                                                                  "the GPU queue do not count (Z-228)")
+    ap.add_argument("--no-yield", action="store_true", help="run the checks without the GPU queue guard (Z-228: by default a live lease or a "
+                                                             "queued job freezes the check's process tree until both are gone)")
+    ap.add_argument("--yield-max-wait", type=float, default=7200.0, metavar="SECONDS",
+                    help="the most seconds one check may be held in all; past it the check is stopped and the verdict is an error (default 7200)")
+    ap.add_argument("--yield-poll", type=float, default=1.0, metavar="SECONDS", help="seconds between looks at the lease and the queue (default 1)")
+    ap.add_argument("--yield-temp", default=None, help="the directory holding gpu.lock and gpu_jobs/ (default: Temp/ of the checkout --repo "
+                                                        "belongs to, or $ZETHUS_GPU_TEMP)")
     ap.add_argument("--main", default="main")
     ap.add_argument("--repo", default=str(DEFAULT_REPO))
     ap.add_argument("--work-root", default=None, help="where verification worktrees are cut (default Temp/worktrees/_land)")
