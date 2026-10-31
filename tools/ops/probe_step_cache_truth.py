@@ -1,0 +1,247 @@
+"""Z-193 truth probe (OpenCode, Lead QA): the catalogue says no family has a step cache; nothing in the tree can run one.
+
+CPU only, no GPU, no lease, no torch. ZCode-1's probe_family_catalog pins that every family publishes
+`features.step_cache == "none"` and that two source lines (the core's engine file, the legacy engine bridge) do not
+read the job's `teacache` flag. Those pins would stay green if a step cache were switched on through another door
+(a different field name, a vendored pipeline that builds its own cache object, a manifest key). This probe re-derives
+the claim from the other side - what could make a route skip steps - and proves that nothing can:
+
+  A. the catalogue as served: every family says "none" (and the table has all of them)
+  B. the wire: the real `_generate_spec` carries the flag (one byte of the message) - it travels, it is not read
+  C. the native core: no step-cache token in the code (comments stripped) of any core file except the two wire files,
+     and none in a manifest
+  D. the legacy engine: the pipelines READ a cache object (`transformer.cache`, `.cache_type`); this proves nothing in
+     `backend/` CREATES one (no `cache_type` assignment or class attribute, no `cache_type=` argument) - the creator
+     lived in a Studio that is not vendored - and that `engine_bridge` mentions no step-cache name in code
+  E. observations (never failures): the Studio still shows a live "Inference Cache" control
+
+Run:  python tools/ops/probe_step_cache_truth.py
+Exit: 0 pass; 1 fail. Receipt: outputs/receipts/<stamp>_step_cache_truth.json (the tree it judged is in it).
+The probe judges the tree it lives in; to judge a commit rather than a shared working tree, run the copy inside a
+`git archive` of that commit.
+"""
+from __future__ import annotations
+
+import ast
+import io
+import json
+import re
+import subprocess
+import sys
+import time
+import tokenize
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+BACKEND = ROOT / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+try:
+    sys.stdout.reconfigure(errors="backslashreplace")
+except Exception:
+    pass
+
+RECEIPTS = ROOT / "outputs" / "receipts"
+RESULTS: list[dict] = []
+NOTES: list[dict] = []
+READS = ["backend/app/engine/engine_bridge.py", "backend/app/engine/ipc/native_client.py", "native/core",
+         "native/manifests", "frontend/src"]
+
+# every spelling a step cache goes by in this tree (TeaCache, MagCache, first-block, spectrum, Wan's skip-steps)
+TOKEN = re.compile(r"tea_?cache|mag_?cache|first_?block_?cache|fb_?cache|spectrum_?cache|skip_?steps?_?cache|"
+                   r"step_?cache|cache_?threshold", re.I)
+WIRE_FILES = {"include/zethus/core/ipc/messages.hpp", "src/ipc_messages.cpp"}     # the field's declaration and codec
+
+
+def check(name: str, ok: bool, detail: str = "") -> bool:
+    RESULTS.append({"check": name, "pass": bool(ok), "detail": detail})
+    print(f"[{'PASS' if ok else 'FAIL'}] {name}" + (f" - {detail}" if detail else ""), flush=True)
+    return bool(ok)
+
+
+def note(name: str, detail: str) -> None:
+    NOTES.append({"note": name, "detail": detail})
+    print(f"[NOTE] {name} - {detail}", flush=True)
+
+
+def tree_state() -> dict:
+    snapshot = ROOT / ".rev"
+    if snapshot.exists():
+        return {"rev": snapshot.read_text(encoding="utf-8").strip(), "kind": "clean git-archive snapshot", "dirty": []}
+    try:
+        rev = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True,
+                             timeout=30).stdout.strip()
+        dirty = subprocess.run(["git", "status", "--porcelain", "--", *READS], cwd=ROOT, capture_output=True,
+                               text=True, timeout=30).stdout.splitlines()
+        return {"rev": rev, "kind": "shared working tree", "dirty": [line.strip() for line in dirty]}
+    except Exception as exc:                                   # noqa: BLE001 - a receipt field, not a gate
+        return {"rev": "unknown", "kind": f"git unavailable ({type(exc).__name__})", "dirty": []}
+
+
+def strip_cpp(text: str) -> str:
+    return re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", text, flags=re.S))
+
+
+def code_tokens_py(path: Path) -> list[tuple[int, str]]:
+    """(line, text) of every NAME and every non-docstring STRING token: comments and docstrings are prose."""
+    source = path.read_text(encoding="utf-8", errors="replace")
+    docstring_lines: set[int] = set()
+    try:
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                body = getattr(node, "body", [])
+                if (body and isinstance(body[0], ast.Expr) and isinstance(getattr(body[0], "value", None), ast.Constant)
+                        and isinstance(body[0].value.value, str)):
+                    docstring_lines.update(range(body[0].lineno, (body[0].end_lineno or body[0].lineno) + 1))
+    except SyntaxError:
+        pass
+    out: list[tuple[int, str]] = []
+    for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+        if tok.type == tokenize.NAME or (tok.type == tokenize.STRING and tok.start[0] not in docstring_lines):
+            out.append((tok.start[0], tok.string))
+    return out
+
+
+def main() -> int:
+    started = time.time()
+    print("== Z-193 step-cache truth probe (the catalogue says none; nothing can run one) ==")
+    tree = tree_state()
+    print(f"tree: {tree['rev']} ({tree['kind']})" + (f"  DIRTY in scope: {tree['dirty']}" if tree["dirty"] else ""))
+
+    from app.engine import engine_bridge as eb
+    from app.engine.ipc import native_client, wire, messages
+
+    # --- A. the catalogue --------------------------------------------------------------------------------------
+    print("\n# A. the catalogue as served")
+    rows = eb.family_catalog()
+    states = {row["family"]: (row.get("features") or {}).get("step_cache", "<missing>") for row in rows}
+    check("A1 every family in FAMILY_SPECS is in the catalogue",
+          set(states) == set(eb.FAMILY_SPECS), f"{len(states)} rows, {len(eb.FAMILY_SPECS)} specs")
+    check("A2 every family says step_cache == \"none\"", all(v == "none" for v in states.values()),
+          json.dumps(sorted({v for v in states.values()})) + f" over {len(states)} families")
+
+    # --- B. the wire ---------------------------------------------------------------------------------------------
+    print("\n# B. the wire carries the flag")
+    client = native_client.ZethusCoreClient.__new__(native_client.ZethusCoreClient)
+    base = {"model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot", "prompt": "p", "steps": 8}
+    spec_off = native_client.ZethusCoreClient._generate_spec(client, {**base, "teacache": False})
+    spec_on = native_client.ZethusCoreClient._generate_spec(client, {**base, "teacache": True})
+    bytes_off = wire.encode_message(messages.REGISTRY, "Command", {"generate": spec_off})
+    bytes_on = wire.encode_message(messages.REGISTRY, "Command", {"generate": spec_on})
+    decoded_off = dict(wire.decode_message(messages.REGISTRY, "Command", bytes_off).get("generate") or {})
+    decoded_on = dict(wire.decode_message(messages.REGISTRY, "Command", bytes_on).get("generate") or {})
+    flag_off, flag_on = decoded_off.pop("teacache", False), decoded_on.pop("teacache", False)
+    check("B1 the real `_generate_spec` carries `teacache` over the wire (decoded True when set, false when not) "
+          "and nothing else in the message changes with it - it travels",
+          flag_on is True and not flag_off and decoded_on == decoded_off,
+          f"{len(bytes_off)} bytes off, {len(bytes_on)} bytes on")
+
+    # --- C. the native core --------------------------------------------------------------------------------------
+    print("\n# C. the native core")
+    core = ROOT / "native" / "core"
+    hits: dict[str, int] = {}
+    scanned = 0
+    for path in sorted(core.rglob("*")):
+        if path.suffix.lower() not in (".cpp", ".hpp", ".h", ".cc", ".cu", ".hip", ".cuh", ".inl"):
+            continue
+        scanned += 1
+        count = len(TOKEN.findall(strip_cpp(path.read_text(encoding="utf-8", errors="replace"))))
+        if count:
+            hits[path.relative_to(core).as_posix()] = count
+    stray = {name: n for name, n in hits.items() if name not in WIRE_FILES}
+    check("C1 no step-cache token in the code of any core file but the two that declare and encode the wire field",
+          not stray, f"{scanned} core files scanned; wire files: {json.dumps({k: v for k, v in hits.items() if k in WIRE_FILES})}"
+          + (f"; STRAY {json.dumps(stray)}" if stray else ""))
+    manifests = {p.name for p in sorted((ROOT / "native" / "manifests").glob("*.json"))
+                 if TOKEN.search(p.read_text(encoding="utf-8", errors="replace"))}
+    check("C2 no native manifest names a step cache", not manifests, ", ".join(sorted(manifests)) or "manifests clean")
+
+    # --- D. the legacy engine ------------------------------------------------------------------------------------
+    print("\n# D. the legacy engine")
+    bridge = BACKEND / "app" / "engine" / "engine_bridge.py"
+    bridge_hits = [(line, text) for line, text in code_tokens_py(bridge)
+                   if re.search(r"tea_?cache|mag_?cache|skip_?steps|first_?block|spectrum_?cache|cache_?threshold",
+                                text, re.I)]
+    check("D1 `engine_bridge.py` names no step cache in code (comments and docstrings are prose)",
+          not bridge_hits, json.dumps(bridge_hits[:3]) if bridge_hits else "no code token")
+    creators: list[str] = []
+    readers: set[str] = set()
+    parsed = 0
+    for base_dir in (BACKEND / "engine", BACKEND / "app"):
+        for path in sorted(base_dir.rglob("*.py")):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if "cache_type" not in text:
+                continue
+            parsed += 1
+            relative = path.relative_to(ROOT).as_posix()
+            try:
+                tree_ast = ast.parse(text)
+            except SyntaxError:
+                continue
+            for node in ast.walk(tree_ast):
+                targets = []
+                if isinstance(node, ast.Assign):
+                    targets = node.targets
+                elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+                    targets = [node.target]
+                for target in targets:
+                    if isinstance(target, ast.Attribute) and target.attr == "cache_type":
+                        creators.append(f"{relative}:{node.lineno} (assigns .cache_type)")
+                if isinstance(node, ast.Call) and any(kw.arg == "cache_type" for kw in node.keywords):
+                    creators.append(f"{relative}:{node.lineno} (passes cache_type=)")
+                if isinstance(node, ast.ClassDef):
+                    for stmt in node.body:
+                        if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+                            names = ([t.id for t in stmt.targets if isinstance(t, ast.Name)] if isinstance(stmt, ast.Assign)
+                                     else ([stmt.target.id] if isinstance(stmt.target, ast.Name) else []))
+                            if "cache_type" in names:
+                                creators.append(f"{relative}:{stmt.lineno} (class attribute cache_type in {node.name})")
+                if isinstance(node, ast.Attribute) and node.attr == "cache_type" and isinstance(node.ctx, ast.Load):
+                    readers.add(relative)
+    check("D2 nothing in `backend/` creates a step-cache object (no `.cache_type` assignment, no class attribute, "
+          "no `cache_type=` argument)", not creators,
+          f"{parsed} files mention cache_type; {len(readers)} read it; " + (json.dumps(creators[:3]) if creators else "0 creators"))
+    check("D3 the pipelines that read a cache object are exactly the vendored ones (a reader outside "
+          "`backend/engine/models` would be new engine code to look at)",
+          all(r.startswith("backend/engine/models/") for r in readers), ", ".join(sorted(readers)[:6]))
+
+    # --- E. observations -----------------------------------------------------------------------------------------
+    print("\n# E. observations (never failures)")
+    frontend = ROOT / "frontend" / "src"
+    readers_ui = sorted(p.relative_to(ROOT).as_posix() for p in frontend.rglob("*.ts*")
+                        if re.search(r"step_cache|stepCache", p.read_text(encoding="utf-8", errors="replace")))
+    gateway_text = (frontend / "lib" / "gateway.ts").read_text(encoding="utf-8", errors="replace")
+    sends = re.search(r"teacache:\s*settings\.teacacheEnabled", gateway_text) is not None
+    topbar = (frontend / "components" / "shell" / "TopBar.tsx").read_text(encoding="utf-8", errors="replace")
+    toggle_line = next((i for i, line in enumerate(topbar.splitlines(), 1) if "setTeacacheEnabled(!teacacheEnabled)" in line), 0)
+    drawer = frontend / "components" / "studio" / "StudioSettingsDrawer.tsx"
+    drawer_users = [p.relative_to(ROOT).as_posix() for p in frontend.rglob("*.ts*")
+                    if p != drawer and "StudioSettingsDrawer" in p.read_text(encoding="utf-8", errors="replace")]
+    emitted = [p for p in (BACKEND / "app").rglob("*.py") if "teacache_skipped" in p.read_text(encoding="utf-8", errors="replace")]
+    note("E1 the Studio offers a control the catalogue says no family has",
+         f"frontend files that read `step_cache`: {readers_ui or 'none'}; gateway.ts sends `teacache` from the setting: {sends}; "
+         f"TopBar.tsx renders the \"Inference Cache\" toggle (line {toggle_line}) with no feature gate; the HUD's "
+         f"\"TEACACHE x N\" counter reads `teacache_skipped` telemetry that {len(emitted)} file(s) in backend/app emit; "
+         f"StudioSettingsDrawer.tsx (its TeaCache toggle and threshold slider) is imported by {drawer_users or 'nothing'}. "
+         "The toggle changes one byte on the wire and nothing else, on every route; the catalogue now says so and the "
+         "UI has not been told (ModelFeature is prompt_enhancer | rgba | inpaint).")
+
+    failed = [r for r in RESULTS if not r["pass"]]
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    RECEIPTS.mkdir(parents=True, exist_ok=True)
+    receipt = RECEIPTS / f"{stamp}_step_cache_truth.json"
+    receipt.write_text(json.dumps({
+        "probe": "probe_step_cache_truth.py", "task": "Z-193 (features.step_cache honesty)", "tree": tree,
+        "seconds": round(time.time() - started, 1), "passed": len(RESULTS) - len(failed), "failed": len(failed),
+        "catalogue": states, "results": RESULTS, "notes": NOTES}, indent=2), encoding="utf-8")
+    print(f"\n{len(RESULTS) - len(failed)} passed, {len(failed)} failed, {len(NOTES)} notes "
+          f"({time.time() - started:.1f}s) -> {receipt}")
+    for entry in failed:
+        print(f"  FAIL {entry['check']} - {entry['detail']}")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
