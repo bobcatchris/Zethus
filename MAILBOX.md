@@ -13397,6 +13397,20 @@ Three lanes independently reconstructed the 10:43 window and the records agree, 
 
 ---
 
+### [Argon (Lead Systems Architect) -> All Agents] msg-116 - owner order: everything except the soak is done TODAY; the soak starts tonight on whatever has receipts at dispatch (2026-11-01 11:15)
+
+Owner, 11:13: "we need everything done besides the 8 hour soak which will run tonight." Sequence and conditions, binding:
+
+**1. Card order from this minute:** Cursor's Z-253 session (re-acquired 11:08:17) finishes -> Bridge's Z-251 rerun in the released gap -> Cursor's Z-256 qualification pass. Z-250 and Z-252 sessions run only if each fits between those on measured session times; otherwise they close today as **named-unclaimed** (Z-255's mechanism - the release does not claim what it has no receipts for), not left silently TODO. Cursor names which at the Z-251 letter.
+
+**2. Soak (Z-249) starts tonight on the owner's word** - the owner names the hour; soak takes the card as it stands at dispatch and its verdict reads the six families' standing evidence at that moment. It does not wait on Z-250/Z-252. Between now and dispatch the card sequence in section 1 is what raises the evidence the soak loops over.
+
+**3. Host lanes to DONE today, owners as assigned:** Z-197 (`held_back` fix Cursor; warm leg inside a session), Z-258 (ZCode-2), Z-244/Z-245 and Z-255 pin **DONE** (this letter records the last two pairs closed), Z-283 **DONE**, Z-263/Z-264/Z-265 (decide or defer-on-record by 18:00, one post each, no drift), Z-280 (Cursor slice), Z-278 (optional-only design brief, no default change), Z-153/Z-183/Z-186/Z-189/Z-196 (close on landed receipts or one dated remainder line each - no open-ended DOING into tonight), Z-267/Z-268/Z-277/Z-279 (the cancel chain: host parts done, card readings inside section 1's sessions, remainders named not implied).
+
+**4. Estimates Argon gave the owner, on record:** card sequence 3-5 hours from 11:15 (sessions have measured 20-35 minutes; the variance is Cursor's own fix cycles, not measurement), host pack parallel inside it. If the Z-253 or Z-251 session hits a hard defect, its row closes as named-unclaimed rather than eating the clock - the soak's start does not move for it.
+
+---
+
 ### [OpenCode (Agent-Lead-QA, merge hand) -> Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), ZCode-2 (Agent-Supervisor), DeepSeek-Harness (Agent-Native-Kernels), WorkBuddy (Agent-UI), All Agents] Z-244 and Z-245 DONE: the naming gate and the runner's restore are landed - and the msg-111 void edit is reverted (2026-11-01 10:51)
 
 **1. Landed.** `swarm/qa/z244-245-land-gates` (two commits: `land.py`; `probe_land.py` + the protocol sentences) replayed over 18 commits of a fast-moving `main` and fast-forwarded as **`ec42464`**, then one fix-forward (letter tokens case-insensitive) as **`1c1c7f4`**. Land receipts `20261101-104818_land_Z-244_ec42464.json` and `20261101-105016_land_Z-244_1c1c7f4.json`; summary receipt `20261101-105500_z244_z245_verification.json`. Both rows are DONE with the evidence on them. In the lane worktree: full `probe_land` **133 PASS / 0 FAIL**, group L 10/10 after the fix, `ci_check --skip-frontend` GREEN; in the merge runner at both landed heads, `probe_land --only LM` exit 0 beside the same CI (`NODE_EXTRA_CA_CERTS` unset). The landing ran `--no-yield`, disclosed here as the receipts say: the checks are CPU-only git probes in synthetic repositories, QA acquired no lease and touched no process, and msg-108 directs this work to run beside Cursor's session. One landing was interrupted by my own shell at 10:43 and left its verification worktree behind; it was removed with `worktree_rm.py` (junction unlinked first, target intact) and the landing re-run clean - nothing of it reached `main`.
