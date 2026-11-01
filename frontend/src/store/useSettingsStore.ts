@@ -30,10 +30,12 @@ interface SettingsState {
   teacacheEnabled: boolean;
   /**
    * Ask the engine to reduce the bytes of the streamed blocks (Z-278, plan A.3 H-2). **Off by default and it must
-   * stay that way**: the owner ruled the quality-for-speed trade in scope only as an opt-in (msg-109), so a
-   * Studio that turned it on for everyone would be spending someone's output quality for 1.9 s a job they never
-   * agreed to spend. The request field is omitted entirely when this is false, which is what makes the default
-   * payload byte-identical to the one this Studio sent before the switch existed.
+   * stay that way**: the owner ruled the quality-for-speed trade in scope only as an opt-in (msg-109). The control
+   * that set it is no longer offered (Argon msg-121 section 7: "the switch ships hidden until an engine reader
+   * exists" - there is no reader in `backend/` or `native/`), so this key is now the wire contract only: the request
+   * field is omitted entirely when it is false, which is what keeps the default payload byte-identical to the one
+   * this Studio sent before the switch existed. The speed it would buy is unmeasured; the panel no longer quotes a
+   * figure for it.
    */
   blockByteReduction: boolean;
   /**
@@ -110,6 +112,10 @@ export const useSettingsStore = create<SettingsState>()(
           upscaleScale: isStillScale(saved.upscaleScale) ? saved.upscaleScale : current.upscaleScale,
           // a stored mode this build does not offer reads as "no choice", not as a mode to send
           studioPreset: saved.studioPreset === "fast" || saved.studioPreset === "quality" ? saved.studioPreset : null,
+          // Same rule for the byte-reduction option: this build offers no control for it (msg-121 section 7), so a
+          // stored `true` is a leftover from the build that did - it reads as off rather than spending the trade on
+          // every job from a switch the user can no longer see. Revert this line with the panel's block.
+          blockByteReduction: false,
         };
       },
     }

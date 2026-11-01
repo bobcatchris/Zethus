@@ -8,8 +8,10 @@
 // absent from the store entirely and once with it present and false, and compares the serialized bytes. Anything
 // other than "identical" means every job on every machine changed shape to carry an option nobody asked for.
 //
-// The switch is checked on both sides of the wire: the store's default and setter, the body's field, and the panel
-// that renders it (source-level - a checkbox needs a browser).
+// The field is checked on both sides of the wire: the store's default and merge, the body's field, and the panel
+// that must NOT render a control for it (source-level - a checkbox needs a browser). The control shipped at
+// 28b3c1e and was withdrawn by Argon msg-121 section 7 once no engine reader was found; the wire contract stays,
+// so re-offering the control is a revert of one JSX block and this probe's panel section.
 //
 // ZETHUS_PROBE_FRONTEND=<dir> points the probe at a copy of frontend/.
 import { createRequire } from "node:module";
@@ -98,7 +100,7 @@ check(
 check("the field is absent, not off-by-value", !("byte_reduction" in withField), show(Object.keys(withField).filter((k) => k.includes("byte"))));
 check("nothing else in the body moved", Object.keys(withField).length === Object.keys(withoutField).length);
 
-console.log("\n# switched on, it travels as the brief's own value");
+console.log("\n# the wire contract is intact for the day the control returns");
 useSettingsStore.setState({ blockByteReduction: true });
 const on = await send({});
 check("the field carries the brief's w4, not a boolean", on.byte_reduction === "w4", show(on.byte_reduction));
@@ -111,12 +113,23 @@ check(
 );
 useSettingsStore.setState({ blockByteReduction: false });
 
-console.log("\n# the panel offers it, off by default, with the trade named");
+console.log("\n# the panel does NOT offer it (Argon msg-121 section 7: hidden until an engine reader exists)");
+// The switch shipped at 28b3c1e and was withdrawn an hour later: `grep -rn byte_reduction backend/ native/` finds
+// no reader, so the control promised a trade nothing performed. These checks pin the withdrawal, not the control.
 const panel = fs.readFileSync(path.join(frontend, "src", "components", "shell", "HardwareSettings.tsx"), "utf8");
-check("the panel renders a switch", /aria-label="Reduce the bytes of the streamed blocks"/.test(panel) && /type="checkbox"/.test(panel));
-check("it is bound to the store, not to local state", /checked=\{blockByteReduction\}/.test(panel) && /setBlockByteReduction\(e\.target\.checked\)/.test(panel));
-check("it says it is optional and off by default", /Optional, off by default/.test(panel));
-check("it names the trade (quality for about 1.9 s a job)", /quality/.test(panel) && /1\.9 s a job/.test(panel));
+check("the panel renders no switch for it", !/Reduce the bytes of the streamed blocks/.test(panel));
+check("no control writes the store key", !/setBlockByteReduction/.test(panel));
+check("the panel no longer quotes an unmeasured speed for it", !/1\.9 s a job/.test(panel));
+
+console.log("\n# a stored value from the withdrawn control reads as off");
+// Behavioural, through the store's own merge: a Studio that was open while the switch existed may have written
+// `true` to storage, and this build offers no way to see or undo it.
+const merged = useSettingsStore.persist.getOptions().merge(
+  { blockByteReduction: true },
+  useSettingsStore.getState()
+);
+check("a stored true reads as off, not as a trade to send", merged.blockByteReduction === false, show(merged.blockByteReduction));
+check("the key still exists to be read", "blockByteReduction" in merged);
 
 console.log("\n# the gateway omits rather than sending false");
 const gateway = fs.readFileSync(path.join(frontend, "src", "lib", "gateway.ts"), "utf8");
