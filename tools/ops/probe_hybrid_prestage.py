@@ -1674,6 +1674,36 @@ def section_z197_c1() -> None:
           _json.dumps({"evicted": unbounded["evicted"]}))
     shutil.rmtree(scratch, ignore_errors=True)
 
+    # -- the cap through the real path: a seed sweep cannot grow the cache without bound ---------
+    sweep_root = ROOT / 'Temp' / 'probe_z197_sweep'
+    shutil.rmtree(sweep_root, ignore_errors=True)
+    os.environ['ZETHUS_TEXT_CACHE_MB'] = '8'          # one 6 MB entry fits, a second must push it out
+    os.environ.pop('ZETHUS_TEXT_CACHE', None)
+
+    def big_encode(job, note=None):
+        return {'text_hidden_states': np.full((8, 3840, 49), 1.0, dtype='<f4'),
+                'text_attention_mask': np.ones((8,), dtype='<f4'),
+                'prompt': job.get('prompt'), 'family': 'ltx25_distilled'}
+
+    sweep_job = {'model_id': 'ltx-2.5-22b-distilled_diffusion_model_int8_convrot',
+                 'negative_prompt': '', 'steps': 8, 'seed': 3}
+    keys = []
+    try:
+        for index in range(3):
+            out = engine_bridge.hybrid_prestage(
+                {**sweep_job, 'job_id': f'sweep_{index}', 'prompt': f'sweep prompt {index} {time.time_ns()}'},
+                emit=None, encode=big_encode, flush=lambda note=None: {}, staging_root=sweep_root)
+            keys.append(out['staging']['text_cache']['key'])
+    finally:
+        os.environ.pop('ZETHUS_TEXT_CACHE_MB', None)
+    sweep_base = sweep_root / 'Temp' / 'ipc_text_cache'
+    entries = list(sweep_base.glob('*/*'))
+    live = sum(f.stat().st_size for e in entries for f in e.iterdir() if f.is_file())
+    cap8 = 8 * 1024 * 1024
+    check('a seed sweep through the real path stays under the cap, and the entry it just wrote survives',
+          len(entries) >= 1 and live <= cap8 and (sweep_base / 'ltx25_distilled' / keys[-1]).is_dir(),
+          _json.dumps({'entries': len(entries), 'live_bytes': live, 'cap': cap8}))
+    shutil.rmtree(sweep_root, ignore_errors=True)
 
 def main() -> int:
     started = time.time()
@@ -1690,10 +1720,10 @@ def main() -> int:
     section_prestage_timing()
     section_z185_demote()
     section_z185_text_cache()
-    section_z197_c1()
     section_h3_dispatch()
     section_h3_route_components()
     section_z241_staging_release()
+    section_z197_c1()
     failed = [r for r in results if not r["pass"]]
     RECEIPTS.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
