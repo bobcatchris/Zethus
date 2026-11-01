@@ -30,8 +30,10 @@ Judged (a red makes the session FAIL; each is a way the claim would not be what 
        encoder), c3 hit it, and c1 and c3 have byte-identical latents (a hit stages the bytes an encode makes, before and after a cancel), whose
        files are on disk, match their digests, are finite and not all zero;
     6. the memory bar, every job: the judged shared spill is 0.0 MB with the accounting named and no vram_violation event; the core's OWN counters
-       were sampled and show it held the card's memory (an idle core is a third of a gigabyte), its shared memory under the 256 MiB floor (the
-       gateway's spill accounting reads the worker; the core is read here), and the peak dedicated memory within the baseline's cap;
+       were sampled and show it held the card's memory (an idle core is a third of a gigabyte), its shared memory inside the standing formula (the
+       gateway's spill accounting reads the worker; the core is read here: the larger of the runner's counter and the core's own system reading, less
+       the 256 MiB floor and the 80 MB contract bound of its pinned staging, is 0.0 - core_shared_judgement, the one bar this file holds the core to,
+       and the one the readings print their judged spill from), and the peak dedicated memory within the baseline's cap;
     7. the cancel: c2 ended cancelled on the requested step, produced no clip, and unwound within the baseline's bound (250 ms), the runner holding
        it to the same bound;
     8. the machine's CPU load and host RAM were recorded around every job;
@@ -73,7 +75,8 @@ ROOT = Path(__file__).resolve().parents[3]
 LADDER = ("build_verified", "operator_verified", "graph_verified", "e2e_verified", "memory_verified",
           "performance_qualified", "production_enabled")
 CORE_SHARED_FLOOR_MB = 256.0       # config.VRAM_SHARED_FLOOR_MB: the runtime's own share of the shared counter (AGENTS.md rule 4)
-CORE_PINNED_BOUND_MB = 80.0        # the most pinned host memory the core's own staged transfers hold: the HIP staging ring (4 x 16 MiB) and one piece in flight
+CORE_PINNED_BOUND_MB = 80.0        # the most pinned host memory the core's own staged transfers hold: the HIP staging ring (4 x 16 MiB) and one piece in flight;
+                                   # Z-268's contract bound, not a measurement (the core's device-memory line counts device allocations, not pinned bytes)
 PLAN = {"c1": "completion", "c2": "cancel", "c3": "completion"}
 CELLS = {
     "ltx25_uncensored": {
@@ -292,6 +295,52 @@ def exit_consistency(kind: str, ex: dict, runner_latency_ms) -> tuple[bool, str]
     return True, f"the free {free} ms is within the tail {tail} ms"
 
 
+# ---------------------------------------------------------------------------------------------------- the core's shared GPU memory: one bar (Z-281)
+def own_shared_peak(dev: dict | None) -> float | None:
+    """The highest shared-GPU-memory figure in the core's own device-memory timeline, the system's reading of the core's process at each phase boundary and after each
+    denoise step. None when the line carries no system reading: the platform has no reader, the plugin did not count, or the job has no line."""
+    shared = [row["os_shared_mb"] for row in (dev or {}).get("timeline") or [] if is_number(row.get("os_shared_mb"))]
+    return max(shared) if shared else None
+
+
+def core_shared_excess(peak_mb: float) -> float:
+    """The standing formula (AGENTS.md rule 4) on the core's process: the shared GPU memory it holds beyond the 256 MiB floor the runtime keeps there and the at most 80 MB of pinned
+    host memory its own staged transfers hold. The 80 MB is Z-268's contract bound, not a measurement, and every line that uses it says so. Never negative; a leg passes at exactly 0.0."""
+    return max(0.0, peak_mb - CORE_PINNED_BOUND_MB - CORE_SHARED_FLOOR_MB)
+
+
+def core_shared_judgement(core_vram: dict | None, dev: dict | None) -> dict:
+    """The one bar this file holds the core's shared GPU memory to: the leg's check and the reading's judged spill both come from here (Z-281).
+
+    Two measurements of the same process exist and neither hides the other (MAILBOX msg-096 section 4, msg-099 section 1): the runner's counter of the core, read about every 5 s
+    (`core_vram.peak_shared_mb`), and the core's own device-memory line, the system's reading taken at each phase boundary and after each denoise step. The core's own samples can
+    miss a transient: in the 21:16 window's c1 they peaked at 93.5 MB while the runner's counter read 314.7 MB between them. So the judged peak is the larger of the two, and the
+    runner's counter has to be there: without a shared figure from it the larger is unknown, and the core's own reading does not stand in alone. A line with no system reading in it
+    (an uninstrumented reading) leaves the counter the whole of it, and the 80 MB bound is named as a contract bound. `excess_mb` is the formula on the judged peak; a leg is `within`
+    only at exactly 0.0, so an excess of a hundredth of a megabyte is shown as 0.1 and never as 0.0."""
+    sampled = (core_vram or {}).get("peak_shared_mb")
+    sampled = float(sampled) if is_number(sampled) else None
+    own = own_shared_peak(dev)
+    figures = [x for x in (sampled, own) if x is not None]
+    peak = max(figures) if figures else None
+    source = None if peak is None else ("own" if own is not None and (sampled is None or own >= sampled) else "sampled")
+    raw = None if peak is None else core_shared_excess(peak)
+    shown = None if raw is None else (0.0 if raw == 0.0 else max(round(raw, 1), 0.1))
+    if peak is None:
+        basis = "the core's shared GPU memory is unread: the runner's counter carries no shared figure and the core's own line carries no system reading"
+    elif own is None:
+        basis = f"the runner's 5 s counter, {sampled:.1f} MB (the core's own line carries no system reading: an uninstrumented reading)"
+    elif sampled is None:
+        basis = (f"the core's own reading, {own:.1f} MB at its phase samples (the runner's counter carries no shared figure, and the core's own samples can miss a transient, "
+                 f"so the own reading does not stand in alone)")
+    else:
+        basis = (f"the larger of the runner's 5 s counter ({sampled:.1f} MB) and the core's own reading ({own:.1f} MB at its phase samples), {peak:.1f} MB, "
+                 f"the {'core' if source == 'own' else 'runner'}'s")
+    detail = basis if peak is None else (f"{basis}, less the {CORE_PINNED_BOUND_MB:.0f} MB contract bound (Z-268: the HIP staging ring, 4 x 16 MiB, and one piece in flight) "
+                                           f"and the {CORE_SHARED_FLOOR_MB:.0f} MiB floor: judged spill {shown:.1f} MB")
+    return {"sampled_mb": sampled, "own_mb": own, "peak_mb": peak, "source": source, "excess_mb": shown, "within": sampled is not None and raw == 0.0, "detail": detail}
+
+
 # ---------------------------------------------------------------------------------------------------- the judgement
 def judge(session: dict, legs: list[dict], baseline: dict, repo_table: dict | None, prov_table: dict | None, roots: list[Path],
           cell_key: str = "ltx25_uncensored", prov_file_sha: str | None = None, core_log: dict | None = None) -> tuple[list[tuple[str, bool, str]], dict]:
@@ -454,6 +503,7 @@ def judge(session: dict, legs: list[dict], baseline: dict, repo_table: dict | No
                   f"{stats['count']} values, {stats['nonfinite']} not finite, max |x| {stats['max_abs']:.4g}, file {actual[:12]}")
 
     # 6. the memory bar, every job
+    jobs = core_log or {}
     for leg in legs:
         r, i, res = leg["receipt"], leg["id"], result_of(leg["receipt"])
         v, cv = r.get("vram") or {}, r.get("core_vram") or {}
@@ -466,8 +516,9 @@ def judge(session: dict, legs: list[dict], baseline: dict, repo_table: dict | No
         check(f"{i}: the core's own counters were sampled and show it held the card's memory (past {cell['core_floor_mb']:.0f} MB, an idle core's few hundred)",
               isinstance(cv.get("samples"), int) and cv["samples"] >= 2 and is_number(cv.get("peak_dedicated_mb")) and cv["peak_dedicated_mb"] >= cell["core_floor_mb"],
               f"core pid {cv.get('pid')!r}, {cv.get('samples')!r} samples, peak dedicated {cv.get('peak_dedicated_mb')!r} MB")
-        check(f"{i}: the core's own shared GPU memory stayed under the {CORE_SHARED_FLOOR_MB:.0f} MiB floor (its judged spill is 0.0)",
-              is_number(cv.get("peak_shared_mb")) and cv["peak_shared_mb"] <= CORE_SHARED_FLOOR_MB, f"core peak shared {cv.get('peak_shared_mb')!r} MB")
+        shared = core_shared_judgement(cv, (jobs.get(str(r.get("job_id"))) or {}).get("device"))
+        check(f"{i}: the core's own shared GPU memory is inside the standing formula (shared - {CORE_PINNED_BOUND_MB:.0f} MB contract bound - {CORE_SHARED_FLOOR_MB:.0f} MiB floor is 0.0)",
+              shared["within"], shared["detail"])
         figures = {k: x for k, x in (("worker", v.get("peak_dedicated_mb")), ("core sampled", cv.get("peak_dedicated_mb")), ("core result", res.get("vram_dedicated_peak_mb")))
                    if is_number(x)}
         check(f"{i}: peak dedicated memory is within the baseline's cap ({cap_mb:.0f} MB) - the worker's, the core's sampled and the core's own reported peak",
@@ -503,7 +554,6 @@ def judge(session: dict, legs: list[dict], baseline: dict, repo_table: dict | No
               + f" | RAM available {before.get('available_mb')} -> {after.get('available_mb')} MB")
 
     # 9. the core's own account of each job (the Z-267 and Z-268 instruments): present, ordered, and consistent with what the runner measured around the core
-    jobs = core_log or {}
     for leg in legs:
         r, i = leg["receipt"], leg["id"]
         kind = leg["kind"] if leg["kind"] in EXIT_KEYS else "completion"
@@ -572,8 +622,10 @@ def memory_reading(dev: dict, core_vram: dict) -> dict:
 
     The split is exact to the sampling points (every phase boundary and every denoise step), not to the runner's 5 s counters."""
     rows = dev.get("timeline") or []
+    judged = core_shared_judgement(core_vram, dev)
     out = {"counted": bool(dev.get("counted")), "samples": len(rows), "plugin_peak_mb": dev.get("peak_mb"), "adapter": dev.get("adapter"), "os": False,
-           "sampled_core_peak_shared_mb": core_vram.get("peak_shared_mb"), "table": []}
+           "sampled_core_peak_shared_mb": core_vram.get("peak_shared_mb"), "judged_peak_mb": judged["peak_mb"], "judged_source": judged["source"],
+           "judged_spill_mb": judged["excess_mb"], "table": []}
     seen = [row for row in rows if "os_shared_mb" in row]
     if not seen:
         return out
@@ -595,7 +647,6 @@ def memory_reading(dev: dict, core_vram: dict) -> dict:
                local_max_mb=max(row["os_local_mb"] for row in seen), budget_min_mb=min(row["os_budget_mb"] for row in seen),
                headroom_min_mb=round(tightest["os_budget_mb"] - tightest["os_local_mb"], 1),
                headroom_min_at={"phase": tightest["phase"], "step": tightest["step"], "t": tightest["t"]},
-               judged_spill_lower_bound_mb=round(max(0.0, peak["os_shared_mb"] - CORE_SHARED_FLOOR_MB - CORE_PINNED_BOUND_MB), 1),
                table=[{"t": row["t"], "phase": row["phase"], "step": row["step"], "plugin_mb": row["live_mb"], "card_mb": row["os_local_mb"], "budget_mb": row["os_budget_mb"],
                        "shared_mb": row["os_shared_mb"], "gap_mb": round(gap(row), 1)} for row in picked])
     return out
@@ -667,7 +718,9 @@ def core_reading_lines(cr: dict) -> list[str]:
             continue
         if not mem.get("os"):
             out.append(f"  [READ] {leg_id} memory: the plugin counts up to {f1(mem.get('plugin_peak_mb'))} MB over {mem.get('samples')} samples; the operating system's reading is not in the line "
-                       f"(no reader on this platform or adapter); the runner's sampled core counters read a shared peak of {f1(mem.get('sampled_core_peak_shared_mb'))} MB")
+                       f"(no reader on this platform or adapter); the runner's sampled core counters read a shared peak of {f1(mem.get('sampled_core_peak_shared_mb'))} MB; the standing formula "
+                       f"on that counter (shared - {CORE_SHARED_FLOOR_MB:.0f} floor - at most {CORE_PINNED_BOUND_MB:.0f} pinned, a contract bound on an uninstrumented reading): "
+                       f"judged spill {f1(mem.get('judged_spill_mb'))} MB")
             continue
         at, low = mem["shared_peak_at"], mem["headroom_min_at"]
         out.append(f"  [READ] {leg_id} memory, in the core's own process (adapter {mem.get('adapter')}), the plugin's count against the operating system's at the same instants: the plugin counts up to "
@@ -676,8 +729,9 @@ def core_reading_lines(cr: dict) -> list[str]:
                    f"(the least headroom, {f1(mem['headroom_min_mb'])} MB, at {low['phase']} step {low['step']})")
         out.append(f"  [READ] {leg_id} of the {f1(mem['shared_growth_mb'])} MB rise in shared GPU memory: {f1(mem['placed_in_shared_mb'])} MB is allocations the plugin asked for that the system placed "
                    f"in system memory (the card could not hold them); {f1(mem['never_asked_for_mb'])} MB is memory the plugin never asked for (the process's GPU-side total moved "
-                   f"{f1(mem['gap_growth_mb'])} MB beyond the plugin's count). The worker's formula on this peak (shared - {CORE_SHARED_FLOOR_MB:.0f} floor - at most {CORE_PINNED_BOUND_MB:.0f} pinned): "
-                   f"at least {f1(mem['judged_spill_lower_bound_mb'])} MB of judged spill; the runner's 5 s counters saw a shared peak of {f1(mem.get('sampled_core_peak_shared_mb'))} MB")
+                   f"{f1(mem['gap_growth_mb'])} MB beyond the plugin's count). The standing formula (shared - {CORE_SHARED_FLOOR_MB:.0f} floor - at most {CORE_PINNED_BOUND_MB:.0f} pinned, a contract bound) "
+                   f"on the larger of the runner's 5 s counter ({f1(mem.get('sampled_core_peak_shared_mb'))} MB) and the core's own peak ({f1(mem['shared_peak_mb'])} MB), "
+                   f"{f1(mem['judged_peak_mb'])} MB from the {mem['judged_source']}: judged spill {f1(mem['judged_spill_mb'])} MB (the figure the leg's check judges)")
         out.append(f"           {'t_s':>7s} {'phase':<14s} {'step':>4s} {'plugin_MB':>10s} {'card_MB':>9s} {'budget_MB':>10s} {'shared_MB':>10s} {'gap_MB':>8s}")
         for row in mem["table"]:
             out.append(f"           {row['t']:7.2f} {row['phase']:<14s} {row['step']:>4d} {row['plugin_mb']:10.1f} {row['card_mb']:9.1f} {row['budget_mb']:10.1f} {row['shared_mb']:10.1f} {row['gap_mb']:8.1f}")
@@ -702,7 +756,8 @@ def _synthetic(root: Path, baseline: dict, repo_table: dict, prov_table: dict, p
     for index, (leg_id, kind) in enumerate(PLAN.items()):
         receipt = {"receipt": "zethus.generation-proof/v1", "job_id": f"job_{leg_id}", "request": copy.deepcopy(request), "verdict": "PASS",
                    "vram": copy.deepcopy(common_vram), "vram_shared_mb": 0.0, "conditions": copy.deepcopy(conditions), "_path": f"receipt_{leg_id}.json",
-                   "core_vram": {"pid": 4242, "samples": 8, "peak_dedicated_mb": 17400.0 if kind == "completion" else 9800.0, "peak_shared_mb": 93.7},
+                   "core_vram": {"pid": 4242, "samples": 8, "peak_dedicated_mb": 17400.0 if kind == "completion" else 9800.0,
+                              "peak_shared_mb": 314.7 if leg_id == "c1" else 93.7},  # c1: a transient the runner's counter saw between the core's own samples (the 21:16 window)
                    "timing": {"end_to_end_s": 44.0 - 8.0 * index, "dispatch_to_started_s": 0.2 + 0.1 * index},
                    "event_counts": {"snapshot": 1, "job_started": 1, "vram": 16, "step_progress": 18, "job_released": 1}}
         if kind == "completion":
@@ -991,8 +1046,21 @@ def self_test(part: str = "all") -> int:
         run("a core that was never sampled is caught", "c1: the core's own counters were sampled", lambda by, legs: rcpt(by, "c1").update(core_vram={}))
         run("a core that never held the card's memory is caught", "c2: the core's own counters were sampled", lambda by, legs: rcpt(by, "c2")["core_vram"].update(peak_dedicated_mb=310.0))
         run("a core sampled once is caught", "c3: the core's own counters were sampled", lambda by, legs: rcpt(by, "c3")["core_vram"].update(samples=1))
-        run("a core shared memory above the floor is caught", "c1: the core's own shared GPU memory", lambda by, legs: rcpt(by, "c1")["core_vram"].update(peak_shared_mb=480.0))
+        # the core's shared memory is one bar, the standing formula (Z-281): the clean session's c1 already carries the window's shape, a counter of 314.7 MB between the core's own
+        # samples (110.0 MB here), which the floor-only bar this replaced called 58.7 MB over and the formula passes at 0.0
+        run("a core shared memory above the floor plus the contract bound is caught", "c1: the core's own shared GPU memory", lambda by, legs: rcpt(by, "c1")["core_vram"].update(peak_shared_mb=480.0))
         run("a core shared memory that is unread is caught", "c3: the core's own shared GPU memory", lambda by, legs: rcpt(by, "c3")["core_vram"].pop("peak_shared_mb"))
+        run("a core shared memory that is not a number is caught", "c2: the core's own shared GPU memory", lambda by, legs: rcpt(by, "c2")["core_vram"].update(peak_shared_mb=True))
+        run("a sampled core peak of exactly the floor plus the contract bound passes (336.0 MB, the formula's 0.0)", None, lambda by, legs: rcpt(by, "c3")["core_vram"].update(peak_shared_mb=336.0))
+        run("a sampled core peak a tenth of a megabyte over the formula is caught", "c3: the core's own shared GPU memory", lambda by, legs: rcpt(by, "c3")["core_vram"].update(peak_shared_mb=336.1))
+        run("a sampled core peak a hundredth of a megabyte over the formula is caught (the excess is not rounded away)", "c3: the core's own shared GPU memory",
+            lambda by, legs: rcpt(by, "c3")["core_vram"].update(peak_shared_mb=336.01))
+        run("a core whose own system reading is over the formula is caught though the runner's counter is low", "c2: the core's own shared GPU memory",
+            core_mutate=lambda core: core["job_c2"]["device"]["timeline"][5].update(os_shared_mb=420.0))
+        run("a core whose own system reading is a tenth over the formula is caught", "c3: the core's own shared GPU memory",
+            core_mutate=lambda core: core["job_c3"]["device"]["timeline"][5].update(os_shared_mb=336.1))
+        run("a core whose own system reading is the larger of the two and inside the formula passes", None, core_mutate=lambda core: core["job_c3"]["device"]["timeline"][5].update(os_shared_mb=336.0))
+        run("a runner's counter over the formula is caught though the core's own reading is low", "c3: the core's own shared GPU memory", lambda by, legs: rcpt(by, "c3")["core_vram"].update(peak_shared_mb=400.0))
         run("a core peak above the baseline's cap is caught", "c1: peak dedicated memory is within", lambda by, legs: rcpt(by, "c1")["core_vram"].update(peak_dedicated_mb=21500.0))
         run("a core's own reported peak above the cap is caught", "c3: peak dedicated memory is within", lambda by, legs: res(by, "c3").update(vram_dedicated_peak_mb=22000.0))
         run("a worker peak above the cap is caught", "c1: peak dedicated memory is within", lambda by, legs: rcpt(by, "c1")["vram"].update(peak_dedicated_mb=21000.0))
@@ -1097,6 +1165,73 @@ def self_test(part: str = "all") -> int:
         verdict("the clean synthetic log parses into one exit line and one device line per job, the three job ids the receipts carry",
                 set(clean_parsed) == {"job_c1", "job_c2", "job_c3"} and all("exit" in v and v["device"].get("counted") for v in clean_parsed.values()), str(sorted(clean_parsed)))
 
+        # the core's shared GPU memory is one bar (Z-281): the figure each reading gives, which one judged, and the boundary
+        def own_dev(peak: float) -> dict:
+            return {"counted": True, "timeline": [{"t": 0.0, "phase": "setup", "step": 0, "live_mb": 0.0, "os_local_mb": 640.0, "os_budget_mb": 22800.0, "os_shared_mb": 44.0},
+                                                  {"t": 9.0, "phase": "denoise", "step": 4, "live_mb": 1.0, "os_local_mb": 650.0, "os_budget_mb": 22800.0, "os_shared_mb": peak}]}
+
+        c1_shape = core_shared_judgement({"peak_shared_mb": 314.7}, clean_parsed["job_c1"]["device"])
+        verdict("the c1 shape: the runner's counter of 314.7 MB between the core's own samples (110.0 MB) is the judged peak and is 0.0 MB over the formula (the floor-only bar called it 58.7 over)",
+                c1_shape["peak_mb"] == 314.7 and c1_shape["source"] == "sampled" and c1_shape["own_mb"] == 110.0 and c1_shape["sampled_mb"] == 314.7 and c1_shape["excess_mb"] == 0.0
+                and c1_shape["within"] is True, json.dumps(c1_shape))
+        edge = [core_shared_judgement({"peak_shared_mb": p}, {}) for p in (0.0, 255.9, 336.0, 336.1, 400.0)]
+        verdict("the formula is the peak less 80 and 256, never below zero, and a leg passes at exactly 0.0: 336.0 passes, 336.1 is 0.1 over, 400 is 64.0 over",
+                [j["excess_mb"] for j in edge] == [0.0, 0.0, 0.0, 0.1, 64.0] and [j["within"] for j in edge] == [True, True, True, False, False]
+                and [round(core_shared_excess(p), 1) for p in (0.0, 255.9, 336.0, 336.1, 400.0)] == [0.0, 0.0, 0.0, 0.1, 64.0], json.dumps(edge)[:300])
+        sliver = core_shared_judgement({"peak_shared_mb": 336.01}, {})
+        verdict("a hundredth of a megabyte over the formula is shown as 0.1 and is not within (the bar is not rounded to zero), in the figure and in the detail",
+                sliver["excess_mb"] == 0.1 and sliver["within"] is False and "judged spill 0.1 MB" in sliver["detail"], json.dumps(sliver))
+        own_over = core_shared_judgement({"peak_shared_mb": 93.7}, own_dev(420.0))
+        verdict("the core's own reading is the judged peak when it is the larger: 420 MB against a counter of 93.7 is 84.0 MB over, named as the core's",
+                own_over["peak_mb"] == 420.0 and own_over["source"] == "own" and own_over["excess_mb"] == 84.0 and own_over["within"] is False and ", 420.0 MB, the core's," in own_over["detail"], json.dumps(own_over))
+        tie = core_shared_judgement({"peak_shared_mb": 110.0}, own_dev(110.0))
+        verdict("two equal readings are named as the core's own (the ruling's order: its own figure first)", tie["source"] == "own" and tie["peak_mb"] == 110.0 and tie["within"] is True, json.dumps(tie))
+        higher_counter = core_shared_judgement({"peak_shared_mb": 200.0}, own_dev(150.0))
+        verdict("a runner's counter above the core's own reading is the judged peak, named as the runner's, and the detail carries both figures",
+                higher_counter["peak_mb"] == 200.0 and higher_counter["source"] == "sampled" and "the runner's 5 s counter (200.0 MB)" in higher_counter["detail"]
+                and "the core's own reading (150.0 MB at its phase samples)" in higher_counter["detail"] and ", 200.0 MB, the runner's," in higher_counter["detail"], higher_counter["detail"])
+        no_os = core_shared_judgement({"peak_shared_mb": 314.7}, {"counted": True, "timeline": [{"t": 0.0, "phase": "setup", "step": 0, "live_mb": 0.0}]})
+        verdict("a line with no system reading is judged on the runner's counter under the formula, and the detail says it is an uninstrumented reading and the 80 MB a contract bound",
+                no_os["own_mb"] is None and no_os["peak_mb"] == 314.7 and no_os["source"] == "sampled" and no_os["within"] is True and "uninstrumented reading" in no_os["detail"]
+                and "80 MB contract bound" in no_os["detail"] and "256 MiB floor" in no_os["detail"] and "judged spill 0.0 MB" in no_os["detail"], no_os["detail"])
+        no_counter = core_shared_judgement({"samples": 8}, own_dev(100.0))
+        verdict("the core's own reading does not stand in for a counter that gave no shared figure: its peak is read, the leg is not within, and the detail says why",
+                no_counter["peak_mb"] == 100.0 and no_counter["source"] == "own" and no_counter["sampled_mb"] is None and no_counter["within"] is False
+                and "does not stand in alone" in no_counter["detail"], json.dumps(no_counter))
+        unread = core_shared_judgement({}, {})
+        verdict("no reading from either is unread, not zero: no peak, no excess, not within, and the detail says unread",
+                unread["peak_mb"] is None and unread["excess_mb"] is None and unread["source"] is None and unread["within"] is False and "unread" in unread["detail"], json.dumps(unread))
+        verdict("a boolean is not a reading, in the counter or in the core's own timeline",
+                core_shared_judgement({"peak_shared_mb": True}, {})["peak_mb"] is None and own_shared_peak({"timeline": [{"os_shared_mb": True}]}) is None
+                and own_shared_peak({"timeline": [{"live_mb": 5.0}]}) is None and own_shared_peak({}) is None and own_shared_peak(None) is None
+                and own_shared_peak({"timeline": [{"os_shared_mb": 10.0}, {"os_shared_mb": 30.0}, {"os_shared_mb": 20.0}]}) == 30.0)
+
+        def shared_checks(core: dict | None = None, mutate=None) -> dict:
+            legs, session = copy.deepcopy(clean_legs), copy.deepcopy(clean_session)
+            if mutate:
+                mutate({leg["id"]: leg for leg in legs}, legs)
+            checks, report = judge(session, legs, baseline, repo_table, prov_table, [root], prov_file_sha=prov_sha, core_log=parse_core_log(clean_core_text) if core is None else core)
+            found = {n.split(":")[0]: (ok, d) for n, ok, d in checks if ": the core's own shared GPU memory is inside the standing formula" in n}
+            found["report"] = report
+            return found
+
+        clean_bar = shared_checks()
+        verdict("the clean session's three legs pass the bar, and c1's detail names the two readings, which one judged, the contract bound and the judged spill",
+                all(clean_bar[i][0] for i in ("c1", "c2", "c3")) and "the runner's 5 s counter (314.7 MB)" in clean_bar["c1"][1] and "the core's own reading (110.0 MB at its phase samples)" in clean_bar["c1"][1]
+                and "80 MB contract bound" in clean_bar["c1"][1] and "256 MiB floor" in clean_bar["c1"][1] and "judged spill 0.0 MB" in clean_bar["c1"][1], clean_bar["c1"][1])
+        no_log = shared_checks(core={}, mutate=lambda by, legs: rcpt(by, "c2")["core_vram"].update(peak_shared_mb=480.0))
+        verdict("with no core log at all the bar still judges the runner's counter (the absent instrument is section 9's red, not this one's): c1's 314.7 passes under the contract bound, 480 does not",
+                no_log["c1"][0] and no_log["c3"][0] and not no_log["c2"][0] and "uninstrumented reading" in no_log["c1"][1] and "judged spill 144.0 MB" in no_log["c2"][1], str(no_log["c2"]))
+        over_core = parse_core_log(clean_core_text)
+        over_core["job_c2"]["device"]["timeline"][5]["os_shared_mb"] = 400.0
+        over_bar = shared_checks(core=over_core)
+        over_readings = over_bar["report"].get("core_readings") or {}
+        over_reading = (over_readings.get("c2") or {}).get("memory") or {}
+        verdict("one bar: for a core whose own reading is 400 MB the leg's check and the reading print the same judged spill, 64.0 MB, from the same peak",
+                not over_bar["c2"][0] and "judged spill 64.0 MB" in over_bar["c2"][1] and over_reading.get("judged_spill_mb") == 64.0 and over_reading.get("judged_peak_mb") == 400.0
+                and over_reading.get("judged_source") == "own" and "judged spill 64.0 MB (the figure the leg's check judges)" in "\n".join(core_reading_lines(over_readings)),
+                over_bar["c2"][1])
+
         # the readings: where the shared memory came from, told from the same instants of the plugin's count and the system's
         def timeline(rows):
             return {"counted": True, "samples": len(rows), "peak_mb": max(r[3] for r in rows), "os": True, "adapter": "A", "malformed_rows": 0,
@@ -1126,11 +1261,23 @@ def self_test(part: str = "all") -> int:
                 json.dumps(beyond)[:300])
         flat = memory_reading(timeline([(0.0, "setup", 0, 0.0, 640.0, 22800.0, 44.0), (20.0, "denoise", 11, 17500.0, 18140.0, 22800.0, 44.0)]), {})
         verdict("a shared figure that never rose is read as no rise: nothing placed, nothing unrequested",
-                flat["shared_growth_mb"] == 0.0 and flat["placed_in_shared_mb"] == 0.0 and flat["never_asked_for_mb"] == 0.0 and flat["judged_spill_lower_bound_mb"] == 0.0, json.dumps(flat)[:300])
-        verdict("the lower bound on the judged spill is the shared peak less the floor and the most the core's staging can pin",
-                spill["judged_spill_lower_bound_mb"] == round(1684.0 - CORE_SHARED_FLOOR_MB - CORE_PINNED_BOUND_MB, 1), str(spill["judged_spill_lower_bound_mb"]))
+                flat["shared_growth_mb"] == 0.0 and flat["placed_in_shared_mb"] == 0.0 and flat["never_asked_for_mb"] == 0.0 and flat["judged_spill_mb"] == 0.0, json.dumps(flat)[:300])
+        verdict("the reading's judged spill is the standing formula on the larger of the two peaks: here the core's own 1,684 MB against the counter's 1,300, less the floor and the pinned bound",
+                spill["judged_peak_mb"] == 1684.0 and spill["judged_source"] == "own" and spill["judged_spill_mb"] == round(1684.0 - CORE_SHARED_FLOOR_MB - CORE_PINNED_BOUND_MB, 1),
+                json.dumps({k: spill[k] for k in ("judged_peak_mb", "judged_source", "judged_spill_mb")}))
+        c1_shape_reading = memory_reading(timeline([(0.0, "setup", 0, 0.0, 640.0, 22800.0, 44.0), (9.0, "denoise", 4, 12000.0, 12640.0, 22800.0, 93.5)]), {"peak_shared_mb": 314.7})
+        verdict("the c1 shape in the reading: the runner's counter of 314.7 MB between the core's own samples, which peak at 93.5 MB, is the judged peak and is 0.0 MB over the formula",
+                c1_shape_reading["judged_peak_mb"] == 314.7 and c1_shape_reading["judged_source"] == "sampled" and c1_shape_reading["judged_spill_mb"] == 0.0
+                and c1_shape_reading["shared_peak_mb"] == 93.5, json.dumps(c1_shape_reading)[:300])
+        counter_over = memory_reading(timeline([(0.0, "setup", 0, 0.0, 640.0, 22800.0, 44.0), (9.0, "denoise", 4, 12000.0, 12640.0, 22800.0, 100.0)]), {"peak_shared_mb": 500.0})
+        verdict("a runner's counter over the formula is the judged peak and the spill is the excess: 500 - 80 - 256 = 164.0 MB",
+                counter_over["judged_peak_mb"] == 500.0 and counter_over["judged_source"] == "sampled" and counter_over["judged_spill_mb"] == 164.0, json.dumps(counter_over)[:300])
         bare = memory_reading({"counted": True, "timeline": [{"t": 0.0, "phase": "setup", "step": 0, "live_mb": 0.0}], "peak_mb": 0.0}, {"peak_shared_mb": 93.7})
         verdict("a timeline without the system's reading says so and carries the runner's own sampled peak instead", bare["os"] is False and bare["sampled_core_peak_shared_mb"] == 93.7)
+        bare_over = memory_reading({"counted": True, "timeline": [{"t": 0.0, "phase": "setup", "step": 0, "live_mb": 0.0}], "peak_mb": 0.0}, {"peak_shared_mb": 400.0})
+        verdict("a timeline without the system's reading is judged on the runner's counter under the same formula: 93.7 MB is 0.0 over, 400 MB is 64.0 over",
+                bare["judged_peak_mb"] == 93.7 and bare["judged_source"] == "sampled" and bare["judged_spill_mb"] == 0.0 and bare_over["judged_peak_mb"] == 400.0
+                and bare_over["judged_source"] == "sampled" and bare_over["judged_spill_mb"] == 64.0, json.dumps([bare, bare_over])[:300])
         tight = memory_reading(timeline([(0.0, "setup", 0, 0.0, 640.0, 22800.0, 44.0), (5.0, "cold_load", 0, 9000.0, 9640.0, 22800.0, 44.0), (9.0, "denoise", 1, 12000.0, 12640.0, 22800.0, 44.0),
                                          (10.0, "denoise", 2, 12000.0, 12640.0, 22800.0, 70.0), (11.0, "denoise", 3, 12000.0, 12640.0, 22800.0, 50.0),
                                          (20.0, "vae_decode", 11, 17500.0, 22700.0, 22800.0, 60.0), (21.0, "vae_decode", 12, 17500.0, 22700.0, 22800.0, 40.0)]), {})
@@ -1146,7 +1293,10 @@ def self_test(part: str = "all") -> int:
                 and "c1 memory, in the core's own process (adapter AMD Radeon RX 7900 XTX)" in text_lines and "the transformer's free 30.0 ms (900.0 releases, 9000.0 MB returned)" in text_lines
                 and "what the pipes, the worker and the gateway add around the core: 10.0" in text_lines
                 and "c1 of the 66.0 MB rise in shared GPU memory: 0.0 MB is allocations the plugin asked for that the system placed in system memory" in text_lines
-                and "66.0 MB is memory the plugin never asked for" in text_lines, text_lines[:600])
+                and "66.0 MB is memory the plugin never asked for" in text_lines
+                and "c1 of the 66.0 MB rise" in text_lines
+                and "on the larger of the runner's 5 s counter (314.7 MB) and the core's own peak (110.0 MB), 314.7 MB from the sampled: judged spill 0.0 MB (the figure the leg's check judges)" in text_lines,
+                text_lines[:600])
         verdict("a cancel's layers carry the worker's own latency when the session read the gateway's record of the job",
                 "the worker's own flag -> unwound 66.5" in "\n".join(core_reading_lines(core_readings([{**leg, "job_record": {"cancel_latency_ms": 66.5}} if leg["kind"] == "cancel" else leg
                                                                                                             for leg in copy.deepcopy(clean_legs)], clean_parsed))))
@@ -1157,6 +1307,7 @@ def self_test(part: str = "all") -> int:
         verdict("a reading says when the system's own figure is not in the line (the plugin's count and the runner's sampled peak instead) and when the plugin did not count at all",
                 "c1 memory: the plugin counts up to" in bare_lines and "the operating system's reading is not in the line" in bare_lines and "in the core's own process" not in bare_lines
                 and "read a shared peak of 93.7 MB" in bare_lines
+                and "a contract bound on an uninstrumented reading): judged spill 0.0 MB" in bare_lines
                 and "c1 memory: the core's log has no counted device-memory timeline for the job" in none_lines and "in the core's own process" not in none_lines, bare_lines[:300] + none_lines[:300])
 
         # the report: it carries every leg and the readings
