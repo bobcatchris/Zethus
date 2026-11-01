@@ -8,6 +8,11 @@ every one was re-checked against the live code before this text was written: §0
 edits.** The native adapter work (`native/**`), the Z-183/Z-184/Z-189 backend work and every other agent's
 dirty file are dependencies: referenced, never touched, never reverted. No GPU lease was taken to write it.
 
+**Addendum, 2026-10-31 (Appendix A.3).** The analytical handoff of the two review rounds was recomputed against
+this plan, the tree and the Z-188 receipts. It changes no ratified decision. It corrects the range of `T(R)` and the
+standing of the 3.7 s figure in §5.4 and A.2, sets the measured Z-188 result beside the model (A.3.3) and proposes
+rows H-1 to H-5 in A.3.7 for the two board filers. No board row was edited.
+
 Scope: the nine runnable video families `wan22`, `h3_eros`, `h3_fl2va`, `h3_fasth3_omni`,
 `ltx25_distilled`, `ltx25_uncensored`, `ltx23_distilled`, `ltx23_uncensored`, `sulphur`, on the
 RX 7900 XTX (24,560 MiB device; dedicated cap 20,876 MB), Windows/WDDM, ROCm. Vendored-but-unwired
@@ -1003,7 +1008,7 @@ and decodes from it on activation:
   its working set, and the Python worker's next pre-stage needs the card back (a 12 GiB encoder cannot sit
   beside a 10 GiB bank).
 
-**Time model (derived, hypothesis until Z-188 has receipts).** Let *h* be the time to stream one block
+**Time model (derived; a hypothesis until Z-188's receipts measured it, and Appendix A.3.3 sets that measurement beside it).** Let *h* be the time to stream one block
 (0.378 GiB, the host's decode and the copy into the ring included): **29.3 ms** on the 2026-10-30 receipts, and **20.3 ms (stage 1) and 22.1 ms (stage 2)** in Z-112's
 quiet session, recovered from its measured passes as *h* = (`T(0)` − *c*) / 48. *c* is the compute per block:
 6.3 ms at the stage-2 geometry (Appendix A: ≈32 TFLOP per forward ≈ 0.3 s, over 48 blocks; a FLOP-floor
@@ -1013,7 +1018,8 @@ device decode of a bank block. With a bank (*R* ≥ 1) a pass costs
 `T(R) = R·(c + d) + (47 − R)·h + c`
 
 (the bank blocks run back to back, the copy of the first tail block hides under them, and every later tail
-block waits for the next copy). Without a bank the pass also pays the idle first copy: `T(0) = 48·h + c`, so a
+block waits for the next copy). Without a bank the pass also pays the idle first copy: `T(0) = 48·h + c` (the formula above holds for *R* ≥ 1;
+at *R* = 0 it would read `47·h + c` and drop that copy, see A.3.4), so a
 bank of *R* blocks saves `(R + 1)·h − R·(c + d)` per pass. For *R* = 26:
 
 | Baseline | *h* | `T(0)` | `T(26)`, *d* = 0 / 1.2 ms | Gain per later pass | Passes that gain | Per job |
@@ -1025,8 +1031,10 @@ bank of *R* blocks saves `(R + 1)·h − R·(c + d)` per pass. For *R* = 26:
 
 A job's first pass fills the bank at today's speed, so the ten later passes of an 11-pass job (8 + 3) gain.
 With one *c* = 6.3 ms for both stages the second baseline's job figure is −3.7 to −4.0 s, and with a doubled *c*
-−3.8 to −4.1 s; the plan carries **−3.7 to −4.9 s per job** (`Temp/bank_model.py` evaluates all of it from the
-receipt; Appendix A.2 has the other bank sizes). The board row's "~0.9 s per step" was v3's serial bound on the
+−3.8 to −4.1 s; the plan carried **−3.7 to −4.9 s per job** (`Temp/bank_model.py` evaluates all of it from the
+receipt; Appendix A.2 has the other bank sizes), where 3.7 is that single-*c* sensitivity and not a bound on the
+base case (−4.55 to −4.86 s). **Z-188 has since measured the bank at 28 blocks: −2.46 s of steady-pass time and
+−2.05 s of `denoise_ms` per job, below every figure in this paragraph (Appendix A.3.3).** The board row's "~0.9 s per step" was v3's serial bound on the
 first baseline (0.61 s of transfer plus 0.3 s of compute). **The measured step after `17623ad` is 0.98 s at stage
 1 and 1.07 s at stage 2 before any bank**, so `17623ad` delivered that row's number, and the bank's own target is
 the last two columns of the table: 0.47–0.50 s and 0.64–0.67 s per pass.
@@ -1065,7 +1073,7 @@ seed (the method Z-182's qualification used).
 
 **Scope and gating.** LTX-2.5 first: derived win ≈ 0.4–0.5 s per pass, ≈ −3.7 to −4.9 s per 11-pass job on the
 measured post-`17623ad` baseline (≈ 0.6 s and ≈ −6 s on the 2026-10-30 receipts, which the ring commit has since
-overtaken). FL2VA 22f ≤ 0.4 s per step (compute-dominated) only if it is free, and that figure is an upper
+overtaken; Z-188 then measured −2.46 s per job at 28 blocks, A.3.3). FL2VA 22f ≤ 0.4 s per step (compute-dominated) only if it is free, and that figure is an upper
 bound until re-measured, because the H3 receipts (`20261030-145602_z153_ft22_session`, 1.91 s per step) predate
 `17623ad` too; 124f and 175f are compute-bound: skip; H3 gets the pattern
 only if LTX proves it. Gates at 2026-10-31 02:40: the BOARD row Z-188 is blocked on the Z-179 adapter work, and the
@@ -1400,6 +1408,9 @@ git log -1 --format="%h %ad %s" --date=format:%H:%M                            #
 | E5 | Z-185 | Commit 2: "cache staged text safetensors under `Temp/ipc_text_cache/` by prompt hash" | The landed version (`2aca531`) stored untrimmed 770 MB tensors with no size bound, keyed an unstaged negative, and joined its key parts with an unescaped `\|`, so two different prompts could share an entry (§5.3, X10; QA's find at 02:08). `de5dba6` fixed the negative's key and `ca408a4` the join; the row records both. What the row does not carry is the size: an LTX entry is still the untrimmed 770 MB and nothing bounds the directory | Land C1's trim soon; add a byte cap with LRU eviction; state in the row that the LTX route never stages a negative |
 | E6 | Z-195 | "the ~18 s of end-to-end time outside the core … nobody knows why they went"; "the core accounts for 5.8 s of the 24 s" | The phase stamps on disk attribute 16.3 s of the 17.6–18.3 s to the stall before `cold_load` (19.8 s on the two warm misses, 3.5 s on the prompt-cache hit; `staging.text_cache.hit` is true only on the quiet job), with 1.3–2.0 s of the rest after the core (3.0 and 3.8 s on the misses, 1.7 s on the hit). The outside-core time of the 10-30 jobs, which the row gives as 13–23 s, is 22.8 and 23.6 s on the two warm jobs and 37.2 s on the first (§3, §5.3) | Start the archaeology from `vram.phases` and `staging.text_cache`. This is an inference from one hit job, and P0-1's hit-control job is the leased confirmation; Z-195 stays the owner of the attribution, and "53 s → 29 s" stays unquoted as a ring gain until it closes |
 
+Rows proposed from the 2026-10-31 analytical handoff (H-1 to H-5, for the same two filers and under the same rule: this
+document edits no row) are in Appendix A.3.7.
+
 ## 9. Quality gates
 
 ### 9.1 D3 — sparse attention at product length (FL2VA 124f Veda, FastH3 175f VSA)
@@ -1544,11 +1555,13 @@ later passes (the first fills the bank): seven at stage 1 and three at stage 2 o
 | 20 | a smaller bank (≈8,100 MB) | 0.923 / 0.947 s | −4.7 to −4.9 s | 0.583 / 0.607 s | 0.730 / 0.754 s | −3.5 to −3.8 s |
 | 26 | v4 bank, 10,500 MB | 0.785 / 0.817 s | −6.0 to −6.3 s | 0.470 / 0.501 s | 0.635 / 0.666 s | **−4.6 to −4.9 s** |
 
-All rows are a hypothesis until Z-188 has receipts. B is the current baseline and A is kept because the board row
+All rows were a hypothesis until Z-188 had receipts; it has them now, and A.3.3 sets the measured *R* = 28 pass
+beside this table. B is the current baseline and A is kept because the board row
 and v3 were written against it. *c* is a FLOP-floor estimate, so the model is most sensitive to it: on B at
 *R* = 26 a single *c* = 6.3 ms for both stages gives −3.7 to −4.0 s per job and a doubled *c* −3.8 to −4.1 s;
 on A a doubled *c* adds 0.17 s to a pass and moves the job figure to ≈ −4.6 s. Hence the −3.7 to −4.9 s per job
-that §5.4 carries. `Temp/bank_model.py` reproduces every number here from the two receipts.
+that §5.4 carried (superseded by the measurement in A.3.3). `Temp/bank_model.py` reproduces every number here from
+the two receipts.
 
 **Stacking** (§5.3 C1), measured: 4,112 / 2,014 / 1,034 ms for the concatenation loop at 1,024 / 512 / 256
 tokens against 1,002 / 406 / 137 ms preallocated; one call per staged file (one in the receipts' jobs, two with
@@ -1556,6 +1569,177 @@ the Studio's default negative).
 
 **Staged size.** 1,024 × 3,840 × 49 × 4 B = 770.7 MB per tensor untrimmed; 3,840 × 49 × 4 B = 0.75 MB per real
 token trimmed (60 tokens ≈ 45 MB).
+
+## Appendix A.3 — The analytical handoff of 2026-10-31, checked against the tree and the Z-188 receipts
+
+Read-only: no lease, no code touched, no board row edited. The handoff (`zethus-handoff.md`: four tickets T1–T4, seven
+statements not to propagate and two corrections to its first round) gives its figures as model predictions and asks that
+the arithmetic be treated as the claim. Every figure below was recomputed by `Temp/handoff_verify.py` (scratch,
+gitignored; it reads this plan's inputs and `outputs/receipts/` only and prints each number quoted here). The handoff's
+baseline is the no-bank ring of `17623ad`. Z-188 has landed since and the bank is on by default, which moves most of its
+magnitudes (A.3.3) and leaves the order of its conclusions standing.
+
+### A.3.1 What reproduces (derived)
+
+| Handoff figure | Recomputed |
+|---|---|
+| T1: 11 × 48 = 528 copies × 0.378 GiB = 199.584 GiB per job; bytes −50% 5.359–5.834 s, transfer to 28 GiB/s 3.590–4.541 s, to 24 GiB/s 2.402–3.353 s; crossover `B* > 2B`; *B* = 18.6 / 17.1 GiB/s = 63.5 / 58.3% of the 29.344 GiB/s line rate | exact, from *h* = 20.3 / 22.1 ms |
+| T1: falsifier `c + d ≥ h`, boundary *c* ≥ 19.1–22.1 ms | exact (19.2 ms from the unrounded *h*) |
+| T2: resident compute 291.2 + 491.4 = 782.6 ms at *R* = 26; DMA-active 13.5 / 22.1 = 61% and 15.75 / 20.3 = 78% | exact; at the live *R* = 28 the same prediction is 313.6 + 529.2 = 842.8 ms |
+| T3: 517 = 11 × 47 against 528 = 11 × 48 (+2.13%); 0.979 s / 20.3 ms = 48.2 copies per pass | exact; the plan already counts 48 per pass (A.3.4) |
+| T4: `B_packet = 29.344·P / (P + 20)` = 25.38 / 27.22 / 28.24 GiB/s at *P* = 128 / 256 / 512 B; `h_min` 14.89 ms at 128 B | exact |
+| Round 2: floor 133.12 µs (127.8 MB at 960 GB/s); 639 GB/s at 200 µs; `B_stop` = 798.72 GB/s; int32 offset 31,951,871 (63,903,742 B as bf16); VGPR file 1,536 rows × 128 B = 192 KiB, full occupancy at ≤ 96 registers | exact; the stated 55–63 VGPRs leave 33–41 spare, not 31–41 |
+
+**The do-not-propagate list, against the tree** (searched for each statement's phrases and numbers in `docs/`,
+`backend/`, `native/`, `tools/`, `BOARD.md` and `MAILBOX.md`):
+
+| # | Statement not to propagate | In the tree? | Where it stands |
+|---|---|---|---|
+| 1 | "Alternate rows are not 16-byte aligned" | no | false: a 5,120-wide bf16 row is 10,240 B = 640 × 16 = 80 × 128 |
+| 2 | A residency lower bound of 3.7 s | yes: §5.4 (twice) and A.2 | corrected in place; A.3.2 (2) |
+| 3 | Any `47h + c` form | no | the plan has `T(0) = 48·h + c`; A.3.4 |
+| 4 | "Pinned memory is the likely fix for 63.4%" | no | A.3.2 (3): the ring's staging is consistent with the stage rates, and a pinned source is out by rule 4 |
+| 5 | "At optimal transfer, residency is the only remaining lever" | no | at line rate stage 1 is still transfer-bound (12.9 ms against *e* = 8.8 ms), so fewer bytes still pay, and stage 2 is bounded by *e* = 17.4 ms, which residency does not touch (A.3.3) |
+| 6 | "512 VGPRs per thread" | no | A.3.6 |
+| 7 | "Rownorm at 66% of a 960 GB/s ceiling" | no | A.3.6 |
+
+### A.3.2 What does not reproduce, or does not hold as stated
+
+**1. T1's residency row, 4.1834–4.9634 s before the fill cost (derived; not reproduced).** The plan's model on Z-112's
+receipt gives 4.551 s (*d* = 1.2 ms) to 4.863 s (*d* = 0) at *R* = 26 for the ten later passes, which is the −4.6 to
+−4.9 s of A.2. A search over the plausible inputs (*h* from `T(0)/48`, `(T(0) − c)/48` or the rounded 20.3 / 22.1 ms;
+*c* of 1.575 or 1.6 ms; *R* or *R* + 1 skipped copies; 7 + 3, 8 + 3 or 10 passes; *d* up to 3 ms) finds no combination
+that gives both endpoints. The interval is exactly 0.780 s wide, which is 260 block activations (10 passes × 26) × 3.000
+ms, so it reads as *d* running from 0 to 3 ms, but its upper end sits 0.1 s above this model's *d* = 0 value, so a second
+input differs. Do not quote it until its inputs are stated.
+
+**2. The 3.7 s lower bound.** Agreed, and corrected in place (§5.4, A.2): 3.7 is the sensitivity to one *c* for both
+stages (−3.7 to −4.0 s), not a bound on the base case (−4.55 to −4.86 s). It is moot now that Z-188 measured less than
+every derived figure (A.3.3).
+
+**3. T2's `q_stage` and its staging verdict (derived; cross-checked against the stage rates in `17623ad`'s message).**
+The bounce is this repository's own code. `HipContext::upload_async` copies each upload with `std::memcpy` into one of
+four 16 MiB pinned slots (`native/backends/hip/include/zethus/hip/hip_context.hpp:118–119`; the copy is
+`native/backends/hip/src/hip_context.cpp:447`) and queues `hipMemcpyAsync` from the slot (:448), so every H2D source is
+already pinned and `q_stage` (runtime-staged bytes over payload) reads 0.0 by construction, whatever the host copy
+costs. It cannot tell a pinned-direct path from this ring. The counters that can are host-side: time in the `memcpy`, in `event_synchronize` waiting for a free slot, and slots in flight per block (H-1). The
+strain test (0.756 GiB of read plus write inside the 5.76–7.56 ms gap is 100–131 GiB/s) prices the whole bounce as
+exposed time, but the ring overlaps it with the DMA. `17623ad`'s message gives the stages alone: the card's DMA 28.5 GB/s
+(26.54 GiB/s), one host pass 31 GB/s (28.87 GiB/s), and 13.6 GB/s before the slot change against 14.9 GB/s for full
+serialisation. With those, the quiet gateway's 18.52 GiB/s (18.15 GiB in 0.98 s) puts the host copy about 53% hidden:
+≈ 6.2 ms of its 13.1 ms per block is exposed, which is the size of the 5.76–7.56 ms gap. Staging is therefore not
+strained; the stage rates predict it. The commit's benchmark was throwaway and left no receipt, so this is a cross-check,
+not a measurement. A pinned *source* stays out for a separate reason: Windows books pinned host memory as shared GPU
+memory (rule 4; `pinnedMemory=False`), which is why the pinned footprint is the ring's 64 MiB and not the weights
+(`hip_context.hpp:51–53` says so). The ring also costs up to 3 B of DRAM traffic per payload byte (host read, slot
+write, DMA read), 55.6 GiB/s at the observed rate; whether that is near this machine's DRAM ceiling is unmeasured.
+
+### A.3.3 Z-188 against the model: the handoff's baseline predates it
+
+Z-188's job-level proof has run (six jobs, `outputs/receipts/20261031-09*_z188_bank_{stream,bank}_{0,1,2}_pass.json`; the
+board reads jobs 1 and 2 of each arm) and the bank is on by default: `NATIVE_RESIDENT_BUDGET_MB` = 10,500 holds **28**
+blocks of 370.1 MB (10,362 MB), not the 26 the handoff and A.2 assume. All six jobs produce byte-identical latents
+(sha256 prefixes `6eb29dbb71c594cb` and `5ba62ab9f35e1ae1`); dedicated peaks are 2,525.5 MB without the bank and 12,893.5
+MB with it. **Measured** (jobs 1 and 2 of each arm; per-pass CV 1–3%; mean CPU load 19–30% over the six jobs, recorded in
+each receipt):
+
+| | no bank | bank, *R* = 28 | gain | §5.4's model on this session's own no-bank passes (*d* = 1.2 to 0) | reached |
+|---|---|---|---|---|---|
+| stage 1 steady pass | 918.0 ms | 610.2 ms | 307.7 ms | 476–510 ms | 60–65% |
+| stage 2 steady pass | 984.1 ms | 880.4 ms | 103.7 ms | 381–414 ms | 25–27% |
+| ten later passes (7 + 3) | | | 2.46 s (all three jobs: 2.50 s) | 4.47–4.81 s | 51–55% |
+| fill pass (the first) | 1,439 ms | 1,648 ms | costs 0.21 s (net per job 2.26 s) | 0 | |
+| `denoise_ms` per job | 14,541 ms | 12,492 ms | 2.05 s | | |
+
+**What the passes imply (derived).** A resident block costs `e = c + d` = **8.8 ms at stage 1 and 17.4 ms at stage 2**,
+against the 1.6–2.8 and 6.3–7.5 ms §5.4 carried (3.2–5.6× and 2.3–2.8×). That holds whatever the split: *c* anywhere in
+0–8 ms (stage 1) or 0–17 ms (stage 2) moves *e* by under 0.4 ms. The split itself is not identified. If *c* scales with
+tokens (*c*₂ = 4·*c*₁) the pair solves to *c*₁ = 2.9 ms, *c*₂ = 11.5 ms and *d* = 5.9 ms; with a fixed per-block overhead
+*a* it is *d* = 5.9 − *a*, so *d* is anywhere in about 1–6 ms. The no-bank passes give *h* ≈ 19.1 / 20.3 ms (19.8 / 18.6
+GiB/s, 6–8% under Z-112's session). A streamed block pays the same device decode, so *e* also floors the cycle of a
+streamed block: `max(e, h)`.
+
+**T1's falsifier (`c + d ≥ h`).** Not tripped at either stage, but stage 2 is close: *e* / *h* = 46% at stage 1 and 86%
+at stage 2. What a transfer lever can still reach at *R* = 28 is the 19 streamed waits above *e*: 195 ms (32%) of a 610 ms
+stage-1 pass and 54 ms (6%) of an 880 ms stage-2 pass. The other 415 and 826 ms are block compute and decode, which no
+transfer change touches.
+
+**The levers again, seconds per job (derived).** Built from the identified *e* and *h* only, so the table holds for any
+*c* / *d* split. No-bank column: all 11 passes stream (8 + 3). Bank column: the ten later passes (7 + 3), plus the fill
+pass for the transfer and byte levers because it streams all 48 blocks; the fill overhead is held unchanged.
+
+| Lever | Handoff | Re-derived, no bank | Re-derived, bank *R* = 28 (live) |
+|---|---|---|---|
+| Bytes −50% | 5.36–5.83 | 4.09 | 1.89 |
+| Transfer to 28 GiB/s | 3.59–4.54 | 2.55 | 1.17 |
+| Transfer to 24 GiB/s | 2.40–3.35 | 1.68 | 0.76 |
+| Residency, *R* = 28 | 4.18–4.96 (*R* = 26, not reproduced) | 2.46 (measured) | taken; each further block 0.08 |
+| One fewer pass (stage 1 / stage 2) | 0.98 / 1.07 | 0.92 / 0.98 | 0.61 / 0.88 |
+| (*c* + *d*) −10% on every bank block | | | 0.32 |
+
+**Reading (derived).** The handoff's order survives: byte reduction outranks transfer tuning, in its frame and on the live
+default (1.89 s against 1.17 s for 28 GiB/s and 0.76 s for 24). The magnitudes do not. In the no-bank frame 4.1 s
+replaces 5.4–5.8 s for two reasons: this session's *h* is 6–8% below Z-112's (0.3–0.7 s of the gap), and *e* floors
+stage 2 at 17.4 ms however small *h* gets (1.0 s). On the live default bytes are worth 1.9 s per job. The table also
+assumes *h* ∝ bytes and an unchanged *e*, so it is an upper bound: 98 of a block's 126 uploads are not int8 matrices
+(`17623ad`) and carry per-call costs that a smaller format does not remove. What decides the next lever is the split of
+*e*. If *d* ≈ 6 ms, the device decode moves 1.16 GiB per block (0.378 read plus 0.78 written, A.2) at ≈ 210 GB/s, a fifth
+of the card's 960 GB/s, and taking it to 1.5 ms (≈ 830 GB/s) is worth 28 × 4.4 = 123 ms per pass, 1.2 s per job: the
+order of the bytes lever, and a kernel instead of a format. If *d* ≤ 1.5 ms the bank is compute-bound and the levers are
+the block's own matrix and attention work. (hypothesis; H-1 measures the split.)
+
+### A.3.4 Counting conventions (T3, derived)
+
+A job is 11 passes (8 at stage 1, 3 at stage 2) of 48 blocks. Without a bank it makes 11 × 48 = 528 copies: 48 per pass,
+of which one is the idle first copy and 47 are the steady intervals the pass waits on (11 × 47 = 517). The pass is
+`T(0) = 48·h + c`; `T(R) = R·(c + d) + (47 − R)·h + c` holds for *R* ≥ 1, and at *R* = 0 it would give `47·h + c` and
+lose the idle copy (0.979 s / 20.3 ms = 48.2 copies per pass confirms the 48). A per-job saving counts the ten later
+passes (7 stage 1, 3 stage 2) because the first pass fills the bank; a quoted figure says whether the fill pass (+0.21 s
+measured) is in it. With a bank of *R* blocks a job makes 48 + 10·(48 − *R*) copies (*R* = 28: 248 of 528).
+
+### A.3.5 The transfer ceiling (T4, derived)
+
+29.344 GiB/s is the 128b/130b figure for 16 GT/s over 16 lanes. Packet overhead is a second term,
+`B_packet = 29.344·P / (P + 20)`: 25.38 / 27.22 / 28.24 GiB/s at *P* = 128 / 256 / 512 B, so `h_min` for 0.378 GiB is
+14.89 / 13.89 / 13.38 ms (12.88 ms at line rate). A target stated as a share of line rate has to name its payload size.
+The card's DMA alone was measured at 26.54 GiB/s (`17623ad`'s message), above the 128 B ceiling, so 128 B is not what
+this host's DMA runs at. The practical band is about 26.5 to 28.2 GiB/s, and the 28 GiB/s lever above sits at the top of
+it.
+
+### A.3.6 Kernel notes (round 2; `backend/engine/shared/kernels/rownorm_triton.py`)
+
+- **Bandwidth.** The in-place working set is 63.9 MB (6,240 × 5,120 bf16), 127.8 MB of traffic, so 0.2 ms is 639 GB/s. The
+  card's 96 MB Infinity Cache is larger than the working set, so a pass may never reach GDDR6, and 639 GB/s is a share of
+  960 GB/s only if the traffic does go to memory (the floor is then 133.12 µs). A bare copy of the same 63.9 MB on the
+  card calibrates it. `B_stop` = 798.72 GB/s is the copy bandwidth at which the kernel's 639 GB/s is 80% of the copy; a
+  copy at or below it leaves nothing worth chasing, and the kernel stays as it is. State the memory level with any
+  bandwidth figure for this kernel. The prize is small either way: 3 calls × 40 blocks × 0.2 ms = 24 ms of a ≈ 7 s Wan
+  forward (0.34%), so the copy earns a lease slot only beside a session that is running anyway.
+- **Registers.** RDNA3 addresses 256 VGPRs per thread, not 512; a SIMD's file is 1,536 wave32 rows (192 KiB), so 16
+  resident waves take at most 96 registers each. The handoff's estimate puts a five-chunk rownorm at ≈ 55–63 VGPRs, so
+  chunking is blocked by the numerics rule alone, not by registers: the file's docstring promises agreement to the last
+  16-bit ulp except where a reduction order flips a rounding tie, and a chunked sum changes the order. A
+  register-pressure ticket on this kernel has nothing to find. (1,536, 192 KiB and 96 are re-derived;
+  the 24-register allocation step and the 55–63 estimate are the handoff's.)
+- **int32 row index.** `row = tl.program_id(0).to(tl.int64)` could become int32 for this shape: the largest element offset
+  is 6,239 × 5,120 + 8,191 = 31,951,871 elements (63,903,742 B as bf16, 33.6× under 2³¹ − 1 even counted in bytes), and
+  the pointer bases stay 64-bit. It is not safe for the kernel in general: `_gate` accepts any row count with
+  C ≤ 16,384, so the change needs `x.numel() + triton.next_power_of_2(C) <= 2**31 - 1` in `_gate` (otherwise the
+  PyTorch chain runs) and a device A/B with bit-identical outputs at 6,240 × 5,120 and a refused shape. The expected gain is zero. **Not applied**: the file is
+  vendored (one commit, the vendoring), no lease was taken and there is nothing to win (H-4).
+
+### A.3.7 Proposed rows (for the coordinator and the QA gatekeeper; this document edits no board row)
+
+Lanes do not edit `BOARD.md` (`docs/SWARM_PROTOCOL_V2.md`); these are proposals, in the manner of §8.2, and change no
+ratified decision.
+
+| # | Proposed row | Gate and expected value |
+|---|---|---|
+| H-1 | **Re-baselined capture** (T2, rescoped). One A/B at `resident_budget_mb` 0 and 10,500 (*R* = 28) on the Z-188 workload, using `native/tools/gateway_session/bank_session.ps1`, under a lease or as a `zethus.gpu-job/1` job, with the quiet window and CPU load recorded. Counters: (1) GPU timestamps around each block's decode and compute, split by stage, which separates *e* into *c* and *d*; (2) host side in `HipContext::upload_async`: `memcpy` time, `event_synchronize` wait and slots in flight per block, which replaces `q_stage` (0.0 by construction); (3) copy-engine DMA-active share per streamed block (the handoff predicts 61–78%) | Pre-registered, from A.3.3: latents byte-identical to the six Z-188 jobs; steady passes 0.92 / 0.98 s (no bank) and 0.61 / 0.88 s (*R* = 28) within 3%; *e* = 8.8 / 17.4 ms; peaks 2,525.5 / 12,893.5 MB; spill 0.0. The timing events must cost under 1% (A/B with them off). Its result decides H-2 and H-3 |
+| H-2 | **Byte reduction of the streamed blocks** (T1). Research row until H-1: which format halves the streamed payload and what it costs in quality, under §9's gates | Value on the live default ≈ 1.9 s per job (derived; *h* ∝ bytes and *e* unchanged make it an upper bound), against 5.4–5.8 s in the handoff's pre-bank frame (4.1 s re-derived). Needs the owner's ruling on quality. Open it only if H-1 leaves transfer-reachable time at stage 2 (6% of the pass today) |
+| H-3 | **Bank decode cost *d*** (conditional on H-1). If H-1 puts *d* at 3 ms or more, a device decode closer to the card's bandwidth | ≈ 28 × (*d* − 1.5) ms per pass, ≈ 1.2 s per job at *d* = 5.9 ms (hypothesis). Closes unopened if *d* ≤ 1.5 ms |
+| H-4 | **Rownorm: leave it.** Optional, beside any session that is running: a bare 63.9 MB device copy to settle `B_stop`; the int32 change with its `_gate` guard (A.3.6) | At most 0.34% of a Wan forward; no speed claim; bit-identical outputs if the change is made |
+| H-5 | **More resident blocks** (derived; not in the handoff). Each further block is worth ≈ 0.08 s per job (10.3 ms per stage-1 pass, 2.9 ms per stage-2 pass). P0-7's headroom rule (non-bank peak 2,531 MB + 1,024 MB safety against the 18,828 MB ceiling) leaves room for about 15,273 MB, or 41 blocks | +13 blocks ≈ +1 s per job before the fill pass grows. 10,500 MB is the cap the owner set (Z-188 row), so this is a ruling, not a tuning step. Gate: byte-identical latents, spill 0.0 and the peak under the cap at the largest geometry the route accepts |
 
 ## Appendix B — vendored video models with no `FAMILY_SPECS` entry
 
