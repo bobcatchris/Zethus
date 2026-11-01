@@ -1,11 +1,15 @@
 // The poll gauge: how long a job goes without asking whether it was cancelled, and between which two places that ask.
 //
-// A diagnostic (ZETHUS_POLL_GAUGE=<file>, read when a job begins, inert without it). A cancel waits for the rest of the stretch of work it lands in, then for what
+// A diagnostic (ZETHUS_POLL_GAUGE=<file or directory>, read when a job begins, inert without it). A cancel waits for the rest of the stretch of work it lands in, then for what
 // that work left queued on the device, then for the job's teardown, so the longest stretch between two asks is what the cancel law (250 ms, CONFORMANCE.md
 // section 7) is held against; one job that runs to the end shows every stretch of every step, where a cancelled run shows only the one its cancel landed in. The
 // places are the names the code gives its asks (poll_site.hpp), the phase is the one the job last announced, and the steps are the ones it has completed. Written
 // when the job ends, however it ends. Both pipelines (the H3 runner and the LTX one) put it between the job and its callbacks the same way: `watch` takes either
 // one's PipelineCallbacks, whose `cancelled`, `phase` and `step` have the same shapes.
+//
+// A file is written over, by every job that follows, and holds the last job's. A variable that names a directory that exists gives each job a file of its own
+// in it (poll_gauge_0001.json, poll_gauge_0002.json, ... numbered in the order this process began its jobs), so that a session that runs several jobs through
+// one core (a cell's four legs) keeps the gauge of each.
 //
 // What it cannot see: a host that queues work for a device and asks again before the device has run it (the stretch is host time and the device's backlog is not in
 // it; for a cancelled run the backlog is in teardown_ms, from the ask that said yes to the end of the run). A job that bounds its lead on the device
@@ -13,13 +17,16 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -32,7 +39,7 @@ namespace zethus::host {
 class PollGauge {
  public:
   PollGauge() {
-    if (const char* path = std::getenv("ZETHUS_POLL_GAUGE"); path != nullptr && *path != '\0') path_ = path;
+    if (const char* path = std::getenv("ZETHUS_POLL_GAUGE"); path != nullptr && *path != '\0') path_ = file_for(path);
     begun_ = last_ = step_begun_ = Clock::now();
   }
   PollGauge(const PollGauge&) = delete;
@@ -67,6 +74,15 @@ class PollGauge {
 
  private:
   using Clock = std::chrono::steady_clock;
+
+  // The file a job writes: `named` as it is, or, when that is a directory that exists, the next of the numbered files in it (the number counts the jobs this
+  // process began with a directory named, in the order they began).
+  static std::string file_for(const char* named) {
+    std::error_code ignored;
+    if (!std::filesystem::is_directory(std::filesystem::path(named), ignored)) return named;
+    static std::atomic<std::uint32_t> next{1};
+    return (std::filesystem::path(named) / strf("poll_gauge_%04u.json", next.fetch_add(1))).string();
+  }
 
   static double ms_between(const Clock::time_point& from, const Clock::time_point& to) {
     return std::chrono::duration<double, std::milli>(to - from).count();

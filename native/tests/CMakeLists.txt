@@ -850,6 +850,13 @@ zethus_add_test(paced_ops_test
     LIBS zethus_backend_host
     DEPENDS zethus_backend_mock)
 
+# The poll gauge by itself (core/poll_gauge.hpp) with callbacks the test owns: inert without ZETHUS_POLL_GAUGE, a file written over by each job that ends, a
+# directory that gives each job a file of its own numbered in the order the jobs began (Z-267: a cell's four legs run through one core), what the file says of
+# the asks, the longest stretch and where a cancel was seen, and that the gauge asks nothing of its own. Host code only.
+zethus_add_test(poll_gauge_test
+    SOURCES core/poll_gauge_test.cpp
+    LIBS zethus_backend_host zethus_formats)
+
 # ---- the MiniMax H3 transformer (Z-126) -----------------------------------------------------------
 # The packed sequence of an FL2VA job (positions, tags, row timesteps, segments, RoPE angles, patches and the audio packing) against
 # what the engine's own packing code produced for ten jobs (native/tests/data/h3_layout_golden.json): the float64 positions bit for bit.
