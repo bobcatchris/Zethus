@@ -569,13 +569,17 @@ app.mount("/outputs", StaticFiles(directory=str(config.OUTPUTS_ROOT)), name="out
 
 
 def _native_routes_summary() -> dict:
-    """What production dispatch is configured to do (Z-102): the canonical manifest's
-    routes, its qualification floor, and whether a core answers right now (TTL-cached)."""
+    """What production dispatch is configured to do (Z-102): the manifest's routes, its
+    qualification floor, and whether a core answers right now (TTL-cached).
+
+    ``manifest`` names the file in force, not the canonical one (Z-253 precondition): a
+    session that points the gateway at its own manifest through ``ZETHUS_NATIVE_ROUTES``
+    makes health say which file is deciding, the same file the route decision publishes."""
     from .engine.ipc import routing
     manifest = routing.load_manifest()
     capabilities = routing.connected_core_capabilities()
     families = sorted({r.get("family") for r in manifest.get("routes", []) if r.get("family")})
-    return {"manifest": os.path.basename(str(routing.MANIFEST_PATH)),
+    return {"manifest": os.path.basename(str(routing.manifest_target())),
             "minimum_qualification": manifest.get("minimum_qualification"),
             "routes": len(manifest.get("routes", [])),
             "families": families,

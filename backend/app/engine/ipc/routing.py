@@ -95,6 +95,11 @@ class RouteDecision:
         for name in ("family", "cell", "qualification"):
             if getattr(self, name):
                 out[name] = getattr(self, name)
+        # Z-253 precondition: the file that decided, not only the state it granted.
+        # ``route_selected`` and the job receipt carry this block, so a grant made
+        # through a session manifest says so from the record.
+        if self.manifest_path:
+            out["manifest_path"] = self.manifest_path
         if self.hybrid_components:
             out["hybrid_components"] = list(self.hybrid_components)
         return out
@@ -123,10 +128,22 @@ def capability_cell(hardware: dict | None) -> str:
     return f"{platform}+unknown"
 
 
+def manifest_target(path: str | None = None) -> str:
+    """The manifest file a decision is read from: an explicit path, else the
+    ``ZETHUS_NATIVE_ROUTES`` override, else the canonical file.
+
+    One place, because the decision must publish the file it was actually read from
+    (Z-253 precondition, Argon msg-099 section 3). A session that raises a family's
+    entry for one window points the gateway at its own manifest through that env var;
+    without this the receipt records the qualification it was granted but not the file
+    that granted it, and the provenance lives in a letter instead of the record."""
+    return path or os.environ.get("ZETHUS_NATIVE_ROUTES", MANIFEST_PATH)
+
+
 def load_manifest(path: str | None = None, refresh: bool = False) -> dict:
     """The routing manifest, re-read when its mtime moves (promotion is a file
     edit; no process restart, no code change)."""
-    target = path or os.environ.get("ZETHUS_NATIVE_ROUTES", MANIFEST_PATH)
+    target = manifest_target(path)
     with _lock:
         try:
             mtime = os.path.getmtime(target)
@@ -257,7 +274,11 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
     ``core_capabilities`` is the connected core's handshake capability map;
     ``None`` (nothing connected) can only ever route legacy-with-reason or
     raise-and-fail later at the dispatch, never silently.
+
+    The decision names the manifest it was read from (``manifest_target``), so a grant
+    made through ``ZETHUS_NATIVE_ROUTES`` carries its file on the record.
     """
+    manifest_path = manifest_target(manifest_path)
     manifest = load_manifest(manifest_path)
     cell = capability_cell(hardware)
     base = RouteDecision(mode="legacy", family=family, cell=cell, manifest_path=manifest_path,

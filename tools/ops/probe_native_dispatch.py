@@ -84,6 +84,23 @@ def main() -> int:
               result is None and route["mode"] == "legacy" and route["forced"] is False
               and "no connected core" in route["reason"], route["reason"][:110])
 
+        # ---- provenance: the decision names the file it was read from (Z-253 precondition) --
+        # A session raises a family's entry for one window by pointing the gateway at its own
+        # manifest through ZETHUS_NATIVE_ROUTES. The receipt carries `route_selected`, so the
+        # grant must name that file - otherwise the qualification is on the record but the
+        # manifest that granted it is only in a letter.
+        check("the decision names the session manifest that decided it",
+              route.get("manifest_path") == str(manifest), route.get("manifest_path", "<absent>"))
+        saved_override = os.environ.pop("ZETHUS_NATIVE_ROUTES", None)
+        try:
+            canonical = routing.route_for(MODEL_ID, FAMILY, hardware=HARDWARE).as_dict()
+        finally:
+            if saved_override is not None:
+                os.environ["ZETHUS_NATIVE_ROUTES"] = saved_override
+        check("...and the canonical file when no override is set",
+              canonical.get("manifest_path") == str(routing.MANIFEST_PATH),
+              canonical.get("manifest_path", "<absent>"))
+
         # ---- a. a qualified core connected: native, no env override ------------------------
         ctl, evt = P.control_endpoint(), P.event_endpoint()
         mock = mock_core.MockZethusCore(ctl, evt,
@@ -165,6 +182,9 @@ def main() -> int:
               isinstance(summary.get("routes"), int)
               and summary.get("minimum_qualification") == "e2e_verified"
               and "core_connected" in summary, json.dumps(summary)[:150])
+        in_force = os.path.basename(os.environ["ZETHUS_NATIVE_ROUTES"])
+        check("health names the manifest in force, not the canonical file (session override)",
+              summary.get("manifest") == in_force, f"{summary.get('manifest')} vs {in_force}")
     finally:
         engine_bridge.generate = original_generate
         os.environ.pop("ZETHUS_NATIVE_ROUTES", None)
