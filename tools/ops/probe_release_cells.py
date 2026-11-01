@@ -35,6 +35,22 @@ ROOT = Path(__file__).resolve().parents[2]
 ROUTES = ROOT / "backend" / "app" / "engine" / "ipc" / "native_routes.json"
 QUALIFICATION = ROOT / "native" / "qualification"
 
+# The ladder itself is the router's, imported rather than copied: a state this probe orders
+# differently from the router would let a route out-claim its file and still read green.
+# If the backend package is not importable the probe says so and stops - a ladder that quietly
+# became a local copy would pass every check it was written to fail.
+BACKEND = ROOT / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+try:
+    from app.engine.ipc.routing import QUALIFICATION_ORDER as LADDER   # noqa: E402
+except Exception as exc:                                              # noqa: BLE001
+    print(f"FAIL  probe_release_cells: the router's qualification ladder is not importable "
+          f"from {BACKEND} ({type(exc).__name__}: {exc}) - refusing to judge against a local copy",
+          flush=True)
+    raise SystemExit(2)
+
 # The single cell this release claims (Z-250 to Z-253 all sit inside it).
 CLAIMED_CELL = "windows+gfx1100"
 
@@ -181,6 +197,29 @@ def check(routes_doc: dict, qualifications: list[tuple[str, dict]]) -> list[str]
     if not any("Z-254" in reason for _, _, reason in UNCLAIMED_ROUTES):
         problems.append("the unclaimed routes do not name Z-254 (h3_fl2va x Veda sparse, not claimed)")
 
+    # 7. A route may not claim a state its own evidence file does not carry. The cell is the
+    #    claim; the state is read off the file. A route ahead of its file is a promotion with
+    #    no receipt behind it, which is the same failure as a promotion on an unclaimed cell -
+    #    silence doing the work of evidence - one step further in.
+    evidence = {doc.get("family"): doc.get("state") for _, doc in qualifications}
+    for route in production:
+        family = route.get("family")
+        state = route.get("qualification")
+        if state not in LADDER:
+            problems.append(f"route {family} claims {state!r}, which is not on the qualification ladder")
+            continue
+        file_state = evidence.get(family)
+        if file_state is None:
+            continue  # a family with no qualification file is reported by the route-table checks
+        if file_state not in LADDER:
+            problems.append(f"qualification for {family} reads {file_state!r}, which is not on the ladder")
+            continue
+        if LADDER.index(state) > LADDER.index(file_state):
+            problems.append(
+                f"route {family} claims {state!r} above its own evidence file ({file_state!r}): "
+                "the state is read off the file, so the route cannot be ahead of it"
+            )
+
     return problems
 
 
@@ -242,6 +281,13 @@ def self_test() -> int:
     dropped = json.loads(json.dumps(base))
     dropped["routes"] = [r for r in dropped["routes"] if r.get("family") != "h3_fl2va"]
     expect("a claimed family with no route entry goes red", check(dropped, quals), "no route entry")
+
+    # The state half: the route may not be ahead of the file that carries its evidence.
+    over = json.loads(json.dumps(base))
+    for route in over["routes"]:
+        if route.get("family") == "ltx25_uncensored":
+            route["qualification"] = "production_enabled"
+    expect("a route claiming above its evidence file goes red", check(over, quals), "above its own evidence")
 
     return failures
 
