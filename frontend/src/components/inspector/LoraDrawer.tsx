@@ -38,6 +38,7 @@ import {
 } from "@/lib/lora";
 import { useLoraStore } from "@/store/useLoraStore";
 import { useModelStore } from "@/store/useModelStore";
+import { useEngineStore } from "@/store/useEngineStore";
 
 /**
  * How many catalogue reads one press of "Ask the core" may spend (Z-269). Fifteen fills the measured store (88
@@ -55,6 +56,10 @@ export function LoraDrawer({ className }: { className?: string }) {
   const models = useModelStore((s) => s.models);
   const selectedModelId = useModelStore((s) => s.selectedModelId);
   const fetchModels = useModelStore((s) => s.fetchModels);
+  // Whether a core is connected at all (Z-269 follow-up): the gateway attaches no verdict without one, so with
+  // the core down the drawer can only count 0 and the ask would read the same catalogue twice and stop. Saying so
+  // is better than offering a button whose only outcome is a note about having learned nothing.
+  const coreConnected = useEngineStore((s) => s.engine?.coreConnected);
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<"family" | "all">("all");
   const [asking, setAsking] = useState(false);
@@ -203,7 +208,13 @@ export function LoraDrawer({ className }: { className?: string }) {
               </button>
             </div>
           </div>
-          {family !== null && coverage.missing > 0 && (
+          {family !== null && coverage.missing > 0 && coreConnected === false && (
+            <p className="lora-scope-note" data-lora-coverage data-lora-no-core>
+              No core is connected, so there is nothing to ask: the door gate covers {coverage.answered} of{" "}
+              {coverage.total} adapters until one is.
+            </p>
+          )}
+          {family !== null && coverage.missing > 0 && coreConnected !== false && (
             <p className="lora-scope-note" data-lora-coverage>
               The core has answered {coverage.answered} of {coverage.total} adapters.{" "}
               <button

@@ -361,8 +361,12 @@ check("the ask reads the catalogue through the store's own fetchModels", /await 
 check("it stops when the core stops answering rather than spinning", /stalled >= 2/.test(drawerSrc));
 check("it re-reads the count from the store, not from a stale closure", /doorCoverage\(useModelStore\.getState\(\)\.models/.test(drawerSrc));
 check("the drawer prints how many of how many the core answered", /The core has answered \{coverage\.answered\} of \{coverage\.total\} adapters/.test(drawerSrc));
-check("the action is offered only while a family is selected and something is missing",
-  /\{family !== null && coverage\.missing > 0 && \(/.test(drawerSrc));
+check("with no core connected the drawer says so instead of offering a dead ask",
+  /coreConnected === false/.test(drawerSrc) && /data-lora-no-core/.test(drawerSrc) && /nothing to ask/.test(drawerSrc));
+check("the ask is hidden exactly when the gateway says no core is connected",
+  /coverage\.missing > 0 && coreConnected !== false/.test(drawerSrc));
+check("the action is offered only while a family is selected, something is missing, and a core can answer",
+  /\{family !== null && coverage\.missing > 0 && coreConnected !== false && \(/.test(drawerSrc));
 check("the drawer has a search field", /aria-label="Search LoRAs"/.test(drawerSrc));
 check("the drawer has a scope toggle", /aria-label="LoRA scope"/.test(drawerSrc) && /aria-label="All LoRAs"/.test(drawerSrc));
 check("each stacked adapter shows the folder it came from", /data-lora-folder=\{folder\}/.test(drawerSrc));
