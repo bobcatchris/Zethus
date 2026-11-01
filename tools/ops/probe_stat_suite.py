@@ -119,8 +119,12 @@ class Host:
 
 
 class Stack:
-    def __init__(self):
+    def __init__(self, device: dict | None = None):
         self.stopped = 0
+        self.device = device or {}
+
+    def device_memory(self):
+        return self.device
 
     def preflight(self):
         return True, "probe port free"
@@ -164,8 +168,8 @@ class Runner:
         return S.RunResult(0, str(path), receipt, text, str(self.tmp / f"{tag}.log"))
 
 
-def make_env(tmp: Path, runner: Runner, host: Host | None = None) -> S.Env:
-    return S.Env(runner.clock, host or Host(), Stack(), runner, root=tmp)
+def make_env(tmp: Path, runner: Runner, host: Host | None = None, stack: Stack | None = None) -> S.Env:
+    return S.Env(runner.clock, host or Host(), stack or Stack(), runner, root=tmp)
 
 
 def build_tree(tmp: Path) -> tuple[dict, dict]:
@@ -693,7 +697,7 @@ def mutants(tmp: Path) -> None:
         suite19 = S.StatSuite(plan, make_env(sub, heavy_core_runner(sub / "m19")), sub / "out_m19", receipts_root=sub, write=False)
         honest = suite19.run_set(row)
         try:
-            S.core_memory_checks = lambda receipt, row_: [S.check("core memory ignored", True, "mutant")]
+            S.core_memory_checks = lambda receipt, row_, record_=None: [S.check("core memory ignored", True, "mutant")]
             suite19b = S.StatSuite(plan, make_env(sub, heavy_core_runner(sub / "m19b")), sub / "out_m19b", receipts_root=sub, write=False)
             mutant = suite19b.run_set(row)["verdict"]
         finally:
@@ -701,6 +705,25 @@ def mutants(tmp: Path) -> None:
         check("M19 (the core's shared memory ignored) is caught: the Z-251 reading is a red only in the real check",
               honest["verdict"] == "FAILED" and any("916.4" in r for r in honest["reasons"]) and mutant == "QUALIFIED",
               f"real {honest['verdict']}, mutant {mutant}")
+
+        # M20: the core judged on its own figure (msg-096 section 4) - a core whose own count is above the cap must red
+        # the set, and only the check that reads its own line can catch it.
+        real_device = S.core_device_checks
+        capped_stack = Stack({"zethus_job_probe": {"counted": True, "samples": 18, "peak_mb": 22000.0, "os": True,
+                                                   "timeline": [[1.0, "cold_load", 0, 0, 160.9, 23748.9, 7.1]]}})
+        suite20 = S.StatSuite(plan, make_env(sub, Runner(sub / "m20", base_series), stack=capped_stack),
+                              sub / "out_m20", receipts_root=sub, write=False)
+        honest = suite20.run_set(row)
+        try:
+            S.core_device_checks = lambda *args, **kwargs: [S.check("core device ignored", True, "mutant")]
+            suite20b = S.StatSuite(plan, make_env(sub, Runner(sub / "m20b", base_series), stack=capped_stack),
+                                   sub / "out_m20b", receipts_root=sub, write=False)
+            mutant = suite20b.run_set(row)["verdict"]
+        finally:
+            S.core_device_checks = real_device
+        check("M20 (the core's own device peak ignored) is caught: 22,000 MB passes the cap only in the mutant",
+              honest["verdict"] == "FAILED" and any("22000" in r and "cap" in r for r in honest["reasons"])
+              and mutant == "QUALIFIED", f"real {honest['verdict']}, mutant {mutant}")
 
         # M11: the set's verdict returned without reading the runs (a verdict that cannot fail).
         real_judge_set = S.judge_set

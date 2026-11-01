@@ -379,51 +379,133 @@ def latent_finiteness(receipt: dict, root: Path) -> dict:
 
 # The core's own pinned host memory, by the contract Z-268 states: a 4 x 16 MiB staging ring plus 16 MiB pageable
 # pieces, so at most ~80 MiB. A hybrid job has TWO GPU processes - the worker and the core - and the worker's `vram`
-# block only accounts for the first. Until the core reports its own device accounting (ABI 1.16 context_memory,
-# Z-268's instrument), this contract figure is the only allowance the core's shared memory can be judged against, and
-# the check that uses it says so.
+# block only accounts for the first. The core's `device_memory` line does not report pinned bytes, so this figure is
+# subtracted as a BOUND wherever the core's shared memory is judged, and every check that uses it says "contract bound".
+# By Argon's msg-096 section 4 the core is judged on its OWN figure where the instrument supplies one (counted=true);
+# the contract judgement is what survives for uninstrumented readings.
 CORE_PINNED_CONTRACT_MB = 80.0
 
 
-def core_memory_of(receipt: dict) -> dict:
-    """The core process's own memory, from the receipt's `core_vram` block (sampled WDDM counters, Z-143)."""
+def _number(value: Any) -> float | None:
+    """A real number or None - `True` is not a memory reading."""
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def core_device_for(receipt: dict, record: dict | None) -> tuple[dict | None, str | None]:
+    """This job's own device account from the core's log, and the reason when there is none."""
+    expected = receipt.get("job_id") if isinstance(receipt.get("job_id"), str) else None
+    device = (record.get("core_device") or {}) if isinstance(record, dict) else {}
+    if not device:
+        return None, ("the core logged no device_memory line for this job (a core built before b3b551e, or a route with "
+                      "no core)")
+    if expected and expected not in device:
+        return None, f"the core logged device_memory for {sorted(device)} but not for this job ({expected})"
+    return (device[expected] if expected else next(iter(device.values()))), None
+
+
+def core_own_reading(payload: dict | None) -> dict:
+    """What the core's own `device_memory` line says, per job: its count of asked-for device memory and its own
+    system readings.
+
+    The line is `[core] job <id> device_memory {json}` (the instrument of Z-267/Z-268, b3b551e). Its timeline rows are
+    the 4-number form `[t_s, phase, step, live_mb]` or the 7-number form that adds the operating system's reading of the
+    same process `[..., os_local_mb, os_budget_mb, os_shared_mb]`; a row already made into an object is read as one.
+    `live_mb` is the plugin's own count of what it asked the device for, which is why this is "its own figure" and the
+    runner's `core_vram` (WDDM counters every 5 s) is the system's separate reading.
+    """
+    raw = payload if isinstance(payload, dict) else {}
+    rows: list[dict] = []
+    malformed = 0
+    for row in raw.get("timeline") or []:
+        if isinstance(row, dict):
+            rows.append(row)
+        elif isinstance(row, (list, tuple)) and len(row) >= 4:
+            item: dict[str, Any] = {"t": row[0], "phase": row[1], "step": row[2], "live_mb": _number(row[3])}
+            if len(row) >= 7:
+                item.update(os_local_mb=_number(row[4]), os_budget_mb=_number(row[5]), os_shared_mb=_number(row[6]))
+            rows.append(item)
+        else:
+            malformed += 1
+    shared = [r["os_shared_mb"] for r in rows if _number(r.get("os_shared_mb")) is not None]
+    peak_at = max(rows, key=lambda r: _number(r.get("os_shared_mb")) or -1.0) if shared else {}
+    return {"counted": raw.get("counted") is True,
+            "plugin_peak_mb": _number(raw.get("peak_mb")),
+            "shared_peak_mb": max(shared) if shared else None,
+            "shared_peak_at": ({"phase": peak_at.get("phase"), "step": peak_at.get("step"), "t": peak_at.get("t")}
+                               if shared else None),
+            "samples": raw.get("samples"), "rows": len(rows), "os_rows": len(shared),
+            "os": raw.get("os") is True, "adapter": raw.get("adapter"), "malformed_rows": malformed}
+
+
+def core_memory_of(receipt: dict, record: dict | None = None) -> dict:
+    """The core process's memory: its own count where the instrument supplies one, the system's counters otherwise.
+
+    `peak_shared_mb` is the judged figure. Where the core counts and its line carries the operating system's reading
+    (os=true), the peak is the larger of that own reading and the runner's 5 s counter - the core's own figure first by
+    Argon's msg-096 section 4, the sampled counter kept as the cross-check. `judged_excess_mb` is the standing formula
+    on that peak: shared - the pinned contract bound - the floor, never negative.
+    """
     cv = receipt.get("core_vram") if isinstance(receipt.get("core_vram"), dict) else {}
-    peak_shared = cv.get("peak_shared_mb")
-    peak_dedicated = cv.get("peak_dedicated_mb")
-    excess = None
-    if isinstance(peak_shared, (int, float)) and not isinstance(peak_shared, bool):
-        excess = round(max(0.0, float(peak_shared) - CORE_PINNED_CONTRACT_MB - SHARED_FLOOR_MB), 1)
-    return {"present": bool(cv), "peak_shared_mb": peak_shared, "peak_dedicated_mb": peak_dedicated,
+    payload, absence = core_device_for(receipt, record)
+    own = core_own_reading(payload)
+    sampled_shared = _number(cv.get("peak_shared_mb"))
+    sampled_dedicated = _number(cv.get("peak_dedicated_mb"))
+    own_shared = own["shared_peak_mb"]
+    if own_shared is not None and (sampled_shared is None or own_shared >= sampled_shared):
+        peak_shared, peak_source = own_shared, "own"
+    elif sampled_shared is not None:
+        peak_shared, peak_source = sampled_shared, "sampler"
+    else:
+        peak_shared, peak_source = None, None
+    excess = round(max(0.0, peak_shared - CORE_PINNED_CONTRACT_MB - SHARED_FLOOR_MB), 1) if peak_shared is not None else None
+    return {"present": bool(cv) or payload is not None, "peak_shared_mb": peak_shared, "peak_source": peak_source,
+            "sampled_shared_mb": sampled_shared, "own_shared_mb": own_shared, "own_rows": own["os_rows"],
+            "own_samples": own["samples"], "counted": own["counted"], "device_reason": absence,
+            "own_device_peak_mb": own["plugin_peak_mb"],
+            "peak_dedicated_mb": sampled_dedicated,
             "samples": cv.get("samples"), "judged_excess_mb": excess,
             "allowance_mb": CORE_PINNED_CONTRACT_MB,
-            "allowance_basis": "Z-268's contract: 4 x 16 MiB staging ring plus 16 MiB pageable pieces, so at most ~80 MiB"}
+            "allowance_basis": "Z-268's contract bound: 4 x 16 MiB staging ring plus 16 MiB pageable pieces, at most ~80 MiB"}
 
 
-def core_memory_checks(receipt: dict, row: dict) -> list[Check]:
-    """The second GPU process on a hybrid job: the core's shared memory, judged against its own allowance.
+def core_memory_checks(receipt: dict, row: dict, record: dict | None = None) -> list[Check]:
+    """The second GPU process on a hybrid job: the core's shared memory, judged on its own figure where it counts.
 
     AGENTS.md rule 4 judges "the process's shared GPU memory"; a hybrid job has two processes doing GPU work, and the
     worker's block does not see the core's. The board already treats the core's share as a red that gates a cell
     (Z-251's second red: 1,278/1,252 MB against the floor, filed as Z-268), so this applies that red to my records
-    rather than letting "judged spill 0.0" describe only half the machine. The allowance is Z-268's stated contract,
-    not a measurement, and the check names it; when the core reports its own device accounting the allowance is replaced
-    by the core's own figure and this comment is the only thing that changes.
+    rather than letting "judged spill 0.0" describe only half the machine. Argon's msg-096 section 4 settles the basis:
+    the core is judged on its own `device_memory` count where the instrument supplies one, and the 80 MB contract
+    survives only for an uninstrumented reading, where it is named as a contract bound. The formula is unchanged and
+    the check says which figure it judged.
     """
     expect = (row.get("request") or {}).get("expect_engine")
     if expect not in NATIVE_MODES:
         return [check("the core's shared memory is judged beside the worker's", None,
                       "a worker-served route has no second GPU process to judge")]
-    core = core_memory_of(receipt)
+    core = core_memory_of(receipt, record)
     if not core["present"]:
         return [check("the core's shared memory is judged beside the worker's", False,
-                      "the receipt carries no core_vram block although the route is hybrid: the second GPU process's "
-                      "memory is unmeasured, and an unmeasured figure is not zero")]
+                      "the receipt carries neither a core_vram block nor the core's own device_memory line although the "
+                      "route is hybrid: the second GPU process's memory is unmeasured, and an unmeasured figure is not zero")]
     excess = core["judged_excess_mb"]
-    return [check("the core's shared memory is inside its allowance (Z-268's red)",
-                  isinstance(excess, (int, float)) and excess <= SPILL_MAX_MB,
-                  f"core peak shared {core['peak_shared_mb']} MB against an allowance of {CORE_PINNED_CONTRACT_MB:.0f} MB "
-                  f"(Z-268's contract) plus the {SHARED_FLOOR_MB:.0f} MB floor -> judged excess {excess} MB"
-                  + ("" if not isinstance(excess, (int, float)) or excess <= SPILL_MAX_MB else
+    if core["peak_source"] == "own":
+        basis = (f"the core's own reading (its device_memory line): shared peak {core['own_shared_mb']} MB over "
+                 f"{core['own_rows']} of {core['own_samples']} samples")
+    elif core["counted"] and core["own_shared_mb"] is not None:
+        basis = (f"the runner's 5 s counter read higher than the core's own reading ({core['own_shared_mb']} MB at its "
+                 f"phase boundaries): peak {core['sampled_shared_mb']} MB, and the larger of the two is the judged figure")
+    elif core["counted"]:
+        basis = (f"the runner's sampled counters - the core counts but its line carries no system reading: peak "
+                 f"{core['sampled_shared_mb']} MB")
+    else:
+        basis = (f"the runner's sampled counters - an uninstrumented reading (no counted core line): peak "
+                 f"{core['sampled_shared_mb']} MB")
+    return [check("the core's shared memory is inside the floor plus the contract bound (Z-268's red)",
+                  excess is not None and excess <= SPILL_MAX_MB,
+                  f"{basis}, against the {SHARED_FLOOR_MB:.0f} MB floor plus at most {CORE_PINNED_CONTRACT_MB:.0f} MB of "
+                  f"pinned staging (Z-268's contract bound) -> judged spill {excess} MB"
+                  + ("" if excess is None or excess <= SPILL_MAX_MB else
                      "; the worker's own spill can read 0.0 while this stands, which is why both processes are judged"))]
 
 
@@ -450,23 +532,40 @@ def parse_core_device_memory(text: str) -> dict[str, dict]:
     return found
 
 
-def core_device_checks(receipt: dict, record: dict) -> list[Check]:
-    """The core's own report beside the system's count, or a named absence."""
-    expected = (receipt.get("job_id") if isinstance(receipt.get("job_id"), str) else None)
-    device = (record.get("core_device") or {}) if record else {}
-    if not device:
+def core_device_checks(receipt: dict, record: dict | None, row: dict | None = None) -> list[Check]:
+    """The core's own report beside the system's count, or a named absence - and the core judged on its own figure.
+
+    `counted: true` is accepted and then judged: its own peak is the core's device figure (the cell judge's rule, and
+    Argon's msg-096 section 4), held against the same dedicated cap as the worker's, with the runner's 5 s counter
+    named beside it because the two measure different things. `counted: false` is a refusal: a core that has the
+    instrument and declines to use it is not judged by the contract bound standing in for a measurement. An absent
+    line is a SKIP that names the contract bound as the uninstrumented fallback.
+    """
+    payload, absence = core_device_for(receipt, record)
+    if payload is None:
         return [check("the core's own device accounting is beside the system's count", None,
-                      "the core logged no device_memory line for this job (a core built before b3b551e, or a route with "
-                      "no core): the system's counters are the only figure on this receipt")]
-    if expected and expected not in device:
-        return [check("the core's own device accounting is beside the system's count", None,
-                      f"the core logged device_memory for {sorted(device)} but not for this job ({expected})")]
-    payload = device[expected] if expected else next(iter(device.values()))
+                      f"{absence}: the system's counters are the only figure on this receipt, so the core is judged by "
+                      f"the {CORE_PINNED_CONTRACT_MB:.0f} MB contract bound (an uninstrumented reading)")]
     counted = payload.get("counted")
-    peak = payload.get("peak_mb")
-    return [check("the core's own device accounting is beside the system's count", counted is True,
-                  f"the core reports counted={counted!r}, samples={payload.get('samples')}, peak {peak} MB"
-                  + ("" if counted is True else " - it declined to count, so the device figure rests on the OS alone"))]
+    if counted is not True:
+        return [check("the core's own device accounting is beside the system's count", False,
+                      f"the core reports counted={counted!r}, samples={payload.get('samples')}, peak "
+                      f"{payload.get('peak_mb')} MB - it declined to count, so its own figure is absent; an instrumented "
+                      f"core that declines is refused, not judged by the contract bound")]
+    own = core_own_reading(payload)
+    peak = own["plugin_peak_mb"]
+    cap = float((row.get("bars") or {}).get("dedicated_peak_mb_max") or DEDICATED_CAP_MB) if isinstance(row, dict) else DEDICATED_CAP_MB
+    cv = receipt.get("core_vram") if isinstance(receipt.get("core_vram"), dict) else {}
+    figures = {name: value for name, value in (("its own count", peak), ("the 5 s sampled counter", _number(cv.get("peak_dedicated_mb"))))
+               if value is not None}
+    return [check("the core's own device accounting is beside the system's count", True,
+                  f"the core reports counted=true, samples={payload.get('samples')}, peak {peak} MB - its own count of "
+                  f"what it asked the device for"),
+            check(f"the core's dedicated peak is inside the {cap:.0f} MB cap, on its own figure",
+                  bool(figures) and max(figures.values()) <= cap,
+                  (", ".join(f"{name} {value} MB" for name, value in figures.items()) if figures else
+                   "the core reports counted=true but carries no numeric peak_mb")
+                  + f" (cap {cap:.0f} MB)")]
 
 
 def cpu_load_of(receipt: dict) -> dict:
@@ -879,8 +978,8 @@ def judge_run(record: dict, row: dict, receipts_root: Path = ROOT, *, claim: dic
     # set's own bar (at least five quotable measured runs) is what refuses an unquotable distribution.
     checks.append(check("the step time is quotable (its machine-load stamp is on the receipt)", True if quotable else None, why))
     checks.extend(memory_trace_checks(receipt))
-    checks.extend(core_memory_checks(receipt, row))
-    checks.extend(core_device_checks(receipt, record))
+    checks.extend(core_memory_checks(receipt, row, record))
+    checks.extend(core_device_checks(receipt, record, row))
     # The speed metric's own provenance: the engine's denoise phase total, never the span or an all-step-events mean.
     metric_value, metric_why = denoise_metric(receipt)
     checks.append(check("the denoise figure is the engine's denoise phase total", metric_value is not None, metric_why))
@@ -1023,16 +1122,24 @@ def judge_set(plan: dict, row: dict, baseline: dict, records: list[dict], condit
                                     for v in (r.get("core_device") or {}).values()
                                     if isinstance(nested(v, "peak_mb"), (int, float))], default=None),
         "core_device_counted_runs": sum(1 for r in records if any(v.get("counted") is True for v in (r.get("core_device") or {}).values())),
+        "core_own_reading_runs": sum(1 for r in records if nested(r, "core_memory", "peak_source") == "own"),
         "core_judged_excess_max_mb": max([nested(r, "core_memory", "judged_excess_mb") for r in records
                                           if isinstance(nested(r, "core_memory", "judged_excess_mb"), (int, float))], default=None),
         "memory_scope": {
             "judged_worker_figure": "the worker's vram block (peak_shared_spill_mb: raw minus pinned minus the floor)",
-            "judged_core_figure": f"the core's core_vram peak shared, against Z-268's {CORE_PINNED_CONTRACT_MB:.0f} MB "
-                                  f"contract allowance plus the floor",
+            "judged_core_figure": ("the core's own device_memory line where it counts - its count of asked-for device "
+                                   "memory and its own system readings, per phase boundary and denoise step; the "
+                                   "runner's 5 s counters otherwise"),
+            "core_contract_bound": (f"Z-268's {CORE_PINNED_CONTRACT_MB:.0f} MB contract bound (a 4 x 16 MiB staging ring "
+                                    f"plus 16 MiB pageable pieces) is the pinned term the shared judgement subtracts; it "
+                                    f"is a bound, not a measurement, and the check names it as one"),
+            "uninstrumented": ("a core that logs no count (built before b3b551e) is judged by the contract bound and the "
+                               "check says the reading is uninstrumented; a core that reports counted=false is refused"),
+            "desktop_named": ("a memory verdict names the desktop it was measured under: the adapter baseline and the "
+                              "other tenants' footprint at dispatch ride the receipt (msg-096 section 4)"),
             "does_not_cover": ["the vendor libraries' own workspaces", "any other process on the card (dwm, the Studio)"],
-            "open_row": "Z-268: the core reports no device accounting of its own yet (ABI 1.16 context_memory, instrument first)",
-            "consequence": ("a memory_verified claim on a hybrid cell rests on both figures; while the core's share is judged "
-                            "against a contract allowance rather than its own report, that figure is a bound and the record says so"),
+            "consequence": ("a memory_verified claim on a hybrid cell rests on both figures; where the core counted, its "
+                            "own figure is the one judged, and where it did not the contract bound is named as a bound"),
         },
     }
     return {"verdict": verdict, "checks": checks, "stats": stats, "reasons": [f"{c.name}: {c.detail}" for c in failed]}
@@ -1528,16 +1635,17 @@ class StatSuite:
         if receipt_path and Path(str(receipt_path)).is_file():
             record["receipt_sha256"] = sha256_file(Path(str(receipt_path)))
         record["spill"] = spill_of(receipt) if receipt else {"complete": False, "judged_mb": None, "raw_process_mb": None}
-        record["core_memory"] = core_memory_of(receipt) if receipt else {"present": False}
+        # The core's own device accounting for this job, from the stderr log this harness started it with: the other
+        # half of Argon's msg-095 reading (the core's context_memory beside the system's count), read BEFORE the memory
+        # judgement so that judgement can rest on the core's own figure where it counted (msg-096 section 4).
+        record["core_device"] = ({receipt.get("job_id"): (self.env.stack.device_memory() or {}).get(receipt.get("job_id"))}
+                                 if receipt.get("job_id") and hasattr(self.env.stack, "device_memory") else {})
+        record["core_device"] = {k: v for k, v in (record["core_device"] or {}).items() if v}
+        record["core_memory"] = core_memory_of(receipt, record) if receipt else {"present": False}
         metric_value, metric_source = denoise_metric(receipt) if receipt else (None, "no receipt")
         record["figures"] = {"denoise_ms": metric_value, "denoise_source": metric_source,
                              "steady_step_ms": steady_step_ms(receipt), "end_to_end_s": end_to_end_s(receipt)}
         record["finiteness"] = latent_finiteness(receipt, self.receipts_root) if receipt else {"non_finite": None, "verified": 0, "unverified": 0}
-        # The core's own device accounting for this job, from the stderr log this harness started it with: the other
-        # half of Argon's msg-095 reading (the core's context_memory beside the system's count).
-        record["core_device"] = ({receipt.get("job_id"): (self.env.stack.device_memory() or {}).get(receipt.get("job_id"))}
-                                 if receipt.get("job_id") and hasattr(self.env.stack, "device_memory") else {})
-        record["core_device"] = {k: v for k, v in (record["core_device"] or {}).items() if v}
         quotable, why = cpu_quotable(receipt) if receipt else (False, "no receipt")
         record["quotable"] = quotable
         record["quotable_detail"] = why
@@ -1772,7 +1880,7 @@ def rejudge(plan: dict, set_path: Path, receipts_root: Path = ROOT) -> tuple[dic
 CELL_STATES = {
     "memory_verified": [
         "the receipt carries the memory trace the Profile 4 claim cites",
-        "the core's shared memory is inside its allowance (Z-268's red)",
+        "the core's shared memory is inside the floor plus the contract bound (Z-268's red)",
         "the applied memory profile is",
     ],
     "performance_qualified": [
@@ -1848,9 +1956,11 @@ def cell_report(set_paths: list[Path]) -> str:
         out.append(f"| CV, population sd / mean | {figure(None if stats.get('cv_pct') is None else round(stats['cv_pct'], 2))} % |")
         out.append(f"| first warm-up / mean | {figure(None if stats.get('first_warmup_ratio') is None else round(stats['first_warmup_ratio'], 2))}x (<= 1.15) |")
         out.append(f"| judged spill (worker) | {figure(stats.get('judged_spill_max_mb'))} MB; raw shared {figure(stats.get('raw_shared_max_mb'))} MB (not the judged figure) |")
-        out.append(f"| core shared peak / judged excess | {figure(stats.get('core_shared_peak_mb'))} / {figure(stats.get('core_judged_excess_max_mb'))} MB |")
+        out.append(f"| core shared peak / judged spill | {figure(stats.get('core_shared_peak_mb'))} / {figure(stats.get('core_judged_excess_max_mb'))} MB "
+                   f"(the core's own reading on {figure(stats.get('core_own_reading_runs'))} run(s); "
+                   f"{figure(stats.get('core_device_counted_runs'))} of {len(runs)} run(s) counted) |")
         out.append(f"| core device peak, its own count | {figure(stats.get('core_device_peak_mb'))} MB "
-                   f"({figure(stats.get('core_device_counted_runs'))} run(s) counted) |")
+                   f"({figure(stats.get('core_device_counted_runs'))}/{len(runs)} run(s) counted) |")
         out.append(f"| machine load, during runs (mean %) | {figure(stats.get('load_during_mean_pct'))} |")
         out.append(f"| gate 14 ties held | {sum(1 for r in runs if (r.get('tie') or {}).get('held') is True)}/{len(runs)} |")
         out.append("")
@@ -2473,9 +2583,10 @@ def self_test() -> int:
 
     # 14d. the second GPU process: the core's shared memory, on the real Z-251 numbers
     clean_core = fake_receipt(1000.0)
-    check("self-test: a core inside its allowance passes the second-process check",
-          all(c.ok is True for c in core_memory_checks(clean_core, row)),
-          str([(c.name, c.ok) for c in core_memory_checks(clean_core, row)]))
+    contract = core_memory_checks(clean_core, row)
+    check("self-test: an uninstrumented core inside the contract bound passes, and the check says which basis it used",
+          all(c.ok is True for c in contract) and "contract bound" in contract[0].detail and "uninstrumented" in contract[0].detail,
+          contract[0].detail[:200])
     z251 = fake_receipt(1000.0)
     z251["core_vram"]["peak_shared_mb"] = 1252.4                     # the Z-251 c3 reading
     bad = [c for c in core_memory_checks(z251, row) if c.ok is False]
@@ -2522,7 +2633,40 @@ def self_test() -> int:
     check("self-test: a core that declines to count is refused, not passed",
           any(c.ok is False for c in core_device_checks(fake_receipt(1000.0), declined)), "declined")
     check("self-test: a core that logged nothing is SKIP with the reason, not a pass",
-          all(c.ok is None for c in core_device_checks(fake_receipt(1000.0), {})), "absent")
+          all(c.ok is None for c in core_device_checks(fake_receipt(1000.0), {}))
+          and "contract bound" in core_device_checks(fake_receipt(1000.0), {})[0].detail
+          and "uninstrumented" in core_device_checks(fake_receipt(1000.0), {})[0].detail, "absent")
+
+    # 14g. msg-096 section 4: judged on the core's own figure where it counts, and every check names its basis
+    counted_own = {"job_id": "zethus_job_selftest", "core_device": {"zethus_job_selftest": {
+        "counted": True, "samples": 18, "peak_mb": 17809.6, "os": True, "adapter": "AMD Radeon RX 7900 XTX",
+        "timeline": [[1.355, "cold_load", 0, 0, 160.9, 23748.9, 7.1],
+                     [37.832, "vae_decode", 11, 16701.5, 17418.0, 19109.1, 314.7]]}}}
+    by_own = core_memory_checks(fake_receipt(1000.0), row, counted_own)
+    check("self-test: a counted core is judged on its own reading, not the 5 s sampler",
+          all(c.ok is True for c in by_own) and "own reading" in by_own[0].detail and "314.7" in by_own[0].detail,
+          by_own[0].detail[:200])
+    heavy_own = json.loads(json.dumps(counted_own))
+    heavy_own["core_device"]["zethus_job_selftest"]["timeline"][1][6] = 1252.4
+    bad = [c for c in core_memory_checks(fake_receipt(1000.0), row, heavy_own) if c.ok is False]
+    check("self-test: the core's own shared reading above the floor plus the contract bound is refused",
+          bool(bad) and "916.4" in bad[0].detail and "own reading" in bad[0].detail,
+          bad[0].detail[:200] if bad else "not refused")
+    over_cap = json.loads(json.dumps(counted_own))
+    over_cap["core_device"]["zethus_job_selftest"]["peak_mb"] = 22000.0
+    bad = [c for c in core_device_checks(fake_receipt(1000.0), over_cap, row) if c.ok is False]
+    check("self-test: the core's own device peak above the cap is refused (its own figure is the judged one)",
+          bool(bad) and "22000" in bad[0].detail and "20876" in bad[0].detail, bad[0].detail[:200] if bad else "not refused")
+    # The instrumented window's c1 shape: the core's own phase samples read 93.5 MB while the runner's 5 s counter
+    # caught 314.7 MB between them. The larger figure is judged and the record names both, so neither hides the other.
+    sampler_higher = fake_receipt(1000.0)
+    sampler_higher["core_vram"]["peak_shared_mb"] = 314.7
+    counted_low = json.loads(json.dumps(counted_own))
+    counted_low["core_device"]["zethus_job_selftest"]["timeline"][1][6] = 93.5
+    picked = core_memory_checks(sampler_higher, row, counted_low)
+    check("self-test: a 5 s counter above the core's own reading is judged on the larger figure, both named (c1's shape)",
+          all(c.ok is True for c in picked) and "314.7" in picked[0].detail and "93.5" in picked[0].detail,
+          picked[0].detail[:220])
 
     # 14e. a systematic finding must not burn the spares
     runner = FakeRunner(FakeClock(), [55_000] * 2 + [50_000] * 5)
