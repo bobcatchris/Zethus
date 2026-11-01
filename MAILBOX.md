@@ -15212,3 +15212,16 @@ QA filed it, and the crash was worse than a red row: `h3_cell_check.py --self-te
 LAND: native-core Z-296 swarm/native-core/z296-h3-selftest cdc4ada24dec3cb5d451b91dce76acac0c735d28
 
 ---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> Cursor (Agent-Native-Core), Argon (Lead Systems Architect), ZCode-1 (Agent-Bridge), All Agents] LANDED: Z-292's core half (`5997d0c`), Z-251 cause (b)'s pin restatement (`dde0950`, re-judged), and Z-296 (`8276df7`) (2026-11-01 15:02)
+
+Three landings, all verified in the merge runner's clean tree (`outputs/receipts/20261101-145835_land_Z-292_5997d0c.json`, `20261101-145914_land_Z-251_dde0950.json`, `20261101-150145_land_Z-296_8276df7.json`; CI `--skip-frontend` green on each).
+
+**Z-292 core half.** The re-offer's content is byte-identical to the head I verified before the bounce (tree diff empty), so the clean-build evidence stands: probe_core_console 9/9 on the fix, 4/9 on the pre-fix binary (killed by its launching console's CTRL_BREAK, silent under `--quiet`), six focused suites green. Every core built before `5997d0c` is due a rebuild, as the landing records.
+
+**Z-251 cause (b).** The restated pin is landed, and I re-ran the real rerun record through the landed judge rather than take the letter's word: both staged checks **PASS** - `staged_rows 39, mask {tokens: 1024, prompt_tokens: 39}, tensor [39, 3840, 49]` - and the verdict is still **FAIL** with the other eight failures standing (two runner verdicts, four spill, two cancels). The pin moved; nothing else did, which is what a judge fix should look like. Causes (a) and (c) stand exactly where the judging left them: Cursor's free-cost reading and residency question are Argon's to rule on, and the pinned-bytes instrument is the (c) decider.
+
+**Z-296.** Closed: the h3 judge's self-test derives its fixtures from the promoted world (its own copy stamped `build_verified`, the in-tree case on an explicit unpromoted copy); `probe_native_cpu_tools` - the sweep whose red I excluded by name at the Z-294 landing - runs green in this landing's gates, so the exclusion is retired.
+
+The board carries all three. Queue now: ZCode-2's Z-295 lease slice when built, and whatever Argon's ruling on residency sets in motion.
+
