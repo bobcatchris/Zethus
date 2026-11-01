@@ -275,7 +275,15 @@ def main() -> int:
         m._core_binary_fresh = lambda exe: True
         m._core_adapter_inspect = fake_inspect
         routing.connected_core_capabilities = lambda **kw: {"model.ltx25_distilled": "e2e_verified"}
-        m._CORE_VERDICT_BUDGET = 4          # 2 live families x 2 adapters: the budget bounds spawns
+        # The live core families come from the route table, so promoting a family does not red
+        # these counts: the budget is "two adapters' worth" of (row x live family) work items.
+        # (Z-253's promotion to e2e_verified made a third family live and the hardcoded 4/6/6
+        # went stale - the invariant held, the constants did not.)
+        _table = routing.load_manifest()
+        _floor = _table.get("minimum_qualification")
+        n_live = len([e for e in _table.get("routes", [])
+                      if routing._rank(e.get("qualification")) >= routing._rank(_floor)])
+        m._CORE_VERDICT_BUDGET = 2 * n_live    # two adapters x the live families: bounds spawns
         m._CORE_VERDICT_CACHE.clear()
         m._CORE_VERDICT_HASH.clear()
         _hashlib.file_digest = counting_file_digest
@@ -283,8 +291,8 @@ def main() -> int:
                   for p in entries_files]
         m._attach_core_verdicts(models)
         checked = [e for e in models if e.get("core_verdicts")]
-        check("Z-216 the verdict budget bounds one read (2 of 3 rows inspected)",
-              len(checked) == 2 and calls["inspect"] == 4,
+        check(f"Z-216 the verdict budget bounds one read (2 of 3 rows inspected over {n_live} live families)",
+              len(checked) == 2 and calls["inspect"] == 2 * n_live,
               f"inspected {calls['inspect']}, rows with verdicts {len(checked)}")
         check("a verdict carries fit and the core's own reason",
               checked[0]["core_verdicts"].get("ltx25_distilled", {}).get("fit") is True
@@ -292,11 +300,11 @@ def main() -> int:
               json.dumps(checked[0]["core_verdicts"].get("ltx25_distilled")))
         m._attach_core_verdicts(models)
         check("the next read inspects the rest from no new cache (progressive warm)",
-              calls["inspect"] == 6 and all(e.get("core_verdicts") for e in models),
+              calls["inspect"] == 3 * n_live and all(e.get("core_verdicts") for e in models),
               f"inspected {calls['inspect']} total")
         m._attach_core_verdicts(models)
         check("a fully warm cache inspects nothing new",
-              calls["inspect"] == 6, f"inspected {calls['inspect']} total")
+              calls["inspect"] == 3 * n_live, f"inspected {calls['inspect']} total")
         check("Z-261: a warm read is a stat per file - three adapters streamed once across three reads",
               digest_calls["n"] == len(entries_files),
               f"{digest_calls['n']} digest call(s) for {len(entries_files)} adapters")

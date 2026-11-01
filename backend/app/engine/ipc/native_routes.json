@@ -58,8 +58,8 @@
         "video_vae",
         "audio_vae"
       ],
-      "qualification": "build_verified",
-      "reason": "FastH3 Omni 8-step hybrid pre-registration (Lead directive 2026-10-29 19:30): the 20B VSA student shares the h3_fl2va hybrid split (Qwen3-VL text pre-stage, video/audio VAE post-stage, DiT on the core); no veda predictor exists for this model and attention stages as vsa/auto; below the minimum until its own e2e receipt"
+      "qualification": "e2e_verified",
+      "reason": "FastH3 Omni 8-step hybrid e2e proof on the frozen workload: first native gateway job judged PASS, h3_cell_check 89 checks / 0 failed, c1+c3 completions with byte-identical output latents, c2 cancel 86.0 ms against the 250 ms bound, judged shared spill 0.0 MB, peak 10,506.2 MB from the core's own counters under the 20,876 MB cap, Phase 3 gate 156/0 and 150/0 (receipt 20261101-111542_z253_h3_cell_check_pass.json; claim native/qualification/h3_fasth3_omni.json). Promotion by msg-119 on the owner's order; production_enabled still needs the soak mix (msg-097) and a vae_decode cancel under 250 ms on this cell's own receipts (msg-096 section 2)"
     }
   ],
   "diagnostic_routes": [
