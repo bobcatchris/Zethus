@@ -4,6 +4,7 @@
   "reviewed": "2026-10-31",
   "ratified": "Argon msg-067 section 3 (the abort conditions), msg-068 section 1 (promoted cells only), msg-069 sections 2 and 3 (the mix, the freeze rule, the shakedown)",
   "freeze_rule": "the proposed rows flip to frozen by a plan edit at drain end and the frozen mix is whatever has passed by then; a cell that fails its drain run becomes dropped with the ticket in dropped_by; the plan hash rides every checkpoint",
+  "freeze": "2026-11-01 at drain end by OpenCode (Agent-Lead-QA), ratified Argon msg-118: h3-fasth3-omni-short frozen on the 11:15 judged session PASS (receipt 20261101-111542_z253_h3_cell_check_pass.json); ltx25-uncensored-short dropped, dropped_by Z-251 and msg-111 (its judged session failed the 250 ms law, c4 cancel 264.0 ms, receipt 20261101-102823_z251_judged_c4_fail.json; the family never held a sub-250 ms cancel, 0 of 5); wan22 frozen on Z-247's passing receipt (20261031-145226_z247_preset_fast_recipe_pass.json) with that receipt's own request. Lease holder corrected OpenCode -> Cursor (owner reassign msg-106/107: the soak's execution is Cursor's). The soak dispatches only under msg-118's sequence and msg-117's conditions; this edit makes it startable, not started.",
   "duration_s": 28800,
   "checkpoint_s": 3600,
   "seed": 20261031,
@@ -55,14 +56,18 @@
     {
       "id": "ltx25-uncensored-short",
       "weight": 1,
-      "state": "proposed",
+      "state": "dropped",
+      "dropped_by": [
+        "Z-251",
+        "msg-111"
+      ],
       "family": "ltx25_uncensored",
       "kind": "video",
       "baseline": "tools/baselines/ltx25_uncensored_short.json",
       "baseline_sha256": "4abe00b1fb20419902b8f83347256b66a781137a16141eba31ed553da2079857",
       "timeout_s": 900,
       "expect_identical_latents": false,
-      "note": "proposed until Z-251's first hybrid job passes and the route is promoted; then flip to frozen (or dropped with the ticket) in the drain-end plan edit (Argon msg-069 section 2)",
+      "note": "dropped at the 2026-11-01 freeze (Argon msg-118): the judged session failed the 250 ms law (c4 cancel 264.0 ms, receipt 20261101-102823_z251_judged_c4_fail.json; 0 of 5 cancels under the law across its sessions) and a soak does not loop a cell that cannot cancel in law. It rejoins only through a green judged session and a new plan edit.",
       "request": {
         "model_id": "ltx25_uncensored_v1.1-Q6_K",
         "prompt": "A cinematic high-resolution close-up of a person standing on a foggy coastline during twilight, looking into the distance with subtle wind blowing through their hair, atmospheric lighting, photorealistic details.",
@@ -78,14 +83,14 @@
     {
       "id": "h3-fasth3-omni-short",
       "weight": 1,
-      "state": "proposed",
+      "state": "frozen",
       "family": "h3_fasth3_omni",
       "kind": "video",
       "baseline": "tools/baselines/h3_fasth3_omni_short.json",
       "baseline_sha256": "297297147d6f3f9faea43cf881da3f4cadc4c54211fea88632e595d4f77d750e",
       "timeout_s": 1800,
       "expect_identical_latents": false,
-      "note": "proposed until Z-253's first native job passes under the ratified VSA envelope and the route is promoted; then flip to frozen (or dropped with the ticket) at drain end",
+      "note": "frozen at the 2026-11-01 freeze (Argon msg-118): the first native job passed its judged session (89 checks / 0 failed, receipt 20261101-111542_z253_h3_cell_check_pass.json; cancel 73.2 ms worker / 86.0 ms runner, judged spill 0.0, c1/c3 latents byte-identical) and joins the soak mix per msg-097 - the session promotes nothing. The committed route entry must still reach e2e_verified (Cursor's slice on Argon's word) before the soak's route gate admits the family: the table minimum is e2e_verified and the entry reads build_verified.",
       "request": {
         "model_id": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot",
         "prompt": "a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air",
@@ -121,19 +126,19 @@
     {
       "id": "wan22",
       "weight": 1,
-      "state": "proposed",
+      "state": "frozen",
       "family": "wan22",
       "kind": "video",
       "timeout_s": 1200,
       "expect_identical_latents": false,
-      "note": "proposed until Z-247's live proof of preset fast passes; at the freeze the request is set to exactly what that passing receipt carried (preset and the request values that stood); served by the Python worker under Profile 4",
+      "note": "frozen at the 2026-11-01 freeze on Z-247's live proof (receipt 20261031-145226_z247_preset_fast_recipe_pass.json, PASS on both legs): the request is that receipt's own - preset fast, steps 0 (no opinion, so the recipe's 4 steps rule as the gateway requires), 640x384, 17 frames, seed 1234; served by the Python worker under Profile 4.",
       "request": {
         "model_id": "wan2.2_image2video_14B_high_quanto_mbf16_int8",
         "prompt": "A slow cinematic dolly shot of ocean waves rolling onto a dark sand beach at sunset, seagulls crying in the distance, soft surf sound.",
         "negative": "",
         "resolution": "640x384",
         "frames": 17,
-        "steps": 8,
+        "steps": 0,
         "seed": 1234,
         "expect_engine": "",
         "preset": "fast"
@@ -178,7 +183,7 @@
     "vram_shared_limit_mb": 0.0
   },
   "lease": {
-    "agent": "OpenCode",
+    "agent": "Cursor",
     "app": "soak",
     "task": "Z-249 eight-hour soak",
     "min_dedicated_mb": 8000,

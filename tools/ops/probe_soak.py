@@ -1235,7 +1235,16 @@ def group_f() -> None:
     proc = subprocess.run([sys.executable, str(SOAK_PY), "--plan", str(ROOT / "Temp" / "no_such_plan.json"), "--dry-run"], capture_output=True, text=True, cwd=ROOT)
     check("F18 a plan that cannot be read exits 5 and runs nothing", proc.returncode == soak.EXIT_USAGE)
     proc = subprocess.run([sys.executable, str(SOAK_PY), "--dry-run", "--allow-proposed"], capture_output=True, text=True, cwd=ROOT)
-    check("F19 --dry-run --allow-proposed lists the six-workload mix", proc.returncode == 0 and "wan22 x1" in proc.stdout and "h3-fasth3-omni-short x1" in proc.stdout)
+    check("F19 --dry-run --allow-proposed lists the frozen five-workload mix (nothing left proposed for it to admit)",
+          proc.returncode == 0 and "wan22 x1" in proc.stdout and "h3-fasth3-omni-short x1" in proc.stdout)
+    states = {w["id"]: w["state"] for w in plan["workloads"]}
+    dropped = next(w for w in plan["workloads"] if w["id"] == "ltx25-uncensored-short")
+    wan22 = next(w for w in plan["workloads"] if w["id"] == "wan22")
+    check("F20 the plan is frozen as ratified (msg-118): no proposed rows, the dropped cell names Z-251, wan22 carries Z-247's request",
+          states == {"ltx25-short": "frozen", "h3-short": "frozen", "ltx25-uncensored-short": "dropped",
+                     "h3-fasth3-omni-short": "frozen", "qwen21-turbo-1024": "frozen", "wan22": "frozen"}
+          and "Z-251" in (dropped.get("dropped_by") or []) and wan22["request"]["steps"] == 0 and wan22["request"]["preset"] == "fast",
+          f"states {states}")
 
 
 # =============================================================================================================== main
