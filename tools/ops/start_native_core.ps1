@@ -166,6 +166,15 @@ $cliArgs = @("serve", "--pipe-base", $PipeBase, "--backend", $Backend, "--plugin
 $proc = Start-Process -FilePath $exe -ArgumentList $cliArgs -PassThru -WindowStyle Hidden
 Write-Host "[start] $exe $($cliArgs -join ' ') (pid $($proc.Id), scratch $scratch)"
 
+# R1 (Argon msg-122): record the PID this start owns, one registry per pipe base, so
+# stop_native_core.ps1 stops THIS core by PID and never sweeps by name. Overwritten by the next
+# start on the same pipe base; consumed by the stop that names it.
+$registry = Join-Path $scratch "$PipeBase.pid.json"
+@{ pid = $proc.Id; exe = $exe; pipe_base = $PipeBase; backend = $Backend;
+   started_utc = (Get-Date).ToUniversalTime().ToString('s') + 'Z' } |
+    ConvertTo-Json | Set-Content -Path $registry -Encoding utf8
+Write-Host "[start] pid recorded in $registry (stop it with: stop_native_core.ps1 -PipeBase $PipeBase)"
+
 $deadline = (Get-Date).AddSeconds($WaitSeconds)
 $savedEap2 = $ErrorActionPreference
 $ErrorActionPreference = "Continue"

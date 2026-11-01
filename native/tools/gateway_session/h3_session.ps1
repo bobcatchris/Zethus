@@ -88,7 +88,24 @@ try {
     Get-Content "$log\run.log" | Select-Object -Last 70
 }
 finally {
-    Get-Process zethus-core -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$root*" } | Stop-Process -Force
+    # R1 (Argon msg-122): stop only the core THIS session started. h3_gateway_check.py --real records
+    # its core's pid in $log\core.pid; a core recorded nowhere here is another lane's, whatever it is
+    # named, and is left running for its owner to stop by pid. (This finally used to force-stop every
+    # core under the root by name - the shape R1 forbids.)
+    $pidFile = Join-Path $log 'core.pid'
+    if (Test-Path $pidFile) {
+        $corePid = [int](Get-Content $pidFile -Raw).Trim()
+        $coreProc = Get-Process -Id $corePid -ErrorAction SilentlyContinue
+        if ($coreProc -and $coreProc.Path -like "$root*") {
+            Stop-Process -Id $corePid -Force
+            "stopped the core this session started (pid $corePid)"
+        } else {
+            "core pid $corePid is not a live core under the root; nothing stopped"
+        }
+        Remove-Item $pidFile -Force -ErrorAction SilentlyContinue
+    } else {
+        "no core.pid recorded in $log; no core stopped (R1: stop only the pid you started)"
+    }
     Start-Sleep -Seconds 2
     python tools/ops/gpu_lease.py release --agent cursor
     # the lease is gone: a shell that kept these would let a later test believe it still held one, and tap the next run

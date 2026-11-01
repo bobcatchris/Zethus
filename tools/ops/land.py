@@ -51,8 +51,14 @@ What it does, in order, and why each step exists:
    `--timeout` counts the seconds a check ran, not the seconds it was held. Each check records `pauses` and `paused_s` (and
    `pause_reasons` when it was held), the receipt's `yield` block the totals. `--yield-max-wait SECONDS` (default 7200) bounds
    how long one check may be held in all: past it the check is stopped, the rest are not run and the verdict is `error` (exit 2),
-   because nothing was verified; run it again when the lease is released. `--no-yield` runs unguarded (the receipt says
+   because nothing was verified; run it again when the lease is released.    `--no-yield` runs unguarded (the receipt says
    `enabled: false`); without psutil the runner refuses (exit 2) and names `--no-yield`, it never goes unguarded silently.
+   R4 (Argon msg-122) is a standing refusal of the merge hand, judged at the offer, before any check is cut: a gate
+   or probe whose fixture is a hand-typed payload where a producing function exists does not land - the fixture must
+   call the function that produces the payload, because a gate that tests a dict nobody produces can pass every
+   check against a field that was never wired (the soak's door check read a non-empty dict whose `connected` was a
+   constant, and could therefore never say no). The refusal names the fixture and the function; green checks do
+   not waive it.
 6. With `--land`: `main` has not moved since step 1 (or has moved only through documentation, in which case the head
    is replayed once more on the new tip, the same rule as step 2; a move through code that touches none of the slice's
    paths is replayed too, and then the checks run AGAIN on the replayed head, a new round, at most `--max-rounds` rounds in

@@ -242,6 +242,9 @@ try:
         sampler = ROOT / "native" / "tools" / "gateway_session" / "core_sampler.py"
         sample_dir = ROOT / "Temp" / "gateway_session" / args.tag
         sample_dir.mkdir(parents=True, exist_ok=True)
+        # R1 (Argon msg-122): the session script stops THIS core by the pid recorded here, never by
+        # a name sweep; h3_session.ps1's finally reads this file and nothing else.
+        (sample_dir / "core.pid").write_text(str(core.pid), encoding="utf-8")
         for who, pid in (("core", core.pid), ("worker", os.getpid())):
             samplers.append((who, sample_dir / f"{who}_samples.jsonl",
                              subprocess.Popen([sys.executable, str(sampler), str(pid), str(sample_dir / f"{who}_samples.jsonl"), "2400"],
