@@ -8,6 +8,11 @@ decision - family spelling, capability cell, the qualification ladder, and the
 core's advertised capability - and prints the exact JSON to paste or the
 reason it must not be pasted yet.
 
+The candidate rehearses the SHAPE the family already ships: an entry with no
+`mode` routes native with no components, so a hybrid family rehearsed that way
+would be printed without its pre-stage and pasting the line would demote a
+shipped route while reading as a promotion (Z-253's route half).
+
 CPU only, no pipes, no torch, no GPU.
 
 Run:
@@ -189,10 +194,22 @@ def rehearsal(family: str, cell: str, qualification: str) -> bool:
     else:
         ok &= check("rehearsal hardware maps to the candidate cell", produced == hw_cell,
                     f"{produced} vs {hw_cell}")
+    # The candidate must rehearse the SHAPE the family already ships, not a bare native
+    # entry. An entry with no `mode` routes native (routing.py: `entry.get("mode") or
+    # "native"`) and carries no components, so rehearsing a hybrid family that way hands
+    # the core a job with no staged text - and the paste-ready snippet below would then
+    # silently drop `mode` + `hybrid_components` from a shipped route. Rehearsing the
+    # shape is what makes the printed line safe to write for hybrid families too.
+    shipped = next((e for e in routing.load_manifest().get("routes", [])
+                    if e.get("family") == family), None)
+    candidate = {"family": family, "capability_cell": cell,
+                 "qualification": qualification, "reason": "promotion rehearsal"}
+    for key in ("mode", "hybrid_components"):
+        if shipped and shipped.get(key):
+            candidate[key] = shipped[key]
+    shape = candidate.get("mode") or "native"
     probe_manifest = {"version": 1, "minimum_qualification": minimum,
-                      "routes": [{"family": family, "capability_cell": cell,
-                                  "qualification": qualification,
-                                  "reason": "promotion rehearsal"}]}
+                      "routes": [candidate]}
     tmp = ROOT / "Temp" / "promotion_rehearsal.json"
     tmp.parent.mkdir(exist_ok=True)
     tmp.write_text(json.dumps(probe_manifest), encoding="utf-8")
@@ -200,8 +217,14 @@ def rehearsal(family: str, cell: str, qualification: str) -> bool:
         granted = routing.route_for(family, family, hardware=hardware,
                                     core_capabilities={f"model.{family}": qualification},
                                     manifest_path=str(tmp))
-        ok &= check("granted natively when the core advertises the candidate state",
-                    granted.mode == "native", f"{granted.mode}: {granted.reason[:90]}")
+        ok &= check(f"granted {shape} when the core advertises the candidate state",
+                    granted.mode == shape, f"{granted.mode}: {granted.reason[:90]}")
+        # a hybrid entry's split is part of its identity; the count is fixed so a native
+        # candidate passes vacuously rather than changing the probe's check count
+        ok &= check("the rehearsal keeps the shipped component split (a hybrid family "
+                    "promoted as a bare native entry would lose its pre-stage)",
+                    tuple(granted.hybrid_components) == tuple(candidate.get("hybrid_components") or ()),
+                    str(granted.hybrid_components))
         ladder = routing.QUALIFICATION_ORDER
         idx = ladder.index(qualification) if qualification in ladder else 0
         below = ladder[idx - 1] if idx > 0 else None
@@ -239,10 +262,16 @@ def rehearsal(family: str, cell: str, qualification: str) -> bool:
         finally:
             tmp_rb.unlink(missing_ok=True)
     if ok:
-        snippet = {"family": family, "capability_cell": cell,
-                   "qualification": qualification,
-                   "reason": "<the receipt that proves it, e.g. 'LTX 2.5 block+forward, "
-                             "fixed-seed checkpoints vs oracle, zero spill (receipt ...)'>"}
+        # the printed line carries the shape it was rehearsed with: pasting a hybrid
+        # family's promotion without `mode`/`hybrid_components` would demote the entry
+        # to a bare native route while reading as a promotion
+        snippet = {"family": family, "capability_cell": cell}
+        for key in ("mode", "hybrid_components"):
+            if candidate.get(key):
+                snippet[key] = candidate[key]
+        snippet["qualification"] = qualification
+        snippet["reason"] = "<the receipt that proves it, e.g. 'LTX 2.5 block+forward, " \
+                            "fixed-seed checkpoints vs oracle, zero spill (receipt ...)'>"
         print("\nPROMOTION READY - append this object to \"routes\" in "
               f"{MANIFEST.relative_to(ROOT)}:")
         print("  " + json.dumps(snippet, indent=2).replace("\n", "\n  "))
