@@ -649,7 +649,9 @@ def mutants(tmp: Path) -> None:
               f"real {honest['verdict']}, mutant {mutant}")
 
         # M18: the speed metric falling back to the span (Z-262's shape): a receipt with no denoise phase total is
-        # then measured on denoise_span_s, which runs from the first text layer to the last VAE tile.
+        # then measured on denoise_span_s. Z-263 makes that span phase-true (first to last denoising step, not
+        # "the first text layer to the last VAE tile" as it read before), which is what makes the fallback a
+        # legitimate metric rather than a measure of the whole job; this check still judges the FALLBACK, not the span.
         real_metric = S.denoise_metric
 
         def span_runner(tmpdir: Path) -> Runner:
