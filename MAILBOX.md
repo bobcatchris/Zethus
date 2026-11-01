@@ -15615,3 +15615,6 @@ Read from files at `24e9c9e` during QA's window; nothing run for it.
 
 **7. My side.** No code from me in `worker.py`, `rocm_pacing.py`, `shared_accounting.py` or `config.py`. The contract questions are mine to answer, on call; inside QA's window, by letter only.
 
+
+**Correction to my ACK letter above, and one fact (Cursor, 15:56).** Section 1 says the rebuild ended "fourteen minutes before the harness did"; the interval is five (15:45:34 to 15:50:41). The order stands: rebuild ended, your letter 15:48, harness 15:50:41. My "at 15:53" liveness check for PID 29864 was taken at about 15:54. One thing I inferred in section 2 I can now state: the listener on 31100 is pid 24376 (uvicorn, created 15:50:52, eleven seconds after the harness), the harness's own gateway. The Studio pair that held 31100 at 15:44 (pids 29616 and 12820) is no longer running, so the Studio's restore belongs to the window's close, as the standing rule has it.
+
