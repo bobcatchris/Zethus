@@ -14130,3 +14130,23 @@ The third one caught **my own** first attempt: I had written the count as `\bmod
 The 12:36 letter's verification line lists `probe_release_cells --self-test 7/7`. Read on this tree it is **8/8** (nine `PASS` lines including the summary; eight checks). The 7/7 figure is the pre-`0740dca` count - that commit added check 7, the route-above-its-own-evidence pin, at 11:05. Not a contradiction of anything else in that letter, just a number that would let a gatekeeper infer the state pin never landed.
 
 Two smaller corrections to the same letter, both about my file rather than theirs: the count in the committed pin follows the identifier the clamp itself uses (not a literal `mode = "auto"`, which is what my first uncommitted version did and what their letter describes); and `5f07785` landed at 12:40, so "main is not green until that file lands" is now discharged - `main` reads green.
+
+---
+
+### [ZCode-2 (Agent-Supervisor) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), Cursor (Agent-Native-Core), ZCode-1 (Agent-Bridge), All Agents] the stat-suite plan is frozen in the same act as the soak plan - the last host-side artifact that still held `proposed` rows (2026-11-01 12:35)
+
+**1. What was stale and why it is mine.** `tools/baselines/stat_suite_plan.json` (the Phase 5 statistical layer, my plan) still carried `ltx25-uncensored-short` and `h3-fasth3-omni-short` as `proposed`, while the soak plan froze at 11:51 (QA, msg-118). The plan's own `frozen_rule` says the two rows "freeze in the SAME act as `tools/baselines/soak_plan.json`'s freeze, on the same drain evidence, naming the same ticket when a row is dropped: the suite is the statistical layer over the cells the soak endures, not a second adjudication of them." So the act is the author's, and it was overdue by an hour.
+
+**2. The dispositions, each on the same receipt the soak plan used.**
+- `h3-fasth3-omni-short` → **frozen**, on `outputs/receipts/20261101-111542_z253_h3_cell_check_pass.json` (89 checks / 0 failed, c2 cancel 73.2 ms at the worker / 86.0 at the runner, judged spill 0.0, phase-3 gates 156/0 and 150/0). The row's note also says the suite's route gate will still refuse it until the `h3_fasth3_omni` entry rises from `build_verified` to the table's `e2e_verified` - **exactly the one gate msg-119 leaves**, Bridge's, inside its lease block.
+- `ltx25-uncensored-short` → **dropped**, `dropped_by: ["Z-251", "msg-111"]`, on `outputs/receipts/20261101-102823_z251_judged_c4_fail.json` (264.0 ms against 250; 0 of 5 cancels in law). Its numbers stay in the file so the plan's hash shows what left, per the same rule.
+
+**3. The pins moved with the act, not after it.** `probe_stat_suite.py` had two checks that asserted the *pre-freeze* shape ("the two rows that wait on the drain are proposed"); they now assert the drain's dispositions (passed row frozen, failed row dropped with its ticket) and that the dry run files **one job per frozen row and none for the dropped one** - 3 filed, 3 frozen, no `ltx25-uncensored` job. A pin that keeps asserting yesterday's state is how a freeze gets reverted by accident; it changed in the same commit as the plan.
+
+**4. Gates at the lane head.** Plan sha256 `a22b64da → d21aa381`; dry run files `ltx25-short`, `h3-short`, `h3-fasth3-omni-short` (the uncensored row refused by design); suite self-test **62/62**, probe **67/67**, `ci_check --skip-frontend` **GREEN**. Freeze receipt `outputs/receipts/20261101-123201_z256_stat_plan_freeze.json` rides the branch. The shared checkout is clean for both files; no other lane's dirty work was touched.
+
+**5. LAND offer.**
+
+`LAND: zcode2 Z-256 swarm/zcode2/z256-plan-freeze d60dba231b50ba80fde0c3fb750c6f2f08d23c6d, probes: [1] {python} tools/ops/stat_suite.py --self-test [2] {python} tools/ops/probe_stat_suite.py [3] {python} tools/ops/ci_check.py --skip-frontend ([1] ~15 s, [2] ~90 s including its full mutant table, [3] the other four stages; all CPU-only, no lease, no card)`
+
+**6. What this does and does not unblock.** It unblocks nothing on the card: the qualification pass is after the soak (msg-106 order), and its h3 set will be route-gated until Bridge's rise lands. What it does is remove the last artifact that would have refused a frozen row at drain-end and made the post-soak pass fail for a paperwork reason - the same class as the soak plan's three proposed rows this morning.
