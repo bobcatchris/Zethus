@@ -286,11 +286,110 @@ check(
 );
 check("no hardware reported means no resolution claim", lib.attentionResolutionNote({ ...base, hardware: null }) === null);
 
+// Z-290: `validate_h3_job` refuses an explicit mode outside its family's declared list by name
+// (`native/core/src/ipc_engine.cpp:558-566`), and `h3_hybrid.py:411-413` rewrites only veda/vsa to `auto` before
+// the core sees them. So FastH3 Omni + Flash (or SDPA, or Sage) is a job the core refuses, and the panel offered
+// all three with no warning. The table that gates the chips is read off the manifests, so pin it to the files.
+const manifestDir = path.join(root, "native", "manifests");
+const manifestModes = {};
+if (fs.existsSync(manifestDir)) {
+  for (const name of fs.readdirSync(manifestDir)) {
+    if (!name.endsWith(".json")) continue;
+    try {
+      const doc = JSON.parse(fs.readFileSync(path.join(manifestDir, name), "utf8"));
+      if (typeof doc.family === "string" && Array.isArray(doc.attention_modes)) {
+        manifestModes[doc.family] = doc.attention_modes;
+      }
+    } catch {
+      /* a manifest mid-write is not this probe's business; the equality below says so */
+    }
+  }
+}
+const sorted = (v) => show([...(v ?? [])].sort());
+check(
+  "the native manifests were found",
+  Object.keys(manifestModes).length > 0,
+  show(Object.keys(manifestModes))
+);
+check(
+  "the panel's declared-mode table is the manifests' own, for exactly the H3 validator families",
+  show(Object.keys(lib.CORE_DECLARED_ATTENTION).sort()) === show([...lib.H3_VALIDATOR_FAMILIES].sort()) &&
+    Object.entries(lib.CORE_DECLARED_ATTENTION).every(
+      ([family, modes]) => sorted(modes) === sorted(manifestModes[family])
+    ),
+  `panel=${show(lib.CORE_DECLARED_ATTENTION)} manifests=${show(manifestModes)}`
+);
+const hybridPy = readSrc(path.join(root, "backend", "app", "engine", "h3_hybrid.py"));
+check(
+  "the hybrid path rewrites veda and vsa to auto and leaves flash/sdpa/sage alone, as the table assumes",
+  /if attention_mode in \("veda", "vsa"\):\s*\n\s*attention_mode = "auto"/.test(hybridPy) &&
+    show([...lib.HYBRID_CLAMPED_ATTENTION]) === show(["veda", "vsa"]),
+  show(lib.HYBRID_CLAMPED_ATTENTION)
+);
+check(
+  "FastH3 Omni is not offered Flash, SDPA or Sage: it declares VSA only and nothing clamps them",
+  lib.attentionModeRefused("h3_fasth3_omni", "flash") === true &&
+    lib.attentionModeRefused("h3_fasth3_omni", "sdpa") === true &&
+    lib.attentionModeRefused("h3_fasth3_omni", "sage") === true
+);
+check(
+  "and its own VSA, Auto and the clamped Veda stay offered",
+  lib.attentionModeRefused("h3_fasth3_omni", "vsa") === false &&
+    lib.attentionModeRefused("h3_fasth3_omni", "auto") === false &&
+    lib.attentionModeRefused("h3_fasth3_omni", "veda") === false
+);
+check(
+  "FL2VA keeps the two modes it declares and loses Sage, which it does not",
+  lib.attentionModeRefused("h3_fl2va", "flash") === false &&
+    lib.attentionModeRefused("h3_fl2va", "sdpa") === false &&
+    lib.attentionModeRefused("h3_fl2va", "vsa") === false &&
+    lib.attentionModeRefused("h3_fl2va", "sage") === true
+);
+check(
+  "a family the two-stage validator runs makes no attention claim (it never reads the field)",
+  lib.attentionModeRefused("ltx25_distilled", "flash") === false &&
+    lib.attentionModeRefused("ltx25_uncensored", "sage") === false
+);
+check(
+  "no family selected makes no claim, and neither does a family with no manifest",
+  lib.attentionModeRefused(null, "flash") === false &&
+    lib.attentionModeRefused("", "sage") === false &&
+    lib.attentionModeRefused("h3_eros", "flash") === false
+);
+const fastH3Flash = lib.attentionRefusalNote("h3_fasth3_omni", "flash");
+check(
+  "the refusal note names the family's own modes, and promises no refusal the backend may remove",
+  typeof fastH3Flash === "string" &&
+    /VSA \(Sparse\) only/.test(fastH3Flash) &&
+    /cannot run it there/.test(fastH3Flash) &&
+    !/refus/i.test(fastH3Flash),
+  String(fastH3Flash)
+);
+check(
+  "a chip the family can run carries no refusal note",
+  lib.attentionRefusalNote("h3_fl2va", "flash") === null && lib.attentionRefusalNote("h3_fasth3_omni", "vsa") === null
+);
+
 console.log("\n== the panel writes the setting to the gateway ==");
 const hardwareSrc = readSrc(path.join(frontend, "src", "components", "shell", "HardwareSettings.tsx"));
 check("the panel renders the chip label helper", /attentionChipLabel\(option\.id\)/.test(hardwareSrc));
 check("pressing a chip calls the store's setAttention", /onClick=\{\(\) => void setAttention\(option\.id\)\}/.test(hardwareSrc));
 check("the panel states what auto resolves to", /attentionResolutionNote\(settings, family\)/.test(hardwareSrc));
+// Z-290: a chip the selected family's core cannot run is disabled and says why, instead of being offered as a
+// choice that kills the job. Both the gate and the note for a persisted choice are pinned, not just the helper.
+check(
+  "a chip the family cannot run is disabled rather than offered",
+  /disabled=\{saving \|\| refusal !== null\}/.test(hardwareSrc) && /data-attention-refused=/.test(hardwareSrc)
+);
+check(
+  "its title carries the refusal sentence, not the generic hint",
+  /title=\{refusal \?\? `\$\{attentionChipLabel\(option\.id\)\} - \$\{attentionHint\(option\.id\)\}`\}/.test(hardwareSrc)
+);
+check(
+  "a persisted choice that cannot run is called out under the chips",
+  /attentionRefusalNote\(family, settings\.attention\)/.test(hardwareSrc) &&
+    /data-attention-current-refused/.test(hardwareSrc)
+);
 const engineSrc = readSrc(path.join(frontend, "src", "store", "useEngineStore.ts"));
 check("setAttention PUTs /api/v1/settings", /setAttention:[\s\S]{0,600}method: "PUT"[\s\S]{0,400}attention: id/.test(engineSrc));
 check("the PUT body carries the chosen backend", /JSON\.stringify\(\{ attention: id \}\)/.test(engineSrc));

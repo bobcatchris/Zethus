@@ -15,6 +15,7 @@ import {
   attentionChipLabel,
   attentionHint,
   attentionOptions,
+  attentionRefusalNote,
   attentionResolutionNote,
   describeBackend,
   describeVram,
@@ -62,6 +63,7 @@ export function HardwareSettings() {
   const hardware = settings.hardware;
   const attentions = attentionOptions(settings);
   const pending = pendingNote(settings);
+  const currentRefusal = attentionRefusalNote(family, settings.attention);
 
   return (
     <section className="space-y-2 border-t border-border pt-3" aria-label="Hardware and compute">
@@ -121,25 +123,39 @@ export function HardwareSettings() {
           Attention
         </span>
         <div className="chips" role="radiogroup" aria-label="Attention backend">
-          {attentions.map((option) => (
-            <button
-              key={option.id}
-              type="button"
-              role="radio"
-              aria-checked={settings.attention === option.id}
-              aria-label={attentionChipLabel(option.id)}
-              disabled={saving}
-              title={`${attentionChipLabel(option.id)} - ${attentionHint(option.id)}`}
-              onClick={() => void setAttention(option.id)}
-              className={cn("tool sm", settings.attention === option.id && "on")}
-            >
-              {attentionChipLabel(option.id)}
-            </button>
-          ))}
+          {attentions.map((option) => {
+            // A mode the selected family's core declares no path for is not offered (Z-290): picking it is a job
+            // the core refuses by name, or a pick the loader ignores. The chip says why in its title.
+            const refusal = attentionRefusalNote(family, option.id);
+            return (
+              <button
+                key={option.id}
+                type="button"
+                role="radio"
+                aria-checked={settings.attention === option.id}
+                aria-label={attentionChipLabel(option.id)}
+                aria-disabled={refusal !== null ? true : undefined}
+                disabled={saving || refusal !== null}
+                data-attention-refused={refusal !== null ? "" : undefined}
+                title={refusal ?? `${attentionChipLabel(option.id)} - ${attentionHint(option.id)}`}
+                onClick={() => void setAttention(option.id)}
+                className={cn("tool sm", settings.attention === option.id && "on")}
+              >
+                {attentionChipLabel(option.id)}
+              </button>
+            );
+          })}
         </div>
         <p className="text-[11px] leading-snug text-muted-foreground" role="status">
           {attentionResolutionNote(settings, family)}
         </p>
+        {/* A choice persisted from before this family was selected: the chip above is disabled, and this says why
+            rather than leaving a lit chip that cannot run. */}
+        {currentRefusal && (
+          <p className="text-[11px] leading-snug text-amber-400" role="note" data-attention-current-refused>
+            {currentRefusal}
+          </p>
+        )}
       </div>
 
       {pending && (

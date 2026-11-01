@@ -255,6 +255,56 @@ export const ATTENTION_CHOICE_FORCED: Readonly<Record<string, string>> = {
 export const H3_SPARSE_ONLY_BY_VEDA: readonly string[] = ["h3_eros", "h3_fl2va"];
 
 /**
+ * The attention modes each family's native manifest declares (`attention_modes` in
+ * `native/manifests/<family>.json`). `validate_h3_job` refuses an explicit mode outside its family's list by
+ * name (`native/core/src/ipc_engine.cpp:558-566`), so a mode this table does not carry is not a setting the
+ * core can honour for that family - it is a job that dies after the queue wait (Z-290).
+ *
+ * Only the families the core sends to `validate_h3_job` are listed. `validate_two_stage_job` does not read
+ * `attention` at all, so an LTX family takes whatever the wire carries and has nothing to gate here.
+ * `probe_attention_telemetry_ui.mjs` pins the table against the manifest files, and its key set against
+ * `H3_VALIDATOR_FAMILIES`, so a third H3 family cannot appear without this list being updated.
+ */
+export const CORE_DECLARED_ATTENTION: Readonly<Record<string, readonly string[]>> = {
+  h3_fl2va: ["sdpa", "flash", "veda"],
+  h3_fasth3_omni: ["vsa"],
+};
+
+/**
+ * The modes the hybrid path rewrites to `auto` before the core validates them (`h3_hybrid.py:411-413`), so they
+ * never reach that refusal: an explicit Veda or VSA on a native H3 job runs the family's own `auto` instead.
+ * Those are ignored rather than refused, and the note under the chips already says so.
+ */
+export const HYBRID_CLAMPED_ATTENTION: readonly string[] = ["veda", "vsa"];
+
+/**
+ * True when this family's core declares no such mode and nothing clamps the choice before it, so picking it
+ * cannot run there: the native route refuses the job by name and the legacy loader ignores the pick. `auto` is
+ * always available, and a family with no manifest of its own makes no claim.
+ */
+export function attentionModeRefused(family: string | null | undefined, mode: string): boolean {
+  if (family === null || family === undefined || family === "") return false;
+  const declared = CORE_DECLARED_ATTENTION[family];
+  if (declared === undefined) return false;
+  if (mode === "auto") return false;
+  if (HYBRID_CLAMPED_ATTENTION.includes(mode)) return false;
+  return !declared.includes(mode);
+}
+
+/**
+ * The sentence for a chip this family cannot run, or null when the chip is fine. It stays true whichever way
+ * the backend settles Z-290: "the core cannot run it there" holds whether the core refuses the mode by name
+ * (as it does now) or the hybrid path rewrites it to `auto` before the core ever sees it (the one-line fix
+ * filed on `h3_hybrid.py`), which is why it does not promise a refusal.
+ */
+export function attentionRefusalNote(family: string | null | undefined, mode: string): string | null {
+  if (!attentionModeRefused(family, mode)) return null;
+  const declared = (family !== null && family !== undefined ? CORE_DECLARED_ATTENTION[family] : undefined) ?? [];
+  const names = declared.map(attentionChipLabel).join(", ");
+  return `${attentionChipLabel(mode)} is not a mode ${family} declares: its manifest offers ${names} only, so the core cannot run it there. The legacy loader runs the family's own path whatever is chosen here.`;
+}
+
+/**
  * The panel's own sentence about what the current choice resolves to: "Auto -> Veda on MiniMax H3, VSA on
  * FastH3 Omni, Flash elsewhere" under Auto, and what the family's loader will really load under an explicit
  * chip. Null while the hardware has not reported, because the resolution of Auto depends on it.
