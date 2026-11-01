@@ -13,6 +13,11 @@ The candidate rehearses the SHAPE the family already ships: an entry with no
 would be printed without its pre-stage and pasting the line would demote a
 shipped route while reading as a promotion (Z-253's route half).
 
+Every check can fail (Z-282). A shipped entry at/above the floor is judged on
+the GRANT - the router must hand it native or hybrid when a core advertises it -
+not on the file's own word, and an entry for a capability cell this host cannot
+produce is reported as unreachable instead of being judged here.
+
 CPU only, no pipes, no torch, no GPU.
 
 Run:
@@ -52,6 +57,22 @@ KNOWN_CELLS = {
 results: list[dict] = []
 
 
+def _hardware_for_cell(cell: str) -> dict:
+    """Hardware whose ``capability_cell()`` is ``cell``, for the cells the plan names.
+
+    Z-282's first question: a cell for another platform can never be granted on this host,
+    so a gate that judged it here would red a correct manifest. The callers compare the
+    produced cell and report or judge accordingly - never silently assume this machine."""
+    if cell.startswith(("windows+gfx1201", "linux+gfx1201")):
+        return {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 9070 XT"}
+    if "sm120" in cell:
+        hardware = {"vendor": "NVIDIA", "backend": "cuda", "device": "NVIDIA GeForce RTX 5060 Ti"}
+        if cell.endswith("tp2"):
+            hardware["world_size"] = 2
+        return hardware
+    return {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX"}
+
+
 def check(name: str, ok: bool, detail: str = "") -> bool:
     results.append({"check": name, "pass": bool(ok), "detail": detail})
     print(f"[{'PASS' if ok else 'FAIL'}] {name}" + (f" - {detail}" if detail else ""), flush=True)
@@ -70,14 +91,37 @@ def section_shipped_manifest() -> None:
     for entry in routes or []:
         family = entry.get("family")
         qualification = entry.get("qualification")
+        entry_cell = str(entry.get("capability_cell") or "windows+gfx1100")
+        hardware = _hardware_for_cell(entry_cell)
+        host_cell = routing.capability_cell(hardware)
+        if host_cell != entry_cell:
+            # Z-282: this host cannot produce the entry's cell, so neither branch of the
+            # ladder is judged - but the unreachability is a fact worth pinning, and the
+            # refusal must name the cell rather than pretend it was a floor decision
+            decision = routing.route_for(str(family), family, hardware=hardware,
+                                         core_capabilities={f"model.{family}": "production_enabled"},
+                                         manifest_path=str(MANIFEST))
+            check(f"shipped route {family} is unreachable on this {host_cell} host "
+                  f"({entry_cell}) and says so by cell",
+                  decision.mode == "legacy" and "capability cell" in decision.reason,
+                  decision.reason[:110])
+            continue
         if routing._rank(qualification) >= routing._rank(minimum):
-            check(f"shipped route {family} is at/above the minimum", True,
-                  f"qualification {qualification} vs minimum {minimum}")
+            # Z-282: this used to be check(..., True, ...) - a tautology that could not
+            # fail, so "shipped route X is at/above the minimum" was a claim about the file
+            # and not about the router. A shipped entry at/above the floor must GRANT when
+            # a core advertises it from a cell this host can produce.
+            decision = routing.route_for(str(family), family, hardware=hardware,
+                                         core_capabilities={f"model.{family}": minimum},
+                                         manifest_path=str(MANIFEST))
+            check(f"shipped route {family} is at/above the minimum and grants on it",
+                  decision.mode in ("native", "hybrid") and decision.forced is False,
+                  f"{qualification} vs minimum {minimum}; granted {decision.mode}: "
+                  f"{decision.reason[:80]}")
             continue
         # a below-minimum entry is a staged pre-registration (Z-129): it lands in the file
         # now so promotion at the qualification flip is a one-word edit, but until then it
         # must NOT grant anything - the route refuses it and the dispatch never negotiates
-        hardware = {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX"}
         decision = routing.route_for(str(family), family, hardware=hardware,
                                      core_capabilities={f"model.{family}": "production_enabled"},
                                      manifest_path=str(MANIFEST))
@@ -93,6 +137,18 @@ def section_shipped_manifest() -> None:
     loaded = routing.load_manifest(str(MANIFEST), refresh=True)
     check("routing loads the same manifest the file holds",
           loaded.get("minimum_qualification") == minimum)
+
+
+def section_platform_cells() -> None:
+    """Z-282's first question: the gate must never judge a cell this host cannot produce.
+
+    ``capability_cell`` keys on ``sys.platform``, so a manifest entry for another platform
+    is unreachable here. If that ever stopped being true, the shipped-manifest loop would
+    start judging entries it cannot test - which is what this pins."""
+    other = "linux+gfx1100" if sys.platform == "win32" else "windows+gfx1100"
+    produced = routing.capability_cell(_hardware_for_cell(other))
+    check(f"a {other} entry cannot be granted on this host (the cell reads {produced}), so "
+          "the gate reports it instead of judging it", produced != other, produced)
 
 
 def section_hybrid_routes() -> None:
@@ -180,13 +236,7 @@ def rehearsal(family: str, cell: str, qualification: str) -> bool:
     # 4. rehearsal through route_for: with the core advertising the family at the
     #    candidate state the grant must be native; one step below it must not
     hw_cell = cell
-    hardware = {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX"}
-    if cell.startswith(("windows+gfx1201", "linux+gfx1201")):
-        hardware = {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 9070 XT"}
-    elif "sm120" in cell:
-        hardware = {"vendor": "NVIDIA", "backend": "cuda", "device": "NVIDIA GeForce RTX 5060 Ti"}
-        if cell.endswith("tp2"):
-            hardware["world_size"] = 2
+    hardware = _hardware_for_cell(cell)
     produced = routing.capability_cell(hardware)
     if cell.startswith("linux") and sys.platform == "win32":
         print(f"[INFO] {cell} is a Linux cell; this Windows host cannot rehearse it "
@@ -291,6 +341,7 @@ def main() -> int:
     print(f"== promotion gate (candidate {args.family} / {args.cell} / "
           f"{args.qualification}) ==")
     section_shipped_manifest()
+    section_platform_cells()
     section_hybrid_routes()
     ready = rehearsal(args.family, args.cell, args.qualification)
     failed = [r for r in results if not r["pass"]]
