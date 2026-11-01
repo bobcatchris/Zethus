@@ -52,7 +52,8 @@ __all__ = [
     "PipelineCache", "generate", "upscale",
     # native bridge (plan sections 3/4): qualification routing and dispatch to zethus-core
     "RouteDecision", "route_for", "capability_cell", "native_execution_report", "dispatch_generate",
-    "stamp_preset_record", "NativeCoreUnavailable", "JobCancelled", "JobFailed", "JobRejected",
+    "stamp_preset_record", "stamp_geometry_record", "core_geometry", "CORE_SIZE_SNAP",
+    "NativeCoreUnavailable", "JobCancelled", "JobFailed", "JobRejected",
 ]
 
 
@@ -3000,6 +3001,60 @@ def stamp_preset_record(result, job: dict):
     return result
 
 
+# Z-272: what the core's validators accept, per core-served family. The two-stage (LTX) job
+# validator requires width and height to be nonzero multiples of 64
+# (native/core/src/ipc_engine.cpp L451-452); the H3 validator requires an even latent grid on
+# the family's 16 px size_snap, i.e. multiples of 32 (L542-549). The gateway applies the
+# family's rule to the job BEFORE the pre-stage encode runs: the pre-stage is 28-33 s of
+# encoder work, and learning the size is refused after it is the waste Z-251's 18:18 leg paid
+# (the core refused 832x480 for LTX's 64 rule after the whole encode). A family on a native
+# route without an entry here is left to the core's own refusal.
+CORE_SIZE_SNAP = {
+    "ltx25_distilled": 64, "ltx25_uncensored": 64,
+    "h3_fl2va": 32, "h3_fasth3_omni": 32,
+}
+
+
+def _resolution_pair(resolution) -> tuple[int, int]:
+    """(width, height) of a ``WxH`` string, ``(0, 0)`` when it is not one. The door (Z-246)
+    holds the API grammar; a direct dispatch caller is not required to pass through it."""
+    text = str(resolution or "").strip().lower()
+    left, sep, right = text.partition("x")
+    left, right = left.strip(), right.strip()
+    if not sep or not left.isdigit() or not right.isdigit():
+        return 0, 0
+    return int(left), int(right)
+
+
+def core_geometry(resolution, multiple: int) -> dict:
+    """The geometry record of a core-served job (Z-272): what was asked and what is served.
+
+    ``served`` is the requested size rounded UP to the core's multiple, one rule per family
+    (``CORE_SIZE_SNAP``); ``snapped`` says whether the two differ. A size already on the grid
+    is served unchanged. An unreadable size is returned as written and left to the core to
+    refuse - this is the dispatch's geometry rule, not a second validator."""
+    record = {"requested": str(resolution or ""), "served": str(resolution or ""),
+              "multiple": int(multiple), "snapped": False}
+    width, height = _resolution_pair(resolution)
+    if not width or not height:
+        return record
+    served_w = ((width + multiple - 1) // multiple) * multiple
+    served_h = ((height + multiple - 1) // multiple) * multiple
+    if (served_w, served_h) != (width, height):
+        record.update(served=f"{served_w}x{served_h}", snapped=True)
+    return record
+
+
+def stamp_geometry_record(result, job: dict):
+    """Z-272: put the job's core-geometry record on its result as ``geometry``.
+
+    ``None`` on a worker-route job: the legacy engine applies its own per-family ``size_snap``
+    and there is no core geometry rule to report. A result that is not a dict is untouched."""
+    if isinstance(result, dict):
+        result["geometry"] = job.get("_geometry")
+    return result
+
+
 def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | None = None,
                       core_capabilities: dict[str, str] | None = None) -> dict | None:
     """Dispatch one generate request to its executor, and clean up after it (Z-241).
@@ -3094,6 +3149,18 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     emit({"event": "route_selected", "job_id": job.get("job_id"), "route": decision.as_dict()})
     if decision.mode == "legacy":
         return None
+    # Z-272: the core's geometry law, applied before anything expensive runs. The pre-stage is
+    # 28-33 s of text-encoder work on these routes; a size the core will refuse must be known
+    # before it, not after (Z-251's 18:18 leg paid the encode, then ipc_engine.cpp refused
+    # 832x480 for the LTX 64 rule). The job carries the served size from here on - the
+    # pre-stage, the native spec and the post-stage all read it - and `geometry` says what was
+    # asked, what was served and by which multiple.
+    snap = CORE_SIZE_SNAP.get(family)
+    if snap:
+        geometry = core_geometry(job.get("resolution"), snap)
+        if geometry["snapped"]:
+            job["resolution"] = geometry["served"]
+        job["_geometry"] = geometry
     staged = {}
     if decision.mode == "hybrid":
         # the text encoder stays here; everything downstream runs on the core. The staged
@@ -3171,4 +3238,4 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         result.setdefault("attention_resolved",
                           ran or (staged or {}).get("attention_mode")
                           or config.attention_for(family))
-    return stamp_preset_record(result, job)
+    return stamp_geometry_record(stamp_preset_record(result, job), job)
