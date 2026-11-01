@@ -36,10 +36,16 @@ _TIMEOUT = object()          # queue.get timeout: keep pumping, the worker is ju
 
 # Progress-relevant events are forwarded verbatim to Studio; this is also the
 # allow-list for what a client may see before any job starts.
+# ``model_loaded`` is the one event that is stamped after the pipeline's memory manager exists
+# (worker.py: ``memory_manager`` = the per-model budgets it applied), so it is the stamp a receipt
+# has to lift (run_generation_test.py prefers it over ``job_started``'s, which on a cold worker is
+# read before any manager exists: ``budgets_by_model = {}``), and it is the event the HUD's model
+# badge reads (frontend useEngineStore.readModelState). It was missing from this list since the
+# first commit, so neither ever saw it (Z-186 section 2.7, the 10:30 cold-worker receipt).
 _TELEMETRY_EVENTS = frozenset({
     "worker_ready", "settings_queued", "settings_applied",
     "worker_stopping", "worker_stopped", "worker_error",
-    "idle_unload", "worker_idle_exit", "manual_unload",
+    "model_loaded", "idle_unload", "worker_idle_exit", "manual_unload",
     "job_started", "job_completed", "job_failed", "job_cancelled", "job_rejected", "job_released",
     "step_progress", "vram", "vram_violation", "bench_progress", "pong", "orphans_killed", "cancel_ack",
 })

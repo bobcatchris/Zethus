@@ -112,6 +112,31 @@ def main() -> int:
     terminals = worker.count('"vram_device_allocated_mb": round(getattr(self, "_job_alloc_peak_mb", 0.0), 1)')
     check("every terminal emit (completed/cancelled/failed) carries both device peaks", terminals >= 3, f"{terminals} emits")
 
+    print("-- D2. the gateway hub forwards model_loaded with its stamp (executed, torch-free)")
+    # The worker stamps the budgets on model_loaded, but a client (the receipt runner, the HUD's model badge) only sees what the
+    # hub forwards. The event was missing from the allow-list from the first commit, so a COLD worker's receipt could only ever
+    # carry job_started's stamp, read before any manager exists (budgets_by_model {}): Z-186 section 2.7, 2026-11-01 10:30.
+    import asyncio
+    from app.ws.telemetry import TelemetryHub, _TELEMETRY_EVENTS
+    check("model_loaded is on the client allow-list", "model_loaded" in _TELEMETRY_EVENTS)
+    hub = TelemetryHub()
+    inbox: asyncio.Queue = asyncio.Queue()
+    hub._clients[object()] = inbox
+    loaded = {"event": "model_loaded", "job_id": "j1", "family": "ltx25_distilled", "load_s": 13.1,
+              "memory_manager": {"loaded": True, "budgets_by_model": {"transformer": 10500.0, "*": 3000.0}}}
+    asyncio.run(hub.ingest(dict(loaded)))
+    forwarded = []
+    while not inbox.empty():
+        forwarded.append(inbox.get_nowait())
+    texts = [payload for kind, payload in forwarded if kind == "text"]
+    check("a connected client receives model_loaded whole, the budgets map intact (a cold job's receipt carries it)",
+          len(texts) == 1 and texts[0].get("event") == "model_loaded"
+          and texts[0].get("memory_manager", {}).get("budgets_by_model", {}).get("transformer") == 10500.0,
+          json.dumps(texts)[:150])
+    asyncio.run(hub.ingest({"event": "model_unloaded_by_nobody", "job_id": "j1"}))
+    check("an event nobody listed still stays off the wire (the allow-list is still an allow-list)",
+          inbox.empty())
+
     print("-- E. the receipt builder (run_generation_test.py)")
     rgt_src = read(ROOT / "tools" / "ops" / "run_generation_test.py")
     check("raw_step_times_ms derives from step_time_raw_s events only (smoothed-only streams degrade)",
