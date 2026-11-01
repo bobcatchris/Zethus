@@ -1573,6 +1573,108 @@ def _keep_env_cases(staging_module) -> bool:
             os.environ["ZETHUS_KEEP_H3_STAGING"] = before
 
 
+def section_z197_c1() -> None:
+    """Z-197 / plan §5.3 C1: the stack is written in place, only the real text rows are
+    staged, and the prompt-hash cache is bounded.
+
+    All three are host-side and measurable here: the preallocated fill is compared with the
+    concat loop it replaced (bit-identical), the trimmed tensor is compared with the tail of
+    the untrimmed one (bit-identical), and the evictor is driven over a scratch cache root
+    with a cap small enough to force a choice."""
+    import json as _json
+    import shutil
+
+    import numpy as np
+    from app.engine import engine_bridge
+
+    rng = np.random.default_rng(197)
+
+    class Raw:
+        def __init__(self, total, real):
+            self.hidden_states = tuple(rng.random((1, total, 3840), dtype="<f4") + i for i in range(49))
+            mask = np.zeros((1, total), dtype="<f4")
+            mask[0, total - real:] = 1.0
+            self.attention_mask = mask
+
+    # -- the stack: one array, filled; the bits are the concat loop's ----------------------------
+    full = Raw(8, 8)
+    stacked, mask = engine_bridge.stack_text_states(full)
+    concat = None
+    for state in full.hidden_states:
+        piece = state[0][..., None]
+        concat = piece if concat is None else np.concatenate([concat, piece], axis=-1)
+    check("the preallocated stack is bit-identical to the concat loop it replaced",
+          np.array_equal(stacked, concat) and stacked.shape == (8, 3840, 49)
+          and stacked.flags["C_CONTIGUOUS"],
+          f"shape {stacked.shape} equal={np.array_equal(stacked, concat)}")
+
+    # -- the trim: real rows only, the same bits, the matching mask ------------------------------
+    padded = Raw(16, 5)
+    trimmed, trimmed_mask = engine_bridge.stack_text_states(padded)
+    untrimmed = np.concatenate([h[0][..., None] for h in padded.hidden_states], axis=-1)
+    check("only the real rows are staged (5 of 16), and they are the untrimmed tail bit for bit",
+          trimmed.shape == (5, 3840, 49) and np.array_equal(trimmed, untrimmed[-5:]),
+          f"shape {trimmed.shape}")
+    check("the staged mask matches the trimmed rows",
+          trimmed_mask is not None and trimmed_mask.shape == (5,) and float(trimmed_mask.sum()) == 5.0,
+          f"mask {None if trimmed_mask is None else trimmed_mask.shape}")
+    # the size claim the row is measured on: what a real LTX prompt actually writes
+    wide = Raw(64, 5)
+    wide_stacked, _ = engine_bridge.stack_text_states(wide)
+    untrimmed_bytes = 64 * 3840 * 49 * 4
+    check("the trim is a size win, not only a shape: 5 of 64 rows is 7.8% of the untrimmed write " 
+          "(the 1,024-row case scales the same way)",
+          wide_stacked.nbytes == untrimmed_bytes * 5 // 64,
+          f"{wide_stacked.nbytes} of {untrimmed_bytes} bytes")
+    check("a prompt that fills the window is not trimmed",
+          engine_bridge.stack_text_states(Raw(8, 8))[0].shape == (8, 3840, 49))
+
+    class Broken(Raw):
+        def __init__(self):
+            super().__init__(16, 5)
+            self.attention_mask = np.ones((1, 16), dtype="<f4")
+            self.attention_mask[0, 3] = 0.0            # ones, a hole, ones: not a suffix
+
+    broken_stacked, broken_mask = engine_bridge.stack_text_states(Broken())
+    check("a mask that is not one contiguous suffix falls back to the untrimmed tensor",
+          broken_stacked.shape == (16, 3840, 49) and broken_mask.shape == (16,),
+          f"shape {broken_stacked.shape}")
+
+    # -- the cache cap: LRU, the newest kept, the oldest evicted --------------------------------
+    scratch = ROOT / "Temp" / "probe_z197_cache"
+    shutil.rmtree(scratch, ignore_errors=True)
+    base = scratch / "Temp" / "ipc_text_cache"
+    stamps = {"old": 300, "mid": 200, "new": 100}
+    for key, age in stamps.items():
+        entry = base / "ltx25_distilled" / key
+        entry.mkdir(parents=True, exist_ok=True)
+        (entry / "text_hidden_states.safetensors").write_bytes(b"x" * (3 * 1024 * 1024))
+        (entry / "meta.json").write_text(_json.dumps({"version": "2", "files": {"text_hidden_states": {}}}),
+                                         encoding="utf-8")
+        when = time.time() - age
+        os.utime(entry / "meta.json", (when, when))
+    os.environ["ZETHUS_TEXT_CACHE_MB"] = "7"          # 3 x 3 MB against a 7 MB cap: one goes
+    try:
+        facts = engine_bridge._text_cache_evict(scratch)
+    finally:
+        os.environ.pop("ZETHUS_TEXT_CACHE_MB", None)
+    left = sorted(p.name for p in base.glob("*/*"))
+    check("the cache cap evicts the least recently used entry and keeps the rest",
+          [Path(p).name for p in facts["evicted"]] == ["old"] and left == ["mid", "new"]
+          and facts["bytes"] <= facts["cap"],
+          _json.dumps({"evicted": [Path(p).name for p in facts["evicted"]], "left": left,
+                       "bytes": facts["bytes"], "cap": facts["cap"]}))
+    os.environ["ZETHUS_TEXT_CACHE_MB"] = "0"
+    try:
+        unbounded = engine_bridge._text_cache_evict(scratch)
+    finally:
+        os.environ.pop("ZETHUS_TEXT_CACHE_MB", None)
+    check("a cap of 0 is unbounded: nothing is evicted",
+          unbounded["evicted"] == [] and sorted(p.name for p in base.glob("*/*")) == ["mid", "new"],
+          _json.dumps({"evicted": unbounded["evicted"]}))
+    shutil.rmtree(scratch, ignore_errors=True)
+
+
 def main() -> int:
     started = time.time()
     print("== Z-110 + Z-141 hybrid pre-stage probe ==")
@@ -1588,6 +1690,7 @@ def main() -> int:
     section_prestage_timing()
     section_z185_demote()
     section_z185_text_cache()
+    section_z197_c1()
     section_h3_dispatch()
     section_h3_route_components()
     section_z241_staging_release()

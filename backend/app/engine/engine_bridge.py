@@ -2540,6 +2540,7 @@ _hybrid_last_family: dict = {"family": None}
 # Temp/ipc_text_cache/<family>/<key16>/ (survives worker restarts, unlike the Tier-1 RAM
 # state) lets a seed sweep over one prompt - the common Studio case - skip the encoder
 # entirely: a hit links the cached files into the job's staging dir.
+TEXT_CACHE_CAP_MB = 2048          # the cache's byte budget; ZETHUS_TEXT_CACHE_MB overrides it
 TEXT_CACHE_VERSION = "2"          # bump to invalidate every entry; "2" = the JSON-canonical
 # key (QA 033d5d6 find 2: the unescaped "|"-join made "a|b"/"c" and "a"/"b|c" collide - a
 # hit would have served another job's text embeddings)
@@ -2603,6 +2604,65 @@ def _link_or_copy(src, dst) -> None:
     raise last
 
 
+def _text_cache_cap_bytes() -> int:
+    """The cache's byte budget: ``ZETHUS_TEXT_CACHE_MB`` (default 2,048 MB, 0 = unbounded).
+
+    A prompt-hash cache that never evicts is a disk leak with a hit rate: the LTX entry was
+    770 MB per prompt before the trim, so a seed sweep over a dozen prompts would have left
+    ~9 GB of staged tensors under ``Temp/`` with nothing to reclaim them. The cap is a
+    budget, not a tuning knob - the Studio does not offer it.
+    """
+    raw = os.environ.get("ZETHUS_TEXT_CACHE_MB", "")
+    try:
+        megabytes = int(raw)
+    except (TypeError, ValueError):
+        megabytes = TEXT_CACHE_CAP_MB
+    return max(0, megabytes) * 1024 * 1024
+
+
+def _text_cache_evict(root, keep=None) -> dict:
+    """Bring ``Temp/ipc_text_cache`` under its cap, least-recently-used entry first.
+
+    An entry is one ``<family>/<key16>/`` directory. Its age is its ``meta.json`` mtime,
+    which ``_text_cache_load`` touches on every hit, so the order is real use and not
+    creation time. ``keep`` (the entry just written) is never evicted: a commit that
+    immediately evicted its own entry would be a cache that never hits. Best effort, like
+    every other part of this cache - a directory that cannot be removed is a miss later,
+    never a failed job.
+    """
+    import shutil
+    from pathlib import Path
+    base = Path(root) / "Temp" / "ipc_text_cache"
+    cap = _text_cache_cap_bytes()
+    entries = []
+    total = 0
+    try:
+        for meta in base.glob("*/*/meta.json"):
+            try:
+                size = sum(child.stat().st_size for child in meta.parent.iterdir() if child.is_file())
+                entries.append((meta.stat().st_mtime, size, meta.parent))
+                total += size
+            except OSError:
+                continue
+    except OSError:
+        return {"bytes": 0, "cap": cap, "evicted": []}
+    evicted = []
+    if cap:
+        keep_dir = None if keep is None else Path(keep)
+        for _mtime, size, path in sorted(entries, key=lambda item: item[0]):
+            if total <= cap:
+                break
+            if keep_dir is not None and path == keep_dir:
+                continue
+            try:
+                shutil.rmtree(path, ignore_errors=True)
+                total -= size
+                evicted.append(str(path))
+            except OSError:
+                continue
+    return {"bytes": total, "cap": cap, "evicted": evicted}
+
+
 def _text_cache_load(cache_dir, staging_dir, required, optional=()) -> dict | None:
     """The cached receipts when a complete entry exists: every ``required`` file linked
     into the job's staging dir under its staging name, plus whatever ``optional`` files
@@ -2610,8 +2670,9 @@ def _text_cache_load(cache_dir, staging_dir, required, optional=()) -> dict | No
     rewritten."""
     import json
     from pathlib import Path
+    meta_path = Path(cache_dir) / "meta.json"
     try:
-        meta = json.loads((Path(cache_dir) / "meta.json").read_text(encoding="utf-8"))
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
     except Exception:
         return None
     files = meta.get("files") or {}
@@ -2632,16 +2693,21 @@ def _text_cache_load(cache_dir, staging_dir, required, optional=()) -> dict | No
         except Exception:
             return None
         receipts[name] = {**files[name], "path": str(dst)}
+    try:
+        os.utime(meta_path)                       # LRU: a hit is use, and the cap reads this
+    except OSError:
+        pass
     return receipts
 
 
-def _text_cache_commit(cache_dir, staging_dir, files: dict) -> None:
+def _text_cache_commit(cache_dir, staging_dir, files: dict) -> dict:
     """Link freshly staged files (name -> receipt block with sha256/shape/bytes, paths
-    pointing at the staging copies) into the cache and record the entry's meta.json.
-    Best effort by design: a cache that cannot be written is a cache that is always
-    a miss, never a failed job."""
+    pointing at the staging copies) into the cache, record the entry's meta.json, and bring
+    the directory back under its cap. Best effort by design: a cache that cannot be written
+    is a cache that is always a miss, never a failed job."""
     import json
     from pathlib import Path
+    facts = {"cap": _text_cache_cap_bytes(), "evicted": []}
     try:
         Path(cache_dir).mkdir(parents=True, exist_ok=True)
         for name, receipt in files.items():
@@ -2651,8 +2717,10 @@ def _text_cache_commit(cache_dir, staging_dir, files: dict) -> None:
             {"version": TEXT_CACHE_VERSION,
              "files": {name: {k: v for k, v in receipt.items() if k != "path"}
                        for name, receipt in files.items()}}, indent=2), encoding="utf-8")
+        facts = _text_cache_evict(Path(cache_dir).parents[3], keep=cache_dir)
     except Exception:
         pass
+    return facts
 
 
 def _effective_guidance(job: dict, family: str) -> float:
@@ -2693,6 +2761,29 @@ TEXT_STATE_LAYERS_PLUS_EMBED = 49          # the feature extractor's own num_lay
 TEXT_STATE_EMBED_DIM = 3840                # ... and its embedding_dim
 
 
+def _real_row_window(mask) -> tuple:
+    """(start, count) of the trailing run of ones in a 0/1 attention mask, or None.
+
+    ``encode_raw(..., padding_side="left")`` pads on the left, so the real tokens are the
+    trailing ``mask.sum()`` rows. None means "do not trim": no mask, an empty mask, or a
+    mask whose ones are not one contiguous suffix - the plan's rule is to fall back to the
+    untrimmed tensor rather than guess, because a wrong slice would change the conditioning.
+    """
+    import numpy as np
+    if mask is None:
+        return None
+    rows = np.asarray(mask).reshape(-1)
+    ones = rows > 0
+    count = int(ones.sum())
+    if count == 0:
+        return None
+    if count == rows.size:
+        return (0, count)                     # a prompt that fills the window: no trim
+    if not ones[-count:].all() or ones[:-count].any():
+        return None                           # not a left-padded suffix: leave it alone
+    return (rows.size - count, count)
+
+
 def stack_text_states(raw) -> tuple:
     """The reference engine's raw text embeddings -> the staged pair the core reads.
 
@@ -2701,6 +2792,18 @@ def stack_text_states(raw) -> tuple:
     one per layer - and the 0/1 attention mask. Stacking at the last axis gives the
     [tokens, 3840, 49] block the core's text conditioning head consumes (it does the
     projection itself, which is Z-091), so the states are staged BEFORE that projection.
+
+    Two things the plan's §5.3 C1 pins, both measured on this machine:
+
+    * the stack is written into one preallocated array, not grown with ``np.concatenate``
+      49 times (4,112 ms -> 1,002 ms at 1,024 tokens, bit-identical), and
+    * only the real rows are staged. The encoder pads on the left to the engine's fixed
+      length, and a padded row cannot matter: the core's staged-text reader front-pads with
+      zeros, the feature normaliser leaves a masked row at zero, and the connector replaces
+      padding with its registers. Keeping the trailing ``mask.sum()`` rows gives the core the
+      same mask and the same real rows at ~0.75 MB per token instead of 770 MB. The slice
+      happens before ``.cpu()`` so the D2H copy shrinks too; a mask that is not one
+      contiguous suffix falls back to the untrimmed tensor.
     """
     import numpy as np
     states = list(getattr(raw, "hidden_states", raw) or [])
@@ -2710,20 +2813,42 @@ def stack_text_states(raw) -> tuple:
         raise RuntimeError(f"the text encoder returned {len(states)} states; the feature "
                            f"extractor expects {TEXT_STATE_LAYERS_PLUS_EMBED} "
                            "(num_layers_plus_embed)")
+
+    raw_mask = getattr(raw, "attention_mask", None)
+    mask_rows = None
+    if raw_mask is not None:
+        mask_rows = (raw_mask.detach().cpu().float().numpy()
+                     if hasattr(raw_mask, "detach") else np.asarray(raw_mask, dtype="<f4"))
+        if mask_rows.ndim == 2 and mask_rows.shape[0] == 1:
+            mask_rows = mask_rows[0]
+    window = _real_row_window(mask_rows)
+
     stacked = None
-    for state in states:
-        array = state.detach().cpu().float().numpy() if hasattr(state, "detach") else np.asarray(state, dtype="<f4")
+    for index, state in enumerate(states):
+        on_device = hasattr(state, "detach")
+        trimmed = state
+        if window is not None and on_device and getattr(state, "ndim", 0) == 3:
+            start, count = window
+            trimmed = state[:, start:start + count, :]      # slice on the device, before D2H
+        array = (trimmed.detach().cpu().float().numpy()
+                 if on_device else np.asarray(trimmed, dtype="<f4"))
         if array.ndim == 3 and array.shape[0] == 1:
             array = array[0]                      # drop the batch axis
+        if window is not None and not on_device:
+            start, count = window                 # a host array: the slice is a view, no copy
+            array = array[start:start + count]
         if array.shape[-1] != TEXT_STATE_EMBED_DIM:
             raise RuntimeError(f"a text state has last dim {array.shape[-1]}, expected "
                                f"{TEXT_STATE_EMBED_DIM}")
-        stacked = array[..., None] if stacked is None else np.concatenate([stacked, array[..., None]], axis=-1)
-    mask = getattr(raw, "attention_mask", None)
-    if mask is not None:
-        mask = mask.detach().cpu().float().numpy() if hasattr(mask, "detach") else np.asarray(mask, dtype="<f4")
-        if mask.ndim == 2 and mask.shape[0] == 1:
-            mask = mask[0]
+        if stacked is None:
+            stacked = np.empty(array.shape + (len(states),), "<f4")
+        elif array.shape != stacked.shape[:-1]:
+            raise RuntimeError(f"text state {index} is {array.shape}, the first was "
+                               f"{stacked.shape[:-1]}")
+        stacked[..., index] = array
+    mask = None
+    if mask_rows is not None:
+        mask = mask_rows[window[0]:window[0] + window[1]] if window is not None else mask_rows
     return stacked, mask
 
 
@@ -2932,7 +3057,8 @@ def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=No
             cache_files["negative_text_hidden_states"] = result["staging"]["negative_text_hidden_states"]
         # the entry is complete: link the staged files into the cache (best effort)
         if cache_on:
-            _text_cache_commit(cache_dir, directory, cache_files)
+            result["staging"]["text_cache"]["evicted"] = _text_cache_commit(
+                cache_dir, directory, cache_files)["evicted"]
     kept = (directory / "manifest.json")
     kept.write_text(json.dumps({"job_id": job_id, **result["staging"]}, indent=2), encoding="utf-8")
     # stage first, then free: the core is handed the job only after the VRAM is back.
