@@ -86,7 +86,11 @@ LADDER = ("build_verified", "operator_verified", "graph_verified", "e2e_verified
 CORE_SHARED_FLOOR_MB = 256.0       # config.VRAM_SHARED_FLOOR_MB: the runtime's own share of the shared counter (AGENTS.md rule 4)
 CORE_PINNED_BOUND_MB = 80.0        # the most pinned host memory the core's own staged transfers hold: the HIP staging ring (4 x 16 MiB) and one piece in flight;
                                    # Z-268's contract bound, not a measurement (the core's device-memory line counts device allocations, not pinned bytes)
-PLAN = {"c1": "completion", "c2": "cancel", "c3": "completion"}
+PLAN = {"c1": "completion", "c2": "cancel", "c3": "completion", "c4": "cancel"}
+# c4: a cancel inside the video VAE decode, a phase in which the core asks nothing yet (Z-267, Argon msg-096 section 2: the 250 ms law names no phase, and no cell verdict claims it
+# until a cancel in such a phase reads under it too). Its trigger is the first progress event of the decode; the judge holds the leg to that phase.
+VAE_CANCEL_AT = "vae_decode:1"
+VAE_CANCEL_PHASE = "vae_decode"
 RECORD_VERSION = 2                 # the legs.json cell_session.ps1 writes. 2 added record_errors, ps_host and the ledgers of who holds the card (the Z-267 window's follow-up)
 LEDGER_SUM_SLACK_MB = 0.6          # a ledger's roles are each rounded to 0.1 MB: five of them and the total they are added to can differ by this
 CELLS = {
@@ -410,6 +414,7 @@ def judge(session: dict, legs: list[dict], baseline: dict, repo_table: dict | No
     want_request = expected_request(cell, frozen)
     rw, rh = core_size(frozen)
     cancel_at = str(session.get("cancel_at") or "denoise:3")
+    vae_cancel_at = str(session.get("vae_cancel_at") or VAE_CANCEL_AT)
 
     # 1. the session's own record
     head = str(session.get("head") or "")
@@ -457,7 +462,7 @@ def judge(session: dict, legs: list[dict], baseline: dict, repo_table: dict | No
     missing = sorted(set(PLAN) - set(by_id))
     unknown = sorted(set(by_id) - set(PLAN))
     wrong = sorted(i for i in by_id if i in PLAN and kinds[i] != PLAN[i])
-    check("every job the cell's plan names ran: c1 and c3 completions, c2 the cancel (a partial session is not the proof)",
+    check("every job the cell's plan names ran: c1 and c3 completions, c2 the cancel in the denoise, c4 the cancel inside the video VAE decode (a partial session is not the proof)",
           not missing and not unknown and not wrong,
           f"ran {sorted(by_id)}" + (f" | missing {missing}" if missing else "") + (f" | unknown {unknown}" if unknown else "") + (f" | wrong kind {wrong}" if wrong else ""))
     for leg in legs:
@@ -570,23 +575,33 @@ def judge(session: dict, legs: list[dict], baseline: dict, repo_table: dict | No
         check(f"{i}: peak dedicated memory is within the baseline's cap ({cap_mb:.0f} MB) - the worker's, the core's sampled and the core's own reported peak",
               "core sampled" in figures and max(figures.values()) <= cap_mb, ", ".join(f"{k} {x}" for k, x in figures.items()) + " MB")
 
-    # 7. the cancel
-    c2 = by_id.get("c2")
-    if c2 is not None:
-        r = c2["receipt"]
+    # 7. the cancels: c2 in the denoise (the phase that asks whether the job was cancelled before every block), c4 inside the video VAE decode (a phase that asks nowhere yet, so a
+    # cancel waits for the rest of it). CONFORMANCE.md section 7 names no phase (msg-096): both are held to the same bound, and c4 is held to the phase it names.
+    for leg_id, target, phase_rule in (("c2", cancel_at, None), ("c4", vae_cancel_at, VAE_CANCEL_PHASE)):
+        cx = by_id.get(leg_id)
+        if cx is None:
+            continue
+        r = cx["receipt"]
         cancel = r.get("cancel") or {}
         trig = cancel.get("trigger") or {}
-        want_status, _, want_step = cancel_at.partition(":")
-        check(f"c2: the job ended cancelled on the requested step ({cancel_at}) and produced no clip",
-              r.get("outcome") == "job_cancelled" and cancel.get("requested") == cancel_at and trig.get("status") == want_status
+        want_status, _, want_step = target.partition(":")
+        check(f"{leg_id}: the job ended cancelled on the requested step ({target}) and produced no clip",
+              r.get("outcome") == "job_cancelled" and cancel.get("requested") == target and trig.get("status") == want_status and (phase_rule is None or want_status == phase_rule)
               and is_number(trig.get("step")) and trig["step"] >= int(want_step or 0) and cancel.get("http") == 200 and not result_of(r).get("produced_media")
               and not r.get("media") and (r.get("event_counts") or {}).get("cancel_ack", 0) >= 1,
-              f"outcome {r.get('outcome')!r}, requested {cancel.get('requested')!r}, fired on {json.dumps(trig)}, http {cancel.get('http')!r}, cancel_ack {(r.get('event_counts') or {}).get('cancel_ack', 0)}")
+              f"outcome {r.get('outcome')!r}, requested {cancel.get('requested')!r}" + (f" (the leg is the {phase_rule} phase's)" if phase_rule else "")
+              + f", fired on {json.dumps(trig)}, http {cancel.get('http')!r}, cancel_ack {(r.get('event_counts') or {}).get('cancel_ack', 0)}")
         latency = r.get("cancel_latency_ms")
         wanted = f"cancel unwound within {int(cancel_ms)} ms"
         runner_held = any(c.get("name") == wanted and c.get("ok") is True for c in (r.get("checks") or []))
-        check(f"c2: the cancel unwound within the baseline's bound ({cancel_ms:g} ms), and the runner held it to the same bound",
+        check(f"{leg_id}: the cancel unwound within the baseline's bound ({cancel_ms:g} ms), and the runner held it to the same bound",
               is_number(latency) and latency <= cancel_ms and runner_held, f"cancel_latency_ms {latency!r}, the runner's own check {wanted!r} {'present and green' if runner_held else 'missing or red'}")
+    c4 = by_id.get("c4")
+    if c4 is not None:
+        rows = (((core_log or {}).get(str(c4["receipt"].get("job_id"))) or {}).get("device") or {}).get("timeline") or []
+        landed = rows[-1]["phase"] if rows else None
+        check(f"c4: the cancel landed inside the video VAE decode - the last phase of the core's own device-memory timeline for the job is {VAE_CANCEL_PHASE} (a trigger that fired late, "
+              f"in a phase after it, would have timed another phase's cancel)", landed == VAE_CANCEL_PHASE, f"the timeline ends in {landed!r} ({len(rows)} rows)")
 
     # 8. the machine's conditions
     for leg in legs:
@@ -723,6 +738,9 @@ def core_readings(legs: list[dict], jobs: dict[str, dict]) -> dict:
             reading["layers"] = {"runner_ms": r.get("cancel_latency_ms"), "worker_ms": (leg.get("job_record") or {}).get("cancel_latency_ms"),
                                  "core_flag_to_seen_ms": ex.get("flag_to_seen_ms"), "core_seen_to_returned_ms": ex.get("seen_to_returned_ms"),
                                  "core_flag_to_returned_ms": ex.get("flag_to_returned_ms"), "model_free_ms": ex.get("model_free_ms")}
+            rows = dev.get("timeline") or []
+            # where the cancel found the job: the last row the core's device-memory timeline reached (a row is written at every phase boundary and after every denoise step)
+            reading["landed_in"] = {"phase": rows[-1]["phase"], "step": rows[-1]["step"], "t": rows[-1]["t"]} if rows else None
         out[leg["id"]] = reading
     return out
 
@@ -770,6 +788,10 @@ def core_reading_lines(cr: dict) -> list[str]:
             out.append(f"  [READ] {leg_id} the cancel, layer by layer (ms): the runner's request -> terminal event {f1(ly.get('runner_ms'))}; the worker's own flag -> unwound {f1(ly.get('worker_ms'))}; "
                        f"the core's flag -> its poll said yes {f1(ly.get('core_flag_to_seen_ms'))}, then -> run() returned {f1(ly.get('core_seen_to_returned_ms'))}, {f1(ly.get('core_flag_to_returned_ms'))} in all, "
                        f"{freed} of it; what the pipes, the worker and the gateway add around the core: {f1(around)}")
+            landed = rd.get("landed_in")
+            out.append(f"  [READ] {leg_id} the cancel found the job in the {landed['phase']} phase (step {landed['step']}, {landed['t']:.2f} s into the job: the last row of the core's device-memory "
+                       f"timeline); the law (CONFORMANCE.md section 7) binds at any moment, so a claim of it needs every phase measured - this leg measures {landed['phase']}"
+                       if landed else f"  [READ] {leg_id} the core's timeline has no row, so the phase the cancel found the job in is not known")
         else:
             out.append(f"  [READ] {leg_id} the completion's tail: the end_to_end marker -> run() returned {f1(ex.get('marker_to_returned_ms'))} ms, {freed}")
         if not mem.get("counted"):
@@ -879,8 +901,10 @@ def _synthetic(root: Path, baseline: dict, repo_table: dict, prov_table: dict, p
                           "duration_s": 0.71, "frames_decoded": frozen["frames"], "decode_errors": []}})
             receipt["timing"].update({"denoise_span_s": 14.5, "steady_step_ms": 1250.0, "prestage_ms": 16000.0 if not hit else 80.0, "first_step_after_dispatch_s": 30.0})
         else:
+            requested, trigger = ((VAE_CANCEL_AT, {"status": VAE_CANCEL_PHASE, "step": 11, "total_steps": 11, "phase": VAE_CANCEL_PHASE}) if leg_id == "c4"
+                                  else ("denoise:3", {"status": "denoise", "step": 3, "total_steps": 11, "phase": "denoise"}))
             receipt.update({"outcome": "job_cancelled", "result": {}, "media": None,
-                            "cancel": {"requested": "denoise:3", "trigger": {"status": "denoise", "step": 3, "total_steps": 11, "phase": "denoise"}, "http": 200,
+                            "cancel": {"requested": requested, "trigger": trigger, "http": 200,
                                        "response": "{}", "seconds_to_terminal_event": 0.07},
                             "cancel_latency_ms": 70.0,
                             "checks": [{"name": "cancel unwound within 250 ms", "ok": True, "detail": "70.0 ms"}]})
@@ -888,7 +912,7 @@ def _synthetic(root: Path, baseline: dict, repo_table: dict, prov_table: dict, p
         legs.append({"id": leg_id, "kind": kind, "exit": 0, "receipt": receipt,
                      "host_memory_before": {"available_gb": 37.1, "free_gb": 3.3, "standby_gb": 33.8, "modified_gb": 0.1}})
     session = {"cell": "ltx25_uncensored", "tag": "t", "head": "0123456789abcdef0123456789abcdef01234567", "dirty_files": [], "core_pid": 4242,
-               "core_alive_at_end": True, "core_freshness_exit": 0, "allow_stale_core": False, "code_changed_during": [], "shim_lines": 0, "cancel_at": "denoise:3",
+               "core_alive_at_end": True, "core_freshness_exit": 0, "allow_stale_core": False, "code_changed_during": [], "shim_lines": 0, "cancel_at": "denoise:3", "vae_cancel_at": VAE_CANCEL_AT,
                "routes": {"mode": "provisional", "state": "e2e_verified", "provisional_sha256": prov_sha, "repo_sha256_before": "r" * 64, "repo_sha256_after": "r" * 64},
                "geometry": {"baseline": f"{frozen['width']}x{frozen['height']}", "requested": "{}x{}".format(*core_size(frozen)), "multiple": CORE_SIZE_MULTIPLE},
                "record_version": RECORD_VERSION, "record_errors": [], "ledgers": _synthetic_ledgers(4242),
@@ -926,9 +950,12 @@ def _synthetic_core_text(legs: list[dict], os_reading: bool = True) -> str:
                          f"model_freed_mb=9000.0{after}")
         else:
             lines.append(f"[core] job {jid} exit kind=completed marker_to_returned_ms=306.0 model_free_ms=301.0 model_frees=1832 model_freed_mb=15310.5{after}")
-        marks = [("setup", 0), ("cold_load", 0), ("text_encode", 0), ("denoise", 0)] + [("denoise", s) for s in range(1, 4 if cancel else 12)]
+        in_vae = leg["id"] == "c4"      # the cancel inside the video VAE decode: the whole denoise ran, and the timeline ends in the decode's own row
+        marks = [("setup", 0), ("cold_load", 0), ("text_encode", 0), ("denoise", 0)] + [("denoise", s) for s in range(1, 4 if cancel and not in_vae else 12)]
         if not cancel:
             marks += [("vae_decode", 11), ("audio_vocoder", 11), ("export", 11), ("end_to_end", 11)]
+        elif in_vae:
+            marks += [("vae_decode", 11)]
         rows = []
         for n, (phase, step) in enumerate(marks):
             live = 0.0 if phase == "setup" else min(17000.0, 1500.0 * n)
@@ -1193,6 +1220,31 @@ def self_test(part: str = "all") -> int:
         run("a runner whose bound check was red is caught", "c2: the cancel unwound within",
             lambda by, legs: rcpt(by, "c2").update(checks=[{"name": "cancel unwound within 250 ms", "ok": False, "detail": ""}]))
 
+        # c4: the cancel inside the video VAE decode (the first progress event of the phase, a phase in which the core asks nothing yet), held to the same bound and to the phase it names
+        run("a session without the VAE-decode cancel leg is caught", "every job the cell's plan names ran", lambda by, legs: legs.remove(by["c4"]))
+        run("a c4 of the wrong kind is caught", "every job the cell's plan names ran", lambda by, legs: by["c4"].update(kind="completion"))
+        run("a c4 that did not end the job is caught", "c4: the job ended cancelled", lambda by, legs: rcpt(by, "c4").update(outcome="job_completed"))
+        run("a c4 fired in the denoise is caught (it would time the denoise's cancel twice)", "c4: the job ended cancelled",
+            lambda by, legs: rcpt(by, "c4")["cancel"]["trigger"].update(status="denoise"))
+        run("a c4 request that is not the one the session fixes is caught", "c4: the job ended cancelled", lambda by, legs: rcpt(by, "c4")["cancel"].update(requested="vae_decode:2"))
+        run("a session told to cancel c4 in the denoise is caught: the leg is the VAE decode's", "c4: the job ended cancelled",
+            lambda by, legs: rcpt(by, "c4")["cancel"].update(requested="denoise:3", trigger={"status": "denoise", "step": 3, "total_steps": 11, "phase": "denoise"}),
+            session_mutate=lambda s: s.update(vae_cancel_at="denoise:3"))
+        run("a record that does not name c4's trigger falls back to the plan's own and passes", None, session_mutate=lambda s: s.pop("vae_cancel_at"))
+        run("a c4 cancelled at another step of the decode, which the record names, passes: the judge reads the record's own trigger", None,
+            lambda by, legs: rcpt(by, "c4")["cancel"].update(requested="vae_decode:2", trigger={"status": "vae_decode", "step": 11, "total_steps": 11, "phase": "vae_decode"}),
+            session_mutate=lambda s: s.update(vae_cancel_at="vae_decode:2"))
+        run("a c4 whose record names a trigger the receipt does not carry is caught", "c4: the job ended cancelled", session_mutate=lambda s: s.update(vae_cancel_at="vae_decode:2"))
+        run("a c4 cancel the gateway refused is caught", "c4: the job ended cancelled", lambda by, legs: rcpt(by, "c4")["cancel"].update(http=409))
+        run("a c4 that left a clip is caught", "c4: the job ended cancelled", lambda by, legs: rcpt(by, "c4").update(media={"video": {"codec": "h264"}}))
+        run("a c4 nobody acknowledged is caught", "c4: the job ended cancelled", lambda by, legs: rcpt(by, "c4")["event_counts"].pop("cancel_ack"))
+        run("a c4 at 251 ms is caught", "c4: the cancel unwound within", lambda by, legs: rcpt(by, "c4").update(cancel_latency_ms=251.0))
+        run("a c4 at 250 ms, the bound itself, passes", None, lambda by, legs: rcpt(by, "c4").update(cancel_latency_ms=250.0))
+        run("a c4 latency the receipt does not carry is caught", "c4: the cancel unwound within", lambda by, legs: rcpt(by, "c4").pop("cancel_latency_ms"))
+        run("a c4 whose runner was not held to the same bound is caught", "c4: the cancel unwound within", lambda by, legs: rcpt(by, "c4").update(checks=[]))
+        run("a spill on the VAE-decode cancel leg is caught", "c4: the judged shared spill is 0.0 MB", lambda by, legs: rcpt(by, "c4")["vram"].update(peak_shared_spill_mb=300.0))
+        run("a job with no host RAM stamp on c4 is caught", "c4: the machine's CPU load and host RAM", lambda by, legs: rcpt(by, "c4")["conditions"].pop("host_ram"))
+
         # 8. the machine's conditions
         run("a job with no CPU load stamp is caught", "c1: the machine's CPU load and host RAM", lambda by, legs: rcpt(by, "c1")["conditions"].pop("cpu_load"))
         run("a job whose host RAM was only read after the job is caught", "c1: the machine's CPU load and host RAM", lambda by, legs: rcpt(by, "c1")["conditions"]["host_ram"].pop("before_dispatch"))
@@ -1240,6 +1292,29 @@ def self_test(part: str = "all") -> int:
         run("a cancel whose runner latency is not on the receipt cannot be nested and is caught", "c2: the core's exit figures add up", lambda by, legs: rcpt(by, "c2").pop("cancel_latency_ms"))
         run("a core log of a session with other job ids is caught", "c1: the core's own log reports the job's exit",
             core_mutate=lambda core: [core.update({k + "_other": core.pop(k)}) for k in list(core)])
+        # c4's landing: the cancel is held to the phase it names by the core's own timeline, not only by what the runner asked for
+        run("a c4 the core's log never mentions is caught", "c4: the core's own log reports the job's exit", core_mutate=lambda core: core.pop("job_c4"))
+        run("a c4 whose core timeline ends in the denoise is caught: the trigger fired before the job reached the decode", "c4: the cancel landed inside the video VAE decode",
+            core_mutate=lambda core: cdev(core, "c4")["timeline"].pop())
+
+        def goes_on_into(phase):
+            def mutate(core):                       # the decode's own row is there, and the job went on into the next phase before the cancel found it
+                dev = cdev(core, "c4")
+                dev["timeline"].append({**dev["timeline"][-1], "t": dev["timeline"][-1]["t"] + 1.0, "phase": phase})
+                dev["samples"] = len(dev["timeline"])
+            return mutate
+
+        run("a c4 whose core timeline goes on into the audio vocoder is caught: the trigger fired late and the cancel timed another phase", "c4: the cancel landed inside the video VAE decode",
+            core_mutate=goes_on_into("audio_vocoder"))
+        run("a c4 whose core timeline goes on into the export is caught", "c4: the cancel landed inside the video VAE decode", core_mutate=goes_on_into("export"))
+        run("a c4 whose core timeline goes on to the end of the job is caught", "c4: the cancel landed inside the video VAE decode", core_mutate=goes_on_into("end_to_end"))
+        run("a c4 whose core timeline has no rows is caught (the landing is not known)", "c4: the cancel landed inside the video VAE decode",
+            core_mutate=lambda core: cdev(core, "c4").update(timeline=[], samples=0))
+        run("a c2 whose core timeline ends in the decode is not held to c4's phase (the denoise leg has its own rule)", None,
+            core_mutate=lambda core: cdev(core, "c2")["timeline"][-1].update(phase="vae_decode"))
+        run("a c4 whose exit line is of the wrong kind is caught", "c4: the core's own log reports the job's exit", core_mutate=lambda core: cexit(core, "c4").update(kind="completed"))
+        run("a c4 whose split does not add up is caught", "c4: the core's exit figures add up", core_mutate=lambda core: cexit(core, "c4").update(flag_to_returned_ms=200.0))
+        run("a c4 plugin that did not count is caught", "c4: the core's own log carries the plugin's device-memory timeline", core_mutate=lambda core: core["job_c4"].update(device={"counted": False}))
         run("a core that says the cancel took exactly what the runner saw passes (the layers may touch)", None, core_mutate=lambda core: cexit(core, "c2").update(
             flag_to_seen_ms=20.0, seen_to_returned_ms=51.0, flag_to_returned_ms=71.0, model_free_ms=31.0))
         run("a log with the platform's own reading missing passes (the system may not answer)", None, core_text=_synthetic_core_text(clean_legs, os_reading=False))
@@ -1274,8 +1349,8 @@ def self_test(part: str = "all") -> int:
                 and junk["w"]["device"] == {"counted": False} and junk["v"]["device"]["malformed_rows"] == 2 and junk["v"]["device"]["timeline"] == [{"t": 2.0, "phase": "b", "step": 0, "live_mb": 5.0}],
                 json.dumps(junk)[:400])
         clean_parsed = parse_core_log(clean_core_text)
-        verdict("the clean synthetic log parses into one exit line and one device line per job, the three job ids the receipts carry",
-                set(clean_parsed) == {"job_c1", "job_c2", "job_c3"} and all("exit" in v and v["device"].get("counted") for v in clean_parsed.values()), str(sorted(clean_parsed)))
+        verdict("the clean synthetic log parses into one exit line and one device line per job, the four job ids the receipts carry",
+                set(clean_parsed) == {"job_c1", "job_c2", "job_c3", "job_c4"} and all("exit" in v and v["device"].get("counted") for v in clean_parsed.values()), str(sorted(clean_parsed)))
 
         # the core's shared GPU memory is one bar (Z-281): the figure each reading gives, which one judged, and the boundary
         def own_dev(peak: float) -> dict:
@@ -1409,6 +1484,17 @@ def self_test(part: str = "all") -> int:
                 and "c1 of the 66.0 MB rise" in text_lines
                 and "on the larger of the runner's 5 s counter (314.7 MB) and the core's own peak (110.0 MB), 314.7 MB from the sampled: judged spill 0.0 MB (the figure the leg's check judges)" in text_lines,
                 text_lines[:600])
+        verdict("the reading lines say, per cancel leg, the phase the cancel found the job in (the last row of the core's own timeline), and that the law binds at any moment so a claim of it needs every phase measured",
+                "c4 the cancel, layer by layer" in text_lines
+                and f"c4 the cancel found the job in the {VAE_CANCEL_PHASE} phase (step 11, " in text_lines and "c2 the cancel found the job in the denoise phase (step 3, " in text_lines
+                and f"this leg measures {VAE_CANCEL_PHASE}" in text_lines and "this leg measures denoise" in text_lines and "needs every phase measured" in text_lines
+                and "the cancel found the job in" not in "".join(ln for ln in core_reading_lines(core_readings([leg for leg in copy.deepcopy(clean_legs) if leg["kind"] != "cancel"], clean_parsed))),
+                text_lines[:900])
+        unmarked_lines = "\n".join(core_reading_lines(core_readings(copy.deepcopy(clean_legs), {k: ({**v, "device": {**v["device"], "timeline": []}} if k == "job_c4" else v)
+                                                                                                for k, v in clean_parsed.items()})))
+        verdict("a cancel whose core timeline has no row says the phase it found the job in is not known, rather than naming one",
+                "c4 the core's timeline has no row, so the phase the cancel found the job in is not known" in unmarked_lines
+                and "c2 the cancel found the job in the denoise phase" in unmarked_lines, unmarked_lines[:600])
         verdict("a cancel's layers carry the worker's own latency when the session read the gateway's record of the job",
                 "the worker's own flag -> unwound 66.5" in "\n".join(core_reading_lines(core_readings([{**leg, "job_record": {"cancel_latency_ms": 66.5}} if leg["kind"] == "cancel" else leg
                                                                                                             for leg in copy.deepcopy(clean_legs)], clean_parsed))))
@@ -1438,9 +1524,11 @@ def self_test(part: str = "all") -> int:
         run("a session that took no ledgers is caught", who, session_mutate=lambda s: s.pop("ledgers"))
         run("a record whose ledgers are not a list is caught", who, session_mutate=lambda s: s.update(ledgers={"label": "before_c1"}))
         run("a session that took no ledger after the cancel leg is caught", who, session_mutate=lambda s: s["ledgers"].pop(3))
+        run("a session that took no ledger after the VAE-decode cancel leg is caught", who, session_mutate=lambda s: s["ledgers"].pop(7))
+        run("a session that took no ledger before the VAE-decode cancel leg is caught", who, session_mutate=lambda s: s["ledgers"].pop(6))
         run("a session that took no ledger before the first job is caught", who, session_mutate=lambda s: s["ledgers"].pop(0))
         run("ledgers that come in another order than the jobs are caught", who, session_mutate=lambda s: s["ledgers"].reverse())
-        run("a ledger for a job that never ran is caught", who, session_mutate=lambda s: s["ledgers"].append({**s["ledgers"][-1], "label": "after_c4"}))
+        run("a ledger for a job that never ran is caught", who, session_mutate=lambda s: s["ledgers"].append({**s["ledgers"][-1], "label": "after_c5"}))
         run("a ledger that is not an object is caught", who, session_mutate=lambda s: s["ledgers"].__setitem__(1, "after_c1"))
         run("a ledger whose counters could not be read is caught", who, session_mutate=lambda s: s["ledgers"][2].update(read_ok=False))
         run("a ledger read for another core than the session's is caught", who, session_mutate=lambda s: s["ledgers"][0].update(core_pid=1))
@@ -1509,32 +1597,36 @@ def self_test(part: str = "all") -> int:
                                 capture_output=True, text=True, timeout=120)
         verdict("gpu_ledger.py does not hand back a ledger it could not make: pointed at a lease that is not there it ends non-zero with a message, never an empty document that reads as a card with nothing on it",
                 unread.returncode != 0 and not (root / "ledger_unread.json").is_file(), f"exit {unread.returncode} {unread.stderr[-200:]!r}")
-        led_read = ledger_readings(clean_session["ledgers"], {leg["id"]: facts(leg["receipt"]) for leg in clean_legs}, ["c1", "c2", "c3"])
+        led_read = ledger_readings(clean_session["ledgers"], {leg["id"]: facts(leg["receipt"]) for leg in clean_legs}, ["c1", "c2", "c3", "c4"])
         led_text = "\n".join(ledger_lines(led_read))
         verdict("the ledger readings say what everything but the core held at each dispatch, what the worker was left holding after each job, and print one row per boundary",
-                led_read["others_before_dispatch_mb"] == {"c1": 2582.0, "c2": 3184.0, "c3": 3786.0} and led_read["worker_after_mb"] == {"c1": 196.0, "c2": 796.0, "c3": 1396.0}
-                and led_read["runner_adapter_before_dispatch_mb"] == {"c1": 2354.9, "c2": 2354.9, "c3": 2354.9}
-                and [row["label"] for row in led_read["rows"]] == ["before_c1", "after_c1", "before_c2", "after_c2", "before_c3", "after_c3"]
-                and "everything but the core held at each dispatch: c1 2,582.0 MB, c2 3,184.0 MB, c3 3,786.0 MB" in led_text
+                led_read["others_before_dispatch_mb"] == {"c1": 2582.0, "c2": 3184.0, "c3": 3786.0, "c4": 4388.0}
+                and led_read["worker_after_mb"] == {"c1": 196.0, "c2": 796.0, "c3": 1396.0, "c4": 1996.0}
+                and led_read["runner_adapter_before_dispatch_mb"] == {"c1": 2354.9, "c2": 2354.9, "c3": 2354.9, "c4": 2354.9}
+                and [row["label"] for row in led_read["rows"]] == ["before_c1", "after_c1", "before_c2", "after_c2", "before_c3", "after_c3", "before_c4", "after_c4"]
+                and "everything but the core held at each dispatch: c1 2,582.0 MB, c2 3,184.0 MB, c3 3,786.0 MB, c4 4,388.0 MB" in led_text
                 and "the core's idle footprint included: c1 2,354.9 MB" in led_text
-                and "the worker held after each job: c1 196.0 MB, c2 796.0 MB, c3 1,396.0 MB" in led_text and led_text.count("before_c") == 3 and led_text.count("after_c") == 3, led_text[:600])
+                and "the worker held after each job: c1 196.0 MB, c2 796.0 MB, c3 1,396.0 MB, c4 1,996.0 MB" in led_text and led_text.count("before_c") == 4 and led_text.count("after_c") == 4, led_text[:600])
         verdict("a record with no readable ledger is read as missing, not as an empty card",
                 "the record carries no readable ledger" in "\n".join(ledger_lines(ledger_readings([], {}, ["c1"]))) and ledger_readings(None, {}, ["c1"])["rows"] == [])
 
         # the report: it carries every leg and the readings
         _checks, report = judge(copy.deepcopy(clean_session), copy.deepcopy(clean_legs), baseline, repo_table, prov_table, [root], prov_file_sha=prov_sha, core_log=parse_core_log(clean_core_text))
         verdict("the report carries each leg's exit line and device-memory timeline and the readings of the core's own log",
-                all(j["core_exit"] and j["core_device"] for j in report["legs"]) and set(report["core_readings"]) == {"c1", "c2", "c3"}
-                and ((report["core_readings"].get("c2") or {}).get("layers") or {}).get("core_flag_to_returned_ms") == 60.0, json.dumps(report["core_readings"].get("c2"))[:300])
+                all(j["core_exit"] and j["core_device"] for j in report["legs"]) and set(report["core_readings"]) == {"c1", "c2", "c3", "c4"}
+                and ((report["core_readings"].get("c2") or {}).get("layers") or {}).get("core_flag_to_returned_ms") == 60.0
+                and (report["core_readings"].get("c2") or {}).get("landed_in", {}).get("phase") == "denoise"
+                and (report["core_readings"].get("c4") or {}).get("landed_in", {}).get("phase") == VAE_CANCEL_PHASE and "landed_in" not in report["core_readings"]["c1"],
+                json.dumps(report["core_readings"].get("c2"))[:300])
         verdict("the report carries the ledger readings: what everything but the core held at each dispatch and what the worker held after each job",
-                report["ledger_readings"]["others_before_dispatch_mb"] == {"c1": 2582.0, "c2": 3184.0, "c3": 3786.0}
-                and report["ledger_readings"]["worker_after_mb"] == {"c1": 196.0, "c2": 796.0, "c3": 1396.0}, json.dumps(report["ledger_readings"])[:300])
-        verdict("the report lists the three legs with their latents and the readings against the legacy route",
-                [j["id"] for j in report["legs"]] == ["c1", "c2", "c3"] and report["readings"]["legacy"]["cold_end_to_end_s"] == 103.08
+                report["ledger_readings"]["others_before_dispatch_mb"] == {"c1": 2582.0, "c2": 3184.0, "c3": 3786.0, "c4": 4388.0}
+                and report["ledger_readings"]["worker_after_mb"] == {"c1": 196.0, "c2": 796.0, "c3": 1396.0, "c4": 1996.0}, json.dumps(report["ledger_readings"])[:300])
+        verdict("the report lists the four legs with their latents and the readings against the legacy route",
+                [j["id"] for j in report["legs"]] == ["c1", "c2", "c3", "c4"] and report["readings"]["legacy"]["cold_end_to_end_s"] == 103.08
                 and report["readings"]["c1_end_to_end_speedup_vs_legacy_cold"] is not None and all(report["legs"][0]["latent_sha256"].values()),
                 json.dumps(report["readings"])[:300])
         lines = table(report)
-        verdict("the table prints one row per leg with the core's peaks", len(lines) == 5 and all(j["id"] in "".join(lines) for j in report["legs"]), "\n".join(lines)[:300])
+        verdict("the table prints one row per leg with the core's peaks", len(lines) == 6 and all(j["id"] in "".join(lines) for j in report["legs"]), "\n".join(lines)[:300])
 
         # the route diff on its own: the --routes-only door
         proc = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--routes-only", "--repo-table", str(repo_table_path), "--prov-table", str(prov_path),
@@ -1595,17 +1687,19 @@ def self_test(part: str = "all") -> int:
         written = load_json(files[0]) if len(files) == 1 else {}
         verdict("the command reads a session record and its receipts, judges them, prints PASS, exits 0 and writes the check's own receipt (..._z251_cell_check_pass.json)",
                 proc.returncode == 0 and "[VERDICT: PASS]" in proc.stdout and len(files) == 1 and files[0].name.endswith("_z251_cell_check_pass.json")
-                and written.get("verdict") == "PASS" and [j["id"] for j in written.get("legs", [])] == ["c1", "c2", "c3"],
+                and written.get("verdict") == "PASS" and [j["id"] for j in written.get("legs", [])] == ["c1", "c2", "c3", "c4"],
                 f"exit {proc.returncode}: {proc.stdout[-300:]!r} {proc.stderr[-200:]!r} files {[f.name for f in files]}")
-        verdict("the command reads the core's log next to the session record, prints what it says (the cancel's layers, the tail, the memory) and keeps it in its receipt",
-                "[READ] c2 the cancel, layer by layer" in proc.stdout and "[READ] c1 the completion's tail" in proc.stdout and "[READ] c3 memory, in the core's own process" in proc.stdout
-                and set(written.get("core_readings") or {}) == {"c1", "c2", "c3"} and (written.get("core_log") or {}).get("present") is True
-                and (written.get("core_log") or {}).get("jobs") == ["job_c1", "job_c2", "job_c3"]
+        verdict("the command reads the core's log next to the session record, prints what it says (the cancel's layers and the phase it found the job in, the tail, the memory) and keeps it in its receipt",
+                "[READ] c2 the cancel, layer by layer" in proc.stdout and "[READ] c4 the cancel, layer by layer" in proc.stdout and "[READ] c1 the completion's tail" in proc.stdout
+                and "[READ] c3 memory, in the core's own process" in proc.stdout
+                and f"[READ] c4 the cancel found the job in the {VAE_CANCEL_PHASE} phase" in proc.stdout and "[READ] c2 the cancel found the job in the denoise phase" in proc.stdout
+                and set(written.get("core_readings") or {}) == {"c1", "c2", "c3", "c4"} and (written.get("core_log") or {}).get("present") is True
+                and (written.get("core_log") or {}).get("jobs") == ["job_c1", "job_c2", "job_c3", "job_c4"]
                 and "the worker's own flag -> unwound 66.5" in proc.stdout and ((written.get("legs") or [{}, {}])[1].get("job_record") or {}).get("cancel_latency_ms") == 66.5,
                 f"{proc.stdout[-400:]!r} {json.dumps(written.get('core_log'))}")
         verdict("the command prints who held the card at each boundary and what everything but the core held at each dispatch, and keeps the ledger readings in its receipt",
                 "[READ] who holds the card at each boundary" in proc.stdout and "[READ] everything but the core held at each dispatch: c1 2,582.0 MB" in proc.stdout
-                and (written.get("ledger_readings") or {}).get("worker_after_mb") == {"c1": 196.0, "c2": 796.0, "c3": 1396.0}
+                and (written.get("ledger_readings") or {}).get("worker_after_mb") == {"c1": 196.0, "c2": 796.0, "c3": 1396.0, "c4": 1996.0}
                 and [e.get("label") for e in (written.get("session") or {}).get("ledgers") or []] == [e["label"] for e in clean_session["ledgers"]], f"{proc.stdout[-500:]!r}")
         proc, files = command("cmd_slow_cancel", leg_mod=lambda by: by["c2"]["receipt"].update(cancel_latency_ms=300.0))
         written = load_json(files[0]) if len(files) == 1 else {}
@@ -1626,7 +1720,7 @@ def self_test(part: str = "all") -> int:
         proc, files = judge_command("cmd_nocore", bare_dir / "legs.json")
         written = load_json(files[0]) if len(files) == 1 else {}
         verdict("the command fails a session that has no core log, names the missing exit line of every job and records that the log is absent",
-                proc.returncode == 1 and "[VERDICT: FAIL]" in proc.stdout and all(f"[FAIL] {i}: the core's own log reports the job's exit" in proc.stdout for i in ("c1", "c2", "c3"))
+                proc.returncode == 1 and "[VERDICT: FAIL]" in proc.stdout and all(f"[FAIL] {i}: the core's own log reports the job's exit" in proc.stdout for i in ("c1", "c2", "c3", "c4"))
                 and (written.get("core_log") or {}).get("present") is False, f"exit {proc.returncode}: {proc.stdout[-300:]!r}")
 
         core_src = ROOT / "native" / "core" / "src" / "ipc_engine.cpp"
@@ -1655,24 +1749,44 @@ def self_test(part: str = "all") -> int:
                                   capture_output=True, text=True, timeout=180, cwd=str(ROOT))
             out = proc.stdout
             runner = [ln for ln in out.splitlines() if ln.startswith("leg ")]
-            verdict("-DryRun exits 0 and plans the three legs", proc.returncode == 0 and len(runner) == 3, f"exit {proc.returncode}: {out[-300:]!r} {proc.stderr[-200:]!r}")
+            verdict("-DryRun exits 0 and plans the four legs", proc.returncode == 0 and len(runner) == 4, f"exit {proc.returncode}: {out[-300:]!r} {proc.stderr[-200:]!r}")
             cell = CELLS["ltx25_uncensored"]
             fz = baseline["frozen"]
-            if len(runner) == 3:
+            if len(runner) == 4:
                 comp = [ln for ln in runner if "--cancel-at" not in ln]
                 canc = [ln for ln in runner if "--cancel-at" in ln]
                 want = [f"--model {cell['model']}", f"--resolution {core_size(fz)[0]}x{core_size(fz)[1]}", f"--frames {fz['frames']}", f"--steps {fz['steps']}", f"--seed {fz['seed']}"]
                 verdict("every planned runner line carries the baseline's model, geometry, frames, steps and seed",
                         all(all(w in ln for w in want) for ln in runner) and fz["prompt"] in out, out[-300:])
-                verdict("the completions expect the hybrid engine and an audio track, the cancel leg neither, and no leg sends a negative prompt the baseline does not freeze",
+                verdict("the completions expect the hybrid engine and an audio track, the cancel legs neither, and no leg sends a negative prompt the baseline does not freeze",
                         len(comp) == 2 and all("--expect-engine hybrid" in ln and "--expect-audio" in ln for ln in comp)
-                        and len(canc) == 1 and "--expect-engine" not in canc[0] and "--expect-audio" not in canc[0] and (bool(fz.get("negative_prompt")) or all("--negative" not in ln for ln in runner)),
+                        and len(canc) == 2 and all("--expect-engine" not in c and "--expect-audio" not in c for c in canc)
+                        and (bool(fz.get("negative_prompt")) or all("--negative" not in ln for ln in runner)),
                         "\n".join(runner)[:500])
-                verdict("the cancel leg cancels at denoise:3 and holds the bound to the baseline's ms",
-                        len(canc) == 1 and "--cancel-at denoise:3" in canc[0] and f"--test-cancel-ms {int(baseline['tolerances']['cancel']['cancel_latency_ms_max'])}" in canc[0], canc[0] if canc else "")
-                verdict("the legs run in the plan's order: c1 completion, c2 cancel, c3 completion",
-                        [("cancel" if "--cancel-at" in ln else "completion") for ln in runner] == ["completion", "cancel", "completion"]
-                        and [re.search(r"--tag (\S+)", ln).group(1).rsplit("_", 1)[-1] for ln in runner] == ["c1", "c2", "c3"], "\n".join(runner)[:500])
+                bound = f"--test-cancel-ms {int(baseline['tolerances']['cancel']['cancel_latency_ms_max'])}"
+                verdict("c2 cancels at denoise:3 and c4 inside the video VAE decode (the first progress event of the phase), and each holds the bound to the baseline's ms",
+                        len(canc) == 2 and "--cancel-at denoise:3 " in canc[0] + " " and f"--cancel-at {VAE_CANCEL_AT} " in canc[1] + " " and all(bound in c for c in canc)
+                        and "_c2 " in canc[0] + " " and "_c4 " in canc[1] + " ", "\n".join(canc))
+                verdict("the legs run in the plan's order: c1 completion, c2 cancel, c3 completion, c4 cancel",
+                        [("cancel" if "--cancel-at" in ln else "completion") for ln in runner] == ["completion", "cancel", "completion", "cancel"]
+                        and [re.search(r"--tag (\S+)", ln).group(1).rsplit("_", 1)[-1] for ln in runner] == ["c1", "c2", "c3", "c4"], "\n".join(runner)[:500])
+            def dry_legs(*extra):
+                p = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-File", str(script), "-DryRun", "-Tag", "selftest_dryrun_cell", *extra],
+                                   capture_output=True, text=True, timeout=180, cwd=str(ROOT))
+                lines = [ln for ln in p.stdout.splitlines() if ln.startswith("leg ")]
+                return p, lines, [re.search(r"--tag (\S+)", ln).group(1).rsplit("_", 1)[-1] for ln in lines if re.search(r"--tag (\S+)", ln)]
+
+            skipped, skipped_lines, skipped_ids = dry_legs("-NoVaeCancel")
+            verdict("-NoVaeCancel leaves c4 out of the plan and nothing else (a debugging run: the judge then fails the session for the missing leg)",
+                    skipped.returncode == 0 and skipped_ids == ["c1", "c2", "c3"], f"exit {skipped.returncode}: {skipped_ids} {skipped.stderr[-200:]!r}")
+            only_vae, only_vae_lines, only_vae_ids = dry_legs("-NoCancel", "-NoRepeat")
+            verdict("-NoCancel and -NoRepeat leave c2 and c3 out and keep c4's own trigger",
+                    only_vae.returncode == 0 and only_vae_ids == ["c1", "c4"] and f"--cancel-at {VAE_CANCEL_AT} " in only_vae_lines[-1] + " " if only_vae_lines else False,
+                    f"exit {only_vae.returncode}: {only_vae_ids} {only_vae_lines[-1:]!r}")
+            moved, moved_lines, moved_ids = dry_legs("-VaeCancelAt", "vae_decode:2", "-CancelAt", "denoise:5")
+            verdict("-VaeCancelAt moves c4's trigger and -CancelAt moves c2's, each its own leg's and no other",
+                    moved.returncode == 0 and moved_ids == ["c1", "c2", "c3", "c4"] and "--cancel-at denoise:5 " in moved_lines[1] + " " and "--cancel-at vae_decode:2 " in moved_lines[3] + " "
+                    and "--cancel-at" not in moved_lines[0] and "--cancel-at" not in moved_lines[2], f"exit {moved.returncode}: {moved_ids} {[ln[-120:] for ln in moved_lines]}")
             wrote = (ROOT / "Temp" / "gateway_session" / "selftest_dryrun_cell").exists()
             verdict("-DryRun writes no file (no session folder appears)", not wrote)
             errors = ps_parse_errors(script)
@@ -1704,6 +1818,14 @@ def self_test(part: str = "all") -> int:
                 code.count("Clear-ZethusEnv") >= 2 and all(n in code for n in ("ZETHUS_FORCE_ROUTE", "ZETHUS_TEXT_CACHE", "ZETHUS_NATIVE_RESIDENT_BUDGET_MB")))
         verdict("the session reads the host memory before each job's runner and records it in the leg as host_memory_before",
                 "$memBefore = Get-HostMemory" in code and "host_memory_before = $memBefore" in code and 0 <= code.find("$memBefore = Get-HostMemory") < code.find("$legExit = Invoke-Runner"))
+        verdict("each live leg hands the runner the trigger of its own plan entry, and the runner's command line is made from that argument, as the dry run's is (c2's and c4's are not the same)",
+                "$legExit = Invoke-Runner $job.kind $jobTag $runLog $job.cancel_at" in code
+                and "function Invoke-Runner([string]$kind, [string]$jobTag, [string]$runLog, [string]$trigger)" in code
+                and "$runnerArgs = Get-RunnerArgs $kind $jobTag $trigger" in code
+                and "function Get-RunnerArgs([string]$kind, [string]$jobTag, [string]$trigger)" in code and "'--cancel-at', $trigger," in code
+                and 'Get-RunnerArgs $job.kind "${Tag}_$($job.id)" $job.cancel_at' in code
+                and "cancel_at = $VaeCancelAt }" in code and "cancel_at = $CancelAt }" in code,
+                "")
         before_at, after_at = code.find('Get-GpuLedger "before_$($job.id)"'), code.find('Get-GpuLedger "after_$($job.id)"')
         verdict("the session takes the card's per-process ledger before each job's runner and straight after it (before the gateway's record of the job is read), and keeps every one in the record",
                 "function Get-GpuLedger" in code and "gpu_ledger.py" in code and 0 <= before_at < code.find("$legExit = Invoke-Runner") < after_at < code.find("$jobRecord = Get-JobRecord $receipt")
@@ -1822,7 +1944,7 @@ def self_test(part: str = "all") -> int:
                     ledger_adds += f"[void]$ledgers.Add((Get-Content -LiteralPath '{ledger_file}' -Raw | ConvertFrom-Json))\n"
                 ps = (f"$log = '{log_dir}'\n$Cell = 'ltx25_uncensored'; $def = @{{ ticket = 'Z-251' }}; $Tag = 'cmd_ps'; $root = '{root}'; $head = '{session['head']}'\n"
                       f"$dirtyBackend = @(); $core = [pscustomobject]@{{ Id = {session['core_pid']} }}; $coreStarted = '2026-10-31T17:00:00.0000000+00:00'; $coreAlive = $true\n"
-                      "$freshExit = 0; $AllowStaleCore = $false; $changedDuring = @(); $shimLines = 0; $CancelAt = 'denoise:3'; $py = 'py.exe'; $CkptsDir = 'c'; $bin = 'b'\n"
+                      "$freshExit = 0; $AllowStaleCore = $false; $changedDuring = @(); $shimLines = 0; $CancelAt = 'denoise:3'; $VaeCancelAt = 'vae_decode:1'; $py = 'py.exe'; $CkptsDir = 'c'; $bin = 'b'\n"
                       f"$geometry = [ordered]@{{ baseline = '{session['geometry']['baseline']}'; requested = '{session['geometry']['requested']}'; multiple = {CORE_SIZE_MULTIPLE} }}\n"
                       f"$zethusCleared = @('ZETHUS_X'); $routeMode = 'provisional'; $provSha = '{prov_sha}'; $repoShaBefore = '{'r' * 64}'; $repoShaAfter = '{'r' * 64}'\n"
                       "$psHost = [ordered]@{ edition = 'Desktop'; version = '5.1'; utility_module = '7.0.0.0 x' }\n$recordErrors = New-Object System.Collections.ArrayList\n"
@@ -1830,10 +1952,11 @@ def self_test(part: str = "all") -> int:
                 made_json = run_ps(ps, "probe_legs.ps1")
                 legs_path = log_dir / "legs.json"
                 written = json.loads(legs_path.read_text(encoding="utf-8")) if legs_path.is_file() else {}
-                verdict("the legs.json statement, run as written, makes a record of the shapes the judge reads (empty lists are lists, booleans are booleans, three legs, six ledgers as the session reads them back from their files)",
+                verdict("the legs.json statement, run as written, makes a record of the shapes the judge reads (empty lists are lists, booleans are booleans, four legs, eight ledgers as the session reads them back from their files, both cancel triggers)",
                         made_json.returncode == 0 and written.get("dirty_files") == [] and written.get("code_changed_during") == [] and written.get("core_alive_at_end") is True
                         and written.get("allow_stale_core") is False and written.get("shim_lines") == 0 and written.get("core_pid") == session["core_pid"]
-                        and written.get("zethus_env_cleared") == ["ZETHUS_X"] and len(written.get("legs", [])) == 3 and written.get("head") == session["head"]
+                        and written.get("cancel_at") == "denoise:3" and written.get("vae_cancel_at") == VAE_CANCEL_AT
+                        and written.get("zethus_env_cleared") == ["ZETHUS_X"] and len(written.get("legs", [])) == 4 and written.get("head") == session["head"]
                         and written.get("record_version") == RECORD_VERSION and written.get("record_errors") == [] and (written.get("ps_host") or {}).get("edition") == "Desktop"
                         and [e.get("label") for e in written.get("ledgers", [])] == [e["label"] for e in clean_session["ledgers"]]
                         and written["ledgers"][4]["roles"]["worker"]["dedicated_mb"] == clean_session["ledgers"][4]["roles"]["worker"]["dedicated_mb"]
@@ -1851,7 +1974,7 @@ def self_test(part: str = "all") -> int:
                 else:
                     head_ps = (f"$log = '{{log}}'\n$Cell = 'ltx25_uncensored'; $def = @{{ ticket = 'Z-251' }}; $Tag = 'rec'; $root = '{root}'; $head = '{session['head']}'\n"
                                "$failed = $false; $dirtyBackend = @(); $core = [pscustomobject]@{ Id = 7; HasExited = $false }; $coreStarted = ''; $freshExit = 0; $AllowStaleCore = $false\n"
-                               "$CancelAt = 'denoise:3'; $py = 'py.exe'; $CkptsDir = 'c'; $bin = 'b'; $geometry = [ordered]@{ baseline = 'a'; requested = 'b'; multiple = 64 }\n"
+                               "$CancelAt = 'denoise:3'; $VaeCancelAt = 'vae_decode:1'; $py = 'py.exe'; $CkptsDir = 'c'; $bin = 'b'; $geometry = [ordered]@{ baseline = 'a'; requested = 'b'; multiple = 64 }\n"
                                "$zethusCleared = @(); $routeMode = 'provisional'; $provSha = 'p'; $repoShaBefore = 'r'; $repoRoutes = 'no_such_routes.json'\n"
                                "$psHost = [ordered]@{ edition = 'Desktop' }\n$legs = New-Object System.Collections.ArrayList\n$ledgers = New-Object System.Collections.ArrayList\n")
                     fail_dir = sess_dir / "ps_fail_log"
@@ -1866,7 +1989,7 @@ def self_test(part: str = "all") -> int:
                             broken.returncode == 0 and "done failed=True" in broken.stdout and len(broken_record.get("record_errors") or []) == 3
                             and "no gateway log" in said and "route table could not be read" in said and "git diff exited" in said
                             and broken_record.get("shim_lines") == -1 and broken_record["routes"].get("repo_sha256_after") is None and broken_record.get("core_alive_at_end") is True
-                            and len(broken_record.get("legs") or []) == 3, f"exit {broken.returncode}: {broken.stdout[-200:]!r} {broken.stderr[-300:]!r} {said!r}")
+                            and len(broken_record.get("legs") or []) == 4, f"exit {broken.returncode}: {broken.stdout[-200:]!r} {broken.stderr[-300:]!r} {said!r}")
                     judged, judged_files = judge_command("cmd_ps_fail", fail_dir / "legs.json")
                     verdict("the judge runs on that record, fails it, and names the failed reads",
                             judged.returncode == 1 and "[VERDICT: FAIL]" in judged.stdout and "[FAIL] the session's record was written without a failed read" in judged.stdout
@@ -1882,7 +2005,7 @@ def self_test(part: str = "all") -> int:
                     short_record = json.loads((fallback_dir / "legs.json").read_text(encoding="utf-8")) if (fallback_dir / "legs.json").is_file() else {}
                     verdict("a record that cannot be written whole is written short, with the reason in record_errors and the legs in it, and the session is marked failed",
                             short.returncode == 0 and "done failed=True" in short.stdout and any("could not be written whole: disk full" in e for e in short_record.get("record_errors") or [])
-                            and len(short_record.get("legs") or []) == 3 and short_record.get("record_version") == RECORD_VERSION and short_record.get("cell") == "ltx25_uncensored",
+                            and len(short_record.get("legs") or []) == 4 and short_record.get("record_version") == RECORD_VERSION and short_record.get("cell") == "ltx25_uncensored",
                             f"exit {short.returncode}: {short.stdout[-200:]!r} {short.stderr[-300:]!r} {short_record!r}"[:600])
                     judged, judged_files = judge_command("cmd_ps_short", fallback_dir / "legs.json")
                     verdict("the judge runs on the short record too and fails it",

@@ -1,13 +1,16 @@
 # One leased session: the first gateway job of a cell on the hybrid route (Z-251: ltx25_uncensored x the Q6_K GGUF transformer x hybrid x windows+gfx1100).
 #
-# lease -> HIP core -> route check on a provisional table -> gateway -> c1 completion -> c2 cancel at denoise:3 -> c3 completion -> teardown -> cell_check.py
+# lease -> HIP core -> route check on a provisional table -> gateway -> c1 completion -> c2 cancel at denoise:3 -> c3 completion -> c4 cancel at vae_decode:1
+#   -> teardown -> cell_check.py
 #
 # Why it exists. native_routes.json holds the family at build_verified ("below the minimum until its own e2e receipt") and native/qualification/<family>.json
 # says the gateway hybrid proof is still owed: the product's own gateway, worker and HIP core, the worker's own text pre-stage, the shared-memory spill
-# accounting on the job's vram events, the sub-250 ms cancel. Nothing else has put this family through the gateway. The three jobs are the baseline's frozen
+# accounting on the job's vram events, the sub-250 ms cancel. Nothing else has put this family through the gateway. The four jobs are the baseline's frozen
 # workload (tools/baselines/<cell>.json, read here, never typed): c1 is the first job of a cold gateway (a text-cache miss, so the worker's encoder runs),
-# c2 the same job cancelled at denoise:3, c3 the same job again (a text-cache hit, on a core that has just been cancelled). cell_check.py then holds the
-# receipts to what the claim needs; it does not promote the family. Raising the route entry is the gate owner's edit after the receipts pass.
+# c2 the same job cancelled at denoise:3, c3 the same job again (a text-cache hit, on a core that has just been cancelled), c4 the same job cancelled inside the
+# video VAE decode (Z-267, msg-096: the 250 ms law of CONFORMANCE.md section 7 names no phase, and no cell verdict claims it until a cancel in a phase that has
+# no poll of its own reads under it too; the denoise leg alone is a denoise-measured claim). cell_check.py then holds the receipts to what the claim needs;
+# it does not promote the family. Raising the route entry is the gate owner's edit after the receipts pass.
 #
 # The repository's route table is not edited. The gateway is pointed (ZETHUS_NATIVE_ROUTES) at a COPY that differs from it in this family's entry, in
 # its qualification and its reason, and in nothing else (provisional_routes.py --table, the table of the tree that runs the gateway; cell_check.py
@@ -41,9 +44,11 @@ param(
     [string]$RunRoot = "",            # the tree whose gateway, caches, outputs and logs the session uses (default: the main checkout, see above)
     [string]$BinDir = "",             # the bin directory of the core build to serve (default: the shared checkout's HIP release set)
     [string]$CkptsDir = "",           # the checkpoint store (default: this tree's ckpts when it holds weights, else the shared checkout's)
-    [string]$CancelAt = "denoise:3",  # the cancel leg's trigger: the runner's --cancel-at STATUS:STEP
+    [string]$CancelAt = "denoise:3",  # c2's trigger: the runner's --cancel-at STATUS:STEP
+    [string]$VaeCancelAt = "vae_decode:1",   # c4's trigger: the first progress event of the video VAE decode (a phase the core asks nothing in yet, Z-267)
     [switch]$NoCancel,                # leave c2 out (a debugging run: cell_check.py then fails the session, a partial run is not the proof)
     [switch]$NoRepeat,                # leave c3 out (the same)
+    [switch]$NoVaeCancel,             # leave c4 out (the same)
     [switch]$InTreeRoutes,            # use the repository's own route table (the promotion has been made)
     [switch]$DryRun,                  # print the plan and exit 0: no lease, no process, no file
     [switch]$PreflightOnly,           # run every check before the lease, then exit: no lease, no process
@@ -98,13 +103,13 @@ $geometry = [ordered]@{ baseline = ("{0}x{1}" -f $fz.width, $fz.height); request
 "geometry: the baseline says $($geometry.baseline); served at $size (the core's two-stage size rule: multiples of $coreMultiple)"
 $cancelMs = [int]$base.tolerances.cancel.cancel_latency_ms_max
 
-function Get-RunnerArgs([string]$kind, [string]$jobTag) {
+function Get-RunnerArgs([string]$kind, [string]$jobTag, [string]$trigger) {
     # the one place a job's command line is made: the live legs and the dry run both read it. Every field is the baseline's own.
     $a = @('tools/ops/run_generation_test.py', '--model', $def.model, '--prompt', [string]$fz.prompt, '--resolution', $size, '--frames', "$($fz.frames)",
            '--steps', "$($fz.steps)", '--seed', "$($fz.seed)", '--timeout', "$TimeoutSec")
     if ([string]$fz.negative_prompt) { $a += @('--negative', [string]$fz.negative_prompt) }
     if ($kind -eq 'cancel') {
-        $a += @('--cancel-at', $CancelAt, '--test-cancel-ms', "$cancelMs")
+        $a += @('--cancel-at', $trigger, '--test-cancel-ms', "$cancelMs")
     } else {
         $a += @('--expect-engine', 'hybrid')
         if ($fz.audio.enabled) { $a += '--expect-audio' }
@@ -112,14 +117,16 @@ function Get-RunnerArgs([string]$kind, [string]$jobTag) {
     $a += @('--tag', $jobTag)
     return $a
 }
-$plan = @(@{ id = 'c1'; kind = 'completion' }, @{ id = 'c2'; kind = 'cancel' }, @{ id = 'c3'; kind = 'completion' })
+$plan = @(@{ id = 'c1'; kind = 'completion'; cancel_at = '' }, @{ id = 'c2'; kind = 'cancel'; cancel_at = $CancelAt }, @{ id = 'c3'; kind = 'completion'; cancel_at = '' },
+          @{ id = 'c4'; kind = 'cancel'; cancel_at = $VaeCancelAt })
 if ($NoCancel) { $plan = @($plan | Where-Object { $_.id -ne 'c2' }) }
 if ($NoRepeat) { $plan = @($plan | Where-Object { $_.id -ne 'c3' }) }
+if ($NoVaeCancel) { $plan = @($plan | Where-Object { $_.id -ne 'c4' }) }
 
 if ($DryRun) {
     "--- dry run: nothing is started, no lease is taken, no file is written"
     "cell $Cell ($($def.ticket)), tag $Tag, route table: $(if ($InTreeRoutes) { 'the repository''s own (in-tree)' } else { 'a provisional copy with the family promoted' })"
-    foreach ($job in $plan) { "leg $($job.id) [$($job.kind)]: python $((Get-RunnerArgs $job.kind "${Tag}_$($job.id)") -join ' ')" }
+    foreach ($job in $plan) { "leg $($job.id) [$($job.kind)]: python $((Get-RunnerArgs $job.kind "${Tag}_$($job.id)" $job.cancel_at) -join ' ')" }
     exit 0
 }
 
@@ -312,9 +319,9 @@ function Get-HostMemory {
     }
 }
 
-function Invoke-Runner([string]$kind, [string]$jobTag, [string]$runLog) {
+function Invoke-Runner([string]$kind, [string]$jobTag, [string]$runLog, [string]$trigger) {
     # The runner's console, one epoch-millisecond stamp in front of every line the moment it arrives. PYTHONUNBUFFERED, or the lines arrive in one burst at exit.
-    $runnerArgs = Get-RunnerArgs $kind $jobTag
+    $runnerArgs = Get-RunnerArgs $kind $jobTag $trigger
     $env:PYTHONUNBUFFERED = '1'
     $writer = New-Object System.IO.StreamWriter($runLog, $false, (New-Object System.Text.UTF8Encoding($false)))
     $writer.AutoFlush = $true
@@ -409,7 +416,7 @@ try {
         $memBefore = Get-HostMemory
         if ($memBefore) { "host memory before $($job.id): available $($memBefore.available_gb) GB, free $($memBefore.free_gb) GB, standby $($memBefore.standby_gb) GB, modified $($memBefore.modified_gb) GB" }
         [void]$ledgers.Add((Get-GpuLedger "before_$($job.id)"))
-        $legExit = Invoke-Runner $job.kind $jobTag $runLog
+        $legExit = Invoke-Runner $job.kind $jobTag $runLog $job.cancel_at
         "runner exit: $legExit"
         [void]$ledgers.Add((Get-GpuLedger "after_$($job.id)"))
         $receipt = ''
@@ -449,7 +456,7 @@ try {
     try {
         Write-Utf8 "$log\legs.json" (([ordered]@{ record_version = 2; cell = $Cell; ticket = $def.ticket; tag = $Tag; run_root = $root; head = $head; dirty_files = @($dirtyBackend)
                 core_pid = $core.Id; core_started = $coreStarted; core_alive_at_end = $coreAlive; core_freshness_exit = $freshExit; allow_stale_core = [bool]$AllowStaleCore
-                code_changed_during = @($changedDuring); shim_lines = $shimLines; cancel_at = $CancelAt; python = $py; ckpts = $CkptsDir; bin = $bin
+                code_changed_during = @($changedDuring); shim_lines = $shimLines; cancel_at = $CancelAt; vae_cancel_at = $VaeCancelAt; python = $py; ckpts = $CkptsDir; bin = $bin
                 zethus_env_cleared = @($zethusCleared)
                 geometry = $geometry
                 ps_host = $psHost; record_errors = @($recordErrors)
