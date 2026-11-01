@@ -16,7 +16,7 @@
       "family": "ltx25_distilled",
       "kind": "video",
       "baseline": "tools/baselines/ltx25_short.json",
-      "baseline_sha256": "305cb42b5fe349731634ebf78f25afcb8ef36b8cc5f199724c0400d9b32e06cb",
+      "baseline_sha256": "9bdeeffc7e7bbe6bac04fc6076816ca1083b7dda7a647261769ea99e49e63577",
       "timeout_s": 900,
       "expect_identical_latents": true,
       "request": {
@@ -38,7 +38,7 @@
       "family": "h3_fl2va",
       "kind": "video",
       "baseline": "tools/baselines/h3_short.json",
-      "baseline_sha256": "18766ff7b3ff4afa677afe75c532dc8d54016778c03669096ef84fa5d11c2f39",
+      "baseline_sha256": "286cc088593e709a5e863de3a37aa8f0e22695492abd2b4d66e955702c7dc94c",
       "timeout_s": 900,
       "expect_identical_latents": true,
       "request": {
