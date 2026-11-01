@@ -511,10 +511,19 @@ def judge(session: dict, legs: list[dict], baseline: dict, repo_table: dict | No
         st = r.get("staged_text") or res.get("staged_text") or {}
         hs = st.get("hidden_states") or {}
         shape = hs.get("shape")
-        check(f"{i}: the worker's text pre-stage staged the encoder's output (a [tokens, 3840, 49] tensor, every row staged, all finite)",
-              isinstance(shape, list) and len(shape) == 3 and shape[1:] == [3840, 49] and hs.get("staged_rows") == shape[0] and hs.get("all_finite") is True
-              and (res.get("staging") or {}).get("text_hidden_states", {}).get("sha256"),
-              f"shape {shape!r}, staged_rows {hs.get('staged_rows')!r}, all_finite {hs.get('all_finite')!r}")
+        mask = st.get("attention_mask") or {}
+        staged = (res.get("staging") or {}).get("text_hidden_states") or {}
+        # The admitted shapes are the core's own (ltx25_pipeline.cpp:329-341; the Z-197 trim): the prompt's rows only,
+        # their count the mask's (staged_rows == prompt_tokens of a window the mask spans), or the whole window with its
+        # mask still attached - the full padded length with NO mask is the one shape the core refuses, so a judge that
+        # demanded every row staged was demanding the refused one (rerun 20261101-141130, DeepSeek's msg-123 (b)).
+        rows = hs.get("staged_rows")
+        check(f"{i}: the worker's text pre-stage staged the encoder's output (the prompt's rows of the [tokens, 3840, 49] window with their mask, or the whole window with its mask, all finite)",
+              isinstance(shape, list) and len(shape) == 3 and shape[1:] == [3840, 49]
+              and mask.get("tokens") == shape[0] and is_number(mask.get("prompt_tokens")) and 0 < mask["prompt_tokens"] <= shape[0]
+              and is_number(rows) and 0 < rows <= shape[0] and (rows == shape[0] or rows == mask.get("prompt_tokens"))
+              and staged.get("shape") == [rows, 3840, 49] and hs.get("all_finite") is True and staged.get("sha256"),
+              f"shape {shape!r}, staged_rows {rows!r}, mask {mask!r}, staged tensor {staged.get('shape')!r}, all_finite {hs.get('all_finite')!r}")
         media = r.get("media") or {}
         v, a = media.get("video") or {}, media.get("audio") or {}
         geometry = (v.get("width") == rw and v.get("height") == rh and v.get("fps") == video["fps_exact"]
@@ -1051,12 +1060,12 @@ def _synthetic(root: Path, baseline: dict, repo_table: dict, prov_table: dict, p
                 "component_routes": {"transformer": "native", "text_embedding_projection": "native", "video_connector": "native", "audio_connector": "native",
                                      "spatial_upscaler": "native", "video_vae": "native", "audio_vae": "native", "vocoder": "native", "text_encoder": "python_compatibility"},
                 "kernel_ids": ["hip.gemm", "hip.ops"],
-                "staged_text": {"hidden_states": {"shape": [1024, 3840, 49], "staged_rows": 1024, "all_finite": True, "abs_max": 3232}, "attention_mask": {"tokens": 1024, "prompt_tokens": 40}},
+                "staged_text": {"hidden_states": {"shape": [1024, 3840, 49], "staged_rows": 40, "all_finite": True, "abs_max": 3232}, "attention_mask": {"tokens": 1024, "prompt_tokens": 40}},
                 "result": {"family": "ltx25_uncensored", "model_id": cell["model"], "execution_mode": "hybrid", "engine": "zethus-core", "produced_media": True,
                            "qualification": "performance_qualified", "hybrid_components": ["text_encoder"], "vram_dedicated_peak_mb": 17418.0,
                            "phase_ms": {"cold_load": 9000.0, "text_encode": 2000.0, "denoise": 14000.0, "vae_decode": 3900.0, "audio_vocoder": 1700.0, "export": 250.0},
                            "resident_budget_mb": 10500, "blocks_resident": 28, "vram_resident_blocks_mb": 10362.0,
-                           "staging": {"text_hidden_states": {"shape": [1024, 3840, 49], "sha256": "ab", "bytes": 770707624}, "text_cache": {"hit": hit, "key": "k"}},
+                           "staging": {"text_hidden_states": {"shape": [40, 3840, 49], "sha256": "ab", "bytes": 30105600}, "text_cache": {"hit": hit, "key": "k"}},
                            "prestage_breakdown": {"schema": "zethus.prestage_breakdown/1", "total_ms": 16000.0 if not hit else 80.0, "phases_ms": phases}},
                 "media": {"video": {"codec": "h264", "width": core_size(frozen)[0], "height": core_size(frozen)[1], "fps": baseline["tolerances"]["video"]["fps_exact"], "pix_fmt": "yuv420p"},
                           "audio": {"codec": "aac", "sample_rate": baseline["tolerances"]["video"]["audio_sample_rate_exact"], "layout": "stereo"},
@@ -1322,7 +1331,10 @@ def self_test(part: str = "all") -> int:
         run("a split the route entry does not name is caught", "c1: the components ran where the route says", lambda by, legs: res(by, "c1").update(hybrid_components=["text_encoder", "video_vae"]))
         run("kernel ids that are not the core's are caught", "c1: the components ran where the route says", lambda by, legs: rcpt(by, "c1").update(kernel_ids=["triton.gemm"]))
         run("a staged text of another shape is caught", "c1: the worker's text pre-stage staged", lambda by, legs: rcpt(by, "c1")["staged_text"]["hidden_states"].update(shape=[1024, 4096, 49]))
-        run("a staged text with unstaged rows is caught", "c3: the worker's text pre-stage staged", lambda by, legs: rcpt(by, "c3")["staged_text"]["hidden_states"].update(staged_rows=512))
+        run("a staged text whose rows are neither the mask's count nor the window's is caught", "c3: the worker's text pre-stage staged", lambda by, legs: rcpt(by, "c3")["staged_text"]["hidden_states"].update(staged_rows=512))
+        run("a staged text with no mask is caught (the full window without one is the shape the core refuses)", "c1: the worker's text pre-stage staged", lambda by, legs: rcpt(by, "c1")["staged_text"].pop("attention_mask"))
+        run("a staged text whose mask does not span the window is caught", "c3: the worker's text pre-stage staged", lambda by, legs: rcpt(by, "c3")["staged_text"]["attention_mask"].update(tokens=512))
+        run("a staged text whose tensor disagrees with its row count is caught", "c1: the worker's text pre-stage staged", lambda by, legs: res(by, "c1")["staging"]["text_hidden_states"].update(shape=[512, 3840, 49]))
         run("a staged text that is not finite is caught", "c1: the worker's text pre-stage staged", lambda by, legs: rcpt(by, "c1")["staged_text"]["hidden_states"].update(all_finite=False))
         run("a staged text that carries no digest is caught", "c3: the worker's text pre-stage staged", lambda by, legs: res(by, "c3")["staging"]["text_hidden_states"].pop("sha256"))
         run("a clip of the wrong width is caught", "c3: the clip is the baseline's geometry", lambda by, legs: rcpt(by, "c3")["media"]["video"].update(width=640))
