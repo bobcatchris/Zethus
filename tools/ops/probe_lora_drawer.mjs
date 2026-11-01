@@ -234,6 +234,7 @@ check("one adapter is still an array", Array.isArray(body.loras) && body.loras.l
 console.log("\n# family filter and search (Z-172)");
 const {
   LORA_FOLDERS, filterLoras, loraFit, loraFolder, routeRefusesLoras,
+  coreVerdictPending,
 } = first;
 
 // A LoRA's family fact is the store's own folder: the gateway publishes every adapter with engine_family null
@@ -327,6 +328,44 @@ check("a route the gateway did not publish makes no claim", routeRefusesLoras(nu
 const drawerSrc = fs.readFileSync(path.join(frontend, "src", "components", "inspector", "LoraDrawer.tsx"), "utf8");
 
 // -- Z-269: how much of the store the core has answered, and the drawer's own ask -------------------------------
+console.log("\n# pending is not the same silence as absent (Z-297)");
+// The catalogue serves a row it has not finished inspecting as `pending == true` with no `fit`. Absent means no
+// core will ever ask. A panel that reads both as "unasked" tells the user the opposite thing in each case.
+const pendingRow = { ...loraIn("p-one", "krea2"), core_verdicts: { krea_noct: { pending: true } } };
+const arrivedRow = { ...loraIn("a-one", "krea2"), core_verdicts: { krea_noct: { fit: true, pending: true } } };
+const absentRow = loraIn("n-one", "krea2");
+check("a pending row is recognised as pending", coreVerdictPending(pendingRow, "krea_noct") === true);
+check("...and still has no verdict, so every refusal path is unchanged", coreVerdict(pendingRow, "krea_noct") === null);
+check("a real verdict wins over a stale pending flag", coreVerdictPending(arrivedRow, "krea_noct") === false && coreVerdict(arrivedRow, "krea_noct") !== null);
+check("an absent block is not pending (nobody will ask)", coreVerdictPending(absentRow, "krea_noct") === false);
+check("a family the core has no row for is not pending", coreVerdictPending(pendingRow, "wan22") === false);
+check("a checkpoint is not an adapter", coreVerdictPending(catalogue[2], "krea_noct") === false);
+
+const stackOf = (id) => [{ id, weight: 1 }];
+check(
+  "a stack of one pending adapter reports the pending state, not unasked",
+  stackDoorState(stackOf("p-one"), [pendingRow], "krea_noct").state === "pending"
+);
+check(
+  "...and names the member",
+  show(stackDoorState(stackOf("p-one"), [pendingRow], "krea_noct").pending) === show(["p-one"])
+);
+check(
+  "a refusal still wins over a pending member",
+  stackDoorState([{ id: "p-one", weight: 1 }, { id: "r-one", weight: 1 }], [pendingRow, withVerdict("r-one", "krea_noct", false, "rank too high")], "krea_noct").state === "refused"
+);
+check(
+  "a truly unasked member still reads unasked, even beside a pending one",
+  stackDoorState([{ id: "p-one", weight: 1 }, { id: "n-one", weight: 1 }], [pendingRow, absentRow], "krea_noct").state === "unasked"
+);
+check(
+  "coverage counts the in-flight adapters apart from the answered",
+  (() => { const c = doorCoverage([pendingRow, arrivedRow, absentRow], "krea_noct"); return c.answered === 1 && c.pending === 1 && c.missing === 2; })(),
+  show(doorCoverage([pendingRow, arrivedRow, absentRow], "krea_noct"))
+);
+check("the drawer says the core is still inspecting, in its own branch", /data-lora-door-pending/.test(drawerSrc) && /still inspecting/.test(drawerSrc));
+check("the coverage line names the in-flight count", /still being inspected/.test(drawerSrc));
+
 console.log("\n# the core's coverage (Z-269)");
 const { doorCoverage } = first;
 const withVerdict = (id, family, fit, reason = "") => ({

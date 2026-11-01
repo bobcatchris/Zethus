@@ -159,6 +159,8 @@ export interface DoorCoverage {
   total: number;
   /** Adapters still without a verdict - what "ask the core" would go and get. */
   missing: number;
+  /** Of `missing`, the ones the gateway says the core is inspecting right now (Z-297). */
+  pending: number;
 }
 
 export function doorCoverage(
@@ -167,7 +169,34 @@ export function doorCoverage(
 ): DoorCoverage {
   const all = loraCatalogue(models);
   const answered = all.filter((model) => coreVerdict(model, family) !== null).length;
-  return { answered, total: all.length, missing: all.length - answered };
+  const pending = all.filter(
+    (model) => coreVerdict(model, family) === null && coreVerdictPending(model, family)
+  ).length;
+  return { answered, total: all.length, missing: all.length - answered, pending };
+}
+
+/**
+ * True when the gateway says the core is *still inspecting* this adapter (Z-297).
+ *
+ * The catalogue now serves a row it has not finished inspecting as `core_verdicts[family].pending == true` with no
+ * `fit` key - deliberately distinct from an **absent** block, which still means "no core is connected, nobody will
+ * ask". Reading both as "unasked" tells the user the opposite thing in each case: one is "wait, it is being
+ * computed", the other is "nothing is going to happen". `coreVerdict` keeps returning null for a pending row, so
+ * every refusal path is unchanged; this is the accessor that lets a panel say which silence it is looking at.
+ */
+export function coreVerdictPending(
+  model: ModelInfo | null | undefined,
+  family: string | null | undefined
+): boolean {
+  if (!isLoraModel(model)) return false;
+  if (family === null || family === undefined || family === "") return false;
+  const table = model?.core_verdicts;
+  if (table === null || table === undefined || typeof table !== "object") return false;
+  const entry = table[family];
+  if (entry === null || entry === undefined || typeof entry !== "object") return false;
+  // a real verdict wins: `fit` present means the answer arrived, whatever else the row carries
+  if (typeof (entry as { fit?: unknown }).fit === "boolean") return false;
+  return (entry as { pending?: unknown }).pending === true;
 }
 
 /** The same answer as a three-way word, which is what the drawer's rows and notes branch on. */
@@ -183,14 +212,17 @@ export function doorFit(
 /** What the whole stack is, as far as the core has said (Z-216). */
 export interface LoraDoorState {
   /**
-   * "applies": every member is the core's fit. "refused": at least one member the core refuses. "unasked": no
-   * member is refused, but at least one was never asked - so nothing about the stack is established.
+   * "applies": every member is the core's fit. "refused": at least one member the core refuses. "pending": no
+   * member is refused, but at least one is being inspected right now (Z-297). "unasked": no member is refused and
+   * none is in flight, but at least one was never asked - so nothing about the stack is established.
    */
-  state: "applies" | "refused" | "unasked";
+  state: "applies" | "refused" | "pending" | "unasked";
   /** The members the core refuses, with its own reason, in stack order. */
   refused: { id: string; reason: string }[];
   /** The members the core was never asked about, in stack order. */
   unasked: string[];
+  /** The members the core is inspecting right now, in stack order (Z-297). */
+  pending: string[];
 }
 
 /**
@@ -205,17 +237,27 @@ export function stackDoorState(
 ): LoraDoorState {
   const refused: { id: string; reason: string }[] = [];
   const unasked: string[] = [];
+  const pending: string[] = [];
   for (const entry of stack) {
     const model = models.find((candidate) => candidate.model_id === entry.id) ?? null;
     const verdict = coreVerdict(model, family);
-    if (verdict === null) unasked.push(entry.id);
-    else if (!verdict.fit) refused.push({ id: entry.id, reason: verdict.reason });
+    if (verdict === null) {
+      // the two silences are not the same sentence: one is in flight, the other is nobody's job (Z-297)
+      if (coreVerdictPending(model, family)) pending.push(entry.id);
+      else unasked.push(entry.id);
+    } else if (!verdict.fit) refused.push({ id: entry.id, reason: verdict.reason });
   }
   // An empty stack establishes nothing: "every member fits" is vacuously true of no members, and printing that as
   // a promise would be the same class of claim this rule exists to remove.
   const state =
-    refused.length > 0 ? "refused" : stack.length === 0 || unasked.length > 0 ? "unasked" : "applies";
-  return { state, refused, unasked };
+    refused.length > 0
+      ? "refused"
+      : stack.length === 0 || unasked.length > 0
+        ? "unasked"
+        : pending.length > 0
+          ? "pending"
+          : "applies";
+  return { state, refused, unasked, pending };
 }
 
 /** The note the drawer owes for the stack it holds: one of the three states, or nothing at all. */

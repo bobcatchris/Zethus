@@ -216,7 +216,8 @@ export function LoraDrawer({ className }: { className?: string }) {
           )}
           {family !== null && coverage.missing > 0 && coreConnected !== false && (
             <p className="lora-scope-note" data-lora-coverage>
-              The core has answered {coverage.answered} of {coverage.total} adapters.{" "}
+              The core has answered {coverage.answered} of {coverage.total} adapters
+              {coverage.pending > 0 ? `, ${coverage.pending} still being inspected` : ""}.{" "}
               <button
                 type="button"
                 className="lora-clear"
@@ -295,6 +296,18 @@ export function LoraDrawer({ className }: { className?: string }) {
             ))}
           </ul>
         </div>
+      )}
+
+      {/* Z-297: the gateway now serves a row it has not finished inspecting as `pending`, which is not the same
+          silence as an absent block. Saying "the core has not said" over an adapter it is inspecting right now
+          tells the user nothing is happening; this branch says what is. */}
+      {applied && note === "pending" && (
+        <p className="lora-note" data-lora-door-pending>
+          The core is still inspecting{" "}
+          {door.pending.length === 1 ? "this adapter" : `these ${door.pending.length} adapters`} for{" "}
+          {familyName ?? "this checkpoint"}: the answer arrives with the next catalogue read, and nothing here is
+          promised until it does.
+        </p>
       )}
 
       {applied && note === "unasked" && (
