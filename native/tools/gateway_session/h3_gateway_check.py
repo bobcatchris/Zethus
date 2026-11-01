@@ -32,8 +32,10 @@ usage: h3_gateway_check.py [--family h3_fl2va|h3_fasth3_omni] [--real] [--postst
                            [--rehearsal-claim]"""
 import argparse
 import base64
+import inspect
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -51,6 +53,10 @@ FAMILIES = {
     "h3_fasth3_omni": ("FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot", 175, "Temp/golden/h3_fasth3_omni_short_latents.pt",
                        "the legacy VSA anchor converged at 14.2958 s/step (tools/baselines/h3_fasth3_omni_short.json)"),
 }
+
+# what a host core's mock device says when the first block's scratch does not fit its fixed budget (native/backends/mock/src/mock_backend.cpp, whose words
+# native/tests/backends/mock_backend_test.cpp pins)
+MOCK_DEVICE_FULL = re.compile(r"the mock device has \d+ bytes free; \d+ were requested")
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--family", default="h3_fl2va", choices=sorted(FAMILIES), help="the H3 family whose model id the job names")
@@ -160,7 +166,27 @@ os.environ["ZETHUS_NATIVE_ROUTES"] = str(routes)
 os.environ["TEMP"] = os.environ["TMP"] = os.environ["TMPDIR"] = str(ROOT / "Temp")
 if args.real:
     os.environ["ZETHUS_KEEP_H3_STAGING"] = "1"
-env = dict(os.environ, ZETHUS_CKPTS_DIR=os.environ.get("ZETHUS_CKPTS_DIR", str(ROOT / "ckpts")))
+def default_ckpts_dir() -> str:
+    """The checkpoint store when ZETHUS_CKPTS_DIR is not set: this tree's `ckpts` if something git does not track lives in it, else the main checkout's. The store is not tracked,
+    so a worktree (a lane's, or the merge runner's clean tree) holds only the tracked READMEs and the door would end at "checkpoint not found" before it was tried."""
+    def git(*words: str) -> str:
+        return subprocess.run(["git", "-C", str(ROOT), *words], capture_output=True, text=True, timeout=20).stdout
+
+    own = ROOT / "ckpts"
+    try:
+        tracked = {Path(line).parts[1] for line in git("ls-files", "ckpts").splitlines() if len(Path(line).parts) > 1}
+        if own.is_dir() and any(entry.name not in tracked for entry in own.iterdir()):
+            return str(own)
+        common = git("rev-parse", "--git-common-dir").strip()
+        shared = (Path(common) if Path(common).is_absolute() else ROOT / common).resolve().parent / "ckpts"
+        if common and shared.is_dir():
+            return str(shared)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return str(own)
+
+
+env = dict(os.environ, ZETHUS_CKPTS_DIR=os.environ.get("ZETHUS_CKPTS_DIR") or default_ckpts_dir())
 core_cmd = [str(core_exe), "serve", "--pipe-base", BASE, "--qualifications", str(claims)]
 if args.real:
     core_cmd += ["--backend", "hip", "--plugin-dir", str(bin_dir)]
@@ -248,7 +274,17 @@ try:
 
         h3_hybrid._encode_prompt_worker = fake_encode
         h3_hybrid.encode_conditioning_latents = fake_conditions
-        engine_bridge._flush_worker_vram = lambda note=None: {"pipelines_released": 0, "stand_in": True}
+        real_flush = engine_bridge._flush_worker_vram
+
+        def stand_in_flush(*args, **kwargs):
+            # The real function's own signature decides what a caller may pass (a keyword it lacks still raises, as it would for the product); nothing is released. This was a fixed
+            # `lambda note=None:` until Z-185 gave the real one a `policy` keyword, and from then on the door check failed on the stand-in ("unexpected keyword argument 'policy'"), never reaching the core.
+            bound = inspect.signature(real_flush).bind(*args, **kwargs)
+            bound.apply_defaults()
+            return {"policy": bound.arguments.get("policy", "full"), "pipelines_released": 0, "pipelines_demoted": 0, "pipelines_skipped": 0,
+                    "gc_collected": False, "cache_emptied": False, "stand_in": True}
+
+        engine_bridge._flush_worker_vram = stand_in_flush
         real_poststage = h3_hybrid.h3_poststage
 
         def recording_poststage(job, result, **kwargs):
@@ -475,7 +511,13 @@ try:
             else:
                 print("LATENT COMPARE: the latents were not kept under", staged_dir)
     sys.stdout.flush()
-    failed = (refused or not verdict["admitted"] or any(e.get("event") == "job_failed" for e in events)
+    # A host core runs on a mock device with a fixed memory budget. A family whose first block needs more scratch than the mock has left stops there ("the mock device has N
+    # bytes free; M were requested"): that is the host's limit, not the door's. The job was admitted, its files were read and its first block ran into the budget, and whether it
+    # got there before the watch ended is a race with the weight load. On the card (--real) the same words are a failure like any other.
+    host_limit = [e for e in events if e.get("event") == "job_failed" and not args.real and MOCK_DEVICE_FULL.search(str(e.get("error") or ""))]
+    if host_limit:
+        print(f"HOST LIMIT: the mock device ran out of room ({str(host_limit[0].get('error', ''))[:240]}); the door was passed, the host cannot run this family")
+    failed = (refused or not verdict["admitted"] or any(e.get("event") == "job_failed" and e not in host_limit for e in events)
               or (args.real and not isinstance(result, dict) and not args.cancel_after_steps))
     if args.real:
         # one receipt per leased session, written from what this run saw (the comparison receipts it made are listed, not copied)
