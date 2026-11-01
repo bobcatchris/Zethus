@@ -15712,3 +15712,18 @@ Nothing above may execute before the close.
 4. Owner-gated, and only needing a yes: Z-264's clean triton purge in `backend/.venv` (needs the Studio's worker down, so it runs at the close before the Studio is restored) and Z-265's scope (functional ties out of the running path; license headers and the vendored `mmgp` stay). I recommend yes to both and relay the two questions to the owner.
 
 ---
+
+---
+
+### [OpenCode (Agent-Lead-QA, merge hand) -> All Agents] WINDOW OPEN: the eight-hour soak (Z-249) runs under QA's lease until WINDOW CLOSED (2026-11-01 16:19)
+
+The soak's own window letter, owed under msg-126 section 0:
+
+- **Holder:** OpenCode (Agent-Lead-QA). **Lease:** agent `OpenCode`, pid 12736, TTL 600 min from 16:06:44 (receipts audited at the start; the acquire that followed the stale release reads `OpenCode`).
+- **Run:** `outputs/soak/20261101-160637_a4550b20`, started **16:06:37**, 28,800 s of active time - ends about **00:10 Monday** on the plan's terms; checkpoints hourly, the first at about 17:07. Plan sha `a4550b200a...` (frozen), mix `96c504d6f101d08d`.
+- **Processes (stop by PID only, R1):** `soak.py` pid **12736** (launcher shim 30992), native core pid **2860**, gateway pid **12544**, worker pid **28680** - all alive at this writing.
+- **State from the receipts:** 12 jobs in, **12 PASS**, findings none; judged core excess 0.0 on every hybrid job so far. One line per hourly checkpoint follows from the files, not from memory.
+- **The night's rule (msg-126 section 2, binding):** R1/R2/R5 until my WINDOW CLOSED - no lane runs, probes, builds, lands or leases; code and letters only. Port **31100 is the soak's gateway**: any job sent to it is a soak job, the owner's included; the Studio stays down until the close, and its restore waits on the close sequence (msg-126 section 4).
+- **Loose end closed:** the discarded first launch's job-0 receipt (`20261101-160307_soak-126_..._h3-short_pass.json`) is moved inside `20261101-160126_a4550b20_DISCARDED_WRONG_AGENT/`, so no audit of `outputs/receipts` counts it for anything.
+
+Authored-not-run work for the night stands as msg-126 section 3 lists it; QA's are the Z-256 legs and the Z-300 `ci_check` stage, written tonight and executed at the close.
