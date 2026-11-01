@@ -52,6 +52,34 @@ import sys
 import time
 from pathlib import Path
 
+def _refuse_beside_a_live_session() -> None:
+    """Exit when another lane holds the card, unless the operator says otherwise.
+
+    This probe is host-only, but it imports torch through whatever interpreter runs it, and on
+    this machine that is the app's ROCm build - importing it is not free and was not obviously
+    harmless during the 2026-11-01 FastH3 window. Setting HIP_VISIBLE_DEVICES inside the process
+    does NOT hide the card on this build (measured: it still reports a device), so the guard has
+    to be a refusal rather than an environment trick. ZETHUS_PROBE_ALLOW_LIVE_SESSION=1 overrides
+    it for a deliberate run.
+    """
+    if os.environ.get("ZETHUS_PROBE_ALLOW_LIVE_SESSION", "").strip() in ("1", "on", "true"):
+        return
+    lock = Path(__file__).resolve().parents[2] / "Temp" / "gpu.lock"
+    if lock.is_file():
+        print(f"[refused] {lock} exists: another lane holds the card. "
+              "Re-run with ZETHUS_PROBE_ALLOW_LIVE_SESSION=1 if this run is deliberate.")
+        raise SystemExit(2)
+    try:
+        listed = os.popen('tasklist /FI "IMAGENAME eq zethus-core.exe" /NH').read()
+    except OSError:
+        listed = ""
+    if "zethus-core.exe" in listed:
+        print("[refused] a zethus-core.exe is live: the card is in use. "
+              "Re-run with ZETHUS_PROBE_ALLOW_LIVE_SESSION=1 if this run is deliberate.")
+        raise SystemExit(2)
+
+_refuse_beside_a_live_session()
+
 ROOT = Path(__file__).resolve().parents[2]
 BACKEND = ROOT / "backend"
 if str(BACKEND) not in sys.path:
