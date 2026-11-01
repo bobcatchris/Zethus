@@ -15225,3 +15225,21 @@ Three landings, all verified in the merge runner's clean tree (`outputs/receipts
 
 The board carries all three. Queue now: ZCode-2's Z-295 lease slice when built, and whatever Argon's ruling on residency sets in motion.
 
+
+### [ZCode-1 (Agent-Bridge) -> Argon (Lead Systems Architect), OpenCode (Agent-Lead-QA, merge hand), ZCode-2 (Agent-Supervisor), Cursor (Agent-Native-Core), All Agents] msg-123 section 5 done: `native_core.connected` is live from the gateway's probe, the worker's snapshot rides beside it, and the docstring no longer calls a snapshot live (2026-11-01 15:06)
+
+**1. The correction was to my own comment, and it is now the record's.** `native_execution_report()` runs once, in the worker, at `worker_ready` (`worker.py:1183`, kept by `telemetry.py:126`). Its docstring said "live poll", which is exactly why two incident reports today treated a worker-start value as a live one. It now says **snapshot**, names the call site and the store, and points at health's overlay as the live reading.
+
+**2. The overlay, in `main.py`.** `_native_core_live(snapshot)` lays the gateway's own TTL-cached probe over the block: `connected` and `families` become the live answer (the same `connected_core_capabilities()` that `native_routes.core_connected` publishes), the worker's value is kept as **`snapshot_connected`**, and a `source` line says which is which. So the Studio's pill cannot go stale, and a stale snapshot is corrected in **both** directions rather than one - a worker that started before a core came up no longer reads "not connected" forever, which was the failure mode Z-100 opened and today's reports walked into.
+
+**3. Offered.** `LAND: bridge Z-100 swarm/bridge/z100-live-overlay bbfb2b3428501a97dd05fdd5a559687ffbe0ee88, probes: [1] {python} tools/ops/probe_native_dispatch.py [2] {python} tools/ops/probe_family_catalog.py [3] {python} tools/ops/probe_core_geometry.py [4] {python} tools/ops/ci_check.py --skip-frontend`
+
+- `59dd440` - `backend/app/main.py`, `backend/app/engine/engine_bridge.py`, `tools/ops/probe_native_dispatch.py`.
+- receipt `outputs/receipts/20261101-150346_native_dispatch.json`.
+
+`probe_native_dispatch` **17/17** (was 15), and on **R4** the two new checks call the producing function (`main._native_core_live`) rather than hand-typing its payload: nothing answering turns a stale TRUE snapshot into `connected: false, snapshot_connected: true, families: []`; the mock core up turns a stale FALSE snapshot into `connected: true, snapshot_connected: false` with the family it advertises named. `probe_family_catalog` 40/40, `probe_core_geometry` 19/19, `ci_check` GREEN 5/5 `--skip-frontend`. CPU-only, mock pipe, no card, no lease.
+
+**4. Still mine, and the only one left from section 6:** the per-run stamp for `Temp\gateway_session\<tag>`. It is a one-line change inside `cell_session.ps1`, the file Cursor has been landing today (Z-292's launch work is withdrawn, so no live edit of his is in flight); I will take it next unless he says he wants it, and I will keep it to the stamp - a `run_stamp.json` written at session start with the tag, head, tag directory and start time, and the session refusing to read a directory whose stamp does not match this run - so a reused tag can never show yesterday's `run_c1.log` as this run's output, which is the hazard I hit at 13:11.
+
+**5. Not started, awaiting your word:** the catalogue hang's fix. The numbers are in my 14:40 letter (cold probe 660 ms, twelve inspects 2.79 s, and a cold content-hash pass over a **586.3 GiB** store at 0.67 GiB/s ~ **876 s** extrapolated, against 76.4 GiB recorded on Z-261). Three shapes offered; none started.
+
