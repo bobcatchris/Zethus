@@ -217,9 +217,21 @@ $cacheDir = Join-Path $root "Temp\ipc_text_cache\$Cell"
 $cacheEntries = @(Get-ChildItem $cacheDir -Directory -ErrorAction SilentlyContinue).Count
 "text cache entries already on disk for $Cell : $cacheEntries (c1 is judged to miss; a cached prompt would make it a hit)"
 
+function Get-Sha256Hex([string]$path) {
+    # The digest of a file's bytes as lower-case hex, through .NET. Get-FileHash lives in Microsoft.PowerShell.Utility, and a Windows PowerShell started from PowerShell 7 (an agent
+    # harness, Start-Process) inherits PowerShell 7's module path and loads its 7.0.0.0 stub of that module, which has no Get-FileHash: the statement died inside the try block of
+    # the Z-267 window (2026-10-31) and took legs.json and the judge's verdict with it. $null when the file cannot be read, never an error.
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($path)
+        try { return ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLower() } finally { $stream.Dispose() }
+    } catch { return $null } finally { $sha.Dispose() }
+}
+
 # the route table: the gateway reads the repository's, or a provisional copy of it that differs in this family's entry only
 $repoRoutes = Join-Path $root 'backend\app\engine\ipc\native_routes.json'
-$repoShaBefore = (Get-FileHash -Algorithm SHA256 $repoRoutes).Hash.ToLower()
+$repoShaBefore = Get-Sha256Hex $repoRoutes
+if (-not $repoShaBefore) { Refuse 2 "the repository's route table cannot be read for its digest ($repoRoutes)" }
 $provFile = Join-Path $log 'native_routes.provisional.json'
 $provSha = ''
 if ($InTreeRoutes) { $routeMode = 'in_tree' } else { $routeMode = 'provisional' }
@@ -227,7 +239,8 @@ if (-not $InTreeRoutes) {
     & $py "$PSScriptRoot\provisional_routes.py" --family $Cell --table $repoRoutes --out $provFile *> "$log\provisional_routes.log"
     if ($LASTEXITCODE -ne 0) { Refuse 2 "could not write the provisional route table (see $log\provisional_routes.log)" }
     else {
-        $provSha = (Get-FileHash -Algorithm SHA256 $provFile).Hash.ToLower()
+        $provSha = Get-Sha256Hex $provFile
+        if (-not $provSha) { Refuse 2 "the provisional route table cannot be read for its digest ($provFile)" }
         $routesCheck = @(& $py "$PSScriptRoot\cell_check.py" --routes-only --repo-table $repoRoutes --prov-table $provFile --family $Cell 2>&1)
         $routesExit = $LASTEXITCODE
         $routesCheck | Select-Object -Last 2
@@ -250,6 +263,12 @@ Write-Utf8 "$log\session_info.json" ((@{ cell = $Cell; ticket = $def.ticket; tag
         ckpts = $CkptsDir; bin = $bin; python = $py; zethus_env_at_start = @($zethusEnv); zethus_env_cleared = @($zethusCleared); text_cache_entries = $cacheEntries; free_ram_gb = $freeRamGb
         min_dedicated_mb = $def.minDedicatedMb; busiest_processes = @($busiest); build_or_test_running = @($busy)
         refusals = @($refusals); started = (Get-Date -Format 'o') }) | ConvertTo-Json -Depth 4)
+
+# which PowerShell runs this, and which Microsoft.PowerShell.Utility it loaded: a Windows PowerShell started from PowerShell 7 loads PowerShell 7's 7.0.0.0 stub (see Get-Sha256Hex)
+$utilityModule = Get-Module Microsoft.PowerShell.Utility | Select-Object -First 1
+$psHost = [ordered]@{ edition = [string]$PSVersionTable.PSEdition; version = [string]$PSVersionTable.PSVersion
+                      utility_module = $(if ($utilityModule) { "$($utilityModule.Version) $($utilityModule.Path)" } else { '' }) }
+"PowerShell host: $($psHost.edition) $($psHost.version), Microsoft.PowerShell.Utility $($psHost.utility_module)"
 
 python $lease status 2>&1 | Out-File "$log\lease_status_before.txt"
 if ($PreflightOnly) {
@@ -324,8 +343,23 @@ function Get-JobRecord([string]$receiptFile, [int]$port = 31100) {
     } catch { return $null }
 }
 
+function Get-GpuLedger([string]$label) {
+    # Who holds the card at this moment, by process (gpu_ledger.py: the per-process counters the lease reads, each process named by its part in the session: core, gateway, worker,
+    # shell, other). Kept at every leg boundary: what the other tenants held is what separates one session's shared-memory reading from another's (Z-268), and the worker's
+    # footprint after a job is the residue the next job starts against. A reading that could not be made is still a row (read_ok false) and the judge fails the record for it.
+    $file = Join-Path $log "ledger_$label.json"
+    $unread = [ordered]@{ schema = 'zethus.gpu_ledger/1'; label = $label; read_ok = $false }
+    try {
+        $said = @(python (Join-Path $PSScriptRoot 'gpu_ledger.py') --label $label --out $file --core-pid ([int]$core.Id) --lease $lease 2>&1)
+        if ($said.Count -gt 0) { "$($said[-1])" | Out-Host }
+        if (-not (Test-Path -LiteralPath $file)) { return $unread }
+        return (Get-Content -LiteralPath $file -Raw -ErrorAction Stop | ConvertFrom-Json)
+    } catch { return $unread }
+}
+
 $core = $null; $failed = $false
 $legs = New-Object System.Collections.ArrayList
+$ledgers = New-Object System.Collections.ArrayList
 try {
     Remove-Item Env:HIP_VISIBLE_DEVICES, Env:CUDA_VISIBLE_DEVICES -ErrorAction SilentlyContinue
     $env:ZETHUS_GPU_LEASE_HELD = '1'
@@ -374,8 +408,10 @@ try {
         "--- $($job.id) ($($job.kind)): $jobTag"
         $memBefore = Get-HostMemory
         if ($memBefore) { "host memory before $($job.id): available $($memBefore.available_gb) GB, free $($memBefore.free_gb) GB, standby $($memBefore.standby_gb) GB, modified $($memBefore.modified_gb) GB" }
+        [void]$ledgers.Add((Get-GpuLedger "before_$($job.id)"))
         $legExit = Invoke-Runner $job.kind $jobTag $runLog
         "runner exit: $legExit"
+        [void]$ledgers.Add((Get-GpuLedger "after_$($job.id)"))
         $receipt = ''
         $line = Select-String -Path $runLog -Pattern '^\d+\s+\s*receipt:\s*(.+)$' -ErrorAction SilentlyContinue | Select-Object -Last 1
         if ($line) { $receipt = $line.Matches[0].Groups[1].Value.Trim() }
@@ -393,22 +429,41 @@ try {
         Start-Sleep -Seconds $GapSec
     }
 
-    # the record the check reads about the session itself
-    $coreAlive = -not $core.HasExited
+    # the record the check reads about the session itself. Every read below is guarded: one that fails is named in record_errors (the judge fails a record that has one) and costs
+    # nothing else, because legs.json is what the judge reads. A statement that died here once (Get-FileHash, the Z-267 window) took the record and the verdict with it.
+    $recordErrors = New-Object System.Collections.ArrayList
+    $coreAlive = $false; $shimLines = -1; $repoShaAfter = $null; $changedDuring = @()
+    try { $coreAlive = -not $core.HasExited } catch { [void]$recordErrors.Add("core liveness: $($_.Exception.Message)") }
     $gwLog = Join-Path $root 'backend\logs\backend-31100.log'
-    $shimLines = @(Select-String -Path $gwLog -Pattern '\[rehearsal-shim\]' -ErrorAction SilentlyContinue).Count
-    $repoShaAfter = (Get-FileHash -Algorithm SHA256 $repoRoutes).Hash.ToLower()
+    if (Test-Path -LiteralPath $gwLog) { $shimLines = @(Select-String -Path $gwLog -Pattern '\[rehearsal-shim\]' -ErrorAction SilentlyContinue).Count }
+    else { [void]$recordErrors.Add("no gateway log at ${gwLog}: the shim lines cannot be counted") }
+    $repoShaAfter = Get-Sha256Hex $repoRoutes
+    if (-not $repoShaAfter) { [void]$recordErrors.Add("the repository's route table could not be read for its digest at the end of the session") }
     # did code the session runs move on the tree while it ran (a landing)? a docs-only commit does not count
-    $changedDuring = @(git -C $root diff --name-only $head HEAD -- backend native CMakeLists.txt tools/ops/run_generation_test.py 2>$null)
+    try {
+        $changedDuring = @(git -C $root diff --name-only $head HEAD -- backend native CMakeLists.txt tools/ops/run_generation_test.py 2>$null)
+        if ($LASTEXITCODE -ne 0) { [void]$recordErrors.Add("git diff exited ${LASTEXITCODE}: whether code moved during the session is not known") }
+    } catch { [void]$recordErrors.Add("git diff: $($_.Exception.Message)") }
     if ($changedDuring.Count -gt 0) { "files changed on the tree while the session ran: $($changedDuring -join ', ')" }
-    Write-Utf8 "$log\legs.json" (([ordered]@{ cell = $Cell; ticket = $def.ticket; tag = $Tag; run_root = $root; head = $head; dirty_files = @($dirtyBackend)
-            core_pid = $core.Id; core_started = $coreStarted; core_alive_at_end = $coreAlive; core_freshness_exit = $freshExit; allow_stale_core = [bool]$AllowStaleCore
-            code_changed_during = @($changedDuring); shim_lines = $shimLines; cancel_at = $CancelAt; python = $py; ckpts = $CkptsDir; bin = $bin
-            zethus_env_cleared = @($zethusCleared)
-            geometry = $geometry
-            routes = [ordered]@{ mode = $routeMode; state = 'e2e_verified'; provisional_file = 'native_routes.provisional.json'; provisional_sha256 = $provSha
-                                 repo_sha256_before = $repoShaBefore; repo_sha256_after = $repoShaAfter }
-            legs = @($legs) }) | ConvertTo-Json -Depth 6)
+    if ($recordErrors.Count -gt 0) { "the record has $($recordErrors.Count) failed read(s): $($recordErrors -join ' | ')"; $failed = $true }
+    try {
+        Write-Utf8 "$log\legs.json" (([ordered]@{ record_version = 2; cell = $Cell; ticket = $def.ticket; tag = $Tag; run_root = $root; head = $head; dirty_files = @($dirtyBackend)
+                core_pid = $core.Id; core_started = $coreStarted; core_alive_at_end = $coreAlive; core_freshness_exit = $freshExit; allow_stale_core = [bool]$AllowStaleCore
+                code_changed_during = @($changedDuring); shim_lines = $shimLines; cancel_at = $CancelAt; python = $py; ckpts = $CkptsDir; bin = $bin
+                zethus_env_cleared = @($zethusCleared)
+                geometry = $geometry
+                ps_host = $psHost; record_errors = @($recordErrors)
+                routes = [ordered]@{ mode = $routeMode; state = 'e2e_verified'; provisional_file = 'native_routes.provisional.json'; provisional_sha256 = $provSha
+                                     repo_sha256_before = $repoShaBefore; repo_sha256_after = $repoShaAfter }
+                ledgers = @($ledgers)
+                legs = @($legs) }) | ConvertTo-Json -Depth 6)
+    } catch {
+        # the whole record would not serialize: a short one the judge can still read, with the reason in it, so that a verdict comes out and it is red
+        [void]$recordErrors.Add("the record could not be written whole: $($_.Exception.Message)")
+        $failed = $true
+        Write-Utf8 "$log\legs.json" (([ordered]@{ record_version = 2; cell = $Cell; ticket = $def.ticket; tag = $Tag; run_root = $root; head = $head
+                record_errors = @($recordErrors); legs = @($legs) }) | ConvertTo-Json -Depth 6)
+    }
     if ($legs.Count -gt 0) {
         "--- cell_check (CPU)"
         & $py "$PSScriptRoot\cell_check.py" --legs "$log\legs.json" --receipts-dir (Join-Path $root 'outputs\receipts') *> "$log\cell_check.log"

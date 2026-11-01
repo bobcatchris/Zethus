@@ -24,6 +24,9 @@ LANE = GS.parents[2]
 CHECK = GS / "cell_check.py"
 SESSION = GS / "cell_session.ps1"
 PROV = GS / "provisional_routes.py"
+LEDGER = GS / "gpu_ledger.py"
+GEMM_CHECK = GS.parent / "run_gpu_gemm_check.ps1"
+H3_OFFICIAL = GS / "h3_official.ps1"
 PY = sys.executable
 FULL = [PY, str(CHECK), "--self-test"]
 
@@ -34,6 +37,10 @@ def jm(name, find, replace, what):
 
 def sm(name, find, replace, what):
     return (name, SESSION, find, replace, what, FULL)
+
+
+def gm(name, find, replace, what):
+    return (name, LEDGER, find, replace, what, FULL)
 
 
 REASON = 'if not str(y.get("reason", "")).startswith(str(x.get("reason", ""))) or "provisional copy" not in str(y.get("reason", "")):'
@@ -300,7 +307,7 @@ M = [
     sm("S49-every-failed-leg-stops", "if ($job.kind -eq 'cancel' -and $receipt -and -not $core.HasExited) {", "if ($false) {", "a missed cancel ends the session again, so the repeat never runs"),
     sm("S50-any-failed-leg-goes-on", "if ($job.kind -eq 'cancel' -and $receipt -and -not $core.HasExited) {", "if ($true) {", "a failed completion leg no longer stops the session"),
     sm("S51-goes-on-with-a-dead-core", "if ($job.kind -eq 'cancel' -and $receipt -and -not $core.HasExited) {", "if ($job.kind -eq 'cancel' -and $receipt) {", "a cancel leg that left no core alive still goes on to the repeat"),
-    sm("S46-geometry-unrecorded", "            zethus_env_cleared = @($zethusCleared)\n            geometry = $geometry\n", "            zethus_env_cleared = @($zethusCleared)\n", "the record does not say the geometry was rounded"),
+    sm("S46-geometry-unrecorded", "                zethus_env_cleared = @($zethusCleared)\n                geometry = $geometry\n", "                zethus_env_cleared = @($zethusCleared)\n", "the record does not say the geometry was rounded"),
     sm("S42-dirty-gate-dropped", 'if ($dirtyBackend.Count -gt 0 -and -not $AllowDirty) {\n    $dirtyBackend | Select-Object -First 8 | ForEach-Object { "  $_" }\n    Refuse 9 "the tree the session runs from has $($dirtyBackend.Count) modified file(s) under backend/ or native/ (the first are listed above): the judge fails the record of a tree that was not clean, so the lease would be spent for nothing; commit or stash them, run from a clean tree (-RunRoot), or pass -AllowDirty to look at a run anyway"\n}\n', "", "no gate: a modified tree starts the session"),
     # ---- the core's own log (Z-267, Z-268): the judge's section 9, the reader of the log, the readings, the command's wiring
     jm("L01-exit-kind-unchecked", 'ex.get("kind") == want and not absent,', 'not absent,', "an exit line of the wrong kind passes"),
@@ -379,8 +386,98 @@ M = [
     sm("S53-job-record-unrecorded", "host_memory_before = $memBefore; job_record = $jobRecord })", "host_memory_before = $memBefore })", "the record carries no gateway record of the job"),
     sm("S54-job-record-latency-field", 'cancel_latency_ms = $rec.cancel_latency_ms;', 'cancel_latency_ms = $rec.latency_ms;', "the record reads the wrong field for the worker's cancel latency"),
     sm("S55-job-record-url", '/api/v1/jobs/$jobId', '/api/v1/job/$jobId', "the record is asked for at an address the gateway does not serve"),
-    sm("S56-job-record-error-escapes", '} catch { return $null }\n}\n\n$core = $null; $failed', '} catch { return [ordered]@{ job_id = "x" } }\n}\n\n$core = $null; $failed', "a gateway that cannot be read gives a record with nothing in it"),
+    sm("S56-job-record-error-escapes", '} catch { return $null }\n}\n\nfunction Get-GpuLedger', '} catch { return [ordered]@{ job_id = "x" } }\n}\n\nfunction Get-GpuLedger', "a gateway that cannot be read gives a record with nothing in it"),
     sm("S57-job-record-relative-path", 'Join-Path $root $receiptFile', '$receiptFile', "a receipt path relative to the run root is looked up in the current directory"),
+    # ---- the Z-267 window's follow-up: the digest, the record that is always written, and who holds the card (the ledgers)
+    jm("A01-record-errors-ignored", 'isinstance(errors, list) and not errors, f"record_errors {errors!r}")', 'True, f"record_errors {errors!r}")', "a record that names a failed read passes"),
+    jm("A02-record-errors-optional", 'isinstance(errors, list) and not errors,', 'not errors,', "a record with no failed-read list at all passes"),
+    jm("A03-record-version-unchecked", 'session.get("record_version") == RECORD_VERSION,', 'True,', "a record of any version, or none, passes"),
+    jm("A04-ledgers-unjudged", '          not ledger_problems,', '          True,', "a session whose ledgers are missing, unread or wrong passes"),
+    jm("A05-ledger-labels-unchecked", 'problems = [] if got == want else [f"the ledgers are {got}, the jobs that ran call for {want}"]', 'problems = []',
+       "ledgers that are not one before and one after every job, in order, pass"),
+    jm("A06-ledger-unread-accepted", '        if entry.get("read_ok") is not True:', '        if False:', "a ledger whose counters could not be read passes"),
+    jm("A07-ledger-core-unchecked", '        if entry.get("core_pid") != core_pid:', '        if False:', "a ledger read for another core than the session's passes"),
+    jm("A08-ledger-schema-unchecked", '        if entry.get("schema") != LEDGER_SCHEMA:', '        if False:', "a ledger of another schema passes"),
+    jm("A09-ledger-roles-need-both-faults", 'if set(roles) != set(LEDGER_ROLES) or not all(', 'if set(roles) != set(LEDGER_ROLES) and not all(',
+       "a ledger with a role too many, or a figure below zero, passes (only both together fail)"),
+    jm("A10-ledger-negative-accepted", 'roles[n][k] >= 0.0 for n in LEDGER_ROLES', 'True for n in LEDGER_ROLES', "a ledger with a figure below zero passes"),
+    jm("A11-ledger-sum-unchecked", 'if not is_number(total.get(key)) or abs(added - total[key]) > LEDGER_SUM_SLACK_MB:', 'if not is_number(total.get(key)):',
+       "a ledger whose roles do not add up to its total passes"),
+    jm("A12-ledger-sum-slack-wide", 'LEDGER_SUM_SLACK_MB = 0.6 ', 'LEDGER_SUM_SLACK_MB = 600.0 ', "a ledger whose total is hundreds of MB off its roles passes"),
+    jm("A13-ledger-sum-slack-nil", 'LEDGER_SUM_SLACK_MB = 0.6 ', 'LEDGER_SUM_SLACK_MB = 0.0 ', "the rounding of a ledger's own figures fails it"),
+    jm("A14-ledger-empty-card-accepted", 'if not (is_number(total.get("dedicated_mb")) and total["dedicated_mb"] > 0.0):', 'if not is_number(total.get("dedicated_mb")):',
+       "a ledger of a card with nothing on it (counters that read nothing) passes"),
+    jm("A15-others-include-the-core", 'others[leg] = round(before["total"]["dedicated_mb"] - before["roles"]["core"]["dedicated_mb"], 1)', 'others[leg] = round(before["total"]["dedicated_mb"], 1)',
+       "everything but the core is told as everything"),
+    jm("A16-worker-after-reads-the-gateway", 'worker_after[leg] = after["roles"]["worker"]["dedicated_mb"]', 'worker_after[leg] = after["roles"]["gateway"]["dedicated_mb"]',
+       "the worker's footprint after a job is the gateway's"),
+    jm("A17-others-read-after-the-job", '        if before and is_number(before["total"].get("dedicated_mb")):\n            others[leg] = round(before["total"]["dedicated_mb"] - before["roles"]["core"]["dedicated_mb"], 1)',
+       '        if after and before and is_number(before["total"].get("dedicated_mb")) and is_number(after["total"].get("dedicated_mb")):\n            others[leg] = round(after["total"]["dedicated_mb"] - before["roles"]["core"]["dedicated_mb"], 1)',
+       "what the others held at dispatch is taken from the total of the ledger read after the job"),
+    jm("A18-ledger-readings-not-in-report", 'report["ledger_readings"] = ledger_readings(session.get("ledgers"), fx, [leg["id"] for leg in legs])',
+       'report["ledger_readings"] = ledger_readings(None, fx, [leg["id"] for leg in legs])', "the report carries no ledger readings"),
+    jm("A19-ledger-lines-not-printed", 'for line in ledger_lines(report["ledger_readings"]):', 'for line in []:', "the command prints nothing of who held the card"),
+    jm("A20-session-keys-not-passed", '"geometry", "record_version", "record_errors", "ledgers", "ps_host")}', '"geometry")}', "the command hands the judge a session without its version, failed reads and ledgers"),
+    jm("A21-adapter-before-dropped", '"adapter_before_mb": (vram.get("adapter_before") or {}).get("dedicated_mb"),', '"adapter_before_mb": None,', "the runner's adapter-wide counter at dispatch is not carried"),
+    jm("A22-version-drifts-from-the-script", 'RECORD_VERSION = 2 ', 'RECORD_VERSION = 3 ', "the judge reads a record version the script does not write"),
+    gm("H01-core-by-name-only", '    if (core_pid and int(row.get("pid") or 0) == int(core_pid)) or name == "zethus-core":', '    if name == "zethus-core":', "the pid the session started is not its core"),
+    gm("H02-core-by-pid-only", '    if (core_pid and int(row.get("pid") or 0) == int(core_pid)) or name == "zethus-core":', '    if (core_pid and int(row.get("pid") or 0) == int(core_pid)):',
+       "a zethus-core the session did not start is another tenant's"),
+    gm("H03-every-zethus-python-a-worker", '        return "gateway" if "uvicorn" in str(work.get("commandline") or "") else "worker"', '        return "worker"', "the gateway is counted as its worker"),
+    gm("H04-every-zethus-python-a-gateway", '        return "gateway" if "uvicorn" in str(work.get("commandline") or "") else "worker"', '        return "gateway"', "the worker is counted as the gateway"),
+    gm("H05-a-strangers-python-is-a-worker", '    work = workloads.get(int(row.get("pid") or 0))\n', '    work = workloads.get(int(row.get("pid") or 0)) or ({} if name == "python" else None)\n',
+       "a python the session did not start is counted as its worker"),
+    gm("H06-shell-not-recognised", '    return "shell" if name in shell_names else "other"', '    return "other"', "the compositor is another tenant"),
+    gm("H07-listed-bar-low", 'LISTED_MIN_MB = 16.0 ', 'LISTED_MIN_MB = 1.0 ', "a holder of a few MB is listed"),
+    gm("H08-listed-bar-high", 'LISTED_MIN_MB = 16.0 ', 'LISTED_MIN_MB = 100.0 ', "a holder of tens of MB is left out of the list"),
+    gm("H09-holders-unsorted", '    holders.sort(key=lambda h: h["dedicated_mb"] + h["shared_mb"], reverse=True)', '    pass', "the holders are not listed largest first"),
+    gm("H10-holders-uncapped", '"holders": holders[:LISTED_MAX],', '"holders": holders,', "the list of holders has no end"),
+    gm("H11-ledger-always-read", '"read_ok": bool(rows) and total["dedicated_mb"] > 0.0,', '"read_ok": True,', "a ledger of nothing says it read the counters"),
+    gm("H12-ledger-read-without-memory", '"read_ok": bool(rows) and total["dedicated_mb"] > 0.0,', '"read_ok": bool(rows),', "rows that hold nothing read as a card with nothing on it"),
+    gm("H13-core-pid-unrecorded", '"core_pid": core_pid,', '"core_pid": None,', "the ledger does not say which core it was made for"),
+    gm("H14-shared-not-summed", '        roles[role]["shared_mb"] += shr\n', '', "a role's shared memory is never added up"),
+    gm("H15-unread-summary-says-nothing", '    if not doc.get("read_ok"):', '    if False:', "the one line of a ledger that could not read the counters reads as a card with nothing on it"),
+    gm("H16-no-reading-made", 'READ_TRIES = 2 ', 'READ_TRIES = 0 ', "the helper reads no counters at all"),
+    gm("H17-listed-by-dedicated-only", '        if ded >= LISTED_MIN_MB or shr >= LISTED_MIN_MB:', '        if ded >= LISTED_MIN_MB:', "a process holding shared memory only is left out of the list"),
+    gm("H18-summary-prints-shared", """f"{name} {r[name]['dedicated_mb']:.0f}" for name in ROLES""", """f"{name} {r[name]['shared_mb']:.0f}" for name in ROLES""", "the line says shared where it says dedicated"),
+    sm("S58-digest-by-get-filehash", "try { return ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLower() } finally { $stream.Dispose() }",
+       "try { return (Get-FileHash -Algorithm SHA256 $path).Hash.ToLower() } finally { $stream.Dispose() }", "the digest needs Get-FileHash, which a harness-started Windows PowerShell does not have"),
+    sm("S59-digest-errors-escape", "    } catch { return $null } finally { $sha.Dispose() }", "    } finally { $sha.Dispose() }", "a file that cannot be read for its digest is an error, not a null"),
+    sm("S60-digest-upper-case", "-replace '-', '').ToLower() }", "-replace '-', '').ToUpper() }", "the digest is in capitals, and never equals the judge's"),
+    sm("S61-digest-with-dashes", " -replace '-', '').ToLower() }", ").ToLower() }", "the digest keeps the dashes of .NET's own spelling"),
+    sm("S62-no-ledger-before-a-job", '        [void]$ledgers.Add((Get-GpuLedger "before_$($job.id)"))\n', '', "who holds the card is not read before a job"),
+    sm("S63-no-ledger-after-a-job", '        [void]$ledgers.Add((Get-GpuLedger "after_$($job.id)"))\n', '', "who holds the card is not read after a job"),
+    sm("S64-ledgers-unrecorded", '                ledgers = @($ledgers)\n', '', "the ledgers are read and left out of the record"),
+    sm("S65-version-unrecorded", "record_version = 2; cell = $Cell; ticket = $def.ticket; tag = $Tag; run_root = $root; head = $head; dirty_files",
+       "cell = $Cell; ticket = $def.ticket; tag = $Tag; run_root = $root; head = $head; dirty_files", "the record names no version"),
+    sm("S66-version-drifts", "record_version = 2; cell = $Cell; ticket = $def.ticket; tag = $Tag; run_root = $root; head = $head; dirty_files",
+       "record_version = 3; cell = $Cell; ticket = $def.ticket; tag = $Tag; run_root = $root; head = $head; dirty_files", "the record names a version the judge does not read"),
+    sm("S67-record-errors-unrecorded", "ps_host = $psHost; record_errors = @($recordErrors)", "ps_host = $psHost", "the failed reads are collected and left out of the record"),
+    sm("S68-ps-host-unrecorded", "ps_host = $psHost; record_errors = @($recordErrors)", "record_errors = @($recordErrors)", "the record does not say which PowerShell ran the session"),
+    sm("S69-missing-gateway-log-is-clean", '    else { [void]$recordErrors.Add("no gateway log at ${gwLog}: the shim lines cannot be counted") }', '    else { $shimLines = 0 }',
+       "a gateway log that is not there counts as no shim lines"),
+    sm("S70-shim-count-defaults-to-zero", '$coreAlive = $false; $shimLines = -1; $repoShaAfter = $null; $changedDuring = @()', '$coreAlive = $false; $shimLines = 0; $repoShaAfter = $null; $changedDuring = @()',
+       "a shim count that was never made reads as zero"),
+    sm("S71-route-digest-after-unchecked", '    if (-not $repoShaAfter) { [void]$recordErrors.Add("the repository\'s route table could not be read for its digest at the end of the session") }\n', '',
+       "a route table that cannot be read at the end is not a failed read"),
+    sm("S72-git-failure-ignored", '        if ($LASTEXITCODE -ne 0) { [void]$recordErrors.Add("git diff exited ${LASTEXITCODE}: whether code moved during the session is not known") }\n', '',
+       "a git that failed reads as no file changed"),
+    sm("S73-failed-reads-do-not-fail-the-session", """$($recordErrors -join ' | ')"; $failed = $true }""", """$($recordErrors -join ' | ')" }""", "a record with failed reads is named and the session is not failed"),
+    sm("S74-short-record-without-legs", "                record_errors = @($recordErrors); legs = @($legs) }) | ConvertTo-Json -Depth 6)", "                record_errors = @($recordErrors) }) | ConvertTo-Json -Depth 6)",
+       "the record written in place of one that would not serialize carries no legs"),
+    sm("S75-short-record-hides-the-reason", '[void]$recordErrors.Add("the record could not be written whole: $($_.Exception.Message)")', '[void]$recordErrors.Add("the record could not be written whole")',
+       "the short record does not say why the whole one was not written"),
+    sm("S76-unread-ledger-reads-ok", "$unread = [ordered]@{ schema = 'zethus.gpu_ledger/1'; label = $label; read_ok = $false }", "$unread = [ordered]@{ schema = 'zethus.gpu_ledger/1'; label = $label; read_ok = $true }",
+       "a ledger that could not be made is recorded as one that was"),
+    sm("S77-ledger-for-no-core", "--core-pid ([int]$core.Id)", "--core-pid 0", "the ledger is told no core pid, so the core is just another tenant"),
+    sm("S78-ledger-label-lost", "--label $label --out $file", "--label ledger --out $file", "every ledger carries the same label"),
+    sm("S79-ledger-lease-not-passed", " --lease $lease 2>&1)", " 2>&1)", "the ledger helper reads its default lease, not the shared checkout's"),
+    sm("S80-ledger-line-not-printed", '        if ($said.Count -gt 0) { "$($said[-1])" | Out-Host }', '        $null = 0', "the session never says what a ledger read"),
+    sm("S81-ledger-file-elsewhere", '$file = Join-Path $log "ledger_$label.json"', '$file = Join-Path $env:TEMP "ledger_$label.json"', "the ledger files are not kept with the session's log"),
+    ("S82-gemm-check-hashes-by-get-filehash", GEMM_CHECK, "try { return ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLower() } finally { $stream.Dispose() }",
+     "try { return (Get-FileHash -Algorithm SHA256 $Path).Hash.ToLower() } finally { $stream.Dispose() }", "the GPU gemm check's receipt digests need a cmdlet a harness-started Windows PowerShell lacks", FULL),
+    ("S83-h3-official-hashes-by-get-filehash", H3_OFFICIAL, "try { return ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLower() } finally { $stream.Dispose() }",
+     "try { return (Get-FileHash -Algorithm SHA256 $path).Hash.ToLower() } finally { $stream.Dispose() }", "the H3 official session's provenance digests need the same cmdlet", FULL),
     # ---- the provisional route table tool
     ("V01-table-flag-ignored", PROV, "source = args.table", "source = TABLE", "--table is accepted and the tool copies its own tree's table", FULL),
 ]

@@ -39,13 +39,17 @@ Judged (a red makes the session FAIL; each is a way the claim would not be what 
     8. the machine's CPU load and host RAM were recorded around every job;
     9. the core's own log (core_stderr.log, next to legs.json) holds, for every job, the exit line and the device-memory timeline the instruments of Z-267 and
        Z-268 write (native/core/include/zethus/core/ipc/trace.hpp): the exit's figures add up and sit inside the runner's own timing, and the timeline is
-       counted, ordered and spans the phases. What they say is read, not judged.
+       counted, ordered and spans the phases. What they say is read, not judged;
+   10. the record's own health: record_errors is empty (a read of the session's that failed is named there, never a silent zero or a lost record), the record
+       is the version this check reads, and the session took a ledger of who holds the card, by process (gpu_ledger.py), before and after every job, each one
+       read, from the core the session started, and adding up.
 
 Read, not judged: per job the wall, dispatch to started (Z-203's two-receipt read), cold load, pre-stage, denoise, steady step, the core's and the
 worker's peaks, the host memory before the dispatch; and the native route against the legacy route's Z-153 receipts on this workload. From the core's own
 log: the cancel layer by layer (the runner, the worker, the core's poll and its unwind, the transformer's free) and a completion's tail; and the shared GPU
 memory against the plugin's own count at the same instants (how much of a rise is allocations the card could not hold, how much is memory the plugin never asked
-for).
+for). From the ledgers: who held the card at each boundary (the core, the gateway, its worker, the desktop's shell, everything else), what everything but the core
+held when each job was dispatched, and what the worker was left holding after each - the footprint the next job starts against.
 
     python cell_check.py --legs legs.json [--receipts-dir DIR]
     python cell_check.py --routes-only --repo-table T --prov-table P --family F [--state e2e_verified]
@@ -58,6 +62,7 @@ import argparse
 import copy
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -70,6 +75,10 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from adapter_check import (STAGES, _write_tensor, cpu_summary, describe, ps_parse_errors,  # noqa: E402
                            read_tensor, sha256_of)
+from gpu_ledger import ROLES as LEDGER_ROLES  # noqa: E402
+from gpu_ledger import SCHEMA as LEDGER_SCHEMA  # noqa: E402
+from gpu_ledger import build as ledger_build  # noqa: E402
+from gpu_ledger import summary_line  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 LADDER = ("build_verified", "operator_verified", "graph_verified", "e2e_verified", "memory_verified",
@@ -78,6 +87,8 @@ CORE_SHARED_FLOOR_MB = 256.0       # config.VRAM_SHARED_FLOOR_MB: the runtime's 
 CORE_PINNED_BOUND_MB = 80.0        # the most pinned host memory the core's own staged transfers hold: the HIP staging ring (4 x 16 MiB) and one piece in flight;
                                    # Z-268's contract bound, not a measurement (the core's device-memory line counts device allocations, not pinned bytes)
 PLAN = {"c1": "completion", "c2": "cancel", "c3": "completion"}
+RECORD_VERSION = 2                 # the legs.json cell_session.ps1 writes. 2 added record_errors, ps_host and the ledgers of who holds the card (the Z-267 window's follow-up)
+LEDGER_SUM_SLACK_MB = 0.6          # a ledger's roles are each rounded to 0.1 MB: five of them and the total they are added to can differ by this
 CELLS = {
     "ltx25_uncensored": {
         "ticket": "Z-251",
@@ -191,6 +202,7 @@ def facts(receipt: dict) -> dict:
         "vae_decode_ms": phase_ms.get("vae_decode"), "audio_vocoder_ms": phase_ms.get("audio_vocoder"),
         "hit": (staging.get("text_cache") or {}).get("hit"), "encode_ms": (breakdown.get("phases_ms") or {}).get("encode_ms"),
         "worker_peak_mb": vram.get("peak_dedicated_mb"), "spill_mb": vram.get("peak_shared_spill_mb"),
+        "adapter_before_mb": (vram.get("adapter_before") or {}).get("dedicated_mb"), "adapter_after_mb": (vram.get("adapter_after") or {}).get("dedicated_mb"),
         "core_peak_mb": core.get("peak_dedicated_mb"), "core_shared_mb": core.get("peak_shared_mb"), "core_samples": core.get("samples"),
         "result_peak_mb": res.get("vram_dedicated_peak_mb"), "resident_budget_mb": res.get("resident_budget_mb"),
         "blocks_resident": res.get("blocks_resident"), "resident_blocks_mb": res.get("vram_resident_blocks_mb"),
@@ -341,11 +353,45 @@ def core_shared_judgement(core_vram: dict | None, dev: dict | None) -> dict:
     return {"sampled_mb": sampled, "own_mb": own, "peak_mb": peak, "source": source, "excess_mb": shown, "within": sampled is not None and raw == 0.0, "detail": detail}
 
 
+def ledger_faults(ledgers, leg_ids: list[str], core_pid) -> list[str]:
+    """What is wrong with the session's ledgers (gpu_ledger.py documents: who holds the card, by process): one before and one after every job that ran, in the order
+    the jobs ran, each read, each from the core this session started, each adding up. Empty when they are sound."""
+    if not isinstance(ledgers, list):
+        return ["the record carries no list of ledgers"]
+    want = [f"{when}_{leg}" for leg in leg_ids for when in ("before", "after")]
+    got = [entry.get("label") if isinstance(entry, dict) else None for entry in ledgers]
+    problems = [] if got == want else [f"the ledgers are {got}, the jobs that ran call for {want}"]
+    for entry in ledgers:
+        if not isinstance(entry, dict):
+            problems.append(f"a ledger that is not an object: {entry!r}")
+            continue
+        label = entry.get("label")
+        if entry.get("schema") != LEDGER_SCHEMA:
+            problems.append(f"{label}: schema {entry.get('schema')!r}, not {LEDGER_SCHEMA!r}")
+        if entry.get("read_ok") is not True:
+            problems.append(f"{label}: the per-process counters could not be read")
+            continue
+        if entry.get("core_pid") != core_pid:
+            problems.append(f"{label}: read for core pid {entry.get('core_pid')!r}, the session's core is {core_pid!r}")
+        roles, total = entry.get("roles") or {}, entry.get("total") or {}
+        if set(roles) != set(LEDGER_ROLES) or not all(is_number((roles.get(n) or {}).get(k)) and roles[n][k] >= 0.0 for n in LEDGER_ROLES for k in ("dedicated_mb", "shared_mb")):
+            problems.append(f"{label}: the roles are not {list(LEDGER_ROLES)}, each with its dedicated and shared MB")
+            continue
+        for key in ("dedicated_mb", "shared_mb"):
+            added = sum(roles[n][key] for n in LEDGER_ROLES)
+            if not is_number(total.get(key)) or abs(added - total[key]) > LEDGER_SUM_SLACK_MB:
+                problems.append(f"{label}: the roles' {key} add up to {added:.1f}, the total says {total.get(key)!r}")
+        if not (is_number(total.get("dedicated_mb")) and total["dedicated_mb"] > 0.0):
+            problems.append(f"{label}: nothing is held on the card at all (the compositor alone holds more): the counters read nothing")
+    return problems
+
+
 # ---------------------------------------------------------------------------------------------------- the judgement
 def judge(session: dict, legs: list[dict], baseline: dict, repo_table: dict | None, prov_table: dict | None, roots: list[Path],
           cell_key: str = "ltx25_uncensored", prov_file_sha: str | None = None, core_log: dict | None = None) -> tuple[list[tuple[str, bool, str]], dict]:
     """`session`: the record cell_session.ps1 writes (cell, tag, head, dirty_files, core_pid, core_alive_at_end, core_freshness_exit, allow_stale_core,
-    code_changed_during, shim_lines, cancel_at, routes{mode, provisional_sha256, repo_sha256_before, repo_sha256_after, state}). `legs`: one dict per job
+    code_changed_during, shim_lines, cancel_at, routes{mode, provisional_sha256, repo_sha256_before, repo_sha256_after, state}, geometry, record_version,
+    record_errors, ledgers: the gpu_ledger.py documents, one before and one after every job). `legs`: one dict per job
     that ran - id (c1..c3), kind, exit and receipt (the loaded receipt), job_record (the gateway's own record of the job, when the session could read it).
     `core_log`: parse_core_log() of the session's core_stderr.log; a session with no core log fails the checks that name it."""
     cell = CELLS[cell_key]
@@ -576,6 +622,18 @@ def judge(session: dict, legs: list[dict], baseline: dict, repo_table: dict | No
         consistent, why = exit_consistency(kind, ex, r.get("cancel_latency_ms"))
         check(f"{i}: the core's exit figures add up and sit inside what the runner measured around them", consistent, why)
 
+    # 10. the record's own health, and who held the card (the ledgers: one before and one after every job)
+    errors = session.get("record_errors")
+    check("the session's record was written without a failed read (record_errors is empty): a read that failed is named there, never a silent zero",
+          isinstance(errors, list) and not errors, f"record_errors {errors!r}")
+    check(f"the record is version {RECORD_VERSION}, the one that carries the failed-read list and the ledgers", session.get("record_version") == RECORD_VERSION,
+          f"record_version {session.get('record_version')!r}")
+    ledger_problems = ledger_faults(session.get("ledgers"), [leg["id"] for leg in legs], session.get("core_pid"))
+    check("the session read who holds the card, by process, before and after every job (gpu_ledger.py: the counters the lease reads), and every reading is sound",
+          not ledger_problems,
+          ("; ".join(ledger_problems[:4]) + (f" (and {len(ledger_problems) - 4} more)" if len(ledger_problems) > 4 else "")) if ledger_problems
+          else f"{len(session.get('ledgers') or [])} readings")
+
     report = {"cell": cell_key, "ticket": cell["ticket"],
               "legs": [{"id": leg["id"], "kind": leg["kind"], "job_id": leg["receipt"].get("job_id"), "receipt": leg["receipt"].get("_path"), **fx[leg["id"]],
                         "host_memory_before": leg.get("host_memory_before"), "latent_sha256": {st: digest(leg, st) for st in STAGES},
@@ -583,6 +641,7 @@ def judge(session: dict, legs: list[dict], baseline: dict, repo_table: dict | No
                         "core_device": (jobs.get(str(leg["receipt"].get("job_id"))) or {}).get("device")} for leg in legs]}
     report["readings"] = readings(fx, baseline)
     report["core_readings"] = core_readings(legs, jobs)
+    report["ledger_readings"] = ledger_readings(session.get("ledgers"), fx, [leg["id"] for leg in legs])
     return checks, report
 
 
@@ -738,6 +797,40 @@ def core_reading_lines(cr: dict) -> list[str]:
     return out
 
 
+def ledger_readings(ledgers, fx: dict[str, dict], leg_ids: list[str]) -> dict:
+    """Who held the card at each boundary, as the ledgers say, and what the other tenants held when each job was dispatched. Never judged (the faults are, in ledger_faults)."""
+    good = [entry for entry in (ledgers if isinstance(ledgers, list) else []) if isinstance(entry, dict) and entry.get("read_ok") is True and isinstance(entry.get("roles"), dict)
+            and isinstance(entry.get("total"), dict) and all(isinstance(entry["roles"].get(n), dict) for n in LEDGER_ROLES)]
+    by_label = {entry.get("label"): entry for entry in good}
+    rows = [{"label": entry["label"], **{n: entry["roles"][n]["dedicated_mb"] for n in LEDGER_ROLES}, "total_mb": entry["total"].get("dedicated_mb"),
+             "shared_mb": entry["total"].get("shared_mb"), "taken": entry.get("taken")} for entry in good]
+    others, worker_after, adapter = {}, {}, {}
+    for leg in leg_ids:
+        before, after = by_label.get(f"before_{leg}"), by_label.get(f"after_{leg}")
+        if before and is_number(before["total"].get("dedicated_mb")):
+            others[leg] = round(before["total"]["dedicated_mb"] - before["roles"]["core"]["dedicated_mb"], 1)
+        if after:
+            worker_after[leg] = after["roles"]["worker"]["dedicated_mb"]
+        adapter[leg] = (fx.get(leg) or {}).get("adapter_before_mb")
+    return {"rows": rows, "others_before_dispatch_mb": others, "worker_after_mb": worker_after, "runner_adapter_before_dispatch_mb": adapter}
+
+
+def ledger_lines(lr: dict) -> list[str]:
+    """The ledgers as readings: a table by role at each boundary, then the figures Z-268 asks of a memory verdict (what the others held at dispatch, what the worker was left with)."""
+    f1 = lambda v: "-" if not is_number(v) else f"{v:,.1f}"  # noqa: E731
+    if not lr.get("rows"):
+        return ["  [READ] who holds the card: the record carries no readable ledger"]
+    out = ["  [READ] who holds the card at each boundary (dedicated MB by role; the Windows per-process counters the lease reads, each process named by its part in the session by "
+           "gpu_ledger.py; shared MB is the card's total):",
+           f"           {'boundary':<11s} " + " ".join(f"{name:>8s}" for name in LEDGER_ROLES) + f" {'total':>9s} {'shared':>8s}"]
+    for row in lr["rows"]:
+        out.append(f"           {row['label']:<11s} " + " ".join(f"{row[n]:8.0f}" for n in LEDGER_ROLES) + f" {f1(row['total_mb']):>9s} {f1(row['shared_mb']):>8s}")
+    cells = lambda d: ", ".join(f"{leg} {f1(v)} MB" for leg, v in d.items()) or "-"  # noqa: E731
+    out.append(f"  [READ] everything but the core held at each dispatch: {cells(lr['others_before_dispatch_mb'])} (the runner's adapter-wide counter at dispatch, the core's idle "
+               f"footprint included: {cells(lr['runner_adapter_before_dispatch_mb'])}); the worker held after each job: {cells(lr['worker_after_mb'])} (what the next job starts against)")
+    return out
+
+
 # ---------------------------------------------------------------------------------------------------- the self-test
 def _synthetic(root: Path, baseline: dict, repo_table: dict, prov_table: dict, prov_sha: str) -> tuple[dict, list[dict]]:
     """Three jobs shaped like the runner's, real latent files for the completions under root/outputs/jobs/, and the session record."""
@@ -747,7 +840,8 @@ def _synthetic(root: Path, baseline: dict, repo_table: dict, prov_table: dict, p
     shapes = {"stage1": [2, 3, 2, 2], "stage2": [2, 3, 4, 4]}
     values = {"stage1": [0.1 * ((i % 7) - 3) for i in range(24)], "stage2": [0.05 * ((i % 5) - 2) for i in range(96)]}
     common_vram = {"cap_mb": 20876.0, "shared_limit_mb": 0.0, "shared_accounting": "pinned", "shared_floor_mb": 256.0, "samples": 40, "peak_dedicated_mb": 3900.0,
-                   "peak_shared_spill_mb": 0.0, "peak_shared_process_mb": 0.0}
+                   "peak_shared_spill_mb": 0.0, "peak_shared_process_mb": 0.0,
+                   "adapter_before": {"dedicated_mb": 2354.9, "shared_mb": 202.5}, "adapter_after": {"dedicated_mb": 5652.0, "shared_mb": 324.1}}
     conditions = {"cpu_load": {"schema": "zethus.cpu_load/1", "windows": {"before_dispatch": {"n": 3, "mean_pct": 4.0, "max_pct": 9.0},
                                                                           "during_job": {"n": 20, "mean_pct": 11.0, "max_pct": 30.0}}},
                   "host_ram": {"before_dispatch": {"total_mb": 65000.0, "available_mb": 38000.0, "used_pct": 41},
@@ -796,8 +890,26 @@ def _synthetic(root: Path, baseline: dict, repo_table: dict, prov_table: dict, p
     session = {"cell": "ltx25_uncensored", "tag": "t", "head": "0123456789abcdef0123456789abcdef01234567", "dirty_files": [], "core_pid": 4242,
                "core_alive_at_end": True, "core_freshness_exit": 0, "allow_stale_core": False, "code_changed_during": [], "shim_lines": 0, "cancel_at": "denoise:3",
                "routes": {"mode": "provisional", "state": "e2e_verified", "provisional_sha256": prov_sha, "repo_sha256_before": "r" * 64, "repo_sha256_after": "r" * 64},
-               "geometry": {"baseline": f"{frozen['width']}x{frozen['height']}", "requested": "{}x{}".format(*core_size(frozen)), "multiple": CORE_SIZE_MULTIPLE}}
+               "geometry": {"baseline": f"{frozen['width']}x{frozen['height']}", "requested": "{}x{}".format(*core_size(frozen)), "multiple": CORE_SIZE_MULTIPLE},
+               "record_version": RECORD_VERSION, "record_errors": [], "ledgers": _synthetic_ledgers(4242),
+               "ps_host": {"edition": "Desktop", "version": "5.1.26100.9711", "utility_module": "7.0.0.0 c:\\program files\\powershell\\7\\modules\\microsoft.powershell.utility\\x.psd1"}}
     return session, legs
+
+
+def _synthetic_ledgers(core_pid: int) -> list[dict]:
+    """Six ledgers as gpu_ledger.py writes them (made by its own `build`, from rows of the counters), for the synthetic session: the compositor, a browser, the gateway, its
+    worker (which grows as jobs run: the residue) and the core the session started."""
+    shell = {"dwm", "explorer", "winlogon", "csrss"}
+    workloads = [{"pid": 3001, "parent": 1, "process": "python", "commandline": "python -m uvicorn app.main:app --port 31100"},
+                 {"pid": 3002, "parent": 3001, "process": "python", "commandline": "python -c from multiprocessing.spawn import spawn_main; spawn_main(parent_pid=3001)"}]
+    out = []
+    for n, label in enumerate(f"{when}_{leg}" for leg in PLAN for when in ("before", "after")):
+        rows = [{"pid": 100, "process": "dwm", "dedicated_mb": 1500.0, "shared_mb": 47.7}, {"pid": 200, "process": "chrome", "dedicated_mb": 700.0 + n, "shared_mb": 45.0},
+                {"pid": 300, "process": "explorer", "dedicated_mb": 175.0, "shared_mb": 4.4}, {"pid": 3001, "process": "python", "dedicated_mb": 8.0, "shared_mb": 1.0},
+                {"pid": 3002, "process": "python", "dedicated_mb": 196.0 + 600.0 * (n // 2), "shared_mb": 5.9},
+                {"pid": core_pid, "process": "zethus-core", "dedicated_mb": 200.0 + 30.0 * n, "shared_mb": 80.0}, {"pid": 400, "process": "tiny", "dedicated_mb": 3.0, "shared_mb": 0.0}]
+        out.append(ledger_build(label, rows, workloads, core_pid, shell, read_ms=2700.0))
+    return out
 
 
 def _synthetic_core_text(legs: list[dict], os_reading: bool = True) -> str:
@@ -1310,11 +1422,113 @@ def self_test(part: str = "all") -> int:
                 and "a contract bound on an uninstrumented reading): judged spill 0.0 MB" in bare_lines
                 and "c1 memory: the core's log has no counted device-memory timeline for the job" in none_lines and "in the core's own process" not in none_lines, bare_lines[:300] + none_lines[:300])
 
+        # 10. the record's own health, and who held the card (the ledgers: gpu_ledger.py, one before and one after every job)
+        run("a record that names a failed read is caught", "record_errors is empty",
+            session_mutate=lambda s: s.update(record_errors=["no gateway log at x: the shim lines cannot be counted"]))
+        run("a record that carries no failed-read list is caught", "record_errors is empty", session_mutate=lambda s: s.pop("record_errors"))
+        run("a record of an older version is caught", f"the record is version {RECORD_VERSION}", session_mutate=lambda s: s.update(record_version=1))
+        run("a record that names no version is caught", f"the record is version {RECORD_VERSION}", session_mutate=lambda s: s.pop("record_version"))
+        who = "the session read who holds the card"
+
+        def empty_card(s):
+            for name in LEDGER_ROLES:
+                s["ledgers"][2]["roles"][name].update(dedicated_mb=0.0, shared_mb=0.0)
+            s["ledgers"][2]["total"].update(dedicated_mb=0.0, shared_mb=0.0)
+
+        run("a session that took no ledgers is caught", who, session_mutate=lambda s: s.pop("ledgers"))
+        run("a record whose ledgers are not a list is caught", who, session_mutate=lambda s: s.update(ledgers={"label": "before_c1"}))
+        run("a session that took no ledger after the cancel leg is caught", who, session_mutate=lambda s: s["ledgers"].pop(3))
+        run("a session that took no ledger before the first job is caught", who, session_mutate=lambda s: s["ledgers"].pop(0))
+        run("ledgers that come in another order than the jobs are caught", who, session_mutate=lambda s: s["ledgers"].reverse())
+        run("a ledger for a job that never ran is caught", who, session_mutate=lambda s: s["ledgers"].append({**s["ledgers"][-1], "label": "after_c4"}))
+        run("a ledger that is not an object is caught", who, session_mutate=lambda s: s["ledgers"].__setitem__(1, "after_c1"))
+        run("a ledger whose counters could not be read is caught", who, session_mutate=lambda s: s["ledgers"][2].update(read_ok=False))
+        run("a ledger read for another core than the session's is caught", who, session_mutate=lambda s: s["ledgers"][0].update(core_pid=1))
+        run("a ledger of another schema is caught", who, session_mutate=lambda s: s["ledgers"][1].update(schema="zethus.gpu_ledger/0"))
+        run("a ledger whose roles do not add up to its dedicated total is caught", who, session_mutate=lambda s: s["ledgers"][4]["total"].update(dedicated_mb=1.0))
+        run("a ledger whose roles do not add up to its shared total is caught", who, session_mutate=lambda s: s["ledgers"][4]["total"].update(shared_mb=9000.0))
+        run("a ledger with no total is caught", who, session_mutate=lambda s: s["ledgers"][4].pop("total"))
+        run("a ledger with a role missing is caught", who, session_mutate=lambda s: s["ledgers"][5]["roles"].pop("worker"))
+        run("a ledger with a role it should not have is caught", who, session_mutate=lambda s: s["ledgers"][5]["roles"].update(extra={"dedicated_mb": 1.0, "shared_mb": 0.0}))
+        def below_zero_but_summed(s):
+            # the figure goes below zero and another role takes up the difference, so that the roles still add up to the total: only the sign can catch it
+            roles = s["ledgers"][3]["roles"]
+            old = roles["core"]["shared_mb"]
+            roles["core"]["shared_mb"] = -5.0
+            roles["other"]["shared_mb"] = round(roles["other"]["shared_mb"] + old + 5.0, 1)
+
+        run("a ledger with a figure below zero is caught", who, session_mutate=below_zero_but_summed)
+        run("a ledger with a figure that is not a number is caught", who, session_mutate=lambda s: s["ledgers"][3]["roles"]["core"].update(dedicated_mb="much"))
+        run("a ledger of an empty card is caught", who, session_mutate=empty_card)
+
+        def total_off(delta):
+            return lambda s: s["ledgers"][4]["total"].update(dedicated_mb=round(s["ledgers"][4]["total"]["dedicated_mb"] + delta, 1))
+
+        run("a ledger whose total is a few MB off its roles is caught", who, session_mutate=total_off(5.0))
+        run("a ledger whose total differs from its roles by no more than their rounding passes", None, session_mutate=total_off(0.5))
+
+        # the ledger's own reader: the part a process plays is found by identity, and the totals are the sum of every process the counters list
+        shell_names = {"dwm", "explorer", "winlogon", "csrss"}
+        workloads = [{"pid": 20, "parent": 1, "process": "python", "commandline": "python -m uvicorn app.main:app --port 31100"},
+                     {"pid": 21, "parent": 20, "process": "python", "commandline": "python -c from multiprocessing.spawn import spawn_main; spawn_main(parent_pid=20)"},
+                     {"pid": 22, "parent": 1, "process": "python", "commandline": "python -m app.engine.worker"}]
+        counters = [{"pid": 10, "process": "hip_runner", "dedicated_mb": 300.0, "shared_mb": 50.0}, {"pid": 11, "process": "zethus-core", "dedicated_mb": 100.0, "shared_mb": 10.0},
+                    {"pid": 20, "process": "python", "dedicated_mb": 8.0, "shared_mb": 1.0}, {"pid": 21, "process": "python", "dedicated_mb": 196.0, "shared_mb": 6.0},
+                    {"pid": 22, "process": "python", "dedicated_mb": 50.0, "shared_mb": 0.0}, {"pid": 30, "process": "dwm", "dedicated_mb": 1500.0, "shared_mb": 48.0},
+                    {"pid": 31, "process": "chrome", "dedicated_mb": 700.0, "shared_mb": 45.0}, {"pid": 32, "process": "python", "dedicated_mb": 120.0, "shared_mb": 2.0},
+                    {"pid": 33, "process": "tiny", "dedicated_mb": 15.9, "shared_mb": 0.0}]
+        led = ledger_build("before_c1", counters, workloads, 10, shell_names, read_ms=12.0)
+        by_role = {n: led["roles"][n]["dedicated_mb"] for n in LEDGER_ROLES}
+        verdict("the ledger names a process's part by identity: the pid the session started and any zethus-core are the core, a Zethus python with uvicorn on its command line is the gateway, "
+                "any other is the worker, dwm is the shell, and a python the session did not start is another tenant's",
+                by_role == {"core": 400.0, "gateway": 8.0, "worker": 246.0, "shell": 1500.0, "other": 835.9}
+                and led["roles"]["core"]["processes"] == 2 and led["roles"]["worker"]["processes"] == 2 and led["roles"]["other"]["processes"] == 3, json.dumps(led["roles"]))
+        verdict("the ledger's totals are the sum of every process the counters list, the listed holders are those of 16 MB or more largest first, and a ledger that read something says so",
+                led["total"] == {"dedicated_mb": 2989.9, "shared_mb": 162.0, "processes": 9} and led["read_ok"] is True and led["core_pid"] == 10
+                and [h["pid"] for h in led["holders"]] == [30, 31, 10, 21, 32, 11, 22] and all(h["pid"] not in (20, 33) for h in led["holders"])
+                and [h["pid"] for h in ledger_build("s", [{"pid": 7, "process": "x", "dedicated_mb": 5.0, "shared_mb": 40.0}], [], None, shell_names)["holders"]] == [7],
+                json.dumps(led["total"]) + str([h["pid"] for h in led["holders"]]))
+        verdict("a ledger of no rows, or of rows that hold nothing, says it could not read the counters, and its one line says so",
+                ledger_build("x", [], [], None, shell_names)["read_ok"] is False
+                and ledger_build("x", [{"pid": 1, "process": "dwm", "dedicated_mb": 0.0, "shared_mb": 0.0}], [], None, shell_names)["read_ok"] is False
+                and "could not be read" in summary_line(ledger_build("x", [], [], None, shell_names)) and "before_c1" in summary_line(led) and "core 400" in summary_line(led), summary_line(led))
+        many = ledger_build("x", [{"pid": 100 + i, "process": f"p{i}", "dedicated_mb": 20.0 + i, "shared_mb": 0.0} for i in range(30)], [], None, shell_names)
+        verdict("a ledger lists at most 24 holders, the largest, says how many it left out, and its totals still count every process",
+                len(many["holders"]) == 24 and many["holders_not_listed"] == 6 and many["holders"][0]["pid"] == 129 and many["total"]["processes"] == 30
+                and many["total"]["dedicated_mb"] == round(sum(20.0 + i for i in range(30)), 1), json.dumps(many["total"]))
+        live_out = root / "ledger_live.json"
+        live = subprocess.run([sys.executable, str(HERE / "gpu_ledger.py"), "--label", "selftest", "--out", str(live_out), "--lease", str(ROOT / "tools" / "ops" / "gpu_lease.py")],
+                              capture_output=True, text=True, timeout=120)
+        reading = load_json(live_out) if live_out.is_file() else {}
+        verdict("gpu_ledger.py reads this machine's per-process counters: exit 0, a ledger that read, the compositor's share under the shell, and a document the judge's own check accepts",
+                live.returncode == 0 and reading.get("read_ok") is True and reading.get("label") == "selftest" and (reading.get("roles") or {}).get("shell", {}).get("dedicated_mb", 0) > 0
+                and (reading.get("total") or {}).get("processes", 0) > 0
+                and ledger_faults([{**reading, "label": "before_c1"}, {**reading, "label": "after_c1"}], ["c1"], None) == [],
+                f"exit {live.returncode}: {live.stdout[-200:]!r} {live.stderr[-300:]!r}")
+        unread = subprocess.run([sys.executable, str(HERE / "gpu_ledger.py"), "--label", "selftest", "--out", str(root / "ledger_unread.json"), "--lease", str(root / "no_such_lease.py")],
+                                capture_output=True, text=True, timeout=120)
+        verdict("gpu_ledger.py does not hand back a ledger it could not make: pointed at a lease that is not there it ends non-zero with a message, never an empty document that reads as a card with nothing on it",
+                unread.returncode != 0 and not (root / "ledger_unread.json").is_file(), f"exit {unread.returncode} {unread.stderr[-200:]!r}")
+        led_read = ledger_readings(clean_session["ledgers"], {leg["id"]: facts(leg["receipt"]) for leg in clean_legs}, ["c1", "c2", "c3"])
+        led_text = "\n".join(ledger_lines(led_read))
+        verdict("the ledger readings say what everything but the core held at each dispatch, what the worker was left holding after each job, and print one row per boundary",
+                led_read["others_before_dispatch_mb"] == {"c1": 2582.0, "c2": 3184.0, "c3": 3786.0} and led_read["worker_after_mb"] == {"c1": 196.0, "c2": 796.0, "c3": 1396.0}
+                and led_read["runner_adapter_before_dispatch_mb"] == {"c1": 2354.9, "c2": 2354.9, "c3": 2354.9}
+                and [row["label"] for row in led_read["rows"]] == ["before_c1", "after_c1", "before_c2", "after_c2", "before_c3", "after_c3"]
+                and "everything but the core held at each dispatch: c1 2,582.0 MB, c2 3,184.0 MB, c3 3,786.0 MB" in led_text
+                and "the core's idle footprint included: c1 2,354.9 MB" in led_text
+                and "the worker held after each job: c1 196.0 MB, c2 796.0 MB, c3 1,396.0 MB" in led_text and led_text.count("before_c") == 3 and led_text.count("after_c") == 3, led_text[:600])
+        verdict("a record with no readable ledger is read as missing, not as an empty card",
+                "the record carries no readable ledger" in "\n".join(ledger_lines(ledger_readings([], {}, ["c1"]))) and ledger_readings(None, {}, ["c1"])["rows"] == [])
+
         # the report: it carries every leg and the readings
         _checks, report = judge(copy.deepcopy(clean_session), copy.deepcopy(clean_legs), baseline, repo_table, prov_table, [root], prov_file_sha=prov_sha, core_log=parse_core_log(clean_core_text))
         verdict("the report carries each leg's exit line and device-memory timeline and the readings of the core's own log",
                 all(j["core_exit"] and j["core_device"] for j in report["legs"]) and set(report["core_readings"]) == {"c1", "c2", "c3"}
                 and ((report["core_readings"].get("c2") or {}).get("layers") or {}).get("core_flag_to_returned_ms") == 60.0, json.dumps(report["core_readings"].get("c2"))[:300])
+        verdict("the report carries the ledger readings: what everything but the core held at each dispatch and what the worker held after each job",
+                report["ledger_readings"]["others_before_dispatch_mb"] == {"c1": 2582.0, "c2": 3184.0, "c3": 3786.0}
+                and report["ledger_readings"]["worker_after_mb"] == {"c1": 196.0, "c2": 796.0, "c3": 1396.0}, json.dumps(report["ledger_readings"])[:300])
         verdict("the report lists the three legs with their latents and the readings against the legacy route",
                 [j["id"] for j in report["legs"]] == ["c1", "c2", "c3"] and report["readings"]["legacy"]["cold_end_to_end_s"] == 103.08
                 and report["readings"]["c1_end_to_end_speedup_vs_legacy_cold"] is not None and all(report["legs"][0]["latent_sha256"].values()),
@@ -1389,6 +1603,10 @@ def self_test(part: str = "all") -> int:
                 and (written.get("core_log") or {}).get("jobs") == ["job_c1", "job_c2", "job_c3"]
                 and "the worker's own flag -> unwound 66.5" in proc.stdout and ((written.get("legs") or [{}, {}])[1].get("job_record") or {}).get("cancel_latency_ms") == 66.5,
                 f"{proc.stdout[-400:]!r} {json.dumps(written.get('core_log'))}")
+        verdict("the command prints who held the card at each boundary and what everything but the core held at each dispatch, and keeps the ledger readings in its receipt",
+                "[READ] who holds the card at each boundary" in proc.stdout and "[READ] everything but the core held at each dispatch: c1 2,582.0 MB" in proc.stdout
+                and (written.get("ledger_readings") or {}).get("worker_after_mb") == {"c1": 196.0, "c2": 796.0, "c3": 1396.0}
+                and [e.get("label") for e in (written.get("session") or {}).get("ledgers") or []] == [e["label"] for e in clean_session["ledgers"]], f"{proc.stdout[-500:]!r}")
         proc, files = command("cmd_slow_cancel", leg_mod=lambda by: by["c2"]["receipt"].update(cancel_latency_ms=300.0))
         written = load_json(files[0]) if len(files) == 1 else {}
         verdict("the command exits 1, prints FAIL and writes a fail receipt for a session with a red check",
@@ -1486,6 +1704,23 @@ def self_test(part: str = "all") -> int:
                 code.count("Clear-ZethusEnv") >= 2 and all(n in code for n in ("ZETHUS_FORCE_ROUTE", "ZETHUS_TEXT_CACHE", "ZETHUS_NATIVE_RESIDENT_BUDGET_MB")))
         verdict("the session reads the host memory before each job's runner and records it in the leg as host_memory_before",
                 "$memBefore = Get-HostMemory" in code and "host_memory_before = $memBefore" in code and 0 <= code.find("$memBefore = Get-HostMemory") < code.find("$legExit = Invoke-Runner"))
+        before_at, after_at = code.find('Get-GpuLedger "before_$($job.id)"'), code.find('Get-GpuLedger "after_$($job.id)"')
+        verdict("the session takes the card's per-process ledger before each job's runner and straight after it (before the gateway's record of the job is read), and keeps every one in the record",
+                "function Get-GpuLedger" in code and "gpu_ledger.py" in code and 0 <= before_at < code.find("$legExit = Invoke-Runner") < after_at < code.find("$jobRecord = Get-JobRecord $receipt")
+                and "ledgers = @($ledgers)" in code, f"before at {before_at}, after at {after_at}")
+        verdict("the session digests files through .NET (Get-Sha256Hex) and never through Get-FileHash, which a Windows PowerShell started from PowerShell 7 does not have "
+                "(the Z-267 window's statement died inside the try block and took legs.json and the verdict with it)",
+                "function Get-Sha256Hex" in code and "Get-FileHash" not in code and code.count("Get-Sha256Hex ") >= 3,
+                f"Get-FileHash appears {code.count('Get-FileHash')} time(s), Get-Sha256Hex is called {code.count('Get-Sha256Hex ')} time(s)")
+        offenders = []
+        for ps1 in sorted((ROOT / "native" / "tools").rglob("*.ps1")):
+            for number, line in enumerate(ps1.read_text(encoding="utf-8-sig", errors="replace").splitlines(), 1):
+                if "Get-FileHash" in line and not line.lstrip().startswith("#"):
+                    offenders.append(f"{ps1.relative_to(ROOT).as_posix()}:{number}")
+        verdict("no script under native/tools calls Get-FileHash (the session's two siblings, h3_official.ps1 and run_gpu_gemm_check.ps1, had it too: a Windows PowerShell started "
+                "from PowerShell 7 does not have the cmdlet, and the digest goes through .NET)", not offenders, ", ".join(offenders[:6]))
+        verdict(f"the record names its own version ({RECORD_VERSION}, the judge's), the failed reads and the PowerShell host",
+                f"record_version = {RECORD_VERSION};" in code and "record_errors = @($recordErrors)" in code and "ps_host = $psHost" in code, "")
         verdict("the session reads the gateway's own record of each job after its runner and before the next leg, and keeps it in the leg as job_record "
                 "(the worker's cancel latency is nowhere else, and it is the layer between the runner's figure and the core's)",
                 "function Get-JobRecord" in code and 0 <= code.find("$legExit = Invoke-Runner") < code.find("$jobRecord = Get-JobRecord $receipt") < code.find("Start-Sleep -Seconds $GapSec")
@@ -1580,24 +1815,79 @@ def self_test(part: str = "all") -> int:
                 shutil.copyfile(prov_path, log_dir / "native_routes.provisional.json")
                 adds = "".join(f"[void]$legs.Add([ordered]@{{ id = '{r['id']}'; kind = '{r['kind']}'; tag = '{r['tag']}'; receipt = '{r['receipt']}'; runlog = 'x.log'; exit = {r['exit']}; "
                                "host_memory_before = [ordered]@{ available_gb = 37.1; free_gb = 3.3; standby_gb = 33.8; modified_gb = 0.1 } })\n" for r in records)
+                ledger_adds = ""                    # the ledgers as Get-GpuLedger gives them back: the file gpu_ledger.py wrote, read with Get-Content | ConvertFrom-Json
+                for entry in clean_session["ledgers"]:
+                    ledger_file = log_dir / f"ledger_{entry['label']}.json"
+                    ledger_file.write_text(json.dumps(entry, indent=2), encoding="utf-8")
+                    ledger_adds += f"[void]$ledgers.Add((Get-Content -LiteralPath '{ledger_file}' -Raw | ConvertFrom-Json))\n"
                 ps = (f"$log = '{log_dir}'\n$Cell = 'ltx25_uncensored'; $def = @{{ ticket = 'Z-251' }}; $Tag = 'cmd_ps'; $root = '{root}'; $head = '{session['head']}'\n"
                       f"$dirtyBackend = @(); $core = [pscustomobject]@{{ Id = {session['core_pid']} }}; $coreStarted = '2026-10-31T17:00:00.0000000+00:00'; $coreAlive = $true\n"
                       "$freshExit = 0; $AllowStaleCore = $false; $changedDuring = @(); $shimLines = 0; $CancelAt = 'denoise:3'; $py = 'py.exe'; $CkptsDir = 'c'; $bin = 'b'\n"
                       f"$geometry = [ordered]@{{ baseline = '{session['geometry']['baseline']}'; requested = '{session['geometry']['requested']}'; multiple = {CORE_SIZE_MULTIPLE} }}\n"
                       f"$zethusCleared = @('ZETHUS_X'); $routeMode = 'provisional'; $provSha = '{prov_sha}'; $repoShaBefore = '{'r' * 64}'; $repoShaAfter = '{'r' * 64}'\n"
-                      "$legs = New-Object System.Collections.ArrayList\n" + adds + writer.group(0) + statement.group(0) + "\n")
+                      "$psHost = [ordered]@{ edition = 'Desktop'; version = '5.1'; utility_module = '7.0.0.0 x' }\n$recordErrors = New-Object System.Collections.ArrayList\n"
+                      "$legs = New-Object System.Collections.ArrayList\n$ledgers = New-Object System.Collections.ArrayList\n" + adds + ledger_adds + writer.group(0) + statement.group(0) + "\n")
                 made_json = run_ps(ps, "probe_legs.ps1")
                 legs_path = log_dir / "legs.json"
                 written = json.loads(legs_path.read_text(encoding="utf-8")) if legs_path.is_file() else {}
-                verdict("the legs.json statement, run as written, makes a record of the shapes the judge reads (empty lists are lists, booleans are booleans, three legs)",
+                verdict("the legs.json statement, run as written, makes a record of the shapes the judge reads (empty lists are lists, booleans are booleans, three legs, six ledgers as the session reads them back from their files)",
                         made_json.returncode == 0 and written.get("dirty_files") == [] and written.get("code_changed_during") == [] and written.get("core_alive_at_end") is True
                         and written.get("allow_stale_core") is False and written.get("shim_lines") == 0 and written.get("core_pid") == session["core_pid"]
-                        and written.get("zethus_env_cleared") == ["ZETHUS_X"] and len(written.get("legs", [])) == 3 and written.get("head") == session["head"],
+                        and written.get("zethus_env_cleared") == ["ZETHUS_X"] and len(written.get("legs", [])) == 3 and written.get("head") == session["head"]
+                        and written.get("record_version") == RECORD_VERSION and written.get("record_errors") == [] and (written.get("ps_host") or {}).get("edition") == "Desktop"
+                        and [e.get("label") for e in written.get("ledgers", [])] == [e["label"] for e in clean_session["ledgers"]]
+                        and written["ledgers"][4]["roles"]["worker"]["dedicated_mb"] == clean_session["ledgers"][4]["roles"]["worker"]["dedicated_mb"]
+                        and isinstance(written["ledgers"][0]["holders"], list) and written["ledgers"][0]["core_pid"] == session["core_pid"],
                         f"exit {made_json.returncode} {made_json.stderr[-300:]!r} {json.dumps(written)[:300]}")
                 (log_dir / "core_stderr.log").write_text(clean_core_text, encoding="utf-8")
                 proc, files = judge_command("cmd_ps", legs_path)
                 verdict("the judge passes the record the script's own statement wrote (PowerShell's JSON, read by the command)",
                         proc.returncode == 0 and "[VERDICT: PASS]" in proc.stdout and len(files) == 1, f"exit {proc.returncode}: {proc.stdout[-400:]!r} {proc.stderr[-200:]!r}")
+                # the record's guarded reads, as written, on a machine where every one of them fails: legs.json is still written, the failures are named in it, and the judge still runs
+                hasher = re.search(r"(?s)function Get-Sha256Hex.*?\r?\n\}\r?\n", text)
+                guard = re.search(r"(?s)(    \$recordErrors = New-Object System\.Collections\.ArrayList\r?\n.*?)\r?\n    if \(\$legs\.Count -gt 0\) \{", text)
+                if hasher is None or guard is None:
+                    verdict("the record's guarded reads and Get-Sha256Hex are in the script", False, f"hasher {'found' if hasher else 'missing'}, guarded block {'found' if guard else 'missing'}")
+                else:
+                    head_ps = (f"$log = '{{log}}'\n$Cell = 'ltx25_uncensored'; $def = @{{ ticket = 'Z-251' }}; $Tag = 'rec'; $root = '{root}'; $head = '{session['head']}'\n"
+                               "$failed = $false; $dirtyBackend = @(); $core = [pscustomobject]@{ Id = 7; HasExited = $false }; $coreStarted = ''; $freshExit = 0; $AllowStaleCore = $false\n"
+                               "$CancelAt = 'denoise:3'; $py = 'py.exe'; $CkptsDir = 'c'; $bin = 'b'; $geometry = [ordered]@{ baseline = 'a'; requested = 'b'; multiple = 64 }\n"
+                               "$zethusCleared = @(); $routeMode = 'provisional'; $provSha = 'p'; $repoShaBefore = 'r'; $repoRoutes = 'no_such_routes.json'\n"
+                               "$psHost = [ordered]@{ edition = 'Desktop' }\n$legs = New-Object System.Collections.ArrayList\n$ledgers = New-Object System.Collections.ArrayList\n")
+                    fail_dir = sess_dir / "ps_fail_log"
+                    fail_dir.mkdir()
+                    shutil.copyfile(prov_path, fail_dir / "native_routes.provisional.json")
+                    (fail_dir / "core_stderr.log").write_text(clean_core_text, encoding="utf-8")
+                    broken = run_ps(head_ps.replace("{log}", str(fail_dir)) + adds + writer.group(0) + hasher.group(0) + guard.group(1) + "\n\"done failed=$failed\"\n", "probe_record_fail.ps1")
+                    broken_record = json.loads((fail_dir / "legs.json").read_text(encoding="utf-8")) if (fail_dir / "legs.json").is_file() else {}
+                    said = " | ".join(broken_record.get("record_errors") or [])
+                    verdict("the record's guarded reads, run where the gateway log, the route table and git all fail, still write legs.json, name each failed read in record_errors "
+                            "(the shim count is -1, never a clean 0; the digest is null), mark the session failed and end without an error",
+                            broken.returncode == 0 and "done failed=True" in broken.stdout and len(broken_record.get("record_errors") or []) == 3
+                            and "no gateway log" in said and "route table could not be read" in said and "git diff exited" in said
+                            and broken_record.get("shim_lines") == -1 and broken_record["routes"].get("repo_sha256_after") is None and broken_record.get("core_alive_at_end") is True
+                            and len(broken_record.get("legs") or []) == 3, f"exit {broken.returncode}: {broken.stdout[-200:]!r} {broken.stderr[-300:]!r} {said!r}")
+                    judged, judged_files = judge_command("cmd_ps_fail", fail_dir / "legs.json")
+                    verdict("the judge runs on that record, fails it, and names the failed reads",
+                            judged.returncode == 1 and "[VERDICT: FAIL]" in judged.stdout and "[FAIL] the session's record was written without a failed read" in judged.stdout
+                            and len(judged_files) == 1, f"exit {judged.returncode}: {judged.stdout[-300:]!r} {judged.stderr[-200:]!r}")
+                    # a record that will not serialize whole: a short one is written in its place, with the reason in it
+                    fallback_dir = sess_dir / "ps_fallback_log"
+                    fallback_dir.mkdir()
+                    shutil.copyfile(prov_path, fallback_dir / "native_routes.provisional.json")
+                    (fallback_dir / "core_stderr.log").write_text(clean_core_text, encoding="utf-8")
+                    stub = ("$script:writes = 0\nfunction Write-Utf8([string]$path, [string]$text) { $script:writes++; if ($script:writes -eq 1) { throw 'disk full' }; "
+                            "[IO.File]::WriteAllText($path, $text) }\n")
+                    short = run_ps(head_ps.replace("{log}", str(fallback_dir)) + adds + stub + hasher.group(0) + guard.group(1) + "\n\"done failed=$failed\"\n", "probe_record_short.ps1")
+                    short_record = json.loads((fallback_dir / "legs.json").read_text(encoding="utf-8")) if (fallback_dir / "legs.json").is_file() else {}
+                    verdict("a record that cannot be written whole is written short, with the reason in record_errors and the legs in it, and the session is marked failed",
+                            short.returncode == 0 and "done failed=True" in short.stdout and any("could not be written whole: disk full" in e for e in short_record.get("record_errors") or [])
+                            and len(short_record.get("legs") or []) == 3 and short_record.get("record_version") == RECORD_VERSION and short_record.get("cell") == "ltx25_uncensored",
+                            f"exit {short.returncode}: {short.stdout[-200:]!r} {short.stderr[-300:]!r} {short_record!r}"[:600])
+                    judged, judged_files = judge_command("cmd_ps_short", fallback_dir / "legs.json")
+                    verdict("the judge runs on the short record too and fails it",
+                            judged.returncode == 1 and "[VERDICT: FAIL]" in judged.stdout and "[FAIL] the session's record was written without a failed read" in judged.stdout,
+                            f"exit {judged.returncode}: {judged.stdout[-300:]!r} {judged.stderr[-200:]!r}")
             job_fn = re.search(r"(?s)function Get-JobRecord.*?\r?\n\}\r?\n", text)
             if job_fn is None:
                 verdict("Get-JobRecord is defined in the script", False)
@@ -1650,6 +1940,48 @@ def self_test(part: str = "all") -> int:
                 verdict("Get-HostMemory returns the four readings in GB, its available figure within 1.5 GB of the operating system's own free physical memory",
                         all(is_number(got.get(k)) for k in ("available_gb", "free_gb", "standby_gb", "modified_gb")) and abs(got["available_gb"] - os_free) <= 1.5
                         and got["available_gb"] >= got["free_gb"], f"{got!r} vs OS {os_free!r}")
+            hasher = re.search(r"(?s)function Get-Sha256Hex.*?\r?\n\}\r?\n", text)
+            if hasher is None:
+                verdict("Get-Sha256Hex is defined in the script", False)
+            else:
+                # run in a Windows PowerShell that has PowerShell 7's module path in front, as an agent harness starts one: Microsoft.PowerShell.Utility 7.0.0.0 loads there and
+                # Get-FileHash is gone. The digest must not need it.
+                sample = root / "digest_sample.bin"
+                sample.write_bytes(b"zethus " * 5000)
+                trapped = dict(os.environ)
+                pwsh = shutil.which("pwsh")
+                if pwsh:
+                    ps7_modules = str(Path(pwsh).resolve().parent / "Modules")
+                    if ps7_modules.lower() not in trapped.get("PSModulePath", "").lower():
+                        trapped["PSModulePath"] = ps7_modules + os.pathsep + trapped.get("PSModulePath", "")
+                probe_file = root / "probe_digest.ps1"
+                probe_file.write_text(hasher.group(0) + "'FILEHASH=' + $(if (Get-Command Get-FileHash -ErrorAction SilentlyContinue) { 'present' } else { 'missing' })\n"
+                                      f"'DIGEST=' + (Get-Sha256Hex '{sample}')\n'ABSENT=[' + (Get-Sha256Hex '{root / 'no_such_file.bin'}') + ']'\n'FOLDER=[' + (Get-Sha256Hex '{root}') + ']'\n",
+                                      encoding="utf-8")
+                done = subprocess.run([shell, "-NoProfile", "-NonInteractive", "-File", str(probe_file)], capture_output=True, text=True, timeout=120, env=trapped)
+                seen = dict(ln.split("=", 1) for ln in done.stdout.splitlines() if "=" in ln)
+                verdict("Get-Sha256Hex, run as written under PowerShell 7's module path, returns the file's lower-case SHA-256 and nothing (no error, no text) for a file that is not there or for a folder",
+                        done.returncode == 0 and seen.get("DIGEST") == hashlib.sha256(sample.read_bytes()).hexdigest() and seen.get("ABSENT") == "[]" and seen.get("FOLDER") == "[]"
+                        and not done.stderr.strip(), f"exit {done.returncode}: {done.stdout[-300:]!r} {done.stderr[-300:]!r}")
+                print(f"  [note] in that child Get-FileHash is {seen.get('FILEHASH', '?')}" + ("" if seen.get("FILEHASH") == "missing"
+                                                                                                else " (this machine does not reproduce the module-path trap the digest was made to avoid)"))
+            ledger_fn = re.search(r"(?s)function Get-GpuLedger.*?\r?\n\}\r?\n", text)
+            if ledger_fn is None:
+                verdict("Get-GpuLedger is defined in the script", False)
+            else:
+                shutil.copyfile(HERE / "gpu_ledger.py", root / "gpu_ledger.py")               # $PSScriptRoot is the probe's folder
+                led_log = root / "ledger_log"
+                led_log.mkdir()
+                probe = run_ps(f"$log = '{led_log}'\n$lease = '{ROOT / 'tools' / 'ops' / 'gpu_lease.py'}'\n$core = [pscustomobject]@{{ Id = 4242 }}\n" + ledger_fn.group(0)
+                               + "$a = Get-GpuLedger 'before_c1'\n$lease = 'no_such_lease.py'\n$b = Get-GpuLedger 'after_c1'\n"
+                               + "ConvertTo-Json -Compress -Depth 6 -InputObject $a\nConvertTo-Json -Compress -Depth 6 -InputObject $b\n", "probe_ledger.ps1")
+                got_a, got_b = last_json(probe, 2), last_json(probe, 1)
+                verdict("Get-GpuLedger, run as written, gives back the ledger gpu_ledger.py wrote (the label, the session's core pid, the roles), prints its one line, keeps the file under the log folder, "
+                        "and for a reading it could not make gives a ledger that says read_ok false instead of an error or nothing",
+                        got_a.get("label") == "before_c1" and got_a.get("read_ok") is True and got_a.get("core_pid") == 4242 and set(got_a.get("roles") or {}) == set(LEDGER_ROLES)
+                        and (led_log / "ledger_before_c1.json").is_file() and "ledger before_c1:" in probe.stdout
+                        and got_b == {"schema": LEDGER_SCHEMA, "label": "after_c1", "read_ok": False} and not (led_log / "ledger_after_c1.json").is_file(),
+                        f"{got_a!r:.200} {got_b!r:.200} {probe.stdout[-300:]!r} {probe.stderr[-300:]!r}")
     print(f"self-test: {'all caught' if not failures else str(failures) + ' did not behave'}")
     return 1 if failures else 0
 
@@ -1714,7 +2046,7 @@ def main() -> int:
     prov_table = load_json(prov_file) if prov_file.is_file() else None
     prov_sha = hashlib.sha256(prov_file.read_bytes()).hexdigest() if prov_file.is_file() else None
     session = {k: doc.get(k) for k in ("cell", "tag", "head", "dirty_files", "core_pid", "core_alive_at_end", "core_freshness_exit", "allow_stale_core",
-                                       "code_changed_during", "shim_lines", "cancel_at", "routes", "geometry")}
+                                       "code_changed_during", "shim_lines", "cancel_at", "routes", "geometry", "record_version", "record_errors", "ledgers", "ps_host")}
     roots = list(args.root) + [run_root, ROOT] + [Path(leg["receipt"]["_path"]).resolve().parents[2] for leg in legs]
     checks, report = judge(session, legs, baseline, repo_table, prov_table, roots, cell_key, prov_file_sha=prov_sha, core_log=core_log)
     report["core_log"] = {"file": str(core_log_file), "present": core_log_file.is_file(), "jobs": sorted(core_log)}
@@ -1728,6 +2060,8 @@ def main() -> int:
     for line in reading_lines(report["readings"]):
         print(line)
     for line in core_reading_lines(report["core_readings"]):
+        print(line)
+    for line in ledger_lines(report["ledger_readings"]):
         print(line)
     ok = all(ok for _n, ok, _d in checks)
     report.update({"schema": "zethus.cell-check/1", "created": datetime.now().isoformat(timespec="seconds"), "session": {**session, "tag": doc.get("tag")},

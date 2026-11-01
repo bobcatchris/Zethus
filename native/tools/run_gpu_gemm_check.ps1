@@ -341,7 +341,17 @@ $failedNames = @($stdoutText -split "`r?`n" | Where-Object { $_ -match '^\[ FAIL
 
 $commit = (& git -C $repo rev-parse HEAD 2>$null)
 $dirty = [bool](& git -C $repo status --porcelain -- native backend/app/kernels/src CMakeLists.txt CMakePresets.json 2>$null)
-function Get-Hash { param([string]$Path) if (Test-Path $Path) { (Get-FileHash -Algorithm SHA256 $Path).Hash.ToLower() } else { $null } }
+function Get-Hash {
+    # .NET, not Get-FileHash: a Windows PowerShell started from PowerShell 7 (an agent harness, Start-Process) loads PowerShell 7's module path, whose Utility module has no
+    # Get-FileHash (the Z-267 window lost its record to it). $null for a file that is not there.
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($Path)
+        try { return ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLower() } finally { $stream.Dispose() }
+    } finally { $sha.Dispose() }
+}
 
 # Binary-vs-sources staleness: $dirty is read at run time, so a binary built from a dirty tree reads clean
 # the moment that tree is committed - the receipt would then claim an attribution it cannot support (the

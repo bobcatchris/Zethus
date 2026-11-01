@@ -58,9 +58,19 @@ if (-not (Test-NoZethusPython)) { exit 4 }
 
 # provenance: what exactly was run
 @("HEAD $(git rev-parse HEAD)", "--- git status --short", (git status --short | Out-String)) | Out-File "$log\repo_state.txt"
+function Get-Sha256Hex([string]$path) {
+    # .NET, not Get-FileHash: a Windows PowerShell started from PowerShell 7 (an agent harness, Start-Process) loads PowerShell 7's module path, whose Utility module has no
+    # Get-FileHash (the Z-267 window lost its record to it). $null for a file that cannot be read.
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($path)
+        try { return ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLower() } finally { $stream.Dispose() }
+    } catch { return $null } finally { $sha.Dispose() }
+}
 foreach ($f in 'backend\app\engine\ipc\native_routes.json', 'native\qualification\h3_fl2va.json', 'native\manifests\h3_fl2va.json',
                'Temp\build\windows-msvc-hip-release\bin\zethus-core.exe', 'Temp\build\windows-msvc-hip-release\bin\zethus_backend_hip.dll') {
-    "{0}  {1}" -f (Get-FileHash -Algorithm SHA256 (Join-Path $root $f)).Hash.ToLower(), $f | Out-File -Append "$log\repo_state.txt"
+    $digest = Get-Sha256Hex (Join-Path $root $f)
+    "{0}  {1}" -f $(if ($digest) { $digest } else { 'UNREADABLE' }), $f | Out-File -Append "$log\repo_state.txt"
 }
 
 python tools/ops/gpu_lease.py status 2>&1 | Out-File "$log\lease_status_before.txt"
