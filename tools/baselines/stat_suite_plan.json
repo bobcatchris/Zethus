@@ -1,153 +1,191 @@
 {
-  "schema": "zethus.stat-plan/v1",
-  "task": "Phase 5 statistical suite (msg-066 item 3), statistical halves of Z-250 and Z-252; Z-251 and Z-253 ride it only if their drain runs pass",
-  "author": "ZCode-2 (Agent-Supervisor)",
-  "reviewed": "2026-10-31",
-  "distribution_id": "p5stat_20261031",
-  "frozen_rule": "This plan is frozen before the suite's first set and its hash rides every set receipt. The two `proposed` rows freeze in the SAME act as tools/baselines/soak_plan.json's freeze, on the same drain evidence, naming the same ticket when a row is dropped: the suite is the statistical layer over the cells the soak endures, not a second adjudication of them. A row that passes its drain run flips to `frozen` here and in the soak plan together; a row that fails is `dropped` here with the ticket in `dropped_by` and keeps its numbers in the file so the hash shows what left.",
-  "what_this_is": "A distribution, not a benchmark: one frozen workload run repeatedly on a quiet card so the cell's speed claim rests on a mean and a CV rather than one number, with the memory law and the digest identity judged on every run of the sample. Two warm-ups and at least five measured runs per workload, per the cells' done-when (plan 2.3) and the baselines' own `claim` blocks.",
-  "warmups": 2,
-  "runs": 5,
-  "max_extra_runs": 2,
-  "metrics": {
-    "primary": "timing.denoise_ms",
-    "secondary": "timing.steady_step_ms",
-    "why": "timing.denoise_ms is the engine's own account of the denoise phase and is on every generation-proof receipt; timing.steady_step_ms is the older vocabulary (Z-153's 12.80 s at CV 1.15 %) and is recorded beside it where the route publishes it, but a claim must not switch metrics to whichever one reads lower.",
-    "cv_definition": "population standard deviation over the mean, computed as sqrt(sum((x-mean)^2)/n)/mean, which is the definition native/tests/core/ltx25_uncensored_pipeline_test.cpp line 242 uses and therefore the one verify_stage1_perf.py's CV gate has judged all along. A sample-sd CV at n=5 is 12 % larger and would refuse sets this project has already accepted; the definition is pinned here so no lane can pick the flattering one."
+ "schema": "zethus.stat-plan/v1",
+ "task": "Phase 5 statistical suite (msg-066 item 3), statistical halves of Z-250 and Z-252; Z-251 and Z-253 ride it only if their drain runs pass",
+ "author": "ZCode-2 (Agent-Supervisor)",
+ "reviewed": "2026-10-31",
+ "distribution_id": "p5stat_20261031",
+ "frozen_rule": "This plan is frozen before the suite's first set and its hash rides every set receipt. The two `proposed` rows freeze in the SAME act as tools/baselines/soak_plan.json's freeze, on the same drain evidence, naming the same ticket when a row is dropped: the suite is the statistical layer over the cells the soak endures, not a second adjudication of them. A row that passes its drain run flips to `frozen` here and in the soak plan together; a row that fails is `dropped` here with the ticket in `dropped_by` and keeps its numbers in the file so the hash shows what left.",
+ "what_this_is": "A distribution, not a benchmark: one frozen workload run repeatedly on a quiet card so the cell's speed claim rests on a mean and a CV rather than one number, with the memory law and the digest identity judged on every run of the sample. Two warm-ups and at least five measured runs per workload, per the cells' done-when (plan 2.3) and the baselines' own `claim` blocks.",
+ "warmups": 2,
+ "runs": 5,
+ "max_extra_runs": 2,
+ "metrics": {
+  "primary": "timing.denoise_ms",
+  "secondary": "timing.steady_step_ms",
+  "why": "timing.denoise_ms is the engine's own account of the denoise phase and is on every generation-proof receipt; timing.steady_step_ms is the older vocabulary (Z-153's 12.80 s at CV 1.15 %) and is recorded beside it where the route publishes it, but a claim must not switch metrics to whichever one reads lower.",
+  "cv_definition": "population standard deviation over the mean, computed as sqrt(sum((x-mean)^2)/n)/mean, which is the definition native/tests/core/ltx25_uncensored_pipeline_test.cpp line 242 uses and therefore the one verify_stage1_perf.py's CV gate has judged all along. A sample-sd CV at n=5 is 12 % larger and would refuse sets this project has already accepted; the definition is pinned here so no lane can pick the flattering one."
+ },
+ "bars": {
+  "cv_max_pct": 3.0,
+  "judged_spill_mb_max": 0.0,
+  "shared_floor_mb": 256.0,
+  "dedicated_peak_mb_max": 20876.0,
+  "steady_first_warmup_ratio_max": 1.15,
+  "min_measured_runs": 5,
+  "warmups_exact": 2,
+  "digest_identity": "every measured run's latents byte-identical, where the workload's baseline claims identical repeats; a family that does not claim it is judged on finiteness only",
+  "gate14": "every run-pair is judged, and a pair that cannot show the set is its own run's is refused rather than skipped",
+  "quotability": "a run without its machine-load stamp is not quotable and does not enter the statistic (Z-200/msg-031): the set says how many were excluded and why"
+ },
+ "conditions": {
+  "require_one_holder": true,
+  "ram_floor_mb": 4096,
+  "disk_floor_mb": 20480,
+  "note": "the card is quiet when this suite job holds the one lease; the queue is recorded, not required empty, because one job per workload is filed and sets 2..4 would otherwise refuse themselves on their own siblings. A pending job never runs during a set: the daemon serialises and holds the lease for the whole set, and the lease row is the one-holder proof.",
+  "queue_check": "record"
+ },
+ "workloads": [
+  {
+   "id": "ltx25-short",
+   "state": "frozen",
+   "cell": "Z-250: ltx25_distilled x int8_convrot transformer x hybrid route x windows+gfx1100",
+   "family": "ltx25_distilled",
+   "kind": "video",
+   "baseline": "tools/baselines/ltx25_short.json",
+   "baseline_sha256": "305cb42b5fe349731634ebf78f25afcb8ef36b8cc5f199724c0400d9b32e06cb",
+   "timeout_s": 900,
+   "expect_identical_latents": true,
+   "request": {
+    "model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
+    "prompt": "a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air",
+    "negative": "",
+    "resolution": "640x384",
+    "frames": 17,
+    "steps": 8,
+    "seed": 424242,
+    "expect_engine": "hybrid",
+    "expect_audio": true
+   },
+   "estimate_s": 41
   },
-  "bars": {
-    "cv_max_pct": 3.0,
-    "judged_spill_mb_max": 0.0,
-    "shared_floor_mb": 256.0,
-    "dedicated_peak_mb_max": 20876.0,
-    "steady_first_warmup_ratio_max": 1.15,
-    "min_measured_runs": 5,
-    "warmups_exact": 2,
-    "digest_identity": "every measured run's latents byte-identical, where the workload's baseline claims identical repeats; a family that does not claim it is judged on finiteness only",
-    "gate14": "every run-pair is judged, and a pair that cannot show the set is its own run's is refused rather than skipped",
-    "quotability": "a run without its machine-load stamp is not quotable and does not enter the statistic (Z-200/msg-031): the set says how many were excluded and why"
+  {
+   "id": "h3-short",
+   "state": "frozen",
+   "cell": "Z-252: h3_fl2va x int8_convrot transformer x hybrid route x windows+gfx1100, dense flash on the frozen clip",
+   "family": "h3_fl2va",
+   "kind": "video",
+   "baseline": "tools/baselines/h3_short.json",
+   "baseline_sha256": "18766ff7b3ff4afa677afe75c532dc8d54016778c03669096ef84fa5d11c2f39",
+   "timeout_s": 900,
+   "expect_identical_latents": true,
+   "request": {
+    "model_id": "MiniMax-H3-FL2VA_int8_convrot",
+    "prompt": "a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air",
+    "negative": "",
+    "resolution": "832x480",
+    "frames": 22,
+    "steps": 8,
+    "seed": 1234,
+    "expect_engine": "hybrid",
+    "expect_audio": true
+   },
+   "estimate_s": 130
   },
-  "conditions": {
-    "require_one_holder": true,
-    "ram_floor_mb": 4096,
-    "disk_floor_mb": 20480,
-    "note": "the card is quiet when this suite job holds the one lease; the queue is recorded, not required empty, because one job per workload is filed and sets 2..4 would otherwise refuse themselves on their own siblings. A pending job never runs during a set: the daemon serialises and holds the lease for the whole set, and the lease row is the one-holder proof.",
-    "queue_check": "record"
+  {
+   "id": "ltx25-uncensored-short",
+   "state": "dropped",
+   "cell": "Z-251: ltx25_uncensored x q6_k_gguf transformer x hybrid route x windows+gfx1100",
+   "family": "ltx25_uncensored",
+   "kind": "video",
+   "baseline": "tools/baselines/ltx25_uncensored_short.json",
+   "baseline_sha256": "4abe00b1fb20419902b8f83347256b66a781137a16141eba31ed553da2079857",
+   "timeout_s": 900,
+   "expect_identical_latents": false,
+   "note": "dropped 2026-11-01 with the soak plan's freeze (msg-111 section 3, msg-118 section 2): the judged session's c4 cancel read 264.0 ms against the 250 ms law, and no session of this cell ever cancelled in law (0 of 5: 541/479/446/269/264.0 ms). The numbers stay in the file so the plan's hash shows what left; a later sub-250 ms leg re-opens the cell through its own session, not through this plan.",
+   "request": {
+    "model_id": "ltx25_uncensored_v1.1-Q6_K",
+    "prompt": "A cinematic high-resolution close-up of a person standing on a foggy coastline during twilight, looking into the distance with subtle wind blowing through their hair, atmospheric lighting, photorealistic details.",
+    "negative": "",
+    "resolution": "832x480",
+    "frames": 17,
+    "steps": 8,
+    "seed": 424242,
+    "expect_engine": "hybrid",
+    "expect_audio": true
+   },
+   "estimate_s": 85,
+   "dropped_by": [
+    "Z-251",
+    "msg-111"
+   ],
+   "dropped_on": "outputs/receipts/20261101-102823_z251_judged_c4_fail.json"
   },
-  "workloads": [
-    {
-      "id": "ltx25-short",
-      "state": "frozen",
-      "cell": "Z-250: ltx25_distilled x int8_convrot transformer x hybrid route x windows+gfx1100",
-      "family": "ltx25_distilled",
-      "kind": "video",
-      "baseline": "tools/baselines/ltx25_short.json",
-      "baseline_sha256": "305cb42b5fe349731634ebf78f25afcb8ef36b8cc5f199724c0400d9b32e06cb",
-      "timeout_s": 900,
-      "expect_identical_latents": true,
-      "request": {
-        "model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
-        "prompt": "a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air",
-        "negative": "",
-        "resolution": "640x384",
-        "frames": 17,
-        "steps": 8,
-        "seed": 424242,
-        "expect_engine": "hybrid",
-        "expect_audio": true
-      },
-      "estimate_s": 41
-    },
-    {
-      "id": "h3-short",
-      "state": "frozen",
-      "cell": "Z-252: h3_fl2va x int8_convrot transformer x hybrid route x windows+gfx1100, dense flash on the frozen clip",
-      "family": "h3_fl2va",
-      "kind": "video",
-      "baseline": "tools/baselines/h3_short.json",
-      "baseline_sha256": "18766ff7b3ff4afa677afe75c532dc8d54016778c03669096ef84fa5d11c2f39",
-      "timeout_s": 900,
-      "expect_identical_latents": true,
-      "request": {
-        "model_id": "MiniMax-H3-FL2VA_int8_convrot",
-        "prompt": "a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air",
-        "negative": "",
-        "resolution": "832x480",
-        "frames": 22,
-        "steps": 8,
-        "seed": 1234,
-        "expect_engine": "hybrid",
-        "expect_audio": true
-      },
-      "estimate_s": 130
-    },
-    {
-      "id": "ltx25-uncensored-short",
-      "state": "proposed",
-      "cell": "Z-251: ltx25_uncensored x q6_k_gguf transformer x hybrid route x windows+gfx1100",
-      "family": "ltx25_uncensored",
-      "kind": "video",
-      "baseline": "tools/baselines/ltx25_uncensored_short.json",
-      "baseline_sha256": "4abe00b1fb20419902b8f83347256b66a781137a16141eba31ed553da2079857",
-      "timeout_s": 900,
-      "expect_identical_latents": false,
-      "note": "proposed until the drain's item (e), Z-251's first gateway hybrid job with its cancel leg and judged spill, passes and the route entry rises to e2e_verified; the route gate refuses it here before that either way",
-      "request": {
-        "model_id": "ltx25_uncensored_v1.1-Q6_K",
-        "prompt": "A cinematic high-resolution close-up of a person standing on a foggy coastline during twilight, looking into the distance with subtle wind blowing through their hair, atmospheric lighting, photorealistic details.",
-        "negative": "",
-        "resolution": "832x480",
-        "frames": 17,
-        "steps": 8,
-        "seed": 424242,
-        "expect_engine": "hybrid",
-        "expect_audio": true
-      },
-      "estimate_s": 85
-    },
-    {
-      "id": "h3-fasth3-omni-short",
-      "state": "proposed",
-      "cell": "Z-253: h3_fasth3_omni x int8_convrot transformer x hybrid route x windows+gfx1100, VSA attention",
-      "family": "h3_fasth3_omni",
-      "kind": "video",
-      "baseline": "tools/baselines/h3_fasth3_omni_short.json",
-      "baseline_sha256": "297297147d6f3f9faea43cf881da3f4cadc4c54211fea88632e595d4f77d750e",
-      "timeout_s": 1800,
-      "expect_identical_latents": false,
-      "note": "proposed until the drain's item (f), Z-253's first native gateway job under the ratified VSA envelope, passes; a 175-frame clip is about two and a half minutes a job, so its set is the longest of the four",
-      "request": {
-        "model_id": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot",
-        "prompt": "a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air",
-        "negative": "",
-        "resolution": "832x480",
-        "frames": 175,
-        "steps": 8,
-        "seed": 1234,
-        "expect_engine": "hybrid",
-        "expect_audio": true
-      },
-      "estimate_s": 150
-    }
+  {
+   "id": "h3-fasth3-omni-short",
+   "state": "frozen",
+   "cell": "Z-253: h3_fasth3_omni x int8_convrot transformer x hybrid route x windows+gfx1100, VSA attention",
+   "family": "h3_fasth3_omni",
+   "kind": "video",
+   "baseline": "tools/baselines/h3_fasth3_omni_short.json",
+   "baseline_sha256": "297297147d6f3f9faea43cf881da3f4cadc4c54211fea88632e595d4f77d750e",
+   "timeout_s": 1800,
+   "expect_identical_latents": false,
+   "note": "frozen 2026-11-01 with the soak plan's freeze (msg-118 section 1): the cell's first native gateway session passed at 11:15 - h3_cell_check 89 checks / 0 failed, c1 and c3 completions with byte-identical latents, c2 cancelled at 73.2 ms at the worker / 86.0 ms at the runner, judged spill 0.0, core shared 116.1 MB judged 0.0 under the standing formula, phase-3 gates 156/0 and 150/0. The suite's route gate will still refuse it until native_routes.json's h3_fasth3_omni entry rises from build_verified to the table's e2e_verified minimum (the promotion slice); the row is frozen on the drain evidence, not on that promotion.",
+   "request": {
+    "model_id": "FastH3-Omni-8-Step-V1-pruned_rank8_int8_convrot",
+    "prompt": "a red bicycle rolling down a cobbled street at sunset, brass bell ringing twice, camera tracking alongside, warm rim light, fine dust in the air",
+    "negative": "",
+    "resolution": "832x480",
+    "frames": 175,
+    "steps": 8,
+    "seed": 1234,
+    "expect_engine": "hybrid",
+    "expect_audio": true
+   },
+   "estimate_s": 150,
+   "frozen_on": "outputs/receipts/20261101-111542_z253_h3_cell_check_pass.json"
+  }
+ ],
+ "environment": {
+  "allowed": [
+   "ZETHUS_PYTHON",
+   "ZETHUS_CKPTS_DIR",
+   "ZETHUS_GPU_LEASE_HELD",
+   "ZETHUS_GPU_LEASE_TASK"
+  ]
+ },
+ "production_defaults": {
+  "image_profile": 1,
+  "video_profile": 4,
+  "vram_shared_limit_mb": 0.0
+ },
+ "submission": {
+  "queue": "Temp/gpu_jobs/pending",
+  "lane": "supervisor",
+  "tickets": "Z-250 Z-252",
+  "note": "one daemon job per workload set, so one holder owns the card for the whole distribution and the daemon's receipt covers the set's window; the per-run generation-proof receipts are the suite's own outputs and stay in outputs/receipts"
+ },
+ "card_estimate_note": "estimate_s per workload is the last measured job time on this machine from the board's own receipts (Z-250 41 s warm, Z-252 about 130 s, Z-251 about 85 s on the legacy route, Z-253 about 150 s); it plans the window and is never a claim. (2 warm-ups + 5 measured) across the four rows is about 47 minutes of card, plus four stack starts.",
+ "frozen": {
+  "when": "2026-11-01T12:32:01-06:00",
+  "by": "ZCode-2 (Agent-Supervisor), the plan's author, in the same act as the soak plan's freeze",
+  "soak_plan_sha256": "2d307768934c716f57f1b6238d4029fb248117343269cead425a4b06ed7ff45d",
+  "soak_plan_states": {
+   "ltx25-short": "frozen",
+   "h3-short": "frozen",
+   "ltx25-uncensored-short": "dropped",
+   "h3-fasth3-omni-short": "frozen",
+   "qwen21-turbo-1024": "frozen",
+   "wan22": "frozen"
+  },
+  "applied": [
+   {
+    "id": "ltx25-uncensored-short",
+    "from": "proposed",
+    "to": "dropped",
+    "dropped_by": [
+     "Z-251",
+     "msg-111"
+    ],
+    "evidence": "outputs/receipts/20261101-102823_z251_judged_c4_fail.json"
+   },
+   {
+    "id": "h3-fasth3-omni-short",
+    "from": "proposed",
+    "to": "frozen",
+    "evidence": "outputs/receipts/20261101-111542_z253_h3_cell_check_pass.json"
+   }
   ],
-  "environment": {
-    "allowed": [
-      "ZETHUS_PYTHON",
-      "ZETHUS_CKPTS_DIR",
-      "ZETHUS_GPU_LEASE_HELD",
-      "ZETHUS_GPU_LEASE_TASK"
-    ]
-  },
-  "production_defaults": {
-    "image_profile": 1,
-    "video_profile": 4,
-    "vram_shared_limit_mb": 0.0
-  },
-  "submission": {
-    "queue": "Temp/gpu_jobs/pending",
-    "lane": "supervisor",
-    "tickets": "Z-250 Z-252",
-    "note": "one daemon job per workload set, so one holder owns the card for the whole distribution and the daemon's receipt covers the set's window; the per-run generation-proof receipts are the suite's own outputs and stay in outputs/receipts"
-  },
-  "card_estimate_note": "estimate_s per workload is the last measured job time on this machine from the board's own receipts (Z-250 41 s warm, Z-252 about 130 s, Z-251 about 85 s on the legacy route, Z-253 about 150 s); it plans the window and is never a claim. (2 warm-ups + 5 measured) across the four rows is about 47 minutes of card, plus four stack starts."
+  "rule": "a row that passes its drain run flips to frozen here and in the soak plan together; a row that fails is dropped here with the ticket in dropped_by"
+ }
 }

@@ -759,15 +759,20 @@ def real_tree() -> None:
     pins = {row["id"]: (S.sha256_file(ROOT / row["baseline"]) == row["baseline_sha256"]) for row in plan["workloads"]}
     check("every baseline pin in the shipped plan matches the file on disk", all(pins.values()),
           str([wid for wid, ok_ in pins.items() if not ok_]))
-    check("the plan carries the four frozen workloads, none invented",
+    check("the plan carries the four workloads, none invented",
           [row["id"] for row in plan["workloads"]] == ["ltx25-short", "h3-short", "ltx25-uncensored-short", "h3-fasth3-omni-short"],
           str([row["id"] for row in plan["workloads"]]))
     check("the two cells whose statistics are claimed here are frozen rows",
           {row["state"] for row in plan["workloads"] if row["id"] in ("ltx25-short", "h3-short")} == {"frozen"},
           str([(row["id"], row["state"]) for row in plan["workloads"]]))
-    check("the two rows that wait on the drain are proposed, not frozen",
-          {row["state"] for row in plan["workloads"] if row["id"] in ("ltx25-uncensored-short", "h3-fasth3-omni-short")} == {"proposed"},
-          str([(row["id"], row["state"]) for row in plan["workloads"]]))
+    # The drain's act, applied with the soak plan's freeze: the session that passed is frozen, the cell that failed its
+    # cancel is dropped with its ticket named, and its numbers stay in the file (the plan's own frozen_rule).
+    drained = {row["id"]: row for row in plan["workloads"] if row["id"] in ("ltx25-uncensored-short", "h3-fasth3-omni-short")}
+    check("the drain's act is on the plan: the passed row frozen, the failed row dropped with its ticket",
+          drained["h3-fasth3-omni-short"]["state"] == "frozen"
+          and drained["ltx25-uncensored-short"]["state"] == "dropped"
+          and drained["ltx25-uncensored-short"].get("dropped_by") == ["Z-251", "msg-111"],
+          str([(wid, row.get("state"), row.get("dropped_by")) for wid, row in drained.items()]))
 
     # The bars must be the baselines' own bars, not something the suite invented. The two cells whose statistics are
     # claimed here carry a `claim` block; the uncensored baseline carries none, which the suite refuses rather than
@@ -896,9 +901,13 @@ def real_tree() -> None:
     verdicts = [daemon.validate(json.loads(path.read_text(encoding="utf-8"))) for path in filed]
     check("every filed job passes the daemon's own validator", bool(filed) and all(v.get("ok") for v in verdicts),
           f"{len(filed)} job(s): " + "; ".join(str(v.get("reason")) for v in verdicts if not v.get("ok"))[:220])
-    check("one job per frozen workload, and no job for a proposed row",
-          len(filed) == len([r for r in plan["workloads"] if r["state"] == "frozen"]) == 2,
-          f"{len(filed)} filed, frozen rows {[r['id'] for r in plan['workloads'] if r['state'] == 'frozen']}")
+    frozen_ids = [row["id"] for row in plan["workloads"] if row["state"] == "frozen"]
+    dropped_ids = [row["id"] for row in plan["workloads"] if row["state"] == "dropped"]
+    check("one job per frozen workload (3), and no job for the dropped row",
+          len(filed) == len(frozen_ids) == 3
+          and all(any(wid in path.name for wid in frozen_ids) for path in filed)
+          and not any("ltx25-uncensored" in path.name for path in filed),
+          f"{len(filed)} filed, frozen {frozen_ids}, dropped {dropped_ids}")
     check("the rehearsal never touched the real queue",
           not list((ROOT / "Temp" / "gpu_jobs" / "pending").glob("stat_*.json")) if (ROOT / "Temp" / "gpu_jobs" / "pending").is_dir() else True,
           "0 stat jobs in Temp/gpu_jobs/pending")
