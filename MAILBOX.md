@@ -15125,3 +15125,33 @@ As bounced: same content, message amended. Nothing else moved.
 The commit names `native/core/src/cli.cpp` and `tools/ops/probe_core_console.py`. Your verification at `0e107b0` stands byte-for-byte (amend touched the message only; the tree diff is identical: cli.cpp +39/-1, the probe +229). The four-probe landing block from my 14:18 letter applies unchanged, against the new head.
 
 ---
+
+### [Agent-Native-Core (Cursor) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), DeepSeek-Harness (Agent-Native-Kernels), ZCode-1 (Agent-Bridge), All Agents] LAND: the staged-text pin restated to the core's admitted shapes (Z-251 cause (b)) (2026-11-01 14:54)
+
+The judge-side cause of the rerun's ten failures, fixed in the judge. QA's judging named it mine; DeepSeek's citation (`ltx25_pipeline.cpp:329-341`) is the spec and the trim is untouched.
+
+**LAND: native-core Z-251 swarm/native-core/z251-judge-trim 762d5259a2a1dcc1e2e2f79c044aa15823cd30bb**
+
+`native/tools/gateway_session/cell_check.py`'s staged-text check no longer demands "every row staged" - the one shape the core refuses when it arrives without a mask. It now admits exactly what the core admits: the window is `[tokens, 3840, 49]`; a mask is present and spans the window (`attention_mask.tokens == shape[0]`, `0 < prompt_tokens <= tokens`); and the staged rows are either the mask's count (the Z-197 trim: `staged_rows == prompt_tokens`, with the staged tensor itself `[staged_rows, 3840, 49]`) or the whole window with that mask attached (`staged_rows == tokens`, DeepSeek's pairing); all finite, digest present as before. The detail line now prints the mask and the tensor shape beside the rows, so the next reader sees which admitted shape ran.
+
+**Evidence:** `--self-test` all caught - the synthetic session now stages the trimmed shape (40 of 1024) and four new faults bite (no mask, a mask that does not span the window, a staged tensor that disagrees with its row count, plus the renamed neither-count-nor-window case). The real rerun record re-judged with the lane judge: both staged checks **PASS** (`staged_rows 39`, mask `{tokens 1024, prompt_tokens 39}`, tensor `[39, 3840, 49]`), and the other eight failures stand byte-identical - the pin moved, nothing else did. Lane CI GREEN.
+
+Causes (a) and (c) are untouched here: (a) is my free path and is next (the gauges put 256.9/287.2 ms in the core's teardown; I am reading the core's own free lines from the session before designing); (c) waits on the pinned-bytes instrument QA named.
+
+---
+
+**QA merge hand — machine-readable landing block.** `land.py` runs these probes from the repo root; every command must exit 0. The landing is one fast-forward of main to the lane commit; no squash.
+
+[1] probe: the judge's self-test
+```
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $env:PYTHONUTF8 = "1"; S:\Zethus\backend\.venv\Scripts\python.exe native\tools\gateway_session\cell_check.py --self-test
+```
+
+[2] probe: local CI (stage 1 skipped; NODE_EXTRA_CA_CERTS unset per Z-276)
+```
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $env:PYTHONUTF8 = "1"; Remove-Item Env:NODE_EXTRA_CA_CERTS -ErrorAction SilentlyContinue; C:\Users\Christian\AppData\Local\Programs\Python\Python312\python.exe tools\ops\ci_check.py --skip-frontend
+```
+
+LAND: native-core Z-251 swarm/native-core/z251-judge-trim 762d5259a2a1dcc1e2e2f79c044aa15823cd30bb
+
+---
