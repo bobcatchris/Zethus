@@ -1855,8 +1855,22 @@ def native_session_self_tests(baseline: dict, plan: dict, routes: dict, kernels:
         broken("no post-stage mux timing",
                lambda r: r["poststage"].pop("mux_ms"))
         if fasth3:
-            broken("a qualification stamp with no committed claim",
-                   lambda r: r["result"].__setitem__("qualification", "e2e_verified"))
+            # The stamp cases derive from the committed claim itself: at its rung the gate accepts, one rung
+            # above it the gate refuses. Written against "no claim file" this case died the day the family was
+            # promoted (Z-291); deriving the rungs keeps it true at the next promotion too.
+            claims = qualification_claims()
+            claim = next((v for (fam, _b), v in sorted(claims.items()) if fam == canonical_family(family)), None)
+            claim_state = claim["state"] if claim and claim["state"] in QUALIFICATION_LADDER else "build_verified"
+            at_rung = copy.deepcopy(session)
+            at_rung["result"]["qualification"] = claim_state
+            at_results = validate_receipt(baseline, at_rung, anchor, plan=plan, receipt_base=staging)
+            check(f"accepts a native session stamped at the committed claim ({claim_state})",
+                  all(ok for _l, ok, _d in at_results),
+                  "; ".join(f"{l} [{d}]" for l, ok, d in at_results if not ok))
+            if QUALIFICATION_LADDER.index(claim_state) + 1 < len(QUALIFICATION_LADDER):
+                above = QUALIFICATION_LADDER[QUALIFICATION_LADDER.index(claim_state) + 1]
+                broken(f"a qualification stamp above the committed claim ({above} over {claim_state})",
+                       lambda r: r["result"].__setitem__("qualification", above))
         broken("a native session that ran a different frame count",
                lambda r: r["request"].__setitem__("frames", int(r["request"]["frames"]) - 3))
         broken("a native session with no request block",
