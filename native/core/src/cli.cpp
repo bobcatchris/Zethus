@@ -30,6 +30,7 @@
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/h3_veda.hpp"
 #include "zethus/core/h3_vsa.hpp"
+#include "zethus/core/ipc/os_gpu_memory.hpp"
 #include "zethus/core/ipc/pipe.hpp"
 #include "zethus/core/ipc/server.hpp"
 #include "zethus/formats/json.hpp"
@@ -1208,6 +1209,17 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
   engine.ffmpeg = ffmpeg_given.empty() ? "ffmpeg" : ffmpeg_given;
   const std::string backend = engine.backend;
   const std::string gemm_implementation = engine.gemm_implementation;
+
+  // Z-268: the operating system's own account of this process's GPU memory, read beside the plugin's count for every family job (ipc/trace.hpp). A
+  // machine that cannot say leaves the lines with the plugin's count alone, and the log says so once, here.
+  engine.gpu_memory = ipc::OsGpuMemoryReader::open();
+  if (!quiet) {
+    if (engine.gpu_memory) {
+      err << "[core] GPU memory as the operating system counts it: read for adapter '" << engine.gpu_memory->adapter() << "'\n";
+    } else {
+      err << "[core] GPU memory as the operating system counts it: no reader on this platform or adapter\n";
+    }
+  }
 
   // Before the engine starts, so a stop asked for while the plugin loads is held and honoured once the core is up.
   StopHandlers handlers;

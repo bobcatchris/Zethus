@@ -44,6 +44,67 @@ std::uint32_t audio_latent_frames(std::uint32_t frames, double fps) {
   return static_cast<std::uint32_t>(std::nearbyint((static_cast<double>(frames) / fps) * 25.0));
 }
 
+// -------------------------------------------------------------------------------------------- the exit of a run
+
+// Times the freeing of a job's transformer (Z-267). The transformer is a local of Ltx25PipelineRunner::run, so on every way out of it its destructor
+// gives the job's device buffers back before run() returns. The stamp is declared before the model and the mark after it: leaving the scope destroys
+// the mark first (the clock starts and the host wrapper's books are read), then the model (its buffers go back), then the stamp (the clock stops, the
+// books are read again, the callback is told). A mark that was never made, because the model could not be created, reports nothing. Read-only: it
+// changes the order of nothing the run does.
+class ExitStamp {
+ public:
+  ExitStamp(host::Context& context, const PipelineCallbacks& callbacks) : context_(context), callbacks_(callbacks) {}
+  ExitStamp(const ExitStamp&) = delete;
+  ExitStamp& operator=(const ExitStamp&) = delete;
+
+  void start() {
+    before_ = context_.allocation_stats();
+    begun_ = Clock::now();
+    started_ = true;
+  }
+
+  ~ExitStamp() {
+    if (!started_ || !callbacks_.exit) return;
+    try {
+      const Clock::time_point ended = Clock::now();
+      const host::AllocationStats after = context_.allocation_stats();
+      PipelineExit out;
+      out.model_free_ms = ms_between(begun_, ended);
+      out.model_frees = after.frees >= before_.frees ? after.frees - before_.frees : 0;
+      out.model_freed_mb = before_.live_bytes >= after.live_bytes
+                               ? static_cast<double>(before_.live_bytes - after.live_bytes) / (1024.0 * 1024.0)
+                               : 0.0;
+      callbacks_.exit(out);
+    } catch (...) {
+      // a reading that cannot be delivered is not worth a job
+    }
+  }
+
+ private:
+  host::Context& context_;
+  const PipelineCallbacks& callbacks_;
+  host::AllocationStats before_;
+  Clock::time_point begun_;
+  bool started_{false};
+};
+
+class ExitMark {
+ public:
+  explicit ExitMark(ExitStamp& stamp) noexcept : stamp_(stamp) {}
+  ExitMark(const ExitMark&) = delete;
+  ExitMark& operator=(const ExitMark&) = delete;
+  ~ExitMark() {
+    try {
+      stamp_.start();
+    } catch (...) {
+      // the books could not be read: the stamp reports nothing
+    }
+  }
+
+ private:
+  ExitStamp& stamp_;
+};
+
 // -------------------------------------------------------------------------------------------- the mux
 
 #ifdef _WIN32
@@ -539,8 +600,26 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   const Clock::time_point begun = Clock::now();
   PipelineResult result;
   result.output_file = job.output_file;
-  const auto phase = [&callbacks](const char* name) {
+  // Z-268: what the plugin holds, read where the run already stops to say what it is doing. The plugin's own bookkeeping: no vendor call, nothing
+  // waited for. A plugin that does not count (Unsupported) gives no sample at all, never a zero in its place.
+  const char* current_phase = "setup";
+  std::uint32_t steps_done = 0;
+  const auto sample_device = [&] {
+    if (!callbacks.device_memory) return;
+    Result<host::DeviceMemory> held = context_.device_memory();
+    if (!held) return;
+    DeviceMemorySample sample;
+    sample.t_s = ms_between(begun, Clock::now()) / 1000.0;
+    sample.phase = current_phase;
+    sample.step = steps_done;
+    sample.live_mb = static_cast<double>(held->live_bytes) / (1024.0 * 1024.0);
+    sample.peak_mb = static_cast<double>(held->peak_bytes) / (1024.0 * 1024.0);
+    callbacks.device_memory(sample);
+  };
+  const auto phase = [&](const char* name) {
+    current_phase = name;
     if (callbacks.phase) callbacks.phase(name);
+    sample_device();
   };
   const auto is_cancelled = [&callbacks] { return callbacks.cancelled && callbacks.cancelled(); };
   const auto cancel_error = [] { return make_error(Errc::Cancelled, "the job was cancelled"); };
@@ -626,8 +705,10 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   BlockOptions model_options;
   model_options.resident_bank_bytes = static_cast<std::uint64_t>(job.resident_budget_mb) << 20;
   result.resident_budget_mb = job.resident_budget_mb;
+  ExitStamp exit_stamp(context_, callbacks);  // Z-267: destroyed after the model, so it can say what freeing the model cost
   Result<Ltx25JointModel> model = Ltx25JointModel::create(context_, dims_.joint, job.activation, *joint_source, model_options);
   if (!model) return std::move(model).take_error();
+  const ExitMark exit_mark(exit_stamp);  // destroyed before the model: the clock starts here
   result.timings.cold_load_ms = ms_between(cold_begun, Clock::now());
   sample_vram();
   if (is_cancelled()) return cancel_error();
@@ -709,9 +790,11 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
       return Status{};
     };
     sampler_callbacks.cancel = [&is_cancelled](const StepInfo&) { return is_cancelled(); };
-    sampler_callbacks.progress = [&callbacks, total_steps, pass_no, step_base](const StepInfo& info, double seconds,
-                                                                               double) {
-      if (callbacks.step) callbacks.step(step_base + info.index + 1, total_steps, pass_no, seconds);
+    sampler_callbacks.progress = [&callbacks, &steps_done, &sample_device, total_steps, pass_no, step_base](const StepInfo& info,
+                                                                                                         double seconds, double) {
+      steps_done = step_base + info.index + 1;
+      if (callbacks.step) callbacks.step(steps_done, total_steps, pass_no, seconds);
+      sample_device();
     };
     SamplerPass pass;
     pass.sigmas = sigmas;

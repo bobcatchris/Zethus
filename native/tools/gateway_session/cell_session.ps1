@@ -311,6 +311,19 @@ function Invoke-Runner([string]$kind, [string]$jobTag, [string]$runLog) {
     return $exit
 }
 
+function Get-JobRecord([string]$receiptFile, [int]$port = 31100) {
+    # The gateway's own record of a job (GET /api/v1/jobs/<id>), read while the gateway is still up. The worker's cancel latency (the flag set -> the job unwound) is kept there and
+    # nowhere in the runner's receipt, and it is the figure between the runner's (request -> terminal event) and the core's own (its poll said yes -> run() returned, in the core's
+    # log). $null when the record cannot be read: the readings then say so, and nothing is judged on it.
+    try {
+        $path = if ([System.IO.Path]::IsPathRooted($receiptFile)) { $receiptFile } else { Join-Path $root $receiptFile }
+        $jobId = (Get-Content -LiteralPath $path -Raw -ErrorAction Stop | ConvertFrom-Json).job_id
+        if (-not $jobId) { return $null }
+        $rec = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/v1/jobs/$jobId" -TimeoutSec 5 -ErrorAction Stop
+        return [ordered]@{ job_id = [string]$jobId; status = $rec.status; event = $rec.event; cancel_latency_ms = $rec.cancel_latency_ms; ts = $rec.ts; error = $rec.error }
+    } catch { return $null }
+}
+
 $core = $null; $failed = $false
 $legs = New-Object System.Collections.ArrayList
 try {
@@ -366,7 +379,9 @@ try {
         $receipt = ''
         $line = Select-String -Path $runLog -Pattern '^\d+\s+\s*receipt:\s*(.+)$' -ErrorAction SilentlyContinue | Select-Object -Last 1
         if ($line) { $receipt = $line.Matches[0].Groups[1].Value.Trim() }
-        [void]$legs.Add([ordered]@{ id = $job.id; kind = $job.kind; tag = $jobTag; receipt = $receipt; runlog = $runLog; exit = $legExit; host_memory_before = $memBefore })
+        $jobRecord = $null
+        if ($receipt) { $jobRecord = Get-JobRecord $receipt }
+        [void]$legs.Add([ordered]@{ id = $job.id; kind = $job.kind; tag = $jobTag; receipt = $receipt; runlog = $runLog; exit = $legExit; host_memory_before = $memBefore; job_record = $jobRecord })
         if ($legExit -ne 0 -or -not $receipt) {
             $failed = $true
             # A cancel leg that wrote its receipt and left the core alive (the live attempt at this cell: unwound in 541 ms against a 250 ms bound) has not hurt the core or the

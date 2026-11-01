@@ -163,6 +163,27 @@ struct PipelineJob {
   std::uint32_t resident_budget_mb{0};
 };
 
+// What the plugin holds on the device at one moment of a run (Z-268): the plugin's own count of the device memory it was asked for (ABI 1.16,
+// Context::device_memory; no vendor call, no wait). It is read where the run already stops to say what it is doing, so that each sample can be set
+// against what the driver says the process holds, dedicated and shared, at the same moment: the two sides of one question, whether everything the
+// core asked the device for sits in the card's own memory.
+struct DeviceMemorySample {
+  double t_s{0.0};        // since the run began
+  const char* phase{""};  // the phase the run was in: one of the plan's labels (a string literal), or "setup" before the first
+  std::uint32_t step{0};  // the denoise steps done so far over both passes: 0 before the denoise, the total after it
+  double live_mb{0.0};    // held now, in the sizes the plugin asked the vendor runtime for
+  double peak_mb{0.0};    // the most it has held since the context was created
+};
+
+// What leaving run() cost (Z-267). The job's transformer is a local of run(), so on every way out (a completion, a cancel, a failure) its device
+// buffers are given back before run() returns, which is before a caller can say that the job ended. Measured in place, around that one destructor,
+// from the host wrapper's own books of what it allocated.
+struct PipelineExit {
+  double model_free_ms{0.0};     // the destructor's wall time
+  std::uint64_t model_frees{0};  // the releases it made
+  double model_freed_mb{0.0};    // the bytes those releases returned
+};
+
 // What the runner reports as it goes; the IPC layer maps these to the wire events.
 struct PipelineCallbacks {
   std::function<void(const char* phase)> phase;  // one of the seven phase labels of the plan
@@ -170,6 +191,9 @@ struct PipelineCallbacks {
   std::function<void(const std::filesystem::path& latent_file, std::uint32_t after_step)> latent_frame;
   std::function<void(double dedicated_mb)> vram;  // device memory in use, sampled at phase boundaries
   std::function<bool()> cancelled;  // asked before every step and between phases
+  // Read-only instruments (Z-267, Z-268): nothing the run does depends on them, and a run without them is the same run.
+  std::function<void(const DeviceMemorySample&)> device_memory;  // at every phase boundary and after every denoise step, when the plugin counts
+  std::function<void(const PipelineExit&)> exit;                  // once, as run() returns, after the job's transformer has been freed
 };
 
 // The phase timings of the run, milliseconds. prestage is cold load plus text encode; audio_vae

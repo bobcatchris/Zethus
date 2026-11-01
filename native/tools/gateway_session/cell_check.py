@@ -34,10 +34,16 @@ Judged (a red makes the session FAIL; each is a way the claim would not be what 
        gateway's spill accounting reads the worker; the core is read here), and the peak dedicated memory within the baseline's cap;
     7. the cancel: c2 ended cancelled on the requested step, produced no clip, and unwound within the baseline's bound (250 ms), the runner holding
        it to the same bound;
-    8. the machine's CPU load and host RAM were recorded around every job.
+    8. the machine's CPU load and host RAM were recorded around every job;
+    9. the core's own log (core_stderr.log, next to legs.json) holds, for every job, the exit line and the device-memory timeline the instruments of Z-267 and
+       Z-268 write (native/core/include/zethus/core/ipc/trace.hpp): the exit's figures add up and sit inside the runner's own timing, and the timeline is
+       counted, ordered and spans the phases. What they say is read, not judged.
 
 Read, not judged: per job the wall, dispatch to started (Z-203's two-receipt read), cold load, pre-stage, denoise, steady step, the core's and the
-worker's peaks, the host memory before the dispatch; and the native route against the legacy route's Z-153 receipts on this workload.
+worker's peaks, the host memory before the dispatch; and the native route against the legacy route's Z-153 receipts on this workload. From the core's own
+log: the cancel layer by layer (the runner, the worker, the core's poll and its unwind, the transformer's free) and a completion's tail; and the shared GPU
+memory against the plugin's own count at the same instants (how much of a rise is allocations the card could not hold, how much is memory the plugin never asked
+for).
 
     python cell_check.py --legs legs.json [--receipts-dir DIR]
     python cell_check.py --routes-only --repo-table T --prov-table P --family F [--state e2e_verified]
@@ -67,6 +73,7 @@ ROOT = Path(__file__).resolve().parents[3]
 LADDER = ("build_verified", "operator_verified", "graph_verified", "e2e_verified", "memory_verified",
           "performance_qualified", "production_enabled")
 CORE_SHARED_FLOOR_MB = 256.0       # config.VRAM_SHARED_FLOOR_MB: the runtime's own share of the shared counter (AGENTS.md rule 4)
+CORE_PINNED_BOUND_MB = 80.0        # the most pinned host memory the core's own staged transfers hold: the HIP staging ring (4 x 16 MiB) and one piece in flight
 PLAN = {"c1": "completion", "c2": "cancel", "c3": "completion"}
 CELLS = {
     "ltx25_uncensored": {
@@ -189,12 +196,109 @@ def facts(receipt: dict) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------------------------------- the core's own log (Z-267, Z-268)
+# The core writes two lines per family job to its log (native/core/include/zethus/core/ipc/trace.hpp): how the job's exit was spent, and what the plugin held on
+# the device at each phase boundary and after each denoise step, with the operating system's own reading of the process beside it where the platform has one.
+# A session keeps the log (core_stderr.log, next to legs.json); this reads the lines back. Both sides hold the grammar: the core's own test spells one line of
+# each kind as a literal (native/tests/core/ipc_trace_test.cpp), and the self-test here parses those literals with this reader.
+CORE_JOB_LINE = re.compile(r"^\[core\] job (?P<job>\S+) (?P<what>exit|device_memory)(?: (?P<rest>.*))?$")
+EXIT_COMMON = ("model_free_ms", "model_frees", "model_freed_mb")
+EXIT_KEYS = {"cancel": ("flag_to_seen_ms", "seen_to_returned_ms", "flag_to_returned_ms") + EXIT_COMMON,
+             "completion": ("marker_to_returned_ms",) + EXIT_COMMON}
+EXIT_KIND = {"cancel": "cancelled", "completion": "completed"}
+MIN_DEVICE_SAMPLES = 6        # a cancel at denoise:3 still passes the phase boundaries up to the denoise and three steps
+ARITHMETIC_SLACK_MS = 0.25    # the line prints one decimal: two rounded figures and their rounded sum can differ by this
+LAYER_SLACK_MS = 1.0          # the core's clock and the runner's are one machine's, read in different processes
+
+
+def _device_of(rest: str) -> dict:
+    """The JSON of a device_memory line, with its timeline's rows made into dicts (a row of 4 numbers has the plugin's count alone, a row of 7 the system's reading too)."""
+    try:
+        raw = json.loads(rest)
+    except ValueError:
+        return {"error": "the device-memory line is not JSON"}
+    if not isinstance(raw, dict):
+        return {"error": "the device-memory line is not an object"}
+    out: dict = {"counted": raw.get("counted") is True}
+    if not out["counted"]:
+        return out
+    rows, malformed = [], 0
+    for row in raw.get("timeline") or []:
+        if (isinstance(row, list) and len(row) in (4, 7) and is_number(row[0]) and isinstance(row[1], str) and is_number(row[2])
+                and all(is_number(v) for v in row[3:])):
+            item = {"t": float(row[0]), "phase": row[1], "step": int(row[2]), "live_mb": float(row[3])}
+            if len(row) == 7:
+                item.update(os_local_mb=float(row[4]), os_budget_mb=float(row[5]), os_shared_mb=float(row[6]))
+            rows.append(item)
+        else:
+            malformed += 1
+    out.update(samples=raw.get("samples"), peak_mb=raw.get("peak_mb"), os=raw.get("os") is True, adapter=raw.get("adapter"), timeline=rows, malformed_rows=malformed)
+    return out
+
+
+def parse_core_log(text: str) -> dict[str, dict]:
+    """The core's per-job lines in core_stderr.log -> {job id: {"exit": {kind, key: ms|count|MB}, "device": {...}}}. Any other line of the log is ignored."""
+    jobs: dict[str, dict] = {}
+    for raw in text.splitlines():
+        m = CORE_JOB_LINE.match(raw.strip())
+        if not m:
+            continue
+        entry = jobs.setdefault(m.group("job"), {})
+        rest = m.group("rest") or ""
+        if m.group("what") == "exit":
+            fields: dict = {}
+            for word in rest.split():
+                key, eq, value = word.partition("=")
+                if not eq:
+                    continue
+                if key == "kind":
+                    fields[key] = value
+                else:
+                    try:
+                        fields[key] = float(value)
+                    except ValueError:
+                        fields[key] = None
+            entry["exit"] = fields
+        else:
+            entry["device"] = _device_of(rest)
+    return jobs
+
+
+def exit_consistency(kind: str, ex: dict, runner_latency_ms) -> tuple[bool, str]:
+    """The exit line against itself and, for a cancel, against the runner's own timing: the layers nest (the core's share of a cancel cannot be longer than what the
+    runner saw from its request to the terminal event), and the transformer's free is a part of the unwind or the tail it happened in."""
+    if not ex:
+        return False, "no exit line"
+    free = ex.get("model_free_ms")
+    if kind == "cancel":
+        seen, unwound, total = ex.get("flag_to_seen_ms"), ex.get("seen_to_returned_ms"), ex.get("flag_to_returned_ms")
+        if not all(is_number(v) for v in (seen, unwound, total, free)):
+            return False, "a figure of the cancel's exit line is missing"
+        problems = []
+        if abs((seen + unwound) - total) > ARITHMETIC_SLACK_MS:
+            problems.append(f"flag->seen {seen} + seen->returned {unwound} is not flag->returned {total}")
+        if free > unwound + LAYER_SLACK_MS:
+            problems.append(f"the transformer's free ({free}) is longer than the unwind it is part of ({unwound})")
+        if not is_number(runner_latency_ms):
+            problems.append("the runner's own latency is not in the receipt")
+        elif total > runner_latency_ms + LAYER_SLACK_MS:
+            problems.append(f"the core's flag->returned ({total}) is longer than the runner's request->terminal event ({runner_latency_ms})")
+        return not problems, "; ".join(problems) or f"flag->seen {seen} + seen->returned {unwound} = {total}; free {free} within the unwind; the runner saw {runner_latency_ms}"
+    tail = ex.get("marker_to_returned_ms")
+    if not all(is_number(v) for v in (tail, free)):
+        return False, "a figure of the completion's exit line is missing"
+    if free > tail + LAYER_SLACK_MS:
+        return False, f"the transformer's free ({free}) is longer than the tail it is part of ({tail})"
+    return True, f"the free {free} ms is within the tail {tail} ms"
+
+
 # ---------------------------------------------------------------------------------------------------- the judgement
 def judge(session: dict, legs: list[dict], baseline: dict, repo_table: dict | None, prov_table: dict | None, roots: list[Path],
-          cell_key: str = "ltx25_uncensored", prov_file_sha: str | None = None) -> tuple[list[tuple[str, bool, str]], dict]:
+          cell_key: str = "ltx25_uncensored", prov_file_sha: str | None = None, core_log: dict | None = None) -> tuple[list[tuple[str, bool, str]], dict]:
     """`session`: the record cell_session.ps1 writes (cell, tag, head, dirty_files, core_pid, core_alive_at_end, core_freshness_exit, allow_stale_core,
     code_changed_during, shim_lines, cancel_at, routes{mode, provisional_sha256, repo_sha256_before, repo_sha256_after, state}). `legs`: one dict per job
-    that ran - id (c1..c3), kind, exit and receipt (the loaded receipt)."""
+    that ran - id (c1..c3), kind, exit and receipt (the loaded receipt), job_record (the gateway's own record of the job, when the session could read it).
+    `core_log`: parse_core_log() of the session's core_stderr.log; a session with no core log fails the checks that name it."""
     cell = CELLS[cell_key]
     frozen, tol = baseline["frozen"], baseline["tolerances"]
     cap_mb = float(tol["memory"]["vram_dedicated_peak_mb_max"])
@@ -398,10 +502,37 @@ def judge(session: dict, legs: list[dict], baseline: dict, repo_table: dict | No
               (f"cpu before {cpu['before_mean_pct']}% / during {cpu['during_mean_pct']}%" if cpu["recorded"] else f"cpu not recorded: {cpu['error'] or 'no windows'}")
               + f" | RAM available {before.get('available_mb')} -> {after.get('available_mb')} MB")
 
+    # 9. the core's own account of each job (the Z-267 and Z-268 instruments): present, ordered, and consistent with what the runner measured around the core
+    jobs = core_log or {}
+    for leg in legs:
+        r, i = leg["receipt"], leg["id"]
+        kind = leg["kind"] if leg["kind"] in EXIT_KEYS else "completion"
+        entry = jobs.get(str(r.get("job_id"))) or {}
+        ex, dev = entry.get("exit") or {}, entry.get("device") or {}
+        want = EXIT_KIND[kind]
+        absent = [k for k in EXIT_KEYS[kind] if not is_number(ex.get(k))]
+        check(f"{i}: the core's own log reports the job's exit ({want}) with its timings (the instrument is in the build the session ran)",
+              ex.get("kind") == want and not absent,
+              f"job {r.get('job_id')!r}: exit line {'present' if ex else 'absent'}, kind {ex.get('kind')!r}" + (f", missing {absent}" if ex and absent else ""))
+        rows = dev.get("timeline") or []
+        times, phases = [row["t"] for row in rows], {row["phase"] for row in rows}
+        largest = max((row["live_mb"] for row in rows), default=0.0)
+        in_order = times == sorted(times) and all(row["live_mb"] >= 0.0 for row in rows)
+        check(f"{i}: the core's own log carries the plugin's device-memory timeline (counted, at least {MIN_DEVICE_SAMPLES} samples across the phases, in time order, a peak no lower than any count)",
+              dev.get("counted") is True and not dev.get("malformed_rows") and dev.get("samples") == len(rows) and len(rows) >= MIN_DEVICE_SAMPLES
+              and {"cold_load", "denoise"} <= phases and in_order and is_number(dev.get("peak_mb")) and dev["peak_mb"] + 0.1 >= largest,
+              f"counted {dev.get('counted')!r}, samples {dev.get('samples')!r} of {len(rows)} rows ({dev.get('malformed_rows', 0)} malformed), phases {sorted(phases)}, "
+              f"in order {in_order}, peak {dev.get('peak_mb')!r} MB against a largest count of {largest:.1f} MB" + (f" | {dev['error']}" if dev.get("error") else ""))
+        consistent, why = exit_consistency(kind, ex, r.get("cancel_latency_ms"))
+        check(f"{i}: the core's exit figures add up and sit inside what the runner measured around them", consistent, why)
+
     report = {"cell": cell_key, "ticket": cell["ticket"],
               "legs": [{"id": leg["id"], "kind": leg["kind"], "job_id": leg["receipt"].get("job_id"), "receipt": leg["receipt"].get("_path"), **fx[leg["id"]],
-                        "host_memory_before": leg.get("host_memory_before"), "latent_sha256": {st: digest(leg, st) for st in STAGES}} for leg in legs]}
+                        "host_memory_before": leg.get("host_memory_before"), "latent_sha256": {st: digest(leg, st) for st in STAGES},
+                        "job_record": leg.get("job_record"), "core_exit": (jobs.get(str(leg["receipt"].get("job_id"))) or {}).get("exit"),
+                        "core_device": (jobs.get(str(leg["receipt"].get("job_id"))) or {}).get("device")} for leg in legs]}
     report["readings"] = readings(fx, baseline)
+    report["core_readings"] = core_readings(legs, jobs)
     return checks, report
 
 
@@ -426,6 +557,64 @@ def readings(fx: dict[str, dict], baseline: dict) -> dict:
             "c3_denoise_speedup_vs_legacy_warm": ratio(legacy["warm_denoise_s"], d3 / 1000.0 if is_number(d3) else None),
             "dispatch_to_started_s": {i: fx[i].get("dispatch_to_started_s") for i in ("c1", "c2", "c3") if i in fx},
             "first_job_vs_second_started_s": (round(started[0] - started[1], 2) if len(started) >= 2 and all(is_number(s) for s in started[:2]) else None)}
+
+
+def memory_reading(dev: dict, core_vram: dict) -> dict:
+    """What the core's device-memory line says about a job's shared GPU memory, read against the plugin's own count at the same instants.
+
+    Each sample carries the plugin's count of what it asked the device for (live) and, where the platform has a reader, the operating system's account of the
+    process at the same moment: what it holds on the card (local), the budget it is granted there, and what it holds in shared GPU memory. The process holds
+    `local + shared` on the GPU side; the plugin asked for `live`; the rest, the gap, is the driver's and the runtime's own (a context, kernels, vendor workspaces).
+    Between the first sample and the one where the shared figure peaks:
+
+        a rise of the shared figure with the gap unchanged is allocations the plugin asked for that the system placed in system memory (the card could not hold them);
+        a rise of the gap is memory the plugin never asked for.
+
+    The split is exact to the sampling points (every phase boundary and every denoise step), not to the runner's 5 s counters."""
+    rows = dev.get("timeline") or []
+    out = {"counted": bool(dev.get("counted")), "samples": len(rows), "plugin_peak_mb": dev.get("peak_mb"), "adapter": dev.get("adapter"), "os": False,
+           "sampled_core_peak_shared_mb": core_vram.get("peak_shared_mb"), "table": []}
+    seen = [row for row in rows if "os_shared_mb" in row]
+    if not seen:
+        return out
+    gap = lambda row: row["os_local_mb"] + row["os_shared_mb"] - row["live_mb"]  # noqa: E731
+    base = seen[0]
+    peak = max(seen, key=lambda row: row["os_shared_mb"])
+    growth = peak["os_shared_mb"] - base["os_shared_mb"]
+    gap_growth = gap(peak) - gap(base)
+    unrequested = min(max(gap_growth, 0.0), max(growth, 0.0))
+    tightest = min(seen, key=lambda row: row["os_budget_mb"] - row["os_local_mb"])
+    picked, last_phase = [], None
+    for index, row in enumerate(seen):
+        if row["phase"] != last_phase or row is peak or index == len(seen) - 1:
+            picked.append(row)
+        last_phase = row["phase"]
+    out.update(os=True, shared_base_mb=base["os_shared_mb"], shared_peak_mb=peak["os_shared_mb"], shared_peak_at={"phase": peak["phase"], "step": peak["step"], "t": peak["t"]},
+               shared_growth_mb=round(growth, 1), gap_base_mb=round(gap(base), 1), gap_peak_mb=round(gap(peak), 1), gap_growth_mb=round(gap_growth, 1),
+               placed_in_shared_mb=round(max(growth, 0.0) - unrequested, 1), never_asked_for_mb=round(unrequested, 1),
+               local_max_mb=max(row["os_local_mb"] for row in seen), budget_min_mb=min(row["os_budget_mb"] for row in seen),
+               headroom_min_mb=round(tightest["os_budget_mb"] - tightest["os_local_mb"], 1),
+               headroom_min_at={"phase": tightest["phase"], "step": tightest["step"], "t": tightest["t"]},
+               judged_spill_lower_bound_mb=round(max(0.0, peak["os_shared_mb"] - CORE_SHARED_FLOOR_MB - CORE_PINNED_BOUND_MB), 1),
+               table=[{"t": row["t"], "phase": row["phase"], "step": row["step"], "plugin_mb": row["live_mb"], "card_mb": row["os_local_mb"], "budget_mb": row["os_budget_mb"],
+                       "shared_mb": row["os_shared_mb"], "gap_mb": round(gap(row), 1)} for row in picked])
+    return out
+
+
+def core_readings(legs: list[dict], jobs: dict[str, dict]) -> dict:
+    """Per leg, what the core's own log says, set beside what the other layers measured."""
+    out = {}
+    for leg in legs:
+        r = leg["receipt"]
+        entry = jobs.get(str(r.get("job_id"))) or {}
+        ex, dev = entry.get("exit") or {}, entry.get("device") or {}
+        reading = {"kind": leg["kind"], "exit": dict(ex), "memory": memory_reading(dev, r.get("core_vram") or {})}
+        if leg["kind"] == "cancel":
+            reading["layers"] = {"runner_ms": r.get("cancel_latency_ms"), "worker_ms": (leg.get("job_record") or {}).get("cancel_latency_ms"),
+                                 "core_flag_to_seen_ms": ex.get("flag_to_seen_ms"), "core_seen_to_returned_ms": ex.get("seen_to_returned_ms"),
+                                 "core_flag_to_returned_ms": ex.get("flag_to_returned_ms"), "model_free_ms": ex.get("model_free_ms")}
+        out[leg["id"]] = reading
+    return out
 
 
 def table(report: dict) -> list[str]:
@@ -453,6 +642,45 @@ def reading_lines(rd: dict) -> list[str]:
     out.append(f"  [READ] native hybrid against it: c1 {rd['c1_end_to_end_speedup_vs_legacy_cold']}x the legacy cold wall; c3 {rd['c3_end_to_end_speedup_vs_legacy_warm']}x the legacy warm wall; "
                f"c3's denoise {rd['c3_denoise_speedup_vs_legacy_warm']}x the legacy warm denoise (a reading: the legacy figures are of another machine state)")
     out.append(f"  [READ] dispatch to started, per job: {rd['dispatch_to_started_s']} - first job minus second: {rd['first_job_vs_second_started_s']} s (Z-203 asks the first within 0.5 s of the second)")
+    return out
+
+
+def core_reading_lines(cr: dict) -> list[str]:
+    """The readings of what the core's own log says: where the cancel's time went, a completion's tail, and what the shared GPU memory is (Z-267, Z-268)."""
+    f1 = lambda v: "-" if not is_number(v) else f"{v:.1f}"  # noqa: E731
+    out: list[str] = []
+    for leg_id, rd in cr.items():
+        ex, mem = rd.get("exit") or {}, rd.get("memory") or {}
+        freed = f"the transformer's free {f1(ex.get('model_free_ms'))} ms ({f1(ex.get('model_frees'))} releases, {f1(ex.get('model_freed_mb'))} MB returned)"
+        if not ex:
+            out.append(f"  [READ] {leg_id} the core's log has no exit line for the job")
+        elif rd["kind"] == "cancel":
+            ly = rd.get("layers") or {}
+            around = (ly["runner_ms"] - ly["core_flag_to_returned_ms"]) if is_number(ly.get("runner_ms")) and is_number(ly.get("core_flag_to_returned_ms")) else None
+            out.append(f"  [READ] {leg_id} the cancel, layer by layer (ms): the runner's request -> terminal event {f1(ly.get('runner_ms'))}; the worker's own flag -> unwound {f1(ly.get('worker_ms'))}; "
+                       f"the core's flag -> its poll said yes {f1(ly.get('core_flag_to_seen_ms'))}, then -> run() returned {f1(ly.get('core_seen_to_returned_ms'))}, {f1(ly.get('core_flag_to_returned_ms'))} in all, "
+                       f"{freed} of it; what the pipes, the worker and the gateway add around the core: {f1(around)}")
+        else:
+            out.append(f"  [READ] {leg_id} the completion's tail: the end_to_end marker -> run() returned {f1(ex.get('marker_to_returned_ms'))} ms, {freed}")
+        if not mem.get("counted"):
+            out.append(f"  [READ] {leg_id} memory: the core's log has no counted device-memory timeline for the job (the plugin does not count, or the line is absent)")
+            continue
+        if not mem.get("os"):
+            out.append(f"  [READ] {leg_id} memory: the plugin counts up to {f1(mem.get('plugin_peak_mb'))} MB over {mem.get('samples')} samples; the operating system's reading is not in the line "
+                       f"(no reader on this platform or adapter); the runner's sampled core counters read a shared peak of {f1(mem.get('sampled_core_peak_shared_mb'))} MB")
+            continue
+        at, low = mem["shared_peak_at"], mem["headroom_min_at"]
+        out.append(f"  [READ] {leg_id} memory, in the core's own process (adapter {mem.get('adapter')}), the plugin's count against the operating system's at the same instants: the plugin counts up to "
+                   f"{f1(mem['plugin_peak_mb'])} MB; shared GPU memory {f1(mem['shared_base_mb'])} -> {f1(mem['shared_peak_mb'])} MB at {at['phase']} step {at['step']} (t {at['t']:.2f} s), "
+                   f"{f1(ex.get('os_shared_after_free_mb'))} MB after the transformer was freed; on the card at most {f1(mem['local_max_mb'])} MB against a budget as low as {f1(mem['budget_min_mb'])} MB "
+                   f"(the least headroom, {f1(mem['headroom_min_mb'])} MB, at {low['phase']} step {low['step']})")
+        out.append(f"  [READ] {leg_id} of the {f1(mem['shared_growth_mb'])} MB rise in shared GPU memory: {f1(mem['placed_in_shared_mb'])} MB is allocations the plugin asked for that the system placed "
+                   f"in system memory (the card could not hold them); {f1(mem['never_asked_for_mb'])} MB is memory the plugin never asked for (the process's GPU-side total moved "
+                   f"{f1(mem['gap_growth_mb'])} MB beyond the plugin's count). The worker's formula on this peak (shared - {CORE_SHARED_FLOOR_MB:.0f} floor - at most {CORE_PINNED_BOUND_MB:.0f} pinned): "
+                   f"at least {f1(mem['judged_spill_lower_bound_mb'])} MB of judged spill; the runner's 5 s counters saw a shared peak of {f1(mem.get('sampled_core_peak_shared_mb'))} MB")
+        out.append(f"           {'t_s':>7s} {'phase':<14s} {'step':>4s} {'plugin_MB':>10s} {'card_MB':>9s} {'budget_MB':>10s} {'shared_MB':>10s} {'gap_MB':>8s}")
+        for row in mem["table"]:
+            out.append(f"           {row['t']:7.2f} {row['phase']:<14s} {row['step']:>4d} {row['plugin_mb']:10.1f} {row['card_mb']:9.1f} {row['budget_mb']:10.1f} {row['shared_mb']:10.1f} {row['gap_mb']:8.1f}")
     return out
 
 
@@ -517,6 +745,39 @@ def _synthetic(root: Path, baseline: dict, repo_table: dict, prov_table: dict, p
     return session, legs
 
 
+def _synthetic_core_text(legs: list[dict], os_reading: bool = True) -> str:
+    """The core's log as a session holds it: startup lines a reader must skip, then each job's exit and device-memory lines, shaped as native/core/src/ipc_trace.cpp
+    writes them and consistent with the synthetic receipts (a cancel's share in the core, 60 ms, inside the runner's 70)."""
+    lines = ["[core] H3 sparse attention (h3_fasth3_omni): VSA, no file; the family's one mode, so 'auto' runs it",
+             "[core] GPU memory as the operating system counts it: read for adapter 'AMD Radeon RX 7900 XTX'"]
+    for leg in legs:
+        jid = leg["receipt"]["job_id"]
+        cancel = leg["kind"] == "cancel"
+        after = " os_local_after_free_mb=700.0 os_shared_after_free_mb=110.0" if os_reading else ""
+        if cancel:
+            lines.append(f"[core] job {jid} exit kind=cancelled flag_to_seen_ms=12.0 seen_to_returned_ms=48.0 flag_to_returned_ms=60.0 model_free_ms=30.0 model_frees=900 "
+                         f"model_freed_mb=9000.0{after}")
+        else:
+            lines.append(f"[core] job {jid} exit kind=completed marker_to_returned_ms=306.0 model_free_ms=301.0 model_frees=1832 model_freed_mb=15310.5{after}")
+        marks = [("setup", 0), ("cold_load", 0), ("text_encode", 0), ("denoise", 0)] + [("denoise", s) for s in range(1, 4 if cancel else 12)]
+        if not cancel:
+            marks += [("vae_decode", 11), ("audio_vocoder", 11), ("export", 11), ("end_to_end", 11)]
+        rows = []
+        for n, (phase, step) in enumerate(marks):
+            live = 0.0 if phase == "setup" else min(17000.0, 1500.0 * n)
+            row = [round(0.5 * n, 3), phase, step, live]
+            if os_reading:
+                row += [round(640.0 + live, 1), 22800.0, 44.0 if phase == "setup" else 110.0]
+            rows.append(row)
+        peak = max(row[3] for row in rows)
+        body = {"counted": True, "samples": len(rows), "peak_mb": peak, "os": os_reading}
+        if os_reading:
+            body["adapter"] = "AMD Radeon RX 7900 XTX"
+        body["timeline"] = rows
+        lines.append(f"[core] job {jid} device_memory " + json.dumps(body, separators=(",", ":")))
+    return "\n".join(lines) + "\n"
+
+
 def _sh() -> str | None:
     return shutil.which("powershell") or shutil.which("pwsh")
 
@@ -535,20 +796,24 @@ def self_test(part: str = "all") -> int:
         prov_table = load_json(prov_path) if prov_path.is_file() else {}
         prov_sha = hashlib.sha256(prov_path.read_bytes()).hexdigest() if prov_path.is_file() else ""
         clean_session, clean_legs = _synthetic(root, baseline, repo_table, prov_table, prov_sha)
+        clean_core_text = _synthetic_core_text(clean_legs)
 
         def verdict(what: str, good: bool, detail: str = "") -> None:
             nonlocal failures
             print(f"  [{'PASS' if good else 'FAIL'}] {what}" + ("" if good or not detail else f"  -- {detail}"))
             failures += 0 if good else 1
 
-        def run(what: str, expect_fail: str | None, mutate=None, session_mutate=None, repo=None, prov=None, prov_sha_override=None) -> None:
+        def run(what: str, expect_fail: str | None, mutate=None, session_mutate=None, repo=None, prov=None, prov_sha_override=None, core_mutate=None, core_text=None) -> None:
             legs, session = copy.deepcopy(clean_legs), copy.deepcopy(clean_session)
             if mutate:
                 mutate({leg["id"]: leg for leg in legs}, legs)
             if session_mutate:
                 session_mutate(session)
+            core = parse_core_log(clean_core_text if core_text is None else core_text)
+            if core_mutate:
+                core_mutate(core)
             checks, _report = judge(session, legs, baseline, repo if repo is not None else repo_table, prov if prov is not None else prov_table, [root],
-                                    prov_file_sha=prov_sha if prov_sha_override is None else prov_sha_override)
+                                    prov_file_sha=prov_sha if prov_sha_override is None else prov_sha_override, core_log=core)
             failed = [n for n, ok, _d in checks if not ok]
             good = (not failed) if expect_fail is None else any(expect_fail in n for n in failed)
             verdict(what, good, f"failed checks: {failed[:4]}")
@@ -754,8 +1019,151 @@ def self_test(part: str = "all") -> int:
         run("a job with no host RAM stamp is caught", "c2: the machine's CPU load and host RAM", lambda by, legs: rcpt(by, "c2")["conditions"].pop("host_ram"))
         run("a job whose host RAM was only read before the dispatch is caught", "c3: the machine's CPU load and host RAM", lambda by, legs: rcpt(by, "c3")["conditions"]["host_ram"].pop("after_job"))
 
+        # 9. the core's own log: the exit line, the device-memory timeline, and the layers that nest
+        def cexit(core, i):
+            return core[f"job_{i}"]["exit"]
+
+        def cdev(core, i):
+            return core[f"job_{i}"]["device"]
+
+        run("a session with no core log is caught (the instruments left no trace)", "c1: the core's own log reports the job's exit", core_mutate=lambda core: core.clear())
+        run("a job the core's log never mentions is caught", "c2: the core's own log reports the job's exit", core_mutate=lambda core: core.pop("job_c2"))
+        run("an exit line of the wrong kind is caught", "c2: the core's own log reports the job's exit", core_mutate=lambda core: cexit(core, "c2").update(kind="completed"))
+        run("a completion the core says was cancelled is caught", "c1: the core's own log reports the job's exit", core_mutate=lambda core: cexit(core, "c1").update(kind="cancelled"))
+        run("a completion's exit line without its tail is caught", "c3: the core's own log reports the job's exit", core_mutate=lambda core: cexit(core, "c3").pop("marker_to_returned_ms"))
+        run("an exit line without the transformer's free is caught", "c1: the core's own log reports the job's exit", core_mutate=lambda core: cexit(core, "c1").pop("model_free_ms"))
+        run("a cancel's exit line without the poll's split is caught", "c2: the core's own log reports the job's exit", core_mutate=lambda core: cexit(core, "c2").pop("flag_to_seen_ms"))
+        run("a cancel's exit line without the unwind is caught", "c2: the core's own log reports the job's exit", core_mutate=lambda core: cexit(core, "c2").pop("seen_to_returned_ms"))
+        run("an exit figure that is not a number is caught", "c3: the core's own log reports the job's exit", core_mutate=lambda core: cexit(core, "c3").update(model_frees=None))
+        run("a job with no device-memory line is caught", "c1: the core's own log carries the plugin's device-memory timeline", core_mutate=lambda core: core["job_c1"].pop("device"))
+        run("a plugin that did not count is caught", "c2: the core's own log carries the plugin's device-memory timeline", core_mutate=lambda core: core["job_c2"].update(device={"counted": False}))
+        run("a timeline of too few samples is caught", "c3: the core's own log carries the plugin's device-memory timeline",
+            core_mutate=lambda core: cdev(core, "c3").update(timeline=cdev(core, "c3")["timeline"][:5], samples=5))
+        run("a sample count the timeline does not have is caught", "c1: the core's own log carries the plugin's device-memory timeline", core_mutate=lambda core: cdev(core, "c1").update(samples=3))
+        run("a timeline whose times run backwards is caught", "c1: the core's own log carries the plugin's device-memory timeline",
+            core_mutate=lambda core: cdev(core, "c1")["timeline"][4].update(t=0.1))
+        run("a timeline with no denoise is caught", "c2: the core's own log carries the plugin's device-memory timeline",
+            core_mutate=lambda core: [row.update(phase="export") for row in cdev(core, "c2")["timeline"] if row["phase"] == "denoise"])
+        run("a timeline with no cold load is caught", "c3: the core's own log carries the plugin's device-memory timeline",
+            core_mutate=lambda core: [row.update(phase="export") for row in cdev(core, "c3")["timeline"] if row["phase"] == "cold_load"])
+        run("a peak below a count the timeline holds is caught", "c1: the core's own log carries the plugin's device-memory timeline", core_mutate=lambda core: cdev(core, "c1").update(peak_mb=100.0))
+        run("a peak the line does not carry is caught", "c3: the core's own log carries the plugin's device-memory timeline", core_mutate=lambda core: cdev(core, "c3").pop("peak_mb"))
+        run("a count below zero is caught", "c2: the core's own log carries the plugin's device-memory timeline", core_mutate=lambda core: cdev(core, "c2")["timeline"][3].update(live_mb=-5.0))
+        run("rows the reader could not read are caught", "c1: the core's own log carries the plugin's device-memory timeline", core_mutate=lambda core: cdev(core, "c1").update(malformed_rows=2))
+        run("a cancel whose split does not add up is caught", "c2: the core's exit figures add up", core_mutate=lambda core: cexit(core, "c2").update(flag_to_returned_ms=200.0))
+        run("a cancel whose split is half a millisecond off is caught", "c2: the core's exit figures add up", core_mutate=lambda core: cexit(core, "c2").update(flag_to_returned_ms=60.5))
+        run("a cancel whose split is off by what one printed decimal rounds to passes", None, core_mutate=lambda core: cexit(core, "c2").update(flag_to_returned_ms=60.1))
+        run("a core that says it took longer than the runner saw is caught", "c2: the core's exit figures add up",
+            core_mutate=lambda core: cexit(core, "c2").update(seen_to_returned_ms=288.0, flag_to_returned_ms=300.0, model_free_ms=30.0))
+        run("a free longer than the unwind it is part of is caught", "c2: the core's exit figures add up", core_mutate=lambda core: cexit(core, "c2").update(model_free_ms=55.0))
+        run("a free longer than the tail it is part of is caught", "c1: the core's exit figures add up", core_mutate=lambda core: cexit(core, "c1").update(model_free_ms=420.0))
+        run("a cancel whose runner latency is not on the receipt cannot be nested and is caught", "c2: the core's exit figures add up", lambda by, legs: rcpt(by, "c2").pop("cancel_latency_ms"))
+        run("a core log of a session with other job ids is caught", "c1: the core's own log reports the job's exit",
+            core_mutate=lambda core: [core.update({k + "_other": core.pop(k)}) for k in list(core)])
+        run("a core that says the cancel took exactly what the runner saw passes (the layers may touch)", None, core_mutate=lambda core: cexit(core, "c2").update(
+            flag_to_seen_ms=20.0, seen_to_returned_ms=51.0, flag_to_returned_ms=71.0, model_free_ms=31.0))
+        run("a log with the platform's own reading missing passes (the system may not answer)", None, core_text=_synthetic_core_text(clean_legs, os_reading=False))
+
+        # the reader of the log, on the literals the core's own test spells (native/tests/core/ipc_trace_test.cpp), on junk, and on the lines the clean log holds
+        trace_test = ROOT / "native" / "tests" / "core" / "ipc_trace_test.cpp"
+        trace_text = trace_test.read_text(encoding="utf-8", errors="replace") if trace_test.is_file() else ""
+
+        def literal(name: str) -> str:
+            m = re.search(name + r'\s*=\s*"((?:[^"\\]|\\.)*)"', trace_text)
+            return m.group(1).replace('\\"', '"').replace("\\\\", "\\") if m else ""
+
+        golden_exit, golden_device = literal("kGoldenExit"), literal("kGoldenDevice")
+        verdict("the core's own test spells one exit line and one device-memory line as literals this reader can find", bool(golden_exit) and bool(golden_device), f"{trace_test} has no kGoldenExit / kGoldenDevice")
+        parsed = parse_core_log("[core] " + golden_exit + "\n[core] " + golden_device + "\n")
+        gx, gd = (parsed.get("abc123") or {}).get("exit") or {}, (parsed.get("abc123") or {}).get("device") or {}
+        verdict("the reader parses the core's own exit literal: the kind, every figure as a number, the system's reading after the free",
+                gx.get("kind") == "cancelled" and gx.get("flag_to_seen_ms") == 12.0 and gx.get("seen_to_returned_ms") == 508.0 and gx.get("flag_to_returned_ms") == 520.0
+                and gx.get("model_free_ms") == 301.0 and gx.get("model_frees") == 1832.0 and gx.get("model_freed_mb") == 15310.5
+                and gx.get("os_local_after_free_mb") == 1210.5 and gx.get("os_shared_after_free_mb") == 1180.3, f"{gx!r}")
+        verdict("the reader parses the core's own device-memory literal: counted, the samples, the peak, the adapter, and every row with the system's three figures in their places",
+                gd.get("counted") is True and gd.get("samples") == 3 and gd.get("peak_mb") == 17890.2 and gd.get("os") is True and gd.get("adapter") == "AMD Radeon RX 7900 XTX"
+                and len(gd.get("timeline") or []) == 3 and gd["timeline"][1] == {"t": 12.5, "phase": "denoise", "step": 3, "live_mb": 17000.0, "os_local_mb": 17512.4,
+                                                                                    "os_budget_mb": 22700.5, "os_shared_mb": 700.0}
+                and gd["timeline"][2]["os_shared_mb"] == 1252.3 and not gd.get("malformed_rows"), f"{gd!r}")
+        verdict("the reader parses the core's exit literal through the judge's own consistency rule (a cancel of 520 ms in the core is longer than a runner that saw 479)",
+                not exit_consistency("cancel", gx, 479.0)[0] and exit_consistency("cancel", gx, 530.0)[0], f"{exit_consistency('cancel', gx, 479.0)} {exit_consistency('cancel', gx, 530.0)}")
+        junk = parse_core_log("garbage\n[core] H3 sparse attention: no Veda predictor\n[core] job x exit kind=failed\n[core] job y device_memory {not json\n[core] job z device_memory [1,2]\n"
+                              "[core] job w device_memory {\"counted\":false}\n[core] job v device_memory {\"counted\":true,\"timeline\":[[1,\"a\",0],[2,\"b\",0,5],\"x\"]}\n")
+        verdict("the reader ignores lines that are not job lines, reads a bare exit line, and says what is wrong with a device line rather than guessing",
+                set(junk) == {"x", "y", "z", "w", "v"} and junk["x"]["exit"] == {"kind": "failed"} and "error" in junk["y"]["device"] and "error" in junk["z"]["device"]
+                and junk["w"]["device"] == {"counted": False} and junk["v"]["device"]["malformed_rows"] == 2 and junk["v"]["device"]["timeline"] == [{"t": 2.0, "phase": "b", "step": 0, "live_mb": 5.0}],
+                json.dumps(junk)[:400])
+        clean_parsed = parse_core_log(clean_core_text)
+        verdict("the clean synthetic log parses into one exit line and one device line per job, the three job ids the receipts carry",
+                set(clean_parsed) == {"job_c1", "job_c2", "job_c3"} and all("exit" in v and v["device"].get("counted") for v in clean_parsed.values()), str(sorted(clean_parsed)))
+
+        # the readings: where the shared memory came from, told from the same instants of the plugin's count and the system's
+        def timeline(rows):
+            return {"counted": True, "samples": len(rows), "peak_mb": max(r[3] for r in rows), "os": True, "adapter": "A", "malformed_rows": 0,
+                    "timeline": [{"t": r[0], "phase": r[1], "step": r[2], "live_mb": r[3], "os_local_mb": r[4], "os_budget_mb": r[5], "os_shared_mb": r[6]} for r in rows]}
+
+        # the card could not hold what the plugin asked for: the card's share stops at 16,500 MB, the rest is placed in system memory, the process's GPU-side total
+        # beyond the plugin's count (the gap) stays at its 684 MB
+        spill = memory_reading(timeline([(0.0, "setup", 0, 0.0, 640.0, 22800.0, 44.0), (9.0, "denoise", 4, 12000.0, 12640.0, 22800.0, 44.0),
+                                         (20.0, "denoise", 11, 17500.0, 16500.0, 16600.0, 1684.0), (30.0, "vae_decode", 11, 17500.0, 16500.0, 16600.0, 1500.0)]), {"peak_shared_mb": 1300.0})
+        verdict("a shared rise with the gap unchanged is read as allocations the card could not hold (1,640 MB placed in system memory, none the plugin never asked for)",
+                spill["os"] and spill["shared_growth_mb"] == 1640.0 and spill["placed_in_shared_mb"] == 1640.0 and spill["never_asked_for_mb"] == 0.0 and spill["gap_growth_mb"] == 0.0
+                and spill["shared_peak_at"]["phase"] == "denoise" and spill["shared_peak_at"]["step"] == 11 and spill["headroom_min_mb"] == 100.0, json.dumps(spill)[:420])
+        # the card holds everything the plugin asked for and the driver took 1,156 MB of shared memory on top
+        vendor = memory_reading(timeline([(0.0, "setup", 0, 0.0, 640.0, 22800.0, 44.0), (9.0, "denoise", 4, 12000.0, 12640.0, 22800.0, 44.0),
+                                          (20.0, "denoise", 11, 17500.0, 18140.0, 22800.0, 1200.0)]), {})
+        verdict("a shared rise with the gap growing by as much is read as memory the plugin never asked for (1,156 MB), none placed by the system",
+                vendor["shared_growth_mb"] == 1156.0 and vendor["placed_in_shared_mb"] == 0.0 and vendor["never_asked_for_mb"] == 1156.0 and vendor["gap_growth_mb"] == 1156.0
+                and vendor["headroom_min_mb"] == 4660.0, json.dumps(vendor)[:420])
+        # a gap that fell while shared rose: the whole rise is placement, and never more than the rise
+        fell = memory_reading(timeline([(0.0, "setup", 0, 0.0, 640.0, 22800.0, 44.0), (20.0, "denoise", 11, 17500.0, 15000.0, 15100.0, 1000.0)]), {})
+        verdict("a gap that fell while shared rose is read as placement, the whole rise and no more",
+                fell["placed_in_shared_mb"] == fell["shared_growth_mb"] == 956.0 and fell["never_asked_for_mb"] == 0.0 and fell["gap_growth_mb"] < 0.0, json.dumps(fell)[:300])
+        # a gap that grew by more than the shared figure did (the card's own share grew with it): what the plugin never asked for is at most the shared rise
+        beyond = memory_reading(timeline([(0.0, "setup", 0, 0.0, 640.0, 22800.0, 44.0), (20.0, "denoise", 11, 1000.0, 5000.0, 22800.0, 100.0)]), {})
+        verdict("a gap that grew by more than the shared figure is read as the shared rise at most: 56 MB never asked for, none placed",
+                beyond["shared_growth_mb"] == 56.0 and beyond["gap_growth_mb"] == 3416.0 and beyond["never_asked_for_mb"] == 56.0 and beyond["placed_in_shared_mb"] == 0.0,
+                json.dumps(beyond)[:300])
+        flat = memory_reading(timeline([(0.0, "setup", 0, 0.0, 640.0, 22800.0, 44.0), (20.0, "denoise", 11, 17500.0, 18140.0, 22800.0, 44.0)]), {})
+        verdict("a shared figure that never rose is read as no rise: nothing placed, nothing unrequested",
+                flat["shared_growth_mb"] == 0.0 and flat["placed_in_shared_mb"] == 0.0 and flat["never_asked_for_mb"] == 0.0 and flat["judged_spill_lower_bound_mb"] == 0.0, json.dumps(flat)[:300])
+        verdict("the lower bound on the judged spill is the shared peak less the floor and the most the core's staging can pin",
+                spill["judged_spill_lower_bound_mb"] == round(1684.0 - CORE_SHARED_FLOOR_MB - CORE_PINNED_BOUND_MB, 1), str(spill["judged_spill_lower_bound_mb"]))
+        bare = memory_reading({"counted": True, "timeline": [{"t": 0.0, "phase": "setup", "step": 0, "live_mb": 0.0}], "peak_mb": 0.0}, {"peak_shared_mb": 93.7})
+        verdict("a timeline without the system's reading says so and carries the runner's own sampled peak instead", bare["os"] is False and bare["sampled_core_peak_shared_mb"] == 93.7)
+        tight = memory_reading(timeline([(0.0, "setup", 0, 0.0, 640.0, 22800.0, 44.0), (5.0, "cold_load", 0, 9000.0, 9640.0, 22800.0, 44.0), (9.0, "denoise", 1, 12000.0, 12640.0, 22800.0, 44.0),
+                                         (10.0, "denoise", 2, 12000.0, 12640.0, 22800.0, 70.0), (11.0, "denoise", 3, 12000.0, 12640.0, 22800.0, 50.0),
+                                         (20.0, "vae_decode", 11, 17500.0, 22700.0, 22800.0, 60.0), (21.0, "vae_decode", 12, 17500.0, 22700.0, 22800.0, 40.0)]), {})
+        verdict("the table of a reading lists the first sample of each phase, the shared peak and the last sample, once each (the peak and the last even in the middle of a phase), "
+                "and names the first sample where the headroom was least",
+                [(row["phase"], row["step"]) for row in tight["table"]] == [("setup", 0), ("cold_load", 0), ("denoise", 1), ("denoise", 2), ("vae_decode", 11), ("vae_decode", 12)]
+                and tight["headroom_min_mb"] == 100.0 and tight["headroom_min_at"] == {"phase": "vae_decode", "step": 11, "t": 20.0}
+                and tight["shared_peak_at"] == {"phase": "denoise", "step": 2, "t": 10.0}, json.dumps(tight["table"])[:300])
+        clean_report = core_readings(copy.deepcopy(clean_legs), clean_parsed)
+        text_lines = "\n".join(core_reading_lines(clean_report))
+        verdict("the reading lines say, per leg, the cancel layer by layer, each completion's tail and the memory in the core's own process",
+                "c2 the cancel, layer by layer" in text_lines and "c1 the completion's tail" in text_lines and "c3 the completion's tail" in text_lines
+                and "c1 memory, in the core's own process (adapter AMD Radeon RX 7900 XTX)" in text_lines and "the transformer's free 30.0 ms (900.0 releases, 9000.0 MB returned)" in text_lines
+                and "what the pipes, the worker and the gateway add around the core: 10.0" in text_lines
+                and "c1 of the 66.0 MB rise in shared GPU memory: 0.0 MB is allocations the plugin asked for that the system placed in system memory" in text_lines
+                and "66.0 MB is memory the plugin never asked for" in text_lines, text_lines[:600])
+        verdict("a cancel's layers carry the worker's own latency when the session read the gateway's record of the job",
+                "the worker's own flag -> unwound 66.5" in "\n".join(core_reading_lines(core_readings([{**leg, "job_record": {"cancel_latency_ms": 66.5}} if leg["kind"] == "cancel" else leg
+                                                                                                            for leg in copy.deepcopy(clean_legs)], clean_parsed))))
+        verdict("a leg the core's log does not mention is read as missing, not as zeros",
+                "c1 the core's log has no exit line for the job" in "\n".join(core_reading_lines(core_readings(copy.deepcopy(clean_legs), {}))))
+        bare_lines = "\n".join(core_reading_lines(core_readings(copy.deepcopy(clean_legs), parse_core_log(_synthetic_core_text(clean_legs, os_reading=False)))))
+        none_lines = "\n".join(core_reading_lines(core_readings(copy.deepcopy(clean_legs), {k: {**v, "device": {"counted": False}} for k, v in clean_parsed.items()})))
+        verdict("a reading says when the system's own figure is not in the line (the plugin's count and the runner's sampled peak instead) and when the plugin did not count at all",
+                "c1 memory: the plugin counts up to" in bare_lines and "the operating system's reading is not in the line" in bare_lines and "in the core's own process" not in bare_lines
+                and "read a shared peak of 93.7 MB" in bare_lines
+                and "c1 memory: the core's log has no counted device-memory timeline for the job" in none_lines and "in the core's own process" not in none_lines, bare_lines[:300] + none_lines[:300])
+
         # the report: it carries every leg and the readings
-        _checks, report = judge(copy.deepcopy(clean_session), copy.deepcopy(clean_legs), baseline, repo_table, prov_table, [root], prov_file_sha=prov_sha)
+        _checks, report = judge(copy.deepcopy(clean_session), copy.deepcopy(clean_legs), baseline, repo_table, prov_table, [root], prov_file_sha=prov_sha, core_log=parse_core_log(clean_core_text))
+        verdict("the report carries each leg's exit line and device-memory timeline and the readings of the core's own log",
+                all(j["core_exit"] and j["core_device"] for j in report["legs"]) and set(report["core_readings"]) == {"c1", "c2", "c3"}
+                and ((report["core_readings"].get("c2") or {}).get("layers") or {}).get("core_flag_to_returned_ms") == 60.0, json.dumps(report["core_readings"].get("c2"))[:300])
         verdict("the report lists the three legs with their latents and the readings against the legacy route",
                 [j["id"] for j in report["legs"]] == ["c1", "c2", "c3"] and report["readings"]["legacy"]["cold_end_to_end_s"] == 103.08
                 and report["readings"]["c1_end_to_end_speedup_vs_legacy_cold"] is not None and all(report["legs"][0]["latent_sha256"].values()),
@@ -801,7 +1209,8 @@ def self_test(part: str = "all") -> int:
                     (root / rel).parent.mkdir(parents=True, exist_ok=True)
                     (root / rel).write_text(json.dumps(receipt), encoding="utf-8")
                 records.append({"id": leg["id"], "kind": leg["kind"], "tag": f"{tag}_{leg['id']}", "receipt": str(rel).replace("\\", "/"), "runlog": "x.log", "exit": leg["exit"],
-                                "host_memory_before": leg["host_memory_before"]})
+                                "host_memory_before": leg["host_memory_before"],
+                                "job_record": ({"job_id": receipt.get("job_id"), "status": "cancelled", "cancel_latency_ms": 66.5} if leg["kind"] == "cancel" else None)})
             session["routes"]["provisional_file"] = "native_routes.provisional.json"
             return session, records
 
@@ -816,12 +1225,19 @@ def self_test(part: str = "all") -> int:
             legs_json.write_text(json.dumps({**session, "ticket": "Z-251", "run_root": str(root), "legs": records}), encoding="utf-8")
             return judge_command(tag, legs_json)
 
+        (sess_dir / "core_stderr.log").write_text(clean_core_text, encoding="utf-8")
         proc, files = command("cmd_clean")
         written = load_json(files[0]) if len(files) == 1 else {}
         verdict("the command reads a session record and its receipts, judges them, prints PASS, exits 0 and writes the check's own receipt (..._z251_cell_check_pass.json)",
                 proc.returncode == 0 and "[VERDICT: PASS]" in proc.stdout and len(files) == 1 and files[0].name.endswith("_z251_cell_check_pass.json")
                 and written.get("verdict") == "PASS" and [j["id"] for j in written.get("legs", [])] == ["c1", "c2", "c3"],
                 f"exit {proc.returncode}: {proc.stdout[-300:]!r} {proc.stderr[-200:]!r} files {[f.name for f in files]}")
+        verdict("the command reads the core's log next to the session record, prints what it says (the cancel's layers, the tail, the memory) and keeps it in its receipt",
+                "[READ] c2 the cancel, layer by layer" in proc.stdout and "[READ] c1 the completion's tail" in proc.stdout and "[READ] c3 memory, in the core's own process" in proc.stdout
+                and set(written.get("core_readings") or {}) == {"c1", "c2", "c3"} and (written.get("core_log") or {}).get("present") is True
+                and (written.get("core_log") or {}).get("jobs") == ["job_c1", "job_c2", "job_c3"]
+                and "the worker's own flag -> unwound 66.5" in proc.stdout and ((written.get("legs") or [{}, {}])[1].get("job_record") or {}).get("cancel_latency_ms") == 66.5,
+                f"{proc.stdout[-400:]!r} {json.dumps(written.get('core_log'))}")
         proc, files = command("cmd_slow_cancel", leg_mod=lambda by: by["c2"]["receipt"].update(cancel_latency_ms=300.0))
         written = load_json(files[0]) if len(files) == 1 else {}
         verdict("the command exits 1, prints FAIL and writes a fail receipt for a session with a red check",
@@ -831,6 +1247,18 @@ def self_test(part: str = "all") -> int:
         proc, files = command("cmd_no_receipt", drop_receipt="c1")
         verdict("the command exits 1 and names the leg when a receipt the session names is not there",
                 proc.returncode == 1 and "no receipt" in proc.stdout and "c1" in proc.stdout and not files, f"exit {proc.returncode}: {proc.stdout[-200:]!r}")
+
+        # a session whose core wrote no log (the file is not next to legs.json) fails the checks that name it
+        bare_dir = root / "session_nocore"
+        bare_dir.mkdir()
+        shutil.copyfile(prov_path, bare_dir / "native_routes.provisional.json")
+        bare_session, bare_records = prepare("cmd_nocore")
+        (bare_dir / "legs.json").write_text(json.dumps({**bare_session, "ticket": "Z-251", "run_root": str(root), "legs": bare_records}), encoding="utf-8")
+        proc, files = judge_command("cmd_nocore", bare_dir / "legs.json")
+        written = load_json(files[0]) if len(files) == 1 else {}
+        verdict("the command fails a session that has no core log, names the missing exit line of every job and records that the log is absent",
+                proc.returncode == 1 and "[VERDICT: FAIL]" in proc.stdout and all(f"[FAIL] {i}: the core's own log reports the job's exit" in proc.stdout for i in ("c1", "c2", "c3"))
+                and (written.get("core_log") or {}).get("present") is False, f"exit {proc.returncode}: {proc.stdout[-300:]!r}")
 
         core_src = ROOT / "native" / "core" / "src" / "ipc_engine.cpp"
         verdict("the rule the judge rounds to is the one the core states in its own source (ipc_engine.cpp refuses a width or height that is not a nonzero multiple of 64)",
@@ -907,6 +1335,10 @@ def self_test(part: str = "all") -> int:
                 code.count("Clear-ZethusEnv") >= 2 and all(n in code for n in ("ZETHUS_FORCE_ROUTE", "ZETHUS_TEXT_CACHE", "ZETHUS_NATIVE_RESIDENT_BUDGET_MB")))
         verdict("the session reads the host memory before each job's runner and records it in the leg as host_memory_before",
                 "$memBefore = Get-HostMemory" in code and "host_memory_before = $memBefore" in code and 0 <= code.find("$memBefore = Get-HostMemory") < code.find("$legExit = Invoke-Runner"))
+        verdict("the session reads the gateway's own record of each job after its runner and before the next leg, and keeps it in the leg as job_record "
+                "(the worker's cancel latency is nowhere else, and it is the layer between the runner's figure and the core's)",
+                "function Get-JobRecord" in code and 0 <= code.find("$legExit = Invoke-Runner") < code.find("$jobRecord = Get-JobRecord $receipt") < code.find("Start-Sleep -Seconds $GapSec")
+                and "job_record = $jobRecord" in code and "/api/v1/jobs/$jobId" in code, "the leg loop does not read the job record")
         continue_rule = re.search(r"(?s)if \(\$legExit -ne 0 -or -not \$receipt\) \{\r?\n\s*\$failed = \$true\r?\n.*?"
                                   r"if \(\$job\.kind -eq 'cancel' -and \$receipt -and -not \$core\.HasExited\) \{ \"[^\"]*going on to the repeat[^\"]*\" \}\r?\n\s*"
                                   r"else \{ \"the runner did not end well[^\"]*\"; break \}\r?\n\s*\}", code)
@@ -1011,9 +1443,49 @@ def self_test(part: str = "all") -> int:
                         and written.get("allow_stale_core") is False and written.get("shim_lines") == 0 and written.get("core_pid") == session["core_pid"]
                         and written.get("zethus_env_cleared") == ["ZETHUS_X"] and len(written.get("legs", [])) == 3 and written.get("head") == session["head"],
                         f"exit {made_json.returncode} {made_json.stderr[-300:]!r} {json.dumps(written)[:300]}")
+                (log_dir / "core_stderr.log").write_text(clean_core_text, encoding="utf-8")
                 proc, files = judge_command("cmd_ps", legs_path)
                 verdict("the judge passes the record the script's own statement wrote (PowerShell's JSON, read by the command)",
                         proc.returncode == 0 and "[VERDICT: PASS]" in proc.stdout and len(files) == 1, f"exit {proc.returncode}: {proc.stdout[-400:]!r} {proc.stderr[-200:]!r}")
+            job_fn = re.search(r"(?s)function Get-JobRecord.*?\r?\n\}\r?\n", text)
+            if job_fn is None:
+                verdict("Get-JobRecord is defined in the script", False)
+            else:
+                import http.server
+                import threading
+
+                class JobHandler(http.server.BaseHTTPRequestHandler):
+                    def do_GET(self):                                   # a gateway that knows one job
+                        known = self.path == "/api/v1/jobs/job_c2"
+                        body = json.dumps({"job_id": "job_c2", "status": "cancelled", "event": "job_cancelled", "cancel_latency_ms": 66.5, "ts": 1.5,
+                                           "result": {"x": "y" * 50}} if known else {"detail": "unknown job_id"}).encode()
+                        self.send_response(200 if known else 404)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+
+                    def log_message(self, *_args):
+                        pass
+
+                gateway = http.server.ThreadingHTTPServer(("127.0.0.1", 0), JobHandler)
+                threading.Thread(target=gateway.serve_forever, daemon=True).start()
+                try:
+                    for name, doc in (("rec_known", {"job_id": "job_c2"}), ("rec_unknown", {"job_id": "job_zzz"}), ("rec_nojob", {"verdict": "FAIL"})):
+                        (root / f"{name}.json").write_text(json.dumps(doc), encoding="utf-8")
+                    port = gateway.server_address[1]
+                    probe = run_ps(f"$root = '{root}'\n" + job_fn.group(0)
+                                   + f"$a = Get-JobRecord '{root / 'rec_known.json'}' {port}\n$b = Get-JobRecord 'rec_known.json' {port}\n"
+                                   + f"$c = Get-JobRecord '{root / 'rec_unknown.json'}' {port}\n$d = Get-JobRecord '{root / 'rec_nojob.json'}' {port}\n"
+                                   + f"$e = Get-JobRecord '{root / 'absent.json'}' {port}\n$f = Get-JobRecord '{root / 'rec_known.json'}' 1\n"
+                                   + "foreach ($r in @($a, $b, $c, $d, $e, $f)) { if ($null -eq $r) { 'null' } else { ConvertTo-Json -Compress -InputObject $r } }\n", "probe_job_record.ps1")
+                    got = [ln.strip() for ln in probe.stdout.strip().splitlines()]
+                    want = {"job_id": "job_c2", "status": "cancelled", "event": "job_cancelled", "cancel_latency_ms": 66.5, "ts": 1.5, "error": None}
+                    verdict("Get-JobRecord, run as written against a gateway, returns the job's status, event and cancel latency by the id its receipt names (a path relative to $root too), "
+                            "and nothing for an unknown job, a receipt without a job id, a missing receipt or a gateway that is not there",
+                            len(got) == 6 and json.loads(got[0]) == want and json.loads(got[1]) == want and got[2:] == ["null"] * 4, f"{got!r} {probe.stderr[-200:]!r}")
+                finally:
+                    gateway.shutdown()
             memory = re.search(r"(?s)function Get-HostMemory \{.*?\r?\n\}\r?\n", text)
             if memory is None:
                 verdict("Get-HostMemory is defined in the script", False)
@@ -1079,10 +1551,13 @@ def main() -> int:
             return 1
         receipt = load_json(receipt_path)
         receipt["_path"] = str(receipt_path)
-        legs.append({"id": leg["id"], "kind": leg["kind"], "exit": leg.get("exit"), "receipt": receipt, "host_memory_before": leg.get("host_memory_before")})
+        legs.append({"id": leg["id"], "kind": leg["kind"], "exit": leg.get("exit"), "receipt": receipt, "host_memory_before": leg.get("host_memory_before"),
+                     "job_record": leg.get("job_record")})
     baseline = load_json(run_root / cell["baseline"])
     routes = doc.get("routes") or {}
     session_dir = args.legs.resolve().parent
+    core_log_file = session_dir / "core_stderr.log"
+    core_log = parse_core_log(core_log_file.read_text(encoding="utf-8", errors="replace")) if core_log_file.is_file() else {}
     repo_table = load_json(run_root / "backend" / "app" / "engine" / "ipc" / "native_routes.json")
     prov_file = session_dir / str(routes.get("provisional_file") or "native_routes.provisional.json")
     prov_table = load_json(prov_file) if prov_file.is_file() else None
@@ -1090,7 +1565,8 @@ def main() -> int:
     session = {k: doc.get(k) for k in ("cell", "tag", "head", "dirty_files", "core_pid", "core_alive_at_end", "core_freshness_exit", "allow_stale_core",
                                        "code_changed_during", "shim_lines", "cancel_at", "routes", "geometry")}
     roots = list(args.root) + [run_root, ROOT] + [Path(leg["receipt"]["_path"]).resolve().parents[2] for leg in legs]
-    checks, report = judge(session, legs, baseline, repo_table, prov_table, roots, cell_key, prov_file_sha=prov_sha)
+    checks, report = judge(session, legs, baseline, repo_table, prov_table, roots, cell_key, prov_file_sha=prov_sha, core_log=core_log)
+    report["core_log"] = {"file": str(core_log_file), "present": core_log_file.is_file(), "jobs": sorted(core_log)}
     print()
     for name, ok, detail in checks:
         print(f"  [{'PASS' if ok else 'FAIL'}] {name}" + (f"  -- {detail}" if detail else ""))
@@ -1099,6 +1575,8 @@ def main() -> int:
         print(line)
     print()
     for line in reading_lines(report["readings"]):
+        print(line)
+    for line in core_reading_lines(report["core_readings"]):
         print(line)
     ok = all(ok for _n, ok, _d in checks)
     report.update({"schema": "zethus.cell-check/1", "created": datetime.now().isoformat(timespec="seconds"), "session": {**session, "tag": doc.get("tag")},

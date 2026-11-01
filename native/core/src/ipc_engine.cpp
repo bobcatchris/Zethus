@@ -12,6 +12,7 @@
 #include <system_error>
 
 #include "zethus/core/ipc/adapters.hpp"
+#include "zethus/core/ipc/trace.hpp"
 #include "zethus/core/ltx25_pipeline.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/models/adapter_binding.hpp"
@@ -1072,6 +1073,10 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
   const GenerateSpec& spec = job->spec;
   const auto begun = Clock::now();
   const auto wall = [&] { return rounded(seconds_of(Clock::now() - begun), 1000.0); };
+  // One line for a reader of the core's log (ipc/trace.hpp); nothing when the core runs quiet.
+  const auto note = [this](const std::string& line) {
+    if (config_.log) config_.log(line);
+  };
 
   const models::Manifest* manifest = nullptr;
   for (const models::Manifest& m : config_.manifests) {
@@ -1213,8 +1218,21 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
 
   std::uint32_t current_step = 0;
   std::uint32_t current_pass = 1;
+  // Z-267, Z-268: what this job says about its own end and about the device's memory, written to the core's log when run() returns.
+  JobTrace trace(job->id);
+  // The operating system's account of this process's GPU memory, read at the same moment as the plugin's count (os_gpu_memory.hpp): the other half of
+  // the ledger, so that the shared figure the guard reads can be told from the allocations the plugin made.
+  const auto os_reading = [&]() -> std::optional<OsGpuMemory> {
+    return config_.gpu_memory ? config_.gpu_memory->read() : std::nullopt;
+  };
+  if (config_.gpu_memory) trace.adapter(config_.gpu_memory->adapter());
   ltx25::PipelineCallbacks callbacks;
-  callbacks.phase = [&](const char* name) { publish_progress(current_step, current_pass, name, std::nullopt); };
+  callbacks.phase = [&](const char* name) {
+    trace.phase(name, Clock::now());
+    publish_progress(current_step, current_pass, name, std::nullopt);
+  };
+  callbacks.device_memory = [&](const ltx25::DeviceMemorySample& sample) { trace.device_sample(sample, os_reading()); };
+  callbacks.exit = [&](const ltx25::PipelineExit& exit) { trace.exited(exit, os_reading()); };
   callbacks.step = [&](std::uint32_t step, std::uint32_t, std::uint32_t pass_no, double seconds) {
     current_step = step;
     current_pass = pass_no;
@@ -1238,9 +1256,21 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
     event.body = std::move(sample);
     publish(job->owner, std::move(event));
   };
-  callbacks.cancelled = [&] { return cancelled_at().has_value(); };
+  callbacks.cancelled = [&] {
+    const bool raised = cancelled_at().has_value();
+    if (raised) trace.cancel_seen(Clock::now());
+    return raised;
+  };
 
   Result<ltx25::PipelineResult> done = runner->run(pjob, callbacks);
+  {
+    // Before anything else is done with the outcome: run() has returned, so the transformer is already freed and the clock below is the exit's.
+    const Clock::time_point returned = Clock::now();
+    const bool was_cancelled = !done && done.error().code == Errc::Cancelled;
+    note(trace.exit_line(done ? "completed" : (was_cancelled ? "cancelled" : "failed"), returned,
+                         was_cancelled ? cancelled_at() : std::nullopt));
+    note(trace.device_line());
+  }
   if (!done) {
     if (done.error().code == Errc::Cancelled) {
       const std::optional<Clock::time_point> flagged = cancelled_at();

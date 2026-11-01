@@ -89,13 +89,18 @@ add_library(zethus_ipc STATIC
     src/ipc_channel.cpp
     src/ipc_adapters.cpp
     src/ipc_engine.cpp
+    src/ipc_trace.cpp
+    src/os_gpu_memory.cpp
     src/ipc_server.cpp)
 # The transport is the one platform-specific part: named pipes on Windows, a stub that says so elsewhere. Every
 # rule of the protocol above it is portable and is tested on every platform against in-memory streams.
+# The same split holds for the operating system's account of the process's GPU memory (os_gpu_memory.hpp): DXGI's
+# per-process accounting on Windows, no reader elsewhere.
 if(WIN32)
-  target_sources(zethus_ipc PRIVATE src/ipc_pipe_win32.cpp)
+  target_sources(zethus_ipc PRIVATE src/ipc_pipe_win32.cpp src/os_gpu_memory_win32.cpp)
+  target_link_libraries(zethus_ipc PUBLIC dxgi)
 else()
-  target_sources(zethus_ipc PRIVATE src/ipc_pipe_stub.cpp)
+  target_sources(zethus_ipc PRIVATE src/ipc_pipe_stub.cpp src/os_gpu_memory_stub.cpp)
 endif()
 target_include_directories(zethus_ipc PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(zethus_ipc PUBLIC zethus_backend_host zethus_ltx25 zethus_h3 zethus_h3_veda zethus_h3_vsa zethus_models zethus_formats

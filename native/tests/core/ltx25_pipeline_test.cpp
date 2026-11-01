@@ -935,3 +935,212 @@ ZT_TEST(ltx25_pipeline, a_cancel_stops_the_run_between_steps) {
   ZT_CHECK_ERR_MSG(done, Errc::Cancelled, "cancelled");
   ZT_CHECK_EQ(seen_steps, 1u);
 }
+
+// ------------------------------------------------------------------------------------------ the read-only instruments (Z-267, Z-268)
+
+namespace {
+
+// ZETHUS_MOCK_MEMORY_COUNTERS=1 for a scope: the mock then answers the device-memory counter of ABI 1.16 with the bytes it was asked for, per context,
+// the way a counting plugin does. The mock reads the variable at every question, so setting it after the plugin is loaded is enough.
+class CountingMock {
+ public:
+  CountingMock() { set("1"); }
+  ~CountingMock() { set(""); }
+  CountingMock(const CountingMock&) = delete;
+  CountingMock& operator=(const CountingMock&) = delete;
+
+ private:
+  static void set(const char* value) {
+#if defined(_WIN32)
+    (void)_putenv_s("ZETHUS_MOCK_MEMORY_COUNTERS", value);  // an empty value removes the variable
+#else
+    if (*value == '\0') {
+      unsetenv("ZETHUS_MOCK_MEMORY_COUNTERS");
+    } else {
+      setenv("ZETHUS_MOCK_MEMORY_COUNTERS", value, 1);
+    }
+#endif
+  }
+};
+
+// The tiny job of the runs above, with a work directory of its own.
+PipelineJob tiny_job(const StagedText& text, const std::vector<float>& sigmas_1, const std::vector<float>& sigmas_2, const std::string& tag) {
+  PipelineJob job;
+  job.width = 64;
+  job.height = 64;
+  job.frames = 9;
+  job.fps = 24.0;
+  job.seed = 424242;
+  job.stage_1_sigmas = sigmas_1;
+  job.stage_2_sigmas = sigmas_2;
+  job.text = &text;
+  job.activation = DType::F32;
+  job.work_dir = zt::scratch_dir() / ("pipeline_instruments_" + tag);
+  job.output_file = job.work_dir / "out.mp4";
+  return job;
+}
+
+struct SeenSample {
+  double t_s{0.0};
+  std::string phase;
+  std::uint32_t step{0};
+  double live_mb{0.0};
+  double peak_mb{0.0};
+};
+
+}  // namespace
+
+ZT_TEST(ltx25_pipeline, a_counting_plugin_is_read_at_every_phase_boundary_and_after_every_step) {
+  if (!ffmpeg_available()) ZT_SKIP("ffmpeg is not on this machine");
+  CountingMock counting;
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+
+  std::vector<SeenSample> seen;
+  std::vector<std::string> order;
+  PipelineCallbacks callbacks;
+  callbacks.phase = [&order](const char* name) { order.push_back(std::string("phase:") + name); };
+  callbacks.device_memory = [&seen, &order](const DeviceMemorySample& s) {
+    seen.push_back(SeenSample{s.t_s, s.phase, s.step, s.live_mb, s.peak_mb});
+    order.push_back("sample");
+  };
+  Result<PipelineResult> done = runner.run(tiny_job(text, sigmas_1, sigmas_2, "samples"), callbacks);
+  ZT_REQUIRE_OK(done);
+
+  // Seven phase labels and three denoise steps, each read once: ten samples, in the order the run stopped to say what it was doing.
+  const std::vector<std::pair<std::string, std::uint32_t>> want{{"cold_load", 0}, {"text_encode", 0}, {"denoise", 0}, {"denoise", 1}, {"denoise", 2},
+                                                                {"denoise", 3},   {"vae_decode", 3},  {"audio_vocoder", 3}, {"export", 3}, {"end_to_end", 3}};
+  ZT_REQUIRE_EQ(seen.size(), want.size());
+  for (std::size_t i = 0; i < want.size(); ++i) {
+    ZT_CHECK_EQ(seen[i].phase, want[i].first);
+    ZT_CHECK_EQ(seen[i].step, want[i].second);
+  }
+  // A phase's sample follows its own callback (the phase says what it is, then the plugin is read), and the steps' samples follow the steps.
+  ZT_CHECK_EQ(order.front(), std::string("phase:cold_load"));
+  ZT_CHECK_EQ(order[1], std::string("sample"));
+
+  bool held_something_in_the_denoise = false;
+  for (std::size_t i = 0; i < seen.size(); ++i) {
+    ZT_CHECK(seen[i].live_mb >= 0.0);
+    ZT_CHECK(seen[i].peak_mb >= seen[i].live_mb);                      // the peak never sits below what is held now
+    if (i > 0) ZT_CHECK(seen[i].t_s >= seen[i - 1].t_s);                // time moves one way
+    if (i > 0) ZT_CHECK(seen[i].peak_mb >= seen[i - 1].peak_mb);        // the plugin's peak never decreases
+    if (seen[i].phase == "denoise" && seen[i].live_mb > 0.0) held_something_in_the_denoise = true;
+  }
+  ZT_CHECK(held_something_in_the_denoise);
+  // The run's peak sits above what is held at its end: the decoders and the upscaler's working sets were given back before the end marker, and the
+  // plugin's peak remembers them. A sample that reported what is held as its peak would not.
+  ZT_CHECK(seen.back().peak_mb > seen.back().live_mb);
+  ZT_CHECK(seen.back().t_s > seen.front().t_s);  // and the clock ran
+}
+ZT_TEST(ltx25_pipeline, a_plugin_that_does_not_count_gives_no_sample_at_all) {
+  if (!ffmpeg_available()) ZT_SKIP("ffmpeg is not on this machine");
+  if (std::getenv("ZETHUS_MOCK_MEMORY_COUNTERS") != nullptr) ZT_SKIP("ZETHUS_MOCK_MEMORY_COUNTERS is set in this environment");
+  RunFixture fixture;
+  host::Context ctx = mock_context();  // the mock declines to count unless it is asked to: context_memory is Unsupported
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+
+  std::size_t samples = 0;
+  PipelineCallbacks callbacks;
+  callbacks.device_memory = [&samples](const DeviceMemorySample&) { ++samples; };
+  Result<PipelineResult> done = runner.run(tiny_job(text, sigmas_1, sigmas_2, "uncounted"), callbacks);
+  ZT_REQUIRE_OK(done);
+  ZT_CHECK_EQ(samples, std::size_t{0});  // never a zero in the place of a reading
+}
+
+ZT_TEST(ltx25_pipeline, the_exit_is_timed_around_the_transformers_free_and_changes_nothing) {
+  if (!ffmpeg_available()) ZT_SKIP("ffmpeg is not on this machine");
+  CountingMock counting;
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+
+  // The same job twice: bare, then with every instrument attached. The latents are the run's regression anchor and must not move.
+  Result<PipelineResult> bare = runner.run(tiny_job(text, sigmas_1, sigmas_2, "bare"), PipelineCallbacks{});
+  ZT_REQUIRE_OK(bare);
+
+  std::vector<std::string> order;
+  std::vector<PipelineExit> exits;
+  double last_live_mb = -1.0;
+  PipelineCallbacks callbacks;
+  callbacks.phase = [&order](const char* name) { order.push_back(std::string("phase:") + name); };
+  callbacks.device_memory = [&last_live_mb](const DeviceMemorySample& s) { last_live_mb = s.live_mb; };
+  callbacks.exit = [&order, &exits](const PipelineExit& e) {
+    order.push_back("exit");
+    exits.push_back(e);
+  };
+  Result<PipelineResult> measured = runner.run(tiny_job(text, sigmas_1, sigmas_2, "measured"), callbacks);
+  order.push_back("returned");
+  ZT_REQUIRE_OK(measured);
+
+  ZT_REQUIRE_EQ(exits.size(), std::size_t{1});  // once, however the run ends
+  const PipelineExit& exit = exits.front();
+  ZT_CHECK(exit.model_frees > 0);
+  ZT_CHECK(exit.model_freed_mb > 0.0);
+  ZT_CHECK(exit.model_free_ms >= 0.0);
+  // It is told after the end marker and before run() returns: the free is part of leaving, and nothing is said before it is done.
+  ZT_REQUIRE(order.size() >= 3);
+  ZT_CHECK_EQ(order[order.size() - 3], std::string("phase:end_to_end"));
+  ZT_CHECK_EQ(order[order.size() - 2], std::string("exit"));
+  ZT_CHECK_EQ(order[order.size() - 1], std::string("returned"));
+  // What the free returned is what the plugin held at the end marker: the transformer was all that was left on the device.
+  ZT_CHECK_NEAR(exit.model_freed_mb, last_live_mb, 1e-3);
+  const host::AllocationStats books = ctx.allocation_stats();
+  ZT_CHECK_EQ(books.live_buffers, std::uint64_t{0});  // and after run() the context holds nothing the run made
+
+  ZT_REQUIRE_EQ(bare->latent_frames.size(), measured->latent_frames.size());
+  for (std::size_t i = 0; i < bare->latent_frames.size(); ++i) {
+    ZT_CHECK(zt::read_file(bare->latent_frames[i]) == zt::read_file(measured->latent_frames[i]));
+  }
+}
+
+ZT_TEST(ltx25_pipeline, a_cancelled_run_reports_its_exit_too) {
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+
+  // The same cancel as a_cancel_lands_inside_a_forward: six polls answered no, then yes, inside the first forward.
+  std::uint32_t polls = 0;
+  std::vector<std::string> order;
+  std::vector<PipelineExit> exits;
+  PipelineCallbacks callbacks;
+  callbacks.cancelled = [&polls, &order] {
+    const bool yes = ++polls > 6;
+    if (yes && order.empty()) order.push_back("cancel");
+    return yes;
+  };
+  callbacks.exit = [&order, &exits](const PipelineExit& e) {
+    order.push_back("exit");
+    exits.push_back(e);
+  };
+  Result<PipelineResult> done = runner.run(tiny_job(text, sigmas_1, sigmas_2, "cancelled"), callbacks);
+  order.push_back("returned");
+  ZT_CHECK_ERR_MSG(done, Errc::Cancelled, "cancelled");
+
+  ZT_REQUIRE_EQ(exits.size(), std::size_t{1});
+  ZT_CHECK(exits.front().model_frees > 0);  // the model existed (the cancel came inside its first forward) and its buffers went back
+  ZT_CHECK(exits.front().model_freed_mb > 0.0);
+  const std::vector<std::string> want{"cancel", "exit", "returned"};
+  ZT_CHECK(order == want);
+}

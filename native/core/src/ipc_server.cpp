@@ -273,10 +273,20 @@ struct Server::Session {
   std::atomic<bool> done{false};
 };
 
+namespace {
+
+// The engine writes to the server's own line sink, unless the caller gave it one of its own: one place the core's log comes from.
+EngineConfig with_log(EngineConfig engine, const ServerOptions& options) {
+  if (!engine.log) engine.log = options.log;
+  return engine;
+}
+
+}  // namespace
+
 Server::Server(ServerOptions options, EngineConfig engine)
     : options_(std::move(options)),
       hub_(std::make_unique<Hub>(options_.event_queue_limit)),
-      engine_(std::move(engine), *this) {}
+      engine_(with_log(std::move(engine), options_), *this) {}
 
 Server::~Server() { stop(); }
 

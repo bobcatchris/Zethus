@@ -119,6 +119,18 @@ zethus_add_test(ipc_engine_test
     LIBS zethus_ipc
     DEPENDS zethus_backend_mock)
 
+# The two lines a family job writes to the core's log (ipc/trace.hpp, Z-267 and Z-268): how its exit was spent and what the plugin held on the
+# device, against the grammar a reader of the log parses. Host code only, no backend.
+zethus_add_test(ipc_trace_test
+    SOURCES core/ipc_trace_test.cpp
+    LIBS zethus_ipc)
+
+# The operating system's account of the process's GPU memory (ipc/os_gpu_memory.hpp): the conversion on every platform, and on a machine with an adapter the
+# reader's answer for a process that has put nothing on the card. No device is created.
+zethus_add_test(os_gpu_memory_test
+    SOURCES core/os_gpu_memory_test.cpp
+    LIBS zethus_ipc)
+
 # A job's adapters on the LTX 2.5 route (ipc/adapters.hpp, Z-179 item 4): the provider the pipeline reads them through, the layers the model applies
 # adapters to, what is refused before anything is loaded, and the receipt's account of each adapter. A miniature transformer and adapter files with
 # real factor bytes are written by the test (support/adapter_fixture.hpp). Host code only.

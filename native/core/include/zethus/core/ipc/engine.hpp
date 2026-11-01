@@ -50,6 +50,7 @@
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/h3_pipeline.hpp"
 #include "zethus/core/ipc/messages.hpp"
+#include "zethus/core/ipc/os_gpu_memory.hpp"
 #include "zethus/models/adapters.hpp"
 #include "zethus/models/manifest.hpp"
 #include "zethus/models/qualification.hpp"
@@ -133,6 +134,12 @@ struct EngineConfig {
   std::uint32_t max_frames{4096};
   std::uint32_t max_dimension{16384};  // width and height
   std::size_t max_text_bytes{64 * 1024};  // prompt and negative prompt, each
+  // One line per fact a job reports about itself for a reader of the core's log (ipc/trace.hpp: how its exit was spent, what the plugin held on the
+  // device). May be called from any thread. Empty: nothing is written. The server fills it from its own line sink when the caller left it empty.
+  std::function<void(std::string_view)> log;
+  // The operating system's own account of this process's GPU memory (ipc/os_gpu_memory.hpp), read beside the plugin's count at every sample a family job's
+  // device-memory line carries. nullptr: the lines carry the plugin's count alone. Read from the job's thread only.
+  std::shared_ptr<OsGpuMemoryReader> gpu_memory;
 };
 
 // What a SETTINGS command asked for. 0 / empty: not given.
