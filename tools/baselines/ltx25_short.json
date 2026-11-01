@@ -72,7 +72,7 @@
   },
   "manifest": {
     "path": "native/manifests/ltx2_5_distilled.json",
-    "sha256": "fda00d50ce25b47ac9d658d7d52d1f0a22aa1fefccaa40512725982a7a48df99",
+    "sha256": "459f4937bf78f31a9fbe52ac2c40fe99593b5a6237d3cacf0021015f0b154bd4",
     "component_digest_scope": "tensor_table_sha256, binding_table_sha256 and config_sha256 as the manifest records them: these hash the tensor and binding tables and the embedded config, not the whole file, so they detect structural drift but cannot prove the weights on disk are untouched. A whole-file digest belongs in the content-addressed artifact store per plan 12.3 and is deliberately absent here rather than faked.",
     "whole_file_digest": null,
     "components": [
