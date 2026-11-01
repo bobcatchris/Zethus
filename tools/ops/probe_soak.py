@@ -170,6 +170,12 @@ class FakeStack:
     def cancel_active(self) -> None:
         self.cancels += 1
 
+    def job_detail(self, job_id):
+        fn = getattr(self, "job_detail_script", None)
+        if fn is not None:
+            return fn(job_id)
+        return {"job_id": job_id, "status": "completed", "cancel_latency_ms": 87.5}
+
     def core_alive(self) -> bool:
         return not self._down("core")
 
@@ -191,7 +197,7 @@ def make_receipt(wid: str, n: int, **kw) -> dict:
     latents = kw.get("latents")
     if latents is None:
         latents = {"video": {"sha256": hashlib.sha256(sig.encode()).hexdigest(), "shape": [1, 2, 3], "dtype": "F32", "finite": kw.get("finite", True)}}
-    return {"receipt": "zethus.generation-proof/v1", "verdict": kw.get("verdict", "PASS"), "outcome": kw.get("outcome", "job_completed"), "execution_mode": "hybrid",
+    return {"receipt": "zethus.generation-proof/v1", "verdict": kw.get("verdict", "PASS"), "outcome": kw.get("outcome", "job_completed"), "job_id": kw.get("job_id", f"job-{n}"), "execution_mode": "hybrid",
             "vram": {"peak_dedicated_mb": kw.get("peak", 4000.0), "peak_shared_spill_mb": kw.get("spill", 0.0)},
             "timing": {"end_to_end_s": kw.get("e2e", 30.0), "denoise_span_s": 20.0},
             "result": {"timing": {"denoise_ms": kw.get("denoise", 10000.0)}, "staging_released": {"removed": kw.get("staging_removed", True)}},
@@ -1112,6 +1118,30 @@ def group_e() -> None:
     check("E26k where both exist the record's figure is the phase total and the window is kept beside it",
           (val, src) == (4200.0, "result_denoise_ms") and soak.timeline_denoise_ms(both) == float(sum(raw14[7:11])),
           f"{val} {src} window={soak.timeline_denoise_ms(both)}")
+
+    # the gateway's own job record (the worker-stamped cancel clock's home, Z-267's instrument) rides
+    # every job record; a gateway that cannot answer it leaves a named gap, never an invented record
+    r = drive("e27a")
+    j0 = r.jobs()[0]
+    gj = j0.get("gateway_job") or {}
+    check("E27a every job record carries the gateway's own job record (the worker-stamped cancel clock's home)",
+          j0.get("gateway_job_source") == "get_jobs_detail" and gj.get("status") == "completed" and gj.get("cancel_latency_ms") == 87.5,
+          f"{j0.get('gateway_job_source')} {gj}")
+    def detail_down(job_id):
+        raise RuntimeError("connection refused")
+    r = drive("e27b", setup=lambda c, h, l, s, rn: setattr(s, "job_detail_script", detail_down))
+    j0 = r.jobs()[0]
+    check("E27b a gateway that cannot answer the job record does not fail the job; the gap is named",
+          j0["ok"] is True and j0.get("gateway_job") is None and j0.get("gateway_job_source") == "detail_unavailable",
+          f"{j0.get('gateway_job_source')} ok={j0['ok']}")
+    r = drive("e27c", setup=lambda c, h, l, s, rn: setattr(s, "job_detail_script", lambda job_id: None))
+    check("E27c a detail read that answers nothing is named the same way, never invented",
+          r.jobs()[0].get("gateway_job") is None and r.jobs()[0].get("gateway_job_source") == "detail_unavailable",
+          f"{r.jobs()[0].get('gateway_job_source')}")
+    r = drive("e27d", script=lambda k, w: {"job_id": None} if k == 0 else {})
+    check("E27d a receipt that never got a job id carries no_job_id, not a fetched record",
+          r.jobs()[0].get("gateway_job") is None and r.jobs()[0].get("gateway_job_source") == "no_job_id",
+          f"{r.jobs()[0].get('gateway_job_source')}")
 
     r = drive("e17", script=failing(3))
     check("E17 a failed job under the abort thresholds ends PASS_WITH_FINDINGS, never PASS", r.final["verdict"] == "PASS_WITH_FINDINGS" and r.final["jobs"]["failed"] == 1)

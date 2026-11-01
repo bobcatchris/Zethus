@@ -334,7 +334,7 @@ def job_record(index: int, workload: dict, tag: str, run: "RunResult", start_s: 
         "wall_s": round(finish_s - start_s, 3), "exit_code": run.exit_code, "verdict": verdict, "outcome": outcome, "ok": failure is None,
         "failure": failure, "receipt": run.receipt_path, "execution_mode": None, "peak_dedicated_mb": None, "spill_mb": None, "end_to_end_s": None,
         "denoise_ms": None, "denoise_source": None, "denoise_window_ms": None, "nonfinite": False, "latents_verified": 0, "latents_unverified": 0, "latent_signature": [], "staging_released": None,
-        "idle_dedicated_mb": None, "free_ram_mb": None,
+        "idle_dedicated_mb": None, "free_ram_mb": None, "gateway_job": None, "gateway_job_source": None,
     }
     if receipt:
         rec["execution_mode"] = receipt.get("execution_mode") or nested(receipt, "result", "execution_mode")
@@ -530,6 +530,18 @@ class LiveStack:
             urllib.request.urlopen(req, timeout=10).read()
         except Exception:                                         # noqa: BLE001 - the gate decides what a job that stays active means
             pass
+
+    def job_detail(self, job_id: str) -> dict | None:
+        """The gateway's own record of a finished job (GET /api/v1/jobs/<id>): the record the worker's
+        terminal events accumulate into, cancel_latency_ms among them - the stamp Z-267's instrument
+        reads, so a soak record can carry the ruling clock beside the harness's own."""
+        import urllib.request
+        try:
+            with urllib.request.urlopen(f"{self.base}/api/v1/jobs/{job_id}", timeout=10) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            return body if isinstance(body, dict) else None
+        except Exception:                                         # noqa: BLE001 - evidence, never a gate
+            return None
 
     def listening(self) -> bool:
         import socket
@@ -887,6 +899,15 @@ class Soak:
             self.env.stack.cancel_active()                       # the client was killed, the job was not: ask the gateway to unwind it so the next job does not meet a 409
         finished = self.active_s()
         rec = job_record(index, workload, tag, result, begun, finished, self.env.root)
+        job_id = result.receipt.get("job_id") if isinstance(result.receipt, dict) else None
+        detail = None
+        if job_id:
+            try:
+                detail = self.env.stack.job_detail(job_id)
+            except Exception:                                 # noqa: BLE001 - evidence, never a gate
+                detail = None
+        rec["gateway_job"] = detail
+        rec["gateway_job_source"] = "get_jobs_detail" if detail is not None else ("no_job_id" if not job_id else "detail_unavailable")
         health = self.env.stack.health()
         rec["idle_dedicated_mb"] = health.get("vram_dedicated_used_mb") if isinstance(health, dict) else None
         ram = self.env.host.free_ram_mb()
