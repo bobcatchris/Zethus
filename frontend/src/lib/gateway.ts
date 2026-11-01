@@ -225,7 +225,11 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
     // Z-278: omitted entirely when off, so the default request is byte-identical to the one this Studio sent
     // before the option existed - not "present and false", which would change every payload on the wire and make
     // the backend's own default-payload probe compare against something nobody sends.
-    ...(settings.blockByteReduction ? { block_byte_reduction: true } : {}),
+    // The key and the value are the engine half's (`docs/Z278_BYTE_REDUCTION_BRIEF.md` §6.2: `byte_reduction`,
+    // `off` | `w4`, default `off`), not the Studio's to name: this first shipped with a different key and a
+    // boolean, while the brief, written the same minute, fixed this one - a switch the engine could never have
+    // read. Omitting the field is `off`, which is what the brief's byte-identity clause compares.
+    ...(settings.blockByteReduction ? { byte_reduction: "w4" } : {}),
     ...(call.seed !== undefined ? { seed: call.seed } : {}),
     ...(call.frames && call.frames > 0 ? { frames: Math.round(call.frames) } : {}),
     ...(call.promptEnhancer ? { prompt_enhancer: "T" } : {}),

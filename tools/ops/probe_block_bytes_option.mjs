@@ -95,17 +95,17 @@ check(
   JSON.stringify(withField) === JSON.stringify(withoutField),
   `${JSON.stringify(withField).length} vs ${JSON.stringify(withoutField).length} bytes`
 );
-check("the field is absent, not false", !("block_byte_reduction" in withField), show(Object.keys(withField).filter((k) => k.includes("byte"))));
+check("the field is absent, not off-by-value", !("byte_reduction" in withField), show(Object.keys(withField).filter((k) => k.includes("byte"))));
 check("nothing else in the body moved", Object.keys(withField).length === Object.keys(withoutField).length);
 
-console.log("\n# switched on, it travels as one boolean");
+console.log("\n# switched on, it travels as the brief's own value");
 useSettingsStore.setState({ blockByteReduction: true });
 const on = await send({});
-check("the field is present and true", on.block_byte_reduction === true, show(on.block_byte_reduction));
-check("it is a boolean, not a string or a number", typeof on.block_byte_reduction === "boolean");
+check("the field carries the brief's w4, not a boolean", on.byte_reduction === "w4", show(on.byte_reduction));
+check("it is one of the brief's two values", on.byte_reduction === "w4" || on.byte_reduction === "off");
 check(
   "the rest of the body is unchanged by the switch",
-  Object.keys(on).filter((k) => k !== "block_byte_reduction").sort().join(",") ===
+  Object.keys(on).filter((k) => k !== "byte_reduction").sort().join(",") ===
     Object.keys(withField).sort().join(","),
   show({ on: Object.keys(on).length, off: Object.keys(withField).length })
 );
@@ -122,7 +122,26 @@ console.log("\n# the gateway omits rather than sending false");
 const gateway = fs.readFileSync(path.join(frontend, "src", "lib", "gateway.ts"), "utf8");
 check(
   "the field is spread conditionally",
-  /\.\.\.\(settings\.blockByteReduction \? \{ block_byte_reduction: true \} : \{\}\)/.test(gateway)
+  /\.\.\.\(settings\.blockByteReduction \? \{ byte_reduction: "w4" \} : \{\}\)/.test(gateway)
+);
+
+console.log("\n# the wire name is the engine half's, not the Studio's");
+// Z-278 shipped as `block_byte_reduction: true` while the brief, written the same minute, fixed
+// `byte_reduction` / `off | w4` / default `off` - a switch the engine could never have read. The brief is the
+// source of truth for the key and the values, so pin the Studio's side against the document itself.
+const briefPath = path.join(root, "docs", "Z278_BYTE_REDUCTION_BRIEF.md");
+const brief = fs.existsSync(briefPath) ? fs.readFileSync(briefPath, "utf8").replace(/\r\n/g, "\n") : "";
+check("the engine half's brief was found", brief.length > 0, briefPath);
+const briefField = /`(\w+)`:\s*`off`\s*\|\s*`w4`/.exec(brief);
+check(
+  "the brief still fixes a key and the two values the Studio sends",
+  briefField !== null && briefField[1] === "byte_reduction",
+  briefField ? briefField[1] : "no field sentence in the brief"
+);
+check(
+  "the Studio sends that key and that on-value, and no second spelling of either",
+  /byte_reduction: "w4"/.test(gateway) && !/block_byte_reduction/.test(gateway),
+  "gateway.ts"
 );
 
 console.log();
