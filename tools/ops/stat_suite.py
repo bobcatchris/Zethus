@@ -377,6 +377,56 @@ def latent_finiteness(receipt: dict, root: Path) -> dict:
     return {"non_finite": non_finite, "verified": verified, "unverified": unverified}
 
 
+# The core's own pinned host memory, by the contract Z-268 states: a 4 x 16 MiB staging ring plus 16 MiB pageable
+# pieces, so at most ~80 MiB. A hybrid job has TWO GPU processes - the worker and the core - and the worker's `vram`
+# block only accounts for the first. Until the core reports its own device accounting (ABI 1.16 context_memory,
+# Z-268's instrument), this contract figure is the only allowance the core's shared memory can be judged against, and
+# the check that uses it says so.
+CORE_PINNED_CONTRACT_MB = 80.0
+
+
+def core_memory_of(receipt: dict) -> dict:
+    """The core process's own memory, from the receipt's `core_vram` block (sampled WDDM counters, Z-143)."""
+    cv = receipt.get("core_vram") if isinstance(receipt.get("core_vram"), dict) else {}
+    peak_shared = cv.get("peak_shared_mb")
+    peak_dedicated = cv.get("peak_dedicated_mb")
+    excess = None
+    if isinstance(peak_shared, (int, float)) and not isinstance(peak_shared, bool):
+        excess = round(max(0.0, float(peak_shared) - CORE_PINNED_CONTRACT_MB - SHARED_FLOOR_MB), 1)
+    return {"present": bool(cv), "peak_shared_mb": peak_shared, "peak_dedicated_mb": peak_dedicated,
+            "samples": cv.get("samples"), "judged_excess_mb": excess,
+            "allowance_mb": CORE_PINNED_CONTRACT_MB,
+            "allowance_basis": "Z-268's contract: 4 x 16 MiB staging ring plus 16 MiB pageable pieces, so at most ~80 MiB"}
+
+
+def core_memory_checks(receipt: dict, row: dict) -> list[Check]:
+    """The second GPU process on a hybrid job: the core's shared memory, judged against its own allowance.
+
+    AGENTS.md rule 4 judges "the process's shared GPU memory"; a hybrid job has two processes doing GPU work, and the
+    worker's block does not see the core's. The board already treats the core's share as a red that gates a cell
+    (Z-251's second red: 1,278/1,252 MB against the floor, filed as Z-268), so this applies that red to my records
+    rather than letting "judged spill 0.0" describe only half the machine. The allowance is Z-268's stated contract,
+    not a measurement, and the check names it; when the core reports its own device accounting the allowance is replaced
+    by the core's own figure and this comment is the only thing that changes.
+    """
+    expect = (row.get("request") or {}).get("expect_engine")
+    if expect not in NATIVE_MODES:
+        return [check("the core's shared memory is judged beside the worker's", None,
+                      "a worker-served route has no second GPU process to judge")]
+    core = core_memory_of(receipt)
+    if not core["present"]:
+        return [check("the core's shared memory is judged beside the worker's", False,
+                      "the receipt carries no core_vram block although the route is hybrid: the second GPU process's "
+                      "memory is unmeasured, and an unmeasured figure is not zero")]
+    excess = core["judged_excess_mb"]
+    return [check("the core's shared memory is inside its allowance (Z-268's red)",
+                  isinstance(excess, (int, float)) and excess <= SPILL_MAX_MB,
+                  f"core peak shared {core['peak_shared_mb']} MB against an allowance of {CORE_PINNED_CONTRACT_MB:.0f} MB "
+                  f"(Z-268's contract) plus the {SHARED_FLOOR_MB:.0f} MB floor -> judged excess {excess} MB"
+                  + ("" if not isinstance(excess, (int, float)) or excess <= SPILL_MAX_MB else
+                     "; the worker's own spill can read 0.0 while this stands, which is why both processes are judged"))]
+
+
 def cpu_load_of(receipt: dict) -> dict:
     """The machine's load while the run happened, as the receipt's own stamp records it (Z-200).
 
@@ -787,6 +837,7 @@ def judge_run(record: dict, row: dict, receipts_root: Path = ROOT, *, claim: dic
     # set's own bar (at least five quotable measured runs) is what refuses an unquotable distribution.
     checks.append(check("the step time is quotable (its machine-load stamp is on the receipt)", True if quotable else None, why))
     checks.extend(memory_trace_checks(receipt))
+    checks.extend(core_memory_checks(receipt, row))
     # The speed metric's own provenance: the engine's denoise phase total, never the span or an all-step-events mean.
     metric_value, metric_why = denoise_metric(receipt)
     checks.append(check("the denoise figure is the engine's denoise phase total", metric_value is not None, metric_why))
@@ -923,6 +974,19 @@ def judge_set(plan: dict, row: dict, baseline: dict, records: list[dict], condit
         "load_note": ("the machine's load during each quotable run, as the receipt's own stamp records it; the sample's "
                       "step times are quotable only because these exist, and they are printed here so the condition the "
                       "distribution was taken under is readable beside its CV"),
+        "core_shared_peak_mb": max([nested(r, "core_memory", "peak_shared_mb") for r in records
+                                    if isinstance(nested(r, "core_memory", "peak_shared_mb"), (int, float))], default=None),
+        "core_judged_excess_max_mb": max([nested(r, "core_memory", "judged_excess_mb") for r in records
+                                          if isinstance(nested(r, "core_memory", "judged_excess_mb"), (int, float))], default=None),
+        "memory_scope": {
+            "judged_worker_figure": "the worker's vram block (peak_shared_spill_mb: raw minus pinned minus the floor)",
+            "judged_core_figure": f"the core's core_vram peak shared, against Z-268's {CORE_PINNED_CONTRACT_MB:.0f} MB "
+                                  f"contract allowance plus the floor",
+            "does_not_cover": ["the vendor libraries' own workspaces", "any other process on the card (dwm, the Studio)"],
+            "open_row": "Z-268: the core reports no device accounting of its own yet (ABI 1.16 context_memory, instrument first)",
+            "consequence": ("a memory_verified claim on a hybrid cell rests on both figures; while the core's share is judged "
+                            "against a contract allowance rather than its own report, that figure is a bound and the record says so"),
+        },
     }
     return {"verdict": verdict, "checks": checks, "stats": stats, "reasons": [f"{c.name}: {c.detail}" for c in failed]}
 
@@ -1405,6 +1469,7 @@ class StatSuite:
         if receipt_path and Path(str(receipt_path)).is_file():
             record["receipt_sha256"] = sha256_file(Path(str(receipt_path)))
         record["spill"] = spill_of(receipt) if receipt else {"complete": False, "judged_mb": None, "raw_process_mb": None}
+        record["core_memory"] = core_memory_of(receipt) if receipt else {"present": False}
         metric_value, metric_source = denoise_metric(receipt) if receipt else (None, "no receipt")
         record["figures"] = {"denoise_ms": metric_value, "denoise_source": metric_source,
                              "steady_step_ms": steady_step_ms(receipt), "end_to_end_s": end_to_end_s(receipt)}
@@ -1436,8 +1501,9 @@ class StatSuite:
         """The run record as the set receipt keeps it: no receipt body (it is cited by path and digest), all judgements."""
         return {k: v for k, v in record.items() if k in ("kind", "index", "tag", "started", "finished", "wall_s", "exit_code",
                                                          "receipt_path", "receipt_sha256", "job_id_observed", "stdout_log",
-                                                         "figures", "spill", "finiteness", "quotable", "quotable_detail",
-                                                         "load", "tie", "checks", "aborted", "abort_reason")}
+                                                         "figures", "spill", "core_memory", "finiteness", "quotable",
+                                                         "quotable_detail", "load", "tie", "checks", "aborted",
+                                                         "abort_reason")}
 
 
 def attribution(root: Path) -> dict:
@@ -1842,6 +1908,8 @@ def self_test() -> int:
                      "shared_timeline": [[0.0, 15000.0, spill, raw, 176.0, raw - 176.0]],
                      "phases": [[0.0, "cold_load", "cold_load"], [1.0, "denoise", "denoise"]]},
             "latents": {"stage1": {"sha256": digests[0], "finite": True}, "stage2": {"sha256": digests[1], "finite": True}},
+            "core_vram": {"peak_shared_mb": 60.0, "peak_dedicated_mb": 15000.0, "samples": 7,
+                          "timeline": [[0.0, 1000.0, 40.0]], "pid": 1234},
         }
         if stamp:
             receipt["conditions"] = {"cpu_load": {"schema": "zethus.cpu_load/1", "samples": 85,
@@ -2235,6 +2303,26 @@ def self_test() -> int:
           "timing.denoise_ms" in (receipt["stats"].get("metric_source") or "")
           and "NOT judged" in (receipt["stats"].get("secondary_note") or ""),
           str(receipt["stats"].get("metric_source"))[:120])
+
+    # 14d. the second GPU process: the core's shared memory, on the real Z-251 numbers
+    clean_core = fake_receipt(1000.0)
+    check("self-test: a core inside its allowance passes the second-process check",
+          all(c.ok is True for c in core_memory_checks(clean_core, row)),
+          str([(c.name, c.ok) for c in core_memory_checks(clean_core, row)]))
+    z251 = fake_receipt(1000.0)
+    z251["core_vram"]["peak_shared_mb"] = 1252.4                     # the Z-251 c3 reading
+    bad = [c for c in core_memory_checks(z251, row) if c.ok is False]
+    check("self-test: the Z-251 core reading (1,252.4 MB shared) is refused with its excess named",
+          bool(bad) and "916.4" in bad[0].detail, bad[0].detail[:180] if bad else "not refused")
+    missing_core = fake_receipt(1000.0)
+    missing_core.pop("core_vram", None)
+    bad = [c for c in core_memory_checks(missing_core, row) if c.ok is False]
+    check("self-test: a hybrid receipt with no core_vram is refused (an unmeasured process is not zero)",
+          bool(bad) and "unmeasured figure is not zero" in bad[0].detail, bad[0].detail[:160] if bad else "not refused")
+    worker_row = {"request": {"expect_engine": ""}}
+    check("self-test: a worker-served route has no second process to judge (SKIP, not a pass)",
+          all(c.ok is None for c in core_memory_checks(clean_core, worker_row)),
+          str([(c.name, c.ok) for c in core_memory_checks(clean_core, worker_row)]))
 
     failures = ok.count(False)
     for key in list(os.environ):

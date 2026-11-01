@@ -74,6 +74,8 @@ def fake_receipt(denoise: float, spill: float = 0.0, raw: float = 120.0, digests
                  "shared_timeline": [[0.0, 15000.0, spill, raw, 176.0, max(0.0, raw - 176.0)]],
                  "phases": [[0.0, "cold_load", "cold_load"], [1.0, "denoise", "denoise"]]},
         "latents": {"stage1": {"sha256": digests[0], "finite": True}, "stage2": {"sha256": digests[1], "finite": True}},
+        "core_vram": {"peak_shared_mb": 60.0, "peak_dedicated_mb": 15000.0, "samples": 7,
+                      "timeline": [[0.0, 1000.0, 40.0]], "pid": 1234},
     }
     if stamp:
         receipt["conditions"] = {"cpu_load": {"schema": "zethus.cpu_load/1", "samples": 85,
@@ -670,6 +672,34 @@ def mutants(tmp: Path) -> None:
             S.denoise_metric = real_metric
         check("M18 (the span standing in for the denoise phase total) is caught: a span-only set qualifies only under the mutant",
               honest["verdict"] == "FAILED" and any("denoise_span_s" in r for r in honest["reasons"]) and mutant == "QUALIFIED",
+              f"real {honest['verdict']}, mutant {mutant}")
+
+        # M19: the second GPU process ignored - a hybrid set whose core holds the Z-251 quantity of shared memory would
+        # qualify on the worker's 0.0 alone, which is exactly the reading Z-268 filed as a red.
+        real_core = S.core_memory_checks
+
+        def heavy_core_runner(tmpdir: Path) -> Runner:
+            run = Runner(tmpdir, base_series)
+            inner = run.run
+
+            def with_heavy_core(row_, tag, timeout_s):
+                result = inner(row_, tag, timeout_s)
+                result.receipt["core_vram"]["peak_shared_mb"] = 1252.4
+                Path(str(result.receipt_path)).write_text(json.dumps(result.receipt), encoding="utf-8")
+                os.utime(str(result.receipt_path), (run.clock.now() - 1, run.clock.now() - 1))
+                return result
+            run.run = with_heavy_core
+            return run
+        suite19 = S.StatSuite(plan, make_env(sub, heavy_core_runner(sub / "m19")), sub / "out_m19", receipts_root=sub, write=False)
+        honest = suite19.run_set(row)
+        try:
+            S.core_memory_checks = lambda receipt, row_: [S.check("core memory ignored", True, "mutant")]
+            suite19b = S.StatSuite(plan, make_env(sub, heavy_core_runner(sub / "m19b")), sub / "out_m19b", receipts_root=sub, write=False)
+            mutant = suite19b.run_set(row)["verdict"]
+        finally:
+            S.core_memory_checks = real_core
+        check("M19 (the core's shared memory ignored) is caught: the Z-251 reading is a red only in the real check",
+              honest["verdict"] == "FAILED" and any("916.4" in r for r in honest["reasons"]) and mutant == "QUALIFIED",
               f"real {honest['verdict']}, mutant {mutant}")
 
         # M11: the set's verdict returned without reading the runs (a verdict that cannot fail).
