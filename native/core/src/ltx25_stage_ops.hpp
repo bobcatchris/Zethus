@@ -15,6 +15,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ltx25_branch.hpp"
@@ -231,19 +232,41 @@ class StageOps {
   // free when the cache first filled, less a reserve for the dense weight workspace, the activations and the standby
   // set (ZETHUS_Q6K_CACHE_MB overrides the budget in MiB, 0 turns the cache off). A layer that does not fit is staged
   // through the scratch as before, so a small card streams where a large one holds.
+  //
+  // The entries live packed into slab buffers, not one allocation each (Z-267): a job-scale cache is some sixteen
+  // hundred layer tensors, and freeing it at the end of a run was sixteen hundred device frees inside the cancel
+  // law's 250 ms (about 0.13 ms each on the HIP runtime, 232-241 ms of a 245-255 ms unwind). A slab is one buffer
+  // of kQ6kSlabBytes (or of the entry's own size, when a layer is larger), entries are placed at 256-byte-aligned
+  // offsets, and an entry names its slab by index, so the slabs may move in their vector. The cache's byte budget
+  // still counts entry bytes as it did; the slack it may hold beyond them is under one slab per stage plus a tail
+  // under one entry per slab. Nothing is ever evicted or moved once staged, so a staged copy's address is stable
+  // for the stage's life, and the decode reads the same bytes from the same contents it read from a dedicated
+  // buffer: only the allocation's shape changed.
   struct Q6kCacheEntry {
     const std::byte* data{nullptr};
     std::size_t size{0};
-    host::Buffer buffer;
+    std::size_t slab{0};        // an index into q6k_slabs
+    std::uint64_t offset{0};    // this entry's bytes inside the slab
   };
+  static constexpr std::uint64_t kQ6kSlabBytes = 64ull << 20;
   std::vector<Q6kCacheEntry> q6k_cache;
+  std::vector<host::Buffer> q6k_slabs;
+  std::uint64_t q6k_slab_used{0};  // bytes placed in the newest slab, its aligned tail included
   std::uint64_t q6k_cache_used{0};
   std::optional<std::uint64_t> q6k_cache_budget;
   // The cache index of these blocks, when they are already resident.
   std::optional<std::size_t> q6k_cache_find(std::span<const std::byte> blocks) const;
-  // The buffer to decode these blocks from: the resident copy, made now if the budget has room for it, or nothing
-  // (the caller stages the blocks through the scratch instead). An allocation or upload failure is the caller's error.
-  Result<const host::Buffer*> q6k_cache_stage(std::span<const std::byte> blocks);
+  // Where cache entry `index` sits on the device.
+  BufferRef q6k_cache_ref(std::size_t index) const;
+  // The place the next entry of `bytes` goes: a (slab, offset) pair, with a new slab allocated when the newest one
+  // has no room. The place is consumed whether or not the caller's upload then succeeds (a failed upload leaves a
+  // gap, never a wrong address), and no entry is recorded by this: the caller records it once its bytes are on
+  // their way. An allocation failure is the caller's error and consumes nothing.
+  Result<std::pair<std::size_t, std::uint64_t>> q6k_cache_place(std::uint64_t bytes);
+  // The place to decode these blocks from: the resident copy, made now if the budget has room for it, or a null
+  // buffer (the caller stages the blocks through the scratch instead). An allocation or upload failure is the
+  // caller's error.
+  Result<BufferRef> q6k_cache_stage(std::span<const std::byte> blocks);
   // The streaming twin: the resident copy is made with the upload queued after `after_mark`, and its index comes
   // back (nothing, when the budget has no room). An allocation or upload failure is the caller's error.
   Result<std::optional<std::size_t>> q6k_cache_stage_async(std::span<const std::byte> blocks, std::uint64_t after_mark);

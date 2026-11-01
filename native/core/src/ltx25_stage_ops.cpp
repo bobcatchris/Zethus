@@ -492,26 +492,50 @@ std::uint64_t StageOps::q6k_cache_budget_bytes() {
   return *q6k_cache_budget;
 }
 
-Result<const host::Buffer*> StageOps::q6k_cache_stage(std::span<const std::byte> blocks) {
-  if (const std::optional<std::size_t> hit = q6k_cache_find(blocks)) return &q6k_cache[*hit].buffer;
-  const std::uint64_t budget = q6k_cache_budget_bytes();
-  if (blocks.size() > budget - std::min(q6k_cache_used, budget)) return nullptr;
-  Result<host::Buffer> made = ctx->allocate(std::max<std::uint64_t>(blocks.size(), 16));
+BufferRef StageOps::q6k_cache_ref(std::size_t index) const {
+  const Q6kCacheEntry& entry = q6k_cache[index];
+  return BufferRef{&q6k_slabs[entry.slab], entry.offset};
+}
+
+Result<std::pair<std::size_t, std::uint64_t>> StageOps::q6k_cache_place(std::uint64_t bytes) {
+  constexpr std::uint64_t kAlign = 256;
+  const std::uint64_t wanted = std::max<std::uint64_t>(bytes, 16);
+  if (!q6k_slabs.empty()) {
+    const std::uint64_t aligned = (q6k_slab_used + kAlign - 1) / kAlign * kAlign;
+    if (aligned + wanted <= q6k_slabs.back().size_bytes()) {
+      q6k_slab_used = aligned + wanted;
+      return std::pair{q6k_slabs.size() - 1, aligned};
+    }
+  }
+  Result<host::Buffer> made = ctx->allocate(std::max(kQ6kSlabBytes, wanted));
   if (!made) return std::move(made).take_error();
-  if (Status s = ctx->upload(made.value(), 0, blocks); !s.ok()) return std::move(s).take_error();
-  q6k_cache.push_back(Q6kCacheEntry{blocks.data(), blocks.size(), std::move(made).value()});
+  q6k_slabs.push_back(std::move(made).value());
+  q6k_slab_used = wanted;
+  return std::pair{q6k_slabs.size() - 1, std::uint64_t{0}};
+}
+
+Result<BufferRef> StageOps::q6k_cache_stage(std::span<const std::byte> blocks) {
+  if (const std::optional<std::size_t> hit = q6k_cache_find(blocks)) return q6k_cache_ref(*hit);
+  const std::uint64_t budget = q6k_cache_budget_bytes();
+  if (blocks.size() > budget - std::min(q6k_cache_used, budget)) return BufferRef{};
+  Result<std::pair<std::size_t, std::uint64_t>> place = q6k_cache_place(blocks.size());
+  if (!place) return std::move(place).take_error();
+  const auto [slab, offset] = place.value();
+  if (Status s = ctx->upload(q6k_slabs[slab], offset, blocks); !s.ok()) return std::move(s).take_error();
+  q6k_cache.push_back(Q6kCacheEntry{blocks.data(), blocks.size(), slab, offset});
   q6k_cache_used += blocks.size();
-  return &q6k_cache.back().buffer;
+  return q6k_cache_ref(q6k_cache.size() - 1);
 }
 
 Result<std::optional<std::size_t>> StageOps::q6k_cache_stage_async(std::span<const std::byte> blocks, std::uint64_t after_mark) {
   if (const std::optional<std::size_t> hit = q6k_cache_find(blocks)) return hit;
   const std::uint64_t budget = q6k_cache_budget_bytes();
   if (blocks.size() > budget - std::min(q6k_cache_used, budget)) return std::optional<std::size_t>{};
-  Result<host::Buffer> made = ctx->allocate(std::max<std::uint64_t>(blocks.size(), 16));
-  if (!made) return std::move(made).take_error();
-  if (Status s = ctx->upload_async(made.value(), 0, blocks, after_mark); !s.ok()) return std::move(s).take_error();
-  q6k_cache.push_back(Q6kCacheEntry{blocks.data(), blocks.size(), std::move(made).value()});
+  Result<std::pair<std::size_t, std::uint64_t>> place = q6k_cache_place(blocks.size());
+  if (!place) return std::move(place).take_error();
+  const auto [slab, offset] = place.value();
+  if (Status s = ctx->upload_async(q6k_slabs[slab], offset, blocks, after_mark); !s.ok()) return std::move(s).take_error();
+  q6k_cache.push_back(Q6kCacheEntry{blocks.data(), blocks.size(), slab, offset});
   q6k_cache_used += blocks.size();
   return std::optional<std::size_t>{q6k_cache.size() - 1};
 }
@@ -531,11 +555,10 @@ Status StageOps::refill_blockquant_layer(LinearDevice& device, const std::string
 
   // The blocks decode from the resident cache where they sit in it (or fit into it now); the rest ride in the same
   // scratch the int8 rows use, grown to the largest layer seen.
-  const host::Buffer* staged = nullptr;
-  Result<const host::Buffer*> resident = q6k_cache_stage(w.blocks);
+  Result<BufferRef> resident = q6k_cache_stage(w.blocks);
   if (!resident) return fail(Status(std::move(resident).take_error()));
-  staged = resident.value();
-  if (staged == nullptr) {
+  BufferRef staged = resident.value();
+  if (staged.buffer == nullptr) {
     if (!dequant_q || dequant_q_bytes < w.blocks.size()) {
       Result<host::Buffer> grown = ctx->allocate(std::max<std::uint64_t>(w.blocks.size(), 16));
       if (!grown) return fail(Status(std::move(grown).take_error()));
@@ -543,11 +566,11 @@ Status StageOps::refill_blockquant_layer(LinearDevice& device, const std::string
       dequant_q_bytes = w.blocks.size();
     }
     if (Status s = ctx->upload(*dequant_q, 0, w.blocks); !s.ok()) return fail(std::move(s));
-    staged = &*dequant_q;
+    staged = BufferRef{&*dequant_q, 0};
   }
 
   const zethus_op_desc d = op_desc(ZETHUS_OP_DEQUANT_Q6_K, act, w.out_features, w.in_features);
-  if (Status ran = run_op(d, {{staged, 0}, {&device.weight, 0}}); !ran.ok()) {
+  if (Status ran = run_op(d, {staged, {&device.weight, 0}}); !ran.ok()) {
     if (q6k_decode == DeviceDecode::Unknown && ran.error().code == Errc::Unsupported) q6k_decode = DeviceDecode::No;
     return fail(std::move(ran));
   }
@@ -901,17 +924,17 @@ Status StageOps::activate_layer(LinearDevice& device, const std::string& what, W
     case LinearDevice::Standby::Kind::BlockQuant: {
       // The standby holds the Q6_K blocks whole (or names their resident copy); the weight the layer decodes into
       // stays the dense buffer it has.
-      const host::Buffer* blocks_from = nullptr;
+      BufferRef blocks_from{nullptr, 0};
       if (standby.blocks_cache) {
-        blocks_from = &q6k_cache[*standby.blocks_cache].buffer;
+        blocks_from = q6k_cache_ref(*standby.blocks_cache);
       } else if (standby.blocks) {
-        blocks_from = &*standby.blocks;
+        blocks_from = BufferRef{&*standby.blocks, 0};
       }
-      if (blocks_from == nullptr) {
+      if (blocks_from.buffer == nullptr) {
         return make_error(Errc::Internal, what + ": the layer was activated and its standby holds no Q6_K blocks");
       }
       const zethus_op_desc d = op_desc(ZETHUS_OP_DEQUANT_Q6_K, act, device.out, device.in);
-      if (Status ran = run_op(d, {{blocks_from, 0}, {&device.weight, 0}}); !ran.ok()) return fail(std::move(ran));
+      if (Status ran = run_op(d, {blocks_from, {&device.weight, 0}}); !ran.ok()) return fail(std::move(ran));
       standby.blocks_cache.reset();
       q6k_decode = DeviceDecode::Yes;
       ++counts.device_layers;

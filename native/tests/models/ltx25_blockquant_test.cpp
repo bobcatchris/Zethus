@@ -366,6 +366,48 @@ ZT_TEST(ltx25_blockquant, the_resident_cache_decodes_the_same_bytes_again) {
   ZT_CHECK_EQ(block.value().weight_decode_counts().device_layers, static_cast<std::size_t>(2 * kLinearSlotCount));
 }
 
+ZT_TEST(ltx25_blockquant, the_resident_cache_holds_many_layers_in_few_buffers) {
+  // Z-267: the cache used to allocate one device buffer per layer tensor, so a job-scale cache (some sixteen
+  // hundred layers) cost that many device frees when the model went away - 1,956 frees, 232-241 ms of the
+  // 245-255 ms cancel unwind on the judged cell. The entries now pack into slabs, so staging layer after layer
+  // grows the stage's buffer count by slabs, not by layers, and a hit allocates nothing. The block's other
+  // buffers are made by create and do not move between reloads, so the growth between reloads is the cache's.
+  const BlockDims dims = q6k_dims();
+  const LayerSet set_a = make_layers(dims, 61);
+  const LayerSet set_b = make_layers(dims, 67);
+  const LayerSet set_c = make_layers(dims, 71);
+  GgufStyleSource gguf_a(set_a), gguf_b(set_b), gguf_c(set_c);
+  DecodedOnlySource decoded(gguf_a);
+  const Inputs inputs = make_inputs(dims, 3, 2, 73);
+
+  host::Context ctx = mock_context();
+  set_cache_budget("64");
+  Result<Ltx25Block> block = Ltx25Block::create(ctx, dims, DType::F32, decoded);
+  ZT_REQUIRE_OK(block);
+  ZT_REQUIRE_OK(block.value().reload(gguf_a));
+  Result<BlockResult> first = block.value().run(inputs.view());
+  ZT_REQUIRE_OK(first);
+  const std::uint64_t buffers_a = ctx.allocation_stats().live_buffers;
+
+  // Two more whole layer sets go resident: 2 * kLinearSlotCount new entries, in (at this size) the one slab.
+  ZT_REQUIRE_OK(block.value().reload(gguf_b));
+  ZT_REQUIRE_OK(block.value().run(inputs.view()));
+  ZT_REQUIRE_OK(block.value().reload(gguf_c));
+  Result<BlockResult> third = block.value().run(inputs.view());
+  ZT_REQUIRE_OK(third);
+  const std::uint64_t buffers_c = ctx.allocation_stats().live_buffers;
+  ZT_CHECK(buffers_c - buffers_a <= 4);
+  ZT_CHECK_EQ(block.value().weight_decode_counts().device_layers, static_cast<std::size_t>(3 * kLinearSlotCount));
+
+  // A set that is already resident is a hit: no new entry, no new buffer, and the same bytes decode.
+  ZT_REQUIRE_OK(block.value().reload(gguf_a));
+  set_cache_budget("");
+  ZT_CHECK_EQ(ctx.allocation_stats().live_buffers, buffers_c);
+  Result<BlockResult> again = block.value().run(inputs.view());
+  ZT_REQUIRE_OK(again);
+  ZT_CHECK(std::memcmp(first.value().x.data(), again.value().x.data(), first.value().x.size() * sizeof(float)) == 0);
+}
+
 ZT_TEST(ltx25_blockquant, a_layer_with_the_wrong_number_of_blocks_is_refused) {
   const BlockDims dims = q6k_dims();
   LayerSet set = make_layers(dims, 43);
