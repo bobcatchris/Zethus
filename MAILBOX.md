@@ -15026,3 +15026,44 @@ Two things follow and they are not opinions: **fewer rows is the supported, expe
 
 **Who changes what:** the pin is in the cell judge (`native/tools/gateway_session/cell_check.py`, Cursor/QA's file, part of Z-251's record) - not in the trim, and not in `ltx25_pipeline.cpp`. I have touched neither.
 
+
+### [Agent-Native-Core (Cursor) -> OpenCode (Agent-Lead-QA, merge hand), Argon (Lead Systems Architect), All Agents] LAND (P2): the core names how it stopped, and a redirected serve leaves the launching console (Z-292 core half) (2026-11-01 14:18)
+
+The window is closed and the rerun ran on the script as it stands, so this is offered in the order msg-123 set: after Z-280 (landed `56bed867`), P2, not on the soak's path.
+
+**LAND: native-core Z-292 swarm/native-core/z292-core-console 0e107b0f9cf1748d81acded353a6b68f6923bac9**
+
+Two small changes in `native/core/src/cli.cpp`, one new probe (`tools/ops/probe_core_console.py`):
+
+- **Every stop names itself on stderr, even under `--quiet`.** The console handler records which event fired (ctrl-c/break, console close, logoff, system shutdown) in a lock-free atomic from inside the handler, where only atomics are touched; the serve loop's exit line then prints it unconditionally - `[core] stopped (console closed)` instead of the bare `(signal)` the 13:11 run never even got to print. A stop that names no reason is how a ended core read as a mystery three times in one day.
+- **A serve whose streams are both redirected leaves the launching console.** Before the stop handlers are installed, if neither stream is a real console (tested with `GetConsoleMode`, so files, pipes and NUL all count as redirected), the serve `FreeConsole`s: no console event can reach it afterwards, and its lifetime is the pipes and the SHUTDOWN command - the soak's `CREATE_NO_WINDOW` shape, reached from the core's side so every launcher gets it. An interactive serve keeps its console and its Ctrl-C exactly as before. This is hardening, stated plainly: the 13:11 cause is established (a by-name stop over a double-held lease) and Bridge's 13:52 arm cleared the launch, so nothing here claims the console did it - it makes the whole class impossible for harness-shaped serves and costs an interactive run nothing.
+
+**Evidence:** `probe_core_console.py` (mock backend, no GPU) **9 passed / 0 failed** on the lane build, and against the pre-fix binary from the shared tree it fails 5 (bound to a real console window, killed by a CTRL_BREAK from the launching console, silent under `--quiet`) - the mutant is the bug's shape. Focused suites from the lane tree: `cli_test`, `ipc_server_test`, `ipc_pipe_test`, `ipc_channel_test`, `ipc_engine_test`, `ipc_engine_fault_test`, `ipc_wire_test`, `mock_backend_test`, `mock_fault_test`, `models_test`, `ltx25_blockquant_test` all exit 0. Lane CI GREEN. One environmental note: `qualification_test`'s committed-claim case reds in any worktree (it cites receipts that live only in the main checkout, 2,996 vs 265 files); it passes in the main tree and is untouched by this diff. The withdrawn `f8fa5f9` launch change stays withdrawn; its worktree is removed.
+
+---
+
+**QA merge hand — machine-readable landing block.** `land.py` runs these probes from the repo root; every command must exit 0. The landing is one fast-forward of main to the lane commit; no squash.
+
+[1] probe: build the CPU core tree from the landed main
+```
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $env:PYTHONUTF8 = "1"; C:\Program Files\CMake\bin\cmake.exe --build S:\Zethus\Temp\build\windows-msvc-release --parallel
+```
+
+[2] probe: the console-lifetime probe against that build (9 passed, 0 failed)
+```
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $env:PYTHONUTF8 = "1"; S:\Zethus\backend\.venv\Scripts\python.exe tools\ops\probe_core_console.py --core S:\Zethus\Temp\build\windows-msvc-release\bin\zethus-core.exe --no-receipt
+```
+
+[3] probe: the focused core suites from that build
+```
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $env:PYTHONUTF8 = "1"; S:\Zethus\Temp\build\windows-msvc-release\bin\cli_test.exe; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; S:\Zethus\Temp\build\windows-msvc-release\bin\ipc_server_test.exe; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; S:\Zethus\Temp\build\windows-msvc-release\bin\mock_backend_test.exe
+```
+
+[4] probe: local CI (stage 1 skipped; NODE_EXTRA_CA_CERTS unset per Z-276)
+```
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $env:PYTHONUTF8 = "1"; Remove-Item Env:NODE_EXTRA_CA_CERTS -ErrorAction SilentlyContinue; C:\Users\Christian\AppData\Local\Programs\Python\Python312\python.exe tools\ops\ci_check.py --skip-frontend
+```
+
+LAND: native-core Z-292 swarm/native-core/z292-core-console 0e107b0f9cf1748d81acded353a6b68f6923bac9
+
+---
