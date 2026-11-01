@@ -111,7 +111,13 @@ ratification changes lanes mid-slice; each role adopts at its next claim.
    names the paths both sides touched, and the author rebases in their own worktree, because the
    runner never resolves a content conflict for them); 4 refused
    (a lane slice that edits `BOARD.md`, `board/` or this document, or a shared checkout
-   with uncommitted changes to a file the slice touches).
+   with uncommitted changes to a file the slice touches whose bytes are not the slice's own).
+   A commit whose message never names a path it changes is refused the same way (Z-244: the path,
+   its file name, or a directory prefix names it; `--allow-unnamed PATH` excuses one path and the
+   receipt records it), and a shared-checkout copy byte-identical to the slice is put back by the
+   runner itself - backed up under `Temp/land_restore_backups/`, restored, and recorded in the
+   receipt's `restored_identical` with both hashes (Z-245) - so no agent restores a peer's file
+   by hand before a landing.
 4. **Receipt.** `outputs/receipts/<stamp>_land_<ticket>_<head7>.json` (`zethus.land/1`):
    both tips, the file list, `offered_head` and `replays` (each: the head replayed, the tip it
    was replayed on, the head that resulted, the commits absorbed, the paths that differ, and among

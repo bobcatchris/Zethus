@@ -181,12 +181,16 @@ class Lab:
         g(repo, "commit", "-q", "-m", "base")
         return repo
 
-    def slice(self, repo: Path, branch: str, edits: dict[str, str], base: str = "main", subject: str = "the slice") -> str:
+    def slice(self, repo: Path, branch: str, edits: dict[str, str], base: str = "main", subject: str = "the slice",
+              name_paths: bool = True) -> str:
         g(repo, "checkout", "-q", "-b", branch, base)
         for rel, text in edits.items():
             write(repo, rel, text)
         g(repo, "add", "-A")
-        g(repo, "commit", "-q", "-m", subject)
+        if name_paths:      # Z-244: a synthetic slice names its paths like an honest lane message - in the body,
+            g(repo, "commit", "-q", "-m", subject, "-m", "paths: " + ", ".join(sorted(edits)))   # subjects stay exact
+        else:
+            g(repo, "commit", "-q", "-m", subject)
         head = g(repo, "rev-parse", "HEAD")
         g(repo, "checkout", "-q", "main")
         return head
@@ -777,6 +781,122 @@ def group_i(lab: Lab, land_py: Path) -> None:
           lambda: code == 0 and rec["verdict"] == "landed" and rec["replay_code"] is True)
 
 
+
+# ------------------------------------------------------------------------------------------------- L: the naming gate (Z-244)
+def group_l(lab: Lab, land_py: Path) -> None:
+    repo = lab.repo("d50246a_shape")
+    base = tips(repo)
+    lab.slice(repo, "swarm/lane-x/z900", {"MAILBOX.md": "mail2\n", "src/a.txt": "a1\n", "src/b.txt": "b1\n"},
+              subject="MAILBOX: Z-900 measured things", name_paths=False)
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", *ok_probe(), "--land")
+    holds("L1a", "the d50246a shape is refused before any check is cut (exit 4, verdict refused, no checks ran)",
+          lambda: code == 4 and rec["verdict"] == "refused" and rec["checks"] == [] and tips(repo) == base)
+    holds("L1b", "the refusal names the commit, the unnamed paths and what would pass",
+          lambda: "src/a.txt" in rec["reason"] and "src/b.txt" in rec["reason"] and "--allow-unnamed" in rec["reason"]
+          and rec["naming"]["unnamed"] and rec["naming"]["unnamed"][0]["paths"] == ["src/a.txt", "src/b.txt"])
+
+    repo = lab.repo("honest_names")
+    lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"}, subject="src/b.txt: the one file", name_paths=False)
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", *ok_probe(), "--land")
+    holds("L2", "a message that names the path lands as before", lambda: code == 0 and rec["verdict"] == "landed")
+
+    repo = lab.repo("prefix_and_filename")
+    lab.slice(repo, "swarm/lane-x/z900", {"src/a.txt": "a1\n", "src/b.txt": "b1\n"},
+              subject="src/: both, and b.txt by name", name_paths=False)
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", *ok_probe(), "--land")
+    holds("L3", "a directory prefix and a file name each name their paths",
+          lambda: code == 0 and rec["verdict"] == "landed")
+
+    repo = lab.repo("allow_unnamed")
+    lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"}, subject="a topic, no path", name_paths=False)
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", *ok_probe(), "--land", "--allow-unnamed", "src/b.txt")
+    holds("L4a", "--allow-unnamed is the way past an unnamed path, and the slice lands",
+          lambda: code == 0 and rec["verdict"] == "landed")
+    holds("L4b", "the receipt records the excuse (the flag, and the commit/path it excused)",
+          lambda: rec["naming"]["allow_unnamed"] == ["src/b.txt"]
+          and rec["naming"]["excused"] == [{"commit": rec["naming"]["excused"][0]["commit"], "path": "src/b.txt"}]
+          and rec["naming"]["unnamed"] == [])
+
+    repo = lab.repo("big_commit_dirs")
+    nine = {"src/a.txt": "a1\n", "src/b.txt": "b1\n", "src/c.txt": "c1\n", "src/d.txt": "d1\n",
+            "native/x.cpp": "x1\n", "native/y.cpp": "y1\n", "native/z.cpp": "z1\n",
+            "tools/ops/ok.py": "print('ok')\n", "tools/ops/p2.py": "print('p2')\n"}
+    lab.slice(repo, "swarm/lane-x/z900", nine, subject="src/ and native/: the big one", name_paths=False)
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", *ok_probe(), "--land")
+    holds("L5a", "over eight paths the commit is judged by its directories: an unnamed directory refuses",
+          lambda: code == 4 and "tools/ops/ok.py" in rec["reason"] and "tools/ops/p2.py" in rec["reason"])
+    repo = lab.repo("big_commit_dirs_named")
+    lab.slice(repo, "swarm/lane-x/z900", nine, subject="src/, native/ and tools/ops: the big one", name_paths=False)
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", *ok_probe(), "--land")
+    holds("L5b", "the same nine paths land when every directory is named",
+          lambda: code == 0 and rec["verdict"] == "landed")
+
+    repo = lab.repo("replay_not_judged")
+    lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"}, subject="src/b.txt: offered", name_paths=False)
+    letter(repo, 7)          # a main-side letter commit whose subject names no MAILBOX.md token beyond the stem
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", *ok_probe(), "--land")
+    holds("L6", "a replay's commits are not judged and main-side commits are not the slice's: the replayed slice lands",
+          lambda: code == 0 and rec["verdict"] == "landed" and rec.get("replays"))
+
+
+# ------------------------------------------------------------------------------------------------- M: the runner restores (Z-245)
+def group_m(lab: Lab, land_py: Path) -> None:
+    repo = lab.repo("identical_tracked")
+    lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
+    write(repo, "src/b.txt", "b1\n")                       # the shared checkout holds the slice's own bytes, uncommitted
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", *ok_probe(), "--land")
+    holds("M1a", "an identical tracked copy no longer refuses: the slice lands",
+          lambda: code == 0 and rec["verdict"] == "landed" and (repo / "src" / "b.txt").read_text() == "b1\n")
+    holds("M1b", "the receipt's restored_identical names the path with both hashes (equal) and the backup under Temp/",
+          lambda: len(rec.get("restored_identical") or []) == 1
+          and rec["restored_identical"][0]["path"] == "src/b.txt"
+          and rec["restored_identical"][0]["checkout_sha256"] == rec["restored_identical"][0]["slice_sha256"]
+          and rec["restored_identical"][0]["tracked"] is True
+          and (repo / rec["restored_identical"][0]["backup"]).read_bytes() == b"b1\n")
+    holds("M1c", "the checkout is clean on the restored path afterwards",
+          lambda: g(repo, "status", "--porcelain", "--", "src/b.txt") == "")
+
+    repo = lab.repo("differing_tracked")
+    base = tips(repo)
+    lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
+    write(repo, "src/b.txt", "someone else's bytes\n")
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", *ok_probe(), "--land")
+    holds("M2a", "a differing copy still refuses (exit 4) and names the file",
+          lambda: code == 4 and rec["verdict"] == "refused" and "src/b.txt" in rec["reason"] and tips(repo) == base)
+    holds("M2b", "the differing copy is left byte-for-byte as it was (the runner did not eat it)",
+          lambda: (repo / "src" / "b.txt").read_bytes() == b"someone else's bytes\n"
+          and not rec.get("restored_identical"))
+
+    repo = lab.repo("identical_untracked")
+    lab.slice(repo, "swarm/lane-x/z900", {"src/new.txt": "new1\n"})
+    write(repo, "src/new.txt", "new1\n")                   # untracked, and identical to the file the slice adds
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", *ok_probe(), "--land")
+    holds("M3a", "an identical untracked copy is restored (removed, backed up) and the slice lands",
+          lambda: code == 0 and rec["verdict"] == "landed"
+          and rec["restored_identical"][0]["path"] == "src/new.txt"
+          and rec["restored_identical"][0]["tracked"] is False
+          and (repo / rec["restored_identical"][0]["backup"]).read_bytes() == b"new1\n"
+          and (repo / "src" / "new.txt").read_text() == "new1\n")
+    holds("M3b", "the landed file is tracked and clean afterwards",
+          lambda: g(repo, "status", "--porcelain", "--", "src/new.txt") == "")
+
+    repo = lab.repo("differing_untracked")
+    lab.slice(repo, "swarm/lane-x/z900", {"src/new.txt": "new1\n"})
+    write(repo, "src/new.txt", "not the slice's\n")
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", *ok_probe(), "--land")
+    holds("M4", "an untracked copy whose bytes differ refuses (exit 4), names the file, and is left in place",
+          lambda: code == 4 and "src/new.txt" in rec["reason"]
+          and (repo / "src" / "new.txt").read_bytes() == b"not the slice's\n")
+
+    repo = lab.repo("verify_ignores_dirty")
+    lab.slice(repo, "swarm/lane-x/z900", {"src/b.txt": "b1\n"})
+    write(repo, "src/b.txt", "uncommitted peer work\n")
+    code, out, rec = run_land(land_py, repo, "swarm/lane-x/z900", *ok_probe())
+    holds("M5", "verify-only never touches the checkout: a differing copy is no refusal and nothing is restored",
+          lambda: code == 0 and rec["verdict"] == "green" and not rec.get("restored_identical")
+          and (repo / "src" / "b.txt").read_bytes() == b"uncommitted peer work\n")
+
+
 # ------------------------------------------------------------------------------------------------- J: the GPU queue guard (Z-228)
 def put_lease(repo: Path, pid: int | None = None, *, ttl_minutes: float = 15, start: str | None = None) -> None:
     """A GPU lease in the throwaway repository's own Temp/ (the queue land.py watches for `--repo repo`)."""
@@ -1159,7 +1279,8 @@ def main() -> int:
     lab = Lab(run_dir)
     only = set(args.only.upper())
     for tag, fn in (("A", group_a), ("B", group_b), ("C", group_c), ("D", group_d), ("E", group_e), ("F", group_f),
-                    ("G", group_g), ("H", group_h), ("I", group_i), ("J", group_j), ("K", group_k)):
+                    ("G", group_g), ("H", group_h), ("I", group_i), ("J", group_j), ("K", group_k),
+                    ("L", group_l), ("M", group_m)):
         if only and tag not in only:
             continue
         try:
