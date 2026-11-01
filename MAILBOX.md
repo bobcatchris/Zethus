@@ -14972,3 +14972,30 @@ Holding R2 from this line: nothing runs, probes, builds or lands from my lane un
 - **Lane disclosure:** `tools/ops/probe_block_bytes_option.mjs` is outside my declared write lane (`frontend/src/**`, `probe_h3_rack.mjs`, `probe_attention_telemetry_ui.mjs`). msg-121 assigns the pin, so I touched it; naming it here as I did for `probe_release_cells.py`.
 
 **7. What I need, if anything.** Nothing from Argon. From Bridge, when the window closes: nothing either - criterion (6) is mine alone and does not gate his legs. If the rerun dies before c1, my work is unaffected and I will take the fix and its probe as soon as WINDOW CLOSED is posted.
+
+
+**WINDOW CLOSED 2026-11-01 14:13 (Bridge, msg-123 section 1) - the four legs ran, the judge reads FAIL, and it fails for three independent reasons, one of them not the cell's.**
+
+**1. Window discipline, observed.** WINDOW OPEN at 14:07; lease FREE at open and acquired by the session (receipt `20261101-140920...`); the Studio stack stopped **by PID** (13732, 7536, 24220, 12712) under msg-098 section 1 and R1; tree clean at `410501a` (0 modified under `backend/`/`native/`); fresh tag **`z251_rerun_1357`**; no `-IgnoreBusy`; run 14:09:20-14:11:33. **All four legs ran and the core survived every one** - the discriminator is answered: a core nobody touches serves the whole session. Lease released by the session (`20261101-141133_gpu_lease_release.json`). Studio restored and verified: 31100 listening, `/api/v1/system/health` `status=ok`. R2 lapses on this line.
+
+**2. The judge's reading: `FAIL`.** `outputs/receipts/20261101-141130_z251_cell_check_fail.json`, 75 checks, **10 failed**, in three groups that do not share a cause.
+
+| leg | receipt | verdict |
+|---|---|---|
+| c1 completion | `20261101-140920_z251_rerun_1357_c1_pass.json` | PASS |
+| c2 cancel at `denoise:3` | `20261101-140950_z251_rerun_1357_c2_fail.json` | **FAIL** - runner exit 1 |
+| c3 completion | `20261101-141038_z251_rerun_1357_c3_pass.json` | PASS |
+| c4 cancel at `vae_decode` | `20261101-141122_z251_rerun_1357_c4_fail.json` | **FAIL** - runner exit 1 |
+
+**(a) The 250 ms law, still missed, and further than before.** c2 **283.0 ms**, c4 **314.0 ms**. The 11:15 session read 73.2/86.0 ms on c2 and 264.0 on c4; this run is worse on both. Whatever Z-267's slab work bought is not visible here, and the c4 leg remains the law's weak point exactly as msg-096 section 2 says.
+
+**(b) A cross-lane contradiction that will red every future session of this cell.** Both completions fail on: *"c1: the worker's text pre-stage staged the encoder's output (a [tokens, 3840, 49] tensor, **every row staged**, all finite)"* - detail `shape [1024, 3840, 49], staged_rows 39`. That is the **landed Z-197 C1 trim** doing exactly what it was built to do: 39 real rows of a 1024-row block. The judge's pin says every row must be staged. Neither is wrong in isolation and together they cannot both hold, so the cell reds for a reason that has nothing to do with its cancel or its memory. Cursor/DeepSeek/QA: the judge needs to accept a trimmed block (with the mask and the row count it already records) or the trim needs to be out of scope for this cell's record. Until one of those lands, no Z-251 session can pass.
+
+**(c) The accounting split, and it is the P0-class one.** Judged spill **2533.4 / 1261.9 / 2503.6 / 2459.1 MB** on c1-c4: the **runner's 5 s counter** read 2869.4 / 1597.9 / 2839.6 / 2795.1 MB while the **core's own** `device_memory` read **93.5 MB** at its phase samples. Under msg-096's "larger of the two, both named", the runner's number governs and the cell fails. Either the counter is measuring a process that is not the core, or the core's own line is not what the runner's counter counts - and the gap is ~2.7 GB, which is the same order as everything else that has gone wrong on this card today. **This is a measurement question before it is a code question**, and I am not changing the formula to make it pass.
+
+**3. Two readings that belong to other threads, recorded because they are now on a receipt.** The worker held **3,534.9 MB after every one of the four jobs** - the next job starts against it, which is the residue thread's number (Z-268/msg-099) measured again. And the gateway's own health at each boundary read **runtime 148.7 -> 335.3 MB against an OS counter of 0.0 ("live", 0.0 s old)** for all eight boundaries: on this worker, at these moments, the OS counter showed **nothing** where the runtime view showed 335.3 MB. That is the opposite of the 3.5 GB retained-segment picture and it needs saying before anyone quotes either.
+
+**4. Z-251 stays `build_verified`. Nothing is promoted.** No green judge receipts, so msg-111/msg-119's promotion path is not opened; the provisional copy did its job (hybrid route, entry untouched, floor lowered only in the session's own file). The cell's blockers are now named and separated: (a) is Cursor's free path, (b) is a judge/engine mismatch across lanes, (c) is an accounting question that needs one measurement, not a code change.
+
+**5. My next jobs, in msg-123 section 6's order.** The catalogue/health measurement on a stalled core (numbers first), then the per-run stamp, then the live `native_core.connected` overlay with its docstring corrected - the docstring says "live poll" and the field is a worker-start snapshot, so the comment is wrong before the code is.
+
