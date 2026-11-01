@@ -10,8 +10,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <map>
+#include <set>
 #include <span>
 #include <string>
 #include <utility>
@@ -19,6 +22,7 @@
 
 #include "../models/ltx25_vae_test_util.hpp"
 #include "zethus/core/ltx25_pipeline.hpp"
+#include "zethus/formats/json.hpp"
 #include "zethus/runtime/sha256.hpp"
 #include "zt_test.hpp"
 
@@ -1143,4 +1147,151 @@ ZT_TEST(ltx25_pipeline, a_cancelled_run_reports_its_exit_too) {
   ZT_CHECK(exits.front().model_freed_mb > 0.0);
   const std::vector<std::string> want{"cancel", "exit", "returned"};
   ZT_CHECK(order == want);
+}
+
+// ------------------------------------------------------------------------------------------------------------- the poll gauge (Z-267)
+
+namespace {
+
+// An environment variable for a scope (an empty value removes it).
+class ScopedEnv {
+ public:
+  ScopedEnv(const char* name, const std::string& value) : name_(name) { set(value); }
+  ~ScopedEnv() { set(""); }
+  ScopedEnv(const ScopedEnv&) = delete;
+  ScopedEnv& operator=(const ScopedEnv&) = delete;
+
+ private:
+  void set(const std::string& value) const {
+#if defined(_WIN32)
+    (void)_putenv_s(name_, value.c_str());
+#else
+    if (value.empty()) {
+      unsetenv(name_);
+    } else {
+      setenv(name_, value.c_str(), 1);
+    }
+#endif
+  }
+  const char* name_;
+};
+
+json::Value read_gauge(const std::filesystem::path& file) {
+  std::ifstream in(file, std::ios::binary);
+  ZT_REQUIRE(in.good());
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  Result<json::Value> doc = json::parse(text);
+  ZT_REQUIRE_OK(doc);
+  ZT_REQUIRE(doc->is_object());
+  return std::move(doc).value();
+}
+
+}  // namespace
+
+// ZETHUS_POLL_GAUGE on an LTX job (poll_gauge.hpp, the same gauge the H3 runner has): the file says where the job went without asking whether it was cancelled,
+// every ask is named for the place that makes it (poll_site.hpp), a cancelled job says where the cancel was seen, and the job itself does not change: the
+// first stage's latent is the same bytes with the gauge as without.
+ZT_TEST(ltx25_pipeline, the_poll_gauge_names_the_asks_of_a_job_and_says_where_a_cancel_was_seen) {
+  RunFixture fixture;
+  host::Context ctx = mock_context();
+  Result<SafetensorsFile> projection = SafetensorsFile::open(fixture.projection_file);
+  ZT_REQUIRE_OK(projection);
+  Ltx25PipelineRunner runner(ctx, fixture.dims, fixture.weights(*projection));
+  const StagedText text = staged_tiny_text();
+  const std::vector<float> sigmas_1{1.0F, 0.5F, 0.0F};
+  const std::vector<float> sigmas_2{0.85F, 0.0F};
+  const std::filesystem::path dir = zt::scratch_dir() / "pipeline_gauge";
+  std::filesystem::create_directories(dir);
+  ZT_REQUIRE(std::getenv("ZETHUS_POLL_GAUGE") == nullptr);
+
+  // The job runs its whole first stage (two steps) and is cancelled at the ask that follows it, bare and then watched.
+  struct Run {
+    Result<PipelineResult> done{make_error(Errc::Internal, "not run")};
+    std::uint32_t steps{0}, asked{0};
+    std::vector<std::string> phases;
+    std::vector<std::uint8_t> latent;
+  };
+  const auto run_stopping = [&](const std::string& tag, std::uint32_t after_steps, const char* gauge_file) {
+    Run run;
+    PipelineCallbacks callbacks;  // the caller's own callbacks still get every call
+    callbacks.step = [&run](std::uint32_t, std::uint32_t, std::uint32_t, double) { ++run.steps; };
+    callbacks.phase = [&run](const char* name) { run.phases.emplace_back(name); };
+    callbacks.cancelled = [&run, after_steps] {
+      ++run.asked;
+      return run.steps >= after_steps;
+    };
+    PipelineJob job = tiny_job(text, sigmas_1, sigmas_2, tag);
+    const ScopedEnv env("ZETHUS_POLL_GAUGE", gauge_file);
+    run.done = runner.run(job, callbacks);
+    const std::filesystem::path latent = job.work_dir / "latent_stage1.safetensors";
+    if (std::filesystem::exists(latent)) run.latent = zt::read_file(latent);
+    return run;
+  };
+
+  const std::filesystem::path first_stage = dir / "after_first_stage.json";
+  std::filesystem::remove(first_stage);
+  const Run bare = run_stopping("gauge_bare", 2, "");
+  ZT_CHECK_ERR_MSG(bare.done, Errc::Cancelled, "cancelled");
+  ZT_CHECK_EQ(bare.steps, 2U);
+  ZT_CHECK(!bare.latent.empty());  // the first stage was finished and written before the ask that cancelled
+  ZT_CHECK(!std::filesystem::exists(first_stage));  // not asked for: nothing written
+
+  const Run watched = run_stopping("gauge_watched", 2, first_stage.string().c_str());
+  ZT_CHECK_ERR_MSG(watched.done, Errc::Cancelled, "cancelled");
+  ZT_CHECK_EQ(watched.steps, 2U);
+  ZT_CHECK_EQ(watched.asked, bare.asked);  // the gauge asks nothing of its own
+  ZT_CHECK(watched.phases == bare.phases);
+  ZT_CHECK(watched.latent == bare.latent);  // and changes nothing the job makes
+
+  const json::Value doc = read_gauge(first_stage);
+  const json::Value* polls = doc.find("polls");
+  ZT_REQUIRE(polls != nullptr && polls->is_number());
+  ZT_CHECK_EQ(polls->as_number().u64, static_cast<std::uint64_t>(watched.asked));  // every ask of the caller's predicate is a poll
+  const json::Value* by_phase = doc.find("by_phase");
+  ZT_REQUIRE(by_phase != nullptr && by_phase->is_object());
+  for (const char* phase : {"cold_load", "text_encode", "denoise"}) {
+    const json::Value* one = by_phase->find(phase);
+    ZT_REQUIRE(one != nullptr && one->is_object());
+    ZT_CHECK(one->find("polls") != nullptr && one->find("polls")->as_number().u64 >= 1U);
+    ZT_CHECK(one->find("max_gap_ms") != nullptr);
+  }
+  // the blocks of every step ask (the top of each, and between the stages of each), so the denoise has many polls
+  ZT_CHECK(by_phase->find("denoise")->find("polls")->as_number().u64 >= 2U * fixture.dims.joint.video.layers);
+
+  // The asks are named for where they are made: the places that end the stretches, over the longest pairs the file lists
+  const json::Value* places = doc.find("between_places");
+  ZT_REQUIRE(places != nullptr && places->is_array());
+  std::set<std::string> named;
+  double previous = 1e300;
+  for (const json::Value& entry : places->as_array()) {
+    ZT_REQUIRE(entry.is_object());
+    for (const char* key : {"from", "to", "count", "max_ms", "mean_ms"}) ZT_CHECK(entry.find(key) != nullptr);
+    named.insert(entry.find("from")->as_string());
+    named.insert(entry.find("to")->as_string());
+    const double longest_here = entry.find("max_ms")->as_number().f64;
+    ZT_CHECK(longest_here <= previous);
+    previous = longest_here;
+  }
+  for (const std::string& name : named) ZT_CHECK(!name.empty());
+  ZT_CHECK(named.count("the top of a block") == 1);
+  ZT_CHECK(named.size() >= 4);
+
+  // the cancel was seen at the ask that follows the first stage, and the file says how long the rest of the job took
+  const json::Value* seen = doc.find("cancel");
+  ZT_REQUIRE(seen != nullptr && seen->is_object());
+  for (const char* key : {"seen_at_ms", "site", "teardown_ms"}) ZT_CHECK(seen->find(key) != nullptr);
+  ZT_CHECK_EQ(seen->find("site")->as_string(), std::string("after the first stage"));
+  ZT_CHECK(seen->find("teardown_ms")->as_number().f64 >= 0.0);
+
+  // cancelled between two steps of the sampler: the site is the sampler's
+  const std::filesystem::path between_steps = dir / "between_steps.json";
+  std::filesystem::remove(between_steps);
+  const Run stepped = run_stopping("gauge_stepped", 1, between_steps.string().c_str());
+  ZT_CHECK_ERR_MSG(stepped.done, Errc::Cancelled, "cancelled");
+  ZT_CHECK_EQ(stepped.steps, 1U);
+  const json::Value stepped_doc = read_gauge(between_steps);
+  const json::Value* stepped_seen = stepped_doc.find("cancel");
+  ZT_REQUIRE(stepped_seen != nullptr && stepped_seen->is_object());
+  ZT_CHECK_EQ(stepped_seen->find("site")->as_string(), std::string("between the sampler's steps"));
+  ZT_CHECK_EQ(stepped_doc.find("polls")->as_number().u64, static_cast<std::uint64_t>(stepped.asked));
 }

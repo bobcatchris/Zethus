@@ -11,6 +11,7 @@
 #include "ltx25_block_impl.hpp"
 #include "ltx25_device.hpp"
 #include "ltx25_stage_ops.hpp"
+#include "zethus/core/poll_site.hpp"
 #include "zethus/runtime/strutil.hpp"
 
 namespace zethus::ltx25 {
@@ -472,7 +473,7 @@ Status Ltx25JointBlock::Impl::reload(BlockWeightSource& video_weights, BlockWeig
                                      const JointCancelFn* cancel) {
   // The cancel poll during a load: asked between the three parts, so a request is not held for a whole block.
   const auto stop = [&]() -> Status {
-    if (cancel != nullptr && (*cancel)()) return make_error(Errc::Cancelled, "cancelled");
+    if (host::ask_cancel(cancel, "a block's reload")) return make_error(Errc::Cancelled, "cancelled");
     return {};
   };
   // the weights are written into the block's own buffers: a bank slot that lent its own is given them back first, or the write would be the slot's
@@ -580,9 +581,9 @@ Status Ltx25JointBlock::Impl::queue(const JointBlockInputs& in, bool capture, co
   }
   BlockImpl& v = detail::BlockAccess::impl(video);
   BlockImpl& a = detail::BlockAccess::impl(audio);
-  // The cancel poll: asked between the block's stages, so a request lands within one stage.
-  const auto stop = [&]() -> Status {
-    if (cancel != nullptr && (*cancel)()) return make_error(Errc::Cancelled, "cancelled");
+  // The cancel poll: asked between the block's stages, so a request lands within one stage. Each ask is named for the stage it follows (poll_site.hpp).
+  const auto stop = [&](const char* site) -> Status {
+    if (host::ask_cancel(cancel, site)) return make_error(Errc::Cancelled, "cancelled");
     return {};
   };
 
@@ -592,20 +593,20 @@ Status Ltx25JointBlock::Impl::queue(const JointBlockInputs& in, bool capture, co
   if (Status s = cross.check(in); !s.ok()) return s;
   if (Status s = cross.ensure_scratch(in.video.tokens, in.audio.tokens); !s.ok()) return joint_error("cross attention scratch buffers", std::move(s).take_error());
 
-  if (Status s = stop(); !s.ok()) return s;
+  if (Status s = stop("a block, before its first stage"); !s.ok()) return s;
   if (Status s = v.begin(in.video); !s.ok()) return joint_error("video stream", std::move(s).take_error());
   if (Status s = a.begin(in.audio); !s.ok()) return joint_error("audio stream", std::move(s).take_error());
-  if (Status s = stop(); !s.ok()) return s;
+  if (Status s = stop("a block, after both streams began"); !s.ok()) return s;
   if (Status s = v.attention_phase(in.video, capture, vres); !s.ok()) return joint_error("video stream", std::move(s).take_error());
-  if (Status s = stop(); !s.ok()) return s;
+  if (Status s = stop("a block, after the video attention"); !s.ok()) return s;
   if (Status s = a.attention_phase(in.audio, capture, ares); !s.ok()) return joint_error("audio stream", std::move(s).take_error());
-  if (Status s = stop(); !s.ok()) return s;
+  if (Status s = stop("a block, after the audio attention"); !s.ok()) return s;
   if (Status s = cross.run(v, a, in, capture, vres.stages, ares.stages); !s.ok()) return s;
-  if (Status s = stop(); !s.ok()) return s;
+  if (Status s = stop("a block, after the cross attention"); !s.ok()) return s;
   if (Status s = v.feed_forward_phase(in.video, capture, vres); !s.ok()) return joint_error("video stream", std::move(s).take_error());
-  if (Status s = stop(); !s.ok()) return s;
+  if (Status s = stop("a block, after the video feed-forward"); !s.ok()) return s;
   if (Status s = a.feed_forward_phase(in.audio, capture, ares); !s.ok()) return joint_error("audio stream", std::move(s).take_error());
-  return stop();
+  return stop("a block, after the audio feed-forward");
 }
 
 Status Ltx25JointBlock::Impl::finish(bool capture, bool download, BlockResult& vres, BlockResult& ares) {
@@ -647,7 +648,7 @@ bool Ltx25JointBlock::Impl::can_prefetch() {
 Status Ltx25JointBlock::Impl::prefetch(BlockWeightSource& video_weights, BlockWeightSource& audio_weights, CrossWeightSource& cross_weights,
                                        std::uint64_t after_mark, const JointCancelFn* cancel) {
   const auto stop = [&]() -> Status {
-    if (cancel != nullptr && (*cancel)()) return make_error(Errc::Cancelled, "cancelled");
+    if (host::ask_cancel(cancel, "a block's weights streaming in")) return make_error(Errc::Cancelled, "cancelled");
     return {};
   };
   prefetched = false;
@@ -983,7 +984,7 @@ Result<Ltx25JointBlock> Ltx25JointBlock::create(host::Context& context, const Bl
                                                 CrossWeightSource& cross_weights, BlockOptions options, const JointCancelFn* cancel) {
   // The cancel poll during a load: asked between the uploads, so a request is not held for a whole block.
   const auto stop = [&]() -> Result<std::monostate> {
-    if (cancel != nullptr && (*cancel)()) return make_error(Errc::Cancelled, "cancelled");
+    if (host::ask_cancel(cancel, "a block's creation")) return make_error(Errc::Cancelled, "cancelled");
     return std::monostate{};
   };
   if (activation != DType::F32 && activation != DType::BF16) {

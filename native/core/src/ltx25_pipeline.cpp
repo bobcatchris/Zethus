@@ -10,6 +10,8 @@
 #include <optional>
 #include <utility>
 
+#include "zethus/core/poll_gauge.hpp"
+#include "zethus/core/poll_site.hpp"
 #include "zethus/formats/dtype.hpp"
 #include "zethus/runtime/sha256.hpp"
 #include "zethus/runtime/strutil.hpp"
@@ -596,8 +598,13 @@ Result<Ltx25PipelineRunner> Ltx25PipelineRunner::from_checkpoints(host::Context&
   return runner;
 }
 
-Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const PipelineCallbacks& callbacks) {
+Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const PipelineCallbacks& caller) {
   const Clock::time_point begun = Clock::now();
+  // The poll gauge (ZETHUS_POLL_GAUGE, poll_gauge.hpp) sits between the job and its callbacks when it is on, and writes its file when the run ends, however it
+  // ends (it is declared first, so it is destroyed last: the model's free is inside what it times). Off, the job sees the callbacks it was given.
+  host::PollGauge gauge;
+  PipelineCallbacks callbacks = caller;
+  if (gauge.active()) gauge.watch(callbacks);
   PipelineResult result;
   result.output_file = job.output_file;
   // Z-268: what the plugin holds, read where the run already stops to say what it is doing. The plugin's own bookkeeping: no vendor call, nothing
@@ -621,7 +628,11 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
     if (callbacks.phase) callbacks.phase(name);
     sample_device();
   };
-  const auto is_cancelled = [&callbacks] { return callbacks.cancelled && callbacks.cancelled(); };
+  // Every ask of the job's cancel predicate is named for the place it is made at (poll_site.hpp), for the poll gauge.
+  const auto is_cancelled = [&callbacks](const char* site) {
+    host::current_poll_site = site;
+    return callbacks.cancelled && callbacks.cancelled();
+  };
   const auto cancel_error = [] { return make_error(Errc::Cancelled, "the job was cancelled"); };
   double vram_peak_mb = 0.0;
   // `report` false: the reading goes into the peak the result carries and no event is published (the events stay at the phase boundaries).
@@ -711,7 +722,7 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   const ExitMark exit_mark(exit_stamp);  // destroyed before the model: the clock starts here
   result.timings.cold_load_ms = ms_between(cold_begun, Clock::now());
   sample_vram();
-  if (is_cancelled()) return cancel_error();
+  if (is_cancelled("after the cold load")) return cancel_error();
 
   // ---- text encode: projection and connector of each stream
   phase("text_encode");
@@ -755,7 +766,7 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   }
   result.timings.text_encode_ms = ms_between(text_begun, Clock::now());
   sample_vram();
-  if (is_cancelled()) return cancel_error();
+  if (is_cancelled("after the text encode")) return cancel_error();
 
   // ---- denoise: the two joint passes and the upsample between them
   phase("denoise");
@@ -781,15 +792,18 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
     step_context.audio_context = audio_context;
     JointSamplerCallbacks sampler_callbacks;
     // The job's cancel predicate is polled inside the forward as well as between steps, so a
-    // cancel lands within a stage of the block that is running when it arrives.
-    const JointCancelFn forward_cancel = [&is_cancelled] { return is_cancelled(); };
-    sampler_callbacks.velocity = joint_model_velocity(*model, step_context, {}, &forward_cancel);
+    // cancel lands within a stage of the block that is running when it arrives. A job with no
+    // cancel to ask hands the forward none: there is nothing to poll, and the forward's run-ahead
+    // bound (BlockOptions::run_ahead_ms) drains the device only to read a flag.
+    // (the forward names its own asks: it calls the predicate through host::ask_cancel, which sets the place)
+    const JointCancelFn forward_cancel = [&is_cancelled] { return is_cancelled(host::current_poll_site); };
+    sampler_callbacks.velocity = joint_model_velocity(*model, step_context, {}, callbacks.cancelled ? &forward_cancel : nullptr);
     sampler_callbacks.noise = [&ancestral_rng](const StepInfo&, std::span<float> video, std::span<float> audio) {
       ancestral_rng.fill_gaussian(video);
       ancestral_rng.fill_gaussian(audio);
       return Status{};
     };
-    sampler_callbacks.cancel = [&is_cancelled](const StepInfo&) { return is_cancelled(); };
+    sampler_callbacks.cancel = [&is_cancelled](const StepInfo&) { return is_cancelled("between the sampler's steps"); };
     sampler_callbacks.progress = [&callbacks, &steps_done, &sample_device, total_steps, pass_no, step_base](const StepInfo& info,
                                                                                                          double seconds, double) {
       steps_done = step_base + info.index + 1;
@@ -837,7 +851,7 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
       callbacks.latent_frame(file, static_cast<std::uint32_t>(job.stage_1_sigmas.size() - 1));
     }
   }
-  if (is_cancelled()) return cancel_error();
+  if (is_cancelled("after the first stage")) return cancel_error();
 
   // The upsample between the stages, wrapped in the encoder's per-channel statistics.
   std::vector<float> upscaled = stage_1->video_latent;
@@ -879,7 +893,7 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   }
   result.timings.denoise_ms = ms_between(denoise_begun, Clock::now());
   sample_vram();
-  if (is_cancelled()) return cancel_error();
+  if (is_cancelled("after the denoise")) return cancel_error();
 
   // ---- video decode
   phase("vae_decode");
@@ -896,7 +910,7 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   result.frames_out = decoded->extent.frames;
   result.width_out = decoded->extent.width;
   result.height_out = decoded->extent.height;
-  if (is_cancelled()) return cancel_error();
+  if (is_cancelled("after the video decode")) return cancel_error();
 
   // ---- audio decode and the vocoder
   phase("audio_vocoder");
@@ -916,7 +930,7 @@ Result<PipelineResult> Ltx25PipelineRunner::run(const PipelineJob& job, const Pi
   result.timings.audio_vocoder_ms = ms_between(audio_begun, Clock::now());
   result.audio_samples = waveform->samples;
   sample_vram();
-  if (is_cancelled()) return cancel_error();
+  if (is_cancelled("after the audio decode and the vocoder")) return cancel_error();
 
   // ---- export: raw streams and the mux
   phase("export");

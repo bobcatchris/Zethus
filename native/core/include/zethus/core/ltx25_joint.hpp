@@ -418,6 +418,22 @@ struct JointResult {
   std::uint32_t blocks_from_bank{0};
   std::uint32_t bank_blocks{0};
   std::uint64_t bank_bytes{0};
+  // What the run-ahead bound (BlockOptions::run_ahead_ms, run_ahead.hpp) did in the streamed passes of this forward: the times the device was drained so the
+  // cancel poll could read the flag, the host's time inside those drains, and the longest stretch the device was left to run between two instants the host knew
+  // it idle (the pass's start, a drain, the pass's end), which is the longest a cancel could have waited for the device. All 0 when the forward was not paced (no
+  // cancel to ask, the bound off, or the forward ran the reload path, which waits for every block).
+  std::uint32_t run_ahead_drains{0};
+  double run_ahead_wait_seconds{0.0};
+  double run_ahead_longest_window_ms{0.0};
+};
+
+// What the bound did over the model's life, cancelled forwards included (a forward that ends in an error returns no JointResult): the streamed passes it paced,
+// the drains, the host's time in them, and the longest window.
+struct RunAheadTotals {
+  std::uint64_t passes{0};
+  std::uint64_t drains{0};
+  double wait_seconds{0.0};
+  double longest_window_ms{0.0};
 };
 
 class Ltx25JointModel {
@@ -444,6 +460,9 @@ class Ltx25JointModel {
   std::uint32_t bank_blocks() const noexcept;
   std::uint64_t bank_bytes() const noexcept;
   void release_bank();
+
+  // What the run-ahead bound (BlockOptions::run_ahead_ms) has done in the model's forwards so far, the cancelled ones included.
+  const RunAheadTotals& run_ahead_totals() const noexcept;
 
   // One forward of both streams: one velocity for each. Every block's weights are loaded when the block is needed: by default into the one
   // block the model keeps (made for the first use, then written over for each later one), or, with BlockOptions::Residency::Recreate, into a

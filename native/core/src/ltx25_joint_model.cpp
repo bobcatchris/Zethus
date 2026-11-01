@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -14,6 +15,8 @@
 #include "ltx25_dense.hpp"
 #include "zethus/core/ltx25_conditioning.hpp"
 #include "zethus/core/ltx25_joint.hpp"
+#include "zethus/core/poll_site.hpp"
+#include "zethus/core/run_ahead.hpp"
 #include "zethus/runtime/strutil.hpp"
 
 namespace zethus::ltx25 {
@@ -170,6 +173,25 @@ struct Ltx25JointModel::Impl {
 
   // Set when a pass found no room for the standby weights: an Auto model does not try to stream again (see run).
   bool stream_ahead_refused{false};
+
+  // The run-ahead bound (BlockOptions::run_ahead_ms, run_ahead.hpp): the pacer that drains the device every few blocks of a streamed pass, so the cancel
+  // poll reads the flag with one window of the device's work ahead of it, and what it did over the model's life.
+  static constexpr double kRunAheadDefaultMs = 30.0;
+  host::RunAheadPacer run_ahead{[this]() -> Status { return ctx->synchronize(); }};
+  RunAheadTotals run_ahead_total;
+
+  // The milliseconds of the device's work a forward may leave queued before it drains the device and asks again: the option, else the diagnostic
+  // variable, else 30 (read at every forward, like the residency). 0 for a forward that has no cancel to ask: nothing is read, so nothing is bounded.
+  double run_ahead_target_ms(const JointCancelFn* cancel) const {
+    if (cancel == nullptr || !*cancel) return 0.0;
+    if (options.run_ahead_ms >= 0.0) return options.run_ahead_ms;
+    if (const char* text = std::getenv("ZETHUS_LTX_RUN_AHEAD_MS"); text != nullptr && *text != '\0') {
+      char* end = nullptr;
+      const double named = std::strtod(text, &end);
+      if (end != text && *end == '\0' && named >= 0.0) return named;
+    }
+    return kRunAheadDefaultMs;
+  }
 
   // Whether a forward streams its blocks ahead (BlockOptions::StreamAhead): the option, else the diagnostic environment variable, else Auto (read
   // at every forward, like the residency).
@@ -367,10 +389,31 @@ Status Ltx25JointModel::Impl::stream_blocks(JointBlockInputs& inputs, bool block
     return {};
   };
 
+  // The run-ahead bound: the device is drained every few blocks (as many as fit BlockOptions::run_ahead_ms, learned for the shape of the pass), so the poll
+  // at the top of the next block reads the flag with one window of the device's work ahead of it and not the rest of the pass. What the bound did is
+  // counted when the pass ends, however it ends (the device is idle then: the last block was waited for, or fail() waited for what was queued).
+  run_ahead.begin_pass(run_ahead_target_ms(cancel), (std::uint64_t{inputs.video.tokens} << 32) | inputs.audio.tokens);
+  struct PassAccount {
+    Impl& model;
+    JointResult& result;
+    ~PassAccount() {
+      model.run_ahead.end_pass();
+      const host::RunAheadPacer::Stats& stats = model.run_ahead.stats();
+      if (stats.units == 0) return;
+      result.run_ahead_drains += stats.drains;
+      result.run_ahead_wait_seconds += stats.wait_seconds;
+      result.run_ahead_longest_window_ms = std::max(result.run_ahead_longest_window_ms, stats.longest_window_ms);
+      ++model.run_ahead_total.passes;
+      model.run_ahead_total.drains += stats.drains;
+      model.run_ahead_total.wait_seconds += stats.wait_seconds;
+      model.run_ahead_total.longest_window_ms = std::max(model.run_ahead_total.longest_window_ms, stats.longest_window_ms);
+    }
+  } pass_account{*this, result};
+
   std::uint64_t activated = 0;  // the mark taken after the last activation: what the next block's weight copies wait for
   std::uint64_t flushed = 0;    // the mark taken after the last block was queued: what the next block's small uploads wait for (0: nothing is queued)
   for (std::uint32_t i = 0; i < blocks; ++i) {
-    if (cancel != nullptr && (*cancel)()) return fail(make_error(Errc::Cancelled, "cancelled"));
+    if (host::ask_cancel(cancel, "the top of a block")) return fail(make_error(Errc::Cancelled, "cancelled"));
     const std::string what = strf("block %u", i);
     // The sources are read a block ahead of the block that runs, and the pages of the blocks that come are made ready a window ahead of that.
     if (window != 0) hint_blocks(i + 2 + window);
@@ -431,6 +474,11 @@ Status Ltx25JointModel::Impl::stream_blocks(JointBlockInputs& inputs, bool block
       video_x = std::move(done.value().video);
       audio_x = std::move(done.value().audio);
     }
+
+    // ---- the bound: every few blocks the device is drained, and the poll at the top of the next block asks with at most that window's work ahead of it
+    started = now();
+    if (Status paced = run_ahead.unit_queued(i + 1 == blocks); !paced.ok()) return fail(stage_error(what.c_str(), std::move(paced).take_error()));
+    result.block_run_seconds += since(started);
   }
   result.bank_blocks = block.bank_slots();
   result.bank_bytes = block.bank_bytes();
@@ -452,7 +500,7 @@ Result<JointResult> Ltx25JointModel::Impl::run(const JointInputs& in, bool captu
 Result<JointResult> Ltx25JointModel::Impl::run_forward(const JointInputs& in, bool capture, const JointCancelFn* cancel) {
   // The cancel poll: asked before each block is loaded and run, and between the phases of each block.
   const auto stop = [&]() -> Result<std::monostate> {
-    if (cancel != nullptr && (*cancel)()) return make_error(Errc::Cancelled, "cancelled");
+    if (host::ask_cancel(cancel, "the top of a block (the reload path)")) return make_error(Errc::Cancelled, "cancelled");
     return std::monostate{};
   };
   const auto started = std::chrono::steady_clock::now();
@@ -675,6 +723,8 @@ void Ltx25JointModel::release_bank() {
   impl_->bank_closed = true;
   if (impl_->resident) impl_->resident->bank_release();
 }
+
+const RunAheadTotals& Ltx25JointModel::run_ahead_totals() const noexcept { return impl_->run_ahead_total; }
 
 Result<JointResult> Ltx25JointModel::run(const JointInputs& inputs, bool capture_stages, const JointCancelFn* cancel) {
   return impl_->run(inputs, capture_stages, cancel);

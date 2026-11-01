@@ -2515,6 +2515,167 @@ ZT_TEST(ltx25_joint, a_forward_streamed_ahead_that_stops_or_fails_leaves_a_model
   }
 }
 
+// ================================================================================================== the run-ahead bound
+
+// A forward that has a cancel to ask is drained every few blocks (BlockOptions::run_ahead_ms, run_ahead.hpp), so the poll at the top of a block reads the flag with
+// one window of the device's work ahead of it and not the rest of the pass. A drain changes nothing the device computes: the velocities are the same bits with the
+// bound, without it, and in a forward that has nothing to ask (which is not drained at all). The mock runs every call at once, so a block costs it microseconds and
+// the target that makes a window of one block here is a nanosecond; what the bound does for a device that takes a block's time is run_ahead_test's, against a
+// simulated one, and the lease's.
+ZT_TEST(ltx25_joint, a_forward_with_a_cancel_to_ask_is_drained_by_the_run_ahead_bound_and_computes_the_same_bits) {
+  JointDims dims = small_joint();
+  dims.video.layers = dims.audio.layers = 6;
+  const std::uint32_t blocks = dims.video.layers;
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 151);
+  host::Context ctx = plugin_context();
+  RandomJoint weights(dims, 153, true);
+  const JointCancelFn never = [] { return false; };
+  constexpr double kNanosecond = 1e-6;  // in milliseconds: a window of one block on any device
+
+  struct Ran {
+    JointResult first, second;
+    RunAheadTotals totals;
+  };
+  const auto run_with = [&](double run_ahead_ms, const char* variable, const JointCancelFn* cancel) {
+    BlockOptions options;
+    options.run_ahead_ms = run_ahead_ms;
+    const EnvVariable env("ZETHUS_LTX_RUN_AHEAD_MS", variable);
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, options);
+    ZT_REQUIRE_OK(model);
+    Result<JointResult> first = model.value().run(data.view(), false, cancel);  // block 0 makes the model's block, the rest stream
+    ZT_REQUIRE_OK(first);
+    Result<JointResult> second = model.value().run(data.view(), false, cancel);  // every block streams
+    ZT_REQUIRE_OK(second);
+    return Ran{std::move(first).value(), std::move(second).value(), model.value().run_ahead_totals()};
+  };
+
+  // the bound off: nothing is drained and nothing is counted
+  const Ran off = run_with(0.0, "", &never);
+  ZT_CHECK_EQ(off.first.run_ahead_drains, std::uint32_t{0});
+  ZT_CHECK_EQ(off.second.run_ahead_drains, std::uint32_t{0});
+  ZT_CHECK_EQ(off.second.run_ahead_longest_window_ms, 0.0);
+  ZT_CHECK_EQ(off.totals.passes, std::uint64_t{0});
+  const JointResult& want = off.second;
+  ZT_CHECK_EQ(off.second.blocks_streamed_ahead, blocks);  // the forwards streamed: it is the streaming pass that is paced
+
+  // a window of one block: every block but the last is waited for, in each of the two forwards, and the velocities are the same bits
+  const Ran every = run_with(kNanosecond, "", &never);
+  ZT_CHECK_EQ(every.first.run_ahead_drains, blocks - 1);
+  ZT_CHECK_EQ(every.second.run_ahead_drains, blocks - 1);
+  ZT_CHECK_EQ(every.totals.passes, std::uint64_t{2});
+  ZT_CHECK_EQ(every.totals.drains, std::uint64_t{2} * (blocks - 1));
+  ZT_CHECK(every.second.run_ahead_longest_window_ms > 0.0);
+  ZT_CHECK(every.second.run_ahead_wait_seconds >= 0.0);
+  ZT_CHECK(every.totals.longest_window_ms >= every.second.run_ahead_longest_window_ms);
+  ZT_CHECK(same_bits(every.first.video_velocity, want.video_velocity));
+  ZT_CHECK(same_bits(every.first.audio_velocity, want.audio_velocity));
+  ZT_CHECK(same_bits(every.second.video_velocity, want.video_velocity));
+  ZT_CHECK(same_bits(every.second.audio_velocity, want.audio_velocity));
+
+  // the default (30 ms): the first block of a shape teaches its cost, so the first forward is drained at least once, and never after its last block
+  const Ran automatic = run_with(-1.0, "", &never);
+  ZT_CHECK(automatic.first.run_ahead_drains >= 1 && automatic.first.run_ahead_drains <= blocks - 1);
+  ZT_CHECK(automatic.second.run_ahead_drains <= blocks - 1);
+  ZT_CHECK_EQ(automatic.totals.passes, std::uint64_t{2});
+  ZT_CHECK(same_bits(automatic.second.video_velocity, want.video_velocity));
+  ZT_CHECK(same_bits(automatic.second.audio_velocity, want.audio_velocity));
+
+  // no cancel to ask: nothing is read, so nothing is bounded, whatever the option says
+  const Ran silent = run_with(kNanosecond, "", nullptr);
+  ZT_CHECK_EQ(silent.first.run_ahead_drains, std::uint32_t{0});
+  ZT_CHECK_EQ(silent.second.run_ahead_drains, std::uint32_t{0});
+  ZT_CHECK_EQ(silent.totals.passes, std::uint64_t{0});
+  ZT_CHECK(same_bits(silent.second.video_velocity, want.video_velocity));
+  ZT_CHECK(same_bits(silent.second.audio_velocity, want.audio_velocity));
+
+  // the option decides, then the diagnostic variable, and the variable moves only an Auto option
+  ZT_CHECK_EQ(run_with(-1.0, "0", &never).second.run_ahead_drains, std::uint32_t{0});          // the variable turns the bound off
+  ZT_CHECK_EQ(run_with(-1.0, "0.000001", &never).second.run_ahead_drains, blocks - 1);         // or sets its target
+  ZT_CHECK_EQ(run_with(0.0, "0.000001", &never).second.run_ahead_drains, std::uint32_t{0});    // an option of 0 wins over it
+  ZT_CHECK_EQ(run_with(kNanosecond, "0", &never).second.run_ahead_drains, blocks - 1);         // and so does an option's target
+  // text that is not a number of milliseconds is no setting: Auto stays the default
+  for (const char* text : {"banana", "-5", "30ms"}) {
+    const Ran named = run_with(-1.0, text, &never);
+    ZT_CHECK_EQ(named.totals.passes, std::uint64_t{2});
+    ZT_CHECK(named.first.run_ahead_drains >= 1);
+  }
+
+  // a model that runs the reload path (it waits for every block itself) is not drained
+  BlockOptions reload;
+  reload.run_ahead_ms = kNanosecond;
+  reload.stream_ahead = BlockOptions::StreamAhead::Off;
+  Result<Ltx25JointModel> reloading = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, reload);
+  ZT_REQUIRE_OK(reloading);
+  Result<JointResult> reloaded = reloading.value().run(data.view(), false, &never);
+  ZT_REQUIRE_OK(reloaded);
+  ZT_CHECK_EQ(reloaded.value().blocks_streamed_ahead, std::uint32_t{0});
+  ZT_CHECK_EQ(reloaded.value().run_ahead_drains, std::uint32_t{0});
+  ZT_CHECK_EQ(reloading.value().run_ahead_totals().passes, std::uint64_t{0});
+  ZT_CHECK(same_bits(reloaded.value().video_velocity, want.video_velocity));
+}
+
+// A forward that is stopped at any of its polls while the bound drains it after every block leaves a model that runs the next one to the same bits: the drain is
+// returned from before the poll that stops it, and the pass's account is closed whichever way the pass ends.
+ZT_TEST(ltx25_joint, a_forward_drained_after_every_block_that_is_stopped_leaves_a_model_that_runs_the_next_one) {
+  JointDims dims = small_joint();
+  dims.video.layers = dims.audio.layers = 4;
+  const ModelData data = make_model_data(dims, 0.9F, 0.6F, 155);
+  host::Context ctx = plugin_context();
+  RandomJoint weights(dims, 157, true);
+  BlockOptions tight;
+  tight.run_ahead_ms = 1e-6;  // a window of one block
+
+  JointResult want;
+  {
+    BlockOptions plain;
+    plain.run_ahead_ms = 0.0;
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, plain);
+    ZT_REQUIRE_OK(model);
+    Result<JointResult> run = model.value().run(data.view(), false);
+    ZT_REQUIRE_OK(run);
+    want = std::move(run).value();
+  }
+
+  // how many times a forward that makes the model's block asks
+  std::uint64_t polls = 0;
+  {
+    Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, tight);
+    ZT_REQUIRE_OK(model);
+    const JointCancelFn count = [&] {
+      ++polls;
+      return false;
+    };
+    ZT_REQUIRE_OK(model.value().run(data.view(), false, &count));
+  }
+  ZT_CHECK(polls > 4ULL * dims.video.layers);
+
+  for (const bool made : {false, true}) {
+    for (std::uint64_t stop_at = 1; stop_at <= polls + 1; ++stop_at) {
+      Result<Ltx25JointModel> model = Ltx25JointModel::create(ctx, dims, DType::BF16, weights, tight);
+      ZT_REQUIRE_OK(model);
+      if (made) ZT_REQUIRE_OK(model.value().run(data.view(), false));  // no cancel to ask: not drained, not counted
+      std::uint64_t asked = 0;
+      const JointCancelFn stop = [&] { return ++asked == stop_at; };
+      Result<JointResult> stopped = model.value().run(data.view(), false, &stop);
+      if (stopped.ok()) {
+        ZT_CHECK(asked < stop_at);  // the forward asked fewer times than the poll it was to stop at
+        ZT_CHECK_EQ(model.value().run_ahead_totals().passes, std::uint64_t{1});
+      } else {
+        ZT_CHECK_ERR(stopped, Errc::Cancelled);
+        ZT_CHECK(model.value().run_ahead_totals().passes <= 1);
+      }
+      const RunAheadTotals after_the_stop = model.value().run_ahead_totals();
+      Result<JointResult> next = model.value().run(data.view(), false);
+      ZT_REQUIRE_OK(next);
+      ZT_CHECK(same_bits(next.value().video_velocity, want.video_velocity));
+      ZT_CHECK(same_bits(next.value().audio_velocity, want.audio_velocity));
+      // the forward after it asked nothing, so it was not drained and added nothing to the account
+      ZT_CHECK_EQ(model.value().run_ahead_totals().passes, after_the_stop.passes);
+      ZT_CHECK_EQ(model.value().run_ahead_totals().drains, after_the_stop.drains);
+    }
+  }
+}
+
 // The streaming forward needs one of the backend's two device decodes (the standby set is int8 rows, or the Q6_K blocks of a GGUF source) and room
 // for that set. Without either operation an Auto model runs the pass the other way (the layers decoded on the host, as the reload path does it),
 // and a pass that insisted on streaming is told why.

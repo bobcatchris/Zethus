@@ -820,6 +820,13 @@ zethus_add_test(ltx25_joint_test
     LIBS zethus_ltx25
     DEPENDS zethus_backend_mock)
 
+# The run-ahead pacer of the LTX joint model (Z-267, core/run_ahead.hpp) against a simulated device and clock: how often a pass drains the device, that the
+# longest a cancel flag can go unread stays inside the target once the cost of a unit is known, the cost kept by the shape of a pass and relearned when it
+# changes, a pass with no bound never drained, a drain's error. Host code only.
+zethus_add_test(run_ahead_test
+    SOURCES core/run_ahead_test.cpp
+    LIBS zethus_backend_host)
+
 # ---- the MiniMax H3 transformer (Z-126) -----------------------------------------------------------
 # The packed sequence of an FL2VA job (positions, tags, row timesteps, segments, RoPE angles, patches and the audio packing) against
 # what the engine's own packing code produced for ten jobs (native/tests/data/h3_layout_golden.json): the float64 positions bit for bit.

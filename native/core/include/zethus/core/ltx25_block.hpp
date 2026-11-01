@@ -147,6 +147,16 @@ struct BlockOptions {
   // What the bank leaves free on the device: the working buffers of the passes still to come (the second stage's are the larger), the upscaler and
   // whatever else the job allocates while the bank stands. 8 GiB until the card's measure of the job's own peak replaces it.
   std::uint64_t resident_bank_headroom_bytes{std::uint64_t{8} << 30};
+
+  // How far a forward of the LTX joint model may run ahead of the device, in milliseconds of the device's work, so that a cancel is read within about that much
+  // of it (run_ahead.hpp). The blocks of a streamed pass are queued without waiting for the device, which leaves the host a whole pass ahead (a second of
+  // work) and a cancel that arrives meanwhile unread until the device has drained: 172 ms on the first LTX cancel leg that measured it (Z-267), where the law
+  // (CONFORMANCE.md section 7) gives the whole cancel 250 ms. With a bound the host drains the device every few blocks, as many as fit the bound (learned from
+  // the drains themselves, by the shape of the pass), and asks again. 0 turns the bound off; a negative value, the default, is Auto: 30 ms, unless the
+  // environment variable ZETHUS_LTX_RUN_AHEAD_MS (a number of milliseconds, 0 to turn the bound off) says otherwise, a diagnostic knob and not a setting.
+  // The bound applies to a forward that has a cancel to ask and is never put on one that has not. A drain costs the device one launch bubble, a few hundred
+  // microseconds, about one percent of a block at the default; the weights, and so the velocities, are the same bits.
+  double run_ahead_ms{-1.0};
 };
 
 struct BlockInputs {
