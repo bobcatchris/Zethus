@@ -26,13 +26,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import pathlib
 import sys
 import time
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-GATEWAY = "http://127.0.0.1:31100"
+GATEWAY = os.environ.get("ZETHUS_GATEWAY", "http://127.0.0.1:31100")
 CACHE = ROOT / "Temp" / "ipc_text_cache"
 RECEIPTS = ROOT / "outputs" / "receipts"
 
@@ -121,7 +122,12 @@ def main() -> int:
     parser.add_argument("--resolution", default="256x160")
     parser.add_argument("--steps", type=int, default=1)
     parser.add_argument("--timeout-s", type=float, default=600.0)
+    parser.add_argument("--gateway", default=None,
+                        help="the gateway base URL (default: $ZETHUS_GATEWAY, else 127.0.0.1:31100)")
     args = parser.parse_args()
+    global GATEWAY
+    if args.gateway:
+        GATEWAY = args.gateway.rstrip('/')
 
     holder = lease_holder()
     if holder:
