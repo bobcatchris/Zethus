@@ -559,6 +559,30 @@ class LiveStack:
         except Exception:                                         # noqa: BLE001
             return None
 
+    def handshake_ok(self) -> bool:
+        """The gateway's own view of its core connection (`health.native_core`).
+
+        A live core process is not a connected core: DeepSeek's 2026-11-01 13:04 finding was a core that reached
+        `core_ready` advertising all four families while the gateway's control handshake never completed and this
+        field stayed false for 40 s with `/api/v1/models` unanswered (Z-292). Job 1 must not dispatch on
+        `status == "ok"` alone.
+        """
+        health = self.health()
+        return bool(health and health.get("native_core"))
+
+    def wait_connected(self, timeout_s: float = 20.0) -> tuple[bool, str]:
+        """Bound the handshake: a healthy gateway with no connected core is a stack a soak must not dispatch on.
+
+        The bound is the soak's own (Z-292's second half is that the gateway lets an unresponsive core hang its
+        catalogue); it is deliberately shorter than the 120 s gateway-start bound because the core is already
+        `core_ready` by the time this is called.
+        """
+        for _ in range(max(1, int(timeout_s))):
+            if self.handshake_ok():
+                return True, "the gateway reports its core connected"
+            time.sleep(1.0)
+        return False, f"the gateway reported no connected core within {timeout_s:.0f} s"
+
     def cancel_active(self) -> None:
         """Cancel the job the gateway still holds, by the route run_generation_test.py's --cancel-at uses; the gate then waits for the gateway to say idle."""
         import urllib.request
@@ -646,9 +670,17 @@ class LiveStack:
         for _ in range(120):
             health = self.health()
             if health and health.get("status") == "ok":
-                return True, "core ready, gateway healthy"
+                break
             time.sleep(1.0)
-        return False, "the gateway did not report ok in 120 s"
+        else:
+            return False, "the gateway did not report ok in 120 s"
+        # Z-292: a healthy gateway is not a connected core. The handshake is bounded here, at the stack start,
+        # so a soak aborts on `core_not_connected` before job 1 instead of running eight hours against a
+        # gateway that cannot reach its core.
+        ok, detail = self.wait_connected()
+        if not ok:
+            return False, f"core ready, gateway healthy, but {detail}"
+        return True, f"core ready, gateway healthy, {detail}"
 
     def stop(self) -> None:
         if self.attach:
@@ -1147,6 +1179,12 @@ class Soak:
             ok, detail = self.env.stack.start()
             if not ok:
                 self.abort = {"condition": "stack_start_failed", "detail": detail}
+            else:
+                # Z-292: the first check before job 1 is the gateway's own view of its core, not the core process.
+                connected, connected_detail = self.env.stack.wait_connected()
+                self.preflight_checks.append(Check("the gateway sees its core connected before job 1", connected, connected_detail))
+                if not connected:
+                    self.abort = {"condition": "core_not_connected", "detail": connected_detail}
             self._write_state()
             while self.abort is None:
                 gate = self._gate()

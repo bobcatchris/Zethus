@@ -146,6 +146,7 @@ class FakeStack:
         self.clock = clock
         self.outages: list[tuple[float, float, str]] = []     # (from, until, "core" | "gateway")
         self.start_ok = True
+        self.connected_ok = True        # Z-292: a healthy gateway whose core never connected
         self.stopped = 0
         self.core = {"built_from": "abcdef1234567890", "fresh": True, "reason": ""}
         self.preflight_ok = (True, "port free")
@@ -187,6 +188,9 @@ class FakeStack:
 
     def start(self):
         return (True, "started") if self.start_ok else (False, "the core did not become ready")
+
+    def wait_connected(self, timeout_s: float = 20.0):
+        return (True, "the gateway reports its core connected") if self.connected_ok else (False, f"the gateway reported no connected core within {timeout_s:.0f} s")
 
     def stop(self):
         self.stopped += 1
@@ -689,6 +693,15 @@ def group_c() -> None:
     r = drive("c34", setup=lambda c, h, l, s, rn: setattr(s, "start_ok", False))
     check("C34 a stack that fails to start ends on stack_start_failed with the lease released and no job run",
           cond(r) == "stack_start_failed" and r.env.runner.calls == [] and r.env.lease.released == 1)
+
+    # Z-292: a stack that starts but whose gateway never connects its core must abort before job 1 - the state
+    # DeepSeek's 13:04 finding was in (core_ready advertising four families, native_core.connected false).
+    r = drive("c34b", setup=lambda c, h, l, s, rn: setattr(s, "connected_ok", False))
+    check("C34b a stack that starts but never connects its core ends on core_not_connected with no job run",
+          cond(r) == "core_not_connected" and r.env.runner.calls == [] and r.env.lease.released == 1, str(r.final["abort"]))
+    check("C34b the pre-job gate names the connected core check in the record",
+          any("connected" in str(c.get("name", "")) and c.get("ok") is False for c in (r.final.get("preflight") or [])),
+          str([(c.get("name"), c.get("ok")) for c in (r.final.get("preflight") or [])])[-200:])
 
     r = drive("c35", script=lambda k, w: {"spill": 0.5} if k == 2 else {})
     check("C35 an abort leaves its checkpoint (partial) and a final receipt naming the condition",
