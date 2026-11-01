@@ -427,6 +427,48 @@ def core_memory_checks(receipt: dict, row: dict) -> list[Check]:
                      "; the worker's own spill can read 0.0 while this stands, which is why both processes are judged"))]
 
 
+def parse_core_device_memory(text: str) -> dict[str, dict]:
+    """The core's own device accounting, per job, from its stderr (Z-267/Z-268's instrument, b3b551e).
+
+    The line is `[core] job <job_id> device_memory {json}` with `counted`, `samples`, `peak_mb`, `os`, `adapter` and a
+    timeline. This is the core's own answer to "what did you ask the device for", which Argon's msg-095 section 3 puts
+    beside the system's count in the judged invariants: the WDDM counters say what the OS booked, this says what the
+    plugin allocated. The harness starts the core and owns its stderr, so it can attach both to the same job.
+    """
+    found: dict[str, dict] = {}
+    match = re.compile(r"\[core\] job (?P<job>\S+) device_memory (?P<payload>\{.*\})\s*$")
+    for line in (text or "").splitlines():
+        hit = match.search(line)
+        if not hit:
+            continue
+        try:
+            payload = json.loads(hit.group("payload"))
+        except ValueError:
+            continue
+        if isinstance(payload, dict):
+            found[hit.group("job")] = payload
+    return found
+
+
+def core_device_checks(receipt: dict, record: dict) -> list[Check]:
+    """The core's own report beside the system's count, or a named absence."""
+    expected = (receipt.get("job_id") if isinstance(receipt.get("job_id"), str) else None)
+    device = (record.get("core_device") or {}) if record else {}
+    if not device:
+        return [check("the core's own device accounting is beside the system's count", None,
+                      "the core logged no device_memory line for this job (a core built before b3b551e, or a route with "
+                      "no core): the system's counters are the only figure on this receipt")]
+    if expected and expected not in device:
+        return [check("the core's own device accounting is beside the system's count", None,
+                      f"the core logged device_memory for {sorted(device)} but not for this job ({expected})")]
+    payload = device[expected] if expected else next(iter(device.values()))
+    counted = payload.get("counted")
+    peak = payload.get("peak_mb")
+    return [check("the core's own device accounting is beside the system's count", counted is True,
+                  f"the core reports counted={counted!r}, samples={payload.get('samples')}, peak {peak} MB"
+                  + ("" if counted is True else " - it declined to count, so the device figure rests on the OS alone"))]
+
+
 def cpu_load_of(receipt: dict) -> dict:
     """The machine's load while the run happened, as the receipt's own stamp records it (Z-200).
 
@@ -838,6 +880,7 @@ def judge_run(record: dict, row: dict, receipts_root: Path = ROOT, *, claim: dic
     checks.append(check("the step time is quotable (its machine-load stamp is on the receipt)", True if quotable else None, why))
     checks.extend(memory_trace_checks(receipt))
     checks.extend(core_memory_checks(receipt, row))
+    checks.extend(core_device_checks(receipt, record))
     # The speed metric's own provenance: the engine's denoise phase total, never the span or an all-step-events mean.
     metric_value, metric_why = denoise_metric(receipt)
     checks.append(check("the denoise figure is the engine's denoise phase total", metric_value is not None, metric_why))
@@ -976,6 +1019,10 @@ def judge_set(plan: dict, row: dict, baseline: dict, records: list[dict], condit
                       "distribution was taken under is readable beside its CV"),
         "core_shared_peak_mb": max([nested(r, "core_memory", "peak_shared_mb") for r in records
                                     if isinstance(nested(r, "core_memory", "peak_shared_mb"), (int, float))], default=None),
+        "core_device_peak_mb": max([nested(v, "peak_mb") for r in records
+                                    for v in (r.get("core_device") or {}).values()
+                                    if isinstance(nested(v, "peak_mb"), (int, float))], default=None),
+        "core_device_counted_runs": sum(1 for r in records if any(v.get("counted") is True for v in (r.get("core_device") or {}).values())),
         "core_judged_excess_max_mb": max([nested(r, "core_memory", "judged_excess_mb") for r in records
                                           if isinstance(nested(r, "core_memory", "judged_excess_mb"), (int, float))], default=None),
         "memory_scope": {
@@ -1085,6 +1132,16 @@ class LiveStack:
                 return json.loads(resp.read().decode("utf-8"))
         except Exception:                                        # noqa: BLE001
             return None
+
+    def device_memory(self) -> dict[str, dict]:
+        """The core's own per-job device accounting, read from the stderr log this harness started it with."""
+        log = self.log_dir / "core_stderr.log"
+        if not log.is_file():
+            return {}
+        try:
+            return parse_core_device_memory(log.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            return {}
 
     def listening(self) -> bool:
         import socket
@@ -1476,6 +1533,11 @@ class StatSuite:
         record["figures"] = {"denoise_ms": metric_value, "denoise_source": metric_source,
                              "steady_step_ms": steady_step_ms(receipt), "end_to_end_s": end_to_end_s(receipt)}
         record["finiteness"] = latent_finiteness(receipt, self.receipts_root) if receipt else {"non_finite": None, "verified": 0, "unverified": 0}
+        # The core's own device accounting for this job, from the stderr log this harness started it with: the other
+        # half of Argon's msg-095 reading (the core's context_memory beside the system's count).
+        record["core_device"] = ({receipt.get("job_id"): (self.env.stack.device_memory() or {}).get(receipt.get("job_id"))}
+                                 if receipt.get("job_id") and hasattr(self.env.stack, "device_memory") else {})
+        record["core_device"] = {k: v for k, v in (record["core_device"] or {}).items() if v}
         quotable, why = cpu_quotable(receipt) if receipt else (False, "no receipt")
         record["quotable"] = quotable
         record["quotable_detail"] = why
@@ -1503,9 +1565,9 @@ class StatSuite:
         """The run record as the set receipt keeps it: no receipt body (it is cited by path and digest), all judgements."""
         return {k: v for k, v in record.items() if k in ("kind", "index", "tag", "started", "finished", "wall_s", "exit_code",
                                                          "receipt_path", "receipt_sha256", "job_id_observed", "stdout_log",
-                                                         "figures", "spill", "core_memory", "finiteness", "quotable",
-                                                         "quotable_detail", "load", "tie", "checks", "aborted",
-                                                         "abort_reason")}
+                                                         "figures", "spill", "core_memory", "core_device", "finiteness",
+                                                         "quotable", "quotable_detail", "load", "tie", "checks",
+                                                         "aborted", "abort_reason")}
 
 
 def attribution(root: Path) -> dict:
@@ -2443,6 +2505,22 @@ def self_test() -> int:
     check("self-test: a refused set's report names the refusal instead of the numbers",
           "verdict **FAILED**" in bad_report and "refusal:" in bad_report and "**NOT claimed**" in bad_report,
           next((line for line in bad_report.splitlines() if "refusal:" in line), "no refusal line")[:150])
+
+    # 14f. the core's own device accounting, on the instrument's real line shape
+    real_line = ('[core] job zethus_job_abc123 device_memory {"counted":true,"samples":18,"peak_mb":17809.6,"os":true,'
+                 '"adapter":"AMD Radeon RX 7900 XTX","timeline":[[1.355,"cold_load",0,0,160.9,23748.9,7.1]]}')
+    parsed = parse_core_device_memory(real_line + "\n[core] something else\n")
+    check("self-test: the core's device_memory line is parsed per job",
+          list(parsed) == ["zethus_job_abc123"] and parsed["zethus_job_abc123"]["peak_mb"] == 17809.6
+          and parsed["zethus_job_abc123"]["counted"] is True, json.dumps(parsed)[:160])
+    with_device = {"job_id": "zethus_job_selftest", "core_device": {"zethus_job_selftest": {"counted": True, "peak_mb": 17809.6}}}
+    check("self-test: a counted core report is accepted beside the system's count",
+          all(c.ok is True for c in core_device_checks(fake_receipt(1000.0), with_device)), "accepted")
+    declined = {"job_id": "zethus_job_selftest", "core_device": {"zethus_job_selftest": {"counted": False}}}
+    check("self-test: a core that declines to count is refused, not passed",
+          any(c.ok is False for c in core_device_checks(fake_receipt(1000.0), declined)), "declined")
+    check("self-test: a core that logged nothing is SKIP with the reason, not a pass",
+          all(c.ok is None for c in core_device_checks(fake_receipt(1000.0), {})), "absent")
 
     # 14e. a systematic finding must not burn the spares
     runner = FakeRunner(FakeClock(), [55_000] * 2 + [50_000] * 5)
