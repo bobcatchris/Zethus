@@ -252,6 +252,66 @@ def main():
         gl.gpu_holders = lambda: []
         check("an empty card reports no workloads and no baseline note",
               gl.status_payload(2048.0, 2048.0)["baseline_only"] is False)
+
+        # Z-295: the acquire is an exclusive create. Concurrent acquirers on a free card must yield exactly one
+        # ACQUIRED; the mutant that the old code amounted to (an unconditional write) must yield more than one,
+        # which is the case this check exists to catch.
+        import threading
+
+        def clear_lock():
+            if gl.LOCK.exists():
+                gl.LOCK.unlink()
+
+        def race(n=8):
+            clear_lock()
+            results = []
+            barrier = threading.Barrier(n)
+
+            def one():
+                barrier.wait()
+                results.append(gl.cmd_acquire(Acquire()))
+
+            threads = [threading.Thread(target=one) for _ in range(n)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            return results
+
+        out = race()
+        check("Z-295 concurrent acquirers: exactly one ACQUIRED", sorted(out).count(0) == 1 and len(out) == 8, str(sorted(out)))
+        reasons = [json.loads(p.read_text(encoding="utf-8")).get("reason") for p in sorted(gl.RECEIPTS.glob("*_gpu_lease_acquire_refused.json"))]
+        check("Z-295 every loser exits 3 with a refusal that names the holder (the race or the live lease, both honest)",
+              all(code == 3 for code in out if code != 0)
+              and bool(reasons) and all(("exclusive create" in str(r)) or ("live lease" in str(r)) for r in reasons),
+              f"{len(reasons)} refusals: {str(sorted(set(reasons)))[:200]}")
+
+        real_create = gl.exclusive_create
+        gl.exclusive_create = lambda lock: (bool(gl.LOCK.write_text(json.dumps(lock), encoding="utf-8")) or True, gl.read_lock())
+        out_mut = race()
+        gl.exclusive_create = real_create
+        check("Z-295 mutant (a plain write instead of O_EXCL) yields more than one ACQUIRED, so the case bites",
+              sorted(out_mut).count(0) > 1, str(sorted(out_mut)))
+
+        # a foreign core: acquire refuses while a core it cannot claim is alive; --adopt-core PID claims one's own
+        clear_lock()
+        gl.zethus_workloads = lambda: [{"pid": 4242, "process": "zethus-core.exe", "dedicated_mb": 15000.0, "commandline": "serve"}]
+        code = gl.cmd_acquire(Acquire())
+        check("Z-295 a foreign live core is refused (exit 2)", code == 2 and not gl.LOCK.exists(), f"exit {code}")
+        adopted = Acquire()
+        adopted.adopt_core = 4242
+        code = gl.cmd_acquire(adopted)
+        check("Z-295 --adopt-core PID claims one's own survivor (exit 0)", code == 0 and gl.LOCK.exists(), f"exit {code}")
+        gl.zethus_workloads = lambda: []
+        clear_lock()
+
+        # a stale lease is taken over, and the stale file is kept aside for audit
+        stale = live_lock("gone", pid=None, ttl=5, age_s=3600)
+        gl.LOCK.write_text(json.dumps(stale, indent=2) + "\n", encoding="utf-8")
+        code = gl.cmd_acquire(Acquire())
+        check("Z-295 a stale lease is taken over (exit 0)", code == 0, f"exit {code}")
+        check("Z-295 the stale file is kept aside for audit", bool(list(gl.LOCK.parent.glob("gpu.lock.stale.*"))))
+        clear_lock()
     finally:
         gl.gpu_holders = real_holders
         gl.zethus_workloads = real_workloads
