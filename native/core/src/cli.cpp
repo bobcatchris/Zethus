@@ -847,6 +847,20 @@ int cmd_backends(const Parsed& p, std::ostream& out, std::ostream& err) {
 
 std::atomic<int> g_stop_requested{0};  // raised by a signal or a console control event
 std::atomic<int> g_serve_finished{0};
+// Which console event asked for the stop (0 = none, 1 = ctrl-c/break, 2 = console close, 3 = logoff, 4 = system
+// shutdown), so the exit line can name it. A serve whose launching console went away used to stop with no line anyone
+// could attribute; the name is the difference between a diagnosis and a mystery (Z-292).
+std::atomic<int> g_stop_reason{0};
+
+const char* stop_reason_text(int reason) {
+  switch (reason) {
+    case 1: return "ctrl-c or ctrl-break";
+    case 2: return "console closed";
+    case 3: return "logoff";
+    case 4: return "system shutdown";
+    default: return "signal";
+  }
+}
 static_assert(std::atomic<int>::is_always_lock_free, "a signal handler may only touch lock-free atomics");
 
 void on_stop_signal(int) { g_stop_requested.store(1); }
@@ -856,12 +870,14 @@ BOOL WINAPI on_console_control(DWORD event) {
   switch (event) {
     case CTRL_C_EVENT:
     case CTRL_BREAK_EVENT:
+      g_stop_reason.store(1);
       g_stop_requested.store(1);
       return TRUE;
     case CTRL_CLOSE_EVENT:
     case CTRL_LOGOFF_EVENT:
     case CTRL_SHUTDOWN_EVENT:
       // The process ends when this returns, so the orderly stop gets a few seconds to finish first.
+      g_stop_reason.store(event == CTRL_CLOSE_EVENT ? 2 : event == CTRL_LOGOFF_EVENT ? 3 : 4);
       g_stop_requested.store(1);
       for (int i = 0; i < 40 && g_serve_finished.load() == 0; ++i) Sleep(100);
       return TRUE;
@@ -877,6 +893,7 @@ class StopHandlers {
   StopHandlers() {
     g_stop_requested.store(0);
     g_serve_finished.store(0);
+    g_stop_reason.store(0);
     previous_interrupt_ = std::signal(SIGINT, on_stop_signal);
     previous_terminate_ = std::signal(SIGTERM, on_stop_signal);
 #if defined(_WIN32)
@@ -1221,6 +1238,24 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
     }
   }
 
+#if defined(_WIN32)
+  // A serve is a daemon, not a console guest. Every harness starts it with both streams redirected and a console owned
+  // by something else's lifetime (an agent shell, a Start-Process window); a console close then ended the serve mid-job
+  // with no error anywhere (Z-292, Bridge's 13:11 session). Give up that console before the stop handlers are installed,
+  // so no console event can reach this process - its lifetime is the pipes and the SHUTDOWN command, the same shape the
+  // soak's CREATE_NO_WINDOW child already serves under. An interactive serve, where a stream is still the console,
+  // keeps the console and its Ctrl-C. GetConsoleMode is the test: it succeeds only on a real console handle, where a
+  // file, a pipe and even NUL all merely look character-shaped to GetFileType.
+  const auto on_a_console = [](HANDLE stream) {
+    DWORD mode = 0;
+    return GetConsoleMode(stream, &mode) != 0;
+  };
+  if (GetConsoleWindow() != nullptr && !on_a_console(GetStdHandle(STD_OUTPUT_HANDLE)) &&
+      !on_a_console(GetStdHandle(STD_ERROR_HANDLE)) && FreeConsole()) {
+    err << "[core] detached from the launching console (both streams are redirected); this serve ends on a SHUTDOWN "
+           "command or a process stop, not with any console\n";
+  }
+#endif
   // Before the engine starts, so a stop asked for while the plugin loads is held and honoured once the core is up.
   StopHandlers handlers;
   ipc::Server server(std::move(options), std::move(engine));
@@ -1280,7 +1315,9 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
   (*control)->stop();
   (*events)->stop();
   server.stop();
-  if (!quiet) err << "[core] stopped (" << (by_command ? "shutdown command" : "signal") << ")\n";
+  // Always on stderr, even under --quiet: stderr is a redirected log file in every harness, and a stop that names no
+  // reason is how a closing console read as a silent death on 2026-11-01 (Z-292).
+  err << "[core] stopped (" << (by_command ? "shutdown command" : stop_reason_text(g_stop_reason.load())) << ")\n";
   return kExitOk;
 }
 
