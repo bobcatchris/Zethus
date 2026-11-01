@@ -29,6 +29,8 @@ import {
   type GuideMode,
 } from "@/lib/conditioning";
 import { isH3Family } from "@/lib/clipLength";
+import { GUIDES_REFUSAL, routeRefusesGuides } from "@/lib/routeLimits";
+import type { ModelRoute } from "@/types/zethus";
 import type { ClipSpec } from "@/types/zethus";
 import { useRackStore } from "@/store/useRackStore";
 import { cn } from "@/lib/utils";
@@ -48,6 +50,8 @@ export interface ConditioningRackProps {
   clip: ClipSpec | null;
   /** The composer's own first frame (the conditioning still), when the stage has one. */
   firstFrameUrl?: string | null;
+  /** The checkpoint's route: a control clip is refused by the core on every native or hybrid route (Z-273). */
+  route?: ModelRoute | null;
 }
 
 /** Read one dropped or picked picture into a data URL. */
@@ -60,7 +64,7 @@ function readPicture(file: File | undefined, done: (url: string) => void): void 
   reader.readAsDataURL(file);
 }
 
-export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = null }: ConditioningRackProps) {
+export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = null, route = null }: ConditioningRackProps) {
   const startUrl = useRackStore((s) => s.startUrl);
   const endUrl = useRackStore((s) => s.endUrl);
   const guideFrames = useRackStore((s) => s.guideFrames);
@@ -79,7 +83,12 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
   const guideInput = useRef<HTMLInputElement>(null);
 
   const takesEnd = family !== null && END_FAMILIES.has(family);
-  const takesGuide = family !== null && GUIDE_FAMILIES.has(family);
+  // The family says which pipeline reads a guide; the route says whether the job can carry one. `h3_fl2va` and
+  // `ltx25_distilled` are both on the family list and both run on the core, which refuses guide frames outright
+  // (routeLimits.ts, ipc_engine.cpp:447/:506) - so a control clip there is a job that fails after the queue wait.
+  const guidesRefused = routeRefusesGuides(route);
+  const familyTakesGuide = family !== null && GUIDE_FAMILIES.has(family);
+  const takesGuide = familyTakesGuide && !guidesRefused;
   const takesMasked = family !== null && MASKED_FAMILIES.has(family);
   const h3 = isH3Family(family);
 
@@ -328,6 +337,13 @@ export function ConditioningRack({ family, frames, fps, clip, firstFrameUrl = nu
           );
         })}
       </div>
+
+      {guidesRefused && familyTakesGuide && (
+        <p className="deck-note" role="note" data-rack-guides-refused>
+          This checkpoint runs on the native core, which has no guide frames: a control clip would fail the job
+          after the queue wait, so the slot is off. {GUIDES_REFUSAL}
+        </p>
+      )}
 
       <p className="deck-note">
         {h3

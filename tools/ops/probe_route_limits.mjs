@@ -54,8 +54,8 @@ await esbuild.build({
 });
 const m = await import(pathToFileURL(out).href + `?t=${Date.now()}`);
 const {
-  routeIsCore, routeRefusesLoras, routeRefusesCameraMove, coreFixedSampling,
-  cameraMoveRefusal, CFG_REFUSAL, DENOISE_REFUSAL, NEGATIVE_REFUSAL, LORA_REFUSAL,
+  routeIsCore, routeRefusesLoras, routeRefusesCameraMove, routeRefusesGuides, coreFixedSampling,
+  cameraMoveRefusal, CFG_REFUSAL, DENOISE_REFUSAL, NEGATIVE_REFUSAL, LORA_REFUSAL, GUIDES_REFUSAL,
   STYLE_PRESETS, composeStyledNegative,
 } = m;
 
@@ -85,6 +85,7 @@ check("the camera sentence is the core's, with the move in it", core.includes("t
 check("the CFG sentence is the core's", core.includes(CFG_REFUSAL));
 check("the denoise sentence is the core's", core.includes(DENOISE_REFUSAL));
 check("the negative sentence is the core's", core.includes(NEGATIVE_REFUSAL));
+check("the guides sentence is the core's", core.includes(GUIDES_REFUSAL));
 
 console.log("\n# which routes are core routes");
 check("native and hybrid are core routes", routeIsCore({ mode: "native" }) === true && routeIsCore({ mode: "hybrid" }) === true);
@@ -122,6 +123,26 @@ check("no dispatch still sends the raw negative", !/negativePrompt: styledNegati
 check("the sliders show and carry the in-effect values", /value=\{cfgInEffect\}/.test(deck) && /value=\{denoiseInEffect\}/.test(deck));
 check("the sliders are disabled on a core route", (deck.match(/disabled=\{coreSampling !== null\}/g) ?? []).length === 2);
 check("the panel says why, in the core's words", /CFG_REFUSAL/.test(deck) && /DENOISE_REFUSAL/.test(deck) && /NEGATIVE_REFUSAL/.test(deck));
+
+console.log("\n# guide frames (Z-273)");
+check("a native route refuses a control clip", routeRefusesGuides({ mode: "native" }) === true);
+check("a hybrid route refuses a control clip", routeRefusesGuides({ mode: "hybrid" }) === true);
+check("a legacy route takes one", routeRefusesGuides({ mode: "legacy" }) === false);
+check("an unpublished route makes no claim", routeRefusesGuides(null) === false && routeRefusesGuides(undefined) === false);
+
+const rack = fs.readFileSync(path.join(frontend, "src", "components", "inspector", "ConditioningRack.tsx"), "utf8");
+check("the rack's control clip is gated on the family AND the route", /const takesGuide = familyTakesGuide && !guidesRefused/.test(rack));
+check("the rack says why the slot is off", /data-rack-guides-refused/.test(rack) && /GUIDES_REFUSAL/.test(rack));
+check("a drop obeys the same gate as the button", /if \(!file \|\| !takesGuide\) return/.test(rack));
+
+const deckForGuides = fs.readFileSync(path.join(frontend, "src", "components", "inspector", "InspectorDeck.tsx"), "utf8");
+check("the run drops the guide fields on a refusing route",
+  /rackForRun = guidesRefused && rack \? \{ \.\.\.rack, guideFrames: null, guideMode: "" \} : rack/.test(deckForGuides));
+check("both dispatch sites send the guarded payload",
+  (deckForGuides.match(/guideFrames: rackForRun\.guideFrames/g) ?? []).length === 2,
+  String((deckForGuides.match(/guideFrames: rackForRun\.guideFrames/g) ?? []).length));
+check("the end frame still travels (the H3 route conditions from its staged latent)", /imageEndUrl: rackForRun\.imageEndUrl/.test(deckForGuides));
+check("the deck hands the rack the route", /route=\{selectedModel\?\.route \?\? null\}/.test(deckForGuides));
 
 console.log();
 console.log(failures === 0 ? "node probe: all pass" : `node probe: ${failures} FAILED`);

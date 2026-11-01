@@ -73,11 +73,13 @@ import {
 import { attentionChipLabel, attentionHint } from "@/lib/engineSettings";
 import {
   CFG_REFUSAL,
+  GUIDES_REFUSAL,
   DENOISE_REFUSAL,
   NEGATIVE_REFUSAL,
   cameraMoveRefusal,
   coreFixedSampling,
   routeRefusesCameraMove,
+  routeRefusesGuides,
 } from "@/lib/routeLimits";
 import {
   canEnhance,
@@ -312,6 +314,12 @@ export function InspectorDeck({
 
   // --- Mode: the selected checkpoint decides still-image vs video ---
   const selectedModel = models.find((m) => m.model_id === selectedModelId) ?? null;
+
+  // A control clip is refused by the core on every native or hybrid route (routeLimits.ts, ipc_engine.cpp:447/:506),
+  // so the run drops the guide fields there - the same rule Z-177/178/180 applied to LoRAs, the camera move and the
+  // sampling. The end frame stays: the H3 route conditions from it through its staged latent.
+  const guidesRefused = routeRefusesGuides(selectedModel?.route ?? null);
+  const rackForRun = guidesRefused && rack ? { ...rack, guideFrames: null, guideMode: "" } : rack;
   const mode = kindOfModel(selectedModel);
   // The engine family decides the clip-length envelope (H3 5 s, FastH3 10 s, LTX 30 s) and the rack's grid.
   const family = selectedModel?.engine_family ?? null;
@@ -703,7 +711,7 @@ export function InspectorDeck({
       ...(frames ? { frames } : {}),
       // the rack's first frame, or the slot's still, is image_start; with neither the run is text-to-video
       ...(startImage ? { imageStartUrl: startImage.url } : {}),
-      ...(rack ? { imageEndUrl: rack.imageEndUrl, guideFrames: rack.guideFrames, guideMode: rack.guideMode } : {}),
+      ...(rackForRun ? { imageEndUrl: rackForRun.imageEndUrl, guideFrames: rackForRun.guideFrames, guideMode: rackForRun.guideMode } : {}),
     });
     return true;
   };
@@ -777,7 +785,7 @@ export function InspectorDeck({
       imageStartUrl: rackStart ?? conditioning.url,
       ...(modelId ? { modelId } : {}),
       ...(frames ? { frames } : {}),
-      ...(rack ? { imageEndUrl: rack.imageEndUrl, guideFrames: rack.guideFrames, guideMode: rack.guideMode } : {}),
+      ...(rackForRun ? { imageEndUrl: rackForRun.imageEndUrl, guideFrames: rackForRun.guideFrames, guideMode: rackForRun.guideMode } : {}),
     });
     return true;
   };
@@ -1604,6 +1612,7 @@ export function InspectorDeck({
               fps={clip?.fps ?? null}
               clip={clip}
               firstFrameUrl={conditioning?.url ?? null}
+              route={selectedModel?.route ?? null}
             />
           )}
 

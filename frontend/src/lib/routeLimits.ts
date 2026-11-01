@@ -109,3 +109,21 @@ export const DENOISE_REFUSAL =
 /** The core's sentence for negative conditioning. */
 export const NEGATIVE_REFUSAL =
   "negative conditioning is not defined by this route (its guide is fixed at 1.0: one model call per step)";
+
+/**
+ * True when a control clip (the rack's guide frames) would fail the job.
+ *
+ * Both validators refuse `guide_frames`, alongside `mask` and `base_image`, in the same sentence that refuses
+ * LoRAs: "conditioning inputs (guides, mask, base image, LoRAs) are not defined by this route"
+ * (`native/core/src/ipc_engine.cpp:506`) and "conditioning inputs (images, guides, mask, LoRAs) are not defined by
+ * this route" (`:447`). The rack's `GUIDE_FAMILIES` list is about which *family* reads a guide, which is a
+ * different question from which *route* carries one - `h3_fl2va` and `ltx25_distilled` are on the list and both
+ * run on the core, so a control clip on either was a job that died at the core after the queue wait (Z-273).
+ */
+export function routeRefusesGuides(route: Pick<ModelRoute, "mode"> | null | undefined): boolean {
+  return routeIsCore(route);
+}
+
+/** The core's sentence for guide frames (the H3 validator's spelling, guides listed first). */
+export const GUIDES_REFUSAL =
+  "conditioning inputs (guides, mask, base image, LoRAs) are not defined by this route";
