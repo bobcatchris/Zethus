@@ -3,3 +3,9 @@
 # depended on who checked it out. Nothing hashes them today, but the claim in native/qualification/ cites
 # these files, and evidence should mean the same bytes everywhere (Z-259).
 outputs/receipts/*.json -text
+
+# Native manifests are pinned by the sha256 of their bytes (the Phase 3 gate hashes the file itself), and the
+# pins are the LF blobs in the index. core.autocrlf=true would otherwise re-materialise a fresh checkout as
+# CRLF - same JSON, different bytes, a gate failing on a file nobody edited (Z-253: dfe6245a... LF, 3,967 B,
+# reads 37ed2e1c... at 4,093 B as CRLF). Hold every manifest to LF on checkout and on commit.
+native/manifests/**/*.json text eol=lf
