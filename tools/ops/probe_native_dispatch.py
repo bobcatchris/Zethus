@@ -83,6 +83,9 @@ def main() -> int:
         check("b. no core connected -> the Python worker runs it, reason names it",
               result is None and route["mode"] == "legacy" and route["forced"] is False
               and "no connected core" in route["reason"], route["reason"][:110])
+        _down = engine_bridge.native_execution_report(HARDWARE)["native_core"]
+        check("Z-100: with nothing answering, native_core.connected is false and names no family",
+              _down.get("connected") is False and not _down.get("families"), json.dumps(_down))
 
         # ---- provenance: the decision names the file it was read from (Z-253 precondition) --
         # A session raises a family's entry for one window by pointing the gateway at its own
@@ -139,6 +142,13 @@ def main() -> int:
         time.sleep(0.2)
         try:
             routing.connected_core_capabilities(refresh=True)      # the core is up now
+            # Z-100: the health block's own account must agree with the probe, not be a constant
+            report = engine_bridge.native_execution_report(HARDWARE)["native_core"]
+            check("Z-100: with a core up, native_core.connected is true and names the families it "
+                  "advertises (it was a hardcoded False until now)",
+                  report.get("connected") is True
+                  and f"model.{FAMILY}" in (report.get("families") or []),
+                  f"connected {report.get('connected')!r}, families {report.get('families')}")
             events.clear()
             result = engine_bridge.dispatch_generate(job, emit=events.append, hardware=HARDWARE)
             route = next(e for e in events if e.get("event") == "route_selected")["route"]

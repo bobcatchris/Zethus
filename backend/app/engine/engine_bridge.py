@@ -2403,15 +2403,29 @@ def capability_cell(hardware: dict | None) -> str:
 
 def native_execution_report(hardware: dict | None = None) -> dict:
     """The execution summary health/worker_ready carry: which engine runs, whether a native core
-    is reachable, and how many families are qualified natively on this machine."""
+    is reachable, and how many families are qualified natively on this machine.
+
+    ``native_core.connected`` is the SAME cached pipe probe routing uses (Z-100 filed this field
+    as a hardcoded ``False`` on 2026-10-28; it stayed one, so health, the Studio's engine pill and
+    every reader of this block were told no core was up even while one served jobs - and on
+    2026-11-01 that constant was read as evidence that a good core's handshake had failed). It is
+    ``connected_core_capabilities()``, TTL-cached, so a poll costs at most one 0.5 s connect per
+    TTL window and usually nothing; a probe that raises is reported as not connected rather than
+    taking the health read down with it. ``core_connected`` in ``health.native_routes`` is the
+    same answer from the same cache."""
     from .ipc import protocol as P
     from .ipc import routing
     manifest = routing.load_manifest()
     cell = capability_cell(hardware)
     qualified = [r.get("family") for r in manifest.get("routes", [])
                  if not r.get("capability_cell") or r.get("capability_cell") == cell]
+    try:
+        capabilities = routing.connected_core_capabilities()
+    except Exception:
+        capabilities = None
     return {"engine": "python_worker",
-            "native_core": {"connected": False,
+            "native_core": {"connected": capabilities is not None,
+                            "families": sorted(k for k in (capabilities or {}) if k.startswith("model.")),
                             "protocol": f"{P.PROTOCOL_MAJOR}.{P.PROTOCOL_MINOR}",
                             "control_endpoint": P.control_endpoint()},
             "capability_cell": cell,
